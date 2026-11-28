@@ -126,7 +126,8 @@
 		"slackLinkAction": "Open Slack settings",
 		"slackSend": "Send direct messages in Slack",
 		"slackType_task_assigned": "Task assigned to you",
-		"slackType_page_mentioned": "Mentioned on a page"
+		"slackType_page_mentioned": "Mentioned on a page",
+		"slackType_comment_mentioned": "Упоминание в комментарии"
 	},
 	"notificationBell": {
 		"label": "Уведомления",
@@ -396,6 +397,7 @@
 			"commentCreated": "Новый комментарий",
 			"commentUpdated": "Комментарий обновлён",
 			"commentDeleted": "Комментарий удалён",
+			"commentMentioned": "Вас упомянули в комментарии",
 			"categoryCreated": "Проект создан",
 			"categoryUpdated": "Проект обновлён",
 			"categoryDeleted": "Проект удалён",

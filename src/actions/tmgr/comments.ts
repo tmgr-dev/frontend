@@ -10,6 +10,8 @@ import type { AxiosRequestConfig } from 'axios';
 export interface Comment {
 	message: string;
 	file_ids?: number[];
+	/** Members the comment mentions (TM-1136); they get a comment_mentioned notification. */
+	mentions?: { kind: 'user'; id: number }[];
 }
 
 export const getComments = async (

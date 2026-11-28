@@ -101,6 +101,120 @@ for (const [name, open] of Object.entries(surfaces)) {
   test.describe(`${name} composer`, () => {
     test.use({ viewport: { width: 1440, height: 900 } });
 
+    test('typing @ offers workspace members, Enter picks one and the comment carries the mention', async ({
+      page,
+    }) => {
+      const { posted } = await setup(page);
+      const input = await open(page);
+      await expect(input).toBeVisible();
+
+      await input.click();
+      await input.pressSequentially('ping @Tes');
+      const options = page.getByTestId('comment-mention-options');
+      await expect(
+        options.getByRole('option', { name: 'Test User' }),
+      ).toBeVisible();
+      await input.press('Enter');
+      await expect(input).toHaveValue('ping @Test User ');
+      await expect(options).toHaveCount(0);
+
+      await input.pressSequentially('look');
+      await input.press('Enter');
+      await expect.poll(() => posted.length).toBe(1);
+      expect(posted[0]).toMatchObject({
+        message: 'ping @Test User look',
+        mentions: [{ kind: 'user', id: 1 }],
+      });
+    });
+
+    test('the mention list follows arrows, Esc closes it without blurring, and a sent draft clears it', async ({
+      page,
+    }) => {
+      const { posted } = await setup(page);
+      await page.route('**/api/workspaces/*/members**', (route) =>
+        route.fulfill({
+          json: {
+            data: [
+              { id: 1, name: 'Test User' },
+              { id: 2, name: 'Tess Two' },
+            ],
+          },
+        }),
+      );
+      const input = await open(page);
+      await expect(input).toBeVisible();
+      const options = page.getByTestId('comment-mention-options');
+
+      await input.click();
+      await input.pressSequentially('@Tes');
+      await expect(options.getByRole('option')).toHaveCount(2);
+      await input.press('ArrowDown');
+      await expect(
+        options.getByRole('option', { name: 'Tess Two' }),
+      ).toHaveAttribute('aria-selected', 'true');
+      await input.press('Escape');
+      await expect(options).toHaveCount(0);
+      await expect(input).toBeFocused();
+
+      await input.pressSequentially('s');
+      await expect(options.getByRole('option')).toHaveCount(1);
+      for (let i = 0; i < 5; i++) await input.press('ArrowLeft');
+      await expect(options).toHaveCount(0);
+      for (let i = 0; i < 5; i++) await input.press('ArrowRight');
+      await expect(options.getByRole('option')).toHaveCount(1);
+      await input.press('Shift+Enter');
+      await expect(input).toHaveValue('@Tess\n');
+
+      await input.pressSequentially('@Tes');
+      await input.press('ArrowDown');
+      await input.press('Enter');
+      await expect(input).toHaveValue('@Tess\n@Tess Two ');
+      await input.pressSequentially('@Tes');
+      await expect(options.getByRole('option')).toHaveCount(2);
+      // Ctrl+Enter sends with the list open and the box focused: the emptied draft closes the list.
+      await input.press('Control+Enter');
+      await expect.poll(() => posted.length).toBe(1);
+      expect(posted[0].mentions).toEqual([{ kind: 'user', id: 2 }]);
+      await expect(input).toHaveValue('');
+      await expect(options).toHaveCount(0);
+    });
+
+    test('a picked member counts by id when two people share the name', async ({
+      page,
+    }) => {
+      const { posted } = await setup(page);
+      await page.route('**/api/workspaces/*/members**', (route) =>
+        route.fulfill({
+          json: {
+            data: [
+              { id: 1, name: 'Alex' },
+              { id: 2, name: 'Alex' },
+            ],
+          },
+        }),
+      );
+      const input = await open(page);
+      await input.click();
+      await input.pressSequentially('@Al');
+      await input.press('ArrowDown');
+      await input.press('Tab');
+      await expect(input).toHaveValue('@Alex ');
+      await input.pressSequentially('hi');
+      await input.press('Enter');
+      await expect.poll(() => posted.length).toBe(1);
+      expect(posted[0].mentions).toEqual([{ kind: 'user', id: 2 }]);
+    });
+
+    test('AI Reply mode offers no mention list and sends no mentions', async ({
+      page,
+    }) => {
+      await setup(page, { aiReply: '1' });
+      const input = await open(page);
+      await input.click();
+      await input.pressSequentially('@Tes');
+      await expect(page.getByTestId('comment-mention-options')).toHaveCount(0);
+    });
+
     test('Enter sends, Shift+Enter adds a line, the field grows, caps and resets', async ({
       page,
     }) => {

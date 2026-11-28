@@ -126,7 +126,8 @@
 		"slackLinkAction": "Open Slack settings",
 		"slackSend": "Send direct messages in Slack",
 		"slackType_task_assigned": "Task assigned to you",
-		"slackType_page_mentioned": "Mentioned on a page"
+		"slackType_page_mentioned": "Mentioned on a page",
+		"slackType_comment_mentioned": "Wzmianka w komentarzu"
 	},
 	"notificationBell": {
 		"label": "Powiadomienia",
@@ -341,6 +342,7 @@
 			"commentCreated": "Nowy komentarz",
 			"commentUpdated": "Komentarz zaktualizowany",
 			"commentDeleted": "Komentarz usunięty",
+			"commentMentioned": "Wspomniano o Tobie w komentarzu",
 			"categoryCreated": "Kategoria utworzona",
 			"categoryUpdated": "Kategoria zaktualizowana",
 			"categoryDeleted": "Kategoria usunięta",

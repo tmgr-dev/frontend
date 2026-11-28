@@ -70,6 +70,13 @@
 	import TaskAgentWork from '@/components/tasks/TaskAgentWork.vue';
 	import TaskAttachments from '@/components/tasks/TaskAttachments.vue';
 	import TaskComments from '@/components/tasks/TaskComments.vue';
+	import CommentMentionList from '@/components/tasks/CommentMentionList.vue';
+	import {
+		findMentionQuery,
+		insertMention,
+		mentionsInBody,
+		type MentionQuery,
+	} from '@/utils/chatMentions';
 	import TaskCursorAgent from '@/components/tasks/TaskCursorAgent.vue';
 	import TaskFormSkeleton from '@/components/tasks/TaskFormSkeleton.vue';
 	import TaskGitActivity from '@/components/tasks/TaskGitActivity.vue';
@@ -2328,6 +2335,8 @@
 		nextTick(() => focusField(commentTextarea.value ?? commentRailInput.value));
 	const blurCommentInput = (e: KeyboardEvent) => {
 		e.stopPropagation();
+		// Esc that closed the mention list keeps the focus.
+		if (e.defaultPrevented) return;
 		if (e.isComposing || e.keyCode === 229) return;
 		(e.target as HTMLElement).blur();
 	};
@@ -2433,9 +2442,18 @@
 		isSendingComment.value = true;
 		try {
 			const fileIds = commentAttachments.value?.fileIds ?? [];
+			const message = newComment.value.trim();
+			const mentions = commentMentionsOn.value
+				? mentionsInBody(
+						workspaceMembers.value,
+						message,
+						commentMentionPicked.value,
+					)
+				: [];
 			await createComment(form.value.id, {
-				message: newComment.value.trim(),
+				message,
 				...(fileIds.length ? { file_ids: fileIds } : {}),
+				...(mentions.length ? { mentions } : {}),
 			});
 			newComment.value = '';
 			commentAttachments.value?.clear();
@@ -2506,7 +2524,116 @@
 	const submitComment = () =>
 		commentAiReply.value ? askAIComment() : sendComment();
 
+	// @-mention autocomplete in the comment box (TM-1136): workspace members, like the chat composer. Off where the
+	// comment would not carry mentions: AI Reply asks the assistant, and a local workspace has no one to notify.
+	const commentMentionsOn = computed(
+		() => !commentAiReply.value && !isLocalWorkspaceTask.value,
+	);
+	const commentMention = ref<MentionQuery | null>(null);
+	const commentMentionIndex = ref(0);
+	// Which comment box the query is in: the modal footer or the page rail.
+	const commentMentionField = ref<HTMLTextAreaElement | null>(null);
+	// Members picked from the list: they count by id even when two people share a name.
+	const commentMentionPicked = ref<{ id: number; name: string }[]>([]);
+	const commentMentionOptions = computed(() => {
+		if (!commentMention.value || !commentMentionsOn.value) return [];
+		const query = commentMention.value.query.toLowerCase();
+		return workspaceMembers.value
+			.filter((member) => member.name?.toLowerCase().includes(query))
+			.slice(0, 8);
+	});
+	// One active option for highlight, ARIA and Enter, even after the query narrowed the list.
+	const commentMentionActive = computed(() =>
+		Math.min(
+			commentMentionIndex.value,
+			Math.max(commentMentionOptions.value.length - 1, 0),
+		),
+	);
+	// The text as the person last typed it: any other change (dictation, a send) closes the list.
+	let commentTypedText = '';
+	const closeCommentMention = () => {
+		commentMention.value = null;
+		commentMentionIndex.value = 0;
+	};
+	const refreshCommentMention = (el: HTMLTextAreaElement | null) => {
+		commentMentionField.value = el;
+		commentTypedText = newComment.value;
+		// Only a plain caret opens the list; a selection is left to the browser.
+		const next =
+			el && el.selectionStart === el.selectionEnd
+				? findMentionQuery(
+						newComment.value,
+						el.selectionStart ?? newComment.value.length,
+					)
+				: null;
+		if (next?.start !== commentMention.value?.start)
+			commentMentionIndex.value = 0;
+		commentMention.value = next;
+	};
+	const updateCommentMention = (e: Event) =>
+		refreshCommentMention(e.target as HTMLTextAreaElement | null);
+	const CARET_KEYS = [
+		'ArrowLeft',
+		'ArrowRight',
+		'Home',
+		'End',
+		'PageUp',
+		'PageDown',
+	];
+	const onCommentMentionKeyup = (e: KeyboardEvent) => {
+		if (CARET_KEYS.includes(e.key)) updateCommentMention(e);
+	};
+	// A sent, dictated or otherwise rewritten draft closes the list, and an emptied box forgets the picks.
+	watch(newComment, (text) => {
+		if (!text) commentMentionPicked.value = [];
+		if (!text || text !== commentTypedText) closeCommentMention();
+	});
+	const pickCommentMention = async (member: { id: number; name: string }) => {
+		const el = commentMentionField.value;
+		if (!el) return;
+		const caret = el.selectionStart ?? newComment.value.length;
+		const query =
+			el.selectionStart === el.selectionEnd
+				? findMentionQuery(newComment.value, caret)
+				: null;
+		if (!query) return closeCommentMention();
+		// Picking with the caret inside a word replaces the whole word: `@Bo|b` becomes `@Bob`, not `@Bob b`.
+		const wordEnd =
+			caret + (/^[^\s@]*/.exec(newComment.value.slice(caret))?.[0].length ?? 0);
+		const next = insertMention(newComment.value, wordEnd, query, member.name);
+		if (!commentMentionPicked.value.some((m) => m.id === member.id)) {
+			commentMentionPicked.value.push({ id: member.id, name: member.name });
+		}
+		commentTypedText = next.text;
+		newComment.value = next.text;
+		closeCommentMention();
+		await nextTick();
+		el.setSelectionRange(next.caret, next.caret);
+		el.focus();
+	};
+	const onCommentMentionKeydown = (e: KeyboardEvent) => {
+		if (e.isComposing || e.keyCode === 229) return;
+		const el = e.target as HTMLTextAreaElement;
+		if (commentMention.value) refreshCommentMention(el);
+		const options = commentMentionOptions.value;
+		if (!options.length) return;
+		const modified = e.shiftKey || e.metaKey || e.ctrlKey || e.altKey;
+		if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !modified) {
+			e.preventDefault();
+			const n = options.length;
+			commentMentionIndex.value =
+				(commentMentionActive.value + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+		} else if ((e.key === 'Enter' || e.key === 'Tab') && !modified) {
+			e.preventDefault();
+			pickCommentMention(options[commentMentionActive.value]);
+		} else if (e.key === 'Escape') {
+			e.preventDefault();
+			closeCommentMention();
+		}
+	};
+
 	const onCommentEnter = (e: KeyboardEvent) => {
+		if (e.defaultPrevented) return;
 		const modifier = e.metaKey || e.ctrlKey;
 		if ((enterAddsNewline() && !modifier) || !isSendEnter(e)) return;
 		e.preventDefault();
@@ -3324,6 +3451,7 @@
 						v-if="isModal && form.id && showSurface('comments.task-modal')"
 						ref="taskCommentsRef"
 						:task-id="form.id"
+						:members="workspaceMembers"
 						class="mt-4"
 						@update:count="onCommentsCount"
 					/>
@@ -3366,13 +3494,37 @@
 					</div>
 					<div
 						v-if="isModal && form.id && showSurface('comments.composer')"
-						class="mb-1.5 flex flex-wrap items-end gap-2 rounded-[18px] border border-line bg-surface-sunken py-1 pr-1.5 pl-4 focus-within:border-line-focus"
+						class="relative mb-1.5 flex flex-wrap items-end gap-2 rounded-[18px] border border-line bg-surface-sunken py-1 pr-1.5 pl-4 focus-within:border-line-focus"
 						@mousedown.stop
 					>
 						<CommentAttachments ref="commentAttachments" :task-id="form.id" />
+						<CommentMentionList
+							v-if="
+								commentMentionOptions.length &&
+								commentMentionField === commentTextarea
+							"
+							id="comment-mention-options-modal"
+							:label="$t('taskForm.form.mentionSomeone')"
+							:options="commentMentionOptions"
+							:active="commentMentionActive"
+							@pick="pickCommentMention"
+						/>
 						<textarea
 							ref="commentTextarea"
 							v-model="newComment"
+							aria-autocomplete="list"
+							:aria-controls="
+								commentMentionOptions.length &&
+								commentMentionField === commentTextarea
+									? 'comment-mention-options-modal'
+									: undefined
+							"
+							:aria-activedescendant="
+								commentMentionOptions.length &&
+								commentMentionField === commentTextarea
+									? `comment-mention-options-modal-${commentMentionActive}`
+									: undefined
+							"
 							rows="1"
 							data-esc-blur
 							@paste="commentAttachments?.onPaste($event)"
@@ -3380,6 +3532,11 @@
 							@drop="commentAttachments?.onDrop($event)"
 							:placeholder="$t('taskForm.form.writeComment')"
 							class="max-h-32 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-1 text-sm leading-5 text-ink outline-hidden placeholder:text-ink-subtle"
+							@input="updateCommentMention"
+							@click="updateCommentMention"
+							@blur="closeCommentMention"
+							@keyup="onCommentMentionKeyup"
+							@keydown="onCommentMentionKeydown"
 							@keydown.enter="onCommentEnter"
 							@keydown.esc="blurCommentInput"
 						/>
@@ -3588,6 +3745,7 @@
 						data-tour="task-form.comments"
 						ref="taskCommentsRef"
 						:task-id="form.id"
+						:members="workspaceMembers"
 						hide-header
 						@update:count="onCommentsCount"
 					/>
@@ -3622,12 +3780,36 @@
 						>
 					</div>
 					<div
-						class="flex flex-wrap items-end gap-2 rounded-[18px] border border-line bg-surface-sunken py-1 pr-1.5 pl-4 focus-within:border-line-focus"
+						class="relative flex flex-wrap items-end gap-2 rounded-[18px] border border-line bg-surface-sunken py-1 pr-1.5 pl-4 focus-within:border-line-focus"
 					>
 						<CommentAttachments ref="commentAttachments" :task-id="form.id" />
+						<CommentMentionList
+							v-if="
+								commentMentionOptions.length &&
+								commentMentionField === commentRailInput
+							"
+							id="comment-mention-options-rail"
+							:label="$t('taskForm.form.mentionSomeone')"
+							:options="commentMentionOptions"
+							:active="commentMentionActive"
+							@pick="pickCommentMention"
+						/>
 						<textarea
 							ref="commentRailInput"
 							v-model="newComment"
+							aria-autocomplete="list"
+							:aria-controls="
+								commentMentionOptions.length &&
+								commentMentionField === commentRailInput
+									? 'comment-mention-options-rail'
+									: undefined
+							"
+							:aria-activedescendant="
+								commentMentionOptions.length &&
+								commentMentionField === commentRailInput
+									? `comment-mention-options-rail-${commentMentionActive}`
+									: undefined
+							"
 							rows="1"
 							data-esc-blur
 							@paste="commentAttachments?.onPaste($event)"
@@ -3635,6 +3817,11 @@
 							@drop="commentAttachments?.onDrop($event)"
 							:placeholder="$t('taskForm.form.writeComment')"
 							class="max-h-32 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-1 text-sm leading-5 text-ink outline-hidden placeholder:text-ink-subtle"
+							@input="updateCommentMention"
+							@click="updateCommentMention"
+							@blur="closeCommentMention"
+							@keyup="onCommentMentionKeyup"
+							@keydown="onCommentMentionKeydown"
 							@keydown.enter="onCommentEnter"
 							@keydown.esc="blurCommentInput"
 						/>
