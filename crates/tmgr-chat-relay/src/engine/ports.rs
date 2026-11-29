@@ -7,7 +7,7 @@ use super::blob::BlobPart;
 use crate::api::Request;
 use crate::rooms::RoomsIndex;
 use crate::trust::SpawnKey;
-use tmgr_spawn_auth::{PermitSenderKind, SignedPermit, SignedSpawn};
+use tmgr_spawn_auth::{PermitSenderKind, SignedPermit, SignedSpawn, SignedSwitch};
 
 pub trait Transport: Send + Sync {
     fn call(&self, req: &Request, device_token: Option<&str>) -> Result<String, String>;
@@ -141,6 +141,14 @@ pub trait PermitOkSink: Send + Sync {
         card_id: &str,
         nonce: &str,
     );
+}
+
+/// Called under the relay engine lock. Implementations may only enqueue.
+/// Sender is a joined, trusted, non-revoked owner mobile device and the
+/// envelope fingerprint matches `signed.device_fp`. The P-256 command signature
+/// has not been checked yet.
+pub trait SwitchOkSink: Send + Sync {
+    fn deliver_switchok(&self, from_device: &str, from_fp: &str, signed: &SignedSwitch);
 }
 
 /// Runs under the engine lock: implementations must only enqueue and never call back into the engine.

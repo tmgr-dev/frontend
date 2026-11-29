@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use tmgr_ipc::chat::RoomRef;
 use tmgr_ipc::mgr_rpc::valid_machine_id;
 
@@ -7,6 +8,14 @@ pub const MAX_ROOMS: usize = 200;
 pub const MAX_LABEL_CHARS: usize = 64;
 pub const MAX_FOLLOWERS: usize = 200;
 pub const MAX_AGENT_CHARS: usize = 64;
+pub const MAX_SWITCH_MODELS: usize = 32;
+
+pub fn valid_model(model: &str) -> bool {
+    (1..=128).contains(&model.len())
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'))
+}
 
 pub fn valid_agent(agent: &str) -> bool {
     (1..=MAX_AGENT_CHARS).contains(&agent.chars().count()) && !agent.chars().any(char::is_control)
@@ -35,6 +44,10 @@ pub struct RoomEntry {
     pub agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub switch_available: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +65,8 @@ pub struct RoomsIndex {
     pub blob: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub terminal_input: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub switch_models: BTreeMap<String, Vec<String>>,
 }
 
 pub fn valid_index_msg_id(id: &str) -> bool {
@@ -95,6 +110,26 @@ impl RoomsIndex {
             if r.agent.as_deref().is_some_and(|a| !valid_agent(a)) {
                 return Err("invalid agent".into());
             }
+            if r.model.as_deref().is_some_and(|m| !valid_model(m)) {
+                return Err("invalid model".into());
+            }
+            if r.switch_available
+                && (r.room.kind != tmgr_ipc::chat::RoomKind::Session || r.agent.is_none())
+            {
+                return Err("invalid switch capability".into());
+            }
+        }
+        if self.switch_models.len() > 4
+            || self.switch_models.iter().any(|(profile, models)| {
+                !matches!(
+                    profile.as_str(),
+                    "claude-code" | "codex" | "opencode" | "agy"
+                ) || models.is_empty()
+                    || models.len() > MAX_SWITCH_MODELS
+                    || models.iter().any(|m| !valid_model(m))
+            })
+        {
+            return Err("invalid switch models".into());
         }
         Ok(())
     }
@@ -197,6 +232,23 @@ mod tests {
             let v = with(|v| v["rooms"][1]["agent"] = json!(agent));
             assert!(RoomsIndex::parse(v).is_err(), "{agent:?}");
         }
+    }
+
+    #[test]
+    fn switch_capability_requires_session_and_bounded_catalog() {
+        let valid = with(|v| {
+            v["rooms"][1]["agent"] = json!("codex");
+            v["rooms"][1]["model"] = json!("default");
+            v["rooms"][1]["switch_available"] = json!(true);
+            v["switch_models"] = json!({"codex":["default","gpt-6.2"]});
+        });
+        let parsed = RoomsIndex::parse(valid).unwrap();
+        assert!(parsed.rooms[1].switch_available);
+        assert_eq!(parsed.switch_models["codex"].len(), 2);
+        let manager = with(|v| v["rooms"][0]["switch_available"] = json!(true));
+        assert!(RoomsIndex::parse(manager).is_err());
+        let bad_model = with(|v| v["switch_models"] = json!({"codex":["bad:model"]}));
+        assert!(RoomsIndex::parse(bad_model).is_err());
     }
 
     #[test]

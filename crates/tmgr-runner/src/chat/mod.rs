@@ -242,6 +242,7 @@ pub struct Chat {
     persist_lock: Mutex<()>,
     relay_owners: Mutex<Option<OwnersFn>>,
     receipt_sink: Mutex<Option<ReceiptFn>>,
+    switch_result_sink: Mutex<Option<SwitchResultFn>>,
     receipts_sent: Mutex<VecDeque<(String, ReceiptState)>>,
     blobs: Option<Arc<blobs::BlobStore>>,
     attach_target: Mutex<Option<AttachTargetFn>>,
@@ -260,6 +261,7 @@ pub struct Receipt {
 }
 
 pub type ReceiptFn = Arc<dyn Fn(Receipt) -> bool + Send + Sync>;
+pub type SwitchResultFn = Arc<dyn Fn(&str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
 
 const RECEIPTS_REMEMBERED: usize = 512;
 const NOT_DELIVERED: &str = "Not delivered: ";
@@ -295,6 +297,7 @@ impl Chat {
             persist_lock: Mutex::new(()),
             relay_owners: Mutex::new(None),
             receipt_sink: Mutex::new(None),
+            switch_result_sink: Mutex::new(None),
             receipts_sent: Mutex::new(VecDeque::new()),
             blobs: blobs::BlobStore::open(runner_dir)
                 .map(Arc::new)
@@ -322,8 +325,27 @@ impl Chat {
         *lock(&self.relay_device) = device;
     }
 
+    pub fn relay_device(&self) -> Option<(String, String)> {
+        lock(&self.relay_device).clone()
+    }
+
     pub fn set_relay_owners(&self, owners: Option<OwnersFn>) {
         *lock(&self.relay_owners) = owners;
+    }
+
+    pub fn set_switch_result_sink(&self, sink: Option<SwitchResultFn>) {
+        *lock(&self.switch_result_sink) = sink;
+    }
+
+    pub fn send_switch_result(
+        &self,
+        device: &str,
+        payload: &serde_json::Value,
+    ) -> Result<(), String> {
+        let sink = lock(&self.switch_result_sink)
+            .clone()
+            .ok_or("chat relay is unavailable")?;
+        sink(device, payload)
     }
 
     pub fn blobs(&self) -> Option<&Arc<blobs::BlobStore>> {
@@ -881,7 +903,12 @@ impl Chat {
                 state: Some(state_name(s.state.kind, asking == Some(true)).into()),
                 context_pct: meta.as_ref().and_then(|m| m.context_pct),
                 context_tokens: meta.as_ref().and_then(|m| m.context_tokens),
-                model: meta.and_then(|m| m.model),
+                model: meta.and_then(|m| m.model).or_else(|| {
+                    s.argv
+                        .windows(2)
+                        .find(|a| a[0] == "--model")
+                        .map(|a| a[1].clone())
+                }),
                 unrestricted: unrestricted == Some(s.id.as_str()),
                 mention: None,
             });

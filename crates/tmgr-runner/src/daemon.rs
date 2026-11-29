@@ -76,6 +76,7 @@ mod remote_policy;
 mod spawnauth;
 mod spawnkeys;
 mod switch;
+mod switchrelay;
 mod unrestricted;
 
 const MAX_CONNS: usize = 64;
@@ -2061,6 +2062,7 @@ struct Runner {
     chat: Arc<chat::Chat>,
     rename_lock: Mutex<()>,
     switch_lock: Mutex<HashSet<String>>,
+    switch_relay: Mutex<()>,
     cfg: RunnerConfig,
     secret: String,
     started: Instant,
@@ -5882,6 +5884,7 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
         chat: chat_store.clone(),
         rename_lock: Mutex::new(()),
         switch_lock: Mutex::new(HashSet::new()),
+        switch_relay: Mutex::new(()),
         cfg: cfg.clone(),
         secret,
         started: Instant::now(),
@@ -6796,6 +6799,7 @@ mod tests {
             chat: chat_store.clone(),
             rename_lock: Mutex::new(()),
             switch_lock: Mutex::new(HashSet::new()),
+            switch_relay: Mutex::new(()),
             cfg,
             secret: String::new(),
             started: Instant::now(),

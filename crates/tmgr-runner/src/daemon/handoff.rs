@@ -182,6 +182,7 @@ pub(super) mod tests {
         Arc::new(Runner {
             rename_lock: Mutex::new(()),
             switch_lock: Mutex::new(HashSet::new()),
+            switch_relay: Mutex::new(()),
             spawn_gate: super::spawnauth::SpawnGate::default(),
             permit_relay: super::permitrelay::PermitRelay::default(),
             poll_relay: super::pollrelay::PollRelay::default(),

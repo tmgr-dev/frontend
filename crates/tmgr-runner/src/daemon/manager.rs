@@ -387,6 +387,7 @@ pub(super) mod tests {
         Arc::new(Runner {
             rename_lock: Mutex::new(()),
             switch_lock: Mutex::new(HashSet::new()),
+            switch_relay: Mutex::new(()),
             chat: Arc::new(crate::chat::Chat::open(&t.join("run"))),
             cfg: RunnerConfig {
                 dir: t.join("run"),

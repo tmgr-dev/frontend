@@ -134,7 +134,29 @@ impl Runner {
         to: Target,
         opts: SwitchOpts,
     ) -> Result<SwitchOut, ApiErr> {
+        self.switch_session_bound(old_id, to, opts, None)
+    }
+
+    pub(super) fn switch_session_bound(
+        self: &Arc<Self>,
+        old_id: &str,
+        to: Target,
+        opts: SwitchOpts,
+        expected: Option<(&str, &str)>,
+    ) -> Result<SwitchOut, ApiErr> {
         let _guard = self.switch_guard(old_id)?;
+        if let Some((profile, model)) = expected {
+            let session = self
+                .session(old_id)
+                .ok_or_else(|| refuse("source session changed; refresh the room"))?;
+            let old = session.info();
+            if session.is_exited()
+                || old.profile.as_deref() != Some(profile)
+                || self.switch_source_model(&old) != model
+            {
+                return Err(refuse("source session changed; refresh the room"));
+            }
+        }
         let plan = self.switch_preflight(old_id, to, opts)?;
         let ran = self.stop_and_wait(&plan.session, plan.target, INT_WAIT, TERM_WAIT)?;
         let old = plan.session.info();
@@ -715,6 +737,37 @@ mod tests {
         let (_t, rt) = kit("opencode", serde_json::json!({"manager": true}));
         err(&rt, SwitchOpts::default());
         assert!(rt.switch_guard(OLD).is_ok());
+    }
+
+    #[test]
+    fn signed_switch_refuses_stale_profile_and_model_without_stopping_source() {
+        let (_t, rt) = kit("opencode", serde_json::json!({}));
+        let mut signed: tmgr_spawn_auth::SignedSwitch = serde_json::from_value(serde_json::json!({
+            "v":1,"user_id":"u_1","device_fp":"a".repeat(64),
+            "runner_id":"mx_0123456789abcdef","runner_fp":"b".repeat(64),
+            "request_id":"c".repeat(32),"session":OLD,
+            "from_profile":"codex","from_model":"default",
+            "to_profile":"claude-code","to_model":"default",
+            "nonce":"d".repeat(32),"ts_ms":1,"exp_ms":2,
+            "alg":"es256","sig":"x"
+        }))
+        .unwrap();
+        let profile_result = rt.execute_signed_switch(&signed);
+        assert_eq!(profile_result["state"], "refused");
+        signed.from_profile = "opencode".into();
+        signed.from_model = "stale-model".into();
+        let model_result = rt.execute_signed_switch(&signed);
+        assert_eq!(model_result["state"], "refused");
+        assert!(!rt.session(OLD).unwrap().is_exited());
+        assert_eq!(rt.all().len(), 1);
+        let raced = rt.switch_session_bound(
+            OLD,
+            Target::Codex,
+            SwitchOpts::default(),
+            Some(("codex", "default")),
+        );
+        assert!(raced.unwrap_err().msg.contains("source session changed"));
+        assert!(!rt.session(OLD).unwrap().is_exited());
     }
 
     #[test]
