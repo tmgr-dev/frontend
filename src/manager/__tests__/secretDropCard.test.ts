@@ -76,3 +76,28 @@ it('retains a consumed result while hidden and requires fresh auth before showin
 		el.remove();
 	}
 });
+
+it('offers an explicit native retry for a file consumed before a save error', async () => {
+	Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+	const file = { ...message, id: 'card-file-retry', secret_drop: { ...message.secret_drop!, content_kind: 'file' as const } };
+	mockInvoke.mockImplementation((command: string) => {
+		if (command === 'manager_secret_drop_status') return Promise.resolve('save_pending');
+		if (command === 'manager_secret_drop_retry_save') return Promise.resolve({ kind: 'file', saved_path: '/tmp/test-only-file' });
+		throw new Error(`Unexpected command ${command}`);
+	});
+	const el = document.createElement('div');
+	document.body.appendChild(el);
+	const app = createApp({ render: () => h(component, { message: file }) }).use(createI18n({ legacy: true, locale: 'en', messages: { en: { manager } } }));
+	try {
+		app.mount(el);
+		await flush();
+		expect(el.textContent).toContain('Choose another folder and save');
+		(el.querySelector('.secret-drop > button') as HTMLButtonElement).click();
+		await flush();
+		expect(mockInvoke).toHaveBeenCalledWith('manager_secret_drop_retry_save', { cardId: file.id, room: file.room });
+		expect(el.textContent).toContain('Saved to /tmp/test-only-file');
+	} finally {
+		app.unmount();
+		el.remove();
+	}
+});

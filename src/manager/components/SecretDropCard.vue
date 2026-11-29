@@ -9,6 +9,11 @@
 		<p v-else-if="status === 'opened'" role="status">{{ $t('manager.secretDrop.opened') }}</p>
 		<p v-else-if="status === 'expired'" role="status">{{ $t('manager.secretDrop.expired') }}</p>
 		<p v-else-if="status === 'uncertain'" role="alert">{{ $t('manager.secretDrop.uncertain') }}</p>
+		<p v-else-if="status === 'save_failed'" role="alert">{{ $t('manager.secretDrop.saveExpired') }}</p>
+		<template v-else-if="status === 'save_pending'">
+			<p role="alert">{{ $t('manager.secretDrop.savePending') }}</p>
+			<button type="button" class="sp-btn primary" :disabled="busy" @click="retrySave">{{ $t('manager.secretDrop.retrySave') }}</button>
+		</template>
 		<template v-else-if="status === 'preparing'">
 			<p role="status">{{ $t('manager.secretDrop.preparing') }}</p>
 			<button type="button" class="sp-btn" :disabled="checking" @click="refresh">
@@ -47,7 +52,7 @@
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
-	import { secretDropReauth, secretDropReveal, secretDropStatus, type SecretDropReveal, type SecretDropStatus } from '../api';
+	import { secretDropReauth, secretDropRetrySave, secretDropReveal, secretDropStatus, type SecretDropReveal, type SecretDropStatus } from '../api';
 	import type { ChatMessage } from '../types';
 	import Icon from './Icon.vue';
 	// A consumed response arriving while hidden or unmounted survives only in this process.
@@ -104,6 +109,27 @@
 			this.revealed = null;
 		},
 		methods: {
+			async retrySave() {
+				if (this.busy || document.hidden) return;
+				this.busy = true;
+				this.error = '';
+				const generation = this.generation;
+				try {
+					const result = await secretDropRetrySave(this.message.id, this.message.room);
+					if (generation !== this.generation || document.hidden) {
+						remember(pendingKey(this.message), result);
+						this.pendingReveal = true;
+					} else {
+						this.revealed = result;
+					}
+					this.status = 'opened';
+				} catch (e) {
+					if (String(e).includes('FileSaveExpired')) this.status = 'save_failed';
+					this.error = this.$t(String(e).includes('cancelled') ? 'manager.secretDrop.cancelled' : 'manager.secretDrop.saveFailed');
+				} finally {
+					this.busy = false;
+				}
+			},
 			async unlockPending() {
 				if (this.busy || document.hidden) return;
 				const key = pendingKey(this.message);
@@ -155,8 +181,9 @@
 				} catch (e) {
 					const code = String(e);
 					if (code.includes('ReadUncertain')) this.status = 'uncertain';
+					else if (code.includes('FileSavePending')) this.status = 'save_pending';
 					else if (code.includes('ConsumedOrExpired')) this.status = 'expired';
-					this.error = this.$t(code.includes('cancelled') ? 'manager.secretDrop.cancelled' : 'manager.secretDrop.failed');
+					this.error = code.includes('FileSavePending') ? '' : this.$t(code.includes('cancelled') ? 'manager.secretDrop.cancelled' : 'manager.secretDrop.failed');
 					this.confirming = false;
 				} finally {
 					this.busy = false;

@@ -40,6 +40,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls-no-p
 sha2 = "0.11"
 tmgr-onetime = { path = "../crates/tmgr-onetime" }
 tempfile = "3"
+zeroize = "1"
 ring = "0.17"
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 hmac = "0.13"
