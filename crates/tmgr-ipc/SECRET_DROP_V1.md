@@ -11,7 +11,7 @@ The runner saves text or a file with the pinned `https://onetime.aow.space` 1tim
   "v": 1,
   "id": "m_<32 hexadecimal characters>",
   "room": {"kind": "manager", "machine": "mx_<16 hexadecimal characters>"},
-  "author": {"kind": "system", "id": "runner"},
+  "author": {"kind": "system", "id": "runner", "machine": "mx_<same machine>"},
   "kind": "text",
   "body_md": "One-time secret",
   "secret_drop": {
