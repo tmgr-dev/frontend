@@ -34,6 +34,7 @@
 		"allow-manager-secret-drop-status",
 		"allow-manager-secret-drop-reveal",
 		"allow-manager-secret-drop-reauth",
+		"allow-manager-secret-drop-retry-save",
 		"allow-manager-presence-status",
 		"allow-manager-presence-setup",
 		"allow-manager-presence-publish",

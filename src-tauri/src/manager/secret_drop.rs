@@ -7,6 +7,10 @@ use tauri::{AppHandle, Runtime, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tmgr_onetime::{read_once, OneTimeError, OpenedSecret};
 use url::Url;
+use zeroize::Zeroizing;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use super::backend::{ChatMessage, HistoryParams, ManagerBackend, RoomKind, RoomRef};
 
@@ -15,6 +19,54 @@ const HOST: &str = "onetime.aow.space";
 const MAX_TTL_MS: u64 = 65 * 60 * 1000;
 const MAX_CAPS_PER_IDENTITY: usize = 64;
 static REVEAL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static CAP_STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+const FILE_RETRY_TTL: Duration = Duration::from_secs(120);
+struct PendingFile {
+    room: RoomRef,
+    name: String,
+    bytes: Zeroizing<Vec<u8>>,
+    expires: Instant,
+}
+static PENDING_FILES: LazyLock<Mutex<HashMap<String, PendingFile>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn file_key(scope_fp: &str, card_id: &str) -> String {
+    format!("{scope_fp}:{card_id}")
+}
+
+fn pending_file_exists(scope_fp: &str, card_id: &str, room: &RoomRef) -> bool {
+    let Ok(mut files) = PENDING_FILES.lock() else { return false };
+    files.retain(|_, item| Instant::now() < item.expires);
+    files.get(&file_key(scope_fp, card_id)).is_some_and(|item| &item.room == room)
+}
+
+fn remember_failed_file(scope_fp: &str, card_id: &str, room: RoomRef, name: String, bytes: Zeroizing<Vec<u8>>) -> Result<(), String> {
+    let mut files = PENDING_FILES.lock().map_err(|_| "ReadUncertain")?;
+    files.retain(|_, item| Instant::now() < item.expires);
+    let key = file_key(scope_fp, card_id);
+    let expires = Instant::now() + FILE_RETRY_TTL;
+    files.insert(key.clone(), PendingFile { room, name, bytes, expires });
+    drop(files);
+    // Expire even when the user leaves Manager and no further status call runs.
+    let _ = std::thread::Builder::new().name("secret-file-expiry".into()).spawn(move || {
+        std::thread::sleep(FILE_RETRY_TTL);
+        if let Ok(mut files) = PENDING_FILES.lock() {
+            if files.get(&key).is_some_and(|item| item.expires <= Instant::now()) {
+                files.remove(&key);
+            }
+        }
+    });
+    Ok(())
+}
+
+fn save_pending_file(scope_fp: &str, card_id: &str, room: &RoomRef, folder: &std::path::Path) -> Result<String, String> {
+    let mut files = PENDING_FILES.lock().map_err(|_| "FileSaveExpired")?;
+    files.retain(|_, item| Instant::now() < item.expires);
+    let key = file_key(scope_fp, card_id);
+    let item = files.get(&key).filter(|item| &item.room == room).ok_or_else(|| "FileSaveExpired".to_owned())?;
+    let saved_path = write_revealed_file(folder, &item.name, &item.bytes).map_err(|_| "FileSavePending".to_owned())?;
+    files.remove(&key);
+    Ok(saved_path)
+}
 
 #[derive(Serialize, Deserialize)]
 struct CapIndexEntry {
@@ -50,6 +102,7 @@ pub enum SecretCapState {
     Opened,
     Expired,
     Uncertain,
+    SaveFailed,
 }
 
 fn hex_id(value: &str, prefix: &str, hex_len: usize) -> bool {
@@ -174,7 +227,7 @@ fn index_entry(scope_fp: &str) -> Result<keyring::Entry, String> {
         .map_err(|_| "secret credential store unavailable".into())
 }
 
-fn reserve_cap_slot(scope_fp: &str, card_id: &str, expiry: u64) -> Result<(), String> {
+fn reserve_cap_slot(scope_fp: &str, card_id: &str, expiry: u64) -> Result<bool, String> {
     let index_key = index_entry(scope_fp)?;
     let mut index: Vec<CapIndexEntry> = match index_key.get_password() {
         Ok(raw) => {
@@ -197,10 +250,11 @@ fn reserve_cap_slot(scope_fp: &str, card_id: &str, expiry: u64) -> Result<(), St
             .map_err(|_| "secret credential store unavailable")?;
     }
     index.retain(|item| item.expires_at_ms > now);
-    if let Some(existing) = index.iter().find(|item| item.card_id == card_id) {
+    let added = if let Some(existing) = index.iter().find(|item| item.card_id == card_id) {
         if existing.expires_at_ms != expiry {
             return Err("conflicting secret capability".into());
         }
+        false
     } else {
         if index.len() >= MAX_CAPS_PER_IDENTITY {
             return Err("secret capability storage is full".into());
@@ -209,13 +263,32 @@ fn reserve_cap_slot(scope_fp: &str, card_id: &str, expiry: u64) -> Result<(), St
             card_id: card_id.to_owned(),
             expires_at_ms: expiry,
         });
-    }
+        true
+    };
     index_key
         .set_password(
             &serde_json::to_string(&index)
                 .map_err(|_| "secret credential index could not be encoded")?,
         )
-        .map_err(|_| "secret credential store unavailable".into())
+        .map_err(|_| "secret credential store unavailable".to_owned())?;
+    Ok(added)
+}
+
+fn without_cap_slot(index: &mut Vec<CapIndexEntry>, card_id: &str, expiry: u64) {
+    index.retain(|item| item.card_id != card_id || item.expires_at_ms != expiry);
+}
+
+fn rollback_cap_slot(scope_fp: &str, card_id: &str, expiry: u64) -> Result<(), String> {
+    let index_key = index_entry(scope_fp)?;
+    let raw = index_key
+        .get_password()
+        .map_err(|_| "secret credential store unavailable".to_owned())?;
+    let mut index: Vec<CapIndexEntry> =
+        serde_json::from_str(&raw).map_err(|_| "secret credential index is unreadable".to_owned())?;
+    without_cap_slot(&mut index, card_id, expiry);
+    index_key
+        .set_password(&serde_json::to_string(&index).map_err(|_| "secret credential index could not be encoded".to_owned())?)
+        .map_err(|_| "secret credential store unavailable".to_owned())
 }
 
 pub struct SecretCapStore;
@@ -227,6 +300,7 @@ impl SecretCapStore {
         sender_device: &str,
         sender_fp: &str,
     ) -> Result<(), String> {
+        let _store_lock = CAP_STORE_LOCK.lock().map_err(|_| "secret credential store unavailable")?;
         if !valid_cap(&cap) || !valid_fp(sender_fp) || sender_device.is_empty() {
             return Err("invalid secret capability".into());
         }
@@ -239,9 +313,8 @@ impl SecretCapStore {
             expires_at_ms: cap.expires_at_ms,
             state: SecretCapState::Ready,
         };
-        reserve_cap_slot(scope_fp, &item.card_id, item.expires_at_ms)?;
         let key = entry(scope_fp, &item.card_id)?;
-        match key.get_password() {
+        let already_stored = match key.get_password() {
             Ok(existing) => {
                 let old: SavedSecretCap = serde_json::from_str(&existing)
                     .map_err(|_| "secret credential is unreadable")?;
@@ -252,17 +325,25 @@ impl SecretCapStore {
                     && old.expires_at_ms == item.expires_at_ms
                     && (old.state != SecretCapState::Ready || old.url == item.url)
                 {
-                    return Ok(());
+                    true
+                } else {
+                    return Err("conflicting secret capability".into());
                 }
-                return Err("conflicting secret capability".into());
             }
-            Err(keyring::Error::NoEntry) => {}
+            Err(keyring::Error::NoEntry) => false,
             Err(_) => return Err("secret credential store unavailable".into()),
-        }
+        };
+        let added = reserve_cap_slot(scope_fp, &item.card_id, item.expires_at_ms)?;
+        if already_stored { return Ok(()); }
         let value =
             serde_json::to_string(&item).map_err(|_| "secret credential could not be encoded")?;
-        key.set_password(&value)
-            .map_err(|_| "secret credential store unavailable".into())
+        if key.set_password(&value).is_err() {
+            if added {
+                rollback_cap_slot(scope_fp, &item.card_id, item.expires_at_ms)?;
+            }
+            return Err("secret credential store unavailable".into());
+        }
+        Ok(())
     }
 
     pub fn get(scope_fp: &str, card_id: &str) -> Result<Option<SavedSecretCap>, String> {
@@ -308,6 +389,8 @@ pub enum SecretDropStatus {
     Opened,
     Expired,
     Uncertain,
+    SavePending,
+    SaveFailed,
 }
 
 #[derive(Serialize)]
@@ -418,17 +501,16 @@ pub async fn manager_secret_drop_status<R: Runtime>(
         if !valid_card(&card) || card.secret_drop.is_none() {
             return Err("invalid secret card".into());
         }
-        if card
-            .secret_drop
-            .as_ref()
-            .is_some_and(|meta| meta.expires_at_ms <= now_ms())
-        {
-            return Ok(SecretDropStatus::Expired);
-        }
         let scope = relay
             .trust_state()?
             .self_fp
             .ok_or_else(|| "chat is not paired".to_owned())?;
+        if pending_file_exists(&scope, &card_id, &room) {
+            return Ok(SecretDropStatus::SavePending);
+        }
+        if card.secret_drop.as_ref().is_some_and(|meta| meta.expires_at_ms <= now_ms()) {
+            return Ok(SecretDropStatus::Expired);
+        }
         let Some(cap) = SecretCapStore::get(&scope, &card_id)? else {
             return Ok(SecretDropStatus::Preparing);
         };
@@ -447,6 +529,7 @@ pub async fn manager_secret_drop_status<R: Runtime>(
             SecretCapState::Opened => SecretDropStatus::Opened,
             SecretCapState::Expired => SecretDropStatus::Expired,
             SecretCapState::Uncertain => SecretDropStatus::Uncertain,
+            SecretCapState::SaveFailed => SecretDropStatus::SaveFailed,
         })
     })
     .await
@@ -528,9 +611,18 @@ pub async fn manager_secret_drop_reveal<R: Runtime>(
                 Ok(SecretDropReveal::Text { text })
             }
             Ok(OpenedSecret::File { name, bytes, .. }) if is_file => {
-                let saved_path = write_revealed_file(folder.as_ref().unwrap(), &name, &bytes)?;
-                let _ = SecretCapStore::mark(&scope, &card_id, SecretCapState::Opened);
-                Ok(SecretDropReveal::File { saved_path })
+                let bytes = Zeroizing::new(bytes);
+                match write_revealed_file(folder.as_ref().unwrap(), &name, &bytes) {
+                    Ok(saved_path) => {
+                        let _ = SecretCapStore::mark(&scope, &card_id, SecretCapState::Opened);
+                        Ok(SecretDropReveal::File { saved_path })
+                    }
+                    Err(_) => {
+                        remember_failed_file(&scope, &card_id, room.clone(), name, bytes)?;
+                        let _ = SecretCapStore::mark(&scope, &card_id, SecretCapState::SaveFailed);
+                        Err("FileSavePending".into())
+                    }
+                }
             }
             Ok(_) => Err("ReadUncertain".into()),
             Err(OneTimeError::ConsumedOrExpired) => {
@@ -541,6 +633,33 @@ pub async fn manager_secret_drop_reveal<R: Runtime>(
         }
     })
     .await
+}
+
+#[tauri::command]
+pub async fn manager_secret_drop_retry_save<R: Runtime>(
+    window: WebviewWindow<R>, app: AppHandle<R>, card_id: String, room: RoomRef,
+) -> Result<SecretDropReveal, String> {
+    if window.label() != super::LABEL || !valid_card_id(&card_id) || room.kind != RoomKind::Manager || room.session.is_some() {
+        return Err("invalid secret card".into());
+    }
+    let relay = super::relay_of(&app)?;
+    let backend = super::backend_of(&app)?;
+    super::blocking(move || {
+        let _claim = REVEAL_LOCK.lock().map_err(|_| "secret reveal is unavailable")?;
+        let card = card_in_history(backend.as_ref(), &room, &card_id)?;
+        if !valid_card(&card) || card.secret_drop.as_ref().is_none_or(|meta| meta.content_kind != "file") {
+            return Err("invalid secret file card".into());
+        }
+        let scope = relay.trust_state()?.self_fp.ok_or_else(|| "chat is not paired".to_owned())?;
+        if !pending_file_exists(&scope, &card_id, &room) { return Err("FileSaveExpired".into()); }
+        let folder = app.dialog().file().set_title("Save one-time file in folder").blocking_pick_folder()
+            .ok_or_else(|| "cancelled".to_owned())?.into_path().map_err(|_| "invalid save folder".to_owned())?;
+        tempfile::NamedTempFile::new_in(&folder).map_err(|_| "save folder is not writable".to_owned())?;
+        super::presence::confirm_secret_reveal()?;
+        let saved_path = save_pending_file(&scope, &card_id, &room, &folder)?;
+        let _ = SecretCapStore::mark(&scope, &card_id, SecretCapState::Opened);
+        Ok(SecretDropReveal::File { saved_path })
+    }).await
 }
 
 /// Reauthenticate before showing a result that arrived while Manager was hidden.
@@ -589,6 +708,38 @@ mod tests {
         .unwrap();
         assert!(valid_card(&message));
         assert_eq!(message.author.machine.as_deref(), Some(message.room.machine.as_str()));
+    }
+
+    #[test]
+    fn failed_bearer_write_releases_only_its_new_index_slot() {
+        let mut index = vec![
+            CapIndexEntry { card_id: "m_00000000000000000000000000000001".into(), expires_at_ms: 100 },
+            CapIndexEntry { card_id: "m_00000000000000000000000000000002".into(), expires_at_ms: 200 },
+        ];
+        without_cap_slot(&mut index, "m_00000000000000000000000000000002", 200);
+        assert_eq!(index.len(), 1);
+        assert_eq!(index[0].card_id, "m_00000000000000000000000000000001");
+        // Repeating cleanup is safe when a failed vault write is retried.
+        without_cap_slot(&mut index, "m_00000000000000000000000000000002", 200);
+        assert_eq!(index.len(), 1);
+        without_cap_slot(&mut index, "m_00000000000000000000000000000001", 999);
+        assert_eq!(index.len(), 1);
+    }
+
+    #[test]
+    fn failed_file_save_can_retry_from_short_lived_native_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let room = card(LINK).room;
+        let card_id = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let scope = "b".repeat(64);
+        let bytes = Zeroizing::new(b"test-only-file".to_vec());
+        assert!(write_revealed_file(&dir.path().join("missing"), "note.txt", &bytes).is_err());
+        remember_failed_file(&scope, card_id, room.clone(), "note.txt".into(), bytes).unwrap();
+        assert!(pending_file_exists(&scope, card_id, &room));
+        assert_eq!(save_pending_file("wrong-scope", card_id, &room, dir.path()), Err("FileSaveExpired".into()));
+        let path = save_pending_file(&scope, card_id, &room, dir.path()).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"test-only-file");
+        assert!(!pending_file_exists(&scope, card_id, &room));
     }
 
     fn card(url: &str) -> ChatMessage {

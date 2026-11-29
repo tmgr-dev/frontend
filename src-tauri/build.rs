@@ -196,6 +196,7 @@ const APP_COMMANDS: &[&str] = &[
   "manager_secret_drop_status",
   "manager_secret_drop_reveal",
   "manager_secret_drop_reauth",
+  "manager_secret_drop_retry_save",
   "manager_presence_status",
   "manager_presence_setup",
   "manager_presence_publish",
