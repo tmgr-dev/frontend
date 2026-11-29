@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.228 — 2026-11-29
+
+- Pairing: the QR code for connecting an iPhone now uses the secure `https://tmgr.dev/pair` link. Install TMGR iPhone 1.22.0 or newer to open it directly from the Camera app.
+
 ## 0.9.227 — 2026-11-26
 
 - Manager chat: the chat history and sync state are now kept in an encrypted file in the app data folder instead of the keychain, so saving a long history takes milliseconds instead of up to a minute. Approving a device, pairing and sending no longer wait on it. Existing history moves over once on the first start, and the keychain copy is removed only after the file is checked.
