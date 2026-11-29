@@ -30,7 +30,7 @@ use super::rooms::{valid_index_msg_id, MachineIndex, RoomsIndex, StoredRooms};
 use crate::manager::backend::{
   ChatMessage, HistoryParams, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, MAX_ATTACHMENTS, MAX_BODY, MAX_HISTORY, MAX_QUERY,
 };
-use crate::manager::secret_drop::{valid_cap_at, valid_cap_id, valid_card, SecretCapStore, SecretCapWire};
+use crate::manager::secret_drop::{valid_cap_at, valid_cap_id, valid_card, valid_card_wire, SecretCapStore, SecretCapWire};
 
 const WAITING_MSG: &str = "this device is waiting for another device to approve it";
 const IDENTITY_CHANGED_MSG: &str = "the chat identity changed, try again";
@@ -1500,6 +1500,10 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         }
       }
       "chat" if sender_trusted && c.st.joined => {
+        if !valid_card_wire(&opened.payload) {
+          c.drop_reason = Some("invalid one-time secret card");
+          return None;
+        }
         let Ok(msg) = serde_json::from_value::<ChatMessage>(opened.payload.clone()) else {
           c.drop_reason = Some("malformed chat payload");
           return None;
