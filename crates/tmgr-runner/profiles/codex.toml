@@ -30,7 +30,7 @@ draft = ['^\s*\u203a\s+\S']
 
 [prompt]
 mode = "arg"
-mid_turn_submit = "tab"
+mid_turn_submit = "enter"
 args = ["{prompt}"]
 
 [resume]

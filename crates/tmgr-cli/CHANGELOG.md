@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.199
+
+- Messages sent to a working Codex session from Manager now steer its current turn instead of going into `Queued follow-up inputs`. Restart the runner to apply. Messages already in Codex's queue still need to be submitted from Codex itself.
+
 ## 1.0.198
 
 - Manager chat now reads replies from long-running Codex sessions on macOS even when newer Codex sessions use the same folder. Restart the runner to apply.
