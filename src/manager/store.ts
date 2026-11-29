@@ -1147,7 +1147,8 @@ export const createManagerStore = (api: ManagerApi) => {
 			if (sw.busy || !sw.open || !key) return;
 			const info = store.rooms.find((r) => roomKey(r.room) === key);
 			if (store.activeKey !== key || !info || info.room.kind !== 'session') {
-				sw.error = 'The selected session changed. Reopen Switch agent for the session you want.';
+				sw.error =
+					'The selected session changed. Reopen Switch agent for the session you want.';
 				return;
 			}
 			if (info.local === false) {

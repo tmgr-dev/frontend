@@ -22,9 +22,7 @@
 				<span class="am2"
 					><b>{{ a }}</b
 					><small>{{
-						a === current
-							? $t('manager.switchAgent.runningNow')
-							: ''
+						a === current ? $t('manager.switchAgent.runningNow') : ''
 					}}</small></span
 				><span class="rd"></span>
 			</button>

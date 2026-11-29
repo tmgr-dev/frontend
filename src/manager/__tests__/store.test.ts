@@ -785,7 +785,8 @@ describe('detail panel and dialogs', () => {
 
 	it('opens the confirmed successor after switching the selected room', async () => {
 		const next: RoomRef = { kind: 'session', machine: 'mac', session: 's2' };
-		const rooms = jest.fn()
+		const rooms = jest
+			.fn()
 			.mockResolvedValueOnce([info(S1), info(MGR)])
 			.mockResolvedValue([info(next), info(S1), info(MGR)]);
 		const switchAgent = jest.fn(async () => ({ new_session: { id: 's2' } }));
