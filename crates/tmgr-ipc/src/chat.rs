@@ -976,6 +976,7 @@ mod tests {
                 "poll",
                 "reply_to",
                 "room",
+                "secret_drop",
                 "session_meta",
                 "ts_ms",
                 "user_turn",
