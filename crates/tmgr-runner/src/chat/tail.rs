@@ -294,16 +294,24 @@ fn resolve_log(s: &SessionInfo, agent: Agent, home: &Path) -> Option<PathBuf> {
                 s.created_ms.saturating_sub(PID_FILE_SLACK_MS),
             )
             .map(|(path, _)| path),
-            Agent::Codex => crate::questions::tail::locate_codex_rollout(home, None, &s.cwd)
-                .filter(|p| {
-                    std::fs::metadata(p)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .is_some_and(|d| {
-                            d.as_millis() as u64 >= s.created_ms.saturating_sub(PID_FILE_SLACK_MS)
-                        })
-                }),
+            Agent::Codex => {
+                #[cfg(target_os = "macos")]
+                // A resumed session can keep an old rollout open while newer sessions share its cwd.
+                let open =
+                    crate::questions::tail::locate_codex_rollout_for_pid(home, s.child_pid, &s.cwd);
+                #[cfg(not(target_os = "macos"))]
+                let open: Option<PathBuf> = None;
+                open.or_else(|| crate::questions::tail::locate_codex_rollout(home, None, &s.cwd))
+            }
+            .filter(|p| {
+                std::fs::metadata(p)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .is_some_and(|d| {
+                        d.as_millis() as u64 >= s.created_ms.saturating_sub(PID_FILE_SLACK_MS)
+                    })
+            }),
         }
     })
 }
@@ -1152,6 +1160,53 @@ mod tests {
         append(&rollout, &reply("more"));
         capture_with(&chat, &[s], &|s, a| resolve_log(s, a, &home));
         assert_eq!(bodies(&chat, SID), ["hello", "more"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_active_codex_rollout_is_found_after_newer_sessions_in_the_same_home() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let old_day = home.join(".codex/sessions/2026/11/27");
+        fs::create_dir_all(&old_day).unwrap();
+        let active =
+            old_day.join("rollout-2026-11-27T17-24-15-01a21dd2-5e18-7f43-8a0b-73c0fcb2d657.jsonl");
+        append(
+            &active,
+            &(json!({"type": "session_meta", "payload": {"cwd": "/work/app"}}).to_string() + "\n"),
+        );
+        append(
+            &active,
+            &(json!({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "right reply"}]}}).to_string() + "\n"),
+        );
+        let _open_by_agent = fs::File::open(&active).unwrap();
+        let new_day = home.join(".codex/sessions/2026/11/29");
+        fs::create_dir_all(&new_day).unwrap();
+        for n in 0..25 {
+            let path = new_day.join(format!(
+                "rollout-2026-11-29T08-00-{n:02}-0199a213-81c0-7800-8aa1-bbab2a035a53.jsonl"
+            ));
+            append(
+                &path,
+                &(json!({"type": "session_meta", "payload": {"cwd": "/work/app"}}).to_string()
+                    + "\n"),
+            );
+            append(
+                &path,
+                &(json!({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "wrong reply"}]}}).to_string() + "\n"),
+            );
+        }
+        let mut session = info(SID, "codex", "waiting");
+        session.no_sandbox = true;
+        session.cwd = "/work/app".into();
+        session.child_pid = std::process::id();
+        assert_eq!(
+            resolve_log(&session, Agent::Codex, &home),
+            Some(fs::canonicalize(active).unwrap())
+        );
+        let chat = Chat::open(&t.path().join("run"));
+        capture_with(&chat, &[session], &|s, a| resolve_log(s, a, &home));
+        assert_eq!(bodies(&chat, SID), ["right reply"]);
     }
 
     #[test]

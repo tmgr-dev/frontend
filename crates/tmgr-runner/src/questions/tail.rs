@@ -349,6 +349,35 @@ pub fn locate_codex_rollout(home: &Path, id: Option<&str>, cwd: &str) -> Option<
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn locate_codex_rollout_for_pid(home: &Path, pid: u32, cwd: &str) -> Option<PathBuf> {
+    if pid == 0 {
+        return None;
+    }
+    let root = std::fs::canonicalize(home.join(".codex/sessions")).ok()?;
+    let output = std::process::Command::new("/usr/sbin/lsof")
+        .args(["-b", "-S2", "-p", &pid.to_string(), "-Fn"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    output
+        .stdout
+        .split(|b| *b == b'\n')
+        .filter_map(|line| line.strip_prefix(b"n"))
+        .filter_map(|line| std::str::from_utf8(line).ok())
+        .map(PathBuf::from)
+        .filter(|path| {
+            path.starts_with(&root)
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
+        })
+        .find(|path| rollout_cwd(&root, path).as_deref() == Some(cwd))
+}
+
 pub fn locate_codex_rollout_of(home: &Path, id: &str) -> Option<(PathBuf, Option<String>)> {
     let path = locate_codex_rollout(home, Some(id), "")?;
     let root = home.join(".codex").join("sessions");
