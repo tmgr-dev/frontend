@@ -1889,6 +1889,7 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
                     || c.st.revoked.contains(&dev.fp)
                     || !matches!(c.st.kind_of(&dev.id, &dev.fp), Some("mobile" | "desktop"))
                     || now.saturating_sub(opened.sent_at) > ACTIVITY_ON_MAX_AGE_MS
+                    || opened.sent_at > now.saturating_add(ACTIVITY_ON_MAX_AGE_MS)
                 {
                     return None;
                 }

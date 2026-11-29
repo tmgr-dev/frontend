@@ -5067,6 +5067,21 @@ fn activity_on_from_a_trusted_desktop_reaches_the_sink() {
 }
 
 #[test]
+fn activity_on_from_a_trusted_desktop_with_a_future_timestamp_is_dropped() {
+    let (_f, clock, desktop, runner, sink) = activity_world_from("desktop");
+    raw_post(
+        &desktop,
+        &my_id(&runner),
+        "activity_on",
+        &rpc_id("activity_on"),
+        &json!({"v": 1, "on": true}),
+    );
+    clock.set(T0 - ACTIVITY_ON_MAX_AGE_MS - 1);
+    runner.poll_once().unwrap();
+    assert!(sink.got().is_empty());
+}
+
+#[test]
 fn activity_on_leases_do_not_fill_the_seen_list() {
     let (_f, clock, a, r, sink) = activity_world_from("mobile");
     let before = r.lock().st.seen.len();

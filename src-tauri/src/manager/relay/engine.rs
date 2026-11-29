@@ -1557,7 +1557,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         }
       }
       "activity" if sender_trusted && c.st.joined => {
-        if c.st.kind_of_trusted(&opened.from) != Some("runner") || !opened.id.starts_with("t_") || now.saturating_sub(opened.sent_at) > ACTIVITY_MAX_AGE_MS {
+        if c.st.kind_of_trusted(&opened.from) != Some("runner") || !opened.id.starts_with("t_") || now.saturating_sub(opened.sent_at) > ACTIVITY_MAX_AGE_MS || opened.sent_at > now.saturating_add(ACTIVITY_MAX_AGE_MS) {
           c.drop_reason = Some("activity from an unbound or stale runner");
           return None;
         }
