@@ -22,6 +22,7 @@ const BACKFILL_TURNS: usize = 30;
 const PID_FILE_SLACK_MS: u64 = 2000;
 const BACKFILL_TRIES: u32 = 3;
 const NO_LOG_WARN_MS: u64 = 120_000;
+const FINISHED_ACTIVITY_HOLD: Duration = Duration::from_secs(12);
 
 fn tried() -> &'static Mutex<HashMap<String, u32>> {
     static T: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
@@ -43,6 +44,7 @@ pub struct Tail {
     title: Option<TitleScan>,
     status: Option<StatusScan>,
     sent: Option<ChatActivity>,
+    finished_activity_until: Option<Instant>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -68,6 +70,7 @@ impl Tail {
             title: None,
             status: None,
             sent: None,
+            finished_activity_until: None,
         }
     }
 
@@ -343,6 +346,26 @@ fn activity_of(room: &RoomRef, s: &SessionInfo, scan: Option<&StatusScan>) -> Ch
     }
 }
 
+fn retain_finished_activity(t: &mut Tail, event: ChatActivity, now: Instant) -> ChatActivity {
+    let finished =
+        event.state == ActivityState::Idle && (!event.used.is_empty() || !event.calls.is_empty());
+    if finished {
+        t.finished_activity_until = Some(now + FINISHED_ACTIVITY_HOLD);
+        return event;
+    }
+    let blank = event.current.is_none() && event.used.is_empty() && event.calls.is_empty();
+    if blank && t.finished_activity_until.is_some_and(|until| now < until) {
+        if let Some(previous) = t.sent.as_ref().filter(|previous| {
+            previous.state == ActivityState::Idle
+                && (!previous.used.is_empty() || !previous.calls.is_empty())
+        }) {
+            return previous.clone();
+        }
+    }
+    t.finished_activity_until = None;
+    event
+}
+
 fn title_scan(agent: Agent, path: &Path) -> Option<TitleScan> {
     if agent != Agent::Claude {
         return None;
@@ -413,6 +436,7 @@ pub fn capture_consenting(
                         title: title_scan(agent, &path),
                         status: None,
                         sent: None,
+                        finished_activity_until: None,
                         path,
                         offset,
                         resolve_at: Instant::now() + RESOLVE_EVERY,
@@ -489,12 +513,14 @@ pub fn capture_consenting(
                 },
                 None => activity_of(&room, s, t.status.as_ref()),
             };
+            let event = retain_finished_activity(t, event, Instant::now());
             if t.sent.as_ref() != Some(&event) {
                 chat.publish_activity(&event);
                 t.sent = Some(event);
             }
         } else {
             t.status = None;
+            t.finished_activity_until = None;
             if t.sent
                 .take()
                 .is_some_and(|prev| prev != super::activity::blank_idle(&room))
@@ -604,6 +630,46 @@ mod tests {
 
     fn drain(rx: &super::super::ActivityRx) -> Vec<ChatActivity> {
         rx.take(Duration::ZERO)
+    }
+
+    #[test]
+    fn finished_tools_survive_the_relay_flush_window_then_clear() {
+        let mut tail = Tail::placeholder();
+        let now = Instant::now();
+        let room = RoomRef::manager("mx_1111111111111111");
+        let finished = ChatActivity {
+            v: 1,
+            room: room.clone(),
+            state: ActivityState::Idle,
+            current: None,
+            used: vec!["Bash: ls".into()],
+            calls: Vec::new(),
+        };
+        assert_eq!(
+            retain_finished_activity(&mut tail, finished.clone(), now),
+            finished
+        );
+        tail.sent = Some(finished.clone());
+        let blank = ChatActivity {
+            used: Vec::new(),
+            ..finished.clone()
+        };
+        assert_eq!(
+            retain_finished_activity(&mut tail, blank.clone(), now + Duration::from_secs(3)),
+            finished
+        );
+        let settling = ChatActivity {
+            state: ActivityState::Working,
+            ..blank.clone()
+        };
+        assert_eq!(
+            retain_finished_activity(&mut tail, settling, now + Duration::from_secs(4)),
+            finished
+        );
+        assert_eq!(
+            retain_finished_activity(&mut tail, blank.clone(), now + Duration::from_secs(13)),
+            blank
+        );
     }
 
     #[test]

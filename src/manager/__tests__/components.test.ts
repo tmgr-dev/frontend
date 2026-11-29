@@ -507,6 +507,20 @@ describe('manager components', () => {
 		expect(html).toContain('Waiting for the session to be at its prompt');
 	});
 
+	it('MessageBubble shows a prompt typed directly in the runner as You', async () => {
+		const html = await render('MessageBubble', {
+			message: msg({
+				id: 'direct-prompt',
+				author: { kind: 'session', id: 's1', agent: 'claude-code' },
+				user_turn: true,
+				body_md: 'typed in the CLI',
+			}),
+		});
+		expect(html).toContain('class="msg owner"');
+		expect(html).not.toContain('claude-code');
+		expect(html).not.toContain('class="msg mgr"');
+	});
+
 	it('MessageBubble says why a message is queued and falls back to plain Queued', async () => {
 		const message = msg({
 			id: 'q1',
