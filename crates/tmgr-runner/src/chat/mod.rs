@@ -229,6 +229,7 @@ pub struct Chat {
     write: Mutex<()>,
     subs: Mutex<Vec<SyncSender<ChatPush>>>,
     activity_subs: Mutex<Vec<Arc<activity::Slot>>>,
+    activity_latest: Mutex<Vec<ChatActivity>>,
     activity_on: Arc<AtomicBool>,
     claude_read: AtomicBool,
     seq: AtomicU16,
@@ -282,6 +283,7 @@ impl Chat {
             write: Mutex::new(()),
             subs: Mutex::new(Vec::new()),
             activity_subs: Mutex::new(Vec::new()),
+            activity_latest: Mutex::new(Vec::new()),
             activity_on: Arc::new(AtomicBool::new(false)),
             claude_read: AtomicBool::new(false),
             seq: AtomicU16::new(0),
@@ -756,6 +758,9 @@ impl Chat {
         let slot = Arc::new(activity::Slot::new(self.activity_on.clone()));
         let mut subs = lock(&self.activity_subs);
         subs.retain(|s| Arc::strong_count(s) > 1);
+        for event in lock(&self.activity_latest).iter() {
+            slot.put(event);
+        }
         subs.push(slot.clone());
         ActivityRx(slot)
     }
@@ -763,7 +768,9 @@ impl Chat {
     pub(crate) fn set_activity_consent(&self, on: bool) {
         self.activity_on.store(on, Ordering::SeqCst);
         if !on {
-            for s in lock(&self.activity_subs).iter() {
+            let subs = lock(&self.activity_subs);
+            lock(&self.activity_latest).clear();
+            for s in subs.iter() {
                 s.clear();
             }
         }
@@ -785,7 +792,9 @@ impl Chat {
     }
 
     pub(crate) fn retire_activity(&self, room: &RoomRef) {
-        for s in lock(&self.activity_subs).iter() {
+        let subs = lock(&self.activity_subs);
+        lock(&self.activity_latest).retain(|event| &event.room != room);
+        for s in subs.iter() {
             s.forget(room);
             s.put_blank_idle(room);
         }
@@ -801,7 +810,18 @@ impl Chat {
             return;
         }
         let mut subs = lock(&self.activity_subs);
+        if !self.activity_on.load(Ordering::SeqCst) {
+            return;
+        }
         subs.retain(|s| Arc::strong_count(s) > 1);
+        {
+            let mut latest = lock(&self.activity_latest);
+            latest.retain(|e| e.room != event.room);
+            if latest.len() >= 256 {
+                latest.remove(0);
+            }
+            latest.push(event.clone());
+        }
         for s in subs.iter() {
             s.put(event);
         }
@@ -1192,6 +1212,55 @@ mod tests {
             used: Vec::new(),
             calls: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_late_activity_subscriber_receives_the_latest_state() {
+        let (_t, c) = chat();
+        c.set_activity_consent(true);
+        let room = c.session_room("s_abcdefghij");
+        c.publish_activity(&activity_in(&room, "Bash: ls"));
+        c.publish_activity(&activity_in(&room, "Bash: cargo test"));
+        let rx = c.subscribe_activity();
+        let got = rx.take(Duration::ZERO);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].room, room);
+        assert_eq!(got[0].current.as_deref(), Some("Bash: cargo test"));
+    }
+
+    #[test]
+    fn a_late_subscriber_does_not_receive_activity_after_consent_is_revoked() {
+        let (_t, c) = chat();
+        c.set_activity_consent(true);
+        c.publish_activity(&activity_in(&c.manager_room(), "Bash: ls"));
+        c.set_activity_consent(false);
+        c.set_activity_consent(true);
+        assert!(c.subscribe_activity().take(Duration::ZERO).is_empty());
+    }
+
+    #[test]
+    fn a_late_subscriber_does_not_receive_a_retired_room() {
+        let (_t, c) = chat();
+        c.set_activity_consent(true);
+        let room = c.session_room("s_abcdefghij");
+        c.publish_activity(&activity_in(&room, "Bash: ls"));
+        c.retire_activity(&room);
+        assert!(c.subscribe_activity().take(Duration::ZERO).is_empty());
+    }
+
+    #[test]
+    fn a_late_subscriber_snapshot_is_bounded_to_the_newest_256_rooms() {
+        let (_t, c) = chat();
+        c.set_activity_consent(true);
+        for i in 0..300 {
+            c.publish_activity(&activity_in(
+                &c.session_room(&format!("s_{i:010}")),
+                "Bash: ls",
+            ));
+        }
+        let got = c.subscribe_activity().take(Duration::ZERO);
+        assert_eq!(got.len(), 256);
+        assert_eq!(got[0].room, c.session_room("s_0000000044"));
     }
 
     #[test]
