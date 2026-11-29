@@ -222,6 +222,7 @@ mod tests {
       user_turn: false,
       mention: None,
       poll: None,
+      secret_drop: None,
     }
   }
 

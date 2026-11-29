@@ -19,6 +19,24 @@ pub const SETUP_AGAIN: &str = "Set up desktop approvals again";
 pub const EXPIRED: &str = "The Touch ID approval has ended; answer again";
 pub const ANSWER_REASON: &str = "approve a dangerous command from the Manager";
 pub const SETUP_REASON: &str = "set up desktop approvals for dangerous commands";
+pub const SECRET_REASON: &str = "open a one-time secret in the Manager";
+
+/// This does not reuse the ten-minute approval window: every secret requires fresh proof.
+#[cfg(target_os = "macos")]
+pub fn confirm_secret_reveal() -> Result<(), String> {
+  let enclave = macos::SecureEnclave;
+  if !enclave.available() {
+    return Err("Touch ID is not available".into());
+  }
+  let ctx = enclave.authenticate(SECRET_REASON)?;
+  enclave.release(ctx);
+  Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn confirm_secret_reveal() -> Result<(), String> {
+  Err("Secure desktop reveal is not available on this platform".into())
+}
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const KEY_FILE: &str = "presence.key";
 
