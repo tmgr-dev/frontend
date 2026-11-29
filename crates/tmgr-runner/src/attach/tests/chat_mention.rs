@@ -92,6 +92,7 @@ fn status(v: &ViewState) -> String {
 
 fn msg(id: &str, r: RoomRef, body: &str, mention: Option<(&str, MentionState)>) -> ChatMessage {
     ChatMessage {
+        secret_drop: None,
         poll: None,
         v: 1,
         id: id.into(),

@@ -23,6 +23,8 @@ pub mod method {
     pub const MENTION_INJECT: &str = "chat.mention_inject";
     pub const BLOB_PUT: &str = "chat.blob.put";
     pub const POLL_ANSWER: &str = "chat.poll_answer";
+    pub const SECRET_PUBLISH: &str = "chat.secret_publish";
+    pub const SECRET_PREFLIGHT: &str = "chat.secret_preflight";
 }
 
 pub mod limits {
@@ -68,6 +70,119 @@ pub struct ChatMessage {
     pub mention: Option<MentionRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll: Option<PollMsg>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_drop: Option<SecretDrop>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretContentKind {
+    Text,
+    File,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretDrop {
+    pub v: u8,
+    pub content_kind: SecretContentKind,
+    pub expires_at_ms: u64,
+    pub cap_sha256: String,
+}
+
+impl SecretDrop {
+    pub fn validate(&self, message: &ChatMessage) -> Result<(), String> {
+        if self.v != 1 || !valid_sha256(&self.cap_sha256) {
+            return Err("invalid secret card".into());
+        }
+        if self.expires_at_ms <= message.ts_ms
+            || self.expires_at_ms > message.ts_ms.saturating_add(3_720_000)
+        {
+            return Err("invalid secret expiry".into());
+        }
+        let body = match self.content_kind {
+            SecretContentKind::Text => "One-time secret",
+            SecretContentKind::File => "One-time file",
+        };
+        if message.kind != MessageKind::Text
+            || message.author.kind != AuthorKind::System
+            || message.author.id != "runner"
+            || message.room.kind != RoomKind::Manager
+            || message.body_md != body
+            || !message.attachments.is_empty()
+            || message.reply_to.is_some()
+            || message.decision.is_some()
+            || message.poll.is_some()
+            || message.session_meta.is_some()
+            || message.user_turn
+            || message.mention.is_some()
+            || message.author.machine.is_some()
+            || message.author.device.is_some()
+            || message.author.agent.is_some()
+        {
+            return Err("invalid secret card message".into());
+        }
+        Ok(())
+    }
+}
+
+/// Sensitive payload delivered only as a sealed `secret_cap` packet, never in chat history.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SecretCap {
+    pub v: u8,
+    pub card_id: String,
+    pub room: RoomRef,
+    pub url: String,
+    pub expires_at_ms: u64,
+}
+
+/// Local CLI-to-runner request. The bearer URL must never enter logs or chat history.
+#[derive(Serialize, Deserialize)]
+pub struct SecretPublishParams {
+    pub origin_session: String,
+    pub expected_machine: String,
+    pub url: String,
+    pub content_kind: SecretContentKind,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct SecretPreflightParams {
+    pub origin_session: String,
+    pub expected_machine: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SecretPublishResult {
+    pub card_id: String,
+    pub queued_devices: usize,
+}
+
+impl SecretCap {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.v != 1 || !valid_message_id(&self.card_id) {
+            return Err("invalid secret capability".into());
+        }
+        self.room.validate()?;
+        if self.room.kind != RoomKind::Manager || self.room.session.is_some() {
+            return Err("invalid secret capability room".into());
+        }
+        let prefix = if self.url.starts_with("https://onetime.aow.space/v/#") {
+            "https://onetime.aow.space/v/#"
+        } else if self.url.starts_with("https://onetime.aow.space/f/#") {
+            "https://onetime.aow.space/f/#"
+        } else {
+            return Err("invalid secret capability host".into());
+        };
+        let fragment = &self.url[prefix.len()..];
+        if fragment.len() != 42
+            || !fragment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("invalid secret capability link".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -727,6 +842,9 @@ impl ChatMessage {
                 return Err("a poll card must be authored by the manager".into());
             }
         }
+        if let Some(secret) = &self.secret_drop {
+            secret.validate(self)?;
+        }
         match (&self.kind, &self.decision) {
             (MessageKind::Decision, None) => {
                 Err("a decision message needs decision.card_id".into())
@@ -1341,5 +1459,49 @@ mod tests {
             serde_json::to_value(PollAnswerResult { accepted: true }).unwrap(),
             serde_json::json!({"accepted": true})
         );
+    }
+
+    #[test]
+    fn secret_card_contains_only_safe_metadata_and_rejects_plaintext_fields() {
+        let mut card: ChatMessage = serde_json::from_value(json!({
+            "v": 1,
+            "id": "m_0190a1b2c3d4aabbccddeeff00112233",
+            "room": {"kind": "manager", "machine": "mx_1234567890abcdef"},
+            "author": {"kind": "system", "id": "runner"},
+            "ts_ms": 1795000000000u64,
+            "kind": "text",
+            "body_md": "One-time secret",
+            "secret_drop": {"v": 1, "content_kind": "text", "expires_at_ms": 1795003500000u64,
+                "cap_sha256": "a".repeat(64)}
+        }))
+        .unwrap();
+        card.validate().unwrap();
+        let raw = serde_json::to_string(&card).unwrap();
+        assert!(!raw.contains("onetime.aow.space"));
+        card.body_md = "secret value".into();
+        assert!(card.validate().is_err());
+        card.body_md = "One-time secret".into();
+        card.author.device = Some("d_phone".into());
+        assert!(card.validate().is_err());
+    }
+
+    #[test]
+    fn secret_cap_accepts_only_exact_pinned_one_time_url() {
+        let mut cap = SecretCap {
+            v: 1,
+            card_id: "m_0190a1b2c3d4aabbccddeeff00112233".into(),
+            room: RoomRef::manager("mx_1234567890abcdef"),
+            url: "https://onetime.aow.space/v/#K7bQ2mXp9vRt4nLw8zYcABCDEFGHIJKLMNOPQRSTUV".into(),
+            expires_at_ms: 1795003500000,
+        };
+        cap.validate().unwrap();
+        cap.url = cap.url.replace("onetime.aow.space", "attacker.example");
+        assert!(cap.validate().is_err());
+        cap.url =
+            "https://onetime.aow.space/v/#K7bQ2mXp9vRt4nLw8zYcABCDEFGHIJKLMNOPQRSTUV?x".into();
+        assert!(cap.validate().is_err());
+        cap.url = "https://onetime.aow.space/v/#K7bQ2mXp9vRt4nLw8zYcABCDEFGHIJKLMNOPQRSTUV".into();
+        cap.room = RoomRef::session("mx_1234567890abcdef", "s_abcdefghij");
+        assert!(cap.validate().is_err());
     }
 }

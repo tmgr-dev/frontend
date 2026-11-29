@@ -348,6 +348,7 @@ mod tests {
 
     fn chat_msg(room: &RoomRef, ts: u64, body: &str) -> ChatMessage {
         ChatMessage {
+            secret_drop: None,
             poll: None,
             v: CHAT_V,
             id: new_message_id(),
