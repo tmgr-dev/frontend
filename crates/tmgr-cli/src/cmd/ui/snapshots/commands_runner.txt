@@ -61,6 +61,7 @@ manager presence-keys approve | Other | device_fp, presence_key_fp
 manager presence-keys revoke | Other | device_fp
 chat join | Other | -
 chat status | Other | -
+chat secret send | Other | file, session, machine, host
 chat remote allow-ask | Other | leader, state
 chat remote policy | Other | -
 device pair | Other | -

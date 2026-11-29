@@ -4196,6 +4196,7 @@ dependencies = [
  "unicode-width",
  "vt100",
  "wiremock",
+ "zeroize",
 ]
 
 [[package]]

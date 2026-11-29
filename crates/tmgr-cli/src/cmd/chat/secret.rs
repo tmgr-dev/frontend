@@ -10,6 +10,7 @@ use tmgr_ipc::chat::{
 };
 use tmgr_onetime::{save_file, save_text, HOST, MAX_TEXT};
 use tmgr_runner::client::Client;
+use zeroize::Zeroizing;
 
 #[derive(Subcommand)]
 pub enum SecretCommand {
@@ -109,7 +110,7 @@ fn send(args: &SendArgs) -> Result<Output> {
             SecretContentKind::File,
         )
     } else {
-        let mut input = Vec::new();
+        let mut input = Zeroizing::new(Vec::new());
         io::stdin()
             .take((MAX_TEXT + 1) as u64)
             .read_to_end(&mut input)
