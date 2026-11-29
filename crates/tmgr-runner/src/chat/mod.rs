@@ -374,7 +374,7 @@ impl Chat {
             author: Author {
                 kind: AuthorKind::System,
                 id: "runner".into(),
-                machine: None,
+                machine: Some(room.machine.clone()),
                 device: None,
                 agent: None,
             },
@@ -1276,6 +1276,10 @@ mod tests {
         chat.set_secret_sender(Some(Arc::new(move |card, cap| {
             assert_eq!(card.id, cap.card_id);
             assert_eq!(card.room, cap.room);
+            assert_eq!(
+                card.author.machine.as_deref(),
+                Some(card.room.machine.as_str())
+            );
             assert_eq!(card.body_md, "One-time secret");
             assert_eq!(
                 card.secret_drop.as_ref().unwrap().cap_sha256,
