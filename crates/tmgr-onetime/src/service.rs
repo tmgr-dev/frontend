@@ -209,7 +209,8 @@ pub fn read_once(link: &str) -> Result<OpenedSecret, OneTimeError> {
         } else {
             MAX_CIPHERTEXT
         },
-    )?;
+    )
+    .map_err(|_| OneTimeError::ReadUncertain)?;
     if parts.kind == "f" && content_type.starts_with("application/octet-stream") {
         return protocol::decrypt_file(&key.aes, &raw);
     }
@@ -223,7 +224,7 @@ pub fn read_once(link: &str) -> Result<OpenedSecret, OneTimeError> {
                 .ok_or(OneTimeError::CorruptPayload)?;
             protocol::decrypt_text(&key.aes, encrypted).map(OpenedSecret::Text)
         }
-        _ => Err(OneTimeError::ServiceRejected),
+        _ => Err(OneTimeError::ReadUncertain),
     }
 }
 
@@ -239,5 +240,20 @@ mod tests {
         assert!(parse_link(&format!("{HOST}.evil.example/v/#{fragment}")).is_err());
         assert!(parse_link(&format!("{HOST}/v/?x=1#{fragment}")).is_err());
         assert!(parse_link(&format!("{HOST}/v/#{fragment}x")).is_err());
+    }
+
+    #[test]
+    #[ignore = "uses the owner's live onetime service with harmless test text"]
+    fn benign_live_round_trip_consumes_one_view() {
+        let link = save_text(b"TMGR Secret Drop harmless protocol test").unwrap();
+        let opened = read_once(link.expose()).unwrap();
+        let OpenedSecret::Text(text) = opened else {
+            panic!("expected a text secret")
+        };
+        assert_eq!(text, "TMGR Secret Drop harmless protocol test");
+        assert!(matches!(
+            read_once(link.expose()),
+            Err(OneTimeError::ConsumedOrExpired)
+        ));
     }
 }

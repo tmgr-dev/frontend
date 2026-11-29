@@ -175,7 +175,8 @@ fn safe_filename(name: &str) -> bool {
         && name.len() <= 255
         && name != "."
         && name != ".."
-        && !name.contains(['/', '\\', '\0'])
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(char::is_control)
 }
 
 pub(super) fn encrypt_file(
