@@ -317,11 +317,14 @@ mod tests {
                     mention_ok: false,
                     agent: None,
                     context_tokens: None,
+                    model: None,
+                    switch_available: false,
                 })
                 .collect(),
             activity: false,
             blob: false,
             terminal_input: false,
+            switch_models: Default::default(),
         }
     }
 

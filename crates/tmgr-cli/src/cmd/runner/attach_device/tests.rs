@@ -378,6 +378,7 @@ fn note(cache: &RoomCache, device: &str, machine: &str, capable: bool) {
         activity: false,
         blob: false,
         terminal_input: capable,
+        switch_models: Default::default(),
     };
     cache.note_runner(device, &index).unwrap();
 }
