@@ -311,20 +311,20 @@ describe('manager dialogs', () => {
 		expect(html).toContain('not available yet');
 	});
 
-	it('SwitchAgentDialog shows targets, models, CLI-only note and error', async () => {
+	it('SwitchAgentDialog shows targets, models, and an error', async () => {
 		const html = await render('SwitchAgentDialog', {
 			agent: 'agy',
 			model: 'default',
 			models: ['default'],
 			current: 'claude',
-			error: 'Use the tmgr CLI.',
+			error: 'Target unavailable.',
 		});
 		for (const a of ['claude', 'codex', 'opencode', 'agy'])
 			expect(html).toContain(`<b>${a}</b>`);
 		expect(html).toContain('Running now');
-		expect(html).toContain('managed from the tmgr CLI by design');
+		expect(html).not.toContain('managed from the tmgr CLI by design');
 		expect(html).toContain('Switch to agy · default');
-		expect(html).toContain('Use the tmgr CLI.');
+		expect(html).toContain('Target unavailable.');
 	});
 
 	it('SwitchAgentDialog shows list labels and keeps the slug in the submit text', async () => {

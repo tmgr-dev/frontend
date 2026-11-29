@@ -265,6 +265,9 @@ impl Runner {
             )));
         }
         let carry = sw::carry(&old, target, false, supports).map_err(switch_err)?;
+        if session.is_exited() {
+            self.require_packet(&old, target)?;
+        }
         let (set, _) = ProfileSet::load(profile::user_dir().as_deref());
         let prof = known_profile(&set, target.profile())?;
         if prof.source != profile::Source::Builtin {
@@ -280,9 +283,6 @@ impl Runner {
         )?;
         if !Path::new(&old.cwd).is_dir() {
             return Err(refuse("the working directory of the session is gone"));
-        }
-        if session.is_exited() {
-            self.require_packet(&old, target)?;
         }
         if sw::has_log(&old) {
             sw::ensure_readable(&old).map_err(switch_err)?;
