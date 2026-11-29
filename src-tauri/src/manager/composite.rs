@@ -204,7 +204,7 @@ mod tests {
   }
 
   fn info(r: RoomRef) -> RoomInfo {
-    RoomInfo { room: r, title: "t".into(), agent: None, state: None, context_pct: None, context_tokens: None, model: None, last: None, local: true, unrestricted: false, mention: None }
+    RoomInfo { room: r, title: "t".into(), agent: None, state: None, context_pct: None, context_tokens: None, model: None, effort: None, effort_options: None, last: None, local: true, unrestricted: false, mention: None }
   }
 
   fn msg(id: &str, ts: u64, r: RoomRef) -> ChatMessage {

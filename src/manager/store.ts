@@ -793,6 +793,18 @@ export const createManagerStore = (api: ManagerApi) => {
 				heldFiles.delete(gone.sha256);
 		},
 
+		async setEffort(request: { room: RoomRef; model: string; current: string; target: string }) {
+			const key = roomKey(request.room);
+			const info = store.rooms.find((r) => roomKey(r.room) === key);
+			if (request.room.kind !== 'session' || info?.agent !== 'codex' || info.model !== request.model || info.effort !== request.current || !info.effort_options?.includes(request.target)) {
+				store.error = 'This session or its effort changed. Refresh and retry.';
+				return;
+			}
+			if (request.target === request.current) return;
+			const text = `/effort ${request.model} ${request.current} ${request.target}`;
+			await deliver({ key, room: request.room, text, body: text, attachments: [], fromDraft: false });
+		},
+
 		async send() {
 			const key = store.activeKey;
 			const room = key && store.roomRef(key);

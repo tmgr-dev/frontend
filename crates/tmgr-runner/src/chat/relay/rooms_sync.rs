@@ -86,6 +86,9 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
             mention_ok: r.mention.as_ref().is_some_and(|m| m.ok),
             agent: r.agent.clone().filter(|a| valid_agent(a)),
             context_tokens: r.context_tokens,
+            model: r.model.clone(),
+            effort: r.effort.clone(),
+            effort_options: r.effort_options.clone(),
         })
         .collect();
     RoomsIndex {
@@ -356,6 +359,8 @@ mod tests {
             context_pct: Some(5),
             context_tokens: None,
             model: None,
+            effort: None,
+            effort_options: None,
             last,
             unrestricted: false,
             mention: None,

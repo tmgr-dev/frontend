@@ -162,6 +162,8 @@ export interface RoomInfo {
 	context_pct?: number;
 	context_tokens?: number;
 	model?: string;
+	effort?: string;
+	effort_options?: string[];
 	last?: ChatMessage;
 	local?: boolean;
 	unrestricted?: boolean;

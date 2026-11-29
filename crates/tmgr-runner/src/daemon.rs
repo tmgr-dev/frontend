@@ -67,6 +67,7 @@ use tmgr_ipc::{auth, secret, server};
 
 mod chat_api;
 mod checkpoints;
+mod effort;
 mod handoff;
 mod manager;
 mod mention;

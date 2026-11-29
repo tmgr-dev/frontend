@@ -112,6 +112,55 @@ fn bad(msg: String) -> ApiErr {
 }
 
 impl Runner {
+    fn decorate_effort(&self, rooms: &mut [tmgr_ipc::chat::RoomInfo]) {
+        for room in rooms {
+            if room.agent.as_deref() != Some("codex") {
+                continue;
+            }
+            let (Some(id), Some(model)) = (room.room.session.as_deref(), room.model.as_deref())
+            else {
+                continue;
+            };
+            let Some(session) = self.session(id) else {
+                continue;
+            };
+            if session.is_exited() {
+                continue;
+            }
+            room.effort_options = effort::options(&session.home, model, room.effort.as_deref());
+        }
+    }
+
+    fn effort_command(
+        &self,
+        room: &tmgr_ipc::chat::RoomRef,
+        body: &str,
+        client: &str,
+    ) -> Option<chat::Delivery> {
+        let req = match effort::parse(body)? {
+            Ok(req) => req,
+            Err(why) => return Some(chat::Delivery::Refused(why)),
+        };
+        if room.machine != self.chat.machine() || room.session.is_none() {
+            return Some(chat::Delivery::Refused(
+                "Effort commands require a session on this machine.",
+            ));
+        }
+        let target = match self.chat_target(room) {
+            Ok(target) => target,
+            Err(delivery) => return Some(delivery),
+        };
+        Some(match target.change_effort(&req) {
+            Ok(()) => {
+                self.chat.set_observed_effort(&target.id, req.target);
+                target.note_input_from(client);
+                self.capture_fast();
+                chat::Delivery::Delivered
+            }
+            Err(why) => chat::Delivery::Refused(why),
+        })
+    }
+
     fn chat_target(&self, room: &tmgr_ipc::chat::RoomRef) -> Result<Arc<Session>, chat::Delivery> {
         let gone = |r: &str| chat::Delivery::Gone(r.into());
         let s = match room.session.as_deref() {
@@ -137,6 +186,9 @@ impl Runner {
         body: &str,
         client: &str,
     ) -> chat::Delivery {
+        if let Some(delivery) = self.effort_command(room, body, client) {
+            return delivery;
+        }
         let t = match self.chat_target(room) {
             Ok(t) => t,
             Err(d) => return d,
@@ -165,6 +217,11 @@ impl Runner {
         };
         if !owner_device && target.is_some_and(|s| super::manager::is_unrestricted(&s)) {
             return chat::Delivery::Refused(UNRESTRICTED_REFUSAL);
+        }
+        if owner_device {
+            if let Some(delivery) = self.effort_command(room, body, "relay") {
+                return delivery;
+            }
         }
         let t = match self.chat_target(room) {
             Ok(t) => t,
@@ -285,6 +342,7 @@ impl Runner {
             rooms: Arc::new(move || {
                 let sessions: Vec<SessionInfo> = rooms_rt.all().iter().map(|s| s.info()).collect();
                 let mut rooms = rooms_rt.chat.rooms(&sessions, None);
+                rooms_rt.decorate_effort(&mut rooms);
                 rooms_rt.mention_decorate(&mut rooms);
                 rooms
             }),
@@ -379,6 +437,7 @@ impl Runner {
                         .as_ref()
                         .map(|m| m.id.as_str()),
                 );
+                self.decorate_effort(&mut rooms);
                 self.mention_decorate(&mut rooms);
                 rooms.extend(chat_remote::rooms(&self.remote_link()));
                 Ok(to_json(&rooms))

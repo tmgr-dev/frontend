@@ -24,6 +24,8 @@ pub fn rooms(link: &dyn Link) -> Vec<RoomInfo> {
             context_pct: None,
             context_tokens: None,
             model: None,
+            effort: None,
+            effort_options: None,
             last: None,
             unrestricted: false,
             mention: Some(match ready(link, id) {

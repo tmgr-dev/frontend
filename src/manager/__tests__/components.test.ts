@@ -262,9 +262,10 @@ describe('manager components', () => {
 		});
 		expect(on).toContain('Claude Code · opus');
 		const codex = await render('ChatHeader', {
-			info: { ...rooms[0], agent: 'codex', model: 'gpt-5-codex' },
+			info: { ...rooms[0], agent: 'codex', model: 'gpt-5-codex', effort: 'high', effort_options: ['low', 'high'], state: 'waiting' },
 		});
-		expect(codex).toContain('Codex · gpt-5-codex');
+		expect(codex).toContain('Codex · gpt-5-codex · high');
+		expect(codex).toContain('aria-label="Reasoning effort"');
 		const off = await render('ChatHeader', {
 			info: { ...rooms[0], model: undefined },
 		});

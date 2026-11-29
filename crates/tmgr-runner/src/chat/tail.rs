@@ -155,6 +155,9 @@ fn update_meta(meta: &mut SessionMeta, profile: Option<&str>, usage: &tail::Usag
     {
         meta.model = Some(model.to_string());
     }
+    if let Some(effort) = usage.effort.as_deref() {
+        meta.effort = Some(effort.to_string());
+    }
     if let Some(tokens) = usage.context_tokens {
         meta.context_tokens = Some(tokens);
         meta.context_pct = Some(match usage.context_window {
@@ -1283,6 +1286,7 @@ mod tests {
             context_tokens: Some(40_000),
             agent: Some("claude-code".into()),
             model: Some("claude-opus-4-1".into()),
+            effort: None,
         };
         let m = chat
             .history(&chat.session_room(SID), None, None)
@@ -1301,6 +1305,7 @@ mod tests {
         let mut meta = SessionMeta::default();
         let usage = tail::Usage {
             model: Some("gpt-x".into()),
+            effort: Some("high".into()),
             context_tokens: Some(64_600),
             context_window: Some(258_400),
         };
@@ -1309,6 +1314,7 @@ mod tests {
         update_meta(&mut meta, Some("codex"), &tail::Usage::default());
         assert_eq!(meta.context_pct, Some(25));
         assert_eq!(meta.model.as_deref(), Some("gpt-x"));
+        assert_eq!(meta.effort.as_deref(), Some("high"));
     }
 
     #[test]

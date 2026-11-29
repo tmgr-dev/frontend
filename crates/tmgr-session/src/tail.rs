@@ -25,6 +25,7 @@ pub struct Turn {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Usage {
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub context_tokens: Option<u64>,
     pub context_window: Option<u64>,
 }
@@ -140,6 +141,21 @@ pub fn meter(agent: Agent, v: &Value, usage: &mut Usage) {
                 (Some("turn_context"), _) => {
                     if let Some(model) = p["model"].as_str().filter(|m| !m.is_empty()) {
                         usage.model = Some(model.to_string());
+                    }
+                    if let Some(effort) = p["effort"].as_str().filter(|e| {
+                        matches!(
+                            *e,
+                            "none"
+                                | "minimal"
+                                | "low"
+                                | "medium"
+                                | "high"
+                                | "xhigh"
+                                | "max"
+                                | "ultra"
+                        )
+                    }) {
+                        usage.effort = Some(effort.to_string());
                     }
                 }
                 (Some("event_msg"), Some("token_count")) => {
@@ -398,6 +414,7 @@ mod tests {
             u,
             Usage {
                 model: Some("claude-b".into()),
+                effort: None,
                 context_tokens: Some(1100),
                 context_window: None,
             }
@@ -408,7 +425,7 @@ mod tests {
     fn codex_usage_comes_from_turn_context_and_token_count() {
         let mut u = Usage::default();
         let lines = [
-            json!({"type": "turn_context", "payload": {"model": "gpt-x"}}),
+            json!({"type": "turn_context", "payload": {"model": "gpt-x", "effort": "high"}}),
             json!({"type": "event_msg", "payload": {"type": "token_count", "info": null}}),
             json!({"type": "event_msg", "payload": {"type": "token_count", "info": {
                 "total_token_usage": {"input_tokens": 999999},
@@ -422,6 +439,7 @@ mod tests {
             u,
             Usage {
                 model: Some("gpt-x".into()),
+                effort: Some("high".into()),
                 context_tokens: Some(33450),
                 context_window: Some(258400),
             }
