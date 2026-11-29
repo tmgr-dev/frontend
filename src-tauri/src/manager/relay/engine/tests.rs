@@ -621,6 +621,7 @@ fn chat_validation_rejects_bad_ids_and_rooms() {
     user_turn: false,
     mention: None,
     poll: None,
+    secret_drop: None,
   };
   assert!(validate_chat(&m).is_ok());
   m.id = "m_short".into();
@@ -745,6 +746,7 @@ fn same_id_msg() -> ChatMessage {
     user_turn: false,
     mention: None,
     poll: None,
+    secret_drop: None,
   }
 }
 
