@@ -7,6 +7,7 @@
 	import AttachedFileList from '@/components/attachments/AttachedFileList.vue';
 	import AuthorBadge from '@/components/general/AuthorBadge.vue';
 	import MarkdownText from '@/components/general/MarkdownText.vue';
+	import { emphasizeMentions } from '@/utils/chatMentions';
 	import MemberAvatarLink from '@/components/general/MemberAvatarLink.vue';
 	import UserAvatar from '@/components/general/UserAvatar.vue';
 	import { Avatar } from '@/components/ui/avatar';
@@ -75,6 +76,7 @@
 		cursor_agent_id?: number | null;
 		cursor_message_id?: string | null;
 		cursor_message_type?: 'user_message' | 'assistant_message' | null;
+		mentions?: { kind: string; id: number }[];
 		reactions?: ReactionSummary[];
 		files?: AttachedFile[];
 		author?: {
@@ -89,9 +91,27 @@
 	interface Props {
 		taskId: number;
 		hideHeader?: boolean;
+		/** Workspace members, to show the people a comment mentions (TM-1136). */
+		members?: { id: number; name: string }[];
 	}
 
 	const props = defineProps<Props>();
+
+	const withMentions = (comment: {
+		message: string;
+		mentions?: { kind: string; id: number }[];
+	}) => {
+		const ids = new Set(
+			(comment.mentions ?? [])
+				.filter((m) => m.kind === 'user')
+				.map((m) => m.id),
+		);
+		if (!ids.size || !props.members?.length) return comment.message;
+		return emphasizeMentions(
+			comment.message,
+			props.members.filter((m) => ids.has(m.id)).map((m) => m.name),
+		);
+	};
 	const emit = defineEmits<{
 		(e: 'reload'): void;
 		(e: 'update:count', count: number): void;
@@ -580,7 +600,7 @@
 					</div>
 
 					<MarkdownText
-						:content="comment.message"
+						:content="withMentions(comment)"
 						:untrusted="isMachineAuthored(comment)"
 					/>
 
@@ -611,7 +631,7 @@
 						<div class="relative">
 							<button
 								type="button"
-								class="inline-flex h-6 w-6 items-center justify-center rounded-full text-ink-subtle opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface-hover hover:text-ink focus-visible:opacity-100"
+								class="inline-flex h-6 w-6 items-center justify-center rounded-full text-ink-subtle opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface-hover hover:text-ink focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
 								:class="{ 'opacity-100': reactionPickerFor === comment.id }"
 								:aria-label="$t('tasks.comments.addReaction')"
 								aria-haspopup="menu"

@@ -3,6 +3,297 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.227 — 2026-11-26
+
+- Manager chat: the chat history and sync state are now kept in an encrypted file in the app data folder instead of the keychain, so saving a long history takes milliseconds instead of up to a minute. Approving a device, pairing and sending no longer wait on it. Existing history moves over once on the first start, and the keychain copy is removed only after the file is checked.
+- Manager chat: the history keeps up to 20,000 messages (was 2,000). If the history file can't be read, it is set aside, not deleted, and the Manager shows a notice that the history was reset.
+
+## 0.9.226 — 2026-11-26
+
+- Manager: Add a device opens the pairing code right away again. It used to wait for the chat history to be saved to the keychain, which with a long history took longer than 15 seconds and ended in a timeout.
+
+## 0.9.225 — 2026-11-26
+
+- Manager: a slow or failing chat relay no longer freezes the Manager. Approving or revoking a device, confirming a device kind, joining with a code and resetting the chat identity now run without blocking rooms, history and the device list, and a relay error leaves the request in place to try again.
+
+## 0.9.224 — 2026-11-26
+
+- Manager: Add a device no longer stays on "Creating a pairing code…" when the chat relay is slow. Chat sync no longer holds pairing while it republishes device intros, and after 15 seconds the dialog shows an error with Try again.
+
+## 0.9.223 — 2026-11-26
+
+- Manager chat: every message now sits in its own bubble with the time under it; the author name and avatar show once above a run of messages, hovering a time shows the full date, and each day starts with a date chip.
+
+## 0.9.222 — 2026-11-26
+
+- Manager chat: a reply the manager posts and the same reply from its transcript no longer appear as two messages, even when the copies differ in bold text or have one extra short line. This needs tmgr CLI 1.0.196 and a restarted runner.
+
+## 0.9.221 — 2026-11-26
+
+- Manager chat shows Claude Code question pickers as poll cards that can be answered with a tap, for sessions on this computer and on paired machines. This needs tmgr CLI 1.0.195 or newer and a restarted runner.
+
+## 0.9.220 — 2026-11-26
+
+- Manager: links in chat messages are now readable in dark mode (themed color, underline, long URLs wrap).
+
+## 0.9.219 — 2026-11-26
+
+- Session chats again show the agent's replies when Claude Code agent teams or a nested `claude` write their own transcripts next to the session's: the bundled runner now follows the session's own conversation instead of the newest file.
+
+## 0.9.218 — 2026-11-25
+
+- Manager: the voice download and remove controls moved to the Voice tab; messages no longer show a Remove voice link under every reply.
+
+## 0.9.217 — 2026-11-25
+
+- Manager: Chat devices → Add device shows the QR code and pairing code even when "Run agents" is off on this computer. Before, chat sync never started without the local runner, so the dialog stayed empty.
+- Manager: while a pairing code is being created, the dialog says so. If it fails, it explains why and offers Try again.
+- Manager: with "Run agents" off, chat from your other machines' rooms still arrives here.
+
+## 0.9.216 — 2026-11-25
+
+- Manager: dangerous permission cards can be answered here with Touch ID. Set it up under Touch ID approvals in the Manager's Encryption tab, then run the shown `tmgr runner manager presence-keys approve` command on the runner host. One Touch ID prompt covers answers for 10 minutes; sleep, screen lock or switching users ends it. Needs tmgr CLI 1.0.192.
+- Touch ID approvals are not yet verified on real hardware. If an answer fails right after Touch ID, answer on the phone or in `tmgr attach`.
+- Manager: Copy on a message copies its text instead of "[object Object]", and the composer shrinks back after sending a long message.
+
+## 0.9.215 — 2026-11-25
+
+- Manager: when a runner is paired again on the same machine, the chat moves that machine's rooms to the new runner while the old runner's removal is still pending. Replies from the re-paired runner show up instead of a room conflict. Pairs with tmgr CLI 1.0.191.
+
+## 0.9.214 — 2026-11-25
+
+- Manager: a join approval from a runner or a terminal, and a device kind confirmation from a terminal, are refused. Approve `tmgr attach` terminals paired with `tmgr device pair` (tmgr CLI 1.0.190) here as before.
+
+## 0.9.213 — 2026-11-25
+
+- Manager: permission dialogs from your sessions show as cards in the chat. Safe cards can be answered here (Allow, Always allow, Deny); cards with a warning or danger flag say to answer on the phone or in `tmgr attach`. Expired cards offer Refresh. Needs tmgr CLI 1.0.189.
+
+## 0.9.212 — 2026-11-24
+
+- Manager: message receipts arrive in about 2 seconds instead of hanging for up to 15 seconds while an agent works. A re-paired runner takes over its machine, a removed runner no longer blocks chat, revoking a device works even if the cleanup is refused, and rate-limited sends retry after the time the server asks for. Codex sessions started without the sandbox now mirror their replies. Needs tmgr CLI 1.0.188.
+
+## 0.9.211 — 2026-11-24
+
+- Manager: knows the new "Terminal" device kind and shows it in Chat devices. Removals sent by a runner or terminal for another device are ignored; only a desktop, a phone or the device itself can remove a device. Needs tmgr CLI 1.0.187.
+
+## 0.9.210 — 2026-11-24
+
+- Manager: a message to a working agent is typed right away instead of waiting for its turn to end. It waits only for a dialog in the session, unsent text in the input box or earlier input still being typed, and the Manager shows that reason. Aider and sessions without a profile still wait while working: "Queued: this agent can't take input mid-turn, sends when its turn ends". OpenCode, Agy and Cursor Agent are not checked on a real session yet. Needs tmgr CLI 1.0.185.
+
+## 0.9.209 — 2026-11-24
+
+- Added: spawn cards that start a session without the sandbox now show a red "No sandbox" chip, so you can see it before you approve.
+- Fixed: a stale runner on another machine no longer blocks sending.
+- Added: the Manager shows "Device not trusted on <machine>, re-pair" when a machine refuses a message.
+- Fixed: the other machine's Manager room now shows delivery states.
+- Added: the Manager shows "Device revoke pending on <machine>" when a machine refuses a message because a device there is being revoked.
+
+## 0.9.208 — 2026-11-24
+
+- Fixed: Manager chat replies from a runner whose clock is more than 5 minutes ahead of this computer were silently dropped. Clocks may now differ by up to 31 days. For messages from this desktop to a runner with a different clock, also update the tmgr CLI to 1.0.180 and restart the runner.
+
+## 0.9.207 — 2026-11-23
+
+- Manager: a message waiting because the session's input box has unsent text now says "Waiting: the input box has unsent text" instead of "the agent is busy". Needs tmgr CLI 1.0.179.
+
+## 0.9.206 — 2026-11-23
+
+- Tray popover: AI Usage now sits right under the quick add field. The "Switch to" list shows at most 3 tasks, and titles without a ticket code start at the left edge.
+- Tray popover: two icon buttons left of "Open TMGR" open the Decisions window and the Manager chats window (the Decisions icon is hidden where Decisions are not available, for example on Windows). The items at the bottom stay as they were.
+
+## 0.9.202 — 2026-11-23
+
+- Added: attach files and photos in the Manager chat to a session on this machine (up to 25 MiB per file). The agent gets their paths in its turn. Sending files to a session on another machine is not supported yet. Needs tmgr CLI 1.0.177; with an older CLI the Manager says "Update tmgr on this machine to send files".
+
+## 0.9.201 — 2026-11-23
+
+- Fixed: a message from the Manager no longer fails for all your devices when the phone app has been in the background long enough for its relay queue to fill up. A desktop or phone with a full queue is skipped, and the others still get the message. For replies from sessions on other machines, also update the tmgr CLI to 1.0.176 and restart the runner.
+- Fixed: a Manager message to a session on another machine could stay in "Sending" for minutes. Sending no longer waits for the chat history to be saved or for incoming messages to be processed. If the relay does not answer within 30 seconds, the message shows as not sent, and retrying it does not create a duplicate.
+- Faster updates: while the Manager window is open, new messages and delivery states are checked every second.
+- A queued message now says why it waits (the agent is busy, a dialog is open, or the session prompt has not appeared yet).
+- Fixed: after a failed send, other devices no longer warn that messages may be missing, and later messages are not held back.
+
+## 0.9.200 — 2026-11-23
+
+- Fixed: messages in the Manager failed with "ts_ms is required with id" (0.9.199 regression).
+- Tray popover: at most 3 decision cards are shown, with a last item "Open Decisions" ("+N more" when there are more) that opens the Decisions window.
+- Decision notifications: the toast and the system notification have an "Open in Decisions" button, and clicking the notification opens the Decisions window on that card.
+- Decisions window: a copy button on every code block, quote and agent message; code without a language (or text/plaintext) wraps long lines.
+- Global hotkeys for Manager and Decisions are now set in Settings → Desktop → Keyboard shortcuts, with record, reset and on/off. New defaults are ⌥⇧M for Manager and ⌥⇧D for Decisions (Alt+Shift+M and Alt+Shift+D on Windows and Linux), because ⌘⇧M and ⌘⇧D clash with Warp, browsers and editors. A key taken by another app is shown in Settings. The tray and popover show the current keys.
+
+## 0.9.199 — 2026-11-23
+
+- Approvals: when a manager session wants to stop another session or type into it, an approval card appears ("Requested by session X", with the text for a send). Nothing happens until you approve it; Reject or expiry leaves the session as it is. Your own Stop and input work as before, without a card. Stop and send cards are approved on the desktop; the phone cannot approve them yet. Needs tmgr CLI 1.0.173 or newer; restart the runner after updating.
+- Manager window: a message you send to a session on another machine shows whether it is sending, was delivered (typed in or queued while the agent is busy) or was not delivered, with a short reason. Needs tmgr CLI 1.0.175 or newer on the receiving machine; older runners send no states, and the message looks as before.
+
+## 0.9.198 — 2026-11-23
+
+- Manager window: new Voice tab. Read replies aloud with your own voice program: an OpenAI-compatible speech server on this computer (a remote server only after an explicit switch and a confirmation) or a local command that turns text on standard input into a WAV file. Use "Test voice" to check it; errors stay visible and the next message uses the next voice. Guide: docs/tts-external.md ("How to use Silero locally"). Nothing from Silero is bundled.
+- Manager window: Russian messages can be read by a natural Piper voice (Denis, about 64 MB, downloaded once after you click "Download Russian voice"). Pronunciation uses built-in rules, so no word is skipped. Order of voices: external voice, Piper for the message language, system voice.
+
+## 0.9.197 — 2026-11-23
+
+- Manager window: each accepted leader machine has an "Allow asks from <name>" switch. When it is on, `@` mentions from that leader can reach this machine's manager chat. The desktop can only turn it off; turning it on needs `tmgr chat remote allow-ask` with the follower PIN. Needs tmgr CLI 1.0.172 or newer; restart the runner after updating.
+
+## 0.9.196 — 2026-11-23
+
+- Manager window: English agent messages can be read aloud by a natural Piper voice. Press Speak on a message, then choose "Download English voice" (about 23 MB, downloaded once after you click, speech is generated on this device). Without the voice, or for Russian, the system voice is used as before. The voice can be removed from the same place.
+- Manager window: the activity under a reply lists each tool call with details (secrets are masked). Needs tmgr CLI 1.0.168 or newer.
+- Manager window: messages from your own paired desktop or phone reach an unrestricted manager chat. Needs tmgr CLI 1.0.169 or newer.
+
+## 0.9.195 — 2026-11-23
+
+- Manager window: type `@` in the composer to ask another local chat a question. The answer comes back under your question with its status. "Add to context" passes it to your agent as data, and bypass, no-sandbox and manager chats ask you to confirm first. Needs CLI 1.0.167 or newer; restart the runner after updating.
+
+## 0.9.194 — 2026-11-23
+
+- Manager window: messages you type into a Claude Code session show as yours in the chat list preview ("You: ...") and no longer count as new messages in the open chat.
+
+## 0.9.193 — 2026-11-23
+
+- Manager window: spawn cards from the local manager have Approve, Edit and Reject buttons. Edit lets you change the folder, permissions, name and task; the runner then issues a new card for you to approve. Needs tmgr CLI 1.0.165 or newer; with an older CLI the buttons are disabled and say to update it.
+- Manager window: a card that was approved but whose session failed to start shows "Failed" after a reload instead of "Rejected".
+
+## 0.9.192 — 2026-11-22
+
+- Manager window: below 1100 px the chat no longer leaves an empty column where the right panel was.
+- Manager window: search filters that are not available yet can be reached with the keyboard and read out their hint, and the machine, agent and filter groups have names for screen readers.
+- Manager window: the session and machine counts in the header are translatable.
+
+## 0.9.191 — 2026-11-22
+
+- Manager window: the right panel shows hierarchy cards for the Manager, its sessions and linked sub-managers, with session details next to them.
+- Manager window: the header shows who is in the room, there is a status bar at the bottom, the composer placeholder fits the selected session, and slash commands show an argument hint.
+- Manager window: the New session dialog has a This Mac / linked machine switch, agent chips, No sandbox and Bypass permissions toggles with warnings, and templates for the first prompt. Search has filter chips, an "N results in M chats" line and a privacy note. Starting a session from the dialog is still not available.
+
+## 0.9.190 — 2026-11-22
+
+- Manager window: approval cards show what exactly is being asked. A shield title says what the Manager wants to do, red and amber chips warn about actions that cannot be undone or that bypass permissions, a table lists the machine, target, effect and undo, and an Exact payload block shows the request as it is signed. Cards for stopping a session and for a session asking to type into another one use the same layout. After the decision the card collapses to Approved, Rejected or Expired. Approval itself still happens on your phone.
+
+## 0.9.189 — 2026-11-22
+
+- Manager window: the sidebar now reads like a control room. It is titled "Agents", session rows show the agent and task, the context as used / max with a percent, a Bypass chip for sessions without restrictions, and an orange unread count. Under Pinned there are counters of working, waiting and failed sessions, and a "Needs you" list that jumps to a session waiting for you or failed.
+
+## 0.9.188 — 2026-11-22
+
+- Manager window: a "Connect follower machines" button adds the machines this computer reaches over `tmgr link` to the manager chat in one click. Each follower then shows up with its sub-manager and sessions on the desktop and the phone. Needs `tmgr` CLI 1.0.162 or later on this computer and on each follower.
+- Manager window: a follower whose link scope does not allow chat enrolment is named, with the `tmgr link scope` command to run on it.
+
+## 0.9.187 — 2026-11-22
+
+- Manager window: while an agent works, a live line under the chat shows the tool it is using now, and each finished reply has a "Tools used" list. This stays on this computer: nothing goes to the relay or the server, and it only works while transcript reading is allowed for the chat. Needs runner 1.0.164 or newer.
+
+## 0.9.186 — 2026-11-22
+
+- Manager window: a local chat header has a menu with Stop, Force stop and Delete. Stop interrupts the agent and waits for it to exit, Force stop kills it, and Delete removes an exited session from the runner. Both ask for confirmation, and neither is offered for the Manager session or for chats on other computers.
+
+## 0.9.185 — 2026-11-22
+
+- Manager window: a session's header shows which agent and model it runs, for example "Claude Code · opus". It appears once the session has reported a model, and needs runner 1.0.163 or newer.
+
+## 0.9.184 — 2026-11-22
+
+- Manager window: this computer's runner is paired with the manager chat automatically on first open (a notice says so, and you can revoke it in Devices). Needs `tmgr` CLI 1.0.160 or later.
+- Manager window: the chat list groups rooms by machine: the main machine's manager and sessions first, then each follower machine with its sub-manager and sessions.
+- Manager window: a banner names the devices that block new runner joins when the gate is closed.
+
+## 0.9.183 — 2026-11-22
+
+- Manager window: Exo 2 bold and extra-bold and JetBrains Mono now ship with the app. Tables, quotes and code blocks in messages are styled in light and dark, and new messages flash briefly (off with reduced motion).
+
+## 0.9.182 — 2026-11-22
+
+- Manager window: a Speak button under agent replies reads the message aloud with the system voice (Russian or English), press again to stop. Code blocks are skipped, text never leaves the device.
+- Manager window: the model switcher lists the models your installed Codex, agy and opencode report, instead of a fixed list.
+
+## 0.9.181 — 2026-11-22
+
+- Manager window: a message sent while the agent is busy now waits in a queue and shows "Queued" with a Cancel button, instead of the "busy" error. It is typed when the agent is back at its prompt.
+- Manager window: when a message cannot be delivered, the chat says the real reason.
+
+## 0.9.180 — 2026-11-22
+
+- Manager window: a chat opens at its last message and stays at the bottom while new messages arrive.
+- Manager window: when you have scrolled up, a floating "↓" button shows how many new messages arrived and jumps to the bottom.
+- Manager window: older messages load as you scroll to the top without jumping the view.
+
+## 0.9.179 — 2026-11-22
+
+- Manager window: every code block and quote in agent messages has a Copy button that copies only that block's text.
+
+## 0.9.178 — 2026-11-22
+
+- Manager window: the model switcher now offers Fable and shows versions (Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5).
+- Manager window: the Codex model list is updated to the current models.
+
+## 0.9.177 — 2026-11-22
+
+- Manager window: the window can be moved by dragging the top bars (the chat header, the sessions header and the panel tabs).
+- Manager window: drag the inner edge of the left and right panels to resize them; the widths are remembered, a double click on the edge resets the width, and the chat keeps at least 400 px.
+- Manager window: the session list can be sorted by the latest message ("Recent"); the choice is remembered and the list does not jump while the pointer is over it.
+- Manager window: replies the manager writes in its terminal now show in the pinned Manager chat, and the manager has no second room in the list (needs tmgr 1.0.157).
+
+## 0.9.176 — 2026-11-22
+
+- Manager window: an unrestricted manager (started with `tmgr manager start --unrestricted`: no sandbox, bypass mode) shows an "Unrestricted" badge in the chat header (needs tmgr 1.0.155).
+
+## 0.9.174 — 2026-11-21
+
+- Manager window: a spawn card from the manager shows what it wants to start and its state: waiting for approval on your phone, approved, started (with the session id), or closed with the reason. Approval happens on the phone only; the desktop has no approve button. Cards show only in rooms of this machine.
+- Manager window: a session chat now shows what you typed into the session, labelled "You" and drawn like your own messages, next to what the agent said (needs tmgr 1.0.150 or later).
+
+## 0.9.173 — 2026-11-21
+
+- Manager window: Chat devices now has "Add device" (shows a join code as a QR and text that works once and expires in 10 minutes, so a phone can scan it and you approve it here) and "Enter code from phone" (paste the code the phone shows).
+- Manager window: a phone's join request and its approval now show up right away instead of only after another action.
+- Manager window: a device that is waiting for approval is shown as Pending and can try a different code. It refuses its own code, and closing the dialog burns an unused code.
+
+## 0.9.172 — 2026-11-21
+
+- Manager window: clicking a session in the list now opens it (before, only the Manager chat could be selected).
+- Manager window: the list of sessions refreshes by itself every few seconds and when the window gets focus, so new sessions show up.
+- Manager window: empty session chats and an empty session list now explain what you are looking at.
+
+## 0.9.171 — 2026-11-21
+
+- Tray popover: the Today block shows up to 5 entries with a "Go to routines" button. AI usage now lists Claude and Codex with their 5-hour and weekly windows, plan and reset times, and the popover is taller (it scrolls on small screens).
+- Tray popover: "Switch to" and Stop keep the popover open so you see the timer change, and TMGR no longer jumps to the front when the popover closes. The popover's odd outer edge is gone (no system shadow or border around the window).
+- Tray: the menu bar icon is now the TMGR logo.
+- Toasts: every toast has a close button and disappears after 10 seconds with a visible countdown that pauses while the pointer is over it. Expired decisions stay in the tray popover. The idle-timer prompt stays until you answer it.
+
+## 0.9.170 — 2026-11-21
+
+- Tray: the popover now opens on the screen where you clicked the icon (it used to jump to the main screen on multi-monitor Macs), and it is wider (400 px).
+
+## 0.9.169 — 2026-11-21
+
+- Tray: clicking the menu bar (macOS) or tray (Windows) icon now opens a TMGR popover instead of the native menu: quick add, running timers with Stop, open Decisions you can answer in place, Switch to, Today, machines and sessions, Do Not Disturb, AI usage limits, plugin sections and Quit. Linux keeps the native menu.
+- Notifications: decisions, a running timer left idle, finished agents and AI limits at 95% or more appear as TMGR's own toasts in the top-right corner (max 2 shown, "+N more"). They follow TMGR Do Not Disturb (decisions used to ignore it) and skip fullscreen apps. Missed ones stay in the tray popover. Linux keeps system notifications.
+
+## 0.9.168 — 2026-11-21
+
+- Manager chat: a runner (CLI 1.0.144, `tmgr chat join`) can join your chat. The join code this desktop shows now carries its device kind (v2), and a runner is admitted only after every desktop and phone in the chat has updated. A runner never vouches for other devices and cannot author owner messages.
+- Chat trust: devices vouch for each other with signed introductions that name the device kind. When trusted devices disagree on a kind and one says runner, the device is treated as a runner; a desktop versus phone disagreement keeps the known kind and raises an alert. Removing a device only ever removes trust, it never adds any.
+- Devices panel: a device whose kind is unknown stays trusted but cannot vouch or send owner messages until you confirm its kind (desktop or phone) here. Kind conflicts and unstable trust show as alerts.
+- Update all your devices (desktop and mobile apps): devices on older app versions do not see newly added devices until they update. Needs the phone app update 1.21.0 (OTA 18).
+
+## 0.9.167 — 2026-11-21
+
+- Manager: new Manager window (tray menu or Cmd/Ctrl+Shift+M). A pinned Manager room and a chat per session with context size, markdown, attachments, reply and quote, a `/` command menu, on-device search and Decisions cards inline. Chats sync end-to-end encrypted through the relay between this desktop and your phone; adding or removing a device needs confirmation on an already trusted device. Needs backend 0.0.315 and CLI 1.0.141.
+- Correction: 0.9.166 needs CLI 1.0.141, not 1.0.140.
+
+## 0.9.166 — 2026-11-21
+
+- Decisions: an agent can ask before it posts a comment, creates a task, opens a pull request or pushes a tag (`tmgr propose`, agent tool `propose_action`). The window shows exactly what will happen; you can edit the text, approve or reject with a reason. Only the approved content runs, from this desktop, and the agent gets the link or the reason back. Needs CLI 1.0.140. Phone approval of these cards comes later.
+
+## 0.9.165 — 2026-11-21
+
+- Plugins: cloud plugins now receive task events (`task.created`, `task.updated`, `task.deleted`) from changes made on other clients. A plugin never receives the events of its own writes, including writes it made on a colleague's client.
+
+## 0.9.164 — 2026-11-21
+
+- Decisions: `tmgr decisions answers` and the agent tool `find_answers` now return every chosen option with its label and note (`choices`), next to the first pick in `choice`. Needs CLI 1.0.139 to read them.
+
 ## 0.9.163 — 2026-11-21
 
 - Decisions: answers from the phone can pick several options and add a note to each. The window shows every chosen option with its note.

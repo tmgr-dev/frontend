@@ -295,6 +295,9 @@ pub struct AskArgs {
     /// A patch to show, [LABEL=]FILE or - for stdin (repeatable, 1 MiB in total)
     #[arg(long = "patch", value_name = "[LABEL=]FILE|-")]
     pub patches: Vec<String>,
+    /// A code block to show, [NAME[:START]=]FILE or - for stdin (64 KiB)
+    #[arg(long = "code", value_name = "[NAME[:START]=]FILE|-")]
+    pub code: Option<String>,
     /// Commit: URL or owner/repo@SHA (7 to 40 hex digits) (repeatable)
     #[arg(long = "commit", value_name = "URL|OWNER/REPO@SHA")]
     pub commits: Vec<String>,
@@ -327,6 +330,18 @@ pub const ASK_HELP: &str = "Several repositories and patches
   --patch [LABEL=]FILE or - (stdin, once) shows text you hold, without a repository. Up to 8
   patches and 1 MiB in all; a bigger card is refused, never cut.
 
+Code and answers
+  --code [NAME[:START]=]FILE or - (stdin, once, not together with a stdin --patch) shows one code
+  block. NAME is the file name shown above the code; name it like the source file so the owner
+  sees the language (default: the file's own name, or \"code\" for stdin, so give stdin a name
+  with an extension: src/a.rs=-). START is the number of the first line (default 1). At most
+  64 KiB; a bigger block is refused, never cut. A later reply cannot change the code block;
+  resend the card with --key or --replaces.
+  On a card with 2 or more options the owner may tick several options and add a note to each;
+  there is no flag for it and no way to force a single pick. choice is only the first pick, so
+  read choices (every pick with its label and note; `tmgr decisions answers` prints them as
+  Choices). A desktop or phone that is not updated returns choice and note only.
+
 Links
   --pr, --commit, --tag take a URL or owner/repo#123, owner/repo@SHA, owner/repo@TAG
   (GitHub). --link takes [LABEL=]URL. Only http and https URLs are accepted, and --pr, --task
@@ -346,3 +361,110 @@ Resending
   Blocks until the owner answers. If the desktop is not running, the card is queued, a warning
   is printed and the wait continues until the desktop starts; --timeout SECS ends the wait with
   exit 8 and the card stays queued.";
+
+#[derive(Args)]
+pub struct ProposeWait {
+    /// Print the card id and return at once instead of waiting for the owner
+    #[arg(long)]
+    pub no_wait: bool,
+    /// Give up waiting after this many seconds (exit 8, card stays open)
+    #[arg(long, value_name = "SECS")]
+    pub timeout: Option<u64>,
+}
+
+#[derive(Args)]
+pub struct ProposeCommentArgs {
+    /// Task key (TM-12) or id (#8974)
+    #[arg(long, value_name = "REF")]
+    pub task: String,
+    /// The comment text
+    #[arg(long, value_name = "TEXT", required_unless_present = "text_file")]
+    pub text: Option<String>,
+    /// Read the comment text from FILE, or - for stdin
+    #[arg(long, value_name = "FILE", conflicts_with = "text")]
+    pub text_file: Option<String>,
+    #[command(flatten)]
+    pub wait: ProposeWait,
+}
+
+#[derive(Args)]
+pub struct ProposeTaskArgs {
+    /// Workspace id or code
+    #[arg(long, value_name = "ID|CODE")]
+    pub workspace: String,
+    /// Task title
+    #[arg(long, value_name = "TEXT")]
+    pub title: String,
+    /// Task description
+    #[arg(long, value_name = "TEXT", default_value = "")]
+    pub description: String,
+    /// Project category id
+    #[arg(long, value_name = "ID")]
+    pub category: Option<u64>,
+    /// Status id
+    #[arg(long, value_name = "ID")]
+    pub status: Option<u64>,
+    #[command(flatten)]
+    pub wait: ProposeWait,
+}
+
+#[derive(Args)]
+pub struct ProposePrArgs {
+    /// Title of the pull request
+    #[arg(long, value_name = "TEXT")]
+    pub title: String,
+    /// Body of the pull request
+    #[arg(long, value_name = "TEXT", default_value = "")]
+    pub body: String,
+    /// Head branch (default: the current branch); it must already be pushed
+    #[arg(long, value_name = "BRANCH")]
+    pub branch: Option<String>,
+    /// Base branch (default: the default branch of origin)
+    #[arg(long, value_name = "BRANCH")]
+    pub base: Option<String>,
+    /// Git repository (default: the current directory)
+    #[arg(long, value_name = "DIR")]
+    pub repo_dir: Option<String>,
+    #[command(flatten)]
+    pub wait: ProposeWait,
+}
+
+#[derive(Args)]
+pub struct ProposeTagArgs {
+    /// Tag name
+    #[arg(long, value_name = "NAME")]
+    pub name: String,
+    /// Revision to tag (default: HEAD); it must be on a remote branch
+    #[arg(long, value_name = "REV")]
+    pub target: Option<String>,
+    /// Git repository (default: the current directory)
+    #[arg(long, value_name = "DIR")]
+    pub repo_dir: Option<String>,
+    #[command(flatten)]
+    pub wait: ProposeWait,
+}
+
+#[derive(Subcommand)]
+pub enum ProposeCmd {
+    /// Propose a comment on a task
+    Comment(ProposeCommentArgs),
+    /// Propose a new task
+    Task(ProposeTaskArgs),
+    /// Propose a GitHub pull request for a pushed branch
+    Pr(ProposePrArgs),
+    /// Propose a GitHub release tag
+    Tag(ProposeTagArgs),
+}
+
+pub const PROPOSE_HELP: &str = "The action runs only if the owner approves it in the TMGR desktop app, from the exact payload the owner saw
+or edited. Nothing is queued: with the desktop closed or too old the command fails.
+
+Exit codes
+  0   approved and done (prints the url or sha; \"edited by the owner\" when the owner changed it)
+  8   no answer yet (--timeout, or --no-wait with the card id printed)
+  11  rejected (prints the reason)
+  12  approved but the action failed or is only partly done (prints the error)
+  13  the owner dismissed the card
+  2   refused before sending: invalid input, branch not pushed, desktop too old
+  7   the desktop is not running
+With --json the final event is printed (approved, result and the owner's note included).";

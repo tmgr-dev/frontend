@@ -138,6 +138,7 @@
 		closePagesImport,
 		pagesImportRequest,
 	} from '@/composable/usePagesMarkdownIo';
+	import { useDecisionActions } from '@/composable/useDecisionActions';
 	import { useDecisionTaskComments } from '@/composable/useDecisionTaskComments';
 	import { useRunningTimerSync } from '@/composable/useRunningTimerSync';
 	import {
@@ -224,6 +225,7 @@
 				installNavHistory(router, store);
 				useNavHistoryInputs();
 				useDecisionTaskComments(() => store.getters.isLoggedIn);
+				useDecisionActions(() => store.getters.isLoggedIn);
 			}
 			if (!isDetachedWindow && desktopWindowLabel() !== 'quick-add') {
 				const reloadActiveTasks = () =>
@@ -266,8 +268,10 @@
 		},
 		computed: {
 			shownActiveTasks() {
+				// Running timers span workspaces: only a personal hide empties the list. A workspace with the timer off
+				// (TM-1141) must not take away the stop control of a timer running in another one.
 				return visibleActiveTasks(
-					(key) => this.$store.getters['featureToggles/isFeatureEnabled'](key),
+					(key) => !this.$store.getters['featureToggles/isHiddenByMe'](key),
 					this.activeTasks,
 				);
 			},

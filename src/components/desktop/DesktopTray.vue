@@ -72,6 +72,8 @@
 		syncActivity,
 	} from '@/utils/activityHints';
 	import { isDndActive, setDnd } from '@/utils/dnd';
+	import { useRunner } from '@/runner/store';
+	import { agentFinishedToasts, pushToast } from '@/utils/toastTriggers';
 	import {
 		decideGitTrack,
 		loadGitTrackFolders,
@@ -80,6 +82,11 @@
 		unwatchGitTrack,
 	} from '@/utils/gitTrack';
 	import { showSurface } from '@/utils/moduleSurfaces';
+	import {
+		completeTodayRoutine,
+		createQuickTask,
+		startPopoverFeed,
+	} from '@/utils/popoverFeed';
 	import { openTaskPreferringWindow } from '@/utils/openTaskInWorkspace';
 	import {
 		computed,
@@ -137,6 +144,7 @@
 			const away = ref(null);
 			const unlisteners = [];
 			let unmounted = false;
+			let feed = null;
 			let userSubscription = null;
 			let subscribedUserId = null;
 
@@ -160,6 +168,7 @@
 					pluginSections: pluginTraySections(),
 					trayTitle: pluginState.trayTitle,
 				});
+				feed?.refresh();
 			};
 
 			watch(() => props.tasks, sync, { deep: true });
@@ -263,6 +272,67 @@
 					reloadActiveTasks();
 				}
 			};
+
+			const onPopoverQuickAdd = async ({ title }) => {
+				if (!title?.trim()) return;
+				try {
+					await createQuickTask(store, title);
+					toast({ title: t('desktop.popover.quickAddDone') });
+				} catch (error) {
+					console.error('popover quick add failed', error);
+					toast({
+						title: t('desktop.popover.quickAddFailed'),
+						variant: 'destructive',
+					});
+				}
+				sync();
+			};
+
+			const onPopoverRoutineDone = async ({ id }) => {
+				try {
+					await completeTodayRoutine(id);
+				} finally {
+					feed?.refresh();
+				}
+			};
+
+			const openFromPopover = async (path) => {
+				await showWindow();
+				await router.push(path);
+			};
+
+			const onToastAction = async ({ kind, actionId, data }) => {
+				if (kind === 'idle') {
+					if (actionId === 'stop' || actionId === 'stop-at') await stopAll();
+					return;
+				}
+				if (actionId === 'open-task' && data?.taskId) {
+					await openTaskPreferringWindow(
+						{ taskId: data.taskId, workspaceId: data.workspaceId },
+						store,
+						router,
+						showWindow,
+					);
+				}
+			};
+
+			const runner = useRunner();
+			let knownSessions = null;
+			watch(
+				() => runner.sessions.value,
+				(sessions) => {
+					const { toasts, next } = agentFinishedToasts(
+						knownSessions ?? new Map(),
+						sessions,
+						Date.now(),
+					);
+					const first = knownSessions === null;
+					knownSessions = next;
+					if (first) return;
+					toasts.forEach((item) => void pushToast(item));
+				},
+				{ deep: true },
+			);
 
 			const subscribe = (userId) => {
 				if (userSubscription && subscribedUserId) {
@@ -371,8 +441,26 @@
 			);
 
 			onMounted(async () => {
+				feed = startPopoverFeed({ store, recent: () => recent.value });
 				const { listen } = await import('@tauri-apps/api/event');
 				unlisteners.push(
+					await listen('popover://quick-add', safely(onPopoverQuickAdd)),
+					await listen('popover://routine-done', safely(onPopoverRoutineDone)),
+					await listen('popover://open-usage', () =>
+						openFromPopover('/ai-usage').catch((error) =>
+							console.error('popover open-usage failed', error),
+						),
+					),
+					await listen('popover://open-routines', () =>
+						openFromPopover('/routines').catch((error) =>
+							console.error('popover open-routines failed', error),
+						),
+					),
+					await listen('popover://open-runner', () =>
+						openFromPopover('/settings?tab=experimental').catch((error) =>
+							console.error('popover open-runner failed', error),
+						),
+					),
 					await listen('tray://open', ({ payload }) =>
 						openTaskPreferringWindow(payload, store, router, showWindow),
 					),
@@ -385,6 +473,7 @@
 						gitQueue = gitQueue.then(() => safely(onGitBranch)(event));
 					}),
 					await listen('tray://dnd', ({ payload }) => setDnd(payload)),
+					await listen('toast://action', safely(onToastAction)),
 					await listen('idle://returned', async (event) => {
 						reloadActiveTasks();
 						if (!props.tasks.length) return;
@@ -412,6 +501,8 @@
 
 			onBeforeUnmount(() => {
 				unmounted = true;
+				feed?.stop();
+				feed = null;
 				unlisteners.forEach((unlisten) => unlisten());
 				subscribe(null);
 				pushTrayState({ running: [], recent: [] });

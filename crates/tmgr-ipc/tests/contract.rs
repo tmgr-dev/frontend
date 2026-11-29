@@ -137,6 +137,7 @@ fn origin() -> Origin {
 
 fn session_info() -> SessionInfo {
     SessionInfo {
+        manager: false,
         team: None,
         agent_session_id: None,
         limit: None,
@@ -243,9 +244,12 @@ fn handshake_messages() {
 #[test]
 fn requests_and_responses() {
     let run = RunCreateReq {
+        manager: false,
         team: None,
         finish_marker: false,
         parent_session: None,
+        spawn_card: None,
+        prompt: None,
         clones: Vec::new(),
         profile: "codex".into(),
         task: Some(TASK),
@@ -639,6 +643,7 @@ fn method_params_and_results() {
     golden(
         "session_info_notask",
         &SessionInfo {
+            manager: false,
             team: None,
             agent_session_id: None,
             limit: None,
@@ -917,6 +922,52 @@ fn checkpoint_types_round_trip_and_off_sessions_stay_unchanged() {
 }
 
 #[test]
+fn spawn_decide_params_and_result_are_pinned() {
+    assert_eq!(method::SPAWN_DECIDE, "spawn.decide");
+    assert_eq!(caps::SPAWN_DECIDE_V1, "spawn_decide.v1");
+    let approve: SpawnDecideParams = serde_json::from_value(
+        json!({"card_id": "card_1", "req_sha256": "ab", "decision": "approve"}),
+    )
+    .unwrap();
+    assert_eq!(approve.decision, SpawnDecision::Approve);
+    assert!(approve.edit.is_none());
+    assert_eq!(
+        serde_json::to_value(&approve).unwrap(),
+        json!({"card_id": "card_1", "req_sha256": "ab", "decision": "approve"})
+    );
+    let edit: SpawnDecideParams = serde_json::from_value(json!({
+        "card_id": "card_1", "req_sha256": "ab", "decision": "edit",
+        "edit": {"cwd": "/w", "mode": "ask", "name": "n"}
+    }))
+    .unwrap();
+    let e = edit.edit.unwrap();
+    assert_eq!(
+        (e.cwd.as_str(), e.mode.as_str(), e.name.as_deref()),
+        ("/w", "ask", Some("n"))
+    );
+    assert!(e.task.is_none());
+    for bad in [
+        json!({"card_id": "c", "req_sha256": "ab", "decision": "maybe"}),
+        json!({"card_id": "c", "req_sha256": "ab", "decision": "reject", "extra": 1}),
+        json!({"card_id": "c", "req_sha256": "ab", "decision": "edit", "edit": {"cwd": "/w", "mode": "ask", "x": 1}}),
+        json!({"card_id": "c", "decision": "reject"}),
+    ] {
+        assert!(serde_json::from_value::<SpawnDecideParams>(bad).is_err());
+    }
+    assert_eq!(
+        serde_json::to_value(SpawnDecideResult {
+            state: "edited".into(),
+            card_id: Some("card_2".into()),
+            exp_ms: Some(9),
+        })
+        .unwrap(),
+        json!({"state": "edited", "card_id": "card_2", "exp_ms": 9})
+    );
+    let plain: SpawnDecideResult = serde_json::from_value(json!({"state": "approved"})).unwrap();
+    assert!(plain.card_id.is_none() && plain.exp_ms.is_none());
+}
+
+#[test]
 fn constants_are_pinned() {
     assert_eq!(PROTO_VERSION, 1);
     assert_eq!(
@@ -959,7 +1010,20 @@ fn constants_are_pinned() {
             "permission_cards.v1",
             "team.workers.v1",
             "team.multi.v1",
-            "profiles_login_check.v1"
+            "profiles_login_check.v1",
+            "chat.v1",
+            "manager.v1",
+            "run_prompt.v1",
+            "handoff.v1",
+            "switch.v1",
+            "spawnauth.v1",
+            "object_exempt.v1",
+            "manager.unrestricted.v1",
+            "chat.activity.v1",
+            "spawn_decide.v1",
+            "chat.mention.v1",
+            "manager.remote_policy.v1",
+            "chat.blob.v1"
         ]
     );
     let methods = [
@@ -989,6 +1053,9 @@ fn constants_are_pinned() {
         method::TRUST_LIST,
         method::TRUST_ADD,
         method::TRUST_REMOVE,
+        method::OBJECTS_ALLOW,
+        method::OBJECTS_DENY,
+        method::OBJECTS_LIST,
         method::AUTOPILOT_START,
         method::AUTOPILOT_STATUS,
         method::AUTOPILOT_CONTROL,
@@ -1024,6 +1091,9 @@ fn constants_are_pinned() {
             "trust.list",
             "trust.add",
             "trust.remove",
+            "objects.allow",
+            "objects.deny",
+            "objects.list",
             "autopilot.start",
             "autopilot.status",
             "autopilot.control",
@@ -1033,6 +1103,39 @@ fn constants_are_pinned() {
     );
     assert_eq!(CLIENT_CLI, "cli");
     assert_eq!(CLIENT_WORKER, "worker");
+}
+
+#[test]
+fn an_exempt_folder_without_stale_is_not_stale_and_unknown_fields_are_ignored() {
+    let f: ExemptFolder = serde_json::from_value(
+        json!({"path": "/w", "dev": 1, "ino": 2, "birth_ns": 5, "fsid": 6, "added_ms": 3, "measured_ms": 4, "future": 1}),
+    )
+    .unwrap();
+    assert!(!f.stale);
+    assert_eq!(
+        (f.dev, f.ino, f.birth_ns, f.fsid, f.added_ms, f.measured_ms),
+        (1, 2, 5, 6, 3, 4)
+    );
+}
+
+#[test]
+fn objects_allow_params_carry_the_full_folder_identity() {
+    let q = ObjectsAllowParams {
+        path: "/w".into(),
+        dev: 1,
+        ino: 2,
+        birth_ns: 5,
+        fsid: 6,
+        measured_ms: 4,
+    };
+    assert_eq!(
+        serde_json::to_value(&q).unwrap(),
+        json!({"path": "/w", "dev": 1, "ino": 2, "birth_ns": 5, "fsid": 6, "measured_ms": 4})
+    );
+    assert!(serde_json::from_value::<ObjectsAllowParams>(
+        json!({"path": "/w", "dev": 1, "ino": 2, "measured_ms": 4})
+    )
+    .is_err());
 }
 
 #[test]
@@ -1057,7 +1160,7 @@ fn unknown_fields_are_ignored_everywhere() {
     let Handshake::Welcome(w) = serde_json::from_value(welcome).unwrap() else {
         panic!("welcome expected");
     };
-    assert_eq!(w.caps.len(), 38);
+    assert_eq!(w.caps.len(), 51);
 
     let mut push = fixture("screen_push_diff");
     push["future"] = json!(1);
@@ -1553,9 +1656,12 @@ fn finish_marker_defaults_to_false_and_is_omitted_when_false() {
 
 fn full_req() -> RunCreateReq {
     RunCreateReq {
+        manager: false,
         team: None,
         finish_marker: false,
         parent_session: None,
+        spawn_card: None,
+        prompt: None,
         permission_cards: false,
         profile: "claude".into(),
         task: Some(TaskRef {
@@ -1592,6 +1698,7 @@ fn full_req() -> RunCreateReq {
 
 fn full_info() -> SessionInfo {
     SessionInfo {
+        manager: false,
         team: None,
         agent_session_id: None,
         limit: None,
@@ -1713,4 +1820,110 @@ fn an_assignment_is_hashed_only_when_present_and_is_size_limited() {
     assert!(b.validate().is_err());
     b.assignment = None;
     assert_eq!(b.sha256(), base);
+}
+
+#[test]
+fn switch_method_cap_and_shapes() {
+    assert_eq!(method::SESSIONS_SWITCH, "sessions.switch");
+    assert_eq!(caps::SWITCH_V1, "switch.v1");
+    assert_eq!(caps::ALL[caps::ALL.len() - 9], caps::SWITCH_V1);
+    let req = SwitchReq {
+        session: "s_aaaaaaaaaa".into(),
+        to: "codex".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(&req).unwrap(),
+        json!({"session": "s_aaaaaaaaaa", "to": "codex"})
+    );
+    let resp = SwitchResp {
+        new_session: session_info(),
+        packet_id: "h_1".into(),
+        warnings: vec!["w".into()],
+    };
+    let back: SwitchResp = serde_json::from_value(serde_json::to_value(&resp).unwrap()).unwrap();
+    assert_eq!(back, resp);
+    let bare = json!({"new_session": session_info(), "packet_id": "h_1"});
+    assert!(serde_json::from_value::<SwitchResp>(bare)
+        .unwrap()
+        .warnings
+        .is_empty());
+}
+
+#[test]
+fn manager_unrestricted_shape_hides_the_pin() {
+    assert_eq!(method::MANAGER_UNRESTRICTED, "manager.unrestricted");
+    assert_eq!(caps::MANAGER_UNRESTRICTED_V1, "manager.unrestricted.v1");
+    let req: ManagerUnrestrictedReq = serde_json::from_value(serde_json::json!({
+        "run": {"profile": "claude-code", "cwd": "/w", "manager": true},
+        "pin": "493817"
+    }))
+    .unwrap();
+    assert_eq!(req.pin, "493817");
+    assert!(!format!("{req:?}").contains("493817"));
+    let extra = serde_json::from_value::<ManagerUnrestrictedReq>(serde_json::json!({
+        "run": {"profile": "claude-code", "cwd": "/w"},
+        "pin": "493817",
+        "yes": true
+    }));
+    assert!(extra.is_err());
+}
+
+#[test]
+fn manager_remote_policy_shapes() {
+    assert_eq!(method::MANAGER_REMOTE_POLICY, "manager.remote_policy");
+    assert_eq!(
+        method::MANAGER_REMOTE_POLICY_SET,
+        "manager.remote_policy_set"
+    );
+    assert_eq!(caps::MANAGER_REMOTE_POLICY_V1, "manager.remote_policy.v1");
+    let set: RemotePolicySetReq =
+        serde_json::from_value(json!({"leader": "mac-1", "ask": true})).unwrap();
+    assert_eq!(set.leader, "mac-1");
+    assert!(set.ask);
+    assert_eq!(set.pin, None);
+    let with_pin: RemotePolicySetReq =
+        serde_json::from_value(json!({"leader": "mac-1", "ask": true, "pin": "hunter2hunter2"}))
+            .unwrap();
+    assert_eq!(with_pin.pin.as_deref(), Some("hunter2hunter2"));
+    assert!(!format!("{with_pin:?}").contains("hunter2"));
+    assert_eq!(
+        serde_json::to_value(&set).unwrap(),
+        json!({"leader": "mac-1", "ask": true})
+    );
+    assert!(serde_json::from_value::<RemotePolicySetReq>(
+        json!({"leader": "mac-1", "ask": true, "x": 1})
+    )
+    .is_err());
+    let info = RemotePolicyInfo {
+        leaders: vec![RemotePolicyLeader {
+            machine: "mac-1".into(),
+            ask: false,
+            ops: vec![tmgr_ipc::mgr_rpc::Op::List, tmgr_ipc::mgr_rpc::Op::Room],
+        }],
+        legacy: false,
+    };
+    assert_eq!(
+        serde_json::to_value(&info).unwrap(),
+        json!({"leaders": [{"machine": "mac-1", "ask": false, "ops": ["list", "room"]}], "legacy": false})
+    );
+}
+
+#[test]
+fn permission_card_reads_json_without_from_and_warning() {
+    let card: tmgr_ipc::api::PermissionCard = serde_json::from_value(json!({
+        "id": "a", "session": "s", "agent": "claude", "tool": "Bash",
+        "text": "ls", "can_answer": true
+    }))
+    .unwrap();
+    assert_eq!((card.from, card.warning), (None, None));
+    let plain = serde_json::to_value(tmgr_ipc::api::PermissionCard::default()).unwrap();
+    assert!(plain.get("from").is_none() && plain.get("warning").is_none());
+    let card = tmgr_ipc::api::PermissionCard {
+        from: Some("general-purpose".into()),
+        warning: Some("w".into()),
+        ..Default::default()
+    };
+    let v = serde_json::to_value(&card).unwrap();
+    assert_eq!(v["from"], "general-purpose");
+    assert_eq!(v["warning"], "w");
 }

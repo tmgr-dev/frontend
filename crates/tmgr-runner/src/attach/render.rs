@@ -175,6 +175,9 @@ fn render_all(frame: &mut Frame, st: &ViewState, screens: &dyn ScreenSource) {
     if st.notes.is_some() {
         super::notes::draw_notes(buf, area, st);
     }
+    if st.chat.is_some() {
+        super::chat::draw_chat(buf, area, st);
+    }
     if st.summary.is_some() {
         super::summary::draw_summary(buf, area, st);
     }
@@ -1048,6 +1051,7 @@ fn draw_pane(buf: &mut Buffer, p: &PaneRect, st: &ViewState, screens: &dyn Scree
             let label = match st.machine_of(&p.session) {
                 Some(m) => match st.machine_state(m) {
                     Some(MachineState::Busy) => format!("{m} is busy"),
+                    Some(MachineState::Refused(why)) => format!("{m} refused: {why}"),
                     Some(MachineState::Offline) => format!("{m} is offline"),
                     Some(MachineState::NoAccess) => format!("no access to {m}"),
                     Some(MachineState::HostKeyChanged) => {
@@ -1343,6 +1347,10 @@ pub(crate) const HELP: &[(HelpKey, &str)] = &[
             Cmd::Notes,
         ]),
         "new / prompts / layouts / templates / notes",
+    ),
+    (
+        HelpKey::Cmds(&[Cmd::Chat]),
+        "chat with the Manager and session rooms",
     ),
     (
         HelpKey::Cmds(&[Cmd::ResumePast]),

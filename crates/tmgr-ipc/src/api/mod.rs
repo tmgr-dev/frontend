@@ -10,8 +10,11 @@ mod autopilot;
 mod bundle;
 mod checkpoints;
 mod error;
+mod handoff;
 pub mod policy;
 mod screen;
+mod spawnauth;
+mod switch;
 mod types;
 mod worklog;
 
@@ -19,7 +22,10 @@ pub use autopilot::*;
 pub use bundle::*;
 pub use checkpoints::*;
 pub use error::ErrorCode;
+pub use handoff::*;
 pub use screen::*;
+pub use spawnauth::*;
+pub use switch::*;
 pub use types::*;
 pub use worklog::*;
 
@@ -67,8 +73,21 @@ pub mod caps {
     pub const CHECKPOINTS_V1: &str = "checkpoints.v1";
     pub const PERMISSION_CARDS_V1: &str = "permission_cards.v1";
     pub const PROFILES_LOGIN_CHECK_V1: &str = "profiles_login_check.v1";
+    pub const CHAT_V1: &str = "chat.v1";
+    pub const MANAGER_V1: &str = "manager.v1";
+    pub const CHAT_ACTIVITY_V1: &str = "chat.activity.v1";
+    pub const CHAT_MENTION_V1: &str = "chat.mention.v1";
+    pub const CHAT_BLOB_V1: &str = "chat.blob.v1";
+    pub const RUN_PROMPT_V1: &str = "run_prompt.v1";
+    pub const HANDOFF_V1: &str = "handoff.v1";
+    pub const SWITCH_V1: &str = "switch.v1";
+    pub const SPAWNAUTH_V1: &str = "spawnauth.v1";
+    pub const OBJECT_EXEMPT_V1: &str = "object_exempt.v1";
+    pub const MANAGER_UNRESTRICTED_V1: &str = "manager.unrestricted.v1";
+    pub const SPAWN_DECIDE_V1: &str = "spawn_decide.v1";
+    pub const MANAGER_REMOTE_POLICY_V1: &str = "manager.remote_policy.v1";
 
-    pub const ALL: [&str; 38] = [
+    pub const ALL: [&str; 51] = [
         SESSIONS_V1,
         ATTACH_V1,
         RUNS_CREATE_V1,
@@ -107,6 +126,19 @@ pub mod caps {
         TEAM_WORKERS_V1,
         TEAM_MULTI_V1,
         PROFILES_LOGIN_CHECK_V1,
+        CHAT_V1,
+        MANAGER_V1,
+        RUN_PROMPT_V1,
+        HANDOFF_V1,
+        SWITCH_V1,
+        SPAWNAUTH_V1,
+        OBJECT_EXEMPT_V1,
+        MANAGER_UNRESTRICTED_V1,
+        CHAT_ACTIVITY_V1,
+        SPAWN_DECIDE_V1,
+        CHAT_MENTION_V1,
+        MANAGER_REMOTE_POLICY_V1,
+        CHAT_BLOB_V1,
     ];
 }
 
@@ -123,6 +155,9 @@ pub mod method {
     pub const SESSIONS_RENAME: &str = "sessions.rename";
     pub const SESSIONS_WORKLOG: &str = "sessions.worklog";
     pub const RUNS_CREATE: &str = "runs.create";
+    pub const MANAGER_UNRESTRICTED: &str = "manager.unrestricted";
+    pub const MANAGER_REMOTE_POLICY: &str = "manager.remote_policy";
+    pub const MANAGER_REMOTE_POLICY_SET: &str = "manager.remote_policy_set";
     pub const LAYOUT_GET: &str = "layout.get";
     pub const LAYOUT_SET: &str = "layout.set";
     pub const ATTACH_OPEN: &str = "attach.open";
@@ -139,6 +174,9 @@ pub mod method {
     pub const TRUST_LIST: &str = "trust.list";
     pub const TRUST_ADD: &str = "trust.add";
     pub const TRUST_REMOVE: &str = "trust.remove";
+    pub const OBJECTS_ALLOW: &str = "objects.allow";
+    pub const OBJECTS_DENY: &str = "objects.deny";
+    pub const OBJECTS_LIST: &str = "objects.list";
     pub const AUTOPILOT_START: &str = "autopilot.start";
     pub const AUTOPILOT_STATUS: &str = "autopilot.status";
     pub const AUTOPILOT_CONTROL: &str = "autopilot.control";
@@ -148,6 +186,18 @@ pub mod method {
     pub const CHECKPOINTS_LIST: &str = "checkpoints.list";
     pub const CHECKPOINTS_DIFF: &str = "checkpoints.diff";
     pub const CHECKPOINTS_RESTORE: &str = "checkpoints.restore";
+    pub const HANDOFF_PREPARE: &str = "handoff.prepare";
+    pub const HANDOFF_FINISH: &str = "handoff.finish";
+    pub const SESSIONS_SWITCH: &str = "sessions.switch";
+    pub const SPAWN_CHALLENGE: &str = "spawn.challenge";
+    pub const SPAWN_CARD: &str = "spawn.card";
+    pub const SPAWN_DECIDE: &str = "spawn.decide";
+    pub const SPAWN_KEYS_LIST: &str = "spawn.keys.list";
+    pub const SPAWN_KEYS_APPROVE: &str = "spawn.keys.approve";
+    pub const SPAWN_KEYS_REVOKE: &str = "spawn.keys.revoke";
+    pub const PRESENCE_KEYS_LIST: &str = "presence.keys.list";
+    pub const PRESENCE_KEYS_APPROVE: &str = "presence.keys.approve";
+    pub const PRESENCE_KEYS_REVOKE: &str = "presence.keys.revoke";
 }
 
 pub mod limits {
@@ -156,6 +206,7 @@ pub mod limits {
     pub const MAX_INPUT: usize = 64 << 10;
     pub const MAX_PUSH: usize = 256 << 10;
     pub const MAX_BUNDLE: usize = 1 << 20;
+    pub const MAX_RUN_PROMPT: usize = 100_000;
     pub const MAX_TEXT_LINES: u32 = 10_000;
     pub const MAX_AUTOPILOT_LOG: u32 = 1_000;
     pub const MAX_KILL_REASON: usize = 200;

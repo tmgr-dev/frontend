@@ -206,9 +206,12 @@ impl Harness {
 
     fn run_req(&self, profile: &str) -> RunCreateReq {
         RunCreateReq {
+            manager: false,
             team: None,
             finish_marker: false,
             parent_session: None,
+            spawn_card: None,
+            prompt: None,
             clones: Vec::new(),
             profile: profile.into(),
             task: None,
@@ -574,7 +577,7 @@ fn rejects_unauthorized_and_invalid_requests() {
     w.writer.resize(&info.id, 0, 0).unwrap();
     thread::sleep(Duration::from_millis(300));
     let now = c.list().unwrap().remove(0);
-    assert_eq!((now.cols, now.rows), (1, 1));
+    assert_eq!((now.cols, now.rows), (80, 24));
     assert_eq!(c.status().unwrap().sessions, 1);
 
     for _ in 1..16 {
@@ -1313,6 +1316,8 @@ fn the_runner_and_its_shims_do_not_inherit_the_starting_shell_environment() {
         quiet_ms: 5000,
         version: "test".into(),
         max_sessions: 16,
+        relay: None,
+        pin_check: None,
     };
     std::env::set_var("SHELL_EXPORTED_TOKEN_FOR_TEST", "s3cr3t-shell-value");
     std::env::set_var("TMGR_NOTIFY_TOKEN", "s3cr3t-notify-value");
@@ -1355,6 +1360,8 @@ fn start_background_is_idempotent() {
         quiet_ms: 5000,
         version: "test".into(),
         max_sessions: 16,
+        relay: None,
+        pin_check: None,
     };
     let pid = tmgr_runner::daemon::start_background(&cfg).unwrap();
     let again = tmgr_runner::daemon::start_background(&cfg);
@@ -1417,6 +1424,8 @@ fn start_background_replaces_a_squatted_runner_address() {
         quiet_ms: 5000,
         version: "test".into(),
         max_sessions: 16,
+        relay: None,
+        pin_check: None,
     };
     let pid = tmgr_runner::daemon::start_background(&cfg).unwrap();
     let status = h.client().status().unwrap();
@@ -4662,6 +4671,100 @@ fn only_the_cli_changes_trusted_folders() {
         .as_array()
         .unwrap()
         .is_empty());
+}
+
+fn allow_params(dir: &std::path::Path) -> Value {
+    use std::os::fd::AsRawFd;
+    let f = fs::File::open(dir).unwrap();
+    let id = tmgr_runner::objects_exempt::ident_fd(f.as_raw_fd()).unwrap();
+    json!({"path": dir, "dev": id.dev, "ino": id.ino, "birth_ns": id.birth_ns, "fsid": id.fsid, "measured_ms": 1})
+}
+
+#[test]
+fn only_the_cli_manages_exempt_folders() {
+    if !sessions_available() {
+        return;
+    }
+    let mut h = Harness::new();
+    h.start(5000);
+    let allow = allow_params(&h.work);
+    for client in ["worker", "desktop"] {
+        let mut c = Client::connect_as(&h.run, client).unwrap();
+        for (method, params) in [
+            ("objects.allow", allow.clone()),
+            ("objects.deny", json!({"path": h.work})),
+            ("objects.list", json!(null)),
+        ] {
+            let e = err_text(c.call(method, params));
+            assert!(e.starts_with("forbidden: "), "{client} {method}: {e}");
+        }
+    }
+    let mut cli = h.client();
+    let added = cli.call("objects.allow", allow).unwrap();
+    assert_eq!(added["stale"], false);
+    let listed = cli.call("objects.list", json!(null)).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    let gone = cli.call("objects.deny", json!({"path": h.work})).unwrap();
+    assert_eq!(gone["removed"], true);
+}
+
+#[test]
+fn an_exempt_folder_skips_only_the_shared_object_check() {
+    if !sessions_available() {
+        return;
+    }
+    let mut h = Harness::new();
+    let script = h.script(
+        "fake-agent.sh",
+        "echo ready\nwhile true; do sleep 0.2; done\n",
+    );
+    h.profile("fake", &["/bin/sh", &script]);
+    h.start(5000);
+    let objects = h.work.join(".git/objects");
+    fs::create_dir_all(objects.join("pack")).unwrap();
+    fs::create_dir_all(objects.join("ab")).unwrap();
+    fs::write(objects.join("ab/cdef"), "x").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::hard_link(objects.join("ab/cdef"), outside.path().join("link")).unwrap();
+    let refused = err_text(h.client().create_run(h.run_req("fake")));
+    assert!(
+        refused.contains("git object files") && refused.contains("objects allow"),
+        "{refused}"
+    );
+    h.client()
+        .call("objects.allow", allow_params(&h.work))
+        .unwrap();
+    let info = h.client().create_run(h.run_req("fake")).unwrap();
+    let _ = h.client().kill(&info.id, "kill");
+
+    let shared_store = |dir: &std::path::Path, name: &str| {
+        fs::create_dir_all(dir.join(".git/objects/ab")).unwrap();
+        fs::create_dir_all(dir.join(".git/objects/pack")).unwrap();
+        fs::write(dir.join(".git/objects/ab/cdef"), "x").unwrap();
+        fs::hard_link(dir.join(".git/objects/ab/cdef"), outside.path().join(name)).unwrap();
+    };
+    let sub = h.work.join("sub");
+    shared_store(&sub, "sublink");
+    let mut sub_req = h.run_req("fake");
+    sub_req.cwd = sub.display().to_string();
+    let sub_refused = err_text(h.client().create_run(sub_req));
+    assert!(sub_refused.contains("git object files"), "{sub_refused}");
+    fs::remove_dir_all(&sub).unwrap();
+
+    let moved = h.work.with_extension("moved");
+    fs::rename(&h.work, &moved).unwrap();
+    fs::create_dir(&h.work).unwrap();
+    shared_store(&h.work, "replacedlink");
+    let replaced = err_text(h.client().create_run(h.run_req("fake")));
+    fs::remove_dir_all(&h.work).unwrap();
+    fs::rename(&moved, &h.work).unwrap();
+    assert!(replaced.contains("git object files"), "{replaced}");
+
+    h.client()
+        .call("objects.deny", json!({"path": h.work}))
+        .unwrap();
+    let again = err_text(h.client().create_run(h.run_req("fake")));
+    assert!(again.contains("git object files"), "{again}");
 }
 
 #[test]

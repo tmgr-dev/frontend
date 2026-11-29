@@ -13,7 +13,7 @@ name = "tmgr"
 path = "src/main.rs"
 
 [features]
-runner = ["dep:tmgr-runner", "dep:tmgr-queue", "dep:shell-words", "dep:libc", "dep:tmgr-local", "dep:rusqlite"]
+runner = ["dep:tmgr-runner", "dep:tmgr-queue", "dep:shell-words", "dep:libc", "dep:tmgr-local", "dep:rusqlite", "dep:tmgr-chat-relay", "dep:reqwest"]
 
 [dependencies]
 clap.workspace = true
@@ -43,6 +43,15 @@ shell-words = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 tmgr-local = { path = "../tmgr-local", optional = true }
 rusqlite = { workspace = true, optional = true }
+tmgr-chat-relay = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+keyring.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.5"
+block2 = "=0.6.2"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSString", "NSError"] }
+objc2-local-authentication = { version = "=0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 
 [dev-dependencies]
 assert_cmd.workspace = true

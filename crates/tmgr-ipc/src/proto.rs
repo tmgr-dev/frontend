@@ -1,4 +1,5 @@
 use crate::api::{ErrorCode, EventMsg, ScreenPush};
+use crate::chat::{ChatActivity, ChatPush};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -141,6 +142,8 @@ pub enum ServerMsg {
     Response(Response),
     Screen(Value),
     Event(Value),
+    Chat(Value),
+    ChatActivity(Value),
     Closed {
         reason: String,
     },
@@ -152,6 +155,20 @@ impl ServerMsg {
     pub fn event(&self) -> Option<EventMsg> {
         match self {
             ServerMsg::Event(v) => serde_json::from_value(v.clone()).ok(),
+            _ => None,
+        }
+    }
+
+    pub fn chat(&self) -> Option<ChatPush> {
+        match self {
+            ServerMsg::Chat(v) => serde_json::from_value(v.clone()).ok(),
+            _ => None,
+        }
+    }
+
+    pub fn chat_activity(&self) -> Option<ChatActivity> {
+        match self {
+            ServerMsg::ChatActivity(v) => serde_json::from_value(v.clone()).ok(),
             _ => None,
         }
     }
@@ -260,6 +277,117 @@ mod tests {
         let new: Hello =
             serde_json::from_value(json!({"proto": 1, "config_dir": "/x/tmgr"})).unwrap();
         assert_eq!(new.config_dir.as_deref(), Some("/x/tmgr"));
+    }
+
+    #[test]
+    fn chat_activity_has_the_flat_shape_and_old_clients_decode_it_as_unknown() {
+        use crate::chat::{ActivityState, RoomRef};
+        let activity = ChatActivity {
+            v: 1,
+            room: RoomRef::manager("mx_0123456789abcdef"),
+            state: ActivityState::Working,
+            current: Some("Bash: ls".into()),
+            used: vec!["Read: a.rs".into()],
+            calls: Vec::new(),
+        };
+        let wire = serde_json::to_value(ServerMsg::ChatActivity(
+            serde_json::to_value(&activity).unwrap(),
+        ))
+        .unwrap();
+        assert_eq!(wire["type"], "chat_activity");
+        assert_eq!(wire["state"], "working");
+        assert_eq!(wire["current"], "Bash: ls");
+        assert_eq!(wire["used"], json!(["Read: a.rs"]));
+        let back: ServerMsg = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(back.chat_activity(), Some(activity));
+        assert_eq!(back.chat(), None);
+        let mut idle = wire;
+        idle["state"] = json!("idle");
+        idle["current"] = Value::Null;
+        let back: ServerMsg = serde_json::from_value(idle).unwrap();
+        assert_eq!(back.chat_activity().unwrap().state, ActivityState::Idle);
+    }
+
+    #[test]
+    fn chat_activity_calls_are_optional_in_both_directions() {
+        use crate::chat::ToolCall;
+        let old = json!({"v": 1, "room": {"kind": "manager", "machine": "mx_0123456789abcdef"},
+            "state": "working", "current": null, "used": []});
+        let decoded: ChatActivity = serde_json::from_value(old).unwrap();
+        assert!(decoded.calls.is_empty());
+        let wire = serde_json::to_value(&decoded).unwrap();
+        assert!(wire.get("calls").is_none());
+        let mut new = wire;
+        new["calls"] = json!([{"name": "Bash", "summary": "ls", "future": 1}]);
+        new["extra"] = json!(true);
+        let decoded: ChatActivity = serde_json::from_value(new).unwrap();
+        assert_eq!(
+            decoded.calls,
+            vec![ToolCall {
+                n: 0,
+                name: "Bash".into(),
+                summary: "ls".into(),
+                result: None,
+                running: false,
+                error: false
+            }]
+        );
+    }
+
+    #[test]
+    fn a_chat_push_has_the_flat_shape_and_old_clients_decode_it_as_unknown() {
+        use crate::chat::{Author, AuthorKind, ChatMessage, ChatPush, MessageKind, RoomRef};
+        let message = ChatMessage {
+            poll: None,
+            v: 1,
+            id: crate::chat::message_id_at(1, [0; 10]),
+            room: RoomRef::manager("mx_0123456789abcdef"),
+            author: Author {
+                kind: AuthorKind::Owner,
+                id: "owner".into(),
+                machine: None,
+                device: None,
+                agent: None,
+            },
+            ts_ms: 1,
+            kind: MessageKind::Text,
+            body_md: "hi".into(),
+            attachments: Vec::new(),
+            reply_to: None,
+            decision: None,
+            session_meta: None,
+            user_turn: false,
+            mention: None,
+        };
+        let msg = ServerMsg::Chat(
+            serde_json::to_value(ChatPush {
+                message: message.clone(),
+            })
+            .unwrap(),
+        );
+        let v = serde_json::to_value(&msg).unwrap();
+        assert_eq!(v["type"], "chat");
+        assert_eq!(v["message"]["body_md"], "hi");
+        assert_eq!(
+            serde_json::from_value::<ServerMsg>(v.clone())
+                .unwrap()
+                .chat()
+                .unwrap()
+                .message,
+            message
+        );
+
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum Old {
+            Closed,
+            #[serde(other)]
+            Unknown,
+        }
+        assert!(matches!(
+            serde_json::from_value::<Old>(v).unwrap(),
+            Old::Unknown
+        ));
     }
 
     #[test]

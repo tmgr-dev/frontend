@@ -151,6 +151,7 @@ pub struct ViewState {
     pub cp: super::checkpoints::CpState,
     pub export: Option<super::export::ExportState>,
     pub notes: Option<super::notes::NotesState>,
+    pub chat: Option<super::chat::ChatState>,
     pub summary: Option<super::summary::SummaryDraft>,
     pub summary_queue: std::collections::VecDeque<super::summary::SummaryDraft>,
     pub prompts: Vec<Prompt>,
@@ -223,6 +224,7 @@ pub enum MachineState {
     Connecting,
     Online { latency_ms: u64 },
     Busy,
+    Refused(String),
     Offline,
     NoAccess,
     HostKeyChanged,
@@ -445,6 +447,7 @@ impl ViewState {
             cp: Default::default(),
             export: None,
             notes: None,
+            chat: None,
             summary: None,
             summary_queue: std::collections::VecDeque::new(),
             prompts: Vec::new(),
@@ -553,6 +556,7 @@ impl ViewState {
             Some(MachineState::Connecting) => format!("{name} · connecting"),
             Some(MachineState::Online { latency_ms }) => format!("{name} · {latency_ms}ms"),
             Some(MachineState::Busy) => format!("{name} · busy"),
+            Some(MachineState::Refused(why)) => format!("{name} · refused: {why}"),
             Some(MachineState::Offline) => format!("{name} · offline"),
             Some(MachineState::NoAccess) => format!("{name} · no access"),
             Some(MachineState::HostKeyChanged) => format!("{name} · host key changed"),
@@ -1543,7 +1547,7 @@ impl ViewState {
                     self.open_templates();
                 }
             }
-            Cmd::Watch | Cmd::Notes | Cmd::Reconnect | Cmd::Restart | Cmd::Fork => {}
+            Cmd::Watch | Cmd::Notes | Cmd::Chat | Cmd::Reconnect | Cmd::Restart | Cmd::Fork => {}
             Cmd::Filter => self.open_filter(),
             Cmd::Questions => self.toggle_questions(),
             Cmd::NeedsYou => self.jump_to_needing(),
@@ -1991,6 +1995,7 @@ impl ViewState {
             || self.summary.is_some()
             || self.export.is_some()
             || self.notes.is_some()
+            || self.chat.is_some()
             || self.qmenu.is_some()
             || self.perm_overlay_open()
             || self.peek.is_some()
@@ -2016,6 +2021,9 @@ impl ViewState {
         }
         if self.summary.is_some() {
             return self.summary_mouse(area, ev, out);
+        }
+        if self.chat.is_some() {
+            return self.chat_mouse(ev, out);
         }
         if self.notes.is_some() {
             return self.notes_mouse(area, ev, out);
@@ -2176,11 +2184,7 @@ impl ViewState {
                     out.redraw = true;
                 }
                 let agent = !local && wants(pane.mouse, kind);
-                if ev.is_left_press()
-                    && self.copy.is_none()
-                    && self.machine_of(&session).is_none()
-                    && !(agent && has_modifiers(&ev))
-                {
+                if ev.is_left_press() && self.copy.is_none() && !(agent && has_modifiers(&ev)) {
                     if let Some(at) = at {
                         self.msel_press(&session, at, ev, agent, pane);
                         out.redraw = true;

@@ -206,7 +206,7 @@ fn create_params(r: &StartRun) -> Result<Value, String> {
     bundle_sha256: Some(r.bundle.sha256.clone()),
     cwd_pin: Some(CwdPin { dev: r.cwd_pin.0, ino: r.cwd_pin.1 }),
     origin: None,
-    permission_mode: None, start_key: None, clone_of: None, trust_cwd: None, trust_via_repo: None, exe_pin: None, argv_sha256: None, agent_work: false, cloud: None, unattended: false, clones: Vec::new(), no_sandbox: None, external_resume: None, permission_cards: false, team: None, finish_marker: false, parent_session: r.parent_session.clone(),
+    permission_mode: None, start_key: None, clone_of: None, trust_cwd: None, trust_via_repo: None, exe_pin: None, argv_sha256: None, agent_work: false, cloud: None, unattended: false, clones: Vec::new(), no_sandbox: None, external_resume: None, permission_cards: false, team: None, finish_marker: false, parent_session: r.parent_session.clone(), manager: false, prompt: None, spawn_card: None,
   };
   serde_json::to_value(&req).map_err(|e| e.to_string())
 }
@@ -627,12 +627,12 @@ mod tests {
   }
 
   #[test]
-  fn busy_is_a_retryable_string_and_other_errors_keep_their_code() {
+  fn busy_keeps_its_code_and_message() {
     let mut m = Mock::new("secret");
     m.busy = true;
     let (mut conn, server) = connected(m);
-    assert_eq!(conn.call("sessions.send", json!({"id": SID, "text": "x"})).unwrap_err(), ConnError::Failed("busy".into()));
-    assert_eq!(conn.call("sessions.remove", json!({"id": SID})).unwrap_err().message(), "busy");
+    assert_eq!(conn.call("sessions.send", json!({"id": SID, "text": "x"})).unwrap_err(), ConnError::Failed("busy: input queue is full".into()));
+    assert_eq!(conn.call("sessions.remove", json!({"id": SID})).unwrap_err().message(), "busy: input queue is full");
     assert!(conn.call("nope", Value::Null).unwrap_err().message().starts_with("unknown_method: "));
     drop(conn);
     server.join().unwrap();

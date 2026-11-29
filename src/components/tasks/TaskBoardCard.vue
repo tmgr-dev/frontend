@@ -95,7 +95,12 @@
 			>
 				<PopoverTrigger as-child>
 					<button
-						v-show="visibleAssignees.length || isHovered || showAssigneePopover"
+						v-show="
+							visibleAssignees.length ||
+							isHovered ||
+							showAssigneePopover ||
+							!canHover
+						"
 						class="group/assignee flex items-center justify-center rounded-pill text-ink-subtle transition-colors hover:text-ink"
 						@click.stop
 						:title="
@@ -174,6 +179,7 @@
 					<button
 						class="flex h-[22px] w-[22px] items-center justify-center rounded-pill text-ink-subtle transition-colors hover:bg-surface-hover hover:text-ink"
 						:aria-label="$t('tasks.boardCard.taskActions')"
+						data-card-menu
 						@click.stop
 					>
 						<MoreVertical class="h-3.5 w-3.5" />
@@ -190,14 +196,42 @@
 						<span>{{ $t('tasks.boardCard.settings') }}</span>
 					</DropdownMenuItem>
 					<DropdownMenuSeparator />
-					<DropdownMenuItem @click="handleMoveToTop">
-						<ArrowUpToLine class="mr-2 h-4 w-4" />
-						<span>{{ $t('tasks.boardCard.moveToTop') }}</span>
-					</DropdownMenuItem>
-					<DropdownMenuItem @click="handleMoveToBottom">
-						<ArrowDownToLine class="mr-2 h-4 w-4" />
-						<span>{{ $t('tasks.boardCard.moveToBottom') }}</span>
-					</DropdownMenuItem>
+					<DropdownMenuSub v-if="moveTargets.length">
+						<DropdownMenuSubTrigger data-testid="task-move-to-status">
+							<ArrowRightLeft class="mr-2 h-4 w-4" />
+							<span>{{ $t('tasks.boardCard.moveToStatus') }}</span>
+						</DropdownMenuSubTrigger>
+						<DropdownMenuSubContent
+							class="max-h-[var(--radix-dropdown-menu-content-available-height)] w-56 overflow-y-auto"
+						>
+							<DropdownMenuItem
+								v-for="status in moveTargets"
+								:key="status.id"
+								:data-testid="`task-move-to-status-${status.id}`"
+								@click="
+									(event) =>
+										$emit('move-to-status', status.id, event?.detail === 0)
+								"
+							>
+								<span
+									class="mr-2 h-2 w-2 shrink-0 rounded-full"
+									:style="{ backgroundColor: status.color || 'currentColor' }"
+									aria-hidden="true"
+								></span>
+								<span class="truncate">{{ status.name }}</span>
+							</DropdownMenuItem>
+						</DropdownMenuSubContent>
+					</DropdownMenuSub>
+					<template v-if="canReorder">
+						<DropdownMenuItem @click="handleMoveToTop">
+							<ArrowUpToLine class="mr-2 h-4 w-4" />
+							<span>{{ $t('tasks.boardCard.moveToTop') }}</span>
+						</DropdownMenuItem>
+						<DropdownMenuItem @click="handleMoveToBottom">
+							<ArrowDownToLine class="mr-2 h-4 w-4" />
+							<span>{{ $t('tasks.boardCard.moveToBottom') }}</span>
+						</DropdownMenuItem>
+					</template>
 					<TaskShareItems :task="task" submenu />
 					<PluginTaskMenuItems :task-id="task.id" />
 					<DropdownMenuSeparator />
@@ -364,6 +398,9 @@
 		DropdownMenuContent,
 		DropdownMenuItem,
 		DropdownMenuSeparator,
+		DropdownMenuSub,
+		DropdownMenuSubContent,
+		DropdownMenuSubTrigger,
 		DropdownMenuTrigger,
 	} from '@/components/ui/dropdown-menu';
 	import {
@@ -377,6 +414,8 @@
 	import TimePreparationMixin from '@/mixins/TimePreparationMixin';
 	import { backlogTimerPrompt } from '@/utils/backlogTimerPrompt';
 	import { formatBoardDate } from '@/utils/boardDate';
+	import { moveTargetStatuses } from '@/utils/boardMoveTargets';
+	import { deviceCanHover } from '@/utils/hoverCapability';
 	import { isDesktopApp } from '@/utils/desktop';
 	import {
 		assigneeWritePayload,
@@ -388,6 +427,7 @@
 	import {
 		ArchiveIcon,
 		ArrowDownToLine,
+		ArrowRightLeft,
 		ArrowUpToLine,
 		Check,
 		ClockPlus,
@@ -405,6 +445,8 @@
 	} from 'lucide-vue-next';
 	import { mapState } from 'vuex';
 	import Badge from '../general/Badge.vue';
+
+	const CAN_HOVER = deviceCanHover();
 
 	export default {
 		mixins: [TimePreparationMixin, TasksListMixin],
@@ -442,6 +484,9 @@
 			DropdownMenuContent,
 			DropdownMenuItem,
 			DropdownMenuSeparator,
+			DropdownMenuSub,
+			DropdownMenuSubContent,
+			DropdownMenuSubTrigger,
 			DropdownMenuTrigger,
 			PluginTaskMenuItems,
 			TaskShareItems,
@@ -458,6 +503,7 @@
 			Settings2,
 			ArrowUpToLine,
 			ArrowDownToLine,
+			ArrowRightLeft,
 			Trash2,
 			ArchiveIcon,
 			Eye,
@@ -473,8 +519,9 @@
 			'timer-stopped',
 			'move-to-top',
 			'move-to-bottom',
+			'move-to-status',
 			'task-deleted',
-			'task-archived',
+			'archive-confirmed',
 		],
 		props: {
 			task: {
@@ -485,6 +532,14 @@
 				type: Array,
 				default: () => [],
 			},
+			canReorder: {
+				type: Boolean,
+				default: true,
+			},
+			columnStatusId: {
+				type: [Number, String],
+				default: null,
+			},
 		},
 		data() {
 			return {
@@ -492,6 +547,7 @@
 				currentDisplayTime: 0,
 				isLoadingTimer: false,
 				isHovered: false,
+				canHover: CAN_HOVER,
 				showAssigneePopover: false,
 				workspaceMembers: [],
 				assignablePersonas: [],
@@ -502,6 +558,12 @@
 			};
 		},
 		computed: {
+			moveTargets() {
+				return moveTargetStatuses(
+					this.statuses,
+					this.columnStatusId ?? this.task.status_id,
+				);
+			},
 			visibleAssignees() {
 				return visibleHumanAssignees(this.task);
 			},
@@ -883,38 +945,13 @@
 			handleArchive() {
 				this.showArchiveConfirm = true;
 			},
-			async confirmArchive() {
+			confirmArchive() {
 				this.showArchiveConfirm = false;
-				try {
-					const archiveStatus = this.statuses.find(
-						(s) => s.type === 'archived',
-					);
-					if (!archiveStatus) {
-						this.toast({
-							title: t('tasks.boardCard.archiveStatusMissing'),
-							description: t('tasks.boardCard.archiveStatusMissingHint'),
-							variant: 'destructive',
-						});
-						return;
-					}
-
-					const archived = await updateTaskStatus(
-						this.task.id,
-						archiveStatus.id,
-					);
-					this.$emit('task-archived', {
-						...this.task,
-						...(archived && typeof archived === 'object' ? archived : {}),
-						status_id: archiveStatus.id,
-					});
-				} catch (e) {
-					console.error('Failed to archive task:', e);
-					this.toast({
-						title: t('tasks.boardCard.archiveFailed'),
-						description: t('tasks.boardCard.tryAgain'),
-						variant: 'destructive',
-					});
-				}
+				this.$emit(
+					'archive-confirmed',
+					this.task,
+					this.columnStatusId ?? this.task.status_id,
+				);
 			},
 			handleDelete() {
 				this.showDeleteConfirm = true;

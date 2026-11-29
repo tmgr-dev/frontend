@@ -126,7 +126,8 @@
 		"slackLinkAction": "Open Slack settings",
 		"slackSend": "Send direct messages in Slack",
 		"slackType_task_assigned": "Task assigned to you",
-		"slackType_page_mentioned": "Mentioned on a page"
+		"slackType_page_mentioned": "Mentioned on a page",
+		"slackType_comment_mentioned": "Упоминание в комментарии"
 	},
 	"notificationBell": {
 		"label": "Уведомления",
@@ -375,7 +376,8 @@
 			"added": "Добавлено в память",
 			"replaced": "Заменено",
 			"alreadyChanged": "Уже изменено"
-		}
+		},
+		"proposedBy": "Предложил(а) {name}"
 	},
 	"helpers": {
 		"emails": {
@@ -395,6 +397,7 @@
 			"commentCreated": "Новый комментарий",
 			"commentUpdated": "Комментарий обновлён",
 			"commentDeleted": "Комментарий удалён",
+			"commentMentioned": "Вас упомянули в комментарии",
 			"categoryCreated": "Проект создан",
 			"categoryUpdated": "Проект обновлён",
 			"categoryDeleted": "Проект удалён",
@@ -413,7 +416,10 @@
 			"pageCreated": "Новая страница",
 			"pageUpdated": "Страница обновлена",
 			"pageMentioned": "Вас упомянули на странице",
-			"memoryAdded": "Добавлено в память"
+			"memoryAdded": "Добавлено в память",
+			"chatDm": "Новое личное сообщение",
+			"chatMention": "Вас упомянули в чате",
+			"chatThreadReply": "Новый ответ в ветке чата"
 		}
 	}
 }

@@ -157,6 +157,8 @@ mod tests {
             quiet_ms: 0,
             version: "0".into(),
             max_sessions: 1,
+            relay: None,
+            pin_check: None,
         };
         let job = QuestionJob {
             id: "s_abcdefghjk".into(),

@@ -1,4 +1,8 @@
-export const SLACK_DM_TYPES = ['task_assigned', 'page.mentioned'] as const;
+export const SLACK_DM_TYPES = [
+	'task_assigned',
+	'page.mentioned',
+	'comment_mentioned',
+] as const;
 
 export type SlackSectionState = 'settings' | 'link' | 'hidden';
 

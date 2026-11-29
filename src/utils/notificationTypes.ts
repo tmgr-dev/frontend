@@ -11,6 +11,7 @@ const NOTIFICATION_TYPES = [
 	'comment_created',
 	'comment_updated',
 	'comment_deleted',
+	'comment_mentioned',
 	'category_created',
 	'category_updated',
 	'category_deleted',

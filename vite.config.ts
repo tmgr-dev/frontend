@@ -99,6 +99,9 @@ const standaloneDevPages = [
 	'/runner-terminal.html',
 	'/decisions.html',
 	'/decisions-phones.html',
+	'/manager.html',
+	'/popover.html',
+	'/toast.html',
 ];
 
 const runnerTerminalDevCsp = (): Plugin => ({
@@ -213,9 +216,12 @@ export default defineConfig({
 					new URL('./runner-terminal.html', import.meta.url),
 				),
 				decisions: fileURLToPath(new URL('./decisions.html', import.meta.url)),
+				manager: fileURLToPath(new URL('./manager.html', import.meta.url)),
 				'decisions-phones': fileURLToPath(
 					new URL('./decisions-phones.html', import.meta.url),
 				),
+				popover: fileURLToPath(new URL('./popover.html', import.meta.url)),
+				toast: fileURLToPath(new URL('./toast.html', import.meta.url)),
 			},
 			output: {
 				// Vite 8 builds with rolldown: the object form of manualChunks is gone and the

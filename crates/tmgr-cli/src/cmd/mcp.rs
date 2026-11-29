@@ -280,6 +280,12 @@ pub fn call_tool(
         return text_result(CLI_HELP, false);
     }
     #[cfg(unix)]
+    if name == "propose_action" {
+        let empty = json!({});
+        let args = if args.is_object() { args } else { &empty };
+        return crate::cmd::propose::mcp_call(env, args, meta_session);
+    }
+    #[cfg(unix)]
     if crate::cmd::decisions_mcp::is_decisions_tool(name) {
         let empty = json!({});
         let args = if args.is_object() { args } else { &empty };
@@ -313,11 +319,11 @@ pub fn negotiate(requested: Option<&str>) -> &'static str {
         .unwrap_or(SUPPORTED[0])
 }
 
-fn ok(id: &Value, result: Value) -> Value {
+pub(crate) fn ok(id: &Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
-fn err(id: &Value, code: i64, message: &str) -> Value {
+pub(crate) fn err(id: &Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
@@ -359,7 +365,7 @@ fn send(out: &Out, v: &Value) {
     }
 }
 
-fn read_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> Option<bool> {
+pub(crate) fn read_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> Option<bool> {
     buf.clear();
     let n = reader
         .by_ref()
@@ -525,7 +531,13 @@ mod tests {
             .collect();
         let mut expected = vec!["notify_user", "alarm", "alarm_status", "tmgr_cli"];
         if cfg!(unix) {
-            expected.extend(["ask_owner", "get_answer", "find_answers", "reply_owner"]);
+            expected.extend([
+                "ask_owner",
+                "get_answer",
+                "find_answers",
+                "reply_owner",
+                "propose_action",
+            ]);
         }
         assert_eq!(names, expected);
         for t in tool_defs().as_array().unwrap() {

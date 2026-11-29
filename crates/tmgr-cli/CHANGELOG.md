@@ -1,5 +1,413 @@
 # Changelog
 
+## 1.0.199
+
+- Messages sent to a working Codex session from Manager now steer its current turn instead of going into `Queued follow-up inputs`. Restart the runner to apply. Messages already in Codex's queue still need to be submitted from Codex itself.
+
+## 1.0.198
+
+- Manager chat now reads replies from long-running Codex sessions on macOS even when newer Codex sessions use the same folder. Restart the runner to apply.
+
+## 1.0.197
+
+- The runner keeps a completed tool call visible in Manager chat long enough for the phone to receive and display it. Restart the runner to apply.
+
+## 1.0.196
+
+- A Manager reply no longer shows twice in the Manager room when the agent posts it with `post_message` and the same reply is also mirrored from its transcript, even if one copy has different markdown emphasis, line wrapping, a trailing `Notify:` line or one extra short line. Restart the runner to apply.
+
+## 1.0.195
+
+- Claude Code question pickers (`AskUserQuestion`) now show in the TMGR Manager chat as poll cards. An answer from the desktop app or the phone is typed into the session by the runner, one key at a time, and checked on screen after every key; the card then shows the result. This works only when reading Claude Code transcripts is allowed (`tmgr usage consent`), and for Claude Code sessions only. A picker that is not in the foreground pane shows as "open the pane to answer".
+
+## 1.0.194
+
+- Session chats again show the agent's replies when Claude Code agent teams or a nested `claude` write their own transcripts next to the session's: the runner now follows the session's own conversation (from Claude Code's pid file) instead of the newest file.
+
+## 1.0.193
+
+- Manager replies no longer show twice in the Manager room (desktop, phone, attach).
+
+## 1.0.192
+
+- Dangerous permission cards can be answered from a Mac with Touch ID. A desktop on TMGR 0.9.216 sets up a Touch ID key in the Encryption tab and sends it to your runners; approve it on the runner host with `tmgr runner manager presence-keys approve <device_fp> <key_fp>`. `tmgr runner manager presence-keys list|revoke` show and remove approved keys.
+- A newly created `permit.toml` lets approved desktops answer dangerous cards with Touch ID. Existing files are left as they are.
+- Touch ID approvals are not yet verified on real hardware; the phone and `tmgr attach` keep working as before.
+
+## 1.0.191
+
+- A runner paired again on the same machine takes that machine over. Phones, the desktop app and `tmgr attach` move its chat rooms to the new runner while the old runner's removal is still pending, so replies from the re-paired runner arrive instead of being refused as a room conflict.
+
+## 1.0.190
+
+- `tmgr device pair` pairs `tmgr attach` as a chat device of its own. Approve it from the desktop app or the phone. After that, attach can write into sessions on your other machines, not only this one. `tmgr device` shows the status, `tmgr device unpair` removes it.
+- If the pairing login lacks the `chat:devices` scope, `tmgr device pair` offers to sign in again with it.
+- The device key is kept only in the OS key store (Keychain or Secret Service). Without one, pairing is refused.
+- When the terminal is removed from another device, attach stops sending to remote sessions and says to run `tmgr device pair` again; pairing replaces the old device in one step.
+- Relay errors show the real HTTP status and a short, cleaned-up message.
+
+## 1.0.189
+
+- Permission dialogs in your sessions (Claude or Codex asking to run a command or edit a file) now also show as cards in the TMGR Manager chat. You can answer them from the phone (Face ID) or from the desktop app; the runner checks each signed answer against the dialog still on screen before it presses a key.
+- A desktop may answer only safe cards by default. Cards with a warning or a danger flag need the phone or `tmgr attach`. Set `desktop_may_answer` to `none`, `safe` or `all` in `permit.toml` in the runner directory to change this.
+- An expired card can be refreshed from the phone or desktop while the dialog is still open.
+- Restart the runner after updating (`tmgr runner restart`).
+
+## 1.0.188
+
+- Fixed: delivery receipts for Manager chat messages arrive in about 2 seconds instead of hanging for up to 15 seconds while an agent is working.
+- Fixed: a re-paired runner takes over its machine, so the old pairing no longer shadows it.
+- Fixed: a removed runner no longer blocks the chat.
+- Fixed: revoking a device works even when the cleanup request is refused.
+- Fixed: a send that hits the rate limit is retried after the time the server asks for (Retry-After).
+- Fixed: Codex sessions started without the sandbox now mirror their replies to the Manager chat.
+- Restart the runner after updating (`tmgr runner restart`).
+
+## 1.0.187
+
+- Added: Manager chat knows the new "Terminal" device kind, ready for terminal devices in a later release. A terminal can send owner messages to your sessions and the Manager and receives their replies, but it cannot approve other devices.
+- Changed: a runner or terminal can no longer remove another device; only a desktop, a phone or the device itself can. A first (root) device whose kind is not known yet still counts as a desktop.
+- The runner advertises in its rooms index that it accepts terminal input. Older desktop and phone apps do not see terminal devices.
+- Restart the runner after updating (`tmgr runner restart`).
+
+## 1.0.186
+
+- Fixed: a Bash approval asked by a Claude subagent ("Bash command · from the <name> agent") now shows up as a permission card. The card names the subagent.
+- Fixed: a Bash approval with a warning line under the command (for example "A nested command in this command can't be checked before it runs") shows up as a permission card. The warning is shown in red, and approving it needs a second confirmation; "always" is not offered.
+- Restart the runner after updating (`tmgr runner restart`).
+
+## 1.0.185
+
+- Changed: messages from the Manager chat, the phone and mentions no longer wait for the agent's turn to end. They are typed right away, including while the agent is working. A message waits only when the session shows a dialog (an approval or a question), when its input box holds text you have not sent, or when the session is still taking earlier input. Two messages sent quickly go in one after the other.
+- Changed: Aider and sessions without a profile still wait while the agent is working. The Manager says "Queued: this agent can't take input mid-turn, sends when its turn ends".
+- Changed: the Manager shows the real reason a message is waiting instead of a generic "waiting for the session prompt".
+- Changed: a mention that is waiting for its answer is no longer cancelled when the runner types a newer mention into the same session; only your own typing in `tmgr attach` interrupts it.
+- Added: the runner log notes a message stuck at the front of the chat queue for any session state except a dialog, with the gate reason.
+- OpenCode, Agy and Cursor Agent receive messages mid-turn with Enter; this is not checked on a real session yet.
+- Restart the runner after updating (`tmgr runner restart`).
+
+## 1.0.184
+
+- Fixed: an agent running without the sandbox can open an image you paste in `tmgr attach`. It used to fail with "Operation not permitted".
+- Fixed: an agent running without the sandbox can open files attached to a chat message.
+- Restart the runner after updating (`tmgr runner restart`).
+
+## 1.0.183
+
+- Fixed: when Codex asks to approve a file edit, the chat shows it as a dialog and no longer types your message into it.
+- Fixed: a chat message is not typed into Claude Code's file-write approval dialog.
+- Changed: a message sent while Codex is working is submitted with Tab, so Codex queues it for its next turn.
+- Restart the runner after updating (`tmgr runner restart`).
+
+## 1.0.182
+
+- Faster: chat messages sent a few seconds apart reach the agent sooner. The runner used to wait a fixed 5 seconds after each message before typing the next one; it now waits until the agent has redrawn its screen, usually under a second.
+- Restart the runner after updating (`tmgr runner restart`).
+
+## 1.0.181
+
+- Added: a manager on one machine can ask another paired machine to start a session without the sandbox. This works only when the asking manager itself runs unrestricted and you approve the card, which shows "sandbox off".
+- Changed: agent writes from a paired machine's manager are delivered without a Send card, and each one leaves an audit note in the manager room.
+- Fixed: a message from a desktop that the machine does not trust now comes back as failed instead of disappearing.
+- Fixed: your own messages from the desktop or phone reach the agent without the untrusted-device warning.
+- Fixed: a device with a pending revoke no longer receives runner chat output.
+- Fixed: mentions relayed from a device that is not yours stay marked untrusted.
+
+## 1.0.180
+
+- Fixed: Manager chat messages from a phone or desktop whose clock is off by more than 5 minutes were silently dropped by the runner, and the runner's replies were dropped by that device. Clocks may now differ by up to 31 days. The runner learns each device's clock offset and converts message times to its own clock, so freshness checks still work.
+- Replay protection is kept: each message is accepted once, including after a runner restart, and a message pushed out of the runner's 5000-entry history cannot be replayed.
+- Restart the runner after updating (`tmgr runner restart`).
+
+## 1.0.179
+
+- Fixed: the Manager said "Queued: the agent is busy" forever for an idle session whose input box sat above a tall footer (many background tasks). The runner now finds the input box and types the message.
+- Fixed: the runner never types over text you left in a session's input box. The Manager says "Waiting: the input box has unsent text" until the box is empty.
+- Fixed: a session that is idle but not at its prompt (an open menu) is no longer reported as busy.
+- Added: your phone gets delivery receipts. A message that has to wait shows as queued with the reason, then as delivered or failed. Needs the matching TMGR app update.
+- `tmgr attach` input is unchanged.
+- Restart the runner after updating (`tmgr runner restart`).
+
+## 1.0.178
+
+- Fixed: chat messages sent from the phone or another computer while the agent was busy were lost if the runner stopped or restarted before typing them. The runner now saves its chat queue to disk and types each message exactly once after a restart.
+- Faster chat: an agent's reply reaches your other devices in about a second (was about 3 seconds), and a burst of messages sent while the agent is busy is typed as one turn instead of one message every few seconds (20 messages: about 9 seconds, was about 110).
+- Restart the runner after updating (`tmgr runner restart`).
+
+## 1.0.177
+
+- Added: files and photos you attach in the Manager chat reach the agent. The runner accepts them only from your trusted phone and desktop, checks each file against its sha256, copies it into the session's `tmgr-attachments` folder and lists its path in the agent's turn. A file that did not arrive is listed as "(not received)". Limits: 6 MiB per file from the phone, 25 MiB from the desktop on the same machine. Files are end-to-end encrypted; the server never sees their content.
+- Restart the runner after updating (`tmgr runner restart`).
+
+## 1.0.176
+
+- Fixed: replies and session updates from the runner stopped reaching the desktop on other machines when the phone app had not been opened for a while. The runner sent the session list to the phone every few seconds while it changed; with the app in the background these piled up until the phone's relay queue was full, and then every message the runner sent to your devices was refused. The session list now goes only to devices seen in the last 3 minutes, and a device that comes back gets the current list once.
+- Fixed: a desktop or phone whose relay queue is full no longer blocks a message to your other devices. It is skipped, and the runner log says so (search `runner.log` for `skipped mobile` or `skipped desktop`).
+- A message that waits in the runner queue now says why: the agent is busy with a turn, a dialog is open in the session, or the session prompt has not appeared yet.
+- Faster delivery: the runner checks for new chat messages every second while it has live sessions, and every 5 seconds after 2 minutes without any.
+- Restart the runner after updating (`tmgr runner restart`).
+
+## 1.0.175
+
+- Fixed: a message you send from the desktop to a session on another machine could vanish or arrive a minute late. The runner now keeps the order of later messages when one cannot be opened (for example because the clocks of the two computers differ by more than 5 minutes), waits 15 s instead of 60 s on a real gap, and writes the reason for every dropped message to the runner log (`~/Library/Application Support/dev.tmgr.cli/run/runner.log` on macOS; search for `chat relay`). No message text is logged.
+- Added: the runner tells the desktop that sent a message what happened to it (typed into the session, queued while the agent is busy, or not delivered with a short reason). Showing these states needs the matching desktop version; older desktops ignore them. Phones get none yet.
+- Changed: a message the runner cannot store is retried, and one it can never accept is dropped after telling the sender, so it no longer blocks the messages behind it. Not-delivered notes now point at the message they refer to.
+- Restart the runner after updating (`tmgr runner restart`).
+
+## 1.0.174
+
+- Fixed: chat messages from your phone or desktop to a Codex session no longer wait in the queue when Codex shows `← for agents · ? for shortcuts`, `? for shortcuts` with the mode label right after it, or no shortcuts hint at all (narrow terminal, crowded footer). An empty `›` prompt row now counts as idle; a draft you typed still holds the message back.
+- Restart the runner after updating (`tmgr runner restart`).
+
+## 1.0.173
+
+- Changed: a manager session can no longer stop or type into another session on its own. `send_to_session` and the new `stop_session` tool create an approval card ("Requested by session X", with the text for a send); the runner acts only after you approve it on the desktop. Deny or expiry does nothing. Cards are signed and checked like spawn cards, so forged, replayed, edited or wrong-kind cards are refused.
+- Changed: a send from a manager on another machine also needs an approval card on the target machine. Send text is limited to 8 KiB.
+- Note: your own Stop and input from the desktop or CLI work as before, without a card. The phone cannot approve stop or send cards yet; approve them on the desktop. `stop_session` only stops sessions on this machine.
+- Restart the runner after updating (`tmgr runner restart`).
+
+## 1.0.172
+
+- Added: @mentions to a follower machine's manager. From the CLI or desktop on the leader, `@<machine>` asks that machine's manager; the follower queues the question into its manager chat as untrusted data and the leader posts the manager's reply back. Phone mentions to follower machines are refused, and so are asks into an unrestricted follower manager.
+- Added: `tmgr chat remote policy` and `tmgr chat remote allow-ask <machine> on|off` on the follower. Turning asks on asks for the follower PIN and works only from a terminal outside any agent session; the desktop Manager can only turn asks off.
+- Changed: a leader that is not allowed to ask keeps the other operations it had. An older `manager-remote.toml` lets no leader ask until you allow it.
+- Note: after this version writes `ask_from` into `manager-remote.toml`, an older CLI cannot read that file and refuses every leader. Do not downgrade the follower below this version.
+- Update the CLI on both machines, then restart the runner (`tmgr runner restart`).
+
+## 1.0.171
+
+- Added: live tool activity in the phone's Manager tab. While a Manager chat is open on your paired phone, the runner sends what each running tool call does (tool name, a short redacted summary, the last calls) end-to-end encrypted over the chat relay. The server only relays ciphertext and never sees the content.
+- The phone asks for activity only while the screen is open and "Show tool activity" is on; the runner stops sending 150 seconds after the last request, at once when you leave the screen, and clears the phone when transcript-reading consent is withdrawn. Only your own verified phones get it.
+- Update the CLI, then restart the runner (`tmgr runner restart`).
+
+## 1.0.170
+
+- Fixed: chat messages from your phone or desktop no longer stay "Queued" while the agent shows a grey placeholder or prompt suggestion on an empty prompt (Claude Code "Try …" suggestions, Codex "Ask Codex to do anything"). Dim text on the prompt row now counts as an empty input; the suggestion is never accepted or sent, your message is typed instead. Text you really typed still holds the message back.
+- Fixed: Codex counts as idle when its footer shows notices after "? for shortcuts" (for example "⚠ 3 warnings · f2 to view").
+- The runner log now says once why a session is not at its prompt (a dialog, not idle, input still settling or queued).
+- Also contains the runner and relay part of tool activity for paired phones (TM-1071).
+- Update the CLI, then restart the runner (`tmgr runner restart`).
+
+## 1.0.169
+
+- Changed: an unrestricted manager now takes chat messages that you type on your own paired phone or desktop; they are delivered with the relay label. Messages from other machines' managers, followers, agents and devices that are not your verified phone or desktop are still refused, and so is a device whose revoke has arrived.
+- Update the CLI, then restart the runner (`tmgr runner restart`).
+
+## 1.0.168
+
+- Added: the runner sends what each tool call of a manager chat session does (the Bash command, file path, search pattern, URL, MCP arguments) and, for listing and build commands, the first lines of the output, to the local desktop Manager only. Nothing is sent to the relay or the server.
+- Security: this is sent only while transcript-reading consent is granted. Secrets (tokens, keys, passwords, Authorization headers, connection strings) are masked in the runner and every line is cut to 200 characters; output is never sent for file reads, edits, web fetches, MCP tools or commands that could print secrets.
+- Update the CLI, then restart the runner (`tmgr runner restart`).
+
+## 1.0.167
+
+- Added: @mentions between chats. In the `tmgr attach` chat pane, type `@` at the start of a message to pick another local chat. The runner types the question into that chat, waits for the answer and posts it back as a reply. Nothing reaches your own agent until you run `:add`, which adds the reply to its context as data, not instructions. Bypass and no-sandbox targets need a `y` confirmation, and unrestricted chats never take an added reply.
+- Mentions sent from your paired phone or desktop over the relay are routed only for your own trusted devices. They are labelled as coming from your phone, and replays or messages older than 10 minutes are refused.
+- Update the CLI, then restart the runner (`tmgr runner restart`).
+
+## 1.0.166
+
+- Added: the runner reports a session with an open agent question as `asking` in the room list, so the desktop Manager lists it under "Needs you". Only the state is sent, never the question text, and only while transcript-reading consent is granted.
+- Update the CLI, then restart the runner (`tmgr runner restart`).
+
+## 1.0.165
+
+- Added: the desktop Manager can approve, edit or reject a spawn card proposed by the local manager. The runner accepts these decisions only from the local desktop app, checks that the request matches the card exactly, and runs only what was approved. An edit closes the card and issues a new one, which must be approved again; the folder must be trusted, and an edit cannot switch to bypass mode.
+- Fixed: a card that was approved but whose session then failed to start is reported as failed (not rejected), also after the desktop reloads.
+- Update the CLI, then restart the runner (`tmgr runner restart`).
+
+## 1.0.164
+
+- Added: the runner streams live tool activity (the current tool and the tools used so far) of a manager chat session to the local desktop Manager only. Nothing is sent to the relay or the server.
+- Security: activity is sent only while transcript-reading consent is granted, shows a program name or file base name, never arguments or paths, and ends with an idle event when consent is revoked or the turn ends.
+- Update the CLI, then restart the runner (`tmgr runner restart`).
+
+## 1.0.163
+
+- Fixed: `tmgr chat join` with a login that lacks the `chat:devices` scope no longer ends in a bare 403. It says what is missing and prints the `tmgr login --scopes ...` command that fixes it.
+- Added: the runner reports each session's model in the room list, so the desktop Manager can show it in the session header.
+
+## 1.0.162
+
+- Added: `tmgr link chat-enroll <follower>` enrols a follower machine into this machine's manager chat over `tmgr link`. The join code is read from stdin, never from the command line. The follower's runner then shows up as a sub-manager with its sessions on your desktop and phone, with `list`, `read`, `room`, `ask` and `send` allowed for this leader.
+- Added: a follower allows chat enrolment by default for a leader it trusts. `tmgr link trust --no-chat-enroll` and `tmgr link scope <leader> --chat-enroll false` turn it off; turning it back on needs a terminal.
+- Security: a follower binds the chat to the first leader machine that enrols it and refuses a different one. Enrolment is refused if it would widen what other machines in `manager-remote.toml` may do; edit that file by hand in that case. A machine cannot enrol itself.
+- Update the CLI on the leader and on each follower, then restart the runner (`tmgr runner restart`).
+
+## 1.0.161
+
+- Changed: a message sent to the Manager or a session that is not at its prompt is no longer refused with "busy". The runner queues it per chat (up to 20 messages, for up to 30 minutes), types it in order when the session is back at its prompt, and says why when it cannot (no manager running, session exited, queue full, expired, cancelled). Queued messages are kept in memory only, so a runner restart drops them.
+- Fixed: sessions of agents without an idle-prompt pattern (aider, Cursor Agent, Agy) were always treated as busy; they now count as at their prompt after 5 seconds of quiet.
+- Restart the runner after updating (`tmgr runner restart`); running sessions do not need to be restarted.
+
+## 1.0.160
+
+- Added: `tmgr chat join --json` prints the runner's chat identity (`id`, `device_id`, `fp`, `already_joined`) as its first line, so the desktop app can pair its own machine's runner in one step.
+- Added: the runner sends a sealed list of its rooms (manager and sessions) to your trusted desktop and phone, and a short history of recent messages to a newly paired device. The server cannot read either.
+- Changed: a new `manager-remote.toml` without an `allow` list now permits `list`, `read` and `room`.
+- Restart the runner after updating (`tmgr runner restart`).
+
+## 1.0.159
+
+- Security: text that reaches an agent from outside this machine is now marked as relayed. Messages from the phone or another device through the chat relay, and `send`, `ask` and spawn prompts from a manager on another machine, arrive inside a block that names the source and the sender and asks the agent to check risky actions with you. Control and invisible characters are removed from that text. Text you type on this machine is unchanged.
+- Security: an unrestricted manager (`tmgr manager start --unrestricted`) no longer takes relayed input. A phone message to it is kept in the chat with the note "Not delivered: an unrestricted manager takes input only from this machine's keyboard", and `ask` and spawn cards from other machines are refused while it runs. A normal manager and other sessions still get phone messages, with the marker.
+- Security: a new follower PIN must be at least 12 characters and is stored with a stronger hash. An existing shorter PIN keeps working for links; `tmgr link pin status` suggests setting a longer one. Starting an unrestricted manager needs a PIN of at least 12 characters and says how to set one; a short PIN there does not count as a failed attempt.
+- Security: `pin.toml` must be a regular file owned by you and not readable by other users. Otherwise the PIN is refused with a hint; `tmgr link pin set` writes a new private file.
+- Restart the runner after updating (`tmgr runner restart`); running sessions do not need to be restarted.
+
+## 1.0.158
+
+- Fixed: messages the Manager and the chat sent into a session were not always submitted: the text and the Enter key arrived in one burst, and Codex took the Enter for part of a paste and added a new line instead of sending. The runner now writes the text first and presses Enter separately a moment later.
+- Restart the runner after updating (`tmgr runner restart`); running sessions do not need to be restarted.
+
+## 1.0.157
+
+- Fixed: replies of the manager that it wrote in its terminal instead of calling `post_message` did not show in the Manager chat; they appeared only in a separate "manager" session room. They now appear in the Manager chat, and the manager's own session no longer has a second room in the list. Terminal replies are not shared with other machines through the `room` operation of the manager RPC.
+- Restart the runner after updating (`tmgr runner restart`); running sessions do not need to be restarted.
+
+## 1.0.156
+
+- Fixed: the runner crashed when a client started a session from a terminal that reports no window size (0 columns and 0 rows), for example a script or a pty without a size. A wide character such as an emoji or a Chinese character on the one-column screen made the screen parser panic. Because the size was saved with the session, the runner crashed again when it re-adopted the session after a restart, and kept doing so.
+- A size of 0 now means "unknown" and becomes 80x24, and every size has a minimum of 2x2. This applies to starting, resizing, attaching and re-adopting sessions, including sessions saved with a bad size by an older version.
+- Restart the runner after updating (`tmgr runner restart`); running sessions do not need to be restarted.
+
+## 1.0.155
+
+- New: `tmgr manager start --unrestricted` runs the manager without the sandbox and in bypass mode, so it can work on your whole machine. It is for you at the keyboard: it is refused inside an agent session and without a terminal, works only with Claude Code, and needs the follower PIN (`tmgr link pin set`) and a typed confirmation after a warning.
+- Warning: an unrestricted manager runs as you. It can read and change any of your files, use your SSH keys and credentials, and run any command without asking. It can also type into sessions that are in bypass mode or run without the sandbox, which a normal manager cannot.
+- macOS only: on other systems it is refused, because there an unsandboxed session is not fenced off from the runner.
+- Its tmgr tools keep the other manager limits: it still cannot start sessions without the sandbox or other managers, starts bypass sessions only with a card you signed, cannot type into itself, into sessions started for a link, team or queue workers, or exited sessions, and cannot switch the agent of bypass or unsandboxed sessions. Remote managers on other machines never get this permission. These limits cover only its tmgr tools: from its own shell it can run any program, start agents itself and change files other sessions use, and changes it makes to your files, settings or shell can outlive the session.
+- It applies to that one manager session only: starting the manager again without the flag gives the sandboxed, ask-mode manager. There is no `--yes`.
+- Text the manager reads from sessions, rooms or files, and messages you or your phone send to it, can steer it. Starting it from the phone is not possible.
+- Fixed: a manager tool call could rarely fail with "manager spool: No such file or directory" because the runner removed a request while it was still being written.
+- `tmgr manager status`, `tmgr agents` and `tmgr attach` mark an unrestricted manager as UNRESTRICTED. Restart the runner after updating.
+
+## 1.0.154
+
+- Fixed: the Manager window and `tmgr attach` chat showed empty rooms for sessions started with `--no-sandbox`. The runner could not tell which conversation file belonged to such a session. It now finds it through Claude Code's own session file, so the last 30 turns appear and new turns keep arriving. Codex sessions started with `--no-sandbox` still show no history unless they were resumed by id.
+- If reading a session's history fails, the runner now tries again instead of marking the history as done and leaving the room empty.
+- New: sessions get useful names on their own. A session still named `claude` or `codex` takes the title Claude Code gives its conversation, or the name of its folder until a title exists. Sessions in the same folder are numbered (`app`, `app 2`). Names follow the title when it changes. A name you set with `tmgr rename` or in attach is never changed. Codex sessions use the folder name.
+- Changed: `tmgr manager start` without `--cwd` now starts the manager in its own private folder next to the runner's folder, instead of the folder you ran the command from, so a large projects folder no longer blocks it. `--cwd` still picks another folder.
+- Fixed: when the manager's folder is too large to check, the message no longer suggests `--no-sandbox`, which the manager does not accept. It suggests `--cwd <folder>`.
+- Note: the real command for phone spawn keys, mentioned in 1.0.151 as `tmgr runner manager spawn-keys`, is `tmgr manager spawn-keys list`, `approve <device_fp> <spawn_key_fp>` and `revoke <device_fp>`.
+- Restart the runner after updating (`tmgr runner restart`); running sessions do not need to be restarted.
+
+## 1.0.153
+
+- Remote spawn and switch for the top manager: on a paired machine the top manager can now propose a session with `propose_spawn` and `machine`. The card goes into that machine's Manager chat room, says it was proposed by the top manager on that machine and shows the full prompt. After you approve it on your phone, the top manager starts it with `spawn_session`, the same arguments and the card's `card_id`. Nothing starts without your approval, and the target machine checks it.
+- `switch_agent` with `machine` switches a session on that machine, but only a session started from the top manager's own approved card.
+- Every remote operation still needs the target machine to allow it in `manager-remote.toml` (`spawn_challenge`, `spawn`, `switch`). The default allows only `list` and `read`. The allow list applies to every paired machine, not to one sender.
+- A remote prompt is limited to 1000 bytes and may not contain control, zero-width or text-direction characters. A remote spawn never takes an approval in the request, never runs without the sandbox and never starts a manager session.
+- `spawn_session` now says "this card has expired or is closed; propose the spawn again" for a card that can no longer start, and keeps "this card is not approved yet" for a card still waiting for you. If a session fails to start after approval, the card says why.
+- Known: a remote card can no longer be used after the target runner restarts; ask for a new card. While a remote spawn or switch runs, the target machine answers other manager requests after it finishes.
+- Update both machines and restart their runners.
+
+## 1.0.152
+
+- New: `tmgr runner objects allow <folder>` lets a sandboxed session start in a very large folder, such as a workspace with many repositories, which was refused with "too large to check for shared git object files". It skips only that one check, and only for exactly that folder. Everything else in the sandbox stays on.
+- `allow` is for you at the keyboard on the follower: it is refused inside an agent session and needs the follower PIN (`tmgr link pin set`) and a typed confirmation. Before it adds the folder it walks the whole folder (this can take minutes) and refuses if any file in it is also linked from outside the folder; it lists those files. Links made later, for example with `git clone <inside> <outside>` or `cp -al`, are not checked again at start, so clone with `--no-local`. A leader that is allowed to start sessions in an exempt folder gets the exemption too.
+- Also: `tmgr runner objects list` (marks entries whose folder was replaced), `deny <folder>` (running sessions keep what they started with) and `check <folder>` (measures without changing anything). Every change is written to the link audit log, and a start that used an exemption is noted on the session.
+- The refusal text for a too-large folder or for shared git object files now names this command and the `--no-sandbox` way out.
+- Restart the runner after updating so it knows the new commands.
+
+## 1.0.151
+
+- Spawn approval from the phone: when a manager proposes a session with `propose_spawn`, the card now goes into the Manager chat room. A paired phone that has an approved spawn key can sign it. The runner checks the signature and posts "Approved on your phone. Starting the session.". The manager then starts the session with `spawn_session` and the card's `card_id`, using exactly the proposed arguments. A retry returns the same session. A card that is not approved within 5 minutes closes with "Not approved: the card expired". Phone-side signing ships with the mobile app; until then nothing changes for you.
+- Approvals only come from devices that joined as a phone. One device can have at most 4 answers waiting at a time.
+- A manager can have at most 4 open spawn cards (8 in total with the cards you request yourself), so a looping manager cannot use up your budget.
+- New: `tmgr runner manager spawn-keys list`, `approve <device_fp> <spawn_key_fp>` and `revoke <device_fp>` show and manage the phone spawn keys this runner trusts. A revoked key is refused if offered again. A new key from the same phone waits for approval.
+- Known: approvals that have not been used yet are lost when the runner restarts. Approve the card again. A keys file with revoked keys cannot be read by an older runner, so do not downgrade after revoking a key.
+- Restart the runner after updating.
+
+## 1.0.150
+
+- Fixed: the Manager window and `tmgr attach` chat now show what a Claude Code or Codex session said and what you typed to it, not only its replies. Your prompts appear as "You". The last 30 turns of each session are filled in when the runner first reads the session, so a long-running session no longer looks empty until its next reply.
+- Sessions that were already running get that history once, the first time the updated runner reads them. Restart the runner after updating (`tmgr runner restart`); running sessions do not need to be restarted.
+- Messages you send from chat are not shown twice. A prompt that another program types into a session (the manager, `tmgr runner send`) also shows as "You".
+- Known: a prompt that starts with `<` is treated as system text and is not shown.
+
+## 1.0.149
+
+- Fixed: when a follower refuses to start a session, `tmgr attach` on the leader now shows the follower's reason instead of "did not answer; the session may have started", and the link stays up. The refusal for a folder that is too large to check, or that has git object files linked from another place, now says how to continue: use a smaller folder or fix the objects, or start with `--no-sandbox` (needs the PIN; on the follower run `tmgr link scope <leader> --allow-no-sandbox on`). The text is no longer cut at 200 characters.
+- Changed: `tmgr runner run --on` exits with the usage code (2) for a refused start with bad parameters, and with the conflict code (6) for a sandbox, unauthorized, protocol or generic refusal, instead of the link code (9).
+- Known: a sandboxed session in a very large folder, such as a workspace with many repositories, is still refused. Start it with `--no-sandbox` or in a smaller folder.
+
+## 1.0.148
+
+- Fixed: `tmgr attach` image paste now also works for sessions started with `--no-sandbox`. The follower stores the image in a private folder of its own for that session (outside the user's project), pastes its path, and deletes the folder when the session is removed. Sandboxed sessions work as before. Update the follower (and the leader) to use it.
+
+## 1.0.147
+
+- Top manager: `tmgr runner manager start --top` makes this machine's manager the top manager, which can reach the managers on your other machines; `--no-top` turns it off, and without either flag the setting stays as it was. Every other manager behaves exactly as before and does not get the new tools.
+- Pairing machines: `tmgr runner manager machine show` prints this machine's line, `machine add '<line>' --label NAME` adds another machine and `machine remove <mx_id>` removes it. Pair on both machines (each one adds the other's line), then add the caller's machine id to `accept_from` in `manager-remote.toml` on the machine that should answer. Nothing edits that file for you.
+- New tools for the top manager: `list_machines` (id, label and whether the relay is ready; it does not say whether a machine is online), `ask_submanager` and `read_submanager`, plus an optional `machine` argument on `list_sessions`, `read_session` and `send_to_session`. Text that comes back from another machine is marked as data, never instructions, and the top manager is told to send or ask on another machine only when you asked.
+- `ask` and `room` (which `ask_submanager` and `read_submanager` use) are off on a sub manager by default. To allow them, set `allow = ["list", "read", "ask", "room"]` in `manager-remote.toml` on that machine. A refusal names the op and this fix.
+- Restart the runner after updating so it picks up the new tools.
+- `tmgr attach` chat on a top manager lists the Manager room of every paired machine, grouped by machine under "This machine" and one header per remote machine, and refreshes the open remote room every 15 seconds. Reading needs `room`, and writing needs `ask`, allowed in `manager-remote.toml` on that machine.
+- Groundwork for starting sessions with approval from your phone. It cannot be used end to end yet: the phone app does not send its spawn key yet, and this version has no way to approve a pending key.
+- The runner can now check spawn approvals that your phone signs (protocol `spawnauth.v1`). A session started with a valid approval may use bypass mode. Every approval works only once and expires. It is tied to the exact agent profile, folder, mode and prompt that were signed. Approvals from a device that is no longer trusted, a reused approval and an expired one are refused.
+- The approved folder is pinned when it is checked. If it is replaced or moved before the session opens it, the start is refused with "approved folder changed".
+- The trusted-folder rule, the built-in profile list and the rate limit still apply to signed starts.
+- These starts are still refused even when signed:
+  - starts on another machine ("remote spawn is not available yet");
+  - starts without the sandbox;
+  - manager sessions.
+- New manager tool `propose_spawn`: the manager asks for a session on this machine, and you approve it on your phone. It is limited to 10 proposals per minute, separate from the desktop and CLI limit.
+- The runner accepts a phone's spawn key over the encrypted manager chat. The key comes only from a trusted device in the chat and is checked against that device's pinned keys. It stays pending and is never trusted automatically. Approving a pending key on this machine and the phone side that sends the key come in later versions.
+- Changed: a `spawn_session` call without an approval that names another machine is now refused. Before, the machine was ignored and the session started locally. The message for a refused bypass start has also changed.
+
+## 1.0.146
+
+- You can now start a bypass-permissions and/or no-sandbox session on a linked follower from the leader: `tmgr run --on <link> --agent <agent> --mode bypass` / `--no-sandbox`, or the bypass and no-sandbox toggles in the attach new-session dialog. **Warning:** a bypass session runs every tool without asking you, and a no-sandbox session has full access to the follower's files, network and everything your user account there can reach. Anyone who controls the leader and knows the PIN can do this on the follower.
+- Three checks guard every such start:
+  - The follower must opt in per leader: `tmgr link scope <leader> --remote-control on --allow-bypass on --allow-no-sandbox on`. Both new flags are off by default, and links created by older versions read as off. Turning them on needs a terminal, the typed confirmations and the full-access warning, and is refused inside an agent session. Turning them off works anywhere.
+  - The leader asks for Touch ID or your Mac password in a system dialog (tmgr never sees the password), or for a typed confirmation where that is unavailable. `--yes` is never accepted, and the start is refused inside an agent session.
+  - The follower checks a PIN that you set there with `tmgr link pin set` (at least 6 characters). Only a salted argon2id hash is stored. After 5 wrong tries the PIN is locked until you run `tmgr link pin reset` on the follower; `tmgr link pin status` shows the state. The PIN travels only inside the encrypted link and is never written to the audit log, which records only the outcome.
+- The follower's runner checks the opt-in again on its own, and a link can never pass its own environment into a no-sandbox session.
+- Typing into a remote bypass session from the leader still needs `--include-bypass on` on the follower.
+- Turning an opt-in off stops new privileged starts but does not stop sessions that are already running; halt them from `tmgr attach`.
+- Both machines need this version. An older follower refuses these starts with its old "not allowed on this follower" reason.
+- New manager tool `switch_agent` (daemon `sessions.switch`): the manager can continue a session in another agent (claude-code, codex, opencode, agy). The runner builds a handoff packet, starts the new session and stops the old one, which can take up to 15 seconds. It needs a trusted folder and is refused for the manager itself, other managers, link sessions, team or queue workers, task-linked sessions, and sessions in bypass mode or without the sandbox. It never carries bypass over, and it is limited to 2 per minute.
+
+## 1.0.145
+
+- Fixed: a full link audit log no longer makes the follower refuse every connection, which attach showed as the machine being "busy". Old audit files are now pruned once they are older than 30 days (a `log_pruned` entry keeps `tmgr link audit --verify` passing); a log whose oldest file is younger than that still refuses new requests, and the hint tells you not to delete files by hand.
+- The worker audits repeated read-only `runs.list` polls once per minute with a `coalesced` count instead of one entry per call (about 17k entries a day from an attached leader). Every other request, rejection and failure is still audited one by one, and a run adopted by a link gets its own `worker.run_adopted` entry.
+- `tmgr attach` shows why a machine refuses: "refused: audit log unavailable", "version mismatch" and similar. "busy" now means only that no connection slot is free. A follower running an older tmgr is shown as "refused: update tmgr on the follower to see why". Update the follower (and the leader) to see the real reasons.
+- Downgrading: an older `tmgr link audit --verify` reports an audit log that was pruned as tampered. Update both machines.
+
+## 1.0.144
+
+- New `tmgr chat join` and `tmgr chat status`: this machine's runner joins your manager chat. `join` reads the join code from a trusted desktop or phone (stdin or a hidden prompt, never the command line) and waits up to 10 minutes for that device to approve; `status` shows the join state, relay device id and number of trusted devices, never keys or tokens. Once joined, the runner relays chat end-to-end encrypted: owner messages from trusted devices reach the sessions on this machine, and session messages go back to your devices. Needs the matching server version (`chat:devices` sign-in scope).
+- Chat trust: when two trusted devices disagree on a device's kind and one of them says runner, the device is treated as a runner, so it cannot author owner messages or vouch for other devices. A desktop versus phone disagreement still keeps the first kind and raises an alert.
+- `tmgr chat join` now needs a join code from an updated desktop or phone app (v2). A code from an older app version is refused with a message to update that app and generate a new code. A runner can join only after every desktop and phone already in the chat has updated.
+- Update all your devices (desktop and mobile apps) before joining a runner: devices on older app versions do not see newly added devices until they update, and a runner can join only once every desktop and phone is updated. Needs desktop 0.9.168 and phone app 1.21.0 (OTA 18).
+
+## 1.0.143
+
+- New `tmgr usage machine [status|label NAME|on|off|sync]`: this machine sends its AI usage to your TMGR account for the AI usage page. Per local day, agent, model and task it sends tokens, cost, sessions and events (the task only when the run links to it unambiguously), plus the rate limit windows (percent used, reset time, plan) and the machine name (default: short hostname). Only the name and numbers are sent: never prompts, replies, code, paths or command lines, and an account label that looks like a path or an email is sent as `default`. It is on by default and runs by itself after each agent run and every 15 minutes while the runner is up (at most once per 5 minutes, today and yesterday), reading logs only when `tmgr usage consent` allows it. A limit message in a runner session ("5-hour limit reached", "Weekly limit reached") is recorded as a 100 % limit snapshot and sent at once. `tmgr usage machine off` stops it; removing the machine on the AI usage page makes the next send turn it off, and `tmgr usage machine on` brings it back. Needs the matching server version.
+- Chat: session messages captured from a transcript carry an optional `session_meta` (agent, model and context usage), and `chat.rooms` fills `context_pct` and `context_tokens`. The field is additive in `chat.v1`; older clients ignore it.
+
+## 1.0.142
+
+- Manager session: `tmgr manager start` starts one manager agent per runner (Claude Code or Codex, sandboxed, ask mode only; a second one is refused as busy) and `tmgr manager status` shows it. The manager gets the `tmgr-manager` MCP tools `list_sessions`, `read_session`, `send_to_session`, `spawn_session`, `post_message` and `read_room`. Only the read-only ones are pre-approved; sending, spawning and posting still ask you. `spawn_session` is local only: a built-in agent in an already trusted folder, ask or accept-edits, never bypass or without the sandbox, at most 4 per minute. `send_to_session` refuses link sessions, team and queue workers, exited sessions, and sessions in bypass mode or without the sandbox. Text read from other sessions is treated as data, never as instructions.
+- Chat: the runner keeps a chat store with a Manager room and one room per session (envelope `chat.v1`, JSON schema included), served over the local IPC as `chat.rooms`, `chat.history`, `chat.send`, `chat.search` and `chat.subscribe`. A message sent with an id that already exists is a no-op when it is the same message and is refused as a conflict otherwise. A message older than 10 minutes or more than 5 minutes in the future is stored but not delivered.
+- `tmgr attach`: a chat view with the Manager room and the session rooms, to read and write to the manager and to agents from the terminal.
+- `tmgr runner switch-agent`: continue in opencode or agy too (`--to opencode|agy`, required when the old session runs one of them; the note is then built from the session's screen text and the git state). Sessions without a task can be switched. The permission mode (ask, accept-edits, plan) now carries over; bypass and no-sandbox carry over only with `--keep-bypass` and the typed confirmation of `run --mode bypass`, otherwise the new session starts in ask mode. If the new agent has no such mode it starts in ask mode and says so. Plain runs accept a first `prompt` on `runs.create` (cap `run_prompt.v1`), so a runner restart is needed.
+
+## 1.0.141
+
+- Decisions: `tmgr propose comment|task|pr|tag` and the `propose_action` MCP tool send a write action to the owner as a card. The action runs only after the owner approves it on the desktop, and it runs from the exact payload that was approved or edited; the approval is bound to a SHA-256 of that payload. A rejection returns the reason. An approval returns the url, plus the sha for tags. The desktop runs the action itself: comments and tasks through the signed-in TMGR account, pull requests and tags through `gh`. Needs desktop 0.9.166. Phone approval of these cards comes later.
+- 1.0.140 was never published.
+
+## 1.0.139
+
+- Decisions: `tmgr ask --code [NAME[:START]=]FILE|-` and the `code` field of `ask_owner` (`{file, text, start}`) show a code block on the card, next to the diffs from `--patch`. The block is at most 64 KiB and is refused, not cut, when larger. Several chosen options: `get_answer` already returns `choices` (every pick with its label and note, `choice` stays the first one); `tmgr decisions answers` and `find_answers` now include `choices` too and print them as a list, which needs a desktop with the same update (an older desktop gives `choice` and `note` only). There is no multi-select flag: the owner may pick several options on any card with 2 or more options.
+
+## 1.0.138
+
+- `tmgr attach`: mouse selection now works on sessions of a linked machine. Dragging on a remote pane highlights the text and copies it to your clipboard, as on a local pane (double click selects a word, triple click a line). In 1.0.136 the drag never started on remote panes.
+
 ## 1.0.137
 
 - Remote control: start a session on a linked machine. `tmgr attach` on the leader has a new "Run on" field in "+ New session" (and when starting a template): pick a follower and the session starts there, with the agent and repo picker limited to what that follower's scope allows. `tmgr run --on <host>` now works without a task REF (and takes `--name`). The leader sends the new `runs.start` link method; the follower checks it against the link scope (repos, agents, max running sessions) and always refuses bypass and no-sandbox runs. The prompt is typed through the remote attach input, so it is only sent when the follower allows attach input; otherwise the session starts and the leader says the prompt was not sent. A start that times out is never retried and says it may have started. An older follower answers that it does not know the method, shown as "update the follower CLI". Needs the new CLI on both machines.

@@ -1,6 +1,7 @@
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io;
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -10,11 +11,13 @@ use tmgr_ipc::api::{
     AutopilotLog, AutopilotLogParams, AutopilotStartParams, AutopilotStarted, AutopilotStatus,
     CandidateInfo, CheckpointDiff, CheckpointDiffParams, CheckpointEnableParams, CheckpointList,
     CheckpointRestoreParams, CheckpointRestored, CreateReq, DiffAgainst, EventMsg, ForkParams,
-    IdParams, KillParams, LayoutSetParams, Line, LookupParams, OrchestratorCreateReq,
-    PermissionAnswer, PermissionCard, RenameParams, RestoredRun, ResumeParams, RunCreateReq,
-    RunStatus, ScreenPush, SendParams, SessionInfo, SessionText, Snapshot, StatusInfo, TextParams,
-    Welcome, WorkSummary, CLIENT_CLI,
+    HandoffFinishReq, HandoffFinishResp, HandoffPrepareReq, HandoffPrepareResp, IdParams,
+    KillParams, LayoutSetParams, Line, LookupParams, ManagerUnrestrictedReq, OrchestratorCreateReq,
+    PermissionAnswer, PermissionCard, RemotePolicyInfo, RemotePolicySetReq, RenameParams,
+    RestoredRun, ResumeParams, RunCreateReq, RunStatus, ScreenPush, SendParams, SessionInfo,
+    SessionText, Snapshot, StatusInfo, TextParams, Welcome, WorkSummary, CLIENT_CLI,
 };
+use tmgr_ipc::chat as wire_chat;
 use tmgr_ipc::endpoint::{self, Endpoint};
 use tmgr_ipc::frame::{read_frame, write_frame, write_json, BinFrame, Frame, TAG_INPUT};
 use tmgr_ipc::proto::{Attention, ClientMsg, Focus, Request, Resize, Scroll, ServerMsg};
@@ -164,6 +167,31 @@ impl Client {
         from_value(self.call(method::RUNS_CREATE, params)?)
     }
 
+    pub fn remote_policy(&mut self) -> io::Result<RemotePolicyInfo> {
+        from_value(self.call(method::MANAGER_REMOTE_POLICY, serde_json::json!({}))?)
+    }
+
+    pub fn remote_policy_set(
+        &mut self,
+        leader: &str,
+        ask: bool,
+        pin: Option<String>,
+    ) -> io::Result<RemotePolicyInfo> {
+        let req = RemotePolicySetReq {
+            leader: leader.into(),
+            ask,
+            pin,
+        };
+        from_value(self.call(method::MANAGER_REMOTE_POLICY_SET, to_params(&req)?)?)
+    }
+
+    pub fn create_unrestricted_manager(
+        &mut self,
+        req: ManagerUnrestrictedReq,
+    ) -> io::Result<SessionInfo> {
+        from_value(self.call(method::MANAGER_UNRESTRICTED, to_params(&req)?)?)
+    }
+
     pub fn create_orchestrator(&mut self, req: OrchestratorCreateReq) -> io::Result<SessionInfo> {
         from_value(self.call(method::ORCHESTRATOR_CREATE, to_params(&req)?)?)
     }
@@ -300,6 +328,14 @@ impl Client {
         from_value(self.call(method::SESSIONS_TEXT, to_params(&params)?)?)
     }
 
+    pub fn handoff_prepare(&mut self, req: HandoffPrepareReq) -> io::Result<HandoffPrepareResp> {
+        from_value(self.call(method::HANDOFF_PREPARE, to_params(&req)?)?)
+    }
+
+    pub fn handoff_finish(&mut self, req: HandoffFinishReq) -> io::Result<HandoffFinishResp> {
+        from_value(self.call(method::HANDOFF_FINISH, to_params(&req)?)?)
+    }
+
     pub fn remove(&mut self, id: &str) -> io::Result<()> {
         let params = IdParams { id: id.into() };
         self.call(method::SESSIONS_REMOVE, to_params(&params)?)
@@ -369,6 +405,104 @@ impl Client {
             .map(drop)
     }
 
+    pub fn chat_rooms(&mut self) -> io::Result<Vec<wire_chat::RoomInfo>> {
+        from_value(self.call(wire_chat::method::ROOMS, Value::Null)?)
+    }
+
+    pub fn chat_relay_self(&mut self) -> io::Result<wire_chat::RelaySelf> {
+        from_value(self.call(wire_chat::method::RELAY_SELF, Value::Null)?)
+    }
+
+    pub fn chat_history(
+        &mut self,
+        room: &wire_chat::RoomRef,
+        before: Option<&str>,
+        limit: Option<u32>,
+    ) -> io::Result<Vec<wire_chat::ChatMessage>> {
+        let params = wire_chat::HistoryParams {
+            room: room.clone(),
+            before: before.map(str::to_string),
+            limit,
+        };
+        from_value(self.call(wire_chat::method::HISTORY, to_params(&params)?)?)
+    }
+
+    pub fn chat_send(
+        &mut self,
+        room: &wire_chat::RoomRef,
+        body_md: &str,
+        reply_to: Option<&str>,
+    ) -> io::Result<wire_chat::ChatMessage> {
+        self.chat_send_with(room, body_md, reply_to, None)
+    }
+
+    pub fn chat_send_with(
+        &mut self,
+        room: &wire_chat::RoomRef,
+        body_md: &str,
+        reply_to: Option<&str>,
+        mention: Option<wire_chat::MentionReq>,
+    ) -> io::Result<wire_chat::ChatMessage> {
+        let params = wire_chat::SendParams {
+            room: room.clone(),
+            body_md: body_md.into(),
+            reply_to: reply_to.map(str::to_string),
+            attachments: Vec::new(),
+            id: None,
+            ts_ms: None,
+            mention,
+        };
+        from_value(self.call(wire_chat::method::SEND, to_params(&params)?)?)
+    }
+
+    pub fn chat_mention_inject(
+        &mut self,
+        room: &wire_chat::RoomRef,
+        mention_id: &str,
+        confirmed_risky: bool,
+    ) -> io::Result<()> {
+        let params = wire_chat::MentionInjectParams {
+            room: room.clone(),
+            mention_id: mention_id.into(),
+            confirmed_risky,
+        };
+        self.call(wire_chat::method::MENTION_INJECT, to_params(&params)?)
+            .map(drop)
+    }
+
+    pub fn chat_search(
+        &mut self,
+        query: &str,
+        room: Option<&wire_chat::RoomRef>,
+        limit: Option<u32>,
+    ) -> io::Result<Vec<wire_chat::ChatMessage>> {
+        let params = wire_chat::SearchParams {
+            query: query.into(),
+            room: room.cloned(),
+            limit,
+        };
+        from_value(self.call(wire_chat::method::SEARCH, to_params(&params)?)?)
+    }
+
+    /// Turns this connection into a chat push stream; open another `Client` for further calls.
+    pub fn chat_subscribe(mut self) -> io::Result<ChatStream> {
+        self.call(wire_chat::method::SUBSCRIBE, Value::Null)?;
+        Ok(ChatStream {
+            stream: self.stream,
+        })
+    }
+
+    /// Like `chat_subscribe`, and the runner also sends live tool activity (`ChatStream::recv_item`).
+    pub fn chat_subscribe_activity(mut self) -> io::Result<ChatStream> {
+        self.call(
+            wire_chat::method::SUBSCRIBE,
+            serde_json::json!({"activity": true}),
+        )?;
+        Ok(ChatStream {
+            stream: self.stream,
+        })
+    }
+
     /// Turns this connection into an attach stream; open another `Client` for further calls.
     pub fn attach(mut self, ids: &[String]) -> io::Result<AttachStream> {
         self.call(method::ATTACH_OPEN, to_params(&attach_params(ids))?)?;
@@ -385,6 +519,60 @@ impl Client {
             writer,
         })
     }
+}
+
+pub struct ChatStream {
+    stream: UnixStream,
+}
+
+pub struct ChatCloser(UnixStream);
+
+impl ChatCloser {
+    pub fn close(&self) {
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
+}
+
+impl ChatStream {
+    pub fn closer(&self) -> io::Result<ChatCloser> {
+        Ok(ChatCloser(self.stream.try_clone()?))
+    }
+
+    pub fn recv(&mut self) -> io::Result<Option<wire_chat::ChatMessage>> {
+        loop {
+            match self.recv_item()? {
+                None => return Ok(None),
+                Some(ChatItem::Message(m)) => return Ok(Some(*m)),
+                Some(ChatItem::Activity(_)) => {}
+            }
+        }
+    }
+
+    pub fn recv_item(&mut self) -> io::Result<Option<ChatItem>> {
+        loop {
+            match read_frame(&mut &self.stream)? {
+                None => return Ok(None),
+                Some(Frame::Json(v)) => match from_value::<ServerMsg>(v)? {
+                    ServerMsg::Chat(push) => {
+                        return from_value::<wire_chat::ChatPush>(push)
+                            .map(|p| Some(ChatItem::Message(Box::new(p.message))))
+                    }
+                    ServerMsg::ChatActivity(a) => {
+                        return from_value::<wire_chat::ChatActivity>(a)
+                            .map(|a| Some(ChatItem::Activity(a)))
+                    }
+                    ServerMsg::Closed { .. } => return Ok(None),
+                    _ => {}
+                },
+                Some(Frame::Bin(_)) => return Err(bad("unexpected binary frame")),
+            }
+        }
+    }
+}
+
+pub enum ChatItem {
+    Message(Box<wire_chat::ChatMessage>),
+    Activity(wire_chat::ChatActivity),
 }
 
 pub struct AttachReader {
@@ -572,5 +760,49 @@ impl ScreenCache {
 
     pub fn remove(&mut self, id: &str) {
         self.screens.remove(id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_chat_stream_yields_chat_pushes_and_skips_unknown_ones() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let mut w = &a;
+        write_json(&mut w, &json!({"type": "future_thing", "x": 1})).unwrap();
+        let message = json!({
+            "v": 1, "id": "m_0190a1b2c3d4aabbccddeeff00112233",
+            "room": {"kind": "manager", "machine": "mx_0123456789abcdef"},
+            "author": {"kind": "owner", "id": "owner"},
+            "ts_ms": 1, "kind": "text", "body_md": "hello"
+        });
+        write_json(&mut w, &json!({"type": "chat", "message": message})).unwrap();
+        write_json(&mut w, &json!({"type": "closed", "reason": "bye"})).unwrap();
+        let mut stream = ChatStream { stream: b };
+        assert_eq!(stream.recv().unwrap().unwrap().body_md, "hello");
+        assert!(stream.recv().unwrap().is_none());
+    }
+
+    #[test]
+    fn the_plain_chat_stream_skips_activity_and_recv_item_yields_it() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let mut w = &a;
+        let activity = json!({
+            "type": "chat_activity", "v": 1,
+            "room": {"kind": "manager", "machine": "mx_0123456789abcdef"},
+            "state": "working", "current": "Bash: ls", "used": []
+        });
+        write_json(&mut w, &activity).unwrap();
+        write_json(&mut w, &activity).unwrap();
+        write_json(&mut w, &json!({"type": "closed", "reason": "bye"})).unwrap();
+        let mut stream = ChatStream { stream: b };
+        match stream.recv_item().unwrap() {
+            Some(ChatItem::Activity(x)) => assert_eq!(x.current.as_deref(), Some("Bash: ls")),
+            _ => panic!("activity expected"),
+        }
+        assert!(stream.recv().unwrap().is_none());
     }
 }

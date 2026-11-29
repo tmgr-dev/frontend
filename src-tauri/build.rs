@@ -77,6 +77,20 @@ const APP_COMMANDS: &[&str] = &[
   "take_quick_add",
   "tray_update",
   "dnd_update",
+  "hotkeys_update",
+  "hotkey_open",
+  "popover_state",
+  "popover_action",
+  "popover_quick_add",
+  "popover_resize",
+  "popover_extras_update",
+  "toast_push",
+  "toast_action",
+  "toast_dismiss",
+  "toast_resize",
+  "toast_expand",
+  "toast_hover",
+  "toast_state",
   "native_locale_set",
   "mark_update_relaunch",
   "relaunch_after_update",
@@ -159,6 +173,60 @@ const APP_COMMANDS: &[&str] = &[
   "decisions_pending_task_comments",
   "decisions_mark_task_comment",
   "decisions_skip_task_comment",
+  "manager_rooms",
+  "manager_history",
+  "manager_send",
+  "manager_put_blob",
+  "manager_search",
+  "manager_commands",
+  "manager_queued",
+  "manager_queued_why",
+  "manager_cancel",
+  "manager_mention_inject",
+  "manager_agent_models",
+  "manager_stop",
+  "manager_remove",
+  "manager_spawn_card",
+  "manager_spawn_decide",
+  "manager_permit_answer",
+  "manager_permit_refresh",
+  "manager_poll_answer",
+  "manager_presence_status",
+  "manager_presence_setup",
+  "manager_presence_publish",
+  "manager_presence_lock",
+  "manager_trust_state",
+  "manager_join_decide",
+  "manager_revoke_decide",
+  "manager_revoke",
+  "manager_confirm_device_kind",
+  "manager_reset_identity",
+  "manager_open_join_code",
+  "manager_close_join_code",
+  "manager_join_with_code",
+  "manager_pair_local_runner",
+  "manager_machines",
+  "manager_connect_followers",
+  "manager_followers",
+  "manager_remote_policy",
+  "manager_remote_policy_set",
+  "manager_set_relay_auth",
+  "manager_clear_relay_auth",
+  "tts_status",
+  "tts_install",
+  "tts_cancel_install",
+  "tts_remove",
+  "tts_check",
+  "tts_synthesize",
+  "tts_stop",
+  "tts_settings_get",
+  "tts_settings_set",
+  "tts_external_synthesize",
+  "tts_external_test",
+  "tts_external_health",
+  "decisions_pending_actions",
+  "decisions_claim_action",
+  "decisions_finish_action",
   "phones_begin_pairing",
   "phones_open_window",
   "phones_list",
@@ -201,9 +269,35 @@ fn build_widget_reload() {
   println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
 }
 
+fn build_presence() {
+  use std::path::PathBuf;
+  use std::process::Command;
+
+  println!("cargo:rerun-if-changed=presence/TMGRPresence.swift");
+  let min = std::env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| "13.3".into());
+  let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+    Ok("aarch64") => "arm64",
+    _ => "x86_64",
+  };
+  let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+  let status = Command::new("xcrun")
+    .args(["swiftc", "-emit-library", "-static", "-parse-as-library", "-module-name", "TMGRPresence"])
+    .args(["-target", &format!("{arch}-apple-macos{min}")])
+    .arg("presence/TMGRPresence.swift")
+    .arg("-o")
+    .arg(out.join("libtmgr_presence.a"))
+    .status()
+    .expect("failed to run swiftc");
+  assert!(status.success(), "swiftc failed");
+  println!("cargo:rustc-link-lib=static=tmgr_presence");
+  println!("cargo:rustc-link-lib=framework=LocalAuthentication");
+  println!("cargo:rustc-link-lib=framework=CryptoKit");
+}
+
 fn main() {
   if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
     build_widget_reload();
+    build_presence();
   }
   tauri_build::try_build(
     tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(APP_COMMANDS)),

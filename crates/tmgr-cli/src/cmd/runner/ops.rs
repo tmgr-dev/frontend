@@ -1,4 +1,6 @@
-use super::{attach, connect, emit, is_down, rerr, runner_config, Opts, RunArgs, RunnerCmd};
+use super::{
+    attach, connect, emit, is_down, rerr, runner_config, ObjectsCmd, Opts, RunArgs, RunnerCmd,
+};
 use super::{
     observe, remote, AgentsArgs, AgentsCmd, AttachArgs, AutoMode, HaltArgs, RenameArgs, ResumeArgs,
     RmArgs, RunnerCommands, SendArgs,
@@ -35,6 +37,12 @@ pub fn dispatch(o: &Opts, cmd: &RunnerCommands) -> Result<i32> {
             RunnerCmd::Trust(a) => super::trusted::trust(o, &a.dir),
             RunnerCmd::Untrust(a) => super::trusted::untrust(o, &a.dir),
             RunnerCmd::Trusted => super::trusted::list(o),
+            RunnerCmd::Objects { command } => match command {
+                ObjectsCmd::Allow(a) => super::objects::allow(o, &a.dir),
+                ObjectsCmd::Deny(a) => super::objects::deny(o, &a.dir),
+                ObjectsCmd::List => super::objects::list(o),
+                ObjectsCmd::Check(a) => super::objects::check(o, &a.dir),
+            },
             RunnerCmd::Allow(a) => super::allow::allow(
                 o,
                 &a.workspace,
@@ -136,6 +144,7 @@ pub fn dispatch(o: &Opts, cmd: &RunnerCommands) -> Result<i32> {
         RunnerCommands::Session {
             command: super::SessionCmd::Read(_),
         } => unreachable!("handled before the session starts"),
+        RunnerCommands::Manager { command } => super::manager::run(o, command),
     }
 }
 
@@ -144,7 +153,7 @@ pub(super) fn clean(s: &str) -> String {
 }
 
 fn serve() -> Result<i32> {
-    let cfg = runner_config()?;
+    let mut cfg = runner_config()?;
     if std::env::var_os(daemon::ENV_CLEAN).is_none() {
         use std::os::unix::process::CommandExt;
         let err = std::process::Command::new(&cfg.self_exe)
@@ -155,6 +164,19 @@ fn serve() -> Result<i32> {
             .exec();
         return Err(Error::internal(format!("runner: {err}")));
     }
+    cfg.relay = Some(crate::cmd::chat::transport::factory());
+    cfg.pin_check = Some(std::sync::Arc::new(|pin| {
+        let paths = tmgr_link::store::Paths::from_env().map_err(|e| e.to_string())?;
+        tmgr_link::pin::verify_strong(&paths, pin)
+            .map(|v| match v {
+                tmgr_link::pin::Verdict::Ok => daemon::PinVerdict::Ok,
+                tmgr_link::pin::Verdict::Wrong { left } => daemon::PinVerdict::Wrong { left },
+                tmgr_link::pin::Verdict::Locked => daemon::PinVerdict::Locked,
+                tmgr_link::pin::Verdict::Unset => daemon::PinVerdict::Unset,
+                tmgr_link::pin::Verdict::TooShort => daemon::PinVerdict::TooShort,
+            })
+            .map_err(|e| e.to_string())
+    }));
     daemon::serve(cfg).map_err(|e| Error::internal(format!("runner: {e}")))?;
     Ok(0)
 }
@@ -268,9 +290,12 @@ pub(super) fn run_create_run(
     trust: bool,
 ) -> RunCreateReq {
     RunCreateReq {
+        manager: false,
         team: None,
         finish_marker: false,
         parent_session: None,
+        spawn_card: None,
+        prompt: None,
         clones: Vec::new(),
         profile,
         task: None,
@@ -756,6 +781,12 @@ fn agents(o: &Opts) -> Result<i32> {
                 if let (Some(origin), Some(m)) = (origins.get(&s.id), v.as_object_mut()) {
                     m.insert("origin".into(), json!(origin));
                 }
+                if let Some(m) = v.as_object_mut() {
+                    m.insert(
+                        "unrestricted".into(),
+                        json!(super::manager::is_unrestricted(s)),
+                    );
+                }
                 v
             })
             .collect();
@@ -799,7 +830,7 @@ fn agents(o: &Opts) -> Result<i32> {
         let since = span(now.saturating_sub(s.state.since_ms) / 1000);
         let mut row = vec![
             badge(s).to_string(),
-            tmgr_core::text::sanitize_line(&s.name),
+            agents_name(s),
             format!("{} {since}", state_label(s)),
             clean(&s.id),
             command_line(s),
@@ -842,6 +873,15 @@ fn agents(o: &Opts) -> Result<i32> {
     }
     hint();
     Ok(0)
+}
+
+fn agents_name(s: &SessionInfo) -> String {
+    let name = tmgr_core::text::sanitize_line(&s.name);
+    if super::manager::is_unrestricted(s) {
+        format!("[UNRESTRICTED] {name}")
+    } else {
+        name
+    }
 }
 
 fn newest(sessions: &[SessionInfo], f: impl Fn(&SessionInfo) -> bool) -> Option<&SessionInfo> {
@@ -1209,6 +1249,16 @@ mod tests {
             "via": via,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn agents_marks_only_an_unsandboxed_manager_as_unrestricted() {
+        let mut s = restored(None, false).session;
+        assert_eq!(agents_name(&s), "work [2J");
+        s.no_sandbox = true;
+        assert_eq!(agents_name(&s), "work [2J");
+        s.manager = true;
+        assert_eq!(agents_name(&s), "[UNRESTRICTED] work [2J");
     }
 
     #[test]

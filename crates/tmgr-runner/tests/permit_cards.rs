@@ -27,6 +27,7 @@ struct Fx {
     home: PathBuf,
     runner: Option<Child>,
     clock: std::cell::Cell<u64>,
+    arm_ms: u64,
 }
 
 impl Fx {
@@ -59,7 +60,7 @@ impl Fx {
             let p = bin.join(agent);
             fs::write(
                 &p,
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/argv.txt\"\nsleep 60\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/argv.tmp\" && mv \"$HOME/argv.tmp\" \"$HOME/argv.txt\"\nsleep 60\n",
             )
             .unwrap();
             fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
@@ -83,6 +84,7 @@ impl Fx {
             home,
             runner: None,
             clock: std::cell::Cell::new(1_000_000),
+            arm_ms: 300,
         }
     }
 
@@ -99,6 +101,7 @@ impl Fx {
                 .env("TMGR_AGENTS_DIR", &self.agents)
                 .env("XDG_CONFIG_HOME", &self.cfg)
                 .env("TMGR_T0_QUIET_MS", "5000")
+                .env("TMGR_CARD_ARM_MS", self.arm_ms.to_string())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(err)
@@ -131,9 +134,12 @@ impl Fx {
 
     fn req(&self, profile: &str, cards: bool) -> RunCreateReq {
         RunCreateReq {
+            manager: false,
             team: None,
             finish_marker: false,
             parent_session: None,
+            spawn_card: None,
+            prompt: None,
             clones: Vec::new(),
             profile: profile.into(),
             task: None,
@@ -211,7 +217,6 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
 fn argv_of(home: &Path) -> String {
     let p = home.join("argv.txt");
     wait_for("agent argv", || p.exists());
-    thread::sleep(Duration::from_millis(100));
     fs::read_to_string(p).unwrap()
 }
 
@@ -290,6 +295,7 @@ fn the_flag_and_the_hook_carry_through_resume() {
     wait_for("exit", || {
         info_of(&mut fx.client(), &info.id).state.kind == StateKind::Exited
     });
+    fs::remove_file(fx.run_home(&info.id).join("argv.txt")).unwrap();
     let resumed = fx.client().resume(&info.id, 80, 24).unwrap();
     assert!(resumed.session.permission_cards);
     let argv = argv_of(&fx.run_home(&resumed.session.id));
@@ -1030,6 +1036,7 @@ fn an_answer_inside_the_arming_window_is_refused() {
         return;
     }
     let mut fx = Fx::new();
+    fx.arm_ms = 5000;
     let a = fx.agent("claude-code", true, false);
     fx.hook(&a, &bash_hook_json("ls", false));
     fx.paint(&claude_screen("ls", &PLAIN_OPTS));
@@ -1037,7 +1044,7 @@ fn an_answer_inside_the_arming_window_is_refused() {
     fx.hook(&a, &bash_hook_json("pwd", false));
     fx.paint(&claude_screen("pwd", &PLAIN_OPTS));
     let first = fx.wait_card(&a, "first sight", |c| c.text == "pwd" && c.can_answer);
-    assert!(first.armed_in_ms > 0, "{first:?}");
+    assert!(first.armed_in_ms > 1000, "{first:?}");
     refusal(
         fx.answer(&a, &first, PermissionChoice::Yes, false),
         "just shown",

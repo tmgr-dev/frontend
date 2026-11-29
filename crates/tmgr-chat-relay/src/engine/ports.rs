@@ -1,0 +1,174 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use tmgr_ipc::chat::{ChatMessage, PollAnswer};
+
+use super::blob::BlobPart;
+use crate::api::Request;
+use crate::rooms::RoomsIndex;
+use crate::trust::SpawnKey;
+use tmgr_spawn_auth::{PermitSenderKind, SignedPermit, SignedSpawn};
+
+pub trait Transport: Send + Sync {
+    fn call(&self, req: &Request, device_token: Option<&str>) -> Result<String, String>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Slot {
+    Identity,
+    State,
+    Log,
+}
+
+impl Slot {
+    pub fn name(self) -> &'static str {
+        match self {
+            Slot::Identity => "identity",
+            Slot::State => "state",
+            Slot::Log => "log",
+        }
+    }
+
+    pub const ALL: [Slot; 3] = [Slot::Identity, Slot::State, Slot::Log];
+}
+
+pub trait KeyStore: Send + Sync {
+    fn load(&self, slot: Slot) -> Result<Option<String>, String>;
+    fn save(&self, slot: Slot, value: &str) -> Result<(), String>;
+    fn clear(&self) -> Result<(), String>;
+}
+
+#[derive(Default)]
+pub struct MemKeyStore(Mutex<HashMap<Slot, String>>);
+
+impl KeyStore for MemKeyStore {
+    fn load(&self, slot: Slot) -> Result<Option<String>, String> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&slot)
+            .cloned())
+    }
+
+    fn save(&self, slot: Slot, value: &str) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(slot, value.to_owned());
+        Ok(())
+    }
+
+    fn clear(&self) -> Result<(), String> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        Ok(())
+    }
+}
+
+pub trait ChatSink: Send + Sync {
+    fn deliver(
+        &self,
+        from_device: &str,
+        from_kind: Option<&str>,
+        msg: ChatMessage,
+    ) -> Result<(), String>;
+
+    fn accepts_owner_input(&self, _from_kind: Option<&str>) -> bool {
+        false
+    }
+
+    fn deliver_blob(&self, _from_device: &str, _part: BlobPart) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn dropped(&self, _reason: &'static str) {}
+
+    fn skipped_full(&self, _device_id: &str, _kind: &str) {}
+}
+
+/// Runs under the engine lock: implementations must only enqueue (try_send) and never call back into the engine.
+pub trait RpcSink: Send + Sync {
+    fn deliver_rpc(
+        &self,
+        from_device: &str,
+        from_fp: &str,
+        kind: &str,
+        msg_id: &str,
+        payload: serde_json::Value,
+    );
+}
+
+/// Runs under the engine lock: implementations must only persist or enqueue and never call back into the engine.
+/// The statement is already verified against the sender's pinned keys.
+pub trait SpawnKeySink: Send + Sync {
+    fn deliver_spawnkey(
+        &self,
+        from_device: &str,
+        from_fp: &str,
+        sign_pub_b64: &str,
+        kex_pub_b64: &str,
+        key: &SpawnKey,
+    );
+}
+
+/// Runs under the engine lock: implementations must only persist or enqueue and never call back into the engine.
+/// The sender is a trusted, joined, non-revoked device other than ourselves and `signed.device_fp == from_fp`;
+/// the signature itself is not checked here.
+pub trait SpawnOkSink: Send + Sync {
+    fn deliver_spawnok(&self, from_device: &str, from_fp: &str, signed: &SignedSpawn);
+}
+
+/// Runs under the engine lock: implementations must only persist or enqueue and never call back into the engine.
+/// Only a runner engine calls this. The sender is a trusted, joined, non-revoked device other than ourselves,
+/// pinned as exactly `desktop` or `mobile` (`kind`), and `signed.device_fp == from_fp`;
+/// `sign_pub_b64` is the sender's relay signing key as stored. The signature itself is not checked here.
+pub trait PermitOkSink: Send + Sync {
+    fn deliver_permitok(
+        &self,
+        from_device: &str,
+        from_fp: &str,
+        kind: PermitSenderKind,
+        sign_pub_b64: &str,
+        label: &str,
+        signed: &SignedPermit,
+    );
+
+    fn deliver_permit_refresh(
+        &self,
+        from_device: &str,
+        from_fp: &str,
+        kind: PermitSenderKind,
+        card_id: &str,
+        nonce: &str,
+    );
+}
+
+/// Runs under the engine lock: implementations must only enqueue and never call back into the engine.
+/// Only a runner engine calls this. The sender is a trusted, joined, non-revoked device other than ourselves,
+/// without a pending revoke, pinned as exactly `desktop` or `mobile` (`kind`). The answer is unsigned and
+/// only shape-checked by serde; the card, the indexes and the answer text are checked by the receiver.
+pub trait PollSink: Send + Sync {
+    fn deliver_poll(
+        &self,
+        from_device: &str,
+        from_fp: &str,
+        kind: PermitSenderKind,
+        answer: &PollAnswer,
+    );
+}
+
+/// Runs under the engine lock: implementations must only persist or enqueue and never call back into the engine.
+/// The sender is a trusted, joined, non-revoked device other than ourselves, pinned as a phone.
+pub trait ActivitySubSink: Send + Sync {
+    fn deliver_activity_on(&self, from_device: &str, on: bool);
+}
+
+/// Runs under the engine lock: implementations must only persist or enqueue and never call back into the engine.
+pub trait RoomsSink: Send + Sync {
+    fn deliver_rooms(&self, from_device: &str, index: RoomsIndex);
+}
+
+/// The sender is a trusted, joined device; only non-runner engines receive receipts.
+pub trait ReceiptSink: Send + Sync {
+    fn deliver_receipt(&self, from_device: &str, id: &str, state: &str, reason: Option<&str>);
+}

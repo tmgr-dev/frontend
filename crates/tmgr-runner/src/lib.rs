@@ -1,17 +1,23 @@
 pub mod attach;
+pub mod autoname;
 pub mod egress;
 #[cfg(unix)]
 pub mod exe;
 pub mod limit;
 pub mod login;
+pub mod manager;
+pub mod manager_remote;
 pub mod orchestrator;
 pub mod permit;
+pub mod poll;
 pub mod profile;
 pub mod resume;
 pub mod sandbox;
 pub mod sanitize;
 pub mod screen;
 pub mod seedguard;
+#[cfg(unix)]
+pub mod spawnauth;
 pub mod t0;
 
 #[cfg(unix)]
@@ -20,6 +26,10 @@ pub mod agentwork;
 pub mod autopilot;
 #[cfg(unix)]
 pub mod bundle;
+#[cfg(unix)]
+pub mod chat;
+#[cfg(unix)]
+pub mod chat_remote;
 #[cfg(unix)]
 pub mod checkpoint;
 #[cfg(unix)]
@@ -33,11 +43,19 @@ pub mod daemon;
 #[cfg(unix)]
 pub mod folders;
 #[cfg(unix)]
+pub mod handoff_store;
+#[cfg(unix)]
 pub mod hostview;
 #[cfg(unix)]
 pub mod humantime;
 #[cfg(unix)]
+pub mod mention_remote;
+#[cfg(unix)]
+pub mod mgr_rpc;
+#[cfg(unix)]
 pub mod objectmodes;
+#[cfg(unix)]
+pub mod objects_exempt;
 #[cfg(unix)]
 pub mod permit_hook;
 #[cfg(unix)]
@@ -54,6 +72,8 @@ pub mod shim;
 pub mod switch;
 #[cfg(unix)]
 pub mod trust;
+#[cfg(unix)]
+pub mod usage_sync;
 #[cfg(unix)]
 pub mod wire;
 #[cfg(unix)]

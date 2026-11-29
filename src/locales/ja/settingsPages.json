@@ -562,7 +562,8 @@
 		"effective": "ここでの有効な権限：{permissions}",
 		"changeFailed": "このワークスペースを変更できませんでした",
 		"blockedByCreator": "ワークスペースの作成者によりブロックされています",
-		"permissionsFailed": "権限を更新できませんでした"
+		"permissionsFailed": "権限を更新できませんでした",
+		"tasksCompleteHint": "タスクを完了・アーカイブする（tasks:write も必要）"
 	},
 	"personas": {
 		"agentsTitle": "エージェント",
@@ -1026,7 +1027,8 @@
 			"notifySend": "デバイスに通知とスマホのアラームを送信",
 			"agentApprovalsWrite": "このコンピューターの鍵でエージェント実行の承認に署名",
 			"skillsRead": "共有スキルと、それを使うペルソナを読み取り",
-			"skillsWrite": "共有スキルを作成・変更・削除し、ペルソナに添付(エージェントへの指示が変わります)"
+			"skillsWrite": "共有スキルを作成・変更・削除し、ペルソナに添付(エージェントへの指示が変わります)",
+			"chatDevices": "チャットデバイスの登録(エンドツーエンドのチャットリレー)"
 		},
 		"workspaceColor": {
 			"red": "赤",

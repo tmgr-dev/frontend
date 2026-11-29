@@ -4,3 +4,13 @@ src-tauri/src/plugin_images.rs:private-lan-192-168:202
 src-tauri/src/plugin_images.rs:private-lan-192-168:234
 src-tauri/src/plugin_images.rs:private-lan-172-16:232
 src-tauri/src/plugin_images.rs:private-lan-172-16:233
+crates/tmgr-runner/src/attach/redact.rs:curl-auth-header:579
+crates/tmgr-runner/src/attach/redact.rs:curl-auth-header:966
+crates/tmgr-runner/src/attach/redact.rs:curl-auth-user:590
+crates/tmgr-runner/src/attach/redact.rs:curl-auth-user:694
+crates/tmgr-runner/src/attach/redact.rs:curl-auth-user:695
+crates/tmgr-runner/src/attach/redact.rs:generic-api-key:593
+crates/tmgr-runner/src/attach/redact.rs:generic-api-key:603
+crates/tmgr-runner/src/attach/redact.rs:generic-api-key:976
+crates/tmgr-runner/src/attach/redact.rs:jwt:571
+crates/tmgr-runner/src/attach/redact.rs:private-key:631

@@ -126,7 +126,8 @@
 		"slackLinkAction": "Open Slack settings",
 		"slackSend": "Send direct messages in Slack",
 		"slackType_task_assigned": "Task assigned to you",
-		"slackType_page_mentioned": "Mentioned on a page"
+		"slackType_page_mentioned": "Mentioned on a page",
+		"slackType_comment_mentioned": "在评论中被提及"
 	},
 	"notificationBell": {
 		"label": "通知",
@@ -341,6 +342,7 @@
 			"commentCreated": "新评论",
 			"commentUpdated": "评论已更新",
 			"commentDeleted": "评论已删除",
+			"commentMentioned": "有人在评论中提到了你",
 			"categoryCreated": "项目已创建",
 			"categoryUpdated": "项目已更新",
 			"categoryDeleted": "项目已删除",

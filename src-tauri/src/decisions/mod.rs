@@ -1,3 +1,4 @@
+mod actions;
 mod diff;
 mod hub;
 pub mod phone;
@@ -12,17 +13,17 @@ use std::time::Duration;
 use serde_json::json;
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
+use tmgr_ipc::actions::ActionResult;
 use tmgr_ipc::decisions::{decisions_dir, Event, DB};
 
 use diff::DiffGroups;
 use hub::{pid_alive, Change, Hub};
 use server::Server;
-use store::{AnswerIn, CardView, MessageIn, PendingTaskComment, Store};
+pub(crate) use store::AnswerIn;
+use store::{CardView, MessageIn, PendingAction, PendingTaskComment, Store};
 
 pub const LABEL: &str = "decisions";
-pub const SHORTCUT: &str = "CmdOrCtrl+Shift+D";
 pub const TRAY_ID: &str = "decisions";
 const LIVENESS_EVERY: Duration = Duration::from_secs(15);
 
@@ -51,10 +52,29 @@ fn focus_existing<R: Runtime>(app: &AppHandle<R>) -> bool {
 }
 
 pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
+  open_window_at(app, None);
+}
+
+pub fn window_path(card: Option<&str>) -> String {
+  match card {
+    Some(id) if tmgr_ipc::decisions::valid_card_id(id) => format!("decisions.html?card={id}"),
+    _ => "decisions.html".to_owned(),
+  }
+}
+
+pub fn focus_card<R: Runtime>(app: &AppHandle<R>, id: &str) {
+  if focus_existing(app) {
+    let _ = app.emit_to(LABEL, "decisions://focus", json!({ "id": id }));
+    return;
+  }
+  open_window_at(app, Some(id));
+}
+
+fn open_window_at<R: Runtime>(app: &AppHandle<R>, card: Option<&str>) {
   if focus_existing(app) {
     return;
   }
-  let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("decisions.html".into()))
+  let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(window_path(card).into()))
     .title(crate::native_i18n::tr(crate::native_i18n::Key::DecisionsWindow))
     .inner_size(1280.0, 820.0)
     .min_inner_size(980.0, 640.0)
@@ -76,27 +96,41 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
 fn on_change<R: Runtime>(app: &AppHandle<R>, change: &Change, count: usize) {
   OPEN.store(count, Ordering::SeqCst);
   let _ = app.emit_to(LABEL, "decisions://changed", json!({ "count": count }));
+  let _ = app.emit_to(crate::manager::LABEL, "decisions://changed", json!({ "count": count }));
+  let _ = app.emit_to(crate::popover::LABEL, "decisions://changed", json!({ "count": count }));
   crate::tray::refresh_current(app);
   phone::on_hub_change(app);
-  if let Change::Created { title, body } = change {
-    crate::plugin_notify::plugin_notify(app.clone(), title.clone(), body.clone(), None);
+  match change {
+    Change::Created { id, title, body, meta, options } => {
+      let seen = hub_of(app)
+        .ok()
+        .and_then(|hub| hub.get(id).ok())
+        .map(|card| card.updated_ms.unwrap_or(card.created_ms));
+      let toast = crate::toast::decision_toast(id, title, meta.clone(), options, seen);
+      crate::toast::push_with_fallback(app, toast, (title.clone(), body.clone()));
+    }
+    Change::Finished(event) => {
+      crate::toast::decision_answered(app, &event.card_id);
+      spawn_route(app, event.card_id.clone(), (**event).clone());
+    }
+    Change::Updated => sync_toasts(app),
   }
 }
 
-fn ensure_shortcut<R: Runtime>(app: &AppHandle<R>) {
-  let Ok(shortcut) = SHORTCUT.parse::<Shortcut>() else { return };
-  let keys = app.global_shortcut();
-  if keys.is_registered(shortcut) {
+fn sync_toasts<R: Runtime>(app: &AppHandle<R>) {
+  if !crate::toast::has_decision_toasts(app) {
     return;
   }
-  let result = keys.on_shortcut(shortcut, |app, _, event| {
-    if event.state() == ShortcutState::Pressed {
-      open_window(app);
-    }
-  });
-  if let Err(e) = result {
-    log::warn!("[decisions] shortcut {SHORTCUT} not registered: {e}");
-  }
+  let Ok(cards) = hub_of(app).and_then(|hub| hub.list()) else { return };
+  let open = cards
+    .into_iter()
+    .filter(|c| c.state == "open")
+    .map(|c| {
+      let options = c.options.iter().map(|o| (o.id.clone(), o.label.clone(), o.recommended)).collect();
+      (c.id.clone(), (c.updated_ms.unwrap_or(c.created_ms), options))
+    })
+    .collect();
+  crate::toast::sync_decisions(app, &open);
 }
 
 pub fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
@@ -104,8 +138,15 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
   tmgr_ipc::dirs::ensure_private_dir(&dir).map_err(|e| e.to_string())?;
   let store = Store::open(&dir.join(DB))?;
   let handle = app.clone();
+  let gh_dir = dir.clone();
+  let exec: hub::Exec = Arc::new(move |action| match actions::Gh::resolve(&gh_dir) {
+    Ok(gh) => actions::execute(&gh, action),
+    Err(e) => actions::Outcome::failed(e),
+  });
   let hub = Arc::new(
-    Hub::new(store, Box::new(move |change, count| on_change(&handle, change, count))).with_spool(dir.clone()),
+    Hub::new(store, Box::new(move |change, count| on_change(&handle, change, count)))
+      .with_spool(dir.clone())
+      .with_executor(exec),
   );
   OPEN.store(hub.open_count(), Ordering::SeqCst);
   hub.ingest_spool(&dir);
@@ -121,14 +162,12 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
   app.manage(Decisions { hub: hub.clone(), queue, _server: Mutex::new(server) });
   phone::setup(app, hub.clone(), &dir);
   crate::tray::refresh_current(app);
-  ensure_shortcut(app);
 
-  let (weak, handle) = (Arc::downgrade(&hub), app.clone());
+  let weak = Arc::downgrade(&hub);
   let spawned = std::thread::Builder::new().name("decisions-liveness".into()).spawn(move || loop {
     std::thread::sleep(LIVENESS_EVERY);
     let Some(hub) = weak.upgrade() else { break };
     hub.check_liveness(pid_alive);
-    ensure_shortcut(&handle);
   });
   if spawned.is_err() {
     log::warn!("[decisions] liveness thread failed to start");
@@ -163,7 +202,7 @@ pub async fn decisions_get<R: Runtime>(app: AppHandle<R>, id: String) -> Result<
 pub async fn decisions_answer<R: Runtime>(app: AppHandle<R>, id: String, answer: AnswerIn) -> Result<CardView, String> {
   let hub = hub_of(&app)?;
   let (event, view) = blocking(move || {
-    let (event, _) = hub.answer(&id, answer)?;
+    let (event, _) = hub.answer_and_run(&id, answer)?;
     Ok((event, hub.get(&id)?))
   })
   .await?;
@@ -263,4 +302,50 @@ pub fn decisions_open_link<R: Runtime>(app: AppHandle<R>, url: String) -> Result
     return Err("only http and https links open".to_owned());
   }
   app.opener().open_url(parsed.as_str(), None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn decisions_pending_actions<R: Runtime>(
+  app: AppHandle<R>,
+  window: tauri::Window<R>,
+) -> Result<Vec<PendingAction>, String> {
+  main_window_only(&window, "decisions_pending_actions")?;
+  let hub = hub_of(&app)?;
+  blocking(move || hub.pending_actions()).await
+}
+
+#[tauri::command]
+pub async fn decisions_claim_action<R: Runtime>(
+  app: AppHandle<R>,
+  window: tauri::Window<R>,
+  run_id: String,
+) -> Result<PendingAction, String> {
+  main_window_only(&window, "decisions_claim_action")?;
+  let hub = hub_of(&app)?;
+  blocking(move || hub.claim_action(&run_id)).await
+}
+
+#[tauri::command]
+pub async fn decisions_finish_action<R: Runtime>(
+  app: AppHandle<R>,
+  window: tauri::Window<R>,
+  run_id: String,
+  result: ActionResult,
+) -> Result<(), String> {
+  main_window_only(&window, "decisions_finish_action")?;
+  let hub = hub_of(&app)?;
+  blocking(move || hub.finish_claimed_action(&run_id, result)).await
+}
+
+#[cfg(test)]
+mod window_path_tests {
+  use super::window_path;
+
+  #[test]
+  fn a_valid_card_id_goes_into_the_window_url_and_anything_else_is_dropped() {
+    let id = format!("c_{}", "b".repeat(32));
+    assert_eq!(window_path(Some(&id)), format!("decisions.html?card={id}"));
+    assert_eq!(window_path(Some("../x?y")), "decisions.html");
+    assert_eq!(window_path(None), "decisions.html");
+  }
 }

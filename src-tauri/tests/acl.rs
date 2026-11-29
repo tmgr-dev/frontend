@@ -13,10 +13,36 @@ macro_rules! probes {
 }
 probes!(
   idle_supported,
+  popover_state,
+  popover_action,
+  popover_quick_add,
+  popover_resize,
+  popover_extras_update,
+  toast_push,
+  toast_action,
+  toast_hover,
   runner_enabled,
   llm_chat,
   local_access_event,
   decisions_list,
+  decisions_get,
+  decisions_open_link,
+  manager_rooms,
+  manager_trust_state,
+  manager_reset_identity,
+  manager_open_join_code,
+  manager_close_join_code,
+  manager_join_with_code,
+  manager_pair_local_runner,
+  manager_machines,
+  manager_connect_followers,
+  manager_followers,
+  manager_join_decide,
+  manager_revoke_decide,
+  manager_revoke,
+  manager_confirm_device_kind,
+  manager_set_relay_auth,
+  manager_clear_relay_auth,
   persona_cache_clear_for_user,
   persona_llm_clear_for_user,
   skill_library_read,
@@ -47,6 +73,32 @@ fn call(label: &str, cmd: &str) -> Result<(), String> {
     invoke_key: INVOKE_KEY.into(),
   };
   get_ipc_response(&window, request).map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[test]
+fn the_manager_window_reaches_only_its_own_commands_and_inline_cards() {
+  assert!(call("manager", "manager_rooms").is_ok());
+  assert!(call("manager", "decisions_get").is_ok());
+  assert!(call("manager", "manager_trust_state").is_ok());
+  assert!(call("manager", "manager_reset_identity").is_ok());
+  for command in ["manager_join_decide", "manager_revoke_decide", "manager_revoke", "manager_confirm_device_kind"] {
+    assert!(call("manager", command).is_ok(), "{command}");
+    assert!(call("main", command).unwrap_err().contains("not allowed on window"), "{command}");
+  }
+  for command in ["manager_open_join_code", "manager_close_join_code", "manager_join_with_code", "manager_pair_local_runner", "manager_machines", "manager_connect_followers", "manager_followers"] {
+    assert!(call("manager", command).is_ok(), "{command}");
+    for label in ["main", "task-1", "decisions"] {
+      assert!(call(label, command).unwrap_err().contains("not allowed on window"), "{command} {label}");
+    }
+  }
+  assert!(call("main", "manager_reset_identity").unwrap_err().contains("not allowed on window"));
+  assert!(call("manager", "decisions_open_link").unwrap_err().contains("not allowed on window"));
+  assert!(call("decisions", "decisions_open_link").is_ok());
+  assert!(call("manager", "decisions_list").unwrap_err().contains("not allowed on window"));
+  assert!(call("manager", "runner_enabled").unwrap_err().contains("not allowed on window"));
+  for label in ["main", "task-1", "decisions"] {
+    assert!(call(label, "manager_rooms").unwrap_err().contains("not allowed on window"), "{label}");
+  }
 }
 
 #[test]
@@ -102,5 +154,45 @@ fn activity_commands_are_allowed_for_the_main_window_only() {
     for label in ["task-1", "page-1", "decisions", "quick-add"] {
       assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on {label}");
     }
+  }
+}
+
+#[test]
+fn relay_auth_commands_are_allowed_for_main_only() {
+  for cmd in ["manager_set_relay_auth", "manager_clear_relay_auth"] {
+    assert!(call("main", cmd).is_ok(), "{cmd} on main");
+    for label in ["manager", "task-1", "page-1", "decisions", "quick-add"] {
+      assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on {label}");
+    }
+  }
+}
+
+#[test]
+fn popover_commands_are_scoped_to_the_popover_and_main_windows() {
+  for cmd in ["popover_state", "popover_action", "popover_quick_add", "popover_resize"] {
+    assert!(call("popover", cmd).is_ok(), "{cmd} on popover");
+    for label in ["main", "task-1", "decisions", "quick-add"] {
+      assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on {label}");
+    }
+  }
+  assert!(call("main", "popover_extras_update").is_ok());
+  for label in ["popover", "task-1", "decisions", "quick-add"] {
+    assert!(call(label, "popover_extras_update").unwrap_err().contains("not allowed on window"), "{label}");
+  }
+  assert!(call("popover", "decisions_list").is_ok());
+  assert!(call("popover", "idle_supported").unwrap_err().contains("not allowed on window"));
+}
+
+#[test]
+fn toast_push_is_for_the_main_window_and_toast_action_for_the_toast_window() {
+  assert!(call("main", "toast_push").is_ok());
+  for label in ["toast", "popover"] {
+    assert!(call(label, "toast_push").unwrap_err().contains("not allowed on window"), "toast_push on {label}");
+  }
+  assert!(call("toast", "toast_action").is_ok());
+  assert!(call("main", "toast_action").unwrap_err().contains("not allowed on window"));
+  assert!(call("toast", "toast_hover").is_ok());
+  for label in ["main", "popover"] {
+    assert!(call(label, "toast_hover").unwrap_err().contains("not allowed on window"), "toast_hover on {label}");
   }
 }

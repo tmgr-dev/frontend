@@ -26,12 +26,10 @@
 			<span>{{ $t('decisions.card.position', { position, total }) }}</span>
 		</div>
 		<h1>{{ card.title }}</h1>
-		<div
-			v-if="contextHtml"
-			class="md"
-			@click="onContextClick"
-			v-html="contextHtml"
-		></div>
+		<div v-if="contextHtml" class="ctx-copyable">
+			<CopyButton :text="card.context ?? ''" />
+			<div class="md" @click="onContextClick" v-html="contextHtml"></div>
+		</div>
 		<div v-if="sections.length" class="links">
 			<div v-for="section in sections" :key="section.title" class="lg">
 				<span class="lh">{{ section.title }}</span>
@@ -73,6 +71,14 @@
 			</div>
 		</div>
 
+		<ActionPanel
+			v-if="card.action"
+			:key="card.id + ':' + card.updated_ms"
+			:card="card"
+			@answer="$emit('answer', $event)"
+			@open-link="openLink"
+		/>
+
 		<div v-if="delivery" class="notice">{{ delivery }}</div>
 		<div v-if="unpicked" class="notice unpicked">{{ unpicked }}</div>
 
@@ -89,7 +95,7 @@
 			<div v-if="finalDetail">{{ finalDetail }}</div>
 		</div>
 
-		<template v-else>
+		<template v-else-if="!card.action">
 			<div v-if="card.question" class="q">{{ card.question }}</div>
 
 			<div v-if="mode === 'dismiss-only'" class="notice">
@@ -217,8 +223,11 @@
 		updatedLabel,
 	} from '../format';
 	import { isSubmitKey } from '../keys';
-	import { clickedHttpLink, renderMarkdown } from '../markdown';
+	import { copyClick, renderWithCopy } from '../copy';
+	import { clickedHttpLink } from '../markdown';
+	import CopyButton from './CopyButton.vue';
 	import { reconcileSelection } from '../selection';
+	import ActionPanel from './ActionPanel.vue';
 	import type { AnswerChoice, CardOption, CardView } from '../types';
 
 	const PICK_DELAY_MS = 180;
@@ -226,6 +235,7 @@
 
 	export default defineComponent({
 		name: 'CardPane',
+		components: { ActionPanel, CopyButton },
 		props: {
 			card: { type: Object as PropType<CardView>, required: true },
 			position: { type: Number, required: true },
@@ -275,7 +285,7 @@
 				);
 			},
 			contextHtml(): string {
-				return renderMarkdown(this.card.context ?? '');
+				return renderWithCopy(this.card.context ?? '');
 			},
 			finalTitle(): string {
 				const { state, answer } = this.card;
@@ -340,6 +350,8 @@
 				this.$emit('open-link', url);
 			},
 			onContextClick(event: MouseEvent) {
+				if (copyClick(event)) return;
+				if (copyClick(event)) return;
 				const href = clickedHttpLink(event);
 				if (href) this.openLink(href);
 			},
@@ -352,7 +364,7 @@
 			},
 			pick(index: number, withNote: boolean) {
 				const option = this.card.options[index];
-				if (!option || this.mode !== 'answer') return;
+				if (!option || this.mode !== 'answer' || this.card.action) return;
 				this.selected = option.id;
 				this.selectionCleared = false;
 				this.picked = true;

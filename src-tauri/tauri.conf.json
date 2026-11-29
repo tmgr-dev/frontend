@@ -1,7 +1,7 @@
 {
 	"$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
 	"productName": "TMGR",
-	"version": "0.9.163",
+	"version": "0.9.227",
 	"identifier": "dev.tmgr.desktop",
 	"build": {
 		"frontendDist": "../dist",
@@ -10,6 +10,7 @@
 		"beforeBuildCommand": "npx vite build --mode desktop"
 	},
 	"app": {
+		"macOSPrivateApi": true,
 		"windows": [
 			{
 				"title": "TMGR",
@@ -96,6 +97,9 @@
 		"macOS": {
 			"minimumSystemVersion": "13.3",
 			"entitlements": "Entitlements.plist"
+		},
+		"resources": {
+			"resources/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt"
 		},
 		"createUpdaterArtifacts": true
 	},

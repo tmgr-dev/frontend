@@ -30,7 +30,7 @@ Device, persona and notify tokens are shown once, when you create them. Copy the
 
 ## Tools {#tools}
 
-The server has 55 tools. This list tells you what each one does.
+This list tells you what each tool does.
 
 ### Tasks {#tools-tasks}
 
@@ -44,9 +44,15 @@ The server has 55 tools. This list tells you what each one does.
 
 ### Statuses {#tools-statuses}
 
-- `list_statuses`: all statuses of a workspace with id, name and type.
-- `create_status`: creates a status with a color.
-- `update_status`: changes a status.
+- `list_statuses`: all statuses of a workspace with id, name, type and board order.
+- `create_status`: creates a status with a color and a type: `default` (backlog, one per workspace), `active`, `completed`, `hidden` or `archived`.
+- `update_status`: changes a status's name, color or type. Making a status the default turns the previous default `active`.
+- `reorder_statuses`: sets the board order of the statuses, left to right.
+
+### Categories {#tools-categories}
+
+- `create_category`: creates a category (project). A code you give (a letter, then up to 9 letters or digits, such as `DEV` for `DEV-12`) is kept upper-cased, or refused if it is taken; without one the code comes from the title. The code cannot be changed later.
+- `update_category`: renames a category or moves it under another one or to the top level.
 
 ### Comments {#tools-comments}
 
@@ -71,15 +77,15 @@ These tools track your own time, not the agent's. An agent uses them only when y
 
 ### Pages {#tools-pages}
 
-- `workspace_context`: all context pages of the workspace as one document. Agents read it before they start a task.
+- `workspace_context`: all context pages of the workspace as one document. Agents read it before they start a task. New or edited context pages show up on the next call.
 - `pages_for_task`: the pages that mention a task.
 - `pages_search`: searches page titles and text.
 - `pages_tree`: all pages of a workspace as a tree, without their text.
 - `pages_get`: one page with its text, properties, version and sections.
-- `pages_create`: creates a plain, person or meeting page. Only people create context pages.
-- `pages_update`: replaces the title, text or properties. It needs the page's latest version, so it never overwrites someone else's edit.
-- `pages_append`: adds text at the end of a page or under a heading.
-- `pages_set_section`: replaces one section that belongs to the agent. On a context page, agents may write only to the "Agent notes" section.
+- `pages_create`: creates a plain, person or meeting page. Agents (persona tokens and device tokens) may create context pages too. Plugins and the in-app AI assistant may not.
+- `pages_update`: replaces the title, text or properties. Agents may edit context pages with it; sections owned by the server or by someone else stay read-only. It needs the page's latest version, so it never overwrites someone else's edit.
+- `pages_append`: adds text at the end of a page or under a heading. Without a heading, text on a context page lands in the "Agent notes" section.
+- `pages_set_section`: replaces one section that belongs to the agent.
 
 ### Graph {#tools-graph}
 
@@ -124,10 +130,11 @@ How to use them: [The agent work workflow](#agent-work).
 - `list_workspaces`: your workspaces with id and code. With a persona token, only its workspace.
 - `list_members`: the members of a workspace.
 - `whoami`: who the token acts as. With a persona token, also the persona, its workspace, permissions and skills.
+- `update_workspace`: renames a workspace. Only the workspace owner may do it; everyone else, admins included, gets 403, and persona tokens are refused. The name is trimmed and must be 1-255 characters.
 
 ### Other {#tools-other}
 
-- `tmgr_request`: calls the TMGR API as the same user, for things no tool covers, such as links between tasks. It cannot change your password, your sign-in or your tokens.
+- `tmgr_request`: calls the TMGR API as the same user, for things no tool covers, such as links between tasks. The body can be a JSON object or array, or a JSON string. It cannot change your password, your sign-in or your tokens.
 - `plugin_authoring_guide`: the guide to building a TMGR desktop plugin. The same text is also the resource `tmgr://docs/plugin-authoring` and the prompt `plugin_authoring`.
 
 ## When a tool is refused {#refused}
@@ -159,6 +166,7 @@ A persona token can use only the tools that a persona needs, and each of them on
 | --- | --- |
 | `tasks:read` | `get_task`, `list_my_queue`, `search_tasks`, `list_tasks_by_status`, the graph tools |
 | `tasks:write` | `create_task`, `update_task` |
+| `tasks:complete` | with `tasks:write`: `create_task` and `update_task` into a completed or archived status (off in new grants) |
 | `statuses:read` | `list_statuses` |
 | `comments:read` | `list_comments` |
 | `comments:write` | `add_comment` |
@@ -178,6 +186,7 @@ A persona token is also refused when:
 - the workspace lets the persona only read, and the tool writes;
 - the task, file, page or workspace id is from another workspace;
 - `update_task` tries to move a task to another workspace;
+- `create_task` or `update_task` puts a task into a completed or archived status without `tasks:complete`; a column named "Completed", which older workspaces keep as active, counts too. Keeping the status the task is already in is fine;
 - `update_agent_work` or `finish_agent_work` names a run that this persona did not start;
 - the persona sends too many requests at once.
 
@@ -190,7 +199,7 @@ Agent work is how you see what an agent did on a task and how long it took. The 
 1. Pick up the task. Call `workspace_context` and follow the workspace rules it returns. Move the task to an active status with `update_task`. Call `start_agent_work` with the task, the agent's name (claude-code, codex, cursor), and the model, branch and session id when known. Keep the run id it returns.
 2. Report while working. Call `update_agent_work` after every commit and at least every 15 minutes, with the branch, all commits so far, the pull request and the test results. Commits, releases and checks replace the stored list, so send all of them every time.
 3. Pause or give up. Call `finish_agent_work` with `cancelled` or `failed` and a summary. Coming back later is a new `start_agent_work`.
-4. Finish. Call `finish_agent_work` with `succeeded`, the summary, the pull request, commits and tests first. Then move the task to review or done, and add a comment about what was done.
+4. Finish. Call `finish_agent_work` with `succeeded`, the summary, the pull request, commits and tests first. Then move the task to review or done, and add a comment about what was done. A persona without `tasks:complete` moves it to review, and a person accepts it.
 
 A run with no update for 45 minutes is marked abandoned. The agent keeps calling `update_agent_work` or `finish_agent_work` with the same run id: the run resumes and the whole time counts. It must not start a new run for it.
 

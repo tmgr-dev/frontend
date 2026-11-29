@@ -1,6 +1,7 @@
 mod actions;
 mod attention;
 mod broadcast;
+mod chat;
 mod checkpoints;
 mod chip;
 mod clean;
@@ -22,9 +23,10 @@ mod place;
 mod prompts;
 mod push;
 mod qmenu;
+pub(crate) mod redact;
 mod render;
 mod signal;
-mod status;
+pub(crate) mod status;
 mod summary;
 mod templates;
 mod theme;
@@ -40,6 +42,9 @@ mod tests;
 pub use actions::{ActionDef, ACTIONS};
 pub use attention::AttentionTracker;
 pub use broadcast::{peer_bytes, Broadcast};
+pub use chat::{
+    ChatAction, ChatPhase, ChatState, RoomEntry, BUSY_STATUS, HISTORY_LIMIT, NEEDS_NEWER,
+};
 pub use checkpoints::{
     badge as checkpoints_badge, friendly_error as checkpoints_error, CpAction, CpFetch, CpMsg,
     CpState, BUSY_MESSAGE, OFF_MESSAGE,
@@ -67,8 +72,8 @@ pub use modes::{enter_mouse, focus_on, mode_changes, reset_modes};
 pub use mouse::{encode, wants, Kind, MouseEvent};
 pub use msel::{click_count, Click, Finish, Gran, MouseSel};
 pub use newsession::{
-    HostScope, KindOpt, NewEdit, NewField, NewRequest, NewSession, PastEdit, Place, PrivAsk,
-    PrivGate, Remembered, SpawnKind, TaskOpt, TypedPrompt,
+    FollowerPin, HostScope, KindOpt, NewEdit, NewField, NewRequest, NewSession, PastEdit, Place,
+    PrivAsk, PrivGate, Remembered, SpawnKind, TaskOpt, TypedPrompt,
 };
 pub use notes::{NotesAction, NotesState, NotesTask};
 pub use palette::{Palette, PaletteEdit, PaletteEntry, PaletteMode, RowView};
@@ -81,8 +86,8 @@ pub use qmenu::{find_question, goto_target, GotoMark, QButton, QEdit, QMenu};
 pub use render::{cursor, render, ScreenSource};
 pub use signal::{deliver, detect, Need, NeedKind, Notifier, SignalSettings, SignalTracker};
 pub use status::{
-    activity_label, mask_secrets, peek_lines, Peek, PeekEdit, SessionStatus, StatusLine,
-    StatusScan, SubAgent,
+    activity_label, mask_secrets, peek_lines, AskOption, AskPoll, AskQuestion, Peek, PeekEdit,
+    SessionStatus, StatusLine, StatusScan, SubAgent,
 };
 pub use summary::{
     clamp as clamp_summary, clean_reply, compose, digest, plain_summary, prompt_input, scrub,

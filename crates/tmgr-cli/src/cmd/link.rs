@@ -1,5 +1,6 @@
 use crate::cli_link::{
-    AddArgs, AuditArgs, InitArgs, LinkCommand, RevokeArgs, ScopeArgs, Switch, TrustArgs,
+    AddArgs, AuditArgs, ChatEnrollArgs, InitArgs, LinkCommand, PinCommand, RevokeArgs, ScopeArgs,
+    Switch, TrustArgs,
 };
 use crate::ctx::Ctx;
 use crate::out::{table, Output};
@@ -31,7 +32,65 @@ pub fn run(ctx: &Ctx, cmd: &LinkCommand) -> Result<Output> {
         LinkCommand::Revoke(a) => revoke(&paths, a),
         LinkCommand::Remove { name } => remove(&paths, name),
         LinkCommand::Test { name } => test(ctx, &paths, name),
+        LinkCommand::ChatEnroll(a) => chat_enroll(ctx, &paths, a),
         LinkCommand::Audit(a) => audit(ctx, &paths, a),
+        LinkCommand::Pin(c) => pin(&paths, c),
+    }
+}
+
+fn pin_json(st: &tmgr_link::pin::Status) -> Value {
+    json!({
+        "set": st.set,
+        "locked": st.locked,
+        "failures": st.failures,
+        "tries_left": tmgr_link::pin::MAX_FAILURES.saturating_sub(st.failures),
+        "legacy": st.legacy,
+    })
+}
+
+fn pin_line(st: &tmgr_link::pin::Status) -> String {
+    let line = match (st.set, st.locked) {
+        (false, _) => "follower PIN: not set".to_string(),
+        (true, true) => "follower PIN: set, LOCKED (unlock with tmgr link pin reset)".to_string(),
+        (true, false) => format!("follower PIN: set ({} wrong tries so far)", st.failures),
+    };
+    if st.legacy {
+        format!("{line}\nPIN is shorter or older than the current rules; set a new one with `tmgr link pin set`.")
+    } else {
+        line
+    }
+}
+
+fn pin(paths: &Paths, cmd: &PinCommand) -> Result<Output> {
+    match cmd {
+        PinCommand::Status => {
+            let st = tmgr_link::pin::status(paths)?;
+            Ok(Output::new(pin_json(&st), pin_line(&st)))
+        }
+        PinCommand::Set => {
+            privileged::guard()?;
+            let first = rpassword::prompt_password("New follower PIN (input hidden): ")?;
+            let second = rpassword::prompt_password("Repeat the PIN: ")?;
+            if first != second {
+                return Err(Error::usage("the two PINs differ, nothing was changed"));
+            }
+            tmgr_link::pin::set(paths, &first)?;
+            Audit::new(&paths.audit_dir()).append("link.pin.set", json!({}))?;
+            Ok(Output::new(
+                json!({"set": true}),
+                "✓ follower PIN set".to_string(),
+            ))
+        }
+        PinCommand::Reset => {
+            privileged::guard()?;
+            privileged::confirm_typed_stdio("reset", "Type reset to clear the PIN's wrong tries:")?;
+            tmgr_link::pin::reset(paths)?;
+            Audit::new(&paths.audit_dir()).append("link.pin.reset", json!({}))?;
+            Ok(Output::new(
+                json!({"reset": true}),
+                "✓ follower PIN unlocked".to_string(),
+            ))
+        }
     }
 }
 
@@ -185,7 +244,7 @@ fn add(ctx: &Ctx, paths: &Paths, a: &AddArgs) -> Result<Output> {
 }
 
 fn scope_json(s: &Scope) -> Value {
-    json!({"repos": s.repos, "agents": s.agents, "models": s.models, "max": s.max, "from": s.from, "allow_attach_input": s.allow_attach_input, "remote_control": s.remote_control, "include_bypass": s.include_bypass, "allow_bypass": false})
+    json!({"repos": s.repos, "agents": s.agents, "models": s.models, "max": s.max, "from": s.from, "allow_attach_input": s.allow_attach_input, "remote_control": s.remote_control, "include_bypass": s.include_bypass, "allow_bypass": s.allow_bypass, "allow_no_sandbox": s.allow_no_sandbox, "chat_enroll": s.chat_enroll})
 }
 
 fn trust(paths: &Paths, a: &TrustArgs) -> Result<Output> {
@@ -217,6 +276,9 @@ fn trust(paths: &Paths, a: &TrustArgs) -> Result<Output> {
             allow_attach_input: a.allow_attach_input.then_some(true),
             remote_control: None,
             include_bypass: None,
+            allow_bypass: None,
+            allow_no_sandbox: None,
+            chat_enroll: Some(!a.no_chat_enroll),
         },
     };
     let plan = follower::plan_trust(paths, &input, &bin, check)?;
@@ -281,7 +343,9 @@ fn trust(paths: &Paths, a: &TrustArgs) -> Result<Output> {
 fn list(ctx: &Ctx, paths: &Paths) -> Result<Output> {
     let store = Store::load(paths)?;
     let own = leader::identity(paths)?;
+    let pin_state = tmgr_link::pin::status(paths).ok();
     let data = json!({
+        "pin": pin_state.as_ref().map(pin_json),
         "identity": own.as_ref().map(|(_, fp)| json!({"fingerprint": fp})),
         "leaders": store.leaders.iter().map(|(n, l)| json!({
             "name": n, "role": "leader", "fingerprint": l.fingerprint, "added": l.added, "scope": scope_json(&l.scope),
@@ -295,6 +359,12 @@ fn list(ctx: &Ctx, paths: &Paths) -> Result<Output> {
         })).collect::<Vec<_>>(),
     });
     let mut parts: Vec<String> = Vec::new();
+    if let Some(st) = pin_state
+        .as_ref()
+        .filter(|st| st.set || !store.leaders.is_empty())
+    {
+        parts.push(pin_line(st));
+    }
     if !store.leaders.is_empty() {
         let mut rows = vec![vec![
             "NAME".to_string(),
@@ -379,6 +449,9 @@ fn scope(ctx: &Ctx, paths: &Paths, a: &ScopeArgs) -> Result<Output> {
         allow_attach_input: a.allow_attach_input,
         remote_control: a.remote_control.map(Switch::is_on),
         include_bypass: a.include_bypass.map(Switch::is_on),
+        allow_bypass: a.allow_bypass.map(Switch::is_on),
+        allow_no_sandbox: a.allow_no_sandbox.map(Switch::is_on),
+        chat_enroll: a.chat_enroll,
     };
     let plan = follower::plan_scope(paths, &a.name, &input)?;
     let changes = a.repos.is_some()
@@ -388,7 +461,10 @@ fn scope(ctx: &Ctx, paths: &Paths, a: &ScopeArgs) -> Result<Output> {
         || a.from.is_some()
         || a.allow_attach_input.is_some()
         || a.remote_control.is_some()
-        || a.include_bypass.is_some();
+        || a.include_bypass.is_some()
+        || a.allow_bypass.is_some()
+        || a.allow_no_sandbox.is_some()
+        || a.chat_enroll.is_some();
     if !changes {
         return Ok(Output::new(
             json!({"link": plan.name, "scope": scope_json(&plan.new)}),
@@ -397,6 +473,17 @@ fn scope(ctx: &Ctx, paths: &Paths, a: &ScopeArgs) -> Result<Output> {
     }
     if plan.widening {
         privileged::guard()?;
+        if (input.allow_bypass == Some(true) || input.allow_no_sandbox == Some(true))
+            && !plan.new.remote_control
+        {
+            return Err(Error::usage(
+                "--allow-bypass and --allow-no-sandbox need remote control on",
+            )
+            .hint(format!(
+                "tmgr link scope {} --remote-control on --allow-bypass on",
+                plan.name
+            )));
+        }
         eprintln!("was: {}\nnew: {}", plan.old.summary(), plan.new.summary());
         privileged::confirm_typed_stdio(
             &plan.name,
@@ -447,6 +534,9 @@ fn scope(ctx: &Ctx, paths: &Paths, a: &ScopeArgs) -> Result<Output> {
     if plan.new.include_bypass && !plan.new.remote_control {
         human.push_str("\nnote: include-bypass has no effect until remote control is on");
     }
+    if plan.new.allow_bypass || plan.new.allow_no_sandbox {
+        human.push_str("\nevery privileged start also needs the follower PIN: tmgr link pin set");
+    }
     if let Some(t) = &closed {
         human.push_str(&format!(
             "\nclosed {} open remote attach(es), {} still running",
@@ -485,6 +575,18 @@ fn full_access_warnings(old: &Scope, new: &Scope) -> Vec<String> {
         if !new.remote_control {
             out.push("It has no effect until remote control is on.".to_string());
         }
+    }
+    if new.allow_bypass && !old.allow_bypass {
+        out.push(
+            "Allow-bypass lets this leader start sessions where the agent runs every tool without asking."
+                .to_string(),
+        );
+    }
+    if new.allow_no_sandbox && !old.allow_no_sandbox {
+        out.push(
+            "Allow-no-sandbox lets this leader start sessions where the agent has full access to this machine's files, network and keychain-accessible data as your user."
+                .to_string(),
+        );
     }
     out
 }
@@ -683,13 +785,38 @@ fn test(ctx: &Ctx, paths: &Paths, name: &str) -> Result<Output> {
     let hello = client.hello()?;
     let ms = started.elapsed().as_millis() as u64;
     let version = sanitize_line(hello.get("version").and_then(Value::as_str).unwrap_or("?"));
+    let chat_enroll = hello.pointer("/scope/chat_enroll").and_then(Value::as_bool);
     Ok(Output::new(
-        json!({"link": name, "rtt_ms": ms, "follower_version": version}),
+        json!({"link": name, "rtt_ms": ms, "follower_version": version, "chat_enroll": chat_enroll}),
         format!(
             "{} {name}: handshake ok in {ms} ms (follower tmgr {version})",
             ctx.style.good("✓")
         ),
     ))
+}
+
+#[cfg(feature = "runner")]
+fn chat_enroll(ctx: &Ctx, paths: &Paths, a: &ChatEnrollArgs) -> Result<Output> {
+    grammar::link_name(&a.follower)?;
+    let code = super::chat::join_code::read_join_text(
+        std::io::stdin().lock(),
+        crate::interact::is_interactive(),
+        || rpassword::prompt_password("Join code: "),
+    )?;
+    let dir =
+        tmgr_ipc::dirs::runner_dir().map_err(|e| Error::internal(format!("runner dir: {e}")))?;
+    let leader_machine = tmgr_runner::chat::machine_id(&dir)
+        .map_err(|e| Error::internal(format!("machine id: {e}")))?;
+    let (mut client, _key) = Client::dial(paths, &cred(ctx, paths), &a.follower)?;
+    let reply = super::link_enroll::leader_call(&mut client, &code, &leader_machine)?;
+    let data = super::link_enroll::finish(&dir, &a.follower, &reply)?;
+    let human = data.to_string();
+    Ok(Output::new(data, human))
+}
+
+#[cfg(not(feature = "runner"))]
+fn chat_enroll(_: &Ctx, _: &Paths, _: &ChatEnrollArgs) -> Result<Output> {
+    Err(Error::usage("this build of tmgr has no runner support"))
 }
 
 fn audit(ctx: &Ctx, paths: &Paths, a: &AuditArgs) -> Result<Output> {
@@ -702,12 +829,14 @@ fn audit(ctx: &Ctx, paths: &Paths, a: &AuditArgs) -> Result<Output> {
             ))
             .hint("run it again after the next entry; a crash between append and anchor causes this")),
             Ok(v) => Ok(Output::new(
-                json!({"ok": true, "entries": v.entries, "files": v.files}),
+                json!({"ok": true, "entries": v.entries, "files": v.files, "pruned_through": v.pruned_through}),
                 format!(
-                    "{} audit chain intact: {} entries in {} file(s)",
+                    "{} audit chain intact: {} entries in {} file(s){}",
                     ctx.style.good("✓"),
                     v.entries,
-                    v.files
+                    v.files,
+                    v.pruned_through
+                        .map_or(String::new(), |n| format!(", older entries pruned through seq {n}"))
                 ),
             )),
             Err(t) => Err(Error::internal(format!(
@@ -755,7 +884,11 @@ fn format_entry(ctx: &Ctx, e: &Value) -> String {
             };
             ctx.style.accent(&tail)
         };
-        return format!("{when} from {link}  {}  {verdict}", request_what(e));
+        return format!(
+            "{when} from {link}  {}  {verdict}{}",
+            request_what(e),
+            coalesced_note(e)
+        );
     }
     if let Some(line) = remote_line(e, &when, &link) {
         return line;
@@ -768,6 +901,13 @@ fn format_entry(ctx: &Ctx, e: &Value) -> String {
     )
     .trim_end()
     .to_string()
+}
+
+fn coalesced_note(e: &Value) -> String {
+    e.get("coalesced")
+        .and_then(Value::as_u64)
+        .filter(|n| *n > 0)
+        .map_or(String::new(), |n| format!("  +{n} coalesced"))
 }
 
 fn other_fields(e: &Value) -> String {
@@ -848,6 +988,16 @@ fn remote_line(e: &Value, when: &str, link: &str) -> Option<String> {
                 .trim_end()
                 .to_string(),
             )
+        }
+        "log_pruned" => {
+            let through = e.get("through_seq").and_then(Value::as_u64).unwrap_or(0);
+            let files = e
+                .get("files")
+                .and_then(Value::as_array)
+                .map_or(0, |f| f.len());
+            Some(format!(
+                "{when} log_pruned old audit entries removed through seq {through} ({files} file(s))"
+            ))
         }
         "link.scope.closed" => {
             let num = |k: &str| e.get(k).and_then(Value::as_u64).unwrap_or(0);
@@ -937,6 +1087,21 @@ mod tests {
     }
 
     #[test]
+    fn log_pruned_audit_shows_the_cut_and_the_file_count() {
+        let e = json!({"event": "log_pruned", "through_seq": 120, "through_hash": "ab", "files": ["audit.120.jsonl", "audit.60.jsonl"]});
+        let line = remote_line(&e, "t", "").unwrap();
+        assert!(line.contains("through seq 120"));
+        assert!(line.contains("2 file(s)"));
+    }
+
+    #[test]
+    fn coalesced_requests_show_the_count() {
+        assert_eq!(coalesced_note(&json!({"coalesced": 11})), "  +11 coalesced");
+        assert_eq!(coalesced_note(&json!({"coalesced": 0})), "");
+        assert_eq!(coalesced_note(&json!({})), "");
+    }
+
+    #[test]
     fn scope_closed_audit_shows_the_link() {
         let e = json!({"event": "link.scope.closed", "link": "macbook", "signalled": 2, "survivors": 0});
         let line = remote_line(&e, "t", "macbook").unwrap();
@@ -980,5 +1145,27 @@ mod tests {
         assert!(full_access_warnings(&off, &alone)
             .join(" ")
             .contains("no effect until remote control is on"));
+    }
+
+    #[test]
+    fn enabling_allow_bypass_or_allow_no_sandbox_warns_in_plain_words() {
+        let remote = Scope {
+            remote_control: true,
+            ..Default::default()
+        };
+        let bypass = Scope {
+            allow_bypass: true,
+            ..remote.clone()
+        };
+        let text = full_access_warnings(&remote, &bypass).join(" ");
+        assert!(text.contains("every tool without asking"));
+        assert!(!text.contains("keychain"));
+        let sandbox = Scope {
+            allow_no_sandbox: true,
+            ..remote.clone()
+        };
+        let text = full_access_warnings(&remote, &sandbox).join(" ");
+        assert!(text.contains("files, network and keychain-accessible data as your user"));
+        assert!(full_access_warnings(&sandbox, &remote).is_empty());
     }
 }

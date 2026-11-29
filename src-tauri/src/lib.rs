@@ -6,6 +6,14 @@ mod app_links;
 mod capture;
 #[cfg(unix)]
 mod decisions;
+mod manager;
+#[cfg(feature = "relay-probe")]
+pub mod relay_probe {
+  pub use crate::manager::relay::http::LoginToken;
+  pub use crate::manager::relay::port::RelayPort;
+  pub use crate::manager::relay::ports::{KeyStore, Slot};
+  pub use crate::manager::relay::switch::{build_engine, EngineSpec};
+}
 mod downloads;
 mod embeds;
 mod git_track;
@@ -45,7 +53,11 @@ mod skill_library;
 mod skill_scan;
 mod usage;
 mod page_windows;
+mod popover;
 mod task_windows;
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+mod toast;
+mod toast_fullscreen;
 mod tray;
 mod update_relaunch;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
@@ -209,8 +221,12 @@ pub fn run() {
     .plugin(tauri_plugin_global_shortcut::Builder::new().build())
     .plugin(tauri_plugin_deep_link::init())
     .plugin(tauri_plugin_clipboard_manager::init())
+    .manage(manager::tts::TtsState::default())
     .manage(tray::TrayStore::default())
     .manage(tray::DndStore::default())
+    .manage(tray::HotkeyStore::default())
+    .manage(popover::PopoverStore::default())
+    .manage(toast::ToastStore::default())
     .manage(quick_add::QuickAddStore::default())
     .manage(local_db::LocalDbs::default())
     .manage(local_backups::BackupErrors::default())
@@ -238,6 +254,20 @@ pub fn run() {
       usage::usage_task,
       tray::tray_update,
       tray::dnd_update,
+      tray::hotkeys_update,
+      tray::hotkey_open,
+      popover::popover_state,
+      popover::popover_action,
+      popover::popover_quick_add,
+      popover::popover_resize,
+      popover::popover_extras_update,
+      toast::toast_push,
+      toast::toast_action,
+      toast::toast_dismiss,
+      toast::toast_resize,
+      toast::toast_expand,
+      toast::toast_hover,
+      toast::toast_state,
       native_i18n::native_locale_set,
       update_relaunch::mark_update_relaunch,
       update_relaunch::relaunch_after_update,
@@ -394,6 +424,12 @@ pub fn run() {
       #[cfg(unix)]
       decisions::decisions_pending_task_comments,
       #[cfg(unix)]
+      decisions::decisions_pending_actions,
+      #[cfg(unix)]
+      decisions::decisions_claim_action,
+      #[cfg(unix)]
+      decisions::decisions_finish_action,
+      #[cfg(unix)]
       decisions::decisions_mark_task_comment,
       #[cfg(unix)]
       decisions::decisions_skip_task_comment,
@@ -410,7 +446,58 @@ pub fn run() {
       #[cfg(unix)]
       decisions::phone::phones_cancel,
       #[cfg(unix)]
-      decisions::phone::phones_revoke
+      decisions::phone::phones_revoke,
+      manager::manager_rooms,
+      manager::manager_history,
+      manager::manager_send,
+      manager::manager_put_blob,
+      manager::manager_search,
+      manager::manager_commands,
+      manager::manager_queued,
+      manager::manager_queued_why,
+      manager::manager_cancel,
+      manager::manager_mention_inject,
+      manager::manager_agent_models,
+      manager::tts::tts_status,
+      manager::tts::tts_install,
+      manager::tts::tts_cancel_install,
+      manager::tts::tts_remove,
+      manager::tts::tts_check,
+      manager::tts::tts_synthesize,
+      manager::tts::tts_stop,
+      manager::tts::external::tts_settings_get,
+      manager::tts::external::tts_settings_set,
+      manager::tts::external::tts_external_synthesize,
+      manager::tts::external::tts_external_test,
+      manager::tts::external::tts_external_health,
+      manager::manager_stop,
+      manager::manager_remove,
+      manager::manager_spawn_card,
+      manager::manager_spawn_decide,
+      manager::manager_trust_state,
+      manager::manager_permit_answer,
+      manager::manager_permit_refresh,
+      manager::manager_poll_answer,
+      manager::manager_presence_status,
+      manager::manager_presence_setup,
+      manager::manager_presence_publish,
+      manager::manager_presence_lock,
+      manager::manager_join_decide,
+      manager::manager_revoke_decide,
+      manager::manager_revoke,
+      manager::manager_confirm_device_kind,
+      manager::manager_reset_identity,
+      manager::manager_open_join_code,
+      manager::manager_close_join_code,
+      manager::manager_join_with_code,
+      manager::manager_pair_local_runner,
+      manager::manager_machines,
+      manager::manager_connect_followers,
+      manager::manager_followers,
+      manager::manager_remote_policy,
+      manager::manager_remote_policy_set,
+      manager::manager_set_relay_auth,
+      manager::manager_clear_relay_auth
     ])
     .on_window_event(|window, event| {
       runner::commands::on_window_event(window, event);
@@ -422,6 +509,9 @@ pub fn run() {
           WindowEvent::Destroyed => log::info!("[decisions] window destroyed"),
           _ => {}
         }
+      }
+      if window.label() == popover::LABEL {
+        popover::on_window_event(window.app_handle(), event);
       }
       if let WindowEvent::Focused(false) = event {
         if window.label() == quick_add::LABEL {
@@ -499,6 +589,14 @@ pub fn run() {
       if let Err(error) = tray::setup(app.handle()) {
         log::error!("[tray] unavailable: {error}");
       }
+      #[cfg(any(target_os = "macos", windows))]
+      if let Err(error) = popover::setup(app.handle()) {
+        log::error!("[popover] unavailable: {error}");
+      }
+      #[cfg(any(target_os = "macos", windows))]
+      if let Err(error) = toast::setup(app.handle()) {
+        log::error!("[toast] unavailable: {error}");
+      }
       idle::start(app.handle());
       git_track::start(app.handle());
       activity::start(app.handle());
@@ -514,6 +612,7 @@ pub fn run() {
       if let Err(error) = decisions::setup(app.handle()) {
         log::error!("[decisions] failed to start: {error}");
       }
+      manager::setup(app.handle());
       Ok(())
     })
     .build(tauri::generate_context!())

@@ -246,6 +246,8 @@ pub struct CardIn {
     pub supersede: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub force_new: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<crate::actions::ActionIn>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -283,6 +285,8 @@ pub struct Found {
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<ChoiceOut>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub free_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -355,6 +359,10 @@ pub struct Event {
     pub via: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_fp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<crate::actions::Approved>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<crate::actions::ActionResult>,
 }
 
 impl Event {
@@ -582,6 +590,8 @@ pub struct Response {
     pub pending: Vec<PendingDelivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
 }
 
 impl Response {
@@ -1066,6 +1076,27 @@ mod tests {
         assert!(serde_json::to_string(&old)
             .unwrap()
             .contains(r#""side":"old""#));
+    }
+
+    #[test]
+    fn found_choices_are_optional_on_the_wire() {
+        let old: Found = serde_json::from_str(
+            r#"{"card_id":"c","title":"t","state":"answered","created_ms":1}"#,
+        )
+        .unwrap();
+        assert!(old.choices.is_empty());
+        assert!(!serde_json::to_string(&old).unwrap().contains("choices"));
+        let found = Found {
+            choices: vec![ChoiceOut {
+                id: "a".into(),
+                label: "A".into(),
+                note: Some("n".into()),
+            }],
+            ..old
+        };
+        let text = serde_json::to_string(&found).unwrap();
+        assert!(text.contains(r#""choices":[{"id":"a","label":"A","note":"n"}]"#));
+        assert_eq!(serde_json::from_str::<Found>(&text).unwrap(), found);
     }
 
     #[test]

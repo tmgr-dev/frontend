@@ -1,12 +1,16 @@
 use crate::git;
-use crate::handoff::{build, Opts as NoteOpts};
-use crate::locate::{export_counted, find, load, newest, Roots};
+use crate::handoff::{build, build_screen, Opts as NoteOpts};
+use crate::locate::{claude_pid_session, export_counted, find, load, newest, Roots};
+use crate::packet::{
+    build_packet, build_packet_screen, ChatMessage, HandoffPacket, PacketSource, PacketTo,
+};
 use crate::{Agent, Session};
 use std::path::{Path, PathBuf};
 use tmgr_ipc::api::SessionInfo;
 use tmgr_usage::paths::Env;
 
 const MAX_CHAIN: usize = 5;
+const UNSUPPORTED: &str = "only claude-code, codex, opencode and agy sessions can be switched";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SwitchError {
@@ -34,6 +38,8 @@ type Result<T> = std::result::Result<T, SwitchError>;
 pub enum Target {
     ClaudeCode,
     Codex,
+    OpenCode,
+    Agy,
 }
 
 impl Target {
@@ -41,13 +47,31 @@ impl Target {
         match self {
             Target::ClaudeCode => "claude-code",
             Target::Codex => "codex",
+            Target::OpenCode => "opencode",
+            Target::Agy => "agy",
         }
     }
 
-    pub fn agent(self) -> Agent {
+    pub fn name(self) -> &'static str {
         match self {
-            Target::ClaudeCode => Agent::Claude,
-            Target::Codex => Agent::Codex,
+            Target::ClaudeCode => "claude",
+            other => other.profile(),
+        }
+    }
+
+    pub fn agent(self) -> Option<Agent> {
+        match self {
+            Target::ClaudeCode => Some(Agent::Claude),
+            Target::Codex => Some(Agent::Codex),
+            Target::OpenCode | Target::Agy => None,
+        }
+    }
+
+    pub fn rules(self) -> &'static [&'static str] {
+        match self {
+            Target::ClaudeCode => &["CLAUDE.md"],
+            Target::Codex | Target::OpenCode => &["AGENTS.md"],
+            Target::Agy => &["AGENTS.md", "GEMINI.md"],
         }
     }
 
@@ -55,35 +79,32 @@ impl Target {
         match profile? {
             "claude-code" => Some(Target::ClaudeCode),
             "codex" => Some(Target::Codex),
+            "opencode" => Some(Target::OpenCode),
+            "agy" => Some(Target::Agy),
             _ => None,
         }
     }
 }
 
 pub fn target_for(profile: Option<&str>, to: Option<Target>) -> Result<Target> {
-    let from = Target::of_profile(profile).ok_or_else(|| {
-        SwitchError::Usage("only claude-code and codex sessions can be switched".into())
-    })?;
-    let other = match from {
-        Target::ClaudeCode => Target::Codex,
-        Target::Codex => Target::ClaudeCode,
-    };
-    match to {
-        Some(t) if t == from => Err(SwitchError::Usage(format!(
+    let from = Target::of_profile(profile).ok_or_else(|| SwitchError::Usage(UNSUPPORTED.into()))?;
+    match (to, from) {
+        (Some(t), _) if t == from => Err(SwitchError::Usage(format!(
             "the session already runs {}",
             from.profile()
         ))),
-        Some(t) => Ok(t),
-        None => Ok(other),
+        (Some(t), _) => Ok(t),
+        (None, Target::ClaudeCode) => Ok(Target::Codex),
+        (None, Target::Codex) => Ok(Target::ClaudeCode),
+        (None, _) => Err(SwitchError::Usage(format!(
+            "pass --to to say which agent to continue in; a {} session has no conversation log to pick a default from",
+            from.profile()
+        ))),
     }
 }
 
 pub fn refusal(s: &SessionInfo) -> Option<&'static str> {
-    let task = match s.task {
-        Some(t) => t,
-        None => return Some("only a session started for a task can be switched"),
-    };
-    if task.workspace_id >= 0 {
+    if s.task.is_some_and(|t| t.workspace_id >= 0) {
         return Some("the switch works for tasks of local workspaces only");
     }
     if s.origin.is_some() {
@@ -108,7 +129,7 @@ pub fn ancestors<'a>(sessions: &'a [SessionInfo], from: &'a SessionInfo) -> Vec<
         let Some(s) = sessions.iter().find(|s| s.id == id) else {
             break;
         };
-        if out.iter().any(|o| o.id == s.id) {
+        if s.manager || out.iter().any(|o| o.id == s.id) {
             break;
         }
         out.push(s);
@@ -118,7 +139,7 @@ pub fn ancestors<'a>(sessions: &'a [SessionInfo], from: &'a SessionInfo) -> Vec<
     out
 }
 
-fn is_uuid(id: &str) -> bool {
+pub(crate) fn is_uuid(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| match i {
             8 | 13 | 18 | 23 => b == b'-',
@@ -155,12 +176,15 @@ fn roots_of(s: &SessionInfo) -> Result<Roots> {
     Ok(Roots::for_home(&home))
 }
 
-fn log_of(s: &SessionInfo, agent: Agent) -> Result<PathBuf> {
-    let roots = roots_of(s)?;
+pub fn log_of(s: &SessionInfo, agent: Agent) -> Result<PathBuf> {
+    log_in(s, agent, &roots_of(s)?)
+}
+
+fn log_in(s: &SessionInfo, agent: Agent, roots: &Roots) -> Result<PathBuf> {
     if s.no_sandbox {
         let id = s.agent_session_id.as_deref().filter(|i| is_uuid(i));
         return id
-            .and_then(|id| find(&roots, id).ok())
+            .and_then(|id| find(roots, id).ok())
             .map(|(_, path)| path)
             .ok_or_else(|| {
                 SwitchError::NotFound(format!(
@@ -170,11 +194,18 @@ fn log_of(s: &SessionInfo, agent: Agent) -> Result<PathBuf> {
             });
     }
     if let Some(id) = s.agent_session_id.as_deref().filter(|i| is_uuid(i)) {
-        if let Ok((_, path)) = find(&roots, id) {
+        if let Ok((_, path)) = find(roots, id) {
             return Ok(path);
         }
     }
-    newest(&roots, agent).ok_or_else(|| {
+    if agent == Agent::Claude {
+        if let Some(id) = claude_pid_session(roots, s.child_pid, s.created_ms) {
+            if let Ok((_, path)) = find(roots, &id) {
+                return Ok(path);
+            }
+        }
+    }
+    newest(roots, agent).ok_or_else(|| {
         SwitchError::NotFound(format!(
             "no conversation file of session {} was found",
             s.id
@@ -184,10 +215,12 @@ fn log_of(s: &SessionInfo, agent: Agent) -> Result<PathBuf> {
 
 fn agent_of(s: &SessionInfo) -> Result<Agent> {
     Target::of_profile(s.profile.as_deref())
-        .map(Target::agent)
-        .ok_or_else(|| {
-            SwitchError::Usage("only claude-code and codex sessions can be switched".into())
-        })
+        .and_then(|t| t.agent())
+        .ok_or_else(|| SwitchError::Usage(UNSUPPORTED.into()))
+}
+
+pub fn has_log(s: &SessionInfo) -> bool {
+    agent_of(s).is_ok()
 }
 
 fn lookup_hint(old: &Session) -> String {
@@ -201,13 +234,13 @@ fn lookup_hint(old: &Session) -> String {
     )
 }
 
-pub fn rules_files(cwd: &Path, target: Agent, source: Agent) -> Vec<String> {
-    let mut out: Vec<String> = [target.rules_file(), source.rules_file()]
-        .iter()
-        .filter(|f| cwd.join(f).is_file())
-        .map(|f| (*f).to_string())
-        .collect();
-    out.dedup();
+pub fn rules_files(cwd: &Path, target: Target, source: Target) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in target.rules().iter().chain(source.rules()) {
+        if cwd.join(f).is_file() && !out.iter().any(|o| o == f) {
+            out.push((*f).to_string());
+        }
+    }
     out
 }
 
@@ -215,7 +248,7 @@ pub fn rules_files(cwd: &Path, target: Agent, source: Agent) -> Vec<String> {
 pub struct Note {
     pub text: String,
     pub exports: Vec<(Agent, PathBuf)>,
-    pub task_ref: String,
+    pub task_ref: Option<String>,
 }
 
 pub fn check(s: &SessionInfo, to: Option<Target>) -> Result<Target> {
@@ -226,22 +259,58 @@ pub fn check(s: &SessionInfo, to: Option<Target>) -> Result<Target> {
 }
 
 pub fn ensure_readable(s: &SessionInfo) -> Result<()> {
-    let agent = agent_of(s)?;
+    let Ok(agent) = agent_of(s) else {
+        return Target::of_profile(s.profile.as_deref())
+            .map(drop)
+            .ok_or_else(|| SwitchError::Usage(UNSUPPORTED.into()));
+    };
     let path = log_of(s, agent)?;
     load(agent, &path).map(drop).map_err(SwitchError::Internal)
 }
 
-pub fn prepare_note(
+#[derive(Debug)]
+pub struct Inputs {
+    pub sessions: Vec<Session>,
+    pub opts: NoteOpts,
+    pub exports: Vec<(Agent, PathBuf)>,
+    pub screen: Vec<String>,
+    pub source: &'static str,
+    pub task_ref: Option<String>,
+}
+
+pub fn prepare_inputs(
     s: &SessionInfo,
     sessions: &[SessionInfo],
     target: Target,
-    task_ref: &str,
-) -> Result<Note> {
-    let source = agent_of(s)?;
+    task_ref: Option<&str>,
+    screen: &[String],
+) -> Result<Inputs> {
+    let source_target = Target::of_profile(s.profile.as_deref())
+        .ok_or_else(|| SwitchError::Usage(UNSUPPORTED.into()))?;
+    let cwd = Path::new(&s.cwd);
+    let task_ref = task_ref.map(str::to_string);
+    let Some(source) = source_target.agent() else {
+        return Ok(Inputs {
+            sessions: Vec::new(),
+            opts: NoteOpts {
+                target: target.name(),
+                task: task_ref.clone(),
+                previous: Vec::new(),
+                git: git::collect(cwd),
+                rules_files: rules_files(cwd, target, source_target),
+                lookup_hint: None,
+            },
+            exports: Vec::new(),
+            screen: screen.to_vec(),
+            source: source_target.name(),
+            task_ref,
+        });
+    };
     let own_log = log_of(s, source)?;
     let session = load(source, &own_log).map_err(SwitchError::Internal)?;
     let mut previous = Vec::new();
     let mut exports: Vec<(Agent, PathBuf)> = Vec::new();
+    let mut loaded: Vec<Session> = Vec::new();
     for p in ancestors(sessions, s) {
         let Ok(agent) = agent_of(p) else { continue };
         let Ok(path) = log_of(p, agent) else { continue };
@@ -250,33 +319,71 @@ pub fn prepare_note(
         };
         previous.push(format!("{} ({})", prev.id, agent.name()));
         exports.push((agent, path));
+        loaded.push(prev);
     }
     exports.push((source, own_log));
-    let cwd = Path::new(&s.cwd);
-    let text = build(
-        &session,
-        &NoteOpts {
-            target: target.agent(),
-            task: Some(task_ref.to_string()),
+    let lookup = lookup_hint(&session);
+    loaded.push(session);
+    Ok(Inputs {
+        sessions: loaded,
+        opts: NoteOpts {
+            target: target.name(),
+            task: task_ref.clone(),
             previous,
             git: git::collect(cwd),
-            rules_files: rules_files(cwd, target.agent(), source),
-            lookup_hint: Some(lookup_hint(&session)),
+            rules_files: rules_files(cwd, target, source_target),
+            lookup_hint: Some(lookup),
         },
-    );
+        exports,
+        screen: Vec::new(),
+        source: source_target.name(),
+        task_ref,
+    })
+}
+
+pub fn packet_for(
+    inputs: &Inputs,
+    src: &PacketSource,
+    chat: &[ChatMessage],
+    to: &PacketTo,
+) -> Result<HandoffPacket> {
+    let built = if inputs.sessions.is_empty() {
+        build_packet_screen(src, &inputs.screen, chat, to, &inputs.opts)
+    } else {
+        build_packet(src, &inputs.sessions, chat, to, &inputs.opts)
+    };
+    built.map_err(|e| SwitchError::Internal(e.to_string()))
+}
+
+pub fn prepare_note(
+    s: &SessionInfo,
+    sessions: &[SessionInfo],
+    target: Target,
+    task_ref: Option<&str>,
+    screen: &[String],
+) -> Result<Note> {
+    let inputs = prepare_inputs(s, sessions, target, task_ref, screen)?;
+    let text = match inputs.sessions.last() {
+        Some(session) => build(session, &inputs.opts),
+        None => build_screen(inputs.source, &s.id, &inputs.screen, &inputs.opts, &s.cwd),
+    };
     Ok(Note {
         text,
-        exports,
-        task_ref: task_ref.to_string(),
+        exports: inputs.exports,
+        task_ref: inputs.task_ref,
     })
 }
 
 pub fn export_all(new_session: &str, exports: &[(Agent, PathBuf)]) -> Option<String> {
     let home = homes_dir().ok()?.join(new_session);
+    export_all_at(&home, exports)
+}
+
+pub fn export_all_at(home: &Path, exports: &[(Agent, PathBuf)]) -> Option<String> {
     let mut failed: Vec<String> = Vec::new();
     let mut skipped = 0;
     for (agent, path) in exports {
-        match export_counted(path, *agent, &home) {
+        match export_counted(path, *agent, home) {
             Ok((_, n)) => skipped += n,
             Err(e) => failed.push(e),
         }
@@ -299,6 +406,7 @@ mod tests {
 
     fn info(id: &str, profile: &str) -> SessionInfo {
         SessionInfo {
+            manager: false,
             id: id.into(),
             name: "n".into(),
             argv: vec![],
@@ -348,10 +456,51 @@ mod tests {
     }
 
     #[test]
-    fn only_plain_local_task_sessions_can_switch() {
+    fn opencode_and_agy_are_targets_and_need_an_explicit_choice_as_sources() {
+        assert_eq!(Target::of_profile(Some("opencode")), Some(Target::OpenCode));
+        assert_eq!(Target::of_profile(Some("agy")), Some(Target::Agy));
+        assert_eq!(Target::OpenCode.profile(), "opencode");
+        assert_eq!(Target::Agy.profile(), "agy");
+        assert_eq!(
+            target_for(Some("claude-code"), Some(Target::Agy)).unwrap(),
+            Target::Agy
+        );
+        assert_eq!(
+            target_for(Some("codex"), Some(Target::OpenCode)).unwrap(),
+            Target::OpenCode
+        );
+        assert_eq!(
+            target_for(Some("agy"), Some(Target::ClaudeCode)).unwrap(),
+            Target::ClaudeCode
+        );
+        assert!(matches!(
+            target_for(Some("opencode"), None),
+            Err(SwitchError::Usage(_))
+        ));
+        assert!(matches!(
+            target_for(Some("agy"), None),
+            Err(SwitchError::Usage(_))
+        ));
+        assert!(target_for(Some("agy"), Some(Target::Agy)).is_err());
+    }
+
+    #[test]
+    fn rules_files_follow_the_target() {
+        assert_eq!(Target::ClaudeCode.rules(), ["CLAUDE.md"]);
+        assert_eq!(Target::Codex.rules(), ["AGENTS.md"]);
+        assert_eq!(Target::OpenCode.rules(), ["AGENTS.md"]);
+        assert_eq!(Target::Agy.rules(), ["AGENTS.md", "GEMINI.md"]);
+        assert!(Target::OpenCode.agent().is_none());
+        assert_eq!(Target::Codex.agent(), Some(Agent::Codex));
+    }
+
+    #[test]
+    fn only_plain_local_sessions_can_switch() {
         assert!(refusal(&info("a", "codex")).is_none());
         let mut s = info("a", "codex");
         s.task = None;
+        assert!(refusal(&s).is_none());
+        s.managed = true;
         assert!(refusal(&s).is_some());
         let mut s = info("a", "codex");
         s.task = Some(TaskRef {
@@ -372,6 +521,80 @@ mod tests {
         let mut s = info("a", "codex");
         s.managed = true;
         assert!(refusal(&s).unwrap().contains("queue"));
+    }
+
+    const MAIN: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+    const OTHER: &str = "bbbbbbbb-0000-4000-8000-000000000002";
+
+    fn project(home: &Path) -> PathBuf {
+        let p = home.join(".claude/projects/p");
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn write_at(path: &Path, body: &str, secs: u64) {
+        std::fs::write(path, body).unwrap();
+        let f = std::fs::File::options().write(true).open(path).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    fn pid_file(home: &Path, pid: u32, body: &str, secs: u64) {
+        let d = home.join(".claude/sessions");
+        std::fs::create_dir_all(&d).unwrap();
+        write_at(&d.join(format!("{pid}.json")), body, secs);
+    }
+
+    const LINE: &str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n";
+
+    #[test]
+    fn the_pid_file_picks_the_main_conversation_over_a_fresher_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let p = project(home);
+        write_at(&p.join(format!("{MAIN}.jsonl")), LINE, 1000);
+        write_at(&p.join(format!("{OTHER}.jsonl")), LINE, 2000);
+        pid_file(
+            home,
+            2,
+            &format!("{{\"pid\":2,\"sessionId\":\"{MAIN}\"}}"),
+            1000,
+        );
+        let mut s = info("a", "claude-code");
+        s.created_ms = 1_000_000;
+        let roots = Roots::for_home(home);
+        let got = log_in(&s, Agent::Claude, &roots).unwrap();
+        assert!(got.ends_with(format!("{MAIN}.jsonl")));
+    }
+
+    #[test]
+    fn a_stale_or_mismatched_pid_file_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let p = project(home);
+        write_at(&p.join(format!("{MAIN}.jsonl")), LINE, 1000);
+        write_at(&p.join(format!("{OTHER}.jsonl")), LINE, 2000);
+        let mut s = info("a", "claude-code");
+        s.created_ms = 1_000_000;
+        let roots = Roots::for_home(home);
+        pid_file(
+            home,
+            2,
+            &format!("{{\"pid\":2,\"sessionId\":\"{MAIN}\"}}"),
+            500,
+        );
+        assert!(log_in(&s, Agent::Claude, &roots)
+            .unwrap()
+            .ends_with(format!("{OTHER}.jsonl")));
+        pid_file(
+            home,
+            2,
+            &format!("{{\"pid\":3,\"sessionId\":\"{MAIN}\"}}"),
+            1000,
+        );
+        assert!(log_in(&s, Agent::Claude, &roots)
+            .unwrap()
+            .ends_with(format!("{OTHER}.jsonl")));
     }
 
     #[test]
@@ -408,5 +631,83 @@ mod tests {
         y.handoff_from = Some("x".into());
         let all = vec![x.clone(), y];
         assert_eq!(ancestors(&all, &x).len(), 2);
+    }
+
+    #[test]
+    fn the_chain_skips_manager_sessions() {
+        let mut m = info("m", "claude-code");
+        m.manager = true;
+        let mut a = info("a", "codex");
+        a.handoff_from = Some("m".into());
+        let all = vec![m, a.clone()];
+        assert!(ancestors(&all, &a).is_empty());
+    }
+
+    fn screen_source() -> PacketSource {
+        PacketSource {
+            machine: "m".into(),
+            session: "old".into(),
+            name: "n".into(),
+            agent: "opencode",
+            profile: Some("opencode".into()),
+            cwd: "/w".into(),
+            permission_mode: None,
+            no_sandbox: false,
+            carried_mode: Some("ask".into()),
+            fell_back: false,
+            bypass_dropped: false,
+            logs: vec![],
+            summary_override: None,
+            created_ms: 5,
+            random: [7; 10],
+            limits: crate::packet::Limits::default(),
+        }
+    }
+
+    #[test]
+    fn a_screen_source_yields_inputs_without_sessions_and_the_same_note() {
+        let s = info("old", "opencode");
+        let screen = vec!["building".to_string(), "done".to_string()];
+        let inputs = prepare_inputs(&s, &[], Target::Codex, Some("#7"), &screen).unwrap();
+        assert!(inputs.sessions.is_empty());
+        assert_eq!(inputs.source, "opencode");
+        assert_eq!(inputs.opts.target, "codex");
+        assert_eq!(inputs.screen, screen);
+        assert!(inputs.exports.is_empty());
+        let note = prepare_note(&s, &[], Target::Codex, Some("#7"), &screen).unwrap();
+        let again = build_screen("opencode", "old", &screen, &inputs.opts, "/w");
+        assert_eq!(note.text, again);
+        assert_eq!(note.task_ref.as_deref(), Some("#7"));
+    }
+
+    #[test]
+    fn packet_for_uses_the_screen_builder_without_a_log_and_the_log_builder_with_one() {
+        let s = info("old", "opencode");
+        let screen = vec!["screen-marker-line".to_string()];
+        let inputs = prepare_inputs(&s, &[], Target::Codex, None, &screen).unwrap();
+        let to = PacketTo {
+            agent: "codex",
+            profile: "codex".into(),
+        };
+        let p = packet_for(&inputs, &screen_source(), &[], &to).unwrap();
+        assert_eq!(p.from.agent, "opencode");
+        assert_eq!(p.to.agent, "codex");
+        assert!(p.summary.contains("screen-marker-line"));
+        assert!(p.todos.is_empty());
+
+        let session = crate::claude::parse(
+            std::io::BufReader::new(&include_bytes!("../tests/fixtures/claude.jsonl")[..]),
+            "fallback",
+        );
+        let with_log = Inputs {
+            sessions: vec![session],
+            screen: Vec::new(),
+            ..inputs
+        };
+        let mut src = screen_source();
+        src.agent = "claude";
+        let p = packet_for(&with_log, &src, &[], &to).unwrap();
+        assert!(!p.summary.contains("screen-marker-line"));
+        assert!(!p.messages.is_empty());
     }
 }

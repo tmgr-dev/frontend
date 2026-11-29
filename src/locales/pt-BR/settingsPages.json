@@ -562,7 +562,8 @@
 		"effective": "Em vigor aqui: {permissions}",
 		"changeFailed": "Não foi possível alterar este espaço de trabalho",
 		"blockedByCreator": "Bloqueada pelo criador do espaço de trabalho",
-		"permissionsFailed": "Não foi possível atualizar as permissões"
+		"permissionsFailed": "Não foi possível atualizar as permissões",
+		"tasksCompleteHint": "concluir ou arquivar tarefas; requer tasks:write"
 	},
 	"personas": {
 		"agentsTitle": "Agentes",
@@ -1026,7 +1027,8 @@
 			"notifySend": "Enviar notificações e alarmes de celular para seus dispositivos",
 			"agentApprovalsWrite": "Assinar aprovações de execuções de agentes com a chave deste computador",
 			"skillsRead": "Ler suas habilidades compartilhadas e quais personas as usam",
-			"skillsWrite": "Criar, alterar e excluir suas habilidades compartilhadas e anexá-las às suas personas (muda o que esses agentes são instruídos a fazer)"
+			"skillsWrite": "Criar, alterar e excluir suas habilidades compartilhadas e anexá-las às suas personas (muda o que esses agentes são instruídos a fazer)",
+			"chatDevices": "Registrar dispositivos de chat (relay de chat de ponta a ponta)"
 		},
 		"workspaceColor": {
 			"red": "Vermelho",

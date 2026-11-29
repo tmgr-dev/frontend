@@ -40,6 +40,7 @@ describe('slack types', () => {
 	it('turns null into the full explicit list minus the unchecked type', () => {
 		expect(toggleSlackType(null, 'page.mentioned', false)).toEqual([
 			'task_assigned',
+			'comment_mentioned',
 		]);
 		expect(toggleSlackType(['task_assigned'], 'page.mentioned', true)).toEqual([
 			'task_assigned',

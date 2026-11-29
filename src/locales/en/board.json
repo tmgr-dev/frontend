@@ -454,7 +454,11 @@
 			"fields": {
 				"name": "Name",
 				"code": "Code",
-				"codeHint": "Made from the name, can't be changed",
+				"codeHint": "Can't be changed after the category is created",
+				"codeHintCreate": "Latin letters A–Z and digits, up to 10 characters, starting with a letter. Leave empty to make it from the name. Can't be changed after the category is created.",
+				"codeInvalid": "Start with a letter A–Z, then up to 9 letters A–Z or digits",
+				"codeTaken": "Code {code} is already used in this workspace",
+				"codeTakenDeleted": "Code {code} is already used in this workspace: deleted categories keep their codes",
 				"codePlaceholder": "Made from the name",
 				"parent": "Parent",
 				"noParent": "No parent",
@@ -529,9 +533,7 @@
 				"saveFailed": "Could not save the category",
 				"defaultsNotSaved": "Defaults for new tasks were not saved",
 				"kept": {
-					"code": "The server kept the old code",
-					"parent": "The server kept the old parent",
-					"codeAndParent": "The server kept the old code and parent"
+					"parent": "The server kept the old parent"
 				},
 				"otherSaved": "Other changes were saved.",
 				"saved": "Saved",
@@ -576,7 +578,13 @@
 			"typePlaceholder": "Select Type",
 			"nameLabel": "Status name :",
 			"typeLabel": "Status type :",
-			"colorLabel": "Status color :"
+			"colorLabel": "Status color :",
+			"types": {
+				"active": "Active",
+				"hidden": "Hidden",
+				"archived": "Archived",
+				"completed": "Completed"
+			}
 		},
 		"moveModal": {
 			"title": "Move all tasks to",
@@ -888,5 +896,20 @@
 	"duration": {
 		"hours": "{n} h",
 		"minutes": "{n} m"
+	},
+	"outcome": {
+		"preference": "Ask for an outcome when closing a card",
+		"saveFailed": "Could not save the preference.",
+		"title": "Closing note for {title}",
+		"description": "Add a comment to explain the outcome.",
+		"done": "Done",
+		"declined": "Won’t do",
+		"duplicate": "Duplicate",
+		"moved": "Moved elsewhere",
+		"note": "Closing note",
+		"post": "Post comment",
+		"skip": "Skip",
+		"failed": "Could not post the comment. Try again.",
+		"uncertain": "Delivery is uncertain. Check the task comments before trying again."
 	}
 }

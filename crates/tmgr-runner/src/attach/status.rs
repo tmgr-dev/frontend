@@ -1,16 +1,20 @@
+use super::redact;
 use super::title::{clean_title, clip, contains, open_under, LINE_CAP, PASS_CAP};
 use super::view::ViewState;
+use crate::sanitize::is_unsafe;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use tmgr_ipc::api::StateKind;
+use tmgr_ipc::chat::ToolCall;
 
 const TAIL_BYTES: u64 = 1 << 20;
 const MAX_PASSES: usize = 4;
 const MAX_PENDING: usize = 32;
-const ACTIVITY_MAX: usize = 80;
+const MAX_USED: usize = 50;
+pub(crate) const ACTIVITY_MAX: usize = 80;
 const SECRET_WORDS: [&str; 5] = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD"];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -257,7 +261,7 @@ pub(crate) fn mode_label(mode: &str) -> String {
     }
 }
 
-fn ctx_percent(tokens: u64) -> u8 {
+pub(crate) fn ctx_percent(tokens: u64) -> u8 {
     const SMALL: u64 = 200_000;
     const LARGE: u64 = 1_000_000;
     let window = if tokens > SMALL { LARGE } else { SMALL };
@@ -271,6 +275,33 @@ fn clock_label(secs: u64) -> String {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskPoll {
+    pub tool_use_id: String,
+    pub questions: Vec<AskQuestion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskQuestion {
+    pub header: String,
+    pub question: String,
+    pub multi_select: bool,
+    pub options: Vec<AskOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskOption {
+    pub label: String,
+    pub description: String,
+}
+
+const ASK_QUESTIONS: usize = 4;
+const ASK_OPTIONS: usize = 8;
+const ASK_HEADER_MAX: usize = 60;
+const ASK_QUESTION_MAX: usize = 500;
+const ASK_LABEL_MAX: usize = 200;
+const ASK_DESCRIPTION_MAX: usize = 500;
+
 #[derive(Debug)]
 pub struct StatusScan {
     root: PathBuf,
@@ -283,10 +314,17 @@ pub struct StatusScan {
     offset: u64,
     carry: Vec<u8>,
     skipping: bool,
-    pending: Vec<(String, String)>,
+    pending: Vec<(String, String, String)>,
+    used: Vec<String>,
+    calls: Vec<(String, ToolCall)>,
+    seq: u32,
+    no_result: HashSet<String>,
+    finished: Option<Vec<String>>,
+    finished_calls: Vec<ToolCall>,
     todo: Option<(u32, u32)>,
     subs: Vec<Sub>,
     asking: Option<(String, String)>,
+    asking_poll: Option<AskPoll>,
     model: Option<String>,
     ctx: Option<u8>,
     mode: Option<String>,
@@ -314,22 +352,66 @@ impl StatusScan {
             carry: Vec::new(),
             skipping: false,
             pending: Vec::new(),
+            used: Vec::new(),
+            calls: Vec::new(),
+            seq: 0,
+            no_result: HashSet::new(),
+            finished: None,
+            finished_calls: Vec::new(),
             todo: None,
             subs: Vec::new(),
             asking: None,
+            asking_poll: None,
             model: None,
             ctx: None,
             mode: None,
         }
     }
 
+    pub fn current_event(&self) -> Option<&str> {
+        self.pending.last().map(|(_, _, event)| event.as_str())
+    }
+
+    pub fn take_finished(&mut self) -> Option<Vec<String>> {
+        self.finished.take()
+    }
+
+    pub fn used(&self) -> &[String] {
+        &self.used
+    }
+
+    pub fn take_finished_calls(&mut self) -> Vec<ToolCall> {
+        std::mem::take(&mut self.finished_calls)
+    }
+
+    pub fn calls(&self) -> Vec<ToolCall> {
+        let mut calls: Vec<ToolCall> = self
+            .calls
+            .iter()
+            .map(|(id, c)| ToolCall {
+                running: self.pending.iter().any(|(p, _, _)| p == id),
+                ..c.clone()
+            })
+            .collect();
+        redact::trim_results(&mut calls);
+        calls
+    }
+
     pub fn is_for(&self, path: &Path) -> bool {
         self.path == path
     }
 
+    pub fn is_asking(&self) -> bool {
+        self.asking.is_some()
+    }
+
+    pub fn asking_poll(&self) -> Option<&AskPoll> {
+        self.asking_poll.as_ref()
+    }
+
     pub fn status(&self) -> SessionStatus {
         SessionStatus {
-            activity: self.pending.last().map(|(_, label)| label.clone()),
+            activity: self.pending.last().map(|(_, label, _)| label.clone()),
             todo: self.todo,
             ask: self.asking.as_ref().map(|(_, q)| q.clone()),
             model: self.model.clone(),
@@ -380,9 +462,15 @@ impl StatusScan {
         self.carry.clear();
         self.skipping = false;
         self.pending.clear();
+        self.used.clear();
+        self.calls.clear();
+        self.no_result.clear();
+        self.finished = None;
+        self.finished_calls.clear();
         self.todo = None;
         self.windowed = false;
         self.asking = None;
+        self.asking_poll = None;
         self.subs.clear();
         self.model = None;
         self.ctx = None;
@@ -494,6 +582,20 @@ impl StatusScan {
                     .and_then(iso_secs);
                 self.meter(v.get("message"));
                 self.assistant(message, at.unwrap_or(0), content);
+                if v.get("message")
+                    .and_then(|m| m.get("stop_reason"))
+                    .and_then(Value::as_str)
+                    == Some("end_turn")
+                {
+                    let done = std::mem::take(&mut self.used);
+                    let calls = std::mem::take(&mut self.calls);
+                    self.no_result.clear();
+                    if !done.is_empty() {
+                        self.finished = Some(done);
+                        self.finished_calls = calls.into_iter().map(|(_, c)| c).collect();
+                        redact::trim_results(&mut self.finished_calls);
+                    }
+                }
             }
             Some("user") => self.user(&v, content),
             _ => {}
@@ -568,6 +670,7 @@ impl StatusScan {
                     .filter(|q| !q.is_empty())
                     .unwrap_or_else(|| "asked a question".to_string());
                 self.asking = Some((id.to_string(), question));
+                self.asking_poll = ask_poll(id, input);
             }
             if matches!(name, "Agent" | "Task") {
                 self.subs.push(Sub {
@@ -589,8 +692,23 @@ impl StatusScan {
                 "TaskUpdate" if !self.windowed => self.task_update(input),
                 _ => {}
             }
-            self.pending
-                .push((id.to_string(), activity_label(name, input)));
+            let label = activity_label(name, input);
+            let event = event_label(name, input);
+            self.used.push(event.clone());
+            if self.used.len() > MAX_USED {
+                self.used.remove(0);
+            }
+            self.seq = self.seq.wrapping_add(1);
+            let mut call = redact::tool_call(name, input);
+            call.n = self.seq;
+            self.calls.push((id.to_string(), call));
+            if !redact::result_allowed(name, input) {
+                self.no_result.insert(id.to_string());
+            }
+            if self.calls.len() > MAX_USED {
+                self.calls.remove(0);
+            }
+            self.pending.push((id.to_string(), label, event));
             if self.pending.len() > MAX_PENDING {
                 self.pending.remove(0);
             }
@@ -599,7 +717,11 @@ impl StatusScan {
 
     fn human(&mut self) {
         self.pending.clear();
+        self.used.clear();
+        self.calls.clear();
+        self.no_result.clear();
         self.asking = None;
+        self.asking_poll = None;
         self.subs.retain(|s| s.agent.is_some());
     }
 
@@ -631,23 +753,42 @@ impl StatusScan {
             self.human();
             return;
         };
-        let results: Vec<&str> = blocks
+        let result_blocks: Vec<&Value> = blocks
             .iter()
             .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+            .collect();
+        let results: Vec<&str> = result_blocks
+            .iter()
             .filter_map(|b| b.get("tool_use_id").and_then(Value::as_str))
             .collect();
         if results.is_empty() {
             self.human();
             return;
         }
+        for b in &result_blocks {
+            let Some(id) = b.get("tool_use_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let shown = !self.no_result.contains(id);
+            if let Some((_, call)) = self.calls.iter_mut().find(|(i, _)| i == id) {
+                call.error = b.get("is_error").and_then(Value::as_bool) == Some(true);
+                if shown {
+                    call.result = b
+                        .get("content")
+                        .and_then(redact::result_text)
+                        .and_then(|t| redact::excerpt(&t));
+                }
+            }
+        }
         self.pending
-            .retain(|(id, _)| !results.contains(&id.as_str()));
+            .retain(|(id, _, _)| !results.contains(&id.as_str()));
         if self
             .asking
             .as_ref()
             .is_some_and(|(id, _)| results.contains(&id.as_str()))
         {
             self.asking = None;
+            self.asking_poll = None;
         }
         let launched = v
             .get("toolUseResult")
@@ -706,9 +847,11 @@ pub fn mask_secrets(text: &str) -> String {
             continue;
         }
         let lower = word.to_ascii_lowercase();
-        if lower == "authorization:" {
+        let bare = lower.trim_start_matches(['\'', '"']);
+        if bare == "authorization:" {
             mask_next = 2;
-        } else if lower.ends_with("key:")
+        } else if bare == "bearer"
+            || lower.ends_with("key:")
             || lower.ends_with("token:")
             || matches!(lower.as_str(), "-u" | "--user" | "-p" | "--pass")
             || (lower.starts_with("--") && secret_name(&lower) && !lower.contains('='))
@@ -888,6 +1031,153 @@ pub fn activity_label(name: &str, input: &Value) -> String {
     clip(&line, ACTIVITY_MAX)
 }
 
+const EVENT_LABEL_MAX: usize = 60;
+const EVENT_TOOL_MAX: usize = 40;
+
+const SUBCOMMAND_PROGRAMS: [&str; 21] = [
+    "git",
+    "cargo",
+    "npm",
+    "pnpm",
+    "yarn",
+    "bun",
+    "docker",
+    "kubectl",
+    "make",
+    "go",
+    "python",
+    "python3",
+    "pip",
+    "uv",
+    "gh",
+    "tmgr",
+    "rustup",
+    "brew",
+    "apt",
+    "systemctl",
+    "terraform",
+];
+
+fn plain_subcommand(word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && word.len() <= 24
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+pub(crate) fn event_label(name: &str, input: &Value) -> String {
+    let base = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+    let line = match name {
+        "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
+            match str_of(input, &["file_path", "notebook_path"]).map(base) {
+                Some(file) => format!("{name}: {}", clean_title(&file)),
+                None => name.to_string(),
+            }
+        }
+        "Bash" => {
+            let mut words = str_of(input, &["command"])
+                .and_then(|c| c.lines().find(|l| !l.trim().is_empty()))
+                .unwrap_or("")
+                .split_whitespace();
+            let program = words.next().map(base).filter(|p| {
+                !p.is_empty()
+                    && p.len() <= 32
+                    && p.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '-'))
+            });
+            match program {
+                Some(p) => match words
+                    .next()
+                    .filter(|w| SUBCOMMAND_PROGRAMS.contains(&p.as_str()) && plain_subcommand(w))
+                {
+                    Some(sub) => format!("Bash: {p} {sub}"),
+                    None => format!("Bash: {p}"),
+                },
+                None => "Bash".to_string(),
+            }
+        }
+        "Agent" | "Task" => "Agent".to_string(),
+        other => clip(&clean_title(other), EVENT_TOOL_MAX),
+    };
+    mask_secrets(&clip(&line, EVENT_LABEL_MAX))
+}
+
+fn ask_poll(id: &str, input: &Value) -> Option<AskPoll> {
+    let questions: Vec<AskQuestion> = input
+        .get("questions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(ask_question)
+        .take(ASK_QUESTIONS)
+        .collect();
+    (!questions.is_empty()).then(|| AskPoll {
+        tool_use_id: id.to_string(),
+        questions,
+    })
+}
+
+fn ask_question(q: &Value) -> Option<AskQuestion> {
+    let question = ask_field(q.get("question")?.as_str()?, ASK_QUESTION_MAX);
+    let options: Vec<AskOption> = q
+        .get("options")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(ask_option)
+        .take(ASK_OPTIONS)
+        .collect();
+    if question.is_empty() || options.is_empty() {
+        return None;
+    }
+    Some(AskQuestion {
+        header: ask_text(q, "header", ASK_HEADER_MAX),
+        question,
+        multi_select: q.get("multiSelect").and_then(Value::as_bool) == Some(true),
+        options,
+    })
+}
+
+fn ask_option(o: &Value) -> Option<AskOption> {
+    let label = ask_field(o.get("label")?.as_str()?, ASK_LABEL_MAX);
+    if label.is_empty() {
+        return None;
+    }
+    Some(AskOption {
+        label,
+        description: ask_text(o, "description", ASK_DESCRIPTION_MAX),
+    })
+}
+
+fn ask_text(v: &Value, key: &str, max: usize) -> String {
+    v.get(key)
+        .and_then(Value::as_str)
+        .map(|s| ask_field(s, max))
+        .unwrap_or_default()
+}
+
+fn ask_field(raw: &str, max: usize) -> String {
+    let spaced: String = raw
+        .chars()
+        .map(|c| {
+            if matches!(c, '\n' | '\r' | '\t') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .filter(|&c| !is_unsafe(c))
+        .collect();
+    let joined = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    let end = joined
+        .char_indices()
+        .map(|(i, c)| i + c.len_utf8())
+        .take_while(|&e| e <= max)
+        .last()
+        .unwrap_or(0);
+    joined[..end].to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -929,6 +1219,115 @@ mod tests {
             ],
         );
         assert_eq!(s.status().activity.as_deref(), Some("Bash: cargo test"));
+    }
+
+    #[test]
+    fn the_tools_of_the_current_turn_are_collected_and_reset_on_a_new_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lines = vec![
+            HUMAN.to_string(),
+            tool("a", "Read", r#"{"file_path":"/x/main.rs"}"#),
+            result("a"),
+            tool("b", "Bash", r#"{"command":"cargo test"}"#),
+            result("b"),
+        ];
+        let s = scan(
+            dir.path(),
+            &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        assert_eq!(s.used(), ["Read: main.rs", "Bash: cargo test"]);
+        lines.push(HUMAN.to_string());
+        let s = scan(
+            dir.path(),
+            &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        assert!(s.used().is_empty());
+    }
+
+    #[test]
+    fn the_final_assistant_text_ends_the_turn_and_the_used_list_is_capped() {
+        let dir = tempfile::tempdir().unwrap();
+        let end = r#"{"type":"assistant","message":{"id":"z","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}"#;
+        let mut lines = vec![HUMAN.to_string()];
+        for i in 0..60 {
+            lines.push(tool(
+                &format!("t{i}"),
+                "Read",
+                &format!(r#"{{"file_path":"/x/p{i}"}}"#),
+            ));
+        }
+        fn refs(l: &[String]) -> Vec<&str> {
+            l.iter().map(String::as_str).collect()
+        }
+        let s = scan(dir.path(), &refs(&lines));
+        assert_eq!(s.used().len(), 50);
+        assert_eq!(s.used().first().map(String::as_str), Some("Read: p10"));
+        assert_eq!(s.used().last().map(String::as_str), Some("Read: p59"));
+        lines.push(end.to_string());
+        let s = scan(dir.path(), &refs(&lines));
+        assert!(s.used().is_empty());
+    }
+
+    #[test]
+    fn event_labels_carry_no_arguments_beyond_a_file_name_or_a_plain_subcommand() {
+        let l = |n: &str, i: &str| event_label(n, &serde_json::from_str::<Value>(i).unwrap());
+        assert_eq!(
+            l(
+                "Bash",
+                r#"{"command":"curl --data-binary @x https://u:p@h/ -H X-Api: zzz9"}"#
+            ),
+            "Bash: curl"
+        );
+        assert_eq!(
+            l("Bash", r#"{"command":"cargo test -p x"}"#),
+            "Bash: cargo test"
+        );
+        assert_eq!(
+            l("Bash", r#"{"command":"/usr/bin/git push origin"}"#),
+            "Bash: git push"
+        );
+        assert_eq!(l("Bash", r#"{"command":"echo hunter2"}"#), "Bash: echo");
+        assert_eq!(
+            l("Bash", r#"{"command":"openssl passwd x"}"#),
+            "Bash: openssl"
+        );
+        assert_eq!(l("Bash", r#"{"command":"git -C x log"}"#), "Bash: git");
+        assert_eq!(l("Bash", r#"{"command":"tool ./x.sh"}"#), "Bash: tool");
+        assert_eq!(l("Bash", r#"{"command":"tool a=b"}"#), "Bash: tool");
+        assert_eq!(l("Bash", r#"{"command":"KEY=zzz9 run"}"#), "Bash");
+        assert_eq!(
+            l("Read", r#"{"file_path":"/a/b/main.rs"}"#),
+            "Read: main.rs"
+        );
+        assert_eq!(l("Grep", r#"{"pattern":"hunter2secret"}"#), "Grep");
+        assert_eq!(l("Glob", r#"{"pattern":"**/*.key"}"#), "Glob");
+        assert_eq!(l("WebFetch", r#"{"url":"https://x/?t=abc"}"#), "WebFetch");
+        assert_eq!(l("WebSearch", r#"{"query":"my secret"}"#), "WebSearch");
+        assert_eq!(
+            l("Agent", r#"{"description":"do the secret thing"}"#),
+            "Agent"
+        );
+        let mcp = format!("mcp__{}__tool", "s".repeat(60));
+        assert_eq!(l(&mcp, "{}").chars().count(), 40);
+    }
+
+    #[test]
+    fn the_used_list_and_current_event_use_event_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = scan(
+            dir.path(),
+            &[
+                HUMAN,
+                &tool("a", "Grep", r#"{"pattern":"hunter2secret"}"#),
+                &tool("b", "Bash", r#"{"command":"cargo test -p x"}"#),
+            ],
+        );
+        assert_eq!(s.used(), ["Grep", "Bash: cargo test"]);
+        assert_eq!(s.current_event(), Some("Bash: cargo test"));
+        assert!(s
+            .status()
+            .activity
+            .is_some_and(|a| a.starts_with("Bash: cargo test -p")));
     }
 
     #[test]
@@ -1050,8 +1449,22 @@ mod tests {
     }
 
     #[test]
+    fn a_quoted_authorization_header_and_a_bare_bearer_are_masked_whatever_the_length() {
+        assert_eq!(
+            mask_secrets("curl -H 'Authorization: Bearer abc123' x"),
+            "curl -H 'Authorization: … … x"
+        );
+        assert_eq!(
+            mask_secrets("curl -H Authorization: Bearer ab y"),
+            "curl -H Authorization: … … y"
+        );
+        assert_eq!(mask_secrets("echo Bearer abc1 done"), "echo Bearer … done");
+    }
+
+    #[test]
     fn labels_for_models_and_modes() {
         assert_eq!(model_label("claude-3-5-haiku-20241022"), "haiku");
+        assert_eq!(model_label("claude-fable-5-2"), "fable");
         assert_eq!(model_label("claude-foo-9"), "foo");
         assert_eq!(model_label("???"), "?");
         assert_eq!(mode_label("bypassPermissions"), "bypass");
@@ -1319,6 +1732,143 @@ mod tests {
         assert_eq!(s.status().ask, None);
         let s = scan(dir.path(), &[HUMAN, &ask, HUMAN]);
         assert_eq!(s.status().ask, None);
+    }
+
+    #[test]
+    fn an_ask_user_question_keeps_its_structured_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let ask = tool(
+            "q",
+            "AskUserQuestion",
+            r#"{"questions":[{"question":"Which database?","header":"DB","multiSelect":false,"options":[{"label":"Postgres (Recommended)","description":"Default"},{"label":"MySQL"}]}]}"#,
+        );
+        let s = scan(dir.path(), &[HUMAN, &ask]);
+        let poll = s.asking_poll().expect("poll");
+        assert_eq!(poll.tool_use_id, "q");
+        assert_eq!(poll.questions.len(), 1);
+        let q = &poll.questions[0];
+        assert_eq!(q.header, "DB");
+        assert_eq!(q.question, "Which database?");
+        assert!(!q.multi_select);
+        assert_eq!(
+            q.options,
+            vec![
+                AskOption {
+                    label: "Postgres (Recommended)".into(),
+                    description: "Default".into(),
+                },
+                AskOption {
+                    label: "MySQL".into(),
+                    description: String::new(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_multi_select_question_is_flagged() {
+        let dir = tempfile::tempdir().unwrap();
+        let ask = tool(
+            "q",
+            "AskUserQuestion",
+            r#"{"questions":[{"question":"Which features?","header":"F","multiSelect":true,"options":[{"label":"A","description":""},{"label":"B","description":""}]}]}"#,
+        );
+        let s = scan(dir.path(), &[HUMAN, &ask]);
+        assert!(s.asking_poll().expect("poll").questions[0].multi_select);
+    }
+
+    #[test]
+    fn two_questions_in_one_call_keep_their_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let ask = tool(
+            "q",
+            "AskUserQuestion",
+            r#"{"questions":[{"question":"First?","header":"1","options":[{"label":"x","description":""}]},{"question":"Second?","header":"2","options":[{"label":"y","description":""}]}]}"#,
+        );
+        let s = scan(dir.path(), &[HUMAN, &ask]);
+        let questions: Vec<&str> = s
+            .asking_poll()
+            .expect("poll")
+            .questions
+            .iter()
+            .map(|q| q.question.as_str())
+            .collect();
+        assert_eq!(questions, ["First?", "Second?"]);
+    }
+
+    #[test]
+    fn malformed_ask_input_gives_no_poll_but_still_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let ask = tool(
+            "q",
+            "AskUserQuestion",
+            r#"{"questions":[{"question":"","options":[{"label":"x"}]},{"question":"Q","options":"nope"}]}"#,
+        );
+        let s = scan(dir.path(), &[HUMAN, &ask]);
+        assert!(s.is_asking());
+        assert_eq!(s.asking_poll(), None);
+    }
+
+    #[test]
+    fn the_poll_is_cleared_by_the_matching_tool_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let ask = tool(
+            "q",
+            "AskUserQuestion",
+            r#"{"questions":[{"question":"Q?","options":[{"label":"x"}]}]}"#,
+        );
+        let s = scan(dir.path(), &[HUMAN, &ask]);
+        assert!(s.asking_poll().is_some());
+        let s = scan(dir.path(), &[HUMAN, &ask, &result("q")]);
+        assert_eq!(s.asking_poll(), None);
+    }
+
+    #[test]
+    fn the_poll_is_cleared_by_a_human_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let ask = tool(
+            "q",
+            "AskUserQuestion",
+            r#"{"questions":[{"question":"Q?","options":[{"label":"x"}]}]}"#,
+        );
+        let s = scan(dir.path(), &[HUMAN, &ask, HUMAN]);
+        assert_eq!(s.asking_poll(), None);
+    }
+
+    #[test]
+    fn poll_text_is_stripped_of_control_chars_and_clipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = "é".repeat(400);
+        let header = "h".repeat(100);
+        let input = format!(
+            r#"{{"questions":[{{"question":"{long}\u202e\u0000","header":"{header}","options":[{{"label":"Yes\u202e\u0007","description":"{long}"}}]}}]}}"#
+        );
+        let ask = tool("q", "AskUserQuestion", &input);
+        let s = scan(dir.path(), &[HUMAN, &ask]);
+        let poll = s.asking_poll().expect("poll");
+        let q = &poll.questions[0];
+        assert_eq!(q.header.len(), 60);
+        assert!(q.question.len() <= 500 && q.question.chars().all(|c| c == 'é'));
+        assert_eq!(q.question.chars().count(), 250);
+        assert_eq!(q.options[0].label, "Yes");
+        assert!(q.options[0].description.len() <= 500);
+    }
+
+    #[test]
+    fn poll_counts_are_capped_at_four_questions_and_eight_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let options: Vec<String> = (0..10)
+            .map(|i| format!(r#"{{"label":"o{i}","description":""}}"#))
+            .collect();
+        let questions: Vec<String> = (0..6)
+            .map(|i| format!(r#"{{"question":"Q{i}","options":[{}]}}"#, options.join(",")))
+            .collect();
+        let input = format!(r#"{{"questions":[{}]}}"#, questions.join(","));
+        let ask = tool("q", "AskUserQuestion", &input);
+        let s = scan(dir.path(), &[HUMAN, &ask]);
+        let poll = s.asking_poll().expect("poll");
+        assert_eq!(poll.questions.len(), 4);
+        assert!(poll.questions.iter().all(|q| q.options.len() == 8));
     }
 
     #[test]

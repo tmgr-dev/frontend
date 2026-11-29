@@ -120,6 +120,12 @@ pub struct RunCreateReq {
     pub finish_marker: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manager: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_card: Option<String>,
 }
 
 /// A manual run outside the OS sandbox (`client: "cli"` only): the agent gets the real home and the caller's environment.
@@ -128,6 +134,58 @@ pub struct RunCreateReq {
 pub struct NoSandbox {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+}
+
+/// Params of `manager.unrestricted` (`client: "cli"` only): a manager without the sandbox, in bypass mode, after the follower PIN.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagerUnrestrictedReq {
+    pub run: RunCreateReq,
+    pub pin: String,
+}
+
+impl std::fmt::Debug for ManagerUnrestrictedReq {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManagerUnrestrictedReq")
+            .field("run", &self.run)
+            .field("pin", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Params of `manager.remote_policy_set` (`client: "cli"` or `"desktop"`, never from inside a session).
+/// `ask: true` is accepted only from `cli` with the follower `pin`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemotePolicySetReq {
+    pub leader: String,
+    pub ask: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
+}
+
+impl std::fmt::Debug for RemotePolicySetReq {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemotePolicySetReq")
+            .field("leader", &self.leader)
+            .field("ask", &self.ask)
+            .field("pin", &self.pin.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemotePolicyLeader {
+    pub machine: String,
+    pub ask: bool,
+    pub ops: Vec<crate::mgr_rpc::Op>,
+}
+
+/// Result of `manager.remote_policy`; `legacy` is true while the policy file has no `ask_from` key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemotePolicyInfo {
+    pub leaders: Vec<RemotePolicyLeader>,
+    pub legacy: bool,
 }
 
 /// Params of `orchestrator.create` (`client: "cli"` only): the runner builds the command and the prompt itself.
@@ -149,6 +207,9 @@ impl OrchestratorCreateReq {
             team: None,
             finish_marker: false,
             parent_session: None,
+            spawn_card: None,
+            manager: false,
+            prompt: None,
             profile: self.profile.clone(),
             task: None,
             cwd: self.cwd.clone(),
@@ -329,6 +390,8 @@ pub struct SessionInfo {
     pub handoff_from: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub managed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manager: bool,
 }
 
 /// The agent printed its usage-limit message and the message stayed on screen.
@@ -485,7 +548,7 @@ pub struct TrustedFolder {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PathParams {
     pub path: String,
-    /// `trust.add`: the folder identity the person confirmed; a different folder at the path is refused.
+    /// `trust.add`: the folder identity the person confirmed ; a different folder at the path is refused. `objects.deny`: also removes the entry with this identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dev: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -494,6 +557,38 @@ pub struct PathParams {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustRemoved {
+    pub removed: bool,
+}
+
+/// Params of `objects.allow`: the folder identity and walk time the person confirmed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectsAllowParams {
+    pub path: String,
+    pub dev: u64,
+    pub ino: u64,
+    pub birth_ns: u64,
+    pub fsid: u64,
+    pub measured_ms: u64,
+}
+
+/// A folder exempt from the shared git object check (`objects.allow`, `objects.list`); `stale` is set by `objects.list` only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExemptFolder {
+    pub path: String,
+    pub dev: u64,
+    pub ino: u64,
+    #[serde(default)]
+    pub birth_ns: u64,
+    #[serde(default)]
+    pub fsid: u64,
+    pub added_ms: u64,
+    pub measured_ms: u64,
+    #[serde(default)]
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectsDenied {
     pub removed: bool,
 }
 
@@ -509,6 +604,10 @@ pub struct PermissionCard {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub danger: Vec<String>,
     pub can_answer: bool,

@@ -29,6 +29,7 @@ pub struct SandboxSpec {
     pub grants: Grants,
     pub cwd_id: Option<(u64, u64)>,
     pub network: Network,
+    pub spool: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -706,6 +707,9 @@ pub struct ControlPlane {
     pub fenced: Vec<PathBuf>,
     pub hidden: Vec<PathBuf>,
     pub write_protected: Vec<PathBuf>,
+    pub allowed: Vec<PathBuf>,
+    pub readable: Vec<PathBuf>,
+    pub stat_only: Vec<PathBuf>,
 }
 
 pub fn control_plane(spec: &SandboxSpec, env: &[(String, String)]) -> ControlPlane {
@@ -739,10 +743,43 @@ pub fn control_plane(spec: &SandboxSpec, env: &[(String, String)]) -> ControlPla
     let mut write_protected = Vec::new();
     push_unique(&mut write_protected, spec.self_exe.clone());
     push_unique(&mut write_protected, canon_lossy(&spec.self_exe));
+    let mut allowed = Vec::new();
+    if let Some(spool) = &spec.spool {
+        push_unique(&mut allowed, spool.clone());
+        push_unique(&mut allowed, canon_lossy(spool));
+    }
+    let mut readable = Vec::new();
+    let paste = tmgr_ipc::dirs::PASTE_DIR_NAME;
+    let mut leaves = vec![(spec.home.clone(), paste)];
+    if tmgr_ipc::proto::valid_session_id(&spec.session_id) {
+        let own = tmgr_ipc::dirs::paste_dir(&spec.runner_dir).join(&spec.session_id);
+        leaves.push((own.clone(), paste));
+        leaves.push((own, crate::chat::attach::DIR_NAME));
+    }
+    // The leaf itself is never resolved: a symlink planted there must not become an allow rule.
+    for (p, leaf) in &leaves {
+        for form in [p.clone(), canon_lossy(p)] {
+            let dir = form.join(leaf);
+            if hidden.iter().any(|h| dir.starts_with(h)) {
+                push_unique(&mut readable, dir);
+            }
+        }
+    }
+    let mut stat_only = Vec::new();
+    for r in &readable {
+        for a in r.ancestors().skip(1) {
+            if hidden.iter().any(|h| a.starts_with(h)) {
+                push_unique(&mut stat_only, a.to_path_buf());
+            }
+        }
+    }
     ControlPlane {
         fenced,
         hidden,
         write_protected,
+        allowed,
+        readable,
+        stat_only,
     }
 }
 
@@ -762,6 +799,24 @@ pub fn control_plane_profile(c: &ControlPlane) -> Result<String, String> {
         s.push_str(&format!(
             "(deny file-write* (literal {}))\n",
             sbpl_quote(f)?
+        ));
+    }
+    for d in &c.allowed {
+        s.push_str(&format!(
+            "(allow file-read* file-write* (subpath {}))\n",
+            sbpl_quote(d)?
+        ));
+    }
+    for d in &c.readable {
+        s.push_str(&format!(
+            "(allow file-read* (subpath {}))\n",
+            sbpl_quote(d)?
+        ));
+    }
+    for d in &c.stat_only {
+        s.push_str(&format!(
+            "(allow file-read-metadata (literal {}))\n",
+            sbpl_quote(d)?
         ));
     }
     Ok(s)
@@ -1710,6 +1765,7 @@ mod tests {
             grants: Default::default(),
             cwd_id: None,
             network: Network::Open,
+            spool: None,
         };
         Fx { _t: t, spec }
     }
@@ -1840,8 +1896,597 @@ mod tests {
         ] {
             assert!(profile.contains(&format!("(deny file-read* (subpath {}))", q(d))));
         }
-        assert_eq!(profile.matches("file-read").count(), c.hidden.len());
+        let paste = tmgr_ipc::dirs::PASTE_DIR_NAME;
+        let own = tmgr_ipc::dirs::paste_dir(&f.spec.runner_dir).join(&f.spec.session_id);
+        assert_eq!(
+            c.readable,
+            vec![
+                f.spec.home.join(paste),
+                own.join(paste),
+                own.join(crate::chat::attach::DIR_NAME),
+            ]
+        );
+        assert_eq!(
+            profile.matches("file-read").count(),
+            c.hidden.len() + c.readable.len() + c.stat_only.len()
+        );
+        assert_eq!(profile.matches("(allow file-read* (subpath").count(), 3);
+        assert!(!profile.contains("(allow file-write"));
         assert!(!profile.contains("/dev/tty"));
+    }
+
+    const WRITE_OPS: [&str; 3] = ["file-write-data", "file-write-create", "file-write-unlink"];
+
+    fn permit_write_denied(profile: &str, path: &Path) -> bool {
+        WRITE_OPS.iter().all(|op| !verdict(profile, op, path))
+    }
+
+    fn permit_forms(f: &Fx) -> Vec<PathBuf> {
+        let plain = f.spec.runner_dir.join("permit.toml");
+        let canon = canon_lossy(&f.spec.runner_dir).join("permit.toml");
+        let mut forms = vec![plain];
+        push_unique(&mut forms, canon);
+        forms
+    }
+
+    #[test]
+    fn the_control_plane_profile_keeps_a_session_from_writing_permit_toml() {
+        let mut f = fx();
+        f.spec.spool = Some(f.spec.runner_dir.join("spool"));
+        for spool in [None, f.spec.spool.clone()] {
+            f.spec.spool = spool;
+            let profile = control_plane_profile(&control_plane(&f.spec, &[])).unwrap();
+            for dir in [f.spec.runner_dir.clone(), canon_lossy(&f.spec.runner_dir)] {
+                assert!(profile.contains(&format!(
+                    "(deny file-write* (subpath {}))",
+                    sbpl_quote(&dir).unwrap()
+                )));
+            }
+            for p in permit_forms(&f) {
+                assert!(permit_write_denied(&profile, &p), "{}", p.display());
+            }
+            assert!(!permit_write_denied(
+                &profile,
+                &f.spec.cwd.join("permit.toml")
+            ));
+        }
+    }
+
+    #[test]
+    fn the_seatbelt_profile_keeps_a_session_from_writing_permit_toml() {
+        let f = fx();
+        let mut paths = plan(&f.spec).unwrap().paths;
+        for extra in [
+            paths.runner_dir.join("spool"),
+            paths.runner_dir.clone(),
+            paths.runner_dir.join("permit.toml"),
+        ] {
+            let mut p = paths.clone();
+            p.write.push(extra);
+            let profile = seatbelt_profile(&p).unwrap();
+            for form in permit_forms(&f) {
+                assert!(permit_write_denied(&profile, &form), "{}", form.display());
+            }
+        }
+        paths
+            .write_prefixes
+            .push(paths.runner_dir.to_string_lossy().into_owned());
+        let profile = seatbelt_profile(&paths).unwrap();
+        for form in permit_forms(&f) {
+            assert!(permit_write_denied(&profile, &form));
+        }
+        assert!(!permit_write_denied(
+            &profile,
+            &f.spec.cwd.join("permit.toml")
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_real_fence_denies_writing_permit_toml_under_both_profiles() {
+        let f = fx();
+        let permit = f.spec.runner_dir.join("permit.toml");
+        fs::write(&permit, b"desktop_may_answer = \"safe\"\n").unwrap();
+        let sbox = plan(&f.spec).unwrap().paths;
+        let profiles = [
+            control_plane_profile(&control_plane(&f.spec, &[])).unwrap(),
+            seatbelt_profile(&sbox).unwrap(),
+        ];
+        for profile in &profiles {
+            let run = |script: String| {
+                std::process::Command::new("/usr/bin/sandbox-exec")
+                    .args(["-p", profile, "--", "/bin/sh", "-c", &script])
+                    .status()
+                    .unwrap()
+                    .success()
+            };
+            let probe = std::process::Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", profile, "--", "/bin/sh", "-c", "echo started"])
+                .output()
+                .unwrap();
+            if !String::from_utf8_lossy(&probe.stdout).contains("started") {
+                let why = String::from_utf8_lossy(&probe.stderr);
+                assert!(
+                    why.contains("sandbox_apply"),
+                    "the profile was rejected: {why}"
+                );
+                assert!(
+                    std::env::var_os("CI").is_none(),
+                    "sandbox-exec did not apply the profile in CI: {why}"
+                );
+                eprintln!("SKIPPED a_real_fence_denies_writing_permit_toml_under_both_profiles: sandbox-exec cannot apply a profile here ({why})");
+                return;
+            }
+            let ok = f.spec.cwd.join("ok");
+            assert!(run(format!("touch '{}'", ok.display())));
+            assert!(ok.exists());
+            assert!(!run(format!("touch '{}'", permit.display())));
+            assert!(!run(format!("echo all > '{}'", permit.display())));
+            assert!(!run(format!("rm '{}'", permit.display())));
+            assert!(!run(format!(
+                "mv '{}' '{}.bak'",
+                permit.display(),
+                permit.display()
+            )));
+            assert_eq!(
+                fs::read(&permit).unwrap(),
+                b"desktop_may_answer = \"safe\"\n"
+            );
+            fs::remove_file(&ok).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_spool_is_allowed_after_every_deny_and_only_with_a_spool() {
+        let mut f = fx();
+        let plain = control_plane_profile(&control_plane(&f.spec, &[])).unwrap();
+        assert!(!plain.contains("(allow file-read* file-write*"));
+        let spool = f.spec.home.join(".cache/tmgr-manager");
+        f.spec.spool = Some(spool.clone());
+        let profile = control_plane_profile(&control_plane(&f.spec, &[])).unwrap();
+        let allow = format!(
+            "(allow file-read* file-write* (subpath {}))",
+            sbpl_quote(&spool).unwrap()
+        );
+        let at = profile.find(&allow).expect("allow rule");
+        assert_eq!(profile.matches("(allow file-read* file-write*").count(), 1);
+        assert!(profile.rfind("(deny ").unwrap() < at);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_real_fence_lets_the_spool_through_and_nothing_else_under_homes() {
+        let mut f = fx();
+        let home = f.spec.home.clone();
+        fs::create_dir_all(&home).unwrap();
+        let spool = crate::manager::prepare_spool(&home).unwrap();
+        f.spec.spool = Some(spool.clone());
+        let profile = control_plane_profile(&control_plane(&f.spec, &[])).unwrap();
+        let run = |script: String| {
+            std::process::Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", &profile, "--", "/bin/sh", "-c", &script])
+                .status()
+                .unwrap()
+                .success()
+        };
+        if !run("exit 0".into()) {
+            return;
+        }
+        let req = spool.join("req");
+        assert!(run(format!(
+            "echo x > '{0}/t' && cat '{0}/t' > /dev/null",
+            req.display()
+        )));
+        assert!(!run(format!("echo x > '{}/other'", home.display())));
+        assert!(!run(format!("ls '{}' > /dev/null", home.display())));
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nimage";
+
+    fn verdict(profile: &str, op: &str, path: &Path) -> bool {
+        let filter = regex::Regex::new(r#"\((subpath|literal) "((?:[^"\\]|\\.)*)"\)"#).unwrap();
+        let mut allowed = true;
+        for line in profile.lines() {
+            let Some(rest) = line.strip_prefix('(') else {
+                continue;
+            };
+            let Some((act, rest)) = rest.split_once(' ') else {
+                continue;
+            };
+            let allow = match act {
+                "allow" => true,
+                "deny" => false,
+                _ => continue,
+            };
+            if rest.contains("(remote ") {
+                continue;
+            }
+            let ops = rest.split('(').next().unwrap_or("");
+            let op_hit = ops.split_whitespace().any(|o| match o.strip_suffix('*') {
+                Some(pre) => op.starts_with(pre),
+                None => o == op,
+            });
+            if !op_hit {
+                continue;
+            }
+            let path_hit = filter.captures_iter(rest).any(|c| {
+                let mut p = String::new();
+                let mut esc = false;
+                for ch in c[2].chars() {
+                    esc = !esc && ch == '\\';
+                    if !esc {
+                        p.push(ch);
+                    }
+                }
+                let p = PathBuf::from(p);
+                match &c[1] {
+                    "subpath" => path.starts_with(&p),
+                    _ => path == p,
+                }
+            });
+            if path_hit {
+                allowed = allow;
+            }
+        }
+        allowed
+    }
+
+    fn readable(profile: &str, path: &Path) -> bool {
+        verdict(profile, "file-read-data", path) && verdict(profile, "file-read-metadata", path)
+    }
+
+    fn plant(dir: &Path) -> PathBuf {
+        fs::create_dir_all(dir).unwrap();
+        fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let path = dir.join("0123456789abcdef.png");
+        fs::write(&path, PNG).unwrap();
+        path
+    }
+
+    fn own_paste_dirs(f: &Fx) -> [PathBuf; 2] {
+        let paste = tmgr_ipc::dirs::PASTE_DIR_NAME;
+        [
+            f.spec.home.join(paste),
+            tmgr_ipc::dirs::paste_dir(&f.spec.runner_dir)
+                .join(&f.spec.session_id)
+                .join(paste),
+        ]
+    }
+
+    fn session_profile(f: &Fx) -> String {
+        control_plane_profile(&control_plane(&f.spec, &[])).unwrap()
+    }
+
+    fn agents() -> [Vec<String>; 2] {
+        [
+            vec![
+                "claude".into(),
+                "--permission-mode".into(),
+                "acceptEdits".into(),
+            ],
+            vec!["codex".into(), "--sandbox".into(), "workspace-write".into()],
+        ]
+    }
+
+    #[test]
+    fn control_plane_lets_the_session_read_its_pasted_image_for_claude_and_codex() {
+        for argv in agents() {
+            let mut f = fx();
+            f.spec.argv = argv;
+            let path = plant(&own_paste_dirs(&f)[0]);
+            let profile = session_profile(&f);
+            assert!(readable(&profile, &path), "{}", path.display());
+            for a in [
+                path.parent().unwrap(),
+                &f.spec.home,
+                f.spec.home.parent().unwrap(),
+            ] {
+                assert!(
+                    verdict(&profile, "file-read-metadata", a),
+                    "{}",
+                    a.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn control_plane_lets_the_session_read_a_paste_stored_beside_the_runner() {
+        for argv in agents() {
+            let mut f = fx();
+            f.spec.argv = argv;
+            let path = plant(&own_paste_dirs(&f)[1]);
+            let profile = session_profile(&f);
+            assert!(readable(&profile, &path), "{}", path.display());
+        }
+    }
+
+    #[test]
+    fn control_plane_keeps_other_sessions_the_runner_and_the_rest_of_the_home_hidden() {
+        let f = fx();
+        let profile = session_profile(&f);
+        let homes = f.spec.home.parent().unwrap();
+        let other = homes.join("s_otherother");
+        let pastes = tmgr_ipc::dirs::paste_dir(&f.spec.runner_dir);
+        let paste = tmgr_ipc::dirs::PASTE_DIR_NAME;
+        for p in [
+            other.clone(),
+            other.join(paste).join("ab.png"),
+            other.join(".claude.json"),
+            pastes.join("s_otherother").join(paste).join("ab.png"),
+            f.spec.runner_dir.join("token"),
+            f.spec.runner_dir.join("config.toml"),
+            f.spec.runner_dir.join("runner.sock"),
+            f.spec.home.join(".claude.json"),
+            f.spec.home.join(".codex/auth.json"),
+            f.spec.home.join(format!("{paste}-x/ab.png")),
+            f.spec.home.join(format!("{paste}x")),
+        ] {
+            assert!(!verdict(&profile, "file-read-data", &p), "{}", p.display());
+        }
+        for dir in [
+            homes,
+            f.spec.home.as_path(),
+            f.spec.runner_dir.as_path(),
+            pastes.as_path(),
+        ] {
+            assert!(
+                !verdict(&profile, "file-read-data", dir),
+                "{}",
+                dir.display()
+            );
+        }
+        for p in [other.as_path(), &f.spec.runner_dir.join("token")] {
+            assert!(
+                !verdict(&profile, "file-read-metadata", p),
+                "{}",
+                p.display()
+            );
+        }
+    }
+
+    #[test]
+    fn control_plane_never_lets_the_session_write_into_its_paste_dirs() {
+        let f = fx();
+        let profile = session_profile(&f);
+        let paste = tmgr_ipc::dirs::PASTE_DIR_NAME;
+        let own = tmgr_ipc::dirs::paste_dir(&f.spec.runner_dir).join(&f.spec.session_id);
+        for dir in [
+            f.spec.home.join(paste),
+            own.join(paste),
+            own.join(crate::chat::attach::DIR_NAME),
+        ] {
+            for op in ["file-write-create", "file-write-data", "file-write-unlink"] {
+                assert!(!verdict(&profile, op, &dir.join("planted.png")), "{op}");
+                assert!(!verdict(&profile, op, &dir), "{op}");
+            }
+        }
+    }
+
+    fn attachments_dir(f: &Fx, id: &str) -> PathBuf {
+        tmgr_ipc::dirs::paste_dir(&f.spec.runner_dir)
+            .join(id)
+            .join(crate::chat::attach::DIR_NAME)
+    }
+
+    #[test]
+    fn control_plane_lets_an_unsandboxed_session_read_its_chat_attachments_for_claude_and_codex() {
+        use sha2::Digest;
+        for argv in agents() {
+            let mut f = fx();
+            f.spec.argv = argv;
+            for d in [f.spec.runner_dir.parent().unwrap(), &f.spec.runner_dir] {
+                fs::set_permissions(d, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                    .unwrap();
+            }
+            let store = crate::chat::blobs::BlobStore::open(&f.spec.runner_dir).unwrap();
+            let bytes = b"report bytes";
+            let sha: String = sha2::Sha256::digest(bytes)
+                .iter()
+                .map(|x| format!("{x:02x}"))
+                .collect();
+            store.put_bytes(&sha, bytes).unwrap();
+            let target = crate::chat::attach::resolve(
+                f.spec.home.parent().unwrap(),
+                &tmgr_ipc::dirs::paste_dir(&f.spec.runner_dir),
+                &f.spec.session_id,
+                true,
+            );
+            let att = tmgr_ipc::chat::Attachment {
+                name: "report.txt".into(),
+                mime: "text/plain".into(),
+                size: bytes.len() as u64,
+                sha256: sha.clone(),
+            };
+            let text = crate::chat::attach::turn_text("", &[att], Some(&store), Some(&target));
+            let path = PathBuf::from(text.rsplit_once(": ").unwrap().1);
+            assert_eq!(
+                path.parent().unwrap(),
+                attachments_dir(&f, &f.spec.session_id)
+            );
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            let profile = session_profile(&f);
+            assert!(readable(&profile, &path), "{}", path.display());
+            assert!(!verdict(&profile, "file-write-data", &path));
+        }
+    }
+
+    #[test]
+    fn control_plane_keeps_other_sessions_chat_attachments_hidden() {
+        let f = fx();
+        let profile = session_profile(&f);
+        let own = attachments_dir(&f, &f.spec.session_id);
+        let name = crate::chat::attach::DIR_NAME;
+        for p in [
+            attachments_dir(&f, "s_otherother").join("f.txt"),
+            attachments_dir(&f, "s_otherother"),
+            own.with_file_name(format!("{name}-x")).join("f.txt"),
+            own.with_file_name("other.txt"),
+            f.spec.home.join(name).join("f.txt"),
+            f.spec
+                .home
+                .parent()
+                .unwrap()
+                .join("s_otherother")
+                .join(name)
+                .join("f.txt"),
+        ] {
+            assert!(!verdict(&profile, "file-read-data", &p), "{}", p.display());
+        }
+    }
+
+    #[test]
+    fn a_chat_attachments_dir_planted_as_a_symlink_never_widens_the_profile() {
+        let f = fx();
+        let token = f.spec.runner_dir.join("token");
+        fs::write(&token, b"secret").unwrap();
+        let other = attachments_dir(&f, "s_otherother");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("f.txt"), b"x").unwrap();
+        let own = attachments_dir(&f, &f.spec.session_id);
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&other, &own).unwrap();
+        let c = control_plane(&f.spec, &[]);
+        let profile = control_plane_profile(&c).unwrap();
+        let [home_paste, beside_paste] = own_paste_dirs(&f);
+        assert_eq!(c.readable, vec![home_paste, beside_paste, own]);
+        for p in [token, other.join("f.txt"), other] {
+            assert!(!verdict(&profile, "file-read-data", &p), "{}", p.display());
+        }
+    }
+
+    #[test]
+    fn a_symlink_out_of_the_paste_dir_resolves_to_a_hidden_path() {
+        let f = fx();
+        let stored = plant(&own_paste_dirs(&f)[0]);
+        let dir = stored.parent().unwrap();
+        let token = f.spec.runner_dir.join("token");
+        fs::write(&token, b"secret").unwrap();
+        let other = f.spec.home.parent().unwrap().join("s_otherother");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("note"), b"x").unwrap();
+        let profile = session_profile(&f);
+        for (name, target) in [("t.png", token), ("o.png", other.join("note"))] {
+            let link = dir.join(name);
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let resolved = link.canonicalize().unwrap();
+            assert!(!verdict(&profile, "file-read-data", &resolved), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_paste_dir_planted_as_a_symlink_never_widens_the_profile() {
+        let f = fx();
+        fs::create_dir_all(&f.spec.home).unwrap();
+        let token = f.spec.runner_dir.join("token");
+        fs::write(&token, b"secret").unwrap();
+        let other = f.spec.home.parent().unwrap().join("s_otherother");
+        fs::create_dir_all(&other).unwrap();
+        let paste = tmgr_ipc::dirs::PASTE_DIR_NAME;
+        let own = tmgr_ipc::dirs::paste_dir(&f.spec.runner_dir).join(&f.spec.session_id);
+        fs::create_dir_all(&own).unwrap();
+        std::os::unix::fs::symlink(&f.spec.runner_dir, f.spec.home.join(paste)).unwrap();
+        std::os::unix::fs::symlink(&other, own.join(paste)).unwrap();
+        let c = control_plane(&f.spec, &[]);
+        let profile = control_plane_profile(&c).unwrap();
+        for r in &c.readable {
+            assert!(
+                r.ends_with(paste) || r.ends_with(crate::chat::attach::DIR_NAME),
+                "{}",
+                r.display()
+            );
+            assert!(!r.starts_with(&other) && !f.spec.runner_dir.starts_with(r));
+        }
+        for p in [token, other.join("note"), f.spec.runner_dir.clone(), other] {
+            assert!(!verdict(&profile, "file-read-data", &p), "{}", p.display());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_real_fence_lets_a_pasted_image_through_and_nothing_else() {
+        let f = fx();
+        let [own, beside] = own_paste_dirs(&f);
+        let stored = plant(&own);
+        let fallback = plant(&beside);
+        let token = f.spec.runner_dir.join("token");
+        fs::write(&token, b"secret").unwrap();
+        fs::write(f.spec.home.join(".claude.json"), b"{}").unwrap();
+        let other = f.spec.home.parent().unwrap().join("s_otherother");
+        fs::create_dir_all(other.join(tmgr_ipc::dirs::PASTE_DIR_NAME)).unwrap();
+        fs::write(
+            other.join(tmgr_ipc::dirs::PASTE_DIR_NAME).join("ab.png"),
+            PNG,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&token, stored.parent().unwrap().join("t.png")).unwrap();
+        let attached = plant(&attachments_dir(&f, &f.spec.session_id));
+        let profile = session_profile(&f);
+        let run = |script: String| {
+            std::process::Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", &profile, "--", "/bin/sh", "-c", &script])
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert_eq!(fs::read(&token).unwrap(), b"secret");
+        let probe = std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", &profile, "--", "/bin/sh", "-c"])
+            .arg(format!("echo started; cat '{}'", token.display()))
+            .output()
+            .unwrap();
+        if !String::from_utf8_lossy(&probe.stdout).contains("started") {
+            let why = String::from_utf8_lossy(&probe.stderr);
+            assert!(
+                why.contains("sandbox_apply"),
+                "the profile was rejected: {why}"
+            );
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "sandbox-exec did not apply the profile in CI: {why}"
+            );
+            eprintln!("SKIPPED a_real_fence_lets_a_pasted_image_through_and_nothing_else: sandbox-exec cannot apply a profile here ({why})");
+            return;
+        }
+        assert!(!probe.status.success());
+        assert!(
+            String::from_utf8_lossy(&probe.stderr).contains("Operation not permitted"),
+            "{}",
+            String::from_utf8_lossy(&probe.stderr)
+        );
+        for p in [&stored, &fallback, &attached] {
+            let p = p.display();
+            assert!(run(format!(
+                "cat '{p}' > /dev/null && stat '{p}' > /dev/null && realpath '{p}' > /dev/null"
+            )));
+            assert!(!run(format!("echo x > '{p}'")));
+        }
+        let dir = stored.parent().unwrap();
+        assert!(!run(format!("echo x > '{}/planted.png'", dir.display())));
+        assert!(!run(format!("cat '{}/t.png'", dir.display())));
+        assert!(!run(format!("cat '{}'", token.display())));
+        assert!(!run(format!(
+            "cat '{}/.claude.json'",
+            f.spec.home.display()
+        )));
+        assert!(!run(format!(
+            "cat '{}/{}/ab.png'",
+            other.display(),
+            tmgr_ipc::dirs::PASTE_DIR_NAME
+        )));
+        for d in [f.spec.home.parent().unwrap(), f.spec.home.as_path()] {
+            assert!(!run(format!("ls '{}' > /dev/null", d.display())));
+        }
+        let others = plant(&attachments_dir(&f, "s_otherother"));
+        assert!(!run(format!("cat '{}'", others.display())));
+        let own = attachments_dir(&f, &f.spec.session_id);
+        fs::remove_file(&attached).unwrap();
+        fs::remove_dir(&own).unwrap();
+        std::os::unix::fs::symlink(others.parent().unwrap(), &own).unwrap();
+        assert!(!run(format!(
+            "cat '{}'",
+            own.join(others.file_name().unwrap()).display()
+        )));
     }
 
     #[test]
@@ -2276,6 +2921,51 @@ mod tests {
         assert!(deny_sig < allow_sig);
         let reallow_home = s.rfind("(allow file-read* file-write* (subpath").unwrap();
         assert!(reallow_home > first_deny);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_homes_deny_follows_every_write_allow_and_only_the_session_home_is_allowed_again() {
+        let f = fx();
+        let p = plan(&f.spec).unwrap().paths;
+        let s = seatbelt_profile(&p).unwrap();
+        let homes = p.home.parent().unwrap();
+        let deny = format!(
+            "(deny file-read* file-write* (subpath {}))",
+            sbpl_quote(homes).unwrap()
+        );
+        let lines: Vec<&str> = s.lines().collect();
+        let at = lines
+            .iter()
+            .position(|l| *l == deny)
+            .expect("homes deny line");
+        let last_write_allow = lines
+            .iter()
+            .rposition(|l| l.starts_with("(allow file-write*"))
+            .unwrap();
+        assert!(at > last_write_allow, "{s}");
+        let home = format!("(subpath {})", sbpl_quote(&p.home).unwrap());
+        let tree = homes.to_str().unwrap();
+        for l in &lines[at..] {
+            if l.starts_with("(allow")
+                && l.contains(tree)
+                && !l.starts_with("(allow file-read-metadata")
+            {
+                assert!(l.contains(&home), "{l}");
+            }
+        }
+        assert!(lines[at..].contains(&format!("(allow file-read* file-write* {home})").as_str()));
+        for l in &lines[at + 1..] {
+            if !l.starts_with("(allow ") || l.starts_with("(allow file-read-metadata (literal ") {
+                continue;
+            }
+            for quoted in l.split('"').skip(1).step_by(2) {
+                assert!(
+                    !homes.starts_with(std::path::Path::new(quoted)),
+                    "an allow after the homes deny names {quoted}: {l}"
+                );
+            }
+        }
     }
 
     #[test]

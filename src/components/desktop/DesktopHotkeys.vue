@@ -76,6 +76,7 @@
 		registerShortcuts,
 		shortcutConfig,
 		shortcutStatus,
+		trayHotkeys,
 	} from '@/utils/desktopShortcuts';
 	import { loadRecent } from '@/utils/desktopTray';
 	import { showSurface } from '@/utils/moduleSurfaces';
@@ -144,7 +145,7 @@
 			const pendingConfirm = ref(null);
 
 			const toggleTimer = async () => {
-				if (!showSurface('timer.hotkey', isOn)) return;
+				// Stopping a running timer never depends on the current workspace's timer module (TM-1141).
 				if (props.tasks.length) {
 					await Promise.all(
 						props.tasks.map((task) =>
@@ -153,6 +154,7 @@
 					);
 					return;
 				}
+				if (!showSurface('timer.hotkey', isOn)) return;
 				const last = loadRecent(store.state.user?.id)[0];
 				if (last) await startTaskTimeCounter(last.id, last.workspaceId);
 			};
@@ -173,11 +175,18 @@
 				}
 			};
 
+			const openWindow = async (target) => {
+				const { invoke } = await import('@tauri-apps/api/core');
+				await invoke('hotkey_open', { target });
+			};
+
 			const handlers = {
 				quickAdd: () => openQuickAdd(),
 				timer: toggleTimer,
 				screenshot: captureScreenshot,
 				selection: captureSelection,
+				manager: () => openWindow('manager'),
+				decisions: () => openWindow('decisions'),
 			};
 
 			const register = async (config) => {
@@ -189,6 +198,11 @@
 				});
 				registered = result.registered;
 				shortcutStatus.value = result.status;
+				const { invoke } = await import('@tauri-apps/api/core');
+				await invoke(
+					'hotkeys_update',
+					trayHotkeys(config, result.status),
+				).catch((error) => console.error('hotkeys_update failed', error));
 			};
 
 			/** Captured right when a link is accepted, before any await: the run and workspace it is good for. */

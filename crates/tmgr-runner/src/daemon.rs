@@ -1,6 +1,7 @@
 use crate::agentwork;
 use crate::autopilot;
 use crate::bundle;
+use crate::chat;
 use crate::client::Client;
 use crate::clone;
 use crate::exe::{resolve_exe, verify_pin};
@@ -9,6 +10,7 @@ use crate::humantime;
 use crate::limit;
 use crate::login;
 use crate::objectmodes;
+use crate::objects_exempt;
 use crate::orchestrator;
 use crate::permit::{self, spool, Eval};
 use crate::permit_hook;
@@ -28,7 +30,7 @@ use crate::worklog;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
@@ -45,11 +47,12 @@ use std::time::{Duration, Instant};
 use tmgr_ipc::api::{
     limits, method, AutopilotCommand, AutopilotControlParams, AutopilotControlled, AutopilotLog,
     AutopilotLogParams, AutopilotStartParams, AutopilotStarted, CreateReq, CwdPin, ErrorCode,
-    EventMsg, ExePin, ForkParams, LoginCheck, LoginCheckParams, LookupParams,
-    OrchestratorCreateReq, Origin, OriginRevokeParams, OriginRevoked, PathParams, PermissionAnswer,
-    PermissionCard, PermissionChoice, RestoredRun, ResumeParams, RunCreateReq, RunStatus,
-    SessionInfo, SessionText, Snapshot, State, StateKind, StatusInfo, TaskRef, TeamLink, TeamRole,
-    TextParams, TrustRemoved, CLIENT_CLI, CLIENT_DESKTOP, CLIENT_WORKER,
+    EventMsg, ExePin, ExemptFolder, ForkParams, LoginCheck, LoginCheckParams, LookupParams,
+    ObjectsAllowParams, ObjectsDenied, OrchestratorCreateReq, Origin, OriginRevokeParams,
+    OriginRevoked, PathParams, PermissionAnswer, PermissionCard, PermissionChoice, RestoredRun,
+    ResumeParams, RunCreateReq, RunStatus, SessionInfo, SessionText, Snapshot, State, StateKind,
+    StatusInfo, TaskRef, TeamLink, TeamRole, TextParams, TrustRemoved, CLIENT_CLI, CLIENT_DESKTOP,
+    CLIENT_WORKER,
 };
 use tmgr_ipc::dirs::{self, ensure_private_dir, ensure_private_leaf};
 use tmgr_ipc::endpoint::{self, Endpoint};
@@ -62,7 +65,18 @@ use tmgr_ipc::proto::{
 };
 use tmgr_ipc::{auth, secret, server};
 
+mod chat_api;
 mod checkpoints;
+mod handoff;
+mod manager;
+mod mention;
+mod permitrelay;
+mod pollrelay;
+mod remote_policy;
+mod spawnauth;
+mod spawnkeys;
+mod switch;
+mod unrestricted;
 
 const MAX_CONNS: usize = 64;
 const SHIM_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -73,8 +87,8 @@ const SHIM_CREDIT_FRAMES: u64 = 1024;
 const LIMIT_CONFIRM: Duration = Duration::from_secs(3);
 const SHIM_LINK_SILENT: Duration = Duration::from_secs(5);
 const ATTACH_INPUT_WAIT: Duration = Duration::from_secs(2);
-// A note typed into the agent only shows on screen after its next redraw; wait that long before the next one.
-const SEND_SETTLE: Duration = Duration::from_secs(5);
+const SUBMIT_DELAY: Duration = Duration::from_millis(250);
+const SUBMIT_PENDING_CAP: Duration = Duration::from_secs(2);
 const MAX_REPLIES_PER_SEC: u32 = 32;
 const MAX_PENDING: usize = 16;
 const REJECT_LOG_EVERY: Duration = Duration::from_secs(10);
@@ -248,6 +262,17 @@ fn profile_protected_paths() -> Result<Vec<PathBuf>, ApiErr> {
     Ok(out)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinVerdict {
+    Ok,
+    Wrong { left: u32 },
+    Locked,
+    Unset,
+    TooShort,
+}
+
+pub type PinCheck = Arc<dyn Fn(&str) -> Result<PinVerdict, String> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct RunnerConfig {
     pub dir: PathBuf,
@@ -256,6 +281,8 @@ pub struct RunnerConfig {
     pub quiet_ms: u64,
     pub version: String,
     pub max_sessions: usize,
+    pub relay: Option<chat::relay::pump::TransportFactory>,
+    pub pin_check: Option<PinCheck>,
 }
 
 impl RunnerConfig {
@@ -267,6 +294,8 @@ impl RunnerConfig {
             quiet_ms: t0::quiet_ms_from_env(),
             version,
             max_sessions: 16,
+            relay: None,
+            pin_check: None,
         })
     }
 }
@@ -427,6 +456,16 @@ struct Meta {
     limit: Option<tmgr_ipc::api::LimitHit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     handoff_from: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    manager: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spawn_card: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spawned_by: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    name_auto: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unrestricted: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -436,8 +475,60 @@ struct LearnTrust {
     path: Vec<String>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+struct LinkWants {
+    bypass: bool,
+    no_sandbox: bool,
+}
+
+fn link_wants(req: &RunCreateReq) -> LinkWants {
+    LinkWants {
+        bypass: req.permission_mode.as_deref() == Some("bypass"),
+        no_sandbox: req.no_sandbox.is_some(),
+    }
+}
+
+fn check_link_privileges(scope: &trust::LinkScope, want: LinkWants) -> Result<(), ApiErr> {
+    let denied = |m: &str| Err(api(ErrorCode::Forbidden, m));
+    if want.bypass && !(scope.remote_control && scope.allow_bypass) {
+        return denied(
+            "bypass from a link needs `tmgr link scope <leader> --allow-bypass on` on this machine",
+        );
+    }
+    if want.no_sandbox && !(scope.remote_control && scope.allow_no_sandbox) {
+        return denied(
+            "no-sandbox from a link needs `tmgr link scope <leader> --allow-no-sandbox on` on this machine",
+        );
+    }
+    Ok(())
+}
+
+fn check_no_sandbox_admission(req: &RunCreateReq, manual: bool) -> Result<(), ApiErr> {
+    let Some(ns) = &req.no_sandbox else {
+        return Ok(());
+    };
+    if req.origin.is_some() {
+        return if ns.env.is_empty() {
+            Ok(())
+        } else {
+            Err(api(
+                ErrorCode::Forbidden,
+                "a link run cannot pass its own environment",
+            ))
+        };
+    }
+    if manual || req.spawn_card.is_some() {
+        return Ok(());
+    }
+    Err(api(
+        ErrorCode::Forbidden,
+        "no_sandbox is accepted only for a manual run from the tmgr CLI",
+    ))
+}
+
 #[derive(Clone, Default)]
 struct RunExtra {
+    link_wants: LinkWants,
     permission_mode: Option<String>,
     clone_of: Option<String>,
     objects: Vec<clone::Objects>,
@@ -457,6 +548,9 @@ struct RunExtra {
     permission_cards: bool,
     team: Option<TeamLink>,
     agent_session_id: Option<String>,
+    manager: bool,
+    spawn_card: Option<String>,
+    unrestricted: bool,
 }
 
 #[derive(Clone)]
@@ -501,8 +595,9 @@ struct Inner {
     matcher: Option<Matcher>,
     fixed: Option<State>,
     size_owner: Option<u64>,
-    input_sent_at: Option<Instant>,
+    submit_pending: Option<Instant>,
     limit_first: Option<Instant>,
+    last_busy: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -614,6 +709,20 @@ struct Cards {
 }
 
 const CARD_ARM: Duration = Duration::from_millis(300);
+const CARD_ARM_MAX: Duration = Duration::from_secs(60);
+
+/// `TMGR_CARD_ARM_MS` can only lengthen the arming window, never shorten it.
+fn card_arm() -> Duration {
+    static ARM: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *ARM.get_or_init(|| parse_card_arm(std::env::var("TMGR_CARD_ARM_MS").ok().as_deref()))
+}
+
+fn parse_card_arm(raw: Option<&str>) -> Duration {
+    raw.and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(CARD_ARM, |ms| {
+            Duration::from_millis(ms).clamp(CARD_ARM, CARD_ARM_MAX)
+        })
+}
 const STAT_FRESH: Duration = Duration::from_secs(1);
 
 struct ReplyBudget {
@@ -650,6 +759,8 @@ struct Session {
     fg: Mutex<Option<(i32, Instant)>>,
     cards: Mutex<Cards>,
     team_stop: Mutex<Option<(Instant, Instant)>>,
+    foreign_gen: AtomicU64,
+    working_seen: AtomicU64,
 }
 
 fn write_meta(dir: &Path, meta: &Meta) {
@@ -737,6 +848,7 @@ impl Session {
         let i = lock(&self.inner);
         let m = &i.meta;
         SessionInfo {
+            manager: m.manager,
             team: m.team.clone(),
             agent_session_id: m.agent_session_id.clone(),
             limit: m.limit.clone(),
@@ -858,6 +970,9 @@ impl Session {
         };
         self.persist();
         self.cp_note(&states);
+        if states.iter().any(|s| s.kind == StateKind::Working) {
+            self.working_seen.fetch_add(1, Ordering::SeqCst);
+        }
         for state in states {
             self.hub.broadcast(to_json(&EventMsg {
                 session: self.id.clone(),
@@ -990,7 +1105,10 @@ impl Session {
                 out.extend(i.det.on_output(now));
             }
             if let Some(m) = &i.matcher {
-                match m.check(&i.screen.bottom_text(10)) {
+                let blocked = m
+                    .check(&i.screen.bottom_text(10))
+                    .filter(|(rule, _)| rule.starts_with("blocked"));
+                match blocked.or_else(|| m.check(&i.screen.bottom_text_without_ghosts(10))) {
                     Some((rule, line)) if rule.starts_with("blocked") => {
                         out.extend(i.det.on_idle(now, false));
                         out.extend(i.det.on_blocked(now, &rule, &line))
@@ -1015,6 +1133,7 @@ impl Session {
 
     fn watch_limit(&self, exit: Option<Option<i32>>) {
         let mut hit = None;
+        let mut hit_at = 0;
         {
             let mut i = lock(&self.inner);
             if i.meta.limit.is_some() {
@@ -1035,11 +1154,23 @@ impl Session {
                 (None, _) | (Some(_), Some(_)) => i.limit_first = None,
             }
             if let Some(line) = &hit {
+                hit_at = now_ms();
                 i.meta.limit = Some(tmgr_ipc::api::LimitHit {
                     line: line.clone(),
-                    at_ms: now_ms(),
+                    at_ms: hit_at,
                 });
             }
+        }
+        if let Some(line) = &hit {
+            let profile = lock(&self.inner).meta.profile.clone().unwrap_or_default();
+            crate::usage_sync::spawn(
+                &self.helper,
+                Some(&crate::usage_sync::Hit {
+                    profile: &profile,
+                    line,
+                    at_ms: hit_at,
+                }),
+            );
         }
         if hit.is_some() {
             self.persist();
@@ -1121,11 +1252,13 @@ impl Session {
             text: ev.text(),
             path: ev.path(),
             reason: ev.reason(),
+            from: ev.from(),
+            warning: ev.warning(),
             danger: ev.danger.iter().map(|d| d.to_string()).collect(),
             can_answer: why_not.is_none(),
             why_not,
             always_label: ev.always_label(),
-            armed_in_ms: CARD_ARM.saturating_sub(waited).as_millis() as u64,
+            armed_in_ms: card_arm().saturating_sub(waited).as_millis() as u64,
             ..base
         })
     }
@@ -1152,17 +1285,17 @@ impl Session {
             return Err(refused(why));
         }
         if !self.foreground_is_agent() {
-            return Err(refused("another process is in the foreground"));
+            return Err(refused(REFUSED_FOREGROUND));
         }
         let first = match &c.first_seen {
             Some((id, t)) if *id == ev.id => *t,
             _ => {
                 c.first_seen = Some((ev.id.clone(), Instant::now()));
-                return Err(refused("the card was just shown; try again"));
+                return Err(refused(REFUSED_JUST_SHOWN));
             }
         };
-        if first.elapsed() < CARD_ARM {
-            return Err(refused("the card was just shown; try again"));
+        if first.elapsed() < card_arm() {
+            return Err(refused(REFUSED_JUST_SHOWN));
         }
         let choice = match a.choice {
             PermissionChoice::Yes => permit::Choice::Yes,
@@ -1170,27 +1303,113 @@ impl Session {
             PermissionChoice::No => permit::Choice::No,
         };
         let key = ev.key(choice, a.confirmed).map_err(refused)?;
+        self.note_input_from(client);
+        if !self.input(&key) {
+            return Err(api(
+                ErrorCode::Busy,
+                "input queue full; the agent is not reading its input",
+            ));
+        }
         c.answered = Some(ev.id.clone());
         if let Some(h) = &ev.hook {
             c.consumed = spool::order(&h.id);
             c.last_hook = Some(h.clone());
             spool::remove(&self.home, &self.id, &h.id);
         }
-        self.note_input_from(client);
-        if self.input(&key) {
-            Ok(())
+        Ok(())
+    }
+
+    fn input_at_prompt(self: &Arc<Self>, bytes: &[u8], now: Instant) -> Result<(), ApiErr> {
+        self.input_at_prompt_after(bytes, now, SUBMIT_DELAY)
+    }
+
+    fn input_at_prompt_after(
+        self: &Arc<Self>,
+        bytes: &[u8],
+        now: Instant,
+        delay: Duration,
+    ) -> Result<(), ApiErr> {
+        self.input_at_prompt_noted(bytes, now, delay, |_| {})
+    }
+
+    fn input_at_prompt_noted(
+        self: &Arc<Self>,
+        bytes: &[u8],
+        now: Instant,
+        delay: Duration,
+        done: impl FnOnce(u64) + Send + 'static,
+    ) -> Result<(), ApiErr> {
+        let (text, submit) = match bytes.strip_suffix(b"\r") {
+            Some(text) => (text, true),
+            None => (bytes, false),
+        };
+        let key = {
+            let i = lock(&self.inner);
+            let tab = i.matcher.as_ref().is_some_and(Matcher::tab_mid_turn);
+            submit_key(tab, self.effective(&i).kind)
+        };
+        let token = self.write_gated(text, now, submit)?;
+        if submit {
+            let s = Arc::clone(self);
+            thread::spawn(move || {
+                thread::sleep(delay);
+                if s.dialog_open() {
+                    log(&format!(
+                        "session {}: submit key held: a dialog opened after the text was typed",
+                        s.id
+                    ));
+                } else if !s.input_router(key) {
+                    log(&format!("session {}: submit key not delivered", s.id));
+                }
+                s.clear_submit_pending(token);
+                done(s.foreign_gen());
+            });
         } else {
-            Err(api(
-                ErrorCode::Busy,
-                "input queue full; the agent is not reading its input",
-            ))
+            done(self.foreign_gen());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn busy_code(&self) -> Option<&'static str> {
+        lock(&self.inner).last_busy.map(chat::busy_code)
+    }
+
+    fn dialog_open(&self) -> bool {
+        let mut i = lock(&self.inner);
+        let lines = i.screen.bottom_text_without_ghosts(usize::MAX);
+        let rows = i.screen.text_lines(None).3;
+        let agent = i.meta.profile.as_deref().and_then(permit::agent_of);
+        let kind = self.effective(&i).kind;
+        screen_refusal(i.matcher.as_ref(), agent, kind, &lines, &rows)
+            == Some("blocked on a dialog")
+    }
+
+    pub(crate) fn foreign_gen(&self) -> u64 {
+        self.foreign_gen.load(Ordering::SeqCst)
+    }
+
+    fn clear_submit_pending(&self, token: Option<Instant>) {
+        let mut i = lock(&self.inner);
+        if token.is_some() && i.submit_pending == token {
+            i.submit_pending = None;
         }
     }
 
-    fn input_at_prompt(&self, bytes: &[u8], now: Instant) -> Result<(), ApiErr> {
+    #[cfg(test)]
+    fn write_at_prompt(&self, bytes: &[u8], now: Instant) -> Result<(), ApiErr> {
+        self.write_gated(bytes, now, false).map(|_| ())
+    }
+
+    fn write_gated(
+        &self,
+        bytes: &[u8],
+        now: Instant,
+        submit: bool,
+    ) -> Result<Option<Instant>, ApiErr> {
+        let mut token = None;
         {
             let mut i = lock(&self.inner);
-            let bottom = i.screen.bottom_text(10);
+            let lines = i.screen.bottom_text_without_ghosts(usize::MAX);
             let rows = i.screen.text_lines(None).3;
             let agent = i.meta.profile.as_deref().and_then(permit::agent_of);
             let idle_queue = lock(&self.shim).as_ref().is_some_and(|l| {
@@ -1200,36 +1419,61 @@ impl Session {
                     _ => l.queued_frames.load(Ordering::SeqCst) == 0,
                 }
             });
-            if self.effective(&i).kind == StateKind::Blocked
-                || !prompt_ready(i.matcher.as_ref(), agent, &bottom, &rows)
-                || i.input_sent_at
-                    .is_some_and(|at| now.saturating_duration_since(at) < SEND_SETTLE)
-                || !idle_queue
+            let kind = self.effective(&i).kind;
+            let busy = if i
+                .submit_pending
+                .is_some_and(|at| now.saturating_duration_since(at) < SUBMIT_PENDING_CAP)
             {
+                Some("previous input settling")
+            } else if let Some(why) = screen_refusal(i.matcher.as_ref(), agent, kind, &lines, &rows)
+            {
+                Some(why)
+            } else if !idle_queue {
+                Some("input still queued")
+            } else {
+                None
+            };
+            if busy != i.last_busy {
+                if let Some(why) = busy {
+                    log(&format!("session {}: not at its prompt: {why}", self.id));
+                }
+                i.last_busy = busy;
+            }
+            if busy.is_some() {
                 return Err(api(ErrorCode::Busy, "the agent is not at its prompt"));
             }
             if self.input_dropped.swap(false, Ordering::SeqCst) || !self.shim_input(bytes) {
+                i.last_busy = Some("input queue full");
                 return Err(api(
                     ErrorCode::Busy,
                     "input queue full; the agent is not reading its input",
                 ));
             }
-            if !bytes.is_empty() {
-                i.input_sent_at = Some(now);
+            if submit {
+                i.submit_pending = Some(now);
+                token = i.submit_pending;
             }
         }
         if !bytes.is_empty() {
             self.change(|i, now, out| out.extend(i.det.on_input(now)));
         }
-        Ok(())
+        Ok(token)
+    }
+
+    fn input_router(&self, bytes: &[u8]) -> bool {
+        self.input_counted(bytes, true)
     }
 
     fn input(&self, bytes: &[u8]) -> bool {
+        self.input_counted(bytes, false)
+    }
+
+    fn input_counted(&self, bytes: &[u8], router: bool) -> bool {
         let accepted = {
-            let mut i = lock(&self.inner);
+            let _i = lock(&self.inner);
             let ok = self.shim_input(bytes);
-            if ok && !bytes.is_empty() {
-                i.input_sent_at = Some(Instant::now());
+            if ok && !bytes.is_empty() && !router {
+                self.foreign_gen.fetch_add(1, Ordering::SeqCst);
             }
             ok
         };
@@ -1623,7 +1867,7 @@ impl Session {
             let i = lock(&self.inner);
             (i.meta.cols, i.meta.rows)
         };
-        let alt = if cols > 1 { cols - 1 } else { cols + 1 };
+        let alt = if cols > 2 { cols - 1 } else { cols + 1 };
         self.shim_msg(&ToShim::Resize { cols: alt, rows });
         thread::sleep(Duration::from_millis(50));
         self.shim_msg(&ToShim::Resize { cols, rows });
@@ -1761,6 +2005,31 @@ fn retry_revocation(dir: &Path, sdir: &Path, s: &Arc<Session>) {
     }
 }
 
+fn log_objects(method: &str, path: &str, result: Result<&str, &String>) {
+    let canonical = std::fs::canonicalize(path)
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_string))
+        .unwrap_or_else(|| path.to_string());
+    let result = match result {
+        Ok(r) => r.to_string(),
+        Err(e) => format!("failed: {e}"),
+    };
+    log(&format!("{method} {canonical:?}: {result}"));
+}
+
+fn exempt_folder(f: objects_exempt::ExemptFolder, stale: bool) -> ExemptFolder {
+    ExemptFolder {
+        path: f.path,
+        dev: f.dev,
+        ino: f.ino,
+        birth_ns: f.birth_ns,
+        fsid: f.fsid,
+        added_ms: f.added_ms,
+        measured_ms: f.measured_ms,
+        stale,
+    }
+}
+
 struct Conn {
     id: u64,
     w: Mutex<UnixStream>,
@@ -1770,7 +2039,10 @@ struct Conn {
     closed: AtomicBool,
     attached: AtomicBool,
     client: String,
+    peer_pid: Option<i32>,
     pending_rx: Mutex<Option<Receiver<Value>>>,
+    chat_rx: Mutex<Option<chat::ChatSub>>,
+    chat_subscribed: AtomicBool,
 }
 
 impl Conn {
@@ -1786,7 +2058,9 @@ struct Rejects {
 }
 
 struct Runner {
+    chat: Arc<chat::Chat>,
     rename_lock: Mutex<()>,
+    switch_lock: Mutex<HashSet<String>>,
     cfg: RunnerConfig,
     secret: String,
     started: Instant,
@@ -1805,6 +2079,11 @@ struct Runner {
     next_conn: AtomicU64,
     autopilot: autopilot::Host,
     clock: Mutex<humantime::Clock>,
+    mgr: Arc<crate::manager::State>,
+    spawn_gate: spawnauth::SpawnGate,
+    permit_relay: permitrelay::PermitRelay,
+    poll_relay: pollrelay::PollRelay,
+    capture_fast_until: Mutex<Option<Instant>>,
 }
 
 fn default_name(argv0: &str) -> String {
@@ -2037,7 +2316,7 @@ fn valid_start_key(k: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'-'))
 }
 
-type PinCheck = (String, Result<PathBuf, ApiErr>);
+type ExeCheck = (String, Result<PathBuf, ApiErr>);
 
 fn check_pin_fields(pin: &ExePin) -> Result<(), ApiErr> {
     if !Path::new(&pin.path).is_absolute() {
@@ -2182,6 +2461,8 @@ fn plan_mode(
     net_enforced: bool,
 ) -> Result<ModePlan, ApiErr> {
     use tmgr_ipc::api::policy::{decide_mode, Mode, NetworkPolicy, Origin as Orig};
+    // A link run's bypass is gated under the trust fence in check_origin, before any spawn.
+    let manual = manual || req.origin.is_some() || req.spawn_card.is_some();
     let verified = matches!(cloud, Some(Ok(())));
     let restricted = verified && net_enforced;
     if req.permission_mode.as_deref() != Some("bypass") {
@@ -2213,7 +2494,7 @@ fn plan_mode(
             )
         })?
         .to_vec();
-    let origin = if req.unattended {
+    let origin = if req.unattended && req.origin.is_none() {
         Orig::Auto
     } else {
         Orig::Manual
@@ -2425,8 +2706,40 @@ fn parent_verdict(
     if !exited {
         return Err("parent_session is still running");
     }
-    if task.is_none() || parent_task != task {
+    if parent_task != task {
         return Err("parent_session belongs to another task");
+    }
+    Ok(())
+}
+
+fn prompt_verdict(req: &RunCreateReq, from_cli: bool) -> Result<(), &'static str> {
+    let Some(prompt) = req.prompt.as_deref() else {
+        return Ok(());
+    };
+    if !from_cli {
+        return Err("prompt is accepted only from the tmgr CLI and the desktop");
+    }
+    if prompt.trim().is_empty() || prompt.len() > tmgr_ipc::api::limits::MAX_RUN_PROMPT {
+        return Err("prompt must be 1 to 100000 bytes of text");
+    }
+    if prompt.starts_with('-') {
+        return Err("prompt must not start with -");
+    }
+    if req.bundle.is_some()
+        || req.bundle_sha256.is_some()
+        || req.task.is_some()
+        || req.origin.is_some()
+        || req.team.is_some()
+        || req.cloud.is_some()
+        || req.external_resume.is_some()
+        || req.unattended
+        || req.agent_work
+        || req.start_key.is_some()
+        || !req.clones.is_empty()
+    {
+        return Err(
+            "prompt is only for a plain run without a task, bundle, link, team or cloud approval",
+        );
     }
     Ok(())
 }
@@ -2453,6 +2766,15 @@ fn kill_reason(p: &Value) -> Result<Option<String>, ApiErr> {
     }
     let clean = crate::sanitize::sanitize_text(raw).trim().to_string();
     Ok((!clean.is_empty()).then_some(clean))
+}
+
+const REFUSED_FOREGROUND: &str = "another process is in the foreground";
+const REFUSED_JUST_SHOWN: &str = "the card was just shown; try again";
+
+fn answer_retryable(e: &ApiErr) -> bool {
+    e.code == ErrorCode::Busy
+        || e.msg.ends_with(REFUSED_FOREGROUND)
+        || e.msg.ends_with(REFUSED_JUST_SHOWN)
 }
 
 fn refused(why: &str) -> ApiErr {
@@ -2560,6 +2882,12 @@ impl Runner {
             }
             method::RUNS_CREATE => {
                 let req: RunCreateReq = params(p)?;
+                if req.spawn_card.is_some() {
+                    return Err(api(
+                        ErrorCode::InvalidParams,
+                        "spawn_card is set by the runner only",
+                    ));
+                }
                 if req.origin.is_some() != (conn.client == CLIENT_WORKER) {
                     return Err(api(
                         ErrorCode::Forbidden,
@@ -2575,6 +2903,11 @@ impl Runner {
                     }
                     self.check_parent(parent, req.task)?;
                 }
+                prompt_verdict(
+                    &req,
+                    conn.client == CLIENT_CLI || conn.client == CLIENT_DESKTOP,
+                )
+                .map_err(|m| api(ErrorCode::InvalidParams, m))?;
                 if req.trust_cwd.is_some() {
                     if conn.client != CLIENT_CLI {
                         return Err(api(
@@ -2611,6 +2944,7 @@ impl Runner {
                         ));
                     }
                 }
+                self.check_manager_create(&conn.client, &req)?;
                 let manual = is_manual_run(&conn.client, &req);
                 if req.permission_cards && !manual {
                     return Err(api(
@@ -2619,6 +2953,13 @@ impl Runner {
                     ));
                 }
                 self.create_run(req, manual).map(|i| to_json(&i))
+            }
+            method::MANAGER_UNRESTRICTED => self
+                .manager_unrestricted(&conn.client, p)
+                .map(|i| to_json(&i)),
+            method::MANAGER_REMOTE_POLICY => self.remote_policy(&conn.client),
+            method::MANAGER_REMOTE_POLICY_SET => {
+                self.remote_policy_set(&conn.client, conn.peer_pid, p)
             }
             method::ORCHESTRATOR_CREATE => {
                 if conn.client != CLIENT_CLI {
@@ -2652,6 +2993,53 @@ impl Runner {
                 } else {
                     folders::remove(&self.cfg.homes, &path)
                         .map(|removed| to_json(&TrustRemoved { removed }))
+                        .map_err(|e| api(ErrorCode::Internal, e))
+                }
+            }
+            method::OBJECTS_ALLOW | method::OBJECTS_DENY | method::OBJECTS_LIST => {
+                if conn.client != CLIENT_CLI {
+                    return Err(api(
+                        ErrorCode::Forbidden,
+                        "exempt folders are managed only from the tmgr CLI",
+                    ));
+                }
+                let homes = &self.cfg.homes;
+                if req.method == method::OBJECTS_LIST {
+                    let all: Vec<ExemptFolder> = objects_exempt::list(homes)
+                        .into_iter()
+                        .map(|f| {
+                            let stale = objects_exempt::is_stale(&f);
+                            exempt_folder(f, stale)
+                        })
+                        .collect();
+                    Ok(to_json(&all))
+                } else if req.method == method::OBJECTS_ALLOW {
+                    let q = params::<ObjectsAllowParams>(p)?;
+                    let r = objects_exempt::add(
+                        homes,
+                        Path::new(&q.path),
+                        &objects_exempt::Ident {
+                            dev: q.dev,
+                            ino: q.ino,
+                            birth_ns: q.birth_ns,
+                            fsid: q.fsid,
+                        },
+                        q.measured_ms,
+                        now_ms(),
+                    );
+                    log_objects(method::OBJECTS_ALLOW, &q.path, r.as_ref().map(|_| "ok"));
+                    r.map(|f| to_json(&exempt_folder(f, false)))
+                        .map_err(|e| api(ErrorCode::InvalidParams, e))
+                } else {
+                    let q = params::<PathParams>(p)?;
+                    let r = objects_exempt::remove(homes, &q.path, q.dev.zip(q.ino));
+                    log_objects(
+                        method::OBJECTS_DENY,
+                        &q.path,
+                        r.as_ref()
+                            .map(|removed| if *removed { "removed" } else { "not listed" }),
+                    );
+                    r.map(|removed| to_json(&ObjectsDenied { removed }))
                         .map_err(|e| api(ErrorCode::Internal, e))
                 }
             }
@@ -2826,6 +3214,7 @@ impl Runner {
                     return Err(refused("the session is not running"));
                 }
                 s.answer_card(&conn.client, &a)?;
+                self.permit_answered_locally(&a.card);
                 Ok(Value::Null)
             }
             method::SESSIONS_TEXT => {
@@ -2861,6 +3250,15 @@ impl Runner {
                 }
                 self.checkpoints_call(req.method.as_str(), p)
             }
+            method::SPAWN_CHALLENGE => self.spawn_challenge_call(conn, p),
+            method::SPAWN_CARD => self.spawn_card_call(conn, p),
+            method::SPAWN_DECIDE => self.spawn_decide_call(conn, p),
+            method::SPAWN_KEYS_LIST
+            | method::SPAWN_KEYS_APPROVE
+            | method::SPAWN_KEYS_REVOKE
+            | method::PRESENCE_KEYS_LIST
+            | method::PRESENCE_KEYS_APPROVE
+            | method::PRESENCE_KEYS_REVOKE => self.spawn_keys_call(conn, req.method.as_str(), p),
             method::SESSIONS_WORKLOG => {
                 let s = self
                     .session(&session_id_param(p)?)
@@ -2885,6 +3283,11 @@ impl Runner {
             method::LAYOUT_SET => self.layout_set(p).map(|_| Value::Null),
             method::ATTACH_OPEN => self.attach_open(conn, p),
             method::ATTACH_SET => self.attach_set(conn, p),
+            m @ (method::HANDOFF_PREPARE | method::HANDOFF_FINISH) => {
+                self.handoff_dispatch(conn, m, p)
+            }
+            method::SESSIONS_SWITCH => self.switch_dispatch(conn, p),
+            m if m.starts_with("chat.") => self.chat_dispatch(conn, m, p),
             m => Err(api(ErrorCode::UnknownMethod, format!("unknown method {m}"))),
         }
     }
@@ -3130,6 +3533,7 @@ impl Runner {
         model: Option<&str>,
         req: &CreateReq,
         dir: Option<&bundle::Dir>,
+        want: LinkWants,
     ) -> Result<(), ApiErr> {
         let denied = |m: &str| api(ErrorCode::Forbidden, m);
         if self
@@ -3146,6 +3550,7 @@ impl Runner {
             return Err(denied("link changed; re-request"));
         }
         let scope = &trust.scope;
+        check_link_privileges(scope, want)?;
         let profile = req.profile.as_deref().unwrap_or("");
         if !scope.agents.iter().any(|a| a == profile) {
             return Err(denied("agent profile is outside the link's scope"));
@@ -3286,6 +3691,7 @@ impl Runner {
                         false,
                         Some(old),
                         pinned_resume,
+                        None,
                         None,
                     )
                 }),
@@ -3543,6 +3949,7 @@ impl Runner {
                     codex,
                 }),
             }),
+            None,
         )?;
         log(&format!("session {} forked from {} ({via})", info.id, q.id));
         Ok(RestoredRun {
@@ -3660,6 +4067,7 @@ impl Runner {
                 text: prior,
                 fork: None,
             }),
+            None,
         )?;
         Ok((info, resumed, via))
     }
@@ -3709,7 +4117,7 @@ impl Runner {
         req: RunCreateReq,
         manual: bool,
     ) -> Result<SessionInfo, ApiErr> {
-        self.create_run_as(req, manual, None, None, None)
+        self.create_run_as(req, manual, None, None, None, None)
             .map(|(info, _, _, _)| info)
     }
 
@@ -3792,7 +4200,7 @@ impl Runner {
         )
     }
 
-    fn precheck_pin(&self, req: &RunCreateReq) -> Result<Option<PinCheck>, ApiErr> {
+    fn precheck_pin(&self, req: &RunCreateReq) -> Result<Option<ExeCheck>, ApiErr> {
         check_argv_sha256(req)?;
         let Some(pin) = &req.exe_pin else {
             return Ok(None);
@@ -3817,14 +4225,26 @@ impl Runner {
         restore_from: Option<&str>,
         pinned_resume: Option<&Option<restore::ResumeRec>>,
         resume_ctx: Option<ResumeCtx>,
+        grant: Option<&unrestricted::PinGrant>,
     ) -> Result<(SessionInfo, bool, bool, &'static str), ApiErr> {
         check_external_resume(&req, manual, restore_from, resume_ctx.as_ref())?;
-        if req.no_sandbox.is_some() && !manual {
+        if grant.is_some() && !req.manager {
             return Err(api(
-                ErrorCode::Forbidden,
-                "no_sandbox is accepted only for a manual run from the tmgr CLI",
+                ErrorCode::Internal,
+                "an unrestricted start is only for a manager",
             ));
         }
+        let _only_manager = req.manager.then(|| lock(&self.mgr.create));
+        if req.manager {
+            crate::manager::check_create(
+                &req,
+                true,
+                self.live_manager().is_some(),
+                grant.is_some(),
+            )
+            .map_err(|(c, m)| api(c, m))?;
+        }
+        check_no_sandbox_admission(&req, manual)?;
         let external = req.external_resume.clone();
         let _external = external
             .as_ref()
@@ -3881,6 +4301,12 @@ impl Runner {
         let dir = checked.as_ref().map(|c| &c.dir).or(pinned.as_ref());
         let (set, _) = ProfileSet::load(profile::user_dir().as_deref());
         let prof = known_profile(&set, &req.profile)?;
+        if req.manager && prof.source != profile::Source::Builtin {
+            return Err(api(
+                ErrorCode::InvalidParams,
+                "manager supports only the built-in claude-code and codex profiles",
+            ));
+        }
         hold_at("TMGR_TEST_HOLD_AFTER_PROFILE");
         let id_approved = check_resume_pin(prof.resume.as_ref().map(resume_rec), pinned_resume)?;
         let cloud = cloud_verdict(&req);
@@ -3897,7 +4323,9 @@ impl Runner {
             plan.restricted = false;
         }
         let (mode, perm_args) = (plan.mode.clone(), plan.args.clone());
-        let audit = agentwork::audit_note(mode.as_deref(), no_sandbox);
+        let exempt = (!no_sandbox && dir.is_some_and(|d| self.is_exempt_dir(d)))
+            .then_some(req.origin.is_some());
+        let audit = agentwork::audit_note(mode.as_deref(), no_sandbox, exempt);
         if req.agent_work {
             check_agent_work(&req, mode.as_deref())?;
         } else if req.cloud.is_some() {
@@ -4078,6 +4506,7 @@ impl Runner {
             && permit_hook::supported_profile(&prof.id);
         let forking = fork.is_some() || external.as_ref().is_some_and(|e| e.fork);
         let mut extra = RunExtra {
+            link_wants: link_wants(&req),
             trust,
             trust_note,
             learn_trust,
@@ -4103,6 +4532,9 @@ impl Runner {
             team: req.team.clone(),
             agent_session_id: external.as_ref().filter(|e| !e.fork).map(|e| e.id.clone()),
             handoff_from: req.parent_session.clone().filter(|p| valid_parent(p)),
+            manager: req.manager,
+            spawn_card: req.spawn_card.clone(),
+            unrestricted: grant.is_some(),
         };
         if plan.restricted {
             extra.egress = Some(
@@ -4144,12 +4576,31 @@ impl Runner {
             argv.push("--settings".to_string());
             argv.push(permit_hook::claude_settings(&self.cfg.self_exe));
         }
+        if req.manager && prof.id == "claude-code" {
+            if grant.is_some() {
+                argv.push("--strict-mcp-config".to_string());
+            }
+            argv.push("--mcp-config".to_string());
+            argv.push(crate::manager::claude_mcp_config(&self.cfg.self_exe));
+            argv.push("--allowedTools".to_string());
+            argv.push(crate::manager::claude_allowed_tools());
+        }
         if let (false, Some(_), Some(b)) = (resumed, &checked, &req.bundle) {
             let args = prof.prompt_args(&bundle::prompt_with(
                 b,
                 req.team.as_ref(),
                 req.finish_marker && req.team.is_none(),
             ));
+            extra.prompt_at = prof
+                .prompt
+                .args
+                .iter()
+                .position(|a| a == "{prompt}")
+                .filter(|_| !args.is_empty())
+                .map(|i| argv.len() + i);
+            argv.extend(args);
+        } else if let (false, Some(p)) = (resumed, req.prompt.as_deref()) {
+            let args = prof.prompt_args(&crate::bundle::clean(p));
             extra.prompt_at = prof
                 .prompt
                 .args
@@ -4193,7 +4644,7 @@ impl Runner {
                 info.id
             ));
         }
-        if let Some(cwd_pin) = pin.filter(|_| !multi) {
+        if let Some(cwd_pin) = pin.filter(|_| !multi && !req.manager) {
             let intent = restore::Intent {
                 v: 1,
                 session: info.id.clone(),
@@ -4277,6 +4728,11 @@ impl Runner {
         self.create_with(req, (None, None, None), (prof, &RunExtra::default()), None)
     }
 
+    fn is_exempt_dir(&self, dir: &bundle::Dir) -> bool {
+        objects_exempt::ident_fd(dir.raw_fd())
+            .is_ok_and(|id| objects_exempt::is_exempt(&self.cfg.homes, &dir.path, &id))
+    }
+
     fn create_with(
         self: &Arc<Self>,
         req: CreateReq,
@@ -4310,8 +4766,14 @@ impl Runner {
                 &opened
             }
         };
-        if extra.no_sandbox.is_none() {
-            clone::check_stores(dir).map_err(|(code, m)| api(code, m))?;
+        let exempt = extra.no_sandbox.is_none() && self.is_exempt_dir(dir);
+        if extra.no_sandbox.is_none() && !exempt {
+            let checked = if extra.manager {
+                clone::check_stores_for_manager(dir)
+            } else {
+                clone::check_stores(dir)
+            };
+            checked.map_err(|(code, m)| api(code, m))?;
         }
         let _g = lock(&self.create_lock);
         let mut repo_trust_dropped = false;
@@ -4320,7 +4782,18 @@ impl Runner {
             None => None,
         };
         if let Some((o, model)) = origin {
-            self.check_origin(o, model, &req, Some(dir))?;
+            self.check_origin(o, model, &req, Some(dir), extra.link_wants)?;
+        }
+        if exempt {
+            log(&format!(
+                "object_exempt.used: shared-object check skipped for {} (start from {})",
+                dir.path.display(),
+                if origin.is_some() {
+                    "a link"
+                } else {
+                    "this machine"
+                }
+            ));
         }
         {
             let sessions = lock(&self.sessions);
@@ -4458,6 +4931,21 @@ impl Runner {
         let internal = |e: io::Error| api(ErrorCode::Internal, e.to_string());
         ensure_private_dir(sdir).map_err(internal)?;
         ensure_private_leaf(home).map_err(internal)?;
+        let mut run_argv = req.argv.clone();
+        let spool = if extra.unrestricted {
+            let root = crate::manager::prepare_spool(home).map_err(internal)?;
+            let at = run_argv
+                .iter()
+                .position(|a| a == "--mcp-config")
+                .map(|i| i + 1)
+                .filter(|i| *i < run_argv.len())
+                .ok_or_else(|| api(ErrorCode::Internal, "the manager has no MCP config"))?;
+            run_argv[at] = crate::manager::with_spool_env(&run_argv[at], &root, id)
+                .ok_or_else(|| api(ErrorCode::Internal, "the manager MCP config is unreadable"))?;
+            Some(root)
+        } else {
+            None
+        };
         if let Some(f) = &extra.fork {
             fork_consent(f.codex)?;
             copy_transcript(&f.from_home, &f.rel, home).map_err(|e| {
@@ -4534,7 +5022,7 @@ impl Runner {
         };
         let spec = SandboxSpec {
             session_id: id.to_string(),
-            argv: req.argv.clone(),
+            argv: run_argv,
             cwd: cwd.to_path_buf(),
             home: home.to_path_buf(),
             real_home,
@@ -4547,6 +5035,7 @@ impl Runner {
             network: proxy.as_ref().map_or(sandbox::Network::Open, |p| {
                 sandbox::Network::Restricted { proxy_port: p.port }
             }),
+            spool,
         };
         let launch = match unsandboxed {
             Some(caller) => sandbox::unsandboxed_env(
@@ -4597,6 +5086,12 @@ impl Runner {
                     .join(".codex/config.toml");
                 login::edit_in_home(home, Path::new(".codex/config.toml"), |existing| {
                     permit_hook::codex_config(existing, &command, &config)
+                })
+                .map_err(|e| api(ErrorCode::Sandbox, e))?;
+            }
+            if extra.manager && prof.is_some_and(|p| p.id == "codex") {
+                login::edit_in_home(home, Path::new(".codex/config.toml"), |existing| {
+                    crate::manager::codex_mcp_config(existing, &self.cfg.self_exe)
                 })
                 .map_err(|e| api(ErrorCode::Sandbox, e))?;
             }
@@ -4731,6 +5226,11 @@ impl Runner {
             agent_session_id: extra.agent_session_id.clone(),
             limit: None,
             handoff_from: extra.handoff_from.clone(),
+            manager: extra.manager,
+            spawn_card: extra.spawn_card.clone(),
+            spawned_by: None,
+            name_auto: false,
+            unrestricted: extra.unrestricted,
         };
         write_meta(sdir, &meta);
         let session = self.new_session(meta, matcher, sdir);
@@ -4756,7 +5256,8 @@ impl Runner {
         Ok(session.info())
     }
 
-    fn new_session(&self, meta: Meta, matcher: Option<Matcher>, sdir: &Path) -> Arc<Session> {
+    fn new_session(&self, mut meta: Meta, matcher: Option<Matcher>, sdir: &Path) -> Arc<Session> {
+        (meta.cols, meta.rows) = clamp_size(meta.cols, meta.rows);
         let screen = ScreenModel::new(meta.rows, meta.cols, SCROLLBACK);
         let home = if meta.no_sandbox {
             std::env::var_os("HOME")
@@ -4777,8 +5278,9 @@ impl Runner {
                 matcher,
                 fixed: None,
                 size_owner: None,
-                input_sent_at: None,
+                submit_pending: None,
                 limit_first: None,
+                last_busy: None,
             }),
             version: AtomicU64::new(0),
             shim: Mutex::new(None),
@@ -4806,6 +5308,8 @@ impl Runner {
             fg: Mutex::new(None),
             cards: Mutex::new(Cards::default()),
             team_stop: Mutex::new(None),
+            foreign_gen: AtomicU64::new(0),
+            working_seen: AtomicU64::new(0),
         });
         session.cp_refresh();
         session
@@ -4835,7 +5339,11 @@ impl Runner {
                 format!("a session is already named {name:?}"),
             ));
         }
-        lock(&s.inner).meta.name = name;
+        {
+            let mut i = lock(&s.inner);
+            i.meta.name = name;
+            i.meta.name_auto = false;
+        }
         s.persist();
         Ok(())
     }
@@ -4869,6 +5377,7 @@ impl Runner {
         s.cp_forget();
         let _ = fs::remove_dir_all(self.sdir(id));
         let _ = fs::remove_dir_all(self.cfg.homes.join(id));
+        let _ = fs::remove_dir_all(tmgr_ipc::dirs::paste_dir(&self.cfg.dir).join(id));
         let s_dir = self.cfg.dir.join("s");
         let _ = fs::remove_file(s_dir.join(format!("{id}.sock")));
         let _ = fs::remove_file(s_dir.join(format!("{id}.addr")));
@@ -5167,7 +5676,13 @@ impl Runner {
         }
     }
 
-    fn serve_conn(self: &Arc<Self>, stream: UnixStream, conn_slot: Slot, pending: Slot) {
+    fn serve_conn(
+        self: &Arc<Self>,
+        stream: UnixStream,
+        peer_pid: Option<i32>,
+        conn_slot: Slot,
+        pending: Slot,
+    ) {
         let _slot = conn_slot;
         let hello = match server::handshake_server(&stream, &self.secret, &self.cfg.version) {
             Ok(h) => h,
@@ -5189,7 +5704,10 @@ impl Runner {
             closed: AtomicBool::new(false),
             attached: AtomicBool::new(false),
             client: hello.client,
+            peer_pid,
             pending_rx: Mutex::new(None),
+            chat_rx: Mutex::new(None),
+            chat_subscribed: AtomicBool::new(false),
         });
         let closed = |reason: &str| {
             let _ = conn.write(&ServerMsg::Closed {
@@ -5219,6 +5737,11 @@ impl Runner {
                         if let Some(rx) = pending {
                             let (rt, conn) = (self.clone(), conn.clone());
                             thread::spawn(move || rt.pusher(&conn, rx));
+                        }
+                        let chat_rx = lock(&conn.chat_rx).take();
+                        if let Some(rx) = chat_rx {
+                            let (rt, conn) = (self.clone(), conn.clone());
+                            thread::spawn(move || rt.chat_pusher(&conn, rx));
                         }
                         if stop {
                             log("stop requested");
@@ -5345,11 +5868,20 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
     if let Err(e) = humantime::prune_records(&cfg.dir, now_ms() / 1000) {
         log(&format!("human time: prune failed: {e}"));
     }
+    match crate::handoff_store::HandoffStore::open(&cfg.dir) {
+        Ok(store) => {
+            store.prune(now_ms(), crate::handoff_store::RETENTION_MS);
+        }
+        Err(e) => log(&format!("handoff: prune skipped: {e}")),
+    }
     let mut clock = humantime::Clock::new(humantime::Settings::load(&cfg.dir).idle_s);
     clock.load_totals(&humantime::read_records(&cfg.dir));
     let saved_config_dirs = load_client_config_dirs(&cfg.dir, &config_dir_forbidden(&cfg));
+    let chat_store = Arc::new(chat::Chat::open(&cfg.dir));
     let rt = Arc::new(Runner {
+        chat: chat_store.clone(),
         rename_lock: Mutex::new(()),
+        switch_lock: Mutex::new(HashSet::new()),
         cfg: cfg.clone(),
         secret,
         started: Instant::now(),
@@ -5368,6 +5900,11 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
         next_conn: AtomicU64::new(1),
         autopilot: autopilot::Host::default(),
         clock: Mutex::new(clock),
+        mgr: Arc::new(crate::manager::State::new(Box::new(chat_store))),
+        spawn_gate: spawnauth::SpawnGate::default(),
+        permit_relay: permitrelay::PermitRelay::default(),
+        poll_relay: pollrelay::PollRelay::default(),
+        capture_fast_until: Mutex::new(None),
     });
     log(&format!("runner {} starting", cfg.version));
     let intents = rt.intents();
@@ -5392,6 +5929,7 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
     let ticker = rt.clone();
     thread::spawn(move || {
         let mut settings_at: Option<Instant> = None;
+        let mut machine_sync_at = Instant::now();
         while !ticker.stop.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(250));
             let idle = if settings_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
@@ -5413,6 +5951,28 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
             }
             ticker.stop_orphaned_workers(false);
             ticker.autopilot.tick(&ticker.cfg.self_exe);
+            if machine_sync_at.elapsed() >= crate::usage_sync::EVERY {
+                machine_sync_at = Instant::now();
+                crate::usage_sync::spawn(&ticker.cfg.self_exe, None);
+            }
+        }
+    });
+
+    rt.wire_chat_attach();
+    rt.start_relay_pump();
+    let capturer = rt.clone();
+    thread::spawn(move || capturer.chat_capture_loop());
+    let drainer = rt.clone();
+    thread::spawn(move || drainer.chat_queue_loop());
+    let follower_poller = rt.clone();
+    thread::spawn(move || follower_poller.follower_poll_loop());
+    let card_ticker = rt.clone();
+    thread::spawn(move || card_ticker.spawn_card_loop());
+    let managers = rt.clone();
+    thread::spawn(move || {
+        while !managers.stop.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(200));
+            managers.manager_pass();
         }
     });
 
@@ -5430,10 +5990,10 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
                 if stream.set_nonblocking(false).is_err() {
                     continue;
                 }
-                if server::accept_check(&stream).is_err() {
+                let Ok(cred) = server::accept_check(&stream) else {
                     rt.log_reject("other user");
                     continue;
-                }
+                };
                 let Some(pending) = Slot::take(&rt.pending, MAX_PENDING) else {
                     rt.log_reject("too many pending connections");
                     continue;
@@ -5443,7 +6003,7 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
                     continue;
                 };
                 let rt = rt.clone();
-                thread::spawn(move || rt.serve_conn(stream, conn_slot, pending));
+                thread::spawn(move || rt.serve_conn(stream, cred.pid, conn_slot, pending));
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(30));
@@ -5681,16 +6241,96 @@ fn copy_transcript(from_home: &Path, rel: &Path, to_home: &Path) -> io::Result<(
     Ok(())
 }
 
-fn prompt_ready(
+const PROMPT_ROWS: usize = 10;
+
+fn bottom_rows(lines: &[String]) -> &[String] {
+    &lines[lines.len().saturating_sub(PROMPT_ROWS)..]
+}
+
+// The input box (a ruled frame) can sit above a footer taller than PROMPT_ROWS.
+fn prompt_box(lines: &[String]) -> &[String] {
+    let rule = |l: &String| {
+        let t = l.trim();
+        t.chars().count() >= 20 && t.chars().all(|c| matches!(c, '─' | '━' | '═' | '╌'))
+    };
+    (1..lines.len())
+        .rev()
+        .find(|&c| rule(&lines[c]) && lines[c.saturating_sub(PROMPT_ROWS)..c].iter().any(rule))
+        .map_or(&[], |close| {
+            &lines[(close + 1).saturating_sub(PROMPT_ROWS)..=close]
+        })
+}
+
+fn dialog_marker() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)esc to cancel|enter to (confirm|select|submit)|\[y/n\]|\(y/n\)|\(y\)es/\(n\)o|yes/no|\ballow\b|\bapprove\b|do you want|password|passphrase",
+        )
+        .unwrap()
+    })
+}
+
+fn option_line() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r"^\s*[\u{276f}\u{203a}>]?\s*(\d+|[A-Za-z])[.)]\s+\S").unwrap()
+    })
+}
+
+fn option_cursor() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r"^\s*[\u{276f}\u{203a}>]\s*(\d+|[A-Za-z])[.)]\s+\S").unwrap()
+    })
+}
+
+fn generic_dialog(bottom: &[String]) -> bool {
+    bottom.iter().any(|l| dialog_marker().is_match(l))
+        || (bottom.iter().filter(|l| option_line().is_match(l)).count() >= 2
+            && bottom.iter().any(|l| option_cursor().is_match(l)))
+}
+
+fn screen_refusal(
     matcher: Option<&Matcher>,
     agent: Option<permit::Agent>,
-    bottom: &[String],
+    kind: StateKind,
+    lines: &[String],
     rows: &[String],
-) -> bool {
-    matcher
-        .and_then(|m| m.check(bottom))
-        .is_some_and(|(rule, _)| rule.starts_with("idle"))
-        && agent.is_none_or(|a| permit::parse_dialog(a, rows).is_none())
+) -> Option<&'static str> {
+    let bottom = bottom_rows(lines);
+    let blocked_rule = matcher.is_some_and(|m| {
+        m.check(bottom)
+            .is_some_and(|(rule, _)| rule.starts_with("blocked"))
+    });
+    if kind == StateKind::Blocked
+        || blocked_rule
+        || agent.is_some_and(|a| permit::parse_dialog(a, rows).is_some())
+        || (!matcher
+            .is_some_and(|m| m.has_draft() && (m.idle_in(bottom) || m.idle_in(prompt_box(lines))))
+            && generic_dialog(bottom))
+    {
+        return Some("blocked on a dialog");
+    }
+    if matcher.is_some_and(|m| prompt_draft(m, lines)) {
+        return Some("input box has unsent text");
+    }
+    if kind == StateKind::Working && !matcher.is_some_and(Matcher::mid_turn) {
+        return Some("agent takes no input mid-turn");
+    }
+    None
+}
+
+fn submit_key(tab_mid_turn: bool, kind: StateKind) -> &'static [u8] {
+    if tab_mid_turn && kind == StateKind::Working {
+        b"\t"
+    } else {
+        b"\r"
+    }
+}
+
+fn prompt_draft(m: &Matcher, lines: &[String]) -> bool {
+    m.draft_in(bottom_rows(lines)) || m.draft_in(prompt_box(lines))
 }
 
 #[cfg(test)]
@@ -5705,6 +6345,17 @@ mod tests {
         fs::create_dir_all(from.join(".claude/projects/p")).unwrap();
         fs::create_dir_all(&to).unwrap();
         (t, from, to)
+    }
+
+    #[test]
+    fn the_card_arming_window_can_only_grow_up_to_a_minute() {
+        let ms = |raw| parse_card_arm(raw).as_millis();
+        assert_eq!(ms(None), 300);
+        assert_eq!(ms(Some("junk")), 300);
+        assert_eq!(ms(Some("0")), 300);
+        assert_eq!(ms(Some("100")), 300);
+        assert_eq!(ms(Some(" 5000 ")), 5000);
+        assert_eq!(ms(Some("999999999")), 60_000);
     }
 
     #[test]
@@ -5780,9 +6431,16 @@ mod tests {
         let (set, _) = ProfileSet::load(None);
         let matcher = Matcher::new(set.get(profile).unwrap()).unwrap();
         let mut screen = screen_of(text);
-        let bottom = screen.bottom_text(10);
+        let lines = screen.bottom_text_without_ghosts(usize::MAX);
         let rows = screen.text_lines(None).3;
-        prompt_ready(Some(&matcher), permit::agent_of(profile), &bottom, &rows)
+        screen_refusal(
+            Some(&matcher),
+            permit::agent_of(profile),
+            StateKind::Waiting,
+            &lines,
+            &rows,
+        )
+        .is_none()
     }
 
     fn forbidden() -> Vec<PathBuf> {
@@ -5914,7 +6572,10 @@ mod tests {
         let dialog = include_str!("../profiles/screens/claude-bash-approval.txt");
         assert!(!ready("claude-code", dialog));
         assert!(!ready("claude-code", "Do you want to proceed?\n"));
-        assert!(!ready("claude-code", "working\n"));
+        assert!(!ready(
+            "claude-code",
+            "Allow this?\n  1. Yes\n  2. No\nesc to cancel\n"
+        ));
     }
 
     #[test]
@@ -5922,12 +6583,203 @@ mod tests {
         assert!(ready("claude-code", "done\n\n❯\n"));
     }
 
+    fn claude_box(prompt: &str, footer: usize) -> String {
+        let rule = "─".repeat(80);
+        let mut s = format!("● Done.\n\n{rule}\n{prompt}\n{rule}\n");
+        s.push_str("  ⏵⏵ bypass permissions on (shift+tab to cycle) · 6 background tasks\n");
+        for n in 1..footer {
+            s.push_str(&format!("  ◼ agent-{n} · running tests\n"));
+        }
+        s
+    }
+
     #[test]
-    fn at_prompt_refuses_without_a_profile_matcher() {
-        assert!(!prompt_ready(None, None, &["❯".into()], &[]));
+    fn at_prompt_finds_the_input_box_above_a_tall_footer() {
+        assert!(ready("claude-code", &claude_box("❯ ", 10)));
+    }
+
+    #[test]
+    fn at_prompt_refuses_a_draft_above_a_tall_footer() {
+        assert!(!ready("claude-code", &claude_box("❯ fix the build", 10)));
+    }
+
+    #[test]
+    fn at_prompt_ignores_a_blocked_phrase_above_a_tall_footer_box() {
+        let screen = claude_box("❯ ", 10).replace("● Done.", "● Do you want to proceed?");
+        assert!(ready("claude-code", &screen));
+    }
+
+    fn ready_ansi(profile: &str, bytes: &[u8]) -> bool {
+        let (set, _) = ProfileSet::load(None);
+        let matcher = Matcher::new(set.get(profile).unwrap()).unwrap();
+        let mut screen = ScreenModel::new(40, 120, 100);
+        screen.feed(bytes);
+        let lines = screen.bottom_text_without_ghosts(usize::MAX);
+        let rows = screen.text_lines(None).3;
+        screen_refusal(
+            Some(&matcher),
+            permit::agent_of(profile),
+            StateKind::Waiting,
+            &lines,
+            &rows,
+        )
+        .is_none()
+    }
+
+    #[test]
+    fn at_prompt_ignores_dialog_words_in_the_answer_above_an_empty_claude_box() {
+        assert!(ready(
+            "claude-code",
+            "Do you want me to push?\n> 1. Push now\n  2. Wait for CI\n\u{276f}\n"
+        ));
+        assert!(!ready_unmatched(
+            "Do you want me to push?\n> 1. Push now\n  2. Wait for CI\n"
+        ));
+    }
+
+    fn ready_unmatched(text: &str) -> bool {
+        let mut screen = screen_of(text);
+        let lines = screen.bottom_text_without_ghosts(usize::MAX);
+        let rows = screen.text_lines(None).3;
+        screen_refusal(None, None, StateKind::Waiting, &lines, &rows).is_none()
+    }
+
+    #[test]
+    fn at_prompt_accepts_a_dim_prompt_suggestion_above_the_status_line() {
+        let screen = include_bytes!("../profiles/screens/claude-suggestion.ansi");
+        assert!(ready_ansi("claude-code", screen));
+    }
+
+    #[test]
+    fn at_prompt_refuses_a_typed_draft() {
+        let screen = include_bytes!("../profiles/screens/claude-draft.ansi");
+        assert!(!ready_ansi("claude-code", screen));
+    }
+
+    #[test]
+    fn at_prompt_accepts_the_codex_placeholder_with_footer_notices() {
+        let screen = include_bytes!("../profiles/screens/codex-placeholder.ansi");
+        assert!(ready_ansi("codex", screen));
+    }
+
+    fn screen_ready(profile: &str, screen: &[u8]) -> (bool, bool) {
+        let (set, _) = ProfileSet::load(None);
+        let matcher = Matcher::new(set.get(profile).unwrap()).unwrap();
+        let mut model = ScreenModel::new(40, 120, 100);
+        model.feed(screen);
+        let lines = model.bottom_text_without_ghosts(usize::MAX);
+        let rows = model.text_lines(None).3;
+        let ready = screen_refusal(
+            Some(&matcher),
+            permit::agent_of(profile),
+            StateKind::Waiting,
+            &lines,
+            &rows,
+        )
+        .is_none();
+        (ready, prompt_draft(&matcher, &lines))
+    }
+
+    #[test]
+    fn at_prompt_accepts_a_busy_claude_with_an_empty_box() {
+        let screen = include_bytes!("../profiles/screens/claude-working.ansi");
+        assert!(ready_ansi("claude-code", screen));
+    }
+
+    #[test]
+    fn at_prompt_accepts_a_busy_claude_with_a_queued_message() {
+        let screen = include_bytes!("../profiles/screens/claude-working-queued.ansi");
+        assert!(ready_ansi("claude-code", screen));
+    }
+
+    #[test]
+    fn at_prompt_refuses_a_busy_claude_with_a_typed_draft() {
+        let screen = include_bytes!("../profiles/screens/claude-working-draft.ansi");
+        assert_eq!(screen_ready("claude-code", screen), (false, true));
+    }
+
+    #[test]
+    fn at_prompt_accepts_a_busy_codex_with_an_empty_box() {
+        let screen = include_bytes!("../profiles/screens/codex-working.ansi");
+        assert!(ready_ansi("codex", screen));
+    }
+
+    #[test]
+    fn at_prompt_accepts_a_busy_codex_after_a_steer() {
+        let screen = include_bytes!("../profiles/screens/codex-working-steered.ansi");
+        assert!(ready_ansi("codex", screen));
+    }
+
+    #[test]
+    fn at_prompt_refuses_a_busy_codex_with_a_typed_draft() {
+        let screen = include_bytes!("../profiles/screens/codex-working-draft.ansi");
+        assert_eq!(screen_ready("codex", screen), (false, true));
+    }
+
+    #[test]
+    fn submit_key_is_tab_only_for_a_busy_tab_profile() {
+        assert_eq!(submit_key(true, StateKind::Working), b"\t");
+        assert_eq!(submit_key(true, StateKind::Waiting), b"\r");
+        assert_eq!(submit_key(false, StateKind::Working), b"\r");
+        assert_eq!(submit_key(false, StateKind::Waiting), b"\r");
+    }
+
+    fn codex_screen(footer: &str) -> Vec<u8> {
+        format!(
+            "\x1b[1m\u{203a}\x1b[22m \x1b[2mAsk Codex to do anything\x1b[22m\r\n\r\n  GPT-6-Sol medium \u{b7} /tmp/proj\r\n{footer}"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn at_prompt_accepts_a_codex_footer_that_lists_agents_before_shortcuts() {
+        let screen = codex_screen("  \u{2190} for agents \u{b7} ? for shortcuts");
+        assert!(ready_ansi("codex", &screen));
+    }
+
+    #[test]
+    fn at_prompt_accepts_a_codex_footer_with_a_one_space_gap_before_the_mode() {
+        let screen = codex_screen("  ? for shortcuts Plan mode (shift+tab to cycle)");
+        assert!(ready_ansi("codex", &screen));
+    }
+
+    #[test]
+    fn at_prompt_accepts_a_codex_footer_that_dropped_the_shortcuts_hint() {
+        let screen = codex_screen("  Plan mode \u{b7} 3 warnings \u{b7} f2 to view");
+        assert!(ready_ansi("codex", &screen));
+    }
+
+    #[test]
+    fn at_prompt_refuses_a_codex_draft_whose_footer_dropped_the_shortcuts_hint() {
+        let screen = codex_screen("  Plan mode");
+        let draft = String::from_utf8(screen)
+            .unwrap()
+            .replace("\x1b[2mAsk Codex to do anything\x1b[22m", "fix the build");
+        assert!(!ready_ansi("codex", draft.as_bytes()));
+    }
+
+    #[test]
+    fn at_prompt_refuses_a_codex_draft() {
+        let screen = include_bytes!("../profiles/screens/codex-draft.ansi");
+        assert!(!ready_ansi("codex", screen));
     }
 
     fn lone_session() -> (tempfile::TempDir, Arc<Session>, mpsc::Receiver<Frame>) {
+        lone_session_sized(100, 24)
+    }
+
+    fn lone_session_sized(
+        cols: u16,
+        rows: u16,
+    ) -> (tempfile::TempDir, Arc<Session>, mpsc::Receiver<Frame>) {
+        lone_session_for("claude-code", cols, rows)
+    }
+
+    fn lone_session_for(
+        profile: &str,
+        cols: u16,
+        rows: u16,
+    ) -> (tempfile::TempDir, Arc<Session>, mpsc::Receiver<Frame>) {
         let t = tempfile::tempdir().unwrap();
         let cfg = RunnerConfig {
             dir: t.path().join("run"),
@@ -5936,9 +6788,14 @@ mod tests {
             quiet_ms: 1000,
             version: "test".into(),
             max_sessions: 4,
+            relay: None,
+            pin_check: None,
         };
+        let chat_store = Arc::new(chat::Chat::open(&cfg.dir));
         let rt = Runner {
+            chat: chat_store.clone(),
             rename_lock: Mutex::new(()),
+            switch_lock: Mutex::new(HashSet::new()),
             cfg,
             secret: String::new(),
             started: Instant::now(),
@@ -5957,15 +6814,20 @@ mod tests {
             next_conn: AtomicU64::new(1),
             autopilot: autopilot::Host::default(),
             clock: Mutex::new(humantime::Clock::new(0)),
+            mgr: Arc::new(crate::manager::State::new(Box::new(chat_store))),
+            spawn_gate: spawnauth::SpawnGate::default(),
+            permit_relay: permitrelay::PermitRelay::default(),
+            poll_relay: pollrelay::PollRelay::default(),
+            capture_fast_until: Mutex::new(None),
         };
         let meta: Meta = serde_json::from_value(serde_json::json!({
             "id": "s1", "name": "n", "argv": ["claude"], "cwd": t.path(),
-            "profile": "claude-code", "created_ms": 0, "cols": 100, "rows": 24,
+            "profile": profile, "created_ms": 0, "cols": cols, "rows": rows,
             "shim_pid": 1, "child_pid": 2,
         }))
         .unwrap();
         let (set, _) = ProfileSet::load(None);
-        let matcher = Matcher::new(set.get("claude-code").unwrap()).ok();
+        let matcher = Matcher::new(set.get(profile).unwrap()).ok();
         let sdir = t.path().join("s1");
         fs::create_dir_all(&sdir).unwrap();
         let s = rt.new_session(meta, matcher, &sdir);
@@ -5977,6 +6839,12 @@ mod tests {
             credit: None,
         });
         (t, s, rx)
+    }
+
+    #[test]
+    fn a_persisted_session_with_a_zero_size_is_adopted_and_fed() {
+        let (_t, s, _rx) = lone_session_sized(0, 0);
+        s.feed("世界\u{1f600}\r\n".repeat(50).as_bytes(), true);
     }
 
     fn drain(s: &Session, rx: &mpsc::Receiver<Frame>) {
@@ -5993,17 +6861,61 @@ mod tests {
     }
 
     fn send_at_prompt(s: &Session, bytes: &[u8], now: Instant) -> bool {
-        s.input_at_prompt(bytes, now).is_ok()
+        s.write_at_prompt(bytes, now).is_ok()
     }
 
     const IDLE: &[u8] = "done\r\n\r\n\u{276f}\r\n".as_bytes();
 
     fn settled() -> Instant {
-        Instant::now() + SEND_SETTLE
+        Instant::now() + SUBMIT_PENDING_CAP
+    }
+
+    fn plain_req() -> RunCreateReq {
+        RunCreateReq {
+            prompt: Some("note".into()),
+            ..tmgr_ipc::api::OrchestratorCreateReq {
+                profile: "codex".into(),
+                cwd: "/w".into(),
+                start_key: "k".into(),
+                name: None,
+                exe_pin: None,
+            }
+            .as_run()
+        }
     }
 
     #[test]
-    fn a_parent_must_be_a_known_exited_session_of_the_same_task() {
+    fn a_prompt_is_for_plain_runs_from_the_cli_or_desktop_only() {
+        let mut r = plain_req();
+        r.start_key = None;
+        r.unattended = false;
+        assert!(prompt_verdict(&r, true).is_ok());
+        assert!(prompt_verdict(&r, false).is_err());
+        let mut none = r.clone();
+        none.prompt = None;
+        assert!(prompt_verdict(&none, false).is_ok());
+        let mut big = r.clone();
+        big.prompt = Some("x".repeat(tmgr_ipc::api::limits::MAX_RUN_PROMPT + 1));
+        assert!(prompt_verdict(&big, true).is_err());
+        let mut blank = r.clone();
+        blank.prompt = Some("  \n".into());
+        assert!(prompt_verdict(&blank, true).is_err());
+        let mut flag = r.clone();
+        flag.prompt = Some("--dangerously-skip-permissions".into());
+        assert!(prompt_verdict(&flag, true).is_err());
+        let mut task = r.clone();
+        task.task = Some(TaskRef {
+            workspace_id: -1,
+            task_id: 1,
+        });
+        assert!(prompt_verdict(&task, true).is_err());
+        let mut unattended = r.clone();
+        unattended.unattended = true;
+        assert!(prompt_verdict(&unattended, true).is_err());
+    }
+
+    #[test]
+    fn a_parent_must_be_a_known_exited_session_of_the_same_task_or_both_without_one() {
         let t = |n| {
             Some(TaskRef {
                 workspace_id: -1,
@@ -6014,7 +6926,11 @@ mod tests {
         assert!(parent_verdict("s_a", None, t(1)).is_err());
         assert!(parent_verdict("s_a", Some((false, t(1))), t(1)).is_err());
         assert!(parent_verdict("s_a", Some((true, t(2))), t(1)).is_err());
-        assert!(parent_verdict("s_a", Some((true, None)), None).is_err());
+        assert!(parent_verdict("s_a", Some((true, None)), None).is_ok());
+        assert!(parent_verdict("s_a", Some((true, None)), t(1)).is_err());
+        assert!(parent_verdict("s_a", Some((true, t(1))), None).is_err());
+        assert!(parent_verdict("s_a", Some((false, None)), None).is_err());
+        assert!(parent_verdict("s_a", None, None).is_err());
         assert!(parent_verdict("../x", Some((true, t(1))), t(1)).is_err());
     }
 
@@ -6074,34 +6990,258 @@ mod tests {
         assert!(s.info().limit.is_none());
     }
 
+    fn queued(rx: &mpsc::Receiver<Frame>) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        while let Ok(Frame::Bin(b)) = rx.try_recv() {
+            out.push(b.data.to_vec());
+        }
+        out
+    }
+
+    fn queued_by(rx: &mpsc::Receiver<Frame>, frames: usize) -> Vec<Vec<u8>> {
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut out = queued(rx);
+        while out.len() < frames && Instant::now() < end {
+            thread::sleep(Duration::from_millis(20));
+            out.extend(queued(rx));
+        }
+        out
+    }
+
     #[test]
-    fn a_second_send_right_after_the_first_is_refused_even_after_an_echo() {
+    fn the_submit_key_is_written_apart_from_the_text_after_a_pause() {
+        let (_t, s, rx) = lone_session();
+        s.feed(IDLE, true);
+        s.input_at_prompt(b"\x1b[200~a\nb\x1b[201~\r", Instant::now())
+            .unwrap();
+        assert_eq!(queued(&rx), vec![b"\x1b[200~a\nb\x1b[201~".to_vec()]);
+        assert_eq!(queued_by(&rx, 1), vec![b"\r".to_vec()]);
+    }
+
+    #[test]
+    fn a_chat_message_is_typed_over_a_ghost_placeholder_and_never_accepts_it() {
+        for (profile, screen, submit) in [
+            (
+                "claude-code",
+                &include_bytes!("../profiles/screens/claude-suggestion.ansi")[..],
+                b"\r",
+            ),
+            (
+                "codex",
+                &include_bytes!("../profiles/screens/codex-placeholder.ansi")[..],
+                b"\r",
+            ),
+        ] {
+            let (_t, s, rx) = lone_session_for(profile, 120, 40);
+            s.feed(screen, true);
+            s.input_at_prompt(b"hello from the phone\r", Instant::now())
+                .unwrap();
+            assert_eq!(queued(&rx), vec![b"hello from the phone".to_vec()]);
+            assert_eq!(queued_by(&rx, 1), vec![submit.to_vec()]);
+        }
+    }
+
+    #[test]
+    fn a_chat_message_waits_while_a_typed_draft_is_on_the_prompt() {
+        for (profile, screen) in [
+            (
+                "claude-code",
+                &include_bytes!("../profiles/screens/claude-draft.ansi")[..],
+            ),
+            (
+                "codex",
+                &include_bytes!("../profiles/screens/codex-draft.ansi")[..],
+            ),
+        ] {
+            let (_t, s, rx) = lone_session_for(profile, 120, 40);
+            s.feed(screen, true);
+            let err = s
+                .input_at_prompt(b"hello from the phone\r", Instant::now())
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::Busy);
+            assert!(queued(&rx).is_empty());
+        }
+    }
+
+    fn gate_send(
+        profile: &str,
+        screen: &[u8],
+        idle: bool,
+    ) -> (Option<Vec<u8>>, Option<&'static str>) {
+        let (_t, s, rx) = lone_session_for(profile, 120, 40);
+        s.feed(screen, true);
+        let mut now = Instant::now();
+        if idle {
+            s.change(|i, _, out| out.extend(i.det.tick(now_ms() + 2_000)));
+            now += Duration::from_secs(2);
+        }
+        match s.input_at_prompt(b"hello from the phone\r", now) {
+            Ok(()) => {
+                assert_eq!(queued(&rx), vec![b"hello from the phone".to_vec()]);
+                (queued_by(&rx, 1).pop(), None)
+            }
+            Err(_) => {
+                assert!(queued(&rx).is_empty());
+                (None, s.busy_code())
+            }
+        }
+    }
+
+    #[test]
+    fn a_busy_codex_with_a_queued_message_gets_the_next_one_as_a_steer() {
+        let screen = include_bytes!("../profiles/screens/codex-working-queued.ansi");
+        assert_eq!(
+            gate_send("codex", screen, false),
+            (Some(b"\r".to_vec()), None)
+        );
+    }
+
+    #[test]
+    fn a_codex_right_after_its_turn_gets_enter_in_the_quiet_window_and_once_idle() {
+        let screen = include_bytes!("../profiles/screens/codex-idle-after-turn.ansi");
+        assert_eq!(
+            gate_send("codex", screen, false),
+            (Some(b"\r".to_vec()), None)
+        );
+        assert_eq!(
+            gate_send("codex", screen, true),
+            (Some(b"\r".to_vec()), None)
+        );
+    }
+
+    #[test]
+    fn a_codex_command_approval_mid_turn_refuses_with_dialog() {
+        let screen = include_bytes!("../profiles/screens/codex-working-approval.ansi");
+        assert_eq!(gate_send("codex", screen, false), (None, Some("dialog")));
+    }
+
+    #[test]
+    fn a_codex_interrupt_that_puts_the_queued_message_back_refuses_with_draft() {
+        let screen = include_bytes!("../profiles/screens/codex-interrupted-requeued.ansi");
+        assert_eq!(gate_send("codex", screen, true), (None, Some("draft")));
+    }
+
+    #[test]
+    fn a_claude_create_file_dialog_refuses_with_dialog() {
+        let screen =
+            include_str!("../profiles/screens/claude-write-approval.txt").replace('\n', "\r\n");
+        assert_eq!(
+            gate_send("claude-code", screen.as_bytes(), true),
+            (None, Some("dialog"))
+        );
+    }
+
+    #[test]
+    fn a_dialog_with_a_dim_tail_still_blocks_a_chat_message() {
+        let (_t, s, rx) = lone_session_for("claude-code", 120, 40);
+        s.feed(
+            b"Allow \x1b[2mBash(ls)?\x1b[22m\r\n\r\n\xe2\x9d\xaf\r\n",
+            true,
+        );
+        let err = s
+            .input_at_prompt(b"hello from the phone\r", Instant::now())
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Busy);
+        assert!(queued(&rx).is_empty());
+    }
+
+    #[test]
+    fn a_single_line_is_written_before_its_submit_key_not_with_it() {
+        let (_t, s, rx) = lone_session();
+        s.feed(IDLE, true);
+        s.input_at_prompt(b"poll\r", Instant::now()).unwrap();
+        assert_eq!(queued(&rx), vec![b"poll".to_vec()]);
+        assert_eq!(queued_by(&rx, 1), vec![b"\r".to_vec()]);
+    }
+
+    #[test]
+    fn the_noted_input_generation_ignores_the_routers_own_writes_and_counts_later_input() {
+        let (_t, s, rx) = lone_session();
+        s.feed(IDLE, true);
+        let (tx, got) = std::sync::mpsc::channel();
+        s.input_at_prompt_noted(
+            b"ask\r",
+            Instant::now(),
+            Duration::from_millis(20),
+            move |g| {
+                let _ = tx.send(g);
+            },
+        )
+        .unwrap();
+        let noted = got.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(noted, 0);
+        drain(&s, &rx);
+        assert!(s.input(b"x"));
+        assert!(s.foreign_gen() > noted);
+    }
+
+    #[test]
+    fn a_working_phase_is_counted_even_when_the_state_has_moved_on_before_anyone_polls() {
+        let (_t, s, _rx) = lone_session();
+        s.feed(b"some output\r\n", true);
+        waiting_since(&s, 20_000);
+        assert_eq!(s.state().kind, StateKind::Waiting);
+        let before = s.working_seen.load(Ordering::SeqCst);
+        s.feed(b"more output\r\n", true);
+        waiting_since(&s, 20_000);
+        assert_eq!(s.state().kind, StateKind::Waiting);
+        assert!(s.working_seen.load(Ordering::SeqCst) > before);
+    }
+
+    #[test]
+    fn a_refused_send_does_not_submit_anything_later() {
+        let (_t, s, rx) = lone_session();
+        s.feed(b"\r\nDo you want to proceed?\r\n", true);
+        assert!(s
+            .input_at_prompt_after(b"x\r", Instant::now(), Duration::from_millis(50))
+            .is_err());
+        thread::sleep(Duration::from_millis(400));
+        assert!(queued(&rx).is_empty());
+    }
+
+    #[test]
+    fn attach_keys_reach_a_session_right_after_a_chat_send() {
         let (_t, s, rx) = lone_session();
         s.feed(IDLE, true);
         assert!(send_at_prompt(&s, b"one\r", Instant::now()));
         drain(&s, &rx);
-        s.feed(b"\r\nworking\r\n\r\n\xe2\x9d\xaf\r\n", true);
-        assert!(!send_at_prompt(&s, b"two\r", Instant::now()));
+        assert!(s.input(b"x"));
+        assert!(!queued(&rx).is_empty());
+    }
+
+    fn tall_footer_session(
+        prompt: &str,
+    ) -> (tempfile::TempDir, Arc<Session>, mpsc::Receiver<Frame>) {
+        let (t, s, rx) = lone_session_sized(100, 30);
+        s.feed(
+            claude_box(prompt, 12).replace('\n', "\r\n").as_bytes(),
+            true,
+        );
+        (t, s, rx)
     }
 
     #[test]
-    fn a_second_send_is_accepted_once_the_settle_time_has_passed_at_a_ready_prompt() {
-        let (_t, s, rx) = lone_session();
-        s.feed(IDLE, true);
-        assert!(send_at_prompt(&s, b"one\r", Instant::now()));
-        drain(&s, &rx);
-        s.feed(b"\r\nworking\r\n\r\n\xe2\x9d\xaf\r\n", true);
-        assert!(send_at_prompt(&s, b"two\r", settled()));
+    fn an_idle_session_whose_box_sits_above_a_tall_footer_takes_chat_input() {
+        let (_t, s, rx) = tall_footer_session("❯ ");
+        assert!(send_at_prompt(&s, b"hi", settled()));
+        assert_eq!(s.busy_code(), None);
+        assert!(!queued(&rx).is_empty());
     }
 
     #[test]
-    fn a_keystroke_that_prints_nothing_blocks_a_send_only_until_the_settle_time_passes() {
-        let (_t, s, rx) = lone_session();
-        s.feed(IDLE, true);
-        assert!(s.input(b"\x1b[A"));
-        drain(&s, &rx);
-        assert!(!send_at_prompt(&s, b"note\r", Instant::now()));
-        assert!(send_at_prompt(&s, b"note\r", settled()));
+    fn a_draft_in_the_box_is_never_typed_over_and_says_so() {
+        let (_t, s, rx) = tall_footer_session("❯ half a sentence");
+        assert!(!send_at_prompt(&s, b"hi", settled()));
+        assert_eq!(s.busy_code(), Some("draft"));
+        assert!(queued(&rx).is_empty());
+    }
+
+    #[test]
+    fn attach_keys_reach_a_session_whose_box_holds_a_draft() {
+        let (_t, s, rx) = tall_footer_session("❯ half a sentence");
+        assert!(!send_at_prompt(&s, b"hi", settled()));
+        assert!(s.input(b"x"));
+        assert!(!queued(&rx).is_empty());
     }
 
     #[test]
@@ -6112,6 +7252,357 @@ mod tests {
         assert!(!send_at_prompt(&s, b"note\r", settled()));
         drain(&s, &rx);
         assert!(send_at_prompt(&s, b"note\r", settled()));
+    }
+
+    #[test]
+    fn a_send_refused_for_queued_input_reports_the_input_code() {
+        let (_t, s, rx) = lone_session();
+        s.feed(IDLE, true);
+        assert!(s.input(b"1"));
+        assert!(!send_at_prompt(&s, b"note\r", settled()));
+        assert_eq!(s.busy_code(), Some("input"));
+        drain(&s, &rx);
+    }
+
+    #[test]
+    fn a_send_refused_for_a_dropped_input_reports_the_input_code() {
+        let (_t, s, _rx) = lone_session();
+        s.feed(IDLE, true);
+        s.input_dropped.store(true, Ordering::SeqCst);
+        assert!(!send_at_prompt(&s, b"note\r", settled()));
+        assert_eq!(s.busy_code(), Some("input"));
+    }
+
+    const CLAUDE_WORKING: &[u8] = b"\xe2\x9c\xb6 Thinking\xe2\x80\xa6 (12s \xc2\xb7 esc to interrupt)\r\n\r\n\xe2\x9d\xaf\r\n";
+
+    fn sent_key(profile: &str, screen: &[u8], working: bool) -> Result<Vec<u8>, &'static str> {
+        let (_t, s, rx) = lone_session_for(profile, 120, 40);
+        s.feed(screen, true);
+        if !working {
+            waiting_since(&s, 20_000);
+        }
+        assert_eq!(
+            s.state().kind,
+            if working {
+                StateKind::Working
+            } else {
+                StateKind::Waiting
+            }
+        );
+        match s.input_at_prompt_after(b"hi there\r", Instant::now(), Duration::from_millis(20)) {
+            Ok(()) => {
+                assert_eq!(queued(&rx), vec![b"hi there".to_vec()]);
+                Ok(queued_by(&rx, 1).pop().unwrap())
+            }
+            Err(_) => {
+                assert!(queued(&rx).is_empty());
+                Err(s.busy_code().unwrap())
+            }
+        }
+    }
+
+    #[test]
+    fn a_working_claude_takes_a_send_with_enter() {
+        assert_eq!(
+            sent_key("claude-code", CLAUDE_WORKING, true),
+            Ok(b"\r".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_working_codex_takes_a_send_with_enter() {
+        let screen = include_bytes!("../profiles/screens/codex-working.ansi");
+        assert_eq!(sent_key("codex", screen, true), Ok(b"\r".to_vec()));
+    }
+
+    #[test]
+    fn an_unrecognised_idle_screen_takes_a_send() {
+        let screen = b"some unknown layout\r\nno prompt in sight\r\n";
+        assert_eq!(sent_key("claude-code", screen, false), Ok(b"\r".to_vec()));
+    }
+
+    #[test]
+    fn an_unknown_dialog_refuses_with_the_dialog_code() {
+        let screen = b"Pick one\r\n 1. Yes\r\n 2. No\r\nesc to cancel\r\n";
+        for profile in ["claude-code", "codex", "aider"] {
+            assert_eq!(sent_key(profile, screen, false), Err("dialog"), "{profile}");
+        }
+    }
+
+    #[test]
+    fn a_draft_in_the_claude_composer_refuses_with_the_draft_code() {
+        let screen = "done\r\n\r\n\u{276f} hello\r\n".as_bytes();
+        assert_eq!(sent_key("claude-code", screen, false), Err("draft"));
+    }
+
+    #[test]
+    fn the_model_picker_style_screen_without_markers_takes_a_send() {
+        let screen = b"/model picker\r\n  Opus\r\n";
+        assert_eq!(sent_key("claude-code", screen, false), Ok(b"\r".to_vec()));
+    }
+
+    #[test]
+    fn two_rapid_sends_are_serialized_so_their_keys_never_interleave() {
+        let (_t, s, rx) = lone_session();
+        s.feed(IDLE, true);
+        let mut seen = Vec::new();
+        let mut pull = |s: &Session| {
+            let g = lock(&s.shim);
+            let link = g.as_ref().unwrap();
+            while let Ok(Frame::Bin(b)) = rx.try_recv() {
+                input_left_link(
+                    &link.queued_bytes,
+                    &link.queued_frames,
+                    link.credit.as_ref(),
+                    b.data.len(),
+                );
+                seen.push(b.data.to_vec());
+            }
+        };
+        s.input_at_prompt_after(b"one\r", Instant::now(), Duration::from_millis(300))
+            .unwrap();
+        let err = s
+            .input_at_prompt_after(b"two\r", Instant::now(), Duration::from_millis(300))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Busy);
+        assert_eq!(s.busy_code(), Some("settling"));
+        thread::sleep(Duration::from_millis(600));
+        pull(&s);
+        s.input_at_prompt_after(b"two\r", Instant::now(), Duration::from_millis(20))
+            .unwrap();
+        thread::sleep(Duration::from_millis(200));
+        pull(&s);
+        assert_eq!(
+            seen,
+            vec![
+                b"one".to_vec(),
+                b"\r".to_vec(),
+                b"two".to_vec(),
+                b"\r".to_vec()
+            ]
+        );
+    }
+
+    #[test]
+    fn the_submit_key_is_held_when_a_dialog_opens_after_the_text() {
+        let (_t, s, rx) = lone_session();
+        s.feed(IDLE, true);
+        s.input_at_prompt_after(b"one\r", Instant::now(), Duration::from_millis(200))
+            .unwrap();
+        s.feed(
+            b"\r\nDo you want to proceed?\r\n > 1. Yes\r\n   2. No\r\n",
+            true,
+        );
+        thread::sleep(Duration::from_millis(500));
+        let mut seen = Vec::new();
+        while let Ok(Frame::Bin(b)) = rx.try_recv() {
+            seen.push(b.data.to_vec());
+        }
+        assert_eq!(seen, vec![b"one".to_vec()]);
+        assert!(lock(&s.inner).submit_pending.is_none());
+    }
+
+    #[test]
+    fn a_pending_submit_key_never_wedges_the_gate() {
+        let (_t, s, _rx) = lone_session();
+        s.feed(IDLE, true);
+        lock(&s.inner).submit_pending = Some(Instant::now());
+        assert!(!send_at_prompt(&s, b"x", Instant::now()));
+        assert_eq!(s.busy_code(), Some("settling"));
+        assert!(send_at_prompt(&s, b"x", settled()));
+    }
+
+    #[test]
+    fn a_failed_submit_key_still_clears_the_pending_marker() {
+        let (_t, s, rx) = lone_session();
+        s.feed(IDLE, true);
+        s.input_at_prompt_after(b"one\r", Instant::now(), Duration::from_millis(100))
+            .unwrap();
+        *lock(&s.shim) = None;
+        drop(rx);
+        thread::sleep(Duration::from_millis(400));
+        assert!(lock(&s.inner).submit_pending.is_none());
+    }
+
+    #[test]
+    fn aider_waits_while_working_and_takes_a_send_once_waiting() {
+        assert_eq!(sent_key("aider", b"some output\r\n", true), Err("midturn"));
+        assert_eq!(
+            sent_key("aider", b"some output\r\n", false),
+            Ok(b"\r".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_session_without_a_matcher_waits_only_while_working() {
+        for (working, want) in [(true, Err("midturn")), (false, Ok(b"\r".to_vec()))] {
+            let (_t, s, rx) = lone_session();
+            lock(&s.inner).matcher = None;
+            s.feed(b"plain output\r\n", true);
+            if !working {
+                waiting_since(&s, 20_000);
+            }
+            let got =
+                match s.input_at_prompt_after(b"x\r", Instant::now(), Duration::from_millis(20)) {
+                    Ok(()) => {
+                        queued(&rx);
+                        Ok(queued_by(&rx, 1).pop().unwrap())
+                    }
+                    Err(_) => Err(s.busy_code().unwrap()),
+                };
+            assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn the_routers_own_writes_never_look_like_foreign_input() {
+        let (_t, s, rx) = lone_session();
+        s.feed(IDLE, true);
+        s.input_at_prompt_after(b"one\r", Instant::now(), Duration::from_millis(20))
+            .unwrap();
+        thread::sleep(Duration::from_millis(300));
+        drain(&s, &rx);
+        s.input_at_prompt_after(b"two\r", Instant::now(), Duration::from_millis(20))
+            .unwrap();
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(s.foreign_gen(), 0);
+        assert!(s.input(b"x"));
+        assert_eq!(s.foreign_gen(), 1);
+    }
+
+    fn bottom_of(profile: &str, bytes: &[u8]) -> Vec<String> {
+        let _ = profile;
+        let mut screen = ScreenModel::new(40, 120, 100);
+        screen.feed(bytes);
+        screen.bottom_text_without_ghosts(usize::MAX)
+    }
+
+    #[test]
+    fn generic_dialog_markers_match_in_the_bottom_rows() {
+        for text in [
+            "pick one\r\n > 1. Yes\r\n   2. No\r\n",
+            "pick one\r\n \u{276f} 1) Yes\r\n   2) No\r\n",
+            "choose\r\n a) first\r\n \u{203a} b) second\r\n",
+            "Press esc to cancel\r\n",
+            "Enter to confirm\r\n",
+            "Enter to select\r\n",
+            "Enter to submit\r\n",
+            "Continue? [y/n]\r\n",
+            "Continue? (Y/n)\r\n",
+            "Overwrite? (Y)es/(N)o\r\n",
+            "Proceed, yes/no\r\n",
+            "Allow Bash(ls)?\r\n",
+            "Please APPROVE this\r\n",
+            "Do you want to continue\r\n",
+            "Enter your password:\r\n",
+            "Enter passphrase for key:\r\n",
+        ] {
+            assert!(
+                generic_dialog(bottom_rows(&bottom_of("x", text.as_bytes()))),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn generic_dialog_markers_ignore_idle_and_working_screens() {
+        for (profile, screen) in [
+            (
+                "claude",
+                &include_bytes!("../profiles/screens/claude-working.ansi")[..],
+            ),
+            (
+                "claude",
+                &include_bytes!("../profiles/screens/claude-suggestion.ansi")[..],
+            ),
+            ("claude", CLAUDE_WORKING),
+            ("claude", IDLE),
+            (
+                "codex",
+                &include_bytes!("../profiles/screens/codex-working.ansi")[..],
+            ),
+            (
+                "codex",
+                &include_bytes!("../profiles/screens/codex-placeholder.ansi")[..],
+            ),
+            (
+                "codex",
+                &include_bytes!("../profiles/screens/codex-idle-after-turn.ansi")[..],
+            ),
+        ] {
+            let lines = bottom_of(profile, screen);
+            assert!(!generic_dialog(bottom_rows(&lines)), "{lines:?}");
+        }
+        assert!(!generic_dialog(&["only 1. one numbered line".into()]));
+        assert!(!generic_dialog(&[
+            "Next steps:".into(),
+            "1. Run the tests".into(),
+            "2. Push the branch".into(),
+        ]));
+    }
+
+    #[test]
+    fn the_stuck_queue_line_names_the_message_gate_rule_and_scrubbed_bottom_rows() {
+        let (_t, s, _rx) = lone_session();
+        s.feed(
+            b"\r\n\r\nrunning in /home/u/proj and /opt/h/work\r\n> \r\n",
+            true,
+        );
+        waiting_since(&s, 20_000);
+        lock(&s.inner).last_busy = Some("input still queued");
+        let line = s
+            .stuck_queue_line("m1", 31_500, Some("prompt"), now_ms(), Some("/opt/h"))
+            .unwrap();
+        assert!(line.starts_with("chat queue: message m1 waited 31s at the front on session s1: why=prompt, gate=input still queued, detector=Waiting quiet=1000ms"));
+        assert!(line.contains("idle rule="));
+        assert!(line.contains("bottom rows: [\"running in ~/proj and ~/work\", \">\"]"));
+        assert!(!line.contains("/home/u") && !line.contains("/opt/h"));
+    }
+
+    #[test]
+    fn the_stuck_queue_line_is_logged_while_the_session_is_working_but_not_while_blocked() {
+        let (_t, s, _rx) = lone_session();
+        s.feed(b"busy output\r\n", true);
+        assert_eq!(s.state().kind, StateKind::Working);
+        let line = s
+            .stuck_queue_line("m1", 31_000, None, now_ms(), None)
+            .unwrap();
+        assert!(line.contains("on session s1") && line.contains("detector=Working"));
+        lock(&s.inner).fixed = Some(State {
+            kind: StateKind::Blocked,
+            since_ms: now_ms(),
+            detail: None,
+            exit_code: None,
+        });
+        assert!(s
+            .stuck_queue_line("m1", 31_000, None, now_ms(), None)
+            .is_none());
+    }
+
+    #[test]
+    fn home_prefixes_are_scrubbed_to_a_tilde() {
+        let s = |t, h| chat_api::scrub_home(t, h);
+        assert_eq!(
+            s("at /Users/alice/x and /home/bob/y", None),
+            "at ~/x and ~/y"
+        );
+        assert_eq!(s("at /srv/me/x", Some("/srv/me")), "at ~/x");
+        assert_eq!(s("at /x", Some("")), "at /x");
+        assert_eq!(s("at /x", Some("/")), "at /x");
+    }
+
+    fn waiting_since(s: &Session, ago_ms: u64) {
+        let t = now_ms() - ago_ms;
+        let mut i = lock(&s.inner);
+        i.det.on_output(t);
+        i.det.tick(t + 2000);
+    }
+
+    #[test]
+    fn an_idle_prompt_session_accepts_the_first_send_straight_away() {
+        let (_t, s, _rx) = lone_session();
+        s.feed(IDLE, true);
+        assert!(send_at_prompt(&s, b"hello\r", Instant::now()));
     }
 
     fn credit(rb: u64, rf: u64, qb: u64, qf: u64) -> InputCredit {
@@ -6343,13 +7834,6 @@ mod tests {
     }
 
     #[test]
-    fn a_send_at_the_prompt_is_refused_off_the_prompt() {
-        let (_t, s, _rx) = lone_session();
-        s.feed(b"working\r\n", true);
-        assert!(!send_at_prompt(&s, b"one\r", settled()));
-    }
-
-    #[test]
     fn a_send_at_the_prompt_is_refused_while_a_permission_dialog_is_showing() {
         let (_t, s, _rx) = lone_session();
         s.feed(
@@ -6529,6 +8013,17 @@ mod tests {
     }
 
     #[test]
+    fn a_spawn_card_unlocks_bypass_like_a_manual_run_but_only_with_the_tag() {
+        let (set, _) = ProfileSet::load(None);
+        let prof = set.get("claude-code").unwrap();
+        let mut req = plan_req("bypass", false);
+        assert!(plan_mode(prof, &req, &None, false, true, true).is_err());
+        req.spawn_card = Some("card_1".into());
+        let p = plan_mode(prof, &req, &None, false, true, true).unwrap();
+        assert!(p.bypass);
+    }
+
+    #[test]
     fn bypass_needs_a_verified_cloud_approval_unless_the_run_is_manual() {
         let none = plan_as("bypass", false, None, false, true, true)
             .err()
@@ -6566,6 +8061,169 @@ mod tests {
         let ok = plan("bypass", false, Some(Ok(())), true, true).unwrap();
         assert!(ok.bypass && ok.restricted && ok.mode.as_deref() == Some("bypass"));
         assert_eq!(ok.args, ["--permission-mode", "bypassPermissions"]);
+    }
+
+    fn link_req(mode: Option<&str>, no_sandbox: Option<&[(&str, &str)]>) -> RunCreateReq {
+        let mut req = plan_req(mode.unwrap_or("ask"), false);
+        req.agent_work = false;
+        req.origin = Some(Origin {
+            link: "laptop".into(),
+            generation: 1,
+        });
+        req.no_sandbox = no_sandbox.map(|env| tmgr_ipc::api::NoSandbox {
+            env: env
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        });
+        req
+    }
+
+    fn scope(rc: bool, bypass: bool, no_sandbox: bool) -> trust::LinkScope {
+        trust::LinkScope {
+            remote_control: rc,
+            allow_bypass: bypass,
+            allow_no_sandbox: no_sandbox,
+            ..trust::LinkScope::default()
+        }
+    }
+
+    const WANT_BYPASS: LinkWants = LinkWants {
+        bypass: true,
+        no_sandbox: false,
+    };
+    const WANT_NO_SANDBOX: LinkWants = LinkWants {
+        bypass: false,
+        no_sandbox: true,
+    };
+
+    #[test]
+    fn a_link_bypass_needs_remote_control_and_the_bypass_opt_in() {
+        for s in [
+            scope(false, false, false),
+            scope(true, false, true),
+            scope(false, true, false),
+        ] {
+            let e = check_link_privileges(&s, WANT_BYPASS).err().unwrap();
+            assert!(matches!(e.code, ErrorCode::Forbidden));
+            assert!(e.msg.contains("--allow-bypass on"), "{}", e.msg);
+        }
+        assert!(check_link_privileges(&scope(true, true, false), WANT_BYPASS).is_ok());
+    }
+
+    #[test]
+    fn a_link_no_sandbox_needs_remote_control_and_the_no_sandbox_opt_in() {
+        for s in [
+            scope(false, false, false),
+            scope(true, true, false),
+            scope(false, false, true),
+        ] {
+            let e = check_link_privileges(&s, WANT_NO_SANDBOX).err().unwrap();
+            assert!(matches!(e.code, ErrorCode::Forbidden));
+            assert!(e.msg.contains("--allow-no-sandbox on"), "{}", e.msg);
+        }
+        assert!(check_link_privileges(&scope(true, false, true), WANT_NO_SANDBOX).is_ok());
+    }
+
+    #[test]
+    fn an_unprivileged_link_run_needs_no_opt_in() {
+        assert!(check_link_privileges(&scope(false, false, false), LinkWants::default()).is_ok());
+    }
+
+    #[test]
+    fn the_bypass_opt_in_does_not_grant_no_sandbox_and_back() {
+        let both = LinkWants {
+            bypass: true,
+            no_sandbox: true,
+        };
+        assert!(check_link_privileges(&scope(true, true, false), both).is_err());
+        assert!(check_link_privileges(&scope(true, false, true), both).is_err());
+        assert!(check_link_privileges(&scope(true, true, true), both).is_ok());
+    }
+
+    #[test]
+    fn link_wants_follow_the_requested_mode_and_no_sandbox() {
+        assert_eq!(link_wants(&link_req(None, None)), LinkWants::default());
+        assert_eq!(link_wants(&link_req(Some("bypass"), None)), WANT_BYPASS);
+        assert_eq!(link_wants(&link_req(None, Some(&[]))), WANT_NO_SANDBOX);
+    }
+
+    #[test]
+    fn a_link_run_may_ask_for_no_sandbox_only_with_an_empty_env() {
+        assert!(check_no_sandbox_admission(&link_req(None, Some(&[])), false).is_ok());
+        let e = check_no_sandbox_admission(&link_req(None, Some(&[("PATH", "/x")])), false)
+            .err()
+            .unwrap();
+        assert!(matches!(e.code, ErrorCode::Forbidden));
+        assert!(
+            e.msg.contains("cannot pass its own environment"),
+            "{}",
+            e.msg
+        );
+    }
+
+    #[test]
+    fn no_sandbox_without_an_origin_stays_manual_only() {
+        let mut req = link_req(None, Some(&[]));
+        req.origin = None;
+        let e = check_no_sandbox_admission(&req, false).err().unwrap();
+        assert!(e.msg.contains("only for a manual run"), "{}", e.msg);
+        assert!(check_no_sandbox_admission(&req, true).is_ok());
+        assert!(check_no_sandbox_admission(&link_req(None, None), false).is_ok());
+    }
+
+    #[test]
+    fn a_spawn_card_admits_no_sandbox_and_the_audit_note_says_so() {
+        let mut req = plan_req("bypass", false);
+        req.agent_work = false;
+        req.no_sandbox = Some(Default::default());
+        let e = check_no_sandbox_admission(&req, false).err().unwrap();
+        assert!(matches!(e.code, ErrorCode::Forbidden));
+        req.spawn_card = Some("card_1".into());
+        assert!(check_no_sandbox_admission(&req, false).is_ok());
+        let (set, _) = ProfileSet::load(None);
+        let prof = set.get("claude-code").unwrap();
+        let plan = plan_mode(prof, &req, &None, false, false, true).unwrap();
+        assert_eq!(
+            agentwork::audit_note(plan.mode.as_deref(), req.no_sandbox.is_some(), None).as_deref(),
+            Some("mode: bypass, sandbox: off")
+        );
+    }
+
+    #[test]
+    fn a_link_run_plans_bypass_like_a_manual_one_and_other_clients_still_cannot() {
+        let (set, _) = ProfileSet::load(None);
+        let prof = set.get("claude-code").unwrap();
+        let link = link_req(Some("bypass"), None);
+        let p = plan_mode(prof, &link, &None, false, true, true).unwrap();
+        assert!(p.bypass && p.mode.as_deref() == Some("bypass"));
+        let mut unattended = link.clone();
+        unattended.unattended = true;
+        let p = plan_mode(prof, &unattended, &None, false, true, false).unwrap();
+        assert!(p.bypass && !p.restricted);
+        let mut plain = link;
+        plain.origin = None;
+        let e = plan_mode(prof, &plain, &None, false, true, true)
+            .err()
+            .unwrap();
+        assert!(matches!(e.code, ErrorCode::Forbidden), "{}", e.msg);
+    }
+
+    #[test]
+    fn an_empty_caller_env_gives_a_link_no_sandbox_run_the_runners_base_env() {
+        let base = vec![("PATH".to_string(), "/usr/bin".to_string())];
+        let env = sandbox::unsandboxed_env(
+            &std::collections::BTreeMap::new(),
+            &base,
+            Path::new("/home/u"),
+            "s_abcdefghij",
+            false,
+        )
+        .unwrap();
+        let env: BTreeMap<_, _> = env.into_iter().collect();
+        assert_eq!(env["PATH"], "/usr/bin");
+        assert_eq!(env["HOME"], "/home/u");
+        assert_eq!(env["TMGR_SESSION_ID"], "s_abcdefghij");
     }
 
     #[test]

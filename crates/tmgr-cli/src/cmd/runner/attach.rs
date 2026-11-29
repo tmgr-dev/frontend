@@ -1,7 +1,9 @@
+use super::attach_chat::{self, ChatSub};
 use super::attach_checkpoints;
 use super::attach_chip::{chipper, ChipJob, Opener, SystemOpener};
 use super::attach_clip::{clipboard_image, Clipboard, SystemClipboard};
 use super::attach_consent::Reads;
+use super::attach_device;
 use super::attach_export;
 use super::attach_git::{diff_pane_argv, git_worker, GitJob};
 use super::attach_goto::{
@@ -11,7 +13,7 @@ use super::attach_layouts;
 use super::attach_links::{split_local, view_id, LinkMsg};
 use super::attach_new::{
     self, cloud_ref, default_folder, dialog_for, execute_task, in_agent, installed_kinds,
-    kind_label, lookup_cloud_task, place_session, prepare_task, registers_shell, remote_start,
+    kind_label, lookup_cloud_task, place_session, prepare_remote, prepare_task, registers_shell,
     route, spawn_size, start_session, NewFlow, RemoteStart, Route, SpawnErr, TaskReview,
 };
 use super::attach_notes;
@@ -154,7 +156,7 @@ impl Drop for Guard {
 }
 
 #[allow(clippy::large_enum_variant)]
-enum Msg {
+pub(super) enum Msg {
     Stdin(Vec<u8>),
     StdinClosed,
     Server(ServerMsg),
@@ -179,6 +181,25 @@ enum Msg {
     Summary(Generated),
     Exported(std::result::Result<String, String>),
     NotesSent(std::result::Result<String, String>),
+    ChatRooms(std::result::Result<Vec<tmgr_ipc::chat::RoomInfo>, String>),
+    ChatMachines(Vec<(String, String)>),
+    ChatHistory {
+        room: tmgr_ipc::chat::RoomRef,
+        before: Option<String>,
+        result: std::result::Result<Vec<tmgr_ipc::chat::ChatMessage>, String>,
+    },
+    ChatSent {
+        room: tmgr_ipc::chat::RoomRef,
+        result: std::result::Result<tmgr_ipc::chat::ChatMessage, (bool, String)>,
+    },
+    ChatInjected {
+        room: tmgr_ipc::chat::RoomRef,
+        mention_id: String,
+        result: std::result::Result<(), String>,
+    },
+    ChatPush(Box<tmgr_ipc::chat::ChatMessage>),
+    ChatDown(String),
+    ChatReceipt(String),
     Pushed(std::result::Result<(), String>),
     Posted(std::result::Result<String, String>, Box<SummaryDraft>),
     Chips(HashMap<String, TaskChip>),
@@ -368,7 +389,11 @@ fn rows(list: &[SessionInfo]) -> Vec<SessionRow> {
     list.iter()
         .map(|s| SessionRow {
             id: s.id.clone(),
-            name: s.name.clone(),
+            name: if super::manager::is_unrestricted(s) {
+                format!("UNRESTRICTED manager: no sandbox, bypass | {}", s.name)
+            } else {
+                s.name.clone()
+            },
             state: s.state.clone(),
             age: short_age(now, s.state.since_ms),
             you: s.human_s,
@@ -389,6 +414,11 @@ struct App {
     scroll_mode: bool,
     writer: AttachWriter,
     human_time: bool,
+    chat_cap: bool,
+    chat_mention_cap: bool,
+    chat_sub: Option<ChatSub>,
+    device: Option<Arc<attach_device::Paired>>,
+    _device_poll: Option<attach_chat::DevicePoller>,
     window_focused: bool,
     focus_seen: bool,
     last_user: Instant,
@@ -645,6 +675,68 @@ impl App {
                 };
                 self.view.notes_sent(ok, &text);
                 self.notify(&text);
+            }
+            Msg::ChatMachines(labels) => {
+                if let Some(c) = self.view.chat.as_mut() {
+                    c.set_machine_labels(labels.into_iter().collect());
+                }
+            }
+            Msg::ChatRooms(result) => {
+                self.dirty = true;
+                let action = self.view.chat.as_mut().and_then(|c| match result {
+                    Ok(rooms) => c.set_rooms(rooms),
+                    Err(e) => {
+                        c.rooms_failed(&e);
+                        None
+                    }
+                });
+                self.chat_actions(action.into_iter().collect());
+            }
+            Msg::ChatHistory {
+                room,
+                before,
+                result,
+            } => {
+                self.dirty = true;
+                if let Some(c) = self.view.chat.as_mut() {
+                    let ok = result.is_ok();
+                    c.history(&room, before.as_deref(), result);
+                    if before.is_none() {
+                        c.history_done(&room, ok, now_ms());
+                    }
+                }
+            }
+            Msg::ChatSent { room, result } => {
+                self.dirty = true;
+                if let Some(c) = self.view.chat.as_mut() {
+                    c.sent(&room, result);
+                }
+            }
+            Msg::ChatInjected {
+                room,
+                mention_id,
+                result,
+            } => {
+                self.dirty = true;
+                if let Some(c) = self.view.chat.as_mut() {
+                    c.injected(&room, &mention_id, result);
+                }
+            }
+            Msg::ChatPush(message) => {
+                self.dirty = true;
+                if let Some(c) = self.view.chat.as_mut() {
+                    c.push(*message);
+                }
+            }
+            Msg::ChatDown(e) => {
+                self.dirty = true;
+                if self.view.chat.is_some() {
+                    self.notify(&format!("chat live updates stopped: {e}"));
+                }
+            }
+            Msg::ChatReceipt(note) => {
+                self.dirty = true;
+                self.notify(&note);
             }
             Msg::Pushed(result) => {
                 if let Err(e) = result {
@@ -1428,6 +1520,78 @@ impl App {
                 thread::spawn(move || {
                     let _ = tx.send(Msg::NotesSent(attach_notes::post_real(&task, &text)));
                 });
+            }
+        }
+    }
+
+    fn close_chat(&mut self) {
+        self.view.chat = None;
+        if let Some(sub) = self.chat_sub.take() {
+            sub.stop();
+        }
+    }
+
+    fn chat_command(&mut self) {
+        self.dirty = true;
+        if self.view.chat.is_some() {
+            return self.close_chat();
+        }
+        if !self.chat_cap {
+            self.view
+                .open_chat(tmgr_runner::attach::ChatState::unsupported());
+            return;
+        }
+        let state = tmgr_runner::attach::ChatState::new()
+            .with_mention_cap(self.chat_mention_cap)
+            .with_agent_session(std::env::var_os("TMGR_SESSION_ID").is_some())
+            .with_pair_hint(self.device.as_ref().is_none_or(|d| d.removed()));
+        self.view.open_chat(state);
+        self.chat_sub = Some(ChatSub::start(&self.cfg, self.tx.clone()));
+        attach_chat::load_rooms(self.cfg.clone(), self.tx.clone(), self.device.clone());
+    }
+
+    fn chat_actions(&mut self, actions: Vec<tmgr_runner::attach::ChatAction>) {
+        use tmgr_runner::attach::ChatAction;
+        self.dirty = true;
+        for action in actions {
+            match action {
+                ChatAction::Load { room, before } => {
+                    attach_chat::load_history(
+                        self.cfg.clone(),
+                        self.tx.clone(),
+                        room,
+                        before,
+                        self.device.clone(),
+                    );
+                }
+                ChatAction::Send {
+                    room,
+                    body,
+                    mention,
+                } => {
+                    attach_chat::send(
+                        self.cfg.clone(),
+                        self.tx.clone(),
+                        room,
+                        body,
+                        mention,
+                        self.device.clone(),
+                    );
+                }
+                ChatAction::Inject {
+                    room,
+                    mention_id,
+                    confirmed_risky,
+                } => {
+                    attach_chat::inject(
+                        self.cfg.clone(),
+                        self.tx.clone(),
+                        room,
+                        mention_id,
+                        confirmed_risky,
+                    );
+                }
+                ChatAction::Close => self.close_chat(),
             }
         }
     }
@@ -2279,18 +2443,25 @@ impl App {
         });
         let tx = self.tx.clone();
         thread::spawn(move || {
+            let mut req = req;
             let cloud = match cloud_ref(&req).map(lookup_cloud_task) {
                 Some(Ok(task)) => Ok(Some(task)),
                 Some(Err(e)) => Err(e),
                 None => Ok(None),
             };
             let result = cloud.and_then(|cloud| {
-                let mut start = remote_start(&req, cloud.as_ref())?;
+                let mut start = prepare_remote(
+                    &req,
+                    cloud.as_ref(),
+                    in_agent(),
+                    &mut crate::os_auth::authenticate,
+                )?;
                 if prompt.is_some() {
                     start.prompt = prompt;
                 }
                 Ok(start)
             });
+            req.pin = None;
             let _ = tx.send(Msg::RemotePrepared {
                 flow,
                 result,
@@ -2567,6 +2738,14 @@ impl App {
                 if let Some(action) = self.view.insert_notes_text(&data) {
                     self.notes_action(action);
                 }
+                self.dirty = true;
+            }
+            (Route::Chat, Action::Forward(data)) => {
+                let actions = self.view.edit_chat_at(&data, now_ms());
+                self.chat_actions(actions);
+            }
+            (Route::Chat, Action::Paste { data, .. } | Action::Drop(data)) => {
+                self.view.insert_chat_text(&data);
                 self.dirty = true;
             }
             (Route::Summary, Action::Forward(data) | Action::Paste { data, .. }) => {
@@ -3637,6 +3816,7 @@ impl App {
             bypass: false,
             no_sandbox: false,
             host: None,
+            pin: None,
         };
         let (cols, rows) = spawn_size(content, req.place);
         self.notify(&format!("starting {}...", sanitize_text(&t.name)));
@@ -3694,6 +3874,7 @@ impl App {
             bypass: false,
             no_sandbox: false,
             host: Some(link),
+            pin: None,
         };
         let prompt = Some(launch.prompt).filter(|p| !p.trim().is_empty());
         self.begin_remote_spawn(None, req, target, prompt);
@@ -3898,6 +4079,7 @@ impl App {
                 bypass: false,
                 no_sandbox: false,
                 host: None,
+                pin: None,
             };
             let mut run_req = req.clone();
             if registers_shell(&req) {
@@ -4394,6 +4576,9 @@ impl App {
                             }
                         }
                     }
+                    if cmd != Cmd::Chat {
+                        self.close_chat();
+                    }
                     if cmd != Cmd::Git {
                         self.view.git_open = false;
                     }
@@ -4453,6 +4638,7 @@ impl App {
                         Cmd::Summary => self.summary_command(),
                         Cmd::Export => self.export_command(),
                         Cmd::Notes => self.notes_command(),
+                        Cmd::Chat => self.chat_command(),
                         Cmd::Resume => {
                             if let Some(id) = self.view.focused_session().map(str::to_string) {
                                 self.request_resume(&id);
@@ -4526,6 +4712,10 @@ impl App {
         self.view.perm_clock(now_ms());
         if self.view.perm_tick() {
             self.dirty = true;
+        }
+        let polls = self.view.chat_poll(now_ms());
+        if !polls.is_empty() {
+            self.chat_actions(polls);
         }
         if self
             .send_enter
@@ -5023,6 +5213,16 @@ pub fn run_with(cfg: &RunnerConfig, initial: &str, mouse: bool, links: bool) -> 
         .caps
         .iter()
         .any(|c| c == caps::HUMAN_TIME_V1);
+    let chat_cap = attach_client
+        .welcome()
+        .caps
+        .iter()
+        .any(|c| c == caps::CHAT_V1);
+    let chat_mention_cap = attach_client
+        .welcome()
+        .caps
+        .iter()
+        .any(|c| c == caps::CHAT_MENTION_V1);
     let (reader, writer) = attach_client
         .attach(&split_local(view.panes()))
         .map_err(rerr)?
@@ -5188,6 +5388,10 @@ pub fn run_with(cfg: &RunnerConfig, initial: &str, mouse: bool, links: bool) -> 
     thread::spawn(move || answerer(perm_cfg, perm_rx, perm_out));
     let poll = thread::spawn(move || poller(ctl, tx, prefs_rx));
 
+    let device = attach_chat::open_device();
+    let device_poll = device
+        .clone()
+        .map(|d| attach_chat::DevicePoller::start(d, cfg.clone(), app_tx.clone()));
     let mut app = App {
         watched: Some(view.panes().to_vec()),
         shell_ids: list
@@ -5211,6 +5415,11 @@ pub fn run_with(cfg: &RunnerConfig, initial: &str, mouse: bool, links: bool) -> 
         scroll_mode: false,
         writer,
         human_time,
+        chat_cap,
+        chat_mention_cap,
+        chat_sub: None,
+        device,
+        _device_poll: device_poll,
         window_focused: true,
         focus_seen: false,
         last_user: Instant::now(),
@@ -5703,6 +5912,7 @@ mod tests {
 
     fn info(id: &str) -> SessionInfo {
         SessionInfo {
+            manager: false,
             agent_session_id: None,
             limit: None,
             handoff_from: None,
@@ -5797,6 +6007,17 @@ mod tests {
             ..info("s1")
         }])
         .remove(0)
+    }
+
+    #[test]
+    fn an_unrestricted_manager_row_carries_a_visible_marker() {
+        let mut m = info("m1");
+        m.manager = true;
+        assert_eq!(rows(std::slice::from_ref(&m))[0].name, "m1");
+        m.no_sandbox = true;
+        assert!(rows(&[m])[0]
+            .name
+            .starts_with("UNRESTRICTED manager: no sandbox, bypass"));
     }
 
     #[test]
@@ -6007,6 +6228,7 @@ mod tests {
                 bypass: false,
                 no_sandbox: false,
                 host: None,
+                pin: None,
             },
             target: "a".into(),
         })
@@ -6233,6 +6455,7 @@ mod tests {
                 bypass: false,
                 no_sandbox: false,
                 host: None,
+                pin: None,
             },
             target: "a".into(),
         })
@@ -6363,6 +6586,7 @@ mod tests {
                 bypass: false,
                 no_sandbox: false,
                 host: None,
+                pin: None,
             },
             target: "a".into(),
         };
@@ -6499,6 +6723,7 @@ mod tests {
             bypass: true,
             no_sandbox: true,
             host: None,
+            pin: None,
         }
     }
 

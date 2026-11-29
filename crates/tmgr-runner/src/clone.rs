@@ -281,7 +281,7 @@ fn clear_errno() {
     };
 }
 
-fn entries(dir: &File) -> std::io::Result<Vec<(std::ffi::CString, u8)>> {
+pub(crate) fn entries(dir: &File) -> std::io::Result<Vec<(std::ffi::CString, u8)>> {
     let fd = dir.as_raw_fd();
     let dup = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
     if dup < 0 {
@@ -315,7 +315,7 @@ fn entries(dir: &File) -> std::io::Result<Vec<(std::ffi::CString, u8)>> {
     Ok(out)
 }
 
-fn gone(e: &std::io::Error) -> bool {
+pub(crate) fn gone(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::NotFound
         || matches!(e.raw_os_error(), Some(n) if n == libc::ELOOP || n == libc::ENOTDIR)
 }
@@ -355,6 +355,8 @@ fn shares_files(dir: File, depth: u32) -> std::io::Result<bool> {
 
 const WALK_ENTRIES: usize = 1_000_000;
 const WALK_DEPTH: u32 = 64;
+const NO_SANDBOX_HOW: &str =
+    "needs the PIN; on a follower: `tmgr link scope <leader> --allow-no-sandbox on`";
 
 enum Stop {
     Shared(PathBuf),
@@ -417,10 +419,22 @@ fn walk_stores(dir: File, path: &Path, depth: u32, left: &mut usize) -> Result<(
 
 /// Refuses a folder with git object files that are also linked from elsewhere: a sandboxed session could change them there.
 pub fn check_stores(cwd: &Dir) -> Result<(), Refusal> {
-    check_stores_within(cwd, WALK_ENTRIES)
+    check_stores_within(cwd, WALK_ENTRIES, true)
 }
 
-fn check_stores_within(cwd: &Dir, budget: usize) -> Result<(), Refusal> {
+pub fn check_stores_for_manager(cwd: &Dir) -> Result<(), Refusal> {
+    check_stores_within(cwd, WALK_ENTRIES, false)
+}
+
+fn alternative(no_sandbox_ok: bool) -> String {
+    if no_sandbox_ok {
+        format!("start with --no-sandbox ({NO_SANDBOX_HOW})")
+    } else {
+        "start the manager in another folder with --cwd <folder>".to_string()
+    }
+}
+
+fn check_stores_within(cwd: &Dir, budget: usize, no_sandbox_ok: bool) -> Result<(), Refusal> {
     let refused = |m: String| (ErrorCode::InvalidParams, m);
     let own = open_at(cwd.raw_fd(), ".", DIR).map_err(|_| {
         refused(format!(
@@ -432,10 +446,12 @@ fn check_stores_within(cwd: &Dir, budget: usize) -> Result<(), Refusal> {
     match walk_stores(own, &cwd.path, 0, &mut left) {
         Ok(()) => Ok(()),
         Err(Stop::Shared(p)) => Err(refused(format!(
-            "{} has object files that are also linked from another place, so a sandboxed session could change them there; \
-             run `git gc --prune=now` and then `git commit-graph write --reachable` in it (this does not clear a pack marked with a .keep file); \
-             if it is still refused, re-clone the repository with `git clone --no-local <repository> <new folder>` (uncommitted changes and stashes are not carried over). \
-             tmgr leaves the folder as it is",
+            "git object files are also linked from another place, so a sandboxed session could change them there; \
+             run `git gc --prune=now` and `git commit-graph write --reachable` in the repository, \
+             or re-clone with `git clone --no-local <repository> <new folder>` (uncommitted changes and stashes are not carried over), \
+             or run `tmgr runner objects allow <folder>` on the follower (needs the PIN), \
+             or {}; store: {}",
+            alternative(no_sandbox_ok),
             p.display()
         ))),
         Err(Stop::Unchecked(p)) => Err(refused(format!(
@@ -443,8 +459,13 @@ fn check_stores_within(cwd: &Dir, budget: usize) -> Result<(), Refusal> {
             p.display()
         ))),
         Err(Stop::Budget) => Err(refused(format!(
-            "{} is too large to check for shared git object files; start the session in a smaller folder",
-            cwd.path.display()
+            "{} is too large to check for shared git object files; start the session in a smaller folder{}",
+            cwd.path.display(),
+            if no_sandbox_ok {
+                format!(", run `tmgr runner objects allow <folder>` on the follower (needs the PIN), or start with --no-sandbox ({NO_SANDBOX_HOW})")
+            } else {
+                " with --cwd <folder>, or run `tmgr runner objects allow <folder>` on the follower (needs the PIN)".to_string()
+            }
         ))),
     }
 }
@@ -1109,6 +1130,13 @@ mod tests {
         assert_eq!(code, ErrorCode::InvalidParams);
         assert!(msg.contains(dest.to_str().unwrap()), "{msg}");
         assert!(msg.contains("git clone --no-local"), "{msg}");
+        assert!(msg.contains("--no-sandbox"), "{msg}");
+        assert!(msg.contains("--allow-no-sandbox on"), "{msg}");
+        assert!(msg.contains("tmgr runner objects allow <folder>"), "{msg}");
+        assert!(
+            msg.find("objects allow") < msg.find(dest.to_str().unwrap()),
+            "{msg}"
+        );
         assert!(linked_files(&dest) > 0);
     }
 
@@ -1350,7 +1378,7 @@ mod tests {
         for i in 0..10 {
             std::fs::write(folder.join(format!("f{i}")), "").unwrap();
         }
-        let err = check_stores_within(&open_path(folder.clone()).unwrap(), 5)
+        let err = check_stores_within(&open_path(folder.clone()).unwrap(), 5, true)
             .unwrap_err()
             .1;
         assert!(err.contains("too large"), "{err}");
@@ -1362,5 +1390,28 @@ mod tests {
         if !readable {
             assert!(result.unwrap_err().1.contains("cannot be checked"));
         }
+    }
+
+    #[test]
+    fn a_folder_over_the_budget_names_the_no_sandbox_way_out() {
+        let (_tmp, _root, repo) = fixture();
+        let msg = check_stores_within(&open_path(repo).unwrap(), 0, true)
+            .unwrap_err()
+            .1;
+        assert!(msg.contains("too large to check"), "{msg}");
+        assert!(msg.contains("tmgr runner objects allow <folder>"), "{msg}");
+        assert!(msg.contains("--no-sandbox"), "{msg}");
+        assert!(msg.contains("--allow-no-sandbox on"), "{msg}");
+    }
+
+    #[test]
+    fn the_manager_refusal_never_offers_no_sandbox() {
+        let (_tmp, _root, repo) = fixture();
+        let msg = check_stores_within(&open_path(repo).unwrap(), 0, false)
+            .unwrap_err()
+            .1;
+        assert!(msg.contains("too large to check"), "{msg}");
+        assert!(msg.contains("--cwd"), "{msg}");
+        assert!(!msg.contains("--no-sandbox"), "{msg}");
     }
 }

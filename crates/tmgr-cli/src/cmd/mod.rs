@@ -6,6 +6,8 @@ pub mod auth;
 #[cfg(feature = "runner")]
 pub mod autopilot;
 pub mod board;
+#[cfg(feature = "runner")]
+pub mod chat;
 pub mod config;
 #[cfg(unix)]
 pub mod decisions;
@@ -16,6 +18,8 @@ pub mod hook;
 pub mod hookinstall;
 pub mod init;
 pub mod link;
+#[cfg(feature = "runner")]
+pub mod link_enroll;
 pub mod log;
 pub mod mcp;
 pub mod note;
@@ -24,6 +28,7 @@ pub mod notifyenv;
 pub mod page;
 pub mod project;
 pub mod prompt;
+pub mod propose;
 #[cfg(feature = "runner")]
 pub mod questions;
 #[cfg(feature = "runner")]

@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use tmgr_ipc::api::{Attr, Color, Line, Modes, Snapshot, Span, BOLD};
 use tmgr_ipc::api::{MouseEncoding, MouseLevel, MouseMode, State, StateKind};
 
+mod chat;
+mod chat_mention;
 mod checkpoints;
 
 fn forward(b: &[u8]) -> Action {
@@ -2277,10 +2279,10 @@ fn wide_right_split_still_resizes_on_the_horizontal_axis() {
 }
 
 #[test]
-fn help_shows_the_mouse_section_at_36_rows() {
+fn help_shows_the_mouse_section_at_37_rows() {
     let mut v = two_pane(140);
     v.help = true;
-    let text = draw(&v, &screens(), 140, 36);
+    let text = draw(&v, &screens(), 140, 37);
     assert!(text.contains("pick a tab, a session or a pane"));
     assert!(text.contains("select + copy"));
     assert!(text.contains("? again closes this box"));
@@ -9388,6 +9390,13 @@ fn snapshot_remote_pane_title_and_placeholder() {
     let out = draw(&v, &screens(), 140, 22);
     assert!(out.contains("lab's host key changed - check tmgr link"));
     assert_eq!(v.machine_label("lab"), "lab · host key changed");
+    assert!(v.machine_dimmed("lab"));
+    v.machines[1].state = MachineState::Refused("audit log unavailable".into());
+    assert!(draw(&v, &screens(), 140, 22).contains("lab refused: audit log unavailable"));
+    assert_eq!(
+        v.machine_label("lab"),
+        "lab · refused: audit log unavailable"
+    );
     assert!(v.machine_dimmed("lab"));
 }
 

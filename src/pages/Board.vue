@@ -85,6 +85,8 @@
 										<FiltersBoard
 											v-if="workspaceUsers.length"
 											:workspaceUsers="workspaceUsers"
+											:workspace-id="workspaceId"
+											@apply-view="syncBoardFilters"
 											:persona-options="assignablePersonas"
 											:categories="categories"
 											:chosen-user.sync="chosenUser"
@@ -133,7 +135,8 @@
 								<Transition name="bounce-right-fade">
 									<Modal
 										v-if="isFiltersModalShown"
-										modal-class="p-6 w-96"
+										preserve-url
+										modal-class="max-h-[90dvh] w-96 overflow-y-auto p-6"
 										close-on-bg-click
 										@close="isFiltersModalShown = false"
 									>
@@ -152,6 +155,8 @@
 													<FiltersBoard
 														v-if="workspaceUsers.length"
 														:workspaceUsers="workspaceUsers"
+														:workspace-id="workspaceId"
+														@apply-view="syncBoardFilters"
 														:persona-options="assignablePersonas"
 														:categories="categories"
 														:chosen-user.sync="chosenUser"
@@ -219,7 +224,12 @@
 									:columns-count="columns.length || 4"
 								/>
 
-								<div v-show="tasksLoaded" class="board-container">
+								<div
+									v-show="tasksLoaded"
+									ref="boardFocus"
+									tabindex="-1"
+									class="board-container"
+								>
 									<div class="w-fit pl-4" ref="cont1">
 										<Draggable
 											ref="cont2"
@@ -318,7 +328,7 @@
 																	>
 																		<button
 																			data-tour="board.add-in-column"
-																			class="flex h-5 w-5 items-center justify-center rounded text-ink-subtle opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface-hover hover:text-ink focus-visible:opacity-100"
+																			class="flex h-5 w-5 items-center justify-center rounded text-ink-subtle opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface-hover hover:text-ink focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
 																			@click="openTaskModal(column)"
 																		>
 																			<span class="material-icons text-base"
@@ -434,7 +444,7 @@
 																item-key="id"
 																@end="onEnd"
 																:disabled="false"
-																:sort="!prioritySortActive"
+																:sort="cardsReorderable"
 																:data-status="column.status.id"
 																data-tour="board.column"
 																:data-column-id="column.status.id"
@@ -450,6 +460,8 @@
 																		:enabled="column.tasks.length > 100"
 																		:task="task"
 																		:statuses="statuses"
+																		:can-reorder="cardsReorderable"
+																		:column-status-id="column.status.id"
 																		:class="[
 																			'my-5',
 																			{
@@ -458,7 +470,7 @@
 																		]"
 																		:data-task-id="task.id"
 																		v-bind="cardHandlers(task)"
-																		@task-archived="updateSingleTaskInBoard"
+																		@archive-confirmed="archiveConfirmed"
 																	/>
 																</template>
 																<template #footer>
@@ -600,8 +612,8 @@
 														:options="statusTypes"
 														v-model="statusType"
 														:errors="errors.type"
-														label-key="name"
-														value-key="name"
+														label-key="label"
+														value-key="value"
 													/>
 												</label>
 												<div
@@ -818,12 +830,19 @@
 							@onCancel="confirm = undefined"
 						/>
 					</Transition>
+					<BoardOutcomeDialog
+						v-if="outcomeQueue.length && outcomeScope === outcomeQueue[0].scope"
+						:key="outcomeQueue[0].sequence"
+						:task="outcomeQueue[0]"
+						@dismiss="dismissOutcome"
+					/>
 				</template>
 			</BaseLayout>
 		</FeatureGate>
 	</div>
 </template>
 <script>
+	import BoardOutcomeDialog from '@/components/board/BoardOutcomeDialog.vue';
 	import Modal from '@/components/Modal.vue';
 	import { Button } from '@/components/ui/button';
 	import Draggable from 'vuedraggable';
@@ -845,7 +864,7 @@
 		updateTaskOrders,
 		updateTaskStatus,
 	} from '@/actions/tmgr/tasks';
-	import { getUser, updateUser } from '@/actions/tmgr/user';
+	import { getUser, getUserSettings, updateUser } from '@/actions/tmgr/user';
 	import {
 		getWorkspaceMembers,
 		getWorkspaces,
@@ -896,6 +915,13 @@
 		removeRealtimeTask,
 		resyncPagedColumns,
 	} from '@/utils/boardColumnPaging';
+	import {
+		canReorderCards,
+		isSubsetFiltered,
+		unpagedDropSave,
+	} from '@/utils/boardDropPlan';
+	import { isLocalWorkspaceId } from '@/local/classify';
+	import { boardViewQuery, withBoardView } from '@/utils/boardViewQuery';
 	import { boardTaskCounts } from '@/utils/boardSummary';
 	import { currentLocale, t } from '@/i18n';
 	import { hexToHsl, hslToHex } from '@/utils/colors';
@@ -917,6 +943,7 @@
 			return { pluginBadges: this.pluginBadgeFeed.badges };
 		},
 		components: {
+			BoardOutcomeDialog,
 			BreadcrumbItem,
 			BreadcrumbLink,
 			FilterIcon,
@@ -1009,12 +1036,6 @@
 			},
 			isShowColorPicker: false,
 			colorTouched: false,
-			statusTypes: [
-				{ id: 1, name: 'active' },
-				{ id: 2, name: 'hidden' },
-				{ id: 3, name: 'archived' },
-				{ id: 4, name: 'completed' },
-			],
 			confirm: null,
 			tasks: [],
 			isFiltersModalShown: false,
@@ -1029,11 +1050,19 @@
 			boardError: '',
 			boardReady: false,
 			dragSaveQueue: Promise.resolve(),
+			outcomeQueue: [],
+			outcomeSequence: 0,
 			pendingMoveIds: markRaw(new Set()),
+			menuMoveIds: markRaw(new Set()),
+			loadedSubset: false,
+			loadedSorted: false,
 			dirtyStatusIds: markRaw(new Set()),
+			unpagedRefreshSequence: 0,
 			realtimeBuffer: markRaw(createRealtimeBuffer()),
 			boardInstanceId: `board-${Date.now()}-${Math.random().toString(36).slice(2)}`,
 			totalsTimer: null,
+			listTopObserver: null,
+			listTopFrame: 0,
 			boardInitializing: false,
 			boardDisposed: false,
 			boardLoader: null,
@@ -1047,6 +1076,9 @@
 		}),
 
 		watch: {
+			outcomeScope() {
+				this.outcomeQueue = [];
+			},
 			pluginBadgeKey() {
 				this.pluginBadgeFeed.update(
 					this.columns.flatMap((column) => column.tasks),
@@ -1119,6 +1151,56 @@
 			},
 		},
 		computed: {
+			boardScopeActive() {
+				const code = this.$route.params.workspace_code;
+				return (
+					this.boardReady &&
+					!this.boardDisposed &&
+					!!this.workspaceId &&
+					Number(this.$store.getters.currentWorkspaceId) === this.workspaceId &&
+					(!code ||
+						this.workspacesData.some(
+							(item) => item.id === this.workspaceId && item.code === code,
+						))
+				);
+			},
+			statusTypes() {
+				return ['active', 'hidden', 'archived', 'completed'].map((value) => ({
+					value,
+					label: this.$t('board.boardPage.statusForm.types.' + value),
+				}));
+			},
+			outcomeScope() {
+				const { user, sessionGeneration } = this.$store.state;
+				const workspace = Number(this.$store.getters.currentWorkspaceId);
+				if (
+					!user?.id ||
+					!workspace ||
+					workspace !== Number(this.workspaceId) ||
+					!this.showSurface('comments.composer') ||
+					!this.$store.state.userSettings?.askForBoardOutcome
+				)
+					return '';
+				return JSON.stringify([
+					sessionGeneration,
+					user.id,
+					workspace,
+					this.$route.params.workspace_code,
+				]);
+			},
+			dropPlanState() {
+				return {
+					sorted: this.loadedSorted || this.prioritySortActive,
+					subset:
+						this.loadedSubset || isSubsetFiltered(this.$store.state.filter),
+					local:
+						!!this.$store.getters.isLocalOnly ||
+						isLocalWorkspaceId(this.workspaceId),
+				};
+			},
+			cardsReorderable() {
+				return canReorderCards(this.dropPlanState);
+			},
 			prioritySortActive() {
 				return this.$store.state.filter.prioritySort;
 			},
@@ -1194,6 +1276,89 @@
 			},
 		},
 		methods: {
+			offerOutcome(task, source, target, scope) {
+				if (
+					!scope ||
+					this.boardDisposed ||
+					scope !== this.outcomeScope ||
+					source === target
+				)
+					return;
+				const from = this.statuses.find((s) => s.id === source);
+				const to = this.statuses.find((s) => s.id === target);
+				const closed = (status) =>
+					['completed', 'archived'].includes(status?.type);
+				if (from && !closed(from) && closed(to))
+					this.outcomeQueue.push({
+						id: task.id,
+						title: task.title,
+						scope,
+						sequence: ++this.outcomeSequence,
+						workspaceId: this.workspaceId,
+					});
+			},
+			async archiveConfirmed(task, source) {
+				if (this.menuMoveIds.has(task.id) || this.pendingMoveIds.has(task.id))
+					return;
+				const target = this.statuses.find(
+					(status) => status.type === 'archived',
+				);
+				if (!target) {
+					this.toast({
+						title: t('tasks.boardCard.archiveStatusMissing'),
+						description: t('tasks.boardCard.archiveStatusMissingHint'),
+						variant: 'destructive',
+					});
+					return;
+				}
+				const scope = this.outcomeScope;
+				const boardWorkspace = this.workspaceId;
+				const generation = this.$store.state.sessionGeneration;
+				this.menuMoveIds.add(task.id);
+				try {
+					const saved = await updateTaskStatus(task.id, target.id);
+					if (
+						this.boardDisposed ||
+						generation !== this.$store.state.sessionGeneration ||
+						Number(this.$store.getters.currentWorkspaceId) !== boardWorkspace
+					)
+						return;
+					this.updateSingleTaskInBoard({
+						...task,
+						...saved,
+						status_id: target.id,
+					});
+					this.offerOutcome(task, source, target.id, scope);
+				} catch {
+					this.toast({
+						title: t('tasks.boardCard.archiveFailed'),
+						description: t('tasks.boardCard.tryAgain'),
+						variant: 'destructive',
+					});
+				} finally {
+					this.menuMoveIds.delete(task.id);
+				}
+			},
+			dismissOutcome(sequence, posted = false) {
+				const outcome = this.outcomeQueue[0];
+				if (outcome?.sequence !== sequence) return;
+				this.outcomeQueue.shift();
+				if (posted) {
+					const task = this.boardTasks.find((card) => card.id === outcome.id);
+					if (task)
+						task.comments_count = (Number(task.comments_count) || 0) + 1;
+				}
+				if (!this.outcomeQueue.length)
+					this.$nextTick(() => {
+						const card = this.$refs.boardFocus?.querySelector(
+							`[data-task-id="${outcome.id}"]`,
+						);
+						const focus =
+							card?.getClientRects().length &&
+							card.querySelector('[data-card-menu]');
+						(focus || this.$refs.boardFocus)?.focus();
+					});
+			},
 			toggleBoardFilter(key) {
 				this.boardFilterToggles = {
 					...this.boardFilterToggles,
@@ -1213,15 +1378,30 @@
 				);
 			},
 			updateSingleTaskInBoard(updatedTask) {
-				const affected = new Set(
-					this.columns
-						.filter(
-							(column) =>
-								column.status.id === updatedTask.status_id ||
-								column.tasks.some((task) => task.id === updatedTask.id),
-						)
-						.map((column) => column.status.id),
+				if (!this.boardScopeActive) return;
+				const affectedColumns = this.columns.filter(
+					(column) =>
+						column.status.id === updatedTask.status_id ||
+						column.tasks.some((task) => task.id === updatedTask.id),
 				);
+				if (isSubsetFiltered(this.$store.state.filter)) {
+					const target = updatedTask.status_id;
+					if (target != null && !this.pendingMoveIds.has(updatedTask.id)) {
+						for (const column of affectedColumns) {
+							if (column.status.id !== target)
+								column.tasks = column.tasks.filter(
+									(task) => task.id !== updatedTask.id,
+								);
+						}
+					}
+					const ids = affectedColumns.map((column) => column.status.id);
+					if (ids.length)
+						void this.refreshFilteredWindows([
+							...ids.filter((id) => id !== target),
+							...ids.filter((id) => id === target),
+						]);
+					return;
+				}
 				if (
 					this.pendingMoveIds.size &&
 					!this.pendingMoveIds.has(updatedTask.id)
@@ -1244,6 +1424,9 @@
 					return;
 				}
 				if (patch === 'ignored') return;
+				const affected = new Set(
+					affectedColumns.map((column) => column.status.id),
+				);
 				if (this.prioritySortActive) this.sortColumnsByPriority(affected);
 				this.refreshColumnSummaries(affected);
 			},
@@ -1265,8 +1448,11 @@
 				this.scheduleTotalsRefresh();
 			},
 			fetchKeysetPage(statusId, cursor, limit) {
+				if (!this.boardScopeActive) throw new Error('Board workspace changed');
 				const filter = this.$store.state.filter;
 				const params = { limit, fields: 'card' };
+				if (isLocalWorkspaceId(this.workspaceId))
+					params.workspace_id = this.workspaceId;
 				if (cursor) params.cursor = cursor;
 				if (filter.searchText) params.search = filter.searchText;
 				if (filter.selectedCategory)
@@ -1300,6 +1486,43 @@
 				for (const id of statusIds)
 					if (id != null) this.dirtyStatusIds.add(Number(id));
 			},
+			async refreshFilteredWindows(ids) {
+				if (!this.boardScopeActive) return;
+				if (!this.columns.some((column) => column.paging)) {
+					this.boardLoader?.schedule();
+					return;
+				}
+				for (const id of ids) {
+					if (!this.boardScopeActive) return;
+					if (this.pendingMoveIds.size) this.markDirty(id);
+					else await this.refreshFilteredColumn(id);
+				}
+			},
+			async refreshFilteredColumn(id) {
+				const column = this.findColumn(id);
+				if (!column || !this.boardScopeActive) return;
+				if (column.paging) return this.reloadColumnWindow(id);
+				const request = ++this.unpagedRefreshSequence;
+				column.unpagedRefresh = request;
+				const filter = {
+					...this.$store.state.filter,
+					myUserId: this.$store.state.user?.id,
+				};
+				try {
+					const tasks = await this.fetchUnpagedTasks(id, filter);
+					if (
+						this.boardScopeActive &&
+						column === this.findColumn(id) &&
+						column.unpagedRefresh === request
+					) {
+						column.tasks = filterBoardTasks(tasks, filter);
+						this.refreshColumnSummaries(new Set([id]));
+					}
+				} catch {
+					if (this.boardScopeActive)
+						this.boardError = t('board.boardPage.errors.refreshColumn');
+				}
+			},
 			reloadOrMark(statusId) {
 				if (this.pendingMoveIds.size) this.markDirty(statusId);
 				else void this.reloadColumnWindow(Number(statusId));
@@ -1307,7 +1530,7 @@
 			async flushDirtyColumns() {
 				const ids = [...this.dirtyStatusIds];
 				this.dirtyStatusIds.clear();
-				for (const id of ids) await this.reloadColumnWindow(id);
+				for (const id of ids) await this.refreshFilteredColumn(id);
 			},
 			async loadMoreTasks(column) {
 				try {
@@ -1591,7 +1814,8 @@
 			openTaskModal(column) {
 				this.$store.commit('setShowCreatingTaskModal', column.status.id);
 			},
-			async onEnd({ to, from, item }) {
+			async onEnd({ to, from, item, oldIndex, newIndex }) {
+				if (from === to && oldIndex === newIndex) return;
 				const status = Number(to.dataset.status);
 				const sourceStatus = Number(from.dataset.status);
 				const id = Number(item.dataset.taskId);
@@ -1618,23 +1842,53 @@
 				}
 				if (sorted && target)
 					this.sortColumnsByPriority(new Set([target.status.id]));
+				const plan = unpagedDropSave(this.dropPlanState);
+				const visible = target
+					? target.tasks.filter(
+							(t) => t.id === id || this.taskMatchesBoardFilters(t),
+						)
+					: [];
+				const index = visible.findIndex((t) => t.id === id);
+				const placement =
+					plan === 'move' && index !== -1 ? placementAt(visible, index) : null;
+				this.refreshColumnSummaries(new Set([sourceStatus, status]));
 				const dropOrder = (statusId) =>
-					sorted ? null : this.findColumn(statusId)?.tasks.slice();
+					plan === 'orders' ? this.findColumn(statusId)?.tasks.slice() : null;
 				const targetTasks = dropOrder(status);
 				const sourceTasks = sourceStatus !== status && dropOrder(sourceStatus);
+				const scope = this.outcomeScope;
+				let moveFailed = false;
 				this.dragSaveQueue = this.dragSaveQueue
 					.then(async () => {
-						if (sourceStatus !== status) await updateTaskStatus(id, status);
+						if (placement) {
+							await moveTask(
+								id,
+								{ status_id: status, ...placement },
+								this.boardInstanceId,
+							);
+							task.status_id = status;
+							this.offerOutcome(task, sourceStatus, status, scope);
+							return;
+						}
+						if (sourceStatus !== status) {
+							await updateTaskStatus(id, status);
+							this.offerOutcome(task, sourceStatus, status, scope);
+						}
 						task.status_id = status;
 						if (targetTasks) await this.saveOrders(targetTasks);
 						if (sourceTasks) await this.saveOrders(sourceTasks);
 					})
 					.catch(() => {
-						this.boardError = t('board.boardPage.errors.saveOrder');
+						if (placement) moveFailed = true;
+						else this.boardError = t('board.boardPage.errors.saveOrder');
 					});
 				await this.dragSaveQueue;
+				if (moveFailed) await this.reloadAfterFailedMove();
+				else if (plan === 'status' && this.dropPlanState.local)
+					await this.loadTasks();
 			},
 			async moveCardKeyset(task, sourceStatus, targetStatus, placement) {
+				const scope = this.outcomeScope;
 				const id = task.id;
 				beginOwnMove(
 					this.columns,
@@ -1650,15 +1904,19 @@
 							sourceStatus,
 							targetStatus,
 							pending: this.pendingMoveIds,
-							send: () =>
-								moveTask(
+							send: async () => {
+								const result = await moveTask(
 									id,
 									{ status_id: targetStatus, ...placement },
 									this.boardInstanceId,
-								),
+								);
+								this.offerOutcome(task, sourceStatus, targetStatus, scope);
+								return result;
+							},
 							fetchPage: this.fetchKeysetPage,
 							limit: BOARD_PAGE_SIZE,
 						});
+
 						if (!result.ok && result.error?.response?.status !== 409)
 							this.boardError = t('board.boardPage.errors.moveRefreshed');
 						if (this.pendingMoveIds.size === 0) await this.flushDirtyColumns();
@@ -1706,6 +1964,8 @@
 					handlers = {
 						onMoveToTop: () => this.handleMoveToTop(task, columnOf()),
 						onMoveToBottom: () => this.handleMoveToBottom(task, columnOf()),
+						onMoveToStatus: (statusId, keyboard) =>
+							this.handleMoveToStatus(task, columnOf(), statusId, keyboard),
 						onTaskDeleted: () => this.removeTaskFromBoard(task.id),
 					};
 					this.cardHandlerCache.set(task, handlers);
@@ -1713,9 +1973,10 @@
 				return handlers;
 			},
 			async handleMoveToTop(task, column) {
-				if (this.prioritySortActive) return;
+				if (!this.cardsReorderable) return;
 				const taskIndex = column.tasks.findIndex((t) => t.id === task.id);
-				if (taskIndex === -1 || taskIndex === 0) {
+				const plan = column.paging ? null : unpagedDropSave(this.dropPlanState);
+				if (taskIndex === -1 || (taskIndex === 0 && plan !== 'move')) {
 					return;
 				}
 				if (column.paging) {
@@ -1729,13 +1990,18 @@
 
 				column.tasks.splice(taskIndex, 1);
 				column.tasks.unshift(task);
-
+				if (plan === 'move') {
+					await this.queueMove(task, column.status.id, { position: 'top' });
+					return;
+				}
 				await this.queueOrderSave(column.tasks.slice());
 			},
 			async handleMoveToBottom(task, column) {
-				if (this.prioritySortActive) return;
+				if (!this.cardsReorderable) return;
 				const taskIndex = column.tasks.findIndex((t) => t.id === task.id);
-				if (taskIndex === -1 || taskIndex === column.tasks.length - 1) {
+				const plan = column.paging ? null : unpagedDropSave(this.dropPlanState);
+				const last = taskIndex === column.tasks.length - 1;
+				if (taskIndex === -1 || (last && plan !== 'move')) {
 					return;
 				}
 				if (column.paging) {
@@ -1749,8 +2015,149 @@
 
 				column.tasks.splice(taskIndex, 1);
 				column.tasks.push(task);
-
+				if (plan === 'move') {
+					await this.queueMove(task, column.status.id, { position: 'bottom' });
+					return;
+				}
 				await this.queueOrderSave(column.tasks.slice());
+			},
+			async handleMoveToStatus(task, column, statusId, keyboard = false) {
+				const target = this.findColumn(statusId);
+				if (!column || !target || target === column) return;
+				if (this.pendingMoveIds.has(task.id) || this.menuMoveIds.has(task.id))
+					return;
+				const index = column.tasks.findIndex((t) => t.id === task.id);
+				if (index === -1) return;
+				const sourceStatus = column.status.id;
+				const targetStatus = target.status.id;
+				column.tasks.splice(index, 1);
+				target.tasks.unshift(task);
+				task.status_id = targetStatus;
+				if (keyboard) this.focusMovedCard(task.id);
+				if (target.paging || column.paging) {
+					this.menuMoveIds.add(task.id);
+					try {
+						await this.moveCardKeyset(task, sourceStatus, targetStatus, {
+							position: 'top',
+						});
+					} finally {
+						this.menuMoveIds.delete(task.id);
+					}
+					const landed = this.findColumn(targetStatus)?.tasks.some(
+						(t) => t.id === task.id,
+					);
+					if (keyboard && !landed) this.focusMovedCard(task.id);
+					return;
+				}
+				const sorted = this.prioritySortActive;
+				if (sorted) this.sortColumnsByPriority(new Set([targetStatus]));
+				this.refreshColumnSummaries(new Set([sourceStatus, targetStatus]));
+				const local = this.dropPlanState.local;
+				const saveOrder =
+					local && unpagedDropSave(this.dropPlanState) === 'orders';
+				const targetTasks = saveOrder ? target.tasks.slice() : null;
+				const sourceTasks = saveOrder ? column.tasks.slice() : null;
+				let failed = false;
+				const scope = this.outcomeScope;
+				let statusSaved = false;
+				this.menuMoveIds.add(task.id);
+				try {
+					this.dragSaveQueue = this.dragSaveQueue
+						.then(async () => {
+							if (!local) {
+								await moveTask(
+									task.id,
+									{ status_id: targetStatus, position: 'top' },
+									this.boardInstanceId,
+								);
+								this.offerOutcome(task, sourceStatus, targetStatus, scope);
+								return;
+							}
+							await updateTaskStatus(task.id, targetStatus);
+							statusSaved = true;
+							this.offerOutcome(task, sourceStatus, targetStatus, scope);
+							if (targetTasks) await this.saveOrders(targetTasks);
+							if (sourceTasks) await this.saveOrders(sourceTasks);
+						})
+						.catch(() => {
+							failed = true;
+						});
+					await this.dragSaveQueue;
+					if (!failed) {
+						if (local && !saveOrder) await this.loadTasks();
+						return;
+					}
+					await this.loadTasks();
+					if (!this.boardError)
+						this.boardError = t(
+							statusSaved
+								? 'board.boardPage.errors.saveOrder'
+								: 'board.boardPage.errors.moveRefreshed',
+						);
+					if (keyboard) this.focusMovedCard(task.id);
+				} finally {
+					this.menuMoveIds.delete(task.id);
+				}
+			},
+			focusMovedCard(taskId) {
+				const findCard = () =>
+					document.querySelector(`.board-container [data-task-id="${taskId}"]`);
+				this.$nextTick(() =>
+					requestAnimationFrame(async () => {
+						const card = findCard();
+						if (!card || card.classList.contains('hidden')) return;
+						if (!card.querySelector('[data-card-menu]')) {
+							card.focus?.();
+							await this.$nextTick();
+						}
+						findCard()?.querySelector('[data-card-menu]')?.focus();
+					}),
+				);
+			},
+			watchListTop() {
+				if (!(this.$el instanceof HTMLElement)) return;
+				window.addEventListener('resize', this.scheduleListTop);
+				if (typeof ResizeObserver !== 'undefined') {
+					this.listTopObserver = markRaw(
+						new ResizeObserver(this.scheduleListTop),
+					);
+					this.listTopObserver.observe(this.$el);
+					this.listTopObserver.observe(document.body);
+				}
+				this.scheduleListTop();
+			},
+			scheduleListTop() {
+				cancelAnimationFrame(this.listTopFrame);
+				this.listTopFrame = requestAnimationFrame(() => {
+					const lists = this.$el?.querySelectorAll?.('.board-card') ?? [];
+					for (const list of lists) {
+						const rect = list.getBoundingClientRect();
+						if (!rect.height && !rect.width) continue;
+						const top = Math.max(0, Math.round(rect.top));
+						list.style.setProperty('--board-list-top', `${top}px`);
+					}
+				});
+			},
+			async queueMove(task, statusId, placement) {
+				let failed = false;
+				this.dragSaveQueue = this.dragSaveQueue
+					.then(() =>
+						moveTask(
+							task.id,
+							{ status_id: statusId, ...placement },
+							this.boardInstanceId,
+						),
+					)
+					.catch(() => {
+						failed = true;
+					});
+				await this.dragSaveQueue;
+				if (failed) await this.reloadAfterFailedMove();
+			},
+			async reloadAfterFailedMove() {
+				await this.loadTasks();
+				if (!this.boardError)
+					this.boardError = t('board.boardPage.errors.moveRefreshed');
 			},
 			queueOrderSave(tasks) {
 				this.dragSaveQueue = this.dragSaveQueue
@@ -1995,7 +2402,22 @@
 				if (!this.boardReady || this.boardDisposed) return;
 				return this.boardLoader?.run();
 			},
+			fetchUnpagedTasks(statusId, filter) {
+				if (!this.boardScopeActive) throw new Error('Board workspace changed');
+				return getSortedTasksByStatus(statusId, {
+					params: {
+						fields: 'card',
+						'order[column]': 'order',
+						'order[direction]': 'asc',
+						...(isLocalWorkspaceId(this.workspaceId)
+							? { workspace_id: this.workspaceId }
+							: {}),
+						...(filter.searchText ? { search: filter.searchText } : {}),
+					},
+				});
+			},
 			async fetchBoardTasks() {
+				if (!this.boardScopeActive) throw new Error('Board workspace changed');
 				this.realtimeBuffer.begin();
 				const columns = this.columns;
 				const filter = {
@@ -2018,15 +2440,9 @@
 								if (status === 401 || status === 403) throw error;
 							}
 						}
-						const tasks = await getSortedTasksByStatus(column.status.id, {
-							params: {
-								fields: 'card',
-								'order[column]': 'order',
-								'order[direction]': 'asc',
-								...(filter.searchText ? { search: filter.searchText } : {}),
-							},
-						});
-						return { tasks };
+						return {
+							tasks: await this.fetchUnpagedTasks(column.status.id, filter),
+						};
 					}),
 				);
 				const pages = dedupeFirstPages(
@@ -2047,8 +2463,7 @@
 					};
 				});
 			},
-			syncBoardFilters() {
-				const query = this.$route.query;
+			syncBoardFilters(query = this.$route.query) {
 				this.$store.commit(
 					'updateSearchText',
 					typeof query.search === 'string' ? query.search : '',
@@ -2075,27 +2490,16 @@
 				this.$store.commit('updatePrioritySort', query.priority_sort === '1');
 			},
 			syncBoardQuery() {
-				const filter = this.$store.state.filter;
-				const query = { ...this.$route.query };
-				delete query.search;
-				delete query.user;
-				delete query.persona;
-				delete query.my_personas;
-				delete query.category;
-				delete query.priority;
-				delete query.priority_sort;
-				if (filter.searchText) query.search = filter.searchText;
-				if (filter.selectedUser) query.user = String(filter.selectedUser);
-				if (filter.selectedPersona === MY_PERSONAS_FILTER)
-					query.my_personas = '1';
-				else if (filter.selectedPersona) query.persona = filter.selectedPersona;
-				if (filter.selectedCategory)
-					query.category = String(filter.selectedCategory);
-				const priority = serializePriorityFilter(filter.selectedPriorities);
-				if (priority) query.priority = priority;
-				if (filter.prioritySort) query.priority_sort = '1';
+				const query = withBoardView(
+					this.$route.query,
+					boardViewQuery(this.$store.state.filter),
+				);
 				if (JSON.stringify(query) !== JSON.stringify(this.$route.query)) {
-					void this.$router.push({ path: this.$route.path, query });
+					void this.$router.replace({
+						path: this.$route.path,
+						query,
+						hash: this.$route.hash,
+					});
 				}
 			},
 			async retryBoard() {
@@ -2126,11 +2530,16 @@
 						? this.$store.state.user
 						: await getUser();
 					if (this.boardDisposed) return;
-					const currentWorkspaceId = () =>
+					const workspaceCode = this.$route.params.workspace_code;
+					const currentWorkspaceId = (
+						available = this.$store.state.workspaces,
+					) =>
 						Number(
-							this.$store.state.user?.settings?.find(
-								(setting) => setting.key === 'current_workspace',
-							)?.value,
+							workspaceCode
+								? available.find(
+										(workspace) => workspace.code === workspaceCode,
+									)?.id
+								: this.$store.getters.currentWorkspaceId,
 						) || 0;
 					const personasEnabled = () =>
 						this.$store.getters['featureToggles/isFeatureEnabled']('personas');
@@ -2147,9 +2556,20 @@
 						fetchMembers(guessedWorkspaceId),
 						fetchPersonas(guessedWorkspaceId),
 						this.loadColumns(),
+						getUserSettings().catch(() => {}),
 					]);
 					if (this.boardDisposed) return;
-					this.workspaceId = currentWorkspaceId();
+					const resolvedWorkspaceId = currentWorkspaceId(workspaces);
+					if (
+						!resolvedWorkspaceId ||
+						Number(this.$store.getters.currentWorkspaceId) !==
+							resolvedWorkspaceId
+					) {
+						this.boardError = t('board.boardPage.errors.loadBoard');
+						this.boardLoading = false;
+						return;
+					}
+					this.workspaceId = resolvedWorkspaceId;
 					if (this.workspaceId !== guessedWorkspaceId) {
 						[users, personas] = await Promise.all([
 							fetchMembers(this.workspaceId),
@@ -2203,6 +2623,17 @@
 									this.resyncColumns();
 								},
 								onTaskAssignmentChanged: ({ task_id }) => {
+									if (this.$store.state.filter.selectedUser) {
+										const known = this.columns.find((column) =>
+											column.tasks.some((task) => task.id === task_id),
+										);
+										void this.refreshFilteredWindows(
+											known
+												? [known.status.id]
+												: this.columns.map((column) => column.status.id),
+										);
+										return;
+									}
 									const onBoard = this.columns.some((column) =>
 										column.tasks.some((t) => t.id === task_id),
 									);
@@ -2337,14 +2768,27 @@
 			this.boardLoader = createBoardLoader(
 				() => {
 					this.syncBoardQuery();
-					return this.dragSaveQueue.then(() => this.fetchBoardTasks());
+					return this.dragSaveQueue.then(() => {
+						const filter = this.$store.state.filter;
+						const snapshot = {
+							subset: isSubsetFiltered(filter),
+							sorted: !!filter.prioritySort,
+						};
+						return this.fetchBoardTasks().then((columns) => ({
+							columns,
+							...snapshot,
+						}));
+					});
 				},
-				(columns) => {
+				({ columns, subset, sorted }) => {
 					this.columns = columns;
+					this.loadedSubset = subset;
+					this.loadedSorted = sorted;
 					this.replayBufferedEvents();
 					this.refreshColumnSummaries();
 					this.tasksLoaded = true;
 					this.updateScrollContainers();
+					this.scheduleListTop();
 				},
 				() => {
 					this.realtimeBuffer.take();
@@ -2359,6 +2803,7 @@
 		mounted() {
 			setDocumentTitle(this.title);
 			document.body.classList.add('overflow-hidden');
+			this.watchListTop();
 			this.$nextTick(() => {
 				if (!this.boardDisposed)
 					this.headerSlotReady = !!document.getElementById(
@@ -2369,6 +2814,9 @@
 		},
 		beforeUnmount() {
 			this.boardDisposed = true;
+			this.listTopObserver?.disconnect();
+			window.removeEventListener('resize', this.scheduleListTop);
+			cancelAnimationFrame(this.listTopFrame);
 			this.pluginBadgeFeed.dispose();
 			this.boardLoader.dispose();
 			this.columnSequence.dispose();
@@ -2501,6 +2949,10 @@
 			flex-direction: column;
 			min-height: 0;
 
+			@supports (height: 100dvh) {
+				height: calc(100dvh - var(--app-chrome-h, 64px));
+			}
+
 			@media (max-width: 768px) {
 				height: 100%;
 			}
@@ -2539,7 +2991,11 @@
 		min-height: 0;
 
 		@media (max-width: 768px) {
-			max-height: calc(100vh - 110px);
+			max-height: calc(100vh - var(--board-list-top, 110px) - 12px);
+
+			@supports (height: 100dvh) {
+				max-height: calc(100dvh - var(--board-list-top, 110px) - 12px);
+			}
 		}
 	}
 

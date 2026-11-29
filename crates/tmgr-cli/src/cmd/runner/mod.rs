@@ -1,9 +1,11 @@
 pub(crate) mod allow;
 mod attach;
+mod attach_chat;
 mod attach_checkpoints;
 mod attach_chip;
 mod attach_clip;
 pub(crate) mod attach_consent;
+pub(crate) mod attach_device;
 mod attach_export;
 mod attach_export_cmd;
 mod attach_folders;
@@ -34,8 +36,12 @@ pub(crate) mod cloud;
 mod gate;
 mod gc;
 mod local;
+pub mod manager;
+mod manager_machine;
+mod manager_spawn_keys;
 pub(crate) mod marked_queue;
 pub(crate) mod menu;
+mod objects;
 mod observe;
 mod ops;
 mod privilege;
@@ -91,13 +97,18 @@ pub enum RunnerCommands {
     Resume(ResumeArgs),
     /// [experimental] Give a session a new name (the id stays the same)
     Rename(RenameArgs),
-    /// [experimental] Stop an agent session and continue the same task in the other agent (Claude Code or Codex), with a note of what was done
+    /// [experimental] Stop an agent session and continue its work in another agent (Claude Code, Codex, opencode or agy), with a note of what was done; the permission mode is kept
     #[command(name = "switch-agent")]
     SwitchAgent(SwitchArgs),
     /// [experimental] Work with a session's transcript
     Session {
         #[command(subcommand)]
         command: SessionCmd,
+    },
+    /// [experimental] Start or inspect the manager agent that oversees the other sessions on this machine
+    Manager {
+        #[command(subcommand)]
+        command: manager::ManagerCmd,
     },
 }
 
@@ -176,6 +187,11 @@ pub enum RunnerCmd {
     Untrust(FolderArgs),
     /// [experimental] List the trusted folders
     Trusted,
+    /// [experimental] Folders exempt from the shared git object check (allow needs the follower PIN)
+    Objects {
+        #[command(subcommand)]
+        command: ObjectsCmd,
+    },
     /// [experimental] Let this machine start agents on tasks of a cloud workspace that you approved in the web app (terminal only, asks you to type the workspace code)
     Allow(AllowArgs),
     /// [experimental] Stop letting this machine start agents on tasks of a cloud workspace
@@ -244,6 +260,18 @@ pub struct AllowArgs {
     /// Start a run only if its approval covers a persona (kept until disallow)
     #[arg(long)]
     pub require_signed_persona: bool,
+}
+
+#[derive(Subcommand)]
+pub enum ObjectsCmd {
+    /// [experimental] Skip the shared-object check for exactly this folder (terminal only, needs the follower PIN, walks the folder first and refuses if any file is linked from outside it)
+    Allow(FolderArgs),
+    /// [experimental] Stop skipping the shared-object check for a folder (running sessions keep the exemption they started with)
+    Deny(FolderArgs),
+    /// [experimental] List the exempt folders
+    List,
+    /// [experimental] Walk a folder and report files linked from outside it, without changing anything
+    Check(FolderArgs),
 }
 
 #[derive(Args)]
@@ -327,7 +355,7 @@ pub struct RunArgs {
     #[arg(
         long,
         value_enum,
-        conflicts_with_all = ["on", "agent_cmd"],
+        conflicts_with_all = ["agent_cmd"],
         requires = "agent"
     )]
     pub mode: Option<PermissionMode>,
@@ -335,7 +363,7 @@ pub struct RunArgs {
     #[arg(
         long,
         requires = "agent",
-        conflicts_with_all = ["on", "agent_cmd", "trust"]
+        conflicts_with_all = ["agent_cmd", "trust"]
     )]
     pub no_sandbox: bool,
     /// Save the working folder after each turn so `checkpoints restore` can undo the agent's changes (git folders)
@@ -496,6 +524,16 @@ pub struct AttachArgs {
     pub no_links: bool,
 }
 
+#[derive(Subcommand)]
+pub enum DeviceCmd {
+    /// Give `tmgr attach` its own chat device so it can write into other machines' sessions; approve it on a trusted desktop or mobile
+    Pair,
+    /// Remove the attach chat device from the relay and delete its keys
+    Unpair,
+    /// Show whether the attach chat device is paired
+    Status,
+}
+
 #[derive(Args)]
 pub struct SendArgs {
     /// Session id or name
@@ -560,9 +598,12 @@ pub struct RenameArgs {
 pub struct SwitchArgs {
     /// Session id or name
     pub session: String,
-    /// Agent to continue in (default: the other one)
+    /// Agent to continue in (default for Claude Code and Codex: the other one; required for opencode and agy sessions)
     #[arg(long, value_enum)]
     pub to: Option<switch::SwitchTarget>,
+    /// Carry bypass mode and no-sandbox over to the new session (asks you to type a confirmation, like `run --mode bypass`)
+    #[arg(long)]
+    pub keep_bypass: bool,
     /// Do not ask for confirmation
     #[arg(short, long)]
     pub yes: bool,
@@ -612,6 +653,7 @@ pub fn internal_entry() -> Option<i32> {
         Some("__permission-hook") if args.len() == 2 => {
             Some(tmgr_runner::permit_hook::hook_main(&args[1]))
         }
+        Some("__manager-mcp") if args.len() == 1 => Some(manager::mcp_main()),
         Some("__sandbox-exec") => Some(tmgr_runner::sandbox::exec_helper(&args[1..])),
         Some("__agent-work") if args.len() == 1 => Some(local::agent_work_main()),
         _ => None,
@@ -627,6 +669,25 @@ pub fn run(cli: &Cli, cmd: &RunnerCommands) -> i32 {
         style: out::stdout_style(cli.no_color),
     };
     match ops::dispatch(&o, cmd) {
+        Ok(code) => code,
+        Err(e) => out::print_error(cli.json, cli.verbose, out::stderr_style(cli.no_color), &e),
+    }
+}
+
+pub fn run_device(cli: &Cli, cmd: &DeviceCmd) -> i32 {
+    let o = Opts {
+        cli,
+        ws: cli.ws.clone(),
+        json: cli.json,
+        quiet: cli.quiet,
+        style: out::stdout_style(cli.no_color),
+    };
+    let result = match cmd {
+        DeviceCmd::Pair => attach_device::pair(&o),
+        DeviceCmd::Unpair => attach_device::unpair(&o),
+        DeviceCmd::Status => attach_device::device(&o),
+    };
+    match result {
         Ok(code) => code,
         Err(e) => out::print_error(cli.json, cli.verbose, out::stderr_style(cli.no_color), &e),
     }

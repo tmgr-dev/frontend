@@ -2,6 +2,7 @@ mod card;
 mod danger;
 mod dialog;
 mod matcher;
+pub mod remote;
 #[cfg(unix)]
 pub mod spool;
 #[cfg(test)]
@@ -67,6 +68,8 @@ pub enum DialogBody {
     Command {
         rows: Vec<String>,
         reason: Option<String>,
+        from: Option<String>,
+        warning: Option<String>,
     },
     WriteFile {
         shown_path: String,

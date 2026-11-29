@@ -124,6 +124,7 @@
 					comment_created: MessageCircle,
 					comment_updated: MessageCircle,
 					comment_deleted: MessageCircle,
+					comment_mentioned: MessageCircle,
 					category_created: Folder,
 					category_updated: Folder,
 					category_deleted: Trash2,

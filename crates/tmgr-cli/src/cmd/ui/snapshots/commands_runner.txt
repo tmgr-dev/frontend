@@ -8,6 +8,10 @@ runner uninstall-service | Runner | -
 runner trust | Runner | dir
 runner untrust | Runner | dir
 runner trusted | Runner | -
+runner objects allow | Runner | dir
+runner objects deny | Runner | dir
+runner objects list | Runner | -
+runner objects check | Runner | dir
 runner allow | Runner | workspace, lifetime, require_signed_rules, require_signed_persona
 runner disallow | Runner | workspace
 runner allowed | Runner | -
@@ -34,7 +38,7 @@ halt | Agents | session, kill
 rm | Agents | session
 resume | Other | session, fork, mode, no_sandbox, no_attach
 rename | Agents | session, name
-switch-agent | Other | session, to
+switch-agent | Other | session, to, keep_bypass
 session summary | Other | session, plain
 session export | Other | session, md, page, remove_findings
 session list | Other | agent, search, limit
@@ -44,6 +48,24 @@ session grep | Other | id, pattern, full
 session files | Other | id, full
 session errors | Other | id, full
 session handoff | Other | id, to, task, previous, output
+manager start | Other | agent, cwd, name, top, no_top, unrestricted
+manager status | Other | -
+manager machine show | Other | -
+manager machine add | Other | line, label
+manager machine remove | Other | id
+manager spawn-keys list | Other | -
+manager spawn-keys approve | Other | device_fp, spawn_key_fp
+manager spawn-keys revoke | Other | device_fp
+manager presence-keys list | Other | -
+manager presence-keys approve | Other | device_fp, presence_key_fp
+manager presence-keys revoke | Other | device_fp
+chat join | Other | -
+chat status | Other | -
+chat remote allow-ask | Other | leader, state
+chat remote policy | Other | -
+device pair | Other | -
+device unpair | Other | -
+device status | Other | -
 time | Time | today, since, by
 time sync | Time | state
 time idle | Time | seconds
@@ -104,7 +126,11 @@ agent status clear | Agents | session_id
 agent status list | Agents | -
 hook install | Account | target, project, print
 hook uninstall | Account | target, project, print
-ask | Agents | title, question, context, options, recommended, kind, blocking, repo, base, head, facts, checks, task, pr, diffs, patches, commits, tags, links, replaces, key, wait, timeout
+ask | Agents | title, question, context, options, recommended, kind, blocking, repo, base, head, facts, checks, task, pr, diffs, patches, code, commits, tags, links, replaces, key, wait, timeout
+propose comment | Agents | task, text, text_file, no_wait, timeout
+propose task | Agents | workspace, title, description, category, status, no_wait, timeout
+propose pr | Agents | title, body, branch, base, repo_dir, no_wait, timeout
+propose tag | Agents | name, target, repo_dir, no_wait, timeout
 decisions answers | Other | task, key, query, limit
 decisions pending-delivery | Other | -
 notify | Account | text, title, priority, link
@@ -157,6 +183,12 @@ usage sync auto status | Usage | -
 usage sync off | Usage | -
 usage sync status | Usage | -
 usage sync forget | Usage | task
+usage machine | Usage | -
+usage machine status | Usage | -
+usage machine label | Usage | name
+usage machine on | Usage | -
+usage machine off | Usage | -
+usage machine sync | Usage | days
 usage consent | Usage | -
 usage consent status | Usage | -
 usage consent allow | Usage | -

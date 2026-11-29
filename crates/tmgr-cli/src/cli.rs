@@ -1,4 +1,4 @@
-use crate::cli_agent::{AgentCommand, AlarmArgs, AskArgs, HookCmd, NotifyArgs};
+use crate::cli_agent::{AgentCommand, AlarmArgs, AskArgs, HookCmd, NotifyArgs, ProposeCmd};
 use crate::cli_link::{LinkCommand, WorkerArgs};
 use crate::cli_usage::UsageArgs;
 use clap::{Args, Parser, Subcommand};
@@ -43,6 +43,18 @@ pub enum Command {
     #[cfg(feature = "runner")]
     #[command(flatten)]
     Runner(crate::cmd::runner::RunnerCommands),
+    /// Pair this runner with the chat relay
+    #[cfg(feature = "runner")]
+    Chat {
+        #[command(subcommand)]
+        command: crate::cmd::chat::ChatCommand,
+    },
+    /// Pair this terminal's `tmgr attach` as a chat device, to write into sessions of other machines
+    #[cfg(feature = "runner")]
+    Device {
+        #[command(subcommand)]
+        command: crate::cmd::runner::DeviceCmd,
+    },
     /// Time you spent in `tmgr attach`: totals, idle cap and sending to tasks
     #[cfg(feature = "runner")]
     Time(crate::cmd::time::TimeArgs),
@@ -144,6 +156,12 @@ pub enum Command {
     },
     /// Ask the owner a question in the TMGR desktop Decisions inbox
     Ask(Box<AskArgs>),
+    /// Propose a write action (comment, task, PR, tag) for the owner to approve
+    #[command(after_long_help = crate::cli_agent::PROPOSE_HELP)]
+    Propose {
+        #[command(subcommand)]
+        command: ProposeCmd,
+    },
     /// Look up answers already given in the Decisions inbox
     Decisions {
         #[command(subcommand)]
