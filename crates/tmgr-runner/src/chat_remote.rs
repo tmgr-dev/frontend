@@ -123,6 +123,7 @@ pub fn send(
         .filter(|id| tmgr_ipc::chat::valid_message_id(id))
         .ok_or("the remote machine sent an unreadable answer")?;
     Ok(ChatMessage {
+        secret_drop: None,
         poll: None,
         v: CHAT_V,
         id: id.into(),
@@ -217,6 +218,7 @@ mod tests {
 
     fn msg(id: &str, room: RoomRef) -> ChatMessage {
         ChatMessage {
+            secret_drop: None,
             poll: None,
             v: CHAT_V,
             id: id.into(),

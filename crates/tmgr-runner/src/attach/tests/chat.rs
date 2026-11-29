@@ -52,6 +52,7 @@ fn rooms() -> Vec<RoomInfo> {
 
 fn msg(n: u64, room: RoomRef, author: AuthorKind, kind: MessageKind, body: &str) -> ChatMessage {
     ChatMessage {
+        secret_drop: None,
         poll: None,
         v: 1,
         id: format!("m_{n:012x}{:020x}", 0),

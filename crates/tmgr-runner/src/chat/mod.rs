@@ -26,7 +26,8 @@ use tmgr_chat_relay::engine::ReceiptState;
 use tmgr_ipc::api::{SessionInfo, StateKind};
 use tmgr_ipc::chat::{
     message_id_at, valid_message_id, Attachment, Author, AuthorKind, ChatActivity, ChatMessage,
-    ChatPush, MentionRef, MessageKind, RelaySelf, RoomInfo, RoomRef, CHAT_V,
+    ChatPush, MentionRef, MessageKind, RelaySelf, RoomInfo, RoomRef, SecretCap, SecretContentKind,
+    SecretDrop, CHAT_V,
 };
 
 use crate::attach::AskPoll;
@@ -255,9 +256,12 @@ pub struct Chat {
     receipts_sent: Mutex<VecDeque<(String, ReceiptState)>>,
     blobs: Option<Arc<blobs::BlobStore>>,
     attach_target: Mutex<Option<AttachTargetFn>>,
+    secret_sender: Mutex<Option<SecretSendFn>>,
 }
 
 pub type AttachTargetFn = Arc<dyn Fn(&RoomRef) -> Option<attach::Target> + Send + Sync>;
+pub type SecretSendFn =
+    Arc<dyn Fn(&ChatMessage, &SecretCap) -> Result<usize, String> + Send + Sync>;
 
 pub type OwnersFn = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
@@ -316,6 +320,7 @@ impl Chat {
                 .map_err(|e| crate::daemon::log(&format!("chat: blob store unavailable: {e}")))
                 .ok(),
             attach_target: Mutex::new(None),
+            secret_sender: Mutex::new(None),
         };
         chat.expire_open_mentions();
         chat
@@ -323,6 +328,87 @@ impl Chat {
 
     pub fn machine(&self) -> &str {
         &self.machine
+    }
+
+    pub fn set_secret_sender(&self, sender: Option<SecretSendFn>) {
+        *lock(&self.secret_sender) = sender;
+    }
+
+    pub fn secret_ready(&self) -> bool {
+        lock(&self.secret_sender).is_some()
+            && lock(&self.relay_owners)
+                .as_ref()
+                .is_some_and(|owners| !owners().is_empty())
+    }
+
+    pub fn publish_secret(
+        &self,
+        url: String,
+        content_kind: SecretContentKind,
+        expires_at_ms: u64,
+    ) -> Result<(String, usize), String> {
+        let room = self.manager_room();
+        let ts_ms = now_ms();
+        if expires_at_ms <= ts_ms || expires_at_ms > ts_ms.saturating_add(3_600_000) {
+            return Err("invalid secret expiry".into());
+        }
+        let sender = lock(&self.secret_sender)
+            .clone()
+            .ok_or_else(|| "chat relay is unavailable".to_string())?;
+        let id = self.mint_id();
+        let body = match content_kind {
+            SecretContentKind::Text => "One-time secret",
+            SecretContentKind::File => "One-time file",
+        };
+        let expected_path = match content_kind {
+            SecretContentKind::Text => "https://onetime.aow.space/v/#",
+            SecretContentKind::File => "https://onetime.aow.space/f/#",
+        };
+        if !url.starts_with(expected_path) {
+            return Err("secret content kind does not match the one-time link".into());
+        }
+        let card = ChatMessage {
+            v: CHAT_V,
+            id: id.clone(),
+            room: room.clone(),
+            author: Author {
+                kind: AuthorKind::System,
+                id: "runner".into(),
+                machine: None,
+                device: None,
+                agent: None,
+            },
+            ts_ms,
+            kind: MessageKind::Text,
+            body_md: body.into(),
+            attachments: Vec::new(),
+            reply_to: None,
+            decision: None,
+            session_meta: None,
+            user_turn: false,
+            mention: None,
+            poll: None,
+            secret_drop: Some(SecretDrop {
+                v: 1,
+                content_kind,
+                expires_at_ms,
+                cap_sha256: tmgr_ipc::api::sha256_hex(url.as_bytes()),
+            }),
+        };
+        let cap = SecretCap {
+            v: 1,
+            card_id: id.clone(),
+            room,
+            url,
+            expires_at_ms,
+        };
+        cap.validate()?;
+        card.secret_drop.as_ref().unwrap().validate(&card)?;
+        // Recipients durably quarantine the sealed capability first; the
+        // safe card is published only after every capability was accepted.
+        let targets = sender(&card, &cap)?;
+        self.append(card)?;
+        Ok((id, targets))
     }
 
     pub fn set_rpc_client(&self, client: Option<Arc<RpcClient>>) {
@@ -492,6 +578,7 @@ impl Chat {
     ) -> Result<ChatMessage, String> {
         self.own(&room)?;
         let msg = ChatMessage {
+            secret_drop: None,
             poll: None,
             v: CHAT_V,
             id: self.mint_id(),
@@ -522,6 +609,7 @@ impl Chat {
         let id = self.mint_id();
         let mention = Some(make(&id));
         self.append(ChatMessage {
+            secret_drop: None,
             poll: None,
             v: CHAT_V,
             id,
@@ -643,6 +731,7 @@ impl Chat {
         }
         let (client, device, owner_device) = (m.client, m.device.clone(), m.owner_device);
         let msg = ChatMessage {
+            secret_drop: None,
             poll: None,
             v: CHAT_V,
             id: m.id,
@@ -1074,6 +1163,7 @@ fn same_content(a: &ChatMessage, b: &ChatMessage) -> bool {
 
 fn system_message(room: &RoomRef, id: String, ts_ms: u64, text: &str) -> ChatMessage {
     ChatMessage {
+        secret_drop: None,
         poll: None,
         v: CHAT_V,
         id,
@@ -1174,6 +1264,63 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&chat.rpc_client().unwrap(), &c));
         chat.set_rpc_client(None);
         assert!(chat.rpc_client().is_none());
+    }
+
+    #[test]
+    fn secret_card_persists_only_generic_metadata_after_cap_send() {
+        let t = tempfile::tempdir().unwrap();
+        let chat = Chat::open(t.path());
+        let url = "https://onetime.aow.space/v/#K7bQ2mXp9vRt4nLw8zYcABCDEFGHIJKLMNOPQRSTUV";
+        let sent = Arc::new(Mutex::new(0));
+        let observed = sent.clone();
+        chat.set_secret_sender(Some(Arc::new(move |card, cap| {
+            assert_eq!(card.id, cap.card_id);
+            assert_eq!(card.room, cap.room);
+            assert_eq!(card.body_md, "One-time secret");
+            assert_eq!(
+                card.secret_drop.as_ref().unwrap().cap_sha256,
+                tmgr_ipc::api::sha256_hex(cap.url.as_bytes())
+            );
+            assert!(!serde_json::to_string(card).unwrap().contains(&cap.url));
+            *lock(&observed) += 1;
+            Ok(2)
+        })));
+        let (id, count) = chat
+            .publish_secret(url.into(), SecretContentKind::Text, now_ms() + 3_500_000)
+            .unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(*lock(&sent), 1);
+        let stored = fs::read_to_string(t.path().join("chat/manager.jsonl")).unwrap();
+        assert!(stored.contains(&id));
+        assert!(stored.contains("One-time secret"));
+        assert!(!stored.contains(url));
+    }
+
+    #[test]
+    fn failed_secret_cap_send_leaves_no_local_card() {
+        let t = tempfile::tempdir().unwrap();
+        let chat = Chat::open(t.path());
+        chat.set_secret_sender(Some(Arc::new(|_, _| Err("delivery failed".into()))));
+        let url = "https://onetime.aow.space/v/#K7bQ2mXp9vRt4nLw8zYcABCDEFGHIJKLMNOPQRSTUV";
+        assert!(chat
+            .publish_secret(url.into(), SecretContentKind::Text, now_ms() + 3_500_000)
+            .is_err());
+        assert!(!t.path().join("chat/manager.jsonl").exists());
+    }
+
+    #[test]
+    fn secret_kind_cannot_disagree_with_url_path() {
+        let t = tempfile::tempdir().unwrap();
+        let chat = Chat::open(t.path());
+        chat.set_secret_sender(Some(Arc::new(|_, _| panic!("must reject before relay"))));
+        let file_url = "https://onetime.aow.space/f/#K7bQ2mXp9vRt4nLw8zYcABCDEFGHIJKLMNOPQRSTUV";
+        assert!(chat
+            .publish_secret(
+                file_url.into(),
+                SecretContentKind::Text,
+                now_ms() + 3_500_000
+            )
+            .is_err());
     }
 
     #[test]

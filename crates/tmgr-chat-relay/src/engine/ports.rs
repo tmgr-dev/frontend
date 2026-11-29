@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use tmgr_ipc::chat::{ChatMessage, PollAnswer};
+use tmgr_ipc::chat::{ChatMessage, PollAnswer, SecretCap};
 
 use super::blob::BlobPart;
 use crate::api::Request;
@@ -79,6 +79,16 @@ pub trait ChatSink: Send + Sync {
 
     fn deliver_blob(&self, _from_device: &str, _part: BlobPart) -> Result<(), String> {
         Ok(())
+    }
+
+    /// The capability must be persisted only in a device-protected vault, never chat history.
+    fn deliver_secret_cap(
+        &self,
+        _from_device: &str,
+        _from_fp: &str,
+        _cap: SecretCap,
+    ) -> Result<(), String> {
+        Err("secret capabilities are not supported on this device".into())
     }
 
     fn dropped(&self, _reason: &'static str) {}
