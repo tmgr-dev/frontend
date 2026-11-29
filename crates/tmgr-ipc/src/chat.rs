@@ -115,7 +115,7 @@ impl SecretDrop {
             || message.session_meta.is_some()
             || message.user_turn
             || message.mention.is_some()
-            || message.author.machine.is_some()
+            || message.author.machine.as_deref() != Some(message.room.machine.as_str())
             || message.author.device.is_some()
             || message.author.agent.is_some()
         {
@@ -1445,18 +1445,9 @@ mod tests {
 
     #[test]
     fn secret_card_contains_only_safe_metadata_and_rejects_plaintext_fields() {
-        let mut card: ChatMessage = serde_json::from_value(json!({
-            "v": 1,
-            "id": "m_0190a1b2c3d4aabbccddeeff00112233",
-            "room": {"kind": "manager", "machine": "mx_1234567890abcdef"},
-            "author": {"kind": "system", "id": "runner"},
-            "ts_ms": 1795000000000u64,
-            "kind": "text",
-            "body_md": "One-time secret",
-            "secret_drop": {"v": 1, "content_kind": "text", "expires_at_ms": 1795003500000u64,
-                "cap_sha256": "a".repeat(64)}
-        }))
-        .unwrap();
+        let mut card: ChatMessage =
+            serde_json::from_str(include_str!("../tests/fixtures/secret_drop_card_v1.json"))
+                .unwrap();
         card.validate().unwrap();
         let raw = serde_json::to_string(&card).unwrap();
         assert!(!raw.contains("onetime.aow.space"));
@@ -1464,6 +1455,9 @@ mod tests {
         assert!(card.validate().is_err());
         card.body_md = "One-time secret".into();
         card.author.device = Some("d_phone".into());
+        assert!(card.validate().is_err());
+        card.author.device = None;
+        card.author.machine = None;
         assert!(card.validate().is_err());
     }
 
