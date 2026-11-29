@@ -257,6 +257,7 @@ fn a_wrong_pin_is_refused_counts_toward_the_lockout_and_adds_nothing() {
     let mut p = Pty::spawn(&env, &["runner", "objects", "allow", dir.to_str().unwrap()]);
     p.wait_for("Follower PIN");
     p.type_line("not-the-pin");
+    p.wait_for("wrong follower PIN");
     assert_eq!(p.exit_code(), 5, "{}", p.text());
     assert!(p.text().contains("wrong follower PIN"), "{}", p.text());
     assert!(!p.text().contains("not-the-pin"));

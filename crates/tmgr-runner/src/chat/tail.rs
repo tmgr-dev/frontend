@@ -494,9 +494,12 @@ pub fn capture_consenting(
             }
         }
         if reading_allowed(agent) {
-            if t.status.is_none() && agent == Agent::Claude {
+            if t.status.is_none() {
                 t.status = t.path.parent().map(|root| {
-                    let mut scan = StatusScan::new(root.to_path_buf(), t.path.clone());
+                    let mut scan = match agent {
+                        Agent::Claude => StatusScan::new(root.to_path_buf(), t.path.clone()),
+                        Agent::Codex => StatusScan::new_codex(root.to_path_buf(), t.path.clone()),
+                    };
                     scan.poll();
                     scan.take_finished();
                     scan
@@ -720,6 +723,116 @@ mod tests {
     }
 
     #[test]
+    fn codex_tool_calls_reach_chat_activity_without_becoming_chat_messages() {
+        let t = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&t.path().join("run"));
+        let rx = chat.subscribe_activity();
+        let log = t.path().join("rollout.jsonl");
+        let sid = "s_codextools";
+        append(
+            &log,
+            &(json!({"type":"event_msg","payload":{"type":"task_started"}}).to_string() + "\n"),
+        );
+        let resolve = |_: &SessionInfo, _: Agent| Some(log.clone());
+        let working = [info(sid, "codex", "working")];
+        capture_consenting(&chat, &working, &resolve, &|_| true);
+        drain(&rx);
+
+        append(
+            &log,
+            &(json!({"type":"response_item","payload":{
+                "type":"function_call","call_id":"call-1","name":"exec_command",
+                "arguments":r#"{"cmd":"printf 'private customer text'"}"#
+            }})
+            .to_string()
+                + "\n"),
+        );
+        capture_consenting(&chat, &working, &resolve, &|_| true);
+        let got = drain(&rx);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].state, ActivityState::Working);
+        assert_eq!(got[0].current.as_deref(), Some("exec_command"));
+        assert_eq!(got[0].calls.len(), 1);
+        assert_eq!(got[0].calls[0].name, "exec_command");
+        assert!(got[0].calls[0].running);
+        assert!(got[0].calls[0].summary.is_empty());
+        assert!(!format!("{got:?}").contains("private customer text"));
+        assert!(bodies(&chat, sid).is_empty());
+
+        append(
+            &log,
+            &(json!({"type":"response_item","payload":{
+                "type":"function_call_output","call_id":"call-1","output":"done"
+            }})
+            .to_string()
+                + "\n"),
+        );
+        capture_consenting(&chat, &working, &resolve, &|_| true);
+        let got = drain(&rx);
+        assert_eq!(got.len(), 1);
+        assert!(!got[0].calls[0].running);
+        assert!(got[0].calls[0].result.is_none());
+        assert!(bodies(&chat, sid).is_empty());
+    }
+
+    #[test]
+    fn codex_exec_shows_nested_tool_name_and_keeps_finished_activity_briefly() {
+        let t = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&t.path().join("run"));
+        let rx = chat.subscribe_activity();
+        let log = t.path().join("rollout.jsonl");
+        let sid = "s_codexnested";
+        let resolve = |_: &SessionInfo, _: Agent| Some(log.clone());
+        let working = [info(sid, "codex", "working")];
+        append(
+            &log,
+            &(json!({"type":"event_msg","payload":{"type":"task_started"}}).to_string() + "\n"),
+        );
+        capture_consenting(&chat, &working, &resolve, &|_| true);
+        drain(&rx);
+        append(
+            &log,
+            &(json!({"type":"response_item","payload":{
+                "type":"custom_tool_call","call_id":"call-2","name":"exec",
+                "input":"const secret = 'private-value'; await tools.exec_command({cmd: secret});"
+            }})
+            .to_string()
+                + "\n"),
+        );
+        capture_consenting(&chat, &working, &resolve, &|_| true);
+        let live = drain(&rx);
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].current.as_deref(), Some("exec_command"));
+        assert_eq!(live[0].calls.len(), 1);
+        assert_eq!(live[0].calls[0].summary, "exec_command");
+        assert!(live[0].calls[0].running);
+        assert!(!format!("{live:?}").contains("private-value"));
+
+        append(
+            &log,
+            &(json!({"type":"response_item","payload":{
+                "type":"custom_tool_call_output","call_id":"call-2",
+                "output":[{"type":"text","text":"private-value in tool result"}]
+            }})
+            .to_string()
+                + "\n"),
+        );
+        append(
+            &log,
+            &(json!({"type":"event_msg","payload":{"type":"task_complete"}}).to_string() + "\n"),
+        );
+        let waiting = [info(sid, "codex", "waiting")];
+        capture_consenting(&chat, &waiting, &resolve, &|_| true);
+        let done = drain(&rx);
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].state, ActivityState::Idle);
+        assert_eq!(done[0].calls.len(), 1);
+        assert!(!done[0].calls[0].running);
+        assert!(!format!("{done:?}").contains("private-value"));
+        assert!(bodies(&chat, sid).is_empty());
+    }
+
+    #[test]
     fn activity_is_never_a_chat_message_and_never_reaches_chat_subscribers() {
         let t = tempfile::tempdir().unwrap();
         let chat = Chat::open(&t.path().join("run"));
@@ -740,7 +853,7 @@ mod tests {
     }
 
     #[test]
-    fn the_idle_state_has_no_current_tool_and_a_codex_session_gets_state_only() {
+    fn the_idle_state_has_no_current_tool_and_codex_ignores_claude_lines() {
         let t = tempfile::tempdir().unwrap();
         let chat = Chat::open(&t.path().join("run"));
         let rx = chat.subscribe_activity();
@@ -765,7 +878,7 @@ mod tests {
         assert_eq!(got[0].state, ActivityState::Working);
         assert_eq!(got[0].current, None);
         assert!(got[0].used.is_empty());
-        assert!(lock(&chat.tails).get(codex_id).unwrap().status.is_none());
+        assert!(lock(&chat.tails).get(codex_id).unwrap().status.is_some());
     }
 
     #[test]
