@@ -325,6 +325,22 @@ mod tests {
     }
 
     #[test]
+    fn mobile_and_runner_share_the_same_canonical_string() {
+        let (mut s, _, _) = fixture();
+        s.user_id = "42".into();
+        s.from_profile = "claude-code".into();
+        s.from_model = "opus".into();
+        s.to_profile = "codex".into();
+        s.to_model = "gpt-6.2-astra".into();
+        s.ts_ms = 1_800_000_000_000;
+        s.exp_ms = 1_800_000_060_000;
+        assert_eq!(switch_signed_string(&s), format!(
+            "tmgr-switch:v1:42:{}:mx_0123456789abcdef:{}:{}:s_abcdefghij:claude-code:opus:codex:gpt-6.2-astra:{}:1800000000000:1800000060000",
+            "a".repeat(64), "b".repeat(64), "c".repeat(32), "d".repeat(32)
+        ));
+    }
+
+    #[test]
     fn wrong_runner_expiry_and_invalid_model_are_refused() {
         let (mut s, key, signing) = fixture();
         assert_eq!(
