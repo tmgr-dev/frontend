@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 pub const HOST: &str = "https://onetime.aow.space";
 const TTL_SECONDS: u32 = 3600;
@@ -116,7 +117,7 @@ pub fn save_file(path: &Path) -> Result<SecretLink, OneTimeError> {
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or(OneTimeError::InvalidInput)?;
-    let mut bytes = Vec::new();
+    let mut bytes = Zeroizing::new(Vec::new());
     file.take((MAX_FILE + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| OneTimeError::InvalidInput)?;
@@ -251,6 +252,31 @@ mod tests {
             panic!("expected a text secret")
         };
         assert_eq!(text, "TMGR Secret Drop harmless protocol test");
+        assert!(matches!(
+            read_once(link.expose()),
+            Err(OneTimeError::ConsumedOrExpired)
+        ));
+    }
+
+    #[test]
+    #[ignore = "uses the owner's live onetime service with a harmless temporary file"]
+    fn benign_live_file_round_trip_consumes_one_view() {
+        let path = std::env::temp_dir().join(format!(
+            "tmgr-secret-drop-benign-{}.txt",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"TMGR Secret Drop harmless file test").unwrap();
+        let link = save_file(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let OpenedSecret::File { name, mime, bytes } = read_once(link.expose()).unwrap() else {
+            panic!("expected a file")
+        };
+        assert_eq!(
+            name,
+            format!("tmgr-secret-drop-benign-{}.txt", std::process::id())
+        );
+        assert_eq!(mime, "application/octet-stream");
+        assert_eq!(bytes, b"TMGR Secret Drop harmless file test");
         assert!(matches!(
             read_once(link.expose()),
             Err(OneTimeError::ConsumedOrExpired)
