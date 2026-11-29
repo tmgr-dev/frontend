@@ -137,6 +137,18 @@
         "why_not": { "type": "string", "maxLength": 300 }
       }
     },
+    "secret_drop": {
+      "description": "Safe metadata for a one-time secret. The bearer URL is sent separately as a sealed secret_cap packet and must never appear in chat history.",
+      "type": "object",
+      "required": ["v", "content_kind", "expires_at_ms", "cap_sha256"],
+      "properties": {
+        "v": { "const": 1 },
+        "content_kind": { "enum": ["text", "file"] },
+        "expires_at_ms": { "type": "integer", "minimum": 0 },
+        "cap_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      },
+      "additionalProperties": false
+    },
     "mention": {
       "description": "Runner-owned state of an @mention between chats. Never trust it from a relay, a follower or remote history. Unknown states decode to other.",
       "type": "object",

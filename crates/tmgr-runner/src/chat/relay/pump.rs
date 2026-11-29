@@ -11,7 +11,9 @@ use tmgr_chat_relay::engine::{
     retry_after_secs, ChatSink, EngineConfig, KeyStore, PermitOkSink, PollSink, RelayEngine,
     RoomScope, Slot, SpawnKeySink, SpawnOkSink, Transport,
 };
-use tmgr_ipc::chat::{AuthorKind, ChatMessage, ChatPush, MessageKind, RoomInfo, RoomRef};
+use tmgr_ipc::chat::{
+    AuthorKind, ChatMessage, ChatPush, MessageKind, RoomInfo, RoomRef, SecretCap,
+};
 
 use crate::mgr_rpc::relay::{RpcInbox, RpcSend};
 
@@ -19,7 +21,7 @@ use super::activity::{run_activity, Clock, Leases};
 use super::rooms_sync::{host_label, OwnerSink, RoomsSync, Snapshot};
 use super::store::RelayDir;
 use crate::chat::blobs::BlobStore;
-use crate::chat::{ActivityRx, Incoming, IngestError, Ingested, Receipt, ReceiptFn};
+use crate::chat::{ActivityRx, Incoming, IngestError, Ingested, Receipt, ReceiptFn, SecretSendFn};
 
 const LABEL: &str = "Runner";
 const CADENCE: Duration = Duration::from_secs(5);
@@ -304,7 +306,8 @@ pub fn forward<T: From<ChatMessage>>(
         match rx.recv_timeout(RECV_TICK) {
             Ok(push)
                 if push.message.author.device.is_some()
-                    || push.message.author.kind == AuthorKind::Owner => {}
+                    || push.message.author.kind == AuthorKind::Owner
+                    || push.message.secret_drop.is_some() => {}
             Ok(push) => match queue.try_send(push.message.into()) {
                 Ok(()) => {}
                 Err(TrySendError::Full(_)) => {
@@ -408,6 +411,7 @@ pub struct Setup {
     pub on_device: OnDevice,
     pub on_owners: Arc<dyn Fn(crate::chat::OwnersFn) + Send + Sync>,
     pub on_receipts: Arc<dyn Fn(Option<ReceiptFn>) + Send + Sync>,
+    pub on_secret: Arc<dyn Fn(Option<SecretSendFn>) + Send + Sync>,
     pub rooms: Arc<dyn Fn() -> Vec<RoomInfo> + Send + Sync>,
     pub history: HistoryFn,
     pub live: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -494,6 +498,17 @@ fn run(setup: Setup) {
 }
 
 fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock) {
+    let weak_secret = Arc::downgrade(&engine);
+    (setup.on_secret)(Some(Arc::new(
+        move |card: &ChatMessage, cap: &SecretCap| {
+            let engine = weak_secret
+                .upgrade()
+                .ok_or_else(|| "chat relay is unavailable".to_string())?;
+            let targets = engine.send_secret_cap(cap)?;
+            engine.send_chat(card, true)?;
+            Ok(targets)
+        },
+    )));
     let (tx, rx) = mpsc::sync_channel::<Out>(OUT_QUEUE);
     (setup.on_receipts)(Some(receipt_queue(tx.clone())));
     let (stop, subscribe) = (setup.stop.clone(), setup.subscribe.clone());
@@ -561,6 +576,7 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
     }
     (setup.on_device)(None);
     (setup.on_receipts)(None);
+    (setup.on_secret)(None);
 }
 
 pub fn run_rooms_sync(

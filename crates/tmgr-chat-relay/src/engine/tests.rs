@@ -426,6 +426,7 @@ struct Rec {
     drops: Arc<Mutex<Vec<&'static str>>>,
     skipped: Arc<Mutex<Vec<(String, String)>>>,
     blobs: Arc<Mutex<Vec<(String, crate::engine::blob::BlobPart)>>>,
+    secret_caps: Arc<Mutex<Vec<(String, SecretCap)>>>,
 }
 
 impl Rec {
@@ -471,6 +472,17 @@ impl ChatSink for Rec {
             return Err("sink is down".into());
         }
         self.blobs.lock().unwrap().push((from.to_owned(), part));
+        Ok(())
+    }
+
+    fn deliver_secret_cap(&self, from: &str, _fp: &str, cap: SecretCap) -> Result<(), String> {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err("sink is down".into());
+        }
+        self.secret_caps
+            .lock()
+            .unwrap()
+            .push((from.to_owned(), cap));
         Ok(())
     }
 
@@ -532,6 +544,7 @@ fn owner() -> Author {
 
 fn text_msg(id: String, text: &str) -> ChatMessage {
     ChatMessage {
+        secret_drop: None,
         poll: None,
         v: 1,
         id,
@@ -573,6 +586,119 @@ fn pair(fake: &Fake, clock: &Clock) -> (Engine, Engine) {
     a.decide_join(&bid, true).unwrap();
     b.poll_once().unwrap();
     (a, b)
+}
+
+#[test]
+fn secret_cap_waits_for_offline_owner_and_is_acked_only_after_delivery() {
+    let (fake, clock) = (Fake::default(), Clock::new(T0));
+    let desktop = engine_with(&fake, &clock, "Desktop").with_kind("desktop");
+    let runner = engine_with(&fake, &clock, "Runner")
+        .with_kind("runner")
+        .with_room_scope(RoomScope::Local);
+    let code = desktop.open_join_code().unwrap();
+    runner.join_with_code(&code).unwrap();
+    desktop.poll_once().unwrap();
+    desktop.decide_join(&my_id(&runner), true).unwrap();
+    runner.poll_once().unwrap();
+
+    let owner_id = my_id(&desktop);
+    let cap = SecretCap {
+        v: 1,
+        card_id: new_message_id(),
+        room: RoomRef::manager("mx_local"),
+        url: "https://onetime.aow.space/v/#K7bQ2mXp9vRt4nLw8zYcABCDEFGHIJKLMNOPQRSTUV".into(),
+        expires_at_ms: T0 + 3_600_000,
+    };
+    assert_eq!(runner.send_secret_cap(&cap).unwrap(), 1);
+    assert_eq!(
+        fake.queue_len(&owner_id),
+        1,
+        "offline owner keeps its sealed packet"
+    );
+    assert!(!fake.visible_text().contains("onetime.aow.space"));
+    desktop.s.set_failing(true);
+    assert!(desktop.poll_once().is_err());
+    assert_eq!(fake.queue_len(&owner_id), 1, "vault failure does not ack");
+    desktop.s.set_failing(false);
+    desktop.poll_once().unwrap();
+    assert_eq!(desktop.s.secret_caps.lock().unwrap().len(), 1);
+    assert_eq!(
+        fake.queue_len(&owner_id),
+        1,
+        "ACK waits for durable cursor flush"
+    );
+    clock.set(T0 + 31_000);
+    desktop.poll_once().unwrap();
+    assert_eq!(
+        fake.queue_len(&owner_id),
+        0,
+        "recipient acked after sink success"
+    );
+    desktop.poll_once().unwrap();
+    assert_eq!(desktop.s.secret_caps.lock().unwrap().len(), 1, "no replay");
+}
+
+#[test]
+fn runner_rejects_secret_cap_for_wrong_room_long_ttl_or_host() {
+    let (fake, clock) = (Fake::default(), Clock::new(T0));
+    let desktop = engine_with(&fake, &clock, "Desktop").with_kind("desktop");
+    let runner = engine_with(&fake, &clock, "Runner")
+        .with_kind("runner")
+        .with_room_scope(RoomScope::Local);
+    let code = desktop.open_join_code().unwrap();
+    runner.join_with_code(&code).unwrap();
+    desktop.poll_once().unwrap();
+    desktop.decide_join(&my_id(&runner), true).unwrap();
+    runner.poll_once().unwrap();
+    let owner_id = my_id(&desktop);
+    let mut cap = SecretCap {
+        v: 1,
+        card_id: new_message_id(),
+        room: RoomRef::manager("mx_local"),
+        url: "https://onetime.aow.space/v/#K7bQ2mXp9vRt4nLw8zYcABCDEFGHIJKLMNOPQRSTUV".into(),
+        expires_at_ms: T0 + 3_600_000,
+    };
+    cap.room = RoomRef::manager("mx_other");
+    assert!(runner.send_secret_cap(&cap).is_err());
+    cap.room = RoomRef::manager("mx_local");
+    cap.expires_at_ms = T0 + 3_720_001;
+    assert!(runner.send_secret_cap(&cap).is_err());
+    cap.expires_at_ms = T0 + 3_600_000;
+    cap.url = cap.url.replace("onetime.aow.space", "evil.example");
+    assert!(runner.send_secret_cap(&cap).is_err());
+    assert_eq!(fake.queue_len(&owner_id), 0);
+}
+
+#[test]
+fn forged_desktop_secret_cap_does_not_reach_recipient() {
+    let (fake, clock) = (Fake::default(), Clock::new(T0));
+    let (a, b) = pair(&fake, &clock);
+    let cap = SecretCap {
+        v: 1,
+        card_id: new_message_id(),
+        room: RoomRef::manager("mx_local"),
+        url: "https://onetime.aow.space/v/#K7bQ2mXp9vRt4nLw8zYcABCDEFGHIJKLMNOPQRSTUV".into(),
+        expires_at_ms: T0 + 3_600_000,
+    };
+    let mut g = b.lock();
+    let target =
+        g.st.trusted
+            .iter()
+            .find(|d| d.id == my_id(&a))
+            .unwrap()
+            .clone();
+    b.seal_and_post(
+        &mut g,
+        "secret_cap",
+        &random_msg_id("secret_cap").unwrap(),
+        &serde_json::to_value(&cap).unwrap(),
+        &[target],
+        false,
+    )
+    .unwrap();
+    drop(g);
+    a.poll_once().unwrap();
+    assert!(a.s.secret_caps.lock().unwrap().is_empty());
 }
 
 #[test]

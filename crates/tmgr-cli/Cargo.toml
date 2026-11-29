@@ -13,7 +13,7 @@ name = "tmgr"
 path = "src/main.rs"
 
 [features]
-runner = ["dep:tmgr-runner", "dep:tmgr-queue", "dep:shell-words", "dep:libc", "dep:tmgr-local", "dep:rusqlite", "dep:tmgr-chat-relay", "dep:reqwest"]
+runner = ["dep:tmgr-runner", "dep:tmgr-queue", "dep:shell-words", "dep:libc", "dep:tmgr-local", "dep:rusqlite", "dep:tmgr-chat-relay", "dep:tmgr-onetime", "dep:reqwest"]
 
 [dependencies]
 clap.workspace = true
@@ -44,6 +44,7 @@ libc = { workspace = true, optional = true }
 tmgr-local = { path = "../tmgr-local", optional = true }
 rusqlite = { workspace = true, optional = true }
 tmgr-chat-relay = { workspace = true, optional = true }
+tmgr-onetime = { path = "../tmgr-onetime", optional = true }
 reqwest = { workspace = true, optional = true }
 keyring.workspace = true
 

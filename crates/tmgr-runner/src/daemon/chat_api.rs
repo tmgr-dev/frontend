@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use tmgr_chat_relay::engine::blob::MAX_LOCAL_BYTES;
 use tmgr_ipc::chat::{
     method as chat_method, BlobPutParams, BlobPutResult, CancelParams, HistoryParams, QueuedParams,
-    SearchParams, SendParams,
+    SearchParams, SecretPreflightParams, SecretPublishParams, SecretPublishResult, SendParams,
 };
 use tmgr_ipc::manager::wrap_untrusted;
 
@@ -244,6 +244,7 @@ impl Runner {
         let (serve_rt, serve_inbox, device_rt) = (self.clone(), rpc.clone(), self.clone());
         let (rooms_rt, history_rt, owners_rt) = (self.clone(), self.clone(), self.clone());
         let (receipts_rt, give_up_rt, live_rt) = (self.clone(), self.clone(), self.clone());
+        let secret_rt = self.clone();
         let setup = chat::relay::pump::Setup {
             dir: self.cfg.dir.clone(),
             machine: self.chat.machine().to_owned(),
@@ -282,6 +283,7 @@ impl Runner {
             on_device: Arc::new(move |d| device_rt.chat.set_relay_device(d)),
             on_owners: Arc::new(move |f| owners_rt.chat.set_relay_owners(Some(f))),
             on_receipts: Arc::new(move |f| receipts_rt.chat.set_receipt_sink(f)),
+            on_secret: Arc::new(move |f| secret_rt.chat.set_secret_sender(f)),
             rooms: Arc::new(move || {
                 let sessions: Vec<SessionInfo> = rooms_rt.all().iter().map(|s| s.info()).collect();
                 let mut rooms = rooms_rt.chat.rooms(&sessions, None);
@@ -370,6 +372,55 @@ impl Runner {
             ));
         }
         match method {
+            chat_method::SECRET_PREFLIGHT => {
+                if conn.client != CLIENT_CLI {
+                    return Err(api(
+                        ErrorCode::Forbidden,
+                        "secret send requires the local CLI",
+                    ));
+                }
+                let q: SecretPreflightParams = params(p)?;
+                if q.expected_machine != self.chat.machine()
+                    || !self.all().iter().any(|s| s.info().id == q.origin_session)
+                {
+                    return Err(api(
+                        ErrorCode::Forbidden,
+                        "the origin session is not on this runner",
+                    ));
+                }
+                if !self.chat.secret_ready() {
+                    return Err(api(
+                        ErrorCode::Forbidden,
+                        "no trusted owner device is available for Secret Drop",
+                    ));
+                }
+                Ok(serde_json::json!({"ready": true}))
+            }
+            chat_method::SECRET_PUBLISH => {
+                if conn.client != CLIENT_CLI {
+                    return Err(api(
+                        ErrorCode::Forbidden,
+                        "secret send requires the local CLI",
+                    ));
+                }
+                let q: SecretPublishParams = params(p)?;
+                if q.expected_machine != self.chat.machine()
+                    || !self.all().iter().any(|s| s.info().id == q.origin_session)
+                {
+                    return Err(api(
+                        ErrorCode::Forbidden,
+                        "the origin session is not on this runner",
+                    ));
+                }
+                let (card_id, queued_devices) = self
+                    .chat
+                    .publish_secret(q.url, q.content_kind, q.expires_at_ms)
+                    .map_err(bad)?;
+                Ok(to_json(&SecretPublishResult {
+                    card_id,
+                    queued_devices,
+                }))
+            }
             chat_method::ROOMS => {
                 let sessions: Vec<SessionInfo> = self.all().iter().map(|s| s.info()).collect();
                 let mut rooms = self.chat.rooms(

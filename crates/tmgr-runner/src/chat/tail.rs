@@ -213,6 +213,7 @@ fn post(
     }
 
     chat.append(ChatMessage {
+        secret_drop: None,
         poll: None,
         v: CHAT_V,
         id: chat.mint_id(),

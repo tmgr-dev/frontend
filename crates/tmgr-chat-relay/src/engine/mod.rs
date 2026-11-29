@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tmgr_ipc::chat::{new_message_id, valid_message_id, AuthorKind, ChatMessage, RoomRef};
+use tmgr_ipc::chat::{
+    new_message_id, valid_message_id, AuthorKind, ChatMessage, RoomRef, SecretCap,
+};
 use tmgr_ipc::mgr_rpc::{limits, KIND_REQ, KIND_RES};
 use tmgr_phone::{b64, b64_decode, h};
 
@@ -1571,6 +1573,48 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             c.drop_reason = Some("replayed or too old");
             return Ok(None);
         }
+        if opened.kind == "secret_cap" {
+            if !opened.trusted
+                || !c.st.joined
+                || !matches!(self.kind.as_str(), "desktop" | "mobile")
+                || c.st.kind_of_trusted(&opened.from) != Some("runner")
+                || !opened.id.starts_with("z_")
+            {
+                c.drop_reason = Some("secret capability from an unauthorized sender");
+                return Ok(None);
+            }
+            if c.st
+                .seen
+                .iter()
+                .any(|s| s.from == opened.from && s.id == opened.id)
+            {
+                return Ok(None);
+            }
+            let Ok(cap) = serde_json::from_value::<SecretCap>(opened.payload.clone()) else {
+                c.drop_reason = Some("malformed secret capability");
+                return Ok(None);
+            };
+            if cap.validate().is_err()
+                || cap.expires_at_ms <= now
+                || cap.expires_at_ms > opened.sent_at.saturating_add(3_720_000)
+                || !Self::claim_machine(c, &opened.from, &cap.room.machine, now)
+            {
+                c.drop_reason = Some("invalid or expired secret capability");
+                return Ok(None);
+            }
+            self.s
+                .deliver_secret_cap(&opened.from, &opened.from_fp, cap)?;
+            c.unsaved = true;
+            c.st.seen.push(Seen {
+                from: opened.from,
+                id: opened.id,
+                at: opened.sent_at,
+            });
+            c.st.seen
+                .retain(|s| s.at.saturating_add(SEEN_TTL_MS) >= now);
+            trim_seen(&mut c.st.seen, MAX_SEEN, &mut c.st.seen_floor);
+            return Ok(None);
+        }
         let Some(mut chat) = self.handle(c, &opened, now) else {
             return Ok(None);
         };
@@ -2074,6 +2118,52 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
         let payload = serde_json::to_value(msg).map_err(err)?;
         self.seal_and_post(c, "chat", &msg.id, &payload, &targets, push)?;
         self.save_now(c)
+    }
+
+    /// Send a bearer capability only to trusted phone and desktop owner devices.
+    /// Each recipient is posted separately so any partial failure prevents the safe card
+    /// from being published by the caller. The URL never enters chat history or a push.
+    pub fn send_secret_cap(&self, cap: &SecretCap) -> Result<usize, String> {
+        cap.validate()?;
+        if self.kind != "runner" || cap.room.machine != self.cfg.local_machine {
+            return Err("only the bound runner can send this secret capability".into());
+        }
+        let mut g = self.lock();
+        let c = &mut *g;
+        self.ensure_registered(c)?;
+        let (own, _) = Self::own(c)?;
+        let own_id = own.device_id.clone();
+        if !c.st.joined || !c.st.trusted.iter().any(|d| d.id == own_id) {
+            return Err("this runner is not a trusted member of the chat".into());
+        }
+        let now = self.now();
+        if cap.expires_at_ms <= now || cap.expires_at_ms > now.saturating_add(3_720_000) {
+            return Err("invalid secret capability expiry".into());
+        }
+        let targets: Vec<Dev> = Self::owner_targets(c, &own_id, None)
+            .into_iter()
+            .filter(|d| matches!(c.st.kind_of(&d.id, &d.fp), Some("mobile" | "desktop")))
+            .collect();
+        if targets.is_empty() {
+            return Err("there are no trusted phone or desktop devices".into());
+        }
+        let id = random_msg_id("secret_cap").map_err(err)?;
+        let payload = serde_json::to_value(cap).map_err(err)?;
+        for target in &targets {
+            if let Err(e) = self.seal_and_post(
+                c,
+                "secret_cap",
+                &id,
+                &payload,
+                std::slice::from_ref(target),
+                false,
+            ) {
+                let _ = self.save_now(c);
+                return Err(e);
+            }
+            self.save_now(c)?;
+        }
+        Ok(targets.len())
     }
 
     pub fn send_rpc(

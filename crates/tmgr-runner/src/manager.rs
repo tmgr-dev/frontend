@@ -982,6 +982,7 @@ pub fn execute(host: &dyn Host, st: &State, req: &SpoolReq) -> Result<Value, Str
                 return Ok(json!({"id": m.id}));
             }
             let msg = ChatMessage {
+                secret_drop: None,
                 poll: None,
                 v: chat::CHAT_V,
                 id: chat::new_message_id(),
@@ -3162,6 +3163,7 @@ mod tests {
         let machine = h.machine();
         st.chat
             .post(ChatMessage {
+                secret_drop: None,
                 poll: None,
                 v: chat::CHAT_V,
                 id: chat::new_message_id(),

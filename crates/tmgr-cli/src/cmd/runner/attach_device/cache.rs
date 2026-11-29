@@ -276,6 +276,7 @@ mod tests {
 
     fn msg(n: u32, room: RoomRef, ts: u64) -> ChatMessage {
         ChatMessage {
+            secret_drop: None,
             v: CHAT_V,
             id: format!("m_{n:032x}"),
             room,

@@ -519,6 +519,7 @@ impl Dispatcher {
                     ));
                 }
                 let msg = ChatMessage {
+                    secret_drop: None,
                     poll: None,
                     v: chat::CHAT_V,
                     id: chat::new_message_id(),
@@ -1522,6 +1523,7 @@ mod tests {
         r.d.state()
             .chat
             .post(ChatMessage {
+                secret_drop: None,
                 poll: None,
                 v: chat::CHAT_V,
                 id: id.clone(),
@@ -1616,6 +1618,7 @@ mod tests {
         r.d.state()
             .chat
             .post(ChatMessage {
+                secret_drop: None,
                 poll: None,
                 v: chat::CHAT_V,
                 id: chat::new_message_id(),
@@ -1660,6 +1663,7 @@ mod tests {
         r.d.state()
             .chat
             .post(ChatMessage {
+                secret_drop: None,
                 poll: None,
                 v: chat::CHAT_V,
                 id: chat::new_message_id(),

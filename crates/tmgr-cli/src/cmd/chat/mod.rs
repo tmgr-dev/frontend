@@ -3,6 +3,7 @@
 pub mod join;
 pub mod join_code;
 pub mod remote;
+pub mod secret;
 pub mod status;
 pub mod transport;
 
@@ -17,6 +18,11 @@ pub enum ChatCommand {
     Join(JoinArgs),
     /// Show whether this runner is paired with the chat relay
     Status,
+    /// Send an encrypted, one-view Secret Drop to paired Manager devices
+    Secret {
+        #[command(subcommand)]
+        command: secret::SecretCommand,
+    },
     /// What leader machines may do on this runner's manager
     Remote {
         #[command(subcommand)]
@@ -34,6 +40,7 @@ pub fn run(ctx: &Ctx, cmd: &ChatCommand) -> Result<Output> {
     match cmd {
         ChatCommand::Join(_) => join::run(ctx),
         ChatCommand::Status => status::run(),
+        ChatCommand::Secret { command } => secret::run(command),
         ChatCommand::Remote { command } => remote::run(command),
     }
 }
