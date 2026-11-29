@@ -659,4 +659,11 @@ mod tests {
         assert!(!json.contains(LINK));
         assert!(!json.contains("onetime.aow.space"));
     }
+
+    #[test]
+    fn card_metadata_rejects_injected_bearer_url() {
+        let mut value = serde_json::to_value(card(LINK)).unwrap();
+        value["secret_drop"]["url"] = serde_json::json!(LINK);
+        assert!(serde_json::from_value::<ChatMessage>(value).is_err());
+    }
 }

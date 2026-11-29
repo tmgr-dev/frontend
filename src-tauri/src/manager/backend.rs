@@ -116,6 +116,7 @@ pub struct ChatMessage {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SecretDropWire {
   pub v: u32,
   pub content_kind: String,
