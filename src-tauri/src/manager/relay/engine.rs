@@ -18,7 +18,7 @@ use tmgr_chat_relay::trust::{
 };
 use tmgr_chat_relay::wire::{open_message_checked, random_msg_id, seal_message, Opened, Peer, SealParams};
 use tmgr_phone::{b64, b64_decode, h, hex, Error};
-use tmgr_ipc::chat::{ChatActivity, PollPick};
+use tmgr_ipc::chat::{ActivityState, ChatActivity, PollPick};
 use tmgr_spawn_auth::PermitKey;
 
 use super::super::presence::{Presence, ANSWER_REASON, NOT_SET_UP, SETUP_REASON};
@@ -328,6 +328,7 @@ struct Core {
   drop_detail: Option<String>,
   receipts: Vec<Receipt>,
   activities: Vec<ChatActivity>,
+  activity_rooms: BTreeMap<String, Vec<tmgr_ipc::chat::RoomRef>>,
   activity_leases: BTreeMap<String, u64>,
   held_receipts: Vec<HeldReceipt>,
   permits: PermitBook,
@@ -1571,6 +1572,21 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
           c.drop_reason = Some("malformed activity payload");
           return None;
         };
+        let mut tracked = c.activity_rooms.remove(machine).unwrap_or_default();
+        if opened.payload["snapshot"].as_bool() == Some(true) {
+          for room in tracked.drain(..).filter(|room| !rooms.iter().any(|event| &event.room == room)) {
+            c.activities.push(ChatActivity { v: 1, room, state: ActivityState::Idle, current: None, used: vec![], calls: vec![] });
+          }
+        }
+        for event in &rooms {
+          tracked.retain(|room| room != &event.room);
+          if event.state == ActivityState::Working || event.current.is_some() || !event.used.is_empty() || !event.calls.is_empty() {
+            tracked.push(event.room.clone());
+          }
+        }
+        if !tracked.is_empty() {
+          c.activity_rooms.insert(machine.to_owned(), tracked);
+        }
         c.activities.extend(rooms);
         if c.activities.len() > 256 {
           let excess = c.activities.len() - 256;

@@ -3014,6 +3014,28 @@ fn activity_from_another_runner_or_malformed_payload_is_dropped() {
 }
 
 #[test]
+fn empty_remote_activity_snapshot_clears_previous_working_state() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let a = engine_with(&fake, &clock, "Desktop A");
+  let r = join_as(&fake, &clock, &a, "Runner", "runner");
+  let aid = my_id(&a);
+  let machine = "mx_0123456789abcdef";
+  post_rooms(&r, &aid, IDX_ID, &rooms_payload(machine, "top", json!([session_room(machine, "s_abc")])));
+  a.poll_once().unwrap();
+  let room = json!({"kind":"session","machine":machine,"session":"s_abc"});
+  post_activity(&r, &aid, &json!({"v":1,"machine":machine,"snapshot":true,"rooms":[{"room":room,"state":"working","current":"tool","used":[],"calls":[]}]}));
+  a.poll_once().unwrap();
+  assert_eq!(a.take_activities().len(), 1);
+  post_activity(&r, &aid, &json!({"v":1,"machine":machine,"snapshot":true,"rooms":[]}));
+  a.poll_once().unwrap();
+  let cleared = a.take_activities();
+  assert_eq!(cleared.len(), 1);
+  assert_eq!(cleared[0].state, tmgr_ipc::chat::ActivityState::Idle);
+  assert!(cleared[0].current.is_none());
+  assert!(cleared[0].used.is_empty());
+}
+
+#[test]
 fn desktop_activity_subscription_follows_visibility_and_keepalive() {
   let (fake, clock) = (Fake::default(), Clock::new(T0));
   let a = engine_with(&fake, &clock, "Desktop A");
