@@ -6,11 +6,14 @@ use tmgr_ipc::api::limits::MAX_RUN_PROMPT;
 use tmgr_ipc::api::{SessionInfo, StateKind};
 use tmgr_ipc::chat::{valid_message_id, AuthorKind, MessageKind};
 use tmgr_session::packet::{
-    cut_bytes, render_prompt, ChatKind, ChatMessage, HandoffPacket, Limits, PacketSource, PacketTo,
+    render_prompt_limited, ChatKind, ChatMessage, HandoffPacket, Limits, PacketSource,
+    PacketTo,
 };
 pub use tmgr_session::switch::*;
 
 const CHAT_MESSAGES: usize = 50;
+// Built-in agent profiles pass the handoff as one argv entry; the runner caps each entry at 4096 bytes.
+const MAX_SWITCH_PROMPT: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Carry {
@@ -110,7 +113,8 @@ pub fn build_handoff(
 ) -> Result<Handoff, SwitchError> {
     let finish = |packet: HandoffPacket| Handoff {
         packet_id: packet.id.clone(),
-        prompt: cut_bytes(&render_prompt(&packet), MAX_RUN_PROMPT),
+        prompt: render_prompt_limited(&packet, MAX_RUN_PROMPT.min(MAX_SWITCH_PROMPT))
+            .replace('\0', ""),
         packet,
     };
     if let Some((_, value)) = store.find_for(&old.id, target.name(), old.state.since_ms) {
@@ -645,6 +649,8 @@ mod tests {
         )
         .unwrap();
         assert!(h.prompt.len() <= MAX_RUN_PROMPT);
+        assert!(h.prompt.len() <= MAX_SWITCH_PROMPT);
+        assert!(h.prompt.contains("<<<END PREVIOUS-AGENT DATA"));
         assert!(h.prompt.contains('€') || h.prompt.contains('日'));
     }
 

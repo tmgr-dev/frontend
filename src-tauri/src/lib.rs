@@ -459,6 +459,7 @@ pub fn run() {
       manager::manager_cancel,
       manager::manager_mention_inject,
       manager::manager_agent_models,
+      manager::manager_switch_agent,
       manager::tts::tts_status,
       manager::tts::tts_install,
       manager::tts::tts_cancel_install,

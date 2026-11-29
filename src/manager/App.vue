@@ -284,6 +284,7 @@
 			:models="store.switchModels"
 			:labels="store.switchLabels"
 			:current="activeInfo?.agent"
+			:current-model="activeInfo?.model"
 			:busy="store.switcher.busy"
 			:error="store.switcher.error"
 			@pick="store.pickSwitchAgent"

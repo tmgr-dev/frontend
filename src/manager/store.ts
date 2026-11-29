@@ -567,6 +567,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			open: false,
 			busy: false,
 			error: '',
+			key: null as string | null,
 			agent: 'claude' as SpawnAgent,
 			model: AGENT_MODELS.claude[0],
 			choices: {} as Partial<Record<SpawnAgent, ModelChoice[]>>,
@@ -1311,9 +1312,10 @@ export const createManagerStore = (api: ManagerApi) => {
 
 		openSwitch() {
 			const info = store.rooms.find((r) => roomKey(r.room) === store.activeKey);
-			if (!info || info.room.kind === 'manager') return;
+			if (!info || info.room.kind !== 'session') return;
 			const known = info.agent as SpawnAgent | undefined;
 			const agent = known && known in AGENT_MODELS ? known : 'claude';
+			store.switcher.key = roomKey(info.room);
 			store.switcher.agent = agent;
 			store.switcher.model = store.switchModels[0];
 			store.switcher.error = '';
@@ -1337,17 +1339,36 @@ export const createManagerStore = (api: ManagerApi) => {
 		closeSwitch() {
 			store.switcher.open = false;
 			store.switcher.error = '';
+			store.switcher.key = null;
 		},
 
 		async submitSwitch() {
 			const sw = store.switcher;
-			const key = store.activeKey;
-			if (sw.busy || !key) return;
+			const key = sw.key;
+			if (sw.busy || !sw.open || !key) return;
+			const info = store.rooms.find((r) => roomKey(r.room) === key);
+			if (store.activeKey !== key || !info || info.room.kind !== 'session') {
+				sw.error = 'The selected session changed. Reopen Switch agent for the session you want.';
+				return;
+			}
+			if (info.local === false) {
+				sw.error = 'Switch agent is available for local runner sessions only.';
+				return;
+			}
 			sw.busy = true;
 			sw.error = '';
 			try {
-				await api.switchAgent(key, sw.agent, sw.model);
+				const result = await api.switchAgent(info.room, sw.agent, sw.model);
 				store.closeSwitch();
+				if (result && store.activeKey === key) {
+					await store.loadRooms().catch(() => undefined);
+					const nextKey = roomKey({
+						kind: 'session',
+						machine: info.room.machine,
+						session: result.new_session.id,
+					});
+					if (store.roomRef(nextKey)) await store.select(nextKey);
+				}
 			} catch (e) {
 				sw.error = errorText(e);
 			} finally {

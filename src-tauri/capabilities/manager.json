@@ -24,6 +24,7 @@
 		"allow-manager-cancel",
 		"allow-manager-mention-inject",
 		"allow-manager-agent-models",
+		"allow-manager-switch-agent",
 		"allow-manager-stop",
 		"allow-manager-remove",
 		"allow-manager-spawn-card",
