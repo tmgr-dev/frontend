@@ -13,6 +13,32 @@ use crate::manager::relay::ports::{MemKeyStore, FILE_LOG_CAP, KEYCHAIN_LOG_CAP};
 const T0: u64 = 1_800_000_000_000;
 const USER: u64 = 42;
 
+#[test]
+fn failed_secret_vault_retries_do_not_fill_the_pending_queue() {
+  let make_cap = |n: usize| SecretCapWire {
+    v: 1,
+    card_id: format!("m_{n:032x}"),
+    room: room(),
+    url: format!("https://onetime.aow.space/v/#{n:042}"),
+    expires_at_ms: T0 + 3_600_000,
+  };
+  let mut pending = Vec::new();
+  assert_eq!(queue_secret_cap(&mut pending, "a".repeat(64), make_cap(1), "runner".into(), "b".repeat(64)), Ok(true));
+  // A failed Keychain flush restores this same pending item. Relay replay must
+  // not turn each retry into another queue slot.
+  for _ in 0..100 {
+    assert_eq!(queue_secret_cap(&mut pending, "a".repeat(64), make_cap(1), "runner".into(), "b".repeat(64)), Ok(false));
+  }
+  assert_eq!(pending.len(), 1);
+  assert_eq!(queue_secret_cap(&mut pending, "a".repeat(64), make_cap(2), "runner".into(), "b".repeat(64)), Ok(true));
+  assert_eq!(pending.len(), 2);
+  // On recovery the vault flush consumes the pending queue, then the next
+  // distinct capability can be accepted without displacing either prior one.
+  let saved = std::mem::take(&mut pending);
+  assert_eq!(saved.len(), 2);
+  assert_eq!(queue_secret_cap(&mut pending, "a".repeat(64), make_cap(3), "runner".into(), "b".repeat(64)), Ok(true));
+}
+
 struct FDevice {
   id: String,
   token: String,
