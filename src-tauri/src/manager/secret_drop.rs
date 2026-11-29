@@ -543,6 +543,16 @@ pub async fn manager_secret_drop_reveal<R: Runtime>(
     .await
 }
 
+/// Reauthenticate before showing a result that arrived while Manager was hidden.
+/// No bearer URL or revealed content crosses this command boundary.
+#[tauri::command]
+pub async fn manager_secret_drop_reauth<R: Runtime>(window: WebviewWindow<R>) -> Result<(), String> {
+    if window.label() != super::LABEL {
+        return Err("invalid Manager window".into());
+    }
+    super::blocking(super::presence::confirm_secret_reveal).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::backend::{Author, SecretDropWire};
@@ -569,6 +579,16 @@ mod tests {
         assert!(valid_card_id("m_0123456789abcdef0123456789abcdef"));
         assert!(!valid_card_id("m_0123456789abcdef0123456789abcdefz"));
         assert!(!valid_card_id("m_0123456789ABCDEF0123456789abcdef"));
+    }
+
+    #[test]
+    fn sender_fixture_is_a_valid_desktop_card() {
+        let message: ChatMessage = serde_json::from_str(include_str!(
+            "../../../crates/tmgr-ipc/tests/fixtures/secret_drop_card_v1.json"
+        ))
+        .unwrap();
+        assert!(valid_card(&message));
+        assert_eq!(message.author.machine.as_deref(), Some(message.room.machine.as_str()));
     }
 
     fn card(url: &str) -> ChatMessage {

@@ -574,6 +574,8 @@
 		"copyFailed": "Could not copy to the clipboard.",
 		"saved": "Saved to {path}",
 		"opened": "Opened on this device",
+		"unlockPending": "Unlock received secret",
+		"authFailed": "Authentication failed. The received secret remains available briefly on this device.",
 		"expired": "Already opened or expired",
 		"uncertain": "The connection ended during retrieval. This view may be gone. Ask the sender to send a new one.",
 		"cancelled": "Authentication was cancelled. Nothing was retrieved.",
