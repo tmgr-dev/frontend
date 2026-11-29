@@ -18,7 +18,7 @@ use tmgr_chat_relay::trust::{
 };
 use tmgr_chat_relay::wire::{open_message_checked, random_msg_id, seal_message, Opened, Peer, SealParams};
 use tmgr_phone::{b64, b64_decode, h, hex, Error};
-use tmgr_ipc::chat::PollPick;
+use tmgr_ipc::chat::{ChatActivity, PollPick};
 use tmgr_spawn_auth::PermitKey;
 
 use super::super::presence::{Presence, ANSWER_REASON, NOT_SET_UP, SETUP_REASON};
@@ -26,7 +26,7 @@ use super::permit::{needs_presence, sign_answer, PermitAnswer, PermitBook, Store
 use super::poll::{build_answer, PollBook};
 use super::port::{DeviceState, PendingJoin, PendingRevoke, Receipt, ReceiptState, RelayPort, SeqGap, TrustAlert, TrustDevice, TrustState};
 use super::ports::{KeyStore, LogCap, Slot, Transport};
-use super::rooms::{valid_index_msg_id, MachineIndex, RoomsIndex, StoredRooms};
+use super::rooms::{valid_index_msg_id, valid_machine, MachineIndex, RoomsIndex, StoredRooms};
 use crate::manager::backend::{
   ChatMessage, HistoryParams, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, MAX_ATTACHMENTS, MAX_BODY, MAX_HISTORY, MAX_QUERY,
 };
@@ -54,6 +54,9 @@ pub const OLD_CODE_MSG: &str = "This join code is from an older app version. Upd
 const BUSY_PREFIX: &str = "relay is busy, retry in ";
 const SEND_BUDGET: Duration = Duration::from_secs(15);
 const RETRY_AFTER_CAP_SECS: u64 = 2;
+const ACTIVITY_MAX_BYTES: usize = 48 * 1024;
+const ACTIVITY_MAX_AGE_MS: u64 = 120_000;
+const ACTIVITY_KEEPALIVE_MS: u64 = 30_000;
 pub const SEND_TIMEOUT_MSG: &str = "The relay did not answer in time; the message may not have been sent. Retry is safe.";
 
 #[cfg(test)]
@@ -78,6 +81,33 @@ fn post_error(e: String) -> String {
 
 pub fn retry_after_secs(e: &str) -> Option<u64> {
   e.strip_prefix(BUSY_PREFIX)?.strip_suffix('s')?.parse().ok()
+}
+
+fn parse_activity(payload: &Value, machine: &str) -> Option<Vec<ChatActivity>> {
+  if serde_json::to_vec(payload).ok()?.len() > ACTIVITY_MAX_BYTES || payload.get("v")?.as_u64()? != 1 || payload.get("snapshot")?.as_bool().is_none() {
+    return None;
+  }
+  let rooms = payload.get("rooms")?.as_array()?;
+  if rooms.len() > 256 {
+    return None;
+  }
+  let mut events = Vec::with_capacity(rooms.len());
+  for raw in rooms {
+    let mut raw = raw.as_object()?.clone();
+    raw.insert("v".into(), json!(1));
+    let event: ChatActivity = serde_json::from_value(Value::Object(raw)).ok()?;
+    if event.room.machine != machine
+      || event.room.validate().is_err()
+      || event.current.as_ref().is_some_and(|s| s.len() > 512)
+      || event.used.len() > 50 || event.used.iter().any(|s| s.len() > 512)
+      || event.calls.len() > 10
+      || event.calls.iter().any(|c| c.name.len() > 512 || c.summary.len() > 512 || c.result.as_ref().is_some_and(|s| s.len() > 2048))
+    {
+      return None;
+    }
+    events.push(event);
+  }
+  Some(events)
 }
 
 #[derive(Clone, Debug)]
@@ -296,6 +326,8 @@ struct Core {
   drop_reason: Option<&'static str>,
   drop_detail: Option<String>,
   receipts: Vec<Receipt>,
+  activities: Vec<ChatActivity>,
+  activity_leases: BTreeMap<String, u64>,
   held_receipts: Vec<HeldReceipt>,
   permits: PermitBook,
   polls: PollBook,
@@ -1381,7 +1413,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       return None;
     }
     let stored = self.handle(c, &opened, now);
-    if stored.is_some() && opened.kind != "rooms" {
+    if stored.is_some() && !matches!(opened.kind.as_str(), "rooms" | "activity") {
       c.st.seen.push(Seen { from: opened.from, id: opened.id, at: opened.sent_at });
       c.st.seen.retain(|s| s.at + SEEN_TTL_MS >= now);
       trim_seen(&mut c.st);
@@ -1522,6 +1554,26 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
             c.drop_reason = Some("receipt from a runner of another machine");
             return None;
           }
+        }
+      }
+      "activity" if sender_trusted && c.st.joined => {
+        if c.st.kind_of_trusted(&opened.from) != Some("runner") || !opened.id.starts_with("t_") || now.saturating_sub(opened.sent_at) > ACTIVITY_MAX_AGE_MS {
+          c.drop_reason = Some("activity from an unbound or stale runner");
+          return None;
+        }
+        let machine = opened.payload.get("machine").and_then(Value::as_str)?;
+        if !valid_machine(machine) || c.st.bindings.get(machine).map(String::as_str) != Some(&opened.from) || c.st.superseded(&opened.from) {
+          c.drop_reason = Some("activity from a runner of another machine");
+          return None;
+        }
+        let Some(rooms) = parse_activity(&opened.payload, machine) else {
+          c.drop_reason = Some("malformed activity payload");
+          return None;
+        };
+        c.activities.extend(rooms);
+        if c.activities.len() > 256 {
+          let excess = c.activities.len() - 256;
+          c.activities.drain(..excess);
         }
       }
       "join" if !sender_trusted => {
@@ -2235,6 +2287,14 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
     std::mem::take(&mut self.lock().receipts)
   }
 
+  fn take_activities(&self) -> Vec<ChatActivity> {
+    std::mem::take(&mut self.lock().activities)
+  }
+
+  fn subscribe_activity(&self, visible: bool) -> Result<(), String> {
+    RelayEngine::subscribe_activity(self, visible)
+  }
+
   fn flush(&self) {
     let g = self.lock();
     if let Err(e) = self.persist_out(g, true) {
@@ -2541,6 +2601,44 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       .into_iter()
       .map(|r| MachineIndex { machine: r.index.machine.clone(), label: r.index.machine_label.clone(), role: r.index.role.clone(), followers: r.index.followers.clone() })
       .collect()
+  }
+
+  pub fn subscribe_activity(&self, visible: bool) -> Result<(), String> {
+    let mut g = self.registered(self.lock())?;
+    if !g.st.joined {
+      return Ok(());
+    }
+    let now = self.now();
+    let desired: Vec<Dev> = if visible {
+      g.st.rooms.values().filter_map(|r| {
+        if !r.index.activity || r.index.machine == self.cfg.local_machine || g.st.bindings.get(&r.index.machine) != Some(&r.from) || g.st.kind_of_trusted(&r.from) != Some("runner") || g.st.superseded(&r.from) {
+          return None;
+        }
+        g.st.trusted.iter().find(|d| d.id == r.from && !g.st.revoked.contains(&d.fp)).cloned()
+      }).take(20).collect()
+    } else {
+      vec![]
+    };
+    let desired_ids: BTreeSet<&str> = desired.iter().map(|d| d.id.as_str()).collect();
+    let stale: Vec<Dev> = g.activity_leases.keys().filter(|id| !desired_ids.contains(id.as_str())).filter_map(|id| g.st.trusted.iter().find(|d| &d.id == id).cloned()).collect();
+    let targets = desired.into_iter().map(|d| (d, true)).chain(stale.into_iter().map(|d| (d, false)));
+    let mut first_error = None;
+    for (target, on) in targets {
+      if on && g.activity_leases.get(&target.id).is_some_and(|at| now.saturating_sub(*at) < ACTIVITY_KEEPALIVE_MS) {
+        continue;
+      }
+      let id = tmgr_chat_relay::wire::random_msg_id("activity_on").map_err(err)?;
+      let (next, result) = self.post_unlocked(g, "activity_on", &id, &json!({"v":1,"on":on}), std::slice::from_ref(&target), false);
+      g = next;
+      match result {
+        Ok(()) if on => { g.activity_leases.insert(target.id, now); }
+        Ok(()) => { g.activity_leases.remove(&target.id); }
+        Err(e) => { first_error.get_or_insert(e); }
+      }
+    }
+    let trusted_ids: BTreeSet<String> = g.st.trusted.iter().map(|d| d.id.clone()).collect();
+    g.activity_leases.retain(|id, _| trusted_ids.contains(id));
+    first_error.map_or(Ok(()), Err)
   }
 
   fn token_of(c: &Core) -> Result<String, String> {

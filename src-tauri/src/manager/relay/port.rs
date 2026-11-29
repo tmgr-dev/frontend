@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use tmgr_ipc::chat::PollPick;
+use tmgr_ipc::chat::ChatActivity;
 
 use super::permit::PermitAnswer;
 use super::rooms::MachineIndex;
@@ -156,6 +157,12 @@ pub trait RelayPort: Send + Sync {
   fn poll_once(&self) -> Result<Vec<ChatMessage>, String>;
   fn take_receipts(&self) -> Vec<Receipt> {
     vec![]
+  }
+  fn take_activities(&self) -> Vec<ChatActivity> {
+    vec![]
+  }
+  fn subscribe_activity(&self, _visible: bool) -> Result<(), String> {
+    Ok(())
   }
   fn flush(&self) {}
   fn poll_with_receipts(&self, _on_receipt: &dyn Fn(Receipt)) -> Result<Vec<ChatMessage>, String> {

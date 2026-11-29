@@ -106,6 +106,7 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
     let handle = app.clone();
     let trust_handle = app.clone();
     let receipt_handle = app.clone();
+    let remote_activity_handle = app.clone();
     let visible_handle = app.clone();
     relay::switch::spawn_poll(
       &switch,
@@ -114,6 +115,9 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
       },
       move |receipt| {
         let _ = tauri::Emitter::emit_to(&receipt_handle, LABEL, "manager://receipt", receipt);
+      },
+      move |event| {
+        let _ = tauri::Emitter::emit_to(&remote_activity_handle, LABEL, "manager://activity", event);
       },
       move || trust_changed(&trust_handle),
       move || manager_window_visible(&visible_handle),
