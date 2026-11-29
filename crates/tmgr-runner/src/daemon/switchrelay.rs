@@ -233,9 +233,7 @@ impl Runner {
             return;
         }
         if ledger.len() >= LEDGER_MAX {
-            ledger.retain(|_, e| {
-                e.result.is_none() || now.saturating_sub(e.created_ms) < 7 * 24 * 60 * 60 * 1000
-            });
+            ledger.retain(|_, e| now.abs_diff(e.created_ms) < 7 * 24 * 60 * 60 * 1000);
         }
         if ledger.len() >= LEDGER_MAX {
             return;
