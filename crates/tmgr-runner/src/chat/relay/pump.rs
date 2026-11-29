@@ -506,10 +506,10 @@ fn run(setup: Setup) {
 fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock) {
     (setup.on_switch_result)(Some({
         let weak = Arc::downgrade(&engine);
-        Arc::new(move |device, payload| {
+        Arc::new(move |device, fp, payload| {
             weak.upgrade()
                 .ok_or_else(|| "chat relay is unavailable".to_owned())?
-                .send_switch_result(device, payload)
+                .send_switch_result(device, fp, payload)
         })
     }));
     let (tx, rx) = mpsc::sync_channel::<Out>(OUT_QUEUE);

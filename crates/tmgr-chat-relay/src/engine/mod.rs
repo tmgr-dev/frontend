@@ -2250,7 +2250,12 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
     }
 
     /// Send a bounded switch receipt only to the mobile device that requested it.
-    pub fn send_switch_result(&self, device: &str, payload: &Value) -> Result<(), String> {
+    pub fn send_switch_result(
+        &self,
+        device: &str,
+        fp: &str,
+        payload: &Value,
+    ) -> Result<(), String> {
         if self.kind != "runner" || serde_json::to_vec(payload).map_err(err)?.len() > 4096 {
             return Err("invalid switch result".into());
         }
@@ -2264,7 +2269,7 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
         }
         let targets: Vec<Dev> = Self::owner_targets(c, &id.device_id, Some(&[device.to_owned()]))
             .into_iter()
-            .filter(|d| c.st.kind_of(&d.id, &d.fp) == Some("mobile"))
+            .filter(|d| d.fp == fp && c.st.kind_of(&d.id, &d.fp) == Some("mobile"))
             .collect();
         if targets.len() != 1 {
             return Err("the requesting mobile device is not trusted".into());

@@ -261,7 +261,8 @@ pub struct Receipt {
 }
 
 pub type ReceiptFn = Arc<dyn Fn(Receipt) -> bool + Send + Sync>;
-pub type SwitchResultFn = Arc<dyn Fn(&str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
+pub type SwitchResultFn =
+    Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
 
 const RECEIPTS_REMEMBERED: usize = 512;
 const NOT_DELIVERED: &str = "Not delivered: ";
@@ -340,12 +341,13 @@ impl Chat {
     pub fn send_switch_result(
         &self,
         device: &str,
+        fp: &str,
         payload: &serde_json::Value,
     ) -> Result<(), String> {
         let sink = lock(&self.switch_result_sink)
             .clone()
             .ok_or("chat relay is unavailable")?;
-        sink(device, payload)
+        sink(device, fp, payload)
     }
 
     pub fn blobs(&self) -> Option<&Arc<blobs::BlobStore>> {

@@ -138,6 +138,7 @@ impl Runner {
                 let profile = s.profile.as_deref()?;
                 let eligible = !session.is_exited()
                     && !s.manager
+                    && Target::of_profile(Some(profile)).is_some()
                     && s.task.is_none()
                     && !s.no_sandbox
                     && s.permission_mode.as_deref() != Some("bypass")
@@ -222,7 +223,7 @@ impl Runner {
                 .result
                 .clone()
                 .unwrap_or_else(|| result(signed, "unknown", None, None, None));
-            let _ = self.chat.send_switch_result(&item.device, &reply);
+            let _ = self.chat.send_switch_result(&item.device, &item.fp, &reply);
             return;
         }
         if check(false).is_err() {
@@ -261,7 +262,7 @@ impl Runner {
                 "switch relay: result remains unknown after persistence failure: {e}"
             ));
         }
-        if let Err(e) = self.chat.send_switch_result(&item.device, &reply) {
+        if let Err(e) = self.chat.send_switch_result(&item.device, &item.fp, &reply) {
             log(&format!("switch relay: result delivery failed: {e}"));
         }
     }
