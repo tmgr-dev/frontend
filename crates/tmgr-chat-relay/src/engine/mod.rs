@@ -2124,7 +2124,7 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
     /// Send a bearer capability only to trusted phone and desktop owner devices.
     /// Each recipient is posted separately so any partial failure prevents the safe card
     /// from being published by the caller. The URL never enters chat history or a push.
-    pub fn send_secret_cap(&self, cap: &SecretCap) -> Result<usize, String> {
+    pub fn send_secret_cap(&self, cap: &SecretCap) -> Result<Vec<String>, String> {
         cap.validate()?;
         if self.kind != "runner" || cap.room.machine != self.cfg.local_machine {
             return Err("only the bound runner can send this secret capability".into());
@@ -2164,7 +2164,59 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             }
             self.save_now(c)?;
         }
-        Ok(targets.len())
+        Ok(targets.into_iter().map(|d| d.id).collect())
+    }
+
+    /// Post a Secret Drop card to exactly the devices that received its capability.
+    /// A failed recipient must not be silently skipped as with ordinary chat.
+    pub fn send_secret_card(
+        &self,
+        card: &ChatMessage,
+        recipients: &[String],
+    ) -> Result<(), String> {
+        card.validate()?;
+        if card.secret_drop.is_none()
+            || self.kind != "runner"
+            || card.room.machine != self.cfg.local_machine
+            || recipients.is_empty()
+        {
+            return Err("invalid secret card recipients".into());
+        }
+        let mut g = self.lock();
+        let c = &mut *g;
+        self.ensure_registered(c)?;
+        let (own, _) = Self::own(c)?;
+        let own_id = own.device_id.clone();
+        if !c.st.joined || !c.st.trusted.iter().any(|d| d.id == own_id) {
+            return Err("this runner is not a trusted member of the chat".into());
+        }
+        let targets = Self::owner_targets(c, &own_id, Some(recipients))
+            .into_iter()
+            .filter(|d| matches!(c.st.kind_of(&d.id, &d.fp), Some("mobile" | "desktop")))
+            .collect::<Vec<_>>();
+        if targets.len() != recipients.len()
+            || recipients
+                .iter()
+                .any(|id| !targets.iter().any(|d| &d.id == id))
+        {
+            return Err("a secret capability recipient is no longer trusted".into());
+        }
+        let payload = serde_json::to_value(card).map_err(err)?;
+        for target in &targets {
+            if let Err(e) = self.seal_and_post(
+                c,
+                "chat",
+                &card.id,
+                &payload,
+                std::slice::from_ref(target),
+                true,
+            ) {
+                let _ = self.save_now(c);
+                return Err(e);
+            }
+            self.save_now(c)?;
+        }
+        Ok(())
     }
 
     pub fn send_rpc(

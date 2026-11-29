@@ -504,9 +504,9 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
             let engine = weak_secret
                 .upgrade()
                 .ok_or_else(|| "chat relay is unavailable".to_string())?;
-            let targets = engine.send_secret_cap(cap)?;
-            engine.send_chat(card, true)?;
-            Ok(targets)
+            let recipients = engine.send_secret_cap(cap)?;
+            engine.send_secret_card(card, &recipients)?;
+            Ok(recipients.len())
         },
     )));
     let (tx, rx) = mpsc::sync_channel::<Out>(OUT_QUEUE);

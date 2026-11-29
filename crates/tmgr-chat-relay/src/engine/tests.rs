@@ -609,7 +609,10 @@ fn secret_cap_waits_for_offline_owner_and_is_acked_only_after_delivery() {
         url: "https://onetime.aow.space/v/#K7bQ2mXp9vRt4nLw8zYcABCDEFGHIJKLMNOPQRSTUV".into(),
         expires_at_ms: T0 + 3_600_000,
     };
-    assert_eq!(runner.send_secret_cap(&cap).unwrap(), 1);
+    assert_eq!(
+        runner.send_secret_cap(&cap).unwrap().as_slice(),
+        std::slice::from_ref(&owner_id)
+    );
     assert_eq!(
         fake.queue_len(&owner_id),
         1,
@@ -636,6 +639,76 @@ fn secret_cap_waits_for_offline_owner_and_is_acked_only_after_delivery() {
     );
     desktop.poll_once().unwrap();
     assert_eq!(desktop.s.secret_caps.lock().unwrap().len(), 1, "no replay");
+}
+
+fn secret_card(cap: &SecretCap) -> ChatMessage {
+    let mut card = text_msg(cap.card_id.clone(), "One-time secret");
+    card.room = cap.room.clone();
+    card.author = Author {
+        kind: AuthorKind::System,
+        id: "runner".into(),
+        machine: Some(cap.room.machine.clone()),
+        device: None,
+        agent: None,
+    };
+    card.secret_drop = Some(tmgr_ipc::chat::SecretDrop {
+        v: 1,
+        content_kind: tmgr_ipc::chat::SecretContentKind::Text,
+        expires_at_ms: cap.expires_at_ms,
+        cap_sha256: tmgr_ipc::api::sha256_hex(cap.url.as_bytes()),
+    });
+    card
+}
+
+#[test]
+fn secret_card_requires_every_capability_recipient_to_accept_the_card() {
+    let (fake, _clock, runner, desktop, mobile, other) = rooms_world();
+    let (did, mid, oid) = (my_id(&desktop), my_id(&mobile), my_id(&other));
+    let cap = SecretCap {
+        v: 1,
+        card_id: new_message_id(),
+        room: RoomRef::manager("mx_local"),
+        url: "https://onetime.aow.space/v/#K7bQ2mXp9vRt4nLw8zYcABCDEFGHIJKLMNOPQRSTUV".into(),
+        expires_at_ms: T0 + 3_600_000,
+    };
+    let recipients = runner.send_secret_cap(&cap).unwrap();
+    assert_eq!(recipients.len(), 2);
+    assert!(recipients.contains(&did) && recipients.contains(&mid));
+    assert!(!recipients.contains(&oid));
+    let card = secret_card(&cap);
+    fake.set_full(Some(&mid));
+    assert_eq!(
+        runner.send_secret_card(&card, &recipients).unwrap_err(),
+        RECIPIENT_FULL_MSG
+    );
+    assert_eq!(fake.queue_len(&mid), 1, "full recipient got only the cap");
+    fake.set_full(None);
+    runner.send_secret_card(&card, &recipients).unwrap();
+    assert_eq!(fake.queue_len(&did), 2);
+    assert_eq!(fake.queue_len(&mid), 2);
+    assert_eq!(fake.queue_len(&oid), 0);
+}
+
+#[test]
+fn secret_card_reports_recipient_removed_after_capability_was_queued() {
+    let (fake, _clock, runner, desktop, mobile, _other) = rooms_world();
+    let mid = my_id(&mobile);
+    let cap = SecretCap {
+        v: 1,
+        card_id: new_message_id(),
+        room: RoomRef::manager("mx_local"),
+        url: "https://onetime.aow.space/v/#K7bQ2mXp9vRt4nLw8zYcABCDEFGHIJKLMNOPQRSTUV".into(),
+        expires_at_ms: T0 + 3_600_000,
+    };
+    let recipients = runner.send_secret_cap(&cap).unwrap();
+    assert!(recipients.contains(&my_id(&desktop)) && recipients.contains(&mid));
+    fake.0.lock().unwrap().devices.retain(|d| d.id != mid);
+    assert_eq!(
+        runner
+            .send_secret_card(&secret_card(&cap), &recipients)
+            .unwrap_err(),
+        RECIPIENT_UNKNOWN_MSG
+    );
 }
 
 #[test]
