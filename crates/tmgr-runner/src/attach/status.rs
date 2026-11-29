@@ -328,6 +328,7 @@ pub struct StatusScan {
     model: Option<String>,
     ctx: Option<u8>,
     mode: Option<String>,
+    codex: bool,
 }
 
 #[derive(Debug)]
@@ -365,7 +366,14 @@ impl StatusScan {
             model: None,
             ctx: None,
             mode: None,
+            codex: false,
         }
+    }
+
+    pub fn new_codex(root: PathBuf, path: PathBuf) -> StatusScan {
+        let mut scan = Self::new(root, path);
+        scan.codex = true;
+        scan
     }
 
     pub fn current_event(&self) -> Option<&str> {
@@ -552,6 +560,10 @@ impl StatusScan {
     }
 
     fn line(&mut self, line: &[u8]) {
+        if self.codex {
+            self.codex_line(line);
+            return;
+        }
         if !self.subs.is_empty() && contains(line, b"<task-notification>") {
             self.notified(line);
         }
@@ -598,6 +610,96 @@ impl StatusScan {
                 }
             }
             Some("user") => self.user(&v, content),
+            _ => {}
+        }
+    }
+
+    fn codex_line(&mut self, line: &[u8]) {
+        if !contains(line, b"\"type\":\"response_item\"")
+            && !contains(line, b"\"type\":\"task_started\"")
+            && !contains(line, b"\"type\":\"task_complete\"")
+        {
+            return;
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        let p = &v["payload"];
+        match (v["type"].as_str(), p["type"].as_str()) {
+            (Some("event_msg"), Some("task_started")) => {
+                self.human();
+                self.finished = None;
+                self.finished_calls.clear();
+            }
+            (Some("event_msg"), Some("task_complete")) => {
+                self.pending.clear();
+                if !self.used.is_empty() {
+                    self.finished = Some(std::mem::take(&mut self.used));
+                    self.finished_calls = std::mem::take(&mut self.calls)
+                        .into_iter()
+                        .map(|(_, c)| c)
+                        .collect();
+                    redact::trim_results(&mut self.finished_calls);
+                }
+            }
+            (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
+                let (Some(id), Some(name)) = (p["call_id"].as_str(), p["name"].as_str()) else {
+                    return;
+                };
+                if self.calls.iter().any(|(seen, _)| seen == id) {
+                    return;
+                }
+                let summary = if name == "exec" {
+                    let input = p["input"].as_str().unwrap_or("");
+                    let tools = input
+                        .split("tools.")
+                        .skip(1)
+                        .filter_map(|s| {
+                            let name: String = s
+                                .chars()
+                                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                                .collect();
+                            (!name.is_empty()).then_some(name)
+                        })
+                        .take(3)
+                        .collect::<Vec<_>>();
+                    tools.join(", ")
+                } else {
+                    String::new()
+                };
+                self.seq = self.seq.wrapping_add(1);
+                let call = ToolCall {
+                    n: self.seq,
+                    name: redact::summary(name),
+                    summary: redact::summary(&summary),
+                    result: None,
+                    running: false,
+                    error: false,
+                };
+                let label = if name == "exec" && !summary.is_empty() {
+                    redact::summary(&summary)
+                } else {
+                    redact::summary(name)
+                };
+                self.calls.push((id.to_string(), call));
+                self.pending
+                    .push((id.to_string(), label.clone(), label.clone()));
+                self.used.push(label);
+                if self.calls.len() > MAX_USED {
+                    self.calls.remove(0);
+                }
+                if self.pending.len() > MAX_PENDING {
+                    self.pending.remove(0);
+                }
+                if self.used.len() > MAX_USED {
+                    self.used.remove(0);
+                }
+            }
+            (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
+                if let Some(id) = p["call_id"].as_str() {
+                    self.pending.retain(|(pending, _, _)| pending != id);
+                }
+            }
             _ => {}
         }
     }

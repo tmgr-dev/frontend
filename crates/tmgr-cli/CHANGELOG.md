@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.200
+
+- Manager chat now shows live tool names for Codex sessions, including tools invoked through `functions.exec`. Command arguments and tool output stay out of activity cards. Restart the runner to apply.
+
 ## 1.0.199
 
 - Messages sent to a working Codex session from Manager now steer its current turn instead of going into `Queued follow-up inputs`. Restart the runner to apply. Messages already in Codex's queue still need to be submitted from Codex itself.
