@@ -3,7 +3,10 @@
 		<div class="secret-drop-heading"><Icon name="lock" />{{ title }}</div>
 		<p>{{ $t('manager.secretDrop.description') }}</p>
 		<p class="secret-drop-expiry">{{ $t('manager.secretDrop.expires', { time: expiry }) }}</p>
-		<p v-if="status === 'opened'" role="status">{{ $t('manager.secretDrop.opened') }}</p>
+		<button v-if="pendingReveal" type="button" class="sp-btn primary" :disabled="busy" @click="unlockPending">
+			{{ $t('manager.secretDrop.unlockPending') }}
+		</button>
+		<p v-else-if="status === 'opened'" role="status">{{ $t('manager.secretDrop.opened') }}</p>
 		<p v-else-if="status === 'expired'" role="status">{{ $t('manager.secretDrop.expired') }}</p>
 		<p v-else-if="status === 'uncertain'" role="alert">{{ $t('manager.secretDrop.uncertain') }}</p>
 		<template v-else-if="status === 'preparing'">
@@ -44,9 +47,24 @@
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
-	import { secretDropReveal, secretDropStatus, type SecretDropReveal, type SecretDropStatus } from '../api';
+	import { secretDropReauth, secretDropReveal, secretDropStatus, type SecretDropReveal, type SecretDropStatus } from '../api';
 	import type { ChatMessage } from '../types';
 	import Icon from './Icon.vue';
+	// A consumed response arriving while hidden or unmounted survives only in this process.
+	// Nothing is persisted, and stale plaintext is removed after two minutes.
+	const pending = new Map<string, { result: SecretDropReveal; timer: ReturnType<typeof setTimeout> }>();
+	const pendingKey = (message: ChatMessage) => `${message.room.machine}:${message.id}:${message.secret_drop?.cap_sha256 ?? ''}`;
+	const remember = (key: string, result: SecretDropReveal) => {
+		const old = pending.get(key);
+		if (old) clearTimeout(old.timer);
+		const timer = setTimeout(() => pending.delete(key), 120_000);
+		pending.set(key, { result, timer });
+	};
+	const forget = (key: string) => {
+		const old = pending.get(key);
+		if (old) clearTimeout(old.timer);
+		pending.delete(key);
+	};
 
 	export default defineComponent({
 		name: 'ManagerSecretDropCard',
@@ -59,6 +77,7 @@
 				busy: false,
 				confirming: false,
 				revealed: null as SecretDropReveal | null,
+				pendingReveal: false,
 				copied: false,
 				error: '',
 				generation: 0,
@@ -74,6 +93,7 @@
 			},
 		},
 		mounted() {
+			this.pendingReveal = pending.has(pendingKey(this.message));
 			void this.refresh();
 			document.addEventListener('visibilitychange', this.onVisibilityChange);
 		},
@@ -84,6 +104,27 @@
 			this.revealed = null;
 		},
 		methods: {
+			async unlockPending() {
+				if (this.busy || document.hidden) return;
+				const key = pendingKey(this.message);
+				if (!pending.has(key)) { this.pendingReveal = false; return; }
+				this.busy = true;
+				this.error = '';
+				const generation = this.generation;
+				try {
+					await secretDropReauth();
+					if (document.hidden || generation !== this.generation) return;
+					const entry = pending.get(key);
+					if (!entry) { this.pendingReveal = false; return; }
+					this.revealed = entry.result;
+					forget(key);
+					this.pendingReveal = false;
+				} catch {
+					this.error = this.$t('manager.secretDrop.authFailed');
+				} finally {
+					this.busy = false;
+				}
+			},
 			async refresh() {
 				if (this.checking || this.busy) return;
 				this.checking = true;
@@ -103,6 +144,8 @@
 				try {
 					const result = await secretDropReveal(this.message.id, this.message.room);
 					if (generation !== this.generation || document.hidden) {
+						remember(pendingKey(this.message), result);
+						this.pendingReveal = true;
 						this.status = 'opened';
 						return;
 					}
@@ -130,6 +173,8 @@
 			},
 			close() {
 				if (this.busy) return;
+				forget(pendingKey(this.message));
+				this.pendingReveal = false;
 				this.confirming = false;
 				this.revealed = null;
 				this.copied = false;
@@ -138,6 +183,10 @@
 				if (document.hidden) {
 					this.generation++;
 					this.confirming = false;
+					if (this.revealed) {
+						remember(pendingKey(this.message), this.revealed);
+						this.pendingReveal = true;
+					}
 					this.revealed = null;
 					this.copied = false;
 				}

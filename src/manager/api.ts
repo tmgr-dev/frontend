@@ -127,6 +127,9 @@ export const secretDropStatus = (cardId: string, room: RoomRef) =>
 export const secretDropReveal = (cardId: string, room: RoomRef) =>
 	invoke<SecretDropReveal>('manager_secret_drop_reveal', { cardId, room });
 
+export const secretDropReauth = () =>
+	invoke<void>('manager_secret_drop_reauth');
+
 export const runnerCaps = () =>
 	invoke<{ caps: string[] }>('runner_status').then((s) => s.caps);
 
