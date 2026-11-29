@@ -153,6 +153,7 @@ impl H {
             state,
             claude,
             codex,
+            opencode: None,
         };
         store.change_log_consent(&ch, Utc::now()).unwrap();
     }

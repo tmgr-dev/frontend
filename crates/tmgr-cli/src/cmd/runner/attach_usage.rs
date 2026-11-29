@@ -354,6 +354,7 @@ mod tests {
                 state: Some(tmgr_usage::consent::ReadLogs::Granted),
                 claude: Some(claude),
                 codex: Some(true),
+                opencode: None,
             };
             store.change_log_consent(&change, Utc::now()).unwrap();
         };

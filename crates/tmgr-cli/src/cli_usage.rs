@@ -257,6 +257,10 @@ pub enum ConsentCommand {
     Allow,
     /// Stop reading the logs on this device, the runner's too (stored data and saved runner questions stay; `tmgr usage reset` deletes them)
     Deny,
+    /// Opt in to reading OpenCode transcripts for Manager chat
+    OpencodeAllow,
+    /// Stop reading OpenCode transcripts for Manager chat
+    OpencodeDeny,
 }
 
 #[derive(Subcommand)]

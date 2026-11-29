@@ -164,7 +164,7 @@ fn update_meta(meta: &mut SessionMeta, profile: Option<&str>, usage: &tail::Usag
     }
 }
 
-fn room_of(chat: &Chat, s: &SessionInfo) -> RoomRef {
+pub(super) fn room_of(chat: &Chat, s: &SessionInfo) -> RoomRef {
     if s.manager {
         chat.manager_room()
     } else {
@@ -175,7 +175,7 @@ fn room_of(chat: &Chat, s: &SessionInfo) -> RoomRef {
 const MANAGER_DEDUPE: u32 = 50;
 const MIRROR_WINDOW_MS: u64 = 300_000;
 
-fn post(
+pub(super) fn post(
     chat: &Chat,
     room: &RoomRef,
     s: &SessionInfo,
@@ -319,7 +319,8 @@ fn resolve_log(s: &SessionInfo, agent: Agent, home: &Path) -> Option<PathBuf> {
 pub fn capture(chat: &Chat, sessions: &[SessionInfo]) -> Vec<(String, String)> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let consent = tmgr_usage::consent::consent_read_only(&tmgr_usage::paths::Env::from_process());
-    capture_consenting(
+    let opencode_allowed = consent.as_ref().is_some_and(|c| c.allows_opencode());
+    let titles = capture_consenting_with_extra(
         chat,
         sessions,
         &|s, a| resolve_log(s, a, home.as_deref()?),
@@ -330,7 +331,10 @@ pub fn capture(chat: &Chat, sessions: &[SessionInfo]) -> Vec<(String, String)> {
             };
             consent.as_ref().is_some_and(|c| c.allows(tool, false))
         },
-    )
+        opencode_allowed,
+    );
+    super::opencode::capture(chat, sessions, opencode_allowed);
+    titles
 }
 
 fn activity_of(room: &RoomRef, s: &SessionInfo, scan: Option<&StatusScan>) -> ChatActivity {
@@ -401,8 +405,20 @@ pub fn capture_consenting(
     resolve: &dyn Fn(&SessionInfo, Agent) -> Option<PathBuf>,
     reading_allowed: &dyn Fn(Agent) -> bool,
 ) -> Vec<(String, String)> {
+    capture_consenting_with_extra(chat, sessions, resolve, reading_allowed, false)
+}
+
+fn capture_consenting_with_extra(
+    chat: &Chat,
+    sessions: &[SessionInfo],
+    resolve: &dyn Fn(&SessionInfo, Agent) -> Option<PathBuf>,
+    reading_allowed: &dyn Fn(Agent) -> bool,
+    opencode_allowed: bool,
+) -> Vec<(String, String)> {
     chat.set_claude_read(reading_allowed(Agent::Claude));
-    chat.set_activity_consent(reading_allowed(Agent::Claude) || reading_allowed(Agent::Codex));
+    chat.set_activity_consent(
+        reading_allowed(Agent::Claude) || reading_allowed(Agent::Codex) || opencode_allowed,
+    );
     let mut titles = Vec::new();
     let Some(store) = chat.store.as_ref() else {
         return titles;

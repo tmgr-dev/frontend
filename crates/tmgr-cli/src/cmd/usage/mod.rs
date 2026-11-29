@@ -267,13 +267,21 @@ fn run_scan(ctx: &Ctx) -> Result<Output> {
 
 fn consent(command: Option<ConsentCommand>) -> Result<Output> {
     let u = Usage::open()?;
-    let state = match command.unwrap_or(ConsentCommand::Status) {
-        ConsentCommand::Status => None,
+    let command = command.unwrap_or(ConsentCommand::Status);
+    let state = match command {
+        ConsentCommand::Status | ConsentCommand::OpencodeAllow | ConsentCommand::OpencodeDeny => {
+            None
+        }
         ConsentCommand::Allow => Some(ReadLogs::Granted),
         ConsentCommand::Deny => Some(ReadLogs::Denied),
     };
     let change = tmgr_usage::consent::ConsentChange {
         state,
+        opencode: match command {
+            ConsentCommand::OpencodeAllow => Some(true),
+            ConsentCommand::OpencodeDeny => Some(false),
+            _ => None,
+        },
         ..Default::default()
     };
     let c = u
@@ -290,12 +298,16 @@ fn consent(command: Option<ConsentCommand>) -> Result<Output> {
         )
         .map_err(|e| Error::internal(format!("could not remove the search index: {e}")))?;
     }
-    let tools: Vec<&str> = [(c.claude, "Claude Code"), (c.codex, "Codex")]
-        .into_iter()
-        .filter_map(|(on, name)| on.then_some(name))
-        .collect();
+    let tools: Vec<&str> = [
+        (c.claude, "Claude Code"),
+        (c.codex, "Codex"),
+        (c.opencode, "OpenCode"),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect();
     let kept = "Kept: counts, tokens, cost, model names, timestamps, session ids, project folders and branches, names of the tools, skills and commands used, edited file types and pull requests. Prompt and reply text is never stored. Nothing leaves this device unless you upload it with `tmgr usage sync`. The runner reads the logs of sessions it started only while reading is on (see `tmgr usage consent`); it saves detected questions (prompt and reply text) on disk and may send reply text to Claude (Haiku) to classify them.";
-    let human = match c.state {
+    let mut human = match c.state {
         ReadLogs::Granted => format!(
             "Reading {} logs is on for this device. {kept}",
             tools.join(" and ")
@@ -305,11 +317,17 @@ fn consent(command: Option<ConsentCommand>) -> Result<Output> {
             "Not decided yet: tmgr reads the Claude Code and Codex logs only when you run a usage command; TMGR desktop and background scans wait for `tmgr usage consent allow`. {kept}"
         ),
     };
+    human.push_str(if c.opencode && c.state == ReadLogs::Granted {
+        " OpenCode chat transcript reading is on; `tmgr usage consent opencode-deny` turns it off."
+    } else {
+        " OpenCode chat transcript reading is off; run `tmgr usage consent allow` and `tmgr usage consent opencode-allow` to enable it."
+    });
     Ok(Output::new(
         json!({
             "state": c.state.as_str(),
             "claude": c.claude,
             "codex": c.codex,
+            "opencode": c.opencode,
             "decided_at": c.decided_at.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
         }),
         human,

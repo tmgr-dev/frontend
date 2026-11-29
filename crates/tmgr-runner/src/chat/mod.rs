@@ -3,6 +3,7 @@ pub mod attach;
 pub mod blobs;
 pub mod mention;
 mod mention_io;
+mod opencode;
 pub mod queue;
 pub mod relay;
 pub mod store;
@@ -233,6 +234,7 @@ pub struct Chat {
     claude_read: AtomicBool,
     seq: AtomicU16,
     tails: Mutex<HashMap<String, tail::Tail>>,
+    opencode_tails: Mutex<HashMap<String, opencode::OpenTail>>,
     sent: Mutex<VecDeque<(String, String, Instant)>>,
     queue: Mutex<queue::Queue>,
     rpc_client: Mutex<Option<Arc<RpcClient>>>,
@@ -286,6 +288,7 @@ impl Chat {
             claude_read: AtomicBool::new(false),
             seq: AtomicU16::new(0),
             tails: Mutex::new(HashMap::new()),
+            opencode_tails: Mutex::new(HashMap::new()),
             sent: Mutex::new(VecDeque::new()),
             queue: Mutex::new(queue),
             rpc_client: Mutex::new(None),

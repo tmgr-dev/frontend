@@ -38,6 +38,7 @@ pub struct LogConsent {
     pub state: ReadLogs,
     pub claude: bool,
     pub codex: bool,
+    pub opencode: bool,
     pub decided_at: Option<DateTime<Utc>>,
 }
 
@@ -47,6 +48,7 @@ impl Default for LogConsent {
             state: ReadLogs::Unset,
             claude: true,
             codex: true,
+            opencode: false,
             decided_at: None,
         }
     }
@@ -58,6 +60,7 @@ pub struct ConsentChange {
     pub state: Option<ReadLogs>,
     pub claude: Option<bool>,
     pub codex: Option<bool>,
+    pub opencode: Option<bool>,
 }
 
 impl ConsentChange {
@@ -65,6 +68,7 @@ impl ConsentChange {
         self.state == Some(ReadLogs::Denied)
             || self.claude == Some(false)
             || self.codex == Some(false)
+            || self.opencode == Some(false)
     }
 }
 
@@ -96,11 +100,18 @@ struct Stored {
     claude: bool,
     #[serde(default)]
     codex: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    opencode: bool,
     #[serde(default)]
     decided_at: Option<String>,
 }
 
 impl LogConsent {
+    /// OpenCode has a separate, opt-in transcript choice. The old Claude/Codex
+    /// permission must never start reading OpenCode's SQLite database.
+    pub fn allows_opencode(&self) -> bool {
+        self.state == ReadLogs::Granted && self.opencode
+    }
     /// `user_run`: a command the user typed in a terminal. Desktop and background scans pass false.
     pub fn allows(&self, tool: Tool, user_run: bool) -> bool {
         let flag = match tool {
@@ -127,7 +138,7 @@ impl LogConsent {
             return denied;
         };
         let state = match s.state.as_str() {
-            "granted" if s.claude || s.codex => ReadLogs::Granted,
+            "granted" if s.claude || s.codex || s.opencode => ReadLogs::Granted,
             "granted" | "denied" => ReadLogs::Denied,
             "unset" => ReadLogs::Unset,
             _ => return denied,
@@ -136,6 +147,7 @@ impl LogConsent {
             state,
             claude: s.claude,
             codex: s.codex,
+            opencode: s.opencode,
             decided_at: s
                 .decided_at
                 .and_then(|v| DateTime::parse_from_rfc3339(&v).ok())
@@ -165,13 +177,14 @@ impl Store {
     /// Stores the value as given; granted with both tools off is stored as denied.
     pub fn set_log_consent(&self, c: &LogConsent) -> Result<()> {
         let state = match c.state {
-            ReadLogs::Granted if !c.claude && !c.codex => ReadLogs::Denied,
+            ReadLogs::Granted if !c.claude && !c.codex && !c.opencode => ReadLogs::Denied,
             s => s,
         };
         let stored = Stored {
             state: state.as_str().into(),
             claude: c.claude,
             codex: c.codex,
+            opencode: c.opencode,
             decided_at: c
                 .decided_at
                 .map(|t| t.to_rfc3339_opts(SecondsFormat::Secs, true)),
@@ -196,6 +209,9 @@ impl Store {
         }
         if let Some(on) = ch.codex {
             c.codex = on;
+        }
+        if let Some(on) = ch.opencode {
+            c.opencode = on;
         }
         if let Some(state) = ch.state {
             c.state = state;
@@ -337,6 +353,7 @@ mod tests {
             state,
             claude,
             codex,
+            opencode: None,
         }
     }
 
@@ -347,6 +364,40 @@ mod tests {
         assert_eq!(c, LogConsent::default());
         assert!(c.allows(Tool::Claude, true) && c.allows(Tool::Codex, true));
         assert!(!c.allows_any(false));
+        assert!(!c.allows_opencode());
+    }
+
+    #[test]
+    fn old_grant_does_not_authorize_opencode_and_new_choice_is_separate() {
+        let (_tmp, s) = store();
+        s.set_setting(
+            READ_LOGS_KEY,
+            r#"{"state":"granted","claude":true,"codex":true}"#,
+        )
+        .unwrap();
+        assert!(!s.log_consent().unwrap().allows_opencode());
+        let enabled = s
+            .change_log_consent(
+                &ConsentChange {
+                    opencode: Some(true),
+                    ..Default::default()
+                },
+                t(),
+            )
+            .unwrap();
+        assert!(enabled.allows_opencode());
+        assert!(enabled.allows(Tool::Claude, false));
+        let disabled = s
+            .change_log_consent(
+                &ConsentChange {
+                    opencode: Some(false),
+                    ..Default::default()
+                },
+                t(),
+            )
+            .unwrap();
+        assert!(!disabled.allows_opencode());
+        assert!(disabled.allows(Tool::Codex, false));
     }
 
     #[test]
@@ -356,6 +407,7 @@ mod tests {
             state: ReadLogs::Granted,
             claude: true,
             codex: false,
+            opencode: false,
             decided_at: Some(t()),
         };
         s.set_log_consent(&c).unwrap();
@@ -377,6 +429,7 @@ mod tests {
             state: ReadLogs::Granted,
             claude: false,
             codex: false,
+            opencode: false,
             decided_at: Some(t()),
         };
         s.set_log_consent(&c).unwrap();
@@ -476,6 +529,7 @@ mod tests {
             state: ReadLogs::Granted,
             claude: true,
             codex: false,
+            opencode: false,
             decided_at: Some(t()),
         })
         .unwrap();
