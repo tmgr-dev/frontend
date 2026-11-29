@@ -57,6 +57,7 @@ const RETRY_AFTER_CAP_SECS: u64 = 2;
 const ACTIVITY_MAX_BYTES: usize = 48 * 1024;
 const ACTIVITY_MAX_AGE_MS: u64 = 120_000;
 const ACTIVITY_KEEPALIVE_MS: u64 = 30_000;
+const ACTIVITY_LEASE_MS: u64 = 150_000;
 pub const SEND_TIMEOUT_MSG: &str = "The relay did not answer in time; the message may not have been sent. Retry is safe.";
 
 #[cfg(test)]
@@ -2610,30 +2611,32 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       return Ok(());
     }
     let now = self.now();
+    g.activity_leases.retain(|_, at| now.abs_diff(*at) < ACTIVITY_LEASE_MS);
+    let mut seen = BTreeSet::new();
     let desired: Vec<Dev> = if visible {
       g.st.rooms.values().filter_map(|r| {
         if !r.index.activity || r.index.machine == local_machine || g.st.bindings.get(&r.index.machine) != Some(&r.from) || g.st.kind_of_trusted(&r.from) != Some("runner") || g.st.superseded(&r.from) {
           return None;
         }
         g.st.trusted.iter().find(|d| d.id == r.from && !g.st.revoked.contains(&d.fp)).cloned()
-      }).take(20).collect()
+      }).filter(|d| seen.insert(d.id.clone())).take(20).collect()
     } else {
       vec![]
     };
     let desired_ids: BTreeSet<&str> = desired.iter().map(|d| d.id.as_str()).collect();
     let stale: Vec<Dev> = g.activity_leases.keys().filter(|id| !desired_ids.contains(id.as_str())).filter_map(|id| g.st.trusted.iter().find(|d| &d.id == id).cloned()).collect();
-    let targets = desired.into_iter().map(|d| (d, true)).chain(stale.into_iter().map(|d| (d, false)));
+    let renew: Vec<Dev> = desired.into_iter().filter(|d| g.activity_leases.get(&d.id).is_none_or(|at| now.saturating_sub(*at) >= ACTIVITY_KEEPALIVE_MS)).collect();
     let mut first_error = None;
-    for (target, on) in targets {
-      if on && g.activity_leases.get(&target.id).is_some_and(|at| now.saturating_sub(*at) < ACTIVITY_KEEPALIVE_MS) {
+    for (targets, on) in [(renew, true), (stale, false)] {
+      if targets.is_empty() {
         continue;
       }
       let id = tmgr_chat_relay::wire::random_msg_id("activity_on").map_err(err)?;
-      let (next, result) = self.post_unlocked(g, "activity_on", &id, &json!({"v":1,"on":on}), std::slice::from_ref(&target), false);
+      let (next, result) = self.post_unlocked(g, "activity_on", &id, &json!({"v":1,"on":on}), &targets, false);
       g = next;
       match result {
-        Ok(()) if on => { g.activity_leases.insert(target.id, now); }
-        Ok(()) => { g.activity_leases.remove(&target.id); }
+        Ok(()) if on => { for target in targets { g.activity_leases.insert(target.id, now); } }
+        Ok(()) => { for target in targets { g.activity_leases.remove(&target.id); } }
         Err(e) => { first_error.get_or_insert(e); }
       }
     }

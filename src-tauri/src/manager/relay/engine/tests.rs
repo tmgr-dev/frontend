@@ -3041,6 +3041,29 @@ fn desktop_activity_subscription_follows_visibility_and_keepalive() {
   assert_eq!(fake.queue_len(&rid), before + 3);
 }
 
+#[test]
+fn desktop_activity_subscriptions_for_two_runners_share_one_relay_post() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let a = engine_with(&fake, &clock, "Desktop A");
+  let r1 = join_as(&fake, &clock, &a, "Runner 1", "runner");
+  let r2 = join_as(&fake, &clock, &a, "Runner 2", "runner");
+  let aid = my_id(&a);
+  let r1id = my_id(&r1);
+  let r2id = my_id(&r2);
+  let mut one = rooms_payload("mx_1111111111111111", "top", json!([manager_room("mx_1111111111111111")]));
+  let mut two = rooms_payload("mx_2222222222222222", "top", json!([manager_room("mx_2222222222222222")]));
+  one["activity"] = json!(true);
+  two["activity"] = json!(true);
+  post_rooms(&r1, &aid, IDX_ID, &one);
+  post_rooms(&r2, &aid, IDX_ID, &two);
+  a.poll_once().unwrap();
+  let before = (fake.posts(), fake.queue_len(&r1id), fake.queue_len(&r2id));
+  a.subscribe_activity(true).unwrap();
+  assert_eq!(fake.posts(), before.0 + 1);
+  assert_eq!(fake.queue_len(&r1id), before.1 + 1);
+  assert_eq!(fake.queue_len(&r2id), before.2 + 1);
+}
+
 fn indexed(a: &Engine) -> Vec<String> {
   a.machine_indexes().into_iter().map(|m| m.machine).collect()
 }
