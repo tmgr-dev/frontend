@@ -17,6 +17,7 @@ use super::backend::{ChatMessage, HistoryParams, ManagerBackend, RoomKind, RoomR
 const SERVICE: &str = "dev.tmgr.desktop.secret-drop";
 const HOST: &str = "onetime.aow.space";
 const MAX_TTL_MS: u64 = 65 * 60 * 1000;
+const MAX_CARD_TTL_MS: u64 = 3_720_000;
 const MAX_CAPS_PER_IDENTITY: usize = 64;
 static REVEAL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static CAP_STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -170,7 +171,7 @@ pub fn valid_card(msg: &ChatMessage) -> bool {
     card.v == 1
         && matches!(card.content_kind.as_str(), "text" | "file")
         && card.expires_at_ms > msg.ts_ms
-        && card.expires_at_ms - msg.ts_ms <= MAX_TTL_MS
+        && card.expires_at_ms - msg.ts_ms <= MAX_CARD_TTL_MS
         && card.cap_sha256.len() == 64
         && card
             .cap_sha256
@@ -180,6 +181,9 @@ pub fn valid_card(msg: &ChatMessage) -> bool {
         && msg.room.session.is_none()
         && msg.kind == "text"
         && msg.author.kind == "system"
+        && msg.author.id == "runner"
+        && msg.author.machine.as_deref() == Some(msg.room.machine.as_str())
+        && msg.author.agent.is_none()
         && msg.body_md
             == if card.content_kind == "file" {
                 "One-time file"
@@ -191,6 +195,16 @@ pub fn valid_card(msg: &ChatMessage) -> bool {
         && msg.decision.is_none()
         && msg.mention.is_none()
         && msg.poll.is_none()
+}
+
+/// The Desktop display type omits some chat.v1 fields. Validate the raw secret
+/// card with the shared IPC contract before deserializing into that type.
+pub fn valid_card_wire(raw: &serde_json::Value) -> bool {
+    if raw.get("secret_drop").is_none() {
+        return true;
+    }
+    serde_json::from_value::<tmgr_ipc::chat::ChatMessage>(raw.clone())
+        .is_ok_and(|message| message.validate().is_ok())
 }
 
 pub fn cap_matches_card(cap: &SavedSecretCap, card: &ChatMessage) -> bool {
@@ -708,6 +722,52 @@ mod tests {
         .unwrap();
         assert!(valid_card(&message));
         assert_eq!(message.author.machine.as_deref(), Some(message.room.machine.as_str()));
+    }
+
+    #[test]
+    fn secret_card_requires_runner_author_identity() {
+        let mut message = card(LINK);
+        message.author.id = "someone-else".into();
+        assert!(!valid_card(&message));
+        message = card(LINK);
+        message.author.machine = None;
+        assert!(!valid_card(&message));
+        message = card(LINK);
+        message.author.agent = Some("agent".into());
+        assert!(!valid_card(&message));
+    }
+
+    #[test]
+    fn secret_card_expiry_uses_shared_ipc_bound() {
+        let mut message = card(LINK);
+        message.ts_ms = 1_000;
+        message.secret_drop.as_mut().unwrap().expires_at_ms = message.ts_ms + 3_720_000;
+        assert!(valid_card(&message));
+        message.secret_drop.as_mut().unwrap().expires_at_ms += 1;
+        assert!(!valid_card(&message));
+    }
+
+    #[test]
+    fn secret_card_wire_rejects_fields_hidden_by_desktop_message_type() {
+        let raw: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../crates/tmgr-ipc/tests/fixtures/secret_drop_card_v1.json"
+        ))
+        .unwrap();
+        assert!(valid_card_wire(&raw));
+        for (field, value) in [
+            ("device", serde_json::json!("mobile")),
+            ("agent", serde_json::json!("agent")),
+        ] {
+            let mut altered = raw.clone();
+            altered["author"][field] = value;
+            assert!(!valid_card_wire(&altered), "accepted author.{field}");
+        }
+        let mut altered = raw.clone();
+        altered["session_meta"] = serde_json::json!({"state":"working"});
+        assert!(!valid_card_wire(&altered));
+        let mut altered = raw.clone();
+        altered["user_turn"] = serde_json::json!(true);
+        assert!(!valid_card_wire(&altered));
     }
 
     #[test]
