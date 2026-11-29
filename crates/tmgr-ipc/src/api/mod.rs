@@ -81,13 +81,14 @@ pub mod caps {
     pub const RUN_PROMPT_V1: &str = "run_prompt.v1";
     pub const HANDOFF_V1: &str = "handoff.v1";
     pub const SWITCH_V1: &str = "switch.v1";
+    pub const SWITCH_MODEL_V1: &str = "switch.model.v1";
     pub const SPAWNAUTH_V1: &str = "spawnauth.v1";
     pub const OBJECT_EXEMPT_V1: &str = "object_exempt.v1";
     pub const MANAGER_UNRESTRICTED_V1: &str = "manager.unrestricted.v1";
     pub const SPAWN_DECIDE_V1: &str = "spawn_decide.v1";
     pub const MANAGER_REMOTE_POLICY_V1: &str = "manager.remote_policy.v1";
 
-    pub const ALL: [&str; 51] = [
+    pub const ALL: [&str; 52] = [
         SESSIONS_V1,
         ATTACH_V1,
         RUNS_CREATE_V1,
@@ -139,6 +140,7 @@ pub mod caps {
         CHAT_MENTION_V1,
         MANAGER_REMOTE_POLICY_V1,
         CHAT_BLOB_V1,
+        SWITCH_MODEL_V1,
     ];
 }
 

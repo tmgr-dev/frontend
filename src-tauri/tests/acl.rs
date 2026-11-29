@@ -28,6 +28,7 @@ probes!(
   decisions_get,
   decisions_open_link,
   manager_rooms,
+  manager_switch_agent,
   manager_trust_state,
   manager_reset_identity,
   manager_open_join_code,
@@ -78,6 +79,10 @@ fn call(label: &str, cmd: &str) -> Result<(), String> {
 #[test]
 fn the_manager_window_reaches_only_its_own_commands_and_inline_cards() {
   assert!(call("manager", "manager_rooms").is_ok());
+  assert!(call("manager", "manager_switch_agent").is_ok());
+  for label in ["main", "task-1", "decisions"] {
+    assert!(call(label, "manager_switch_agent").unwrap_err().contains("not allowed on window"), "{label}");
+  }
   assert!(call("manager", "decisions_get").is_ok());
   assert!(call("manager", "manager_trust_state").is_ok());
   assert!(call("manager", "manager_reset_identity").is_ok());

@@ -192,17 +192,16 @@ export const managerSpawnSession = (_req: SpawnRequest): Promise<void> =>
 		new Error('Starting sessions from the Manager window is not available yet'),
 	);
 
-// STUB: no backend for switching agents from the desktop app yet
 export const managerSwitchAgent = (
-	_roomKey: string,
-	_agent: string,
-	_model: string,
-): Promise<void> =>
-	Promise.reject(
-		new Error(
-			'Switching agents from the desktop app is not available yet. Use the tmgr CLI.',
-		),
-	);
+	room: RoomRef,
+	agent: string,
+	model: string,
+): Promise<{ new_session: { id: string } } | void> =>
+	invoke<{ new_session: { id: string } }>('manager_switch_agent', {
+		room,
+		agent,
+		model,
+	});
 
 const commandMissing = (e: unknown) =>
 	/not found|unknown command|not allowed|did not find/i.test(

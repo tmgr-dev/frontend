@@ -270,6 +270,7 @@ impl core::Host for ManagerHost<'_> {
                 SwitchOpts {
                     keep_bypass: false,
                     manual: false,
+                    model: None,
                 },
             )
             .map(|o| {

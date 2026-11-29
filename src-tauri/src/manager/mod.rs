@@ -33,6 +33,11 @@ fn backend_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<dyn ManagerBackend>,
   app.try_state::<ManagerState>().map(|m| m.backend.clone()).ok_or_else(|| "the manager chat is not running".to_owned())
 }
 
+fn local_switch_room(rooms: &[RoomInfo], room: &RoomRef) -> bool {
+  let local_machine = rooms.iter().find(|r| r.room.kind == backend::RoomKind::Manager && r.local).map(|r| r.room.machine.as_str());
+  local_machine == Some(room.machine.as_str()) && rooms.iter().any(|r| r.room == *room && r.local && r.room.kind == backend::RoomKind::Session)
+}
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
   tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
@@ -282,6 +287,34 @@ pub async fn manager_cancel<R: Runtime>(app: AppHandle<R>, room: RoomRef, id: St
 pub async fn manager_agent_models<R: Runtime>(app: AppHandle<R>, agent: String) -> Result<Vec<agent_models::ModelChoice>, String> {
   let home = app.path().home_dir().ok();
   blocking(move || agent_models::load(&agent, home.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn manager_switch_agent<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: RoomRef, agent: String, model: String) -> Result<tmgr_ipc::api::SwitchResp, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  if room.kind != backend::RoomKind::Session {
+    return Err("select an agent session".to_owned());
+  }
+  let session = room.session.clone().ok_or("missing session id")?;
+  let target = match agent.as_str() {
+    "claude" => "claude-code",
+    "codex" => "codex",
+    "opencode" => "opencode",
+    "agy" => "agy",
+    _ => return Err("unknown agent".to_owned()),
+  };
+  let backend = backend_of(&app)?;
+  let room_for_check = room.clone();
+  let local = blocking(move || Ok(local_switch_room(&backend.rooms()?, &room_for_check))).await?;
+  if !local {
+    return Err("Switch agent is available for local runner sessions only".to_owned());
+  }
+  let runner = app.try_state::<crate::runner::Runner>().ok_or("the runner is not available")?.inner().clone();
+  let result = blocking(move || runner.switch_plain(&session, target, &model)).await?;
+  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  Ok(result)
 }
 
 #[tauri::command]
@@ -572,9 +605,22 @@ pub async fn manager_spawn_decide<R: Runtime>(
 
 #[cfg(test)]
 mod tests {
-  use super::{decide_params, outdated, request_sha256, valid_card_id, SpawnEdit};
+  use super::{decide_params, local_switch_room, outdated, request_sha256, valid_card_id, RoomInfo, RoomRef, SpawnEdit};
 
   const CARD: &str = "card_0123456789abcdef0123456789abcdef";
+
+  #[test]
+  fn switch_room_must_belong_to_the_local_manager_machine() {
+    let rooms: Vec<RoomInfo> = serde_json::from_value(serde_json::json!([
+      {"room":{"kind":"manager","machine":"mx_local"},"title":"Manager","local":true},
+      {"room":{"kind":"session","machine":"mx_local","session":"s_abcdefghij"},"title":"Local","local":true},
+      {"room":{"kind":"session","machine":"mx_remote","session":"s_klmnopqrst"},"title":"Remote","local":true}
+    ])).unwrap();
+    let local: RoomRef = serde_json::from_value(serde_json::json!({"kind":"session","machine":"mx_local","session":"s_abcdefghij"})).unwrap();
+    let remote: RoomRef = serde_json::from_value(serde_json::json!({"kind":"session","machine":"mx_remote","session":"s_klmnopqrst"})).unwrap();
+    assert!(local_switch_room(&rooms, &local));
+    assert!(!local_switch_room(&rooms, &remote));
+  }
 
   fn edit() -> SpawnEdit {
     SpawnEdit { cwd: "/work".into(), mode: "ask".into(), name: None, task: Some("t".into()) }

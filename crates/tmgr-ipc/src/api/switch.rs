@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 pub struct SwitchReq {
     pub session: String,
     pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

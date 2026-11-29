@@ -184,6 +184,7 @@ const APP_COMMANDS: &[&str] = &[
   "manager_cancel",
   "manager_mention_inject",
   "manager_agent_models",
+  "manager_switch_agent",
   "manager_stop",
   "manager_remove",
   "manager_spawn_card",

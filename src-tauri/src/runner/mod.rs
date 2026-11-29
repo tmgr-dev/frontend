@@ -197,6 +197,29 @@ impl Runner {
     self.connect()?.0.call(method, params).map_err(err)
   }
 
+  pub fn switch_plain(&self, session: &str, to: &str, model: &str) -> Result<tmgr_ipc::api::SwitchResp, String> {
+    self.gate()?;
+    api::check_session_id(session)?;
+    let (mut conn, welcome) = self.connect()?;
+    if !welcome.has(caps::SWITCH_V1) || !welcome.has(caps::SWITCH_MODEL_V1) {
+      return Err("Update the tmgr runner to switch an agent with a model".to_owned());
+    }
+    let req = tmgr_ipc::api::SwitchReq { session: session.to_owned(), to: to.to_owned(), model: Some(model.to_owned()) };
+    let value = serde_json::to_value(req).map_err(|e| e.to_string())?;
+    let reply = conn.call(method::SESSIONS_SWITCH, value).map_err(err)?;
+    let out: tmgr_ipc::api::SwitchResp = serde_json::from_value(reply).map_err(|e| format!("invalid switch reply: {e}"))?;
+    let model_confirmed = if model == "default" {
+      !out.new_session.argv.iter().any(|arg| arg == "--model")
+    } else {
+      out.new_session.argv.windows(2).any(|args| args[0] == "--model" && args[1] == model)
+    };
+    if out.new_session.handoff_from.as_deref() != Some(session) || !model_confirmed
+    {
+      return Err(format!("the runner started session {}, but did not confirm the requested handoff and model; inspect that session", out.new_session.id));
+    }
+    Ok(out)
+  }
+
   pub fn chat_subscribe(&self) -> Result<ChatFeed, String> {
     self.gate()?;
     let (mut conn, welcome) = self.connect()?;
@@ -601,6 +624,36 @@ mod tests {
 
   fn without_activity(m: &mut Mock) {
     m.caps = Some(caps::ALL.iter().filter(|c| **c != caps::CHAT_ACTIVITY_V1).map(|c| c.to_string()).collect());
+  }
+
+  #[test]
+  fn switch_plain_sends_the_selected_model_to_the_runner() {
+    let (runner, _, servers, _dir) = mock_runner(true);
+    let out = runner.switch_plain(SID, "codex", "gpt-6.2-astra").unwrap();
+    assert_eq!(out.new_session.handoff_from.as_deref(), Some(SID));
+    let logs: Vec<_> = servers.lock().unwrap().drain(..).map(|h| h.join().unwrap()).collect();
+    let call = logs.iter().flat_map(|l| &l.requests).find(|r| r["method"] == method::SESSIONS_SWITCH).unwrap();
+    assert_eq!(call["params"], json!({"session": SID, "to": "codex", "model": "gpt-6.2-astra"}));
+  }
+
+  #[test]
+  fn switch_plain_refuses_an_old_runner_before_sending_any_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Arc::new(Mutex::new(None));
+    let slot = server.clone();
+    let connector: Connector = Arc::new(move || {
+      let (a, b) = UnixStream::pair().unwrap();
+      let mut mock = Mock::new("secret");
+      mock.caps = Some(caps::ALL.iter().filter(|c| **c != caps::SWITCH_MODEL_V1).map(|c| c.to_string()).collect());
+      *slot.lock().unwrap() = Some(mock::spawn(b, mock));
+      Conn::handshake(a, "secret", "desktop")
+    });
+    let runner = Runner::new(dir.path().join("runner.json"), connector);
+    runner.set_enabled(true).unwrap();
+    let e = runner.switch_plain(SID, "codex", "gpt-6.2-astra").unwrap_err();
+    assert!(e.contains("Update the tmgr runner"), "{e}");
+    let log = server.lock().unwrap().take().unwrap().join().unwrap();
+    assert!(log.requests.is_empty());
   }
 
   #[test]

@@ -8,10 +8,11 @@ const INT_WAIT: Duration = Duration::from_secs(10);
 const TERM_WAIT: Duration = Duration::from_secs(5);
 const SCREEN_LINES: u32 = 400;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct SwitchOpts {
     pub keep_bypass: bool,
     pub manual: bool,
+    pub model: Option<String>,
 }
 
 #[derive(Debug)]
@@ -25,6 +26,19 @@ struct Plan {
     session: Arc<Session>,
     target: Target,
     carry: Carry,
+    model: Option<String>,
+}
+
+fn switched_run_req(old: &SessionInfo, plan: &Plan, prompt: &str) -> Result<RunCreateReq, ApiErr> {
+    serde_json::from_value(serde_json::json!({
+        "profile": plan.target.profile(),
+        "cwd": old.cwd,
+        "permission_mode": plan.carry.mode,
+        "model": plan.model.as_deref().filter(|model| *model != "default"),
+        "parent_session": old.id,
+        "prompt": prompt,
+    }))
+    .map_err(|e| api(ErrorCode::Internal, e.to_string()))
 }
 
 pub(super) struct SwitchGuard<'a> {
@@ -40,6 +54,42 @@ impl Drop for SwitchGuard<'_> {
 
 fn refuse(m: impl Into<String>) -> ApiErr {
     api(ErrorCode::InvalidParams, m)
+}
+
+fn switch_target(old: &SessionInfo, to: Target, model: Option<&str>) -> Result<Target, ApiErr> {
+    if old.profile.as_deref() == Some(to.profile()) && model.is_some() {
+        if let Some(why) = sw::refusal(old) {
+            return Err(refuse(why));
+        }
+        Ok(to)
+    } else {
+        sw::check(old, Some(to)).map_err(switch_err)
+    }
+}
+
+fn successor_matches_model(session: &SessionInfo, model: &str) -> bool {
+    if model == "default" {
+        return !session.argv.iter().any(|arg| arg == "--model");
+    }
+    session
+        .argv
+        .windows(2)
+        .any(|args| args[0] == "--model" && args[1] == model)
+}
+
+fn preflight_switch_command(
+    prof: &Profile,
+    model: Option<&str>,
+    path: &std::ffi::OsStr,
+) -> Result<(), ApiErr> {
+    let argv = prof
+        .argv(model.filter(|model| *model != "default"))
+        .map_err(refuse)?;
+    let command = argv
+        .first()
+        .ok_or_else(|| refuse("profile has no command"))?;
+    resolve_exe(command, path, None).map_err(refuse)?;
+    Ok(())
 }
 
 impl Runner {
@@ -68,6 +118,7 @@ impl Runner {
             SwitchOpts {
                 keep_bypass: false,
                 manual: false,
+                model: req.model,
             },
         )?;
         Ok(to_json(&SwitchResp {
@@ -113,12 +164,21 @@ impl Runner {
             random,
         )
         .map_err(switch_err)?;
-        let new_session = match self.started_from(
+        let existing = self.started_from(
             &store,
             &old.id,
             plan.target.profile(),
             handoff.packet.created_ms,
-        ) {
+        );
+        if let (Some(session), Some(model)) = (&existing, plan.model.as_deref()) {
+            if !successor_matches_model(session, model) {
+                return Err(refuse(format!(
+                    "this source already has successor {}; it uses a different model",
+                    session.id
+                )));
+            }
+        }
+        let new_session = match existing {
             Some(existing) => existing,
             None => self.start_switched(&old, &plan, &handoff.prompt)?,
         };
@@ -161,6 +221,15 @@ impl Runner {
     }
 
     fn switch_preflight(&self, old_id: &str, to: Target, opts: SwitchOpts) -> Result<Plan, ApiErr> {
+        if let Some(model) = opts.model.as_deref() {
+            if model.is_empty()
+                || model.len() > 128
+                || model.trim() != model
+                || model.chars().any(char::is_control)
+            {
+                return Err(refuse("model must be 1-128 bytes without surrounding whitespace or control characters"));
+            }
+        }
         if !valid_session_id(old_id) {
             return Err(api(ErrorCode::InvalidParams, "invalid session id"));
         }
@@ -168,6 +237,14 @@ impl Runner {
             .session(old_id)
             .ok_or_else(|| api(ErrorCode::NotFound, "no such session"))?;
         let old = session.info();
+        if old.profile.as_deref() == Some(to.profile())
+            && opts
+                .model
+                .as_deref()
+                .is_some_and(|model| successor_matches_model(&old, model))
+        {
+            return Err(refuse("the session already runs the requested model"));
+        }
         if old.manager {
             return Err(refuse("the manager session cannot be switched"));
         }
@@ -176,7 +253,7 @@ impl Runner {
                 "a session linked to a task cannot be switched here; switch from the CLI",
             ));
         }
-        let target = sw::check(&old, Some(to)).map_err(switch_err)?;
+        let target = switch_target(&old, to, opts.model.as_deref())?;
         if old.permission_mode.as_deref() == Some("bypass") || old.no_sandbox {
             let how = if opts.manual && opts.keep_bypass {
                 "bypass is never carried by the daemon"
@@ -196,6 +273,11 @@ impl Runner {
                 target.profile()
             )));
         }
+        preflight_switch_command(
+            prof,
+            opts.model.as_deref(),
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )?;
         if !Path::new(&old.cwd).is_dir() {
             return Err(refuse("the working directory of the session is gone"));
         }
@@ -224,6 +306,7 @@ impl Runner {
             session,
             target,
             carry,
+            model: opts.model,
         })
     }
 
@@ -298,14 +381,7 @@ impl Runner {
         plan: &Plan,
         prompt: &str,
     ) -> Result<SessionInfo, ApiErr> {
-        let req: RunCreateReq = serde_json::from_value(serde_json::json!({
-            "profile": plan.target.profile(),
-            "cwd": old.cwd,
-            "permission_mode": plan.carry.mode,
-            "parent_session": old.id,
-            "prompt": prompt,
-        }))
-        .map_err(|e| api(ErrorCode::Internal, e.to_string()))?;
+        let req = switched_run_req(old, plan, prompt)?;
         self.check_parent(&old.id, None)?;
         prompt_verdict(&req, true).map_err(|m| api(ErrorCode::InvalidParams, m))?;
         self.create_run_as(req, false, None, None, None, None)
@@ -429,6 +505,81 @@ mod tests {
     }
 
     #[test]
+    fn sessions_switch_refuses_invalid_model_before_stopping_the_source() {
+        let (_t, rt) = kit("opencode", serde_json::json!({}));
+        for model in ["", " gpt-6 ", "bad\nmodel", "bad#model", &"x".repeat(129)] {
+            let p = serde_json::json!({"session": OLD, "to": "codex", "model": model});
+            let e = call(&rt, CLIENT_DESKTOP, p).unwrap_err();
+            assert_eq!(e.code, ErrorCode::InvalidParams);
+            assert!(e.msg.contains("model"), "{}", e.msg);
+            assert_eq!(rt.all().len(), 1);
+        }
+    }
+
+    #[test]
+    fn switched_run_carries_the_requested_model_into_the_new_run() {
+        let (_t, rt) = kit("opencode", serde_json::json!({}));
+        let old = rt.session(OLD).unwrap();
+        let plan = Plan {
+            session: old.clone(),
+            target: Target::Codex,
+            carry: Carry {
+                mode: "ask".into(),
+                fell_back: false,
+                bypass_dropped: false,
+            },
+            model: Some("gpt-6.2-astra".into()),
+        };
+        let req = switched_run_req(&old.info(), &plan, "handoff").unwrap();
+        assert_eq!(req.profile, "codex");
+        assert_eq!(req.model.as_deref(), Some("gpt-6.2-astra"));
+        assert_eq!(req.permission_mode.as_deref(), Some("ask"));
+        assert_eq!(req.parent_session.as_deref(), Some(OLD));
+
+        let default = Plan {
+            model: Some("default".into()),
+            ..plan
+        };
+        let req = switched_run_req(&old.info(), &default, "handoff").unwrap();
+        assert_eq!(req.model, None);
+    }
+
+    #[test]
+    fn same_agent_requires_an_explicit_model_and_keeps_refusal_rules() {
+        let (_t, rt) = kit("codex", serde_json::json!({}));
+        let old = rt.session(OLD).unwrap().info();
+        assert!(switch_target(&old, Target::Codex, None).is_err());
+        assert!(switch_target(&old, Target::Codex, Some("gpt-6.2-astra")).is_ok());
+        let (_t, rt) = kit(
+            "codex",
+            serde_json::json!({"team": {"role": {"worker": 1}, "of": "t1"}}),
+        );
+        let worker = rt.session(OLD).unwrap().info();
+        assert!(switch_target(&worker, Target::Codex, Some("gpt-6.2-astra")).is_err());
+    }
+
+    #[test]
+    fn a_retry_must_not_reuse_a_successor_running_another_model() {
+        let (_t, rt) = kit("claude-code", serde_json::json!({}));
+        let mut child = rt.session(OLD).unwrap().info();
+        child.argv = vec!["claude".into(), "--model".into(), "haiku".into()];
+        assert!(successor_matches_model(&child, "haiku"));
+        assert!(!successor_matches_model(&child, "opus"));
+        assert!(!successor_matches_model(&child, "default"));
+        child.argv = vec!["opencode".into()];
+        assert!(successor_matches_model(&child, "default"));
+    }
+
+    #[test]
+    fn missing_target_executable_is_refused_before_stopping_the_source() {
+        let (set, _) = ProfileSet::load(None);
+        let prof = known_profile(&set, "claude-code").unwrap();
+        let e =
+            preflight_switch_command(prof, Some("haiku"), std::ffi::OsStr::new("")).unwrap_err();
+        assert!(e.msg.contains("command not found"), "{}", e.msg);
+    }
+
+    #[test]
     fn sessions_switch_refuses_bypass_params_and_bypass_sessions() {
         let (_t, rt) = kit("opencode", serde_json::json!({"permission_mode": "bypass"}));
         let p = serde_json::json!({"session": OLD, "to": "codex"});
@@ -492,6 +643,7 @@ mod tests {
                 SwitchOpts {
                     keep_bypass: true,
                     manual,
+                    model: None,
                 },
             );
             assert_eq!(e.code, ErrorCode::InvalidParams);
