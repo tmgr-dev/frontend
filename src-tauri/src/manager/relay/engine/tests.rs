@@ -3035,6 +3035,10 @@ fn desktop_activity_subscription_follows_visibility_and_keepalive() {
   assert_eq!(fake.queue_len(&rid), before + 2);
   a.subscribe_activity(false).unwrap();
   assert_eq!(fake.queue_len(&rid), before + 3);
+  a.set_local_machine(machine);
+  clock.set(T0 + 62_000);
+  a.subscribe_activity(true).unwrap();
+  assert_eq!(fake.queue_len(&rid), before + 3);
 }
 
 fn indexed(a: &Engine) -> Vec<String> {

@@ -2604,6 +2604,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
   }
 
   pub fn subscribe_activity(&self, visible: bool) -> Result<(), String> {
+    let local_machine = self.local_machine.read().unwrap_or_else(|p| p.into_inner()).clone();
     let mut g = self.registered(self.lock())?;
     if !g.st.joined {
       return Ok(());
@@ -2611,7 +2612,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     let now = self.now();
     let desired: Vec<Dev> = if visible {
       g.st.rooms.values().filter_map(|r| {
-        if !r.index.activity || r.index.machine == self.cfg.local_machine || g.st.bindings.get(&r.index.machine) != Some(&r.from) || g.st.kind_of_trusted(&r.from) != Some("runner") || g.st.superseded(&r.from) {
+        if !r.index.activity || r.index.machine == local_machine || g.st.bindings.get(&r.index.machine) != Some(&r.from) || g.st.kind_of_trusted(&r.from) != Some("runner") || g.st.superseded(&r.from) {
           return None;
         }
         g.st.trusted.iter().find(|d| d.id == r.from && !g.st.revoked.contains(&d.fp)).cloned()
