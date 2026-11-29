@@ -1023,7 +1023,8 @@ fn constants_are_pinned() {
             "spawn_decide.v1",
             "chat.mention.v1",
             "manager.remote_policy.v1",
-            "chat.blob.v1"
+            "chat.blob.v1",
+            "switch.model.v1"
         ]
     );
     let methods = [
@@ -1160,7 +1161,7 @@ fn unknown_fields_are_ignored_everywhere() {
     let Handshake::Welcome(w) = serde_json::from_value(welcome).unwrap() else {
         panic!("welcome expected");
     };
-    assert_eq!(w.caps.len(), 51);
+    assert_eq!(w.caps.len(), 52);
 
     let mut push = fixture("screen_push_diff");
     push["future"] = json!(1);
@@ -1826,14 +1827,24 @@ fn an_assignment_is_hashed_only_when_present_and_is_size_limited() {
 fn switch_method_cap_and_shapes() {
     assert_eq!(method::SESSIONS_SWITCH, "sessions.switch");
     assert_eq!(caps::SWITCH_V1, "switch.v1");
-    assert_eq!(caps::ALL[caps::ALL.len() - 9], caps::SWITCH_V1);
+    assert!(caps::ALL.contains(&caps::SWITCH_V1));
+    assert!(caps::ALL.contains(&caps::SWITCH_MODEL_V1));
     let req = SwitchReq {
         session: "s_aaaaaaaaaa".into(),
         to: "codex".into(),
+        model: None,
     };
     assert_eq!(
         serde_json::to_value(&req).unwrap(),
         json!({"session": "s_aaaaaaaaaa", "to": "codex"})
+    );
+    let with_model = SwitchReq {
+        model: Some("gpt-6.2-astra".into()),
+        ..req
+    };
+    assert_eq!(
+        serde_json::to_value(&with_model).unwrap(),
+        json!({"session": "s_aaaaaaaaaa", "to": "codex", "model": "gpt-6.2-astra"})
     );
     let resp = SwitchResp {
         new_session: session_info(),

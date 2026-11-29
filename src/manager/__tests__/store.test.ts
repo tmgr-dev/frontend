@@ -955,7 +955,7 @@ describe('detail panel and dialogs', () => {
 		expect(store.switcher.model).toBe('agy-m');
 	});
 
-	it('switch stub error surfaces in the dialog', async () => {
+	it('switch error surfaces in the dialog', async () => {
 		const switchAgent = jest.fn(async () => {
 			throw new Error('Use the tmgr CLI.');
 		});
@@ -964,9 +964,51 @@ describe('detail panel and dialogs', () => {
 		await store.select(S1_KEY);
 		store.openSwitch();
 		await store.submitSwitch();
-		expect(switchAgent).toHaveBeenCalledWith(S1_KEY, 'claude', 'opus');
+		expect(switchAgent).toHaveBeenCalledWith(S1, 'claude', 'opus');
 		expect(store.switcher.open).toBe(true);
 		expect(store.switcher.error).toBe('Use the tmgr CLI.');
+	});
+
+	it('refuses to switch a different room if selection changes while the dialog is open', async () => {
+		const switchAgent = jest.fn(async () => undefined);
+		const { store } = setup({ switchAgent });
+		await store.init();
+		await store.select(S1_KEY);
+		store.openSwitch();
+		await store.select(MGR_KEY);
+		await store.submitSwitch();
+		expect(switchAgent).not.toHaveBeenCalled();
+		expect(store.switcher.error).toMatch(/selected session changed/i);
+	});
+
+	it('does not route a remote room through the local switch command', async () => {
+		const switchAgent = jest.fn(async () => undefined);
+		const { store } = setup({
+			rooms: jest.fn(async () => [{ ...info(S1), local: false }, info(MGR)]),
+			switchAgent,
+		});
+		await store.init();
+		await store.select(S1_KEY);
+		store.openSwitch();
+		await store.submitSwitch();
+		expect(switchAgent).not.toHaveBeenCalled();
+		expect(store.switcher.error).toMatch(/local runner sessions/i);
+	});
+
+	it('opens the confirmed successor after switching the selected room', async () => {
+		const next: RoomRef = { kind: 'session', machine: 'mac', session: 's2' };
+		const rooms = jest.fn()
+			.mockResolvedValueOnce([info(S1), info(MGR)])
+			.mockResolvedValue([info(next), info(S1), info(MGR)]);
+		const switchAgent = jest.fn(async () => ({ new_session: { id: 's2' } }));
+		const { store } = setup({ rooms, switchAgent });
+		await store.init();
+		await store.select(S1_KEY);
+		store.openSwitch();
+		await store.submitSwitch();
+		expect(switchAgent).toHaveBeenCalledWith(S1, 'claude', 'opus');
+		expect(store.activeKey).toBe(roomKey(next));
+		expect(store.switcher.open).toBe(false);
 	});
 });
 

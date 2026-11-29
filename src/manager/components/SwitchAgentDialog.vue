@@ -24,9 +24,7 @@
 					><small>{{
 						a === current
 							? $t('manager.switchAgent.runningNow')
-							: cliOnly(a)
-								? $t('manager.switchAgent.cliOnly')
-								: ''
+							: ''
 					}}</small></span
 				><span class="rd"></span>
 			</button>
@@ -43,9 +41,6 @@
 					{{ labels[m] ?? modelLabel(agent, m) }}
 				</button>
 			</div>
-			<p v-if="cliOnly(agent)" class="hint">
-				{{ $t('manager.switchAgent.cliNote', { agent }) }}
-			</p>
 			<div class="hoff">
 				<b>{{ $t('manager.switchAgent.whatHappens') }}</b>
 				<ul>
@@ -60,6 +55,7 @@
 					type="button"
 					class="btn"
 					data-autofocus
+					:disabled="busy"
 					@click="$emit('cancel')"
 				>
 					{{ $t('manager.trust.cancel') }}
@@ -106,9 +102,12 @@
 			focusInitial(this.$refs.dialog as HTMLElement);
 		},
 		methods: {
-			cliOnly: (a: string) => a === 'opencode' || a === 'agy',
 			modelLabel,
 			onKey(e: KeyboardEvent) {
+				if (this.busy && e.key === 'Escape') {
+					e.preventDefault();
+					return;
+				}
 				dialogKeydown(this.$refs.dialog as HTMLElement, e, () =>
 					this.$emit('cancel'),
 				);

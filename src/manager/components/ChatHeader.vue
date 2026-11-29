@@ -35,7 +35,7 @@
 			<Icon name="search" />
 		</button>
 		<button
-			v-if="!isManager"
+			v-if="!isManager && info.local"
 			type="button"
 			class="btn sm"
 			@click="$emit('switch')"
