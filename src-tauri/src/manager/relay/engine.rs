@@ -306,6 +306,28 @@ struct Hold {
   drops: Vec<(u64, &'static str, String)>,
 }
 
+fn queue_secret_cap(
+  pending: &mut Vec<(String, SecretCapWire, String, String)>,
+  scope_fp: String,
+  cap: SecretCapWire,
+  sender: String,
+  sender_fp: String,
+) -> Result<bool, &'static str> {
+  if let Some((_, old, _, old_fp)) = pending.iter().find(|(_, old, old_sender, _)|
+    old.card_id == cap.card_id && old.room == cap.room && old_sender == &sender
+  ) {
+    if old.url == cap.url && old.expires_at_ms == cap.expires_at_ms && old_fp == &sender_fp {
+      return Ok(false);
+    }
+    return Err("conflicting secret capability");
+  }
+  if pending.len() >= 64 {
+    return Err("too many pending secret capabilities");
+  }
+  pending.push((scope_fp, cap, sender, sender_fp));
+  Ok(true)
+}
+
 enum Inbound {
   Opened(Opened),
   Consumed { from: String, seq: u64 },
@@ -1528,11 +1550,10 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
           c.drop_reason = Some("secret capability is invalid or from another runner");
           return None;
         }
-        if c.pending_secret_caps.len() >= 64 {
-          c.drop_reason = Some("too many pending secret capabilities");
+        if let Err(reason) = queue_secret_cap(&mut c.pending_secret_caps, own_fp, cap, opened.from.clone(), opened.from_fp.clone()) {
+          c.drop_reason = Some(reason);
           return None;
         }
-        c.pending_secret_caps.push((own_fp, cap, opened.from.clone(), opened.from_fp.clone()));
       }
       "chat" if sender_trusted && c.st.joined => {
         let Ok(msg) = serde_json::from_value::<ChatMessage>(opened.payload.clone()) else {
@@ -1772,7 +1793,10 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         Inbound::Opened(o) => (o.from.clone(), o.seq, o.trusted),
         Inbound::Consumed { from, seq } | Inbound::Repeated { from, seq } => (from.clone(), *seq, true),
       };
-      let mut defer = hold.blocked.contains(&from);
+      // Keep the cursor before an unquarantined cap. The queue is flushed after
+      // this page, and this packet will be replayed on the next poll.
+      let cap_full = matches!(&item, Inbound::Opened(o) if o.kind == "secret_cap" && c.pending_secret_caps.len() >= 64);
+      let mut defer = hold.blocked.contains(&from) || cap_full;
       if !defer && trusted {
         if let Some(expected) = c.st.seq_in.get(&from).map(|l| l + 1).filter(|e| seq > *e) {
           let since = *c.hold_since.entry(from.clone()).or_insert(now);
@@ -2446,6 +2470,9 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     if !Self::is_identity(&g, &token) {
       return Ok(vec![]);
     }
+    // A previous Keychain failure left caps in memory and the relay cursor
+    // unacked. Retry the vault before replaying that page to avoid duplicates.
+    g = self.flush_secret_caps(g, &token)?;
     let dir = if g.dir_gen == dir_gen { Some(Self::take_dir(&mut g, &raw_dir)?) } else { g.dir.clone() };
     if let Some(dir) = dir {
       self.sync_with(&mut g, dir)?;
