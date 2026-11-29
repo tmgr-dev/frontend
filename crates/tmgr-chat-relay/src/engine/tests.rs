@@ -4128,6 +4128,84 @@ fn spawnok_from_a_trusted_joined_phone_reaches_the_sink() {
     assert_eq!(serde_json::to_value(&got[0].2).unwrap(), payload);
 }
 
+#[derive(Clone, Default)]
+struct SwitchRec(Arc<Mutex<Vec<(String, String, tmgr_spawn_auth::SignedSwitch)>>>);
+
+impl SwitchOkSink for SwitchRec {
+    fn deliver_switchok(&self, from: &str, fp: &str, signed: &tmgr_spawn_auth::SignedSwitch) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((from.into(), fp.into(), signed.clone()));
+    }
+}
+
+fn switch_world(kind: &str) -> (Fake, Engine, Engine, SwitchRec) {
+    let (fake, clock) = (Fake::default(), Clock::new(T0));
+    let a = engine_with(&fake, &clock, "Sender").with_kind(kind);
+    let mut r = join_as(&fake, &clock, &a, "Runner", "runner");
+    r.poll_once().unwrap();
+    let sink = SwitchRec::default();
+    r.switchok = Some(Arc::new(sink.clone()));
+    (fake, a, r, sink)
+}
+
+fn switch_payload(fp: &str) -> Value {
+    json!({
+        "v": 1, "user_id": "42", "device_fp": fp,
+        "runner_id": "mx_0123456789abcdef", "runner_fp": "b".repeat(64),
+        "request_id": "c".repeat(32), "session": "s_aaaaaaaaaa",
+        "from_profile": "codex", "from_model": "default",
+        "to_profile": "claude-code", "to_model": "sonnet",
+        "nonce": "d".repeat(32), "ts_ms": T0, "exp_ms": T0 + 60_000,
+        "alg": "es256", "sig": "c2ln"
+    })
+}
+
+fn post_switch(from: &Engine, to: &Engine, payload: &Value) {
+    raw_post(from, &my_id(to), "switchok", &rpc_id("switchok"), payload);
+    to.poll_once().unwrap();
+}
+
+#[test]
+fn switchok_reaches_sink_only_from_the_exact_trusted_mobile() {
+    let (_fake, phone, runner, sink) = switch_world("mobile");
+    let payload = switch_payload(&fp_of(&phone));
+    post_switch(&phone, &runner, &payload);
+    let got = sink.0.lock().unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, my_id(&phone));
+    assert_eq!(got[0].1, fp_of(&phone));
+    assert_eq!(serde_json::to_value(&got[0].2).unwrap(), payload);
+    drop(got);
+    post_switch(&phone, &runner, &switch_payload(&"a".repeat(64)));
+    assert_eq!(sink.0.lock().unwrap().len(), 1);
+    let mut huge = switch_payload(&fp_of(&phone));
+    huge["sig"] = json!("x".repeat(2048));
+    post_switch(&phone, &runner, &huge);
+    assert_eq!(sink.0.lock().unwrap().len(), 1);
+
+    let (_fake, desktop, runner, sink) = switch_world("desktop");
+    post_switch(&desktop, &runner, &switch_payload(&fp_of(&desktop)));
+    assert_eq!(sink.0.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn switch_result_is_sent_only_to_the_original_device_fingerprint() {
+    let (fake, phone, runner, _sink) = switch_world("mobile");
+    let before = fake.queue_len(&my_id(&phone));
+    let payload =
+        json!({"v":1,"request_id":"c".repeat(32),"session":"s_aaaaaaaaaa","state":"unknown"});
+    assert!(runner
+        .send_switch_result(&my_id(&phone), &"a".repeat(64), &payload)
+        .is_err());
+    assert_eq!(fake.queue_len(&my_id(&phone)), before);
+    runner
+        .send_switch_result(&my_id(&phone), &fp_of(&phone), &payload)
+        .unwrap();
+    assert_eq!(fake.queue_len(&my_id(&phone)), before + 1);
+}
+
 #[test]
 fn spawnok_from_a_device_pinned_as_desktop_is_dropped() {
     let (_f, _c, a, r, sink) = spawnok_world_from("desktop");
