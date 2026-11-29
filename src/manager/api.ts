@@ -118,7 +118,7 @@ export const presencePublish = () => invoke<number>('manager_presence_publish');
 
 export const presenceLock = () => invoke<void>('manager_presence_lock');
 
-export type SecretDropStatus = 'preparing' | 'ready' | 'expired' | 'opened' | 'uncertain';
+export type SecretDropStatus = 'preparing' | 'ready' | 'expired' | 'opened' | 'uncertain' | 'save_pending' | 'save_failed';
 export type SecretDropReveal = { kind: 'text'; text: string } | { kind: 'file'; saved_path: string };
 
 export const secretDropStatus = (cardId: string, room: RoomRef) =>
@@ -129,6 +129,9 @@ export const secretDropReveal = (cardId: string, room: RoomRef) =>
 
 export const secretDropReauth = () =>
 	invoke<void>('manager_secret_drop_reauth');
+
+export const secretDropRetrySave = (cardId: string, room: RoomRef) =>
+	invoke<SecretDropReveal>('manager_secret_drop_retry_save', { cardId, room });
 
 export const runnerCaps = () =>
 	invoke<{ caps: string[] }>('runner_status').then((s) => s.caps);

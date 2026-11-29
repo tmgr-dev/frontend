@@ -487,6 +487,7 @@ pub fn run() {
       manager::secret_drop::manager_secret_drop_status,
       manager::secret_drop::manager_secret_drop_reveal,
       manager::secret_drop::manager_secret_drop_reauth,
+      manager::secret_drop::manager_secret_drop_retry_save,
       manager::manager_join_decide,
       manager::manager_revoke_decide,
       manager::manager_revoke,
