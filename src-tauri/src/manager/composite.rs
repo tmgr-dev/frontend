@@ -221,6 +221,7 @@ mod tests {
       decision: None,
       mention: None,
       poll: None,
+      secret_drop: None,
     }
   }
 

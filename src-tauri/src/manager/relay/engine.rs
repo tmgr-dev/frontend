@@ -30,6 +30,7 @@ use super::rooms::{valid_index_msg_id, MachineIndex, RoomsIndex, StoredRooms};
 use crate::manager::backend::{
   ChatMessage, HistoryParams, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, MAX_ATTACHMENTS, MAX_BODY, MAX_HISTORY, MAX_QUERY,
 };
+use crate::manager::secret_drop::{valid_cap_at, valid_cap_id, valid_card, SecretCapStore, SecretCapWire};
 
 const WAITING_MSG: &str = "this device is waiting for another device to approve it";
 const IDENTITY_CHANGED_MSG: &str = "the chat identity changed, try again";
@@ -300,6 +301,7 @@ struct Core {
   permits: PermitBook,
   polls: PollBook,
   history_reset: bool,
+  pending_secret_caps: Vec<(String, SecretCapWire, String, String)>,
 }
 
 struct HeldReceipt {
@@ -377,6 +379,9 @@ fn validate_chat(m: &ChatMessage) -> Result<(), String> {
   }
   if m.body_md.len() > MAX_BODY || m.attachments.len() > MAX_ATTACHMENTS {
     return Err("message is too large".into());
+  }
+  if !valid_card(m) {
+    return Err("invalid one-time secret card".into());
   }
   Ok(())
 }
@@ -1454,6 +1459,25 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     let sender_trusted = c.st.trusted.iter().any(|d| d.id == opened.from);
     let mut stored = None;
     match opened.kind.as_str() {
+      "secret_cap" if sender_trusted && c.st.joined => {
+        if c.st.kind_of_trusted(&opened.from) != Some("runner") || !valid_cap_id(&opened.id) {
+          c.drop_reason = Some("secret capability sender is not a runner");
+          return None;
+        }
+        let Ok(cap) = serde_json::from_value::<SecretCapWire>(opened.payload.clone()) else {
+          c.drop_reason = Some("malformed secret capability");
+          return None;
+        };
+        if !valid_cap_at(&cap, now) || !Self::claim_machine(c, &opened.from, &cap.room.machine, now) {
+          c.drop_reason = Some("secret capability is invalid or from another runner");
+          return None;
+        }
+        if c.pending_secret_caps.len() >= 64 {
+          c.drop_reason = Some("too many pending secret capabilities");
+          return None;
+        }
+        c.pending_secret_caps.push((own_fp, cap, opened.from.clone(), opened.from_fp.clone()));
+      }
       "chat" if sender_trusted && c.st.joined => {
         let Ok(msg) = serde_json::from_value::<ChatMessage>(opened.payload.clone()) else {
           c.drop_reason = Some("malformed chat payload");
@@ -1585,7 +1609,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         let json = json!({ "v": 1, "statement": statement, "sig": sig }).to_string();
         ingest_revoke(c, self.cfg.user_id, now, &json, None, &mut BTreeMap::new());
       }
-      "chat" | "receipt" => {
+      "chat" | "receipt" | "secret_cap" => {
         c.drop_reason = Some(if sender_trusted { "this device has not joined" } else { "sender is not a trusted member" });
         return None;
       }
@@ -2003,6 +2027,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         decision: None,
         mention: None,
         poll: None,
+        secret_drop: None,
       };
       validate_chat(&msg)?;
       let payload = serde_json::to_value(&msg).map_err(err)?;
@@ -2045,6 +2070,12 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
   fn owns(&self, room: &RoomRef) -> bool {
     let local = self.local_machine.read().unwrap_or_else(|p| p.into_inner());
     !room.machine.is_empty() && room.machine != *local
+  }
+
+  fn is_bound_runner(&self, machine: &str, device: &str, fp: &str) -> bool {
+    let g = self.lock();
+    g.st.bindings.get(machine).is_some_and(|bound| bound == device)
+      && g.st.trusted.iter().any(|d| d.id == device && d.fp == fp && !g.st.revoked.contains(&d.fp) && g.st.kind_of(&d.id, &d.fp) == Some("runner"))
   }
 
   fn set_local_machine(&self, machine: &str) {
@@ -2252,6 +2283,24 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
 }
 
 impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
+  fn flush_secret_caps<'a>(&'a self, mut g: MutexGuard<'a, Core>, token: &str) -> Result<MutexGuard<'a, Core>, String> {
+    let pending = std::mem::take(&mut g.pending_secret_caps);
+    if pending.is_empty() {
+      return Ok(g);
+    }
+    drop(g);
+    let saved = pending.iter().try_for_each(|(fp, cap, sender, sender_fp)| SecretCapStore::put(fp, cap.clone(), sender, sender_fp));
+    let mut g = self.lock();
+    if !Self::is_identity(&g, token) {
+      return Err(IDENTITY_CHANGED_MSG.into());
+    }
+    if let Err(e) = saved {
+      g.pending_secret_caps.extend(pending);
+      return Err(e);
+    }
+    Ok(g)
+  }
+
   fn poll_inner(&self, on_receipt: Option<&dyn Fn(Receipt)>) -> Result<Vec<ChatMessage>, String> {
     let (token, dir_gen) = {
       let g = self.registered(self.lock())?;
@@ -2288,6 +2337,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         break;
       };
       let cut = self.process_page(&mut g, &inbox.messages, now, &mut hold, &mut out);
+      g = self.flush_secret_caps(g, &token)?;
       if let Some(emit) = on_receipt.filter(|_| !g.receipts.is_empty()) {
         let fresh = std::mem::take(&mut g.receipts);
         drop(g);

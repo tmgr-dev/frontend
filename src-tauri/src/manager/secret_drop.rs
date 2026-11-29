@@ -1,0 +1,662 @@
+//! One-time secret capabilities are never part of a chat message or its persisted log.
+//! This module keeps them in the OS credential store, scoped to this chat identity.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Runtime, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
+use tmgr_onetime::{read_once, OneTimeError, OpenedSecret};
+use url::Url;
+
+use super::backend::{ChatMessage, HistoryParams, ManagerBackend, RoomKind, RoomRef};
+
+const SERVICE: &str = "dev.tmgr.desktop.secret-drop";
+const HOST: &str = "onetime.aow.space";
+const MAX_TTL_MS: u64 = 65 * 60 * 1000;
+const MAX_CAPS_PER_IDENTITY: usize = 64;
+static REVEAL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[derive(Serialize, Deserialize)]
+struct CapIndexEntry {
+    card_id: String,
+    expires_at_ms: u64,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretCapWire {
+    pub v: u32,
+    pub card_id: String,
+    pub room: RoomRef,
+    pub url: String,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct SavedSecretCap {
+    pub card_id: String,
+    pub room: RoomRef,
+    pub url: Option<String>,
+    pub sender_device: String,
+    pub sender_fp: String,
+    pub expires_at_ms: u64,
+    pub state: SecretCapState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretCapState {
+    Ready,
+    Opened,
+    Expired,
+    Uncertain,
+}
+
+fn hex_id(value: &str, prefix: &str, hex_len: usize) -> bool {
+    value.len() == prefix.len() + hex_len
+        && value.starts_with(prefix)
+        && value[prefix.len()..]
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+pub fn valid_card_id(id: &str) -> bool {
+    hex_id(id, "m_", 32)
+}
+
+pub fn valid_cap_id(id: &str) -> bool {
+    hex_id(id, "z_", 32)
+}
+
+pub fn valid_fp(fp: &str) -> bool {
+    fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn valid_url(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw) else {
+        return false;
+    };
+    if url.as_str() != raw
+        || url.scheme() != "https"
+        || url.host_str() != Some(HOST)
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || !matches!(url.path(), "/v/" | "/f/")
+    {
+        return false;
+    }
+    url.fragment().is_some_and(|f| {
+        f.len() == 42
+            && f.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    })
+}
+
+pub fn valid_cap(cap: &SecretCapWire) -> bool {
+    cap.v == 1
+        && valid_card_id(&cap.card_id)
+        && cap.room.kind == RoomKind::Manager
+        && cap.room.session.is_none()
+        && !cap.room.machine.is_empty()
+        && cap.room.machine.len() <= 128
+        && cap.expires_at_ms > 0
+        && cap.url.len() <= 512
+        && valid_url(&cap.url)
+}
+
+pub fn valid_cap_at(cap: &SecretCapWire, now_ms: u64) -> bool {
+    valid_cap(cap) && cap.expires_at_ms > now_ms && cap.expires_at_ms - now_ms <= MAX_TTL_MS
+}
+
+pub fn valid_card(msg: &ChatMessage) -> bool {
+    let Some(card) = &msg.secret_drop else {
+        return true;
+    };
+    card.v == 1
+        && matches!(card.content_kind.as_str(), "text" | "file")
+        && card.expires_at_ms > msg.ts_ms
+        && card.expires_at_ms - msg.ts_ms <= MAX_TTL_MS
+        && card.cap_sha256.len() == 64
+        && card
+            .cap_sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        && msg.room.kind == RoomKind::Manager
+        && msg.room.session.is_none()
+        && msg.kind == "text"
+        && msg.author.kind == "system"
+        && msg.body_md
+            == if card.content_kind == "file" {
+                "One-time file"
+            } else {
+                "One-time secret"
+            }
+        && msg.attachments.is_empty()
+        && msg.reply_to.is_none()
+        && msg.decision.is_none()
+        && msg.mention.is_none()
+        && msg.poll.is_none()
+}
+
+pub fn cap_matches_card(cap: &SavedSecretCap, card: &ChatMessage) -> bool {
+    let Some(meta) = &card.secret_drop else {
+        return false;
+    };
+    let Some(url) = &cap.url else { return false };
+    let digest = Sha256::digest(url.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    valid_card(card)
+        && card.id == cap.card_id
+        && card.room == cap.room
+        && card.author.machine.as_deref() == Some(cap.room.machine.as_str())
+        && meta.expires_at_ms == cap.expires_at_ms
+        && meta.cap_sha256 == digest
+        && (if url.contains("/f/#") { "file" } else { "text" }) == meta.content_kind
+}
+
+fn entry(scope_fp: &str, card_id: &str) -> Result<keyring::Entry, String> {
+    if !valid_fp(scope_fp) || !valid_card_id(card_id) {
+        return Err("invalid secret capability identity".into());
+    }
+    keyring::Entry::new(SERVICE, &format!("{scope_fp}:{card_id}"))
+        .map_err(|_| "secret credential store unavailable".into())
+}
+
+fn index_entry(scope_fp: &str) -> Result<keyring::Entry, String> {
+    if !valid_fp(scope_fp) {
+        return Err("invalid secret capability identity".into());
+    }
+    keyring::Entry::new(SERVICE, &format!("{scope_fp}:index"))
+        .map_err(|_| "secret credential store unavailable".into())
+}
+
+fn reserve_cap_slot(scope_fp: &str, card_id: &str, expiry: u64) -> Result<(), String> {
+    let index_key = index_entry(scope_fp)?;
+    let mut index: Vec<CapIndexEntry> = match index_key.get_password() {
+        Ok(raw) => {
+            serde_json::from_str(&raw).map_err(|_| "secret credential index is unreadable")?
+        }
+        Err(keyring::Error::NoEntry) => Vec::new(),
+        Err(_) => return Err("secret credential store unavailable".into()),
+    };
+    let now = now_ms();
+    for stale in index.iter().filter(|item| item.expires_at_ms <= now) {
+        entry(scope_fp, &stale.card_id)?
+            .delete_credential()
+            .or_else(|e| {
+                if matches!(e, keyring::Error::NoEntry) {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            })
+            .map_err(|_| "secret credential store unavailable")?;
+    }
+    index.retain(|item| item.expires_at_ms > now);
+    if let Some(existing) = index.iter().find(|item| item.card_id == card_id) {
+        if existing.expires_at_ms != expiry {
+            return Err("conflicting secret capability".into());
+        }
+    } else {
+        if index.len() >= MAX_CAPS_PER_IDENTITY {
+            return Err("secret capability storage is full".into());
+        }
+        index.push(CapIndexEntry {
+            card_id: card_id.to_owned(),
+            expires_at_ms: expiry,
+        });
+    }
+    index_key
+        .set_password(
+            &serde_json::to_string(&index)
+                .map_err(|_| "secret credential index could not be encoded")?,
+        )
+        .map_err(|_| "secret credential store unavailable".into())
+}
+
+pub struct SecretCapStore;
+
+impl SecretCapStore {
+    pub fn put(
+        scope_fp: &str,
+        cap: SecretCapWire,
+        sender_device: &str,
+        sender_fp: &str,
+    ) -> Result<(), String> {
+        if !valid_cap(&cap) || !valid_fp(sender_fp) || sender_device.is_empty() {
+            return Err("invalid secret capability".into());
+        }
+        let item = SavedSecretCap {
+            card_id: cap.card_id,
+            room: cap.room,
+            url: Some(cap.url),
+            sender_device: sender_device.to_owned(),
+            sender_fp: sender_fp.to_owned(),
+            expires_at_ms: cap.expires_at_ms,
+            state: SecretCapState::Ready,
+        };
+        reserve_cap_slot(scope_fp, &item.card_id, item.expires_at_ms)?;
+        let key = entry(scope_fp, &item.card_id)?;
+        match key.get_password() {
+            Ok(existing) => {
+                let old: SavedSecretCap = serde_json::from_str(&existing)
+                    .map_err(|_| "secret credential is unreadable")?;
+                if old.card_id == item.card_id
+                    && old.room == item.room
+                    && old.sender_device == item.sender_device
+                    && old.sender_fp == item.sender_fp
+                    && old.expires_at_ms == item.expires_at_ms
+                    && (old.state != SecretCapState::Ready || old.url == item.url)
+                {
+                    return Ok(());
+                }
+                return Err("conflicting secret capability".into());
+            }
+            Err(keyring::Error::NoEntry) => {}
+            Err(_) => return Err("secret credential store unavailable".into()),
+        }
+        let value =
+            serde_json::to_string(&item).map_err(|_| "secret credential could not be encoded")?;
+        key.set_password(&value)
+            .map_err(|_| "secret credential store unavailable".into())
+    }
+
+    pub fn get(scope_fp: &str, card_id: &str) -> Result<Option<SavedSecretCap>, String> {
+        let value = match entry(scope_fp, card_id)?.get_password() {
+            Ok(value) => value,
+            Err(keyring::Error::NoEntry) => return Ok(None),
+            Err(_) => return Err("secret credential store unavailable".into()),
+        };
+        let item: SavedSecretCap =
+            serde_json::from_str(&value).map_err(|_| "secret credential is unreadable")?;
+        if item.card_id != card_id
+            || item.url.as_deref().is_some_and(|url| !valid_url(url))
+            || !valid_fp(&item.sender_fp)
+            || (item.state == SecretCapState::Ready && item.url.is_none())
+        {
+            return Err("secret credential is invalid".into());
+        }
+        Ok(Some(item))
+    }
+
+    pub fn mark(scope_fp: &str, card_id: &str, state: SecretCapState) -> Result<(), String> {
+        if state == SecretCapState::Ready {
+            return Err("invalid secret state".into());
+        }
+        let Some(mut item) = Self::get(scope_fp, card_id)? else {
+            return Err("secret capability is not ready".into());
+        };
+        item.url = None;
+        item.state = state;
+        let value =
+            serde_json::to_string(&item).map_err(|_| "secret credential could not be encoded")?;
+        entry(scope_fp, card_id)?
+            .set_password(&value)
+            .map_err(|_| "secret credential store unavailable".into())
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretDropStatus {
+    Preparing,
+    Ready,
+    Opened,
+    Expired,
+    Uncertain,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SecretDropReveal {
+    Text { text: String },
+    File { saved_path: String },
+}
+
+fn safe_file_name(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':'))
+        .take(120)
+        .collect();
+    let trimmed = clean.trim().trim_matches('.').trim();
+    if trimmed.is_empty() {
+        "secret-file".into()
+    } else {
+        trimmed.into()
+    }
+}
+
+fn write_revealed_file(
+    folder: &std::path::Path,
+    name: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    use std::io::Write;
+    let base = safe_file_name(name);
+    for n in 0..100 {
+        let file_name = if n == 0 {
+            base.clone()
+        } else {
+            format!("{base}-{n}")
+        };
+        let path = folder.join(file_name);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&path) {
+            Ok(mut file) => {
+                if file.write_all(bytes).is_err() || file.sync_all().is_err() {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err("file could not be saved after one-time read".into());
+                }
+                return Ok(path.to_string_lossy().into_owned());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("file could not be saved after one-time read".into()),
+        }
+    }
+    Err("file could not be saved after one-time read".into())
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn card_in_history(
+    backend: &dyn ManagerBackend,
+    room: &RoomRef,
+    card_id: &str,
+) -> Result<ChatMessage, String> {
+    let mut before = None;
+    for _ in 0..20 {
+        let page = backend.history(HistoryParams {
+            room: room.clone(),
+            before: before.clone(),
+            limit: Some(100),
+        })?;
+        if let Some(card) = page.iter().find(|msg| msg.id == card_id) {
+            return Ok(card.clone());
+        }
+        if page.len() < 100 {
+            break;
+        }
+        before = page.first().map(|msg| msg.id.clone());
+    }
+    Err("one-time secret card is not in this chat".into())
+}
+
+#[tauri::command]
+pub async fn manager_secret_drop_status<R: Runtime>(
+    window: WebviewWindow<R>,
+    app: AppHandle<R>,
+    card_id: String,
+    room: RoomRef,
+) -> Result<SecretDropStatus, String> {
+    if window.label() != super::LABEL
+        || !valid_card_id(&card_id)
+        || room.kind != RoomKind::Manager
+        || room.session.is_some()
+    {
+        return Err("invalid secret card".into());
+    }
+    let relay = super::relay_of(&app)?;
+    let backend = super::backend_of(&app)?;
+    super::blocking(move || {
+        let card = card_in_history(backend.as_ref(), &room, &card_id)?;
+        if !valid_card(&card) || card.secret_drop.is_none() {
+            return Err("invalid secret card".into());
+        }
+        if card
+            .secret_drop
+            .as_ref()
+            .is_some_and(|meta| meta.expires_at_ms <= now_ms())
+        {
+            return Ok(SecretDropStatus::Expired);
+        }
+        let scope = relay
+            .trust_state()?
+            .self_fp
+            .ok_or_else(|| "chat is not paired".to_owned())?;
+        let Some(cap) = SecretCapStore::get(&scope, &card_id)? else {
+            return Ok(SecretDropStatus::Preparing);
+        };
+        if cap.state == SecretCapState::Ready
+            && (!cap_matches_card(&cap, &card)
+                || !relay.is_bound_runner(&room.machine, &cap.sender_device, &cap.sender_fp))
+        {
+            return Ok(SecretDropStatus::Preparing);
+        }
+        if cap.state == SecretCapState::Ready && cap.expires_at_ms <= now_ms() {
+            SecretCapStore::mark(&scope, &card_id, SecretCapState::Expired)?;
+            return Ok(SecretDropStatus::Expired);
+        }
+        Ok(match cap.state {
+            SecretCapState::Ready => SecretDropStatus::Ready,
+            SecretCapState::Opened => SecretDropStatus::Opened,
+            SecretCapState::Expired => SecretDropStatus::Expired,
+            SecretCapState::Uncertain => SecretDropStatus::Uncertain,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn manager_secret_drop_reveal<R: Runtime>(
+    window: WebviewWindow<R>,
+    app: AppHandle<R>,
+    card_id: String,
+    room: RoomRef,
+) -> Result<SecretDropReveal, String> {
+    if window.label() != super::LABEL
+        || !valid_card_id(&card_id)
+        || room.kind != RoomKind::Manager
+        || room.session.is_some()
+    {
+        return Err("invalid secret card".into());
+    }
+    let relay = super::relay_of(&app)?;
+    let backend = super::backend_of(&app)?;
+    super::blocking(move || {
+        // Serialize destructive reads across windows and repeated button presses.
+        let _claim = REVEAL_LOCK
+            .lock()
+            .map_err(|_| "secret reveal is unavailable")?;
+        let card = card_in_history(backend.as_ref(), &room, &card_id)?;
+        if !valid_card(&card) || card.secret_drop.is_none() {
+            return Err("invalid secret card".into());
+        }
+        let scope = relay
+            .trust_state()?
+            .self_fp
+            .ok_or_else(|| "chat is not paired".to_owned())?;
+        let cap = SecretCapStore::get(&scope, &card_id)?
+            .ok_or_else(|| "secret capability is not ready".to_owned())?;
+        if cap.state != SecretCapState::Ready
+            || !cap_matches_card(&cap, &card)
+            || !relay.is_bound_runner(&room.machine, &cap.sender_device, &cap.sender_fp)
+        {
+            return Err("secret capability does not match this card".into());
+        }
+        if cap.expires_at_ms <= now_ms() {
+            SecretCapStore::mark(&scope, &card_id, SecretCapState::Expired)?;
+            return Err("ConsumedOrExpired".into());
+        }
+        let is_file = card
+            .secret_drop
+            .as_ref()
+            .is_some_and(|x| x.content_kind == "file");
+        let folder = if is_file {
+            let picked = app
+                .dialog()
+                .file()
+                .set_title("Save one-time file in folder")
+                .blocking_pick_folder()
+                .ok_or_else(|| "cancelled".to_owned())?;
+            Some(
+                picked
+                    .into_path()
+                    .map_err(|_| "invalid save folder".to_owned())?,
+            )
+        } else {
+            None
+        };
+        if let Some(dir) = folder.as_ref() {
+            // Detect unavailable or read-only targets before the destructive service request.
+            tempfile::NamedTempFile::new_in(dir).map_err(|_| "save folder is not writable")?;
+        }
+        super::presence::confirm_secret_reveal()?;
+        let url = cap
+            .url
+            .ok_or_else(|| "secret capability is not ready".to_owned())?;
+        // Clear the stored bearer before the destructive POST. A timeout must not trigger a retry.
+        SecretCapStore::mark(&scope, &card_id, SecretCapState::Uncertain)?;
+        match read_once(&url) {
+            Ok(OpenedSecret::Text(text)) if !is_file => {
+                let _ = SecretCapStore::mark(&scope, &card_id, SecretCapState::Opened);
+                Ok(SecretDropReveal::Text { text })
+            }
+            Ok(OpenedSecret::File { name, bytes, .. }) if is_file => {
+                let saved_path = write_revealed_file(folder.as_ref().unwrap(), &name, &bytes)?;
+                let _ = SecretCapStore::mark(&scope, &card_id, SecretCapState::Opened);
+                Ok(SecretDropReveal::File { saved_path })
+            }
+            Ok(_) => Err("ReadUncertain".into()),
+            Err(OneTimeError::ConsumedOrExpired) => {
+                let _ = SecretCapStore::mark(&scope, &card_id, SecretCapState::Expired);
+                Err("ConsumedOrExpired".into())
+            }
+            Err(_) => Err("ReadUncertain".into()),
+        }
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::backend::{Author, SecretDropWire};
+    use super::*;
+
+    const LINK: &str = "https://onetime.aow.space/v/#ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop";
+
+    #[test]
+    fn accepts_only_exact_host_and_fragment_shape() {
+        assert!(valid_url(LINK));
+        for value in [
+            "http://onetime.aow.space/v/#ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop",
+            "https://onetime.aow.space.evil.test/v/#ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop",
+            "https://onetime.aow.space/v/?x=1#ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop",
+            "https://onetime.aow.space/v/#short",
+            "https://onetime.aow.space/path/#ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop",
+        ] {
+            assert!(!valid_url(value), "unexpectedly accepted {value}");
+        }
+    }
+
+    #[test]
+    fn card_ids_are_fixed_hex() {
+        assert!(valid_card_id("m_0123456789abcdef0123456789abcdef"));
+        assert!(!valid_card_id("m_0123456789abcdef0123456789abcdefz"));
+        assert!(!valid_card_id("m_0123456789ABCDEF0123456789abcdef"));
+    }
+
+    fn card(url: &str) -> ChatMessage {
+        let digest = Sha256::digest(url.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        ChatMessage {
+            v: 1,
+            id: "m_0123456789abcdef0123456789abcdef".into(),
+            room: RoomRef {
+                kind: RoomKind::Manager,
+                machine: "mx_1".into(),
+                session: None,
+            },
+            author: Author {
+                kind: "system".into(),
+                id: "runner".into(),
+                machine: Some("mx_1".into()),
+                agent: None,
+            },
+            ts_ms: 1000,
+            kind: "text".into(),
+            body_md: "One-time secret".into(),
+            attachments: vec![],
+            reply_to: None,
+            decision: None,
+            mention: None,
+            poll: None,
+            secret_drop: Some(SecretDropWire {
+                v: 1,
+                content_kind: "text".into(),
+                expires_at_ms: 3_600_000,
+                cap_sha256: digest,
+            }),
+        }
+    }
+
+    #[test]
+    fn cap_requires_exact_card_hash_room_sender_machine_and_expiry() {
+        let card = card(LINK);
+        let cap = SavedSecretCap {
+            card_id: card.id.clone(),
+            room: card.room.clone(),
+            url: Some(LINK.into()),
+            sender_device: "runner-device".into(),
+            sender_fp: "a".repeat(64),
+            expires_at_ms: 3_600_000,
+            state: SecretCapState::Ready,
+        };
+        assert!(cap_matches_card(&cap, &card));
+        let mut altered = card.clone();
+        altered.secret_drop.as_mut().unwrap().cap_sha256 = "b".repeat(64);
+        assert!(!cap_matches_card(&cap, &altered));
+        altered = card.clone();
+        altered.room.machine = "mx_other".into();
+        assert!(!cap_matches_card(&cap, &altered));
+        altered = card.clone();
+        altered.author.machine = None;
+        assert!(!cap_matches_card(&cap, &altered));
+        altered = card.clone();
+        altered.secret_drop.as_mut().unwrap().expires_at_ms += 1;
+        assert!(!cap_matches_card(&cap, &altered));
+    }
+
+    #[test]
+    fn saves_file_with_restricted_permissions_and_no_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = write_revealed_file(dir.path(), "../../secret\n.txt", b"first").unwrap();
+        let second = write_revealed_file(dir.path(), "../../secret\n.txt", b"second").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&first).unwrap(), b"first");
+        assert_eq!(std::fs::read(&second).unwrap(), b"second");
+        assert!(std::path::Path::new(&first).parent().unwrap() == dir.path());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&first).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[test]
+    fn serializing_chat_card_does_not_include_capability_url() {
+        let json = serde_json::to_string(&card(LINK)).unwrap();
+        assert!(!json.contains(LINK));
+        assert!(!json.contains("onetime.aow.space"));
+    }
+}

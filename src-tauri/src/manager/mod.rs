@@ -9,6 +9,7 @@ pub mod pair;
 pub mod presence;
 pub mod relay;
 pub mod remote_policy;
+pub mod secret_drop;
 pub mod tts;
 
 use std::sync::Arc;

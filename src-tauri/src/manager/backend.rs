@@ -111,6 +111,16 @@ pub struct ChatMessage {
   pub mention: Option<MentionRef>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub poll: Option<tmgr_ipc::chat::PollMsg>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub secret_drop: Option<SecretDropWire>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SecretDropWire {
+  pub v: u32,
+  pub content_kind: String,
+  pub expires_at_ms: u64,
+  pub cap_sha256: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -246,6 +256,7 @@ fn message(n: u64, room: RoomRef, who: Author, body: &str) -> ChatMessage {
     decision: None,
     mention: None,
     poll: None,
+    secret_drop: None,
   }
 }
 

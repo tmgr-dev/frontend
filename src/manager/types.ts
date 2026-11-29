@@ -93,6 +93,14 @@ export interface PollPick {
 	other?: string;
 }
 
+/** Public card metadata only. The one-time URL arrives on a separate sealed channel. */
+export interface SecretDropWire {
+	v: 1;
+	content_kind: 'text' | 'file';
+	expires_at_ms: number;
+	cap_sha256: string;
+}
+
 export interface DecisionRef {
 	card_id: string;
 	spawn?: SpawnCardWire;
@@ -150,6 +158,7 @@ export interface ChatMessage {
 	decision?: DecisionRef;
 	mention?: MentionRef;
 	poll?: PollWire;
+	secret_drop?: SecretDropWire;
 	user_turn?: boolean;
 	fresh?: boolean;
 }

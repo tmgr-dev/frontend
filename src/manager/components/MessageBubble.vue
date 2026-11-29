@@ -9,9 +9,12 @@
 					<b>{{ labelOf(replyTo) }}</b
 					><span>{{ truncate(replyTo.body_md, 90) }}</span>
 				</div>
-				<Attachments :items="message.attachments" />
-				<div v-if="html" class="txt" v-html="html"></div>
-				<div v-else class="txt plain">{{ message.body_md }}</div>
+				<SecretDropCard v-if="message.secret_drop" :message="message" />
+				<template v-else>
+					<Attachments :items="message.attachments" />
+					<div v-if="html" class="txt" v-html="html"></div>
+					<div v-else class="txt plain">{{ message.body_md }}</div>
+				</template>
 			</div>
 			<div class="meta">
 				<time :datetime="isoTime" :title="fullTime">{{ clock }}</time>
@@ -67,6 +70,7 @@
 						><span>{{ truncate(replyTo.body_md, 90) }}</span>
 					</div>
 					<slot v-if="isDecision" name="decision" :message="message"></slot>
+					<SecretDropCard v-else-if="message.secret_drop" :message="message" />
 					<template v-else>
 						<Attachments :items="message.attachments" />
 						<div
@@ -175,6 +179,7 @@
 	import type { Attachment, ChatMessage, ToolCall } from '../types';
 	import Avatar from './Avatar.vue';
 	import Icon from './Icon.vue';
+	import SecretDropCard from './SecretDropCard.vue';
 	import ToolCallList from './ToolCallList.vue';
 	import {
 		authorLabel,
@@ -206,7 +211,7 @@
 
 	export default defineComponent({
 		name: 'ManagerMessageBubble',
-		components: { Attachments, Avatar, Icon, ToolCallList },
+		components: { Attachments, Avatar, Icon, SecretDropCard, ToolCallList },
 		props: {
 			message: { type: Object as PropType<ChatMessage>, required: true },
 			html: { type: String, default: undefined },

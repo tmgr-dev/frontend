@@ -157,6 +157,9 @@ impl SwitchRelay {
 }
 
 impl RelayPort for SwitchRelay {
+  fn is_bound_runner(&self, machine: &str, device: &str, fp: &str) -> bool {
+    self.cur().is_bound_runner(machine, device, fp)
+  }
   fn rooms(&self) -> Result<Vec<RoomInfo>, String> {
     self.cur().rooms()
   }
@@ -691,6 +694,7 @@ mod tests {
       decision: None,
       mention: None,
       poll: None,
+      secret_drop: None,
     }
   }
 
