@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.197
+
+- The runner keeps a completed tool call visible in Manager chat long enough for the phone to receive and display it. Restart the runner to apply.
+
 ## 1.0.196
 
 - A Manager reply no longer shows twice in the Manager room when the agent posts it with `post_message` and the same reply is also mirrored from its transcript, even if one copy has different markdown emphasis, line wrapping, a trailing `Notify:` line or one extra short line. Restart the runner to apply.
