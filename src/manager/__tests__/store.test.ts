@@ -82,14 +82,41 @@ const ids = (list: ChatMessage[]) => list.map((m) => m.id);
 
 describe('reasoning effort control', () => {
 	it('keeps the chosen machine/session even if another chat becomes active', async () => {
-		const send = jest.fn(async ({ room }: { room: RoomRef }) => msg(99, room, 'owner'));
-		const codex: RoomInfo = { ...info(S1), agent: 'codex', model: 'gpt-6.2-astra', effort: 'medium', effort_options: ['low', 'medium', 'high'], state: 'waiting' };
-		const { store } = setup({ rooms: jest.fn(async () => [codex, info(S2), info(MGR)]), send });
+		const send = jest.fn(async ({ room }: { room: RoomRef }) =>
+			msg(99, room, 'owner'),
+		);
+		const codex: RoomInfo = {
+			...info(S1),
+			agent: 'codex',
+			model: 'gpt-6.2-astra',
+			effort: 'medium',
+			effort_options: ['low', 'medium', 'high'],
+			state: 'waiting',
+		};
+		const { store } = setup({
+			rooms: jest.fn(async () => [codex, info(S2), info(MGR)]),
+			send,
+		});
 		await store.init();
 		await store.select(roomKey(S2));
-		await store.setEffort({ room: S1, model: 'gpt-6.2-astra', current: 'medium', target: 'high' });
-		expect(send).toHaveBeenCalledWith(expect.objectContaining({ room: S1, body_md: '/effort gpt-6.2-astra medium high' }));
-		await store.setEffort({ room: S1, model: 'old-model', current: 'medium', target: 'low' });
+		await store.setEffort({
+			room: S1,
+			model: 'gpt-6.2-astra',
+			current: 'medium',
+			target: 'high',
+		});
+		expect(send).toHaveBeenCalledWith(
+			expect.objectContaining({
+				room: S1,
+				body_md: '/effort gpt-6.2-astra medium high',
+			}),
+		);
+		await store.setEffort({
+			room: S1,
+			model: 'old-model',
+			current: 'medium',
+			target: 'low',
+		});
 		expect(send).toHaveBeenCalledTimes(1);
 	});
 });

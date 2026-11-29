@@ -17,7 +17,9 @@
 			<small
 				v-if="modelText"
 				class="mdlp"
-				:title="info.effort ? `${info.model} · ${info.effort} effort` : info.model"
+				:title="
+					info.effort ? `${info.model} · ${info.effort} effort` : info.model
+				"
 				data-tauri-drag-region
 				>{{ modelText }}</small
 			>
@@ -42,8 +44,19 @@
 		</button>
 		<label v-if="canEffort" class="effort-control">
 			<span>Effort</span>
-			<select :value="info.effort" :disabled="busy || !['waiting', 'idle'].includes(info.state ?? '')" aria-label="Reasoning effort" @change="pickEffort">
-				<option v-for="level in info.effort_options" :key="level" :value="level">{{ level }}</option>
+			<select
+				:value="info.effort"
+				:disabled="busy || !['waiting', 'idle'].includes(info.state ?? '')"
+				aria-label="Reasoning effort"
+				@change="pickEffort"
+			>
+				<option
+					v-for="level in info.effort_options"
+					:key="level"
+					:value="level"
+				>
+					{{ level }}
+				</option>
 			</select>
 		</label>
 		<template v-if="canControl">
@@ -105,7 +118,13 @@
 		emits: ['search', 'switch', 'stop', 'force', 'delete', 'effort'],
 		computed: {
 			canEffort(): boolean {
-				return this.info.room.kind === 'session' && this.info.agent === 'codex' && !!this.info.model && !!this.info.effort && !!this.info.effort_options?.length;
+				return (
+					this.info.room.kind === 'session' &&
+					this.info.agent === 'codex' &&
+					!!this.info.model &&
+					!!this.info.effort &&
+					!!this.info.effort_options?.length
+				);
 			},
 			canControl(): boolean {
 				return this.info.room.kind === 'session' && this.info.local !== false;
@@ -131,8 +150,17 @@
 				const select = event.target as HTMLSelectElement;
 				const target = select.value;
 				select.value = this.info.effort ?? '';
-				if (!this.info.effort_options?.includes(target) || target === this.info.effort) return;
-				this.$emit('effort', { room: this.info.room, model: this.info.model, current: this.info.effort, target });
+				if (
+					!this.info.effort_options?.includes(target) ||
+					target === this.info.effort
+				)
+					return;
+				this.$emit('effort', {
+					room: this.info.room,
+					model: this.info.model,
+					current: this.info.effort,
+					target,
+				});
 			},
 		},
 	});
