@@ -7029,7 +7029,7 @@ mod tests {
             (
                 "codex",
                 &include_bytes!("../profiles/screens/codex-placeholder.ansi")[..],
-                b"\t",
+                b"\r",
             ),
         ] {
             let (_t, s, rx) = lone_session_for(profile, 120, 40);
@@ -7088,20 +7088,20 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_codex_with_a_queued_message_gets_the_next_one_queued_with_tab() {
+    fn a_busy_codex_with_a_queued_message_gets_the_next_one_as_a_steer() {
         let screen = include_bytes!("../profiles/screens/codex-working-queued.ansi");
         assert_eq!(
             gate_send("codex", screen, false),
-            (Some(b"\t".to_vec()), None)
+            (Some(b"\r".to_vec()), None)
         );
     }
 
     #[test]
-    fn a_codex_right_after_its_turn_gets_tab_in_the_quiet_window_and_enter_once_idle() {
+    fn a_codex_right_after_its_turn_gets_enter_in_the_quiet_window_and_once_idle() {
         let screen = include_bytes!("../profiles/screens/codex-idle-after-turn.ansi");
         assert_eq!(
             gate_send("codex", screen, false),
-            (Some(b"\t".to_vec()), None)
+            (Some(b"\r".to_vec()), None)
         );
         assert_eq!(
             gate_send("codex", screen, true),
@@ -7310,9 +7310,9 @@ mod tests {
     }
 
     #[test]
-    fn a_working_codex_takes_a_send_with_tab() {
+    fn a_working_codex_takes_a_send_with_enter() {
         let screen = include_bytes!("../profiles/screens/codex-working.ansi");
-        assert_eq!(sent_key("codex", screen, true), Ok(b"\t".to_vec()));
+        assert_eq!(sent_key("codex", screen, true), Ok(b"\r".to_vec()));
     }
 
     #[test]

@@ -1028,7 +1028,7 @@ idle = ['^> $']
         let (set, _) = ProfileSet::load(None);
         assert_eq!(
             set.get("codex").unwrap().prompt.mid_turn_submit,
-            MidTurnSubmit::Tab
+            MidTurnSubmit::Enter
         );
         assert_eq!(
             set.get("claude-code").unwrap().prompt.mid_turn_submit,
