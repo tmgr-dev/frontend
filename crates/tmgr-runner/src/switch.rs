@@ -6,8 +6,7 @@ use tmgr_ipc::api::limits::MAX_RUN_PROMPT;
 use tmgr_ipc::api::{SessionInfo, StateKind};
 use tmgr_ipc::chat::{valid_message_id, AuthorKind, MessageKind};
 use tmgr_session::packet::{
-    render_prompt_limited, ChatKind, ChatMessage, HandoffPacket, Limits, PacketSource,
-    PacketTo,
+    render_prompt_limited, ChatKind, ChatMessage, HandoffPacket, Limits, PacketSource, PacketTo,
 };
 pub use tmgr_session::switch::*;
 
