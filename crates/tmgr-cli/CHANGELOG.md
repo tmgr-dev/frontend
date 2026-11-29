@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.198
+
+- Manager chat now reads replies from long-running Codex sessions on macOS even when newer Codex sessions use the same folder. Restart the runner to apply.
+
 ## 1.0.197
 
 - The runner keeps a completed tool call visible in Manager chat long enough for the phone to receive and display it. Restart the runner to apply.
