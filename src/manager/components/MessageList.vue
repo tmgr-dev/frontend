@@ -224,12 +224,14 @@
 		},
 		methods: {
 			onSelectionChange() {
+				const selection = window.getSelection();
 				const next = readMessageSelection(
 					this.$el as HTMLElement,
-					window.getSelection(),
+					selection,
 					this.roomKey,
 				);
 				if (next) this.selected = next;
+				else if (selection && !selection.isCollapsed) this.selected = null;
 			},
 			captureSelection(event: Event) {
 				const target = event.target as Element;

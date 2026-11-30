@@ -1070,6 +1070,43 @@ describe('MessageList inline selection actions', () => {
 		mounted.unmount();
 	});
 
+	it('clears a cached excerpt when another element is selected', async () => {
+		const m = msg({
+			id: 'm_0123456789abcdef0123456789abcdef',
+			body_md: 'Hello world',
+		});
+		const mounted = mountDom('MessageList', {
+			messages: [m],
+			roomKey: 'room-a',
+		});
+		await nextTick();
+		const body = mounted.el.querySelector<HTMLElement>('.txt')!;
+		const selection = window.getSelection()!;
+		const range = document.createRange();
+		range.selectNodeContents(body);
+		selection.removeAllRanges();
+		selection.addRange(range);
+		body.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+		await nextTick();
+		expect(
+			mounted.el.querySelector('[aria-label="Quote selection"]'),
+		).not.toBeNull();
+		const other = document.createElement('span');
+		other.textContent = 'unrelated text';
+		document.body.appendChild(other);
+		const outside = document.createRange();
+		outside.selectNodeContents(other);
+		selection.removeAllRanges();
+		selection.addRange(outside);
+		document.dispatchEvent(new Event('selectionchange'));
+		await nextTick();
+		expect(
+			mounted.el.querySelector('[aria-label="Quote selection"]'),
+		).toBeNull();
+		other.remove();
+		mounted.unmount();
+	});
+
 	it('shows the selected excerpt in the composer', async () => {
 		const m = msg({
 			id: 'm_0123456789abcdef0123456789abcdef',
