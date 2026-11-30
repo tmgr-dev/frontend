@@ -94,8 +94,8 @@ pub fn send(
     reply_to: Option<&str>,
 ) -> Result<ChatMessage, String> {
     let machine = target(link, room)?;
-    if reply_to.is_some() {
-        return Err("replies are not supported in rooms of other machines".into());
+    if reply_to.is_some_and(|id| !tmgr_ipc::chat::valid_message_id(id)) {
+        return Err("invalid reply_to message id".into());
     }
     if attachments > 0 {
         return Err("attachments are not supported in a remote room".into());
@@ -109,9 +109,11 @@ pub fn send(
             limits::MAX_BODY
         ));
     }
-    let res = link
-        .call(machine, Op::Ask, json!({"text": body}))
-        .map_err(|e| plain(&e))?;
+    let mut args = json!({"text": body});
+    if let Some(id) = reply_to {
+        args["reply_to"] = json!(id);
+    }
+    let res = link.call(machine, Op::Ask, args).map_err(|e| plain(&e))?;
     let answer = remote_result(machine, Op::Ask, res)?;
     let id = answer
         .get("id")
@@ -134,7 +136,7 @@ pub fn send(
         kind: MessageKind::Text,
         body_md: body.into(),
         attachments: Vec::new(),
-        reply_to: None,
+        reply_to: reply_to.map(str::to_owned),
         decision: None,
         session_meta: None,
         user_turn: false,
@@ -435,11 +437,38 @@ mod tests {
     }
 
     #[test]
-    fn send_refuses_a_reply_to_without_a_call() {
+    fn send_rejects_an_invalid_remote_reply_reference_without_a_call() {
         let net = Net::top();
-        let e = send(&net, ME, &RoomRef::manager(PEER), "hi", 0, Some(&mid(1))).unwrap_err();
-        assert_eq!(e, "replies are not supported in rooms of other machines");
+        let e = send(
+            &net,
+            ME,
+            &RoomRef::manager(PEER),
+            "hi",
+            0,
+            Some("not-a-message"),
+        )
+        .unwrap_err();
+        assert_eq!(e, "invalid reply_to message id");
         assert!(net.calls().is_empty());
+    }
+
+    #[test]
+    fn send_passes_a_remote_reply_reference_and_echoes_it() {
+        let net = Net::top().replying(Ok(RpcRes::ok("r", json!({"id": mid(9)}))));
+        let room = RoomRef::manager(PEER);
+        let parent = mid(1);
+        let echo = send(&net, ME, &room, "follow up", 0, Some(&parent)).unwrap();
+        assert_eq!(
+            net.calls(),
+            [(
+                PEER.into(),
+                Op::Ask,
+                json!({"text": "follow up", "reply_to": parent})
+            )]
+        );
+        assert_eq!(echo.reply_to.as_deref(), Some(parent.as_str()));
+        assert_eq!(echo.body_md, "follow up");
+        echo.validate().unwrap();
     }
 
     #[test]

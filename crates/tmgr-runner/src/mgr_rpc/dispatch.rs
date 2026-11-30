@@ -105,6 +105,7 @@ enum Args {
     },
     Ask {
         text: String,
+        reply_to: Option<String>,
     },
     Room {
         since: Option<String>,
@@ -512,17 +513,31 @@ impl Dispatcher {
                         .collect(),
                 ))
             }
-            Args::Ask { text } => {
+            Args::Ask { text, reply_to } => {
                 if host.local_manager_unrestricted() {
                     return Err(refused(
                         "an unrestricted manager takes input only from this machine's keyboard",
                     ));
                 }
+                let room = RoomRef::manager(&self.machine);
+                let turn = if let Some(id) = reply_to.as_deref() {
+                    let original = self
+                        .state
+                        .chat
+                        .history(&room, chat::limits::MAX_HISTORY)
+                        .map_err(refused)?
+                        .into_iter()
+                        .find(|m| m.id == id && m.room == room && m.kind == MessageKind::Text)
+                        .ok_or_else(|| refused("reply target is not in this manager room"))?;
+                    crate::chat::with_reply_context(&original, &text, &text)
+                } else {
+                    text.clone()
+                };
                 let msg = ChatMessage {
                     poll: None,
                     v: chat::CHAT_V,
                     id: chat::new_message_id(),
-                    room: RoomRef::manager(&self.machine),
+                    room,
                     author: Author {
                         kind: AuthorKind::Manager,
                         id: "remote".into(),
@@ -534,7 +549,7 @@ impl Dispatcher {
                     kind: MessageKind::Text,
                     body_md: wrap_untrusted(REMOTE_MANAGER_SOURCE, from, &text),
                     attachments: Vec::new(),
-                    reply_to: None,
+                    reply_to,
                     decision: None,
                     session_meta: None,
                     user_turn: false,
@@ -542,7 +557,8 @@ impl Dispatcher {
                 };
                 msg.validate().map_err(refused)?;
                 let sent = self.state.chat.post(msg).map_err(refused)?;
-                host.queue_remote_ask(&sent.room, &sent.id, &sent.body_md)
+                let input = wrap_untrusted(REMOTE_MANAGER_SOURCE, from, &turn);
+                host.queue_remote_ask(&sent.room, &sent.id, &input)
                     .map_err(refused)?;
                 Ok(json!({"id": sent.id, "queued": true}))
             }
@@ -808,11 +824,20 @@ fn parse_args(op: Op, a: &Value, from: &str) -> Option<Args> {
             };
             Some(Args::Room { since, limit })
         }
-        Op::Ask if only(&["text"]) => Some(Args::Ask {
+        Op::Ask if only(&["text", "reply_to"]) => Some(Args::Ask {
             text: text_in(
                 m.get("text")?,
                 chat::limits::MAX_BODY.saturating_sub(untrusted_overhead(from)),
             )?,
+            reply_to: match m.get("reply_to") {
+                None => None,
+                Some(value) => Some(
+                    value
+                        .as_str()
+                        .filter(|id| chat::valid_message_id(id))?
+                        .to_owned(),
+                ),
+            },
         }),
         Op::SpawnChallenge if only(&SPAWN_KEYS) => Some(Args::SpawnChallenge(spawn_object(m)?)),
         Op::Spawn if only(&SPAWN_KEYS_WITH_CARD) => {
@@ -2050,6 +2075,59 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn ask_reply_keeps_the_link_and_queues_source_context_once() {
+        let r = rig();
+        let original = post_to(&r, RoomRef::manager(ME), "Which cards?");
+        let args = json!({"text": "These four", "reply_to": original});
+        let res = r.call(&open(), "reply1", "ask", args.clone());
+        assert_eq!(data(&res)["queued"], json!(true));
+        let rows = r.d.state().chat.history(&RoomRef::manager(ME), 10).unwrap();
+        assert_eq!(rows.len(), 2);
+        let posted = rows.last().unwrap();
+        assert_eq!(posted.reply_to.as_deref(), Some(original.as_str()));
+        assert!(posted.body_md.contains("These four"));
+        assert!(!posted.body_md.contains("Which cards?"));
+        let asked = r.host.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].0, posted.id);
+        assert!(asked[0].1.contains("Which cards?"));
+        assert!(asked[0].1.contains("These four"));
+        assert!(asked[0].1.contains("source: manager on another machine"));
+        assert_eq!(r.call(&open(), "reply1", "ask", args), res);
+        assert_eq!(r.host.asked.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn ask_reply_refuses_a_reference_outside_the_remote_manager_room() {
+        let r = rig();
+        let foreign = post_to(&r, RoomRef::manager(PEER), "private foreign room");
+        let res = r.call(
+            &open(),
+            "foreign",
+            "ask",
+            json!({"text": "follow up", "reply_to": foreign}),
+        );
+        assert_eq!(code(&res), ErrorCode::Refused);
+        assert!(r.host.asked.lock().unwrap().is_empty());
+        assert!(r
+            .d
+            .state()
+            .chat
+            .history(&RoomRef::manager(ME), 10)
+            .unwrap()
+            .is_empty());
+        let unknown = chat::new_message_id();
+        let res = r.call(
+            &open(),
+            "missing",
+            "ask",
+            json!({"text": "follow up", "reply_to": unknown}),
+        );
+        assert_eq!(code(&res), ErrorCode::Refused);
+        assert!(r.host.asked.lock().unwrap().is_empty());
     }
 
     #[test]
