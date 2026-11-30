@@ -925,15 +925,18 @@ fn reply_author(author: &Author) -> &'static str {
 
 pub(crate) fn with_reply_context(original: &ChatMessage, body: &str, turn: &str) -> String {
     let author = reply_author(&original.author);
-    // The mobile composer can already put a selected quote into body_md.
-    // Keep its quote and avoid repeating the whole referenced message.
-    if body.trim_start().starts_with('>') {
-        return format!("Replying to an earlier {author} message:\n\n{turn}");
-    }
+    // A leading quote may be a mobile selection or unrelated user text. Always
+    // include the referenced message, but keep the excerpt shorter when the
+    // composer has already supplied a quote.
+    let excerpt_limit = if body.trim_start().starts_with('>') {
+        240
+    } else {
+        2048
+    };
     let excerpt: String = original
         .body_md
         .char_indices()
-        .take_while(|(i, ch)| i + ch.len_utf8() <= 2048)
+        .take_while(|(i, ch)| i + ch.len_utf8() <= excerpt_limit)
         .map(|(_, ch)| ch)
         .collect();
     if excerpt.trim().is_empty() {
@@ -1477,7 +1480,7 @@ mod tests {
     }
 
     #[test]
-    fn a_selected_quote_in_the_message_is_not_duplicated() {
+    fn a_selected_quote_keeps_bounded_original_context() {
         let (_t, c) = chat();
         let room = c.manager_room();
         let original = c
@@ -1493,9 +1496,27 @@ mod tests {
         let turn = c.turn_body(&room, body, &[], Some(&original.id));
         assert_eq!(
             turn,
-            format!("Replying to an earlier Owner message:\n\n{body}")
+            format!("Replying to an earlier Owner message:\n> Long original answer with a useful phrase\n\n{body}")
         );
-        assert!(!turn.contains("Long original answer"));
+    }
+
+    #[test]
+    fn an_unrelated_leading_quote_does_not_hide_the_referenced_message() {
+        let (_t, c) = chat();
+        let room = c.manager_room();
+        let original = c
+            .post(
+                room.clone(),
+                Chat::owner(),
+                "Actual answer about four cards".into(),
+                None,
+                vec![],
+            )
+            .unwrap();
+        let body = "> A different quote\n\nWhich cards?";
+        let turn = c.turn_body(&room, body, &[], Some(&original.id));
+        assert!(turn.contains("> Actual answer about four cards"));
+        assert!(turn.ends_with(body));
     }
 
     #[test]
