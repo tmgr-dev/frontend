@@ -334,13 +334,32 @@ impl Chat {
         *lock(&self.attach_target) = f;
     }
 
-    pub fn turn_body(&self, room: &RoomRef, body: &str, atts: &[Attachment]) -> String {
-        if atts.is_empty() {
-            return body.to_owned();
-        }
-        let f = lock(&self.attach_target).clone();
-        let target = f.and_then(|f| f(room));
-        attach::turn_text(body, atts, self.blobs.as_deref(), target.as_ref())
+    pub fn turn_body(
+        &self,
+        room: &RoomRef,
+        body: &str,
+        atts: &[Attachment],
+        reply_to: Option<&str>,
+    ) -> String {
+        let turn = if atts.is_empty() {
+            body.to_owned()
+        } else {
+            let f = lock(&self.attach_target).clone();
+            let target = f.and_then(|f| f(room));
+            attach::turn_text(body, atts, self.blobs.as_deref(), target.as_ref())
+        };
+        let Some(id) = reply_to.filter(|id| valid_message_id(id)) else {
+            return turn;
+        };
+        // A reply reference is scoped to its room. Never search other rooms for a matching id.
+        let original = self
+            .store()
+            .ok()
+            .and_then(|store| store.get(room, id).ok().flatten());
+        let Some(original) = original.filter(|msg| msg.kind == MessageKind::Text) else {
+            return turn;
+        };
+        with_reply_context(&original, body, &turn)
     }
 
     pub fn set_receipt_sink(&self, sink: Option<ReceiptFn>) {
@@ -687,7 +706,12 @@ impl Chat {
             });
         }
         let mut deliver = Some(deliver);
-        let turn = self.turn_body(&msg.room, &msg.body_md, &msg.attachments);
+        let turn = self.turn_body(
+            &msg.room,
+            &msg.body_md,
+            &msg.attachments,
+            msg.reply_to.as_deref(),
+        );
         let outcome = self
             .submit_inner(
                 &msg.room,
@@ -888,6 +912,42 @@ impl Chat {
         }
         out
     }
+}
+
+fn reply_author(author: &Author) -> &'static str {
+    match author.kind {
+        AuthorKind::Owner => "Owner",
+        AuthorKind::Manager => "Manager",
+        AuthorKind::Session => "Agent",
+        AuthorKind::System => "System",
+    }
+}
+
+pub(crate) fn with_reply_context(original: &ChatMessage, body: &str, turn: &str) -> String {
+    let author = reply_author(&original.author);
+    // A leading quote may be a mobile selection or unrelated user text. Always
+    // include the referenced message, but keep the excerpt shorter when the
+    // composer has already supplied a quote.
+    let excerpt_limit = if body.trim_start().starts_with('>') {
+        240
+    } else {
+        2048
+    };
+    let excerpt: String = original
+        .body_md
+        .char_indices()
+        .take_while(|(i, ch)| i + ch.len_utf8() <= excerpt_limit)
+        .map(|(_, ch)| ch)
+        .collect();
+    if excerpt.trim().is_empty() {
+        return turn.to_owned();
+    }
+    let quote = excerpt
+        .lines()
+        .map(|line| format!("> {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("Replying to an earlier {author} message:\n{quote}\n\n{turn}")
 }
 
 fn state_name(kind: StateKind, asking: bool) -> &'static str {
@@ -1324,6 +1384,164 @@ mod tests {
             texts(&c, &room),
             [(AuthorKind::Owner, "run it".to_string())]
         );
+    }
+
+    #[test]
+    fn a_reply_from_the_phone_reaches_the_agent_with_its_original_context() {
+        let (_t, c) = chat();
+        let room = c.manager_room();
+        let original = c
+            .post(
+                room.clone(),
+                Chat::owner(),
+                "Which cards?".into(),
+                None,
+                vec![],
+            )
+            .unwrap();
+        let mut reply = incoming(room.clone(), 1, NOW, "These four, please");
+        reply.reply_to = Some(original.id.clone());
+        let result = c
+            .ingest(reply, NOW, no_session, |body| {
+                assert_eq!(
+                    body,
+                    "Replying to an earlier Owner message:\n> Which cards?\n\nThese four, please"
+                );
+                Delivery::Delivered
+            })
+            .unwrap();
+        assert_eq!(result.message.body_md, "These four, please");
+        assert_eq!(
+            result.message.reply_to.as_deref(),
+            Some(original.id.as_str())
+        );
+        assert_eq!(texts(&c, &room).last().unwrap().1, "These four, please");
+    }
+
+    #[test]
+    fn a_queued_reply_keeps_context_after_the_runner_reopens() {
+        let (t, c) = chat();
+        let room = c.manager_room();
+        let original = c
+            .post(
+                room.clone(),
+                Chat::owner(),
+                "Prior answer".into(),
+                None,
+                vec![],
+            )
+            .unwrap();
+        let mut reply = incoming(room.clone(), 1, NOW, "Follow up");
+        reply.reply_to = Some(original.id);
+        c.ingest(reply, NOW, no_session, |_| Delivery::Busy(None))
+            .unwrap();
+        drop(c);
+        let reopened = Chat::open(t.path());
+        assert_eq!(
+            drain_all(&reopened, NOW + 1),
+            ["Replying to an earlier Owner message:\n> Prior answer\n\nFollow up"]
+        );
+    }
+
+    #[test]
+    fn reply_context_is_limited_to_the_room_and_bounded() {
+        let (_t, c) = chat();
+        let manager = c.manager_room();
+        let session = c.session_room("s_other");
+        let original = c
+            .post(
+                manager.clone(),
+                Chat::owner(),
+                "private text".into(),
+                None,
+                vec![],
+            )
+            .unwrap();
+        assert_eq!(
+            c.turn_body(&session, "new message", &[], Some(&original.id)),
+            "new message"
+        );
+        assert_eq!(
+            c.turn_body(&manager, "new message", &[], Some("invalid")),
+            "new message"
+        );
+        let long = c
+            .post(
+                manager.clone(),
+                Chat::owner(),
+                "🦀".repeat(2000),
+                None,
+                vec![],
+            )
+            .unwrap();
+        let turn = c.turn_body(&manager, "new message", &[], Some(&long.id));
+        assert_eq!(turn.matches('🦀').count(), 512);
+        assert!(turn.ends_with("\n\nnew message"));
+    }
+
+    #[test]
+    fn a_selected_quote_keeps_bounded_original_context() {
+        let (_t, c) = chat();
+        let room = c.manager_room();
+        let original = c
+            .post(
+                room.clone(),
+                Chat::owner(),
+                "Long original answer with a useful phrase".into(),
+                None,
+                vec![],
+            )
+            .unwrap();
+        let body = "> useful phrase\n\nPlease expand this";
+        let turn = c.turn_body(&room, body, &[], Some(&original.id));
+        assert_eq!(
+            turn,
+            format!("Replying to an earlier Owner message:\n> Long original answer with a useful phrase\n\n{body}")
+        );
+    }
+
+    #[test]
+    fn an_unrelated_leading_quote_does_not_hide_the_referenced_message() {
+        let (_t, c) = chat();
+        let room = c.manager_room();
+        let original = c
+            .post(
+                room.clone(),
+                Chat::owner(),
+                "Actual answer about four cards".into(),
+                None,
+                vec![],
+            )
+            .unwrap();
+        let body = "> A different quote\n\nWhich cards?";
+        let turn = c.turn_body(&room, body, &[], Some(&original.id));
+        assert!(turn.contains("> Actual answer about four cards"));
+        assert!(turn.ends_with(body));
+    }
+
+    #[test]
+    fn a_reply_keeps_attachment_text_with_the_new_message() {
+        let (_t, c) = chat();
+        let room = c.manager_room();
+        let original = c
+            .post(
+                room.clone(),
+                Chat::owner(),
+                "See image".into(),
+                None,
+                vec![],
+            )
+            .unwrap();
+        let attachment = Attachment {
+            name: "screenshot.png".into(),
+            mime: "image/png".into(),
+            size: 1,
+            sha256: "a".repeat(64),
+        };
+        let turn = c.turn_body(&room, "What is this?", &[attachment], Some(&original.id));
+        assert!(turn.starts_with("Replying to an earlier Owner message:\n> See image"));
+        assert!(turn.contains("What is this?\n\nAttached files:"));
+        assert!(turn.contains("screenshot.png"));
     }
 
     #[test]

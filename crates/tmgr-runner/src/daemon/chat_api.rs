@@ -471,9 +471,12 @@ impl Runner {
                         q.attachments,
                     )
                     .map_err(bad)?;
-                let turn = self
-                    .chat
-                    .turn_body(&posted.room, &posted.body_md, &posted.attachments);
+                let turn = self.chat.turn_body(
+                    &posted.room,
+                    &posted.body_md,
+                    &posted.attachments,
+                    posted.reply_to.as_deref(),
+                );
                 let outcome = self.chat.submit(
                     &posted.room,
                     &posted.id,
@@ -1609,6 +1612,57 @@ mod tests {
         assert!(cancel(&posted.id));
         assert!(!cancel(&posted.id));
         assert_eq!(system_notes(&rt, &room), ["Not delivered: cancelled."]);
+    }
+
+    #[test]
+    fn a_local_desktop_reply_queues_the_quoted_context_for_the_agent() {
+        let t = tempfile::Builder::new()
+            .prefix("cq")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_named(&rt, t.path(), "s_abcdefghij", "codex", "/work/app", 1);
+        let room = rt.chat.session_room("s_abcdefghij");
+        let original = rt
+            .chat
+            .post(
+                room.clone(),
+                chat::Chat::owner(),
+                "Earlier message".into(),
+                None,
+                vec![],
+            )
+            .unwrap();
+        let (conn, _peer) = conn(CLIENT_DESKTOP);
+        let posted: ChatMessage = serde_json::from_value(
+            call(
+                &rt,
+                &conn,
+                chat_method::SEND,
+                to_json(&SendParams {
+                    room: room.clone(),
+                    body_md: "My reply".into(),
+                    reply_to: Some(original.id),
+                    attachments: vec![],
+                    id: None,
+                    ts_ms: None,
+                    mention: None,
+                }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(posted.body_md, "My reply");
+        assert!(posted.reply_to.is_some());
+        let delivered = std::cell::RefCell::new(Vec::new());
+        rt.chat.drain_queue(now_ms(), |_, body, _, _, _| {
+            delivered.borrow_mut().push(body.to_owned());
+            chat::Delivery::Delivered
+        });
+        assert_eq!(
+            delivered.into_inner(),
+            ["Replying to an earlier Owner message:\n> Earlier message\n\nMy reply"]
+        );
     }
 
     #[test]
