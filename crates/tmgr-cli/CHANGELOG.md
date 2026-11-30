@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.201
+
+- Manager Chat replies now include the referenced message and author in the input delivered to Codex and other agents. Replies sent from the phone or Desktop keep the original chat text unchanged. Restart the runner to apply.
+- A Desktop Manager on one machine can reply to a Manager message on another paired machine. Update and restart the runner on both machines.
+
 ## 1.0.200
 
 - Manager chat now shows live tool names for Codex sessions, including tools invoked through `functions.exec`. Command arguments and tool output stay out of activity cards. Restart the runner to apply.
