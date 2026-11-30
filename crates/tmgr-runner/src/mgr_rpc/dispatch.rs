@@ -557,7 +557,11 @@ impl Dispatcher {
                 };
                 msg.validate().map_err(refused)?;
                 let sent = self.state.chat.post(msg).map_err(refused)?;
-                let input = wrap_untrusted(REMOTE_MANAGER_SOURCE, from, &turn);
+                let input = if turn == text {
+                    sent.body_md.clone()
+                } else {
+                    wrap_untrusted(REMOTE_MANAGER_SOURCE, from, &turn)
+                };
                 host.queue_remote_ask(&sent.room, &sent.id, &input)
                     .map_err(refused)?;
                 Ok(json!({"id": sent.id, "queued": true}))
