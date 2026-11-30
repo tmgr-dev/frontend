@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.229 — 2026-11-30
+
+- Manager chat: select text directly in one message to copy just that part or reply with it quoted. The composer shows the selected excerpt, and the reply stays linked to its source message. Works for your messages and agent replies with mouse or keyboard.
+
 ## 0.9.228 — 2026-11-29
 
 - Pairing: the QR code for connecting an iPhone now uses the secure `https://tmgr.dev/pair` link. Install TMGR iPhone 1.22.0 or newer to open it directly from the Camera app.
