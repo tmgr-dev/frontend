@@ -1763,6 +1763,8 @@ mod tests {
             ("ask", json!({})),
             ("ask", json!({"text": ""})),
             ("ask", json!({"text": "x", "session": WORKER})),
+            ("ask", json!({"text": "x", "reply_to": "not-a-message"})),
+            ("ask", json!({"text": "x", "reply_to": 42})),
             ("ask", json!({"text": "a".repeat(64 * 1024)})),
         ];
         for (i, (op, args)) in cases.into_iter().enumerate() {
