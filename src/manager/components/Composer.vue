@@ -11,8 +11,15 @@
 				<div v-if="replyTo" class="rbar">
 					<span class="rbi"><Icon name="reply" /></span>
 					<div class="rq">
-						<b>{{ $t('manager.composer.replyingTo', { who: replyWho }) }}</b
-						><span>{{ truncate(replyTo.body_md, 110) }}</span>
+						<b>{{
+							$t(
+								quoteExcerpt
+									? 'manager.composer.quoting'
+									: 'manager.composer.replyingTo',
+								{ who: replyWho },
+							)
+						}}</b
+						><span>{{ quoteExcerpt || truncate(replyTo.body_md, 110) }}</span>
 					</div>
 					<button
 						type="button"
@@ -89,6 +96,7 @@
 			modelValue: { type: String, default: '' },
 			placeholder: { type: String, default: '' },
 			replyTo: { type: Object as PropType<ChatMessage>, default: undefined },
+			quoteExcerpt: { type: String, default: '' },
 			attachments: { type: Array as PropType<Attachment[]>, default: () => [] },
 			disabled: { type: Boolean, default: false },
 			hint: { type: Object as PropType<SlashCommand>, default: undefined },

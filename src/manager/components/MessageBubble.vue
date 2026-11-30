@@ -2,7 +2,12 @@
 	<div v-if="isSystem" class="sys">
 		<span>{{ message.body_md }}</span>
 	</div>
-	<div v-else :class="['mw', { flash: message.fresh }]" :data-mid="message.id">
+	<div
+		v-else
+		:class="['mw', { flash: message.fresh, 'has-selection': !!selectedText }]"
+		:data-mid="message.id"
+		tabindex="0"
+	>
 		<div v-if="isOwner" class="msg owner">
 			<div class="bubble">
 				<div v-if="replyTo" class="qt">
@@ -133,6 +138,28 @@
 				<Icon :name="speaking ? 'stop' : 'speak'" />
 			</button>
 			<button
+				v-if="selectedText"
+				type="button"
+				class="selection-action"
+				:aria-label="$t('manager.messages.copySelection')"
+				:title="$t('manager.messages.copySelection')"
+				@mousedown.prevent
+				@click="$emit('copy-selection')"
+			>
+				{{ $t('manager.messages.copySelection') }}
+			</button>
+			<button
+				v-if="selectedText"
+				type="button"
+				class="selection-action"
+				:aria-label="$t('manager.messages.quoteSelection')"
+				:title="$t('manager.messages.quoteSelection')"
+				@mousedown.prevent
+				@click="$emit('quote-selection')"
+			>
+				{{ $t('manager.messages.quoteSelection') }}
+			</button>
+			<button
 				type="button"
 				:aria-label="$t('manager.messages.copy')"
 				:title="$t('manager.messages.copy')"
@@ -208,6 +235,7 @@
 		name: 'ManagerMessageBubble',
 		components: { Attachments, Avatar, Icon, ToolCallList },
 		props: {
+			selectedText: { type: String, default: '' },
 			message: { type: Object as PropType<ChatMessage>, required: true },
 			html: { type: String, default: undefined },
 			replyTo: { type: Object as PropType<ChatMessage>, default: undefined },
@@ -220,7 +248,14 @@
 			deliveryWho: { type: String, default: '' },
 			deliveryMachine: { type: String, default: '' },
 		},
-		emits: ['reply', 'copy', 'cancel-queued', 'retry'],
+		emits: [
+			'reply',
+			'copy',
+			'copy-selection',
+			'quote-selection',
+			'cancel-queued',
+			'retry',
+		],
 		data() {
 			return { externalVoice };
 		},

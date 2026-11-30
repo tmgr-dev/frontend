@@ -193,6 +193,8 @@
 		"label": "Messages",
 		"reply": "Reply",
 		"copy": "Copy",
+		"copySelection": "Copy selection",
+		"quoteSelection": "Quote selection",
 		"copied": "Copied",
 		"queued": "Queued",
 		"cancelQueued": "Cancel",
@@ -254,6 +256,7 @@
 		"attach": "Attach a file",
 		"removeAttachment": "Remove {name}",
 		"replyingTo": "Replying to {who}",
+		"quoting": "Quoting {who}",
 		"cancelReply": "Cancel reply"
 	},
 	"statusbar": {

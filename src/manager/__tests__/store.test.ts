@@ -79,6 +79,136 @@ const setup = (over: Partial<ManagerApi> = {}) => {
 
 const ids = (list: ChatMessage[]) => list.map((m) => m.id);
 
+const quoteSource = (room: RoomRef = MGR): ChatMessage => ({
+	...msg(1, room),
+	id: 'm_0123456789abcdef0123456789abcdef',
+	body_md: 'source',
+});
+
+describe('inline selected quote', () => {
+	it('links the selected excerpt and retains typed text on send', async () => {
+		const { api, store } = setup();
+		await store.init();
+		const source = quoteSource();
+		store.messagesByRoom[MGR_KEY] = [source];
+		store.draft.text = 'my question';
+		store.quoteSelection({
+			messageId: source.id,
+			roomKey: MGR_KEY,
+			text: '> *selected*',
+		});
+		expect(store.selectedQuote?.sourceId).toBe(source.id);
+		expect(store.draft.text).toContain('my question');
+		expect(store.draft.text).toMatch(/^> \\> \\\*selected\\\*\n\n/);
+		await store.send();
+		expect(api.send).toHaveBeenCalledWith(
+			expect.objectContaining({
+				body_md: expect.stringContaining('my question'),
+				reply_to: source.id,
+			}),
+		);
+		expect(store.selectedQuote).toBeNull();
+	});
+
+	it('removes only an exact quote prefix on cancel and room switch', async () => {
+		const { store } = setup();
+		await store.init();
+		const source = quoteSource();
+		store.messagesByRoom[MGR_KEY] = [source];
+		store.draft.text = 'keep';
+		store.quoteSelection({
+			messageId: source.id,
+			roomKey: MGR_KEY,
+			text: 'selected',
+		});
+		store.setReply(null);
+		expect(store.draft.text).toBe('keep');
+		store.quoteSelection({
+			messageId: source.id,
+			roomKey: MGR_KEY,
+			text: 'selected',
+		});
+		await store.select(S1_KEY);
+		expect(store.draft.text).toBe('keep');
+		expect(store.selectedQuote).toBeNull();
+		await store.select(MGR_KEY);
+		store.messagesByRoom[MGR_KEY] = [source];
+		store.quoteSelection({
+			messageId: source.id,
+			roomKey: MGR_KEY,
+			text: 'selected',
+		});
+		const edited = store.draft.text.replace('selected', 'edited');
+		await store.onInput(edited);
+		expect(store.selectedQuote).toBeNull();
+		expect(store.replyTo).toBeNull();
+		await store.select(S1_KEY);
+		expect(store.draft.text).toBe(edited);
+	});
+
+	it('restores the quote after failed send and preserves its link on retry', async () => {
+		let fail = true;
+		const send = jest.fn(
+			async (p: {
+				id?: string;
+				room: RoomRef;
+				body_md: string;
+				reply_to?: string;
+			}) => {
+				if (fail) throw new Error('relay down');
+				return {
+					...msg(99, p.room, 'owner'),
+					id: p.id!,
+					body_md: p.body_md,
+					reply_to: p.reply_to,
+				};
+			},
+		);
+		const { store } = setup({ send: send as ManagerApi['send'] });
+		await store.init();
+		const source = quoteSource();
+		store.messagesByRoom[MGR_KEY] = [source];
+		store.draft.text = 'ask';
+		store.quoteSelection({
+			messageId: source.id,
+			roomKey: MGR_KEY,
+			text: 'selected',
+		});
+		await store.send();
+		expect(store.selectedQuote?.sourceId).toBe(source.id);
+		expect(store.draft.text).toContain('ask');
+		const failed = store.messagesByRoom[MGR_KEY].find(
+			(m) => m.author.kind === 'owner',
+		)!;
+		fail = false;
+		await store.retry(failed.id);
+		expect(send).toHaveBeenLastCalledWith(
+			expect.objectContaining({ reply_to: source.id, body_md: failed.body_md }),
+		);
+	});
+
+	it('rejects a stale room and oversized draft without changing reply state', async () => {
+		const { store } = setup();
+		await store.init();
+		const source = quoteSource();
+		store.messagesByRoom[MGR_KEY] = [source];
+		store.quoteSelection({
+			messageId: source.id,
+			roomKey: S1_KEY,
+			text: 'selected',
+		});
+		expect(store.selectedQuote).toBeNull();
+		store.draft.text = 'x'.repeat(65536);
+		store.quoteSelection({
+			messageId: source.id,
+			roomKey: MGR_KEY,
+			text: 'selected',
+		});
+		expect(store.selectedQuote).toBeNull();
+		expect(store.draft.text).toHaveLength(65536);
+	});
+});
+
 describe('refreshActive', () => {
 	it('refetches rooms and the active history, merging new messages', async () => {
 		const { api, store } = setup();

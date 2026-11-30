@@ -1,5 +1,5 @@
 <template>
-	<div class="msgs">
+	<div class="msgs" @pointerup="captureSelection" @keyup="captureSelection">
 		<div
 			ref="scroll"
 			class="scroll"
@@ -27,8 +27,16 @@
 						:delivery="deliveryById[row.message.id]"
 						:delivery-who="deliveryWho"
 						:delivery-machine="deliveryMachine"
+						:selected-text="
+							selected?.messageId === row.message.id &&
+							selected?.roomKey === roomKey
+								? selected.text
+								: ''
+						"
 						@reply="$emit('reply', $event)"
 						@copy="$emit('copy', $event)"
+						@quote-selection="quoteSelected(row.message)"
+						@copy-selection="copySelected(row.message)"
 						@cancel-queued="$emit('cancel-queued', $event)"
 						@retry="$emit('retry', $event)"
 					>
@@ -78,6 +86,10 @@
 	import type { Delivery } from '../delivery';
 	import { latestMentions, mentionRole } from '../mentions';
 	import { buildRows, type MessageRow } from '../messageRows';
+	import {
+		readMessageSelection,
+		type MessageSelection,
+	} from '../quoteSelection';
 	import {
 		anchoredScrollTop,
 		arrivalsAfter,
@@ -159,7 +171,15 @@
 				default: undefined,
 			},
 		},
-		emits: ['reply', 'copy', 'cancel-queued', 'retry', 'open-room', 'inject'],
+		emits: [
+			'reply',
+			'copy',
+			'quote-selection',
+			'cancel-queued',
+			'retry',
+			'open-room',
+			'inject',
+		],
 		data() {
 			return {
 				pinned: true,
@@ -175,6 +195,7 @@
 				jumpTimer: 0,
 				views: new Map<string, { scrollTop: number; pinned: boolean }>(),
 				observer: null as ResizeObserver | null,
+				selected: null as MessageSelection | null,
 			};
 		},
 		watch: {
@@ -182,10 +203,12 @@
 				this.sync();
 			},
 			roomKey() {
+				this.selected = null;
 				this.sync();
 			},
 		},
 		mounted() {
+			document.addEventListener('selectionchange', this.onSelectionChange);
 			if (typeof ResizeObserver !== 'undefined') {
 				this.observer = new ResizeObserver(() => {
 					if (this.pinned) this.pinEnd();
@@ -195,10 +218,51 @@
 			this.sync();
 		},
 		beforeUnmount() {
+			document.removeEventListener('selectionchange', this.onSelectionChange);
 			this.observer?.disconnect();
 			clearTimeout(this.jumpTimer);
 		},
 		methods: {
+			onSelectionChange() {
+				const selection = window.getSelection();
+				const next = readMessageSelection(
+					this.$el as HTMLElement,
+					selection,
+					this.roomKey,
+				);
+				if (next) this.selected = next;
+				else if (selection && !selection.isCollapsed) this.selected = null;
+			},
+			captureSelection(event: Event) {
+				const target = event.target as Element;
+				if (!target.closest?.('.txt, .mw')) return;
+				const next = readMessageSelection(
+					this.$el as HTMLElement,
+					window.getSelection(),
+					this.roomKey,
+				);
+				if (next) this.selected = next;
+				else if (target.closest('.txt')) this.selected = null;
+			},
+			quoteSelected(message: ChatMessage) {
+				if (
+					!this.selected ||
+					this.selected.roomKey !== this.roomKey ||
+					this.selected.messageId !== message.id
+				)
+					return;
+				this.$emit('quote-selection', this.selected);
+				this.selected = null;
+			},
+			copySelected(message: ChatMessage) {
+				if (
+					!this.selected ||
+					this.selected.roomKey !== this.roomKey ||
+					this.selected.messageId !== message.id
+				)
+					return;
+				this.$emit('copy', this.selected.text);
+			},
 			mentionOf(message: ChatMessage): MentionRef | undefined {
 				const m = message.mention;
 				if (!m || !mentionRole(message) || mentionRole(message) === 'state')

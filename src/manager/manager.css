@@ -739,6 +739,17 @@ html.dark .manager .qt {
 .manager .mw:focus-within .macts {
 	display: flex;
 }
+.manager .mw.has-selection .macts {
+	display: flex;
+}
+.manager .mw:focus-visible {
+	outline: 2px solid var(--brand);
+	outline-offset: 3px;
+}
+.manager .macts button.selection-action {
+	width: auto;
+	padding: 0 8px;
+}
 @media (hover: hover) {
 	.manager .mw:hover .macts {
 		display: flex;
