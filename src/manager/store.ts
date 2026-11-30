@@ -24,6 +24,12 @@ import {
 } from './mentions';
 import { CLAUDE_MODEL_LABELS } from './models';
 import {
+	canQuoteMessageId,
+	quoteBlock,
+	replaceAutoQuote,
+	type MessageSelection,
+} from './quoteSelection';
+import {
 	MAX_ATTACHMENTS,
 	MAX_BODY_BYTES,
 	roomKey,
@@ -321,6 +327,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		const id = job.reuseId && job.retryOf ? job.retryOf : newMessageId();
 		const draftAttachments = [...job.attachments];
 		const draftReply = store.replyTo;
+		const draftQuote = store.selectedQuote;
 		const optimistic: ChatMessage = {
 			v: 1,
 			id,
@@ -343,6 +350,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			store.draft.text = '';
 			store.draft.attachments = [];
 			store.replyTo = null;
+			store.selectedQuote = null;
 			store.closeSlash();
 			store.mention.picked = null;
 			store.closeMention();
@@ -383,6 +391,12 @@ export const createManagerStore = (api: ManagerApi) => {
 				if (!store.draft.attachments.length)
 					store.draft.attachments = draftAttachments;
 				if (!store.replyTo) store.replyTo = draftReply;
+				if (
+					!store.selectedQuote &&
+					draftQuote &&
+					store.draft.text.startsWith(draftQuote.block)
+				)
+					store.selectedQuote = draftQuote;
 			}
 		}
 	};
@@ -404,6 +418,12 @@ export const createManagerStore = (api: ManagerApi) => {
 		toolsByMessage: {} as Record<string, string[]>,
 		callsByMessage: {} as Record<string, ToolCall[]>,
 		replyTo: null as ChatMessage | null,
+		selectedQuote: null as {
+			sourceId: string;
+			roomKey: string;
+			preview: string;
+			block: string;
+		} | null,
 		draft: { text: '', attachments: [] as Attachment[] },
 		slash: {
 			open: false,
@@ -720,7 +740,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			postSendPolls = 0;
 			stopQueuePoll();
 			void store.refreshQueued();
-			store.replyTo = null;
+			store.setReply(null);
 			store.draft.attachments = [];
 			store.closeSlash();
 			store.unreadByRoom[key] = 0;
@@ -758,7 +778,49 @@ export const createManagerStore = (api: ManagerApi) => {
 		},
 
 		setReply(message: ChatMessage | null) {
+			if (store.selectedQuote) {
+				const next = replaceAutoQuote(
+					store.draft.text,
+					'',
+					store.selectedQuote.block,
+				);
+				if (next !== null) store.draft.text = next;
+				store.selectedQuote = null;
+			}
 			store.replyTo = message;
+		},
+
+		quoteSelection(selection: MessageSelection) {
+			const key = store.activeKey;
+			if (
+				!key ||
+				selection.roomKey !== key ||
+				!canQuoteMessageId(selection.messageId)
+			)
+				return;
+			const source = store.messagesByRoom[key]?.find(
+				(m) => m.id === selection.messageId,
+			);
+			if (!source || source.kind !== 'text') return;
+			const block = quoteBlock(selection.text);
+			if (!block) return;
+			const next = replaceAutoQuote(
+				store.draft.text,
+				block,
+				store.selectedQuote?.block ?? null,
+			);
+			if (next === null) {
+				store.error = 'Shorten your message before adding this quote.';
+				return;
+			}
+			store.draft.text = next;
+			store.replyTo = source;
+			store.selectedQuote = {
+				sourceId: source.id,
+				roomKey: key,
+				preview: selection.text.trim().slice(0, 200),
+				block,
+			};
 		},
 
 		addAttachment(file: FileLike) {
@@ -980,6 +1042,10 @@ export const createManagerStore = (api: ManagerApi) => {
 
 		async onInput(text: string) {
 			store.draft.text = text;
+			if (store.selectedQuote && !text.startsWith(store.selectedQuote.block)) {
+				store.selectedQuote = null;
+				store.replyTo = null;
+			}
 			const key = store.activeKey;
 			const room = key && store.roomRef(key);
 			const picked = store.mention.picked;

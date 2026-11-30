@@ -114,6 +114,7 @@
 					"
 					@reply="store.setReply"
 					@copy="copy"
+					@quote-selection="store.quoteSelection"
 					:room-key="store.activeKey ?? ''"
 					:shown-rooms="store.shownRooms"
 					:load-older="store.loadOlder"
@@ -168,6 +169,7 @@
 				<Composer
 					v-model="store.draft.text"
 					:reply-to="store.replyTo ?? undefined"
+					:quote-excerpt="store.selectedQuote?.preview ?? ''"
 					:attachments="store.draft.attachments"
 					:placeholder="placeholder"
 					:hint="hint"
@@ -410,7 +412,7 @@
 		slashHint,
 	} from './components/viewHelpers';
 	import { useFollowersStore } from './followersStore';
-	import { renderBody } from './format';
+	import { copyText, renderBody } from './format';
 	import { loadResetSeen, saveResetSeen, unseenResetAt } from './historyReset';
 	import { sharedWithPhone } from './machineTree';
 	import { usePairingStore } from './pairingStore';
@@ -767,7 +769,7 @@
 				await this.store.jumpToHit(hit);
 			},
 			copy(text: string) {
-				void navigator.clipboard?.writeText(text);
+				void copyText(text);
 			},
 			pick() {
 				(this.$refs.file as HTMLInputElement).click();

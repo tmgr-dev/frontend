@@ -965,6 +965,127 @@ describe('MessageBubble copy buttons', () => {
 	});
 });
 
+describe('MessageList inline selection actions', () => {
+	it.each(['owner', 'manager'] as const)(
+		'quotes selected text from a %s message and keeps whole-message Copy',
+		async (kind) => {
+			const onQuoteSelection = jest.fn();
+			const onCopy = jest.fn();
+			const m = msg({
+				id: 'm_0123456789abcdef0123456789abcdef',
+				author: { kind, id: 'a' },
+				body_md: 'Hello world',
+			});
+			const mounted = mountDom('MessageList', {
+				messages: [m],
+				roomKey: 'room-a',
+				onQuoteSelection,
+				onCopy,
+			});
+			await nextTick();
+			const body = mounted.el.querySelector<HTMLElement>('.txt')!;
+			const range = document.createRange();
+			range.setStart(body.firstChild!, 0);
+			range.setEnd(body.firstChild!, 5);
+			const selection = window.getSelection()!;
+			selection.removeAllRanges();
+			selection.addRange(range);
+			body.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+			await nextTick();
+			const wrapper = mounted.el.querySelector<HTMLElement>('.mw')!;
+			expect(wrapper.tabIndex).toBe(0);
+			expect(wrapper.classList.contains('has-selection')).toBe(true);
+			mounted.el
+				.querySelector<HTMLButtonElement>('[aria-label="Quote selection"]')!
+				.click();
+			expect(onQuoteSelection).toHaveBeenCalledWith({
+				messageId: m.id,
+				roomKey: 'room-a',
+				text: 'Hello',
+			});
+			mounted.el
+				.querySelector<HTMLButtonElement>('[aria-label="Copy"]')!
+				.click();
+			expect(onCopy).toHaveBeenCalledWith('Hello world');
+			mounted.unmount();
+		},
+	);
+
+	it('copies a keyboard-selected excerpt', async () => {
+		const onCopy = jest.fn();
+		const m = msg({
+			id: 'm_0123456789abcdef0123456789abcdef',
+			body_md: 'Hello world',
+		});
+		const mounted = mountDom('MessageList', {
+			messages: [m],
+			roomKey: 'room-a',
+			onCopy,
+		});
+		await nextTick();
+		const body = mounted.el.querySelector<HTMLElement>('.txt')!;
+		const range = document.createRange();
+		range.selectNodeContents(body);
+		const selection = window.getSelection()!;
+		selection.removeAllRanges();
+		selection.addRange(range);
+		body.dispatchEvent(
+			new KeyboardEvent('keyup', { bubbles: true, key: 'ArrowRight' }),
+		);
+		await nextTick();
+		const wrapper = mounted.el.querySelector<HTMLElement>('.mw')!;
+		wrapper.focus();
+		expect(document.activeElement).toBe(wrapper);
+		mounted.el
+			.querySelector<HTMLButtonElement>('[aria-label="Copy selection"]')!
+			.click();
+		expect(onCopy).toHaveBeenCalledWith('Hello world');
+		mounted.unmount();
+	});
+
+	it('clears a cached selection when the active room changes', async () => {
+		const m = msg({
+			id: 'm_0123456789abcdef0123456789abcdef',
+			body_md: 'Hello world',
+		});
+		const props = reactive({ messages: [m], roomKey: 'room-a' });
+		const mounted = mountDom('MessageList', props);
+		await nextTick();
+		const body = mounted.el.querySelector<HTMLElement>('.txt')!;
+		const range = document.createRange();
+		range.selectNodeContents(body);
+		const selection = window.getSelection()!;
+		selection.removeAllRanges();
+		selection.addRange(range);
+		body.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+		await nextTick();
+		expect(
+			mounted.el.querySelector('[aria-label="Quote selection"]'),
+		).not.toBeNull();
+		props.roomKey = 'room-b';
+		await nextTick();
+		expect(
+			mounted.el.querySelector('[aria-label="Quote selection"]'),
+		).toBeNull();
+		mounted.unmount();
+	});
+
+	it('shows the selected excerpt in the composer', async () => {
+		const m = msg({
+			id: 'm_0123456789abcdef0123456789abcdef',
+			body_md: 'whole message',
+		});
+		const html = await render('Composer', {
+			replyTo: m,
+			quoteExcerpt: 'selected words',
+			modelValue: '> selected words\n\nask',
+		});
+		expect(html).toContain('Quoting');
+		expect(html).toContain('selected words');
+		expect(html).not.toContain('whole message');
+	});
+});
+
 describe('MessageList scroll behaviour', () => {
 	const mounted: Array<() => void> = [];
 	const ROW = 100;
