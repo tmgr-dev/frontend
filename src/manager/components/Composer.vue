@@ -13,18 +13,34 @@
 					<span class="mono">{{ hint.args }}</span>
 					<em>{{ hint.description }}</em>
 				</div>
-				<div v-if="replyTo" class="rbar">
+				<div v-if="quotes.length > 0" class="qlist">
+					<div v-if="quotes.length > 1" class="qlist-head">
+						<button type="button" class="qclear" @click="$emit('clear-reply')">
+							{{ $t('manager.composer.clearQuotes') }}
+						</button>
+					</div>
+					<div v-for="q in quotes" :key="q.id" class="rbar">
+						<span class="rbi"><Icon name="reply" /></span>
+						<div class="rq">
+							<b>{{ $t('manager.composer.quoting', { who: quoteWho(q) }) }}</b>
+							<span>{{ q.preview }}</span>
+						</div>
+						<button
+							type="button"
+							:aria-label="
+								$t('manager.composer.removeQuote', { who: quoteWho(q) })
+							"
+							@click="$emit('remove-quote', q.id)"
+						>
+							<Icon name="x" />
+						</button>
+					</div>
+				</div>
+				<div v-else-if="replyTo" class="rbar">
 					<span class="rbi"><Icon name="reply" /></span>
 					<div class="rq">
-						<b>{{
-							$t(
-								quoteExcerpt
-									? 'manager.composer.quoting'
-									: 'manager.composer.replyingTo',
-								{ who: replyWho },
-							)
-						}}</b
-						><span>{{ quoteExcerpt || truncate(replyTo.body_md, 110) }}</span>
+						<b>{{ $t('manager.composer.replyingTo', { who: replyWho }) }}</b
+						><span>{{ truncate(replyTo.body_md, 110) }}</span>
 					</div>
 					<button
 						type="button"
@@ -97,6 +113,7 @@
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
 	import { clipboardFiles } from '../clipboard';
+	import type { SelectedQuote } from '../quoteSelection';
 	import type { Attachment, ChatMessage, SlashCommand } from '../types';
 	import Icon from './Icon.vue';
 	import { authorLabel, truncate } from './viewHelpers';
@@ -108,7 +125,7 @@
 			modelValue: { type: String, default: '' },
 			placeholder: { type: String, default: '' },
 			replyTo: { type: Object as PropType<ChatMessage>, default: undefined },
-			quoteExcerpt: { type: String, default: '' },
+			quotes: { type: Array as PropType<SelectedQuote[]>, default: () => [] },
 			attachments: { type: Array as PropType<Attachment[]>, default: () => [] },
 			previews: {
 				type: Object as PropType<Record<string, string>>,
@@ -121,6 +138,7 @@
 			'update:modelValue',
 			'send',
 			'clear-reply',
+			'remove-quote',
 			'remove-attachment',
 			'attach',
 			'drop',
@@ -155,6 +173,14 @@
 		},
 		methods: {
 			truncate,
+			quoteWho(quote: SelectedQuote): string {
+				return authorLabel(
+					quote.source.author,
+					(k) => this.$t(k),
+					quote.source.user_turn,
+					quote.source.room.kind,
+				);
+			},
 			focus(): void {
 				(this.$refs.input as HTMLTextAreaElement | undefined)?.focus();
 			},

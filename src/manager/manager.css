@@ -854,6 +854,29 @@ html.dark .manager .qt {
 .manager .clip:hover {
 	background: var(--active);
 }
+.manager .qlist {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin-bottom: 8px;
+	max-height: 144px;
+	overflow-y: auto;
+}
+.manager .qlist .rbar {
+	margin-bottom: 0;
+}
+.manager .qlist-head {
+	display: flex;
+	justify-content: flex-end;
+}
+.manager .qclear {
+	font-size: 11px;
+	color: var(--muted);
+	padding: 0 2px;
+}
+.manager .qclear:hover {
+	color: var(--fg);
+}
 .manager .rbar {
 	display: flex;
 	gap: 8px;

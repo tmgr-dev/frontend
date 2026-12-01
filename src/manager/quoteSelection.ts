@@ -1,7 +1,20 @@
+import type { ChatMessage } from './types';
+
 export interface MessageSelection {
 	messageId: string;
 	roomKey: string;
 	text: string;
+}
+
+export interface SelectedQuote {
+	id: string;
+	sourceId: string;
+	roomKey: string;
+	preview: string;
+	block: string;
+	prefix: string;
+	start: number;
+	source: ChatMessage;
 }
 
 const textBox = (node: Node | null): HTMLElement | null => {
@@ -87,15 +100,19 @@ function escapeQuoteLine(line: string): string {
 		.replace(/^(\s*)([-+]) /, '$1\\$2 ');
 }
 
-/** The byte cap includes blockquote syntax and escaped Markdown. */
-export function quoteBlock(selection: string): string {
+/** The byte cap includes the message header, blockquote syntax, and escaped Markdown. */
+export function quoteBlock(selection: string, messageId?: string): string {
 	const normalized = selection.replace(/\r\n?/g, '\n').trim();
 	if (!normalized) return '';
+	if (messageId !== undefined && !canQuoteMessageId(messageId)) return '';
+	const header = messageId ? `[msg:${messageId}]\n` : '';
 	const format = (value: string) =>
+		header +
 		value
 			.split('\n')
 			.map((line) => `> ${escapeQuoteLine(line)}`)
-			.join('\n') + '\n\n';
+			.join('\n') +
+		'\n\n';
 	let clipped = '';
 	for (const char of normalized) {
 		if (bytes(format(clipped + char)) > MAX_QUOTE_BYTES) break;
@@ -109,16 +126,122 @@ export function quoteBlock(selection: string): string {
 	return format(clipped);
 }
 
-/** Only remove a byte-for-byte auto-inserted prefix; edited text belongs to the user. */
-export function replaceAutoQuote(
+export function appendAutoQuote(
 	draft: string,
 	nextBlock: string,
-	previousBlock: string | null,
-): string | null {
-	const rest =
-		previousBlock && draft.startsWith(previousBlock)
-			? draft.slice(previousBlock.length)
-			: draft;
-	const next = nextBlock + rest;
-	return bytes(next) <= MAX_BODY_BYTES ? next : null;
+): { next: string; prefix: string; start: number } | null {
+	if (!nextBlock) return { next: draft, prefix: '', start: draft.length };
+	const prefix =
+		draft === '' || draft.endsWith('\n\n')
+			? ''
+			: draft.endsWith('\n')
+				? '\n'
+				: '\n\n';
+	const start = draft.length + prefix.length;
+	const next = draft + prefix + nextBlock;
+	return bytes(next) <= MAX_BODY_BYTES ? { next, prefix, start } : null;
+}
+
+function matchesAt(
+	draft: string,
+	quote: Pick<SelectedQuote, 'block' | 'start'>,
+): boolean {
+	return (
+		quote.start >= 0 &&
+		draft.slice(quote.start, quote.start + quote.block.length) === quote.block
+	);
+}
+
+export function syncAutoQuotes<
+	T extends Pick<SelectedQuote, 'block' | 'start'>,
+>(prevDraft: string, nextDraft: string, quotes: readonly T[]): T[] {
+	if (prevDraft === nextDraft) {
+		return quotes.filter((quote) => matchesAt(nextDraft, quote));
+	}
+	const minLen = Math.min(prevDraft.length, nextDraft.length);
+	let editStart = 0;
+	while (editStart < minLen && prevDraft[editStart] === nextDraft[editStart]) {
+		editStart += 1;
+	}
+	let suffix = 0;
+	while (
+		suffix < minLen - editStart &&
+		prevDraft[prevDraft.length - 1 - suffix] ===
+			nextDraft[nextDraft.length - 1 - suffix]
+	) {
+		suffix += 1;
+	}
+	const prevEditEnd = prevDraft.length - suffix;
+	const delta = nextDraft.length - prevDraft.length;
+	const out: T[] = [];
+	for (const quote of quotes) {
+		const quoteEnd = quote.start + quote.block.length;
+		if (editStart >= quoteEnd) {
+			if (matchesAt(nextDraft, quote)) out.push({ ...quote });
+		} else if (prevEditEnd <= quote.start) {
+			const shifted = { ...quote, start: quote.start + delta };
+			if (matchesAt(nextDraft, shifted)) out.push(shifted);
+		}
+	}
+	return out;
+}
+
+/** Only remove an exact auto-inserted quote block at its tracked span; edited text belongs to the user. */
+export function removeAutoQuote<
+	T extends Pick<SelectedQuote, 'block' | 'prefix' | 'start'>,
+>(
+	draft: string,
+	quotes: readonly T[],
+	index: number,
+): { next: string; quotes: T[] } {
+	if (index < 0 || index >= quotes.length) {
+		return { next: draft, quotes: [...quotes] };
+	}
+	const target = quotes[index];
+	const remaining = quotes.map((quote) => ({ ...quote }));
+	remaining.splice(index, 1);
+	if (!matchesAt(draft, target)) {
+		return { next: draft, quotes: remaining };
+	}
+	const pos = target.start;
+	let before = draft.slice(0, pos);
+	const after = draft.slice(pos + target.block.length);
+	let removedLen = target.block.length;
+	if (target.prefix) {
+		if (after === '') {
+			const precededByQuote = quotes.some(
+				(other, otherIndex) =>
+					otherIndex < index &&
+					matchesAt(draft, other) &&
+					other.start + other.block.length === before.length,
+			);
+			if (!precededByQuote && before.endsWith(target.prefix)) {
+				before = before.slice(0, -target.prefix.length);
+				removedLen += target.prefix.length;
+			}
+		} else if (
+			index + 1 < quotes.length &&
+			quotes[index + 1].start === pos + target.block.length &&
+			remaining[index].prefix === ''
+		) {
+			remaining[index].prefix = target.prefix;
+		}
+	}
+	for (let i = index; i < remaining.length; i += 1) {
+		remaining[i].start -= removedLen;
+	}
+	return { next: before + after, quotes: remaining };
+}
+
+export function removeAllAutoQuotes<
+	T extends Pick<SelectedQuote, 'block' | 'prefix' | 'start'>,
+>(draft: string, quotes: readonly T[]): string {
+	let next = draft;
+	let current = [...quotes];
+	for (let i = current.length - 1; i >= 0; i -= 1) {
+		const removed = removeAutoQuote(next, current, i);
+		next = removed.next;
+		current = removed.quotes;
+	}
+	return next;
 }

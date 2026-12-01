@@ -24,10 +24,14 @@ import {
 } from './mentions';
 import { CLAUDE_MODEL_LABELS } from './models';
 import {
+	appendAutoQuote,
 	canQuoteMessageId,
 	quoteBlock,
-	replaceAutoQuote,
+	removeAllAutoQuotes,
+	removeAutoQuote,
+	syncAutoQuotes,
 	type MessageSelection,
+	type SelectedQuote,
 } from './quoteSelection';
 import {
 	MAX_ATTACHMENTS,
@@ -426,7 +430,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		const id = job.reuseId && job.retryOf ? job.retryOf : newMessageId();
 		const draftAttachments = [...job.attachments];
 		const draftReply = store.replyTo;
-		const draftQuote = store.selectedQuote;
+		const draftQuotes = store.selectedQuotes.map((q) => ({ ...q }));
 		const optimistic: ChatMessage = {
 			v: 1,
 			id,
@@ -448,9 +452,10 @@ export const createManagerStore = (api: ManagerApi) => {
 		if (cleared) {
 			store.draftEpoch += 1;
 			store.draft.text = '';
+			trackedDraft = '';
 			store.draft.attachments = [];
 			store.replyTo = null;
-			store.selectedQuote = null;
+			store.selectedQuotes = [];
 			store.closeSlash();
 			store.mention.picked = null;
 			store.closeMention();
@@ -486,17 +491,23 @@ export const createManagerStore = (api: ManagerApi) => {
 			store.error = timedOut ? SEND_TIMEOUT_TEXT : reason;
 			unsent.add(id);
 			tracker.rejected(id, reason);
-			if (cleared && store.activeKey === key && !store.draft.text) {
+			if (
+				cleared &&
+				store.activeKey === key &&
+				!store.draft.text &&
+				!store.draft.attachments.length &&
+				!store.replyTo &&
+				!store.selectedQuotes.length
+			) {
 				store.draft.text = text;
-				if (!store.draft.attachments.length)
-					store.draft.attachments = draftAttachments;
-				if (!store.replyTo) store.replyTo = draftReply;
-				if (
-					!store.selectedQuote &&
-					draftQuote &&
-					store.draft.text.startsWith(draftQuote.block)
-				)
-					store.selectedQuote = draftQuote;
+				trackedDraft = text;
+				store.draft.attachments = draftAttachments;
+				store.replyTo = draftReply;
+				store.selectedQuotes = syncAutoQuotes(
+					store.draft.text,
+					store.draft.text,
+					draftQuotes,
+				);
 			}
 		} finally {
 			releaseInFlightShas(job.attachments);
@@ -504,6 +515,9 @@ export const createManagerStore = (api: ManagerApi) => {
 			revokeUnusedPreviews();
 		}
 	};
+
+	let quoteSeq = 0;
+	let trackedDraft = '';
 
 	const store = reactive({
 		rooms: [] as RoomInfo[],
@@ -524,12 +538,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		toolsByMessage: {} as Record<string, string[]>,
 		callsByMessage: {} as Record<string, ToolCall[]>,
 		replyTo: null as ChatMessage | null,
-		selectedQuote: null as {
-			sourceId: string;
-			roomKey: string;
-			preview: string;
-			block: string;
-		} | null,
+		selectedQuotes: [] as SelectedQuote[],
 		draft: { text: '', attachments: [] as Attachment[] },
 		attachmentPreviews: {} as Record<string, string>,
 		draftEpoch: 0,
@@ -939,14 +948,13 @@ export const createManagerStore = (api: ManagerApi) => {
 		},
 
 		setReply(message: ChatMessage | null) {
-			if (store.selectedQuote) {
-				const next = replaceAutoQuote(
+			if (store.selectedQuotes.length) {
+				store.draft.text = removeAllAutoQuotes(
 					store.draft.text,
-					'',
-					store.selectedQuote.block,
+					store.selectedQuotes,
 				);
-				if (next !== null) store.draft.text = next;
-				store.selectedQuote = null;
+				trackedDraft = store.draft.text;
+				store.selectedQuotes = [];
 			}
 			store.replyTo = message;
 		},
@@ -963,25 +971,49 @@ export const createManagerStore = (api: ManagerApi) => {
 				(m) => m.id === selection.messageId,
 			);
 			if (!source || source.kind !== 'text') return;
-			const block = quoteBlock(selection.text);
+			const block = quoteBlock(selection.text, source.id);
 			if (!block) return;
-			const next = replaceAutoQuote(
-				store.draft.text,
-				block,
-				store.selectedQuote?.block ?? null,
-			);
-			if (next === null) {
+			const appended = appendAutoQuote(store.draft.text, block);
+			if (appended === null) {
 				store.error = 'Shorten your message before adding this quote.';
 				return;
 			}
-			store.draft.text = next;
+			store.error = null;
+			store.draft.text = appended.next;
+			trackedDraft = appended.next;
 			store.replyTo = source;
-			store.selectedQuote = {
+			store.selectedQuotes.push({
+				id: `q_${++quoteSeq}`,
 				sourceId: source.id,
 				roomKey: key,
 				preview: selection.text.trim().slice(0, 200),
 				block,
-			};
+				prefix: appended.prefix,
+				start: appended.start,
+				source,
+			});
+		},
+
+		removeQuote(id: string) {
+			const index = store.selectedQuotes.findIndex((q) => q.id === id);
+			if (index === -1) return;
+			const removed = removeAutoQuote(
+				store.draft.text,
+				store.selectedQuotes,
+				index,
+			);
+			store.draft.text = removed.next;
+			trackedDraft = removed.next;
+			store.selectedQuotes = removed.quotes;
+			if (store.selectedQuotes.length === 0) {
+				store.replyTo = null;
+			} else if (
+				!store.replyTo ||
+				!store.selectedQuotes.some((q) => q.sourceId === store.replyTo?.id)
+			) {
+				store.replyTo =
+					store.selectedQuotes[store.selectedQuotes.length - 1].source;
+			}
 		},
 
 		addAttachment(file: FileLike) {
@@ -1303,10 +1335,23 @@ export const createManagerStore = (api: ManagerApi) => {
 		},
 
 		async onInput(text: string) {
+			const prevDraft = trackedDraft;
 			store.draft.text = text;
-			if (store.selectedQuote && !text.startsWith(store.selectedQuote.block)) {
-				store.selectedQuote = null;
-				store.replyTo = null;
+			trackedDraft = text;
+			if (store.selectedQuotes.length) {
+				const remaining = syncAutoQuotes(prevDraft, text, store.selectedQuotes);
+				const changed = remaining.length !== store.selectedQuotes.length;
+				store.selectedQuotes = remaining;
+				if (changed) {
+					if (remaining.length === 0) {
+						store.replyTo = null;
+					} else if (
+						!store.replyTo ||
+						!remaining.some((q) => q.sourceId === store.replyTo?.id)
+					) {
+						store.replyTo = remaining[remaining.length - 1].source;
+					}
+				}
 			}
 			const key = store.activeKey;
 			const room = key && store.roomRef(key);

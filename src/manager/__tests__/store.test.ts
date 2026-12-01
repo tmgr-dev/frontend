@@ -80,9 +80,12 @@ const setup = (over: Partial<ManagerApi> = {}) => {
 
 const ids = (list: ChatMessage[]) => list.map((m) => m.id);
 
-const quoteSource = (room: RoomRef = MGR): ChatMessage => ({
+const quoteSource = (
+	room: RoomRef = MGR,
+	id = 'm_0123456789abcdef0123456789abcdef',
+): ChatMessage => ({
 	...msg(1, room),
-	id: 'm_0123456789abcdef0123456789abcdef',
+	id,
 	body_md: 'source',
 });
 
@@ -98,9 +101,11 @@ describe('inline selected quote', () => {
 			roomKey: MGR_KEY,
 			text: '> *selected*',
 		});
-		expect(store.selectedQuote?.sourceId).toBe(source.id);
-		expect(store.draft.text).toContain('my question');
-		expect(store.draft.text).toMatch(/^> \\> \\\*selected\\\*\n\n/);
+		expect(store.selectedQuotes).toHaveLength(1);
+		expect(store.selectedQuotes[0].sourceId).toBe(source.id);
+		expect(store.draft.text).toBe(
+			`my question\n\n[msg:${source.id}]\n> \\> \\*selected\\*\n\n`,
+		);
 		await store.send();
 		expect(api.send).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -108,10 +113,135 @@ describe('inline selected quote', () => {
 				reply_to: source.id,
 			}),
 		);
-		expect(store.selectedQuote).toBeNull();
+		expect(store.selectedQuotes).toEqual([]);
 	});
 
-	it('removes only an exact quote prefix on cancel and room switch', async () => {
+	it('appends multiple quotes from same and different messages while preserving user text', async () => {
+		const { api, store } = setup();
+		await store.init();
+		const first = quoteSource(MGR, 'm_0123456789abcdef0123456789abcdef');
+		const second = quoteSource(MGR, 'm_fedcba9876543210fedcba9876543210');
+		store.messagesByRoom[MGR_KEY] = [first, second];
+		store.quoteSelection({
+			messageId: first.id,
+			roomKey: MGR_KEY,
+			text: 'first excerpt',
+		});
+		await store.onInput(`${store.draft.text}note between`);
+		store.quoteSelection({
+			messageId: second.id,
+			roomKey: MGR_KEY,
+			text: 'second excerpt',
+		});
+		store.quoteSelection({
+			messageId: first.id,
+			roomKey: MGR_KEY,
+			text: 'third excerpt',
+		});
+		await store.onInput(`${store.draft.text}closing note`);
+
+		expect(store.selectedQuotes.map((q) => q.preview)).toEqual([
+			'first excerpt',
+			'second excerpt',
+			'third excerpt',
+		]);
+		expect(store.replyTo?.id).toBe(first.id);
+		expect(store.draft.text).toBe(
+			`[msg:${first.id}]\n> first excerpt\n\nnote between\n\n[msg:${second.id}]\n> second excerpt\n\n[msg:${first.id}]\n> third excerpt\n\nclosing note`,
+		);
+
+		await store.send();
+		expect(api.send).toHaveBeenCalledWith(
+			expect.objectContaining({
+				body_md: `[msg:${first.id}]\n> first excerpt\n\nnote between\n\n[msg:${second.id}]\n> second excerpt\n\n[msg:${first.id}]\n> third excerpt\n\nclosing note`,
+				reply_to: first.id,
+			}),
+		);
+		expect(store.selectedQuotes).toEqual([]);
+		expect(store.replyTo).toBeNull();
+	});
+
+	it('removes an individual quote cleanly and updates replyTo', async () => {
+		const { store } = setup();
+		await store.init();
+		const first = quoteSource(MGR, 'm_0123456789abcdef0123456789abcdef');
+		const second = quoteSource(MGR, 'm_fedcba9876543210fedcba9876543210');
+		store.messagesByRoom[MGR_KEY] = [first, second];
+		store.quoteSelection({
+			messageId: first.id,
+			roomKey: MGR_KEY,
+			text: 'one',
+		});
+		store.quoteSelection({
+			messageId: second.id,
+			roomKey: MGR_KEY,
+			text: 'two',
+		});
+		expect(store.replyTo?.id).toBe(second.id);
+		const [q1, q2] = store.selectedQuotes;
+
+		store.removeQuote(q2.id);
+		expect(store.selectedQuotes.map((q) => q.id)).toEqual([q1.id]);
+		expect(store.draft.text).toBe(`[msg:${first.id}]\n> one\n\n`);
+		expect(store.replyTo?.id).toBe(first.id);
+
+		store.removeQuote(q1.id);
+		expect(store.selectedQuotes).toEqual([]);
+		expect(store.draft.text).toBe('');
+		expect(store.replyTo).toBeNull();
+	});
+
+	it('preserves user-pasted identical quote markup when removing an auto quote', async () => {
+		const { store } = setup();
+		await store.init();
+		const source = quoteSource();
+		store.messagesByRoom[MGR_KEY] = [source];
+		const pasted = `[msg:${source.id}]\n> same\n\n`;
+		store.draft.text = pasted;
+		store.quoteSelection({
+			messageId: source.id,
+			roomKey: MGR_KEY,
+			text: 'same',
+		});
+		expect(store.draft.text).toBe(`${pasted}${pasted}`);
+		// Simulate v-model mutating draft.text before onInput fires
+		const withIntro = `prefix ${store.draft.text}`;
+		store.draft.text = withIntro;
+		await store.onInput(withIntro);
+		expect(store.selectedQuotes).toHaveLength(1);
+		store.removeQuote(store.selectedQuotes[0].id);
+		expect(store.draft.text).toBe(`prefix ${pasted}`);
+		expect(store.selectedQuotes).toEqual([]);
+	});
+
+	it('does not overwrite a newer reply target when an in-flight quoted send fails', async () => {
+		let rejectSend!: (err: Error) => void;
+		const send = jest.fn(
+			() =>
+				new Promise<ChatMessage>((_, reject) => {
+					rejectSend = reject;
+				}),
+		);
+		const { store } = setup({ send: send as ManagerApi['send'] });
+		await store.init();
+		const first = quoteSource(MGR, 'm_0123456789abcdef0123456789abcdef');
+		const second = quoteSource(MGR, 'm_fedcba9876543210fedcba9876543210');
+		store.messagesByRoom[MGR_KEY] = [first, second];
+		store.quoteSelection({
+			messageId: first.id,
+			roomKey: MGR_KEY,
+			text: 'quoted',
+		});
+		const pending = store.send();
+		store.setReply(second);
+		rejectSend(new Error('relay down'));
+		await pending;
+		expect(store.replyTo?.id).toBe(second.id);
+		expect(store.selectedQuotes).toEqual([]);
+		expect(store.draft.text).toBe('');
+	});
+
+	it('removes only exact quote blocks on cancel and room switch', async () => {
 		const { store } = setup();
 		await store.init();
 		const source = quoteSource();
@@ -122,8 +252,14 @@ describe('inline selected quote', () => {
 			roomKey: MGR_KEY,
 			text: 'selected',
 		});
+		store.quoteSelection({
+			messageId: source.id,
+			roomKey: MGR_KEY,
+			text: 'another',
+		});
 		store.setReply(null);
 		expect(store.draft.text).toBe('keep');
+		expect(store.selectedQuotes).toEqual([]);
 		store.quoteSelection({
 			messageId: source.id,
 			roomKey: MGR_KEY,
@@ -131,7 +267,7 @@ describe('inline selected quote', () => {
 		});
 		await store.select(S1_KEY);
 		expect(store.draft.text).toBe('keep');
-		expect(store.selectedQuote).toBeNull();
+		expect(store.selectedQuotes).toEqual([]);
 		await store.select(MGR_KEY);
 		store.messagesByRoom[MGR_KEY] = [source];
 		store.quoteSelection({
@@ -141,13 +277,13 @@ describe('inline selected quote', () => {
 		});
 		const edited = store.draft.text.replace('selected', 'edited');
 		await store.onInput(edited);
-		expect(store.selectedQuote).toBeNull();
+		expect(store.selectedQuotes).toEqual([]);
 		expect(store.replyTo).toBeNull();
 		await store.select(S1_KEY);
 		expect(store.draft.text).toBe(edited);
 	});
 
-	it('restores the quote after failed send and preserves its link on retry', async () => {
+	it('restores quotes after failed send and preserves the reply link on retry', async () => {
 		let fail = true;
 		const send = jest.fn(
 			async (p: {
@@ -175,8 +311,14 @@ describe('inline selected quote', () => {
 			roomKey: MGR_KEY,
 			text: 'selected',
 		});
+		store.quoteSelection({
+			messageId: source.id,
+			roomKey: MGR_KEY,
+			text: 'second',
+		});
 		await store.send();
-		expect(store.selectedQuote?.sourceId).toBe(source.id);
+		expect(store.selectedQuotes).toHaveLength(2);
+		expect(store.selectedQuotes[0].sourceId).toBe(source.id);
 		expect(store.draft.text).toContain('ask');
 		const failed = store.messagesByRoom[MGR_KEY].find(
 			(m) => m.author.kind === 'owner',
@@ -188,7 +330,7 @@ describe('inline selected quote', () => {
 		);
 	});
 
-	it('rejects a stale room and oversized draft without changing reply state', async () => {
+	it('rejects a stale room and oversized draft without changing existing quotes or reply state', async () => {
 		const { store } = setup();
 		await store.init();
 		const source = quoteSource();
@@ -198,15 +340,23 @@ describe('inline selected quote', () => {
 			roomKey: S1_KEY,
 			text: 'selected',
 		});
-		expect(store.selectedQuote).toBeNull();
-		store.draft.text = 'x'.repeat(65536);
+		expect(store.selectedQuotes).toEqual([]);
 		store.quoteSelection({
 			messageId: source.id,
 			roomKey: MGR_KEY,
-			text: 'selected',
+			text: 'first',
 		});
-		expect(store.selectedQuote).toBeNull();
-		expect(store.draft.text).toHaveLength(65536);
+		store.draft.text = `${store.draft.text}${'x'.repeat(65536 - store.draft.text.length)}`;
+		const before = store.draft.text;
+		store.quoteSelection({
+			messageId: source.id,
+			roomKey: MGR_KEY,
+			text: 'overflow',
+		});
+		expect(store.selectedQuotes).toHaveLength(1);
+		expect(store.selectedQuotes[0].preview).toBe('first');
+		expect(store.draft.text).toBe(before);
+		expect(store.error).toBe('Shorten your message before adding this quote.');
 	});
 });
 

@@ -4,5 +4,12 @@
 		"copied": "Скопировано",
 		"expand": "Развернуть сообщение",
 		"closeReader": "Закрыть"
+	},
+	"composer": {
+		"replyingTo": "Ответ для {who}",
+		"quoting": "Цитирование {who}",
+		"removeQuote": "Удалить цитату от {who}",
+		"clearQuotes": "Очистить все цитаты",
+		"cancelReply": "Отменить ответ"
 	}
 }

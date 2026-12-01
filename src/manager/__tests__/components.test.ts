@@ -1296,19 +1296,68 @@ describe('MessageList inline selection actions', () => {
 		mounted.unmount();
 	});
 
-	it('shows the selected excerpt in the composer', async () => {
-		const m = msg({
+	it('shows multiple selected excerpts in the composer and supports removing individual or all quotes', async () => {
+		const m1 = msg({
 			id: 'm_0123456789abcdef0123456789abcdef',
-			body_md: 'whole message',
+			body_md: 'whole message one',
 		});
-		const html = await render('Composer', {
-			replyTo: m,
-			quoteExcerpt: 'selected words',
-			modelValue: '> selected words\n\nask',
+		const m2 = msg({
+			id: 'm_fedcba9876543210fedcba9876543210',
+			body_md: 'whole message two',
 		});
+		const quotes = [
+			{
+				id: 'q_1',
+				sourceId: m1.id,
+				roomKey: 'manager',
+				preview: 'first selected words',
+				block: '> first selected words\n\n',
+				prefix: '',
+				start: 0,
+				source: m1,
+			},
+			{
+				id: 'q_2',
+				sourceId: m2.id,
+				roomKey: 'manager',
+				preview: 'second selected words',
+				block: '> second selected words\n\n',
+				prefix: '',
+				start: 24,
+				source: m2,
+			},
+		];
+		const removed: string[] = [];
+		let cleared = 0;
+		const mounted = mountDom('Composer', {
+			replyTo: m2,
+			quotes,
+			modelValue: '> first selected words\n\n> second selected words\n\nask',
+			onRemoveQuote: (id: string) => removed.push(id),
+			onClearReply: () => {
+				cleared += 1;
+			},
+		});
+		await nextTick();
+		const html = mounted.el.innerHTML;
 		expect(html).toContain('Quoting');
-		expect(html).toContain('selected words');
-		expect(html).not.toContain('whole message');
+		expect(html).toContain('first selected words');
+		expect(html).toContain('second selected words');
+		expect(html).toContain('Clear all quotes');
+		expect(html).not.toContain('whole message one');
+		expect(html).not.toContain('whole message two');
+
+		const removeButtons =
+			mounted.el.querySelectorAll<HTMLButtonElement>('.rbar button');
+		expect(removeButtons).toHaveLength(2);
+		removeButtons[0].click();
+		expect(removed).toEqual(['q_1']);
+
+		const clearAll = mounted.el.querySelector<HTMLButtonElement>('.qclear');
+		expect(clearAll).not.toBeNull();
+		clearAll!.click();
+		expect(cleared).toBe(1);
+		mounted.unmount();
 	});
 });
 

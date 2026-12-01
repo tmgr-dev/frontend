@@ -259,6 +259,8 @@
 		"removeAttachment": "Remove {name}",
 		"replyingTo": "Replying to {who}",
 		"quoting": "Quoting {who}",
+		"removeQuote": "Remove quote from {who}",
+		"clearQuotes": "Clear all quotes",
 		"cancelReply": "Cancel reply"
 	},
 	"terminalDraft": {

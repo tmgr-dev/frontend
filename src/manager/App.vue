@@ -187,7 +187,7 @@
 				<Composer
 					v-model="store.draft.text"
 					:reply-to="store.replyTo ?? undefined"
-					:quote-excerpt="store.selectedQuote?.preview ?? ''"
+					:quotes="store.selectedQuotes"
 					:attachments="store.draft.attachments"
 					:previews="store.attachmentPreviews"
 					:placeholder="placeholder"
@@ -195,6 +195,7 @@
 					@update:model-value="store.onInput"
 					@send="store.send"
 					@clear-reply="store.setReply(null)"
+					@remove-quote="store.removeQuote"
 					@remove-attachment="store.removeAttachment"
 					@attach="pick"
 					@drop="addFiles"
