@@ -61,6 +61,7 @@ impl Fx {
                     state,
                     claude,
                     codex,
+                    agy: None,
                 },
                 Utc::now(),
             )

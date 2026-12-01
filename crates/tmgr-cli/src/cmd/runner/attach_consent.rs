@@ -80,6 +80,7 @@ mod tests {
             state,
             claude,
             codex,
+            agy: None,
         }
     }
 

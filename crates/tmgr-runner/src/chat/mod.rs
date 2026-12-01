@@ -1,4 +1,5 @@
 mod activity;
+mod agy;
 pub mod attach;
 pub mod blobs;
 pub mod mention;
@@ -233,6 +234,7 @@ pub struct Chat {
     claude_read: AtomicBool,
     seq: AtomicU16,
     tails: Mutex<HashMap<String, tail::Tail>>,
+    agy_tails: Mutex<HashMap<String, agy::AgyEntry>>,
     sent: Mutex<VecDeque<(String, String, Instant)>>,
     queue: Mutex<queue::Queue>,
     rpc_client: Mutex<Option<Arc<RpcClient>>>,
@@ -286,6 +288,7 @@ impl Chat {
             claude_read: AtomicBool::new(false),
             seq: AtomicU16::new(0),
             tails: Mutex::new(HashMap::new()),
+            agy_tails: Mutex::new(HashMap::new()),
             sent: Mutex::new(VecDeque::new()),
             queue: Mutex::new(queue),
             rpc_client: Mutex::new(None),
