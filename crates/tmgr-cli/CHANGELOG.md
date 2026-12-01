@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.202
+
+- Runner: the `agy` (Antigravity CLI) profile now supports `bypass` permission mode via `--dangerously-skip-permissions`, fixing `+ New session` and `tmgr run --agent agy --mode bypass` (#11524). Restart the runner to apply.
+- Includes the 1.0.201 Manager Chat reply context changes (1.0.201 was not published due to macOS runner capacity).
+
 ## 1.0.201
 
 - Manager Chat replies now include the referenced message and author in the input delivered to Codex and other agents. Replies sent from the phone or Desktop keep the original chat text unchanged. Restart the runner to apply.
