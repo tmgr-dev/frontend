@@ -1764,6 +1764,9 @@ mod tests {
         );
 
         let unclosed = "<USER_REQUEST>\nunclosed prompt\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-01T03:12:00+01:00.\n</ADDITIONAL_METADATA>";
-        assert_eq!(unwrap_user_input(unclosed).as_deref(), Some("unclosed prompt"));
+        assert_eq!(
+            unwrap_user_input(unclosed).as_deref(),
+            Some("unclosed prompt")
+        );
     }
 }
