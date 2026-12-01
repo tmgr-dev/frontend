@@ -3,6 +3,12 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.233 — 2026-12-01
+
+- Secret Drop: receive one-time secrets and files in Manager chat with OS credential storage, fresh local auth, and safe file recovery (#11510).
+- Manager chat: switch local agent sessions with confirmed model handoff (#11501), show and change Codex reasoning effort (#11499), and report when the local agent runner is off instead of blaming another machine for attachments (#1105).
+- Release CI: harden CLI and Desktop release workflows with timeouts, retries, and failure alerts (#11526).
+
 ## 0.9.232 — 2026-12-01
 
 - Manager chat: paste images and files directly from the clipboard with inline raster previews (#11507), preserve `user_turn` across Tauri wire types so terminal-mirrored prompts render on the owner side (#1095), and support OpenCode replies and live tool activity (#11494).
