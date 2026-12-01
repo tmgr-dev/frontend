@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.203
+
+- Manager Chat: Antigravity CLI (`agy`) sessions now mirror replies and live tool-call activity (tool names only; arguments, thinking, and tool output are never exposed) on Desktop and iPhone after explicit opt-in via `tmgr usage consent agy-allow` (`agy-deny` revokes it) (#11505). Restart the runner to apply.
+
 ## 1.0.202
 
 - Runner: the `agy` (Antigravity CLI) profile now supports `bypass` permission mode via `--dangerously-skip-permissions`, fixing `+ New session` and `tmgr run --agent agy --mode bypass` (#11524). Restart the runner to apply.
