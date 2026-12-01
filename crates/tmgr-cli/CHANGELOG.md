@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.206
+
+- Runner: handle `CSI Ps Z`/`I` (CBT/CHT) tab-stop cursor moves, normalize `vt100` pending-wrap on vertical moves/restores (fixing cursor 1-line drops), clamp pending-wrap cursor in snapshots and DSR, and translate missing cursor CSI/ESC sequences (`HVP`, `HPR`, `VPR`, `HPA`, `SCOSC`/`SCORC`, `IND`, `NEL`) (#11534, #1093). Restart the runner to apply.
+- Manager Chat: stream live tool-call activity from local and remote runners (#11504), and steer queued Antigravity CLI (`agy`) messages immediately via `Alt+M` (#11533). Restart the runner to apply.
+
 ## 1.0.205
 
 - Manager Chat: unwrap `<USER_REQUEST>` XML tags and strip `<ADDITIONAL_METADATA>` / `<SYSTEM_MESSAGE>` wrappers from Antigravity CLI (`agy`) `USER_INPUT` transcript entries so owner messages dedupe cleanly without duplicate raw-XML bubbles, direct terminal prompts display clean text, and system/metadata-only turns are skipped (#11505). Restart the runner to apply.
