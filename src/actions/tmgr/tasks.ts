@@ -30,6 +30,12 @@ export interface Task {
 	project_category_id?: number | null;
 	category_tasks_sequence_id?: number | null;
 	priority?: TaskPriority | null;
+	/** TM-1142: the task is blocked; it stays in its column. */
+	blocked?: boolean;
+	blocked_at?: string | null;
+	blocked_reason?: string | null;
+	/** Id of the person who blocked it; null when a persona or plugin did. */
+	blocked_by?: number | null;
 	settings?: FormSetting[];
 	start_time: number;
 	status_id: number;

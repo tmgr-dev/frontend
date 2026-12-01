@@ -127,7 +127,11 @@
 		"deleteFailed": "Não foi possível excluir a tarefa",
 		"saveFailed": "Não foi possível salvar as alterações. Tente de novo antes de fechar esta aba.",
 		"openWindowFailed": "Não foi possível abrir a janela da tarefa",
-		"personaUpdateFailed": "Não foi possível atualizar os responsáveis do tipo persona"
+		"personaUpdateFailed": "Não foi possível atualizar os responsáveis do tipo persona",
+		"blocked": "Bloqueada",
+		"blockedOn": "Bloqueada",
+		"blockedOff": "Não bloqueada",
+		"blockedReasonPlaceholder": "Motivo (opcional)"
 	},
 	"window": {
 		"close": "Fechar janela",

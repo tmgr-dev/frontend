@@ -4,6 +4,7 @@ export type BoardFilterState = {
 	selectedPersona?: string | null;
 	selectedPriorities?: string[] | null;
 	searchText?: string | null;
+	onlyBlocked?: boolean | null;
 };
 
 export type UnpagedDropSave = 'orders' | 'move' | 'status';
@@ -21,7 +22,8 @@ export const isSubsetFiltered = (filter: BoardFilterState | null | undefined) =>
 		filter?.selectedCategory ||
 		filter?.selectedPersona ||
 		filter?.searchText ||
-		filter?.selectedPriorities?.length
+		filter?.selectedPriorities?.length ||
+		filter?.onlyBlocked
 	);
 
 /**

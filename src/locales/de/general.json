@@ -118,7 +118,8 @@
 		"allUsers": "Alle Benutzer",
 		"allPersonas": "Alle Personas",
 		"myPersonasQueue": "Warteschlange meiner Personas",
-		"refresh": "Aktualisieren"
+		"refresh": "Aktualisieren",
+		"onlyBlocked": "Nur blockierte Aufgaben"
 	},
 	"textField": {
 		"placeholder": "Wert eingeben"

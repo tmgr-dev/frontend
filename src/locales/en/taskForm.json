@@ -129,7 +129,11 @@
 		"deleteFailed": "Couldn't delete the task",
 		"saveFailed": "Could not save changes. Retry before closing this tab.",
 		"openWindowFailed": "Could not open the task window",
-		"personaUpdateFailed": "Could not update persona assignees"
+		"personaUpdateFailed": "Could not update persona assignees",
+		"blocked": "Blocked",
+		"blockedOn": "Blocked",
+		"blockedOff": "Not blocked",
+		"blockedReasonPlaceholder": "Reason (optional)"
 	},
 	"window": {
 		"close": "Close window",

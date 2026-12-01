@@ -127,7 +127,11 @@
 		"deleteFailed": "Aufgabe konnte nicht gelöscht werden",
 		"saveFailed": "Änderungen konnten nicht gespeichert werden. Versuche es erneut, bevor du diesen Tab schließt.",
 		"openWindowFailed": "Aufgabenfenster konnte nicht geöffnet werden",
-		"personaUpdateFailed": "Persona-Zuständige konnten nicht aktualisiert werden"
+		"personaUpdateFailed": "Persona-Zuständige konnten nicht aktualisiert werden",
+		"blocked": "Blockiert",
+		"blockedOn": "Blockiert",
+		"blockedOff": "Nicht blockiert",
+		"blockedReasonPlaceholder": "Grund (optional)"
 	},
 	"window": {
 		"close": "Fenster schließen",

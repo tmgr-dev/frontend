@@ -275,6 +275,7 @@
 		</div>
 
 		<div class="flex flex-wrap items-center gap-1.5">
+			<TaskBlockedBadge :task="task" />
 			<TaskPriorityBadge :priority="task.priority" />
 			<CategoryBadge
 				v-if="task.category && showSurface('categories.badge')"
@@ -383,6 +384,7 @@
 	import TaskCardAgentChip from '@/components/runner/TaskCardAgentChip.vue';
 	import SettingsComponent from '@/components/SettingsComponent.vue';
 	import AgentStatusChip from '@/components/tasks/AgentStatusChip.vue';
+	import TaskBlockedBadge from '@/components/tasks/TaskBlockedBadge.vue';
 	import TaskPriorityBadge from '@/components/tasks/TaskPriorityBadge.vue';
 	import TaskShareItems from '@/components/tasks/TaskShareItems.vue';
 	import TaskTimeInfo from '@/components/tasks/TaskTimeInfo.vue';
@@ -464,6 +466,7 @@
 		},
 		components: {
 			TaskCardAgentChip,
+			TaskBlockedBadge,
 			TaskPriorityBadge,
 			TaskTimeInfo,
 			Confirm,

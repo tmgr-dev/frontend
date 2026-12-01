@@ -282,5 +282,9 @@
 		"hoursShort": "{n} 小时",
 		"minutesShort": "{n} 分钟",
 		"secondsShort": "{n} 秒"
+	},
+	"blockedBadge": {
+		"label": "已阻塞",
+		"since": "自 {date} 起阻塞"
 	}
 }

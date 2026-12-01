@@ -127,7 +127,11 @@
 		"deleteFailed": "Impossible de supprimer la tâche",
 		"saveFailed": "Impossible d'enregistrer les modifications. Réessayez avant de fermer cet onglet.",
 		"openWindowFailed": "Impossible d'ouvrir la fenêtre de la tâche",
-		"personaUpdateFailed": "Impossible de mettre à jour les personas assignées"
+		"personaUpdateFailed": "Impossible de mettre à jour les personas assignées",
+		"blocked": "Bloquée",
+		"blockedOn": "Bloquée",
+		"blockedOff": "Non bloquée",
+		"blockedReasonPlaceholder": "Raison (facultatif)"
 	},
 	"window": {
 		"close": "Fermer la fenêtre",

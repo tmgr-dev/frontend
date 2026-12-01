@@ -6,6 +6,8 @@ const filterModule = {
 		selectedPersona: '',
 		selectedPriorities: [],
 		prioritySort: false,
+		// TM-1142: only blocked tasks.
+		onlyBlocked: false,
 	}),
 	mutations: {
 		updateSelectedCategory(state, data) {
@@ -25,6 +27,9 @@ const filterModule = {
 		},
 		updatePrioritySort(state, data) {
 			state.prioritySort = data;
+		},
+		updateOnlyBlocked(state, data) {
+			state.onlyBlocked = !!data;
 		},
 	},
 };

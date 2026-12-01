@@ -283,5 +283,9 @@
 		"hoursShort": "{n}h",
 		"minutesShort": "{n}m",
 		"secondsShort": "{n}s"
+	},
+	"blockedBadge": {
+		"label": "Blocked",
+		"since": "Blocked since {date}"
 	}
 }

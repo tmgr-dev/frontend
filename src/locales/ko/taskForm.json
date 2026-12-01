@@ -127,7 +127,11 @@
 		"deleteFailed": "작업을 삭제하지 못했어요",
 		"saveFailed": "변경 사항을 저장하지 못했어요. 이 탭을 닫기 전에 다시 시도하세요.",
 		"openWindowFailed": "작업 창을 열지 못했어요",
-		"personaUpdateFailed": "페르소나 담당자를 업데이트하지 못했어요"
+		"personaUpdateFailed": "페르소나 담당자를 업데이트하지 못했어요",
+		"blocked": "차단",
+		"blockedOn": "차단됨",
+		"blockedOff": "차단 안 됨",
+		"blockedReasonPlaceholder": "이유(선택)"
 	},
 	"window": {
 		"close": "창 닫기",

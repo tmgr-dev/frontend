@@ -138,6 +138,7 @@
 									<span class="line-clamp-2 break-words">{{ task.title }}</span>
 								</button>
 							</div>
+							<TaskBlockedBadge class="mt-1" :task="task" />
 							<TaskPriorityBadge class="mt-1" :priority="task.priority" />
 							<AgentStatusChip
 								:task-id="Number(task.id)"
@@ -563,6 +564,7 @@
 	import AgentStatusChip from '@/components/tasks/AgentStatusChip.vue';
 	import BulkAgentConfirmDialog from '@/components/tasks/BulkAgentConfirmDialog.vue';
 	import DoneCheckbox from '@/components/tasks/DoneCheckbox.vue';
+	import TaskBlockedBadge from '@/components/tasks/TaskBlockedBadge.vue';
 	import TaskPriorityBadge from '@/components/tasks/TaskPriorityBadge.vue';
 	import TaskShareItems from '@/components/tasks/TaskShareItems.vue';
 	import TasksMultipleActionsModal from '@/components/tasks/TasksMultipleActionsModal.vue';
@@ -663,6 +665,7 @@
 			AssigneePersonaGroup,
 			PersonaAssigneeChips,
 			AgentStatusChip,
+			TaskBlockedBadge,
 			TaskPriorityBadge,
 			UserAvatar,
 			AppTooltip,

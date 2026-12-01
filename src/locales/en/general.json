@@ -123,7 +123,8 @@
 		"allUsers": "All users",
 		"allPersonas": "All personas",
 		"myPersonasQueue": "My personas' queue",
-		"refresh": "Refresh"
+		"refresh": "Refresh",
+		"onlyBlocked": "Only blocked tasks"
 	},
 	"textField": {
 		"placeholder": "Enter value"

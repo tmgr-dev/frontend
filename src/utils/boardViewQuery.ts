@@ -11,6 +11,7 @@ const filterKeys = [
 	'category',
 	'priority',
 	'priority_sort',
+	'blocked',
 ] as const;
 export type BoardViewQuery = Partial<
 	Record<(typeof filterKeys)[number], string>
@@ -26,6 +27,7 @@ export function boardViewQuery(filter: BoardFilterState): BoardViewQuery {
 	const priority = serializePriorityFilter(filter.selectedPriorities);
 	if (priority) query.priority = priority;
 	if (filter.prioritySort) query.priority_sort = '1';
+	if (filter.onlyBlocked) query.blocked = '1';
 	return query;
 }
 

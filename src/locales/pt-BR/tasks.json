@@ -282,5 +282,9 @@
 		"hoursShort": "{n}h",
 		"minutesShort": "{n}min",
 		"secondsShort": "{n}s"
+	},
+	"blockedBadge": {
+		"label": "Bloqueada",
+		"since": "Bloqueada desde {date}"
 	}
 }

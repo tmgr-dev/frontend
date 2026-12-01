@@ -101,6 +101,22 @@ describe('board loading', () => {
 		).toEqual([tasks[0]]);
 		expect(filterBoardTasks(tasks, { selectedPersona: '' })).toEqual(tasks);
 	});
+	it('keeps only blocked tasks when the blocked filter is on (TM-1142)', () => {
+		const tasks = [
+			{ id: 1, blocked: true, project_category_id: 2 },
+			{ id: 2, project_category_id: 2 },
+			{ id: 3, blocked: false, project_category_id: 5 },
+			{ id: 4, blocked: true, project_category_id: 5 },
+		];
+		const ids = (list: Array<{ id: number }>) => list.map((task) => task.id);
+		expect(ids(filterBoardTasks(tasks, { onlyBlocked: true }))).toEqual([1, 4]);
+		expect(
+			ids(filterBoardTasks(tasks, { onlyBlocked: true, selectedCategory: 5 })),
+		).toEqual([4]);
+		expect(ids(filterBoardTasks(tasks, { onlyBlocked: false }))).toEqual([
+			1, 2, 3, 4,
+		]);
+	});
 	it('filters by priority levels and sorts by priority after filtering', () => {
 		const tasks = [
 			{ id: 1, priority: 'low', project_category_id: 2 },

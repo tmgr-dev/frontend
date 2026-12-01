@@ -86,6 +86,8 @@ export interface BoardFilterState {
 	searchText: string | null;
 	selectedUser: number;
 	selectedPersona: string;
+	/** TM-1142: only blocked tasks. */
+	onlyBlocked?: boolean;
 }
 
 export interface DailyRoutinesState {

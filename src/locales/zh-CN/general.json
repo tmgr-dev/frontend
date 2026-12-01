@@ -118,7 +118,8 @@
 		"allUsers": "所有用户",
 		"allPersonas": "所有角色",
 		"myPersonasQueue": "我的角色队列",
-		"refresh": "刷新"
+		"refresh": "刷新",
+		"onlyBlocked": "仅显示已阻塞的任务"
 	},
 	"textField": {
 		"placeholder": "输入值"

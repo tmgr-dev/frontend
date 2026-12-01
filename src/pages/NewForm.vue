@@ -164,6 +164,14 @@
 		type PersonaAssignee,
 	} from '@/utils/personas';
 	import { normalizePriority, PRIORITIES } from '@/utils/priority';
+	import {
+		BLOCKED_REASON_MAX,
+		BLOCKED_REASON_TOUCHED,
+		BLOCKED_TOUCHED,
+		sentBlockedEdits,
+		withBlockedEdits,
+	} from '@/utils/taskBlocked';
+	import { isLocalWorkspaceId } from '@/local/classify';
 	import { requestCache } from '@/utils/requestCache';
 	import { isSaveHotkey } from '@/utils/saveHotkey';
 	import {
@@ -1004,6 +1012,26 @@
 		},
 	});
 
+	// TM-1142: the blocked flag. Local workspaces have no flag yet.
+	const showBlockedField = computed(
+		() =>
+			!store.getters.isLocalOnly &&
+			!isLocalWorkspaceId(
+				form.value.workspace_id ?? store.getters.currentWorkspaceId,
+			),
+	);
+	// The mark goes first: the autosave watcher is synchronous and snapshots the form on the value's assignment.
+	const setBlocked = (value: boolean) => {
+		const task = form.value as Record<string, any>;
+		task[BLOCKED_TOUCHED] = true;
+		task.blocked = value;
+	};
+	const setBlockedReason = (value: string) => {
+		const task = form.value as Record<string, any>;
+		task[BLOCKED_REASON_TOUCHED] = true;
+		task.blocked_reason = value.slice(0, BLOCKED_REASON_MAX);
+	};
+
 	const priorityValue = computed({
 		get: () => normalizePriority(form.value.priority),
 		set: (value: string) => {
@@ -1767,7 +1795,9 @@
 				title: form.value.title,
 				description: form.value.description,
 			};
-			const created = await createTaskAction(form.value as Task);
+			const created = await createTaskAction(
+				withBlockedEdits(form.value as Record<string, any>) as Task,
+			);
 			if (created.id) {
 				autoSignQuietly(created, submittedText);
 				rememberTaskSettings(created);
@@ -1912,12 +1942,15 @@
 		} catch {
 			/* Saving still works if browser storage is unavailable. */
 		}
-		const body = toUpdateBody({
-			...snapshot,
-			...(snapshot.persona_assignees === undefined
-				? {}
-				: { persona_assignees: personaAssigneeIds(snapshot) }),
-		}) as Task;
+		// The form saves its whole snapshot through PUT: the blocked flag goes out only when this form changed it.
+		const body = withBlockedEdits(
+			toUpdateBody({
+				...snapshot,
+				...(snapshot.persona_assignees === undefined
+					? {}
+					: { persona_assignees: personaAssigneeIds(snapshot) }),
+			}),
+		) as Task;
 		const saved = await taskVersionGuard.track(() =>
 			updateTask(snapshot.id as number, body, instanceId),
 		);
@@ -1935,7 +1968,13 @@
 		if (!formDisposed && form.value.id === snapshot.id) {
 			saveError.value = '';
 			suppressAutoSavingForOnce.value = true;
+			const delivered = sentBlockedEdits(
+				form.value as Record<string, any>,
+				snapshot as Record<string, any>,
+			);
 			form.value = mergeSavedTask(form.value as Task, snapshot, saved);
+			for (const mark of delivered)
+				delete (form.value as Record<string, any>)[mark];
 		}
 	};
 	const saveTask = async () => {
@@ -2118,6 +2157,8 @@
 			'status',
 			'status_id',
 			'priority',
+			'blocked',
+			'blocked_reason',
 		],
 		onSave: persistTaskSnapshot,
 		enabled: () => taskReady.value && !!form.value.id,
@@ -3076,6 +3117,54 @@
 								</SelectContent>
 							</Select>
 						</div>
+
+						<template v-if="showBlockedField">
+							<div class="flex items-center gap-2 text-ink-subtle">
+								<span
+									class="material-icons"
+									style="font-size: 14px"
+									aria-hidden="true"
+									>block</span
+								>
+								<span id="task-form-blocked-label">{{
+									$t('taskForm.form.blocked')
+								}}</span>
+							</div>
+							<div class="flex min-w-0 flex-col gap-1.5">
+								<label
+									class="inline-flex w-fit cursor-pointer items-center gap-2 text-xs text-ink"
+								>
+									<input
+										type="checkbox"
+										name="blocked"
+										class="h-3.5 w-3.5 cursor-pointer rounded"
+										aria-labelledby="task-form-blocked-label"
+										:checked="!!form.blocked"
+										@change="
+											setBlocked(($event.target as HTMLInputElement).checked)
+										"
+									/>
+									{{
+										form.blocked
+											? $t('taskForm.form.blockedOn')
+											: $t('taskForm.form.blockedOff')
+									}}
+								</label>
+								<input
+									v-if="form.blocked"
+									type="text"
+									name="blocked_reason"
+									:maxlength="BLOCKED_REASON_MAX"
+									class="h-7 w-full rounded-md border border-line bg-surface px-2 text-xs text-ink outline-hidden placeholder:text-ink-subtle focus:border-line-strong"
+									:placeholder="$t('taskForm.form.blockedReasonPlaceholder')"
+									:aria-label="$t('taskForm.form.blockedReasonPlaceholder')"
+									:value="form.blocked_reason ?? ''"
+									@input="
+										setBlockedReason(($event.target as HTMLInputElement).value)
+									"
+								/>
+							</div>
+						</template>
 
 						<template v-if="showSurface('categories.task-picker')">
 							<div class="flex items-center gap-2 text-ink-subtle">

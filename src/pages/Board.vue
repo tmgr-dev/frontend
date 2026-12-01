@@ -1569,6 +1569,7 @@
 				if (filter.selectedCategory)
 					params.project_category_id = filter.selectedCategory;
 				if (filter.selectedUser) params.assignee_id = filter.selectedUser;
+				if (filter.onlyBlocked) params.blocked = 1;
 				if (filter.selectedPersona === MY_PERSONAS_FILTER)
 					params.my_personas = 1;
 				else if (filter.selectedPersona)
@@ -2611,6 +2612,7 @@
 							? { workspace_id: this.workspaceId }
 							: {}),
 						...(filter.searchText ? { search: filter.searchText } : {}),
+						...(filter.onlyBlocked ? { blocked: 1 } : {}),
 					},
 				});
 			},
@@ -2686,6 +2688,7 @@
 				)
 					this.$store.commit('updateSelectedPriorities', priorities);
 				this.$store.commit('updatePrioritySort', query.priority_sort === '1');
+				this.$store.commit('updateOnlyBlocked', query.blocked === '1');
 			},
 			syncBoardQuery() {
 				const query = withBoardView(

@@ -123,7 +123,8 @@
 		"allUsers": "Все участники",
 		"allPersonas": "Все персоны",
 		"myPersonasQueue": "Очередь моих персон",
-		"refresh": "Обновить"
+		"refresh": "Обновить",
+		"onlyBlocked": "Только заблокированные"
 	},
 	"textField": {
 		"placeholder": "Введите значение"

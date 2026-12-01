@@ -118,7 +118,8 @@
 		"allUsers": "Wszyscy użytkownicy",
 		"allPersonas": "Wszystkie persony",
 		"myPersonasQueue": "Kolejka moich person",
-		"refresh": "Odśwież"
+		"refresh": "Odśwież",
+		"onlyBlocked": "Tylko zablokowane zadania"
 	},
 	"textField": {
 		"placeholder": "Wpisz wartość"

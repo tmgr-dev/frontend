@@ -283,5 +283,9 @@
 		"minutesShort": "{n} мин",
 		"secondsShort": "{n} с"
 	},
-	"exportDisabledForOthers": "В этом рабочем пространстве отключён экспорт задач других участников."
+	"exportDisabledForOthers": "В этом рабочем пространстве отключён экспорт задач других участников.",
+	"blockedBadge": {
+		"label": "Заблокирована",
+		"since": "Заблокирована с {date}"
+	}
 }

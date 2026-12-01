@@ -127,7 +127,11 @@
 		"deleteFailed": "タスクを削除できませんでした",
 		"saveFailed": "変更を保存できませんでした。このタブを閉じる前に再試行してください。",
 		"openWindowFailed": "タスクのウィンドウを開けませんでした",
-		"personaUpdateFailed": "ペルソナの担当者を更新できませんでした"
+		"personaUpdateFailed": "ペルソナの担当者を更新できませんでした",
+		"blocked": "ブロック",
+		"blockedOn": "ブロック中",
+		"blockedOff": "ブロックなし",
+		"blockedReasonPlaceholder": "理由（任意）"
 	},
 	"window": {
 		"close": "ウィンドウを閉じる",

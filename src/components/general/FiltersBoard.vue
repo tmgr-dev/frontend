@@ -113,6 +113,18 @@
 					/>
 					{{ $t('general.filtersBoard.sortByPriority') }}
 				</label>
+				<label
+					v-if="showBlockedFilter"
+					class="flex cursor-pointer items-center gap-2 text-sm text-ink"
+				>
+					<input
+						v-model="onlyBlocked"
+						type="checkbox"
+						name="only_blocked"
+						class="h-4 w-4 cursor-pointer rounded"
+					/>
+					{{ $t('general.filtersBoard.onlyBlocked') }}
+				</label>
 			</div>
 
 			<button
@@ -322,6 +334,18 @@
 						/>
 						{{ $t('general.filtersBoard.sortByPriority') }}
 					</label>
+					<label
+						v-if="showBlockedFilter"
+						class="flex cursor-pointer items-center gap-2 text-sm text-ink"
+					>
+						<input
+							v-model="onlyBlocked"
+							type="checkbox"
+							name="only_blocked"
+							class="h-4 w-4 cursor-pointer rounded"
+						/>
+						{{ $t('general.filtersBoard.onlyBlocked') }}
+					</label>
 				</div>
 				<BoardSavedViews
 					v-if="workspaceId && currentUserId"
@@ -445,6 +469,7 @@
 
 	import { useFeatureToggles } from '@/composable/useFeatureToggles';
 	import { useStore } from 'vuex';
+	import { isLocalWorkspaceId } from '@/local/classify';
 
 	interface State {
 		selectedCategory: number;
@@ -538,13 +563,27 @@
 		},
 	});
 
+	// TM-1142: only blocked tasks; local workspaces have no blocked flag yet.
+	const onlyBlocked = computed({
+		get: () =>
+			!!(store.state as unknown as { filter: { onlyBlocked?: boolean } }).filter
+				.onlyBlocked,
+		set: (value: boolean) => {
+			store.commit('updateOnlyBlocked', value);
+		},
+	});
+	const showBlockedFilter = computed(
+		() => !store.getters.isLocalOnly && !isLocalWorkspaceId(props.workspaceId),
+	);
+
 	const hasActiveFilters = computed(() => {
 		return !!(
 			searchText.value ||
 			selectedCategory.value ||
 			selectedUser.value ||
 			selectedPersona.value ||
-			selectedPriorities.value.length
+			selectedPriorities.value.length ||
+			onlyBlocked.value
 		);
 	});
 
@@ -561,6 +600,7 @@
 		selectedUser.value = 0;
 		selectedPersona.value = '';
 		store.commit('updateSelectedPriorities', []);
+		store.commit('updateOnlyBlocked', false);
 	};
 	const loadTasks = () => emit('loadTasks');
 
@@ -607,6 +647,7 @@
 			(selectedCategory.value ? 1 : 0) +
 			(selectedUser.value ? 1 : 0) +
 			(selectedPersona.value ? 1 : 0) +
-			(selectedPriorities.value.length ? 1 : 0),
+			(selectedPriorities.value.length ? 1 : 0) +
+			(onlyBlocked.value ? 1 : 0),
 	);
 </script>

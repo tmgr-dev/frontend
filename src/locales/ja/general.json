@@ -118,7 +118,8 @@
 		"allUsers": "すべてのユーザー",
 		"allPersonas": "すべてのペルソナ",
 		"myPersonasQueue": "自分のペルソナのキュー",
-		"refresh": "更新"
+		"refresh": "更新",
+		"onlyBlocked": "ブロック中のタスクのみ"
 	},
 	"textField": {
 		"placeholder": "値を入力"

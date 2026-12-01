@@ -127,7 +127,11 @@
 		"deleteFailed": "No se pudo eliminar la tarea",
 		"saveFailed": "No se pudieron guardar los cambios. Reintenta antes de cerrar esta pestaña.",
 		"openWindowFailed": "No se pudo abrir la ventana de la tarea",
-		"personaUpdateFailed": "No se pudieron actualizar las personas asignadas"
+		"personaUpdateFailed": "No se pudieron actualizar las personas asignadas",
+		"blocked": "Bloqueada",
+		"blockedOn": "Bloqueada",
+		"blockedOff": "No bloqueada",
+		"blockedReasonPlaceholder": "Motivo (opcional)"
 	},
 	"window": {
 		"close": "Cerrar ventana",

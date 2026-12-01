@@ -118,7 +118,8 @@
 		"allUsers": "Todos os usuários",
 		"allPersonas": "Todas as personas",
 		"myPersonasQueue": "Fila das minhas personas",
-		"refresh": "Atualizar"
+		"refresh": "Atualizar",
+		"onlyBlocked": "Apenas tarefas bloqueadas"
 	},
 	"textField": {
 		"placeholder": "Digite um valor"

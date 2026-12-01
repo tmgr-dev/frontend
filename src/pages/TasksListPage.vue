@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { isLocalWorkspaceId } from '@/local/classify';
 	import { Category, getCategories } from '@/actions/tmgr/categories';
 	import {
 		getTasks,
@@ -159,6 +160,15 @@
 	const prioritySort = computed(
 		() => !route.meta.status && route.query.priority_sort === '1',
 	);
+	// TM-1142: only blocked tasks; local workspaces have no blocked flag yet.
+	const showBlockedFilter = computed(
+		() =>
+			!store.getters.isLocalOnly &&
+			!isLocalWorkspaceId(store.getters.currentWorkspaceId),
+	);
+	const onlyBlocked = computed(
+		() => showBlockedFilter.value && route.query.blocked === '1',
+	);
 
 	// Last shown page of the unfiltered query, so a return visit renders it while the refetch
 	// runs (TM-682). Filters reset on mount, so filtered pages are never saved. The
@@ -182,6 +192,7 @@
 			direction: query.direction,
 			priority: serializePriorityFilter(activePriorities.value) || null,
 			prioritySort: prioritySort.value,
+			blocked: onlyBlocked.value,
 		});
 	};
 	const saveListSnapshot = (key: string) =>
@@ -195,7 +206,8 @@
 		stateFilter.value === 'all' &&
 		!selectedStatusIds.value.length &&
 		!activePriorities.value.length &&
-		!prioritySort.value;
+		!prioritySort.value &&
+		!onlyBlocked.value;
 	const shownSnapshot = ref<{ key: string; saveable: boolean } | null>(null);
 	const listSnapshot = requestCache.get<ListSnapshot>(listSnapshotKey());
 	if (listSnapshot) {
@@ -275,6 +287,7 @@
 		}
 		if (!matchesStatusIds(task, activeStatusIds.value)) return false;
 		if (!matchesPriorityFilter(task, activePriorities.value)) return false;
+		if (onlyBlocked.value && !task.blocked) return false;
 		return true;
 	}
 
@@ -508,6 +521,7 @@
 			route.query.direction,
 			route.query.priority,
 			route.query.priority_sort,
+			route.query.blocked,
 		],
 		() => {
 			const query = readTaskListQuery(route.query);
@@ -623,6 +637,7 @@
 					search: searchText.value,
 					project_category_id:
 						selectedCategory.value === -1 ? null : selectedCategory.value,
+					...(onlyBlocked.value ? { blocked: 1 } : {}),
 					...(status.value
 						? {
 								'order[column]': sortColumn.value,
@@ -732,20 +747,26 @@
 	}
 
 	async function resetFilters() {
-		if (activePriorities.value.length)
-			await updatePriorityQuery([], prioritySort.value);
+		if (activePriorities.value.length || onlyBlocked.value)
+			await updatePriorityQuery([], prioritySort.value, false);
 		selectedCategory.value = null;
 		if (selectedStatusIds.value.length) selectedStatusIds.value = [];
 	}
 
-	function updatePriorityQuery(levels: readonly string[], sort: boolean) {
+	function updatePriorityQuery(
+		levels: readonly string[],
+		sort: boolean,
+		blocked: boolean = onlyBlocked.value,
+	) {
 		const query: LocationQueryRaw = { ...route.query };
 		delete query.page;
 		delete query.priority;
 		delete query.priority_sort;
+		delete query.blocked;
 		const priority = serializePriorityFilter(levels);
 		if (priority) query.priority = priority;
 		if (sort) query.priority_sort = '1';
+		if (blocked) query.blocked = '1';
 		return router.push({ query });
 	}
 
@@ -777,6 +798,7 @@
 			!!searchText.value ||
 			hasStatusFilter.value ||
 			activePriorities.value.length > 0 ||
+			onlyBlocked.value ||
 			(selectedCategory.value !== null && selectedCategory.value !== -1),
 	);
 
@@ -1168,6 +1190,25 @@
 											"
 										/>
 										{{ $t('board.tasksList.sortByPriority') }}
+									</label>
+									<label
+										v-if="showBlockedFilter"
+										class="flex cursor-pointer items-center gap-2 text-sm text-ink"
+									>
+										<input
+											type="checkbox"
+											name="only_blocked"
+											class="h-4 w-4 cursor-pointer rounded"
+											:checked="onlyBlocked"
+											@change="
+												updatePriorityQuery(
+													activePriorities,
+													prioritySort,
+													!onlyBlocked,
+												)
+											"
+										/>
+										{{ $t('general.filtersBoard.onlyBlocked') }}
 									</label>
 								</div>
 								<DialogFooter>

@@ -55,6 +55,7 @@ export function filterBoardTasks<
 		assignees?: Array<{ id: number }>;
 		persona_assignees?: PersonaAssignee[];
 		priority?: string | null;
+		blocked?: boolean;
 	},
 >(
 	tasks: T[],
@@ -65,6 +66,7 @@ export function filterBoardTasks<
 		myUserId?: number | null;
 		selectedPriorities?: string[];
 		prioritySort?: boolean;
+		onlyBlocked?: boolean;
 	},
 ) {
 	const matching = tasks.filter(
@@ -79,7 +81,8 @@ export function filterBoardTasks<
 					: hasPersonaAssignee(task, filter.selectedPersona))) &&
 			(!filter.selectedCategory ||
 				Number(task.project_category_id) === Number(filter.selectedCategory)) &&
-			matchesPriorityFilter(task, filter.selectedPriorities ?? []),
+			matchesPriorityFilter(task, filter.selectedPriorities ?? []) &&
+			(!filter.onlyBlocked || !!task.blocked),
 	);
 	return filter.prioritySort ? sortByPriority(matching) : matching;
 }

@@ -282,5 +282,9 @@
 		"hoursShort": "{n}시간",
 		"minutesShort": "{n}분",
 		"secondsShort": "{n}초"
+	},
+	"blockedBadge": {
+		"label": "차단됨",
+		"since": "{date}부터 차단됨"
 	}
 }

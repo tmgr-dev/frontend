@@ -118,7 +118,8 @@
 		"allUsers": "Todos los usuarios",
 		"allPersonas": "Todas las personas",
 		"myPersonasQueue": "Cola de mis personas",
-		"refresh": "Actualizar"
+		"refresh": "Actualizar",
+		"onlyBlocked": "Solo tareas bloqueadas"
 	},
 	"textField": {
 		"placeholder": "Introduce un valor"

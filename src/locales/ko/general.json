@@ -118,7 +118,8 @@
 		"allUsers": "모든 사용자",
 		"allPersonas": "모든 페르소나",
 		"myPersonasQueue": "내 페르소나 대기열",
-		"refresh": "새로 고침"
+		"refresh": "새로 고침",
+		"onlyBlocked": "차단된 작업만"
 	},
 	"textField": {
 		"placeholder": "값 입력"

@@ -127,7 +127,11 @@
 		"deleteFailed": "无法删除任务",
 		"saveFailed": "无法保存更改。关闭此标签页前请重试。",
 		"openWindowFailed": "无法打开任务窗口",
-		"personaUpdateFailed": "无法更新角色负责人"
+		"personaUpdateFailed": "无法更新角色负责人",
+		"blocked": "阻塞",
+		"blockedOn": "已阻塞",
+		"blockedOff": "未阻塞",
+		"blockedReasonPlaceholder": "原因（可选）"
 	},
 	"window": {
 		"close": "关闭窗口",

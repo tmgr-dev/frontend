@@ -282,5 +282,9 @@
 		"hoursShort": "{n} 時間",
 		"minutesShort": "{n} 分",
 		"secondsShort": "{n}秒"
+	},
+	"blockedBadge": {
+		"label": "ブロック中",
+		"since": "{date} からブロック中"
 	}
 }

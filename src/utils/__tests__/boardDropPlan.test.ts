@@ -17,6 +17,8 @@ describe('isSubsetFiltered', () => {
 		expect(isSubsetFiltered({ selectedPersona: 'p-1' })).toBe(true);
 		expect(isSubsetFiltered({ searchText: 'login' })).toBe(true);
 		expect(isSubsetFiltered({ selectedPriorities: ['high'] })).toBe(true);
+		expect(isSubsetFiltered({ onlyBlocked: true })).toBe(true);
+		expect(isSubsetFiltered({ onlyBlocked: false })).toBe(false);
 	});
 });
 

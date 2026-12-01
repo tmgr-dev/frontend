@@ -127,7 +127,11 @@
 		"deleteFailed": "Nie udało się usunąć zadania",
 		"saveFailed": "Nie udało się zapisać zmian. Ponów zapis przed zamknięciem tej karty.",
 		"openWindowFailed": "Nie udało się otworzyć okna zadania",
-		"personaUpdateFailed": "Nie udało się zaktualizować person przypisanych do zadania"
+		"personaUpdateFailed": "Nie udało się zaktualizować person przypisanych do zadania",
+		"blocked": "Zablokowane",
+		"blockedOn": "Zablokowane",
+		"blockedOff": "Niezablokowane",
+		"blockedReasonPlaceholder": "Powód (opcjonalnie)"
 	},
 	"window": {
 		"close": "Zamknij okno",
