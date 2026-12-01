@@ -208,14 +208,13 @@ impl Runner {
     let value = serde_json::to_value(req).map_err(|e| e.to_string())?;
     let reply = conn.call(method::SESSIONS_SWITCH, value).map_err(err)?;
     let out: tmgr_ipc::api::SwitchResp = serde_json::from_value(reply).map_err(|e| format!("invalid switch reply: {e}"))?;
-    let model_confirmed = if model == "default" {
-      !out.new_session.argv.iter().any(|arg| arg == "--model")
-    } else {
-      out.new_session.argv.windows(2).any(|args| args[0] == "--model" && args[1] == model)
-    };
-    if out.new_session.handoff_from.as_deref() != Some(session) || !model_confirmed
+    if api::check_session_id(&out.new_session.id).is_err()
+      || out.new_session.id == session
+      || out.new_session.profile.as_deref() != Some(to)
+      || out.new_session.handoff_from.as_deref() != Some(session)
+      || !confirmed_switch_model(&out.new_session.argv, model)
     {
-      return Err(format!("the runner started session {}, but did not confirm the requested handoff and model; inspect that session", out.new_session.id));
+      return Err(format!("the runner started session {}, but did not confirm the requested handoff, profile, and model; inspect that session", out.new_session.id));
     }
     Ok(out)
   }
@@ -569,6 +568,31 @@ impl Runner {
   }
 }
 
+fn confirmed_switch_model(argv: &[String], model: &str) -> bool {
+  let mut found = 0usize;
+  let mut matched = false;
+  let mut iter = argv.iter().skip(1);
+  while let Some(arg) = iter.next() {
+    if arg == "--" {
+      break;
+    }
+    if arg == "-m" || arg.starts_with("-m=") || arg.starts_with("--model=") {
+      return false;
+    }
+    if arg == "--model" {
+      found += 1;
+      if iter.next().map(String::as_str) == Some(model) {
+        matched = true;
+      }
+    }
+  }
+  if model == "default" {
+    found == 0
+  } else {
+    found == 1 && matched
+  }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
   use super::*;
@@ -632,6 +656,8 @@ mod tests {
     let (runner, _, servers, _dir) = mock_runner(true);
     let out = runner.switch_plain(SID, "codex", "gpt-6.2-astra").unwrap();
     assert_eq!(out.new_session.handoff_from.as_deref(), Some(SID));
+    let out_default = runner.switch_plain(SID, "opencode", "default").unwrap();
+    assert_eq!(out_default.new_session.profile.as_deref(), Some("opencode"));
     let logs: Vec<_> = servers.lock().unwrap().drain(..).map(|h| h.join().unwrap()).collect();
     let call = logs.iter().flat_map(|l| &l.requests).find(|r| r["method"] == method::SESSIONS_SWITCH).unwrap();
     assert_eq!(call["params"], json!({"session": SID, "to": "codex", "model": "gpt-6.2-astra"}));
@@ -639,22 +665,63 @@ mod tests {
 
   #[test]
   fn switch_plain_refuses_an_old_runner_before_sending_any_request() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = Arc::new(Mutex::new(None));
-    let slot = server.clone();
-    let connector: Connector = Arc::new(move || {
-      let (a, b) = UnixStream::pair().unwrap();
-      let mut mock = Mock::new("secret");
-      mock.caps = Some(caps::ALL.iter().filter(|c| **c != caps::SWITCH_MODEL_V1).map(|c| c.to_string()).collect());
-      *slot.lock().unwrap() = Some(mock::spawn(b, mock));
-      Conn::handshake(a, "secret", "desktop")
-    });
-    let runner = Runner::new(dir.path().join("runner.json"), connector);
-    runner.set_enabled(true).unwrap();
-    let e = runner.switch_plain(SID, "codex", "gpt-6.2-astra").unwrap_err();
-    assert!(e.contains("Update the tmgr runner"), "{e}");
-    let log = server.lock().unwrap().take().unwrap().join().unwrap();
-    assert!(log.requests.is_empty());
+    for missing in [caps::SWITCH_V1, caps::SWITCH_MODEL_V1] {
+      let dir = tempfile::tempdir().unwrap();
+      let server = Arc::new(Mutex::new(None));
+      let slot = server.clone();
+      let connector: Connector = Arc::new(move || {
+        let (a, b) = UnixStream::pair().unwrap();
+        let mut mock = Mock::new("secret");
+        mock.caps = Some(caps::ALL.iter().filter(|c| **c != missing).map(|c| c.to_string()).collect());
+        *slot.lock().unwrap() = Some(mock::spawn(b, mock));
+        Conn::handshake(a, "secret", "desktop")
+      });
+      let runner = Runner::new(dir.path().join("runner.json"), connector);
+      runner.set_enabled(true).unwrap();
+      let e = runner.switch_plain(SID, "codex", "gpt-6.2-astra").unwrap_err();
+      assert!(e.contains("Update the tmgr runner"), "{missing}: {e}");
+      let log = server.lock().unwrap().take().unwrap().join().unwrap();
+      assert!(log.requests.is_empty(), "{missing}");
+    }
+  }
+
+  #[test]
+  fn switch_plain_rejects_unconfirmed_profile_id_or_ambiguous_model_argv() {
+    let cases = [
+      ("invalid id", "invalid", "codex", json!(["codex", "--model", "gpt-6.2-astra"]), "gpt-6.2-astra"),
+      ("whitespace id", "   ", "codex", json!(["codex", "--model", "gpt-6.2-astra"]), "gpt-6.2-astra"),
+      ("same id", SID, "codex", json!(["codex", "--model", "gpt-6.2-astra"]), "gpt-6.2-astra"),
+      ("wrong profile", "s_newsessio2", "claude-code", json!(["claude", "--model", "gpt-6.2-astra"]), "gpt-6.2-astra"),
+      ("overridden model", "s_newsessio2", "codex", json!(["codex", "--model", "gpt-6.2-astra", "--model", "other"]), "gpt-6.2-astra"),
+      ("equals model", "s_newsessio2", "codex", json!(["codex", "--model=other", "--model", "gpt-6.2-astra"]), "gpt-6.2-astra"),
+      ("short -m override", "s_newsessio2", "codex", json!(["codex", "--model", "gpt-6.2-astra", "-m", "other"]), "gpt-6.2-astra"),
+      ("short -m on default", "s_newsessio2", "codex", json!(["codex", "-m", "other"]), "default"),
+      ("after double dash", "s_newsessio2", "codex", json!(["codex", "--", "--model", "gpt-6.2-astra"]), "gpt-6.2-astra"),
+      ("default with flag", "s_newsessio2", "codex", json!(["codex", "--model", "gpt-6.2-astra"]), "default"),
+      ("default with equals", "s_newsessio2", "codex", json!(["codex", "--model=gpt-6.2-astra"]), "default"),
+    ];
+    for (label, new_id, profile, argv, model) in cases {
+      let dir = tempfile::tempdir().unwrap();
+      let server = Arc::new(Mutex::new(None));
+      let slot = server.clone();
+      let mut new_session = mock::session(new_id, json!({"kind": "starting", "since_ms": 2}));
+      new_session["profile"] = json!(profile);
+      new_session["handoff_from"] = json!(SID);
+      new_session["argv"] = argv;
+      let reply = json!({"new_session": new_session, "packet_id": "h_test", "warnings": []});
+      let connector: Connector = Arc::new(move || {
+        let (a, b) = UnixStream::pair().unwrap();
+        let mut mock = Mock::new("secret");
+        mock.switch_reply = Some(reply.clone());
+        *slot.lock().unwrap() = Some(mock::spawn(b, mock));
+        Conn::handshake(a, "secret", "desktop")
+      });
+      let runner = Runner::new(dir.path().join("runner.json"), connector);
+      runner.set_enabled(true).unwrap();
+      let e = runner.switch_plain(SID, "codex", model).unwrap_err();
+      assert!(e.contains("did not confirm"), "{label}: {e}");
+      let _ = server.lock().unwrap().take().unwrap().join().unwrap();
+    }
   }
 
   #[test]

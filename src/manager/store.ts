@@ -1352,7 +1352,7 @@ export const createManagerStore = (api: ManagerApi) => {
 					'The selected session changed. Reopen Switch agent for the session you want.';
 				return;
 			}
-			if (info.local === false) {
+			if (info.local !== true) {
 				sw.error = 'Switch agent is available for local runner sessions only.';
 				return;
 			}
@@ -1360,15 +1360,38 @@ export const createManagerStore = (api: ManagerApi) => {
 			sw.error = '';
 			try {
 				const result = await api.switchAgent(info.room, sw.agent, sw.model);
-				store.closeSwitch();
-				if (result && store.activeKey === key) {
-					await store.loadRooms().catch(() => undefined);
-					const nextKey = roomKey({
-						kind: 'session',
-						machine: info.room.machine,
-						session: result.new_session.id,
-					});
-					if (store.roomRef(nextKey)) await store.select(nextKey);
+				const nextId = result?.new_session?.id;
+				if (
+					typeof nextId !== 'string' ||
+					nextId.trim().length === 0 ||
+					/\s/.test(nextId) ||
+					nextId === info.room.session
+				) {
+					sw.error =
+						'The runner did not return a confirmed successor session id. Refresh rooms to check the session state.';
+					return;
+				}
+				const nextKey = roomKey({
+					kind: 'session',
+					machine: info.room.machine,
+					session: nextId,
+				});
+				let lastErr: unknown = null;
+				for (let attempt = 0; attempt < 3; attempt++) {
+					try {
+						await store.loadRooms();
+						lastErr = null;
+						if (store.roomRef(nextKey)) break;
+					} catch (e) {
+						lastErr = e;
+					}
+				}
+				if (store.roomRef(nextKey)) {
+					store.closeSwitch();
+					if (store.activeKey === key) await store.select(nextKey);
+				} else {
+					const detail = lastErr ? ` (${errorText(lastErr)})` : '';
+					sw.error = `Switched to session ${nextId}, but it did not appear in the room list yet${detail}. Refresh rooms and open ${nextId}.`;
 				}
 			} catch (e) {
 				sw.error = errorText(e);

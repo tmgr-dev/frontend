@@ -18,11 +18,12 @@ pub struct Mock {
   pub sessions: Vec<Value>,
   pub login_problem: Option<String>,
   pub reject_activity: bool,
+  pub switch_reply: Option<Value>,
 }
 
 impl Mock {
   pub fn new(secret: &str) -> Mock {
-    Mock { secret: secret.into(), bad_server_proof: false, reject_proto: false, welcome_proto: 1, caps: None, busy: false, folder_id: None, sessions: Vec::new(), login_problem: None, reject_activity: false }
+    Mock { secret: secret.into(), bad_server_proof: false, reject_proto: false, welcome_proto: 1, caps: None, busy: false, folder_id: None, sessions: Vec::new(), login_problem: None, reject_activity: false, switch_reply: None }
   }
 
   fn standard(&self) -> bool {
@@ -92,10 +93,16 @@ fn handle(mock: &Mock, method: &str, params: &Value) -> Result<Value, ErrorBody>
     "runner.status" => Ok(json!({"pid": 1, "version": "0.1.0", "proto": 1, "uptime_s": 3, "sessions": mock.sessions.len()})),
     "sessions.list" => Ok(Value::Array(mock.sessions.clone())),
     "sessions.switch" => {
+      if let Some(reply) = &mock.switch_reply {
+        return Ok(reply.clone());
+      }
       let mut new_session = session("s_newsessio2", json!({"kind": "starting", "since_ms": 2}));
       new_session["profile"] = params["to"].clone();
       new_session["handoff_from"] = params["session"].clone();
-      new_session["argv"] = json!(["agent", "--model", params["model"]]);
+      new_session["argv"] = match params["model"].as_str() {
+        Some("default") | None => json!(["agent"]),
+        Some(model) => json!(["agent", "--model", model]),
+      };
       Ok(json!({"new_session": new_session, "packet_id": "h_test", "warnings": []}))
     }
     "runs.create" => {

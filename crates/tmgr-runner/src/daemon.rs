@@ -2831,6 +2831,8 @@ fn session_id_param(v: &Value) -> Result<String, ApiErr> {
     }
 }
 
+pub(crate) const MAX_ARGV_ENTRY: usize = 4096;
+
 impl Runner {
     fn session(&self, id: &str) -> Option<Arc<Session>> {
         lock(&self.sessions).get(id).cloned()
@@ -3457,7 +3459,10 @@ impl Runner {
         if r.argv.is_empty() || r.argv.len() > 64 {
             return bad("argv must have 1 to 64 entries");
         }
-        if r.argv.iter().any(|a| a.len() > 4096 || a.contains('\0')) {
+        if r.argv
+            .iter()
+            .any(|a| a.len() > MAX_ARGV_ENTRY || a.contains('\0'))
+        {
             return bad("argv entries must be at most 4096 bytes without NUL");
         }
         if r.argv[0].is_empty() {

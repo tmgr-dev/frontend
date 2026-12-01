@@ -11,8 +11,7 @@ use tmgr_session::packet::{
 pub use tmgr_session::switch::*;
 
 const CHAT_MESSAGES: usize = 50;
-// Built-in agent profiles pass the handoff as one argv entry; the runner caps each entry at 4096 bytes.
-const MAX_SWITCH_PROMPT: usize = 4096;
+const MAX_SWITCH_PROMPT: usize = crate::daemon::MAX_ARGV_ENTRY;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Carry {
