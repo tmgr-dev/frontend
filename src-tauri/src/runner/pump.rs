@@ -429,14 +429,14 @@ mod tests {
     let d = data(&sent);
     assert_eq!(d.len(), 4);
     assert_eq!(d.iter().map(|(s, _)| *s).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
-    assert!(d[0].1.starts_with("\x1b[H\x1b[2J"));
-    assert!(d[1].1.starts_with("\x1b[1;1H\x1b[2K"));
+    assert!(d[0].1.starts_with("\x1b[?2026h\x1b[?25l\x1b[0m\x1b[H\x1b[2J"));
+    assert!(d[1].1.starts_with("\x1b[?2026h\x1b[?25l\x1b[0m\x1b[1;1H\x1b[2K"));
 
     let redraw = core.on_ack(1);
     let r = data(&redraw);
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].0, 5);
-    assert!(r[0].1.starts_with("\x1b[H\x1b[2J"));
+    assert!(r[0].1.starts_with("\x1b[?2026h\x1b[?25l\x1b[0m\x1b[H\x1b[2J"));
     assert!(r[0].1.contains("push9"));
     assert!(!r[0].1.contains("push8"));
 
@@ -715,7 +715,7 @@ mod tests {
     let full: ScreenPush = serde_json::from_value(fixture("screen_push_full.json")).unwrap();
     let out = core.on_push(&full);
     let TermFrame::Data { data, .. } = &out[0] else { panic!("{out:?}") };
-    assert!(data.starts_with("\x1b[H\x1b[2J") && data.contains("hi"), "{data:?}");
+    assert!(data.starts_with("\x1b[?2026h\x1b[?25l\x1b[0m\x1b[H\x1b[2J") && data.contains("hi"), "{data:?}");
     let diff: ScreenPush = serde_json::from_value(fixture("screen_push_diff.json")).unwrap();
     assert_eq!(diff.scroll_max, 9);
     core.on_push(&diff);
@@ -812,7 +812,7 @@ mod tests {
     assert!(data.contains("\x1b[1;1H\x1b[0mrow2-12345\x1b[0m"), "row2 at row 1 clipped to 10 cols: {data:?}");
     assert!(data.contains("\x1b[2;1H\x1b[0m> typed te\x1b[0m"), "input row at row 2 clipped to 10 cols: {data:?}");
     assert!(data.contains("\x1b[3;1H\x1b[0mswarm foot\x1b[0m"), "footer at row 3 clipped to 10 cols: {data:?}");
-    assert!(data.ends_with("\x1b[2;10H\x1b[?25h"), "cursor shifted to row 2 and clamped to col 10: {data:?}");
+    assert!(data.ends_with("\x1b[2;10H\x1b[?25h\x1b[?2026l"), "cursor shifted to row 2 and clamped to col 10: {data:?}");
 
     let mut d = diff(1);
     d.lines = vec![(0, mk_line("hidden-row")), (3, mk_line("> updated!extra"))];
@@ -821,10 +821,10 @@ mod tests {
     let TermFrame::Data { data: diff_data, .. } = &diff_out[0] else { panic!("{diff_out:?}") };
     assert!(!diff_data.contains("hidden-row"), "{diff_data:?}");
     assert!(diff_data.contains("\x1b[2;1H\x1b[2K\x1b[0m> updated!\x1b[0m"), "{diff_data:?}");
-    assert!(diff_data.ends_with("\x1b[2;9H\x1b[?25h"), "{diff_data:?}");
+    assert!(diff_data.ends_with("\x1b[2;9H\x1b[?25h\x1b[?2026l"), "{diff_data:?}");
 
     let resized = core.set_viewport(20, 5);
     let TermFrame::Data { data: full_data, .. } = &resized[0] else { panic!("{resized:?}") };
-    assert!(full_data.starts_with("\x1b[H\x1b[2J") && full_data.contains("hidden-row"), "{full_data:?}");
+    assert!(full_data.starts_with("\x1b[?2026h\x1b[?25l\x1b[0m\x1b[H\x1b[2J") && full_data.contains("hidden-row"), "{full_data:?}");
   }
 }

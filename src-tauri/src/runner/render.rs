@@ -64,8 +64,13 @@ fn sgr(a: &Attr) -> String {
   s
 }
 
+fn is_blank_attr(a: &Attr) -> bool {
+  a.bg == Color::Default && (a.flags & (8 | 16)) == 0
+}
+
 fn line(out: &mut String, l: &Line, cols: usize) {
   let mut left = cols;
+  let mut segs: Vec<(&Attr, String)> = Vec::new();
   for span in &l.spans {
     if left == 0 {
       break;
@@ -92,7 +97,22 @@ fn line(out: &mut String, l: &Line, cols: usize) {
     if clipped {
       left = 0;
     }
-    out.push_str(&sgr(&span.a));
+    segs.push((&span.a, text));
+  }
+  while let Some((a, text)) = segs.last_mut() {
+    if !is_blank_attr(a) {
+      break;
+    }
+    let trimmed = text.trim_end_matches(' ');
+    text.truncate(trimmed.len());
+    if text.is_empty() {
+      segs.pop();
+    } else {
+      break;
+    }
+  }
+  for (a, text) in segs {
+    out.push_str(&sgr(a));
     out.push_str(&text);
   }
   out.push_str("\x1b[0m");
@@ -121,7 +141,7 @@ pub fn render_full(s: &Snapshot) -> String {
 pub fn render_full_window(s: &Snapshot, top: usize, rows: usize, cols: usize) -> String {
   let rows = rows.min(MAX_ROWS);
   let cols = cols.min(MAX_COLS);
-  let mut out = String::from("\x1b[H\x1b[2J");
+  let mut out = String::from("\x1b[?2026h\x1b[?25l\x1b[0m\x1b[H\x1b[2J");
   for (i, l) in s.lines.iter().skip(top).take(rows).enumerate() {
     out.push_str(&format!("\x1b[{};1H", i + 1));
     line(&mut out, l, cols);
@@ -131,21 +151,31 @@ pub fn render_full_window(s: &Snapshot, top: usize, rows: usize, cols: usize) ->
     (top == 0 || rel < rows).then_some((rel as u16, c))
   });
   tail(&mut out, cursor, Some(s.modes), rows, cols);
+  out.push_str("\x1b[?2026l");
   out
 }
 
 pub fn render_diff(lines: &[(usize, Line)], cursor: Option<(u16, u16)>, modes: Option<Modes>, rows: usize, cols: usize) -> String {
   let rows = rows.min(MAX_ROWS);
   let cols = cols.min(MAX_COLS);
-  let mut out = String::new();
+  let mut body = String::new();
   for (i, l) in lines {
     if *i >= rows {
       continue;
     }
-    out.push_str(&format!("\x1b[{};1H\x1b[2K", i + 1));
-    line(&mut out, l, cols);
+    body.push_str(&format!("\x1b[0m\x1b[{};1H\x1b[2K", i + 1));
+    line(&mut body, l, cols);
   }
+  if body.is_empty() {
+    let mut out = String::new();
+    tail(&mut out, cursor, modes, rows, cols);
+    return out;
+  }
+  let mut out = String::with_capacity(body.len() + 64);
+  out.push_str("\x1b[?2026h\x1b[?25l");
+  out.push_str(&body);
   tail(&mut out, cursor, modes, rows, cols);
+  out.push_str("\x1b[?2026l");
   out
 }
 
@@ -240,11 +270,11 @@ mod tests {
     s.modes = Modes { app_cursor: true, ..no_modes() };
     s.cursor = Some((1, 4));
     let out = render_full(&s);
-    assert!(out.starts_with("\x1b[H\x1b[2J"));
+    assert!(out.starts_with("\x1b[?2026h\x1b[?25l\x1b[0m\x1b[H\x1b[2J"));
     assert!(out.contains("\x1b[1;1H\x1b[0mone\x1b[0m"));
     assert!(out.contains("\x1b[2;1H\x1b[0;1;7;38;5;1;48;2;1;2;3mtwo"));
     assert!(out.contains("\x1b[?1h") && out.contains("\x1b[?2004l"));
-    assert!(out.ends_with("\x1b[2;5H\x1b[?25h"));
+    assert!(out.ends_with("\x1b[2;5H\x1b[?25h\x1b[?2026l"));
   }
 
   #[test]
@@ -252,9 +282,9 @@ mod tests {
     let lines = vec![(3usize, Line { spans: vec![span("new")] })];
     let out = render_diff(&lines, Some((3, 0)), Some(Modes { hide_cursor: true, ..no_modes() }), 24, 80);
     assert!(!out.contains("\x1b[2J"));
-    assert!(out.starts_with("\x1b[4;1H\x1b[2K"));
+    assert!(out.starts_with("\x1b[?2026h\x1b[?25l\x1b[0m\x1b[4;1H\x1b[2K"));
     assert!(out.contains("new"));
-    assert!(out.ends_with("\x1b[?25l"));
+    assert!(out.ends_with("\x1b[?25l\x1b[?2026l"));
     only_allowed_sequences(&out);
   }
 
@@ -269,7 +299,7 @@ mod tests {
     assert!(!out.contains("\x1b[201;1H"));
     assert!(out.contains("\x1b[200;1H"));
     assert!(!out.contains(&"x".repeat(501)));
-    assert!(out.ends_with("\x1b[200;500H\x1b[?25h"));
+    assert!(out.ends_with("\x1b[200;500H\x1b[?25h\x1b[?2026l"));
     let diff = render_diff(&[(500, empty_line())], None, None, 24, 80);
     assert_eq!(diff, "\x1b[?25l");
   }
@@ -316,5 +346,40 @@ mod tests {
     assert_eq!(l.spans[0].a.bg, Color::Idx(3));
     assert_eq!(l.spans[1].a.fg, Color::Rgb(1, 2, 3));
     assert_eq!(l.spans[1].a.flags, 5);
+  }
+
+  #[test]
+  fn diff_and_full_hide_cursor_sync_wrap_and_trim_default_trailing_spaces() {
+    let padded = Line { spans: vec![span("> hi"), span(&" ".repeat(76))] };
+    let diff = render_diff(&[(2, padded.clone())], Some((2, 4)), Some(no_modes()), 24, 80);
+    assert!(diff.starts_with("\x1b[?2026h\x1b[?25l"), "{diff:?}");
+    assert!(diff.ends_with("\x1b[3;5H\x1b[?25h\x1b[?2026l"), "{diff:?}");
+    assert!(!diff.contains(&" ".repeat(10)), "trailing default spaces must be trimmed: {diff:?}");
+    only_allowed_sequences(&diff);
+
+    // Cursor-only diff (no rows drawn) stays unwrapped and does not emit ?25l before ?25h.
+    let cursor_only = render_diff(&[], Some((2, 5)), Some(no_modes()), 24, 80);
+    assert!(!cursor_only.contains("\x1b[?2026h"), "{cursor_only:?}");
+    assert!(!cursor_only.contains("\x1b[?25l"), "{cursor_only:?}");
+    assert!(cursor_only.ends_with("\x1b[3;6H\x1b[?25h"), "{cursor_only:?}");
+
+    // Styled trailing spaces (non-default bg, inverse, underline) are preserved.
+    let bg_span = Span { a: Attr { fg: Color::Default, bg: Color::Idx(4), flags: 0 }, t: "   ".into() };
+    let inv_span = Span { a: Attr { fg: Color::Default, bg: Color::Default, flags: 16 }, t: " ".into() };
+    let ul_span = Span { a: Attr { fg: Color::Default, bg: Color::Default, flags: 8 }, t: " ".into() };
+    let styled = Line { spans: vec![span("hi"), bg_span, span("   ")] };
+    let styled_out = render_diff(&[(0, styled)], Some((0, 2)), Some(no_modes()), 24, 80);
+    assert!(styled_out.contains("48;5;4m   \x1b[0m"), "{styled_out:?}");
+    let inv_out = render_diff(&[(0, Line { spans: vec![span("hi"), inv_span, span("  ")] })], Some((0, 2)), Some(no_modes()), 24, 80);
+    assert!(inv_out.contains(";7m \x1b[0m"), "{inv_out:?}");
+    let ul_out = render_diff(&[(0, Line { spans: vec![span("hi"), ul_span, span("  ")] })], Some((0, 2)), Some(no_modes()), 24, 80);
+    assert!(ul_out.contains(";4m \x1b[0m"), "{ul_out:?}");
+
+    // Full render also wraps in sync update + cursor hide and trims trailing default spaces.
+    let full = render_full(&snap(vec![padded.spans]));
+    assert!(full.starts_with("\x1b[?2026h\x1b[?25l\x1b[0m\x1b[H\x1b[2J"), "{full:?}");
+    assert!(full.ends_with("\x1b[1;3H\x1b[?25h\x1b[?2026l"), "{full:?}");
+    assert!(!full.contains(&" ".repeat(10)), "{full:?}");
+    only_allowed_sequences(&full);
   }
 }
