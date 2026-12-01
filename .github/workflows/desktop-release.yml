@@ -22,6 +22,7 @@ jobs:
   meta:
     name: version and notes
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       version: ${{ steps.v.outputs.version }}
       dry_run: ${{ steps.v.outputs.dry_run }}
@@ -69,6 +70,7 @@ jobs:
     name: build ${{ matrix.name }}
     needs: meta
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     strategy:
       fail-fast: true
       matrix:
@@ -363,6 +365,7 @@ jobs:
     # latest.json needs the macOS bundle, which Dependabot PRs do not build.
     if: github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
       id-token: write
@@ -444,6 +447,7 @@ jobs:
     needs: [meta, release, snap]
     if: ${{ !cancelled() && needs.meta.outputs.dry_run == 'false' && needs.release.result == 'success' && needs.snap.result == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -463,6 +467,7 @@ jobs:
     needs: [meta, release, snap]
     if: ${{ !cancelled() && needs.meta.outputs.dry_run == 'false' && needs.release.result == 'success' && needs.snap.result == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
     steps:
@@ -493,3 +498,80 @@ jobs:
         with:
           snap: snap/TMGR_${{ needs.meta.outputs.version }}_arm64.snap
           release: stable,edge
+
+  notify-failure:
+    name: notify release failure
+    needs: [meta, build, release, snap, snap-attach, snap-publish]
+    if: always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/desktop-v') && needs.meta.outputs.dry_run != 'true' && (needs.release.result != 'success' || needs.snap.result != 'success' || needs.snap-attach.result != 'success' || needs.snap-publish.result != 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: open or update failure issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          META_RESULT: ${{ needs.meta.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          RELEASE_RESULT: ${{ needs.release.result }}
+          SNAP_RESULT: ${{ needs.snap.result }}
+          SNAP_ATTACH_RESULT: ${{ needs.snap-attach.result }}
+          SNAP_PUBLISH_RESULT: ${{ needs.snap-publish.result }}
+        run: |
+          TITLE="Release failed: $GITHUB_REF_NAME"
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          BODY_FILE="$RUNNER_TEMP/failure-issue.md"
+
+          FAILED_JOBS=""
+          for pair in \
+            "meta:$META_RESULT" \
+            "build:$BUILD_RESULT" \
+            "release:$RELEASE_RESULT" \
+            "snap:$SNAP_RESULT" \
+            "snap-attach:$SNAP_ATTACH_RESULT" \
+            "snap-publish:$SNAP_PUBLISH_RESULT"; do
+            job="${pair%%:*}"
+            res="${pair#*:}"
+            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
+              FAILED_JOBS="${FAILED_JOBS}- \`${job}\`: ${res}"$'\n'
+            fi
+          done
+          if [ -z "$FAILED_JOBS" ]; then
+            FAILED_JOBS="- \`release\`: ${RELEASE_RESULT:-unknown}"$'\n'
+          fi
+
+          {
+            echo "Release workflow **$GITHUB_WORKFLOW** failed for tag \`$GITHUB_REF_NAME\`."
+            echo
+            echo "- **Run:** $RUN_URL (attempt $GITHUB_RUN_ATTEMPT)"
+            echo "- **Commit:** \`$GITHUB_SHA\`"
+            echo
+            echo "### Job results"
+            echo "| Job | Result |"
+            echo "|-----|--------|"
+            echo "| meta | $META_RESULT |"
+            echo "| build | $BUILD_RESULT |"
+            echo "| release | $RELEASE_RESULT |"
+            echo "| snap | $SNAP_RESULT |"
+            echo "| snap-attach | $SNAP_ATTACH_RESULT |"
+            echo "| snap-publish | $SNAP_PUBLISH_RESULT |"
+            echo
+            echo "### Failed / cancelled jobs"
+            printf '%s' "$FAILED_JOBS"
+          } > "$BODY_FILE"
+
+          EXISTING=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/issues?state=open&labels=bug&per_page=100" \
+            | jq -sr --arg t "$TITLE" 'add | map(select(.pull_request == null and .title == $t)) | .[0].number // empty')
+
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" \
+              --repo "$GITHUB_REPOSITORY" \
+              --body-file "$BODY_FILE"
+          else
+            gh issue create \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$TITLE" \
+              --label bug \
+              --body-file "$BODY_FILE"
+          fi
