@@ -394,6 +394,52 @@ fn retain_finished_activity(t: &mut Tail, event: ChatActivity, now: Instant) -> 
     event
 }
 
+fn codex_rollout_id(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name.strip_suffix(".jsonl")?;
+    if !stem.starts_with("rollout-") {
+        return None;
+    }
+    let bytes = stem.as_bytes();
+    if bytes.len() <= 37 || bytes[bytes.len() - 37] != b'-' {
+        return None;
+    }
+    let candidate = stem.get(stem.len() - 36..)?;
+    crate::resume::valid_resume_id(candidate).then(|| candidate.to_string())
+}
+
+fn codex_dir_of(path: &Path) -> Option<PathBuf> {
+    let sessions = path
+        .parent()?
+        .ancestors()
+        .find(|dir| dir.file_name().and_then(|n| n.to_str()) == Some("sessions"))?;
+    let codex_dir = sessions.parent()?;
+    (!codex_dir.as_os_str().is_empty()).then(|| codex_dir.to_path_buf())
+}
+
+fn codex_title_id(path: &Path, agent_session_id: Option<&str>) -> Option<String> {
+    let from_path = codex_rollout_id(path);
+    let from_session = agent_session_id
+        .filter(|id| crate::resume::valid_resume_id(id))
+        .map(str::to_string);
+    match (from_path, from_session) {
+        (Some(p), Some(s)) if p != s => None,
+        (Some(p), _) => Some(p),
+        (None, Some(s)) => Some(s),
+        (None, None) => None,
+    }
+}
+
+fn codex_title_target(
+    path: &Path,
+    agent_session_id: Option<&str>,
+) -> Option<(PathBuf, PathBuf, String)> {
+    let id = codex_title_id(path, agent_session_id)?;
+    let root = codex_dir_of(path)?;
+    let index = root.join("session_index.jsonl");
+    Some((root, index, id))
+}
+
 fn title_scan(agent: Agent, path: &Path) -> Option<TitleScan> {
     if agent != Agent::Claude {
         return None;
@@ -519,6 +565,24 @@ fn capture_consenting_with_extra(
         let Some(t) = tails.get_mut(&s.id) else {
             continue;
         };
+        if agent == Agent::Codex {
+            if reading_allowed(Agent::Codex) {
+                match codex_title_target(&t.path, s.agent_session_id.as_deref()) {
+                    Some((root, index, id)) => {
+                        if !t
+                            .title
+                            .as_ref()
+                            .is_some_and(|scan| scan.is_for(&index, Some(id.as_str())))
+                        {
+                            t.title = Some(TitleScan::new(Format::Codex, root, index, Some(id)));
+                        }
+                    }
+                    None => t.title = None,
+                }
+            } else {
+                t.title = None;
+            }
+        }
         if let Some(scan) = t.title.as_mut() {
             scan.poll();
             if let Some(found) = scan.title("").filter(|_| scan.caught_up()) {
@@ -1741,5 +1805,202 @@ mod tests {
         let b = bodies(&chat, SID);
         assert_eq!(b.len(), 1);
         assert!(b[0].len() <= limits::MAX_BODY);
+    }
+
+    #[test]
+    fn codex_title_follows_session_index_for_matching_uuid_only() {
+        let t = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&t.path().join("run"));
+        let id = "2f0e1c3a-5b7d-4e8f-9a1b-3c4d5e6f7a8b";
+        let other = "01a15ccd-f5c8-7fb1-a084-4cb65bea8b61";
+        let codex_dir = t.path().join(".codex");
+        let day = codex_dir.join("sessions/2026/12/01");
+        fs::create_dir_all(&day).unwrap();
+        let rollout = day.join(format!("rollout-2026-12-01T10-00-00-{id}.jsonl"));
+        let index = codex_dir.join("session_index.jsonl");
+        append(
+            &rollout,
+            &(json!({"type":"event_msg","payload":{"type":"task_started"}}).to_string() + "\n"),
+        );
+        let s = [info(SID, "codex", "working")];
+        let resolve = |_: &SessionInfo, _: Agent| Some(rollout.clone());
+        let allow = |agent: Agent| agent == Agent::Codex;
+
+        assert!(capture_consenting(&chat, &s, &resolve, &allow).is_empty());
+
+        append(
+            &index,
+            &format!(
+                "{{\"id\":\"{other}\",\"thread_name\":\"Unrelated session\"}}\n\
+                 {{\"id\":\"{id}\",\"thread_name\":\"Fix runner naming\"}}\n"
+            ),
+        );
+        assert_eq!(
+            capture_consenting(&chat, &s, &resolve, &allow),
+            [(SID.to_string(), "Fix runner naming".to_string())]
+        );
+
+        append(
+            &index,
+            &format!(
+                "{{\"id\":\"{other}\",\"thread_name\":\"Still unrelated\"}}\n\
+                 {{\"id\":\"{id}\",\"thread_name\":\"\\u001b[31mRenamed\\u001b[0m  thread\"}}\n"
+            ),
+        );
+        assert_eq!(
+            capture_consenting(&chat, &s, &resolve, &allow),
+            [(SID.to_string(), "Renamed thread".to_string())]
+        );
+    }
+
+    #[test]
+    fn codex_title_respects_consent_revoke_and_regrant() {
+        let t = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&t.path().join("run"));
+        let id = "2f0e1c3a-5b7d-4e8f-9a1b-3c4d5e6f7a8b";
+        let codex_dir = t.path().join(".codex");
+        let day = codex_dir.join("sessions/2026/12/01");
+        fs::create_dir_all(&day).unwrap();
+        let rollout = day.join(format!("rollout-2026-12-01T10-00-00-{id}.jsonl"));
+        let index = codex_dir.join("session_index.jsonl");
+        append(
+            &rollout,
+            &(json!({"type":"event_msg","payload":{"type":"task_started"}}).to_string() + "\n"),
+        );
+        append(
+            &index,
+            &format!("{{\"id\":\"{id}\",\"thread_name\":\"Initial title\"}}\n"),
+        );
+        let s = [info(SID, "codex", "working")];
+        let resolve = |_: &SessionInfo, _: Agent| Some(rollout.clone());
+        let allowed = Cell::new(false);
+        let consent = |agent: Agent| agent == Agent::Codex && allowed.get();
+
+        assert!(capture_consenting(&chat, &s, &resolve, &consent).is_empty());
+        assert!(lock(&chat.tails).get(SID).unwrap().title.is_none());
+
+        allowed.set(true);
+        assert_eq!(
+            capture_consenting(&chat, &s, &resolve, &consent),
+            [(SID.to_string(), "Initial title".to_string())]
+        );
+
+        allowed.set(false);
+        append(
+            &index,
+            &format!("{{\"id\":\"{id}\",\"thread_name\":\"Updated while revoked\"}}\n"),
+        );
+        assert!(capture_consenting(&chat, &s, &resolve, &consent).is_empty());
+        assert!(lock(&chat.tails).get(SID).unwrap().title.is_none());
+
+        allowed.set(true);
+        assert_eq!(
+            capture_consenting(&chat, &s, &resolve, &consent),
+            [(SID.to_string(), "Updated while revoked".to_string())]
+        );
+    }
+
+    #[test]
+    fn codex_title_rejects_symlink_index_and_missing_or_conflicting_uuid() {
+        let t = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let id = "2f0e1c3a-5b7d-4e8f-9a1b-3c4d5e6f7a8b";
+        let other = "01a15ccd-f5c8-7fb1-a084-4cb65bea8b61";
+        let codex_dir = t.path().join(".codex");
+        let day = codex_dir.join("sessions/2026/12/01");
+        fs::create_dir_all(&day).unwrap();
+        let rollout = day.join(format!("rollout-2026-12-01T10-00-00-{id}.jsonl"));
+        append(
+            &rollout,
+            &(json!({"type":"event_msg","payload":{"type":"task_started"}}).to_string() + "\n"),
+        );
+
+        let outside_index = outside.path().join("session_index.jsonl");
+        append(
+            &outside_index,
+            &format!("{{\"id\":\"{id}\",\"thread_name\":\"Host secret\"}}\n"),
+        );
+        std::os::unix::fs::symlink(&outside_index, codex_dir.join("session_index.jsonl")).unwrap();
+
+        let chat = Chat::open(&t.path().join("run-symlink"));
+        let s = [info(SID, "codex", "working")];
+        let allow = |agent: Agent| agent == Agent::Codex;
+        assert!(capture_consenting(&chat, &s, &|_, _| Some(rollout.clone()), &allow).is_empty());
+
+        fs::remove_file(codex_dir.join("session_index.jsonl")).unwrap();
+        append(
+            &codex_dir.join("session_index.jsonl"),
+            &format!(
+                "{{\"id\":\"{id}\",\"thread_name\":\"Real title\"}}\n\
+                 {{\"id\":\"{other}\",\"thread_name\":\"Other title\"}}\n"
+            ),
+        );
+
+        // Missing UUID in filename and no agent_session_id -> never falls back to id: None.
+        let bad_rollout = day.join("rollout-2026-12-01T10-00-00-not-a-uuid.jsonl");
+        append(
+            &bad_rollout,
+            &(json!({"type":"event_msg","payload":{"type":"task_started"}}).to_string() + "\n"),
+        );
+        let chat_bad = Chat::open(&t.path().join("run-bad"));
+        assert!(
+            capture_consenting(&chat_bad, &s, &|_, _| Some(bad_rollout.clone()), &allow).is_empty()
+        );
+
+        // Conflicting rollout UUID vs agent_session_id -> fail closed, even after initial bind.
+        let chat_conflict = Chat::open(&t.path().join("run-conflict"));
+        assert_eq!(
+            capture_consenting(&chat_conflict, &s, &|_, _| Some(rollout.clone()), &allow),
+            [(SID.to_string(), "Real title".to_string())]
+        );
+        let mut conflicting = info(SID, "codex", "working");
+        conflicting.agent_session_id = Some(other.into());
+        assert!(capture_consenting(
+            &chat_conflict,
+            &[conflicting],
+            &|_, _| Some(rollout.clone()),
+            &allow
+        )
+        .is_empty());
+        assert!(lock(&chat_conflict.tails).get(SID).unwrap().title.is_none());
+    }
+
+    #[test]
+    fn codex_rollout_id_parses_only_valid_rollout_uuids() {
+        let id = "2f0e1c3a-5b7d-4e8f-9a1b-3c4d5e6f7a8b";
+        assert_eq!(
+            codex_rollout_id(Path::new(&format!(
+                "/tmp/.codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-{id}.jsonl"
+            )))
+            .as_deref(),
+            Some(id)
+        );
+        assert_eq!(
+            codex_rollout_id(Path::new(&format!("rollout-{id}.jsonl"))).as_deref(),
+            Some(id)
+        );
+        assert_eq!(
+            codex_rollout_id(Path::new(&format!("other-2026-{id}.jsonl"))),
+            None
+        );
+        assert_eq!(
+            codex_rollout_id(Path::new(&format!("rollout-2026_{id}.jsonl"))),
+            None
+        );
+        assert_eq!(
+            codex_rollout_id(Path::new(&format!("rollout-2026-{id}.txt"))),
+            None
+        );
+        assert_eq!(
+            codex_rollout_id(Path::new(&format!(
+                "rollout-2026-{}.jsonl",
+                id.to_ascii_uppercase()
+            ))),
+            None
+        );
+        assert_eq!(
+            codex_rollout_id(Path::new("rollout-2026-юникод.jsonl")),
+            None
+        );
     }
 }
