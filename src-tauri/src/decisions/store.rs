@@ -11,9 +11,9 @@ use tmgr_phone::AckResult;
 use tmgr_ipc::actions::{ActionDecision, ActionIn, OPT_APPROVE, OPT_REJECT};
 use tmgr_ipc::loopback;
 use tmgr_ipc::decisions::{
-  new_card_id, valid_card_id, CardIn, CardPatch, Check, ChoiceOut, CodeIn, DiffSpec, Event, Fact, Found, Inbox, LineComment, LinkItem, Links, Opt,
-  PatchIn, PendingDelivery, Secret, Source, ThreadRef, MAX_DIFFS, MAX_LINKS, MAX_PATCHES, MAX_PATCH_BYTES, OUTCOME_CREATED, OUTCOME_FINAL,
-  OUTCOME_SIMILAR, OUTCOME_UPDATED,
+  new_card_id, valid_card_id, CardIn, CardPatch, Check, ChoiceOut, CodeIn, DiffSpec, DrainedDelivery, Event, Fact, Found, Inbox, LineComment,
+  LinkItem, Links, Opt, PatchIn, PendingDelivery, Secret, Source, ThreadRef, MAX_DIFFS, MAX_LINKS, MAX_PATCHES, MAX_PATCH_BYTES, OUTCOME_CREATED,
+  OUTCOME_FINAL, OUTCOME_SIMILAR, OUTCOME_UPDATED,
 };
 
 mod action_runs;
@@ -744,12 +744,16 @@ fn endpoint_tag(endpoint: &str) -> String {
 
 pub fn delivery_target(conn: &Connection, card_id: &str) -> Option<String> {
   let mut parts: Vec<String> = Vec::new();
+  let mut has_runner_override = false;
   if let Ok(mut stmt) = conn.prepare("SELECT kind, endpoint, session FROM push_targets WHERE card_id=?1") {
     let rows = stmt
       .query_map([card_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)))
       .map(|rows| rows.filter_map(Result::ok).collect::<Vec<_>>())
       .unwrap_or_default();
     for (kind, endpoint, session) in rows {
+      if kind == "runner" && session.as_deref().is_some_and(|s| !s.is_empty()) {
+        has_runner_override = true;
+      }
       let who = match session.filter(|s| !s.is_empty()) {
         Some(s) if kind == "claude" || kind == "opencode" => format!("{s}@{}", endpoint_tag(&endpoint)),
         Some(s) => s,
@@ -758,14 +762,48 @@ pub fn delivery_target(conn: &Connection, card_id: &str) -> Option<String> {
       parts.push(format!("{kind}:{who}"));
     }
   }
-  let runner: Option<String> = conn
-    .query_row("SELECT json_extract(card,'$.source.runner_session') FROM cards WHERE id=?1", [card_id], |r| r.get(0))
-    .ok()
-    .flatten();
-  parts.extend(runner.and_then(|r| plain(r, 64)).map(|r| format!("runner:{r}")));
+  if !has_runner_override {
+    let runner: Option<String> = conn
+      .query_row("SELECT json_extract(card,'$.source.runner_session') FROM cards WHERE id=?1", [card_id], |r| r.get(0))
+      .ok()
+      .flatten();
+    parts.extend(runner.and_then(|r| plain(r, 64)).map(|r| format!("runner:{r}")));
+  }
   parts.sort();
   parts.dedup();
   (!parts.is_empty()).then(|| parts.join("|"))
+}
+
+fn canon_in(conn: &Connection, id: &str) -> Result<String, String> {
+  conn
+    .query_row(
+      "SELECT id FROM cards WHERE id=?1 UNION ALL SELECT card_id FROM aliases WHERE alias=?1 LIMIT 1",
+      [id],
+      |r| r.get(0),
+    )
+    .optional()
+    .map_err(sql_err)?
+    .ok_or_else(|| "unknown card".to_owned())
+}
+
+fn answered_ms_in(conn: &Connection, r: &Row, seq: u64) -> Result<i64, String> {
+  conn
+    .query_row(
+      "SELECT COALESCE((SELECT at_ms FROM events WHERE card_id=?1 AND seq=?2),
+                       (SELECT updated_ms FROM cards WHERE id=?1),
+                       (SELECT at_ms FROM deliveries WHERE card_id=?1 AND seq=?2),
+                       ?3)",
+      params![r.id, seq as i64, r.created_ms],
+      |t| t.get(0),
+    )
+    .map_err(sql_err)
+}
+
+fn delivery_state_in(conn: &Connection, id: &str, seq: u64) -> Result<Option<String>, String> {
+  conn
+    .query_row("SELECT state FROM deliveries WHERE card_id=?1 AND seq=?2", params![id, seq as i64], |t| t.get(0))
+    .optional()
+    .map_err(sql_err)
 }
 
 fn insert_patches(tx: &rusqlite::Transaction<'_>, id: &str, patches: &[PatchIn]) -> Result<(), String> {
@@ -1243,25 +1281,15 @@ impl Store {
   }
 
   fn answered_ms(&self, r: &Row, seq: u64) -> Result<i64, String> {
-    self
-      .conn
-      .query_row(
-        "SELECT COALESCE((SELECT at_ms FROM events WHERE card_id=?1 AND seq=?2),
-                         (SELECT updated_ms FROM cards WHERE id=?1),
-                         (SELECT at_ms FROM deliveries WHERE card_id=?1 AND seq=?2),
-                         ?3)",
-        params![r.id, seq as i64, r.created_ms],
-        |t| t.get(0),
-      )
-      .map_err(sql_err)
+    answered_ms_in(&self.conn, r, seq)
+  }
+
+  pub fn is_delivered(&self, id: &str, seq: u64) -> bool {
+    matches!(self.delivery_state(id, seq).ok().flatten().as_deref(), Some("delivered" | "sent"))
   }
 
   fn delivery_state(&self, id: &str, seq: u64) -> Result<Option<String>, String> {
-    self
-      .conn
-      .query_row("SELECT state FROM deliveries WHERE card_id=?1 AND seq=?2", params![id, seq as i64], |t| t.get(0))
-      .optional()
-      .map_err(sql_err)
+    delivery_state_in(&self.conn, id, seq)
   }
 
   fn unpicked(&self, r: &Row, c: &CardIn, answer: Option<&Event>, now: i64) -> Result<bool, String> {
@@ -1563,6 +1591,16 @@ impl Store {
   }
 
   fn pending_delivery_at(&self, now: i64) -> Result<Vec<PendingDelivery>, String> {
+    let mut out = self
+      .unpicked_pending_rows()?
+      .into_iter()
+      .filter(|p| now - p.answered_ms <= UNPICKED_WINDOW_MS)
+      .collect::<Vec<_>>();
+    out.sort_by(|x, y| x.answered_ms.cmp(&y.answered_ms).then_with(|| x.card_id.cmp(&y.card_id)));
+    Ok(out)
+  }
+
+  fn unpicked_pending_rows(&self) -> Result<Vec<PendingDelivery>, String> {
     let mut stmt = self
       .conn
       .prepare(&format!("SELECT {CARD_COLS} FROM cards WHERE state IN ('answered','dismissed') AND answer IS NOT NULL"))
@@ -1576,9 +1614,6 @@ impl Store {
         continue;
       }
       let answered_ms = self.answered_ms(&r, a.seq)?;
-      if now - answered_ms > UNPICKED_WINDOW_MS {
-        continue;
-      }
       out.push(PendingDelivery {
         answered_ms,
         task: c.links.task.clone().or_else(|| title_key(&c.title)),
@@ -1591,6 +1626,164 @@ impl Store {
     }
     out.sort_by(|x, y| x.answered_ms.cmp(&y.answered_ms).then_with(|| x.card_id.cmp(&y.card_id)));
     Ok(out)
+  }
+
+  pub fn drain_pending(
+    &mut self,
+    card_ids: &[String],
+    older_than_ms: Option<u64>,
+    all: bool,
+    expire: bool,
+    reason: Option<&str>,
+  ) -> Result<Vec<DrainedDelivery>, String> {
+    self.drain_pending_at(now_ms(), card_ids, older_than_ms, all, expire, reason)
+  }
+
+  fn drain_pending_at(
+    &mut self,
+    now: i64,
+    card_ids: &[String],
+    older_than_ms: Option<u64>,
+    all: bool,
+    expire: bool,
+    reason: Option<&str>,
+  ) -> Result<Vec<DrainedDelivery>, String> {
+    if card_ids.is_empty() && older_than_ms.is_none() && !all {
+      return Err("specify card ids, older_than_ms, or all".into());
+    }
+    let tx = self.conn.unchecked_transaction().map_err(sql_err)?;
+    let mut filter_ids: Option<BTreeSet<String>> = None;
+    if !card_ids.is_empty() {
+      let mut set = BTreeSet::new();
+      for raw in card_ids {
+        let canon = canon_in(&tx, raw)?;
+        set.insert(canon);
+      }
+      filter_ids = Some(set);
+    }
+    let min_age = older_than_ms.map(|ms| i64::try_from(ms).unwrap_or(i64::MAX));
+    let via = if expire { "expired" } else { "drain" };
+    let detail = reason
+      .map(|r| cap(r, FIELD_MAX))
+      .filter(|r| !r.is_empty())
+      .unwrap_or_else(|| if expire { "expired".into() } else { "acked".into() });
+    let rows = {
+      let mut stmt = tx
+        .prepare(&format!("SELECT {CARD_COLS} FROM cards WHERE state IN ('answered','dismissed') AND answer IS NOT NULL"))
+        .map_err(sql_err)?;
+      let collected = stmt.query_map([], row).map_err(sql_err)?.collect::<Result<Vec<_>, _>>().map_err(sql_err)?;
+      collected
+    };
+    let mut candidates: Vec<(i64, String, u64, String)> = Vec::new();
+    for r in rows {
+      if let Some(ids) = &filter_ids {
+        if !ids.contains(&r.id) {
+          continue;
+        }
+      }
+      let (Some(a), Ok(c)) = (parse_answer(&r)?, serde_json::from_str::<CardIn>(&r.card)) else { continue };
+      if a.deferred || !expects_agent(&c) {
+        continue;
+      }
+      let state = delivery_state_in(&tx, &r.id, a.seq)?;
+      if matches!(state.as_deref(), Some("delivered" | "sent")) {
+        continue;
+      }
+      let answered_ms = answered_ms_in(&tx, &r, a.seq)?;
+      if let Some(age_ms) = min_age {
+        if now.saturating_sub(answered_ms) < age_ms {
+          continue;
+        }
+      }
+      candidates.push((answered_ms, r.id, a.seq, c.title));
+    }
+    candidates.sort_by(|x, y| x.0.cmp(&y.0).then_with(|| x.1.cmp(&y.1)));
+    let mut drained = Vec::with_capacity(candidates.len());
+    for (_, card_id, seq, title) in candidates {
+      tx.execute(
+        "INSERT INTO deliveries(card_id, seq, state, via, detail, at_ms) VALUES(?1, ?2, 'delivered', ?3, ?4, ?5)
+         ON CONFLICT(card_id, seq) DO UPDATE SET state='delivered', via=?3, detail=?4, at_ms=?5
+         WHERE state NOT IN ('delivered','sent')",
+        params![card_id, seq as i64, via, detail, now],
+      )
+      .map_err(sql_err)?;
+      drained.push(DrainedDelivery { card_id, seq, title, via: via.to_owned() });
+    }
+    tx.commit().map_err(sql_err)?;
+    Ok(drained)
+  }
+
+  pub fn reassign_pending(
+    &mut self,
+    card_id: &str,
+    runner_session: Option<&str>,
+    reason: Option<&str>,
+  ) -> Result<(String, Event), String> {
+    if let Some(session) = runner_session {
+      if !tmgr_ipc::proto::valid_session_id(session) {
+        return Err("invalid runner session id".into());
+      }
+    }
+    let tx = self.conn.unchecked_transaction().map_err(sql_err)?;
+    let canon = canon_in(&tx, card_id)?;
+    let r = tx
+      .query_row(&format!("SELECT {CARD_COLS} FROM cards WHERE id=?1"), [&canon], row)
+      .optional()
+      .map_err(sql_err)?
+      .ok_or_else(|| "unknown card".to_owned())?;
+    if !matches!(r.state.as_str(), "answered" | "dismissed") {
+      return Err("card has no final answer".into());
+    }
+    let a = parse_answer(&r)?.ok_or_else(|| "card has no final answer".to_owned())?;
+    if a.deferred {
+      return Err("card answer is deferred".into());
+    }
+    let c: CardIn = serde_json::from_str(&r.card).map_err(json_err)?;
+    if !expects_agent(&c) {
+      return Err("card does not expect agent delivery".into());
+    }
+    let state = delivery_state_in(&tx, &canon, a.seq)?;
+    if matches!(state.as_deref(), Some("delivered" | "sent")) {
+      return Err("card answer was already delivered".into());
+    }
+    let now = now_ms();
+    match runner_session {
+      Some(session) => {
+        let detail = reason
+          .map(|v| cap(v, FIELD_MAX))
+          .filter(|v| !v.is_empty())
+          .unwrap_or_else(|| "reassigned".into());
+        tx.execute("DELETE FROM push_targets WHERE card_id=?1", [&canon]).map_err(sql_err)?;
+        tx.execute(
+          "INSERT INTO push_targets(card_id, endpoint, kind, token, session, updated_ms) VALUES(?1, ?2, 'runner', NULL, ?3, ?4)",
+          params![canon, format!("runner:{session}"), session, now],
+        )
+        .map_err(sql_err)?;
+        tx.execute("UPDATE cards SET session_gone=0 WHERE id=?1", [&canon]).map_err(sql_err)?;
+        tx.execute(
+          "INSERT INTO deliveries(card_id, seq, state, via, detail, at_ms) VALUES(?1, ?2, 'queued', 'runner', ?3, ?4)
+           ON CONFLICT(card_id, seq) DO UPDATE SET state='queued', via='runner', detail=?3, at_ms=?4
+           WHERE state NOT IN ('delivered','sent')",
+          params![canon, a.seq as i64, detail, now],
+        )
+        .map_err(sql_err)?;
+      }
+      None => {
+        let detail = reason
+          .map(|v| cap(v, FIELD_MAX))
+          .filter(|v| !v.is_empty())
+          .unwrap_or_else(|| "picked up".into());
+        tx.execute(
+          "INSERT INTO deliveries(card_id, seq, state, via, detail, at_ms) VALUES(?1, ?2, 'delivered', 'successor', ?3, ?4)
+           ON CONFLICT(card_id, seq) DO UPDATE SET state='delivered', via='successor', detail=?3, at_ms=?4
+           WHERE state NOT IN ('delivered','sent')",
+          params![canon, a.seq as i64, detail, now],
+        )
+        .map_err(sql_err)?;
+      }
+    }
+    tx.commit().map_err(sql_err)?;
+    Ok((canon, a))
   }
 
   pub fn answer(&mut self, id: &str, a: AnswerIn) -> Result<(Event, CardIn), String> {
@@ -3602,6 +3795,86 @@ mod tests {
     assert!(unpicked_at(&s, &recent, now));
     let got: Vec<_> = s.pending_delivery_at(now).unwrap().into_iter().map(|d| d.card_id).collect();
     assert_eq!(got, vec![recent]);
+  }
+
+  #[test]
+  fn drain_pending_acks_specific_cards_and_deduplicates_aliases() {
+    let mut s = mem();
+    let a = answered_at(&mut s, linked_via("A", "mcp"), 1_000);
+    let b = answered_at(&mut s, linked_via("B", "cli"), 2_000);
+    s.conn.execute("INSERT INTO aliases(alias, card_id) VALUES(?1, ?2)", params!["c_alias_a", &a]).unwrap();
+    let drained = s
+      .drain_pending_at(10_000, &["c_alias_a".into(), a.clone()], None, false, false, Some("handled"))
+      .unwrap();
+    assert_eq!(drained.len(), 1);
+    assert_eq!((drained[0].card_id.as_str(), drained[0].via.as_str()), (a.as_str(), "drain"));
+    assert_eq!(delivery_state(&s, &a, 1), ("delivered".into(), "drain".into(), "handled".into()));
+    let left: Vec<_> = s.pending_delivery_at(10_000).unwrap().into_iter().map(|d| d.card_id).collect();
+    assert_eq!(left, vec![b]);
+  }
+
+  #[test]
+  fn drain_pending_expires_answers_older_than_cutoff_including_past_seven_day_window() {
+    let mut s = mem();
+    let now = 100 * DAY;
+    let ancient = answered_at(&mut s, linked_via("Ancient", "mcp"), now - 10 * DAY);
+    let stale = answered_at(&mut s, linked_via("Stale", "mcp"), now - 2 * DAY);
+    let fresh = answered_at(&mut s, linked_via("Fresh", "mcp"), now - 3_600_000);
+    let drained = s
+      .drain_pending_at(now, &[], Some((24 * 3600 * 1000) as u64), false, true, None)
+      .unwrap();
+    assert_eq!(drained.iter().map(|d| d.card_id.as_str()).collect::<Vec<_>>(), vec![ancient.as_str(), stale.as_str()]);
+    assert!(drained.iter().all(|d| d.via == "expired"));
+    assert_eq!(delivery_state(&s, &ancient, 1), ("delivered".into(), "expired".into(), "expired".into()));
+    assert_eq!(delivery_state(&s, &stale, 1), ("delivered".into(), "expired".into(), "expired".into()));
+    let left: Vec<_> = s.pending_delivery_at(now).unwrap().into_iter().map(|d| d.card_id).collect();
+    assert_eq!(left, vec![fresh]);
+  }
+
+  #[test]
+  fn drain_pending_validates_selectors_and_unknown_ids() {
+    let mut s = mem();
+    let a = answered_at(&mut s, linked_via("A", "mcp"), 1_000);
+    assert!(s.drain_pending_at(10_000, &[], None, false, false, None).is_err());
+    assert!(s.drain_pending_at(10_000, &["c_missing".into()], None, false, false, None).is_err());
+    let drained = s.drain_pending_at(10_000, &[], None, true, false, None).unwrap();
+    assert_eq!(drained.len(), 1);
+    assert_eq!(drained[0].card_id, a);
+    assert!(s.pending_delivery_at(10_000).unwrap().is_empty());
+  }
+
+  #[test]
+  fn reassign_pending_pickup_marks_delivered_and_prevents_double_claim() {
+    let mut s = mem();
+    let id = answered_at(&mut s, linked_via("Pick me", "mcp"), 1_000);
+    let (canon, ev) = s.reassign_pending(&id, None, Some("successor-1")).unwrap();
+    assert_eq!(canon, id);
+    assert_eq!(ev.choice.as_deref(), Some("a"));
+    assert_eq!(delivery_state(&s, &id, 1), ("delivered".into(), "successor".into(), "successor-1".into()));
+    assert!(s.pending_delivery_at(10_000).unwrap().is_empty());
+    assert!(s.reassign_pending(&id, None, None).is_err());
+  }
+
+  #[test]
+  fn reassign_pending_to_runner_preserves_provenance_and_updates_delivery_target() {
+    let mut s = mem();
+    let card = CardIn {
+      reply_via: "mcp".into(),
+      source: Source { agent: "other".into(), runner_session: Some("old-sess".into()), ..Default::default() },
+      ..linked("Hand off", CLOUD_TASK)
+    };
+    let id = answered_at(&mut s, card, 1_000);
+    s.mark_gone(std::slice::from_ref(&id)).unwrap();
+    s.record_delivery(&id, 1, "undelivered", "runner", "session closed").unwrap();
+    assert_eq!(s.delivery_target(&id).unwrap().as_deref(), Some("runner:old-sess"));
+    let (canon, ev) = s.reassign_pending(&id, Some("s_abcdefghij"), None).unwrap();
+    assert_eq!((canon.as_str(), ev.seq), (id.as_str(), 1));
+    assert_eq!(s.delivery_target(&id).unwrap().as_deref(), Some("runner:s_abcdefghij"));
+    let routing = s.routing(&id).unwrap().unwrap();
+    assert!(!routing.gone);
+    assert_eq!(routing.card.source.runner_session.as_deref(), Some("old-sess"));
+    assert_eq!(delivery_state(&s, &id, 1), ("queued".into(), "runner".into(), "reassigned".into()));
+    assert!(s.reassign_pending(&id, Some("bad/session"), None).is_err());
   }
 
   #[test]

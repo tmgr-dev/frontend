@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tmgr_ipc::decisions::{
-    prepare_server_dir, read_line_limited, socket_endpoint, token_ok, write_line, Event, Op,
-    PendingDelivery, Request, Response,
+    prepare_server_dir, read_line_limited, socket_endpoint, token_ok, write_line, DrainedDelivery,
+    Event, Op, PendingDelivery, Request, Response,
 };
 
 type Handler = Box<dyn Fn(&Request) -> Response + Send + Sync>;
@@ -2249,4 +2249,186 @@ fn pending_delivery_on_an_old_desktop_says_so_and_fails() {
     assert!(!out.status.success());
     assert!(text(&out.stderr).contains("desktop too old, update TMGR desktop"));
     assert!(text(&out.stdout).is_empty());
+}
+
+#[test]
+fn drain_ack_and_expire_send_expected_ops_and_format_output() {
+    let st = stand();
+    let fake = serve(
+        &st,
+        Box::new(|_| Response {
+            ok: true,
+            drained: vec![DrainedDelivery {
+                card_id: "c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                seq: 1,
+                title: "Stale card".into(),
+                via: "drain".into(),
+            }],
+            ..Response::ok()
+        }),
+    );
+    let out = base(
+        &st,
+        &[
+            "decisions",
+            "drain",
+            "--ack",
+            "c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "--reason",
+            "done",
+            "--json",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        v["data"]["drained"][0]["card_id"],
+        "c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    assert_eq!(
+        fake.ops(),
+        [Op::DrainPending {
+            card_ids: vec!["c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()],
+            older_than_ms: None,
+            all: false,
+            expire: false,
+            reason: Some("done".into()),
+        }]
+    );
+
+    let st = stand();
+    let fake = serve(&st, Box::new(|_| Response::ok()));
+    let out = base(&st, &["decisions", "drain", "--expire-older-than", "24h"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("No pending answers matched"));
+    assert_eq!(
+        fake.ops(),
+        [Op::DrainPending {
+            card_ids: vec![],
+            older_than_ms: Some(86_400_000),
+            all: false,
+            expire: true,
+            reason: None,
+        }]
+    );
+}
+
+#[test]
+fn drain_pickup_and_reassign_handle_successor_handoff() {
+    let st = stand();
+    let fake = serve(
+        &st,
+        Box::new(|_| Response {
+            ok: true,
+            card_id: Some("c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+            event: Some(Event {
+                card_id: "c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                kind: "answer".into(),
+                seq: 2,
+                choice: Some("1".into()),
+                choice_label: Some("Ship it".into()),
+                ..Event::default()
+            }),
+            ..Response::ok()
+        }),
+    );
+    let out = base(
+        &st,
+        &[
+            "decisions",
+            "drain",
+            "--pickup",
+            "c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains("Picked up c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            && stdout.contains("choice: Ship it"),
+        "{stdout}"
+    );
+    assert_eq!(
+        fake.ops(),
+        [Op::ReassignPending {
+            card_id: "c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            runner_session: None,
+            reason: None,
+        }]
+    );
+
+    let st = stand();
+    let fake = serve(
+        &st,
+        Box::new(|_| Response {
+            ok: true,
+            card_id: Some("c_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
+            event: Some(Event {
+                card_id: "c_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+                kind: "answer".into(),
+                seq: 1,
+                ..Event::default()
+            }),
+            ..Response::ok()
+        }),
+    );
+    let out = base(
+        &st,
+        &[
+            "decisions",
+            "drain",
+            "--reassign",
+            "s_abcdefghij",
+            "c_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "--json",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["data"]["status"], "queued");
+    assert_eq!(v["data"]["runner_session"], "s_abcdefghij");
+    assert_eq!(
+        fake.ops(),
+        [Op::ReassignPending {
+            card_id: "c_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            runner_session: Some("s_abcdefghij".into()),
+            reason: None,
+        }]
+    );
+}
+
+#[test]
+fn drain_validates_flags_and_handles_old_desktop() {
+    let st = stand();
+    let _fake = serve(&st, Box::new(|_| Response::err("bad request")));
+    for args in [
+        vec!["decisions", "drain", "--ack"],
+        vec![
+            "decisions",
+            "drain",
+            "--ack",
+            "--all",
+            "c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ],
+        vec!["decisions", "drain", "--ack", "not-a-card"],
+        vec!["decisions", "drain", "--pickup"],
+        vec!["decisions", "drain", "--expire-older-than", "0h"],
+        vec!["decisions", "drain", "--expire-older-than", "abc"],
+    ] {
+        let out = base(&st, &args).output().unwrap();
+        assert!(!out.status.success(), "{args:?}");
+    }
+    let out = base(&st, &["decisions", "drain", "--ack", "--all"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("desktop too old, update TMGR desktop"));
 }

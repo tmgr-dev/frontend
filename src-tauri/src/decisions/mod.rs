@@ -113,6 +113,9 @@ fn on_change<R: Runtime>(app: &AppHandle<R>, change: &Change, count: usize) {
       crate::toast::decision_answered(app, &event.card_id);
       spawn_route(app, event.card_id.clone(), (**event).clone());
     }
+    Change::Reroute(event) => {
+      spawn_route(app, event.card_id.clone(), (**event).clone());
+    }
     Change::Updated => sync_toasts(app),
   }
 }
