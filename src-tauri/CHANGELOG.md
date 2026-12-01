@@ -3,6 +3,12 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.236 — 2026-12-01
+
+- Manager chat: widen desktop message bubbles by 25%, move message action icons inline next to the timestamp below each bubble, and add a full-message reader modal with markdown/table/code-copy support (#11544).
+- Manager chat: fix glitchy mouse text selection in WKWebView by deferring selection capture until pointer release, pausing auto-scroll during drag selection, and scoping `user-select` boundaries (#11546).
+- Manager chat: add a terminal draft banner above the composer to send, move, or clear unsent drafts stuck in a session's terminal input box (#11542).
+
 ## 0.9.235 — 2026-12-01
 
 - Manager chat: open external links in the system browser instead of navigating inside the Manager webview (#11541).
