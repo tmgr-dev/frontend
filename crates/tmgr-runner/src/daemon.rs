@@ -14,7 +14,7 @@ use crate::objects_exempt;
 use crate::orchestrator;
 use crate::permit::{self, spool, Eval};
 use crate::permit_hook;
-use crate::profile::{self, Matcher, Profile, ProfileSet};
+use crate::profile::{self, Matcher, MidTurnSubmit, Profile, ProfileSet};
 use crate::restore;
 use crate::resume;
 use crate::sandbox::{self, SandboxSpec};
@@ -1360,8 +1360,11 @@ impl Session {
         };
         let key = {
             let i = lock(&self.inner);
-            let tab = i.matcher.as_ref().is_some_and(Matcher::tab_mid_turn);
-            submit_key(tab, self.effective(&i).kind)
+            let mid_turn = i
+                .matcher
+                .as_ref()
+                .map_or(MidTurnSubmit::Enter, Matcher::mid_turn_submit);
+            submit_key(mid_turn, self.effective(&i).kind)
         };
         let token = self.write_gated(text, now, submit)?;
         if submit {
@@ -6366,11 +6369,14 @@ fn screen_refusal(
     None
 }
 
-fn submit_key(tab_mid_turn: bool, kind: StateKind) -> &'static [u8] {
-    if tab_mid_turn && kind == StateKind::Working {
-        b"\t"
-    } else {
-        b"\r"
+fn submit_key(mid_turn: MidTurnSubmit, kind: StateKind) -> &'static [u8] {
+    match mid_turn {
+        MidTurnSubmit::Enter => b"\r",
+        MidTurnSubmit::Tab if kind == StateKind::Working => mid_turn.bytes(),
+        MidTurnSubmit::AltM if matches!(kind, StateKind::Working | StateKind::Waiting) => {
+            mid_turn.bytes()
+        }
+        MidTurnSubmit::Tab | MidTurnSubmit::AltM => b"\r",
     }
 }
 
@@ -6762,11 +6768,20 @@ mod tests {
     }
 
     #[test]
-    fn submit_key_is_tab_only_for_a_busy_tab_profile() {
-        assert_eq!(submit_key(true, StateKind::Working), b"\t");
-        assert_eq!(submit_key(true, StateKind::Waiting), b"\r");
-        assert_eq!(submit_key(false, StateKind::Working), b"\r");
-        assert_eq!(submit_key(false, StateKind::Waiting), b"\r");
+    fn submit_key_respects_profile_mid_turn_submit_and_state() {
+        assert_eq!(submit_key(MidTurnSubmit::Enter, StateKind::Working), b"\r");
+        assert_eq!(submit_key(MidTurnSubmit::Enter, StateKind::Waiting), b"\r");
+        assert_eq!(submit_key(MidTurnSubmit::Tab, StateKind::Working), b"\t");
+        assert_eq!(submit_key(MidTurnSubmit::Tab, StateKind::Waiting), b"\r");
+        assert_eq!(
+            submit_key(MidTurnSubmit::AltM, StateKind::Working),
+            b"\x1bm"
+        );
+        assert_eq!(
+            submit_key(MidTurnSubmit::AltM, StateKind::Waiting),
+            b"\x1bm"
+        );
+        assert_eq!(submit_key(MidTurnSubmit::AltM, StateKind::Starting), b"\r");
     }
 
     fn codex_screen(footer: &str) -> Vec<u8> {
@@ -7360,6 +7375,91 @@ mod tests {
         assert_eq!(sent_key("codex", screen, true), Ok(b"\r".to_vec()));
     }
 
+    fn agy_screen(above: &str, prompt: &str, footer: &str) -> Vec<u8> {
+        let rule = "─".repeat(80);
+        format!("{above}\r\n{rule}\r\n{prompt}\r\n{rule}\r\n{footer}\r\n").into_bytes()
+    }
+
+    #[test]
+    fn a_working_agy_takes_a_send_with_alt_m() {
+        let screen = agy_screen(
+            "○ Running (sleep 10) (ctrl+o to expand)\r\n⢿  Running command...",
+            "\x1b[38;2;138;180;248m>\x1b[m",
+            "esc to cancel                                auto · Gemini 4 Hydrogen · medium",
+        );
+        assert_eq!(sent_key("agy", &screen, true), Ok(b"\x1bm".to_vec()));
+    }
+
+    #[test]
+    fn a_working_agy_with_a_queued_message_steers_with_alt_m() {
+        let screen = agy_screen(
+            "⢿  Running command...\r\n▸ queued_by_enter (alt+m to send immediately)",
+            "\x1b[38;2;138;180;248m>\x1b[m",
+            "  Press up to edit queued messages           auto · Gemini 4 Hydrogen · medium",
+        );
+        assert_eq!(sent_key("agy", &screen, true), Ok(b"\x1bm".to_vec()));
+    }
+
+    #[test]
+    fn an_idle_or_quiet_agy_takes_a_send_with_alt_m_over_placeholders() {
+        for prompt in [
+            "\x1b[38;2;138;180;248m>\x1b[m",
+            "\x1b[38;2;138;180;248m>\x1b[m \x1b[38;2;154;160;166mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\x1b[m",
+            "\x1b[38;2;138;180;248m>\x1b[m \x1b[38;2;154;160;166mAccept-edits mode: file edits auto-approved (shift+tab to cycle)\x1b[m",
+            "\x1b[38;2;138;180;248m>\x1b[m \x1b[38;2;154;160;166mPlan mode: research & plan only (shift+tab to cycle)\x1b[m",
+            "\x1b[38;2;138;180;248m>\x1b[m \x1b[38;2;154;160;166mBest-of-N mode: parallel arms, /model to pick models (shift+tab to cycle)\x1b[m",
+        ] {
+            let screen = agy_screen(
+                "  Hi!",
+                prompt,
+                "? for shortcuts                              auto · Gemini 4 Hydrogen · medium",
+            );
+            assert_eq!(sent_key("agy", &screen, false), Ok(b"\x1bm".to_vec()), "{prompt}");
+        }
+    }
+
+    #[test]
+    fn an_agy_session_with_a_typed_draft_refuses_without_writing_bytes() {
+        let idle_draft = agy_screen(
+            "  Hi!",
+            "\x1b[38;2;138;180;248m>\x1b[m my partial draft",
+            "? for shortcuts                              auto · Gemini 4 Hydrogen · medium",
+        );
+        assert_eq!(sent_key("agy", &idle_draft, false), Err("draft"));
+
+        let working_draft = agy_screen(
+            "⢿  Running command...\r\n▸ queued_by_enter (alt+m to send immediately)",
+            "\x1b[38;2;138;180;248m>\x1b[m still typing",
+            "  Press up to edit queued messages           auto · Gemini 4 Hydrogen · medium",
+        );
+        assert_eq!(sent_key("agy", &working_draft, true), Err("draft"));
+
+        let working_draft_with_esc = agy_screen(
+            "⢿  Running command...",
+            "\x1b[38;2;138;180;248m>\x1b[m still typing",
+            "esc to cancel                                auto · Gemini 4 Hydrogen · medium",
+        );
+        assert_eq!(
+            sent_key("agy", &working_draft_with_esc, true),
+            Err("dialog")
+        );
+
+        let collision_draft = agy_screen(
+            "  Hi!",
+            "\x1b[38;2;138;180;248m>\x1b[m please fix (shift+tab to cycle)",
+            "? for shortcuts                              auto · Gemini 4 Hydrogen · medium",
+        );
+        assert_eq!(sent_key("agy", &collision_draft, false), Err("draft"));
+    }
+
+    #[test]
+    fn an_agy_dialog_refuses_with_dialog_without_writing_bytes() {
+        let trust = b"Do you trust the contents of this project?\r\n> Yes, I trust this folder\r\n  No, exit\r\n";
+        assert_eq!(gate_send("agy", trust, false), (None, Some("dialog")));
+        let confirm = b"Requesting permission for: run_command\r\nDo you want to proceed?\r\n";
+        assert_eq!(gate_send("agy", confirm, false), (None, Some("dialog")));
+    }
+
     #[test]
     fn an_unrecognised_idle_screen_takes_a_send() {
         let screen = b"some unknown layout\r\nno prompt in sight\r\n";
@@ -7369,7 +7469,7 @@ mod tests {
     #[test]
     fn an_unknown_dialog_refuses_with_the_dialog_code() {
         let screen = b"Pick one\r\n 1. Yes\r\n 2. No\r\nesc to cancel\r\n";
-        for profile in ["claude-code", "codex", "aider"] {
+        for profile in ["claude-code", "codex", "aider", "agy"] {
             assert_eq!(sent_key(profile, screen, false), Err("dialog"), "{profile}");
         }
     }
@@ -7438,6 +7538,33 @@ mod tests {
             b"\r\nDo you want to proceed?\r\n > 1. Yes\r\n   2. No\r\n",
             true,
         );
+        thread::sleep(Duration::from_millis(500));
+        let mut seen = Vec::new();
+        while let Ok(Frame::Bin(b)) = rx.try_recv() {
+            seen.push(b.data.to_vec());
+        }
+        assert_eq!(seen, vec![b"one".to_vec()]);
+        assert!(lock(&s.inner).submit_pending.is_none());
+    }
+
+    #[test]
+    fn the_submit_key_is_held_when_a_generic_dialog_opens_with_an_echoed_draft_in_the_prompt_box() {
+        let (_t, s, rx) = lone_session_for("agy", 120, 40);
+        let idle = agy_screen(
+            "  Hi!",
+            "\x1b[38;2;138;180;248m>\x1b[m",
+            "? for shortcuts                              auto · Gemini 4 Hydrogen · medium",
+        );
+        s.feed(&idle, true);
+        s.input_at_prompt_after(b"one\r", Instant::now(), Duration::from_millis(200))
+            .unwrap();
+        let dialog_with_echoed_draft = agy_screen(
+            "Pick one\r\n 1. Yes\r\n 2. No",
+            "\x1b[38;2;138;180;248m>\x1b[m one",
+            "esc to cancel",
+        );
+        s.feed(b"\x1b[2J\x1b[H", true);
+        s.feed(&dialog_with_echoed_draft, true);
         thread::sleep(Duration::from_millis(500));
         let mut seen = Vec::new();
         while let Ok(Frame::Bin(b)) = rx.try_recv() {

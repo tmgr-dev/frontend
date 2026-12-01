@@ -7,14 +7,21 @@ env_pass = []
 instruction_files = ["AGENTS.md", "GEMINI.md"]
 tier = "t2"
 
+# In agy's default Queue mode (queuedMessages unset or "queue") with default keybindings
+# (prompt.submit_alternate = ["alt+m"]), Enter mid-turn queues the message while Alt+M (\x1bm)
+# steers immediately (flushing any earlier queued messages FIFO) and also submits cleanly when idle.
+# Users who set "queuedMessages": "send-immediately" in ~/.gemini/antigravity-cli/settings.json
+# can replace this built-in profile at ~/.config/tmgr/agents/agy.toml with mid_turn_submit = "enter".
 [prompt]
 mode = "arg"
+mid_turn_submit = "alt-m"
 args = ["--prompt-interactive", "{prompt}"]
 
 [resume]
 args = ["--continue"]
 
-# Sign-in screens checked against recorded agy 1.1.1 screens (profiles/screens). agy keeps its login in the OS keychain, which the sandbox denies, so signed-in screens were not recorded: the confirmation and folder-trust lines come from strings in the 1.1.1 binary, and there is no idle pattern yet.
+# Sign-in and trust screens checked against recorded agy 1.1.1 screens (profiles/screens);
+# idle/placeholder/draft/queued prompt layouts verified against agy 1.5.20 in a real PTY.
 [status]
 blocked = [
   '(?i)you are currently not signed in',
@@ -26,7 +33,12 @@ blocked = [
   '(?i)requesting permission for:',
   '(?i)yes, i trust this folder',
 ]
-idle = []
+idle = [
+  '^\s*\? for shortcuts(\s.*)?$',
+  '^\s*>\s*$',
+  '^\s*>\s+(Auto|Accept-edits|Plan|Best-of-N) mode:.*\(shift\+tab to cycle\)\s*$',
+]
+draft = ['^\s*>\s+\S']
 
 # agy asks before edits and commands unless told otherwise, so ask adds no flag.
 [permission_modes]
