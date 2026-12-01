@@ -482,7 +482,7 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     .visible(false)
     .focused(false)
     .background_throttling(BackgroundThrottlingPolicy::Disabled)
-    .on_navigation(crate::is_app_url);
+    .on_navigation(crate::is_app_url_filter(app));
   #[cfg(target_os = "macos")]
   let builder = builder.visible_on_all_workspaces(true);
   builder.build()?;

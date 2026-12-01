@@ -286,3 +286,6 @@ export const managerRemotePolicy =
 
 export const managerRemotePolicySet = (leader: string, ask: boolean) =>
 	invoke<RemotePolicyInfo>('manager_remote_policy_set', { leader, ask });
+
+export const managerOpenExternalUrl = (url: string) =>
+	invoke<void>('manager_open_external_url', { url });

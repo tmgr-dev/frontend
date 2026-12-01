@@ -97,6 +97,33 @@ export const quotePreview = (bodyMd: string, max = 120): string => {
 
 export const renderBody = (bodyMd: string): string => renderMarkdown(bodyMd);
 
+const EXTERNAL_SCHEMES = new Set(['http:', 'https:', 'mailto:']);
+
+export const isExternalUrl = (href: string): boolean => {
+	const trimmed = href.trim();
+	if (!trimmed) return false;
+	try {
+		const parsed = new URL(trimmed);
+		if (!EXTERNAL_SCHEMES.has(parsed.protocol)) return false;
+		if (parsed.protocol === 'mailto:') {
+			return parsed.pathname.length > 0 || parsed.search.length > 0;
+		}
+		return parsed.hostname.length > 0;
+	} catch {
+		return false;
+	}
+};
+
+export const clickedExternalLink = (event: MouseEvent): string | null => {
+	const target = event.target;
+	if (!(target instanceof Element)) return null;
+	const anchor = target.closest('a[href]');
+	if (!anchor) return null;
+	event.preventDefault();
+	const href = (anchor.getAttribute('href') ?? '').trim();
+	return isExternalUrl(href) ? href : null;
+};
+
 export interface CopyLabels {
 	copy: string;
 	copied: string;

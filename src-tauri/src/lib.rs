@@ -72,16 +72,42 @@ use tauri::{RunEvent, WebviewWindow};
 use tauri_plugin_window_state::StateFlags;
 use tauri_plugin_opener::OpenerExt;
 
-pub(crate) fn is_app_url(url: &Url) -> bool {
+pub(crate) fn configured_dev_url<R: Runtime>(app: &AppHandle<R>) -> Option<Url> {
+  if cfg!(debug_assertions) {
+    app.config().build.dev_url.clone()
+  } else {
+    None
+  }
+}
+
+pub(crate) fn is_app_url_with_dev(url: &Url, dev_url: Option<&Url>) -> bool {
   match url.scheme() {
     "tauri" | "about" | "blob" | "data" => true,
-    "http" | "https" => matches!(url.host_str(), Some("tauri.localhost") | Some("localhost")),
+    "http" | "https" => {
+      if !url.username().is_empty() || url.password().is_some() {
+        return false;
+      }
+      if url.host_str() == Some("tauri.localhost") && url.port().is_none() {
+        return true;
+      }
+      dev_url.is_some_and(|dev| {
+        dev.scheme() == "http"
+          && matches!(dev.host_str(), Some("localhost") | Some("127.0.0.1"))
+          && dev.port().is_some()
+          && (url.scheme(), url.host_str(), url.port()) == (dev.scheme(), dev.host_str(), dev.port())
+      })
+    }
     _ => false,
   }
 }
 
-fn is_external_url(url: &Url) -> bool {
-  matches!(url.scheme(), "http" | "https" | "mailto" | "tel") && !is_app_url(url)
+pub(crate) fn is_external_url_with_dev(url: &Url, dev_url: Option<&Url>) -> bool {
+  matches!(url.scheme(), "http" | "https" | "mailto" | "tel") && !is_app_url_with_dev(url, dev_url)
+}
+
+pub(crate) fn is_app_url_filter<R: Runtime>(app: &AppHandle<R>) -> impl Fn(&Url) -> bool + Send + Sync + 'static {
+  let dev = configured_dev_url(app);
+  move |url| is_app_url_with_dev(url, dev.as_ref())
 }
 
 fn unique_download_path(dir: PathBuf, suggested: &Path, url: &Url) -> PathBuf {
@@ -127,15 +153,18 @@ pub(crate) fn with_app_webview_handlers<'a, R: Runtime>(
   let nav_handle = app.clone();
   let popup_handle = app.clone();
   let download_handle = app.clone();
+  let dev_nav = configured_dev_url(app);
+  let dev_load = dev_nav.clone();
+  let dev_popup = dev_nav.clone();
   let home = home_url(app);
   builder
     .on_navigation(move |url| {
-      if is_app_url(url) || embeds::is_embed_url(url) {
+      if is_app_url_with_dev(url, dev_nav.as_ref()) || embeds::is_embed_url(url) {
         return true;
       }
       if app_links::is_task_web_link(url) {
         app_links::forward_task_link(&nav_handle, url);
-      } else if is_external_url(url) {
+      } else if is_external_url_with_dev(url, dev_nav.as_ref()) {
         let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
       }
       false
@@ -144,7 +173,7 @@ pub(crate) fn with_app_webview_handlers<'a, R: Runtime>(
     // ever lands on one, bring the app back.
     .on_page_load(move |window, payload| {
       persona_llm::on_page_load(window.label(), payload.event());
-      if payload.event() == PageLoadEvent::Started && !is_app_url(payload.url()) {
+      if payload.event() == PageLoadEvent::Started && !is_app_url_with_dev(payload.url(), dev_load.as_ref()) {
         log::warn!("[nav] {} left the app for {}; returning", window.label(), payload.url().host_str().unwrap_or(""));
         let _ = window.navigate(home.clone());
       }
@@ -152,7 +181,7 @@ pub(crate) fn with_app_webview_handlers<'a, R: Runtime>(
     .on_new_window(move |url, _features| {
       if app_links::is_task_web_link(&url) {
         app_links::forward_task_link(&popup_handle, &url);
-      } else if is_external_url(&url) {
+      } else if is_external_url_with_dev(&url, dev_popup.as_ref()) {
         let _ = popup_handle.opener().open_url(url.as_str(), None::<&str>);
       }
       NewWindowResponse::Deny
@@ -502,6 +531,7 @@ pub fn run() {
       manager::manager_followers,
       manager::manager_remote_policy,
       manager::manager_remote_policy_set,
+      manager::manager_open_external_url,
       manager::manager_set_relay_auth,
       manager::manager_clear_relay_auth
     ])
@@ -635,4 +665,37 @@ pub fn run() {
       #[cfg(not(target_os = "macos"))]
       let _ = (app, event);
     });
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{is_app_url_with_dev, is_external_url_with_dev};
+  use tauri::Url;
+
+  #[test]
+  fn arbitrary_localhost_ports_are_external_not_app_urls() {
+    let dev = Url::parse("http://localhost:5173").unwrap();
+    let local_dev = Url::parse("http://localhost:3000/dashboard").unwrap();
+    assert!(!is_app_url_with_dev(&local_dev, None));
+    assert!(!is_app_url_with_dev(&local_dev, Some(&dev)));
+    assert!(is_external_url_with_dev(&local_dev, None));
+    assert!(is_external_url_with_dev(&local_dev, Some(&dev)));
+
+    let app_dev = Url::parse("http://localhost:5173/manager.html").unwrap();
+    assert!(is_app_url_with_dev(&app_dev, Some(&dev)));
+    assert!(!is_app_url_with_dev(&app_dev, None));
+    assert!(is_external_url_with_dev(&app_dev, None));
+
+    for app_url in ["tauri://localhost/index.html", "http://tauri.localhost/", "https://tauri.localhost/manager.html", "about:blank", "blob:https://tauri.localhost/1"] {
+      assert!(is_app_url_with_dev(&Url::parse(app_url).unwrap(), None), "{app_url}");
+    }
+    for non_app in ["http://tauri.localhost:9999/", "http://user@tauri.localhost/", "https://localhost:5173/", "http://localhost/"] {
+      let parsed = Url::parse(non_app).unwrap();
+      assert!(!is_app_url_with_dev(&parsed, Some(&dev)), "{non_app}");
+      assert!(is_external_url_with_dev(&parsed, Some(&dev)), "{non_app}");
+    }
+    for not_external in ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi", "tmgr://task/1"] {
+      assert!(!is_external_url_with_dev(&Url::parse(not_external).unwrap(), None), "{not_external}");
+    }
+  }
 }

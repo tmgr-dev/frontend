@@ -16,7 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tauri::utils::config::BackgroundThrottlingPolicy;
-use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
+use tauri::webview::NewWindowResponse;
+use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_opener::OpenerExt;
 use tmgr_ipc::chat::{ActivityState, ChatActivity};
 
 use backend::{ChatMessage, HistoryParams, ManagerBackend, RoomInfo, RoomRef, SearchParams, SendParams, SlashCommand, StopOutcome, StubBackend};
@@ -115,6 +117,51 @@ fn focus_existing<R: Runtime>(app: &AppHandle<R>) -> bool {
   true
 }
 
+const MAX_EXTERNAL_URL: usize = 8192;
+
+pub(crate) fn is_manager_url(url: &Url, dev: Option<&Url>) -> bool {
+  if url.path() != "/manager.html" || !url.username().is_empty() || url.password().is_some() {
+    return false;
+  }
+  let is_dev = dev.is_some_and(|d| {
+    d.scheme() == "http"
+      && matches!(d.host_str(), Some("localhost") | Some("127.0.0.1"))
+      && d.port().is_some()
+      && (d.scheme(), d.host_str(), d.port()) == (url.scheme(), url.host_str(), url.port())
+  });
+  is_dev
+    || matches!(
+      (url.scheme(), url.host_str(), url.port()),
+      ("tauri", Some("localhost"), None) | ("http" | "https", Some("tauri.localhost"), None)
+    )
+}
+
+pub(crate) fn validate_external_url(raw: &str) -> Result<Url, String> {
+  let trimmed = raw.trim();
+  if trimmed.is_empty() || trimmed.len() > MAX_EXTERNAL_URL {
+    return Err("invalid link".to_owned());
+  }
+  let url = Url::parse(trimmed).map_err(|_| "invalid link".to_owned())?;
+  match url.scheme() {
+    "http" | "https" if url.host_str().is_some() => Ok(url),
+    "mailto" if !url.path().is_empty() || url.query().is_some_and(|q| !q.is_empty()) => Ok(url),
+    _ => Err("only http, https, and mailto links can be opened".to_owned()),
+  }
+}
+
+#[tauri::command]
+pub async fn manager_open_external_url<R: Runtime>(
+  window: tauri::WebviewWindow<R>,
+  app: AppHandle<R>,
+  url: String,
+) -> Result<(), String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let parsed = validate_external_url(&url)?;
+  app.opener().open_url(parsed.as_str(), None::<&str>).map_err(|e| e.to_string())
+}
+
 pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
   if focus_existing(app) {
     return;
@@ -128,7 +175,26 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
     .center();
   #[cfg(target_os = "macos")]
   let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
-  match crate::with_app_webview_handlers(builder, app).build() {
+  let dev = crate::configured_dev_url(app);
+  let nav_handle = app.clone();
+  let popup_handle = app.clone();
+  let builder = builder
+    .on_navigation(move |url| {
+      if is_manager_url(url, dev.as_ref()) {
+        return true;
+      }
+      if validate_external_url(url.as_str()).is_ok() {
+        let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
+      }
+      false
+    })
+    .on_new_window(move |url, _features| {
+      if validate_external_url(url.as_str()).is_ok() {
+        let _ = popup_handle.opener().open_url(url.as_str(), None::<&str>);
+      }
+      NewWindowResponse::Deny
+    });
+  match builder.build() {
     Ok(window) => {
       let _ = window.show();
       let _ = window.set_focus();
@@ -803,5 +869,69 @@ mod tests {
     assert_eq!(cleared[0].state, super::ActivityState::Idle);
     assert_eq!(cleared[0].room, local.room);
     assert!(cache.snapshot_at(after_ttl).is_empty());
+  }
+
+  #[test]
+  fn manager_window_stays_on_its_own_page() {
+    let dev = tauri::Url::parse("http://localhost:5173").unwrap();
+    for ok in [
+      "tauri://localhost/manager.html",
+      "http://tauri.localhost/manager.html",
+      "https://tauri.localhost/manager.html",
+    ] {
+      assert!(super::is_manager_url(&tauri::Url::parse(ok).unwrap(), None), "{ok}");
+    }
+    let dev_page = tauri::Url::parse("http://localhost:5173/manager.html").unwrap();
+    assert!(super::is_manager_url(&dev_page, Some(&dev)));
+    assert!(!super::is_manager_url(&dev_page, None));
+
+    for bad in [
+      "tauri://localhost/index.html",
+      "http://localhost:5173/",
+      "http://localhost:3000/manager.html",
+      "http://localhost:3000/",
+      "https://localhost:5173/manager.html",
+      "http://tauri.localhost:8080/manager.html",
+      "http://user@tauri.localhost/manager.html",
+      "https://tmgr.dev/tmgrdev/tasks/11541",
+      "https://www.youtube.com/embed/dQw4w9WgXcQ",
+      "about:blank",
+      "data:text/html,hi",
+    ] {
+      assert!(!super::is_manager_url(&tauri::Url::parse(bad).unwrap(), Some(&dev)), "{bad}");
+    }
+  }
+
+  #[test]
+  fn external_url_allowlist_accepts_only_http_https_and_mailto() {
+    for ok in [
+      "https://example.com/a?b=1#c",
+      "http://localhost:3000/dashboard",
+      "https://tmgr.dev/tmgrdev/tasks/11541",
+      "mailto:team@tmgr.dev",
+      "mailto:?subject=Hello",
+    ] {
+      assert!(super::validate_external_url(ok).is_ok(), "{ok}");
+    }
+    for bad in [
+      "",
+      "   ",
+      "mailto:",
+      "mailto:?",
+      "mailto:?#fragment",
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "file:///etc/passwd",
+      "tmgr://task/11541",
+      "tel:+1234567890",
+      "ssh://host",
+      "/relative/path",
+      "#anchor",
+      "http://",
+    ] {
+      assert!(super::validate_external_url(bad).is_err(), "{bad}");
+    }
+    let too_long = format!("https://example.com/{}", "a".repeat(super::MAX_EXTERNAL_URL));
+    assert!(super::validate_external_url(&too_long).is_err());
   }
 }

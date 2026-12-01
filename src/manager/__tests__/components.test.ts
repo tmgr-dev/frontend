@@ -1081,6 +1081,77 @@ describe('MessageBubble copy buttons', () => {
 		expect(onCopy).toHaveBeenCalledWith('hello **world**');
 		mounted.unmount();
 	});
+
+	it.each(['owner', 'manager'] as const)(
+		'opens clicked external links in %s messages via manager_open_external_url and prevents navigation',
+		async (kind) => {
+			const { invoke } = jest.requireMock('@tauri-apps/api/core') as {
+				invoke: jest.Mock;
+			};
+			invoke.mockReset();
+			invoke.mockResolvedValue(undefined);
+			const m = msg({
+				id: `link-${kind}`,
+				author: { kind, id: kind === 'owner' ? 'me' : 'mgr' },
+				body_md:
+					'[app](http://localhost:3000/x) [task](https://tmgr.dev/tmgrdev/tasks/11541) [mail](mailto:hi@tmgr.dev)',
+			});
+			const mounted = mountDom('MessageBubble', {
+				message: m,
+				html: renderBody(m.body_md),
+			});
+			const links = Array.from(
+				mounted.el.querySelectorAll<HTMLAnchorElement>('.txt a[href]'),
+			);
+			expect(links).toHaveLength(3);
+			for (const a of links) {
+				const ev = new MouseEvent('click', { bubbles: true, cancelable: true });
+				a.dispatchEvent(ev);
+				expect(ev.defaultPrevented).toBe(true);
+			}
+			await flushMicrotasks();
+			expect(invoke).toHaveBeenCalledWith('manager_open_external_url', {
+				url: 'http://localhost:3000/x',
+			});
+			expect(invoke).toHaveBeenCalledWith('manager_open_external_url', {
+				url: 'https://tmgr.dev/tmgrdev/tasks/11541',
+			});
+			expect(invoke).toHaveBeenCalledWith('manager_open_external_url', {
+				url: 'mailto:hi@tmgr.dev',
+			});
+			mounted.unmount();
+		},
+	);
+
+	it('prevents navigation without calling manager_open_external_url for relative or unsafe links', async () => {
+		const { invoke } = jest.requireMock('@tauri-apps/api/core') as {
+			invoke: jest.Mock;
+		};
+		invoke.mockReset();
+		const m = msg({
+			id: 'link-non-ext',
+			body_md: '[rel](/settings) [chip](tmgr://task/11541)',
+		});
+		const mounted = mountDom('MessageBubble', {
+			message: m,
+			html: renderBody(m.body_md),
+		});
+		const links = Array.from(
+			mounted.el.querySelectorAll<HTMLAnchorElement>('.txt a[href]'),
+		);
+		expect(links.length).toBeGreaterThanOrEqual(2);
+		for (const a of links) {
+			const ev = new MouseEvent('click', { bubbles: true, cancelable: true });
+			a.dispatchEvent(ev);
+			expect(ev.defaultPrevented).toBe(true);
+		}
+		await flushMicrotasks();
+		expect(invoke).not.toHaveBeenCalledWith(
+			'manager_open_external_url',
+			expect.anything(),
+		);
+		mounted.unmount();
+	});
 });
 
 describe('MessageList inline selection actions', () => {

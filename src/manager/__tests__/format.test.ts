@@ -2,12 +2,14 @@
 import { renderMarkdown } from '@/decisions/markdown';
 import {
 	addCopyButtons,
+	clickedExternalLink,
 	copyBlockText,
 	copyText,
 	flashCopied,
 	formatCtx,
 	formatTime,
 	groupMessages,
+	isExternalUrl,
 	quotePreview,
 	renderBody,
 	shownKind,
@@ -342,5 +344,84 @@ describe('flashCopied', () => {
 		expect(btn.textContent).toBe('Copy');
 		expect(btn.getAttribute('aria-label')).toBe('Copy');
 		root.remove();
+	});
+});
+
+describe('isExternalUrl and clickedExternalLink', () => {
+	it('accepts http, https, and mailto URLs and rejects unsafe or relative schemes', () => {
+		for (const ok of [
+			'https://example.com/a?b=1#c',
+			'http://localhost:3000/dashboard',
+			'https://tmgr.dev/tmgrdev/tasks/11541',
+			'mailto:hi@tmgr.dev',
+			'mailto:?subject=Hi',
+		]) {
+			expect(isExternalUrl(ok)).toBe(true);
+		}
+		for (const bad of [
+			'',
+			'   ',
+			'mailto:',
+			'mailto:?',
+			'mailto:?#fragment',
+			'javascript:alert(1)',
+			'data:text/html,hi',
+			'file:///etc/passwd',
+			'tmgr://task/11541',
+			'tel:+1234567890',
+			'/relative/path',
+			'#anchor',
+		]) {
+			expect(isExternalUrl(bad)).toBe(false);
+		}
+	});
+
+	it('extracts href from nested elements and prevents navigation for all links', () => {
+		const root = document.createElement('div');
+		root.innerHTML =
+			'<a href="https://example.com/y"><code>code</code></a>' +
+			'<a href="/internal">rel</a>' +
+			'<a href="javascript:alert(1)">bad</a>' +
+			'<span>plain</span>';
+
+		const codeEvent = new MouseEvent('click', {
+			bubbles: true,
+			cancelable: true,
+		});
+		Object.defineProperty(codeEvent, 'target', {
+			value: root.querySelector('code'),
+		});
+		expect(clickedExternalLink(codeEvent)).toBe('https://example.com/y');
+		expect(codeEvent.defaultPrevented).toBe(true);
+
+		const relEvent = new MouseEvent('click', {
+			bubbles: true,
+			cancelable: true,
+		});
+		Object.defineProperty(relEvent, 'target', {
+			value: root.querySelector('a[href="/internal"]'),
+		});
+		expect(clickedExternalLink(relEvent)).toBeNull();
+		expect(relEvent.defaultPrevented).toBe(true);
+
+		const badEvent = new MouseEvent('click', {
+			bubbles: true,
+			cancelable: true,
+		});
+		Object.defineProperty(badEvent, 'target', {
+			value: root.querySelector('a[href^="javascript:"]'),
+		});
+		expect(clickedExternalLink(badEvent)).toBeNull();
+		expect(badEvent.defaultPrevented).toBe(true);
+
+		const plainEvent = new MouseEvent('click', {
+			bubbles: true,
+			cancelable: true,
+		});
+		Object.defineProperty(plainEvent, 'target', {
+			value: root.querySelector('span'),
+		});
+		expect(clickedExternalLink(plainEvent)).toBeNull();
+		expect(plainEvent.defaultPrevented).toBe(false);
 	});
 });

@@ -63,6 +63,7 @@
 		"allow-tts-stop",
 		"allow-manager-remote-policy",
 		"allow-manager-remote-policy-set",
+		"allow-manager-open-external-url",
 		"allow-tts-settings-get",
 		"allow-tts-settings-set",
 		"allow-tts-external-synthesize",

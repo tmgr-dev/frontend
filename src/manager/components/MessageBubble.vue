@@ -17,7 +17,7 @@
 				<SecretDropCard v-if="message.secret_drop" :message="message" />
 				<template v-else>
 					<Attachments :items="message.attachments" />
-					<div v-if="html" class="txt" v-html="html"></div>
+					<div v-if="html" class="txt" v-html="html" @click="onBodyClick"></div>
 					<div v-else class="txt plain">{{ message.body_md }}</div>
 				</template>
 			</div>
@@ -185,6 +185,7 @@
 
 <script lang="ts">
 	import { defineComponent, h, type PropType } from 'vue';
+	import { managerOpenExternalUrl } from '../api';
 	import {
 		canRetry,
 		isQueuedWhy,
@@ -194,6 +195,7 @@
 	} from '../delivery';
 	import {
 		addCopyButtons,
+		clickedExternalLink,
 		copyBlockText,
 		copyText,
 		flashCopied,
@@ -402,11 +404,17 @@
 				speaker.toggle(this.message.id, this.message.body_md);
 			},
 			onBodyClick(e: MouseEvent) {
-				const btn = (e.target as Element).closest<HTMLElement>('.blk-copy');
-				if (!btn) return;
-				void copyText(copyBlockText(btn.parentElement)).then((ok) => {
-					if (ok) flashCopied(btn);
-				});
+				const target = e.target;
+				if (!(target instanceof Element)) return;
+				const btn = target.closest<HTMLElement>('.blk-copy');
+				if (btn) {
+					void copyText(copyBlockText(btn.parentElement)).then((ok) => {
+						if (ok) flashCopied(btn);
+					});
+					return;
+				}
+				const href = clickedExternalLink(e);
+				if (href) void managerOpenExternalUrl(href).catch(() => undefined);
 			},
 			labelOf(m: ChatMessage): string {
 				return authorLabel(
