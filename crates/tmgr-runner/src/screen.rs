@@ -50,6 +50,8 @@ enum ScanEvent {
     Query(Query),
     SyncUpdate(bool),
     HideCursor(bool),
+    Cbt(u16),
+    Cht(u16),
     Ris,
 }
 
@@ -184,6 +186,20 @@ impl Scanner {
     }
 }
 
+fn parse_csi_count(params: &[u8]) -> Option<u16> {
+    if params.len() >= MAX_CSI_LEN || !params.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    if params.is_empty() {
+        return Some(1);
+    }
+    let n = std::str::from_utf8(params)
+        .ok()?
+        .parse::<u16>()
+        .unwrap_or(u16::MAX);
+    Some(n.max(1))
+}
+
 fn classify(params: &[u8], fin: u8, pos: usize, out: &mut Vec<(usize, ScanEvent)>) {
     match (params, fin) {
         (b"6", b'n') => out.push((pos, ScanEvent::Query(Query::Dsr))),
@@ -191,6 +207,16 @@ fn classify(params: &[u8], fin: u8, pos: usize, out: &mut Vec<(usize, ScanEvent)
         (b"" | b"0", b'c') => out.push((pos, ScanEvent::Query(Query::Da1))),
         (b">" | b">0", b'c') => out.push((pos, ScanEvent::Query(Query::Da2))),
         (b"?2026$", b'p') => out.push((pos, ScanEvent::Query(Query::Decrqm2026))),
+        (p, b'Z') => {
+            if let Some(n) = parse_csi_count(p) {
+                out.push((pos, ScanEvent::Cbt(n)));
+            }
+        }
+        (p, b'I') => {
+            if let Some(n) = parse_csi_count(p) {
+                out.push((pos, ScanEvent::Cht(n)));
+            }
+        }
         (p, b'h' | b'l') if p.starts_with(b"?") => {
             let set = fin == b'h';
             for item in p[1..].split(|&b| b == b';') {
@@ -274,6 +300,29 @@ impl ScreenModel {
                         cursor_hidden_opened = false;
                     }
                     cursor_hidden = hidden;
+                }
+                ScanEvent::Cbt(n) => {
+                    let (_, cols) = self.parser.screen().size();
+                    let (_, col) = self.parser.screen().cursor_position();
+                    let col = col.min(cols.saturating_sub(1));
+                    let target = if col == 0 {
+                        0
+                    } else {
+                        let first = ((col - 1) / 8) * 8;
+                        first.saturating_sub((n - 1).saturating_mul(8))
+                    };
+                    let seq = format!("\x1b[{}G", target + 1);
+                    self.parser.process(seq.as_bytes());
+                }
+                ScanEvent::Cht(n) => {
+                    let (_, cols) = self.parser.screen().size();
+                    let (_, col) = self.parser.screen().cursor_position();
+                    let col = col.min(cols.saturating_sub(1));
+                    let target = ((col / 8).saturating_add(n))
+                        .saturating_mul(8)
+                        .min(cols.saturating_sub(1));
+                    let seq = format!("\x1b[{}G", target + 1);
+                    self.parser.process(seq.as_bytes());
                 }
                 ScanEvent::Ris => {
                     self.sync_update = false;
@@ -1123,5 +1172,81 @@ mod tests {
         let f = m.feed(b"\x1b[?2026h\x1b[?25l");
         assert!(f.sync_active && !f.sync_opened);
         assert!(f.cursor_hidden && !f.cursor_hidden_opened);
+    }
+
+    #[test]
+    fn cbt_moves_cursor_back_to_tab_stop_and_prevents_stale_right_tail() {
+        let mut m = ScreenModel::new(10, 80, 100);
+        // Exact agy mid-line Russian edit sequence from live capture:
+        // Prompt has 75 chars (cols 0..75), cursor positioned at col 55.
+        let prefix = "a".repeat(55);
+        let tail = "направо и буквы спра"; // 20 chars -> cols 55..75
+        m.feed(format!("{prefix}{tail}").as_bytes());
+        m.feed(b"\x1b[1;56H"); // 1-based col 56 == 0-based col 55
+        assert_eq!(m.cursor_position(), (0, 55));
+
+        // Event 351: insert 'п', rewrite tail (cursor reaches col 76), then CBT 3 -> col 56.
+        m.feed("\x1b[?25lпнаправо и буквы спра\x1b[3Z\x1b[?25h".as_bytes());
+        assert_eq!(m.cursor_position(), (0, 56));
+
+        // Event 353: next keystroke inserts 'р' at col 56 and rewrites tail with CUB 20.
+        m.feed("\x1b[?25lрнаправо и буквы спра\x1b[20D\x1b[?25h".as_bytes());
+        assert_eq!(m.cursor_position(), (0, 57));
+
+        let snap = m.snapshot(0);
+        let expected = format!("{prefix}пр{tail}");
+        assert_eq!(row_text(&snap, 0).trim_end(), expected);
+    }
+
+    #[test]
+    fn cbt_and_cht_edge_cases_and_bytewise_splits() {
+        // Default/zero/huge counts, pending-wrap, inline following text, and malformed CSI ignored.
+        let mut m = ScreenModel::new(4, 80, 10);
+        m.feed(b"\x1b[1;20H\x1b[Z"); // col 19 -> 16
+        assert_eq!(m.cursor_position(), (0, 16));
+        m.feed(b"\x1b[0Z"); // col 16 -> 8
+        assert_eq!(m.cursor_position(), (0, 8));
+        m.feed(b"\x1b[999999Z"); // clamps to 0
+        assert_eq!(m.cursor_position(), (0, 0));
+        m.feed(b"\x1b[Z"); // stays at 0
+        assert_eq!(m.cursor_position(), (0, 0));
+
+        // CHT forward tab stops
+        m.feed(b"\x1b[I"); // 0 -> 8
+        assert_eq!(m.cursor_position(), (0, 8));
+        m.feed(b"\x1b[2I"); // 8 -> 24
+        assert_eq!(m.cursor_position(), (0, 24));
+        m.feed(b"\x1b[999999I"); // clamps to cols-1 (79)
+        assert_eq!(m.cursor_position(), (0, 79));
+
+        // Pending-wrap at final column (col 80 on 80-col screen) tabs back to col 72.
+        let mut wrap = ScreenModel::new(4, 80, 10);
+        wrap.feed("x".repeat(80).as_bytes());
+        wrap.feed(b"\x1b[Z");
+        assert_eq!(wrap.cursor_position(), (0, 72));
+
+        // Inline text immediately after CBT in same chunk lands at the tab stop, not old col.
+        let mut inline = ScreenModel::new(4, 80, 10);
+        inline.feed(b"0123456789ABCDEF\x1b[Z!");
+        assert_eq!(inline.cursor_position(), (0, 9));
+        assert_eq!(
+            row_text(&inline.snapshot(0), 0).trim_end(),
+            "01234567!9ABCDEF"
+        );
+
+        // Split across every byte boundary produces identical result.
+        let stream = b"0123456789ABCDEF\x1b[2ZXY\x1b[2IZ";
+        let mut whole = ScreenModel::new(4, 80, 10);
+        whole.feed(stream);
+        let mut bytewise = ScreenModel::new(4, 80, 10);
+        for &b in stream {
+            bytewise.feed(&[b]);
+        }
+        assert_eq!(whole.snapshot(0), bytewise.snapshot(0));
+
+        // Malformed / private / multi-param CSI Z or I are ignored.
+        let mut bad = ScreenModel::new(4, 80, 10);
+        bad.feed(b"\x1b[1;20H\x1b[?3Z\x1b[1;2Z\x1b[ 2Z\x1b[?2I\x1b[1;2I");
+        assert_eq!(bad.cursor_position(), (0, 19));
     }
 }
