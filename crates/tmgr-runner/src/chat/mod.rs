@@ -385,6 +385,9 @@ impl Chat {
         checkpoint: Option<(&Path, u64)>,
         now_s: u64,
     ) -> std::io::Result<bool> {
+        if !tmgr_ipc::proto::valid_session_id(session_id) {
+            return Ok(false);
+        }
         self.questions
             .record_batch(session_id, turns, checkpoint, now_s)
     }

@@ -547,9 +547,11 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
                                 "questions: failed to record opencode turn for {}: {e}",
                                 s.id
                             ));
-                            caught_up = false;
-                            stopped = true;
-                            break;
+                            if e.kind() != std::io::ErrorKind::PermissionDenied {
+                                caught_up = false;
+                                stopped = true;
+                                break;
+                            }
                         }
                         if let Some(ms) = ts_ms {
                             known.insert((ms, norm));

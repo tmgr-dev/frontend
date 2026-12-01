@@ -329,7 +329,7 @@ fn backfill(
     } else {
         batch.offset
     };
-    if allow_questions {
+    if allow_questions && trailing_assistant.is_some() {
         let q_turns: Vec<_> = trailing_assistant.into_iter().collect();
         if let Err(e) =
             chat.record_question_batch(&s.id, &q_turns, Some((&t.path, next_offset)), now_s)
@@ -338,7 +338,9 @@ fn backfill(
                 "questions: failed to record backfill for {}: {e}",
                 s.id
             ));
-            return false;
+            if e.kind() != std::io::ErrorKind::PermissionDenied {
+                return false;
+            }
         }
     }
     t.offset = next_offset;
@@ -744,7 +746,7 @@ fn capture_consenting_with_extra(
                     });
                 }
             }
-            if !q_turns.is_empty() || batch.offset != t.offset {
+            if !q_turns.is_empty() {
                 if let Err(e) = chat.record_question_batch(
                     &s.id,
                     &q_turns,
@@ -755,7 +757,9 @@ fn capture_consenting_with_extra(
                         "questions: failed to record batch for {}: {e}",
                         s.id
                     ));
-                    failed = true;
+                    if e.kind() != std::io::ErrorKind::PermissionDenied {
+                        failed = true;
+                    }
                 }
             }
         }

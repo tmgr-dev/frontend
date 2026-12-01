@@ -887,7 +887,9 @@ fn backfill(chat: &Chat, s: &SessionInfo, t: &mut AgyTail, end: u64, now: Instan
                 "questions: failed to record agy backfill for {}: {e}",
                 s.id
             ));
-            return false;
+            if e.kind() != std::io::ErrorKind::PermissionDenied {
+                return false;
+            }
         }
     }
     // Preserve live in-progress tool state if we attached mid-turn, but never replay finished turns.
@@ -1171,7 +1173,9 @@ fn capture_with_clock(
                     "questions: failed to record agy batch for {}: {e}",
                     s.id
                 ));
-                continue;
+                if e.kind() != std::io::ErrorKind::PermissionDenied {
+                    continue;
+                }
             }
         }
         t.meta = next_meta;

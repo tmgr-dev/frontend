@@ -3066,6 +3066,11 @@ mod tests {
     #[test]
     fn question_dismiss_enforces_owner_acl_cross_session_isolation_and_consent() {
         let t = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(
+            t.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
         let rt = runner(t.path());
         let (_d1, s1, _r1) = crate::daemon::tests::lone_session_for("claude-code", 80, 24);
         let (_d2, s2, _r2) = crate::daemon::tests::lone_session_for("agy", 80, 24);
