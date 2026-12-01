@@ -618,6 +618,7 @@ fn chat_validation_rejects_bad_ids_and_rooms() {
     attachments: vec![],
     reply_to: None,
     decision: None,
+    user_turn: false,
     mention: None,
     poll: None,
   };
@@ -741,6 +742,7 @@ fn same_id_msg() -> ChatMessage {
     attachments: vec![],
     reply_to: None,
     decision: None,
+    user_turn: false,
     mention: None,
     poll: None,
   }
@@ -4946,4 +4948,93 @@ fn the_log_drops_oldest_entries_past_the_byte_cap() {
   assert!(json.len() > FILE_LOG_CAP.bytes / 2);
   assert_eq!(log.last().unwrap().msg.id, "fill-016999");
   assert_eq!(serde_json::from_str::<Vec<LogEntry>>(&json).unwrap().len(), log.len());
+}
+
+#[test]
+fn chat_validation_restricts_user_turn_to_session_messages() {
+  let mut m = ChatMessage {
+    v: 1,
+    id: format!("m_{}", "b".repeat(32)),
+    room: RoomRef { kind: RoomKind::Session, machine: "mx_far".into(), session: Some("s1".into()) },
+    author: Author { kind: "session".into(), id: "s1".into(), machine: Some("mx_far".into()), agent: Some("agy".into()) },
+    ts_ms: T0,
+    kind: "text".into(),
+    body_md: "cli-v1.0.205 - поставил".into(),
+    attachments: vec![],
+    reply_to: None,
+    decision: None,
+    user_turn: true,
+    mention: None,
+    poll: None,
+  };
+  assert!(validate_chat(&m).is_ok());
+
+  for bad_author in ["manager", "system", "owner"] {
+    let mut bad = m.clone();
+    bad.author.kind = bad_author.into();
+    assert!(validate_chat(&bad).is_err(), "{bad_author} must not carry user_turn");
+  }
+
+  m.room = room();
+  assert!(validate_chat(&m).is_err(), "manager room must not carry user_turn");
+}
+
+#[test]
+fn runner_user_turn_survives_relay_delivery_and_vault_restart_and_rejects_non_session() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (keychain, tmp) = (Arc::new(MemKeyStore::default()), tempfile::tempdir().unwrap());
+  let a = vault_engine(&fake, &clock, &keychain, tmp.path());
+  a.register().unwrap();
+  let runner = engine_with(&fake, &clock, "Runner 1").with_kind("runner");
+  let code = a.open_join_code().unwrap();
+  runner.join_with_code(&code).unwrap();
+  a.poll_once().unwrap();
+  let rid = my_id(&runner);
+  a.decide_join(&rid, true).unwrap();
+  runner.poll_once().unwrap();
+  a.poll_once().unwrap();
+  let aid = my_id(&a);
+
+  let sess_room = RoomRef { kind: RoomKind::Session, machine: room().machine, session: Some("s1".into()) };
+  let valid = ChatMessage {
+    v: 1,
+    id: format!("m_{}", "c".repeat(32)),
+    room: sess_room.clone(),
+    author: Author { kind: "session".into(), id: "s1".into(), machine: Some(sess_room.machine.clone()), agent: Some("agy".into()) },
+    ts_ms: T0,
+    kind: "text".into(),
+    body_md: "cli-v1.0.205 - поставил".into(),
+    attachments: vec![],
+    reply_to: None,
+    decision: None,
+    user_turn: true,
+    mention: None,
+    poll: None,
+  };
+  let mut forged_mgr = valid.clone();
+  forged_mgr.id = format!("m_{}", "d".repeat(32));
+  forged_mgr.author.kind = "manager".into();
+  let mut forged_sys = valid.clone();
+  forged_sys.id = format!("m_{}", "e".repeat(32));
+  forged_sys.author.kind = "system".into();
+
+  post_chat(&runner, &aid, &valid);
+  post_chat(&runner, &aid, &forged_mgr);
+  post_chat(&runner, &aid, &forged_sys);
+
+  let delivered = a.poll_once().unwrap();
+  assert_eq!(delivered.len(), 1);
+  assert_eq!(delivered[0].id, valid.id);
+  assert!(delivered[0].user_turn);
+
+  a.flush();
+  drop(a);
+
+  let reopened = vault_engine(&fake, &clock, &keychain, tmp.path());
+  let hist = reopened.history(&HistoryParams { room: sess_room.clone(), before: None, limit: Some(10) }).unwrap();
+  assert_eq!(hist.len(), 1);
+  assert!(hist[0].user_turn);
+  let hits = reopened.search(&SearchParams { query: "поставил".into(), room: Some(sess_room), limit: Some(10) }).unwrap();
+  assert_eq!(hits.len(), 1);
+  assert!(hits[0].user_turn);
 }

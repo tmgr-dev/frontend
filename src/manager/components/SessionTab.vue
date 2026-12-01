@@ -88,6 +88,7 @@
 							m.author,
 							(k: string) => this.$t(k),
 							m.user_turn,
+							m.room.kind,
 						)}: `,
 						text: plainPreview(m.body_md, 90),
 					}));

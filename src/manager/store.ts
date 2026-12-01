@@ -139,6 +139,10 @@ const capCalls = (calls: ToolCall[] | undefined): ToolCall[] =>
 			}))
 		: [];
 
+const isOwnerTurn = (m: ChatMessage): boolean =>
+	m.author.kind === 'owner' ||
+	(m.author.kind === 'session' && m.room.kind === 'session' && !!m.user_turn);
+
 const byTime = (a: ChatMessage, b: ChatMessage) =>
 	a.ts_ms - b.ts_ms || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
@@ -537,7 +541,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			}
 			if (
 				message.kind === 'text' &&
-				!message.user_turn &&
+				!isOwnerTurn(message) &&
 				message.author.kind === message.room.kind
 			) {
 				const seen = lastUsed.get(key);
@@ -556,8 +560,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			}
 			if (
 				key !== store.activeKey &&
-				message.author.kind !== 'owner' &&
-				!message.user_turn &&
+				!isOwnerTurn(message) &&
 				!isMentionStateRow(message)
 			) {
 				store.unreadByRoom[key] = (store.unreadByRoom[key] ?? 0) + 1;
@@ -732,9 +735,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			await store.loadCaps();
 			await api.onMessage((message) =>
 				store.ingest(
-					message.author.kind === 'owner' || message.user_turn
-						? message
-						: { ...message, fresh: true },
+					isOwnerTurn(message) ? message : { ...message, fresh: true },
 				),
 			);
 			await api.onReceipt?.((receipt) => store.ingestReceipt(receipt));

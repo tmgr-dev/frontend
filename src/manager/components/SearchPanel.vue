@@ -170,7 +170,12 @@
 				);
 			},
 			who(hit: ChatMessage): string {
-				return authorLabel(hit.author, (k) => this.$t(k), hit.user_turn);
+				return authorLabel(
+					hit.author,
+					(k) => this.$t(k),
+					hit.user_turn,
+					hit.room.kind,
+				);
 			},
 			parts(hit: ChatMessage) {
 				return highlightParts(

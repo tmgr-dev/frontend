@@ -428,6 +428,9 @@ fn validate_chat(m: &ChatMessage) -> Result<(), String> {
   if m.v != 1 || !id_ok || !room_ok || m.kind.is_empty() || m.author.kind.is_empty() {
     return Err("invalid message".into());
   }
+  if m.user_turn && (m.author.kind != "session" || m.room.kind != RoomKind::Session) {
+    return Err("invalid message".into());
+  }
   if m.body_md.len() > MAX_BODY || m.attachments.len() > MAX_ATTACHMENTS {
     return Err("message is too large".into());
   }
@@ -2119,6 +2122,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         attachments: vec![],
         reply_to: params.reply_to,
         decision: None,
+        user_turn: false,
         mention: None,
         poll: None,
       };

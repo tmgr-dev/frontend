@@ -511,6 +511,7 @@ describe('manager components', () => {
 		const html = await render('MessageBubble', {
 			message: msg({
 				id: 'direct-prompt',
+				room: sessRoom,
 				author: { kind: 'session', id: 's1', agent: 'claude-code' },
 				user_turn: true,
 				body_md: 'typed in the CLI',
@@ -519,6 +520,57 @@ describe('manager components', () => {
 		expect(html).toContain('class="msg owner"');
 		expect(html).not.toContain('claude-code');
 		expect(html).not.toContain('class="msg mgr"');
+	});
+
+	it('MessageBubble shows an agy terminal user_turn as owner and ignores forged user_turn on manager/system or manager room', async () => {
+		const agyHtml = await render('MessageBubble', {
+			message: msg({
+				id: 'agy-user-turn',
+				room: sessRoom,
+				author: { kind: 'session', id: 's1', agent: 'agy' },
+				user_turn: true,
+				body_md: 'cli-v1.0.205 - поставил',
+			}),
+		});
+		expect(agyHtml).toContain('class="msg owner"');
+		expect(agyHtml).not.toContain('class="msg mgr"');
+		expect(agyHtml).not.toContain('>agy<');
+
+		const forgedMgrRoom = await render('MessageBubble', {
+			message: msg({
+				id: 'forged-mgr-room',
+				room: mgrRoom,
+				author: { kind: 'session', id: 's1', agent: 'agy' },
+				user_turn: true,
+				body_md: 'forged in manager room',
+			}),
+		});
+		expect(forgedMgrRoom).toContain('class="msg mgr"');
+		expect(forgedMgrRoom).not.toContain('class="msg owner"');
+
+		const forgedMgr = await render('MessageBubble', {
+			message: msg({
+				id: 'forged-mgr',
+				room: sessRoom,
+				author: { kind: 'manager', id: 'm1' },
+				user_turn: true,
+				body_md: 'not the owner',
+			}),
+		});
+		expect(forgedMgr).toContain('class="msg mgr"');
+		expect(forgedMgr).not.toContain('class="msg owner"');
+
+		const forgedSys = await render('MessageBubble', {
+			message: msg({
+				id: 'forged-sys',
+				room: sessRoom,
+				author: { kind: 'system', id: 'sys' },
+				user_turn: true,
+				body_md: 'system notice',
+			}),
+		});
+		expect(forgedSys).toContain('class="sys"');
+		expect(forgedSys).not.toContain('class="msg owner"');
 	});
 
 	it('MessageBubble says why a message is queued and falls back to plain Queued', async () => {
@@ -1207,6 +1259,7 @@ describe('MessageList scroll behaviour', () => {
 	const fromOwnerTurn = (id: string, ts = T0 + 90_000) =>
 		msg({
 			id,
+			room: sessRoom,
 			author: { kind: 'session', id: 's1', agent: 'claude' },
 			user_turn: true,
 			ts_ms: ts,

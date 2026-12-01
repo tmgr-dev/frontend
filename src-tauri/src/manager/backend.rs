@@ -107,10 +107,21 @@ pub struct ChatMessage {
   pub reply_to: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub decision: Option<DecisionRef>,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub user_turn: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub mention: Option<MentionRef>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub poll: Option<tmgr_ipc::chat::PollMsg>,
+}
+
+impl ChatMessage {
+  pub fn sanitize_user_turn(mut self) -> Self {
+    if self.user_turn && (self.author.kind != "session" || self.room.kind != RoomKind::Session) {
+      self.user_turn = false;
+    }
+    self
+  }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -244,6 +255,7 @@ fn message(n: u64, room: RoomRef, who: Author, body: &str) -> ChatMessage {
     attachments: vec![],
     reply_to: None,
     decision: None,
+    user_turn: false,
     mention: None,
     poll: None,
   }
@@ -534,5 +546,36 @@ mod tests {
     assert_eq!(backend.search(q("TM-1021", None)).unwrap().len(), 1);
     assert!(backend.search(q("editing", Some(manager_room()))).unwrap().is_empty());
     assert!(backend.search(q(" ", None)).unwrap().is_empty());
+  }
+
+  #[test]
+  fn user_turn_round_trips_from_runner_wire_format_and_omits_false() {
+    let wire = tmgr_ipc::chat::ChatMessage {
+      v: tmgr_ipc::chat::CHAT_V,
+      id: format!("m_{}", "a".repeat(32)),
+      room: tmgr_ipc::chat::RoomRef { kind: tmgr_ipc::chat::RoomKind::Session, machine: MACHINE.into(), session: Some("s1".into()) },
+      author: tmgr_ipc::chat::Author { kind: tmgr_ipc::chat::AuthorKind::Session, id: "s1".into(), machine: Some(MACHINE.into()), device: None, agent: Some("agy".into()) },
+      ts_ms: 1_700_000_000_000,
+      kind: tmgr_ipc::chat::MessageKind::Text,
+      body_md: "cli-v1.0.205 - поставил".into(),
+      attachments: vec![],
+      reply_to: None,
+      decision: None,
+      session_meta: None,
+      user_turn: true,
+      mention: None,
+      poll: None,
+    };
+    let json = serde_json::to_value(&wire).unwrap();
+    let decoded: ChatMessage = serde_json::from_value(json).unwrap();
+    assert!(decoded.user_turn);
+    let reencoded = serde_json::to_value(&decoded).unwrap();
+    assert_eq!(reencoded.get("user_turn"), Some(&serde_json::Value::Bool(true)));
+
+    let plain = message(1, manager_room(), author("manager", "m", None), "hi");
+    let plain_json = serde_json::to_value(&plain).unwrap();
+    assert!(plain_json.get("user_turn").is_none());
+    let decoded_plain: ChatMessage = serde_json::from_value(plain_json).unwrap();
+    assert!(!decoded_plain.user_turn);
   }
 }
