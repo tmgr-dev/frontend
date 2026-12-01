@@ -887,7 +887,7 @@ mod tests {
         for (i, screen) in SCREENS.iter().enumerate() {
             let rows: Vec<String> = screen.lines().map(String::from).collect();
             show(&e.s, &rows);
-            assert!(e.s.dialog_open(), "fixture {i}");
+            assert!(e.s.dialog_open_after(""), "fixture {i}");
             assert!(
                 e.s.write_gated(b"hi", Instant::now(), false).is_err(),
                 "fixture {i}"
