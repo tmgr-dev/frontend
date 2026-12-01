@@ -585,6 +585,7 @@ mod tests {
       user_turn: true,
       mention: None,
       poll: None,
+      secret_drop: None,
     };
     let json = serde_json::to_value(&wire).unwrap();
     let decoded: ChatMessage = serde_json::from_value(json).unwrap();
