@@ -504,12 +504,14 @@ struct LearnTrust {
 struct LinkWants {
     bypass: bool,
     no_sandbox: bool,
+    permission_cards: bool,
 }
 
 fn link_wants(req: &RunCreateReq) -> LinkWants {
     LinkWants {
         bypass: req.permission_mode.as_deref() == Some("bypass"),
         no_sandbox: req.no_sandbox.is_some(),
+        permission_cards: req.permission_cards,
     }
 }
 
@@ -523,6 +525,11 @@ fn check_link_privileges(scope: &trust::LinkScope, want: LinkWants) -> Result<()
     if want.no_sandbox && !(scope.remote_control && scope.allow_no_sandbox) {
         return denied(
             "no-sandbox from a link needs `tmgr link scope <leader> --allow-no-sandbox on` on this machine",
+        );
+    }
+    if want.permission_cards && !scope.remote_control {
+        return denied(
+            "permission cards from a link need `tmgr link scope <leader> --remote-control on` on this machine",
         );
     }
     Ok(())
@@ -571,6 +578,7 @@ struct RunExtra {
     fork: Option<ForkSeed>,
     no_sandbox: Option<std::collections::BTreeMap<String, String>>,
     permission_cards: bool,
+    checkpoints: bool,
     team: Option<TeamLink>,
     agent_session_id: Option<String>,
     manager: bool,
@@ -2849,7 +2857,7 @@ fn needs_bypass_flag() -> ApiErr {
 }
 
 fn is_manual_run(client: &str, req: &RunCreateReq) -> bool {
-    client == CLIENT_CLI
+    (client == CLIENT_CLI || (client == CLIENT_DESKTOP && !req.manager))
         && req.origin.is_none()
         && req.start_key.is_none()
         && !req.unattended
@@ -3251,10 +3259,11 @@ impl Runner {
                 }
                 self.check_manager_create(&conn.client, &req)?;
                 let manual = is_manual_run(&conn.client, &req);
-                if req.permission_cards && !manual {
+                let link_cards = conn.client == CLIENT_WORKER && req.origin.is_some();
+                if req.permission_cards && !manual && !link_cards {
                     return Err(api(
                         ErrorCode::Forbidden,
-                        "permission_cards is accepted only for a manual run from the tmgr CLI",
+                        "permission_cards is accepted only for a manual run from the tmgr CLI or desktop app",
                     ));
                 }
                 self.create_run(req, manual).map(|i| to_json(&i))
@@ -4837,6 +4846,7 @@ impl Runner {
             fork,
             no_sandbox: req.no_sandbox.as_ref().map(|n| n.env.clone()),
             permission_cards,
+            checkpoints: req.checkpoints,
             team: req.team.clone(),
             agent_session_id: external.as_ref().filter(|e| !e.fork).map(|e| e.id.clone()),
             handoff_from: req.parent_session.clone().filter(|p| valid_parent(p)),
@@ -5460,6 +5470,20 @@ impl Runner {
                 Ok(())
             })
         };
+        if extra.checkpoints {
+            let store = crate::checkpoint::Store {
+                session: id.to_string(),
+                sdir: sdir.to_path_buf(),
+                cwd: cwd.to_path_buf(),
+                keep: crate::checkpoint::DEFAULT_KEEP,
+            };
+            store.snapshot().map_err(|e| match e {
+                crate::checkpoint::CpError::NotGit(m) | crate::checkpoint::CpError::Refused(m) => {
+                    api(ErrorCode::InvalidParams, m)
+                }
+                crate::checkpoint::CpError::Failed(m) => api(ErrorCode::Internal, m),
+            })?;
+        }
         let spawned = shim_cmd.spawn();
         drop(handover);
         let mut child = spawned.map_err(internal)?;
@@ -5528,7 +5552,7 @@ impl Runner {
             env_pass: req.env_pass.clone(),
             boot: restore::boot_marker(),
             no_sandbox: unsandboxed.is_some(),
-            checkpoints: None,
+            checkpoints: extra.checkpoints.then_some(crate::checkpoint::DEFAULT_KEEP),
             permission_cards: extra.permission_cards,
             team: extra.team.clone(),
             agent_session_id: extra.agent_session_id.clone(),
@@ -5542,6 +5566,9 @@ impl Runner {
         };
         write_meta(sdir, &meta);
         let session = self.new_session(meta, matcher, sdir);
+        if extra.checkpoints {
+            session.cp_refresh();
+        }
         if let Some(r) = &extra.resume_of {
             let text = r.text.as_bytes();
             if let Err(e) = write_atomic(&sdir.join(PRIOR_FILE), &text[..text.len().min(PRIOR_CAP)])
@@ -9701,10 +9728,12 @@ mod tests {
     const WANT_BYPASS: LinkWants = LinkWants {
         bypass: true,
         no_sandbox: false,
+        permission_cards: false,
     };
     const WANT_NO_SANDBOX: LinkWants = LinkWants {
         bypass: false,
         no_sandbox: true,
+        permission_cards: false,
     };
 
     #[test]
@@ -9745,6 +9774,7 @@ mod tests {
         let both = LinkWants {
             bypass: true,
             no_sandbox: true,
+            permission_cards: false,
         };
         assert!(check_link_privileges(&scope(true, true, false), both).is_err());
         assert!(check_link_privileges(&scope(true, false, true), both).is_err());

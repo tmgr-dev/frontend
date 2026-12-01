@@ -2934,6 +2934,7 @@ mod tests {
             no_sandbox: None,
             external_resume: None,
             permission_cards: false,
+            checkpoints: false,
         }
     }
 

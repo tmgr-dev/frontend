@@ -85,6 +85,11 @@ impl std::fmt::Debug for FollowerPin {
 pub struct HostScope {
     pub repos: Vec<String>,
     pub agents: Vec<String>,
+    pub remote_control: Option<bool>,
+    pub allow_bypass: Option<bool>,
+    pub allow_no_sandbox: Option<bool>,
+    pub supports_permission_cards: bool,
+    pub supports_checkpoints: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -450,32 +455,52 @@ impl NewSession {
     }
 
     fn remote_kinds(&self, link: &str) -> Vec<KindOpt> {
-        let agents = self
+        let mut kinds: Vec<KindOpt> = self
             .all_kinds
             .iter()
-            .filter(|k| matches!(k.spawn, SpawnKind::Agent { .. }));
-        let Some(scope) = self.scopes.get(link).filter(|s| !s.agents.is_empty()) else {
-            return agents.cloned().collect();
-        };
-        let profile = |k: &KindOpt| match &k.spawn {
-            SpawnKind::Agent { profile } => profile.clone(),
-            _ => String::new(),
-        };
-        let mut kinds: Vec<KindOpt> = agents
-            .filter(|k| scope.agents.contains(&profile(k)))
+            .filter(|k| matches!(k.spawn, SpawnKind::Agent { .. }))
             .cloned()
             .collect();
-        for a in &scope.agents {
-            if !kinds.iter().any(|k| profile(k) == *a) {
-                kinds.push(KindOpt {
-                    id: format!("agent:{a}"),
-                    label: strip_control(a),
-                    spawn: SpawnKind::Agent { profile: a.clone() },
-                    bypass: false,
-                });
+        if let Some(scope) = self.scopes.get(link) {
+            for a in &scope.agents {
+                if !kinds.iter().any(|k| match &k.spawn {
+                    SpawnKind::Agent { profile } => profile == a,
+                    _ => false,
+                }) {
+                    kinds.push(KindOpt {
+                        id: format!("agent:{a}"),
+                        label: strip_control(a),
+                        spawn: SpawnKind::Agent { profile: a.clone() },
+                        bypass: false,
+                    });
+                }
             }
         }
         kinds
+    }
+
+    pub fn remote_agent_disallowed(&self) -> Option<String> {
+        let link = self.remote()?;
+        let scope = self.scopes.get(link)?;
+        let selected = match self.kinds.get(self.kind).map(|k| &k.spawn) {
+            Some(SpawnKind::Agent { profile }) => profile.as_str(),
+            _ => return None,
+        };
+        let host = strip_control(&sanitize_text(link));
+        if scope.agents.is_empty() {
+            return Some(format!(
+                "{host}'s link scope allows no agents — on {host} run: tmgr link scope <leader> --agents all"
+            ));
+        }
+        if !scope.agents.iter().any(|a| a == selected) {
+            let mut next = scope.agents.clone();
+            next.push(selected.to_string());
+            let list = strip_control(&next.join(","));
+            return Some(format!(
+                "{selected} is not in {host}'s link scope — on {host} run: tmgr link scope <leader> --agents {list}"
+            ));
+        }
+        None
     }
 
     fn remote_folders(&self, link: &str) -> Option<FolderData> {
@@ -581,6 +606,48 @@ impl NewSession {
     }
 
     fn lock_of(&self, f: NewField) -> Option<String> {
+        if let Some(link) = self.remote() {
+            let host = strip_control(&sanitize_text(link));
+            let scope = self.scopes.get(link);
+            match f {
+                NewField::PermissionCards => {
+                    if let Some(s) = scope {
+                        if !s.supports_permission_cards {
+                            return Some(format!("update tmgr on {host}"));
+                        }
+                        if s.remote_control == Some(false) {
+                            return Some(format!("disabled on {host}"));
+                        }
+                    }
+                    return None;
+                }
+                NewField::Checkpoints => {
+                    if let Some(s) = scope {
+                        if !s.supports_checkpoints {
+                            return Some(format!("update tmgr on {host}"));
+                        }
+                    }
+                    return None;
+                }
+                NewField::Bypass => {
+                    if let Some(s) = scope {
+                        if s.remote_control == Some(false) || s.allow_bypass == Some(false) {
+                            return Some(format!("disabled on {host}"));
+                        }
+                    }
+                }
+                NewField::NoSandbox => {
+                    if let Some(s) = scope {
+                        if s.remote_control == Some(false) || s.allow_no_sandbox == Some(false) {
+                            return Some(format!("disabled on {host}"));
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        } else if !matches!(f, NewField::Bypass | NewField::NoSandbox) {
+            return None;
+        }
         if let Some(reason) = &self.priv_lock {
             return Some(reason.clone());
         }
@@ -616,7 +683,7 @@ impl NewSession {
 
     pub fn task_matches(&self) -> Vec<&TaskOpt> {
         let query = self.task.trim();
-        if query.is_empty() || self.remote().is_some() {
+        if query.is_empty() {
             return Vec::new();
         }
         let mut hits = tmgr_fuzzy::rank(query, self.tasks.iter().collect(), |t| {
@@ -661,9 +728,11 @@ impl NewSession {
                 NewField::Folder,
                 NewField::Task,
                 NewField::Name,
+                NewField::PermissionCards,
                 NewField::Bypass,
                 NewField::NoSandbox,
                 NewField::Where,
+                NewField::Checkpoints,
                 NewField::Start,
             ]);
             return f;
@@ -829,11 +898,11 @@ impl NewSession {
                 self.worktree = !self.worktree;
                 self.clear_error();
             }
-            NewField::Checkpoints => {
+            NewField::Checkpoints if self.lock_of(NewField::Checkpoints).is_none() => {
                 self.checkpoints = !self.checkpoints;
                 self.clear_error();
             }
-            NewField::PermissionCards => {
+            NewField::PermissionCards if self.lock_of(NewField::PermissionCards).is_none() => {
                 self.permission_cards = !self.permission_cards;
                 self.clear_error();
             }
@@ -958,6 +1027,9 @@ impl NewSession {
                 NewField::Kind,
                 "no agent available on that machine".to_string(),
             ))?;
+        if let Some(reason) = self.remote_agent_disallowed() {
+            return Err((NewField::Kind, reason));
+        }
         let name = self.name.trim();
         if name.chars().count() > MAX_NAME {
             return Err((
@@ -968,24 +1040,42 @@ impl NewSession {
         if name.chars().any(char::is_control) {
             return Err((NewField::Name, "name has control characters".into()));
         }
-        let task = self.task.trim();
-        if !task.is_empty() && !looks_like_ref(task) && !is_follower_ref(task) {
-            return Err((
-                NewField::Task,
-                "type w<ws>:<id> for a task on that machine, or a key like TM-12".into(),
-            ));
-        }
+        let raw_task = self.task.trim();
+        let task = if raw_task.is_empty() {
+            None
+        } else if is_follower_ref(raw_task) || looks_like_ref(raw_task) {
+            Some(raw_task.to_string())
+        } else {
+            let hits = self.task_matches();
+            match hits.get(self.task_at.min(hits.len().saturating_sub(1))) {
+                Some(hit) => Some(hit.key.clone()),
+                None => {
+                    return Err((
+                        NewField::Task,
+                        "type w<ws>:<id> for a task on that machine, or a key like TM-12"
+                            .to_string(),
+                    ))
+                }
+            }
+        };
         let bypass = self.bypass && self.lock_of(NewField::Bypass).is_none();
         let no_sandbox = self.no_sandbox && self.lock_of(NewField::NoSandbox).is_none();
+        let permission_cards = self.permission_cards
+            && task.is_none()
+            && self.lock_of(NewField::PermissionCards).is_none();
+        let checkpoints = self
+            .lock_of(NewField::Checkpoints)
+            .is_none()
+            .then_some(self.checkpoints);
         Ok(NewRequest {
             kind: kind.spawn.clone(),
             folder,
             name: (!name.is_empty()).then(|| name.to_string()),
             place: self.place,
-            task: (!task.is_empty()).then(|| task.to_string()),
+            task,
             worktree: false,
-            checkpoints: None,
-            permission_cards: false,
+            checkpoints,
+            permission_cards,
             bypass,
             no_sandbox,
             host: Some(link.to_string()),
@@ -1164,13 +1254,25 @@ fn notes(ns: &NewSession, area_width: u16) -> Notes {
             .map(|t| wrap(&strip_control(&sanitize_text(t)), width, max))
             .unwrap_or_default()
     };
+    let scope_hint = ns
+        .error_hint
+        .is_none()
+        .then(|| ns.remote_agent_disallowed())
+        .flatten();
     Notes {
         remembered: ns
             .remembered_line()
             .map(|t| wrap(&t, width, 2))
             .unwrap_or_default(),
         error: clean(&ns.error, 2),
-        hint: clean(&ns.error_hint, 3),
+        hint: clean(
+            if ns.error_hint.is_some() {
+                &ns.error_hint
+            } else {
+                &scope_hint
+            },
+            3,
+        ),
         help: wrap(footer(ns), width, 3),
     }
 }
@@ -1343,11 +1445,13 @@ fn field_text(ns: &NewSession, f: NewField) -> Option<&str> {
 fn task_hint(ns: &NewSession) -> String {
     let hits = ns.task_matches();
     if ns.remote().is_some() {
-        return if ns.task.trim().is_empty() {
-            "optional, w<ws>:<id> there or a key like TM-12".into()
-        } else {
-            String::new()
-        };
+        let q = ns.task.trim();
+        if q.is_empty() {
+            return "optional, w<ws>:<id> there or a key like TM-12".into();
+        }
+        if is_follower_ref(q) {
+            return String::new();
+        }
     }
     if ns.task.trim().is_empty() {
         return match &ns.task_note {
@@ -1443,7 +1547,12 @@ pub(crate) fn draw_new_session(buf: &mut Buffer, area: Rect, st: &ViewState) {
         let x = value_x(*row);
         let avail = value_avail(*row);
         match f {
-            NewField::Bypass | NewField::NoSandbox if ns.lock_of(*f).is_some() => {
+            NewField::Bypass
+            | NewField::NoSandbox
+            | NewField::PermissionCards
+            | NewField::Checkpoints
+                if ns.lock_of(*f).is_some() =>
+            {
                 let reason = ns.lock_of(*f).unwrap_or_default();
                 put(
                     buf,
@@ -2368,9 +2477,9 @@ impl ViewState {
                     } else if field == NewField::Worktree {
                         ns.worktree = i == 1;
                     } else if field == NewField::Checkpoints {
-                        ns.checkpoints = i == 1;
+                        ns.checkpoints = i == 1 && ns.lock_of(field).is_none();
                     } else if field == NewField::PermissionCards {
-                        ns.permission_cards = i == 1;
+                        ns.permission_cards = i == 1 && ns.lock_of(field).is_none();
                     } else {
                         ns.place = Place::ALL[i];
                     }
@@ -4805,6 +4914,7 @@ mod tests {
             HostScope {
                 repos: repos.iter().map(|s| s.to_string()).collect(),
                 agents: agents.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
             }
         }
 
@@ -4860,12 +4970,7 @@ mod tests {
             let (mut v, _h) = open_with(&["spark"], &[]);
             ns(&mut v).set_host(1);
             let f = fields_of(&mut v);
-            for gone in [
-                NewField::Worktree,
-                NewField::Checkpoints,
-                NewField::PermissionCards,
-                NewField::Command,
-            ] {
+            for gone in [NewField::Worktree, NewField::Command] {
                 assert!(!f.contains(&gone), "{gone:?}");
             }
             for kept in [
@@ -4874,9 +4979,11 @@ mod tests {
                 NewField::Folder,
                 NewField::Task,
                 NewField::Name,
+                NewField::PermissionCards,
                 NewField::Bypass,
                 NewField::NoSandbox,
                 NewField::Where,
+                NewField::Checkpoints,
                 NewField::Start,
             ] {
                 assert!(f.contains(&kept), "{kept:?}");
@@ -4886,7 +4993,7 @@ mod tests {
         }
 
         #[test]
-        fn the_hello_scope_limits_agents_and_the_picker_lists_its_repos() {
+        fn the_hello_scope_flags_disallowed_agents_and_the_picker_lists_its_repos() {
             let (mut v, _h) = open_with(
                 &["spark"],
                 &[(
@@ -4897,7 +5004,12 @@ mod tests {
             ns(&mut v).set_host(1);
             let n = ns(&mut v);
             let ids: Vec<&str> = n.kinds.iter().map(|k| k.id.as_str()).collect();
-            assert_eq!(ids, ["codex", "agent:aider"]);
+            assert_eq!(ids, ["claude", "codex", "agent:aider"]);
+            assert!(n
+                .remote_agent_disallowed()
+                .is_some_and(|m| m.contains("claude") && m.contains("tmgr link scope")));
+            n.kind = 1;
+            assert_eq!(n.remote_agent_disallowed(), None);
             assert_eq!(n.folder, "/srv/app");
             let paths: Vec<String> = n
                 .folders
@@ -4916,6 +5028,61 @@ mod tests {
         }
 
         #[test]
+        fn an_empty_remote_agent_scope_fails_fast_as_deny_all() {
+            let (mut v, _h) = open_with(&["spark"], &[("spark", scope(&["/srv/app"], &[]))]);
+            ns(&mut v).set_host(1);
+            assert!(ns(&mut v)
+                .remote_agent_disallowed()
+                .is_some_and(|m| m.contains("allows no agents") && m.contains("--agents all")));
+            assert!(submit_err(&mut v).contains("allows no agents"));
+        }
+
+        #[test]
+        fn older_followers_lock_approvals_and_rewind_until_updated() {
+            let mut s = scope(&["/srv/app"], &["claude-code"]);
+            s.remote_control = Some(true);
+            s.allow_bypass = Some(false);
+            s.allow_no_sandbox = Some(false);
+            let (mut v, _h) = open_with(&["spark"], &[("spark", s)]);
+            ns(&mut v).set_host(1);
+            let n = ns(&mut v);
+            assert_eq!(
+                n.lock_of(NewField::PermissionCards).as_deref(),
+                Some("update tmgr on spark")
+            );
+            assert_eq!(
+                n.lock_of(NewField::Checkpoints).as_deref(),
+                Some("update tmgr on spark")
+            );
+            assert_eq!(
+                n.lock_of(NewField::Bypass).as_deref(),
+                Some("disabled on spark")
+            );
+            assert_eq!(
+                n.lock_of(NewField::NoSandbox).as_deref(),
+                Some("disabled on spark")
+            );
+        }
+
+        #[test]
+        fn modern_follower_passes_permission_cards_and_checkpoints_on_submit() {
+            let mut s = scope(&["/srv/app"], &["claude"]);
+            s.remote_control = Some(true);
+            s.supports_permission_cards = true;
+            s.supports_checkpoints = true;
+            let (mut v, _h) = open_with(&["spark"], &[("spark", s)]);
+            ns(&mut v).set_host(1);
+            ns(&mut v).permission_cards = true;
+            ns(&mut v).checkpoints = true;
+            ns(&mut v).focus = NewField::Start;
+            let NewEdit::Submit(req) = v.edit_new_session(b"\r") else {
+                panic!("not submitted");
+            };
+            assert!(req.permission_cards);
+            assert_eq!(req.checkpoints, Some(true));
+        }
+
+        #[test]
         fn picking_a_repo_never_asks_for_folder_marks_or_saves_pins() {
             let (mut v, _h) = open_with(&["spark"], &[("spark", scope(&["/srv/app"], &[]))]);
             ns(&mut v).set_host(1);
@@ -4928,7 +5095,10 @@ mod tests {
 
         #[test]
         fn the_request_carries_the_host_and_skips_the_local_checks_and_confirmation() {
-            let (mut v, _h) = open_with(&["spark"], &[("spark", scope(&["/srv/app"], &[]))]);
+            let (mut v, _h) = open_with(
+                &["spark"],
+                &[("spark", scope(&["/srv/app"], &["claude", "codex"]))],
+            );
             ns(&mut v).set_host(1);
             ns(&mut v).folder = "/not/on/this/machine/".into();
             ns(&mut v).task = "TM-12".into();
@@ -5070,7 +5240,7 @@ mod tests {
             assert_eq!(ns(&mut v).remote(), Some("spark"));
             let text = draw(&v, 100, 30);
             assert!(
-                !text.contains("Worktree") && !text.contains("Rewind"),
+                !text.contains("Worktree") && text.contains("Approvals") && text.contains("Rewind"),
                 "{text}"
             );
         }
@@ -5086,8 +5256,26 @@ mod tests {
                     .collect(),
             );
             let n = ns(&mut v);
-            assert_eq!(n.kinds.len(), 1);
+            assert_eq!(n.kinds.len(), 2);
+            assert!(n.remote_agent_disallowed().is_some());
             assert_eq!(n.folder, "/srv/app");
+        }
+
+        #[test]
+        fn remote_task_keys_are_preserved_verbatim_without_leader_catalog_substitution() {
+            let (mut v, _h) =
+                open_with(&["spark"], &[("spark", scope(&["/srv/app"], &["claude"]))]);
+            ns(&mut v).tasks = vec![TaskOpt {
+                key: "LEAD-12".into(),
+                title: "TM-999 leader collision".into(),
+            }];
+            ns(&mut v).set_host(1);
+            ns(&mut v).task = "TM-999".into();
+            ns(&mut v).focus = NewField::Start;
+            let NewEdit::Submit(req) = v.edit_new_session(b"\r") else {
+                panic!("not submitted");
+            };
+            assert_eq!(req.task.as_deref(), Some("TM-999"));
         }
     }
 }

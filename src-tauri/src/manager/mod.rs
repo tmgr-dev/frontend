@@ -711,6 +711,395 @@ fn valid_card_id(id: &str) -> bool {
   id.strip_prefix("card_").is_some_and(|hex| hex.len() == 32 && hex.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SpawnProfile {
+  pub id: String,
+  pub label: String,
+  pub bypass: bool,
+  pub builtin: bool,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagerSpawnReq {
+  pub agent: String,
+  pub machine: String,
+  pub folder: String,
+  #[serde(default)]
+  pub name: String,
+  #[serde(default)]
+  pub task: String,
+  #[serde(default)]
+  pub prompt: String,
+  #[serde(default)]
+  pub model: Option<String>,
+  #[serde(default)]
+  pub no_sandbox: bool,
+  #[serde(default)]
+  pub bypass: bool,
+  #[serde(default)]
+  pub permission_cards: bool,
+  #[serde(default)]
+  pub checkpoints: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ManagerSpawnRes {
+  pub state: String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub session_id: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub card_id: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub warning: Option<String>,
+}
+
+const BUILTIN_SPAWN_PROFILES: [(&str, &str, bool); 6] = [
+  ("claude-code", "Claude Code", true),
+  ("codex", "Codex", true),
+  ("opencode", "opencode", false),
+  ("agy", "Antigravity CLI", true),
+  ("cursor-agent", "Cursor CLI", false),
+  ("aider", "Aider", false),
+];
+
+fn valid_profile_id(id: &str) -> bool {
+  let b = id.as_bytes();
+  (1..=32).contains(&b.len())
+    && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+    && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_')
+}
+
+pub(crate) fn canonical_profile_id(agent: &str) -> &str {
+  match agent.trim() {
+    "claude" => "claude-code",
+    other => other,
+  }
+}
+
+fn user_agents_dir(home: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+  if let Some(dir) = std::env::var_os("TMGR_AGENTS_DIR").filter(|v| !v.is_empty()) {
+    return Some(std::path::PathBuf::from(dir));
+  }
+  if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+    return Some(std::path::PathBuf::from(xdg).join("tmgr").join("agents"));
+  }
+  home.map(|h| h.join(".config").join("tmgr").join("agents"))
+}
+
+fn parse_toml_string_field(text: &str, key: &str) -> Option<String> {
+  let mut in_root = true;
+  for line in text.lines() {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+      continue;
+    }
+    if trimmed.starts_with('[') {
+      in_root = false;
+      continue;
+    }
+    if !in_root {
+      continue;
+    }
+    let Some((k, rest)) = trimmed.split_once('=') else {
+      continue;
+    };
+    if k.trim() != key {
+      continue;
+    }
+    let val = rest.trim();
+    if let Some(inner) = val.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+      return Some(inner.to_owned());
+    }
+    if let Some(inner) = val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+      return Some(inner.to_owned());
+    }
+  }
+  None
+}
+
+fn parse_toml_has_bypass(text: &str) -> bool {
+  let mut in_modes = false;
+  for line in text.lines() {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+      continue;
+    }
+    if trimmed.starts_with('[') {
+      in_modes = trimmed == "[modes]" || trimmed == "[permission_modes]";
+      continue;
+    }
+    if in_modes {
+      if let Some((k, rest)) = trimmed.split_once('=') {
+        if k.trim() == "bypass" && rest.trim().starts_with('[') && !rest.trim().starts_with("[]") {
+          return true;
+        }
+      }
+    }
+  }
+  false
+}
+
+pub(crate) fn load_spawn_profiles(dir: Option<&std::path::Path>) -> Vec<SpawnProfile> {
+  let mut out: Vec<SpawnProfile> = BUILTIN_SPAWN_PROFILES
+    .iter()
+    .map(|(id, label, bypass)| SpawnProfile {
+      id: (*id).to_owned(),
+      label: (*label).to_owned(),
+      bypass: *bypass,
+      builtin: true,
+    })
+    .collect();
+  let Some(dir) = dir else {
+    return out;
+  };
+  let Ok(entries) = std::fs::read_dir(dir) else {
+    return out;
+  };
+  let mut paths: Vec<std::path::PathBuf> = entries
+    .filter_map(Result::ok)
+    .map(|e| e.path())
+    .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("toml"))
+    .take(50)
+    .collect();
+  paths.sort();
+  for path in paths {
+    let Ok(meta) = std::fs::metadata(&path) else { continue };
+    if !meta.is_file() || meta.len() > 64 * 1024 {
+      continue;
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else { continue };
+    let Some(id) = parse_toml_string_field(&text, "id").filter(|id| valid_profile_id(id)) else {
+      continue;
+    };
+    let label = parse_toml_string_field(&text, "name")
+      .map(|s| s.chars().filter(|c| !c.is_control()).take(64).collect::<String>())
+      .filter(|s| !s.trim().is_empty())
+      .unwrap_or_else(|| id.clone());
+    let bypass = parse_toml_has_bypass(&text);
+    if let Some(existing) = out.iter_mut().find(|p| p.id == id) {
+      existing.label = label;
+      existing.bypass = bypass;
+    } else {
+      out.push(SpawnProfile { id, label, bypass, builtin: false });
+    }
+  }
+  out
+}
+
+fn expand_tilde_path(raw: &str, home: Option<&std::path::Path>) -> Result<std::path::PathBuf, String> {
+  let trimmed = raw.trim();
+  if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+    return Err("folder is required".to_owned());
+  }
+  if trimmed == "~" {
+    return home.map(std::path::Path::to_path_buf).ok_or_else(|| "cannot resolve ~ without a home directory".to_owned());
+  }
+  if let Some(rest) = trimmed.strip_prefix("~/") {
+    return home.map(|h| h.join(rest)).ok_or_else(|| "cannot resolve ~ without a home directory".to_owned());
+  }
+  Ok(std::path::PathBuf::from(trimmed))
+}
+
+fn sanitize_single_line(s: &str, max: usize) -> String {
+  s.chars()
+    .map(|c| if c.is_control() { ' ' } else { c })
+    .collect::<String>()
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ")
+    .chars()
+    .take(max)
+    .collect()
+}
+
+pub(crate) fn build_local_run_req(
+  req: &ManagerSpawnReq,
+  home: Option<&std::path::Path>,
+) -> Result<tmgr_ipc::api::RunCreateReq, String> {
+  let profile = canonical_profile_id(&req.agent);
+  if !valid_profile_id(profile) {
+    return Err("invalid agent profile".to_owned());
+  }
+  let expanded = expand_tilde_path(&req.folder, home)?;
+  if !expanded.is_absolute() {
+    return Err("folder must be an absolute path or start with ~".to_owned());
+  }
+  let canon = std::fs::canonicalize(&expanded).map_err(|_| "folder does not exist".to_owned())?;
+  if !canon.is_dir() {
+    return Err("folder is not a directory".to_owned());
+  }
+  let cwd = canon.to_str().ok_or_else(|| "folder path is not valid UTF-8".to_owned())?.to_owned();
+  let task = req.task.trim();
+  if task.chars().count() > 128 || task.chars().any(char::is_control) {
+    return Err("task must be at most 128 printable characters".to_owned());
+  }
+  let raw_name = req.name.trim();
+  if raw_name.chars().count() > 64 || raw_name.chars().any(char::is_control) {
+    return Err("name must be at most 64 printable characters".to_owned());
+  }
+  let name = if !raw_name.is_empty() {
+    Some(raw_name.to_owned())
+  } else if !task.is_empty() {
+    let fallback = sanitize_single_line(task, 64);
+    (!fallback.is_empty()).then_some(fallback)
+  } else {
+    None
+  };
+  let raw_prompt = req.prompt.trim();
+  let prompt = match (task.is_empty(), raw_prompt.is_empty()) {
+    (true, true) => None,
+    (true, false) => Some(raw_prompt.to_owned()),
+    (false, true) => Some(format!("Work on {}", sanitize_single_line(task, 128))),
+    (false, false) => Some(format!("Work on {}\n\n{raw_prompt}", sanitize_single_line(task, 128))),
+  };
+  let model = req
+    .model
+    .as_deref()
+    .map(str::trim)
+    .filter(|m| !m.is_empty() && *m != "default")
+    .map(str::to_owned);
+  if let Some(m) = &model {
+    if m.len() > 128 || m.chars().any(char::is_control) {
+      return Err("invalid model".to_owned());
+    }
+  }
+  Ok(tmgr_ipc::api::RunCreateReq {
+    profile: profile.to_owned(),
+    task: None,
+    cwd,
+    name,
+    model,
+    cols: 120,
+    rows: 32,
+    bundle: None,
+    bundle_sha256: None,
+    cwd_pin: None,
+    origin: None,
+    permission_mode: req.bypass.then(|| "bypass".to_owned()),
+    start_key: None,
+    clone_of: None,
+    clones: Vec::new(),
+    trust_cwd: None,
+    trust_via_repo: None,
+    agent_work: false,
+    cloud: None,
+    unattended: false,
+    exe_pin: None,
+    argv_sha256: None,
+    team: None,
+    parent_session: None,
+    finish_marker: false,
+    no_sandbox: req.no_sandbox.then(tmgr_ipc::api::NoSandbox::default),
+    external_resume: None,
+    permission_cards: req.permission_cards,
+    checkpoints: req.checkpoints,
+    manager: false,
+    prompt,
+    spawn_card: None,
+  })
+}
+
+pub(crate) fn build_remote_spawn_params(req: &ManagerSpawnReq) -> Result<serde_json::Value, String> {
+  let profile = canonical_profile_id(&req.agent);
+  if !BUILTIN_SPAWN_PROFILES.iter().any(|(id, _, _)| *id == profile) {
+    return Err("remote sessions support built-in agents only".to_owned());
+  }
+  if !tmgr_ipc::mgr_rpc::valid_machine_id(&req.machine) {
+    return Err("invalid machine id".to_owned());
+  }
+  let cwd = req.folder.trim();
+  if cwd.is_empty() || cwd.len() > 4096 || cwd.chars().any(char::is_control) {
+    return Err("folder on the remote machine is required".to_owned());
+  }
+  let mut params = serde_json::json!({
+    "machine": req.machine,
+    "profile": profile,
+    "cwd": cwd,
+    "permission_mode": if req.bypass { "bypass" } else { "ask" },
+  });
+  if req.no_sandbox {
+    params["no_sandbox"] = serde_json::json!(true);
+  }
+  if req.permission_cards {
+    params["permission_cards"] = serde_json::json!(true);
+  }
+  if req.checkpoints {
+    params["checkpoints"] = serde_json::json!(true);
+  }
+  if let Some(model) = req.model.as_deref().map(str::trim).filter(|m| !m.is_empty() && *m != "default") {
+    if model.len() > 128 || model.chars().any(char::is_control) {
+      return Err("invalid model".to_owned());
+    }
+    params["model"] = serde_json::json!(model);
+  }
+  let name = req.name.trim();
+  if !name.is_empty() {
+    if name.chars().count() > 64 || name.chars().any(char::is_control) {
+      return Err("name must be at most 64 printable characters".to_owned());
+    }
+    params["name"] = serde_json::json!(name);
+  }
+  let task = req.task.trim();
+  if !task.is_empty() {
+    if task.chars().count() > 128 || task.chars().any(char::is_control) {
+      return Err("task must be at most 128 printable characters".to_owned());
+    }
+    params["task"] = serde_json::json!(task);
+  }
+  let prompt = req.prompt.trim();
+  if !prompt.is_empty() {
+    if prompt.len() > tmgr_ipc::manager::limits::REMOTE_PROMPT_MAX {
+      return Err("prompt is too long for a remote session".to_owned());
+    }
+    if !tmgr_ipc::manager::remote_prompt_ok(prompt) {
+      return Err(tmgr_ipc::manager::REMOTE_PROMPT_CHARS.to_owned());
+    }
+    params["prompt"] = serde_json::json!(prompt);
+  }
+  Ok(params)
+}
+
+#[tauri::command]
+pub async fn manager_spawn_profiles<R: Runtime>(app: AppHandle<R>) -> Result<Vec<SpawnProfile>, String> {
+  let home = app.path().home_dir().ok();
+  blocking(move || Ok(load_spawn_profiles(user_agents_dir(home.as_deref()).as_deref()))).await
+}
+
+#[tauri::command]
+pub async fn manager_spawn_session<R: Runtime>(
+  window: tauri::WebviewWindow<R>,
+  app: AppHandle<R>,
+  req: ManagerSpawnReq,
+) -> Result<ManagerSpawnRes, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let runner = runner_of(&app)?;
+  let home = app.path().home_dir().ok();
+  let res = blocking(move || {
+    let local_id = local::LocalPort::machine(&local::RunnerLocal::new(Arc::new(runner.clone()))).ok();
+    let is_local = local_id.as_deref() == Some(req.machine.as_str());
+    if is_local {
+      let run_req = build_local_run_req(&req, home.as_deref())?;
+      let params = serde_json::to_value(&run_req).map_err(|e| e.to_string())?;
+      let reply = runner.chat_call(tmgr_ipc::api::method::RUNS_CREATE, params)?;
+      let info: tmgr_ipc::api::SessionInfo = serde_json::from_value(reply).map_err(|e| format!("unexpected runner reply: {e}"))?;
+      Ok(ManagerSpawnRes { state: "started".to_owned(), session_id: Some(info.id), card_id: None, warning: None })
+    } else {
+      let params = build_remote_spawn_params(&req)?;
+      let reply = runner.chat_call(tmgr_ipc::chat::method::PROPOSE_REMOTE_SPAWN, params).map_err(outdated)?;
+      let card_id = reply.get("card_id").and_then(|v| v.as_str()).map(str::to_owned);
+      Ok(ManagerSpawnRes { state: "proposed".to_owned(), session_id: None, card_id, warning: None })
+    }
+  })
+  .await;
+  if res.is_ok() {
+    let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  }
+  res
+}
+
 #[tauri::command]
 pub async fn manager_spawn_card<R: Runtime>(app: AppHandle<R>, card_id: String) -> Result<serde_json::Value, String> {
   if !valid_card_id(&card_id) {
@@ -983,5 +1372,76 @@ mod tests {
     }
     let too_long = format!("https://example.com/{}", "a".repeat(super::MAX_EXTERNAL_URL));
     assert!(super::validate_external_url(&too_long).is_err());
+  }
+
+  #[test]
+  fn load_spawn_profiles_includes_all_builtins_and_valid_user_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+      dir.path().join("custom.toml"),
+      "id = \"my-cli\"\nname = \"My CLI\"\n[modes]\nbypass = [\"--yes\"]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("bad.toml"), "id = \"BAD ID!\"\nname = \"Bad\"\n").unwrap();
+    let list = super::load_spawn_profiles(Some(dir.path()));
+    let ids: Vec<&str> = list.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["claude-code", "codex", "opencode", "agy", "cursor-agent", "aider", "my-cli"]);
+    assert!(list.iter().find(|p| p.id == "agy").unwrap().bypass);
+    assert!(!list.iter().find(|p| p.id == "opencode").unwrap().bypass);
+    let custom = list.iter().find(|p| p.id == "my-cli").unwrap();
+    assert!(!custom.builtin && custom.bypass && custom.label == "My CLI");
+  }
+
+  #[test]
+  fn build_local_run_req_propagates_task_model_and_switches() {
+    let dir = tempfile::tempdir().unwrap();
+    let req = super::ManagerSpawnReq {
+      agent: "claude".into(),
+      machine: "mx_local".into(),
+      folder: dir.path().display().to_string(),
+      name: String::new(),
+      task: "TM-1181".into(),
+      prompt: "fix it".into(),
+      model: Some("claude-sonnet-4".into()),
+      no_sandbox: true,
+      bypass: true,
+      permission_cards: true,
+      checkpoints: true,
+    };
+    let out = super::build_local_run_req(&req, None).unwrap();
+    assert_eq!(out.profile, "claude-code");
+    assert_eq!(out.name.as_deref(), Some("TM-1181"));
+    assert_eq!(out.prompt.as_deref(), Some("Work on TM-1181\n\nfix it"));
+    assert_eq!(out.model.as_deref(), Some("claude-sonnet-4"));
+    assert_eq!(out.permission_mode.as_deref(), Some("bypass"));
+    assert!(out.no_sandbox.is_some());
+    assert!(out.permission_cards);
+  }
+
+  #[test]
+  fn build_remote_spawn_params_restricts_to_builtins_and_forwards_options() {
+    let req = super::ManagerSpawnReq {
+      agent: "agy".into(),
+      machine: "mx_0123456789abcdef".into(),
+      folder: "/srv/repo".into(),
+      name: "remote-agy".into(),
+      task: "TM-1181".into(),
+      prompt: "hello".into(),
+      model: Some("gemini-4-neon-medium".into()),
+      no_sandbox: true,
+      bypass: true,
+      permission_cards: true,
+      checkpoints: true,
+    };
+    let params = super::build_remote_spawn_params(&req).unwrap();
+    assert_eq!(params["profile"], "agy");
+    assert_eq!(params["permission_mode"], "bypass");
+    assert_eq!(params["no_sandbox"], true);
+    assert_eq!(params["model"], "gemini-4-neon-medium");
+    assert_eq!(params["permission_cards"], true);
+    assert_eq!(params["checkpoints"], true);
+
+    let custom = super::ManagerSpawnReq { agent: "my-cli".into(), ..req };
+    assert!(super::build_remote_spawn_params(&custom).is_err());
   }
 }

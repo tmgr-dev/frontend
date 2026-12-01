@@ -316,6 +316,104 @@ impl Runner {
         Ok(serde_json::json!({ "dismissed": dismissed }))
     }
 
+    fn handle_propose_remote_spawn(&self, conn: &Arc<Conn>, p: &Value) -> Result<Value, ApiErr> {
+        if conn.client != CLIENT_CLI && conn.client != CLIENT_DESKTOP {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "remote spawn proposals require the local CLI or desktop app",
+            ));
+        }
+        let obj = p
+            .as_object()
+            .ok_or_else(|| bad("params must be an object".into()))?;
+        let machine = obj
+            .get("machine")
+            .and_then(Value::as_str)
+            .ok_or_else(|| bad("machine is required".into()))?;
+        if !tmgr_ipc::mgr_rpc::valid_machine_id(machine) {
+            return Err(bad("invalid machine id".into()));
+        }
+        if machine == self.chat.machine() {
+            return Err(bad("use local runs.create for this machine".into()));
+        }
+        let profile = obj
+            .get("profile")
+            .and_then(Value::as_str)
+            .ok_or_else(|| bad("profile is required".into()))?;
+        if !crate::manager::SPAWN_PROFILES.contains(&profile) {
+            return Err(bad(
+                "profile must be a built-in claude-code, codex, opencode, agy, cursor-agent or aider"
+                    .into(),
+            ));
+        }
+        let cwd = obj
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 4096)
+            .ok_or_else(|| bad("cwd is required".into()))?;
+        let mut args = serde_json::json!({
+            "profile": profile,
+            "cwd": cwd,
+        });
+        if let Some(mode) = obj.get("permission_mode").and_then(Value::as_str) {
+            if !matches!(mode, "ask" | "accept-edits" | "bypass") {
+                return Err(bad("invalid permission_mode".into()));
+            }
+            args["permission_mode"] = serde_json::json!(mode);
+        }
+        for key in ["no_sandbox", "permission_cards", "checkpoints"] {
+            if let Some(v) = obj.get(key) {
+                let Some(b) = v.as_bool() else {
+                    return Err(bad(format!("{key} must be a boolean")));
+                };
+                if b {
+                    args[key] = serde_json::json!(true);
+                }
+            }
+        }
+        for (key, max) in [
+            ("name", 64usize),
+            ("task", 128usize),
+            ("model", 128usize),
+            ("prompt", tmgr_ipc::manager::limits::REMOTE_PROMPT_MAX),
+        ] {
+            if let Some(v) = obj.get(key) {
+                let Some(s) = v.as_str() else {
+                    return Err(bad(format!("{key} must be a string")));
+                };
+                if !s.is_empty() {
+                    if s.len() > max {
+                        return Err(bad(format!("{key} is too long")));
+                    }
+                    if key == "prompt" && !tmgr_ipc::manager::remote_prompt_ok(s) {
+                        return Err(bad(tmgr_ipc::manager::REMOTE_PROMPT_CHARS.into()));
+                    }
+                    args[key] = serde_json::json!(s);
+                }
+            }
+        }
+        let link = Live {
+            dir: &self.cfg.dir,
+            chat: &self.chat,
+        };
+        crate::manager_remote::ready(&link, machine).map_err(|e| api(ErrorCode::Busy, e))?;
+        let client = self
+            .chat
+            .rpc_client()
+            .ok_or_else(|| api(ErrorCode::Busy, "relay not ready"))?;
+        let res = client
+            .call(
+                machine,
+                tmgr_ipc::mgr_rpc::Op::SpawnChallenge,
+                args,
+                crate::mgr_rpc::relay::REMOTE_CALL_WAIT,
+            )
+            .map_err(|e| api(ErrorCode::Busy, e))?;
+        crate::manager_remote::remote_result(machine, tmgr_ipc::mgr_rpc::Op::SpawnChallenge, res)
+            .map_err(|e| api(ErrorCode::Forbidden, e))
+    }
+
     fn decorate_effort(&self, rooms: &mut [tmgr_ipc::chat::RoomInfo]) {
         for room in rooms {
             if room.agent.as_deref() != Some("codex") {
@@ -992,6 +1090,7 @@ impl Runner {
             chat_method::DISMISS_ALL_QUESTIONS => {
                 self.handle_dismiss_all_questions(conn, params(p)?)
             }
+            chat_method::PROPOSE_REMOTE_SPAWN => self.handle_propose_remote_spawn(conn, p),
             chat_method::RELAY_SELF => {
                 self.chat.relay_self().map(|r| to_json(&r)).ok_or_else(|| {
                     api(

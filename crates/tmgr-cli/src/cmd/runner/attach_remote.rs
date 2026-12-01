@@ -555,6 +555,11 @@ impl Remote {
                     HostScope {
                         repos: s.repos,
                         agents: s.agents,
+                        remote_control: s.remote_control,
+                        allow_bypass: s.allow_bypass,
+                        allow_no_sandbox: s.allow_no_sandbox,
+                        supports_permission_cards: s.supports_permission_cards,
+                        supports_checkpoints: s.supports_checkpoints,
                     },
                 ))
             })

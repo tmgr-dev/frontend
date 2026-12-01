@@ -260,7 +260,14 @@ export interface AuditEntry {
 }
 
 export const SPAWN_AGENTS = ['claude', 'codex', 'opencode', 'agy'] as const;
-export type SpawnAgent = (typeof SPAWN_AGENTS)[number];
+export type SpawnAgent = string;
+
+export interface SpawnProfile {
+	id: string;
+	label: string;
+	bypass: boolean;
+	builtin: boolean;
+}
 
 export interface SpawnRequest {
 	agent: SpawnAgent;
@@ -269,8 +276,18 @@ export interface SpawnRequest {
 	name: string;
 	task: string;
 	prompt: string;
+	model?: string;
 	noSandbox?: boolean;
 	bypass?: boolean;
+	permissionCards?: boolean;
+	checkpoints?: boolean;
+}
+
+export interface SpawnSessionResult {
+	state: 'started' | 'proposed';
+	session_id?: string;
+	card_id?: string;
+	warning?: string;
 }
 
 export const roomKey = (room: RoomRef): string =>

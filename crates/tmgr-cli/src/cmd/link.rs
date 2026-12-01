@@ -243,6 +243,50 @@ fn add(ctx: &Ctx, paths: &Paths, a: &AddArgs) -> Result<Output> {
     ))
 }
 
+fn all_agent_ids() -> Vec<String> {
+    #[cfg(feature = "runner")]
+    {
+        let (set, _) =
+            tmgr_runner::profile::ProfileSet::load(tmgr_runner::profile::user_dir().as_deref());
+        set.list().iter().map(|p| p.id.clone()).collect()
+    }
+    #[cfg(not(feature = "runner"))]
+    {
+        [
+            "claude-code",
+            "codex",
+            "opencode",
+            "agy",
+            "cursor-agent",
+            "aider",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect()
+    }
+}
+
+fn expand_agents(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut loaded: Option<Vec<String>> = None;
+    for entry in raw {
+        for part in entry.split(',') {
+            let trimmed = part.trim();
+            if trimmed.eq_ignore_ascii_case("all") {
+                let installed = loaded.get_or_insert_with(all_agent_ids);
+                for id in installed.iter() {
+                    if !out.contains(id) {
+                        out.push(id.clone());
+                    }
+                }
+            } else if !trimmed.is_empty() && !out.iter().any(|x| x == trimmed) {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+    out
+}
+
 fn scope_json(s: &Scope) -> Value {
     json!({"repos": s.repos, "agents": s.agents, "models": s.models, "max": s.max, "from": s.from, "allow_attach_input": s.allow_attach_input, "remote_control": s.remote_control, "include_bypass": s.include_bypass, "allow_bypass": s.allow_bypass, "allow_no_sandbox": s.allow_no_sandbox, "chat_enroll": s.chat_enroll})
 }
@@ -265,7 +309,7 @@ fn trust(paths: &Paths, a: &TrustArgs) -> Result<Output> {
         jump_for: a.as_jump_for.clone(),
         scope: ScopeInput {
             repos: Some(a.repos.clone()),
-            agents: Some(a.agents.clone()),
+            agents: Some(expand_agents(&a.agents)),
             models: if a.models.is_empty() {
                 None
             } else {
@@ -442,7 +486,7 @@ fn scope(ctx: &Ctx, paths: &Paths, a: &ScopeArgs) -> Result<Output> {
     });
     let input = ScopeInput {
         repos: a.repos.clone(),
-        agents: a.agents.clone(),
+        agents: a.agents.as_deref().map(expand_agents),
         models: a.models.clone(),
         max: a.max,
         from,

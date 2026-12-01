@@ -29,6 +29,7 @@ pub mod method {
     pub const CLEAR_DRAFT: &str = "chat.clear_draft";
     pub const DISMISS_QUESTION: &str = "chat.dismiss_question";
     pub const DISMISS_ALL_QUESTIONS: &str = "chat.dismiss_all_questions";
+    pub const PROPOSE_REMOTE_SPAWN: &str = "chat.propose_remote_spawn";
 }
 
 pub mod limits {

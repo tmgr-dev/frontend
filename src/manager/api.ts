@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { Receipt } from './delivery';
+import { DEFAULT_SPAWN_PROFILES } from './newSession';
 import type {
 	ActivityEvent,
 	AuditEntry,
@@ -23,7 +24,9 @@ import type {
 	SpawnCardStatus,
 	SpawnDecision,
 	SpawnEdit,
+	SpawnProfile,
 	SpawnRequest,
+	SpawnSessionResult,
 	TrustState,
 } from './types';
 
@@ -228,11 +231,20 @@ export const onManagerTrust = (handler: () => void): Promise<UnlistenFn> =>
 // STUB: no backend for the manager audit log yet
 export const managerAudit = async (): Promise<AuditEntry[]> => [];
 
-// STUB: no backend for starting sessions from the Manager window yet
-export const managerSpawnSession = (_req: SpawnRequest): Promise<void> =>
-	Promise.reject(
-		new Error('Starting sessions from the Manager window is not available yet'),
-	);
+export const managerSpawnProfiles = async (): Promise<SpawnProfile[]> => {
+	try {
+		const list = await invoke<SpawnProfile[]>('manager_spawn_profiles');
+		return list && list.length > 0 ? list : DEFAULT_SPAWN_PROFILES;
+	} catch (e) {
+		if (commandMissing(e)) return DEFAULT_SPAWN_PROFILES;
+		throw e;
+	}
+};
+
+export const managerSpawnSession = (
+	req: SpawnRequest,
+): Promise<SpawnSessionResult> =>
+	invoke<SpawnSessionResult>('manager_spawn_session', { req });
 
 export const managerSwitchAgent = (
 	room: RoomRef,

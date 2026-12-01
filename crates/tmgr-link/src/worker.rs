@@ -576,6 +576,7 @@ fn handle(conn: &Conn, state: &mut State, chan: &mut dyn Channel, frame: &[u8]) 
                 "role": "follower",
                 "version": env!("CARGO_PKG_VERSION"),
                 "methods": proto::METHODS,
+                "features": ["permission_cards", "checkpoints"],
             });
             if !conn.hello_only {
                 reply["scope"] = json!({
@@ -583,6 +584,9 @@ fn handle(conn: &Conn, state: &mut State, chan: &mut dyn Channel, frame: &[u8]) 
                     "agents": scope.agents,
                     "max": scope.max,
                     "chat_enroll": scope.chat_enroll,
+                    "remote_control": scope.remote_control,
+                    "allow_bypass": scope.allow_bypass,
+                    "allow_no_sandbox": scope.allow_no_sandbox,
                 });
             }
             if let Ok(Some(own)) = crate::cycle::own_key(conn.paths) {

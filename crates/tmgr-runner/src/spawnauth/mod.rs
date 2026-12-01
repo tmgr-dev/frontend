@@ -387,6 +387,7 @@ mod tests {
             session: None,
             from: None,
             text: None,
+            ..Default::default()
         }
     }
 

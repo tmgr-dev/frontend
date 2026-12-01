@@ -9,7 +9,14 @@ use super::task_lookup::TaskInfo;
 use super::conn::{valid_session_id, write_json, Conn, ConnError, Welcome, UPDATE_RUNNER};
 use super::sanitize;
 
-pub const PROFILES: &[(&str, &str)] = &[("claude-code", "Claude Code"), ("codex", "Codex")];
+pub const PROFILES: &[(&str, &str)] = &[
+  ("claude-code", "Claude Code"),
+  ("codex", "Codex"),
+  ("opencode", "opencode"),
+  ("agy", "Antigravity CLI"),
+  ("cursor-agent", "Cursor CLI"),
+  ("aider", "Aider"),
+];
 const TITLE_MAX: usize = 120;
 const LOGIN_PROBLEM_MAX: usize = 400;
 const NAME_MAX: usize = 120;
@@ -206,7 +213,7 @@ fn create_params(r: &StartRun) -> Result<Value, String> {
     bundle_sha256: Some(r.bundle.sha256.clone()),
     cwd_pin: Some(CwdPin { dev: r.cwd_pin.0, ino: r.cwd_pin.1 }),
     origin: None,
-    permission_mode: None, start_key: None, clone_of: None, trust_cwd: None, trust_via_repo: None, exe_pin: None, argv_sha256: None, agent_work: false, cloud: None, unattended: false, clones: Vec::new(), no_sandbox: None, external_resume: None, permission_cards: false, team: None, finish_marker: false, parent_session: r.parent_session.clone(), manager: false, prompt: None, spawn_card: None,
+    permission_mode: None, start_key: None, clone_of: None, trust_cwd: None, trust_via_repo: None, exe_pin: None, argv_sha256: None, agent_work: false, cloud: None, unattended: false, clones: Vec::new(), no_sandbox: None, external_resume: None, permission_cards: false, checkpoints: false, team: None, finish_marker: false, parent_session: r.parent_session.clone(), manager: false, prompt: None, spawn_card: None,
   };
   serde_json::to_value(&req).map_err(|e| e.to_string())
 }

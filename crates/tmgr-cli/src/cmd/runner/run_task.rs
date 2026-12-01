@@ -357,6 +357,7 @@ fn create_request(
         no_sandbox,
         external_resume: None,
         permission_cards: false,
+        checkpoints: false,
     }
 }
 

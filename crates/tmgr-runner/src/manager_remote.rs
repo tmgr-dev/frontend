@@ -226,8 +226,11 @@ fn spawn_args(host: &dyn Host, a: &Map<String, Value>, claim: bool) -> Result<Va
         "prompt",
         "name",
         "task",
+        "model",
         "permission_mode",
         "no_sandbox",
+        "permission_cards",
+        "checkpoints",
     ];
     if claim {
         keys.push("card_id");
@@ -241,6 +244,7 @@ fn spawn_args(host: &dyn Host, a: &Map<String, Value>, claim: bool) -> Result<Va
         ("prompt", limits::REMOTE_PROMPT_MAX),
         ("name", 64),
         ("task", 128),
+        ("model", 128),
         ("permission_mode", 32),
     ] {
         if a.contains_key(k) {
@@ -255,6 +259,13 @@ fn spawn_args(host: &dyn Host, a: &Map<String, Value>, claim: bool) -> Result<Va
         Some(Value::Bool(true)) if host.unrestricted() => out["no_sandbox"] = json!(true),
         Some(Value::Bool(true)) => return Err(NO_SANDBOX_REFUSED.into()),
         Some(_) => return Err("no_sandbox must be true or false".into()),
+    }
+    for key in ["permission_cards", "checkpoints"] {
+        match a.get(key) {
+            None | Some(Value::Bool(false)) => {}
+            Some(Value::Bool(true)) => out[key] = json!(true),
+            Some(_) => return Err(format!("{key} must be true or false")),
+        }
     }
     if claim {
         out["card_id"] = json!(text(a, "card_id", 128).map_err(|_| {

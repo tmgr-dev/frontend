@@ -507,6 +507,8 @@ pub fn run() {
       manager::tts::external::tts_external_health,
       manager::manager_stop,
       manager::manager_remove,
+      manager::manager_spawn_profiles,
+      manager::manager_spawn_session,
       manager::manager_spawn_card,
       manager::manager_spawn_decide,
       manager::manager_trust_state,

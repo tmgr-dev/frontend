@@ -27,7 +27,14 @@ const PROMPT_WAIT_MS: u64 = 120_000;
 pub const POLL: Duration = Duration::from_millis(100);
 pub const CALL_WAIT: Duration = Duration::from_secs(30);
 pub const SPAWN_WAIT: Duration = Duration::from_secs(60);
-pub const SPAWN_PROFILES: [&str; 4] = ["claude-code", "codex", "opencode", "agy"];
+pub const SPAWN_PROFILES: [&str; 6] = [
+    "claude-code",
+    "codex",
+    "opencode",
+    "agy",
+    "cursor-agent",
+    "aider",
+];
 pub const SPOOL_ENV: &str = "TMGR_MANAGER_SPOOL";
 pub const MANAGER_PROFILES: [&str; 2] = ["claude-code", "codex"];
 
@@ -659,8 +666,11 @@ pub struct SpawnSpec {
     pub profile: String,
     pub cwd: PathBuf,
     pub name: Option<String>,
+    pub model: Option<String>,
     pub mode: String,
     pub no_sandbox: bool,
+    pub permission_cards: bool,
+    pub checkpoints: bool,
     pub parent: Option<String>,
     pub card: Option<String>,
     pub pin: Option<CwdPin>,
@@ -844,6 +854,7 @@ fn action_proposal(host: &dyn Host) -> SpawnProposal {
         session: None,
         from: None,
         text: None,
+        ..Default::default()
     }
 }
 
@@ -1044,8 +1055,11 @@ struct SpawnArgs<'a> {
     dir: TrustedDir,
     prompt: Option<&'a str>,
     name: Option<&'a str>,
+    model: Option<&'a str>,
     mode: &'a str,
     no_sandbox: bool,
+    permission_cards: bool,
+    checkpoints: bool,
     proposal: SpawnProposal,
 }
 
@@ -1087,7 +1101,10 @@ fn spawn_args<'a>(host: &dyn Host, a: &'a Value, signed: bool) -> Result<SpawnAr
     }
     let profile = need(a, "profile", 1, 64)?;
     if !SPAWN_PROFILES.contains(&profile) {
-        return Err("profile must be a built-in claude-code, codex, opencode or agy".into());
+        return Err(
+            "profile must be a built-in claude-code, codex, opencode, agy, cursor-agent or aider"
+                .into(),
+        );
     }
     let cwd = need(a, "cwd", 1, 4096)?;
     let remote = host.remote_caller().is_some();
@@ -1101,10 +1118,21 @@ fn spawn_args<'a>(host: &dyn Host, a: &'a Value, signed: bool) -> Result<SpawnAr
         return Err(REMOTE_PROMPT_CHARS.into());
     }
     let name = text_arg(a, "name", 1, 64)?;
+    let model = text_arg(a, "model", 1, 128)?.filter(|m| *m != "default");
     let task = if signed {
         text_arg(a, "task", 1, 128)?
     } else {
         None
+    };
+    let permission_cards = match a.get("permission_cards") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => return Err("permission_cards must be true or false".into()),
+    };
+    let checkpoints = match a.get("checkpoints") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => return Err("checkpoints must be true or false".into()),
     };
     let mode = text_arg(a, "permission_mode", 1, 32)?.unwrap_or("ask");
     let spawn_mode = match mode {
@@ -1135,6 +1163,9 @@ fn spawn_args<'a>(host: &dyn Host, a: &'a Value, signed: bool) -> Result<SpawnAr
         prompt_sha256: prompt.map(|p| sha256_hex(p.as_bytes())),
         name: name.map(String::from),
         task: task.map(String::from),
+        model: model.map(String::from),
+        permission_cards,
+        checkpoints,
         target_id: host.machine(),
         kind: tmgr_spawn_auth::ProposalKind::Spawn,
         session: None,
@@ -1146,8 +1177,11 @@ fn spawn_args<'a>(host: &dyn Host, a: &'a Value, signed: bool) -> Result<SpawnAr
         dir,
         prompt,
         name,
+        model,
         mode,
         no_sandbox,
+        permission_cards,
+        checkpoints,
         proposal,
     })
 }
@@ -1215,8 +1249,11 @@ fn spawn(host: &dyn Host, st: &State, a: &Value) -> Result<Value, String> {
         profile: args.profile.into(),
         cwd: args.dir.path.clone(),
         name: args.name.map(String::from),
+        model: args.model.map(String::from),
         mode: args.mode.into(),
         no_sandbox: args.no_sandbox,
+        permission_cards: args.permission_cards,
+        checkpoints: args.checkpoints,
         parent: (!remote && host.me() != "-").then(|| host.me().to_string()),
         card: approval.as_ref().map(|s| s.card_id().to_owned()),
         pin: Some(args.dir.pin),

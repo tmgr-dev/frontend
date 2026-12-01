@@ -23,6 +23,7 @@ import {
 	type MentionItem,
 } from './mentions';
 import { CLAUDE_MODEL_LABELS } from './models';
+import { DEFAULT_SPAWN_PROFILES } from './newSession';
 import {
 	appendAutoQuote,
 	canQuoteMessageId,
@@ -49,7 +50,9 @@ import {
 	type RoomRef,
 	type SlashCommand,
 	type SpawnAgent,
+	type SpawnProfile,
 	type SpawnRequest,
+	type SpawnSessionResult,
 	type ToolCall,
 } from './types';
 
@@ -73,7 +76,8 @@ export interface ManagerApi {
 	activitySnapshot?: typeof realApi.managerActivitySnapshot;
 	onReceipt?: typeof realApi.onManagerReceipt;
 	audit: typeof realApi.managerAudit;
-	spawn: typeof realApi.managerSpawnSession;
+	spawn: (req: SpawnRequest) => Promise<SpawnSessionResult | void>;
+	spawnProfiles?: typeof realApi.managerSpawnProfiles;
 	switchAgent: typeof realApi.managerSwitchAgent;
 	stop: typeof realApi.managerStop;
 	remove: typeof realApi.managerRemove;
@@ -102,12 +106,17 @@ export const AGENT_MODELS: Record<SpawnAgent, string[]> = {
 };
 
 const emptyForm = (): SpawnRequest => ({
-	agent: 'claude',
+	agent: 'claude-code',
 	machine: '',
 	folder: '',
 	name: '',
 	task: '',
 	prompt: '',
+	model: '',
+	noSandbox: false,
+	bypass: false,
+	permissionCards: false,
+	checkpoints: false,
 });
 
 export interface FileLike {
@@ -618,6 +627,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			open: false,
 			busy: false,
 			error: '',
+			profiles: [...DEFAULT_SPAWN_PROFILES] as SpawnProfile[],
 			form: emptyForm(),
 		},
 		control: {
@@ -1594,6 +1604,14 @@ export const createManagerStore = (api: ManagerApi) => {
 			};
 			store.newSession.error = '';
 			store.newSession.open = true;
+			if (api.spawnProfiles) {
+				api
+					.spawnProfiles()
+					.then((list) => {
+						if (list && list.length > 0) store.newSession.profiles = list;
+					})
+					.catch(() => undefined);
+			}
 		},
 
 		closeNewSession() {
@@ -1607,8 +1625,21 @@ export const createManagerStore = (api: ManagerApi) => {
 			form.busy = true;
 			form.error = '';
 			try {
-				await api.spawn({ ...form.form, folder: form.form.folder.trim() });
+				const res = await api.spawn({
+					...form.form,
+					folder: form.form.folder.trim(),
+				});
+				const machine = form.form.machine;
 				store.closeNewSession();
+				if (res?.warning) {
+					store.error = res.warning;
+				}
+				if (res?.state === 'proposed') {
+					const mgrKey = roomKey({ kind: 'manager', machine });
+					if (store.rooms.some((r) => roomKey(r.room) === mgrKey)) {
+						await store.select(mgrKey);
+					}
+				}
 			} catch (e) {
 				form.error = errorText(e);
 			} finally {
@@ -1832,6 +1863,7 @@ export const useManagerStore = (): ManagerStore => {
 		onReceipt: realApi.onManagerReceipt,
 		audit: realApi.managerAudit,
 		spawn: realApi.managerSpawnSession,
+		spawnProfiles: realApi.managerSpawnProfiles,
 		switchAgent: realApi.managerSwitchAgent,
 		stop: realApi.managerStop,
 		remove: realApi.managerRemove,
