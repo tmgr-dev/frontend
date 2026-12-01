@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.210
+
+- Manager Chat / Runner: authorize mobile Switch Agent requests over the encrypted relay using P-256 signed `switchok` commands (`tmgr-switch:v1`), durable idempotency/replay ledger, targeted `switch_result` receipts, and `RoomsIndex` switch capability advertisement (#11501). Restart the runner to apply.
+
 ## 1.0.209
 
 - Runner: ignore echoed user input during post-typing dialog detection so messages containing dialog keywords are submitted instead of stuck in the input box (#11540). Restart the runner to apply.
