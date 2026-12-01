@@ -5,7 +5,10 @@ describe('Unicode11Addon', () => {
 		const providers = new Map<string, { wcwidth(codepoint: number): number }>();
 		const fakeTerm = {
 			unicode: {
-				register(provider: { version: string; wcwidth(codepoint: number): number }) {
+				register(provider: {
+					version: string;
+					wcwidth(codepoint: number): number;
+				}) {
 					providers.set(provider.version, provider);
 				},
 			},
