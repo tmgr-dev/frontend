@@ -355,6 +355,7 @@ mod tests {
                 claude: Some(claude),
                 codex: Some(true),
                 agy: None,
+                opencode: None,
             };
             store.change_log_consent(&change, Utc::now()).unwrap();
         };

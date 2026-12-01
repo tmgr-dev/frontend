@@ -269,7 +269,11 @@ fn consent(command: Option<ConsentCommand>) -> Result<Output> {
     let u = Usage::open()?;
     let command = command.unwrap_or(ConsentCommand::Status);
     let state = match command {
-        ConsentCommand::Status | ConsentCommand::AgyAllow | ConsentCommand::AgyDeny => None,
+        ConsentCommand::Status
+        | ConsentCommand::AgyAllow
+        | ConsentCommand::AgyDeny
+        | ConsentCommand::OpencodeAllow
+        | ConsentCommand::OpencodeDeny => None,
         ConsentCommand::Allow => Some(ReadLogs::Granted),
         ConsentCommand::Deny => Some(ReadLogs::Denied),
     };
@@ -278,6 +282,11 @@ fn consent(command: Option<ConsentCommand>) -> Result<Output> {
         agy: match command {
             ConsentCommand::AgyAllow => Some(true),
             ConsentCommand::AgyDeny => Some(false),
+            _ => None,
+        },
+        opencode: match command {
+            ConsentCommand::OpencodeAllow => Some(true),
+            ConsentCommand::OpencodeDeny => Some(false),
             _ => None,
         },
         ..Default::default()
@@ -300,6 +309,7 @@ fn consent(command: Option<ConsentCommand>) -> Result<Output> {
         (c.claude, "Claude Code"),
         (c.codex, "Codex"),
         (c.agy, "Antigravity CLI"),
+        (c.opencode, "OpenCode"),
     ]
     .into_iter()
     .filter_map(|(on, name)| on.then_some(name))
@@ -320,12 +330,18 @@ fn consent(command: Option<ConsentCommand>) -> Result<Output> {
     } else {
         " Antigravity CLI (agy) chat transcript reading is off; run `tmgr usage consent allow` and `tmgr usage consent agy-allow` to enable it."
     });
+    human.push_str(if c.opencode && c.state == ReadLogs::Granted {
+        " OpenCode chat transcript reading is on; `tmgr usage consent opencode-deny` turns it off."
+    } else {
+        " OpenCode chat transcript reading is off; run `tmgr usage consent allow` and `tmgr usage consent opencode-allow` to enable it."
+    });
     Ok(Output::new(
         json!({
             "state": c.state.as_str(),
             "claude": c.claude,
             "codex": c.codex,
             "agy": c.agy,
+            "opencode": c.opencode,
             "decided_at": c.decided_at.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
         }),
         human,

@@ -261,6 +261,10 @@ pub enum ConsentCommand {
     AgyAllow,
     /// Stop reading Antigravity CLI (agy) transcripts for Manager chat
     AgyDeny,
+    /// Opt in to reading OpenCode transcripts for Manager chat
+    OpencodeAllow,
+    /// Stop reading OpenCode transcripts for Manager chat
+    OpencodeDeny,
 }
 
 #[derive(Subcommand)]

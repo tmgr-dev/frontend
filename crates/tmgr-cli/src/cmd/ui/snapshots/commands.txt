@@ -93,6 +93,8 @@ usage consent allow | Usage | -
 usage consent deny | Usage | -
 usage consent agy-allow | Usage | -
 usage consent agy-deny | Usage | -
+usage consent opencode-allow | Usage | -
+usage consent opencode-deny | Usage | -
 usage reset | Usage | -
 usage statusline install | Usage | account, install
 usage statusline uninstall | Usage | account
