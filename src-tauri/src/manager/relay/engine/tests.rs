@@ -4994,6 +4994,7 @@ fn chat_validation_restricts_user_turn_to_session_messages() {
     user_turn: true,
     mention: None,
     poll: None,
+    secret_drop: None,
   };
   assert!(validate_chat(&m).is_ok());
 
@@ -5038,6 +5039,7 @@ fn runner_user_turn_survives_relay_delivery_and_vault_restart_and_rejects_non_se
     user_turn: true,
     mention: None,
     poll: None,
+    secret_drop: None,
   };
   let mut forged_mgr = valid.clone();
   forged_mgr.id = format!("m_{}", "d".repeat(32));
