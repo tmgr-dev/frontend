@@ -235,7 +235,7 @@ pub trait ManagerBackend: Send + Sync {
   }
 }
 
-fn valid_attachment(a: &Attachment) -> Result<(), String> {
+pub(crate) fn valid_attachment(a: &Attachment) -> Result<(), String> {
   let name_ok = !a.name.is_empty() && a.name.len() <= 255 && !a.name.contains(['/', '\\', '\0']);
   let sha_ok = a.sha256.len() == 64 && a.sha256.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
   if !name_ok || a.mime.is_empty() || a.mime.len() > 255 || !sha_ok {

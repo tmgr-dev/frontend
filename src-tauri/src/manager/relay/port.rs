@@ -115,6 +115,9 @@ pub trait RelayPort: Send + Sync {
   fn search(&self, params: &SearchParams) -> Result<Vec<ChatMessage>, String>;
   fn send(&self, params: SendParams) -> Result<ChatMessage, String>;
   fn owns(&self, room: &RoomRef) -> bool;
+  fn blob_put(&self, _room: &RoomRef, _sha256: &str, _bytes: &[u8]) -> Result<(), String> {
+    Err("chat sync is not set up".into())
+  }
   fn is_bound_runner(&self, _machine: &str, _device: &str, _fp: &str) -> bool {
     false
   }

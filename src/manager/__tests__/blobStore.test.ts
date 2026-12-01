@@ -189,19 +189,94 @@ describe('attachment bytes', () => {
 });
 
 describe('attachment gates', () => {
-	it('refuses a room on another machine and keeps the draft', async () => {
-		const t = setup();
+	it('sends files to a room on another machine without the local blob capability', async () => {
+		const t = setup(['chat.v1']);
 		await ready(t, roomKey(FAR));
 		t.store.addAttachment(file('a'));
+		t.store.addAttachment(file('b'));
+		await t.store.send();
+		expect(t.calls).toEqual(['put:sha-a', 'put:sha-b', 'send']);
+		expect(t.putBlob.mock.calls[0][0]).toEqual(FAR);
+		expect(t.send.mock.calls[0][0].attachments?.map((a) => a.sha256)).toEqual([
+			'sha-a',
+			'sha-b',
+		]);
+		expect(t.store.error).toBeNull();
+		expect(t.store.draft.attachments).toEqual([]);
+	});
+
+	it('sends only files to another machine', async () => {
+		const t = setup();
+		await ready(t, roomKey(FAR), '');
+		t.store.addAttachment(file('a'));
+		await t.store.send();
+		expect(t.calls).toEqual(['put:sha-a', 'send']);
+		expect(t.send.mock.calls[0][0].body_md).toBe('');
+	});
+
+	it('accepts 6 MiB for another machine and refuses one byte more with a clear error', async () => {
+		const t = setup();
+		await ready(t, roomKey(FAR));
+		const limit = 6 * 1024 * 1024;
+		t.store.addAttachment({ ...file('edge'), size: limit });
+		expect(t.store.draft.attachments).toHaveLength(1);
+		t.store.addAttachment({ ...file('big'), size: limit + 1 });
+		expect(t.store.draft.attachments).toHaveLength(1);
+		expect(t.store.error).toBe(
+			'big is larger than 6 MiB, the limit for another machine',
+		);
+	});
+
+	it('refuses more than 25 MiB in total for another machine', async () => {
+		const t = setup();
+		await ready(t, roomKey(FAR));
+		const limit = 6 * 1024 * 1024;
+		for (const n of ['a', 'b', 'c', 'd']) {
+			t.store.addAttachment({ ...file(n), size: limit });
+		}
+		expect(t.store.draft.attachments).toHaveLength(4);
+		t.store.addAttachment({ ...file('e'), size: 2 * 1024 * 1024 });
+		expect(t.store.draft.attachments).toHaveLength(4);
+		expect(t.store.error).toBe(
+			'Files for another machine can be at most 25 MiB in total',
+		);
+	});
+
+	it('still allows a large file to a room on this machine', async () => {
+		const t = setup();
+		await ready(t);
+		t.store.addAttachment({ ...file('big'), size: 20 * 1024 * 1024 });
+		expect(t.store.draft.attachments).toHaveLength(1);
+	});
+
+	it('rechecks the limit when the room changed after the file was added', async () => {
+		const t = setup();
+		await ready(t);
+		t.store.addAttachment({ ...file('big'), size: 7 * 1024 * 1024 });
+		t.store.activeKey = roomKey(FAR);
 		await t.store.send();
 		expect(t.store.error).toBe(
-			'Attachments to another machine are not supported yet',
+			'big is larger than 6 MiB, the limit for another machine',
 		);
 		expect(t.putBlob).not.toHaveBeenCalled();
 		expect(t.send).not.toHaveBeenCalled();
 		expect(t.store.draft.text).toBe('look');
 		expect(t.store.draft.attachments).toHaveLength(1);
 		expect(t.store.messagesByRoom[roomKey(FAR)] ?? []).toEqual([]);
+	});
+
+	it('keeps the draft and shows the reason when the other machine refuses the file', async () => {
+		const putBlob = jest.fn(async () => {
+			throw new Error('Update tmgr on that machine to receive files');
+		});
+		const t = setup(BLOB_CAPS, { putBlob });
+		await ready(t, roomKey(FAR));
+		t.store.addAttachment(file('a'));
+		await t.store.send();
+		expect(t.store.error).toBe('Update tmgr on that machine to receive files');
+		expect(t.send).not.toHaveBeenCalled();
+		expect(t.store.draft.text).toBe('look');
+		expect(t.store.draft.attachments).toHaveLength(1);
 	});
 
 	it('refuses a local room whose runner has no blob capability', async () => {
@@ -216,13 +291,28 @@ describe('attachment gates', () => {
 	});
 
 	it.each(['disabled', 'absent'])(
-		'blames the %s runner, not another machine, for a relay-only room',
+		'still sends files to a remote room when the local runner is %s',
 		async (state) => {
 			const t = setup(BLOB_CAPS, {
 				status: jest.fn(async () => ({ state, caps: [] })),
 				caps: undefined,
 			});
 			await ready(t, roomKey(FAR));
+			t.store.addAttachment(file('a'));
+			await t.store.send();
+			expect(t.store.error).toBeNull();
+			expect(t.calls).toEqual(['put:sha-a', 'send']);
+		},
+	);
+
+	it.each(['disabled', 'absent'])(
+		'blames the %s runner when sending files to a local room',
+		async (state) => {
+			const t = setup(BLOB_CAPS, {
+				status: jest.fn(async () => ({ state, caps: [] })),
+				caps: undefined,
+			});
+			await ready(t);
 			t.store.addAttachment(file('a'));
 			await t.store.send();
 			expect(t.store.error).toBe(RUNNER_OFF_TEXT);
@@ -250,7 +340,7 @@ describe('attachment gates', () => {
 		expect(t.calls).toEqual(['put:sha-a', 'send']);
 	});
 
-	it('re-resolves room ownership once the runner is on, so a stale relay-only room is not refused', async () => {
+	it('re-resolves room ownership once the runner is on, so a large file upgrades to the local limit', async () => {
 		const SESS: RoomRef = { kind: 'session', machine: 'mac', session: 's1' };
 		let on = false;
 		const status = jest.fn(async () => ({
@@ -262,27 +352,21 @@ describe('attachment gates', () => {
 			{ room: SESS, title: 'agy', local: on },
 		]);
 		const t = setup(BLOB_CAPS, { status, caps: undefined, rooms });
-		await ready(t, roomKey(SESS));
-		t.store.addAttachment(file('a'));
+		await ready(t, roomKey(MGR));
+		t.store.rooms = [
+			{ room: MGR, title: 'Manager', local: true },
+			{ room: SESS, title: 'agy', local: false },
+		];
+		t.store.addAttachment({ ...file('big'), size: 7 * 1024 * 1024 });
+		t.store.activeKey = roomKey(SESS);
 		await t.store.send();
-		expect(t.store.error).toBe(RUNNER_OFF_TEXT);
+		expect(t.store.error).toBe(
+			'big is larger than 6 MiB, the limit for another machine',
+		);
 		on = true;
 		await t.store.send();
 		expect(t.store.error).toBeNull();
-		expect(t.calls).toEqual(['put:sha-a', 'send']);
-	});
-
-	it('keeps the another-machine refusal when the runner is ready', async () => {
-		const t = setup(BLOB_CAPS, {
-			status: jest.fn(async () => ({ state: 'ready', caps: BLOB_CAPS })),
-			caps: undefined,
-		});
-		await ready(t, roomKey(FAR));
-		t.store.addAttachment(file('a'));
-		await t.store.send();
-		expect(t.store.error).toBe(
-			'Attachments to another machine are not supported yet',
-		);
+		expect(t.calls).toEqual(['put:sha-big', 'send']);
 	});
 
 	it('still sends text to a room on another machine', async () => {
@@ -446,5 +530,23 @@ describe('attachment preview lifecycle', () => {
 			'sha-keep.txt',
 			expect.any(Uint8Array),
 		);
+	});
+
+	it('does not create or leak a preview URL when a remote attachment is rejected for size', async () => {
+		const t = setup();
+		await ready(t, roomKey(FAR));
+		t.store.addAttachment({
+			...file('huge.png'),
+			type: 'image/png',
+			size: 6 * 1024 * 1024 + 1,
+			previewable: true,
+		});
+		expect(t.store.error).toBe(
+			'huge.png is larger than 6 MiB, the limit for another machine',
+		);
+		expect(createSpy).not.toHaveBeenCalled();
+		expect(revokeSpy).not.toHaveBeenCalled();
+		expect(t.store.attachmentPreviews).toEqual({});
+		expect(t.store.draft.attachments).toEqual([]);
 	});
 });
