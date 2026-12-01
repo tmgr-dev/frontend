@@ -90,6 +90,8 @@ usage consent | Usage | -
 usage consent status | Usage | -
 usage consent allow | Usage | -
 usage consent deny | Usage | -
+usage consent agy-allow | Usage | -
+usage consent agy-deny | Usage | -
 usage reset | Usage | -
 usage statusline install | Usage | account, install
 usage statusline uninstall | Usage | account

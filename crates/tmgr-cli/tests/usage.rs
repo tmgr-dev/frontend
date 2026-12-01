@@ -480,6 +480,20 @@ fn without_a_choice_commands_typed_by_hand_still_read_the_logs() {
 }
 
 #[test]
+fn agy_chat_consent_is_explicit_and_can_be_withdrawn_independently() {
+    let u = U::new();
+    u.standard_fixture();
+    assert_eq!(u.json(&["usage", "consent", "allow"])["data"]["agy"], false);
+    let enabled = u.json(&["usage", "consent", "agy-allow"]);
+    assert_eq!(enabled["data"]["state"], "granted");
+    assert_eq!(enabled["data"]["agy"], true);
+    let disabled = u.json(&["usage", "consent", "agy-deny"]);
+    assert_eq!(disabled["data"]["agy"], false);
+    assert_eq!(disabled["data"]["claude"], true);
+    assert_eq!(disabled["data"]["codex"], true);
+}
+
+#[test]
 fn denied_reading_skips_the_scan_with_one_warning_until_allowed() {
     let u = U::new();
     u.standard_fixture();
@@ -539,6 +553,7 @@ fn allow_after_both_tools_were_turned_off_turns_both_on() {
             state: tmgr_usage::consent::ReadLogs::Granted,
             claude: false,
             codex: false,
+            agy: false,
             decided_at: None,
         })
         .unwrap();

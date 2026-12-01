@@ -1,0 +1,1509 @@
+//! Read Antigravity CLI (`agy`) local JSONL transcripts for session & Manager chat.
+//! Binds strictly via the running process's presence lock (or an explicit conversation id),
+//! pins to `transcript_full.jsonl` with `O_NOFOLLOW`, and exposes sanitized tool names only.
+use super::{lock, tail, Chat};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashSet, VecDeque};
+use std::ffi::CString;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use tmgr_ipc::api::{SessionInfo, StateKind};
+use tmgr_ipc::chat::{
+    limits, ActivityState, AuthorKind, ChatActivity, RoomRef, SessionMeta, ToolCall,
+};
+use tmgr_session::tail::{Turn, Usage};
+
+const RESOLVE_EVERY: Duration = Duration::from_secs(30);
+const UNBOUND_RESOLVE_EVERY: Duration = Duration::from_secs(5);
+const FINISHED_ACTIVITY_HOLD: Duration = Duration::from_secs(12);
+const STALE_TURN_TIMEOUT: Duration = Duration::from_secs(30);
+const BACKFILL_BYTES: u64 = 4 << 20;
+const BACKFILL_TURNS: usize = 30;
+const WINDOW: usize = 1 << 20;
+const MAX_LINE: usize = 1 << 20;
+const MAX_USED: usize = 24;
+const MAX_TOOL_NAME: usize = 48;
+const MAX_SUBTREE_PIDS: usize = 32;
+const MAX_SUBTREE_DEPTH: usize = 4;
+
+pub(super) enum AgyEntry {
+    Unbound { resolve_at: Instant },
+    Bound(Box<AgyTail>),
+}
+
+impl AgyEntry {
+    fn resolve_at(&self) -> Instant {
+        match self {
+            AgyEntry::Unbound { resolve_at } => *resolve_at,
+            AgyEntry::Bound(t) => t.resolve_at,
+        }
+    }
+
+    fn set_resolve_at(&mut self, at: Instant) {
+        match self {
+            AgyEntry::Unbound { resolve_at } => *resolve_at = at,
+            AgyEntry::Bound(t) => t.resolve_at = at,
+        }
+    }
+
+    fn bound(&self) -> Option<&AgyTail> {
+        match self {
+            AgyEntry::Bound(t) => Some(t),
+            AgyEntry::Unbound { .. } => None,
+        }
+    }
+
+    fn bound_mut(&mut self) -> Option<&mut AgyTail> {
+        match self {
+            AgyEntry::Bound(t) => Some(t),
+            AgyEntry::Unbound { .. } => None,
+        }
+    }
+}
+
+pub(super) struct AgyTail {
+    path: PathBuf,
+    offset: u64,
+    resolve_at: Instant,
+    meta: SessionMeta,
+    activity: AgyActivity,
+    sent: Option<ChatActivity>,
+    finished_activity_until: Option<Instant>,
+}
+
+#[derive(Clone, Default)]
+struct AgyActivity {
+    seq: u32,
+    calls: Vec<ToolCall>,
+    used: Vec<String>,
+    pending: usize,
+    turn_active: bool,
+    awaiting_new_turn: bool,
+    last_step_at: Option<Instant>,
+    finished: Option<(Vec<String>, Vec<ToolCall>)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    path: PathBuf,
+    offset: u64,
+    child_pid: u32,
+    created_ms: u64,
+    #[serde(default)]
+    backfilled: bool,
+}
+
+fn is_agy(s: &SessionInfo) -> bool {
+    match s.profile.as_deref() {
+        Some("agy") => true,
+        Some(_) => false,
+        None => {
+            s.argv
+                .first()
+                .and_then(|a| Path::new(a).file_name()?.to_str())
+                == Some("agy")
+        }
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    (8..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn sanitize_tool_name(raw: &str) -> String {
+    let name = raw.trim();
+    if !name.is_empty()
+        && name.len() <= MAX_TOOL_NAME
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+    {
+        name.to_owned()
+    } else {
+        "tool".to_owned()
+    }
+}
+
+fn openat_dir(parent: &OwnedFd, name: &str) -> Option<OwnedFd> {
+    let cname = CString::new(name).ok()?;
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `parent` is a valid open directory fd and `cname` is a NUL-terminated string.
+    let fd = unsafe { libc::openat(parent.as_raw_fd(), cname.as_ptr(), flags) };
+    (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn open_dir_root(path: &Path) -> Option<OwnedFd> {
+    let cname = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    // SAFETY: `cname` is a NUL-terminated path string.
+    let fd = unsafe { libc::open(cname.as_ptr(), flags) };
+    (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn open_transcript_under(home: &Path, id: &str) -> Option<File> {
+    if !valid_id(id) {
+        return None;
+    }
+    let mut dir = open_dir_root(home)?;
+    for seg in [
+        ".gemini",
+        "antigravity-cli",
+        "brain",
+        id,
+        ".system_generated",
+        "logs",
+    ] {
+        dir = openat_dir(&dir, seg)?;
+    }
+    let cname = CString::new("transcript_full.jsonl").ok()?;
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `dir` is a valid open directory fd and `cname` is a NUL-terminated filename.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), cname.as_ptr(), flags) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: `fd` is a newly opened owned file descriptor.
+    let file = unsafe { File::from_raw_fd(fd) };
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
+fn transcript_path(home: &Path, id: &str) -> Option<PathBuf> {
+    open_transcript_under(home, id)?;
+    Some(
+        home.join(".gemini")
+            .join("antigravity-cli")
+            .join("brain")
+            .join(id)
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript_full.jsonl"),
+    )
+}
+
+fn open_transcript(path: &Path) -> Option<File> {
+    if path.file_name().and_then(|n| n.to_str()) != Some("transcript_full.jsonl") {
+        return None;
+    }
+    let logs = path.parent()?;
+    let sysgen = logs.parent()?;
+    let conv = sysgen.parent()?;
+    let brain = conv.parent()?;
+    let agy_cli = brain.parent()?;
+    let gemini = agy_cli.parent()?;
+    let home = gemini.parent()?;
+    if logs.file_name().and_then(|n| n.to_str()) != Some("logs")
+        || sysgen.file_name().and_then(|n| n.to_str()) != Some(".system_generated")
+        || brain.file_name().and_then(|n| n.to_str()) != Some("brain")
+        || agy_cli.file_name().and_then(|n| n.to_str()) != Some("antigravity-cli")
+        || gemini.file_name().and_then(|n| n.to_str()) != Some(".gemini")
+    {
+        return None;
+    }
+    let id = conv.file_name().and_then(|n| n.to_str())?;
+    open_transcript_under(home, id)
+}
+
+fn argv_conversation_id(argv: &[String]) -> Option<&str> {
+    let mut iter = argv.iter();
+    while let Some(arg) = iter.next() {
+        if matches!(arg.as_str(), "--conversation" | "--resume" | "-r") {
+            return iter.next().map(String::as_str).filter(|id| valid_id(id));
+        }
+        for prefix in ["--conversation=", "--resume="] {
+            if let Some(val) = arg.strip_prefix(prefix) {
+                if valid_id(val) {
+                    return Some(val);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_lock_id(presence_root: &Path, candidate: &Path) -> Option<String> {
+    let rel = candidate.strip_prefix(presence_root).ok()?;
+    let mut comps = rel.components();
+    let name = comps.next()?.as_os_str().to_str()?;
+    if comps.next().is_some() {
+        return None;
+    }
+    let id = name.strip_suffix(".lock")?;
+    if !valid_id(id) {
+        return None;
+    }
+    let meta = fs::symlink_metadata(candidate).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    Some(id.to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn collect_subtree_pids(root_pid: u32) -> Vec<u32> {
+    let mut pids = vec![root_pid];
+    let mut seen = HashSet::from([root_pid]);
+    let mut queue = VecDeque::from([(root_pid, 0usize)]);
+    while let Some((pid, depth)) = queue.pop_front() {
+        if depth >= MAX_SUBTREE_DEPTH || pids.len() >= MAX_SUBTREE_PIDS {
+            break;
+        }
+        let Ok(out) = std::process::Command::new("/usr/bin/pgrep")
+            .args(["-P", &pid.to_string()])
+            .output()
+        else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        for line in out.stdout.split(|b| *b == b'\n') {
+            if let Ok(text) = std::str::from_utf8(line) {
+                if let Ok(child) = text.trim().parse::<u32>() {
+                    if child != 0 && seen.insert(child) {
+                        pids.push(child);
+                        queue.push_back((child, depth + 1));
+                        if pids.len() >= MAX_SUBTREE_PIDS {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pids
+}
+
+#[cfg(target_os = "macos")]
+fn locate_presence_lock_for_pid(agy_root: &Path, pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let presence_root = fs::canonicalize(agy_root.join("presence")).ok()?;
+    let pids = collect_subtree_pids(pid);
+    let pid_arg = pids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let output = std::process::Command::new("/usr/sbin/lsof")
+        .args(["-b", "-S2", "-p", &pid_arg, "-Fn"])
+        .output()
+        .ok()?;
+    if output.stdout.is_empty() {
+        return None;
+    }
+    let mut ids = HashSet::new();
+    for line in output.stdout.split(|b| *b == b'\n') {
+        let Some(raw) = line.strip_prefix(b"n") else {
+            continue;
+        };
+        let Ok(path_str) = std::str::from_utf8(raw) else {
+            continue;
+        };
+        let candidate = Path::new(path_str);
+        if let Some(id) = extract_lock_id(&presence_root, candidate) {
+            ids.insert(id);
+        } else if let Ok(canon) = fs::canonicalize(candidate) {
+            if let Some(id) = extract_lock_id(&presence_root, &canon) {
+                ids.insert(id);
+            }
+        }
+    }
+    (ids.len() == 1).then(|| ids.into_iter().next().unwrap())
+}
+
+#[cfg(target_os = "linux")]
+fn collect_subtree_pids(root_pid: u32) -> Vec<u32> {
+    let mut pids = vec![root_pid];
+    let mut seen = HashSet::from([root_pid]);
+    let mut queue = VecDeque::from([(root_pid, 0usize)]);
+    while let Some((pid, depth)) = queue.pop_front() {
+        if depth >= MAX_SUBTREE_DEPTH || pids.len() >= MAX_SUBTREE_PIDS {
+            break;
+        }
+        let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else {
+            continue;
+        };
+        for entry in tasks.flatten() {
+            let Ok(raw) = fs::read_to_string(entry.path().join("children")) else {
+                continue;
+            };
+            for tok in raw.split_whitespace() {
+                if let Ok(child) = tok.parse::<u32>() {
+                    if child != 0 && seen.insert(child) {
+                        pids.push(child);
+                        queue.push_back((child, depth + 1));
+                        if pids.len() >= MAX_SUBTREE_PIDS {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pids
+}
+
+#[cfg(target_os = "linux")]
+fn locate_presence_lock_for_pid(agy_root: &Path, pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let presence_root = fs::canonicalize(agy_root.join("presence")).ok()?;
+    let mut ids = HashSet::new();
+    for p in collect_subtree_pids(pid) {
+        let Ok(fds) = fs::read_dir(format!("/proc/{p}/fd")) else {
+            continue;
+        };
+        for entry in fds.flatten() {
+            let Ok(target) = fs::read_link(entry.path()) else {
+                continue;
+            };
+            if let Some(id) = extract_lock_id(&presence_root, &target) {
+                ids.insert(id);
+            } else if let Ok(canon) = fs::canonicalize(&target) {
+                if let Some(id) = extract_lock_id(&presence_root, &canon) {
+                    ids.insert(id);
+                }
+            }
+        }
+    }
+    (ids.len() == 1).then(|| ids.into_iter().next().unwrap())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn locate_presence_lock_for_pid(_agy_root: &Path, _pid: u32) -> Option<String> {
+    None
+}
+
+fn resolve_transcript(s: &SessionInfo, process_home: Option<&Path>) -> Option<PathBuf> {
+    let home = if s.no_sandbox {
+        process_home?.to_path_buf()
+    } else {
+        tmgr_ipc::dirs::homes_dir().ok()?.join(&s.id)
+    };
+    let agy_root = home.join(".gemini").join("antigravity-cli");
+    if let Some(id) = locate_presence_lock_for_pid(&agy_root, s.child_pid) {
+        if let Some(path) = transcript_path(&home, &id) {
+            return Some(path);
+        }
+    }
+    let explicit = s
+        .agent_session_id
+        .as_deref()
+        .filter(|id| valid_id(id))
+        .or_else(|| argv_conversation_id(&s.argv));
+    explicit.and_then(|id| transcript_path(&home, id))
+}
+
+fn state_path(dir: &Path, session: &str) -> PathBuf {
+    dir.join(format!("agy-tail-{session}.json"))
+}
+
+fn load_saved(dir: &Path, session: &str) -> Option<Saved> {
+    serde_json::from_slice(&fs::read(state_path(dir, session)).ok()?).ok()
+}
+
+fn save(dir: &Path, session: &str, s: &SessionInfo, t: &AgyTail) {
+    let saved = Saved {
+        path: t.path.clone(),
+        offset: t.offset,
+        child_pid: s.child_pid,
+        created_ms: s.created_ms,
+        backfilled: true,
+    };
+    let path = state_path(dir, session);
+    let tmp = path.with_extension("json.tmp");
+    let result = (|| -> std::io::Result<()> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&tmp)?;
+        f.write_all(&serde_json::to_vec(&saved).unwrap_or_default())?;
+        fs::rename(&tmp, &path)
+    })();
+    if let Err(e) = result {
+        crate::daemon::log(&format!("chat: agy tail state of {session} not saved: {e}"));
+    }
+}
+
+fn update_meta(meta: &mut SessionMeta, profile: Option<&str>, usage: &Usage) {
+    meta.agent = profile.map(str::to_string).or_else(|| Some("agy".into()));
+    if let Some(model) = usage
+        .model
+        .as_deref()
+        .filter(|m| m.len() <= limits::MAX_MODEL && m.bytes().all(|b| b.is_ascii_graphic()))
+    {
+        meta.model = Some(model.to_string());
+    }
+    if let Some(tokens) = usage.context_tokens {
+        meta.context_tokens = Some(tokens);
+        meta.context_pct = Some(crate::attach::status::ctx_percent(tokens));
+    }
+}
+
+fn finish_turn(state: &mut AgyActivity) {
+    for call in &mut state.calls {
+        call.running = false;
+    }
+    state.pending = 0;
+    state.turn_active = false;
+    state.awaiting_new_turn = false;
+    if !state.used.is_empty() || !state.calls.is_empty() {
+        let used = std::mem::take(&mut state.used);
+        let calls = std::mem::take(&mut state.calls);
+        state.finished = Some((used, calls));
+    }
+}
+
+fn process_line(
+    v: &Value,
+    state: &mut AgyActivity,
+    usage: &mut Usage,
+    now: Instant,
+    end: u64,
+) -> Option<Turn> {
+    let source = v.get("source").and_then(Value::as_str).unwrap_or("");
+    let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
+    let status = v.get("status").and_then(Value::as_str).unwrap_or("");
+    let ts = v
+        .get("created_at")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    match (source, kind) {
+        ("USER_EXPLICIT", "USER_INPUT") => {
+            if status != "DONE" {
+                return None;
+            }
+            state.calls.clear();
+            state.used.clear();
+            state.pending = 0;
+            state.turn_active = false;
+            state.awaiting_new_turn = false;
+            state.finished = None;
+            state.last_step_at = Some(now);
+            let text = v.get("content").and_then(Value::as_str)?.trim();
+            if text.is_empty() {
+                return None;
+            }
+            Some(Turn {
+                user: true,
+                text: text.to_owned(),
+                ts,
+                end,
+            })
+        }
+        ("SYSTEM", "ERROR_MESSAGE") => {
+            finish_turn(state);
+            None
+        }
+        ("SYSTEM", "SYSTEM_MESSAGE") => {
+            if !state.turn_active {
+                state.awaiting_new_turn = true;
+            }
+            None
+        }
+        ("MODEL", "PLANNER_RESPONSE") => {
+            if let Some(model) = v
+                .get("model")
+                .and_then(Value::as_str)
+                .filter(|m| !m.is_empty())
+            {
+                usage.model = Some(model.to_owned());
+            }
+            let tokens = v.get("input_tokens").and_then(Value::as_u64).unwrap_or(0)
+                + v.get("cache_read_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+            if tokens > 0 {
+                usage.context_tokens = Some(tokens);
+            }
+
+            let tool_names: Vec<String> = v
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|tc| tc.get("name").and_then(Value::as_str))
+                        .map(sanitize_tool_name)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            if !tool_names.is_empty() {
+                if !state.turn_active || state.awaiting_new_turn {
+                    state.calls.clear();
+                    state.used.clear();
+                    state.pending = 0;
+                    state.finished = None;
+                    state.awaiting_new_turn = false;
+                }
+                state.turn_active = true;
+                state.last_step_at = Some(now);
+                for name in tool_names {
+                    state.seq = state.seq.wrapping_add(1);
+                    state.calls.push(ToolCall {
+                        n: state.seq,
+                        name: name.clone(),
+                        summary: String::new(),
+                        result: None,
+                        running: true,
+                        error: false,
+                    });
+                    state.used.push(name);
+                    if state.calls.len() > MAX_USED {
+                        state.calls.remove(0);
+                    }
+                    if state.used.len() > MAX_USED {
+                        state.used.remove(0);
+                    }
+                    state.pending += 1;
+                }
+            } else if status == "DONE" {
+                finish_turn(state);
+            }
+
+            if status != "DONE" {
+                return None;
+            }
+            let text = v.get("content").and_then(Value::as_str)?.trim();
+            if text.is_empty() {
+                return None;
+            }
+            Some(Turn {
+                user: false,
+                text: text.to_owned(),
+                ts,
+                end,
+            })
+        }
+        ("MODEL", _) => {
+            state.last_step_at = Some(now);
+            if let Some(call) = state.calls.iter_mut().find(|c| c.running) {
+                // `agy` writes each step once (including backgrounded `RUNNING` commands).
+                call.running = false;
+                call.error = status == "ERROR";
+            }
+            state.pending = state.pending.saturating_sub(1);
+            None
+        }
+        _ => None,
+    }
+}
+
+struct ReadBatch {
+    turns: Vec<Turn>,
+    offset: u64,
+    usage: Usage,
+    eof: bool,
+}
+
+fn read_chunk(
+    path: &Path,
+    offset: u64,
+    window: usize,
+    state: &mut AgyActivity,
+    now: Instant,
+) -> Option<ReadBatch> {
+    let mut f = open_transcript(path)?;
+    let size = f.metadata().ok()?.len();
+    let offset = if offset > size { 0 } else { offset };
+    let mut want = window.max(1);
+    loop {
+        f.seek(SeekFrom::Start(offset)).ok()?;
+        let mut buf = Vec::new();
+        (&mut f).take(want as u64).read_to_end(&mut buf).ok()?;
+        let Some(end) = buf.iter().rposition(|b| *b == b'\n') else {
+            if buf.len() < want || buf.is_empty() {
+                return Some(ReadBatch {
+                    turns: Vec::new(),
+                    offset,
+                    usage: Usage::default(),
+                    eof: true,
+                });
+            }
+            if want <= MAX_LINE {
+                want = MAX_LINE + 1;
+                continue;
+            }
+            let next_offset = offset + buf.len() as u64;
+            return Some(ReadBatch {
+                turns: Vec::new(),
+                offset: next_offset,
+                usage: Usage::default(),
+                eof: next_offset >= size,
+            });
+        };
+        let mut turns = Vec::new();
+        let mut usage = Usage::default();
+        let mut pos = offset;
+        for line in buf[..end].split(|b| *b == b'\n') {
+            pos += line.len() as u64 + 1;
+            if line.is_empty() || line.len() > MAX_LINE {
+                continue;
+            }
+            let Ok(v) = serde_json::from_slice::<Value>(line) else {
+                continue;
+            };
+            if let Some(turn) = process_line(&v, state, &mut usage, now, pos) {
+                turns.push(turn);
+            }
+        }
+        let next_offset = offset + end as u64 + 1;
+        return Some(ReadBatch {
+            turns,
+            offset: next_offset,
+            usage,
+            eof: next_offset >= size,
+        });
+    }
+}
+
+fn backfill_start(path: &Path, end: u64) -> Option<u64> {
+    if end <= BACKFILL_BYTES {
+        return Some(0);
+    }
+    let from = end - BACKFILL_BYTES;
+    let mut f = open_transcript(path)?;
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut buf = Vec::new();
+    f.take(BACKFILL_BYTES).read_to_end(&mut buf).ok()?;
+    Some(match buf.iter().position(|b| *b == b'\n') {
+        Some(i) => from + i as u64 + 1,
+        None => end,
+    })
+}
+
+fn backfill(chat: &Chat, s: &SessionInfo, t: &mut AgyTail, end: u64, now: Instant) -> bool {
+    let room = tail::room_of(chat, s);
+    let Some(start) = backfill_start(&t.path, end) else {
+        return false;
+    };
+    if start >= end {
+        return true;
+    }
+    let window = usize::try_from(end - start).unwrap_or(usize::MAX);
+    let mut scratch = AgyActivity::default();
+    let Some(batch) = read_chunk(&t.path, start, window, &mut scratch, now) else {
+        return false;
+    };
+    update_meta(&mut t.meta, s.profile.as_deref(), &batch.usage);
+    let known: HashSet<String> = chat
+        .history(&room, None, Some(200))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| matches!(m.author.kind, AuthorKind::Session | AuthorKind::Owner))
+        .map(|m| super::normalize(&m.body_md))
+        .collect();
+    let skip = batch.turns.len().saturating_sub(BACKFILL_TURNS);
+    for turn in batch.turns.into_iter().skip(skip) {
+        if known.contains(&super::normalize(&turn.text)) {
+            continue;
+        }
+        if tail::post(chat, &room, s, &t.meta, turn).is_err() {
+            return false;
+        }
+    }
+    // Preserve live in-progress tool state if we attached mid-turn, but never replay finished turns.
+    scratch.finished = None;
+    if !scratch.turn_active {
+        scratch.calls.clear();
+        scratch.used.clear();
+        scratch.pending = 0;
+    }
+    t.activity = scratch;
+    t.offset = batch.offset;
+    true
+}
+
+fn retain_finished_activity(t: &mut AgyTail, event: ChatActivity, now: Instant) -> ChatActivity {
+    let finished =
+        event.state == ActivityState::Idle && (!event.used.is_empty() || !event.calls.is_empty());
+    if finished {
+        t.finished_activity_until = Some(now + FINISHED_ACTIVITY_HOLD);
+        return event;
+    }
+    let blank = event.current.is_none() && event.used.is_empty() && event.calls.is_empty();
+    if blank && t.finished_activity_until.is_some_and(|until| now < until) {
+        if let Some(previous) = t.sent.as_ref().filter(|previous| {
+            previous.state == ActivityState::Idle
+                && (!previous.used.is_empty() || !previous.calls.is_empty())
+        }) {
+            return previous.clone();
+        }
+    }
+    t.finished_activity_until = None;
+    event
+}
+
+fn build_activity(
+    room: &RoomRef,
+    s: &SessionInfo,
+    state: &mut AgyActivity,
+    now: Instant,
+) -> ChatActivity {
+    if state.turn_active
+        && s.state.kind != StateKind::Working
+        && state
+            .last_step_at
+            .is_some_and(|at| now.saturating_duration_since(at) >= STALE_TURN_TIMEOUT)
+    {
+        finish_turn(state);
+    }
+    if let Some((used, calls)) = state.finished.take() {
+        return ChatActivity {
+            v: 1,
+            room: room.clone(),
+            state: ActivityState::Idle,
+            current: None,
+            used,
+            calls,
+        };
+    }
+    if state.turn_active {
+        let current = state
+            .calls
+            .iter()
+            .rev()
+            .find(|c| c.running)
+            .map(|c| c.name.clone());
+        return ChatActivity {
+            v: 1,
+            room: room.clone(),
+            state: ActivityState::Working,
+            current,
+            used: state.used.clone(),
+            calls: state.calls.clone(),
+        };
+    }
+    super::activity::blank_idle(room)
+}
+
+pub(super) fn capture(chat: &Chat, sessions: &[SessionInfo], allowed: bool) {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    capture_with_clock(
+        chat,
+        sessions,
+        allowed,
+        &|s| resolve_transcript(s, home.as_deref()),
+        Instant::now(),
+    );
+}
+
+#[cfg(test)]
+pub(super) fn capture_with(
+    chat: &Chat,
+    sessions: &[SessionInfo],
+    allowed: bool,
+    resolve: &dyn Fn(&SessionInfo) -> Option<PathBuf>,
+) {
+    capture_with_clock(chat, sessions, allowed, resolve, Instant::now());
+}
+
+fn capture_with_clock(
+    chat: &Chat,
+    sessions: &[SessionInfo],
+    allowed: bool,
+    resolve: &dyn Fn(&SessionInfo) -> Option<PathBuf>,
+    now: Instant,
+) {
+    let Some(store) = chat.store.as_ref() else {
+        return;
+    };
+    let dir = store.dir();
+    let mut tails = lock(&chat.agy_tails);
+    if !allowed {
+        for (id, entry) in tails.drain() {
+            let Some(t) = entry.bound() else {
+                continue;
+            };
+            if let Some(s) = sessions.iter().find(|s| s.id == id) {
+                let room = tail::room_of(chat, s);
+                if t.sent
+                    .as_ref()
+                    .is_some_and(|prev| prev != &super::activity::blank_idle(&room))
+                {
+                    chat.retire_activity(&room);
+                }
+            }
+        }
+        return;
+    }
+
+    for s in sessions.iter().filter(|s| is_agy(s)) {
+        let exited = s.state.kind == StateKind::Exited;
+        if exited && tails.get(&s.id).and_then(AgyEntry::bound).is_none() {
+            continue;
+        }
+        let room = tail::room_of(chat, s);
+        if room.validate().is_err() {
+            continue;
+        }
+
+        let due = tails.get(&s.id).is_none_or(|e| e.resolve_at() <= now);
+        if due && !exited {
+            if let Some(path) = resolve(s) {
+                let changed = tails
+                    .get(&s.id)
+                    .and_then(AgyEntry::bound)
+                    .is_none_or(|t| t.path != path);
+                if changed {
+                    if let Some(old) = tails.remove(&s.id).and_then(|e| match e {
+                        AgyEntry::Bound(t) => Some(t),
+                        AgyEntry::Unbound { .. } => None,
+                    }) {
+                        if old
+                            .sent
+                            .as_ref()
+                            .is_some_and(|prev| prev != &super::activity::blank_idle(&room))
+                        {
+                            chat.retire_activity(&room);
+                        }
+                    }
+                    let saved = load_saved(dir, &s.id).filter(|sv| {
+                        sv.path == path
+                            && sv.child_pid == s.child_pid
+                            && sv.created_ms == s.created_ms
+                    });
+                    let (offset, do_backfill) = match saved {
+                        Some(sv) if sv.backfilled => (sv.offset, None),
+                        Some(sv) => (sv.offset, Some(sv.offset)),
+                        None => {
+                            let end = open_transcript(&path)
+                                .and_then(|f| f.metadata().ok())
+                                .map(|m| m.len())
+                                .unwrap_or(0);
+                            (end, Some(end))
+                        }
+                    };
+                    let mut t = AgyTail {
+                        path,
+                        offset,
+                        resolve_at: now + RESOLVE_EVERY,
+                        meta: SessionMeta {
+                            agent: s.profile.clone().or_else(|| Some("agy".into())),
+                            ..SessionMeta::default()
+                        },
+                        activity: AgyActivity::default(),
+                        sent: None,
+                        finished_activity_until: None,
+                    };
+                    if let Some(end) = do_backfill {
+                        if !backfill(chat, s, &mut t, end, now) {
+                            tails.insert(
+                                s.id.clone(),
+                                AgyEntry::Unbound {
+                                    resolve_at: now + UNBOUND_RESOLVE_EVERY,
+                                },
+                            );
+                            continue;
+                        }
+                    }
+                    save(dir, &s.id, s, &t);
+                    tails.insert(s.id.clone(), AgyEntry::Bound(Box::new(t)));
+                } else if let Some(entry) = tails.get_mut(&s.id) {
+                    entry.set_resolve_at(now + RESOLVE_EVERY);
+                }
+            } else {
+                if let Some(AgyEntry::Bound(old)) = tails.remove(&s.id) {
+                    if old
+                        .sent
+                        .as_ref()
+                        .is_some_and(|prev| prev != &super::activity::blank_idle(&room))
+                    {
+                        chat.retire_activity(&room);
+                    }
+                }
+                tails.insert(
+                    s.id.clone(),
+                    AgyEntry::Unbound {
+                        resolve_at: now + UNBOUND_RESOLVE_EVERY,
+                    },
+                );
+            }
+        }
+
+        let Some(t) = tails.get_mut(&s.id).and_then(AgyEntry::bound_mut) else {
+            continue;
+        };
+        let mut next_activity = t.activity.clone();
+        let Some(batch) = read_chunk(&t.path, t.offset, WINDOW, &mut next_activity, now) else {
+            continue;
+        };
+        let mut next_meta = t.meta.clone();
+        update_meta(&mut next_meta, s.profile.as_deref(), &batch.usage);
+        let mut failed = false;
+        for turn in batch.turns {
+            if tail::post(chat, &room, s, &next_meta, turn).is_err() {
+                failed = true;
+                break;
+            }
+        }
+        if failed {
+            continue;
+        }
+        t.meta = next_meta;
+        t.activity = next_activity;
+        if batch.offset != t.offset {
+            t.offset = batch.offset;
+            save(dir, &s.id, s, t);
+        }
+
+        let event = build_activity(&room, s, &mut t.activity, now);
+        let event = retain_finished_activity(t, event, now);
+        if t.sent.as_ref() != Some(&event) {
+            chat.publish_activity(&event);
+            t.sent = Some(event);
+        }
+        chat.mention_pass(&room, !failed && batch.eof);
+    }
+
+    let exited_rooms: Vec<RoomRef> = tails
+        .iter()
+        .filter_map(|(id, entry)| {
+            let t = entry.bound()?;
+            let live = sessions
+                .iter()
+                .any(|s| s.id == *id && s.state.kind != StateKind::Exited);
+            if live {
+                return None;
+            }
+            let s = sessions.iter().find(|s| s.id == *id)?;
+            let room = tail::room_of(chat, s);
+            t.sent
+                .as_ref()
+                .is_some_and(|prev| prev != &super::activity::blank_idle(&room))
+                .then_some(room)
+        })
+        .collect();
+    for room in exited_rooms {
+        chat.retire_activity(&room);
+    }
+    tails.retain(|id, _| {
+        sessions
+            .iter()
+            .any(|s| s.id == *id && s.state.kind != StateKind::Exited)
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::cell::RefCell;
+
+    const SID: &str = "s_agytest001";
+
+    fn agy_session(id: &str, kind: &str, manager: bool) -> SessionInfo {
+        let mut s: SessionInfo = serde_json::from_value(json!({
+            "id": id,
+            "name": "Agy",
+            "argv": ["agy"],
+            "cwd": "/work/project",
+            "profile": "agy",
+            "state": {"kind": kind, "since_ms": 1000, "detail": null},
+            "created_ms": 1000,
+            "cols": 80,
+            "rows": 24,
+            "shim_pid": 10,
+            "child_pid": 20,
+            "no_sandbox": true
+        }))
+        .unwrap();
+        s.manager = manager;
+        s
+    }
+
+    fn make_transcript(root: &Path, conv_id: &str) -> PathBuf {
+        let dir = root
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("brain")
+            .join(conv_id)
+            .join(".system_generated")
+            .join("logs");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("transcript_full.jsonl");
+        fs::write(&path, "").unwrap();
+        path
+    }
+
+    fn append(path: &Path, line: &str) {
+        let mut f = OpenOptions::new().append(true).open(path).unwrap();
+        f.write_all(line.as_bytes()).unwrap();
+    }
+
+    fn jline(v: Value) -> String {
+        format!("{v}\n")
+    }
+
+    fn bodies(chat: &Chat, id: &str) -> Vec<String> {
+        chat.history(&chat.session_room(id), None, None)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.body_md)
+            .collect()
+    }
+
+    fn manager_bodies(chat: &Chat) -> Vec<String> {
+        chat.history(&chat.manager_room(), None, None)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.body_md)
+            .collect()
+    }
+
+    fn drain(rx: &super::super::ActivityRx) -> Vec<ChatActivity> {
+        rx.take(Duration::ZERO)
+    }
+
+    #[test]
+    fn mirrors_turns_and_tool_activity_without_leaking_args_thinking_or_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&tmp.path().join("run"));
+        chat.set_activity_consent(true);
+        let rx = chat.subscribe_activity();
+        let log = make_transcript(tmp.path(), "11111111-1111-1111-1111-111111111111");
+        let s = [agy_session(SID, "working", false)];
+        let resolve = |_: &SessionInfo| Some(log.clone());
+
+        capture_with(&chat, &s, true, &resolve);
+        drain(&rx);
+
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-01T00:00:01Z",
+                "content": "check status"
+            })),
+        );
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-12-01T00:00:02Z",
+                "model": "gemini-4-neon-medium",
+                "input_tokens": 1200,
+                "cache_read_tokens": 3800,
+                "thinking": "SECRET_THINKING_TEXT",
+                "content": "Checking now.",
+                "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": "echo SECRET_ARG_VALUE"}}
+                ]
+            })),
+        );
+        capture_with(&chat, &s, true, &resolve);
+
+        assert_eq!(bodies(&chat, SID), ["check status", "Checking now."]);
+        let live = drain(&rx);
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].state, ActivityState::Working);
+        assert_eq!(live[0].current.as_deref(), Some("run_command"));
+        assert_eq!(live[0].calls.len(), 1);
+        assert!(live[0].calls[0].running);
+        assert!(live[0].calls[0].summary.is_empty());
+        let wire = serde_json::to_string(&live).unwrap();
+        assert!(!wire.contains("SECRET_ARG_VALUE"));
+        assert!(!wire.contains("SECRET_THINKING_TEXT"));
+
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 2,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "created_at": "2026-12-01T00:00:03Z",
+                "content": "SECRET_TOOL_OUTPUT"
+            })),
+        );
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 3,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-12-01T00:00:04Z",
+                "model": "gemini-4-neon-medium",
+                "content": "All green."
+            })),
+        );
+        capture_with(&chat, &s, true, &resolve);
+
+        assert_eq!(
+            bodies(&chat, SID),
+            ["check status", "Checking now.", "All green."]
+        );
+        let done = drain(&rx);
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].state, ActivityState::Idle);
+        assert_eq!(done[0].current, None);
+        assert_eq!(done[0].used, ["run_command"]);
+        assert_eq!(done[0].calls.len(), 1);
+        assert!(!done[0].calls[0].running);
+        assert!(!done[0].calls[0].error);
+        let wire = serde_json::to_string(&done).unwrap();
+        assert!(!wire.contains("SECRET_TOOL_OUTPUT"));
+    }
+
+    #[test]
+    fn wake_up_turn_without_user_input_and_partial_trailing_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&tmp.path().join("run"));
+        chat.set_activity_consent(true);
+        let rx = chat.subscribe_activity();
+        let log = make_transcript(tmp.path(), "22222222-2222-2222-2222-222222222222");
+        let s = [agy_session(SID, "working", false)];
+        let resolve = |_: &SessionInfo| Some(log.clone());
+        let t0 = Instant::now();
+
+        capture_with_clock(&chat, &s, true, &resolve, t0);
+        drain(&rx);
+
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 0,
+                "source": "SYSTEM",
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": "internal swarm wakeup"
+            })),
+        );
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{"name": "read_file", "args": {"Path": "/x"}}]
+            })),
+        );
+        // Partial line without newline must not advance past it or fail.
+        let final_line = jline(json!({
+            "step_index": 2,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "content": "Finished wakeup."
+        }));
+        let split = final_line.len() / 2;
+        append(&log, &final_line[..split]);
+
+        capture_with_clock(&chat, &s, true, &resolve, t0 + Duration::from_secs(1));
+        assert!(bodies(&chat, SID).is_empty());
+        let live = drain(&rx);
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].state, ActivityState::Working);
+        assert_eq!(live[0].current.as_deref(), Some("read_file"));
+
+        append(&log, &final_line[split..]);
+        capture_with_clock(&chat, &s, true, &resolve, t0 + Duration::from_secs(2));
+        assert_eq!(bodies(&chat, SID), ["Finished wakeup."]);
+        let done = drain(&rx);
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].state, ActivityState::Idle);
+        assert_eq!(done[0].used, ["read_file"]);
+    }
+
+    #[test]
+    fn rebinds_cleanly_when_lock_moves_to_a_new_conversation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&tmp.path().join("run"));
+        chat.set_activity_consent(true);
+        let log_a = make_transcript(tmp.path(), "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        let log_b = make_transcript(tmp.path(), "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+        append(
+            &log_a,
+            &jline(json!({
+                "step_index": 0,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "from conv A"
+            })),
+        );
+        let current = RefCell::new(log_a.clone());
+        let resolve = |_: &SessionInfo| Some(current.borrow().clone());
+        let s = [agy_session(SID, "working", false)];
+        let t0 = Instant::now();
+
+        capture_with_clock(&chat, &s, true, &resolve, t0);
+        assert_eq!(bodies(&chat, SID), ["from conv A"]);
+
+        append(
+            &log_b,
+            &jline(json!({
+                "step_index": 0,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "from conv B"
+            })),
+        );
+        *current.borrow_mut() = log_b;
+        capture_with_clock(
+            &chat,
+            &s,
+            true,
+            &resolve,
+            t0 + RESOLVE_EVERY + Duration::from_secs(1),
+        );
+        assert_eq!(bodies(&chat, SID), ["from conv A", "from conv B"]);
+        // Polling again does not duplicate.
+        capture_with_clock(
+            &chat,
+            &s,
+            true,
+            &resolve,
+            t0 + RESOLVE_EVERY + Duration::from_secs(2),
+        );
+        assert_eq!(bodies(&chat, SID), ["from conv A", "from conv B"]);
+    }
+
+    #[test]
+    fn symlinked_brain_directory_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real_brain");
+        let conv = "33333333-3333-3333-3333-333333333333";
+        let logs = real.join(conv).join(".system_generated").join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(logs.join("transcript_full.jsonl"), "{}\n").unwrap();
+
+        let agy_root = tmp.path().join(".gemini").join("antigravity-cli");
+        fs::create_dir_all(&agy_root).unwrap();
+        std::os::unix::fs::symlink(&real, agy_root.join("brain")).unwrap();
+
+        assert!(transcript_path(tmp.path(), conv).is_none());
+        assert!(open_transcript(
+            &agy_root
+                .join("brain")
+                .join(conv)
+                .join(".system_generated")
+                .join("logs")
+                .join("transcript_full.jsonl")
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn losing_lock_on_re_resolve_unbinds_and_retires_activity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&tmp.path().join("run"));
+        chat.set_activity_consent(true);
+        let rx = chat.subscribe_activity();
+        let log = make_transcript(tmp.path(), "88888888-8888-8888-8888-888888888888");
+        let current = RefCell::new(Some(log.clone()));
+        let resolve = |_: &SessionInfo| current.borrow().clone();
+        let s = [agy_session(SID, "working", false)];
+        let t0 = Instant::now();
+
+        capture_with_clock(&chat, &s, true, &resolve, t0);
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 0,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{"name": "run_command", "args": {}}]
+            })),
+        );
+        capture_with_clock(&chat, &s, true, &resolve, t0 + Duration::from_secs(1));
+        assert_eq!(drain(&rx)[0].state, ActivityState::Working);
+
+        *current.borrow_mut() = None;
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "should not be mirrored after unlock"
+            })),
+        );
+        capture_with_clock(
+            &chat,
+            &s,
+            true,
+            &resolve,
+            t0 + RESOLVE_EVERY + Duration::from_secs(1),
+        );
+        assert!(bodies(&chat, SID).is_empty());
+        let retired = drain(&rx);
+        assert_eq!(retired.len(), 1);
+        assert_eq!(retired[0].state, ActivityState::Idle);
+        assert!(retired[0].used.is_empty());
+    }
+
+    #[test]
+    fn consent_revoke_retires_activity_and_stops_reading() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&tmp.path().join("run"));
+        chat.set_activity_consent(true);
+        let rx = chat.subscribe_activity();
+        let log = make_transcript(tmp.path(), "44444444-4444-4444-4444-444444444444");
+        let s = [agy_session(SID, "working", false)];
+        let called = std::cell::Cell::new(0usize);
+        let resolve = |_: &SessionInfo| {
+            called.set(called.get() + 1);
+            Some(log.clone())
+        };
+
+        capture_with(&chat, &s, false, &resolve);
+        assert_eq!(called.get(), 0);
+        assert!(drain(&rx).is_empty());
+
+        capture_with(&chat, &s, true, &resolve);
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 0,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{"name": "run_command", "args": {}}]
+            })),
+        );
+        capture_with(&chat, &s, true, &resolve);
+        assert_eq!(drain(&rx)[0].state, ActivityState::Working);
+
+        let before = called.get();
+        chat.set_activity_consent(false);
+        capture_with(&chat, &s, false, &resolve);
+        assert_eq!(called.get(), before);
+        let retired = drain(&rx);
+        assert_eq!(retired.len(), 1);
+        assert_eq!(retired[0].state, ActivityState::Idle);
+        assert!(retired[0].used.is_empty());
+        assert!(retired[0].calls.is_empty());
+    }
+
+    #[test]
+    fn manager_session_drops_user_turns_and_dedupes_manager_posts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&tmp.path().join("run"));
+        chat.set_activity_consent(true);
+        let log = make_transcript(tmp.path(), "55555555-5555-5555-5555-555555555555");
+        let s = [agy_session(SID, "working", true)];
+        let resolve = |_: &SessionInfo| Some(log.clone());
+
+        capture_with(&chat, &s, true, &resolve);
+        chat.post(
+            chat.manager_room(),
+            tmgr_ipc::chat::Author {
+                kind: AuthorKind::Manager,
+                id: "manager".into(),
+                machine: None,
+                device: None,
+                agent: None,
+            },
+            "All sessions idle.".into(),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "content": "owner question"
+            })),
+        );
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "All sessions idle."
+            })),
+        );
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 2,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Second reply."
+            })),
+        );
+        capture_with(&chat, &s, true, &resolve);
+        assert_eq!(
+            manager_bodies(&chat),
+            ["All sessions idle.", "Second reply."]
+        );
+        assert!(bodies(&chat, SID).is_empty());
+    }
+
+    #[test]
+    fn presence_lock_extraction_validates_regular_lock_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let presence = tmp.path().join("presence");
+        fs::create_dir_all(&presence).unwrap();
+        let lock_file = presence.join("66666666-6666-6666-6666-666666666666.lock");
+        fs::write(&lock_file, "").unwrap();
+        assert_eq!(
+            extract_lock_id(&presence, &lock_file).as_deref(),
+            Some("66666666-6666-6666-6666-666666666666")
+        );
+        // Presence dir itself is ignored.
+        assert!(extract_lock_id(&presence, &presence).is_none());
+        // Symlinked lock file is refused.
+        let sym = presence.join("77777777-7777-7777-7777-777777777777.lock");
+        std::os::unix::fs::symlink(&lock_file, &sym).unwrap();
+        assert!(extract_lock_id(&presence, &sym).is_none());
+    }
+
+    #[test]
+    fn unbound_session_backs_off_resolve_attempts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&tmp.path().join("run"));
+        let s = [agy_session(SID, "working", false)];
+        let calls = std::cell::Cell::new(0usize);
+        let resolve = |_: &SessionInfo| {
+            calls.set(calls.get() + 1);
+            None
+        };
+        let t0 = Instant::now();
+        capture_with_clock(&chat, &s, true, &resolve, t0);
+        capture_with_clock(&chat, &s, true, &resolve, t0 + Duration::from_millis(250));
+        assert_eq!(calls.get(), 1);
+        capture_with_clock(
+            &chat,
+            &s,
+            true,
+            &resolve,
+            t0 + UNBOUND_RESOLVE_EVERY + Duration::from_millis(1),
+        );
+        assert_eq!(calls.get(), 2);
+    }
+}
