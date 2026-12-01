@@ -73,6 +73,7 @@ time idle | Time | seconds
 questions | Agents | session, status
 questions answer | Agents | id
 questions ignore | Agents | id
+questions ignore-all | Agents | session
 questions haiku | Agents | state
 checkpoints list | Agents | session
 checkpoints diff | Agents | session, n, current
