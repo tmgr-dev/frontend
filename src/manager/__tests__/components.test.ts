@@ -865,6 +865,64 @@ describe('manager components', () => {
 		mounted.unmount();
 	});
 
+	it('Composer renders inline image thumbnail when preview URL exists and file icon otherwise', async () => {
+		const html = await render('Composer', {
+			modelValue: '',
+			attachments: [
+				{ name: 'shot.png', mime: 'image/png', size: 12, sha256: 'sha-img' },
+				{
+					name: 'doc.pdf',
+					mime: 'application/pdf',
+					size: 20,
+					sha256: 'sha-pdf',
+				},
+			],
+			previews: { 'sha-img': 'blob:thumb-1' },
+		});
+		expect(html).toContain('src="blob:thumb-1"');
+		expect(html).toContain('class="pa-thumb"');
+		expect(html).toContain('shot.png');
+		expect(html).toContain('doc.pdf');
+	});
+
+	it('Composer emits paste with files and prevents default for image/file paste, but leaves plain text paste untouched', async () => {
+		const pasted: File[][] = [];
+		const mounted = mountDom('Composer', {
+			modelValue: '',
+			onPaste: (files: File[]) => pasted.push(files),
+		});
+		const ta = mounted.el.querySelector('textarea')!;
+
+		const textEv = new Event('paste', { bubbles: true, cancelable: true });
+		Object.defineProperty(textEv, 'clipboardData', {
+			value: {
+				items: [{ kind: 'string', type: 'text/plain', getAsFile: () => null }],
+				files: [],
+				getData: (k: string) => (k === 'text/plain' ? 'hello' : ''),
+			},
+		});
+		ta.dispatchEvent(textEv);
+		expect(textEv.defaultPrevented).toBe(false);
+		expect(pasted).toEqual([]);
+
+		const img = new File([new Uint8Array([1, 2, 3])], 'image.png', {
+			type: 'image/png',
+		});
+		const imgEv = new Event('paste', { bubbles: true, cancelable: true });
+		Object.defineProperty(imgEv, 'clipboardData', {
+			value: {
+				items: [{ kind: 'file', type: 'image/png', getAsFile: () => img }],
+				files: [img],
+				getData: () => '',
+			},
+		});
+		ta.dispatchEvent(imgEv);
+		expect(imgEv.defaultPrevented).toBe(true);
+		expect(pasted).toEqual([[img]]);
+
+		mounted.unmount();
+	});
+
 	it('SlashMenu groups commands, marks the active row and dangerous ones', async () => {
 		const commands: SlashCommand[] = [
 			{

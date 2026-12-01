@@ -106,6 +106,7 @@ export interface FileLike {
 	size: number;
 	sha256: string;
 	blob?: Blob;
+	previewable?: boolean;
 }
 
 const PAGE = 50;
@@ -300,6 +301,70 @@ export const createManagerStore = (api: ManagerApi) => {
 			);
 		});
 	const heldFiles = new Map<string, Blob>();
+	const inFlightShas = new Map<string, number>();
+
+	const holdInFlightShas = (attachments: Attachment[]) => {
+		for (const sha of new Set(attachments.map((a) => a.sha256))) {
+			inFlightShas.set(sha, (inFlightShas.get(sha) ?? 0) + 1);
+		}
+	};
+
+	const releaseInFlightShas = (attachments: Attachment[]) => {
+		for (const sha of new Set(attachments.map((a) => a.sha256))) {
+			const next = (inFlightShas.get(sha) ?? 0) - 1;
+			if (next > 0) inFlightShas.set(sha, next);
+			else inFlightShas.delete(sha);
+		}
+	};
+
+	const isShaActive = (sha: string) =>
+		store.draft.attachments.some((a) => a.sha256 === sha) ||
+		(inFlightShas.get(sha) ?? 0) > 0;
+
+	const isShaRetainedByUnsent = (sha: string) => {
+		if (unsent.size === 0) return false;
+		for (const list of Object.values(store.messagesByRoom)) {
+			for (const m of list) {
+				if (unsent.has(m.id) && m.attachments?.some((a) => a.sha256 === sha)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+
+	const pruneUnusedHeldFiles = () => {
+		for (const sha of [...heldFiles.keys()]) {
+			if (!isShaActive(sha) && !isShaRetainedByUnsent(sha)) {
+				heldFiles.delete(sha);
+			}
+		}
+	};
+
+	const revokePreviewUrl = (url: string) => {
+		if (
+			typeof URL !== 'undefined' &&
+			typeof URL.revokeObjectURL === 'function'
+		) {
+			URL.revokeObjectURL(url);
+		}
+	};
+
+	const revokeUnusedPreviews = () => {
+		for (const sha of Object.keys(store.attachmentPreviews)) {
+			if (!isShaActive(sha)) {
+				revokePreviewUrl(store.attachmentPreviews[sha]);
+				delete store.attachmentPreviews[sha];
+			}
+		}
+	};
+
+	const revokeAllPreviews = () => {
+		for (const sha of Object.keys(store.attachmentPreviews)) {
+			revokePreviewUrl(store.attachmentPreviews[sha]);
+			delete store.attachmentPreviews[sha];
+		}
+	};
 
 	const deliver = async (job: {
 		key: string;
@@ -357,6 +422,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		const cleared =
 			fromDraft && store.activeKey === key && store.draft.text === text;
 		if (cleared) {
+			store.draftEpoch += 1;
 			store.draft.text = '';
 			store.draft.attachments = [];
 			store.replyTo = null;
@@ -365,6 +431,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			store.mention.picked = null;
 			store.closeMention();
 		}
+		holdInFlightShas(job.attachments);
 		try {
 			for (const sha of new Set(files.map((a) => a.sha256))) {
 				const blob = heldFiles.get(sha);
@@ -384,7 +451,6 @@ export const createManagerStore = (api: ManagerApi) => {
 			store.error = null;
 			store.slash.picked = null;
 			unsent.delete(id);
-			for (const a of files) heldFiles.delete(a.sha256);
 			if (sent.id !== id) tracker.rename(id, sent.id);
 			replaceRow(key, id, sent);
 			tracker.accepted(sent.id);
@@ -408,6 +474,10 @@ export const createManagerStore = (api: ManagerApi) => {
 				)
 					store.selectedQuote = draftQuote;
 			}
+		} finally {
+			releaseInFlightShas(job.attachments);
+			pruneUnusedHeldFiles();
+			revokeUnusedPreviews();
 		}
 	};
 
@@ -435,6 +505,8 @@ export const createManagerStore = (api: ManagerApi) => {
 			block: string;
 		} | null,
 		draft: { text: '', attachments: [] as Attachment[] },
+		attachmentPreviews: {} as Record<string, string>,
+		draftEpoch: 0,
 		slash: {
 			open: false,
 			query: '',
@@ -791,7 +863,10 @@ export const createManagerStore = (api: ManagerApi) => {
 			stopQueuePoll();
 			void store.refreshQueued();
 			store.setReply(null);
+			store.draftEpoch += 1;
 			store.draft.attachments = [];
+			pruneUnusedHeldFiles();
+			revokeUnusedPreviews();
 			store.closeSlash();
 			store.unreadByRoom[key] = 0;
 			try {
@@ -888,6 +963,15 @@ export const createManagerStore = (api: ManagerApi) => {
 			}
 			store.error = null;
 			if (file.blob) heldFiles.set(file.sha256, file.blob);
+			if (
+				file.previewable &&
+				file.blob &&
+				!store.attachmentPreviews[file.sha256] &&
+				typeof URL !== 'undefined' &&
+				typeof URL.createObjectURL === 'function'
+			) {
+				store.attachmentPreviews[file.sha256] = URL.createObjectURL(file.blob);
+			}
 			store.draft.attachments.push({
 				name: file.name,
 				mime: file.type,
@@ -897,12 +981,13 @@ export const createManagerStore = (api: ManagerApi) => {
 		},
 
 		removeAttachment(index: number) {
-			const [gone] = store.draft.attachments.splice(index, 1);
-			if (
-				gone &&
-				!store.draft.attachments.some((a) => a.sha256 === gone.sha256)
-			)
-				heldFiles.delete(gone.sha256);
+			store.draft.attachments.splice(index, 1);
+			pruneUnusedHeldFiles();
+			revokeUnusedPreviews();
+		},
+
+		clearAttachmentPreviews() {
+			revokeAllPreviews();
 		},
 
 		async send() {
