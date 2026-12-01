@@ -217,6 +217,9 @@ impl RelayPort for SwitchRelay {
   fn machine_indexes(&self) -> Vec<super::rooms::MachineIndex> {
     self.cur().machine_indexes()
   }
+  fn rooms_digest(&self) -> Option<[u8; 32]> {
+    self.cur().rooms_digest()
+  }
   fn set_local_machine(&self, machine: &str) {
     self.cur().set_local_machine(machine)
   }
@@ -364,14 +367,17 @@ pub fn run_poll(src: &dyn Pollee, emit: &dyn Fn(ChatMessage), emit_receipt: &dyn
   }
 }
 
-struct TrustWatch<P, S, N> {
+struct TrustWatch<P, S, N, RS, RN> {
   inner: P,
   snapshot: S,
   notify: N,
   last: Mutex<Option<TrustState>>,
+  rooms_snapshot: RS,
+  notify_rooms: RN,
+  last_rooms: Mutex<Option<[u8; 32]>>,
 }
 
-impl<P: Pollee, S: Fn() -> Option<TrustState>, N: Fn()> Pollee for TrustWatch<P, S, N> {
+impl<P: Pollee, S: Fn() -> Option<TrustState>, N: Fn(), RS: Fn() -> Option<[u8; 32]>, RN: Fn()> Pollee for TrustWatch<P, S, N, RS, RN> {
   fn alive(&self) -> bool {
     self.inner.alive()
   }
@@ -395,7 +401,7 @@ impl<P: Pollee, S: Fn() -> Option<TrustState>, N: Fn()> Pollee for TrustWatch<P,
   }
 }
 
-impl<P, S: Fn() -> Option<TrustState>, N: Fn()> TrustWatch<P, S, N> {
+impl<P, S: Fn() -> Option<TrustState>, N: Fn(), RS: Fn() -> Option<[u8; 32]>, RN: Fn()> TrustWatch<P, S, N, RS, RN> {
   fn after(&self, polled: Result<Vec<ChatMessage>, String>) -> Result<Vec<ChatMessage>, String> {
     if let Some(now) = (self.snapshot)() {
       let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
@@ -403,6 +409,14 @@ impl<P, S: Fn() -> Option<TrustState>, N: Fn()> TrustWatch<P, S, N> {
         *last = Some(now);
         drop(last);
         (self.notify)();
+      }
+    }
+    if let Some(now_rooms) = (self.rooms_snapshot)() {
+      let mut last = self.last_rooms.lock().unwrap_or_else(|e| e.into_inner());
+      if last.as_ref() != Some(&now_rooms) {
+        *last = Some(now_rooms);
+        drop(last);
+        (self.notify_rooms)();
       }
     }
     polled
@@ -415,11 +429,21 @@ pub fn spawn_poll(
   emit_receipt: impl Fn(Receipt) + Send + 'static,
   emit_activity: impl Fn(ChatActivity) + Send + 'static,
   on_trust: impl Fn() + Send + 'static,
+  on_resync: impl Fn() + Send + 'static,
   visible: impl Fn() -> bool + Send + 'static,
 ) {
   let weak = Arc::downgrade(switch);
   let snap = weak.clone();
-  let watch = TrustWatch { inner: weak, snapshot: move || snap.upgrade()?.trust_state().ok(), notify: on_trust, last: Mutex::new(None) };
+  let rooms_snap = weak.clone();
+  let watch = TrustWatch {
+    inner: weak,
+    snapshot: move || snap.upgrade()?.trust_state().ok(),
+    notify: on_trust,
+    last: Mutex::new(None),
+    rooms_snapshot: move || rooms_snap.upgrade()?.rooms_digest(),
+    notify_rooms: on_resync,
+    last_rooms: Mutex::new(None),
+  };
   let spawned = std::thread::Builder::new().name("manager-relay-poll".into()).spawn(move || run_poll(&watch, &emit, &emit_receipt, &emit_activity, &visible, &std::thread::sleep));
   if let Err(e) = spawned {
     log::error!("[manager] relay polling did not start: {e}");
@@ -843,6 +867,8 @@ mod tests {
     let fake = Fake::new(4, true, vec![]);
     let states = RefCell::new(vec![TrustState::default(), TrustState::default(), TrustState { joining: true, ..TrustState::default() }]);
     let notified = Cell::new(0);
+    let rooms_notified = Cell::new(0);
+    let digests = RefCell::new(vec![[1u8; 32], [1u8; 32], [2u8; 32]]);
     let watch = TrustWatch {
       inner: fake,
       snapshot: || {
@@ -851,11 +877,18 @@ mod tests {
       },
       notify: || notified.set(notified.get() + 1),
       last: Mutex::new(None),
+      rooms_snapshot: || {
+        let mut d = digests.borrow_mut();
+        if d.is_empty() { None } else { Some(d.remove(0)) }
+      },
+      notify_rooms: || rooms_notified.set(rooms_notified.get() + 1),
+      last_rooms: Mutex::new(None),
     };
     for _ in 0..4 {
       watch.poll().unwrap();
     }
     assert_eq!(notified.get(), 2);
+    assert_eq!(rooms_notified.get(), 2);
   }
 
   fn secs(v: &[u64]) -> Vec<Duration> {

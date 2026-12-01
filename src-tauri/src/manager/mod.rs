@@ -251,6 +251,7 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
   if switch.enabled() {
     let handle = app.clone();
     let trust_handle = app.clone();
+    let resync_handle = app.clone();
     let receipt_handle = app.clone();
     let remote_activity_handle = app.clone();
     let remote_cache = activity.clone();
@@ -268,6 +269,9 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
         let _ = tauri::Emitter::emit_to(&remote_activity_handle, LABEL, "manager://activity", event);
       },
       move || trust_changed(&trust_handle),
+      move || {
+        let _ = tauri::Emitter::emit_to(&resync_handle, LABEL, "manager://resync", ());
+      },
       move || manager_window_visible(&visible_handle),
     );
   }
@@ -343,6 +347,7 @@ pub async fn manager_set_relay_auth<R: Runtime>(app: AppHandle<R>, token: String
   })
   .await?;
   trust_changed(&app);
+  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
   Ok(())
 }
 
@@ -364,6 +369,7 @@ pub async fn manager_clear_relay_auth<R: Runtime>(app: AppHandle<R>) -> Result<(
   .await?;
   clear_remote_activity(&app);
   trust_changed(&app);
+  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
   Ok(())
 }
 

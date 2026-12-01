@@ -552,12 +552,13 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
     let rooms_sync = thread::Builder::new()
         .name("chat-relay-rooms".into())
         .spawn({
-            let (engine, stop) = (engine.clone(), stop.clone());
+            let (engine, stop, leases) = (engine.clone(), stop.clone(), leases.clone());
             let (dir, machine) = (setup.dir.clone(), setup.machine.clone());
             let (rooms, history) = (setup.rooms.clone(), setup.history.clone());
             let switch_capabilities = setup.switch_capabilities.clone();
             move || {
                 let sleep = sleeper(stop.clone());
+                let resync = || leases.take_rooms_resync();
                 run_rooms_sync(
                     &*engine,
                     &dir,
@@ -565,6 +566,7 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
                     &*rooms,
                     &*switch_capabilities,
                     &*history,
+                    &resync,
                     &*stop,
                     &sleep,
                 )
@@ -616,6 +618,7 @@ pub fn run_rooms_sync(
     rooms: &dyn Fn() -> Vec<RoomInfo>,
     switch_capabilities: &dyn Fn() -> SwitchCapabilities,
     history: &dyn Fn(&RoomRef, u32) -> Vec<ChatMessage>,
+    resync: &dyn Fn() -> Vec<String>,
     stop: &dyn Fn() -> bool,
     sleep: &dyn Fn(Duration),
 ) {
@@ -639,6 +642,10 @@ pub fn run_rooms_sync(
     };
     let mut sync = RoomsSync::new();
     while !stop() {
+        let requested = resync();
+        if !requested.is_empty() {
+            sync.invalidate(&requested);
+        }
         sync.tick(sink, dir, &snapshot, history);
         sleep(ROOMS_EVERY);
     }

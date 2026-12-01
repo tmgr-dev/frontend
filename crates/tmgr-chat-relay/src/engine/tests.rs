@@ -5329,17 +5329,28 @@ fn active_owner_devices_exclude_the_long_unseen_and_keep_unknown_ones() {
 }
 
 #[derive(Clone, Default)]
-struct ActRec(Arc<Mutex<Vec<(String, bool)>>>);
+struct ActRec {
+    events: Arc<Mutex<Vec<(String, bool)>>>,
+    resync: Arc<Mutex<Vec<String>>>,
+}
 
 impl ActRec {
     fn got(&self) -> Vec<(String, bool)> {
-        self.0.lock().unwrap().clone()
+        self.events.lock().unwrap().clone()
+    }
+
+    fn resyncs(&self) -> Vec<String> {
+        self.resync.lock().unwrap().clone()
     }
 }
 
 impl ActivitySubSink for ActRec {
     fn deliver_activity_on(&self, from_device: &str, on: bool) {
-        self.0.lock().unwrap().push((from_device.into(), on));
+        self.events.lock().unwrap().push((from_device.into(), on));
+    }
+
+    fn deliver_rooms_resync(&self, from_device: &str) {
+        self.resync.lock().unwrap().push(from_device.into());
     }
 }
 
@@ -5378,6 +5389,20 @@ fn activity_on_from_a_trusted_desktop_reaches_the_sink() {
     let id = my_id(&desktop);
     post_activity_on(&desktop, &runner, &json!({"v": 1, "on": true}));
     assert_eq!(sink.got(), vec![(id, true)]);
+    assert!(sink.resyncs().is_empty());
+}
+
+#[test]
+fn activity_on_with_rooms_flag_triggers_rooms_resync() {
+    let (_f, _c, desktop, runner, sink) = activity_world_from("desktop");
+    let id = my_id(&desktop);
+    post_activity_on(
+        &desktop,
+        &runner,
+        &json!({"v": 1, "on": false, "rooms": true}),
+    );
+    assert_eq!(sink.got(), vec![(id.clone(), false)]);
+    assert_eq!(sink.resyncs(), vec![id]);
 }
 
 #[test]

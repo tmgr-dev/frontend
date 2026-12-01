@@ -120,11 +120,11 @@ describe('manager wiring', () => {
 		expect(en.decision.otherMachine).toBe('Decision on another machine');
 	});
 
-	it('refetches the active room when the bridge reports a resync', () => {
+	it('refetches the active room and machines when the bridge reports a resync', () => {
 		const app = read('../App.vue');
-		expect(app).toContain(
-			'onManagerResync(() => void this.store.refreshActive())',
-		);
+		expect(app).toContain('bindManagerResync(onManagerResync');
+		expect(app).toContain('void this.store.refreshActive()');
+		expect(app).toContain('void this.pairing.refreshMachines()');
 	});
 
 	it('does not grant the manager window the Decisions open-link command', () => {
