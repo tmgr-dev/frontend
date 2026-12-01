@@ -427,7 +427,7 @@ impl Runner {
     let (cols, rows) = clamp_size(cols, rows);
     write_json(&mut conn.stream, &ClientMsg::Resize(Resize { session: sid.to_owned(), cols, rows })).map_err(|e| e.to_string())?;
     let handle = Arc::new(TermHandle {
-      shared: Arc::new(Shared::new(sink)),
+      shared: Arc::new(Shared::new_with_viewport(sink, cols, rows)),
       writer: Mutex::new(conn.stream.try_clone().map_err(|e| e.to_string())?),
       sock: conn.stream.try_clone().map_err(|e| e.to_string())?,
     });
@@ -505,6 +505,7 @@ impl Runner {
   pub fn term_resize(&self, sid: &str, cols: u32, rows: u32) -> Result<(), String> {
     let t = self.term(sid)?;
     let (cols, rows) = clamp_size(cols, rows);
+    t.shared.set_viewport(cols, rows);
     Self::send(&t, &ClientMsg::Resize(Resize { session: sid.to_owned(), cols, rows }))
   }
 

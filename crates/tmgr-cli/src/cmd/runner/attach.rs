@@ -45,10 +45,11 @@ use super::watch as watcher;
 use super::{connect, rerr};
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::cursor::{Hide, Show};
-use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+    disable_raw_mode, enable_raw_mode, BeginSynchronizedUpdate, EndSynchronizedUpdate,
+    EnterAlternateScreen, LeaveAlternateScreen,
 };
+use ratatui::crossterm::{execute, queue};
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 use serde_json::Value;
@@ -4854,42 +4855,60 @@ impl App {
             self.notify(&note);
         }
         self.sync_server_scroll()?;
-        let modes = self
-            .view
-            .focused_session()
-            .and_then(|id| self.cache.snapshot(id))
-            .map(|s| s.modes);
-        if let Some(modes) = modes.map(|m| Modes {
-            bracketed_paste: true,
-            ..m
-        }) {
-            let bytes = mode_changes(self.prev_modes, modes);
-            if !bytes.is_empty() {
-                let out = terminal.backend_mut();
-                out.write_all(&bytes)?;
-                out.flush()?;
-            }
-            self.prev_modes = Some(modes);
-        }
         self.save_prefs();
-        if self.dirty && last_draw.elapsed() >= FRAME {
-            terminal.draw(|f| {
-                let screens = Screens(&self.cache);
-                render(f, &self.view, &screens);
-                if let Some(past) = &self.past {
-                    menu::draw_overlay(f, past);
-                    return;
-                }
-                let lay = layout(f.area(), &self.view);
-                if let Some(pos) = cursor(&self.view, &lay, &screens) {
-                    f.set_cursor_position(pos);
-                }
-            })?;
+        let drawing = self.dirty && last_draw.elapsed() >= FRAME;
+        let mode_bytes = if drawing || !self.dirty {
+            self.view
+                .focused_session()
+                .and_then(|id| self.cache.snapshot(id))
+                .map(|s| Modes {
+                    bracketed_paste: true,
+                    ..s.modes
+                })
+                .map(|modes| {
+                    let bytes = mode_changes(self.prev_modes, modes);
+                    self.prev_modes = Some(modes);
+                    bytes
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if drawing {
+            queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
+            let write_res = if !mode_bytes.is_empty() {
+                terminal.backend_mut().write_all(&mode_bytes)
+            } else {
+                Ok(())
+            };
+            let draw_res = write_res.and_then(|()| {
+                terminal
+                    .draw(|f| {
+                        let screens = Screens(&self.cache);
+                        render(f, &self.view, &screens);
+                        if let Some(past) = &self.past {
+                            menu::draw_overlay(f, past);
+                            return;
+                        }
+                        let lay = layout(f.area(), &self.view);
+                        if let Some(pos) = cursor(&self.view, &lay, &screens) {
+                            f.set_cursor_position(pos);
+                        }
+                    })
+                    .map(|_| ())
+            });
+            let end_res = execute!(terminal.backend_mut(), EndSynchronizedUpdate);
+            draw_res?;
+            end_res?;
             if let Some(past) = self.past.as_mut() {
                 past.mark_drawn();
             }
             self.dirty = false;
             *last_draw = Instant::now();
+        } else if !mode_bytes.is_empty() {
+            let out = terminal.backend_mut();
+            out.write_all(&mode_bytes)?;
+            out.flush()?;
         }
         Ok(())
     }

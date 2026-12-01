@@ -113,15 +113,24 @@ fn tail(out: &mut String, cursor: Option<(u16, u16)>, modes: Option<Modes>, rows
   out.push_str(if visible { "\x1b[?25h" } else { "\x1b[?25l" });
 }
 
+#[cfg(test)]
 pub fn render_full(s: &Snapshot) -> String {
-  let rows = (s.rows as usize).min(MAX_ROWS);
-  let cols = (s.cols as usize).min(MAX_COLS);
+  render_full_window(s, 0, s.rows as usize, s.cols as usize)
+}
+
+pub fn render_full_window(s: &Snapshot, top: usize, rows: usize, cols: usize) -> String {
+  let rows = rows.min(MAX_ROWS);
+  let cols = cols.min(MAX_COLS);
   let mut out = String::from("\x1b[H\x1b[2J");
-  for (i, l) in s.lines.iter().take(rows).enumerate() {
+  for (i, l) in s.lines.iter().skip(top).take(rows).enumerate() {
     out.push_str(&format!("\x1b[{};1H", i + 1));
     line(&mut out, l, cols);
   }
-  tail(&mut out, s.cursor, Some(s.modes), rows, cols);
+  let cursor = s.cursor.and_then(|(r, c)| {
+    let rel = (r as usize).checked_sub(top)?;
+    (top == 0 || rel < rows).then_some((rel as u16, c))
+  });
+  tail(&mut out, cursor, Some(s.modes), rows, cols);
   out
 }
 

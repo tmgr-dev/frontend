@@ -153,4 +153,46 @@ describe('terminal controller', () => {
 		controller.openLink('https://example.com');
 		expect(api.openLink).toHaveBeenCalledWith('https://example.com');
 	});
+
+	it('batches and serializes rapid keystrokes in FIFO order without wedging on error', async () => {
+		const { controller, api, view } = setup();
+		const sent: string[] = [];
+		const resolvers: Array<(ok?: boolean) => void> = [];
+		api.input.mockImplementation(
+			(data: string) =>
+				new Promise<void>((resolve, reject) => {
+					sent.push(data);
+					resolvers.push((ok = true) =>
+						ok ? resolve() : reject(new Error('input failed')),
+					);
+				}),
+		);
+
+		controller.onInput('a');
+		controller.onInput('b');
+		controller.onInput('c');
+		expect(sent).toEqual(['a']);
+
+		resolvers.shift()!(false);
+		await Promise.resolve();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(view.setNotice).toHaveBeenCalled();
+		expect(sent).toEqual(['a', 'bc']);
+
+		resolvers.shift()!(true);
+		await Promise.resolve();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(view.setNotice).toHaveBeenLastCalledWith(null);
+
+		controller.onInput('d');
+		controller.onInput('e');
+		controller.handleFrame({ type: 'closed', reason: 'done' });
+		resolvers.shift()!(true);
+		await Promise.resolve();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(sent).toEqual(['a', 'bc', 'd']);
+	});
 });

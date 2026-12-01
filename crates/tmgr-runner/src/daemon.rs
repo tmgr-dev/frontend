@@ -93,6 +93,9 @@ const MAX_REPLIES_PER_SEC: u32 = 32;
 const MAX_PENDING: usize = 16;
 const REJECT_LOG_EVERY: Duration = Duration::from_secs(10);
 const PUSH_INTERVAL: Duration = Duration::from_millis(33);
+const MID_FRAME_POLL: Duration = Duration::from_millis(8);
+const SYNC_MAX_HOLD: Duration = Duration::from_millis(100);
+const HIDE_CURSOR_MAX_HOLD: Duration = Duration::from_millis(50);
 const MAX_LAYOUT: usize = 64 << 10;
 const MAX_WATCHED: usize = 64;
 const LOG_TAIL: u64 = 2 << 20;
@@ -598,6 +601,8 @@ struct Inner {
     submit_pending: Option<Instant>,
     limit_first: Option<Instant>,
     last_busy: Option<&'static str>,
+    sync_since: Option<Instant>,
+    hidden_since: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -1095,6 +1100,16 @@ impl Session {
         let mut replies = Vec::new();
         self.change(|i, now, out| {
             let r = i.screen.feed(bytes);
+            if !r.sync_active {
+                i.sync_since = None;
+            } else if r.sync_opened {
+                i.sync_since = Some(Instant::now());
+            }
+            if !r.cursor_hidden {
+                i.hidden_since = None;
+            } else if r.cursor_hidden_opened {
+                i.hidden_since = Some(Instant::now());
+            }
             if live {
                 replies = r.replies;
                 out.extend(i.det.on_output(now));
@@ -1497,8 +1512,25 @@ impl Session {
         self.shim_msg(&ToShim::Resize { cols, rows });
     }
 
-    fn snapshot(&self, offset: usize) -> Snapshot {
-        lock(&self.inner).screen.snapshot(offset)
+    fn is_mid_frame(i: &Inner, now: Instant) -> bool {
+        i.sync_since
+            .is_some_and(|t| now.saturating_duration_since(t) < SYNC_MAX_HOLD)
+            || i.hidden_since
+                .is_some_and(|t| now.saturating_duration_since(t) < HIDE_CURSOR_MAX_HOLD)
+    }
+
+    #[cfg(test)]
+    fn mid_frame(&self, now: Instant) -> bool {
+        Self::is_mid_frame(&lock(&self.inner), now)
+    }
+
+    fn snapshot_if_ready(&self, offset: usize, now: Instant) -> Option<(u64, Snapshot)> {
+        let mut i = lock(&self.inner);
+        if offset == 0 && Self::is_mid_frame(&i, now) {
+            return None;
+        }
+        let version = self.version.load(Ordering::SeqCst);
+        Some((version, i.screen.snapshot(offset)))
     }
 
     fn on_stat(&self, cpu: Option<u64>, waiting: Option<bool>) {
@@ -5281,6 +5313,8 @@ impl Runner {
                 submit_pending: None,
                 limit_first: None,
                 last_busy: None,
+                sync_since: None,
+                hidden_since: None,
             }),
             version: AtomicU64::new(0),
             shim: Mutex::new(None),
@@ -5545,12 +5579,13 @@ impl Runner {
             at: Instant,
         }
         let mut sent: HashMap<String, Sent> = HashMap::new();
+        let mut wait = PUSH_INTERVAL;
         let fail = |conn: &Conn| {
             let _ = lock(&conn.w).shutdown(std::net::Shutdown::Both);
         };
         while !conn.closed.load(Ordering::SeqCst) {
             let mut events = Vec::new();
-            match rx.recv_timeout(PUSH_INTERVAL) {
+            match rx.recv_timeout(wait) {
                 Ok(ev) => events.push(ev),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
@@ -5570,6 +5605,7 @@ impl Runner {
             }
             let watched = lock(&conn.watched).clone();
             sent.retain(|id, _| watched.contains(id));
+            let mut deferred = false;
             for id in watched {
                 let Some(s) = self.session(&id) else { continue };
                 let offset = lock(&conn.scroll).get(&id).copied().unwrap_or(0);
@@ -5580,7 +5616,12 @@ impl Runner {
                     {
                         continue;
                     }
-                } else {
+                }
+                let Some((snap_version, snap)) = s.snapshot_if_ready(offset, Instant::now()) else {
+                    deferred = true;
+                    continue;
+                };
+                if !sent.contains_key(&id) {
                     let state = s.state();
                     let (task, origin) = {
                         let i = lock(&s.inner);
@@ -5596,7 +5637,6 @@ impl Runner {
                         return fail(conn);
                     }
                 }
-                let snap = s.snapshot(offset);
                 for push in screen_pushes(&id, sent.get(&id).map(|p| &p.snap), &snap) {
                     if conn.write(&ServerMsg::Screen(to_json(&push))).is_err() {
                         return fail(conn);
@@ -5605,13 +5645,18 @@ impl Runner {
                 sent.insert(
                     id,
                     Sent {
-                        version,
+                        version: snap_version,
                         offset,
                         snap,
                         at: Instant::now(),
                     },
                 );
             }
+            wait = if deferred {
+                MID_FRAME_POLL
+            } else {
+                PUSH_INTERVAL
+            };
         }
     }
 
@@ -8483,5 +8528,170 @@ mod tests {
         assert_eq!(stalled.try_iter().count(), CLIENT_QUEUE);
         assert!(stalled.try_recv().is_err());
         assert_eq!(lock(&hub.subs).len(), 1);
+    }
+
+    #[test]
+    fn mid_frame_holds_split_hide_cursor_and_sync_update_without_starving_hidden_apps() {
+        let (_t, s, _rx) = lone_session_for("agy", 80, 24);
+        assert!(!s.mid_frame(Instant::now()));
+
+        // Split agy frame: chunk 1 hides cursor and redraws top half.
+        s.feed(b"\x1b[?25l\x1b[Hpartial top", true);
+        let t0 = Instant::now();
+        assert!(s.mid_frame(t0));
+        // Permanently hidden cursor ages out after HIDE_CURSOR_MAX_HOLD (no starvation).
+        assert!(!s.mid_frame(t0 + HIDE_CURSOR_MAX_HOLD + Duration::from_millis(1)));
+        // Subsequent plain output without re-toggling ?25l does NOT re-arm hidden_since.
+        s.feed(b"streaming output", true);
+        assert!(!s.mid_frame(t0 + HIDE_CURSOR_MAX_HOLD + Duration::from_millis(1)));
+
+        // Chunk 2 finishes and restores cursor -> immediately clears mid_frame.
+        s.feed(b"finished\x1b[?25h", true);
+        assert!(!s.mid_frame(Instant::now()));
+
+        // DEC 2026 synchronized update holds up to SYNC_MAX_HOLD and releases on ?2026l.
+        s.feed(b"\x1b[?2026hframe body", true);
+        let ts = Instant::now();
+        assert!(s.mid_frame(ts));
+        assert!(!s.mid_frame(ts + SYNC_MAX_HOLD + Duration::from_millis(1)));
+        s.feed(b"\x1b[?2026l", true);
+        assert!(!s.mid_frame(Instant::now()));
+
+        // Same-chunk open+close leaves neither sync_since nor hidden_since armed.
+        s.feed(b"\x1b[?25la\x1b[?25h", true);
+        assert!(!s.mid_frame(Instant::now()));
+        s.feed(b"\x1b[?2026ha\x1b[?2026l", true);
+        assert!(!s.mid_frame(Instant::now()));
+    }
+
+    #[test]
+    fn pusher_defers_mid_frame_without_duplicate_events_and_pushes_on_cursor_show() {
+        let t = tempfile::tempdir().unwrap();
+        let cfg = RunnerConfig {
+            dir: t.path().join("run"),
+            homes: t.path().join("homes"),
+            self_exe: PathBuf::from("tmgr"),
+            quiet_ms: 1000,
+            version: "test".into(),
+            max_sessions: 4,
+            relay: None,
+            pin_check: None,
+        };
+        let chat_store = Arc::new(chat::Chat::open(&cfg.dir));
+        let rt = Arc::new(Runner {
+            chat: chat_store.clone(),
+            rename_lock: Mutex::new(()),
+            switch_lock: Mutex::new(HashSet::new()),
+            cfg,
+            secret: String::new(),
+            started: Instant::now(),
+            sessions: Mutex::new(HashMap::new()),
+            hub: Arc::new(Hub::default()),
+            create_lock: Mutex::new(()),
+            key_lock: Mutex::new(()),
+            external_lock: Mutex::new(()),
+            layout_lock: Mutex::new(()),
+            stop: AtomicBool::new(false),
+            conns: Arc::new(AtomicUsize::new(0)),
+            pending: Arc::new(AtomicUsize::new(0)),
+            rejects: Mutex::new(Rejects::default()),
+            client_config_dirs: Mutex::new(Vec::new()),
+            config_dir_warned: AtomicBool::new(false),
+            next_conn: AtomicU64::new(1),
+            autopilot: autopilot::Host::default(),
+            clock: Mutex::new(humantime::Clock::new(0)),
+            mgr: Arc::new(crate::manager::State::new(Box::new(chat_store))),
+            spawn_gate: spawnauth::SpawnGate::default(),
+            permit_relay: permitrelay::PermitRelay::default(),
+            poll_relay: pollrelay::PollRelay::default(),
+            capture_fast_until: Mutex::new(None),
+        });
+        let meta: Meta = serde_json::from_value(serde_json::json!({
+            "id": "s_midframe01", "name": "agy", "argv": ["agy"], "cwd": t.path(),
+            "profile": "agy", "created_ms": 0, "cols": 80, "rows": 24,
+            "shim_pid": 1, "child_pid": 2,
+        }))
+        .unwrap();
+        let sdir = t.path().join("s_midframe01");
+        fs::create_dir_all(&sdir).unwrap();
+        let s = rt.new_session(meta, None, &sdir);
+        lock(&rt.sessions).insert(s.id.clone(), s.clone());
+
+        // Start a split redraw: cursor hidden, only half drawn.
+        s.feed(b"\x1b[?25l\x1b[Hhalf-drawn", true);
+
+        let (mut client_sock, server_sock) = UnixStream::pair().unwrap();
+        client_sock
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let conn = Arc::new(Conn {
+            id: 1,
+            client: "cli".into(),
+            peer_pid: None,
+            w: Mutex::new(server_sock),
+            watched: Mutex::new(vec![s.id.clone()]),
+            scroll: Mutex::new(HashMap::new()),
+            sizes: Mutex::new(HashMap::new()),
+            closed: AtomicBool::new(false),
+            attached: AtomicBool::new(true),
+            pending_rx: Mutex::new(None),
+            chat_rx: Mutex::new(None),
+            chat_subscribed: AtomicBool::new(false),
+        });
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let rt_p = rt.clone();
+        let conn_p = conn.clone();
+        let handle = thread::spawn(move || rt_p.pusher(&conn_p, ev_rx));
+
+        // Wake the pusher immediately while the frame is still mid-redraw.
+        ev_tx.send(serde_json::json!({"wake": 1})).unwrap();
+        let wake = tmgr_ipc::frame::read_frame(&mut client_sock)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(wake, Frame::Json(ref v) if v["type"] == "event" && v["wake"] == 1));
+        // While cursor stays hidden (< HIDE_CURSOR_MAX_HOLD), no screen or initial session event is pushed.
+        assert!(
+            tmgr_ipc::frame::read_frame(&mut client_sock).is_err(),
+            "mid-frame snapshot must be deferred while cursor is hidden"
+        );
+
+        // Now finish the frame; pusher should wake within MID_FRAME_POLL and push once.
+        s.feed(b"\x1b[Hcomplete-frame\x1b[?25h", true);
+        client_sock
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+
+        let mut events = 0usize;
+        let mut screens = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < deadline && screens.is_empty() {
+            match tmgr_ipc::frame::read_frame(&mut client_sock) {
+                Ok(Some(Frame::Json(v))) => match v.get("type").and_then(Value::as_str) {
+                    Some("event") => events += 1,
+                    Some("screen") => screens.push(v),
+                    _ => {}
+                },
+                _ => break,
+            }
+        }
+        // Keep reading through a quiet window (> PUSH_INTERVAL) to catch any duplicate event/screen.
+        client_sock
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        while let Ok(Some(Frame::Json(v))) = tmgr_ipc::frame::read_frame(&mut client_sock) {
+            match v.get("type").and_then(Value::as_str) {
+                Some("event") => events += 1,
+                Some("screen") => screens.push(v),
+                _ => {}
+            }
+        }
+        conn.closed.store(true, Ordering::SeqCst);
+        handle.join().unwrap();
+
+        assert_eq!(events, 1, "initial event must be sent exactly once");
+        assert_eq!(screens.len(), 1, "must push only the completed frame");
+        let rendered = screens[0].to_string();
+        assert!(rendered.contains("complete-frame"), "{rendered}");
+        assert!(!rendered.contains("half-drawn"), "{rendered}");
     }
 }
