@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.204
+
+- Runner & CLI attach: prevent torn mid-frame snapshots and jumping text when typing in `agy` (Antigravity CLI), especially with an active swarm footer — adds DEC 2026 synchronized output support, bounded mid-frame snapshot deferral, and atomic `BeginSynchronizedUpdate`/`EndSynchronizedUpdate` draws in `tmgr attach` (#11523). Restart the runner to apply.
+
 ## 1.0.203
 
 - Manager Chat: Antigravity CLI (`agy`) sessions now mirror replies and live tool-call activity (tool names only; arguments, thinking, and tool output are never exposed) on Desktop and iPhone after explicit opt-in via `tmgr usage consent agy-allow` (`agy-deny` revokes it) (#11505). Restart the runner to apply.
