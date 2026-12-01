@@ -27,6 +27,7 @@ pub mod method {
     pub const SECRET_PREFLIGHT: &str = "chat.secret_preflight";
     pub const SUBMIT_DRAFT: &str = "chat.submit_draft";
     pub const CLEAR_DRAFT: &str = "chat.clear_draft";
+    pub const PROPOSE_REMOTE_SPAWN: &str = "chat.propose_remote_spawn";
 }
 
 pub mod limits {

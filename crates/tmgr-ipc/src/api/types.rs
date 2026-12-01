@@ -114,6 +114,8 @@ pub struct RunCreateReq {
     pub external_resume: Option<ExternalResume>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub permission_cards: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checkpoints: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<TeamLink>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -235,6 +237,7 @@ impl OrchestratorCreateReq {
             no_sandbox: None,
             external_resume: None,
             permission_cards: false,
+            checkpoints: false,
         }
     }
 }

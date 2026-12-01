@@ -321,6 +321,7 @@ pub(super) fn run_create_run(
         no_sandbox: None,
         external_resume: None,
         permission_cards: false,
+        checkpoints: false,
     }
 }
 

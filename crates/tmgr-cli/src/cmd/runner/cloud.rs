@@ -1076,6 +1076,7 @@ fn run_request(p: &RunPlan) -> RunCreateReq {
         no_sandbox: p.no_sandbox.clone(),
         external_resume: None,
         permission_cards: false,
+        checkpoints: false,
     }
 }
 
@@ -3346,6 +3347,7 @@ mod tests {
                 no_sandbox: None,
                 external_resume: None,
                 permission_cards: false,
+                checkpoints: false,
             };
             r.bundle.as_mut().unwrap().launch.permission_mode = None;
             r.bundle_sha256 = Some(r.bundle.as_ref().unwrap().sha256());

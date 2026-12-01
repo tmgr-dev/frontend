@@ -272,6 +272,7 @@
 			:form="store.newSession.form"
 			:machines="store.machines"
 			:machine-info="pairing.machines"
+			:profiles="store.newSession.profiles"
 			:busy="store.newSession.busy"
 			:error="store.newSession.error"
 			@submit="store.submitNewSession()"

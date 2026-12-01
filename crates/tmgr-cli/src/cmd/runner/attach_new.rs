@@ -538,6 +538,12 @@ pub(super) fn remote_start(
     if req.no_sandbox {
         params["no_sandbox"] = json!(true);
     }
+    if req.permission_cards {
+        params["permission_cards"] = json!(true);
+    }
+    if req.checkpoints == Some(true) {
+        params["checkpoints"] = json!(true);
+    }
     if req.bypass || req.no_sandbox {
         if let Some(pin) = &req.pin {
             params["pin"] = json!(pin.expose());

@@ -964,7 +964,8 @@ fn start_run(
         argv_sha256: None,
         no_sandbox: accepted.no_sandbox.then(tmgr_ipc::api::NoSandbox::default),
         external_resume: None,
-        permission_cards: false,
+        permission_cards: accepted.permission_cards,
+        checkpoints: accepted.checkpoints,
     };
     let mut generation = generation;
     let call = |st: &mut State, req: &RunCreateReq| -> Result<SessionInfo, BackendError> {
@@ -1060,6 +1061,8 @@ fn start_run(
                 "model": record.model,
                 "mode": if accepted.bypass { "bypass" } else { "default" },
                 "no_sandbox": accepted.no_sandbox,
+                "permission_cards": accepted.permission_cards,
+                "checkpoints": accepted.checkpoints,
                 "method": method,
             }),
         )

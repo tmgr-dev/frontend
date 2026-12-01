@@ -797,7 +797,7 @@ mod tests {
     let st = r.status();
     assert_eq!((st.state, st.version.as_deref()), ("ready", Some("0.1.0")));
     assert!(st.caps.iter().any(|c| c == "runs.create.v1"));
-    assert_eq!(r.profiles().unwrap().len(), 2);
+    assert_eq!(r.profiles().unwrap().len(), 6);
     assert_eq!(r.sessions().unwrap()[0].id, SID);
     r.kill(SID).unwrap();
     assert_eq!(r.kill("../x").unwrap_err(), "invalid session");

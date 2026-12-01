@@ -1,10 +1,14 @@
 import {
 	applyTemplate,
+	canonicalAgentId,
+	DEFAULT_SPAWN_PROFILES,
 	distinctChats,
 	machineOptions,
+	profilesForMachine,
 	SESSION_TEMPLATES,
+	supportsBypass,
 } from '../newSession';
-import type { ChatMessage, SpawnRequest } from '../types';
+import type { ChatMessage, SpawnProfile, SpawnRequest } from '../types';
 
 const form: SpawnRequest = {
 	agent: 'claude',
@@ -57,5 +61,45 @@ describe('distinctChats', () => {
 			}) as ChatMessage;
 		expect(distinctChats([hit(), hit(), hit('a'), hit('a'), hit('b')])).toBe(3);
 		expect(distinctChats([])).toBe(0);
+	});
+});
+
+describe('spawn profiles and capabilities', () => {
+	const withCustom: SpawnProfile[] = [
+		...DEFAULT_SPAWN_PROFILES,
+		{ id: 'my-agent', label: 'My Agent', bypass: true, builtin: false },
+	];
+
+	it('exposes all six built-ins plus user profiles locally, and only built-ins remotely', () => {
+		const local = profilesForMachine(withCustom, false);
+		const remote = profilesForMachine(withCustom, true);
+		expect(local.map((p) => p.id)).toEqual([
+			'claude-code',
+			'codex',
+			'opencode',
+			'agy',
+			'cursor-agent',
+			'aider',
+			'my-agent',
+		]);
+		expect(remote.map((p) => p.id)).toEqual([
+			'claude-code',
+			'codex',
+			'opencode',
+			'agy',
+			'cursor-agent',
+			'aider',
+		]);
+	});
+
+	it('maps legacy claude alias and checks per-profile bypass capability', () => {
+		expect(canonicalAgentId('claude')).toBe('claude-code');
+		expect(canonicalAgentId('agy')).toBe('agy');
+		expect(supportsBypass(withCustom, 'claude')).toBe(true);
+		expect(supportsBypass(withCustom, 'agy')).toBe(true);
+		expect(supportsBypass(withCustom, 'opencode')).toBe(false);
+		expect(supportsBypass(withCustom, 'cursor-agent')).toBe(false);
+		expect(supportsBypass(withCustom, 'aider')).toBe(false);
+		expect(supportsBypass(withCustom, 'my-agent')).toBe(true);
 	});
 });

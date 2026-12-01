@@ -82,7 +82,7 @@ pub struct TrustArgs {
     /// Existing absolute directories the leader may run in
     #[arg(long, num_args = 1.., value_delimiter = ',', value_name = "DIR")]
     pub repos: Vec<String>,
-    /// Agents the leader may start, e.g. claude-code,codex
+    /// Agents the leader may start, e.g. claude-code,codex,opencode,agy,cursor-agent,aider or `all`
     #[arg(long, num_args = 1.., value_delimiter = ',', value_name = "AGENT")]
     pub agents: Vec<String>,
     /// Models the leader may ask for (default: any)
@@ -110,6 +110,7 @@ pub struct ScopeArgs {
     pub name: String,
     #[arg(long, num_args = 1.., value_delimiter = ',', value_name = "DIR")]
     pub repos: Option<Vec<String>>,
+    /// Agents the leader may start, e.g. claude-code,codex,opencode,agy,cursor-agent,aider or `all`
     #[arg(long, num_args = 1.., value_delimiter = ',', value_name = "AGENT")]
     pub agents: Option<Vec<String>>,
     #[arg(long, num_args = 1.., value_delimiter = ',', value_name = "MODEL")]

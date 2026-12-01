@@ -441,6 +441,7 @@ pub fn request(i: &Intent, bundle: Option<RunBundle>) -> RunCreateReq {
         no_sandbox: None,
         external_resume: None,
         permission_cards: i.permission_cards,
+        checkpoints: false,
     }
 }
 

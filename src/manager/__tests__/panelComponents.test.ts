@@ -278,8 +278,17 @@ describe('manager dialogs', () => {
 				{ machine: 'studio', label: 'Studio' },
 			],
 		});
-		for (const a of ['Claude Code', 'Codex', 'opencode', 'agy'])
+		for (const a of [
+			'Claude Code',
+			'Codex',
+			'opencode',
+			'Antigravity CLI',
+			'Cursor CLI',
+			'Aider',
+		])
 			expect(html).toContain(`>${a}<`);
+		expect(html).toContain('Approvals');
+		expect(html).toContain('Rewind');
 		expect(html).toContain('This Mac');
 		expect(html).toContain('Studio');
 		expect(html).toContain('linked');

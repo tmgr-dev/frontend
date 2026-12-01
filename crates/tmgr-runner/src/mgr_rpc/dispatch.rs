@@ -857,23 +857,29 @@ fn parse_args(op: Op, a: &Value, from: &str) -> Option<Args> {
     }
 }
 
-const SPAWN_KEYS: [&str; 7] = [
+const SPAWN_KEYS: [&str; 10] = [
     "profile",
     "cwd",
     "permission_mode",
     "prompt",
     "name",
     "task",
+    "model",
     "no_sandbox",
+    "permission_cards",
+    "checkpoints",
 ];
-const SPAWN_KEYS_WITH_CARD: [&str; 8] = [
+const SPAWN_KEYS_WITH_CARD: [&str; 11] = [
     "profile",
     "cwd",
     "permission_mode",
     "prompt",
     "name",
     "task",
+    "model",
     "no_sandbox",
+    "permission_cards",
+    "checkpoints",
     "card_id",
 ];
 
@@ -888,7 +894,10 @@ fn spawn_object(m: &serde_json::Map<String, Value>) -> Option<Value> {
     m.get("profile")?;
     m.get("cwd")?;
     for (k, v) in m {
-        if k == "no_sandbox" {
+        if matches!(
+            k.as_str(),
+            "no_sandbox" | "permission_cards" | "checkpoints"
+        ) {
             (*v == Value::Bool(true)).then_some(())?;
         } else {
             text_in(v, max(k))?;

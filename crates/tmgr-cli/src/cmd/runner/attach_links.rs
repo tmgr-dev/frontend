@@ -83,6 +83,11 @@ pub(super) struct LinkScope {
     pub repos: Vec<String>,
     pub agents: Vec<String>,
     pub max: Option<u32>,
+    pub remote_control: Option<bool>,
+    pub allow_bypass: Option<bool>,
+    pub allow_no_sandbox: Option<bool>,
+    pub supports_permission_cards: bool,
+    pub supports_checkpoints: bool,
 }
 
 pub(super) fn parse_scope(hello: &Value) -> Option<LinkScope> {
@@ -117,7 +122,23 @@ pub(super) fn parse_scope(hello: &Value) -> Option<LinkScope> {
         .get("max")
         .and_then(Value::as_u64)
         .and_then(|n| u32::try_from(n).ok());
-    Some(LinkScope { repos, agents, max })
+    let flag = |key: &str| scope.get(key).and_then(Value::as_bool);
+    let has_feature = |name: &str| {
+        hello
+            .get("features")
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(name)))
+    };
+    Some(LinkScope {
+        repos,
+        agents,
+        max,
+        remote_control: flag("remote_control"),
+        allow_bypass: flag("allow_bypass"),
+        allow_no_sandbox: flag("allow_no_sandbox"),
+        supports_permission_cards: has_feature("permission_cards"),
+        supports_checkpoints: has_feature("checkpoints"),
+    })
 }
 
 pub(super) const REFUSED_AUDIT: &str = "audit log unavailable";
@@ -4329,6 +4350,7 @@ pub(super) mod tests {
                 repos: vec!["/srv/app".into(), "/srv/lib".into()],
                 agents: vec!["codex".into(), "claude-code".into()],
                 max: Some(3),
+                ..Default::default()
             })
         );
         assert_eq!(r.hub.scope("old"), None);

@@ -131,11 +131,20 @@ fn card_summary(p: &SpawnProposal) -> String {
         tmgr_spawn_auth::SpawnMode::AcceptEdits => "accept-edits",
         tmgr_spawn_auth::SpawnMode::Bypass => "bypass",
     };
-    let flags = if p.sandbox.is_some() {
-        format!("{mode}, sandbox off")
-    } else {
-        mode.to_string()
-    };
+    let mut parts = vec![mode.to_string()];
+    if let Some(m) = p.model.as_deref() {
+        parts.push(format!("model {m}"));
+    }
+    if p.permission_cards {
+        parts.push("approvals".to_string());
+    }
+    if p.checkpoints {
+        parts.push("rewind".to_string());
+    }
+    if p.sandbox.is_some() {
+        parts.push("sandbox off".to_string());
+    }
+    let flags = parts.join(", ");
     let mut line = format!("Start {} in {} ({flags})", p.profile, p.cwd);
     if let Some(what) = p.task.as_deref().or(p.name.as_deref()) {
         line.push_str(&format!(" - {what}"));
@@ -2559,6 +2568,7 @@ mod tests {
             session: None,
             from: None,
             text: None,
+            ..Default::default()
         };
         let Err(err) =
             e.rt.verify_spawn(&Approval::Signed(wire.clone()), &proposal, Some(&remote_by))
@@ -4059,6 +4069,7 @@ mod tests {
                 session: Some(TARGET.into()),
                 from: Some(MGR.into()),
                 text: Some("hello".into()),
+                ..Default::default()
             };
             let card = As::remote(&h)
                 .propose_spawn(&proposal, Some(&format!("remote:{PEER}")), None)

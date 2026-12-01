@@ -2,7 +2,7 @@ import {
 	roomKey,
 	type ChatMessage,
 	type ManagerMachine,
-	type SpawnAgent,
+	type SpawnProfile,
 	type SpawnRequest,
 } from './types';
 
@@ -19,11 +19,43 @@ export interface SessionTemplate {
 
 const SHORT_ID = 12;
 
-export const AGENT_LABELS: Record<SpawnAgent, string> = {
+export const DEFAULT_SPAWN_PROFILES: SpawnProfile[] = [
+	{ id: 'claude-code', label: 'Claude Code', bypass: true, builtin: true },
+	{ id: 'codex', label: 'Codex', bypass: true, builtin: true },
+	{ id: 'opencode', label: 'opencode', bypass: false, builtin: true },
+	{ id: 'agy', label: 'Antigravity CLI', bypass: true, builtin: true },
+	{ id: 'cursor-agent', label: 'Cursor CLI', bypass: false, builtin: true },
+	{ id: 'aider', label: 'Aider', bypass: false, builtin: true },
+];
+
+export const AGENT_LABELS: Record<string, string> = {
 	claude: 'Claude Code',
+	'claude-code': 'Claude Code',
 	codex: 'Codex',
 	opencode: 'opencode',
-	agy: 'agy',
+	agy: 'Antigravity CLI',
+	'cursor-agent': 'Cursor CLI',
+	aider: 'Aider',
+};
+
+export const canonicalAgentId = (id: string): string =>
+	id === 'claude' ? 'claude-code' : id;
+
+export const profilesForMachine = (
+	profiles: SpawnProfile[],
+	isRemote: boolean,
+): SpawnProfile[] => {
+	const base = profiles.length > 0 ? profiles : DEFAULT_SPAWN_PROFILES;
+	return isRemote ? base.filter((p) => p.builtin) : base;
+};
+
+export const supportsBypass = (
+	profiles: SpawnProfile[],
+	agent: string,
+): boolean => {
+	const id = canonicalAgentId(agent);
+	const base = profiles.length > 0 ? profiles : DEFAULT_SPAWN_PROFILES;
+	return base.find((p) => p.id === id)?.bypass ?? false;
 };
 
 export const SESSION_TEMPLATES: SessionTemplate[] = [

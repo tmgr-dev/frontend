@@ -7,7 +7,7 @@
 			aria-modal="true"
 			aria-labelledby="mgr-new-title"
 			@keydown="onKey"
-			@submit.prevent="$emit('submit')"
+			@submit.prevent="onSubmit"
 		>
 			<h2 id="mgr-new-title">{{ $t('manager.newSession.title') }}</h2>
 			<div id="mgr-new-machine" class="lbl">
@@ -21,7 +21,7 @@
 					role="radio"
 					:aria-checked="form.machine === m.id"
 					:class="['mchip', { on: form.machine === m.id }]"
-					@click="set('machine', m.id)"
+					@click="pickMachine(m.id)"
 				>
 					{{ m.label
 					}}<template v-if="m.linked">
@@ -29,40 +29,105 @@
 					>
 				</button>
 			</div>
+			<p v-if="isRemote" class="mgr-hint">
+				{{ $t('manager.newSession.remoteApprovalNote') }}
+			</p>
 			<div id="mgr-new-agent" class="lbl">
 				{{ $t('manager.newSession.agent') }}
 			</div>
 			<div class="mods" role="radiogroup" aria-labelledby="mgr-new-agent">
 				<button
-					v-for="a in agents"
-					:key="a"
+					v-for="p in visibleProfiles"
+					:key="p.id"
 					type="button"
 					role="radio"
-					:aria-checked="form.agent === a"
-					:class="['mchip', { on: form.agent === a }]"
-					@click="set('agent', a)"
+					:aria-checked="activeAgent === p.id"
+					:class="['mchip', { on: activeAgent === p.id }]"
+					@click="pickAgent(p.id)"
 				>
-					{{ agentLabels[a] }}
+					{{ p.label }}
+				</button>
+			</div>
+			<template v-if="modelChoices.length > 0">
+				<label class="lbl" for="mgr-new-model">{{
+					$t('manager.newSession.model')
+				}}</label>
+				<select
+					id="mgr-new-model"
+					class="fld"
+					:value="form.model || ''"
+					@change="set('model', ($event.target as HTMLSelectElement).value)"
+				>
+					<option value="">
+						{{ $t('manager.newSession.modelDefault') }}
+					</option>
+					<option v-for="mc in modelChoices" :key="mc.value" :value="mc.value">
+						{{ mc.label }}
+					</option>
+				</select>
+			</template>
+			<div class="lbl">{{ $t('manager.newSession.options') }}</div>
+			<div class="safe">
+				<button
+					v-for="opt in sessionOpts"
+					:key="opt.key"
+					type="button"
+					role="switch"
+					:aria-checked="!!form[opt.key]"
+					:class="['safe-row', { on: !!form[opt.key] }]"
+					@click="set(opt.key, !form[opt.key])"
+				>
+					<span class="tgl" aria-hidden="true"></span>
+					<span class="safe-txt"
+						><b>{{ $t(`manager.newSession.${opt.key}`) }}</b
+						><span>{{ $t(`manager.newSession.${opt.key}Hint`) }}</span></span
+					>
 				</button>
 			</div>
 			<div class="lbl">{{ $t('manager.newSession.safety') }}</div>
 			<div class="safe">
 				<button
-					v-for="s in safety"
-					:key="s.key"
 					type="button"
 					role="switch"
-					:aria-checked="!!form[s.key]"
-					:class="['safe-row', { on: !!form[s.key] }]"
-					@click="set(s.key, !form[s.key])"
+					:aria-checked="!!form.noSandbox"
+					:class="['safe-row', { on: !!form.noSandbox }]"
+					@click="toggleSafety('noSandbox')"
 				>
 					<span class="tgl" aria-hidden="true"></span>
 					<span class="safe-txt"
-						><b>{{ $t(`manager.newSession.${s.key}`) }}</b
-						><span>{{ $t(`manager.newSession.${s.key}Hint`) }}</span></span
+						><b>{{ $t('manager.newSession.noSandbox') }}</b
+						><span>{{ $t('manager.newSession.noSandboxHint') }}</span></span
+					>
+				</button>
+				<button
+					type="button"
+					role="switch"
+					:disabled="!canBypass"
+					:aria-checked="canBypass && !!form.bypass"
+					:class="['safe-row', { on: canBypass && !!form.bypass }]"
+					@click="canBypass && toggleSafety('bypass')"
+				>
+					<span class="tgl" aria-hidden="true"></span>
+					<span class="safe-txt"
+						><b>{{ $t('manager.newSession.bypass') }}</b
+						><span>{{
+							canBypass
+								? $t('manager.newSession.bypassHint')
+								: $t('manager.newSession.bypassUnsupported')
+						}}</span></span
 					>
 				</button>
 			</div>
+			<label v-if="needsConfirm" class="safe-row" style="margin-top: 6px">
+				<input
+					type="checkbox"
+					:checked="confirmed"
+					@change="confirmed = ($event.target as HTMLInputElement).checked"
+				/>
+				<span class="safe-txt"
+					><b>{{ $t('manager.newSession.confirmPrivileged') }}</b></span
+				>
+			</label>
 			<label class="lbl" for="mgr-new-folder">{{
 				$t('manager.newSession.folder')
 			}}</label>
@@ -134,7 +199,12 @@
 				<button
 					type="submit"
 					class="btn primary"
-					:disabled="busy || !form.machine || !form.folder.trim()"
+					:disabled="
+						busy ||
+						!form.machine ||
+						!form.folder.trim() ||
+						(needsConfirm && !confirmed)
+					"
 				>
 					{{ $t('manager.newSession.start') }}
 				</button>
@@ -145,18 +215,38 @@
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
+	import { managerAgentModels } from '../api';
 	import {
-		AGENT_LABELS,
+		DEFAULT_SPAWN_PROFILES,
 		SESSION_TEMPLATES,
 		applyTemplate,
+		canonicalAgentId,
 		machineOptions,
+		profilesForMachine,
+		supportsBypass,
 	} from '../newSession';
-	import {
-		SPAWN_AGENTS,
-		type ManagerMachine,
-		type SpawnRequest,
+	import type {
+		ManagerMachine,
+		ModelChoice,
+		SpawnProfile,
+		SpawnRequest,
 	} from '../types';
 	import { dialogKeydown, focusInitial } from './trust/trustHelpers';
+
+	const modelQueryAgent = (profileId: string): string | null => {
+		switch (canonicalAgentId(profileId)) {
+			case 'claude-code':
+				return 'claude';
+			case 'codex':
+				return 'codex';
+			case 'opencode':
+				return 'opencode';
+			case 'agy':
+				return 'agy';
+			default:
+				return null;
+		}
+	};
 
 	export default defineComponent({
 		name: 'ManagerNewSessionDialog',
@@ -167,32 +257,108 @@
 				type: Array as PropType<ManagerMachine[]>,
 				default: () => [],
 			},
+			profiles: {
+				type: Array as PropType<SpawnProfile[]>,
+				default: () => DEFAULT_SPAWN_PROFILES,
+			},
+			loadModels: {
+				type: Function as PropType<(agent: string) => Promise<ModelChoice[]>>,
+				default: undefined,
+			},
 			busy: { type: Boolean, default: false },
 			error: { type: String, default: '' },
 		},
 		emits: ['submit', 'cancel'],
 		data: () => ({
-			agents: SPAWN_AGENTS,
-			agentLabels: AGENT_LABELS,
 			templates: SESSION_TEMPLATES,
 			template: 'blank',
-			safety: [{ key: 'noSandbox' as const }, { key: 'bypass' as const }],
+			sessionOpts: [
+				{ key: 'permissionCards' as const },
+				{ key: 'checkpoints' as const },
+			],
+			modelChoices: [] as ModelChoice[],
+			modelLoadSeq: 0,
+			confirmed: false,
 		}),
 		computed: {
 			options() {
 				return machineOptions(this.machines, this.machineInfo);
 			},
+			isRemote(): boolean {
+				const opt = this.options.find((o) => o.id === this.form.machine);
+				return !!opt?.linked;
+			},
+			visibleProfiles(): SpawnProfile[] {
+				return profilesForMachine(this.profiles, this.isRemote);
+			},
+			activeAgent(): string {
+				return canonicalAgentId(this.form.agent);
+			},
+			canBypass(): boolean {
+				return supportsBypass(this.visibleProfiles, this.activeAgent);
+			},
+			needsConfirm(): boolean {
+				return !!(this.form.noSandbox || (this.canBypass && this.form.bypass));
+			},
+		},
+		watch: {
+			isRemote(remote: boolean) {
+				if (
+					remote &&
+					!this.visibleProfiles.some((p) => p.id === this.activeAgent)
+				) {
+					this.pickAgent(this.visibleProfiles[0]?.id ?? 'claude-code');
+				}
+			},
 		},
 		mounted() {
 			focusInitial(this.$refs.dialog as HTMLElement);
+			void this.refreshModels();
 		},
 		methods: {
 			set<K extends keyof SpawnRequest>(key: K, value: SpawnRequest[K]) {
 				this.form[key] = value;
 			},
+			pickMachine(id: string) {
+				this.set('machine', id);
+				this.confirmed = false;
+			},
+			pickAgent(id: string) {
+				this.set('agent', id);
+				this.set('model', '');
+				if (!supportsBypass(this.visibleProfiles, id)) {
+					this.set('bypass', false);
+				}
+				this.confirmed = false;
+				void this.refreshModels();
+			},
+			toggleSafety(key: 'noSandbox' | 'bypass') {
+				this.set(key, !this.form[key]);
+				this.confirmed = false;
+			},
 			pick(id: string) {
 				this.template = id;
 				this.set('prompt', applyTemplate(this.form, id).prompt);
+			},
+			async refreshModels() {
+				const query = modelQueryAgent(this.activeAgent);
+				const seq = ++this.modelLoadSeq;
+				if (!query) {
+					this.modelChoices = [];
+					return;
+				}
+				const loader = this.loadModels ?? managerAgentModels;
+				try {
+					const list = await loader(query);
+					if (seq !== this.modelLoadSeq) return;
+					this.modelChoices = (list ?? []).filter((m) => m.value !== 'default');
+				} catch {
+					if (seq === this.modelLoadSeq) this.modelChoices = [];
+				}
+			},
+			onSubmit() {
+				if (this.needsConfirm && !this.confirmed) return;
+				this.$emit('submit');
 			},
 			onKey(e: KeyboardEvent) {
 				dialogKeydown(this.$refs.dialog as HTMLElement, e, () =>

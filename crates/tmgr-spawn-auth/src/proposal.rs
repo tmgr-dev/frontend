@@ -27,7 +27,7 @@ pub enum ProposalKind {
     Send,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "WireProposal")]
 pub struct SpawnProposal {
     pub v: u32,
@@ -39,6 +39,9 @@ pub struct SpawnProposal {
     pub prompt_sha256: Option<String>,
     pub name: Option<String>,
     pub task: Option<String>,
+    pub model: Option<String>,
+    pub permission_cards: bool,
+    pub checkpoints: bool,
     pub target_id: String,
     pub session: Option<String>,
     pub from: Option<String>,
@@ -65,6 +68,12 @@ struct WireProposal {
     name: Option<String>,
     #[serde(default)]
     task: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    permission_cards: bool,
+    #[serde(default)]
+    checkpoints: bool,
     target_id: String,
     #[serde(default)]
     session: Option<String>,
@@ -91,6 +100,9 @@ impl TryFrom<WireProposal> for SpawnProposal {
             prompt_sha256: w.prompt_sha256,
             name: w.name,
             task: w.task,
+            model: w.model,
+            permission_cards: w.permission_cards,
+            checkpoints: w.checkpoints,
             target_id: w.target_id,
             session: w.session,
             from: w.from,
@@ -102,7 +114,7 @@ impl TryFrom<WireProposal> for SpawnProposal {
 impl Serialize for SpawnProposal {
     fn serialize<S: Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
         let spawn = self.kind == ProposalKind::Spawn;
-        let mut st = ser.serialize_struct("SpawnProposal", 12)?;
+        let mut st = ser.serialize_struct("SpawnProposal", 15)?;
         st.serialize_field("v", &self.v)?;
         if !spawn {
             st.serialize_field("kind", &self.kind)?;
@@ -122,6 +134,15 @@ impl Serialize for SpawnProposal {
             }
             if let Some(t) = &self.task {
                 st.serialize_field("task", t)?;
+            }
+            if let Some(m) = &self.model {
+                st.serialize_field("model", m)?;
+            }
+            if self.permission_cards {
+                st.serialize_field("permission_cards", &true)?;
+            }
+            if self.checkpoints {
+                st.serialize_field("checkpoints", &true)?;
             }
         }
         st.serialize_field("target_id", &self.target_id)?;
@@ -163,6 +184,10 @@ impl SpawnProposal {
                 .as_deref()
                 .is_none_or(|s| is_text(s, MAX_LABEL_BYTES))
             && self
+                .model
+                .as_deref()
+                .is_none_or(|s| is_text(s, MAX_LABEL_BYTES))
+            && self
                 .prompt_sha256
                 .as_deref()
                 .is_none_or(|h| is_hex_lower(h, 64))
@@ -180,6 +205,9 @@ impl SpawnProposal {
             && self.prompt_sha256.is_none()
             && self.name.is_none()
             && self.task.is_none()
+            && self.model.is_none()
+            && !self.permission_cards
+            && !self.checkpoints
     }
 
     fn send_ok(&self) -> bool {
@@ -258,6 +286,7 @@ mod tests {
             session: None,
             from: None,
             text: None,
+            ..Default::default()
         }
     }
 
@@ -462,6 +491,7 @@ mod tests {
             session: Some("s_abcdefghij".into()),
             from: None,
             text: None,
+            ..Default::default()
         }
     }
 

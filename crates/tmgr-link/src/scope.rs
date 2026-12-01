@@ -186,6 +186,8 @@ pub struct Accepted {
     pub repo: Option<String>,
     pub bypass: bool,
     pub no_sandbox: bool,
+    pub permission_cards: bool,
+    pub checkpoints: bool,
 }
 
 impl Accepted {
@@ -217,7 +219,12 @@ pub fn audit_args(params: &Value) -> Value {
                         let bounded = s.chars().take(AUDIT_VALUE_MAX).collect();
                         out.insert(k.clone(), Value::String(bounded));
                     }
-                    Value::Bool(b) if k == "no_sandbox" => {
+                    Value::Bool(b)
+                        if matches!(
+                            k.as_str(),
+                            "no_sandbox" | "permission_cards" | "checkpoints"
+                        ) =>
+                    {
                         out.insert(k.clone(), Value::Bool(*b));
                     }
                     _ => {}
@@ -429,6 +436,8 @@ fn validate_start(obj: &Map<String, Value>, scope: &Scope, live: u32) -> Result<
             "persona",
             "mode",
             "no_sandbox",
+            "permission_cards",
+            "checkpoints",
             "pin",
         ],
     )?;
@@ -486,6 +495,21 @@ fn validate_start(obj: &Map<String, Value>, scope: &Scope, live: u32) -> Result<
         }
         Some(_) => return Err(Reject::bad("no_sandbox must be a boolean")),
     };
+    let permission_cards = match obj.get("permission_cards") {
+        None | Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) if scope.remote_control => true,
+        Some(Value::Bool(true)) => {
+            return Err(Reject::forbidden(
+                "permission cards require remote control on this follower",
+            ))
+        }
+        Some(_) => return Err(Reject::bad("permission_cards must be a boolean")),
+    };
+    let checkpoints = match obj.get("checkpoints") {
+        None | Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => return Err(Reject::bad("checkpoints must be a boolean")),
+    };
     let privileged = bypass || no_sandbox;
     if obj.contains_key("pin") && !privileged {
         return Err(Reject::bad("unknown parameter pin"));
@@ -501,6 +525,8 @@ fn validate_start(obj: &Map<String, Value>, scope: &Scope, live: u32) -> Result<
     }
     accepted.bypass = bypass;
     accepted.no_sandbox = no_sandbox;
+    accepted.permission_cards = permission_cards;
+    accepted.checkpoints = checkpoints;
     Ok(accepted)
 }
 
@@ -1173,5 +1199,35 @@ mod tests {
         s.permission_mode = None;
         s.argv = vec!["claude".into(), "--dangerously-skip-permissions".into()];
         assert!(is_bypass_session(&s));
+    }
+
+    #[test]
+    fn start_validates_permission_cards_and_checkpoints_and_audits_them() {
+        let d = crate::testutil::private_tempdir();
+        let repo = canonical_repo(d.path().to_str().unwrap()).unwrap();
+        let mut s = scope(&repo);
+        let e = validate_run_method(
+            "runs.start",
+            &start_with(&repo, "permission_cards", json!(true)),
+            &s,
+            0,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "forbidden");
+        s.remote_control = true;
+        let mut both = start_with(&repo, "permission_cards", json!(true));
+        both["checkpoints"] = json!(true);
+        let acc = validate_run_method("runs.start", &both, &s, 0).unwrap();
+        assert!(acc.permission_cards && acc.checkpoints);
+        let audited = audit_args(&both);
+        assert_eq!(audited["permission_cards"], json!(true));
+        assert_eq!(audited["checkpoints"], json!(true));
+        let bad = start_with(&repo, "checkpoints", json!("yes"));
+        assert_eq!(
+            validate_run_method("runs.start", &bad, &s, 0)
+                .unwrap_err()
+                .code,
+            "bad_params"
+        );
     }
 }

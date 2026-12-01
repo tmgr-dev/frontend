@@ -275,6 +275,7 @@ fn requests_and_responses() {
         no_sandbox: None,
         external_resume: None,
         permission_cards: false,
+        checkpoints: false,
     };
     golden("run_create_req", &run);
     golden(
@@ -1664,6 +1665,7 @@ fn full_req() -> RunCreateReq {
         spawn_card: None,
         prompt: None,
         permission_cards: false,
+        checkpoints: false,
         profile: "claude".into(),
         task: Some(TaskRef {
             workspace_id: -3,
