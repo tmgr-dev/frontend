@@ -458,6 +458,30 @@ pub enum Op {
     },
     /// Final answers that no agent has picked up yet, oldest answer first.
     PendingDelivery,
+    /// Mark pending-delivery answers as acknowledged or expired so retired sessions do not leave
+    /// orphaned answers behind.
+    DrainPending {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        card_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        older_than_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        expire: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Hand off one pending-delivery answer to a successor: when `runner_session` is `Some`,
+    /// rebinds delivery to that runner session and re-queues it; when `None`, marks it delivered
+    /// to the calling successor and returns the final answer event.
+    ReassignPending {
+        card_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runner_session: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -471,6 +495,14 @@ pub struct PendingDelivery {
     pub delivery_state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment_skipped: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DrainedDelivery {
+    pub card_id: String,
+    pub seq: u64,
+    pub title: String,
+    pub via: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -588,6 +620,8 @@ pub struct Response {
     pub similar: Vec<Found>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<PendingDelivery>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drained: Vec<DrainedDelivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -954,6 +988,56 @@ impl Client {
         let r = self.call(Op::PendingDelivery)?;
         if r.ok {
             return Ok(r.pending);
+        }
+        let msg = r.error.unwrap_or_else(|| "refused".into());
+        if msg == BAD_REQUEST {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, msg));
+        }
+        Err(io::Error::other(msg))
+    }
+
+    pub fn drain_pending(
+        &self,
+        card_ids: &[String],
+        older_than_ms: Option<u64>,
+        all: bool,
+        expire: bool,
+        reason: Option<&str>,
+    ) -> io::Result<Vec<DrainedDelivery>> {
+        let r = self.call(Op::DrainPending {
+            card_ids: card_ids.to_vec(),
+            older_than_ms,
+            all,
+            expire,
+            reason: reason.map(str::to_owned),
+        })?;
+        if r.ok {
+            return Ok(r.drained);
+        }
+        let msg = r.error.unwrap_or_else(|| "refused".into());
+        if msg == BAD_REQUEST {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, msg));
+        }
+        Err(io::Error::other(msg))
+    }
+
+    pub fn reassign_pending(
+        &self,
+        card_id: &str,
+        runner_session: Option<&str>,
+        reason: Option<&str>,
+    ) -> io::Result<(String, Event)> {
+        let r = self.call(Op::ReassignPending {
+            card_id: card_id.to_string(),
+            runner_session: runner_session.map(str::to_owned),
+            reason: reason.map(str::to_owned),
+        })?;
+        if r.ok {
+            let event = r.event.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "no event in the answer")
+            })?;
+            let id = r.card_id.unwrap_or_else(|| event.card_id.clone());
+            return Ok((id, event));
         }
         let msg = r.error.unwrap_or_else(|| "refused".into());
         if msg == BAD_REQUEST {
@@ -1692,6 +1776,43 @@ mod tests {
         assert!(!serde_json::to_string(&Response::ok())
             .unwrap()
             .contains("pending"));
+        assert!(!serde_json::to_string(&Response::ok())
+            .unwrap()
+            .contains("drained"));
+    }
+
+    #[test]
+    fn drain_and_reassign_pending_wire_shapes_are_additive() {
+        let drain = Request {
+            v: PROTO,
+            token: "t".into(),
+            op: Op::DrainPending {
+                card_ids: vec!["c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()],
+                older_than_ms: Some(3_600_000),
+                all: false,
+                expire: true,
+                reason: Some("stale".into()),
+            },
+        };
+        let v: serde_json::Value = serde_json::to_value(&drain).unwrap();
+        assert_eq!(v["op"], "drain_pending");
+        assert_eq!(serde_json::from_value::<Request>(v).unwrap(), drain);
+
+        let reassign = Request {
+            v: PROTO,
+            token: "t".into(),
+            op: Op::ReassignPending {
+                card_id: "c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                runner_session: Some("sess-2".into()),
+                reason: None,
+            },
+        };
+        let v: serde_json::Value = serde_json::to_value(&reassign).unwrap();
+        assert_eq!(v["op"], "reassign_pending");
+        assert_eq!(serde_json::from_value::<Request>(v).unwrap(), reassign);
+
+        let old: Response = serde_json::from_str(r#"{"ok":true}"#).unwrap();
+        assert!(old.drained.is_empty());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use crate::out::Output;
-use clap::{Args, Subcommand};
+use clap::{ArgGroup, Args, Subcommand};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use tmgr_core::error::{Error, Result as CoreResult};
 use tmgr_core::text::sanitize_line;
 use tmgr_ipc::decisions::{
-    self, Cancel, CardIn, Check, ChoiceOut, Client, CodeIn, DiffSpec, Event, Fact, Found, Inbox,
-    LinkItem, Links, Opt, PatchIn, PendingDelivery, Response, Secret, Source, WaitCard, MAX_DIFFS,
-    MAX_LINE, MAX_LINKS, MAX_PATCHES, MAX_PATCH_BYTES,
+    self, Cancel, CardIn, Check, ChoiceOut, Client, CodeIn, DiffSpec, DrainedDelivery, Event, Fact,
+    Found, Inbox, LinkItem, Links, Opt, PatchIn, PendingDelivery, Response, Secret, Source,
+    WaitCard, MAX_DIFFS, MAX_LINE, MAX_LINKS, MAX_PATCHES, MAX_PATCH_BYTES,
 };
 use tmgr_ipc::loopback::{self, HttpErr};
 
@@ -1050,6 +1050,38 @@ pub enum DecisionsCommand {
     Answers(AnswersArgs),
     /// Final answers no agent has picked up yet, oldest first
     PendingDelivery,
+    /// Acknowledge, expire, pick up, or reassign pending-delivery answers
+    Drain(DrainArgs),
+}
+
+#[derive(Args)]
+#[command(group(
+    ArgGroup::new("mode")
+        .required(true)
+        .args(["ack", "expire_older_than", "pickup", "reassign"])
+))]
+pub struct DrainArgs {
+    /// Card ids to act on (required for --pickup and --reassign; omit with --ack --all or --expire-older-than)
+    #[arg(value_name = "CARD_ID")]
+    pub card_ids: Vec<String>,
+    /// Acknowledge pending answers as handled so they leave pending-delivery
+    #[arg(long)]
+    pub ack: bool,
+    /// Expire pending answers older than this duration (e.g. 30m, 24h, 3d)
+    #[arg(long, value_name = "DURATION", conflicts_with = "all")]
+    pub expire_older_than: Option<String>,
+    /// Pick up one pending answer for this session, printing it and marking it delivered
+    #[arg(long, conflicts_with = "all")]
+    pub pickup: bool,
+    /// Reassign one pending answer to another runner session and re-queue delivery
+    #[arg(long, value_name = "SESSION", conflicts_with = "all")]
+    pub reassign: Option<String>,
+    /// Apply --ack to every currently pending answer
+    #[arg(long)]
+    pub all: bool,
+    /// Short note stored in the delivery record
+    #[arg(long, value_name = "TEXT")]
+    pub reason: Option<String>,
 }
 
 #[derive(Args)]
@@ -1072,6 +1104,7 @@ pub fn run(command: &DecisionsCommand) -> CoreResult<Output> {
     match command {
         DecisionsCommand::Answers(args) => answers(args),
         DecisionsCommand::PendingDelivery => pending_delivery(),
+        DecisionsCommand::Drain(args) => drain(args),
     }
 }
 
@@ -1112,6 +1145,140 @@ fn pending_delivery() -> CoreResult<Output> {
         json!({"pending": pending.iter().map(pending_json_row).collect::<Vec<_>>()}),
         pending_human(&pending),
     ))
+}
+
+pub fn parse_older_than_ms(raw: &str) -> Result<u64, String> {
+    let s = raw.trim().to_ascii_lowercase();
+    let last = s
+        .chars()
+        .last()
+        .ok_or_else(|| "duration cannot be empty".to_string())?;
+    let (num, mult_secs): (&str, u64) = match last {
+        's' => (&s[..s.len() - 1], 1),
+        'm' => (&s[..s.len() - 1], 60),
+        'h' => (&s[..s.len() - 1], 3600),
+        'd' => (&s[..s.len() - 1], 86_400),
+        _ => {
+            return Err(format!(
+                "{raw:?} must end with s, m, h, or d (for example 30m, 24h, 3d)"
+            ))
+        }
+    };
+    let n: u64 = num
+        .parse()
+        .map_err(|_| format!("{raw:?} must be a positive duration (for example 30m, 24h, 3d)"))?;
+    if n == 0 {
+        return Err("duration must be greater than zero".into());
+    }
+    n.checked_mul(mult_secs)
+        .and_then(|secs| secs.checked_mul(1000))
+        .ok_or_else(|| format!("{raw:?} is too large"))
+}
+
+fn map_desktop_err(e: io::Error) -> Error {
+    match e.kind() {
+        io::ErrorKind::Unsupported => Error::usage("desktop too old, update TMGR desktop"),
+        _ if is_refusal(&e) => Error::usage(e.to_string()),
+        _ => Error::internal(format!("the Decisions inbox could not be reached: {e}")),
+    }
+}
+
+fn drain(args: &DrainArgs) -> CoreResult<Output> {
+    for id in &args.card_ids {
+        if !decisions::valid_card_id(id) {
+            return Err(Error::usage(format!("{id:?} is not a valid card id")));
+        }
+    }
+    let dir = decisions::decisions_dir()
+        .map_err(|e| Error::internal(format!("cannot locate the Decisions inbox: {e}")))?;
+
+    if args.pickup {
+        if args.card_ids.len() != 1 {
+            return Err(Error::usage("--pickup requires exactly one card id"));
+        }
+        let (card_id, event) = Client::open_in(&dir)
+            .and_then(|c| c.reassign_pending(&args.card_ids[0], None, args.reason.as_deref()))
+            .map_err(map_desktop_err)?;
+        let human = format!("Picked up {card_id}\n{}", event_text(&event));
+        return Ok(Output::new(
+            json!({"card_id": card_id, "status": "picked_up", "event": event}),
+            human,
+        ));
+    }
+
+    if let Some(session) = &args.reassign {
+        if args.card_ids.len() != 1 {
+            return Err(Error::usage("--reassign requires exactly one card id"));
+        }
+        if !tmgr_ipc::proto::valid_session_id(session) {
+            return Err(Error::usage(format!(
+                "{session:?} is not a valid runner session id"
+            )));
+        }
+        let (card_id, event) = Client::open_in(&dir)
+            .and_then(|c| {
+                c.reassign_pending(&args.card_ids[0], Some(session), args.reason.as_deref())
+            })
+            .map_err(map_desktop_err)?;
+        return Ok(Output::new(
+            json!({"card_id": card_id, "seq": event.seq, "runner_session": session, "status": "queued"}),
+            format!("Reassigned {card_id} to {session} (queued for delivery)"),
+        ));
+    }
+
+    if let Some(raw_age) = &args.expire_older_than {
+        let older_than_ms = parse_older_than_ms(raw_age).map_err(Error::usage)?;
+        let drained = Client::open_in(&dir)
+            .and_then(|c| {
+                c.drain_pending(
+                    &args.card_ids,
+                    Some(older_than_ms),
+                    false,
+                    true,
+                    args.reason.as_deref(),
+                )
+            })
+            .map_err(map_desktop_err)?;
+        return Ok(Output::new(
+            json!({"drained": drained}),
+            drained_human(&drained, "No pending answers matched"),
+        ));
+    }
+
+    if args.all && !args.card_ids.is_empty() {
+        return Err(Error::usage(
+            "pass either --all or specific card ids, not both",
+        ));
+    }
+    if !args.all && args.card_ids.is_empty() {
+        return Err(Error::usage("--ack requires card ids or --all"));
+    }
+    let drained = Client::open_in(&dir)
+        .and_then(|c| {
+            c.drain_pending(
+                &args.card_ids,
+                None,
+                args.all,
+                false,
+                args.reason.as_deref(),
+            )
+        })
+        .map_err(map_desktop_err)?;
+    Ok(Output::new(
+        json!({"drained": drained}),
+        drained_human(&drained, "No pending answers matched"),
+    ))
+}
+
+fn drained_human(drained: &[DrainedDelivery], empty: &str) -> String {
+    if drained.is_empty() {
+        return empty.into();
+    }
+    drained
+        .iter()
+        .map(|d| format!("{}  {}  {}", d.card_id, d.via, sanitize_line(&d.title)))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn pending_json_row(p: &PendingDelivery) -> Value {

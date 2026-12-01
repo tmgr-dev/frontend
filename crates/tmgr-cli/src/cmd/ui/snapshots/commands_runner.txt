@@ -133,6 +133,7 @@ propose pr | Agents | title, body, branch, base, repo_dir, no_wait, timeout
 propose tag | Agents | name, target, repo_dir, no_wait, timeout
 decisions answers | Other | task, key, query, limit
 decisions pending-delivery | Other | -
+decisions drain | Other | card_ids, ack, expire_older_than, pickup, reassign, all, reason
 notify | Account | text, title, priority, link
 alarm | Account | text, title, ack_timeout, delivery_timeout, no_call, call_attempts, no_wait, max_wait
 alarm status | Account | id, wait

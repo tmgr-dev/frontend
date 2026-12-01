@@ -166,6 +166,16 @@ fn dispatch(hub: &Arc<Hub>, op: Op, stream: &UnixStream) -> Response {
     Op::PendingDelivery => {
       done(hub.pending_delivery().map(|pending| Response { ok: true, pending, ..Default::default() }))
     }
+    Op::DrainPending { card_ids, older_than_ms, all, expire, reason } => done(
+      hub
+        .drain_pending(&card_ids, older_than_ms, all, expire, reason.as_deref())
+        .map(|drained| Response { ok: true, drained, ..Default::default() }),
+    ),
+    Op::ReassignPending { card_id, runner_session, reason } => done(
+      hub
+        .reassign_pending(&card_id, runner_session.as_deref(), reason.as_deref())
+        .map(|(card_id, event)| Response { ok: true, card_id: Some(card_id), event: Some(event), ..Default::default() }),
+    ),
     Op::CloseSession { agent, session } => {
       done(hub.close_session(&agent, &session).map(|n| Response { ok: true, closed: Some(n), ..Default::default() }))
     }
@@ -202,7 +212,7 @@ mod tests {
     let updated = updates.clone();
     let sink: crate::decisions::hub::Sink = Box::new(move |c, n| match c {
       Change::Created { .. } => seen.lock().unwrap().push(n),
-      Change::Updated | Change::Finished(_) => *updated.lock().unwrap() += 1,
+      Change::Updated | Change::Finished(_) | Change::Reroute(_) => *updated.lock().unwrap() += 1,
     });
     let hub = Arc::new(Hub::new(Store::open(&dir.join("decisions.db")).unwrap(), sink).with_spool(dir.clone()));
     hub.ingest_spool(&dir);
@@ -243,6 +253,32 @@ mod tests {
     assert_eq!((got[0].card_id.as_str(), got[0].delivery_state.as_str()), (id.as_str(), "none"));
     r.hub.record_delivery(&id, 1, "delivered", "agent", "");
     assert!(c.pending_delivery().unwrap().is_empty());
+  }
+
+  #[test]
+  fn drain_and_reassign_pending_work_over_the_socket() {
+    let r = rig();
+    let c = Client::open_in(&r.dir).unwrap();
+    let a = c.create(CardIn { reply_via: "mcp".into(), ..card("Ack me") }).unwrap();
+    let b = c.create(CardIn { reply_via: "cli".into(), ..card("Pick me") }).unwrap();
+    let d = c.create(CardIn { reply_via: "mcp".into(), ..card("Reassign me") }).unwrap();
+    for id in [&a, &b, &d] {
+      r.hub.answer(id, answer_a()).unwrap();
+    }
+    let drained = c.drain_pending(std::slice::from_ref(&a), None, false, false, Some("done")).unwrap();
+    assert_eq!(drained.len(), 1);
+    assert_eq!((drained[0].card_id.as_str(), drained[0].via.as_str()), (a.as_str(), "drain"));
+
+    let (picked_id, ev) = c.reassign_pending(&b, None, Some("next-session")).unwrap();
+    assert_eq!(picked_id, b);
+    assert_eq!(ev.choice.as_deref(), Some("a"));
+
+    let (reassigned_id, ev2) = c.reassign_pending(&d, Some("s_abcdefghij"), None).unwrap();
+    assert_eq!((reassigned_id.as_str(), ev2.seq), (d.as_str(), 1));
+    assert_eq!(r.hub.delivery_target(&d), "runner:s_abcdefghij");
+
+    let left: Vec<_> = c.pending_delivery().unwrap().into_iter().map(|p| p.card_id).collect();
+    assert_eq!(left, vec![d]);
   }
 
   #[test]

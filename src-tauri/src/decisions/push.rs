@@ -196,7 +196,7 @@ impl Queue {
         self.finish(&card, seq);
         continue;
       }
-      if r.latest_seq != seq || hub.listening(&card) {
+      if r.latest_seq != seq || hub.listening(&card) || hub.is_delivered(&card, seq) {
         self.finish(&card, seq);
         continue;
       }
@@ -247,6 +247,9 @@ pub fn route_with(
   if hub.listening(&r.id) {
     return RouteOutcome::Listening;
   }
+  if hub.is_delivered(&r.id, event.seq) {
+    return RouteOutcome::Skipped;
+  }
   let mut dropped = false;
   for t in r.targets.iter().filter(|t| t.kind == "claude") {
     let Some(token) = &t.token else { continue };
@@ -275,6 +278,17 @@ pub fn route_with(
       }
       Err(PushErr::Other) => {}
     }
+  }
+  if let Some(session) = r.targets.iter().find(|t| t.kind == "runner").and_then(|t| t.session.clone()) {
+    let now = hub.delivery_target(&r.id);
+    if bound_target.is_some_and(|b| if dropped { !only_lost_parts(b, &now) } else { b != now }) {
+      hub.record_delivery(&r.id, event.seq, "undelivered", "", CHANGED);
+      return RouteOutcome::TargetChanged;
+    }
+    let target = bound_target.map(|_| now);
+    queue.put(&r.id, Job { session, target, text, seq: event.seq, started: Instant::now() });
+    hub.record_delivery(&r.id, event.seq, "queued", "runner", WAITING);
+    return RouteOutcome::Queued;
   }
   if let Some(session) = card.source.runner_session.clone() {
     if matches!(card.source.agent.as_str(), "claude-code" | "codex") {
@@ -724,6 +738,62 @@ mod tests {
     assert_eq!(calls[0].0, "r1");
     assert!(calls[0].1.contains(&format!("card {id}")) && calls[0].1.contains("get_answer"));
     assert_eq!(state(&hub, &id), Some(("delivered".into(), "runner".into(), String::new())));
+  }
+
+  #[test]
+  fn reassigned_runner_target_routes_even_for_other_agent() {
+    let hub = hub();
+    let card = CardIn {
+      reply_via: "mcp".into(),
+      source: Source { agent: "other".into(), runner_session: Some("dead-1".into()), ..Default::default() },
+      ..mcp("Q")
+    };
+    let id = hub.create(card).unwrap().id;
+    let e = answer(&hub, &id, None);
+    hub.record_delivery(&id, e.seq, "undelivered", "runner", "session closed");
+    let (_, ev) = hub.reassign_pending(&id, Some("s_abcdefghij"), None).unwrap();
+    let q = Queue::default();
+    assert_eq!(new_route(&hub, &q, &FakeSocket::default(), &id, &ev), RouteOutcome::Queued);
+    let r = FakeRunner::with(vec![Ok(())]);
+    q.tick(&hub, &r, Instant::now());
+    let calls = r.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "s_abcdefghij");
+    assert_eq!(state(&hub, &id), Some(("delivered".into(), "runner".into(), String::new())));
+  }
+
+  #[test]
+  fn queued_job_and_in_flight_route_skip_after_drain_ack_or_pickup() {
+    let hub = hub();
+    let card_ack = CardIn {
+      reply_via: "cli".into(),
+      source: Source { runner_session: Some("r1".into()), ..mcp("Q1").source },
+      ..mcp("Q1")
+    };
+    let id_ack = hub.create(card_ack).unwrap().id;
+    let e_ack = answer(&hub, &id_ack, None);
+    let q = Queue::default();
+    assert_eq!(new_route(&hub, &q, &FakeSocket::default(), &id_ack, &e_ack), RouteOutcome::Queued);
+    hub.drain_pending(std::slice::from_ref(&id_ack), None, false, false, Some("handled")).unwrap();
+    let r = FakeRunner::with(vec![Ok(())]);
+    q.tick(&hub, &r, Instant::now());
+    assert!(r.calls().is_empty());
+    assert!(q.is_empty());
+    assert_eq!(new_route(&hub, &q, &FakeSocket::default(), &id_ack, &e_ack), RouteOutcome::Skipped);
+
+    let card_pick = CardIn {
+      reply_via: "cli".into(),
+      source: Source { runner_session: Some("r2".into()), ..mcp("Q2").source },
+      ..mcp("Q2")
+    };
+    let id_pick = hub.create(card_pick).unwrap().id;
+    let e_pick = answer(&hub, &id_pick, None);
+    assert_eq!(new_route(&hub, &q, &FakeSocket::default(), &id_pick, &e_pick), RouteOutcome::Queued);
+    hub.reassign_pending(&id_pick, None, Some("successor")).unwrap();
+    q.tick(&hub, &r, Instant::now());
+    assert!(r.calls().is_empty());
+    assert!(q.is_empty());
+    assert_eq!(new_route(&hub, &q, &FakeSocket::default(), &id_pick, &e_pick), RouteOutcome::Skipped);
   }
 
   #[test]

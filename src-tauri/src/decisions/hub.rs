@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use tmgr_ipc::decisions::{drain_spool, CardIn, CardPatch, Event, Found, Inbox, LineComment, PatchIn, PendingDelivery};
+use tmgr_ipc::decisions::{
+  drain_spool, CardIn, CardPatch, DrainedDelivery, Event, Found, Inbox, LineComment, PatchIn, PendingDelivery,
+};
 
 use tmgr_ipc::actions::{ActionIn, ActionResult};
 
@@ -17,6 +19,7 @@ pub enum Change {
   Created { id: String, title: String, body: String, meta: Option<String>, options: Vec<(String, String, bool)> },
   Updated,
   Finished(Box<Event>),
+  Reroute(Box<Event>),
 }
 
 pub type Exec = Arc<dyn Fn(&ActionIn) -> Outcome + Send + Sync>;
@@ -210,6 +213,10 @@ impl Hub {
 
   pub fn listening(&self, id: &str) -> bool {
     self.lock_listen().get(id).is_some_and(|l| l.active(self.grace))
+  }
+
+  pub fn is_delivered(&self, id: &str, seq: u64) -> bool {
+    self.lock().is_delivered(id, seq)
   }
 
   pub fn routing(&self, id: &str) -> Result<Option<Routing>, String> {
@@ -518,6 +525,36 @@ impl Hub {
 
   pub fn pending_delivery(&self) -> Result<Vec<PendingDelivery>, String> {
     self.lock().pending_delivery()
+  }
+
+  pub fn drain_pending(
+    &self,
+    card_ids: &[String],
+    older_than_ms: Option<u64>,
+    all: bool,
+    expire: bool,
+    reason: Option<&str>,
+  ) -> Result<Vec<DrainedDelivery>, String> {
+    let drained = self.lock().drain_pending(card_ids, older_than_ms, all, expire, reason)?;
+    if !drained.is_empty() {
+      self.changed(Change::Updated);
+    }
+    Ok(drained)
+  }
+
+  pub fn reassign_pending(
+    &self,
+    card_id: &str,
+    runner_session: Option<&str>,
+    reason: Option<&str>,
+  ) -> Result<(String, Event), String> {
+    let (id, event) = self.lock().reassign_pending(card_id, runner_session, reason)?;
+    if runner_session.is_some() {
+      self.changed(Change::Reroute(Box::new(event.clone())));
+    } else {
+      self.changed(Change::Updated);
+    }
+    Ok((id, event))
   }
 
   pub fn check_liveness(&self, alive: impl Fn(u32) -> bool) {
