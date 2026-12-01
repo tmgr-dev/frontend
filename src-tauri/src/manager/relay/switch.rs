@@ -184,6 +184,9 @@ impl RelayPort for SwitchRelay {
   fn owns(&self, room: &RoomRef) -> bool {
     self.cur().owns(room)
   }
+  fn blob_put(&self, room: &RoomRef, sha256: &str, bytes: &[u8]) -> Result<(), String> {
+    self.cur().blob_put(room, sha256, bytes)
+  }
   fn trust_state(&self) -> Result<TrustState, String> {
     self.cur().trust_state()
   }
@@ -895,6 +898,63 @@ mod tests {
     let (sleeps, emitted) = run(&fake);
     assert_eq!(emitted, ["a", "b", "c"]);
     assert_eq!(sleeps, secs(&[5, 5]));
+  }
+
+  #[test]
+  fn blob_put_forwards_to_the_active_relay() {
+    type PutCall = (RoomRef, String, Vec<u8>);
+    struct RecordingBlobRelay(Arc<Mutex<Vec<PutCall>>>);
+    impl RelayPort for RecordingBlobRelay {
+      fn rooms(&self) -> Result<Vec<RoomInfo>, String> {
+        Ok(vec![])
+      }
+      fn history(&self, _: &HistoryParams) -> Result<Vec<ChatMessage>, String> {
+        Ok(vec![])
+      }
+      fn search(&self, _: &SearchParams) -> Result<Vec<ChatMessage>, String> {
+        Ok(vec![])
+      }
+      fn send(&self, _: SendParams) -> Result<ChatMessage, String> {
+        Err("live".into())
+      }
+      fn owns(&self, _: &RoomRef) -> bool {
+        true
+      }
+      fn blob_put(&self, room: &RoomRef, sha256: &str, bytes: &[u8]) -> Result<(), String> {
+        self.0.lock().unwrap().push((room.clone(), sha256.to_owned(), bytes.to_vec()));
+        Ok(())
+      }
+      fn trust_state(&self) -> Result<TrustState, String> {
+        Ok(TrustState::default())
+      }
+      fn decide_join(&self, _: &str, _: bool) -> Result<(), String> {
+        Ok(())
+      }
+      fn revoke(&self, _: &str) -> Result<(), String> {
+        Ok(())
+      }
+      fn reset_identity(&self) -> Result<(), String> {
+        Ok(())
+      }
+      fn poll_once(&self) -> Result<Vec<ChatMessage>, String> {
+        Ok(vec![])
+      }
+    }
+
+    let seen: Arc<Mutex<Vec<PutCall>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    let build: Builder = Box::new(move |_| Ok(Arc::new(RecordingBlobRelay(sink.clone()))));
+    let s = SwitchRelay::new(true, build, machine_ok());
+    let room = RoomRef { kind: RoomKind::Manager, machine: "mx_b".into(), session: None };
+
+    assert_eq!(s.blob_put(&room, "abc123", b"hello").unwrap_err(), NOT_SET_UP);
+
+    s.set_auth(auth(7));
+    s.blob_put(&room, "abc123", b"hello").unwrap();
+    assert_eq!(*seen.lock().unwrap(), vec![(room.clone(), "abc123".to_owned(), b"hello".to_vec())]);
+
+    s.clear();
+    assert_eq!(s.blob_put(&room, "abc123", b"hello").unwrap_err(), NOT_SET_UP);
   }
 
   #[test]
