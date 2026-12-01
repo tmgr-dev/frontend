@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.209
 
+- Runner: ignore echoed user input during post-typing dialog detection so messages containing dialog keywords are submitted instead of stuck in the input box (#11540). Restart the runner to apply.
 - Manager Chat: tool calls from Codex, Antigravity CLI (`agy`) and OpenCode now show what they do (shell command, file path, patch file list, search query, MCP arguments), masked for secrets and cut to 200 characters, like Claude Code already did; thinking and tool output stay hidden, and `agy` still needs `tmgr usage consent agy-allow` (#11539). Restart the runner to apply.
 
 ## 1.0.208
