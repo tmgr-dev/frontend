@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.208
+
+- Secret Drop: send one-time secrets and files via sealed `secret_cap` capabilities and metadata-only `chat.v1` cards backed by pinned native `tmgr-onetime` client (#11510). Restart the runner to apply.
+- Manager Chat: switch local agent sessions with confirmed model handoff (#11501) and show/change Codex reasoning effort (#11499). Restart the runner to apply.
+- Release CI: harden CLI and Desktop release workflows with timeouts, retries, and failure alerts (#11526).
+
 ## 1.0.207
 
 - Runner: auto-detect Codex CLI session names from `session_index.jsonl` (`thread_name`) with consent gating, UUID verification, and symlink safety, without overwriting explicit manual renames (#11493). Restart the runner to apply.
