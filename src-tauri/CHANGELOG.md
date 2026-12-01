@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.231 — 2026-12-01
+
+- Agent terminal: stabilize cursor rendering in `agy` sessions by wrapping full/diff frames in DEC 2026 synchronized output + hidden cursor + DECAWM off (`\x1b[?7l`), trimming trailing blank spaces, and enabling `xterm.js` Unicode 11 emoji width alignment (#11534, #1093).
+- Manager chat: show live tool-call activity from local and remote runners (#11504).
+
 ## 0.9.230 — 2026-12-01
 
 - Agent terminal: prevent jumping text and line wrapping in `agy` (Antigravity CLI) sessions by clamping rendered output to the Desktop terminal viewport (bottom/cursor-anchored), recovering early window resizes after attach, and delivering rapid keystrokes in FIFO batches (#11523).
