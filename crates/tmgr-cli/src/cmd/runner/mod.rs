@@ -293,6 +293,9 @@ pub struct RestartArgs {
     /// Restart anyway: replace a newer running runner with this older tmgr, restart a runner that reports no version, or restart despite an outdated login service file that lets systemd end agent sessions
     #[arg(long)]
     pub force: bool,
+    /// Only restart if the runner is currently running; do nothing when it is stopped
+    #[arg(long, hide = true)]
+    pub if_running: bool,
 }
 
 #[derive(Args)]

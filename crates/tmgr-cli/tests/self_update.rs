@@ -40,6 +40,10 @@ fn flags_parse() {
         .assert()
         .code(7);
     tmgr(home.path())
+        .args(["self-update", "--no-restart", "--check"])
+        .assert()
+        .code(7);
+    tmgr(home.path())
         .args(["self-update", "--channel", "nightly"])
         .assert()
         .code(2);

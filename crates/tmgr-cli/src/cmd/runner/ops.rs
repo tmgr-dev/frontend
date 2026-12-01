@@ -30,7 +30,7 @@ pub fn dispatch(o: &Opts, cmd: &RunnerCommands) -> Result<i32> {
         RunnerCommands::Runner { command } => match command {
             RunnerCmd::Start => start(o),
             RunnerCmd::Stop => stop(o),
-            RunnerCmd::Restart(a) => super::restart::run(o, a.force),
+            RunnerCmd::Restart(a) => super::restart::run(o, a.force, a.if_running),
             RunnerCmd::Status => status(o),
             RunnerCmd::InstallService(a) => super::service::install(o, a.install),
             RunnerCmd::UninstallService => super::service::uninstall(o),

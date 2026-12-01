@@ -250,6 +250,9 @@ pub struct SelfUpdateArgs {
     /// Allow installing an older version (needs a terminal)
     #[arg(long)]
     pub allow_downgrade: bool,
+    /// Do not restart a running runner after updating
+    #[arg(long)]
+    pub no_restart: bool,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]

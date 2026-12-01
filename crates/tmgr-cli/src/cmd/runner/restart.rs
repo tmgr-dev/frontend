@@ -27,7 +27,7 @@ pub(super) enum Probe {
 
 pub(super) trait Control {
     fn probe(&mut self) -> io::Result<Probe>;
-    fn stop(&mut self) -> io::Result<()>;
+    fn stop(&mut self, expected_pid: Option<u32>) -> io::Result<()>;
     fn pid_alive(&mut self, pid: u32) -> bool;
     fn lock_held(&mut self) -> bool;
     fn start_direct(&mut self) -> io::Result<u32>;
@@ -169,11 +169,28 @@ fn tolerable_stop(e: &io::Error) -> bool {
     ) || is_down(e)
 }
 
+fn not_running_outcome(warnings: Vec<String>) -> Outcome {
+    Outcome {
+        restarted: false,
+        was_running: false,
+        old_version: None,
+        new_version: String::new(),
+        old_pid: None,
+        new_pid: 0,
+        sessions_before: 0,
+        sessions_after: 0,
+        autopilot_was_running: false,
+        via: "none",
+        warnings,
+    }
+}
+
 pub(super) fn restart(
     ctl: &mut dyn Control,
     svc: &mut dyn Service,
     cli_version: &str,
     force: bool,
+    if_running: bool,
     t: &Timing,
     quiet: bool,
 ) -> Result<Outcome> {
@@ -183,7 +200,12 @@ pub(super) fn restart(
         Err(e) => return Err(rerr(e)),
     };
     let (was_running, old) = match before {
-        Probe::Down => (false, None),
+        Probe::Down => {
+            if if_running {
+                return Ok(not_running_outcome(warnings));
+            }
+            (false, None)
+        }
         Probe::Unreadable => (true, None),
         Probe::Up(s) => (true, Some(s)),
     };
@@ -228,7 +250,24 @@ pub(super) fn restart(
         }
     }
     if was_running {
-        if let Err(e) = ctl.stop() {
+        if if_running && old_pid.is_none() {
+            return Err(Error::new(
+                Kind::Conflict,
+                "cannot verify the running runner's identity for --if-running",
+            )
+            .hint(format!("run `{} runner restart --force` directly", bin())));
+        }
+        let expected_pid = if_running.then_some(old_pid).flatten();
+        if let Err(e) = ctl.stop(expected_pid) {
+            if if_running && is_down(&e) {
+                return Ok(not_running_outcome(warnings));
+            }
+            if if_running && e.kind() == io::ErrorKind::AlreadyExists {
+                return Err(Error::new(
+                    Kind::Conflict,
+                    "the runner was replaced by another instance during restart",
+                ));
+            }
             if !tolerable_stop(&e) {
                 return Err(rerr(e));
             }
@@ -302,6 +341,9 @@ pub(super) fn restart(
 }
 
 fn human(o: &Outcome) -> String {
+    if !o.restarted && !o.was_running {
+        return "runner is not running".to_string();
+    }
     let n = o.sessions_after;
     let sess = format!("{n} session{}", if n == 1 { "" } else { "s" });
     let mut s = if o.was_running {
@@ -351,9 +393,18 @@ impl Control for RealControl {
         }
     }
 
-    fn stop(&mut self) -> io::Result<()> {
+    fn stop(&mut self, expected_pid: Option<u32>) -> io::Result<()> {
         let mut c = Client::connect(&self.cfg.dir)?;
         c.set_timeouts(Duration::from_secs(5))?;
+        if let Some(pid) = expected_pid {
+            let st = c.status()?;
+            if st.pid != pid {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "a different runner instance is already running",
+                ));
+            }
+        }
         c.stop()
     }
 
@@ -448,7 +499,7 @@ pub(super) fn real_stop_warning(sessions: usize) -> Option<String> {
     stop_warning(&mut RealService::new(), sessions)
 }
 
-pub fn run(o: &Opts, force: bool) -> Result<i32> {
+pub fn run(o: &Opts, force: bool, if_running: bool) -> Result<i32> {
     let cfg = runner_config()?;
     let mut ctl = RealControl { cfg };
     let mut svc = RealService::new();
@@ -457,6 +508,7 @@ pub fn run(o: &Opts, force: bool) -> Result<i32> {
         &mut svc,
         env!("CARGO_PKG_VERSION"),
         force,
+        if_running,
         &Timing::real(),
         o.json || o.quiet,
     )?;
@@ -511,7 +563,7 @@ mod tests {
                 None => Ok(Probe::Down),
             }
         }
-        fn stop(&mut self) -> io::Result<()> {
+        fn stop(&mut self, _expected_pid: Option<u32>) -> io::Result<()> {
             self.stopped = true;
             match self.stop_err {
                 Some(k) => Err(k.into()),
@@ -578,7 +630,56 @@ mod tests {
     }
 
     fn go(ctl: &mut Fake, svc: &mut FakeSvc, cli: &str, force: bool) -> Result<Outcome> {
-        restart(ctl, svc, cli, force, &fast(), true)
+        restart(ctl, svc, cli, force, false, &fast(), true)
+    }
+
+    #[test]
+    fn if_running_does_not_start_a_stopped_runner() {
+        let mut ctl = Fake {
+            after: Some((20, "1.0.13", 0)),
+            ..Fake::default()
+        };
+        ctl.probes.push_back(Ok(Probe::Down));
+        let mut svc = FakeSvc::new(Svc::Ready);
+        let o = restart(&mut ctl, &mut svc, "1.0.13", false, true, &fast(), true).unwrap();
+        assert!(!o.restarted && !o.was_running);
+        assert!(!ctl.stopped && !ctl.direct_started && !svc.started);
+        assert_eq!(human(&o), "runner is not running");
+    }
+
+    #[test]
+    fn if_running_does_not_start_if_runner_stops_before_stop() {
+        let mut ctl = Fake::running(10, "1.0.12", 1);
+        ctl.stop_err = Some(io::ErrorKind::ConnectionRefused);
+        ctl.after = Some((20, "1.0.13", 0));
+        let mut svc = FakeSvc::new(Svc::Ready);
+        let o = restart(&mut ctl, &mut svc, "1.0.13", false, true, &fast(), true).unwrap();
+        assert!(!o.restarted && !o.was_running);
+        assert!(!ctl.direct_started && !svc.started);
+    }
+
+    #[test]
+    fn if_running_aborts_if_runner_pid_changed_before_stop() {
+        let mut ctl = Fake::running(10, "1.0.12", 1);
+        ctl.stop_err = Some(io::ErrorKind::AlreadyExists);
+        ctl.after = Some((20, "1.0.13", 0));
+        let mut svc = FakeSvc::new(Svc::Ready);
+        let e = restart(&mut ctl, &mut svc, "1.0.13", false, true, &fast(), true).unwrap_err();
+        assert_eq!(e.kind, Kind::Conflict);
+        assert!(!ctl.direct_started && !svc.started);
+    }
+
+    #[test]
+    fn if_running_rejects_unreadable_runner_without_pid_even_with_force() {
+        let mut ctl = Fake {
+            after: Some((20, "1.0.13", 0)),
+            ..Fake::default()
+        };
+        ctl.probes.push_back(Ok(Probe::Unreadable));
+        let mut svc = FakeSvc::new(Svc::Ready);
+        let e = restart(&mut ctl, &mut svc, "1.0.13", true, true, &fast(), true).unwrap_err();
+        assert_eq!(e.kind, Kind::Conflict);
+        assert!(!ctl.stopped && !ctl.direct_started && !svc.started);
     }
 
     #[test]
