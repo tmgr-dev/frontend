@@ -117,39 +117,60 @@
 											: $t('settings.telegramGroups.chats.inactive')
 									}}
 								</span>
+								<span
+									v-if="chat.active && chat.feed_enabled"
+									class="ml-1 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
+								>
+									{{ $t('settings.telegramGroups.feed.title') }}
+								</span>
 							</span>
-							<AlertDialog>
-								<AlertDialogTrigger as-child>
-									<Button
-										variant="outline"
-										size="sm"
-										class="text-destructive hover:text-destructive"
-									>
-										{{ $t('settings.telegramGroups.chats.unlink') }}
-									</Button>
-								</AlertDialogTrigger>
-								<AlertDialogContent>
-									<AlertDialogHeader>
-										<AlertDialogTitle>{{
-											$t('settings.telegramGroups.chats.unlinkTitle')
-										}}</AlertDialogTitle>
-										<AlertDialogDescription>
-											{{ $t('settings.telegramGroups.chats.unlinkBody') }}
-										</AlertDialogDescription>
-									</AlertDialogHeader>
-									<AlertDialogFooter>
-										<AlertDialogCancel>{{
-											$t('common.actions.cancel')
-										}}</AlertDialogCancel>
-										<AlertDialogAction
-											class="bg-destructive text-destructive-foreground shadow-xs hover:bg-destructive/90"
-											@click="unlinkChat(chat)"
+							<span class="flex shrink-0 gap-2">
+								<Button
+									v-if="chat.active"
+									variant="outline"
+									size="sm"
+									:aria-expanded="openFeedId === chat.id"
+									@click="toggleFeed(chat)"
+								>
+									{{
+										openFeedId === chat.id
+											? $t('settings.telegramGroups.feed.hide')
+											: $t('settings.telegramGroups.feed.open')
+									}}
+								</Button>
+								<AlertDialog>
+									<AlertDialogTrigger as-child>
+										<Button
+											variant="outline"
+											size="sm"
+											class="text-destructive hover:text-destructive"
 										>
 											{{ $t('settings.telegramGroups.chats.unlink') }}
-										</AlertDialogAction>
-									</AlertDialogFooter>
-								</AlertDialogContent>
-							</AlertDialog>
+										</Button>
+									</AlertDialogTrigger>
+									<AlertDialogContent>
+										<AlertDialogHeader>
+											<AlertDialogTitle>{{
+												$t('settings.telegramGroups.chats.unlinkTitle')
+											}}</AlertDialogTitle>
+											<AlertDialogDescription>
+												{{ $t('settings.telegramGroups.chats.unlinkBody') }}
+											</AlertDialogDescription>
+										</AlertDialogHeader>
+										<AlertDialogFooter>
+											<AlertDialogCancel>{{
+												$t('common.actions.cancel')
+											}}</AlertDialogCancel>
+											<AlertDialogAction
+												class="bg-destructive text-destructive-foreground shadow-xs hover:bg-destructive/90"
+												@click="unlinkChat(chat)"
+											>
+												{{ $t('settings.telegramGroups.chats.unlink') }}
+											</AlertDialogAction>
+										</AlertDialogFooter>
+									</AlertDialogContent>
+								</AlertDialog>
+							</span>
 						</div>
 						<p v-if="!chat.active" class="mt-2 text-xs text-ink-subtle">
 							{{ $t('settings.telegramGroups.chats.inactiveHint') }}
@@ -161,6 +182,12 @@
 						<p v-else-if="chat.is_forum" class="mt-2 text-xs text-ink-subtle">
 							{{ $t('settings.telegramGroups.chats.topicHint') }}
 						</p>
+						<TelegramChatFeedPanel
+							v-if="chat.active && openFeedId === chat.id"
+							:workspace-id="workspaceId"
+							:chat="chat"
+							@updated="replaceChat"
+						/>
 					</li>
 				</ul>
 			</SettingsSection>
@@ -180,6 +207,7 @@
 	import PageContainer from '@/components/layouts/PageContainer.vue';
 	import PageHeader from '@/components/layouts/PageHeader.vue';
 	import SettingsSection from '@/components/layouts/SettingsSection.vue';
+	import TelegramChatFeedPanel from '@/components/settings/TelegramChatFeedPanel.vue';
 	import {
 		AlertDialog,
 		AlertDialogAction,
@@ -204,6 +232,7 @@
 			PageContainer,
 			PageHeader,
 			SettingsSection,
+			TelegramChatFeedPanel,
 			AlertDialog,
 			AlertDialogAction,
 			AlertDialogCancel,
@@ -232,6 +261,17 @@
 			const code = ref<TelegramChatLinkCode | null>(null);
 			const copied = ref(false);
 			const error = ref('');
+			const openFeedId = ref<number | null>(null);
+
+			const toggleFeed = (chat: TelegramChat) => {
+				openFeedId.value = openFeedId.value === chat.id ? null : chat.id;
+			};
+
+			const replaceChat = (updated: TelegramChat) => {
+				chats.value = chats.value.map((chat) =>
+					chat.id === updated.id ? updated : chat,
+				);
+			};
 
 			const expiresAt = computed(() =>
 				code.value
@@ -287,6 +327,7 @@
 				try {
 					await unlinkTelegramChat(workspaceId.value, chat.id);
 					chats.value = chats.value.filter((item) => item.id !== chat.id);
+					if (openFeedId.value === chat.id) openFeedId.value = null;
 				} catch {
 					error.value = t('settings.telegramGroups.chats.unlinkFailed');
 				}
@@ -314,7 +355,11 @@
 				code,
 				copied,
 				error,
+				openFeedId,
+				workspaceId,
 				expiresAt,
+				toggleFeed,
+				replaceChat,
 				createCode,
 				copyCommand,
 				reload,

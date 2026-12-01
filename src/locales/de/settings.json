@@ -292,11 +292,57 @@
 			"inactive": "Inactive",
 			"inactiveHint": "The bot was removed from this group. Add it back and link the group again.",
 			"topics": "Topics:",
-			"topicHint": "To let a forum topic receive the task feed later, send /topic to the bot inside that topic.",
+			"topicHint": "To let a forum topic receive the task feed, send /topic to the bot inside that topic.",
 			"unlink": "Unlink",
 			"unlinkTitle": "Unlink this group?",
 			"unlinkBody": "/task in the group will stop creating tasks here. Messages already in Telegram stay.",
 			"unlinkFailed": "Couldn't unlink the group. Try again."
+		},
+		"feed": {
+			"title": "Task feed",
+			"open": "Feed",
+			"hide": "Hide feed settings",
+			"on": "The feed is on: subscribed tasks are posted into this group.",
+			"off": "The feed is off. Nothing is posted into this group.",
+			"turnOn": "Turn on the feed",
+			"turnOff": "Turn off the feed",
+			"consentTitle": "Post tasks into this group?",
+			"consentBody": "Everyone in the group will see the titles of subscribed tasks and their comments (private comments never), whether they are workspace members or not. Your name is recorded as the admin who allowed it. Linking the group again turns the feed off.",
+			"consentConfirm": "Turn on",
+			"moduleOff": "Turn on the Telegram bot in Settings → Modules first.",
+			"updateFailed": "Couldn't change the feed. Try again.",
+			"language": "Feed language",
+			"languages": {
+				"en": "English",
+				"ru": "Русский"
+			},
+			"rules": "What to post",
+			"noRules": "No rules yet: the feed posts nothing until you add one.",
+			"group": "The group itself",
+			"topic": "Topic: {name}",
+			"allProjects": "All projects",
+			"anyPriority": "Any priority",
+			"minPriority": "{priority} and above",
+			"priorities": {
+				"low": "Low",
+				"medium": "Medium",
+				"high": "High",
+				"urgent": "Urgent"
+			},
+			"events": {
+				"task_created": "Task created",
+				"task_status_changed": "Status changed",
+				"task_assigned": "Assigned",
+				"comment_created": "Comment"
+			},
+			"statuses": "Post status changes only into:",
+			"statusesHint": "None checked: any status.",
+			"onlyInto": "only into {statuses}",
+			"add": "Add rule",
+			"delete": "Remove",
+			"loadFailed": "Couldn't load the feed rules. Try again.",
+			"addFailed": "Couldn't add the rule. Check the fields and try again.",
+			"deleteFailed": "Couldn't remove the rule. Try again."
 		}
 	}
 }
