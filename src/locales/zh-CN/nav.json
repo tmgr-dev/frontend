@@ -103,6 +103,7 @@
 		"newCategory": "新建分类",
 		"subcategories": "子分类",
 		"categoryChildren": "子分类",
-		"slack": "Slack"
+		"slack": "Slack",
+		"githubPrWatcher": "GitHub PR Watcher"
 	}
 }
