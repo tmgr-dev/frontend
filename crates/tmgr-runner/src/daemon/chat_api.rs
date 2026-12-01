@@ -1811,6 +1811,48 @@ mod tests {
         assert_eq!(name_of(&rt, "e"), "Fix the build 2");
     }
 
+    fn add_codex_named(rt: &Arc<Runner>, t: &Path, id: &str, name: &str, cwd: &str, created: u64) {
+        let meta: Meta = serde_json::from_value(json!({
+            "id": id, "name": name, "argv": ["codex"], "cwd": cwd,
+            "profile": "codex", "created_ms": created, "cols": 100, "rows": 24,
+            "shim_pid": 1, "child_pid": 2,
+        }))
+        .unwrap();
+        let sdir = t.join("sessions").join(id);
+        fs::create_dir_all(&sdir).unwrap();
+        let s = rt.new_session(meta, None, &sdir);
+        lock(&rt.sessions).insert(id.to_string(), s);
+    }
+
+    #[test]
+    fn codex_sessions_auto_name_from_thread_title_without_overwriting_user_rename() {
+        let t = tempfile::Builder::new()
+            .prefix("an-codex")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_codex_named(&rt, t.path(), "a", "codex", "/work/repo", 1);
+        add_codex_named(&rt, t.path(), "b", "custom-codex", "/work/repo", 2);
+
+        rt.apply_auto_names(&[]);
+        assert_eq!(name_of(&rt, "a"), "repo");
+        assert_eq!(name_of(&rt, "b"), "custom-codex");
+
+        rt.apply_auto_names(&[
+            ("a".into(), "Audit auth flow".into()),
+            ("b".into(), "Should not overwrite".into()),
+        ]);
+        assert_eq!(name_of(&rt, "a"), "Audit auth flow");
+        assert_eq!(name_of(&rt, "b"), "custom-codex");
+
+        rt.apply_auto_names(&[("a".into(), "Audit auth flow v2".into())]);
+        assert_eq!(name_of(&rt, "a"), "Audit auth flow v2");
+
+        rt.rename("a", "my-pinned-name").unwrap();
+        rt.apply_auto_names(&[("a".into(), "Ignored after manual rename".into())]);
+        assert_eq!(name_of(&rt, "a"), "my-pinned-name");
+    }
+
     mod files {
         use super::*;
         use base64::engine::general_purpose::STANDARD;
