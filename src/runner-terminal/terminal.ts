@@ -72,6 +72,7 @@ export const start = () => {
 	let closedReason: string | null = null;
 	let lastState: RunnerState | null = null;
 	let hasHeader = false;
+	let attached = false;
 
 	const renderLabels = () => {
 		name.textContent = sessionName ?? t('runnerTerminal.agentSession');
@@ -162,17 +163,26 @@ export const start = () => {
 		{ capture: true, passive: false },
 	);
 	term.onData((data) => controller.onInput(data));
-	term.onResize(({ cols, rows }) => void runnerTermResize(cols, rows));
+	term.onResize(({ cols, rows }) => {
+		if (attached) void runnerTermResize(cols, rows);
+	});
 
 	const attach = async () => {
+		const attachCols = term.cols;
+		const attachRows = term.rows;
 		const info = await runnerTermAttach(
 			(frame) => {
 				if (frame.type === 'state') lastState = frame.state as RunnerState;
+				if (frame.type === 'closed') attached = false;
 				controller.handleFrame(frame);
 			},
-			term.cols,
-			term.rows,
+			attachCols,
+			attachRows,
 		);
+		attached = true;
+		if (term.cols !== attachCols || term.rows !== attachRows) {
+			void runnerTermResize(term.cols, term.rows);
+		}
 		sessionName = info.name;
 		renderLabels();
 		const state = lastState ?? (info.state as RunnerState);
@@ -182,6 +192,7 @@ export const start = () => {
 
 	detachButton.addEventListener('click', () => void controller.detach());
 	reattachButton.addEventListener('click', () => {
+		attached = false;
 		controller.reopened();
 		term.reset();
 		void attach().catch((error) =>

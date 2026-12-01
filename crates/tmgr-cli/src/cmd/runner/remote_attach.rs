@@ -1,6 +1,8 @@
 use super::attach::{pending_signal, Guard};
 use super::remote::RunView;
 use ratatui::backend::CrosstermBackend;
+use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
+use ratatui::crossterm::{execute, queue};
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 use std::io::{self, Read, Write};
@@ -308,28 +310,48 @@ impl App {
             self.send(Outgoing::Scroll(desired.unwrap_or(0)));
             self.scrolled = desired;
         }
-        if self.input {
-            if let Some(modes) = self.cache.snapshot(&self.run).map(|s| s.modes) {
-                let bytes = mode_changes(self.prev_modes, modes);
-                if !bytes.is_empty() {
-                    let out = terminal.backend_mut();
-                    out.write_all(&bytes)?;
-                    out.flush()?;
-                }
-                self.prev_modes = Some(modes);
-            }
-        }
-        if self.dirty && last_draw.elapsed() >= FRAME {
-            terminal.draw(|f| {
-                let screens = Screens(&self.cache);
-                render(f, &self.view, &screens);
-                let lay = layout(f.area(), &self.view);
-                if let Some(pos) = cursor(&self.view, &lay, &screens) {
-                    f.set_cursor_position(pos);
-                }
-            })?;
+        let drawing = self.dirty && last_draw.elapsed() >= FRAME;
+        let mode_bytes = if self.input && (drawing || !self.dirty) {
+            self.cache
+                .snapshot(&self.run)
+                .map(|s| s.modes)
+                .map(|modes| {
+                    let bytes = mode_changes(self.prev_modes, modes);
+                    self.prev_modes = Some(modes);
+                    bytes
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if drawing {
+            queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
+            let write_res = if !mode_bytes.is_empty() {
+                terminal.backend_mut().write_all(&mode_bytes)
+            } else {
+                Ok(())
+            };
+            let draw_res = write_res.and_then(|()| {
+                terminal
+                    .draw(|f| {
+                        let screens = Screens(&self.cache);
+                        render(f, &self.view, &screens);
+                        let lay = layout(f.area(), &self.view);
+                        if let Some(pos) = cursor(&self.view, &lay, &screens) {
+                            f.set_cursor_position(pos);
+                        }
+                    })
+                    .map(|_| ())
+            });
+            let end_res = execute!(terminal.backend_mut(), EndSynchronizedUpdate);
+            draw_res?;
+            end_res?;
             self.dirty = false;
             *last_draw = Instant::now();
+        } else if !mode_bytes.is_empty() {
+            let out = terminal.backend_mut();
+            out.write_all(&mode_bytes)?;
+            out.flush()?;
         }
         Ok(None)
     }

@@ -45,6 +45,33 @@ export const createController = (deps: {
 	let closed = false;
 	let noticeError: unknown = null;
 	let hasNotice = false;
+	let inputInFlight = false;
+	let pendingInput = '';
+
+	const flushInput = () => {
+		if (inputInFlight || closed || pendingInput.length === 0) return;
+		const chunk = pendingInput;
+		pendingInput = '';
+		inputInFlight = true;
+		Promise.resolve(api.input(chunk))
+			.then(
+				() => {
+					hasNotice = false;
+					view.setNotice(null);
+				},
+				(error) => {
+					const failure = describeRunnerError(error, 'input');
+					if (failure.cancelled) return;
+					hasNotice = true;
+					noticeError = error;
+					view.setNotice(failure.text);
+				},
+			)
+			.finally(() => {
+				inputInFlight = false;
+				flushInput();
+			});
+	};
 
 	const scrollTo = (target: number) => {
 		const next = Math.max(0, Math.min(max, target));
@@ -71,25 +98,15 @@ export const createController = (deps: {
 					break;
 				case 'closed':
 					closed = true;
+					pendingInput = '';
 					view.showClosed(frame.reason);
 					break;
 			}
 		},
 		onInput(data: string) {
-			if (closed) return;
-			Promise.resolve(api.input(data)).then(
-				() => {
-					hasNotice = false;
-					view.setNotice(null);
-				},
-				(error) => {
-					const failure = describeRunnerError(error, 'input');
-					if (failure.cancelled) return;
-					hasNotice = true;
-					noticeError = error;
-					view.setNotice(failure.text);
-				},
-			);
+			if (closed || data.length === 0) return;
+			pendingInput += data;
+			flushInput();
 		},
 		wheel(deltaY: number) {
 			if (deltaY === 0) return;
@@ -128,6 +145,7 @@ export const createController = (deps: {
 			offset = 0;
 			max = 0;
 			hasNotice = false;
+			pendingInput = '';
 			view.hideClosed();
 			view.setScrollText(null);
 			view.setNotice(null);

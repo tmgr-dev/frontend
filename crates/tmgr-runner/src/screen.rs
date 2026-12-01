@@ -12,6 +12,10 @@ pub struct FeedResult {
     pub replies: Vec<Vec<u8>>,
     pub bell: bool,
     pub notify: bool,
+    pub sync_active: bool,
+    pub sync_opened: bool,
+    pub cursor_hidden: bool,
+    pub cursor_hidden_opened: bool,
 }
 
 #[derive(Default)]
@@ -38,6 +42,15 @@ enum Query {
     Status,
     Da1,
     Da2,
+    Decrqm2026,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScanEvent {
+    Query(Query),
+    SyncUpdate(bool),
+    HideCursor(bool),
+    Ris,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,7 +89,7 @@ struct Scanner {
 }
 
 impl Scanner {
-    fn scan(&mut self, bytes: &[u8]) -> (Vec<u8>, Vec<(usize, Query)>) {
+    fn scan(&mut self, bytes: &[u8]) -> (Vec<u8>, Vec<(usize, ScanEvent)>) {
         let mut found = Vec::new();
         let mut kept = Vec::with_capacity(bytes.len());
         for &b in bytes {
@@ -103,6 +116,10 @@ impl Scanner {
                         kind: StrKind::Other,
                         len: 0,
                     },
+                    b'c' => {
+                        found.push((kept.len(), ScanEvent::Ris));
+                        ScanState::Ground
+                    }
                     0x30..=0x7e => ScanState::Ground,
                     _ => ScanState::Esc,
                 },
@@ -121,9 +138,7 @@ impl Scanner {
                         ScanState::Csi(buf)
                     }
                     0x40..=0x7e => {
-                        if let Some(q) = classify(&buf, b) {
-                            found.push((kept.len(), q));
-                        }
+                        classify(&buf, b, kept.len(), &mut found);
                         ScanState::Ground
                     }
                     _ => ScanState::Csi(buf),
@@ -169,19 +184,31 @@ impl Scanner {
     }
 }
 
-fn classify(params: &[u8], fin: u8) -> Option<Query> {
+fn classify(params: &[u8], fin: u8, pos: usize, out: &mut Vec<(usize, ScanEvent)>) {
     match (params, fin) {
-        (b"6", b'n') => Some(Query::Dsr),
-        (b"5", b'n') => Some(Query::Status),
-        (b"" | b"0", b'c') => Some(Query::Da1),
-        (b">" | b">0", b'c') => Some(Query::Da2),
-        _ => None,
+        (b"6", b'n') => out.push((pos, ScanEvent::Query(Query::Dsr))),
+        (b"5", b'n') => out.push((pos, ScanEvent::Query(Query::Status))),
+        (b"" | b"0", b'c') => out.push((pos, ScanEvent::Query(Query::Da1))),
+        (b">" | b">0", b'c') => out.push((pos, ScanEvent::Query(Query::Da2))),
+        (b"?2026$", b'p') => out.push((pos, ScanEvent::Query(Query::Decrqm2026))),
+        (p, b'h' | b'l') if p.starts_with(b"?") => {
+            let set = fin == b'h';
+            for item in p[1..].split(|&b| b == b';') {
+                match item {
+                    b"2026" => out.push((pos, ScanEvent::SyncUpdate(set))),
+                    b"25" => out.push((pos, ScanEvent::HideCursor(!set))),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
     }
 }
 
 pub struct ScreenModel {
     parser: vt100::Parser<Signals>,
     scanner: Scanner,
+    sync_update: bool,
 }
 
 fn clamp_dims(rows: u16, cols: u16) -> (u16, u16) {
@@ -195,28 +222,75 @@ impl ScreenModel {
         Self {
             parser: vt100::Parser::new_with_callbacks(rows, cols, scrollback, Signals::default()),
             scanner: Scanner::default(),
+            sync_update: false,
         }
+    }
+
+    pub fn sync_update(&self) -> bool {
+        self.sync_update
     }
 
     pub fn feed(&mut self, bytes: &[u8]) -> FeedResult {
         let mut result = FeedResult::default();
-        let (bytes, queries) = self.scanner.scan(bytes);
+        let (bytes, events) = self.scanner.scan(bytes);
         let mut start = 0;
-        for (end, query) in queries {
-            self.parser.process(&bytes[start..=end]);
-            start = end + 1;
-            let (row, col) = self.parser.screen().cursor_position();
-            result.replies.push(match query {
-                Query::Dsr => format!("\x1b[{};{}R", row + 1, col + 1).into_bytes(),
-                Query::Status => b"\x1b[0n".to_vec(),
-                Query::Da1 => b"\x1b[?62;22c".to_vec(),
-                Query::Da2 => b"\x1b[>1;10;0c".to_vec(),
-            });
+        let mut sync_opened = false;
+        let mut cursor_hidden = self.parser.screen().hide_cursor();
+        let mut cursor_hidden_opened = false;
+        for (end, event) in events {
+            if start <= end {
+                self.parser.process(&bytes[start..=end]);
+                start = end + 1;
+            }
+            match event {
+                ScanEvent::Query(query) => {
+                    let (row, col) = self.parser.screen().cursor_position();
+                    result.replies.push(match query {
+                        Query::Dsr => format!("\x1b[{};{}R", row + 1, col + 1).into_bytes(),
+                        Query::Status => b"\x1b[0n".to_vec(),
+                        Query::Da1 => b"\x1b[?62;22c".to_vec(),
+                        Query::Da2 => b"\x1b[>1;10;0c".to_vec(),
+                        Query::Decrqm2026 => {
+                            if self.sync_update {
+                                b"\x1b[?2026;1$y".to_vec()
+                            } else {
+                                b"\x1b[?2026;2$y".to_vec()
+                            }
+                        }
+                    });
+                }
+                ScanEvent::SyncUpdate(on) => {
+                    if on && !self.sync_update {
+                        sync_opened = true;
+                    } else if !on {
+                        sync_opened = false;
+                    }
+                    self.sync_update = on;
+                }
+                ScanEvent::HideCursor(hidden) => {
+                    if hidden && !cursor_hidden {
+                        cursor_hidden_opened = true;
+                    } else if !hidden {
+                        cursor_hidden_opened = false;
+                    }
+                    cursor_hidden = hidden;
+                }
+                ScanEvent::Ris => {
+                    self.sync_update = false;
+                    sync_opened = false;
+                    cursor_hidden = false;
+                    cursor_hidden_opened = false;
+                }
+            }
         }
         self.parser.process(&bytes[start..]);
         let signals = self.parser.callbacks_mut();
         result.bell = std::mem::take(&mut signals.bell);
         result.notify = std::mem::take(&mut signals.notify);
+        result.sync_active = self.sync_update;
+        result.sync_opened = self.sync_update && sync_opened;
+        result.cursor_hidden = self.parser.screen().hide_cursor();
+        result.cursor_hidden_opened = result.cursor_hidden && cursor_hidden_opened;
         result
     }
 
@@ -990,9 +1064,64 @@ mod tests {
                 .map(|_| ALPHA[(rng.next() % ALPHA.len() as u64) as usize])
                 .collect();
             let (_, found) = Scanner::default().scan(&v);
+            let queries = found
+                .iter()
+                .filter(|(_, e)| matches!(e, ScanEvent::Query(_)))
+                .count();
             let mut rec = Recorder::default();
             vte::Parser::new().advance(&mut rec, &v);
-            assert_eq!(found.len(), rec.queries, "{v:?}");
+            assert_eq!(queries, rec.queries, "{v:?}");
         }
+    }
+
+    #[test]
+    fn decrqm_2026_and_sync_update_stream_order() {
+        let mut m = model();
+        assert!(!m.sync_update());
+        assert_eq!(
+            m.feed(b"\x1b[?2026$p").replies,
+            vec![b"\x1b[?2026;2$y".to_vec()]
+        );
+
+        let r = m.feed(b"\x1b[?2026h\x1b[?2026$p");
+        assert!(m.sync_update());
+        assert!(r.sync_active && r.sync_opened);
+        assert_eq!(r.replies, vec![b"\x1b[?2026;1$y".to_vec()]);
+
+        let r = m.feed(b"\x1b[?2026lmid\x1b[?2026h");
+        assert!(m.sync_update());
+        assert!(r.sync_active && r.sync_opened);
+
+        let r = m.feed(b"\x1b[?2026l\x1b[?2026$p");
+        assert!(!m.sync_update());
+        assert!(!r.sync_active && !r.sync_opened);
+        assert_eq!(r.replies, vec![b"\x1b[?2026;2$y".to_vec()]);
+    }
+
+    #[test]
+    fn sync_and_hide_cursor_compound_split_and_ris() {
+        let mut m = model();
+        let a = m.feed(b"\x1b[?25;");
+        assert!(!a.cursor_hidden && !a.sync_active);
+        let b = m.feed(b"2026l");
+        assert!(b.cursor_hidden && b.cursor_hidden_opened);
+        assert!(!b.sync_active && !b.sync_opened);
+
+        let c = m.feed(b"\x1b[?2026;25h");
+        assert!(c.sync_active && c.sync_opened);
+        assert!(!c.cursor_hidden && !c.cursor_hidden_opened);
+
+        let d = m.feed(b"\x1b[?25l\x1bc");
+        assert!(!m.sync_update());
+        assert!(!d.sync_active && !d.sync_opened);
+        assert!(!d.cursor_hidden && !d.cursor_hidden_opened);
+
+        // Repeated ?2026h / ?25l without an intervening off-transition do not re-open.
+        let e = m.feed(b"\x1b[?2026h\x1b[?25l");
+        assert!(e.sync_active && e.sync_opened);
+        assert!(e.cursor_hidden && e.cursor_hidden_opened);
+        let f = m.feed(b"\x1b[?2026h\x1b[?25l");
+        assert!(f.sync_active && !f.sync_opened);
+        assert!(f.cursor_hidden && !f.cursor_hidden_opened);
     }
 }

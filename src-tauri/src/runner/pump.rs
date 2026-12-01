@@ -8,7 +8,7 @@ use tmgr_ipc::api::{EventMsg, Line, ServerMsg, Snapshot};
 
 use super::api::{state_from_ipc, Detail, RunnerSession, RunnerState, TaskRef};
 use super::conn::{read_frame, Frame};
-use super::render::{cap_line, cap_snapshot, empty_line, render_diff, render_full, ScreenPush, MAX_ROWS};
+use super::render::{cap_line, cap_snapshot, empty_line, render_diff, render_full_window, ScreenPush, MAX_COLS, MAX_ROWS};
 use super::sanitize;
 
 pub const MAX_UNACKED: u64 = 4;
@@ -34,6 +34,8 @@ pub enum WatchEvent {
 #[derive(Default)]
 pub struct PumpCore {
   snap: Option<Snapshot>,
+  viewport: Option<(u16, u16)>,
+  sent_window: Option<(usize, usize, usize)>,
   seq: u64,
   acked: u64,
   dirty: bool,
@@ -43,7 +45,43 @@ pub struct PumpCore {
   pending_state: Option<RunnerState>,
 }
 
+fn window_for(snap: &Snapshot, viewport: Option<(u16, u16)>) -> (usize, usize, usize) {
+  let snap_rows = (snap.rows as usize).min(MAX_ROWS);
+  let snap_cols = (snap.cols as usize).min(MAX_COLS);
+  let (vcols, vrows) = match viewport {
+    Some((c, r)) => ((c as usize).clamp(1, MAX_COLS), (r as usize).clamp(1, MAX_ROWS)),
+    None => (snap_cols, snap_rows),
+  };
+  let rows = snap_rows.min(vrows);
+  let cols = snap_cols.min(vcols);
+  let mut top = snap_rows.saturating_sub(rows);
+  if let Some((cr, _)) = snap.cursor {
+    let cr = cr as usize;
+    if cr < top {
+      top = cr;
+    } else if rows > 0 && cr >= top + rows {
+      top = cr + 1 - rows;
+    }
+  }
+  (top, rows, cols)
+}
+
 impl PumpCore {
+  pub fn set_viewport(&mut self, cols: u16, rows: u16) -> Vec<TermFrame> {
+    self.viewport = Some((cols, rows));
+    let Some(snap) = self.snap.as_ref() else { return Vec::new() };
+    let win = window_for(snap, self.viewport);
+    if self.sent_window == Some(win) {
+      return Vec::new();
+    }
+    if self.dirty || self.unacked() >= MAX_UNACKED {
+      self.dirty = true;
+      return Vec::new();
+    }
+    self.sent_window = Some(win);
+    self.seq += 1;
+    vec![TermFrame::Data { seq: self.seq, data: render_full_window(snap, win.0, win.1, win.2) }]
+  }
   fn unacked(&self) -> u64 {
     self.seq - self.acked
   }
@@ -122,11 +160,26 @@ impl PumpCore {
       return out;
     }
     let snap = self.snap.as_ref().expect("applied above");
-    let data = if push.full {
-      render_full(snap)
+    let win = window_for(snap, self.viewport);
+    let need_full = push.full || self.sent_window != Some(win);
+    let data = if need_full {
+      render_full_window(snap, win.0, win.1, win.2)
     } else {
-      render_diff(&lines, push.cursor, push.modes, snap.rows as usize, snap.cols as usize)
+      let (top, rows, cols) = win;
+      let shifted: Vec<(usize, Line)> = lines
+        .into_iter()
+        .filter_map(|(i, l)| {
+          let rel = i.checked_sub(top)?;
+          (rel < rows).then_some((rel, l))
+        })
+        .collect();
+      let cursor = push.cursor.and_then(|(r, c)| {
+        let rel = (r as usize).checked_sub(top)?;
+        (top == 0 || rel < rows).then_some((rel as u16, c))
+      });
+      render_diff(&shifted, cursor, push.modes, rows, cols)
     };
+    self.sent_window = Some(win);
     self.seq += 1;
     out.push(TermFrame::Data { seq: self.seq, data });
     out
@@ -147,8 +200,10 @@ impl PumpCore {
     self.dirty = false;
     self.flush(&mut out);
     if let Some(snap) = self.snap.as_ref() {
+      let win = window_for(snap, self.viewport);
+      self.sent_window = Some(win);
       self.seq += 1;
-      out.push(TermFrame::Data { seq: self.seq, data: render_full(snap) });
+      out.push(TermFrame::Data { seq: self.seq, data: render_full_window(snap, win.0, win.1, win.2) });
     }
     out
   }
@@ -185,8 +240,18 @@ pub struct Shared {
 }
 
 impl Shared {
+  #[cfg(test)]
   pub fn new(sink: impl Fn(TermFrame) -> bool + Send + Sync + 'static) -> Shared {
     Shared { core: Mutex::new(PumpCore::default()), sink: Box::new(sink), stopped: AtomicBool::new(false) }
+  }
+
+  pub fn new_with_viewport(sink: impl Fn(TermFrame) -> bool + Send + Sync + 'static, cols: u16, rows: u16) -> Shared {
+    let core = PumpCore { viewport: Some((cols, rows)), ..Default::default() };
+    Shared { core: Mutex::new(core), sink: Box::new(sink), stopped: AtomicBool::new(false) }
+  }
+
+  pub fn set_viewport(&self, cols: u16, rows: u16) {
+    self.with_core(|c| c.set_viewport(cols, rows));
   }
 
   fn with_core(&self, f: impl FnOnce(&mut PumpCore) -> Vec<TermFrame>) {
@@ -711,5 +776,55 @@ mod tests {
       WatchEvent::State { state, .. } => assert_eq!(state.detail, None),
       other => panic!("{other:?}"),
     }
+  }
+
+  #[test]
+  fn viewport_clamps_wider_and_taller_snapshots_anchored_to_bottom_and_cursor() {
+    let mut core = PumpCore::default();
+    core.set_viewport(10, 3);
+    let mk_line = |s: &str| Line {
+      spans: vec![tmgr_ipc::api::Span {
+        a: serde_json::from_value(json!({"f": null, "b": null, "x": 0})).unwrap(),
+        t: s.into(),
+      }],
+    };
+    let snap = Snapshot {
+      rows: 5,
+      cols: 20,
+      lines: vec![
+        mk_line("row0-123456789012345"),
+        mk_line("row1-123456789012345"),
+        mk_line("row2-123456789012345"),
+        mk_line("> typed text here   "),
+        mk_line("swarm footer        "),
+      ],
+      cursor: Some((3, 12)),
+      modes: tmgr_ipc::api::Modes { app_cursor: false, bracketed_paste: false, alt_screen: false, hide_cursor: false, mouse: Default::default() },
+      scroll_offset: 0,
+      scroll_max: 0,
+    };
+    let mut p = full(0);
+    p.snapshot = Some(snap);
+    let out = core.on_push(&p);
+    let TermFrame::Data { data, .. } = &out[0] else { panic!("{out:?}") };
+    assert!(!data.contains("row0"), "top clipped rows omitted: {data:?}");
+    assert!(!data.contains("row1"), "top clipped rows omitted: {data:?}");
+    assert!(data.contains("\x1b[1;1H\x1b[0mrow2-12345\x1b[0m"), "row2 at row 1 clipped to 10 cols: {data:?}");
+    assert!(data.contains("\x1b[2;1H\x1b[0m> typed te\x1b[0m"), "input row at row 2 clipped to 10 cols: {data:?}");
+    assert!(data.contains("\x1b[3;1H\x1b[0mswarm foot\x1b[0m"), "footer at row 3 clipped to 10 cols: {data:?}");
+    assert!(data.ends_with("\x1b[2;10H\x1b[?25h"), "cursor shifted to row 2 and clamped to col 10: {data:?}");
+
+    let mut d = diff(1);
+    d.lines = vec![(0, mk_line("hidden-row")), (3, mk_line("> updated!extra"))];
+    d.cursor = Some((3, 8));
+    let diff_out = core.on_push(&d);
+    let TermFrame::Data { data: diff_data, .. } = &diff_out[0] else { panic!("{diff_out:?}") };
+    assert!(!diff_data.contains("hidden-row"), "{diff_data:?}");
+    assert!(diff_data.contains("\x1b[2;1H\x1b[2K\x1b[0m> updated!\x1b[0m"), "{diff_data:?}");
+    assert!(diff_data.ends_with("\x1b[2;9H\x1b[?25h"), "{diff_data:?}");
+
+    let resized = core.set_viewport(20, 5);
+    let TermFrame::Data { data: full_data, .. } = &resized[0] else { panic!("{resized:?}") };
+    assert!(full_data.starts_with("\x1b[H\x1b[2J") && full_data.contains("hidden-row"), "{full_data:?}");
   }
 }
