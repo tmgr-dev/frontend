@@ -3,6 +3,12 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.232 — 2026-12-01
+
+- Manager chat: paste images and files directly from the clipboard with inline raster previews (#11507), preserve `user_turn` across Tauri wire types so terminal-mirrored prompts render on the owner side (#1095), and support OpenCode replies and live tool activity (#11494).
+- Decisions: add pending-delivery drain, expiry, pickup, and reassign support with race-free delivery guards (#11530).
+- Runner: auto-detect Codex CLI session names from `session_index.jsonl` (#11493).
+
 ## 0.9.231 — 2026-12-01
 
 - Agent terminal: stabilize cursor rendering in `agy` sessions by wrapping full/diff frames in DEC 2026 synchronized output + hidden cursor + DECAWM off (`\x1b[?7l`), trimming trailing blank spaces, and enabling `xterm.js` Unicode 11 emoji width alignment (#11534, #1093).
