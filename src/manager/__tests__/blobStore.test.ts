@@ -10,6 +10,8 @@ import {
 const MGR: RoomRef = { kind: 'manager', machine: 'mac' };
 const FAR: RoomRef = { kind: 'session', machine: 'far', session: 's9' };
 const BLOB_CAPS = ['chat.v1', 'chat.blob.v1'];
+const RUNNER_OFF_TEXT =
+	'Sending files needs the agent runner: turn it on in Settings → Agent runner and make sure it is running';
 
 const sentRow = (p: SendParams): ChatMessage => ({
 	v: 1,
@@ -211,6 +213,76 @@ describe('attachment gates', () => {
 		expect(t.putBlob).not.toHaveBeenCalled();
 		expect(t.send).not.toHaveBeenCalled();
 		expect(t.store.draft.attachments).toHaveLength(1);
+	});
+
+	it.each(['disabled', 'absent'])(
+		'blames the %s runner, not another machine, for a relay-only room',
+		async (state) => {
+			const t = setup(BLOB_CAPS, {
+				status: jest.fn(async () => ({ state, caps: [] })),
+				caps: undefined,
+			});
+			await ready(t, roomKey(FAR));
+			t.store.addAttachment(file('a'));
+			await t.store.send();
+			expect(t.store.error).toBe(RUNNER_OFF_TEXT);
+			expect(t.putBlob).not.toHaveBeenCalled();
+			expect(t.send).not.toHaveBeenCalled();
+			expect(t.store.draft.text).toBe('look');
+			expect(t.store.draft.attachments).toHaveLength(1);
+		},
+	);
+
+	it('rechecks the runner when sending files, so turning it on takes effect without a resync', async () => {
+		let state = 'disabled';
+		const status = jest.fn(async () => ({
+			state,
+			caps: state === 'ready' ? BLOB_CAPS : [],
+		}));
+		const t = setup(BLOB_CAPS, { status, caps: undefined });
+		await ready(t);
+		t.store.addAttachment(file('a'));
+		await t.store.send();
+		expect(t.store.error).toBe(RUNNER_OFF_TEXT);
+		state = 'ready';
+		await t.store.send();
+		expect(t.store.error).toBeNull();
+		expect(t.calls).toEqual(['put:sha-a', 'send']);
+	});
+
+	it('re-resolves room ownership once the runner is on, so a stale relay-only room is not refused', async () => {
+		const SESS: RoomRef = { kind: 'session', machine: 'mac', session: 's1' };
+		let on = false;
+		const status = jest.fn(async () => ({
+			state: on ? 'ready' : 'disabled',
+			caps: on ? BLOB_CAPS : [],
+		}));
+		const rooms = jest.fn(async (): Promise<RoomInfo[]> => [
+			{ room: MGR, title: 'Manager', local: on },
+			{ room: SESS, title: 'agy', local: on },
+		]);
+		const t = setup(BLOB_CAPS, { status, caps: undefined, rooms });
+		await ready(t, roomKey(SESS));
+		t.store.addAttachment(file('a'));
+		await t.store.send();
+		expect(t.store.error).toBe(RUNNER_OFF_TEXT);
+		on = true;
+		await t.store.send();
+		expect(t.store.error).toBeNull();
+		expect(t.calls).toEqual(['put:sha-a', 'send']);
+	});
+
+	it('keeps the another-machine refusal when the runner is ready', async () => {
+		const t = setup(BLOB_CAPS, {
+			status: jest.fn(async () => ({ state: 'ready', caps: BLOB_CAPS })),
+			caps: undefined,
+		});
+		await ready(t, roomKey(FAR));
+		t.store.addAttachment(file('a'));
+		await t.store.send();
+		expect(t.store.error).toBe(
+			'Attachments to another machine are not supported yet',
+		);
 	});
 
 	it('still sends text to a room on another machine', async () => {

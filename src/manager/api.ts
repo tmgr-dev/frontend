@@ -141,8 +141,10 @@ export const secretDropReauth = () =>
 export const secretDropRetrySave = (cardId: string, room: RoomRef) =>
 	invoke<SecretDropReveal>('manager_secret_drop_retry_save', { cardId, room });
 
-export const runnerCaps = () =>
-	invoke<{ caps: string[] }>('runner_status').then((s) => s.caps);
+export const runnerStatus = () =>
+	invoke<{ state: string; caps: string[] }>('runner_status');
+
+export const runnerCaps = () => runnerStatus().then((s) => s.caps);
 
 export const onManagerMessage = (
 	handler: (message: ChatMessage) => void,
