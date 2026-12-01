@@ -5104,3 +5104,217 @@ fn untrusted_secret_cap_spoofing_runner_id_is_rejected() {
   assert!(a.handle(&mut g, &spoofed, T0).is_none());
   assert!(g.pending_secret_caps.is_empty());
 }
+
+fn blob_runner_pair(fake: &Fake, clock: &Clock, blob: bool) -> (Engine, Engine) {
+  let (a, r) = runner_pair(fake, clock);
+  let machine = room().machine;
+  let mut index = rooms_payload(&machine, "top", json!([manager_room(&machine)]));
+  if blob {
+    index["blob"] = json!(true);
+  }
+  post_rooms(&r, &my_id(&a), IDX_ID, &index);
+  a.poll_once().unwrap();
+  (a, r)
+}
+
+fn blob_bytes(len: usize) -> (String, Vec<u8>) {
+  use sha2::{Digest, Sha256};
+  let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+  (hex(&Sha256::digest(&bytes)), bytes)
+}
+
+fn attachment(sha: &str, size: usize) -> crate::manager::backend::Attachment {
+  crate::manager::backend::Attachment { name: "shot.png".into(), mime: "image/png".into(), size: size as u64, sha256: sha.into() }
+}
+
+fn send_files(e: &Engine, id: Option<&str>, body: &str, files: Vec<crate::manager::backend::Attachment>) -> Result<ChatMessage, String> {
+  e.send(SendParams { room: room(), body_md: body.into(), reply_to: None, attachments: files, id: id.map(str::to_owned), ts_ms: None, mention: None })
+}
+
+fn bodies_to(fake: &Fake, to: &str) -> Vec<(String, String, String)> {
+  fake.0.lock().unwrap().msgs.iter().filter(|m| m.to == to).map(|m| (m.msg_id.clone(), m.from.clone(), m.body.clone())).collect()
+}
+
+fn open_as(e: &Engine, msg: &(String, String, String)) -> Opened {
+  let g = e.lock();
+  let me = g.identity.as_ref().unwrap().device_id.clone();
+  let trusted: Vec<tmgr_chat_relay::trust::Trusted> =
+    g.st.trusted.iter().map(|d| tmgr_chat_relay::trust::Trusted { device_id: d.id.clone(), fp: d.fp.clone(), sign_pub: d.sign_pub.clone(), kex_pub: d.kex_pub.clone() }).collect();
+  open_message_checked(g.keys.as_ref().unwrap(), USER, &me, &msg.1, &msg.0, &msg.2, T0, &trusted, |_| None).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+#[test]
+fn blob_parts_are_sealed_to_the_bound_runner_only_and_reassemble() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r) = blob_runner_pair(&fake, &clock, true);
+  let b = join_as(&fake, &clock, &a, "Desktop B", "desktop");
+  let (rid, bid) = (my_id(&r), my_id(&b));
+  let before = (bodies_to(&fake, &rid).len(), bodies_to(&fake, &bid).len());
+  let (sha, bytes) = blob_bytes(PART_BYTES * 2 + 5);
+  a.blob_put(&room(), &sha, &bytes).unwrap();
+  let sent = bodies_to(&fake, &rid);
+  assert_eq!(sent.len() - before.0, 3);
+  assert_eq!(bodies_to(&fake, &bid).len(), before.1);
+  let mut data = vec![];
+  let mut seqs = vec![];
+  for (n, m) in sent[before.0..].iter().enumerate() {
+    assert!(!m.2.contains(&sha));
+    let opened = open_as(&r, m);
+    assert_eq!(opened.kind, "blob");
+    assert_eq!(opened.payload["sha256"], sha.as_str());
+    assert_eq!(opened.payload["size"], bytes.len());
+    assert_eq!(opened.payload["part"], n);
+    assert_eq!(opened.payload["parts"], 3);
+    data.extend(b64_decode(opened.payload["data"].as_str().unwrap()).unwrap());
+    seqs.push(opened.seq);
+  }
+  assert_eq!(data, bytes);
+  assert!(seqs.windows(2).all(|w| w[0] < w[1]));
+}
+
+#[test]
+fn blob_put_refuses_bad_files_before_any_request() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, _r) = blob_runner_pair(&fake, &clock, true);
+  let posts = fake.posts();
+  let (sha, bytes) = blob_bytes(100);
+  assert_eq!(a.blob_put(&room(), &sha, &[]).unwrap_err(), "The file is empty");
+  let (big_sha, big) = blob_bytes(MAX_RELAY_BYTES as usize + 1);
+  assert!(a.blob_put(&room(), &big_sha, &big).unwrap_err().contains("larger than 6 MiB"));
+  assert_eq!(a.blob_put(&room(), &"0".repeat(64), &bytes).unwrap_err(), "The file changed while it was being sent");
+  assert_eq!(a.blob_put(&room(), "nothex", &bytes).unwrap_err(), "The file changed while it was being sent");
+  let local = RoomRef { kind: RoomKind::Manager, machine: "mx_local".into(), session: None };
+  assert_eq!(a.blob_put(&local, &sha, &bytes).unwrap_err(), "unknown room");
+  assert_eq!(fake.posts(), posts);
+}
+
+#[test]
+fn blob_put_needs_a_bound_runner_that_advertises_files() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (sha, bytes) = blob_bytes(100);
+  let (a, _r) = blob_runner_pair(&fake, &clock, false);
+  assert_eq!(a.blob_put(&room(), &sha, &bytes).unwrap_err(), BLOB_NO_SUPPORT_MSG);
+
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, _r) = blob_runner_pair(&fake, &clock, true);
+  a.lock().st.bindings.clear();
+  assert_eq!(a.blob_put(&room(), &sha, &bytes).unwrap_err(), BLOB_UNREACHABLE_MSG);
+
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r) = blob_runner_pair(&fake, &clock, true);
+  a.revoke(&my_id(&r)).unwrap();
+  assert_eq!(a.blob_put(&room(), &sha, &bytes).unwrap_err(), BLOB_UNREACHABLE_MSG);
+}
+
+#[test]
+fn a_failed_upload_leaves_the_file_unauthorized_and_a_retry_works() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r) = blob_runner_pair(&fake, &clock, true);
+  let (sha, bytes) = blob_bytes(PART_BYTES + 1);
+  fake.set_post_error(Some("boom"));
+  assert!(a.blob_put(&room(), &sha, &bytes).is_err());
+  fake.set_post_error(None);
+  assert_eq!(send_files(&a, None, "look", vec![attachment(&sha, bytes.len())]).unwrap_err(), NOT_UPLOADED_MSG);
+  assert!(a.lock().sending.is_empty());
+  a.blob_put(&room(), &sha, &bytes).unwrap();
+  let sent = send_files(&a, None, "look", vec![attachment(&sha, bytes.len())]).unwrap();
+  assert_eq!(sent.attachments.len(), 1);
+  assert!(bodies_to(&fake, &my_id(&r)).len() >= 3);
+}
+
+#[test]
+fn send_carries_uploaded_attachments_and_checks_them() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r) = blob_runner_pair(&fake, &clock, true);
+  let (sha, bytes) = blob_bytes(300);
+  assert_eq!(send_files(&a, None, "x", vec![attachment(&sha, bytes.len())]).unwrap_err(), NOT_UPLOADED_MSG);
+  a.blob_put(&room(), &sha, &bytes).unwrap();
+  assert_eq!(send_files(&a, None, "x", vec![attachment(&sha, bytes.len() + 1)]).unwrap_err(), NOT_UPLOADED_MSG);
+  assert_eq!(send_files(&a, None, "x", vec![attachment(&"1".repeat(64), bytes.len())]).unwrap_err(), NOT_UPLOADED_MSG);
+  assert_eq!(send_files(&a, None, "  ", vec![]).unwrap_err(), "empty message");
+
+  let files = vec![attachment(&sha, bytes.len())];
+  let sent = send_files(&a, Some("m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "", files.clone()).unwrap();
+  assert_eq!(sent.attachments, files);
+  assert_eq!(send_files(&a, Some("m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "", files.clone()).unwrap().id, sent.id);
+  assert_eq!(send_files(&a, Some("m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "", vec![]).unwrap_err(), "empty message");
+  assert_eq!(send_files(&a, Some("m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "x", files.clone()).unwrap_err(), "conflict");
+  let chat = bodies_to(&fake, &my_id(&r)).into_iter().map(|m| open_as(&r, &m)).find(|o| o.kind == "chat").unwrap();
+  assert_eq!(chat.payload["attachments"][0]["sha256"], sha.as_str());
+  assert_eq!(history(&a), [""]);
+}
+
+#[test]
+fn send_rejects_malformed_or_oversized_attachment_lists() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, _r) = blob_runner_pair(&fake, &clock, true);
+  let sha = "a".repeat(64);
+  let mut bad_name = attachment(&sha, 10);
+  bad_name.name = "../x".into();
+  assert_eq!(send_files(&a, None, "x", vec![bad_name]).unwrap_err(), "invalid attachment");
+  assert_eq!(send_files(&a, None, "x", vec![attachment(&sha, 0)]).unwrap_err(), "invalid attachment");
+  assert!(send_files(&a, None, "x", vec![attachment(&sha, MAX_RELAY_BYTES as usize + 1)]).unwrap_err().contains("larger than 6 MiB"));
+  let five: Vec<_> = (0..5).map(|_| attachment(&sha, MAX_RELAY_BYTES as usize)).collect();
+  assert!(send_files(&a, None, "x", five).unwrap_err().contains("25 MiB in total"));
+  let many: Vec<_> = (0..MAX_ATTACHMENTS + 1).map(|_| attachment(&sha, 10)).collect();
+  assert_eq!(send_files(&a, None, "x", many).unwrap_err(), "too many attachments");
+}
+
+#[test]
+fn an_uploaded_file_is_not_valid_after_the_runner_is_revoked() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r) = blob_runner_pair(&fake, &clock, true);
+  let (sha, bytes) = blob_bytes(300);
+  a.blob_put(&room(), &sha, &bytes).unwrap();
+  a.revoke(&my_id(&r)).unwrap();
+  assert_eq!(send_files(&a, None, "x", vec![attachment(&sha, bytes.len())]).unwrap_err(), BLOB_UNREACHABLE_MSG);
+}
+
+#[test]
+fn only_one_upload_of_the_same_file_runs_at_a_time() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, _r) = blob_runner_pair(&fake, &clock, true);
+  let (sha, bytes) = blob_bytes(300);
+  a.lock().sending.insert(format!("blob:{}:{sha}", room().machine), room().machine);
+  assert_eq!(a.blob_put(&room(), &sha, &bytes).unwrap_err(), "This file is already being sent");
+}
+
+#[test]
+fn a_runner_with_a_pending_revoke_gets_no_files() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r) = blob_runner_pair(&fake, &clock, true);
+  let (sha, bytes) = blob_bytes(300);
+  a.blob_put(&room(), &sha, &bytes).unwrap();
+  let fp = a.lock().st.trusted.iter().find(|d| d.id == my_id(&r)).unwrap().fp.clone();
+  a.lock().st.pending_revokes.push(PendingRevoke {
+    statement_id: "s".into(),
+    revoker_label: "x".into(),
+    revoker_fp: "f".repeat(64),
+    target_id: my_id(&r),
+    target_label: "Runner".into(),
+    target_fp: fp,
+    received_at_ms: 0,
+    issued_at_ms: 0,
+  });
+  let before = fake.posts();
+  assert_eq!(a.blob_put(&room(), &sha, &bytes).unwrap_err(), BLOB_UNREACHABLE_MSG);
+  assert_eq!(send_files(&a, None, "x", vec![attachment(&sha, bytes.len())]).unwrap_err(), BLOB_UNREACHABLE_MSG);
+  assert_eq!(fake.posts(), before);
+}
+
+#[test]
+fn an_uploaded_file_is_not_valid_if_the_runner_key_fingerprint_changes() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r) = blob_runner_pair(&fake, &clock, true);
+  let (sha, bytes) = blob_bytes(300);
+  a.blob_put(&room(), &sha, &bytes).unwrap();
+  {
+    let mut g = a.lock();
+    let rid = my_id(&r);
+    let dev = g.st.trusted.iter_mut().find(|d| d.id == rid).unwrap();
+    let new_fp = "e".repeat(64);
+    dev.fp = new_fp.clone();
+    g.st.kinds.insert(kind_key(&rid, &new_fp), "runner".into());
+  }
+  assert_eq!(send_files(&a, None, "x", vec![attachment(&sha, bytes.len())]).unwrap_err(), NOT_UPLOADED_MSG);
+}

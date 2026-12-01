@@ -17,10 +17,6 @@ pub fn without_mention(mut m: ChatMessage) -> ChatMessage {
   m
 }
 
-const BLOB_LOCAL_ONLY: &str = "Attachments to another machine are not supported yet";
-
-const BLOB_NEEDS_RUNNER: &str = "Sending files needs the agent runner: turn it on in Settings → Agent runner and make sure it is running";
-
 const CONTROL_LOCAL_ONLY: &str = "only this machine's chats can be stopped or deleted here";
 
 enum Route {
@@ -186,8 +182,7 @@ impl ManagerBackend for CompositeBackend {
   fn blob_put(&self, room: &RoomRef, sha256: &str, bytes: &[u8]) -> Result<(), String> {
     match self.route(room)? {
       Route::Local => self.local.blob_put(sha256, bytes),
-      Route::Relay if self.local.machine().is_err() => Err(BLOB_NEEDS_RUNNER.into()),
-      Route::Relay => Err(BLOB_LOCAL_ONLY.into()),
+      Route::Relay => self.relay.blob_put(room, sha256, bytes),
     }
   }
 }
@@ -314,6 +309,10 @@ mod tests {
   impl RelayPort for FakeRelay {
     fn rooms(&self) -> Result<Vec<RoomInfo>, String> {
       Ok(self.rooms.clone())
+    }
+    fn blob_put(&self, _: &RoomRef, _: &str, _: &[u8]) -> Result<(), String> {
+      self.calls.lock().unwrap().push("blob");
+      Ok(())
     }
     fn history(&self, p: &HistoryParams) -> Result<Vec<ChatMessage>, String> {
       self.calls.lock().unwrap().push("history");
@@ -446,23 +445,22 @@ mod tests {
   }
 
   #[test]
-  fn blobs_go_to_the_local_runner_and_are_refused_for_another_machine() {
+  fn blobs_go_to_the_runner_that_owns_the_room() {
     let (c, l, r) = build(FakeLocal::default(), relay_with_far());
     c.blob_put(&mine(), "sha", b"x").unwrap();
     assert_eq!(l.calls.lock().unwrap().as_slice(), ["blob"]);
-    let err = c.blob_put(&far_mgr(), "sha", b"x").unwrap_err();
-    assert_eq!(err, "Attachments to another machine are not supported yet");
-    assert_eq!(l.calls.lock().unwrap().len(), 1);
     assert!(r.calls.lock().unwrap().is_empty());
+    c.blob_put(&far_mgr(), "sha", b"x").unwrap();
+    assert_eq!(l.calls.lock().unwrap().len(), 1);
+    assert_eq!(r.calls.lock().unwrap().as_slice(), ["blob"]);
   }
 
   #[test]
-  fn blobs_blame_the_missing_runner_when_the_local_runner_is_down() {
+  fn blobs_still_go_to_the_relay_when_the_local_runner_is_down() {
     let (c, l, r) = build(FakeLocal { down: true, ..Default::default() }, relay_with_far());
-    let err = c.blob_put(&far_mgr(), "sha", b"x").unwrap_err();
-    assert_eq!(err, "Sending files needs the agent runner: turn it on in Settings → Agent runner and make sure it is running");
+    c.blob_put(&far_mgr(), "sha", b"x").unwrap();
     assert!(l.calls.lock().unwrap().is_empty());
-    assert!(r.calls.lock().unwrap().is_empty());
+    assert_eq!(r.calls.lock().unwrap().as_slice(), ["blob"]);
   }
 
   #[test]

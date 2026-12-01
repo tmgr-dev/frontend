@@ -112,8 +112,8 @@ export interface FileLike {
 
 const PAGE = 50;
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
+export const MAX_REMOTE_FILE_BYTES = 6 * 1024 * 1024;
 const BLOB_CAP = 'chat.blob.v1';
-const BLOBS_NEED_LOCAL = 'Attachments to another machine are not supported yet';
 const BLOBS_NEED_RUNNER =
 	'Sending files needs the agent runner: turn it on in Settings → Agent runner and make sure it is running';
 const RUNNER_UNUSABLE = ['disabled', 'absent'];
@@ -173,6 +173,19 @@ const SEND_TIMEOUT_TEXT =
 	'The message was not confirmed as sent in time; it may not have been sent. Retry is safe.';
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+const remoteFilesRefusal = (
+	files: { name: string; size: number }[],
+): string | null => {
+	const big = files.find((f) => f.size > MAX_REMOTE_FILE_BYTES);
+	if (big) {
+		return `${big.name} is larger than 6 MiB, the limit for another machine`;
+	}
+	const total = files.reduce((sum, f) => sum + f.size, 0);
+	return total > MAX_FILE_BYTES
+		? 'Files for another machine can be at most 25 MiB in total'
+		: null;
+};
 
 export const createManagerStore = (api: ManagerApi) => {
 	const commandCache = new Map<string, SlashCommand[]>();
@@ -392,18 +405,17 @@ export const createManagerStore = (api: ManagerApi) => {
 		const files = job.attachments.filter((a) => heldFiles.has(a.sha256));
 		if (files.length) {
 			await store.loadCaps();
-			if (RUNNER_UNUSABLE.includes(store.runnerState ?? '')) {
-				store.error = BLOBS_NEED_RUNNER;
-				return;
-			}
 			await store.loadRooms().catch(() => undefined);
-			const refusal = !store.originLocal(key)
-				? BLOBS_NEED_LOCAL
-				: mention
-					? BLOBS_NO_MENTION
-					: !store.blobSupported
-						? BLOBS_NEED_UPDATE
-						: null;
+			const local = store.originLocal(key);
+			const refusal = mention
+				? BLOBS_NO_MENTION
+				: local
+					? RUNNER_UNUSABLE.includes(store.runnerState ?? '')
+						? BLOBS_NEED_RUNNER
+						: store.blobSupported
+							? null
+							: BLOBS_NEED_UPDATE
+					: remoteFilesRefusal(job.attachments);
 			if (refusal) {
 				store.error = refusal;
 				return;
@@ -980,6 +992,14 @@ export const createManagerStore = (api: ManagerApi) => {
 			}
 			if (file.blob && file.size === 0) {
 				store.error = `${file.name} is empty`;
+				return;
+			}
+			const remoteLimit =
+				store.activeKey && !store.originLocal(store.activeKey)
+					? remoteFilesRefusal([...store.draft.attachments, file])
+					: null;
+			if (remoteLimit) {
+				store.error = remoteLimit;
 				return;
 			}
 			store.error = null;

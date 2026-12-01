@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tmgr_chat_relay::api::{self, Directory, Msg, Request};
+use tmgr_chat_relay::engine::blob::{parts_for, valid_sha, MAX_RELAY_BYTES, PART_BYTES};
 use tmgr_chat_relay::fields::{check_device_id, check_device_kind, check_fp};
 use tmgr_chat_relay::keys::{fingerprint, DeviceKeys};
 use tmgr_chat_relay::trust::{
@@ -28,7 +30,7 @@ use super::port::{DeviceState, PendingJoin, PendingRevoke, Receipt, ReceiptState
 use super::ports::{KeyStore, LogCap, Slot, Transport};
 use super::rooms::{valid_index_msg_id, valid_machine, MachineIndex, RoomsIndex, StoredRooms};
 use crate::manager::backend::{
-  ChatMessage, HistoryParams, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, MAX_ATTACHMENTS, MAX_BODY, MAX_HISTORY, MAX_QUERY,
+  valid_attachment, Attachment, ChatMessage, HistoryParams, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, MAX_ATTACHMENTS, MAX_BODY, MAX_HISTORY, MAX_QUERY,
 };
 use crate::manager::secret_drop::{valid_cap_at, valid_cap_id, valid_card, valid_card_wire, SecretCapStore, SecretCapWire};
 
@@ -69,6 +71,12 @@ fn err<E: Display>(e: E) -> String {
 }
 
 const RECIPIENT_FULL_MSG: &str = "the recipient's relay queue is full";
+const MAX_UPLOADED: usize = 64;
+const MAX_REMOTE_TOTAL: u64 = 25 * 1024 * 1024;
+const BLOB_TOO_BIG_MSG: &str = "The file is larger than 6 MiB, the limit for another machine";
+const BLOB_NO_SUPPORT_MSG: &str = "Update tmgr on that machine to receive files";
+const BLOB_UNREACHABLE_MSG: &str = "That machine is not reachable over chat sync";
+const NOT_UPLOADED_MSG: &str = "A file was not uploaded to that machine, attach it again";
 
 /// Transport errors are the response body of a failed call; for a 429 with Retry-After the transport adds `"retry_after": <secs>`.
 fn post_error(e: String) -> String {
@@ -353,6 +361,7 @@ struct Core {
   seq_reserved: BTreeMap<String, BTreeSet<u64>>,
   seq_holes: BTreeMap<String, BTreeSet<u64>>,
   sending: BTreeMap<String, String>,
+  uploaded: Vec<Uploaded>,
   inflight: BTreeSet<String>,
   dir: Option<Directory>,
   dir_gen: u64,
@@ -377,6 +386,16 @@ struct Core {
   polls: PollBook,
   history_reset: bool,
   pending_secret_caps: Vec<(String, SecretCapWire, String, String)>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Uploaded {
+  me: String,
+  runner: String,
+  runner_fp: String,
+  machine: String,
+  sha256: String,
+  size: u64,
 }
 
 struct HeldReceipt {
@@ -441,6 +460,23 @@ fn intro_matches(i: &str, uid: u64) -> bool {
 
 fn valid_chat_id(id: &str) -> bool {
   id.len() == 34 && id.starts_with("m_") && id[2..].bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn check_attachments(list: &[Attachment]) -> Result<(), String> {
+  if list.len() > MAX_ATTACHMENTS {
+    return Err("too many attachments".into());
+  }
+  list.iter().try_for_each(valid_attachment)?;
+  if list.iter().any(|a| a.size == 0) {
+    return Err("invalid attachment".into());
+  }
+  if let Some(big) = list.iter().find(|a| a.size > MAX_RELAY_BYTES) {
+    return Err(format!("{} is larger than 6 MiB, the limit for another machine", big.name));
+  }
+  if list.iter().map(|a| a.size).sum::<u64>() > MAX_REMOTE_TOTAL {
+    return Err("Files for another machine can be at most 25 MiB in total".into());
+  }
+  Ok(())
 }
 
 fn validate_chat(m: &ChatMessage) -> Result<(), String> {
@@ -1931,6 +1967,104 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     })
   }
 
+  fn blob_runner(c: &Core, machine: &str) -> Result<Dev, String> {
+    let bound = c.st.bindings.get(machine).filter(|d| !c.st.superseded(d)).ok_or_else(|| BLOB_UNREACHABLE_MSG.to_owned())?;
+    let runner = c
+      .st
+      .trusted
+      .iter()
+      .find(|d| &d.id == bound && !c.st.revoked.contains(&d.fp) && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp) && c.st.kind_of(&d.id, &d.fp) == Some("runner"))
+      .cloned()
+      .ok_or_else(|| BLOB_UNREACHABLE_MSG.to_owned())?;
+    if !c.st.rooms.values().any(|r| r.from == runner.id && r.index.machine == machine && r.index.blob) {
+      return Err(BLOB_NO_SUPPORT_MSG.into());
+    }
+    Ok(runner)
+  }
+
+  pub fn blob_put(&self, room: &RoomRef, sha256: &str, bytes: &[u8]) -> Result<(), String> {
+    let size = bytes.len() as u64;
+    if size == 0 {
+      return Err("The file is empty".into());
+    }
+    if size > MAX_RELAY_BYTES {
+      return Err(BLOB_TOO_BIG_MSG.into());
+    }
+    if !valid_sha(sha256) || hex(&Sha256::digest(bytes)) != sha256 {
+      return Err("The file changed while it was being sent".into());
+    }
+    if !self.owns(room) {
+      return Err("unknown room".into());
+    }
+    let guard = format!("blob:{}:{sha256}", room.machine);
+    let (token, me, runner, runner_fp) = {
+      let mut g = self.registered(self.lock())?;
+      let c = &mut *g;
+      c.st.drop_untrusted_bindings();
+      let (id, _) = Self::own(c)?;
+      let me = id.device_id.clone();
+      if !c.st.joined || !c.st.trusted.iter().any(|d| d.id == me) {
+        return Err("this device is not a trusted member of the chat yet".into());
+      }
+      let runner = Self::blob_runner(c, &room.machine)?;
+      if c.sending.contains_key(&guard) {
+        return Err("This file is already being sent".into());
+      }
+      c.sending.insert(guard.clone(), room.machine.clone());
+      (Self::token_of(c)?, me, runner.id, runner.fp)
+    };
+    let uploaded = self.upload_parts(&token, &room.machine, &runner, &runner_fp, sha256, bytes);
+    let mut g = self.lock();
+    g.sending.remove(&guard);
+    let persisted = self.persist_out(g, true);
+    uploaded?;
+    let mut g = persisted?;
+    if !Self::is_identity(&g, &token) {
+      return Err("the chat identity changed while sending".into());
+    }
+    let now_runner = Self::blob_runner(&g, &room.machine)?;
+    if now_runner.id != runner || now_runner.fp != runner_fp {
+      return Err(BLOB_UNREACHABLE_MSG.into());
+    }
+    let entry = Uploaded { me, runner, runner_fp, machine: room.machine.clone(), sha256: sha256.to_owned(), size };
+    g.uploaded.retain(|u| !(u.me == entry.me && u.machine == entry.machine && u.sha256 == entry.sha256));
+    g.uploaded.push(entry);
+    if g.uploaded.len() > MAX_UPLOADED {
+      g.uploaded.remove(0);
+    }
+    Ok(())
+  }
+
+  fn upload_parts(&self, token: &str, machine: &str, runner_id: &str, runner_fp: &str, sha256: &str, bytes: &[u8]) -> Result<(), String> {
+    let size = bytes.len() as u64;
+    let parts = parts_for(size);
+    for (index, chunk) in bytes.chunks(PART_BYTES).enumerate() {
+      let payload = json!({ "v": 1, "sha256": sha256, "size": size, "part": index, "parts": parts, "data": b64(chunk) });
+      let msg_id = random_msg_id("blob").map_err(err)?;
+      let sealed = {
+        let mut g = self.lock();
+        let c = &mut *g;
+        if !Self::is_identity(c, token) {
+          return Err("the chat identity changed while sending".into());
+        }
+        let runner = Self::blob_runner(c, machine)?;
+        if runner.id != runner_id || runner.fp != runner_fp {
+          return Err(BLOB_UNREACHABLE_MSG.into());
+        }
+        self.seal_items(c, "blob", &msg_id, &payload, std::slice::from_ref(&runner))?
+      };
+      let posted = self.post_phase(Some(token), &msg_id, false, &sealed, Some(Instant::now() + self.send_budget));
+      let mut g = self.lock();
+      let c = &mut *g;
+      if !Self::is_identity(c, token) {
+        return Err("the chat identity changed while sending".into());
+      }
+      Self::settle(c, &sealed.items, &posted.done);
+      posted.outcome?;
+    }
+    Ok(())
+  }
+
   pub fn answer_poll(&self, card_id: &str, picks: &[PollPick]) -> Result<(), String> {
     let target = |c: &mut Core| {
       let stored = c.polls.get(card_id).ok_or_else(|| UNKNOWN_POLL_MSG.to_owned())?;
@@ -2029,6 +2163,9 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
   fn answer_poll(&self, card_id: &str, picks: &[PollPick]) -> Result<(), String> {
     RelayEngine::answer_poll(self, card_id, picks)
   }
+  fn blob_put(&self, room: &RoomRef, sha256: &str, bytes: &[u8]) -> Result<(), String> {
+    RelayEngine::blob_put(self, room, sha256, bytes)
+  }
   fn answer_permit(&self, card_id: &str, answer: PermitAnswer, confirmed: bool) -> Result<(), String> {
     RelayEngine::answer_permit(self, card_id, answer, confirmed)
   }
@@ -2126,15 +2263,13 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
   }
 
   fn send(&self, params: SendParams) -> Result<ChatMessage, String> {
-    if params.body_md.trim().is_empty() {
+    if params.body_md.trim().is_empty() && params.attachments.is_empty() {
       return Err("empty message".into());
     }
     if params.body_md.len() > MAX_BODY {
       return Err("body_md is too large".into());
     }
-    if !params.attachments.is_empty() {
-      return Err("attachments are not supported over chat sync yet".into());
-    }
+    check_attachments(&params.attachments)?;
     if !self.owns(&params.room) {
       return Err("unknown room".into());
     }
@@ -2144,8 +2279,15 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
       let c = &mut *g;
       let own_id = c.identity.as_ref().map(|i| i.device_id.clone()).unwrap_or_default();
       if let Some(stored) = params.id.as_deref().and_then(|i| c.log.iter().find(|e| e.msg.id == i && (e.from == own_id || e.from.is_empty())).map(|e| &e.msg)) {
-        let same = stored.room == params.room && stored.body_md == params.body_md && stored.reply_to == params.reply_to;
+        let same = stored.room == params.room && stored.body_md == params.body_md && stored.reply_to == params.reply_to && stored.attachments == params.attachments;
         return if same { Ok(stored.clone()) } else { Err("conflict".into()) };
+      }
+      if !params.attachments.is_empty() {
+        let runner = Self::blob_runner(c, &params.room.machine)?;
+        let held = |a: &Attachment| c.uploaded.iter().any(|u| u.me == own_id && u.runner == runner.id && u.runner_fp == runner.fp && u.machine == params.room.machine && u.sha256 == a.sha256 && u.size == a.size);
+        if !params.attachments.iter().all(held) {
+          return Err(NOT_UPLOADED_MSG.into());
+        }
       }
       c.st.drop_untrusted_bindings();
       let (id, _) = Self::own(c)?;
@@ -2186,7 +2328,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         ts_ms: params.ts_ms.unwrap_or(now),
         kind: "text".into(),
         body_md: params.body_md,
-        attachments: vec![],
+        attachments: params.attachments,
         reply_to: params.reply_to,
         decision: None,
         user_turn: false,
