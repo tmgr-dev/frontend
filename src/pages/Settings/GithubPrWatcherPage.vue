@@ -256,7 +256,7 @@
 	} from '@/actions/tmgr/githubPrWatcher';
 	import PageContainer from '@/components/layouts/PageContainer.vue';
 	import PageHeader from '@/components/layouts/PageHeader.vue';
-	import SettingsSection from '@/components/settings/SettingsSection.vue';
+	import SettingsSection from '@/components/layouts/SettingsSection.vue';
 	import { Button } from '@/components/ui/button';
 	import { t } from '@/i18n';
 	import { computed, onMounted, reactive, ref } from 'vue';
