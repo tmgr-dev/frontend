@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.234 — 2026-12-01
+
+- Manager chat: send attachments (screenshots, images, files up to 6 MiB per file / 25 MiB total) to sessions on another machine over the encrypted chat relay, and allow `blob:` previews in Manager CSP so pasted image thumbnails render cleanly (#11538).
+- Manager chat: show masked tool-call details (commands, file paths, patch lists, search queries, MCP arguments) for Codex, Antigravity CLI (`agy`), and OpenCode (#11539), and ignore echoed user input during post-typing dialog detection (#11540).
+
 ## 0.9.233 — 2026-12-01
 
 - Secret Drop: receive one-time secrets and files in Manager chat with OS credential storage, fresh local auth, and safe file recovery (#11510).
