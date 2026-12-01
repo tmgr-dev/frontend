@@ -70,6 +70,12 @@ export const managerSubmitDraft = (
 export const managerClearDraft = (room: RoomRef, expectedFingerprint: string) =>
 	invoke<void>('manager_clear_draft', { room, expectedFingerprint });
 
+export const managerDismissQuestion = (room: RoomRef, questionId: string) =>
+	invoke<void>('manager_dismiss_question', { room, questionId });
+
+export const managerDismissAllQuestions = (room: RoomRef) =>
+	invoke<number>('manager_dismiss_all_questions', { room });
+
 export const managerMentionInject = (
 	room: RoomRef,
 	mentionId: string,

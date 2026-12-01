@@ -10,11 +10,11 @@
                         │                                                        ││                                                        │
                         │                                                        ││                                                        │
                         ╭ Questions · claude ──────────────────────────────────────────────────────────────────────╮                       │
-                        │ Open (2)  Ignored (1)                                                                    │                       │
+                        │ Open (2)  Ignored (1)                                                         [Drop all] │                       │
                         │ ▸ Should I also gate it behind the feature fla… 12m  [Go to] [Context] [Answer] [Ignore] │                       │
                         │   Which currency should the button default to?   2h  [Go to] [Context] [Answer] [Ignore] │                       │
                         │                                                                                          │                       │
-                        │ a answer · g go to · f fork · c context · i ignore · Tab list · Esc close                │                       │
+                        │ a answer · g go to · f fork · c context · i ignore · I drop all · Tab list · Esc close   │                       │
                         ╰──────────────────────────────────────────────────────────────────────────────────────────╯                       │
                         │                                                        ││                                                        │
                         │                                                        ││                                                        │

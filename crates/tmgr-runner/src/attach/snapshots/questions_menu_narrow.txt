@@ -7,7 +7,7 @@
 │                                                          │
 │                                                          │
 ╭ Questions · claude ──────────────────────────────────────╮
-│ Open (2)  Ignored (1)                                    │
+│ Open (2)  Ignored (1)                         [Drop all] │
 │ ▸ Should I also gate it behind the feature flag?    12m  │
 │   Which currency should the button default to?       2h  │
 │                                                          │

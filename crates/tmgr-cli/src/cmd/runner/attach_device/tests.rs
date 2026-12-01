@@ -166,6 +166,7 @@ fn info(room: RoomRef, title: &str) -> RoomInfo {
         unrestricted: false,
         mention: None,
         terminal_draft: None,
+        questions: Vec::new(),
     }
 }
 

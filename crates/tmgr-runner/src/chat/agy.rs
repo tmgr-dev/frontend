@@ -852,11 +852,41 @@ fn backfill(chat: &Chat, s: &SessionInfo, t: &mut AgyTail, end: u64, now: Instan
         .map(|m| super::normalize(&m.body_md))
         .collect();
     let skip = batch.turns.len().saturating_sub(BACKFILL_TURNS);
+    let now_s = super::now_ms() / 1000;
+    let mut trailing_assistant: Option<crate::questions::TurnInput> = None;
     for item in batch.turns.into_iter().skip(skip) {
+        if item.turn.user {
+            chat.record_question_user(&s.id, "agy", &item.turn.text);
+            trailing_assistant = None;
+        } else {
+            let asked_s = item
+                .turn
+                .ts
+                .as_deref()
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .and_then(|t| u64::try_from(t.timestamp()).ok())
+                .unwrap_or(now_s);
+            trailing_assistant = Some(crate::questions::TurnInput {
+                user: chat.last_question_user(&s.id),
+                text: item.turn.text.clone(),
+                asked: Vec::new(),
+                turn: item.turn.end,
+                asked_s,
+            });
+        }
         if known.contains(&super::normalize(&item.turn.text)) {
             continue;
         }
         if tail::post(chat, &room, s, &t.meta, item.turn).is_err() {
+            return false;
+        }
+    }
+    if let Some(q_turn) = trailing_assistant {
+        if let Err(e) = chat.record_question_batch(&s.id, &[q_turn], None, now_s) {
+            crate::daemon::log(&format!(
+                "questions: failed to record agy backfill for {}: {e}",
+                s.id
+            ));
             return false;
         }
     }
@@ -1089,8 +1119,28 @@ fn capture_with_clock(
         };
         let mut next_meta = t.meta.clone();
         update_meta(&mut next_meta, s.profile.as_deref(), &batch.usage);
+        let now_s = super::now_ms() / 1000;
+        let mut q_turns = Vec::new();
         let mut failed = false;
         for item in batch.turns {
+            if item.turn.user {
+                chat.record_question_user(&s.id, "agy", &item.turn.text);
+            } else {
+                let asked_s = item
+                    .turn
+                    .ts
+                    .as_deref()
+                    .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                    .and_then(|t| u64::try_from(t.timestamp()).ok())
+                    .unwrap_or(now_s);
+                q_turns.push(crate::questions::TurnInput {
+                    user: chat.last_question_user(&s.id),
+                    text: item.turn.text.clone(),
+                    asked: Vec::new(),
+                    turn: item.turn.end,
+                    asked_s,
+                });
+            }
             let pre_activity = item.finished.and_then(|(used, calls)| {
                 let finished_event = ChatActivity {
                     v: 1,
@@ -1114,6 +1164,15 @@ fn capture_with_clock(
         }
         if failed {
             continue;
+        }
+        if !q_turns.is_empty() {
+            if let Err(e) = chat.record_question_batch(&s.id, &q_turns, None, now_s) {
+                crate::daemon::log(&format!(
+                    "questions: failed to record agy batch for {}: {e}",
+                    s.id
+                ));
+                continue;
+            }
         }
         t.meta = next_meta;
         t.activity = next_activity;

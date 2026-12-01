@@ -199,6 +199,20 @@ impl ManagerBackend for CompositeBackend {
       Route::Relay => Err("Draft actions are available for local runner sessions only".into()),
     }
   }
+
+  fn dismiss_question(&self, room: &RoomRef, question_id: &str) -> Result<(), String> {
+    match self.route(room)? {
+      Route::Local => self.local.dismiss_question(room, question_id),
+      Route::Relay => Err("Question actions are available for local runner sessions only".into()),
+    }
+  }
+
+  fn dismiss_all_questions(&self, room: &RoomRef) -> Result<usize, String> {
+    match self.route(room)? {
+      Route::Local => self.local.dismiss_all_questions(room),
+      Route::Relay => Err("Question actions are available for local runner sessions only".into()),
+    }
+  }
 }
 
 #[cfg(test)]
@@ -216,7 +230,7 @@ mod tests {
   }
 
   fn info(r: RoomRef) -> RoomInfo {
-    RoomInfo { room: r, title: "t".into(), agent: None, state: None, context_pct: None, context_tokens: None, model: None, effort: None, effort_options: None, last: None, local: true, unrestricted: false, mention: None, terminal_draft: None }
+    RoomInfo { room: r, title: "t".into(), agent: None, state: None, context_pct: None, context_tokens: None, model: None, effort: None, effort_options: None, last: None, local: true, unrestricted: false, mention: None, terminal_draft: None, questions: Vec::new() }
   }
 
   fn msg(id: &str, ts: u64, r: RoomRef) -> ChatMessage {
@@ -318,6 +332,14 @@ mod tests {
     fn clear_draft(&self, _: &RoomRef, _: &str) -> Result<(), String> {
       self.note("clear_draft");
       self.up()
+    }
+    fn dismiss_question(&self, _: &RoomRef, _: &str) -> Result<(), String> {
+      self.note("dismiss_question");
+      self.up()
+    }
+    fn dismiss_all_questions(&self, _: &RoomRef) -> Result<usize, String> {
+      self.note("dismiss_all_questions");
+      self.up().map(|()| 2)
     }
   }
 
@@ -617,6 +639,17 @@ mod tests {
     assert!(c.submit_draft(&far_sess(), "0123456789abcdef").is_err());
     assert!(c.clear_draft(&far_sess(), "0123456789abcdef").is_err());
     assert_eq!(*l.calls.lock().unwrap(), ["submit_draft", "clear_draft"]);
+    assert!(r.calls.lock().unwrap().is_empty());
+  }
+
+  #[test]
+  fn question_actions_route_to_local_and_refuse_remote_rooms() {
+    let (c, l, r) = build(FakeLocal::default(), relay_with_far());
+    c.dismiss_question(&mine(), "0123456789ab").unwrap();
+    assert_eq!(c.dismiss_all_questions(&mine()).unwrap(), 2);
+    assert!(c.dismiss_question(&far_sess(), "0123456789ab").is_err());
+    assert!(c.dismiss_all_questions(&far_sess()).is_err());
+    assert_eq!(*l.calls.lock().unwrap(), ["dismiss_question", "dismiss_all_questions"]);
     assert!(r.calls.lock().unwrap().is_empty());
   }
 }

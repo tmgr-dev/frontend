@@ -38,6 +38,12 @@ pub trait LocalPort: Send + Sync {
   fn clear_draft(&self, _room: &RoomRef, _expected_fingerprint: &str) -> Result<(), String> {
     Err(NOT_RUNNING.to_owned())
   }
+  fn dismiss_question(&self, _room: &RoomRef, _question_id: &str) -> Result<(), String> {
+    Err(NOT_RUNNING.to_owned())
+  }
+  fn dismiss_all_questions(&self, _room: &RoomRef) -> Result<usize, String> {
+    Err(NOT_RUNNING.to_owned())
+  }
 }
 
 pub trait ChatCall: Send + Sync {
@@ -268,6 +274,17 @@ impl LocalPort for RunnerLocal {
   fn clear_draft(&self, room: &RoomRef, expected_fingerprint: &str) -> Result<(), String> {
     let params = serde_json::json!({ "room": room, "expected_fingerprint": expected_fingerprint });
     self.runner.call(method::CLEAR_DRAFT, params).map(drop)
+  }
+
+  fn dismiss_question(&self, room: &RoomRef, question_id: &str) -> Result<(), String> {
+    let params = serde_json::json!({ "room": room, "question_id": question_id });
+    self.runner.call(method::DISMISS_QUESTION, params).map(drop)
+  }
+
+  fn dismiss_all_questions(&self, room: &RoomRef) -> Result<usize, String> {
+    let params = serde_json::json!({ "room": room });
+    let val = self.runner.call(method::DISMISS_ALL_QUESTIONS, params)?;
+    Ok(val.get("dismissed").and_then(Value::as_u64).unwrap_or(0) as usize)
   }
 
   fn send(&self, mut params: SendParams) -> Result<ChatMessage, String> {

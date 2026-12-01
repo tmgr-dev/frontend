@@ -24,6 +24,8 @@
 		"allow-manager-cancel",
 		"allow-manager-submit-draft",
 		"allow-manager-clear-draft",
+		"allow-manager-dismiss-question",
+		"allow-manager-dismiss-all-questions",
 		"allow-manager-mention-inject",
 		"allow-manager-agent-models",
 		"allow-manager-switch-agent",

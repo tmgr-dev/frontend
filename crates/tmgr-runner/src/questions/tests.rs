@@ -1083,3 +1083,255 @@ fn forget_denied_drops_the_tails_of_a_denied_format_only() {
     assert_eq!(s.tails.len(), 1);
     assert!(s.tails.values().all(|t| t.format() == Format::Codex));
 }
+
+#[test]
+fn record_batch_is_session_scoped_and_captures_repeated_question_after_dismiss() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let store = Store::new(dir.path());
+    let turn1 = TurnInput {
+        user: "check build".into(),
+        text: "Tests passed. Should we proceed now?".into(),
+        asked: Vec::new(),
+        turn: 100,
+        asked_s: 1_700_000_000,
+    };
+    assert!(store
+        .record_batch(
+            "s_aaaaaaaaaa",
+            std::slice::from_ref(&turn1),
+            None,
+            1_700_000_010
+        )
+        .unwrap());
+    // Same text in a different session is NOT suppressed by session A's open question.
+    assert!(store
+        .record_batch("s_bbbbbbbbbb", &[turn1], None, 1_700_000_010)
+        .unwrap());
+    assert_eq!(store.open_for_session("s_aaaaaaaaaa").len(), 1);
+    assert_eq!(store.open_for_session("s_bbbbbbbbbb").len(), 1);
+
+    // Dismissing in session A allows a later turn with the same question text to be captured.
+    assert_eq!(
+        store
+            .ignore_all_open(Some("s_aaaaaaaaaa"), 1_700_000_020)
+            .unwrap(),
+        1
+    );
+    assert!(store.open_for_session("s_aaaaaaaaaa").is_empty());
+    let turn2 = TurnInput {
+        user: "next step".into(),
+        text: "Done again. Should we proceed now?".into(),
+        asked: Vec::new(),
+        turn: 200,
+        asked_s: 1_700_000_030,
+    };
+    assert!(store
+        .record_batch("s_aaaaaaaaaa", &[turn2], None, 1_700_000_035)
+        .unwrap());
+    assert_eq!(store.open_for_session("s_aaaaaaaaaa").len(), 1);
+}
+
+#[test]
+fn concurrent_mark_many_ignore_all_and_record_batch_never_corrupt_or_deadlock() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let store = Store::new(dir.path());
+    let mut handles = Vec::new();
+    for t in 0..4u64 {
+        let s = store.clone();
+        handles.push(std::thread::spawn(move || {
+            for i in 0..10u64 {
+                let turn = TurnInput {
+                    user: format!("u{t}_{i}"),
+                    text: format!("Should I run step {t} item {i}?"),
+                    asked: Vec::new(),
+                    turn: t * 100 + i,
+                    asked_s: 1_700_000_000 + i,
+                };
+                s.record_batch("s_cccccccccc", &[turn], None, 1_700_000_100)
+                    .unwrap();
+                if i % 3 == 0 {
+                    let _ = s.ignore_all_open(Some("s_cccccccccc"), 1_700_000_100);
+                }
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    let _ = store
+        .ignore_all_open(Some("s_cccccccccc"), 1_700_000_200)
+        .unwrap();
+    assert!(store.open_for_session("s_cccccccccc").is_empty());
+    assert_eq!(store.load("s_cccccccccc").questions.len(), 40);
+}
+
+#[test]
+fn scanner_commit_never_regresses_offset_or_overwrites_newer_transcript() {
+    let rig = Rig::new();
+    append(&rig.transcript, &asking());
+    let store = Store::new(rig.runner.path());
+    // Simulate daemon already advancing the checkpoint beyond the transcript length.
+    let other_path = rig.home.path().join("newer.jsonl");
+    store
+        .record_batch("s_abcdefghjk", &[], Some((&other_path, 99_999)), 1000)
+        .unwrap();
+    let mut s = rig.scanner(None);
+    s.scan(&[rig.src(true)], 1001);
+    let saved = store.load("s_abcdefghjk");
+    assert_eq!(saved.transcript, other_path.to_string_lossy());
+    assert_eq!(saved.offset, 99_999);
+    // Obsolete transcript questions must NOT be appended into the newer session file.
+    assert!(saved.questions.is_empty());
+    assert!(s.tails.is_empty());
+}
+
+#[test]
+fn conditional_ignore_helpers_never_overwrite_answered_status() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let store = Store::new(dir.path());
+    store
+        .record_batch(
+            "s_aaaaaaaaaa",
+            &[TurnInput {
+                user: "hi".into(),
+                text: "Should I ship A?\n\nShould I ship B?".into(),
+                asked: Vec::new(),
+                turn: 10,
+                asked_s: 1_700_000_000,
+            }],
+            None,
+            1_700_000_010,
+        )
+        .unwrap();
+    let open = store.open_for_session("s_aaaaaaaaaa");
+    assert_eq!(open.len(), 2);
+    let q_answered = open[0].q.id.clone();
+    let q_open = open[1].q.id.clone();
+
+    store
+        .mark(&q_answered, Status::Answered, 1_700_000_020)
+        .unwrap();
+
+    // Single conditional ignore must NOT overwrite Answered -> Ignored.
+    assert!(store
+        .ignore_if_open_in_session("s_aaaaaaaaaa", &q_answered, 1_700_000_025)
+        .unwrap());
+    // Bulk conditional ignore skips already-Answered, unknown IDs, and other sessions.
+    let ignored = store
+        .ignore_open_ids(
+            Some("s_aaaaaaaaaa"),
+            &[q_answered.clone(), q_open.clone(), "deadbeefcafe".into()],
+            1_700_000_030,
+        )
+        .unwrap();
+    assert_eq!(ignored, vec![q_open.clone()]);
+    assert!(store
+        .ignore_open_ids(
+            Some("s_bbbbbbbbbb"),
+            std::slice::from_ref(&q_open),
+            1_700_000_031
+        )
+        .unwrap()
+        .is_empty());
+
+    let entries = store.entries(Some("s_aaaaaaaaaa"));
+    assert_eq!(
+        entries
+            .iter()
+            .find(|e| e.q.id == q_answered)
+            .unwrap()
+            .status,
+        Status::Answered
+    );
+    assert_eq!(
+        entries.iter().find(|e| e.q.id == q_open).unwrap().status,
+        Status::Ignored
+    );
+}
+
+#[test]
+fn project_open_questions_caps_at_max_and_clips_multibyte_utf8() {
+    let mut entries = Vec::new();
+    let long_cyrillic = format!("{}?", "Вопрос ".repeat(60));
+    for i in 0..40u64 {
+        entries.push(Entry {
+            q: Question {
+                id: format!("{i:012x}"),
+                session: "s_abcdefghjk".into(),
+                text: if i == 0 {
+                    long_cyrillic.clone()
+                } else {
+                    format!("Should I check item {i}?")
+                },
+                asked_s: 1_700_000_000 + i,
+                origin: Origin::Rule,
+                user: "secret user context".into(),
+                reply: "secret full reply".into(),
+                item: if i == 0 {
+                    "Контекст ".repeat(100)
+                } else {
+                    String::new()
+                },
+                pos: 0,
+                turn: i,
+            },
+            status: Status::Open,
+        });
+    }
+    let projected = project_open_questions(entries);
+    assert_eq!(projected.len(), tmgr_ipc::chat::limits::MAX_OPEN_QUESTIONS);
+    for q in &projected {
+        q.validate().unwrap();
+        assert!(q.text.len() <= tmgr_ipc::chat::limits::MAX_QUESTION_TEXT);
+        assert!(q.context.len() <= tmgr_ipc::chat::limits::MAX_QUESTION_CONTEXT);
+    }
+}
+
+#[test]
+fn unsandboxed_codex_transcript_path_filters_stale_rollouts_and_finds_fresh_one() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".codex/sessions/2026/12/01");
+    std::fs::create_dir_all(&dir).unwrap();
+    let stale = dir.join("rollout-2026-12-01T10-00-00-11111111-1111-4111-8111-111111111111.jsonl");
+    let fresh = dir.join("rollout-2026-12-01T12-00-00-22222222-2222-4222-8222-222222222222.jsonl");
+    let meta = r#"{"type":"session_meta","payload":{"id":"22222222-2222-4222-8222-222222222222","cwd":"/work/x"}}"#;
+    std::fs::write(&stale, format!("{meta}\n")).unwrap();
+    std::fs::write(&fresh, format!("{meta}\n")).unwrap();
+    let old_time = std::time::SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&stale)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let src = SessionSrc {
+        id: "s_abcdefghjk".into(),
+        format: Format::Codex,
+        home: home.path().to_path_buf(),
+        cwd: "/work/x".into(),
+        pid: 0,
+        log_id: None,
+        settled: true,
+        unsandboxed_ms: Some(now_ms),
+    };
+    assert_eq!(transcript_path(&src), Some(fresh));
+}

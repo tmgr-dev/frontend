@@ -144,6 +144,13 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
                 }),
                 switch_available,
                 terminal_draft: r.terminal_draft.clone().filter(|d| d.validate().is_ok()),
+                questions: r
+                    .questions
+                    .iter()
+                    .filter(|q| q.validate().is_ok())
+                    .take(tmgr_ipc::chat::limits::MAX_OPEN_QUESTIONS)
+                    .cloned()
+                    .collect(),
             }
         })
         .collect();
@@ -429,6 +436,7 @@ mod tests {
             unrestricted: false,
             mention: None,
             terminal_draft: None,
+            questions: Vec::new(),
         }
     }
 

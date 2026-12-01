@@ -254,7 +254,7 @@ pub fn locate_unsandboxed_claude(
         .ok()?
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    if written < created_ms / 1000 {
+    if written < created_ms.saturating_sub(2000) / 1000 {
         return None;
     }
     let file = format!("{id}.jsonl");

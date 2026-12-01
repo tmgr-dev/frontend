@@ -4,8 +4,8 @@ mod store;
 pub mod tail;
 
 pub use store::{
-    question_id, Entry, Origin, Question, ScanLock, SessionFile, Settings, Status, Store,
-    MAX_PER_SESSION,
+    project_open_questions, question_id, Entry, MutationLock, Origin, Question, ScanLock,
+    SessionFile, Settings, Status, Store, TurnInput, MAX_PER_SESSION,
 };
 
 use crate::attach::{locate, locate_unsandboxed_claude, Format, Source};
@@ -97,7 +97,7 @@ impl Scanner {
         let Some(path) = transcript_path(src) else {
             return false;
         };
-        let mut file = self.store.load(&src.id);
+        let file = self.store.load(&src.id);
         let shown = path.to_string_lossy();
         let fresh = self.tails.get(&src.id).is_none_or(|t| {
             !t.is_for(&path) || (file.transcript == shown && file.offset > t.resume_offset())
@@ -114,18 +114,35 @@ impl Scanner {
         };
         let turn = tail.poll(src.settled);
         let offset = tail.resume_offset();
-        let mut dirty = file.transcript != shown || file.offset != offset;
+        let classified = turn.map(|t| {
+            let found = self.classify(src.format, &t, budget);
+            (t, found)
+        });
+        if !(self.allowed)(src.format) {
+            self.tails.remove(&src.id);
+            return false;
+        }
+        let Ok(guard) = self.store.mutation_lock() else {
+            self.tails.remove(&src.id);
+            return false;
+        };
+        let mut file = self.store.load(&src.id);
+        if !file.transcript.is_empty() && file.transcript != shown {
+            self.tails.remove(&src.id);
+            return false;
+        }
+        let marks = self.store.marks();
+        let mut dirty = false;
         let mut added = false;
-        if let Some(turn) = turn {
-            let found = self.classify(src.format, &turn, budget);
-            let marks = self.store.entries(Some(&src.id));
+        if let Some((turn, found)) = classified {
             for (group, origin) in found {
                 let text = group.label;
                 let id = question_id(&src.id, turn.start, &text);
-                let known = file.questions.iter().any(|q| q.id == id)
-                    || marks
-                        .iter()
-                        .any(|e| e.status == Status::Open && e.q.text == text);
+                let known = file.questions.iter().any(|q| {
+                    q.id == id
+                        || (q.text == text
+                            && marks.get(&q.id).copied().unwrap_or(Status::Open) == Status::Open)
+                });
                 if known {
                     continue;
                 }
@@ -145,14 +162,26 @@ impl Scanner {
                 added = true;
             }
         }
+        if file.transcript.is_empty() {
+            file.transcript = shown.into_owned();
+            file.offset = offset;
+            dirty = true;
+        } else if file.transcript == shown && offset > file.offset {
+            file.offset = offset;
+            dirty = true;
+        }
         if !(self.allowed)(src.format) {
             self.tails.remove(&src.id);
             return false;
         }
-        if dirty {
-            file.transcript = shown.into_owned();
-            file.offset = offset;
-            let _ = self.store.save(&src.id, &file, now_s);
+        if dirty
+            && self
+                .store
+                .save_locked(&guard, &src.id, &file, now_s)
+                .is_err()
+        {
+            self.tails.remove(&src.id);
+            return false;
         }
         added
     }
@@ -216,6 +245,8 @@ impl Scanner {
     }
 }
 
+const UNSANDBOXED_SLACK_MS: u64 = 2000;
+
 pub fn transcript_path(src: &SessionSrc) -> Option<PathBuf> {
     match src.format {
         Format::Claude if src.unsandboxed_ms.is_some() => {
@@ -231,6 +262,25 @@ pub fn transcript_path(src: &SessionSrc) -> Option<PathBuf> {
                 log_id: src.log_id.as_deref(),
             };
             locate(&source).map(|(p, _)| p)
+        }
+        Format::Codex if src.unsandboxed_ms.is_some() => {
+            let min_ms = src.unsandboxed_ms?.saturating_sub(UNSANDBOXED_SLACK_MS);
+            let fresh = |p: &PathBuf| {
+                std::fs::symlink_metadata(p)
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .is_some_and(|d| d.as_millis() as u64 >= min_ms)
+            };
+            #[cfg(target_os = "macos")]
+            let from_pid =
+                tail::locate_codex_rollout_for_pid(&src.home, src.pid, &src.cwd).filter(fresh);
+            #[cfg(not(target_os = "macos"))]
+            let from_pid: Option<PathBuf> = None;
+            from_pid.or_else(|| {
+                locate_codex_rollout(&src.home, src.log_id.as_deref(), &src.cwd).filter(fresh)
+            })
         }
         Format::Codex => locate_codex_rollout(&src.home, src.log_id.as_deref(), &src.cwd),
     }

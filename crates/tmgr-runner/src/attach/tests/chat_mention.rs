@@ -49,6 +49,7 @@ fn info(r: RoomRef, title: &str, agent: &str, m: Option<MentionTarget>) -> RoomI
         unrestricted: false,
         mention: m,
         terminal_draft: None,
+        questions: Vec::new(),
     }
 }
 

@@ -33,6 +33,12 @@ pub enum QuestionsCommand {
         #[arg(value_name = "ID")]
         id: String,
     },
+    /// Hide all open questions (for one session or all sessions)
+    IgnoreAll {
+        /// Only drop open questions of this session
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+    },
     /// Show or change asking Haiku (through your own `claude`) to tell real questions from rhetorical ones. Off by default
     Haiku {
         #[arg(value_enum)]
@@ -62,6 +68,9 @@ pub fn run(ctx: &Ctx, args: &QuestionsArgs) -> Result<Output> {
     match &args.command {
         Some(QuestionsCommand::Answer { id }) => mark(&store, id, Status::Answered, now_s),
         Some(QuestionsCommand::Ignore { id }) => mark(&store, id, Status::Ignored, now_s),
+        Some(QuestionsCommand::IgnoreAll { session }) => {
+            ignore_all(&store, session.as_deref(), now_s)
+        }
         Some(QuestionsCommand::Haiku { state }) => haiku(&store, *state),
         None => {
             let hint = Reads::current().hint();
@@ -81,6 +90,21 @@ fn mark(store: &Store, id: &str, status: Status, now_s: u64) -> Result<Output> {
     Ok(Output::new(
         json!({"id": entry.q.id, "status": status.word()}),
         format!("{} marked {}", entry.q.id, status.word()),
+    ))
+}
+
+fn ignore_all(store: &Store, session: Option<&str>, now_s: u64) -> Result<Output> {
+    let count = store
+        .ignore_all_open(session, now_s)
+        .map_err(|e| Error::internal(format!("cannot save the marks: {e}")))?;
+    let human = match count {
+        0 => "No open questions to ignore".to_string(),
+        1 => "Ignored 1 open question".to_string(),
+        n => format!("Ignored {n} open questions"),
+    };
+    Ok(Output::new(
+        json!({"ignored": count, "session": session}),
+        human,
     ))
 }
 
@@ -271,5 +295,18 @@ mod tests {
         let none = list(&store, &args(Which::Ignored), 400, Some(hint)).unwrap();
         assert!(none.human.starts_with("No questions"));
         assert!(none.human.ends_with(hint));
+    }
+
+    #[test]
+    fn ignore_all_clears_open_questions_for_session_or_globally() {
+        let (_d, store) = seeded();
+        let out = ignore_all(&store, Some("s_abcdefghjk"), 500).unwrap();
+        assert_eq!(out.data["ignored"], 2);
+        assert_eq!(
+            list(&store, &args(Which::Open), 600, None).unwrap().human,
+            "No questions"
+        );
+        let again = ignore_all(&store, None, 601).unwrap();
+        assert_eq!(again.data["ignored"], 0);
     }
 }

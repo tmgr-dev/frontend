@@ -60,18 +60,33 @@
 			/>
 			<ChatHeader
 				v-if="activeInfo"
+				ref="chatHeader"
 				:info="activeInfo"
 				:sub="subtitle"
+				:questions-open="questionsOpen"
 				@search="store.openSearch(store.activeKey ?? undefined)"
 				:busy="store.control.busy"
 				:effort-busy="
 					!!(store.activeKey && store.effortPendingByRoom[store.activeKey])
 				"
+				@toggle-questions="toggleQuestions"
 				@switch="store.openSwitch()"
 				@effort="store.setEffort($event)"
 				@stop="store.stopActive()"
 				@force="store.openControl('force')"
 				@delete="store.openControl('delete')"
+			/>
+			<QuestionsPocketPopover
+				v-if="questionsOpen && activeInfo && activeInfo.questions?.length"
+				:questions="activeInfo.questions"
+				:local="activeInfo.local === true"
+				:busy="
+					!!(store.activeKey && store.questionsBusyByRoom[store.activeKey])
+				"
+				@answer="answerOpenQuestion"
+				@dismiss="store.dismissQuestion(activeInfo.room, $event)"
+				@drop-all="store.dismissAllQuestions(activeInfo.room)"
+				@close="closeQuestions(true)"
 			/>
 			<p
 				v-if="
@@ -424,6 +439,7 @@
 	import NewSessionDialog from './components/NewSessionDialog.vue';
 	import PermitCard from './components/PermitCard.vue';
 	import PollCard from './components/PollCard.vue';
+	import QuestionsPocketPopover from './components/QuestionsPocketPopover.vue';
 	import RemotePolicy from './components/RemotePolicy.vue';
 	import RunnerAddedNotice from './components/RunnerAddedNotice.vue';
 	import SearchPanel from './components/SearchPanel.vue';
@@ -464,7 +480,12 @@
 	import { useManagerStore } from './store';
 	import { useTrustStore } from './trustStore';
 	import { externalVoice } from './tts/externalVoice';
-	import { roomKey, type ChatMessage, type RoomRef } from './types';
+	import {
+		roomKey,
+		type ChatMessage,
+		type OpenQuestion,
+		type RoomRef,
+	} from './types';
 
 	export default defineComponent({
 		name: 'ManagerApp',
@@ -477,6 +498,7 @@
 			DecisionCard,
 			PermitCard,
 			PollCard,
+			QuestionsPocketPopover,
 			SpawnApprovalCard,
 			DetailPanel,
 			DevicesPanel,
@@ -662,11 +684,18 @@
 				stopMachines: null as (() => void) | null,
 				resetSeen: loadResetSeen(),
 				expandedMessageId: null as string | null,
+				questionsOpen: false,
 			};
 		},
 		watch: {
 			'store.activeKey'() {
 				this.expandedMessageId = null;
+				this.questionsOpen = false;
+			},
+			'activeInfo.questions'(next?: OpenQuestion[]) {
+				if (!next?.length) {
+					this.questionsOpen = false;
+				}
 			},
 		},
 		mounted() {
@@ -813,6 +842,25 @@
 			},
 			closeReader() {
 				this.expandedMessageId = null;
+			},
+			toggleQuestions() {
+				this.questionsOpen = !this.questionsOpen;
+			},
+			closeQuestions(restoreFocus = false) {
+				this.questionsOpen = false;
+				if (restoreFocus) {
+					void this.$nextTick(() => {
+						(
+							this.$refs.chatHeader as
+								{ focusQuestionsTrigger?: () => void } | undefined
+						)?.focusQuestionsTrigger?.();
+					});
+				}
+			},
+			answerOpenQuestion(question: OpenQuestion) {
+				if (!this.activeInfo) return;
+				this.store.answerQuestion(this.activeInfo.room, question);
+				this.questionsOpen = false;
 			},
 			pick() {
 				(this.$refs.file as HTMLInputElement).click();

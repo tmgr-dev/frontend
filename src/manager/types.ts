@@ -170,6 +170,13 @@ export interface TerminalDraft {
 	clearable?: boolean;
 }
 
+export interface OpenQuestion {
+	id: string;
+	text: string;
+	asked_s: number;
+	context?: string;
+}
+
 export interface RoomInfo {
 	room: RoomRef;
 	title: string;
@@ -185,6 +192,7 @@ export interface RoomInfo {
 	unrestricted?: boolean;
 	mention?: MentionTarget;
 	terminal_draft?: TerminalDraft;
+	questions?: OpenQuestion[];
 	task?: string;
 	stuck?: string;
 }

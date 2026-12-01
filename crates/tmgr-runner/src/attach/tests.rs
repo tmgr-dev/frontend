@@ -5744,6 +5744,35 @@ mod questions_ui {
         assert!(g.rows.iter().any(|r| r.idx == sel));
         assert!(g.rows.iter().all(|r| r.y < g.hint_y));
     }
+
+    #[test]
+    fn shift_i_and_drop_all_button_ignore_all_visible_open_questions() {
+        let mut v = with_questions(140);
+        v.open_questions(Some("a".into()));
+        assert_eq!(
+            v.edit_qmenu(b"I"),
+            QEdit::IgnoreAll(vec!["q1".into(), "q2".into()])
+        );
+        // On the Ignored tab, I is a no-op and drop_all button is hidden.
+        v.edit_qmenu(b"\t");
+        assert_eq!(v.edit_qmenu(b"I"), QEdit::Editing);
+        let area = Rect::new(0, 0, 140, 30);
+        assert!(qgeom(area, &v).unwrap().drop_all.is_none());
+
+        // Back to Open tab: clicking [Drop all] emits QEdit::IgnoreAll.
+        v.edit_qmenu(b"\t");
+        let g = qgeom(area, &v).unwrap();
+        let (dx, _dw) = g.drop_all.expect("drop all button");
+        let out = v.on_mouse(
+            area,
+            ev(0, dx, g.inner.y, false),
+            &mouse_info(MouseMode::default(), 0),
+        );
+        assert_eq!(
+            out.question,
+            Some(QEdit::IgnoreAll(vec!["q1".into(), "q2".into()]))
+        );
+    }
 }
 
 fn with_status(width: u16) -> ViewState {

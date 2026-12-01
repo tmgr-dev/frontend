@@ -27,6 +27,8 @@ pub mod method {
     pub const SECRET_PREFLIGHT: &str = "chat.secret_preflight";
     pub const SUBMIT_DRAFT: &str = "chat.submit_draft";
     pub const CLEAR_DRAFT: &str = "chat.clear_draft";
+    pub const DISMISS_QUESTION: &str = "chat.dismiss_question";
+    pub const DISMISS_ALL_QUESTIONS: &str = "chat.dismiss_all_questions";
 }
 
 pub mod limits {
@@ -48,6 +50,9 @@ pub mod limits {
     pub const MAX_POLL_OTHER: usize = 1000;
     pub const MAX_POLL_CLOSED: usize = 300;
     pub const MAX_TERMINAL_DRAFT: usize = 2000;
+    pub const MAX_OPEN_QUESTIONS: usize = 32;
+    pub const MAX_QUESTION_TEXT: usize = 300;
+    pub const MAX_QUESTION_CONTEXT: usize = 600;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -666,6 +671,51 @@ pub struct DraftActionParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenQuestion {
+    pub id: String,
+    pub text: String,
+    pub asked_s: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub context: String,
+}
+
+pub fn valid_question_id(id: &str) -> bool {
+    id.len() == 12 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl OpenQuestion {
+    pub fn validate(&self) -> Result<(), String> {
+        if !valid_question_id(&self.id) {
+            return Err("invalid open question id".into());
+        }
+        if self.text.is_empty() || self.text.len() > limits::MAX_QUESTION_TEXT {
+            return Err("invalid open question text length".into());
+        }
+        if self.text.chars().any(char::is_control) {
+            return Err("open question text contains control characters".into());
+        }
+        if self.context.len() > limits::MAX_QUESTION_CONTEXT {
+            return Err("invalid open question context length".into());
+        }
+        if self.context.chars().any(|c| c.is_control() && c != '\n') {
+            return Err("open question context contains invalid control characters".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DismissQuestionParams {
+    pub room: RoomRef,
+    pub question_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DismissAllQuestionsParams {
+    pub room: RoomRef,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomInfo {
     pub room: RoomRef,
     pub title: String,
@@ -691,6 +741,8 @@ pub struct RoomInfo {
     pub mention: Option<MentionTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_draft: Option<TerminalDraft>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<OpenQuestion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1636,5 +1688,58 @@ mod tests {
         bad.truncated = true;
         bad.clearable = true;
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn open_question_validation_enforces_id_bounds_and_control_chars() {
+        let valid = OpenQuestion {
+            id: "0123456789ab".into(),
+            text: "Should I update the docs?".into(),
+            asked_s: 1_700_000_000,
+            context: "Line 1\nLine 2".into(),
+        };
+        valid.validate().unwrap();
+
+        let mut bad = valid.clone();
+        bad.id = "0123456789AB".into();
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.id = "short".into();
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.text = String::new();
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.text = "a".repeat(limits::MAX_QUESTION_TEXT + 1);
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.text = "bad\nline".into();
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.context = "c".repeat(limits::MAX_QUESTION_CONTEXT + 1);
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.context = "bad\x07bell".into();
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn room_info_deserializes_without_questions_field() {
+        let raw = serde_json::json!({
+            "room": { "kind": "session", "machine": "m_0123456789abcdef", "session": "s_abcdefghij" },
+            "title": "dev"
+        });
+        let info: RoomInfo = serde_json::from_value(raw).unwrap();
+        assert!(info.questions.is_empty());
+        assert!(serde_json::to_value(&info)
+            .unwrap()
+            .get("questions")
+            .is_none());
     }
 }

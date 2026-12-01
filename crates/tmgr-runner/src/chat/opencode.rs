@@ -466,7 +466,12 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
         let page_len = page.len() as i64;
         let mut stopped = false;
         for (message_id, seq, kind, raw, created) in page {
-            if kind == "assistant" {
+            if kind == "user" {
+                let body = text(conn, &message_id);
+                if !body.trim().is_empty() {
+                    chat.record_question_user(&s.id, "opencode", &body);
+                }
+            } else if kind == "assistant" {
                 let Ok(data) = serde_json::from_str::<Value>(&raw) else {
                     caught_up = false;
                     stopped = true;
@@ -510,6 +515,7 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
                         };
                         let ts = chrono::DateTime::from_timestamp_millis(created)
                             .map(|dt| dt.to_rfc3339());
+                        let q_text = body.clone();
                         let turn = Turn {
                             user: false,
                             text: body,
@@ -523,6 +529,24 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
                         if tail::post_with_activity(chat, &room, s, &meta, turn, pre_activity)
                             .is_err()
                         {
+                            caught_up = false;
+                            stopped = true;
+                            break;
+                        }
+                        let now_s = super::now_ms() / 1000;
+                        let asked_s = ts_ms.map_or(now_s, |ms| ms / 1000);
+                        let q_turn = crate::questions::TurnInput {
+                            user: chat.last_question_user(&s.id),
+                            text: q_text,
+                            asked: Vec::new(),
+                            turn: seq.max(0) as u64,
+                            asked_s,
+                        };
+                        if let Err(e) = chat.record_question_batch(&s.id, &[q_turn], None, now_s) {
+                            crate::daemon::log(&format!(
+                                "questions: failed to record opencode turn for {}: {e}",
+                                s.id
+                            ));
                             caught_up = false;
                             stopped = true;
                             break;

@@ -44,6 +44,7 @@ import {
 	type ChatMessage,
 	type MentionReq,
 	type ModelChoice,
+	type OpenQuestion,
 	type RoomInfo,
 	type RoomRef,
 	type SlashCommand,
@@ -64,6 +65,8 @@ export interface ManagerApi {
 	cancel: typeof realApi.managerCancel;
 	submitDraft?: typeof realApi.managerSubmitDraft;
 	clearDraft?: typeof realApi.managerClearDraft;
+	dismissQuestion?: typeof realApi.managerDismissQuestion;
+	dismissAllQuestions?: typeof realApi.managerDismissAllQuestions;
 	agentModels: typeof realApi.managerAgentModels;
 	onMessage: typeof realApi.onManagerMessage;
 	onActivity: typeof realApi.onManagerActivity;
@@ -484,6 +487,25 @@ export const createManagerStore = (api: ManagerApi) => {
 			if (sent.id !== id) tracker.rename(id, sent.id);
 			replaceRow(key, id, sent);
 			tracker.accepted(sent.id);
+			const pendingAnswers = (
+				store.pendingAnswerQuestionsByRoom[key] ?? []
+			).filter((entry) => body.includes(entry.quoteBlock));
+			if (pendingAnswers.length) {
+				const dismissedIds = new Set(pendingAnswers.map((entry) => entry.id));
+				const remainingPending = (
+					store.pendingAnswerQuestionsByRoom[key] ?? []
+				).filter((entry) => !dismissedIds.has(entry.id));
+				if (remainingPending.length) {
+					store.pendingAnswerQuestionsByRoom[key] = remainingPending;
+				} else {
+					delete store.pendingAnswerQuestionsByRoom[key];
+				}
+				if (store.originLocal(key) && api.dismissQuestion) {
+					void Promise.allSettled(
+						pendingAnswers.map((entry) => api.dismissQuestion!(room, entry.id)),
+					).then(() => store.loadRooms().catch(() => undefined));
+				}
+			}
 			postSendPolls = POST_SEND_POLLS;
 			void store.refreshQueued();
 		} catch (e) {
@@ -544,6 +566,11 @@ export const createManagerStore = (api: ManagerApi) => {
 		attachmentPreviews: {} as Record<string, string>,
 		draftEpoch: 0,
 		terminalDraftBusyByRoom: {} as Record<string, boolean>,
+		questionsBusyByRoom: {} as Record<string, boolean>,
+		pendingAnswerQuestionsByRoom: {} as Record<
+			string,
+			Array<{ id: string; quoteBlock: string }>
+		>,
 		slash: {
 			open: false,
 			query: '',
@@ -808,6 +835,28 @@ export const createManagerStore = (api: ManagerApi) => {
 				(a, b) =>
 					Number(b.room.kind === 'manager') - Number(a.room.kind === 'manager'),
 			);
+			const openByRoom = new Map<string, Set<string>>();
+			for (const r of store.rooms) {
+				openByRoom.set(
+					roomKey(r.room),
+					new Set((r.questions ?? []).map((q) => q.id)),
+				);
+			}
+			for (const key of Object.keys(store.pendingAnswerQuestionsByRoom)) {
+				const open = openByRoom.get(key);
+				if (!open || open.size === 0) {
+					delete store.pendingAnswerQuestionsByRoom[key];
+					continue;
+				}
+				const kept = store.pendingAnswerQuestionsByRoom[key].filter((entry) =>
+					open.has(entry.id),
+				);
+				if (kept.length) {
+					store.pendingAnswerQuestionsByRoom[key] = kept;
+				} else {
+					delete store.pendingAnswerQuestionsByRoom[key];
+				}
+			}
 		},
 
 		watchRooms(intervalMs: number): () => void {
@@ -1132,6 +1181,8 @@ export const createManagerStore = (api: ManagerApi) => {
 			if (!info || !draft) return;
 			const existing = store.draft.text;
 			store.draft.text = existing ? `${existing}\n${draft.text}` : draft.text;
+			trackedDraft = store.draft.text;
+			store.syncPendingAnswerQuestions(key, store.draft.text);
 			const knownIdle = info.state === 'waiting' || info.state === 'idle';
 			const canAutoClear =
 				info.local === true &&
@@ -1148,6 +1199,84 @@ export const createManagerStore = (api: ManagerApi) => {
 				store.error = errorText(e);
 			} finally {
 				delete store.terminalDraftBusyByRoom[key];
+			}
+			await store.loadRooms().catch(() => undefined);
+		},
+
+		syncPendingAnswerQuestions(key: string, text: string) {
+			const list = store.pendingAnswerQuestionsByRoom[key];
+			if (!list?.length) return;
+			const kept = list.filter((entry) => text.includes(entry.quoteBlock));
+			if (kept.length) {
+				store.pendingAnswerQuestionsByRoom[key] = kept;
+			} else {
+				delete store.pendingAnswerQuestionsByRoom[key];
+			}
+		},
+
+		answerQuestion(room: RoomRef, question: OpenQuestion) {
+			const key = roomKey(room);
+			if (store.activeKey !== key) return;
+			const cleaned = question.text.replace(/\s+/g, ' ').trim();
+			if (!cleaned) return;
+			const quote = `> ${cleaned}`;
+			const existing = store.draft.text;
+			if (!existing.includes(quote)) {
+				store.draft.text = existing.trim()
+					? `${existing.trimEnd()}\n\n${quote}\n\n`
+					: `${quote}\n\n`;
+				trackedDraft = store.draft.text;
+			}
+			const list = store.pendingAnswerQuestionsByRoom[key] ?? [];
+			const next = list.filter((entry) => entry.id !== question.id);
+			next.push({ id: question.id, quoteBlock: quote });
+			store.pendingAnswerQuestionsByRoom[key] = next;
+		},
+
+		async dismissQuestion(room: RoomRef, questionId: string) {
+			const key = roomKey(room);
+			if (store.questionsBusyByRoom[key]) return;
+			const info = store.rooms.find((r) => roomKey(r.room) === key);
+			if (!info || info.local !== true || !api.dismissQuestion) return;
+			store.questionsBusyByRoom[key] = true;
+			try {
+				await api.dismissQuestion(room, questionId);
+				store.error = null;
+				if (info.questions) {
+					info.questions = info.questions.filter((q) => q.id !== questionId);
+				}
+				const pending = store.pendingAnswerQuestionsByRoom[key];
+				if (pending) {
+					const kept = pending.filter((entry) => entry.id !== questionId);
+					if (kept.length) {
+						store.pendingAnswerQuestionsByRoom[key] = kept;
+					} else {
+						delete store.pendingAnswerQuestionsByRoom[key];
+					}
+				}
+			} catch (e) {
+				store.error = errorText(e);
+			} finally {
+				delete store.questionsBusyByRoom[key];
+			}
+			await store.loadRooms().catch(() => undefined);
+		},
+
+		async dismissAllQuestions(room: RoomRef) {
+			const key = roomKey(room);
+			if (store.questionsBusyByRoom[key]) return;
+			const info = store.rooms.find((r) => roomKey(r.room) === key);
+			if (!info || info.local !== true || !api.dismissAllQuestions) return;
+			store.questionsBusyByRoom[key] = true;
+			try {
+				await api.dismissAllQuestions(room);
+				store.error = null;
+				info.questions = [];
+				delete store.pendingAnswerQuestionsByRoom[key];
+			} catch (e) {
+				store.error = errorText(e);
+			} finally {
+				delete store.questionsBusyByRoom[key];
 			}
 			await store.loadRooms().catch(() => undefined);
 		},
@@ -1357,6 +1486,9 @@ export const createManagerStore = (api: ManagerApi) => {
 				}
 			}
 			const key = store.activeKey;
+			if (key) {
+				store.syncPendingAnswerQuestions(key, text);
+			}
 			const room = key && store.roomRef(key);
 			const picked = store.mention.picked;
 			if (picked && stripMention(text, picked.handle) === null) {
@@ -1691,6 +1823,8 @@ export const useManagerStore = (): ManagerStore => {
 		cancel: realApi.managerCancel,
 		submitDraft: realApi.managerSubmitDraft,
 		clearDraft: realApi.managerClearDraft,
+		dismissQuestion: realApi.managerDismissQuestion,
+		dismissAllQuestions: realApi.managerDismissAllQuestions,
 		agentModels: realApi.managerAgentModels,
 		onMessage: realApi.onManagerMessage,
 		onActivity: realApi.onManagerActivity,

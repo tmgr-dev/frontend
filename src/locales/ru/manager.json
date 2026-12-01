@@ -5,6 +5,19 @@
 		"expand": "Развернуть сообщение",
 		"closeReader": "Закрыть"
 	},
+	"questionsPocket": {
+		"badgeLabel": "{count} открытый вопрос агента | {count} открытых вопроса агента | {count} открытых вопросов агента",
+		"title": "Открытые вопросы ({count})",
+		"answer": "Ответить",
+		"dismiss": "Скрыть",
+		"dropAll": "Сбросить все",
+		"close": "Закрыть вопросы",
+		"remoteNote": "Удалённая сессия — только ответ",
+		"ageNow": "только что",
+		"ageMin": "{count} мин назад",
+		"ageHour": "{count} ч назад",
+		"ageDay": "{count} д назад"
+	},
 	"composer": {
 		"replyingTo": "Ответ для {who}",
 		"quoting": "Цитирование {who}",
