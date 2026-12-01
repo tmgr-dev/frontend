@@ -39,7 +39,7 @@ describe('settingsNavGroups', () => {
 	it('shows every group and item when all flags are on', () => {
 		expect(shape(ALL_ON)).toEqual({
 			Account: ['Profile', 'Notifications', 'Smart Devices', 'Privacy'],
-			Workspace: ['General', 'Modules', 'Personas', 'Slack'],
+			Workspace: ['General', 'Modules', 'Personas', 'Slack', 'Telegram groups'],
 			Agents: ['Agent work', 'Agent alerts', 'Plugins'],
 			App: ['Theme', 'Desktop', 'Local data', 'Experimental', 'About'],
 		});
@@ -92,6 +92,21 @@ describe('settingsNavGroups', () => {
 			keys({ ...ALL_ON, isFeatureEnabled: (k) => k !== 'slack' }),
 		).not.toContain('slack');
 		expect(item('slack').path).toBe('/settings/integrations/slack');
+	});
+
+	it('Telegram groups follow the telegram module and need a cloud account (TM-1133)', () => {
+		expect(
+			keys({ ...ALL_OFF, isFeatureEnabled: (k) => k === 'telegram' }),
+		).toContain('telegram-groups');
+		expect(
+			keys({ ...ALL_ON, isFeatureEnabled: (k) => k !== 'telegram' }),
+		).not.toContain('telegram-groups');
+		expect(keys({ ...ALL_ON, isLocalOnly: true })).not.toContain(
+			'telegram-groups',
+		);
+		expect(item('telegram-groups').path).toBe(
+			'/settings/integrations/telegram',
+		);
 	});
 
 	it('Agent alerts needs the alerts module and a cloud account', () => {

@@ -54,6 +54,7 @@ const GROUPS: { key: string; items: NavItemDef[] }[] = [
 			page('modules', '/settings/modules', 'modules'),
 			page('personas', '/settings/personas', 'personas'),
 			page('slack', '/settings/integrations/slack', 'slack'),
+			page('telegram-groups', '/settings/integrations/telegram', 'telegram'),
 		],
 	},
 	{
@@ -81,6 +82,7 @@ const VISIBLE: Record<string, (f: SettingsNavFlags) => boolean> = {
 	device: (f) => !f.isLocalOnly,
 	personas: (f) => f.isFeatureEnabled('personas'),
 	slack: (f) => f.isFeatureEnabled('slack'),
+	'telegram-groups': (f) => !f.isLocalOnly && f.isFeatureEnabled('telegram'),
 	'agent-work': (f) => !f.isLocalOnly,
 	'agent-notifications': (f) => !f.isLocalOnly && f.isFeatureEnabled('alerts'),
 	plugins: (f) => f.isDesktop,

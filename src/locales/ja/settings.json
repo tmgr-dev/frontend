@@ -40,7 +40,8 @@
 			"data": "ローカルデータ",
 			"experimental": "試験的機能",
 			"about": "概要",
-			"slack": "Slack"
+			"slack": "Slack",
+			"telegram-groups": "Telegram groups"
 		}
 	},
 	"alerts": {
@@ -261,6 +262,41 @@
 			"loadFailed": "Could not load subscriptions.",
 			"addFailed": "Could not add this subscription.",
 			"deleteFailed": "Could not delete this subscription."
+		}
+	},
+	"telegramGroups": {
+		"title": "Telegram groups",
+		"subtitle": "Link a team group to this workspace: /task in the group then creates tasks here.",
+		"loading": "Loading…",
+		"loadFailed": "Couldn't load the linked groups. Try again.",
+		"askAdmin": "Only a workspace owner or admin can link Telegram groups.",
+		"link": {
+			"title": "Link a group",
+			"description": "Create a one-time code, then add it to the group. You must be an administrator of the group, and your Telegram account must be connected to tmgr.",
+			"create": "Create a link code",
+			"stepOpen": "Open this link, pick the group, and Telegram adds the bot with the code:",
+			"openTelegram": "Open in Telegram",
+			"stepCommand": "Or, in a group where the bot already is, send:",
+			"copy": "Copy",
+			"copied": "Copied",
+			"expires": "The code works once, until {time}.",
+			"adminOnly": "Only you can use it.",
+			"done": "Done, refresh the list",
+			"failed": "Couldn't create a link code. Try again."
+		},
+		"chats": {
+			"title": "Linked groups",
+			"empty": "No group is linked to this workspace yet.",
+			"untitled": "Untitled group",
+			"active": "Linked",
+			"inactive": "Inactive",
+			"inactiveHint": "The bot was removed from this group. Add it back and link the group again.",
+			"topics": "Topics:",
+			"topicHint": "To let a forum topic receive the task feed later, send /topic to the bot inside that topic.",
+			"unlink": "Unlink",
+			"unlinkTitle": "Unlink this group?",
+			"unlinkBody": "/task in the group will stop creating tasks here. Messages already in Telegram stay.",
+			"unlinkFailed": "Couldn't unlink the group. Try again."
 		}
 	}
 }

@@ -103,6 +103,7 @@
 		"newCategory": "Neue Kategorie",
 		"subcategories": "Unterkategorien",
 		"categoryChildren": "Unterkategorien",
-		"slack": "Slack"
+		"slack": "Slack",
+		"telegramGroups": "Telegram groups"
 	}
 }

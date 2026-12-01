@@ -108,6 +108,7 @@
 		"subcategories": "Подкатегории",
 		"categoryChildren": "Вложенные категории",
 		"slack": "Slack",
-		"personaMemory": "Память персон"
+		"personaMemory": "Память персон",
+		"telegramGroups": "Группы Telegram"
 	}
 }
