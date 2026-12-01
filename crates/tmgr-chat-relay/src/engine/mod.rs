@@ -1556,6 +1556,8 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
         now: u64,
         offset: i64,
     ) -> Result<Option<ChatMessage>, String> {
+        let secret_payload = (opened.kind == "secret_cap")
+            .then(|| ZeroizingJson(std::mem::take(&mut opened.payload)));
         if opened.kind == KIND_REQ || opened.kind == KIND_RES {
             self.apply_rpc(c, &opened, now, offset);
             return Ok(None);
@@ -1573,8 +1575,7 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             c.drop_reason = Some("replayed or too old");
             return Ok(None);
         }
-        if opened.kind == "secret_cap" {
-            let payload = ZeroizingJson(std::mem::take(&mut opened.payload));
+        if let Some(payload) = secret_payload {
             if !opened.trusted
                 || !c.st.joined
                 || !matches!(self.kind.as_str(), "desktop" | "mobile")
