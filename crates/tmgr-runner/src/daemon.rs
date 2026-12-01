@@ -1371,9 +1371,10 @@ impl Session {
         let token = self.write_gated(text, now, submit)?;
         if submit {
             let s = Arc::clone(self);
+            let typed = typed_text(text);
             thread::spawn(move || {
                 thread::sleep(delay);
-                if s.dialog_open() {
+                if s.dialog_open_after(&typed) {
                     log(&format!(
                         "session {}: submit key held: a dialog opened after the text was typed",
                         s.id
@@ -1394,12 +1395,25 @@ impl Session {
         lock(&self.inner).last_busy.map(chat::busy_code)
     }
 
-    fn dialog_open(&self) -> bool {
+    fn dialog_open_after(&self, typed: &str) -> bool {
         let mut i = lock(&self.inner);
         let lines = i.screen.bottom_text_without_ghosts(usize::MAX);
         let rows = i.screen.text_lines(None).3;
         let agent = i.meta.profile.as_deref().and_then(permit::agent_of);
-        let kind = self.effective(&i).kind;
+        let mut kind = self.effective(&i).kind;
+        let mut lines = lines;
+        let mut rows = rows;
+        if let Some(range) = echo_range(&lines, typed, i.matcher.as_ref()) {
+            if kind == StateKind::Blocked {
+                kind = StateKind::Waiting;
+            }
+            for r in range {
+                lines[r].clear();
+                if r < rows.len() {
+                    rows[r].clear();
+                }
+            }
+        }
         screen_refusal(i.matcher.as_ref(), agent, kind, &lines, &rows)
             == Some("blocked on a dialog")
     }
@@ -6317,6 +6331,89 @@ fn prompt_box(lines: &[String]) -> &[String] {
         })
 }
 
+fn typed_text(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.strip_prefix("\x1b[200~").unwrap_or(&text);
+    let text = text.strip_suffix("\x1b[201~").unwrap_or(text);
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+// The agent echoes what was typed into its input box; the user's own words must not read as a dialog.
+// Only the nearest block of rows that starts at a draft row and spells out the whole typed text counts.
+fn strip_paired_box(line: &str) -> Option<&str> {
+    let s = line.trim();
+    ['│', '┃']
+        .into_iter()
+        .find_map(|b| s.strip_prefix(b)?.strip_suffix(b).map(str::trim))
+}
+
+fn strip_prompt_prefix(line: &str) -> &str {
+    const PROMPT: &[char] = &['❯', '›', '>'];
+    let s = line.trim();
+    s.strip_prefix(PROMPT).map_or(s, str::trim_start)
+}
+
+fn echo_range(
+    lines: &[String],
+    typed: &str,
+    matcher: Option<&Matcher>,
+) -> Option<std::ops::RangeInclusive<usize>> {
+    let matcher = matcher?;
+    let squeeze = |s: &str| -> String { s.chars().filter(|c| !c.is_whitespace()).collect() };
+    let want = squeeze(typed);
+    if want.is_empty() {
+        return None;
+    }
+    let find = |boxed: bool| -> Option<std::ops::RangeInclusive<usize>> {
+        let mut first = Vec::with_capacity(lines.len());
+        let mut cont = Vec::with_capacity(lines.len());
+        let mut ok = Vec::with_capacity(lines.len());
+        for l in lines {
+            if boxed {
+                if let Some(inner) = strip_paired_box(l) {
+                    first.push(squeeze(strip_prompt_prefix(inner)));
+                    cont.push(squeeze(inner));
+                    ok.push(true);
+                } else {
+                    first.push(String::new());
+                    cont.push(String::new());
+                    ok.push(false);
+                }
+            } else {
+                first.push(squeeze(strip_prompt_prefix(l)));
+                cont.push(squeeze(l));
+                ok.push(true);
+            }
+        }
+        for end in (0..lines.len()).rev() {
+            let mut tail = String::new();
+            for start in (0..=end).rev() {
+                if !ok[start] {
+                    break;
+                }
+                if first[start].len() + tail.len() == want.len()
+                    && !first[start].is_empty()
+                    && (start == end || !cont[end].is_empty())
+                    && matcher.draft_in(&lines[start..=start])
+                    && want.starts_with(&first[start])
+                    && want[first[start].len()..] == tail
+                {
+                    return Some(start..=end);
+                }
+                tail.insert_str(0, &cont[start]);
+                if tail.len() > want.len() {
+                    break;
+                }
+            }
+        }
+        None
+    };
+    [find(false), find(true)]
+        .into_iter()
+        .flatten()
+        .max_by_key(|r| (*r.end(), *r.start()))
+}
+
 fn dialog_marker() -> &'static regex::Regex {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| {
@@ -7580,6 +7677,242 @@ mod tests {
         }
         assert_eq!(seen, vec![b"one".to_vec()]);
         assert!(lock(&s.inner).submit_pending.is_none());
+    }
+
+    fn submitted_after_echo(body: &str) -> Vec<Vec<u8>> {
+        let (_t, s, rx) = lone_session();
+        s.feed(IDLE, true);
+        s.input_at_prompt_after(
+            format!("{body}\r").as_bytes(),
+            Instant::now(),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        s.feed(b"\x1b[2J\x1b[H", true);
+        s.feed(format!("done\r\n\r\n\u{276f} {body}\r\n").as_bytes(), true);
+        thread::sleep(Duration::from_millis(500));
+        let mut seen = Vec::new();
+        while let Ok(Frame::Bin(b)) = rx.try_recv() {
+            seen.push(b.data.to_vec());
+        }
+        seen
+    }
+
+    #[test]
+    fn the_submit_key_is_sent_when_the_typed_text_itself_contains_a_dialog_word() {
+        for body in [
+            "please approve the PR",
+            "allow it to merge",
+            "do you want to continue with the rollout",
+            "reset the password flow",
+            "yes/no?",
+            "can you allow it to merge?",
+            "do you want to proceed?",
+        ] {
+            assert_eq!(
+                submitted_after_echo(body),
+                vec![body.as_bytes().to_vec(), b"\r".to_vec()],
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_submit_key_is_still_held_for_a_real_dialog_when_the_typed_text_has_dialog_words() {
+        let (_t, s, rx) = lone_session();
+        s.feed(IDLE, true);
+        s.input_at_prompt_after(
+            b"please approve the PR\r",
+            Instant::now(),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        s.feed(b"\x1b[2J\x1b[H", true);
+        s.feed(
+            "Do you want to proceed?\r\n \u{276f} 1. Yes\r\n   2. No\r\n\u{276f} please approve the PR\r\n".as_bytes(),
+            true,
+        );
+        thread::sleep(Duration::from_millis(500));
+        let mut seen = Vec::new();
+        while let Ok(Frame::Bin(b)) = rx.try_recv() {
+            seen.push(b.data.to_vec());
+        }
+        assert_eq!(seen, vec![b"please approve the PR".to_vec()]);
+    }
+
+    #[test]
+    fn typed_text_drops_the_paste_markers_and_collapses_whitespace() {
+        assert_eq!(typed_text(b"\x1b[200~a\n  b\x1b[201~"), "a b");
+        assert_eq!(typed_text(b"poll"), "poll");
+    }
+
+    fn claude_matcher() -> Matcher {
+        let (set, _) = ProfileSet::load(None);
+        Matcher::new(set.get("claude-code").unwrap()).unwrap()
+    }
+
+    fn rows(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|l| l.to_string()).collect()
+    }
+
+    #[test]
+    fn the_echo_is_the_nearest_block_of_rows_that_spells_out_the_typed_text() {
+        let m = claude_matcher();
+        let lines = rows(&[
+            "Allow this edit?",
+            "\u{276f} please approve the",
+            "",
+            "  PR and allow the merge",
+            "? for shortcuts",
+        ]);
+        assert_eq!(
+            echo_range(
+                &lines,
+                "please approve the\n\nPR and allow the merge",
+                Some(&m)
+            ),
+            Some(1..=3)
+        );
+    }
+
+    #[test]
+    fn typed_text_preserves_frame_glyphs_without_conflating_different_drafts() {
+        let m = claude_matcher();
+        let quoted = rows(&["\u{276f} > please approve the PR"]);
+        let plain = rows(&["\u{276f} please approve the PR"]);
+        assert_eq!(
+            echo_range(&quoted, "> please approve the PR", Some(&m)),
+            Some(0..=0)
+        );
+        assert_eq!(echo_range(&quoted, "please approve the PR", Some(&m)), None);
+        assert_eq!(
+            echo_range(&plain, "> please approve the PR", Some(&m)),
+            None
+        );
+
+        let with_bar = rows(&["\u{276f} please approve \u{2502}"]);
+        assert_eq!(
+            echo_range(&with_bar, "please approve \u{2502}", Some(&m)),
+            Some(0..=0)
+        );
+        assert_eq!(echo_range(&with_bar, "please approve", Some(&m)), None);
+        assert_eq!(
+            echo_range(&plain, "please approve \u{2502}", Some(&m)),
+            None
+        );
+
+        let mut boxed_prof = ProfileSet::load(None).0.get("claude-code").unwrap().clone();
+        boxed_prof
+            .status
+            .draft
+            .push(r"^\s*\u{2502}\s*\u{276f}\s+\S".into());
+        let bm = Matcher::new(&boxed_prof).unwrap();
+        let boxed = rows(&[
+            "\u{2502} \u{276f} please approve \u{2502}",
+            "\u{2502} the PR \u{2502}",
+        ]);
+        assert_eq!(
+            echo_range(&boxed, "please approve\nthe PR", Some(&bm)),
+            Some(0..=1)
+        );
+        let boxed_with_bar = rows(&["\u{2502} \u{276f} please approve \u{2502} \u{2502}"]);
+        assert_eq!(
+            echo_range(&boxed_with_bar, "please approve \u{2502}", Some(&bm)),
+            Some(0..=0)
+        );
+        let mixed = rows(&[
+            "\u{276f} please approve",
+            "\u{2502} \u{276f} please approve \u{2502}",
+        ]);
+        assert_eq!(echo_range(&mixed, "please approve", Some(&bm)), Some(1..=1));
+    }
+
+    #[test]
+    fn rows_that_are_not_a_draft_block_spelling_the_typed_text_are_not_an_echo() {
+        let m = claude_matcher();
+        let lines = rows(&["Allow this edit?", "ok", "1. Yes"]);
+        assert_eq!(
+            echo_range(&lines, "ok token 1. Yes allow this edit?", Some(&m)),
+            None
+        );
+        assert_eq!(echo_range(&lines, "", Some(&m)), None);
+        let modal = rows(&["Do you want to proceed?", "\u{276f} 1. Yes", "  2. No"]);
+        assert_eq!(
+            echo_range(&modal, "Do you want to proceed?", Some(&m)),
+            None
+        );
+        assert_eq!(echo_range(&rows(&["\u{276f} hi"]), "hi", None), None);
+    }
+
+    #[test]
+    fn the_submit_key_is_sent_even_when_the_echo_row_has_dim_ghost_completion_text() {
+        let (_t, s, rx) = lone_session();
+        s.feed(IDLE, true);
+        s.input_at_prompt_after(
+            b"please approve\r",
+            Instant::now(),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        s.feed(b"\x1b[2J\x1b[H", true);
+        s.feed(
+            "done\r\n\r\n\u{276f} please approve\x1b[2m Do you want to proceed?\x1b[22m\r\n"
+                .as_bytes(),
+            true,
+        );
+        thread::sleep(Duration::from_millis(500));
+        let mut seen = Vec::new();
+        while let Ok(Frame::Bin(b)) = rx.try_recv() {
+            seen.push(b.data.to_vec());
+        }
+        assert_eq!(seen, vec![b"please approve".to_vec(), b"\r".to_vec()]);
+    }
+
+    #[test]
+    fn the_submit_key_is_held_for_a_dialog_whose_text_repeats_the_typed_text() {
+        let (_t, s, rx) = lone_session();
+        s.feed(IDLE, true);
+        s.input_at_prompt_after(
+            b"Do you want to proceed?\r",
+            Instant::now(),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        s.feed(b"\x1b[2J\x1b[H", true);
+        s.feed(
+            "Do you want to proceed?\r\n \u{276f} 1. Yes\r\n   2. No\r\n\u{276f} Do you want to proceed?\r\n"
+                .as_bytes(),
+            true,
+        );
+        thread::sleep(Duration::from_millis(500));
+        let mut seen = Vec::new();
+        while let Ok(Frame::Bin(b)) = rx.try_recv() {
+            seen.push(b.data.to_vec());
+        }
+        assert_eq!(seen, vec![b"Do you want to proceed?".to_vec()]);
+    }
+
+    #[test]
+    fn a_multi_line_paste_that_mentions_dialog_words_is_still_submitted() {
+        let (_t, s, rx) = lone_session();
+        s.feed(IDLE, true);
+        s.input_at_prompt_after(
+            b"\x1b[200~line one\nplease approve it\x1b[201~\r",
+            Instant::now(),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        s.feed(b"\x1b[2J\x1b[H", true);
+        s.feed(
+            "done\r\n\r\n\u{276f} line one\r\n  please approve it\r\n".as_bytes(),
+            true,
+        );
+        thread::sleep(Duration::from_millis(500));
+        let mut seen = Vec::new();
+        while let Ok(Frame::Bin(b)) = rx.try_recv() {
+            seen.push(b.data.to_vec());
+        }
+        assert_eq!(seen.last(), Some(&b"\r".to_vec()));
     }
 
     #[test]
