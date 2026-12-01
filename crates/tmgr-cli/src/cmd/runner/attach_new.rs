@@ -1490,6 +1490,9 @@ mod tests {
             assert_eq!(k.bypass, declared, "{}", k.id);
         }
         assert!(kinds_for(&set).iter().any(|k| k.id == "claude" && k.bypass));
+        assert!(kinds_for(&set)
+            .iter()
+            .any(|k| k.id == "agent:agy" && k.bypass));
     }
 
     fn remote_req(task: Option<&str>) -> NewRequest {

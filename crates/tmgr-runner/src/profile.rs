@@ -1366,7 +1366,11 @@ idle = ['^> $']
             set.get("codex").unwrap().bypass_args().unwrap(),
             ["--dangerously-bypass-approvals-and-sandbox"]
         );
-        for id in ["agy", "opencode", "cursor-agent", "aider"] {
+        assert_eq!(
+            set.get("agy").unwrap().bypass_args().unwrap(),
+            ["--dangerously-skip-permissions"]
+        );
+        for id in ["opencode", "cursor-agent", "aider"] {
             assert!(set.get(id).unwrap().bypass_args().is_none(), "{id}");
         }
         let hosts = |id: &str, host: &str| {

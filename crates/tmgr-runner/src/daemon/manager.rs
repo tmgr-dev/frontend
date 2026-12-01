@@ -768,6 +768,8 @@ pub(super) mod tests {
         };
         host.precheck_spawn(&spec("claude-code", "bypass", Some("card_1")))
             .unwrap();
+        host.precheck_spawn(&spec("agy", "bypass", Some("card_1")))
+            .unwrap();
         host.precheck_spawn(&spec("claude-code", "ask", None))
             .unwrap();
         assert!(host

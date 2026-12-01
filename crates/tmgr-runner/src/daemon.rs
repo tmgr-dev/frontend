@@ -8232,6 +8232,7 @@ mod tests {
         for (id, arg) in [
             ("claude-code", "bypassPermissions"),
             ("codex", "--dangerously-bypass-approvals-and-sandbox"),
+            ("agy", "--dangerously-skip-permissions"),
         ] {
             let mut req = plan_req("bypass", false);
             req.profile = id.into();
