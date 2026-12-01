@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.235 — 2026-12-01
+
+- Manager chat: open external links in the system browser instead of navigating inside the Manager webview (#11541).
+- Manager chat: forward `RelayPort::blob_put` in `SwitchRelay` so remote attachment uploads reach the active encrypted relay instead of failing with "chat sync is not set up".
+
 ## 0.9.234 — 2026-12-01
 
 - Manager chat: send attachments (screenshots, images, files up to 6 MiB per file / 25 MiB total) to sessions on another machine over the encrypted chat relay, and allow `blob:` previews in Manager CSP so pasted image thumbnails render cleanly (#11538).
