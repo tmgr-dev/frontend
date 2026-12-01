@@ -139,6 +139,10 @@ pub struct RoomInfo {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub model: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub effort: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub effort_options: Option<Vec<String>>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
   pub last: Option<ChatMessage>,
   #[serde(default = "yes")]
   pub local: bool,
@@ -313,6 +317,8 @@ impl ManagerBackend for StubBackend {
         context_pct: None,
         context_tokens: None,
         model: None,
+        effort: None,
+        effort_options: None,
         last: last(&manager_room()),
         local: true,
         unrestricted: false,
@@ -329,6 +335,8 @@ impl ManagerBackend for StubBackend {
           context_pct: Some(*pct),
           context_tokens: Some(u64::from(*pct) * 2000),
           model: None,
+          effort: None,
+          effort_options: None,
           last: last(&session_room(id)),
           local: true,
           unrestricted: false,

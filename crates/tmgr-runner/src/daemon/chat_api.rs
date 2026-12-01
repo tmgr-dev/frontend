@@ -112,6 +112,63 @@ fn bad(msg: String) -> ApiErr {
 }
 
 impl Runner {
+    fn decorate_effort(&self, rooms: &mut [tmgr_ipc::chat::RoomInfo]) {
+        for room in rooms {
+            if room.agent.as_deref() != Some("codex") {
+                continue;
+            }
+            let (Some(id), Some(model)) = (room.room.session.as_deref(), room.model.as_deref())
+            else {
+                continue;
+            };
+            let Some(session) = self.session(id) else {
+                continue;
+            };
+            if session.is_exited() {
+                continue;
+            }
+            room.effort_options = effort::options(&session.home, model, room.effort.as_deref());
+        }
+    }
+
+    fn effort_command(
+        &self,
+        room: &tmgr_ipc::chat::RoomRef,
+        body: &str,
+        client: &str,
+    ) -> Option<chat::Delivery> {
+        let req = match effort::parse(body)? {
+            Ok(req) => req,
+            Err(why) => return Some(chat::Delivery::Refused(why)),
+        };
+        if room.machine != self.chat.machine() || room.session.is_none() {
+            return Some(chat::Delivery::Refused(
+                "Effort commands require a session on this machine.",
+            ));
+        }
+        let target = match self.chat_target(room) {
+            Ok(target) => target,
+            Err(delivery) => return Some(delivery),
+        };
+        let outcome = target.change_effort(&req);
+        let reconciled = if outcome.observed.is_some() || outcome.wrote {
+            self.chat
+                .set_observed_effort(&target.id, outcome.observed.as_deref())
+        } else {
+            false
+        };
+        if outcome.wrote {
+            target.note_input_from(client);
+        }
+        if outcome.wrote || reconciled {
+            self.capture_fast();
+        }
+        Some(match outcome.result {
+            Ok(()) => chat::Delivery::Delivered,
+            Err(why) => chat::Delivery::Refused(why),
+        })
+    }
+
     fn chat_target(&self, room: &tmgr_ipc::chat::RoomRef) -> Result<Arc<Session>, chat::Delivery> {
         let gone = |r: &str| chat::Delivery::Gone(r.into());
         let s = match room.session.as_deref() {
@@ -137,6 +194,9 @@ impl Runner {
         body: &str,
         client: &str,
     ) -> chat::Delivery {
+        if let Some(delivery) = self.effort_command(room, body, client) {
+            return delivery;
+        }
         let t = match self.chat_target(room) {
             Ok(t) => t,
             Err(d) => return d,
@@ -166,6 +226,16 @@ impl Runner {
         if !owner_device && target.is_some_and(|s| super::manager::is_unrestricted(&s)) {
             return chat::Delivery::Refused(UNRESTRICTED_REFUSAL);
         }
+        if effort::is_command(body) {
+            if !owner_device {
+                return chat::Delivery::Refused(
+                    "Only an owner device can change reasoning effort.",
+                );
+            }
+            if let Some(delivery) = self.effort_command(room, body, "relay") {
+                return delivery;
+            }
+        }
         let t = match self.chat_target(room) {
             Ok(t) => t,
             Err(d) => return d,
@@ -190,6 +260,9 @@ impl Runner {
         room: &tmgr_ipc::chat::RoomRef,
         body: &str,
     ) -> chat::Delivery {
+        if effort::is_command(body) {
+            return chat::Delivery::Refused("Only an owner device can change reasoning effort.");
+        }
         if self
             .live_manager()
             .is_some_and(|m| super::manager::is_unrestricted(&m))
@@ -285,6 +358,7 @@ impl Runner {
             rooms: Arc::new(move || {
                 let sessions: Vec<SessionInfo> = rooms_rt.all().iter().map(|s| s.info()).collect();
                 let mut rooms = rooms_rt.chat.rooms(&sessions, None);
+                rooms_rt.decorate_effort(&mut rooms);
                 rooms_rt.mention_decorate(&mut rooms);
                 rooms
             }),
@@ -379,6 +453,7 @@ impl Runner {
                         .as_ref()
                         .map(|m| m.id.as_str()),
                 );
+                self.decorate_effort(&mut rooms);
                 self.mention_decorate(&mut rooms);
                 rooms.extend(chat_remote::rooms(&self.remote_link()));
                 Ok(to_json(&rooms))
@@ -1133,6 +1208,71 @@ mod tests {
         let h = rt.chat.history(&room, None, None).unwrap();
         assert_eq!(h[0].body_md, "hi");
         assert_eq!(h[1].body_md, UNRESTRICTED_REFUSAL);
+    }
+
+    #[test]
+    fn non_owner_relay_and_remote_effort_commands_are_refused() {
+        let (_t, rt) = manager_rig(json!({}));
+        let room = rt.chat.session_room("s_aaaaaaaaaa");
+        assert!(matches!(
+            rt.relay_deliver(&room, Some("d_guest"), false, "/effort gpt-6 medium high"),
+            chat::Delivery::Refused(_)
+        ));
+        assert!(matches!(
+            rt.remote_deliver(&room, "/effort gpt-6 medium high"),
+            chat::Delivery::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn effort_reconciliation_updates_and_clears_outward_room_info() {
+        let (_t, rt) = manager_rig(json!({}));
+        let id = "s_aaaaaaaaaa";
+        rt.chat
+            .seed_tail_meta_for_test(id, "gpt-one", Some("medium"));
+        let session = rt.session(id).expect("session");
+        fs::create_dir_all(session.home.join(".codex")).unwrap();
+        fs::write(
+            session.home.join(".codex/models_cache.json"),
+            json!({"models": [{
+                "slug": "gpt-one",
+                "display_name": "GPT One",
+                "supports_reasoning_effort_updates": true,
+                "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}]
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+
+        let room_info = || {
+            let mut info = session.info();
+            info.manager = false;
+            let mut rooms = rt.chat.rooms(&[info], None);
+            for r in &mut rooms {
+                if r.room.session.as_deref() == Some(id) {
+                    r.agent = Some("codex".into());
+                }
+            }
+            rt.decorate_effort(&mut rooms);
+            rooms
+                .into_iter()
+                .find(|r| r.room.session.as_deref() == Some(id))
+                .expect("session room")
+        };
+
+        assert!(rt.chat.set_observed_effort(id, Some("high")));
+        assert!(!rt.chat.set_observed_effort(id, Some("high")));
+        let updated = room_info();
+        assert_eq!(updated.effort.as_deref(), Some("high"));
+        assert_eq!(
+            updated.effort_options,
+            Some(vec!["medium".into(), "high".into()])
+        );
+
+        assert!(rt.chat.set_observed_effort(id, None));
+        let cleared = room_info();
+        assert_eq!(cleared.effort, None);
+        assert_eq!(cleared.effort_options, None);
     }
 
     #[test]

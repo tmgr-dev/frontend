@@ -17,7 +17,9 @@
 			<small
 				v-if="modelText"
 				class="mdlp"
-				:title="info.model"
+				:title="
+					info.effort ? `${info.model} · ${info.effort} effort` : info.model
+				"
 				data-tauri-drag-region
 				>{{ modelText }}</small
 			>
@@ -40,6 +42,25 @@
 		>
 			{{ $t('manager.header.switchAgent') }}
 		</button>
+		<label v-if="canEffort" class="effort-control">
+			<span>Effort</span>
+			<select
+				:value="info.effort"
+				:disabled="
+					busy || effortBusy || !['waiting', 'idle'].includes(info.state ?? '')
+				"
+				aria-label="Reasoning effort"
+				@change="pickEffort"
+			>
+				<option
+					v-for="level in info.effort_options"
+					:key="level"
+					:value="level"
+				>
+					{{ level }}
+				</option>
+			</select>
+		</label>
 		<template v-if="canControl">
 			<template v-if="!exited">
 				<button
@@ -95,9 +116,19 @@
 			info: { type: Object as PropType<RoomInfo>, required: true },
 			sub: { type: String, default: '' },
 			busy: { type: Boolean, default: false },
+			effortBusy: { type: Boolean, default: false },
 		},
-		emits: ['search', 'switch', 'stop', 'force', 'delete'],
+		emits: ['search', 'switch', 'stop', 'force', 'delete', 'effort'],
 		computed: {
+			canEffort(): boolean {
+				return (
+					this.info.room.kind === 'session' &&
+					this.info.agent === 'codex' &&
+					!!this.info.model &&
+					!!this.info.effort &&
+					!!this.info.effort_options?.length
+				);
+			},
 			canControl(): boolean {
 				return this.info.room.kind === 'session' && this.info.local !== false;
 			},
@@ -115,6 +146,24 @@
 			},
 			ctxText(): string {
 				return contextFull(this.info.context_tokens, this.info.context_pct);
+			},
+		},
+		methods: {
+			pickEffort(event: Event): void {
+				const select = event.target as HTMLSelectElement;
+				const target = select.value;
+				select.value = this.info.effort ?? '';
+				if (
+					!this.info.effort_options?.includes(target) ||
+					target === this.info.effort
+				)
+					return;
+				this.$emit('effort', {
+					room: this.info.room,
+					model: this.info.model,
+					current: this.info.effort,
+					target,
+				});
 			},
 		},
 	});

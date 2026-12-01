@@ -918,6 +918,27 @@ impl Chat {
         self.store()?.search(query, room, limit)
     }
 
+    pub(crate) fn set_observed_effort(&self, session: &str, effort: Option<&str>) -> bool {
+        let mut tails = lock(&self.tails);
+        let Some(tail) = tails.get_mut(session) else {
+            return false;
+        };
+        let next = effort.map(str::to_owned);
+        if tail.meta.effort == next {
+            return false;
+        }
+        tail.meta.effort = next;
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_tail_meta_for_test(&self, session: &str, model: &str, effort: Option<&str>) {
+        let mut tail = tail::Tail::placeholder();
+        tail.meta.model = Some(model.to_owned());
+        tail.meta.effort = effort.map(str::to_owned);
+        lock(&self.tails).insert(session.to_owned(), tail);
+    }
+
     pub fn rooms(&self, sessions: &[SessionInfo], unrestricted: Option<&str>) -> Vec<RoomInfo> {
         let last = |room: &RoomRef| self.store.as_ref().and_then(|s| s.last(room));
         let manager = self.manager_room();
@@ -940,6 +961,8 @@ impl Chat {
             context_pct: live_meta.as_ref().and_then(|m| m.context_pct),
             context_tokens: live_meta.and_then(|m| m.context_tokens),
             model: None,
+            effort: None,
+            effort_options: None,
             unrestricted: unrestricted.is_some(),
             mention: None,
         }];
@@ -970,7 +993,9 @@ impl Chat {
                 state: Some(state_name(s.state.kind, asking == Some(true)).into()),
                 context_pct: meta.as_ref().and_then(|m| m.context_pct),
                 context_tokens: meta.as_ref().and_then(|m| m.context_tokens),
-                model: meta.and_then(|m| m.model),
+                model: meta.as_ref().and_then(|m| m.model.clone()),
+                effort: meta.and_then(|m| m.effort),
+                effort_options: None,
                 unrestricted: unrestricted == Some(s.id.as_str()),
                 mention: None,
             });

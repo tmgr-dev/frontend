@@ -1239,6 +1239,8 @@ fn a_removed_terminal_stops_routing_and_hides_its_rooms_without_more_calls() {
         context_pct: None,
         context_tokens: None,
         model: None,
+        effort: None,
+        effort_options: None,
         last: None,
         unrestricted: false,
         mention: None,

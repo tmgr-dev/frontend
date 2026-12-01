@@ -134,6 +134,8 @@ pub struct SessionMeta {
     pub agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 impl SessionMeta {
@@ -148,6 +150,14 @@ impl SessionMeta {
             m.is_empty() || m.len() > limits::MAX_MODEL || !m.bytes().all(|b| b.is_ascii_graphic())
         }) {
             return Err("invalid session_meta.model".into());
+        }
+        if self.effort.as_deref().is_some_and(|e| {
+            !matches!(
+                e,
+                "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+            )
+        }) {
+            return Err("invalid session_meta.effort".into());
         }
         Ok(())
     }
@@ -458,6 +468,10 @@ pub struct RoomInfo {
     pub context_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_options: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<ChatMessage>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -926,6 +940,10 @@ mod tests {
             },
             SessionMeta {
                 model: Some("m".repeat(limits::MAX_MODEL + 1)),
+                ..SessionMeta::default()
+            },
+            SessionMeta {
+                effort: Some("unknown".into()),
                 ..SessionMeta::default()
             },
         ];

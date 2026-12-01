@@ -29,6 +29,8 @@ fn info(room: RoomRef, title: &str, agent: Option<&str>, pct: Option<u8>) -> Roo
         context_pct: pct,
         context_tokens: None,
         model: None,
+        effort: None,
+        effort_options: None,
         last: None,
         unrestricted: false,
         mention: None,

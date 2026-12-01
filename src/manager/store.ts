@@ -492,6 +492,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		),
 		queuedIds: [] as string[],
 		queuedWhy: {} as Record<string, string>,
+		effortPendingByRoom: {} as Record<string, boolean>,
 		blobSupported: false,
 		delivery: {} as Record<string, Delivery>,
 		activityByRoom: {} as Record<string, ActivityView>,
@@ -988,6 +989,42 @@ export const createManagerStore = (api: ManagerApi) => {
 
 		clearAttachmentPreviews() {
 			revokeAllPreviews();
+		},
+
+		async setEffort(request: {
+			room: RoomRef;
+			model: string;
+			current: string;
+			target: string;
+		}) {
+			const key = roomKey(request.room);
+			if (store.effortPendingByRoom[key]) return;
+			const info = store.rooms.find((r) => roomKey(r.room) === key);
+			if (
+				request.room.kind !== 'session' ||
+				info?.agent !== 'codex' ||
+				info.model !== request.model ||
+				info.effort !== request.current ||
+				!info.effort_options?.includes(request.target)
+			) {
+				store.error = 'This session or its effort changed. Refresh and retry.';
+				return;
+			}
+			if (request.target === request.current) return;
+			const text = `/effort ${request.model} ${request.current} ${request.target}`;
+			store.effortPendingByRoom[key] = true;
+			try {
+				await deliver({
+					key,
+					room: request.room,
+					text,
+					body: text,
+					attachments: [],
+					fromDraft: false,
+				});
+			} finally {
+				delete store.effortPendingByRoom[key];
+			}
 		},
 
 		async send() {

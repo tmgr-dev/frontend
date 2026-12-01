@@ -46,7 +46,8 @@ export const modelPillText = (info: RoomInfo): string => {
 	if (info.room.kind === 'manager' || !info.model) return '';
 	const model = modelFamily(info.agent, info.model);
 	const name = agentName(info.agent);
-	return name ? `${name} · ${model}` : model;
+	const detail = info.effort ? `${model} · ${info.effort}` : model;
+	return name ? `${name} · ${detail}` : detail;
 };
 
 export const formatContext = (tokens?: number): string =>

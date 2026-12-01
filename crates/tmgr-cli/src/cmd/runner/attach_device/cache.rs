@@ -194,6 +194,8 @@ impl RoomCache {
             context_pct,
             context_tokens: None,
             model: None,
+            effort: None,
+            effort_options: None,
             unrestricted: false,
             mention: None,
         };
@@ -317,6 +319,9 @@ mod tests {
                     mention_ok: false,
                     agent: None,
                     context_tokens: None,
+                    model: None,
+                    effort: None,
+                    effort_options: None,
                 })
                 .collect(),
             activity: false,
