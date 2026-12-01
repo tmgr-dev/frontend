@@ -406,9 +406,9 @@ pub async fn manager_switch_agent<R: Runtime>(window: tauri::WebviewWindow<R>, a
     return Err("Switch agent is available for local runner sessions only".to_owned());
   }
   let runner = app.try_state::<crate::runner::Runner>().ok_or("the runner is not available")?.inner().clone();
-  let result = blocking(move || runner.switch_plain(&session, target, &model)).await?;
+  let result = blocking(move || runner.switch_plain(&session, target, &model)).await;
   let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
-  Ok(result)
+  result
 }
 
 #[tauri::command]

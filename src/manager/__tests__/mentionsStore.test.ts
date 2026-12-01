@@ -51,7 +51,7 @@ const setup = (caps: string[], list: RoomInfo[] = rooms()) => {
 		}),
 		audit: jest.fn(async () => []),
 		spawn: jest.fn(async () => undefined),
-		switchAgent: jest.fn(async () => undefined),
+		switchAgent: jest.fn(async () => ({ new_session: { id: 's2' } })),
 		stop: jest.fn(async () => ({ exited: true })),
 		remove: jest.fn(async () => undefined),
 		onMessage: jest.fn(async () => () => {}),
@@ -334,7 +334,7 @@ describe('state rows', () => {
 			agentModels: async () => [],
 			audit: async () => [],
 			spawn: async () => undefined,
-			switchAgent: async () => undefined,
+			switchAgent: async () => ({ new_session: { id: 's2' } }),
 			stop: async () => ({ exited: true }),
 			remove: async () => undefined,
 			onMessage: async (h) => {

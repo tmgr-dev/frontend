@@ -56,7 +56,7 @@ const setup = (over: Partial<ManagerApi> = {}) => {
 		}),
 		audit: jest.fn(async () => []),
 		spawn: jest.fn(async () => undefined),
-		switchAgent: jest.fn(async () => undefined),
+		switchAgent: jest.fn(async () => ({ new_session: { id: 's2' } })),
 		stop: jest.fn(async () => ({ exited: true })),
 		remove: jest.fn(async () => undefined),
 		onMessage: jest.fn(async (h) => {
@@ -959,7 +959,10 @@ describe('detail panel and dialogs', () => {
 		const switchAgent = jest.fn(async () => {
 			throw new Error('Use the tmgr CLI.');
 		});
-		const { store } = setup({ switchAgent });
+		const { store } = setup({
+			rooms: jest.fn(async () => [{ ...info(S1), local: true }, info(MGR)]),
+			switchAgent,
+		});
 		await store.init();
 		await store.select(S1_KEY);
 		store.openSwitch();
@@ -970,8 +973,11 @@ describe('detail panel and dialogs', () => {
 	});
 
 	it('refuses to switch a different room if selection changes while the dialog is open', async () => {
-		const switchAgent = jest.fn(async () => undefined);
-		const { store } = setup({ switchAgent });
+		const switchAgent = jest.fn(async () => ({ new_session: { id: 's2' } }));
+		const { store } = setup({
+			rooms: jest.fn(async () => [{ ...info(S1), local: true }, info(MGR)]),
+			switchAgent,
+		});
 		await store.init();
 		await store.select(S1_KEY);
 		store.openSwitch();
@@ -981,26 +987,36 @@ describe('detail panel and dialogs', () => {
 		expect(store.switcher.error).toMatch(/selected session changed/i);
 	});
 
-	it('does not route a remote room through the local switch command', async () => {
-		const switchAgent = jest.fn(async () => undefined);
-		const { store } = setup({
-			rooms: jest.fn(async () => [{ ...info(S1), local: false }, info(MGR)]),
-			switchAgent,
-		});
-		await store.init();
-		await store.select(S1_KEY);
-		store.openSwitch();
-		await store.submitSwitch();
-		expect(switchAgent).not.toHaveBeenCalled();
-		expect(store.switcher.error).toMatch(/local runner sessions/i);
+	it('does not route a remote or unverified room through the local switch command', async () => {
+		for (const local of [false, undefined]) {
+			const switchAgent = jest.fn(async () => ({ new_session: { id: 's2' } }));
+			const { store } = setup({
+				rooms: jest.fn(async () => [
+					local === undefined ? info(S1) : { ...info(S1), local },
+					info(MGR),
+				]),
+				switchAgent,
+			});
+			await store.init();
+			await store.select(S1_KEY);
+			store.openSwitch();
+			await store.submitSwitch();
+			expect(switchAgent).not.toHaveBeenCalled();
+			expect(store.switcher.error).toMatch(/local runner sessions/i);
+		}
 	});
 
 	it('opens the confirmed successor after switching the selected room', async () => {
 		const next: RoomRef = { kind: 'session', machine: 'mac', session: 's2' };
 		const rooms = jest
 			.fn()
-			.mockResolvedValueOnce([info(S1), info(MGR)])
-			.mockResolvedValue([info(next), info(S1), info(MGR)]);
+			.mockResolvedValueOnce([{ ...info(S1), local: true }, info(MGR)])
+			.mockResolvedValueOnce([{ ...info(S1), local: true }, info(MGR)])
+			.mockResolvedValue([
+				{ ...info(next), local: true },
+				{ ...info(S1), local: true },
+				info(MGR),
+			]);
 		const switchAgent = jest.fn(async () => ({ new_session: { id: 's2' } }));
 		const { store } = setup({ rooms, switchAgent });
 		await store.init();
@@ -1010,6 +1026,42 @@ describe('detail panel and dialogs', () => {
 		expect(switchAgent).toHaveBeenCalledWith(S1, 'claude', 'opus');
 		expect(store.activeKey).toBe(roomKey(next));
 		expect(store.switcher.open).toBe(false);
+	});
+
+	it('keeps a recovery message naming the successor if room refresh cannot find it', async () => {
+		const rooms = jest
+			.fn()
+			.mockResolvedValueOnce([{ ...info(S1), local: true }, info(MGR)])
+			.mockRejectedValue(new Error('runner busy'));
+		const switchAgent = jest.fn(async () => ({ new_session: { id: 's2' } }));
+		const { store } = setup({ rooms, switchAgent });
+		await store.init();
+		await store.select(S1_KEY);
+		store.openSwitch();
+		await store.submitSwitch();
+		expect(store.switcher.open).toBe(true);
+		expect(store.switcher.error).toContain('s2');
+		expect(store.switcher.error).toContain('runner busy');
+	});
+
+	it('fails closed if the runner returns a missing or malformed successor id', async () => {
+		for (const bad of [
+			{} as { new_session: { id: string } },
+			{ new_session: { id: '   ' } },
+			{ new_session: { id: 's1' } },
+		]) {
+			const switchAgent = jest.fn(async () => bad);
+			const { store } = setup({
+				rooms: jest.fn(async () => [{ ...info(S1), local: true }, info(MGR)]),
+				switchAgent,
+			});
+			await store.init();
+			await store.select(S1_KEY);
+			store.openSwitch();
+			await store.submitSwitch();
+			expect(store.switcher.open).toBe(true);
+			expect(store.switcher.error).toMatch(/confirmed successor session id/i);
+		}
 	});
 });
 

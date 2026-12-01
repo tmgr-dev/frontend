@@ -146,7 +146,7 @@ impl Runner {
                 "Effort commands require a session on this machine.",
             ));
         }
-        let target = match self.chat_target(room) {
+        let target = match self.chat_target_checked(room, false) {
             Ok(target) => target,
             Err(delivery) => return Some(delivery),
         };
@@ -170,7 +170,25 @@ impl Runner {
     }
 
     fn chat_target(&self, room: &tmgr_ipc::chat::RoomRef) -> Result<Arc<Session>, chat::Delivery> {
+        self.chat_target_checked(room, true)
+    }
+
+    fn chat_target_checked(
+        &self,
+        room: &tmgr_ipc::chat::RoomRef,
+        check_switching: bool,
+    ) -> Result<Arc<Session>, chat::Delivery> {
         let gone = |r: &str| chat::Delivery::Gone(r.into());
+        if check_switching
+            && room
+                .session
+                .as_deref()
+                .is_some_and(|id| self.is_switching(id))
+        {
+            return Err(gone(
+                "the session is switching agents; wait for the new session",
+            ));
+        }
         let s = match room.session.as_deref() {
             Some(id) => self
                 .session(id)
@@ -188,16 +206,41 @@ impl Runner {
         Ok(s)
     }
 
-    fn chat_deliver(
+    pub(super) fn chat_deliver(
         &self,
         room: &tmgr_ipc::chat::RoomRef,
         body: &str,
         client: &str,
     ) -> chat::Delivery {
+        self.chat_deliver_checked(room, body, client, true)
+    }
+
+    fn chat_deliver_checked(
+        &self,
+        room: &tmgr_ipc::chat::RoomRef,
+        body: &str,
+        client: &str,
+        check_switching: bool,
+    ) -> chat::Delivery {
+        let _switch_gate = if check_switching {
+            let switching = lock(&self.switch_lock);
+            if room
+                .session
+                .as_deref()
+                .is_some_and(|id| switching.contains(id))
+            {
+                return chat::Delivery::Gone(
+                    "the session is switching agents; wait for the new session".into(),
+                );
+            }
+            Some(switching)
+        } else {
+            None
+        };
         if let Some(delivery) = self.effort_command(room, body, client) {
             return delivery;
         }
-        let t = match self.chat_target(room) {
+        let t = match self.chat_target_checked(room, false) {
             Ok(t) => t,
             Err(d) => return d,
         };
@@ -219,6 +262,32 @@ impl Runner {
         owner_device: bool,
         body: &str,
     ) -> chat::Delivery {
+        self.relay_deliver_checked(room, device, owner_device, body, true)
+    }
+
+    fn relay_deliver_checked(
+        &self,
+        room: &tmgr_ipc::chat::RoomRef,
+        device: Option<&str>,
+        owner_device: bool,
+        body: &str,
+        check_switching: bool,
+    ) -> chat::Delivery {
+        let _switch_gate = if check_switching {
+            let switching = lock(&self.switch_lock);
+            if room
+                .session
+                .as_deref()
+                .is_some_and(|id| switching.contains(id))
+            {
+                return chat::Delivery::Gone(
+                    "the session is switching agents; wait for the new session".into(),
+                );
+            }
+            Some(switching)
+        } else {
+            None
+        };
         let target = match room.session.as_deref() {
             Some(id) => self.session(id),
             None => self.live_manager(),
@@ -236,7 +305,7 @@ impl Runner {
                 return delivery;
             }
         }
-        let t = match self.chat_target(room) {
+        let t = match self.chat_target_checked(room, false) {
             Ok(t) => t,
             Err(d) => return d,
         };
@@ -327,6 +396,19 @@ impl Runner {
                         return ingest_rt.relay_mention(m, target);
                     }
                     let room = m.room.clone();
+                    let _switch_gate = {
+                        let switching = lock(&ingest_rt.switch_lock);
+                        if room
+                            .session
+                            .as_deref()
+                            .is_some_and(|id| switching.contains(id))
+                        {
+                            return Err(chat::IngestError::Conflict(
+                                "the session is switching agents; wait for the new session".into(),
+                            ));
+                        }
+                        switching
+                    };
                     let device = m.device.clone();
                     let owner_device = m.owner_device;
                     ingest_rt.chat.ingest(
@@ -334,7 +416,13 @@ impl Runner {
                         now_ms(),
                         |s| ingest_rt.session(s).is_some(),
                         |body| {
-                            ingest_rt.relay_deliver(&room, device.as_deref(), owner_device, body)
+                            ingest_rt.relay_deliver_checked(
+                                &room,
+                                device.as_deref(),
+                                owner_device,
+                                body,
+                                false,
+                            )
                         },
                     )
                 },
@@ -504,6 +592,20 @@ impl Runner {
                     .map(|m| to_json(&m))
                     .map_err(bad);
                 }
+                let _switch_gate = {
+                    let switching = lock(&self.switch_lock);
+                    if q.room
+                        .session
+                        .as_deref()
+                        .is_some_and(|id| switching.contains(id))
+                    {
+                        return Err(api(
+                            ErrorCode::Busy,
+                            "the session is switching agents; wait for the new session",
+                        ));
+                    }
+                    switching
+                };
                 if let Some(id) = q.id {
                     let ts_ms = q
                         .ts_ms
@@ -520,7 +622,8 @@ impl Runner {
                         owner_device: false,
                         client: conn.client.clone(),
                     };
-                    let deliver = |body: &str| self.chat_deliver(&room, body, &conn.client);
+                    let deliver =
+                        |body: &str| self.chat_deliver_checked(&room, body, &conn.client, false);
                     return self
                         .chat
                         .ingest(incoming, now_ms(), |s| self.session(s).is_some(), deliver)
@@ -560,7 +663,9 @@ impl Runner {
                     None,
                     false,
                     now_ms(),
-                    |body, client, _, _| self.chat_deliver(&posted.room, body, client),
+                    |body, client, _, _| {
+                        self.chat_deliver_checked(&posted.room, body, client, false)
+                    },
                 );
                 self.chat
                     .note_undelivered(&posted.room, &posted.id, &outcome);

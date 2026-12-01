@@ -199,7 +199,7 @@ export const managerSwitchAgent = (
 	room: RoomRef,
 	agent: string,
 	model: string,
-): Promise<{ new_session: { id: string } } | void> =>
+): Promise<{ new_session: { id: string } }> =>
 	invoke<{ new_session: { id: string } }>('manager_switch_agent', {
 		room,
 		agent,

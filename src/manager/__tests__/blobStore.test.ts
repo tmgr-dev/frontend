@@ -53,7 +53,7 @@ const setup = (
 		}),
 		audit: jest.fn(async () => []),
 		spawn: jest.fn(async () => undefined),
-		switchAgent: jest.fn(async () => undefined),
+		switchAgent: jest.fn(async () => ({ new_session: { id: 's2' } })),
 		stop: jest.fn(async () => ({ exited: true })),
 		remove: jest.fn(async () => undefined),
 		onMessage: jest.fn(async () => () => {}),

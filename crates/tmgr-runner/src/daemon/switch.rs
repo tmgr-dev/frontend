@@ -68,13 +68,28 @@ fn switch_target(old: &SessionInfo, to: Target, model: Option<&str>) -> Result<T
 }
 
 fn successor_matches_model(session: &SessionInfo, model: &str) -> bool {
-    if model == "default" {
-        return !session.argv.iter().any(|arg| arg == "--model");
+    let mut found = 0usize;
+    let mut matched = false;
+    let mut iter = session.argv.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if arg == "--" {
+            break;
+        }
+        if arg == "-m" || arg.starts_with("-m=") || arg.starts_with("--model=") {
+            return false;
+        }
+        if arg == "--model" {
+            found += 1;
+            if iter.next().map(String::as_str) == Some(model) {
+                matched = true;
+            }
+        }
     }
-    session
-        .argv
-        .windows(2)
-        .any(|args| args[0] == "--model" && args[1] == model)
+    if model == "default" {
+        found == 0
+    } else {
+        found == 1 && matched
+    }
 }
 
 fn preflight_switch_command(
@@ -136,6 +151,10 @@ impl Runner {
     ) -> Result<SwitchOut, ApiErr> {
         let _guard = self.switch_guard(old_id)?;
         let plan = self.switch_preflight(old_id, to, opts)?;
+        let source_room = tmgr_ipc::chat::RoomRef::session(self.chat.machine(), old_id);
+        for queued_id in self.chat.queued_ids(&source_room) {
+            self.chat.cancel(&source_room, &queued_id);
+        }
         let ran = self.stop_and_wait(&plan.session, plan.target, INT_WAIT, TERM_WAIT)?;
         let old = plan.session.info();
         if !ran {
@@ -207,6 +226,10 @@ impl Runner {
         })
     }
 
+    pub(super) fn is_switching(&self, id: &str) -> bool {
+        lock(&self.switch_lock).contains(id)
+    }
+
     pub(super) fn switch_guard(&self, id: &str) -> Result<SwitchGuard<'_>, ApiErr> {
         if !lock(&self.switch_lock).insert(id.to_string()) {
             return Err(api(
@@ -222,12 +245,8 @@ impl Runner {
 
     fn switch_preflight(&self, old_id: &str, to: Target, opts: SwitchOpts) -> Result<Plan, ApiErr> {
         if let Some(model) = opts.model.as_deref() {
-            if model.is_empty()
-                || model.len() > 128
-                || model.trim() != model
-                || model.chars().any(char::is_control)
-            {
-                return Err(refuse("model must be 1-128 bytes without surrounding whitespace or control characters"));
+            if model != "default" && !profile::valid_model(model) {
+                return Err(refuse(format!("invalid model value {model:?}")));
             }
         }
         if !valid_session_id(old_id) {
@@ -507,12 +526,22 @@ mod tests {
     #[test]
     fn sessions_switch_refuses_invalid_model_before_stopping_the_source() {
         let (_t, rt) = kit("opencode", serde_json::json!({}));
-        for model in ["", " gpt-6 ", "bad\nmodel", "bad#model", &"x".repeat(129)] {
+        for model in [
+            "",
+            " gpt-6 ",
+            "bad\nmodel",
+            "bad#model",
+            "-leading-dash",
+            "--flag",
+            &"x".repeat(65),
+            &"x".repeat(129),
+        ] {
             let p = serde_json::json!({"session": OLD, "to": "codex", "model": model});
             let e = call(&rt, CLIENT_DESKTOP, p).unwrap_err();
             assert_eq!(e.code, ErrorCode::InvalidParams);
             assert!(e.msg.contains("model"), "{}", e.msg);
             assert_eq!(rt.all().len(), 1);
+            assert!(!rt.session(OLD).unwrap().is_exited());
         }
     }
 
@@ -566,8 +595,86 @@ mod tests {
         assert!(successor_matches_model(&child, "haiku"));
         assert!(!successor_matches_model(&child, "opus"));
         assert!(!successor_matches_model(&child, "default"));
+        child.argv = vec![
+            "claude".into(),
+            "--model".into(),
+            "haiku".into(),
+            "--model".into(),
+            "opus".into(),
+        ];
+        assert!(!successor_matches_model(&child, "haiku"));
+        assert!(!successor_matches_model(&child, "opus"));
+        child.argv = vec!["claude".into(), "--model=haiku".into()];
+        assert!(!successor_matches_model(&child, "haiku"));
+        assert!(!successor_matches_model(&child, "default"));
+        child.argv = vec![
+            "claude".into(),
+            "--model".into(),
+            "haiku".into(),
+            "--model=opus".into(),
+        ];
+        assert!(!successor_matches_model(&child, "haiku"));
+        child.argv = vec!["codex".into(), "-m".into(), "other".into()];
+        assert!(!successor_matches_model(&child, "default"));
+        assert!(!successor_matches_model(&child, "other"));
+        child.argv = vec![
+            "codex".into(),
+            "--model".into(),
+            "wanted".into(),
+            "-m".into(),
+            "other".into(),
+        ];
+        assert!(!successor_matches_model(&child, "wanted"));
+        child.argv = vec![
+            "codex".into(),
+            "--".into(),
+            "--model".into(),
+            "wanted".into(),
+        ];
+        assert!(!successor_matches_model(&child, "wanted"));
         child.argv = vec!["opencode".into()];
         assert!(successor_matches_model(&child, "default"));
+    }
+
+    #[test]
+    fn chat_send_is_refused_while_source_session_is_switching() {
+        let (_t, rt) = kit("opencode", serde_json::json!({}));
+        let _guard = rt.switch_guard(OLD).unwrap();
+        let room = tmgr_ipc::chat::RoomRef::session(rt.chat.machine(), OLD);
+        let c = conn(CLIENT_DESKTOP);
+        let p = serde_json::json!({"room": room, "body_md": "follow-up during switch"});
+        let e = rt
+            .chat_dispatch(&c, tmgr_ipc::chat::method::SEND, &p)
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Busy);
+        assert!(e.msg.contains("switching"), "{}", e.msg);
+        assert!(rt.chat.history(&room, None, Some(10)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn queued_delivery_is_linearized_against_switch_guard() {
+        let (_t, rt) = kit("opencode", serde_json::json!({}));
+        let room = tmgr_ipc::chat::RoomRef::session(rt.chat.machine(), OLD);
+        let held = lock(&rt.switch_lock);
+        let rt_bg = rt.clone();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let guard = rt_bg.switch_guard(OLD).unwrap();
+            let _ = locked_tx.send(());
+            let _ = release_rx.recv();
+            drop(guard);
+        });
+        assert!(locked_rx.recv_timeout(Duration::from_millis(25)).is_err());
+        drop(held);
+        locked_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let delivery = rt.chat_deliver(&room, "queued follow-up", CLIENT_DESKTOP);
+        assert!(
+            matches!(delivery, chat::Delivery::Gone(ref m) if m.contains("switching")),
+            "{delivery:?}"
+        );
+        let _ = release_tx.send(());
+        handle.join().unwrap();
     }
 
     #[test]
