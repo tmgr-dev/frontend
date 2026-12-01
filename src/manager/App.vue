@@ -171,6 +171,7 @@
 					:reply-to="store.replyTo ?? undefined"
 					:quote-excerpt="store.selectedQuote?.preview ?? ''"
 					:attachments="store.draft.attachments"
+					:previews="store.attachmentPreviews"
 					:placeholder="placeholder"
 					:hint="hint"
 					@update:model-value="store.onInput"
@@ -179,6 +180,7 @@
 					@remove-attachment="store.removeAttachment"
 					@attach="pick"
 					@drop="addFiles"
+					@paste="onPasteFiles"
 					@keydown="onKey"
 				>
 					<template #popover
@@ -427,21 +429,12 @@
 	} from './panelWidths';
 	import { permitGroups } from './permitCards';
 	import { pollGroups, pollHidden } from './pollCards';
+	import { attachFilesToStore } from './clipboard';
 	import { useRemotePolicyStore } from './remotePolicyStore';
-	import { MAX_FILE_BYTES, useManagerStore } from './store';
+	import { useManagerStore } from './store';
 	import { useTrustStore } from './trustStore';
 	import { externalVoice } from './tts/externalVoice';
 	import { roomKey, type RoomRef } from './types';
-
-	const sha256Hex = async (file: File): Promise<string> => {
-		const digest = await crypto.subtle.digest(
-			'SHA-256',
-			await file.arrayBuffer(),
-		);
-		return Array.from(new Uint8Array(digest), (b) =>
-			b.toString(16).padStart(2, '0'),
-		).join('');
-	};
 
 	export default defineComponent({
 		name: 'ManagerApp',
@@ -655,6 +648,7 @@
 			this.stopWatch?.();
 			this.store.stopQueuePoll();
 			this.stopMachines?.();
+			this.store.clearAttachmentPreviews();
 			window.removeEventListener('keydown', this.onGlobalKey);
 			window.removeEventListener('focus', this.onWindowFocus);
 			window.removeEventListener('resize', this.onWindowResize);
@@ -779,20 +773,11 @@
 				void this.addFiles(Array.from(input.files ?? []));
 				input.value = '';
 			},
-			async addFiles(files: File[]) {
-				for (const file of files) {
-					if (file.size > MAX_FILE_BYTES) {
-						this.store.error = `${file.name} is larger than 25 MiB`;
-						continue;
-					}
-					this.store.addAttachment({
-						name: file.name,
-						type: file.type || 'application/octet-stream',
-						size: file.size,
-						sha256: await sha256Hex(file),
-						blob: file,
-					});
-				}
+			onPasteFiles(files: File[]) {
+				void this.addFiles(files, true);
+			},
+			async addFiles(files: File[], fromClipboard = false) {
+				await attachFilesToStore(this.store, files, fromClipboard);
 			},
 		},
 	});

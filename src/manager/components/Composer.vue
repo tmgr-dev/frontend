@@ -2,7 +2,12 @@
 	<div class="comp">
 		<div class="cin">
 			<slot name="popover"></slot>
-			<div class="cbox" @dragover.prevent @drop.prevent="onDrop">
+			<div
+				class="cbox"
+				@dragover.prevent
+				@drop.prevent="onDrop"
+				@paste="onPaste"
+			>
 				<div v-if="hint" class="hintbar">
 					<b class="mono">/{{ hint.name.replace(/^\//, '') }}</b>
 					<span class="mono">{{ hint.args }}</span>
@@ -32,10 +37,16 @@
 				<div v-if="attachments.length > 0" class="pend">
 					<span
 						v-for="(a, i) in attachments"
-						:key="a.sha256 || a.name"
-						class="pa"
+						:key="`${a.sha256 || a.name}-${i}`"
+						:class="['pa', { 'pa-img': !!previews[a.sha256] }]"
 					>
-						<span class="fi"><Icon name="file" /></span>
+						<img
+							v-if="previews[a.sha256]"
+							:src="previews[a.sha256]"
+							:alt="a.name"
+							class="pa-thumb"
+						/>
+						<span v-else class="fi"><Icon name="file" /></span>
 						<em>{{ a.name }}</em>
 						<button
 							type="button"
@@ -85,6 +96,7 @@
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
+	import { clipboardFiles } from '../clipboard';
 	import type { Attachment, ChatMessage, SlashCommand } from '../types';
 	import Icon from './Icon.vue';
 	import { authorLabel, truncate } from './viewHelpers';
@@ -98,6 +110,10 @@
 			replyTo: { type: Object as PropType<ChatMessage>, default: undefined },
 			quoteExcerpt: { type: String, default: '' },
 			attachments: { type: Array as PropType<Attachment[]>, default: () => [] },
+			previews: {
+				type: Object as PropType<Record<string, string>>,
+				default: () => ({}),
+			},
 			disabled: { type: Boolean, default: false },
 			hint: { type: Object as PropType<SlashCommand>, default: undefined },
 		},
@@ -108,6 +124,7 @@
 			'remove-attachment',
 			'attach',
 			'drop',
+			'paste',
 			'keydown',
 		],
 		watch: {
@@ -164,6 +181,13 @@
 			onDrop(e: DragEvent): void {
 				const files = Array.from(e.dataTransfer?.files ?? []);
 				if (files.length > 0) this.$emit('drop', files);
+			},
+			onPaste(e: ClipboardEvent): void {
+				if (e.defaultPrevented) return;
+				const files = clipboardFiles(e.clipboardData);
+				if (files.length === 0) return;
+				e.preventDefault();
+				this.$emit('paste', files);
 			},
 		},
 	});

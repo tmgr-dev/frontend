@@ -881,6 +881,14 @@ html.dark .manager .qt {
 	padding: 3px 6px 3px 3px;
 	font-size: 12px;
 }
+.manager .pa-thumb {
+	width: 32px;
+	height: 32px;
+	object-fit: cover;
+	border-radius: calc(var(--r-sm) - 2px);
+	display: block;
+	flex-shrink: 0;
+}
 .manager .pa em {
 	font-style: normal;
 	max-width: 110px;

@@ -220,3 +220,159 @@ describe('attachment gates', () => {
 		expect(t.calls).toEqual(['send']);
 	});
 });
+
+describe('attachment preview lifecycle', () => {
+	const origCreate = URL.createObjectURL;
+	const origRevoke = URL.revokeObjectURL;
+	let seq = 0;
+	let createSpy: jest.Mock;
+	let revokeSpy: jest.Mock;
+
+	beforeEach(() => {
+		seq = 0;
+		createSpy = jest.fn(() => `blob:preview-${++seq}`);
+		revokeSpy = jest.fn();
+		URL.createObjectURL = createSpy;
+		URL.revokeObjectURL = revokeSpy;
+	});
+
+	afterEach(() => {
+		URL.createObjectURL = origCreate;
+		URL.revokeObjectURL = origRevoke;
+	});
+
+	const imgFile = (name: string, sha = `sha-${name}`) => ({
+		name,
+		type: 'image/png',
+		size: 4,
+		sha256: sha,
+		blob: new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'image/png' }),
+		previewable: true,
+	});
+
+	it('creates a preview URL for previewable images and revokes on remove', async () => {
+		const t = setup();
+		await ready(t);
+		t.store.addAttachment(imgFile('shot.png'));
+		expect(t.store.attachmentPreviews['sha-shot.png']).toBe('blob:preview-1');
+		t.store.removeAttachment(0);
+		expect(t.store.attachmentPreviews['sha-shot.png']).toBeUndefined();
+		expect(revokeSpy).toHaveBeenCalledWith('blob:preview-1');
+	});
+
+	it('does not create preview URL for non-previewable files', async () => {
+		const t = setup();
+		await ready(t);
+		t.store.addAttachment(file('notes.txt'));
+		expect(createSpy).not.toHaveBeenCalled();
+		expect(t.store.attachmentPreviews).toEqual({});
+	});
+
+	it('keeps preview URL alive for duplicate-SHA attachments until the last copy is removed', async () => {
+		const t = setup();
+		await ready(t);
+		t.store.addAttachment(imgFile('a.png', 'same-sha'));
+		t.store.addAttachment(imgFile('b.png', 'same-sha'));
+		expect(createSpy).toHaveBeenCalledTimes(1);
+		t.store.removeAttachment(0);
+		expect(revokeSpy).not.toHaveBeenCalled();
+		expect(t.store.attachmentPreviews['same-sha']).toBe('blob:preview-1');
+		t.store.removeAttachment(0);
+		expect(revokeSpy).toHaveBeenCalledWith('blob:preview-1');
+		expect(t.store.attachmentPreviews['same-sha']).toBeUndefined();
+	});
+
+	it('revokes preview URL after send succeeds, and keeps it when send fails in same room', async () => {
+		let fail = true;
+		const putBlob = jest.fn(async () => {
+			if (fail) throw new Error('offline');
+		});
+		const t = setup(BLOB_CAPS, { putBlob });
+		await ready(t);
+		t.store.addAttachment(imgFile('shot.png'));
+		await t.store.send();
+		expect(revokeSpy).not.toHaveBeenCalled();
+		expect(t.store.attachmentPreviews['sha-shot.png']).toBe('blob:preview-1');
+
+		fail = false;
+		await t.store.send();
+		expect(revokeSpy).toHaveBeenCalledWith('blob:preview-1');
+		expect(t.store.attachmentPreviews['sha-shot.png']).toBeUndefined();
+	});
+
+	it('revokes preview URL on room switch and does not restore old draft if in-flight send fails after switch', async () => {
+		let rejectPut!: (err: Error) => void;
+		let markEntered!: () => void;
+		const putEntered = new Promise<void>((res) => {
+			markEntered = res;
+		});
+		const putBlob = jest.fn(
+			() =>
+				new Promise<void>((_res, rej) => {
+					rejectPut = rej;
+					markEntered();
+				}),
+		);
+		const t = setup(BLOB_CAPS, { putBlob });
+		await ready(t);
+		t.store.addAttachment(imgFile('shot.png'));
+		const epochBefore = t.store.draftEpoch;
+		const sending = t.store.send();
+		await putEntered;
+		await t.store.select(roomKey(FAR));
+		expect(t.store.draftEpoch).toBeGreaterThan(epochBefore);
+		expect(revokeSpy).not.toHaveBeenCalled();
+		rejectPut(new Error('network lost'));
+		await sending;
+		expect(t.store.draft.attachments).toEqual([]);
+		expect(revokeSpy).toHaveBeenCalledWith('blob:preview-1');
+		expect(t.store.attachmentPreviews['sha-shot.png']).toBeUndefined();
+	});
+
+	it('clearAttachmentPreviews revokes all remaining URLs', async () => {
+		const t = setup();
+		await ready(t);
+		t.store.addAttachment(imgFile('a.png'));
+		t.store.addAttachment(imgFile('b.png'));
+		t.store.clearAttachmentPreviews();
+		expect(revokeSpy).toHaveBeenCalledWith('blob:preview-1');
+		expect(revokeSpy).toHaveBeenCalledWith('blob:preview-2');
+		expect(t.store.attachmentPreviews).toEqual({});
+	});
+
+	it('prunes unsent draft blobs on room switch while retaining blobs for retryable failed sends', async () => {
+		let fail = true;
+		const putBlob = jest.fn(async () => {
+			if (fail) throw new Error('disk full');
+		});
+		const t = setup(BLOB_CAPS, { putBlob });
+		await ready(t);
+		// Attach a draft-only file and switch rooms without sending: its held bytes must be pruned.
+		t.store.addAttachment(file('discarded.txt'));
+		await t.store.select(roomKey(FAR));
+		await t.store.select(roomKey(MGR));
+		const { blob: _discardedBlob, ...bareDiscarded } = file('discarded.txt');
+		t.store.draft.text = 'meta only';
+		t.store.addAttachment(bareDiscarded);
+		fail = false;
+		await t.store.send();
+		expect(putBlob).not.toHaveBeenCalled();
+
+		// Now test a failed send followed by room switch: its held bytes must stay for retry.
+		fail = true;
+		t.store.draft.text = 'retry me';
+		t.store.addAttachment(file('keep.txt'));
+		await t.store.send();
+		const msgs = t.store.messagesByRoom[roomKey(MGR)];
+		const failedId = msgs[msgs.length - 1].id;
+		await t.store.select(roomKey(FAR));
+		await t.store.select(roomKey(MGR));
+		fail = false;
+		await t.store.retry(failedId);
+		expect(putBlob).toHaveBeenCalledWith(
+			MGR,
+			'sha-keep.txt',
+			expect.any(Uint8Array),
+		);
+	});
+});
