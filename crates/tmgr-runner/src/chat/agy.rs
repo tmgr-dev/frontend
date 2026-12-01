@@ -31,6 +31,13 @@ const MAX_USED: usize = 24;
 const MAX_TOOL_NAME: usize = 48;
 const MAX_SUBTREE_PIDS: usize = 32;
 const MAX_SUBTREE_DEPTH: usize = 4;
+const USER_REQUEST_OPEN: &str = "<USER_REQUEST>";
+const USER_REQUEST_CLOSE: &str = "</USER_REQUEST>";
+const ADDITIONAL_METADATA_OPEN: &str = "<ADDITIONAL_METADATA>";
+const ADDITIONAL_METADATA_CLOSE: &str = "</ADDITIONAL_METADATA>";
+const SYSTEM_MESSAGE_OPEN: &str = "<SYSTEM_MESSAGE>";
+const SYSTEM_MESSAGE_CLOSE: &str = "</SYSTEM_MESSAGE>";
+const SYSTEM_MESSAGE_PREAMBLE: &str = "The following is a <SYSTEM_MESSAGE>";
 
 pub(super) enum AgyEntry {
     Unbound { resolve_at: Instant },
@@ -468,6 +475,118 @@ fn finish_turn(state: &mut AgyActivity) {
     }
 }
 
+fn starts_with_agy_wrapper(s: &str) -> bool {
+    s.starts_with(USER_REQUEST_OPEN)
+        || s.starts_with(ADDITIONAL_METADATA_OPEN)
+        || s.starts_with(SYSTEM_MESSAGE_OPEN)
+        || (s.starts_with(SYSTEM_MESSAGE_PREAMBLE) && s.contains(SYSTEM_MESSAGE_CLOSE))
+}
+
+fn next_agy_wrapper(s: &str) -> Option<usize> {
+    [
+        s.find(USER_REQUEST_OPEN),
+        s.find(ADDITIONAL_METADATA_OPEN),
+        s.find(SYSTEM_MESSAGE_OPEN),
+        s.find(SYSTEM_MESSAGE_PREAMBLE),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+}
+
+fn find_user_request_close(after: &str) -> Option<usize> {
+    after
+        .match_indices(USER_REQUEST_CLOSE)
+        .find_map(|(pos, _)| {
+            let trailing = after[pos + USER_REQUEST_CLOSE.len()..].trim_start();
+            (trailing.is_empty() || starts_with_agy_wrapper(trailing)).then_some(pos)
+        })
+        .or_else(|| after.rfind(USER_REQUEST_CLOSE))
+}
+
+fn unwrap_user_input(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !starts_with_agy_wrapper(trimmed) {
+        return Some(trimmed.to_owned());
+    }
+
+    let mut rest = trimmed;
+    let mut parts = Vec::new();
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        if let Some(after) = rest.strip_prefix(USER_REQUEST_OPEN) {
+            if let Some(end) = find_user_request_close(after) {
+                let inner = after[..end].trim();
+                if !inner.is_empty() {
+                    parts.push(inner);
+                }
+                rest = &after[end + USER_REQUEST_CLOSE.len()..];
+            } else {
+                match next_agy_wrapper(after) {
+                    Some(idx) => {
+                        let inner = after[..idx].trim();
+                        if !inner.is_empty() {
+                            parts.push(inner);
+                        }
+                        rest = &after[idx..];
+                    }
+                    None => {
+                        let inner = after.trim();
+                        if !inner.is_empty() {
+                            parts.push(inner);
+                        }
+                        break;
+                    }
+                }
+            }
+        } else if let Some(after) = rest.strip_prefix(ADDITIONAL_METADATA_OPEN) {
+            match after.find(ADDITIONAL_METADATA_CLOSE) {
+                Some(end) => rest = &after[end + ADDITIONAL_METADATA_CLOSE.len()..],
+                None => break,
+            }
+        } else if let Some(after) = rest.strip_prefix(SYSTEM_MESSAGE_OPEN) {
+            match after.find(SYSTEM_MESSAGE_CLOSE) {
+                Some(end) => rest = &after[end + SYSTEM_MESSAGE_CLOSE.len()..],
+                None => break,
+            }
+        } else if rest.starts_with(SYSTEM_MESSAGE_PREAMBLE) {
+            match rest.find(SYSTEM_MESSAGE_CLOSE) {
+                Some(end) => rest = &rest[end + SYSTEM_MESSAGE_CLOSE.len()..],
+                None => break,
+            }
+        } else {
+            match next_agy_wrapper(rest) {
+                Some(idx) => {
+                    let chunk = rest[..idx].trim();
+                    if !chunk.is_empty() {
+                        parts.push(chunk);
+                    }
+                    rest = &rest[idx..];
+                }
+                None => {
+                    let chunk = rest.trim();
+                    if !chunk.is_empty() {
+                        parts.push(chunk);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n\n"))
+    }
+}
+
 fn process_line(
     v: &Value,
     state: &mut AgyActivity,
@@ -495,13 +614,11 @@ fn process_line(
             state.awaiting_new_turn = false;
             state.finished = None;
             state.last_step_at = Some(now);
-            let text = v.get("content").and_then(Value::as_str)?.trim();
-            if text.is_empty() {
-                return None;
-            }
+            let raw = v.get("content").and_then(Value::as_str)?;
+            let text = unwrap_user_input(raw)?;
             Some(Turn {
                 user: true,
-                text: text.to_owned(),
+                text,
                 ts,
                 end,
             })
@@ -1505,5 +1622,148 @@ mod tests {
             t0 + UNBOUND_RESOLVE_EVERY + Duration::from_millis(1),
         );
         assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn unwraps_user_request_xml_and_dedupes_against_sent_and_backfill_owner_messages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&tmp.path().join("run"));
+        let log = make_transcript(tmp.path(), "99999999-9999-9999-9999-999999999999");
+        let s = [agy_session(SID, "working", false)];
+        let resolve = |_: &SessionInfo| Some(log.clone());
+
+        let backfill_q = "какой статус у нас по 11523?";
+        chat.post(
+            chat.session_room(SID),
+            Chat::owner(),
+            backfill_q.into(),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-01T02:10:34Z",
+                "content": format!(
+                    "<USER_REQUEST>\n{backfill_q}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-01T03:10:34+01:00.\n</ADDITIONAL_METADATA>"
+                )
+            })),
+        );
+        // Initial bind triggers backfill: owner message must not be duplicated.
+        capture_with(&chat, &s, true, &resolve);
+        assert_eq!(bodies(&chat, SID), [backfill_q]);
+
+        // Live message sent from Manager Chat must dedupe via take_sent.
+        let live_q = "проверь деплой с <ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>";
+        chat.post(
+            chat.session_room(SID),
+            Chat::owner(),
+            live_q.into(),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+        chat.remember_sent(SID, live_q);
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 1,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-01T02:11:00Z",
+                "content": format!(
+                    "<SYSTEM_MESSAGE>\n[swarm] ping\n</SYSTEM_MESSAGE>\n<USER_REQUEST>\n{live_q}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-01T03:11:00+01:00.\n</ADDITIONAL_METADATA>"
+                )
+            })),
+        );
+        // Direct terminal input wrapped in XML must show clean unwrapped text.
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 2,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-01T02:12:00Z",
+                "content": "<USER_REQUEST>\ndirect terminal prompt\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-01T03:12:00+01:00.\n</ADDITIONAL_METADATA>"
+            })),
+        );
+        capture_with(&chat, &s, true, &resolve);
+        assert_eq!(
+            bodies(&chat, SID),
+            [backfill_q, live_q, "direct terminal prompt"]
+        );
+    }
+
+    #[test]
+    fn skips_system_and_metadata_only_user_input_while_keeping_plain_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&tmp.path().join("run"));
+        let log = make_transcript(tmp.path(), "abababab-abab-abab-abab-abababababab");
+        let s = [agy_session(SID, "working", false)];
+        let resolve = |_: &SessionInfo| Some(log.clone());
+
+        capture_with(&chat, &s, true, &resolve);
+
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "content": "<SYSTEM_MESSAGE>\n[Message] wakeup\n</SYSTEM_MESSAGE>"
+            })),
+        );
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 1,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] board #56\n</SYSTEM_MESSAGE>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-01T03:12:00+01:00.\n</ADDITIONAL_METADATA>"
+            })),
+        );
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 2,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "content": "<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-01T03:12:00+01:00.\n</ADDITIONAL_METADATA>"
+            })),
+        );
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 3,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "content": "plain non-xml prompt"
+            })),
+        );
+        capture_with(&chat, &s, true, &resolve);
+        assert_eq!(bodies(&chat, SID), ["plain non-xml prompt"]);
+    }
+
+    #[test]
+    fn unwrap_user_input_preserves_literal_closing_tag_and_strips_metadata_on_unclosed_tag() {
+        let with_literal_close = "<USER_REQUEST>\nfix </USER_REQUEST> handling\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-01T03:12:00+01:00.\n</ADDITIONAL_METADATA>";
+        assert_eq!(
+            unwrap_user_input(with_literal_close).as_deref(),
+            Some("fix </USER_REQUEST> handling")
+        );
+
+        let unclosed = "<USER_REQUEST>\nunclosed prompt\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-01T03:12:00+01:00.\n</ADDITIONAL_METADATA>";
+        assert_eq!(unwrap_user_input(unclosed).as_deref(), Some("unclosed prompt"));
     }
 }
