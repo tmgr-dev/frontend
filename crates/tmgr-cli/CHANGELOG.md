@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.207
+
+- Runner: auto-detect Codex CLI session names from `session_index.jsonl` (`thread_name`) with consent gating, UUID verification, and symlink safety, without overwriting explicit manual renames (#11493). Restart the runner to apply.
+- Manager Chat: deliver OpenCode replies and live tool activity in Manager Chat (#11494). Restart the runner to apply.
+- Decisions: add `tmgr decisions drain` with `--ack`, `--expire-older-than`, `--pickup`, and `--reassign` plus race-free pending-delivery guards (#11530).
+
 ## 1.0.206
 
 - Runner: handle `CSI Ps Z`/`I` (CBT/CHT) tab-stop cursor moves, normalize `vt100` pending-wrap on vertical moves/restores (fixing cursor 1-line drops), clamp pending-wrap cursor in snapshots and DSR, and translate missing cursor CSI/ESC sequences (`HVP`, `HPR`, `VPR`, `HPA`, `SCOSC`/`SCORC`, `IND`, `NEL`) (#11534, #1093). Restart the runner to apply.
