@@ -219,8 +219,11 @@ pub(crate) fn same_reply(a: &str, b: &str) -> bool {
     extra.chars().count() <= EXTRA_LINE_MAX
 }
 
+pub type OrderedActivity = (u64, u64, ChatActivity);
+pub type OrderedChatPush = (ChatPush, Option<OrderedActivity>);
+
 pub struct ChatSub {
-    pub rx: Receiver<ChatPush>,
+    pub rx: Receiver<OrderedChatPush>,
     pub activity: Option<ActivityRx>,
 }
 
@@ -229,8 +232,11 @@ pub struct Chat {
     store: Option<Store>,
     write: Mutex<()>,
     subs: Mutex<Vec<SyncSender<ChatPush>>>,
+    ordered_subs: Mutex<Vec<SyncSender<OrderedChatPush>>>,
     activity_subs: Mutex<Vec<Arc<activity::Slot>>>,
-    activity_on: Arc<AtomicBool>,
+    activity_latest: Mutex<Vec<(u64, ChatActivity)>>,
+    activity_consent: Arc<std::sync::atomic::AtomicU64>,
+    activity_seq: std::sync::atomic::AtomicU64,
     claude_read: AtomicBool,
     seq: AtomicU16,
     tails: Mutex<HashMap<String, tail::Tail>>,
@@ -283,8 +289,11 @@ impl Chat {
             store,
             write: Mutex::new(()),
             subs: Mutex::new(Vec::new()),
+            ordered_subs: Mutex::new(Vec::new()),
             activity_subs: Mutex::new(Vec::new()),
-            activity_on: Arc::new(AtomicBool::new(false)),
+            activity_latest: Mutex::new(Vec::new()),
+            activity_consent: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            activity_seq: std::sync::atomic::AtomicU64::new(0),
             claude_read: AtomicBool::new(false),
             seq: AtomicU16::new(0),
             tails: Mutex::new(HashMap::new()),
@@ -528,21 +537,31 @@ impl Chat {
     }
 
     pub fn append(&self, msg: ChatMessage) -> Result<ChatMessage, String> {
+        self.append_with_activity(msg, None)
+    }
+
+    pub(crate) fn append_with_activity(
+        &self,
+        msg: ChatMessage,
+        pre_activity: Option<OrderedActivity>,
+    ) -> Result<ChatMessage, String> {
         self.own(&msg.room)?;
         {
             let _g = lock(&self.write);
             self.store()?.append(&msg)?;
         }
-        self.publish(&msg);
+        self.publish(&msg, pre_activity);
         self.mention_observe_manager_row(&msg);
         Ok(msg)
     }
 
-    fn publish(&self, msg: &ChatMessage) {
+    fn publish(&self, msg: &ChatMessage, pre_activity: Option<OrderedActivity>) {
         let push = ChatPush {
             message: msg.clone(),
         };
         lock(&self.subs).retain(|s| s.try_send(push.clone()).is_ok());
+        lock(&self.ordered_subs)
+            .retain(|s| s.try_send((push.clone(), pre_activity.clone())).is_ok());
     }
 
     fn note_for(&self, room: &RoomRef, text: &str, reply_to: &str) {
@@ -584,7 +603,7 @@ impl Chat {
             }
             store.append(&msg)?;
         }
-        self.publish(&msg);
+        self.publish(&msg, None);
         Ok(true)
     }
 
@@ -663,7 +682,7 @@ impl Chat {
             }
         }
         if !redelivered {
-            self.publish(&msg);
+            self.publish(&msg, None);
         }
         if routed {
             return Ok(Ingested {
@@ -779,18 +798,40 @@ impl Chat {
         rx
     }
 
+    pub(crate) fn subscribe_ordered(&self) -> Receiver<OrderedChatPush> {
+        let (tx, rx) = mpsc::sync_channel(SUBSCRIBER_QUEUE);
+        lock(&self.ordered_subs).push(tx);
+        rx
+    }
+
     pub fn subscribe_activity(&self) -> ActivityRx {
-        let slot = Arc::new(activity::Slot::new(self.activity_on.clone()));
+        let slot = Arc::new(activity::Slot::new(self.activity_consent.clone()));
         let mut subs = lock(&self.activity_subs);
         subs.retain(|s| Arc::strong_count(s) > 1);
+        for (seq, event) in lock(&self.activity_latest).iter() {
+            slot.put(*seq, event);
+        }
         subs.push(slot.clone());
         ActivityRx(slot)
     }
 
     pub(crate) fn set_activity_consent(&self, on: bool) {
-        self.activity_on.store(on, Ordering::SeqCst);
+        let mut cur = self.activity_consent.load(Ordering::SeqCst);
+        while (cur & 1 == 1) != on {
+            match self.activity_consent.compare_exchange(
+                cur,
+                cur.wrapping_add(1),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break,
+                Err(next) => cur = next,
+            }
+        }
         if !on {
-            for s in lock(&self.activity_subs).iter() {
+            let subs = lock(&self.activity_subs);
+            lock(&self.activity_latest).clear();
+            for s in subs.iter() {
                 s.clear();
             }
         }
@@ -812,7 +853,9 @@ impl Chat {
     }
 
     pub(crate) fn retire_activity(&self, room: &RoomRef) {
-        for s in lock(&self.activity_subs).iter() {
+        let subs = lock(&self.activity_subs);
+        lock(&self.activity_latest).retain(|(_, event)| &event.room != room);
+        for s in subs.iter() {
             s.forget(room);
             s.put_blank_idle(room);
         }
@@ -823,15 +866,31 @@ impl Chat {
         lock(&self.activity_subs).len()
     }
 
-    pub(crate) fn publish_activity(&self, event: &ChatActivity) {
-        if !self.activity_on.load(Ordering::SeqCst) {
-            return;
+    pub(crate) fn publish_activity(&self, event: &ChatActivity) -> Option<(u64, u64)> {
+        if self.activity_consent.load(Ordering::SeqCst) & 1 == 0 {
+            return None;
         }
         let mut subs = lock(&self.activity_subs);
-        subs.retain(|s| Arc::strong_count(s) > 1);
-        for s in subs.iter() {
-            s.put(event);
+        let epoch = self.activity_consent.load(Ordering::SeqCst);
+        if epoch & 1 == 0 {
+            return None;
         }
+        let seq = self.activity_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        subs.retain(|s| Arc::strong_count(s) > 1);
+        {
+            let mut latest = lock(&self.activity_latest);
+            latest.retain(|(_, e)| e.room != event.room);
+            if event.state == tmgr_ipc::chat::ActivityState::Working {
+                if latest.len() >= 256 {
+                    latest.remove(0);
+                }
+                latest.push((seq, event.clone()));
+            }
+        }
+        for s in subs.iter() {
+            s.put(seq, event);
+        }
+        Some((epoch, seq))
     }
 
     pub fn history(
@@ -1258,6 +1317,72 @@ mod tests {
     }
 
     #[test]
+    fn a_late_activity_subscriber_receives_the_latest_working_state() {
+        let (_t, c) = chat();
+        c.set_activity_consent(true);
+        let room = c.session_room("s_abcdefghij");
+        c.publish_activity(&activity_in(&room, "Bash: ls"));
+        c.publish_activity(&activity_in(&room, "Bash: cargo test"));
+        let rx = c.subscribe_activity();
+        let got = rx.take(Duration::ZERO);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].room, room);
+        assert_eq!(got[0].current.as_deref(), Some("Bash: cargo test"));
+    }
+
+    #[test]
+    fn a_late_activity_subscriber_does_not_receive_finished_idle_activity() {
+        let (_t, c) = chat();
+        c.set_activity_consent(true);
+        let room = c.session_room("s_abcdefghij");
+        c.publish_activity(&activity_in(&room, "Bash: ls"));
+        c.publish_activity(&ChatActivity {
+            v: 1,
+            room: room.clone(),
+            state: tmgr_ipc::chat::ActivityState::Idle,
+            current: None,
+            used: vec!["Bash: ls".into()],
+            calls: Vec::new(),
+        });
+        assert!(c.subscribe_activity().take(Duration::ZERO).is_empty());
+    }
+
+    #[test]
+    fn a_late_subscriber_does_not_receive_activity_after_consent_is_revoked() {
+        let (_t, c) = chat();
+        c.set_activity_consent(true);
+        c.publish_activity(&activity_in(&c.manager_room(), "Bash: ls"));
+        c.set_activity_consent(false);
+        c.set_activity_consent(true);
+        assert!(c.subscribe_activity().take(Duration::ZERO).is_empty());
+    }
+
+    #[test]
+    fn a_late_subscriber_does_not_receive_a_retired_room() {
+        let (_t, c) = chat();
+        c.set_activity_consent(true);
+        let room = c.session_room("s_abcdefghij");
+        c.publish_activity(&activity_in(&room, "Bash: ls"));
+        c.retire_activity(&room);
+        assert!(c.subscribe_activity().take(Duration::ZERO).is_empty());
+    }
+
+    #[test]
+    fn a_late_subscriber_snapshot_is_bounded_to_the_newest_256_rooms() {
+        let (_t, c) = chat();
+        c.set_activity_consent(true);
+        for i in 0..300 {
+            c.publish_activity(&activity_in(
+                &c.session_room(&format!("s_{i:010}")),
+                "Bash: ls",
+            ));
+        }
+        let got = c.subscribe_activity().take(Duration::ZERO);
+        assert_eq!(got.len(), 256);
+        assert_eq!(got[0].room, c.session_room("s_0000000044"));
+    }
+
+    #[test]
     fn revoked_consent_drops_queued_activity_and_silences_publishing_until_it_returns() {
         let (_t, c) = chat();
         let room = c.manager_room();
@@ -1280,7 +1405,7 @@ mod tests {
         c.set_activity_consent(true);
         let rx = c.subscribe_activity();
         c.publish_activity(&activity_in(&c.manager_room(), "Bash: ls"));
-        c.activity_on.store(false, Ordering::SeqCst);
+        c.activity_consent.fetch_add(1, Ordering::SeqCst);
         assert!(rx.take(Duration::ZERO).is_empty());
     }
 

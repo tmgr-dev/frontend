@@ -182,6 +182,17 @@ pub(super) fn post(
     meta: &SessionMeta,
     turn: tail::Turn,
 ) -> Result<(), String> {
+    post_with_activity(chat, room, s, meta, turn, None)
+}
+
+pub(super) fn post_with_activity(
+    chat: &Chat,
+    room: &RoomRef,
+    s: &SessionInfo,
+    meta: &SessionMeta,
+    turn: tail::Turn,
+    pre_activity: Option<super::OrderedActivity>,
+) -> Result<(), String> {
     let text = clip(turn.text);
     chat.mention_observe(room, turn.user, &text, Some(turn.end));
     if turn.user && chat.take_sent(&s.id, &text) {
@@ -212,28 +223,31 @@ pub(super) fn post(
         }
     }
 
-    chat.append(ChatMessage {
-        poll: None,
-        v: CHAT_V,
-        id: chat.mint_id(),
-        room: room.clone(),
-        author: Author {
-            kind: AuthorKind::Session,
-            id: s.id.clone(),
-            machine: Some(chat.machine().to_string()),
-            device: None,
-            agent: s.profile.clone(),
+    chat.append_with_activity(
+        ChatMessage {
+            poll: None,
+            v: CHAT_V,
+            id: chat.mint_id(),
+            room: room.clone(),
+            author: Author {
+                kind: AuthorKind::Session,
+                id: s.id.clone(),
+                machine: Some(chat.machine().to_string()),
+                device: None,
+                agent: s.profile.clone(),
+            },
+            ts_ms,
+            kind: MessageKind::Text,
+            body_md: text,
+            attachments: Vec::new(),
+            reply_to: None,
+            decision: None,
+            session_meta: Some(meta.clone()),
+            user_turn: turn.user,
+            mention: None,
         },
-        ts_ms,
-        kind: MessageKind::Text,
-        body_md: text,
-        attachments: Vec::new(),
-        reply_to: None,
-        decision: None,
-        session_meta: Some(meta.clone()),
-        user_turn: turn.user,
-        mention: None,
-    })
+        pre_activity,
+    )
     .map(|_| ())
 }
 

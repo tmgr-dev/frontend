@@ -10,6 +10,7 @@ use super::port::{NoRelay, Receipt, RelayPort, TrustState};
 use super::ports::{KeyStore, KeychainStore};
 use super::vault::FileVault;
 use super::super::presence::Presence;
+use tmgr_ipc::chat::ChatActivity;
 use crate::manager::backend::{ChatMessage, HistoryParams, RoomInfo, RoomRef, SearchParams, SendParams};
 
 const LABEL: &str = "Desktop";
@@ -234,6 +235,12 @@ impl RelayPort for SwitchRelay {
   fn take_receipts(&self) -> Vec<Receipt> {
     self.cur().take_receipts()
   }
+  fn take_activities(&self) -> Vec<ChatActivity> {
+    self.cur().take_activities()
+  }
+  fn subscribe_activity(&self, visible: bool) -> Result<(), String> {
+    self.cur().subscribe_activity(visible)
+  }
   fn flush(&self) {
     self.cur().flush()
   }
@@ -248,6 +255,12 @@ pub trait Pollee {
   fn poll(&self) -> Result<Vec<ChatMessage>, String>;
   fn take_receipts(&self) -> Vec<Receipt> {
     vec![]
+  }
+  fn take_activities(&self) -> Vec<ChatActivity> {
+    vec![]
+  }
+  fn subscribe_activity(&self, _visible: bool) -> Result<(), String> {
+    Ok(())
   }
   fn poll_with_receipts(&self, _on_receipt: &dyn Fn(Receipt)) -> Result<Vec<ChatMessage>, String> {
     self.poll()
@@ -269,6 +282,12 @@ impl Pollee for Weak<SwitchRelay> {
   }
   fn take_receipts(&self) -> Vec<Receipt> {
     self.upgrade().map(|s| s.take_receipts()).unwrap_or_default()
+  }
+  fn take_activities(&self) -> Vec<ChatActivity> {
+    self.upgrade().map(|s| s.take_activities()).unwrap_or_default()
+  }
+  fn subscribe_activity(&self, visible: bool) -> Result<(), String> {
+    self.upgrade().map_or(Ok(()), |s| s.subscribe_activity(visible))
   }
   fn poll_with_receipts(&self, on_receipt: &dyn Fn(Receipt)) -> Result<Vec<ChatMessage>, String> {
     match self.upgrade() {
@@ -303,22 +322,29 @@ impl WarnGate {
   }
 }
 
-pub fn run_poll(src: &dyn Pollee, emit: &dyn Fn(ChatMessage), emit_receipt: &dyn Fn(Receipt), visible: &dyn Fn() -> bool, sleep: &dyn Fn(Duration)) {
+pub fn run_poll(src: &dyn Pollee, emit: &dyn Fn(ChatMessage), emit_receipt: &dyn Fn(Receipt), emit_activity: &dyn Fn(ChatActivity), visible: &dyn Fn() -> bool, sleep: &dyn Fn(Duration)) {
   let mut backoff = BACKOFF_START;
   let mut gate = WarnGate::default();
   while src.alive() {
+    let shown = visible();
     if !src.active() {
       backoff = BACKOFF_START;
-      sleep(cadence(visible()));
+      sleep(cadence(shown));
       continue;
+    }
+    if let Err(e) = src.subscribe_activity(shown) {
+      if gate.allow(&e, Instant::now()) {
+        log::warn!("[manager] activity subscription failed: {}", e.chars().take(200).collect::<String>());
+      }
     }
     let polled = src.poll_with_receipts(emit_receipt);
     src.take_receipts().into_iter().for_each(emit_receipt);
+    src.take_activities().into_iter().for_each(emit_activity);
     match polled {
       Ok(messages) => {
         backoff = BACKOFF_START;
         messages.into_iter().for_each(emit);
-        sleep(cadence(visible()));
+        sleep(cadence(shown));
       }
       Err(e) => {
         if gate.allow(&e, Instant::now()) {
@@ -355,6 +381,12 @@ impl<P: Pollee, S: Fn() -> Option<TrustState>, N: Fn()> Pollee for TrustWatch<P,
   fn take_receipts(&self) -> Vec<Receipt> {
     self.inner.take_receipts()
   }
+  fn take_activities(&self) -> Vec<ChatActivity> {
+    self.inner.take_activities()
+  }
+  fn subscribe_activity(&self, visible: bool) -> Result<(), String> {
+    self.inner.subscribe_activity(visible)
+  }
 }
 
 impl<P, S: Fn() -> Option<TrustState>, N: Fn()> TrustWatch<P, S, N> {
@@ -375,13 +407,14 @@ pub fn spawn_poll(
   switch: &Arc<SwitchRelay>,
   emit: impl Fn(ChatMessage) + Send + 'static,
   emit_receipt: impl Fn(Receipt) + Send + 'static,
+  emit_activity: impl Fn(ChatActivity) + Send + 'static,
   on_trust: impl Fn() + Send + 'static,
   visible: impl Fn() -> bool + Send + 'static,
 ) {
   let weak = Arc::downgrade(switch);
   let snap = weak.clone();
   let watch = TrustWatch { inner: weak, snapshot: move || snap.upgrade()?.trust_state().ok(), notify: on_trust, last: Mutex::new(None) };
-  let spawned = std::thread::Builder::new().name("manager-relay-poll".into()).spawn(move || run_poll(&watch, &emit, &emit_receipt, &visible, &std::thread::sleep));
+  let spawned = std::thread::Builder::new().name("manager-relay-poll".into()).spawn(move || run_poll(&watch, &emit, &emit_receipt, &emit_activity, &visible, &std::thread::sleep));
   if let Err(e) = spawned {
     log::error!("[manager] relay polling did not start: {e}");
   }
@@ -738,7 +771,7 @@ mod tests {
     let sleeps = RefCell::new(vec![]);
     let shown = Cell::new(true);
     let fake = Fake::new(3, true, vec![]);
-    run_poll(&fake, &|_| {}, &|_| {}, &|| shown.replace(false), &|d| sleeps.borrow_mut().push(d));
+    run_poll(&fake, &|_| {}, &|_| {}, &|_| {}, &|| shown.replace(false), &|d| sleeps.borrow_mut().push(d));
     assert_eq!(sleeps.into_inner(), [Duration::from_secs(1), Duration::from_secs(5), Duration::from_secs(5)]);
   }
 
@@ -775,14 +808,14 @@ mod tests {
   #[test]
   fn receipts_reach_the_ui_while_the_poll_is_still_running() {
     let got = RefCell::new(vec![]);
-    run_poll(&Streaming(Fake::new(1, true, vec![])), &|_| {}, &|r| got.borrow_mut().push(r.id), &|| false, &|_| {});
+    run_poll(&Streaming(Fake::new(1, true, vec![])), &|_| {}, &|r| got.borrow_mut().push(r.id), &|_| {}, &|| false, &|_| {});
     assert_eq!(got.into_inner(), ["m_1"]);
   }
 
   fn run(fake: &Fake) -> (Vec<Duration>, Vec<String>) {
     let sleeps = RefCell::new(vec![]);
     let emitted = RefCell::new(vec![]);
-    run_poll(fake, &|m| emitted.borrow_mut().push(m.id), &|_| {}, &|| false, &|d| sleeps.borrow_mut().push(d));
+    run_poll(fake, &|m| emitted.borrow_mut().push(m.id), &|_| {}, &|_| {}, &|| false, &|d| sleeps.borrow_mut().push(d));
     (sleeps.into_inner(), emitted.into_inner())
   }
 
@@ -793,7 +826,7 @@ mod tests {
     let receipt = Receipt { id: "m_1".into(), state: ReceiptState::Queued, reason: None };
     fake.receipts.borrow_mut().push(receipt.clone());
     let got = RefCell::new(vec![]);
-    run_poll(&fake, &|_| {}, &|r| got.borrow_mut().push(r), &|| false, &|_| {});
+    run_poll(&fake, &|_| {}, &|r| got.borrow_mut().push(r), &|_| {}, &|| false, &|_| {});
     assert_eq!(got.into_inner(), [receipt]);
   }
 
@@ -870,6 +903,6 @@ mod tests {
     assert!(!weak.active());
     drop(s);
     assert!(!weak.alive());
-    run_poll(&weak, &|_| panic!("no emit"), &|_| panic!("no receipt"), &|| false, &|_| panic!("no sleep"));
+    run_poll(&weak, &|_| panic!("no emit"), &|_| panic!("no receipt"), &|_| panic!("no activity"), &|| false, &|_| panic!("no sleep"));
   }
 }

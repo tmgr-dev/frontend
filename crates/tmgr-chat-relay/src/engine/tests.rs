@@ -5059,6 +5059,29 @@ fn activity_on_from_a_trusted_phone_reaches_the_sink() {
 }
 
 #[test]
+fn activity_on_from_a_trusted_desktop_reaches_the_sink() {
+    let (_f, _c, desktop, runner, sink) = activity_world_from("desktop");
+    let id = my_id(&desktop);
+    post_activity_on(&desktop, &runner, &json!({"v": 1, "on": true}));
+    assert_eq!(sink.got(), vec![(id, true)]);
+}
+
+#[test]
+fn activity_on_from_a_trusted_desktop_with_a_future_timestamp_is_dropped() {
+    let (_f, clock, desktop, runner, sink) = activity_world_from("desktop");
+    raw_post(
+        &desktop,
+        &my_id(&runner),
+        "activity_on",
+        &rpc_id("activity_on"),
+        &json!({"v": 1, "on": true}),
+    );
+    clock.set(T0 - ACTIVITY_ON_MAX_AGE_MS - 1);
+    runner.poll_once().unwrap();
+    assert!(sink.got().is_empty());
+}
+
+#[test]
 fn activity_on_leases_do_not_fill_the_seen_list() {
     let (_f, clock, a, r, sink) = activity_world_from("mobile");
     let before = r.lock().st.seen.len();
@@ -5087,8 +5110,8 @@ fn a_stale_activity_on_is_dropped() {
 }
 
 #[test]
-fn activity_on_from_desktop_and_runner_kinds_is_dropped() {
-    for kind in ["desktop", "runner"] {
+fn activity_on_from_runner_and_terminal_kinds_is_dropped() {
+    for kind in ["runner", "terminal"] {
         let (_f, _c, a, r, sink) = activity_world_from("mobile");
         set_pin(&r, &my_id(&a), kind);
         post_activity_on(&a, &r, &json!({"v": 1, "on": true}));
@@ -5223,16 +5246,16 @@ fn last_body_to(fake: &Fake, to: &str) -> (String, String, String) {
 }
 
 #[test]
-fn send_activity_round_trips_to_a_phone_only() {
+fn send_activity_round_trips_to_a_phone_and_desktop() {
     let (fake, _c, runner, desktop, mobile, _other) = rooms_world();
     let (did, mid) = (my_id(&desktop), my_id(&mobile));
     let dbefore = fake.queue_len(&did);
     let id = rpc_id("activity");
     let payload = json!({"v": 1, "items": [{"k": "tool", "t": "ls"}]});
     runner
-        .send_activity(&id, &payload, std::slice::from_ref(&mid))
+        .send_activity(&id, &payload, &[mid.clone(), did.clone()])
         .unwrap();
-    assert_eq!(fake.queue_len(&did), dbefore);
+    assert_eq!(fake.queue_len(&did), dbefore + 1);
     let (msg_id, from, body) = last_body_to(&fake, &mid);
     let opened = mobile
         .open_one(
@@ -5253,17 +5276,35 @@ fn send_activity_round_trips_to_a_phone_only() {
     assert_eq!(opened.kind, "activity");
     assert!(opened.id.starts_with("t_"));
     assert_eq!(opened.payload, payload);
+    let (msg_id, from, body) = last_body_to(&fake, &did);
+    let opened = desktop
+        .open_one(
+            &desktop.lock(),
+            &Msg {
+                cursor: 1,
+                msg_id,
+                from,
+                body,
+                created_at: Value::Null,
+            },
+            T0,
+        )
+        .ok();
+    let Some(Inbound::Opened(opened)) = opened else {
+        panic!("desktop activity not opened");
+    };
+    assert_eq!(opened.kind, "activity");
+    assert_eq!(opened.payload, payload);
 }
 
 #[test]
-fn send_activity_refuses_desktop_only_targets_and_bad_input() {
+fn send_activity_accepts_desktop_only_targets_and_refuses_bad_input() {
     let (_fake, _c, runner, desktop, mobile, _other) = rooms_world();
     let (did, mid) = (my_id(&desktop), my_id(&mobile));
     let p = json!({"v": 1});
-    let err = runner
+    runner
         .send_activity(&rpc_id("activity"), &p, std::slice::from_ref(&did))
-        .unwrap_err();
-    assert_eq!(err, "there are no other trusted devices to send to");
+        .unwrap();
     let big = json!({"x": "a".repeat(ACTIVITY_MAX_BYTES)});
     assert!(runner
         .send_activity(&rpc_id("activity"), &big, std::slice::from_ref(&mid))

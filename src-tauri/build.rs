@@ -174,6 +174,7 @@ const APP_COMMANDS: &[&str] = &[
   "decisions_mark_task_comment",
   "decisions_skip_task_comment",
   "manager_rooms",
+  "manager_activity_snapshot",
   "manager_history",
   "manager_send",
   "manager_put_blob",

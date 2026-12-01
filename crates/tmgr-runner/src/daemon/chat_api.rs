@@ -553,7 +553,7 @@ impl Runner {
                 let activity = p.get("activity").and_then(Value::as_bool) == Some(true);
                 let mut slot = lock(&conn.chat_rx);
                 let sub = slot.get_or_insert_with(|| chat::ChatSub {
-                    rx: self.chat.subscribe(),
+                    rx: self.chat.subscribe_ordered(),
                     activity: None,
                 });
                 if activity && sub.activity.is_none() {
@@ -575,20 +575,85 @@ impl Runner {
         } else {
             Duration::from_secs(1)
         };
-        while !conn.closed.load(Ordering::SeqCst) {
-            if let Some(a) = &activity {
-                for event in a.take(Duration::ZERO) {
-                    if conn
-                        .write(&ServerMsg::ChatActivity(to_json(&event)))
-                        .is_err()
-                    {
-                        return fail(conn);
-                    }
+        let mut seen_seq: Vec<(tmgr_ipc::chat::RoomRef, u64)> = Vec::new();
+        let record_seq = |seen_seq: &mut Vec<(tmgr_ipc::chat::RoomRef, u64)>,
+                          room: &tmgr_ipc::chat::RoomRef,
+                          seq: u64|
+         -> bool {
+            if seq == 0 {
+                return true;
+            }
+            if let Some(pos) = seen_seq.iter().position(|(r, _)| r == room) {
+                if seen_seq[pos].1 >= seq {
+                    return false;
+                }
+                seen_seq.remove(pos);
+            } else if seen_seq.len() >= 256 {
+                if let Some((min_idx, _)) = seen_seq.iter().enumerate().min_by_key(|(_, (_, s))| *s)
+                {
+                    seen_seq.remove(min_idx);
                 }
             }
+            seen_seq.push((room.clone(), seq));
+            true
+        };
+        let drain_slot = |seen_seq: &mut Vec<(tmgr_ipc::chat::RoomRef, u64)>| -> Result<(), ()> {
+            let Some(a) = &activity else {
+                return Ok(());
+            };
+            for (seq, event) in a.take_with_seq(Duration::ZERO) {
+                if !record_seq(seen_seq, &event.room, seq) {
+                    continue;
+                }
+                if conn
+                    .write(&ServerMsg::ChatActivity(to_json(&event)))
+                    .is_err()
+                {
+                    return Err(());
+                }
+            }
+            Ok(())
+        };
+        let emit_push = |push: tmgr_ipc::chat::ChatPush,
+                         pre: Option<chat::OrderedActivity>,
+                         seen_seq: &mut Vec<(tmgr_ipc::chat::RoomRef, u64)>|
+         -> Result<(), ()> {
+            if let Some(a) = &activity {
+                if let Some((epoch, seq, pre)) = pre {
+                    if a.consent_epoch() == Some(epoch)
+                        && record_seq(seen_seq, &pre.room, seq)
+                        && conn.write(&ServerMsg::ChatActivity(to_json(&pre))).is_err()
+                    {
+                        return Err(());
+                    }
+                } else {
+                    drain_slot(seen_seq)?;
+                }
+            }
+            conn.write(&ServerMsg::Chat(to_json(&push))).map_err(|_| ())
+        };
+        while !conn.closed.load(Ordering::SeqCst) {
+            match rx.try_recv() {
+                Ok((push, pre)) => {
+                    if emit_push(push, pre, &mut seen_seq).is_err() {
+                        return fail(conn);
+                    }
+                    continue;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    let _ = conn.write(&ServerMsg::Closed {
+                        reason: "client too slow".into(),
+                    });
+                    return fail(conn);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+            if drain_slot(&mut seen_seq).is_err() {
+                return fail(conn);
+            }
             match rx.recv_timeout(tick) {
-                Ok(push) => {
-                    if conn.write(&ServerMsg::Chat(to_json(&push))).is_err() {
+                Ok((push, pre)) => {
+                    if emit_push(push, pre, &mut seen_seq).is_err() {
                         return fail(conn);
                     }
                 }
@@ -2044,5 +2109,370 @@ mod tests {
         let (c, _s) = conn("desktop");
         let bad_answer = serde_json::json!({"v": 1, "card_id": "poll_x", "answers": []});
         assert!(call(&rt, &c, chat_method::POLL_ANSWER, bad_answer).is_err());
+    }
+
+    #[test]
+    fn chat_pusher_preserves_per_turn_activity_before_reply_for_lagging_consumer() {
+        use tmgr_ipc::chat::{Author, AuthorKind, MessageKind, CHAT_V};
+        let t = tempfile::tempdir().unwrap();
+        let rt = runner(t.path());
+        rt.chat.set_activity_consent(true);
+        let (c, mut client_stream) = conn("desktop");
+        client_stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let sub = chat::ChatSub {
+            rx: rt.chat.subscribe_ordered(),
+            activity: Some(rt.chat.subscribe_activity()),
+        };
+        let room = rt.chat.session_room("s_abcdefghij");
+        let mk_act = |tool: &str| tmgr_ipc::chat::ChatActivity {
+            v: 1,
+            room: room.clone(),
+            state: tmgr_ipc::chat::ActivityState::Idle,
+            current: None,
+            used: vec![tool.into()],
+            calls: vec![tmgr_ipc::chat::ToolCall {
+                n: 1,
+                name: tool.into(),
+                summary: String::new(),
+                result: None,
+                running: false,
+                error: false,
+            }],
+        };
+        let mk_msg = |body: &str| ChatMessage {
+            v: CHAT_V,
+            id: rt.chat.mint_id(),
+            room: room.clone(),
+            author: Author {
+                kind: AuthorKind::Session,
+                id: "s_abcdefghij".into(),
+                machine: Some(rt.chat.machine().into()),
+                device: None,
+                agent: Some("agy".into()),
+            },
+            ts_ms: now_ms(),
+            kind: MessageKind::Text,
+            body_md: body.into(),
+            attachments: Vec::new(),
+            reply_to: None,
+            decision: None,
+            poll: None,
+            session_meta: None,
+            user_turn: false,
+            mention: None,
+        };
+
+        let act1 = mk_act("read_file");
+        let act2 = mk_act("read_file");
+        let (ep1, seq1) = rt.chat.publish_activity(&act1).unwrap();
+        rt.chat
+            .append_with_activity(mk_msg("First reply."), Some((ep1, seq1, act1)))
+            .unwrap();
+        let (ep2, seq2) = rt.chat.publish_activity(&act2).unwrap();
+        rt.chat
+            .append_with_activity(mk_msg("Second reply."), Some((ep2, seq2, act2)))
+            .unwrap();
+
+        let pusher_rt = rt.clone();
+        let pusher_conn = c.clone();
+        let handle = std::thread::spawn(move || pusher_rt.chat_pusher(&pusher_conn, sub));
+
+        let mut frames = Vec::new();
+        for _ in 0..4 {
+            let Some(tmgr_ipc::frame::Frame::Json(v)) =
+                tmgr_ipc::frame::read_frame(&mut client_stream).unwrap()
+            else {
+                panic!("expected json frame");
+            };
+            let msg: ServerMsg = serde_json::from_value(v).unwrap();
+            frames.push(msg);
+        }
+        c.closed.store(true, Ordering::SeqCst);
+        handle.join().unwrap();
+
+        match (&frames[0], &frames[1], &frames[2], &frames[3]) {
+            (
+                ServerMsg::ChatActivity(a1),
+                ServerMsg::Chat(m1),
+                ServerMsg::ChatActivity(a2),
+                ServerMsg::Chat(m2),
+            ) => {
+                assert_eq!(a1["used"], serde_json::json!(["read_file"]));
+                assert_eq!(m1["message"]["body_md"], "First reply.");
+                assert_eq!(a2["used"], serde_json::json!(["read_file"]));
+                assert_eq!(m2["message"]["body_md"], "Second reply.");
+            }
+            other => panic!("unexpected wire sequence: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn chat_pusher_drops_queued_pre_activity_after_consent_revoke_and_reenable() {
+        use tmgr_ipc::chat::{Author, AuthorKind, MessageKind, CHAT_V};
+        let t = tempfile::tempdir().unwrap();
+        let rt = runner(t.path());
+        rt.chat.set_activity_consent(true);
+        let (c, mut client_stream) = conn("desktop");
+        client_stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let sub = chat::ChatSub {
+            rx: rt.chat.subscribe_ordered(),
+            activity: Some(rt.chat.subscribe_activity()),
+        };
+        let room = rt.chat.session_room("s_abcdefghij");
+        let act = tmgr_ipc::chat::ChatActivity {
+            v: 1,
+            room: room.clone(),
+            state: tmgr_ipc::chat::ActivityState::Idle,
+            current: None,
+            used: vec!["secret_tool".into()],
+            calls: Vec::new(),
+        };
+        let msg = ChatMessage {
+            v: CHAT_V,
+            id: rt.chat.mint_id(),
+            room,
+            author: Author {
+                kind: AuthorKind::Session,
+                id: "s_abcdefghij".into(),
+                machine: Some(rt.chat.machine().into()),
+                device: None,
+                agent: Some("agy".into()),
+            },
+            ts_ms: now_ms(),
+            kind: MessageKind::Text,
+            body_md: "Reply before revoke.".into(),
+            attachments: Vec::new(),
+            reply_to: None,
+            decision: None,
+            poll: None,
+            session_meta: None,
+            user_turn: false,
+            mention: None,
+        };
+
+        let (ep, seq) = rt.chat.publish_activity(&act).unwrap();
+        rt.chat.set_activity_consent(false);
+        rt.chat.set_activity_consent(true);
+        rt.chat
+            .append_with_activity(msg, Some((ep, seq, act)))
+            .unwrap();
+
+        let pusher_rt = rt.clone();
+        let pusher_conn = c.clone();
+        let handle = std::thread::spawn(move || pusher_rt.chat_pusher(&pusher_conn, sub));
+
+        let Some(tmgr_ipc::frame::Frame::Json(v)) =
+            tmgr_ipc::frame::read_frame(&mut client_stream).unwrap()
+        else {
+            panic!("expected json frame");
+        };
+        let frame: ServerMsg = serde_json::from_value(v).unwrap();
+        c.closed.store(true, Ordering::SeqCst);
+        handle.join().unwrap();
+
+        match frame {
+            ServerMsg::Chat(m) => {
+                assert_eq!(m["message"]["body_md"], "Reply before revoke.");
+            }
+            other => panic!("revoked pre_activity must not be emitted: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn chat_pusher_deduplicates_multi_room_and_interleaved_slot_activity() {
+        use tmgr_ipc::chat::{Author, AuthorKind, MessageKind, CHAT_V};
+        let t = tempfile::tempdir().unwrap();
+        let rt = runner(t.path());
+        rt.chat.set_activity_consent(true);
+        let (c, mut client_stream) = conn("desktop");
+        client_stream
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let sub = chat::ChatSub {
+            rx: rt.chat.subscribe_ordered(),
+            activity: Some(rt.chat.subscribe_activity()),
+        };
+        let room_a = rt.chat.session_room("s_aaaaaaaaaa");
+        let room_b = rt.chat.session_room("s_bbbbbbbbbb");
+        let mk_act = |room: &RoomRef, tool: &str| tmgr_ipc::chat::ChatActivity {
+            v: 1,
+            room: room.clone(),
+            state: tmgr_ipc::chat::ActivityState::Idle,
+            current: None,
+            used: vec![tool.into()],
+            calls: Vec::new(),
+        };
+        let mk_msg = |room: &RoomRef, body: &str| ChatMessage {
+            v: CHAT_V,
+            id: rt.chat.mint_id(),
+            room: room.clone(),
+            author: Author {
+                kind: AuthorKind::Session,
+                id: room.session.clone().unwrap(),
+                machine: Some(rt.chat.machine().into()),
+                device: None,
+                agent: Some("agy".into()),
+            },
+            ts_ms: now_ms(),
+            kind: MessageKind::Text,
+            body_md: body.into(),
+            attachments: Vec::new(),
+            reply_to: None,
+            decision: None,
+            poll: None,
+            session_meta: None,
+            user_turn: false,
+            mention: None,
+        };
+
+        let act_a = mk_act(&room_a, "read_file");
+        let (ep_a, seq_a) = rt.chat.publish_activity(&act_a).unwrap();
+        rt.chat
+            .append_with_activity(mk_msg(&room_a, "Reply A"), Some((ep_a, seq_a, act_a)))
+            .unwrap();
+        let act_b = mk_act(&room_b, "edit_file");
+        let (ep_b, seq_b) = rt.chat.publish_activity(&act_b).unwrap();
+        rt.chat
+            .append_with_activity(mk_msg(&room_b, "Reply B"), Some((ep_b, seq_b, act_b)))
+            .unwrap();
+
+        let pusher_rt = rt.clone();
+        let pusher_conn = c.clone();
+        let handle = std::thread::spawn(move || pusher_rt.chat_pusher(&pusher_conn, sub));
+
+        let read_one = |s: &mut UnixStream| -> ServerMsg {
+            let Some(tmgr_ipc::frame::Frame::Json(v)) = tmgr_ipc::frame::read_frame(s).unwrap()
+            else {
+                panic!("expected json frame");
+            };
+            serde_json::from_value(v).unwrap()
+        };
+        let f1 = read_one(&mut client_stream);
+        let f2 = read_one(&mut client_stream);
+        let f3 = read_one(&mut client_stream);
+        let f4 = read_one(&mut client_stream);
+        assert!(matches!(f1, ServerMsg::ChatActivity(_)));
+        assert!(matches!(f2, ServerMsg::Chat(_)));
+        assert!(matches!(f3, ServerMsg::ChatActivity(_)));
+        assert!(matches!(f4, ServerMsg::Chat(_)));
+        assert!(
+            tmgr_ipc::frame::read_frame(&mut client_stream).is_err(),
+            "slot drain must not re-emit room A or room B after replies"
+        );
+
+        let act_c = mk_act(&room_a, "run_command");
+        let (ep_c, seq_c) = rt.chat.publish_activity(&act_c).unwrap();
+        let f5 = read_one(&mut client_stream);
+        assert!(matches!(f5, ServerMsg::ChatActivity(_)));
+        rt.chat
+            .append_with_activity(mk_msg(&room_a, "Reply C"), Some((ep_c, seq_c, act_c)))
+            .unwrap();
+        let f6 = read_one(&mut client_stream);
+        match f6 {
+            ServerMsg::Chat(m) => assert_eq!(m["message"]["body_md"], "Reply C"),
+            other => panic!("interleaved pre_activity must not duplicate slot emit: {other:?}"),
+        }
+
+        c.closed.store(true, Ordering::SeqCst);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn chat_pusher_evicts_smallest_activity_seq_across_257_rooms() {
+        use tmgr_ipc::chat::{Author, AuthorKind, MessageKind, CHAT_V};
+        let t = tempfile::tempdir().unwrap();
+        let rt = runner(t.path());
+        rt.chat.set_activity_consent(true);
+        let (c, mut client_stream) = conn("desktop");
+        client_stream
+            .set_read_timeout(Some(Duration::from_millis(400)))
+            .unwrap();
+        let sub = chat::ChatSub {
+            rx: rt.chat.subscribe_ordered(),
+            activity: Some(rt.chat.subscribe_activity()),
+        };
+        let mk_act = |room: &RoomRef| tmgr_ipc::chat::ChatActivity {
+            v: 1,
+            room: room.clone(),
+            state: tmgr_ipc::chat::ActivityState::Idle,
+            current: None,
+            used: vec!["read_file".into()],
+            calls: Vec::new(),
+        };
+        let mk_msg = |room: &RoomRef, body: &str| ChatMessage {
+            v: CHAT_V,
+            id: rt.chat.mint_id(),
+            room: room.clone(),
+            author: Author {
+                kind: AuthorKind::Session,
+                id: room.session.clone().unwrap(),
+                machine: Some(rt.chat.machine().into()),
+                device: None,
+                agent: Some("agy".into()),
+            },
+            ts_ms: now_ms(),
+            kind: MessageKind::Text,
+            body_md: body.into(),
+            attachments: Vec::new(),
+            reply_to: None,
+            decision: None,
+            poll: None,
+            session_meta: None,
+            user_turn: false,
+            mention: None,
+        };
+
+        let mut published = Vec::with_capacity(256);
+        for i in 0..256 {
+            let room = rt.chat.session_room(&format!("s_{i:010}"));
+            let act = mk_act(&room);
+            let (ep, seq) = rt.chat.publish_activity(&act).unwrap();
+            published.push((room, ep, seq, act));
+        }
+
+        let pusher_rt = rt.clone();
+        let pusher_conn = c.clone();
+        let handle = std::thread::spawn(move || pusher_rt.chat_pusher(&pusher_conn, sub));
+
+        let reader = std::thread::spawn(move || {
+            let mut chats = 0usize;
+            let mut activities = 0usize;
+            while let Ok(Some(tmgr_ipc::frame::Frame::Json(v))) =
+                tmgr_ipc::frame::read_frame(&mut client_stream)
+            {
+                match serde_json::from_value::<ServerMsg>(v).unwrap() {
+                    ServerMsg::Chat(_) => chats += 1,
+                    ServerMsg::ChatActivity(_) => activities += 1,
+                    other => panic!("unexpected frame: {other:?}"),
+                }
+            }
+            (chats, activities)
+        });
+
+        for (room, ep, seq, act) in published.into_iter().rev() {
+            rt.chat
+                .append_with_activity(mk_msg(&room, "reply"), Some((ep, seq, act)))
+                .unwrap();
+        }
+        let room_257 = rt.chat.session_room("s_0000000256");
+        let act_257 = mk_act(&room_257);
+        let (ep_257, seq_257) = rt.chat.publish_activity(&act_257).unwrap();
+        rt.chat
+            .append_with_activity(
+                mk_msg(&room_257, "reply 257"),
+                Some((ep_257, seq_257, act_257)),
+            )
+            .unwrap();
+
+        let (chats, activities) = reader.join().unwrap();
+        assert_eq!(chats, 257);
+        assert_eq!(activities, 257);
+
+        c.closed.store(true, Ordering::SeqCst);
+        handle.join().unwrap();
     }
 }

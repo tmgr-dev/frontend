@@ -11,22 +11,86 @@ pub mod relay;
 pub mod remote_policy;
 pub mod tts;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
+use tmgr_ipc::chat::{ActivityState, ChatActivity};
 
 use backend::{ChatMessage, HistoryParams, ManagerBackend, RoomInfo, RoomRef, SearchParams, SendParams, SlashCommand, StopOutcome, StubBackend};
 
 pub const LABEL: &str = "manager";
 pub const TRAY_ID: &str = "manager";
 pub const TITLE: &str = "Manager";
+const MAX_CACHED_ACTIVITY: usize = 256;
+const REMOTE_ACTIVITY_TTL: Duration = Duration::from_secs(150);
+
+struct CachedActivity {
+  event: ChatActivity,
+  remote: bool,
+  updated_at: Instant,
+}
+
+#[derive(Default)]
+pub(crate) struct ActivityCache {
+  entries: Mutex<Vec<CachedActivity>>,
+}
+
+impl ActivityCache {
+  fn record(&self, event: &ChatActivity, remote: bool) {
+    self.record_at(event, remote, Instant::now());
+  }
+
+  fn record_at(&self, event: &ChatActivity, remote: bool, now: Instant) {
+    let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+    entries.retain(|entry| entry.event.room != event.room);
+    if event.state == ActivityState::Working {
+      if entries.len() >= MAX_CACHED_ACTIVITY {
+        entries.remove(0);
+      }
+      entries.push(CachedActivity { event: event.clone(), remote, updated_at: now });
+    }
+  }
+
+  fn clear_source(&self, remote: bool) -> Vec<ChatActivity> {
+    let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cleared = Vec::new();
+    entries.retain(|entry| {
+      if entry.remote == remote {
+        cleared.push(ChatActivity {
+          v: 1,
+          room: entry.event.room.clone(),
+          state: ActivityState::Idle,
+          current: None,
+          used: Vec::new(),
+          calls: Vec::new(),
+        });
+        false
+      } else {
+        true
+      }
+    });
+    cleared
+  }
+
+  fn snapshot(&self) -> Vec<ChatActivity> {
+    self.snapshot_at(Instant::now())
+  }
+
+  fn snapshot_at(&self, now: Instant) -> Vec<ChatActivity> {
+    let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+    entries.retain(|entry| !entry.remote || now.saturating_duration_since(entry.updated_at) <= REMOTE_ACTIVITY_TTL);
+    entries.iter().map(|entry| entry.event.clone()).collect()
+  }
+}
 
 pub struct ManagerState {
   backend: Arc<dyn ManagerBackend>,
   relay: Arc<dyn relay::port::RelayPort>,
   switch: Arc<relay::switch::SwitchRelay>,
   presence: Option<Arc<presence::Presence>>,
+  activity: Arc<ActivityCache>,
 }
 
 fn backend_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<dyn ManagerBackend>, String> {
@@ -81,21 +145,31 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
   let data_dir = app.path().app_data_dir().map_err(|e| log::warn!("[chat-relay] no app data dir, the chat stays in the keychain: {e}")).ok();
   let switch = Arc::new(relay::switch::SwitchRelay::new(RELAY_ENABLED, relay::switch::vault_builder(presence.clone(), data_dir), machine));
   let relay: Arc<dyn relay::port::RelayPort> = switch.clone();
+  let activity = Arc::new(ActivityCache::default());
   let backend: Arc<dyn ManagerBackend> = match (app.try_state::<crate::runner::Runner>(), runner) {
     (Some(runner), Some(local)) => {
       let handle = app.clone();
       let resync_handle = app.clone();
       let activity_handle = app.clone();
+      let disconnect_handle = app.clone();
+      let local_cache = activity.clone();
+      let disconnect_cache = activity.clone();
       bridge::spawn(
         Arc::new(bridge::RunnerSource(runner.inner().clone())),
         move |message| {
           let _ = tauri::Emitter::emit_to(&handle, LABEL, "manager://message", message);
         },
         move |event| {
+          local_cache.record(&event, false);
           let _ = tauri::Emitter::emit_to(&activity_handle, LABEL, "manager://activity", event);
         },
         move || {
           let _ = tauri::Emitter::emit_to(&resync_handle, LABEL, "manager://resync", ());
+        },
+        move || {
+          for cleared in disconnect_cache.clear_source(false) {
+            let _ = tauri::Emitter::emit_to(&disconnect_handle, LABEL, "manager://activity", cleared);
+          }
         },
       );
       Arc::new(composite::CompositeBackend::new(local, relay.clone()))
@@ -106,6 +180,8 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
     let handle = app.clone();
     let trust_handle = app.clone();
     let receipt_handle = app.clone();
+    let remote_activity_handle = app.clone();
+    let remote_cache = activity.clone();
     let visible_handle = app.clone();
     relay::switch::spawn_poll(
       &switch,
@@ -115,11 +191,15 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
       move |receipt| {
         let _ = tauri::Emitter::emit_to(&receipt_handle, LABEL, "manager://receipt", receipt);
       },
+      move |event| {
+        remote_cache.record(&event, true);
+        let _ = tauri::Emitter::emit_to(&remote_activity_handle, LABEL, "manager://activity", event);
+      },
       move || trust_changed(&trust_handle),
       move || manager_window_visible(&visible_handle),
     );
   }
-  app.manage(ManagerState { backend, relay, switch, presence });
+  app.manage(ManagerState { backend, relay, switch, presence, activity });
 }
 
 #[cfg(target_os = "macos")]
@@ -194,6 +274,14 @@ pub async fn manager_set_relay_auth<R: Runtime>(app: AppHandle<R>, token: String
   Ok(())
 }
 
+fn clear_remote_activity<R: Runtime>(app: &AppHandle<R>) {
+  if let Some(state) = app.try_state::<ManagerState>() {
+    for cleared in state.activity.clear_source(true) {
+      let _ = tauri::Emitter::emit_to(app, LABEL, "manager://activity", cleared);
+    }
+  }
+}
+
 #[tauri::command]
 pub async fn manager_clear_relay_auth<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
   let switch = switch_of(&app)?;
@@ -202,8 +290,14 @@ pub async fn manager_clear_relay_auth<R: Runtime>(app: AppHandle<R>) -> Result<(
     Ok(())
   })
   .await?;
+  clear_remote_activity(&app);
   trust_changed(&app);
   Ok(())
+}
+
+#[tauri::command]
+pub async fn manager_activity_snapshot<R: Runtime>(app: AppHandle<R>) -> Result<Vec<ChatActivity>, String> {
+  Ok(app.try_state::<ManagerState>().map(|m| m.activity.snapshot()).unwrap_or_default())
 }
 
 #[tauri::command]
@@ -373,6 +467,7 @@ pub async fn manager_revoke<R: Runtime>(app: AppHandle<R>, device_id: String) ->
 pub async fn manager_reset_identity<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
   let relay = relay_of(&app)?;
   blocking(move || relay.reset_identity()).await?;
+  clear_remote_activity(&app);
   trust_changed(&app);
   Ok(())
 }
@@ -621,5 +716,45 @@ mod tests {
     assert!(!valid_card_id("0123456789abcdef0123456789abcdef"));
     assert!(!valid_card_id("card_0123456789abcdef0123456789abcdeg"));
     assert!(!valid_card_id(""));
+  }
+
+  fn working_event(machine: &str, session: &str, current: &str) -> super::ChatActivity {
+    super::ChatActivity {
+      v: 1,
+      room: tmgr_ipc::chat::RoomRef { kind: tmgr_ipc::chat::RoomKind::Session, machine: machine.into(), session: Some(session.into()) },
+      state: super::ActivityState::Working,
+      current: Some(current.into()),
+      used: vec![current.into()],
+      calls: Vec::new(),
+    }
+  }
+
+  #[test]
+  fn activity_cache_retains_only_working_expires_remote_and_clears_by_source() {
+    let cache = super::ActivityCache::default();
+    let t0 = std::time::Instant::now();
+    let local = working_event("mx_local", "s_1", "run_command");
+    let remote = working_event("mx_remote", "s_2", "read_file");
+    cache.record_at(&local, false, t0);
+    cache.record_at(&remote, true, t0);
+    assert_eq!(cache.snapshot_at(t0).len(), 2);
+
+    let idle_local = super::ChatActivity { state: super::ActivityState::Idle, current: None, ..local.clone() };
+    cache.record_at(&idle_local, false, t0);
+    let snap = cache.snapshot_at(t0);
+    assert_eq!(snap.len(), 1);
+    assert_eq!(snap[0].room.machine, "mx_remote");
+
+    cache.record_at(&local, false, t0);
+    let after_ttl = t0 + super::REMOTE_ACTIVITY_TTL + std::time::Duration::from_secs(1);
+    let snap = cache.snapshot_at(after_ttl);
+    assert_eq!(snap.len(), 1);
+    assert_eq!(snap[0].room.machine, "mx_local");
+
+    let cleared = cache.clear_source(false);
+    assert_eq!(cleared.len(), 1);
+    assert_eq!(cleared[0].state, super::ActivityState::Idle);
+    assert_eq!(cleared[0].room, local.room);
+    assert!(cache.snapshot_at(after_ttl).is_empty());
   }
 }

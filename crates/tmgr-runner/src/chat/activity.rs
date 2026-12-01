@@ -1,5 +1,5 @@
 use super::lock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tmgr_ipc::chat::{ActivityState, ChatActivity, RoomRef};
@@ -22,47 +22,47 @@ fn carries_nothing(e: &ChatActivity) -> bool {
 }
 
 pub(super) struct Slot {
-    latest: Mutex<Vec<ChatActivity>>,
+    latest: Mutex<Vec<(u64, ChatActivity)>>,
     wake: Condvar,
-    on: Arc<AtomicBool>,
+    consent: Arc<AtomicU64>,
 }
 
 impl Slot {
-    pub(super) fn new(on: Arc<AtomicBool>) -> Slot {
+    pub(super) fn new(consent: Arc<AtomicU64>) -> Slot {
         Slot {
             latest: Mutex::new(Vec::new()),
             wake: Condvar::new(),
-            on,
+            consent,
         }
     }
 
-    pub(super) fn put(&self, event: &ChatActivity) {
-        if !self.on.load(Ordering::SeqCst) {
+    pub(super) fn put(&self, seq: u64, event: &ChatActivity) {
+        if self.consent.load(Ordering::SeqCst) & 1 == 0 {
             return;
         }
-        self.store(event);
+        self.store(seq, event);
     }
 
     pub(super) fn put_blank_idle(&self, room: &RoomRef) {
-        self.store(&blank_idle(room));
+        self.store(0, &blank_idle(room));
     }
 
-    fn store(&self, event: &ChatActivity) {
+    fn store(&self, seq: u64, event: &ChatActivity) {
         let mut latest = lock(&self.latest);
-        latest.retain(|e| e.room != event.room);
+        latest.retain(|(_, e)| e.room != event.room);
         if latest.len() >= MAX_ROOMS {
             latest.remove(0);
         }
-        latest.push(event.clone());
+        latest.push((seq, event.clone()));
         self.wake.notify_one();
     }
 
     pub(super) fn clear(&self) {
-        lock(&self.latest).retain(carries_nothing);
+        lock(&self.latest).retain(|(_, e)| carries_nothing(e));
     }
 
     pub(super) fn forget(&self, room: &RoomRef) {
-        lock(&self.latest).retain(|e| e.room != *room);
+        lock(&self.latest).retain(|(_, e)| e.room != *room);
     }
 }
 
@@ -70,10 +70,22 @@ pub struct ActivityRx(pub(super) Arc<Slot>);
 
 impl ActivityRx {
     pub fn consented(&self) -> bool {
-        self.0.on.load(Ordering::SeqCst)
+        self.0.consent.load(Ordering::SeqCst) & 1 == 1
+    }
+
+    pub fn consent_epoch(&self) -> Option<u64> {
+        let v = self.0.consent.load(Ordering::SeqCst);
+        (v & 1 == 1).then_some(v)
     }
 
     pub fn take(&self, wait: Duration) -> Vec<ChatActivity> {
+        self.take_with_seq(wait)
+            .into_iter()
+            .map(|(_, e)| e)
+            .collect()
+    }
+
+    pub(crate) fn take_with_seq(&self, wait: Duration) -> Vec<(u64, ChatActivity)> {
         let mut latest = lock(&self.0.latest);
         if latest.is_empty() && !wait.is_zero() {
             latest = self
@@ -84,8 +96,8 @@ impl ActivityRx {
                 .0;
         }
         let mut taken = std::mem::take(&mut *latest);
-        if !self.0.on.load(Ordering::SeqCst) {
-            taken.retain(carries_nothing);
+        if self.0.consent.load(Ordering::SeqCst) & 1 == 0 {
+            taken.retain(|(_, e)| carries_nothing(e));
         }
         taken
     }

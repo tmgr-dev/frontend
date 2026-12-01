@@ -35,6 +35,8 @@ pub struct RoomsIndex {
   #[serde(default)]
   pub followers: Vec<String>,
   pub rooms: Vec<IndexRoom>,
+  #[serde(default)]
+  pub activity: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
