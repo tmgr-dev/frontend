@@ -1537,8 +1537,12 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     let sender_trusted = c.st.trusted.iter().any(|d| d.id == opened.from);
     let mut stored = None;
     match opened.kind.as_str() {
-      "secret_cap" if sender_trusted && c.st.joined => {
-        if c.st.kind_of_trusted(&opened.from) != Some("runner") || !valid_cap_id(&opened.id) {
+      "secret_cap"
+        if opened.trusted
+          && c.st.trusted.iter().any(|d| d.id == opened.from && d.fp == opened.from_fp)
+          && c.st.joined =>
+      {
+        if c.st.kind_of(&opened.from, &opened.from_fp) != Some("runner") || !valid_cap_id(&opened.id) {
           c.drop_reason = Some("secret capability sender is not a runner");
           return None;
         }

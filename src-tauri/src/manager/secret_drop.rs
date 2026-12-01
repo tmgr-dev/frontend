@@ -85,6 +85,12 @@ pub struct SecretCapWire {
     pub expires_at_ms: u64,
 }
 
+impl Drop for SecretCapWire {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.url);
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct SavedSecretCap {
     pub card_id: String,
@@ -94,6 +100,14 @@ pub struct SavedSecretCap {
     pub sender_fp: String,
     pub expires_at_ms: u64,
     pub state: SecretCapState,
+}
+
+impl Drop for SavedSecretCap {
+    fn drop(&mut self) {
+        if let Some(url) = self.url.as_mut() {
+            zeroize::Zeroize::zeroize(url);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,17 +333,19 @@ impl SecretCapStore {
             return Err("invalid secret capability".into());
         }
         let item = SavedSecretCap {
-            card_id: cap.card_id,
-            room: cap.room,
-            url: Some(cap.url),
+            card_id: cap.card_id.clone(),
+            room: cap.room.clone(),
+            url: Some(cap.url.clone()),
             sender_device: sender_device.to_owned(),
             sender_fp: sender_fp.to_owned(),
             expires_at_ms: cap.expires_at_ms,
             state: SecretCapState::Ready,
         };
+        drop(cap);
         let key = entry(scope_fp, &item.card_id)?;
         let already_stored = match key.get_password() {
             Ok(existing) => {
+                let existing = Zeroizing::new(existing);
                 let old: SavedSecretCap = serde_json::from_str(&existing)
                     .map_err(|_| "secret credential is unreadable")?;
                 if old.card_id == item.card_id
@@ -349,8 +365,9 @@ impl SecretCapStore {
         };
         let added = reserve_cap_slot(scope_fp, &item.card_id, item.expires_at_ms)?;
         if already_stored { return Ok(()); }
-        let value =
-            serde_json::to_string(&item).map_err(|_| "secret credential could not be encoded")?;
+        let value = Zeroizing::new(
+            serde_json::to_string(&item).map_err(|_| "secret credential could not be encoded")?,
+        );
         if key.set_password(&value).is_err() {
             if added {
                 rollback_cap_slot(scope_fp, &item.card_id, item.expires_at_ms)?;
@@ -362,7 +379,7 @@ impl SecretCapStore {
 
     pub fn get(scope_fp: &str, card_id: &str) -> Result<Option<SavedSecretCap>, String> {
         let value = match entry(scope_fp, card_id)?.get_password() {
-            Ok(value) => value,
+            Ok(value) => Zeroizing::new(value),
             Err(keyring::Error::NoEntry) => return Ok(None),
             Err(_) => return Err("secret credential store unavailable".into()),
         };
@@ -578,7 +595,7 @@ pub async fn manager_secret_drop_reveal<R: Runtime>(
             .trust_state()?
             .self_fp
             .ok_or_else(|| "chat is not paired".to_owned())?;
-        let cap = SecretCapStore::get(&scope, &card_id)?
+        let mut cap = SecretCapStore::get(&scope, &card_id)?
             .ok_or_else(|| "secret capability is not ready".to_owned())?;
         if cap.state != SecretCapState::Ready
             || !cap_matches_card(&cap, &card)
@@ -614,18 +631,21 @@ pub async fn manager_secret_drop_reveal<R: Runtime>(
             tempfile::NamedTempFile::new_in(dir).map_err(|_| "save folder is not writable")?;
         }
         super::presence::confirm_secret_reveal()?;
-        let url = cap
-            .url
-            .ok_or_else(|| "secret capability is not ready".to_owned())?;
+        let url = Zeroizing::new(
+            cap.url
+                .take()
+                .ok_or_else(|| "secret capability is not ready".to_owned())?,
+        );
         // Clear the stored bearer before the destructive POST. A timeout must not trigger a retry.
         SecretCapStore::mark(&scope, &card_id, SecretCapState::Uncertain)?;
         match read_once(&url) {
             Ok(OpenedSecret::Text(text)) if !is_file => {
                 let _ = SecretCapStore::mark(&scope, &card_id, SecretCapState::Opened);
-                Ok(SecretDropReveal::Text { text })
+                Ok(SecretDropReveal::Text {
+                    text: text.as_str().to_owned(),
+                })
             }
             Ok(OpenedSecret::File { name, bytes, .. }) if is_file => {
-                let bytes = Zeroizing::new(bytes);
                 match write_revealed_file(folder.as_ref().unwrap(), &name, &bytes) {
                     Ok(saved_path) => {
                         let _ = SecretCapStore::mark(&scope, &card_id, SecretCapState::Opened);

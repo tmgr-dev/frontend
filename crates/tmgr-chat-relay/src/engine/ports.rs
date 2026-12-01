@@ -82,13 +82,16 @@ pub trait ChatSink: Send + Sync {
     }
 
     /// The capability must be persisted only in a device-protected vault, never chat history.
+    /// Default drops unsupported capabilities so older sinks do not stall their relay cursor;
+    /// vault-capable sinks override this and return Err on transient vault failures to keep
+    /// the packet unacked.
     fn deliver_secret_cap(
         &self,
         _from_device: &str,
         _from_fp: &str,
         _cap: SecretCap,
     ) -> Result<(), String> {
-        Err("secret capabilities are not supported on this device".into())
+        Ok(())
     }
 
     fn dropped(&self, _reason: &'static str) {}

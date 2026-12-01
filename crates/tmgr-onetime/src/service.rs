@@ -19,6 +19,7 @@ fn client() -> Result<Client, OneTimeError> {
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(60))
         .redirect(Policy::none())
+        .retry(reqwest::retry::never())
         .build()
         .map_err(|_| OneTimeError::ServiceRejected)
 }
@@ -129,7 +130,7 @@ pub fn save_file(path: &Path) -> Result<SecretLink, OneTimeError> {
     let random_key = protocol::fresh_random_key()?;
     let key = protocol::derive(&random_key)?;
     let crypted = protocol::encrypt_file(&key.aes, name, "application/octet-stream", &bytes)?;
-    let boundary = format!("tmgr{}", protocol::fresh_random_key()?);
+    let boundary = format!("tmgr{}", *protocol::fresh_random_key()?);
     let mut body = Vec::with_capacity(crypted.len() + 1024);
     for (field, value) in [
         ("readTokenHash", key.read_token_hash.as_str()),
@@ -251,7 +252,7 @@ mod tests {
         let OpenedSecret::Text(text) = opened else {
             panic!("expected a text secret")
         };
-        assert_eq!(text, "TMGR Secret Drop harmless protocol test");
+        assert_eq!(text.as_str(), "TMGR Secret Drop harmless protocol test");
         assert!(matches!(
             read_once(link.expose()),
             Err(OneTimeError::ConsumedOrExpired)
@@ -276,7 +277,7 @@ mod tests {
             format!("tmgr-secret-drop-benign-{}.txt", std::process::id())
         );
         assert_eq!(mime, "application/octet-stream");
-        assert_eq!(bytes, b"TMGR Secret Drop harmless file test");
+        assert_eq!(bytes.as_slice(), b"TMGR Secret Drop harmless file test");
         assert!(matches!(
             read_once(link.expose()),
             Err(OneTimeError::ConsumedOrExpired)
