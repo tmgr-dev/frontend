@@ -35,6 +35,7 @@
 						"
 						@reply="$emit('reply', $event)"
 						@copy="$emit('copy', $event)"
+						@expand="$emit('expand', $event)"
 						@quote-selection="quoteSelected(row.message)"
 						@copy-selection="copySelected(row.message)"
 						@cancel-queued="$emit('cancel-queued', $event)"
@@ -174,6 +175,7 @@
 		emits: [
 			'reply',
 			'copy',
+			'expand',
 			'quote-selection',
 			'cancel-queued',
 			'retry',

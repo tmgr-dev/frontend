@@ -16,7 +16,7 @@
 				</div>
 				<SecretDropCard v-if="message.secret_drop" :message="message" />
 				<template v-else>
-					<Attachments :items="message.attachments" />
+					<MessageAttachments :items="message.attachments" />
 					<div v-if="html" class="txt" v-html="html" @click="onBodyClick"></div>
 					<div v-else class="txt plain">{{ message.body_md }}</div>
 				</template>
@@ -58,6 +58,55 @@
 							: $t('manager.messages.delivery.retry')
 					}}
 				</button>
+				<div class="macts">
+					<button
+						v-if="selectedText"
+						type="button"
+						class="selection-action"
+						:aria-label="$t('manager.messages.copySelection')"
+						:title="$t('manager.messages.copySelection')"
+						@mousedown.prevent
+						@click="$emit('copy-selection')"
+					>
+						{{ $t('manager.messages.copySelection') }}
+					</button>
+					<button
+						v-if="selectedText"
+						type="button"
+						class="selection-action"
+						:aria-label="$t('manager.messages.quoteSelection')"
+						:title="$t('manager.messages.quoteSelection')"
+						@mousedown.prevent
+						@click="$emit('quote-selection')"
+					>
+						{{ $t('manager.messages.quoteSelection') }}
+					</button>
+					<button
+						type="button"
+						:aria-label="$t('manager.messages.copy')"
+						:title="$t('manager.messages.copy')"
+						@click="$emit('copy', message.body_md)"
+					>
+						<Icon name="copy" />
+					</button>
+					<button
+						v-if="canExpand"
+						type="button"
+						:aria-label="$t('manager.messages.expand')"
+						:title="$t('manager.messages.expand')"
+						@click="$emit('expand', message)"
+					>
+						<Icon name="expand" />
+					</button>
+					<button
+						type="button"
+						:aria-label="$t('manager.messages.reply')"
+						:title="$t('manager.messages.reply')"
+						@click="$emit('reply', message)"
+					>
+						<Icon name="reply" />
+					</button>
+				</div>
 			</div>
 		</div>
 		<div v-else :class="['msg', 'mgr', { grouped }]">
@@ -77,7 +126,7 @@
 					<slot v-if="isDecision" name="decision" :message="message"></slot>
 					<SecretDropCard v-else-if="message.secret_drop" :message="message" />
 					<template v-else>
-						<Attachments :items="message.attachments" />
+						<MessageAttachments :items="message.attachments" />
 						<div
 							v-if="html"
 							class="txt"
@@ -89,6 +138,65 @@
 				</div>
 				<div class="meta">
 					<time :datetime="isoTime" :title="fullTime">{{ clock }}</time>
+					<div class="macts">
+						<button
+							v-if="canSpeak"
+							type="button"
+							:aria-pressed="speaking ? 'true' : 'false'"
+							:aria-label="speakLabel"
+							:title="speakTitle"
+							@click="onSpeak"
+						>
+							<Icon :name="speaking ? 'stop' : 'speak'" />
+						</button>
+						<button
+							v-if="selectedText"
+							type="button"
+							class="selection-action"
+							:aria-label="$t('manager.messages.copySelection')"
+							:title="$t('manager.messages.copySelection')"
+							@mousedown.prevent
+							@click="$emit('copy-selection')"
+						>
+							{{ $t('manager.messages.copySelection') }}
+						</button>
+						<button
+							v-if="selectedText"
+							type="button"
+							class="selection-action"
+							:aria-label="$t('manager.messages.quoteSelection')"
+							:title="$t('manager.messages.quoteSelection')"
+							@mousedown.prevent
+							@click="$emit('quote-selection')"
+						>
+							{{ $t('manager.messages.quoteSelection') }}
+						</button>
+						<button
+							type="button"
+							:aria-label="$t('manager.messages.copy')"
+							:title="$t('manager.messages.copy')"
+							@click="$emit('copy', message.body_md)"
+						>
+							<Icon name="copy" />
+						</button>
+						<button
+							v-if="canExpand"
+							type="button"
+							:aria-label="$t('manager.messages.expand')"
+							:title="$t('manager.messages.expand')"
+							@click="$emit('expand', message)"
+						>
+							<Icon name="expand" />
+						</button>
+						<button
+							type="button"
+							:aria-label="$t('manager.messages.reply')"
+							:title="$t('manager.messages.reply')"
+							@click="$emit('reply', message)"
+						>
+							<Icon name="reply" />
+						</button>
+					</div>
 				</div>
 				<details v-if="tools?.length" class="tools">
 					<summary>
@@ -130,61 +238,11 @@
 				</div>
 			</div>
 		</div>
-		<div class="macts">
-			<button
-				v-if="canSpeak"
-				type="button"
-				:aria-pressed="speaking ? 'true' : 'false'"
-				:aria-label="speakLabel"
-				:title="speakTitle"
-				@click="onSpeak"
-			>
-				<Icon :name="speaking ? 'stop' : 'speak'" />
-			</button>
-			<button
-				v-if="selectedText"
-				type="button"
-				class="selection-action"
-				:aria-label="$t('manager.messages.copySelection')"
-				:title="$t('manager.messages.copySelection')"
-				@mousedown.prevent
-				@click="$emit('copy-selection')"
-			>
-				{{ $t('manager.messages.copySelection') }}
-			</button>
-			<button
-				v-if="selectedText"
-				type="button"
-				class="selection-action"
-				:aria-label="$t('manager.messages.quoteSelection')"
-				:title="$t('manager.messages.quoteSelection')"
-				@mousedown.prevent
-				@click="$emit('quote-selection')"
-			>
-				{{ $t('manager.messages.quoteSelection') }}
-			</button>
-			<button
-				type="button"
-				:aria-label="$t('manager.messages.copy')"
-				:title="$t('manager.messages.copy')"
-				@click="$emit('copy', message.body_md)"
-			>
-				<Icon name="copy" />
-			</button>
-			<button
-				type="button"
-				:aria-label="$t('manager.messages.reply')"
-				:title="$t('manager.messages.reply')"
-				@click="$emit('reply', message)"
-			>
-				<Icon name="reply" />
-			</button>
-		</div>
 	</div>
 </template>
 
 <script lang="ts">
-	import { defineComponent, h, type PropType } from 'vue';
+	import { defineComponent, type PropType } from 'vue';
 	import { managerOpenExternalUrl } from '../api';
 	import {
 		canRetry,
@@ -205,42 +263,28 @@
 	import { prepareSpeech } from '../tts/prepareText';
 	import { speaker } from '../tts/speaker';
 	import { voicePacks } from '../tts/voicePack';
-	import type { Attachment, ChatMessage, ToolCall } from '../types';
+	import type { ChatMessage, ToolCall } from '../types';
 	import Avatar from './Avatar.vue';
 	import Icon from './Icon.vue';
+	import MessageAttachments from './MessageAttachments.vue';
 	import SecretDropCard from './SecretDropCard.vue';
 	import ToolCallList from './ToolCallList.vue';
 	import {
 		authorLabel,
 		formatClock,
-		formatSize,
 		isOwnerMessage,
 		truncate,
 	} from './viewHelpers';
 
-	const Attachments = defineComponent({
-		name: 'ManagerAttachments',
-		props: {
-			items: { type: Array as PropType<Attachment[]>, default: undefined },
-		},
-		render() {
-			if (!this.items?.length) return null;
-			return h(
-				'div',
-				{ class: 'atts' },
-				this.items.map((a) =>
-					h('div', { class: 'file', key: a.sha256 || a.name }, [
-						h('span', { class: 'fi' }, [h(Icon, { name: 'file' })]),
-						h('div', [h('b', a.name), h('small', formatSize(a.size))]),
-					]),
-				),
-			);
-		},
-	});
-
 	export default defineComponent({
 		name: 'ManagerMessageBubble',
-		components: { Attachments, Avatar, Icon, SecretDropCard, ToolCallList },
+		components: {
+			Avatar,
+			Icon,
+			MessageAttachments,
+			SecretDropCard,
+			ToolCallList,
+		},
 		props: {
 			selectedText: { type: String, default: '' },
 			message: { type: Object as PropType<ChatMessage>, required: true },
@@ -258,6 +302,7 @@
 		emits: [
 			'reply',
 			'copy',
+			'expand',
 			'copy-selection',
 			'quote-selection',
 			'cancel-queued',
@@ -361,6 +406,14 @@
 					minute: '2-digit',
 					second: '2-digit',
 				});
+			},
+			canExpand(): boolean {
+				return (
+					!this.isDecision &&
+					!this.message.secret_drop &&
+					(this.message.body_md.trim().length > 0 ||
+						(this.message.attachments?.length ?? 0) > 0)
+				);
 			},
 			canSpeak(): boolean {
 				return (

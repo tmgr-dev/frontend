@@ -177,6 +177,9 @@ export const ICONS: Record<
 	copy: {
 		body: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>',
 	},
+	expand: {
+		body: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
+	},
 	reply: {
 		body: '<path d="M10 8L4 13l6 5v-3.5c5 0 8 1 10 4-.5-5-3.5-8.5-10-8.5z"/>',
 	},

@@ -118,6 +118,7 @@
 					"
 					@reply="store.setReply"
 					@copy="copy"
+					@expand="openReader"
 					@quote-selection="store.quoteSelection"
 					:room-key="store.activeKey ?? ''"
 					:shown-rooms="store.shownRooms"
@@ -379,6 +380,13 @@
 			@enter-code="trust.openEnterCode()"
 			@close="trust.closePanel()"
 		/>
+		<MessageReaderDialog
+			v-else-if="expandedMessage"
+			:message="expandedMessage"
+			:html="bodyHtml[expandedMessage.id]"
+			@copy="copy"
+			@close="closeReader"
+		/>
 	</div>
 </template>
 
@@ -397,6 +405,7 @@
 	import MentionConfirmDialog from './components/MentionConfirmDialog.vue';
 	import MentionMenu from './components/MentionMenu.vue';
 	import MessageList from './components/MessageList.vue';
+	import MessageReaderDialog from './components/MessageReaderDialog.vue';
 	import NewSessionDialog from './components/NewSessionDialog.vue';
 	import PermitCard from './components/PermitCard.vue';
 	import PollCard from './components/PollCard.vue';
@@ -439,7 +448,7 @@
 	import { useManagerStore } from './store';
 	import { useTrustStore } from './trustStore';
 	import { externalVoice } from './tts/externalVoice';
-	import { roomKey, type RoomRef } from './types';
+	import { roomKey, type ChatMessage, type RoomRef } from './types';
 
 	export default defineComponent({
 		name: 'ManagerApp',
@@ -464,6 +473,7 @@
 			MentionConfirmDialog,
 			MentionMenu,
 			MessageList,
+			MessageReaderDialog,
 			NewSessionDialog,
 			ResetIdentityDialog,
 			RunnerAddedNotice,
@@ -613,6 +623,12 @@
 					this.messages.map((m) => [m.id, renderBody(m.body_md)]),
 				);
 			},
+			expandedMessage(): ChatMessage | null {
+				if (!this.expandedMessageId) return null;
+				return (
+					this.messages.find((m) => m.id === this.expandedMessageId) ?? null
+				);
+			},
 			roomTitles(): Record<string, string> {
 				return Object.fromEntries(
 					this.store.rooms.map((r) => [roomKey(r.room), r.title]),
@@ -628,7 +644,13 @@
 				stopWatch: null as (() => void) | null,
 				stopMachines: null as (() => void) | null,
 				resetSeen: loadResetSeen(),
+				expandedMessageId: null as string | null,
 			};
+		},
+		watch: {
+			'store.activeKey'() {
+				this.expandedMessageId = null;
+			},
 		},
 		mounted() {
 			void this.store.init();
@@ -769,6 +791,12 @@
 			},
 			copy(text: string) {
 				void copyText(text);
+			},
+			openReader(message: ChatMessage) {
+				this.expandedMessageId = message.id;
+			},
+			closeReader() {
+				this.expandedMessageId = null;
 			},
 			pick() {
 				(this.$refs.file as HTMLInputElement).click();

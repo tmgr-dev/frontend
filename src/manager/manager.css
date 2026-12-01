@@ -427,7 +427,7 @@ html.dark .manager {
 	outline-offset: 2px;
 }
 .manager .inner {
-	max-width: 720px;
+	max-width: 900px;
 	margin: 0 auto;
 	padding: 0 24px;
 	display: flex;
@@ -472,13 +472,15 @@ html.dark .manager {
 	padding: 9px 13px;
 	border-radius: 18px 18px 4px 18px;
 	max-width: 85%;
+	min-width: 0;
 }
 .manager .meta {
 	font-size: 11px;
 	color: var(--subtle);
 	margin-top: 3px;
 	display: flex;
-	gap: 4px;
+	flex-wrap: wrap;
+	gap: 6px;
 	align-items: center;
 }
 .manager .dlv-failed,
@@ -526,7 +528,7 @@ html.dark .manager {
 	background: var(--raised);
 	box-shadow: 0 0 0 1px var(--line);
 	border-radius: 6px 18px 18px 6px;
-	max-width: min(100%, 640px);
+	max-width: min(100%, 800px);
 	min-width: 0;
 	overflow-wrap: anywhere;
 }
@@ -541,6 +543,8 @@ html.dark .manager {
 	font-size: 13px;
 }
 .manager .txt {
+	min-width: 0;
+	max-width: 100%;
 	overflow-wrap: anywhere;
 }
 .manager .txt.plain {
@@ -726,36 +730,38 @@ html.dark .manager .qt {
 	font-size: 16px;
 }
 .manager .macts {
-	display: none;
-	position: absolute;
-	right: 0;
-	top: -12px;
-	background: var(--raised);
-	box-shadow:
-		var(--shadow-md),
-		0 0 0 1px var(--line-strong);
-	border-radius: var(--r-sm);
-	padding: 2px;
-	z-index: 3;
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
 }
 .manager .macts button {
 	display: grid;
 	place-items: center;
-	width: 28px;
-	height: 26px;
-	border-radius: 6px;
-	color: var(--muted);
-	font-size: 15px;
+	width: 24px;
+	height: 22px;
+	border-radius: 5px;
+	color: var(--subtle);
+	font-size: 13.5px;
+	opacity: 0.8;
+	transition:
+		color 0.12s,
+		background 0.12s,
+		opacity 0.12s;
 }
-.manager .macts button:hover {
+.manager .macts button:hover,
+.manager .macts button:focus-visible {
 	background: var(--active);
 	color: var(--ink);
+	opacity: 1;
 }
-.manager .mw:focus-within .macts {
-	display: flex;
+.manager .macts button:focus-visible {
+	outline: 2px solid var(--ring);
+	outline-offset: 1px;
 }
-.manager .mw.has-selection .macts {
-	display: flex;
+.manager .mw:hover .macts button,
+.manager .mw:focus-within .macts button,
+.manager .mw.has-selection .macts button {
+	opacity: 1;
 }
 .manager .mw:focus-visible {
 	outline: 2px solid var(--brand);
@@ -763,12 +769,11 @@ html.dark .manager .qt {
 }
 .manager .macts button.selection-action {
 	width: auto;
-	padding: 0 8px;
-}
-@media (hover: hover) {
-	.manager .mw:hover .macts {
-		display: flex;
-	}
+	padding: 0 7px;
+	font-size: 11px;
+	background: var(--sunken);
+	color: var(--ink);
+	opacity: 1;
 }
 .manager .empty {
 	display: grid;
@@ -791,7 +796,7 @@ html.dark .manager .qt {
 	position: relative;
 }
 .manager .cin {
-	max-width: 720px;
+	max-width: 900px;
 	margin: 0 auto;
 	position: relative;
 }
@@ -1257,6 +1262,80 @@ body:has(.manager.app-shell) {
 }
 .manager .trust-dialog.wide {
 	width: min(560px, calc(100vw - 32px));
+}
+.manager .trust-dialog.reader-dialog {
+	width: min(90vw, 1200px, calc(100vw - 24px));
+	height: min(85vh, 920px);
+	max-height: calc(100vh - 32px);
+	display: flex;
+	flex-direction: column;
+	padding: 0;
+	overflow: hidden;
+}
+.manager .reader-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 14px 20px;
+	border-bottom: 1px solid var(--line);
+	flex: none;
+}
+.manager .reader-meta {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	min-width: 0;
+}
+.manager .reader-head h2 {
+	margin: 0;
+	font-size: 15px;
+	font-weight: 700;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.manager .reader-time {
+	font-size: 12px;
+	color: var(--subtle);
+	white-space: nowrap;
+}
+.manager .reader-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: none;
+}
+.manager .reader-copy {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+.manager .reader-close {
+	display: grid;
+	place-items: center;
+	width: 30px;
+	height: 30px;
+	border-radius: var(--r-sm);
+	color: var(--muted);
+	font-size: 16px;
+}
+.manager .reader-close:hover {
+	background: var(--active);
+	color: var(--ink);
+}
+.manager .reader-close:focus-visible,
+.manager .reader-copy:focus-visible {
+	outline: 2px solid var(--ring);
+	outline-offset: 2px;
+}
+.manager .reader-body {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 20px 24px 28px;
+	font-size: 14px;
+	line-height: 1.6;
 }
 .manager .trust-dialog h2 {
 	margin: 0 0 8px;
