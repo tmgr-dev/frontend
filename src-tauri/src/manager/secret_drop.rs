@@ -431,6 +431,14 @@ pub enum SecretDropReveal {
     File { saved_path: String },
 }
 
+impl Drop for SecretDropReveal {
+    fn drop(&mut self) {
+        if let Self::Text { text } = self {
+            zeroize::Zeroize::zeroize(text);
+        }
+    }
+}
+
 fn safe_file_name(name: &str) -> String {
     let clean: String = name
         .chars()

@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tmgr_core::error::{Error, Result};
 use tmgr_ipc::chat::{
     method, SecretContentKind, SecretPreflightParams, SecretPublishParams, SecretPublishResult,
+    ZeroizingJson,
 };
 use tmgr_onetime::{save_file, save_text, HOST, MAX_TEXT};
 use tmgr_runner::client::Client;
@@ -134,7 +135,10 @@ fn send(args: &SendArgs) -> Result<Output> {
         expires_at_ms,
     };
     let response = runner
-        .call(method::SECRET_PUBLISH, serde_json::to_value(publish).unwrap())
+        .call_sensitive(
+            method::SECRET_PUBLISH,
+            ZeroizingJson(serde_json::to_value(publish).unwrap()),
+        )
         .map_err(|_| Error::internal("secret was uploaded but chat delivery is uncertain; create a new drop after checking the Manager card"))?;
     let result: SecretPublishResult = serde_json::from_value(response)
         .map_err(|_| Error::internal("secret delivery status is uncertain"))?;

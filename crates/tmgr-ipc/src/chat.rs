@@ -160,6 +160,46 @@ impl Drop for SecretPublishParams {
     }
 }
 
+/// Recursively zeroize all string buffers inside a JSON value.
+pub fn zeroize_json_value(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::String(s) => zeroize::Zeroize::zeroize(s),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                zeroize_json_value(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for val in map.values_mut() {
+                zeroize_json_value(val);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// RAII wrapper that zeroizes all nested JSON strings on drop.
+pub struct ZeroizingJson(pub serde_json::Value);
+
+impl std::ops::Deref for ZeroizingJson {
+    type Target = serde_json::Value;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ZeroizingJson {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for ZeroizingJson {
+    fn drop(&mut self) {
+        zeroize_json_value(&mut self.0);
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct SecretPreflightParams {
     pub origin_session: String,

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tmgr_ipc::chat::{
-    new_message_id, valid_message_id, AuthorKind, ChatMessage, RoomRef, SecretCap,
+    new_message_id, valid_message_id, AuthorKind, ChatMessage, RoomRef, SecretCap, ZeroizingJson,
 };
 use tmgr_ipc::mgr_rpc::{limits, KIND_REQ, KIND_RES};
 use tmgr_phone::{b64, b64_decode, h};
@@ -1552,7 +1552,7 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
     fn apply(
         &self,
         c: &mut Core,
-        opened: Opened,
+        mut opened: Opened,
         now: u64,
         offset: i64,
     ) -> Result<Option<ChatMessage>, String> {
@@ -1574,10 +1574,16 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             return Ok(None);
         }
         if opened.kind == "secret_cap" {
+            let payload = ZeroizingJson(std::mem::take(&mut opened.payload));
             if !opened.trusted
                 || !c.st.joined
                 || !matches!(self.kind.as_str(), "desktop" | "mobile")
-                || c.st.kind_of_trusted(&opened.from) != Some("runner")
+                || !c
+                    .st
+                    .trusted
+                    .iter()
+                    .any(|d| d.id == opened.from && d.fp == opened.from_fp)
+                || c.st.kind_of(&opened.from, &opened.from_fp) != Some("runner")
                 || !opened.id.starts_with("z_")
             {
                 c.drop_reason = Some("secret capability from an unauthorized sender");
@@ -1590,10 +1596,11 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             {
                 return Ok(None);
             }
-            let Ok(cap) = serde_json::from_value::<SecretCap>(opened.payload.clone()) else {
+            let Ok(cap) = SecretCap::deserialize(&*payload) else {
                 c.drop_reason = Some("malformed secret capability");
                 return Ok(None);
             };
+            drop(payload);
             if cap.validate().is_err()
                 || cap.expires_at_ms <= now
                 || cap.expires_at_ms > opened.sent_at.saturating_add(3_720_000)
@@ -2149,7 +2156,7 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             return Err("there are no trusted phone or desktop devices".into());
         }
         let id = random_msg_id("secret_cap").map_err(err)?;
-        let payload = serde_json::to_value(cap).map_err(err)?;
+        let payload = ZeroizingJson(serde_json::to_value(cap).map_err(err)?);
         for target in &targets {
             if let Err(e) = self.seal_and_post(
                 c,
