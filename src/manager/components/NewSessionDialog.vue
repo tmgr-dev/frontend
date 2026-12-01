@@ -69,18 +69,34 @@
 			<div class="lbl">{{ $t('manager.newSession.options') }}</div>
 			<div class="safe">
 				<button
-					v-for="opt in sessionOpts"
-					:key="opt.key"
 					type="button"
 					role="switch"
-					:aria-checked="!!form[opt.key]"
-					:class="['safe-row', { on: !!form[opt.key] }]"
-					@click="set(opt.key, !form[opt.key])"
+					:disabled="!isRemote"
+					:aria-checked="isRemote && !!form.permissionCards"
+					:class="['safe-row', { on: isRemote && !!form.permissionCards }]"
+					@click="isRemote && set('permissionCards', !form.permissionCards)"
 				>
 					<span class="tgl" aria-hidden="true"></span>
 					<span class="safe-txt"
-						><b>{{ $t(`manager.newSession.${opt.key}`) }}</b
-						><span>{{ $t(`manager.newSession.${opt.key}Hint`) }}</span></span
+						><b>{{ $t('manager.newSession.permissionCards') }}</b
+						><span>{{
+							isRemote
+								? $t('manager.newSession.permissionCardsHint')
+								: $t('manager.newSession.cliOnlyOnLocal')
+						}}</span></span
+					>
+				</button>
+				<button
+					type="button"
+					role="switch"
+					:aria-checked="!!form.checkpoints"
+					:class="['safe-row', { on: !!form.checkpoints }]"
+					@click="set('checkpoints', !form.checkpoints)"
+				>
+					<span class="tgl" aria-hidden="true"></span>
+					<span class="safe-txt"
+						><b>{{ $t('manager.newSession.checkpoints') }}</b
+						><span>{{ $t('manager.newSession.checkpointsHint') }}</span></span
 					>
 				</button>
 			</div>
@@ -89,31 +105,38 @@
 				<button
 					type="button"
 					role="switch"
-					:aria-checked="!!form.noSandbox"
-					:class="['safe-row', { on: !!form.noSandbox }]"
-					@click="toggleSafety('noSandbox')"
+					:disabled="!isRemote"
+					:aria-checked="isRemote && !!form.noSandbox"
+					:class="['safe-row', { on: isRemote && !!form.noSandbox }]"
+					@click="isRemote && toggleSafety('noSandbox')"
 				>
 					<span class="tgl" aria-hidden="true"></span>
 					<span class="safe-txt"
 						><b>{{ $t('manager.newSession.noSandbox') }}</b
-						><span>{{ $t('manager.newSession.noSandboxHint') }}</span></span
+						><span>{{
+							isRemote
+								? $t('manager.newSession.noSandboxHint')
+								: $t('manager.newSession.cliOnlyOnLocal')
+						}}</span></span
 					>
 				</button>
 				<button
 					type="button"
 					role="switch"
-					:disabled="!canBypass"
-					:aria-checked="canBypass && !!form.bypass"
-					:class="['safe-row', { on: canBypass && !!form.bypass }]"
-					@click="canBypass && toggleSafety('bypass')"
+					:disabled="!isRemote || !canBypass"
+					:aria-checked="isRemote && canBypass && !!form.bypass"
+					:class="['safe-row', { on: isRemote && canBypass && !!form.bypass }]"
+					@click="isRemote && canBypass && toggleSafety('bypass')"
 				>
 					<span class="tgl" aria-hidden="true"></span>
 					<span class="safe-txt"
 						><b>{{ $t('manager.newSession.bypass') }}</b
 						><span>{{
-							canBypass
-								? $t('manager.newSession.bypassHint')
-								: $t('manager.newSession.bypassUnsupported')
+							!isRemote
+								? $t('manager.newSession.cliOnlyOnLocal')
+								: canBypass
+									? $t('manager.newSession.bypassHint')
+									: $t('manager.newSession.bypassUnsupported')
 						}}</span></span
 					>
 				</button>
@@ -272,10 +295,6 @@
 		data: () => ({
 			templates: SESSION_TEMPLATES,
 			template: 'blank',
-			sessionOpts: [
-				{ key: 'permissionCards' as const },
-				{ key: 'checkpoints' as const },
-			],
 			modelChoices: [] as ModelChoice[],
 			modelLoadSeq: 0,
 			confirmed: false,
@@ -298,17 +317,29 @@
 				return supportsBypass(this.visibleProfiles, this.activeAgent);
 			},
 			needsConfirm(): boolean {
-				return !!(this.form.noSandbox || (this.canBypass && this.form.bypass));
+				return (
+					this.isRemote &&
+					!!(this.form.noSandbox || (this.canBypass && this.form.bypass))
+				);
 			},
 		},
 		watch: {
-			isRemote(remote: boolean) {
-				if (
-					remote &&
-					!this.visibleProfiles.some((p) => p.id === this.activeAgent)
-				) {
-					this.pickAgent(this.visibleProfiles[0]?.id ?? 'claude-code');
-				}
+			isRemote: {
+				immediate: true,
+				handler(remote: boolean) {
+					if (
+						remote &&
+						!this.visibleProfiles.some((p) => p.id === this.activeAgent)
+					) {
+						this.pickAgent(this.visibleProfiles[0]?.id ?? 'claude-code');
+					}
+					if (!remote) {
+						this.set('permissionCards', false);
+						this.set('noSandbox', false);
+						this.set('bypass', false);
+						this.confirmed = false;
+					}
+				},
 			},
 		},
 		mounted() {
@@ -357,6 +388,11 @@
 				}
 			},
 			onSubmit() {
+				if (!this.isRemote) {
+					this.set('permissionCards', false);
+					this.set('noSandbox', false);
+					this.set('bypass', false);
+				}
 				if (this.needsConfirm && !this.confirmed) return;
 				this.$emit('submit');
 			},

@@ -466,6 +466,7 @@
 		"bypass": "Bypass permissions",
 		"bypassHint": "No confirmation before edits or commands",
 		"bypassUnsupported": "This agent has no bypass mode",
+		"cliOnlyOnLocal": "Requires tmgr CLI on this machine",
 		"confirmPrivileged": "I understand this session runs with elevated privileges",
 		"remoteApprovalNote": "Starting on a remote machine sends a signed approval card to that machine's Manager chat.",
 		"template": "Template",
