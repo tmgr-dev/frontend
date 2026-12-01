@@ -29,7 +29,7 @@ use tmgr_phone::Error;
 
 pub use ports::{
     ActivitySubSink, ChatSink, KeyStore, MemKeyStore, PermitOkSink, PollSink, ReceiptSink,
-    RoomsSink, RpcSink, Slot, SpawnKeySink, SpawnOkSink, Transport,
+    RoomsSink, RpcSink, Slot, SpawnKeySink, SpawnOkSink, SwitchOkSink, Transport,
 };
 pub use trust_state::{
     DeviceState, PendingJoin, PendingRevoke, SeqGap, TrustAlert, TrustDevice, TrustState,
@@ -941,6 +941,7 @@ pub struct RelayEngine<T: Transport, K: KeyStore, S: ChatSink> {
     spawnkey: Option<Arc<dyn SpawnKeySink>>,
     spawnok: Option<Arc<dyn SpawnOkSink>>,
     permitok: Option<Arc<dyn PermitOkSink>>,
+    switchok: Option<Arc<dyn SwitchOkSink>>,
     poll: Option<Arc<dyn PollSink>>,
     activity_sub: Option<Arc<dyn ActivitySubSink>>,
     rooms: Option<Arc<dyn RoomsSink>>,
@@ -987,6 +988,7 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             spawnkey: None,
             spawnok: None,
             permitok: None,
+            switchok: None,
             poll: None,
             activity_sub: None,
             rooms: None,
@@ -1026,6 +1028,11 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
 
     pub fn with_permitok_sink(mut self, sink: Arc<dyn PermitOkSink>) -> Self {
         self.permitok = Some(sink);
+        self
+    }
+
+    pub fn with_switchok_sink(mut self, sink: Arc<dyn SwitchOkSink>) -> Self {
+        self.switchok = Some(sink);
         self
     }
 
@@ -1900,6 +1907,28 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             "permitok" if sender_trusted && c.st.joined => {
                 self.accept_permitok(c, opened)?;
             }
+            "switchok" if sender_trusted && c.st.joined && self.kind == "runner" => {
+                let sink = self.switchok.as_ref()?;
+                if serde_json::to_vec(&opened.payload).ok()?.len() > 2048 {
+                    return None;
+                }
+                let own = c.identity.as_ref().map(|i| i.device_id.as_str());
+                let dev = c.st.trusted.iter().find(|d| d.id == opened.from)?;
+                if Some(dev.id.as_str()) == own
+                    || dev.fp != opened.from_fp
+                    || c.st.revoked.contains(&dev.fp)
+                    || c.st.pending_revokes.iter().any(|p| p.target_fp == dev.fp)
+                    || c.st.kind_of(&dev.id, &dev.fp) != Some("mobile")
+                {
+                    return None;
+                }
+                let signed: tmgr_spawn_auth::SignedSwitch =
+                    serde_json::from_value(opened.payload.clone()).ok()?;
+                if signed.device_fp != dev.fp {
+                    return None;
+                }
+                sink.deliver_switchok(&dev.id, &dev.fp, &signed);
+            }
             "rooms" if sender_trusted && c.st.joined => {
                 let sink = self.rooms.as_ref()?;
                 if self.kind == "runner"
@@ -2368,6 +2397,35 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             return Err("there are no other trusted devices to send to".into());
         }
         self.seal_and_post(c, kind, msg_id, payload, &targets, false)?;
+        self.save_now(c)
+    }
+
+    /// Send a bounded switch receipt only to the mobile device that requested it.
+    pub fn send_switch_result(
+        &self,
+        device: &str,
+        fp: &str,
+        payload: &Value,
+    ) -> Result<(), String> {
+        if self.kind != "runner" || serde_json::to_vec(payload).map_err(err)?.len() > 4096 {
+            return Err("invalid switch result".into());
+        }
+        let msg_id = random_msg_id("switch_result").map_err(err)?;
+        let mut g = self.lock();
+        let c = &mut *g;
+        self.ensure_registered(c)?;
+        let (id, _) = Self::own(c)?;
+        if !c.st.joined || !c.st.trusted.iter().any(|d| d.id == id.device_id) {
+            return Err("this device is not a trusted member of the chat yet".into());
+        }
+        let targets: Vec<Dev> = Self::owner_targets(c, &id.device_id, Some(&[device.to_owned()]))
+            .into_iter()
+            .filter(|d| d.fp == fp && c.st.kind_of(&d.id, &d.fp) == Some("mobile"))
+            .collect();
+        if targets.len() != 1 {
+            return Err("the requesting mobile device is not trusted".into());
+        }
+        self.seal_and_post(c, "switch_result", &msg_id, payload, &targets, false)?;
         self.save_now(c)
     }
 

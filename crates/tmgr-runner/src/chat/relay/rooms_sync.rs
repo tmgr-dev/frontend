@@ -5,7 +5,9 @@ use std::path::Path;
 
 use serde_json::Value;
 use tmgr_chat_relay::engine::{ChatSink, KeyStore, RelayEngine, Transport};
-use tmgr_chat_relay::rooms::{valid_agent, Role, RoomEntry, RoomsIndex, MAX_ROOMS, ROOMS_V};
+use tmgr_chat_relay::rooms::{
+    valid_agent, valid_switch_model, Role, RoomEntry, RoomsIndex, MAX_ROOMS, ROOMS_V,
+};
 use tmgr_chat_relay::wire::random_msg_id;
 use tmgr_ipc::chat::{AuthorKind, ChatMessage, RoomInfo, RoomRef};
 
@@ -25,6 +27,8 @@ pub struct Snapshot {
     pub top: bool,
     pub followers: Vec<String>,
     pub rooms: Vec<RoomInfo>,
+    pub switch_models: BTreeMap<String, Vec<String>>,
+    pub switchable: BTreeSet<String>,
 }
 
 pub trait OwnerSink {
@@ -77,40 +81,57 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
         .rooms
         .iter()
         .take(MAX_ROOMS)
-        .map(|r| RoomEntry {
-            room: r.room.clone(),
-            title: r.title.clone(),
-            state: r.state.clone(),
-            context_pct: r.context_pct,
-            last_ts: r.last.as_ref().map(|m| m.ts_ms),
-            mention_ok: r.mention.as_ref().is_some_and(|m| m.ok),
-            agent: r.agent.clone().filter(|a| valid_agent(a)),
-            context_tokens: r.context_tokens,
-            model: r.model.clone().filter(|m| {
-                !m.is_empty() && m.len() <= 128 && m.bytes().all(|b| b.is_ascii_graphic())
-            }),
-            effort: r.effort.clone().filter(|e| {
-                matches!(
-                    e.as_str(),
-                    "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+        .map(|r| {
+            let switch_available = r
+                .room
+                .session
+                .as_ref()
+                .is_some_and(|id| s.switchable.contains(id))
+                && matches!(
+                    r.agent.as_deref(),
+                    Some("claude-code" | "codex" | "opencode" | "agy")
                 )
-            }),
-            effort_options: r.effort_options.clone().filter(|levels| {
-                levels.len() <= 8
-                    && levels.iter().all(|e| {
-                        matches!(
-                            e.as_str(),
-                            "none"
-                                | "minimal"
-                                | "low"
-                                | "medium"
-                                | "high"
-                                | "xhigh"
-                                | "max"
-                                | "ultra"
-                        )
+                && r.model.as_deref().is_none_or(valid_switch_model);
+            RoomEntry {
+                room: r.room.clone(),
+                title: r.title.clone(),
+                state: r.state.clone(),
+                context_pct: r.context_pct,
+                last_ts: r.last.as_ref().map(|m| m.ts_ms),
+                mention_ok: r.mention.as_ref().is_some_and(|m| m.ok),
+                agent: r.agent.clone().filter(|a| valid_agent(a)),
+                context_tokens: r.context_tokens,
+                model: r
+                    .model
+                    .clone()
+                    .filter(|m| {
+                        !m.is_empty() && m.len() <= 128 && m.bytes().all(|b| b.is_ascii_graphic())
                     })
-            }),
+                    .or_else(|| switch_available.then(|| "default".into())),
+                effort: r.effort.clone().filter(|e| {
+                    matches!(
+                        e.as_str(),
+                        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+                    )
+                }),
+                effort_options: r.effort_options.clone().filter(|levels| {
+                    levels.len() <= 8
+                        && levels.iter().all(|e| {
+                            matches!(
+                                e.as_str(),
+                                "none"
+                                    | "minimal"
+                                    | "low"
+                                    | "medium"
+                                    | "high"
+                                    | "xhigh"
+                                    | "max"
+                                    | "ultra"
+                            )
+                        })
+                }),
+                switch_available,
+            }
         })
         .collect();
     RoomsIndex {
@@ -123,6 +144,7 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
         activity: true,
         blob: true,
         terminal_input: true,
+        switch_models: s.switch_models.clone(),
     }
 }
 
@@ -397,6 +419,27 @@ mod tests {
         ]
     }
 
+    #[test]
+    fn encrypted_index_marks_only_eligible_session_and_lists_runner_models() {
+        let mut s = snap(vec![
+            info(RoomRef::manager(MACHINE), "Manager", None),
+            info(RoomRef::session(MACHINE, "s_aaaaaaaaaa"), "coding", None),
+        ]);
+        s.rooms[1].agent = Some("codex".into());
+        s.rooms[1].model = Some("gpt-6.2".into());
+        s.switchable.insert("s_aaaaaaaaaa".into());
+        s.switch_models
+            .insert("codex".into(), vec!["default".into()]);
+        let index = build_index(&s);
+        assert!(!index.rooms[0].switch_available);
+        assert!(index.rooms[1].switch_available);
+        assert_eq!(index.rooms[1].model.as_deref(), Some("gpt-6.2"));
+        assert_eq!(index.switch_models["codex"], vec!["default"]);
+        index.validate().unwrap();
+        s.rooms[1].model = None;
+        assert_eq!(build_index(&s).rooms[1].model.as_deref(), Some("default"));
+    }
+
     fn snap(rooms: Vec<RoomInfo>) -> Snapshot {
         Snapshot {
             machine: MACHINE.into(),
@@ -404,6 +447,8 @@ mod tests {
             top: true,
             followers: vec!["mx_fedcba9876543210".into()],
             rooms,
+            switch_models: BTreeMap::new(),
+            switchable: BTreeSet::new(),
         }
     }
 

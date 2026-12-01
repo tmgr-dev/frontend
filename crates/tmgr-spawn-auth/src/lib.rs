@@ -6,6 +6,7 @@ mod key_statement;
 mod keystore;
 mod permit;
 mod proposal;
+mod switch;
 mod tokens;
 mod verify;
 mod wire;
@@ -25,6 +26,10 @@ pub use permit::{
     SignedPermit, MAX_PERMIT_TTL_MS,
 };
 pub use proposal::{sha256_hex, ProposalKind, SpawnMode, SpawnProposal};
+pub use switch::{
+    switch_signed_string, verify_switch, verify_switch_replay, SignedSwitch, SwitchRefusal,
+    MAX_SWITCH_TTL_MS,
+};
 pub use tokens::{b64_decode_strict, b64_encode, is_hex_lower, is_target_id, is_token};
 pub use verify::{
     signed_string, verify, Approved, ChallengeRecord, PinnedKey, TrustStatus, TrustView,

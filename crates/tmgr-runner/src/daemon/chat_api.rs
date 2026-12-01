@@ -439,12 +439,17 @@ impl Runner {
             spawnkey: self.start_spawnkey_intake(),
             spawnok: Some(self.start_spawnok_intake()),
             permitok: Some(self.start_permitok_intake()),
+            switchok: Some(self.start_switchok_intake()),
             poll: Some(self.start_poll_intake()),
             serve_rpc: Arc::new(move |send| serve_rt.spawn_rpc_server(serve_inbox.clone(), send)),
             on_device: Arc::new(move |d| device_rt.chat.set_relay_device(d)),
             on_owners: Arc::new(move |f| owners_rt.chat.set_relay_owners(Some(f))),
             on_receipts: Arc::new(move |f| receipts_rt.chat.set_receipt_sink(f)),
             on_secret: Arc::new(move |f| secret_rt.chat.set_secret_sender(f)),
+            on_switch_result: {
+                let rt = self.clone();
+                Arc::new(move |f| rt.chat.set_switch_result_sink(f))
+            },
             rooms: Arc::new(move || {
                 let sessions: Vec<SessionInfo> = rooms_rt.all().iter().map(|s| s.info()).collect();
                 let mut rooms = rooms_rt.chat.rooms(&sessions, None);
@@ -452,6 +457,10 @@ impl Runner {
                 rooms_rt.mention_decorate(&mut rooms);
                 rooms
             }),
+            switch_capabilities: {
+                let rt = self.clone();
+                Arc::new(move || rt.switch_capabilities())
+            },
             history: Arc::new(move |room, limit| {
                 history_rt
                     .chat
@@ -1094,6 +1103,7 @@ mod tests {
         Arc::new(Runner {
             rename_lock: Mutex::new(()),
             switch_lock: Mutex::new(HashSet::new()),
+            switch_relay: Mutex::new(()),
             chat: chat_store.clone(),
             mgr: Arc::new(crate::manager::State::new(Box::new(chat_store))),
             spawn_gate: spawnauth::SpawnGate::default(),

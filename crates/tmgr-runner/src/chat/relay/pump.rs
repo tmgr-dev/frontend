@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::Arc;
@@ -9,7 +10,7 @@ use tmgr_chat_relay::api::Request;
 use tmgr_chat_relay::engine::blob::BlobPart;
 use tmgr_chat_relay::engine::{
     retry_after_secs, ChatSink, EngineConfig, KeyStore, PermitOkSink, PollSink, RelayEngine,
-    RoomScope, Slot, SpawnKeySink, SpawnOkSink, Transport,
+    RoomScope, Slot, SpawnKeySink, SpawnOkSink, SwitchOkSink, Transport,
 };
 use tmgr_ipc::chat::{
     AuthorKind, ChatMessage, ChatPush, MessageKind, RoomInfo, RoomRef, SecretCap,
@@ -406,18 +407,23 @@ pub struct Setup {
     pub spawnkey: Arc<dyn SpawnKeySink>,
     pub spawnok: Option<Arc<dyn SpawnOkSink>>,
     pub permitok: Option<Arc<dyn PermitOkSink>>,
+    pub switchok: Option<Arc<dyn SwitchOkSink>>,
     pub poll: Option<Arc<dyn PollSink>>,
     pub serve_rpc: Arc<dyn Fn(RpcSend) -> Option<JoinHandle<()>> + Send + Sync>,
     pub on_device: OnDevice,
     pub on_owners: Arc<dyn Fn(crate::chat::OwnersFn) + Send + Sync>,
     pub on_receipts: Arc<dyn Fn(Option<ReceiptFn>) + Send + Sync>,
     pub on_secret: Arc<dyn Fn(Option<SecretSendFn>) + Send + Sync>,
+    pub on_switch_result: Arc<dyn Fn(Option<crate::chat::SwitchResultFn>) + Send + Sync>,
     pub rooms: Arc<dyn Fn() -> Vec<RoomInfo> + Send + Sync>,
+    pub switch_capabilities: SwitchCapabilitiesFn,
     pub history: HistoryFn,
     pub live: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 type Engine = RelayEngine<DynTransport, RelayDir, RelaySink>;
+pub type SwitchCapabilities = (BTreeMap<String, Vec<String>>, BTreeSet<String>);
+pub type SwitchCapabilitiesFn = Arc<dyn Fn() -> SwitchCapabilities + Send + Sync>;
 
 fn build(setup: &Setup, leases: &Arc<Leases>) -> Result<Option<Engine>, String> {
     let dir = RelayDir::open(&setup.dir)?;
@@ -455,6 +461,10 @@ fn build(setup: &Setup, leases: &Arc<Leases>) -> Result<Option<Engine>, String> 
         };
         let e = match &setup.permitok {
             Some(sink) => e.with_permitok_sink(sink.clone()),
+            None => e,
+        };
+        let e = match &setup.switchok {
+            Some(sink) => e.with_switchok_sink(sink.clone()),
             None => e,
         };
         Some(match &setup.poll {
@@ -498,6 +508,14 @@ fn run(setup: Setup) {
 }
 
 fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock) {
+    (setup.on_switch_result)(Some({
+        let weak = Arc::downgrade(&engine);
+        Arc::new(move |device, fp, payload| {
+            weak.upgrade()
+                .ok_or_else(|| "chat relay is unavailable".to_owned())?
+                .send_switch_result(device, fp, payload)
+        })
+    }));
     let weak_secret = Arc::downgrade(&engine);
     (setup.on_secret)(Some(Arc::new(
         move |card: &ChatMessage, cap: &SecretCap| {
@@ -537,9 +555,19 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
             let (engine, stop) = (engine.clone(), stop.clone());
             let (dir, machine) = (setup.dir.clone(), setup.machine.clone());
             let (rooms, history) = (setup.rooms.clone(), setup.history.clone());
+            let switch_capabilities = setup.switch_capabilities.clone();
             move || {
                 let sleep = sleeper(stop.clone());
-                run_rooms_sync(&*engine, &dir, &machine, &*rooms, &*history, &*stop, &sleep)
+                run_rooms_sync(
+                    &*engine,
+                    &dir,
+                    &machine,
+                    &*rooms,
+                    &*switch_capabilities,
+                    &*history,
+                    &*stop,
+                    &sleep,
+                )
             }
         });
     let activity = thread::Builder::new()
@@ -562,6 +590,7 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
     let rpc_server = (setup.serve_rpc)(rpc_send);
     crate::daemon::log("chat relay: pump started");
     run_poll(&*engine, &*stop, &*setup.live, &sleeper(stop.clone()));
+    (setup.on_switch_result)(None);
     for h in [
         forwarder.ok(),
         sender.ok(),
@@ -579,17 +608,20 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
     (setup.on_secret)(None);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_rooms_sync(
     sink: &dyn OwnerSink,
     dir: &std::path::Path,
     machine: &str,
     rooms: &dyn Fn() -> Vec<RoomInfo>,
+    switch_capabilities: &dyn Fn() -> SwitchCapabilities,
     history: &dyn Fn(&RoomRef, u32) -> Vec<ChatMessage>,
     stop: &dyn Fn() -> bool,
     sleep: &dyn Fn(Duration),
 ) {
     let label = host_label();
     let snapshot = || {
+        let (switch_models, switchable) = switch_capabilities();
         let followers = crate::mgr_rpc::machines::Machines::load(dir)
             .rows()
             .into_iter()
@@ -601,6 +633,8 @@ pub fn run_rooms_sync(
             top: crate::mgr_rpc::top::is_top(dir),
             followers,
             rooms: rooms(),
+            switch_models,
+            switchable,
         }
     };
     let mut sync = RoomsSync::new();
