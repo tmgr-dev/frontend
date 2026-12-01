@@ -10,6 +10,7 @@ import {
 	type RunnerState,
 } from '@/runner/api';
 import { FitAddon } from '@xterm/addon-fit';
+import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
@@ -92,7 +93,7 @@ export const start = () => {
 	const term = new Terminal({
 		scrollback: 0,
 		convertEol: false,
-		allowProposedApi: false,
+		allowProposedApi: true,
 		cursorBlink: true,
 		fontSize: 13,
 		fontFamily: 'Menlo, Monaco, "Courier New", monospace',
@@ -100,6 +101,8 @@ export const start = () => {
 	});
 	const fit = new FitAddon();
 	term.loadAddon(fit);
+	term.loadAddon(new Unicode11Addon());
+	term.unicode.activeVersion = '11';
 	term.loadAddon(
 		new WebLinksAddon((_event, uri) => {
 			controller.openLink(uri);
