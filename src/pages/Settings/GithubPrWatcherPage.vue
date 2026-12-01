@@ -1,7 +1,9 @@
 <template>
 	<PageContainer width="narrow">
 		<PageHeader :title="$t('settings.githubPrWatcher.title')">
-			<template #subtitle>{{ $t('settings.githubPrWatcher.subtitle') }}</template>
+			<template #subtitle>{{
+				$t('settings.githubPrWatcher.subtitle')
+			}}</template>
 		</PageHeader>
 
 		<p
@@ -18,7 +20,12 @@
 		</p>
 
 		<div v-else-if="!loaded" class="flex flex-col items-start gap-3">
-			<Button variant="outline" :disabled="loading" data-testid="pr-watcher-retry" @click="load">
+			<Button
+				variant="outline"
+				:disabled="loading"
+				data-testid="pr-watcher-retry"
+				@click="load"
+			>
 				{{ $t('settings.githubPrWatcher.actions.retry') }}
 			</Button>
 		</div>
@@ -69,7 +76,9 @@
 					</label>
 
 					<label class="flex flex-col gap-1 text-sm text-ink">
-						<span>{{ $t('settings.githubPrWatcher.general.pollInterval') }}</span>
+						<span>{{
+							$t('settings.githubPrWatcher.general.pollInterval')
+						}}</span>
 						<input
 							v-model.number="form.poll_interval_minutes"
 							type="number"
@@ -86,7 +95,9 @@
 			<SettingsSection :title="$t('settings.githubPrWatcher.filters.title')">
 				<div class="flex flex-col gap-4">
 					<label class="flex flex-col gap-1 text-sm text-ink">
-						<span>{{ $t('settings.githubPrWatcher.filters.ignoredAuthors') }}</span>
+						<span>{{
+							$t('settings.githubPrWatcher.filters.ignoredAuthors')
+						}}</span>
 						<input
 							v-model="ignoredAuthorsText"
 							type="text"
@@ -126,7 +137,9 @@
 							:disabled="!canManage || busy"
 							data-testid="pr-watcher-include-bots"
 						/>
-						<span>{{ $t('settings.githubPrWatcher.filters.includeBots') }}</span>
+						<span>{{
+							$t('settings.githubPrWatcher.filters.includeBots')
+						}}</span>
 					</label>
 
 					<label class="flex items-center gap-2 text-sm text-ink">
@@ -136,7 +149,9 @@
 							:disabled="!canManage || busy"
 							data-testid="pr-watcher-watch-checks"
 						/>
-						<span>{{ $t('settings.githubPrWatcher.filters.watchChecks') }}</span>
+						<span>{{
+							$t('settings.githubPrWatcher.filters.watchChecks')
+						}}</span>
 					</label>
 				</div>
 			</SettingsSection>
@@ -144,7 +159,9 @@
 			<SettingsSection :title="$t('settings.githubPrWatcher.delivery.title')">
 				<div class="flex flex-col gap-4">
 					<label class="flex flex-col gap-1 text-sm text-ink">
-						<span>{{ $t('settings.githubPrWatcher.delivery.personaUuid') }}</span>
+						<span>{{
+							$t('settings.githubPrWatcher.delivery.personaUuid')
+						}}</span>
 						<input
 							v-model="targetPersonaText"
 							type="text"
@@ -156,7 +173,9 @@
 					</label>
 
 					<label class="flex flex-col gap-1 text-sm text-ink">
-						<span>{{ $t('settings.githubPrWatcher.delivery.categoryId') }}</span>
+						<span>{{
+							$t('settings.githubPrWatcher.delivery.categoryId')
+						}}</span>
 						<input
 							v-model="targetCategoryText"
 							type="number"
