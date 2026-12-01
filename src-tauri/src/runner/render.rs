@@ -141,7 +141,7 @@ pub fn render_full(s: &Snapshot) -> String {
 pub fn render_full_window(s: &Snapshot, top: usize, rows: usize, cols: usize) -> String {
   let rows = rows.min(MAX_ROWS);
   let cols = cols.min(MAX_COLS);
-  let mut out = String::from("\x1b[?2026h\x1b[?25l\x1b[0m\x1b[H\x1b[2J");
+  let mut out = String::from("\x1b[?2026h\x1b[?25l\x1b[?7l\x1b[0m\x1b[H\x1b[2J");
   for (i, l) in s.lines.iter().skip(top).take(rows).enumerate() {
     out.push_str(&format!("\x1b[{};1H", i + 1));
     line(&mut out, l, cols);
@@ -172,7 +172,7 @@ pub fn render_diff(lines: &[(usize, Line)], cursor: Option<(u16, u16)>, modes: O
     return out;
   }
   let mut out = String::with_capacity(body.len() + 64);
-  out.push_str("\x1b[?2026h\x1b[?25l");
+  out.push_str("\x1b[?2026h\x1b[?25l\x1b[?7l");
   out.push_str(&body);
   tail(&mut out, cursor, modes, rows, cols);
   out.push_str("\x1b[?2026l");
@@ -270,7 +270,7 @@ mod tests {
     s.modes = Modes { app_cursor: true, ..no_modes() };
     s.cursor = Some((1, 4));
     let out = render_full(&s);
-    assert!(out.starts_with("\x1b[?2026h\x1b[?25l\x1b[0m\x1b[H\x1b[2J"));
+    assert!(out.starts_with("\x1b[?2026h\x1b[?25l\x1b[?7l\x1b[0m\x1b[H\x1b[2J"));
     assert!(out.contains("\x1b[1;1H\x1b[0mone\x1b[0m"));
     assert!(out.contains("\x1b[2;1H\x1b[0;1;7;38;5;1;48;2;1;2;3mtwo"));
     assert!(out.contains("\x1b[?1h") && out.contains("\x1b[?2004l"));
@@ -282,7 +282,7 @@ mod tests {
     let lines = vec![(3usize, Line { spans: vec![span("new")] })];
     let out = render_diff(&lines, Some((3, 0)), Some(Modes { hide_cursor: true, ..no_modes() }), 24, 80);
     assert!(!out.contains("\x1b[2J"));
-    assert!(out.starts_with("\x1b[?2026h\x1b[?25l\x1b[0m\x1b[4;1H\x1b[2K"));
+    assert!(out.starts_with("\x1b[?2026h\x1b[?25l\x1b[?7l\x1b[0m\x1b[4;1H\x1b[2K"));
     assert!(out.contains("new"));
     assert!(out.ends_with("\x1b[?25l\x1b[?2026l"));
     only_allowed_sequences(&out);
@@ -352,7 +352,7 @@ mod tests {
   fn diff_and_full_hide_cursor_sync_wrap_and_trim_default_trailing_spaces() {
     let padded = Line { spans: vec![span("> hi"), span(&" ".repeat(76))] };
     let diff = render_diff(&[(2, padded.clone())], Some((2, 4)), Some(no_modes()), 24, 80);
-    assert!(diff.starts_with("\x1b[?2026h\x1b[?25l"), "{diff:?}");
+    assert!(diff.starts_with("\x1b[?2026h\x1b[?25l\x1b[?7l"), "{diff:?}");
     assert!(diff.ends_with("\x1b[3;5H\x1b[?25h\x1b[?2026l"), "{diff:?}");
     assert!(!diff.contains(&" ".repeat(10)), "trailing default spaces must be trimmed: {diff:?}");
     only_allowed_sequences(&diff);
@@ -375,11 +375,34 @@ mod tests {
     let ul_out = render_diff(&[(0, Line { spans: vec![span("hi"), ul_span, span("  ")] })], Some((0, 2)), Some(no_modes()), 24, 80);
     assert!(ul_out.contains(";4m \x1b[0m"), "{ul_out:?}");
 
-    // Full render also wraps in sync update + cursor hide and trims trailing default spaces.
+    // Full render also wraps in sync update + cursor hide + DECAWM off and trims trailing default spaces.
     let full = render_full(&snap(vec![padded.spans]));
-    assert!(full.starts_with("\x1b[?2026h\x1b[?25l\x1b[0m\x1b[H\x1b[2J"), "{full:?}");
+    assert!(full.starts_with("\x1b[?2026h\x1b[?25l\x1b[?7l\x1b[0m\x1b[H\x1b[2J"), "{full:?}");
     assert!(full.ends_with("\x1b[1;3H\x1b[?25h\x1b[?2026l"), "{full:?}");
     assert!(!full.contains(&" ".repeat(10)), "{full:?}");
+    only_allowed_sequences(&full);
+  }
+
+  #[test]
+  fn bottom_row_full_width_and_zero_width_overflow_fixture_disable_decawm() {
+    // Overflow-direction width fixture: a full-width bottom row ending with a char Rust
+    // unicode-width counts as 0 (U+FE0F variation selector) that an older provider may treat
+    // as width 1. Disabling DECAWM (?7l) ensures writing the bottom row never wraps/scrolls.
+    let footer = Line { spans: vec![span(&format!("{}⚠\u{fe0f}", "─".repeat(9)))] };
+    let diff = render_diff(&[(23, footer.clone())], Some((20, 4)), Some(no_modes()), 24, 10);
+    assert!(diff.starts_with("\x1b[?2026h\x1b[?25l\x1b[?7l\x1b[0m\x1b[24;1H\x1b[2K"), "{diff:?}");
+    assert!(diff.contains("⚠\u{fe0f}"), "{diff:?}");
+    assert!(diff.ends_with("\x1b[21;5H\x1b[?25h\x1b[?2026l"), "{diff:?}");
+    only_allowed_sequences(&diff);
+
+    let mut s = snap((0..24).map(|_| vec![span("line")]).collect());
+    s.cols = 10;
+    s.lines[23] = footer;
+    s.cursor = Some((20, 4));
+    let full = render_full(&s);
+    assert!(full.starts_with("\x1b[?2026h\x1b[?25l\x1b[?7l\x1b[0m\x1b[H\x1b[2J"), "{full:?}");
+    assert!(full.contains("\x1b[24;1H"), "{full:?}");
+    assert!(full.ends_with("\x1b[21;5H\x1b[?25h\x1b[?2026l"), "{full:?}");
     only_allowed_sequences(&full);
   }
 }

@@ -52,6 +52,15 @@ enum ScanEvent {
     HideCursor(bool),
     Cbt(u16),
     Cht(u16),
+    Hvp(u16, u16),
+    Hpr(u16),
+    Vpr(u16),
+    Hpa(u16),
+    Scosc,
+    Scorc,
+    Ind,
+    Nel,
+    CancelPendingWrap,
     Ris,
 }
 
@@ -102,6 +111,9 @@ impl Scanner {
                     if b == 0x1b {
                         ScanState::Esc
                     } else {
+                        if matches!(b, 0x0a..=0x0c) {
+                            found.push((kept.len(), ScanEvent::CancelPendingWrap));
+                        }
                         ScanState::Ground
                     }
                 }
@@ -118,6 +130,18 @@ impl Scanner {
                         kind: StrKind::Other,
                         len: 0,
                     },
+                    b'D' => {
+                        found.push((kept.len(), ScanEvent::Ind));
+                        ScanState::Ground
+                    }
+                    b'E' => {
+                        found.push((kept.len(), ScanEvent::Nel));
+                        ScanState::Ground
+                    }
+                    b'M' | b'8' => {
+                        found.push((kept.len(), ScanEvent::CancelPendingWrap));
+                        ScanState::Ground
+                    }
                     b'c' => {
                         found.push((kept.len(), ScanEvent::Ris));
                         ScanState::Ground
@@ -200,6 +224,22 @@ fn parse_csi_count(params: &[u8]) -> Option<u16> {
     Some(n.max(1))
 }
 
+fn parse_csi_pair(params: &[u8]) -> Option<(u16, u16)> {
+    if params.len() >= MAX_CSI_LEN {
+        return None;
+    }
+    let mut parts = params.split(|&b| b == b';');
+    let first = parse_csi_count(parts.next().unwrap_or_default())?;
+    let second = match parts.next() {
+        Some(p) => parse_csi_count(p)?,
+        None => 1,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((first, second))
+}
+
 fn classify(params: &[u8], fin: u8, pos: usize, out: &mut Vec<(usize, ScanEvent)>) {
     match (params, fin) {
         (b"6", b'n') => out.push((pos, ScanEvent::Query(Query::Dsr))),
@@ -215,6 +255,33 @@ fn classify(params: &[u8], fin: u8, pos: usize, out: &mut Vec<(usize, ScanEvent)
         (p, b'I') => {
             if let Some(n) = parse_csi_count(p) {
                 out.push((pos, ScanEvent::Cht(n)));
+            }
+        }
+        (p, b'f') => {
+            if let Some((r, c)) = parse_csi_pair(p) {
+                out.push((pos, ScanEvent::Hvp(r, c)));
+            }
+        }
+        (p, b'a') => {
+            if let Some(n) = parse_csi_count(p) {
+                out.push((pos, ScanEvent::Hpr(n)));
+            }
+        }
+        (p, b'e') => {
+            if let Some(n) = parse_csi_count(p) {
+                out.push((pos, ScanEvent::Vpr(n)));
+            }
+        }
+        (p, b'`') => {
+            if let Some(n) = parse_csi_count(p) {
+                out.push((pos, ScanEvent::Hpa(n)));
+            }
+        }
+        (b"", b's') => out.push((pos, ScanEvent::Scosc)),
+        (b"", b'u') => out.push((pos, ScanEvent::Scorc)),
+        (p, b'A' | b'B' | b'd') => {
+            if parse_csi_count(p).is_some() {
+                out.push((pos, ScanEvent::CancelPendingWrap));
             }
         }
         (p, b'h' | b'l') if p.starts_with(b"?") => {
@@ -242,6 +309,15 @@ fn clamp_dims(rows: u16, cols: u16) -> (u16, u16) {
     (rows, cols)
 }
 
+fn clamp_cursor(screen: &vt100::Screen) -> (u16, u16) {
+    let (rows, cols) = screen.size();
+    let (row, col) = screen.cursor_position();
+    (
+        row.min(rows.saturating_sub(1)),
+        col.min(cols.saturating_sub(1)),
+    )
+}
+
 impl ScreenModel {
     pub fn new(rows: u16, cols: u16, scrollback: usize) -> Self {
         let (rows, cols) = clamp_dims(rows, cols);
@@ -254,6 +330,15 @@ impl ScreenModel {
 
     pub fn sync_update(&self) -> bool {
         self.sync_update
+    }
+
+    fn normalize_pending_wrap(&mut self) {
+        let (_, cols) = self.parser.screen().size();
+        let (_, col) = self.parser.screen().cursor_position();
+        if col >= cols && cols > 0 {
+            let seq = format!("\x1b[{cols}G");
+            self.parser.process(seq.as_bytes());
+        }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) -> FeedResult {
@@ -270,7 +355,7 @@ impl ScreenModel {
             }
             match event {
                 ScanEvent::Query(query) => {
-                    let (row, col) = self.parser.screen().cursor_position();
+                    let (row, col) = clamp_cursor(self.parser.screen());
                     result.replies.push(match query {
                         Query::Dsr => format!("\x1b[{};{}R", row + 1, col + 1).into_bytes(),
                         Query::Status => b"\x1b[0n".to_vec(),
@@ -323,6 +408,40 @@ impl ScreenModel {
                         .min(cols.saturating_sub(1));
                     let seq = format!("\x1b[{}G", target + 1);
                     self.parser.process(seq.as_bytes());
+                }
+                ScanEvent::Hvp(row, col) => {
+                    let seq = format!("\x1b[{row};{col}H");
+                    self.parser.process(seq.as_bytes());
+                }
+                ScanEvent::Hpr(n) => {
+                    let seq = format!("\x1b[{n}C");
+                    self.parser.process(seq.as_bytes());
+                }
+                ScanEvent::Vpr(n) => {
+                    let seq = format!("\x1b[{n}B");
+                    self.parser.process(seq.as_bytes());
+                    self.normalize_pending_wrap();
+                }
+                ScanEvent::Hpa(n) => {
+                    let seq = format!("\x1b[{n}G");
+                    self.parser.process(seq.as_bytes());
+                }
+                ScanEvent::Scosc => {
+                    self.parser.process(b"\x1b7");
+                }
+                ScanEvent::Scorc => {
+                    self.parser.process(b"\x1b8");
+                    self.normalize_pending_wrap();
+                }
+                ScanEvent::Ind => {
+                    self.parser.process(b"\n");
+                    self.normalize_pending_wrap();
+                }
+                ScanEvent::Nel => {
+                    self.parser.process(b"\r\n");
+                }
+                ScanEvent::CancelPendingWrap => {
+                    self.normalize_pending_wrap();
                 }
                 ScanEvent::Ris => {
                     self.sync_update = false;
@@ -383,7 +502,7 @@ impl ScreenModel {
             hide_cursor: screen.hide_cursor(),
             mouse: mouse_mode(screen),
         };
-        let cursor = (offset == 0 && !modes.hide_cursor).then(|| screen.cursor_position());
+        let cursor = (offset == 0 && !modes.hide_cursor).then(|| clamp_cursor(screen));
         screen.set_scrollback(0);
         Snapshot {
             rows,
@@ -1248,5 +1367,100 @@ mod tests {
         let mut bad = ScreenModel::new(4, 80, 10);
         bad.feed(b"\x1b[1;20H\x1b[?3Z\x1b[1;2Z\x1b[ 2Z\x1b[?2I\x1b[1;2I");
         assert_eq!(bad.cursor_position(), (0, 19));
+    }
+
+    #[test]
+    fn pending_wrap_normalized_on_vertical_moves_and_clamped_in_snapshot_and_dsr() {
+        // Core 1-line-drop repro: abcd\nX on a 4-col screen must place X on row 1, not row 2.
+        let mut m = ScreenModel::new(5, 4, 10);
+        m.feed(b"abcd\nX");
+        let snap = m.snapshot(0);
+        assert_eq!(row_text(&snap, 0).trim_end(), "abcd");
+        assert_eq!(row_text(&snap, 1).trim_end(), "   X");
+        assert_eq!(row_text(&snap, 2).trim_end(), "");
+        assert_eq!(snap.cursor, Some((1, 3)));
+
+        // Pending wrap MUST survive across chunk boundaries so printable text still wraps normally.
+        let mut split = ScreenModel::new(5, 4, 10);
+        split.feed(b"abcd");
+        assert_eq!(split.snapshot(0).cursor, Some((0, 3)));
+        assert_eq!(split.feed(b"\x1b[6n").replies, vec![b"\x1b[1;4R".to_vec()]);
+        split.feed(b"X");
+        let s2 = split.snapshot(0);
+        assert_eq!(row_text(&s2, 0), "abcd");
+        assert_eq!(row_text(&s2, 1).trim_end(), "X");
+        assert_eq!(s2.cursor, Some((1, 1)));
+
+        // VT (0x0b), FF (0x0c), IND (ESC D), CUD (CSI B), CUU (CSI A), VPA (CSI d), VPR (CSI e),
+        // RI (ESC M), DECRC (ESC 8), and SCORC (CSI u) all cancel pending wrap.
+        for seq in [
+            &b"abcd\x0bX"[..],
+            &b"abcd\x0cX"[..],
+            &b"abcd\x1bDX"[..],
+            &b"abcd\x1b[BX"[..],
+            &b"abcd\x1b[2dX"[..],
+            &b"abcd\x1b[eX"[..],
+        ] {
+            let mut t = ScreenModel::new(5, 4, 10);
+            t.feed(seq);
+            let s = t.snapshot(0);
+            assert_eq!(row_text(&s, 1).trim_end(), "   X", "seq={seq:?}");
+            assert_eq!(row_text(&s, 2).trim_end(), "", "seq={seq:?}");
+        }
+
+        // CUU and RI from row 1 with pending wrap place X at row 0 col 3, not row 1 col 0.
+        for seq in [&b"\x1b[2;1Habcd\x1b[AX"[..], &b"\x1b[2;1Habcd\x1bMX"[..]] {
+            let mut t = ScreenModel::new(5, 4, 10);
+            t.feed(seq);
+            let s = t.snapshot(0);
+            assert_eq!(row_text(&s, 0).trim_end(), "   X", "seq={seq:?}");
+        }
+
+        // DECRC (ESC 8) and SCORC (CSI u) after saving in pending-wrap cancel wrap pending.
+        for (save, restore) in [
+            (&b"\x1b7"[..], &b"\x1b8"[..]),
+            (&b"\x1b[s"[..], &b"\x1b[u"[..]),
+        ] {
+            let mut t = ScreenModel::new(5, 4, 10);
+            t.feed(b"abcd");
+            t.feed(save);
+            t.feed(b"\x1b[3;1Hfoo");
+            t.feed(restore);
+            t.feed(b"Z");
+            let s = t.snapshot(0);
+            assert_eq!(row_text(&s, 0), "abcZ");
+            assert_eq!(row_text(&s, 1).trim_end(), "");
+        }
+    }
+
+    #[test]
+    fn missing_vt100_cursor_csi_and_esc_sequences_and_strict_scosc_scorc() {
+        let mut m = ScreenModel::new(6, 20, 10);
+        // HVP (CSI r;c f), HPR (CSI n a), VPR (CSI n e), HPA (CSI n `)
+        m.feed(b"\x1b[2;5fA\x1b[2aB\x1b[2eC\x1b[1`D");
+        let snap = m.snapshot(0);
+        assert_eq!(row_text(&snap, 1).trim_end(), "    A  B");
+        assert_eq!(row_text(&snap, 3).trim_end(), "D       C");
+
+        // NEL (ESC E) moves to col 0 of next row.
+        m.feed(b"\x1b[1;10H\x1bE!");
+        assert_eq!(row_text(&m.snapshot(0), 1).chars().next(), Some('!'));
+
+        // Strict empty CSI s / CSI u must NOT trigger on Kitty (>5u, <u, ?u) or DEC margins (1;10s).
+        let mut strict = ScreenModel::new(6, 20, 10);
+        strict.feed(b"\x1b[2;4H\x1b[s\x1b[4;8H\x1b[1;10s\x1b[>5u\x1b[<u\x1b[?u");
+        assert_eq!(strict.snapshot(0).cursor, Some((3, 7)));
+        strict.feed(b"\x1b[u");
+        assert_eq!(strict.snapshot(0).cursor, Some((1, 3)));
+
+        // Bytewise split equivalence.
+        let stream = b"\x1b[2;3fX\x1b[s\x1b[2aY\x1b[1eZ\x1b[u\x1b[5`W\x1bD!\x1bE?";
+        let mut whole = ScreenModel::new(6, 20, 10);
+        whole.feed(stream);
+        let mut bytewise = ScreenModel::new(6, 20, 10);
+        for &b in stream {
+            bytewise.feed(&[b]);
+        }
+        assert_eq!(whole.snapshot(0), bytewise.snapshot(0));
     }
 }
