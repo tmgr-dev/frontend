@@ -25,6 +25,8 @@ pub mod method {
     pub const POLL_ANSWER: &str = "chat.poll_answer";
     pub const SECRET_PUBLISH: &str = "chat.secret_publish";
     pub const SECRET_PREFLIGHT: &str = "chat.secret_preflight";
+    pub const SUBMIT_DRAFT: &str = "chat.submit_draft";
+    pub const CLEAR_DRAFT: &str = "chat.clear_draft";
 }
 
 pub mod limits {
@@ -45,6 +47,7 @@ pub mod limits {
     pub const MAX_POLL_QUESTION: usize = 500;
     pub const MAX_POLL_OTHER: usize = 1000;
     pub const MAX_POLL_CLOSED: usize = 300;
+    pub const MAX_TERMINAL_DRAFT: usize = 2000;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -625,6 +628,44 @@ impl SpawnCard {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalDraft {
+    pub text: String,
+    pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clearable: bool,
+}
+
+pub fn valid_draft_fingerprint(fp: &str) -> bool {
+    fp.len() == 16 && fp.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl TerminalDraft {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.text.is_empty() || self.text.len() > limits::MAX_TERMINAL_DRAFT {
+            return Err("invalid terminal draft text length".into());
+        }
+        if self.text.chars().any(|c| c.is_control() && c != '\n') {
+            return Err("terminal draft contains invalid control characters".into());
+        }
+        if !valid_draft_fingerprint(&self.fingerprint) {
+            return Err("invalid terminal draft fingerprint".into());
+        }
+        if self.truncated && self.clearable {
+            return Err("truncated terminal draft cannot be clearable".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftActionParams {
+    pub room: RoomRef,
+    pub expected_fingerprint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomInfo {
     pub room: RoomRef,
     pub title: String,
@@ -648,6 +689,8 @@ pub struct RoomInfo {
     pub unrestricted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mention: Option<MentionTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_draft: Option<TerminalDraft>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1561,5 +1604,37 @@ mod tests {
         cap.url = "https://onetime.aow.space/v/#K7bQ2mXp9vRt4nLw8zYcABCDEFGHIJKLMNOPQRSTUV".into();
         cap.room = RoomRef::session("mx_1234567890abcdef", "s_abcdefghij");
         assert!(cap.validate().is_err());
+    }
+
+    #[test]
+    fn terminal_draft_validation_enforces_bounds_fingerprint_and_invariants() {
+        let valid = TerminalDraft {
+            text: "fix the test".into(),
+            fingerprint: "0123456789abcdef".into(),
+            truncated: false,
+            clearable: true,
+        };
+        valid.validate().unwrap();
+
+        let mut bad = valid.clone();
+        bad.text = String::new();
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.text = "a".repeat(limits::MAX_TERMINAL_DRAFT + 1);
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.text = "hello\x07world".into();
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.fingerprint = "0123456789ABCDEF".into();
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.truncated = true;
+        bad.clearable = true;
+        assert!(bad.validate().is_err());
     }
 }

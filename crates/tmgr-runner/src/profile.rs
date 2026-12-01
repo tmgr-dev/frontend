@@ -135,6 +135,30 @@ impl MidTurnSubmit {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClearKey {
+    CtrlA,
+    CtrlE,
+    CtrlK,
+    CtrlU,
+    CtrlW,
+    Esc,
+}
+
+impl ClearKey {
+    pub fn bytes(self) -> &'static [u8] {
+        match self {
+            ClearKey::CtrlA => b"\x01",
+            ClearKey::CtrlE => b"\x05",
+            ClearKey::CtrlK => b"\x0b",
+            ClearKey::CtrlU => b"\x15",
+            ClearKey::CtrlW => b"\x17",
+            ClearKey::Esc => b"\x1b",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct PromptDecl {
     #[serde(default)]
@@ -143,6 +167,8 @@ pub struct PromptDecl {
     pub mid_turn_submit: MidTurnSubmit,
     #[serde(default = "mid_turn_default")]
     pub mid_turn: bool,
+    #[serde(default)]
+    pub clear_draft: Vec<ClearKey>,
     #[serde(default)]
     pub args: Vec<String>,
 }
@@ -157,6 +183,7 @@ impl Default for PromptDecl {
             mode: PromptMode::default(),
             mid_turn_submit: MidTurnSubmit::default(),
             mid_turn: true,
+            clear_draft: Vec::new(),
             args: Vec::new(),
         }
     }
@@ -751,6 +778,7 @@ pub struct Matcher {
     drafts: Vec<Regex>,
     mid_turn_submit: MidTurnSubmit,
     mid_turn: bool,
+    clear_draft: Vec<ClearKey>,
 }
 
 impl Matcher {
@@ -782,6 +810,7 @@ impl Matcher {
             drafts,
             mid_turn_submit: profile.prompt.mid_turn_submit,
             mid_turn: profile.prompt.mid_turn,
+            clear_draft: profile.prompt.clear_draft.clone(),
         })
     }
 
@@ -791,6 +820,14 @@ impl Matcher {
 
     pub fn mid_turn(&self) -> bool {
         self.mid_turn
+    }
+
+    pub fn clear_draft_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for key in &self.clear_draft {
+            out.extend_from_slice(key.bytes());
+        }
+        out
     }
 
     pub fn has_draft(&self) -> bool {
@@ -1715,5 +1752,23 @@ idle = ['^> $']
         assert!(err.starts_with("blocked[1]:"), "{err}");
         p.status.blocked = vec![r"(\w{100}){100}".into()];
         assert!(Matcher::new(&p).is_err());
+    }
+
+    #[test]
+    fn profiles_define_safe_clear_draft_sequences_and_reject_ctrl_c() {
+        let (set, _) = ProfileSet::load(None);
+        for id in ["claude-code", "codex", "agy", "opencode"] {
+            let p = set.get(id).unwrap();
+            let m = Matcher::new(p).unwrap();
+            assert_eq!(m.clear_draft_bytes(), b"\x05\x15", "profile {id}");
+        }
+        let bad = r#"
+id = "custom"
+name = "Custom"
+command = ["custom"]
+[prompt]
+clear_draft = ["ctrl-c"]
+"#;
+        assert!(toml::from_str::<Profile>(bad).is_err());
     }
 }

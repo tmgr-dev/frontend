@@ -161,6 +161,8 @@ pub struct RoomInfo {
   pub unrestricted: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub mention: Option<MentionTarget>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub terminal_draft: Option<tmgr_ipc::chat::TerminalDraft>,
 }
 
 fn yes() -> bool {
@@ -232,6 +234,12 @@ pub trait ManagerBackend: Send + Sync {
   fn blob_put(&self, room: &RoomRef, sha256: &str, bytes: &[u8]) -> Result<(), String>;
   fn poll_answer(&self, _room: &RoomRef, _card_id: &str, _picks: &[tmgr_ipc::chat::PollPick]) -> Result<(), String> {
     Err("chat sync is not set up".into())
+  }
+  fn submit_draft(&self, _room: &RoomRef, _expected_fingerprint: &str) -> Result<(), String> {
+    Err("Draft actions are not available".into())
+  }
+  fn clear_draft(&self, _room: &RoomRef, _expected_fingerprint: &str) -> Result<(), String> {
+    Err("Draft actions are not available".into())
   }
 }
 
@@ -335,6 +343,7 @@ impl ManagerBackend for StubBackend {
         local: true,
         unrestricted: false,
         mention: None,
+        terminal_draft: None,
       }];
       let mut sessions: Vec<RoomInfo> = s
         .sessions
@@ -353,6 +362,7 @@ impl ManagerBackend for StubBackend {
           local: true,
           unrestricted: false,
           mention: None,
+          terminal_draft: None,
         })
         .collect();
       sessions.sort_by(|a, b| {

@@ -13,8 +13,9 @@ use std::sync::mpsc::RecvTimeoutError as ChatRecv;
 use std::sync::OnceLock;
 use tmgr_chat_relay::engine::blob::MAX_LOCAL_BYTES;
 use tmgr_ipc::chat::{
-    method as chat_method, BlobPutParams, BlobPutResult, CancelParams, HistoryParams, QueuedParams,
-    SearchParams, SecretPreflightParams, SecretPublishParams, SecretPublishResult, SendParams,
+    method as chat_method, valid_draft_fingerprint, BlobPutParams, BlobPutResult, CancelParams,
+    DraftActionParams, HistoryParams, QueuedParams, SearchParams, SecretPreflightParams,
+    SecretPublishParams, SecretPublishResult, SendParams,
 };
 use tmgr_ipc::manager::wrap_untrusted;
 
@@ -112,6 +113,89 @@ fn bad(msg: String) -> ApiErr {
 }
 
 impl Runner {
+    fn decorate_draft(&self, rooms: &mut [tmgr_ipc::chat::RoomInfo]) {
+        for room in rooms {
+            if room.room.machine != self.chat.machine() {
+                continue;
+            }
+            let session = match room.room.session.as_deref() {
+                Some(id) => self.session(id),
+                None => self.live_manager(),
+            };
+            let Some(session) = session else {
+                continue;
+            };
+            room.terminal_draft = session.terminal_draft();
+        }
+    }
+
+    fn handle_draft_action(
+        &self,
+        conn: &Arc<Conn>,
+        q: DraftActionParams,
+        clear: bool,
+    ) -> Result<Value, ApiErr> {
+        if conn.client != CLIENT_CLI && conn.client != CLIENT_DESKTOP {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "draft actions require the local CLI or desktop app",
+            ));
+        }
+        q.room.validate().map_err(bad)?;
+        if !valid_draft_fingerprint(&q.expected_fingerprint) {
+            return Err(bad("invalid draft fingerprint".into()));
+        }
+        if q.room.machine != self.chat.machine() {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "draft actions are available for local sessions only",
+            ));
+        }
+        let target = {
+            let switching = lock(&self.switch_lock);
+            if q.room
+                .session
+                .as_deref()
+                .is_some_and(|id| switching.contains(id))
+            {
+                return Err(api(
+                    ErrorCode::Busy,
+                    "the session is switching agents; wait for the new session",
+                ));
+            }
+            match self.chat_target_checked(&q.room, false) {
+                Ok(t) => t,
+                Err(chat::Delivery::Busy(_)) => {
+                    return Err(api(ErrorCode::Busy, "the session is not accepting input"));
+                }
+                Err(chat::Delivery::Gone(why)) => {
+                    return Err(api(ErrorCode::NotFound, why));
+                }
+                Err(chat::Delivery::Refused(why)) => {
+                    return Err(api(ErrorCode::Forbidden, why));
+                }
+                Err(_) => {
+                    return Err(api(ErrorCode::Busy, "the session is not available"));
+                }
+            }
+        };
+        let outcome = if clear {
+            target.clear_draft(
+                &q.expected_fingerprint,
+                Instant::now(),
+                draft::CLEAR_VERIFY_WAIT,
+                draft::CLEAR_VERIFY_STEP,
+            )
+        } else {
+            target.submit_draft(&q.expected_fingerprint, Instant::now())
+        };
+        if outcome.wrote {
+            target.note_input_from(&conn.client);
+            self.capture_fast();
+        }
+        outcome.result.map(|()| Value::Null)
+    }
+
     fn decorate_effort(&self, rooms: &mut [tmgr_ipc::chat::RoomInfo]) {
         for room in rooms {
             if room.agent.as_deref() != Some("codex") {
@@ -454,6 +538,7 @@ impl Runner {
                 let sessions: Vec<SessionInfo> = rooms_rt.all().iter().map(|s| s.info()).collect();
                 let mut rooms = rooms_rt.chat.rooms(&sessions, None);
                 rooms_rt.decorate_effort(&mut rooms);
+                rooms_rt.decorate_draft(&mut rooms);
                 rooms_rt.mention_decorate(&mut rooms);
                 rooms
             }),
@@ -602,6 +687,7 @@ impl Runner {
                         .map(|m| m.id.as_str()),
                 );
                 self.decorate_effort(&mut rooms);
+                self.decorate_draft(&mut rooms);
                 self.mention_decorate(&mut rooms);
                 rooms.extend(chat_remote::rooms(&self.remote_link()));
                 Ok(to_json(&rooms))
@@ -778,6 +864,8 @@ impl Runner {
                 self.poll_answer_local(&conn.client, a)
             }
             chat_method::MENTION_INJECT => self.mention_inject(params(p)?),
+            chat_method::SUBMIT_DRAFT => self.handle_draft_action(conn, params(p)?, false),
+            chat_method::CLEAR_DRAFT => self.handle_draft_action(conn, params(p)?, true),
             chat_method::RELAY_SELF => {
                 self.chat.relay_self().map(|r| to_json(&r)).ok_or_else(|| {
                     api(
@@ -2832,5 +2920,20 @@ mod tests {
 
         c.closed.store(true, Ordering::SeqCst);
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn non_owner_clients_cannot_submit_or_clear_terminal_drafts() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = runner(t.path());
+        let (worker, _peer) = conn(CLIENT_WORKER);
+        let params = DraftActionParams {
+            room: rt.chat.manager_room(),
+            expected_fingerprint: "0123456789abcdef".into(),
+        };
+        let sub = rt.handle_draft_action(&worker, params.clone(), false);
+        assert_eq!(sub.unwrap_err().code, ErrorCode::Forbidden);
+        let clr = rt.handle_draft_action(&worker, params, true);
+        assert_eq!(clr.unwrap_err().code, ErrorCode::Forbidden);
     }
 }

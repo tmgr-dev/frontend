@@ -30,6 +30,8 @@ pub struct IndexRoom {
   pub effort: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub effort_options: Option<Vec<String>>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub terminal_draft: Option<tmgr_ipc::chat::TerminalDraft>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -91,7 +93,8 @@ impl RoomsIndex {
         let model_ok = r.model.as_ref().is_none_or(|m| !m.is_empty() && m.len() <= 128 && m.bytes().all(|b| b.is_ascii_graphic()));
         let effort_ok = r.effort.as_deref().is_none_or(|e| matches!(e, "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"));
         let options_ok = r.effort_options.as_ref().is_none_or(|levels| levels.len() <= 8 && levels.iter().all(|e| matches!(e.as_str(), "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra")));
-        shape && r.room.machine == self.machine && r.title.len() <= MAX_TITLE && agent_ok && model_ok && effort_ok && options_ok
+        let draft_ok = r.terminal_draft.as_ref().is_none_or(|d| d.validate().is_ok());
+        shape && r.room.machine == self.machine && r.title.len() <= MAX_TITLE && agent_ok && model_ok && effort_ok && options_ok && draft_ok
       })
   }
 }

@@ -1,0 +1,895 @@
+use super::*;
+use sha2::{Digest, Sha256};
+use std::ops::RangeInclusive;
+use tmgr_ipc::chat::{limits::MAX_TERMINAL_DRAFT, valid_draft_fingerprint, TerminalDraft};
+
+pub(super) const CLEAR_VERIFY_WAIT: Duration = Duration::from_millis(400);
+pub(super) const CLEAR_VERIFY_STEP: Duration = Duration::from_millis(25);
+const MAX_CLEARABLE_BOX_ROWS: usize = 8;
+
+fn conflict(msg: &'static str) -> ApiErr {
+    api(ErrorCode::Other("conflict".into()), msg)
+}
+
+pub(super) struct DraftActionOutcome {
+    pub wrote: bool,
+    pub result: Result<(), ApiErr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ExtractedDraft {
+    pub draft: TerminalDraft,
+    pub row_range: RangeInclusive<usize>,
+}
+
+struct Candidate {
+    row_range: RangeInclusive<usize>,
+    boxed: bool,
+    has_open_rule: bool,
+    has_close_rule: bool,
+    unframed_clean_end: bool,
+}
+
+fn is_rule(line: &str) -> bool {
+    let t = line.trim();
+    t.chars().count() >= 20 && t.chars().all(|c| matches!(c, '─' | '━' | '═' | '╌'))
+}
+
+fn password_prompt() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"(?i)\b(password|passphrase)\b").unwrap())
+}
+
+fn is_unframed_footer(matcher: &Matcher, line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty() || is_rule(t) || matcher.idle_in(&[line.to_owned()]) {
+        return true;
+    }
+    let lower = t.to_ascii_lowercase();
+    lower.contains("tab to queue")
+        || lower.contains("esc to interrupt")
+        || lower.contains("esc to cancel")
+        || lower.contains("for shortcuts")
+        || lower.contains("shift+tab to cycle")
+        || lower.contains(" · /")
+        || lower.contains(" · ~")
+}
+
+fn locate_candidate(matcher: &Matcher, lines: &[String]) -> Option<Candidate> {
+    if lines.is_empty() {
+        return None;
+    }
+    if let Some(close) = (1..lines.len()).rev().find(|&c| {
+        is_rule(&lines[c])
+            && lines[c.saturating_sub(PROMPT_ROWS)..c]
+                .iter()
+                .any(|l| is_rule(l))
+    }) {
+        let box_start = (close + 1).saturating_sub(PROMPT_ROWS);
+        let box_slice = &lines[box_start..=close];
+        if matcher.draft_in(box_slice) {
+            let rel_start = (0..box_slice.len())
+                .rev()
+                .find(|&idx| matcher.draft_in(&box_slice[idx..=idx]))?;
+            let start = box_start + rel_start;
+            let open_rule = (box_start..start).rev().find(|&r| is_rule(&lines[r]));
+            let end = close.saturating_sub(1);
+            if start <= end {
+                let mut trimmed_end = end;
+                while trimmed_end > start && lines[trimmed_end].trim().is_empty() {
+                    trimmed_end -= 1;
+                }
+                let has_open_rule = open_rule.is_some_and(|r| r + 1 == start);
+                let has_close_rule = trimmed_end + 1 == close;
+                return Some(Candidate {
+                    row_range: start..=trimmed_end,
+                    boxed: true,
+                    has_open_rule,
+                    has_close_rule,
+                    unframed_clean_end: false,
+                });
+            }
+        }
+    }
+
+    let bottom_start = lines.len().saturating_sub(PROMPT_ROWS);
+    let bottom = &lines[bottom_start..];
+    if !matcher.draft_in(bottom) {
+        return None;
+    }
+    let rel_start = (0..bottom.len())
+        .rev()
+        .find(|&idx| matcher.draft_in(&bottom[idx..=idx]))?;
+    let start = bottom_start + rel_start;
+    let mut end = start;
+    let mut clean_end = true;
+    for r in (start + 1)..lines.len() {
+        if is_unframed_footer(matcher, &lines[r]) {
+            break;
+        }
+        if matcher.draft_in(&lines[r..=r]) {
+            clean_end = false;
+            break;
+        }
+        end = r;
+    }
+    if end + 1 < lines.len() && !is_unframed_footer(matcher, &lines[end + 1]) {
+        clean_end = false;
+    }
+    Some(Candidate {
+        row_range: start..=end,
+        boxed: false,
+        has_open_rule: false,
+        has_close_rule: false,
+        unframed_clean_end: clean_end,
+    })
+}
+
+fn sanitize_draft_line(raw: &str, is_first: bool, boxed: bool) -> String {
+    let base = if boxed {
+        strip_paired_box(raw).unwrap_or(raw)
+    } else {
+        raw
+    };
+    let text = if is_first {
+        strip_prompt_prefix(base)
+    } else {
+        base.trim_end()
+    };
+    text.chars()
+        .map(|c| if c == '\u{a0}' { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
+}
+
+fn has_collapsed_marker(text: &str) -> bool {
+    text.contains("[Pasted text #") || text.contains("[Image #")
+}
+
+fn has_scroll_ellipsis(first_line: &str, last_line: &str) -> bool {
+    first_line.trim_start().starts_with('…') || last_line.trim_end().ends_with('…')
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
+
+fn draft_fingerprint(
+    raw_rows: &[String],
+    full_canonical: &str,
+    truncated: bool,
+    clearable: bool,
+) -> String {
+    let mut hasher = Sha256::new();
+    for (idx, row) in raw_rows.iter().enumerate() {
+        if idx > 0 {
+            hasher.update(b"\n");
+        }
+        hasher.update(row.as_bytes());
+    }
+    hasher.update(b"\0");
+    hasher.update(full_canonical.as_bytes());
+    hasher.update(b"\0");
+    hasher.update([u8::from(truncated)]);
+    hasher.update(b"\0");
+    hasher.update([u8::from(clearable)]);
+    let digest = hasher.finalize();
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub(super) fn inspect_terminal_draft(
+    matcher: &Matcher,
+    agent: Option<permit::Agent>,
+    kind: StateKind,
+    mid_frame: bool,
+    screen: &mut ScreenModel,
+) -> Result<Option<ExtractedDraft>, &'static str> {
+    let lines = screen.bottom_text_without_ghosts(usize::MAX);
+    let (_rows_count, cols, _scroll_max, rows, wrapped) = screen.text_lines(None);
+    let bottom = bottom_rows(&lines);
+
+    let blocked_rule = matcher
+        .check(bottom)
+        .is_some_and(|(rule, _)| rule.starts_with("blocked"));
+    if kind == StateKind::Blocked
+        || blocked_rule
+        || agent.is_some_and(|a| permit::parse_dialog(a, &rows).is_some())
+    {
+        return Err("blocked on a dialog");
+    }
+
+    if !matcher.has_draft() || !prompt_draft(matcher, &lines) {
+        if generic_dialog(bottom) {
+            return Err("blocked on a dialog");
+        }
+        return Ok(None);
+    }
+
+    let Some(cand) = locate_candidate(matcher, &lines) else {
+        if generic_dialog(bottom) {
+            return Err("blocked on a dialog");
+        }
+        return Ok(None);
+    };
+
+    let start_line = &lines[*cand.row_range.start()];
+    if option_cursor().is_match(start_line) || password_prompt().is_match(start_line) {
+        return Err("blocked on a dialog");
+    }
+
+    let mut redacted = lines.clone();
+    for r in cand.row_range.clone() {
+        redacted[r].clear();
+    }
+    if generic_dialog(bottom_rows(&redacted)) {
+        return Err("blocked on a dialog");
+    }
+
+    let raw_rows: Vec<String> = cand.row_range.clone().map(|r| lines[r].clone()).collect();
+    let cleaned_lines: Vec<String> = raw_rows
+        .iter()
+        .enumerate()
+        .map(|(i, raw)| sanitize_draft_line(raw, i == 0, cand.boxed))
+        .collect();
+    let full_canonical = cleaned_lines.join("\n").trim().to_owned();
+    if full_canonical.is_empty() {
+        return Ok(None);
+    }
+
+    let row_count = cand.row_range.end() - cand.row_range.start() + 1;
+    let first_cleaned = cleaned_lines.first().map(String::as_str).unwrap_or("");
+    let last_cleaned = cleaned_lines.last().map(String::as_str).unwrap_or("");
+    let max_cols = usize::from(cols.saturating_sub(2));
+    let near_edge = raw_rows
+        .iter()
+        .any(|r| max_cols > 0 && r.chars().count() >= max_cols);
+    let any_wrapped = cand
+        .row_range
+        .clone()
+        .any(|r| wrapped.get(r).copied().unwrap_or(false));
+
+    let truncated = has_collapsed_marker(&full_canonical)
+        || has_scroll_ellipsis(first_cleaned, last_cleaned)
+        || (cand.boxed && (!cand.has_open_rule || row_count >= MAX_CLEARABLE_BOX_ROWS))
+        || (!cand.boxed && (!cand.unframed_clean_end || near_edge || any_wrapped))
+        || full_canonical.len() > MAX_TERMINAL_DRAFT;
+
+    let single_visual_row = cand.row_range.start() == cand.row_range.end();
+    let proven_frame = if cand.boxed {
+        cand.has_open_rule && cand.has_close_rule && !any_wrapped
+    } else {
+        cand.unframed_clean_end && !any_wrapped && !near_edge
+    };
+    let clearable = !truncated
+        && !mid_frame
+        && single_visual_row
+        && !full_canonical.contains('\n')
+        && proven_frame
+        && !matcher.clear_draft_bytes().is_empty()
+        && !matches!(kind, StateKind::Working | StateKind::Blocked);
+
+    let text = truncate_utf8(&full_canonical, MAX_TERMINAL_DRAFT);
+    let fingerprint = draft_fingerprint(&raw_rows, &full_canonical, truncated, clearable);
+
+    Ok(Some(ExtractedDraft {
+        draft: TerminalDraft {
+            text,
+            fingerprint,
+            truncated,
+            clearable,
+        },
+        row_range: cand.row_range,
+    }))
+}
+
+fn is_verified_empty_prompt(
+    matcher: &Matcher,
+    agent: Option<permit::Agent>,
+    kind: StateKind,
+    screen: &mut ScreenModel,
+) -> bool {
+    if kind == StateKind::Blocked {
+        return false;
+    }
+    if !matches!(
+        inspect_terminal_draft(matcher, agent, kind, false, screen),
+        Ok(None)
+    ) {
+        return false;
+    }
+    let lines = screen.bottom_text_without_ghosts(usize::MAX);
+    matcher.idle_in(bottom_rows(&lines)) || matcher.idle_in(prompt_box(&lines))
+}
+
+impl Session {
+    pub(super) fn terminal_draft(&self) -> Option<TerminalDraft> {
+        if self.is_exited() || !self.has_shim() {
+            return None;
+        }
+        let mut i = lock(&self.inner);
+        let mid_frame = Self::is_mid_frame(&i, Instant::now());
+        let kind = self.effective(&i).kind;
+        let agent = i.meta.profile.as_deref().and_then(permit::agent_of);
+        let Inner {
+            matcher, screen, ..
+        } = &mut *i;
+        let matcher = matcher.as_ref()?;
+        inspect_terminal_draft(matcher, agent, kind, mid_frame, screen)
+            .ok()
+            .flatten()
+            .map(|e| e.draft)
+    }
+
+    fn shim_queue_idle(&self) -> bool {
+        lock(&self.shim).as_ref().is_some_and(|l| {
+            let book = l.credit.as_ref().map(|c| lock(&c.0));
+            match &book {
+                Some(b) if !b.link_silent() => b.outstanding().1 == 0,
+                _ => l.queued_frames.load(Ordering::SeqCst) == 0,
+            }
+        })
+    }
+
+    pub(super) fn submit_draft(
+        self: &Arc<Self>,
+        expected_fp: &str,
+        now: Instant,
+    ) -> DraftActionOutcome {
+        self.submit_draft_with_delay(expected_fp, now, SUBMIT_DELAY)
+    }
+
+    fn submit_draft_with_delay(
+        self: &Arc<Self>,
+        expected_fp: &str,
+        now: Instant,
+        settle_delay: Duration,
+    ) -> DraftActionOutcome {
+        if !valid_draft_fingerprint(expected_fp) {
+            return DraftActionOutcome {
+                wrote: false,
+                result: Err(api(ErrorCode::InvalidParams, "invalid draft fingerprint")),
+            };
+        }
+        let token = {
+            let mut i = lock(&self.inner);
+            if i.submit_pending
+                .is_some_and(|at| now.saturating_duration_since(at) < SUBMIT_PENDING_CAP)
+            {
+                return DraftActionOutcome {
+                    wrote: false,
+                    result: Err(api(
+                        ErrorCode::Busy,
+                        "previous input is still settling; try again in a moment",
+                    )),
+                };
+            }
+            if !self.shim_queue_idle() {
+                return DraftActionOutcome {
+                    wrote: false,
+                    result: Err(api(
+                        ErrorCode::Busy,
+                        "input is still queued; try again in a moment",
+                    )),
+                };
+            }
+            if Self::is_mid_frame(&i, now) {
+                return DraftActionOutcome {
+                    wrote: false,
+                    result: Err(api(
+                        ErrorCode::Busy,
+                        "terminal frame is updating; try again in a moment",
+                    )),
+                };
+            }
+            let kind = self.effective(&i).kind;
+            let agent = i.meta.profile.as_deref().and_then(permit::agent_of);
+            let inspected = {
+                let Inner {
+                    matcher, screen, ..
+                } = &mut *i;
+                let Some(matcher) = matcher.as_ref() else {
+                    return DraftActionOutcome {
+                        wrote: false,
+                        result: Err(conflict("no unsent draft in terminal input")),
+                    };
+                };
+                let mid_turn_ok = matcher.mid_turn();
+                let mid_turn_submit = matcher.mid_turn_submit();
+                (
+                    inspect_terminal_draft(matcher, agent, kind, false, screen),
+                    mid_turn_ok,
+                    mid_turn_submit,
+                )
+            };
+            let (extracted, mid_turn_ok, mid_turn_submit) = match inspected {
+                (Err(_), _, _) => {
+                    return DraftActionOutcome {
+                        wrote: false,
+                        result: Err(api(
+                            ErrorCode::Busy,
+                            "cannot submit draft while a permission or confirmation dialog is open",
+                        )),
+                    };
+                }
+                (Ok(None), _, _) => {
+                    return DraftActionOutcome {
+                        wrote: false,
+                        result: Err(conflict("no unsent draft in terminal input")),
+                    };
+                }
+                (Ok(Some(ex)), mid_turn_ok, mid_turn_submit) => (ex, mid_turn_ok, mid_turn_submit),
+            };
+            if extracted.draft.fingerprint != expected_fp {
+                return DraftActionOutcome {
+                    wrote: false,
+                    result: Err(conflict("terminal draft changed; refresh and retry")),
+                };
+            }
+            if kind == StateKind::Working && !mid_turn_ok {
+                return DraftActionOutcome {
+                    wrote: false,
+                    result: Err(api(
+                        ErrorCode::Busy,
+                        "this agent cannot submit input while working",
+                    )),
+                };
+            }
+            let key = submit_key(mid_turn_submit, kind);
+            if self.input_dropped.swap(false, Ordering::SeqCst) || !self.shim_input(key) {
+                i.last_busy = Some("input queue full");
+                return DraftActionOutcome {
+                    wrote: false,
+                    result: Err(api(
+                        ErrorCode::Busy,
+                        "input queue full; the agent is not reading its input",
+                    )),
+                };
+            }
+            i.submit_pending = Some(now);
+            Some(now)
+        };
+        self.change(|i, now, out| out.extend(i.det.on_input(now)));
+        if settle_delay.is_zero() {
+            self.clear_submit_pending(token);
+        } else {
+            let s = Arc::clone(self);
+            thread::spawn(move || {
+                thread::sleep(settle_delay);
+                s.clear_submit_pending(token);
+            });
+        }
+        DraftActionOutcome {
+            wrote: true,
+            result: Ok(()),
+        }
+    }
+
+    pub(super) fn clear_draft(
+        self: &Arc<Self>,
+        expected_fp: &str,
+        now: Instant,
+        verify_wait: Duration,
+        verify_step: Duration,
+    ) -> DraftActionOutcome {
+        if !valid_draft_fingerprint(expected_fp) {
+            return DraftActionOutcome {
+                wrote: false,
+                result: Err(api(ErrorCode::InvalidParams, "invalid draft fingerprint")),
+            };
+        }
+        let token = {
+            let mut i = lock(&self.inner);
+            if i.submit_pending
+                .is_some_and(|at| now.saturating_duration_since(at) < SUBMIT_PENDING_CAP)
+            {
+                return DraftActionOutcome {
+                    wrote: false,
+                    result: Err(api(
+                        ErrorCode::Busy,
+                        "previous input is still settling; try again in a moment",
+                    )),
+                };
+            }
+            if !self.shim_queue_idle() {
+                return DraftActionOutcome {
+                    wrote: false,
+                    result: Err(api(
+                        ErrorCode::Busy,
+                        "input is still queued; try again in a moment",
+                    )),
+                };
+            }
+            if Self::is_mid_frame(&i, now) {
+                return DraftActionOutcome {
+                    wrote: false,
+                    result: Err(api(
+                        ErrorCode::Busy,
+                        "terminal frame is updating; try again in a moment",
+                    )),
+                };
+            }
+            let kind = self.effective(&i).kind;
+            if kind == StateKind::Working {
+                return DraftActionOutcome {
+                    wrote: false,
+                    result: Err(api(
+                        ErrorCode::Busy,
+                        "cannot clear draft while the agent is working",
+                    )),
+                };
+            }
+            let agent = i.meta.profile.as_deref().and_then(permit::agent_of);
+            let (inspected, clear_bytes) = {
+                let Inner {
+                    matcher, screen, ..
+                } = &mut *i;
+                let Some(matcher) = matcher.as_ref() else {
+                    return DraftActionOutcome {
+                        wrote: false,
+                        result: Err(conflict("no unsent draft in terminal input")),
+                    };
+                };
+                (
+                    inspect_terminal_draft(matcher, agent, kind, false, screen),
+                    matcher.clear_draft_bytes(),
+                )
+            };
+            let extracted = match inspected {
+                Err(_) => {
+                    return DraftActionOutcome {
+                        wrote: false,
+                        result: Err(api(
+                            ErrorCode::Busy,
+                            "cannot clear draft while a permission or confirmation dialog is open",
+                        )),
+                    };
+                }
+                Ok(None) => {
+                    return DraftActionOutcome {
+                        wrote: false,
+                        result: Err(conflict("no unsent draft in terminal input")),
+                    };
+                }
+                Ok(Some(ex)) => ex,
+            };
+            if extracted.draft.fingerprint != expected_fp {
+                return DraftActionOutcome {
+                    wrote: false,
+                    result: Err(conflict("terminal draft changed; refresh and retry")),
+                };
+            }
+            if !extracted.draft.clearable || clear_bytes.is_empty() {
+                return DraftActionOutcome {
+                    wrote: false,
+                    result: Err(api(
+                        ErrorCode::Busy,
+                        "this draft cannot be cleared automatically; copy it and clear it in the terminal",
+                    )),
+                };
+            }
+            if self.input_dropped.swap(false, Ordering::SeqCst) || !self.shim_input(&clear_bytes) {
+                i.last_busy = Some("input queue full");
+                return DraftActionOutcome {
+                    wrote: false,
+                    result: Err(api(
+                        ErrorCode::Busy,
+                        "input queue full; the agent is not reading its input",
+                    )),
+                };
+            }
+            i.submit_pending = Some(now);
+            Some(now)
+        };
+
+        struct PendingGuard<'a> {
+            session: &'a Session,
+            token: Option<Instant>,
+        }
+        impl Drop for PendingGuard<'_> {
+            fn drop(&mut self) {
+                self.session.clear_submit_pending(self.token);
+            }
+        }
+        let _guard = PendingGuard {
+            session: self,
+            token,
+        };
+
+        self.change(|i, now, out| out.extend(i.det.on_input(now)));
+
+        let deadline = Instant::now() + verify_wait;
+        let step = verify_step.max(Duration::from_millis(1));
+        let mut consecutive_clean = 0u8;
+        loop {
+            let clean = if self.is_exited() {
+                false
+            } else {
+                let mut i = lock(&self.inner);
+                if Self::is_mid_frame(&i, Instant::now()) {
+                    false
+                } else {
+                    let kind = self.effective(&i).kind;
+                    let agent = i.meta.profile.as_deref().and_then(permit::agent_of);
+                    let Inner {
+                        matcher, screen, ..
+                    } = &mut *i;
+                    matcher
+                        .as_ref()
+                        .is_some_and(|m| is_verified_empty_prompt(m, agent, kind, screen))
+                }
+            };
+            if clean {
+                consecutive_clean += 1;
+                if consecutive_clean >= 2 {
+                    return DraftActionOutcome {
+                        wrote: true,
+                        result: Ok(()),
+                    };
+                }
+            } else {
+                consecutive_clean = 0;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return DraftActionOutcome {
+                    wrote: true,
+                    result: Err(api(
+                        ErrorCode::Busy,
+                        "terminal input did not clear; clear it manually in the terminal",
+                    )),
+                };
+            }
+            thread::sleep(step.min(remaining));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::tests::{agy_screen, lone_session_for, queued};
+
+    fn feed_state(s: &Session, bytes: &[u8], idle: bool) {
+        s.feed(bytes, true);
+        if idle {
+            s.change(|i, _, out| out.extend(i.det.tick(now_ms() + 5_000)));
+        }
+    }
+
+    #[test]
+    fn extracts_clearable_single_line_drafts_from_claude_codex_and_agy() {
+        let (_t1, claude, _rx1) = lone_session_for("claude-code", 120, 40);
+        feed_state(
+            &claude,
+            include_bytes!("../../profiles/screens/claude-draft.ansi"),
+            true,
+        );
+        let d = claude.terminal_draft().expect("claude draft");
+        assert_eq!(d.text, "Reply with the single word pong.");
+        assert!(!d.truncated);
+        assert!(d.clearable);
+        assert!(valid_draft_fingerprint(&d.fingerprint));
+
+        let (_t2, codex, _rx2) = lone_session_for("codex", 120, 40);
+        feed_state(
+            &codex,
+            include_bytes!("../../profiles/screens/codex-draft.ansi"),
+            true,
+        );
+        let d = codex.terminal_draft().expect("codex draft");
+        assert_eq!(d.text, "Reply with the single word pong.");
+        assert!(!d.truncated);
+        assert!(d.clearable);
+
+        let (_t3, agy, _rx3) = lone_session_for("agy", 120, 40);
+        feed_state(
+            &agy,
+            &agy_screen(
+                "  Hi!",
+                "\x1b[38;2;138;180;248m>\x1b[m my partial draft",
+                "? for shortcuts",
+            ),
+            true,
+        );
+        let d = agy.terminal_draft().expect("agy draft");
+        assert_eq!(d.text, "my partial draft");
+        assert!(!d.truncated);
+        assert!(d.clearable);
+    }
+
+    #[test]
+    fn working_draft_is_not_clearable_and_clear_refuses_without_writing() {
+        let (_t, s, rx) = lone_session_for("claude-code", 120, 40);
+        feed_state(
+            &s,
+            include_bytes!("../../profiles/screens/claude-working-draft.ansi"),
+            false,
+        );
+        let d = s.terminal_draft().expect("working draft");
+        assert_eq!(d.text, "draft text not sent");
+        assert!(!d.clearable);
+
+        let out = s.clear_draft(
+            &d.fingerprint,
+            Instant::now(),
+            Duration::from_millis(50),
+            Duration::from_millis(10),
+        );
+        assert!(!out.wrote);
+        assert!(out.result.is_err());
+        assert!(queued(&rx).is_empty());
+    }
+
+    #[test]
+    fn submit_draft_uses_profile_key_and_blocks_toctou_and_concurrent_calls() {
+        let (_t, agy, rx) = lone_session_for("agy", 120, 40);
+        feed_state(
+            &agy,
+            &agy_screen(
+                "⢿  Running command...",
+                "\x1b[38;2;138;180;248m>\x1b[m steer now",
+                "  Press up to edit queued messages",
+            ),
+            false,
+        );
+        let d = agy.terminal_draft().expect("agy working draft");
+
+        let bad = agy.submit_draft_with_delay(
+            "0000000000000000",
+            Instant::now(),
+            Duration::from_millis(50),
+        );
+        assert!(!bad.wrote);
+        assert!(bad.result.is_err());
+        assert!(queued(&rx).is_empty());
+
+        let ok =
+            agy.submit_draft_with_delay(&d.fingerprint, Instant::now(), Duration::from_millis(200));
+        assert!(ok.wrote);
+        assert!(ok.result.is_ok());
+        assert_eq!(queued(&rx), vec![b"\x1bm".to_vec()]);
+
+        let dup =
+            agy.submit_draft_with_delay(&d.fingerprint, Instant::now(), Duration::from_millis(50));
+        assert!(!dup.wrote);
+        assert!(dup.result.is_err());
+        assert!(queued(&rx).is_empty());
+    }
+
+    #[test]
+    fn stale_idle_marker_with_password_or_permission_prompt_is_blocked() {
+        let (_t, s, rx) = lone_session_for("claude-code", 120, 40);
+        let rule = "─".repeat(80);
+        let screen =
+            format!("Enter sudo password:\r\n{rule}\r\n❯\u{a0}my draft\r\n{rule}\r\n❯\r\n");
+        feed_state(&s, screen.as_bytes(), true);
+        assert!(s.terminal_draft().is_none());
+
+        let mut i = lock(&s.inner);
+        let kind = s.effective(&i).kind;
+        let agent = i.meta.profile.as_deref().and_then(permit::agent_of);
+        let Inner {
+            matcher, screen, ..
+        } = &mut *i;
+        let res = inspect_terminal_draft(matcher.as_ref().unwrap(), agent, kind, false, screen);
+        assert_eq!(res, Err("blocked on a dialog"));
+        drop(i);
+
+        let sub = s.submit_draft_with_delay(
+            "0123456789abcdef",
+            Instant::now(),
+            Duration::from_millis(10),
+        );
+        assert!(!sub.wrote);
+        assert!(sub.result.is_err());
+        assert!(queued(&rx).is_empty());
+    }
+
+    #[test]
+    fn multiline_and_collapsed_paste_drafts_are_not_clearable() {
+        let (_t, s, rx) = lone_session_for("claude-code", 120, 40);
+        let rule = "─".repeat(80);
+        let multiline = format!("{rule}\r\n❯\u{a0}line one\r\nline two\r\n{rule}\r\n");
+        feed_state(&s, multiline.as_bytes(), true);
+        let d = s.terminal_draft().expect("multiline draft");
+        assert_eq!(d.text, "line one\nline two");
+        assert!(!d.clearable);
+        let out = s.clear_draft(
+            &d.fingerprint,
+            Instant::now(),
+            Duration::from_millis(20),
+            Duration::from_millis(5),
+        );
+        assert!(!out.wrote);
+        assert!(out.result.is_err());
+        assert!(queued(&rx).is_empty());
+
+        let pasted =
+            format!("\x1b[2J\x1b[H{rule}\r\n❯\u{a0}check [Pasted text #1 +12 lines]\r\n{rule}\r\n");
+        feed_state(&s, pasted.as_bytes(), true);
+        let d = s.terminal_draft().expect("pasted draft");
+        assert!(d.truncated);
+        assert!(!d.clearable);
+    }
+
+    #[test]
+    fn clear_draft_verifies_two_consecutive_empty_prompts_and_reports_wrote_on_failure() {
+        let (_t, s, rx) = lone_session_for("claude-code", 120, 40);
+        let rule = "─".repeat(80);
+        let with_draft = format!("{rule}\r\n❯\u{a0}clear me\r\n{rule}\r\n");
+        feed_state(&s, with_draft.as_bytes(), true);
+        let d = s.terminal_draft().expect("draft");
+        assert!(d.clearable);
+
+        let s_clear = Arc::clone(&s);
+        let empty = format!("\x1b[2J\x1b[H{rule}\r\n❯\u{a0}\r\n{rule}\r\n");
+        let feeder = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(15));
+            feed_state(&s_clear, empty.as_bytes(), true);
+        });
+        let ok = s.clear_draft(
+            &d.fingerprint,
+            Instant::now(),
+            Duration::from_millis(250),
+            Duration::from_millis(10),
+        );
+        feeder.join().unwrap();
+        assert!(ok.wrote);
+        assert!(ok.result.is_ok());
+        assert_eq!(queued(&rx), vec![b"\x05\x15".to_vec()]);
+
+        let (_t2, s2, rx2) = lone_session_for("claude-code", 120, 40);
+        feed_state(&s2, with_draft.as_bytes(), true);
+        let d2 = s2.terminal_draft().expect("draft 2");
+        let fail = s2.clear_draft(
+            &d2.fingerprint,
+            Instant::now(),
+            Duration::from_millis(40),
+            Duration::from_millis(10),
+        );
+        assert!(fail.wrote);
+        assert!(fail.result.is_err());
+        assert_eq!(queued(&rx2), vec![b"\x05\x15".to_vec()]);
+    }
+
+    #[test]
+    fn mid_frame_draft_is_non_clearable_and_refuses_submit_and_clear() {
+        let (_t, s, rx) = lone_session_for("claude-code", 120, 40);
+        let rule = "─".repeat(80);
+        let with_draft = format!("{rule}\r\n❯\u{a0}mid frame draft\r\n{rule}\r\n");
+        feed_state(&s, with_draft.as_bytes(), true);
+        let before = s.terminal_draft().expect("draft before mid-frame");
+        assert!(before.clearable);
+
+        lock(&s.inner).sync_since = Some(Instant::now());
+        let during = s.terminal_draft().expect("draft during mid-frame");
+        assert!(!during.clearable);
+
+        let clear = s.clear_draft(
+            &before.fingerprint,
+            Instant::now(),
+            Duration::from_millis(20),
+            Duration::from_millis(5),
+        );
+        assert!(!clear.wrote);
+        assert!(clear.result.is_err());
+
+        let submit = s.submit_draft_with_delay(
+            &before.fingerprint,
+            Instant::now(),
+            Duration::from_millis(10),
+        );
+        assert!(!submit.wrote);
+        assert!(submit.result.is_err());
+        assert!(queued(&rx).is_empty());
+    }
+}

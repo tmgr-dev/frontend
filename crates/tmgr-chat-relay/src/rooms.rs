@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use tmgr_ipc::chat::RoomRef;
+use tmgr_ipc::chat::{RoomRef, TerminalDraft};
 use tmgr_ipc::mgr_rpc::valid_machine_id;
 
 pub const ROOMS_V: u8 = 1;
@@ -53,6 +53,8 @@ pub struct RoomEntry {
     pub effort_options: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub switch_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_draft: Option<TerminalDraft>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +157,9 @@ impl RoomsIndex {
                     || !r.model.as_deref().is_some_and(valid_switch_model))
             {
                 return Err("invalid switch capability".into());
+            }
+            if let Some(draft) = &r.terminal_draft {
+                draft.validate()?;
             }
         }
         if self.switch_models.len() > 4
@@ -352,5 +357,35 @@ mod tests {
         let idx = RoomsIndex::parse(on.clone()).unwrap();
         assert!(idx.terminal_input);
         assert_eq!(serde_json::to_value(&idx).unwrap(), on);
+    }
+
+    #[test]
+    fn terminal_draft_validates_and_round_trips_on_room_entries() {
+        let valid = with(|v| {
+            v["rooms"][1]["terminal_draft"] = json!({
+                "text": "partial prompt",
+                "fingerprint": "0123456789abcdef",
+                "clearable": true
+            });
+        });
+        let idx = RoomsIndex::parse(valid.clone()).unwrap();
+        assert_eq!(
+            idx.rooms[1]
+                .terminal_draft
+                .as_ref()
+                .map(|d| d.text.as_str()),
+            Some("partial prompt")
+        );
+        assert_eq!(serde_json::to_value(&idx).unwrap(), valid);
+
+        let bad = with(|v| {
+            v["rooms"][1]["terminal_draft"] = json!({
+                "text": "partial prompt",
+                "fingerprint": "0123456789abcdef",
+                "truncated": true,
+                "clearable": true
+            });
+        });
+        assert!(RoomsIndex::parse(bad).is_err());
     }
 }

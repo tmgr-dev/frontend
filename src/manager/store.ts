@@ -58,6 +58,8 @@ export interface ManagerApi {
 	queued: typeof realApi.managerQueued;
 	queuedWhy?: typeof realApi.managerQueuedWhy;
 	cancel: typeof realApi.managerCancel;
+	submitDraft?: typeof realApi.managerSubmitDraft;
+	clearDraft?: typeof realApi.managerClearDraft;
 	agentModels: typeof realApi.managerAgentModels;
 	onMessage: typeof realApi.onManagerMessage;
 	onActivity: typeof realApi.onManagerActivity;
@@ -531,6 +533,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		draft: { text: '', attachments: [] as Attachment[] },
 		attachmentPreviews: {} as Record<string, string>,
 		draftEpoch: 0,
+		terminalDraftBusyByRoom: {} as Record<string, boolean>,
 		slash: {
 			open: false,
 			query: '',
@@ -1067,6 +1070,53 @@ export const createManagerStore = (api: ManagerApi) => {
 			}
 		},
 
+		async submitTerminalDraft(room: RoomRef) {
+			const key = roomKey(room);
+			if (store.terminalDraftBusyByRoom[key]) return;
+			const info = store.rooms.find((r) => roomKey(r.room) === key);
+			const draft = info?.terminal_draft;
+			if (!info || !draft || info.local !== true || !api.submitDraft) return;
+			store.terminalDraftBusyByRoom[key] = true;
+			try {
+				await api.submitDraft(room, draft.fingerprint);
+				store.error = null;
+			} catch (e) {
+				store.error = errorText(e);
+			} finally {
+				delete store.terminalDraftBusyByRoom[key];
+			}
+			await store.loadRooms().catch(() => undefined);
+			await store.refreshQueued().catch(() => undefined);
+		},
+
+		async pullTerminalDraft(room: RoomRef) {
+			const key = roomKey(room);
+			if (store.terminalDraftBusyByRoom[key]) return;
+			const info = store.rooms.find((r) => roomKey(r.room) === key);
+			const draft = info?.terminal_draft;
+			if (!info || !draft) return;
+			const existing = store.draft.text;
+			store.draft.text = existing ? `${existing}\n${draft.text}` : draft.text;
+			const knownIdle = info.state === 'waiting' || info.state === 'idle';
+			const canAutoClear =
+				info.local === true &&
+				draft.clearable === true &&
+				!draft.truncated &&
+				knownIdle &&
+				!!api.clearDraft;
+			if (!canAutoClear) return;
+			store.terminalDraftBusyByRoom[key] = true;
+			try {
+				await api.clearDraft!(room, draft.fingerprint);
+				store.error = null;
+			} catch (e) {
+				store.error = errorText(e);
+			} finally {
+				delete store.terminalDraftBusyByRoom[key];
+			}
+			await store.loadRooms().catch(() => undefined);
+		},
+
 		async send() {
 			const key = store.activeKey;
 			const room = key && store.roomRef(key);
@@ -1591,6 +1641,8 @@ export const useManagerStore = (): ManagerStore => {
 		queued: realApi.managerQueued,
 		queuedWhy: realApi.managerQueuedWhy,
 		cancel: realApi.managerCancel,
+		submitDraft: realApi.managerSubmitDraft,
+		clearDraft: realApi.managerClearDraft,
 		agentModels: realApi.managerAgentModels,
 		onMessage: realApi.onManagerMessage,
 		onActivity: realApi.onManagerActivity,

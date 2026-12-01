@@ -261,6 +261,17 @@
 		"quoting": "Quoting {who}",
 		"cancelReply": "Cancel reply"
 	},
+	"terminalDraft": {
+		"label": "Unsent terminal draft",
+		"send": "Send",
+		"moveHere": "Move here",
+		"copyToInput": "Copy to input",
+		"warnTruncated": "Preview may be incomplete — won't auto-clear",
+		"warnWorking": "Agent is working — won't auto-clear",
+		"warnBlocked": "Waiting on a dialog — won't send or clear",
+		"warnManualClear": "Multi-line or unverified — won't auto-clear",
+		"warnRemote": "Remote session — copy only"
+	},
 	"statusbar": {
 		"scope": "Personal",
 		"live": "Live",

@@ -171,6 +171,19 @@
 						</template>
 					</template>
 				</MessageList>
+				<TerminalDraftBanner
+					v-if="activeInfo?.terminal_draft"
+					:draft="activeInfo.terminal_draft"
+					:state="activeInfo.state ?? ''"
+					:local="activeInfo.local === true"
+					:busy="
+						!!(
+							store.activeKey && store.terminalDraftBusyByRoom[store.activeKey]
+						)
+					"
+					@submit="store.submitTerminalDraft(activeInfo.room)"
+					@pull="store.pullTerminalDraft(activeInfo.room)"
+				/>
 				<Composer
 					v-model="store.draft.text"
 					:reply-to="store.replyTo ?? undefined"
@@ -416,6 +429,7 @@
 	import SpawnApprovalCard from './components/SpawnApprovalCard.vue';
 	import StatusBar from './components/StatusBar.vue';
 	import SwitchAgentDialog from './components/SwitchAgentDialog.vue';
+	import TerminalDraftBanner from './components/TerminalDraftBanner.vue';
 	import ConfirmKindDialog from './components/trust/ConfirmKindDialog.vue';
 	import DevicesPanel from './components/trust/DevicesPanel.vue';
 	import JoinConfirmDialog from './components/trust/JoinConfirmDialog.vue';
@@ -482,6 +496,7 @@
 			SlashMenu,
 			StatusBar,
 			SwitchAgentDialog,
+			TerminalDraftBanner,
 		},
 		setup() {
 			const trust = useTrustStore();

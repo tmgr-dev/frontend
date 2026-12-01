@@ -889,6 +889,46 @@ html.dark .manager .qt {
 	font-size: 16px;
 	color: var(--muted);
 }
+.manager .tdraft {
+	margin: 0 16px 8px;
+	padding: 8px 10px;
+	border: 1px solid var(--border);
+	border-left: 3px solid var(--warn, #d97706);
+	border-radius: var(--r-sm);
+	background: var(--sunken);
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.manager .tdraft-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+.manager .tdraft-title {
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--fg);
+}
+.manager .tdraft-warn {
+	font-size: 11px;
+	color: var(--warn, #d97706);
+}
+.manager .tdraft-actions {
+	margin-left: auto;
+	display: flex;
+	gap: 6px;
+}
+.manager .tdraft-preview {
+	margin: 0;
+	font-size: 12px;
+	color: var(--muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-family: var(--mono);
+}
 .manager .pend {
 	display: flex;
 	gap: 6px;

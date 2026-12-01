@@ -486,6 +486,8 @@ pub fn run() {
       manager::manager_queued,
       manager::manager_queued_why,
       manager::manager_cancel,
+      manager::manager_submit_draft,
+      manager::manager_clear_draft,
       manager::manager_mention_inject,
       manager::manager_agent_models,
       manager::manager_switch_agent,

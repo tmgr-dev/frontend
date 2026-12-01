@@ -40,6 +40,7 @@ pub fn rooms(link: &dyn Link) -> Vec<RoomInfo> {
                     risky: false,
                 },
             }),
+            terminal_draft: None,
         })
         .collect()
 }

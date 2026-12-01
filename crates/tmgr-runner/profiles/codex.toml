@@ -31,6 +31,7 @@ draft = ['^\s*\u203a\s+\S']
 [prompt]
 mode = "arg"
 mid_turn_submit = "enter"
+clear_draft = ["ctrl-e", "ctrl-u"]
 args = ["{prompt}"]
 
 [resume]

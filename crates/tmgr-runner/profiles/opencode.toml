@@ -16,6 +16,7 @@ OPENCODE_CONFIG_CONTENT = '{"permission":{"*":"ask","read":{"*":"allow","*.env":
 
 [prompt]
 mode = "arg"
+clear_draft = ["ctrl-e", "ctrl-u"]
 args = ["--prompt", "{prompt}"]
 
 [resume]

@@ -165,6 +165,7 @@ fn info(room: RoomRef, title: &str) -> RoomInfo {
         last: None,
         unrestricted: false,
         mention: None,
+        terminal_draft: None,
     }
 }
 

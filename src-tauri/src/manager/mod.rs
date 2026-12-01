@@ -445,6 +445,28 @@ pub async fn manager_cancel<R: Runtime>(app: AppHandle<R>, room: RoomRef, id: St
 }
 
 #[tauri::command]
+pub async fn manager_submit_draft<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: RoomRef, expected_fingerprint: String) -> Result<(), String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  let res = blocking(move || backend.submit_draft(&room, &expected_fingerprint)).await;
+  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  res
+}
+
+#[tauri::command]
+pub async fn manager_clear_draft<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: RoomRef, expected_fingerprint: String) -> Result<(), String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  let res = blocking(move || backend.clear_draft(&room, &expected_fingerprint)).await;
+  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  res
+}
+
+#[tauri::command]
 pub async fn manager_agent_models<R: Runtime>(app: AppHandle<R>, agent: String) -> Result<Vec<agent_models::ModelChoice>, String> {
   let home = app.path().home_dir().ok();
   blocking(move || agent_models::load(&agent, home.as_deref())).await

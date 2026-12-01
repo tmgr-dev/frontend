@@ -32,6 +32,12 @@ pub trait LocalPort: Send + Sync {
   fn poll_answer(&self, _card_id: &str, _picks: &[PollPick]) -> Result<(), String> {
     Err(NOT_RUNNING.to_owned())
   }
+  fn submit_draft(&self, _room: &RoomRef, _expected_fingerprint: &str) -> Result<(), String> {
+    Err(NOT_RUNNING.to_owned())
+  }
+  fn clear_draft(&self, _room: &RoomRef, _expected_fingerprint: &str) -> Result<(), String> {
+    Err(NOT_RUNNING.to_owned())
+  }
 }
 
 pub trait ChatCall: Send + Sync {
@@ -252,6 +258,16 @@ impl LocalPort for RunnerLocal {
   fn mention_inject(&self, room: &RoomRef, mention_id: &str, confirmed_risky: bool) -> Result<(), String> {
     let params = serde_json::json!({ "room": room, "mention_id": mention_id, "confirmed_risky": confirmed_risky });
     self.runner.call("chat.mention_inject", params).map(drop)
+  }
+
+  fn submit_draft(&self, room: &RoomRef, expected_fingerprint: &str) -> Result<(), String> {
+    let params = serde_json::json!({ "room": room, "expected_fingerprint": expected_fingerprint });
+    self.runner.call(method::SUBMIT_DRAFT, params).map(drop)
+  }
+
+  fn clear_draft(&self, room: &RoomRef, expected_fingerprint: &str) -> Result<(), String> {
+    let params = serde_json::json!({ "room": room, "expected_fingerprint": expected_fingerprint });
+    self.runner.call(method::CLEAR_DRAFT, params).map(drop)
   }
 
   fn send(&self, mut params: SendParams) -> Result<ChatMessage, String> {

@@ -62,6 +62,14 @@ export const managerQueuedWhy = (room: RoomRef) =>
 export const managerCancel = (room: RoomRef, id: string) =>
 	invoke<boolean>('manager_cancel', { room, id });
 
+export const managerSubmitDraft = (
+	room: RoomRef,
+	expectedFingerprint: string,
+) => invoke<void>('manager_submit_draft', { room, expectedFingerprint });
+
+export const managerClearDraft = (room: RoomRef, expectedFingerprint: string) =>
+	invoke<void>('manager_clear_draft', { room, expectedFingerprint });
+
 export const managerMentionInject = (
 	room: RoomRef,
 	mentionId: string,

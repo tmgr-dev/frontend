@@ -163,6 +163,13 @@ export interface ChatMessage {
 	fresh?: boolean;
 }
 
+export interface TerminalDraft {
+	text: string;
+	fingerprint: string;
+	truncated?: boolean;
+	clearable?: boolean;
+}
+
 export interface RoomInfo {
 	room: RoomRef;
 	title: string;
@@ -177,6 +184,7 @@ export interface RoomInfo {
 	local?: boolean;
 	unrestricted?: boolean;
 	mention?: MentionTarget;
+	terminal_draft?: TerminalDraft;
 	task?: string;
 	stuck?: string;
 }

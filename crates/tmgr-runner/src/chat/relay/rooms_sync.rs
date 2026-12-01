@@ -131,6 +131,7 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
                         })
                 }),
                 switch_available,
+                terminal_draft: r.terminal_draft.clone().filter(|d| d.validate().is_ok()),
             }
         })
         .collect();
@@ -409,6 +410,7 @@ mod tests {
             last,
             unrestricted: false,
             mention: None,
+            terminal_draft: None,
         }
     }
 

@@ -183,6 +183,8 @@ const APP_COMMANDS: &[&str] = &[
   "manager_queued",
   "manager_queued_why",
   "manager_cancel",
+  "manager_submit_draft",
+  "manager_clear_draft",
   "manager_mention_inject",
   "manager_agent_models",
   "manager_switch_agent",

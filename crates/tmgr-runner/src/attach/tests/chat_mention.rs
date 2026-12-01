@@ -48,6 +48,7 @@ fn info(r: RoomRef, title: &str, agent: &str, m: Option<MentionTarget>) -> RoomI
         last: None,
         unrestricted: false,
         mention: m,
+        terminal_draft: None,
     }
 }
 

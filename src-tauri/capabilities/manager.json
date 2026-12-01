@@ -22,6 +22,8 @@
 		"allow-manager-queued-why",
 		"allow-manager-put-blob",
 		"allow-manager-cancel",
+		"allow-manager-submit-draft",
+		"allow-manager-clear-draft",
 		"allow-manager-mention-inject",
 		"allow-manager-agent-models",
 		"allow-manager-switch-agent",

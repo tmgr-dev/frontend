@@ -198,6 +198,7 @@ impl RoomCache {
             effort_options: None,
             unrestricted: false,
             mention: None,
+            terminal_draft: None,
         };
         let mut rooms: Vec<RoomInfo> = Vec::new();
         for e in d
@@ -324,6 +325,7 @@ mod tests {
                     effort: None,
                     effort_options: None,
                     switch_available: false,
+                    terminal_draft: None,
                 })
                 .collect(),
             activity: false,

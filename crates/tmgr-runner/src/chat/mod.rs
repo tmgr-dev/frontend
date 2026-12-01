@@ -1078,6 +1078,7 @@ impl Chat {
             effort_options: None,
             unrestricted: unrestricted.is_some(),
             mention: None,
+            terminal_draft: None,
         }];
         let live_id = live.map(|s| s.id.as_str());
         let mut sessions: Vec<&SessionInfo> = sessions
@@ -1114,6 +1115,7 @@ impl Chat {
                 effort_options: None,
                 unrestricted: unrestricted == Some(s.id.as_str()),
                 mention: None,
+                terminal_draft: None,
             });
         }
         out

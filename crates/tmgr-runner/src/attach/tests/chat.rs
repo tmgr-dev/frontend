@@ -34,6 +34,7 @@ fn info(room: RoomRef, title: &str, agent: Option<&str>, pct: Option<u8>) -> Roo
         last: None,
         unrestricted: false,
         mention: None,
+        terminal_draft: None,
     }
 }
 

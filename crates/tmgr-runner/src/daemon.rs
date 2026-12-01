@@ -67,6 +67,7 @@ use tmgr_ipc::{auth, secret, server};
 
 mod chat_api;
 mod checkpoints;
+mod draft;
 mod effort;
 mod handoff;
 mod manager;
@@ -6956,7 +6957,7 @@ mod tests {
         lone_session_for("claude-code", cols, rows)
     }
 
-    fn lone_session_for(
+    pub(super) fn lone_session_for(
         profile: &str,
         cols: u16,
         rows: u16,
@@ -7172,7 +7173,7 @@ mod tests {
         assert!(s.info().limit.is_none());
     }
 
-    fn queued(rx: &mpsc::Receiver<Frame>) -> Vec<Vec<u8>> {
+    pub(super) fn queued(rx: &mpsc::Receiver<Frame>) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         while let Ok(Frame::Bin(b)) = rx.try_recv() {
             out.push(b.data.to_vec());
@@ -7497,7 +7498,7 @@ mod tests {
         assert_eq!(sent_key("codex", screen, true), Ok(b"\r".to_vec()));
     }
 
-    fn agy_screen(above: &str, prompt: &str, footer: &str) -> Vec<u8> {
+    pub(super) fn agy_screen(above: &str, prompt: &str, footer: &str) -> Vec<u8> {
         let rule = "─".repeat(80);
         format!("{above}\r\n{rule}\r\n{prompt}\r\n{rule}\r\n{footer}\r\n").into_bytes()
     }

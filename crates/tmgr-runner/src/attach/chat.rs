@@ -393,6 +393,7 @@ impl ChatState {
                     last: None,
                     unrestricted: false,
                     mention: None,
+                    terminal_draft: None,
                     room: room.clone(),
                 },
                 unread: false,

@@ -185,6 +185,20 @@ impl ManagerBackend for CompositeBackend {
       Route::Relay => self.relay.blob_put(room, sha256, bytes),
     }
   }
+
+  fn submit_draft(&self, room: &RoomRef, expected_fingerprint: &str) -> Result<(), String> {
+    match self.route(room)? {
+      Route::Local => self.local.submit_draft(room, expected_fingerprint),
+      Route::Relay => Err("Draft actions are available for local runner sessions only".into()),
+    }
+  }
+
+  fn clear_draft(&self, room: &RoomRef, expected_fingerprint: &str) -> Result<(), String> {
+    match self.route(room)? {
+      Route::Local => self.local.clear_draft(room, expected_fingerprint),
+      Route::Relay => Err("Draft actions are available for local runner sessions only".into()),
+    }
+  }
 }
 
 #[cfg(test)]
@@ -202,7 +216,7 @@ mod tests {
   }
 
   fn info(r: RoomRef) -> RoomInfo {
-    RoomInfo { room: r, title: "t".into(), agent: None, state: None, context_pct: None, context_tokens: None, model: None, effort: None, effort_options: None, last: None, local: true, unrestricted: false, mention: None }
+    RoomInfo { room: r, title: "t".into(), agent: None, state: None, context_pct: None, context_tokens: None, model: None, effort: None, effort_options: None, last: None, local: true, unrestricted: false, mention: None, terminal_draft: None }
   }
 
   fn msg(id: &str, ts: u64, r: RoomRef) -> ChatMessage {
@@ -295,6 +309,14 @@ mod tests {
     }
     fn poll_answer(&self, _: &str, _: &[tmgr_ipc::chat::PollPick]) -> Result<(), String> {
       self.note("poll");
+      self.up()
+    }
+    fn submit_draft(&self, _: &RoomRef, _: &str) -> Result<(), String> {
+      self.note("submit_draft");
+      self.up()
+    }
+    fn clear_draft(&self, _: &RoomRef, _: &str) -> Result<(), String> {
+      self.note("clear_draft");
       self.up()
     }
   }
@@ -584,6 +606,17 @@ mod tests {
     c.mention_inject(&mine(), "m_1", true).unwrap();
     assert!(c.mention_inject(&far_sess(), "m_1", true).is_err());
     assert_eq!(*l.calls.lock().unwrap(), ["send", "inject"]);
+    assert!(r.calls.lock().unwrap().is_empty());
+  }
+
+  #[test]
+  fn draft_actions_route_to_local_and_refuse_remote_rooms() {
+    let (c, l, r) = build(FakeLocal::default(), relay_with_far());
+    c.submit_draft(&mine(), "0123456789abcdef").unwrap();
+    c.clear_draft(&mine(), "0123456789abcdef").unwrap();
+    assert!(c.submit_draft(&far_sess(), "0123456789abcdef").is_err());
+    assert!(c.clear_draft(&far_sess(), "0123456789abcdef").is_err());
+    assert_eq!(*l.calls.lock().unwrap(), ["submit_draft", "clear_draft"]);
     assert!(r.calls.lock().unwrap().is_empty());
   }
 }
