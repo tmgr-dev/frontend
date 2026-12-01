@@ -385,10 +385,11 @@ impl Runner {
             self.chat.tail_len(&t.id),
         );
         let (chat_arc, id) = (self.chat.clone(), it.id.to_string());
+        let bytes = chat::prompt_bytes(&typed);
         match t.input_at_prompt_noted(
-            &chat::prompt_bytes(&typed),
+            &bytes,
             Instant::now(),
-            SUBMIT_DELAY,
+            submit_delay_for(&bytes),
             move |gen| chat_arc.mention_set_gen(&id, gen),
         ) {
             Ok(()) => {

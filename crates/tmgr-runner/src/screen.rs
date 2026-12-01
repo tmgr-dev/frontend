@@ -563,6 +563,21 @@ impl ScreenModel {
         let skip = lines.len().saturating_sub(n);
         lines.split_off(skip)
     }
+
+    pub fn row_leading_cell_dim(&self, row: usize) -> bool {
+        let screen = self.parser.screen();
+        let (rows, cols) = screen.size();
+        let Ok(row) = u16::try_from(row) else {
+            return false;
+        };
+        if row >= rows {
+            return false;
+        }
+        (0..cols)
+            .filter_map(|c| screen.cell(row, c))
+            .find(|c| c.has_contents() && !c.contents().trim().is_empty())
+            .is_some_and(vt100::Cell::dim)
+    }
 }
 
 // Drops trailing dim placeholder text (e.g. a prompt suggestion), its first cell inverse under the cursor.
