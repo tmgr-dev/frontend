@@ -81,6 +81,7 @@ mod tests {
             claude,
             codex,
             agy: None,
+            opencode: None,
         }
     }
 

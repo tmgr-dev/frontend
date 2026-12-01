@@ -334,6 +334,7 @@ pub fn capture(chat: &Chat, sessions: &[SessionInfo]) -> Vec<(String, String)> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let consent = tmgr_usage::consent::consent_read_only(&tmgr_usage::paths::Env::from_process());
     let agy_allowed = consent.as_ref().is_some_and(|c| c.allows_agy());
+    let opencode_allowed = consent.as_ref().is_some_and(|c| c.allows_opencode());
     let titles = capture_consenting_with_extra(
         chat,
         sessions,
@@ -345,9 +346,10 @@ pub fn capture(chat: &Chat, sessions: &[SessionInfo]) -> Vec<(String, String)> {
             };
             consent.as_ref().is_some_and(|c| c.allows(tool, false))
         },
-        agy_allowed,
+        agy_allowed || opencode_allowed,
     );
     super::agy::capture(chat, sessions, agy_allowed);
+    super::opencode::capture(chat, sessions, opencode_allowed);
     titles
 }
 
@@ -427,11 +429,11 @@ fn capture_consenting_with_extra(
     sessions: &[SessionInfo],
     resolve: &dyn Fn(&SessionInfo, Agent) -> Option<PathBuf>,
     reading_allowed: &dyn Fn(Agent) -> bool,
-    agy_allowed: bool,
+    extra_allowed: bool,
 ) -> Vec<(String, String)> {
     chat.set_claude_read(reading_allowed(Agent::Claude));
     chat.set_activity_consent(
-        reading_allowed(Agent::Claude) || reading_allowed(Agent::Codex) || agy_allowed,
+        reading_allowed(Agent::Claude) || reading_allowed(Agent::Codex) || extra_allowed,
     );
     let mut titles = Vec::new();
     let Some(store) = chat.store.as_ref() else {

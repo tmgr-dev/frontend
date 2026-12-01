@@ -179,7 +179,7 @@ fn consent_set_inner(
     Some(_) => return Err("Unknown choice.".into()),
   };
   let (dir, store) = open(env)?;
-  let change = ConsentChange { state, claude, codex, agy: None };
+  let change = ConsentChange { state, claude, codex, agy: None, opencode: None };
   store.change_log_consent(&change, now).map_err(user_error)?;
   if change.denies() {
     delete_sessions_index(env).map_err(|_| NOT_DELETED.to_string())?;

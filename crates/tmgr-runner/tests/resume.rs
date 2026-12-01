@@ -154,6 +154,7 @@ impl H {
             claude,
             codex,
             agy: None,
+            opencode: None,
         };
         store.change_log_consent(&ch, Utc::now()).unwrap();
     }

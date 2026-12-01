@@ -1,0 +1,1226 @@
+//! Read OpenCode's local SQLite transcript read-only for session and Manager chat.
+//! Binds strictly by explicit OpenCode session id or a unique timestamp-correlated
+//! owner message in the same directory; never exposes tool arguments or output.
+use super::{lock, tail, Chat};
+use rusqlite::{params, Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tmgr_ipc::api::{SessionInfo, StateKind};
+use tmgr_ipc::chat::{ActivityState, AuthorKind, ChatActivity, RoomRef, SessionMeta, ToolCall};
+use tmgr_session::tail::Turn;
+
+const OWNER_MATCH_BEFORE_MS: u64 = 5_000;
+const OWNER_MATCH_AFTER_MS: u64 = 60_000;
+const SESSION_CREATED_SLACK_MS: u64 = 2_000;
+const PAGE_LIMIT: i64 = 100;
+const MAX_TOOL_NAME: usize = 48;
+const MAX_EXIT_RETRIES: u8 = 5;
+
+#[derive(Clone)]
+pub(super) struct OpenTail {
+    id: String,
+    room: RoomRef,
+    seq: i64,
+    sent: Option<ChatActivity>,
+    drained_exit: bool,
+    exit_attempts: u8,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    id: String,
+    seq: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    done: bool,
+}
+
+enum LoadState {
+    Missing,
+    Loaded(Box<OpenTail>),
+    Done,
+    Corrupt,
+}
+
+fn is_opencode(s: &SessionInfo) -> bool {
+    match s.profile.as_deref() {
+        Some("opencode") => true,
+        Some(_) => false,
+        None => {
+            s.argv
+                .first()
+                .and_then(|a| Path::new(a).file_name()?.to_str())
+                == Some("opencode")
+        }
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    id.starts_with("ses_")
+        && id.len() > 4
+        && id.len() <= 96
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn valid_session_key(session: &str) -> bool {
+    !session.is_empty()
+        && session.len() <= 96
+        && session
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn db_home(s: &SessionInfo) -> Option<PathBuf> {
+    if s.no_sandbox {
+        std::env::var_os("HOME").map(PathBuf::from)
+    } else {
+        tmgr_ipc::dirs::homes_dir().ok().map(|d| d.join(&s.id))
+    }
+}
+
+fn open_under(home: &Path) -> Option<Connection> {
+    let mut cur = home.to_path_buf();
+    for seg in [".local", "share", "opencode", "opencode.db"] {
+        cur.push(seg);
+        let meta = fs::symlink_metadata(&cur).ok()?;
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+        if seg == "opencode.db" && !meta.is_file() {
+            return None;
+        }
+    }
+    open_readonly(&cur)
+}
+
+fn open_readonly(path: &Path) -> Option<Connection> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    let parent = fs::canonicalize(path.parent()?).ok()?;
+    let target = parent.join(path.file_name()?);
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let conn = Connection::open_with_flags(&target, flags).ok()?;
+    conn.busy_timeout(Duration::from_millis(100)).ok()?;
+    conn.execute_batch("PRAGMA query_only = ON;").ok()?;
+    Some(conn)
+}
+
+fn saved_path(dir: &Path, session: &str) -> Option<PathBuf> {
+    if !valid_session_key(session) {
+        return None;
+    }
+    let meta = fs::symlink_metadata(dir).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return None;
+    }
+    Some(dir.join(format!("opencode-tail-{session}.json")))
+}
+
+fn load(dir: &Path, session: &str, room: &RoomRef) -> LoadState {
+    let Some(path) = saved_path(dir, session) else {
+        return LoadState::Corrupt;
+    };
+    let mut file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return LoadState::Missing,
+        Err(_) => return LoadState::Corrupt,
+    };
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return LoadState::Corrupt;
+    }
+    let Ok(saved) = serde_json::from_slice::<Saved>(&buf) else {
+        return LoadState::Corrupt;
+    };
+    if !valid_id(&saved.id) || saved.seq < 0 {
+        return LoadState::Corrupt;
+    }
+    if saved.done {
+        return LoadState::Done;
+    }
+    LoadState::Loaded(Box::new(OpenTail {
+        id: saved.id,
+        room: room.clone(),
+        seq: saved.seq,
+        sent: None,
+        drained_exit: false,
+        exit_attempts: 0,
+    }))
+}
+
+fn save(dir: &Path, session: &str, t: &OpenTail) {
+    save_state(dir, session, t, false);
+}
+
+fn save_state(dir: &Path, session: &str, t: &OpenTail, done: bool) {
+    let Some(path) = saved_path(dir, session) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    let result = (|| -> std::io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&tmp)?;
+        let bytes = serde_json::to_vec(&Saved {
+            id: t.id.clone(),
+            seq: t.seq,
+            done,
+        })
+        .map_err(std::io::Error::other)?;
+        file.write_all(&bytes)?;
+        fs::rename(tmp, path)
+    })();
+    if let Err(e) = result {
+        crate::daemon::log(&format!(
+            "chat: OpenCode tail state of {session} not saved: {e}"
+        ));
+    }
+}
+
+fn exists(conn: &Connection, id: &str, cwd: &str) -> bool {
+    conn.query_row(
+        "SELECT count(*) FROM session_v2 WHERE id=?1 AND directory=?2",
+        params![id, cwd],
+        |r| r.get::<_, i64>(0),
+    )
+    .is_ok_and(|n| n == 1)
+}
+
+fn initial_seq_for_explicit(conn: &Connection, id: &str, since_ms: u64) -> i64 {
+    conn.query_row(
+        "SELECT COALESCE(max(seq), 0) FROM session_message WHERE session_id=?1 AND time_created < ?2",
+        params![id, since_ms as i64],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+    .max(0)
+}
+
+fn resolve(conn: &Connection, chat: &Chat, s: &SessionInfo) -> Option<(String, i64)> {
+    let since_ms = s.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS);
+    if let Some(id) = s
+        .agent_session_id
+        .as_deref()
+        .filter(|id| valid_id(id) && exists(conn, id, &s.cwd))
+    {
+        return Some((id.to_owned(), initial_seq_for_explicit(conn, id, since_ms)));
+    }
+    let room = tail::room_of(chat, s);
+    let owners: Vec<(String, u64)> = chat
+        .history(&room, None, Some(200))
+        .ok()?
+        .into_iter()
+        .filter(|m| m.author.kind == AuthorKind::Owner && m.ts_ms >= since_ms)
+        .filter_map(|m| {
+            let norm = super::normalize(&m.body_md);
+            (!norm.is_empty()).then_some((norm, m.ts_ms))
+        })
+        .collect();
+    if owners.is_empty() {
+        return None;
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT v.id, m.seq, m.data, m.time_created FROM session_v2 v \
+             JOIN session_message m ON m.session_id=v.id \
+             WHERE v.directory=?1 AND v.time_created>=?2 AND m.type='user' AND m.time_created>=?2 \
+             ORDER BY m.seq ASC",
+        )
+        .ok()?;
+    let rows = stmt
+        .query_map(params![s.cwd, since_ms as i64], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })
+        .ok()?
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let mut matches: HashMap<String, i64> = HashMap::new();
+    for (id, seq, raw, created) in rows {
+        if !valid_id(&id) {
+            continue;
+        }
+        let Ok(msg_ts) = u64::try_from(created) else {
+            continue;
+        };
+        let Ok(data) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(text) = data.get("text").and_then(Value::as_str) else {
+            continue;
+        };
+        let norm = super::normalize(text);
+        if norm.is_empty() {
+            continue;
+        }
+        let correlated = owners.iter().any(|(owner_norm, owner_ts)| {
+            *owner_norm == norm
+                && msg_ts >= owner_ts.saturating_sub(OWNER_MATCH_BEFORE_MS)
+                && msg_ts <= owner_ts.saturating_add(OWNER_MATCH_AFTER_MS)
+        });
+        if correlated {
+            matches.entry(id).or_insert(seq.max(0));
+        }
+    }
+    if matches.len() == 1 {
+        matches.into_iter().next()
+    } else {
+        None
+    }
+}
+
+fn tool_name(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    (!name.is_empty()
+        && name.len() <= MAX_TOOL_NAME
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':')))
+    .then(|| name.to_owned())
+}
+
+fn parse_tool_calls(raw_rows: Vec<String>, force_idle: bool) -> Vec<ToolCall> {
+    let mut calls = Vec::new();
+    for raw in raw_rows {
+        let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(name) = v.get("tool").and_then(Value::as_str).and_then(tool_name) else {
+            continue;
+        };
+        let status = v
+            .pointer("/state/status")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        calls.push(ToolCall {
+            n: 0,
+            name: name.clone(),
+            summary: name,
+            result: None,
+            running: !force_idle && matches!(status, "pending" | "running"),
+            error: status == "error",
+        });
+    }
+    calls.reverse();
+    for (n, call) in calls.iter_mut().enumerate() {
+        call.n = (n + 1) as u32;
+    }
+    calls
+}
+
+fn turn_tools(
+    conn: &Connection,
+    id: &str,
+    up_to_seq: Option<i64>,
+    force_idle: bool,
+) -> Vec<ToolCall> {
+    let mut raw_rows = Vec::new();
+    match up_to_seq {
+        Some(seq) => {
+            let prev_user: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(max(seq), 0) FROM session_message WHERE session_id=?1 AND type='user' AND seq < ?2",
+                    params![id, seq],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT p.data FROM session_part p \
+                 JOIN session_message m ON m.id = p.message_id AND m.session_id = p.session_id \
+                 WHERE p.session_id=?1 AND p.type='tool' AND m.seq > ?2 AND m.seq <= ?3 \
+                 ORDER BY m.seq DESC, p.ordinal DESC LIMIT 20",
+            ) {
+                if let Ok(rows) =
+                    stmt.query_map(params![id, prev_user, seq], |r| r.get::<_, String>(0))
+                {
+                    raw_rows.extend(rows.flatten());
+                }
+            }
+        }
+        None => {
+            let last_user: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(max(seq), 0) FROM session_message WHERE session_id=?1 AND type='user'",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT p.data FROM session_part p \
+                 JOIN session_message m ON m.id = p.message_id AND m.session_id = p.session_id \
+                 WHERE p.session_id=?1 AND p.type='tool' AND m.seq > ?2 \
+                 ORDER BY m.seq DESC, p.ordinal DESC LIMIT 20",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![id, last_user], |r| r.get::<_, String>(0))
+                {
+                    raw_rows.extend(rows.flatten());
+                }
+            }
+        }
+    }
+    parse_tool_calls(raw_rows, force_idle)
+}
+
+fn activity(conn: &Connection, id: &str, s: &SessionInfo, room: &RoomRef) -> ChatActivity {
+    let working = s.state.kind == StateKind::Working;
+    let calls = turn_tools(conn, id, None, !working);
+    let current = if working {
+        calls
+            .iter()
+            .rev()
+            .find(|c| c.running)
+            .map(|c| c.name.clone())
+    } else {
+        None
+    };
+    let used = calls.iter().map(|c| c.name.clone()).collect();
+    ChatActivity {
+        v: 1,
+        room: room.clone(),
+        state: if working {
+            ActivityState::Working
+        } else {
+            ActivityState::Idle
+        },
+        current,
+        used,
+        calls,
+    }
+}
+
+fn text(conn: &Connection, message_id: &str) -> String {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT data FROM session_part WHERE message_id=?1 AND type='text' ORDER BY ordinal",
+    ) else {
+        return String::new();
+    };
+    let Ok(rows) = stmt.query_map([message_id], |r| r.get::<_, String>(0)) else {
+        return String::new();
+    };
+    rows.flatten()
+        .filter_map(|raw| {
+            serde_json::from_str::<Value>(&raw)
+                .ok()
+                .and_then(|v| v.get("text").and_then(Value::as_str).map(str::to_owned))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: &Path) -> bool {
+    let room = tail::room_of(chat, s);
+    t.room = room.clone();
+    let mut known: HashSet<(u64, String)> = chat
+        .history(&room, None, Some(200))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| m.author.kind == AuthorKind::Session)
+        .map(|m| (m.ts_ms, super::normalize(&m.body_md)))
+        .collect();
+
+    let mut caught_up = true;
+    let mut posted_finished = false;
+    loop {
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, seq, type, data, time_created FROM session_message \
+             WHERE session_id=?1 AND seq>?2 ORDER BY seq LIMIT ?3",
+        ) else {
+            caught_up = false;
+            break;
+        };
+        let Ok(mapped) = stmt.query_map(params![t.id, t.seq, PAGE_LIMIT], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        }) else {
+            caught_up = false;
+            break;
+        };
+        let Ok(page) = mapped.collect::<Result<Vec<_>, _>>() else {
+            caught_up = false;
+            break;
+        };
+        let page_len = page.len() as i64;
+        let mut stopped = false;
+        for (message_id, seq, kind, raw, created) in page {
+            if kind == "assistant" {
+                let Ok(data) = serde_json::from_str::<Value>(&raw) else {
+                    caught_up = false;
+                    stopped = true;
+                    break;
+                };
+                let Some(finish) = data.get("finish").and_then(Value::as_str) else {
+                    caught_up = false;
+                    stopped = true;
+                    break;
+                };
+                let body = text(conn, &message_id);
+                if !body.trim().is_empty() {
+                    let norm = super::normalize(&body);
+                    let ts_ms = u64::try_from(created).ok();
+                    let already_posted =
+                        ts_ms.is_some_and(|ms| known.contains(&(ms, norm.clone())));
+                    if !already_posted {
+                        let pre_activity = if finish != "tool-calls" {
+                            let calls = turn_tools(conn, &t.id, Some(seq), true);
+                            if calls.is_empty() {
+                                None
+                            } else {
+                                let used = calls.iter().map(|c| c.name.clone()).collect();
+                                let finished_event = ChatActivity {
+                                    v: 1,
+                                    room: room.clone(),
+                                    state: ActivityState::Idle,
+                                    current: None,
+                                    used,
+                                    calls,
+                                };
+                                chat.publish_activity(&finished_event)
+                                    .map(|(epoch, act_seq)| {
+                                        t.sent = Some(finished_event.clone());
+                                        posted_finished = true;
+                                        (epoch, act_seq, finished_event)
+                                    })
+                            }
+                        } else {
+                            None
+                        };
+                        let ts = chrono::DateTime::from_timestamp_millis(created)
+                            .map(|dt| dt.to_rfc3339());
+                        let turn = Turn {
+                            user: false,
+                            text: body,
+                            ts,
+                            end: seq.max(0) as u64,
+                        };
+                        let meta = SessionMeta {
+                            agent: s.profile.clone().or_else(|| Some("opencode".into())),
+                            ..SessionMeta::default()
+                        };
+                        if tail::post_with_activity(chat, &room, s, &meta, turn, pre_activity)
+                            .is_err()
+                        {
+                            caught_up = false;
+                            stopped = true;
+                            break;
+                        }
+                        if let Some(ms) = ts_ms {
+                            known.insert((ms, norm));
+                        }
+                    }
+                }
+            }
+            t.seq = seq;
+            save(dir, &s.id, t);
+        }
+        if stopped || page_len < PAGE_LIMIT {
+            break;
+        }
+    }
+
+    if s.state.kind != StateKind::Exited {
+        let live = activity(conn, &t.id, s, &room);
+        if (!posted_finished || live.current.is_some()) && t.sent.as_ref() != Some(&live) {
+            chat.publish_activity(&live);
+            t.sent = Some(live);
+        }
+    }
+    chat.mention_pass(&room, caught_up);
+    caught_up
+}
+
+fn retire_if_sent(chat: &Chat, t: &OpenTail) {
+    if t.sent
+        .as_ref()
+        .is_some_and(|prev| prev != &super::activity::blank_idle(&t.room))
+    {
+        chat.retire_activity(&t.room);
+    }
+}
+
+pub(super) fn capture(chat: &Chat, sessions: &[SessionInfo], allowed: bool) {
+    capture_with(chat, sessions, allowed, &|s| {
+        db_home(s).and_then(|home| open_under(&home))
+    });
+}
+
+fn capture_with(
+    chat: &Chat,
+    sessions: &[SessionInfo],
+    allowed: bool,
+    open_db: &dyn Fn(&SessionInfo) -> Option<Connection>,
+) {
+    let Some(store) = chat.store.as_ref() else {
+        return;
+    };
+    let mut tails = lock(&chat.opencode_tails);
+    if !allowed {
+        for (_, t) in tails.drain() {
+            retire_if_sent(chat, &t);
+        }
+        return;
+    }
+    for s in sessions.iter().filter(|s| is_opencode(s)) {
+        let exited = s.state.kind == StateKind::Exited;
+        let room = tail::room_of(chat, s);
+        if room.validate().is_err() {
+            continue;
+        }
+        let Some(conn) = open_db(s) else {
+            if exited {
+                if let Some(t) = tails.get_mut(&s.id) {
+                    t.exit_attempts = t.exit_attempts.saturating_add(1);
+                }
+            }
+            continue;
+        };
+        if !tails.contains_key(&s.id) {
+            let loaded = match load(store.dir(), &s.id, &room) {
+                LoadState::Loaded(t) if exists(&conn, &t.id, &s.cwd) => Some(*t),
+                LoadState::Done => continue,
+                LoadState::Corrupt => {
+                    crate::daemon::log(&format!(
+                        "chat: OpenCode tail state of {} is corrupt; skipping",
+                        s.id
+                    ));
+                    continue;
+                }
+                LoadState::Missing | LoadState::Loaded(_) => None,
+            };
+            let Some(t) = loaded.or_else(|| {
+                (!exited)
+                    .then(|| resolve(&conn, chat, s))
+                    .flatten()
+                    .map(|(id, seq)| OpenTail {
+                        id,
+                        room: room.clone(),
+                        seq,
+                        sent: None,
+                        drained_exit: false,
+                        exit_attempts: 0,
+                    })
+            }) else {
+                continue;
+            };
+            save(store.dir(), &s.id, &t);
+            tails.insert(s.id.clone(), t);
+        }
+        if let Some(t) = tails.get_mut(&s.id) {
+            let caught_up = poll(&conn, chat, s, t, store.dir());
+            if exited {
+                if caught_up {
+                    t.drained_exit = true;
+                } else {
+                    t.exit_attempts = t.exit_attempts.saturating_add(1);
+                }
+            }
+        }
+    }
+    let keep = |id: &str, t: &OpenTail| -> bool {
+        sessions.iter().any(|s| {
+            s.id == id
+                && (s.state.kind != StateKind::Exited
+                    || (!t.drained_exit && t.exit_attempts < MAX_EXIT_RETRIES))
+        })
+    };
+    let retired: Vec<RoomRef> = tails
+        .iter()
+        .filter_map(|(id, t)| {
+            if keep(id, t) {
+                return None;
+            }
+            save_state(store.dir(), id, t, true);
+            t.sent
+                .as_ref()
+                .is_some_and(|prev| prev != &super::activity::blank_idle(&t.room))
+                .then(|| t.room.clone())
+        })
+        .collect();
+    for room in retired {
+        chat.retire_activity(&room);
+    }
+    tails.retain(|id, t| keep(id, t));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn session(created: u64) -> SessionInfo {
+        session_with("s_abcdefghij", created, "working")
+    }
+
+    fn session_with(id: &str, created: u64, kind: &str) -> SessionInfo {
+        serde_json::from_value(json!({
+            "id": id, "name": "OpenCode", "argv": ["opencode"],
+            "cwd": "/work", "profile": "opencode", "created_ms": created,
+            "state": {"kind": kind, "since_ms": created, "detail": null},
+            "cols": 80, "rows": 24, "shim_pid": 1, "child_pid": 2, "no_sandbox": true
+        }))
+        .unwrap()
+    }
+
+    fn db() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE session_v2(id TEXT, directory TEXT, time_created INTEGER);
+             CREATE TABLE session_message(id TEXT, session_id TEXT, seq INTEGER, type TEXT, data TEXT, time_created INTEGER);
+             CREATE TABLE session_part(message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT, time_created INTEGER);",
+        )
+        .unwrap();
+        c
+    }
+
+    #[test]
+    fn matching_requires_correlated_owner_text_and_starts_after_matched_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        let now = super::super::now_ms();
+        let s = session(now - 100);
+        chat.post(
+            chat.session_room(&s.id),
+            Chat::owner(),
+            "unique prompt".into(),
+            None,
+            vec![],
+        )
+        .unwrap();
+        let c = db();
+        c.execute(
+            "INSERT INTO session_v2 VALUES('ses_one','/work',?1)",
+            [now as i64],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_v2 VALUES('ses_two','/work',?1)",
+            [now as i64],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_message VALUES('msg_old','ses_one',1,'assistant',?1,?2)",
+            params![json!({"finish":"stop"}).to_string(), (now - 500) as i64],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_message VALUES('msg_one','ses_one',2,'user',?1,?2)",
+            params![json!({"text":"unique prompt"}).to_string(), now as i64],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_message VALUES('msg_two','ses_two',1,'user',?1,?2)",
+            params![json!({"text":"different prompt"}).to_string(), now as i64],
+        )
+        .unwrap();
+        assert_eq!(resolve(&c, &chat, &s), Some(("ses_one".into(), 2)));
+
+        // Uncorrelated timestamp (2 minutes later) must not create a match.
+        c.execute(
+            "UPDATE session_message SET data=?1, time_created=?2 WHERE id='msg_two'",
+            params![
+                json!({"text":"unique prompt"}).to_string(),
+                (now + 120_000) as i64
+            ],
+        )
+        .unwrap();
+        assert_eq!(resolve(&c, &chat, &s), Some(("ses_one".into(), 2)));
+
+        // Correlated duplicate in same directory makes binding ambiguous -> None.
+        c.execute(
+            "UPDATE session_message SET time_created=?1 WHERE id='msg_two'",
+            [now as i64],
+        )
+        .unwrap();
+        assert_eq!(resolve(&c, &chat, &s), None);
+    }
+
+    #[test]
+    fn completed_reply_is_posted_once_with_ordered_pre_activity_and_no_tool_args() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        chat.set_activity_consent(true);
+        let ordered = chat.subscribe_ordered();
+        let now = super::super::now_ms();
+        let s = session(now - 100);
+        let c = db();
+        c.execute(
+            "INSERT INTO session_v2 VALUES('ses_one','/work',?1)",
+            [now as i64],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_message VALUES('msg_u1','ses_one',1,'user',?1,?2)",
+            params![json!({"text":"run check"}).to_string(), now as i64],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_message VALUES('msg_a1','ses_one',2,'assistant',?1,?2)",
+            params![json!({"finish":"stop"}).to_string(), (now + 10) as i64],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_part VALUES('msg_a1','ses_one',1,'text',?1,?2)",
+            params![
+                json!({"type":"text","text":"reply from OpenCode"}).to_string(),
+                (now + 10) as i64
+            ],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_part VALUES('msg_a1','ses_one',2,'tool',?1,?2)",
+            params![
+                json!({"type":"tool","tool":"bash","state":{"status":"completed","input":{"command":"SECRET_ARG"},"output":"SECRET_OUTPUT"}}).to_string(),
+                (now + 10) as i64
+            ],
+        )
+        .unwrap();
+
+        let event = activity(&c, "ses_one", &s, &chat.session_room(&s.id));
+        let encoded = serde_json::to_string(&event).unwrap();
+        assert!(encoded.contains("bash"));
+        assert!(!encoded.contains("SECRET_ARG") && !encoded.contains("SECRET_OUTPUT"));
+
+        let mut t = OpenTail {
+            id: "ses_one".into(),
+            room: chat.session_room(&s.id),
+            seq: 1,
+            sent: None,
+            drained_exit: false,
+            exit_attempts: 0,
+        };
+        poll(&c, &chat, &s, &mut t, tmp.path());
+        poll(&c, &chat, &s, &mut t, tmp.path());
+
+        let (push, pre) = ordered.try_recv().unwrap();
+        assert_eq!(push.message.body_md, "reply from OpenCode");
+        let (_, _, pre_event) = pre.expect("finished tool activity must accompany reply");
+        assert_eq!(pre_event.state, ActivityState::Idle);
+        assert_eq!(pre_event.used, vec!["bash".to_string()]);
+        assert!(ordered.try_recv().is_err());
+
+        // Crash between post and save (seq reset back to 1) must not duplicate same timestamp+body.
+        t.seq = 1;
+        poll(&c, &chat, &s, &mut t, tmp.path());
+        let history = chat.history(&chat.session_room(&s.id), None, None).unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .filter(|m| m.body_md == "reply from OpenCode")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn unfinished_assistant_row_is_not_skipped_and_posts_once_finished() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        let now = super::super::now_ms();
+        let s = session(now - 100);
+        let c = db();
+        c.execute(
+            "INSERT INTO session_v2 VALUES('ses_one','/work',?1)",
+            [now as i64],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_message VALUES('msg_a1','ses_one',1,'assistant',?1,?2)",
+            params![json!({}).to_string(), now as i64],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_part VALUES('msg_a1','ses_one',1,'text',?1,?2)",
+            params![
+                json!({"type":"text","text":"partial"}).to_string(),
+                now as i64
+            ],
+        )
+        .unwrap();
+        let mut t = OpenTail {
+            id: "ses_one".into(),
+            room: chat.session_room(&s.id),
+            seq: 0,
+            sent: None,
+            drained_exit: false,
+            exit_attempts: 0,
+        };
+        poll(&c, &chat, &s, &mut t, tmp.path());
+        assert_eq!(t.seq, 0);
+        assert!(chat
+            .history(&chat.session_room(&s.id), None, None)
+            .unwrap()
+            .is_empty());
+
+        c.execute(
+            "UPDATE session_message SET data=?1 WHERE id='msg_a1'",
+            [json!({"finish":"stop"}).to_string()],
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE session_part SET data=?1 WHERE message_id='msg_a1'",
+            [json!({"type":"text","text":"complete reply"}).to_string()],
+        )
+        .unwrap();
+        poll(&c, &chat, &s, &mut t, tmp.path());
+        assert_eq!(t.seq, 1);
+        let history = chat.history(&chat.session_room(&s.id), None, None).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].body_md, "complete reply");
+    }
+
+    #[test]
+    fn traversal_session_ids_and_corrupt_state_fail_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let room = RoomRef::session("m1", "s_abcdefghij");
+        assert!(saved_path(tmp.path(), "../escape").is_none());
+        assert!(saved_path(tmp.path(), "ses/bad").is_none());
+        assert!(matches!(
+            load(tmp.path(), "../escape", &room),
+            LoadState::Corrupt
+        ));
+
+        let path = saved_path(tmp.path(), "s_abcdefghij").unwrap();
+        fs::write(&path, "{corrupt json").unwrap();
+        assert!(matches!(
+            load(tmp.path(), "s_abcdefghij", &room),
+            LoadState::Corrupt
+        ));
+    }
+
+    #[test]
+    fn exit_drains_over_100_rows_and_retires_activity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        chat.set_activity_consent(true);
+        let now = super::super::now_ms();
+        let db_file = tmp.path().join("opencode.db");
+        {
+            let c = Connection::open(&db_file).unwrap();
+            c.execute_batch(
+                "CREATE TABLE session_v2(id TEXT, directory TEXT, time_created INTEGER);
+                 CREATE TABLE session_message(id TEXT, session_id TEXT, seq INTEGER, type TEXT, data TEXT, time_created INTEGER);
+                 CREATE TABLE session_part(message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT, time_created INTEGER);",
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO session_v2 VALUES('ses_bulk','/work',?1)",
+                [now as i64],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO session_message VALUES('msg_u0','ses_bulk',1,'user',?1,?2)",
+                params![json!({"text":"go"}).to_string(), now as i64],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO session_message VALUES('msg_running','ses_bulk',2,'assistant',?1,?2)",
+                params![json!({}).to_string(), (now + 1) as i64],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO session_part VALUES('msg_running','ses_bulk',1,'tool',?1,?2)",
+                params![
+                    json!({"type":"tool","tool":"read","state":{"status":"running"}}).to_string(),
+                    (now + 1) as i64
+                ],
+            )
+            .unwrap();
+        }
+        let mut s = session(now - 100);
+        s.agent_session_id = Some("ses_bulk".into());
+        let open_fn = |_: &SessionInfo| open_readonly(&db_file);
+
+        // Bind while working; activity is published.
+        capture_with(&chat, &[s.clone()], true, &open_fn);
+        assert!(lock(&chat.opencode_tails).contains_key(&s.id));
+
+        // Add 105 completed assistant messages and mark session exited.
+        {
+            let c = Connection::open(&db_file).unwrap();
+            c.execute(
+                "UPDATE session_message SET data=?1 WHERE id='msg_running'",
+                [json!({"finish":"stop"}).to_string()],
+            )
+            .unwrap();
+            for i in 3..=107i64 {
+                let mid = format!("msg_{i}");
+                c.execute(
+                    "INSERT INTO session_message VALUES(?1,'ses_bulk',?2,'assistant',?3,?4)",
+                    params![
+                        mid,
+                        i,
+                        json!({"finish":"stop"}).to_string(),
+                        (now as i64) + i
+                    ],
+                )
+                .unwrap();
+                c.execute(
+                    "INSERT INTO session_part VALUES(?1,'ses_bulk',1,'text',?2,?3)",
+                    params![
+                        mid,
+                        json!({"type":"text","text":format!("msg {i}")}).to_string(),
+                        (now as i64) + i
+                    ],
+                )
+                .unwrap();
+            }
+        }
+        s.state.kind = StateKind::Exited;
+        let sub = chat.subscribe_activity();
+        capture_with(&chat, &[s.clone()], true, &open_fn);
+        assert!(!lock(&chat.opencode_tails).contains_key(&s.id));
+        let history = chat
+            .history(&chat.session_room(&s.id), None, Some(200))
+            .unwrap();
+        assert_eq!(history.len(), 105);
+        let retired = sub.take(Duration::ZERO);
+        assert!(retired.iter().any(|e| {
+            e.room == chat.session_room(&s.id)
+                && e.state == ActivityState::Idle
+                && e.calls.is_empty()
+        }));
+    }
+
+    #[test]
+    fn multi_turn_backlog_associates_per_turn_tools_and_preserves_repeated_replies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        chat.set_activity_consent(true);
+        let ordered = chat.subscribe_ordered();
+        let now = super::super::now_ms();
+        let s = session(now - 100);
+        let c = db();
+        c.execute(
+            "INSERT INTO session_v2 VALUES('ses_multi','/work',?1)",
+            [now as i64],
+        )
+        .unwrap();
+        // Turn 1: bash tool + reply "Done."
+        c.execute(
+            "INSERT INTO session_message VALUES('u1','ses_multi',1,'user',?1,?2)",
+            params![json!({"text":"first"}).to_string(), now as i64],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_message VALUES('a1','ses_multi',2,'assistant',?1,?2)",
+            params![json!({"finish":"stop"}).to_string(), (now + 10) as i64],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_part VALUES('a1','ses_multi',1,'tool',?1,?2)",
+            params![
+                json!({"type":"tool","tool":"bash","state":{"status":"completed"}}).to_string(),
+                (now + 10) as i64
+            ],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_part VALUES('a1','ses_multi',2,'text',?1,?2)",
+            params![
+                json!({"type":"text","text":"Done."}).to_string(),
+                (now + 10) as i64
+            ],
+        )
+        .unwrap();
+        // Turn 2: read tool + identical reply "Done." at later timestamp
+        c.execute(
+            "INSERT INTO session_message VALUES('u2','ses_multi',3,'user',?1,?2)",
+            params![json!({"text":"second"}).to_string(), (now + 20) as i64],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_message VALUES('a2','ses_multi',4,'assistant',?1,?2)",
+            params![json!({"finish":"stop"}).to_string(), (now + 30) as i64],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_part VALUES('a2','ses_multi',1,'tool',?1,?2)",
+            params![
+                json!({"type":"tool","tool":"read","state":{"status":"completed"}}).to_string(),
+                (now + 30) as i64
+            ],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_part VALUES('a2','ses_multi',2,'text',?1,?2)",
+            params![
+                json!({"type":"text","text":"Done."}).to_string(),
+                (now + 30) as i64
+            ],
+        )
+        .unwrap();
+
+        let mut t = OpenTail {
+            id: "ses_multi".into(),
+            room: chat.session_room(&s.id),
+            seq: 0,
+            sent: None,
+            drained_exit: false,
+            exit_attempts: 0,
+        };
+        poll(&c, &chat, &s, &mut t, tmp.path());
+
+        let (p1, pre1) = ordered.try_recv().unwrap();
+        assert_eq!(p1.message.body_md, "Done.");
+        assert_eq!(pre1.unwrap().2.used, vec!["bash".to_string()]);
+        let (p2, pre2) = ordered.try_recv().unwrap();
+        assert_eq!(p2.message.body_md, "Done.");
+        assert_eq!(pre2.unwrap().2.used, vec!["read".to_string()]);
+        assert!(ordered.try_recv().is_err());
+    }
+
+    #[test]
+    fn explicit_session_id_skips_historical_replies_and_revocation_retires_activity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        chat.set_activity_consent(true);
+        let now = super::super::now_ms();
+        let db_file = tmp.path().join("opencode_hist.db");
+        {
+            let c = Connection::open(&db_file).unwrap();
+            c.execute_batch(
+                "CREATE TABLE session_v2(id TEXT, directory TEXT, time_created INTEGER);
+                 CREATE TABLE session_message(id TEXT, session_id TEXT, seq INTEGER, type TEXT, data TEXT, time_created INTEGER);
+                 CREATE TABLE session_part(message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT, time_created INTEGER);",
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO session_v2 VALUES('ses_hist','/work',?1)",
+                [(now - 10_000) as i64],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO session_message VALUES('old_a','ses_hist',1,'assistant',?1,?2)",
+                params![json!({"finish":"stop"}).to_string(), (now - 10_000) as i64],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO session_part VALUES('old_a','ses_hist',1,'text',?1,?2)",
+                params![
+                    json!({"type":"text","text":"historical"}).to_string(),
+                    (now - 10_000) as i64
+                ],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO session_message VALUES('new_a','ses_hist',2,'assistant',?1,?2)",
+                params![json!({}).to_string(), now as i64],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO session_part VALUES('new_a','ses_hist',1,'tool',?1,?2)",
+                params![
+                    json!({"type":"tool","tool":"grep","state":{"status":"running"}}).to_string(),
+                    now as i64
+                ],
+            )
+            .unwrap();
+        }
+        let mut s = session(now);
+        s.agent_session_id = Some("ses_hist".into());
+        let open_fn = |_: &SessionInfo| open_readonly(&db_file);
+
+        capture_with(&chat, &[s.clone()], true, &open_fn);
+        assert!(chat
+            .history(&chat.session_room(&s.id), None, None)
+            .unwrap()
+            .is_empty());
+
+        let sub = chat.subscribe_activity();
+        capture_with(&chat, &[s.clone()], false, &open_fn);
+        assert!(lock(&chat.opencode_tails).is_empty());
+        let retired = sub.take(Duration::ZERO);
+        assert!(retired.iter().any(|e| {
+            e.room == chat.session_room(&s.id)
+                && e.state == ActivityState::Idle
+                && e.calls.is_empty()
+        }));
+    }
+
+    #[test]
+    fn exited_tail_retries_after_transient_db_open_failure_until_drained() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        chat.set_activity_consent(true);
+        let now = super::super::now_ms();
+        let db_file = tmp.path().join("opencode_retry.db");
+        {
+            let c = Connection::open(&db_file).unwrap();
+            c.execute_batch(
+                "CREATE TABLE session_v2(id TEXT, directory TEXT, time_created INTEGER);
+                 CREATE TABLE session_message(id TEXT, session_id TEXT, seq INTEGER, type TEXT, data TEXT, time_created INTEGER);
+                 CREATE TABLE session_part(message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT, time_created INTEGER);",
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO session_v2 VALUES('ses_retry','/work',?1)",
+                [now as i64],
+            )
+            .unwrap();
+        }
+        let mut s = session(now - 100);
+        s.agent_session_id = Some("ses_retry".into());
+        let open_ok = |_: &SessionInfo| open_readonly(&db_file);
+        let open_fail = |_: &SessionInfo| None;
+
+        // Bind while working.
+        capture_with(&chat, &[s.clone()], true, &open_ok);
+        assert!(lock(&chat.opencode_tails).contains_key(&s.id));
+
+        // Final reply lands and session exits, but first capture hits a transient DB open failure.
+        {
+            let c = Connection::open(&db_file).unwrap();
+            c.execute(
+                "INSERT INTO session_message VALUES('final_a','ses_retry',1,'assistant',?1,?2)",
+                params![json!({"finish":"stop"}).to_string(), (now + 50) as i64],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO session_part VALUES('final_a','ses_retry',1,'text',?1,?2)",
+                params![
+                    json!({"type":"text","text":"final reply after retry"}).to_string(),
+                    (now + 50) as i64
+                ],
+            )
+            .unwrap();
+        }
+        s.state.kind = StateKind::Exited;
+        capture_with(&chat, &[s.clone()], true, &open_fail);
+        assert!(lock(&chat.opencode_tails).contains_key(&s.id));
+
+        // Next capture succeeds, drains the final reply, tombstones state, and drops the tail.
+        capture_with(&chat, &[s.clone()], true, &open_ok);
+        assert!(!lock(&chat.opencode_tails).contains_key(&s.id));
+        // Subsequent capture must not reload the drained tombstoned tail.
+        capture_with(&chat, &[s.clone()], true, &open_ok);
+        assert!(!lock(&chat.opencode_tails).contains_key(&s.id));
+        let history = chat.history(&chat.session_room(&s.id), None, None).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].body_md, "final reply after retry");
+    }
+}
