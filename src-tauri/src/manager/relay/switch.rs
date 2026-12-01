@@ -722,6 +722,7 @@ mod tests {
       attachments: vec![],
       reply_to: None,
       decision: None,
+      user_turn: false,
       mention: None,
       poll: None,
     }

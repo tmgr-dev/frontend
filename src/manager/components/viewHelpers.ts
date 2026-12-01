@@ -1,4 +1,10 @@
-import type { Author, ChatMessage, RoomInfo, SlashCommand } from '../types';
+import type {
+	Author,
+	ChatMessage,
+	RoomInfo,
+	RoomRef,
+	SlashCommand,
+} from '../types';
 
 const AGENT_COLORS: Record<string, string> = {
 	claude: '#c77b2d',
@@ -202,8 +208,13 @@ export const authorLabel = (
 	author: Author,
 	t: (key: string) => string,
 	userTurn?: boolean,
+	roomKind?: RoomRef['kind'],
 ): string => {
-	if (author.kind === 'owner' || userTurn) return t('manager.messages.you');
+	if (
+		author.kind === 'owner' ||
+		(author.kind === 'session' && roomKind === 'session' && userTurn)
+	)
+		return t('manager.messages.you');
 	if (author.kind === 'manager') return t('manager.messages.manager');
 	if (author.kind === 'session') return author.agent ?? author.id;
 	return t('manager.messages.system');
@@ -211,8 +222,11 @@ export const authorLabel = (
 
 export const isOwnerMessage = (m: {
 	author: Author;
+	room: { kind: RoomRef['kind'] };
 	user_turn?: boolean;
-}): boolean => m.author.kind === 'owner' || !!m.user_turn;
+}): boolean =>
+	m.author.kind === 'owner' ||
+	(m.author.kind === 'session' && m.room.kind === 'session' && !!m.user_turn);
 
 export const headerSubtitle = (
 	info: RoomInfo,

@@ -131,6 +131,7 @@
 							this.replyTo.author,
 							(k) => this.$t(k),
 							this.replyTo.user_turn,
+							this.replyTo.room.kind,
 						)
 					: '';
 			},

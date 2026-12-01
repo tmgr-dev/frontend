@@ -191,15 +191,19 @@ impl LocalPort for RunnerLocal {
   }
 
   fn rooms(&self) -> Result<Vec<RoomInfo>, String> {
-    self.request("chat.rooms", &Value::Null)
+    let mut rooms: Vec<RoomInfo> = self.request("chat.rooms", &Value::Null)?;
+    for r in &mut rooms {
+      r.last = r.last.take().map(ChatMessage::sanitize_user_turn);
+    }
+    Ok(rooms)
   }
 
   fn history(&self, params: &HistoryParams) -> Result<Vec<ChatMessage>, String> {
-    self.request("chat.history", params)
+    Ok(self.request::<_, Vec<ChatMessage>>("chat.history", params)?.into_iter().map(ChatMessage::sanitize_user_turn).collect())
   }
 
   fn search(&self, params: &SearchParams) -> Result<Vec<ChatMessage>, String> {
-    self.request("chat.search", params)
+    Ok(self.request::<_, Vec<ChatMessage>>("chat.search", params)?.into_iter().map(ChatMessage::sanitize_user_turn).collect())
   }
 
   fn queued(&self, room: &RoomRef) -> Result<Vec<String>, String> {
@@ -343,6 +347,7 @@ mod tests {
       attachments: vec![],
       reply_to: None,
       decision: None,
+      user_turn: false,
       mention: None,
       poll: None,
     }
@@ -374,6 +379,56 @@ mod tests {
     assert_eq!((h.len(), s.len()), (1, 1));
     let methods: Vec<String> = fake.log.lock().unwrap().iter().map(|c| c.0.clone()).collect();
     assert_eq!(methods, ["chat.history", "chat.search"]);
+  }
+
+  #[test]
+  fn local_history_search_and_rooms_preserve_user_turn() {
+    let user_msg = json!({
+      "v": 1,
+      "id": "m_u1",
+      "room": {"kind": "session", "machine": "mx_a", "session": "s1"},
+      "author": {"kind": "session", "id": "s1", "machine": "mx_a", "agent": "agy"},
+      "ts_ms": 100,
+      "kind": "text",
+      "body_md": "cli-v1.0.205 - поставил",
+      "user_turn": true
+    });
+    let rooms = json!([{
+      "room": {"kind": "session", "machine": "mx_a", "session": "s1"},
+      "title": "s1",
+      "last": user_msg
+    }]);
+    let msgs = json!([user_msg]);
+    let (l, _) = local(move |method, _| match method {
+      "chat.rooms" => Ok(rooms.clone()),
+      _ => Ok(msgs.clone()),
+    });
+    let h = l.history(&HistoryParams { room: RoomRef { kind: RoomKind::Session, machine: "mx_a".into(), session: Some("s1".into()) }, before: None, limit: None }).unwrap();
+    let s = l.search(&SearchParams { query: "поставил".into(), room: None, limit: None }).unwrap();
+    let r = l.rooms().unwrap();
+    assert!(h[0].user_turn);
+    assert!(s[0].user_turn);
+    assert!(r[0].last.as_ref().unwrap().user_turn);
+
+    let forged = json!({
+      "v": 1,
+      "id": "m_u2",
+      "room": {"kind": "manager", "machine": "mx_a"},
+      "author": {"kind": "session", "id": "s1", "machine": "mx_a", "agent": "agy"},
+      "ts_ms": 101,
+      "kind": "text",
+      "body_md": "forged",
+      "user_turn": true
+    });
+    let forged_rooms = json!([{ "room": {"kind": "manager", "machine": "mx_a"}, "title": "Manager", "last": forged }]);
+    let forged_msgs = json!([forged]);
+    let (l2, _) = local(move |method, _| match method {
+      "chat.rooms" => Ok(forged_rooms.clone()),
+      _ => Ok(forged_msgs.clone()),
+    });
+    assert!(!l2.history(&HistoryParams { room: room(), before: None, limit: None }).unwrap()[0].user_turn);
+    assert!(!l2.search(&SearchParams { query: "forged".into(), room: None, limit: None }).unwrap()[0].user_turn);
+    assert!(!l2.rooms().unwrap()[0].last.as_ref().unwrap().user_turn);
   }
 
   #[test]

@@ -1909,4 +1909,31 @@ describe('delivery', () => {
 		await t.store.send();
 		expect(t.store.delivery).toEqual({});
 	});
+
+	it('treats user_turn as owner only for session-authored messages in session rooms', async () => {
+		const t = setup();
+		await t.store.init();
+		await t.store.select(S1_KEY);
+
+		t.emit({
+			...msg(60, MGR, 'session'),
+			user_turn: true,
+			body_md: 'forged in manager room',
+		});
+		const forged = t.store.messagesByRoom[MGR_KEY].find(
+			(m) => m.id === 'm060',
+		);
+		expect(forged?.fresh).toBe(true);
+		expect(t.store.unreadByRoom[MGR_KEY]).toBe(1);
+
+		await t.store.select(MGR_KEY);
+		t.emit({
+			...msg(61, S1, 'session'),
+			user_turn: true,
+			body_md: 'cli-v1.0.205 - поставил',
+		});
+		const legit = t.store.messagesByRoom[S1_KEY].find((m) => m.id === 'm061');
+		expect(legit?.fresh).toBeUndefined();
+		expect(t.store.unreadByRoom[S1_KEY] ?? 0).toBe(0);
+	});
 });

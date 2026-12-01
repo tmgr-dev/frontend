@@ -25,7 +25,7 @@ pub trait Source: Send + Sync {
 }
 
 pub fn parse_push(push: &Value) -> Option<ChatMessage> {
-  serde_json::from_value(push.get("message")?.clone()).ok()
+  serde_json::from_value::<ChatMessage>(push.get("message")?.clone()).ok().map(ChatMessage::sanitize_user_turn)
 }
 
 #[derive(Default)]
@@ -293,6 +293,40 @@ mod tests {
     assert_eq!(parse_push(&wire).unwrap().body_md, "hi");
     assert!(parse_push(&json!({"message": {"id": 5}})).is_none());
     assert!(parse_push(&json!({"nope": 1})).is_none());
+  }
+
+  #[test]
+  fn parse_push_preserves_user_turn_on_session_messages() {
+    let wire = json!({
+      "message": {
+        "v": 1,
+        "id": "m_user_turn",
+        "room": {"kind": "session", "machine": "mx", "session": "s1"},
+        "author": {"kind": "session", "id": "s1", "machine": "mx", "agent": "agy"},
+        "ts_ms": 1_700_000_000_000u64,
+        "kind": "text",
+        "body_md": "cli-v1.0.205 - поставил",
+        "user_turn": true
+      }
+    });
+    let parsed = parse_push(&wire).expect("valid push");
+    assert!(parsed.user_turn);
+    assert_eq!(parsed.author.kind, "session");
+    assert_eq!(parsed.author.agent.as_deref(), Some("agy"));
+
+    let bad_room = json!({
+      "message": {
+        "v": 1,
+        "id": "m_forged_mgr_room",
+        "room": {"kind": "manager", "machine": "mx"},
+        "author": {"kind": "session", "id": "s1", "machine": "mx", "agent": "agy"},
+        "ts_ms": 1_700_000_000_001u64,
+        "kind": "text",
+        "body_md": "forged",
+        "user_turn": true
+      }
+    });
+    assert!(!parse_push(&bad_room).expect("sanitized").user_turn);
   }
 
   #[test]
