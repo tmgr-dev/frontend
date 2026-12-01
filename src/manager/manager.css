@@ -546,6 +546,7 @@ html.dark .manager {
 	min-width: 0;
 	max-width: 100%;
 	overflow-wrap: anywhere;
+	cursor: text;
 }
 .manager .txt.plain {
 	white-space: pre-wrap;
@@ -557,6 +558,7 @@ html.dark .manager {
 	text-underline-offset: 2px;
 	overflow-wrap: anywhere;
 	word-break: break-word;
+	cursor: pointer;
 }
 .manager .txt a:visited,
 .manager .bubble a:visited {
@@ -614,6 +616,7 @@ html.dark .manager {
 	position: relative;
 }
 .manager .blk-copy {
+	-webkit-user-select: none;
 	user-select: none;
 	position: absolute;
 	top: 4px;
@@ -2144,6 +2147,7 @@ body:has(.manager.app-shell) {
 	cursor: pointer;
 	width: fit-content;
 	border-radius: 4px;
+	-webkit-user-select: none;
 	user-select: none;
 }
 .manager .tools summary:focus-visible {
@@ -2803,4 +2807,45 @@ html.dark .manager .call-out {
 	to {
 		transform: rotate(360deg);
 	}
+}
+
+.manager .side,
+.manager .mh2,
+.manager .det .tabs,
+.manager .mgr-statusbar,
+.manager .rz,
+.manager .jump,
+.manager .day,
+.manager .av,
+.manager .av-spacer,
+.manager .who,
+.manager .meta,
+.manager .macts,
+.manager .live,
+.manager .voice,
+.manager .reader-head,
+.manager button {
+	-webkit-user-select: none;
+	user-select: none;
+}
+.manager input,
+.manager textarea,
+.manager .bubble,
+.manager .txt,
+.manager .txt *,
+.manager .reader-body,
+.manager .reader-body *,
+.manager .dcard,
+.manager .call-out,
+.manager .tools ul,
+.manager .mention {
+	-webkit-user-select: text;
+	user-select: text;
+}
+.manager .txt :is(.blk-copy, button, summary),
+.manager .reader-body :is(.blk-copy, button, summary),
+.manager .dcard :is(button, summary),
+.manager .mention button {
+	-webkit-user-select: none;
+	user-select: none;
 }

@@ -163,7 +163,11 @@
 					return;
 				}
 				const href = clickedExternalLink(e);
-				if (href) void managerOpenExternalUrl(href).catch(() => undefined);
+				if (href) {
+					const selection = window.getSelection();
+					if (selection && !selection.isCollapsed) return;
+					void managerOpenExternalUrl(href).catch(() => undefined);
+				}
 			},
 		},
 	});

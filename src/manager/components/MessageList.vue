@@ -1,5 +1,10 @@
 <template>
-	<div class="msgs" @pointerup="captureSelection" @keyup="captureSelection">
+	<div
+		class="msgs"
+		@pointerdown="onPointerDown"
+		@pointerup="captureSelection"
+		@keyup="captureSelection"
+	>
 		<div
 			ref="scroll"
 			class="scroll"
@@ -198,6 +203,7 @@
 				views: new Map<string, { scrollTop: number; pinned: boolean }>(),
 				observer: null as ResizeObserver | null,
 				selected: null as MessageSelection | null,
+				selecting: false,
 			};
 		},
 		watch: {
@@ -205,6 +211,7 @@
 				this.sync();
 			},
 			roomKey() {
+				this.endPointerSelect();
 				this.selected = null;
 				this.sync();
 			},
@@ -213,29 +220,78 @@
 			document.addEventListener('selectionchange', this.onSelectionChange);
 			if (typeof ResizeObserver !== 'undefined') {
 				this.observer = new ResizeObserver(() => {
-					if (this.pinned) this.pinEnd();
+					if (this.pinned && !this.selecting) this.pinEnd();
 				});
 				this.observer.observe(this.$refs.inner as Element);
 			}
 			this.sync();
 		},
 		beforeUnmount() {
+			this.endPointerSelect();
 			document.removeEventListener('selectionchange', this.onSelectionChange);
 			this.observer?.disconnect();
 			clearTimeout(this.jumpTimer);
 		},
 		methods: {
-			onSelectionChange() {
+			setSelected(next: MessageSelection | null) {
+				const cur = this.selected;
+				if (
+					cur === next ||
+					(cur &&
+						next &&
+						cur.messageId === next.messageId &&
+						cur.roomKey === next.roomKey &&
+						cur.text === next.text)
+				)
+					return;
+				this.selected = next;
+			},
+			onPointerDown(event: PointerEvent) {
+				if (event.button !== 0) return;
+				const target = event.target instanceof Element ? event.target : null;
+				if (target?.closest('.selection-action')) return;
+				this.selecting = true;
+				window.addEventListener('pointerup', this.onWindowPointerEnd);
+				window.addEventListener('pointercancel', this.onWindowPointerEnd);
+			},
+			endPointerSelect() {
+				this.selecting = false;
+				window.removeEventListener('pointerup', this.onWindowPointerEnd);
+				window.removeEventListener('pointercancel', this.onWindowPointerEnd);
+			},
+			onWindowPointerEnd(event: Event) {
+				this.endPointerSelect();
+				const target = event.target instanceof Element ? event.target : null;
+				if (target?.closest('.selection-action')) return;
 				const selection = window.getSelection();
 				const next = readMessageSelection(
 					this.$el as HTMLElement,
 					selection,
 					this.roomKey,
 				);
-				if (next) this.selected = next;
-				else if (selection && !selection.isCollapsed) this.selected = null;
+				if (next) this.setSelected(next);
+				else if (
+					target?.closest('.txt') ||
+					(selection && !selection.isCollapsed)
+				)
+					this.setSelected(null);
+			},
+			onSelectionChange() {
+				if (this.selecting) return;
+				const selection = window.getSelection();
+				const next = readMessageSelection(
+					this.$el as HTMLElement,
+					selection,
+					this.roomKey,
+				);
+				if (next) this.setSelected(next);
+				else if (selection && !selection.isCollapsed) this.setSelected(null);
 			},
 			captureSelection(event: Event) {
+				if (this.selecting) {
+					if (event.type === 'pointerup') this.onWindowPointerEnd(event);
+					return;
+				}
 				const target = event.target as Element;
 				if (!target.closest?.('.txt, .mw')) return;
 				const next = readMessageSelection(
@@ -243,8 +299,8 @@
 					window.getSelection(),
 					this.roomKey,
 				);
-				if (next) this.selected = next;
-				else if (target.closest('.txt')) this.selected = null;
+				if (next) this.setSelected(next);
+				else if (target.closest('.txt')) this.setSelected(null);
 			},
 			quoteSelected(message: ChatMessage) {
 				if (
