@@ -118,8 +118,10 @@ export const presencePublish = () => invoke<number>('manager_presence_publish');
 
 export const presenceLock = () => invoke<void>('manager_presence_lock');
 
-export const runnerCaps = () =>
-	invoke<{ caps: string[] }>('runner_status').then((s) => s.caps);
+export const runnerStatus = () =>
+	invoke<{ state: string; caps: string[] }>('runner_status');
+
+export const runnerCaps = () => runnerStatus().then((s) => s.caps);
 
 export const onManagerMessage = (
 	handler: (message: ChatMessage) => void,

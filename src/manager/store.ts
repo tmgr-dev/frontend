@@ -69,6 +69,7 @@ export interface ManagerApi {
 	stop: typeof realApi.managerStop;
 	remove: typeof realApi.managerRemove;
 	caps?: typeof realApi.runnerCaps;
+	status?: typeof realApi.runnerStatus;
 	mentionInject?: typeof realApi.managerMentionInject;
 }
 
@@ -113,6 +114,9 @@ const PAGE = 50;
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const BLOB_CAP = 'chat.blob.v1';
 const BLOBS_NEED_LOCAL = 'Attachments to another machine are not supported yet';
+const BLOBS_NEED_RUNNER =
+	'Sending files needs the agent runner: turn it on in Settings → Agent runner and make sure it is running';
+const RUNNER_UNUSABLE = ['disabled', 'absent'];
 const BLOBS_NEED_UPDATE = 'Update tmgr on this machine to send files';
 const BLOBS_NO_MENTION = 'Files cannot be sent with a mention';
 const MAX_JUMP_PAGES = 20;
@@ -387,6 +391,12 @@ export const createManagerStore = (api: ManagerApi) => {
 		}
 		const files = job.attachments.filter((a) => heldFiles.has(a.sha256));
 		if (files.length) {
+			await store.loadCaps();
+			if (RUNNER_UNUSABLE.includes(store.runnerState ?? '')) {
+				store.error = BLOBS_NEED_RUNNER;
+				return;
+			}
+			await store.loadRooms().catch(() => undefined);
 			const refusal = !store.originLocal(key)
 				? BLOBS_NEED_LOCAL
 				: mention
@@ -494,6 +504,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		queuedWhy: {} as Record<string, string>,
 		effortPendingByRoom: {} as Record<string, boolean>,
 		blobSupported: false,
+		runnerState: null as string | null,
 		delivery: {} as Record<string, Delivery>,
 		activityByRoom: {} as Record<string, ActivityView>,
 		toolsByMessage: {} as Record<string, string[]>,
@@ -819,11 +830,19 @@ export const createManagerStore = (api: ManagerApi) => {
 
 		async loadCaps() {
 			let caps: string[] = [];
+			let state: string | null = null;
 			try {
-				caps = (await api.caps?.()) ?? [];
+				if (api.status) {
+					const status = await api.status();
+					caps = status.caps;
+					state = status.state;
+				} else {
+					caps = (await api.caps?.()) ?? [];
+				}
 			} catch {
 				caps = [];
 			}
+			store.runnerState = state;
 			store.mention.supported = mentionSupported(caps);
 			store.blobSupported = caps.includes(BLOB_CAP);
 			if (!store.mention.supported) store.closeMention();
@@ -1563,6 +1582,7 @@ export const useManagerStore = (): ManagerStore => {
 		stop: realApi.managerStop,
 		remove: realApi.managerRemove,
 		caps: realApi.runnerCaps,
+		status: realApi.runnerStatus,
 		mentionInject: realApi.managerMentionInject,
 	});
 	return singleton;
