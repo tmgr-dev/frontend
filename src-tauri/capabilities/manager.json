@@ -31,6 +31,8 @@
 		"allow-manager-switch-agent",
 		"allow-manager-stop",
 		"allow-manager-remove",
+		"allow-manager-spawn-profiles",
+		"allow-manager-spawn-session",
 		"allow-manager-spawn-card",
 		"allow-manager-spawn-decide",
 		"allow-manager-permit-answer",

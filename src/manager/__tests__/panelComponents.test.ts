@@ -316,8 +316,47 @@ describe('manager dialogs', () => {
 			machines: ['mac'],
 			error: 'not available yet',
 		});
-		expect(html).not.toContain('disabled');
+		expect(html).toContain(
+			'<button type="submit" class="btn primary">Start session</button>',
+		);
+		expect(html).toContain('Requires tmgr CLI on this machine');
 		expect(html).toContain('not available yet');
+	});
+
+	it('NewSessionDialog clears stale privileged flags when mounted on a local machine', async () => {
+		const stale = {
+			...form,
+			folder: '~/app',
+			permissionCards: true,
+			noSandbox: true,
+			bypass: true,
+			checkpoints: true,
+		};
+		const html = await render('NewSessionDialog', {
+			form: stale,
+			machines: ['mac'],
+			machineInfo: [{ machine: 'mac', local: true, label: 'Mac' }],
+		});
+		expect(stale.permissionCards).toBe(false);
+		expect(stale.noSandbox).toBe(false);
+		expect(stale.bypass).toBe(false);
+		expect(stale.checkpoints).toBe(true);
+		expect(html).not.toContain('elevated privileges');
+	});
+
+	it('NewSessionDialog enables approvals and safety switches on remote machines', async () => {
+		const html = await render('NewSessionDialog', {
+			form: { ...form, machine: 'studio', folder: '/srv/app' },
+			machines: ['mac', 'studio'],
+			machineInfo: [
+				{ machine: 'mac', local: true, label: 'Mac' },
+				{ machine: 'studio', label: 'Studio' },
+			],
+		});
+		expect(html).not.toContain('Requires tmgr CLI on this machine');
+		expect(html).toContain('Send tool approval cards to TMGR');
+		expect(html).toContain('signed approval card');
+		expect(html).not.toContain('disabled');
 	});
 
 	it('SwitchAgentDialog shows targets, models, and an error', async () => {

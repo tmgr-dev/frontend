@@ -3067,8 +3067,19 @@ fn hello_lists_start_and_carries_the_scope_and_unknown_methods_keep_the_connecti
     assert!(methods.contains(&json!("runs.start")));
     assert_eq!(
         r[0]["result"]["scope"],
-        json!({"repos":[w.repo.clone()],"agents":["codex"],"max":3,"chat_enroll":false})
+        json!({
+            "repos": [w.repo.clone()],
+            "agents": ["codex"],
+            "max": 3,
+            "chat_enroll": false,
+            "remote_control": false,
+            "allow_bypass": false,
+            "allow_no_sandbox": false
+        })
     );
+    let features = r[0]["result"]["features"].as_array().unwrap();
+    assert!(features.contains(&json!("permission_cards")));
+    assert!(features.contains(&json!("checkpoints")));
     assert_eq!(r[1]["error"], "unknown_method");
     assert!(r[2]["result"]["runs"].is_array());
 }

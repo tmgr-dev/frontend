@@ -192,6 +192,8 @@ const APP_COMMANDS: &[&str] = &[
   "manager_switch_agent",
   "manager_stop",
   "manager_remove",
+  "manager_spawn_profiles",
+  "manager_spawn_session",
   "manager_spawn_card",
   "manager_spawn_decide",
   "manager_permit_answer",

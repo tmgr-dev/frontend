@@ -2857,7 +2857,7 @@ fn needs_bypass_flag() -> ApiErr {
 }
 
 fn is_manual_run(client: &str, req: &RunCreateReq) -> bool {
-    (client == CLIENT_CLI || (client == CLIENT_DESKTOP && !req.manager))
+    client == CLIENT_CLI
         && req.origin.is_none()
         && req.start_key.is_none()
         && !req.unattended
@@ -3263,7 +3263,7 @@ impl Runner {
                 if req.permission_cards && !manual && !link_cards {
                     return Err(api(
                         ErrorCode::Forbidden,
-                        "permission_cards is accepted only for a manual run from the tmgr CLI or desktop app",
+                        "permission_cards is accepted only for a manual run from the tmgr CLI",
                     ));
                 }
                 self.create_run(req, manual).map(|i| to_json(&i))
