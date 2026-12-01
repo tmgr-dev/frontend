@@ -103,6 +103,7 @@
 		"newCategory": "新しいカテゴリー",
 		"subcategories": "サブカテゴリー",
 		"categoryChildren": "子カテゴリー",
-		"slack": "Slack"
+		"slack": "Slack",
+		"githubPrWatcher": "GitHub PR Watcher"
 	}
 }

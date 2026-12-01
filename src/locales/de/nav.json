@@ -103,6 +103,7 @@
 		"newCategory": "Neue Kategorie",
 		"subcategories": "Unterkategorien",
 		"categoryChildren": "Unterkategorien",
-		"slack": "Slack"
+		"slack": "Slack",
+		"githubPrWatcher": "GitHub PR Watcher"
 	}
 }
