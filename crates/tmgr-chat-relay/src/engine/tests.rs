@@ -775,6 +775,43 @@ fn forged_desktop_secret_cap_does_not_reach_recipient() {
 }
 
 #[test]
+fn secret_cap_spoofing_runner_id_with_different_fingerprint_is_rejected() {
+    let (fake, clock) = (Fake::default(), Clock::new(T0));
+    let desktop = engine_with(&fake, &clock, "Desktop");
+    desktop.register().unwrap();
+    let runner = engine_with(&fake, &clock, "Runner").with_kind("runner");
+    let code = desktop.open_join_code().unwrap();
+    runner.join_with_code(&code).unwrap();
+    desktop.poll_once().unwrap();
+    let rid = my_id(&runner);
+    desktop.decide_join(&rid, true).unwrap();
+    runner.poll_once().unwrap();
+    desktop.poll_once().unwrap();
+
+    let cap = SecretCap {
+        v: 1,
+        card_id: new_message_id(),
+        room: RoomRef::manager("mx_local"),
+        url: "https://onetime.aow.space/v/#K7bQ2mXp9vRt4nLw8zYcABCDEFGHIJKLMNOPQRSTUV".into(),
+        expires_at_ms: T0 + 3_600_000,
+    };
+    let spoofed = Opened {
+        id: random_msg_id("secret_cap").unwrap(),
+        from: rid,
+        from_fp: "f".repeat(64),
+        seq: 1,
+        sent_at: T0,
+        kind: "secret_cap".into(),
+        payload: serde_json::to_value(&cap).unwrap(),
+        trusted: true,
+    };
+    let mut g = desktop.lock();
+    assert!(desktop.apply(&mut g, spoofed, T0, 0).unwrap().is_none());
+    drop(g);
+    assert!(desktop.s.secret_caps.lock().unwrap().is_empty());
+}
+
+#[test]
 fn is_joined_flips_when_join_ok_arrives() {
     let (fake, clock) = (Fake::default(), Clock::new(T0));
     let a = engine_with(&fake, &clock, "Desktop A");

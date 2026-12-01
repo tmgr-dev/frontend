@@ -122,6 +122,30 @@ impl Client {
             params,
         });
         write_json(&mut &self.stream, &msg)?;
+        self.read_response(id)
+    }
+
+    pub fn call_sensitive(
+        &mut self,
+        method: &str,
+        mut params: tmgr_ipc::chat::ZeroizingJson,
+    ) -> io::Result<Value> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut msg = ClientMsg::Request(Request {
+            id,
+            method: method.into(),
+            params: std::mem::take(&mut params.0),
+        });
+        let write_res = write_json(&mut &self.stream, &msg);
+        if let ClientMsg::Request(ref mut req) = msg {
+            tmgr_ipc::chat::zeroize_json_value(&mut req.params);
+        }
+        write_res?;
+        self.read_response(id)
+    }
+
+    fn read_response(&mut self, id: u64) -> io::Result<Value> {
         loop {
             let Some(frame) = read_frame(&mut &self.stream)? else {
                 return Err(io::ErrorKind::UnexpectedEof.into());

@@ -1458,12 +1458,18 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     }
   }
 
-  fn apply(&self, c: &mut Core, opened: Opened, now: u64) -> Option<ChatMessage> {
+  fn apply(&self, c: &mut Core, mut opened: Opened, now: u64) -> Option<ChatMessage> {
     if opened.trusted && c.st.seen_floor.get(&opened.from).is_some_and(|f| opened.sent_at <= *f) {
+      if opened.kind == "secret_cap" {
+        tmgr_ipc::chat::zeroize_json_value(&mut opened.payload);
+      }
       c.drop_reason = Some("replayed or too old");
       return None;
     }
     let stored = self.handle(c, &opened, now);
+    if opened.kind == "secret_cap" {
+      tmgr_ipc::chat::zeroize_json_value(&mut opened.payload);
+    }
     if stored.is_some() && !matches!(opened.kind.as_str(), "rooms" | "activity") {
       c.st.seen.push(Seen { from: opened.from, id: opened.id, at: opened.sent_at });
       c.st.seen.retain(|s| s.at + SEEN_TTL_MS >= now);
@@ -1546,7 +1552,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
           c.drop_reason = Some("secret capability sender is not a runner");
           return None;
         }
-        let Ok(cap) = serde_json::from_value::<SecretCapWire>(opened.payload.clone()) else {
+        let Ok(cap) = SecretCapWire::deserialize(&opened.payload) else {
           c.drop_reason = Some("malformed secret capability");
           return None;
         };
