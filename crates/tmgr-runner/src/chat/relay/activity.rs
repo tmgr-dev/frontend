@@ -135,6 +135,14 @@ fn degrade(rooms: &[&ChatActivity], level: u8) -> Vec<Value> {
         .collect()
 }
 
+fn payload_part(machine: &str, snapshot: bool, more: bool, rooms: &[Value]) -> Value {
+    if more {
+        json!({"v": V, "machine": machine, "snapshot": snapshot, "more": true, "rooms": rooms})
+    } else {
+        payload(machine, snapshot, rooms)
+    }
+}
+
 fn envelopes(machine: &str, snapshot: bool, rooms: &[&ChatActivity]) -> Vec<Value> {
     for level in 0..=2 {
         let r = degrade(rooms, level);
@@ -147,17 +155,22 @@ fn envelopes(machine: &str, snapshot: bool, rooms: &[&ChatActivity]) -> Vec<Valu
     for room in r {
         let mut cur = parts.pop().unwrap_or_default();
         cur.push(room);
-        if cur.len() > 1 && size(machine, false, &cur) > MAX_ENVELOPE {
+        if cur.len() > 1
+            && serde_json::to_vec(&payload_part(machine, snapshot, true, &cur))
+                .map_or(usize::MAX, |b| b.len())
+                > MAX_ENVELOPE
+        {
             let last = cur.pop().expect("pushed above");
             parts.push(cur);
             cur = vec![last];
         }
         parts.push(cur);
     }
+    let last_idx = parts.len().saturating_sub(1);
     parts
         .iter()
         .enumerate()
-        .map(|(i, p)| payload(machine, snapshot && i == 0, p))
+        .map(|(i, p)| payload_part(machine, snapshot && i == 0, snapshot && i < last_idx, p))
         .collect()
 }
 

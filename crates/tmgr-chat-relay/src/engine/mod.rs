@@ -1887,8 +1887,9 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
                 if Some(dev.id.as_str()) == own
                     || dev.fp != opened.from_fp
                     || c.st.revoked.contains(&dev.fp)
-                    || c.st.kind_of(&dev.id, &dev.fp) != Some("mobile")
+                    || !matches!(c.st.kind_of(&dev.id, &dev.fp), Some("mobile" | "desktop"))
                     || now.saturating_sub(opened.sent_at) > ACTIVITY_ON_MAX_AGE_MS
+                    || opened.sent_at > now.saturating_add(ACTIVITY_ON_MAX_AGE_MS)
                 {
                     return None;
                 }
@@ -2244,7 +2245,7 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
         }
         let targets: Vec<Dev> = Self::owner_targets(c, &id.device_id, Some(only))
             .into_iter()
-            .filter(|d| c.st.kind_of(&d.id, &d.fp) == Some("mobile"))
+            .filter(|d| matches!(c.st.kind_of(&d.id, &d.fp), Some("mobile" | "desktop")))
             .collect();
         if targets.is_empty() {
             return Err("there are no other trusted devices to send to".into());

@@ -29,6 +29,9 @@ import type {
 
 export const managerRooms = () => invoke<RoomInfo[]>('manager_rooms');
 
+export const managerActivitySnapshot = () =>
+	invoke<ActivityEvent[]>('manager_activity_snapshot');
+
 export const managerHistory = (params: HistoryParams) =>
 	invoke<ChatMessage[]>('manager_history', { params });
 

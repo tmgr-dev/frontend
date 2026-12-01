@@ -721,8 +721,13 @@ fn process_line(
     }
 }
 
+struct ReadTurn {
+    turn: Turn,
+    finished: Option<(Vec<String>, Vec<ToolCall>)>,
+}
+
 struct ReadBatch {
-    turns: Vec<Turn>,
+    turns: Vec<ReadTurn>,
     offset: u64,
     usage: Usage,
     eof: bool,
@@ -776,7 +781,12 @@ fn read_chunk(
                 continue;
             };
             if let Some(turn) = process_line(&v, state, &mut usage, now, pos) {
-                turns.push(turn);
+                let finished = if !turn.user {
+                    state.finished.take()
+                } else {
+                    None
+                };
+                turns.push(ReadTurn { turn, finished });
             }
         }
         let next_offset = offset + end as u64 + 1;
@@ -826,11 +836,11 @@ fn backfill(chat: &Chat, s: &SessionInfo, t: &mut AgyTail, end: u64, now: Instan
         .map(|m| super::normalize(&m.body_md))
         .collect();
     let skip = batch.turns.len().saturating_sub(BACKFILL_TURNS);
-    for turn in batch.turns.into_iter().skip(skip) {
-        if known.contains(&super::normalize(&turn.text)) {
+    for item in batch.turns.into_iter().skip(skip) {
+        if known.contains(&super::normalize(&item.turn.text)) {
             continue;
         }
-        if tail::post(chat, &room, s, &t.meta, turn).is_err() {
+        if tail::post(chat, &room, s, &t.meta, item.turn).is_err() {
             return false;
         }
     }
@@ -1063,8 +1073,24 @@ fn capture_with_clock(
         let mut next_meta = t.meta.clone();
         update_meta(&mut next_meta, s.profile.as_deref(), &batch.usage);
         let mut failed = false;
-        for turn in batch.turns {
-            if tail::post(chat, &room, s, &next_meta, turn).is_err() {
+        for item in batch.turns {
+            let pre_activity = item.finished.and_then(|(used, calls)| {
+                let finished_event = ChatActivity {
+                    v: 1,
+                    room: room.clone(),
+                    state: ActivityState::Idle,
+                    current: None,
+                    used,
+                    calls,
+                };
+                let finished_event = retain_finished_activity(t, finished_event, now);
+                let (epoch, seq) = chat.publish_activity(&finished_event)?;
+                t.sent = Some(finished_event.clone());
+                Some((epoch, seq, finished_event))
+            });
+            if tail::post_with_activity(chat, &room, s, &next_meta, item.turn, pre_activity)
+                .is_err()
+            {
                 failed = true;
                 break;
             }
@@ -1768,5 +1794,75 @@ mod tests {
             unwrap_user_input(unclosed).as_deref(),
             Some("unclosed prompt")
         );
+    }
+
+    #[test]
+    fn multi_turn_batch_publishes_each_turns_finished_activity_before_its_reply() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&tmp.path().join("run"));
+        chat.set_activity_consent(true);
+        let log = make_transcript(tmp.path(), "88888888-8888-8888-8888-888888888888");
+        let s = [agy_session(SID, "working", false)];
+        let resolve = |_: &SessionInfo| Some(log.clone());
+        capture_with(&chat, &s, true, &resolve);
+        let rx = chat.subscribe_activity();
+        let chat_rx = chat.subscribe();
+
+        append(
+            &log,
+            &format!(
+                "{}{}{}{}{}{}",
+                jline(json!({
+                    "step_index": 1,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [{"name": "read_file"}]
+                })),
+                jline(json!({
+                    "step_index": 2,
+                    "source": "MODEL",
+                    "type": "GENERIC",
+                    "status": "DONE"
+                })),
+                jline(json!({
+                    "step_index": 3,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "content": "First reply."
+                })),
+                jline(json!({
+                    "step_index": 4,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [{"name": "edit_file"}]
+                })),
+                jline(json!({
+                    "step_index": 5,
+                    "source": "MODEL",
+                    "type": "GENERIC",
+                    "status": "DONE"
+                })),
+                jline(json!({
+                    "step_index": 6,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "content": "Second reply."
+                })),
+            ),
+        );
+        capture_with(&chat, &s, true, &resolve);
+
+        let msgs: Vec<String> = chat_rx.try_iter().map(|p| p.message.body_md).collect();
+        assert_eq!(msgs, ["First reply.", "Second reply."]);
+        let events = rx.take(Duration::ZERO);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].state, ActivityState::Idle);
+        assert_eq!(events[0].used, ["edit_file"]);
+        assert_eq!(events[0].calls.len(), 1);
+        assert_eq!(events[0].calls[0].name, "edit_file");
     }
 }

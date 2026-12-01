@@ -1301,6 +1301,77 @@ describe('live tool activity', () => {
 		expect(store.toolsByMessage).toEqual({});
 	});
 
+	it('hydrates working activity from snapshot on init and ignores stale snapshot over newer live events', async () => {
+		let resolveSnap: (v: ActivityEvent[]) => void = () => {};
+		let markStarted: () => void = () => {};
+		const snapStarted = new Promise<void>((resolve) => {
+			markStarted = resolve;
+		});
+		const activitySnapshot = jest.fn(() => {
+			markStarted();
+			return new Promise<ActivityEvent[]>((resolve) => {
+				resolveSnap = resolve;
+			});
+		});
+		const { store, emitActivity } = setup({ activitySnapshot });
+		const initPromise = store.init();
+		await snapStarted;
+		emitActivity(act(MGR, 'working', 'Bash: newer', ['Bash: newer']));
+		resolveSnap([
+			{
+				...act(S1, 'working', 'run_command', ['run_command']),
+				calls: [{ n: 1, name: 'run_command', summary: '', running: true }],
+			},
+			act(MGR, 'working', 'Bash: older', ['Bash: older']),
+		]);
+		await initPromise;
+		expect(store.activityByRoom[S1_KEY]).toEqual({
+			state: 'working',
+			current: 'run_command',
+			used: ['run_command'],
+			calls: [
+				{
+					n: 1,
+					name: 'run_command',
+					summary: '',
+					result: undefined,
+					running: true,
+					error: false,
+				},
+			],
+		});
+		expect(store.activityByRoom[MGR_KEY]?.current).toBe('Bash: newer');
+	});
+
+	it('clears stale working rooms omitted from authoritative refreshActive snapshot', async () => {
+		const activitySnapshot = jest.fn(async () => [
+			act(S1, 'working', 'run_command', ['run_command']),
+		]);
+		const { store } = setup({ activitySnapshot });
+		await store.init();
+		expect(store.activityByRoom[S1_KEY]?.current).toBe('run_command');
+		activitySnapshot.mockResolvedValue([]);
+		await store.refreshActive();
+		expect(store.activityByRoom[S1_KEY]).toBeUndefined();
+	});
+
+	it('attaches finished idle tools retroactively when the assistant reply arrives first', async () => {
+		const { store, emit, emitActivity } = setup();
+		await store.init();
+		emit(msg(10, S1, 'session'));
+		emitActivity({
+			...act(S1, 'idle', null, ['read_file', 'edit_file']),
+			calls: [
+				{ n: 1, name: 'read_file', summary: '', running: false },
+				{ n: 2, name: 'edit_file', summary: '', running: false },
+			],
+		});
+		expect(store.toolsByMessage.m010).toEqual(['read_file', 'edit_file']);
+		expect(store.callsByMessage.m010).toHaveLength(2);
+		emit(msg(11, S1, 'session'));
+		expect(store.toolsByMessage.m011).toBeUndefined();
+	});
+
 	it('expiry also clears the remembered tools', async () => {
 		const { store, emit, emitActivity } = setup();
 		await store.init();

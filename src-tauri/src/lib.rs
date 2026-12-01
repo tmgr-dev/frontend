@@ -448,6 +448,7 @@ pub fn run() {
       #[cfg(unix)]
       decisions::phone::phones_revoke,
       manager::manager_rooms,
+      manager::manager_activity_snapshot,
       manager::manager_history,
       manager::manager_send,
       manager::manager_put_blob,

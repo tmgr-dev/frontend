@@ -67,7 +67,20 @@ impl Backoff {
   }
 }
 
+#[cfg(test)]
 pub fn run(source: &dyn Source, emit: &dyn Fn(ChatMessage), activity: &dyn Fn(ChatActivity), resync: &dyn Fn(), stop: &AtomicBool, sleep: &dyn Fn(Duration)) {
+  run_with_disconnect(source, emit, activity, resync, &|| {}, stop, sleep);
+}
+
+pub fn run_with_disconnect(
+  source: &dyn Source,
+  emit: &dyn Fn(ChatMessage),
+  activity: &dyn Fn(ChatActivity),
+  resync: &dyn Fn(),
+  disconnect: &dyn Fn(),
+  stop: &AtomicBool,
+  sleep: &dyn Fn(Duration),
+) {
   let mut seen = Seen::default();
   let mut backoff = Backoff::new();
   let mut connected_before = false;
@@ -84,6 +97,7 @@ pub fn run(source: &dyn Source, emit: &dyn Fn(ChatMessage), activity: &dyn Fn(Ch
           return;
         }
         if !source.enabled() {
+          disconnect();
           break;
         }
         match feed.next_push() {
@@ -95,7 +109,10 @@ pub fn run(source: &dyn Source, emit: &dyn Fn(ChatMessage), activity: &dyn Fn(Ch
             }
           }
           Ok(Some(Push::Activity(event))) => activity(event),
-          Ok(None) | Err(_) => break,
+          Ok(None) | Err(_) => {
+            disconnect();
+            break;
+          }
         }
       }
     }
@@ -106,9 +123,15 @@ pub fn run(source: &dyn Source, emit: &dyn Fn(ChatMessage), activity: &dyn Fn(Ch
   }
 }
 
-pub fn spawn(source: Arc<dyn Source>, emit: impl Fn(ChatMessage) + Send + 'static, activity: impl Fn(ChatActivity) + Send + 'static, resync: impl Fn() + Send + 'static) {
+pub fn spawn(
+  source: Arc<dyn Source>,
+  emit: impl Fn(ChatMessage) + Send + 'static,
+  activity: impl Fn(ChatActivity) + Send + 'static,
+  resync: impl Fn() + Send + 'static,
+  disconnect: impl Fn() + Send + 'static,
+) {
   let spawned = std::thread::Builder::new().name("manager-bridge".into()).spawn(move || {
-    run(&*source, &emit, &activity, &resync, &AtomicBool::new(false), &std::thread::sleep);
+    run_with_disconnect(&*source, &emit, &activity, &resync, &disconnect, &AtomicBool::new(false), &std::thread::sleep);
   });
   if let Err(e) = spawned {
     log::error!("[manager] live bridge did not start: {e}");

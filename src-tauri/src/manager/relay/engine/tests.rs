@@ -2964,6 +2964,166 @@ fn post_rooms(from: &Engine, to_id: &str, msg_id: &str, payload: &Value) {
   from.post_unlocked(g, "rooms", msg_id, payload, &target, false).1.unwrap();
 }
 
+fn post_activity(from: &Engine, to_id: &str, payload: &Value) {
+  let g = from.lock();
+  let target: Vec<Dev> = g.st.trusted.iter().filter(|d| d.id == to_id).cloned().collect();
+  from.post_unlocked(g, "activity", &tmgr_chat_relay::wire::random_msg_id("activity").unwrap(), payload, &target, false).1.unwrap();
+}
+
+#[test]
+fn activity_from_a_bound_runner_is_ephemeral() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let a = engine_with(&fake, &clock, "Desktop A");
+  let r = join_as(&fake, &clock, &a, "Runner", "runner");
+  let aid = my_id(&a);
+  let machine = "mx_0123456789abcdef";
+  post_rooms(&r, &aid, IDX_ID, &rooms_payload(machine, "top", json!([session_room(machine, "s_abc")])));
+  a.poll_once().unwrap();
+  post_activity(&r, &aid, &json!({"v":1,"machine":machine,"snapshot":false,"rooms":[{"room":{"kind":"session","machine":machine,"session":"s_abc"},"state":"working","current":"Run tool","used":["ls"],"calls":[{"n":1,"name":"exec","summary":"ls","running":true}]}]}));
+  assert!(a.poll_once().unwrap().is_empty());
+  let activity = a.take_activities();
+  assert_eq!(activity.len(), 1);
+  assert_eq!(activity[0].used, vec!["ls"]);
+  assert!(a.history(&HistoryParams { room: RoomRef { kind: RoomKind::Session, machine: machine.into(), session: Some("s_abc".into()) }, before: None, limit: None }).unwrap().is_empty());
+}
+
+#[test]
+fn activity_from_another_runner_or_malformed_payload_is_dropped() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let a = engine_with(&fake, &clock, "Desktop A");
+  let bound = join_as(&fake, &clock, &a, "Bound", "runner");
+  let other = join_as(&fake, &clock, &a, "Other", "runner");
+  let aid = my_id(&a);
+  let machine = "mx_0123456789abcdef";
+  post_rooms(&bound, &aid, IDX_ID, &rooms_payload(machine, "top", json!([session_room(machine, "s_abc")])));
+  a.poll_once().unwrap();
+  let good = json!({"v":1,"machine":machine,"snapshot":false,"rooms":[{"room":{"kind":"session","machine":machine,"session":"s_abc"},"state":"working","current":"tool","used":["ls"],"calls":[]}]});
+  post_activity(&other, &aid, &good);
+  let mut wrong_machine = good.clone();
+  wrong_machine["rooms"][0]["room"]["machine"] = json!("mx_other0000000000");
+  post_activity(&bound, &aid, &wrong_machine);
+  let mut too_many = good.clone();
+  too_many["rooms"][0]["used"] = json!(vec!["x"; 51]);
+  post_activity(&bound, &aid, &too_many);
+  a.poll_once().unwrap();
+  assert!(a.take_activities().is_empty());
+  post_activity(&bound, &aid, &good);
+  clock.set(T0 + ACTIVITY_MAX_AGE_MS + 1);
+  a.poll_once().unwrap();
+  assert!(a.take_activities().is_empty());
+}
+
+#[test]
+fn empty_remote_activity_snapshot_clears_previous_working_state() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let a = engine_with(&fake, &clock, "Desktop A");
+  let r = join_as(&fake, &clock, &a, "Runner", "runner");
+  let aid = my_id(&a);
+  let machine = "mx_0123456789abcdef";
+  post_rooms(&r, &aid, IDX_ID, &rooms_payload(machine, "top", json!([session_room(machine, "s_abc")])));
+  a.poll_once().unwrap();
+  let room = json!({"kind":"session","machine":machine,"session":"s_abc"});
+  post_activity(&r, &aid, &json!({"v":1,"machine":machine,"snapshot":true,"rooms":[{"room":room,"state":"working","current":"tool","used":[],"calls":[]}]}));
+  a.poll_once().unwrap();
+  assert_eq!(a.take_activities().len(), 1);
+  post_activity(&r, &aid, &json!({"v":1,"machine":machine,"snapshot":true,"rooms":[]}));
+  a.poll_once().unwrap();
+  let cleared = a.take_activities();
+  assert_eq!(cleared.len(), 1);
+  assert_eq!(cleared[0].state, tmgr_ipc::chat::ActivityState::Idle);
+  assert!(cleared[0].current.is_none());
+  assert!(cleared[0].used.is_empty());
+}
+
+#[test]
+fn multipart_remote_activity_snapshot_waits_for_final_part_before_clearing() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let a = engine_with(&fake, &clock, "Desktop A");
+  let r = join_as(&fake, &clock, &a, "Runner", "runner");
+  let aid = my_id(&a);
+  let machine = "mx_0123456789abcdef";
+  post_rooms(&r, &aid, IDX_ID, &rooms_payload(machine, "top", json!([session_room(machine, "s_a"), session_room(machine, "s_b"), session_room(machine, "s_c")])));
+  a.poll_once().unwrap();
+  let room_a = json!({"kind":"session","machine":machine,"session":"s_a"});
+  let room_b = json!({"kind":"session","machine":machine,"session":"s_b"});
+  let room_c = json!({"kind":"session","machine":machine,"session":"s_c"});
+  post_activity(&r, &aid, &json!({"v":1,"machine":machine,"snapshot":true,"rooms":[
+    {"room":room_a,"state":"working","current":"toolA","used":[],"calls":[]},
+    {"room":room_b,"state":"working","current":"toolB","used":[],"calls":[]},
+    {"room":room_c,"state":"working","current":"toolC","used":[],"calls":[]}
+  ]}));
+  a.poll_once().unwrap();
+  assert_eq!(a.take_activities().len(), 3);
+  post_activity(&r, &aid, &json!({"v":1,"machine":machine,"snapshot":true,"more":true,"rooms":[
+    {"room":room_a,"state":"working","current":"toolA2","used":[],"calls":[]}
+  ]}));
+  a.poll_once().unwrap();
+  let part1 = a.take_activities();
+  assert_eq!(part1.len(), 1);
+  assert_eq!(part1[0].room.session.as_deref(), Some("s_a"));
+  post_activity(&r, &aid, &json!({"v":1,"machine":machine,"snapshot":false,"rooms":[
+    {"room":room_b,"state":"working","current":"toolB2","used":[],"calls":[]}
+  ]}));
+  a.poll_once().unwrap();
+  let part2 = a.take_activities();
+  assert_eq!(part2.len(), 2);
+  let cleared = part2.iter().find(|e| e.room.session.as_deref() == Some("s_c")).expect("s_c cleared");
+  assert_eq!(cleared.state, tmgr_ipc::chat::ActivityState::Idle);
+  let kept = part2.iter().find(|e| e.room.session.as_deref() == Some("s_b")).expect("s_b kept");
+  assert_eq!(kept.state, tmgr_ipc::chat::ActivityState::Working);
+}
+
+#[test]
+fn desktop_activity_subscription_follows_visibility_and_keepalive() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let a = engine_with(&fake, &clock, "Desktop A");
+  let runner = join_as(&fake, &clock, &a, "Runner", "runner");
+  let aid = my_id(&a);
+  let rid = my_id(&runner);
+  let machine = "mx_0123456789abcdef";
+  let mut index = rooms_payload(machine, "top", json!([session_room(machine, "s_abc")]));
+  index["activity"] = json!(true);
+  post_rooms(&runner, &aid, IDX_ID, &index);
+  a.poll_once().unwrap();
+  let before = fake.queue_len(&rid);
+  a.subscribe_activity(true).unwrap();
+  assert_eq!(fake.queue_len(&rid), before + 1);
+  a.subscribe_activity(true).unwrap();
+  assert_eq!(fake.queue_len(&rid), before + 1);
+  clock.set(T0 + 31_000);
+  a.subscribe_activity(true).unwrap();
+  assert_eq!(fake.queue_len(&rid), before + 2);
+  a.subscribe_activity(false).unwrap();
+  assert_eq!(fake.queue_len(&rid), before + 3);
+  a.set_local_machine(machine);
+  clock.set(T0 + 62_000);
+  a.subscribe_activity(true).unwrap();
+  assert_eq!(fake.queue_len(&rid), before + 3);
+}
+
+#[test]
+fn desktop_activity_subscriptions_for_two_runners_share_one_relay_post() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let a = engine_with(&fake, &clock, "Desktop A");
+  let r1 = join_as(&fake, &clock, &a, "Runner 1", "runner");
+  let r2 = join_as(&fake, &clock, &a, "Runner 2", "runner");
+  let aid = my_id(&a);
+  let r1id = my_id(&r1);
+  let r2id = my_id(&r2);
+  let mut one = rooms_payload("mx_1111111111111111", "top", json!([manager_room("mx_1111111111111111")]));
+  let mut two = rooms_payload("mx_2222222222222222", "top", json!([manager_room("mx_2222222222222222")]));
+  one["activity"] = json!(true);
+  two["activity"] = json!(true);
+  post_rooms(&r1, &aid, IDX_ID, &one);
+  post_rooms(&r2, &aid, IDX_ID, &two);
+  a.poll_once().unwrap();
+  let before = (fake.posts(), fake.queue_len(&r1id), fake.queue_len(&r2id));
+  a.subscribe_activity(true).unwrap();
+  assert_eq!(fake.posts(), before.0 + 1);
+  assert_eq!(fake.queue_len(&r1id), before.1 + 1);
+  assert_eq!(fake.queue_len(&r2id), before.2 + 1);
+}
+
 fn indexed(a: &Engine) -> Vec<String> {
   a.machine_indexes().into_iter().map(|m| m.machine).collect()
 }

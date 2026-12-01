@@ -61,6 +61,7 @@ export interface ManagerApi {
 	agentModels: typeof realApi.managerAgentModels;
 	onMessage: typeof realApi.onManagerMessage;
 	onActivity: typeof realApi.onManagerActivity;
+	activitySnapshot?: typeof realApi.managerActivitySnapshot;
 	onReceipt?: typeof realApi.onManagerReceipt;
 	audit: typeof realApi.managerAudit;
 	spawn: typeof realApi.managerSpawnSession;
@@ -179,6 +180,9 @@ export const createManagerStore = (api: ManagerApi) => {
 		string,
 		{ used: string[]; calls: ToolCall[]; at: number }
 	>();
+	const lastAssistantMsg = new Map<string, { id: string; at: number }>();
+	let activityGen = 0;
+	const activityRoomGen = new Map<string, number>();
 
 	const tracker = createDeliveryTracker((id, d) => {
 		if (d) store.delivery[id] = d;
@@ -213,6 +217,8 @@ export const createManagerStore = (api: ManagerApi) => {
 
 	const forgetRoom = (key: string) => {
 		lastUsed.delete(key);
+		lastAssistantMsg.delete(key);
+		activityRoomGen.delete(key);
 		dropActivity(key);
 		for (const [id, room] of [...toolRoom]) {
 			if (room !== key) continue;
@@ -537,6 +543,9 @@ export const createManagerStore = (api: ManagerApi) => {
 				const seen = lastUsed.get(key);
 				if (seen && Date.now() - seen.at <= ACTIVITY_TTL_MS) {
 					rememberTools(message.id, key, seen.used, seen.calls);
+					lastAssistantMsg.delete(key);
+				} else {
+					lastAssistantMsg.set(key, { id: message.id, at: Date.now() });
 				}
 				lastUsed.delete(key);
 				dropActivity(key);
@@ -596,17 +605,32 @@ export const createManagerStore = (api: ManagerApi) => {
 			const used = event.used.slice(0, MAX_TOOLS).map(cap);
 			const calls = capCalls(event.calls);
 			dropActivity(key);
-			if (used.length) lastUsed.set(key, { used, calls, at: Date.now() });
-			else if (event.state === 'idle') lastUsed.delete(key);
 			if (event.state === 'working') {
+				lastAssistantMsg.delete(key);
+				if (used.length) lastUsed.set(key, { used, calls, at: Date.now() });
 				store.activityByRoom[key] = {
 					state: event.state,
 					current: event.current === null ? null : cap(event.current),
 					used,
 					calls,
 				};
+			} else if (used.length) {
+				const recent = lastAssistantMsg.get(key);
+				if (
+					recent &&
+					Date.now() - recent.at <= ACTIVITY_TTL_MS &&
+					!store.toolsByMessage[recent.id]
+				) {
+					rememberTools(recent.id, key, used, calls);
+					lastAssistantMsg.delete(key);
+					lastUsed.delete(key);
+				} else {
+					lastUsed.set(key, { used, calls, at: Date.now() });
+				}
+			} else {
+				lastUsed.delete(key);
 			}
-			if (event.state === 'working' || used.length) {
+			if (event.state === 'working' || lastUsed.has(key)) {
 				activityTimers.set(
 					key,
 					setTimeout(() => {
@@ -678,8 +702,33 @@ export const createManagerStore = (api: ManagerApi) => {
 			return () => clearInterval(timer);
 		},
 
+		async reconcileActivitySnapshot(authoritative: boolean) {
+			const startGen = activityGen;
+			const events = await api.activitySnapshot?.().catch(() => null);
+			if (!Array.isArray(events)) return;
+			const inSnapshot = new Set<string>();
+			for (const event of events) {
+				const key = roomKey(event.room);
+				inSnapshot.add(key);
+				if ((activityRoomGen.get(key) ?? 0) > startGen) continue;
+				store.ingestActivity(event);
+			}
+			if (authoritative) {
+				for (const key of Object.keys(store.activityByRoom)) {
+					if (inSnapshot.has(key)) continue;
+					if ((activityRoomGen.get(key) ?? 0) > startGen) continue;
+					dropActivity(key);
+				}
+			}
+		},
+
 		async init() {
+			await api.onActivity((event) => {
+				activityRoomGen.set(roomKey(event.room), ++activityGen);
+				store.ingestActivity(event);
+			});
 			await store.loadRooms();
+			await store.reconcileActivitySnapshot(false);
 			await store.loadCaps();
 			await api.onMessage((message) =>
 				store.ingest(
@@ -688,7 +737,6 @@ export const createManagerStore = (api: ManagerApi) => {
 						: { ...message, fresh: true },
 				),
 			);
-			await api.onActivity((event) => store.ingestActivity(event));
 			await api.onReceipt?.((receipt) => store.ingestReceipt(receipt));
 			const first = store.rooms[0];
 			if (first) await store.select(roomKey(first.room));
@@ -708,6 +756,7 @@ export const createManagerStore = (api: ManagerApi) => {
 
 		async refreshActive() {
 			await store.loadRooms().catch(() => undefined);
+			await store.reconcileActivitySnapshot(true);
 			await store.loadCaps();
 			const key = store.activeKey;
 			const room = key && store.roomRef(key);
@@ -1338,6 +1387,7 @@ export const useManagerStore = (): ManagerStore => {
 		agentModels: realApi.managerAgentModels,
 		onMessage: realApi.onManagerMessage,
 		onActivity: realApi.onManagerActivity,
+		activitySnapshot: realApi.managerActivitySnapshot,
 		onReceipt: realApi.onManagerReceipt,
 		audit: realApi.managerAudit,
 		spawn: realApi.managerSpawnSession,
