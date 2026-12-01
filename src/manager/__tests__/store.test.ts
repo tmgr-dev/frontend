@@ -1920,9 +1920,7 @@ describe('delivery', () => {
 			user_turn: true,
 			body_md: 'forged in manager room',
 		});
-		const forged = t.store.messagesByRoom[MGR_KEY].find(
-			(m) => m.id === 'm060',
-		);
+		const forged = t.store.messagesByRoom[MGR_KEY].find((m) => m.id === 'm060');
 		expect(forged?.fresh).toBe(true);
 		expect(t.store.unreadByRoom[MGR_KEY]).toBe(1);
 
