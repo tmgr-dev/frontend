@@ -1,3 +1,7 @@
+use super::tool_detail::{
+    agent_of, class_of, command_text, dir_of, normalize_home, patch_summary, patch_text, path_of,
+    pattern_of, tool_note, url_of, Class,
+};
 use regex::{Captures, Regex};
 use serde_json::Value;
 use std::sync::OnceLock;
@@ -170,8 +174,8 @@ fn normalize(text: &str) -> String {
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\u{1b}' => {
-                if chars.peek() == Some(&'[') {
+            '\u{1b}' => match chars.peek().copied() {
+                Some('[') => {
                     chars.next();
                     for n in chars.by_ref() {
                         if ('\u{40}'..='\u{7e}').contains(&n) {
@@ -179,16 +183,35 @@ fn normalize(text: &str) -> String {
                         }
                     }
                 }
-            }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    chars.next();
+                    while let Some(n) = chars.next() {
+                        if n == '\u{7}' || (n == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
             '\u{200b}'..='\u{200f}'
             | '\u{202a}'..='\u{202e}'
             | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
             | '\u{feff}' => {}
             c if c.is_control() && !matches!(c, '\n' | '\t') => {}
             c => out.push(c),
         }
     }
     out
+}
+
+fn anonymize_homes(text: &str) -> String {
+    static H: OnceLock<Regex> = OnceLock::new();
+    let re = H.get_or_init(|| {
+        Regex::new(r#"(^|[^A-Za-z0-9_./~-])/(?:Users|home)/[^/\s'"):,\];|&<>]+"#)
+            .expect("home pattern")
+    });
+    re.replace_all(text, "${1}~").into_owned()
 }
 
 pub(crate) fn mask(text: &str) -> String {
@@ -425,15 +448,6 @@ pub(crate) fn result_allowed(name: &str, input: &Value) -> bool {
     }
 }
 
-fn home_short(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(h) if !h.is_empty() && (path == h || path.starts_with(&format!("{h}/"))) => {
-            format!("~{}", &path[h.len()..])
-        }
-        _ => path.to_string(),
-    }
-}
-
 fn clip_chars(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
@@ -448,12 +462,12 @@ fn flat(s: &str) -> String {
 }
 
 pub(crate) fn summary(text: &str) -> String {
-    let masked = mask(cap_input(text, INPUT_CAP));
+    let masked = anonymize_homes(&mask(cap_input(text, INPUT_CAP)));
     clip_chars(&flat(&masked), SUMMARY_MAX)
 }
 
 pub(crate) fn excerpt(text: &str) -> Option<String> {
-    let masked = mask(&r_strip(cap_input(text, RESULT_CAP)));
+    let masked = anonymize_homes(&mask(&r_strip(cap_input(text, RESULT_CAP))));
     let lines: Vec<String> = masked
         .lines()
         .map(|l| clip_chars(l.trim_end(), SUMMARY_MAX))
@@ -498,11 +512,118 @@ fn secret_key(key: &str) -> bool {
     mask(&probe) != probe
 }
 
+const BODY_WORDS: &[&str] = &[
+    "arguments",
+    "body",
+    "caption",
+    "chars",
+    "code",
+    "comment",
+    "comments",
+    "content",
+    "contents",
+    "data",
+    "description",
+    "detail",
+    "details",
+    "diff",
+    "excerpt",
+    "explanation",
+    "feedback",
+    "html",
+    "input",
+    "instruction",
+    "instructions",
+    "markdown",
+    "memo",
+    "message",
+    "messages",
+    "note",
+    "notes",
+    "output",
+    "patch",
+    "payload",
+    "prompt",
+    "prompts",
+    "question",
+    "rationale",
+    "raw",
+    "reason",
+    "replacement",
+    "reply",
+    "response",
+    "review",
+    "script",
+    "snippet",
+    "source",
+    "stderr",
+    "stdin",
+    "stdout",
+    "summary",
+    "text",
+    "brief",
+];
+
+const BODY_COMPOUND: &[&str] = &[
+    "md",
+    "oldstring",
+    "newstring",
+    "oldstr",
+    "newstr",
+    "oldtext",
+    "newtext",
+    "oldcontent",
+    "newcontent",
+    "targetcontent",
+    "replacementcontent",
+    "searchtext",
+    "replacetext",
+    "filecontent",
+    "filecontents",
+];
+
+fn body_key(key: &str) -> bool {
+    let compact: String = key
+        .bytes()
+        .filter(|b| b.is_ascii_alphanumeric())
+        .map(|b| (b as char).to_ascii_lowercase())
+        .collect();
+    if BODY_COMPOUND.iter().any(|k| compact == *k) {
+        return true;
+    }
+    let bytes = key.as_bytes();
+    let mut start = 0;
+    for i in 0..=bytes.len() {
+        let split = i == bytes.len()
+            || matches!(bytes[i], b'_' | b'-' | b'.')
+            || (i > start
+                && i < bytes.len()
+                && bytes[i].is_ascii_uppercase()
+                && (bytes[i - 1].is_ascii_lowercase()
+                    || (i + 1 < bytes.len() && bytes[i + 1].is_ascii_lowercase())));
+        if split {
+            if i > start {
+                let word = &key[start..i];
+                if BODY_WORDS.iter().any(|w| word.eq_ignore_ascii_case(w)) {
+                    return true;
+                }
+            }
+            start = if i < bytes.len() && matches!(bytes[i], b'_' | b'-' | b'.') {
+                i + 1
+            } else {
+                i
+            };
+        }
+    }
+    false
+}
+
 fn key_args(input: &Value) -> String {
     let Some(map) = input.as_object() else {
         return String::new();
     };
     map.iter()
+        .filter(|(k, _)| !body_key(k))
         .filter_map(|(k, v)| {
             if secret_key(k) {
                 return arg_value(v).map(|_| format!("{k}={MASK}"));
@@ -514,45 +635,66 @@ fn key_args(input: &Value) -> String {
         .join(" ")
 }
 
-pub(crate) fn tool_call(name: &str, input: &Value) -> ToolCall {
-    let (shown, text) = match name {
-        "Bash" => (
-            name.to_string(),
-            first_str(input, &["command"]).map(str::to_string),
+fn detail(name: &str, input: &Value) -> (String, Option<String>) {
+    let shown = name.to_string();
+    match class_of(name) {
+        Class::Shell => (
+            shown,
+            tool_note(input)
+                .map(str::to_string)
+                .or_else(|| command_text(input)),
         ),
-        "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => (
-            name.to_string(),
-            first_str(input, &["file_path", "notebook_path"]).map(home_short),
-        ),
-        "Grep" | "Glob" => {
-            let pattern = first_str(input, &["pattern"]).map(str::to_string);
-            let text = match (pattern, first_str(input, &["path"])) {
+        Class::Read | Class::Edit => (shown, path_of(input).map(normalize_home)),
+        Class::Patch => (shown, patch_text(input).and_then(patch_summary)),
+        Class::Search => {
+            let dir = dir_of(input).map(normalize_home);
+            let text = match (pattern_of(input).map(str::to_string), dir) {
                 (Some(p), Some(dir)) => Some(format!("{p} in {dir}")),
-                (p, _) => p,
+                (Some(p), None) => Some(p),
+                (None, dir) => dir,
             };
-            (name.to_string(), text)
+            (shown, text)
         }
-        "WebFetch" => (
-            name.to_string(),
-            first_str(input, &["url"]).map(str::to_string),
+        Class::WebSearch => (shown, pattern_of(input).map(str::to_string)),
+        Class::Fetch => (shown, url_of(input).map(str::to_string)),
+        Class::Agent => (
+            if matches!(name, "Agent" | "Task") {
+                "Agent".to_string()
+            } else {
+                shown
+            },
+            agent_of(input).map(str::to_string),
         ),
-        "WebSearch" => (
-            name.to_string(),
-            first_str(input, &["query"]).map(str::to_string),
-        ),
-        "Agent" | "Task" => (
-            "Agent".to_string(),
-            first_str(input, &["description"]).map(str::to_string),
-        ),
-        other => {
-            let mut parts = other.splitn(3, "__");
+        Class::Other => {
+            if name == "call_mcp_tool" {
+                let word = |k: &str| {
+                    first_str(input, &[k]).filter(|w| {
+                        w.len() <= 48
+                            && w.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':')
+                            })
+                    })
+                };
+                if let (Some(server), Some(tool)) = (word("ServerName"), word("ToolName")) {
+                    let args = input.get("Arguments").unwrap_or(&Value::Null);
+                    return (
+                        format!("{server}.{tool}"),
+                        Some(key_args(args)).filter(|a| !a.is_empty()),
+                    );
+                }
+            }
+            let mut parts = name.splitn(3, "__");
             let shown = match (parts.next(), parts.next(), parts.next()) {
                 (Some("mcp"), Some(server), Some(tool)) => format!("{server}.{tool}"),
-                _ => other.to_string(),
+                _ => name.to_string(),
             };
             (shown, Some(key_args(input)).filter(|a| !a.is_empty()))
         }
-    };
+    }
+}
+
+pub(crate) fn tool_call(name: &str, input: &Value) -> ToolCall {
+    let (shown, text) = detail(name, input);
     ToolCall {
         n: 0,
         name: clip_chars(&flat(&mask(&shown)), 60),
@@ -978,5 +1120,263 @@ mod tests {
         assert!(!c.summary.contains("abcdefgh12345"));
         let c = tool_call("Read", &json!({"file_path": format!("/a/{HEX}")}));
         assert!(!c.summary.contains(HEX));
+    }
+
+    #[test]
+    fn agy_codex_and_opencode_tools_show_what_they_do() {
+        let call = |n: &str, i: Value| {
+            let c = tool_call(n, &i);
+            (c.name, c.summary)
+        };
+        let cases = [
+            (
+                call(
+                    "run_command",
+                    json!({"CommandLine": "git status", "toolSummary": "Check repo state", "WaitMsBeforeAsync": 500}),
+                ),
+                ("run_command", "Check repo state"),
+            ),
+            (
+                call("run_command", json!({"CommandLine": "cargo test -p tmgr"})),
+                ("run_command", "cargo test -p tmgr"),
+            ),
+            (
+                call("exec_command", json!({"cmd": "rg -n main src", "workdir": "/w"})),
+                ("exec_command", "rg -n main src"),
+            ),
+            (
+                call("shell", json!({"command": ["bash", "-lc", "ls -la"]})),
+                ("shell", "ls -la"),
+            ),
+            (
+                call("bash", json!({"command": "npm test", "description": "Run tests"})),
+                ("bash", "npm test"),
+            ),
+            (
+                call("read_file", json!({"Path": "/srv/app/a.rs", "StartLine": 1})),
+                ("read_file", "/srv/app/a.rs"),
+            ),
+            (
+                call("edit_file", json!({"Path": "/Users/someone/p/a.rs", "Target": "SECRET_BODY", "Replacement": "SECRET_BODY2"})),
+                ("edit_file", "~/p/a.rs"),
+            ),
+            (
+                call("write_file", json!({"Path": "/home/dev/x.md", "Content": "SECRET_BODY"})),
+                ("write_file", "~/x.md"),
+            ),
+            (
+                call("read", json!({"filePath": "/srv/b.ts"})),
+                ("read", "/srv/b.ts"),
+            ),
+            (
+                call("apply_patch", json!("*** Begin Patch\n*** Update File: src/a.rs\n@@\n-SECRET_BODY\n+SECRET_BODY2\n*** End Patch")),
+                ("apply_patch", "Update src/a.rs"),
+            ),
+            (
+                call("search_web", json!({"query": "rust serde untagged"})),
+                ("search_web", "rust serde untagged"),
+            ),
+            (
+                call("grep_search", json!({"Query": "TODO", "SearchPath": "/Users/someone/p"})),
+                ("grep_search", "TODO in ~/p"),
+            ),
+            (
+                call("find_by_name", json!({"Pattern": "*.rs", "SearchDirectory": "src"})),
+                ("find_by_name", "*.rs in src"),
+            ),
+            (
+                call("webfetch", json!({"url": "https://example.com/x"})),
+                ("webfetch", "https://example.com/x"),
+            ),
+            (
+                call("task", json!({"description": "Explore the repo", "prompt": "SECRET_BODY"})),
+                ("task", "Explore the repo"),
+            ),
+            (
+                call("invoke_subagent", json!({"Role": "reviewer", "Prompt": "SECRET_BODY", "Model": "flash"})),
+                ("invoke_subagent", "reviewer"),
+            ),
+            (
+                call(
+                    "call_mcp_tool",
+                    json!({"ServerName": "exa", "ToolName": "search", "Arguments": {"query": "x", "numResults": 8, "prompt": "SECRET_BODY"}}),
+                ),
+                ("exa.search", "query=x numResults=8"),
+            ),
+            (
+                call("post_message", json!({"text": "SECRET_BODY"})),
+                ("post_message", ""),
+            ),
+            (
+                call("swarm", json!({"action": "add", "name": "w1", "brief": "SECRET_BODY"})),
+                ("swarm", "action=add name=w1"),
+            ),
+            (
+                call("mcp__exa__web_search_exa", json!({"query": "codex"})),
+                ("exa.web_search_exa", "query=codex"),
+            ),
+        ];
+        for ((name, summary), (en, es)) in cases {
+            assert_eq!((name.as_str(), summary.as_str()), (en, es));
+            assert!(!summary.contains("SECRET_BODY"));
+        }
+    }
+
+    #[test]
+    fn commands_of_every_agent_are_masked_cleaned_and_clipped() {
+        for (name, key) in [
+            ("run_command", "CommandLine"),
+            ("exec_command", "cmd"),
+            ("bash", "command"),
+            ("Bash", "command"),
+        ] {
+            let bearer = format!("{}{}", "tok", "1234567890");
+            let sk = format!("{}-{}", "sk", "0000111122223333");
+            let cmd = format!(
+                "curl -H 'Authorization: Bearer {bearer}' https://u:pw123456@x.io/?token=zzzzzzzz1 --password hunter2hunter2 API_KEY={sk}"
+            );
+            let c = tool_call(name, &json!({key: cmd}));
+            for leaked in [
+                bearer.as_str(),
+                "pw123456",
+                "zzzzzzzz1",
+                "hunter2hunter2",
+                sk.as_str(),
+            ] {
+                assert!(!c.summary.contains(leaked), "{name}: {}", c.summary);
+            }
+            assert!(c.summary.starts_with("curl"));
+        }
+        let c = tool_call(
+            "run_command",
+            &json!({"CommandLine": "echo \u{1b}[31mred\u{1b}[0m \u{202e}evil\n\n  spaced\tout"}),
+        );
+        assert_eq!(c.summary, "echo red evil spaced out");
+        let c = tool_call("run_command", &json!({"CommandLine": "x".repeat(900)}));
+        assert_eq!(c.summary.chars().count(), SUMMARY_MAX);
+        assert!(c.summary.ends_with('…'));
+        let gh = format!("{}_{}", "ghp", "1234567890abcdef");
+        let c = tool_call(
+            "run_command",
+            &json!({"toolSummary": format!("deploy with token={gh}")}),
+        );
+        assert!(!c.summary.contains(&gh));
+    }
+
+    #[test]
+    fn body_like_arguments_never_show_in_the_generic_summary() {
+        let c = tool_call(
+            "some_tool",
+            &json!({"content": "BODY", "message": "BODY", "prompt": "BODY", "id": 7}),
+        );
+        assert_eq!(c.summary, "id=7");
+    }
+
+    #[test]
+    fn shell_redirections_and_chained_commands_anonymize_homes() {
+        assert_eq!(summary("echo x >/Users/alice/out"), "echo x >~/out");
+        assert_eq!(summary("cat </home/alice/in"), "cat <~/in");
+        assert_eq!(summary("cmd|/home/alice/tool"), "cmd|~/tool");
+        assert_eq!(summary("cd /tmp;/Users/alice/bin"), "cd /tmp;~/bin");
+        assert_eq!(summary("true&&/Users/alice/run"), "true&&~/run");
+        assert_eq!(summary("cd /Users/alice;ls"), "cd ~;ls");
+        assert_eq!(summary("/srv/home/alice/x"), "/srv/home/alice/x");
+        assert_eq!(
+            summary("https://x.io/Users/alice"),
+            "https://x.io/Users/alice"
+        );
+    }
+
+    #[test]
+    fn generic_mcp_comment_and_review_bodies_never_leak() {
+        let c = tool_call(
+            "mcp__codex_apps__github_add_comment_to_issue",
+            &json!({
+                "owner": "tmgr-dev",
+                "repo": "frontend",
+                "issue_number": 42,
+                "comment": "SECRET_COMMENT_TEXT",
+                "commentBody": "SECRET_CAMEL_BODY"
+            }),
+        );
+        assert_eq!(c.name, "codex_apps.github_add_comment_to_issue");
+        assert!(!c.summary.contains("SECRET_COMMENT_TEXT"), "{}", c.summary);
+        assert!(!c.summary.contains("SECRET_CAMEL_BODY"), "{}", c.summary);
+        assert!(c.summary.contains("owner=tmgr-dev"));
+        assert!(c.summary.contains("issue_number=42"));
+
+        let c = tool_call(
+            "mcp__github__create_review",
+            &json!({
+                "pull_number": 10,
+                "event": "COMMENT",
+                "review": "SECRET_REVIEW_TEXT",
+                "review_note": "SECRET_NOTE"
+            }),
+        );
+        assert!(!c.summary.contains("SECRET_REVIEW_TEXT"), "{}", c.summary);
+        assert!(!c.summary.contains("SECRET_NOTE"), "{}", c.summary);
+        assert!(c.summary.contains("pull_number=10"));
+
+        let c = tool_call(
+            "mcp__x__post",
+            &json!({
+                "id": 9,
+                "HTMLBody": "SECRET_HTML",
+                "getHTTPBody": "SECRET_HTTP",
+                "MIMEContent": "SECRET_MIME",
+                "PRReview": "SECRET_PR",
+                "oldString": "SECRET_OLD_CAMEL",
+                "newString": "SECRET_NEW_CAMEL",
+                "old-string": "SECRET_OLD_KEBAB",
+                "new-string": "SECRET_NEW_KEBAB",
+                "old_str": "SECRET_OLD_STR",
+                "new_str": "SECRET_NEW_STR"
+            }),
+        );
+        assert_eq!(c.summary, "id=9");
+    }
+
+    #[test]
+    fn summaries_drop_terminal_escapes_bidi_controls_and_foreign_homes() {
+        let s = summary("cd /Users/someone/proj && echo \u{1b}]0;title\u{7}ok \u{2066}x\u{2069} \u{1b}P1;2|data\u{1b}\\done");
+        assert_eq!(s, "cd ~/proj && echo ok x done");
+        assert_eq!(summary("ls '/home/dev/a b'"), "ls '~/a b'");
+        assert_eq!(
+            summary("/srv/home/dev/x /srv/app"),
+            "/srv/home/dev/x /srv/app"
+        );
+        assert_eq!(summary("FOO=/Users/me/x cmd"), "FOO=~/x cmd");
+    }
+
+    #[test]
+    fn structured_argv_secrets_are_masked_as_whole_words() {
+        let c = tool_call(
+            "shell",
+            &json!({"command": ["login", "--password", "two secret words", "--user", "bob"]}),
+        );
+        assert!(!c.summary.contains("secret words"), "{}", c.summary);
+        assert!(!c.summary.contains("two"), "{}", c.summary);
+        assert!(c.summary.starts_with("login --password"));
+    }
+
+    #[test]
+    fn stdin_nested_mcp_bodies_and_hostile_names_stay_out_of_summaries() {
+        let c = tool_call(
+            "write_stdin",
+            &json!({"session_id": 5, "chars": "SECRET_BODY\n"}),
+        );
+        assert!(!c.summary.contains("SECRET_BODY"));
+        let c = tool_call(
+            "call_mcp_tool",
+            &json!({"ServerName": "srv", "ToolName": "do", "Arguments": {"Body": "SECRET_BODY", "Content": "SECRET_BODY", "nested": {"x": "SECRET_BODY"}, "id": 3}}),
+        );
+        assert_eq!((c.name.as_str(), c.summary.as_str()), ("srv.do", "id=3"));
+        let c = tool_call(
+            "call_mcp_tool",
+            &json!({"ServerName": "x\u{1b}[31m evil/Users/me", "ToolName": "do", "Arguments": {"id": 3}}),
+        );
+        assert_eq!(c.name, "call_mcp_tool");
+        assert!(!c.summary.contains("SECRET"));
     }
 }

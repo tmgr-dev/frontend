@@ -851,18 +851,17 @@ mod tests {
         let got = drain(&rx);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].state, ActivityState::Working);
-        assert_eq!(got[0].current.as_deref(), Some("exec_command"));
+        assert_eq!(got[0].current.as_deref(), Some("exec_command: printf"));
         assert_eq!(got[0].calls.len(), 1);
         assert_eq!(got[0].calls[0].name, "exec_command");
         assert!(got[0].calls[0].running);
-        assert!(got[0].calls[0].summary.is_empty());
-        assert!(!format!("{got:?}").contains("private customer text"));
+        assert_eq!(got[0].calls[0].summary, "printf 'private customer text'");
         assert!(bodies(&chat, sid).is_empty());
 
         append(
             &log,
             &(json!({"type":"response_item","payload":{
-                "type":"function_call_output","call_id":"call-1","output":"done"
+                "type":"function_call_output","call_id":"call-1","output":"SECRET_CODEX_OUTPUT"
             }})
             .to_string()
                 + "\n"),
@@ -872,6 +871,7 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert!(!got[0].calls[0].running);
         assert!(got[0].calls[0].result.is_none());
+        assert!(!format!("{got:?}").contains("SECRET_CODEX_OUTPUT"));
         assert!(bodies(&chat, sid).is_empty());
     }
 
@@ -904,7 +904,8 @@ mod tests {
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].current.as_deref(), Some("exec_command"));
         assert_eq!(live[0].calls.len(), 1);
-        assert_eq!(live[0].calls[0].summary, "exec_command");
+        assert_eq!(live[0].calls[0].name, "exec_command");
+        assert!(live[0].calls[0].summary.is_empty());
         assert!(live[0].calls[0].running);
         assert!(!format!("{live:?}").contains("private-value"));
 
@@ -929,6 +930,53 @@ mod tests {
         assert_eq!(done[0].calls.len(), 1);
         assert!(!done[0].calls[0].running);
         assert!(!format!("{done:?}").contains("private-value"));
+        assert!(bodies(&chat, sid).is_empty());
+    }
+
+    #[test]
+    fn codex_exec_cells_and_patches_show_what_they_run_with_secrets_masked() {
+        let t = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&t.path().join("run"));
+        let rx = chat.subscribe_activity();
+        let log = t.path().join("rollout.jsonl");
+        let sid = "s_codexdetail";
+        let resolve = |_: &SessionInfo, _: Agent| Some(log.clone());
+        let working = [info(sid, "codex", "working")];
+        append(
+            &log,
+            &(json!({"type":"event_msg","payload":{"type":"task_started"}}).to_string() + "\n"),
+        );
+        capture_consenting(&chat, &working, &resolve, &|_| true);
+        drain(&rx);
+        let tok = format!("{}_{}", "ghp", "1234567890abcdef");
+        let cell = format!(
+            r#"const r = await tools.exec_command({{"cmd":"GITHUB_TOKEN={tok} cargo test -p tmgr-runner","workdir":"/w"}}); text(r.output);"#
+        );
+        let patch = "*** Begin Patch\n*** Update File: /Users/someone/p/src/a.rs\n@@\n-SECRET_OLD\n+SECRET_NEW\n*** End Patch";
+        for (id, name, input) in [("c1", "exec", cell.as_str()), ("c2", "apply_patch", patch)] {
+            append(
+                &log,
+                &(json!({"type":"response_item","payload":{
+                    "type":"custom_tool_call","call_id":id,"name":name,"input":input
+                }})
+                .to_string()
+                    + "\n"),
+            );
+        }
+        capture_consenting(&chat, &working, &resolve, &|_| true);
+        let got = drain(&rx);
+        assert_eq!(got.len(), 1);
+        let calls = &got[0].calls;
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].name, "exec_command");
+        assert_eq!(calls[0].summary, "GITHUB_TOKEN=… cargo test -p tmgr-runner");
+        assert_eq!(calls[1].name, "apply_patch");
+        assert_eq!(calls[1].summary, "Update ~/p/src/a.rs");
+        assert_eq!(got[0].current.as_deref(), Some("apply_patch: a.rs"));
+        let wire = format!("{got:?}");
+        for leaked in [&tok, "SECRET_OLD", "SECRET_NEW", "someone"] {
+            assert!(!wire.contains(leaked), "{leaked}");
+        }
         assert!(bodies(&chat, sid).is_empty());
     }
 

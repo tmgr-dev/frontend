@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Manager Chat: tool calls from Codex, Antigravity CLI (`agy`) and OpenCode now show what they do (shell command, file path, patch file list, search query, MCP arguments), masked for secrets and cut to 200 characters, like Claude Code already did; thinking and tool output stay hidden, and `agy` still needs `tmgr usage consent agy-allow` (#11539). Restart the runner to apply.
+
 ## 1.0.208
 
 - Secret Drop: send one-time secrets and files via sealed `secret_cap` capabilities and metadata-only `chat.v1` cards backed by pinned native `tmgr-onetime` client (#11510). Restart the runner to apply.

@@ -1,7 +1,9 @@
 //! Read OpenCode's local SQLite transcript read-only for session and Manager chat.
 //! Binds strictly by explicit OpenCode session id or a unique timestamp-correlated
-//! owner message in the same directory; never exposes tool arguments or output.
+//! owner message in the same directory; exposes masked one-line tool summaries (never tool output).
 use super::{lock, tail, Chat};
+use crate::attach::redact;
+use crate::attach::status::event_label;
 use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -300,7 +302,7 @@ fn tool_name(raw: &str) -> Option<String> {
     .then(|| name.to_owned())
 }
 
-fn parse_tool_calls(raw_rows: Vec<String>, force_idle: bool) -> Vec<ToolCall> {
+fn parse_tool_calls(raw_rows: Vec<String>, force_idle: bool) -> Vec<(ToolCall, String)> {
     let mut calls = Vec::new();
     for raw in raw_rows {
         let Ok(v) = serde_json::from_str::<Value>(&raw) else {
@@ -313,17 +315,15 @@ fn parse_tool_calls(raw_rows: Vec<String>, force_idle: bool) -> Vec<ToolCall> {
             .pointer("/state/status")
             .and_then(Value::as_str)
             .unwrap_or("");
-        calls.push(ToolCall {
-            n: 0,
-            name: name.clone(),
-            summary: name,
-            result: None,
-            running: !force_idle && matches!(status, "pending" | "running"),
-            error: status == "error",
-        });
+        let input = v.pointer("/state/input").unwrap_or(&Value::Null);
+        let mut call = redact::tool_call(&name, input);
+        call.running = !force_idle && matches!(status, "pending" | "running");
+        call.error = status == "error";
+        let label = redact::summary(&event_label(&name, input));
+        calls.push((call, label));
     }
     calls.reverse();
-    for (n, call) in calls.iter_mut().enumerate() {
+    for (n, (call, _)) in calls.iter_mut().enumerate() {
         call.n = (n + 1) as u32;
     }
     calls
@@ -334,7 +334,7 @@ fn turn_tools(
     id: &str,
     up_to_seq: Option<i64>,
     force_idle: bool,
-) -> Vec<ToolCall> {
+) -> Vec<(ToolCall, String)> {
     let mut raw_rows = Vec::new();
     match up_to_seq {
         Some(seq) => {
@@ -384,17 +384,15 @@ fn turn_tools(
 
 fn activity(conn: &Connection, id: &str, s: &SessionInfo, room: &RoomRef) -> ChatActivity {
     let working = s.state.kind == StateKind::Working;
-    let calls = turn_tools(conn, id, None, !working);
+    let (calls, used): (Vec<_>, Vec<_>) = turn_tools(conn, id, None, !working).into_iter().unzip();
     let current = if working {
         calls
             .iter()
-            .rev()
-            .find(|c| c.running)
-            .map(|c| c.name.clone())
+            .rposition(|c| c.running)
+            .map(|i| used[i].clone())
     } else {
         None
     };
-    let used = calls.iter().map(|c| c.name.clone()).collect();
     ChatActivity {
         v: 1,
         room: room.clone(),
@@ -487,11 +485,11 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
                         ts_ms.is_some_and(|ms| known.contains(&(ms, norm.clone())));
                     if !already_posted {
                         let pre_activity = if finish != "tool-calls" {
-                            let calls = turn_tools(conn, &t.id, Some(seq), true);
+                            let (calls, used): (Vec<_>, Vec<_>) =
+                                turn_tools(conn, &t.id, Some(seq), true).into_iter().unzip();
                             if calls.is_empty() {
                                 None
                             } else {
-                                let used = calls.iter().map(|c| c.name.clone()).collect();
                                 let finished_event = ChatActivity {
                                     v: 1,
                                     room: room.clone(),
@@ -760,7 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn completed_reply_is_posted_once_with_ordered_pre_activity_and_no_tool_args() {
+    fn completed_reply_is_posted_once_with_ordered_pre_activity_and_masked_tool_summary() {
         let tmp = tempfile::tempdir().unwrap();
         let chat = Chat::open(tmp.path());
         chat.set_activity_consent(true);
@@ -794,7 +792,7 @@ mod tests {
         c.execute(
             "INSERT INTO session_part VALUES('msg_a1','ses_one',2,'tool',?1,?2)",
             params![
-                json!({"type":"tool","tool":"bash","state":{"status":"completed","input":{"command":"SECRET_ARG"},"output":"SECRET_OUTPUT"}}).to_string(),
+                json!({"type":"tool","tool":"bash","state":{"status":"completed","input":{"command":"API_TOKEN=SECRET_ARG cargo test"},"output":"SECRET_OUTPUT"}}).to_string(),
                 (now + 10) as i64
             ],
         )
@@ -803,6 +801,8 @@ mod tests {
         let event = activity(&c, "ses_one", &s, &chat.session_room(&s.id));
         let encoded = serde_json::to_string(&event).unwrap();
         assert!(encoded.contains("bash"));
+        assert!(encoded.contains("API_TOKEN=… cargo test"));
+        assert_eq!(event.calls[0].summary, "API_TOKEN=… cargo test");
         assert!(!encoded.contains("SECRET_ARG") && !encoded.contains("SECRET_OUTPUT"));
 
         let mut t = OpenTail {

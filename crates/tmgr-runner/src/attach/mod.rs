@@ -31,6 +31,7 @@ mod summary;
 mod templates;
 mod theme;
 pub(crate) mod title;
+pub(crate) mod tool_detail;
 mod tree;
 mod usage;
 mod view;

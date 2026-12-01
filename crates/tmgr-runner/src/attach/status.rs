@@ -1,5 +1,6 @@
 use super::redact;
 use super::title::{clean_title, clip, contains, open_under, LINE_CAP, PASS_CAP};
+use super::tool_detail::{self, class_of, command_text, patch_files, patch_text, path_of, Class};
 use super::view::ViewState;
 use crate::sanitize::is_unsafe;
 use serde_json::Value;
@@ -649,37 +650,15 @@ impl StatusScan {
                 if self.calls.iter().any(|(seen, _)| seen == id) {
                     return;
                 }
-                let summary = if name == "exec" {
-                    let input = p["input"].as_str().unwrap_or("");
-                    let tools = input
-                        .split("tools.")
-                        .skip(1)
-                        .filter_map(|s| {
-                            let name: String = s
-                                .chars()
-                                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                                .collect();
-                            (!name.is_empty()).then_some(name)
-                        })
-                        .take(3)
-                        .collect::<Vec<_>>();
-                    tools.join(", ")
-                } else {
-                    String::new()
-                };
+                let (shown, summary, label) = codex_detail(name, p);
                 self.seq = self.seq.wrapping_add(1);
                 let call = ToolCall {
                     n: self.seq,
-                    name: redact::summary(name),
-                    summary: redact::summary(&summary),
+                    name: shown,
+                    summary,
                     result: None,
                     running: false,
                     error: false,
-                };
-                let label = if name == "exec" && !summary.is_empty() {
-                    redact::summary(&summary)
-                } else {
-                    redact::summary(name)
                 };
                 self.calls.push((id.to_string(), call));
                 self.pending
@@ -1169,16 +1148,28 @@ fn plain_subcommand(word: &str) -> bool {
 
 pub(crate) fn event_label(name: &str, input: &Value) -> String {
     let base = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
-    let line = match name {
-        "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
-            match str_of(input, &["file_path", "notebook_path"]).map(base) {
-                Some(file) => format!("{name}: {}", clean_title(&file)),
-                None => name.to_string(),
+    let line = match class_of(name) {
+        Class::Read | Class::Edit => match path_of(input).map(base) {
+            Some(file) => format!("{}: {}", clean_title(name), clean_title(&file)),
+            None => clean_title(name),
+        },
+        Class::Patch => match patch_text(input).map(patch_files) {
+            Some(files) if !files.is_empty() => {
+                let more = files.len() - 1;
+                let file = clean_title(&base(&files[0].1));
+                if more == 0 {
+                    format!("{}: {file}", clean_title(name))
+                } else {
+                    format!("{}: {file} +{more}", clean_title(name))
+                }
             }
-        }
-        "Bash" => {
-            let mut words = str_of(input, &["command"])
-                .and_then(|c| c.lines().find(|l| !l.trim().is_empty()))
+            _ => clean_title(name),
+        },
+        Class::Shell => {
+            let command = command_text(input).unwrap_or_default();
+            let mut words = command
+                .lines()
+                .find(|l| !l.trim().is_empty())
                 .unwrap_or("")
                 .split_whitespace();
             let program = words.next().map(base).filter(|p| {
@@ -1187,21 +1178,80 @@ pub(crate) fn event_label(name: &str, input: &Value) -> String {
                     && p.chars()
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '-'))
             });
+            let head = clean_title(name);
             match program {
                 Some(p) => match words
                     .next()
                     .filter(|w| SUBCOMMAND_PROGRAMS.contains(&p.as_str()) && plain_subcommand(w))
                 {
-                    Some(sub) => format!("Bash: {p} {sub}"),
-                    None => format!("Bash: {p}"),
+                    Some(sub) => format!("{head}: {p} {sub}"),
+                    None => format!("{head}: {p}"),
                 },
-                None => "Bash".to_string(),
+                None => head,
             }
         }
-        "Agent" | "Task" => "Agent".to_string(),
-        other => clip(&clean_title(other), EVENT_TOOL_MAX),
+        Class::Agent if matches!(name, "Agent" | "Task") => "Agent".to_string(),
+        _ => clip(&clean_title(name), EVENT_TOOL_MAX),
     };
     mask_secrets(&clip(&line, EVENT_LABEL_MAX))
+}
+
+const CODEX_ARGS_CAP: usize = 16 * 1024;
+const MULTI_PART_MAX: usize = 56;
+
+fn codex_detail(name: &str, p: &Value) -> (String, String, String) {
+    if name == "exec" {
+        let inner = tool_detail::exec_calls(p["input"].as_str().unwrap_or(""));
+        if inner.is_empty() {
+            return ("exec".to_string(), String::new(), "exec".to_string());
+        }
+        let calls: Vec<ToolCall> = inner.iter().map(|(n, a)| redact::tool_call(n, a)).collect();
+        let summary = match calls.as_slice() {
+            [one] => one.summary.clone(),
+            many => many
+                .iter()
+                .map(|c| {
+                    if c.summary.is_empty() {
+                        c.name.clone()
+                    } else {
+                        format!("{}: {}", c.name, clip(&c.summary, MULTI_PART_MAX))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" | "),
+        };
+        let label = inner
+            .iter()
+            .map(|(n, a)| event_label(n, a))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return (
+            calls[0].name.clone(),
+            redact::summary(&summary),
+            redact::summary(&label),
+        );
+    }
+    let args = match (p["arguments"].as_str(), p["input"].as_str()) {
+        (Some(raw), _) if raw.len() <= CODEX_ARGS_CAP => {
+            serde_json::from_str(raw).unwrap_or(Value::Null)
+        }
+        (None, Some(raw)) => {
+            let cap = if class_of(name) == Class::Patch {
+                tool_detail::PATCH_SCAN_CAP
+            } else {
+                CODEX_ARGS_CAP
+            };
+            let mut end = raw.len().min(cap);
+            while !raw.is_char_boundary(end) {
+                end -= 1;
+            }
+            Value::String(raw[..end].to_string())
+        }
+        _ => Value::Null,
+    };
+    let call = redact::tool_call(name, &args);
+    let label = redact::summary(&event_label(name, &args));
+    (call.name, call.summary, label)
 }
 
 fn ask_poll(id: &str, input: &Value) -> Option<AskPoll> {
@@ -1283,6 +1333,7 @@ fn ask_field(raw: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::io::Write;
 
     fn scan(dir: &Path, lines: &[&str]) -> StatusScan {
@@ -2009,5 +2060,164 @@ mod tests {
         let mut s = StatusScan::new(dir.path().to_path_buf(), path);
         s.poll();
         assert_eq!(s.status().activity.as_deref(), Some("Edit: b.rs"));
+    }
+
+    #[test]
+    fn event_labels_of_other_agents_stay_argument_free() {
+        let l = |n: &str, i: Value| event_label(n, &i);
+        assert_eq!(
+            l("run_command", json!({"CommandLine": "git status -s"})),
+            "run_command: git status"
+        );
+        assert_eq!(
+            l("exec_command", json!({"cmd": "cargo test -p x"})),
+            "exec_command: cargo test"
+        );
+        assert_eq!(
+            l(
+                "shell",
+                json!({"command": ["bash", "-lc", "ls -la /secret"]})
+            ),
+            "shell: ls"
+        );
+        assert_eq!(
+            l(
+                "run_command",
+                json!({"CommandLine": "API_KEY=aaaaaaaaaa run"})
+            ),
+            "run_command"
+        );
+        assert_eq!(
+            l("read_file", json!({"Path": "/Users/me/p/a.rs"})),
+            "read_file: a.rs"
+        );
+        assert_eq!(
+            l("edit_file", json!({"Path": "/x/y.rs", "Target": "SECRET"})),
+            "edit_file: y.rs"
+        );
+        assert_eq!(l("search_web", json!({"query": "SECRET"})), "search_web");
+        assert_eq!(
+            l(
+                "apply_patch",
+                json!("*** Update File: src/a.rs\n*** Add File: b.rs\n")
+            ),
+            "apply_patch: a.rs +1"
+        );
+        assert_eq!(l("apply_patch", json!("not a patch")), "apply_patch");
+        assert_eq!(
+            l("invoke_subagent", json!({"Prompt": "SECRET"})),
+            "invoke_subagent"
+        );
+    }
+
+    #[test]
+    fn codex_calls_describe_exec_cells_patches_and_plain_functions() {
+        let d = |name: &str, p: Value| codex_detail(name, &p);
+        let (name, summary, label) = d(
+            "exec",
+            json!({"input": r#"const r = await tools.exec_command({"cmd":"git diff --stat","workdir":"/w"}); text(r.output);"#}),
+        );
+        assert_eq!(
+            (name.as_str(), summary.as_str(), label.as_str()),
+            ("exec_command", "git diff --stat", "exec_command: git diff")
+        );
+
+        let (name, summary, label) = d(
+            "exec",
+            json!({"input": "await Promise.all([tools.exec_command({cmd:'ls src'}), tools.mcp__exa__web_search_exa({query:'serde'})])"}),
+        );
+        assert_eq!(name, "exec_command");
+        assert_eq!(
+            summary,
+            "exec_command: ls src | exa.web_search_exa: query=serde"
+        );
+        assert_eq!(label, "exec_command: ls, mcp__exa__web_search_exa");
+
+        let (name, summary, _) = d(
+            "exec",
+            json!({"input": "await tools.apply_patch(`*** Begin Patch\n*** Update File: /Users/me/p/a.rs\n-SECRET\n+SECRET2\n*** End Patch`)"}),
+        );
+        assert_eq!(
+            (name.as_str(), summary.as_str()),
+            ("apply_patch", "Update ~/p/a.rs")
+        );
+
+        let (name, summary, label) = d("exec", json!({"input": "const r = ALL_TOOLS.length"}));
+        assert_eq!(
+            (name.as_str(), summary.as_str(), label.as_str()),
+            ("exec", "", "exec")
+        );
+
+        let (name, summary, label) = d(
+            "shell",
+            json!({"arguments": r#"{"command":["bash","-lc","cargo fmt --check"]}"#}),
+        );
+        assert_eq!(
+            (name.as_str(), summary.as_str(), label.as_str()),
+            ("shell", "cargo fmt --check", "shell: cargo fmt")
+        );
+
+        let (name, summary, _) = d(
+            "apply_patch",
+            json!({"input": "*** Begin Patch\n*** Add File: n.rs\n+SECRET\n*** End Patch"}),
+        );
+        assert_eq!(
+            (name.as_str(), summary.as_str()),
+            ("apply_patch", "Add n.rs")
+        );
+
+        let (name, summary, _) = d(
+            "send_message",
+            json!({"arguments": r#"{"target":"w1","message":"gAAAAABrDCQc6Uz14UnShv3TF"}"#}),
+        );
+        assert_eq!(
+            (name.as_str(), summary.as_str()),
+            ("send_message", "target=w1")
+        );
+
+        let (_, summary, _) = d("exec_command", json!({"arguments": "not json"}));
+        assert_eq!(summary, "");
+
+        let huge = "x".repeat(CODEX_ARGS_CAP + 1);
+        let (_, summary, _) = d("exec_command", json!({"arguments": huge}));
+        assert_eq!(summary, "");
+
+        let big_patch = format!(
+            "*** Begin Patch\n*** Update File: big.rs\n@@\n+{}\n*** End Patch",
+            "x".repeat(CODEX_ARGS_CAP + 4096)
+        );
+        let (name, summary, label) = d("apply_patch", json!({"input": big_patch}));
+        assert_eq!(
+            (name.as_str(), summary.as_str(), label.as_str()),
+            ("apply_patch", "Update big.rs", "apply_patch: big.rs")
+        );
+    }
+
+    #[test]
+    fn codex_secrets_in_exec_cells_are_masked_in_summary_and_label() {
+        let (_, summary, label) = codex_detail(
+            "exec",
+            &json!({"input": format!(r#"await tools.exec_command({{cmd:"GITHUB_TOKEN={}_{} gh pr list --password hunter2hunter2"}})"#, "ghp", "1234567890abcdef")}),
+        );
+        for leaked in ["1234567890abcdef", "hunter2hunter2"] {
+            assert!(
+                !summary.contains(leaked) && !label.contains(leaked),
+                "{summary} {label}"
+            );
+        }
+        assert!(summary.contains("gh pr list"));
+    }
+
+    #[test]
+    fn parallel_codex_tools_all_stay_visible_under_the_length_cap() {
+        let long = "x".repeat(300);
+        let src = format!(
+            "await Promise.all([tools.exec_command({{cmd:'{long}'}}), tools.view_image({{path:'/srv/a.png'}}), tools.mcp__exa__web_search_exa({{query:'q'}})])"
+        );
+        let (name, summary, _) = codex_detail("exec", &json!({"input": src}));
+        assert_eq!(name, "exec_command");
+        assert!(summary.chars().count() <= redact::SUMMARY_MAX);
+        assert!(summary.contains("view_image: /srv/a.png"), "{summary}");
+        assert!(summary.contains("exa.web_search_exa: query=q"), "{summary}");
     }
 }

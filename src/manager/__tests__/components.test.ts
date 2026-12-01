@@ -1788,6 +1788,40 @@ describe('live tool activity UI', () => {
 			});
 	});
 
+	it('MessageBubble shows agy and Codex tool details inline and expands a long one without a result', () => {
+		const long = `cargo test -p tmgr-runner -- ${'x'.repeat(150)}`;
+		const { el, unmount } = mountDom('MessageBubble', {
+			message: msg({ id: 'a1' }),
+			tools: ['run_command: cargo test', 'apply_patch: a.rs'],
+			calls: [
+				{ n: 1, name: 'run_command', summary: long },
+				{ n: 2, name: 'apply_patch', summary: 'Update ~/p/src/a.rs' },
+				{ n: 3, name: 'swarm_wait' },
+			],
+		});
+		const rows = [...el.querySelectorAll('li.call')];
+		expect(rows).toHaveLength(3);
+		expect(rows[0].querySelector('.call-name')?.textContent).toBe(
+			'run_command',
+		);
+		expect(rows[0].querySelector('code.call-sum')?.textContent).toBe(long);
+		expect(rows[1].querySelector('code.call-sum')?.textContent).toBe(
+			'Update ~/p/src/a.rs',
+		);
+		expect(rows[2].querySelector('code.call-sum')).toBeNull();
+		expect(
+			(rows[2].querySelector('button') as HTMLButtonElement).disabled,
+		).toBe(true);
+		(rows[0].querySelector('button') as HTMLButtonElement).click();
+		return Promise.resolve()
+			.then(() => Promise.resolve())
+			.then(() => {
+				expect(rows[0].classList.contains('open')).toBe(true);
+				expect(rows[0].querySelector('pre')).toBeNull();
+				unmount();
+			});
+	});
+
 	it('MessageBubble shows no tools list without tools or for owner messages', () => {
 		const none = mountDom('MessageBubble', { message: msg({ id: 'a2' }) });
 		expect(none.el.querySelector('details.tools')).toBeNull();

@@ -1,7 +1,9 @@
 //! Read Antigravity CLI (`agy`) local JSONL transcripts for session & Manager chat.
 //! Binds strictly via the running process's presence lock (or an explicit conversation id),
-//! pins to `transcript_full.jsonl` with `O_NOFOLLOW`, and exposes sanitized tool names only.
+//! pins to `transcript_full.jsonl` with `O_NOFOLLOW`, and exposes sanitized tool names with masked one-line argument summaries (never thinking or tool output).
 use super::{lock, tail, Chat};
+use crate::attach::redact;
+use crate::attach::status::event_label;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
@@ -138,6 +140,30 @@ fn sanitize_tool_name(raw: &str) -> String {
     } else {
         "tool".to_owned()
     }
+}
+
+fn agy_tool(tc: &Value) -> Option<(ToolCall, String)> {
+    let raw = tc.get("name").and_then(Value::as_str)?;
+    let name = sanitize_tool_name(raw);
+    if name != raw.trim() {
+        let call = ToolCall {
+            n: 0,
+            name: name.clone(),
+            summary: String::new(),
+            result: None,
+            running: false,
+            error: false,
+        };
+        return Some((call, name));
+    }
+    let args = tc.get("args").unwrap_or(&Value::Null);
+    let call = redact::tool_call(&name, args);
+    let label = if call.name != name {
+        call.name.clone()
+    } else {
+        redact::summary(&event_label(&name, args))
+    };
+    Some((call, label))
 }
 
 fn openat_dir(parent: &OwnedFd, name: &str) -> Option<OwnedFd> {
@@ -649,18 +675,13 @@ fn process_line(
                 usage.context_tokens = Some(tokens);
             }
 
-            let tool_names: Vec<String> = v
+            let tools: Vec<(ToolCall, String)> = v
                 .get("tool_calls")
                 .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|tc| tc.get("name").and_then(Value::as_str))
-                        .map(sanitize_tool_name)
-                        .collect()
-                })
+                .map(|arr| arr.iter().filter_map(agy_tool).collect())
                 .unwrap_or_default();
 
-            if !tool_names.is_empty() {
+            if !tools.is_empty() {
                 if !state.turn_active || state.awaiting_new_turn {
                     state.calls.clear();
                     state.used.clear();
@@ -670,17 +691,12 @@ fn process_line(
                 }
                 state.turn_active = true;
                 state.last_step_at = Some(now);
-                for name in tool_names {
+                for (mut call, label) in tools {
                     state.seq = state.seq.wrapping_add(1);
-                    state.calls.push(ToolCall {
-                        n: state.seq,
-                        name: name.clone(),
-                        summary: String::new(),
-                        result: None,
-                        running: true,
-                        error: false,
-                    });
-                    state.used.push(name);
+                    call.n = state.seq;
+                    call.running = true;
+                    state.calls.push(call);
+                    state.used.push(label);
                     if state.calls.len() > MAX_USED {
                         state.calls.remove(0);
                     }
@@ -901,12 +917,13 @@ fn build_activity(
         };
     }
     if state.turn_active {
-        let current = state
-            .calls
-            .iter()
-            .rev()
-            .find(|c| c.running)
-            .map(|c| c.name.clone());
+        let current = state.calls.iter().rposition(|c| c.running).map(|i| {
+            state
+                .used
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| state.calls[i].name.clone())
+        });
         return ChatActivity {
             v: 1,
             room: room.clone(),
@@ -1251,7 +1268,7 @@ mod tests {
                 "thinking": "SECRET_THINKING_TEXT",
                 "content": "Checking now.",
                 "tool_calls": [
-                    {"name": "run_command", "args": {"CommandLine": "echo SECRET_ARG_VALUE"}}
+                    {"name": "run_command", "args": {"CommandLine": "API_TOKEN=SECRET_ARG_VALUE cargo test -p tmgr"}}
                 ]
             })),
         );
@@ -1264,7 +1281,8 @@ mod tests {
         assert_eq!(live[0].current.as_deref(), Some("run_command"));
         assert_eq!(live[0].calls.len(), 1);
         assert!(live[0].calls[0].running);
-        assert!(live[0].calls[0].summary.is_empty());
+        assert_eq!(live[0].calls[0].name, "run_command");
+        assert_eq!(live[0].calls[0].summary, "API_TOKEN=… cargo test -p tmgr");
         let wire = serde_json::to_string(&live).unwrap();
         assert!(!wire.contains("SECRET_ARG_VALUE"));
         assert!(!wire.contains("SECRET_THINKING_TEXT"));
@@ -1360,7 +1378,8 @@ mod tests {
         let live = drain(&rx);
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].state, ActivityState::Working);
-        assert_eq!(live[0].current.as_deref(), Some("read_file"));
+        assert_eq!(live[0].current.as_deref(), Some("read_file: x"));
+        assert_eq!(live[0].calls[0].summary, "/x");
 
         append(&log, &final_line[split..]);
         capture_with_clock(&chat, &s, true, &resolve, t0 + Duration::from_secs(2));
@@ -1368,7 +1387,7 @@ mod tests {
         let done = drain(&rx);
         assert_eq!(done.len(), 1);
         assert_eq!(done[0].state, ActivityState::Idle);
-        assert_eq!(done[0].used, ["read_file"]);
+        assert_eq!(done[0].used, ["read_file: x"]);
     }
 
     #[test]
