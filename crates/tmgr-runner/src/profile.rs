@@ -121,6 +121,18 @@ pub enum MidTurnSubmit {
     #[default]
     Enter,
     Tab,
+    #[serde(rename = "alt-m")]
+    AltM,
+}
+
+impl MidTurnSubmit {
+    pub fn bytes(self) -> &'static [u8] {
+        match self {
+            MidTurnSubmit::Enter => b"\r",
+            MidTurnSubmit::Tab => b"\t",
+            MidTurnSubmit::AltM => b"\x1bm",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -736,7 +748,7 @@ fn check_declarations(p: &Profile, home: Option<&Path>) -> Result<(), String> {
 pub struct Matcher {
     rules: Vec<(String, Regex)>,
     drafts: Vec<Regex>,
-    tab_mid_turn: bool,
+    mid_turn_submit: MidTurnSubmit,
     mid_turn: bool,
 }
 
@@ -767,13 +779,13 @@ impl Matcher {
         Ok(Matcher {
             rules,
             drafts,
-            tab_mid_turn: profile.prompt.mid_turn_submit == MidTurnSubmit::Tab,
+            mid_turn_submit: profile.prompt.mid_turn_submit,
             mid_turn: profile.prompt.mid_turn,
         })
     }
 
-    pub fn tab_mid_turn(&self) -> bool {
-        self.tab_mid_turn
+    pub fn mid_turn_submit(&self) -> MidTurnSubmit {
+        self.mid_turn_submit
     }
 
     pub fn mid_turn(&self) -> bool {
@@ -1035,9 +1047,34 @@ idle = ['^> $']
             MidTurnSubmit::Enter
         );
         assert_eq!(
+            set.get("agy").unwrap().prompt.mid_turn_submit,
+            MidTurnSubmit::AltM
+        );
+        assert_eq!(
+            parse("[prompt]\nmid_turn_submit = \"alt-m\"\n")
+                .unwrap()
+                .prompt
+                .mid_turn_submit,
+            MidTurnSubmit::AltM
+        );
+        assert_eq!(
+            parse("[prompt]\nmid_turn_submit = \"tab\"\n")
+                .unwrap()
+                .prompt
+                .mid_turn_submit,
+            MidTurnSubmit::Tab
+        );
+        assert_eq!(
             parse("").unwrap().prompt.mid_turn_submit,
             MidTurnSubmit::Enter
         );
+        assert_eq!(MidTurnSubmit::Enter.bytes(), b"\r");
+        assert_eq!(MidTurnSubmit::Tab.bytes(), b"\t");
+        assert_eq!(MidTurnSubmit::AltM.bytes(), b"\x1bm");
+        let agy_matcher = Matcher::new(set.get("agy").unwrap()).unwrap();
+        assert_eq!(agy_matcher.mid_turn_submit(), MidTurnSubmit::AltM);
+        assert!(agy_matcher.has_idle());
+        assert!(agy_matcher.has_draft());
     }
 
     #[test]
