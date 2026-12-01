@@ -43,6 +43,8 @@ fn info(r: RoomRef, title: &str, agent: &str, m: Option<MentionTarget>) -> RoomI
         context_pct: None,
         context_tokens: None,
         model: None,
+        effort: None,
+        effort_options: None,
         last: None,
         unrestricted: false,
         mention: m,

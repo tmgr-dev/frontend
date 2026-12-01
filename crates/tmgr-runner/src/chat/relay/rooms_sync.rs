@@ -86,6 +86,31 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
             mention_ok: r.mention.as_ref().is_some_and(|m| m.ok),
             agent: r.agent.clone().filter(|a| valid_agent(a)),
             context_tokens: r.context_tokens,
+            model: r.model.clone().filter(|m| {
+                !m.is_empty() && m.len() <= 128 && m.bytes().all(|b| b.is_ascii_graphic())
+            }),
+            effort: r.effort.clone().filter(|e| {
+                matches!(
+                    e.as_str(),
+                    "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+                )
+            }),
+            effort_options: r.effort_options.clone().filter(|levels| {
+                levels.len() <= 8
+                    && levels.iter().all(|e| {
+                        matches!(
+                            e.as_str(),
+                            "none"
+                                | "minimal"
+                                | "low"
+                                | "medium"
+                                | "high"
+                                | "xhigh"
+                                | "max"
+                                | "ultra"
+                        )
+                    })
+            }),
         })
         .collect();
     RoomsIndex {
@@ -356,6 +381,8 @@ mod tests {
             context_pct: Some(5),
             context_tokens: None,
             model: None,
+            effort: None,
+            effort_options: None,
             last,
             unrestricted: false,
             mention: None,

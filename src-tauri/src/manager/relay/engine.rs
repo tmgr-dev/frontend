@@ -1988,7 +1988,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         (RoomKind::Session, Some(s)) => s.to_owned(),
         _ => "Manager".to_owned(),
       };
-      rooms.push(RoomInfo { room: m.room.clone(), title, agent: None, state: None, context_pct: None, context_tokens: None, model: None, last, local: false, unrestricted: false, mention: None });
+      rooms.push(RoomInfo { room: m.room.clone(), title, agent: None, state: None, context_pct: None, context_tokens: None, model: None, effort: None, effort_options: None, last, local: false, unrestricted: false, mention: None });
     }
     let mut index_ts: Vec<(RoomRef, u64)> = Vec::new();
     for ir in self.live_indexes(&g).into_iter().flat_map(|r| r.index.rooms.iter()).filter(|ir| self.owns(&ir.room)) {
@@ -2002,6 +2002,9 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           r.context_pct = ir.context_pct;
           r.agent = ir.agent.clone();
           r.context_tokens = ir.context_tokens;
+          r.model = ir.model.clone();
+          r.effort = ir.effort.clone();
+          r.effort_options = ir.effort_options.clone();
         }
         None => rooms.push(RoomInfo {
           room: ir.room.clone(),
@@ -2010,7 +2013,9 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           state: ir.state.clone(),
           context_pct: ir.context_pct,
           context_tokens: ir.context_tokens,
-          model: None,
+          model: ir.model.clone(),
+          effort: ir.effort.clone(),
+          effort_options: ir.effort_options.clone(),
           last: None,
           local: false,
           unrestricted: false,

@@ -67,6 +67,7 @@ use tmgr_ipc::{auth, secret, server};
 
 mod chat_api;
 mod checkpoints;
+mod effort;
 mod handoff;
 mod manager;
 mod mention;
@@ -766,6 +767,7 @@ struct Session {
     team_stop: Mutex<Option<(Instant, Instant)>>,
     foreign_gen: AtomicU64,
     working_seen: AtomicU64,
+    effort_busy: AtomicBool,
 }
 
 fn write_meta(dir: &Path, meta: &Meta) {
@@ -5347,6 +5349,7 @@ impl Runner {
             team_stop: Mutex::new(None),
             foreign_gen: AtomicU64::new(0),
             working_seen: AtomicU64::new(0),
+            effort_busy: AtomicBool::new(false),
         });
         session.cp_refresh();
         session

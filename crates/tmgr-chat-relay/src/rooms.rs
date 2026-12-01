@@ -35,6 +35,12 @@ pub struct RoomEntry {
     pub agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_options: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +100,37 @@ impl RoomsIndex {
             }
             if r.agent.as_deref().is_some_and(|a| !valid_agent(a)) {
                 return Err("invalid agent".into());
+            }
+            if r.model.as_deref().is_some_and(|m| {
+                m.is_empty() || m.len() > 128 || !m.bytes().all(|b| b.is_ascii_graphic())
+            }) {
+                return Err("invalid model".into());
+            }
+            if r.effort.as_deref().is_some_and(|e| {
+                !matches!(
+                    e,
+                    "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+                )
+            }) {
+                return Err("invalid effort".into());
+            }
+            if r.effort_options.as_ref().is_some_and(|levels| {
+                levels.len() > 8
+                    || levels.iter().any(|e| {
+                        !matches!(
+                            e.as_str(),
+                            "none"
+                                | "minimal"
+                                | "low"
+                                | "medium"
+                                | "high"
+                                | "xhigh"
+                                | "max"
+                                | "ultra"
+                        )
+                    })
+            }) {
+                return Err("invalid effort options".into());
             }
         }
         Ok(())

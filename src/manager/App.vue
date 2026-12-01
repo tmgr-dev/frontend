@@ -64,7 +64,11 @@
 				:sub="subtitle"
 				@search="store.openSearch(store.activeKey ?? undefined)"
 				:busy="store.control.busy"
+				:effort-busy="
+					!!(store.activeKey && store.effortPendingByRoom[store.activeKey])
+				"
 				@switch="store.openSwitch()"
+				@effort="store.setEffort($event)"
 				@stop="store.stopActive()"
 				@force="store.openControl('force')"
 				@delete="store.openControl('delete')"

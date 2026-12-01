@@ -11,6 +11,7 @@ import {
 
 const MGR: RoomRef = { kind: 'manager', machine: 'mac' };
 const S1: RoomRef = { kind: 'session', machine: 'mac', session: 's1' };
+const S2: RoomRef = { kind: 'session', machine: 'studio', session: 's2' };
 const MGR_KEY = roomKey(MGR);
 const S1_KEY = roomKey(S1);
 
@@ -206,6 +207,87 @@ describe('inline selected quote', () => {
 		});
 		expect(store.selectedQuote).toBeNull();
 		expect(store.draft.text).toHaveLength(65536);
+	});
+});
+
+describe('reasoning effort control', () => {
+	it('keeps the chosen machine/session even if another chat becomes active', async () => {
+		const send = jest.fn(async ({ room }: { room: RoomRef }) =>
+			msg(99, room, 'owner'),
+		);
+		const codex: RoomInfo = {
+			...info(S1),
+			agent: 'codex',
+			model: 'gpt-6.2-astra',
+			effort: 'medium',
+			effort_options: ['low', 'medium', 'high'],
+			state: 'waiting',
+		};
+		const { store } = setup({
+			rooms: jest.fn(async () => [codex, info(S2), info(MGR)]),
+			send,
+		});
+		await store.init();
+		await store.select(roomKey(S2));
+		await store.setEffort({
+			room: S1,
+			model: 'gpt-6.2-astra',
+			current: 'medium',
+			target: 'high',
+		});
+		expect(send).toHaveBeenCalledWith(
+			expect.objectContaining({
+				room: S1,
+				body_md: '/effort gpt-6.2-astra medium high',
+			}),
+		);
+		await store.setEffort({
+			room: S1,
+			model: 'old-model',
+			current: 'medium',
+			target: 'low',
+		});
+		expect(send).toHaveBeenCalledTimes(1);
+	});
+
+	it('serializes effort requests per room while delivery is pending', async () => {
+		let resolveSend!: (m: ChatMessage) => void;
+		const send = jest.fn(
+			() =>
+				new Promise<ChatMessage>((resolve) => {
+					resolveSend = resolve;
+				}),
+		);
+		const codex: RoomInfo = {
+			...info(S1),
+			agent: 'codex',
+			model: 'gpt-6.2-astra',
+			effort: 'medium',
+			effort_options: ['low', 'medium', 'high'],
+			state: 'waiting',
+		};
+		const { store } = setup({
+			rooms: jest.fn(async () => [codex, info(MGR)]),
+			send,
+		});
+		await store.init();
+		const first = store.setEffort({
+			room: S1,
+			model: 'gpt-6.2-astra',
+			current: 'medium',
+			target: 'high',
+		});
+		expect(store.effortPendingByRoom[roomKey(S1)]).toBe(true);
+		await store.setEffort({
+			room: S1,
+			model: 'gpt-6.2-astra',
+			current: 'medium',
+			target: 'low',
+		});
+		expect(send).toHaveBeenCalledTimes(1);
+		resolveSend(msg(99, S1, 'owner'));
+		await first;
+		expect(store.effortPendingByRoom[roomKey(S1)]).toBeUndefined();
 	});
 });
 
