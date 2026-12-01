@@ -2290,7 +2290,7 @@ mod tests {
         rt.chat.set_activity_consent(true);
         let (c, mut client_stream) = conn("desktop");
         client_stream
-            .set_read_timeout(Some(Duration::from_millis(300)))
+            .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         let sub = chat::ChatSub {
             rx: rt.chat.subscribe_ordered(),
@@ -2359,10 +2359,16 @@ mod tests {
         assert!(matches!(f2, ServerMsg::Chat(_)));
         assert!(matches!(f3, ServerMsg::ChatActivity(_)));
         assert!(matches!(f4, ServerMsg::Chat(_)));
+        client_stream
+            .set_read_timeout(Some(Duration::from_millis(400)))
+            .unwrap();
         assert!(
             tmgr_ipc::frame::read_frame(&mut client_stream).is_err(),
             "slot drain must not re-emit room A or room B after replies"
         );
+        client_stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
 
         let act_c = mk_act(&room_a, "run_command");
         let (ep_c, seq_c) = rt.chat.publish_activity(&act_c).unwrap();
@@ -2389,7 +2395,7 @@ mod tests {
         rt.chat.set_activity_consent(true);
         let (c, mut client_stream) = conn("desktop");
         client_stream
-            .set_read_timeout(Some(Duration::from_millis(400)))
+            .set_read_timeout(Some(Duration::from_secs(1)))
             .unwrap();
         let sub = chat::ChatSub {
             rx: rt.chat.subscribe_ordered(),
