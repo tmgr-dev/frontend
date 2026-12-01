@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.211
+
+- CLI: `tmgr self-update` now automatically restarts a running `tmgr runner` using the newly installed binary and prints runner status (`--no-restart` opts out) (#11543).
+- Runner / IPC: expose unsent terminal drafts (`terminal_draft`) on rooms and add `chat.submit_draft` / `chat.clear_draft` actions so Desktop Manager Chat can send, move, or clear stuck drafts (#11542).
+- Runner: prevent multi-line reply pastes from sticking unsent in `agy` and `Codex` (fix working-footer `esc to cancel` false positive, expand tall prompt-box framing, add anchored scrolled-echo fallback, scale multi-line paste settle delay with screen-quiescence wait, and add bounded single post-submit retry with strict anti-double-send guards) (#1119). Restart the runner to apply.
+
 ## 1.0.210
 
 - Manager Chat / Runner: authorize mobile Switch Agent requests over the encrypted relay using P-256 signed `switchok` commands (`tmgr-switch:v1`), durable idempotency/replay ledger, targeted `switch_result` receipts, and `RoomsIndex` switch capability advertisement (#11501). Restart the runner to apply.
