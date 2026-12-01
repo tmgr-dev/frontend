@@ -103,7 +103,13 @@ const LIMIT_CONFIRM: Duration = Duration::from_secs(3);
 const SHIM_LINK_SILENT: Duration = Duration::from_secs(5);
 const ATTACH_INPUT_WAIT: Duration = Duration::from_secs(2);
 const SUBMIT_DELAY: Duration = Duration::from_millis(250);
-const SUBMIT_PENDING_CAP: Duration = Duration::from_secs(2);
+const MULTILINE_SUBMIT_DELAY: Duration = Duration::from_millis(500);
+const SUBMIT_QUIET_WINDOW: Duration = Duration::from_millis(100);
+const SUBMIT_QUIET_CAP: Duration = Duration::from_millis(300);
+const SUBMIT_VERIFY_DELAY: Duration = Duration::from_millis(900);
+const SUBMIT_VERIFY_POLL: Duration = Duration::from_millis(50);
+const SUBMIT_PENDING_CAP: Duration = Duration::from_secs(3);
+const LARGE_PASTE_BYTES: usize = 200;
 const MAX_REPLIES_PER_SEC: u32 = 32;
 const MAX_PENDING: usize = 16;
 const REJECT_LOG_EVERY: Duration = Duration::from_secs(10);
@@ -1351,16 +1357,23 @@ impl Session {
     }
 
     fn input_at_prompt(self: &Arc<Self>, bytes: &[u8], now: Instant) -> Result<(), ApiErr> {
-        self.input_at_prompt_after(bytes, now, SUBMIT_DELAY)
+        self.input_at_prompt_with_verify(
+            bytes,
+            now,
+            submit_delay_for(bytes),
+            SUBMIT_VERIFY_DELAY,
+            |_| {},
+        )
     }
 
+    #[cfg(test)]
     fn input_at_prompt_after(
         self: &Arc<Self>,
         bytes: &[u8],
         now: Instant,
         delay: Duration,
     ) -> Result<(), ApiErr> {
-        self.input_at_prompt_noted(bytes, now, delay, |_| {})
+        self.input_at_prompt_with_verify(bytes, now, delay, Duration::ZERO, |_| {})
     }
 
     fn input_at_prompt_noted(
@@ -1368,6 +1381,17 @@ impl Session {
         bytes: &[u8],
         now: Instant,
         delay: Duration,
+        done: impl FnOnce(u64) + Send + 'static,
+    ) -> Result<(), ApiErr> {
+        self.input_at_prompt_with_verify(bytes, now, delay, SUBMIT_VERIFY_DELAY, done)
+    }
+
+    fn input_at_prompt_with_verify(
+        self: &Arc<Self>,
+        bytes: &[u8],
+        now: Instant,
+        delay: Duration,
+        verify_delay: Duration,
         done: impl FnOnce(u64) + Send + 'static,
     ) -> Result<(), ApiErr> {
         let (text, submit) = match bytes.strip_suffix(b"\r") {
@@ -1382,21 +1406,52 @@ impl Session {
                 .map_or(MidTurnSubmit::Enter, Matcher::mid_turn_submit);
             submit_key(mid_turn, self.effective(&i).kind)
         };
-        let token = self.write_gated(text, now, submit)?;
+        let gate = self.write_gated(text, now, submit)?;
         if submit {
             let s = Arc::clone(self);
             let typed = typed_text(text);
+            let wait_quiet = delay > SUBMIT_DELAY;
             thread::spawn(move || {
                 thread::sleep(delay);
-                if s.dialog_open_after(&typed) {
-                    log(&format!(
-                        "session {}: submit key held: a dialog opened after the text was typed",
-                        s.id
-                    ));
-                } else if !s.input_router(key) {
-                    log(&format!("session {}: submit key not delivered", s.id));
+                if wait_quiet {
+                    s.wait_for_screen_quiet(gate.foreign_gen);
                 }
-                s.clear_submit_pending(token);
+                match s.try_submit_key(
+                    key,
+                    &typed,
+                    &gate.pre_generic_footer,
+                    None,
+                    gate.foreign_gen,
+                ) {
+                    SubmitOutcome::Sent(ver_at_submit) => {
+                        if !verify_delay.is_zero() && !typed.is_empty() {
+                            s.retry_submit_if_stuck(
+                                key,
+                                &typed,
+                                &gate.pre_generic_footer,
+                                gate.foreign_gen,
+                                ver_at_submit,
+                                verify_delay,
+                            );
+                        }
+                    }
+                    SubmitOutcome::DialogHeld => {
+                        log(&format!(
+                            "session {}: submit key held: a dialog opened after the text was typed",
+                            s.id
+                        ));
+                    }
+                    SubmitOutcome::Aborted => {
+                        log(&format!(
+                            "session {}: submit key skipped: session exited or user typed",
+                            s.id
+                        ));
+                    }
+                    SubmitOutcome::Failed | SubmitOutcome::Cleared => {
+                        log(&format!("session {}: submit key not delivered", s.id));
+                    }
+                }
+                s.clear_submit_pending(gate.token);
                 done(s.foreign_gen());
             });
         } else {
@@ -1405,19 +1460,151 @@ impl Session {
         Ok(())
     }
 
+    fn wait_for_screen_quiet(&self, expected_foreign_gen: u64) {
+        let mut last_ver = self.version.load(Ordering::SeqCst);
+        let mut quiet_since = Instant::now();
+        let deadline = Instant::now() + SUBMIT_QUIET_CAP;
+        while quiet_since.elapsed() < SUBMIT_QUIET_WINDOW {
+            if self.is_exited() || self.foreign_gen() != expected_foreign_gen {
+                return;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return;
+            }
+            thread::sleep(SUBMIT_VERIFY_POLL.min(deadline - now));
+            let ver = self.version.load(Ordering::SeqCst);
+            if ver != last_ver {
+                last_ver = ver;
+                quiet_since = Instant::now();
+            }
+        }
+    }
+
+    fn retry_submit_if_stuck(
+        &self,
+        key: &[u8],
+        typed: &str,
+        pre_generic_footer: &[(usize, String)],
+        expected_foreign_gen: u64,
+        ver_at_submit: u64,
+        verify_delay: Duration,
+    ) {
+        let deadline = Instant::now() + verify_delay;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            thread::sleep(SUBMIT_VERIFY_POLL.min(deadline - now));
+            if self.is_exited() || self.foreign_gen() != expected_foreign_gen {
+                return;
+            }
+            let stuck = {
+                let i = lock(&self.inner);
+                self.draft_still_in_prompt_locked(&i, typed)
+            };
+            if !stuck {
+                return;
+            }
+        }
+        match self.try_submit_key(
+            key,
+            typed,
+            pre_generic_footer,
+            Some(ver_at_submit),
+            expected_foreign_gen,
+        ) {
+            SubmitOutcome::Sent(_) => {
+                log(&format!(
+                    "session {}: pasted draft remained in prompt after submit; retried submit key once",
+                    self.id
+                ));
+            }
+            SubmitOutcome::DialogHeld => {
+                log(&format!(
+                    "session {}: submit retry held: a dialog opened",
+                    self.id
+                ));
+            }
+            SubmitOutcome::Cleared | SubmitOutcome::Aborted | SubmitOutcome::Failed => {}
+        }
+    }
+
+    fn try_submit_key(
+        &self,
+        key: &[u8],
+        typed: &str,
+        pre_generic_footer: &[(usize, String)],
+        retry_after_ver: Option<u64>,
+        expected_foreign_gen: u64,
+    ) -> SubmitOutcome {
+        let outcome = {
+            let mut i = lock(&self.inner);
+            let cur_ver = self.version.load(Ordering::SeqCst);
+            if self.effective(&i).kind == StateKind::Exited
+                || self.foreign_gen() != expected_foreign_gen
+            {
+                SubmitOutcome::Aborted
+            } else if self.dialog_open_after_locked(&mut i, typed, pre_generic_footer) {
+                SubmitOutcome::DialogHeld
+            } else if retry_after_ver.is_some() && !self.draft_still_in_prompt_locked(&i, typed) {
+                SubmitOutcome::Cleared
+            } else if retry_after_ver.is_some_and(|v| cur_ver <= v)
+                || (retry_after_ver.is_some() && !self.shim_input_idle())
+            {
+                SubmitOutcome::Aborted
+            } else if self.shim_input(key) {
+                SubmitOutcome::Sent(cur_ver)
+            } else {
+                SubmitOutcome::Failed
+            }
+        };
+        if matches!(outcome, SubmitOutcome::Sent(_)) && !key.is_empty() {
+            self.change(|i, now, out| out.extend(i.det.on_input(now)));
+        }
+        outcome
+    }
+
+    fn shim_input_idle(&self) -> bool {
+        lock(&self.shim).as_ref().is_some_and(|l| {
+            let book = l.credit.as_ref().map(|c| lock(&c.0));
+            match &book {
+                Some(b) if !b.link_silent() => b.outstanding().1 == 0,
+                _ => l.queued_frames.load(Ordering::SeqCst) == 0,
+            }
+        })
+    }
+
     pub(crate) fn busy_code(&self) -> Option<&'static str> {
         lock(&self.inner).last_busy.map(chat::busy_code)
     }
 
+    #[cfg(test)]
     fn dialog_open_after(&self, typed: &str) -> bool {
         let mut i = lock(&self.inner);
-        let lines = i.screen.bottom_text_without_ghosts(usize::MAX);
-        let rows = i.screen.text_lines(None).3;
+        self.dialog_open_after_locked(&mut i, typed, &[])
+    }
+
+    fn dialog_open_after_locked(
+        &self,
+        i: &mut Inner,
+        typed: &str,
+        pre_generic_footer: &[(usize, String)],
+    ) -> bool {
+        let mut lines = i.screen.bottom_text_without_ghosts(usize::MAX);
+        let mut rows = i.screen.text_lines(None).3;
         let agent = i.meta.profile.as_deref().and_then(permit::agent_of);
-        let mut kind = self.effective(&i).kind;
-        let mut lines = lines;
-        let mut rows = rows;
-        if let Some(range) = echo_range(&lines, typed, i.matcher.as_ref()) {
+        let mut kind = self.effective(i).kind;
+        let parsed_dialog = agent.is_some_and(|a| permit::parse_dialog(a, &rows).is_some());
+        let matched = exact_echo_range(&lines, typed, i.matcher.as_ref()).or_else(|| {
+            if parsed_dialog {
+                None
+            } else {
+                scrolled_echo_range_for(&lines, typed, i.matcher.as_ref())
+            }
+        });
+        if let Some(range) = matched {
             if kind == StateKind::Blocked {
                 kind = StateKind::Waiting;
             }
@@ -1428,8 +1615,66 @@ impl Session {
                 }
             }
         }
-        screen_refusal(i.matcher.as_ref(), agent, kind, &lines, &rows)
-            == Some("blocked on a dialog")
+        screen_refusal_with_ignored(
+            i.matcher.as_ref(),
+            agent,
+            kind,
+            &lines,
+            &rows,
+            pre_generic_footer,
+        ) == Some("blocked on a dialog")
+    }
+
+    fn draft_still_in_prompt_locked(&self, i: &Inner, typed: &str) -> bool {
+        let Some(m) = i.matcher.as_ref() else {
+            return false;
+        };
+        if typed.is_empty() {
+            return false;
+        }
+        let lines = i.screen.bottom_text_without_ghosts(usize::MAX);
+        let collapsed = |slice: &[String]| {
+            typed.len() >= MIN_COLLAPSED_PASTE_CHARS
+                && slice.iter().any(|l| collapsed_paste_marker().is_match(l))
+        };
+        let footer_only_below = |below: &[String], forbid_idle: bool| {
+            let non_empty: Vec<&String> = below.iter().filter(|l| !l.trim().is_empty()).collect();
+            non_empty.len() <= MAX_FOOTER_ROWS
+                && (!forbid_idle || !m.idle_in(below))
+                && non_empty
+                    .iter()
+                    .all(|l| is_composer_footer_row(l) && !m.draft_in(std::slice::from_ref(*l)))
+        };
+        if let Some(box_r) = prompt_box_range(&lines) {
+            let below = &lines[*box_r.end() + 1..];
+            if !footer_only_below(below, false) {
+                return false;
+            }
+            let pbox = &lines[box_r];
+            return !m.idle_in(pbox)
+                && m.draft_in(pbox)
+                && (echo_range(pbox, typed, Some(m)).is_some() || collapsed(pbox));
+        }
+        let range = echo_range(&lines, typed, Some(m)).or_else(|| {
+            if typed.len() < MIN_COLLAPSED_PASTE_CHARS {
+                return None;
+            }
+            lines
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|&(idx, l)| {
+                    collapsed_paste_marker().is_match(l) && m.draft_in(&lines[idx..=idx])
+                })
+                .map(|(idx, _)| idx..=idx)
+        });
+        let Some(range) = range else {
+            return false;
+        };
+        if i.screen.row_leading_cell_dim(*range.start()) {
+            return false;
+        }
+        footer_only_below(&lines[*range.end() + 1..], true)
     }
 
     pub(crate) fn foreign_gen(&self) -> u64 {
@@ -1448,25 +1693,16 @@ impl Session {
         self.write_gated(bytes, now, false).map(|_| ())
     }
 
-    fn write_gated(
-        &self,
-        bytes: &[u8],
-        now: Instant,
-        submit: bool,
-    ) -> Result<Option<Instant>, ApiErr> {
+    fn write_gated(&self, bytes: &[u8], now: Instant, submit: bool) -> Result<WriteGate, ApiErr> {
         let mut token = None;
+        let foreign_gen;
+        let pre_generic_footer;
         {
             let mut i = lock(&self.inner);
             let lines = i.screen.bottom_text_without_ghosts(usize::MAX);
             let rows = i.screen.text_lines(None).3;
             let agent = i.meta.profile.as_deref().and_then(permit::agent_of);
-            let idle_queue = lock(&self.shim).as_ref().is_some_and(|l| {
-                let book = l.credit.as_ref().map(|c| lock(&c.0));
-                match &book {
-                    Some(b) if !b.link_silent() => b.outstanding().1 == 0,
-                    _ => l.queued_frames.load(Ordering::SeqCst) == 0,
-                }
-            });
+            let idle_queue = self.shim_input_idle();
             let kind = self.effective(&i).kind;
             let busy = if i
                 .submit_pending
@@ -1500,27 +1736,27 @@ impl Session {
             if submit {
                 i.submit_pending = Some(now);
                 token = i.submit_pending;
+                pre_generic_footer = generic_footer_markers(&lines);
+            } else {
+                pre_generic_footer = Vec::new();
             }
+            foreign_gen = self.foreign_gen.load(Ordering::SeqCst);
         }
         if !bytes.is_empty() {
             self.change(|i, now, out| out.extend(i.det.on_input(now)));
         }
-        Ok(token)
-    }
-
-    fn input_router(&self, bytes: &[u8]) -> bool {
-        self.input_counted(bytes, true)
+        Ok(WriteGate {
+            token,
+            foreign_gen,
+            pre_generic_footer,
+        })
     }
 
     fn input(&self, bytes: &[u8]) -> bool {
-        self.input_counted(bytes, false)
-    }
-
-    fn input_counted(&self, bytes: &[u8], router: bool) -> bool {
         let accepted = {
             let _i = lock(&self.inner);
             let ok = self.shim_input(bytes);
-            if ok && !bytes.is_empty() && !router {
+            if ok && !bytes.is_empty() {
                 self.foreign_gen.fetch_add(1, Ordering::SeqCst);
             }
             ok
@@ -6327,24 +6563,60 @@ fn copy_transcript(from_home: &Path, rel: &Path, to_home: &Path) -> io::Result<(
     Ok(())
 }
 
+struct WriteGate {
+    token: Option<Instant>,
+    foreign_gen: u64,
+    pre_generic_footer: Vec<(usize, String)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SubmitOutcome {
+    Sent(u64),
+    DialogHeld,
+    Cleared,
+    Aborted,
+    Failed,
+}
+
+fn submit_delay_for(bytes: &[u8]) -> Duration {
+    let text = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+    let text = text.strip_prefix(b"\x1b[200~").unwrap_or(text);
+    let text = text.strip_suffix(b"\x1b[201~").unwrap_or(text);
+    if text.len() > LARGE_PASTE_BYTES || text.contains(&b'\n') {
+        MULTILINE_SUBMIT_DELAY
+    } else {
+        SUBMIT_DELAY
+    }
+}
+
 const PROMPT_ROWS: usize = 10;
+const MAX_PROMPT_BOX_ROWS: usize = 40;
+const MAX_FOOTER_ROWS: usize = 4;
+const MIN_SCROLLED_ECHO_CHARS: usize = 24;
+const MIN_COLLAPSED_PASTE_CHARS: usize = 80;
 
 fn bottom_rows(lines: &[String]) -> &[String] {
     &lines[lines.len().saturating_sub(PROMPT_ROWS)..]
 }
 
-// The input box (a ruled frame) can sit above a footer taller than PROMPT_ROWS.
+fn is_box_rule(l: &str) -> bool {
+    let t = l.trim();
+    t.chars().count() >= 20 && t.chars().all(|c| matches!(c, '─' | '━' | '═' | '╌'))
+}
+
+fn prompt_box_range(lines: &[String]) -> Option<std::ops::RangeInclusive<usize>> {
+    (1..lines.len()).rev().find_map(|close| {
+        if !is_box_rule(&lines[close]) {
+            return None;
+        }
+        let lo = close.saturating_sub(MAX_PROMPT_BOX_ROWS);
+        let open = (lo..close).rev().find(|&o| is_box_rule(&lines[o]))?;
+        Some(open..=close)
+    })
+}
+
 fn prompt_box(lines: &[String]) -> &[String] {
-    let rule = |l: &String| {
-        let t = l.trim();
-        t.chars().count() >= 20 && t.chars().all(|c| matches!(c, '─' | '━' | '═' | '╌'))
-    };
-    (1..lines.len())
-        .rev()
-        .find(|&c| rule(&lines[c]) && lines[c.saturating_sub(PROMPT_ROWS)..c].iter().any(rule))
-        .map_or(&[], |close| {
-            &lines[(close + 1).saturating_sub(PROMPT_ROWS)..=close]
-        })
+    prompt_box_range(lines).map_or(&[], |r| &lines[r])
 }
 
 fn typed_text(bytes: &[u8]) -> String {
@@ -6354,8 +6626,6 @@ fn typed_text(bytes: &[u8]) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-// The agent echoes what was typed into its input box; the user's own words must not read as a dialog.
-// Only the nearest block of rows that starts at a draft row and spells out the whole typed text counts.
 fn strip_paired_box(line: &str) -> Option<&str> {
     let s = line.trim();
     ['│', '┃']
@@ -6369,7 +6639,64 @@ fn strip_prompt_prefix(line: &str) -> &str {
     s.strip_prefix(PROMPT).map_or(s, str::trim_start)
 }
 
-fn echo_range(
+fn is_empty_prompt_row(line: &str) -> bool {
+    let s = line.trim();
+    matches!(s, "❯" | "›" | ">")
+}
+
+fn is_turn_output_row(line: &str) -> bool {
+    let s = line.trim_start();
+    s.starts_with("• ")
+        || s.starts_with("○ ")
+        || s.starts_with("▸ ")
+        || s.starts_with("✔ ")
+        || s.starts_with('⢿')
+        || s.starts_with('⠋')
+        || s.starts_with('⠙')
+        || s.starts_with('⠹')
+        || s.starts_with('⠸')
+        || s.starts_with('⠼')
+        || s.starts_with('⠴')
+        || s.starts_with('⠦')
+        || s.starts_with('⠧')
+        || s.starts_with('⠇')
+        || s.starts_with('⠏')
+}
+
+fn composer_footer_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"(?i)^(",
+            r"(← for agents · )?\? for shortcuts(\s.*)?",
+            r"|tab to queue message(\s.*)?",
+            r"|esc to (cancel|interrupt)(\s+.*·.*)?",
+            r"|press up to edit queued messages(\s.*)?",
+            r"|.*\(shift\+tab to cycle\)",
+            r"|.*(auto|accept-edits|plan|best-of-n)\s*·\s*.*·.*",
+            r"|gpt-\S+.*·\s*(/|~/)[^\s]*",
+            r"|context\s+\d+%(\s*·\s*.*)?",
+            r"|~/[^\s]+(\s+\([^\s)]+\))?",
+            r")$",
+        ))
+        .unwrap()
+    })
+}
+
+fn is_composer_footer_row(line: &str) -> bool {
+    let s = line.trim();
+    if s.is_empty() || is_empty_prompt_row(s) || is_turn_output_row(s) {
+        return false;
+    }
+    composer_footer_re().is_match(s)
+}
+
+fn collapsed_paste_marker() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"(?i)\[pasted (content|text)\b").unwrap())
+}
+
+fn exact_echo_range(
     lines: &[String],
     typed: &str,
     matcher: Option<&Matcher>,
@@ -6430,6 +6757,141 @@ fn echo_range(
         .max_by_key(|r| (*r.end(), *r.start()))
 }
 
+fn scrolled_echo_range_for(
+    lines: &[String],
+    typed: &str,
+    matcher: Option<&Matcher>,
+) -> Option<std::ops::RangeInclusive<usize>> {
+    let matcher = matcher?;
+    let want: String = typed.chars().filter(|c| !c.is_whitespace()).collect();
+    scrolled_echo_range(lines, &want, matcher)
+}
+
+fn echo_range(
+    lines: &[String],
+    typed: &str,
+    matcher: Option<&Matcher>,
+) -> Option<std::ops::RangeInclusive<usize>> {
+    exact_echo_range(lines, typed, matcher)
+        .or_else(|| scrolled_echo_range_for(lines, typed, matcher))
+}
+
+fn scrolled_echo_range(
+    lines: &[String],
+    want: &str,
+    matcher: &Matcher,
+) -> Option<std::ops::RangeInclusive<usize>> {
+    if want.chars().count() < MIN_SCROLLED_ECHO_CHARS {
+        return None;
+    }
+    let squeeze = |s: &str| -> String { s.chars().filter(|c| !c.is_whitespace()).collect() };
+    let matches_want = |s: &str| {
+        s.chars().count() >= MIN_SCROLLED_ECHO_CHARS && (want.ends_with(s) || want.starts_with(s))
+    };
+
+    if let Some(box_r) = prompt_box_range(lines) {
+        let below = &lines[*box_r.end() + 1..];
+        let non_empty_below: Vec<&String> = below.iter().filter(|l| !l.trim().is_empty()).collect();
+        if non_empty_below.len() > MAX_FOOTER_ROWS
+            || !non_empty_below
+                .iter()
+                .all(|l| is_composer_footer_row(l) && !matcher.draft_in(std::slice::from_ref(*l)))
+        {
+            return None;
+        }
+        let pbox = &lines[box_r.clone()];
+        if matcher.idle_in(pbox) || !matcher.draft_in(pbox) {
+            return None;
+        }
+        let inner_start = box_r.start() + 1;
+        let inner_end = *box_r.end();
+        if inner_start >= inner_end {
+            return None;
+        }
+        let lo = (inner_start..inner_end).find(|&idx| !lines[idx].trim().is_empty())?;
+        let hi = (inner_start..inner_end)
+            .rev()
+            .find(|&idx| !lines[idx].trim().is_empty())?;
+        let non_empty = (lo..=hi)
+            .filter(|&idx| !lines[idx].trim().is_empty())
+            .count();
+        if non_empty < 2 || (lo..=hi).any(|idx| is_box_rule(&lines[idx])) {
+            return None;
+        }
+        for boxed in [false, true] {
+            let mut plain = String::new();
+            let mut stripped = String::new();
+            let mut valid = true;
+            for (idx, row) in lines.iter().enumerate().take(hi + 1).skip(lo) {
+                let raw = row.as_str();
+                if raw.trim().is_empty() {
+                    continue;
+                }
+                let text = if boxed {
+                    let Some(inner) = strip_paired_box(raw) else {
+                        valid = false;
+                        break;
+                    };
+                    inner
+                } else {
+                    raw
+                };
+                if idx == lo {
+                    plain.push_str(&squeeze(text));
+                    stripped.push_str(&squeeze(strip_prompt_prefix(text)));
+                } else {
+                    let seg = squeeze(text);
+                    plain.push_str(&seg);
+                    stripped.push_str(&seg);
+                }
+            }
+            if valid && (matches_want(&plain) || matches_want(&stripped)) {
+                return Some(lo..=hi);
+            }
+        }
+        return None;
+    }
+
+    let mut non_empty_below = 0usize;
+    for end in (0..lines.len()).rev() {
+        let row = lines[end].as_str();
+        if row.trim().is_empty() {
+            continue;
+        }
+        if is_empty_prompt_row(row) || is_turn_output_row(row) {
+            break;
+        }
+        if non_empty_below > MAX_FOOTER_ROWS {
+            break;
+        }
+        let floor = end.saturating_sub(MAX_PROMPT_BOX_ROWS);
+        let mut tail = String::new();
+        let mut non_empty_in_block = 0usize;
+        for start in (floor..=end).rev() {
+            let cur = lines[start].as_str();
+            if is_box_rule(cur) || is_empty_prompt_row(cur) {
+                break;
+            }
+            if !cur.trim().is_empty() {
+                non_empty_in_block += 1;
+            }
+            if non_empty_in_block >= 2 && matcher.draft_in(&lines[start..=start]) {
+                let mut candidate = squeeze(strip_prompt_prefix(cur));
+                candidate.push_str(&tail);
+                if matches_want(&candidate) {
+                    return Some(start..=end);
+                }
+            }
+            tail.insert_str(0, &squeeze(cur));
+            if tail.len() > want.len() {
+                break;
+            }
+        }
+        non_empty_below += 1;
+    }
+    None
+}
+
 fn dialog_marker() -> &'static regex::Regex {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| {
@@ -6454,10 +6916,48 @@ fn option_cursor() -> &'static regex::Regex {
     })
 }
 
-fn generic_dialog(bottom: &[String]) -> bool {
-    bottom.iter().any(|l| dialog_marker().is_match(l))
+fn generic_footer_markers(lines: &[String]) -> Vec<(usize, String)> {
+    let bottom = bottom_rows(lines);
+    bottom
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, l)| {
+            let trimmed = l.trim();
+            (!trimmed.is_empty() && dialog_marker().is_match(l))
+                .then(|| (bottom.len() - 1 - idx, trimmed.to_owned()))
+        })
+        .collect()
+}
+
+fn generic_dialog_excluding(bottom: &[String], ignored_footer: &[(usize, String)]) -> bool {
+    let mut remaining: Vec<(usize, &str)> = ignored_footer
+        .iter()
+        .map(|(offset, text)| (*offset, text.as_str()))
+        .collect();
+    let has_marker = bottom.iter().enumerate().any(|(idx, l)| {
+        if !dialog_marker().is_match(l) {
+            return false;
+        }
+        let offset = bottom.len() - 1 - idx;
+        let trimmed = l.trim();
+        if let Some(pos) = remaining
+            .iter()
+            .position(|&(o, t)| o == offset && t == trimmed)
+        {
+            remaining.swap_remove(pos);
+            false
+        } else {
+            true
+        }
+    });
+    has_marker
         || (bottom.iter().filter(|l| option_line().is_match(l)).count() >= 2
             && bottom.iter().any(|l| option_cursor().is_match(l)))
+}
+
+#[cfg(test)]
+fn generic_dialog(bottom: &[String]) -> bool {
+    generic_dialog_excluding(bottom, &[])
 }
 
 fn screen_refusal(
@@ -6466,6 +6966,17 @@ fn screen_refusal(
     kind: StateKind,
     lines: &[String],
     rows: &[String],
+) -> Option<&'static str> {
+    screen_refusal_with_ignored(matcher, agent, kind, lines, rows, &[])
+}
+
+fn screen_refusal_with_ignored(
+    matcher: Option<&Matcher>,
+    agent: Option<permit::Agent>,
+    kind: StateKind,
+    lines: &[String],
+    rows: &[String],
+    ignored_footer: &[(usize, String)],
 ) -> Option<&'static str> {
     let bottom = bottom_rows(lines);
     let blocked_rule = matcher.is_some_and(|m| {
@@ -6477,7 +6988,7 @@ fn screen_refusal(
         || agent.is_some_and(|a| permit::parse_dialog(a, rows).is_some())
         || (!matcher
             .is_some_and(|m| m.has_draft() && (m.idle_in(bottom) || m.idle_in(prompt_box(lines))))
-            && generic_dialog(bottom))
+            && generic_dialog_excluding(bottom, ignored_footer))
     {
         return Some("blocked on a dialog");
     }
@@ -7930,6 +8441,575 @@ mod tests {
             seen.push(b.data.to_vec());
         }
         assert_eq!(seen.last(), Some(&b"\r".to_vec()));
+    }
+
+    #[test]
+    fn working_agy_submits_multiline_reply_even_with_esc_to_cancel_footer() {
+        let (_t, s, rx) = lone_session_for("agy", 80, 40);
+        let footer =
+            "esc to cancel                                auto · Gemini 4 Hydrogen · medium\r\n  context 42% · 2 tasks\r\n  ~/repo (main)";
+        let working = agy_screen(
+            "○ Running (cargo test)\r\n⢿  Running command...",
+            "\x1b[38;2;138;180;248m>\x1b[m",
+            footer,
+        );
+        s.feed(&working, true);
+        let reply = concat!(
+            "Replying to an earlier Agent message:\n",
+            "> Checked the rollout across all nodes and confirmed the CLI binary\n",
+            "> version matches everywhere, including the staging runner host.\n",
+            "> 1. Verify the new runner build starts cleanly\n",
+            "> 2. Confirm multi-line replies are submitted without sitting in the box\n",
+            "> 3. Check whether we should approve the release tag now\n",
+            "> 4. Allow the deploy workflow to finish on all hosts\n",
+            "> 5. Report back once the CLI update is complete\n",
+            "> 6. Keep an eye on any stuck drafts in Codex or agy\n",
+            "> 7. Let me know if anything still needs manual intervention\n",
+            "\n",
+            "obnovil vezde cli"
+        );
+        let payload = crate::chat::prompt_bytes(reply);
+        s.input_at_prompt_after(&payload, Instant::now(), Duration::from_millis(120))
+            .unwrap();
+        let echoed_prompt = concat!(
+            "\x1b[38;2;138;180;248m>\x1b[m Replying to an earlier Agent message:\r\n",
+            "  > Checked the rollout across all nodes and confirmed the CLI binary\r\n",
+            "  > version matches everywhere, including the staging runner host.\r\n",
+            "  > 1. Verify the new runner build starts cleanly\r\n",
+            "  > 2. Confirm multi-line replies are submitted without sitting in the box\r\n",
+            "  > 3. Check whether we should approve the release tag now\r\n",
+            "  > 4. Allow the deploy workflow to finish on all hosts\r\n",
+            "  > 5. Report back once the CLI update is complete\r\n",
+            "  > 6. Keep an eye on any stuck drafts in Codex or agy\r\n",
+            "  > 7. Let me know if anything still needs manual intervention\r\n",
+            "\r\n",
+            "  obnovil vezde cli"
+        );
+        let after_echo = agy_screen(
+            "○ Running (cargo test)\r\n⢿  Running command...",
+            echoed_prompt,
+            footer,
+        );
+        s.feed(b"\x1b[2J\x1b[H", true);
+        s.feed(&after_echo, true);
+        thread::sleep(Duration::from_millis(300));
+        let mut seen = Vec::new();
+        while let Ok(Frame::Bin(b)) = rx.try_recv() {
+            seen.push(b.data.to_vec());
+        }
+        assert_eq!(seen.last(), Some(&b"\x1bm".to_vec()));
+    }
+
+    #[test]
+    fn tall_multiline_reply_in_agy_prompt_box_is_detected_as_draft_and_scrolled_echo_submits() {
+        let (set, _) = ProfileSet::load(None);
+        let m = Matcher::new(set.get("agy").unwrap()).unwrap();
+        let rule = "─".repeat(80);
+        let tall_lines = rows(&[
+            "  Previous agent reply",
+            &rule,
+            "> Replying to an earlier Agent message:",
+            "  > line 1 of a long quoted message that wraps across multiple terminal",
+            "  rows inside the agy composer box",
+            "  > line 2 of the quote",
+            "  > line 3 of the quote",
+            "  > line 4 of the quote",
+            "  > line 5 of the quote",
+            "  > line 6 of the quote",
+            "  > line 7 of the quote",
+            "  > line 8 of the quote",
+            "  > line 9 of the quote",
+            "  > line 10 of the quote",
+            "",
+            "  obnovil vezde cli",
+            &rule,
+            "? for shortcuts                              auto · Gemini 4 Hydrogen · medium",
+            "  context 42%",
+        ]);
+        assert!(!prompt_box(&tall_lines).is_empty());
+        assert!(prompt_draft(&m, &tall_lines));
+
+        let (_t, s, rx) = lone_session_for("agy", 80, 40);
+        let footer = "? for shortcuts                              auto · Gemini 4 Hydrogen · medium\r\n  context 42%";
+        let idle = agy_screen("  Hi!", "\x1b[38;2;138;180;248m>\x1b[m", footer);
+        s.feed(&idle, true);
+        let reply = concat!(
+            "Replying to an earlier Agent message:\n",
+            "> First quoted line that scrolled above the visible input viewport\n",
+            "> Second quoted line that also scrolled out of view\n",
+            "> 1. Should we approve this change right now?\n",
+            "> 2. Allow the deploy workflow to proceed?\n",
+            "\n",
+            "obnovil vezde cli"
+        );
+        let payload = crate::chat::prompt_bytes(reply);
+        s.input_at_prompt_after(&payload, Instant::now(), Duration::from_millis(120))
+            .unwrap();
+        let scrolled_echo = agy_screen(
+            "  Hi!",
+            "  > 1. Should we approve this change right now?\r\n  > 2. Allow the deploy workflow to proceed?\r\n\r\n  obnovil vezde cli",
+            "  context 42%",
+        );
+        s.feed(b"\x1b[2J\x1b[H", true);
+        s.feed(&scrolled_echo, true);
+        thread::sleep(Duration::from_millis(300));
+        let mut seen = Vec::new();
+        while let Ok(Frame::Bin(b)) = rx.try_recv() {
+            seen.push(b.data.to_vec());
+        }
+        assert_eq!(seen.last(), Some(&b"\x1bm".to_vec()));
+    }
+
+    #[test]
+    fn codex_scrolled_multiline_reply_with_quotes_and_wrapped_lines_submits() {
+        let (_t, s, rx) = lone_session_for("codex", 80, 40);
+        s.feed(
+            include_bytes!("../profiles/screens/codex-idle-after-turn.ansi"),
+            true,
+        );
+        waiting_since(&s, 20_000);
+        let reply = concat!(
+            "Replying to an earlier Agent message:\n",
+            "> 1. Should we approve this change and allow the release workflow?\n",
+            "> 2. Confirm the multi-line reply wraps cleanly across terminal rows\n",
+            "> 3. Trailing line clipped below the visible Codex input window\n",
+            "\n",
+            "obnovil vezde cli"
+        );
+        let payload = crate::chat::prompt_bytes(reply);
+        s.input_at_prompt_after(&payload, Instant::now(), Duration::from_millis(120))
+            .unwrap();
+        let truncated_codex = concat!(
+            "\x1b[2J\x1b[H",
+            "• Previous reply\r\n\r\n",
+            "\u{203a} Replying to an earlier Agent message:\r\n",
+            "  > 1. Should we approve this change and allow the release workflow?\r\n",
+            "  > 2. Confirm the multi-line reply wraps cleanly across terminal rows\r\n",
+            "\r\n",
+            "  GPT-6-Luna medium · /tmp/proj\r\n",
+            "  tab to queue message\r\n"
+        );
+        s.feed(truncated_codex.as_bytes(), true);
+        thread::sleep(Duration::from_millis(300));
+        let mut seen = Vec::new();
+        while let Ok(Frame::Bin(b)) = rx.try_recv() {
+            seen.push(b.data.to_vec());
+        }
+        assert_eq!(seen.last(), Some(&b"\r".to_vec()));
+    }
+
+    #[test]
+    fn submit_delay_scales_for_multiline_and_large_pastes() {
+        assert_eq!(submit_delay_for(b"hi\r"), SUBMIT_DELAY);
+        assert_eq!(submit_delay_for(b"\x1b[200~short\x1b[201~\r"), SUBMIT_DELAY);
+        assert_eq!(
+            submit_delay_for(b"\x1b[200~line1\nline2\x1b[201~\r"),
+            MULTILINE_SUBMIT_DELAY
+        );
+        let long = format!("\x1b[200~{}\x1b[201~\r", "a".repeat(LARGE_PASTE_BYTES + 1));
+        assert_eq!(submit_delay_for(long.as_bytes()), MULTILINE_SUBMIT_DELAY);
+    }
+
+    #[test]
+    fn swallowed_submit_key_is_retried_once_when_draft_remains_in_agy_and_codex() {
+        let reply = concat!(
+            "Replying to an earlier Agent message:\n",
+            "> Checked the rollout across all nodes\n",
+            "\n",
+            "obnovil vezde cli"
+        );
+        let payload = crate::chat::prompt_bytes(reply);
+
+        // agy: draft stays in prompt box after first Alt+M is drained -> retried exactly once.
+        let (_t1, s1, rx1) = lone_session_for("agy", 80, 40);
+        let footer =
+            "? for shortcuts                              auto · Gemini 4 Hydrogen · medium";
+        s1.feed(
+            &agy_screen("  Hi!", "\x1b[38;2;138;180;248m>\x1b[m", footer),
+            true,
+        );
+        s1.input_at_prompt_with_verify(
+            &payload,
+            Instant::now(),
+            Duration::from_millis(60),
+            Duration::from_millis(200),
+            |_| {},
+        )
+        .unwrap();
+        let agy_stuck = agy_screen(
+            "  Hi!",
+            "\x1b[38;2;138;180;248m>\x1b[m Replying to an earlier Agent message:\r\n  > Checked the rollout across all nodes\r\n\r\n  obnovil vezde cli",
+            footer,
+        );
+        s1.feed(b"\x1b[2J\x1b[H", true);
+        s1.feed(&agy_stuck, true);
+        thread::sleep(Duration::from_millis(120));
+        let mut seen1 = Vec::new();
+        {
+            let g = lock(&s1.shim);
+            let link = g.as_ref().unwrap();
+            while let Ok(Frame::Bin(b)) = rx1.try_recv() {
+                input_left_link(
+                    &link.queued_bytes,
+                    &link.queued_frames,
+                    link.credit.as_ref(),
+                    b.data.len(),
+                );
+                seen1.push(b.data.to_vec());
+            }
+        }
+        assert_eq!(seen1.iter().filter(|b| b.as_slice() == b"\x1bm").count(), 1);
+        // Simulate the live TUI finishing its paste render / cursor redraw while still stuck.
+        s1.feed(b"\x1b[2J\x1b[H", true);
+        s1.feed(&agy_stuck, true);
+        thread::sleep(Duration::from_millis(260));
+        while let Ok(Frame::Bin(b)) = rx1.try_recv() {
+            seen1.push(b.data.to_vec());
+        }
+        assert_eq!(seen1.iter().filter(|b| b.as_slice() == b"\x1bm").count(), 2);
+
+        // Codex: draft stays in prompt box after first Enter is drained -> retried exactly once.
+        let (_t2, s2, rx2) = lone_session_for("codex", 80, 40);
+        s2.feed(
+            include_bytes!("../profiles/screens/codex-idle-after-turn.ansi"),
+            true,
+        );
+        waiting_since(&s2, 20_000);
+        s2.input_at_prompt_with_verify(
+            &payload,
+            Instant::now(),
+            Duration::from_millis(60),
+            Duration::from_millis(200),
+            |_| {},
+        )
+        .unwrap();
+        let codex_stuck = concat!(
+            "\x1b[2J\x1b[H",
+            "\u{203a} Replying to an earlier Agent message:\r\n",
+            "  > Checked the rollout across all nodes\r\n",
+            "\r\n",
+            "  obnovil vezde cli\r\n",
+            "\r\n",
+            "  GPT-6-Luna medium · /tmp/proj\r\n",
+            "  tab to queue message\r\n"
+        );
+        s2.feed(codex_stuck.as_bytes(), true);
+        thread::sleep(Duration::from_millis(120));
+        let mut seen2 = Vec::new();
+        {
+            let g = lock(&s2.shim);
+            let link = g.as_ref().unwrap();
+            while let Ok(Frame::Bin(b)) = rx2.try_recv() {
+                input_left_link(
+                    &link.queued_bytes,
+                    &link.queued_frames,
+                    link.credit.as_ref(),
+                    b.data.len(),
+                );
+                seen2.push(b.data.to_vec());
+            }
+        }
+        assert_eq!(seen2.iter().filter(|b| b.as_slice() == b"\r").count(), 1);
+        // Simulate live Codex post-submit frame while draft remains unsent in composer.
+        s2.feed(codex_stuck.as_bytes(), true);
+        thread::sleep(Duration::from_millis(260));
+        while let Ok(Frame::Bin(b)) = rx2.try_recv() {
+            seen2.push(b.data.to_vec());
+        }
+        assert_eq!(seen2.iter().filter(|b| b.as_slice() == b"\r").count(), 2);
+    }
+
+    #[test]
+    fn post_submit_retry_never_double_sends_after_clear_scrollback_or_human_input() {
+        let reply = "Replying to an earlier Agent message:\n> Prior line\n\nobnovil vezde cli";
+        let payload = crate::chat::prompt_bytes(reply);
+
+        // 1. Codex: submitted message moves to scrollback above empty prompt -> NO retry.
+        let (_t1, s1, rx1) = lone_session_for("codex", 80, 40);
+        s1.feed(
+            include_bytes!("../profiles/screens/codex-idle-after-turn.ansi"),
+            true,
+        );
+        waiting_since(&s1, 20_000);
+        s1.input_at_prompt_with_verify(
+            &payload,
+            Instant::now(),
+            Duration::from_millis(60),
+            Duration::from_millis(200),
+            |_| {},
+        )
+        .unwrap();
+        let codex_submitted = concat!(
+            "\x1b[2J\x1b[H",
+            "\u{203a} Replying to an earlier Agent message:\r\n",
+            "  > Prior line\r\n",
+            "\r\n",
+            "  obnovil vezde cli\r\n",
+            "\r\n",
+            "• Working (1s • esc to interrupt)\r\n",
+            "\r\n",
+            "\u{203a}\r\n",
+            "  GPT-6-Luna medium · /tmp/proj\r\n",
+            "  ? for shortcuts\r\n"
+        );
+        s1.feed(codex_submitted.as_bytes(), true);
+        thread::sleep(Duration::from_millis(400));
+        let mut seen1 = Vec::new();
+        while let Ok(Frame::Bin(b)) = rx1.try_recv() {
+            seen1.push(b.data.to_vec());
+        }
+        assert_eq!(seen1.iter().filter(|b| b.as_slice() == b"\r").count(), 1);
+
+        // 2. Human types during verify window -> NO retry.
+        let (_t2, s2, rx2) = lone_session_for("agy", 80, 40);
+        let footer =
+            "? for shortcuts                              auto · Gemini 4 Hydrogen · medium";
+        s2.feed(
+            &agy_screen("  Hi!", "\x1b[38;2;138;180;248m>\x1b[m", footer),
+            true,
+        );
+        s2.input_at_prompt_with_verify(
+            &payload,
+            Instant::now(),
+            Duration::from_millis(50),
+            Duration::from_millis(220),
+            |_| {},
+        )
+        .unwrap();
+        let agy_stuck = agy_screen(
+            "  Hi!",
+            "\x1b[38;2;138;180;248m>\x1b[m Replying to an earlier Agent message:\r\n  > Prior line\r\n\r\n  obnovil vezde cli",
+            footer,
+        );
+        s2.feed(b"\x1b[2J\x1b[H", true);
+        s2.feed(&agy_stuck, true);
+        thread::sleep(Duration::from_millis(120));
+        assert!(s2.input(b"x"));
+        thread::sleep(Duration::from_millis(280));
+        let mut seen2 = Vec::new();
+        while let Ok(Frame::Bin(b)) = rx2.try_recv() {
+            seen2.push(b.data.to_vec());
+        }
+        assert_eq!(seen2.iter().filter(|b| b.as_slice() == b"\x1bm").count(), 1);
+
+        // 3. New dialog with esc to cancel replacing working status bar -> held, never submitted.
+        let (_t3, s3, rx3) = lone_session_for("agy", 80, 40);
+        let working_footer =
+            "esc to cancel                                auto · Gemini 4 Hydrogen · medium";
+        s3.feed(
+            &agy_screen(
+                "⢿  Running command...",
+                "\x1b[38;2;138;180;248m>\x1b[m",
+                working_footer,
+            ),
+            true,
+        );
+        s3.input_at_prompt_after(b"one\r", Instant::now(), Duration::from_millis(100))
+            .unwrap();
+        s3.feed(b"\x1b[2J\x1b[H", true);
+        s3.feed(
+            &agy_screen(
+                "Pick one\r\n 1. Yes\r\n 2. No",
+                "\x1b[38;2;138;180;248m>\x1b[m one",
+                "esc to cancel",
+            ),
+            true,
+        );
+        thread::sleep(Duration::from_millis(260));
+        let mut seen3 = Vec::new();
+        while let Ok(Frame::Bin(b)) = rx3.try_recv() {
+            seen3.push(b.data.to_vec());
+        }
+        assert_eq!(seen3, vec![b"one".to_vec()]);
+
+        // 4. Codex dim scrollback prompt (submitted, before empty prompt/spinner renders) -> NO retry.
+        let (_t4, s4, rx4) = lone_session_for("codex", 80, 40);
+        s4.feed(
+            include_bytes!("../profiles/screens/codex-idle-after-turn.ansi"),
+            true,
+        );
+        waiting_since(&s4, 20_000);
+        s4.input_at_prompt_with_verify(
+            &payload,
+            Instant::now(),
+            Duration::from_millis(50),
+            Duration::from_millis(200),
+            |_| {},
+        )
+        .unwrap();
+        let codex_dim_scrollback = concat!(
+            "\x1b[2J\x1b[H",
+            "\x1b[1;2m\u{203a} \x1b[0mReplying to an earlier Agent message:\r\n",
+            "  > Prior line\r\n",
+            "\r\n",
+            "  obnovil vezde cli\r\n",
+            "\r\n",
+            "  GPT-6-Luna medium · /tmp/proj\r\n"
+        );
+        s4.feed(codex_dim_scrollback.as_bytes(), true);
+        thread::sleep(Duration::from_millis(100));
+        let mut seen4 = Vec::new();
+        {
+            let g = lock(&s4.shim);
+            let link = g.as_ref().unwrap();
+            while let Ok(Frame::Bin(b)) = rx4.try_recv() {
+                input_left_link(
+                    &link.queued_bytes,
+                    &link.queued_frames,
+                    link.credit.as_ref(),
+                    b.data.len(),
+                );
+                seen4.push(b.data.to_vec());
+            }
+        }
+        thread::sleep(Duration::from_millis(260));
+        while let Ok(Frame::Bin(b)) = rx4.try_recv() {
+            seen4.push(b.data.to_vec());
+        }
+        assert_eq!(seen4.iter().filter(|b| b.as_slice() == b"\r").count(), 1);
+
+        // 5. Boxed prompt with turn output below it -> NOT treated as active composer, NO retry.
+        let (_t5, s5, rx5) = lone_session_for("agy", 80, 40);
+        s5.feed(
+            &agy_screen("  Hi!", "\x1b[38;2;138;180;248m>\x1b[m", footer),
+            true,
+        );
+        s5.input_at_prompt_with_verify(
+            &payload,
+            Instant::now(),
+            Duration::from_millis(50),
+            Duration::from_millis(200),
+            |_| {},
+        )
+        .unwrap();
+        let agy_box_with_output_below = agy_screen(
+            "  Hi!",
+            "\x1b[38;2;138;180;248m>\x1b[m Replying to an earlier Agent message:\r\n  > Prior line\r\n\r\n  obnovil vezde cli",
+            "⢿  Running command...\r\n? for shortcuts",
+        );
+        s5.feed(b"\x1b[2J\x1b[H", true);
+        s5.feed(&agy_box_with_output_below, true);
+        thread::sleep(Duration::from_millis(100));
+        let mut seen5 = Vec::new();
+        {
+            let g = lock(&s5.shim);
+            let link = g.as_ref().unwrap();
+            while let Ok(Frame::Bin(b)) = rx5.try_recv() {
+                input_left_link(
+                    &link.queued_bytes,
+                    &link.queued_frames,
+                    link.credit.as_ref(),
+                    b.data.len(),
+                );
+                seen5.push(b.data.to_vec());
+            }
+        }
+        thread::sleep(Duration::from_millis(260));
+        while let Ok(Frame::Bin(b)) = rx5.try_recv() {
+            seen5.push(b.data.to_vec());
+        }
+        assert_eq!(seen5.iter().filter(|b| b.as_slice() == b"\x1bm").count(), 1);
+
+        // 6. Frozen TUI (no post-submit screen frame) -> NO retry.
+        let (_t6, s6, rx6) = lone_session_for("agy", 80, 40);
+        s6.feed(
+            &agy_screen("  Hi!", "\x1b[38;2;138;180;248m>\x1b[m", footer),
+            true,
+        );
+        s6.input_at_prompt_with_verify(
+            &payload,
+            Instant::now(),
+            Duration::from_millis(50),
+            Duration::from_millis(200),
+            |_| {},
+        )
+        .unwrap();
+        s6.feed(b"\x1b[2J\x1b[H", true);
+        s6.feed(&agy_stuck, true);
+        thread::sleep(Duration::from_millis(100));
+        let mut seen6 = Vec::new();
+        {
+            let g = lock(&s6.shim);
+            let link = g.as_ref().unwrap();
+            while let Ok(Frame::Bin(b)) = rx6.try_recv() {
+                input_left_link(
+                    &link.queued_bytes,
+                    &link.queued_frames,
+                    link.credit.as_ref(),
+                    b.data.len(),
+                );
+                seen6.push(b.data.to_vec());
+            }
+        }
+        thread::sleep(Duration::from_millis(260));
+        while let Ok(Frame::Bin(b)) = rx6.try_recv() {
+            seen6.push(b.data.to_vec());
+        }
+        assert_eq!(seen6.iter().filter(|b| b.as_slice() == b"\x1bm").count(), 1);
+
+        // 7. Unrecognized prose below boxed draft (e.g. Error: ...) -> NOT a footer, NO retry.
+        let (_t7, s7, rx7) = lone_session_for("agy", 80, 40);
+        s7.feed(
+            &agy_screen("  Hi!", "\x1b[38;2;138;180;248m>\x1b[m", footer),
+            true,
+        );
+        s7.input_at_prompt_with_verify(
+            &payload,
+            Instant::now(),
+            Duration::from_millis(50),
+            Duration::from_millis(200),
+            |_| {},
+        )
+        .unwrap();
+        let agy_unrecognized_below = agy_screen(
+            "  Hi!",
+            "\x1b[38;2;138;180;248m>\x1b[m Replying to an earlier Agent message:\r\n  > Prior line\r\n\r\n  obnovil vezde cli",
+            "Error: failed to execute command",
+        );
+        s7.feed(b"\x1b[2J\x1b[H", true);
+        s7.feed(&agy_unrecognized_below, true);
+        thread::sleep(Duration::from_millis(100));
+        let mut seen7 = Vec::new();
+        {
+            let g = lock(&s7.shim);
+            let link = g.as_ref().unwrap();
+            while let Ok(Frame::Bin(b)) = rx7.try_recv() {
+                input_left_link(
+                    &link.queued_bytes,
+                    &link.queued_frames,
+                    link.credit.as_ref(),
+                    b.data.len(),
+                );
+                seen7.push(b.data.to_vec());
+            }
+        }
+        s7.feed(&agy_unrecognized_below, true);
+        thread::sleep(Duration::from_millis(260));
+        while let Ok(Frame::Bin(b)) = rx7.try_recv() {
+            seen7.push(b.data.to_vec());
+        }
+        assert_eq!(seen7.iter().filter(|b| b.as_slice() == b"\x1bm").count(), 1);
+
+        // 8. Broad prose lines that resemble footer tokens must NOT pass is_composer_footer_row.
+        for prose in [
+            "Press Ctrl+C to stop",
+            "context deadline exceeded",
+            "~/script.sh failed with exit code 1",
+            "Error: failed to execute command",
+            "Running command...",
+        ] {
+            assert!(!is_composer_footer_row(prose), "{prose:?}");
+        }
+        for valid in [
+            "? for shortcuts                              auto · Gemini 4 Hydrogen · medium",
+            "tab to queue message",
+            "esc to cancel                                auto · Gemini 4 Hydrogen · medium",
+            "GPT-6-Luna medium · /tmp/proj",
+            "context 42% · 2 tasks",
+            "~/repo (main)",
+        ] {
+            assert!(is_composer_footer_row(valid), "{valid:?}");
+        }
     }
 
     #[test]
