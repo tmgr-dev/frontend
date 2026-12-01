@@ -404,7 +404,12 @@
 				});
 			},
 			labelOf(m: ChatMessage): string {
-				return authorLabel(m.author, (k) => this.$t(k), m.user_turn, m.room.kind);
+				return authorLabel(
+					m.author,
+					(k) => this.$t(k),
+					m.user_turn,
+					m.room.kind,
+				);
 			},
 		},
 	});
