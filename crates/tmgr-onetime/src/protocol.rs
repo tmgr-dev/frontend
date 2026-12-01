@@ -60,11 +60,11 @@ impl SecretLink {
 }
 
 pub enum OpenedSecret {
-    Text(String),
+    Text(Zeroizing<String>),
     File {
         name: String,
         mime: String,
-        bytes: Vec<u8>,
+        bytes: Zeroizing<Vec<u8>>,
     },
 }
 
@@ -77,7 +77,7 @@ struct FileMeta {
 }
 
 pub(super) struct KeyMaterial {
-    pub random_key: String,
+    pub random_key: Zeroizing<String>,
     pub aes: Zeroizing<[u8; 32]>,
     pub read_token: Zeroizing<String>,
     pub read_token_hash: String,
@@ -96,13 +96,15 @@ pub(super) fn valid_fragment(fragment: &str) -> bool {
     fragment.len() == 42 && fragment.bytes().all(|b| ALPHABET.contains(&b))
 }
 
-pub(super) fn fresh_random_key() -> Result<String, OneTimeError> {
-    let mut bytes = [0u8; 20];
-    getrandom::fill(&mut bytes).map_err(|_| OneTimeError::Crypto)?;
-    Ok(bytes
-        .iter()
-        .map(|b| ALPHABET[(b % 64) as usize] as char)
-        .collect())
+pub(super) fn fresh_random_key() -> Result<Zeroizing<String>, OneTimeError> {
+    let mut bytes = Zeroizing::new([0u8; 20]);
+    getrandom::fill(&mut *bytes).map_err(|_| OneTimeError::Crypto)?;
+    Ok(Zeroizing::new(
+        bytes
+            .iter()
+            .map(|b| ALPHABET[(b % 64) as usize] as char)
+            .collect(),
+    ))
 }
 
 pub(super) fn derive(random_key: &str) -> Result<KeyMaterial, OneTimeError> {
@@ -119,7 +121,7 @@ pub(super) fn derive(random_key: &str) -> Result<KeyMaterial, OneTimeError> {
     let read_token = Zeroizing::new(hex(*auth));
     let read_token_hash = hex(Sha256::digest(read_token.as_bytes()));
     Ok(KeyMaterial {
-        random_key: random_key.to_owned(),
+        random_key: Zeroizing::new(random_key.to_owned()),
         aes,
         read_token,
         read_token_hash,
@@ -151,7 +153,10 @@ pub(super) fn encrypt_text(key: &[u8; 32], plain: &[u8]) -> Result<String, OneTi
     ))
 }
 
-pub(super) fn decrypt_text(key: &[u8; 32], crypted: &str) -> Result<String, OneTimeError> {
+pub(super) fn decrypt_text(
+    key: &[u8; 32],
+    crypted: &str,
+) -> Result<Zeroizing<String>, OneTimeError> {
     let (iv, ct) = crypted
         .split_once('.')
         .ok_or(OneTimeError::CorruptPayload)?;
@@ -164,10 +169,18 @@ pub(super) fn decrypt_text(key: &[u8; 32], crypted: &str) -> Result<String, OneT
     if iv.len() != 12 || ct.len() > MAX_TEXT + 16 || ct.len() < 16 {
         return Err(OneTimeError::CorruptPayload);
     }
-    let plain = cipher(key)?
-        .decrypt(Nonce::from_slice(&iv), ct.as_ref())
-        .map_err(|_| OneTimeError::CorruptPayload)?;
-    String::from_utf8(plain).map_err(|_| OneTimeError::CorruptPayload)
+    let mut plain = Zeroizing::new(
+        cipher(key)?
+            .decrypt(Nonce::from_slice(&iv), ct.as_ref())
+            .map_err(|_| OneTimeError::CorruptPayload)?,
+    );
+    match String::from_utf8(std::mem::take(&mut *plain)) {
+        Ok(text) => Ok(Zeroizing::new(text)),
+        Err(err) => {
+            let _ = Zeroizing::new(err.into_bytes());
+            Err(OneTimeError::CorruptPayload)
+        }
+    }
 }
 
 fn safe_filename(name: &str) -> bool {
@@ -197,7 +210,7 @@ pub(super) fn encrypt_file(
         size: bytes.len(),
     })
     .map_err(|_| OneTimeError::InvalidInput)?;
-    let mut plain = Vec::with_capacity(4 + meta.len() + bytes.len());
+    let mut plain = Zeroizing::new(Vec::with_capacity(4 + meta.len() + bytes.len()));
     plain.extend_from_slice(&(meta.len() as u32).to_be_bytes());
     plain.extend_from_slice(&meta);
     plain.extend_from_slice(bytes);
@@ -211,9 +224,11 @@ pub(super) fn decrypt_file(key: &[u8; 32], encrypted: &[u8]) -> Result<OpenedSec
     if encrypted.len() < 28 || encrypted.len() > MAX_CIPHERTEXT {
         return Err(OneTimeError::CorruptPayload);
     }
-    let plain = cipher(key)?
-        .decrypt(Nonce::from_slice(&encrypted[..12]), &encrypted[12..])
-        .map_err(|_| OneTimeError::CorruptPayload)?;
+    let plain = Zeroizing::new(
+        cipher(key)?
+            .decrypt(Nonce::from_slice(&encrypted[..12]), &encrypted[12..])
+            .map_err(|_| OneTimeError::CorruptPayload)?,
+    );
     let len = plain.get(..4).ok_or(OneTimeError::CorruptPayload)?;
     let len =
         u32::from_be_bytes(len.try_into().map_err(|_| OneTimeError::CorruptPayload)?) as usize;
@@ -225,7 +240,7 @@ pub(super) fn decrypt_file(key: &[u8; 32], encrypted: &[u8]) -> Result<OpenedSec
     }
     let meta: FileMeta =
         serde_json::from_slice(&plain[4..meta_end]).map_err(|_| OneTimeError::CorruptPayload)?;
-    let bytes = plain[meta_end..].to_vec();
+    let bytes = Zeroizing::new(plain[meta_end..].to_vec());
     if !safe_filename(&meta.name)
         || meta.mime.is_empty()
         || meta.mime.len() > 255
@@ -267,7 +282,8 @@ mod tests {
                 &k.aes,
                 "9uCJlv0mLOve6cWh.-Z5xKVVauhg2NAM1n-AjlKZsT4m5sWjAYgKGql9AIl0"
             )
-            .unwrap(),
+            .unwrap()
+            .as_str(),
             "hello from 1time"
         );
     }

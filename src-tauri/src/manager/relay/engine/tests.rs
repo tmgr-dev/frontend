@@ -5068,3 +5068,39 @@ fn runner_user_turn_survives_relay_delivery_and_vault_restart_and_rejects_non_se
   assert_eq!(hits.len(), 1);
   assert!(hits[0].user_turn);
 }
+
+#[test]
+fn untrusted_secret_cap_spoofing_runner_id_is_rejected() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let a = engine_with(&fake, &clock, "Desktop");
+  a.register().unwrap();
+  let runner = engine_with(&fake, &clock, "Runner 1").with_kind("runner");
+  let code = a.open_join_code().unwrap();
+  runner.join_with_code(&code).unwrap();
+  a.poll_once().unwrap();
+  let rid = my_id(&runner);
+  a.decide_join(&rid, true).unwrap();
+  runner.poll_once().unwrap();
+  a.poll_once().unwrap();
+
+  let cap_payload = json!({
+    "v": 1,
+    "card_id": format!("m_{}", "1".repeat(32)),
+    "room": room(),
+    "url": "https://onetime.aow.space/v/#ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop",
+    "expires_at_ms": T0 + 3_600_000,
+  });
+  let spoofed = Opened {
+    id: format!("z_{}", "2".repeat(32)),
+    from: rid.clone(),
+    from_fp: "f".repeat(64),
+    seq: 1,
+    sent_at: T0,
+    kind: "secret_cap".into(),
+    payload: cap_payload,
+    trusted: false,
+  };
+  let mut g = a.lock();
+  assert!(a.handle(&mut g, &spoofed, T0).is_none());
+  assert!(g.pending_secret_caps.is_empty());
+}

@@ -82,6 +82,7 @@ pub enum SecretContentKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SecretDrop {
     pub v: u8,
     pub content_kind: SecretContentKind,
@@ -127,6 +128,7 @@ impl SecretDrop {
 
 /// Sensitive payload delivered only as a sealed `secret_cap` packet, never in chat history.
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SecretCap {
     pub v: u8,
     pub card_id: String,
@@ -135,14 +137,27 @@ pub struct SecretCap {
     pub expires_at_ms: u64,
 }
 
+impl Drop for SecretCap {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.url);
+    }
+}
+
 /// Local CLI-to-runner request. The bearer URL must never enter logs or chat history.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SecretPublishParams {
     pub origin_session: String,
     pub expected_machine: String,
     pub url: String,
     pub content_kind: SecretContentKind,
     pub expires_at_ms: u64,
+}
+
+impl Drop for SecretPublishParams {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.url);
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1478,6 +1493,14 @@ mod tests {
         card.author.device = None;
         card.author.machine = None;
         assert!(card.validate().is_err());
+
+        let mut raw_val: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/secret_drop_card_v1.json"))
+                .unwrap();
+        raw_val["secret_drop"]["url"] = serde_json::json!(
+            "https://onetime.aow.space/v/#K7bQ2mXp9vRt4nLw8zYcABCDEFGHIJKLMNOPQRSTUV"
+        );
+        assert!(serde_json::from_value::<ChatMessage>(raw_val).is_err());
     }
 
     #[test]

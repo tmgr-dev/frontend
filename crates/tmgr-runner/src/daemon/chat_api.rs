@@ -565,7 +565,7 @@ impl Runner {
                         "secret send requires the local CLI",
                     ));
                 }
-                let q: SecretPublishParams = params(p)?;
+                let mut q: SecretPublishParams = params(p)?;
                 if q.expected_machine != self.chat.machine()
                     || !self.all().iter().any(|s| s.info().id == q.origin_session)
                 {
@@ -576,7 +576,7 @@ impl Runner {
                 }
                 let (card_id, queued_devices) = self
                     .chat
-                    .publish_secret(q.url, q.content_kind, q.expires_at_ms)
+                    .publish_secret(std::mem::take(&mut q.url), q.content_kind, q.expires_at_ms)
                     .map_err(bad)?;
                 Ok(to_json(&SecretPublishResult {
                     card_id,

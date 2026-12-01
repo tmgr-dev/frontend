@@ -104,6 +104,12 @@ fn send(args: &SendArgs) -> Result<Output> {
         )
         .map_err(|_| Error::internal("secret send preflight failed"))?;
 
+    let expires_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::internal("clock unavailable"))?
+        .checked_add(Duration::from_secs(3600))
+        .ok_or_else(|| Error::internal("clock unavailable"))?
+        .as_millis() as u64;
     let (link, content_kind) = if let Some(path) = &args.file {
         (
             save_file(path).map_err(|e| Error::internal(e.to_string()))?,
@@ -120,12 +126,6 @@ fn send(args: &SendArgs) -> Result<Output> {
             SecretContentKind::Text,
         )
     };
-    let expires_at_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| Error::internal("clock unavailable"))?
-        .checked_add(Duration::from_secs(3600))
-        .ok_or_else(|| Error::internal("clock unavailable"))?
-        .as_millis() as u64;
     let publish = SecretPublishParams {
         origin_session,
         expected_machine,
