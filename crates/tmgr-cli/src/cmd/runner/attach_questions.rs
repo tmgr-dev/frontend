@@ -21,6 +21,16 @@ pub(super) struct QuestionJob {
     pub real_home: Option<PathBuf>,
 }
 
+pub(super) fn question_real_home(src: &AgentSrc, home: Option<PathBuf>) -> Option<PathBuf> {
+    home.filter(|_| {
+        src.no_sandbox
+            && matches!(
+                src.format,
+                tmgr_runner::attach::Format::Claude | tmgr_runner::attach::Format::Codex
+            )
+    })
+}
+
 pub(super) fn session_src(job: &QuestionJob) -> Option<SessionSrc> {
     let home = job.real_home.as_ref().unwrap_or(&job.sandbox_home);
     if !std::fs::symlink_metadata(home).is_ok_and(|m| m.is_dir()) {

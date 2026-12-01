@@ -185,6 +185,8 @@ const APP_COMMANDS: &[&str] = &[
   "manager_cancel",
   "manager_submit_draft",
   "manager_clear_draft",
+  "manager_dismiss_question",
+  "manager_dismiss_all_questions",
   "manager_mention_inject",
   "manager_agent_models",
   "manager_switch_agent",

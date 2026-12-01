@@ -115,6 +115,7 @@ pub enum QEdit {
     Goto(String),
     Fork(String),
     Ignore(String),
+    IgnoreAll(Vec<String>),
     Restore(String),
     Close,
 }
@@ -132,6 +133,7 @@ pub(crate) struct QGeom {
     pub rect: Rect,
     pub inner: Rect,
     pub tabs: [(bool, u16, u16); 2],
+    pub drop_all: Option<(u16, u16)>,
     pub rows: Vec<QRowGeom>,
     pub context: Vec<(u16, String)>,
     pub hint_y: u16,
@@ -424,6 +426,22 @@ impl ViewState {
         }
     }
 
+    fn qmenu_ignore_all(&self) -> QEdit {
+        let Some(menu) = self.qmenu.as_ref().filter(|m| !m.ignored) else {
+            return QEdit::Editing;
+        };
+        let ids: Vec<String> = self
+            .qmenu_rows(menu)
+            .into_iter()
+            .map(|e| e.q.id.clone())
+            .collect();
+        if ids.is_empty() {
+            QEdit::Editing
+        } else {
+            QEdit::IgnoreAll(ids)
+        }
+    }
+
     pub fn edit_qmenu(&mut self, data: &[u8]) -> QEdit {
         if self.qmenu.is_none() {
             return QEdit::Close;
@@ -464,6 +482,7 @@ impl ViewState {
                 b'g' => self.qmenu_act(QButton::Goto),
                 b'f' => self.qmenu_act(QButton::Fork),
                 b'i' => self.qmenu_act(QButton::Ignore),
+                b'I' => self.qmenu_ignore_all(),
                 b'\t' => {
                     let ignored = self.qmenu.as_ref().is_some_and(|m| m.ignored);
                     self.qmenu_tab(!ignored);
@@ -508,6 +527,12 @@ impl ViewState {
                 {
                     self.qmenu_tab(*ignored);
                     return out;
+                }
+                if let Some((x, w)) = g.drop_all {
+                    if ev.row == g.inner.y && ev.col >= x && ev.col < x + w {
+                        out.question = Some(self.qmenu_ignore_all());
+                        return out;
+                    }
                 }
                 let Some(row) = g.rows.iter().find(|r| r.y == ev.row) else {
                     return out;
@@ -581,10 +606,15 @@ pub(crate) fn qgeom(area: Rect, st: &ViewState) -> Option<QGeom> {
         }
     );
     let open_w = open_label.width() as u16;
+    let ign_w = ign_label.width() as u16;
     let tabs = [
         (false, inner.x, open_w),
-        (true, inner.x + open_w + 2, ign_label.width() as u16),
+        (true, inner.x + open_w + 2, ign_w),
     ];
+    let tabs_end = inner.x + open_w + 2 + ign_w;
+    let drop_w = "[Drop all]".width() as u16;
+    let drop_all = (!menu.ignored && n > 0 && inner.right() >= tabs_end.saturating_add(drop_w + 2))
+        .then(|| (inner.right().saturating_sub(drop_w), drop_w));
     let mut geom_rows = Vec::new();
     let mut ctx_lines = Vec::new();
     let mut y = list_y;
@@ -636,6 +666,7 @@ pub(crate) fn qgeom(area: Rect, st: &ViewState) -> Option<QGeom> {
         rect,
         inner,
         tabs,
+        drop_all,
         rows: geom_rows,
         context: ctx_lines,
         hint_y,
@@ -687,6 +718,12 @@ pub(crate) fn draw_qmenu(buf: &mut Buffer, area: Rect, st: &ViewState) {
             dim()
         };
         put(buf, *x, g.inner.y, label, style, *w);
+    }
+    if let Some((x, w)) = g.drop_all {
+        let on = st
+            .pointer
+            .is_some_and(|(px, py)| py == g.inner.y && px >= x && px < x + w);
+        put(buf, x, g.inner.y, "[Drop all]", button_style(on, true), w);
     }
     if let Some(y) = g.empty_y {
         let msg = match (menu.ignored, st.reads_hint) {
@@ -764,9 +801,22 @@ pub(crate) fn draw_qmenu(buf: &mut Buffer, area: Rect, st: &ViewState) {
         );
     }
     let verb = if menu.ignored { "restore" } else { "ignore" };
-    let long = format!("a answer · g go to · f fork · c context · i {verb} · Tab list · Esc close");
+    let long = if menu.ignored {
+        format!("a answer · g go to · f fork · c context · i {verb} · Tab list · Esc close")
+    } else {
+        format!(
+            "a answer · g go to · f fork · c context · i {verb} · I drop all · Tab list · Esc close"
+        )
+    };
     let hint = if long.width() <= usize::from(g.inner.width) {
         long
+    } else if !menu.ignored {
+        let med = format!("a answer · g go to · f fork · c context · i {verb} · I drop all");
+        if med.width() <= usize::from(g.inner.width) {
+            med
+        } else {
+            format!("a answer · g go to · f fork · c context · i {verb}")
+        }
     } else {
         format!("a answer · g go to · f fork · c context · i {verb}")
     };

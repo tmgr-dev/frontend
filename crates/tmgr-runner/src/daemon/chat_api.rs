@@ -13,7 +13,8 @@ use std::sync::mpsc::RecvTimeoutError as ChatRecv;
 use std::sync::OnceLock;
 use tmgr_chat_relay::engine::blob::MAX_LOCAL_BYTES;
 use tmgr_ipc::chat::{
-    method as chat_method, valid_draft_fingerprint, BlobPutParams, BlobPutResult, CancelParams,
+    method as chat_method, valid_draft_fingerprint, valid_question_id, BlobPutParams,
+    BlobPutResult, CancelParams, DismissAllQuestionsParams, DismissQuestionParams,
     DraftActionParams, HistoryParams, QueuedParams, SearchParams, SecretPreflightParams,
     SecretPublishParams, SecretPublishResult, SendParams,
 };
@@ -194,6 +195,125 @@ impl Runner {
             self.capture_fast();
         }
         outcome.result.map(|()| Value::Null)
+    }
+
+    fn decorate_questions_with(
+        &self,
+        rooms: &mut [tmgr_ipc::chat::RoomInfo],
+        allowed: impl Fn(Option<&str>) -> bool,
+    ) {
+        for room in rooms {
+            if room.room.machine != self.chat.machine() {
+                continue;
+            }
+            let session = match room.room.session.as_deref() {
+                Some(id) => self.session(id),
+                None => self.live_manager(),
+            };
+            let Some(session) = session else {
+                continue;
+            };
+            let info = session.info();
+            if !allowed(info.profile.as_deref()) {
+                room.questions.clear();
+                continue;
+            }
+            room.questions = self.chat.open_questions(&info.id);
+        }
+    }
+
+    fn decorate_questions(&self, rooms: &mut [tmgr_ipc::chat::RoomInfo]) {
+        let consent =
+            tmgr_usage::consent::consent_read_only(&tmgr_usage::paths::Env::from_process());
+        self.decorate_questions_with(rooms, |profile| {
+            let Some(c) = consent.as_ref() else {
+                return false;
+            };
+            match profile {
+                Some("claude-code") => c.allows(tmgr_usage::Tool::Claude, false),
+                Some("codex") => c.allows(tmgr_usage::Tool::Codex, false),
+                Some("agy") => c.allows_agy(),
+                Some("opencode") => c.allows_opencode(),
+                _ => false,
+            }
+        });
+    }
+
+    fn question_session_id(&self, room: &tmgr_ipc::chat::RoomRef) -> Result<String, ApiErr> {
+        if room.machine != self.chat.machine() {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "question actions are available for local sessions only",
+            ));
+        }
+        match room.session.as_deref() {
+            Some(id) => self
+                .session(id)
+                .map(|_| id.to_string())
+                .ok_or_else(|| api(ErrorCode::NotFound, "session not found")),
+            None => self
+                .live_manager()
+                .map(|s| s.info().id)
+                .ok_or_else(|| api(ErrorCode::NotFound, "manager session not found")),
+        }
+    }
+
+    fn handle_dismiss_question(
+        &self,
+        conn: &Arc<Conn>,
+        q: DismissQuestionParams,
+    ) -> Result<Value, ApiErr> {
+        if conn.client != CLIENT_CLI && conn.client != CLIENT_DESKTOP {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "question actions require the local CLI or desktop app",
+            ));
+        }
+        q.room.validate().map_err(bad)?;
+        if !valid_question_id(&q.question_id) {
+            return Err(bad("invalid question id".into()));
+        }
+        let session_id = self.question_session_id(&q.room)?;
+        let found = self
+            .chat
+            .questions_store()
+            .ignore_if_open_in_session(&session_id, &q.question_id, now_ms() / 1000)
+            .map_err(|e| {
+                api(
+                    ErrorCode::Internal,
+                    format!("cannot save question mark: {e}"),
+                )
+            })?;
+        if !found {
+            return Err(api(ErrorCode::NotFound, "question not found in session"));
+        }
+        Ok(Value::Null)
+    }
+
+    fn handle_dismiss_all_questions(
+        &self,
+        conn: &Arc<Conn>,
+        q: DismissAllQuestionsParams,
+    ) -> Result<Value, ApiErr> {
+        if conn.client != CLIENT_CLI && conn.client != CLIENT_DESKTOP {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "question actions require the local CLI or desktop app",
+            ));
+        }
+        q.room.validate().map_err(bad)?;
+        let session_id = self.question_session_id(&q.room)?;
+        let dismissed = self
+            .chat
+            .questions_store()
+            .ignore_all_open(Some(&session_id), now_ms() / 1000)
+            .map_err(|e| {
+                api(
+                    ErrorCode::Internal,
+                    format!("cannot save question marks: {e}"),
+                )
+            })?;
+        Ok(serde_json::json!({ "dismissed": dismissed }))
     }
 
     fn decorate_effort(&self, rooms: &mut [tmgr_ipc::chat::RoomInfo]) {
@@ -539,6 +659,7 @@ impl Runner {
                 let mut rooms = rooms_rt.chat.rooms(&sessions, None);
                 rooms_rt.decorate_effort(&mut rooms);
                 rooms_rt.decorate_draft(&mut rooms);
+                rooms_rt.decorate_questions(&mut rooms);
                 rooms_rt.mention_decorate(&mut rooms);
                 rooms
             }),
@@ -688,6 +809,7 @@ impl Runner {
                 );
                 self.decorate_effort(&mut rooms);
                 self.decorate_draft(&mut rooms);
+                self.decorate_questions(&mut rooms);
                 self.mention_decorate(&mut rooms);
                 rooms.extend(chat_remote::rooms(&self.remote_link()));
                 Ok(to_json(&rooms))
@@ -866,6 +988,10 @@ impl Runner {
             chat_method::MENTION_INJECT => self.mention_inject(params(p)?),
             chat_method::SUBMIT_DRAFT => self.handle_draft_action(conn, params(p)?, false),
             chat_method::CLEAR_DRAFT => self.handle_draft_action(conn, params(p)?, true),
+            chat_method::DISMISS_QUESTION => self.handle_dismiss_question(conn, params(p)?),
+            chat_method::DISMISS_ALL_QUESTIONS => {
+                self.handle_dismiss_all_questions(conn, params(p)?)
+            }
             chat_method::RELAY_SELF => {
                 self.chat.relay_self().map(|r| to_json(&r)).ok_or_else(|| {
                     api(
@@ -2935,5 +3061,127 @@ mod tests {
         assert_eq!(sub.unwrap_err().code, ErrorCode::Forbidden);
         let clr = rt.handle_draft_action(&worker, params, true);
         assert_eq!(clr.unwrap_err().code, ErrorCode::Forbidden);
+    }
+
+    #[test]
+    fn question_dismiss_enforces_owner_acl_cross_session_isolation_and_consent() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = runner(t.path());
+        let (_d1, s1, _r1) = crate::daemon::tests::lone_session_for("claude-code", 80, 24);
+        let (_d2, s2, _r2) = crate::daemon::tests::lone_session_for("agy", 80, 24);
+        let id1 = "s_aaaaaaaaaa".to_string();
+        let id2 = "s_bbbbbbbbbb".to_string();
+        lock(&s1.inner).meta.id = id1.clone();
+        lock(&s2.inner).meta.id = id2.clone();
+        {
+            let mut m = lock(&rt.sessions);
+            m.insert(id1.clone(), s1);
+            m.insert(id2.clone(), s2);
+        }
+        let store = rt.chat.questions_store();
+        store
+            .record_batch(
+                &id1,
+                &[crate::questions::TurnInput {
+                    user: "hi".into(),
+                    text: "Should we ship v1?\n\nShould we update changelog?".into(),
+                    asked: Vec::new(),
+                    turn: 10,
+                    asked_s: 1_700_000_000,
+                }],
+                None,
+                1_700_000_010,
+            )
+            .unwrap();
+        store
+            .record_batch(
+                &id2,
+                &[crate::questions::TurnInput {
+                    user: "hi".into(),
+                    text: "Should agy run tests?".into(),
+                    asked: Vec::new(),
+                    turn: 20,
+                    asked_s: 1_700_000_000,
+                }],
+                None,
+                1_700_000_010,
+            )
+            .unwrap();
+        let q1_id = store.open_for_session(&id1)[0].q.id.clone();
+        let q2_id = store.open_for_session(&id2)[0].q.id.clone();
+
+        // Consent gating on decoration: denied hides stored questions; granted shows them.
+        let sessions: Vec<SessionInfo> = rt.all().iter().map(|s| s.info()).collect();
+        let mut rooms = rt.chat.rooms(&sessions, None);
+        rt.decorate_questions_with(&mut rooms, |_| false);
+        assert!(rooms.iter().all(|r| r.questions.is_empty()));
+        rt.decorate_questions_with(&mut rooms, |_| true);
+        let r1 = rooms
+            .iter()
+            .find(|r| r.room.session.as_deref() == Some(id1.as_str()))
+            .unwrap();
+        let r2 = rooms
+            .iter()
+            .find(|r| r.room.session.as_deref() == Some(id2.as_str()))
+            .unwrap();
+        assert_eq!(r1.questions.len(), 2);
+        assert_eq!(r2.questions.len(), 1);
+
+        // Non-owner client is forbidden.
+        let (worker, _p1) = conn(CLIENT_WORKER);
+        let err = rt
+            .handle_dismiss_question(
+                &worker,
+                DismissQuestionParams {
+                    room: rt.chat.session_room(&id1),
+                    question_id: q1_id.clone(),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Forbidden);
+        let err_all = rt
+            .handle_dismiss_all_questions(
+                &worker,
+                DismissAllQuestionsParams {
+                    room: rt.chat.session_room(&id1),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err_all.code, ErrorCode::Forbidden);
+
+        // Cross-session dismissal is rejected with NotFound.
+        let (desktop, _p2) = conn(CLIENT_DESKTOP);
+        let cross = rt
+            .handle_dismiss_question(
+                &desktop,
+                DismissQuestionParams {
+                    room: rt.chat.session_room(&id1),
+                    question_id: q2_id.clone(),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(cross.code, ErrorCode::NotFound);
+
+        // Owner single dismiss & dismiss-all succeed for their own session only.
+        rt.handle_dismiss_question(
+            &desktop,
+            DismissQuestionParams {
+                room: rt.chat.session_room(&id1),
+                question_id: q1_id,
+            },
+        )
+        .unwrap();
+        assert_eq!(store.open_for_session(&id1).len(), 1);
+        let res = rt
+            .handle_dismiss_all_questions(
+                &desktop,
+                DismissAllQuestionsParams {
+                    room: rt.chat.session_room(&id1),
+                },
+            )
+            .unwrap();
+        assert_eq!(res["dismissed"], 1);
+        assert!(store.open_for_session(&id1).is_empty());
+        assert_eq!(store.open_for_session(&id2).len(), 1);
     }
 }

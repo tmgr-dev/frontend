@@ -258,6 +258,8 @@ pub struct Chat {
     blobs: Option<Arc<blobs::BlobStore>>,
     attach_target: Mutex<Option<AttachTargetFn>>,
     secret_sender: Mutex<Option<SecretSendFn>>,
+    questions: crate::questions::Store,
+    question_users: Mutex<HashMap<String, (String, String)>>,
 }
 
 pub type AttachTargetFn = Arc<dyn Fn(&RoomRef) -> Option<attach::Target> + Send + Sync>;
@@ -325,6 +327,8 @@ impl Chat {
                 .ok(),
             attach_target: Mutex::new(None),
             secret_sender: Mutex::new(None),
+            questions: crate::questions::Store::new(runner_dir),
+            question_users: Mutex::new(HashMap::new()),
         };
         chat.expire_open_mentions();
         chat
@@ -332,6 +336,57 @@ impl Chat {
 
     pub fn machine(&self) -> &str {
         &self.machine
+    }
+
+    pub fn questions_store(&self) -> &crate::questions::Store {
+        &self.questions
+    }
+
+    pub fn open_questions(&self, session_id: &str) -> Vec<tmgr_ipc::chat::OpenQuestion> {
+        crate::questions::project_open_questions(self.questions.open_for_session(session_id))
+    }
+
+    pub(crate) fn clear_denied_question_users(
+        &self,
+        claude: bool,
+        codex: bool,
+        agy: bool,
+        opencode: bool,
+    ) {
+        lock(&self.question_users).retain(|_, (profile, _)| match profile.as_str() {
+            "claude-code" => claude,
+            "codex" => codex,
+            "agy" => agy,
+            "opencode" => opencode,
+            _ => false,
+        });
+    }
+
+    pub(crate) fn prune_question_users(&self, live_ids: &[&str]) {
+        lock(&self.question_users).retain(|id, _| live_ids.contains(&id.as_str()));
+    }
+
+    pub(crate) fn record_question_user(&self, session_id: &str, profile: &str, text: &str) {
+        let clipped = crate::questions::rules::clip_head(text, crate::questions::tail::USER_CAP);
+        lock(&self.question_users).insert(session_id.to_string(), (profile.to_string(), clipped));
+    }
+
+    pub(crate) fn last_question_user(&self, session_id: &str) -> String {
+        lock(&self.question_users)
+            .get(session_id)
+            .map(|(_, text)| text.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn record_question_batch(
+        &self,
+        session_id: &str,
+        turns: &[crate::questions::TurnInput],
+        checkpoint: Option<(&Path, u64)>,
+        now_s: u64,
+    ) -> std::io::Result<bool> {
+        self.questions
+            .record_batch(session_id, turns, checkpoint, now_s)
     }
 
     pub fn set_secret_sender(&self, sender: Option<SecretSendFn>) {
@@ -1079,6 +1134,7 @@ impl Chat {
             unrestricted: unrestricted.is_some(),
             mention: None,
             terminal_draft: None,
+            questions: Vec::new(),
         }];
         let live_id = live.map(|s| s.id.as_str());
         let mut sessions: Vec<&SessionInfo> = sessions
@@ -1116,6 +1172,7 @@ impl Chat {
                 unrestricted: unrestricted == Some(s.id.as_str()),
                 mention: None,
                 terminal_draft: None,
+                questions: Vec::new(),
             });
         }
         out

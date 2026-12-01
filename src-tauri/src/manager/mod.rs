@@ -467,6 +467,28 @@ pub async fn manager_clear_draft<R: Runtime>(window: tauri::WebviewWindow<R>, ap
 }
 
 #[tauri::command]
+pub async fn manager_dismiss_question<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: RoomRef, question_id: String) -> Result<(), String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  let res = blocking(move || backend.dismiss_question(&room, &question_id)).await;
+  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  res
+}
+
+#[tauri::command]
+pub async fn manager_dismiss_all_questions<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: RoomRef) -> Result<usize, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  let res = blocking(move || backend.dismiss_all_questions(&room)).await;
+  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  res
+}
+
+#[tauri::command]
 pub async fn manager_agent_models<R: Runtime>(app: AppHandle<R>, agent: String) -> Result<Vec<agent_models::ModelChoice>, String> {
   let home = app.path().home_dir().ok();
   blocking(move || agent_models::load(&agent, home.as_deref())).await

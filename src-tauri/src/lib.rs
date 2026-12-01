@@ -488,6 +488,8 @@ pub fn run() {
       manager::manager_cancel,
       manager::manager_submit_draft,
       manager::manager_clear_draft,
+      manager::manager_dismiss_question,
+      manager::manager_dismiss_all_questions,
       manager::manager_mention_inject,
       manager::manager_agent_models,
       manager::manager_switch_agent,

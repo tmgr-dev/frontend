@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use tmgr_ipc::chat::{RoomRef, TerminalDraft};
+use tmgr_ipc::chat::{limits, OpenQuestion, RoomRef, TerminalDraft};
 use tmgr_ipc::mgr_rpc::valid_machine_id;
 
 pub const ROOMS_V: u8 = 1;
@@ -55,6 +55,8 @@ pub struct RoomEntry {
     pub switch_available: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_draft: Option<TerminalDraft>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<OpenQuestion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +162,12 @@ impl RoomsIndex {
             }
             if let Some(draft) = &r.terminal_draft {
                 draft.validate()?;
+            }
+            if r.questions.len() > limits::MAX_OPEN_QUESTIONS {
+                return Err("too many open questions".into());
+            }
+            for q in &r.questions {
+                q.validate()?;
             }
         }
         if self.switch_models.len() > 4
@@ -387,5 +395,36 @@ mod tests {
             });
         });
         assert!(RoomsIndex::parse(bad).is_err());
+    }
+
+    #[test]
+    fn open_questions_validate_round_trip_and_reject_overflow() {
+        let valid = with(|v| {
+            v["rooms"][1]["questions"] = json!([
+                {
+                    "id": "0123456789ab",
+                    "text": "Should I deploy now?",
+                    "asked_s": 1700000000
+                }
+            ]);
+        });
+        let idx = RoomsIndex::parse(valid.clone()).unwrap();
+        assert_eq!(idx.rooms[1].questions.len(), 1);
+        assert_eq!(idx.rooms[1].questions[0].text, "Should I deploy now?");
+        assert_eq!(serde_json::to_value(&idx).unwrap(), valid);
+
+        let overflow = with(|v| {
+            let many: Vec<_> = (0..=limits::MAX_OPEN_QUESTIONS)
+                .map(|i| {
+                    json!({
+                        "id": format!("{i:012x}"),
+                        "text": format!("Question {i}?"),
+                        "asked_s": 1700000000
+                    })
+                })
+                .collect();
+            v["rooms"][1]["questions"] = json!(many);
+        });
+        assert!(RoomsIndex::parse(overflow).is_err());
     }
 }

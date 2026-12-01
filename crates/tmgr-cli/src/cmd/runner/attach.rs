@@ -20,7 +20,7 @@ use super::attach_notes;
 use super::attach_past::{self, Go, Shape};
 use super::attach_prompts;
 use super::attach_push;
-use super::attach_questions::{claude_binary, questioner, QuestionJob};
+use super::attach_questions::{claude_binary, question_real_home, questioner, QuestionJob};
 use super::attach_remote::{
     attention_session, local_rows, prefs_for_runner, scroll_text, split_sizes, Remote, Sent,
 };
@@ -1862,7 +1862,7 @@ impl App {
                 continue;
             }
             let mut job = self.question_job(row, src);
-            job.real_home = title_real_home(src, attach_export::home_dir());
+            job.real_home = question_real_home(src, attach_export::home_dir());
             jobs.push(job);
         }
         self.question_pending = self.question_tx.try_send(jobs).is_ok();
@@ -1896,6 +1896,7 @@ impl App {
             QEdit::Goto(id) => self.request_goto(&id),
             QEdit::Fork(id) => self.request_fork(&id, now_s),
             QEdit::Ignore(id) => self.mark_question(&id, Status::Ignored, now_s),
+            QEdit::IgnoreAll(ids) => self.ignore_all_questions(&ids, now_s),
             QEdit::Restore(id) => self.mark_question(&id, Status::Open, now_s),
         }
     }
@@ -1903,6 +1904,23 @@ impl App {
     fn mark_question(&mut self, id: &str, status: Status, now_s: u64) {
         match self.qstore.mark(id, status, now_s) {
             Ok(()) => self.view.set_question_status(id, status),
+            Err(e) => self.notify(&format!("cannot save: {e}")),
+        }
+    }
+
+    fn ignore_all_questions(&mut self, ids: &[String], now_s: u64) {
+        let scope = self.view.qmenu.as_ref().and_then(|m| m.scope.as_deref());
+        match self.qstore.ignore_open_ids(scope, ids, now_s) {
+            Ok(ignored) => {
+                for id in &ignored {
+                    self.view.set_question_status(id, Status::Ignored);
+                }
+                match ignored.len() {
+                    0 => {}
+                    1 => self.notify("ignored 1 question"),
+                    n => self.notify(&format!("ignored {n} questions")),
+                }
+            }
             Err(e) => self.notify(&format!("cannot save: {e}")),
         }
     }

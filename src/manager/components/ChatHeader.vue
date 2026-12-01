@@ -26,6 +26,24 @@
 			<small v-if="sub" data-tauri-drag-region>{{ sub }}</small>
 		</div>
 		<button
+			v-if="questionCount > 0"
+			ref="questionsTrigger"
+			type="button"
+			class="btn sm qpocket-trigger"
+			:class="{ active: questionsOpen }"
+			aria-haspopup="dialog"
+			:aria-expanded="questionsOpen ? 'true' : 'false'"
+			:aria-label="
+				$t('manager.questionsPocket.badgeLabel', { count: questionCount })
+			"
+			:title="
+				$t('manager.questionsPocket.badgeLabel', { count: questionCount })
+			"
+			@click="$emit('toggle-questions')"
+		>
+			?{{ questionCount }}
+		</button>
+		<button
 			type="button"
 			class="ibd"
 			:aria-label="$t('manager.header.search')"
@@ -117,9 +135,21 @@
 			sub: { type: String, default: '' },
 			busy: { type: Boolean, default: false },
 			effortBusy: { type: Boolean, default: false },
+			questionsOpen: { type: Boolean, default: false },
 		},
-		emits: ['search', 'switch', 'stop', 'force', 'delete', 'effort'],
+		emits: [
+			'search',
+			'switch',
+			'stop',
+			'force',
+			'delete',
+			'effort',
+			'toggle-questions',
+		],
 		computed: {
+			questionCount(): number {
+				return this.info.questions?.length ?? 0;
+			},
 			canEffort(): boolean {
 				return (
 					this.info.room.kind === 'session' &&
@@ -149,6 +179,11 @@
 			},
 		},
 		methods: {
+			focusQuestionsTrigger(): void {
+				(
+					this.$refs.questionsTrigger as HTMLButtonElement | undefined
+				)?.focus?.();
+			},
 			pickEffort(event: Event): void {
 				const select = event.target as HTMLSelectElement;
 				const target = select.value;

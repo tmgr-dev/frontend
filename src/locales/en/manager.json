@@ -274,6 +274,19 @@
 		"warnManualClear": "Multi-line or unverified — won't auto-clear",
 		"warnRemote": "Remote session — copy only"
 	},
+	"questionsPocket": {
+		"badgeLabel": "{count} open agent question | {count} open agent questions",
+		"title": "Open questions ({count})",
+		"answer": "Answer",
+		"dismiss": "Dismiss",
+		"dropAll": "Drop all",
+		"close": "Close questions",
+		"remoteNote": "Remote session — answer only",
+		"ageNow": "just now",
+		"ageMin": "{count}m ago",
+		"ageHour": "{count}h ago",
+		"ageDay": "{count}d ago"
+	},
 	"statusbar": {
 		"scope": "Personal",
 		"live": "Live",

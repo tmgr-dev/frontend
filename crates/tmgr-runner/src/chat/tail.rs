@@ -255,6 +255,18 @@ pub(super) fn post_with_activity(
     .map(|_| ())
 }
 
+fn turn_asked_s(ts: Option<&str>, fallback_s: u64) -> u64 {
+    ts.and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .and_then(|t| u64::try_from(t.timestamp()).ok())
+        .unwrap_or(fallback_s)
+}
+
+fn poll_turn_key(tool_use_id: &str) -> u64 {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(tool_use_id.as_bytes());
+    u64::from_le_bytes(hash[..8].try_into().unwrap_or([0; 8]))
+}
+
 fn backfill(
     chat: &Chat,
     s: &SessionInfo,
@@ -262,6 +274,7 @@ fn backfill(
     t: &mut Tail,
     end: u64,
     legacy: bool,
+    allow_questions: bool,
 ) -> bool {
     let room = room_of(chat, s);
     let Ok(start) = tail::backfill_start(&t.path, end, BACKFILL_BYTES) else {
@@ -283,7 +296,27 @@ fn backfill(
         .map(|m| super::normalize(&m.body_md))
         .collect();
     let skip = batch.turns.len().saturating_sub(BACKFILL_TURNS);
+    let profile = match agent {
+        Agent::Claude => "claude-code",
+        Agent::Codex => "codex",
+    };
+    let now_s = super::now_ms() / 1000;
+    let mut trailing_assistant: Option<crate::questions::TurnInput> = None;
     for turn in batch.turns.into_iter().skip(skip) {
+        if allow_questions {
+            if turn.user {
+                chat.record_question_user(&s.id, profile, &turn.text);
+                trailing_assistant = None;
+            } else {
+                trailing_assistant = Some(crate::questions::TurnInput {
+                    user: chat.last_question_user(&s.id),
+                    text: turn.text.clone(),
+                    asked: Vec::new(),
+                    turn: turn.end,
+                    asked_s: turn_asked_s(turn.ts.as_deref(), now_s),
+                });
+            }
+        }
         if known.contains(&super::normalize(&clip(turn.text.clone()))) {
             continue;
         }
@@ -291,11 +324,24 @@ fn backfill(
             return false;
         }
     }
-    t.offset = if legacy {
+    let next_offset = if legacy {
         end.max(batch.offset)
     } else {
         batch.offset
     };
+    if allow_questions {
+        let q_turns: Vec<_> = trailing_assistant.into_iter().collect();
+        if let Err(e) =
+            chat.record_question_batch(&s.id, &q_turns, Some((&t.path, next_offset)), now_s)
+        {
+            crate::daemon::log(&format!(
+                "questions: failed to record backfill for {}: {e}",
+                s.id
+            ));
+            return false;
+        }
+    }
+    t.offset = next_offset;
     true
 }
 
@@ -337,18 +383,28 @@ fn resolve_log(s: &SessionInfo, agent: Agent, home: &Path) -> Option<PathBuf> {
 pub fn capture(chat: &Chat, sessions: &[SessionInfo]) -> Vec<(String, String)> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let consent = tmgr_usage::consent::consent_read_only(&tmgr_usage::paths::Env::from_process());
+    let claude_allowed = consent
+        .as_ref()
+        .is_some_and(|c| c.allows(tmgr_usage::Tool::Claude, false));
+    let codex_allowed = consent
+        .as_ref()
+        .is_some_and(|c| c.allows(tmgr_usage::Tool::Codex, false));
     let agy_allowed = consent.as_ref().is_some_and(|c| c.allows_agy());
     let opencode_allowed = consent.as_ref().is_some_and(|c| c.allows_opencode());
+    chat.clear_denied_question_users(claude_allowed, codex_allowed, agy_allowed, opencode_allowed);
+    let live_ids: Vec<&str> = sessions
+        .iter()
+        .filter(|s| s.state.kind != StateKind::Exited)
+        .map(|s| s.id.as_str())
+        .collect();
+    chat.prune_question_users(&live_ids);
     let titles = capture_consenting_with_extra(
         chat,
         sessions,
         &|s, a| resolve_log(s, a, home.as_deref()?),
-        &|agent| {
-            let tool = match agent {
-                Agent::Claude => tmgr_usage::Tool::Claude,
-                Agent::Codex => tmgr_usage::Tool::Codex,
-            };
-            consent.as_ref().is_some_and(|c| c.allows(tool, false))
+        &|agent| match agent {
+            Agent::Claude => claude_allowed,
+            Agent::Codex => codex_allowed,
         },
         agy_allowed || opencode_allowed,
     );
@@ -533,7 +589,7 @@ fn capture_consenting_with_extra(
                         meta: SessionMeta::default(),
                     };
                     if let Some((end, legacy)) = backfill_from {
-                        if backfill(chat, s, agent, &mut t, end, legacy) {
+                        if backfill(chat, s, agent, &mut t, end, legacy, reading_allowed(agent)) {
                             lock(tried()).remove(&s.id);
                         } else {
                             let n = {
@@ -643,11 +699,64 @@ fn capture_consenting_with_extra(
             continue;
         };
         update_meta(&mut t.meta, s.profile.as_deref(), &batch.usage);
+        let allow_questions = reading_allowed(agent);
+        let profile = match agent {
+            Agent::Claude => "claude-code",
+            Agent::Codex => "codex",
+        };
+        let now_s = super::now_ms() / 1000;
+        let mut q_turns = Vec::new();
         let mut failed = false;
         for turn in batch.turns {
+            if allow_questions {
+                if turn.user {
+                    chat.record_question_user(&s.id, profile, &turn.text);
+                } else {
+                    q_turns.push(crate::questions::TurnInput {
+                        user: chat.last_question_user(&s.id),
+                        text: turn.text.clone(),
+                        asked: Vec::new(),
+                        turn: turn.end,
+                        asked_s: turn_asked_s(turn.ts.as_deref(), now_s),
+                    });
+                }
+            }
             if post(chat, &room, s, &t.meta, turn).is_err() {
                 failed = true;
                 break;
+            }
+        }
+        if !failed && allow_questions {
+            if let Some(poll) = t.asking_poll() {
+                let asked: Vec<String> = poll
+                    .questions
+                    .iter()
+                    .map(|q| q.question.clone())
+                    .filter(|q| !q.trim().is_empty())
+                    .collect();
+                if !asked.is_empty() {
+                    q_turns.push(crate::questions::TurnInput {
+                        user: chat.last_question_user(&s.id),
+                        text: String::new(),
+                        asked,
+                        turn: poll_turn_key(&poll.tool_use_id),
+                        asked_s: now_s,
+                    });
+                }
+            }
+            if !q_turns.is_empty() || batch.offset != t.offset {
+                if let Err(e) = chat.record_question_batch(
+                    &s.id,
+                    &q_turns,
+                    Some((&t.path, batch.offset)),
+                    now_s,
+                ) {
+                    crate::daemon::log(&format!(
+                        "questions: failed to record batch for {}: {e}",
+                        s.id
+                    ));
+                    failed = true;
+                }
             }
         }
         if !failed && batch.offset != t.offset {

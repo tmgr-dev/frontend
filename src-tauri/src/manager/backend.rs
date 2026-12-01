@@ -163,6 +163,8 @@ pub struct RoomInfo {
   pub mention: Option<MentionTarget>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub terminal_draft: Option<tmgr_ipc::chat::TerminalDraft>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub questions: Vec<tmgr_ipc::chat::OpenQuestion>,
 }
 
 fn yes() -> bool {
@@ -240,6 +242,12 @@ pub trait ManagerBackend: Send + Sync {
   }
   fn clear_draft(&self, _room: &RoomRef, _expected_fingerprint: &str) -> Result<(), String> {
     Err("Draft actions are not available".into())
+  }
+  fn dismiss_question(&self, _room: &RoomRef, _question_id: &str) -> Result<(), String> {
+    Err("Question actions are not available".into())
+  }
+  fn dismiss_all_questions(&self, _room: &RoomRef) -> Result<usize, String> {
+    Err("Question actions are not available".into())
   }
 }
 
@@ -344,6 +352,7 @@ impl ManagerBackend for StubBackend {
         unrestricted: false,
         mention: None,
         terminal_draft: None,
+        questions: Vec::new(),
       }];
       let mut sessions: Vec<RoomInfo> = s
         .sessions
@@ -363,6 +372,7 @@ impl ManagerBackend for StubBackend {
           unrestricted: false,
           mention: None,
           terminal_draft: None,
+          questions: Vec::new(),
         })
         .collect();
       sessions.sort_by(|a, b| {

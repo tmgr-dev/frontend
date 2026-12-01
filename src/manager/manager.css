@@ -952,6 +952,110 @@ html.dark .manager .qt {
 	text-overflow: ellipsis;
 	font-family: var(--mono);
 }
+.manager .qpocket-trigger {
+	font-family: var(--mono);
+	font-weight: 600;
+	color: var(--warn, #d97706);
+	border-color: color-mix(in srgb, var(--warn, #d97706) 45%, var(--border));
+}
+.manager .qpocket-trigger.active {
+	background: color-mix(in srgb, var(--warn, #d97706) 14%, var(--sunken));
+}
+.manager .qpocket {
+	margin: 8px 16px 4px;
+	padding: 10px 12px;
+	border: 1px solid var(--border);
+	border-left: 3px solid var(--warn, #d97706);
+	border-radius: var(--r-sm);
+	background: var(--sunken);
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	max-height: 260px;
+	overflow-y: auto;
+	outline: none;
+}
+.manager .qpocket-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+.manager .qpocket-title {
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--fg);
+}
+.manager .qpocket-note {
+	font-size: 11px;
+	color: var(--muted);
+}
+.manager .qpocket-head-actions {
+	margin-left: auto;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.manager .qpocket-close {
+	background: transparent;
+	border: 0;
+	color: var(--muted);
+	font-size: 16px;
+	line-height: 1;
+	padding: 2px 6px;
+	cursor: pointer;
+	border-radius: var(--r-sm);
+}
+.manager .qpocket-close:hover {
+	color: var(--fg);
+	background: var(--hover);
+}
+.manager .qpocket-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.manager .qpocket-item {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	padding: 8px;
+	border-radius: var(--r-sm);
+	background: var(--bg);
+	border: 1px solid var(--border);
+}
+.manager .qpocket-body {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.manager .qpocket-text {
+	margin: 0;
+	font-size: 13px;
+	color: var(--fg);
+	word-break: break-word;
+}
+.manager .qpocket-ctx {
+	margin: 0;
+	font-size: 11px;
+	color: var(--muted);
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+.manager .qpocket-age {
+	font-size: 11px;
+	color: var(--muted);
+}
+.manager .qpocket-actions {
+	display: flex;
+	gap: 6px;
+	flex-shrink: 0;
+}
 .manager .pend {
 	display: flex;
 	gap: 6px;

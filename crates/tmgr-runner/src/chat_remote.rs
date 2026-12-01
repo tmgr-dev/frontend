@@ -41,6 +41,7 @@ pub fn rooms(link: &dyn Link) -> Vec<RoomInfo> {
                 },
             }),
             terminal_draft: None,
+            questions: Vec::new(),
         })
         .collect()
 }
