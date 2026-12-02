@@ -3,6 +3,16 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.243 — 2026-12-02
+
+- Manager chat: the window no longer scrolls sideways or clips the sidebar on narrow windows; right-panel tabs stay on one line and scroll; a first-run welcome screen with **New session** shows when no chat is open; message search has a visible close button (`Esc`); a titlebar strip keeps the macOS window buttons clear of the content.
+- Manager chat: interactive agent dialogs (Interactive Prompt Card) now resolve — the desktop app was missing the `manager_resolve_dialog` permission.
+- Manager chat: view and edit artifacts inline in the right panel, with a list switcher and a modal expand (#11566).
+- Desktop header: the Manager button becomes a Manager + Decisions tab tray.
+- Tasks: show, set and filter the "blocked" flag; the board ignores the blocked filter in local workspaces (TM-1142).
+- Board: WIP limit per column, and queues that do not count as in progress (TM-1135).
+- Docs: new guide "AI agents in Manager Chat".
+
 ## 0.9.242 — 2026-12-02
 
 - Manager chat: resolve interactive agent PTY dialogs directly in chat across all 6 built-in agents (`claude-code`, `codex`, `agy`, `opencode`, `cursor-agent`, `aider`) — pinned Interactive Prompt Card above the composer for local and E2E-encrypted remote sessions with dangerous-action warning banners, scrollable monospace command context, one-click option buttons + `Esc · Cancel`, and ABA-safe race-guarded resolution (#11509).
