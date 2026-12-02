@@ -120,6 +120,14 @@ pub struct AgentOpt {
     pub name: String,
     pub installed: bool,
     pub bypass: bool,
+    pub permission_cards: bool,
+    pub supports_model: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunDefaults {
+    pub permission_cards: bool,
+    pub checkpoints: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +142,9 @@ pub enum Availability {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Folder,
+    Model,
+    PermissionCards,
+    Checkpoints,
     Bypass,
     NoSandbox,
 }
@@ -152,8 +163,11 @@ pub const SANDBOX_REQUIRED: &str =
 pub const BYPASS_REQUIRED: &str =
     "This session ran in bypass mode, so resuming it needs Bypass permissions.";
 pub const BYPASS_UNAVAILABLE: &str = "This agent has no bypass mode.";
+pub const PERMISSION_CARDS_UNAVAILABLE: &str = "Only supported for Claude Code and Codex.";
+pub const PERMISSION_CARDS_CONFIG_ON: &str = "Enabled by attach.permission_cards in config.";
 pub const FORK_KEEPS_SETTINGS: &str = "A fork keeps the settings the session was started with.";
 pub const FORK_CODEX: &str = "Forking a Codex session of tmgr is not supported yet.";
+pub const FORK_UNSUPPORTED: &str = "Forking a session of this agent is not supported yet.";
 pub const FORK_UNSANDBOXED: &str =
     "A session started without the sandbox cannot be forked by its tmgr id.";
 pub const GONE_FROM_LIST: &str = "That session is no longer in the list.";
@@ -181,8 +195,13 @@ pub struct State {
     pub choice: Option<Kind>,
     target: Target,
     pub folder: String,
+    pub model: String,
     pref_bypass: bool,
     pref_no_sandbox: bool,
+    pref_permission_cards: bool,
+    pref_checkpoints: Option<bool>,
+    config_permission_cards: bool,
+    config_checkpoints: bool,
     pref_kind: Kind,
     pub flag_cursor: usize,
     pub notice: Option<String>,
@@ -205,6 +224,16 @@ impl State {
         memory: &Memory,
         source: Box<dyn Source>,
     ) -> State {
+        Self::with_defaults(agents, folder, memory, RunDefaults::default(), source)
+    }
+
+    pub fn with_defaults(
+        agents: Vec<AgentOpt>,
+        folder: String,
+        memory: &Memory,
+        defaults: RunDefaults,
+        source: Box<dyn Source>,
+    ) -> State {
         let agent_cursor = agents
             .iter()
             .position(|a| a.installed && a.id == memory.agent)
@@ -223,8 +252,13 @@ impl State {
             choice: None,
             target: Target::New,
             folder,
+            model: String::new(),
             pref_bypass: memory.bypass,
             pref_no_sandbox: memory.no_sandbox,
+            pref_permission_cards: memory.permission_cards,
+            pref_checkpoints: memory.checkpoints,
+            config_permission_cards: defaults.permission_cards,
+            config_checkpoints: defaults.checkpoints,
             pref_kind: memory.kind,
             flag_cursor: 0,
             notice: None,
@@ -281,6 +315,18 @@ impl State {
 
     pub fn agent(&self) -> &AgentOpt {
         &self.agents[self.agent]
+    }
+
+    pub fn try_agent(&self) -> Option<&AgentOpt> {
+        self.agents.get(self.agent)
+    }
+
+    fn push_model_char(&mut self, c: char) {
+        let mut next = self.model.clone();
+        next.push(c);
+        if tmgr_runner::profile::valid_model(&next) {
+            self.model = next;
+        }
     }
 
     pub fn visible(&self) -> Vec<usize> {
@@ -387,10 +433,33 @@ impl State {
     pub fn fork_blocked(&self, row: &Row) -> Option<&'static str> {
         match (row.kind, row.sandboxed) {
             (RowKind::External, _) => None,
-            (RowKind::Tmgr, _) if self.agent().id != "claude-code" => Some(FORK_CODEX),
+            (RowKind::Tmgr, _) if self.agent().id == "codex" => Some(FORK_CODEX),
+            (RowKind::Tmgr, _) if self.agent().id != "claude-code" => Some(FORK_UNSUPPORTED),
             (RowKind::Tmgr, false) => Some(FORK_UNSANDBOXED),
             (RowKind::Tmgr, true) => None,
         }
+    }
+
+    pub fn permission_cards_lock(&self) -> Option<(bool, &'static str)> {
+        if !self.agent().permission_cards {
+            return Some((false, PERMISSION_CARDS_UNAVAILABLE));
+        }
+        if self.config_permission_cards {
+            return Some((true, PERMISSION_CARDS_CONFIG_ON));
+        }
+        None
+    }
+
+    pub fn permission_cards(&self) -> bool {
+        self.fields().contains(&Field::PermissionCards)
+            && self
+                .permission_cards_lock()
+                .map_or(self.pref_permission_cards, |(on, _)| on)
+    }
+
+    pub fn checkpoints(&self) -> bool {
+        self.fields().contains(&Field::Checkpoints)
+            && self.pref_checkpoints.unwrap_or(self.config_checkpoints)
     }
 
     pub fn bypass_lock(&self) -> Option<(bool, &'static str)> {
@@ -405,7 +474,19 @@ impl State {
 
     pub fn fields(&self) -> Vec<Field> {
         match &self.target {
-            Target::New => vec![Field::Folder, Field::Bypass, Field::NoSandbox],
+            Target::New => {
+                let mut f = vec![Field::Folder];
+                if self.try_agent().is_some_and(|a| a.supports_model) {
+                    f.push(Field::Model);
+                }
+                f.extend([
+                    Field::PermissionCards,
+                    Field::Checkpoints,
+                    Field::Bypass,
+                    Field::NoSandbox,
+                ]);
+                f
+            }
             Target::Existing(_, Kind::Fork)
                 if self.target_row().is_some_and(|r| r.kind == RowKind::Tmgr) =>
             {
@@ -471,8 +552,19 @@ impl State {
         match self.target_row() {
             None => {
                 v.extend(["run".into(), "--agent".into(), self.agent().id.clone()]);
+                if self.agent().supports_model && !self.model.is_empty() {
+                    v.extend(["--model".into(), self.model.clone()]);
+                }
                 if !self.folder.is_empty() {
                     v.extend(["--cwd".into(), self.folder.clone()]);
+                }
+                if self.permission_cards() {
+                    v.push("--permission-cards".into());
+                }
+                if self.checkpoints() {
+                    v.push("--checkpoints".into());
+                } else if self.config_checkpoints || self.pref_checkpoints == Some(false) {
+                    v.push("--no-checkpoints".into());
                 }
             }
             Some(row) => {
@@ -510,10 +602,12 @@ impl State {
 
     pub fn memory(&self) -> Memory {
         Memory {
-            agent: self.agent().id.clone(),
+            agent: self.try_agent().map(|a| a.id.clone()).unwrap_or_default(),
             kind: self.kind(),
             bypass: self.pref_bypass,
             no_sandbox: self.pref_no_sandbox,
+            permission_cards: self.pref_permission_cards,
+            checkpoints: self.pref_checkpoints,
         }
     }
 
@@ -530,6 +624,11 @@ impl State {
             },
             Screen::Flags if self.current_field() == Some(Field::Folder) => {
                 self.folder.extend(text.chars().filter(|c| clean_char(*c)));
+            }
+            Screen::Flags if self.current_field() == Some(Field::Model) => {
+                for c in text.chars() {
+                    self.push_model_char(c);
+                }
             }
             _ => {}
         }
@@ -555,7 +654,15 @@ impl State {
             Key::Char('q') | Key::Esc => return Step::Quit,
             Key::Up => self.step_agent(-1),
             Key::Down => self.step_agent(1),
-            Key::Enter if self.agents[self.agent_cursor].installed => {
+            Key::Enter
+                if self
+                    .agents
+                    .get(self.agent_cursor)
+                    .is_some_and(|a| a.installed) =>
+            {
+                if self.agent != self.agent_cursor {
+                    self.model.clear();
+                }
                 self.agent = self.agent_cursor;
                 self.rows.clear();
                 self.hints = Hints::default();
@@ -571,6 +678,9 @@ impl State {
     }
 
     fn step_agent(&mut self, delta: isize) {
+        if self.agents.is_empty() {
+            return;
+        }
         let n = self.agents.len() as isize;
         let mut i = self.agent_cursor as isize;
         for _ in 0..n {
@@ -848,8 +958,20 @@ impl State {
             Key::Backspace if self.current_field() == Some(Field::Folder) => {
                 self.folder.pop();
             }
+            Key::Backspace if self.current_field() == Some(Field::Model) => {
+                self.model.pop();
+            }
             Key::Char(c) => match self.current_field() {
                 Some(Field::Folder) if clean_char(c) => self.folder.push(c),
+                Some(Field::Model) => self.push_model_char(c),
+                Some(Field::PermissionCards)
+                    if c == ' ' && self.permission_cards_lock().is_none() =>
+                {
+                    self.pref_permission_cards = !self.pref_permission_cards;
+                }
+                Some(Field::Checkpoints) if c == ' ' => {
+                    self.pref_checkpoints = Some(!self.checkpoints());
+                }
                 Some(Field::Bypass) if c == ' ' && self.bypass_lock().is_none() => {
                     self.pref_bypass = !self.pref_bypass;
                 }

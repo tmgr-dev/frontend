@@ -162,6 +162,14 @@ pub(super) fn index_file() -> Option<PathBuf> {
 }
 
 pub(super) fn runner_rows(agent: Option<Agent>, notes: &mut Vec<String>) -> Vec<Row> {
+    runner_rows_matching(agent.map(Agent::profile), notes)
+}
+
+pub(super) fn runner_rows_for_profile(profile: &str, notes: &mut Vec<String>) -> Vec<Row> {
+    runner_rows_matching(Some(profile), notes)
+}
+
+fn runner_rows_matching(profile: Option<&str>, notes: &mut Vec<String>) -> Vec<Row> {
     let listed =
         runner_config().and_then(|cfg| match tmgr_runner::client::Client::connect(&cfg.dir) {
             Ok(mut c) => c.list().map_err(rerr),
@@ -174,7 +182,7 @@ pub(super) fn runner_rows(agent: Option<Agent>, notes: &mut Vec<String>) -> Vec<
     match listed {
         Ok(v) => v
             .iter()
-            .filter(|s| agent.is_none_or(|a| s.profile.as_deref() == Some(a.profile())))
+            .filter(|s| profile.is_none_or(|p| s.profile.as_deref() == Some(p)))
             .map(Row::runner)
             .collect(),
         Err(e) => {

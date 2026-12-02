@@ -86,14 +86,29 @@ fn agents(installed: [bool; 2]) -> Vec<AgentOpt> {
             name: "Claude Code".into(),
             installed: installed[0],
             bypass: true,
+            permission_cards: true,
+            supports_model: true,
         },
         AgentOpt {
             id: "codex".into(),
             name: "Codex".into(),
             installed: installed[1],
             bypass: true,
+            permission_cards: true,
+            supports_model: true,
         },
     ]
+}
+
+fn focus_field(s: &mut State, target: Field) {
+    let n = s.fields().len();
+    for _ in 0..n {
+        if s.current_field() == Some(target) {
+            return;
+        }
+        s.on_key(Key::Down);
+    }
+    panic!("field {target:?} not present in {:?}", s.fields());
 }
 
 fn fake(rows: Vec<Row>) -> Fake {
@@ -222,11 +237,11 @@ fn new_session_argv_for_each_toggle_combination() {
         to_session(&mut s);
         s.on_key(Key::Enter);
         assert_eq!(s.screen, Screen::Flags);
-        s.on_key(Key::Down);
+        focus_field(&mut s, Field::Bypass);
         if bypass {
             s.on_key(Key::Char(' '));
         }
-        s.on_key(Key::Down);
+        focus_field(&mut s, Field::NoSandbox);
         if no_sandbox {
             s.on_key(Key::Char(' '));
         }
@@ -604,6 +619,7 @@ fn memory_preselects_agent_toggles_and_choice() {
         kind: Kind::Fork,
         bypass: true,
         no_sandbox: true,
+        ..Memory::default()
     };
     let mut s = state_with(fake(sample_rows()), &remembered);
     assert_eq!(s.agent_cursor, 1);
@@ -643,8 +659,7 @@ fn locks_never_leak_into_the_remembered_choice() {
     s.on_key(Key::Esc);
     s.on_key(Key::Enter);
     s.on_key(Key::Enter);
-    s.on_key(Key::Down);
-    s.on_key(Key::Down);
+    focus_field(&mut s, Field::NoSandbox);
     s.on_key(Key::Char(' '));
     assert!(s.memory().no_sandbox);
 }
@@ -659,6 +674,8 @@ fn memory_round_trips_with_private_mode_and_no_stray_files() {
         kind: Kind::Resume,
         bypass: true,
         no_sandbox: false,
+        permission_cards: true,
+        checkpoints: Some(true),
     };
     memory::save(&path, &m).unwrap();
     assert_eq!(memory::load(&path), m);
@@ -752,6 +769,7 @@ fn the_dialog_file_and_the_run_menu_file_never_touch_each_other() {
         kind: Kind::Fork,
         bypass: true,
         no_sandbox: false,
+        ..Memory::default()
     };
     memory::save(&menu_path, &menu).unwrap();
     let before = std::fs::read(&menu_path).unwrap();
@@ -836,14 +854,16 @@ fn check_snapshot(actual: &str, name: &str, expected: &str) {
 
 #[test]
 fn agent_screen_snapshot() {
+    let (set, _) = tmgr_runner::profile::ProfileSet::load(None);
+    let list = super::agents_from(&set, |cmd| cmd == "claude");
     let s = State::new(
-        agents([true, false]),
+        list,
         String::new(),
         &Memory::default(),
         Box::new(fake(vec![])),
     );
     check_snapshot(
-        &render(&s, 100, 12),
+        &render(&s, 100, 14),
         "render_agent.txt",
         include_str!("snapshots/render_agent.txt"),
     );
@@ -888,10 +908,10 @@ fn flags_screen_snapshots_for_each_lock_case() {
     let mut s = state(mixed_rows());
     to_session(&mut s);
     s.on_key(Key::Enter);
-    s.on_key(Key::Down);
+    focus_field(&mut s, Field::Bypass);
     s.on_key(Key::Char(' '));
     check_snapshot(
-        &render(&s, 100, 16),
+        &render(&s, 100, 20),
         "render_flags_new.txt",
         include_str!("snapshots/render_flags_new.txt"),
     );
@@ -1059,6 +1079,8 @@ fn bypass_is_locked_off_for_an_agent_without_a_bypass_mode() {
             name: "Codex".into(),
             installed: true,
             bypass: false,
+            permission_cards: true,
+            supports_model: true,
         }],
         "/work/app".into(),
         &Memory {
@@ -1068,10 +1090,12 @@ fn bypass_is_locked_off_for_an_agent_without_a_bypass_mode() {
         Box::new(fake(sample_rows())),
     );
     assert_eq!(s.bypass_lock(), Some((false, BYPASS_UNAVAILABLE)));
-    press(&mut s, &[Key::Enter, Key::Enter, Key::Down, Key::Char(' ')]);
+    press(&mut s, &[Key::Enter, Key::Enter]);
+    focus_field(&mut s, Field::Bypass);
+    s.on_key(Key::Char(' '));
     assert!(!s.bypass());
     assert_eq!(words(&s.argv()), "tmgr run --agent codex --cwd /work/app");
-    assert!(render(&s, 100, 20).contains("This agent has no bypass mode."));
+    assert!(render(&s, 100, 22).contains("This agent has no bypass mode."));
 }
 
 #[test]
@@ -1303,7 +1327,7 @@ fn toggled(s: &mut State, bypass: bool, no_sandbox: bool) {
         let want = match f {
             Field::Bypass => bypass,
             Field::NoSandbox => no_sandbox,
-            Field::Folder => false,
+            Field::Folder | Field::Model | Field::PermissionCards | Field::Checkpoints => false,
         };
         if want {
             s.flag_cursor = i;
@@ -1688,4 +1712,317 @@ fn the_overlay_redraws_only_while_something_is_changing() {
     assert!(!super::refresh(&mut s));
     s.smart = Smart::Running("q".into());
     assert!(super::refresh(&mut s));
+}
+
+#[test]
+fn agents_from_lists_all_builtins_in_order_plus_custom_profiles_and_sanitizes_names() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("my-bot.toml"),
+        "id = \"my-bot\"\nname = \"My\\u001b[31mBot\\n\"\ncommand = [\"mybot\"]\n[permission_modes]\nbypass = [\"--yolo\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("alpha-cli.toml"),
+        "id = \"alpha-cli\"\nname = \"Alpha CLI\"\ncommand = [\"alpha\"]\nmodel_arg = [\"-m\", \"{model}\"]\n",
+    )
+    .unwrap();
+    let (set, warnings) = tmgr_runner::profile::ProfileSet::load(Some(dir.path()));
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+
+    let list = super::agents_from(&set, |cmd| matches!(cmd, "claude" | "agy" | "mybot"));
+    let ids: Vec<&str> = list.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "claude-code",
+            "codex",
+            "opencode",
+            "agy",
+            "cursor-agent",
+            "aider",
+            "alpha-cli",
+            "my-bot",
+        ]
+    );
+    let by_id = |id: &str| list.iter().find(|a| a.id == id).unwrap();
+    assert!(by_id("claude-code").installed);
+    assert!(by_id("claude-code").bypass);
+    assert!(by_id("claude-code").permission_cards);
+    assert!(by_id("claude-code").supports_model);
+
+    assert!(!by_id("codex").installed);
+    assert!(by_id("codex").bypass);
+    assert!(by_id("codex").permission_cards);
+
+    assert!(!by_id("opencode").bypass);
+    assert!(!by_id("opencode").permission_cards);
+
+    assert!(by_id("agy").installed);
+    assert!(by_id("agy").bypass);
+    assert!(!by_id("agy").permission_cards);
+
+    assert!(!by_id("cursor-agent").bypass);
+    assert!(!by_id("cursor-agent").permission_cards);
+    assert!(!by_id("aider").bypass);
+    assert!(!by_id("aider").permission_cards);
+
+    assert!(by_id("alpha-cli").supports_model);
+    assert!(!by_id("alpha-cli").permission_cards);
+
+    let custom = by_id("my-bot");
+    assert!(custom.installed);
+    assert!(custom.bypass);
+    assert!(!custom.permission_cards);
+    assert!(!custom.supports_model);
+    assert!(!custom.name.chars().any(char::is_control));
+    assert!(!custom.name.contains('\x1b'));
+    assert!(custom.name.contains("My") && custom.name.contains("Bot"));
+}
+
+#[test]
+fn new_session_model_permission_cards_and_checkpoints_wire_into_argv_and_parse() {
+    use clap::Parser;
+    let mut s = state(sample_rows());
+    to_session(&mut s);
+    s.on_key(Key::Enter);
+    focus_field(&mut s, Field::Model);
+    // Leading '-' and invalid characters are rejected.
+    typed(&mut s, "-bad space!");
+    assert_eq!(s.model, "badspace");
+    s.model.clear();
+    s.on_paste("claude-sonnet-4-5\n\x1b[31m");
+    assert_eq!(s.model, "claude-sonnet-4-531m");
+    for _ in 0..3 {
+        s.on_key(Key::Backspace);
+    }
+    assert_eq!(s.model, "claude-sonnet-4-5");
+
+    focus_field(&mut s, Field::PermissionCards);
+    s.on_key(Key::Char(' '));
+    focus_field(&mut s, Field::Checkpoints);
+    s.on_key(Key::Char(' '));
+
+    let Step::Start(argv) = s.on_key(Key::Enter) else {
+        panic!("expected start");
+    };
+    assert_eq!(
+        words(&argv),
+        "tmgr run --agent claude-code --model claude-sonnet-4-5 --cwd /work/app --permission-cards --checkpoints"
+    );
+    assert!(crate::cli::Cli::try_parse_from(&argv).is_ok());
+    let mem = s.memory();
+    assert!(mem.permission_cards);
+    assert_eq!(mem.checkpoints, Some(true));
+}
+
+#[test]
+fn permission_cards_bypass_and_model_are_gated_per_profile() {
+    let list = vec![
+        AgentOpt {
+            id: "agy".into(),
+            name: "Antigravity CLI".into(),
+            installed: true,
+            bypass: true,
+            permission_cards: false,
+            supports_model: true,
+        },
+        AgentOpt {
+            id: "opencode".into(),
+            name: "opencode".into(),
+            installed: true,
+            bypass: false,
+            permission_cards: false,
+            supports_model: false,
+        },
+    ];
+    let mem = Memory {
+        permission_cards: true,
+        bypass: true,
+        ..Memory::default()
+    };
+    let mut s = State::with_defaults(
+        list,
+        "/work/app".into(),
+        &mem,
+        RunDefaults {
+            permission_cards: true,
+            checkpoints: false,
+        },
+        Box::new(fake(vec![])),
+    );
+    press(&mut s, &[Key::Enter, Key::Enter]);
+    assert_eq!(
+        s.permission_cards_lock(),
+        Some((false, PERMISSION_CARDS_UNAVAILABLE))
+    );
+    assert!(!s.permission_cards());
+    assert!(s.bypass());
+    assert_eq!(
+        words(&s.argv()),
+        "tmgr run --agent agy --cwd /work/app --mode bypass"
+    );
+
+    // Switch to opencode (no model, no bypass, no permission cards).
+    press(
+        &mut s,
+        &[Key::Esc, Key::Esc, Key::Down, Key::Enter, Key::Enter],
+    );
+    assert!(!s.fields().contains(&Field::Model));
+    assert_eq!(
+        s.permission_cards_lock(),
+        Some((false, PERMISSION_CARDS_UNAVAILABLE))
+    );
+    assert_eq!(s.bypass_lock(), Some((false, BYPASS_UNAVAILABLE)));
+    assert_eq!(
+        words(&s.argv()),
+        "tmgr run --agent opencode --cwd /work/app"
+    );
+}
+
+#[test]
+fn config_defaults_lock_permission_cards_on_and_emit_no_checkpoints_when_disabled() {
+    use clap::Parser;
+    let mut s = State::with_defaults(
+        agents([true, true]),
+        "/work/app".into(),
+        &Memory::default(),
+        RunDefaults {
+            permission_cards: true,
+            checkpoints: true,
+        },
+        Box::new(fake(vec![])),
+    );
+    press(&mut s, &[Key::Enter, Key::Enter]);
+    assert_eq!(
+        s.permission_cards_lock(),
+        Some((true, PERMISSION_CARDS_CONFIG_ON))
+    );
+    assert!(s.permission_cards());
+    assert!(s.checkpoints());
+    assert_eq!(
+        words(&s.argv()),
+        "tmgr run --agent claude-code --cwd /work/app --permission-cards --checkpoints"
+    );
+
+    // Turning checkpoints off emits --no-checkpoints to override config default.
+    focus_field(&mut s, Field::Checkpoints);
+    s.on_key(Key::Char(' '));
+    assert!(!s.checkpoints());
+    let argv = s.argv();
+    assert_eq!(
+        words(&argv),
+        "tmgr run --agent claude-code --cwd /work/app --permission-cards --no-checkpoints"
+    );
+    assert!(crate::cli::Cli::try_parse_from(&argv).is_ok());
+    assert_eq!(s.memory().checkpoints, Some(false));
+}
+
+#[test]
+fn switching_agent_clears_typed_model() {
+    let mut s = state(vec![]);
+    press(&mut s, &[Key::Enter, Key::Enter]);
+    focus_field(&mut s, Field::Model);
+    typed(&mut s, "claude-opus-4");
+    assert_eq!(s.model, "claude-opus-4");
+    press(
+        &mut s,
+        &[Key::Esc, Key::Esc, Key::Down, Key::Enter, Key::Enter],
+    );
+    assert_eq!(s.agent().id, "codex");
+    assert!(s.model.is_empty());
+}
+
+#[test]
+fn non_catalog_profiles_enter_session_cleanly_and_use_generic_fork_reason() {
+    let agy = vec![AgentOpt {
+        id: "agy".into(),
+        name: "Antigravity CLI".into(),
+        installed: true,
+        bypass: true,
+        permission_cards: false,
+        supports_model: true,
+    }];
+    let mut s = State::new(
+        agy,
+        "/work/app".into(),
+        &Memory::default(),
+        Box::new(fake(vec![row(
+            "tm-9",
+            RowKind::Tmgr,
+            true,
+            "app",
+            "agy session",
+        )])),
+    );
+    to_session(&mut s);
+    assert!(!s.reading_hint());
+    assert_eq!(s.cursor, 0);
+    assert_eq!(s.fork_blocked(&s.rows[0]), Some(FORK_UNSUPPORTED));
+}
+
+#[test]
+fn empty_agent_list_never_panics_on_keys_or_render() {
+    let mut s = State::new(
+        vec![],
+        String::new(),
+        &Memory::default(),
+        Box::new(fake(vec![])),
+    );
+    assert_eq!(s.on_key(Key::Up), Step::Stay);
+    assert_eq!(s.on_key(Key::Down), Step::Stay);
+    assert_eq!(s.on_key(Key::Enter), Step::Stay);
+    assert_eq!(s.screen, Screen::Agent);
+    assert!(render(&s, 80, 10).contains("No supported agent is installed."));
+    assert!(s.memory().agent.is_empty());
+}
+
+#[test]
+fn agent_screen_scrolls_when_many_profiles_exceed_viewport() {
+    let list: Vec<AgentOpt> = (0..10)
+        .map(|i| AgentOpt {
+            id: format!("agent-{i}"),
+            name: format!("Agent {i}"),
+            installed: true,
+            bypass: false,
+            permission_cards: false,
+            supports_model: true,
+        })
+        .collect();
+    let mut s = State::new(
+        list,
+        String::new(),
+        &Memory::default(),
+        Box::new(fake(vec![])),
+    );
+    for _ in 0..8 {
+        s.on_key(Key::Down);
+    }
+    assert_eq!(s.agent_cursor, 8);
+    let screen = render(&s, 80, 10);
+    assert!(screen.contains("Agent 8"), "{screen}");
+}
+
+#[test]
+fn flags_screen_scrolls_on_short_viewports_and_attach_overlay() {
+    let mut s = state(sample_rows());
+    press(&mut s, &[Key::Enter, Key::Enter]);
+    focus_field(&mut s, Field::NoSandbox);
+    let short = render(&s, 90, 12);
+    assert!(short.contains("▸ [ ] No sandbox"), "{short}");
+    assert!(short.contains("Command"), "{short}");
+    assert!(short.contains("Enter start"), "{short}");
+
+    let mut ov = only([true, true]);
+    ov.pump();
+    feed_keys(&mut ov, b"\x1b[B\rr");
+    focus_field(&mut ov, Field::NoSandbox);
+    let area = ratatui::layout::Rect::new(0, 0, 90, 12);
+    let attached = render_in(&ov, view::ATTACH, 90, 12, area);
+    assert!(attached.contains("No sandbox (locked)"), "{attached}");
+    assert!(attached.contains("Ctrl+C close"), "{attached}");
+
+    let narrow = render(&s, 26, 14);
+    assert!(narrow.contains("▸ [ ] No sandbox"), "{narrow}");
+    assert!(narrow.contains("Up/Down move"), "{narrow}");
 }

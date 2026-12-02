@@ -396,6 +396,8 @@ fn session(source: Smarty) -> (State, std::sync::Arc<Smarty>) {
         name: "Claude Code".into(),
         installed: true,
         bypass: true,
+        permission_cards: true,
+        supports_model: true,
     }];
     let mut s = State::new(
         agents,

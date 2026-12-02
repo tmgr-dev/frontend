@@ -37,6 +37,8 @@ pub struct Memory {
     pub kind: Kind,
     pub bypass: bool,
     pub no_sandbox: bool,
+    pub permission_cards: bool,
+    pub checkpoints: Option<bool>,
 }
 
 pub fn default_path() -> Option<PathBuf> {
@@ -62,6 +64,11 @@ pub fn load(path: &Path) -> Memory {
             .get("no_sandbox")
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
+        permission_cards: doc
+            .get("permission_cards")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        checkpoints: doc.get("checkpoints").and_then(|v| v.as_bool()),
     }
 }
 
@@ -82,6 +89,10 @@ pub fn save(path: &Path, m: &Memory) -> std::io::Result<()> {
     doc["kind"] = value(m.kind.as_str());
     doc["bypass"] = value(m.bypass);
     doc["no_sandbox"] = value(m.no_sandbox);
+    doc["permission_cards"] = value(m.permission_cards);
+    if let Some(cp) = m.checkpoints {
+        doc["checkpoints"] = value(cp);
+    }
     write_doc(path, &doc)
 }
 

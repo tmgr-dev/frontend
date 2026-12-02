@@ -62,6 +62,29 @@ pub fn fit(s: &str, width: usize) -> String {
     out
 }
 
+fn wrap_text(s: &str, width: usize) -> Vec<String> {
+    let clean = sanitize_text(s);
+    if width == 0 {
+        return vec![clean.into_owned()];
+    }
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut used = 0;
+    for c in clean.chars() {
+        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if used + w > width && !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+            used = 0;
+        }
+        cur.push(c);
+        used += w;
+    }
+    if !cur.is_empty() || out.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 fn line(text: &str, width: usize, style: Style) -> Line<'static> {
     Line::from(Span::styled(fit(text, width), style))
 }
@@ -128,17 +151,42 @@ pub fn draw_in(f: &mut Frame, area: Rect, s: &State, look: Look, host: Host) {
     let width = inner.width as usize;
     let height = inner.height as usize;
     let mut lines = match s.screen {
-        Screen::Agent => agent_lines(s, look, width, host),
+        Screen::Agent => agent_lines(s, look, (width, height), host),
         Screen::Session => session_lines(s, look, (width, height), host),
-        Screen::Flags => flags_lines(s, look, width, host),
+        Screen::Flags => flags_lines(s, look, (width, height), host),
     };
     lines.truncate(height);
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
-fn agent_lines(s: &State, look: Look, width: usize, host: Host) -> Vec<Line<'static>> {
-    let mut lines = vec![line("Which agent?", width, Style::new()), Line::raw("")];
-    for (i, a) in s.agents.iter().enumerate() {
+fn agent_lines(
+    s: &State,
+    look: Look,
+    (width, height): (usize, usize),
+    host: Host,
+) -> Vec<Line<'static>> {
+    let mut head = vec![line("Which agent?", width, Style::new()), Line::raw("")];
+    let mut foot = Vec::new();
+    if s.agents.iter().all(|a| !a.installed) {
+        foot.push(Line::raw(""));
+        foot.push(line("No supported agent is installed.", width, look.warn()));
+    }
+    foot.push(Line::raw(""));
+    foot.push(keys(
+        look,
+        &format!(
+            "Up/Down move \u{b7} Enter select \u{b7} {}",
+            host.quit_agent
+        ),
+        width,
+    ));
+    let total = s.agents.len();
+    let room = height.saturating_sub(head.len() + foot.len()).max(1);
+    let cursor = s.agent_cursor.min(total.saturating_sub(1));
+    let start = (cursor + 1)
+        .saturating_sub(room)
+        .min(total.saturating_sub(room));
+    for (i, a) in s.agents.iter().enumerate().skip(start).take(room) {
         let on = i == s.agent_cursor && a.installed;
         let text = if a.installed {
             format!("{}{}  ({})", marker(on), a.name, a.id)
@@ -152,22 +200,10 @@ fn agent_lines(s: &State, look: Look, width: usize, host: Host) -> Vec<Line<'sta
         } else {
             Style::new()
         };
-        lines.push(line(&text, width, style));
+        head.push(line(&text, width, style));
     }
-    if s.agents.iter().all(|a| !a.installed) {
-        lines.push(Line::raw(""));
-        lines.push(line("No supported agent is installed.", width, look.warn()));
-    }
-    lines.push(Line::raw(""));
-    lines.push(keys(
-        look,
-        &format!(
-            "Up/Down move \u{b7} Enter select \u{b7} {}",
-            host.quit_agent
-        ),
-        width,
-    ));
-    lines
+    head.extend(foot);
+    head
 }
 
 fn session_lines(
@@ -316,13 +352,18 @@ fn toggle(on: bool) -> &'static str {
     }
 }
 
-fn flags_lines(s: &State, look: Look, width: usize, host: Host) -> Vec<Line<'static>> {
+fn flags_lines(
+    s: &State,
+    look: Look,
+    (width, height): (usize, usize),
+    host: Host,
+) -> Vec<Line<'static>> {
     let what = match s.kind() {
         Kind::New => "New session".to_string(),
         Kind::Resume => "Resume".to_string(),
         Kind::Fork => "Fork".to_string(),
     };
-    let mut lines = vec![
+    let mut head = vec![
         line(
             &format!("{} \u{b7} {what}", s.agent().name),
             width,
@@ -331,11 +372,18 @@ fn flags_lines(s: &State, look: Look, width: usize, host: Host) -> Vec<Line<'sta
         Line::raw(""),
     ];
     let lock = s.no_sandbox_lock();
+    let cards_lock = s.permission_cards_lock();
+    let mut body = Vec::new();
+    let mut sel_start = 0usize;
+    let mut sel_end = 0usize;
     if s.fields().is_empty() {
-        lines.push(line(FORK_KEEPS_SETTINGS, width, look.warn()));
+        body.push(line(FORK_KEEPS_SETTINGS, width, look.warn()));
     }
     for (i, field) in s.fields().into_iter().enumerate() {
         let on = i == s.flag_cursor;
+        if on {
+            sel_start = body.len();
+        }
         let text = match field {
             Field::Folder => format!(
                 "{}Folder: {}",
@@ -345,6 +393,30 @@ fn flags_lines(s: &State, look: Look, width: usize, host: Host) -> Vec<Line<'sta
                 } else {
                     &s.folder
                 }
+            ),
+            Field::Model => format!(
+                "{}Model: {}",
+                marker(on),
+                if s.model.is_empty() {
+                    "(default)"
+                } else {
+                    &s.model
+                }
+            ),
+            Field::PermissionCards => format!(
+                "{}{} Approvals (permission cards){}",
+                marker(on),
+                toggle(s.permission_cards()),
+                if cards_lock.is_some() {
+                    " (locked)"
+                } else {
+                    ""
+                }
+            ),
+            Field::Checkpoints => format!(
+                "{}{} Rewind (checkpoints)",
+                marker(on),
+                toggle(s.checkpoints()),
             ),
             Field::Bypass => format!(
                 "{}{} Bypass permissions{}",
@@ -364,30 +436,39 @@ fn flags_lines(s: &State, look: Look, width: usize, host: Host) -> Vec<Line<'sta
             ),
         };
         let style = if on { look.selected() } else { Style::new() };
-        lines.push(line(&text, width, style));
+        body.push(line(&text, width, style));
+        if field == Field::PermissionCards {
+            if let Some((_, why)) = cards_lock {
+                body.push(line(&format!("    {why}"), width, look.warn()));
+            }
+        }
         if field == Field::Bypass {
             if let Some((_, why)) = s.bypass_lock() {
-                lines.push(line(&format!("    {why}"), width, look.warn()));
+                body.push(line(&format!("    {why}"), width, look.warn()));
             }
         }
         if field == Field::NoSandbox {
             if let Some((_, why)) = lock {
-                lines.push(line(&format!("    {why}"), width, look.warn()));
+                body.push(line(&format!("    {why}"), width, look.warn()));
             }
         }
+        if on {
+            sel_end = body.len();
+        }
     }
+    let mut foot = Vec::new();
     if s.needs_confirmation() {
-        lines.push(Line::raw(""));
-        lines.push(line(CONFIRM_NEXT, width, look.warn()));
+        foot.push(Line::raw(""));
+        foot.push(line(CONFIRM_NEXT, width, look.warn()));
     }
-    lines.push(Line::raw(""));
-    lines.push(line("Command", width, look.dim()));
-    lines.push(Line::from(Span::styled(
-        sanitize_text(&s.command()).into_owned(),
-        look.accent(),
-    )));
-    lines.push(Line::raw(""));
-    lines.push(keys(
+    let cmd_lines = wrap_text(&s.command(), width);
+    foot.push(Line::raw(""));
+    foot.push(line("Command", width, look.dim()));
+    for part in cmd_lines {
+        foot.push(Line::from(Span::styled(part, look.accent())));
+    }
+    foot.push(Line::raw(""));
+    foot.push(keys(
         look,
         &format!(
             "Up/Down move \u{b7} Space toggle \u{b7} Enter start \u{b7} Esc back \u{b7} {}",
@@ -395,5 +476,12 @@ fn flags_lines(s: &State, look: Look, width: usize, host: Host) -> Vec<Line<'sta
         ),
         width,
     ));
-    lines
+    let room = height.saturating_sub(head.len() + foot.len()).max(1);
+    let start = sel_end
+        .saturating_sub(room)
+        .min(sel_start)
+        .min(body.len().saturating_sub(room));
+    head.extend(body.into_iter().skip(start).take(room));
+    head.extend(foot);
+    head
 }

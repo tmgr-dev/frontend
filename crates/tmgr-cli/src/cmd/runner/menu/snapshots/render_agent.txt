@@ -3,10 +3,12 @@
 │                                                                                                  │
 │▸ Claude Code  (claude-code)                                                                      │
 │  Codex  (codex) not installed                                                                    │
+│  opencode  (opencode) not installed                                                              │
+│  Antigravity CLI  (agy) not installed                                                            │
+│  Cursor CLI  (cursor-agent) not installed                                                        │
+│  Aider  (aider) not installed                                                                    │
 │                                                                                                  │
 │Up/Down move · Enter select · q quit                                                              │
-│                                                                                                  │
-│                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘

@@ -24,7 +24,7 @@ pub(crate) use memory::{dialog_path, load_dialog, save_dialog, DialogMemory};
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::Terminal;
-use state::{AgentOpt, Consent, Hints, Picks, Row, RowKind, Source};
+use state::{AgentOpt, Consent, Hints, Picks, Row, RowKind, RunDefaults, Source};
 pub(super) use state::{Key, Pick, State, Step};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -51,7 +51,13 @@ pub fn entry() -> Entry {
     let source = Box::new(Live::start());
     let memory_path = memory::default_path();
     let remembered = memory_path.as_deref().map(memory::load).unwrap_or_default();
-    let mut state = State::new(agents(), current_folder(), &remembered, source);
+    let mut state = State::with_defaults(
+        agents(),
+        current_folder(),
+        &remembered,
+        run_defaults(),
+        source,
+    );
     let step = drive(&mut state);
     match signal::pending() {
         0 => settle(&state, step, memory_path.as_deref()),
@@ -318,22 +324,21 @@ fn runner_rows_within(agent: Agent) -> Vec<session_list::Row> {
     rx.recv_timeout(RUNNER_WAIT).unwrap_or_default()
 }
 
-pub fn load_rows(profile: &str) -> Loaded {
-    let agent = match profile {
-        "claude-code" => Agent::Claude,
-        "codex" => Agent::Codex,
-        _ => return Default::default(),
-    };
-    let runner = runner_rows_within(agent);
-    let (rows, hints) = session_list::recent(&Env::from_process(), Some(agent), ROW_LIMIT, runner);
-    let owners = rows
-        .iter()
-        .filter(|r| r.source == "tmgr")
-        .filter_map(|r| Some((r.agent_session.clone()?, r.id.clone())))
-        .collect();
+fn runner_rows_for_profile_within(profile: &str) -> Vec<session_list::Row> {
+    let (tx, rx) = mpsc::channel();
+    let profile = profile.to_string();
+    std::thread::spawn(move || {
+        let _ = tx.send(session_list::runner_rows_for_profile(
+            &profile,
+            &mut Vec::new(),
+        ));
+    });
+    rx.recv_timeout(RUNNER_WAIT).unwrap_or_default()
+}
+
+fn map_rows(rows: &[session_list::Row]) -> Vec<Row> {
     let now = super::catalog::now_ms();
-    let rows = rows
-        .iter()
+    rows.iter()
         .map(|r| Row {
             id: r.id.clone(),
             kind: if r.source == "tmgr" {
@@ -352,9 +357,30 @@ pub fn load_rows(profile: &str) -> Loaded {
             bypassed: r.bypassed,
             maybe_live: r.live == Liveness::Recent,
         })
+        .collect()
+}
+
+pub fn load_rows(profile: &str) -> Loaded {
+    let agent = match profile {
+        "claude-code" => Some(Agent::Claude),
+        "codex" => Some(Agent::Codex),
+        _ => None,
+    };
+    let Some(agent) = agent else {
+        let mut runner = runner_rows_for_profile_within(profile);
+        runner.sort_by_key(|a| std::cmp::Reverse(a.when_ms));
+        runner.truncate(ROW_LIMIT);
+        return (map_rows(&runner), Hints::default(), HashMap::new());
+    };
+    let runner = runner_rows_within(agent);
+    let (rows, hints) = session_list::recent(&Env::from_process(), Some(agent), ROW_LIMIT, runner);
+    let owners = rows
+        .iter()
+        .filter(|r| r.source == "tmgr")
+        .filter_map(|r| Some((r.agent_session.clone()?, r.id.clone())))
         .collect();
     (
-        rows,
+        map_rows(&rows),
         Hints {
             reading_off: !hints.is_empty(),
         },
@@ -456,20 +482,64 @@ fn on_path(program: &str) -> bool {
         .is_some_and(|path| std::env::split_paths(&path).any(|d| runnable(&d.join(program))))
 }
 
+const BUILTIN_ORDER: [&str; 6] = [
+    "claude-code",
+    "codex",
+    "opencode",
+    "agy",
+    "cursor-agent",
+    "aider",
+];
+
+fn run_defaults() -> RunDefaults {
+    let cfg = tmgr_core::config::config_dir()
+        .ok()
+        .and_then(|d| tmgr_core::config::Config::load(&d).ok());
+    RunDefaults {
+        permission_cards: cfg.as_ref().is_some_and(|c| c.attach_permission_cards()),
+        checkpoints: cfg.and_then(|c| c.attach.checkpoints).unwrap_or(false),
+    }
+}
+
+fn agent_opt(p: &profile::Profile, probe: &dyn Fn(&str) -> bool) -> AgentOpt {
+    let clean_name: String = tmgr_runner::sanitize::sanitize_text(&p.name)
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    let name = if clean_name.trim().is_empty() {
+        p.id.clone()
+    } else {
+        clean_name
+    };
+    AgentOpt {
+        id: p.id.clone(),
+        name,
+        installed: p.command.first().is_some_and(|c| probe(c)),
+        bypass: p.bypass_args().is_some(),
+        permission_cards: p.source == profile::Source::Builtin
+            && tmgr_runner::permit_hook::supported_profile(&p.id),
+        supports_model: !p.model_arg.is_empty(),
+    }
+}
+
+pub(super) fn agents_from(set: &ProfileSet, probe: impl Fn(&str) -> bool) -> Vec<AgentOpt> {
+    let mut out = Vec::new();
+    for id in BUILTIN_ORDER {
+        if let Some(p) = set.get(id) {
+            out.push(agent_opt(p, &probe));
+        }
+    }
+    for p in set.list() {
+        if !BUILTIN_ORDER.contains(&p.id.as_str()) {
+            out.push(agent_opt(p, &probe));
+        }
+    }
+    out
+}
+
 fn agents() -> Vec<AgentOpt> {
     let (set, _) = ProfileSet::load(profile::user_dir().as_deref());
-    [("claude-code", "Claude Code"), ("codex", "Codex")]
-        .into_iter()
-        .map(|(id, name)| AgentOpt {
-            id: id.into(),
-            name: name.into(),
-            installed: set
-                .get(id)
-                .and_then(|p| p.command.first())
-                .is_some_and(|c| on_path(c)),
-            bypass: set.get(id).is_some_and(|p| p.bypass_args().is_some()),
-        })
-        .collect()
+    agents_from(&set, on_path)
 }
 
 fn key_of(code: KeyCode, mods: KeyModifiers) -> Option<Key> {

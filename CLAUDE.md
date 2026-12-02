@@ -88,6 +88,17 @@ PWA is configured in `vite.config.ts` with `NetworkFirst` for `/api/*` (5min TTL
   notes (`latest.json`) and fails if the section is missing.
 - Other sessions release too: check `git tag` for the next free version before bumping.
 
+## Cross-Surface Parity
+
+Whenever agent profiles, session creation options/switches (model, approvals/permission cards, rewind/checkpoints, bypass, no-sandbox), folder picker behavior, or Manager Chat capabilities change in ONE entry point, check and keep parity across ALL surfaces:
+
+1. `tmgr run` — interactive menu (`crates/tmgr-cli/src/cmd/runner/menu/`) and CLI flags (`crates/tmgr-cli/src/cmd/runner/mod.rs`)
+2. `tmgr attach` — `+ New session`, local & remote (`crates/tmgr-runner/src/attach/newsession.rs`, `crates/tmgr-cli/src/cmd/runner/attach_new.rs`)
+3. Desktop Manager Chat — `src/manager/` and `src-tauri/src/manager/`
+4. Mobile Manager Chat — `tmgr-dev/mobile` (when applicable)
+
+Gate options by real profile/host capabilities rather than hardcoding a subset of built-in agents; never invent flags or toggles that the underlying CLI/daemon does not support.
+
 ## Boilerplate tracking
 
 This project tracks `project-boilerplate-monorepo` via `.boilerplate.json`.

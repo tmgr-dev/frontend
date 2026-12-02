@@ -2,6 +2,9 @@
 │Claude Code · New session                                                                         │
 │                                                                                                  │
 │  Folder: /work/app                                                                               │
+│  Model: (default)                                                                                │
+│  [ ] Approvals (permission cards)                                                                │
+│  [ ] Rewind (checkpoints)                                                                        │
 │▸ [x] Bypass permissions                                                                          │
 │  [ ] No sandbox                                                                                  │
 │                                                                                                  │
@@ -11,6 +14,7 @@
 │tmgr run --agent claude-code --cwd /work/app --mode bypass                                        │
 │                                                                                                  │
 │Up/Down move · Space toggle · Enter start · Esc back · Ctrl+C quit                                │
+│                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
