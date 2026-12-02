@@ -68,9 +68,9 @@ mod widget_state;
 use std::path::{Path, PathBuf};
 
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, Manager, Runtime, Url, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewWindowBuilder, WindowEvent};
 #[cfg(target_os = "macos")]
-use tauri::{RunEvent, WebviewWindow};
+use tauri::WebviewWindow;
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_window_state::StateFlags;
 
@@ -231,6 +231,7 @@ pub fn run() {
     .plugin(tauri_plugin_clipboard_manager::init())
     .manage(manager::tts::TtsState::default())
     .manage(manager::stt::SttState::default())
+    .manage(manager::stt::llm_runtime::LlmRuntimeState::default())
     .manage(tray::TrayStore::default())
     .manage(tray::DndStore::default())
     .manage(tray::HotkeyStore::default())
@@ -522,6 +523,13 @@ pub fn run() {
       manager::stt::manager_stt_settings_set,
       manager::stt::manager_stt_llm_chat,
       manager::stt::manager_stt_transcribe,
+      manager::stt::llm_runtime::manager_llm_catalog,
+      manager::stt::llm_runtime::manager_llm_download,
+      manager::stt::llm_runtime::manager_llm_cancel_download,
+      manager::stt::llm_runtime::manager_llm_remove,
+      manager::stt::llm_runtime::manager_llm_status,
+      manager::stt::llm_runtime::manager_llm_start,
+      manager::stt::llm_runtime::manager_llm_stop,
       manager::manager_stop,
       manager::manager_remove,
       manager::manager_spawn_profiles,
@@ -657,11 +665,15 @@ pub fn run() {
         log::error!("[outbox] failed to start: {error}");
       }
       manager::setup(app.handle());
+      manager::stt::llm_runtime::setup(app.handle());
       Ok(())
     })
     .build(tauri::generate_context!())
     .expect("error while building tauri application")
     .run(|app, event| {
+      if let RunEvent::Exit = &event {
+        manager::stt::llm_runtime::stop_on_exit(app);
+      }
       #[cfg(target_os = "macos")]
       if let RunEvent::Reopen { .. } = event {
         tray::show_main(app);
@@ -670,8 +682,6 @@ pub fn run() {
       if let RunEvent::Exit = event {
         update_relaunch::open_pending_bundle(app);
       }
-      #[cfg(not(target_os = "macos"))]
-      let _ = (app, event);
     });
 }
 

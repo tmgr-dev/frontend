@@ -191,7 +191,41 @@
 		"sttCloudServers": "Совместимые серверы:",
 		"sttOnDeviceTitle": "Локальные модели Whisper (загружаются по требованию)",
 		"sttDownloadModel": "Скачать ({size} МБ)",
-		"sttRemoveModel": "Удалить"
+		"sttRemoveModel": "Удалить",
+		"llmModeLabel": "Источник Voice LLM",
+		"llmModeBuiltin": "Встроенная (на этом Mac)",
+		"llmModeCustom": "Свой URL (Ollama, Spark, OpenAI)",
+		"llmUnsupported": "Встроенная модель недоступна на этой платформе. Используйте свой URL.",
+		"llmBuiltinNote": "Модели скачиваются по требованию (около 2-8 ГБ каждая). Первый запуск также скачает llama-server (~20 МБ).",
+		"llmRecommended": "Рекомендуем",
+		"llmRecommendedWhy": "Самая маленькая в наборе, быстро загружается и хорошо следует инструкциям и отдаёт JSON.",
+		"llmBadge": {
+			"fast": "Быстрая",
+			"balanced": "Баланс",
+			"quality": "Качество",
+			"custom": "Своя"
+		},
+		"llmSizeGb": "{size} ГБ",
+		"llmDownload": "Скачать",
+		"llmDownloading": "Загрузка {percent}%",
+		"llmCancel": "Отмена",
+		"llmDelete": "Удалить",
+		"llmUseModel": "Использовать {model}",
+		"llmOwnTitle": "Своя модель .gguf",
+		"llmFilePlaceholder": "Абсолютный путь к файлу .gguf",
+		"llmUseFile": "Использовать файл",
+		"llmHfPlaceholder": "URL для скачивания .gguf с HuggingFace",
+		"llmDownloadUrl": "Скачать",
+		"llmServer": "Сервер",
+		"llmStart": "Запустить",
+		"llmStop": "Остановить",
+		"llmStatus": {
+			"running": "Работает · {model}",
+			"starting": "Запуск…",
+			"stopped": "Остановлен",
+			"error": "Ошибка"
+		},
+		"llmServerDownloading": "Загрузка llama-server… {percent}%"
 	},
 	"talk": {
 		"hudTitle": "Управление голосом",

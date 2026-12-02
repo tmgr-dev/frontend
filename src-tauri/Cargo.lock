@@ -5806,6 +5806,7 @@ dependencies = [
  "sha2 0.11.1",
  "sherpa-onnx",
  "subtle",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

@@ -4469,6 +4469,87 @@ html.dark .manager .talk-hud.talk-standby .talk-bar {
 	font-weight: 600;
 	margin-bottom: 6px;
 }
+.manager .vt-llm-panel {
+	margin-top: 8px;
+}
+.manager .vt-llm-modes {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 16px;
+}
+.manager .vt-llm-mode,
+.manager .vt-llm-pick {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.manager .vt-llm-item {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+	margin-top: 8px;
+	padding: 8px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+}
+.manager .vt-llm-pick {
+	flex: 1 1 160px;
+	min-width: 0;
+}
+.manager .vt-llm-name {
+	font-weight: 600;
+}
+.manager .vt-llm-badge {
+	padding: 1px 6px;
+	border-radius: 999px;
+	font-size: 11px;
+	background: rgba(0, 0, 0, 0.07);
+}
+.manager .vt-llm-rec {
+	background: rgba(22, 163, 74, 0.16);
+	color: #15803d;
+}
+html.dark .manager .vt-llm-badge {
+	background: rgba(255, 255, 255, 0.1);
+}
+html.dark .manager .vt-llm-rec {
+	background: rgba(74, 222, 128, 0.16);
+	color: #86efac;
+}
+.manager .vt-llm-size {
+	font-size: 12px;
+	opacity: 0.75;
+}
+.manager .vt-llm-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.manager .vt-llm-bar {
+	width: 90px;
+	height: 6px;
+}
+.manager .vt-llm-percent {
+	font-size: 12px;
+}
+.manager .vt-llm-why {
+	flex-basis: 100%;
+	margin: 0;
+}
+.manager .vt-llm-own {
+	margin-top: 12px;
+	padding-top: 8px;
+	border-top: 1px solid var(--line);
+}
+.manager .vt-llm-own h6 {
+	font-size: 12px;
+	font-weight: 600;
+}
+.manager .vt-llm-server {
+	margin-top: 12px;
+	justify-content: space-between;
+}
 
 /* Unified Inline Multi-Reply (Messages + Artifacts) */
 ::highlight(tmgr-reply-quote-msg),

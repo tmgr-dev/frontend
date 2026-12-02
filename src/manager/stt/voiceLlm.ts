@@ -8,6 +8,7 @@ export interface VoiceLlmSettings {
 	allowRemote: boolean;
 	resolveCommands: boolean;
 	polishDictation: boolean;
+	builtinModel?: string;
 }
 
 export const defaultVoiceLlmSettings = (): VoiceLlmSettings => ({
@@ -17,6 +18,7 @@ export const defaultVoiceLlmSettings = (): VoiceLlmSettings => ({
 	allowRemote: false,
 	resolveCommands: true,
 	polishDictation: true,
+	builtinModel: '',
 });
 
 export type LlmChatTransport = (
@@ -78,7 +80,11 @@ export const resolveAmbiguousCommand = async (
 	llm: VoiceLlmSettings,
 	transport: LlmChatTransport = defaultLlmChatTransport,
 ): Promise<VoiceCommand | null> => {
-	if (!llm.enabled || !llm.resolveCommands || !llm.baseUrl.trim()) {
+	if (
+		!llm.enabled ||
+		!llm.resolveCommands ||
+		!(llm.baseUrl.trim() || llm.builtinModel)
+	) {
 		return null;
 	}
 	const trimmed = utterance.trim();
@@ -98,7 +104,9 @@ export const resolveAmbiguousCommand = async (
 		'For "switch-room", include "roomKey" matching one of the provided rooms. ' +
 		'If the utterance is normal dictation and not a command, return {"kind":"dictate"}.';
 
-	const userPrompt = `Utterance: ${JSON.stringify(trimmed)}\nRooms:\n${roomList || '(none)'}`;
+	const userPrompt = `Utterance: ${JSON.stringify(trimmed)}\nRooms:\n${
+		roomList || '(none)'
+	}`;
 
 	try {
 		const raw = await Promise.race([
@@ -141,7 +149,11 @@ export const polishDictatedText = async (
 	llm: VoiceLlmSettings,
 	transport: LlmChatTransport = defaultLlmChatTransport,
 ): Promise<string> => {
-	if (!llm.enabled || !llm.polishDictation || !llm.baseUrl.trim()) {
+	if (
+		!llm.enabled ||
+		!llm.polishDictation ||
+		!(llm.baseUrl.trim() || llm.builtinModel)
+	) {
 		return text;
 	}
 	const trimmed = text.trim();

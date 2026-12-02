@@ -449,47 +449,55 @@
 					/>
 					<span>{{ $t('manager.voice.llmEnable') }}</span>
 				</label>
+				<LocalLlmPanel
+					v-if="sttDraft.llm.enabled && llmPanelShown"
+					v-model:mode="llmMode"
+					:llm="sttDraft.llm"
+					:save-settings="onSaveStt"
+				/>
 				<template v-if="sttDraft.llm.enabled">
-					<label class="vt-row">
-						<span>{{ $t('manager.voice.llmBaseUrl') }}</span>
-						<input
-							v-model="sttDraft.llm.baseUrl"
-							class="vt-llm-url"
-							type="url"
-							placeholder="http://127.0.0.1:11434/v1"
-						/>
-					</label>
-					<label class="vt-row">
-						<span>{{ $t('manager.voice.llmModel') }}</span>
-						<input
-							v-model="sttDraft.llm.model"
-							class="vt-llm-model"
-							type="text"
-							placeholder="qwen2.5:7b"
-						/>
-					</label>
-					<label class="vt-row">
-						<span>{{ $t('manager.voice.llmApiKey') }}</span>
-						<input
-							v-model="llmApiKeyInput"
-							class="vt-llm-key"
-							type="password"
-							autocomplete="off"
-							:placeholder="
-								sttStore.hasLlmApiKey
-									? $t('manager.voice.sttApiKeySaved')
-									: $t('manager.voice.sttApiKeyOptional')
-							"
-						/>
-					</label>
-					<label class="vt-row">
-						<input
-							v-model="sttDraft.llm.allowRemote"
-							class="vt-llm-remote"
-							type="checkbox"
-						/>
-						<span>{{ $t('manager.voice.sttAllowRemote') }}</span>
-					</label>
+					<template v-if="!llmBuiltin">
+						<label class="vt-row">
+							<span>{{ $t('manager.voice.llmBaseUrl') }}</span>
+							<input
+								v-model="sttDraft.llm.baseUrl"
+								class="vt-llm-url"
+								type="url"
+								placeholder="http://127.0.0.1:11434/v1"
+							/>
+						</label>
+						<label class="vt-row">
+							<span>{{ $t('manager.voice.llmModel') }}</span>
+							<input
+								v-model="sttDraft.llm.model"
+								class="vt-llm-model"
+								type="text"
+								placeholder="qwen2.5:7b"
+							/>
+						</label>
+						<label class="vt-row">
+							<span>{{ $t('manager.voice.llmApiKey') }}</span>
+							<input
+								v-model="llmApiKeyInput"
+								class="vt-llm-key"
+								type="password"
+								autocomplete="off"
+								:placeholder="
+									sttStore.hasLlmApiKey
+										? $t('manager.voice.sttApiKeySaved')
+										: $t('manager.voice.sttApiKeyOptional')
+								"
+							/>
+						</label>
+						<label class="vt-row">
+							<input
+								v-model="sttDraft.llm.allowRemote"
+								class="vt-llm-remote"
+								type="checkbox"
+							/>
+							<span>{{ $t('manager.voice.sttAllowRemote') }}</span>
+						</label>
+					</template>
 					<label class="vt-row">
 						<input
 							v-model="sttDraft.llm.resolveCommands"
@@ -596,16 +604,19 @@
 
 <script lang="ts">
 	import { defineComponent } from 'vue';
+	import { isDesktopApp } from '../../utils/desktop';
 	import { copyText } from '../format';
 	import TalkV4Settings from './TalkV4Settings.vue';
 	import {
 		enumerateAudioInputs,
 		type AudioInputDeviceInfo,
 	} from '../stt/audioCapture';
+	import { localLlm } from '../stt/localLlm';
 	import { sttModels, sttSettings, type SttSettings } from '../stt/talkMode';
 	import { externalVoice, type ExternalSettings } from '../tts/externalVoice';
 	import { speaker } from '../tts/speaker';
 	import { voicePacks, type PackLang } from '../tts/voicePack';
+	import LocalLlmPanel from './LocalLlmPanel.vue';
 
 	const DEFAULT_TIMEOUT = 30;
 	const SILERO_CMD =
@@ -634,13 +645,15 @@
 
 	export default defineComponent({
 		name: 'ManagerVoiceTab',
-		components: { TalkV4Settings },
+		components: { TalkV4Settings, LocalLlmPanel },
 		data() {
 			return {
 				store: externalVoice,
 				draft: clone(externalVoice.settings),
 				sttStore: sttSettings,
 				sttModels,
+				localLlm,
+				llmMode: 'custom' as 'builtin' | 'custom',
 				sttDraft: clone(sttSettings.settings),
 				sttApiKeyInput: '',
 				llmApiKeyInput: '',
@@ -660,6 +673,16 @@
 			},
 			packs() {
 				return [voicePacks.en, voicePacks.ru].filter((p) => p.supported);
+			},
+			llmPanelShown(): boolean {
+				return isDesktopApp();
+			},
+			llmBuiltin(): boolean {
+				return (
+					this.llmPanelShown &&
+					this.localLlm.status.supported &&
+					this.llmMode === 'builtin'
+				);
 			},
 			sttPackList() {
 				return this.sttModels.items.filter((m) => m.supported);
@@ -693,6 +716,12 @@
 			},
 			'sttStore.settings'(next: SttSettings, prev: SttSettings) {
 				if (same(this.sttDraft, prev)) this.sttDraft = clone(next);
+			},
+			'sttDraft.llm.builtinModel': {
+				immediate: true,
+				handler(id: string) {
+					if (id) this.llmMode = 'builtin';
+				},
 			},
 		},
 		mounted() {
@@ -747,6 +776,7 @@
 					this.sttApiKeyInput = '';
 					this.llmApiKeyInput = '';
 				}
+				return ok;
 			},
 			async onClearSttApiKey() {
 				const ok = await this.sttStore.save(clone(this.sttDraft), '');

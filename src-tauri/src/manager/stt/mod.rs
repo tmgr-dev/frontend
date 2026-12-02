@@ -1,4 +1,5 @@
 pub mod cloud;
+pub mod llm_runtime;
 pub mod pack;
 
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux", all(target_os = "windows", target_arch = "x86_64"))), path = "engine_stub.rs")]
@@ -252,6 +253,8 @@ pub async fn manager_stt_settings_set<R: Runtime>(app: AppHandle<R>, input: SttS
       }
     }
     cloud::save_settings(&app, &validated)?;
+    let builtin = Some(validated.llm.builtin_model.as_str()).filter(|m| validated.llm.enabled && !m.is_empty());
+    llm_runtime::apply_voice_llm_target(&app, builtin);
     let has_api_key = if validated.cloud.base_url.is_empty() {
       false
     } else {
@@ -279,7 +282,8 @@ pub async fn manager_stt_llm_chat<R: Runtime>(
     let app = app.clone();
     move || -> Result<_, String> {
       let settings = cloud::load_settings(&app)?;
-      let api_key = if settings.llm.base_url.is_empty() {
+      let builtin = settings.llm.enabled && !settings.llm.builtin_model.is_empty();
+      let api_key = if builtin || settings.llm.base_url.is_empty() {
         None
       } else {
         cloud::get_llm_api_key_for_base(&settings.llm.base_url)?
@@ -289,6 +293,16 @@ pub async fn manager_stt_llm_chat<R: Runtime>(
   })
   .await
   .map_err(|e| e.to_string())??;
+  if settings.llm.enabled && !settings.llm.builtin_model.is_empty() {
+    let Some((base_url, key)) = llm_runtime::running_credentials(&app, &settings.llm.builtin_model) else {
+      llm_runtime::start_in_background_if_installed(&app, &settings.llm.builtin_model, true);
+      return Err("the built-in Voice LLM is not running yet".to_owned());
+    };
+    let mut llm = settings.llm.clone();
+    llm.base_url = base_url;
+    llm.allow_remote = false;
+    return cloud::llm_chat(&llm, Some(key), &system_prompt, &user_prompt, timeout_ms.unwrap_or(2500)).await;
+  }
   cloud::llm_chat(&settings.llm, api_key, &system_prompt, &user_prompt, timeout_ms.unwrap_or(2500)).await
 }
 

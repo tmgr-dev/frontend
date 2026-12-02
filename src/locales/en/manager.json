@@ -720,7 +720,41 @@
 		"sttCloudServers": "Compatible servers:",
 		"sttOnDeviceTitle": "On-device Whisper models (downloaded on demand)",
 		"sttDownloadModel": "Download ({size} MB)",
-		"sttRemoveModel": "Delete"
+		"sttRemoveModel": "Delete",
+		"llmModeLabel": "Voice LLM source",
+		"llmModeBuiltin": "Built-in (on this Mac)",
+		"llmModeCustom": "Custom URL (Ollama, Spark, OpenAI)",
+		"llmUnsupported": "The built-in model is not available on this platform. Use a custom URL.",
+		"llmBuiltinNote": "Models are downloaded on demand (about 2 to 8 GB each). The first start also downloads the ~20 MB llama-server.",
+		"llmRecommended": "Recommended",
+		"llmRecommendedWhy": "Smallest of the set, fast to load, and strong at following instructions and returning JSON.",
+		"llmBadge": {
+			"fast": "Fast",
+			"balanced": "Balanced",
+			"quality": "Quality",
+			"custom": "Custom"
+		},
+		"llmSizeGb": "{size} GB",
+		"llmDownload": "Download",
+		"llmDownloading": "Downloading {percent}%",
+		"llmCancel": "Cancel",
+		"llmDelete": "Delete",
+		"llmUseModel": "Use {model}",
+		"llmOwnTitle": "Own .gguf model",
+		"llmFilePlaceholder": "Absolute path to a .gguf file",
+		"llmUseFile": "Use file",
+		"llmHfPlaceholder": "HuggingFace .gguf download URL",
+		"llmDownloadUrl": "Download",
+		"llmServer": "Server",
+		"llmStart": "Start",
+		"llmStop": "Stop",
+		"llmStatus": {
+			"running": "Running · {model}",
+			"starting": "Starting…",
+			"stopped": "Stopped",
+			"error": "Error"
+		},
+		"llmServerDownloading": "Downloading llama-server… {percent}%"
 	},
 	"talk": {
 		"hudTitle": "Voice Control",

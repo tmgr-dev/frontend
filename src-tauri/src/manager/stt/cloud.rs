@@ -43,6 +43,7 @@ pub struct VoiceLlmSettings {
   pub allow_remote: bool,
   pub resolve_commands: bool,
   pub polish_dictation: bool,
+  pub builtin_model: String,
 }
 
 impl Default for VoiceLlmSettings {
@@ -54,6 +55,7 @@ impl Default for VoiceLlmSettings {
       allow_remote: false,
       resolve_commands: true,
       polish_dictation: true,
+      builtin_model: String::new(),
     }
   }
 }
@@ -236,6 +238,7 @@ pub fn validate(settings: &SttSettings) -> Result<SttSettings, String> {
   out.input_device_id = out.input_device_id.trim().chars().take(256).collect();
   out.llm.base_url = out.llm.base_url.trim().to_owned();
   out.llm.model = out.llm.model.trim().to_owned();
+  out.llm.builtin_model = out.llm.builtin_model.trim().chars().take(512).collect();
   if out.llm.model.is_empty() {
     out.llm.model = "qwen2.5:7b".to_owned();
   }
@@ -262,7 +265,7 @@ pub fn validate(settings: &SttSettings) -> Result<SttSettings, String> {
   if !out.cloud.base_url.is_empty() {
     parse_cloud_base(&out.cloud.base_url, out.cloud.allow_remote)?;
   }
-  if out.llm.enabled && out.llm.base_url.is_empty() {
+  if out.llm.enabled && out.llm.base_url.is_empty() && out.llm.builtin_model.is_empty() {
     return Err("enter the Voice LLM server address".to_owned());
   }
   if !out.llm.base_url.is_empty() {
@@ -786,5 +789,33 @@ mod tests {
     bad.llm.enabled = true;
     bad.llm.base_url = String::new();
     assert!(validate(&bad).is_err());
+  }
+
+  #[test]
+  fn builtin_model_is_optional_and_never_fails_validation() {
+    let old_json = r#"{"llm":{"enabled":true,"baseUrl":"http://127.0.0.1:11434/v1","model":"m"}}"#;
+    let old: SttSettings = serde_json::from_str(old_json).unwrap();
+    assert_eq!(old.llm.builtin_model, "");
+    assert!(validate(&old).is_ok());
+
+    let mut s = SttSettings::default();
+    s.llm.enabled = true;
+    s.llm.builtin_model = "  custom:mine.gguf  ".to_owned();
+    let validated = validate(&s).unwrap();
+    assert_eq!(validated.llm.builtin_model, "custom:mine.gguf");
+    assert!(validated.llm.base_url.is_empty());
+
+    s.llm.builtin_model = "x".repeat(600);
+    assert_eq!(validate(&s).unwrap().llm.builtin_model.chars().count(), 512);
+
+    let json = serde_json::to_string(&validated).unwrap();
+    assert!(json.contains("\"builtinModel\":\"custom:mine.gguf\""));
+    let decoded: SttSettings = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded.llm.builtin_model, "custom:mine.gguf");
+  }
+
+  #[test]
+  fn builtin_endpoint_passes_llm_chat_address_rules() {
+    assert!(chat_completions_endpoint("http://127.0.0.1:54321/v1", false).is_ok());
   }
 }
