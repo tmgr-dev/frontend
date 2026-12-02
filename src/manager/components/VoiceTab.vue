@@ -298,6 +298,15 @@
 					:placeholder="$t('manager.voice.sttSleepPhrasesPlaceholder')"
 				/>
 			</label>
+			<label class="vt-row">
+				<span>{{ $t('manager.voice.sttSendPhrases') }}</span>
+				<input
+					v-model="sttDraft.sendPhrases"
+					class="vt-stt-send-phrases"
+					type="text"
+					:placeholder="$t('manager.voice.sttSendPhrasesPlaceholder')"
+				/>
+			</label>
 			<p class="hint vt-stt-wake-hint">
 				{{ $t('manager.voice.sttWakeSleepHint') }}
 			</p>
@@ -396,6 +405,76 @@
 					</a>
 				</p>
 			</template>
+			<div class="vt-llm-section">
+				<h5>{{ $t('manager.voice.llmTitle') }}</h5>
+				<p class="hint">{{ $t('manager.voice.llmHint') }}</p>
+				<label class="vt-row">
+					<input
+						v-model="sttDraft.llm.enabled"
+						class="vt-llm-enabled"
+						type="checkbox"
+					/>
+					<span>{{ $t('manager.voice.llmEnable') }}</span>
+				</label>
+				<template v-if="sttDraft.llm.enabled">
+					<label class="vt-row">
+						<span>{{ $t('manager.voice.llmBaseUrl') }}</span>
+						<input
+							v-model="sttDraft.llm.baseUrl"
+							class="vt-llm-url"
+							type="url"
+							placeholder="http://127.0.0.1:11434/v1"
+						/>
+					</label>
+					<label class="vt-row">
+						<span>{{ $t('manager.voice.llmModel') }}</span>
+						<input
+							v-model="sttDraft.llm.model"
+							class="vt-llm-model"
+							type="text"
+							placeholder="qwen2.5:7b"
+						/>
+					</label>
+					<label class="vt-row">
+						<span>{{ $t('manager.voice.llmApiKey') }}</span>
+						<input
+							v-model="llmApiKeyInput"
+							class="vt-llm-key"
+							type="password"
+							autocomplete="off"
+							:placeholder="
+								sttStore.hasLlmApiKey
+									? $t('manager.voice.sttApiKeySaved')
+									: $t('manager.voice.sttApiKeyOptional')
+							"
+						/>
+					</label>
+					<label class="vt-row">
+						<input
+							v-model="sttDraft.llm.allowRemote"
+							class="vt-llm-remote"
+							type="checkbox"
+						/>
+						<span>{{ $t('manager.voice.sttAllowRemote') }}</span>
+					</label>
+					<label class="vt-row">
+						<input
+							v-model="sttDraft.llm.resolveCommands"
+							class="vt-llm-resolve"
+							type="checkbox"
+						/>
+						<span>{{ $t('manager.voice.llmResolveCommands') }}</span>
+					</label>
+					<label class="vt-row">
+						<input
+							v-model="sttDraft.llm.polishDictation"
+							class="vt-llm-polish"
+							type="checkbox"
+						/>
+						<span>{{ $t('manager.voice.llmPolishDictation') }}</span>
+					</label>
+				</template>
+			</div>
 			<div class="vt-actions">
 				<button
 					type="button"
@@ -415,6 +494,15 @@
 					@click="onClearSttApiKey"
 				>
 					{{ $t('manager.voice.sttClearApiKey') }}
+				</button>
+				<button
+					v-if="sttDraft.llm.enabled && sttStore.hasLlmApiKey"
+					type="button"
+					class="btn sm vt-llm-clear-key"
+					:disabled="sttStore.saving"
+					@click="onClearLlmApiKey"
+				>
+					{{ $t('manager.voice.llmClearApiKey') }}
 				</button>
 			</div>
 			<p v-if="sttStore.saveError" class="mgr-error" role="alert">
@@ -515,6 +603,7 @@
 				sttModels,
 				sttDraft: clone(sttSettings.settings),
 				sttApiKeyInput: '',
+				llmApiKeyInput: '',
 				hint: false,
 				sileroCommand: SILERO_CMD,
 				sileroCopied: false,
@@ -572,13 +661,16 @@
 		methods: {
 			async onSaveStt() {
 				const key = this.sttApiKeyInput.trim();
+				const llmKey = this.llmApiKeyInput.trim();
 				const ok = await this.sttStore.save(
 					clone(this.sttDraft),
 					key ? key : undefined,
+					llmKey ? llmKey : undefined,
 				);
 				if (ok) {
 					this.sttDraft = clone(this.sttStore.settings);
 					this.sttApiKeyInput = '';
+					this.llmApiKeyInput = '';
 				}
 			},
 			async onClearSttApiKey() {
@@ -586,6 +678,17 @@
 				if (ok) {
 					this.sttDraft = clone(this.sttStore.settings);
 					this.sttApiKeyInput = '';
+				}
+			},
+			async onClearLlmApiKey() {
+				const ok = await this.sttStore.save(
+					clone(this.sttDraft),
+					undefined,
+					'',
+				);
+				if (ok) {
+					this.sttDraft = clone(this.sttStore.settings);
+					this.llmApiKeyInput = '';
 				}
 			},
 			languageName(lang: PackLang): string {

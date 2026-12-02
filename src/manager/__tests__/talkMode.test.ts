@@ -345,4 +345,205 @@ describe('talkMode state machine & audio helpers', () => {
 		expect(talkMode.state.muted).toBe(false);
 		expect(talkMode.state.badge).toBe('standby');
 	});
+
+	it('routes expanded send Whisper-drift and clear-draft variants', async () => {
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+
+		for (const phrase of ['управить', 'попрать', 'i pray', 'appraise']) {
+			env.host.setDraftText('hello');
+			await talkMode.processTranscriptForTest(phrase, 'room-1');
+			expect(env.calls).toContain('send:room-1:hello');
+		}
+
+		for (const phrase of [
+			'очистить инпут',
+			'очистить поле ввода',
+			'clear input',
+		]) {
+			env.host.setDraftText('draft text');
+			await talkMode.processTranscriptForTest(phrase, 'room-1');
+			expect(env.getDraft()).toBe('');
+		}
+	});
+
+	it('supports custom send phrases and persists them via sttSettings', async () => {
+		const mockedInvoke = invoke as jest.Mock;
+		const nextSettings = {
+			...defaultSttSettings(),
+			sendPhrases: 'пуляй, fire away',
+		};
+		mockedInvoke.mockResolvedValueOnce({
+			...nextSettings,
+			hasApiKey: false,
+			hasLlmApiKey: false,
+		});
+		const saved = await sttSettings.save(nextSettings);
+		expect(saved).toBe(true);
+		expect(sttSettings.settings.sendPhrases).toBe('пуляй, fire away');
+
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+		env.host.setDraftText('ship it');
+
+		await talkMode.processTranscriptForTest('пуляй', 'room-1');
+		expect(env.calls).toContain('send:room-1:ship it');
+	});
+
+	it('does not call Tier-2 LLM when disabled by default', async () => {
+		const mockedInvoke = invoke as jest.Mock;
+		mockedInvoke.mockClear();
+		sttSettings.settings.llm.enabled = false;
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+
+		await talkMode.processTranscriptForTest('просто текст', 'room-1');
+		expect(mockedInvoke).not.toHaveBeenCalledWith(
+			'manager_stt_llm_chat',
+			expect.anything(),
+		);
+		expect(env.getDraft()).toBe('просто текст');
+	});
+
+	it('resolves ambiguous commands and room-not-found via Tier-2 LLM and fails open on errors', async () => {
+		const mockedInvoke = invoke as jest.Mock;
+		sttSettings.settings.llm = {
+			enabled: true,
+			baseUrl: 'http://127.0.0.1:11434/v1',
+			model: 'qwen2.5:7b',
+			allowRemote: false,
+			resolveCommands: true,
+			polishDictation: true,
+		};
+
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+
+		mockedInvoke.mockImplementation(async (cmd: string) => {
+			if (cmd === 'manager_stt_llm_chat') {
+				return '{"kind":"switch-room","roomKey":"room-2"}';
+			}
+			return undefined;
+		});
+		await talkMode.processTranscriptForTest(
+			'открой бекенд пожалуйста',
+			'room-1',
+		);
+		expect(env.calls).toContain('select:room-2');
+
+		mockedInvoke.mockImplementation(async (cmd: string) => {
+			if (cmd === 'manager_stt_llm_chat') {
+				throw new Error('500 Internal Server Error');
+			}
+			return undefined;
+		});
+		await talkMode.processTranscriptForTest('обычная короткая фраза', 'room-2');
+		expect(env.getDraft()).toBe('обычная короткая фраза');
+
+		mockedInvoke.mockImplementation(async (cmd: string) => {
+			if (cmd === 'manager_stt_llm_chat') {
+				return 'not valid json';
+			}
+			return undefined;
+		});
+		await talkMode.processTranscriptForTest('ещё фраза', 'room-2');
+		expect(env.getDraft()).toBe('обычная короткая фраза ещё фраза');
+	});
+
+	it('polishes dictated text via voice command and fails open on error', async () => {
+		const mockedInvoke = invoke as jest.Mock;
+		sttSettings.settings.llm = {
+			enabled: true,
+			baseUrl: 'http://127.0.0.1:11434/v1',
+			model: 'qwen2.5:7b',
+			allowRemote: false,
+			resolveCommands: true,
+			polishDictation: true,
+		};
+
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+		env.host.setDraftText('ну типа запусти git status пожалуйста');
+
+		mockedInvoke.mockImplementation(async (cmd: string) => {
+			if (cmd === 'manager_stt_llm_chat') {
+				return 'Запусти `git status`, пожалуйста.';
+			}
+			return undefined;
+		});
+		await talkMode.processTranscriptForTest('отредактируй', 'room-1');
+		expect(env.getDraft()).toBe('Запусти `git status`, пожалуйста.');
+
+		mockedInvoke.mockImplementation(async (cmd: string) => {
+			if (cmd === 'manager_stt_llm_chat') {
+				throw new Error('timeout');
+			}
+			return undefined;
+		});
+		await talkMode.processTranscriptForTest('polish', 'room-1');
+		expect(env.getDraft()).toBe('Запусти `git status`, пожалуйста.');
+	});
+
+	it('supports targeted delete-last-sentence, delete-last-paragraph, and Russian chat switching', async () => {
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+
+		env.host.setDraftText('First sentence. Second sentence.');
+		await talkMode.processTranscriptForTest(
+			'удали последнее предложение',
+			'room-1',
+		);
+		expect(env.getDraft()).toBe('First sentence.');
+
+		env.host.setDraftText('First paragraph.\nSecond paragraph.');
+		await talkMode.processTranscriptForTest('delete last paragraph', 'room-1');
+		expect(env.getDraft()).toBe('First paragraph.');
+
+		await talkMode.processTranscriptForTest('удали все в инпуте', 'room-1');
+		expect(env.getDraft()).toBe('');
+
+		for (const phrase of [
+			'покажи чат backend',
+			'перейди к чату backend',
+			'открой чат backend',
+		]) {
+			await talkMode.processTranscriptForTest(phrase, 'room-1');
+			expect(env.calls).toContain('select:room-2');
+		}
+	});
+
+	it('blocks hands-free dictation & commands when unfocused and restores listening/standby on focus', async () => {
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+		talkMode.state.standby = false;
+		talkMode.setWindowFocused(true);
+
+		talkMode.setWindowFocused(false);
+		expect(talkMode.state.badge).toBe('unfocused');
+
+		await talkMode.processTranscriptForTest(
+			'не должно попасть в инпут',
+			'room-1',
+		);
+		await talkMode.processTranscriptForTest('отправь', 'room-1');
+		expect(env.getDraft()).toBe('');
+		expect(env.calls).toEqual([]);
+
+		talkMode.setWindowFocused(true);
+		expect(talkMode.state.badge).toBe('listening');
+
+		talkMode.enterStandby();
+		expect(talkMode.state.badge).toBe('standby');
+		talkMode.setWindowFocused(false);
+		expect(talkMode.state.badge).toBe('unfocused');
+		talkMode.setWindowFocused(true);
+		expect(talkMode.state.badge).toBe('standby');
+	});
 });

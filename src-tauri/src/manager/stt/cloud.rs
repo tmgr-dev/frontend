@@ -36,6 +36,30 @@ impl Default for CloudSettings {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+pub struct VoiceLlmSettings {
+  pub enabled: bool,
+  pub base_url: String,
+  pub model: String,
+  pub allow_remote: bool,
+  pub resolve_commands: bool,
+  pub polish_dictation: bool,
+}
+
+impl Default for VoiceLlmSettings {
+  fn default() -> Self {
+    Self {
+      enabled: false,
+      base_url: String::new(),
+      model: "qwen2.5:7b".to_owned(),
+      allow_remote: false,
+      resolve_commands: true,
+      polish_dictation: true,
+    }
+  }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct SttSettings {
   pub engine: String,
   pub local_model: String,
@@ -46,7 +70,9 @@ pub struct SttSettings {
   pub ptt_hotkey: String,
   pub wake_phrases: String,
   pub sleep_phrases: String,
+  pub send_phrases: String,
   pub cloud: CloudSettings,
+  pub llm: VoiceLlmSettings,
 }
 
 impl Default for SttSettings {
@@ -61,7 +87,9 @@ impl Default for SttSettings {
       ptt_hotkey: "Alt+Space".to_owned(),
       wake_phrases: String::new(),
       sleep_phrases: String::new(),
+      send_phrases: String::new(),
       cloud: CloudSettings::default(),
+      llm: VoiceLlmSettings::default(),
     }
   }
 }
@@ -72,6 +100,7 @@ pub struct SttSettingsView {
   #[serde(flatten)]
   pub settings: SttSettings,
   pub has_api_key: bool,
+  pub has_llm_api_key: bool,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +111,8 @@ pub struct SttSettingsInput {
   /// `None` keeps existing key; `Some("")` deletes key; `Some(k)` stores key for this origin.
   #[serde(default)]
   pub api_key: Option<String>,
+  #[serde(default)]
+  pub llm_api_key: Option<String>,
 }
 
 fn is_loopback(url: &Url) -> bool {
@@ -163,6 +194,15 @@ pub fn parse_cloud_base(base: &str, allow_remote: bool) -> Result<Url, String> {
   Ok(url)
 }
 
+pub fn chat_completions_endpoint(base: &str, allow_remote: bool) -> Result<Url, String> {
+  let mut url = parse_cloud_base(base, allow_remote)?;
+  let trimmed = url.path().trim_end_matches('/');
+  let suffix = if trimmed.ends_with("/v1") { "chat/completions" } else { "v1/chat/completions" };
+  let new_path = if trimmed.is_empty() { "/".to_owned() } else { format!("{trimmed}/") };
+  url.set_path(&new_path);
+  url.join(suffix).map_err(|e| e.to_string())
+}
+
 pub fn transcriptions_endpoint(base: &str, allow_remote: bool) -> Result<Url, String> {
   let mut url = parse_cloud_base(base, allow_remote)?;
   let trimmed = url.path().trim_end_matches('/');
@@ -185,6 +225,12 @@ pub fn validate(settings: &SttSettings) -> Result<SttSettings, String> {
   out.cloud.model = out.cloud.model.trim().to_owned();
   out.wake_phrases = out.wake_phrases.trim().chars().take(500).collect();
   out.sleep_phrases = out.sleep_phrases.trim().chars().take(500).collect();
+  out.send_phrases = out.send_phrases.trim().chars().take(500).collect();
+  out.llm.base_url = out.llm.base_url.trim().to_owned();
+  out.llm.model = out.llm.model.trim().to_owned();
+  if out.llm.model.is_empty() {
+    out.llm.model = "qwen2.5:7b".to_owned();
+  }
   if out.cloud.model.is_empty() {
     out.cloud.model = "whisper-1".to_owned();
   }
@@ -207,6 +253,12 @@ pub fn validate(settings: &SttSettings) -> Result<SttSettings, String> {
   }
   if !out.cloud.base_url.is_empty() {
     parse_cloud_base(&out.cloud.base_url, out.cloud.allow_remote)?;
+  }
+  if out.llm.enabled && out.llm.base_url.is_empty() {
+    return Err("enter the Voice LLM server address".to_owned());
+  }
+  if !out.llm.base_url.is_empty() {
+    parse_cloud_base(&out.llm.base_url, out.llm.allow_remote)?;
   }
   Ok(out)
 }
@@ -248,6 +300,33 @@ pub fn save_settings<R: Runtime>(app: &AppHandle<R>, settings: &SttSettings) -> 
 
 fn keyring_account(origin: &str) -> String {
   format!("key:{origin}")
+}
+
+pub fn get_llm_api_key_for_base(base_url: &str) -> Result<Option<Zeroizing<String>>, String> {
+  let origin = canonical_origin(base_url).ok_or_else(|| "invalid Voice LLM server address".to_owned())?;
+  let account = format!("llm:{origin}");
+  let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &account).map_err(|e| e.to_string())?;
+  match entry.get_password() {
+    Ok(v) if v.is_empty() => Ok(None),
+    Ok(v) => Ok(Some(Zeroizing::new(v))),
+    Err(keyring::Error::NoEntry) => Ok(None),
+    Err(e) => Err(e.to_string()),
+  }
+}
+
+pub fn set_llm_api_key_for_base(base_url: &str, key: &str) -> Result<(), String> {
+  let origin = canonical_origin(base_url).ok_or_else(|| "invalid Voice LLM server address".to_owned())?;
+  let account = format!("llm:{origin}");
+  let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &account).map_err(|e| e.to_string())?;
+  let trimmed = key.trim();
+  if trimmed.is_empty() {
+    match entry.delete_credential() {
+      Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+      Err(e) => Err(e.to_string()),
+    }
+  } else {
+    entry.set_password(trimmed).map_err(|e| e.to_string())
+  }
 }
 
 pub fn get_api_key_for_base(base_url: &str) -> Result<Option<Zeroizing<String>>, String> {
@@ -373,12 +452,24 @@ fn validate_resolved_addrs(addrs: &[SocketAddr], allow_remote: bool, https: bool
   Ok(out)
 }
 
+#[cfg(test)]
 pub async fn transcribe_cloud(
   settings: &CloudSettings,
   api_key: Option<Zeroizing<String>>,
   sample_rate: u32,
   samples_i16: &[i16],
   lang: LangMode,
+) -> Result<String, String> {
+  transcribe_cloud_with_prompt(settings, api_key, sample_rate, samples_i16, lang, None).await
+}
+
+pub async fn transcribe_cloud_with_prompt(
+  settings: &CloudSettings,
+  api_key: Option<Zeroizing<String>>,
+  sample_rate: u32,
+  samples_i16: &[i16],
+  lang: LangMode,
+  extra_prompt: Option<&str>,
 ) -> Result<String, String> {
   if rustls::crypto::CryptoProvider::get_default().is_none() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -399,7 +490,17 @@ pub async fn transcribe_cloud(
     LangMode::Ru => Some("ru"),
     LangMode::En => Some("en"),
   };
-  let body = build_multipart(&wav, &settings.model, lang_opt, TECH_PROMPT, &boundary);
+  let combined_prompt = match extra_prompt.map(str::trim).filter(|p| !p.is_empty()) {
+    Some(extra) => {
+      let mut s = format!("{extra}, {TECH_PROMPT}");
+      if s.chars().count() > 240 {
+        s = s.chars().take(240).collect();
+      }
+      s
+    }
+    None => TECH_PROMPT.to_owned(),
+  };
+  let body = build_multipart(&wav, &settings.model, lang_opt, &combined_prompt, &boundary);
   let client = reqwest::Client::builder()
     .connect_timeout(Duration::from_secs(10))
     .timeout(HTTP_TIMEOUT)
@@ -437,6 +538,107 @@ pub async fn transcribe_cloud(
     return Ok(plain);
   }
   Err("transcription server returned an empty response".to_owned())
+}
+
+#[derive(Serialize)]
+struct LlmChatMessage<'a> {
+  role: &'a str,
+  content: &'a str,
+}
+
+#[derive(Serialize)]
+struct LlmChatRequest<'a> {
+  model: &'a str,
+  messages: [LlmChatMessage<'a>; 2],
+  temperature: f32,
+  max_tokens: u32,
+}
+
+#[derive(Deserialize)]
+struct LlmChatResponse {
+  choices: Vec<LlmChatChoice>,
+}
+
+#[derive(Deserialize)]
+struct LlmChatChoice {
+  message: LlmChatChoiceMessage,
+  #[serde(default)]
+  finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LlmChatChoiceMessage {
+  content: Option<String>,
+}
+
+pub async fn llm_chat(
+  settings: &VoiceLlmSettings,
+  api_key: Option<Zeroizing<String>>,
+  system_prompt: &str,
+  user_prompt: &str,
+  timeout_ms: u64,
+) -> Result<String, String> {
+  if !settings.enabled {
+    return Err("Voice LLM is disabled".to_owned());
+  }
+  if rustls::crypto::CryptoProvider::get_default().is_none() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+  }
+  let endpoint = chat_completions_endpoint(&settings.base_url, settings.allow_remote)?;
+  let host_str = endpoint.host_str().ok_or_else(|| "the server address has no host".to_owned())?;
+  let port = endpoint.port_or_known_default().ok_or_else(|| "the server address has no port".to_owned())?;
+  let timeout = Duration::from_millis(timeout_ms.clamp(500, 10_000));
+  let resolved: Vec<SocketAddr> = tokio::time::timeout(timeout, tokio::net::lookup_host((host_str, port)))
+    .await
+    .map_err(|_| "Voice LLM DNS lookup timed out".to_owned())?
+    .map_err(|e| format!("could not resolve Voice LLM server host: {e}"))?
+    .collect();
+  let pinned_addrs = validate_resolved_addrs(&resolved, settings.allow_remote, endpoint.scheme() == "https")?;
+  let client = reqwest::Client::builder()
+    .connect_timeout(Duration::from_secs(5))
+    .timeout(timeout)
+    .redirect(reqwest::redirect::Policy::none())
+    .resolve_to_addrs(host_str, &pinned_addrs)
+    .user_agent("TMGR-desktop-stt")
+    .build()
+    .map_err(|e| e.to_string())?;
+  let payload = LlmChatRequest {
+    model: &settings.model,
+    messages: [
+      LlmChatMessage { role: "system", content: system_prompt },
+      LlmChatMessage { role: "user", content: user_prompt },
+    ],
+    temperature: 0.0,
+    max_tokens: 1024,
+  };
+  let body_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+  let mut req = client
+    .post(endpoint)
+    .header(reqwest::header::CONTENT_TYPE, "application/json")
+    .body(body_bytes);
+  if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
+    req = req.bearer_auth(key.trim());
+  }
+  let resp = req.send().await.map_err(|e| format!("Voice LLM request failed: {e}"))?;
+  if !resp.status().is_success() {
+    let status = resp.status();
+    return Err(format!("Voice LLM server returned {status}"));
+  }
+  let bytes = read_bounded(resp).await?;
+  let parsed: LlmChatResponse = serde_json::from_slice(&bytes).map_err(|e| format!("invalid Voice LLM JSON: {e}"))?;
+  let choice = parsed
+    .choices
+    .into_iter()
+    .next()
+    .ok_or_else(|| "Voice LLM returned empty choices".to_owned())?;
+  if choice.finish_reason.as_deref() == Some("length") {
+    return Err("Voice LLM response was truncated".to_owned());
+  }
+  let content = choice
+    .message
+    .content
+    .ok_or_else(|| "Voice LLM returned empty message".to_owned())?;
+  Ok(content.trim().to_owned())
 }
 
 #[cfg(test)]
@@ -545,5 +747,36 @@ mod tests {
     };
     let text = transcribe_cloud(&settings, None, 16000, &[0i16; 320], LangMode::Auto).await.unwrap();
     assert_eq!(text, "привет git status");
+  }
+
+  #[test]
+  fn stt_settings_round_trip_and_validation() {
+    let mut s = SttSettings::default();
+    assert!(!s.llm.enabled);
+    assert_eq!(s.llm.model, "qwen2.5:7b");
+    assert_eq!(s.send_phrases, "");
+
+    s.send_phrases = "  fire, go ahead  ".to_owned();
+    s.llm.enabled = true;
+    s.llm.base_url = "http://127.0.0.1:11434/v1".to_owned();
+    s.llm.model = "  ".to_owned();
+    s.llm.resolve_commands = true;
+    s.llm.polish_dictation = false;
+
+    let validated = validate(&s).unwrap();
+    assert_eq!(validated.send_phrases, "fire, go ahead");
+    assert_eq!(validated.llm.model, "qwen2.5:7b");
+
+    let json = serde_json::to_string(&validated).unwrap();
+    let decoded: SttSettings = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded.send_phrases, "fire, go ahead");
+    assert!(decoded.llm.enabled);
+    assert_eq!(decoded.llm.base_url, "http://127.0.0.1:11434/v1");
+    assert!(!decoded.llm.polish_dictation);
+
+    let mut bad = SttSettings::default();
+    bad.llm.enabled = true;
+    bad.llm.base_url = String::new();
+    assert!(validate(&bad).is_err());
   }
 }

@@ -11,6 +11,13 @@ import {
 	type VoiceCommand,
 } from './commandRouter';
 import { playTalkCue } from './talkCue';
+import {
+	defaultVoiceLlmSettings,
+	looksShortOrCommandLike,
+	polishDictatedText,
+	resolveAmbiguousCommand,
+	type VoiceLlmSettings,
+} from './voiceLlm';
 
 export type SttEngineKind = 'local' | 'cloud';
 export type SttModelId = 'tiny' | 'base' | 'small' | 'medium' | 'turbo';
@@ -22,6 +29,7 @@ export type TalkBadge =
 	| 'idle'
 	| 'listening'
 	| 'standby'
+	| 'unfocused'
 	| 'dictation'
 	| 'command'
 	| 'transcribing'
@@ -46,11 +54,14 @@ export interface SttSettings {
 	pttHotkey: PttHotkey;
 	wakePhrases: string;
 	sleepPhrases: string;
+	sendPhrases: string;
 	cloud: CloudSttSettings;
+	llm: VoiceLlmSettings;
 }
 
 export interface SttSettingsView extends SttSettings {
 	hasApiKey: boolean;
+	hasLlmApiKey: boolean;
 }
 
 export interface SttModelInfo {
@@ -116,17 +127,20 @@ export const defaultSttSettings = (): SttSettings => ({
 	pttHotkey: 'Alt+Space',
 	wakePhrases: '',
 	sleepPhrases: '',
+	sendPhrases: '',
 	cloud: {
 		baseUrl: '',
 		model: 'whisper-1',
 		allowRemote: false,
 	},
+	llm: defaultVoiceLlmSettings(),
 });
 
 const createSttSettingsStore = () => {
 	const store = reactive({
 		settings: defaultSttSettings(),
 		hasApiKey: false,
+		hasLlmApiKey: false,
 		loaded: false,
 		saving: false,
 		saveError: null as string | null,
@@ -140,13 +154,20 @@ const createSttSettingsStore = () => {
 				store.loaded = true;
 			}
 		},
-		async save(next: SttSettings, apiKey?: string | null): Promise<boolean> {
+		async save(
+			next: SttSettings,
+			apiKey?: string | null,
+			llmApiKey?: string | null,
+		): Promise<boolean> {
 			store.saving = true;
 			store.saveError = null;
 			try {
 				const payload: Record<string, unknown> = { ...next };
 				if (apiKey !== undefined && apiKey !== null) {
 					payload.apiKey = apiKey;
+				}
+				if (llmApiKey !== undefined && llmApiKey !== null) {
+					payload.llmApiKey = llmApiKey;
 				}
 				const view = await invoke<SttSettingsView>('manager_stt_settings_set', {
 					input: payload,
@@ -163,17 +184,20 @@ const createSttSettingsStore = () => {
 	});
 
 	const applyView = (view: SttSettingsView): void => {
-		const { hasApiKey, ...rest } = view;
+		const { hasApiKey, hasLlmApiKey, ...rest } = view;
 		const defaults = defaultSttSettings();
 		store.settings = {
 			...defaults,
 			...rest,
 			cloud: { ...defaults.cloud, ...(rest.cloud ?? {}) },
+			llm: { ...defaults.llm, ...(rest.llm ?? {}) },
 			wakePhrases: typeof rest.wakePhrases === 'string' ? rest.wakePhrases : '',
 			sleepPhrases:
 				typeof rest.sleepPhrases === 'string' ? rest.sleepPhrases : '',
+			sendPhrases: typeof rest.sendPhrases === 'string' ? rest.sendPhrases : '',
 		};
 		store.hasApiKey = hasApiKey;
+		store.hasLlmApiKey = Boolean(hasLlmApiKey);
 	};
 
 	return store;
@@ -294,6 +318,10 @@ const createTalkModeController = () => {
 		pttActive: false,
 		muted: false,
 		standby: false,
+		windowFocused:
+			typeof document !== 'undefined' && typeof document.hasFocus === 'function'
+				? document.hasFocus()
+				: true,
 		pausedByTts: false,
 		speaking: false,
 		transcribing: false,
@@ -357,6 +385,10 @@ const createTalkModeController = () => {
 		}
 		if (state.muted && !state.pttActive) {
 			state.badge = 'muted';
+			return;
+		}
+		if (!state.windowFocused && !state.pttActive) {
+			state.badge = 'unfocused';
 			return;
 		}
 		if (state.standby && !state.pttActive) {
@@ -615,6 +647,54 @@ const createTalkModeController = () => {
 				host.setDraftText('');
 				state.lastAction = 'clear-draft';
 				break;
+			case 'delete-last-sentence': {
+				cancelAutoSend();
+				const draft = host.getDraftText();
+				if (draft) {
+					undoStack.push(draft);
+					if (undoStack.length > 20) undoStack.shift();
+					host.setDraftText(trimLastSentence(draft));
+				}
+				state.lastAction = 'delete-last-sentence';
+				break;
+			}
+			case 'delete-last-paragraph': {
+				cancelAutoSend();
+				const draft = host.getDraftText();
+				if (draft) {
+					undoStack.push(draft);
+					if (undoStack.length > 20) undoStack.shift();
+					host.setDraftText(trimLastParagraph(draft));
+				}
+				state.lastAction = 'delete-last-paragraph';
+				break;
+			}
+			case 'polish-draft': {
+				cancelAutoSend();
+				const draft = host.getDraftText();
+				if (draft.trim()) {
+					const gen = sessionGen;
+					const rGen = roomGen;
+					const sGen = standbyGen;
+					const polished = await polishDictatedText(
+						draft,
+						sttSettings.settings.llm,
+					);
+					if (
+						gen !== sessionGen ||
+						rGen !== roomGen ||
+						sGen !== standbyGen ||
+						host.getDraftText() !== draft
+					) {
+						break;
+					}
+					undoStack.push(draft);
+					if (undoStack.length > 20) undoStack.shift();
+					host.setDraftText(polished);
+				}
+				state.lastAction = 'polish-draft';
+				break;
+			}
 			case 'rewrite':
 				cancelAutoSend();
 				if (host.getDraftText()) {
@@ -750,6 +830,7 @@ const createTalkModeController = () => {
 	): Promise<void> => {
 		const trimmed = text.trim();
 		if (!trimmed) return;
+		if (!state.windowFocused && !fromPtt) return;
 		if (state.standby && !fromPtt) {
 			const wake = matchWakePhrase(
 				trimmed,
@@ -762,28 +843,84 @@ const createTalkModeController = () => {
 				return;
 			}
 			state.lastTranscript = trimmed;
-			const cmd = routeVoiceInput(wake.remainder, {
-				rooms: host?.getRooms() ?? [],
+			const rooms = host?.getRooms() ?? [];
+			let cmd = routeVoiceInput(wake.remainder, {
+				rooms,
 				pendingConfirmation: null,
 				techNormalize: sttSettings.settings.techNormalize,
 				customSleepPhrases: parseCustomPhrases(
 					sttSettings.settings.sleepPhrases,
 				),
+				customSendPhrases: parseCustomPhrases(sttSettings.settings.sendPhrases),
 			});
+			if (
+				sttSettings.settings.llm.enabled &&
+				sttSettings.settings.llm.resolveCommands &&
+				(cmd.kind === 'room-not-found' ||
+					(cmd.kind === 'dictate' && looksShortOrCommandLike(cmd.text)))
+			) {
+				const gen = sessionGen;
+				const rGen = roomGen;
+				const sGen = standbyGen;
+				const resolved = await resolveAmbiguousCommand(
+					wake.remainder,
+					rooms,
+					sttSettings.settings.llm,
+				);
+				if (
+					gen !== sessionGen ||
+					rGen !== roomGen ||
+					sGen !== standbyGen ||
+					(!state.windowFocused && !fromPtt)
+				) {
+					return;
+				}
+				if (resolved) cmd = resolved;
+			}
 			await executeCommand(cmd, capturedRoomKey);
 			return;
 		}
 		state.lastTranscript = trimmed;
-		const cmd = routeVoiceInput(trimmed, {
-			rooms: host?.getRooms() ?? [],
+		const rooms = host?.getRooms() ?? [];
+		let cmd = routeVoiceInput(trimmed, {
+			rooms,
 			pendingConfirmation: state.pendingConfirmRoomKey ? 'stop-agent' : null,
 			techNormalize: sttSettings.settings.techNormalize,
 			customSleepPhrases: parseCustomPhrases(sttSettings.settings.sleepPhrases),
+			customSendPhrases: parseCustomPhrases(sttSettings.settings.sendPhrases),
 		});
+		if (
+			sttSettings.settings.llm.enabled &&
+			sttSettings.settings.llm.resolveCommands &&
+			(cmd.kind === 'room-not-found' ||
+				(cmd.kind === 'dictate' && looksShortOrCommandLike(cmd.text)))
+		) {
+			const gen = sessionGen;
+			const rGen = roomGen;
+			const sGen = standbyGen;
+			const resolved = await resolveAmbiguousCommand(
+				trimmed,
+				rooms,
+				sttSettings.settings.llm,
+			);
+			if (
+				gen !== sessionGen ||
+				rGen !== roomGen ||
+				sGen !== standbyGen ||
+				(!state.windowFocused && !fromPtt)
+			) {
+				return;
+			}
+			if (resolved) cmd = resolved;
+		}
 		await executeCommand(cmd, capturedRoomKey);
 	};
 
 	const enqueueSegment = (segment: CaptureSegment): void => {
+		if (!state.windowFocused && !state.pttActive) {
+			capture?.discardPending();
+			return;
+		}
 		if (segmentQueue.length >= 4) {
 			segmentQueue.shift();
 		}
@@ -821,6 +958,10 @@ const createTalkModeController = () => {
 							audioPcmB64: item.segment.pcm16Base64,
 							sampleRate: item.segment.sampleRate,
 							language: sttSettings.settings.language,
+							prompt: buildWhisperPrompt(
+								host?.getRooms() ?? [],
+								sttSettings.settings,
+							),
 						},
 					);
 					if (
@@ -1077,6 +1218,17 @@ const createTalkModeController = () => {
 		cancelStopAgent: clearPendingConfirm,
 		onRoomChanged,
 		onUserTyped,
+		setWindowFocused: (focused: boolean) => {
+			if (state.windowFocused === focused) return;
+			state.windowFocused = focused;
+			if (!focused && !state.pttActive) {
+				standbyGen += 1;
+				segmentQueue.length = 0;
+				capture?.discardPending();
+				cancelAutoSend();
+			}
+			refreshBadge();
+		},
 		processTranscriptForTest: async (
 			text: string,
 			capturedRoomKey: string | null = null,
@@ -1084,6 +1236,49 @@ const createTalkModeController = () => {
 			await handleTranscript(text, capturedRoomKey, false);
 		},
 	};
+};
+
+export const trimLastSentence = (text: string): string => {
+	const trimmed = text.trimEnd();
+	if (!trimmed) return '';
+	let lastIdx = -1;
+	for (const m of trimmed.matchAll(/(?<=[.!?…])\s+/gu)) {
+		if (typeof m.index === 'number') lastIdx = m.index;
+	}
+	if (lastIdx === -1) return '';
+	return trimmed.slice(0, lastIdx).trimEnd();
+};
+
+export const trimLastParagraph = (text: string): string => {
+	const trimmed = text.trimEnd();
+	if (!trimmed) return '';
+	const idx = trimmed.lastIndexOf('\n');
+	if (idx === -1) return '';
+	return trimmed.slice(0, idx).trimEnd();
+};
+
+export const buildWhisperPrompt = (
+	rooms: RoomMatchCandidate[],
+	settings: SttSettings,
+): string => {
+	const tokens: string[] = [];
+	for (const r of rooms.slice(0, 12)) {
+		if (r.title?.trim()) tokens.push(r.title.trim());
+	}
+	for (const p of parseCustomPhrases(settings.sendPhrases)) {
+		tokens.push(p);
+	}
+	for (const p of parseCustomPhrases(settings.wakePhrases)) {
+		tokens.push(p);
+	}
+	const unique = [...new Set(tokens)];
+	let out = '';
+	for (const t of unique) {
+		const next = out ? `${out}, ${t}` : t;
+		if (next.length > 200) break;
+		out = next;
+	}
+	return out;
 };
 
 export const talkMode = createTalkModeController();

@@ -311,6 +311,7 @@
 					idle: 'manager.talk.badgeIdle',
 					listening: 'manager.talk.badgeListening',
 					standby: 'manager.talk.badgeStandby',
+					unfocused: 'manager.talk.badgeUnfocused',
 					dictation: 'manager.talk.badgeDictation',
 					command: 'manager.talk.badgeCommand',
 					transcribing: 'manager.talk.badgeTranscribing',

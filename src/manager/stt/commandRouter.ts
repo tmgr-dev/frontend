@@ -27,6 +27,9 @@ export type VoiceCommand =
 	| { kind: 'combo-say'; roomKey: string; roomTitle: string; text: string }
 	| { kind: 'send' }
 	| { kind: 'clear-draft' }
+	| { kind: 'delete-last-sentence' }
+	| { kind: 'delete-last-paragraph' }
+	| { kind: 'polish-draft' }
 	| { kind: 'rewrite' }
 	| { kind: 'replace-draft'; from: string; to: string }
 	| { kind: 'undo-last' }
@@ -47,6 +50,7 @@ export interface RouteOptions {
 	pendingConfirmation?: 'stop-agent' | null;
 	techNormalize?: boolean;
 	customSleepPhrases?: string[];
+	customSendPhrases?: string[];
 }
 
 export interface WakeMatchResult {
@@ -387,6 +391,7 @@ const EXACT_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
 	[
 		new Set([
 			'следующий чат',
+			'следующий час',
 			'следующая комната',
 			'дальше',
 			'next chat',
@@ -428,6 +433,10 @@ const EXACT_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
 		new Set([
 			'отправь',
 			'отправить',
+			'отправлять',
+			'управить',
+			'оправить',
+			'попрать',
 			'поехали',
 			'отправляй',
 			'да отправляй',
@@ -440,6 +449,8 @@ const EXACT_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
 			'confirm',
 			'yes send',
 			'go ahead',
+			'i pray',
+			'appraise',
 		]),
 		'send',
 	],
@@ -449,10 +460,59 @@ const EXACT_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
 			'сотри',
 			'очисти черновик',
 			'сотри все',
+			'очистить инпут',
+			'очистить input',
+			'очисти инпут',
+			'очисти input',
+			'очистить поле ввода',
+			'очисти поле ввода',
+			'очистить поле',
+			'очистить поле вода',
+			'удали все в инпуте',
+			'удали всё в инпуте',
+			'удали все из инпута',
+			'удали всё из инпута',
+			'очисти все в инпуте',
 			'clear draft',
+			'clear input',
+			'clear field',
+			'clear text',
+			'clear all in input',
+			'delete all in input',
 			'clear',
 		]),
 		'clear-draft',
+	],
+	[
+		new Set([
+			'удали последнее предложение',
+			'удали последнее предложение в инпуте',
+			'убери последнее предложение',
+			'delete last sentence',
+			'remove last sentence',
+		]),
+		'delete-last-sentence',
+	],
+	[
+		new Set([
+			'удали последний абзац',
+			'удали последний абзац в инпуте',
+			'убери последний абзац',
+			'delete last paragraph',
+			'remove last paragraph',
+		]),
+		'delete-last-paragraph',
+	],
+	[
+		new Set([
+			'отредактируй',
+			'отредактируй текст',
+			'причеши',
+			'причеши текст',
+			'polish',
+			'polish text',
+		]),
+		'polish-draft',
 	],
 	[
 		new Set(['перепиши', 'начни заново', 'заново', 'start over', 'rewrite']),
@@ -538,6 +598,8 @@ const EXACT_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
 	[
 		new Set([
 			'пауза',
+			'pausa',
+			'pauza',
 			'подожди',
 			'не слушай',
 			'усни',
@@ -695,7 +757,7 @@ const REPLACE_PATTERNS: RegExp[] = [
 ];
 
 const SWITCH_PATTERNS: RegExp[] = [
-	/^(?:открой|переключи\s+на|переключись\s+на|переключи|перейди\s+в|перейди\s+на|перейди|зайди\s+в|зайди\s+на|давай\s+в)\s+(?:(?:пожалуйста|плиз)\s+)?(?:(?:чат|комнату|сессию)\s+)?(?:(?:с|в|на)\s+)?(.+)$/iu,
+	/^(?:открой|покажи|переключи\s+на|переключись\s+на|переключи|перейди\s+к|перейди\s+в|перейди\s+на|перейди|зайди\s+в|зайди\s+на|давай\s+в|к\s+чату)\s+(?:(?:пожалуйста|плиз)\s+)?(?:(?:чат|чату|комнату|сессию)\s+)?(?:(?:с|в|на|к)\s+)?(.+)$/iu,
 	/^(?:open|switch\s+to|switch|go\s+to)\s+(?:please\s+)?(?:(?:chat|room|session)\s+)?(?:(?:with|on|in)\s+)?(.+)$/iu,
 ];
 
@@ -716,6 +778,14 @@ export const routeVoiceInput = (
 		for (const phrase of options.customSleepPhrases) {
 			if (canonical(phrase) === norm) {
 				return { kind: 'sleep' };
+			}
+		}
+	}
+
+	if (options.customSendPhrases?.length) {
+		for (const phrase of options.customSendPhrases) {
+			if (canonical(phrase) === norm) {
+				return { kind: 'send' };
 			}
 		}
 	}
