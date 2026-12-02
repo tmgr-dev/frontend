@@ -1,3 +1,4 @@
+import { parsePromiseUtterance } from './promiseParser';
 import { normalizeTechTerms } from './techNormalize';
 
 export interface RoomMatchCandidate {
@@ -59,6 +60,17 @@ export type VoiceCommand =
 	| { kind: 'reply-to-fragment'; query: string }
 	| { kind: 'copy-message'; which: 'last' | 'previous'; plain: boolean }
 	| { kind: 'copy-code'; which: 'first' | 'last' | number }
+	| {
+			kind: 'promise-routine';
+			title: string;
+			date: string;
+			time: string;
+	  }
+	| { kind: 'numbers-show' }
+	| { kind: 'numbers-hide' }
+	| { kind: 'number-open'; n: number }
+	| { kind: 'number-reply'; n: number }
+	| { kind: 'number-copy'; n: number }
 	| { kind: 'dictate'; text: string }
 	| { kind: 'dictate-and-send'; text: string };
 
@@ -69,6 +81,8 @@ export interface RouteOptions {
 	techNormalize?: boolean;
 	customSleepPhrases?: string[];
 	customSendPhrases?: string[];
+	numbersActive?: boolean;
+	now?: Date;
 }
 
 export interface WakeMatchResult {
@@ -932,13 +946,86 @@ const COPY_CODE_PATTERNS: RegExp[] = [
 	/^copy(?:\s+the)?\s+(?:snippet|code block|code)\s+(?:number\s+)?(\S+)$/iu,
 ];
 
+const NUMBERS_SHOW = new Set([
+	'номера',
+	'покажи номера',
+	'включи номера',
+	'режим номеров',
+	'numbers',
+	'show numbers',
+	'number mode',
+]);
+const NUMBERS_HIDE = new Set([
+	'убери номера',
+	'скрой номера',
+	'выключи номера',
+	'hide numbers',
+	'numbers off',
+]);
+
+const NUMBER_WORDS = new Map<string, number>([
+	['один', 1],
+	['одна', 1],
+	['два', 2],
+	['две', 2],
+	['три', 3],
+	['четыре', 4],
+	['пять', 5],
+	['шесть', 6],
+	['семь', 7],
+	['восемь', 8],
+	['девять', 9],
+	['десять', 10],
+	['одиннадцать', 11],
+	['двенадцать', 12],
+	['тринадцать', 13],
+	['четырнадцать', 14],
+	['пятнадцать', 15],
+	['one', 1],
+	['two', 2],
+	['three', 3],
+	['four', 4],
+	['five', 5],
+	['six', 6],
+	['seven', 7],
+	['eight', 8],
+	['nine', 9],
+	['ten', 10],
+]);
+
+const NUMBER_COMMAND =
+	/^(открой|нажми|реплай|ответь на|скопируй|open|click|reply|reply to|copy)\s+(?:номер\s+|number\s+)?(\S+)$/iu;
+
+const numberCommand = (text: string): VoiceCommand | null => {
+	const m = NUMBER_COMMAND.exec(text);
+	if (!m) return null;
+	const token = canonical(m[2]);
+	const n = /^\d{1,3}$/.test(token) ? Number(token) : NUMBER_WORDS.get(token);
+	if (!n || n < 1) return null;
+	const verb = canonical(m[1]);
+	if (['открой', 'нажми', 'open', 'click'].includes(verb)) {
+		return { kind: 'number-open', n };
+	}
+	if (['реплай', 'ответь на', 'reply', 'reply to'].includes(verb)) {
+		return { kind: 'number-reply', n };
+	}
+	return { kind: 'number-copy', n };
+};
+
 const matchExtendedCommand = (
 	text: string,
 	techNormalize: boolean | undefined,
+	numbersActive: boolean | undefined,
 ): VoiceCommand | null => {
 	const plain = canonical(text);
 	for (const [phrases, kind] of PLAIN_COMMANDS) {
 		if (phrases.has(plain)) return { kind } as VoiceCommand;
+	}
+	if (NUMBERS_SHOW.has(plain)) return { kind: 'numbers-show' };
+	if (NUMBERS_HIDE.has(plain)) return { kind: 'numbers-hide' };
+	if (numbersActive) {
+		const numbered = numberCommand(text);
+		if (numbered) return numbered;
 	}
 
 	const afterWord =
@@ -1085,8 +1172,18 @@ export const routeVoiceInput = (
 	const extended = matchExtendedCommand(
 		stripPolite(cleaned),
 		options.techNormalize,
+		options.numbersActive,
 	);
 	if (extended) return extended;
+	const promise = parsePromiseUtterance(cleaned, options.now ?? new Date());
+	if (promise) {
+		return {
+			kind: 'promise-routine',
+			title: promise.title,
+			date: promise.date,
+			time: promise.time,
+		};
+	}
 	for (const re of REPLACE_PATTERNS) {
 		const m = re.exec(cleaned);
 		if (!m) continue;

@@ -136,6 +136,18 @@ export interface TalkActionHost {
 	getCopyCandidates?: () => CopyCandidate[];
 	copyToClipboard?: (text: string) => boolean | Promise<boolean>;
 	replyToFragment?: (query: string) => boolean;
+	createRoutine?: (input: {
+		title: string;
+		date: string;
+		time: string;
+	}) => Promise<boolean>;
+	showNumbers?: () => number;
+	hideNumbers?: () => void;
+	refreshNumbers?: () => void;
+	numberAction?: (
+		action: 'open' | 'reply' | 'copy',
+		n: number,
+	) => Promise<'ok' | 'missing' | 'unsupported'>;
 }
 
 const PROGRESS_EVENT = 'manager://stt-progress';
@@ -149,6 +161,7 @@ const SENT_BADGE_MS = 1600;
 const BAR_COUNT = 12;
 const NOTICE_MS = 2200;
 const RESCUE_MIN_WORDS = 5;
+const NUMBERS_REFRESH_MS = 450;
 const THUD_MIN_MS = 2000;
 const THUD_COOLDOWN_MS = 4000;
 const BARGE_IN_RMS = 0.05;
@@ -159,7 +172,8 @@ export type PendingActionKind =
 	| 'clear-draft'
 	| 'delete-last-paragraph'
 	| 'switch-room'
-	| 'open-artifacts';
+	| 'open-artifacts'
+	| 'create-routine';
 
 export const defaultSttSettings = (): SttSettings => ({
 	engine: 'local',
@@ -402,6 +416,7 @@ const createTalkModeController = () => {
 		helpOpen: false,
 		notice: '',
 		rescueText: '',
+		numbersActive: false,
 	});
 	let rescueRoomKey: string | null = null;
 	let voiceCaret: number | null = null;
@@ -804,6 +819,9 @@ const createTalkModeController = () => {
 		const currentRoomKey = host.getActiveRoomKey();
 		if (capturedRoomKey !== currentRoomKey) {
 			return;
+		}
+		if (state.numbersActive && cmd.kind.startsWith('scroll')) {
+			setTimeout(() => host?.refreshNumbers?.(), NUMBERS_REFRESH_MS);
 		}
 		if (cmd.kind !== 'dictate') {
 			state.badge = 'command';
@@ -1212,6 +1230,55 @@ const createTalkModeController = () => {
 				state.lastAction = cmd.kind;
 				break;
 			}
+			case 'promise-routine': {
+				cancelAutoSend();
+				const input = { title: cmd.title, date: cmd.date, time: cmd.time };
+				schedulePendingAction(
+					'create-routine',
+					`${cmd.title} - ${cmd.date} ${cmd.time}`,
+					async () => {
+						const ok = (await host?.createRoutine?.(input)) ?? false;
+						if (ok) showNotice('routineCreated');
+						else state.error = 'routine-failed';
+					},
+				);
+				state.lastAction = 'promise-routine';
+				break;
+			}
+			case 'numbers-show': {
+				cancelAutoSend();
+				const count = host.showNumbers?.() ?? 0;
+				state.numbersActive = count > 0;
+				if (count === 0) state.error = 'nothing-numbered';
+				state.lastAction = 'numbers-show';
+				break;
+			}
+			case 'numbers-hide':
+				cancelAutoSend();
+				host.hideNumbers?.();
+				state.numbersActive = false;
+				state.lastAction = 'numbers-hide';
+				break;
+			case 'number-open':
+			case 'number-reply':
+			case 'number-copy': {
+				cancelAutoSend();
+				const action =
+					cmd.kind === 'number-open'
+						? 'open'
+						: cmd.kind === 'number-reply'
+							? 'reply'
+							: 'copy';
+				const result = (await host.numberAction?.(action, cmd.n)) ?? 'missing';
+				if (result === 'ok') {
+					if (action === 'copy') showNotice('copied');
+					state.lastAction = cmd.kind;
+					host.refreshNumbers?.();
+				} else {
+					state.error = `number-not-found:${cmd.n}`;
+				}
+				break;
+			}
 			case 'sleep':
 				enterStandby();
 				break;
@@ -1309,6 +1376,7 @@ const createTalkModeController = () => {
 				rooms,
 				pendingConfirmation: null,
 				techNormalize: sttSettings.settings.techNormalize,
+				numbersActive: state.numbersActive,
 				customSleepPhrases: parseCustomPhrases(
 					sttSettings.settings.sleepPhrases,
 				),
@@ -1348,6 +1416,7 @@ const createTalkModeController = () => {
 			pendingConfirmation: state.pendingConfirmRoomKey ? 'stop-agent' : null,
 			pendingAction: state.pendingActionKind !== null,
 			techNormalize: sttSettings.settings.techNormalize,
+			numbersActive: state.numbersActive,
 			customSleepPhrases: parseCustomPhrases(sttSettings.settings.sleepPhrases),
 			customSendPhrases: parseCustomPhrases(sttSettings.settings.sendPhrases),
 		});
@@ -1560,6 +1629,8 @@ const createTalkModeController = () => {
 
 	const stop = (): void => {
 		sessionGen += 1;
+		host?.hideNumbers?.();
+		state.numbersActive = false;
 		if (noticeTimer) clearTimeout(noticeTimer);
 		noticeTimer = null;
 		state.notice = '';
@@ -1686,6 +1757,8 @@ const createTalkModeController = () => {
 		host?.stopAutoScroll?.();
 		undoStack = [];
 		clearRescue();
+		host?.hideNumbers?.();
+		state.numbersActive = false;
 	};
 
 	const onUserTyped = (): void => {

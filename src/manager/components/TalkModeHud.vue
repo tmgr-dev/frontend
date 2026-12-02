@@ -305,6 +305,8 @@
 						<li>{{ $t('manager.talk.helpCancel') }}</li>
 						<li>{{ $t('manager.talkV4.helpEdit') }}</li>
 						<li>{{ $t('manager.talkV4.helpCopy') }}</li>
+						<li>{{ $t('manager.talkV4.helpNumbers') }}</li>
+						<li>{{ $t('manager.talkV4.helpRoutine') }}</li>
 					</ul>
 				</div>
 				<div>
@@ -416,6 +418,9 @@
 						target: this.pendingActionTarget,
 					}),
 					'open-artifacts': this.$t('manager.talk.pendingActionOpenArtifacts'),
+					'create-routine': this.$t('manager.talkV4.pendingCreateRoutine', {
+						target: this.pendingActionTarget,
+					}),
 				};
 				const label =
 					actionMap[this.pendingActionKind ?? ''] ??
@@ -461,6 +466,17 @@
 				}
 				if (this.error === 'nothing-to-copy') {
 					return this.$t('manager.talkV4.nothingToCopy');
+				}
+				if (this.error === 'nothing-numbered') {
+					return this.$t('manager.talkV4.nothingNumbered');
+				}
+				if (this.error.startsWith('number-not-found:')) {
+					return this.$t('manager.talkV4.numberNotFound', {
+						n: this.error.slice('number-not-found:'.length),
+					});
+				}
+				if (this.error === 'routine-failed') {
+					return this.$t('manager.talkV4.routineFailed');
 				}
 				if (this.error === 'copy-failed') {
 					return this.$t('manager.talkV4.copyFailed');

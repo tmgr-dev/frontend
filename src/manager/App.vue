@@ -642,6 +642,8 @@
 	import { bindManagerResync } from './resync';
 	import { useManagerStore } from './store';
 	import { findMessageByFragment } from './stt/copyTargets';
+	import { createNumbersController } from './numbersMode';
+	import { createVoiceRoutine, readStoredToken } from './routinesClient';
 	import { sttModels, sttSettings, talkMode } from './stt/talkMode';
 	import { useTrustStore } from './trustStore';
 	import { externalVoice } from './tts/externalVoice';
@@ -652,6 +654,8 @@
 		type OpenQuestion,
 		type RoomRef,
 	} from './types';
+
+	const numbersController = createNumbersController();
 
 	export default defineComponent({
 		name: 'ManagerApp',
@@ -1324,6 +1328,50 @@
 						if (!target) return false;
 						this.store.setReply(target);
 						return true;
+					},
+					createRoutine: (input) =>
+						createVoiceRoutine(input, {
+							baseUrl: import.meta.env.VITE_API_BASE_URL ?? '',
+							token: readStoredToken(window.localStorage),
+						}),
+					showNumbers: () => {
+						const root = (this.$refs.list as { $el?: HTMLElement } | undefined)
+							?.$el;
+						return root ? numbersController.show(root).length : 0;
+					},
+					hideNumbers: () => numbersController.hide(),
+					refreshNumbers: () => {
+						if (numbersController.active) numbersController.refresh();
+					},
+					numberAction: async (action, n) => {
+						const target = numbersController.get(n);
+						if (!target) return 'missing';
+						const message = target.messageId
+							? this.shownMessages.find((m) => m.id === target.messageId)
+							: undefined;
+						if (action === 'open') {
+							if (target.kind === 'message') {
+								if (!message) return 'missing';
+								this.openReader(message);
+							} else {
+								target.el.click();
+							}
+							return 'ok';
+						}
+						if (action === 'reply') {
+							if (!message) return 'unsupported';
+							this.store.setReply(message);
+							return 'ok';
+						}
+						if (target.kind === 'message') {
+							if (!message) return 'missing';
+							return (await copyText(message.body_md)) ? 'ok' : 'unsupported';
+						}
+						const href =
+							target.kind === 'link'
+								? (target.el as HTMLAnchorElement).href
+								: target.label;
+						return href && (await copyText(href)) ? 'ok' : 'unsupported';
 					},
 					showQuestions: () => {
 						if (this.activeInfo?.questions?.length) {

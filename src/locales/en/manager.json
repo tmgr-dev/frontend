@@ -906,6 +906,13 @@
 		"rescueBanner": "Voice is asleep — you said: «{text}»",
 		"rescueWake": "Wake & insert",
 		"rescueIgnore": "Ignore",
-		"asleepPlaceholder": "😴 Voice asleep · say «TMGR» or «давай продолжим»"
+		"asleepPlaceholder": "😴 Voice asleep · say «TMGR» or «давай продолжим»",
+		"nothingNumbered": "Nothing on screen to number.",
+		"numberNotFound": "There is no item {n} on screen.",
+		"helpNumbers": "\"numbers\" shows badges, then \"open 3\", \"reply 2\", \"copy 4\"; \"hide numbers\" removes them",
+		"pendingCreateRoutine": "Create routine: {target}",
+		"routineCreated": "Routine created, reminder 5 min before",
+		"routineFailed": "Could not create the routine. Are you signed in?",
+		"helpRoutine": "\"promised Pete in an hour to send the logs\" creates a routine with a 5-minute reminder"
 	}
 }
