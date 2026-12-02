@@ -47,13 +47,9 @@ pub fn valid_artifact_name(name: &str) -> bool {
         return false;
     }
     let stem = name.split('.').next().unwrap_or(name);
-    if WINDOWS_RESERVED
+    !WINDOWS_RESERVED
         .iter()
         .any(|reserved| stem.eq_ignore_ascii_case(reserved))
-    {
-        return false;
-    }
-    true
 }
 
 pub fn valid_artifact_mime(mime: &str) -> bool {

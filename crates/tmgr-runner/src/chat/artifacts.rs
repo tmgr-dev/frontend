@@ -18,7 +18,7 @@ use tmgr_ipc::artifacts::{
     ARTIFACT_V,
 };
 use tmgr_ipc::chat::RoomRef;
-use tmgr_ipc::dirs::{artifacts_dir, check_private_dir};
+use tmgr_ipc::dirs::artifacts_dir;
 
 use super::store::room_key;
 
@@ -635,11 +635,8 @@ pub fn line_diff_stats(old: &str, new: &str) -> (u32, u32) {
 impl ArtifactStore {
     pub fn open(runner_dir: &Path) -> io::Result<Self> {
         let root = artifacts_dir(runner_dir);
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .recursive(true)
-            .create(&root)?;
-        check_private_dir(&root)?;
+        DirFd::open_root(&root)
+            .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.message()))?;
         Ok(Self {
             root,
             lock: Mutex::new(()),
