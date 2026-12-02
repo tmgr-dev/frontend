@@ -276,6 +276,27 @@ pub trait ManagerBackend: Send + Sync {
   fn artifact_rollback(&self, _room: &RoomRef, _name: &str, _target_version: u32, _expected_version: Option<u32>, _summary: Option<&str>) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
     Err("Artifacts are not available".into())
   }
+  fn folder_projects(&self, _machine: &str) -> Result<tmgr_ipc::folders::FolderProjectsResult, String> {
+    Err("Folders are not available".into())
+  }
+  fn folder_browse(&self, _machine: &str, _dir: &str) -> Result<tmgr_ipc::folders::FolderBrowseResult, String> {
+    Err("Folders are not available".into())
+  }
+  fn folder_worktrees(&self, _machine: &str, _repo: Option<&str>) -> Result<tmgr_ipc::folders::FolderWorktreesResult, String> {
+    Err("Folders are not available".into())
+  }
+  fn folder_pin(&self, _machine: &str, _path: &str) -> Result<tmgr_ipc::folders::FolderPinResult, String> {
+    Err("Folders are not available".into())
+  }
+  fn folder_unpin(&self, _machine: &str, _path: &str) -> Result<tmgr_ipc::folders::FolderPinResult, String> {
+    Err("Folders are not available".into())
+  }
+  fn folder_mkdir(&self, _machine: &str, _parent: &str, _name: &str) -> Result<tmgr_ipc::folders::FolderMkdirResult, String> {
+    Err("Folders are not available".into())
+  }
+  fn folder_create_worktree(&self, _machine: &str, _repo: &str, _branch: &str) -> Result<tmgr_ipc::folders::FolderCreateWorktreeResult, String> {
+    Err("Folders are not available".into())
+  }
 }
 
 pub(crate) fn valid_attachment(a: &Attachment) -> Result<(), String> {

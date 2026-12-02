@@ -41,6 +41,8 @@ pub mod cloud;
 #[cfg(unix)]
 pub mod daemon;
 #[cfg(unix)]
+pub mod folder_ops;
+#[cfg(unix)]
 pub mod folders;
 #[cfg(unix)]
 pub mod handoff_store;

@@ -256,6 +256,7 @@ pub struct Chat {
     receipt_sink: Mutex<Option<ReceiptFn>>,
     switch_result_sink: Mutex<Option<SwitchResultFn>>,
     artifact_res_sink: Mutex<Option<ArtifactResFn>>,
+    folder_res_sink: Mutex<Option<FolderResFn>>,
     receipts_sent: Mutex<VecDeque<(String, ReceiptState)>>,
     blobs: Option<Arc<blobs::BlobStore>>,
     attach_target: Mutex<Option<AttachTargetFn>>,
@@ -282,6 +283,8 @@ pub type ReceiptFn = Arc<dyn Fn(Receipt) -> bool + Send + Sync>;
 pub type SwitchResultFn =
     Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
 pub type ArtifactResFn =
+    Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
+pub type FolderResFn =
     Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
 
 const RECEIPTS_REMEMBERED: usize = 512;
@@ -325,6 +328,7 @@ impl Chat {
             receipt_sink: Mutex::new(None),
             switch_result_sink: Mutex::new(None),
             artifact_res_sink: Mutex::new(None),
+            folder_res_sink: Mutex::new(None),
             receipts_sent: Mutex::new(VecDeque::new()),
             blobs: blobs::BlobStore::open(runner_dir)
                 .map(Arc::new)
@@ -526,6 +530,22 @@ impl Chat {
         payload: &serde_json::Value,
     ) -> Result<(), String> {
         let sink = lock(&self.artifact_res_sink)
+            .clone()
+            .ok_or("chat relay is unavailable")?;
+        sink(device, fp, payload)
+    }
+
+    pub fn set_folder_res_sink(&self, sink: Option<FolderResFn>) {
+        *lock(&self.folder_res_sink) = sink;
+    }
+
+    pub fn send_folder_res(
+        &self,
+        device: &str,
+        fp: &str,
+        payload: &serde_json::Value,
+    ) -> Result<(), String> {
+        let sink = lock(&self.folder_res_sink)
             .clone()
             .ok_or("chat relay is unavailable")?;
         sink(device, fp, payload)

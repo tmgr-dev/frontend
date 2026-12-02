@@ -70,6 +70,7 @@ mod chat_api;
 mod checkpoints;
 mod draft;
 mod effort;
+mod folderrelay;
 mod handoff;
 mod manager;
 mod mention;
@@ -3292,6 +3293,13 @@ impl Runner {
                 }
                 Ok(to_json(&folders::list(&self.cfg.homes)))
             }
+            method::FOLDERS_PROJECTS
+            | method::FOLDERS_BROWSE
+            | method::FOLDERS_WORKTREES
+            | method::FOLDERS_PIN
+            | method::FOLDERS_UNPIN
+            | method::FOLDERS_MKDIR
+            | method::FOLDERS_CREATE_WORKTREE => self.handle_folder_ipc(conn, &req.method, p),
             method::TRUST_ADD | method::TRUST_REMOVE => {
                 if conn.client != CLIENT_CLI {
                     return Err(api(

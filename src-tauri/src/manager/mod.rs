@@ -556,6 +556,86 @@ pub async fn manager_artifact_rollback<R: Runtime>(
 }
 
 #[tauri::command]
+pub async fn manager_folder_projects<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, machine: String) -> Result<tmgr_ipc::folders::FolderProjectsResult, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  blocking(move || backend.folder_projects(&machine)).await
+}
+
+#[tauri::command]
+pub async fn manager_folder_browse<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, machine: String, dir: String) -> Result<tmgr_ipc::folders::FolderBrowseResult, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  blocking(move || backend.folder_browse(&machine, &dir)).await
+}
+
+#[tauri::command]
+pub async fn manager_folder_worktrees<R: Runtime>(
+  window: tauri::WebviewWindow<R>,
+  app: AppHandle<R>,
+  machine: String,
+  repo: Option<String>,
+) -> Result<tmgr_ipc::folders::FolderWorktreesResult, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  blocking(move || backend.folder_worktrees(&machine, repo.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn manager_folder_pin<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, machine: String, path: String) -> Result<tmgr_ipc::folders::FolderPinResult, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  blocking(move || backend.folder_pin(&machine, &path)).await
+}
+
+#[tauri::command]
+pub async fn manager_folder_unpin<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, machine: String, path: String) -> Result<tmgr_ipc::folders::FolderPinResult, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  blocking(move || backend.folder_unpin(&machine, &path)).await
+}
+
+#[tauri::command]
+pub async fn manager_folder_mkdir<R: Runtime>(
+  window: tauri::WebviewWindow<R>,
+  app: AppHandle<R>,
+  machine: String,
+  parent: String,
+  name: String,
+) -> Result<tmgr_ipc::folders::FolderMkdirResult, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  blocking(move || backend.folder_mkdir(&machine, &parent, &name)).await
+}
+
+#[tauri::command]
+pub async fn manager_folder_create_worktree<R: Runtime>(
+  window: tauri::WebviewWindow<R>,
+  app: AppHandle<R>,
+  machine: String,
+  repo: String,
+  branch: String,
+) -> Result<tmgr_ipc::folders::FolderCreateWorktreeResult, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  blocking(move || backend.folder_create_worktree(&machine, &repo, &branch)).await
+}
+
+#[tauri::command]
 pub async fn manager_agent_models<R: Runtime>(app: AppHandle<R>, agent: String) -> Result<Vec<agent_models::ModelChoice>, String> {
   let home = app.path().home_dir().ok();
   blocking(move || agent_models::load(&agent, home.as_deref())).await

@@ -179,6 +179,9 @@ pub trait RelayPort: Send + Sync {
   fn artifact_rpc(&self, _room: &RoomRef, _op: tmgr_ipc::artifacts::ArtifactRpcOp, _args: serde_json::Value) -> Result<serde_json::Value, String> {
     Err("chat sync is not set up".into())
   }
+  fn folder_rpc(&self, _machine: &str, _op: tmgr_ipc::folders::FolderRpcOp, _args: serde_json::Value) -> Result<serde_json::Value, String> {
+    Err("chat sync is not set up".into())
+  }
   fn has_pending_artifact_reqs(&self) -> bool {
     false
   }

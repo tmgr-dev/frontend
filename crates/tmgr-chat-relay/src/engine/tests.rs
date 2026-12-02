@@ -6611,3 +6611,84 @@ fn artifact_req_and_res_round_trip_with_fingerprint_pinning() {
     r.poll_once().unwrap();
     assert_eq!(req_sink.0.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn folder_req_and_res_enforce_pinning_replay_and_never_enter_chat_history() {
+    #[derive(Default)]
+    struct ReqCap(Mutex<Vec<(String, String, Value)>>);
+    impl FolderReqSink for ReqCap {
+        fn deliver_folder_req(&self, from: &str, fp: &str, _id: &str, payload: Value) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((from.into(), fp.into(), payload));
+        }
+    }
+    #[derive(Default)]
+    struct ResCap(Mutex<Vec<(String, String, Value)>>);
+    impl FolderResSink for ResCap {
+        fn deliver_folder_res(&self, from: &str, fp: &str, _id: &str, payload: Value) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((from.into(), fp.into(), payload));
+        }
+    }
+
+    let (fake, clock) = (Fake::default(), Clock::new(T0));
+    let req_sink = Arc::new(ReqCap::default());
+    let res_sink = Arc::new(ResCap::default());
+
+    let a = engine_with(&fake, &clock, "Mac")
+        .with_kind("desktop")
+        .with_folder_res_sink(res_sink.clone());
+    let r = engine_with(&fake, &clock, "Runner")
+        .with_kind("runner")
+        .with_folder_req_sink(req_sink.clone());
+    let code = a.open_join_code().unwrap();
+    r.join_with_code(&code).unwrap();
+    a.poll_once().unwrap();
+    a.decide_join(&my_id(&r), true).unwrap();
+    r.poll_once().unwrap();
+
+    let req_payload = json!({
+        "v": 1,
+        "req_id": tmgr_ipc::folders::new_folder_req_id(),
+        "machine": "mx_0123456789abcdef",
+        "op": "projects",
+        "args": {}
+    });
+    assert!(a
+        .send_folder_req(&my_id(&r), &"a".repeat(64), &req_payload)
+        .is_err());
+    a.send_folder_req(&my_id(&r), &fp_of(&r), &req_payload)
+        .unwrap();
+    r.poll_once().unwrap();
+    let got_req = req_sink.0.lock().unwrap().clone();
+    assert_eq!(got_req.len(), 1);
+    assert_eq!(got_req[0].0, my_id(&a));
+    assert_eq!(got_req[0].1, fp_of(&a));
+    assert_eq!(got_req[0].2, req_payload);
+
+    let res_payload = json!({
+        "v": 1,
+        "req_id": req_payload["req_id"],
+        "machine": "mx_0123456789abcdef",
+        "op": "projects",
+        "ok": true,
+        "result": {"home": "/home/u", "pins": [], "projects": []}
+    });
+    assert!(r
+        .send_folder_res(&my_id(&a), &"b".repeat(64), &res_payload)
+        .is_err());
+    r.send_folder_res(&my_id(&a), &fp_of(&a), &res_payload)
+        .unwrap();
+    a.poll_once().unwrap();
+    let got_res = res_sink.0.lock().unwrap().clone();
+    assert_eq!(got_res.len(), 1);
+    assert_eq!(got_res[0].0, my_id(&r));
+    assert_eq!(got_res[0].1, fp_of(&r));
+    assert_eq!(got_res[0].2, res_payload);
+    assert!(a.s.got.lock().unwrap().is_empty());
+    assert!(r.s.got.lock().unwrap().is_empty());
+}

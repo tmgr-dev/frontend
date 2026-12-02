@@ -70,6 +70,8 @@ pub struct RoomsIndex {
   pub blob: bool,
   #[serde(default)]
   pub artifacts: bool,
+  #[serde(default)]
+  pub folders: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -101,6 +103,8 @@ pub struct MachineIndex {
   pub label: String,
   pub role: String,
   pub followers: Vec<String>,
+  #[serde(default)]
+  pub folders: bool,
 }
 
 pub fn valid_machine(id: &str) -> bool {

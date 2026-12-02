@@ -1,11 +1,11 @@
 ╭ Folder ──────────────────────────────────────────────────────────────────────────────────────────╮
-│Recent                                                                                            │
+│[PROJECTS] browse worktrees                                                                       │
 │▸ ★ /work/infra                                                                                   │
 │    /work/app/web                                                                             live│
 │    /work/app                                                                                     │
 │    /work/api                                                                                     │
 │    ~/notes                                                                                       │
-│↑↓ pick  Enter pick  → open  type to search  ^P pin  ⌫ edit                                       │
+│↑↓ pick  Enter pick  → open  Tab tabs  type to search  ^P pin  ⌫ edit                             │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
               │   Name                                                               │              
               │   Worktree   Off   On                                                │              

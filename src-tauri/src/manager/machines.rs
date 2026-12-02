@@ -9,6 +9,7 @@ pub struct MachineInfo {
   pub role: Option<String>,
   pub followers: Vec<String>,
   pub local: bool,
+  pub supports_folders: bool,
 }
 
 pub fn machines(local_machine: Option<String>, local_label: Option<String>, indexes: Vec<MachineIndex>) -> Vec<MachineInfo> {
@@ -21,6 +22,7 @@ pub fn machines(local_machine: Option<String>, local_label: Option<String>, inde
       role: own.map(|i| i.role.clone()),
       followers: own.map(|i| i.followers.clone()).unwrap_or_default(),
       local: true,
+      supports_folders: true,
     });
   }
   out.extend(indexes.into_iter().filter(|i| Some(&i.machine) != local_machine.as_ref()).map(|i| MachineInfo {
@@ -29,6 +31,7 @@ pub fn machines(local_machine: Option<String>, local_label: Option<String>, inde
     role: Some(i.role),
     followers: i.followers,
     local: false,
+    supports_folders: i.folders,
   }));
   out
 }
@@ -56,7 +59,7 @@ mod tests {
   use super::*;
 
   fn index(machine: &str, label: &str, role: &str, followers: &[&str]) -> MachineIndex {
-    MachineIndex { machine: machine.into(), label: label.into(), role: role.into(), followers: followers.iter().map(|f| (*f).into()).collect() }
+    MachineIndex { machine: machine.into(), label: label.into(), role: role.into(), followers: followers.iter().map(|f| (*f).into()).collect(), folders: false }
   }
 
   #[test]
@@ -65,8 +68,8 @@ mod tests {
     assert_eq!(
       list,
       vec![
-        MachineInfo { machine: "mx_a".into(), label: Some("my-mac".into()), role: Some("top".into()), followers: vec!["mx_b".into()], local: true },
-        MachineInfo { machine: "mx_b".into(), label: Some("Studio".into()), role: Some("sub".into()), followers: vec![], local: false },
+        MachineInfo { machine: "mx_a".into(), label: Some("my-mac".into()), role: Some("top".into()), followers: vec!["mx_b".into()], local: true, supports_folders: true },
+        MachineInfo { machine: "mx_b".into(), label: Some("Studio".into()), role: Some("sub".into()), followers: vec![], local: false, supports_folders: false },
       ]
     );
   }
@@ -74,7 +77,7 @@ mod tests {
   #[test]
   fn a_local_machine_without_an_index_has_no_role() {
     let list = machines(Some("mx_a".into()), Some("my-mac".into()), vec![]);
-    assert_eq!(list, vec![MachineInfo { machine: "mx_a".into(), label: Some("my-mac".into()), role: None, followers: vec![], local: true }]);
+    assert_eq!(list, vec![MachineInfo { machine: "mx_a".into(), label: Some("my-mac".into()), role: None, followers: vec![], local: true, supports_folders: true }]);
   }
 
   #[test]
@@ -87,6 +90,6 @@ mod tests {
   #[test]
   fn the_wire_shape_uses_null_for_unknown_label_and_role() {
     let v = serde_json::to_value(machines(Some("mx_a".into()), None, vec![])).unwrap();
-    assert_eq!(v, serde_json::json!([{ "machine": "mx_a", "label": null, "role": null, "followers": [], "local": true }]));
+    assert_eq!(v, serde_json::json!([{ "machine": "mx_a", "label": null, "role": null, "followers": [], "local": true, "supports_folders": true }]));
   }
 }

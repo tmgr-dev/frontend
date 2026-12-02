@@ -151,17 +151,21 @@
 					><b>{{ $t('manager.newSession.confirmPrivileged') }}</b></span
 				>
 			</label>
-			<label class="lbl" for="mgr-new-folder">{{
-				$t('manager.newSession.folder')
-			}}</label>
-			<input
-				id="mgr-new-folder"
-				class="fld mono"
-				type="text"
-				:value="form.folder"
-				placeholder="~/projects/app"
-				data-autofocus
-				@input="set('folder', ($event.target as HTMLInputElement).value)"
+			<div class="lbl fp-lbl-row">
+				<label for="mgr-new-folder">{{
+					$t('manager.newSession.folder')
+				}}</label>
+				<span class="fp-kbd-hint">{{
+					$t('manager.folderPicker.kbdHint')
+				}}</span>
+			</div>
+			<FolderPicker
+				:machine="form.machine"
+				:machine-label="activeMachineLabel"
+				:is-remote="isRemote"
+				:supports-folders="activeMachineSupportsFolders"
+				:model-value="form.folder"
+				@update:model-value="set('folder', $event)"
 			/>
 			<div class="two">
 				<div>
@@ -255,6 +259,7 @@
 		SpawnRequest,
 	} from '../types';
 	import { dialogKeydown, focusInitial } from './trust/trustHelpers';
+	import FolderPicker from './FolderPicker.vue';
 
 	const modelQueryAgent = (profileId: string): string | null => {
 		switch (canonicalAgentId(profileId)) {
@@ -273,6 +278,7 @@
 
 	export default defineComponent({
 		name: 'ManagerNewSessionDialog',
+		components: { FolderPicker },
 		props: {
 			form: { type: Object as PropType<SpawnRequest>, required: true },
 			machines: { type: Array as PropType<string[]>, required: true },
@@ -306,6 +312,17 @@
 			isRemote(): boolean {
 				const opt = this.options.find((o) => o.id === this.form.machine);
 				return !!opt?.linked;
+			},
+			activeMachineLabel(): string {
+				const opt = this.options.find((o) => o.id === this.form.machine);
+				return opt?.label ?? this.form.machine;
+			},
+			activeMachineSupportsFolders(): boolean {
+				const info = this.machineInfo.find(
+					(m) => m.machine === this.form.machine,
+				);
+				if (!info) return !this.isRemote;
+				return info.supports_folders !== false;
 			},
 			visibleProfiles(): SpawnProfile[] {
 				return profilesForMachine(this.profiles, this.isRemote);

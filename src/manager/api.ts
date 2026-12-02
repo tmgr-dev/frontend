@@ -9,6 +9,12 @@ import type {
 	ArtifactVersionsResult,
 	AuditEntry,
 	ChatMessage,
+	FolderBrowseResult,
+	FolderCreateWorktreeResult,
+	FolderMkdirResult,
+	FolderPinResult,
+	FolderProjectsResult,
+	FolderWorktreesResult,
 	FollowerInfo,
 	FollowerResult,
 	HistoryParams,
@@ -128,6 +134,42 @@ export const managerArtifactRollback = (params: {
 		targetVersion: params.targetVersion,
 		expectedVersion: params.expectedVersion ?? null,
 		summary: params.summary ?? null,
+	});
+
+export const managerFolderProjects = (machine: string) =>
+	invoke<FolderProjectsResult>('manager_folder_projects', { machine });
+
+export const managerFolderBrowse = (machine: string, dir: string) =>
+	invoke<FolderBrowseResult>('manager_folder_browse', { machine, dir });
+
+export const managerFolderWorktrees = (machine: string, repo?: string) =>
+	invoke<FolderWorktreesResult>('manager_folder_worktrees', {
+		machine,
+		repo: repo ?? null,
+	});
+
+export const managerFolderPin = (machine: string, path: string) =>
+	invoke<FolderPinResult>('manager_folder_pin', { machine, path });
+
+export const managerFolderUnpin = (machine: string, path: string) =>
+	invoke<FolderPinResult>('manager_folder_unpin', { machine, path });
+
+export const managerFolderMkdir = (
+	machine: string,
+	parent: string,
+	name: string,
+) =>
+	invoke<FolderMkdirResult>('manager_folder_mkdir', { machine, parent, name });
+
+export const managerFolderCreateWorktree = (
+	machine: string,
+	repo: string,
+	branch: string,
+) =>
+	invoke<FolderCreateWorktreeResult>('manager_folder_create_worktree', {
+		machine,
+		repo,
+		branch,
 	});
 
 export const managerMentionInject = (

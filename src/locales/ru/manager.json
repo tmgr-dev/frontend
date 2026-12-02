@@ -67,5 +67,38 @@
 			"agent": "Агент",
 			"user": "Вы"
 		}
+	},
+	"folderPicker": {
+		"localTag": "local",
+		"placeholder": "Поиск проекта или путь (/..., ~/...)…",
+		"clearInput": "Очистить поиск",
+		"tabs": {
+			"projects": "Проекты",
+			"browse": "Обзор",
+			"worktrees": "Worktrees"
+		},
+		"pinnedSection": "Закреплённые ★",
+		"recentSection": "Недавние и активные",
+		"newFolder": "+ Папка",
+		"newWorktree": "+ Worktree",
+		"newFolderPlaceholder": "Имя новой папки внутри {dir}…",
+		"newWorktreePlaceholder": "Имя ветки для нового git worktree (напр. feat/my-task)…",
+		"create": "Создать",
+		"cancel": "Отмена",
+		"selectCurrent": "Выбрать эту папку ✓",
+		"up": ".. (наверх)",
+		"createPathTitle": "Создать папку {path}",
+		"createPathHint": "Не найдена на {machine} — Enter создаст и выберет",
+		"selectedLabel": "Выбрано:",
+		"existsOn": "✓ есть на {machine}",
+		"willCreateOn": "⚠ будет создана на {machine}",
+		"liveCount": "{count} live",
+		"pinTitle": "Закрепить / открепить",
+		"drillTitle": "Открыть подпапки (→)",
+		"empty": "Ничего не найдено. Начни путь с / или ~ чтобы указать или создать любую папку.",
+		"loading": "Загрузка папок…",
+		"unsupportedHint": "Удалённый раннер пока не поддерживает обзор папок — введите путь вручную.",
+		"noGitRepoForWorktree": "Сначала выберите git-репозиторий, чтобы создать worktree.",
+		"kbdHint": "↑↓ выбор · → внутрь · Tab вкладки · ★ пин"
 	}
 }

@@ -78,6 +78,8 @@ pub struct RoomsIndex {
     pub terminal_input: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub artifacts: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folders: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub switch_models: BTreeMap<String, Vec<String>>,
 }
@@ -373,6 +375,17 @@ mod tests {
         let on = with(|v| v["terminal_input"] = json!(true));
         let idx = RoomsIndex::parse(on.clone()).unwrap();
         assert!(idx.terminal_input);
+        assert_eq!(serde_json::to_value(&idx).unwrap(), on);
+    }
+
+    #[test]
+    fn the_folders_flag_defaults_to_false_and_round_trips_when_set() {
+        let idx = RoomsIndex::parse(fixture()).unwrap();
+        assert!(!idx.folders);
+        assert!(fixture().get("folders").is_none());
+        let on = with(|v| v["folders"] = json!(true));
+        let idx = RoomsIndex::parse(on.clone()).unwrap();
+        assert!(idx.folders);
         assert_eq!(serde_json::to_value(&idx).unwrap(), on);
     }
 
