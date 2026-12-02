@@ -259,7 +259,6 @@ export const expandSpokenNewlines = (text: string): string =>
 			const leading = match.slice(0, phraseStart);
 			const trailing = match.slice(phraseEnd);
 			const before = text.slice(0, offset);
-			const after = text.slice(offset + match.length);
 			const leftComma = /[,;:]/.test(leading) || /[,;:]\s*$/.test(before);
 			const leftPunct = PUNCT.test(leading) || /[.!?…]\s*$/.test(before);
 			const bounded = leftComma || (leftPunct && PUNCT.test(trailing));
