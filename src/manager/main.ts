@@ -1,7 +1,6 @@
 import '@/assets/styles/_design-tokens.scss';
 import { detectLocale, i18n, setLocale, storedLocale } from '@/i18n';
 import { followStoredLocale } from '@/i18n/followStoredLocale';
-import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
 import '@fontsource/exo-2/400.css';
 import '@fontsource/exo-2/600.css';
 import '@fontsource/exo-2/700.css';
@@ -11,6 +10,7 @@ import '@fontsource/jetbrains-mono/500.css';
 import '@fontsource/jetbrains-mono/700.css';
 import { createApp } from 'vue';
 import App from './App.vue';
+import { applyMacOverlayClass } from './macOverlay';
 
 const scheme = window.matchMedia('(prefers-color-scheme: light)');
 const applyScheme = () =>
@@ -18,8 +18,7 @@ const applyScheme = () =>
 applyScheme();
 scheme.addEventListener('change', applyScheme);
 
-if (isDesktopApp() && desktopPlatform() === 'macos')
-	document.documentElement.classList.add('mac-overlay');
+applyMacOverlayClass();
 
 followStoredLocale();
 

@@ -1,24 +1,31 @@
 <template>
 	<div class="manager app-shell" :style="shellStyle">
 		<aside class="side">
+			<div
+				class="side-titlebar"
+				data-tauri-drag-region
+				aria-hidden="true"
+			></div>
 			<div class="top" data-tauri-drag-region>
 				<b data-tauri-drag-region>{{ $t('manager.list.label') }}</b>
-				<button
-					type="button"
-					class="btn pri sm"
-					@click="store.openNewSession()"
-				>
-					{{ $t('manager.list.newSession') }}
-				</button>
-				<button
-					type="button"
-					class="ibd"
-					:aria-label="$t('manager.trust.devices.open')"
-					:title="$t('manager.trust.devices.open')"
-					@click="trust.openPanel()"
-				>
-					<Icon name="gear" />
-				</button>
+				<div class="top-actions">
+					<button
+						type="button"
+						class="btn pri sm"
+						@click="store.openNewSession()"
+					>
+						{{ $t('manager.list.newSession') }}
+					</button>
+					<button
+						type="button"
+						class="ibd"
+						:aria-label="$t('manager.trust.devices.open')"
+						:title="$t('manager.trust.devices.open')"
+						@click="trust.openPanel()"
+					>
+						<Icon name="gear" />
+					</button>
+				</div>
 			</div>
 			<button type="button" class="sidesrch" @click="store.openSearch()">
 				<Icon name="search" />

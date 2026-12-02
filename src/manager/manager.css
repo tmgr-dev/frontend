@@ -1466,16 +1466,53 @@ html.dark .manager .qt {
 	height: 100vh;
 	min-height: 0;
 }
+.manager .side .side-titlebar {
+	display: none;
+}
+html.mac-overlay .manager .side .side-titlebar {
+	display: block;
+	flex: none;
+	height: 38px;
+	border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+}
 .manager .side .top {
-	padding: 14px 14px 8px;
+	padding: 12px 12px 8px;
 	display: flex;
 	align-items: center;
 	gap: 8px;
+	min-width: 0;
+}
+html.mac-overlay .manager .side .top {
+	padding-top: 10px;
 }
 .manager .side .top b {
-	font-size: 15px;
-	font-weight: 800;
+	font-size: 14px;
+	font-weight: 700;
+	letter-spacing: -0.01em;
 	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.manager .side .top .top-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: none;
+}
+.manager .side .top .btn.sm {
+	height: 28px;
+	padding: 0 10px;
+	font-size: 12.5px;
+	line-height: 1;
+	white-space: nowrap;
+}
+.manager .side .top .ibd {
+	width: 28px;
+	height: 28px;
+	font-size: 15px;
+	flex: none;
 }
 .manager .sidesrch {
 	margin: 0 12px 6px;
@@ -1501,9 +1538,6 @@ html.dark .manager .qt {
 	background: var(--sunken);
 	padding: 1px 6px;
 	border-radius: 5px;
-}
-html.mac-overlay .manager .side .top {
-	padding-top: 38px;
 }
 .manager .welcome {
 	flex: 1;
