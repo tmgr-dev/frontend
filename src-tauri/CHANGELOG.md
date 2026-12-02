@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.241 — 2026-12-02
+
+- Manager chat: add **Talk Mode** hands-free voice control with glowing active-chat aura, dedicated Voice Control HUD (target room, live waveform, mode badge, `?` commands cheat-sheet, quick Mute/Pause, and big Turn off Hands-Free button), Push-to-Talk hotkey, optional auto-read replies with echo suppression, bilingual RU+EN voice command router (scroll/UI, fuzzy room switching, combo one-shot, explicit voice confirmation default with draft replace/rewrite/undo/cancel, and two-step confirmed stop-agent), and bilingual RU+EN STT supporting both on-demand local Whisper ONNX models (0 bytes bundled) and custom/self-hosted/cloud OpenAI-compatible Whisper servers (#11562).
+- Manager chat: add inline copy-link icon next to validated `http://`/`https://` links in message bubbles and the full-message reader dialog with green checkmark feedback while keeping text selection and external link clicks clean (#11563).
+
 ## 0.9.240 — 2026-12-02
 
 - Auth: stop forcing sign-out (`Your session has expired. Please sign in again.`) when a token refresh hits a transient failure (sleep/wake offline, network blip, timeout, 5xx, 429, malformed proxy response, or Web Locks error) or when an adopted token from another window is itself expired; serialize terminal logout checks under the cross-tab refresh lock to prevent session-wipe races (#11561).
