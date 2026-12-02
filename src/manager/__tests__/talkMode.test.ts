@@ -6,6 +6,7 @@ import {
 import {
 	AUTO_SEND_MS,
 	defaultSttSettings,
+	sttModels,
 	sttSettings,
 	talkMode,
 	type TalkActionHost,
@@ -183,6 +184,37 @@ describe('talkMode state machine & audio helpers', () => {
 		expect(env.getDraft()).toBe('important draft in room 2');
 		expect(env.calls).toEqual([]);
 		expect(talkMode.state.pendingConfirmRoomKey).toBeNull();
+	});
+
+	it('dismisses unconfigured STT error HUD cleanly on second toggleHandsFree() or stop()', async () => {
+		sttSettings.loaded = true;
+		sttSettings.settings.engine = 'local';
+		sttSettings.settings.localModel = defaultSttSettings().localModel;
+		sttModels.loaded = true;
+		sttModels.items = [];
+
+		// First Talk click: unconfigured STT surfaces model-not-installed error HUD
+		const started = await talkMode.toggleHandsFree();
+		expect(started).toBe(false);
+		expect(talkMode.state.active).toBe(false);
+		expect(talkMode.state.error).toBe('model-not-installed');
+
+		// Second Talk click: closes the HUD and clears the error
+		const toggledOff = await talkMode.toggleHandsFree();
+		expect(toggledOff).toBe(false);
+		expect(talkMode.state.active).toBe(false);
+		expect(talkMode.state.pttActive).toBe(false);
+		expect(talkMode.state.error).toBeNull();
+		expect(talkMode.state.badge).toBe('idle');
+
+		// Re-open into error state, then dismiss via stop() (HUD close button)
+		await talkMode.toggleHandsFree();
+		expect(talkMode.state.error).toBe('model-not-installed');
+		talkMode.stop();
+		expect(talkMode.state.active).toBe(false);
+		expect(talkMode.state.pttActive).toBe(false);
+		expect(talkMode.state.error).toBeNull();
+		expect(talkMode.state.badge).toBe('idle');
 	});
 
 	it('resamples audio to 16 kHz and encodes PCM16 base64 cleanly', () => {

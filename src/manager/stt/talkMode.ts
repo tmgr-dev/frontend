@@ -752,8 +752,10 @@ const createTalkModeController = () => {
 			syncCapturePause();
 			return;
 		}
+		const gen = sessionGen;
 		const instance = new SttAudioCapture({
 			onLevel: (level, speaking) => {
+				if (gen !== sessionGen || capture !== instance) return;
 				state.level = level;
 				state.speaking = speaking;
 				state.bars = [...state.bars.slice(1), level];
@@ -765,16 +767,23 @@ const createTalkModeController = () => {
 				}
 			},
 			onSegment: (seg) => {
+				if (gen !== sessionGen || capture !== instance) return;
 				enqueueSegment(seg);
 			},
 			onError: (reason) => {
-				state.error = reason;
+				if (gen !== sessionGen || capture !== instance) return;
 				stop();
+				state.error = reason;
 			},
 		});
 		capture = instance;
 		try {
 			await instance.start(pttOnly);
+			if (gen !== sessionGen || capture !== instance) {
+				instance.stop();
+				if (capture === instance) capture = null;
+				return;
+			}
 			syncCapturePause();
 		} catch (e) {
 			instance.stop();
@@ -795,14 +804,17 @@ const createTalkModeController = () => {
 			}
 		}
 		sessionGen += 1;
+		const gen = sessionGen;
 		state.active = true;
 		state.muted = false;
 		state.pausedByTts = speaker.speakingId !== null;
 		try {
 			await ensureCapture(false);
+			if (gen !== sessionGen) return false;
 			refreshBadge();
 			return true;
 		} catch (e) {
+			if (gen !== sessionGen) return false;
 			state.active = false;
 			state.error = String(e);
 			refreshBadge();
@@ -832,10 +844,11 @@ const createTalkModeController = () => {
 		state.bars = Array<number>(BAR_COUNT).fill(0);
 		state.helpOpen = false;
 		state.badge = 'idle';
+		state.error = null;
 	};
 
 	const toggleHandsFree = async (): Promise<boolean> => {
-		if (state.active) {
+		if (state.active || state.error) {
 			stop();
 			return false;
 		}

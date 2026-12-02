@@ -3890,9 +3890,14 @@ html.dark .manager .talk-mode-badge.is-dictation {
 .manager .talk-hud-actions {
 	display: flex;
 	align-items: center;
+	flex-wrap: wrap;
 	gap: 6px;
 	margin-left: auto;
 	flex-shrink: 0;
+}
+.manager .talk-close-btn {
+	font-size: 18px;
+	line-height: 1;
 }
 .manager .talk-mute-btn {
 	display: inline-flex;

@@ -32,7 +32,13 @@
 					></span>
 				</div>
 				<span
-					v-if="lastTranscript"
+					v-if="error === 'model-not-installed' || (errorMessage && !active)"
+					class="talk-transcript is-hint"
+				>
+					{{ $t('manager.talk.setupRequired') }}
+				</span>
+				<span
+					v-else-if="lastTranscript"
 					class="talk-transcript"
 					:title="lastTranscript"
 				>
@@ -77,6 +83,15 @@
 				>
 					<Icon name="stop" />
 					<span>{{ $t('manager.talk.turnOff') }}</span>
+				</button>
+				<button
+					type="button"
+					class="ibd talk-close-btn"
+					:aria-label="$t('manager.talk.closeHud')"
+					:title="$t('manager.talk.closeHud')"
+					@click="$emit('stop')"
+				>
+					&times;
 				</button>
 			</div>
 		</div>
