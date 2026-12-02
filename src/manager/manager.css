@@ -574,6 +574,57 @@ html.dark .manager {
 	outline-offset: 1px;
 	border-radius: 2px;
 }
+.manager .link-copy-btn {
+	-webkit-user-select: none;
+	user-select: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	vertical-align: middle;
+	width: 18px;
+	height: 18px;
+	margin-left: 3px;
+	padding: 0;
+	border-radius: 4px;
+	color: var(--muted);
+	opacity: 0.45;
+	line-height: 1;
+	cursor: pointer;
+	transition:
+		opacity 0.15s,
+		color 0.15s,
+		background-color 0.15s;
+}
+.manager .link-copy-btn svg {
+	width: 12px;
+	height: 12px;
+	display: block;
+	pointer-events: none;
+}
+.manager .link-copy-btn .icon-check {
+	display: none;
+}
+.manager .link-copy-btn:hover,
+.manager .link-copy-btn:focus-visible {
+	opacity: 1;
+	color: var(--ink);
+	background: var(--hover);
+}
+.manager .link-copy-btn:focus-visible {
+	outline: 2px solid var(--ring);
+	outline-offset: 1px;
+}
+.manager .link-copy-btn.copied,
+.manager .link-copy-btn.copied:hover {
+	opacity: 1;
+	color: var(--done-fg, var(--done, #16a34a));
+}
+.manager .link-copy-btn.copied .icon-copy {
+	display: none;
+}
+.manager .link-copy-btn.copied .icon-check {
+	display: block;
+}
 .manager .txt p,
 .manager .bubble p {
 	margin: 0 0 6px;
@@ -3009,8 +3060,10 @@ html.dark .manager .call-out {
 	-webkit-user-select: text;
 	user-select: text;
 }
-.manager .txt :is(.blk-copy, button, summary),
-.manager .reader-body :is(.blk-copy, button, summary),
+.manager .txt :is(.blk-copy, .link-copy-btn, .link-copy-btn *, button, summary),
+.manager
+	.reader-body
+	:is(.blk-copy, .link-copy-btn, .link-copy-btn *, button, summary),
 .manager .dcard :is(button, summary),
 .manager .mention button {
 	-webkit-user-select: none;

@@ -79,7 +79,9 @@ export function readMessageSelection(
 	)
 		return null;
 	const fragment = range.cloneContents();
-	fragment.querySelectorAll('.blk-copy').forEach((button) => button.remove());
+	fragment
+		.querySelectorAll('.blk-copy, .link-copy-btn')
+		.forEach((button) => button.remove());
 	const text = visibleText(fragment).trim();
 	return text ? { messageId: message.dataset.mid ?? '', roomKey, text } : null;
 }

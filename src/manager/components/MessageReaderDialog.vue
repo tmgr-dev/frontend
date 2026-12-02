@@ -56,10 +56,12 @@
 	import { managerOpenExternalUrl } from '../api';
 	import {
 		addCopyButtons,
+		addLinkCopyButtons,
 		clickedExternalLink,
 		copyBlockText,
 		copyText,
 		flashCopied,
+		handleLinkCopyClick,
 	} from '../format';
 	import type { ChatMessage } from '../types';
 	import Icon from './Icon.vue';
@@ -125,10 +127,16 @@
 			},
 			copyableHtml(): string | undefined {
 				return this.html
-					? addCopyButtons(this.html, {
-							copy: this.$t('manager.messages.copy'),
-							copied: this.$t('manager.messages.copied'),
-						})
+					? addLinkCopyButtons(
+							addCopyButtons(this.html, {
+								copy: this.$t('manager.messages.copy'),
+								copied: this.$t('manager.messages.copied'),
+							}),
+							{
+								copy: this.$t('manager.messages.copyLink'),
+								copied: this.$t('manager.messages.linkCopied'),
+							},
+						)
 					: undefined;
 			},
 		},
@@ -153,6 +161,7 @@
 				}, COPIED_MS);
 			},
 			onBodyClick(e: MouseEvent) {
+				if (handleLinkCopyClick(e)) return;
 				const target = e.target;
 				if (!(target instanceof Element)) return;
 				const btn = target.closest<HTMLElement>('.blk-copy');

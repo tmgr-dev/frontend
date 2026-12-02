@@ -17,7 +17,12 @@
 				<SecretDropCard v-if="message.secret_drop" :message="message" />
 				<template v-else>
 					<MessageAttachments :items="message.attachments" />
-					<div v-if="html" class="txt" v-html="html" @click="onBodyClick"></div>
+					<div
+						v-if="html"
+						class="txt"
+						v-html="ownerHtml"
+						@click="onBodyClick"
+					></div>
 					<div v-else class="txt plain">{{ message.body_md }}</div>
 				</template>
 			</div>
@@ -258,10 +263,13 @@
 	} from '../delivery';
 	import {
 		addCopyButtons,
+		addLinkCopyButtons,
 		clickedExternalLink,
 		copyBlockText,
 		copyText,
 		flashCopied,
+		handleLinkCopyClick,
+		type CopyLabels,
 	} from '../format';
 	import { hasPollQuestions } from '../pollCards';
 	import { externalVoice } from '../tts/externalVoice';
@@ -450,12 +458,26 @@
 				}
 				return this.$t('manager.messages.speakFailed');
 			},
+			linkCopyLabels(): CopyLabels {
+				return {
+					copy: this.$t('manager.messages.copyLink'),
+					copied: this.$t('manager.messages.linkCopied'),
+				};
+			},
+			ownerHtml(): string | undefined {
+				return this.html
+					? addLinkCopyButtons(this.html, this.linkCopyLabels)
+					: undefined;
+			},
 			copyableHtml(): string | undefined {
 				return this.html
-					? addCopyButtons(this.html, {
-							copy: this.$t('manager.messages.copy'),
-							copied: this.$t('manager.messages.copied'),
-						})
+					? addLinkCopyButtons(
+							addCopyButtons(this.html, {
+								copy: this.$t('manager.messages.copy'),
+								copied: this.$t('manager.messages.copied'),
+							}),
+							this.linkCopyLabels,
+						)
 					: undefined;
 			},
 		},
@@ -465,6 +487,7 @@
 				speaker.toggle(this.message.id, this.message.body_md);
 			},
 			onBodyClick(e: MouseEvent) {
+				if (handleLinkCopyClick(e)) return;
 				const target = e.target;
 				if (!(target instanceof Element)) return;
 				const btn = target.closest<HTMLElement>('.blk-copy');

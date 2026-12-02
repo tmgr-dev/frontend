@@ -98,6 +98,18 @@ export const quotePreview = (bodyMd: string, max = 120): string => {
 export const renderBody = (bodyMd: string): string => renderMarkdown(bodyMd);
 
 const EXTERNAL_SCHEMES = new Set(['http:', 'https:', 'mailto:']);
+const HTTP_SCHEMES = new Set(['http:', 'https:']);
+
+export const isHttpLinkUrl = (href: string): boolean => {
+	const trimmed = href.trim();
+	if (!trimmed) return false;
+	try {
+		const parsed = new URL(trimmed);
+		return HTTP_SCHEMES.has(parsed.protocol) && parsed.hostname.length > 0;
+	} catch {
+		return false;
+	}
+};
 
 export const isExternalUrl = (href: string): boolean => {
 	const trimmed = href.trim();
@@ -163,6 +175,49 @@ export const addCopyButtons = (html: string, labels: CopyLabels): string => {
 	return tpl.innerHTML;
 };
 
+const LINK_COPY_ICON_HTML =
+	'<svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+	'<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>' +
+	'</svg>' +
+	'<svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+	'<path d="M5 12l5 5 9-10"/>' +
+	'</svg>';
+
+const linkCopyButton = (
+	href: string,
+	labels: CopyLabels,
+): HTMLButtonElement => {
+	const btn = document.createElement('button');
+	btn.type = 'button';
+	btn.className = 'link-copy-btn';
+	btn.setAttribute('data-copy-href', href);
+	btn.setAttribute('aria-label', labels.copy);
+	btn.setAttribute('title', labels.copy);
+	btn.dataset.copyLabel = labels.copy;
+	btn.dataset.copiedLabel = labels.copied;
+	btn.innerHTML = LINK_COPY_ICON_HTML;
+	return btn;
+};
+
+export const addLinkCopyButtons = (
+	html: string,
+	labels: CopyLabels,
+): string => {
+	if (!html) return html;
+	const tpl = document.createElement('template');
+	tpl.innerHTML = html;
+	const anchors = Array.from(tpl.content.querySelectorAll('a[href]'));
+	for (const anchor of anchors) {
+		if (anchor.closest('pre')) continue;
+		if (anchor.nextElementSibling?.classList.contains('link-copy-btn'))
+			continue;
+		const href = (anchor.getAttribute('href') ?? '').trim();
+		if (!isHttpLinkUrl(href)) continue;
+		anchor.after(linkCopyButton(href, labels));
+	}
+	return tpl.innerHTML;
+};
+
 const codeText = (code: Element | null): string =>
 	(code?.textContent ?? '').replace(/\n$/, '');
 
@@ -199,7 +254,7 @@ const walkText = (node: Node): string => {
 const quoteText = (quote: Element): string => {
 	const clone = quote.cloneNode(true) as Element;
 	clone
-		.querySelectorAll('.blk-copy, .bigcode > pre')
+		.querySelectorAll('.blk-copy, .link-copy-btn, .bigcode > pre')
 		.forEach((el) => el.remove());
 	return walkText(clone)
 		.replace(/\t+\n/g, '\n')
@@ -257,4 +312,42 @@ export const flashCopied = (btn: HTMLElement): void => {
 			COPIED_MS,
 		),
 	);
+};
+
+const setLinkButtonState = (
+	btn: HTMLElement,
+	copied: boolean,
+	label: string,
+): void => {
+	btn.classList.toggle('copied', copied);
+	btn.setAttribute('aria-label', label);
+	btn.setAttribute('title', label);
+};
+
+export const flashLinkCopied = (btn: HTMLElement): void => {
+	window.clearTimeout(copyTimers.get(btn));
+	setLinkButtonState(btn, true, btn.dataset.copiedLabel ?? '');
+	copyTimers.set(
+		btn,
+		window.setTimeout(
+			() => setLinkButtonState(btn, false, btn.dataset.copyLabel ?? ''),
+			COPIED_MS,
+		),
+	);
+};
+
+export const handleLinkCopyClick = (event: MouseEvent): boolean => {
+	const target = event.target;
+	if (!(target instanceof Element)) return false;
+	const btn = target.closest<HTMLElement>('.link-copy-btn');
+	if (!btn) return false;
+	event.preventDefault();
+	event.stopPropagation();
+	const href = (btn.getAttribute('data-copy-href') ?? '').trim();
+	if (isHttpLinkUrl(href)) {
+		void copyText(href).then((ok) => {
+			if (ok) flashLinkCopied(btn);
+		});
+	}
+	return true;
 };

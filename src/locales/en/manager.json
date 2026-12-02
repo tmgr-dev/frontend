@@ -193,6 +193,8 @@
 		"label": "Messages",
 		"reply": "Reply",
 		"copy": "Copy",
+		"copyLink": "Copy link",
+		"linkCopied": "Link copied",
 		"expand": "Expand message",
 		"closeReader": "Close",
 		"copySelection": "Copy selection",
