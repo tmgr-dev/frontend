@@ -70,14 +70,39 @@ fn wrap_text(s: &str, width: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut used = 0;
-    for c in clean.chars() {
-        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
-        if used + w > width && !cur.is_empty() {
-            out.push(std::mem::take(&mut cur));
-            used = 0;
+    for word in clean.split(' ') {
+        let w = word.width();
+        if !cur.is_empty() && used + 1 + w <= width {
+            cur.push(' ');
+            cur.push_str(word);
+            used += 1 + w;
+        } else if w <= width {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+                used = 0;
+            }
+            cur.push_str(word);
+            used += w;
+        } else {
+            if !cur.is_empty() {
+                if used + 1 < width {
+                    cur.push(' ');
+                    used += 1;
+                } else {
+                    out.push(std::mem::take(&mut cur));
+                    used = 0;
+                }
+            }
+            for c in word.chars() {
+                let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+                if used + cw > width && !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                    used = 0;
+                }
+                cur.push(c);
+                used += cw;
+            }
         }
-        cur.push(c);
-        used += w;
     }
     if !cur.is_empty() || out.is_empty() {
         out.push(cur);

@@ -22,11 +22,11 @@ const C3: &str = "11111111-0000-4000-8000-000000000003";
 const X1: &str = "22222222-0000-4000-8000-000000000001";
 const X2: &str = "22222222-0000-4000-8000-000000000002";
 const CLAUDE_AGENT: &str =
-    "id = \"claude-code\"\nname = \"fake\"\ncommand = [\"/bin/sh\", \"SCRIPT\"]\n\
+    "id = \"claude-code\"\nname = \"Claude Code\"\ncommand = [\"/bin/sh\", \"SCRIPT\"]\n\
     [permission_modes]\nask = [\"--ask\"]\nbypass = [\"--yolo\"]\n\
     [resume]\nargs = [\"--continue\"]\nby_id = [\"--resume\", \"{resume_id}\"]\n\
     fork_by_id = [\"--resume\", \"{resume_id}\", \"--fork-session\"]\n";
-const CODEX_AGENT: &str = "id = \"codex\"\nname = \"fake\"\ncommand = [\"/bin/sh\", \"SCRIPT\"]\n\
+const CODEX_AGENT: &str = "id = \"codex\"\nname = \"Codex\"\ncommand = [\"/bin/sh\", \"SCRIPT\"]\n\
     [permission_modes]\nask = [\"--ask\"]\nbypass = [\"--yolo\"]\n\
     [resume]\nargs = [\"resume\", \"--last\"]\nat = \"after_command\"\n\
     by_id = [\"resume\", \"{resume_id}\"]\nfork_by_id = [\"fork\", \"{resume_id}\"]\n";
@@ -335,8 +335,9 @@ fn walking_to_the_flags_and_pressing_enter_hands_the_argv_to_normal_dispatch() {
     pty.wait_for("New session");
     pty.send(ENTER);
     pty.wait_for("Folder:");
-    pty.send(DOWN);
-    pty.send(DOWN);
+    for _ in 0..5 {
+        pty.send(DOWN);
+    }
     pty.send(" ");
     pty.wait_for("[x] No sandbox");
     pty.wait_for("You will be asked to type a confirmation next.");
