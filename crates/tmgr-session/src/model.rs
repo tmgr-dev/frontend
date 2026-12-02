@@ -4,6 +4,8 @@ use std::collections::HashMap;
 pub enum Agent {
     Claude,
     Codex,
+    Agy,
+    OpenCode,
 }
 
 impl Agent {
@@ -11,13 +13,16 @@ impl Agent {
         match self {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
+            Agent::Agy => "agy",
+            Agent::OpenCode => "opencode",
         }
     }
 
     pub fn rules_file(self) -> &'static str {
         match self {
             Agent::Claude => "CLAUDE.md",
-            Agent::Codex => "AGENTS.md",
+            Agent::Codex | Agent::OpenCode => "AGENTS.md",
+            Agent::Agy => "GEMINI.md",
         }
     }
 }

@@ -771,3 +771,28 @@ fn packets_with_another_version_are_rejected() {
     p.v = 2;
     assert!(p.validate().is_err());
 }
+
+#[test]
+fn render_prompt_limited_does_not_starve_todos_messages_or_files_under_long_summary() {
+    let mut p = claude_packet();
+    p.summary = "Long summary line.\n".repeat(400);
+    p.todos = vec![tmgr_session::model::Todo {
+        text: "Finish handoff verification".into(),
+        state: "pending".into(),
+    }];
+    p.messages = vec![Message {
+        role: "owner".into(),
+        text: "Make sure auth refresh works".into(),
+        ts_ms: None,
+    }];
+    p.files.edited = vec!["src/auth.rs".into()];
+    let rendered = tmgr_session::packet::render_prompt_limited(&p, 4096);
+    assert!(rendered.len() <= 4096);
+    assert!(rendered.contains("## Open todos"));
+    assert!(rendered.contains("Finish handoff verification"));
+    assert!(rendered.contains("## Last messages"));
+    assert!(rendered.contains("Make sure auth refresh works"));
+    assert!(rendered.contains("## File references"));
+    assert!(rendered.contains("src/auth.rs"));
+    assert!(rendered.contains("<<<END PREVIOUS-AGENT DATA"));
+}

@@ -140,7 +140,14 @@ impl Runner {
         let (set, _) = ProfileSet::load(profile::user_dir().as_deref());
         let mut models = BTreeMap::new();
         let path = std::env::var_os("PATH").unwrap_or_default();
-        for profile_id in ["claude-code", "codex", "opencode", "agy"] {
+        for profile_id in [
+            "claude-code",
+            "codex",
+            "opencode",
+            "agy",
+            "cursor-agent",
+            "aider",
+        ] {
             let Some(prof) = set
                 .get(profile_id)
                 .filter(|p| p.source == profile::Source::Builtin)

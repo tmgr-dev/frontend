@@ -292,6 +292,156 @@ fn resolve(conn: &Connection, chat: &Chat, s: &SessionInfo) -> Option<(String, i
     }
 }
 
+pub(crate) fn load_session_for_switch(
+    s: &SessionInfo,
+    chat_dir: &Path,
+    chat: &Chat,
+) -> Option<tmgr_session::Session> {
+    let home = db_home(s)?;
+    let conn = open_under(&home)?;
+    let room = tail::room_of(chat, s);
+    let oc_id = match load(chat_dir, &s.id, &room) {
+        LoadState::Loaded(t) => Some(t.id),
+        _ => resolve(&conn, chat, s).map(|(id, _)| id),
+    }
+    .or_else(|| {
+        if s.no_sandbox {
+            return None;
+        }
+        let mut stmt = conn
+            .prepare("SELECT id FROM session_v2 ORDER BY time_created DESC LIMIT 2")
+            .ok()?;
+        let ids: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .ok()?
+            .flatten()
+            .filter(|id| valid_id(id))
+            .collect();
+        (ids.len() == 1).then(|| ids.into_iter().next().unwrap())
+    })?;
+    load_session_from_conn(&conn, &oc_id, &s.cwd)
+}
+
+pub(crate) fn load_session_from_conn(
+    conn: &Connection,
+    oc_id: &str,
+    cwd: &str,
+) -> Option<tmgr_session::Session> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, type FROM session_message WHERE session_id=?1 ORDER BY seq DESC LIMIT 500",
+        )
+        .ok()?;
+    let mut messages: Vec<(String, String)> = stmt
+        .query_map([oc_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .ok()?
+        .flatten()
+        .collect();
+    messages.reverse();
+    if messages.is_empty() {
+        return None;
+    }
+    let mut turns: Vec<tmgr_session::Turn> = Vec::new();
+    for (msg_id, kind) in messages {
+        if kind == "user" {
+            let body = text(conn, &msg_id);
+            let trimmed = body.trim();
+            if !trimmed.is_empty() {
+                let n = turns.len() + 1;
+                turns.push(tmgr_session::Turn {
+                    n,
+                    user: trimmed.to_string(),
+                    items: Vec::new(),
+                });
+            }
+        } else if kind == "assistant" {
+            if turns.is_empty() {
+                turns.push(tmgr_session::Turn {
+                    n: 1,
+                    user: String::new(),
+                    items: Vec::new(),
+                });
+            }
+            let current = turns.last_mut().expect("turn exists");
+            if let Ok(mut pstmt) = conn.prepare(
+                "SELECT type, data FROM session_part WHERE message_id=?1 ORDER BY ordinal ASC LIMIT 200",
+            ) {
+                if let Ok(parts) = pstmt.query_map([&msg_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                }) {
+                    for (ptype, raw) in parts.flatten() {
+                        let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+                            continue;
+                        };
+                        if ptype == "text" {
+                            if let Some(t) = v.get("text").and_then(Value::as_str) {
+                                let trimmed = t.trim();
+                                if !trimmed.is_empty() {
+                                    current.items.push(tmgr_session::Item::Text(trimmed.to_string()));
+                                }
+                            }
+                        } else if ptype == "tool" {
+                            let Some(name) = v.get("tool").and_then(Value::as_str).and_then(tool_name)
+                            else {
+                                continue;
+                            };
+                            let status = v
+                                .pointer("/state/status")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let input = v.pointer("/state/input").unwrap_or(&Value::Null);
+                            let path = ["filePath", "file_path", "path"]
+                                .iter()
+                                .find_map(|k| input.get(*k).and_then(Value::as_str))
+                                .map(str::to_string);
+                            let command = ["command", "cmd"]
+                                .iter()
+                                .find_map(|k| input.get(*k).and_then(Value::as_str))
+                                .map(str::to_string);
+                            let summary = command
+                                .clone()
+                                .or_else(|| path.clone())
+                                .unwrap_or_else(|| name.clone());
+                            let mut call = tmgr_session::ToolCall {
+                                name: name.clone(),
+                                summary,
+                                command,
+                                output: (!matches!(status, "pending" | "running"))
+                                    .then(|| status.to_string()),
+                                failed: status == "error",
+                                ..tmgr_session::ToolCall::default()
+                            };
+                            if let Some(p) = path {
+                                match name.to_ascii_lowercase().as_str() {
+                                    "read" => call.read.push(p),
+                                    "edit" | "write" | "patch" | "multiedit" => call.edited.push(p),
+                                    _ => {}
+                                }
+                            }
+                            current.items.push(tmgr_session::Item::Tool(call));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if turns.is_empty() {
+        return None;
+    }
+    Some(tmgr_session::Session {
+        agent: tmgr_session::Agent::OpenCode,
+        id: oc_id.to_string(),
+        cwd: (!cwd.is_empty()).then(|| cwd.to_string()),
+        branch: None,
+        plan: None,
+        skipped: 0,
+        turns,
+        todos: Vec::new(),
+    })
+}
+
 fn tool_name(raw: &str) -> Option<String> {
     let name = raw.trim();
     (!name.is_empty()
@@ -1248,5 +1398,61 @@ mod tests {
         let history = chat.history(&chat.session_room(&s.id), None, None).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].body_md, "final reply after retry");
+    }
+
+    #[test]
+    fn load_session_from_conn_extracts_turns_and_tool_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_file = dir.path().join("opencode.db");
+        let conn = Connection::open(&db_file).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, time_created INTEGER);\
+             CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, seq INTEGER, type TEXT, data TEXT, time_created INTEGER);\
+             CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT, time_created INTEGER);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO session_v2 VALUES('ses_oc_1','/repo',1000)", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO session_message VALUES('m1','ses_oc_1',1,'user',?1,1001)",
+            params![json!({"text":"Refactor payment flow"}).to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_part VALUES('m1','ses_oc_1',1,'text',?1,1001)",
+            params![json!({"type":"text","text":"Refactor payment flow"}).to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_message VALUES('m2','ses_oc_1',2,'assistant',?1,1002)",
+            params![json!({"finish":"stop"}).to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_part VALUES('m2','ses_oc_1',1,'tool',?1,1002)",
+            params![json!({"tool":"edit","state":{"status":"completed","input":{"filePath":"/repo/src/pay.rs"}}}).to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_part VALUES('m2','ses_oc_1',2,'tool',?1,1003)",
+            params![json!({"tool":"bash","state":{"status":"completed","input":{"command":"cargo test"}}}).to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_part VALUES('m2','ses_oc_1',3,'text',?1,1004)",
+            params![json!({"type":"text","text":"Refactored pay.rs and tests pass."}).to_string()],
+        )
+        .unwrap();
+
+        let sess = load_session_from_conn(&conn, "ses_oc_1", "/repo").unwrap();
+        assert_eq!(sess.agent, tmgr_session::Agent::OpenCode);
+        assert_eq!(sess.turns.len(), 1);
+        assert_eq!(sess.turns[0].user, "Refactor payment flow");
+        assert_eq!(
+            sess.turns[0].final_reply(),
+            Some("Refactored pay.rs and tests pass.")
+        );
+        let (_, edited) = sess.files();
+        assert_eq!(edited, vec!["/repo/src/pay.rs"]);
     }
 }

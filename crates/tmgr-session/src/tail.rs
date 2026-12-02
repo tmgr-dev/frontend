@@ -172,6 +172,7 @@ pub fn meter(agent: Agent, v: &Value, usage: &mut Usage) {
                 _ => {}
             }
         }
+        Agent::Agy | Agent::OpenCode => {}
     }
 }
 
@@ -247,6 +248,7 @@ pub fn turn(agent: Agent, v: &Value) -> Option<Turn> {
                 .collect::<String>();
             (user, text)
         }
+        Agent::Agy | Agent::OpenCode => return None,
     };
     let text = text.trim();
     if text.is_empty() || (user && (injected(text) || text.starts_with("# AGENTS.md"))) {

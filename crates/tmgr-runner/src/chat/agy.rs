@@ -438,6 +438,96 @@ fn resolve_transcript(s: &SessionInfo, process_home: Option<&Path>) -> Option<Pa
     explicit.and_then(|id| transcript_path(&home, id))
 }
 
+fn open_transcript_file_under(home: &Path, id: &str, filename: &str) -> Option<File> {
+    if !valid_id(id) {
+        return None;
+    }
+    let mut dir = open_dir_root(home)?;
+    for seg in [
+        ".gemini",
+        "antigravity-cli",
+        "brain",
+        id,
+        ".system_generated",
+        "logs",
+    ] {
+        dir = openat_dir(&dir, seg)?;
+    }
+    let cname = CString::new(filename).ok()?;
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `dir` is a valid open directory fd and `cname` is a NUL-terminated filename.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), cname.as_ptr(), flags) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: `fd` is a newly opened owned file descriptor.
+    let file = unsafe { File::from_raw_fd(fd) };
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
+fn open_pinned_under(home: &Path, id: &str) -> Option<tmgr_session::locate::PinnedFile> {
+    for filename in ["transcript_full.jsonl", "transcript.jsonl"] {
+        if let Some(file) = open_transcript_file_under(home, id, filename) {
+            let path = home
+                .join(".gemini")
+                .join("antigravity-cli")
+                .join("brain")
+                .join(id)
+                .join(".system_generated")
+                .join("logs")
+                .join(filename);
+            if let Ok(pinned) = tmgr_session::locate::PinnedFile::from_file(path, file) {
+                return Some(pinned);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_pinned_for_switch(
+    s: &SessionInfo,
+    chat_dir: &Path,
+) -> Option<tmgr_session::locate::PinnedFile> {
+    let process_home = std::env::var_os("HOME").map(PathBuf::from);
+    if let Some(saved) = load_saved(chat_dir, &s.id) {
+        if saved.child_pid == s.child_pid && saved.created_ms == s.created_ms {
+            if let Some(file) = open_transcript(&saved.path) {
+                if let Ok(pinned) = tmgr_session::locate::PinnedFile::from_file(saved.path, file) {
+                    return Some(pinned);
+                }
+            }
+        }
+    }
+    let home = if s.no_sandbox {
+        process_home?
+    } else {
+        tmgr_ipc::dirs::homes_dir().ok()?.join(&s.id)
+    };
+    let agy_root = home.join(".gemini").join("antigravity-cli");
+    if let Some(id) = locate_presence_lock_for_pid(&agy_root, s.child_pid) {
+        if let Some(pinned) = open_pinned_under(&home, &id) {
+            return Some(pinned);
+        }
+    }
+    let explicit = s
+        .agent_session_id
+        .as_deref()
+        .filter(|id| valid_id(id))
+        .or_else(|| argv_conversation_id(&s.argv));
+    if let Some(pinned) = explicit.and_then(|id| open_pinned_under(&home, id)) {
+        return Some(pinned);
+    }
+    if !s.no_sandbox {
+        let roots = tmgr_session::locate::Roots::for_home(&home);
+        if let Some(path) = tmgr_session::locate::newest(&roots, tmgr_session::Agent::Agy) {
+            if let Ok(pinned) = tmgr_session::locate::PinnedFile::open_under(&home, &path) {
+                return Some(pinned);
+            }
+        }
+    }
+    None
+}
+
 fn state_path(dir: &Path, session: &str) -> PathBuf {
     dir.join(format!("agy-tail-{session}.json"))
 }

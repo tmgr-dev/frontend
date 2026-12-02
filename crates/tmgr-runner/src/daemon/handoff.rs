@@ -6,6 +6,7 @@ use tmgr_session::packet::HandoffPacket;
 
 const SCREEN_LINES: u32 = 400;
 const PACKET_FILE: &str = "handoff.json";
+const MARKDOWN_FILE: &str = "handoff.md";
 
 pub(super) fn switch_err(e: SwitchError) -> ApiErr {
     match e {
@@ -18,11 +19,91 @@ pub(super) fn switch_err(e: SwitchError) -> ApiErr {
 
 pub(super) fn supports(profile: &str, mode: &str) -> bool {
     let (set, _) = ProfileSet::load(profile::user_dir().as_deref());
-    set.lookup(profile)
-        .is_ok_and(|p| p.permission_args(mode).is_ok())
+    set.lookup(profile).is_ok_and(|p| {
+        if p.has_permission_modes() {
+            p.permission_args(mode).is_ok()
+        } else {
+            mode == "ask"
+        }
+    })
 }
 
+pub(super) fn has_permission_modes(profile: &str) -> bool {
+    let (set, _) = ProfileSet::load(profile::user_dir().as_deref());
+    set.lookup(profile)
+        .is_ok_and(profile::Profile::has_permission_modes)
+}
+
+pub(super) enum PinnedSource {
+    File(tmgr_session::Agent, tmgr_session::locate::PinnedFile),
+    OpenCode(Option<tmgr_session::Session>),
+    None,
+}
+
+pub(super) type PinnedExport = (tmgr_session::Agent, std::ffi::OsString, Vec<u8>);
+pub(super) type LoadedSource = (
+    Option<(tmgr_session::Session, Option<PathBuf>)>,
+    Option<PinnedExport>,
+);
+
 impl Runner {
+    pub(super) fn pin_source_transcript(&self, old: &SessionInfo) -> PinnedSource {
+        let chat_dir = self.cfg.dir.join("chat");
+        match old.profile.as_deref() {
+            Some("claude-code") => match crate::chat::tail::resolve_pinned_for_switch(
+                old,
+                tmgr_session::Agent::Claude,
+                &chat_dir,
+            ) {
+                Some(pinned) => PinnedSource::File(tmgr_session::Agent::Claude, pinned),
+                None => PinnedSource::None,
+            },
+            Some("codex") => match crate::chat::tail::resolve_pinned_for_switch(
+                old,
+                tmgr_session::Agent::Codex,
+                &chat_dir,
+            ) {
+                Some(pinned) => PinnedSource::File(tmgr_session::Agent::Codex, pinned),
+                None => PinnedSource::None,
+            },
+            Some("agy") => match crate::chat::agy::resolve_pinned_for_switch(old, &chat_dir) {
+                Some(pinned) => PinnedSource::File(tmgr_session::Agent::Agy, pinned),
+                None => PinnedSource::None,
+            },
+            Some("opencode") => PinnedSource::OpenCode(
+                crate::chat::opencode::load_session_for_switch(old, &chat_dir, &self.chat),
+            ),
+            _ => PinnedSource::None,
+        }
+    }
+
+    pub(super) fn load_pinned_source(
+        &self,
+        old: &SessionInfo,
+        pinned: PinnedSource,
+    ) -> LoadedSource {
+        let chat_dir = self.cfg.dir.join("chat");
+        match pinned {
+            PinnedSource::File(agent, file) => {
+                let path = file.path.clone();
+                match tmgr_session::locate::load_and_mask_pinned(agent, file) {
+                    Ok((sess, masked)) => {
+                        let pinned_export = masked.map(|(name, bytes)| (agent, name, bytes));
+                        let export_path = pinned_export.is_none().then_some(path);
+                        (Some((sess, export_path)), pinned_export)
+                    }
+                    Err(_) => (None, None),
+                }
+            }
+            PinnedSource::OpenCode(pre_snapshot) => (
+                crate::chat::opencode::load_session_for_switch(old, &chat_dir, &self.chat)
+                    .or(pre_snapshot)
+                    .map(|sess| (sess, None)),
+                None,
+            ),
+            PinnedSource::None => (None, None),
+        }
+    }
     fn handoff_session(&self, id: &str) -> Result<Arc<Session>, ApiErr> {
         if !valid_session_id(id) {
             return Err(api(ErrorCode::InvalidParams, "invalid session id"));
@@ -61,14 +142,19 @@ impl Runner {
         })?;
         let target = sw::check(&old, Some(target)).map_err(switch_err)?;
         let carried = sw::carry(&old, target, req.keep_bypass, supports).map_err(switch_err)?;
-        let screen = if sw::has_log(&old) {
-            Vec::new()
-        } else {
-            s.text(Some(SCREEN_LINES)).lines
-        };
+        let screen = s.text(Some(SCREEN_LINES)).lines;
+        let pinned = self.pin_source_transcript(&old);
+        let (preloaded, _) = self.load_pinned_source(&old, pinned);
         let sessions: Vec<SessionInfo> = self.all().iter().map(|x| x.info()).collect();
-        let inputs = sw::prepare_inputs(&old, &sessions, target, req.task_ref.as_deref(), &screen)
-            .map_err(switch_err)?;
+        let (inputs, _fallback_warn) = sw::prepare_inputs_with_session(
+            &old,
+            &sessions,
+            target,
+            req.task_ref.as_deref(),
+            &screen,
+            preloaded,
+        )
+        .map_err(switch_err)?;
         let store = HandoffStore::open(&self.cfg.dir)
             .map_err(|e| api(ErrorCode::Internal, e.to_string()))?;
         let mut random = [0u8; 10];
@@ -100,25 +186,53 @@ impl Runner {
         value: &Value,
         packet: &HandoffPacket,
         target: Target,
+        already_staged: bool,
     ) -> Vec<String> {
         let old = self.handoff_session(&packet.from.session).map(|s| s.info());
         let mut warnings: Vec<String> = Vec::new();
-        let home = self.cfg.homes.join(new_session);
-        match &old {
-            Ok(old) => {
-                let sessions: Vec<SessionInfo> = self.all().iter().map(|x| x.info()).collect();
-                match sw::prepare_inputs(old, &sessions, target, None, &[]) {
-                    Ok(inputs) => warnings.extend(sw::export_all_at(&home, &inputs.exports)),
-                    Err(e) => warnings.push(e.to_string()),
+        if !already_staged {
+            let home = self.cfg.homes.join(new_session);
+            match &old {
+                Ok(old) => {
+                    let pinned = self.pin_source_transcript(old);
+                    let (preloaded, pinned_export) = self.load_pinned_source(old, pinned);
+                    if let Some((agent, name, data)) = pinned_export {
+                        if let Err(e) =
+                            tmgr_session::locate::write_masked_export(agent, &name, &data, &home)
+                        {
+                            warnings.push(format!(
+                                "the old conversation could not be copied for lookup ({e}); the note still carries the essentials"
+                            ));
+                        }
+                    }
+                    let sessions: Vec<SessionInfo> = self.all().iter().map(|x| x.info()).collect();
+                    match sw::prepare_inputs_with_session(
+                        old,
+                        &sessions,
+                        target,
+                        None,
+                        &[],
+                        preloaded,
+                    ) {
+                        Ok((inputs, _)) => {
+                            warnings.extend(sw::export_all_at(&home, &inputs.exports))
+                        }
+                        Err(e) => warnings.push(e.to_string()),
+                    }
+                }
+                Err(e) => warnings.push(format!("the old session is unavailable: {}", e.msg)),
+            }
+            let copied = serde_json::to_vec_pretty(value)
+                .map_err(|e| e.to_string())
+                .and_then(|b| write_atomic(&home.join(PACKET_FILE), &b).map_err(|e| e.to_string()));
+            if let Err(e) = copied {
+                warnings.push(format!("the handoff packet could not be copied: {e}"));
+            }
+            if let Ok(Some(md)) = store.get_markdown(&packet.id) {
+                if let Err(e) = write_atomic(&home.join(MARKDOWN_FILE), md.as_bytes()) {
+                    warnings.push(format!("the handoff markdown could not be copied: {e}"));
                 }
             }
-            Err(e) => warnings.push(format!("the old session is unavailable: {}", e.msg)),
-        }
-        let copied = serde_json::to_vec_pretty(value)
-            .map_err(|e| e.to_string())
-            .and_then(|b| write_atomic(&home.join(PACKET_FILE), &b).map_err(|e| e.to_string()));
-        if let Err(e) = copied {
-            warnings.push(format!("the handoff packet could not be copied: {e}"));
         }
         if let Ok(old) = &old {
             if let Err(e) = sw::announce(&self.chat, old, new_session, packet, target) {
@@ -132,7 +246,7 @@ impl Runner {
     }
 
     fn handoff_finish(&self, req: HandoffFinishReq) -> Result<HandoffFinishResp, ApiErr> {
-        self.handoff_session(&req.new_session)?;
+        let new_sess = self.handoff_session(&req.new_session)?.info();
         let store = HandoffStore::open(&self.cfg.dir)
             .map_err(|e| api(ErrorCode::Internal, e.to_string()))?;
         let value = store
@@ -147,10 +261,31 @@ impl Runner {
                 "the new session is the one being replaced",
             ));
         }
+        if new_sess.handoff_from.as_deref() != Some(packet.from.session.as_str()) {
+            return Err(api(
+                ErrorCode::InvalidParams,
+                "the new session does not belong to this handoff source",
+            ));
+        }
+        if new_sess.profile.as_deref() != Some(packet.to.profile.as_str()) {
+            return Err(api(
+                ErrorCode::InvalidParams,
+                "the new session profile does not match the handoff target",
+            ));
+        }
         let target = Target::of_profile(Some(&packet.to.profile))
             .ok_or_else(|| api(ErrorCode::Internal, "the packet names an unknown target"))?;
         let _guard = self.switch_guard(&packet.from.session)?;
-        let warnings = self.finish_handoff(&store, &req.new_session, &value, &packet, target);
+        if let Some(prev_successor) = store.finished_successor(&req.packet_id) {
+            if prev_successor != req.new_session {
+                return Err(api(
+                    ErrorCode::Busy,
+                    "the handoff packet was already finished for another session",
+                ));
+            }
+        }
+        let warnings =
+            self.finish_handoff(&store, &req.new_session, &value, &packet, target, false);
         Ok(HandoffFinishResp {
             warning: (!warnings.is_empty()).then(|| warnings.join("; ")),
         })
@@ -275,11 +410,25 @@ pub(super) mod tests {
         call(rt, CLIENT_CLI, method::HANDOFF_FINISH, to_json(&req))
     }
 
+    fn add_successor(rt: &Runner, root: &Path, id: &str, profile: &str, parent: &str) {
+        let meta: Meta = serde_json::from_value(serde_json::json!({
+            "id": id, "name": "n", "argv": [profile], "cwd": root,
+            "profile": profile, "created_ms": 0, "cols": 100, "rows": 24,
+            "shim_pid": 1, "child_pid": 2, "handoff_from": parent,
+        }))
+        .unwrap();
+        let sdir = root.join(id);
+        fs::create_dir_all(&sdir).unwrap();
+        fs::create_dir_all(rt.cfg.homes.join(id)).unwrap();
+        let s = rt.new_session(meta, None, &sdir);
+        lock(&rt.sessions).insert(id.into(), s);
+    }
+
     fn kit() -> (tempfile::TempDir, Arc<Runner>) {
         let t = tempfile::tempdir().unwrap();
         let rt = runner(t.path());
         add(&rt, t.path(), OLD, None);
-        add(&rt, t.path(), NEW, None);
+        add_successor(&rt, t.path(), NEW, "codex", OLD);
         (t, rt)
     }
 
@@ -322,8 +471,20 @@ pub(super) mod tests {
         assert!(!first.prompt.is_empty());
         let second = prepare(&rt, false);
         assert_eq!(second.packet_id, first.packet_id);
-        let files = fs::read_dir(t.path().join("run/handoff")).unwrap().count();
-        assert_eq!(files, 1);
+        let json_files = fs::read_dir(t.path().join("run/handoff"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
+            .count();
+        assert_eq!(json_files, 1);
+        let md_path = t
+            .path()
+            .join("run/handoff")
+            .join(format!("{}.md", first.packet_id));
+        assert_eq!(
+            fs::metadata(&md_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]
@@ -405,5 +566,50 @@ pub(super) mod tests {
         let first = prepare(&rt, false).packet_id;
         finish(&rt, &first).unwrap();
         assert_ne!(prepare(&rt, false).packet_id, first);
+    }
+
+    #[test]
+    fn finish_rejects_mismatched_handoff_parent_and_reused_finished_packet() {
+        let (t, rt) = kit();
+        let id = prepare(&rt, false).packet_id;
+        let other = "s_dddddddddd";
+        let meta: Meta = serde_json::from_value(serde_json::json!({
+            "id": other, "name": "n", "argv": ["codex"], "cwd": t.path(),
+            "profile": "codex", "created_ms": 0, "cols": 100, "rows": 24,
+            "shim_pid": 1, "child_pid": 2, "handoff_from": "s_eeeeeeeeee",
+        }))
+        .unwrap();
+        let sdir = t.path().join(other);
+        fs::create_dir_all(&sdir).unwrap();
+        fs::create_dir_all(rt.cfg.homes.join(other)).unwrap();
+        let s = rt.new_session(meta, None, &sdir);
+        lock(&rt.sessions).insert(other.into(), s);
+
+        let e = call(
+            &rt,
+            CLIENT_CLI,
+            method::HANDOFF_FINISH,
+            to_json(&HandoffFinishReq {
+                packet_id: id.clone(),
+                new_session: other.into(),
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams);
+
+        finish(&rt, &id).unwrap();
+        let another = "s_ffffffffff";
+        add_successor(&rt, t.path(), another, "codex", OLD);
+        let e = call(
+            &rt,
+            CLIENT_CLI,
+            method::HANDOFF_FINISH,
+            to_json(&HandoffFinishReq {
+                packet_id: id,
+                new_session: another.into(),
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Busy);
     }
 }

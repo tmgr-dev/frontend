@@ -561,6 +561,8 @@ fn agent_to_profile(agent: &str) -> Option<&'static str> {
     "codex" => Some("codex"),
     "opencode" => Some("opencode"),
     "agy" => Some("agy"),
+    "cursor-agent" => Some("cursor-agent"),
+    "aider" => Some("aider"),
     _ => None,
   }
 }
