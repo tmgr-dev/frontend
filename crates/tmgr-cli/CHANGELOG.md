@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.212
+
+- Runner / Link / CLI: restore full agent catalog (`claude-code`, `codex`, `opencode`, `agy`, `cursor-agent`, `aider`), `Approvals` / `Rewind` switches, verbatim remote task keys, and `tmgr link scope --agents all` in `tmgr attach` `+ New session` for remote machines, plus `chat.propose_remote_spawn` for Desktop Manager Chat (#11551). Restart the runner to apply.
+- Runner / CLI: add `tmgr questions ignore-all`, `chat.dismiss_question` / `chat.dismiss_all_questions`, and room-level open questions pocket counts so stale questions can be dismissed individually or in bulk (#11550). Restart the runner to apply.
+- Chat Relay: persist remote rooms index snapshots cleanly across reconnects (#11548).
+
 ## 1.0.211
 
 - CLI: `tmgr self-update` now automatically restarts a running `tmgr runner` using the newly installed binary and prints runner status (`--no-restart` opts out) (#11543).
