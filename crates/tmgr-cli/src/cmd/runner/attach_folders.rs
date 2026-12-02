@@ -98,7 +98,11 @@ pub(super) fn build(
         })
         .collect();
     recents.sort_by(|a, b| b.last_ms.cmp(&a.last_ms).then_with(|| a.path.cmp(&b.path)));
-    FolderData { recents, pins }
+    FolderData {
+        recents,
+        pins,
+        worktrees: Vec::new(),
+    }
 }
 
 fn rows_within() -> Vec<Row> {
@@ -113,13 +117,45 @@ fn rows_within() -> Vec<Row> {
 pub(super) fn load(live_cwds: &[String]) -> FolderData {
     let pins = pins_path().map(|p| load_pins(&p)).unwrap_or_default();
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    build(
+    let mut data = build(
         &rows_within(),
         live_cwds,
         pins,
         home.as_deref(),
         super::catalog::now_ms(),
-    )
+    );
+    let mut known: Vec<String> = data.pins.clone();
+    for r in &data.recents {
+        if !known.contains(&r.path) {
+            known.push(r.path.clone());
+        }
+    }
+    let mut live_counts: HashMap<String, u32> = HashMap::new();
+    for c in live_cwds {
+        *live_counts.entry(c.clone()).or_insert(0) += 1;
+    }
+    let home_path = home.unwrap_or_else(|| PathBuf::from("/"));
+    if let Ok(wts) = tmgr_runner::folder_ops::list_worktrees(
+        None,
+        &known,
+        &live_counts,
+        &data.pins,
+        &home_path,
+        None,
+    ) {
+        data.worktrees = wts
+            .worktrees
+            .into_iter()
+            .map(|w| tmgr_runner::attach::WorktreeDir {
+                path: w.path,
+                parent: w.parent,
+                branch: w.branch,
+                dirty: w.dirty,
+                live: w.live,
+            })
+            .collect();
+    }
+    data
 }
 
 pub(super) fn marks_worker(

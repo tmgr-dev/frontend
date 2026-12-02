@@ -261,6 +261,9 @@ impl RelayPort for SwitchRelay {
   fn switch_models_for(&self, machine: &str, profile: &str) -> Vec<String> {
     self.cur().switch_models_for(machine, profile)
   }
+  fn folder_rpc(&self, machine: &str, op: tmgr_ipc::folders::FolderRpcOp, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    self.cur().folder_rpc(machine, op, args)
+  }
   fn has_pending_artifact_reqs(&self) -> bool {
     self.cur().has_pending_artifact_reqs()
   }

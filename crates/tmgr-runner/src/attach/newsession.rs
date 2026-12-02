@@ -515,6 +515,7 @@ impl NewSession {
                 })
                 .collect(),
             pins: Vec::new(),
+            worktrees: Vec::new(),
         })
     }
 
@@ -2220,7 +2221,7 @@ impl ViewState {
                         Some(folder_pick::Mode::Path) => {
                             ns.complete_folder();
                         }
-                        Some(_) => {}
+                        Some(_) => ns.pick(PKey::Tab, &mut pins),
                         None => ns.step(true),
                     }
                 }
@@ -4424,6 +4425,7 @@ mod tests {
                 rec(&at(h, "gamma"), 1, false),
             ],
             pins: Vec::new(),
+            worktrees: Vec::new(),
         });
         v
     }
@@ -4578,7 +4580,12 @@ mod tests {
         let mut v = picking(h.path());
         ns(&mut v).list_dir = fake_dirs;
         let before = ns_of(&v).folder.clone();
+        v.edit_new_session(b"\t");
+        assert_eq!(picker_of(&v).mode, folder_pick::Mode::Browse);
+        v.edit_new_session(b"\t");
+        assert_eq!(picker_of(&v).mode, folder_pick::Mode::Worktrees);
         v.edit_new_session(b"\t\x1b[Z");
+        assert_eq!(picker_of(&v).mode, folder_pick::Mode::Recent);
         assert!(ns_of(&v).picker.is_some());
         assert_eq!(ns_of(&v).folder, before);
         v.edit_new_session(b"/");
@@ -4687,6 +4694,7 @@ mod tests {
         v.set_new_folders(FolderData {
             recents: vec![rec(&at(h.path(), "alpha"), 1, false)],
             pins: Vec::new(),
+            worktrees: Vec::new(),
         });
         assert_eq!(picker_of(&v).mode, folder_pick::Mode::Recent);
         v.edit_new_session(b"\x1b[B");
@@ -4847,6 +4855,7 @@ mod tests {
                 rec("/work/api", 3, false),
             ],
             pins: vec!["/work/infra".into()],
+            worktrees: Vec::new(),
         });
         v.edit_new_session(b"\x0f");
         v

@@ -24,9 +24,19 @@ pub struct RecentDir {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorktreeDir {
+    pub path: String,
+    pub parent: String,
+    pub branch: String,
+    pub dirty: bool,
+    pub live: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FolderData {
     pub recents: Vec<RecentDir>,
     pub pins: Vec<String>,
+    pub worktrees: Vec<WorktreeDir>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +63,8 @@ impl FolderData {
         let mut seen = std::collections::HashSet::new();
         self.pins.retain(|p| seen.insert(p.clone()));
         self.pins.truncate(MAX_PINS);
+        self.worktrees.retain(|w| usable_path(&w.path));
+        self.worktrees.truncate(MAX_ROWS);
         self
     }
 }
@@ -64,6 +76,9 @@ pub struct PickRow {
     pub live: bool,
     pub last_ms: u64,
     pub up: bool,
+    pub branch: Option<String>,
+    pub dirty: bool,
+    pub wt_parent: Option<String>,
 }
 
 fn recent_score(r: &RecentDir, now_ms: u64) -> f64 {
@@ -80,6 +95,9 @@ fn row_of(data: &FolderData, path: &str) -> PickRow {
         live: found.is_some_and(|r| r.live),
         last_ms: found.map_or(0, |r| r.last_ms),
         up: false,
+        branch: None,
+        dirty: false,
+        wt_parent: None,
     }
 }
 
@@ -220,6 +238,7 @@ fn norm(dir: &str) -> String {
 pub enum Mode {
     Recent,
     Browse,
+    Worktrees,
     Search,
     Path,
 }
@@ -248,6 +267,7 @@ pub enum PKey {
     Esc,
     Clear,
     Pin,
+    Tab,
     Char(char),
 }
 
@@ -305,6 +325,9 @@ impl Picker {
                     live: false,
                     last_ms: 0,
                     up: true,
+                    branch: None,
+                    dirty: false,
+                    wt_parent: None,
                 }];
                 for n in &self.entries {
                     if !self.hidden && n.starts_with('.') {
@@ -313,6 +336,28 @@ impl Picker {
                     out.push(row_of(data, &join(&self.dir, n)));
                 }
                 out
+            }
+            Mode::Worktrees => {
+                let q = self.query.to_lowercase();
+                data.worktrees
+                    .iter()
+                    .filter(|w| {
+                        q.is_empty()
+                            || w.path.to_lowercase().contains(&q)
+                            || w.branch.to_lowercase().contains(&q)
+                            || w.parent.to_lowercase().contains(&q)
+                    })
+                    .map(|w| PickRow {
+                        path: w.path.clone(),
+                        pinned: data.pins.iter().any(|p| p == &w.path),
+                        live: w.live > 0,
+                        last_ms: 0,
+                        up: false,
+                        branch: Some(w.branch.clone()),
+                        dirty: w.dirty,
+                        wt_parent: Some(w.parent.clone()),
+                    })
+                    .collect()
             }
         }
     }
@@ -405,11 +450,19 @@ impl Picker {
                         self.reset(Mode::Recent);
                     }
                 }
+                Mode::Worktrees => {
+                    self.query.pop();
+                    self.sel = 0;
+                }
                 Mode::Browse => self.up(e),
                 Mode::Path => {}
             },
             PKey::Clear => match self.mode {
                 Mode::Search => self.reset(Mode::Recent),
+                Mode::Worktrees => {
+                    self.query.clear();
+                    self.sel = 0;
+                }
                 Mode::Recent | Mode::Browse => {
                     self.start_path_edit(e.folder, None);
                     e.folder.clear();
@@ -426,6 +479,9 @@ impl Picker {
             },
             PKey::Pin => {
                 if let Some(row) = cur {
+                    if row.up {
+                        return Act::Done;
+                    }
                     let pins = &mut e.data.pins;
                     if let Some(i) = pins.iter().position(|p| *p == row.path) {
                         pins.remove(i);
@@ -435,8 +491,33 @@ impl Picker {
                     return Act::Pins(pins.clone());
                 }
             }
+            PKey::Tab => match self.mode {
+                Mode::Recent | Mode::Search => {
+                    let start_dir = if usable_path(e.folder) {
+                        e.folder.clone()
+                    } else if let Some(first) = rows.first() {
+                        first.path.clone()
+                    } else {
+                        e.home.to_string_lossy().into_owned()
+                    };
+                    if usable_path(&start_dir) {
+                        self.open_browse(&start_dir, e, None);
+                    } else {
+                        self.reset(Mode::Worktrees);
+                        self.moved = true;
+                    }
+                }
+                Mode::Browse => {
+                    self.reset(Mode::Worktrees);
+                    self.moved = true;
+                }
+                Mode::Worktrees => {
+                    self.reset(Mode::Recent);
+                }
+                Mode::Path => {}
+            },
             PKey::Enter => {
-                if self.mode == Mode::Search && cur.is_none() {
+                if matches!(self.mode, Mode::Search | Mode::Worktrees) && cur.is_none() {
                     return Act::Done;
                 }
                 if self.moved {
@@ -446,7 +527,20 @@ impl Picker {
                 }
                 return Act::Submit;
             }
-            PKey::Char(c) => self.typed(c, cur.is_some(), &rows, e),
+            PKey::Char(c) => {
+                if c == 'p' && self.mode == Mode::Worktrees && self.query.is_empty() {
+                    if let Some(row) = cur {
+                        let pins = &mut e.data.pins;
+                        if let Some(i) = pins.iter().position(|p| *p == row.path) {
+                            pins.remove(i);
+                        } else if pins.len() < MAX_PINS {
+                            pins.push(row.path.clone());
+                        }
+                        return Act::Pins(pins.clone());
+                    }
+                }
+                self.typed(c, cur.is_some(), &rows, e);
+            }
         }
         Act::Done
     }
@@ -505,6 +599,15 @@ impl Picker {
                     }
                 }
             },
+            Mode::Worktrees => {
+                if self.query.is_empty() && matches!(c, '/' | '~') {
+                    self.start_path_edit(e.folder, Some(c));
+                } else if self.query.chars().count() < MAX_QUERY {
+                    self.query.push(c);
+                    self.sel = 0;
+                    self.moved = true;
+                }
+            }
             Mode::Path => {}
         }
     }
@@ -559,9 +662,10 @@ fn shorten(s: &str, max: usize) -> String {
 
 fn help(mode: Mode) -> &'static str {
     match mode {
-        Mode::Recent => "↑↓ pick  Enter pick  → open  type to search  ^P pin  ⌫ edit",
-        Mode::Search => "↑↓ pick  Enter pick  → open  Esc back  ^P pin",
-        Mode::Browse => "←→ up/into  Enter pick  . hidden  ~ home  / search  ^P pin",
+        Mode::Recent => "↑↓ pick  Enter pick  → open  Tab tabs  type to search  ^P pin  ⌫ edit",
+        Mode::Search => "↑↓ pick  Enter pick  → open  Tab tabs  Esc back  ^P pin",
+        Mode::Browse => "←→ up/into  Enter pick  Tab tabs  . hidden  ~ home  / search  ^P pin",
+        Mode::Worktrees => "↑↓ pick  Enter pick  → open  Tab tabs  Esc back  p/^P pin",
         Mode::Path => "",
     }
 }
@@ -579,9 +683,16 @@ pub fn draw(buf: &mut Buffer, rect: Rect, p: &Picker, c: &DrawCtx) {
     }
     let w = rect.width;
     let title = match p.mode {
-        Mode::Recent => "Recent".to_string(),
-        Mode::Search => format!("Search: {}", p.query),
-        Mode::Browse => format!("{}/", tilde(&p.dir, c.home).trim_end_matches('/')),
+        Mode::Recent => "[PROJECTS] browse worktrees".to_string(),
+        Mode::Search => format!("[PROJECTS] Find: {}", p.query),
+        Mode::Browse => format!("[BROWSE] {}/", tilde(&p.dir, c.home).trim_end_matches('/')),
+        Mode::Worktrees => {
+            if p.query.is_empty() {
+                "projects browse [WORKTREES]".to_string()
+            } else {
+                format!("[WORKTREES] Find: {}", p.query)
+            }
+        }
         Mode::Path => String::new(),
     };
     put(
@@ -617,7 +728,20 @@ pub fn draw(buf: &mut Buffer, rect: Rect, p: &Picker, c: &DrawCtx) {
                 }
                 format!("{name}/")
             }
+        } else if p.mode == Mode::Worktrees {
+            let name = row.path.rsplit('/').next().unwrap_or(&row.path);
+            if let Some(br) = &row.branch {
+                meta.push(format!("[{}{}]", br, if row.dirty { "*" } else { "" }));
+            }
+            if let Some(parent) = &row.wt_parent {
+                format!("{name} (wt · {parent})")
+            } else {
+                name.to_string()
+            }
         } else {
+            if let Some(Some(m)) = c.marks.get(&row.path) {
+                meta.push(format!("[{}{}]", m.branch, if m.dirty { "*" } else { "" }));
+            }
             tilde(&row.path, c.home)
         };
         if row.live {
@@ -678,6 +802,13 @@ mod tests {
                 rd("/w/pinned", 90 * DAY, 1, false),
             ],
             pins: vec!["/w/pinned".into()],
+            worktrees: vec![WorktreeDir {
+                path: "/w/repo-worktrees/feat-a".into(),
+                parent: "repo".into(),
+                branch: "feat/a".into(),
+                dirty: true,
+                live: 1,
+            }],
         }
     }
 
@@ -731,6 +862,7 @@ mod tests {
                 rd("/b/proj", MIN, 5, false),
             ],
             pins: vec![],
+            worktrees: vec![],
         };
         assert_eq!(paths(&search_rows(&d, "proj", NOW)), ["/b/proj", "/a/proj"]);
         assert!(search_rows(&d, "nomatch", NOW).is_empty());
@@ -872,6 +1004,7 @@ mod tests {
                 rd("/ok", 0, 1, false),
             ],
             pins: vec!["/p\u{202e}x".into(), "/q".into()],
+            worktrees: vec![],
         }
         .cleaned();
         assert_eq!(d.recents.len(), 1);
@@ -895,5 +1028,26 @@ mod tests {
         assert_eq!(age_label(NOW, NOW - 3 * 3_600_000), "3h");
         assert_eq!(age_label(NOW, NOW - 5 * DAY), "5d");
         assert_eq!(age_label(NOW, 0), "");
+    }
+
+    #[test]
+    fn tab_cycles_projects_browse_worktrees_and_p_pins_worktree() {
+        let mut d = data();
+        let mut p = Picker::new();
+        let mut f = "/w".to_string();
+        assert_eq!(p.mode, Mode::Recent);
+        run(&mut p, &mut d, &mut f, PKey::Tab);
+        assert_eq!(p.mode, Mode::Browse);
+        run(&mut p, &mut d, &mut f, PKey::Tab);
+        assert_eq!(p.mode, Mode::Worktrees);
+        assert_eq!(paths(&p.rows(&d, NOW)), ["/w/repo-worktrees/feat-a"]);
+        assert_eq!(
+            run(&mut p, &mut d, &mut f, PKey::Char('p')),
+            Act::Pins(vec!["/w/pinned".into(), "/w/repo-worktrees/feat-a".into()])
+        );
+        run(&mut p, &mut d, &mut f, PKey::Enter);
+        assert_eq!(f, "/w/repo-worktrees/feat-a");
+        run(&mut p, &mut d, &mut f, PKey::Tab);
+        assert_eq!(p.mode, Mode::Recent);
     }
 }

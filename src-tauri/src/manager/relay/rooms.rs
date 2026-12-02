@@ -76,6 +76,8 @@ pub struct RoomsIndex {
   pub session_ctrl: bool,
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub switch_models: BTreeMap<String, Vec<String>>,
+  #[serde(default)]
+  pub folders: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -107,6 +109,8 @@ pub struct MachineIndex {
   pub label: String,
   pub role: String,
   pub followers: Vec<String>,
+  #[serde(default)]
+  pub folders: bool,
 }
 
 pub fn valid_machine(id: &str) -> bool {

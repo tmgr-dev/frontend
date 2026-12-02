@@ -492,6 +492,39 @@
 			"releaseNotes": "Release notes"
 		}
 	},
+	"folderPicker": {
+		"localTag": "local",
+		"placeholder": "Search projects or enter path (/..., ~/...)…",
+		"clearInput": "Clear search",
+		"tabs": {
+			"projects": "Projects",
+			"browse": "Browse",
+			"worktrees": "Worktrees"
+		},
+		"pinnedSection": "Pinned ★",
+		"recentSection": "Recent & Active",
+		"newFolder": "+ Folder",
+		"newWorktree": "+ Worktree",
+		"newFolderPlaceholder": "New folder name inside {dir}…",
+		"newWorktreePlaceholder": "Branch name for new git worktree (e.g. feat/my-task)…",
+		"create": "Create",
+		"cancel": "Cancel",
+		"selectCurrent": "Select this folder ✓",
+		"up": ".. (parent)",
+		"createPathTitle": "Create folder {path}",
+		"createPathHint": "Not found on {machine} — press Enter to create and select",
+		"selectedLabel": "Selected:",
+		"existsOn": "✓ exists on {machine}",
+		"willCreateOn": "⚠ will be created on {machine}",
+		"liveCount": "{count} live",
+		"pinTitle": "Pin / Unpin",
+		"drillTitle": "Open subfolders (→)",
+		"empty": "No matches. Start with / or ~ to enter or create any folder.",
+		"loading": "Loading folders…",
+		"unsupportedHint": "Remote runner does not support folder browsing yet — enter path directly.",
+		"noGitRepoForWorktree": "Select a git repository first to create a worktree.",
+		"kbdHint": "↑↓ move · → open · Tab tabs · ★ pin"
+	},
 	"switchAgent": {
 		"title": "Switch agent",
 		"agent": "Agent",

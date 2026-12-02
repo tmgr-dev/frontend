@@ -1,11 +1,11 @@
 ╭ Folder ──────────────────────────────────────────────────────────────────────────────────────────╮
-│Search: ap                                                                                        │
+│[PROJECTS] Find: ap                                                                               │
 │▸   /work/app                                                                                     │
 │    /work/api                                                                                     │
 │    /work/app/web                                                                             live│
 │                                                                                                  │
 │                                                                                                  │
-│↑↓ pick  Enter pick  → open  Esc back  ^P pin                                                     │
+│↑↓ pick  Enter pick  → open  Tab tabs  Esc back  ^P pin                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
               │   Name                                                               │              
               │   Worktree   Off   On                                                │              

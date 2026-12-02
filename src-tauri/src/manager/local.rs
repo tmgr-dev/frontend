@@ -67,6 +67,9 @@ pub trait LocalPort: Send + Sync {
   fn artifact_rollback(&self, _room: &RoomRef, _name: &str, _target_version: u32, _expected_version: Option<u32>, _summary: Option<&str>) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
     Err(NOT_RUNNING.to_owned())
   }
+  fn folder_op(&self, _method: &str, _args: Value) -> Result<Value, String> {
+    Err(NOT_RUNNING.to_owned())
+  }
 }
 
 pub trait ChatCall: Send + Sync {
@@ -351,6 +354,10 @@ impl LocalPort for RunnerLocal {
         "summary": summary,
       }),
     )
+  }
+
+  fn folder_op(&self, method_name: &str, args: Value) -> Result<Value, String> {
+    self.request(method_name, &args)
   }
 
   fn send(&self, mut params: SendParams) -> Result<ChatMessage, String> {

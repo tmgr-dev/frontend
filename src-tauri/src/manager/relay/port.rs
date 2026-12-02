@@ -188,6 +188,9 @@ pub trait RelayPort: Send + Sync {
   fn switch_models_for(&self, _machine: &str, _profile: &str) -> Vec<String> {
     vec![]
   }
+  fn folder_rpc(&self, _machine: &str, _op: tmgr_ipc::folders::FolderRpcOp, _args: serde_json::Value) -> Result<serde_json::Value, String> {
+    Err("chat sync is not set up".into())
+  }
   fn has_pending_artifact_reqs(&self) -> bool {
     false
   }

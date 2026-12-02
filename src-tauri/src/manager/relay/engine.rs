@@ -380,6 +380,15 @@ struct Core {
   pending_artifact_reqs: std::collections::HashMap<String, PendingArtifactReq>,
   pending_session_ctrl_reqs: std::collections::HashMap<String, PendingSessionCtrlReq>,
   pending_switch_reqs: std::collections::HashMap<String, PendingSwitchReq>,
+  pending_folder_reqs: std::collections::HashMap<String, PendingFolderReq>,
+}
+
+struct PendingFolderReq {
+  runner_id: String,
+  runner_fp: String,
+  machine: String,
+  op: tmgr_ipc::folders::FolderRpcOp,
+  tx: std::sync::mpsc::SyncSender<tmgr_ipc::folders::FolderRpcRes>,
 }
 
 struct PendingArtifactReq {
@@ -1675,6 +1684,40 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
           }
         }
       }
+      "folder_res"
+        if opened.trusted
+          && c.st.trusted.iter().any(|d| d.id == opened.from && d.fp == opened.from_fp)
+          && !c.st.revoked.contains(&opened.from_fp)
+          && !c.st.pending_revokes.iter().any(|p| p.target_fp == opened.from_fp)
+          && c.st.joined =>
+      {
+        if opened.sent_at.saturating_add(SEEN_TTL_MS) < now || c.st.seen_floor.get(&opened.from).is_some_and(|f| opened.sent_at <= *f) {
+          c.drop_reason = Some("replayed or too old");
+          return None;
+        }
+        if c.st.kind_of(&opened.from, &opened.from_fp) != Some("runner") || !opened.id.starts_with("e_") || !tmgr_ipc::folders::fits_relay_payload_budget(&opened.payload) {
+          c.drop_reason = Some("invalid folder response");
+          return None;
+        }
+        let Ok(res) = serde_json::from_value::<tmgr_ipc::folders::FolderRpcRes>(opened.payload.clone()) else {
+          c.drop_reason = Some("malformed folder response");
+          return None;
+        };
+        if res.validate().is_err() {
+          c.drop_reason = Some("invalid folder response");
+          return None;
+        }
+        if let Some(pending) = c.pending_folder_reqs.get(&res.req_id) {
+          if pending.runner_id == opened.from && pending.runner_fp == opened.from_fp && pending.machine == res.machine && pending.op == res.op {
+            if let Some(entry) = c.pending_folder_reqs.remove(&res.req_id) {
+              let _ = entry.tx.try_send(res);
+            }
+          } else {
+            c.drop_reason = Some("folder response from unexpected runner or mismatched op");
+            return None;
+          }
+        }
+      }
       "switch_result"
         if opened.trusted
           && c.st.trusted.iter().any(|d| d.id == opened.from && d.fp == opened.from_fp)
@@ -1916,7 +1959,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         let json = json!({ "v": 1, "statement": statement, "sig": sig }).to_string();
         ingest_revoke(c, self.cfg.user_id, now, &json, None, &mut BTreeMap::new());
       }
-      "chat" | "receipt" | "secret_cap" | "artifact_res" | "session_ctrl_res" | "switch_result" => {
+      "chat" | "receipt" | "secret_cap" | "artifact_res" | "session_ctrl_res" | "switch_result" | "folder_res" => {
         c.drop_reason = Some(if sender_trusted { "this device has not joined" } else { "sender is not a trusted member" });
         return None;
       }
@@ -2612,11 +2655,103 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       _ => Err(res.reason.filter(|s| !s.is_empty()).unwrap_or_else(|| format!("remote switch failed ({})", res.state))),
     }
   }
+
+  pub fn folder_rpc(&self, machine: &str, op: tmgr_ipc::folders::FolderRpcOp, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    if !tmgr_ipc::mgr_rpc::valid_machine_id(machine) {
+      return Err("invalid machine id".into());
+    }
+    let req_id = tmgr_ipc::folders::new_folder_req_id();
+    let req = tmgr_ipc::folders::FolderRpcReq { v: tmgr_ipc::folders::FOLDER_V, req_id: req_id.clone(), machine: machine.to_owned(), op, args };
+    let payload = serde_json::to_value(&req).map_err(err)?;
+    if !tmgr_ipc::folders::fits_relay_payload_budget(&payload) {
+      return Err("folder request exceeds relay size limit".into());
+    }
+
+    let (tx, rx) = std::sync::mpsc::sync_channel::<tmgr_ipc::folders::FolderRpcRes>(1);
+    let deadline = Instant::now() + self.send_budget;
+
+    struct PendingGuard<'a, T: Transport, K: KeyStore> {
+      engine: &'a RelayEngine<T, K>,
+      req_id: String,
+    }
+    impl<T: Transport, K: KeyStore> Drop for PendingGuard<'_, T, K> {
+      fn drop(&mut self) {
+        self.engine.lock().pending_folder_reqs.remove(&self.req_id);
+        let (lock, _) = &*self.engine.poll_wake;
+        let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *count = count.saturating_sub(1);
+      }
+    }
+
+    let (msg_id, token, sealed, _guard) = {
+      let mut g = self.lock();
+      let c = &mut *g;
+      if !c.st.joined {
+        return Err("this device is not a trusted member of the chat yet".into());
+      }
+      if c.pending_folder_reqs.len() >= 32 {
+        return Err("too many folder requests in flight".into());
+      }
+      let runner_id = c.st.bindings.get(machine).cloned().ok_or_else(|| "remote runner is not connected".to_owned())?;
+      let runner = c
+        .st
+        .trusted
+        .iter()
+        .find(|d| d.id == runner_id && !c.st.revoked.contains(&d.fp) && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp) && c.st.kind_of(&d.id, &d.fp) == Some("runner"))
+        .cloned()
+        .ok_or_else(|| "remote runner is not trusted".to_owned())?;
+      let supported = c.st.rooms.get(machine).is_some_and(|stored| stored.from == runner.id && stored.index.folders);
+      if !supported {
+        return Err("unsupported: Remote runner does not support folder browsing yet. Update the runner on that machine.".into());
+      }
+      let msg_id = random_msg_id(tmgr_ipc::folders::RELAY_REQ_KIND).map_err(err)?;
+      let sealed = self.seal_items(c, tmgr_ipc::folders::RELAY_REQ_KIND, &msg_id, &payload, std::slice::from_ref(&runner))?;
+      let token = Self::token_of(c)?;
+      c.pending_folder_reqs.insert(req_id.clone(), PendingFolderReq { runner_id: runner.id, runner_fp: runner.fp, machine: machine.to_owned(), op, tx });
+      {
+        let (lock, cv) = &*self.poll_wake;
+        let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *count += 1;
+        cv.notify_all();
+      }
+      (msg_id, token, sealed, PendingGuard { engine: self, req_id: req_id.clone() })
+    };
+
+    let posted = self.post_phase(Some(&token), &msg_id, false, &sealed, Some(deadline));
+    {
+      let mut g = self.lock();
+      let c = &mut *g;
+      if !Self::is_identity(c, &token) {
+        return Err("the chat identity changed while sending".into());
+      }
+      Self::settle(c, &sealed.items, &posted.done);
+    }
+    posted.outcome?;
+
+    let res = rx.recv_timeout(Duration::from_secs(15)).map_err(|_| "Timed out waiting for remote runner folder response".to_owned())?;
+    if res.ok {
+      res.result.ok_or_else(|| "empty folder response".to_owned())
+    } else {
+      let e = res.error.ok_or_else(|| "folder request failed".to_owned())?;
+      let prefix = match e.code {
+        tmgr_ipc::folders::FolderRpcErrorCode::Conflict => "conflict: ",
+        tmgr_ipc::folders::FolderRpcErrorCode::NotFound => "not_found: ",
+        tmgr_ipc::folders::FolderRpcErrorCode::Limit => "limit: ",
+        tmgr_ipc::folders::FolderRpcErrorCode::Forbidden => "forbidden: ",
+        tmgr_ipc::folders::FolderRpcErrorCode::Invalid => "invalid_params: ",
+        tmgr_ipc::folders::FolderRpcErrorCode::Internal => "",
+      };
+      Err(format!("{prefix}{}", e.message))
+    }
+  }
 }
 
 impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
   fn artifact_rpc(&self, room: &RoomRef, op: tmgr_ipc::artifacts::ArtifactRpcOp, args: serde_json::Value) -> Result<serde_json::Value, String> {
     RelayEngine::artifact_rpc(self, room, op, args)
+  }
+  fn folder_rpc(&self, machine: &str, op: tmgr_ipc::folders::FolderRpcOp, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    RelayEngine::folder_rpc(self, machine, op, args)
   }
   fn session_ctrl_rpc(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, question_id: Option<&str>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     RelayEngine::session_ctrl_rpc(self, room, op, question_id)
@@ -3419,7 +3554,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     self
       .live_indexes(&g)
       .into_iter()
-      .map(|r| MachineIndex { machine: r.index.machine.clone(), label: r.index.machine_label.clone(), role: r.index.role.clone(), followers: r.index.followers.clone() })
+      .map(|r| MachineIndex { machine: r.index.machine.clone(), label: r.index.machine_label.clone(), role: r.index.role.clone(), followers: r.index.followers.clone(), folders: r.index.folders })
       .collect()
   }
 

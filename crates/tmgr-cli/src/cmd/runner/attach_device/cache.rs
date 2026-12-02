@@ -338,6 +338,7 @@ mod tests {
             terminal_input: false,
             artifacts: false,
             session_ctrl: false,
+            folders: false,
             switch_models: Default::default(),
         }
     }

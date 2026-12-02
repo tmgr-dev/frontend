@@ -133,6 +133,8 @@ pub fn msg_id_from(kind: &str, random: &[u8; 16]) -> Result<String> {
         "artifact_res" => "v",
         "session_ctrl_req" => "c",
         "session_ctrl_res" => "d",
+        "folder_req" => "f",
+        "folder_res" => "e",
         _ => return Err(Error::UnexpectedKind),
     };
     Ok(format!("{prefix}_{}", hex(random)))
@@ -948,6 +950,8 @@ mod tests {
             ("artifact_res", "v"),
             ("session_ctrl_req", "c"),
             ("session_ctrl_res", "d"),
+            ("folder_req", "f"),
+            ("folder_res", "e"),
         ] {
             assert_eq!(msg_id_from(kind, &r).unwrap(), format!("{p}_{hexs}"));
             let id = random_msg_id(kind).unwrap();

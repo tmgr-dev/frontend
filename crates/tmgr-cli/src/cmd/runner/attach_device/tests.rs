@@ -385,6 +385,7 @@ fn note(cache: &RoomCache, device: &str, machine: &str, capable: bool) {
         terminal_input: capable,
         artifacts: false,
         session_ctrl: false,
+        folders: false,
         switch_models: Default::default(),
     };
     cache.note_runner(device, &index).unwrap();

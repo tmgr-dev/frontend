@@ -88,8 +88,9 @@ pub mod caps {
     pub const MANAGER_UNRESTRICTED_V1: &str = "manager.unrestricted.v1";
     pub const SPAWN_DECIDE_V1: &str = "spawn_decide.v1";
     pub const MANAGER_REMOTE_POLICY_V1: &str = "manager.remote_policy.v1";
+    pub const FOLDERS_V1: &str = "folders.v1";
 
-    pub const ALL: [&str; 53] = [
+    pub const ALL: [&str; 54] = [
         SESSIONS_V1,
         ATTACH_V1,
         RUNS_CREATE_V1,
@@ -143,6 +144,7 @@ pub mod caps {
         CHAT_BLOB_V1,
         SWITCH_MODEL_V1,
         CHAT_ARTIFACTS_V1,
+        FOLDERS_V1,
     ];
 }
 
@@ -202,6 +204,13 @@ pub mod method {
     pub const PRESENCE_KEYS_LIST: &str = "presence.keys.list";
     pub const PRESENCE_KEYS_APPROVE: &str = "presence.keys.approve";
     pub const PRESENCE_KEYS_REVOKE: &str = "presence.keys.revoke";
+    pub const FOLDERS_PROJECTS: &str = "folders.projects";
+    pub const FOLDERS_BROWSE: &str = "folders.browse";
+    pub const FOLDERS_WORKTREES: &str = "folders.worktrees";
+    pub const FOLDERS_PIN: &str = "folders.pin";
+    pub const FOLDERS_UNPIN: &str = "folders.unpin";
+    pub const FOLDERS_MKDIR: &str = "folders.mkdir";
+    pub const FOLDERS_CREATE_WORKTREE: &str = "folders.create_worktree";
 }
 
 pub mod limits {

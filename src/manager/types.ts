@@ -480,6 +480,74 @@ export interface ManagerMachine {
 	role?: 'top' | 'sub' | null;
 	followers?: string[];
 	local?: boolean;
+	supports_folders?: boolean;
+}
+
+export interface FolderProject {
+	path: string;
+	name: string;
+	pinned: boolean;
+	live: number;
+	last_ms: number;
+	branch?: string;
+	dirty?: boolean;
+	has_children?: boolean;
+}
+
+export interface FolderProjectsResult {
+	home: string;
+	pins: string[];
+	projects: FolderProject[];
+	truncated?: boolean;
+}
+
+export interface BrowseEntry {
+	name: string;
+	path: string;
+	has_children?: boolean;
+	is_git?: boolean;
+	branch?: string;
+	dirty?: boolean;
+	live?: number;
+	pinned?: boolean;
+}
+
+export interface FolderBrowseResult {
+	dir: string;
+	parent?: string | null;
+	exists: boolean;
+	entries: BrowseEntry[];
+	truncated?: boolean;
+}
+
+export interface FolderWorktree {
+	path: string;
+	name: string;
+	parent: string;
+	parent_path: string;
+	branch: string;
+	dirty?: boolean;
+	live?: number;
+	pinned?: boolean;
+}
+
+export interface FolderWorktreesResult {
+	worktrees: FolderWorktree[];
+	truncated?: boolean;
+}
+
+export interface FolderPinResult {
+	pins: string[];
+}
+
+export interface FolderMkdirResult {
+	path: string;
+	name: string;
+	created: boolean;
+}
+
+export interface FolderCreateWorktreeResult {
+	worktree: FolderWorktree;
 }
 
 export const RESET_PHRASE = 'RESET';

@@ -1,11 +1,11 @@
 ╭ Folder ──────────────────────────────────────────────────────────────────────────────────────────╮
-│/work/app/                                                                                        │
+│[BROWSE] /work/app/                                                                               │
 │▸   ..  (up)                                                                                      │
 │    api/                                                                         git:feat/x ●dirty│
 │    web/                                                                                      live│
 │                                                                                                  │
 │                                                                                                  │
-│←→ up/into  Enter pick  . hidden  ~ home  / search  ^P pin                                        │
+│←→ up/into  Enter pick  Tab tabs  . hidden  ~ home  / search  ^P pin                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
               │   Name                                                               │              
               │   Worktree   Off   On                                                │              

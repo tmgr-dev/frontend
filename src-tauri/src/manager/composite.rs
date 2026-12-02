@@ -38,6 +38,14 @@ impl CompositeBackend {
       Err("unknown room".into())
     }
   }
+
+  fn route_machine(&self, machine: &str) -> Route {
+    if self.local.machine().is_ok_and(|m| m == machine) {
+      Route::Local
+    } else {
+      Route::Relay
+    }
+  }
 }
 
 fn static_commands(kind: RoomKind) -> Vec<SlashCommand> {
@@ -309,6 +317,68 @@ impl ManagerBackend for CompositeBackend {
         serde_json::from_value(v).map_err(|e| format!("bad artifact rollback reply: {e}"))
       }
     }
+  }
+
+  fn folder_projects(&self, machine: &str) -> Result<tmgr_ipc::folders::FolderProjectsResult, String> {
+    let v = match self.route_machine(machine) {
+      Route::Local => self.local.folder_op(tmgr_ipc::api::method::FOLDERS_PROJECTS, serde_json::json!({}))?,
+      Route::Relay => self.relay.folder_rpc(machine, tmgr_ipc::folders::FolderRpcOp::Projects, serde_json::json!({}))?,
+    };
+    serde_json::from_value(v).map_err(|e| format!("bad folder projects reply: {e}"))
+  }
+
+  fn folder_browse(&self, machine: &str, dir: &str) -> Result<tmgr_ipc::folders::FolderBrowseResult, String> {
+    let args = serde_json::json!({ "dir": dir });
+    let v = match self.route_machine(machine) {
+      Route::Local => self.local.folder_op(tmgr_ipc::api::method::FOLDERS_BROWSE, args)?,
+      Route::Relay => self.relay.folder_rpc(machine, tmgr_ipc::folders::FolderRpcOp::Browse, args)?,
+    };
+    serde_json::from_value(v).map_err(|e| format!("bad folder browse reply: {e}"))
+  }
+
+  fn folder_worktrees(&self, machine: &str, repo: Option<&str>) -> Result<tmgr_ipc::folders::FolderWorktreesResult, String> {
+    let args = serde_json::json!({ "repo": repo });
+    let v = match self.route_machine(machine) {
+      Route::Local => self.local.folder_op(tmgr_ipc::api::method::FOLDERS_WORKTREES, args)?,
+      Route::Relay => self.relay.folder_rpc(machine, tmgr_ipc::folders::FolderRpcOp::Worktrees, args)?,
+    };
+    serde_json::from_value(v).map_err(|e| format!("bad folder worktrees reply: {e}"))
+  }
+
+  fn folder_pin(&self, machine: &str, path: &str) -> Result<tmgr_ipc::folders::FolderPinResult, String> {
+    let args = serde_json::json!({ "path": path });
+    let v = match self.route_machine(machine) {
+      Route::Local => self.local.folder_op(tmgr_ipc::api::method::FOLDERS_PIN, args)?,
+      Route::Relay => self.relay.folder_rpc(machine, tmgr_ipc::folders::FolderRpcOp::Pin, args)?,
+    };
+    serde_json::from_value(v).map_err(|e| format!("bad folder pin reply: {e}"))
+  }
+
+  fn folder_unpin(&self, machine: &str, path: &str) -> Result<tmgr_ipc::folders::FolderPinResult, String> {
+    let args = serde_json::json!({ "path": path });
+    let v = match self.route_machine(machine) {
+      Route::Local => self.local.folder_op(tmgr_ipc::api::method::FOLDERS_UNPIN, args)?,
+      Route::Relay => self.relay.folder_rpc(machine, tmgr_ipc::folders::FolderRpcOp::Unpin, args)?,
+    };
+    serde_json::from_value(v).map_err(|e| format!("bad folder unpin reply: {e}"))
+  }
+
+  fn folder_mkdir(&self, machine: &str, parent: &str, name: &str) -> Result<tmgr_ipc::folders::FolderMkdirResult, String> {
+    let args = serde_json::json!({ "parent": parent, "name": name });
+    let v = match self.route_machine(machine) {
+      Route::Local => self.local.folder_op(tmgr_ipc::api::method::FOLDERS_MKDIR, args)?,
+      Route::Relay => self.relay.folder_rpc(machine, tmgr_ipc::folders::FolderRpcOp::Mkdir, args)?,
+    };
+    serde_json::from_value(v).map_err(|e| format!("bad folder mkdir reply: {e}"))
+  }
+
+  fn folder_create_worktree(&self, machine: &str, repo: &str, branch: &str) -> Result<tmgr_ipc::folders::FolderCreateWorktreeResult, String> {
+    let args = serde_json::json!({ "repo": repo, "branch": branch });
+    let v = match self.route_machine(machine) {
+      Route::Local => self.local.folder_op(tmgr_ipc::api::method::FOLDERS_CREATE_WORKTREE, args)?,
+      Route::Relay => self.relay.folder_rpc(machine, tmgr_ipc::folders::FolderRpcOp::CreateWorktree, args)?,
+    };
+    serde_json::from_value(v).map_err(|e| format!("bad folder create worktree reply: {e}"))
   }
 }
 
