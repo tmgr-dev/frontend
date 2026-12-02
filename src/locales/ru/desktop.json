@@ -43,10 +43,14 @@
 		"open": "Открыть в TMGR Desktop",
 		"hide": "Скрыть эту панель до следующего входа"
 	},
-	"managerButton": {
-		"label": "Менеджер",
-		"tooltip": "Открыть Менеджер Чат",
-		"tooltipWithShortcut": "Открыть Менеджер Чат ({shortcut})"
+	"workspacePill": {
+		"groupLabel": "Пространство агентов",
+		"managerLabel": "Менеджер",
+		"managerTooltip": "Открыть Менеджер Чат",
+		"managerTooltipWithShortcut": "Открыть Менеджер Чат ({shortcut})",
+		"decisionsLabel": "Решения",
+		"decisionsTooltip": "Открыть Решения",
+		"decisionsTooltipWithShortcut": "Открыть Решения ({shortcut})"
 	},
 	"hotkeys": {
 		"confirmTitle": "Разрешить {pluginName} запускать «{commandTitle}» по ссылке?",

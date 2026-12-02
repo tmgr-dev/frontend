@@ -1,0 +1,7 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "decisions-count",
+	"description": "Open Decisions badge count in the main window header.",
+	"windows": ["main"],
+	"permissions": ["allow-decisions-open-count"]
+}

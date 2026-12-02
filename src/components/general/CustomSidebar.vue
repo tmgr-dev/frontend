@@ -29,7 +29,7 @@
 	import LocalMoveBanner from '@/components/desktop/LocalMoveBanner.vue';
 	import LocalOnlyBanner from '@/components/desktop/LocalOnlyBanner.vue';
 	import LocalUpgradeHost from '@/components/desktop/LocalUpgradeHost.vue';
-	import ManagerChatButton from '@/components/desktop/ManagerChatButton.vue';
+	import DesktopWorkspacePill from '@/components/desktop/DesktopWorkspacePill.vue';
 	import MoveToCloudHost from '@/components/desktop/MoveToCloudHost.vue';
 	import Confirm from '@/components/general/Confirm.vue';
 	import DarkMode from '@/components/general/DarkMode.vue';
@@ -1363,7 +1363,7 @@
 							class="ml-auto flex min-w-0 flex-1 items-center justify-end gap-2"
 						></div>
 						<div data-tauri-drag-region class="flex items-center gap-2">
-							<ManagerChatButton v-if="isDesktop" />
+							<DesktopWorkspacePill v-if="isDesktop" />
 							<button
 								v-if="showAskAi"
 								class="flex h-8 w-8 items-center justify-center rounded-pill text-ink-subtle transition hover:bg-surface-hover hover:text-ink"

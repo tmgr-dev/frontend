@@ -163,6 +163,7 @@ const APP_COMMANDS: &[&str] = &[
   "usage_overview",
   "usage_tasks",
   "usage_task",
+  "decisions_open_count",
   "decisions_list",
   "decisions_get",
   "decisions_answer",

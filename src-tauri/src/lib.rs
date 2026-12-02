@@ -411,6 +411,8 @@ pub fn run() {
       runner::commands::runner_term_detach,
       runner::commands::runner_term_open_link,
       #[cfg(unix)]
+      decisions::decisions_open_count,
+      #[cfg(unix)]
       decisions::decisions_list,
       #[cfg(unix)]
       decisions::decisions_get,

@@ -96,6 +96,7 @@ fn open_window_at<R: Runtime>(app: &AppHandle<R>, card: Option<&str>) {
 fn on_change<R: Runtime>(app: &AppHandle<R>, change: &Change, count: usize) {
   OPEN.store(count, Ordering::SeqCst);
   let _ = app.emit_to(LABEL, "decisions://changed", json!({ "count": count }));
+  let _ = app.emit_to("main", "decisions://changed", json!({ "count": count }));
   let _ = app.emit_to(crate::manager::LABEL, "decisions://changed", json!({ "count": count }));
   let _ = app.emit_to(crate::popover::LABEL, "decisions://changed", json!({ "count": count }));
   crate::tray::refresh_current(app);
@@ -187,6 +188,11 @@ fn spawn_route<R: Runtime>(app: &AppHandle<R>, id: String, event: Event) {
   std::thread::spawn(move || {
     push::route(&app, &id, &event, None);
   });
+}
+
+#[tauri::command]
+pub fn decisions_open_count() -> usize {
+  open_count()
 }
 
 #[tauri::command]
