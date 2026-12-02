@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.217
+
+- fix(runner): Linux Landlock BitFlags operator order for `TMGR_ARTIFACT_SOCK` (#11565)
+
 ## 1.0.216
 
 - Runner / CLI / Sandbox: enable `tmgr artifact list | read | write | versions | rollback` inside sandboxed agent sessions via a strictly session-scoped Unix domain socket (`TMGR_ARTIFACT_SOCK`) with per-session mutual HMAC auth, fail-closed method/room/author enforcement, runner-scoped fallback for 104-byte `sockaddr_un` limits, literal macOS Seatbelt / Linux Landlock rules, and race-free exit gating (#11565). Restart the runner to apply.
