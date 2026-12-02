@@ -155,6 +155,7 @@ test.describe('desktop web', () => {
       'Modules',
       'Personas',
       'Slack',
+      'GitHub PR Watcher',
       'Telegram groups',
     ]);
     await expect(groupItems(page, 'agents')).toHaveText([
@@ -251,6 +252,7 @@ test.describe('desktop web', () => {
       'General',
       'Modules',
       'Slack',
+      'GitHub PR Watcher',
       'Telegram groups',
     ]);
     await expect(groupItems(page, 'agents')).toHaveText(['Agent work']);

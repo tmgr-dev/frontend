@@ -41,6 +41,7 @@
 			"experimental": "Experimental",
 			"about": "About",
 			"slack": "Slack",
+			"github-pr-watcher": "GitHub PR Watcher",
 			"telegram-groups": "Telegram groups"
 		}
 	},
@@ -262,6 +263,53 @@
 			"loadFailed": "Could not load subscriptions.",
 			"addFailed": "Could not add this subscription.",
 			"deleteFailed": "Could not delete this subscription."
+		}
+	},
+	"githubPrWatcher": {
+		"title": "GitHub PR Watcher",
+		"subtitle": "Deliver GitHub PR and failed CI events to an AI Persona queue and optional workspace chat.",
+		"loading": "Loading PR Watcher settings...",
+		"ownerOnly": "Only the workspace owner can change PR Watcher settings.",
+		"general": {
+			"title": "General",
+			"enabled": "Enable GitHub PR Watcher for this workspace",
+			"repoMode": "Repository scope",
+			"modeConnected": "All connected workspace repositories",
+			"modeAllowlist": "Specific repositories (allowlist)",
+			"allowlist": "Allowed repositories (one owner/repo per line)",
+			"pollInterval": "Fallback poll interval (minutes, 5-60)"
+		},
+		"filters": {
+			"title": "Filters",
+			"ignoredAuthors": "Ignored authors (comma-separated GitHub logins)",
+			"labels": "Required labels (optional, comma-separated)",
+			"skipDrafts": "Skip draft pull requests",
+			"includeBots": "Include bot pull requests",
+			"watchChecks": "Notify on failed CI check suites"
+		},
+		"delivery": {
+			"title": "AI Agent Delivery",
+			"personaUuid": "Target AI Persona UUID (optional)",
+			"categoryId": "Target project category ID (optional)",
+			"chatId": "Target workspace chat ID (optional)"
+		},
+		"actions": {
+			"save": "Save settings",
+			"pollNow": "Poll now",
+			"retry": "Retry"
+		},
+		"recent": {
+			"title": "Recent deliveries",
+			"empty": "No pull requests delivered yet."
+		},
+		"notices": {
+			"saved": "PR Watcher settings saved.",
+			"polled": "Poll finished: checked {repos} repo(s), delivered {delivered} PR event(s)."
+		},
+		"errors": {
+			"loadFailed": "Failed to load PR Watcher settings.",
+			"saveFailed": "Failed to save PR Watcher settings.",
+			"pollFailed": "Failed to run PR Watcher poll (cooldown or server error)."
 		}
 	},
 	"telegramGroups": {

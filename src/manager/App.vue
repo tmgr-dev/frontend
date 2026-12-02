@@ -407,6 +407,7 @@
 <script lang="ts">
 	import { defineComponent } from 'vue';
 	import { onManagerResync } from './api';
+	import { bindManagerResync } from './resync';
 	import ChatHeader from './components/ChatHeader.vue';
 	import ChatList from './components/ChatList.vue';
 	import Composer from './components/Composer.vue';
@@ -669,6 +670,10 @@
 			},
 		},
 		mounted() {
+			this.unlistenResync = bindManagerResync(onManagerResync, () => {
+				void this.store.refreshActive();
+				void this.pairing.refreshMachines();
+			});
 			void this.store.init();
 			void this.trust.init();
 			void this.pairing.start().then(() => this.trust.refresh());
@@ -680,11 +685,6 @@
 			window.addEventListener('focus', this.onWindowFocus);
 			window.addEventListener('resize', this.onWindowResize);
 			this.stopWatch = this.store.watchRooms(5000);
-			void onManagerResync(() => void this.store.refreshActive()).then(
-				(off) => {
-					this.unlistenResync = off;
-				},
-			);
 		},
 		beforeUnmount() {
 			this.unlistenResync?.();

@@ -145,6 +145,9 @@ pub trait RelayPort: Send + Sync {
   fn machine_indexes(&self) -> Vec<MachineIndex> {
     vec![]
   }
+  fn rooms_digest(&self) -> Option<[u8; 32]> {
+    None
+  }
   fn set_local_machine(&self, _machine: &str) {}
   fn reset_identity(&self) -> Result<(), String>;
   fn answer_poll(&self, _card_id: &str, _picks: &[PollPick]) -> Result<(), String> {

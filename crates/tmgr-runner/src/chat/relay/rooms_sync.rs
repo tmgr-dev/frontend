@@ -19,7 +19,19 @@ pub const BACKFILL_CAP_BYTES: usize = 200 * 1024;
 const BACKFILLED_FILE: &str = "rooms-backfilled.json";
 const MAX_BACKFILLED_BYTES: u64 = 64 * 1024;
 const MAX_LABEL: usize = 64;
+const MAX_TITLE_BYTES: usize = 256;
 const FALLBACK_LABEL: &str = "This machine";
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
 
 pub struct Snapshot {
     pub machine: String,
@@ -94,7 +106,7 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
                 && r.model.as_deref().is_none_or(valid_switch_model);
             RoomEntry {
                 room: r.room.clone(),
-                title: r.title.clone(),
+                title: truncate_utf8_bytes(&r.title, MAX_TITLE_BYTES),
                 state: r.state.clone(),
                 context_pct: r.context_pct,
                 last_ts: r.last.as_ref().map(|m| m.ts_ms),
@@ -263,6 +275,12 @@ impl RoomsSync {
                 crate::daemon::log(&format!("chat relay: rooms sync failed: {e}"));
             }
             self.last_error = e;
+        }
+    }
+
+    pub fn invalidate(&mut self, devices: &[String]) {
+        for device in devices {
+            self.last_sent.remove(device);
         }
     }
 
@@ -821,5 +839,35 @@ mod tests {
         let v = serde_json::to_value(build_index(&snap(two_rooms()))).unwrap();
         assert_eq!(v["blob"], true);
         assert_eq!(v["activity"], true);
+    }
+
+    #[test]
+    fn build_index_truncates_oversized_utf8_title_to_256_bytes() {
+        let long_title = "Ж".repeat(200);
+        let rooms = vec![
+            info(RoomRef::manager(MACHINE), "Manager", Some(10)),
+            info(RoomRef::session(MACHINE, "s_abc"), &long_title, Some(50)),
+        ];
+        let idx = build_index(&snap(rooms));
+        assert!(idx.rooms[1].title.len() <= MAX_TITLE_BYTES);
+        assert_eq!(idx.rooms[1].title.len(), 256);
+        assert!(idx.validate().is_ok());
+    }
+
+    #[test]
+    fn invalidate_forces_resend_even_when_snapshot_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = Sink::with_owners(&["desktop"]);
+        let rooms = two_rooms();
+        let snapshot = || snap(rooms.clone());
+        let hist = history_of(0, 0);
+        let mut sync = RoomsSync::new();
+        sync.tick(&sink, dir.path(), &snapshot, &hist);
+        assert_eq!(sink.index_to.borrow().len(), 1);
+        sync.tick(&sink, dir.path(), &snapshot, &hist);
+        assert_eq!(sink.index_to.borrow().len(), 1);
+        sync.invalidate(&["desktop".to_owned()]);
+        sync.tick(&sink, dir.path(), &snapshot, &hist);
+        assert_eq!(sink.index_to.borrow().len(), 2);
     }
 }

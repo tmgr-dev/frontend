@@ -41,6 +41,7 @@
 			"experimental": "Экспериментальное",
 			"about": "О приложении",
 			"slack": "Slack",
+			"github-pr-watcher": "GitHub PR Watcher",
 			"telegram-groups": "Группы Telegram"
 		}
 	},
@@ -262,6 +263,53 @@
 			"loadFailed": "Could not load subscriptions.",
 			"addFailed": "Could not add this subscription.",
 			"deleteFailed": "Could not delete this subscription."
+		}
+	},
+	"githubPrWatcher": {
+		"title": "GitHub PR Watcher",
+		"subtitle": "Доставка событий GitHub PR и падений CI в очередь AI-персоны и опционально в чат воркспейса.",
+		"loading": "Загрузка настроек PR Watcher...",
+		"ownerOnly": "Изменять настройки PR Watcher может только владелец воркспейса.",
+		"general": {
+			"title": "Основные",
+			"enabled": "Включить GitHub PR Watcher в этом воркспейсе",
+			"repoMode": "Охват репозиториев",
+			"modeConnected": "Все подключённые репозитории воркспейса",
+			"modeAllowlist": "Выбранные репозитории (allowlist)",
+			"allowlist": "Разрешённые репозитории (по одному owner/repo в строке)",
+			"pollInterval": "Интервал резервного опроса (минуты, 5-60)"
+		},
+		"filters": {
+			"title": "Фильтры",
+			"ignoredAuthors": "Игнорируемые авторы (логины GitHub через запятую)",
+			"labels": "Обязательные метки (опционально, через запятую)",
+			"skipDrafts": "Пропускать черновики (draft PR)",
+			"includeBots": "Включать PR от ботов",
+			"watchChecks": "Уведомлять о падениях check_suite CI"
+		},
+		"delivery": {
+			"title": "Доставка ИИ-агентам",
+			"personaUuid": "UUID целевой AI-персоны (опционально)",
+			"categoryId": "ID целевой категории проекта (опционально)",
+			"chatId": "ID целевого чата воркспейса (опционально)"
+		},
+		"actions": {
+			"save": "Сохранить настройки",
+			"pollNow": "Проверить сейчас",
+			"retry": "Повторить"
+		},
+		"recent": {
+			"title": "Последние доставки",
+			"empty": "Событий PR пока не было."
+		},
+		"notices": {
+			"saved": "Настройки PR Watcher сохранены.",
+			"polled": "Опрос завершён: проверено репо {repos}, доставлено событий {delivered}."
+		},
+		"errors": {
+			"loadFailed": "Не удалось загрузить настройки PR Watcher.",
+			"saveFailed": "Не удалось сохранить настройки PR Watcher.",
+			"pollFailed": "Не удалось запустить опрос (активен кулдаун или ошибка сервера)."
 		}
 	},
 	"telegramGroups": {

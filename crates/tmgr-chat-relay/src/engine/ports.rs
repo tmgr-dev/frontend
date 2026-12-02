@@ -179,9 +179,10 @@ pub trait PollSink: Send + Sync {
 }
 
 /// Runs under the engine lock: implementations must only persist or enqueue and never call back into the engine.
-/// The sender is a trusted, joined, non-revoked device other than ourselves, pinned as a phone.
+/// The sender is a trusted, joined, non-revoked device other than ourselves, pinned as a phone or desktop.
 pub trait ActivitySubSink: Send + Sync {
     fn deliver_activity_on(&self, from_device: &str, on: bool);
+    fn deliver_rooms_resync(&self, _from_device: &str) {}
 }
 
 /// Runs under the engine lock: implementations must only persist or enqueue and never call back into the engine.

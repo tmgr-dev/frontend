@@ -210,6 +210,7 @@ export const createManagerStore = (api: ManagerApi) => {
 	>();
 	const lastAssistantMsg = new Map<string, { id: string; at: number }>();
 	let activityGen = 0;
+	let roomsGen = 0;
 	const activityRoomGen = new Map<string, number>();
 
 	const tracker = createDeliveryTracker((id, d) => {
@@ -792,7 +793,9 @@ export const createManagerStore = (api: ManagerApi) => {
 		stopQueuePoll,
 
 		async loadRooms() {
+			const gen = ++roomsGen;
 			const rooms = await api.rooms();
+			if (gen !== roomsGen) return;
 			const live = new Set(rooms.map((r) => roomKey(r.room)));
 			for (const key of new Set([
 				...store.rooms.map((r) => roomKey(r.room)),
