@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.240 — 2026-12-02
+
+- Auth: stop forcing sign-out (`Your session has expired. Please sign in again.`) when a token refresh hits a transient failure (sleep/wake offline, network blip, timeout, 5xx, 429, malformed proxy response, or Web Locks error) or when an adopted token from another window is itself expired; serialize terminal logout checks under the cross-tab refresh lock to prevent session-wipe races (#11561).
+
 ## 0.9.239 — 2026-12-02
 
 - Manager chat: upgrade `+ New session` with **Project / Folder Picker v2** across local and E2E-encrypted remote machines — machine tag badge, smart fuzzy-search / `/path` autocomplete with existence indicator, 3 tabs (`Projects` with Pinned `★` + Recent & Active + live session counts + git branch/dirty badges, `Browse` with clickable path breadcrumbs and `+ Folder`, `Worktrees` with sibling `+ Worktree`), full keyboard navigation, and `en`/`ru` i18n (#11557).
