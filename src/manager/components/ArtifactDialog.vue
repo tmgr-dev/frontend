@@ -17,10 +17,14 @@
 				:initial-draft-content="initialDraftContent"
 				:initial-draft-summary="initialDraftSummary"
 				:create="create"
+				:refresh-token="refreshToken"
+				:pending-replies="pendingReplies"
 				title-id="mgr-artifact-title"
 				id-prefix="mgr-artifact-modal"
 				@saved="$emit('saved', $event)"
 				@quote="$emit('quote', $event)"
+				@add-pending-reply="$emit('add-pending-reply', $event)"
+				@send-immediate-reply="$emit('send-immediate-reply', $event)"
 				@copy="$emit('copy', $event)"
 				@cancel-create="requestClose"
 				@busy-change="busy = $event"
@@ -46,6 +50,7 @@
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
 	import type { ArtifactMode } from '../artifacts';
+	import type { PendingReply } from '../pendingReplies';
 	import type { RoomRef } from '../types';
 	import ArtifactViewer from './ArtifactViewer.vue';
 	import Icon from './Icon.vue';
@@ -66,8 +71,20 @@
 			initialDraftContent: { type: String, default: undefined },
 			initialDraftSummary: { type: String, default: undefined },
 			create: { type: Boolean, default: false },
+			refreshToken: { type: Number, default: 0 },
+			pendingReplies: {
+				type: Array as PropType<PendingReply[]>,
+				default: () => [],
+			},
 		},
-		emits: ['close', 'saved', 'quote', 'copy'],
+		emits: [
+			'close',
+			'saved',
+			'quote',
+			'add-pending-reply',
+			'send-immediate-reply',
+			'copy',
+		],
 		data() {
 			return {
 				opener: null as HTMLElement | null,

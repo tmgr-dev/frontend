@@ -4388,3 +4388,299 @@ html.dark .manager .talk-hud.talk-standby .talk-bar {
 	font-weight: 600;
 	margin-bottom: 6px;
 }
+
+/* Unified Inline Multi-Reply (Messages + Artifacts) */
+::highlight(tmgr-reply-quote-msg),
+::highlight(tmgr-reply-quote-art) {
+	background-color: rgba(245, 158, 11, 0.2);
+}
+
+html.dark ::highlight(tmgr-reply-quote-msg),
+html.dark ::highlight(tmgr-reply-quote-art) {
+	background-color: rgba(217, 119, 6, 0.22);
+}
+
+.reply-float-pill {
+	position: fixed;
+	z-index: 1200;
+	pointer-events: auto;
+}
+
+.reply-pill-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 5px 10px;
+	border-radius: 999px;
+	border: 1px solid var(--border, rgba(128, 128, 128, 0.28));
+	background: var(--bg-raised, #ffffff);
+	color: var(--fg, #18181b);
+	font-size: 12px;
+	font-weight: 600;
+	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+	cursor: pointer;
+	transition:
+		transform 0.12s ease,
+		border-color 0.12s ease;
+}
+
+.reply-pill-btn:hover {
+	border-color: var(--accent, #2563eb);
+	transform: translateY(-1px);
+}
+
+.reply-inline-popover {
+	position: fixed;
+	z-index: 1210;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 12px;
+	border-radius: 12px;
+	border: 1px solid var(--border, rgba(128, 128, 128, 0.28));
+	background: var(--bg-raised, #ffffff);
+	color: var(--fg, #18181b);
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+}
+
+.reply-popover-quote {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding-left: 8px;
+	border-left: 3px solid rgba(217, 119, 6, 0.7);
+}
+
+.reply-popover-artifact-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	align-self: flex-start;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--accent, #2563eb) 12%, transparent);
+	color: var(--fg-muted, #71717a);
+	font-size: 11px;
+	font-weight: 500;
+}
+
+.reply-popover-excerpt {
+	font-size: 12px;
+	line-height: 1.35;
+	color: var(--fg-muted, #71717a);
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+
+.reply-popover-row {
+	display: flex;
+	align-items: flex-end;
+	gap: 6px;
+}
+
+.reply-popover-input {
+	flex: 1 1 auto;
+	min-height: 28px;
+	max-height: 100px;
+	padding: 4px 8px;
+	border-radius: 8px;
+	border: 1px solid var(--border, rgba(128, 128, 128, 0.28));
+	background: var(--bg, #f4f4f5);
+	color: var(--fg, #18181b);
+	font: inherit;
+	font-size: 13px;
+	line-height: 1.35;
+	resize: none;
+	outline: none;
+}
+
+.reply-popover-input:focus {
+	border-color: var(--accent, #2563eb);
+}
+
+.reply-popover-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	flex-shrink: 0;
+}
+
+.reply-popover-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	height: 28px;
+	border-radius: 7px;
+	border: 1px solid var(--border, rgba(128, 128, 128, 0.24));
+	background: transparent;
+	color: var(--fg, #18181b);
+	cursor: pointer;
+}
+
+.reply-popover-btn:hover:not(:disabled) {
+	background: var(--bg-hover, rgba(128, 128, 128, 0.12));
+}
+
+.reply-popover-btn.primary {
+	background: var(--accent, #2563eb);
+	border-color: var(--accent, #2563eb);
+	color: #fff;
+}
+
+.reply-popover-btn.danger:hover:not(:disabled) {
+	color: #ef4444;
+	border-color: rgba(239, 68, 68, 0.45);
+}
+
+.reply-btn-glyph {
+	font-size: 12px;
+	line-height: 1;
+}
+
+.manager .reply-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 8px 10px 2px;
+}
+
+.manager .reply-chip {
+	display: inline-flex;
+	align-items: center;
+	max-width: 280px;
+	border-radius: 999px;
+	border: 1px solid rgba(217, 119, 6, 0.35);
+	background: rgba(245, 158, 11, 0.12);
+	color: var(--fg);
+	font-size: 12px;
+	overflow: hidden;
+}
+
+html.dark .manager .reply-chip {
+	background: rgba(217, 119, 6, 0.16);
+}
+
+.manager .reply-chip-main {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+	padding: 3px 6px 3px 8px;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+
+.manager .reply-chip-badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	padding: 1px 5px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--fg) 10%, transparent);
+	font-size: 11px;
+	flex-shrink: 0;
+}
+
+.manager .reply-chip-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.manager .reply-chip-remove {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	padding: 4px 7px 4px 3px;
+	border: 0;
+	background: transparent;
+	color: var(--fg-muted);
+	cursor: pointer;
+}
+
+.manager .reply-chip-remove:hover {
+	color: var(--fg);
+}
+
+/* Artifact Milkdown WYSIWYG + Autosave + 5s Live Highlight */
+.manager .artifact-autosave-pill {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px 8px;
+	border-radius: 999px;
+	font-size: 11px;
+	font-weight: 500;
+	color: var(--fg-muted);
+	background: color-mix(in srgb, var(--fg) 7%, transparent);
+}
+
+.manager .artifact-autosave-pill.is-saving {
+	color: var(--accent, #2563eb);
+}
+
+.manager .artifact-banner-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.manager .artifact-milkdown {
+	min-height: 180px;
+}
+
+.manager .artifact-milkdown .milkdown {
+	--crepe-color-background: transparent;
+	--crepe-color-on-background: var(--fg);
+	--crepe-color-surface: var(--bg-raised);
+	--crepe-color-surface-low: var(--bg-sunken);
+	--crepe-color-on-surface: var(--fg);
+	--crepe-color-on-surface-variant: var(--fg-muted);
+	--crepe-color-outline: var(--border);
+	--crepe-color-primary: var(--accent, #2563eb);
+	--crepe-color-hover: var(--bg-hover);
+	--crepe-color-selected: var(--bg-active);
+	background: transparent;
+	color: var(--fg);
+}
+
+.manager .artifact-milkdown .milkdown .ProseMirror {
+	padding: 8px 4px;
+	outline: none;
+	font-size: 13.5px;
+	line-height: 1.55;
+}
+
+.manager .artifact-code-line {
+	display: inline;
+}
+
+@keyframes artifactLiveFade {
+	0% {
+		background-color: color-mix(
+			in srgb,
+			var(--accent, #2563eb) 28%,
+			transparent
+		);
+	}
+	70% {
+		background-color: color-mix(
+			in srgb,
+			var(--accent, #2563eb) 18%,
+			transparent
+		);
+	}
+	100% {
+		background-color: transparent;
+	}
+}
+
+.manager .artifact-live-highlight {
+	border-radius: 4px;
+	animation: artifactLiveFade 5s ease-out forwards;
+}

@@ -273,6 +273,19 @@
 		"clearQuotes": "Clear all quotes",
 		"cancelReply": "Cancel reply"
 	},
+	"inlineReply": {
+		"replyLabel": "Reply",
+		"replyPill": "Reply to selection",
+		"composeTitle": "Reply to excerpt",
+		"editTitle": "Edit reply",
+		"placeholder": "Add a comment… (Enter to add, ⌘↵ to send)",
+		"addToMessage": "Add to message",
+		"addToMessageHint": "Add to message (Enter)",
+		"sendNow": "Send reply",
+		"sendNowHint": "Send reply now (⌘↵)",
+		"save": "Save",
+		"delete": "Remove reply"
+	},
 	"terminalDraft": {
 		"label": "Unsent terminal draft",
 		"send": "Send",
@@ -820,15 +833,19 @@
 		"summaryPlaceholder": "Short note about this version",
 		"save": "Save",
 		"saving": "Saving…",
+		"savedVersion": "Saved v{version}",
 		"cancel": "Cancel",
 		"conflict": "This artifact was updated elsewhere. Reload the latest version before saving.",
 		"reloadLatest": "Reload latest",
+		"overwrite": "Overwrite",
+		"tooLarge": "Content exceeds 512 KiB limit.",
 		"viewingOlder": "Viewing v{version} (latest is v{latest})",
 		"rollbackTo": "Rollback to v{version}",
 		"mode": {
 			"view": "View",
 			"diff": "Diff",
-			"edit": "Edit"
+			"edit": "Edit",
+			"raw": "Raw"
 		},
 		"action": {
 			"created": "Created",

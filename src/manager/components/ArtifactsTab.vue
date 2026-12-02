@@ -40,10 +40,13 @@
 				:artifact-version="viewMode === 'create' ? undefined : selectedVersion"
 				:create="viewMode === 'create'"
 				:refresh-token="refreshToken"
+				:pending-replies="pendingReplies"
 				compact
 				id-prefix="mgr-artifact-inline"
 				@saved="$emit('saved', $event)"
 				@quote="$emit('quote', $event)"
+				@add-pending-reply="$emit('add-pending-reply', $event)"
+				@send-immediate-reply="$emit('send-immediate-reply', $event)"
 				@copy="$emit('copy', $event)"
 				@cancel-create="onCancelCreate"
 				@state-change="onViewerState"
@@ -113,8 +116,10 @@
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
-	import { pickMostRecentArtifact, type ArtifactMode } from '../artifacts';
+	import type { ArtifactMode } from '../artifacts';
+	import { pickMostRecentArtifact } from '../artifacts';
 	import { formatTime } from '../format';
+	import type { PendingReply } from '../pendingReplies';
 	import type { ArtifactSummary, RoomRef } from '../types';
 	import ArtifactViewer, {
 		type ArtifactViewerState,
@@ -142,6 +147,10 @@
 				default: 'viewer',
 			},
 			refreshToken: { type: Number, default: 0 },
+			pendingReplies: {
+				type: Array as PropType<PendingReply[]>,
+				default: () => [],
+			},
 		},
 		emits: [
 			'select',
@@ -151,6 +160,8 @@
 			'refresh',
 			'saved',
 			'quote',
+			'add-pending-reply',
+			'send-immediate-reply',
 			'copy',
 			'state-change',
 			'busy-change',

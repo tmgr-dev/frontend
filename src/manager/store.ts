@@ -25,6 +25,14 @@ import {
 import { CLAUDE_MODEL_LABELS } from './models';
 import { DEFAULT_SPAWN_PROFILES } from './newSession';
 import {
+	buildPendingReply,
+	primaryReplyToId,
+	serializeRepliesAndBody,
+	serializeReplyItem,
+	type NewPendingReply,
+	type PendingReply,
+} from './pendingReplies';
+import {
 	appendAutoQuote,
 	canQuoteMessageId,
 	quoteBlock,
@@ -431,12 +439,12 @@ export const createManagerStore = (api: ManagerApi) => {
 		retryOf?: string;
 		reuseId?: boolean;
 		tsMs?: number;
-	}) => {
+	}): Promise<boolean> => {
 		const { key, room, text, body, mention } = job;
 		const fromDraft = job.fromDraft !== false;
 		if (new TextEncoder().encode(body).length > MAX_BODY_BYTES) {
 			store.error = 'Message is larger than 64 KiB';
-			return;
+			return false;
 		}
 		const files = job.attachments.filter((a) => heldFiles.has(a.sha256));
 		if (files.length) {
@@ -454,13 +462,16 @@ export const createManagerStore = (api: ManagerApi) => {
 					: remoteFilesRefusal(job.attachments);
 			if (refusal) {
 				store.error = refusal;
-				return;
+				return false;
 			}
 		}
 		const id = job.reuseId && job.retryOf ? job.retryOf : newMessageId();
 		const draftAttachments = [...job.attachments];
 		const draftReply = store.replyTo;
 		const draftQuotes = store.selectedQuotes.map((q) => ({ ...q }));
+		const draftPendingReplies = store.pendingReplies
+			.filter((r) => r.roomKey === key)
+			.map((r) => ({ ...r }));
 		const optimistic: ChatMessage = {
 			v: 1,
 			id,
@@ -486,6 +497,10 @@ export const createManagerStore = (api: ManagerApi) => {
 			store.draft.attachments = [];
 			store.replyTo = null;
 			store.selectedQuotes = [];
+			const sentIds = new Set(draftPendingReplies.map((r) => r.id));
+			store.pendingReplies = store.pendingReplies.filter(
+				(r) => !sentIds.has(r.id),
+			);
 			store.closeSlash();
 			store.mention.picked = null;
 			store.closeMention();
@@ -534,12 +549,22 @@ export const createManagerStore = (api: ManagerApi) => {
 			}
 			postSendPolls = POST_SEND_POLLS;
 			void store.refreshQueued();
+			return true;
 		} catch (e) {
 			const timedOut = e instanceof SendTimeout;
 			const reason = timedOut ? SEND_TIMEOUT_REASON : errorText(e);
 			store.error = timedOut ? SEND_TIMEOUT_TEXT : reason;
 			unsent.add(id);
 			tracker.rejected(id, reason);
+			if (cleared && draftPendingReplies.length > 0) {
+				const existingIds = new Set(store.pendingReplies.map((r) => r.id));
+				const toRestore = draftPendingReplies.filter(
+					(r) => !existingIds.has(r.id),
+				);
+				if (toRestore.length > 0) {
+					store.pendingReplies = [...store.pendingReplies, ...toRestore];
+				}
+			}
 			if (
 				cleared &&
 				store.activeKey === key &&
@@ -558,6 +583,7 @@ export const createManagerStore = (api: ManagerApi) => {
 					draftQuotes,
 				);
 			}
+			return false;
 		} finally {
 			releaseInFlightShas(job.attachments);
 			pruneUnusedHeldFiles();
@@ -566,7 +592,45 @@ export const createManagerStore = (api: ManagerApi) => {
 	};
 
 	let quoteSeq = 0;
+	let pendingReplySeq = 0;
 	let trackedDraft = '';
+
+	function insertPendingReply(
+		input: NewPendingReply,
+		requireActiveRoom: boolean,
+	): PendingReply | null {
+		const targetKey = input.roomKey;
+		if (!targetKey) return null;
+		if (requireActiveRoom && targetKey !== store.activeKey) return null;
+		if (input.kind === 'message') {
+			if (!input.messageId || !canQuoteMessageId(input.messageId)) {
+				return null;
+			}
+			const source =
+				input.source ??
+				store.messagesByRoom[targetKey]?.find((m) => m.id === input.messageId);
+			if (!source) return null;
+			const item = buildPendingReply(`pr_${++pendingReplySeq}`, {
+				...input,
+				source,
+			});
+			if (!item.excerpt) return null;
+			if (targetKey === store.activeKey) {
+				store.error = null;
+				if (!store.replyTo) store.replyTo = source;
+			}
+			store.pendingReplies.push(item);
+			return item;
+		}
+		if (!input.artifactName) return null;
+		const item = buildPendingReply(`pr_${++pendingReplySeq}`, input);
+		if (!item.excerpt && !item.comment) return null;
+		if (targetKey === store.activeKey) {
+			store.error = null;
+		}
+		store.pendingReplies.push(item);
+		return item;
+	}
 
 	const store = reactive({
 		rooms: [] as RoomInfo[],
@@ -588,6 +652,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		callsByMessage: {} as Record<string, ToolCall[]>,
 		replyTo: null as ChatMessage | null,
 		selectedQuotes: [] as SelectedQuote[],
+		pendingReplies: [] as PendingReply[],
 		draft: { text: '', attachments: [] as Attachment[] },
 		attachmentPreviews: {} as Record<string, string>,
 		draftEpoch: 0,
@@ -1101,6 +1166,84 @@ export const createManagerStore = (api: ManagerApi) => {
 			}
 		},
 
+		addPendingReply(input: NewPendingReply): PendingReply | null {
+			return insertPendingReply(input, true);
+		},
+
+		updatePendingReply(id: string, comment: string) {
+			const target = store.pendingReplies.find((r) => r.id === id);
+			if (!target) return;
+			target.comment = comment.trim();
+		},
+
+		removePendingReply(id: string) {
+			const index = store.pendingReplies.findIndex((r) => r.id === id);
+			if (index === -1) return;
+			const [removed] = store.pendingReplies.splice(index, 1);
+			if (
+				removed?.kind === 'message' &&
+				store.replyTo?.id === removed.messageId &&
+				!store.selectedQuotes.some((q) => q.sourceId === removed.messageId) &&
+				!store.pendingReplies.some(
+					(r) => r.kind === 'message' && r.messageId === removed.messageId,
+				)
+			) {
+				const nextMsg = [...store.pendingReplies]
+					.reverse()
+					.find(
+						(r) =>
+							r.roomKey === store.activeKey && r.kind === 'message' && r.source,
+					);
+				const fallbackQuote = [...store.selectedQuotes]
+					.reverse()
+					.find((q) => q.roomKey === store.activeKey);
+				store.replyTo = nextMsg?.source ?? fallbackQuote?.source ?? null;
+			}
+		},
+
+		clearPendingReplies() {
+			store.pendingReplies = [];
+			if (store.selectedQuotes.length === 0) {
+				store.replyTo = null;
+			}
+		},
+
+		async sendImmediateReply(input: NewPendingReply): Promise<boolean> {
+			const key = store.activeKey;
+			const room = key && store.roomRef(key);
+			if (!key || !room || input.roomKey !== key) return false;
+			if (input.kind === 'message') {
+				if (!input.messageId || !canQuoteMessageId(input.messageId)) {
+					return false;
+				}
+			} else if (!input.artifactName) {
+				return false;
+			}
+			const item = buildPendingReply('immediate', input);
+			const body = serializeReplyItem(item).trimEnd();
+			if (!body) return false;
+			const replyTo =
+				item.kind === 'message' &&
+				item.messageId &&
+				canQuoteMessageId(item.messageId)
+					? item.messageId
+					: undefined;
+			const delivered = await deliver({
+				key,
+				room,
+				text: '',
+				body,
+				attachments: [],
+				replyTo,
+				fromDraft: false,
+			});
+			if (!delivered) {
+				insertPendingReply(input, false);
+				return false;
+			}
+			return true;
+		},
+
 		addAttachment(file: FileLike) {
 			if (store.draft.attachments.length >= MAX_ATTACHMENTS) {
 				store.error = `At most ${MAX_ATTACHMENTS} attachments per message`;
@@ -1347,9 +1490,26 @@ export const createManagerStore = (api: ManagerApi) => {
 			const key = store.activeKey;
 			const room = key && store.roomRef(key);
 			const text = store.draft.text;
+			const roomPendingReplies = store.pendingReplies.filter(
+				(r) => r.roomKey === key,
+			);
 			if (!key || !room) return;
-			if (!text.trim() && !store.draft.attachments.length) return;
-			let body = text;
+			if (
+				!text.trim() &&
+				!store.draft.attachments.length &&
+				roomPendingReplies.length === 0
+			) {
+				return;
+			}
+			let body =
+				roomPendingReplies.length > 0
+					? serializeRepliesAndBody(roomPendingReplies, text)
+					: text;
+			const scopedReplyTo =
+				store.replyTo && roomKey(store.replyTo.room) === key
+					? store.replyTo
+					: null;
+			const replyToId = primaryReplyToId(roomPendingReplies, scopedReplyTo);
 			let mention: MentionReq | undefined;
 			const picked = store.mention.picked;
 			const rest = picked ? stripMention(text, picked.handle) : null;
@@ -1366,7 +1526,10 @@ export const createManagerStore = (api: ManagerApi) => {
 					store.error = 'Write a question after the @name';
 					return;
 				}
-				body = rest;
+				body =
+					roomPendingReplies.length > 0
+						? serializeRepliesAndBody(roomPendingReplies, rest)
+						: rest;
 				mention = { target: picked.room, confirmed_risky: picked.risky };
 				if (picked.risky) {
 					store.mention.confirm = {
@@ -1377,7 +1540,7 @@ export const createManagerStore = (api: ManagerApi) => {
 						body,
 						target: picked,
 						attachments: [...store.draft.attachments],
-						replyTo: store.replyTo?.id,
+						replyTo: replyToId,
 					};
 					return;
 				}
@@ -1389,7 +1552,7 @@ export const createManagerStore = (api: ManagerApi) => {
 				body,
 				mention,
 				attachments: [...store.draft.attachments],
-				replyTo: store.replyTo?.id,
+				replyTo: replyToId,
 			});
 		},
 

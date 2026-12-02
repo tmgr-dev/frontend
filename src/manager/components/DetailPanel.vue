@@ -40,6 +40,7 @@
 				:selected-version="artifactVersion"
 				:view-mode="artifactViewMode"
 				:refresh-token="artifactRefreshToken"
+				:pending-replies="pendingReplies"
 				@select="$emit('open-artifact', $event)"
 				@list="$emit('list-artifacts')"
 				@create="$emit('create-artifact')"
@@ -47,6 +48,8 @@
 				@refresh="$emit('refresh-artifacts')"
 				@saved="$emit('artifact-saved', $event)"
 				@quote="$emit('artifact-quote', $event)"
+				@add-pending-reply="$emit('add-pending-reply', $event)"
+				@send-immediate-reply="$emit('send-immediate-reply', $event)"
 				@copy="$emit('copy', $event)"
 				@state-change="$emit('artifact-state', $event)"
 				@busy-change="$emit('artifact-busy', $event)"
@@ -76,6 +79,7 @@
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
+	import type { PendingReply } from '../pendingReplies';
 	import type {
 		ArtifactSummary,
 		AuditEntry,
@@ -137,6 +141,10 @@
 			},
 			artifactRefreshToken: { type: Number, default: 0 },
 			artifactBusy: { type: Boolean, default: false },
+			pendingReplies: {
+				type: Array as PropType<PendingReply[]>,
+				default: () => [],
+			},
 		},
 		emits: [
 			'tab',
@@ -149,6 +157,8 @@
 			'refresh-artifacts',
 			'artifact-saved',
 			'artifact-quote',
+			'add-pending-reply',
+			'send-immediate-reply',
 			'artifact-state',
 			'artifact-busy',
 			'copy',

@@ -154,6 +154,9 @@ export const ICONS: Record<
 	},
 	check: { body: '<path d="M5 12l5 5 9-10"/>', sw: 2.5 },
 	x: { body: '<path d="M6 6l12 12M18 6L6 18"/>', sw: 2.5 },
+	trash: {
+		body: '<path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>',
+	},
 	bolt: { body: '<path d="M13 2L4 14h6l-1 8 9-12h-6z"/>', fill: true },
 	shield: {
 		body: '<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M12 8v4M12 15v.5"/>',
