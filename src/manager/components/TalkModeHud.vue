@@ -179,6 +179,35 @@
 			</button>
 		</div>
 
+		<div
+			v-if="pendingActionKind && pendingActionProgress > 0"
+			class="talk-pending-action"
+			role="status"
+		>
+			<div class="talk-autosend-bar">
+				<i
+					:style="{ width: `${Math.round(pendingActionProgress * 100)}%` }"
+				></i>
+			</div>
+			<span>&#9889; {{ pendingActionText }}</span>
+			<div class="talk-confirm-actions">
+				<button
+					type="button"
+					class="btn sm talk-pending-cancel-btn"
+					@click="$emit('cancel-pending-action')"
+				>
+					{{ $t('manager.talk.cancelEsc') }}
+				</button>
+				<button
+					type="button"
+					class="btn sm pri talk-pending-now-btn"
+					@click="$emit('execute-pending-action')"
+				>
+					{{ $t('manager.talk.executeNow') }}
+				</button>
+			</div>
+		</div>
+
 		<div v-if="pendingConfirmStop" class="talk-confirm" role="alertdialog">
 			<span>{{
 				$t('manager.talk.confirmStopPrompt', { target: targetLabel })
@@ -288,6 +317,13 @@
 			sendMode: { type: String, default: 'explicit' },
 			autoSendProgress: { type: Number, default: 0 },
 			autoSendRemainingMs: { type: Number, default: 0 },
+			pendingActionKind: {
+				type: String as PropType<string | null>,
+				default: null,
+			},
+			pendingActionTarget: { type: String, default: '' },
+			pendingActionProgress: { type: Number, default: 0 },
+			pendingActionRemainingMs: { type: Number, default: 0 },
 			pendingConfirmStop: { type: Boolean, default: false },
 			helpOpen: { type: Boolean, default: false },
 			error: { type: String as PropType<string | null>, default: null },
@@ -299,6 +335,8 @@
 			'wake',
 			'toggle-help',
 			'cancel-autosend',
+			'cancel-pending-action',
+			'execute-pending-action',
 			'send-draft',
 			'clear-draft',
 			'confirm-stop',
@@ -330,6 +368,31 @@
 					});
 				}
 				return this.$t('manager.talk.standbyHint');
+			},
+			pendingActionText(): string {
+				const seconds = Math.max(
+					1,
+					Math.ceil(this.pendingActionRemainingMs / 1000),
+				);
+				const actionMap: Record<string, string> = {
+					send: this.$t('manager.talk.pendingActionSend'),
+					'clear-draft': this.$t('manager.talk.pendingActionClearDraft'),
+					'delete-last-paragraph': this.$t(
+						'manager.talk.pendingActionDeleteParagraph',
+					),
+					'switch-room': this.$t('manager.talk.pendingActionSwitchRoom', {
+						target: this.pendingActionTarget,
+					}),
+					'open-artifacts': this.$t('manager.talk.pendingActionOpenArtifacts'),
+				};
+				const label =
+					actionMap[this.pendingActionKind ?? ''] ??
+					this.pendingActionKind ??
+					'';
+				return this.$t('manager.talk.pendingActionCountdown', {
+					action: label,
+					seconds,
+				});
 			},
 			errorMessage(): string {
 				if (!this.error) return '';

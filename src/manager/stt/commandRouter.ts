@@ -16,10 +16,18 @@ export type VoiceCommand =
 	| { kind: 'scroll-up' }
 	| { kind: 'scroll-bottom' }
 	| { kind: 'scroll-top' }
+	| { kind: 'scroll-prev-message' }
+	| { kind: 'scroll-next-message' }
+	| { kind: 'auto-scroll-start' }
+	| { kind: 'auto-scroll-faster' }
+	| { kind: 'auto-scroll-slower' }
+	| { kind: 'auto-scroll-stop' }
 	| { kind: 'expand-last' }
 	| { kind: 'close-modal' }
 	| { kind: 'next-chat' }
 	| { kind: 'prev-chat' }
+	| { kind: 'first-chat' }
+	| { kind: 'last-chat' }
 	| { kind: 'next-unread' }
 	| { kind: 'next-questions' }
 	| { kind: 'switch-room'; roomKey: string; roomTitle: string }
@@ -43,11 +51,13 @@ export type VoiceCommand =
 	| { kind: 'confirm-stop-agent' }
 	| { kind: 'cancel-stop-agent' }
 	| { kind: 'sleep' }
-	| { kind: 'dictate'; text: string };
+	| { kind: 'dictate'; text: string }
+	| { kind: 'dictate-and-send'; text: string };
 
 export interface RouteOptions {
 	rooms: RoomMatchCandidate[];
 	pendingConfirmation?: 'stop-agent' | null;
+	pendingAction?: boolean;
 	techNormalize?: boolean;
 	customSleepPhrases?: string[];
 	customSendPhrases?: string[];
@@ -367,6 +377,48 @@ const EXACT_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
 	],
 	[
 		new Set([
+			'вверх на одно сообщение',
+			'предыдущее сообщение',
+			'начало сообщения',
+			'previous message',
+			'up one message',
+		]),
+		'scroll-prev-message',
+	],
+	[
+		new Set([
+			'вниз на одно сообщение',
+			'следующее сообщение',
+			'next message',
+			'down one message',
+		]),
+		'scroll-next-message',
+	],
+	[
+		new Set([
+			'крути вниз потихонечку',
+			'крути вниз потихоньку',
+			'читаю сообщение',
+			'медленно вниз',
+			'автопрокрутка',
+			'scroll slowly',
+			'auto scroll',
+		]),
+		'auto-scroll-start',
+	],
+	[new Set(['быстрее', 'faster']), 'auto-scroll-faster'],
+	[new Set(['медленнее', 'slower']), 'auto-scroll-slower'],
+	[
+		new Set([
+			'стоп скролл',
+			'хватит крутить',
+			'останови прокрутку',
+			'stop scrolling',
+		]),
+		'auto-scroll-stop',
+	],
+	[
+		new Set([
 			'разверни ответ',
 			'разверни последнее',
 			'открой ответ',
@@ -391,6 +443,8 @@ const EXACT_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
 	[
 		new Set([
 			'следующий чат',
+			'давай следующий чат',
+			'чат ниже',
 			'следующий час',
 			'следующая комната',
 			'дальше',
@@ -402,12 +456,34 @@ const EXACT_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
 	[
 		new Set([
 			'предыдущий чат',
+			'давай предыдущий чат',
+			'чат выше',
 			'предыдущая комната',
 			'previous chat',
 			'prev chat',
 			'previous room',
 		]),
 		'prev-chat',
+	],
+	[
+		new Set([
+			'первый чат',
+			'самый первый чат',
+			'верхний чат',
+			'давай самый первый чат',
+			'first chat',
+		]),
+		'first-chat',
+	],
+	[
+		new Set([
+			'последний чат',
+			'самый последний чат',
+			'нижний чат',
+			'давай самый последний чат',
+			'last chat',
+		]),
+		'last-chat',
 	],
 	[
 		new Set([
@@ -683,9 +759,15 @@ export const parseCustomPhrases = (
 	return out;
 };
 
-export const matchWakePhrase = (
+const BUILTIN_FOCUS_PHRASES: readonly string[] = [
+	'эй менеджер',
+	'hey manager',
+	'тмгр фокус',
+];
+
+const matchPrefixPhrase = (
 	rawText: string,
-	customWakePhrases?: string[],
+	phrases: readonly string[],
 ): WakeMatchResult => {
 	const inputTokens = tokenizeIndexed(rawText);
 	if (inputTokens.length === 0) {
@@ -694,8 +776,7 @@ export const matchWakePhrase = (
 
 	const candidates: Array<{ phrase: string; tokens: string[] }> = [];
 	const seen = new Set<string>();
-	const allPhrases = [...(customWakePhrases ?? []), ...BUILTIN_WAKE_PHRASES];
-	for (const phrase of allPhrases) {
+	for (const phrase of phrases) {
 		const tokens = tokenizeIndexed(phrase).map((t) => t.norm);
 		if (tokens.length === 0) continue;
 		const key = tokens.join(' ');
@@ -726,6 +807,24 @@ export const matchWakePhrase = (
 
 	return { matched: false, phrase: '', remainder: '' };
 };
+
+export const matchWakePhrase = (
+	rawText: string,
+	customWakePhrases?: string[],
+): WakeMatchResult =>
+	matchPrefixPhrase(rawText, [
+		...(customWakePhrases ?? []),
+		...BUILTIN_WAKE_PHRASES,
+	]);
+
+export const matchFocusPhrase = (
+	rawText: string,
+	customFocusPhrases?: string[],
+): WakeMatchResult =>
+	matchPrefixPhrase(rawText, [
+		...(customFocusPhrases ?? []),
+		...BUILTIN_FOCUS_PHRASES,
+	]);
 
 const CONFIRM_YES = new Set([
 	'да',
@@ -761,6 +860,39 @@ const SWITCH_PATTERNS: RegExp[] = [
 	/^(?:open|switch\s+to|switch|go\s+to)\s+(?:please\s+)?(?:(?:chat|room|session)\s+)?(?:(?:with|on|in)\s+)?(.+)$/iu,
 ];
 
+const BUILTIN_TRAILING_SEND = ['отправь', 'отправить', 'send'];
+
+const escapeRegExp = (s: string): string =>
+	s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const matchTrailingSend = (
+	rawText: string,
+	customSendPhrases?: string[],
+): string | null => {
+	const triggers = [
+		...(customSendPhrases ?? []).map((p) => canonical(p)).filter(Boolean),
+		...BUILTIN_TRAILING_SEND,
+	];
+	const unique = [...new Set(triggers)].sort((a, b) => b.length - a.length);
+	const folded = rawText.replace(/ё/giu, (ch) => (ch === 'Ё' ? 'Е' : 'е'));
+	for (const trigger of unique) {
+		const pattern = new RegExp(
+			`[.,!?\\s]+${escapeRegExp(trigger)}[.!?\\s]*$`,
+			'iu',
+		);
+		const m = pattern.exec(folded);
+		if (!m) continue;
+		const body = rawText
+			.slice(0, m.index)
+			.replace(/[.,!?\s]+$/u, '')
+			.trim();
+		if (HAS_ALNUM_RE.test(body)) {
+			return body;
+		}
+	}
+	return null;
+};
+
 export const routeVoiceInput = (
 	rawText: string,
 	options: RouteOptions,
@@ -772,6 +904,10 @@ export const routeVoiceInput = (
 	if (options.pendingConfirmation === 'stop-agent') {
 		if (CONFIRM_YES.has(norm)) return { kind: 'confirm-stop-agent' };
 		if (CONFIRM_NO.has(norm)) return { kind: 'cancel-stop-agent' };
+	}
+
+	if (options.pendingAction && (norm === 'стоп' || norm === 'stop')) {
+		return { kind: 'cancel' };
 	}
 
 	if (options.customSleepPhrases?.length) {
@@ -847,6 +983,14 @@ export const routeVoiceInput = (
 			query: roomQuery,
 			ambiguous: matched.ambiguous,
 		};
+	}
+
+	const trailingBody = matchTrailingSend(trimmed, options.customSendPhrases);
+	if (trailingBody !== null) {
+		const text = options.techNormalize
+			? normalizeTechTerms(trailingBody)
+			: trailingBody;
+		return { kind: 'dictate-and-send', text };
 	}
 
 	const text = options.techNormalize ? normalizeTechTerms(trimmed) : trimmed;

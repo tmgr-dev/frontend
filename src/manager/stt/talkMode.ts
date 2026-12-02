@@ -4,6 +4,7 @@ import { reactive, watch } from 'vue';
 import { speaker } from '../tts/speaker';
 import { SttAudioCapture, type CaptureSegment } from './audioCapture';
 import {
+	matchFocusPhrase,
 	matchWakePhrase,
 	parseCustomPhrases,
 	routeVoiceInput,
@@ -55,6 +56,9 @@ export interface SttSettings {
 	wakePhrases: string;
 	sleepPhrases: string;
 	sendPhrases: string;
+	allowBackgroundFocus: boolean;
+	focusPhrases: string;
+	inputDeviceId: string;
 	cloud: CloudSttSettings;
 	llm: VoiceLlmSettings;
 }
@@ -96,9 +100,14 @@ export interface TalkActionHost {
 	selectRoom: (roomKey: string) => void | Promise<void>;
 	scrollBy: (direction: 'up' | 'down') => void;
 	scrollTo: (edge: 'top' | 'bottom') => void;
+	scrollMessage?: (direction: 'prev' | 'next') => void;
+	startAutoScroll?: () => void;
+	adjustAutoScroll?: (delta: number) => void;
+	stopAutoScroll?: () => void;
 	expandLast: () => void;
 	closeModal: () => void;
 	nextChat: (step: 1 | -1) => void;
+	jumpChat?: (edge: 'first' | 'last') => void;
 	nextUnread: () => void;
 	nextQuestions: () => void;
 	readAloud: () => void;
@@ -112,10 +121,18 @@ const PROGRESS_EVENT = 'manager://stt-progress';
 const CANCELLED = /cancel/i;
 const TTS_COOLDOWN_MS = 450;
 export const AUTO_SEND_MS = 1800;
+export const PENDING_ACTION_MS = 3000;
 const AUTO_SEND_TICK_MS = 60;
 const CONFIRM_TIMEOUT_MS = 10_000;
 const SENT_BADGE_MS = 1600;
 const BAR_COUNT = 12;
+
+export type PendingActionKind =
+	| 'send'
+	| 'clear-draft'
+	| 'delete-last-paragraph'
+	| 'switch-room'
+	| 'open-artifacts';
 
 export const defaultSttSettings = (): SttSettings => ({
 	engine: 'local',
@@ -128,6 +145,9 @@ export const defaultSttSettings = (): SttSettings => ({
 	wakePhrases: '',
 	sleepPhrases: '',
 	sendPhrases: '',
+	allowBackgroundFocus: false,
+	focusPhrases: '',
+	inputDeviceId: '',
 	cloud: {
 		baseUrl: '',
 		model: 'whisper-1',
@@ -195,6 +215,11 @@ const createSttSettingsStore = () => {
 			sleepPhrases:
 				typeof rest.sleepPhrases === 'string' ? rest.sleepPhrases : '',
 			sendPhrases: typeof rest.sendPhrases === 'string' ? rest.sendPhrases : '',
+			allowBackgroundFocus: Boolean(rest.allowBackgroundFocus),
+			focusPhrases:
+				typeof rest.focusPhrases === 'string' ? rest.focusPhrases : '',
+			inputDeviceId:
+				typeof rest.inputDeviceId === 'string' ? rest.inputDeviceId : '',
 		};
 		store.hasApiKey = hasApiKey;
 		store.hasLlmApiKey = Boolean(hasLlmApiKey);
@@ -290,6 +315,7 @@ const createTalkModeController = () => {
 	let sessionGen = 0;
 	let roomGen = 0;
 	let standbyGen = 0;
+	let focusGen = 0;
 	let pttPressToken = 0;
 	let pttHeld = false;
 	let segmentQueue: Array<{
@@ -299,10 +325,18 @@ const createTalkModeController = () => {
 		standbyGen: number;
 		capturedRoomKey: string | null;
 		fromPtt: boolean;
+		capturedFocused: boolean;
 	}> = [];
 	let drainingQueue = false;
 	let ttsCooldownTimer: ReturnType<typeof setTimeout> | null = null;
 	let autoSendTimer: ReturnType<typeof setInterval> | null = null;
+	let pendingActionTimer: ReturnType<typeof setInterval> | null = null;
+	let pendingActionRunner: (() => void | Promise<void>) | null = null;
+	let pendingActionEndsAt = 0;
+	let pendingActionDraftGuard: {
+		roomKey: string | null;
+		draftText: string;
+	} | null = null;
 	let confirmTimer: ReturnType<typeof setTimeout> | null = null;
 	let sentBadgeTimer: ReturnType<typeof setTimeout> | null = null;
 	let autoSendSnapshot: {
@@ -333,6 +367,10 @@ const createTalkModeController = () => {
 		error: null as string | null,
 		autoSendProgress: 0,
 		autoSendRemainingMs: 0,
+		pendingActionKind: null as PendingActionKind | null,
+		pendingActionTarget: '',
+		pendingActionProgress: 0,
+		pendingActionRemainingMs: 0,
 		pendingConfirmRoomKey: null as string | null,
 		helpOpen: false,
 	});
@@ -359,6 +397,98 @@ const createTalkModeController = () => {
 		autoSendSnapshot = null;
 		state.autoSendProgress = 0;
 		state.autoSendRemainingMs = 0;
+	};
+
+	const clearPendingActionState = (playCancelCue = false): void => {
+		if (pendingActionTimer) {
+			clearInterval(pendingActionTimer);
+			pendingActionTimer = null;
+		}
+		const hadPending = state.pendingActionKind !== null;
+		pendingActionRunner = null;
+		pendingActionEndsAt = 0;
+		pendingActionDraftGuard = null;
+		state.pendingActionKind = null;
+		state.pendingActionTarget = '';
+		state.pendingActionProgress = 0;
+		state.pendingActionRemainingMs = 0;
+		if (playCancelCue && hadPending) {
+			playTalkCue('cancel');
+		}
+	};
+
+	const cancelPendingAction = (): void => {
+		clearPendingActionState(true);
+	};
+
+	const isPendingDraftValid = (): boolean => {
+		if (!pendingActionDraftGuard) return true;
+		if (!host) return false;
+		return (
+			host.getActiveRoomKey() === pendingActionDraftGuard.roomKey &&
+			host.getDraftText() === pendingActionDraftGuard.draftText
+		);
+	};
+
+	const executePendingActionNow = (): void => {
+		if (!isPendingDraftValid()) {
+			clearPendingActionState(false);
+			return;
+		}
+		const runner = pendingActionRunner;
+		clearPendingActionState(false);
+		if (!runner) return;
+		playTalkCue('confirm');
+		void runner();
+	};
+
+	const schedulePendingAction = (
+		kind: PendingActionKind,
+		target: string,
+		runner: () => void | Promise<void>,
+	): void => {
+		cancelAutoSend();
+		clearPendingActionState(false);
+		const gen = sessionGen;
+		const rGen = roomGen;
+		const sGen = standbyGen;
+		pendingActionRunner = runner;
+		pendingActionEndsAt = Date.now() + PENDING_ACTION_MS;
+		pendingActionDraftGuard =
+			kind === 'send' ||
+			kind === 'clear-draft' ||
+			kind === 'delete-last-paragraph'
+				? {
+						roomKey: host?.getActiveRoomKey() ?? null,
+						draftText: host?.getDraftText() ?? '',
+					}
+				: null;
+		state.pendingActionKind = kind;
+		state.pendingActionTarget = target;
+		state.pendingActionRemainingMs = PENDING_ACTION_MS;
+		state.pendingActionProgress = 1;
+		playTalkCue('pending');
+		pendingActionTimer = setInterval(() => {
+			if (
+				!pendingActionRunner ||
+				gen !== sessionGen ||
+				rGen !== roomGen ||
+				sGen !== standbyGen ||
+				!state.active ||
+				state.muted ||
+				state.standby ||
+				!isPendingDraftValid()
+			) {
+				clearPendingActionState(false);
+				return;
+			}
+			const left = Math.max(0, pendingActionEndsAt - Date.now());
+			state.pendingActionRemainingMs = left;
+			state.pendingActionProgress = left / PENDING_ACTION_MS;
+			if (left === 0) {
+				executePendingActionNow();
+			}
+		}, AUTO_SEND_TICK_MS);
 	};
 
 	const clearPendingConfirm = (): void => {
@@ -499,6 +629,7 @@ const createTalkModeController = () => {
 
 	const appendToDraft = (text: string): void => {
 		if (!host || !text.trim()) return;
+		if (pendingActionDraftGuard) clearPendingActionState(false);
 		const prev = host.getDraftText();
 		undoStack.push(prev);
 		if (undoStack.length > 20) undoStack.shift();
@@ -513,6 +644,7 @@ const createTalkModeController = () => {
 		segmentQueue = [];
 		capture?.discardPending();
 		cancelAutoSend();
+		clearPendingActionState(false);
 		clearPendingConfirm();
 		clearSentBadgeTimer();
 		state.muted = false;
@@ -536,8 +668,13 @@ const createTalkModeController = () => {
 	const executeCommand = async (
 		cmd: VoiceCommand,
 		capturedRoomKey: string | null,
+		fromPtt = false,
+		capturedFocusGen = focusGen,
 	): Promise<void> => {
 		if (!host) return;
+		if (!fromPtt && (capturedFocusGen !== focusGen || !state.windowFocused)) {
+			return;
+		}
 		const currentRoomKey = host.getActiveRoomKey();
 		if (capturedRoomKey !== currentRoomKey) {
 			return;
@@ -567,6 +704,36 @@ const createTalkModeController = () => {
 				host.scrollTo('top');
 				state.lastAction = 'scroll-top';
 				break;
+			case 'scroll-prev-message':
+				cancelAutoSend();
+				host.scrollMessage?.('prev');
+				state.lastAction = 'scroll-prev-message';
+				break;
+			case 'scroll-next-message':
+				cancelAutoSend();
+				host.scrollMessage?.('next');
+				state.lastAction = 'scroll-next-message';
+				break;
+			case 'auto-scroll-start':
+				cancelAutoSend();
+				host.startAutoScroll?.();
+				state.lastAction = 'auto-scroll-start';
+				break;
+			case 'auto-scroll-faster':
+				cancelAutoSend();
+				host.adjustAutoScroll?.(20);
+				state.lastAction = 'auto-scroll-faster';
+				break;
+			case 'auto-scroll-slower':
+				cancelAutoSend();
+				host.adjustAutoScroll?.(-20);
+				state.lastAction = 'auto-scroll-slower';
+				break;
+			case 'auto-scroll-stop':
+				cancelAutoSend();
+				host.stopAutoScroll?.();
+				state.lastAction = 'auto-scroll-stop';
+				break;
 			case 'expand-last':
 				cancelAutoSend();
 				host.expandLast();
@@ -591,6 +758,18 @@ const createTalkModeController = () => {
 				host.nextChat(-1);
 				state.lastAction = 'prev-chat';
 				break;
+			case 'first-chat':
+				cancelAutoSend();
+				clearPendingConfirm();
+				host.jumpChat?.('first');
+				state.lastAction = 'first-chat';
+				break;
+			case 'last-chat':
+				cancelAutoSend();
+				clearPendingConfirm();
+				host.jumpChat?.('last');
+				state.lastAction = 'last-chat';
+				break;
 			case 'next-unread':
 				cancelAutoSend();
 				clearPendingConfirm();
@@ -606,7 +785,13 @@ const createTalkModeController = () => {
 			case 'switch-room':
 				cancelAutoSend();
 				clearPendingConfirm();
-				await host.selectRoom(cmd.roomKey);
+				if (state.active) {
+					schedulePendingAction('switch-room', cmd.roomTitle, () =>
+						host?.selectRoom(cmd.roomKey),
+					);
+				} else {
+					await host.selectRoom(cmd.roomKey);
+				}
 				state.lastAction = `switch:${cmd.roomTitle}`;
 				break;
 			case 'room-not-found':
@@ -640,11 +825,21 @@ const createTalkModeController = () => {
 				break;
 			case 'clear-draft':
 				cancelAutoSend();
-				if (host.getDraftText()) {
-					undoStack.push(host.getDraftText());
-					if (undoStack.length > 20) undoStack.shift();
+				if (state.active && host.getDraftText().trim()) {
+					schedulePendingAction('clear-draft', '', () => {
+						if (host?.getDraftText()) {
+							undoStack.push(host.getDraftText());
+							if (undoStack.length > 20) undoStack.shift();
+						}
+						host?.setDraftText('');
+					});
+				} else {
+					if (host.getDraftText()) {
+						undoStack.push(host.getDraftText());
+						if (undoStack.length > 20) undoStack.shift();
+					}
+					host.setDraftText('');
 				}
-				host.setDraftText('');
 				state.lastAction = 'clear-draft';
 				break;
 			case 'delete-last-sentence': {
@@ -662,9 +857,19 @@ const createTalkModeController = () => {
 				cancelAutoSend();
 				const draft = host.getDraftText();
 				if (draft) {
-					undoStack.push(draft);
-					if (undoStack.length > 20) undoStack.shift();
-					host.setDraftText(trimLastParagraph(draft));
+					if (state.active && draft.trim()) {
+						schedulePendingAction('delete-last-paragraph', '', () => {
+							const cur = host?.getDraftText() ?? '';
+							if (!cur) return;
+							undoStack.push(cur);
+							if (undoStack.length > 20) undoStack.shift();
+							host?.setDraftText(trimLastParagraph(cur));
+						});
+					} else {
+						undoStack.push(draft);
+						if (undoStack.length > 20) undoStack.shift();
+						host.setDraftText(trimLastParagraph(draft));
+					}
 				}
 				state.lastAction = 'delete-last-paragraph';
 				break;
@@ -684,6 +889,8 @@ const createTalkModeController = () => {
 						gen !== sessionGen ||
 						rGen !== roomGen ||
 						sGen !== standbyGen ||
+						(!fromPtt &&
+							(capturedFocusGen !== focusGen || !state.windowFocused)) ||
 						host.getDraftText() !== draft
 					) {
 						break;
@@ -728,11 +935,14 @@ const createTalkModeController = () => {
 				state.lastAction = 'undo-last';
 				break;
 			case 'cancel': {
+				const hadPendingAction = state.pendingActionKind !== null;
 				const hadCountdown = autoSendSnapshot !== null;
 				const hadConfirm = state.pendingConfirmRoomKey !== null;
+				cancelPendingAction();
 				cancelAutoSend();
 				clearPendingConfirm();
 				if (
+					!hadPendingAction &&
 					!hadCountdown &&
 					!hadConfirm &&
 					sttSettings.settings.sendMode === 'explicit' &&
@@ -766,7 +976,13 @@ const createTalkModeController = () => {
 				break;
 			case 'open-artifacts':
 				cancelAutoSend();
-				host.openArtifacts();
+				if (state.active) {
+					schedulePendingAction('open-artifacts', '', () =>
+						host?.openArtifacts(),
+					);
+				} else {
+					host.openArtifacts();
+				}
 				state.lastAction = 'open-artifacts';
 				break;
 			case 'stop-agent':
@@ -817,6 +1033,23 @@ const createTalkModeController = () => {
 					startAutoSendCountdown();
 				}
 				break;
+			case 'dictate-and-send':
+				if (!cmd.text) break;
+				if (
+					capturedRoomKey &&
+					currentRoomKey &&
+					capturedRoomKey !== currentRoomKey
+				) {
+					return;
+				}
+				appendToDraft(cmd.text);
+				state.lastAction = 'dictate-and-send';
+				if (state.active) {
+					schedulePendingAction('send', '', () => executeSend());
+				} else {
+					executeSend();
+				}
+				break;
 		}
 		if (state.badge !== 'sent' && state.badge !== 'confirm-stop') {
 			refreshBadge();
@@ -827,10 +1060,31 @@ const createTalkModeController = () => {
 		text: string,
 		capturedRoomKey: string | null,
 		fromPtt = false,
+		capturedFocused = state.windowFocused,
 	): Promise<void> => {
 		const trimmed = text.trim();
 		if (!trimmed) return;
-		if (!state.windowFocused && !fromPtt) return;
+		const fGen = focusGen;
+		if ((!state.windowFocused || !capturedFocused) && !fromPtt) {
+			if (
+				!state.windowFocused &&
+				state.active &&
+				sttSettings.settings.allowBackgroundFocus
+			) {
+				const focus = matchFocusPhrase(
+					trimmed,
+					parseCustomPhrases(sttSettings.settings.focusPhrases),
+				);
+				if (focus.matched) {
+					void invoke('hotkey_open', { target: 'manager' }).catch(
+						() => undefined,
+					);
+					playTalkCue('wake');
+					state.lastAction = 'focus-window';
+				}
+			}
+			return;
+		}
 		if (state.standby && !fromPtt) {
 			const wake = matchWakePhrase(
 				trimmed,
@@ -871,13 +1125,13 @@ const createTalkModeController = () => {
 					gen !== sessionGen ||
 					rGen !== roomGen ||
 					sGen !== standbyGen ||
-					(!state.windowFocused && !fromPtt)
+					(!fromPtt && (fGen !== focusGen || !state.windowFocused))
 				) {
 					return;
 				}
 				if (resolved) cmd = resolved;
 			}
-			await executeCommand(cmd, capturedRoomKey);
+			await executeCommand(cmd, capturedRoomKey, fromPtt, fGen);
 			return;
 		}
 		state.lastTranscript = trimmed;
@@ -885,6 +1139,7 @@ const createTalkModeController = () => {
 		let cmd = routeVoiceInput(trimmed, {
 			rooms,
 			pendingConfirmation: state.pendingConfirmRoomKey ? 'stop-agent' : null,
+			pendingAction: state.pendingActionKind !== null,
 			techNormalize: sttSettings.settings.techNormalize,
 			customSleepPhrases: parseCustomPhrases(sttSettings.settings.sleepPhrases),
 			customSendPhrases: parseCustomPhrases(sttSettings.settings.sendPhrases),
@@ -907,17 +1162,19 @@ const createTalkModeController = () => {
 				gen !== sessionGen ||
 				rGen !== roomGen ||
 				sGen !== standbyGen ||
-				(!state.windowFocused && !fromPtt)
+				(!fromPtt && (fGen !== focusGen || !state.windowFocused))
 			) {
 				return;
 			}
 			if (resolved) cmd = resolved;
 		}
-		await executeCommand(cmd, capturedRoomKey);
+		await executeCommand(cmd, capturedRoomKey, fromPtt, fGen);
 	};
 
 	const enqueueSegment = (segment: CaptureSegment): void => {
-		if (!state.windowFocused && !state.pttActive) {
+		const allowBgFocus =
+			state.active && sttSettings.settings.allowBackgroundFocus;
+		if (!state.windowFocused && !state.pttActive && !allowBgFocus) {
 			capture?.discardPending();
 			return;
 		}
@@ -931,6 +1188,7 @@ const createTalkModeController = () => {
 			standbyGen,
 			capturedRoomKey: host?.getActiveRoomKey() ?? null,
 			fromPtt: state.pttActive,
+			capturedFocused: state.windowFocused,
 		});
 		void drainSegmentQueue();
 	};
@@ -971,7 +1229,12 @@ const createTalkModeController = () => {
 					) {
 						continue;
 					}
-					await handleTranscript(res.text, item.capturedRoomKey, item.fromPtt);
+					await handleTranscript(
+						res.text,
+						item.capturedRoomKey,
+						item.fromPtt,
+						item.capturedFocused,
+					);
 				} catch (e) {
 					if (item.gen !== sessionGen) continue;
 					state.error = String(e);
@@ -1018,7 +1281,7 @@ const createTalkModeController = () => {
 		});
 		capture = instance;
 		try {
-			await instance.start(pttOnly);
+			await instance.start(pttOnly, sttSettings.settings.inputDeviceId);
 			if (gen !== sessionGen || capture !== instance) {
 				instance.stop();
 				if (capture === instance) capture = null;
@@ -1073,7 +1336,9 @@ const createTalkModeController = () => {
 		clearTtsCooldown();
 		clearSentBadgeTimer();
 		cancelAutoSend();
+		clearPendingActionState(false);
 		clearPendingConfirm();
+		host?.stopAutoScroll?.();
 		capture?.stop();
 		capture = null;
 		state.active = false;
@@ -1101,7 +1366,10 @@ const createTalkModeController = () => {
 	const toggleMute = (): void => {
 		if (!state.active || state.standby) return;
 		state.muted = !state.muted;
-		if (state.muted) cancelAutoSend();
+		if (state.muted) {
+			cancelAutoSend();
+			clearPendingActionState(false);
+		}
 		syncCapturePause();
 	};
 
@@ -1116,6 +1384,7 @@ const createTalkModeController = () => {
 		state.pausedByTts = false;
 		clearTtsCooldown();
 		cancelAutoSend();
+		clearPendingActionState(false);
 		if (!sttSettings.loaded) await sttSettings.load();
 		if (!pttHeld || pressToken !== pttPressToken) return;
 		if (sttSettings.settings.engine === 'local') {
@@ -1174,12 +1443,15 @@ const createTalkModeController = () => {
 		roomGen += 1;
 		segmentQueue = [];
 		cancelAutoSend();
+		clearPendingActionState(false);
 		clearPendingConfirm();
+		host?.stopAutoScroll?.();
 		undoStack = [];
 	};
 
 	const onUserTyped = (): void => {
 		if (autoSendSnapshot) cancelAutoSend();
+		if (pendingActionDraftGuard) clearPendingActionState(false);
 	};
 
 	const bindHost = (nextHost: TalkActionHost | null): void => {
@@ -1212,6 +1484,8 @@ const createTalkModeController = () => {
 		startPtt,
 		endPtt,
 		cancelAutoSend,
+		cancelPendingAction,
+		executePendingActionNow,
 		sendDraftNow,
 		clearDraftNow,
 		confirmStopAgent,
@@ -1221,19 +1495,25 @@ const createTalkModeController = () => {
 		setWindowFocused: (focused: boolean) => {
 			if (state.windowFocused === focused) return;
 			state.windowFocused = focused;
-			if (!focused && !state.pttActive) {
+			focusGen += 1;
+			if (!state.pttActive) {
 				standbyGen += 1;
 				segmentQueue.length = 0;
 				capture?.discardPending();
+			}
+			if (!focused && !state.pttActive) {
 				cancelAutoSend();
+				clearPendingActionState(false);
+				host?.stopAutoScroll?.();
 			}
 			refreshBadge();
 		},
 		processTranscriptForTest: async (
 			text: string,
 			capturedRoomKey: string | null = null,
+			capturedFocused = state.windowFocused,
 		) => {
-			await handleTranscript(text, capturedRoomKey, false);
+			await handleTranscript(text, capturedRoomKey, false, capturedFocused);
 		},
 	};
 };

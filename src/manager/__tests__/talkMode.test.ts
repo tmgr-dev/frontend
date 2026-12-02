@@ -3,10 +3,12 @@ import {
 	computeRms,
 	float32ToPcm16Base64,
 	resampleToTarget,
+	SttAudioCapture,
 } from '../stt/audioCapture';
 import {
 	AUTO_SEND_MS,
 	defaultSttSettings,
+	PENDING_ACTION_MS,
 	sttModels,
 	sttSettings,
 	talkMode,
@@ -40,9 +42,14 @@ const makeHost = () => {
 		},
 		scrollBy: (d) => calls.push(`scroll:${d}`),
 		scrollTo: (e) => calls.push(`scroll:${e}`),
+		scrollMessage: (d) => calls.push(`scroll-msg:${d}`),
+		startAutoScroll: () => calls.push('auto-scroll:start'),
+		adjustAutoScroll: (delta) => calls.push(`auto-scroll:adjust:${delta}`),
+		stopAutoScroll: () => calls.push('auto-scroll:stop'),
 		expandLast: () => calls.push('expand-last'),
 		closeModal: () => calls.push('close-modal'),
 		nextChat: (s) => calls.push(`next-chat:${s}`),
+		jumpChat: (edge) => calls.push(`jump-chat:${edge}`),
 		nextUnread: () => calls.push('next-unread'),
 		nextQuestions: () => calls.push('next-questions'),
 		readAloud: () => calls.push('read-aloud'),
@@ -69,6 +76,8 @@ describe('talkMode state machine & audio helpers', () => {
 		sttSettings.settings.techNormalize = true;
 		sttSettings.settings.wakePhrases = '';
 		sttSettings.settings.sleepPhrases = '';
+		sttSettings.settings.allowBackgroundFocus = false;
+		sttSettings.settings.focusPhrases = '';
 	});
 
 	afterEach(() => {
@@ -157,6 +166,7 @@ describe('talkMode state machine & audio helpers', () => {
 		expect(env.getDraft()).toBe('first part');
 
 		await talkMode.processTranscriptForTest('очисти', 'room-1');
+		jest.advanceTimersByTime(PENDING_ACTION_MS + 100);
 		expect(env.getDraft()).toBe('');
 	});
 
@@ -364,6 +374,7 @@ describe('talkMode state machine & audio helpers', () => {
 		]) {
 			env.host.setDraftText('draft text');
 			await talkMode.processTranscriptForTest(phrase, 'room-1');
+			jest.advanceTimersByTime(PENDING_ACTION_MS + 100);
 			expect(env.getDraft()).toBe('');
 		}
 	});
@@ -433,6 +444,7 @@ describe('talkMode state machine & audio helpers', () => {
 			'открой бекенд пожалуйста',
 			'room-1',
 		);
+		jest.advanceTimersByTime(PENDING_ACTION_MS + 100);
 		expect(env.calls).toContain('select:room-2');
 
 		mockedInvoke.mockImplementation(async (cmd: string) => {
@@ -503,9 +515,11 @@ describe('talkMode state machine & audio helpers', () => {
 
 		env.host.setDraftText('First paragraph.\nSecond paragraph.');
 		await talkMode.processTranscriptForTest('delete last paragraph', 'room-1');
+		jest.advanceTimersByTime(PENDING_ACTION_MS + 100);
 		expect(env.getDraft()).toBe('First paragraph.');
 
 		await talkMode.processTranscriptForTest('удали все в инпуте', 'room-1');
+		jest.advanceTimersByTime(PENDING_ACTION_MS + 100);
 		expect(env.getDraft()).toBe('');
 
 		for (const phrase of [
@@ -514,6 +528,7 @@ describe('talkMode state machine & audio helpers', () => {
 			'открой чат backend',
 		]) {
 			await talkMode.processTranscriptForTest(phrase, 'room-1');
+			jest.advanceTimersByTime(PENDING_ACTION_MS + 100);
 			expect(env.calls).toContain('select:room-2');
 		}
 	});
@@ -527,6 +542,7 @@ describe('talkMode state machine & audio helpers', () => {
 
 		talkMode.setWindowFocused(false);
 		expect(talkMode.state.badge).toBe('unfocused');
+		env.calls.length = 0;
 
 		await talkMode.processTranscriptForTest(
 			'не должно попасть в инпут',
@@ -543,7 +559,226 @@ describe('talkMode state machine & audio helpers', () => {
 		expect(talkMode.state.badge).toBe('standby');
 		talkMode.setWindowFocused(false);
 		expect(talkMode.state.badge).toBe('unfocused');
+		env.calls.length = 0;
 		talkMode.setWindowFocused(true);
 		expect(talkMode.state.badge).toBe('standby');
+	});
+
+	it('routes message scroll, teleprompter auto-scroll, and first/last chat immediately at 0s', async () => {
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+		talkMode.setWindowFocused(true);
+
+		await talkMode.processTranscriptForTest('предыдущее сообщение', 'room-1');
+		await talkMode.processTranscriptForTest('следующее сообщение', 'room-1');
+		await talkMode.processTranscriptForTest('крути вниз потихоньку', 'room-1');
+		await talkMode.processTranscriptForTest('быстрее', 'room-1');
+		await talkMode.processTranscriptForTest('медленнее', 'room-1');
+		await talkMode.processTranscriptForTest('стоп скролл', 'room-1');
+		await talkMode.processTranscriptForTest('первый чат', 'room-1');
+		await talkMode.processTranscriptForTest('последний чат', 'room-1');
+
+		expect(talkMode.state.pendingActionKind).toBeNull();
+		expect(env.calls).toEqual([
+			'scroll-msg:prev',
+			'scroll-msg:next',
+			'auto-scroll:start',
+			'auto-scroll:adjust:20',
+			'auto-scroll:adjust:-20',
+			'auto-scroll:stop',
+			'jump-chat:first',
+			'jump-chat:last',
+		]);
+	});
+
+	it('triggers 3s pending action countdown for trailing send and consequential commands, supporting cancel and Now', async () => {
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+		talkMode.setWindowFocused(true);
+		sttSettings.settings.sendMode = 'explicit';
+
+		// Trailing send triggers 3s countdown and executes after 3s silence
+		await talkMode.processTranscriptForTest(
+			'Привет, проверь тесты, отправь.',
+			'room-1',
+		);
+		expect(env.getDraft()).toBe('Привет, проверь тесты');
+		expect(talkMode.state.pendingActionKind).toBe('send');
+		expect(env.calls).toEqual([]);
+
+		jest.advanceTimersByTime(PENDING_ACTION_MS + 100);
+		expect(talkMode.state.pendingActionKind).toBeNull();
+		expect(env.calls).toEqual(['send:room-1:Привет, проверь тесты']);
+
+		// clear-draft in Hands-Free starts 3s countdown and can be cancelled by voice "стоп"
+		env.host.setDraftText('keep me');
+		await talkMode.processTranscriptForTest('очисти черновик', 'room-1');
+		expect(talkMode.state.pendingActionKind).toBe('clear-draft');
+		expect(env.getDraft()).toBe('keep me');
+		await talkMode.processTranscriptForTest('стоп', 'room-1');
+		expect(talkMode.state.pendingActionKind).toBeNull();
+		jest.advanceTimersByTime(PENDING_ACTION_MS + 100);
+		expect(env.getDraft()).toBe('keep me');
+
+		// delete-last-paragraph starts 3s countdown and can be executed immediately via Now
+		env.host.setDraftText('First paragraph\nSecond paragraph');
+		await talkMode.processTranscriptForTest('удали последний абзац', 'room-1');
+		expect(talkMode.state.pendingActionKind).toBe('delete-last-paragraph');
+		talkMode.executePendingActionNow();
+		expect(talkMode.state.pendingActionKind).toBeNull();
+		expect(env.getDraft()).toBe('First paragraph');
+
+		// switch-room and open-artifacts start 3s countdown
+		await talkMode.processTranscriptForTest('открой артефакты', 'room-1');
+		expect(talkMode.state.pendingActionKind).toBe('open-artifacts');
+		talkMode.cancelPendingAction();
+		expect(talkMode.state.pendingActionKind).toBeNull();
+
+		await talkMode.processTranscriptForTest('открой чат backend', 'room-1');
+		expect(talkMode.state.pendingActionKind).toBe('switch-room');
+		expect(talkMode.state.pendingActionTarget).toBe('Backend Auth');
+		jest.advanceTimersByTime(PENDING_ACTION_MS + 100);
+		expect(env.calls).toContain('select:room-2');
+	});
+
+	it('passes ideal deviceId to getUserMedia and falls back to default if unavailable', async () => {
+		const originalMediaDevices = navigator.mediaDevices;
+		const stopTrack = jest.fn();
+		const fakeStream = {
+			getTracks: () => [{ stop: stopTrack }],
+			getAudioTracks: () => [],
+		} as unknown as MediaStream;
+		const getUserMedia = jest
+			.fn()
+			.mockRejectedValueOnce(new Error('OverconstrainedError'))
+			.mockResolvedValueOnce(fakeStream);
+		Object.defineProperty(navigator, 'mediaDevices', {
+			configurable: true,
+			value: { getUserMedia },
+		});
+
+		const capture = new SttAudioCapture({
+			onLevel: () => undefined,
+			onSegment: () => undefined,
+			onError: () => undefined,
+		});
+		// AudioContext may not exist in jsdom; stop cleanly after getUserMedia check
+		await capture.start(false, 'usb-mic-123').catch(() => undefined);
+		expect(getUserMedia).toHaveBeenNthCalledWith(1, {
+			audio: expect.objectContaining({
+				deviceId: { ideal: 'usb-mic-123' },
+			}),
+		});
+		expect(getUserMedia).toHaveBeenNthCalledWith(2, {
+			audio: expect.not.objectContaining({
+				deviceId: expect.anything(),
+			}),
+		});
+		capture.stop();
+
+		Object.defineProperty(navigator, 'mediaDevices', {
+			configurable: true,
+			value: originalMediaDevices,
+		});
+	});
+
+	it('wakes Manager window from background only when allowBackgroundFocus is enabled and phrase matches, keeping dictation/commands blocked', async () => {
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+		talkMode.setWindowFocused(false);
+		env.calls.length = 0;
+		(invoke as jest.Mock).mockClear();
+		(invoke as jest.Mock).mockResolvedValue(undefined);
+
+		// Disabled by default -> focus phrase ignored
+		await talkMode.processTranscriptForTest('hey manager', 'room-1');
+		expect(invoke).not.toHaveBeenCalledWith('hotkey_open', {
+			target: 'manager',
+		});
+
+		// Enabled -> matching built-in or custom focus phrase calls hotkey_open
+		sttSettings.settings.allowBackgroundFocus = true;
+		sttSettings.settings.focusPhrases = 'покажись';
+		await talkMode.processTranscriptForTest('обычный текст', 'room-1');
+		await talkMode.processTranscriptForTest('отправь', 'room-1');
+		expect(env.getDraft()).toBe('');
+		expect(env.calls).toEqual([]);
+		expect(invoke).not.toHaveBeenCalledWith('hotkey_open', {
+			target: 'manager',
+		});
+
+		await talkMode.processTranscriptForTest('Эй, менеджер!', 'room-1');
+		expect(invoke).toHaveBeenCalledWith('hotkey_open', { target: 'manager' });
+		expect(env.getDraft()).toBe('');
+
+		(invoke as jest.Mock).mockClear();
+		await talkMode.processTranscriptForTest('покажись', 'room-1');
+		expect(invoke).toHaveBeenCalledWith('hotkey_open', { target: 'manager' });
+
+		// Focus race: audio captured while unfocused must not dictate/execute if window gains focus before STT returns
+		talkMode.setWindowFocused(true);
+		await talkMode.processTranscriptForTest(
+			'удали все в инпуте',
+			'room-1',
+			false,
+		);
+		await talkMode.processTranscriptForTest(
+			'не должно попасть',
+			'room-1',
+			false,
+		);
+		expect(env.getDraft()).toBe('');
+		expect(talkMode.state.pendingActionKind).toBeNull();
+
+		// Draft-mutation guard: typing or dictating during pending clear-draft/send cancels the pending action
+		env.host.setDraftText('original text');
+		await talkMode.processTranscriptForTest('очисти черновик', 'room-1');
+		expect(talkMode.state.pendingActionKind).toBe('clear-draft');
+		env.host.setDraftText('original text plus typed');
+		talkMode.onUserTyped();
+		expect(talkMode.state.pendingActionKind).toBeNull();
+		jest.advanceTimersByTime(PENDING_ACTION_MS + 100);
+		expect(env.getDraft()).toBe('original text plus typed');
+	});
+
+	it('drops in-flight LLM-routed transcript if window blurs while LLM is unresolved (even if refocused later)', async () => {
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+		talkMode.setWindowFocused(true);
+		sttSettings.settings.llm = {
+			enabled: true,
+			baseUrl: 'http://127.0.0.1:11434/v1',
+			model: 'qwen2.5:7b',
+			allowRemote: false,
+			resolveCommands: true,
+			polishDictation: false,
+		};
+
+		let resolveLlm!: (val: string) => void;
+		(invoke as jest.Mock).mockImplementation((cmd: string) => {
+			if (cmd === 'manager_stt_llm_chat') {
+				return new Promise<string>((r) => {
+					resolveLlm = r;
+				});
+			}
+			return Promise.resolve(undefined);
+		});
+
+		const pending = talkMode.processTranscriptForTest(
+			'открой что-нибудь неясное',
+			'room-1',
+		);
+		await Promise.resolve();
+		talkMode.setWindowFocused(false);
+		talkMode.setWindowFocused(true);
+		resolveLlm('{"kind":"switch-room","roomKey":"room-2"}');
+		await pending;
+
+		expect(env.calls).not.toContain('select:room-2');
+		expect(talkMode.state.pendingActionKind).toBeNull();
 	});
 });

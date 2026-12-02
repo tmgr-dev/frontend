@@ -113,6 +113,10 @@
 				:send-mode="sttSettings.settings.sendMode"
 				:auto-send-progress="talk.autoSendProgress"
 				:auto-send-remaining-ms="talk.autoSendRemainingMs"
+				:pending-action-kind="talk.pendingActionKind"
+				:pending-action-target="talk.pendingActionTarget"
+				:pending-action-progress="talk.pendingActionProgress"
+				:pending-action-remaining-ms="talk.pendingActionRemainingMs"
 				:pending-confirm-stop="!!talk.pendingConfirmRoomKey"
 				:help-open="talk.helpOpen"
 				:error="talk.error"
@@ -122,6 +126,8 @@
 				@wake="wakeTalkMode"
 				@toggle-help="talk.helpOpen = !talk.helpOpen"
 				@cancel-autosend="cancelTalkAutoSend"
+				@cancel-pending-action="cancelTalkPendingAction"
+				@execute-pending-action="executeTalkPendingActionNow"
 				@send-draft="sendTalkDraftNow"
 				@clear-draft="clearTalkDraftNow"
 				@confirm-stop="confirmTalkStopAgent"
@@ -1119,6 +1125,9 @@
 				if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
 					e.preventDefault();
 					this.store.openSearch();
+				} else if (e.key === 'Escape' && this.talk.pendingActionKind) {
+					e.preventDefault();
+					talkMode.cancelPendingAction();
 				} else if (e.key === 'Escape' && this.store.search.open) {
 					this.store.closeSearch();
 				}
@@ -1179,6 +1188,28 @@
 						if (edge === 'top') list?.scrollToTop?.();
 						else list?.jumpToEnd?.();
 					},
+					scrollMessage: (direction) => {
+						(
+							this.$refs.list as
+								{ scrollMessage?: (d: 'prev' | 'next') => void } | undefined
+						)?.scrollMessage?.(direction);
+					},
+					startAutoScroll: () => {
+						(
+							this.$refs.list as { startAutoScroll?: () => void } | undefined
+						)?.startAutoScroll?.();
+					},
+					adjustAutoScroll: (delta) => {
+						(
+							this.$refs.list as
+								{ adjustAutoScrollSpeed?: (d: number) => void } | undefined
+						)?.adjustAutoScrollSpeed?.(delta);
+					},
+					stopAutoScroll: () => {
+						(
+							this.$refs.list as { stopAutoScroll?: () => void } | undefined
+						)?.stopAutoScroll?.();
+					},
 					expandLast: () => {
 						const list = this.shownMessages;
 						for (let i = list.length - 1; i >= 0; i--) {
@@ -1209,6 +1240,13 @@
 						const nextIdx =
 							idx < 0 ? 0 : (idx + step + rooms.length) % rooms.length;
 						void this.store.select(roomKey(rooms[nextIdx].room));
+					},
+					jumpChat: (edge) => {
+						const rooms = this.store.rooms;
+						if (!rooms.length) return;
+						const target =
+							edge === 'first' ? rooms[0] : rooms[rooms.length - 1];
+						void this.store.select(roomKey(target.room));
 					},
 					nextUnread: () => {
 						const rooms = this.store.rooms;
@@ -1285,6 +1323,12 @@
 			},
 			cancelTalkAutoSend() {
 				talkMode.cancelAutoSend();
+			},
+			cancelTalkPendingAction() {
+				talkMode.cancelPendingAction();
+			},
+			executeTalkPendingActionNow() {
+				talkMode.executePendingActionNow();
 			},
 			sendTalkDraftNow() {
 				talkMode.sendDraftNow();

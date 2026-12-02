@@ -7,6 +7,40 @@ const SPEECH_START_RMS = 0.018;
 const SPEECH_CONTINUE_RMS = 0.011;
 const LEVEL_THROTTLE_MS = 40;
 
+export interface AudioInputDeviceInfo {
+	deviceId: string;
+	label: string;
+}
+
+export const enumerateAudioInputs = async (): Promise<
+	AudioInputDeviceInfo[]
+> => {
+	if (
+		typeof navigator === 'undefined' ||
+		!navigator.mediaDevices?.enumerateDevices
+	) {
+		return [];
+	}
+	try {
+		const devices = await navigator.mediaDevices.enumerateDevices();
+		const seen = new Set<string>();
+		const out: AudioInputDeviceInfo[] = [];
+		let unnamedIdx = 1;
+		for (const d of devices) {
+			if (d.kind !== 'audioinput') continue;
+			if (!d.deviceId || d.deviceId === 'default' || seen.has(d.deviceId)) {
+				continue;
+			}
+			seen.add(d.deviceId);
+			const label = d.label?.trim() || `Microphone ${unnamedIdx++}`;
+			out.push({ deviceId: d.deviceId, label });
+		}
+		return out;
+	} catch {
+		return [];
+	}
+};
+
 export interface CaptureSegment {
 	pcm16Base64: string;
 	sampleRate: number;
@@ -86,7 +120,7 @@ export class SttAudioCapture {
 
 	constructor(private readonly callbacks: AudioCaptureCallbacks) {}
 
-	async start(pttMode = false): Promise<void> {
+	async start(pttMode = false, deviceId?: string): Promise<void> {
 		this.stopped = false;
 		this.pttMode = pttMode;
 		this.paused = false;
@@ -95,14 +129,27 @@ export class SttAudioCapture {
 		if (!navigator.mediaDevices?.getUserMedia) {
 			throw new Error('microphone capture is not supported in this browser');
 		}
-		const stream = await navigator.mediaDevices.getUserMedia({
-			audio: {
-				echoCancellation: true,
-				noiseSuppression: true,
-				autoGainControl: true,
-				channelCount: 1,
-			},
-		});
+		const baseAudio: MediaTrackConstraints = {
+			echoCancellation: true,
+			noiseSuppression: true,
+			autoGainControl: true,
+			channelCount: 1,
+		};
+		const trimmedId = deviceId?.trim();
+		let stream: MediaStream;
+		if (trimmedId) {
+			try {
+				stream = await navigator.mediaDevices.getUserMedia({
+					audio: { ...baseAudio, deviceId: { ideal: trimmedId } },
+				});
+			} catch {
+				stream = await navigator.mediaDevices.getUserMedia({
+					audio: baseAudio,
+				});
+			}
+		} else {
+			stream = await navigator.mediaDevices.getUserMedia({ audio: baseAudio });
+		}
 		if (this.stopped) {
 			stream.getTracks().forEach((t) => t.stop());
 			return;

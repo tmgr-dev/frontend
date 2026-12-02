@@ -13,7 +13,17 @@ const getAudioContext = (): AudioContext | null => {
 	return sharedAudioCtx;
 };
 
-export const playTalkCue = (kind: 'sleep' | 'wake'): void => {
+export type TalkCueKind = 'sleep' | 'wake' | 'pending' | 'confirm' | 'cancel';
+
+const CUE_NOTES: Record<TalkCueKind, { freqs: number[]; gain: number }> = {
+	wake: { freqs: [523.25, 659.25], gain: 0.06 },
+	sleep: { freqs: [587.33, 440], gain: 0.06 },
+	pending: { freqs: [698.46], gain: 0.035 },
+	confirm: { freqs: [587.33, 783.99], gain: 0.045 },
+	cancel: { freqs: [440, 349.23], gain: 0.045 },
+};
+
+export const playTalkCue = (kind: TalkCueKind): void => {
 	try {
 		const ctx = getAudioContext();
 		if (!ctx) return;
@@ -21,8 +31,8 @@ export const playTalkCue = (kind: 'sleep' | 'wake'): void => {
 			void ctx.resume().catch(() => undefined);
 		}
 		const now = ctx.currentTime;
-		const notes = kind === 'wake' ? [523.25, 659.25] : [587.33, 440];
-		notes.forEach((freq, idx) => {
+		const { freqs, gain: peakGain } = CUE_NOTES[kind];
+		freqs.forEach((freq, idx) => {
 			const osc = ctx.createOscillator();
 			const gain = ctx.createGain();
 			const start = now + idx * 0.085;
@@ -30,7 +40,7 @@ export const playTalkCue = (kind: 'sleep' | 'wake'): void => {
 			osc.type = 'sine';
 			osc.frequency.setValueAtTime(freq, start);
 			gain.gain.setValueAtTime(0.0001, start);
-			gain.gain.exponentialRampToValueAtTime(0.06, start + 0.015);
+			gain.gain.exponentialRampToValueAtTime(peakGain, start + 0.015);
 			gain.gain.exponentialRampToValueAtTime(0.0001, end);
 			osc.connect(gain);
 			gain.connect(ctx.destination);

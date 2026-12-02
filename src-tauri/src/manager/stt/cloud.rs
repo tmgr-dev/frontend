@@ -71,6 +71,9 @@ pub struct SttSettings {
   pub wake_phrases: String,
   pub sleep_phrases: String,
   pub send_phrases: String,
+  pub allow_background_focus: bool,
+  pub focus_phrases: String,
+  pub input_device_id: String,
   pub cloud: CloudSettings,
   pub llm: VoiceLlmSettings,
 }
@@ -88,6 +91,9 @@ impl Default for SttSettings {
       wake_phrases: String::new(),
       sleep_phrases: String::new(),
       send_phrases: String::new(),
+      allow_background_focus: false,
+      focus_phrases: String::new(),
+      input_device_id: String::new(),
       cloud: CloudSettings::default(),
       llm: VoiceLlmSettings::default(),
     }
@@ -226,6 +232,8 @@ pub fn validate(settings: &SttSettings) -> Result<SttSettings, String> {
   out.wake_phrases = out.wake_phrases.trim().chars().take(500).collect();
   out.sleep_phrases = out.sleep_phrases.trim().chars().take(500).collect();
   out.send_phrases = out.send_phrases.trim().chars().take(500).collect();
+  out.focus_phrases = out.focus_phrases.trim().chars().take(500).collect();
+  out.input_device_id = out.input_device_id.trim().chars().take(256).collect();
   out.llm.base_url = out.llm.base_url.trim().to_owned();
   out.llm.model = out.llm.model.trim().to_owned();
   if out.llm.model.is_empty() {

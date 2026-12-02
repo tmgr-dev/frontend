@@ -41,11 +41,13 @@
 	font-family: var(--font-sans);
 	font-size: 14px;
 	line-height: 1.45;
+	color-scheme: light;
 	-webkit-font-smoothing: antialiased;
 }
 html.dark .manager {
 	--term-bg: #0b0b0d;
 	--term-ink: #c9c9d0;
+	color-scheme: dark;
 }
 .manager * {
 	box-sizing: border-box;
@@ -59,9 +61,33 @@ html.dark .manager {
 	cursor: pointer;
 }
 .manager input,
+.manager select,
 .manager textarea {
 	font: inherit;
-	color: inherit;
+	color: var(--ink);
+}
+.manager input:not([type='checkbox']):not([type='radio']),
+.manager select,
+.manager textarea {
+	background: var(--sunken);
+	border: 1px solid var(--line);
+	border-radius: var(--r-sm);
+}
+.manager input::placeholder,
+.manager textarea::placeholder {
+	color: var(--muted);
+	opacity: 1;
+}
+html.dark .manager input:not([type='checkbox']):not([type='radio']),
+html.dark .manager select,
+html.dark .manager textarea {
+	background: var(--sunken);
+	color: var(--ink);
+	border-color: var(--line);
+}
+html.dark .manager select option {
+	background: var(--raised);
+	color: var(--ink);
 }
 .manager .mono {
 	font-family: var(--font-mono);
@@ -3114,9 +3140,12 @@ html.dark .manager .call-out {
 }
 .manager .vt-row input[type='text'],
 .manager .vt-row input[type='number'],
+.manager .vt-row input[type='password'],
+.manager .vt-row input[type='url'],
 .manager .vt-row select {
 	flex: 1;
 	min-width: 0;
+	padding: 5px 8px;
 }
 .manager .vt-actions {
 	display: flex;
@@ -4312,6 +4341,23 @@ html.dark .manager .talk-hud.talk-standby .talk-bar {
 	height: 100%;
 	background: #10b981;
 	transition: width 60ms linear;
+}
+.manager .talk-pending-action {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 7px 10px;
+	border-radius: var(--r-sm);
+	background: var(--raised);
+	border: 1px solid rgba(245, 158, 11, 0.5);
+	font-size: 12.5px;
+	color: var(--ink);
+}
+.manager .talk-pending-action .talk-autosend-bar {
+	max-width: 160px;
+}
+.manager .talk-pending-action .talk-autosend-bar i {
+	background: #f59e0b;
 }
 .manager .talk-confirm {
 	display: flex;

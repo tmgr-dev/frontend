@@ -365,4 +365,73 @@ describe('commandRouter', () => {
 			routeVoiceInput('открой нгр на спарке', { rooms: multiMachineRooms }),
 		).toMatchObject({ kind: 'switch-room', roomKey: 'manager:spark' });
 	});
+
+	it('routes v3 message scroll, teleprompter auto-scroll, first/last chat, and conversational aliases', () => {
+		expect(routeVoiceInput('предыдущее сообщение', { rooms: ROOMS })).toEqual({
+			kind: 'scroll-prev-message',
+		});
+		expect(routeVoiceInput('вниз на одно сообщение', { rooms: ROOMS })).toEqual(
+			{ kind: 'scroll-next-message' },
+		);
+		expect(routeVoiceInput('крути вниз потихонечку', { rooms: ROOMS })).toEqual(
+			{ kind: 'auto-scroll-start' },
+		);
+		expect(routeVoiceInput('быстрее', { rooms: ROOMS })).toEqual({
+			kind: 'auto-scroll-faster',
+		});
+		expect(routeVoiceInput('медленнее', { rooms: ROOMS })).toEqual({
+			kind: 'auto-scroll-slower',
+		});
+		expect(routeVoiceInput('стоп скролл', { rooms: ROOMS })).toEqual({
+			kind: 'auto-scroll-stop',
+		});
+		expect(routeVoiceInput('первый чат', { rooms: ROOMS })).toEqual({
+			kind: 'first-chat',
+		});
+		expect(
+			routeVoiceInput('давай самый последний чат', { rooms: ROOMS }),
+		).toEqual({
+			kind: 'last-chat',
+		});
+		expect(routeVoiceInput('давай следующий чат', { rooms: ROOMS })).toEqual({
+			kind: 'next-chat',
+		});
+		expect(routeVoiceInput('чат выше', { rooms: ROOMS })).toEqual({
+			kind: 'prev-chat',
+		});
+	});
+
+	it('extracts trailing send triggers into dictate-and-send and handles pendingAction stop', () => {
+		expect(
+			routeVoiceInput('Проверь логи, пожалуйста, отправь.', {
+				rooms: ROOMS,
+			}),
+		).toEqual({
+			kind: 'dictate-and-send',
+			text: 'Проверь логи, пожалуйста',
+		});
+		expect(
+			routeVoiceInput('Run the tests now. Send!', {
+				rooms: ROOMS,
+			}),
+		).toEqual({
+			kind: 'dictate-and-send',
+			text: 'Run the tests now',
+		});
+		expect(
+			routeVoiceInput('Сделай билд, приём!', {
+				rooms: ROOMS,
+				customSendPhrases: ['приём'],
+			}),
+		).toEqual({
+			kind: 'dictate-and-send',
+			text: 'Сделай билд',
+		});
+		expect(
+			routeVoiceInput('стоп', { rooms: ROOMS, pendingAction: true }),
+		).toEqual({ kind: 'cancel' });
+		expect(
+			routeVoiceInput('стоп', { rooms: ROOMS, pendingAction: false }),
+		).toEqual({ kind: 'dictate', text: 'стоп' });
+	});
 });

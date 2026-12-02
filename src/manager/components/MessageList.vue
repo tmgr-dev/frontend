@@ -12,6 +12,9 @@
 			tabindex="-1"
 			:aria-label="$t('manager.messages.label')"
 			@scroll.passive="onScroll"
+			@wheel.passive="stopAutoScroll"
+			@touchstart.passive="stopAutoScroll"
+			@mousedown.passive="stopAutoScroll"
 		>
 			<div ref="inner" class="inner">
 				<div v-if="messages.length === 0" class="empty">
@@ -248,6 +251,11 @@
 				} | null,
 				replyPopoverMode: null as InlineReplyMode | null,
 				selecting: false,
+				autoScrollActive: false,
+				autoScrollSpeedPx: 40,
+				autoScrollRaf: 0,
+				autoScrollLastTs: 0,
+				autoScrollCarry: 0,
 			};
 		},
 		watch: {
@@ -265,6 +273,7 @@
 				deep: true,
 			},
 			roomKey() {
+				this.stopAutoScroll();
 				this.endPointerSelect();
 				this.clearReplyPopover();
 				this.sync();
@@ -283,6 +292,7 @@
 			void this.$nextTick(() => this.syncHighlights());
 		},
 		beforeUnmount() {
+			this.stopAutoScroll();
 			this.endPointerSelect();
 			document.removeEventListener('selectionchange', this.onSelectionChange);
 			this.observer?.disconnect();
@@ -567,6 +577,7 @@
 				});
 			},
 			jumpToEnd() {
+				this.stopAutoScroll();
 				const el = this.$refs.scroll as HTMLElement | undefined;
 				if (!el) return;
 				this.jumping = true;
@@ -578,6 +589,7 @@
 				el.focus({ preventScroll: true });
 			},
 			scrollToTop() {
+				this.stopAutoScroll();
 				const el = this.$refs.scroll as HTMLElement | undefined;
 				if (!el) return;
 				this.endJump();
@@ -585,12 +597,98 @@
 				el.scrollTo({ top: 0, behavior: 'smooth' });
 			},
 			scrollByStep(direction: 'up' | 'down') {
+				this.stopAutoScroll();
 				const el = this.$refs.scroll as HTMLElement | undefined;
 				if (!el) return;
 				this.endJump();
 				const step = Math.max(240, Math.round(el.clientHeight * 0.72));
 				const delta = direction === 'down' ? step : -step;
 				el.scrollBy({ top: delta, behavior: 'smooth' });
+			},
+			scrollMessage(direction: 'prev' | 'next') {
+				this.stopAutoScroll();
+				const el = this.$refs.scroll as HTMLElement | undefined;
+				if (!el) return;
+				const items = Array.from(el.querySelectorAll<HTMLElement>('.mw'));
+				if (!items.length) return;
+				this.endJump();
+				const containerTop = el.getBoundingClientRect().top;
+				const tops = items.map(
+					(item) =>
+						el.scrollTop + (item.getBoundingClientRect().top - containerTop),
+				);
+				const threshold = 12;
+				let targetTop: number | null = null;
+				if (direction === 'prev') {
+					for (let i = tops.length - 1; i >= 0; i--) {
+						if (tops[i] < el.scrollTop - threshold) {
+							targetTop = tops[i];
+							break;
+						}
+					}
+					if (targetTop === null) targetTop = tops[0];
+				} else {
+					for (let i = 0; i < tops.length; i++) {
+						if (tops[i] > el.scrollTop + threshold) {
+							targetTop = tops[i];
+							break;
+						}
+					}
+					if (targetTop === null) targetTop = el.scrollHeight;
+				}
+				this.pinned = false;
+				el.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+			},
+			startAutoScroll() {
+				const el = this.$refs.scroll as HTMLElement | undefined;
+				if (!el) return;
+				this.endJump();
+				if (this.autoScrollActive) return;
+				this.autoScrollActive = true;
+				this.autoScrollLastTs = 0;
+				this.autoScrollCarry = 0;
+				const step = (ts: number) => {
+					if (!this.autoScrollActive) return;
+					const scroller = this.$refs.scroll as HTMLElement | undefined;
+					if (!scroller) {
+						this.stopAutoScroll();
+						return;
+					}
+					if (this.autoScrollLastTs > 0) {
+						const dt = Math.min(0.1, (ts - this.autoScrollLastTs) / 1000);
+						this.autoScrollCarry += this.autoScrollSpeedPx * dt;
+						const px = Math.floor(this.autoScrollCarry);
+						if (px >= 1) {
+							this.autoScrollCarry -= px;
+							scroller.scrollTop += px;
+						}
+					}
+					this.autoScrollLastTs = ts;
+					if (
+						scroller.scrollTop + scroller.clientHeight >=
+						scroller.scrollHeight - 2
+					) {
+						this.stopAutoScroll();
+						return;
+					}
+					this.autoScrollRaf = window.requestAnimationFrame(step);
+				};
+				this.autoScrollRaf = window.requestAnimationFrame(step);
+			},
+			adjustAutoScrollSpeed(delta: number) {
+				this.autoScrollSpeedPx = Math.max(
+					20,
+					Math.min(120, this.autoScrollSpeedPx + delta),
+				);
+			},
+			stopAutoScroll() {
+				if (this.autoScrollRaf) {
+					window.cancelAnimationFrame(this.autoScrollRaf);
+					this.autoScrollRaf = 0;
+				}
+				this.autoScrollActive = false;
+				this.autoScrollLastTs = 0;
+				this.autoScrollCarry = 0;
 			},
 			endJump() {
 				this.jumping = false;

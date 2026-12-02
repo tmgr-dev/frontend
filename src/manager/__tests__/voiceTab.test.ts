@@ -766,4 +766,95 @@ describe('VoiceTab on-device packs', () => {
 		});
 		m.unmount();
 	});
+
+	it('enumerates audio input devices, refreshes on devicechange, and persists inputDeviceId', async () => {
+		packBackend({ en: false, ru: false });
+		const originalMediaDevices = navigator.mediaDevices;
+		const deviceChangeListeners: Array<() => void> = [];
+		const triggerDeviceChange = () => {
+			deviceChangeListeners.forEach((cb) => cb());
+		};
+		const devicesList: MediaDeviceInfo[] = [
+			{
+				deviceId: 'default',
+				kind: 'audioinput',
+				label: 'Default',
+				groupId: 'g1',
+				toJSON: () => ({}),
+			},
+			{
+				deviceId: 'mic-usb-1',
+				kind: 'audioinput',
+				label: 'USB Podcast Mic',
+				groupId: 'g2',
+				toJSON: () => ({}),
+			},
+		];
+		Object.defineProperty(navigator, 'mediaDevices', {
+			configurable: true,
+			value: {
+				enumerateDevices: jest.fn(async () => devicesList),
+				addEventListener: jest.fn((ev: string, cb: () => void) => {
+					if (ev === 'devicechange') deviceChangeListeners.push(cb);
+				}),
+				removeEventListener: jest.fn(),
+			},
+		});
+
+		const m = mountDom();
+		await flush();
+
+		const select = m.el.querySelector('.vt-stt-device') as HTMLSelectElement;
+		expect(select).not.toBeNull();
+		expect(Array.from(select.options).map((o) => o.value)).toEqual([
+			'',
+			'mic-usb-1',
+		]);
+
+		// Simulate hot-plugging a second mic
+		devicesList.push({
+			deviceId: 'mic-bt-2',
+			kind: 'audioinput',
+			label: 'AirPods Pro',
+			groupId: 'g3',
+			toJSON: () => ({}),
+		});
+		triggerDeviceChange();
+		await flush();
+		expect(Array.from(select.options).map((o) => o.value)).toEqual([
+			'',
+			'mic-usb-1',
+			'mic-bt-2',
+		]);
+
+		select.value = 'mic-bt-2';
+		select.dispatchEvent(new Event('change'));
+		await click(m.el.querySelector('.vt-stt-save') as HTMLElement);
+		await flush();
+		expect(invoke).toHaveBeenCalledWith('manager_stt_settings_set', {
+			input: expect.objectContaining({
+				inputDeviceId: 'mic-bt-2',
+			}),
+		});
+
+		m.unmount();
+		Object.defineProperty(navigator, 'mediaDevices', {
+			configurable: true,
+			value: originalMediaDevices,
+		});
+	});
+
+	it('defines dark-mode input/select/textarea/placeholder contrast rules in manager.css (TM-1196)', () => {
+		const css = readFileSync(join(__dirname, '..', 'manager.css'), 'utf8');
+		expect(css).toContain('color-scheme: dark;');
+		expect(css).toMatch(
+			/html\.dark \.manager input:not\(\[type='checkbox'\]\):not\(\[type='radio'\]\)/,
+		);
+		expect(css).toMatch(/html\.dark \.manager select/);
+		expect(css).toMatch(/html\.dark \.manager textarea/);
+		expect(css).toMatch(/\.manager input::placeholder/);
+		expect(css).toContain('background: var(--sunken);');
+		expect(css).toContain('color: var(--ink);');
+		expect(css).toContain('color: var(--muted);');
+	});
 });

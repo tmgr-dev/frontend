@@ -224,4 +224,47 @@ describe('TalkModeHud.vue', () => {
 		app2.unmount();
 		el2.remove();
 	});
+
+	it('renders 3-second pending action countdown bar with Cancel (Esc) and Now buttons', async () => {
+		const events: string[] = [];
+		const el = document.createElement('div');
+		document.body.appendChild(el);
+		const app = createApp({
+			render: () =>
+				h(load('TalkModeHud'), {
+					active: true,
+					badge: 'listening',
+					targetLabel: 'TMGR',
+					bars: [0.2, 0.3],
+					pendingActionKind: 'switch-room',
+					pendingActionTarget: 'Backend Auth',
+					pendingActionProgress: 0.75,
+					pendingActionRemainingMs: 2250,
+					onCancelPendingAction: () => events.push('cancel-pending'),
+					onExecutePendingAction: () => events.push('execute-now'),
+				}),
+		}).use(i18n);
+		app.mount(el);
+		await nextTick();
+
+		const banner = el.querySelector('.talk-pending-action');
+		expect(banner).not.toBeNull();
+		expect(banner!.textContent).toContain('Switch to Backend Auth in 3s…');
+
+		const cancelBtn = el.querySelector(
+			'.talk-pending-cancel-btn',
+		) as HTMLButtonElement | null;
+		const nowBtn = el.querySelector(
+			'.talk-pending-now-btn',
+		) as HTMLButtonElement | null;
+		expect(cancelBtn).not.toBeNull();
+		expect(nowBtn).not.toBeNull();
+
+		cancelBtn!.click();
+		nowBtn!.click();
+		expect(events).toEqual(['cancel-pending', 'execute-now']);
+
+		app.unmount();
+		el.remove();
+	});
 });

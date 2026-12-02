@@ -265,6 +265,22 @@
 				</select>
 			</label>
 			<label class="vt-row">
+				<span>{{ $t('manager.voice.sttInputDevice') }}</span>
+				<select v-model="sttDraft.inputDeviceId" class="vt-stt-device">
+					<option value="">{{ $t('manager.voice.sttDeviceDefault') }}</option>
+					<option
+						v-for="dev in audioInputDevices"
+						:key="dev.deviceId"
+						:value="dev.deviceId"
+					>
+						{{ dev.label }}
+					</option>
+					<option v-if="missingSelectedDevice" :value="sttDraft.inputDeviceId">
+						{{ $t('manager.voice.sttDeviceUnavailable') }}
+					</option>
+				</select>
+			</label>
+			<label class="vt-row">
 				<input
 					v-model="sttDraft.autoReadReplies"
 					class="vt-stt-autoread"
@@ -305,6 +321,23 @@
 					class="vt-stt-send-phrases"
 					type="text"
 					:placeholder="$t('manager.voice.sttSendPhrasesPlaceholder')"
+				/>
+			</label>
+			<label class="vt-row">
+				<input
+					v-model="sttDraft.allowBackgroundFocus"
+					class="vt-stt-bg-focus"
+					type="checkbox"
+				/>
+				<span>{{ $t('manager.voice.sttAllowBackgroundFocus') }}</span>
+			</label>
+			<label v-if="sttDraft.allowBackgroundFocus" class="vt-row">
+				<span>{{ $t('manager.voice.sttFocusPhrases') }}</span>
+				<input
+					v-model="sttDraft.focusPhrases"
+					class="vt-stt-focus-phrases"
+					type="text"
+					:placeholder="$t('manager.voice.sttFocusPhrasesPlaceholder')"
 				/>
 			</label>
 			<p class="hint vt-stt-wake-hint">
@@ -563,6 +596,10 @@
 <script lang="ts">
 	import { defineComponent } from 'vue';
 	import { copyText } from '../format';
+	import {
+		enumerateAudioInputs,
+		type AudioInputDeviceInfo,
+	} from '../stt/audioCapture';
 	import { sttModels, sttSettings, type SttSettings } from '../stt/talkMode';
 	import { externalVoice, type ExternalSettings } from '../tts/externalVoice';
 	import { speaker } from '../tts/speaker';
@@ -608,9 +645,16 @@
 				sileroCommand: SILERO_CMD,
 				sileroCopied: false,
 				phrase: this.$t('manager.voice.testPhraseDefault') as string,
+				audioInputDevices: [] as AudioInputDeviceInfo[],
+				deviceChangeHandler: null as (() => void) | null,
 			};
 		},
 		computed: {
+			missingSelectedDevice(): boolean {
+				const id = this.sttDraft.inputDeviceId;
+				if (!id) return false;
+				return !this.audioInputDevices.some((d) => d.deviceId === id);
+			},
 			packs() {
 				return [voicePacks.en, voicePacks.ru].filter((p) => p.supported);
 			},
@@ -652,13 +696,41 @@
 			void this.store.load();
 			void this.sttStore.load();
 			void this.sttModels.refresh();
+			void this.refreshAudioInputs();
+			if (
+				typeof navigator !== 'undefined' &&
+				navigator.mediaDevices?.addEventListener
+			) {
+				this.deviceChangeHandler = () => {
+					void this.refreshAudioInputs();
+				};
+				navigator.mediaDevices.addEventListener(
+					'devicechange',
+					this.deviceChangeHandler,
+				);
+			}
 			for (const p of [voicePacks.en, voicePacks.ru]) {
 				if (p.statusRequested) continue;
 				p.statusRequested = true;
 				void p.refresh();
 			}
 		},
+		beforeUnmount() {
+			if (
+				this.deviceChangeHandler &&
+				typeof navigator !== 'undefined' &&
+				navigator.mediaDevices?.removeEventListener
+			) {
+				navigator.mediaDevices.removeEventListener(
+					'devicechange',
+					this.deviceChangeHandler,
+				);
+			}
+		},
 		methods: {
+			async refreshAudioInputs() {
+				this.audioInputDevices = await enumerateAudioInputs();
+			},
 			async onSaveStt() {
 				const key = this.sttApiKeyInput.trim();
 				const llmKey = this.llmApiKeyInput.trim();
