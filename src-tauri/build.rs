@@ -256,6 +256,7 @@ const APP_COMMANDS: &[&str] = &[
   "manager_stt_settings_get",
   "manager_stt_settings_set",
   "manager_stt_transcribe",
+  "manager_resolve_dialog",
   "decisions_pending_actions",
   "decisions_claim_action",
   "decisions_finish_action",

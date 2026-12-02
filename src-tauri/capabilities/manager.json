@@ -94,6 +94,7 @@
 		"allow-manager-stt-settings-get",
 		"allow-manager-stt-settings-set",
 		"allow-manager-stt-transcribe",
+		"allow-manager-resolve-dialog",
 		"allow-decisions-get",
 		"allow-decisions-answer"
 	]
