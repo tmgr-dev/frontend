@@ -1,6 +1,13 @@
 <template>
 	<aside class="det">
-		<div class="tabs" role="tablist" data-tauri-drag-region>
+		<div
+			ref="tabs"
+			class="tabs"
+			:class="{ 'fade-l': fadeLeft, 'fade-r': fadeRight }"
+			role="tablist"
+			data-tauri-drag-region
+			@scroll.passive="updateFade"
+		>
 			<button
 				v-for="t in TABS"
 				:key="t"
@@ -120,6 +127,46 @@
 				return this.artifacts.length || this.info?.artifact_count || 0;
 			},
 		},
-		data: () => ({ TABS }),
+		data: () => ({
+			TABS,
+			fadeLeft: false,
+			fadeRight: false,
+			resizeObserver: null as ResizeObserver | null,
+		}),
+		watch: {
+			tab() {
+				void this.$nextTick(() => {
+					this.revealTab();
+					this.updateFade();
+				});
+			},
+		},
+		mounted() {
+			this.revealTab();
+			this.updateFade();
+			const tabs = this.$refs.tabs as HTMLElement | undefined;
+			if (tabs && typeof ResizeObserver !== 'undefined') {
+				this.resizeObserver = new ResizeObserver(() => this.updateFade());
+				this.resizeObserver.observe(tabs);
+			}
+		},
+		beforeUnmount() {
+			this.resizeObserver?.disconnect();
+		},
+		methods: {
+			revealTab() {
+				const tabs = this.$refs.tabs as HTMLElement | undefined;
+				tabs
+					?.querySelector<HTMLElement>('[aria-selected="true"]')
+					?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
+			},
+			updateFade() {
+				const tabs = this.$refs.tabs as HTMLElement | undefined;
+				if (!tabs) return;
+				this.fadeLeft = tabs.scrollLeft > 1;
+				this.fadeRight =
+					tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 1;
+			},
+		},
 	});
 </script>

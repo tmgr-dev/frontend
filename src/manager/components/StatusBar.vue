@@ -1,7 +1,8 @@
 <template>
 	<footer class="mgr-statusbar">
 		<span class="crumb"
-			>{{ scope }}<i aria-hidden="true">&rsaquo;</i><b>{{ chat }}</b></span
+			>{{ scope }}<i v-if="chat" aria-hidden="true">&rsaquo;</i
+			><b>{{ chat }}</b></span
 		>
 		<span class="sp"></span>
 		<span v-if="dnd" class="item">{{ $t('manager.statusbar.dnd') }}</span>

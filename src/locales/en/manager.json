@@ -9,7 +9,7 @@
 		"noMessages": "No messages yet",
 		"you": "You: ",
 		"newSession": "New session",
-		"noSessions": "No sessions yet. Sessions started with the tmgr runner on this machine appear here.",
+		"noSessions": "No sessions yet. Press New session to start one. Sessions started with the tmgr runner on this machine appear here too.",
 		"mainMachine": "Main · {label}",
 		"subMachine": "{label} · Sub-manager",
 		"thisComputer": "This computer",
@@ -192,6 +192,11 @@
 		"editName": "Name",
 		"editTask": "Task"
 	},
+	"welcome": {
+		"title": "Start with a session",
+		"hint": "Run an agent from here or with the tmgr runner in a terminal. Your sessions appear in the sidebar.",
+		"pick": "Pick a chat in the sidebar, or start a new session."
+	},
 	"messages": {
 		"label": "Messages",
 		"reply": "Reply",
@@ -304,6 +309,7 @@
 	"search": {
 		"placeholder": "Search messages",
 		"clear": "Clear search",
+		"close": "Close search",
 		"filters": "Search filters",
 		"scopeAll": "All chats",
 		"scopeChat": "In {chat}",

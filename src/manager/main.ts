@@ -17,6 +17,9 @@ const applyScheme = () =>
 applyScheme();
 scheme.addEventListener('change', applyScheme);
 
+if ('__TAURI_INTERNALS__' in window && /Mac/.test(navigator.userAgent))
+	document.documentElement.classList.add('mac-overlay');
+
 followStoredLocale();
 
 void setLocale(

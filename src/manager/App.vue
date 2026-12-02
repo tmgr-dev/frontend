@@ -21,7 +21,8 @@
 				</button>
 			</div>
 			<button type="button" class="sidesrch" @click="store.openSearch()">
-				<span>{{ $t('manager.search.scopeAll') }}</span>
+				<Icon name="search" />
+				<span>{{ $t('manager.search.placeholder') }}</span>
 				<kbd>&#8984;K</kbd>
 			</button>
 			<p v-if="sharedWithPhone" class="mgr-share">
@@ -152,8 +153,9 @@
 				@update:query="store.runSearch"
 				@update:scope="onScope"
 				@select="onHit"
+				@close="store.closeSearch()"
 			/>
-			<template v-else>
+			<template v-else-if="activeInfo">
 				<MessageList
 					ref="list"
 					:messages="shownMessages"
@@ -275,6 +277,11 @@
 					/></template>
 				</Composer>
 			</template>
+			<WelcomeState
+				v-else
+				:has-rooms="store.rooms.length > 0"
+				@new-session="store.openNewSession()"
+			/>
 			<p v-if="store.error" class="mgr-error" role="alert">
 				{{ store.error }}
 			</p>
@@ -512,6 +519,7 @@
 	import SwitchAgentDialog from './components/SwitchAgentDialog.vue';
 	import TalkModeHud from './components/TalkModeHud.vue';
 	import TerminalDraftBanner from './components/TerminalDraftBanner.vue';
+	import WelcomeState from './components/WelcomeState.vue';
 	import ConfirmKindDialog from './components/trust/ConfirmKindDialog.vue';
 	import DevicesPanel from './components/trust/DevicesPanel.vue';
 	import JoinConfirmDialog from './components/trust/JoinConfirmDialog.vue';
@@ -529,7 +537,7 @@
 	import { sharedWithPhone } from './machineTree';
 	import { usePairingStore } from './pairingStore';
 	import {
-		clampWidth,
+		composeWidths,
 		DEFAULT_WIDTH,
 		loadWidth,
 		RIGHT_PANEL_HIDE_AT,
@@ -590,6 +598,7 @@
 			SwitchAgentDialog,
 			TalkModeHud,
 			TerminalDraftBanner,
+			WelcomeState,
 		},
 		setup() {
 			const trust = useTrustStore();
@@ -612,16 +621,14 @@
 			historyResetAt(): number {
 				return unseenResetAt(this.trust.trust?.alerts ?? [], this.resetSeen);
 			},
+			widths(): { left: number; right: number } {
+				return composeWidths(this.wantLeft, this.wantRight, this.viewport);
+			},
 			leftW(): number {
-				return clampWidth(
-					'left',
-					this.wantLeft,
-					this.viewport,
-					this.rightWant(),
-				);
+				return this.widths.left;
 			},
 			rightW(): number {
-				return clampWidth('right', this.wantRight, this.viewport, this.leftW);
+				return this.widths.right;
 			},
 			shellStyle(): Record<string, string> {
 				return {
@@ -867,14 +874,6 @@
 				const id = this.pairing.notice?.deviceId;
 				this.pairing.dismiss();
 				if (id) this.trust.revoke(id);
-			},
-			rightWant(): number {
-				return clampWidth(
-					'right',
-					this.wantRight,
-					this.viewport,
-					DEFAULT_WIDTH.left,
-				);
 			},
 			onWindowResize() {
 				this.viewport = window.innerWidth;

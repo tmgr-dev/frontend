@@ -323,14 +323,21 @@ html.dark .manager {
 	flex: none;
 	display: flex;
 	align-items: center;
-	gap: 10px;
+	flex-wrap: wrap;
+	gap: 8px 10px;
 	padding: 12px 20px;
 	border-bottom: 1px solid var(--line);
 	background: var(--raised);
 }
 .manager .mh2 .t {
-	flex: 1;
+	flex: 1 1 180px;
 	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.manager .mh2 > .btn,
+.manager .mh2 .hxx {
+	flex: none;
+	white-space: nowrap;
 }
 .manager .mh2 b {
 	font-size: 16px;
@@ -1213,6 +1220,7 @@ html.dark .manager .qt {
 	gap: 8px;
 	min-height: 0;
 	flex: 1;
+	padding: 12px 20px 16px;
 }
 .manager .sbox2 {
 	display: flex;
@@ -1245,6 +1253,21 @@ html.dark .manager .qt {
 	display: flex;
 	gap: 6px;
 	flex-wrap: wrap;
+}
+.manager .sbox2 .sclose {
+	flex: none;
+	align-items: center;
+}
+.manager .sclose kbd {
+	font-family: var(--font-mono);
+	font-size: 11px;
+	background: var(--bg);
+	color: var(--subtle);
+	padding: 1px 6px;
+	border-radius: 5px;
+}
+.manager .sclose:hover kbd {
+	color: var(--ink);
 }
 .manager .sf2 {
 	display: inline-flex;
@@ -1364,6 +1387,10 @@ html.dark .manager .qt {
 	font-size: 13px;
 	width: calc(100% - 24px);
 }
+.manager .sidesrch svg {
+	flex: none;
+	font-size: 15px;
+}
 .manager .sidesrch kbd {
 	margin-left: auto;
 	font-family: var(--font-mono);
@@ -1371,6 +1398,44 @@ html.dark .manager .qt {
 	background: var(--sunken);
 	padding: 1px 6px;
 	border-radius: 5px;
+}
+html.mac-overlay .manager .side .top {
+	padding-top: 38px;
+}
+.manager .welcome {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 10px;
+	padding: 40px 32px;
+	text-align: center;
+}
+.manager .welcome-ic {
+	display: grid;
+	place-items: center;
+	width: 56px;
+	height: 56px;
+	border-radius: var(--r-card);
+	background: var(--sunken);
+	color: var(--subtle);
+	font-size: 26px;
+}
+.manager .welcome h2 {
+	font-size: 18px;
+	font-weight: 800;
+	color: var(--ink);
+}
+.manager .welcome p {
+	max-width: 380px;
+	color: var(--muted);
+	font-size: 13.5px;
+}
+.manager .welcome .btn {
+	margin-top: 6px;
+	padding: 9px 18px;
 }
 .manager .mgr-hint {
 	padding: 10px 8px;
@@ -1735,12 +1800,52 @@ body:has(.manager.app-shell) {
 }
 .manager .tabs {
 	display: flex;
+	flex-wrap: nowrap;
 	gap: 2px;
 	padding: 0 14px;
 	border-bottom: 1px solid var(--line);
 	flex: none;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+.manager .tabs::-webkit-scrollbar {
+	display: none;
+}
+.manager .tabs.fade-r {
+	-webkit-mask-image: linear-gradient(
+		to right,
+		#000 calc(100% - 28px),
+		transparent
+	);
+	mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+.manager .tabs.fade-l {
+	-webkit-mask-image: linear-gradient(
+		to left,
+		#000 calc(100% - 28px),
+		transparent
+	);
+	mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent);
+}
+.manager .tabs.fade-l.fade-r {
+	-webkit-mask-image: linear-gradient(
+		to right,
+		transparent,
+		#000 28px,
+		#000 calc(100% - 28px),
+		transparent
+	);
+	mask-image: linear-gradient(
+		to right,
+		transparent,
+		#000 28px,
+		#000 calc(100% - 28px),
+		transparent
+	);
 }
 .manager .tabs button {
+	flex: none;
+	white-space: nowrap;
 	padding: 12px 10px;
 	font-weight: 600;
 	color: var(--subtle);

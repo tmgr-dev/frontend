@@ -20,6 +20,15 @@
 			>
 				<Icon name="x" />
 			</button>
+			<button
+				type="button"
+				class="sclose"
+				:aria-label="$t('manager.search.close')"
+				:title="$t('manager.search.close')"
+				@click="$emit('close')"
+			>
+				<kbd>Esc</kbd>
+			</button>
 		</div>
 		<div class="sfil" role="group" :aria-label="$t('manager.search.filters')">
 			<button
@@ -40,6 +49,7 @@
 				{{ $t('manager.search.scopeManager') }}
 			</button>
 			<button
+				v-if="chatLabel"
 				type="button"
 				:class="['sf2', { on: scope === 'chat' }]"
 				:aria-pressed="scope === 'chat'"
@@ -146,7 +156,7 @@
 				default: () => ({}),
 			},
 		},
-		emits: ['update:query', 'update:scope', 'select'],
+		emits: ['update:query', 'update:scope', 'select', 'close'],
 		data: () => ({
 			pending: [
 				'scopeMe',

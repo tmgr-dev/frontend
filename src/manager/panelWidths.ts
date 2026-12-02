@@ -61,6 +61,24 @@ export const saveWidth = (
 	}
 };
 
+export const composeWidths = (
+	wantLeft: number,
+	wantRight: number,
+	viewport: number,
+): { left: number; right: number } => {
+	const rightWant = clampWidth(
+		'right',
+		wantRight,
+		viewport,
+		DEFAULT_WIDTH.left,
+	);
+	const left =
+		viewport <= RIGHT_PANEL_HIDE_AT
+			? clampWidth('left', wantLeft, viewport, 0)
+			: clampWidth('left', wantLeft, viewport, rightWant);
+	return { left, right: clampWidth('right', wantRight, viewport, left) };
+};
+
 export const shellColumns = (
 	left: number,
 	right: number,
