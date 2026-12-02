@@ -427,6 +427,7 @@ pub(super) mod tests {
             permit_relay: permitrelay::PermitRelay::default(),
             poll_relay: pollrelay::PollRelay::default(),
             capture_fast_until: Mutex::new(None),
+            dialog_seen: Mutex::new(HashMap::new()),
         })
     }
 

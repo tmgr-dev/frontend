@@ -70,6 +70,7 @@ export interface ManagerApi {
 	clearDraft?: typeof realApi.managerClearDraft;
 	dismissQuestion?: typeof realApi.managerDismissQuestion;
 	dismissAllQuestions?: typeof realApi.managerDismissAllQuestions;
+	resolveDialog?: typeof realApi.managerResolveDialog;
 	agentModels: typeof realApi.managerAgentModels;
 	onMessage: typeof realApi.onManagerMessage;
 	onActivity: typeof realApi.onManagerActivity;
@@ -591,6 +592,8 @@ export const createManagerStore = (api: ManagerApi) => {
 		attachmentPreviews: {} as Record<string, string>,
 		draftEpoch: 0,
 		terminalDraftBusyByRoom: {} as Record<string, boolean>,
+		dialogBusyByRoom: {} as Record<string, boolean>,
+		dialogErrorByRoom: {} as Record<string, string>,
 		questionsBusyByRoom: {} as Record<string, boolean>,
 		pendingAnswerQuestionsByRoom: {} as Record<
 			string,
@@ -1229,6 +1232,31 @@ export const createManagerStore = (api: ManagerApi) => {
 				store.error = errorText(e);
 			} finally {
 				delete store.terminalDraftBusyByRoom[key];
+			}
+			await store.loadRooms().catch(() => undefined);
+		},
+
+		async resolveDialog(
+			room: RoomRef,
+			dialogId: string,
+			optionIndex?: number,
+			cancel?: boolean,
+		) {
+			const key = roomKey(room);
+			if (store.dialogBusyByRoom[key] || !api.resolveDialog) return;
+			store.dialogBusyByRoom[key] = true;
+			delete store.dialogErrorByRoom[key];
+			try {
+				await api.resolveDialog(
+					room,
+					dialogId,
+					cancel ? null : (optionIndex ?? null),
+					cancel ? true : null,
+				);
+			} catch (e) {
+				store.dialogErrorByRoom[key] = errorText(e);
+			} finally {
+				delete store.dialogBusyByRoom[key];
 			}
 			await store.loadRooms().catch(() => undefined);
 		},
@@ -1885,6 +1913,7 @@ export const useManagerStore = (): ManagerStore => {
 		clearDraft: realApi.managerClearDraft,
 		dismissQuestion: realApi.managerDismissQuestion,
 		dismissAllQuestions: realApi.managerDismissAllQuestions,
+		resolveDialog: realApi.managerResolveDialog,
 		agentModels: realApi.managerAgentModels,
 		onMessage: realApi.onManagerMessage,
 		onActivity: realApi.onManagerActivity,

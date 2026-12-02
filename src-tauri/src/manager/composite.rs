@@ -88,6 +88,7 @@ impl ManagerBackend for CompositeBackend {
         r.switch_available = r.room.kind == RoomKind::Session;
         r.can_stop = r.room.kind == RoomKind::Session;
         r.can_dismiss_questions = true;
+        r.can_resolve_dialog = r.room.kind == RoomKind::Session;
       }
     }
     let pinned = |r: &RoomInfo| r.room.kind == RoomKind::Manager && own.as_deref() == Some(r.room.machine.as_str());
@@ -237,6 +238,16 @@ impl ManagerBackend for CompositeBackend {
         let res = self.relay.session_ctrl_rpc(room, tmgr_ipc::session_ctrl::SessionCtrlOp::DismissAllQuestions, None)?;
         let dismissed = res.dismissed.ok_or_else(|| "malformed dismiss response from remote runner".to_owned())?;
         Ok(dismissed as usize)
+      }
+    }
+  }
+
+  fn resolve_dialog(&self, room: &RoomRef, dialog_id: &str, option_index: Option<u8>, cancel: Option<bool>) -> Result<(), String> {
+    match self.route(room)? {
+      Route::Local => self.local.resolve_dialog(room, dialog_id, option_index, cancel),
+      Route::Relay => {
+        self.relay.resolve_dialog_rpc(room, dialog_id, option_index, cancel)?;
+        Ok(())
       }
     }
   }
@@ -414,9 +425,11 @@ mod tests {
       terminal_draft: None,
       questions: Vec::new(),
       artifact_count: None,
+      active_dialog: None,
       switch_available: false,
       can_stop: false,
       can_dismiss_questions: false,
+      can_resolve_dialog: false,
     }
   }
 
@@ -843,5 +856,61 @@ mod tests {
     assert!(c.dismiss_all_questions(&far_sess()).is_err());
     assert_eq!(*l.calls.lock().unwrap(), ["dismiss_question", "dismiss_all_questions"]);
     assert!(r.calls.lock().unwrap().is_empty());
+  }
+
+  #[test]
+  fn stored_rooms_without_drafts_strips_active_dialog_for_persistence() {
+    let dialog = tmgr_ipc::chat::InteractiveDialog {
+      dialog_id: "0123456789abcdef".into(),
+      title: "Bash command".into(),
+      body: Some("rm -rf ./tmp".into()),
+      warning: Some("Dangerous rm".into()),
+      question: "Do you want to proceed?".into(),
+      options: vec![tmgr_ipc::chat::InteractiveDialogOption {
+        index: 0,
+        key: "1".into(),
+        label: "Yes".into(),
+        selected: true,
+      }],
+      cancelable: true,
+      dangerous: true,
+    };
+    let stored = crate::manager::relay::rooms::StoredRooms {
+      from: "runner-1".into(),
+      from_fp: None,
+      index: crate::manager::relay::rooms::RoomsIndex {
+        v: 1,
+        machine: "mx_0123456789abcdef".into(),
+        machine_label: "Studio".into(),
+        role: "top".into(),
+        followers: vec![],
+        rooms: vec![crate::manager::relay::rooms::IndexRoom {
+          room: RoomRef { kind: RoomKind::Session, machine: "mx_0123456789abcdef".into(), session: Some("s_abcdefghij".into()) },
+          title: "dev".into(),
+          state: Some("blocked".into()),
+          context_pct: None,
+          last_ts: Some(100),
+          agent: Some("claude-code".into()),
+          context_tokens: None,
+          model: None,
+          effort: None,
+          effort_options: None,
+          switch_available: false,
+          terminal_draft: None,
+          questions: vec![],
+          artifact_count: None,
+          active_dialog: Some(dialog),
+        }],
+        activity: true,
+        blob: true,
+        artifacts: true,
+        session_ctrl: true,
+        switch_models: Default::default(),
+        folders: true,
+      },
+    };
+    assert!(stored.index.is_valid());
+    let stripped = stored.without_drafts();
+    assert!(stripped.index.rooms[0].active_dialog.is_none());
   }
 }

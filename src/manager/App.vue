@@ -230,6 +230,33 @@
 						</template>
 					</template>
 				</MessageList>
+				<InteractiveDialogCard
+					v-if="activeInfo?.active_dialog"
+					:dialog="activeInfo.active_dialog"
+					:can-resolve="
+						activeInfo.local === true || activeInfo.can_resolve_dialog === true
+					"
+					:busy="!!(store.activeKey && store.dialogBusyByRoom[store.activeKey])"
+					:error="
+						(store.activeKey && store.dialogErrorByRoom[store.activeKey]) || ''
+					"
+					@choose="
+						(idx) =>
+							store.resolveDialog(
+								activeInfo!.room,
+								activeInfo!.active_dialog!.dialog_id,
+								idx,
+							)
+					"
+					@cancel="
+						store.resolveDialog(
+							activeInfo!.room,
+							activeInfo!.active_dialog!.dialog_id,
+							undefined,
+							true,
+						)
+					"
+				/>
 				<TerminalDraftBanner
 					v-if="activeInfo?.terminal_draft"
 					:draft="activeInfo.terminal_draft"
@@ -501,6 +528,7 @@
 	import MessageReaderDialog from './components/MessageReaderDialog.vue';
 	import NewSessionDialog from './components/NewSessionDialog.vue';
 	import PermitCard from './components/PermitCard.vue';
+	import InteractiveDialogCard from './components/InteractiveDialogCard.vue';
 	import PollCard from './components/PollCard.vue';
 	import QuestionsPocketPopover from './components/QuestionsPocketPopover.vue';
 	import RemotePolicy from './components/RemotePolicy.vue';
@@ -564,6 +592,7 @@
 			ConfirmKindDialog,
 			DecisionCard,
 			PermitCard,
+			InteractiveDialogCard,
 			PollCard,
 			QuestionsPocketPopover,
 			SpawnApprovalCard,

@@ -1221,6 +1221,7 @@ impl Chat {
             terminal_draft: None,
             questions: Vec::new(),
             artifact_count: None,
+            active_dialog: None,
         }];
         let live_id = live.map(|s| s.id.as_str());
         let mut sessions: Vec<&SessionInfo> = sessions
@@ -1260,6 +1261,7 @@ impl Chat {
                 terminal_draft: None,
                 questions: Vec::new(),
                 artifact_count: None,
+                active_dialog: None,
             });
         }
         out

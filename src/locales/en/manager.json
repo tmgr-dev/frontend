@@ -279,6 +279,14 @@
 		"warnManualClear": "Multi-line or unverified — won't auto-clear",
 		"warnRemote": "Remote session — copy only"
 	},
+	"interactiveDialog": {
+		"label": "Interactive agent prompt",
+		"badge": "Action required",
+		"badgeDanger": "Dangerous action",
+		"cancel": "Esc · Cancel",
+		"resolving": "Sending…",
+		"readOnly": "Update the remote runner to answer interactive prompts from chat."
+	},
 	"questionsPocket": {
 		"badgeLabel": "{count} open agent question | {count} open agent questions",
 		"title": "Open questions ({count})",

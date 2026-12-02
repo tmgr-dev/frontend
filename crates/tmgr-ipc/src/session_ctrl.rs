@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::chat::{valid_question_id, RoomKind, RoomRef};
+use crate::chat::{valid_question_id, validate_resolve_dialog, RoomKind, RoomRef};
 
 pub const SESSION_CTRL_V: u8 = 1;
 pub const RELAY_REQ_KIND: &str = "session_ctrl_req";
@@ -34,6 +34,7 @@ pub enum SessionCtrlOp {
     ForceStop,
     DismissQuestion,
     DismissAllQuestions,
+    ResolveDialog,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +45,7 @@ pub enum SessionCtrlErrorCode {
     Limit,
     Forbidden,
     Expired,
+    Stale,
     Internal,
 }
 
@@ -61,6 +63,12 @@ pub struct SessionCtrlReq {
     pub op: SessionCtrlOp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_index: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel: Option<bool>,
     pub exp_ms: u64,
 }
 
@@ -76,16 +84,21 @@ impl SessionCtrlReq {
             return Err("invalid session control expiry".into());
         }
         self.room.validate()?;
+        let has_dialog_fields =
+            self.dialog_id.is_some() || self.option_index.is_some() || self.cancel.is_some();
         match self.op {
             SessionCtrlOp::Stop | SessionCtrlOp::ForceStop => {
                 if self.room.kind != RoomKind::Session {
                     return Err("stop requires a session room".into());
                 }
-                if self.question_id.is_some() {
-                    return Err("unexpected question_id for stop".into());
+                if self.question_id.is_some() || has_dialog_fields {
+                    return Err("unexpected extra fields for stop".into());
                 }
             }
             SessionCtrlOp::DismissQuestion => {
+                if has_dialog_fields {
+                    return Err("unexpected dialog fields for dismiss_question".into());
+                }
                 let Some(qid) = self.question_id.as_deref() else {
                     return Err("dismiss_question requires question_id".into());
                 };
@@ -94,9 +107,21 @@ impl SessionCtrlReq {
                 }
             }
             SessionCtrlOp::DismissAllQuestions => {
-                if self.question_id.is_some() {
-                    return Err("unexpected question_id for dismiss_all_questions".into());
+                if self.question_id.is_some() || has_dialog_fields {
+                    return Err("unexpected extra fields for dismiss_all_questions".into());
                 }
+            }
+            SessionCtrlOp::ResolveDialog => {
+                if self.room.kind != RoomKind::Session {
+                    return Err("resolve_dialog requires a session room".into());
+                }
+                if self.question_id.is_some() {
+                    return Err("unexpected question_id for resolve_dialog".into());
+                }
+                let Some(did) = self.dialog_id.as_deref() else {
+                    return Err("resolve_dialog requires dialog_id".into());
+                };
+                validate_resolve_dialog(did, self.option_index, self.cancel)?;
             }
         }
         Ok(())
@@ -146,6 +171,17 @@ impl SessionCtrlRes {
             ok: true,
             exited: None,
             dismissed: Some(dismissed),
+            error: None,
+        }
+    }
+
+    pub fn ok_resolve_dialog(req_id: impl Into<String>) -> Self {
+        Self {
+            v: SESSION_CTRL_V,
+            req_id: req_id.into(),
+            ok: true,
+            exited: None,
+            dismissed: None,
             error: None,
         }
     }
@@ -207,9 +243,22 @@ mod tests {
             room: session_room.clone(),
             op: SessionCtrlOp::Stop,
             question_id: None,
+            dialog_id: None,
+            option_index: None,
+            cancel: None,
             exp_ms: 1_800_000_015_000,
         };
         stop.validate().unwrap();
+        let stop_json = serde_json::to_value(&stop).unwrap();
+        assert!(stop_json.get("dialog_id").is_none());
+        assert!(stop_json.get("option_index").is_none());
+        assert!(stop_json.get("cancel").is_none());
+
+        let bad_stop_cancel_false = SessionCtrlReq {
+            cancel: Some(false),
+            ..stop.clone()
+        };
+        assert!(bad_stop_cancel_false.validate().is_err());
 
         let bad_stop_manager = SessionCtrlReq {
             room: manager_room.clone(),
@@ -226,9 +275,12 @@ mod tests {
         let dismiss = SessionCtrlReq {
             v: SESSION_CTRL_V,
             req_id: req_id.clone(),
-            room: manager_room,
+            room: manager_room.clone(),
             op: SessionCtrlOp::DismissQuestion,
             question_id: Some("0123456789ab".into()),
+            dialog_id: None,
+            option_index: None,
+            cancel: None,
             exp_ms: 1_800_000_015_000,
         };
         dismiss.validate().unwrap();
@@ -239,11 +291,64 @@ mod tests {
         };
         assert!(bad_dismiss.validate().is_err());
 
+        let resolve = SessionCtrlReq {
+            v: SESSION_CTRL_V,
+            req_id: req_id.clone(),
+            room: session_room.clone(),
+            op: SessionCtrlOp::ResolveDialog,
+            question_id: None,
+            dialog_id: Some("0123456789abcdef".into()),
+            option_index: Some(0),
+            cancel: None,
+            exp_ms: 1_800_000_015_000,
+        };
+        resolve.validate().unwrap();
+
+        let resolve_cancel = SessionCtrlReq {
+            option_index: None,
+            cancel: Some(true),
+            ..resolve.clone()
+        };
+        resolve_cancel.validate().unwrap();
+
+        assert!(SessionCtrlReq {
+            room: manager_room,
+            ..resolve.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(SessionCtrlReq {
+            cancel: Some(false),
+            ..resolve.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(SessionCtrlReq {
+            option_index: None,
+            cancel: Some(false),
+            ..resolve.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(SessionCtrlReq {
+            option_index: Some(0),
+            cancel: Some(true),
+            ..resolve.clone()
+        }
+        .validate()
+        .is_err());
+
         SessionCtrlRes::ok_stop(&req_id, true).validate().unwrap();
         SessionCtrlRes::ok_dismiss_question(&req_id)
             .validate()
             .unwrap();
         SessionCtrlRes::ok_dismiss_all(&req_id, 3)
+            .validate()
+            .unwrap();
+        SessionCtrlRes::ok_resolve_dialog(&req_id)
+            .validate()
+            .unwrap();
+        SessionCtrlRes::err(&req_id, SessionCtrlErrorCode::Stale, "stale")
             .validate()
             .unwrap();
         SessionCtrlRes::err(&req_id, SessionCtrlErrorCode::Expired, "expired")

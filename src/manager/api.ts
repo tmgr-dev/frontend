@@ -87,6 +87,19 @@ export const managerDismissQuestion = (room: RoomRef, questionId: string) =>
 
 export const managerDismissAllQuestions = (room: RoomRef) =>
 	invoke<number>('manager_dismiss_all_questions', { room });
+
+export const managerResolveDialog = (
+	room: RoomRef,
+	dialogId: string,
+	optionIndex?: number | null,
+	cancel?: boolean | null,
+) =>
+	invoke<void>('manager_resolve_dialog', {
+		room,
+		dialogId,
+		optionIndex: optionIndex ?? null,
+		cancel: cancel ?? null,
+	});
 export const managerArtifactList = (room: RoomRef) =>
 	invoke<ArtifactSummary[]>('manager_artifact_list', { room });
 

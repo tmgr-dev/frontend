@@ -343,6 +343,7 @@ pub(super) mod tests {
             next_conn: AtomicU64::new(1),
             autopilot: autopilot::Host::default(),
             clock: Mutex::new(humantime::Clock::new(0)),
+            dialog_seen: Mutex::new(HashMap::new()),
         })
     }
 

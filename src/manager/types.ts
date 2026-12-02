@@ -243,6 +243,24 @@ export interface OpenQuestion {
 	context?: string;
 }
 
+export interface InteractiveDialogOption {
+	index: number;
+	key: string;
+	label: string;
+	selected?: boolean;
+}
+
+export interface InteractiveDialog {
+	dialog_id: string;
+	title: string;
+	body?: string;
+	warning?: string;
+	question: string;
+	options: InteractiveDialogOption[];
+	cancelable?: boolean;
+	dangerous?: boolean;
+}
+
 export interface RoomInfo {
 	room: RoomRef;
 	title: string;
@@ -260,9 +278,11 @@ export interface RoomInfo {
 	terminal_draft?: TerminalDraft;
 	questions?: OpenQuestion[];
 	artifact_count?: number;
+	active_dialog?: InteractiveDialog;
 	switch_available?: boolean;
 	can_stop?: boolean;
 	can_dismiss_questions?: boolean;
+	can_resolve_dialog?: boolean;
 	task?: string;
 	stuck?: string;
 }

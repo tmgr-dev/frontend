@@ -480,6 +480,24 @@ pub async fn manager_dismiss_all_questions<R: Runtime>(window: tauri::WebviewWin
 }
 
 #[tauri::command]
+pub async fn manager_resolve_dialog<R: Runtime>(
+  window: tauri::WebviewWindow<R>,
+  app: AppHandle<R>,
+  room: RoomRef,
+  dialog_id: String,
+  option_index: Option<u8>,
+  cancel: Option<bool>,
+) -> Result<(), String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  let res = blocking(move || backend.resolve_dialog(&room, &dialog_id, option_index, cancel)).await;
+  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  res
+}
+
+#[tauri::command]
 pub async fn manager_artifact_list<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: RoomRef) -> Result<Vec<tmgr_ipc::artifacts::ArtifactSummary>, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());

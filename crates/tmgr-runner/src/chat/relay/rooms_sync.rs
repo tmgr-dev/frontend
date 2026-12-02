@@ -21,6 +21,8 @@ const MAX_BACKFILLED_BYTES: u64 = 64 * 1024;
 const MAX_LABEL: usize = 64;
 const MAX_TITLE_BYTES: usize = 256;
 const FALLBACK_LABEL: &str = "This machine";
+/// Keep complete serialized `RoomsIndex` safely below `tmgr_chat_relay`'s 256 KiB `ROOMS_MAX_BYTES`.
+const MAX_ROOMS_INDEX_JSON_BYTES: usize = 240 * 1024;
 
 fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
@@ -152,10 +154,11 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
                     .cloned()
                     .collect(),
                 artifact_count: r.artifact_count,
+                active_dialog: r.active_dialog.clone().filter(|d| d.validate().is_ok()),
             }
         })
         .collect();
-    RoomsIndex {
+    let mut index = RoomsIndex {
         v: ROOMS_V,
         machine: s.machine.clone(),
         machine_label: s.label.clone(),
@@ -169,7 +172,55 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
         session_ctrl: true,
         folders: true,
         switch_models: s.switch_models.clone(),
+    };
+    if serde_json::to_vec(&index).is_ok_and(|v| v.len() > MAX_ROOMS_INDEX_JSON_BYTES) {
+        let mut order: Vec<(u64, usize)> = index
+            .rooms
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.last_ts.unwrap_or(0), i))
+            .collect();
+        order.sort_by_key(|(ts, i)| (*ts, *i));
+
+        // 1. Shed active_dialog from least-recent rooms first.
+        for &(_, idx) in &order {
+            if index.rooms[idx].active_dialog.take().is_some()
+                && serde_json::to_vec(&index).is_ok_and(|v| v.len() <= MAX_ROOMS_INDEX_JSON_BYTES)
+            {
+                return index;
+            }
+        }
+        // 2. Shed terminal_draft from least-recent rooms if still over budget.
+        for &(_, idx) in &order {
+            if index.rooms[idx].terminal_draft.take().is_some()
+                && serde_json::to_vec(&index).is_ok_and(|v| v.len() <= MAX_ROOMS_INDEX_JSON_BYTES)
+            {
+                return index;
+            }
+        }
+        // 3. Shed questions from least-recent rooms if still over budget.
+        for &(_, idx) in &order {
+            if !index.rooms[idx].questions.is_empty() {
+                index.rooms[idx].questions.clear();
+                if serde_json::to_vec(&index).is_ok_and(|v| v.len() <= MAX_ROOMS_INDEX_JSON_BYTES) {
+                    return index;
+                }
+            }
+        }
+        // 4. Final guarantee: drop least-recent non-manager rooms until serialized index fits.
+        while serde_json::to_vec(&index).is_ok_and(|v| v.len() > MAX_ROOMS_INDEX_JSON_BYTES) {
+            let drop_pos = index
+                .rooms
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.room.kind == tmgr_ipc::chat::RoomKind::Session)
+                .min_by_key(|(i, r)| (r.last_ts.unwrap_or(0), *i))
+                .map(|(i, _)| i);
+            let Some(pos) = drop_pos else { break };
+            index.rooms.remove(pos);
+        }
     }
+    index
 }
 
 pub fn new_devices(owners: &[String], done: &BTreeSet<String>) -> Vec<String> {
@@ -443,6 +494,7 @@ mod tests {
             terminal_draft: None,
             questions: Vec::new(),
             artifact_count: None,
+            active_dialog: None,
         }
     }
 
@@ -883,5 +935,62 @@ mod tests {
         sync.invalidate(&["desktop".to_owned()]);
         sync.tick(&sink, dir.path(), &snapshot, &hist);
         assert_eq!(sink.index_to.borrow().len(), 2);
+    }
+
+    #[test]
+    fn build_index_enforces_aggregate_payload_budget_across_200_rooms_with_dialogs() {
+        let rooms: Vec<RoomInfo> = (0..MAX_ROOMS)
+            .map(|i| {
+                let mut r = info(
+                    RoomRef::session(MACHINE, &format!("s_{i:010}")),
+                    &format!("session {i}"),
+                    Some(1000 + i as u64),
+                );
+                r.active_dialog = Some(tmgr_ipc::chat::InteractiveDialog {
+                    dialog_id: format!("{i:016x}"),
+                    title: "Bash command · from the general-purpose agent".into(),
+                    body: Some("x".repeat(1800)),
+                    warning: Some("Dangerous rm operation".into()),
+                    question: "Do you want to proceed?".into(),
+                    options: vec![
+                        tmgr_ipc::chat::InteractiveDialogOption {
+                            index: 0,
+                            key: "1".into(),
+                            label: "Yes".into(),
+                            selected: true,
+                        },
+                        tmgr_ipc::chat::InteractiveDialogOption {
+                            index: 1,
+                            key: "2".into(),
+                            label: "No".into(),
+                            selected: false,
+                        },
+                    ],
+                    cancelable: true,
+                    dangerous: true,
+                });
+                r.questions = (0..16)
+                    .map(|q| tmgr_ipc::chat::OpenQuestion {
+                        id: format!("{q:012x}"),
+                        text: "q".repeat(250),
+                        asked_s: 1_700_000_000,
+                        context: "c".repeat(500),
+                    })
+                    .collect();
+                r
+            })
+            .collect();
+        let idx = build_index(&snap(rooms));
+        idx.validate().unwrap();
+        let serialized_len = serde_json::to_vec(&idx).unwrap().len();
+        assert!(
+            serialized_len <= MAX_ROOMS_INDEX_JSON_BYTES,
+            "serialized index size {serialized_len} exceeded budget {MAX_ROOMS_INDEX_JSON_BYTES}"
+        );
+        // Most recent room survives within budget after shedding oldest optional fields/rooms.
+        assert!(idx
+            .rooms
+            .iter()
+            .any(|r| r.room.session.as_deref() == Some("s_0000000199")));
     }
 }

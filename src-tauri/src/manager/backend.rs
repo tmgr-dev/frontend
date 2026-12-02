@@ -169,12 +169,16 @@ pub struct RoomInfo {
   pub questions: Vec<tmgr_ipc::chat::OpenQuestion>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub artifact_count: Option<u32>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub active_dialog: Option<tmgr_ipc::chat::InteractiveDialog>,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub switch_available: bool,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub can_stop: bool,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub can_dismiss_questions: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub can_resolve_dialog: bool,
 }
 
 fn yes() -> bool {
@@ -258,6 +262,9 @@ pub trait ManagerBackend: Send + Sync {
   }
   fn dismiss_all_questions(&self, _room: &RoomRef) -> Result<usize, String> {
     Err("Question actions are not available".into())
+  }
+  fn resolve_dialog(&self, _room: &RoomRef, _dialog_id: &str, _option_index: Option<u8>, _cancel: Option<bool>) -> Result<(), String> {
+    Err("Interactive dialog actions are not available".into())
   }
   fn artifact_list(&self, _room: &RoomRef) -> Result<Vec<tmgr_ipc::artifacts::ArtifactSummary>, String> {
     Err("Artifacts are not available".into())
@@ -406,9 +413,11 @@ impl ManagerBackend for StubBackend {
         terminal_draft: None,
         questions: Vec::new(),
         artifact_count: None,
+        active_dialog: None,
         switch_available: false,
         can_stop: false,
         can_dismiss_questions: true,
+        can_resolve_dialog: false,
       }];
       let mut sessions: Vec<RoomInfo> = s
         .sessions
@@ -430,9 +439,11 @@ impl ManagerBackend for StubBackend {
           terminal_draft: None,
           questions: Vec::new(),
           artifact_count: None,
+          active_dialog: None,
           switch_available: true,
           can_stop: true,
           can_dismiss_questions: true,
+          can_resolve_dialog: true,
         })
         .collect();
       sessions.sort_by(|a, b| b.last.as_ref().map(|m| m.ts_ms).cmp(&a.last.as_ref().map(|m| m.ts_ms)).then(a.title.cmp(&b.title)));

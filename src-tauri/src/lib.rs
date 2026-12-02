@@ -464,6 +464,7 @@ pub fn run() {
       manager::manager_clear_draft,
       manager::manager_dismiss_question,
       manager::manager_dismiss_all_questions,
+      manager::manager_resolve_dialog,
       manager::manager_artifact_list,
       manager::manager_artifact_read,
       manager::manager_artifact_write,
