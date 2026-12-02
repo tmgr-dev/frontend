@@ -53,7 +53,7 @@
 			<Icon name="search" />
 		</button>
 		<button
-			v-if="!isManager && info.local"
+			v-if="canSwitch"
 			type="button"
 			class="btn sm"
 			@click="$emit('switch')"
@@ -79,38 +79,40 @@
 				</option>
 			</select>
 		</label>
-		<template v-if="canControl">
-			<template v-if="!exited">
-				<button
-					type="button"
-					class="btn sm ctl"
-					:disabled="busy"
-					@click="$emit('stop')"
-				>
-					{{ $t('manager.header.stop') }}
-				</button>
-				<button
-					type="button"
-					class="btn sm ctl"
-					:disabled="busy"
-					@click="$emit('force')"
-				>
-					{{ $t('manager.header.forceStop') }}
-				</button>
-			</template>
+		<template v-if="canStop && !exited">
 			<button
-				v-else
 				type="button"
 				class="btn sm ctl"
 				:disabled="busy"
-				@click="$emit('delete')"
+				@click="$emit('stop')"
 			>
-				{{ $t('manager.header.delete') }}
+				{{ $t('manager.header.stop') }}
+			</button>
+			<button
+				type="button"
+				class="btn sm ctl"
+				:disabled="busy"
+				@click="$emit('force')"
+			>
+				{{ $t('manager.header.forceStop') }}
 			</button>
 		</template>
+		<button
+			v-else-if="canDelete && exited"
+			type="button"
+			class="btn sm ctl"
+			:disabled="busy"
+			@click="$emit('delete')"
+		>
+			{{ $t('manager.header.delete') }}
+		</button>
 		<span v-if="info.state" class="hxx">
 			<StatePill :state="info.state" />
-			<span v-if="info.context_tokens !== undefined" :class="['ctx', ctxLevel]"
+			<span
+				v-if="
+					info.context_tokens !== undefined || info.context_pct !== undefined
+				"
+				:class="['ctx', ctxLevel]"
 				><span class="bar"
 					><i :style="{ width: `${info.context_pct ?? 0}%` }"></i></span
 				><em>{{ ctxText }}</em></span
@@ -159,7 +161,19 @@
 					!!this.info.effort_options?.length
 				);
 			},
-			canControl(): boolean {
+			canSwitch(): boolean {
+				return (
+					!this.isManager &&
+					(this.info.local === true || this.info.switch_available === true)
+				);
+			},
+			canStop(): boolean {
+				return (
+					this.info.room.kind === 'session' &&
+					(this.info.local !== false || this.info.can_stop === true)
+				);
+			},
+			canDelete(): boolean {
 				return this.info.room.kind === 'session' && this.info.local !== false;
 			},
 			exited(): boolean {

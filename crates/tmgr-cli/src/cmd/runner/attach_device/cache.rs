@@ -337,6 +337,7 @@ mod tests {
             blob: false,
             terminal_input: false,
             artifacts: false,
+            session_ctrl: false,
             switch_models: Default::default(),
         }
     }

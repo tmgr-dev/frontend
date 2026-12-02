@@ -137,8 +137,11 @@ export const managerMentionInject = (
 ) =>
 	invoke<void>('manager_mention_inject', { room, mentionId, confirmedRisky });
 
-export const managerAgentModels = (agent: string) =>
-	invoke<ModelChoice[]>('manager_agent_models', { agent });
+export const managerAgentModels = (agent: string, room?: RoomRef) =>
+	invoke<ModelChoice[]>(
+		'manager_agent_models',
+		room ? { agent, room } : { agent },
+	);
 
 export const managerStop = (room: RoomRef, force: boolean) =>
 	invoke<{ exited: boolean }>('manager_stop', { room, force });

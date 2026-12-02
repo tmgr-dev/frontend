@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -10,7 +10,8 @@ use tmgr_chat_relay::api::Request;
 use tmgr_chat_relay::engine::blob::BlobPart;
 use tmgr_chat_relay::engine::{
     retry_after_secs, ArtifactReqSink, ChatSink, EngineConfig, KeyStore, PermitOkSink, PollSink,
-    RelayEngine, RoomScope, Slot, SpawnKeySink, SpawnOkSink, SwitchOkSink, Transport,
+    RelayEngine, RoomScope, SessionCtrlReqSink, Slot, SpawnKeySink, SpawnOkSink, SwitchOkSink,
+    Transport,
 };
 use tmgr_ipc::chat::{
     AuthorKind, ChatMessage, ChatPush, MessageKind, RoomInfo, RoomRef, SecretCap,
@@ -36,7 +37,72 @@ const OUT_QUEUE: usize = 1024;
 const SEND_ATTEMPTS: u32 = 5;
 const RECV_TICK: Duration = Duration::from_secs(1);
 const ROOMS_EVERY: Duration = Duration::from_secs(5);
+const ROOMS_MIN_WAKE_GAP: Duration = Duration::from_millis(500);
 const SLEEP_TICK: Duration = Duration::from_millis(250);
+
+/// Persistent dirty-flag wake signal for `run_rooms_sync` with a minimum gap
+/// so bursts of mutations coalesce without losing the trailing update.
+pub struct RoomsWake {
+    state: Mutex<(bool, Option<Instant>)>,
+    cv: Condvar,
+}
+
+impl RoomsWake {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new((false, None)),
+            cv: Condvar::new(),
+        }
+    }
+
+    pub fn notify(&self) {
+        let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        g.0 = true;
+        self.cv.notify_all();
+    }
+
+    pub fn mark_tick(&self) {
+        let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        g.0 = false;
+        g.1 = Some(Instant::now());
+    }
+
+    pub fn wait_next(&self, max_wait: Duration, stop: &dyn Fn() -> bool) {
+        let deadline = Instant::now() + max_wait;
+        let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        while !stop() {
+            let now = Instant::now();
+            if now >= deadline {
+                return;
+            }
+            if g.0 {
+                let earliest = g.1.map(|t| t + ROOMS_MIN_WAKE_GAP).unwrap_or(now);
+                if now >= earliest {
+                    return;
+                }
+                let wait = earliest.saturating_duration_since(now).min(SLEEP_TICK);
+                let (next, _) = self
+                    .cv
+                    .wait_timeout(g, wait)
+                    .unwrap_or_else(|p| p.into_inner());
+                g = next;
+                continue;
+            }
+            let wait = deadline.saturating_duration_since(now).min(SLEEP_TICK);
+            let (next, _) = self
+                .cv
+                .wait_timeout(g, wait)
+                .unwrap_or_else(|p| p.into_inner());
+            g = next;
+        }
+    }
+}
+
+impl Default for RoomsWake {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 const RECIPIENT_FULL: &str = "the recipient's relay queue is full";
 const PERMANENT: [&str; 3] = [
     "there are no other trusted devices",
@@ -410,6 +476,7 @@ pub struct Setup {
     pub switchok: Option<Arc<dyn SwitchOkSink>>,
     pub poll: Option<Arc<dyn PollSink>>,
     pub artifact_req: Option<Arc<dyn ArtifactReqSink>>,
+    pub session_ctrl_req: Option<Arc<dyn SessionCtrlReqSink>>,
     pub serve_rpc: Arc<dyn Fn(RpcSend) -> Option<JoinHandle<()>> + Send + Sync>,
     pub on_device: OnDevice,
     pub on_owners: Arc<dyn Fn(crate::chat::OwnersFn) + Send + Sync>,
@@ -417,7 +484,9 @@ pub struct Setup {
     pub on_secret: Arc<dyn Fn(Option<SecretSendFn>) + Send + Sync>,
     pub on_switch_result: Arc<dyn Fn(Option<crate::chat::SwitchResultFn>) + Send + Sync>,
     pub on_artifact_res: Arc<dyn Fn(Option<crate::chat::ArtifactResFn>) + Send + Sync>,
+    pub on_session_ctrl_res: Arc<dyn Fn(Option<crate::chat::SessionCtrlResFn>) + Send + Sync>,
     pub rooms: Arc<dyn Fn() -> Vec<RoomInfo> + Send + Sync>,
+    pub rooms_wake: Arc<RoomsWake>,
     pub switch_capabilities: SwitchCapabilitiesFn,
     pub history: HistoryFn,
     pub live: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -473,8 +542,12 @@ fn build(setup: &Setup, leases: &Arc<Leases>) -> Result<Option<Engine>, String> 
             Some(sink) => e.with_poll_sink(sink.clone()),
             None => e,
         };
-        Some(match &setup.artifact_req {
+        let e = match &setup.artifact_req {
             Some(sink) => e.with_artifact_req_sink(sink.clone()),
+            None => e,
+        };
+        Some(match &setup.session_ctrl_req {
+            Some(sink) => e.with_session_ctrl_req_sink(sink.clone()),
             None => e,
         })
     })
@@ -530,6 +603,14 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
                 .send_artifact_res(device, fp, payload)
         })
     }));
+    (setup.on_session_ctrl_res)(Some({
+        let weak = Arc::downgrade(&engine);
+        Arc::new(move |device, fp, payload| {
+            weak.upgrade()
+                .ok_or_else(|| "chat relay is unavailable".to_owned())?
+                .send_session_ctrl_res(device, fp, payload)
+        })
+    }));
     let weak_secret = Arc::downgrade(&engine);
     (setup.on_secret)(Some(Arc::new(
         move |card: &ChatMessage, cap: &SecretCap| {
@@ -570,10 +651,14 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
             let (dir, machine) = (setup.dir.clone(), setup.machine.clone());
             let (rooms, history) = (setup.rooms.clone(), setup.history.clone());
             let switch_capabilities = setup.switch_capabilities.clone();
+            let rooms_wake = setup.rooms_wake.clone();
+            let rooms_wake_mark = setup.rooms_wake.clone();
             move || {
-                let sleep = sleeper(stop.clone());
+                let stop_for_sleep = stop.clone();
+                let sleep = move |d| rooms_wake.wait_next(d, &*stop_for_sleep);
+                let mark = move || rooms_wake_mark.mark_tick();
                 let resync = || leases.take_rooms_resync();
-                run_rooms_sync(
+                run_rooms_sync_with_mark(
                     &*engine,
                     &dir,
                     &machine,
@@ -581,6 +666,7 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
                     &*switch_capabilities,
                     &*history,
                     &resync,
+                    &mark,
                     &*stop,
                     &sleep,
                 )
@@ -608,6 +694,7 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
     run_poll(&*engine, &*stop, &*setup.live, &sleeper(stop.clone()));
     (setup.on_switch_result)(None);
     (setup.on_artifact_res)(None);
+    (setup.on_session_ctrl_res)(None);
     for h in [
         forwarder.ok(),
         sender.ok(),
@@ -637,6 +724,33 @@ pub fn run_rooms_sync(
     stop: &dyn Fn() -> bool,
     sleep: &dyn Fn(Duration),
 ) {
+    run_rooms_sync_with_mark(
+        sink,
+        dir,
+        machine,
+        rooms,
+        switch_capabilities,
+        history,
+        resync,
+        &|| {},
+        stop,
+        sleep,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_rooms_sync_with_mark(
+    sink: &dyn OwnerSink,
+    dir: &std::path::Path,
+    machine: &str,
+    rooms: &dyn Fn() -> Vec<RoomInfo>,
+    switch_capabilities: &dyn Fn() -> SwitchCapabilities,
+    history: &dyn Fn(&RoomRef, u32) -> Vec<ChatMessage>,
+    resync: &dyn Fn() -> Vec<String>,
+    mark_tick: &dyn Fn(),
+    stop: &dyn Fn() -> bool,
+    sleep: &dyn Fn(Duration),
+) {
     let label = host_label();
     let snapshot = || {
         let (switch_models, switchable) = switch_capabilities();
@@ -661,6 +775,7 @@ pub fn run_rooms_sync(
         if !requested.is_empty() {
             sync.invalidate(&requested);
         }
+        mark_tick();
         sync.tick(sink, dir, &snapshot, history);
         sleep(ROOMS_EVERY);
     }

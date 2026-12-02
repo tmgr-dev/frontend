@@ -47,6 +47,8 @@ pub struct IndexRoom {
   pub effort: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub effort_options: Option<Vec<String>>,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub switch_available: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub terminal_draft: Option<tmgr_ipc::chat::TerminalDraft>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -70,6 +72,10 @@ pub struct RoomsIndex {
   pub blob: bool,
   #[serde(default)]
   pub artifacts: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub session_ctrl: bool,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub switch_models: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -144,7 +150,18 @@ impl RoomsIndex {
           r.effort_options.as_ref().is_none_or(|levels| levels.len() <= 8 && levels.iter().all(|e| matches!(e.as_str(), "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra")));
         let draft_ok = r.terminal_draft.as_ref().is_none_or(|d| d.validate().is_ok());
         let questions_ok = r.questions.len() <= tmgr_ipc::chat::limits::MAX_OPEN_QUESTIONS && r.questions.iter().all(|q| q.validate().is_ok());
-        shape && r.room.machine == self.machine && r.title.len() <= MAX_TITLE && agent_ok && model_ok && effort_ok && options_ok && draft_ok && questions_ok
+        let switch_ok = !r.switch_available
+          || (r.room.kind == RoomKind::Session
+            && matches!(r.agent.as_deref(), Some("claude-code" | "codex" | "opencode" | "agy"))
+            && r.model.as_deref().is_some_and(tmgr_chat_relay::rooms::valid_switch_model));
+        shape && r.room.machine == self.machine && r.title.len() <= MAX_TITLE && agent_ok && model_ok && effort_ok && options_ok && draft_ok && questions_ok && switch_ok
+      })
+      && self.switch_models.len() <= 4
+      && self.switch_models.iter().all(|(profile, models)| {
+        matches!(profile.as_str(), "claude-code" | "codex" | "opencode" | "agy")
+          && !models.is_empty()
+          && models.len() <= tmgr_chat_relay::rooms::MAX_SWITCH_MODELS
+          && models.iter().all(|m| tmgr_chat_relay::rooms::valid_switch_model(m))
       })
   }
 }

@@ -331,7 +331,7 @@ describe('Manager store questions pocket actions', () => {
 		await store.dismissAllQuestions(roomRef);
 		expect(dismissAllQuestions).toHaveBeenCalledWith(roomRef);
 
-		// Remote room actions are refused without calling IPC.
+		// Remote room without capability is refused; with can_dismiss_questions it succeeds.
 		roomsRef.value = [makeRoom({ local: false })];
 		await store.loadRooms();
 		dismissQuestion.mockClear();
@@ -340,6 +340,13 @@ describe('Manager store questions pocket actions', () => {
 		await store.dismissAllQuestions(roomRef);
 		expect(dismissQuestion).not.toHaveBeenCalled();
 		expect(dismissAllQuestions).not.toHaveBeenCalled();
+
+		roomsRef.value = [makeRoom({ local: false, can_dismiss_questions: true })];
+		await store.loadRooms();
+		await store.dismissQuestion(roomRef, q1.id);
+		expect(dismissQuestion).toHaveBeenCalledWith(roomRef, q1.id);
+		await store.dismissAllQuestions(roomRef);
+		expect(dismissAllQuestions).toHaveBeenCalledWith(roomRef);
 	});
 
 	it('prunes pending answer questions when resync removes them (e.g. consent revocation)', async () => {

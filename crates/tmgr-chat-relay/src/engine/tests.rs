@@ -4423,8 +4423,16 @@ fn switchok_reaches_sink_only_from_the_exact_trusted_mobile() {
     assert_eq!(sink.0.lock().unwrap().len(), 1);
 
     let (_fake, desktop, runner, sink) = switch_world("desktop");
-    post_switch(&desktop, &runner, &switch_payload(&fp_of(&desktop)));
-    assert_eq!(sink.0.lock().unwrap().len(), 0);
+    let desk_payload = switch_payload(&fp_of(&desktop));
+    post_switch(&desktop, &runner, &desk_payload);
+    assert_eq!(sink.0.lock().unwrap().len(), 1);
+    assert_eq!(sink.0.lock().unwrap()[0].0, my_id(&desktop));
+    assert_eq!(sink.0.lock().unwrap()[0].1, fp_of(&desktop));
+    let res_payload =
+        json!({"v":1,"request_id":"c".repeat(32),"session":"s_aaaaaaaaaa","state":"unknown"});
+    runner
+        .send_switch_result(&my_id(&desktop), &fp_of(&desktop), &res_payload)
+        .unwrap();
 }
 
 #[test]
@@ -6608,6 +6616,92 @@ fn artifact_req_and_res_round_trip_with_fingerprint_pinning() {
     a.send_artifact_req(&my_id(&r), &fp_of(&r), &req_payload)
         .unwrap();
     clock.set(T0 + SEEN_TTL_MS + 1_000);
+    r.poll_once().unwrap();
+    assert_eq!(req_sink.0.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn session_ctrl_req_and_res_round_trip_with_fingerprint_pinning() {
+    #[derive(Default)]
+    struct ReqSink(Mutex<Vec<(String, String, Value)>>);
+    impl SessionCtrlReqSink for ReqSink {
+        fn deliver_session_ctrl_req(&self, from: &str, fp: &str, _id: &str, payload: Value) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((from.to_owned(), fp.to_owned(), payload));
+        }
+    }
+    #[derive(Default)]
+    struct ResSink(Mutex<Vec<(String, String, Value)>>);
+    impl SessionCtrlResSink for ResSink {
+        fn deliver_session_ctrl_res(&self, from: &str, fp: &str, _id: &str, payload: Value) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((from.to_owned(), fp.to_owned(), payload));
+        }
+    }
+
+    let (fake, clock) = (Fake::default(), Clock::new(T0));
+    let req_sink = Arc::new(ReqSink::default());
+    let res_sink = Arc::new(ResSink::default());
+    let a = engine_with(&fake, &clock, "Desktop")
+        .with_kind("desktop")
+        .with_session_ctrl_res_sink(res_sink.clone());
+    let r = engine_with(&fake, &clock, "Runner")
+        .with_kind("runner")
+        .with_session_ctrl_req_sink(req_sink.clone());
+    let code = a.open_join_code().unwrap();
+    r.join_with_code(&code).unwrap();
+    a.poll_once().unwrap();
+    a.decide_join(&my_id(&r), true).unwrap();
+    r.poll_once().unwrap();
+
+    let req_id = tmgr_ipc::session_ctrl::new_session_ctrl_req_id();
+    let req_payload = json!({
+        "v": 1,
+        "req_id": req_id,
+        "room": {"kind": "session", "machine": "mx_0123456789abcdef", "session": "s_abcdefghij"},
+        "op": "stop",
+        "exp_ms": T0 + 15_000
+    });
+    assert!(a
+        .send_session_ctrl_req(&my_id(&r), &"a".repeat(64), &req_payload)
+        .is_err());
+    a.send_session_ctrl_req(&my_id(&r), &fp_of(&r), &req_payload)
+        .unwrap();
+    r.poll_once().unwrap();
+    let got_req = req_sink.0.lock().unwrap().clone();
+    assert_eq!(got_req.len(), 1);
+    assert_eq!(got_req[0].0, my_id(&a));
+    assert_eq!(got_req[0].1, fp_of(&a));
+    assert_eq!(got_req[0].2, req_payload);
+
+    let res_payload = json!({
+        "v": 1,
+        "req_id": req_id,
+        "ok": true,
+        "exited": true
+    });
+    assert!(r
+        .send_session_ctrl_res(&my_id(&a), &"b".repeat(64), &res_payload)
+        .is_err());
+    r.send_session_ctrl_res(&my_id(&a), &fp_of(&a), &res_payload)
+        .unwrap();
+    a.poll_once().unwrap();
+    let got_res = res_sink.0.lock().unwrap().clone();
+    assert_eq!(got_res.len(), 1);
+    assert_eq!(got_res[0].0, my_id(&r));
+    assert_eq!(got_res[0].1, fp_of(&r));
+    assert_eq!(got_res[0].2, res_payload);
+    assert!(a.s.got.lock().unwrap().is_empty());
+    assert!(r.s.got.lock().unwrap().is_empty());
+
+    // Replay / seen_floor rejected
+    r.lock().st.seen_floor.insert(my_id(&a), T0 + 10);
+    a.send_session_ctrl_req(&my_id(&r), &fp_of(&r), &req_payload)
+        .unwrap();
     r.poll_once().unwrap();
     assert_eq!(req_sink.0.lock().unwrap().len(), 1);
 }

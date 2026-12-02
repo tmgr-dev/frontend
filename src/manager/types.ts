@@ -260,6 +260,9 @@ export interface RoomInfo {
 	terminal_draft?: TerminalDraft;
 	questions?: OpenQuestion[];
 	artifact_count?: number;
+	switch_available?: boolean;
+	can_stop?: boolean;
+	can_dismiss_questions?: boolean;
 	task?: string;
 	stuck?: string;
 }

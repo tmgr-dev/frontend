@@ -280,24 +280,38 @@ export const createManagerStore = (api: ManagerApi) => {
 		queueTimer = null;
 	};
 
-	const loadModels = async (agent: SpawnAgent) => {
-		if (agent === 'claude' || modelsRequested.has(agent)) return;
-		modelsRequested.add(agent);
+	const switchRoom = (): RoomInfo | undefined =>
+		store.switcher.key
+			? store.rooms.find((r) => roomKey(r.room) === store.switcher.key)
+			: undefined;
+
+	const switchCacheKey = (agent: SpawnAgent, info?: RoomInfo): string =>
+		info && info.local === false ? `${info.room.machine}:${agent}` : agent;
+
+	const loadModels = async (agent: SpawnAgent, info?: RoomInfo) => {
+		const isRemote = !!info && info.local === false;
+		const cacheKey = switchCacheKey(agent, info);
+		if ((!isRemote && agent === 'claude') || modelsRequested.has(cacheKey))
+			return;
+		modelsRequested.add(cacheKey);
 		try {
-			const list = await api.agentModels(agent);
+			const list = isRemote
+				? await api.agentModels(agent, info.room)
+				: await api.agentModels(agent);
 			if (!Array.isArray(list) || !list.length) return;
-			store.switcher.choices[agent] = list;
+			store.switcher.choices[cacheKey] = list;
 			const sw = store.switcher;
 			if (
 				sw.open &&
 				!sw.busy &&
 				sw.agent === agent &&
+				switchCacheKey(sw.agent, switchRoom()) === cacheKey &&
 				!modelTouched &&
 				!list.some((m) => m.value === sw.model)
 			)
 				sw.model = list[0].value;
 		} catch {
-			modelsRequested.delete(agent);
+			modelsRequested.delete(cacheKey);
 		}
 	};
 
@@ -648,14 +662,18 @@ export const createManagerStore = (api: ManagerApi) => {
 		},
 
 		get switchModels(): string[] {
-			const dynamic = store.switcher.choices[store.switcher.agent];
-			return dynamic
-				? dynamic.map((m) => m.value)
-				: AGENT_MODELS[store.switcher.agent];
+			const info = switchRoom();
+			const cacheKey = switchCacheKey(store.switcher.agent, info);
+			const dynamic = store.switcher.choices[cacheKey];
+			if (dynamic) return dynamic.map((m) => m.value);
+			if (info && info.local === false) return ['default'];
+			return AGENT_MODELS[store.switcher.agent];
 		},
 
 		get switchLabels(): Record<string, string> {
-			const dynamic = store.switcher.choices[store.switcher.agent] ?? [];
+			const info = switchRoom();
+			const cacheKey = switchCacheKey(store.switcher.agent, info);
+			const dynamic = store.switcher.choices[cacheKey] ?? [];
 			return Object.fromEntries(dynamic.map((m) => [m.value, m.label]));
 		},
 
@@ -1247,7 +1265,9 @@ export const createManagerStore = (api: ManagerApi) => {
 			const key = roomKey(room);
 			if (store.questionsBusyByRoom[key]) return;
 			const info = store.rooms.find((r) => roomKey(r.room) === key);
-			if (!info || info.local !== true || !api.dismissQuestion) return;
+			const allowed =
+				info && (info.local === true || info.can_dismiss_questions === true);
+			if (!allowed || !api.dismissQuestion) return;
 			store.questionsBusyByRoom[key] = true;
 			try {
 				await api.dismissQuestion(room, questionId);
@@ -1276,7 +1296,9 @@ export const createManagerStore = (api: ManagerApi) => {
 			const key = roomKey(room);
 			if (store.questionsBusyByRoom[key]) return;
 			const info = store.rooms.find((r) => roomKey(r.room) === key);
-			if (!info || info.local !== true || !api.dismissAllQuestions) return;
+			const allowed =
+				info && (info.local === true || info.can_dismiss_questions === true);
+			if (!allowed || !api.dismissAllQuestions) return;
 			store.questionsBusyByRoom[key] = true;
 			try {
 				await api.dismissAllQuestions(room);
@@ -1650,22 +1672,26 @@ export const createManagerStore = (api: ManagerApi) => {
 		openSwitch() {
 			const info = store.rooms.find((r) => roomKey(r.room) === store.activeKey);
 			if (!info || info.room.kind !== 'session') return;
-			const known = info.agent as SpawnAgent | undefined;
-			const agent = known && known in AGENT_MODELS ? known : 'claude';
+			const normalized =
+				info.agent === 'claude-code'
+					? 'claude'
+					: (info.agent as SpawnAgent | undefined);
+			const agent =
+				normalized && normalized in AGENT_MODELS ? normalized : 'claude';
 			store.switcher.key = roomKey(info.room);
 			store.switcher.agent = agent;
 			store.switcher.model = store.switchModels[0];
 			store.switcher.error = '';
 			store.switcher.open = true;
 			modelTouched = false;
-			void loadModels(agent);
+			void loadModels(agent, info);
 		},
 
 		pickSwitchAgent(agent: SpawnAgent) {
 			store.switcher.agent = agent;
 			store.switcher.model = store.switchModels[0];
 			modelTouched = false;
-			void loadModels(agent);
+			void loadModels(agent, switchRoom());
 		},
 
 		pickSwitchModel(model: string) {
@@ -1689,8 +1715,9 @@ export const createManagerStore = (api: ManagerApi) => {
 					'The selected session changed. Reopen Switch agent for the session you want.';
 				return;
 			}
-			if (info.local !== true) {
-				sw.error = 'Switch agent is available for local runner sessions only.';
+			if (info.local !== true && info.switch_available !== true) {
+				sw.error =
+					'Switch agent is available for local runner sessions or switch-capable remote sessions only.';
 				return;
 			}
 			sw.busy = true;
@@ -1737,15 +1764,15 @@ export const createManagerStore = (api: ManagerApi) => {
 			}
 		},
 
-		controllable(key: string | null): RoomInfo | null {
+		controllable(key: string | null, allowRemoteStop = false): RoomInfo | null {
 			const info = store.rooms.find((r) => roomKey(r.room) === key);
-			return info && info.room.kind === 'session' && info.local !== false
-				? info
-				: null;
+			if (!info || info.room.kind !== 'session') return null;
+			if (info.local !== false) return info;
+			return allowRemoteStop && info.can_stop === true ? info : null;
 		},
 
 		openControl(mode: 'force' | 'delete') {
-			const info = store.controllable(store.activeKey);
+			const info = store.controllable(store.activeKey, mode === 'force');
 			if (!info || store.control.busy) return;
 			if ((info.state === 'exited') !== (mode === 'delete')) return;
 			store.control.key = roomKey(info.room);
@@ -1766,7 +1793,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			reportStill: boolean,
 			act: (room: RoomRef) => Promise<boolean>,
 		) {
-			const info = store.controllable(key);
+			const info = store.controllable(key, !wantExited);
 			const ctl = store.control;
 			if (!key || !info || ctl.busy) return;
 			if ((info.state === 'exited') !== wantExited) return;

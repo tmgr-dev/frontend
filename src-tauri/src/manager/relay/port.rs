@@ -179,6 +179,15 @@ pub trait RelayPort: Send + Sync {
   fn artifact_rpc(&self, _room: &RoomRef, _op: tmgr_ipc::artifacts::ArtifactRpcOp, _args: serde_json::Value) -> Result<serde_json::Value, String> {
     Err("chat sync is not set up".into())
   }
+  fn session_ctrl_rpc(&self, _room: &RoomRef, _op: tmgr_ipc::session_ctrl::SessionCtrlOp, _question_id: Option<&str>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
+    Err("chat sync is not set up".into())
+  }
+  fn switch_session(&self, _room: &RoomRef, _to_profile: &str, _to_model: &str) -> Result<String, String> {
+    Err("chat sync is not set up".into())
+  }
+  fn switch_models_for(&self, _machine: &str, _profile: &str) -> Vec<String> {
+    vec![]
+  }
   fn has_pending_artifact_reqs(&self) -> bool {
     false
   }

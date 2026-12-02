@@ -76,6 +76,7 @@ mod mention;
 mod permitrelay;
 mod pollrelay;
 mod remote_policy;
+mod sessionctrlrelay;
 mod spawnauth;
 mod spawnkeys;
 mod switch;

@@ -8,6 +8,7 @@ import type {
 
 const AGENT_COLORS: Record<string, string> = {
 	claude: '#c77b2d',
+	'claude-code': '#c77b2d',
 	codex: '#4a9266',
 	opencode: '#608ab5',
 	agy: '#857ac4',
@@ -197,7 +198,8 @@ export const ICONS: Record<
 
 export const contextFull = (tokens?: number, pct?: number): string => {
 	const used = formatContext(tokens);
-	if (pct === undefined || tokens === undefined || pct <= 0) return used;
+	if (tokens === undefined) return pct !== undefined ? `${pct}%` : '';
+	if (pct === undefined || pct <= 0) return used;
 	return `${used} / ${Math.round(tokens / (pct / 100) / 1000)}k · ${pct}%`;
 };
 

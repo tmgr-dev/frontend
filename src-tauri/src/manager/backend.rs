@@ -169,6 +169,12 @@ pub struct RoomInfo {
   pub questions: Vec<tmgr_ipc::chat::OpenQuestion>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub artifact_count: Option<u32>,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub switch_available: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub can_stop: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub can_dismiss_questions: bool,
 }
 
 fn yes() -> bool {
@@ -379,6 +385,9 @@ impl ManagerBackend for StubBackend {
         terminal_draft: None,
         questions: Vec::new(),
         artifact_count: None,
+        switch_available: false,
+        can_stop: false,
+        can_dismiss_questions: true,
       }];
       let mut sessions: Vec<RoomInfo> = s
         .sessions
@@ -400,6 +409,9 @@ impl ManagerBackend for StubBackend {
           terminal_draft: None,
           questions: Vec::new(),
           artifact_count: None,
+          switch_available: true,
+          can_stop: true,
+          can_dismiss_questions: true,
         })
         .collect();
       sessions.sort_by(|a, b| b.last.as_ref().map(|m| m.ts_ms).cmp(&a.last.as_ref().map(|m| m.ts_ms)).then(a.title.cmp(&b.title)));

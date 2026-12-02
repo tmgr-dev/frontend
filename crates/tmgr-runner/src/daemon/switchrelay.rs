@@ -204,7 +204,10 @@ impl Runner {
         {
             return;
         }
-        if auth.permit_sender_kind(&item.device, &item.fp) != Some(PermitSenderKind::Mobile) {
+        if !matches!(
+            auth.permit_sender_kind(&item.device, &item.fp),
+            Some(PermitSenderKind::Mobile | PermitSenderKind::Desktop)
+        ) {
             return;
         }
         let Some(key) = auth.pinned_key(&item.fp).ok().flatten() else {
@@ -275,6 +278,9 @@ impl Runner {
             return;
         }
         let reply = self.execute_signed_switch(signed);
+        if reply.get("state").and_then(Value::as_str) == Some("ok") {
+            self.chat.wake_rooms_sync();
+        }
         if let Some(entry) = ledger.get_mut(&signed.request_id) {
             entry.result = Some(reply.clone());
         }

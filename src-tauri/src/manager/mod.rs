@@ -555,14 +555,44 @@ pub async fn manager_artifact_rollback<R: Runtime>(
   res
 }
 
+fn agent_to_profile(agent: &str) -> Option<&'static str> {
+  match agent {
+    "claude" | "claude-code" => Some("claude-code"),
+    "codex" => Some("codex"),
+    "opencode" => Some("opencode"),
+    "agy" => Some("agy"),
+    _ => None,
+  }
+}
+
 #[tauri::command]
-pub async fn manager_agent_models<R: Runtime>(app: AppHandle<R>, agent: String) -> Result<Vec<agent_models::ModelChoice>, String> {
+pub async fn manager_agent_models<R: Runtime>(app: AppHandle<R>, agent: String, room: Option<RoomRef>) -> Result<Vec<agent_models::ModelChoice>, String> {
+  if let Some(room) = room {
+    let backend = backend_of(&app)?;
+    let room_for_check = room.clone();
+    let is_local = blocking(move || Ok(local_switch_room(&backend.rooms()?, &room_for_check))).await.unwrap_or(false);
+    if !is_local {
+      let profile = agent_to_profile(&agent).ok_or_else(|| "unknown agent".to_owned())?;
+      let relay = relay_of(&app)?;
+      let machine = room.machine;
+      let models = blocking(move || Ok(relay.switch_models_for(&machine, profile))).await?;
+      return Ok(
+        models
+          .into_iter()
+          .map(|value| {
+            let label = if value == "default" { "Default".to_owned() } else { value.clone() };
+            agent_models::ModelChoice { value, label }
+          })
+          .collect(),
+      );
+    }
+  }
   let home = app.path().home_dir().ok();
   blocking(move || agent_models::load(&agent, home.as_deref())).await
 }
 
 #[tauri::command]
-pub async fn manager_switch_agent<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: RoomRef, agent: String, model: String) -> Result<tmgr_ipc::api::SwitchResp, String> {
+pub async fn manager_switch_agent<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: RoomRef, agent: String, model: String) -> Result<serde_json::Value, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -570,23 +600,20 @@ pub async fn manager_switch_agent<R: Runtime>(window: tauri::WebviewWindow<R>, a
     return Err("select an agent session".to_owned());
   }
   let session = room.session.clone().ok_or("missing session id")?;
-  let target = match agent.as_str() {
-    "claude" => "claude-code",
-    "codex" => "codex",
-    "opencode" => "opencode",
-    "agy" => "agy",
-    _ => return Err("unknown agent".to_owned()),
-  };
+  let target = agent_to_profile(&agent).ok_or_else(|| "unknown agent".to_owned())?;
   let backend = backend_of(&app)?;
   let room_for_check = room.clone();
   let local = blocking(move || Ok(local_switch_room(&backend.rooms()?, &room_for_check))).await?;
   if !local {
-    return Err("Switch agent is available for local runner sessions only".to_owned());
+    let relay = relay_of(&app)?;
+    let next_id = blocking(move || relay.switch_session(&room, target, &model)).await?;
+    let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+    return Ok(serde_json::json!({ "new_session": { "id": next_id } }));
   }
   let runner = app.try_state::<crate::runner::Runner>().ok_or("the runner is not available")?.inner().clone();
-  let result = blocking(move || runner.switch_plain(&session, target, &model)).await;
+  let result = blocking(move || runner.switch_plain(&session, target, &model)).await?;
   let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
-  result
+  serde_json::to_value(result).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -821,20 +848,12 @@ pub struct ManagerSpawnRes {
   pub warning: Option<String>,
 }
 
-const BUILTIN_SPAWN_PROFILES: [(&str, &str, bool); 6] = [
-  ("claude-code", "Claude Code", true),
-  ("codex", "Codex", true),
-  ("opencode", "opencode", false),
-  ("agy", "Antigravity CLI", true),
-  ("cursor-agent", "Cursor CLI", false),
-  ("aider", "Aider", false),
-];
+const BUILTIN_SPAWN_PROFILES: [(&str, &str, bool); 6] =
+  [("claude-code", "Claude Code", true), ("codex", "Codex", true), ("opencode", "opencode", false), ("agy", "Antigravity CLI", true), ("cursor-agent", "Cursor CLI", false), ("aider", "Aider", false)];
 
 fn valid_profile_id(id: &str) -> bool {
   let b = id.as_bytes();
-  (1..=32).contains(&b.len())
-    && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
-    && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_')
+  (1..=32).contains(&b.len()) && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_')
 }
 
 pub(crate) fn canonical_profile_id(agent: &str) -> &str {
@@ -908,41 +927,29 @@ fn parse_toml_has_bypass(text: &str) -> bool {
 }
 
 pub(crate) fn load_spawn_profiles(dir: Option<&std::path::Path>) -> Vec<SpawnProfile> {
-  let mut out: Vec<SpawnProfile> = BUILTIN_SPAWN_PROFILES
-    .iter()
-    .map(|(id, label, bypass)| SpawnProfile {
-      id: (*id).to_owned(),
-      label: (*label).to_owned(),
-      bypass: *bypass,
-      builtin: true,
-    })
-    .collect();
+  let mut out: Vec<SpawnProfile> = BUILTIN_SPAWN_PROFILES.iter().map(|(id, label, bypass)| SpawnProfile { id: (*id).to_owned(), label: (*label).to_owned(), bypass: *bypass, builtin: true }).collect();
   let Some(dir) = dir else {
     return out;
   };
   let Ok(entries) = std::fs::read_dir(dir) else {
     return out;
   };
-  let mut paths: Vec<std::path::PathBuf> = entries
-    .filter_map(Result::ok)
-    .map(|e| e.path())
-    .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("toml"))
-    .take(50)
-    .collect();
+  let mut paths: Vec<std::path::PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().and_then(|s| s.to_str()) == Some("toml")).take(50).collect();
   paths.sort();
   for path in paths {
-    let Ok(meta) = std::fs::metadata(&path) else { continue };
+    let Ok(meta) = std::fs::metadata(&path) else {
+      continue;
+    };
     if !meta.is_file() || meta.len() > 64 * 1024 {
       continue;
     }
-    let Ok(text) = std::fs::read_to_string(&path) else { continue };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+      continue;
+    };
     let Some(id) = parse_toml_string_field(&text, "id").filter(|id| valid_profile_id(id)) else {
       continue;
     };
-    let label = parse_toml_string_field(&text, "name")
-      .map(|s| s.chars().filter(|c| !c.is_control()).take(64).collect::<String>())
-      .filter(|s| !s.trim().is_empty())
-      .unwrap_or_else(|| id.clone());
+    let label = parse_toml_string_field(&text, "name").map(|s| s.chars().filter(|c| !c.is_control()).take(64).collect::<String>()).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| id.clone());
     let bypass = parse_toml_has_bypass(&text);
     if let Some(existing) = out.iter_mut().find(|p| p.id == id) {
       existing.label = label;
@@ -969,21 +976,10 @@ fn expand_tilde_path(raw: &str, home: Option<&std::path::Path>) -> Result<std::p
 }
 
 fn sanitize_single_line(s: &str, max: usize) -> String {
-  s.chars()
-    .map(|c| if c.is_control() { ' ' } else { c })
-    .collect::<String>()
-    .split_whitespace()
-    .collect::<Vec<_>>()
-    .join(" ")
-    .chars()
-    .take(max)
-    .collect()
+  s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
 }
 
-pub(crate) fn build_local_run_req(
-  req: &ManagerSpawnReq,
-  home: Option<&std::path::Path>,
-) -> Result<tmgr_ipc::api::RunCreateReq, String> {
+pub(crate) fn build_local_run_req(req: &ManagerSpawnReq, home: Option<&std::path::Path>) -> Result<tmgr_ipc::api::RunCreateReq, String> {
   let profile = canonical_profile_id(&req.agent);
   if !valid_profile_id(profile) {
     return Err("invalid agent profile".to_owned());
@@ -1020,12 +1016,7 @@ pub(crate) fn build_local_run_req(
     (false, true) => Some(format!("Work on {}", sanitize_single_line(task, 128))),
     (false, false) => Some(format!("Work on {}\n\n{raw_prompt}", sanitize_single_line(task, 128))),
   };
-  let model = req
-    .model
-    .as_deref()
-    .map(str::trim)
-    .filter(|m| !m.is_empty() && *m != "default")
-    .map(str::to_owned);
+  let model = req.model.as_deref().map(str::trim).filter(|m| !m.is_empty() && *m != "default").map(str::to_owned);
   if let Some(m) = &model {
     if m.len() > 128 || m.chars().any(char::is_control) {
       return Err("invalid model".to_owned());
@@ -1134,11 +1125,7 @@ pub async fn manager_spawn_profiles<R: Runtime>(app: AppHandle<R>) -> Result<Vec
 }
 
 #[tauri::command]
-pub async fn manager_spawn_session<R: Runtime>(
-  window: tauri::WebviewWindow<R>,
-  app: AppHandle<R>,
-  req: ManagerSpawnReq,
-) -> Result<ManagerSpawnRes, String> {
+pub async fn manager_spawn_session<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, req: ManagerSpawnReq) -> Result<ManagerSpawnRes, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -1430,11 +1417,7 @@ mod tests {
   #[test]
   fn load_spawn_profiles_includes_all_builtins_and_valid_user_profiles() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-      dir.path().join("custom.toml"),
-      "id = \"my-cli\"\nname = \"My CLI\"\n[modes]\nbypass = [\"--yes\"]\n",
-    )
-    .unwrap();
+    std::fs::write(dir.path().join("custom.toml"), "id = \"my-cli\"\nname = \"My CLI\"\n[modes]\nbypass = [\"--yes\"]\n").unwrap();
     std::fs::write(dir.path().join("bad.toml"), "id = \"BAD ID!\"\nname = \"Bad\"\n").unwrap();
     let list = super::load_spawn_profiles(Some(dir.path()));
     let ids: Vec<&str> = list.iter().map(|p| p.id.as_str()).collect();

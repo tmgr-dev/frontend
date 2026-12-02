@@ -166,6 +166,7 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
         blob: true,
         terminal_input: true,
         artifacts: true,
+        session_ctrl: true,
         switch_models: s.switch_models.clone(),
     }
 }

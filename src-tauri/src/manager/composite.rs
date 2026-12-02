@@ -75,6 +75,13 @@ impl ManagerBackend for CompositeBackend {
     if let Some(own) = &own {
       rooms.iter_mut().filter(|r| &r.room.machine != own).for_each(|r| r.local = false);
     }
+    for r in &mut rooms {
+      if r.local {
+        r.switch_available = r.room.kind == RoomKind::Session;
+        r.can_stop = r.room.kind == RoomKind::Session;
+        r.can_dismiss_questions = true;
+      }
+    }
     let pinned = |r: &RoomInfo| r.room.kind == RoomKind::Manager && own.as_deref() == Some(r.room.machine.as_str());
     rooms.sort_by_key(|r| !pinned(r));
     rooms.extend(relay.unwrap_or_default().into_iter().map(|r| RoomInfo { local: false, mention: None, unrestricted: false, last: r.last.map(without_mention), ..r }));
@@ -154,7 +161,12 @@ impl ManagerBackend for CompositeBackend {
   fn stop(&self, room: &RoomRef, force: bool) -> Result<StopOutcome, String> {
     match self.route(room)? {
       Route::Local => self.local.stop(room, force),
-      Route::Relay => Err(CONTROL_LOCAL_ONLY.into()),
+      Route::Relay => {
+        let op = if force { tmgr_ipc::session_ctrl::SessionCtrlOp::ForceStop } else { tmgr_ipc::session_ctrl::SessionCtrlOp::Stop };
+        let res = self.relay.session_ctrl_rpc(room, op, None)?;
+        let exited = res.exited.ok_or_else(|| "malformed stop response from remote runner".to_owned())?;
+        Ok(StopOutcome { exited })
+      }
     }
   }
 
@@ -203,14 +215,21 @@ impl ManagerBackend for CompositeBackend {
   fn dismiss_question(&self, room: &RoomRef, question_id: &str) -> Result<(), String> {
     match self.route(room)? {
       Route::Local => self.local.dismiss_question(room, question_id),
-      Route::Relay => Err("Question actions are available for local runner sessions only".into()),
+      Route::Relay => {
+        self.relay.session_ctrl_rpc(room, tmgr_ipc::session_ctrl::SessionCtrlOp::DismissQuestion, Some(question_id))?;
+        Ok(())
+      }
     }
   }
 
   fn dismiss_all_questions(&self, room: &RoomRef) -> Result<usize, String> {
     match self.route(room)? {
       Route::Local => self.local.dismiss_all_questions(room),
-      Route::Relay => Err("Question actions are available for local runner sessions only".into()),
+      Route::Relay => {
+        let res = self.relay.session_ctrl_rpc(room, tmgr_ipc::session_ctrl::SessionCtrlOp::DismissAllQuestions, None)?;
+        let dismissed = res.dismissed.ok_or_else(|| "malformed dismiss response from remote runner".to_owned())?;
+        Ok(dismissed as usize)
+      }
     }
   }
 
@@ -325,6 +344,9 @@ mod tests {
       terminal_draft: None,
       questions: Vec::new(),
       artifact_count: None,
+      switch_available: false,
+      can_stop: false,
+      can_dismiss_questions: false,
     }
   }
 

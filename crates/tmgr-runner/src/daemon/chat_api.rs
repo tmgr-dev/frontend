@@ -270,7 +270,10 @@ impl Runner {
         });
     }
 
-    fn question_session_id(&self, room: &tmgr_ipc::chat::RoomRef) -> Result<String, ApiErr> {
+    pub(super) fn question_session_id(
+        &self,
+        room: &tmgr_ipc::chat::RoomRef,
+    ) -> Result<String, ApiErr> {
         if room.machine != self.chat.machine() {
             return Err(api(
                 ErrorCode::Forbidden,
@@ -775,6 +778,7 @@ impl Runner {
             switchok: Some(self.start_switchok_intake()),
             poll: Some(self.start_poll_intake()),
             artifact_req: Some(self.start_artifact_intake()),
+            session_ctrl_req: Some(self.start_session_ctrl_intake()),
             serve_rpc: Arc::new(move |send| serve_rt.spawn_rpc_server(serve_inbox.clone(), send)),
             on_device: Arc::new(move |d| device_rt.chat.set_relay_device(d)),
             on_owners: Arc::new(move |f| owners_rt.chat.set_relay_owners(Some(f))),
@@ -788,6 +792,10 @@ impl Runner {
                 let rt = self.clone();
                 Arc::new(move |f| rt.chat.set_artifact_res_sink(f))
             },
+            on_session_ctrl_res: {
+                let rt = self.clone();
+                Arc::new(move |f| rt.chat.set_session_ctrl_res_sink(f))
+            },
             rooms: Arc::new(move || {
                 let sessions: Vec<SessionInfo> = rooms_rt.all().iter().map(|s| s.info()).collect();
                 let mut rooms = rooms_rt.chat.rooms(&sessions, None);
@@ -798,6 +806,7 @@ impl Runner {
                 rooms_rt.mention_decorate(&mut rooms);
                 rooms
             }),
+            rooms_wake: self.chat.rooms_wake(),
             switch_capabilities: {
                 let rt = self.clone();
                 Arc::new(move || rt.switch_capabilities())

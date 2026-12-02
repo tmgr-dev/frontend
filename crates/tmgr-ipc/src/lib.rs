@@ -5,6 +5,7 @@ pub mod chat;
 pub mod manager;
 pub mod mgr_rpc;
 pub mod proto;
+pub mod session_ctrl;
 
 #[cfg(unix)]
 pub mod auth;

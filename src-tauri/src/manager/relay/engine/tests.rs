@@ -5465,3 +5465,185 @@ fn artifact_res_rejects_seen_floor_and_stale_sent_at() {
   assert!(res.ok);
   assert_eq!(res.req_id, req3);
 }
+
+#[test]
+fn session_ctrl_res_and_switch_result_pin_runner_and_enforce_replay_window() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r) = blob_runner_pair(&fake, &clock, true);
+  let rid = my_id(&r);
+  let rfp = a.lock().st.trusted.iter().find(|d| d.id == rid).unwrap().fp.clone();
+
+  // session_ctrl_res: seen_floor, stale sent_at, wrong fp rejected; fresh exact runner accepted
+  let make_ctrl = |req_id: &str, msg_id: &str, sent_at: u64, fp: &str| Opened {
+    from: rid.clone(),
+    from_fp: fp.to_owned(),
+    kind: "session_ctrl_res".into(),
+    id: msg_id.into(),
+    sent_at,
+    seq: 1,
+    trusted: true,
+    payload: serde_json::to_value(tmgr_ipc::session_ctrl::SessionCtrlRes::ok_stop(req_id, true)).unwrap(),
+  };
+
+  let req1 = tmgr_ipc::session_ctrl::new_session_ctrl_req_id();
+  let (tx1, rx1) = std::sync::mpsc::sync_channel(1);
+  {
+    let mut g = a.lock();
+    g.st.seen_floor.insert(rid.clone(), T0 + 10);
+    g.pending_session_ctrl_reqs.insert(req1.clone(), PendingSessionCtrlReq { runner_id: rid.clone(), runner_fp: rfp.clone(), tx: tx1 });
+    assert!(a.handle(&mut g, &make_ctrl(&req1, "d_0001", T0, &rfp), T0).is_none());
+    assert!(g.pending_session_ctrl_reqs.contains_key(&req1));
+  }
+  assert!(rx1.try_recv().is_err());
+
+  let req2 = tmgr_ipc::session_ctrl::new_session_ctrl_req_id();
+  let (tx2, rx2) = std::sync::mpsc::sync_channel(1);
+  {
+    let mut g = a.lock();
+    g.st.seen_floor.clear();
+    g.pending_session_ctrl_reqs.insert(req2.clone(), PendingSessionCtrlReq { runner_id: rid.clone(), runner_fp: rfp.clone(), tx: tx2 });
+    assert!(a.handle(&mut g, &make_ctrl(&req2, "d_0002", T0, &rfp), T0 + SEEN_TTL_MS + 1_000).is_none());
+    assert!(g.pending_session_ctrl_reqs.contains_key(&req2));
+  }
+  assert!(rx2.try_recv().is_err());
+
+  let req3 = tmgr_ipc::session_ctrl::new_session_ctrl_req_id();
+  let (tx3, rx3) = std::sync::mpsc::sync_channel(1);
+  {
+    let mut g = a.lock();
+    g.pending_session_ctrl_reqs.insert(req3.clone(), PendingSessionCtrlReq { runner_id: rid.clone(), runner_fp: rfp.clone(), tx: tx3 });
+    assert!(a.handle(&mut g, &make_ctrl(&req3, "d_0003", T0, &rfp), T0).is_some());
+    assert!(!g.pending_session_ctrl_reqs.contains_key(&req3));
+  }
+  let ctrl_res = rx3.try_recv().unwrap();
+  assert!(ctrl_res.ok);
+  assert_eq!(ctrl_res.exited, Some(true));
+
+  // switch_result: wrong session rejected, fresh exact runner + session accepted
+  let sw_id = "a".repeat(32);
+  let (stx, srx) = std::sync::mpsc::sync_channel(1);
+  let wrong_sess = Opened {
+    from: rid.clone(),
+    from_fp: rfp.clone(),
+    kind: "switch_result".into(),
+    id: "y_0001".into(),
+    sent_at: T0,
+    seq: 2,
+    trusted: true,
+    payload: json!({
+      "v": 1,
+      "request_id": sw_id,
+      "session": "s_other12345",
+      "state": "ok",
+      "new_session": "s_next123456"
+    }),
+  };
+  let good_sw = Opened {
+    from: rid.clone(),
+    from_fp: rfp.clone(),
+    kind: "switch_result".into(),
+    id: "y_0002".into(),
+    sent_at: T0,
+    seq: 3,
+    trusted: true,
+    payload: json!({
+      "v": 1,
+      "request_id": sw_id,
+      "session": "s_orig123456",
+      "state": "ok",
+      "new_session": "s_next123456"
+    }),
+  };
+  {
+    let mut g = a.lock();
+    g.pending_switch_reqs.insert(sw_id.clone(), PendingSwitchReq { runner_id: rid.clone(), runner_fp: rfp.clone(), session: "s_orig123456".into(), tx: stx });
+    assert!(a.handle(&mut g, &wrong_sess, T0).is_none());
+    assert!(g.pending_switch_reqs.contains_key(&sw_id));
+    assert!(a.handle(&mut g, &good_sw, T0).is_some());
+    assert!(!g.pending_switch_reqs.contains_key(&sw_id));
+  }
+  let sw_res = srx.try_recv().unwrap();
+  assert_eq!(sw_res.state, "ok");
+  assert_eq!(sw_res.new_session.as_deref(), Some("s_next123456"));
+
+  // Revoked runner fp is rejected for both session_ctrl_res and switch_result even if still in trusted
+  let req4 = tmgr_ipc::session_ctrl::new_session_ctrl_req_id();
+  let (tx4, rx4) = std::sync::mpsc::sync_channel(1);
+  let sw_id2 = "d".repeat(32);
+  let (stx2, srx2) = std::sync::mpsc::sync_channel(1);
+  let revoked_sw = Opened {
+    from: rid.clone(),
+    from_fp: rfp.clone(),
+    kind: "switch_result".into(),
+    id: "y_0003".into(),
+    sent_at: T0,
+    seq: 4,
+    trusted: true,
+    payload: json!({
+      "v": 1,
+      "request_id": sw_id2,
+      "session": "s_orig123456",
+      "state": "ok",
+      "new_session": "s_next123456"
+    }),
+  };
+  {
+    let mut g = a.lock();
+    g.st.revoked.push(rfp.clone());
+    g.pending_session_ctrl_reqs.insert(req4.clone(), PendingSessionCtrlReq { runner_id: rid.clone(), runner_fp: rfp.clone(), tx: tx4 });
+    g.pending_switch_reqs.insert(sw_id2.clone(), PendingSwitchReq { runner_id: rid.clone(), runner_fp: rfp.clone(), session: "s_orig123456".into(), tx: stx2 });
+    assert!(a.handle(&mut g, &make_ctrl(&req4, "d_0004", T0, &rfp), T0).is_none());
+    assert!(a.handle(&mut g, &revoked_sw, T0).is_none());
+    assert!(g.pending_session_ctrl_reqs.contains_key(&req4));
+    assert!(g.pending_switch_reqs.contains_key(&sw_id2));
+  }
+  assert!(rx4.try_recv().is_err());
+  assert!(srx2.try_recv().is_err());
+}
+
+#[test]
+fn desktop_signed_switch_passes_tmgr_spawn_auth_verify_switch() {
+  use tmgr_spawn_auth::{verify_switch, PinnedKey, SignedSwitch, TrustStatus, TrustView};
+
+  struct AllowOne(String, String);
+  impl TrustView for AllowOne {
+    fn status(&self, device_id: &str, fp: &str) -> TrustStatus {
+      if device_id == self.0 && fp == self.1 {
+        TrustStatus::Trusted
+      } else {
+        TrustStatus::Unknown
+      }
+    }
+  }
+
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r) = blob_runner_pair(&fake, &clock, true);
+  let rfp = a.lock().st.trusted.iter().find(|d| d.id == my_id(&r)).unwrap().fp.clone();
+  let (dev_id, dev_fp, sign_pub_b64, signed) = {
+    let g = a.lock();
+    let dev_id = g.identity.as_ref().unwrap().device_id.clone();
+    let keys = g.keys.as_ref().unwrap();
+    let mut signed = SignedSwitch {
+      v: 1,
+      user_id: a.cfg.user_id.to_string(),
+      device_fp: keys.fingerprint(),
+      runner_id: "mx_0123456789abcdef".into(),
+      runner_fp: rfp.clone(),
+      request_id: "b".repeat(32),
+      session: "s_aaaaaaaaaa".into(),
+      from_profile: "claude-code".into(),
+      from_model: "default".into(),
+      to_profile: "codex".into(),
+      to_model: "default".into(),
+      nonce: "c".repeat(32),
+      ts_ms: T0,
+      exp_ms: T0 + tmgr_spawn_auth::MAX_SWITCH_TTL_MS,
+      alg: "es256".into(),
+      sig: String::new(),
+    };
+    signed.sig = tmgr_phone::sign(keys.sign_secret(), &tmgr_spawn_auth::switch_signed_string(&signed)).unwrap();
+    (dev_id, keys.fingerprint(), keys.sign_pub_b64(), signed)
+  };
+  let pinned = PinnedKey { user_id: a.cfg.user_id.to_string(), device_id: dev_id.clone(), device_fp: dev_fp.clone(), spawn_pub: tmgr_phone::b64_decode(&sign_pub_b64).unwrap() };
+  verify_switch(&signed, &pinned, &AllowOne(dev_id.clone(), dev_fp.clone()), &dev_id, &dev_fp, true, "mx_0123456789abcdef", &rfp, T0).unwrap();
+}

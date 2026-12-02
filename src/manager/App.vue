@@ -80,6 +80,9 @@
 				v-if="questionsOpen && activeInfo && activeInfo.questions?.length"
 				:questions="activeInfo.questions"
 				:local="activeInfo.local === true"
+				:can-dismiss="
+					activeInfo.local === true || activeInfo.can_dismiss_questions === true
+				"
 				:busy="
 					!!(store.activeKey && store.questionsBusyByRoom[store.activeKey])
 				"

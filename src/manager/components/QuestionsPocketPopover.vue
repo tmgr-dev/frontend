@@ -13,15 +13,19 @@
 			<span class="qpocket-title">
 				{{ $t('manager.questionsPocket.title', { count: questions.length }) }}
 			</span>
-			<span v-if="!local" class="qpocket-note">
+			<span v-if="!dismissAllowed" class="qpocket-note">
 				{{ $t('manager.questionsPocket.remoteNote') }}
 			</span>
 			<div class="qpocket-head-actions">
 				<button
 					type="button"
 					class="btn sm"
-					:disabled="busy || !local || !questions.length"
-					:title="!local ? $t('manager.questionsPocket.remoteNote') : undefined"
+					:disabled="busy || !dismissAllowed || !questions.length"
+					:title="
+						!dismissAllowed
+							? $t('manager.questionsPocket.remoteNote')
+							: undefined
+					"
 					@click="$emit('drop-all')"
 				>
 					{{ $t('manager.questionsPocket.dropAll') }}
@@ -51,9 +55,11 @@
 					<button
 						type="button"
 						class="btn sm"
-						:disabled="busy || !local"
+						:disabled="busy || !dismissAllowed"
 						:title="
-							!local ? $t('manager.questionsPocket.remoteNote') : undefined
+							!dismissAllowed
+								? $t('manager.questionsPocket.remoteNote')
+								: undefined
 						"
 						@click="$emit('dismiss', q.id)"
 					>
@@ -77,10 +83,19 @@
 				required: true,
 			},
 			local: { type: Boolean, default: false },
+			canDismiss: {
+				type: Boolean as PropType<boolean | undefined>,
+				default: undefined,
+			},
 			busy: { type: Boolean, default: false },
 			nowSeconds: { type: Number, default: 0 },
 		},
 		emits: ['answer', 'dismiss', 'drop-all', 'close'],
+		computed: {
+			dismissAllowed(): boolean {
+				return this.canDismiss ?? this.local;
+			},
+		},
 		mounted() {
 			(this.$refs.panel as HTMLElement | undefined)?.focus?.();
 		},

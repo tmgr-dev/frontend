@@ -378,12 +378,39 @@ struct Core {
   history_reset: bool,
   pending_secret_caps: Vec<(String, SecretCapWire, String, String)>,
   pending_artifact_reqs: std::collections::HashMap<String, PendingArtifactReq>,
+  pending_session_ctrl_reqs: std::collections::HashMap<String, PendingSessionCtrlReq>,
+  pending_switch_reqs: std::collections::HashMap<String, PendingSwitchReq>,
 }
 
 struct PendingArtifactReq {
   runner_id: String,
   runner_fp: String,
   tx: std::sync::mpsc::SyncSender<tmgr_ipc::artifacts::ArtifactRpcRes>,
+}
+
+struct PendingSessionCtrlReq {
+  runner_id: String,
+  runner_fp: String,
+  tx: std::sync::mpsc::SyncSender<tmgr_ipc::session_ctrl::SessionCtrlRes>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SwitchResultPayload {
+  v: u32,
+  request_id: String,
+  session: String,
+  state: String,
+  #[serde(default)]
+  new_session: Option<String>,
+  #[serde(default)]
+  reason: Option<String>,
+}
+
+struct PendingSwitchReq {
+  runner_id: String,
+  runner_fp: String,
+  session: String,
+  tx: std::sync::mpsc::SyncSender<SwitchResultPayload>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1613,6 +1640,76 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
           }
         }
       }
+      "session_ctrl_res"
+        if opened.trusted
+          && c.st.trusted.iter().any(|d| d.id == opened.from && d.fp == opened.from_fp)
+          && !c.st.revoked.contains(&opened.from_fp)
+          && !c.st.pending_revokes.iter().any(|p| p.target_fp == opened.from_fp)
+          && c.st.joined =>
+      {
+        if opened.sent_at.saturating_add(SEEN_TTL_MS) < now || c.st.seen_floor.get(&opened.from).is_some_and(|f| opened.sent_at <= *f) {
+          c.drop_reason = Some("replayed or too old");
+          return None;
+        }
+        let payload_len = serde_json::to_vec(&opened.payload).map_or(usize::MAX, |v| v.len());
+        if c.st.kind_of(&opened.from, &opened.from_fp) != Some("runner") || !opened.id.starts_with("d_") || payload_len > tmgr_ipc::session_ctrl::MAX_RELAY_PAYLOAD_BYTES {
+          c.drop_reason = Some("invalid session control response");
+          return None;
+        }
+        let Ok(res) = serde_json::from_value::<tmgr_ipc::session_ctrl::SessionCtrlRes>(opened.payload.clone()) else {
+          c.drop_reason = Some("malformed session control response");
+          return None;
+        };
+        if res.validate().is_err() {
+          c.drop_reason = Some("invalid session control response");
+          return None;
+        }
+        if let Some(pending) = c.pending_session_ctrl_reqs.get(&res.req_id) {
+          if pending.runner_id == opened.from && pending.runner_fp == opened.from_fp {
+            if let Some(entry) = c.pending_session_ctrl_reqs.remove(&res.req_id) {
+              let _ = entry.tx.try_send(res);
+            }
+          } else {
+            c.drop_reason = Some("session control response from unexpected runner");
+            return None;
+          }
+        }
+      }
+      "switch_result"
+        if opened.trusted
+          && c.st.trusted.iter().any(|d| d.id == opened.from && d.fp == opened.from_fp)
+          && !c.st.revoked.contains(&opened.from_fp)
+          && !c.st.pending_revokes.iter().any(|p| p.target_fp == opened.from_fp)
+          && c.st.joined =>
+      {
+        if opened.sent_at.saturating_add(SEEN_TTL_MS) < now || c.st.seen_floor.get(&opened.from).is_some_and(|f| opened.sent_at <= *f) {
+          c.drop_reason = Some("replayed or too old");
+          return None;
+        }
+        let payload_len = serde_json::to_vec(&opened.payload).map_or(usize::MAX, |v| v.len());
+        if c.st.kind_of(&opened.from, &opened.from_fp) != Some("runner") || !opened.id.starts_with("y_") || payload_len > 4096 {
+          c.drop_reason = Some("invalid switch result");
+          return None;
+        }
+        let Ok(res) = serde_json::from_value::<SwitchResultPayload>(opened.payload.clone()) else {
+          c.drop_reason = Some("malformed switch result");
+          return None;
+        };
+        if res.v != 1 || !tmgr_spawn_auth::is_hex_lower(&res.request_id, 32) {
+          c.drop_reason = Some("invalid switch result");
+          return None;
+        }
+        if let Some(pending) = c.pending_switch_reqs.get(&res.request_id) {
+          if pending.runner_id == opened.from && pending.runner_fp == opened.from_fp && pending.session == res.session {
+            if let Some(entry) = c.pending_switch_reqs.remove(&res.request_id) {
+              let _ = entry.tx.try_send(res);
+            }
+          } else {
+            c.drop_reason = Some("switch result from unexpected runner");
+            return None;
+          }
+        }
+      }
       "chat" if sender_trusted && c.st.joined => {
         if !valid_card_wire(&opened.payload) {
           c.drop_reason = Some("invalid one-time secret card");
@@ -1819,7 +1916,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         let json = json!({ "v": 1, "statement": statement, "sig": sig }).to_string();
         ingest_revoke(c, self.cfg.user_id, now, &json, None, &mut BTreeMap::new());
       }
-      "chat" | "receipt" | "secret_cap" | "artifact_res" => {
+      "chat" | "receipt" | "secret_cap" | "artifact_res" | "session_ctrl_res" | "switch_result" => {
         c.drop_reason = Some(if sender_trusted { "this device has not joined" } else { "sender is not a trusted member" });
         return None;
       }
@@ -2295,11 +2392,240 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       Err(format!("{prefix}{}", e.message))
     }
   }
+
+  pub fn session_ctrl_rpc(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, question_id: Option<&str>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
+    let ipc_room = tmgr_ipc::chat::RoomRef {
+      kind: match room.kind {
+        RoomKind::Manager => tmgr_ipc::chat::RoomKind::Manager,
+        RoomKind::Session => tmgr_ipc::chat::RoomKind::Session,
+      },
+      machine: room.machine.clone(),
+      session: room.session.clone(),
+    };
+    let req_id = tmgr_ipc::session_ctrl::new_session_ctrl_req_id();
+    let now = self.now();
+    let req = tmgr_ipc::session_ctrl::SessionCtrlReq {
+      v: tmgr_ipc::session_ctrl::SESSION_CTRL_V,
+      req_id: req_id.clone(),
+      room: ipc_room,
+      op,
+      question_id: question_id.map(str::to_owned),
+      exp_ms: now.saturating_add(15_000),
+    };
+    req.validate()?;
+    let payload = serde_json::to_value(&req).map_err(err)?;
+    if serde_json::to_vec(&payload).map_err(err)?.len() > tmgr_ipc::session_ctrl::MAX_RELAY_PAYLOAD_BYTES {
+      return Err("session control request exceeds relay size limit".into());
+    }
+
+    let (tx, rx) = std::sync::mpsc::sync_channel::<tmgr_ipc::session_ctrl::SessionCtrlRes>(1);
+    let deadline = Instant::now() + self.send_budget;
+
+    struct PendingGuard<'a, T: Transport, K: KeyStore> {
+      engine: &'a RelayEngine<T, K>,
+      req_id: String,
+    }
+    impl<T: Transport, K: KeyStore> Drop for PendingGuard<'_, T, K> {
+      fn drop(&mut self) {
+        self.engine.lock().pending_session_ctrl_reqs.remove(&self.req_id);
+        let (lock, _) = &*self.engine.poll_wake;
+        let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *count = count.saturating_sub(1);
+      }
+    }
+
+    let (msg_id, token, sealed, _guard) = {
+      let mut g = self.lock();
+      let c = &mut *g;
+      if !c.st.joined {
+        return Err("this device is not a trusted member of the chat yet".into());
+      }
+      if c.pending_session_ctrl_reqs.len() >= 32 {
+        return Err("too many session control requests in flight".into());
+      }
+      let runner_id = c.st.bindings.get(&room.machine).cloned().ok_or_else(|| "remote runner is not connected".to_owned())?;
+      let runner = c
+        .st
+        .trusted
+        .iter()
+        .find(|d| d.id == runner_id && !c.st.revoked.contains(&d.fp) && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp) && c.st.kind_of(&d.id, &d.fp) == Some("runner"))
+        .cloned()
+        .ok_or_else(|| "remote runner is not trusted".to_owned())?;
+      let supported = c.st.rooms.get(&room.machine).is_some_and(|stored| stored.from == runner.id && stored.index.session_ctrl);
+      if !supported {
+        return Err("Remote runner does not support remote session controls yet. Update the runner on that machine.".into());
+      }
+      let msg_id = random_msg_id(tmgr_ipc::session_ctrl::RELAY_REQ_KIND).map_err(err)?;
+      let sealed = self.seal_items(c, tmgr_ipc::session_ctrl::RELAY_REQ_KIND, &msg_id, &payload, std::slice::from_ref(&runner))?;
+      let token = Self::token_of(c)?;
+      c.pending_session_ctrl_reqs.insert(req_id.clone(), PendingSessionCtrlReq { runner_id: runner.id, runner_fp: runner.fp, tx });
+      {
+        let (lock, cv) = &*self.poll_wake;
+        let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *count += 1;
+        cv.notify_all();
+      }
+      (msg_id, token, sealed, PendingGuard { engine: self, req_id: req_id.clone() })
+    };
+
+    let posted = self.post_phase(Some(&token), &msg_id, false, &sealed, Some(deadline));
+    {
+      let mut g = self.lock();
+      let c = &mut *g;
+      if !Self::is_identity(c, &token) {
+        return Err("the chat identity changed while sending".into());
+      }
+      Self::settle(c, &sealed.items, &posted.done);
+    }
+    posted.outcome?;
+
+    let res = rx.recv_timeout(Duration::from_secs(15)).map_err(|_| "Timed out waiting for remote runner response".to_owned())?;
+    if res.ok {
+      Ok(res)
+    } else {
+      let e = res.error.ok_or_else(|| "remote session control failed".to_owned())?;
+      Err(e.message)
+    }
+  }
+
+  pub fn switch_models_for(&self, machine: &str, profile: &str) -> Vec<String> {
+    let g = self.lock();
+    self.live_indexes(&g).into_iter().find(|stored| stored.index.machine == machine).and_then(|stored| stored.index.switch_models.get(profile).cloned()).unwrap_or_default()
+  }
+
+  pub fn switch_session(&self, room: &RoomRef, to_profile: &str, to_model: &str) -> Result<String, String> {
+    if room.kind != RoomKind::Session {
+      return Err("select an agent session".into());
+    }
+    let session_id = room.session.as_deref().ok_or_else(|| "missing session id".to_owned())?;
+    if !matches!(to_profile, "claude-code" | "codex" | "opencode" | "agy") {
+      return Err("unknown target agent".into());
+    }
+    if !tmgr_chat_relay::rooms::valid_switch_model(to_model) {
+      return Err("invalid target model".into());
+    }
+
+    let mut req_bytes = [0u8; 16];
+    let mut nonce_bytes = [0u8; 16];
+    getrandom::fill(&mut req_bytes).map_err(|_| "random source unavailable".to_owned())?;
+    getrandom::fill(&mut nonce_bytes).map_err(|_| "random source unavailable".to_owned())?;
+    let request_id: String = req_bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let nonce: String = nonce_bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let now = self.now();
+
+    let (tx, rx) = std::sync::mpsc::sync_channel::<SwitchResultPayload>(1);
+    let deadline = Instant::now() + self.send_budget;
+
+    struct PendingGuard<'a, T: Transport, K: KeyStore> {
+      engine: &'a RelayEngine<T, K>,
+      request_id: String,
+    }
+    impl<T: Transport, K: KeyStore> Drop for PendingGuard<'_, T, K> {
+      fn drop(&mut self) {
+        self.engine.lock().pending_switch_reqs.remove(&self.request_id);
+        let (lock, _) = &*self.engine.poll_wake;
+        let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *count = count.saturating_sub(1);
+      }
+    }
+
+    let (msg_id, token, sealed, _guard) = {
+      let mut g = self.lock();
+      let c = &mut *g;
+      if !c.st.joined {
+        return Err("this device is not a trusted member of the chat yet".into());
+      }
+      if c.pending_switch_reqs.len() >= 16 {
+        return Err("too many switch requests in flight".into());
+      }
+      let (_, keys) = Self::own(c)?;
+      let runner_id = c.st.bindings.get(&room.machine).cloned().ok_or_else(|| "remote runner is not connected".to_owned())?;
+      let runner = c
+        .st
+        .trusted
+        .iter()
+        .find(|d| d.id == runner_id && !c.st.revoked.contains(&d.fp) && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp) && c.st.kind_of(&d.id, &d.fp) == Some("runner"))
+        .cloned()
+        .ok_or_else(|| "remote runner is not trusted".to_owned())?;
+      let stored = c.st.rooms.get(&room.machine).filter(|s| s.from == runner.id).ok_or_else(|| "remote runner rooms are unavailable".to_owned())?;
+      let ir = stored.index.rooms.iter().find(|r| r.room == *room).ok_or_else(|| "remote session not found; refresh rooms".to_owned())?;
+      if !ir.switch_available {
+        return Err("This remote session does not support agent switching.".into());
+      }
+      let from_profile = ir.agent.clone().ok_or_else(|| "remote session agent is unknown".to_owned())?;
+      let from_model = ir.model.clone().unwrap_or_else(|| "default".to_owned());
+      let allowed_models = stored.index.switch_models.get(to_profile).ok_or_else(|| "Target agent is not available on the remote runner.".to_owned())?;
+      if !allowed_models.iter().any(|m| m == to_model) {
+        return Err("Target model is not available on the remote runner.".to_owned());
+      }
+      let mut signed = tmgr_spawn_auth::SignedSwitch {
+        v: 1,
+        user_id: self.cfg.user_id.to_string(),
+        device_fp: keys.fingerprint(),
+        runner_id: room.machine.clone(),
+        runner_fp: runner.fp.clone(),
+        request_id: request_id.clone(),
+        session: session_id.to_owned(),
+        from_profile,
+        from_model,
+        to_profile: to_profile.to_owned(),
+        to_model: to_model.to_owned(),
+        nonce,
+        ts_ms: now,
+        exp_ms: now.saturating_add(tmgr_spawn_auth::MAX_SWITCH_TTL_MS),
+        alg: "es256".to_owned(),
+        sig: String::new(),
+      };
+      let to_sign = tmgr_spawn_auth::switch_signed_string(&signed);
+      signed.sig = tmgr_phone::sign(keys.sign_secret(), &to_sign).map_err(|_| "Could not sign switch request".to_owned())?;
+      let payload = serde_json::to_value(&signed).map_err(err)?;
+      let msg_id = random_msg_id("switchok").map_err(err)?;
+      let sealed = self.seal_items(c, "switchok", &msg_id, &payload, std::slice::from_ref(&runner))?;
+      let token = Self::token_of(c)?;
+      c.pending_switch_reqs.insert(request_id.clone(), PendingSwitchReq { runner_id: runner.id, runner_fp: runner.fp, session: session_id.to_owned(), tx });
+      {
+        let (lock, cv) = &*self.poll_wake;
+        let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *count += 1;
+        cv.notify_all();
+      }
+      (msg_id, token, sealed, PendingGuard { engine: self, request_id: request_id.clone() })
+    };
+
+    let posted = self.post_phase(Some(&token), &msg_id, false, &sealed, Some(deadline));
+    {
+      let mut g = self.lock();
+      let c = &mut *g;
+      if !Self::is_identity(c, &token) {
+        return Err("the chat identity changed while sending".into());
+      }
+      Self::settle(c, &sealed.items, &posted.done);
+    }
+    posted.outcome?;
+
+    let res = rx.recv_timeout(Duration::from_secs(30)).map_err(|_| "Timed out waiting for remote runner switch response".to_owned())?;
+    match res.state.as_str() {
+      "ok" => {
+        let next = res.new_session.filter(|s| !s.trim().is_empty() && s != session_id).ok_or_else(|| "remote runner returned an invalid successor session id".to_owned())?;
+        Ok(next)
+      }
+      _ => Err(res.reason.filter(|s| !s.is_empty()).unwrap_or_else(|| format!("remote switch failed ({})", res.state))),
+    }
+  }
 }
 
 impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
   fn artifact_rpc(&self, room: &RoomRef, op: tmgr_ipc::artifacts::ArtifactRpcOp, args: serde_json::Value) -> Result<serde_json::Value, String> {
     RelayEngine::artifact_rpc(self, room, op, args)
+  }
+  fn session_ctrl_rpc(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, question_id: Option<&str>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
+    RelayEngine::session_ctrl_rpc(self, room, op, question_id)
+  }
+  fn switch_session(&self, room: &RoomRef, to_profile: &str, to_model: &str) -> Result<String, String> {
+    RelayEngine::switch_session(self, room, to_profile, to_model)
+  }
+  fn switch_models_for(&self, machine: &str, profile: &str) -> Vec<String> {
+    RelayEngine::switch_models_for(self, machine, profile)
   }
   fn has_pending_artifact_reqs(&self) -> bool {
     RelayEngine::has_pending_artifact_reqs(self)
@@ -2351,13 +2677,17 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         terminal_draft: None,
         questions: Vec::new(),
         artifact_count: None,
+        switch_available: false,
+        can_stop: false,
+        can_dismiss_questions: false,
       });
     }
     let mut index_ts: Vec<(RoomRef, u64)> = Vec::new();
-    for ir in self.live_indexes(&g).into_iter().flat_map(|r| r.index.rooms.iter()).filter(|ir| self.owns(&ir.room)) {
+    for (session_ctrl, ir) in self.live_indexes(&g).into_iter().flat_map(|r| r.index.rooms.iter().map(move |ir| (r.index.session_ctrl, ir))).filter(|(_, ir)| self.owns(&ir.room)) {
       if let Some(ts) = ir.last_ts {
         index_ts.push((ir.room.clone(), ts));
       }
+      let can_stop = ir.room.kind == RoomKind::Session && session_ctrl;
       match rooms.iter_mut().find(|r| r.room == ir.room) {
         Some(r) => {
           r.title = ir.title.clone();
@@ -2371,6 +2701,9 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           r.terminal_draft = ir.terminal_draft.clone();
           r.questions = ir.questions.clone();
           r.artifact_count = ir.artifact_count;
+          r.switch_available = ir.switch_available;
+          r.can_stop = can_stop;
+          r.can_dismiss_questions = session_ctrl;
         }
         None => rooms.push(RoomInfo {
           room: ir.room.clone(),
@@ -2389,6 +2722,9 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           terminal_draft: ir.terminal_draft.clone(),
           questions: ir.questions.clone(),
           artifact_count: ir.artifact_count,
+          switch_available: ir.switch_available,
+          can_stop,
+          can_dismiss_questions: session_ctrl,
         }),
       }
     }

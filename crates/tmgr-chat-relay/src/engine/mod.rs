@@ -29,8 +29,8 @@ use tmgr_phone::Error;
 
 pub use ports::{
     ActivitySubSink, ArtifactReqSink, ArtifactResSink, ChatSink, KeyStore, MemKeyStore,
-    PermitOkSink, PollSink, ReceiptSink, RoomsSink, RpcSink, Slot, SpawnKeySink, SpawnOkSink,
-    SwitchOkSink, Transport,
+    PermitOkSink, PollSink, ReceiptSink, RoomsSink, RpcSink, SessionCtrlReqSink,
+    SessionCtrlResSink, Slot, SpawnKeySink, SpawnOkSink, SwitchOkSink, Transport,
 };
 pub use trust_state::{
     DeviceState, PendingJoin, PendingRevoke, SeqGap, TrustAlert, TrustDevice, TrustState,
@@ -949,6 +949,8 @@ pub struct RelayEngine<T: Transport, K: KeyStore, S: ChatSink> {
     receipt: Option<Arc<dyn ReceiptSink>>,
     artifact_req: Option<Arc<dyn ArtifactReqSink>>,
     artifact_res: Option<Arc<dyn ArtifactResSink>>,
+    session_ctrl_req: Option<Arc<dyn SessionCtrlReqSink>>,
+    session_ctrl_res: Option<Arc<dyn SessionCtrlResSink>>,
     core: Mutex<Core>,
 }
 
@@ -998,6 +1000,8 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             receipt: None,
             artifact_req: None,
             artifact_res: None,
+            session_ctrl_req: None,
+            session_ctrl_res: None,
             core: Mutex::new(core),
         })
     }
@@ -1068,6 +1072,16 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
 
     pub fn with_artifact_res_sink(mut self, sink: Arc<dyn ArtifactResSink>) -> Self {
         self.artifact_res = Some(sink);
+        self
+    }
+
+    pub fn with_session_ctrl_req_sink(mut self, sink: Arc<dyn SessionCtrlReqSink>) -> Self {
+        self.session_ctrl_req = Some(sink);
+        self
+    }
+
+    pub fn with_session_ctrl_res_sink(mut self, sink: Arc<dyn SessionCtrlResSink>) -> Self {
+        self.session_ctrl_res = Some(sink);
         self
     }
 
@@ -1762,6 +1776,135 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             trim_seen(&mut c.st.seen, MAX_SEEN, &mut c.st.seen_floor);
             return Ok(None);
         }
+        if opened.kind == tmgr_ipc::session_ctrl::RELAY_REQ_KIND {
+            let sender_kind_ok = matches!(
+                sender_kind(c, &opened.from, &opened.from_fp),
+                Some("desktop" | "mobile" | "terminal")
+            );
+            if !opened.trusted
+                || !c.st.joined
+                || self.kind != "runner"
+                || !c
+                    .st
+                    .trusted
+                    .iter()
+                    .any(|d| d.id == opened.from && d.fp == opened.from_fp)
+                || c.st.revoked.contains(&opened.from_fp)
+                || c.st
+                    .pending_revokes
+                    .iter()
+                    .any(|p| p.target_fp == opened.from_fp)
+                || !sender_kind_ok
+                || !opened.id.starts_with("c_")
+            {
+                c.drop_reason = Some("session control request from an unauthorized sender");
+                return Ok(None);
+            }
+            if opened.sent_at.saturating_add(SEEN_TTL_MS) < now
+                || c.st
+                    .seen_floor
+                    .get(&opened.from)
+                    .is_some_and(|f| opened.sent_at <= *f)
+            {
+                c.drop_reason = Some("replayed or too old");
+                return Ok(None);
+            }
+            if c.st
+                .seen
+                .iter()
+                .any(|s| s.from == opened.from && s.id == opened.id)
+            {
+                return Ok(None);
+            }
+            let payload_len = serde_json::to_vec(&opened.payload).map_or(usize::MAX, |v| v.len());
+            if payload_len > tmgr_ipc::session_ctrl::MAX_RELAY_PAYLOAD_BYTES
+                || opened.payload.get("v").and_then(Value::as_u64) != Some(1)
+            {
+                c.drop_reason = Some("malformed or oversized session control request");
+                return Ok(None);
+            }
+            if let Some(sink) = &self.session_ctrl_req {
+                sink.deliver_session_ctrl_req(
+                    &opened.from,
+                    &opened.from_fp,
+                    &opened.id,
+                    opened.payload,
+                );
+            }
+            c.unsaved = true;
+            c.st.seen.push(Seen {
+                from: opened.from,
+                id: opened.id,
+                at: opened.sent_at,
+            });
+            c.st.seen
+                .retain(|s| s.at.saturating_add(SEEN_TTL_MS) >= now);
+            trim_seen(&mut c.st.seen, MAX_SEEN, &mut c.st.seen_floor);
+            return Ok(None);
+        }
+        if opened.kind == tmgr_ipc::session_ctrl::RELAY_RES_KIND {
+            let sender_kind_ok = sender_kind(c, &opened.from, &opened.from_fp) == Some("runner");
+            if !opened.trusted
+                || !c.st.joined
+                || self.kind == "runner"
+                || !c
+                    .st
+                    .trusted
+                    .iter()
+                    .any(|d| d.id == opened.from && d.fp == opened.from_fp)
+                || c.st.revoked.contains(&opened.from_fp)
+                || c.st
+                    .pending_revokes
+                    .iter()
+                    .any(|p| p.target_fp == opened.from_fp)
+                || !sender_kind_ok
+                || !opened.id.starts_with("d_")
+            {
+                c.drop_reason = Some("session control response from an unauthorized sender");
+                return Ok(None);
+            }
+            if opened.sent_at.saturating_add(SEEN_TTL_MS) < now
+                || c.st
+                    .seen_floor
+                    .get(&opened.from)
+                    .is_some_and(|f| opened.sent_at <= *f)
+            {
+                c.drop_reason = Some("replayed or too old");
+                return Ok(None);
+            }
+            if c.st
+                .seen
+                .iter()
+                .any(|s| s.from == opened.from && s.id == opened.id)
+            {
+                return Ok(None);
+            }
+            let payload_len = serde_json::to_vec(&opened.payload).map_or(usize::MAX, |v| v.len());
+            if payload_len > tmgr_ipc::session_ctrl::MAX_RELAY_PAYLOAD_BYTES
+                || opened.payload.get("v").and_then(Value::as_u64) != Some(1)
+            {
+                c.drop_reason = Some("malformed or oversized session control response");
+                return Ok(None);
+            }
+            if let Some(sink) = &self.session_ctrl_res {
+                sink.deliver_session_ctrl_res(
+                    &opened.from,
+                    &opened.from_fp,
+                    &opened.id,
+                    opened.payload,
+                );
+            }
+            c.unsaved = true;
+            c.st.seen.push(Seen {
+                from: opened.from,
+                id: opened.id,
+                at: opened.sent_at,
+            });
+            c.st.seen
+                .retain(|s| s.at.saturating_add(SEEN_TTL_MS) >= now);
+            trim_seen(&mut c.st.seen, MAX_SEEN, &mut c.st.seen_floor);
+            return Ok(None);
+        }
         let Some(mut chat) = self.handle(c, &opened, now) else {
             return Ok(None);
         };
@@ -2050,7 +2193,7 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
                     || dev.fp != opened.from_fp
                     || c.st.revoked.contains(&dev.fp)
                     || c.st.pending_revokes.iter().any(|p| p.target_fp == dev.fp)
-                    || c.st.kind_of(&dev.id, &dev.fp) != Some("mobile")
+                    || !matches!(c.st.kind_of(&dev.id, &dev.fp), Some("mobile" | "desktop"))
                 {
                     return None;
                 }
@@ -2555,10 +2698,14 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
         }
         let targets: Vec<Dev> = Self::owner_targets(c, &id.device_id, Some(&[device.to_owned()]))
             .into_iter()
-            .filter(|d| d.fp == fp && c.st.kind_of(&d.id, &d.fp) == Some("mobile"))
+            .filter(|d| {
+                d.fp == fp
+                    && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp)
+                    && matches!(c.st.kind_of(&d.id, &d.fp), Some("mobile" | "desktop"))
+            })
             .collect();
         if targets.len() != 1 {
-            return Err("the requesting mobile device is not trusted".into());
+            return Err("the requesting owner device is not trusted".into());
         }
         self.seal_and_post(c, "switch_result", &msg_id, payload, &targets, false)?;
         self.save_now(c)
@@ -2645,6 +2792,104 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
         self.seal_and_post(
             c,
             tmgr_ipc::artifacts::RELAY_RES_KIND,
+            &msg_id,
+            payload,
+            &targets,
+            false,
+        )?;
+        self.save_now(c)
+    }
+
+    /// Send an E2E session control RPC request from an owner device to a pinned runner `(device, fp)`.
+    pub fn send_session_ctrl_req(
+        &self,
+        runner_device: &str,
+        runner_fp: &str,
+        payload: &Value,
+    ) -> Result<(), String> {
+        if self.kind == "runner" {
+            return Err("runners do not send session control requests".into());
+        }
+        if serde_json::to_vec(payload).map_err(err)?.len()
+            > tmgr_ipc::session_ctrl::MAX_RELAY_PAYLOAD_BYTES
+        {
+            return Err("session control request exceeds relay size limit".into());
+        }
+        let msg_id = random_msg_id(tmgr_ipc::session_ctrl::RELAY_REQ_KIND).map_err(err)?;
+        let mut g = self.lock();
+        let c = &mut *g;
+        self.ensure_registered(c)?;
+        let (id, _) = Self::own(c)?;
+        if !c.st.joined || !c.st.trusted.iter().any(|d| d.id == id.device_id) {
+            return Err("this device is not a trusted member of the chat yet".into());
+        }
+        let targets: Vec<Dev> =
+            c.st.trusted
+                .iter()
+                .filter(|d| {
+                    d.id == runner_device
+                        && d.fp == runner_fp
+                        && d.id != id.device_id
+                        && !c.st.revoked.contains(&d.fp)
+                        && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp)
+                        && c.st.kind_of(&d.id, &d.fp) == Some("runner")
+                })
+                .cloned()
+                .collect();
+        if targets.len() != 1 {
+            return Err("the target runner device is not trusted".into());
+        }
+        self.seal_and_post(
+            c,
+            tmgr_ipc::session_ctrl::RELAY_REQ_KIND,
+            &msg_id,
+            payload,
+            &targets,
+            false,
+        )?;
+        self.save_now(c)
+    }
+
+    /// Send an E2E session control RPC response from a runner back to the exact requesting owner `(device, fp)`.
+    pub fn send_session_ctrl_res(
+        &self,
+        device: &str,
+        fp: &str,
+        payload: &Value,
+    ) -> Result<(), String> {
+        if self.kind != "runner" {
+            return Err("only a runner can send session control responses".into());
+        }
+        if serde_json::to_vec(payload).map_err(err)?.len()
+            > tmgr_ipc::session_ctrl::MAX_RELAY_PAYLOAD_BYTES
+        {
+            return Err("session control response exceeds relay size limit".into());
+        }
+        let msg_id = random_msg_id(tmgr_ipc::session_ctrl::RELAY_RES_KIND).map_err(err)?;
+        let mut g = self.lock();
+        let c = &mut *g;
+        self.ensure_registered(c)?;
+        let (id, _) = Self::own(c)?;
+        if !c.st.joined || !c.st.trusted.iter().any(|d| d.id == id.device_id) {
+            return Err("this device is not a trusted member of the chat yet".into());
+        }
+        let targets: Vec<Dev> = Self::owner_targets(c, &id.device_id, Some(&[device.to_owned()]))
+            .into_iter()
+            .filter(|d| {
+                d.fp == fp
+                    && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp)
+                    && matches!(
+                        c.st.kind_of(&d.id, &d.fp),
+                        Some("desktop" | "mobile" | "terminal")
+                    )
+            })
+            .collect();
+        if targets.len() != 1 {
+            return Err("the requesting owner device is not trusted".into());
+        }
+        self.seal_and_post(
+            c,
+            tmgr_ipc::session_ctrl::RELAY_RES_KIND,
             &msg_id,
             payload,
             &targets,
