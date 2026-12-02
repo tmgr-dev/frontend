@@ -152,6 +152,28 @@ describe('formatSpokenLists', () => {
 	});
 });
 
+describe('ordinary sentences stay untouched', () => {
+	it.each([
+		'В таблице появилась новая строка.',
+		'Файл должен заканчиваться на newline.',
+		'Add a new line.',
+		'Выводи каждый пункт с новой строки',
+		'Смотри, не сделай хуже',
+		'Задача не сложная, не сделай её слишком сложной',
+		'Tell them no, wait until the review is done',
+		'I am sorry I mean it',
+		'Для этой задачи нет точнее инструмента, чем профайлер',
+	])('%j', (text) => {
+		expect(
+			postProcessDictation(text, {
+				selfCorrection: true,
+				smartFormat: true,
+				dictionary: [],
+			}),
+		).toBe(text);
+	});
+});
+
 describe('expandSpokenNewlines', () => {
 	it('replaces Russian newline phrases and swallows surrounding punctuation', () => {
 		expect(expandSpokenNewlines('первая строка, новая строка, вторая')).toBe(
@@ -298,7 +320,7 @@ describe('postProcessDictation', () => {
 
 	it('applies self-correction, lists, newlines and dictionary in order', () => {
 		const out = postProcessDictation(
-			'Итог: первое, тмгр, второе, деплой, третье, тест новая строка',
+			'Итог: первое, тмгр, второе, деплой, третье, тест, новая строка',
 			{
 				selfCorrection: true,
 				smartFormat: true,

@@ -17,13 +17,13 @@ const CORRECTION_MARKER = new RegExp(
 	'(?<![\\p{L}\\p{N}])(?:' +
 		[
 			word('ой[\\s,]+нет'),
-			word('нет[\\s,]+точнее'),
+			`(?<=^|[,.…—–-]\\s*)${word('нет[\\s,]+точнее')}`,
 			`(?<=[,.…—–-]\\s*)${word('точнее')}`,
-			'(?<=[,.…—–-]\\s*)(?:нет|не)(?=[\\s,]+сделай(?![\\p{L}\\p{N}]))',
+			'(?<=[,.…—–-]\\s*)нет(?=[\\s,]+сделай(?![\\p{L}\\p{N}]))',
 			`(?<=[,.…—–-]\\s*)${word('вернее')}`,
 			word('scratch\\s+that'),
-			`(?:(?<=[,.…—–-]\\s*)no,?\\s+wait|no,\\s+wait)(?![\\p{L}\\p{N}])`,
-			word('sorry,?\\s+I\\s+mean'),
+			'(?<=^|[,.…—–-]\\s*)no,?\\s+wait(?=\\s*[,.…—–-])',
+			`(?<=^|[,.…—–-]\\s*)${word('sorry,?\\s+I\\s+mean')}`,
 		].join('|') +
 		')',
 	'iu',
@@ -260,13 +260,9 @@ export const expandSpokenNewlines = (text: string): string =>
 			const trailing = match.slice(phraseEnd);
 			const before = text.slice(0, offset);
 			const after = text.slice(offset + match.length);
-			const latin = /[a-z]/i.test(match);
-			const edge = !latin && (before.trim() === '' || after.trim() === '');
-			const bounded =
-				edge ||
-				PUNCT.test(leading) ||
-				/[,.;:!?…]\s*$/.test(before) ||
-				PUNCT.test(trailing);
+			const leftComma = /[,;:]/.test(leading) || /[,;:]\s*$/.test(before);
+			const leftPunct = PUNCT.test(leading) || /[.!?…]\s*$/.test(before);
+			const bounded = leftComma || (leftPunct && PUNCT.test(trailing));
 			if (!bounded) return match;
 			return paragraph ? '\n\n' : '\n';
 		},
