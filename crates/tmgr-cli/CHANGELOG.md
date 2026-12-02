@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.219
+
+- Runner (`TM-1205`): add a short `tmgr artifact` hint to every `claude-code` (`--append-system-prompt`) and `codex` (`-c developer_instructions=...`) session the runner starts, so agents know the command exists without any CLAUDE.md or AGENTS.md edit. `agy`, `cursor-agent`, `opencode` and `aider` have no verified inline instruction channel and are skipped. Turn it off with `tmgr config set attach.artifact_hint false` (default `true`). Restart the runner to apply.
+
 ## 1.0.218
 
 - Outbox v1 (`TM-1195`): add `tmgr outbox add | list | done | snooze | restore` CLI subcommands and `propose_reply` MCP tool backed by the atomic local Outbox store (`0700`/`0600` with `flock` and deep-link scheme validation), notifying running Desktop instances via `outbox.sock`.
