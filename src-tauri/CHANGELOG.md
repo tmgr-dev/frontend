@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.238 — 2026-12-02
+
+- Manager chat: add versioned **Artifacts** end-to-end across local and E2E-encrypted remote runners — new `Artifacts` right-panel tab with count badge and `+ New artifact`, full Artifact viewer/editor modal with Markdown/code rendering, optimistic-locking Edit & Save, line Diff, version history (`v1..vN`) with non-destructive Rollback, Quote / Ask agent composer insertion, and clickable artifact-update cards in the chat feed (#11552).
+
 ## 0.9.237 — 2026-12-02
 
 - Manager chat: wire `+ New session` end-to-end for local and remote machines with all six built-in agents (`claude-code`, `codex`, `opencode`, `agy`, `cursor-agent`, `aider`), custom local profiles, model selector, `Rewind`, and signed remote approval cards for `Approvals` / `No sandbox` / `Bypass` (#11551).
