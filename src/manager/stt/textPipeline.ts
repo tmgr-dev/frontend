@@ -19,10 +19,10 @@ const CORRECTION_MARKER = new RegExp(
 			word('ой[\\s,]+нет'),
 			word('нет[\\s,]+точнее'),
 			`(?<=[,.…—–-]\\s*)${word('точнее')}`,
-			'(?:нет|не)(?=[\\s,]+сделай(?![\\p{L}\\p{N}]))',
+			'(?<=[,.…—–-]\\s*)(?:нет|не)(?=[\\s,]+сделай(?![\\p{L}\\p{N}]))',
 			`(?<=[,.…—–-]\\s*)${word('вернее')}`,
 			word('scratch\\s+that'),
-			`(?:(?<=[,.…—–-]\\s*)|(?=\\s*[,.…—–-]))${word('no\\s+wait')}`,
+			`(?:(?<=[,.…—–-]\\s*)no,?\\s+wait|no,\\s+wait)(?![\\p{L}\\p{N}])`,
 			word('sorry,?\\s+I\\s+mean'),
 		].join('|') +
 		')',
@@ -83,22 +83,39 @@ const joinHead = (head: string, tail: string): string =>
 const capitalize = (text: string): string =>
 	text.charAt(0).toUpperCase() + text.slice(1);
 
-const correctOnce = (text: string): string => {
-	const marker = CORRECTION_MARKER.exec(text);
-	if (!marker) return text;
+const BARE_MARKER = /^(?:точнее|вернее)$/iu;
+
+interface CorrectionStep {
+	text: string;
+	skipTo: number | null;
+}
+
+const correctOnce = (text: string, from: number): CorrectionStep | null => {
+	const re = new RegExp(CORRECTION_MARKER.source, 'giu');
+	re.lastIndex = from;
+	const marker = re.exec(text);
+	if (!marker) return null;
+	const bare = BARE_MARKER.test(marker[0]);
+	const skip: CorrectionStep = {
+		text,
+		skipTo: marker.index + marker[0].length,
+	};
 	const rawBefore = text.slice(0, marker.index);
 	const after = text
 		.slice(marker.index + marker[0].length)
 		.replace(LEADING_SEPARATORS, '');
 	const before = rawBefore.replace(TRAILING_SEPARATORS, '');
-	if (!after) return before;
-	if (!before) return after;
+	if (!after) return bare ? skip : { text: before, skipTo: null };
+	if (!before) return { text: after, skipTo: null };
 
 	const preposition = after.match(LEADING_PREPOSITION)?.[0];
 	if (preposition) {
 		const index = lastWordIndex(before, preposition);
 		if (index >= 0) {
-			return joinHead(before.slice(0, index).trimEnd(), after);
+			return {
+				text: joinHead(before.slice(0, index).trimEnd(), after),
+				skipTo: null,
+			};
 		}
 	}
 
@@ -106,26 +123,38 @@ const correctOnce = (text: string): string => {
 	if (leadingWord) {
 		const index = lastWordIndex(before, leadingWord);
 		if (index >= 0) {
-			return joinHead(before.slice(0, index).trimEnd(), after);
+			return {
+				text: joinHead(before.slice(0, index).trimEnd(), after),
+				skipTo: null,
+			};
 		}
 	}
 
+	if (bare) return skip;
 	const sentenceEnd = before.search(SENTENCE_END);
-	if (sentenceEnd < 0) return after;
+	if (sentenceEnd < 0) return { text: after, skipTo: null };
 	const head = before.slice(0, sentenceEnd + 1);
-	return joinHead(head, capitalize(after));
+	return { text: joinHead(head, capitalize(after)), skipTo: null };
 };
 
 export const startsWithCorrectionMarker = (text: string): boolean => {
-	const marker = CORRECTION_MARKER.exec(text);
-	return marker !== null && text.slice(0, marker.index).trim() === '';
+	const marker = CORRECTION_MARKER.exec(`, ${text}`);
+	return marker !== null && marker.index <= 2;
 };
 
 export const applySelfCorrection = (text: string): string => {
 	let out = text;
 	let corrected = false;
-	while (CORRECTION_MARKER.test(out)) {
-		out = correctOnce(out);
+	let from = 0;
+	for (let guard = 0; guard < 20; guard += 1) {
+		const step = correctOnce(out, from);
+		if (!step) break;
+		if (step.skipTo !== null) {
+			from = step.skipTo;
+			continue;
+		}
+		out = step.text;
+		from = 0;
 		corrected = true;
 	}
 	if (!corrected) return text;
@@ -191,6 +220,8 @@ const ordinalNumber = (match: RegExpMatchArray): number => {
 export const formatSpokenLists = (text: string): string => {
 	const markers = [...text.matchAll(ORDINAL_MARKER)];
 	if (markers.length < 2) return text;
+	const onlyEnglish = markers.every((match) => /^[a-z]/i.test(match[0]));
+	if (onlyEnglish && markers.length < 3) return text;
 	const numbers = markers.map(ordinalNumber);
 	if (numbers.some((number, i) => number !== i + 1)) return text;
 
@@ -214,9 +245,31 @@ const NEWLINE_PHRASE = new RegExp(
 	'giu',
 );
 
+const PUNCT = /[,.;:!?…]/;
+
 export const expandSpokenNewlines = (text: string): string =>
-	text.replace(NEWLINE_PHRASE, (_match, paragraph?: string) =>
-		paragraph ? '\n\n' : '\n',
+	text.replace(
+		NEWLINE_PHRASE,
+		(match: string, paragraph: string | undefined, offset: number) => {
+			const phraseStart = match.search(/\p{L}/u);
+			let phraseEnd = match.length;
+			while (phraseEnd > phraseStart && !/\p{L}/u.test(match[phraseEnd - 1])) {
+				phraseEnd -= 1;
+			}
+			const leading = match.slice(0, phraseStart);
+			const trailing = match.slice(phraseEnd);
+			const before = text.slice(0, offset);
+			const after = text.slice(offset + match.length);
+			const latin = /[a-z]/i.test(match);
+			const edge = !latin && (before.trim() === '' || after.trim() === '');
+			const bounded =
+				edge ||
+				PUNCT.test(leading) ||
+				/[,.;:!?…]\s*$/.test(before) ||
+				PUNCT.test(trailing);
+			if (!bounded) return match;
+			return paragraph ? '\n\n' : '\n';
+		},
 	);
 
 const DICTIONARY_SEPARATOR = /=>|->|→|\t/;

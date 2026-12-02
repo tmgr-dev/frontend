@@ -57,3 +57,10 @@ export const insertAtCaret = (
 	const head = before + sepBefore + piece;
 	return { text: head + sepAfter + after, caret: head.length };
 };
+
+export const splitLastSentence = (
+	draft: string,
+): { head: string; tail: string } => {
+	const m = /^([\s\S]*[.!?…\n]\s*)([^\n]*)$/.exec(draft);
+	return m ? { head: m[1], tail: m[2] } : { head: '', tail: draft };
+};

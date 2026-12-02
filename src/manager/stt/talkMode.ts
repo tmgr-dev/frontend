@@ -17,7 +17,7 @@ import {
 	stripMarkdown,
 	type CopyCandidate,
 } from './copyTargets';
-import { insertAfterWord, insertAtCaret } from './draftEdit';
+import { insertAfterWord, insertAtCaret, splitLastSentence } from './draftEdit';
 import { playTalkCue } from './talkCue';
 import { talkV4 } from './talkV4Settings';
 import {
@@ -672,9 +672,12 @@ const createTalkModeController = () => {
 		}, SENT_BADGE_MS);
 	};
 
-	const prepareDictation = (text: string): string =>
+	const prepareDictation = (
+		text: string,
+		selfCorrection = talkV4.settings.selfCorrection,
+	): string =>
 		postProcessDictation(text, {
-			selfCorrection: talkV4.settings.selfCorrection,
+			selfCorrection,
 			smartFormat: talkV4.settings.smartFormat,
 			dictionary: parseDictionary(talkV4.settings.dictionary),
 		});
@@ -687,12 +690,13 @@ const createTalkModeController = () => {
 		) {
 			const cur = host.getDraftText();
 			if (cur.trim() && activeCaret(cur) === null) {
-				const joined = `${cur} ${text}`;
+				const { head, tail } = splitLastSentence(cur);
+				const joined = `${tail}, ${text}`;
 				const corrected = applySelfCorrection(joined);
 				if (corrected !== joined.trim()) {
 					undoStack.push(cur);
 					if (undoStack.length > 20) undoStack.shift();
-					host.setDraftText(corrected);
+					host.setDraftText(head + prepareDictation(corrected, false));
 					return;
 				}
 			}
@@ -1481,6 +1485,9 @@ const createTalkModeController = () => {
 
 	const stop = (): void => {
 		sessionGen += 1;
+		if (noticeTimer) clearTimeout(noticeTimer);
+		noticeTimer = null;
+		state.notice = '';
 		roomGen += 1;
 		standbyGen += 1;
 		pttPressToken += 1;

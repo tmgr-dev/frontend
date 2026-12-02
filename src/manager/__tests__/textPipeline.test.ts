@@ -77,8 +77,24 @@ describe('applySelfCorrection', () => {
 		).toBe('Открой файл. Сделай Васе');
 	});
 
-	it('drops the whole clause when the correction shares no word with it', () => {
-		expect(applySelfCorrection('отправь отчёт, точнее новость')).toBe(
+	it('keeps text when a bare точнее has no anchor', () => {
+		const text = 'отправь отчёт, точнее новость';
+		expect(applySelfCorrection(text)).toBe(text);
+	});
+
+	it('does not treat an ordinary нет, сделай as a correction', () => {
+		for (const text of [
+			'если тестов нет, сделай их',
+			'Проверь тесты. Если нет, сделай их',
+			'сделай быстрее, точнее, аккуратнее',
+			'он, вернее всего, придёт',
+		]) {
+			expect(applySelfCorrection(text)).toBe(text);
+		}
+	});
+
+	it('drops the whole clause for a strong marker with no shared word', () => {
+		expect(applySelfCorrection('отправь отчёт, ой нет, новость')).toBe(
 			'новость',
 		);
 	});
@@ -96,9 +112,11 @@ describe('formatSpokenLists', () => {
 	});
 
 	it('handles English ordinals', () => {
-		expect(formatSpokenLists('first, fix tests, second, ship it')).toBe(
-			'1. fix tests\n2. ship it',
-		);
+		expect(
+			formatSpokenLists('first, fix tests, second, ship it, third, relax'),
+		).toBe('1. fix tests\n2. ship it\n3. relax');
+		const unit = 'First, wait a second and retry';
+		expect(formatSpokenLists(unit)).toBe(unit);
 	});
 
 	it('strips a leading "и" from list items', () => {
@@ -139,22 +157,32 @@ describe('expandSpokenNewlines', () => {
 		expect(expandSpokenNewlines('первая строка, новая строка, вторая')).toBe(
 			'первая строка\nвторая',
 		);
-		expect(expandSpokenNewlines('текст перенос строки далее')).toBe(
+		expect(expandSpokenNewlines('текст, перенос строки, далее')).toBe(
 			'текст\nдалее',
 		);
-		expect(expandSpokenNewlines('текст с новой строки далее')).toBe(
+		expect(expandSpokenNewlines('текст, с новой строки, далее')).toBe(
 			'текст\nдалее',
 		);
 	});
 
+	it('leaves the phrase alone inside ordinary prose', () => {
+		for (const text of [
+			'убери перенос строки в конце',
+			'strip the trailing newline',
+			'добавь new line после слова',
+		]) {
+			expect(expandSpokenNewlines(text)).toBe(text);
+		}
+	});
+
 	it('replaces English newline phrases', () => {
-		expect(expandSpokenNewlines('one new line two newline three')).toBe(
+		expect(expandSpokenNewlines('one, new line, two, newline, three')).toBe(
 			'one\ntwo\nthree',
 		);
 	});
 
 	it('maps paragraph phrases to a blank line', () => {
-		expect(expandSpokenNewlines('one новый абзац two')).toBe('one\n\ntwo');
+		expect(expandSpokenNewlines('one, новый абзац, two')).toBe('one\n\ntwo');
 		expect(expandSpokenNewlines('one. new paragraph. two')).toBe('one\n\ntwo');
 	});
 
@@ -282,12 +310,12 @@ describe('postProcessDictation', () => {
 
 	it('lets a dictionary entry override a marker word', () => {
 		expect(
-			postProcessDictation('a, точнее b', {
+			postProcessDictation('a, точнее a b', {
 				selfCorrection: true,
 				smartFormat: false,
 				dictionary: [{ said: 'b', insert: 'B!' }],
 			}),
-		).toBe('B!');
+		).toBe('a B!');
 	});
 
 	it('trims the result', () => {

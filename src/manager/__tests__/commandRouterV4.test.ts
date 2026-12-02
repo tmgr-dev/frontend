@@ -40,7 +40,7 @@ const positive: Array<[string, VoiceCommand]> = [
 		{ kind: 'insert-after-word', word: 'deploy', text: 'the fix' },
 	],
 	[
-		'after API insert Redis',
+		'after the word API insert Redis',
 		{ kind: 'insert-after-word', word: 'API', text: 'Redis' },
 	],
 	[
@@ -125,6 +125,7 @@ const negative: string[] = [
 	'я вставлю код после слова',
 	'после слова',
 	'after lunch we insert the spec',
+	'After lunch insert the notes',
 	'ответь мне на сообщение',
 	'я хочу в начало документа добавить заголовок',
 	'надо дописать в конец файла',
@@ -146,7 +147,7 @@ describe('commandRouter v4 ordinary dictation stays dictate', () => {
 describe('commandRouter v4 insert-after-word text normalization', () => {
 	it('normalizes tech terms in the inserted text when enabled', () => {
 		expect(
-			routeVoiceInput('after API insert react router', {
+			routeVoiceInput('after the word API insert react router', {
 				...opts,
 				techNormalize: true,
 			}),
@@ -159,7 +160,7 @@ describe('commandRouter v4 insert-after-word text normalization', () => {
 
 	it('keeps inserted text raw when normalization is off', () => {
 		expect(
-			routeVoiceInput('after API insert react router', {
+			routeVoiceInput('after the word API insert react router', {
 				...opts,
 				techNormalize: false,
 			}),

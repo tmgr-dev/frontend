@@ -942,7 +942,7 @@ const matchExtendedCommand = (
 	}
 
 	const afterWord =
-		/^(?:после слова|after(?: the word)?)\s+(?:"([^"]+)"|«([^»]+)»|(\S+))\s+(?:вставь|добавь|insert)\s+(.+)$/iu.exec(
+		/^(?:после слова|after the word)\s+(?:"([^"]+)"|«([^»]+)»|(\S+))\s+(?:вставь|добавь|insert)\s+(.+)$/iu.exec(
 			text,
 		);
 	if (afterWord) {
