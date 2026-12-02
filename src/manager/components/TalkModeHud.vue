@@ -81,6 +81,38 @@
 			</div>
 		</div>
 
+		<div
+			v-if="
+				active &&
+				hasDraft &&
+				sendMode === 'explicit' &&
+				!pendingConfirmStop &&
+				autoSendProgress === 0
+			"
+			class="talk-draft-confirm"
+			role="status"
+		>
+			<span>
+				{{ $t('manager.talk.draftConfirmPrompt', { target: targetLabel }) }}
+			</span>
+			<div class="talk-confirm-actions">
+				<button
+					type="button"
+					class="btn sm pri talk-send-now-btn"
+					@click="$emit('send-draft')"
+				>
+					{{ $t('manager.talk.sendNow') }}
+				</button>
+				<button
+					type="button"
+					class="btn sm talk-clear-now-btn"
+					@click="$emit('clear-draft')"
+				>
+					{{ $t('manager.talk.clearNow') }}
+				</button>
+			</div>
+		</div>
+
 		<div v-if="autoSendProgress > 0" class="talk-autosend" role="status">
 			<div class="talk-autosend-bar">
 				<i :style="{ width: `${Math.round(autoSendProgress * 100)}%` }"></i>
@@ -167,6 +199,7 @@
 					<h5>{{ $t('manager.talk.helpDraftTitle') }}</h5>
 					<ul>
 						<li>{{ $t('manager.talk.helpSend') }}</li>
+						<li>{{ $t('manager.talk.helpReplace') }}</li>
 						<li>{{ $t('manager.talk.helpClearUndo') }}</li>
 						<li>{{ $t('manager.talk.helpCancel') }}</li>
 					</ul>
@@ -201,6 +234,8 @@
 			targetLabel: { type: String, default: '' },
 			bars: { type: Array as PropType<number[]>, default: () => [] },
 			lastTranscript: { type: String, default: '' },
+			hasDraft: { type: Boolean, default: false },
+			sendMode: { type: String, default: 'explicit' },
 			autoSendProgress: { type: Number, default: 0 },
 			autoSendRemainingMs: { type: Number, default: 0 },
 			pendingConfirmStop: { type: Boolean, default: false },
@@ -212,6 +247,8 @@
 			'toggle-mute',
 			'toggle-help',
 			'cancel-autosend',
+			'send-draft',
+			'clear-draft',
 			'confirm-stop',
 			'cancel-stop',
 			'open-voice-settings',
@@ -244,6 +281,11 @@
 				if (this.error.startsWith('room-not-found:')) {
 					return this.$t('manager.talk.roomNotFound', {
 						query: this.error.slice('room-not-found:'.length),
+					});
+				}
+				if (this.error.startsWith('replace-not-found:')) {
+					return this.$t('manager.talk.replaceNotFound', {
+						phrase: this.error.slice('replace-not-found:'.length),
 					});
 				}
 				return this.error;

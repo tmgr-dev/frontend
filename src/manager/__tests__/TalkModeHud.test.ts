@@ -79,14 +79,16 @@ describe('TalkModeHud.vue', () => {
 					targetLabel: 'TMGR-AGY-BYPASS · studio',
 					bars: [0.2, 0.6, 0.8],
 					lastTranscript: 'check git status',
-					autoSendProgress: 0.5,
-					autoSendRemainingMs: 900,
-					pendingConfirmStop: true,
+					hasDraft: true,
+					sendMode: 'explicit',
+					autoSendProgress: 0,
+					autoSendRemainingMs: 0,
+					pendingConfirmStop: false,
 					helpOpen: true,
 					onStop: () => events.push('stop'),
 					onToggleMute: () => events.push('mute'),
-					onCancelAutosend: () => events.push('cancel-autosend'),
-					onConfirmStop: () => events.push('confirm-stop'),
+					onSendDraft: () => events.push('send-draft'),
+					onClearDraft: () => events.push('clear-draft'),
 				}),
 		}).use(i18n);
 		app.mount(el);
@@ -96,13 +98,14 @@ describe('TalkModeHud.vue', () => {
 		expect(el.textContent).toContain('Dictation');
 		expect(el.textContent).toContain('Turn off Hands-Free');
 		expect(el.textContent).toContain('check git status');
+		expect(el.textContent).toContain('Send to TMGR-AGY-BYPASS · studio?');
 		expect(el.querySelector('.talk-cheatsheet')).not.toBeNull();
 
 		(el.querySelector('.talk-stop-btn') as HTMLButtonElement).click();
 		(el.querySelector('.talk-mute-btn') as HTMLButtonElement).click();
-		(el.querySelector('.talk-cancel-btn') as HTMLButtonElement).click();
-		(el.querySelector('.talk-confirm-yes') as HTMLButtonElement).click();
-		expect(events).toEqual(['stop', 'mute', 'cancel-autosend', 'confirm-stop']);
+		(el.querySelector('.talk-send-now-btn') as HTMLButtonElement).click();
+		(el.querySelector('.talk-clear-now-btn') as HTMLButtonElement).click();
+		expect(events).toEqual(['stop', 'mute', 'send-draft', 'clear-draft']);
 
 		app.unmount();
 		el.remove();

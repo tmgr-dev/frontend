@@ -5,6 +5,7 @@ import {
 } from '../stt/audioCapture';
 import {
 	AUTO_SEND_MS,
+	defaultSttSettings,
 	sttSettings,
 	talkMode,
 	type TalkActionHost,
@@ -72,7 +73,40 @@ describe('talkMode state machine & audio helpers', () => {
 		jest.useRealTimers();
 	});
 
-	it('auto-sends after countdown in default auto mode and cancels on voice cancel or typing', async () => {
+	it('defaults to explicit confirmation mode and supports replace, rewrite, cancel, and unmatched navigation guard', async () => {
+		expect(defaultSttSettings().sendMode).toBe('explicit');
+		sttSettings.settings.sendMode = 'explicit';
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+
+		await talkMode.processTranscriptForTest('открой чат нетутакого', 'room-1');
+		expect(env.getDraft()).toBe('');
+		expect(talkMode.state.error).toBe('room-not-found:нетутакого');
+
+		await talkMode.processTranscriptForTest('deploy to staging', 'room-1');
+		jest.advanceTimersByTime(AUTO_SEND_MS + 500);
+		expect(env.calls).toEqual([]);
+		expect(env.getDraft()).toBe('deploy to staging');
+
+		await talkMode.processTranscriptForTest(
+			'replace staging with prod',
+			'room-1',
+		);
+		expect(env.getDraft()).toBe('deploy to prod');
+
+		await talkMode.processTranscriptForTest('удали последнее', 'room-1');
+		expect(env.getDraft()).toBe('deploy to staging');
+
+		await talkMode.processTranscriptForTest('перепиши', 'room-1');
+		expect(env.getDraft()).toBe('');
+
+		await talkMode.processTranscriptForTest('run checks', 'room-1');
+		await talkMode.processTranscriptForTest('да отправляй', 'room-1');
+		expect(env.calls).toEqual(['send:room-1:run checks']);
+	});
+
+	it('auto-sends after countdown in opt-in auto mode and cancels on voice cancel or typing', async () => {
 		const env = makeHost();
 		talkMode.bindHost(env.host);
 		talkMode.state.active = true;

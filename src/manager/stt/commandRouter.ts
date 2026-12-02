@@ -24,6 +24,8 @@ export type VoiceCommand =
 	| { kind: 'combo-say'; roomKey: string; roomTitle: string; text: string }
 	| { kind: 'send' }
 	| { kind: 'clear-draft' }
+	| { kind: 'rewrite' }
+	| { kind: 'replace-draft'; from: string; to: string }
 	| { kind: 'undo-last' }
 	| { kind: 'cancel' }
 	| { kind: 'read-aloud' }
@@ -298,9 +300,14 @@ const EXACT_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
 			'отправить',
 			'поехали',
 			'отправляй',
+			'да отправляй',
+			'да отправь',
+			'подтверждаю',
 			'send',
 			'send it',
 			'send message',
+			'confirm',
+			'yes send',
 			'go ahead',
 		]),
 		'send',
@@ -315,6 +322,10 @@ const EXACT_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
 			'clear',
 		]),
 		'clear-draft',
+	],
+	[
+		new Set(['перепиши', 'начни заново', 'заново', 'start over', 'rewrite']),
+		'rewrite',
 	],
 	[
 		new Set([
@@ -419,9 +430,14 @@ const COMBO_PATTERNS: RegExp[] = [
 	/^in\s+(?:chat\s+|room\s+)?(.+?)\s+(?:say|write|send)\s+(.+)$/iu,
 ];
 
+const REPLACE_PATTERNS: RegExp[] = [
+	/^(?:замени|поправь|исправь)\s+(.+?)\s+на\s+(.+)$/iu,
+	/^replace\s+(.+?)\s+with\s+(.+)$/iu,
+];
+
 const SWITCH_PATTERNS: RegExp[] = [
-	/^(?:открой|переключи\s+на|переключись\s+на|перейди\s+в|перейди\s+на)\s+(?:чат\s+)?(.+)$/iu,
-	/^(?:open|switch\s+to|go\s+to)\s+(?:chat\s+|room\s+)?(.+)$/iu,
+	/^(?:открой|переключи\s+на|переключись\s+на|переключи|перейди\s+в|перейди\s+на|перейди)\s+(?:чат\s+)?(.+)$/iu,
+	/^(?:open|switch\s+to|switch|go\s+to)\s+(?:chat\s+|room\s+)?(.+)$/iu,
 ];
 
 export const routeVoiceInput = (
@@ -444,6 +460,16 @@ export const routeVoiceInput = (
 	}
 
 	const cleaned = stripEdgePunctuation(trimmed);
+	for (const re of REPLACE_PATTERNS) {
+		const m = re.exec(cleaned);
+		if (!m) continue;
+		const from = stripEdgePunctuation(m[1]);
+		const rawTo = stripEdgePunctuation(m[2]);
+		const to = options.techNormalize ? normalizeTechTerms(rawTo) : rawTo;
+		if (from) {
+			return { kind: 'replace-draft', from, to };
+		}
+	}
 	for (const re of COMBO_PATTERNS) {
 		const m = re.exec(cleaned);
 		if (!m) continue;

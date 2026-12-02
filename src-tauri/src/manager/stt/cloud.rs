@@ -53,7 +53,7 @@ impl Default for SttSettings {
       engine: "local".to_owned(),
       local_model: "base".to_owned(),
       language: "auto".to_owned(),
-      send_mode: "auto".to_owned(),
+      send_mode: "explicit".to_owned(),
       auto_read_replies: false,
       tech_normalize: true,
       ptt_hotkey: "Alt+Space".to_owned(),

@@ -201,10 +201,10 @@
 			<label class="vt-row">
 				<span>{{ $t('manager.voice.sttSendMode') }}</span>
 				<select v-model="sttDraft.sendMode" class="vt-stt-send">
-					<option value="auto">{{ $t('manager.voice.sttSendAuto') }}</option>
 					<option value="explicit">
 						{{ $t('manager.voice.sttSendExplicit') }}
 					</option>
+					<option value="auto">{{ $t('manager.voice.sttSendAuto') }}</option>
 				</select>
 			</label>
 			<label class="vt-row">

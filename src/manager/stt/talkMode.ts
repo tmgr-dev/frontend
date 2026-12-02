@@ -104,7 +104,7 @@ export const defaultSttSettings = (): SttSettings => ({
 	engine: 'local',
 	localModel: 'base',
 	language: 'auto',
-	sendMode: 'auto',
+	sendMode: 'explicit',
 	autoReadReplies: false,
 	techNormalize: true,
 	pttHotkey: 'Alt+Space',
@@ -552,10 +552,38 @@ const createTalkModeController = () => {
 				break;
 			case 'clear-draft':
 				cancelAutoSend();
-				undoStack.push(host.getDraftText());
+				if (host.getDraftText()) {
+					undoStack.push(host.getDraftText());
+					if (undoStack.length > 20) undoStack.shift();
+				}
 				host.setDraftText('');
 				state.lastAction = 'clear-draft';
 				break;
+			case 'rewrite':
+				cancelAutoSend();
+				if (host.getDraftText()) {
+					undoStack.push(host.getDraftText());
+					if (undoStack.length > 20) undoStack.shift();
+				}
+				host.setDraftText('');
+				state.lastAction = 'rewrite';
+				break;
+			case 'replace-draft': {
+				cancelAutoSend();
+				const cur = host.getDraftText();
+				const idx = cur.toLowerCase().indexOf(cmd.from.toLowerCase());
+				if (idx < 0) {
+					state.error = `replace-not-found:${cmd.from}`;
+					break;
+				}
+				undoStack.push(cur);
+				if (undoStack.length > 20) undoStack.shift();
+				const next =
+					cur.slice(0, idx) + cmd.to + cur.slice(idx + cmd.from.length);
+				host.setDraftText(next);
+				state.lastAction = 'replace-draft';
+				break;
+			}
 			case 'undo-last':
 				cancelAutoSend();
 				if (undoStack.length > 0) {
@@ -563,11 +591,24 @@ const createTalkModeController = () => {
 				}
 				state.lastAction = 'undo-last';
 				break;
-			case 'cancel':
+			case 'cancel': {
+				const hadCountdown = autoSendSnapshot !== null;
+				const hadConfirm = state.pendingConfirmRoomKey !== null;
 				cancelAutoSend();
 				clearPendingConfirm();
+				if (
+					!hadCountdown &&
+					!hadConfirm &&
+					sttSettings.settings.sendMode === 'explicit' &&
+					host.getDraftText().trim()
+				) {
+					undoStack.push(host.getDraftText());
+					if (undoStack.length > 20) undoStack.shift();
+					host.setDraftText('');
+				}
 				state.lastAction = 'cancel';
 				break;
+			}
 			case 'read-aloud':
 				cancelAutoSend();
 				host.readAloud();
@@ -889,6 +930,20 @@ const createTalkModeController = () => {
 		host = nextHost;
 	};
 
+	const sendDraftNow = (): void => {
+		cancelAutoSend();
+		executeSend();
+	};
+
+	const clearDraftNow = (): void => {
+		cancelAutoSend();
+		if (host?.getDraftText()) {
+			undoStack.push(host.getDraftText());
+			if (undoStack.length > 20) undoStack.shift();
+		}
+		host?.setDraftText('');
+	};
+
 	return {
 		state,
 		bindHost,
@@ -899,6 +954,8 @@ const createTalkModeController = () => {
 		startPtt,
 		endPtt,
 		cancelAutoSend,
+		sendDraftNow,
+		clearDraftNow,
 		confirmStopAgent,
 		cancelStopAgent: clearPendingConfirm,
 		onRoomChanged,
