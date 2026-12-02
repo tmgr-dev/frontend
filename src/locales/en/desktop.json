@@ -43,6 +43,11 @@
 		"open": "Open in TMGR Desktop",
 		"hide": "Hide this bar until next sign-in"
 	},
+	"managerButton": {
+		"label": "Manager",
+		"tooltip": "Open Manager Chat",
+		"tooltipWithShortcut": "Open Manager Chat ({shortcut})"
+	},
 	"hotkeys": {
 		"confirmTitle": "Let {pluginName} run \"{commandTitle}\" from a link?",
 		"allowOnce": "Allow once",
