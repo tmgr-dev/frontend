@@ -71,7 +71,7 @@ There is nothing to turn on. Open the window in one of these ways:
 - **Manager** in the tray or menu bar menu;
 - the **Open Manager** shortcut, ⌥⇧M on macOS or Alt+Shift+M on Linux. To change it, see [Global shortcuts](/docs/desktop/capture-and-time#shortcuts).
 
-One computer needs no pairing and no join code. When the window opens, the app finds the running runner and connects it by itself. You may see **Runner on {machine} was added to chat**, with **Revoke** and **Dismiss**. Your computer is listed as **This computer** in the sidebar and in the session dialog.
+One computer needs no pairing and no join code. When the window opens, the app finds the running runner and connects it by itself. You may see **Runner on {machine} was added to chat**, with **Revoke** and **Dismiss**. In the session dialog your computer is called **This Mac**, on Linux too.
 
 With no sessions yet, the window shows **Start with a session** and a **New session** button. Sessions you start with `tmgr run` in a terminal appear in the sidebar too.
 
@@ -79,10 +79,10 @@ With no sessions yet, the window shows **Start with a session** and a **New sess
 
 Press **New session**. The dialog has these fields:
 
-- **Machine**: pick **This computer**.
+- **Machine**: pick **This Mac**.
 - **Agent**: Claude Code, Codex, opencode, Antigravity CLI, Cursor CLI or Aider.
 - **Model (optional)**: leave **Default**, or pick a model of the agent.
-- **Session options**: **Rewind** saves the folder after each turn, so you can undo the agent's changes later (see [Undo changes with checkpoints](#checkpoints)). **Approvals** is greyed out for this computer, with the note **Requires tmgr CLI on this machine**.
+- **Session options**: **Rewind** saves the folder after each turn, so you can undo the agent's changes later; it works in git repositories (see [Undo changes with checkpoints](#checkpoints)). **Approvals** is greyed out for this computer, with the note **Requires tmgr CLI on this machine**.
 - **Safety**: **No sandbox** and **Bypass permissions** are greyed out for this computer in the same way.
 - **Folder on the machine**: the project the agent works in. The picker has the tabs **Projects**, **Browse** and **Worktrees**. Type a path that starts with `/` or `~` to go straight to it. **+ Folder** creates a folder, and **+ Worktree** creates a git worktree of the selected repository.
 - **Task (optional)** and **Name**.
@@ -91,17 +91,17 @@ Press **New session**. The dialog has these fields:
 
 Press **Start session**. The session opens in the chat.
 
-To start a session with approvals, without the sandbox or in bypass mode, use the terminal. Those flags ask you to confirm, and the session appears in Manager Chat like any other:
+To start a session with approvals, without the sandbox or in bypass mode, use the terminal. The session appears in Manager Chat like any other:
 
 ```sh
 tmgr run --agent claude-code --cwd ~/acme-site --permission-cards
 ```
 
-`--no-sandbox` and `--mode bypass` work the same way. See [Agent sessions](/docs/cli/sessions).
+`--permission-cards` works for Claude Code and Codex. `--no-sandbox` and `--mode bypass` work the same way and ask you to type a confirmation. See [Agent sessions](/docs/cli/sessions).
 
 ## Talk to an agent {#chat}
 
-Pick a session in the sidebar. Its state shows next to it: **Working**, **Waiting for you**, **Needs permission**, **Asked a question**, **Failed**, **Idle** or **Done**. Sessions that wait for you are grouped under **Needs you**.
+Pick a session in the sidebar. Its state shows next to it: **Working**, **Waiting for you**, **Needs permission**, **Asked a question**, **Failed**, **Idle** or **Done**. Sessions that need permission, asked a question or failed are grouped under **Needs you**.
 
 Type in the box at the bottom and press **Send**. The agent acts on what you write. Type `/` to see the agent's commands. **Attach a file** sends a file with the message. Each message has **Reply**, **Copy** and **Copy link**; select text in a message to quote it.
 
@@ -110,7 +110,7 @@ Type in the box at the bottom and press **Send**. The agent acts on what you wri
 When an agent needs you, a card appears in the chat:
 
 - **Interactive agent prompt**: the agent shows a question in its own screen, for example to trust a folder or to run a command. The card has the agent's own options and **Esc · Cancel**. A risky one is marked **Dangerous action**.
-- **{agent} asks permission: {tool}**: in a session started with approvals, choose **Allow once**, **Always allow** or **Deny**.
+- **{agent} asks permission: {tool}**: in a session started with approvals, choose **Allow once** or **Deny**, and **Always allow** when the agent offers it. A card the desktop may not answer shows **Answer on your phone or in tmgr attach**: on one computer, answer it in `tmgr attach`.
 - A question with options: pick one, or **Other…**, then **Send answer**. Some questions show **Answer in the terminal**.
 - A decision card: pick a choice or **Or write an answer**, then **Send**. See [The decisions inbox](/docs/cli/the-decisions-inbox).
 
@@ -146,7 +146,7 @@ tmgr switch-agent <session> --to codex
 
 ## Undo changes with checkpoints {#checkpoints}
 
-With **Rewind** on, the runner saves the folder after each turn of the agent. Restoring is done in the terminal:
+With **Rewind** on, the runner saves the folder after each turn of the agent. This works when the folder is in a git repository. Restoring is done in the terminal:
 
 ```sh
 tmgr checkpoints list <session>
@@ -158,7 +158,7 @@ tmgr checkpoints restore <session> 3
 
 ## Stop and resume {#stop}
 
-The chat header has **Stop**, **Force stop** and **Delete**. **Force stop** and **Delete** ask you to confirm. If you delete a chat that still runs, the app answers **This chat is still running. Use Force stop.**
+While a session runs, the chat header has **Stop** and **Force stop**. After it exits, the header has **Delete**. **Force stop** and **Delete** ask you to confirm.
 
 To start an exited session again, use the terminal:
 
@@ -181,7 +181,7 @@ tmgr resume <session>
 
 ## The Manager {#manager}
 
-The pinned chat at the top of the sidebar, under **Pinned**, is the Manager. It talks to the manager agent: an agent that oversees your other sessions and can propose to start or stop them. It needs to be started once:
+The pinned chat at the top of the sidebar, under **Pinned**, is the Manager. It talks to the manager agent: an agent that oversees your other sessions and can propose to start or stop them. Start it, and again after a reboot:
 
 ```sh
 tmgr manager start
@@ -197,7 +197,7 @@ It runs Claude Code by default; `--agent codex` runs Codex. Without it, your mes
 
 | Problem | What to do |
 | --- | --- |
-| **This computer** is missing, or a chat says the runner is not running | Run `tmgr runner status`, then `tmgr runner start`. To start it at login, run `tmgr runner install-service --install`. |
+| **This Mac** is missing in **New session**, or a chat says the runner is not running | Run `tmgr runner status`, then `tmgr runner start`. To start it at login, run `tmgr runner install-service --install`. |
 | The agent says it is not logged in | For Claude Code, run `claude setup-token`, then `tmgr agents login claude-code`. For Codex, sign in to Codex, and apply a waiting login with `tmgr agents sync codex`. |
 | A card asks whether to trust the folder | Answer it in the chat, or trust the folder once with `tmgr runner trust <folder>`. |
 | **Automatic setup of the local runner failed** | Sessions on this computer still work. Check that `tmgr` is installed and the runner is running, then open the window again. |
