@@ -118,7 +118,7 @@ fn exec(cmd: &SessionCommand) -> Result<(), String> {
                 Some(Target::Codex) => Agent::Codex,
                 None => match s.agent {
                     Agent::Claude => Agent::Codex,
-                    Agent::Codex => Agent::Claude,
+                    Agent::Codex | Agent::Agy | Agent::OpenCode => Agent::Claude,
                 },
             };
             let cwd = s.cwd.as_deref().map(Path::new);

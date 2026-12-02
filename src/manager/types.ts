@@ -326,7 +326,14 @@ export interface AuditEntry {
 	needs_approval: boolean;
 }
 
-export const SPAWN_AGENTS = ['claude', 'codex', 'opencode', 'agy'] as const;
+export const SPAWN_AGENTS = [
+	'claude',
+	'codex',
+	'opencode',
+	'agy',
+	'cursor-agent',
+	'aider',
+] as const;
 export type SpawnAgent = string;
 
 export interface SpawnProfile {

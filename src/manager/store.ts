@@ -103,6 +103,8 @@ export const AGENT_MODELS: Record<SpawnAgent, string[]> = {
 	],
 	opencode: ['default'],
 	agy: ['default'],
+	'cursor-agent': ['default'],
+	aider: ['default'],
 };
 
 const emptyForm = (): SpawnRequest => ({

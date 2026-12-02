@@ -1,7 +1,7 @@
 use crate::lines::{first_line, for_each_line};
 use crate::mask::mask_json_line;
 use crate::model::{Agent, Session};
-use crate::{claude, codex};
+use crate::{agy, claude, codex};
 use std::fs;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use tmgr_usage::paths::Env;
 pub struct Roots {
     pub claude: Option<PathBuf>,
     pub codex: Option<PathBuf>,
+    pub agy: Option<PathBuf>,
     pub jail: Option<PathBuf>,
 }
 
@@ -21,6 +22,10 @@ impl Roots {
             claude: var("CLAUDE_CONFIG_DIR")
                 .or_else(|| env.home.as_ref().map(|h| h.join(".claude"))),
             codex: var("CODEX_HOME").or_else(|| env.home.as_ref().map(|h| h.join(".codex"))),
+            agy: env
+                .home
+                .as_ref()
+                .map(|h| h.join(".gemini").join("antigravity-cli")),
             jail: None,
         }
     }
@@ -31,6 +36,7 @@ impl Roots {
         Roots {
             claude: Some(home.join(".claude")),
             codex: Some(home.join(".codex")),
+            agy: Some(home.join(".gemini").join("antigravity-cli")),
             jail: Some(home.to_path_buf()),
         }
     }
@@ -71,6 +77,117 @@ pub fn open_regular(path: &Path) -> Result<fs::File, String> {
     Ok(file)
 }
 
+#[derive(Debug)]
+pub struct PinnedFile {
+    pub path: PathBuf,
+    file: fs::File,
+}
+
+impl PinnedFile {
+    pub fn from_file(path: PathBuf, file: fs::File) -> Result<Self, String> {
+        let meta = file.metadata().map_err(|e| e.to_string())?;
+        if !meta.is_file() {
+            return Err("not a regular file".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() > 1 {
+                return Err("the session file has several hard links".into());
+            }
+        }
+        Ok(PinnedFile { path, file })
+    }
+
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let file = open_regular(path)?;
+        Ok(PinnedFile {
+            path: path.to_path_buf(),
+            file,
+        })
+    }
+
+    #[cfg(unix)]
+    pub fn open_under(root: &Path, target: &Path) -> Result<Self, String> {
+        use std::ffi::CString;
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::Component;
+
+        let rel = target
+            .strip_prefix(root)
+            .map_err(|_| "path is outside the session root".to_string())?;
+        let comps: Vec<&std::ffi::OsStr> = rel
+            .components()
+            .map(|c| match c {
+                Component::Normal(p) => Ok(p),
+                _ => Err("path contains non-normal component".to_string()),
+            })
+            .collect::<Result<_, _>>()?;
+        let Some((leaf, dirs)) = comps.split_last() else {
+            return Err("empty relative path".into());
+        };
+        let c_root =
+            CString::new(root.as_os_str().as_bytes()).map_err(|_| "NUL byte in root path")?;
+        let dir_flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = unsafe { libc::open(c_root.as_ptr(), dir_flags) };
+        if fd < 0 {
+            return Err(format!(
+                "cannot open session root: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let mut dir = unsafe { OwnedFd::from_raw_fd(fd) };
+        for part in dirs {
+            let c_part = CString::new(part.as_bytes()).map_err(|_| "NUL byte in path")?;
+            let next = unsafe {
+                libc::openat(
+                    dir.as_raw_fd(),
+                    c_part.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if next < 0 {
+                return Err(format!(
+                    "cannot traverse session directory: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            dir = unsafe { OwnedFd::from_raw_fd(next) };
+        }
+        let c_leaf = CString::new(leaf.as_bytes()).map_err(|_| "NUL byte in filename")?;
+        let file_fd = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                c_leaf.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if file_fd < 0 {
+            return Err(format!(
+                "cannot open the session file: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let file = fs::File::from(unsafe { OwnedFd::from_raw_fd(file_fd) });
+        Self::from_file(target.to_path_buf(), file)
+    }
+
+    #[cfg(not(unix))]
+    pub fn open_under(root: &Path, target: &Path) -> Result<Self, String> {
+        if !target.starts_with(root) {
+            return Err("path is outside the session root".into());
+        }
+        Self::open(target)
+    }
+
+    pub fn into_fresh_file(mut self) -> fs::File {
+        use std::io::{Seek, SeekFrom};
+        let _ = self.file.seek(SeekFrom::Start(0));
+        self.file
+    }
+}
+
 pub fn newest(roots: &Roots, agent: Agent) -> Option<PathBuf> {
     let mut files = Vec::new();
     match agent {
@@ -90,12 +207,59 @@ pub fn newest(roots: &Roots, agent: Agent) -> Option<PathBuf> {
             }
             walk(&base, 5, &mut files)
         }
+        Agent::Agy => {
+            let base = roots.agy.as_ref()?.join("brain");
+            if !roots.contains(&base) {
+                return None;
+            }
+            for conv in read_dir(&base) {
+                if conv.file_name().and_then(|n| n.to_str()) == Some("handoff") {
+                    continue;
+                }
+                if !fs::symlink_metadata(&conv)
+                    .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                {
+                    continue;
+                }
+                let sysgen = conv.join(".system_generated");
+                if !fs::symlink_metadata(&sysgen)
+                    .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                {
+                    continue;
+                }
+                let logs = sysgen.join("logs");
+                if !fs::symlink_metadata(&logs)
+                    .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                {
+                    continue;
+                }
+                let full = logs.join("transcript_full.jsonl");
+                if fs::symlink_metadata(&full)
+                    .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+                {
+                    files.push(full);
+                } else {
+                    let compact = logs.join("transcript.jsonl");
+                    if fs::symlink_metadata(&compact)
+                        .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+                    {
+                        files.push(compact);
+                    }
+                }
+            }
+        }
+        Agent::OpenCode => return None,
     }
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = files
         .into_iter()
         .filter(|f| match agent {
             Agent::Claude => f.extension().is_some_and(|e| e == "jsonl"),
             Agent::Codex => is_rollout(f),
+            Agent::Agy => f
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n == "transcript_full.jsonl" || n == "transcript.jsonl"),
+            Agent::OpenCode => false,
         })
         .filter(|f| !f.components().any(|c| c.as_os_str() == "handoff"))
         .filter_map(|f| Some((fs::symlink_metadata(&f).ok()?.modified().ok()?, f)))
@@ -182,23 +346,14 @@ pub fn export_masked(src: &Path, agent: Agent, into_home: &Path) -> Result<PathB
     export_counted(src, agent, into_home).map(|(p, _)| p)
 }
 
-pub fn export_counted(
-    src: &Path,
-    agent: Agent,
-    into_home: &Path,
-) -> Result<(PathBuf, usize), String> {
-    let file = open_regular(src)?;
+pub fn mask_file_counted(mut file: fs::File) -> Result<(Vec<u8>, usize), String> {
+    use std::io::{Seek, SeekFrom};
     let size = file.metadata().map_err(|e| e.to_string())?.len();
     if size > EXPORT_MAX_BYTES {
         return Err("the session file is too large to export".into());
     }
-    let name = src.file_name().ok_or("the session file has no name")?;
-    let home =
-        fs::canonicalize(into_home).map_err(|e| format!("the new home is unavailable: {e}"))?;
-    let parts: &[&str] = match agent {
-        Agent::Claude => &[".claude", "projects", "handoff"],
-        Agent::Codex => &[".codex", "sessions", "handoff"],
-    };
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| format!("cannot rewind the session file: {e}"))?;
     let mut out = String::new();
     let skipped = for_each_line(BufReader::new(file), |line| match mask_json_line(line) {
         Some(masked) => {
@@ -208,7 +363,39 @@ pub fn export_counted(
         }
         None => false,
     });
-    let dest = write_in_home(&home, parts, name, out.as_bytes())?;
+    Ok((out.into_bytes(), skipped))
+}
+
+pub fn write_masked_export(
+    agent: Agent,
+    name: &std::ffi::OsStr,
+    data: &[u8],
+    into_home: &Path,
+) -> Result<PathBuf, String> {
+    let home =
+        fs::canonicalize(into_home).map_err(|e| format!("the new home is unavailable: {e}"))?;
+    let parts: &[&str] = match agent {
+        Agent::Claude => &[".claude", "projects", "handoff"],
+        Agent::Codex => &[".codex", "sessions", "handoff"],
+        Agent::Agy => &[".gemini", "antigravity-cli", "brain", "handoff"],
+        Agent::OpenCode => {
+            return Err(
+                "opencode sessions are stored in SQLite and cannot be exported as JSONL".into(),
+            )
+        }
+    };
+    write_in_home(&home, parts, name, data)
+}
+
+pub fn export_counted(
+    src: &Path,
+    agent: Agent,
+    into_home: &Path,
+) -> Result<(PathBuf, usize), String> {
+    let file = open_regular(src)?;
+    let name = src.file_name().ok_or("the session file has no name")?;
+    let (data, skipped) = mask_file_counted(file)?;
+    let dest = write_masked_export(agent, name, &data, into_home)?;
     Ok((dest, skipped))
 }
 
@@ -386,17 +573,62 @@ fn in_roots(roots: &Roots, path: &Path) -> Result<(Agent, PathBuf), String> {
     Err("the file is outside the Claude and Codex session folders".into())
 }
 
+fn agy_conv_id(path: &Path) -> Option<&str> {
+    let logs = path.parent()?;
+    let sysgen = logs.parent()?;
+    let conv = sysgen.parent()?;
+    conv.file_name().and_then(|s| s.to_str())
+}
+
 pub fn load(agent: Agent, path: &Path) -> Result<Session, String> {
     let file = open_regular(path)?;
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default();
+    load_file(agent, path, file)
+}
+
+pub fn load_pinned(agent: Agent, pinned: PinnedFile) -> Result<Session, String> {
+    let path = pinned.path.clone();
+    let file = pinned.into_fresh_file();
+    load_file(agent, &path, file)
+}
+
+pub type MaskedExport = (std::ffi::OsString, Vec<u8>);
+
+pub fn load_and_mask_pinned(
+    agent: Agent,
+    pinned: PinnedFile,
+) -> Result<(Session, Option<MaskedExport>), String> {
+    let path = pinned.path.clone();
+    let file = pinned.into_fresh_file();
+    let export_file = file.try_clone().ok();
+    let session = load_file(agent, &path, file)?;
+    let masked = if agent != Agent::OpenCode {
+        export_file.and_then(|f| {
+            let name = path.file_name()?.to_os_string();
+            mask_file_counted(f).ok().map(|(bytes, _)| (name, bytes))
+        })
+    } else {
+        None
+    };
+    Ok((session, masked))
+}
+
+fn load_file(agent: Agent, path: &Path, file: fs::File) -> Result<Session, String> {
+    let stem = if agent == Agent::Agy {
+        agy_conv_id(path)
+            .or_else(|| path.file_stem().and_then(|s| s.to_str()))
+            .unwrap_or_default()
+    } else {
+        path.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+    };
     let reader = BufReader::new(file);
-    Ok(match agent {
-        Agent::Claude => claude::parse(reader, stem),
-        Agent::Codex => codex::parse(reader, stem),
-    })
+    match agent {
+        Agent::Claude => Ok(claude::parse(reader, stem)),
+        Agent::Codex => Ok(codex::parse(reader, stem)),
+        Agent::Agy => Ok(agy::parse(reader, stem)),
+        Agent::OpenCode => Err("opencode sessions are loaded from SQLite, not JSONL".into()),
+    }
 }
 
 fn matches(file: &Path, id: &str, codex: bool) -> bool {

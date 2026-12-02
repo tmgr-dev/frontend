@@ -318,6 +318,7 @@ fn locate_rules() {
     let roots = Roots {
         claude: Some(dir.path().join("claude")),
         codex: Some(dir.path().join("codex")),
+        agy: None,
         jail: None,
     };
     assert!(find(&roots, uuid).is_ok());
@@ -588,4 +589,56 @@ fn a_screen_note_marks_the_excerpt_as_data_and_keeps_the_closing_lines() {
     assert!(!note.contains('\u{1b}'));
     assert!(!note.contains("tmgr session turns"));
     assert!(note.len() < 30_000, "{}", note.len());
+}
+
+#[test]
+fn codex_function_call_apply_patch_tracks_edited_files() {
+    let log = concat!(
+        r#"{"type":"session_meta","payload":{"id":"codex-1","cwd":"/repo","git":{"branch":"feat/handoff"}}}"#,
+        "\n",
+        r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Fix login"}]}}"#,
+        "\n",
+        r#"{"type":"response_item","payload":{"type":"function_call","name":"apply_patch","call_id":"c1","arguments":"{\"input\":\"*** Begin Patch\\n*** Update File: src/login.rs\\n@@\\n-old\\n+new\\n*** End Patch\"}"}}"#,
+        "\n",
+        r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"Success"}}"#,
+        "\n"
+    );
+    let s = codex::parse(std::io::BufReader::new(log.as_bytes()), "fallback");
+    let (_, edited) = s.files();
+    assert_eq!(edited, vec!["src/login.rs"]);
+}
+
+#[test]
+fn agy_newest_load_and_masked_export_work_end_to_end() {
+    use tmgr_session::locate::{export_counted, load, newest, Roots};
+
+    let src_home = tempfile::tempdir().unwrap();
+    let dst_home = tempfile::tempdir().unwrap();
+    let logs = src_home
+        .path()
+        .join(".gemini/antigravity-cli/brain/conv-abc-123/.system_generated/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let transcript = logs.join("transcript_full.jsonl");
+    let body = concat!(
+        r#"{"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>Use sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789 to fix api.rs</USER_REQUEST>"}"#,
+        "\n",
+        r#"{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Updated api.rs","tool_calls":[{"name":"edit_file","args":{"Path":"/repo/src/api.rs"}}]}"#,
+        "\n",
+        r#"{"source":"MODEL","type":"TOOL_RESULT","status":"DONE","content":"ok"}"#,
+        "\n"
+    );
+    std::fs::write(&transcript, body).unwrap();
+    let roots = Roots::for_home(src_home.path());
+    let found = newest(&roots, Agent::Agy).unwrap();
+    assert_eq!(found, transcript);
+    let sess = load(Agent::Agy, &found).unwrap();
+    assert_eq!(sess.id, "conv-abc-123");
+    assert_eq!(sess.turns.len(), 1);
+    let (_, edited) = sess.files();
+    assert_eq!(edited, vec!["/repo/src/api.rs"]);
+    let (exported, skipped) = export_counted(&found, Agent::Agy, dst_home.path()).unwrap();
+    assert_eq!(skipped, 0);
+    let exported_text = std::fs::read_to_string(&exported).unwrap();
+    assert!(!exported_text.contains("sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"));
+    assert!(exported_text.contains("Updated api.rs"));
 }

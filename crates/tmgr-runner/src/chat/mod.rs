@@ -1,11 +1,11 @@
 mod activity;
-mod agy;
+pub(crate) mod agy;
 pub mod artifacts;
 pub mod attach;
 pub mod blobs;
 pub mod mention;
 mod mention_io;
-mod opencode;
+pub(crate) mod opencode;
 pub mod queue;
 pub mod relay;
 pub mod store;

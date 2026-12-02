@@ -10,7 +10,8 @@ use tmgr_ipc::api::SessionInfo;
 use tmgr_usage::paths::Env;
 
 const MAX_CHAIN: usize = 5;
-const UNSUPPORTED: &str = "only claude-code, codex, opencode and agy sessions can be switched";
+const UNSUPPORTED: &str =
+    "only claude-code, codex, opencode, agy, cursor-agent and aider sessions can be switched";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SwitchError {
@@ -40,6 +41,8 @@ pub enum Target {
     Codex,
     OpenCode,
     Agy,
+    CursorAgent,
+    Aider,
 }
 
 impl Target {
@@ -49,6 +52,8 @@ impl Target {
             Target::Codex => "codex",
             Target::OpenCode => "opencode",
             Target::Agy => "agy",
+            Target::CursorAgent => "cursor-agent",
+            Target::Aider => "aider",
         }
     }
 
@@ -63,15 +68,17 @@ impl Target {
         match self {
             Target::ClaudeCode => Some(Agent::Claude),
             Target::Codex => Some(Agent::Codex),
-            Target::OpenCode | Target::Agy => None,
+            Target::Agy => Some(Agent::Agy),
+            Target::OpenCode | Target::CursorAgent | Target::Aider => None,
         }
     }
 
     pub fn rules(self) -> &'static [&'static str] {
         match self {
             Target::ClaudeCode => &["CLAUDE.md"],
-            Target::Codex | Target::OpenCode => &["AGENTS.md"],
+            Target::Codex | Target::OpenCode | Target::Aider => &["AGENTS.md"],
             Target::Agy => &["AGENTS.md", "GEMINI.md"],
+            Target::CursorAgent => &["AGENTS.md", "CLAUDE.md"],
         }
     }
 
@@ -81,6 +88,8 @@ impl Target {
             "codex" => Some(Target::Codex),
             "opencode" => Some(Target::OpenCode),
             "agy" => Some(Target::Agy),
+            "cursor-agent" => Some(Target::CursorAgent),
+            "aider" => Some(Target::Aider),
             _ => None,
         }
     }
@@ -183,15 +192,20 @@ pub fn log_of(s: &SessionInfo, agent: Agent) -> Result<PathBuf> {
 fn log_in(s: &SessionInfo, agent: Agent, roots: &Roots) -> Result<PathBuf> {
     if s.no_sandbox {
         let id = s.agent_session_id.as_deref().filter(|i| is_uuid(i));
-        return id
-            .and_then(|id| find(roots, id).ok())
-            .map(|(_, path)| path)
-            .ok_or_else(|| {
-                SwitchError::NotFound(format!(
-                    "the conversation of session {} cannot be told apart from your other sessions",
-                    s.id
-                ))
-            });
+        if let Some((_, path)) = id.and_then(|id| find(roots, id).ok()) {
+            return Ok(path);
+        }
+        if agent == Agent::Claude {
+            if let Some(pid_id) = claude_pid_session(roots, s.child_pid, s.created_ms) {
+                if let Ok((_, path)) = find(roots, &pid_id) {
+                    return Ok(path);
+                }
+            }
+        }
+        return Err(SwitchError::NotFound(format!(
+            "the conversation of session {} cannot be told apart from your other sessions",
+            s.id
+        )));
     }
     if let Some(id) = s.agent_session_id.as_deref().filter(|i| is_uuid(i)) {
         if let Ok((_, path)) = find(roots, id) {
@@ -223,15 +237,17 @@ pub fn has_log(s: &SessionInfo) -> bool {
     agent_of(s).is_ok()
 }
 
-fn lookup_hint(old: &Session) -> String {
+fn lookup_hint(old: &Session) -> Option<String> {
     let dir = match old.agent {
         Agent::Claude => "~/.claude/projects/handoff/",
         Agent::Codex => "~/.codex/sessions/handoff/",
+        Agent::Agy => "~/.gemini/antigravity-cli/brain/handoff/",
+        Agent::OpenCode => return None,
     };
-    format!(
+    Some(format!(
         "A masked copy of session {id} is under your home in {dir}; `tmgr session` finds it there. If `tmgr` is not available, read that file directly.",
         id = old.id
-    )
+    ))
 }
 
 pub fn rules_files(cwd: &Path, target: Target, source: Target) -> Vec<String> {
@@ -287,27 +303,131 @@ pub fn prepare_inputs(
 ) -> Result<Inputs> {
     let source_target = Target::of_profile(s.profile.as_deref())
         .ok_or_else(|| SwitchError::Usage(UNSUPPORTED.into()))?;
-    let cwd = Path::new(&s.cwd);
-    let task_ref = task_ref.map(str::to_string);
     let Some(source) = source_target.agent() else {
-        return Ok(Inputs {
-            sessions: Vec::new(),
-            opts: NoteOpts {
-                target: target.name(),
-                task: task_ref.clone(),
-                previous: Vec::new(),
-                git: git::collect(cwd),
-                rules_files: rules_files(cwd, target, source_target),
-                lookup_hint: None,
-            },
-            exports: Vec::new(),
-            screen: screen.to_vec(),
-            source: source_target.name(),
-            task_ref,
-        });
+        return Ok(screen_inputs(s, source_target, target, task_ref, screen));
     };
     let own_log = log_of(s, source)?;
     let session = load(source, &own_log).map_err(SwitchError::Internal)?;
+    Ok(assemble_inputs(
+        s,
+        sessions,
+        source_target,
+        target,
+        task_ref,
+        session,
+        Some(own_log),
+    ))
+}
+
+pub fn prepare_inputs_with_session(
+    s: &SessionInfo,
+    sessions: &[SessionInfo],
+    target: Target,
+    task_ref: Option<&str>,
+    screen: &[String],
+    preloaded: Option<(Session, Option<PathBuf>)>,
+) -> Result<(Inputs, Option<String>)> {
+    let source_target = Target::of_profile(s.profile.as_deref())
+        .ok_or_else(|| SwitchError::Usage(UNSUPPORTED.into()))?;
+    if let Some((session, export_path)) = preloaded {
+        if !session.turns.is_empty() {
+            return Ok((
+                assemble_inputs(
+                    s,
+                    sessions,
+                    source_target,
+                    target,
+                    task_ref,
+                    session,
+                    export_path,
+                ),
+                None,
+            ));
+        }
+        return Ok((
+            screen_inputs(s, source_target, target, task_ref, screen),
+            Some(
+                "the source transcript had no turns yet; used screen excerpt and chat history"
+                    .into(),
+            ),
+        ));
+    }
+    let Some(source) = source_target.agent() else {
+        return Ok((
+            screen_inputs(s, source_target, target, task_ref, screen),
+            None,
+        ));
+    };
+    match log_of(s, source).and_then(|p| {
+        load(source, &p)
+            .map(|sess| (sess, p))
+            .map_err(SwitchError::Internal)
+    }) {
+        Ok((session, own_log)) if !session.turns.is_empty() => Ok((
+            assemble_inputs(
+                s,
+                sessions,
+                source_target,
+                target,
+                task_ref,
+                session,
+                Some(own_log),
+            ),
+            None,
+        )),
+        Ok(_) => Ok((
+            screen_inputs(s, source_target, target, task_ref, screen),
+            Some(
+                "the source transcript had no turns yet; used screen excerpt and chat history"
+                    .into(),
+            ),
+        )),
+        Err(e) => Ok((
+            screen_inputs(s, source_target, target, task_ref, screen),
+            Some(format!(
+                "source transcript unavailable ({e}); used screen excerpt and chat history"
+            )),
+        )),
+    }
+}
+
+fn screen_inputs(
+    s: &SessionInfo,
+    source_target: Target,
+    target: Target,
+    task_ref: Option<&str>,
+    screen: &[String],
+) -> Inputs {
+    let cwd = Path::new(&s.cwd);
+    let task_ref = task_ref.map(str::to_string);
+    Inputs {
+        sessions: Vec::new(),
+        opts: NoteOpts {
+            target: target.name(),
+            task: task_ref.clone(),
+            previous: Vec::new(),
+            git: git::collect(cwd),
+            rules_files: rules_files(cwd, target, source_target),
+            lookup_hint: None,
+        },
+        exports: Vec::new(),
+        screen: screen.to_vec(),
+        source: source_target.name(),
+        task_ref,
+    }
+}
+
+fn assemble_inputs(
+    s: &SessionInfo,
+    sessions: &[SessionInfo],
+    source_target: Target,
+    target: Target,
+    task_ref: Option<&str>,
+    session: Session,
+    own_log: Option<PathBuf>,
+) -> Inputs {
+    let cwd = Path::new(&s.cwd);
+    let task_ref = task_ref.map(str::to_string);
     let mut previous = Vec::new();
     let mut exports: Vec<(Agent, PathBuf)> = Vec::new();
     let mut loaded: Vec<Session> = Vec::new();
@@ -318,13 +438,19 @@ pub fn prepare_inputs(
             continue;
         };
         previous.push(format!("{} ({})", prev.id, agent.name()));
-        exports.push((agent, path));
+        if agent != Agent::OpenCode {
+            exports.push((agent, path));
+        }
         loaded.push(prev);
     }
-    exports.push((source, own_log));
+    if let Some(path) = own_log {
+        if session.agent != Agent::OpenCode {
+            exports.push((session.agent, path));
+        }
+    }
     let lookup = lookup_hint(&session);
     loaded.push(session);
-    Ok(Inputs {
+    Inputs {
         sessions: loaded,
         opts: NoteOpts {
             target: target.name(),
@@ -332,13 +458,13 @@ pub fn prepare_inputs(
             previous,
             git: git::collect(cwd),
             rules_files: rules_files(cwd, target, source_target),
-            lookup_hint: Some(lookup),
+            lookup_hint: lookup,
         },
         exports,
         screen: Vec::new(),
         source: source_target.name(),
         task_ref,
-    })
+    }
 }
 
 pub fn packet_for(
@@ -709,5 +835,112 @@ mod tests {
         let p = packet_for(&with_log, &src, &[], &to).unwrap();
         assert!(!p.summary.contains("screen-marker-line"));
         assert!(!p.messages.is_empty());
+    }
+
+    #[test]
+    fn cursor_agent_and_aider_are_supported_targets() {
+        assert_eq!(
+            Target::of_profile(Some("cursor-agent")),
+            Some(Target::CursorAgent)
+        );
+        assert_eq!(Target::of_profile(Some("aider")), Some(Target::Aider));
+        assert_eq!(
+            target_for(Some("claude-code"), Some(Target::CursorAgent)).unwrap(),
+            Target::CursorAgent
+        );
+        assert_eq!(
+            target_for(Some("agy"), Some(Target::Aider)).unwrap(),
+            Target::Aider
+        );
+        assert_eq!(Target::CursorAgent.rules(), ["AGENTS.md", "CLAUDE.md"]);
+        assert_eq!(Target::Aider.rules(), ["AGENTS.md"]);
+    }
+
+    #[test]
+    fn unsandboxed_claude_resolves_via_matching_pid_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let p = project(home);
+        write_at(&p.join(format!("{MAIN}.jsonl")), LINE, 1000);
+        pid_file(
+            home,
+            42,
+            &format!("{{\"pid\":42,\"sessionId\":\"{MAIN}\"}}"),
+            1000,
+        );
+        let mut s = info("a", "claude-code");
+        s.no_sandbox = true;
+        s.child_pid = 42;
+        s.created_ms = 1_000_000;
+        let roots = Roots::for_home(home);
+        let got = log_in(&s, Agent::Claude, &roots).unwrap();
+        assert!(got.ends_with(format!("{MAIN}.jsonl")));
+    }
+
+    #[test]
+    fn prepare_inputs_with_session_falls_back_to_screen_when_transcript_missing_or_empty() {
+        let mut s = info("old", "claude-code");
+        s.no_sandbox = true;
+        let screen = vec!["working on auth.rs".to_string()];
+        let (inputs, warn) =
+            prepare_inputs_with_session(&s, &[], Target::Codex, None, &screen, None).unwrap();
+        assert!(inputs.sessions.is_empty());
+        assert_eq!(inputs.screen, screen);
+        assert!(warn.unwrap().contains("screen excerpt"));
+
+        let empty_sess = Session {
+            agent: Agent::Agy,
+            id: "conv-empty".into(),
+            cwd: Some("/w".into()),
+            branch: None,
+            plan: None,
+            skipped: 0,
+            turns: Vec::new(),
+            todos: Vec::new(),
+        };
+        let (inputs2, warn2) = prepare_inputs_with_session(
+            &info("old", "agy"),
+            &[],
+            Target::ClaudeCode,
+            None,
+            &screen,
+            Some((empty_sess, None)),
+        )
+        .unwrap();
+        assert!(inputs2.sessions.is_empty());
+        assert!(warn2.unwrap().contains("no turns"));
+    }
+
+    #[test]
+    fn agy_transcript_builds_structured_handoff_packet_for_claude_and_codex() {
+        let log = concat!(
+            "{\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"content\":\"<USER_REQUEST>Refactor billing service</USER_REQUEST>\"}\n",
+            "{\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"content\":\"Updated billing.rs\",\"tool_calls\":[{\"name\":\"edit_file\",\"args\":{\"Path\":\"/w/src/billing.rs\"}}]}\n",
+            "{\"source\":\"MODEL\",\"type\":\"TOOL_RESULT\",\"status\":\"DONE\",\"content\":\"ok\"}\n"
+        );
+        let sess = crate::agy::parse(std::io::BufReader::new(log.as_bytes()), "conv-agy-1");
+        let s = info("old", "agy");
+        let (inputs, warn) =
+            prepare_inputs_with_session(&s, &[], Target::ClaudeCode, None, &[], Some((sess, None)))
+                .unwrap();
+        assert!(warn.is_none());
+        assert_eq!(inputs.sessions.len(), 1);
+        let mut src = screen_source();
+        src.agent = "agy";
+        let to = PacketTo {
+            agent: "claude",
+            profile: "claude-code".into(),
+        };
+        let p = packet_for(&inputs, &src, &[], &to).unwrap();
+        assert_eq!(p.from.agent, "agy");
+        assert_eq!(p.to.agent, "claude");
+        assert!(p.files.edited.contains(&"src/billing.rs".to_string()));
+        assert!(p
+            .messages
+            .iter()
+            .any(|m| m.text.contains("Refactor billing service")));
+        let rendered = crate::packet::render_prompt_limited(&p, 4096);
+        assert!(rendered.contains("Refactor billing service"));
+        assert!(rendered.contains("src/billing.rs"));
     }
 }

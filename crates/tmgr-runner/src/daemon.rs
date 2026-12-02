@@ -559,6 +559,14 @@ fn check_no_sandbox_admission(req: &RunCreateReq, manual: bool) -> Result<(), Ap
     ))
 }
 
+#[derive(Clone)]
+pub(super) struct StagedHandoff {
+    pub(super) packet_json: Vec<u8>,
+    pub(super) handoff_md: String,
+    pub(super) masked_exports: Vec<(tmgr_session::Agent, std::ffi::OsString, Vec<u8>)>,
+    pub(super) exports: Vec<(tmgr_session::Agent, PathBuf)>,
+}
+
 #[derive(Clone, Default)]
 struct RunExtra {
     link_wants: LinkWants,
@@ -585,6 +593,8 @@ struct RunExtra {
     manager: bool,
     spawn_card: Option<String>,
     unrestricted: bool,
+    staged_handoff: Option<StagedHandoff>,
+    handoff_md_from_prompt: Option<String>,
 }
 
 #[derive(Clone)]
@@ -3733,15 +3743,19 @@ impl Runner {
             .map_err(|e| api(ErrorCode::Internal, e.to_string()))
     }
 
-    fn validate(&self, r: &CreateReq) -> Result<PathBuf, ApiErr> {
+    fn validate(&self, r: &CreateReq, prompt_at: Option<usize>) -> Result<PathBuf, ApiErr> {
         let bad = |m: &str| Err(api(ErrorCode::InvalidParams, m));
         if r.argv.is_empty() || r.argv.len() > 64 {
             return bad("argv must have 1 to 64 entries");
         }
-        if r.argv
-            .iter()
-            .any(|a| a.len() > MAX_ARGV_ENTRY || a.contains('\0'))
-        {
+        if r.argv.iter().enumerate().any(|(i, a)| {
+            let max = if Some(i) == prompt_at {
+                tmgr_ipc::api::limits::MAX_RUN_PROMPT
+            } else {
+                MAX_ARGV_ENTRY
+            };
+            a.len() > max || a.contains('\0')
+        }) {
             return bad("argv entries must be at most 4096 bytes without NUL");
         }
         if r.argv[0].is_empty() {
@@ -4546,6 +4560,28 @@ impl Runner {
         resume_ctx: Option<ResumeCtx>,
         grant: Option<&unrestricted::PinGrant>,
     ) -> Result<(SessionInfo, bool, bool, &'static str), ApiErr> {
+        self.create_run_staged(
+            req,
+            manual,
+            restore_from,
+            pinned_resume,
+            resume_ctx,
+            grant,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_run_staged(
+        self: &Arc<Self>,
+        req: RunCreateReq,
+        manual: bool,
+        restore_from: Option<&str>,
+        pinned_resume: Option<&Option<restore::ResumeRec>>,
+        resume_ctx: Option<ResumeCtx>,
+        grant: Option<&unrestricted::PinGrant>,
+        staged_handoff: Option<StagedHandoff>,
+    ) -> Result<(SessionInfo, bool, bool, &'static str), ApiErr> {
         check_external_resume(&req, manual, restore_from, resume_ctx.as_ref())?;
         if grant.is_some() && !req.manager {
             return Err(api(
@@ -4855,6 +4891,8 @@ impl Runner {
             manager: req.manager,
             spawn_card: req.spawn_card.clone(),
             unrestricted: grant.is_some(),
+            staged_handoff,
+            handoff_md_from_prompt: None,
         };
         if plan.restricted {
             extra.egress = Some(
@@ -4920,7 +4958,8 @@ impl Runner {
                 .map(|i| argv.len() + i);
             argv.extend(args);
         } else if let (false, Some(p)) = (resumed, req.prompt.as_deref()) {
-            let args = prof.prompt_args(&crate::bundle::clean(p));
+            let cleaned = crate::bundle::clean(p);
+            let args = prof.prompt_args(&cleaned);
             extra.prompt_at = prof
                 .prompt
                 .args
@@ -4929,6 +4968,9 @@ impl Runner {
                 .filter(|_| !args.is_empty())
                 .map(|i| argv.len() + i);
             argv.extend(args);
+            if prof.prompt.mode == profile::PromptMode::None && extra.staged_handoff.is_none() {
+                extra.handoff_md_from_prompt = Some(cleaned);
+            }
         }
         let pin = dir.map(|d| {
             let (dev, ino) = d.id();
@@ -5064,7 +5106,7 @@ impl Runner {
         (prof, extra): (Option<&Profile>, &RunExtra),
         restore_from: Option<&str>,
     ) -> Result<SessionInfo, ApiErr> {
-        let cwd = self.validate(&req)?;
+        let cwd = self.validate(&req, extra.prompt_at)?;
         if extra.no_sandbox.is_none() {
             sandbox::landlock_tier(landlock_abi()).map_err(|e| api(ErrorCode::Sandbox, e))?;
         }
@@ -5252,6 +5294,47 @@ impl Runner {
         ensure_private_dir(sdir).map_err(internal)?;
         ensure_private_leaf(home).map_err(internal)?;
         let mut run_argv = req.argv.clone();
+        let mut staged_md_path: Option<PathBuf> = None;
+        if let Some(staged) = &extra.staged_handoff {
+            write_atomic(&home.join("handoff.json"), &staged.packet_json).map_err(|e| {
+                api(
+                    ErrorCode::Internal,
+                    format!("cannot stage handoff.json before start: {e}"),
+                )
+            })?;
+            let md_path = home.join("handoff.md");
+            write_atomic(&md_path, staged.handoff_md.as_bytes()).map_err(|e| {
+                api(
+                    ErrorCode::Internal,
+                    format!("cannot stage handoff.md before start: {e}"),
+                )
+            })?;
+            staged_md_path = Some(md_path);
+            for (agent, name, data) in &staged.masked_exports {
+                if let Err(e) = tmgr_session::locate::write_masked_export(*agent, name, data, home)
+                {
+                    log(&format!("session {id}: pinned handoff export warning: {e}"));
+                }
+            }
+            if let Some(warn) = crate::switch::export_all_at(home, &staged.exports) {
+                log(&format!("session {id}: handoff export warning: {warn}"));
+            }
+        } else if let Some(md) = &extra.handoff_md_from_prompt {
+            let md_path = home.join("handoff.md");
+            write_atomic(&md_path, md.as_bytes()).map_err(|e| {
+                api(
+                    ErrorCode::Internal,
+                    format!("cannot stage handoff.md before start: {e}"),
+                )
+            })?;
+            staged_md_path = Some(md_path);
+        }
+        if prof.is_some_and(|p| p.id == "aider") {
+            if let Some(md_path) = &staged_md_path {
+                run_argv.push("--read".to_string());
+                run_argv.push(md_path.display().to_string());
+            }
+        }
         let spool = if extra.unrestricted {
             let root = crate::manager::prepare_spool(home).map_err(internal)?;
             let at = run_argv

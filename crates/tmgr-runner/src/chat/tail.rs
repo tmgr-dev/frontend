@@ -300,6 +300,8 @@ fn backfill(
     let profile = match agent {
         Agent::Claude => "claude-code",
         Agent::Codex => "codex",
+        Agent::Agy => "agy",
+        Agent::OpenCode => "opencode",
     };
     let now_s = super::now_ms() / 1000;
     let mut trailing_assistant: Option<crate::questions::TurnInput> = None;
@@ -379,8 +381,32 @@ fn resolve_log(s: &SessionInfo, agent: Agent, home: &Path) -> Option<PathBuf> {
                         d.as_millis() as u64 >= s.created_ms.saturating_sub(PID_FILE_SLACK_MS)
                     })
             }),
+            Agent::Agy | Agent::OpenCode => None,
         }
     })
+}
+
+pub(crate) fn resolve_pinned_for_switch(
+    s: &SessionInfo,
+    agent: Agent,
+    chat_dir: &Path,
+) -> Option<tmgr_session::locate::PinnedFile> {
+    let open_confined = |path: &Path| -> Option<tmgr_session::locate::PinnedFile> {
+        if s.no_sandbox {
+            tmgr_session::locate::PinnedFile::open(path).ok()
+        } else {
+            let jail = tmgr_ipc::dirs::homes_dir().ok()?.join(&s.id);
+            tmgr_session::locate::PinnedFile::open_under(&jail, path).ok()
+        }
+    };
+    if let Some(saved) = load(chat_dir, &s.id) {
+        if let Some(pinned) = open_confined(&saved.path) {
+            return Some(pinned);
+        }
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let path = resolve_log(s, agent, &home)?;
+    open_confined(&path)
 }
 
 pub fn capture(chat: &Chat, sessions: &[SessionInfo]) -> Vec<(String, String)> {
@@ -408,6 +434,8 @@ pub fn capture(chat: &Chat, sessions: &[SessionInfo]) -> Vec<(String, String)> {
         &|agent| match agent {
             Agent::Claude => claude_allowed,
             Agent::Codex => codex_allowed,
+            Agent::Agy => agy_allowed,
+            Agent::OpenCode => opencode_allowed,
         },
         agy_allowed || opencode_allowed,
     );
@@ -654,14 +682,15 @@ fn capture_consenting_with_extra(
         }
         if reading_allowed(agent) {
             if t.status.is_none() {
-                t.status = t.path.parent().map(|root| {
+                t.status = t.path.parent().and_then(|root| {
                     let mut scan = match agent {
                         Agent::Claude => StatusScan::new(root.to_path_buf(), t.path.clone()),
                         Agent::Codex => StatusScan::new_codex(root.to_path_buf(), t.path.clone()),
+                        Agent::Agy | Agent::OpenCode => return None,
                     };
                     scan.poll();
                     scan.take_finished();
-                    scan
+                    Some(scan)
                 });
             }
             let finished = t.status.as_mut().and_then(|scan| {
@@ -706,6 +735,8 @@ fn capture_consenting_with_extra(
         let profile = match agent {
             Agent::Claude => "claude-code",
             Agent::Codex => "codex",
+            Agent::Agy => "agy",
+            Agent::OpenCode => "opencode",
         };
         let now_s = super::now_ms() / 1000;
         let mut q_turns = Vec::new();

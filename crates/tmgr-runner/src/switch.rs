@@ -11,7 +11,7 @@ use tmgr_session::packet::{
 pub use tmgr_session::switch::*;
 
 const CHAT_MESSAGES: usize = 50;
-const MAX_SWITCH_PROMPT: usize = crate::daemon::MAX_ARGV_ENTRY;
+const MAX_SWITCH_PROMPT: usize = 32 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Carry {
@@ -153,7 +153,9 @@ pub fn build_handoff(
     store
         .save(&packet.id, &value)
         .map_err(|e| SwitchError::Internal(format!("the handoff packet was not stored: {e}")))?;
-    Ok(finish(packet))
+    let handoff = finish(packet);
+    let _ = store.save_markdown(&handoff.packet_id, &handoff.prompt);
+    Ok(handoff)
 }
 
 fn message_ids(packet_id: &str) -> Option<(String, String)> {

@@ -47,6 +47,63 @@ impl HandoffStore {
         Ok(self.dir.join(format!("{id}.done")))
     }
 
+    fn md_path(&self, id: &str) -> io::Result<PathBuf> {
+        if !valid_id(id) {
+            return Err(invalid("invalid handoff packet id"));
+        }
+        Ok(self.dir.join(format!("{id}.md")))
+    }
+
+    pub fn save_markdown(&self, id: &str, md: &str) -> io::Result<()> {
+        let path = self.md_path(id)?;
+        if md.len() as u64 > MAX_BYTES {
+            return Err(invalid("handoff markdown is larger than 1 MiB"));
+        }
+        write_atomic(&path, md.as_bytes())
+    }
+
+    pub fn get_markdown(&self, id: &str) -> io::Result<Option<String>> {
+        let path = self.md_path(id)?;
+        let f = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let meta = f.metadata()?;
+        if !meta.is_file() {
+            return Err(invalid_data("handoff markdown is not a regular file"));
+        }
+        if meta.len() > MAX_BYTES {
+            return Err(invalid_data("handoff markdown is larger than 1 MiB"));
+        }
+        let mut buf = String::new();
+        f.take(MAX_BYTES + 1).read_to_string(&mut buf)?;
+        if buf.len() as u64 > MAX_BYTES {
+            return Err(invalid_data("handoff markdown is larger than 1 MiB"));
+        }
+        Ok(Some(buf))
+    }
+
+    pub fn finished_successor(&self, id: &str) -> Option<String> {
+        let path = self.done_path(id).ok()?;
+        let f = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+            .ok()?;
+        let meta = f.metadata().ok()?;
+        if !meta.is_file() || meta.len() > 256 {
+            return None;
+        }
+        let mut s = String::new();
+        f.take(256).read_to_string(&mut s).ok()?;
+        (!s.is_empty()).then_some(s)
+    }
+
     pub fn mark_finished(&self, id: &str, new_session: &str) -> io::Result<()> {
         write_atomic(&self.done_path(id)?, new_session.as_bytes())
     }
@@ -173,6 +230,7 @@ impl HandoffStore {
             if modified_ms < cutoff && fs::remove_file(entry.path()).is_ok() {
                 removed += 1;
                 let _ = fs::remove_file(self.dir.join(format!("{id}.done")));
+                let _ = fs::remove_file(self.dir.join(format!("{id}.md")));
             }
         }
         if let Ok(rd) = fs::read_dir(&self.dir) {
@@ -180,11 +238,13 @@ impl HandoffStore {
                 let Ok(name) = entry.file_name().into_string() else {
                     continue;
                 };
-                let Some(id) = name.strip_suffix(".done") else {
-                    continue;
-                };
-                if valid_id(id) && !self.dir.join(format!("{id}.json")).exists() {
-                    let _ = fs::remove_file(entry.path());
+                if let Some(id) = name
+                    .strip_suffix(".done")
+                    .or_else(|| name.strip_suffix(".md"))
+                {
+                    if valid_id(id) && !self.dir.join(format!("{id}.json")).exists() {
+                        let _ = fs::remove_file(entry.path());
+                    }
                 }
             }
         }

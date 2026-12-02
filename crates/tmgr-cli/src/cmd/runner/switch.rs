@@ -21,6 +21,9 @@ pub enum SwitchTarget {
     #[value(name = "opencode")]
     OpenCode,
     Agy,
+    #[value(name = "cursor-agent")]
+    CursorAgent,
+    Aider,
 }
 
 impl From<SwitchTarget> for Target {
@@ -30,6 +33,8 @@ impl From<SwitchTarget> for Target {
             SwitchTarget::Codex => Target::Codex,
             SwitchTarget::OpenCode => Target::OpenCode,
             SwitchTarget::Agy => Target::Agy,
+            SwitchTarget::CursorAgent => Target::CursorAgent,
+            SwitchTarget::Aider => Target::Aider,
         }
     }
 }
@@ -46,8 +51,46 @@ fn err(e: SwitchError) -> Error {
 fn supports(profile: &str, mode: &str) -> bool {
     let dir = tmgr_runner::profile::user_dir();
     let (set, _) = tmgr_runner::profile::ProfileSet::load(dir.as_deref());
+    set.lookup(profile).is_ok_and(|p| {
+        if p.has_permission_modes() {
+            p.permission_args(mode).is_ok()
+        } else {
+            mode == "ask"
+        }
+    })
+}
+
+fn has_permission_modes(profile: &str) -> bool {
+    let dir = tmgr_runner::profile::user_dir();
+    let (set, _) = tmgr_runner::profile::ProfileSet::load(dir.as_deref());
     set.lookup(profile)
-        .is_ok_and(|p| p.permission_args(mode).is_ok())
+        .is_ok_and(tmgr_runner::profile::Profile::has_permission_modes)
+}
+
+fn plain_launch_pin(profile: &str, mode: &str) -> Result<(tmgr_ipc::api::ExePin, String)> {
+    if has_permission_modes(profile) {
+        return launch_pin(profile, None, mode);
+    }
+    if mode != "ask" {
+        return Err(Error::usage(format!(
+            "profile {profile:?} cannot run in mode {mode}"
+        )));
+    }
+    let dir = tmgr_runner::profile::user_dir();
+    let (set, _) = tmgr_runner::profile::ProfileSet::load(dir.as_deref());
+    let p = set.lookup(profile).map_err(Error::usage)?;
+    let mut argv = p.approved_argv(None, &[]).map_err(Error::usage)?;
+    let exe = tmgr_queue::rules::resolve_exe(&argv[0]).map_err(Error::usage)?;
+    let sha256 = tmgr_queue::rules::file_sha256(&exe)?;
+    argv[0] = exe.to_string_lossy().into_owned();
+    let digest = tmgr_ipc::api::argv_sha256(&argv);
+    Ok((
+        tmgr_ipc::api::ExePin {
+            path: argv[0].clone(),
+            sha256,
+        },
+        digest,
+    ))
 }
 
 fn fitted(
@@ -99,7 +142,7 @@ fn plain_check(
     if !no_sandbox {
         login_preflight(target.profile())?;
     }
-    let pins = launch_pin(target.profile(), None, mode.as_str())?;
+    let pins = plain_launch_pin(target.profile(), mode.as_str())?;
     Ok(Plain { pins })
 }
 
@@ -121,7 +164,7 @@ fn start_plain(
         size,
         false,
     );
-    req.permission_mode = Some(mode.as_str().to_string());
+    req.permission_mode = has_permission_modes(target.profile()).then(|| mode.as_str().to_string());
     req.no_sandbox = privilege::request(no_sandbox);
     req.exe_pin = Some(plain.pins.0);
     req.argv_sha256 = Some(plain.pins.1);
@@ -172,10 +215,10 @@ pub(super) fn switch(o: &Opts, a: &super::SwitchArgs) -> Result<i32> {
         _ => Route::Plain(plain_check(&c, target, mode, no_sandbox)?),
     };
     let handoff = c.welcome().caps.iter().any(|h| h == caps::HANDOFF_V1);
-    let screen = if lib::has_log(&s) {
-        lib::ensure_readable(&s).map_err(err)?;
+    let screen = if handoff {
         Vec::new()
-    } else if handoff {
+    } else if lib::has_log(&s) {
+        lib::ensure_readable(&s).map_err(err)?;
         Vec::new()
     } else {
         if !c.welcome().caps.iter().any(|h| h == caps::SESSION_TEXT_V1) {

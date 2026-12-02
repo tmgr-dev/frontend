@@ -368,7 +368,14 @@ describe('manager dialogs', () => {
 			current: 'claude',
 			error: 'Target unavailable.',
 		});
-		for (const a of ['claude', 'codex', 'opencode', 'agy'])
+		for (const a of [
+			'claude',
+			'codex',
+			'opencode',
+			'agy',
+			'cursor-agent',
+			'aider',
+		])
 			expect(html).toContain(`<b>${a}</b>`);
 		expect(html).toContain('Running now');
 		expect(html).not.toContain('managed from the tmgr CLI by design');

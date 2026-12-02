@@ -1,4 +1,4 @@
-use super::handoff::{supports, switch_err};
+use super::handoff::{has_permission_modes, supports, switch_err};
 use super::*;
 use crate::handoff_store::HandoffStore;
 use crate::switch::{self as sw, Carry, SwitchError, Target};
@@ -30,10 +30,12 @@ struct Plan {
 }
 
 fn switched_run_req(old: &SessionInfo, plan: &Plan, prompt: &str) -> Result<RunCreateReq, ApiErr> {
+    let permission_mode =
+        has_permission_modes(plan.target.profile()).then_some(plan.carry.mode.as_str());
     serde_json::from_value(serde_json::json!({
         "profile": plan.target.profile(),
         "cwd": old.cwd,
-        "permission_mode": plan.carry.mode,
+        "permission_mode": permission_mode,
         "model": plan.model.as_deref().filter(|model| *model != "default"),
         "parent_session": old.id,
         "prompt": prompt,
@@ -125,8 +127,9 @@ impl Runner {
             return Err(refuse("bypass is never carried by a switch"));
         }
         let req: SwitchReq = params(p)?;
-        let to = Target::of_profile(Some(&req.to))
-            .ok_or_else(|| refuse("to must be a built-in claude-code, codex, opencode or agy"))?;
+        let to = Target::of_profile(Some(&req.to)).ok_or_else(|| {
+            refuse("to must be a built-in claude-code, codex, opencode, agy, cursor-agent or aider")
+        })?;
         let out = self.switch_session(
             &req.session,
             to,
@@ -177,19 +180,19 @@ impl Runner {
         for queued_id in self.chat.queued_ids(&source_room) {
             self.chat.cancel(&source_room, &queued_id);
         }
+        let pre_old = plan.session.info();
+        let screen = plan.session.text(Some(SCREEN_LINES)).lines;
+        let pinned_source = self.pin_source_transcript(&pre_old);
         let ran = self.stop_and_wait(&plan.session, plan.target, INT_WAIT, TERM_WAIT)?;
         let old = plan.session.info();
         if !ran {
             self.require_packet(&old, plan.target)?;
         }
-        let screen = if sw::has_log(&old) {
-            Vec::new()
-        } else {
-            plan.session.text(Some(SCREEN_LINES)).lines
-        };
+        let (preloaded, pinned_export) = self.load_pinned_source(&old, pinned_source);
         let sessions: Vec<SessionInfo> = self.all().iter().map(|x| x.info()).collect();
-        let inputs =
-            sw::prepare_inputs(&old, &sessions, plan.target, None, &screen).map_err(switch_err)?;
+        let (inputs, fallback_warn) =
+            sw::prepare_inputs_with_session(&old, &sessions, plan.target, None, &screen, preloaded)
+                .map_err(switch_err)?;
         let store = HandoffStore::open(&self.cfg.dir)
             .map_err(|e| api(ErrorCode::Internal, e.to_string()))?;
         let mut random = [0u8; 10];
@@ -219,19 +222,36 @@ impl Runner {
                 )));
             }
         }
-        let new_session = match existing {
-            Some(existing) => existing,
-            None => self.start_switched(&old, &plan, &handoff.prompt)?,
-        };
         let value = serde_json::to_value(&handoff.packet)
             .map_err(|e| api(ErrorCode::Internal, e.to_string()))?;
+        let (new_session, already_staged) = match existing {
+            Some(existing) => (existing, false),
+            None => {
+                let packet_json = serde_json::to_vec_pretty(&value)
+                    .map_err(|e| api(ErrorCode::Internal, e.to_string()))?;
+                let staged = StagedHandoff {
+                    packet_json,
+                    handoff_md: handoff.prompt.clone(),
+                    masked_exports: pinned_export.into_iter().collect(),
+                    exports: inputs.exports,
+                };
+                (
+                    self.start_switched(&old, &plan, &handoff.prompt, staged)?,
+                    true,
+                )
+            }
+        };
         let mut warnings = self.finish_handoff(
             &store,
             &new_session.id,
             &value,
             &handoff.packet,
             plan.target,
+            already_staged,
         );
+        if let Some(w) = fallback_warn {
+            warnings.push(w);
+        }
         if plan.carry.fell_back {
             warnings.push(format!(
                 "{} cannot run the old permission mode; the new session started in ask mode",
@@ -325,9 +345,7 @@ impl Runner {
         if !Path::new(&old.cwd).is_dir() {
             return Err(refuse("the working directory of the session is gone"));
         }
-        if sw::has_log(&old) {
-            sw::ensure_readable(&old).map_err(switch_err)?;
-        }
+        self.check_parent(&old.id, None)?;
         let bin = self
             .cfg
             .self_exe
@@ -421,11 +439,12 @@ impl Runner {
         old: &SessionInfo,
         plan: &Plan,
         prompt: &str,
+        staged: StagedHandoff,
     ) -> Result<SessionInfo, ApiErr> {
         let req = switched_run_req(old, plan, prompt)?;
         self.check_parent(&old.id, None)?;
         prompt_verdict(&req, true).map_err(|m| api(ErrorCode::InvalidParams, m))?;
-        self.create_run_as(req, false, None, None, None, None)
+        self.create_run_staged(req, false, None, None, None, None, Some(staged))
             .map(|(info, ..)| info)
     }
 }
@@ -975,5 +994,40 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(e.code, ErrorCode::Busy);
+    }
+
+    #[test]
+    fn cursor_agent_and_aider_switch_requests_omit_permission_mode_and_allow_large_prompt() {
+        let (_t, rt) = kit("claude-code", serde_json::json!({}));
+        let workdir = tempfile::tempdir().unwrap();
+        let old = rt.session(OLD).unwrap();
+        for target in [Target::CursorAgent, Target::Aider] {
+            let carry = sw::carry(&old.info(), target, false, supports).unwrap();
+            assert_eq!(carry.mode, "ask");
+            let plan = Plan {
+                session: old.clone(),
+                target,
+                carry,
+                model: None,
+            };
+            let big_prompt = "Handoff context ".repeat(500);
+            assert!(big_prompt.len() > MAX_ARGV_ENTRY);
+            let req = switched_run_req(&old.info(), &plan, &big_prompt).unwrap();
+            assert_eq!(req.permission_mode, None);
+            assert_eq!(req.profile, target.profile());
+
+            let create = CreateReq {
+                argv: vec!["/bin/echo".into(), big_prompt.clone()],
+                cwd: workdir.path().display().to_string(),
+                name: None,
+                profile: Some(target.profile().into()),
+                cols: 80,
+                rows: 24,
+                env_pass: Vec::new(),
+                task: None,
+            };
+            assert!(rt.validate(&create, None).is_err());
+            assert!(rt.validate(&create, Some(1)).is_ok());
+        }
     }
 }

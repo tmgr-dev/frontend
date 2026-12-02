@@ -575,6 +575,8 @@ pub async fn manager_switch_agent<R: Runtime>(window: tauri::WebviewWindow<R>, a
     "codex" => "codex",
     "opencode" => "opencode",
     "agy" => "agy",
+    "cursor-agent" => "cursor-agent",
+    "aider" => "aider",
     _ => return Err("unknown agent".to_owned()),
   };
   let backend = backend_of(&app)?;

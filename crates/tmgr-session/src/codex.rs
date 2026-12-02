@@ -63,8 +63,38 @@ fn item(b: &mut Builder, p: &Value) {
                     b.session.todos = t;
                 }
             }
-            let command = command_of(&args);
-            b.tool(call_id(p), shell_call(name, command));
+            if name == "apply_patch" {
+                let patch_text = args
+                    .get("input")
+                    .or_else(|| args.get("patch"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let edited = patch_file()
+                    .captures_iter(patch_text)
+                    .map(|c| c[1].trim().to_string())
+                    .collect::<Vec<_>>();
+                let summary = if edited.is_empty() {
+                    patch_text
+                        .lines()
+                        .next()
+                        .unwrap_or("apply_patch")
+                        .to_string()
+                } else {
+                    edited.join(", ")
+                };
+                b.tool(
+                    call_id(p),
+                    ToolCall {
+                        name,
+                        summary,
+                        edited,
+                        ..ToolCall::default()
+                    },
+                );
+            } else {
+                let command = command_of(&args);
+                b.tool(call_id(p), shell_call(name, command));
+            }
         }
         Some("local_shell_call") => {
             let command = command_of(&p["action"]);
