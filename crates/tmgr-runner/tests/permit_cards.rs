@@ -1055,3 +1055,54 @@ fn an_answer_inside_the_arming_window_is_refused() {
     fx.answer(&a, &armed, PermissionChoice::Yes, false).unwrap();
     assert_eq!(fx.keys_after_marker(&a), ["31"]);
 }
+
+fn unsandboxed_argv(fx: &Fx, profile: &str) -> String {
+    let _ = fs::remove_file(fx.home.join("argv.txt"));
+    let info = fx
+        .client()
+        .create_run(fx.unsandboxed(fx.req(profile, false)))
+        .unwrap();
+    let argv = argv_of(&fx.home);
+    let _ = fx.client().kill(&info.id, "kill");
+    argv
+}
+
+#[test]
+fn artifact_hint_is_added_for_claude_and_codex_only_and_can_be_turned_off() {
+    if !sessions_available() {
+        return;
+    }
+    let mut fx = Fx::new();
+    fx.start();
+    let argv = unsandboxed_argv(&fx, "claude-code");
+    let lines: Vec<&str> = argv.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == "--append-system-prompt")
+        .expect(&argv);
+    assert!(lines[at + 1].starts_with("tmgr artifact:"), "{argv}");
+    assert!(
+        argv.contains("tmgr artifact write <name.md> --file"),
+        "{argv}"
+    );
+
+    let argv = unsandboxed_argv(&fx, "codex");
+    let lines: Vec<&str> = argv.lines().collect();
+    let at = lines.iter().position(|l| *l == "-c").expect(&argv);
+    assert!(
+        lines[at + 1].starts_with("developer_instructions=\"tmgr artifact:"),
+        "{argv}"
+    );
+
+    assert!(!unsandboxed_argv(&fx, "plain").contains("tmgr artifact"));
+
+    fs::write(
+        fx.cfg.join("tmgr/config.toml"),
+        "[attach]\nartifact_hint = false\n",
+    )
+    .unwrap();
+    for profile in ["claude-code", "codex"] {
+        let argv = unsandboxed_argv(&fx, profile);
+        assert!(!argv.contains("tmgr artifact"), "{profile}: {argv}");
+    }
+}

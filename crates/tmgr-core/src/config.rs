@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_SERVER: &str = "https://api.tmgr.dev";
 pub const DEFAULT_PROFILE: &str = "default";
-pub const KEYS: [&str; 26] = [
+pub const KEYS: [&str; 27] = [
     "server",
     "default_workspace",
     "web_url",
@@ -34,6 +34,7 @@ pub const KEYS: [&str; 26] = [
     "attach.checkpoints",
     "attach.checkpoints_keep",
     "attach.permission_cards",
+    "attach.artifact_hint",
 ];
 pub const SUMMARY_MODES: [&str; 3] = ["ask", "always", "never"];
 pub const MIN_SIDEBAR_WIDTH: u16 = 16;
@@ -78,6 +79,8 @@ pub struct AttachConfig {
     pub checkpoints_keep: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_cards: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_hint: Option<bool>,
 }
 
 pub fn parse_quiet_hours(value: &str) -> Option<(u16, u16)> {
@@ -201,6 +204,7 @@ impl Config {
             "attach.checkpoints" => self.attach.checkpoints.map(|b| b.to_string()),
             "attach.checkpoints_keep" => self.attach.checkpoints_keep.map(|n| n.to_string()),
             "attach.permission_cards" => Some(self.attach_permission_cards().to_string()),
+            "attach.artifact_hint" => Some(self.attach_artifact_hint().to_string()),
             _ => return Err(unknown_key(key)),
         })
     }
@@ -386,6 +390,13 @@ impl Config {
                 self.attach.permission_cards = Some(v);
                 Ok(v.to_string())
             }
+            "attach.artifact_hint" => {
+                let v = parse_bool(value).ok_or_else(|| {
+                    Error::usage("invalid attach.artifact_hint").hint("use true or false")
+                })?;
+                self.attach.artifact_hint = Some(v);
+                Ok(v.to_string())
+            }
             "attach.summary" => {
                 let v = value.trim().to_ascii_lowercase();
                 if !SUMMARY_MODES.contains(&v.as_str()) {
@@ -426,6 +437,10 @@ impl Config {
 
     pub fn attach_worktree(&self) -> bool {
         self.attach.worktree.unwrap_or(true)
+    }
+
+    pub fn attach_artifact_hint(&self) -> bool {
+        self.attach.artifact_hint.unwrap_or(true)
     }
 
     pub fn attach_permission_cards(&self) -> bool {
@@ -722,6 +737,21 @@ mod tests {
         c.set("attach.worktree", "false").unwrap();
         c.save(tmp.path()).unwrap();
         assert!(!Config::load(tmp.path()).unwrap().attach_worktree());
+    }
+
+    #[test]
+    fn attach_artifact_hint_is_on_by_default_and_parses_booleans() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut c = Config::load(tmp.path()).unwrap();
+        assert!(c.attach_artifact_hint());
+        assert_eq!(
+            c.get("attach.artifact_hint").unwrap().as_deref(),
+            Some("true")
+        );
+        assert_eq!(c.set("attach.artifact_hint", "Off").unwrap(), "false");
+        assert!(c.set("attach.artifact_hint", "maybe").is_err());
+        c.save(tmp.path()).unwrap();
+        assert!(!Config::load(tmp.path()).unwrap().attach_artifact_hint());
     }
 
     #[test]
