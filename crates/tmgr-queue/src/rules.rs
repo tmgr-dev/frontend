@@ -369,6 +369,11 @@ pub fn validate_rule_with(
     if !word(&rule.profile, 32, "-") {
         return usage("profile is an agent profile id");
     }
+    if tmgr_runner::manager::is_automation_blocked_profile(&rule.profile) {
+        return Err(refuse(tmgr_runner::manager::automation_blocked_error(
+            &rule.profile,
+        )));
+    }
     if let Some(m) = &rule.model {
         if !(1..=64).contains(&m.len())
             || !m
@@ -419,6 +424,13 @@ pub fn validate_rule_with(
         return usage("auto = true is only possible for human authors");
     }
     match profiles.argv(&rule.profile, rule.model.as_deref()) {
+        Ok(argv) if tmgr_runner::manager::argv_automation_blocked(&argv).is_some() => {
+            let blocked =
+                tmgr_runner::manager::argv_automation_blocked(&argv).unwrap_or(&rule.profile);
+            Err(refuse(tmgr_runner::manager::automation_blocked_error(
+                blocked,
+            )))
+        }
         Ok(argv) if argv_is_bypass(&argv) => Err(refuse(format!(
             "rule {:?}: profile {} runs without permission prompts, which the queue never allows",
             rule.name, rule.profile
@@ -613,7 +625,26 @@ mod tests {
             );
         }
         assert!(validate_rule(&r, &Fake(vec!["codex", "--model", "x"])).is_ok());
-        assert!(validate_rule(&r, &Fake(vec!["agy", "--model", "auto"])).is_ok());
+        let agy_argv_err = validate_rule(&r, &Fake(vec!["agy", "--model", "auto"])).unwrap_err();
+        assert_eq!(agy_argv_err.exit_code(), 5);
+        assert!(
+            agy_argv_err
+                .message
+                .contains("agy sessions accept input only from the owner (Google ToS)"),
+            "{}",
+            agy_argv_err.message
+        );
+        let mut agy_rule = rule(d.path());
+        agy_rule.profile = "agy".into();
+        let agy_rule_err = validate_rule(&agy_rule, &Fake(vec!["agy"])).unwrap_err();
+        assert_eq!(agy_rule_err.exit_code(), 5);
+        assert!(
+            agy_rule_err
+                .message
+                .contains("agy sessions accept input only from the owner (Google ToS)"),
+            "{}",
+            agy_rule_err.message
+        );
         r.profile = "nope".into();
         assert_eq!(validate_rule(&r, &Fake(vec![])).unwrap_err().exit_code(), 5);
     }

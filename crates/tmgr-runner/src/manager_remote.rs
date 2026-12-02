@@ -205,7 +205,11 @@ fn map_call(host: &dyn Host, tool: &str, a: Map<String, Value>) -> Result<(Op, V
         }
         tool::SWITCH_AGENT => {
             only(&a, &["session", "to"])?;
-            let out = json!({"session": session(&a)?, "to": text(&a, "to", 32)?});
+            let to = text(&a, "to", 32)?;
+            if crate::manager::is_automation_blocked_profile(&to) {
+                return Err(crate::manager::automation_blocked_error(&to));
+            }
+            let out = json!({"session": session(&a)?, "to": to});
             Ok((Op::Switch, out))
         }
         tool::PROPOSE_SPAWN => Ok((Op::SpawnChallenge, spawn_args(host, &a, false)?)),
@@ -236,8 +240,12 @@ fn spawn_args(host: &dyn Host, a: &Map<String, Value>, claim: bool) -> Result<Va
         keys.push("card_id");
     }
     only(a, &keys)?;
+    let profile = text(a, "profile", 32)?;
+    if crate::manager::is_automation_blocked_profile(&profile) {
+        return Err(crate::manager::automation_blocked_error(&profile));
+    }
     let mut out = json!({
-        "profile": text(a, "profile", 32)?,
+        "profile": profile,
         "cwd": text(a, "cwd", 4096)?,
     });
     for (k, max) in [
@@ -946,5 +954,39 @@ mod tests {
             run(&Net::sub(), tool::CAPS, json!({})).unwrap(),
             json!({"top": false})
         );
+    }
+
+    #[test]
+    fn remote_spawn_propose_and_switch_refuse_agy_before_calling_relay() {
+        let want = "agy sessions accept input only from the owner (Google ToS)";
+        let net = Net::top();
+        assert_eq!(
+            run(
+                &net,
+                tool::PROPOSE_SPAWN,
+                json!({"machine": PEER, "profile": "agy", "cwd": "/tmp/ok"})
+            )
+            .unwrap_err(),
+            want
+        );
+        assert_eq!(
+            run(
+                &net,
+                tool::SPAWN_SESSION,
+                json!({"machine": PEER, "profile": "agy", "cwd": "/tmp/ok", "card_id": "card_1"})
+            )
+            .unwrap_err(),
+            want
+        );
+        assert_eq!(
+            run(
+                &net,
+                tool::SWITCH_AGENT,
+                json!({"machine": PEER, "session": WORKER, "to": "agy"})
+            )
+            .unwrap_err(),
+            want
+        );
+        assert!(sent(&net).is_empty());
     }
 }

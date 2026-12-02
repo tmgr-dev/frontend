@@ -363,6 +363,18 @@ impl Runner {
         proposer: Option<&str>,
         prompt: Option<&str>,
     ) -> Result<Proposed, String> {
+        if proposal.kind == ProposalKind::Spawn {
+            if crate::manager::is_automation_blocked_profile(&proposal.profile) {
+                return Err(crate::manager::automation_blocked_error(&proposal.profile));
+            }
+            let (set, _) = ProfileSet::load(profile::user_dir().as_deref());
+            if let Some(prof) = set.get(&proposal.profile) {
+                let argv = prof.argv(proposal.model.as_deref())?;
+                if let Some(blocked) = crate::manager::argv_automation_blocked(&argv) {
+                    return Err(crate::manager::automation_blocked_error(blocked));
+                }
+            }
+        }
         let mut raw = [0u8; 16];
         getrandom::fill(&mut raw).map_err(|_| "no random source".to_string())?;
         let card_id = format!("card_{}", crate::spawnauth::hex_lower(&raw));
@@ -764,8 +776,8 @@ impl Runner {
                 );
             }
             Some(session) if tmgr_ipc::proto::valid_session_id(session) => {
-                self.mgr.queue_prompt(
-                    session,
+                self.prompt_manager(
+                    Some(session),
                     &format!(
                         "Spawn card {card} was approved. Call spawn_session with card_id \"{card}\" and the same arguments."
                     ),
@@ -1181,6 +1193,9 @@ impl Runner {
                 })
             }
             ProposalKind::Send => {
+                if let Some(profile) = crate::manager::session_automation_blocked(&info) {
+                    return Err(crate::manager::automation_blocked_error(profile));
+                }
                 let text = p.text.as_deref().ok_or("the card has no text")?;
                 let remote = proposer.is_some_and(|p| p.starts_with(REMOTE_PREFIX));
                 if remote && info.manager {
@@ -1285,6 +1300,17 @@ impl Runner {
 
     fn prompt_manager(&self, proposer: Option<&str>, text: &str, now: u64) {
         if let Some(session) = proposer.filter(|s| tmgr_ipc::proto::valid_session_id(s)) {
+            if self
+                .session(session)
+                .is_some_and(|s| super::manager::is_owner_message_only_manager(&s))
+            {
+                self.mgr.buffer_owner_only_event(
+                    crate::manager::OwnerOnlyEventSource::RunnerEvent,
+                    None,
+                    text,
+                );
+                return;
+            }
             self.mgr.queue_prompt(session, text, now);
         }
     }
@@ -4108,5 +4134,41 @@ mod tests {
         assert!(replies(&e, &msg.id)
             .iter()
             .any(|r| r.starts_with("Not done: ")));
+    }
+
+    #[test]
+    fn a_target_that_became_agy_is_refused_at_send_card_approval() {
+        let e = env();
+        let (s, rx) = add_live(&e, TARGET, serde_json::json!({}));
+        let h = TestHost::new(&e);
+        let send = send_card(&h, &e, "x");
+        lock(&s.inner).meta.profile = Some("agy".into());
+        decide(&e, &send, "approve").unwrap();
+        assert_eq!(typed(&rx), "");
+        let msg = card_msg(&e, &send);
+        assert!(replies(&e, &msg.id)
+            .iter()
+            .any(|r| r.contains("agy sessions accept input only from the owner (Google ToS)")));
+    }
+
+    #[test]
+    fn agy_manager_buffers_card_decision_instead_of_queuing_prompt() {
+        let e = env();
+        let (mgr, _rx) = add_live(
+            &e,
+            "s_3333333333",
+            serde_json::json!({"manager": true, "profile": "agy", "argv": ["agy"]}),
+        );
+        e.rt.prompt_manager(Some(&mgr.id), "Spawn card c1 was approved.", now_ms());
+        assert_eq!(
+            e.rt.mgr.pending_owner_only_events(),
+            vec!["Spawn card c1 was approved.".to_string()]
+        );
+        let mut queued = 0usize;
+        e.rt.mgr.deliver_prompts(now_ms(), |_| {
+            queued += 1;
+            crate::manager::Delivery::Done
+        });
+        assert_eq!(queued, 0);
     }
 }

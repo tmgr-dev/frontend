@@ -68,6 +68,16 @@ impl Runner {
         self.mgr.deliver_prompts(now_ms(), |p| {
             match self.session(&p.session).filter(|s| !s.is_exited()) {
                 None => core::Delivery::Done,
+                Some(s) if core::session_automation_blocked(&s.info()).is_some() => {
+                    if is_owner_message_only_manager(&s) {
+                        self.mgr.buffer_owner_only_event(
+                            core::OwnerOnlyEventSource::RunnerEvent,
+                            None,
+                            &p.text,
+                        );
+                    }
+                    core::Delivery::Done
+                }
                 Some(s) => match s.input_at_prompt(&core::prompt_bytes(&p.text), Instant::now()) {
                     Ok(()) => core::Delivery::Done,
                     Err(_) => core::Delivery::Retry,
@@ -154,6 +164,11 @@ pub(super) fn is_unrestricted(s: &Session) -> bool {
         && g.meta.permission_mode.as_deref() == Some("bypass")
 }
 
+pub(super) fn is_owner_message_only_manager(s: &Session) -> bool {
+    let info = s.info();
+    info.manager && core::session_automation_blocked(&info).is_some()
+}
+
 fn guarded(req_id: &str, run: impl FnOnce() -> Result<Value, String>) -> SpoolResp {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
         Ok(Ok(v)) => SpoolResp::ok(req_id, v),
@@ -219,6 +234,9 @@ impl core::Host for ManagerHost<'_> {
 
     fn send(&self, id: &str, text: &str) -> Result<(), String> {
         let s = self.rt.live(id).map_err(|e| e.msg)?;
+        if let Some(profile) = core::session_automation_blocked(&s.info()) {
+            return Err(core::automation_blocked_error(profile));
+        }
         s.input_at_prompt(&core::prompt_bytes(text), Instant::now())
             .map_err(|e| e.msg)
     }
@@ -228,8 +246,15 @@ impl core::Host for ManagerHost<'_> {
     }
 
     fn precheck_spawn(&self, spec: &core::SpawnSpec) -> Result<(), String> {
+        if core::is_automation_blocked_profile(&spec.profile) {
+            return Err(core::automation_blocked_error(&spec.profile));
+        }
         let (set, _) = ProfileSet::load(profile::user_dir().as_deref());
         let prof = builtin(&set, &spec.profile)?;
+        let argv = prof.argv(spec.model.as_deref())?;
+        if let Some(blocked) = core::argv_automation_blocked(&argv) {
+            return Err(core::automation_blocked_error(blocked));
+        }
         plan_mode(
             prof,
             &spawn_req(spec)?,
@@ -243,8 +268,15 @@ impl core::Host for ManagerHost<'_> {
     }
 
     fn spawn(&self, spec: core::SpawnSpec) -> Result<SessionInfo, String> {
+        if core::is_automation_blocked_profile(&spec.profile) {
+            return Err(core::automation_blocked_error(&spec.profile));
+        }
         let (set, _) = ProfileSet::load(profile::user_dir().as_deref());
-        builtin(&set, &spec.profile)?;
+        let prof = builtin(&set, &spec.profile)?;
+        let argv = prof.argv(spec.model.as_deref())?;
+        if let Some(blocked) = core::argv_automation_blocked(&argv) {
+            return Err(core::automation_blocked_error(blocked));
+        }
         self.rt
             .create_run_as(spawn_req(&spec)?, false, None, None, None, None)
             .map(|(info, ..)| info)
@@ -252,6 +284,9 @@ impl core::Host for ManagerHost<'_> {
     }
 
     fn switch(&self, id: &str, to: &str) -> Result<core::SwitchResult, String> {
+        if core::is_automation_blocked_profile(to) {
+            return Err(core::automation_blocked_error(to));
+        }
         let target = Target::of_profile(Some(to)).ok_or("to must be a built-in agent")?;
         let old = self.rt.session(id).ok_or("no such session")?.info();
         let trusted = self.trusted_dir(&old.cwd).map_err(|e| {
@@ -273,6 +308,7 @@ impl core::Host for ManagerHost<'_> {
                 SwitchOpts {
                     keep_bypass: false,
                     manual: false,
+                    allow_automation_blocked: false,
                     model: None,
                 },
             )
@@ -353,6 +389,18 @@ impl core::Host for ManagerHost<'_> {
         id: &str,
         body: &str,
     ) -> Result<(), String> {
+        if self
+            .rt
+            .live_manager()
+            .is_some_and(|m| is_owner_message_only_manager(&m))
+        {
+            self.rt.mgr.buffer_owner_only_event(
+                core::OwnerOnlyEventSource::RemoteManager,
+                Some(id),
+                body,
+            );
+            return Ok(());
+        }
         let outcome = self.rt.chat.submit(
             room,
             id,
@@ -786,8 +834,13 @@ pub(super) mod tests {
         };
         host.precheck_spawn(&spec("claude-code", "bypass", Some("card_1")))
             .unwrap();
-        host.precheck_spawn(&spec("agy", "bypass", Some("card_1")))
-            .unwrap();
+        let agy_err = host
+            .precheck_spawn(&spec("agy", "bypass", Some("card_1")))
+            .unwrap_err();
+        assert_eq!(
+            agy_err,
+            "agy sessions accept input only from the owner (Google ToS)"
+        );
         host.precheck_spawn(&spec("claude-code", "ask", None))
             .unwrap();
         assert!(host
@@ -943,5 +996,68 @@ pub(super) mod tests {
             let e = rt.create_run(req, true).unwrap_err();
             assert_eq!(e.code, ErrorCode::InvalidParams, "{extra}: {}", e.msg);
         }
+    }
+
+    #[test]
+    fn agy_manager_remote_ask_buffers_event_without_enqueuing_pty_input() {
+        let t = tempfile::Builder::new()
+            .prefix("ma")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_meta(
+            &rt,
+            t.path(),
+            MGR,
+            json!({"manager": true, "profile": "agy", "argv": ["agy"]}),
+        );
+        let host = ManagerHost {
+            rt: &rt,
+            me: MGR,
+            unrestricted: false,
+        };
+        let room = rt.chat.manager_room();
+        host.queue_remote_ask(&room, "m_remote1", "status from peer")
+            .unwrap();
+        assert!(rt.chat.queued_ids(&room).is_empty());
+        assert_eq!(
+            rt.mgr.pending_owner_only_events(),
+            vec!["status from peer".to_string()]
+        );
+    }
+
+    #[test]
+    fn deliver_prompts_drops_worker_agy_and_buffers_manager_agy() {
+        let t = tempfile::Builder::new()
+            .prefix("md")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_meta(
+            &rt,
+            t.path(),
+            OTHER,
+            json!({"manager": false, "profile": "agy", "argv": ["agy"]}),
+        );
+        add_meta(
+            &rt,
+            t.path(),
+            MGR,
+            json!({"manager": true, "profile": "agy", "argv": ["agy"]}),
+        );
+        rt.mgr.queue_prompt(OTHER, "should not be sent", now_ms());
+        rt.mgr
+            .queue_prompt(MGR, "card approved while switching", now_ms());
+        rt.manager_pass();
+        let mut remaining = 0usize;
+        rt.mgr.deliver_prompts(now_ms(), |_| {
+            remaining += 1;
+            core::Delivery::Done
+        });
+        assert_eq!(remaining, 0);
+        assert_eq!(
+            rt.mgr.pending_owner_only_events(),
+            vec!["card approved while switching".to_string()]
+        );
     }
 }

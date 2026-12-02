@@ -430,11 +430,20 @@ impl Runner {
             .get("profile")
             .and_then(Value::as_str)
             .ok_or_else(|| bad("profile is required".into()))?;
+        if crate::manager::is_automation_blocked_profile(profile) {
+            return Err(bad(crate::manager::automation_blocked_error(profile)));
+        }
         if !crate::manager::SPAWN_PROFILES.contains(&profile) {
             return Err(bad(
-                "profile must be a built-in claude-code, codex, opencode, agy, cursor-agent or aider"
+                "profile must be a built-in claude-code, codex, opencode, cursor-agent or aider"
                     .into(),
             ));
+        }
+        let (set, _) = ProfileSet::load(profile::user_dir().as_deref());
+        if let Some(prof) = set.get(profile) {
+            if let Some(blocked) = crate::manager::argv_automation_blocked(&prof.command) {
+                return Err(bad(crate::manager::automation_blocked_error(blocked)));
+            }
         }
         let cwd = obj
             .get("cwd")
@@ -636,6 +645,21 @@ impl Runner {
             Ok(t) => t,
             Err(d) => return d,
         };
+        if super::manager::is_owner_message_only_manager(&t) {
+            return self.mgr.deliver_with_owner_only_events(body, |payload| {
+                match t.input_at_prompt(&chat::prompt_bytes(payload), Instant::now()) {
+                    Ok(()) => {
+                        t.note_input_from(client);
+                        self.capture_fast();
+                        (true, chat::Delivery::Delivered)
+                    }
+                    Err(e) if e.code == ErrorCode::Busy => {
+                        (false, chat::Delivery::Busy(t.busy_code()))
+                    }
+                    Err(e) => (false, chat::Delivery::Gone(e.msg)),
+                }
+            });
+        }
         match t.input_at_prompt(&chat::prompt_bytes(body), Instant::now()) {
             Ok(()) => {
                 t.note_input_from(client);
@@ -684,8 +708,17 @@ impl Runner {
             Some(id) => self.session(id),
             None => self.live_manager(),
         };
-        if !owner_device && target.is_some_and(|s| super::manager::is_unrestricted(&s)) {
-            return chat::Delivery::Refused(UNRESTRICTED_REFUSAL);
+        if !owner_device {
+            if let Some(s) = &target {
+                if super::manager::is_unrestricted(s) {
+                    return chat::Delivery::Refused(UNRESTRICTED_REFUSAL);
+                }
+                if let Some(profile) = crate::manager::session_automation_blocked(&s.info()) {
+                    return chat::Delivery::Refused(
+                        crate::manager::automation_blocked_static_error(profile),
+                    );
+                }
+            }
         }
         if effort::is_command(body) {
             if !owner_device {
@@ -704,7 +737,29 @@ impl Runner {
         if !owner_device && super::manager::is_unrestricted(&t) {
             return chat::Delivery::Refused(UNRESTRICTED_REFUSAL);
         }
+        if !owner_device {
+            if let Some(profile) = crate::manager::session_automation_blocked(&t.info()) {
+                return chat::Delivery::Refused(crate::manager::automation_blocked_static_error(
+                    profile,
+                ));
+            }
+        }
         let typed = relay_typed(owner_device, device, body);
+        if super::manager::is_owner_message_only_manager(&t) {
+            return self.mgr.deliver_with_owner_only_events(&typed, |payload| {
+                match t.input_at_prompt(&chat::prompt_bytes(payload), Instant::now()) {
+                    Ok(()) => {
+                        t.note_input_from("relay");
+                        self.capture_fast();
+                        (true, chat::Delivery::Typed(payload.to_owned()))
+                    }
+                    Err(e) if e.code == ErrorCode::Busy => {
+                        (false, chat::Delivery::Busy(t.busy_code()))
+                    }
+                    Err(e) => (false, chat::Delivery::Gone(e.msg)),
+                }
+            });
+        }
         match t.input_at_prompt(&chat::prompt_bytes(&typed), Instant::now()) {
             Ok(()) => {
                 t.note_input_from("relay");
@@ -724,16 +779,36 @@ impl Runner {
         if effort::is_command(body) {
             return chat::Delivery::Refused("Only an owner device can change reasoning effort.");
         }
-        if self
-            .live_manager()
-            .is_some_and(|m| super::manager::is_unrestricted(&m))
-        {
-            return chat::Delivery::Refused(REMOTE_UNRESTRICTED_REFUSAL);
+        if let Some(m) = self.live_manager() {
+            if super::manager::is_unrestricted(&m) {
+                return chat::Delivery::Refused(REMOTE_UNRESTRICTED_REFUSAL);
+            }
+            if room.session.is_none() {
+                if let Some(profile) = crate::manager::session_automation_blocked(&m.info()) {
+                    return chat::Delivery::Refused(
+                        crate::manager::automation_blocked_static_error(profile),
+                    );
+                }
+            }
+        }
+        if let Some(id) = room.session.as_deref() {
+            if let Some(s) = self.session(id) {
+                if let Some(profile) = crate::manager::session_automation_blocked(&s.info()) {
+                    return chat::Delivery::Refused(
+                        crate::manager::automation_blocked_static_error(profile),
+                    );
+                }
+            }
         }
         let t = match self.chat_target(room) {
             Ok(t) => t,
             Err(d) => return d,
         };
+        if let Some(profile) = crate::manager::session_automation_blocked(&t.info()) {
+            return chat::Delivery::Refused(crate::manager::automation_blocked_static_error(
+                profile,
+            ));
+        }
         match t.input_at_prompt(&chat::prompt_bytes(body), Instant::now()) {
             Ok(()) => {
                 t.note_input_from(REMOTE_CLIENT);
@@ -3490,5 +3565,65 @@ mod tests {
         assert_eq!(res["dismissed"], 1);
         assert!(store.open_for_session(&id1).is_empty());
         assert_eq!(store.open_for_session(&id2).len(), 1);
+    }
+
+    #[test]
+    fn propose_remote_spawn_and_remote_deliver_refuse_agy() {
+        let want = "agy sessions accept input only from the owner (Google ToS)";
+        let (_t, rt) = manager_rig(json!({"profile": "agy", "argv": ["agy"]}));
+        let (desktop, _p) = conn(CLIENT_DESKTOP);
+        let err = rt
+            .handle_propose_remote_spawn(
+                &desktop,
+                &serde_json::json!({
+                    "machine": "mx_0123456789abcdef",
+                    "profile": "agy",
+                    "cwd": "/tmp"
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidParams);
+        assert_eq!(err.msg, want);
+
+        let room = rt.chat.manager_room();
+        assert_eq!(
+            rt.remote_deliver(&room, "remote ask"),
+            chat::Delivery::Refused(want)
+        );
+        assert_eq!(
+            rt.relay_deliver(&room, Some("dev_other"), false, "not owner"),
+            chat::Delivery::Refused(want)
+        );
+    }
+
+    #[test]
+    fn owner_message_to_agy_manager_folds_buffered_events_once_delivered() {
+        let t = tempfile::Builder::new()
+            .prefix("ca")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        let (_d, s, rx) = crate::daemon::tests::lone_session_for("agy", 80, 24);
+        lock(&s.inner).meta.manager = true;
+        s.feed(b"> \r\n? for shortcuts\r\n", true);
+        lock(&rt.sessions).insert(s.id.clone(), s);
+        rt.mgr.buffer_owner_only_event(
+            crate::manager::OwnerOnlyEventSource::RunnerEvent,
+            Some("c9"),
+            "Send card c9 was approved.",
+        );
+        let room = rt.chat.manager_room();
+        let outcome = rt.chat_deliver(&room, "deploy now", CLIENT_DESKTOP);
+        assert_eq!(outcome, chat::Delivery::Delivered);
+        assert!(rt.mgr.pending_owner_only_events().is_empty());
+        let mut written = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            if let Frame::Bin(b) = msg {
+                written.extend_from_slice(&b.data);
+            }
+        }
+        let text = String::from_utf8_lossy(&written);
+        assert!(text.contains("Send card c9 was approved."), "{text}");
+        assert!(text.contains("[Owner message]\ndeploy now"), "{text}");
     }
 }

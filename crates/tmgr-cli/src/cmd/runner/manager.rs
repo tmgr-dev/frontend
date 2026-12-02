@@ -86,7 +86,7 @@ pub(super) fn is_unrestricted(s: &SessionInfo) -> bool {
 }
 
 fn unrestricted_args_gate(in_agent: bool, interactive: bool, agent: ManagerAgent) -> Result<()> {
-    if matches!(agent, ManagerAgent::Codex) {
+    if !matches!(agent, ManagerAgent::ClaudeCode) {
         return Err(Error::usage(
             "an unrestricted manager runs only with claude-code",
         ));
@@ -199,6 +199,7 @@ pub enum ManagerAgent {
     #[value(name = "claude-code")]
     ClaudeCode,
     Codex,
+    Agy,
 }
 
 impl ManagerAgent {
@@ -206,6 +207,7 @@ impl ManagerAgent {
         match self {
             ManagerAgent::ClaudeCode => "claude-code",
             ManagerAgent::Codex => "codex",
+            ManagerAgent::Agy => "agy",
         }
     }
 }
@@ -270,27 +272,38 @@ fn finish_start(
     info: SessionInfo,
     unrestricted: bool,
 ) -> Result<i32> {
-    let typed = String::from_utf8(prompt_bytes(&first_prompt(is_top(dir)))).unwrap_or_default();
-    let end = Instant::now() + PROMPT_WAIT;
+    let owner_only = tmgr_runner::manager::session_automation_blocked(&info).is_some();
     let mut delivered = false;
-    while Instant::now() < end {
-        if c.send_at_prompt(&info.id, &typed).is_ok() {
-            delivered = true;
-            break;
+    if !owner_only {
+        let typed = String::from_utf8(prompt_bytes(&first_prompt(is_top(dir)))).unwrap_or_default();
+        let end = Instant::now() + PROMPT_WAIT;
+        while Instant::now() < end {
+            if c.send_at_prompt(&info.id, &typed).is_ok() {
+                delivered = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
         }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    if !delivered && !o.json && !o.quiet {
-        eprintln!(
-            "the agent did not reach its prompt in time; attach and tell it it is the manager"
-        );
+        if !delivered && !o.json && !o.quiet {
+            eprintln!(
+                "the agent did not reach its prompt in time; attach and tell it it is the manager"
+            );
+        }
     }
     let bin = super::bin();
     let mut data = json!({"id": info.id, "name": info.name, "prompt_sent": delivered});
+    if owner_only {
+        data["owner_message_only"] = json!(true);
+    }
     let text = if unrestricted {
         data["unrestricted"] = json!(true);
         format!(
             "unrestricted manager {} started (no sandbox, bypass); attach with: {bin} attach {}",
+            info.id, info.id
+        )
+    } else if owner_only {
+        format!(
+            "manager {} started (owner-message-only mode); send your first message from Manager Chat or attach with: {bin} attach {}",
             info.id, info.id
         )
     } else {
@@ -371,7 +384,7 @@ fn tool_defs(top: bool) -> Value {
         {"name": tool::SPAWN_SESSION,
          "description": "Start a new agent session in an already trusted folder, at permission mode ask or accept-edits. Local only: never outside the sandbox, at most 4 per minute. Bypass only with card_id of a propose_spawn card the owner approved, and with exactly the arguments of that proposal.",
          "inputSchema": obj(json!({
-            "profile": {"type": "string", "enum": ["claude-code", "codex", "opencode", "agy"]},
+            "profile": {"type": "string", "enum": ["claude-code", "codex", "opencode", "cursor-agent", "aider"]},
             "cwd": {"type": "string", "description": "Absolute path of a trusted folder"},
             "prompt": {"type": "string", "maxLength": 65536, "description": "First message for the new agent"},
             "name": {"type": "string", "maxLength": 64},
@@ -395,12 +408,12 @@ fn tool_defs(top: bool) -> Value {
          "description": "Continue a session in another agent with a handoff packet. Starts a new session and stops the old one, which can take up to 15 seconds. Refused for yourself, managers, link sessions, team or queue workers, task-linked sessions and sessions in bypass mode or without the sandbox. Never carries bypass. At most 2 per minute.",
          "inputSchema": obj(json!({
             "session": {"type": "string", "description": "Session id"},
-            "to": {"type": "string", "enum": ["claude-code", "codex", "opencode", "agy"]}
+            "to": {"type": "string", "enum": ["claude-code", "codex", "opencode"]}
          }), json!(["session", "to"]))},
         {"name": tool::PROPOSE_SPAWN,
          "description": "Ask the owner to approve a spawn that needs it (permission mode bypass). Local machine only. Returns a card id; the session is not started by this call.",
          "inputSchema": obj(json!({
-            "profile": {"type": "string", "enum": ["claude-code", "codex", "opencode", "agy"]},
+            "profile": {"type": "string", "enum": ["claude-code", "codex", "opencode", "cursor-agent", "aider"]},
             "cwd": {"type": "string", "description": "Absolute path of a trusted folder"},
             "permission_mode": {"type": "string", "enum": ["ask", "accept-edits", "bypass"], "description": "Default ask"},
             "prompt": {"type": "string", "maxLength": 65536, "description": "First message for the new agent"},

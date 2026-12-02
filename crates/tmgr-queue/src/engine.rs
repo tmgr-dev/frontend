@@ -234,7 +234,12 @@ pub fn bundle_of(rule: &Rule, c: &Candidate, cwd: &str, policy: &StartPolicy) ->
 
 fn pin_of(rule: &Rule, cloud: bool, deps: &Deps) -> std::result::Result<ProfilePin, String> {
     let rule = &plan_rule(rule, &deps.policy);
-    if cloud {
+    if tmgr_runner::manager::is_automation_blocked_profile(&rule.profile) {
+        return Err(tmgr_runner::manager::automation_blocked_error(
+            &rule.profile,
+        ));
+    }
+    let pin = if cloud {
         deps.profiles.pin_for(
             &rule.profile,
             rule.model.as_deref(),
@@ -242,7 +247,11 @@ fn pin_of(rule: &Rule, cloud: bool, deps: &Deps) -> std::result::Result<ProfileP
         )
     } else {
         deps.profiles.pin(&rule.profile, rule.model.as_deref())
+    }?;
+    if let Some(blocked) = tmgr_runner::manager::argv_automation_blocked(&pin.argv) {
+        return Err(tmgr_runner::manager::automation_blocked_error(blocked));
     }
+    Ok(pin)
 }
 
 fn run_dir(rule: &Rule, cloud: Option<&CloudClaim>, pickup_id: &str) -> Option<std::path::PathBuf> {
@@ -4473,6 +4482,36 @@ mod tests {
         }
         assert!(dirs.calls.borrow().is_empty() && fx.runs.requests.borrow().len() == 1);
         assert_eq!(fx.pickups().len(), 1);
+    }
+
+    #[test]
+    fn pin_of_refuses_agy_from_rule_or_plan_profile() {
+        let fx = Fx::new(|_| {});
+        let policy = StartPolicy {
+            plan: Some(Arc::new(TaskPlan {
+                profile: Some("agy".into()),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let deps = Deps {
+            source: &fx.source,
+            cloud: &fx.cloud,
+            publisher: &fx.publisher,
+            runs: &fx.runs,
+            profiles: &fx.profiles,
+            workdirs: &GitClone,
+            fresh: &fx.fresh,
+            local_minutes: 12 * 60,
+            now: Utc::now(),
+            policy,
+        };
+        let loaded = rules::load(&fx.paths).unwrap();
+        let err = pin_of(&loaded.file.rules[0], false, &deps).unwrap_err();
+        assert_eq!(
+            err,
+            "agy sessions accept input only from the owner (Google ToS)"
+        );
     }
 
     mod team {

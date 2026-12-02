@@ -1161,6 +1161,9 @@ pub(crate) fn build_local_run_req(req: &ManagerSpawnReq, home: Option<&std::path
 
 pub(crate) fn build_remote_spawn_params(req: &ManagerSpawnReq) -> Result<serde_json::Value, String> {
   let profile = canonical_profile_id(&req.agent);
+  if profile == "agy" {
+    return Err("agy sessions accept input only from the owner (Google ToS)".to_owned());
+  }
   if !BUILTIN_SPAWN_PROFILES.iter().any(|(id, _, _)| *id == profile) {
     return Err("remote sessions support built-in agents only".to_owned());
   }
@@ -1558,25 +1561,38 @@ mod tests {
   #[test]
   fn build_remote_spawn_params_restricts_to_builtins_and_forwards_options() {
     let req = super::ManagerSpawnReq {
-      agent: "agy".into(),
+      agent: "codex".into(),
       machine: "mx_0123456789abcdef".into(),
       folder: "/srv/repo".into(),
-      name: "remote-agy".into(),
+      name: "remote-codex".into(),
       task: "TM-1181".into(),
       prompt: "hello".into(),
-      model: Some("gemini-4-neon-medium".into()),
+      model: Some("gpt-5.4".into()),
       no_sandbox: true,
       bypass: true,
       permission_cards: true,
       checkpoints: true,
     };
     let params = super::build_remote_spawn_params(&req).unwrap();
-    assert_eq!(params["profile"], "agy");
+    assert_eq!(params["profile"], "codex");
     assert_eq!(params["permission_mode"], "bypass");
     assert_eq!(params["no_sandbox"], true);
-    assert_eq!(params["model"], "gemini-4-neon-medium");
+    assert_eq!(params["model"], "gpt-5.4");
     assert_eq!(params["permission_cards"], true);
     assert_eq!(params["checkpoints"], true);
+
+    let agy_remote = super::ManagerSpawnReq { agent: "agy".into(), ..req.clone() };
+    assert_eq!(
+      super::build_remote_spawn_params(&agy_remote).unwrap_err(),
+      "agy sessions accept input only from the owner (Google ToS)"
+    );
+
+    let local_agy = super::ManagerSpawnReq {
+      agent: "agy".into(),
+      folder: "/tmp".into(),
+      ..req.clone()
+    };
+    assert_eq!(super::build_local_run_req(&local_agy, None).unwrap().profile, "agy");
 
     let custom = super::ManagerSpawnReq { agent: "my-cli".into(), ..req };
     assert!(super::build_remote_spawn_params(&custom).is_err());

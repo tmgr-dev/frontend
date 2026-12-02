@@ -12,6 +12,7 @@ const SCREEN_LINES: u32 = 400;
 pub(crate) struct SwitchOpts {
     pub keep_bypass: bool,
     pub manual: bool,
+    pub allow_automation_blocked: bool,
     pub model: Option<String>,
 }
 
@@ -136,6 +137,7 @@ impl Runner {
             SwitchOpts {
                 keep_bypass: false,
                 manual: false,
+                allow_automation_blocked: true,
                 model: req.model,
             },
         )?;
@@ -291,6 +293,13 @@ impl Runner {
                 return Err(refuse(format!("invalid model value {model:?}")));
             }
         }
+        if !opts.allow_automation_blocked
+            && crate::manager::is_automation_blocked_profile(to.profile())
+        {
+            return Err(refuse(crate::manager::automation_blocked_error(
+                to.profile(),
+            )));
+        }
         if !valid_session_id(old_id) {
             return Err(api(ErrorCode::InvalidParams, "invalid session id"));
         }
@@ -336,6 +345,14 @@ impl Runner {
                 "{} is overridden by a custom profile; switching supports built-in profiles only",
                 target.profile()
             )));
+        }
+        if !opts.allow_automation_blocked {
+            let argv = prof
+                .argv(opts.model.as_deref().filter(|m| *m != "default"))
+                .map_err(refuse)?;
+            if let Some(blocked) = crate::manager::argv_automation_blocked(&argv) {
+                return Err(refuse(crate::manager::automation_blocked_error(blocked)));
+            }
         }
         preflight_switch_command(
             prof,
@@ -791,6 +808,7 @@ mod tests {
                 SwitchOpts {
                     keep_bypass: true,
                     manual,
+                    allow_automation_blocked: false,
                     model: None,
                 },
             );
@@ -1028,6 +1046,35 @@ mod tests {
             };
             assert!(rt.validate(&create, None).is_err());
             assert!(rt.validate(&create, Some(1)).is_ok());
+        }
+    }
+
+    #[test]
+    fn automated_switch_into_agy_is_refused_while_manual_passes_guard() {
+        let (_t, rt) = kit("opencode", serde_json::json!({}));
+        let auto_err = rt
+            .switch_session(OLD, Target::Agy, SwitchOpts::default())
+            .unwrap_err();
+        assert_eq!(auto_err.code, ErrorCode::InvalidParams);
+        assert_eq!(
+            auto_err.msg,
+            "agy sessions accept input only from the owner (Google ToS)"
+        );
+
+        let manual_res = rt.switch_preflight(
+            OLD,
+            Target::Agy,
+            SwitchOpts {
+                allow_automation_blocked: true,
+                ..SwitchOpts::default()
+            },
+        );
+        if let Err(e) = manual_res {
+            assert!(
+                !e.msg.contains("Google ToS"),
+                "manual owner switch must not hit ToS guard: {}",
+                e.msg
+            );
         }
     }
 }

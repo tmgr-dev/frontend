@@ -46,7 +46,7 @@ export const profilesForMachine = (
 	isRemote: boolean,
 ): SpawnProfile[] => {
 	const base = profiles.length > 0 ? profiles : DEFAULT_SPAWN_PROFILES;
-	return isRemote ? base.filter((p) => p.builtin) : base;
+	return isRemote ? base.filter((p) => p.builtin && p.id !== 'agy') : base;
 };
 
 export const supportsBypass = (

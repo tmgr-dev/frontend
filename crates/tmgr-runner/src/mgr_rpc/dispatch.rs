@@ -437,13 +437,36 @@ impl Dispatcher {
             Args::SpawnChallenge(_) if host.local_manager_unrestricted() => Err(refused(
                 "an unrestricted manager takes input only from this machine's keyboard",
             )),
-            Args::SpawnChallenge(a) => run(&remote, tool::PROPOSE_SPAWN, a),
-            Args::Spawn(a) => run(&remote, tool::SPAWN_SESSION, a),
-            Args::Switch { session, to } => run(
-                &remote,
-                tool::SWITCH_AGENT,
-                json!({"session": session, "to": to}),
-            ),
+            Args::SpawnChallenge(a) => {
+                if let Some(p) = a
+                    .get("profile")
+                    .and_then(Value::as_str)
+                    .filter(|p| crate::manager::is_automation_blocked_profile(p))
+                {
+                    return Err(refused(crate::manager::automation_blocked_error(p)));
+                }
+                run(&remote, tool::PROPOSE_SPAWN, a)
+            }
+            Args::Spawn(a) => {
+                if let Some(p) = a
+                    .get("profile")
+                    .and_then(Value::as_str)
+                    .filter(|p| crate::manager::is_automation_blocked_profile(p))
+                {
+                    return Err(refused(crate::manager::automation_blocked_error(p)));
+                }
+                run(&remote, tool::SPAWN_SESSION, a)
+            }
+            Args::Switch { session, to } => {
+                if crate::manager::is_automation_blocked_profile(&to) {
+                    return Err(refused(crate::manager::automation_blocked_error(&to)));
+                }
+                run(
+                    &remote,
+                    tool::SWITCH_AGENT,
+                    json!({"session": session, "to": to}),
+                )
+            }
             Args::List => {
                 let local: HashSet<String> = host
                     .sessions()
@@ -479,10 +502,15 @@ impl Dispatcher {
                 }
             }
             Args::Send { session, text } => {
-                if host.sessions().iter().any(|s| s.id == session && s.manager) {
-                    return Err(refused(
-                        "manager sessions cannot be written to; talk to a manager with ask",
-                    ));
+                if let Some(target) = host.sessions().into_iter().find(|s| s.id == session) {
+                    if target.manager {
+                        return Err(refused(
+                            "manager sessions cannot be written to; talk to a manager with ask",
+                        ));
+                    }
+                    if let Some(profile) = crate::manager::session_automation_blocked(&target) {
+                        return Err(refused(crate::manager::automation_blocked_error(profile)));
+                    }
                 }
                 run(
                     &remote,
@@ -2601,5 +2629,56 @@ mod tests {
         let again = r.d.handle(&p, &host, PEER, &payload).unwrap();
         assert!(again.ok);
         assert_eq!(r.host.sent.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rpc_refuses_send_spawn_propose_and_switch_for_agy() {
+        let want = "agy sessions accept input only from the owner (Google ToS)";
+        let r = rig();
+        let mut agy: tmgr_ipc::api::SessionInfo = r
+            .host
+            .list
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|s| s.id == WORKER)
+            .unwrap()
+            .clone();
+        agy.id = "s_iiiiiiiiii".into();
+        agy.name = "agy".into();
+        agy.argv = vec!["agy".into()];
+        agy.profile = Some("agy".into());
+        r.host.list.lock().unwrap().push(agy);
+        let p = open();
+        for (i, (op, args)) in [
+            (
+                Op::Send,
+                json!({"session": "s_iiiiiiiiii", "text": "hello"}),
+            ),
+            (
+                Op::SpawnChallenge,
+                json!({"profile": "agy", "cwd": "/tmp/ok"}),
+            ),
+            (
+                Op::Spawn,
+                json!({"profile": "agy", "cwd": "/tmp/ok", "card_id": "card_1"}),
+            ),
+            (Op::Switch, json!({"session": WORKER, "to": "agy"})),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let res =
+                r.d.handle(
+                    &p,
+                    &r.host,
+                    PEER,
+                    &body(&format!("agy-{i}"), op.as_str(), args, T0),
+                )
+                .unwrap();
+            assert!(!res.ok, "{op:?}");
+            assert_eq!(res.error.as_ref().unwrap().message, want, "{op:?}");
+        }
+        assert!(r.host.sent.lock().unwrap().is_empty());
     }
 }

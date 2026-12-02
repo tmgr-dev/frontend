@@ -226,6 +226,32 @@ fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn settings_blocked_profile(dir: &Path, settings_id: &str) -> Option<String> {
+    let text = read_text(&dir.join("settings").join(format!("{settings_id}.json")))?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let (profiles, _) = crate::profile::ProfileSet::load(crate::profile::user_dir().as_deref());
+    for candidate in [
+        v.get("answers")
+            .and_then(|a| a.get("profile"))
+            .and_then(Value::as_str),
+        v.get("profile").and_then(Value::as_str),
+        v.get("agent").and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if crate::manager::is_automation_blocked_profile(candidate) {
+            return Some(candidate.trim().to_owned());
+        }
+        if let Some(prof) = profiles.get(candidate) {
+            if let Some(blocked) = crate::manager::argv_automation_blocked(&prof.command) {
+                return Some(blocked.to_owned());
+            }
+        }
+    }
+    None
+}
+
 impl Inner {
     fn running(&self) -> bool {
         self.child.is_some() || self.adopted
@@ -242,6 +268,12 @@ impl Inner {
     }
 
     fn launch(&mut self, self_exe: &Path, dir: &Path, settings_id: &str) -> Result<u32, Fail> {
+        if let Some(profile) = settings_blocked_profile(dir, settings_id) {
+            return Err(fail(
+                ErrorCode::InvalidParams,
+                crate::manager::automation_blocked_error(&profile),
+            ));
+        }
         if self.running() || lock_held(dir) {
             return Err(fail(ErrorCode::Busy, "autopilot is already running"));
         }
@@ -515,5 +547,38 @@ mod tests {
         for bad in ["", "A", "a b", "a/b", "a_b", "..", &"x".repeat(65)] {
             assert!(!valid_settings_id(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn autopilot_launch_refuses_agy_profile_in_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings_dir = dir.path().join("settings");
+        fs::create_dir_all(&settings_dir).unwrap();
+        fs::write(
+            settings_dir.join("run-agy-profile.json"),
+            r#"{"answers":{"profile":"agy"},"agent":"claude-code"}"#,
+        )
+        .unwrap();
+        fs::write(
+            settings_dir.join("run-agy-agent.json"),
+            r#"{"answers":{"profile":null},"agent":"agy"}"#,
+        )
+        .unwrap();
+        fs::write(
+            settings_dir.join("run-claude.json"),
+            r#"{"answers":{"profile":"claude-code"},"agent":"claude-code"}"#,
+        )
+        .unwrap();
+
+        let want = "agy sessions accept input only from the owner (Google ToS)";
+        let mut inner = Inner::default();
+        for id in ["run-agy-profile", "run-agy-agent"] {
+            let (code, msg) = inner
+                .launch(Path::new("/nonexistent/tmgr"), dir.path(), id)
+                .unwrap_err();
+            assert_eq!(code, ErrorCode::InvalidParams, "{id}");
+            assert_eq!(msg, want, "{id}");
+        }
+        assert_eq!(settings_blocked_profile(dir.path(), "run-claude"), None);
     }
 }

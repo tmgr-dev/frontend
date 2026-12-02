@@ -5152,6 +5152,9 @@ impl Runner {
             argv.push("--settings".to_string());
             argv.push(permit_hook::claude_settings(&self.cfg.self_exe));
         }
+        if req.manager {
+            self.mgr.clear_owner_only_events();
+        }
         if req.manager && prof.id == "claude-code" {
             if grant.is_some() {
                 argv.push("--strict-mcp-config".to_string());
@@ -5718,6 +5721,14 @@ impl Runner {
                 login::edit_in_home(home, Path::new(".codex/config.toml"), |existing| {
                     crate::manager::codex_mcp_config(existing, &self.cfg.self_exe)
                 })
+                .map_err(|e| api(ErrorCode::Sandbox, e))?;
+            }
+            if extra.manager && prof.is_some_and(|p| p.id == "agy") {
+                login::edit_in_home(
+                    home,
+                    Path::new(".gemini/config/mcp_config.json"),
+                    |existing| crate::manager::agy_mcp_config(existing, &self.cfg.self_exe),
+                )
                 .map_err(|e| api(ErrorCode::Sandbox, e))?;
             }
             for note in login::apply_secret_files(&secret_files, home)

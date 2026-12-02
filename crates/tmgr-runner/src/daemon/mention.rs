@@ -314,6 +314,18 @@ impl Runner {
         if facts.risky && !mention_may_be_risky(&via, confirmed_risky) {
             return refuse(MentionState::Refused, "needs confirmation on this machine");
         }
+        let is_owner = match &via {
+            Via::Local { .. } => true,
+            Via::Relay { owner_device, .. } => *owner_device,
+        };
+        if !is_owner {
+            if let Some(profile) = crate::manager::session_automation_blocked(&s.info()) {
+                return refuse(
+                    MentionState::Refused,
+                    &crate::manager::automation_blocked_error(profile),
+                );
+            }
+        }
         let (client, device, owner_device) = match &via {
             Via::Local { client } => (client.as_str(), None, false),
             Via::Relay {
@@ -371,6 +383,14 @@ impl Runner {
         }
         if !allowed && super::manager::is_unrestricted(&t) {
             return chat::Delivery::Refused(UNRESTRICTED_REFUSAL);
+        }
+        let is_owner = it.owner_device || matches!(spec.via, Via::Local { .. });
+        if !is_owner {
+            if let Some(profile) = crate::manager::session_automation_blocked(&t.info()) {
+                return chat::Delivery::Refused(crate::manager::automation_blocked_static_error(
+                    profile,
+                ));
+            }
         }
         let typed = mention_typed(&spec.via, it.owner_device, it.body);
         if t.is_exited() {
@@ -446,6 +466,12 @@ impl Runner {
             return Err(api(ErrorCode::Forbidden, UNRESTRICTED_REFUSAL));
         }
         let i = s.info();
+        if let Some(profile) = crate::manager::session_automation_blocked(&i) {
+            return Err(api(
+                ErrorCode::Forbidden,
+                crate::manager::automation_blocked_error(profile),
+            ));
+        }
         let risky = i.manager || i.permission_mode.as_deref() == Some("bypass") || i.no_sandbox;
         if risky && !p.confirmed_risky {
             return Err(api(
@@ -1527,5 +1553,24 @@ mod tests {
             assert_eq!(last(&rt).0, MentionState::Timeout);
             assert!(!rt.chat.is_mention_open(&id));
         }
+    }
+
+    #[test]
+    fn mention_inject_refuses_agy_target_even_when_confirmed() {
+        let (_t, rt) = rig(json!({"profile": "agy", "argv": ["agy"]}));
+        let origin = rt.chat.session_room(A);
+        answered(&rt, &origin);
+        let (c, _p) = conn(CLIENT_DESKTOP);
+        let p = to_json(&MentionInjectParams {
+            room: origin,
+            mention_id: ID.into(),
+            confirmed_risky: true,
+        });
+        let err = call(&rt, &c, method::MENTION_INJECT, p).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Forbidden);
+        assert_eq!(
+            err.msg,
+            "agy sessions accept input only from the owner (Google ToS)"
+        );
     }
 }

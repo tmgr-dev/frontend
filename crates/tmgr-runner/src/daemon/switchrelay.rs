@@ -371,6 +371,7 @@ impl Runner {
             switch::SwitchOpts {
                 keep_bypass: false,
                 manual: false,
+                allow_automation_blocked: true,
                 model: Some(signed.to_model.clone()),
             },
             Some((&signed.from_profile, &signed.from_model)),

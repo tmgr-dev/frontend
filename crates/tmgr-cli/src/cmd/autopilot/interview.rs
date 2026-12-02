@@ -210,6 +210,9 @@ pub fn mode_word(m: ModeSetting) -> &'static str {
 }
 
 pub fn check_profile(name: &str, mode: Option<&str>) -> std::result::Result<Tool, String> {
+    if tmgr_runner::manager::is_automation_blocked_profile(name) {
+        return Err(tmgr_runner::manager::automation_blocked_error(name));
+    }
     let tool = agent_tool(name)
         .ok_or_else(|| format!("{name} is not a profile the runner knows for claude or codex"))?;
     let dir = tmgr_runner::profile::user_dir();
