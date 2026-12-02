@@ -1357,6 +1357,7 @@ html.dark .manager .qt {
 }
 .manager.app-shell {
 	position: relative;
+	overflow: hidden;
 	display: grid;
 	grid-template-columns: 300px 1fr 340px;
 	grid-template-rows: minmax(0, 1fr) auto;

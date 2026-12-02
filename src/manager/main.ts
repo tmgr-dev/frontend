@@ -1,6 +1,7 @@
 import '@/assets/styles/_design-tokens.scss';
 import { detectLocale, i18n, setLocale, storedLocale } from '@/i18n';
 import { followStoredLocale } from '@/i18n/followStoredLocale';
+import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
 import '@fontsource/exo-2/400.css';
 import '@fontsource/exo-2/600.css';
 import '@fontsource/exo-2/700.css';
@@ -17,7 +18,7 @@ const applyScheme = () =>
 applyScheme();
 scheme.addEventListener('change', applyScheme);
 
-if ('__TAURI_INTERNALS__' in window && /Mac/.test(navigator.userAgent))
+if (isDesktopApp() && desktopPlatform() === 'macos')
 	document.documentElement.classList.add('mac-overlay');
 
 followStoredLocale();

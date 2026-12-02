@@ -148,6 +148,8 @@
 			if (tabs && typeof ResizeObserver !== 'undefined') {
 				this.resizeObserver = new ResizeObserver(() => this.updateFade());
 				this.resizeObserver.observe(tabs);
+				for (const b of Array.from(tabs.children))
+					this.resizeObserver.observe(b);
 			}
 		},
 		beforeUnmount() {
