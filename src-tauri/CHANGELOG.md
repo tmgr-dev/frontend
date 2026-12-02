@@ -3,6 +3,12 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.239 — 2026-12-02
+
+- Manager chat: upgrade `+ New session` with **Project / Folder Picker v2** across local and E2E-encrypted remote machines — machine tag badge, smart fuzzy-search / `/path` autocomplete with existence indicator, 3 tabs (`Projects` with Pinned `★` + Recent & Active + live session counts + git branch/dirty badges, `Browse` with clickable path breadcrumbs and `+ Folder`, `Worktrees` with sibling `+ Worktree`), full keyboard navigation, and `en`/`ru` i18n (#11557).
+- Manager chat: full remote session feature parity — remote stop, question dismissal, switch agent/model discovery, and session metadata over E2E encrypted relay (#11556).
+- Manager chat: universal cross-agent session conversion and pre-spawn staging for reliable switching across agents (#11555).
+
 ## 0.9.238 — 2026-12-02
 
 - Manager chat: add versioned **Artifacts** end-to-end across local and E2E-encrypted remote runners — new `Artifacts` right-panel tab with count badge and `+ New artifact`, full Artifact viewer/editor modal with Markdown/code rendering, optimistic-locking Edit & Save, line Diff, version history (`v1..vN`) with non-destructive Rollback, Quote / Ask agent composer insertion, and clickable artifact-update cards in the chat feed (#11552).
