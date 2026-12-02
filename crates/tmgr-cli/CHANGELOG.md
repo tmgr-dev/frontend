@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.213
+
+- Runner / CLI / Chat Relay: add versioned per-room Manager Chat Artifacts (`tmgr artifact list | read | write | versions | rollback`, `chat.artifacts.v1` local IPC, and E2E encrypted `artifact_req` / `artifact_res` relay sync with immutable version history, SHA-256 integrity checks, non-destructive rollback, and clickable artifact-update chat cards) (#11552). Restart the runner to apply.
+
 ## 1.0.212
 
 - Runner / Link / CLI: restore full agent catalog (`claude-code`, `codex`, `opencode`, `agy`, `cursor-agent`, `aider`), `Approvals` / `Rewind` switches, verbatim remote task keys, and `tmgr link scope --agents all` in `tmgr attach` `+ New session` for remote machines, plus `chat.propose_remote_spawn` for Desktop Manager Chat (#11551). Restart the runner to apply.
