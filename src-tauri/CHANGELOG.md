@@ -3,14 +3,18 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.244 — 2026-12-02
+
+- Desktop status bar: add a manual "Check for updates" refresh icon button next to the app version (`v0.9.244`) with spinning/disabled in-flight state, temporary up-to-date/error feedback, and seamless handoff to the update installer.
+- Manager chat / Talk Mode: add Voice Sleep/Wake standby mode (RU/EN sleep & wake phrases, custom wake/sleep phrases, `Standby`/`Спит` HUD pill) and improve multi-machine RU/EN `"open/открой"` room matching.
+- Manager chat: add a dedicated macOS overlay titlebar band above the sidebar header so window traffic lights stay clear of `Agents` and header actions.
+
 ## 0.9.243 — 2026-12-02
 
 - Manager chat: the window no longer scrolls sideways or clips the sidebar on narrow windows; right-panel tabs stay on one line and scroll; a first-run welcome screen with **New session** shows when no chat is open; message search has a visible close button (`Esc`); a titlebar strip keeps the macOS window buttons clear of the content.
 - Manager chat: interactive agent dialogs (Interactive Prompt Card) now resolve — the desktop app was missing the `manager_resolve_dialog` permission.
 - Manager chat: view and edit artifacts inline in the right panel, with a list switcher and a modal expand (#11566).
-- Manager chat / Talk Mode: add Voice Sleep/Wake standby mode (RU/EN sleep & wake phrases, custom wake/sleep phrases, `Standby`/`Спит` HUD pill) and improve multi-machine RU/EN `"open/открой"` room matching.
 - Desktop header: the Manager button becomes a Manager + Decisions tab tray.
-- Desktop status bar: add a manual "Check for updates" refresh icon button next to the app version (`v0.9.243`).
 - Tasks: show, set and filter the "blocked" flag; the board ignores the blocked filter in local workspaces (TM-1142).
 - Board: WIP limit per column, and queues that do not count as in progress (TM-1135).
 - Docs: new guide "AI agents in Manager Chat".
