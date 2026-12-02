@@ -3,6 +3,7 @@ import {
 	readStoredTokenSafe,
 	withCrossTabLockFallback,
 	type AuthRetryConfig,
+	type LockManagerLike,
 } from '../authRetry';
 import type { RefreshResult, TokenEnvelope } from '../tokenRefresher';
 
@@ -82,19 +83,26 @@ describe('handleUnauthorizedResponse', () => {
 				return { status: 'refreshed', token: 't3-fresh' };
 			});
 
-		const replay = jest.fn(async (cfg: AuthRetryConfig) => {
-			cfg.headers = { Authorization: `Bearer ${storeToken.token}` };
-			if (storeToken.token === 't2-expired') {
-				return handleUnauthorizedResponse(unauthorizedError(cfg), {
-					currentToken: () => storeToken,
-					readStored: () => storageToken,
-					refresh,
-					replay,
-					hardLogout,
-				});
-			}
-			return { status: 200, data: 'ok' };
-		});
+		const replay: jest.Mock<
+			Promise<{ status: number; data: string }>,
+			[AuthRetryConfig]
+		> = jest.fn(
+			async (
+				cfg: AuthRetryConfig,
+			): Promise<{ status: number; data: string }> => {
+				cfg.headers = { Authorization: `Bearer ${storeToken.token}` };
+				if (storeToken.token === 't2-expired') {
+					return handleUnauthorizedResponse(unauthorizedError(cfg), {
+						currentToken: () => storeToken,
+						readStored: () => storageToken,
+						refresh,
+						replay,
+						hardLogout,
+					});
+				}
+				return { status: 200, data: 'ok' };
+			},
+		);
 
 		const result = await handleUnauthorizedResponse(unauthorizedError(config), {
 			currentToken: () => storeToken,
@@ -245,8 +253,8 @@ describe('withCrossTabLockFallback', () => {
 	it('does not rerun fn if fn itself throws after lock was acquired', async () => {
 		const boom = new Error('callback failed');
 		const fn = jest.fn().mockRejectedValue(boom);
-		const locks = {
-			request: jest.fn((_name: string, cb: () => Promise<unknown>) => cb()),
+		const locks: LockManagerLike = {
+			request: <T>(_name: string, cb: () => Promise<T>): Promise<T> => cb(),
 		};
 		await expect(
 			withCrossTabLockFallback(locks, 'tmgr-token-refresh', fn),
