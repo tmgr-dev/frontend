@@ -148,6 +148,43 @@ describe('commandRouter', () => {
 		expect(routeVoiceInput('останови агента', { rooms: ROOMS })).toEqual({
 			kind: 'stop-agent',
 		});
+		expect(routeVoiceInput('да отправляй', { rooms: ROOMS })).toEqual({
+			kind: 'send',
+		});
+		expect(routeVoiceInput('подтверждаю', { rooms: ROOMS })).toEqual({
+			kind: 'send',
+		});
+		expect(routeVoiceInput('yes send', { rooms: ROOMS })).toEqual({
+			kind: 'send',
+		});
+		expect(routeVoiceInput('перепиши', { rooms: ROOMS })).toEqual({
+			kind: 'rewrite',
+		});
+		expect(routeVoiceInput('start over', { rooms: ROOMS })).toEqual({
+			kind: 'rewrite',
+		});
+		expect(routeVoiceInput('замени привет на пока', { rooms: ROOMS })).toEqual({
+			kind: 'replace-draft',
+			from: 'привет',
+			to: 'пока',
+		});
+		expect(routeVoiceInput('replace foo with bar', { rooms: ROOMS })).toEqual({
+			kind: 'replace-draft',
+			from: 'foo',
+			to: 'bar',
+		});
+		expect(
+			routeVoiceInput('открой несуществующий чат', { rooms: ROOMS }),
+		).toEqual({
+			kind: 'room-not-found',
+			query: 'несуществующий чат',
+			ambiguous: false,
+		});
+		expect(routeVoiceInput('переключи неизвестный', { rooms: ROOMS })).toEqual({
+			kind: 'room-not-found',
+			query: 'неизвестный',
+			ambiguous: false,
+		});
 	});
 
 	it('requires a separate confirmation utterance for stop-agent and treats casual sentences as dictation', () => {

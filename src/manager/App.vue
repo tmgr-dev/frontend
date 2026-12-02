@@ -99,6 +99,8 @@
 				:target-label="talkTargetLabel"
 				:bars="talk.bars"
 				:last-transcript="talk.lastTranscript"
+				:has-draft="!!store.draft.text.trim()"
+				:send-mode="sttSettings.settings.sendMode"
 				:auto-send-progress="talk.autoSendProgress"
 				:auto-send-remaining-ms="talk.autoSendRemainingMs"
 				:pending-confirm-stop="!!talk.pendingConfirmRoomKey"
@@ -108,6 +110,8 @@
 				@toggle-mute="toggleTalkMute"
 				@toggle-help="talk.helpOpen = !talk.helpOpen"
 				@cancel-autosend="cancelTalkAutoSend"
+				@send-draft="sendTalkDraftNow"
+				@clear-draft="clearTalkDraftNow"
 				@confirm-stop="confirmTalkStopAgent"
 				@cancel-stop="cancelTalkStopAgent"
 				@open-voice-settings="openVoiceSettings"
@@ -1129,6 +1133,12 @@
 			},
 			cancelTalkAutoSend() {
 				talkMode.cancelAutoSend();
+			},
+			sendTalkDraftNow() {
+				talkMode.sendDraftNow();
+			},
+			clearTalkDraftNow() {
+				talkMode.clearDraftNow();
 			},
 			confirmTalkStopAgent() {
 				talkMode.confirmStopAgent();

@@ -3861,6 +3861,18 @@ html.dark .manager .talk-mode-badge.is-dictation {
 .manager .talk-stop-btn:hover {
 	background: #b91c1c;
 }
+.manager .talk-draft-confirm {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 7px 10px;
+	border-radius: var(--r-sm);
+	background: var(--raised);
+	border: 1px solid rgba(16, 185, 129, 0.45);
+	font-size: 12.5px;
+	color: var(--ink);
+}
 .manager .talk-autosend {
 	display: flex;
 	align-items: center;
