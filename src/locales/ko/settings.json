@@ -2,7 +2,7 @@
 	"page": {
 		"settings": "설정",
 		"profile": "프로필",
-		"devices": "스마트 기기",
+		"devices": "MCP & API Keys",
 		"notifications": "알림",
 		"theme": "테마",
 		"experimental": "실험 기능",
@@ -27,7 +27,7 @@
 		"items": {
 			"profile": "프로필",
 			"notification": "알림",
-			"device": "스마트 기기",
+			"device": "MCP & API Keys",
 			"privacy": "개인정보",
 			"workspaces": "일반",
 			"modules": "모듈",
@@ -121,31 +121,17 @@
 		"unlinkBody": "Telegram 계정 연결을 해제할까요? 이후에는 Telegram으로 알림을 받을 수 없어요."
 	},
 	"device": {
-		"tokenTitle": "API 토큰",
-		"tokenHidden": "토큰이 설정되어 있어요(숨김). 잃어버렸다면 새로 생성하세요.",
-		"tokenNeeded": "토큰을 생성해야 해요",
 		"hide": "숨기기",
 		"show": "표시",
 		"copyNow": "지금 복사하세요. 다시 표시되지 않아요.",
 		"created": "생성일: {date}",
-		"generateNew": "새 토큰 생성",
-		"generate": "토큰 생성",
 		"revoke": "토큰 폐기",
-		"generateTitle": "새 토큰 생성",
-		"regenerateBody": "새 토큰을 생성할까요? 기존 토큰은 무효화되고, 이 토큰을 사용하는 기기는 모두 업데이트해야 해요.",
-		"generateBody": "스마트 기기용 새 토큰을 생성할까요?",
 		"generateFailed": "토큰을 생성하지 못했어요",
 		"generated": "토큰을 생성했어요",
 		"revokeTitle": "토큰 폐기",
 		"revokeBody": "이 토큰을 폐기할까요? 이 토큰을 사용하는 모든 기기는 새 토큰으로 다시 설정할 때까지 작동하지 않아요.",
 		"revokeFailed": "토큰을 폐기하지 못했어요",
 		"revoked": "토큰을 폐기했어요",
-		"howTo": {
-			"title": "사용 방법",
-			"step1": "1. 위의 버튼으로 토큰을 생성하세요",
-			"step2": "2. 기기의 API 요청에 다음 헤더로 토큰을 포함하세요:",
-			"secure": "토큰은 안전하게 보관하세요. 유출되었다면 즉시 새로 생성하세요."
-		},
 		"mcp": {
 			"title": "MCP 설정",
 			"intro": "TMGR MCP는 스마트 기기 토큰을 커스텀 헤더로 사용해요. 위에서 토큰을 생성한 뒤, 헤더를 지원하는 원격 Streamable HTTP 서버용 MCP 클라이언트를 설정하세요(Claude Code: {command}).",
