@@ -408,7 +408,8 @@
 				});
 			},
 			jumpToEnd() {
-				const el = this.$refs.scroll as HTMLElement;
+				const el = this.$refs.scroll as HTMLElement | undefined;
+				if (!el) return;
 				this.jumping = true;
 				clearTimeout(this.jumpTimer);
 				this.jumpTimer = window.setTimeout(() => this.endJump(), 600);
@@ -416,6 +417,21 @@
 				this.newBelow = 0;
 				el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
 				el.focus({ preventScroll: true });
+			},
+			scrollToTop() {
+				const el = this.$refs.scroll as HTMLElement | undefined;
+				if (!el) return;
+				this.endJump();
+				this.pinned = false;
+				el.scrollTo({ top: 0, behavior: 'smooth' });
+			},
+			scrollByStep(direction: 'up' | 'down') {
+				const el = this.$refs.scroll as HTMLElement | undefined;
+				if (!el) return;
+				this.endJump();
+				const step = Math.max(240, Math.round(el.clientHeight * 0.72));
+				const delta = direction === 'down' ? step : -step;
+				el.scrollBy({ top: delta, behavior: 'smooth' });
 			},
 			endJump() {
 				this.jumping = false;

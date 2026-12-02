@@ -87,6 +87,13 @@
 		"allow-tts-external-synthesize",
 		"allow-tts-external-test",
 		"allow-tts-external-health",
+		"allow-manager-stt-models",
+		"allow-manager-stt-install",
+		"allow-manager-stt-cancel-install",
+		"allow-manager-stt-remove",
+		"allow-manager-stt-settings-get",
+		"allow-manager-stt-settings-set",
+		"allow-manager-stt-transcribe",
 		"allow-decisions-get",
 		"allow-decisions-answer"
 	]

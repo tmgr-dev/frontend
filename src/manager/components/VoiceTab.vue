@@ -176,11 +176,193 @@
 				</template>
 			</div>
 		</div>
+		<div class="blk vt-stt">
+			<h4>{{ $t('manager.voice.sttTitle') }}</h4>
+			<p>{{ $t('manager.voice.sttIntro') }}</p>
+			<label class="vt-row">
+				<span>{{ $t('manager.voice.sttEngine') }}</span>
+				<select v-model="sttDraft.engine" class="vt-stt-engine">
+					<option value="local">
+						{{ $t('manager.voice.sttEngineLocal') }}
+					</option>
+					<option value="cloud">
+						{{ $t('manager.voice.sttEngineCloud') }}
+					</option>
+				</select>
+			</label>
+			<label class="vt-row">
+				<span>{{ $t('manager.voice.sttLanguage') }}</span>
+				<select v-model="sttDraft.language" class="vt-stt-lang">
+					<option value="auto">{{ $t('manager.voice.sttLangAuto') }}</option>
+					<option value="ru">{{ $t('manager.voice.sttLangRu') }}</option>
+					<option value="en">{{ $t('manager.voice.sttLangEn') }}</option>
+				</select>
+			</label>
+			<label class="vt-row">
+				<span>{{ $t('manager.voice.sttSendMode') }}</span>
+				<select v-model="sttDraft.sendMode" class="vt-stt-send">
+					<option value="auto">{{ $t('manager.voice.sttSendAuto') }}</option>
+					<option value="explicit">
+						{{ $t('manager.voice.sttSendExplicit') }}
+					</option>
+				</select>
+			</label>
+			<label class="vt-row">
+				<span>{{ $t('manager.voice.sttPttHotkey') }}</span>
+				<select v-model="sttDraft.pttHotkey" class="vt-stt-hotkey">
+					<option value="Alt+Space">Alt + Space</option>
+					<option value="Ctrl+Shift+Space">Ctrl + Shift + Space</option>
+					<option value="F9">F9</option>
+				</select>
+			</label>
+			<label class="vt-row">
+				<input
+					v-model="sttDraft.autoReadReplies"
+					class="vt-stt-autoread"
+					type="checkbox"
+				/>
+				<span>{{ $t('manager.voice.sttAutoRead') }}</span>
+			</label>
+			<label class="vt-row">
+				<input
+					v-model="sttDraft.techNormalize"
+					class="vt-stt-technorm"
+					type="checkbox"
+				/>
+				<span>{{ $t('manager.voice.sttTechNormalize') }}</span>
+			</label>
+			<template v-if="sttDraft.engine === 'local'">
+				<label class="vt-row">
+					<span>{{ $t('manager.voice.sttLocalModel') }}</span>
+					<select v-model="sttDraft.localModel" class="vt-stt-model">
+						<option value="tiny">Whisper Tiny (~103 MB)</option>
+						<option value="base">Whisper Base (~160 MB)</option>
+						<option value="small">Whisper Small (~375 MB)</option>
+					</select>
+				</label>
+			</template>
+			<template v-else>
+				<label class="vt-row">
+					<span>{{ $t('manager.voice.baseUrl') }}</span>
+					<input
+						v-model="sttDraft.cloud.baseUrl"
+						class="vt-stt-url"
+						type="text"
+						placeholder="http://spark:8000 or https://api.openai.com"
+					/>
+				</label>
+				<label class="vt-row">
+					<span>{{ $t('manager.voice.model') }}</span>
+					<input
+						v-model="sttDraft.cloud.model"
+						class="vt-stt-cloud-model"
+						type="text"
+						placeholder="whisper-1"
+					/>
+				</label>
+				<label class="vt-row">
+					<span>{{ $t('manager.voice.sttApiKey') }}</span>
+					<input
+						v-model="sttApiKeyInput"
+						class="vt-stt-apikey"
+						type="password"
+						autocomplete="off"
+						:placeholder="
+							sttStore.hasApiKey
+								? $t('manager.voice.sttApiKeySaved')
+								: $t('manager.voice.sttApiKeyOptional')
+						"
+					/>
+				</label>
+				<label class="vt-row">
+					<input
+						v-model="sttDraft.cloud.allowRemote"
+						class="vt-stt-remote"
+						type="checkbox"
+					/>
+					<span>{{ $t('manager.voice.sttAllowRemote') }}</span>
+				</label>
+				<p class="hint">{{ $t('manager.voice.sttCloudHint') }}</p>
+			</template>
+			<div class="vt-actions">
+				<button
+					type="button"
+					class="btn sm vt-stt-save"
+					:disabled="sttStore.saving"
+					@click="onSaveStt"
+				>
+					{{
+						$t(sttStore.saving ? 'manager.voice.saving' : 'manager.voice.save')
+					}}
+				</button>
+				<button
+					v-if="sttDraft.engine === 'cloud' && sttStore.hasApiKey"
+					type="button"
+					class="btn sm"
+					:disabled="sttStore.saving"
+					@click="onClearSttApiKey"
+				>
+					{{ $t('manager.voice.sttClearApiKey') }}
+				</button>
+			</div>
+			<p v-if="sttStore.saveError" class="mgr-error" role="alert">
+				{{ sttStore.saveError }}
+			</p>
+			<div v-if="sttPackList.length" class="vt-stt-packs">
+				<h5>{{ $t('manager.voice.sttOnDeviceTitle') }}</h5>
+				<div
+					v-for="m in sttPackList"
+					:key="m.model"
+					:class="['vt-row', `vt-stt-pack-${m.model}`]"
+				>
+					<span>{{ m.label }}</span>
+					<template v-if="m.installing">
+						<span>{{
+							$t('manager.messages.voiceDownloading', {
+								percent: Math.round(m.progress * 100),
+							})
+						}}</span>
+						<button
+							type="button"
+							class="btn sm"
+							@click="sttModels.cancel(m.model)"
+						>
+							{{ $t('manager.messages.cancelVoiceDownload') }}
+						</button>
+					</template>
+					<template v-else-if="m.installed">
+						<span>{{ $t('manager.voice.packInstalled') }}</span>
+						<button
+							type="button"
+							class="btn sm"
+							@click="sttModels.remove(m.model)"
+						>
+							{{ $t('manager.voice.sttRemoveModel') }}
+						</button>
+					</template>
+					<template v-else>
+						<span v-if="m.error" class="mgr-error">{{ m.error }}</span>
+						<button
+							type="button"
+							class="btn sm"
+							@click="sttModels.install(m.model)"
+						>
+							{{
+								$t('manager.voice.sttDownloadModel', {
+									size: Math.round(m.sizeBytes / 1024 / 1024),
+								})
+							}}
+						</button>
+					</template>
+				</div>
+			</div>
+		</div>
 	</div>
 </template>
 
 <script lang="ts">
 	import { defineComponent } from 'vue';
+	import { sttModels, sttSettings, type SttSettings } from '../stt/talkMode';
 	import { externalVoice, type ExternalSettings } from '../tts/externalVoice';
 	import { speaker } from '../tts/speaker';
 	import { voicePacks, type PackLang } from '../tts/voicePack';
@@ -188,10 +370,9 @@
 	const DEFAULT_TIMEOUT = 30;
 	const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|::1)$/i;
 
-	const clone = (s: ExternalSettings): ExternalSettings =>
-		JSON.parse(JSON.stringify(s));
+	const clone = <T,>(s: T): T => JSON.parse(JSON.stringify(s));
 
-	const same = (a: ExternalSettings, b: ExternalSettings): boolean =>
+	const same = (a: unknown, b: unknown): boolean =>
 		JSON.stringify(a) === JSON.stringify(b);
 
 	const isLoopback = (baseUrl: string): boolean => {
@@ -215,6 +396,10 @@
 			return {
 				store: externalVoice,
 				draft: clone(externalVoice.settings),
+				sttStore: sttSettings,
+				sttModels,
+				sttDraft: clone(sttSettings.settings),
+				sttApiKeyInput: '',
 				hint: false,
 				phrase: this.$t('manager.voice.testPhraseDefault') as string,
 			};
@@ -222,6 +407,9 @@
 		computed: {
 			packs() {
 				return [voicePacks.en, voicePacks.ru].filter((p) => p.supported);
+			},
+			sttPackList() {
+				return this.sttModels.items.filter((m) => m.supported);
 			},
 			dirty(): boolean {
 				return !same(this.draft, this.store.settings);
@@ -250,9 +438,14 @@
 			'store.settings'(next: ExternalSettings, prev: ExternalSettings) {
 				if (same(this.draft, prev)) this.draft = clone(next);
 			},
+			'sttStore.settings'(next: SttSettings, prev: SttSettings) {
+				if (same(this.sttDraft, prev)) this.sttDraft = clone(next);
+			},
 		},
 		mounted() {
 			void this.store.load();
+			void this.sttStore.load();
+			void this.sttModels.refresh();
 			for (const p of [voicePacks.en, voicePacks.ru]) {
 				if (p.statusRequested) continue;
 				p.statusRequested = true;
@@ -260,6 +453,24 @@
 			}
 		},
 		methods: {
+			async onSaveStt() {
+				const key = this.sttApiKeyInput.trim();
+				const ok = await this.sttStore.save(
+					clone(this.sttDraft),
+					key ? key : undefined,
+				);
+				if (ok) {
+					this.sttDraft = clone(this.sttStore.settings);
+					this.sttApiKeyInput = '';
+				}
+			},
+			async onClearSttApiKey() {
+				const ok = await this.sttStore.save(clone(this.sttDraft), '');
+				if (ok) {
+					this.sttDraft = clone(this.sttStore.settings);
+					this.sttApiKeyInput = '';
+				}
+			},
 			languageName(lang: PackLang): string {
 				return this.$t(`manager.messages.languageName.${lang}`);
 			},

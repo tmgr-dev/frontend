@@ -187,6 +187,15 @@ export const ICONS: Record<
 	speak: {
 		body: '<path d="M11 5L6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
 	},
+	mic: {
+		body: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3M8 22h8"/>',
+	},
+	micOff: {
+		body: '<path d="M9 9v2a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6M17 16.95A7 7 0 0 1 5 11M19 11a7 7 0 0 1-.11 1.23M12 19v3M8 22h8M2 2l20 20"/>',
+	},
+	help: {
+		body: '<circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01"/>',
+	},
 	stop: {
 		body: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
 	},
