@@ -115,15 +115,40 @@
 			{{ updateLabel }}
 		</button>
 
-		<button
-			v-if="version"
-			type="button"
-			class="flex h-full items-center px-3 hover:bg-muted hover:text-foreground"
-			:title="$t('desktop.statusBar.whatsNew')"
-			@click="openWhatsNew"
-		>
-			v{{ version }}
-		</button>
+		<div v-if="version" class="flex h-full items-center">
+			<button
+				type="button"
+				:class="[
+					'flex h-full items-center pl-3 hover:bg-muted hover:text-foreground',
+					isDesktop ? 'pr-1' : 'pr-3',
+				]"
+				:title="$t('desktop.statusBar.whatsNew')"
+				@click="openWhatsNew"
+			>
+				v{{ version }}
+			</button>
+			<button
+				v-if="isDesktop"
+				type="button"
+				data-testid="statusbar-check-updates"
+				class="mr-1.5 flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-60"
+				:disabled="updateCheckBusy"
+				:aria-busy="updateCheckBusy ? 'true' : undefined"
+				:aria-label="updateCheckTitle"
+				:title="updateCheckTitle"
+				@click="handleManualUpdateCheck"
+			>
+				<RefreshCw
+					v-if="updateCheckBusy || updateFeedback === 'idle'"
+					:class="['h-3 w-3', updateCheckBusy && 'animate-spin']"
+				/>
+				<Check
+					v-else-if="updateFeedback === 'up-to-date'"
+					class="h-3 w-3 text-emerald-500"
+				/>
+				<AlertCircle v-else class="h-3 w-3 text-destructive" />
+			</button>
+		</div>
 
 		<div class="flex h-full items-center gap-0.5 px-1.5">
 			<button
@@ -156,16 +181,23 @@
 	import { pluginHost, pluginState } from '@/pluginSystem/state';
 	import router from '@/router';
 	import store from '@/store';
-	import { installUpdate, updateState } from '@/utils/desktopUpdater';
+	import { isDesktopApp } from '@/utils/desktop';
+	import {
+		checkForUpdateManually,
+		installUpdate,
+		updateState,
+	} from '@/utils/desktopUpdater';
 	import { dndClock, dndState, isDndActive, setDnd } from '@/utils/dnd';
 	import { openTaskPreferringWindow } from '@/utils/openTaskInWorkspace';
 	import { openWhatsNew } from '@/utils/whatsNewState';
 	import {
+		AlertCircle,
 		Bell,
 		BellOff,
 		Check,
 		ChevronRight,
 		Download,
+		RefreshCw,
 		Sparkles,
 	} from 'lucide-vue-next';
 	import {
@@ -201,21 +233,34 @@
 			DropdownMenuContent,
 			DropdownMenuItem,
 			DropdownMenuTrigger,
+			AlertCircle,
 			Bell,
 			BellOff,
 			Check,
 			ChevronRight,
 			Download,
+			RefreshCw,
 			Sparkles,
 		},
 		props: {
 			tasks: { type: Array, default: () => [] },
 		},
 		setup(props) {
+			const isDesktop = isDesktopApp();
 			const { connectionState } = usePusher();
 			const now = ref(Math.floor(Date.now() / 1000));
 			const version = ref('');
+			const updateFeedback = ref('idle');
 			let ticker = null;
+			let updateFeedbackTimer = null;
+			let unmounted = false;
+
+			const clearUpdateFeedbackTimer = () => {
+				if (updateFeedbackTimer) {
+					clearTimeout(updateFeedbackTimer);
+					updateFeedbackTimer = null;
+				}
+			};
 
 			onMounted(async () => {
 				ticker = setInterval(() => {
@@ -228,7 +273,53 @@
 					version.value = '';
 				}
 			});
-			onBeforeUnmount(() => clearInterval(ticker));
+			onBeforeUnmount(() => {
+				unmounted = true;
+				clearInterval(ticker);
+				clearUpdateFeedbackTimer();
+			});
+
+			const updateCheckBusy = computed(
+				() =>
+					updateState.value.status === 'checking' ||
+					updateState.value.status === 'installing',
+			);
+			const updateCheckTitle = computed(() => {
+				if (updateState.value.status === 'installing')
+					return t('desktop.statusBar.updating');
+				if (updateState.value.status === 'checking')
+					return t('desktop.statusBar.checkingForUpdates');
+				if (updateFeedback.value === 'up-to-date')
+					return t('desktop.statusBar.upToDate');
+				if (updateFeedback.value === 'error')
+					return t('desktop.statusBar.updateCheckFailed');
+				return t('desktop.statusBar.checkForUpdates');
+			});
+
+			const scheduleFeedbackReset = () => {
+				updateFeedbackTimer = setTimeout(() => {
+					updateFeedback.value = 'idle';
+					updateFeedbackTimer = null;
+				}, 2500);
+			};
+
+			const handleManualUpdateCheck = async () => {
+				if (updateCheckBusy.value) return;
+				clearUpdateFeedbackTimer();
+				updateFeedback.value = 'idle';
+				try {
+					const outcome = await checkForUpdateManually();
+					if (unmounted) return;
+					if (outcome.kind === 'up-to-date' || outcome.kind === 'error') {
+						updateFeedback.value = outcome.kind;
+						scheduleFeedbackReset();
+					}
+				} catch {
+					if (unmounted) return;
+					updateFeedback.value = 'error';
+					scheduleFeedbackReset();
+				}
+			};
 
 			const runningTask = computed(() => props.tasks[0] || null);
 			const runningElapsed = computed(() => {
@@ -289,7 +380,12 @@
 				updateLabel,
 				liveDotClass,
 				version,
+				isDesktop,
 				update: updateState,
+				updateFeedback,
+				updateCheckBusy,
+				updateCheckTitle,
+				handleManualUpdateCheck,
 				installUpdate,
 				openWhatsNew,
 				pluginItems: computed(() => Object.values(pluginState.statusBar)),
