@@ -1,5 +1,22 @@
+import type { ArtifactSummary } from './types';
+
+export type ArtifactMode = 'view' | 'edit' | 'diff';
+
 export const MAX_ARTIFACT_NAME_LEN = 128;
 export const MAX_ARTIFACT_CONTENT_BYTES = 512 * 1024;
+
+export function pickMostRecentArtifact(
+	items: readonly ArtifactSummary[],
+): ArtifactSummary | null {
+	if (items.length === 0) return null;
+	let best = items[0];
+	for (let i = 1; i < items.length; i++) {
+		if (items[i].updated_at_ms > best.updated_at_ms) {
+			best = items[i];
+		}
+	}
+	return best;
+}
 
 const WINDOWS_RESERVED = new Set([
 	'CON',

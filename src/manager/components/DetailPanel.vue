@@ -13,6 +13,7 @@
 				:key="t"
 				type="button"
 				role="tab"
+				:disabled="artifactBusy && t !== tab"
 				:aria-selected="t === tab"
 				:class="{ on: t === tab }"
 				@click="$emit('tab', t)"
@@ -23,17 +24,32 @@
 				}}</span>
 			</button>
 		</div>
-		<div class="dbody" role="tabpanel">
+		<div
+			:class="['dbody', { 'dbody-artifacts': tab === 'artifacts' }]"
+			role="tabpanel"
+		>
 			<SessionTab v-if="tab === 'session'" :info="info" :messages="messages" />
 			<ArtifactsTab
 				v-else-if="tab === 'artifacts'"
+				:room="info?.room"
 				:items="artifacts"
 				:loading="artifactsLoading"
 				:error="artifactsError"
 				:has-room="!!info"
-				@open="$emit('open-artifact', $event)"
+				:selected-name="artifactName"
+				:selected-version="artifactVersion"
+				:view-mode="artifactViewMode"
+				:refresh-token="artifactRefreshToken"
+				@select="$emit('open-artifact', $event)"
+				@list="$emit('list-artifacts')"
 				@create="$emit('create-artifact')"
+				@expand="$emit('expand-artifact', $event)"
 				@refresh="$emit('refresh-artifacts')"
+				@saved="$emit('artifact-saved', $event)"
+				@quote="$emit('artifact-quote', $event)"
+				@copy="$emit('copy', $event)"
+				@state-change="$emit('artifact-state', $event)"
+				@busy-change="$emit('artifact-busy', $event)"
 			/>
 			<HierarchyTab
 				v-else-if="tab === 'hierarchy'"
@@ -68,7 +84,7 @@
 		RoomInfo,
 		TrustState,
 	} from '../types';
-	import ArtifactsTab from './ArtifactsTab.vue';
+	import ArtifactsTab, { type ArtifactsTabViewMode } from './ArtifactsTab.vue';
 	import AuditTab from './AuditTab.vue';
 	import EncryptionTab from './EncryptionTab.vue';
 	import HierarchyTab from './HierarchyTab.vue';
@@ -113,14 +129,29 @@
 			},
 			artifactsLoading: { type: Boolean, default: false },
 			artifactsError: { type: String, default: '' },
+			artifactName: { type: String, default: '' },
+			artifactVersion: { type: Number, default: undefined },
+			artifactViewMode: {
+				type: String as PropType<ArtifactsTabViewMode>,
+				default: 'viewer',
+			},
+			artifactRefreshToken: { type: Number, default: 0 },
+			artifactBusy: { type: Boolean, default: false },
 		},
 		emits: [
 			'tab',
 			'select',
 			'devices',
 			'open-artifact',
+			'list-artifacts',
 			'create-artifact',
+			'expand-artifact',
 			'refresh-artifacts',
+			'artifact-saved',
+			'artifact-quote',
+			'artifact-state',
+			'artifact-busy',
+			'copy',
 		],
 		computed: {
 			artifactBadge(): number {

@@ -3293,10 +3293,86 @@ html.dark .manager .call-out {
 	font-size: 11px;
 	font-weight: 600;
 }
+.manager .dbody.dbody-artifacts {
+	display: flex;
+	flex-direction: column;
+	padding: 0;
+	overflow: hidden;
+}
 .manager .artifacts-tab {
 	display: flex;
 	flex-direction: column;
 	gap: 10px;
+	flex: 1;
+	min-height: 0;
+	padding: 14px;
+	overflow-y: auto;
+}
+.manager .artifacts-tab.artifacts-tab-inline {
+	padding: 0;
+	gap: 0;
+	overflow: hidden;
+}
+.manager .artifacts-inline-nav {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--line);
+	background: var(--sunken);
+	flex: none;
+}
+.manager .artifacts-inline-nav-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: none;
+}
+.manager .artifacts-expand-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+}
+.manager .artifact-viewer {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-height: 0;
+}
+.manager .artifact-viewer-compact .artifact-viewer-head {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 8px;
+	padding: 10px 12px;
+}
+.manager .artifact-viewer-compact .artifact-viewer-meta {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 4px;
+}
+.manager .artifact-viewer-compact .artifact-viewer-title {
+	font-family: var(--font-mono);
+	font-size: 13.5px;
+}
+.manager .artifact-viewer-compact .artifact-viewer-actions {
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.manager .artifact-viewer-compact .artifact-banner {
+	padding: 8px 12px;
+	font-size: 12px;
+	flex-wrap: wrap;
+}
+.manager .artifact-viewer-compact .artifact-body {
+	padding: 12px;
+}
+.manager .artifact-viewer-compact .artifact-textarea {
+	min-height: 200px;
+}
+.manager .artifact-row.active {
+	border-color: var(--brand);
+	background: var(--brand-soft);
 }
 .manager .artifacts-bar {
 	display: flex;

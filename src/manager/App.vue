@@ -336,12 +336,24 @@
 			:artifacts="artifacts"
 			:artifacts-loading="artifactsLoading"
 			:artifacts-error="artifactsError"
+			:artifact-name="inlineArtifact.name"
+			:artifact-version="inlineArtifact.version"
+			:artifact-view-mode="inlineArtifact.viewMode"
+			:artifact-refresh-token="inlineArtifactRefreshToken"
+			:artifact-busy="inlineArtifactBusy"
 			@tab="onSelectTab"
 			@select="store.selectFromHierarchy"
 			@devices="trust.openPanel()"
 			@open-artifact="openArtifact"
+			@list-artifacts="showArtifactsList"
 			@create-artifact="openNewArtifact"
+			@expand-artifact="expandArtifact"
 			@refresh-artifacts="loadArtifacts"
+			@artifact-saved="onArtifactSaved"
+			@artifact-quote="onArtifactQuote"
+			@artifact-state="onArtifactState"
+			@artifact-busy="inlineArtifactBusy = $event"
+			@copy="copy"
 		/>
 		<StatusBar
 			:scope="$t('manager.statusbar.scope')"
@@ -506,6 +518,10 @@
 			:room="activeInfo.room"
 			:initial-name="artifactDialog.name"
 			:initial-version="artifactDialog.version"
+			:initial-mode="artifactDialog.mode"
+			:initial-draft-name="artifactDialog.draftName"
+			:initial-draft-content="artifactDialog.draftContent"
+			:initial-draft-summary="artifactDialog.draftSummary"
 			:create="artifactDialog.create"
 			@close="closeArtifactDialog"
 			@saved="onArtifactSaved"
@@ -802,9 +818,21 @@
 				artifactsLoading: false,
 				artifactsError: '',
 				artifactsReqId: 0,
+				inlineArtifact: {
+					name: '',
+					version: undefined as number | undefined,
+					mode: 'view' as import('./artifacts').ArtifactMode,
+					viewMode: 'viewer' as 'viewer' | 'list' | 'create',
+				},
+				inlineArtifactRefreshToken: 0,
+				inlineArtifactBusy: false,
 				artifactDialog: null as {
 					name: string;
 					version?: number;
+					mode?: import('./artifacts').ArtifactMode;
+					draftName?: string;
+					draftContent?: string;
+					draftSummary?: string;
 					create: boolean;
 				} | null,
 			};
@@ -815,6 +843,14 @@
 				this.expandedMessageId = null;
 				this.questionsOpen = false;
 				this.artifactDialog = null;
+				this.inlineArtifact = {
+					name: '',
+					version: undefined,
+					mode: 'view',
+					viewMode: 'viewer',
+				};
+				this.inlineArtifactRefreshToken = 0;
+				this.inlineArtifactBusy = false;
 				this.artifactsReqId += 1;
 				this.artifacts = [];
 				this.artifactsLoading = false;
@@ -829,11 +865,23 @@
 				}
 			},
 			messages(next: ChatMessage[], prev: ChatMessage[]) {
-				if (
-					next.length > prev.length &&
-					next.slice(prev.length).some((m) => !!m.artifact)
-				) {
-					void this.loadArtifacts();
+				if (next.length > prev.length) {
+					const addedArtifacts = next
+						.slice(prev.length)
+						.map((m) => m.artifact)
+						.filter((a): a is import('./types').ArtifactCard => !!a);
+					if (addedArtifacts.length > 0) {
+						void this.loadArtifacts();
+						if (
+							this.inlineArtifact.viewMode === 'viewer' &&
+							this.inlineArtifact.mode !== 'edit' &&
+							this.inlineArtifact.version === undefined &&
+							this.inlineArtifact.name &&
+							addedArtifacts.some((a) => a.name === this.inlineArtifact.name)
+						) {
+							this.inlineArtifactRefreshToken += 1;
+						}
+					}
 				}
 				if (
 					this.talk.active &&
@@ -1252,6 +1300,7 @@
 				this.questionsOpen = false;
 			},
 			onSelectTab(tab: import('./store').PanelTab) {
+				if (this.inlineArtifactBusy && tab !== this.store.panel.tab) return;
 				void this.store.setTab(tab);
 				if (tab === 'artifacts') {
 					void this.loadArtifacts();
@@ -1287,19 +1336,127 @@
 				}
 			},
 			openArtifact(payload: { name: string; version?: number }) {
+				if (this.inlineArtifactBusy) return;
+				if (this.viewport <= RIGHT_PANEL_HIDE_AT) {
+					this.artifactDialog = {
+						name: payload.name,
+						version: payload.version,
+						mode: 'view',
+						create: false,
+					};
+					return;
+				}
+				const sameTarget =
+					this.inlineArtifact.name === payload.name &&
+					this.inlineArtifact.version === payload.version &&
+					this.inlineArtifact.viewMode === 'viewer';
+				if (sameTarget && this.inlineArtifact.mode === 'edit') {
+					if (this.store.panel.tab !== 'artifacts') {
+						void this.store.setTab('artifacts');
+					}
+					void this.loadArtifacts();
+					return;
+				}
+				this.inlineArtifact = {
+					name: payload.name,
+					version: payload.version,
+					mode: 'view',
+					viewMode: 'viewer',
+				};
+				if (sameTarget) {
+					this.inlineArtifactRefreshToken += 1;
+				}
+				if (this.store.panel.tab !== 'artifacts') {
+					void this.store.setTab('artifacts');
+				}
+				void this.loadArtifacts();
+			},
+			openNewArtifact() {
+				if (this.inlineArtifactBusy) return;
+				if (this.viewport <= RIGHT_PANEL_HIDE_AT) {
+					this.artifactDialog = { name: '', create: true };
+					return;
+				}
+				this.inlineArtifact = {
+					...this.inlineArtifact,
+					mode: 'edit',
+					viewMode: 'create',
+				};
+				if (this.store.panel.tab !== 'artifacts') {
+					void this.store.setTab('artifacts');
+				}
+			},
+			showArtifactsList() {
+				if (this.inlineArtifactBusy) return;
+				this.inlineArtifact = {
+					...this.inlineArtifact,
+					viewMode: 'list',
+				};
+			},
+			expandArtifact(payload: {
+				name: string;
+				version?: number;
+				mode?: import('./artifacts').ArtifactMode;
+				create: boolean;
+				draftName?: string;
+				draftContent?: string;
+				draftSummary?: string;
+			}) {
+				if (this.inlineArtifactBusy) return;
 				this.artifactDialog = {
 					name: payload.name,
 					version: payload.version,
-					create: false,
+					mode: payload.mode,
+					draftName: payload.draftName,
+					draftContent: payload.draftContent,
+					draftSummary: payload.draftSummary,
+					create: payload.create,
 				};
 			},
-			openNewArtifact() {
-				this.artifactDialog = { name: '', create: true };
+			onArtifactState(state: {
+				name: string;
+				version?: number;
+				mode: import('./artifacts').ArtifactMode;
+				create: boolean;
+			}) {
+				if (
+					this.inlineArtifact.viewMode === 'create' &&
+					!state.create &&
+					state.name
+				) {
+					this.inlineArtifact = {
+						name: state.name,
+						version: undefined,
+						mode: state.mode,
+						viewMode: 'viewer',
+					};
+					return;
+				}
+				this.inlineArtifact.mode = state.mode;
+				if (!state.create && state.name) {
+					this.inlineArtifact.name = state.name;
+				}
 			},
 			closeArtifactDialog() {
 				this.artifactDialog = null;
 			},
-			onArtifactSaved() {
+			onArtifactSaved(saved?: import('./types').ArtifactDocument) {
+				if (saved) {
+					const fromDialog = this.artifactDialog !== null;
+					const sameInlineTarget =
+						this.inlineArtifact.name === saved.name &&
+						this.inlineArtifact.version === undefined &&
+						this.inlineArtifact.viewMode === 'viewer';
+					this.inlineArtifact = {
+						name: saved.name,
+						version: undefined,
+						mode: 'view',
+						viewMode: 'viewer',
+					};
+					if (fromDialog && sameInlineTarget) {
+						this.inlineArtifactRefreshToken += 1;
+					}
+				}
 				void this.loadArtifacts();
 				void this.store.loadRooms().catch(() => undefined);
 			},

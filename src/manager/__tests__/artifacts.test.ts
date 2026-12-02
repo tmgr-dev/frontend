@@ -6,6 +6,7 @@ import {
 	formatArtifactSize,
 	isConflictError,
 	isMarkdownArtifact,
+	pickMostRecentArtifact,
 	validArtifactName,
 } from '../artifacts';
 
@@ -69,6 +70,46 @@ describe('manager artifacts helpers', () => {
 			isConflictError(new Error('conflict: expected v1, latest is v2')),
 		).toBe(true);
 		expect(isConflictError('not_found: missing')).toBe(false);
+	});
+
+	it('picks the most-recently-updated artifact summary', () => {
+		expect(pickMostRecentArtifact([])).toBeNull();
+		const picked = pickMostRecentArtifact([
+			{
+				name: 'older.md',
+				mime: 'text/markdown',
+				latest_version: 1,
+				version_count: 1,
+				updated_at_ms: 1000,
+				updated_by: 'agent',
+				size: 10,
+				added_lines: 1,
+				removed_lines: 0,
+			},
+			{
+				name: 'today-features.md',
+				mime: 'text/markdown',
+				latest_version: 2,
+				version_count: 2,
+				updated_at_ms: 5000,
+				updated_by: 'agent',
+				size: 20,
+				added_lines: 2,
+				removed_lines: 0,
+			},
+			{
+				name: 'mid.md',
+				mime: 'text/markdown',
+				latest_version: 1,
+				version_count: 1,
+				updated_at_ms: 3000,
+				updated_by: 'user',
+				size: 15,
+				added_lines: 1,
+				removed_lines: 0,
+			},
+		]);
+		expect(picked?.name).toBe('today-features.md');
 	});
 
 	it('sanitizes hostile HTML and dangerous URLs when rendering markdown artifacts', () => {

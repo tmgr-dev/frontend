@@ -774,6 +774,11 @@
 	},
 	"artifacts": {
 		"newArtifact": "New artifact",
+		"newShort": "New",
+		"allCount": "All ({count})",
+		"backToList": "Back to artifacts list",
+		"expand": "Expand",
+		"expandAria": "Expand artifact in full window",
 		"refresh": "Refresh",
 		"loading": "Loading artifacts…",
 		"empty": "No artifacts in this room yet.",
