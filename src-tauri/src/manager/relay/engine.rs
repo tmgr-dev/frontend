@@ -2437,6 +2437,22 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
   }
 
   pub fn session_ctrl_rpc(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, question_id: Option<&str>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
+    self.session_ctrl_rpc_full(room, op, question_id, None, None, None)
+  }
+
+  pub fn resolve_dialog_rpc(&self, room: &RoomRef, dialog_id: &str, option_index: Option<u8>, cancel: Option<bool>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
+    self.session_ctrl_rpc_full(room, tmgr_ipc::session_ctrl::SessionCtrlOp::ResolveDialog, None, Some(dialog_id), option_index, cancel)
+  }
+
+  fn session_ctrl_rpc_full(
+    &self,
+    room: &RoomRef,
+    op: tmgr_ipc::session_ctrl::SessionCtrlOp,
+    question_id: Option<&str>,
+    dialog_id: Option<&str>,
+    option_index: Option<u8>,
+    cancel: Option<bool>,
+  ) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     let ipc_room = tmgr_ipc::chat::RoomRef {
       kind: match room.kind {
         RoomKind::Manager => tmgr_ipc::chat::RoomKind::Manager,
@@ -2453,6 +2469,9 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       room: ipc_room,
       op,
       question_id: question_id.map(str::to_owned),
+      dialog_id: dialog_id.map(str::to_owned),
+      option_index,
+      cancel,
       exp_ms: now.saturating_add(15_000),
     };
     req.validate()?;
@@ -2756,6 +2775,10 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
   fn session_ctrl_rpc(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, question_id: Option<&str>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     RelayEngine::session_ctrl_rpc(self, room, op, question_id)
   }
+
+  fn resolve_dialog_rpc(&self, room: &RoomRef, dialog_id: &str, option_index: Option<u8>, cancel: Option<bool>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
+    RelayEngine::resolve_dialog_rpc(self, room, dialog_id, option_index, cancel)
+  }
   fn switch_session(&self, room: &RoomRef, to_profile: &str, to_model: &str) -> Result<String, String> {
     RelayEngine::switch_session(self, room, to_profile, to_model)
   }
@@ -2812,9 +2835,11 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         terminal_draft: None,
         questions: Vec::new(),
         artifact_count: None,
+        active_dialog: None,
         switch_available: false,
         can_stop: false,
         can_dismiss_questions: false,
+        can_resolve_dialog: false,
       });
     }
     let mut index_ts: Vec<(RoomRef, u64)> = Vec::new();
@@ -2823,6 +2848,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         index_ts.push((ir.room.clone(), ts));
       }
       let can_stop = ir.room.kind == RoomKind::Session && session_ctrl;
+      let can_resolve_dialog = ir.room.kind == RoomKind::Session && session_ctrl;
       match rooms.iter_mut().find(|r| r.room == ir.room) {
         Some(r) => {
           r.title = ir.title.clone();
@@ -2836,9 +2862,11 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           r.terminal_draft = ir.terminal_draft.clone();
           r.questions = ir.questions.clone();
           r.artifact_count = ir.artifact_count;
+          r.active_dialog = ir.active_dialog.clone();
           r.switch_available = ir.switch_available;
           r.can_stop = can_stop;
           r.can_dismiss_questions = session_ctrl;
+          r.can_resolve_dialog = can_resolve_dialog;
         }
         None => rooms.push(RoomInfo {
           room: ir.room.clone(),
@@ -2857,9 +2885,11 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           terminal_draft: ir.terminal_draft.clone(),
           questions: ir.questions.clone(),
           artifact_count: ir.artifact_count,
+          active_dialog: ir.active_dialog.clone(),
           switch_available: ir.switch_available,
           can_stop,
           can_dismiss_questions: session_ctrl,
+          can_resolve_dialog,
         }),
       }
     }

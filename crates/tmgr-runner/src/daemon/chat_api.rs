@@ -15,8 +15,8 @@ use tmgr_chat_relay::engine::blob::MAX_LOCAL_BYTES;
 use tmgr_ipc::chat::{
     method as chat_method, valid_draft_fingerprint, valid_question_id, BlobPutParams,
     BlobPutResult, CancelParams, DismissAllQuestionsParams, DismissQuestionParams,
-    DraftActionParams, HistoryParams, QueuedParams, SearchParams, SecretPreflightParams,
-    SecretPublishParams, SecretPublishResult, SendParams,
+    DraftActionParams, HistoryParams, QueuedParams, ResolveDialogParams, SearchParams,
+    SecretPreflightParams, SecretPublishParams, SecretPublishResult, SendParams,
 };
 use tmgr_ipc::manager::wrap_untrusted;
 
@@ -127,6 +127,62 @@ impl Runner {
                 continue;
             };
             room.terminal_draft = session.terminal_draft();
+        }
+    }
+
+    fn decorate_dialog(&self, rooms: &mut [tmgr_ipc::chat::RoomInfo]) {
+        for room in rooms {
+            if room.room.machine != self.chat.machine()
+                || room.room.kind != tmgr_ipc::chat::RoomKind::Session
+            {
+                continue;
+            }
+            let Some(id) = room.room.session.as_deref() else {
+                continue;
+            };
+            let Some(session) = self.session(id) else {
+                continue;
+            };
+            room.active_dialog = session.active_dialog();
+        }
+    }
+
+    fn handle_resolve_dialog(
+        &self,
+        conn: &Arc<Conn>,
+        q: ResolveDialogParams,
+    ) -> Result<Value, ApiErr> {
+        if conn.client != CLIENT_CLI && conn.client != CLIENT_DESKTOP {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "dialog actions require the local CLI or desktop app",
+            ));
+        }
+        q.validate().map_err(bad)?;
+        if q.room.machine != self.chat.machine() {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "dialog actions are available for local sessions only",
+            ));
+        }
+        let Some(session_id) = q.room.session.as_deref() else {
+            return Err(bad("missing session id".into()));
+        };
+        let Some(session) = self.session(session_id) else {
+            return Err(api(ErrorCode::NotFound, "session not found"));
+        };
+        match session.resolve_dialog(&q.dialog_id, q.option_index, q.cancel, None, &conn.client) {
+            Ok(()) => {
+                self.chat.wake_rooms_sync();
+                Ok(serde_json::json!({ "ok": true }))
+            }
+            Err(ResolveDialogErr::Expired) => Err(api(
+                ErrorCode::Other("conflict".into()),
+                "dialog request expired",
+            )),
+            Err(ResolveDialogErr::Stale(msg)) => Err(api(ErrorCode::Other("conflict".into()), msg)),
+            Err(ResolveDialogErr::Busy(msg)) => Err(api(ErrorCode::Busy, msg)),
+            Err(ResolveDialogErr::Invalid(msg)) => Err(bad(msg)),
         }
     }
 
@@ -806,6 +862,7 @@ impl Runner {
                 let mut rooms = rooms_rt.chat.rooms(&sessions, None);
                 rooms_rt.decorate_effort(&mut rooms);
                 rooms_rt.decorate_draft(&mut rooms);
+                rooms_rt.decorate_dialog(&mut rooms);
                 rooms_rt.decorate_questions(&mut rooms);
                 rooms_rt.decorate_artifacts(&mut rooms);
                 rooms_rt.mention_decorate(&mut rooms);
@@ -958,6 +1015,7 @@ impl Runner {
                 );
                 self.decorate_effort(&mut rooms);
                 self.decorate_draft(&mut rooms);
+                self.decorate_dialog(&mut rooms);
                 self.decorate_questions(&mut rooms);
                 self.decorate_artifacts(&mut rooms);
                 self.mention_decorate(&mut rooms);
@@ -1139,6 +1197,7 @@ impl Runner {
             chat_method::SUBMIT_DRAFT => self.handle_draft_action(conn, params(p)?, false),
             chat_method::CLEAR_DRAFT => self.handle_draft_action(conn, params(p)?, true),
             chat_method::DISMISS_QUESTION => self.handle_dismiss_question(conn, params(p)?),
+            chat_method::RESOLVE_DIALOG => self.handle_resolve_dialog(conn, params(p)?),
             chat_method::DISMISS_ALL_QUESTIONS => {
                 self.handle_dismiss_all_questions(conn, params(p)?)
             }
@@ -1580,6 +1639,7 @@ mod tests {
             next_conn: AtomicU64::new(1),
             autopilot: autopilot::Host::default(),
             clock: Mutex::new(humantime::Clock::new(0)),
+            dialog_seen: Mutex::new(HashMap::new()),
         })
     }
 

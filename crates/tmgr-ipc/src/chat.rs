@@ -29,6 +29,7 @@ pub mod method {
     pub const CLEAR_DRAFT: &str = "chat.clear_draft";
     pub const DISMISS_QUESTION: &str = "chat.dismiss_question";
     pub const DISMISS_ALL_QUESTIONS: &str = "chat.dismiss_all_questions";
+    pub const RESOLVE_DIALOG: &str = "chat.resolve_dialog";
     pub const PROPOSE_REMOTE_SPAWN: &str = "chat.propose_remote_spawn";
     pub const ARTIFACT_LIST: &str = "chat.artifact.list";
     pub const ARTIFACT_READ: &str = "chat.artifact.read";
@@ -59,6 +60,13 @@ pub mod limits {
     pub const MAX_OPEN_QUESTIONS: usize = 32;
     pub const MAX_QUESTION_TEXT: usize = 300;
     pub const MAX_QUESTION_CONTEXT: usize = 600;
+    pub const MAX_DIALOG_TITLE: usize = 200;
+    pub const MAX_DIALOG_BODY: usize = 2000;
+    pub const MAX_DIALOG_WARNING: usize = 400;
+    pub const MAX_DIALOG_QUESTION: usize = 300;
+    pub const MAX_DIALOG_OPTIONS: usize = 8;
+    pub const MAX_DIALOG_OPTION_KEY: usize = 16;
+    pub const MAX_DIALOG_OPTION_LABEL: usize = 200;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -724,6 +732,134 @@ pub struct DismissAllQuestionsParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InteractiveDialogOption {
+    pub index: u8,
+    pub key: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InteractiveDialog {
+    pub dialog_id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    pub question: String,
+    pub options: Vec<InteractiveDialogOption>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dangerous: bool,
+}
+
+pub fn valid_dialog_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub fn validate_resolve_dialog(
+    dialog_id: &str,
+    option_index: Option<u8>,
+    cancel: Option<bool>,
+) -> Result<(), String> {
+    if !valid_dialog_id(dialog_id) {
+        return Err("invalid dialog_id".into());
+    }
+    match (option_index, cancel) {
+        (Some(i), None) if (i as usize) < limits::MAX_DIALOG_OPTIONS => Ok(()),
+        (None, Some(true)) => Ok(()),
+        _ => Err("resolve_dialog requires either a valid option_index or cancel=true".into()),
+    }
+}
+
+impl InteractiveDialog {
+    pub fn validate(&self) -> Result<(), String> {
+        if !valid_dialog_id(&self.dialog_id) {
+            return Err("invalid interactive dialog id".into());
+        }
+        if self.title.is_empty() || self.title.len() > limits::MAX_DIALOG_TITLE {
+            return Err("invalid interactive dialog title length".into());
+        }
+        if self.title.chars().any(char::is_control) {
+            return Err("interactive dialog title contains control characters".into());
+        }
+        if let Some(body) = &self.body {
+            if body.is_empty() || body.len() > limits::MAX_DIALOG_BODY {
+                return Err("invalid interactive dialog body length".into());
+            }
+            if body.chars().any(|c| c.is_control() && c != '\n') {
+                return Err("interactive dialog body contains control characters".into());
+            }
+        }
+        if let Some(warning) = &self.warning {
+            if warning.is_empty() || warning.len() > limits::MAX_DIALOG_WARNING {
+                return Err("invalid interactive dialog warning length".into());
+            }
+            if warning.chars().any(|c| c.is_control() && c != '\n') {
+                return Err("interactive dialog warning contains control characters".into());
+            }
+        }
+        if self.question.is_empty() || self.question.len() > limits::MAX_DIALOG_QUESTION {
+            return Err("invalid interactive dialog question length".into());
+        }
+        if self.question.chars().any(char::is_control) {
+            return Err("interactive dialog question contains control characters".into());
+        }
+        if self.options.is_empty() || self.options.len() > limits::MAX_DIALOG_OPTIONS {
+            return Err("invalid interactive dialog options count".into());
+        }
+        let mut selected_count = 0usize;
+        for (i, opt) in self.options.iter().enumerate() {
+            if opt.index as usize != i {
+                return Err("interactive dialog option index must be sequential".into());
+            }
+            if opt.key.is_empty() || opt.key.len() > limits::MAX_DIALOG_OPTION_KEY {
+                return Err("invalid interactive dialog option key length".into());
+            }
+            if opt.key.chars().any(char::is_control) {
+                return Err("interactive dialog option key contains control characters".into());
+            }
+            if opt.label.is_empty() || opt.label.len() > limits::MAX_DIALOG_OPTION_LABEL {
+                return Err("invalid interactive dialog option label length".into());
+            }
+            if opt.label.chars().any(char::is_control) {
+                return Err("interactive dialog option label contains control characters".into());
+            }
+            if opt.selected {
+                selected_count += 1;
+            }
+        }
+        if selected_count > 1 {
+            return Err("interactive dialog cannot have multiple selected options".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolveDialogParams {
+    pub room: RoomRef,
+    pub dialog_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_index: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel: Option<bool>,
+}
+
+impl ResolveDialogParams {
+    pub fn validate(&self) -> Result<(), String> {
+        self.room.validate()?;
+        if self.room.kind != RoomKind::Session {
+            return Err("resolve_dialog requires a session room".into());
+        }
+        validate_resolve_dialog(&self.dialog_id, self.option_index, self.cancel)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomInfo {
     pub room: RoomRef,
     pub title: String,
@@ -753,6 +889,8 @@ pub struct RoomInfo {
     pub questions: Vec<OpenQuestion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_dialog: Option<InteractiveDialog>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1751,9 +1889,147 @@ mod tests {
         });
         let info: RoomInfo = serde_json::from_value(raw).unwrap();
         assert!(info.questions.is_empty());
+        assert!(info.active_dialog.is_none());
         assert!(serde_json::to_value(&info)
             .unwrap()
             .get("questions")
             .is_none());
+        assert!(serde_json::to_value(&info)
+            .unwrap()
+            .get("active_dialog")
+            .is_none());
+    }
+
+    #[test]
+    fn interactive_dialog_validation_and_resolve_params() {
+        let valid = InteractiveDialog {
+            dialog_id: "0123456789abcdef".into(),
+            title: "Bash command · from the general-purpose agent".into(),
+            body: Some("rm -rf ./tmp/x".into()),
+            warning: Some("Dangerous rm operation".into()),
+            question: "Do you want to proceed?".into(),
+            options: vec![
+                InteractiveDialogOption {
+                    index: 0,
+                    key: "1".into(),
+                    label: "Yes".into(),
+                    selected: true,
+                },
+                InteractiveDialogOption {
+                    index: 1,
+                    key: "2".into(),
+                    label: "No".into(),
+                    selected: false,
+                },
+            ],
+            cancelable: true,
+            dangerous: true,
+        };
+        valid.validate().unwrap();
+
+        let mut bad = valid.clone();
+        bad.dialog_id = "0123456789ABCDEF".into();
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.title = String::new();
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.title = "a".repeat(limits::MAX_DIALOG_TITLE + 1);
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.body = Some("b".repeat(limits::MAX_DIALOG_BODY + 1));
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.body = Some("bad\x07bell".into());
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.warning = Some("w".repeat(limits::MAX_DIALOG_WARNING + 1));
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.question = "bad\nnewline".into();
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.options.clear();
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.options[1].index = 2;
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.options[1].selected = true;
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.options[0].key = "k".repeat(limits::MAX_DIALOG_OPTION_KEY + 1);
+        assert!(bad.validate().is_err());
+
+        let mut bad = valid.clone();
+        bad.options[0].label = String::new();
+        assert!(bad.validate().is_err());
+
+        let session_room = RoomRef::session("mx_0123456789abcdef", "s_abcdefghij");
+        let manager_room = RoomRef::manager("mx_0123456789abcdef");
+
+        ResolveDialogParams {
+            room: session_room.clone(),
+            dialog_id: "0123456789abcdef".into(),
+            option_index: Some(0),
+            cancel: None,
+        }
+        .validate()
+        .unwrap();
+
+        ResolveDialogParams {
+            room: session_room.clone(),
+            dialog_id: "0123456789abcdef".into(),
+            option_index: None,
+            cancel: Some(true),
+        }
+        .validate()
+        .unwrap();
+
+        assert!(ResolveDialogParams {
+            room: manager_room,
+            dialog_id: "0123456789abcdef".into(),
+            option_index: Some(0),
+            cancel: None,
+        }
+        .validate()
+        .is_err());
+
+        assert!(ResolveDialogParams {
+            room: session_room.clone(),
+            dialog_id: "0123456789abcdef".into(),
+            option_index: Some(0),
+            cancel: Some(false),
+        }
+        .validate()
+        .is_err());
+
+        assert!(ResolveDialogParams {
+            room: session_room.clone(),
+            dialog_id: "0123456789abcdef".into(),
+            option_index: None,
+            cancel: Some(false),
+        }
+        .validate()
+        .is_err());
+
+        assert!(ResolveDialogParams {
+            room: session_room,
+            dialog_id: "0123456789abcdef".into(),
+            option_index: Some(limits::MAX_DIALOG_OPTIONS as u8),
+            cancel: None,
+        }
+        .validate()
+        .is_err());
     }
 }

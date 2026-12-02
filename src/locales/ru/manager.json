@@ -139,11 +139,13 @@
 		"hudTitle": "Управление голосом",
 		"turnOn": "Включить Hands-Free режим",
 		"turnOff": "Выключить Hands-Free",
+		"closeHud": "Закрыть управление голосом",
 		"mute": "Пауза",
 		"resume": "Продолжить",
 		"muteHint": "Поставить микрофон на паузу (Space вне поля ввода)",
 		"commandsHelp": "Голосовые команды",
 		"listeningHint": "Слушаю… диктуйте текст или скажите команду",
+		"setupRequired": "Нужна настройка",
 		"badgeIdle": "Выключен",
 		"badgeListening": "Слушаю",
 		"badgeDictation": "Диктовка",
@@ -185,5 +187,13 @@
 		"helpReadStop": "прочитай ответ / read aloud · тише / stop speaking",
 		"helpQuestions": "покажи вопросы / show questions · дропни все вопросы / drop all questions",
 		"helpArtifactsStop": "открой артефакты / open artifacts · останови агента / stop agent"
+	},
+	"interactiveDialog": {
+		"label": "Интерактивный запрос агента",
+		"badge": "Нужен ответ",
+		"badgeDanger": "Опасное действие",
+		"cancel": "Esc · Отмена",
+		"resolving": "Отправка…",
+		"readOnly": "Обновите удалённый runner, чтобы отвечать на запросы прямо из чата."
 	}
 }

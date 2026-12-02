@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use tmgr_ipc::chat::{limits, OpenQuestion, RoomRef, TerminalDraft};
+use tmgr_ipc::chat::{limits, InteractiveDialog, OpenQuestion, RoomRef, TerminalDraft};
 use tmgr_ipc::mgr_rpc::valid_machine_id;
 
 pub const ROOMS_V: u8 = 1;
@@ -59,6 +59,8 @@ pub struct RoomEntry {
     pub questions: Vec<OpenQuestion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_dialog: Option<InteractiveDialog>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +183,9 @@ impl RoomsIndex {
                 .is_some_and(|c| c as usize > tmgr_ipc::artifacts::limits::MAX_ARTIFACTS_PER_ROOM)
             {
                 return Err("invalid artifact count".into());
+            }
+            if let Some(dialog) = &r.active_dialog {
+                dialog.validate()?;
             }
         }
         if self.switch_models.len() > 4
@@ -461,5 +466,43 @@ mod tests {
             v["rooms"][1]["questions"] = json!(many);
         });
         assert!(RoomsIndex::parse(overflow).is_err());
+    }
+
+    #[test]
+    fn active_dialog_validates_round_trips_and_rejects_malformed() {
+        let valid = with(|v| {
+            v["rooms"][1]["active_dialog"] = json!({
+                "dialog_id": "0123456789abcdef",
+                "title": "Bash command · from the general-purpose agent",
+                "body": "rm -rf ./tmp/x",
+                "warning": "Dangerous rm operation",
+                "question": "Do you want to proceed?",
+                "options": [
+                    { "index": 0, "key": "1", "label": "Yes", "selected": true },
+                    { "index": 1, "key": "2", "label": "No" }
+                ],
+                "cancelable": true,
+                "dangerous": true
+            });
+        });
+        let idx = RoomsIndex::parse(valid.clone()).unwrap();
+        assert_eq!(
+            idx.rooms[1]
+                .active_dialog
+                .as_ref()
+                .map(|d| d.dialog_id.as_str()),
+            Some("0123456789abcdef")
+        );
+        assert_eq!(serde_json::to_value(&idx).unwrap(), valid);
+
+        let bad = with(|v| {
+            v["rooms"][1]["active_dialog"] = json!({
+                "dialog_id": "not-hex",
+                "title": "Bash",
+                "question": "Proceed?",
+                "options": [{ "index": 0, "key": "1", "label": "Yes" }]
+            });
+        });
+        assert!(RoomsIndex::parse(bad).is_err());
     }
 }

@@ -295,6 +295,59 @@ impl Runner {
                     ),
                 }
             }
+            SessionCtrlOp::ResolveDialog => {
+                if req.room.kind != RoomKind::Session {
+                    return SessionCtrlRes::err(
+                        &req.req_id,
+                        SessionCtrlErrorCode::Forbidden,
+                        "interactive dialog resolution requires a session room",
+                    );
+                }
+                let Some(session_id) = req.room.session.as_deref() else {
+                    return SessionCtrlRes::err(
+                        &req.req_id,
+                        SessionCtrlErrorCode::Invalid,
+                        "missing session id",
+                    );
+                };
+                let Some(dialog_id) = req.dialog_id.as_deref() else {
+                    return SessionCtrlRes::err(
+                        &req.req_id,
+                        SessionCtrlErrorCode::Invalid,
+                        "missing dialog_id",
+                    );
+                };
+                let Some(session) = self.session(session_id) else {
+                    return SessionCtrlRes::err(
+                        &req.req_id,
+                        SessionCtrlErrorCode::NotFound,
+                        "session not found",
+                    );
+                };
+                match session.resolve_dialog(
+                    dialog_id,
+                    req.option_index,
+                    req.cancel,
+                    Some(req.exp_ms),
+                    super::chat_api::REMOTE_CLIENT,
+                ) {
+                    Ok(()) => SessionCtrlRes::ok_resolve_dialog(&req.req_id),
+                    Err(ResolveDialogErr::Expired) => SessionCtrlRes::err(
+                        &req.req_id,
+                        SessionCtrlErrorCode::Expired,
+                        "session control request expired",
+                    ),
+                    Err(ResolveDialogErr::Stale(msg)) => {
+                        SessionCtrlRes::err(&req.req_id, SessionCtrlErrorCode::Stale, msg)
+                    }
+                    Err(ResolveDialogErr::Busy(msg)) => {
+                        SessionCtrlRes::err(&req.req_id, SessionCtrlErrorCode::Limit, msg)
+                    }
+                    Err(ResolveDialogErr::Invalid(msg)) => {
+                        SessionCtrlRes::err(&req.req_id, SessionCtrlErrorCode::Invalid, msg)
+                    }
+                }
+            }
         }
     }
 }

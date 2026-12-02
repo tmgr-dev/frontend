@@ -110,4 +110,41 @@ describe('TalkModeHud.vue', () => {
 		app.unmount();
 		el.remove();
 	});
+
+	it('renders close button in unconfigured error state, hides Listening hint, and emits stop cleanly', async () => {
+		const events: string[] = [];
+		const el = document.createElement('div');
+		document.body.appendChild(el);
+		const app = createApp({
+			render: () =>
+				h(load('TalkModeHud'), {
+					active: false,
+					badge: 'idle',
+					targetLabel: 'TMGR-AGY-BYPASS',
+					bars: [0, 0, 0],
+					lastTranscript: '',
+					error: 'model-not-installed',
+					onStop: () => events.push('stop'),
+					onOpenVoiceSettings: () => events.push('open-voice-settings'),
+				}),
+		}).use(i18n);
+		app.mount(el);
+		await nextTick();
+
+		expect(el.textContent).toContain('Setup required');
+		expect(el.textContent).not.toContain('Listening…');
+		expect(el.textContent).toContain('No local Whisper model is installed yet');
+		expect(el.querySelector('.talk-stop-btn')).toBeNull();
+
+		const closeBtn = el.querySelector(
+			'.talk-close-btn',
+		) as HTMLButtonElement | null;
+		expect(closeBtn).not.toBeNull();
+
+		closeBtn!.click();
+		expect(events).toEqual(['stop']);
+
+		app.unmount();
+		el.remove();
+	});
 });

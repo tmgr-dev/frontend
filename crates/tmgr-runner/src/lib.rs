@@ -1,5 +1,6 @@
 pub mod attach;
 pub mod autoname;
+pub mod dialog;
 pub mod egress;
 #[cfg(unix)]
 pub mod exe;

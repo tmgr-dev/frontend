@@ -332,6 +332,10 @@ impl ScreenModel {
         self.sync_update
     }
 
+    pub fn vt_screen(&self) -> &vt100::Screen {
+        self.parser.screen()
+    }
+
     fn normalize_pending_wrap(&mut self) {
         let (_, cols) = self.parser.screen().size();
         let (_, col) = self.parser.screen().cursor_position();

@@ -51,6 +51,7 @@ fn info(r: RoomRef, title: &str, agent: &str, m: Option<MentionTarget>) -> RoomI
         terminal_draft: None,
         questions: Vec::new(),
         artifact_count: None,
+        active_dialog: None,
     }
 }
 

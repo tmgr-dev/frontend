@@ -284,6 +284,14 @@
 		"warnManualClear": "Multi-line or unverified — won't auto-clear",
 		"warnRemote": "Remote session — copy only"
 	},
+	"interactiveDialog": {
+		"label": "Interactive agent prompt",
+		"badge": "Action required",
+		"badgeDanger": "Dangerous action",
+		"cancel": "Esc · Cancel",
+		"resolving": "Sending…",
+		"readOnly": "Update the remote runner to answer interactive prompts from chat."
+	},
 	"questionsPocket": {
 		"badgeLabel": "{count} open agent question | {count} open agent questions",
 		"title": "Open questions ({count})",
@@ -671,11 +679,13 @@
 		"hudTitle": "Voice Control",
 		"turnOn": "Start Hands-Free Talk Mode",
 		"turnOff": "Turn off Hands-Free",
+		"closeHud": "Close Voice Control",
 		"mute": "Mute",
 		"resume": "Resume",
 		"muteHint": "Pause or resume microphone (Space when not typing)",
 		"commandsHelp": "Voice Commands",
 		"listeningHint": "Listening… speak a message or voice command",
+		"setupRequired": "Setup required",
 		"badgeIdle": "Idle",
 		"badgeListening": "Listening",
 		"badgeDictation": "Dictation",

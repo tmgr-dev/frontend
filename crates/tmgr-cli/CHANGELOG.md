@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.215
+
+- Runner / IPC / Chat Relay: detect live interactive PTY confirmation and approval dialogs across all 6 built-in agents (`claude-code`, `codex`, `agy`, `opencode`, `cursor-agent`, `aider`), surface them on `RoomInfo` / `RoomEntry` (`active_dialog`) with proactive `RoomsWake` and strict `ROOMS_MAX_BYTES` shedding, and resolve them race-safely via local IPC (`chat.resolve_dialog`) and E2E encrypted `session_ctrl_req` (`op: "resolve_dialog"`) with ABA-safe occurrence generation, atomic verify-to-PTY-enqueue, pending-input fencing, and `PermitCard` precedence (#11509). Restart the runner to apply.
+
 ## 1.0.214
 
 - Runner / CLI / Chat Relay: add Project / Folder Picker v2 (`tmgr-ipc` folder ops, `folder-pins.toml` pinning, safe `mkdir` and sibling worktree creation, E2E encrypted `folder_req` / `folder_res` relay RPC with `RoomsIndex.folders` capability detection, and 3-tab `Projects` / `Browse` / `Worktrees` TUI folder picker in `tmgr attach`) (#11557). Restart the runner to apply.

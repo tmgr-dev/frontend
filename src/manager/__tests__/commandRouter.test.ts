@@ -121,6 +121,12 @@ describe('commandRouter', () => {
 		expect(routeVoiceInput('отправь', { rooms: ROOMS })).toEqual({
 			kind: 'send',
 		});
+		expect(routeVoiceInput('отправить', { rooms: ROOMS })).toEqual({
+			kind: 'send',
+		});
+		expect(routeVoiceInput('да отправить', { rooms: ROOMS })).toEqual({
+			kind: 'send',
+		});
 		expect(routeVoiceInput('поехали!', { rooms: ROOMS })).toEqual({
 			kind: 'send',
 		});

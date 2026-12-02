@@ -3,6 +3,12 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.242 — 2026-12-02
+
+- Manager chat: resolve interactive agent PTY dialogs directly in chat across all 6 built-in agents (`claude-code`, `codex`, `agy`, `opencode`, `cursor-agent`, `aider`) — pinned Interactive Prompt Card above the composer for local and E2E-encrypted remote sessions with dangerous-action warning banners, scrollable monospace command context, one-click option buttons + `Esc · Cancel`, and ABA-safe race-guarded resolution (#11509).
+- Desktop header: add a prominent Manager Chat launch button (`Manager` / `Менеджер` with shortcut tooltip) to the top-right desktop titlebar on every page (#11564).
+- Manager chat / Talk Mode: always show a one-click `×` close button on the Voice Control HUD (including unconfigured/error states), allow a second click on `Talk` to close the HUD cleanly, and accept `"отправить"` / `"да отправить"` in Russian voice confirm-send commands.
+
 ## 0.9.241 — 2026-12-02
 
 - Manager chat: add **Talk Mode** hands-free voice control with glowing active-chat aura, dedicated Voice Control HUD (target room, live waveform, mode badge, `?` commands cheat-sheet, quick Mute/Pause, and big Turn off Hands-Free button), Push-to-Talk hotkey, optional auto-read replies with echo suppression, bilingual RU+EN voice command router (scroll/UI, fuzzy room switching, combo one-shot, explicit voice confirmation default with draft replace/rewrite/undo/cancel, and two-step confirmed stop-agent), and bilingual RU+EN STT supporting both on-demand local Whisper ONNX models (0 bytes bundled) and custom/self-hosted/cloud OpenAI-compatible Whisper servers (#11562).

@@ -329,7 +329,7 @@ impl Session {
             .map(|e| e.draft)
     }
 
-    fn shim_queue_idle(&self) -> bool {
+    pub(super) fn shim_queue_idle(&self) -> bool {
         lock(&self.shim).as_ref().is_some_and(|l| {
             let book = l.credit.as_ref().map(|c| lock(&c.0));
             match &book {
@@ -891,5 +891,86 @@ mod tests {
         assert!(!submit.wrote);
         assert!(submit.result.is_err());
         assert!(queued(&rx).is_empty());
+    }
+
+    #[test]
+    fn resolve_dialog_enforces_stale_expired_duplicate_and_aba_guards() {
+        let (_t, s, rx) = lone_session_for("claude-code", 160, 40);
+        let prompt =
+            include_str!("../../profiles/screens/claude-bash-subagent-warning-approval.txt")
+                .replace('\n', "\r\n");
+        s.feed(prompt.as_bytes(), true);
+
+        let d1 = s.active_dialog().expect("subagent dialog detected");
+        assert!(d1.dangerous);
+        assert!(d1.warning.is_some());
+        assert_eq!(d1.options.len(), 2);
+
+        // Stale dialog_id is rejected and writes zero bytes to PTY.
+        let err = s
+            .resolve_dialog("0000000000000000", Some(0), None, None, "desktop")
+            .unwrap_err();
+        assert!(matches!(err, ResolveDialogErr::Stale(_)));
+        assert!(queued(&rx).is_empty());
+
+        // Expired exp_ms is rejected before writing to PTY.
+        let err = s
+            .resolve_dialog(&d1.dialog_id, Some(0), None, Some(1), "remote")
+            .unwrap_err();
+        assert_eq!(err, ResolveDialogErr::Expired);
+        assert!(queued(&rx).is_empty());
+
+        // Valid resolution writes exact keystroke "1" and suppresses duplicates permanently.
+        s.resolve_dialog(
+            &d1.dialog_id,
+            Some(0),
+            None,
+            Some(now_ms() + 10_000),
+            "desktop",
+        )
+        .unwrap();
+        assert_eq!(queued(&rx), vec![b"1".to_vec()]);
+        assert!(s.active_dialog().is_none());
+
+        let dup = s
+            .resolve_dialog(&d1.dialog_id, Some(0), None, None, "desktop")
+            .unwrap_err();
+        assert!(matches!(dup, ResolveDialogErr::Stale(_)));
+        assert!(queued(&rx).is_empty());
+
+        // Clear screen, then reopen identical dialog (ABA) without polling in between -> brand new dialog_id!
+        s.feed(b"\x1b[2J\x1b[H\xe2\x9d\xaf ", true);
+        s.feed(b"\x1b[2J\x1b[H", true);
+        s.feed(prompt.as_bytes(), true);
+        let d2 = s.active_dialog().expect("reopened dialog");
+        assert_ne!(d1.dialog_id, d2.dialog_id);
+
+        // Unreflected local input while dialog is open blocks resolution with Busy until screen renders.
+        assert!(s.input(b"\x1b[B"));
+        let _ = queued(&rx);
+        if let Some(l) = lock(&s.shim).as_ref() {
+            l.queued_frames.store(0, Ordering::SeqCst);
+        }
+        let busy = s
+            .resolve_dialog(&d2.dialog_id, Some(0), None, None, "remote")
+            .unwrap_err();
+        assert!(matches!(busy, ResolveDialogErr::Busy(_)));
+        assert!(queued(&rx).is_empty());
+        // Once PTY renders output, pending input fence clears.
+        s.feed(b"\x1b[2J\x1b[H", true);
+        s.feed(prompt.as_bytes(), true);
+        let d3 = s.active_dialog().expect("dialog after redraw");
+
+        // Delayed request with old dialog_id MUST fail!
+        let old = s
+            .resolve_dialog(&d1.dialog_id, Some(0), None, None, "remote")
+            .unwrap_err();
+        assert!(matches!(old, ResolveDialogErr::Stale(_)));
+        assert!(queued(&rx).is_empty());
+
+        // Cancel on new dialog writes Esc (\x1b).
+        s.resolve_dialog(&d3.dialog_id, None, Some(true), None, "remote")
+            .unwrap();
+        assert_eq!(queued(&rx), vec![vec![0x1b]]);
     }
 }

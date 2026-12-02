@@ -646,6 +646,8 @@ struct Inner {
     last_busy: Option<&'static str>,
     sync_since: Option<Instant>,
     hidden_since: Option<Instant>,
+    dialog_state: crate::dialog::DialogOccurrenceState,
+    dialog_input_pending: bool,
 }
 
 #[derive(Default)]
@@ -746,6 +748,14 @@ impl ShimLink {
             credit,
         })
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ResolveDialogErr {
+    Expired,
+    Stale(String),
+    Busy(String),
+    Invalid(String),
 }
 
 #[derive(Default)]
@@ -1156,6 +1166,15 @@ impl Session {
             }
             if live {
                 replies = r.replies;
+                if !Self::is_mid_frame(i, Instant::now()) {
+                    i.dialog_input_pending = false;
+                    let detected = crate::dialog::detect_dialog_screen(
+                        i.meta.profile.as_deref(),
+                        i.screen.vt_screen(),
+                        &i.meta.cwd,
+                    );
+                    i.dialog_state.observe(&self.id, detected);
+                }
                 out.extend(i.det.on_output(now));
                 if r.bell || r.notify {
                     out.extend(i.det.on_bell(now));
@@ -1374,6 +1393,150 @@ impl Session {
             c.consumed = spool::order(&h.id);
             c.last_hook = Some(h.clone());
             spool::remove(&self.home, &self.id, &h.id);
+        }
+        Ok(())
+    }
+
+    fn has_answerable_permit_locked(&self, cards: &Cards, i: &mut Inner) -> bool {
+        if !i.meta.permission_cards {
+            return false;
+        }
+        let Some(agent) = i.meta.profile.as_deref().and_then(permit::agent_of) else {
+            return false;
+        };
+        let fg = lock(&self.fg).is_some_and(|(pg, at)| {
+            at.elapsed() <= STAT_FRESH && u32::try_from(pg).is_ok_and(|p| p == i.meta.child_pid)
+        });
+        if !fg {
+            return false;
+        }
+        let hook = self.newest_hook(cards.consumed).or_else(|| {
+            cards
+                .answered
+                .is_some()
+                .then(|| cards.last_hook.clone())
+                .flatten()
+        });
+        let rows = i.screen.text_lines(None).3;
+        let cwd = i.meta.cwd.clone();
+        let Some(ev) = Eval::new(&self.id, &cwd, agent, &rows, hook) else {
+            return false;
+        };
+        ev.verdict == permit::Verdict::Approvable
+    }
+
+    pub(super) fn active_dialog(&self) -> Option<tmgr_ipc::chat::InteractiveDialog> {
+        let cards = lock(&self.cards);
+        let mut i = lock(&self.inner);
+        if self.effective(&i).kind == StateKind::Exited
+            || !self.has_shim()
+            || Self::is_mid_frame(&i, Instant::now())
+        {
+            return None;
+        }
+        if self.has_answerable_permit_locked(&cards, &mut i) {
+            return None;
+        }
+        let detected = crate::dialog::detect_dialog_screen(
+            i.meta.profile.as_deref(),
+            i.screen.vt_screen(),
+            &i.meta.cwd,
+        );
+        i.dialog_state.observe(&self.id, detected).map(|l| l.dialog)
+    }
+
+    pub(super) fn resolve_dialog(
+        &self,
+        dialog_id: &str,
+        option_index: Option<u8>,
+        cancel: Option<bool>,
+        exp_ms: Option<u64>,
+        client: &str,
+    ) -> Result<(), ResolveDialogErr> {
+        tmgr_ipc::chat::validate_resolve_dialog(dialog_id, option_index, cancel)
+            .map_err(ResolveDialogErr::Invalid)?;
+        let resolved_gen = {
+            let cards = lock(&self.cards);
+            let mut i = lock(&self.inner);
+            if exp_ms.is_some_and(|e| now_ms() > e) {
+                return Err(ResolveDialogErr::Expired);
+            }
+            if self.effective(&i).kind == StateKind::Exited || !self.has_shim() {
+                return Err(ResolveDialogErr::Stale(
+                    "session is no longer running".into(),
+                ));
+            }
+            if Self::is_mid_frame(&i, Instant::now()) {
+                return Err(ResolveDialogErr::Busy(
+                    "terminal frame is updating; try again in a moment".into(),
+                ));
+            }
+            if self.has_answerable_permit_locked(&cards, &mut i) {
+                return Err(ResolveDialogErr::Stale(
+                    "a signed permission card is active for this prompt".into(),
+                ));
+            }
+            let detected = crate::dialog::detect_dialog_screen(
+                i.meta.profile.as_deref(),
+                i.screen.vt_screen(),
+                &i.meta.cwd,
+            );
+            let Some(live) = i.dialog_state.observe(&self.id, detected) else {
+                return Err(ResolveDialogErr::Stale(
+                    "the interactive prompt is no longer open or was already resolved".into(),
+                ));
+            };
+            if live.dialog.dialog_id != dialog_id {
+                return Err(ResolveDialogErr::Stale(
+                    "the interactive prompt changed since it was shown".into(),
+                ));
+            }
+            if !self.shim_queue_idle() || i.dialog_input_pending {
+                return Err(ResolveDialogErr::Busy(
+                    "terminal input is pending; wait for screen update".into(),
+                ));
+            }
+            let keys = if cancel == Some(true) {
+                live.cancel_keys.ok_or_else(|| {
+                    ResolveDialogErr::Invalid("this prompt does not support cancel".into())
+                })?
+            } else {
+                let idx = option_index
+                    .ok_or_else(|| ResolveDialogErr::Invalid("missing option_index".into()))?
+                    as usize;
+                live.options
+                    .get(idx)
+                    .map(|o| o.resolve_keys.clone())
+                    .ok_or_else(|| {
+                        ResolveDialogErr::Invalid(
+                            "option_index out of range for live prompt".into(),
+                        )
+                    })?
+            };
+            if !self.shim_input(&keys) {
+                return Err(ResolveDialogErr::Busy(
+                    "input queue full; the agent is not reading its input".into(),
+                ));
+            }
+            self.foreign_gen.fetch_add(1, Ordering::SeqCst);
+            i.dialog_input_pending = true;
+            i.dialog_state.mark_resolved(live.generation);
+            live.generation
+        };
+        self.note_input_from(client);
+        self.change(|i, now, out| out.extend(i.det.on_input(now)));
+        let deadline = Instant::now() + Duration::from_millis(350);
+        while Instant::now() < deadline {
+            if exp_ms.is_some_and(|e| now_ms() > e) {
+                break;
+            }
+            if lock(&self.inner)
+                .dialog_state
+                .is_screen_cleared_or_changed(resolved_gen)
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
         }
         Ok(())
     }
@@ -1776,10 +1939,13 @@ impl Session {
 
     fn input(&self, bytes: &[u8]) -> bool {
         let accepted = {
-            let _i = lock(&self.inner);
+            let mut i = lock(&self.inner);
             let ok = self.shim_input(bytes);
             if ok && !bytes.is_empty() {
                 self.foreign_gen.fetch_add(1, Ordering::SeqCst);
+                if i.dialog_state.has_open_dialog() {
+                    i.dialog_input_pending = true;
+                }
             }
             ok
         };
@@ -2409,6 +2575,7 @@ struct Runner {
     permit_relay: permitrelay::PermitRelay,
     poll_relay: pollrelay::PollRelay,
     capture_fast_until: Mutex<Option<Instant>>,
+    dialog_seen: Mutex<HashMap<String, Option<String>>>,
 }
 
 fn default_name(argv0: &str) -> String {
@@ -3126,6 +3293,29 @@ pub(crate) const MAX_ARGV_ENTRY: usize = 4096;
 impl Runner {
     fn session(&self, id: &str) -> Option<Arc<Session>> {
         lock(&self.sessions).get(id).cloned()
+    }
+
+    pub(super) fn dialog_tick(&self) {
+        let mut current: HashMap<String, Option<String>> = HashMap::new();
+        for s in self.all() {
+            if s.is_exited() || !s.has_shim() {
+                continue;
+            }
+            let did = s.active_dialog().map(|d| d.dialog_id);
+            current.insert(s.id.clone(), did);
+        }
+        let changed = {
+            let mut prev = lock(&self.dialog_seen);
+            if *prev == current {
+                false
+            } else {
+                *prev = current;
+                true
+            }
+        };
+        if changed {
+            self.chat.wake_rooms_sync();
+        }
     }
 
     fn all(&self) -> Vec<Arc<Session>> {
@@ -5712,6 +5902,8 @@ impl Runner {
                 last_busy: None,
                 sync_since: None,
                 hidden_since: None,
+                dialog_state: crate::dialog::DialogOccurrenceState::default(),
+                dialog_input_pending: false,
             }),
             version: AtomicU64::new(0),
             shim: Mutex::new(None),
@@ -6360,6 +6552,7 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
         permit_relay: permitrelay::PermitRelay::default(),
         poll_relay: pollrelay::PollRelay::default(),
         capture_fast_until: Mutex::new(None),
+        dialog_seen: Mutex::new(HashMap::new()),
     });
     log(&format!("runner {} starting", cfg.version));
     let intents = rt.intents();
@@ -7646,6 +7839,7 @@ mod tests {
             permit_relay: permitrelay::PermitRelay::default(),
             poll_relay: pollrelay::PollRelay::default(),
             capture_fast_until: Mutex::new(None),
+            dialog_seen: Mutex::new(HashMap::new()),
         };
         let meta: Meta = serde_json::from_value(serde_json::json!({
             "id": "s1", "name": "n", "argv": ["claude"], "cwd": t.path(),
@@ -10310,6 +10504,7 @@ mod tests {
             permit_relay: permitrelay::PermitRelay::default(),
             poll_relay: pollrelay::PollRelay::default(),
             capture_fast_until: Mutex::new(None),
+            dialog_seen: Mutex::new(HashMap::new()),
         });
         let meta: Meta = serde_json::from_value(serde_json::json!({
             "id": "s_midframe01", "name": "agy", "argv": ["agy"], "cwd": t.path(),

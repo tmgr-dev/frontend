@@ -302,6 +302,7 @@ const EXACT_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
 			'отправляй',
 			'да отправляй',
 			'да отправь',
+			'да отправить',
 			'подтверждаю',
 			'send',
 			'send it',
