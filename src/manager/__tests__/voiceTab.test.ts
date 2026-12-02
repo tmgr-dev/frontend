@@ -8,6 +8,7 @@ import ts from 'typescript';
 import { createApp, h, nextTick, type Component } from 'vue';
 import { createI18n } from 'vue-i18n';
 import manager from '../../locales/en/manager.json';
+import { sttModels, sttSettings } from '../stt/talkMode';
 import { externalVoice } from '../tts/externalVoice';
 import { voicePacks } from '../tts/voicePack';
 
@@ -492,7 +493,170 @@ describe('VoiceTab', () => {
 		await flush();
 		expect(q(m.el, '.vt-hint')).toBeNull();
 		await click(q(m.el, '.vt-silero'));
-		expect(q(m.el, '.vt-hint')?.textContent).toContain('docs/tts-external.md');
+		const hintEl = q(m.el, '.vt-hint');
+		expect(hintEl?.textContent).toContain('docs/tts-external.md');
+		const links = Array.from(hintEl?.querySelectorAll('a') ?? []);
+		expect(links.length).toBeGreaterThanOrEqual(2);
+		for (const a of links) {
+			expect(a.getAttribute('rel')).toBe('noopener noreferrer');
+			expect(a.getAttribute('target')).toBe('_blank');
+		}
+		m.unmount();
+	});
+
+	it('fills Silero defaults into the draft without saving', async () => {
+		backend(settings('off'), { mode: 'off', configured: false });
+		const m = mountDom();
+		await flush();
+		await click(q(m.el, '.vt-silero'));
+		await click(q(m.el, '.vt-silero-fill'));
+		expect(q<HTMLSelectElement>(m.el, '.vt-mode')?.value).toBe('http');
+		expect(q<HTMLInputElement>(m.el, '.vt-url')?.value).toBe(
+			'http://127.0.0.1:8000',
+		);
+		expect(q<HTMLInputElement>(m.el, '.vt-model')?.value).toBe('v4_ru');
+		expect(q<HTMLInputElement>(m.el, '.vt-voice')?.value).toBe('xenia');
+		expect(q<HTMLInputElement>(m.el, '.vt-remote')?.checked).toBe(false);
+		expect(invoke).not.toHaveBeenCalledWith(
+			'tts_settings_set',
+			expect.anything(),
+		);
+		m.unmount();
+	});
+});
+
+describe('VoiceTab STT models & cloud links', () => {
+	const sttModelsList = [
+		{
+			model: 'tiny',
+			label: 'Whisper Tiny (multilingual)',
+			supported: true,
+			installed: false,
+			installing: false,
+			sizeBytes: 103_609_903,
+		},
+		{
+			model: 'base',
+			label: 'Whisper Base (multilingual)',
+			supported: true,
+			installed: true,
+			installing: false,
+			sizeBytes: 160_609_290,
+		},
+		{
+			model: 'small',
+			label: 'Whisper Small (multilingual)',
+			supported: true,
+			installed: false,
+			installing: false,
+			sizeBytes: 375_485_327,
+		},
+		{
+			model: 'medium',
+			label: 'Whisper Medium (multilingual)',
+			supported: true,
+			installed: false,
+			installing: false,
+			sizeBytes: 946_072_270,
+		},
+		{
+			model: 'turbo',
+			label: 'Whisper large-v3-turbo (multilingual)',
+			supported: true,
+			installed: false,
+			installing: false,
+			sizeBytes: 1_036_613_791,
+		},
+	];
+
+	const sttDefaultSettings = {
+		engine: 'local',
+		localModel: 'base',
+		language: 'auto',
+		sendMode: 'explicit',
+		autoReadReplies: false,
+		techNormalize: true,
+		pttHotkey: 'Alt+Space',
+		wakePhrases: '',
+		sleepPhrases: '',
+		cloud: { baseUrl: '', model: 'whisper-1', allowRemote: false },
+		hasApiKey: false,
+	};
+
+	const sttBackend = () => {
+		invoke.mockImplementation(
+			async (cmd: string, args: { input?: Record<string, unknown> }) => {
+				if (cmd === 'tts_settings_get') return settings('off');
+				if (cmd === 'tts_external_health')
+					return health({ mode: 'off', configured: false });
+				if (cmd === 'manager_stt_settings_get') return sttDefaultSettings;
+				if (cmd === 'manager_stt_models') return sttModelsList;
+				if (cmd === 'manager_stt_settings_set') {
+					return {
+						...sttDefaultSettings,
+						...(args.input ?? {}),
+						hasApiKey: false,
+					};
+				}
+				return undefined;
+			},
+		);
+	};
+
+	beforeEach(() => {
+		invoke.mockReset();
+		listen.mockResolvedValue(() => undefined);
+		sttModels.items = [];
+		sttModels.loaded = false;
+		sttSettings.saveError = null;
+	});
+
+	it('lists all 5 Whisper models including medium and large-v3-turbo and saves selection', async () => {
+		sttBackend();
+		const m = mountDom();
+		await flush();
+		const select = q<HTMLSelectElement>(m.el, '.vt-stt-model')!;
+		const values = Array.from(select.options).map((o) => o.value);
+		expect(values).toEqual(['tiny', 'base', 'small', 'medium', 'turbo']);
+		expect(select.options[values.indexOf('turbo')].textContent).toContain(
+			'large-v3-turbo',
+		);
+
+		await type(select, 'turbo');
+		await click(q(m.el, '.vt-stt-save'));
+		expect(invoke).toHaveBeenCalledWith('manager_stt_settings_set', {
+			input: expect.objectContaining({ localModel: 'turbo' }),
+		});
+		m.unmount();
+	});
+
+	it('triggers download for medium and turbo on-device packs', async () => {
+		sttBackend();
+		const m = mountDom();
+		await flush();
+		const mediumBtn = q<HTMLButtonElement>(m.el, '.vt-stt-pack-medium button');
+		const turboBtn = q<HTMLButtonElement>(m.el, '.vt-stt-pack-turbo button');
+		expect(mediumBtn).not.toBeNull();
+		expect(turboBtn).not.toBeNull();
+		await click(turboBtn);
+		expect(invoke).toHaveBeenCalledWith('manager_stt_install', {
+			model: 'turbo',
+		});
+		m.unmount();
+	});
+
+	it('shows compatible server links in cloud STT mode', async () => {
+		sttBackend();
+		const m = mountDom();
+		await flush();
+		await type(q<HTMLSelectElement>(m.el, '.vt-stt-engine')!, 'cloud');
+		const cloudLinks = q(m.el, '.vt-stt-cloud-links');
+		expect(cloudLinks).not.toBeNull();
+		const links = Array.from(cloudLinks?.querySelectorAll('a') ?? []);
+		expect(links.length).toBeGreaterThanOrEqual(3);
+		for (const a of links) {
+			expect(a.getAttribute('rel')).toBe('noopener noreferrer');
+		}
 		m.unmount();
 	});
 });

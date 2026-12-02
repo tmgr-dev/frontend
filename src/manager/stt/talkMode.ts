@@ -13,7 +13,7 @@ import {
 import { playTalkCue } from './talkCue';
 
 export type SttEngineKind = 'local' | 'cloud';
-export type SttModelId = 'tiny' | 'base' | 'small';
+export type SttModelId = 'tiny' | 'base' | 'small' | 'medium' | 'turbo';
 export type SttLanguage = 'auto' | 'ru' | 'en';
 export type SendMode = 'auto' | 'explicit';
 export type PttHotkey = 'Alt+Space' | 'Ctrl+Shift+Space' | 'F9';

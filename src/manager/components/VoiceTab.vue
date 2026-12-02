@@ -127,9 +127,58 @@
 			<button type="button" class="linklike vt-silero" @click="hint = !hint">
 				{{ $t('manager.voice.silero') }}
 			</button>
-			<p v-if="hint" class="hint vt-hint">
-				{{ $t('manager.voice.sileroHint') }}
-			</p>
+			<div v-if="hint" class="hint vt-hint">
+				<p>{{ $t('manager.voice.sileroHint') }}</p>
+				<p class="vt-guide-links">
+					<a
+						href="https://github.com/snakers4/silero-models"
+						target="_blank"
+						rel="noopener noreferrer"
+					>
+						Silero Models
+					</a>
+					·
+					<a
+						href="https://github.com/tmgr-dev/frontend/blob/master/docs/tts-external.md"
+						target="_blank"
+						rel="noopener noreferrer"
+					>
+						docs/tts-external.md
+					</a>
+				</p>
+				<div class="vt-guide-cmd">
+					<code>{{ sileroCommand }}</code>
+					<button
+						type="button"
+						class="btn sm vt-silero-copy"
+						@click="onCopySileroCmd"
+					>
+						{{
+							$t(
+								sileroCopied
+									? 'manager.voice.copied'
+									: 'manager.voice.copyCommand',
+							)
+						}}
+					</button>
+				</div>
+				<p class="vt-guide-meta">
+					{{ $t('manager.voice.sileroStep2Hint') }}
+				</p>
+				<p class="vt-guide-meta">
+					{{ $t('manager.voice.sileroVoicesHint') }}
+				</p>
+				<p class="vt-guide-meta">
+					{{ $t('manager.voice.sileroFieldsHint') }}
+				</p>
+				<button
+					type="button"
+					class="btn sm vt-silero-fill"
+					@click="onFillSileroDefaults"
+				>
+					{{ $t('manager.voice.fillSileroDefaults') }}
+				</button>
+			</div>
 		</div>
 		<div v-if="packs.length" class="blk vt-packs">
 			<h4>{{ $t('manager.voice.onDeviceTitle') }}</h4>
@@ -256,9 +305,17 @@
 				<label class="vt-row">
 					<span>{{ $t('manager.voice.sttLocalModel') }}</span>
 					<select v-model="sttDraft.localModel" class="vt-stt-model">
-						<option value="tiny">Whisper Tiny (~103 MB)</option>
-						<option value="base">Whisper Base (~160 MB)</option>
-						<option value="small">Whisper Small (~375 MB)</option>
+						<option value="tiny">{{ $t('manager.voice.sttModelTiny') }}</option>
+						<option value="base">{{ $t('manager.voice.sttModelBase') }}</option>
+						<option value="small">
+							{{ $t('manager.voice.sttModelSmall') }}
+						</option>
+						<option value="medium">
+							{{ $t('manager.voice.sttModelMedium') }}
+						</option>
+						<option value="turbo">
+							{{ $t('manager.voice.sttModelTurbo') }}
+						</option>
 					</select>
 				</label>
 			</template>
@@ -304,6 +361,40 @@
 					<span>{{ $t('manager.voice.sttAllowRemote') }}</span>
 				</label>
 				<p class="hint">{{ $t('manager.voice.sttCloudHint') }}</p>
+				<p class="hint vt-stt-cloud-links">
+					{{ $t('manager.voice.sttCloudServers') }}
+					<a
+						href="https://github.com/speaches-ai/speaches"
+						target="_blank"
+						rel="noopener noreferrer"
+					>
+						faster-whisper / speaches
+					</a>
+					·
+					<a
+						href="https://github.com/ggml-org/whisper.cpp/tree/master/examples/server"
+						target="_blank"
+						rel="noopener noreferrer"
+					>
+						whisper.cpp server
+					</a>
+					·
+					<a
+						href="https://console.groq.com/docs/speech-to-text"
+						target="_blank"
+						rel="noopener noreferrer"
+					>
+						Groq
+					</a>
+					·
+					<a
+						href="https://platform.openai.com/docs/guides/speech-to-text"
+						target="_blank"
+						rel="noopener noreferrer"
+					>
+						OpenAI
+					</a>
+				</p>
 			</template>
 			<div class="vt-actions">
 				<button
@@ -383,12 +474,15 @@
 
 <script lang="ts">
 	import { defineComponent } from 'vue';
+	import { copyText } from '../format';
 	import { sttModels, sttSettings, type SttSettings } from '../stt/talkMode';
 	import { externalVoice, type ExternalSettings } from '../tts/externalVoice';
 	import { speaker } from '../tts/speaker';
 	import { voicePacks, type PackLang } from '../tts/voicePack';
 
 	const DEFAULT_TIMEOUT = 30;
+	const SILERO_CMD =
+		'python3 -m venv ~/silero-venv && ~/silero-venv/bin/pip install torch';
 	const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|::1)$/i;
 
 	const clone = <T,>(s: T): T => JSON.parse(JSON.stringify(s));
@@ -422,6 +516,8 @@
 				sttDraft: clone(sttSettings.settings),
 				sttApiKeyInput: '',
 				hint: false,
+				sileroCommand: SILERO_CMD,
+				sileroCopied: false,
 				phrase: this.$t('manager.voice.testPhraseDefault') as string,
 			};
 		},
@@ -512,6 +608,21 @@
 			onTest() {
 				const text = this.phrase.trim();
 				void this.store.test(text || undefined);
+			},
+			async onCopySileroCmd() {
+				if (await copyText(this.sileroCommand)) {
+					this.sileroCopied = true;
+					window.setTimeout(() => {
+						this.sileroCopied = false;
+					}, 1500);
+				}
+			},
+			onFillSileroDefaults() {
+				this.draft.mode = 'http';
+				this.draft.http.baseUrl = 'http://127.0.0.1:8000';
+				this.draft.http.model = 'v4_ru';
+				this.draft.http.voice = 'xenia';
+				this.draft.http.allowRemote = false;
 			},
 		},
 	});

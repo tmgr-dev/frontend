@@ -11,16 +11,20 @@ pub enum ModelId {
   Tiny,
   Base,
   Small,
+  Medium,
+  Turbo,
 }
 
 impl ModelId {
-  pub const ALL: [Self; 3] = [Self::Tiny, Self::Base, Self::Small];
+  pub const ALL: [Self; 5] = [Self::Tiny, Self::Base, Self::Small, Self::Medium, Self::Turbo];
 
   pub fn parse(code: Option<&str>) -> Result<Self, String> {
     match code {
       Some("tiny") => Ok(Self::Tiny),
       None | Some("base") => Ok(Self::Base),
       Some("small") => Ok(Self::Small),
+      Some("medium") => Ok(Self::Medium),
+      Some("turbo") => Ok(Self::Turbo),
       Some(other) => Err(format!("unknown speech model: {other}")),
     }
   }
@@ -30,6 +34,8 @@ impl ModelId {
       Self::Tiny => "tiny",
       Self::Base => "base",
       Self::Small => "small",
+      Self::Medium => "medium",
+      Self::Turbo => "turbo",
     }
   }
 
@@ -38,6 +44,8 @@ impl ModelId {
       Self::Tiny => "Whisper Tiny (multilingual)",
       Self::Base => "Whisper Base (multilingual)",
       Self::Small => "Whisper Small (multilingual)",
+      Self::Medium => "Whisper Medium (multilingual)",
+      Self::Turbo => "Whisper large-v3-turbo (multilingual)",
     }
   }
 }
@@ -62,6 +70,8 @@ pub fn spec(model: ModelId) -> &'static PackSpec {
     ModelId::Tiny => &TINY_SPEC,
     ModelId::Base => &BASE_SPEC,
     ModelId::Small => &SMALL_SPEC,
+    ModelId::Medium => &MEDIUM_SPEC,
+    ModelId::Turbo => &TURBO_SPEC,
   }
 }
 
@@ -90,6 +100,24 @@ static SMALL_SPEC: PackSpec = PackSpec {
   decoder: "small-decoder.int8.onnx",
   tokens: "small-tokens.txt",
   files: &SMALL_FILES,
+};
+
+static MEDIUM_SPEC: PackSpec = PackSpec {
+  id: "whisper-medium-int8-1",
+  base_url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-medium/resolve/main",
+  encoder: "medium-encoder.int8.onnx",
+  decoder: "medium-decoder.int8.onnx",
+  tokens: "medium-tokens.txt",
+  files: &MEDIUM_FILES,
+};
+
+static TURBO_SPEC: PackSpec = PackSpec {
+  id: "whisper-turbo-int8-1",
+  base_url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/resolve/main",
+  encoder: "turbo-encoder.int8.onnx",
+  decoder: "turbo-decoder.int8.onnx",
+  tokens: "turbo-tokens.txt",
+  files: &TURBO_FILES,
 };
 
 pub const TINY_FILES: [PackFile; 3] = [
@@ -141,6 +169,42 @@ pub const SMALL_FILES: [PackFile; 3] = [
   },
   PackFile {
     name: "small-tokens.txt",
+    sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+    size: 816_730,
+  },
+];
+
+pub const MEDIUM_FILES: [PackFile; 3] = [
+  PackFile {
+    name: "medium-encoder.int8.onnx",
+    sha256: "1c54582b4d829de0089f6cb63bbbdb3bf7555398bacaf855fbecf1a84dfd193e",
+    size: 374_196_283,
+  },
+  PackFile {
+    name: "medium-decoder.int8.onnx",
+    sha256: "595d00a338a365a7bfa0ca7f296cabc639583bef770ab6130df90f49a6412747",
+    size: 571_059_257,
+  },
+  PackFile {
+    name: "medium-tokens.txt",
+    sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+    size: 816_730,
+  },
+];
+
+pub const TURBO_FILES: [PackFile; 3] = [
+  PackFile {
+    name: "turbo-encoder.int8.onnx",
+    sha256: "b02dcdf54f348741e93fe732b67d933c8dcb6735655f710640143081db38878b",
+    size: 674_716_297,
+  },
+  PackFile {
+    name: "turbo-decoder.int8.onnx",
+    sha256: "20accd02388482eb3a46bd615631adfdc85e1eb2c7db9ea3f02a40ffe6b81547",
+    size: 361_080_764,
+  },
+  PackFile {
+    name: "turbo-tokens.txt",
     sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
     size: 816_730,
   },
@@ -417,11 +481,40 @@ mod tests {
 
   #[test]
   fn pinned_manifests_are_valid_multilingual_packs() {
+    assert_eq!(ModelId::ALL, [ModelId::Tiny, ModelId::Base, ModelId::Small, ModelId::Medium, ModelId::Turbo]);
     for model in ModelId::ALL {
       let s = spec(model);
       assert_eq!(s.files.len(), 3);
-      assert!(s.files.iter().all(|f| f.sha256.len() == 64 && f.size > 0));
+      assert!(s.files.iter().all(|f| f.sha256.len() == 64 && f.sha256.bytes().all(|b| b.is_ascii_hexdigit()) && f.size > 0));
+      assert!(s.files.iter().any(|f| f.name == s.encoder));
+      assert!(s.files.iter().any(|f| f.name == s.decoder));
+      assert!(s.files.iter().any(|f| f.name == s.tokens));
+      assert!(s.base_url.starts_with("https://huggingface.co/csukuangfj/sherpa-onnx-whisper-"));
       assert!(!s.id.contains(".en"));
+      assert!(total_size(s.files) > 0);
     }
+  }
+
+  #[test]
+  fn model_id_round_trips_and_rejects_unknown() {
+    assert_eq!(ModelId::parse(None).unwrap(), ModelId::Base);
+    for (code, expected, id, prefix) in [
+      ("tiny", ModelId::Tiny, "whisper-tiny-int8-1", "tiny"),
+      ("base", ModelId::Base, "whisper-base-int8-1", "base"),
+      ("small", ModelId::Small, "whisper-small-int8-1", "small"),
+      ("medium", ModelId::Medium, "whisper-medium-int8-1", "medium"),
+      ("turbo", ModelId::Turbo, "whisper-turbo-int8-1", "turbo"),
+    ] {
+      let parsed = ModelId::parse(Some(code)).unwrap();
+      assert_eq!(parsed, expected);
+      assert_eq!(parsed.code(), code);
+      let s = spec(parsed);
+      assert_eq!(s.id, id);
+      assert_eq!(s.encoder, format!("{prefix}-encoder.int8.onnx"));
+      assert_eq!(s.decoder, format!("{prefix}-decoder.int8.onnx"));
+      assert_eq!(s.tokens, format!("{prefix}-tokens.txt"));
+      assert_eq!(s.base_url, format!("https://huggingface.co/csukuangfj/sherpa-onnx-whisper-{prefix}/resolve/main"));
+    }
+    assert!(ModelId::parse(Some("large-v3")).is_err());
   }
 }
