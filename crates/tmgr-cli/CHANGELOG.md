@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.214
+
+- Runner / CLI / Chat Relay: add Project / Folder Picker v2 (`tmgr-ipc` folder ops, `folder-pins.toml` pinning, safe `mkdir` and sibling worktree creation, E2E encrypted `folder_req` / `folder_res` relay RPC with `RoomsIndex.folders` capability detection, and 3-tab `Projects` / `Browse` / `Worktrees` TUI folder picker in `tmgr attach`) (#11557). Restart the runner to apply.
+- Runner / Chat Relay: add full remote session feature parity (`session_ctrl` RPC for remote stop, question dismissal, switch agent/model discovery, and session metadata) (#11556). Restart the runner to apply.
+- CLI: bring `tmgr run` interactive mode to full parity with `+ New session` (word-wrapped command preview, updated PTY fixtures).
+- Runner / Handoff: universal cross-agent session conversion and pre-spawn staging for reliable switching across agents (#11555). Restart the runner to apply.
+
 ## 1.0.213
 
 - Runner / CLI / Chat Relay: add versioned per-room Manager Chat Artifacts (`tmgr artifact list | read | write | versions | rollback`, `chat.artifacts.v1` local IPC, and E2E encrypted `artifact_req` / `artifact_res` relay sync with immutable version history, SHA-256 integrity checks, non-destructive rollback, and clickable artifact-update chat cards) (#11552). Restart the runner to apply.
