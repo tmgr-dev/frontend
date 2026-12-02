@@ -1345,7 +1345,7 @@
 					},
 					numberAction: async (action, n) => {
 						const target = numbersController.get(n);
-						if (!target) return 'missing';
+						if (!target || !target.el.isConnected) return 'missing';
 						const message = target.messageId
 							? this.shownMessages.find((m) => m.id === target.messageId)
 							: undefined;

@@ -76,7 +76,12 @@ export const createNumbersController = (
 			host.querySelectorAll<HTMLElement>(
 				`[${MESSAGE_ATTR}], [${MESSAGE_ATTR}] a[href], button:not([disabled])`,
 			),
-		).filter((el) => !el.closest(`[${BADGE_ATTR}]`) && isVisible(el, host));
+		).filter(
+			(el) =>
+				!el.closest(`[${BADGE_ATTR}]`) &&
+				!(el.tagName !== 'DIV' && el.closest('[data-no-number]')) &&
+				isVisible(el, host),
+		);
 		const positioned = candidates.map((el, index) => {
 			const rect = el.getBoundingClientRect();
 			return { el, index, top: rect.top, left: rect.left };

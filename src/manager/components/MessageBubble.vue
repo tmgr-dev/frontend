@@ -128,7 +128,9 @@
 						<b>{{ labelOf(replyTo) }}</b
 						><span>{{ truncate(replyTo.body_md, 90) }}</span>
 					</div>
-					<slot v-if="isDecision" name="decision" :message="message"></slot>
+					<div v-if="isDecision" data-no-number>
+						<slot name="decision" :message="message"></slot>
+					</div>
 					<SecretDropCard v-else-if="message.secret_drop" :message="message" />
 					<ArtifactCard
 						v-else-if="message.artifact"

@@ -261,6 +261,7 @@ export class SttAudioCapture {
 	}
 
 	discardPending(): void {
+		this.bargeAdopted = false;
 		this.resetBuffers();
 		this.callbacks.onLevel(0, false);
 	}

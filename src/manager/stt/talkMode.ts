@@ -373,6 +373,7 @@ const createTalkModeController = () => {
 	let autoSendTimer: ReturnType<typeof setInterval> | null = null;
 	let pendingActionTimer: ReturnType<typeof setInterval> | null = null;
 	let pendingActionRunner: (() => void | Promise<void>) | null = null;
+	let pendingOnCancel: (() => void) | null = null;
 	let pendingActionEndsAt = 0;
 	let pendingActionDraftGuard: {
 		roomKey: string | null;
@@ -486,6 +487,8 @@ const createTalkModeController = () => {
 			pendingActionTimer = null;
 		}
 		const hadPending = state.pendingActionKind !== null;
+		const onCancel = pendingOnCancel;
+		pendingOnCancel = null;
 		pendingActionRunner = null;
 		pendingActionEndsAt = 0;
 		pendingActionDraftGuard = null;
@@ -496,6 +499,7 @@ const createTalkModeController = () => {
 		if (playCancelCue && hadPending) {
 			playTalkCue('cancel');
 		}
+		if (hadPending) onCancel?.();
 	};
 
 	const cancelPendingAction = (): void => {
@@ -517,6 +521,7 @@ const createTalkModeController = () => {
 			return;
 		}
 		const runner = pendingActionRunner;
+		pendingOnCancel = null;
 		clearPendingActionState(false);
 		if (!runner) return;
 		playTalkCue('confirm');
@@ -1242,6 +1247,7 @@ const createTalkModeController = () => {
 						else state.error = 'routine-failed';
 					},
 				);
+				pendingOnCancel = () => appendToDraft(cmd.original);
 				state.lastAction = 'promise-routine';
 				break;
 			}

@@ -32,6 +32,7 @@ const RELATIVE_LEADS = new Set(['через', 'in']);
 const ARTICLES = new Set(['a', 'an']);
 const CLOCK_PREFIXES = new Set(['в', 'at']);
 const HOUR_WORDS = new Set(['час', 'часа', 'часов']);
+const DAY_WORDS = new Set(['завтра', 'сегодня', 'tomorrow', 'today']);
 const MERIDIEMS = new Set(['am', 'pm']);
 
 const NUMBER_WORDS = new Map<string, number>([
@@ -209,7 +210,19 @@ const readClock = (tokens: Token[], j: number): Clock | null => {
 		if (!amount) return null;
 		hour = amount.value;
 		end = k + amount.length;
-		if (HOUR_WORDS.has(tokens[end]?.key ?? '')) end += 1;
+		const hasHourWord = HOUR_WORDS.has(tokens[end]?.key ?? '');
+		if (hasHourWord) end += 1;
+		const isDigits = /^\d{1,2}$/.test(first.key);
+		const dayBefore = DAY_WORDS.has(tokens[j - 1]?.key ?? '');
+		const meridiemAfter = MERIDIEMS.has(tokens[end]?.key ?? '');
+		if (
+			!hasHourWord &&
+			!meridiemAfter &&
+			!dayBefore &&
+			!(isDigits && hour >= 13)
+		) {
+			return null;
+		}
 	}
 
 	if (meridiem === undefined && MERIDIEMS.has(tokens[end]?.key ?? '')) {

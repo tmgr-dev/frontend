@@ -20,6 +20,7 @@ describe('promise routine routing', () => {
 			}),
 		).toEqual({
 			kind: 'promise-routine',
+			original: 'обещал Пете через час скинуть логи',
 			title: 'Скинуть логи Пете',
 			date: '2026-12-03',
 			time: '15:20',
@@ -102,6 +103,22 @@ describe('promise routine execution', () => {
 		await say('обещал Пете через час скинуть логи');
 		await say('стоп');
 		await jest.advanceTimersByTimeAsync(PENDING_ACTION_MS + 200);
+		expect(created).toHaveLength(0);
+	});
+
+	it('puts the original text into the draft when the routine is cancelled', async () => {
+		let draft = '';
+		const h = {
+			...host,
+			getDraftText: () => draft,
+			setDraftText: (t: string) => {
+				draft = t;
+			},
+		} as TalkActionHost;
+		talkMode.bindHost(h);
+		await say('обещал Пете через час скинуть логи');
+		await say('стоп');
+		expect(draft).toContain('обещал Пете через час скинуть логи');
 		expect(created).toHaveLength(0);
 	});
 

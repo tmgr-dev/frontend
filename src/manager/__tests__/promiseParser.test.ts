@@ -131,7 +131,9 @@ describe('parsePromiseUtterance', () => {
 	});
 
 	it('moves a past clock time to tomorrow', () => {
-		expect(parsePromiseUtterance('обещал в 10 позвонить', now)).toMatchObject({
+		expect(
+			parsePromiseUtterance('обещал в 10:00 позвонить', now),
+		).toMatchObject({
 			date: TOMORROW,
 			time: '10:00',
 		});
@@ -225,4 +227,17 @@ describe('parsePromiseUtterance', () => {
 			expect(parsePromiseUtterance(text, now)).toBeNull();
 		},
 	);
+});
+
+describe('bare numbers are not clock times', () => {
+	it.each([
+		'I promised to look at two PRs',
+		'I promised to look at 2 PRs',
+		'я обещал сделать в два раза быстрее',
+		'я обещал сделать в 2 раза быстрее',
+	])('%j', (text) => {
+		expect(
+			parsePromiseUtterance(text, new Date(2026, 11, 3, 14, 20, 0)),
+		).toBeNull();
+	});
 });

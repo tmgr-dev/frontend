@@ -9,6 +9,17 @@ const build = (html: string): HTMLElement => {
 const badgesIn = (root: HTMLElement) =>
 	root.querySelectorAll('[data-num-badge]');
 
+describe('numbersMode decision cards', () => {
+	test('never numbers buttons inside a decision card', () => {
+		const root = build(
+			'<div data-mid="a">A<div data-no-number><button>Approve</button><a href="/x">x</a></div><button>Copy</button></div>',
+		);
+		const t = createNumbersController({ isVisible: () => true }).show(root);
+		expect(t.map((x) => x.label)).toEqual(['AApprovexCopy', 'Copy']);
+		expect(t.some((x) => x.label === 'Approve')).toBe(false);
+	});
+});
+
 describe('numbersMode', () => {
 	test('circled maps 1, 20 and 21+', () => {
 		expect(circled(1)).toBe('①');

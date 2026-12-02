@@ -62,6 +62,7 @@ export type VoiceCommand =
 	| { kind: 'copy-code'; which: 'first' | 'last' | number }
 	| {
 			kind: 'promise-routine';
+			original: string;
 			title: string;
 			date: string;
 			time: string;
@@ -1179,6 +1180,7 @@ export const routeVoiceInput = (
 	if (promise) {
 		return {
 			kind: 'promise-routine',
+			original: cleaned,
 			title: promise.title,
 			date: promise.date,
 			time: promise.time,
