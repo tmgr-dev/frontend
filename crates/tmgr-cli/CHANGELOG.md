@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.216
+
+- Runner / CLI / Sandbox: enable `tmgr artifact list | read | write | versions | rollback` inside sandboxed agent sessions via a strictly session-scoped Unix domain socket (`TMGR_ARTIFACT_SOCK`) with per-session mutual HMAC auth, fail-closed method/room/author enforcement, runner-scoped fallback for 104-byte `sockaddr_un` limits, literal macOS Seatbelt / Linux Landlock rules, and race-free exit gating (#11565). Restart the runner to apply.
+
 ## 1.0.215
 
 - Runner / IPC / Chat Relay: detect live interactive PTY confirmation and approval dialogs across all 6 built-in agents (`claude-code`, `codex`, `agy`, `opencode`, `cursor-agent`, `aider`), surface them on `RoomInfo` / `RoomEntry` (`active_dialog`) with proactive `RoomsWake` and strict `ROOMS_MAX_BYTES` shedding, and resolve them race-safely via local IPC (`chat.resolve_dialog`) and E2E encrypted `session_ctrl_req` (`op: "resolve_dialog"`) with ABA-safe occurrence generation, atomic verify-to-PTY-enqueue, pending-input fencing, and `PermitCard` precedence (#11509). Restart the runner to apply.
