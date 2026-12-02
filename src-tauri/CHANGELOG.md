@@ -3,6 +3,13 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.237 — 2026-12-02
+
+- Manager chat: wire `+ New session` end-to-end for local and remote machines with all six built-in agents (`claude-code`, `codex`, `opencode`, `agy`, `cursor-agent`, `aider`), custom local profiles, model selector, `Rewind`, and signed remote approval cards for `Approvals` / `No sandbox` / `Bypass` (#11551).
+- Manager chat: add the Questions pocket and `Drop all` action for dismissing stale agent questions individually or in bulk (#11550).
+- Manager chat: support multi-quote selection in the composer (#11549) and persist remote rooms index snapshots across reconnects (#11548).
+- GitHub PR Watcher: add desktop UI for watching GitHub pull requests (#11537).
+
 ## 0.9.236 — 2026-12-01
 
 - Manager chat: widen desktop message bubbles by 25%, move message action icons inline next to the timestamp below each bubble, and add a full-message reader modal with markdown/table/code-copy support (#11544).
