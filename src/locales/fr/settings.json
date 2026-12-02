@@ -2,7 +2,7 @@
 	"page": {
 		"settings": "Paramètres",
 		"profile": "Profil",
-		"devices": "Appareils connectés",
+		"devices": "MCP & API Keys",
 		"notifications": "Notifications",
 		"theme": "Thème",
 		"experimental": "Expérimental",
@@ -27,7 +27,7 @@
 		"items": {
 			"profile": "Profil",
 			"notification": "Notifications",
-			"device": "Appareils connectés",
+			"device": "MCP & API Keys",
 			"privacy": "Confidentialité",
 			"workspaces": "Général",
 			"modules": "Modules",
@@ -121,31 +121,17 @@
 		"unlinkBody": "Voulez-vous vraiment dissocier votre compte Telegram ? Vous ne recevrez plus de notifications via Telegram."
 	},
 	"device": {
-		"tokenTitle": "Jeton d'API",
-		"tokenHidden": "Le jeton est défini (masqué). Générez-en un nouveau si vous l'avez perdu.",
-		"tokenNeeded": "Un jeton doit être généré",
 		"hide": "Masquer",
 		"show": "Afficher",
 		"copyNow": "Copiez-le maintenant : il ne sera plus affiché.",
 		"created": "Créé le : {date}",
-		"generateNew": "Générer un nouveau jeton",
-		"generate": "Générer un jeton",
 		"revoke": "Révoquer le jeton",
-		"generateTitle": "Générer un nouveau jeton",
-		"regenerateBody": "Voulez-vous vraiment générer un nouveau jeton ? Le jeton actuel sera invalidé et les appareils qui l'utilisent devront être mis à jour.",
-		"generateBody": "Générer un nouveau jeton pour vos appareils connectés ?",
 		"generateFailed": "Impossible de générer le jeton",
 		"generated": "Jeton généré",
 		"revokeTitle": "Révoquer le jeton",
 		"revokeBody": "Voulez-vous vraiment révoquer ce jeton ? Tous les appareils qui l'utilisent cesseront de fonctionner tant qu'ils ne seront pas reconfigurés avec un nouveau jeton.",
 		"revokeFailed": "Impossible de révoquer le jeton",
 		"revoked": "Jeton révoqué",
-		"howTo": {
-			"title": "Mode d'emploi",
-			"step1": "1. Générez un jeton avec le bouton ci-dessus",
-			"step2": "2. Ajoutez le jeton aux requêtes API de votre appareil avec l'en-tête :",
-			"secure": "Gardez votre jeton en sécurité. S'il est compromis, générez-en un nouveau immédiatement."
-		},
 		"mcp": {
 			"title": "Configuration de MCP",
 			"intro": "Le MCP de TMGR utilise le jeton de l'appareil connecté comme en-tête personnalisé. Générez le jeton ci-dessus, puis configurez un client MCP compatible avec les serveurs distants Streamable HTTP avec en-têtes (Claude Code : {command}).",

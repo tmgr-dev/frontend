@@ -162,10 +162,7 @@
 						</div>
 
 						<div v-if="isProfile && !localOnly" class="flex flex-col gap-6">
-							<profile
-								:standalone="false"
-								@password-changed="onPasswordChanged"
-							/>
+							<profile :standalone="false" />
 
 							<SettingsSection
 								v-if="telegramEnabled"
@@ -198,179 +195,18 @@
 							</SettingsSection>
 						</div>
 
-						<div v-if="isDevice && !localOnly" class="flex flex-col gap-6">
-							<SettingsSection
-								data-tour="settings.device-token"
-								:title="$t('settings.device.tokenTitle')"
-							>
-								<div class="flex max-w-xl flex-col gap-1.5">
-									<Label for="smart-device-token">{{
-										$t('settings.device.tokenTitle')
-									}}</Label>
-									<div class="flex flex-wrap items-center gap-2">
-										<Input
-											v-if="tokenState === 'fresh'"
-											id="smart-device-token"
-											:type="showToken ? 'text' : 'password'"
-											:model-value="freshToken"
-											class="min-w-[220px] flex-1"
-											readonly
-										/>
-										<Input
-											v-else
-											id="smart-device-token"
-											class="min-w-[220px] flex-1"
-											:placeholder="
-												tokenState === 'hidden'
-													? $t('settings.device.tokenHidden')
-													: $t('settings.device.tokenNeeded')
-											"
-											readonly
-											:disabled="tokenState === 'hidden'"
-										/>
-										<Button
-											v-if="tokenState === 'fresh'"
-											variant="outline"
-											size="sm"
-											@click="copyToken"
-										>
-											<Check v-if="tokenCopied" class="text-status-done" />
-											<Copy v-else />
-											{{
-												tokenCopied
-													? $t('common.actions.copied')
-													: $t('common.actions.copy')
-											}}
-										</Button>
-										<Button
-											v-if="tokenState === 'fresh'"
-											variant="outline"
-											size="sm"
-											@click="showToken = !showToken"
-										>
-											<EyeOff v-if="showToken" />
-											<Eye v-else />
-											{{
-												showToken
-													? $t('settings.device.hide')
-													: $t('settings.device.show')
-											}}
-										</Button>
-									</div>
-									<p
-										v-if="tokenState === 'fresh'"
-										class="text-xs text-ink-subtle"
-									>
-										{{ $t('settings.device.copyNow') }}
-									</p>
-									<p v-if="hasSmartDeviceToken" class="text-xs text-ink-subtle">
-										{{
-											$t('settings.device.created', {
-												date: formatDate(user.smart_device_token_created_at),
-											})
-										}}
-									</p>
-								</div>
-								<template #footer>
-									<Button @click="generateSmartDeviceToken">
-										{{
-											hasSmartDeviceToken
-												? $t('settings.device.generateNew')
-												: $t('settings.device.generate')
-										}}
-									</Button>
-									<Button
-										v-if="hasSmartDeviceToken"
-										variant="destructive"
-										@click="revokeSmartDeviceToken"
-									>
-										{{ $t('settings.device.revoke') }}
-									</Button>
-								</template>
-							</SettingsSection>
-
-							<SettingsSection
-								v-if="mcpEnabled"
-								:title="$t('settings.device.howTo.title')"
-							>
-								<div class="flex flex-col gap-2 text-sm text-ink-subtle">
-									<p>{{ $t('settings.device.howTo.step1') }}</p>
-									<p>{{ $t('settings.device.howTo.step2') }}</p>
-									<code
-										class="block overflow-x-auto rounded-md border border-border bg-muted px-3 py-2 font-mono text-xs text-ink"
-									>
-										X-Smart-Device-Token: your_token_here
-									</code>
-									<p>{{ $t('settings.device.howTo.secure') }}</p>
-								</div>
-							</SettingsSection>
-
-							<SettingsSection
-								v-if="mcpEnabled"
-								:title="$t('settings.device.mcp.title')"
-							>
-								<div class="flex flex-col gap-3 text-sm text-ink-subtle">
-									<i18n-t keypath="settings.device.mcp.intro" tag="p">
-										<template #command>
-											<CommandChip :command="mcpAddCommand" />
-										</template>
-									</i18n-t>
-									<div>
-										<p class="mb-1 font-medium text-ink">
-											{{ $t('settings.device.mcp.serverUrl') }}
-										</p>
-										<code
-											class="block overflow-x-auto rounded-md border border-border bg-muted px-3 py-2 font-mono text-xs text-ink"
-										>
-											{{ mcpUrl }}
-										</code>
-									</div>
-									<div>
-										<p class="mb-1 font-medium text-ink">
-											{{ $t('settings.device.mcp.clientConfig') }}
-										</p>
-										<pre
-											class="overflow-x-auto rounded-md border border-border bg-muted px-3 py-2 font-mono text-xs whitespace-pre text-ink"
-											>{{ mcpClientConfig }}</pre>
-									</div>
-									<p>{{ $t('settings.device.mcp.oauth') }}</p>
-									<i18n-t keypath="settings.device.mcp.notify" tag="p">
-										<template #link>
-											<router-link
-												to="/settings/agent-notifications"
-												class="text-primary hover:underline"
-												>{{ $t('settings.device.mcp.notifyLink') }}</router-link
-											>
-										</template>
-									</i18n-t>
-								</div>
-							</SettingsSection>
-
-							<SettingsSection :title="$t('settings.device.docs.title')">
-								<ul class="flex flex-col gap-1 text-sm">
-									<li>
-										<a
-											:href="`${docsBaseUrl}/docs/smart-devices.html`"
-											target="_blank"
-											rel="noopener"
-											class="text-primary hover:underline"
-										>
-											{{ $t('settings.device.docs.api') }}
-										</a>
-									</li>
-									<li>
-										<a
-											:href="`${docsBaseUrl}/docs/mcp.html`"
-											target="_blank"
-											rel="noopener"
-											class="text-primary hover:underline"
-										>
-											{{ $t('settings.device.docs.mcp') }}
-										</a>
-									</li>
-								</ul>
-							</SettingsSection>
-						</div>
+						<PersonalAccessTokensSection
+							v-if="isDevice && !localOnly"
+							data-tour="settings.device-token"
+							:user="user"
+							:mcp-url="mcpUrl"
+							:mcp-enabled="mcpEnabled"
+							:docs-base-url="docsBaseUrl"
+							:show-confirm="confirmPatAction"
+							:show-alert="showAlert"
+							:refresh-user="refreshUserAfterTokenChange"
+							@legacy-revoked="onLegacyTokenRevoked"
+						/>
 					</div>
 				</AsyncContent>
 				<!-- Confirmation Modal -->
@@ -406,10 +242,6 @@
 
 	import { changedSettings } from '@/utils/changedSettings';
 	import { sendNotification } from '@/actions/tmgr/notifications';
-	import {
-		generateSmartDeviceToken,
-		revokeSmartDeviceToken,
-	} from '@/actions/tmgr/smart-devices';
 	import { generateLink, unlink } from '@/actions/tmgr/telegram';
 	import {
 		getUser,
@@ -425,7 +257,6 @@
 	import LocalAccountSection from '@/components/desktop/LocalAccountSection.vue';
 	import LocalDataSettings from '@/components/desktop/LocalDataSettings.vue';
 	import LocalProfileSettings from '@/components/desktop/LocalProfileSettings.vue';
-	import CommandChip from '@/components/general/CommandChip.vue';
 	import Confirm from '@/components/general/Confirm.vue';
 	import ThemePicker from '@/components/general/ThemePicker.vue';
 	import TimeZoneSetting from '@/components/general/TimeZoneSetting.vue';
@@ -436,6 +267,7 @@
 	import PromotionsList from '@/components/promotions/PromotionsList.vue';
 	import RunnerExperimentalSettings from '@/components/runner/RunnerExperimentalSettings.vue';
 	import AgentUsageSync from '@/components/settings/AgentUsageSync.vue';
+	import PersonalAccessTokensSection from '@/components/settings/PersonalAccessTokensSection.vue';
 	import {
 		BreadcrumbItem,
 		BreadcrumbLink,
@@ -456,17 +288,7 @@
 	import { resolveMcpUrl } from '@/utils/mcpConnectSnippets';
 	import { writeNtfySubscribed } from '@/utils/ntfySubscription';
 	import { serverMessageFrom } from '@/utils/serverError';
-	import {
-		hasSmartDeviceToken,
-		smartDeviceTokenState,
-	} from '@/utils/smartDeviceToken';
-	import {
-		Check,
-		CircleCheckBigIcon,
-		Copy,
-		Eye,
-		EyeOff,
-	} from 'lucide-vue-next';
+	import { CircleCheckBigIcon } from 'lucide-vue-next';
 
 	export default {
 		name: 'Settings',
@@ -488,21 +310,17 @@
 			LocalProfileSettings,
 			ThemePicker,
 			TimeZoneSetting,
-			CommandChip,
 			SettingsSection,
 			PromotionsList,
 			SettingsRow,
 			PrivacySettings,
 			AgentUsageSync,
+			PersonalAccessTokensSection,
 			TipsSettings,
 			Button,
 			Input,
 			Label,
 			Switch,
-			Check,
-			Copy,
-			Eye,
-			EyeOff,
 		},
 		setup() {
 			return { toaster: useToast() };
@@ -539,9 +357,6 @@
 			isDesktop: isDesktopApp(),
 			activitySupported: false,
 			telegramLink: null,
-			showToken: false,
-			tokenCopied: false,
-			freshToken: null,
 		}),
 		watch: {
 			'$route.query': {
@@ -579,12 +394,6 @@
 				if (this.isAbout) return t('settings.page.about');
 				return t('settings.page.settings');
 			},
-			hasSmartDeviceToken() {
-				return hasSmartDeviceToken(this.user);
-			},
-			tokenState() {
-				return smartDeviceTokenState(this.user, this.freshToken);
-			},
 			userSettings() {
 				return this.$store.state.userSettings || {};
 			},
@@ -596,9 +405,6 @@
 					import.meta.env.VITE_API_BASE_URL,
 					window.location.origin,
 				);
-			},
-			mcpAddCommand() {
-				return `claude mcp add --transport http tmgr ${this.mcpUrl} --header "X-Smart-Device-Token: <token>"`;
 			},
 			docsBaseUrl() {
 				const apiBaseUrl = import.meta.env.VITE_API_BASE_URL || '/api/';
@@ -613,23 +419,6 @@
 				} catch (error) {
 					return '';
 				}
-			},
-			mcpClientConfig() {
-				return JSON.stringify(
-					{
-						mcpServers: {
-							tmgr: {
-								type: 'http',
-								url: this.mcpUrl,
-								headers: {
-									'X-Smart-Device-Token': '<paste token from the field above>',
-								},
-							},
-						},
-					},
-					null,
-					2,
-				);
 			},
 		},
 		async mounted() {
@@ -677,18 +466,6 @@
 					this.initialError = t('settings.loadFailed');
 				} finally {
 					this.initialPending = false;
-				}
-			},
-			async copyToken() {
-				if (!this.freshToken || !navigator?.clipboard) return;
-				try {
-					await navigator.clipboard.writeText(this.freshToken);
-					this.tokenCopied = true;
-					setTimeout(() => {
-						this.tokenCopied = false;
-					}, 2000);
-				} catch (error) {
-					console.error('Copy failed', error);
 				}
 			},
 			formatDate(date) {
@@ -906,69 +683,22 @@
 					.catch(() => {});
 			},
 
-			onPasswordChanged() {
+			confirmPatAction(title, body, action) {
+				this.showConfirm(title, body, async () => {
+					try {
+						await action();
+					} finally {
+						this.confirm = null;
+					}
+				});
+			},
+
+			onLegacyTokenRevoked() {
 				this.user = {
 					...this.user,
 					has_smart_device_token: false,
 					smart_device_token: null,
 				};
-				this.freshToken = null;
-			},
-			async generateSmartDeviceToken() {
-				this.showConfirm(
-					t('settings.device.generateTitle'),
-					this.hasSmartDeviceToken
-						? t('settings.device.regenerateBody')
-						: t('settings.device.generateBody'),
-					async () => {
-						let response;
-						try {
-							response = await generateSmartDeviceToken();
-						} catch (error) {
-							console.error('Failed to generate token:', error);
-							this.confirm = null;
-							this.showAlert(
-								serverMessageFrom(error, t('settings.device.generateFailed')),
-								'error',
-							);
-							return;
-						}
-						this.freshToken = response?.data?.token ?? null;
-						this.showToken = false;
-						this.confirm = null;
-						this.showAlert(t('settings.device.generated'));
-						await this.refreshUserAfterTokenChange();
-					},
-				);
-			},
-
-			async revokeSmartDeviceToken() {
-				this.showConfirm(
-					t('settings.device.revokeTitle'),
-					t('settings.device.revokeBody'),
-					async () => {
-						try {
-							await revokeSmartDeviceToken();
-						} catch (error) {
-							console.error('Failed to revoke token:', error);
-							this.confirm = null;
-							this.showAlert(
-								serverMessageFrom(error, t('settings.device.revokeFailed')),
-								'error',
-							);
-							return;
-						}
-						this.freshToken = null;
-						this.user = {
-							...this.user,
-							has_smart_device_token: false,
-							smart_device_token: null,
-						};
-						this.confirm = null;
-						this.showAlert(t('settings.device.revoked'));
-						await this.refreshUserAfterTokenChange();
-					},
-				);
 			},
 
 			async refreshUserAfterTokenChange() {

@@ -2,7 +2,7 @@
 	"page": {
 		"settings": "設定",
 		"profile": "プロフィール",
-		"devices": "スマートデバイス",
+		"devices": "MCP & API Keys",
 		"notifications": "通知",
 		"theme": "テーマ",
 		"experimental": "試験的機能",
@@ -27,7 +27,7 @@
 		"items": {
 			"profile": "プロフィール",
 			"notification": "通知",
-			"device": "スマートデバイス",
+			"device": "MCP & API Keys",
 			"privacy": "プライバシー",
 			"workspaces": "一般",
 			"modules": "モジュール",
@@ -121,31 +121,17 @@
 		"unlinkBody": "Telegram アカウントの連携を解除しますか？今後、Telegram では通知を受け取れなくなります。"
 	},
 	"device": {
-		"tokenTitle": "API トークン",
-		"tokenHidden": "トークンは設定済みです（非表示）。紛失した場合は新しく生成してください。",
-		"tokenNeeded": "トークンを生成する必要があります",
 		"hide": "非表示",
 		"show": "表示",
 		"copyNow": "今すぐコピーしてください。再表示はされません。",
 		"created": "作成日: {date}",
-		"generateNew": "新しいトークンを生成",
-		"generate": "トークンを生成",
 		"revoke": "トークンを無効化",
-		"generateTitle": "新しいトークンを生成",
-		"regenerateBody": "新しいトークンを生成しますか？既存のトークンは無効になり、それを使用しているデバイスは更新が必要になります。",
-		"generateBody": "スマートデバイス用の新しいトークンを生成しますか？",
 		"generateFailed": "トークンを生成できませんでした",
 		"generated": "トークンを生成しました",
 		"revokeTitle": "トークンを無効化",
 		"revokeBody": "このトークンを無効化しますか？このトークンを使用しているすべてのデバイスは、新しいトークンで再設定するまで動作しなくなります。",
 		"revokeFailed": "トークンを無効化できませんでした",
 		"revoked": "トークンを無効化しました",
-		"howTo": {
-			"title": "使い方",
-			"step1": "1. 上のボタンでトークンを生成します",
-			"step2": "2. デバイスの API リクエストに、次のヘッダーでトークンを含めます:",
-			"secure": "トークンは安全に保管してください。漏えいした場合は、すぐに新しいトークンを生成してください。"
-		},
 		"mcp": {
 			"title": "MCP の設定",
 			"intro": "TMGR MCP は、スマートデバイスのトークンをカスタムヘッダーとして使用します。上でトークンを生成してから、ヘッダー付きのリモート Streamable HTTP サーバーに対応した MCP クライアントを設定してください（Claude Code: {command}）。",

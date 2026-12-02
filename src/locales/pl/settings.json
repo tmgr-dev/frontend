@@ -2,7 +2,7 @@
 	"page": {
 		"settings": "Ustawienia",
 		"profile": "Profil",
-		"devices": "Inteligentne urządzenia",
+		"devices": "MCP & API Keys",
 		"notifications": "Powiadomienia",
 		"theme": "Motyw",
 		"experimental": "Eksperymentalne",
@@ -27,7 +27,7 @@
 		"items": {
 			"profile": "Profil",
 			"notification": "Powiadomienia",
-			"device": "Inteligentne urządzenia",
+			"device": "MCP & API Keys",
 			"privacy": "Prywatność",
 			"workspaces": "Ogólne",
 			"modules": "Moduły",
@@ -121,31 +121,17 @@
 		"unlinkBody": "Czy na pewno chcesz odłączyć konto Telegram? Nie będziesz już otrzymywać powiadomień przez Telegram."
 	},
 	"device": {
-		"tokenTitle": "Token API",
-		"tokenHidden": "Token jest ustawiony (ukryty). Wygeneruj nowy, jeśli go zgubiłeś.",
-		"tokenNeeded": "Trzeba wygenerować token",
 		"hide": "Ukryj",
 		"show": "Pokaż",
 		"copyNow": "Skopiuj go teraz — nie zostanie pokazany ponownie.",
 		"created": "Utworzono: {date}",
-		"generateNew": "Wygeneruj nowy token",
-		"generate": "Wygeneruj token",
 		"revoke": "Unieważnij token",
-		"generateTitle": "Generowanie nowego tokenu",
-		"regenerateBody": "Czy na pewno chcesz wygenerować nowy token? Obecny token straci ważność, a wszystkie urządzenia, które go używają, trzeba będzie zaktualizować.",
-		"generateBody": "Wygenerować nowy token dla twoich inteligentnych urządzeń?",
 		"generateFailed": "Nie udało się wygenerować tokenu",
 		"generated": "Token został wygenerowany",
 		"revokeTitle": "Unieważnianie tokenu",
 		"revokeBody": "Czy na pewno chcesz unieważnić ten token? Wszystkie urządzenia z tym tokenem przestaną działać, dopóki nie zostaną skonfigurowane z nowym tokenem.",
 		"revokeFailed": "Nie udało się unieważnić tokenu",
 		"revoked": "Token został unieważniony",
-		"howTo": {
-			"title": "Jak używać",
-			"step1": "1. Wygeneruj token przyciskiem powyżej",
-			"step2": "2. Dołącz token do zapytań API swojego urządzenia w nagłówku:",
-			"secure": "Chroń swój token. Jeśli wycieknie, natychmiast wygeneruj nowy."
-		},
 		"mcp": {
 			"title": "Konfiguracja MCP",
 			"intro": "TMGR MCP używa tokenu inteligentnego urządzenia jako niestandardowego nagłówka. Wygeneruj token powyżej, a następnie skonfiguruj klienta MCP obsługującego zdalne serwery Streamable HTTP z nagłówkami (Claude Code: {command}).",
