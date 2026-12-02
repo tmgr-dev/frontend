@@ -60,6 +60,7 @@
 		"registrationBody": "Please check notifications permissions"
 	},
 	"desktop": {
+		"updates": "Updates",
 		"gitTracking": "Git auto-tracking",
 		"shortcuts": "Keyboard shortcuts",
 		"activity": "Activity hints"

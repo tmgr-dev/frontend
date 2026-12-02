@@ -5,10 +5,12 @@
 <script lang="ts">
 	import { ToastAction, useToast } from '@/components/ui/toast';
 	import { t } from '@/i18n';
+	import { createDesktopAutoUpdateController } from '@/utils/desktopAutoUpdate';
 	import { updateCheckToast } from '@/utils/desktopUpdateCheck';
 	import {
 		checkForUpdateManually,
 		installUpdate,
+		stopUpdateChecks,
 	} from '@/utils/desktopUpdater';
 	import { defineComponent, h, onBeforeUnmount, onMounted } from 'vue';
 
@@ -16,6 +18,7 @@
 		name: 'DesktopUpdateCheck',
 		setup() {
 			const { toast } = useToast();
+			const autoUpdate = createDesktopAutoUpdateController();
 			let unlisten: (() => void) | null = null;
 			let disposed = false;
 
@@ -47,6 +50,7 @@
 			};
 
 			onMounted(async () => {
+				autoUpdate.start();
 				const { listen } = await import('@tauri-apps/api/event');
 				const stop = await listen('menu://check-for-updates', () => {
 					runManualCheck();
@@ -57,6 +61,8 @@
 
 			onBeforeUnmount(() => {
 				disposed = true;
+				autoUpdate.stop();
+				stopUpdateChecks();
 				unlisten?.();
 			});
 		},

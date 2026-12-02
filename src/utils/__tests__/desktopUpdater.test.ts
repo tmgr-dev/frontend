@@ -411,3 +411,175 @@ describe('checkForUpdateManually', () => {
 		expect(outcome).toEqual({ kind: 'available', version: '0.1.1' });
 	});
 });
+
+describe('auto-update opt-in, cooldown, wake checks, and release push', () => {
+	const createMemoryStorage = () => {
+		const map = new Map<string, string>();
+		return {
+			getItem: (k: string) => map.get(k) ?? null,
+			setItem: (k: string, v: string) => {
+				map.set(k, v);
+			},
+			removeItem: (k: string) => {
+				map.delete(k);
+			},
+		};
+	};
+
+	beforeEach(() => {
+		jest.useFakeTimers();
+		jest.setSystemTime(new Date('2026-12-02T12:00:00Z'));
+		(globalThis as any).localStorage = createMemoryStorage();
+	});
+
+	afterEach(() => {
+		jest.useRealTimers();
+		delete (globalThis as any).localStorage;
+		delete (globalThis as any).window;
+	});
+
+	it('defaults autoUpdateEnabled to false and persists changes under tmgr.desktop.autoUpdate', () => {
+		const mod1 = load();
+		expect(mod1.autoUpdateEnabled.value).toBe(false);
+
+		mod1.setAutoUpdateEnabled(true);
+		expect(mod1.autoUpdateEnabled.value).toBe(true);
+		expect(localStorage.getItem(mod1.AUTO_UPDATE_STORAGE_KEY)).toBe('true');
+
+		const mod2 = load();
+		expect(mod2.autoUpdateEnabled.value).toBe(true);
+
+		mod2.setAutoUpdateEnabled(false);
+		expect(localStorage.getItem(mod2.AUTO_UPDATE_STORAGE_KEY)).toBe('false');
+	});
+
+	it('enforces a 5-minute cooldown on automatic checks while manual checks bypass it', async () => {
+		check.mockResolvedValue(null);
+		const {
+			AUTO_CHECK_COOLDOWN_MS,
+			checkForUpdateManually,
+			requestAutoUpdateCheck,
+		} = load();
+
+		await requestAutoUpdateCheck();
+		await requestAutoUpdateCheck();
+		expect(check).toHaveBeenCalledTimes(1);
+
+		jest.advanceTimersByTime(AUTO_CHECK_COOLDOWN_MS - 1_000);
+		await requestAutoUpdateCheck();
+		expect(check).toHaveBeenCalledTimes(1);
+
+		// Manual check bypasses cooldown
+		await checkForUpdateManually();
+		expect(check).toHaveBeenCalledTimes(2);
+
+		// Auto check respects cooldown after manual check too
+		await requestAutoUpdateCheck();
+		expect(check).toHaveBeenCalledTimes(2);
+
+		jest.advanceTimersByTime(AUTO_CHECK_COOLDOWN_MS);
+		await requestAutoUpdateCheck();
+		expect(check).toHaveBeenCalledTimes(3);
+	});
+
+	it('runs 1h passive checks with 0-3m jitter and wake checks after 15m when enabled', async () => {
+		check.mockResolvedValue(null);
+		const listeners = new Map<string, Set<() => void>>();
+		(globalThis as any).window = {
+			addEventListener: (ev: string, fn: () => void) => {
+				if (!listeners.has(ev)) listeners.set(ev, new Set());
+				listeners.get(ev)!.add(fn);
+			},
+			removeEventListener: (ev: string, fn: () => void) => {
+				listeners.get(ev)?.delete(fn);
+			},
+		};
+		const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(0.5);
+
+		const {
+			AUTO_CHECK_INTERVAL_MS,
+			AUTO_CHECK_JITTER_MS,
+			WAKE_CHECK_MIN_ELAPSED_MS,
+			setAutoUpdateEnabled,
+			startUpdateChecks,
+			stopUpdateChecks,
+		} = load();
+
+		setAutoUpdateEnabled(true);
+		startUpdateChecks(1_000);
+
+		// Initial delay
+		await jest.advanceTimersByTimeAsync(1_000);
+		expect(check).toHaveBeenCalledTimes(1);
+
+		// Focus before 15 min -> ignored
+		await jest.advanceTimersByTimeAsync(10 * 60 * 1000);
+		listeners.get('focus')?.forEach((fn) => fn());
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(check).toHaveBeenCalledTimes(1);
+
+		// Focus after >= 15 min -> triggers check
+		await jest.advanceTimersByTimeAsync(5 * 60 * 1000);
+		listeners.get('focus')?.forEach((fn) => fn());
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(check).toHaveBeenCalledTimes(2);
+
+		// Advance 1h + jitter (0.5 * 3m = 1.5m)
+		await jest.advanceTimersByTimeAsync(
+			AUTO_CHECK_INTERVAL_MS + Math.floor(0.5 * AUTO_CHECK_JITTER_MS),
+		);
+		expect(check).toHaveBeenCalledTimes(3);
+
+		// Cleanup removes listeners and stops timers
+		stopUpdateChecks();
+		expect(listeners.get('focus')?.size ?? 0).toBe(0);
+		expect(listeners.get('online')?.size ?? 0).toBe(0);
+
+		await jest.advanceTimersByTimeAsync(
+			WAKE_CHECK_MIN_ELAPSED_MS + AUTO_CHECK_INTERVAL_MS,
+		);
+		expect(check).toHaveBeenCalledTimes(3);
+
+		randomSpy.mockRestore();
+	});
+
+	it('handles Pusher desktop.release.published with zero-trust version check and cooldown', async () => {
+		check.mockResolvedValue(null);
+		const {
+			AUTO_CHECK_COOLDOWN_MS,
+			handleDesktopReleasePublished,
+			setAutoUpdateEnabled,
+		} = load();
+
+		// Disabled -> ignored
+		await handleDesktopReleasePublished({ version: '0.9.245' }, '0.9.244');
+		expect(check).not.toHaveBeenCalled();
+
+		setAutoUpdateEnabled(true);
+
+		// Same version -> ignored (with or without leading v)
+		await handleDesktopReleasePublished({ version: 'v0.9.244' }, '0.9.244');
+		expect(check).not.toHaveBeenCalled();
+
+		// Missing version -> ignored
+		await handleDesktopReleasePublished({}, '0.9.244');
+		expect(check).not.toHaveBeenCalled();
+
+		// Newer version -> triggers Tauri check()
+		await handleDesktopReleasePublished(
+			{ version: '0.9.245', url: 'https://evil.example.com' } as any,
+			'0.9.244',
+		);
+		expect(check).toHaveBeenCalledTimes(1);
+
+		// Repeated push within 5-min cooldown -> deduped
+		await handleDesktopReleasePublished({ version: '0.9.246' }, '0.9.244');
+		expect(check).toHaveBeenCalledTimes(1);
+
+		jest.advanceTimersByTime(AUTO_CHECK_COOLDOWN_MS);
+		await handleDesktopReleasePublished({ version: '0.9.246' }, '0.9.244');
+		expect(check).toHaveBeenCalledTimes(2);
+	});
+});

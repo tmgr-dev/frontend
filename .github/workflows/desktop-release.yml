@@ -442,6 +442,21 @@ jobs:
             --notes-file notes/notes.md \
             --latest
 
+      - name: notify backend of published desktop release
+        if: env.DRY_RUN == 'false'
+        continue-on-error: true
+        env:
+          DESKTOP_RELEASE_NOTIFY_SECRET: ${{ secrets.DESKTOP_RELEASE_NOTIFY_SECRET }}
+        run: |
+          if [ -z "$DESKTOP_RELEASE_NOTIFY_SECRET" ]; then
+            echo "::notice::DESKTOP_RELEASE_NOTIFY_SECRET is not configured; skipping release notification"
+            exit 0
+          fi
+          curl -fsS --max-time 15 -X POST "https://api.tmgr.dev/api/internal/releases/desktop/notify" \
+            -H "Content-Type: application/json" \
+            -H "X-Release-Notify-Secret: $DESKTOP_RELEASE_NOTIFY_SECRET" \
+            -d "{\"version\":\"$APP_VERSION\"}"
+
   snap-attach:
     name: attach snaps to release
     needs: [meta, release, snap]

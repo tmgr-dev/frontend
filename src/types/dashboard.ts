@@ -856,6 +856,7 @@ export interface EventHandlers {
 	onMemorySummarizeDone?: (e: MemorySummarizeDoneEvent) => void;
 	onPageEvent?: (type: PageEventType, payload: PageEventPayload) => void;
 	onChatEvent?: (type: ChatEventType, payload: ChatEventPayload) => void;
+	onDesktopReleasePublished?: (payload: { version?: string }) => void;
 	onError?: (error: ActionError) => void;
 	onReconnect?: () => void;
 }

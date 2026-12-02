@@ -691,6 +691,16 @@ export function usePusher(): UsePusherReturn {
 				}
 			});
 
+			channel.listen(
+				'.desktop.release.published',
+				(data: { version?: string }) => {
+					const sub = routed(channelName, data);
+					if (sub) {
+						sub.handlers.forEach((h) => h.onDesktopReleasePublished?.(data));
+					}
+				},
+			);
+
 			// Handle connection errors
 			channel.error((error: any) => {
 				const actionError: ActionError = {

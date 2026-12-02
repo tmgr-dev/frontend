@@ -65,6 +65,9 @@
 							v-if="isDesktopSection && isDesktop"
 							class="flex flex-col gap-6"
 						>
+							<SettingsSection :title="$t('settings.desktop.updates')">
+								<DesktopAutoUpdateSettings />
+							</SettingsSection>
 							<SettingsSection :title="$t('settings.desktop.gitTracking')">
 								<DesktopGitTrackSettings />
 							</SettingsSection>
@@ -416,6 +419,7 @@
 		updateUserSettingsV2,
 	} from '@/actions/tmgr/user';
 	import DesktopActivitySettings from '@/components/desktop/DesktopActivitySettings.vue';
+	import DesktopAutoUpdateSettings from '@/components/desktop/DesktopAutoUpdateSettings.vue';
 	import DesktopGitTrackSettings from '@/components/desktop/DesktopGitTrackSettings.vue';
 	import DesktopShortcutsSettings from '@/components/desktop/DesktopShortcutsSettings.vue';
 	import LocalAccountSection from '@/components/desktop/LocalAccountSection.vue';
@@ -475,6 +479,7 @@
 			Confirm,
 			NotificationSettingsForm,
 			DesktopActivitySettings,
+			DesktopAutoUpdateSettings,
 			DesktopGitTrackSettings,
 			DesktopShortcutsSettings,
 			RunnerExperimentalSettings,

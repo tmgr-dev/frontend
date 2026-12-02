@@ -23,6 +23,12 @@
 	"updateCheck": {
 		"installAndRestart": "Install and restart"
 	},
+	"autoUpdate": {
+		"label": "Auto-update Desktop",
+		"description": "Automatically download and install new Desktop versions in the background.",
+		"installingIn": "Installing v{version} in {seconds}s…",
+		"postpone": "Postpone"
+	},
 	"demoOffer": {
 		"title": "Want a quick tour with sample data?",
 		"description": "The demo is a separate workspace with a ready board and a sample agent run. It stays on this Mac, never mixes with your own tasks, and you can delete it any time.",

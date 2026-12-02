@@ -60,6 +60,7 @@
 		"registrationBody": "Проверьте разрешения для уведомлений"
 	},
 	"desktop": {
+		"updates": "Обновления",
 		"gitTracking": "Автоучёт по Git",
 		"shortcuts": "Горячие клавиши",
 		"activity": "Подсказки активности"
