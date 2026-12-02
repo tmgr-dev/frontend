@@ -17,13 +17,13 @@ const CORRECTION_MARKER = new RegExp(
 	'(?<![\\p{L}\\p{N}])(?:' +
 		[
 			word('ой[\\s,]+нет'),
-			`(?<=^|[,.…—–-]\\s*)${word('нет[\\s,]+точнее')}`,
+			`(?<=[,.…—–-]\\s*)${word('нет,\\s+точнее')}`,
 			`(?<=[,.…—–-]\\s*)${word('точнее')}`,
 			'(?<=[,.…—–-]\\s*)нет(?=[\\s,]+сделай(?![\\p{L}\\p{N}]))',
 			`(?<=[,.…—–-]\\s*)${word('вернее')}`,
 			word('scratch\\s+that'),
 			'(?<=^|[,.…—–-]\\s*)no,?\\s+wait(?=\\s*[,.…—–-])',
-			`(?<=^|[,.…—–-]\\s*)${word('sorry,?\\s+I\\s+mean')}`,
+			`(?<=[,.…—–-]\\s*)${word('sorry,\\s+I\\s+mean')}`,
 		].join('|') +
 		')',
 	'iu',
@@ -83,7 +83,7 @@ const joinHead = (head: string, tail: string): string =>
 const capitalize = (text: string): string =>
 	text.charAt(0).toUpperCase() + text.slice(1);
 
-const BARE_MARKER = /^(?:точнее|вернее)$/iu;
+const BARE_MARKER = /^(?:точнее|вернее|нет)$/iu;
 
 interface CorrectionStep {
 	text: string;
@@ -137,10 +137,11 @@ const correctOnce = (text: string, from: number): CorrectionStep | null => {
 	return { text: joinHead(head, capitalize(after)), skipTo: null };
 };
 
-export const startsWithCorrectionMarker = (text: string): boolean => {
-	const marker = CORRECTION_MARKER.exec(`, ${text}`);
-	return marker !== null && marker.index <= 2;
-};
+const STRONG_LEADING_MARKER =
+	/^(?:ой[\s,]+нет|нет,\s+точнее|scratch\s+that|no,?\s+wait(?=\s*[,.…—–-]))(?![\p{L}\p{N}])/iu;
+
+export const startsWithCorrectionMarker = (text: string): boolean =>
+	STRONG_LEADING_MARKER.test(text.trimStart());
 
 export const applySelfCorrection = (text: string): string => {
 	let out = text;
@@ -219,9 +220,8 @@ const ordinalNumber = (match: RegExpMatchArray): number => {
 
 export const formatSpokenLists = (text: string): string => {
 	const markers = [...text.matchAll(ORDINAL_MARKER)];
-	if (markers.length < 2) return text;
-	const onlyEnglish = markers.every((match) => /^[a-z]/i.test(match[0]));
-	if (onlyEnglish && markers.length < 3) return text;
+	const allPunkt = markers.every((match) => Boolean(match[1]));
+	if (markers.length < (allPunkt ? 2 : 3)) return text;
 	const numbers = markers.map(ordinalNumber);
 	if (numbers.some((number, i) => number !== i + 1)) return text;
 

@@ -101,9 +101,11 @@ describe('talkMode v4 text commands', () => {
 	it('formats spoken lists and applies the dictionary', async () => {
 		const env = setup();
 		talkV4.update({ dictionary: 'кубер => Kubernetes' });
-		await say('Нужно: первое, поправить кубер, второе, задеплоить');
+		await say(
+			'Нужно: первое, поправить кубер, второе, задеплоить, третье, релиз',
+		);
 		expect(env.getDraft()).toBe(
-			'Нужно:\n1. поправить Kubernetes\n2. задеплоить',
+			'Нужно:\n1. поправить Kubernetes\n2. задеплоить\n3. релиз',
 		);
 	});
 

@@ -15,8 +15,8 @@ describe('applySelfCorrection', () => {
 		['задеплой на стейдж, ой нет, на прод', 'задеплой на прод'],
 		['задеплой на стейдж... ой, нет, на прод', 'задеплой на прод'],
 		['открой файл a, точнее файл b', 'открой файл b'],
-		['отправь Пете, нет, сделай Васе', 'сделай Васе'],
-		['Отправь Пете, нет, сделай Васе', 'Сделай Васе'],
+		['сделай отчёт Пете, нет, сделай Васе', 'сделай Васе'],
+		['Сделай отчёт Пете, нет, сделай Васе', 'Сделай Васе'],
 		['задеплой на стейдж, нет, точнее на прод', 'задеплой на прод'],
 		['открой файл a, вернее, файл b', 'открой файл b'],
 		['deploy to staging, no wait, to production', 'deploy to production'],
@@ -73,7 +73,7 @@ describe('applySelfCorrection', () => {
 
 	it('keeps a sentence before a verb correction and capitalises the tail', () => {
 		expect(
-			applySelfCorrection('Открой файл. Отправь Пете, нет, сделай Васе'),
+			applySelfCorrection('Открой файл. Отправь Пете, ой нет, сделай Васе'),
 		).toBe('Открой файл. Сделай Васе');
 	});
 
@@ -120,9 +120,9 @@ describe('formatSpokenLists', () => {
 	});
 
 	it('strips a leading "и" from list items', () => {
-		expect(formatSpokenLists('первое, тесты, второе, и деплой')).toBe(
-			'1. тесты\n2. деплой',
-		);
+		expect(
+			formatSpokenLists('первое, тесты, второе, и деплой, третье, релиз'),
+		).toBe('1. тесты\n2. деплой\n3. релиз');
 	});
 
 	it('handles the пункт forms', () => {
@@ -163,6 +163,12 @@ describe('ordinary sentences stay untouched', () => {
 		'Tell them no, wait until the review is done',
 		'I am sorry I mean it',
 		'Для этой задачи нет точнее инструмента, чем профайлер',
+		'Нет точнее способа это измерить.',
+		'Sorry, I mean it, this code is bad.',
+		'Sorry I mean no offense, but this is wrong',
+		'Мне кажется, нет, сделай лучше через хук.',
+		'Не надо, нет, сделай это завтра.',
+		'Первое время всё работало, второе обновление сломало.',
 	])('%j', (text) => {
 		expect(
 			postProcessDictation(text, {
