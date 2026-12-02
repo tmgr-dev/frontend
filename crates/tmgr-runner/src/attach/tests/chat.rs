@@ -36,6 +36,7 @@ fn info(room: RoomRef, title: &str, agent: Option<&str>, pct: Option<u8>) -> Roo
         mention: None,
         terminal_draft: None,
         questions: Vec::new(),
+        artifact_count: None,
     }
 }
 
@@ -55,6 +56,7 @@ fn rooms() -> Vec<RoomInfo> {
 fn msg(n: u64, room: RoomRef, author: AuthorKind, kind: MessageKind, body: &str) -> ChatMessage {
     ChatMessage {
         secret_drop: None,
+        artifact: None,
         poll: None,
         v: 1,
         id: format!("m_{n:012x}{:020x}", 0),

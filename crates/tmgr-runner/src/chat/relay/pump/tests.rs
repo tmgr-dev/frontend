@@ -11,6 +11,7 @@ const MACHINE: &str = "mx_0123456789abcdef";
 fn msg(kind: AuthorKind, machine: &str, device: Option<&str>) -> ChatMessage {
     ChatMessage {
         secret_drop: None,
+        artifact: None,
         poll: None,
         v: CHAT_V,
         id: new_message_id(),

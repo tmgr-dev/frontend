@@ -217,6 +217,7 @@ mod tests {
     fn row(n: u32, kind: AuthorKind, author: &str, body: &str) -> ChatMessage {
         ChatMessage {
             secret_drop: None,
+            artifact: None,
             poll: None,
             v: CHAT_V,
             id: format!("m_{n:032x}"),

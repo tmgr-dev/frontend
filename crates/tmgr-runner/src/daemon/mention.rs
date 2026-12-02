@@ -833,6 +833,7 @@ mod tests {
         use tmgr_chat_relay::engine::ChatSink;
         let mut m = ChatMessage {
             secret_drop: None,
+            artifact: None,
             poll: None,
             v: 1,
             id: ID.into(),
@@ -1065,6 +1066,7 @@ mod tests {
         let a = rt.chat.session_room(A);
         let forged = ChatMessage {
             secret_drop: None,
+            artifact: None,
             mention: Some(MentionRef {
                 id: ID.into(),
                 target: rt.chat.session_room(B),

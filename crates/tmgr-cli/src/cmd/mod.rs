@@ -1,6 +1,8 @@
 pub mod add;
 pub mod agent;
 pub mod agent_status;
+#[cfg(feature = "runner")]
+pub mod artifact;
 pub mod ask;
 pub mod auth;
 #[cfg(feature = "runner")]

@@ -42,6 +42,7 @@ pub fn rooms(link: &dyn Link) -> Vec<RoomInfo> {
             }),
             terminal_draft: None,
             questions: Vec::new(),
+            artifact_count: None,
         })
         .collect()
 }
@@ -126,6 +127,7 @@ pub fn send(
         .ok_or("the remote machine sent an unreadable answer")?;
     Ok(ChatMessage {
         secret_drop: None,
+        artifact: None,
         poll: None,
         v: CHAT_V,
         id: id.into(),
@@ -221,6 +223,7 @@ mod tests {
     fn msg(id: &str, room: RoomRef) -> ChatMessage {
         ChatMessage {
             secret_drop: None,
+            artifact: None,
             poll: None,
             v: CHAT_V,
             id: id.into(),

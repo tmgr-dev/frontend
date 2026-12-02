@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod api;
+pub mod artifacts;
 pub mod chat;
 pub mod manager;
 pub mod mgr_rpc;

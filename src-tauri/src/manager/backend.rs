@@ -115,6 +115,8 @@ pub struct ChatMessage {
   pub poll: Option<tmgr_ipc::chat::PollMsg>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub secret_drop: Option<SecretDropWire>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub artifact: Option<tmgr_ipc::artifacts::ArtifactCard>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -165,6 +167,8 @@ pub struct RoomInfo {
   pub terminal_draft: Option<tmgr_ipc::chat::TerminalDraft>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub questions: Vec<tmgr_ipc::chat::OpenQuestion>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub artifact_count: Option<u32>,
 }
 
 fn yes() -> bool {
@@ -249,6 +253,29 @@ pub trait ManagerBackend: Send + Sync {
   fn dismiss_all_questions(&self, _room: &RoomRef) -> Result<usize, String> {
     Err("Question actions are not available".into())
   }
+  fn artifact_list(&self, _room: &RoomRef) -> Result<Vec<tmgr_ipc::artifacts::ArtifactSummary>, String> {
+    Err("Artifacts are not available".into())
+  }
+  fn artifact_read(&self, _room: &RoomRef, _name: &str, _version: Option<u32>) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
+    Err("Artifacts are not available".into())
+  }
+  fn artifact_write(
+    &self,
+    _room: &RoomRef,
+    _name: &str,
+    _content: &str,
+    _mime: Option<&str>,
+    _summary: Option<&str>,
+    _expected_version: Option<u32>,
+  ) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
+    Err("Artifacts are not available".into())
+  }
+  fn artifact_versions(&self, _room: &RoomRef, _name: &str) -> Result<tmgr_ipc::artifacts::ArtifactVersionsResult, String> {
+    Err("Artifacts are not available".into())
+  }
+  fn artifact_rollback(&self, _room: &RoomRef, _name: &str, _target_version: u32, _expected_version: Option<u32>, _summary: Option<&str>) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
+    Err("Artifacts are not available".into())
+  }
 }
 
 pub(crate) fn valid_attachment(a: &Attachment) -> Result<(), String> {
@@ -290,6 +317,7 @@ fn message(n: u64, room: RoomRef, who: Author, body: &str) -> ChatMessage {
     mention: None,
     poll: None,
     secret_drop: None,
+    artifact: None,
   }
 }
 
@@ -305,10 +333,7 @@ struct State {
 
 impl Default for StubBackend {
   fn default() -> Self {
-    let sessions = vec![
-      ("claude-backend".into(), "Cursor pagination for /tasks".into(), "claude".into(), 71),
-      ("codex-studio".into(), "Offline queue conflict rules".into(), "codex".into(), 32),
-    ];
+    let sessions = vec![("claude-backend".into(), "Cursor pagination for /tasks".into(), "claude".into(), 71), ("codex-studio".into(), "Offline queue conflict rules".into(), "codex".into(), 32)];
     let mgr = author("manager", "manager", Some("claude"));
     let messages = vec![
       message(1, manager_room(), mgr.clone(), "Morning. Backend work on **TM-1021** is `working`, tests green."),
@@ -353,6 +378,7 @@ impl ManagerBackend for StubBackend {
         mention: None,
         terminal_draft: None,
         questions: Vec::new(),
+        artifact_count: None,
       }];
       let mut sessions: Vec<RoomInfo> = s
         .sessions
@@ -373,11 +399,10 @@ impl ManagerBackend for StubBackend {
           mention: None,
           terminal_draft: None,
           questions: Vec::new(),
+          artifact_count: None,
         })
         .collect();
-      sessions.sort_by(|a, b| {
-        b.last.as_ref().map(|m| m.ts_ms).cmp(&a.last.as_ref().map(|m| m.ts_ms)).then(a.title.cmp(&b.title))
-      });
+      sessions.sort_by(|a, b| b.last.as_ref().map(|m| m.ts_ms).cmp(&a.last.as_ref().map(|m| m.ts_ms)).then(a.title.cmp(&b.title)));
       rooms.extend(sessions);
       rooms
     }))
@@ -606,6 +631,7 @@ mod tests {
       mention: None,
       poll: None,
       secret_drop: None,
+      artifact: None,
     };
     let json = serde_json::to_value(&wire).unwrap();
     let decoded: ChatMessage = serde_json::from_value(json).unwrap();

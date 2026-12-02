@@ -9,8 +9,8 @@ use serde_json::Value;
 use tmgr_chat_relay::api::Request;
 use tmgr_chat_relay::engine::blob::BlobPart;
 use tmgr_chat_relay::engine::{
-    retry_after_secs, ChatSink, EngineConfig, KeyStore, PermitOkSink, PollSink, RelayEngine,
-    RoomScope, Slot, SpawnKeySink, SpawnOkSink, SwitchOkSink, Transport,
+    retry_after_secs, ArtifactReqSink, ChatSink, EngineConfig, KeyStore, PermitOkSink, PollSink,
+    RelayEngine, RoomScope, Slot, SpawnKeySink, SpawnOkSink, SwitchOkSink, Transport,
 };
 use tmgr_ipc::chat::{
     AuthorKind, ChatMessage, ChatPush, MessageKind, RoomInfo, RoomRef, SecretCap,
@@ -409,12 +409,14 @@ pub struct Setup {
     pub permitok: Option<Arc<dyn PermitOkSink>>,
     pub switchok: Option<Arc<dyn SwitchOkSink>>,
     pub poll: Option<Arc<dyn PollSink>>,
+    pub artifact_req: Option<Arc<dyn ArtifactReqSink>>,
     pub serve_rpc: Arc<dyn Fn(RpcSend) -> Option<JoinHandle<()>> + Send + Sync>,
     pub on_device: OnDevice,
     pub on_owners: Arc<dyn Fn(crate::chat::OwnersFn) + Send + Sync>,
     pub on_receipts: Arc<dyn Fn(Option<ReceiptFn>) + Send + Sync>,
     pub on_secret: Arc<dyn Fn(Option<SecretSendFn>) + Send + Sync>,
     pub on_switch_result: Arc<dyn Fn(Option<crate::chat::SwitchResultFn>) + Send + Sync>,
+    pub on_artifact_res: Arc<dyn Fn(Option<crate::chat::ArtifactResFn>) + Send + Sync>,
     pub rooms: Arc<dyn Fn() -> Vec<RoomInfo> + Send + Sync>,
     pub switch_capabilities: SwitchCapabilitiesFn,
     pub history: HistoryFn,
@@ -467,8 +469,12 @@ fn build(setup: &Setup, leases: &Arc<Leases>) -> Result<Option<Engine>, String> 
             Some(sink) => e.with_switchok_sink(sink.clone()),
             None => e,
         };
-        Some(match &setup.poll {
+        let e = match &setup.poll {
             Some(sink) => e.with_poll_sink(sink.clone()),
+            None => e,
+        };
+        Some(match &setup.artifact_req {
+            Some(sink) => e.with_artifact_req_sink(sink.clone()),
             None => e,
         })
     })
@@ -514,6 +520,14 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
             weak.upgrade()
                 .ok_or_else(|| "chat relay is unavailable".to_owned())?
                 .send_switch_result(device, fp, payload)
+        })
+    }));
+    (setup.on_artifact_res)(Some({
+        let weak = Arc::downgrade(&engine);
+        Arc::new(move |device, fp, payload| {
+            weak.upgrade()
+                .ok_or_else(|| "chat relay is unavailable".to_owned())?
+                .send_artifact_res(device, fp, payload)
         })
     }));
     let weak_secret = Arc::downgrade(&engine);
@@ -593,6 +607,7 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
     crate::daemon::log("chat relay: pump started");
     run_poll(&*engine, &*stop, &*setup.live, &sleeper(stop.clone()));
     (setup.on_switch_result)(None);
+    (setup.on_artifact_res)(None);
     for h in [
         forwarder.ok(),
         sender.ok(),

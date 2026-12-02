@@ -1,8 +1,8 @@
 mod activity;
 mod agent_connect;
+mod app_links;
 #[cfg(target_os = "macos")]
 mod app_menu;
-mod app_links;
 mod capture;
 #[cfg(unix)]
 mod decisions;
@@ -21,24 +21,25 @@ mod idle;
 mod local_access;
 mod local_backups;
 mod local_db;
+mod local_demo;
 mod local_export;
 mod local_files;
-mod local_move;
 #[doc(hidden)]
 pub mod local_identity;
+mod local_move;
 mod local_profile;
 mod local_watch;
-mod local_demo;
 mod local_workspaces;
 mod native_i18n;
-mod plugin_catalog;
+mod page_windows;
 mod persona_cache;
 #[doc(hidden)]
 pub mod persona_llm;
+mod plugin_catalog;
 mod plugin_dev;
 mod plugin_files;
-mod plugin_market;
 mod plugin_images;
+mod plugin_market;
 mod plugin_net;
 mod plugin_notify;
 mod plugin_open_link;
@@ -46,20 +47,19 @@ mod plugin_open_link;
 mod plugin_selftest;
 mod plugin_tick;
 mod plugin_windows;
+mod popover;
 mod quick_add;
 mod runner;
 mod skill_files;
 mod skill_library;
 mod skill_scan;
-mod usage;
-mod page_windows;
-mod popover;
 mod task_windows;
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 mod toast;
 mod toast_fullscreen;
 mod tray;
 mod update_relaunch;
+mod usage;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
 mod widget_state;
 
@@ -69,8 +69,8 @@ use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager, Runtime, Url, WebviewWindowBuilder, WindowEvent};
 #[cfg(target_os = "macos")]
 use tauri::{RunEvent, WebviewWindow};
-use tauri_plugin_window_state::StateFlags;
 use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_window_state::StateFlags;
 
 pub(crate) fn configured_dev_url<R: Runtime>(app: &AppHandle<R>) -> Option<Url> {
   if cfg!(debug_assertions) {
@@ -122,18 +122,9 @@ fn unique_download_path(dir: PathBuf, suggested: &Path, url: &Url) -> PathBuf {
     return candidate;
   }
   let path = PathBuf::from(&name);
-  let stem = path
-    .file_stem()
-    .map(|s| s.to_string_lossy().into_owned())
-    .unwrap_or_else(|| name.clone());
-  let ext = path
-    .extension()
-    .map(|e| format!(".{}", e.to_string_lossy()))
-    .unwrap_or_default();
-  (1..)
-    .map(|i| dir.join(format!("{stem} ({i}){ext}")))
-    .find(|p| !p.exists())
-    .unwrap()
+  let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
+  let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+  (1..).map(|i| dir.join(format!("{stem} ({i}){ext}"))).find(|p| !p.exists()).unwrap()
 }
 
 fn home_url<R: Runtime>(app: &AppHandle<R>) -> Url {
@@ -146,10 +137,7 @@ fn home_url<R: Runtime>(app: &AppHandle<R>) -> Url {
   }
 }
 
-pub(crate) fn with_app_webview_handlers<'a, R: Runtime>(
-  builder: WebviewWindowBuilder<'a, R, AppHandle<R>>,
-  app: &AppHandle<R>,
-) -> WebviewWindowBuilder<'a, R, AppHandle<R>> {
+pub(crate) fn with_app_webview_handlers<'a, R: Runtime>(builder: WebviewWindowBuilder<'a, R, AppHandle<R>>, app: &AppHandle<R>) -> WebviewWindowBuilder<'a, R, AppHandle<R>> {
   let nav_handle = app.clone();
   let popup_handle = app.clone();
   let download_handle = app.clone();
@@ -210,11 +198,7 @@ fn hide_traffic_lights(window: &WebviewWindow) {
     return;
   };
   let ns_window = unsafe { &*(ns_window as *const NSWindow) };
-  for kind in [
-    NSWindowButton::CloseButton,
-    NSWindowButton::MiniaturizeButton,
-    NSWindowButton::ZoomButton,
-  ] {
+  for kind in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
     if let Some(button) = ns_window.standardWindowButton(kind) {
       button.setHidden(true);
     }
@@ -237,15 +221,8 @@ pub fn run() {
   #[cfg(any(windows, target_os = "linux"))]
   let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| tray::show_main(app)));
   let builder = builder
-    .plugin(
-      tauri_plugin_window_state::Builder::default()
-        .with_state_flags(StateFlags::all() & !StateFlags::VISIBLE)
-        .build(),
-    )
-    .plugin(tauri_plugin_autostart::init(
-      tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-      Some(vec!["--hidden"]),
-    ))
+    .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(StateFlags::all() & !StateFlags::VISIBLE).build())
+    .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
     .plugin(tauri_plugin_notification::init())
     .plugin(tauri_plugin_global_shortcut::Builder::new().build())
     .plugin(tauri_plugin_deep_link::init())
@@ -266,12 +243,8 @@ pub fn run() {
     .manage(git_track::GitTrackStore::default())
     .manage(activity::ActivityStore::default())
     .manage(skill_scan::ScannedSkills::default())
-    .register_uri_scheme_protocol(plugin_windows::SCHEME, |ctx, request| {
-      plugin_windows::handle(ctx.app_handle(), ctx.webview_label(), request)
-    })
-    .register_uri_scheme_protocol(local_files::SCHEME, |ctx, request| {
-      local_files::handle(ctx.app_handle(), request)
-    })
+    .register_uri_scheme_protocol(plugin_windows::SCHEME, |ctx, request| plugin_windows::handle(ctx.app_handle(), ctx.webview_label(), request))
+    .register_uri_scheme_protocol(local_files::SCHEME, |ctx, request| local_files::handle(ctx.app_handle(), request))
     .invoke_handler(tauri::generate_handler![
       idle::idle_supported,
       usage::usage_scan,
@@ -490,6 +463,11 @@ pub fn run() {
       manager::manager_clear_draft,
       manager::manager_dismiss_question,
       manager::manager_dismiss_all_questions,
+      manager::manager_artifact_list,
+      manager::manager_artifact_read,
+      manager::manager_artifact_write,
+      manager::manager_artifact_versions,
+      manager::manager_artifact_rollback,
       manager::manager_mention_inject,
       manager::manager_agent_models,
       manager::manager_switch_agent,
@@ -547,7 +525,9 @@ pub fn run() {
       #[cfg(unix)]
       if window.label() == decisions::LABEL {
         match event {
-          WindowEvent::CloseRequested { .. } => log::info!("[decisions] window close requested"),
+          WindowEvent::CloseRequested { .. } => {
+            log::info!("[decisions] window close requested")
+          }
           WindowEvent::Destroyed => log::info!("[decisions] window destroyed"),
           _ => {}
         }
@@ -571,22 +551,12 @@ pub fn run() {
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_process::init());
-  let builder = if updater_enabled() {
-    builder.plugin(tauri_plugin_updater::Builder::new().build())
-  } else {
-    builder
-  };
+  let builder = if updater_enabled() { builder.plugin(tauri_plugin_updater::Builder::new().build()) } else { builder };
   #[cfg(target_os = "macos")]
-  let builder = builder
-    .menu(app_menu::build)
-    .on_menu_event(|app, event| app_menu::on_menu_event(app, event.id().as_ref()));
+  let builder = builder.menu(app_menu::build).on_menu_event(|app, event| app_menu::on_menu_event(app, event.id().as_ref()));
   builder
     .setup(|app| {
-      app.handle().plugin(
-        tauri_plugin_log::Builder::default()
-          .level(log::LevelFilter::Info)
-          .build(),
-      )?;
+      app.handle().plugin(tauri_plugin_log::Builder::default().level(log::LevelFilter::Info).build())?;
 
       #[cfg(feature = "isolation-selftest")]
       if let Some(report) = plugin_selftest::requested() {
@@ -594,19 +564,8 @@ pub fn run() {
         return Ok(());
       }
 
-      let config = app
-        .config()
-        .app
-        .windows
-        .iter()
-        .find(|w| w.label == "main")
-        .expect("main window config")
-        .clone();
-      let window = with_app_webview_handlers(
-        WebviewWindowBuilder::from_config(app.handle(), &config)?,
-        app.handle(),
-      )
-      .build()?;
+      let config = app.config().app.windows.iter().find(|w| w.label == "main").expect("main window config").clone();
+      let window = with_app_webview_handlers(WebviewWindowBuilder::from_config(app.handle(), &config)?, app.handle()).build()?;
 
       #[cfg(target_os = "macos")]
       hide_traffic_lights(&window);

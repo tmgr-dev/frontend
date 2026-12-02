@@ -49,6 +49,12 @@ pub enum Command {
         #[command(subcommand)]
         command: crate::cmd::chat::ChatCommand,
     },
+    /// Read, write, list and roll back versioned Manager Chat artifacts
+    #[cfg(feature = "runner")]
+    Artifact {
+        #[command(subcommand)]
+        command: crate::cmd::artifact::ArtifactCommand,
+    },
     /// Pair this terminal's `tmgr attach` as a chat device, to write into sessions of other machines
     #[cfg(feature = "runner")]
     Device {

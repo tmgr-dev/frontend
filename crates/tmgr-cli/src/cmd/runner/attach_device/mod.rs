@@ -225,6 +225,7 @@ pub fn merge_rooms(mut runner: Vec<RoomInfo>, device: Vec<RoomInfo>, local: &str
 pub fn owner_message(room: &RoomRef, body: &str, now_ms: u64) -> ChatMessage {
     ChatMessage {
         secret_drop: None,
+        artifact: None,
         v: CHAT_V,
         id: new_message_id(),
         room: room.clone(),

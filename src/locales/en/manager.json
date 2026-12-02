@@ -417,6 +417,7 @@
 	"panel": {
 		"tabs": {
 			"session": "Session",
+			"artifacts": "Artifacts",
 			"hierarchy": "Hierarchy",
 			"audit": "Audit log",
 			"encryption": "Encryption",
@@ -640,5 +641,43 @@
 		"approve": "On each runner machine, approve the key once:",
 		"keyFp": "Touch ID key",
 		"failed": "Could not finish: {error}"
+	},
+	"artifacts": {
+		"newArtifact": "New artifact",
+		"refresh": "Refresh",
+		"loading": "Loading artifacts…",
+		"empty": "No artifacts in this room yet.",
+		"open": "Open",
+		"openAria": "Open artifact {name} version {version}",
+		"selectVersion": "Select artifact version",
+		"askAgent": "Ask agent",
+		"quoteSelection": "Quote selection",
+		"nameLabel": "Filename",
+		"namePlaceholder": "plan.md",
+		"invalidName": "Use 1–128 ASCII letters, numbers, '.', '_', '-' (no leading '.'/'-', trailing '.', '..' or reserved names).",
+		"contentLabel": "Content",
+		"summaryLabel": "Change summary (optional)",
+		"summaryPlaceholder": "Short note about this version",
+		"save": "Save",
+		"saving": "Saving…",
+		"cancel": "Cancel",
+		"conflict": "This artifact was updated elsewhere. Reload the latest version before saving.",
+		"reloadLatest": "Reload latest",
+		"viewingOlder": "Viewing v{version} (latest is v{latest})",
+		"rollbackTo": "Rollback to v{version}",
+		"mode": {
+			"view": "View",
+			"diff": "Diff",
+			"edit": "Edit"
+		},
+		"action": {
+			"created": "Created",
+			"updated": "Updated",
+			"rolledBackFrom": "Rolled back from v{version}"
+		},
+		"author": {
+			"agent": "Agent",
+			"user": "You"
+		}
 	}
 }

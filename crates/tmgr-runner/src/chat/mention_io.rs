@@ -166,6 +166,7 @@ impl Chat {
         let body = super::mention::clip_to(&body, limits::MAX_BODY);
         let msg = ChatMessage {
             secret_drop: None,
+            artifact: None,
             poll: None,
             v: CHAT_V,
             id: self.mint_id(),

@@ -451,6 +451,7 @@ fn send(
         let ts = now_ms();
         let msg = ChatMessage {
             secret_drop: None,
+            artifact: None,
             poll: None,
             v: 1,
             id: id.clone(),

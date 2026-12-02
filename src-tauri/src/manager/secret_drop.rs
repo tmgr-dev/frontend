@@ -858,6 +858,7 @@ mod tests {
             user_turn: false,
             mention: None,
             poll: None,
+            artifact: None,
             secret_drop: Some(SecretDropWire {
                 v: 1,
                 content_kind: "text".into(),

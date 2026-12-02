@@ -213,6 +213,84 @@ impl ManagerBackend for CompositeBackend {
       Route::Relay => Err("Question actions are available for local runner sessions only".into()),
     }
   }
+
+  fn artifact_list(&self, room: &RoomRef) -> Result<Vec<tmgr_ipc::artifacts::ArtifactSummary>, String> {
+    match self.route(room)? {
+      Route::Local => self.local.artifact_list(room),
+      Route::Relay => {
+        let v = self.relay.artifact_rpc(room, tmgr_ipc::artifacts::ArtifactRpcOp::List, serde_json::json!({}))?;
+        let res: tmgr_ipc::artifacts::ArtifactListResult = serde_json::from_value(v).map_err(|e| format!("bad artifact list reply: {e}"))?;
+        Ok(res.artifacts)
+      }
+    }
+  }
+
+  fn artifact_read(&self, room: &RoomRef, name: &str, version: Option<u32>) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
+    match self.route(room)? {
+      Route::Local => self.local.artifact_read(room, name, version),
+      Route::Relay => {
+        let v = self.relay.artifact_rpc(room, tmgr_ipc::artifacts::ArtifactRpcOp::Read, serde_json::json!({ "name": name, "version": version }))?;
+        serde_json::from_value(v).map_err(|e| format!("bad artifact read reply: {e}"))
+      }
+    }
+  }
+
+  fn artifact_write(
+    &self,
+    room: &RoomRef,
+    name: &str,
+    content: &str,
+    mime: Option<&str>,
+    summary: Option<&str>,
+    expected_version: Option<u32>,
+  ) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
+    match self.route(room)? {
+      Route::Local => self.local.artifact_write(room, name, content, mime, summary, expected_version),
+      Route::Relay => {
+        let v = self.relay.artifact_rpc(
+          room,
+          tmgr_ipc::artifacts::ArtifactRpcOp::Write,
+          serde_json::json!({
+            "name": name,
+            "content": content,
+            "mime": mime,
+            "summary": summary,
+            "expected_version": expected_version,
+          }),
+        )?;
+        serde_json::from_value(v).map_err(|e| format!("bad artifact write reply: {e}"))
+      }
+    }
+  }
+
+  fn artifact_versions(&self, room: &RoomRef, name: &str) -> Result<tmgr_ipc::artifacts::ArtifactVersionsResult, String> {
+    match self.route(room)? {
+      Route::Local => self.local.artifact_versions(room, name),
+      Route::Relay => {
+        let v = self.relay.artifact_rpc(room, tmgr_ipc::artifacts::ArtifactRpcOp::Versions, serde_json::json!({ "name": name }))?;
+        serde_json::from_value(v).map_err(|e| format!("bad artifact versions reply: {e}"))
+      }
+    }
+  }
+
+  fn artifact_rollback(&self, room: &RoomRef, name: &str, target_version: u32, expected_version: Option<u32>, summary: Option<&str>) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
+    match self.route(room)? {
+      Route::Local => self.local.artifact_rollback(room, name, target_version, expected_version, summary),
+      Route::Relay => {
+        let v = self.relay.artifact_rpc(
+          room,
+          tmgr_ipc::artifacts::ArtifactRpcOp::Rollback,
+          serde_json::json!({
+            "name": name,
+            "target_version": target_version,
+            "expected_version": expected_version,
+            "summary": summary,
+          }),
+        )?;
+        serde_json::from_value(v).map_err(|e| format!("bad artifact rollback reply: {e}"))
+      }
+    }
+  }
 }
 
 #[cfg(test)]
@@ -230,7 +308,24 @@ mod tests {
   }
 
   fn info(r: RoomRef) -> RoomInfo {
-    RoomInfo { room: r, title: "t".into(), agent: None, state: None, context_pct: None, context_tokens: None, model: None, effort: None, effort_options: None, last: None, local: true, unrestricted: false, mention: None, terminal_draft: None, questions: Vec::new() }
+    RoomInfo {
+      room: r,
+      title: "t".into(),
+      agent: None,
+      state: None,
+      context_pct: None,
+      context_tokens: None,
+      model: None,
+      effort: None,
+      effort_options: None,
+      last: None,
+      local: true,
+      unrestricted: false,
+      mention: None,
+      terminal_draft: None,
+      questions: Vec::new(),
+      artifact_count: None,
+    }
   }
 
   fn msg(id: &str, ts: u64, r: RoomRef) -> ChatMessage {
@@ -249,6 +344,7 @@ mod tests {
       mention: None,
       poll: None,
       secret_drop: None,
+      artifact: None,
     }
   }
 
@@ -270,7 +366,11 @@ mod tests {
       self.calls.lock().unwrap().push(c);
     }
     fn up(&self) -> Result<(), String> {
-      if self.down { Err("Agent runner is not running".into()) } else { Ok(()) }
+      if self.down {
+        Err("Agent runner is not running".into())
+      } else {
+        Ok(())
+      }
     }
   }
 

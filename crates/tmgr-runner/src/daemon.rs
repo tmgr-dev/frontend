@@ -65,6 +65,7 @@ use tmgr_ipc::proto::{
 };
 use tmgr_ipc::{auth, secret, server};
 
+mod artifactrelay;
 mod chat_api;
 mod checkpoints;
 mod draft;
@@ -2369,6 +2370,7 @@ struct Rejects {
 
 struct Runner {
     chat: Arc<chat::Chat>,
+    artifacts: Arc<chat::artifacts::ArtifactStore>,
     rename_lock: Mutex<()>,
     switch_lock: Mutex<HashSet<String>>,
     switch_relay: Mutex<()>,
@@ -5712,6 +5714,15 @@ impl Runner {
             log(&format!("session {id}: {line}"));
         }
         lock(&self.sessions).remove(id);
+        if let Err(e) = self
+            .artifacts
+            .remove_room(&tmgr_ipc::chat::RoomRef::session(self.chat.machine(), id))
+        {
+            log(&format!(
+                "session {id}: failed to remove artifacts: {}",
+                e.message()
+            ));
+        }
         s.cp_forget();
         let _ = fs::remove_dir_all(self.sdir(id));
         let _ = fs::remove_dir_all(self.cfg.homes.join(id));
@@ -6227,8 +6238,10 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
     clock.load_totals(&humantime::read_records(&cfg.dir));
     let saved_config_dirs = load_client_config_dirs(&cfg.dir, &config_dir_forbidden(&cfg));
     let chat_store = Arc::new(chat::Chat::open(&cfg.dir));
+    let artifact_store = Arc::new(chat::artifacts::ArtifactStore::open(&cfg.dir)?);
     let rt = Arc::new(Runner {
         chat: chat_store.clone(),
+        artifacts: artifact_store,
         rename_lock: Mutex::new(()),
         switch_lock: Mutex::new(HashSet::new()),
         switch_relay: Mutex::new(()),
@@ -7511,8 +7524,10 @@ mod tests {
             pin_check: None,
         };
         let chat_store = Arc::new(chat::Chat::open(&cfg.dir));
+        let artifact_store = Arc::new(chat::artifacts::ArtifactStore::open(&cfg.dir).unwrap());
         let rt = Runner {
             chat: chat_store.clone(),
+            artifacts: artifact_store,
             rename_lock: Mutex::new(()),
             switch_lock: Mutex::new(HashSet::new()),
             switch_relay: Mutex::new(()),
@@ -10173,8 +10188,10 @@ mod tests {
             pin_check: None,
         };
         let chat_store = Arc::new(chat::Chat::open(&cfg.dir));
+        let artifact_store = Arc::new(chat::artifacts::ArtifactStore::open(&cfg.dir).unwrap());
         let rt = Arc::new(Runner {
             chat: chat_store.clone(),
+            artifacts: artifact_store,
             rename_lock: Mutex::new(()),
             switch_lock: Mutex::new(HashSet::new()),
             switch_relay: Mutex::new(()),

@@ -11,10 +11,23 @@
 				@click="$emit('tab', t)"
 			>
 				{{ $t(`manager.panel.tabs.${t}`) }}
+				<span v-if="t === 'artifacts' && artifactBadge > 0" class="tab-badge">{{
+					artifactBadge
+				}}</span>
 			</button>
 		</div>
 		<div class="dbody" role="tabpanel">
 			<SessionTab v-if="tab === 'session'" :info="info" :messages="messages" />
+			<ArtifactsTab
+				v-else-if="tab === 'artifacts'"
+				:items="artifacts"
+				:loading="artifactsLoading"
+				:error="artifactsError"
+				:has-room="!!info"
+				@open="$emit('open-artifact', $event)"
+				@create="$emit('create-artifact')"
+				@refresh="$emit('refresh-artifacts')"
+			/>
 			<HierarchyTab
 				v-else-if="tab === 'hierarchy'"
 				:rooms="rooms"
@@ -41,23 +54,39 @@
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
 	import type {
+		ArtifactSummary,
 		AuditEntry,
 		ChatMessage,
 		ManagerMachine,
 		RoomInfo,
 		TrustState,
 	} from '../types';
+	import ArtifactsTab from './ArtifactsTab.vue';
 	import AuditTab from './AuditTab.vue';
 	import EncryptionTab from './EncryptionTab.vue';
 	import HierarchyTab from './HierarchyTab.vue';
 	import SessionTab from './SessionTab.vue';
 	import VoiceTab from './VoiceTab.vue';
 
-	const TABS = ['session', 'hierarchy', 'audit', 'encryption', 'voice'];
+	const TABS = [
+		'session',
+		'artifacts',
+		'hierarchy',
+		'audit',
+		'encryption',
+		'voice',
+	];
 
 	export default defineComponent({
 		name: 'ManagerDetailPanel',
-		components: { AuditTab, EncryptionTab, HierarchyTab, SessionTab, VoiceTab },
+		components: {
+			ArtifactsTab,
+			AuditTab,
+			EncryptionTab,
+			HierarchyTab,
+			SessionTab,
+			VoiceTab,
+		},
 		props: {
 			tab: { type: String, required: true },
 			rooms: { type: Array as PropType<RoomInfo[]>, required: true },
@@ -71,8 +100,26 @@
 			audit: { type: Array as PropType<AuditEntry[]>, default: () => [] },
 			auditError: { type: String, default: '' },
 			trust: { type: Object as PropType<TrustState | null>, default: null },
+			artifacts: {
+				type: Array as PropType<ArtifactSummary[]>,
+				default: () => [],
+			},
+			artifactsLoading: { type: Boolean, default: false },
+			artifactsError: { type: String, default: '' },
 		},
-		emits: ['tab', 'select', 'devices'],
+		emits: [
+			'tab',
+			'select',
+			'devices',
+			'open-artifact',
+			'create-artifact',
+			'refresh-artifacts',
+		],
+		computed: {
+			artifactBadge(): number {
+				return this.artifacts.length || this.info?.artifact_count || 0;
+			},
+		},
 		data: () => ({ TABS }),
 	});
 </script>

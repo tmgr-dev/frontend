@@ -145,6 +145,7 @@
 					:mention-done="store.mention.injected"
 					@open-room="openRoom"
 					@inject="store.requestInject"
+					@open-artifact="openArtifact"
 				>
 					<template #decision="{ message }">
 						<template v-if="message.poll">
@@ -255,9 +256,15 @@
 			:audit="store.panel.audit"
 			:audit-error="store.panel.auditError"
 			:trust="trust.trust"
-			@tab="store.setTab"
+			:artifacts="artifacts"
+			:artifacts-loading="artifactsLoading"
+			:artifacts-error="artifactsError"
+			@tab="onSelectTab"
 			@select="store.selectFromHierarchy"
 			@devices="trust.openPanel()"
+			@open-artifact="openArtifact"
+			@create-artifact="openNewArtifact"
+			@refresh-artifacts="loadArtifacts"
 		/>
 		<StatusBar
 			:scope="$t('manager.statusbar.scope')"
@@ -417,12 +424,24 @@
 			@copy="copy"
 			@close="closeReader"
 		/>
+		<ArtifactDialog
+			v-else-if="artifactDialog && activeInfo"
+			:room="activeInfo.room"
+			:initial-name="artifactDialog.name"
+			:initial-version="artifactDialog.version"
+			:create="artifactDialog.create"
+			@close="closeArtifactDialog"
+			@saved="onArtifactSaved"
+			@quote="onArtifactQuote"
+			@copy="copy"
+		/>
 	</div>
 </template>
 
 <script lang="ts">
 	import { defineComponent } from 'vue';
-	import { onManagerResync } from './api';
+	import { managerArtifactList, onManagerResync } from './api';
+	import ArtifactDialog from './components/ArtifactDialog.vue';
 	import { bindManagerResync } from './resync';
 	import ChatHeader from './components/ChatHeader.vue';
 	import ChatList from './components/ChatList.vue';
@@ -501,6 +520,7 @@
 			PollCard,
 			QuestionsPocketPopover,
 			SpawnApprovalCard,
+			ArtifactDialog,
 			DetailPanel,
 			DevicesPanel,
 			ConnectFollowers,
@@ -686,16 +706,41 @@
 				resetSeen: loadResetSeen(),
 				expandedMessageId: null as string | null,
 				questionsOpen: false,
+				artifacts: [] as import('./types').ArtifactSummary[],
+				artifactsLoading: false,
+				artifactsError: '',
+				artifactsReqId: 0,
+				artifactDialog: null as {
+					name: string;
+					version?: number;
+					create: boolean;
+				} | null,
 			};
 		},
 		watch: {
 			'store.activeKey'() {
 				this.expandedMessageId = null;
 				this.questionsOpen = false;
+				this.artifactDialog = null;
+				this.artifactsReqId += 1;
+				this.artifacts = [];
+				this.artifactsLoading = false;
+				this.artifactsError = '';
+				if (this.store.panel.tab === 'artifacts') {
+					void this.loadArtifacts();
+				}
 			},
 			'activeInfo.questions'(next?: OpenQuestion[]) {
 				if (!next?.length) {
 					this.questionsOpen = false;
+				}
+			},
+			messages(next: ChatMessage[], prev: ChatMessage[]) {
+				if (
+					next.length > prev.length &&
+					next.slice(prev.length).some((m) => !!m.artifact)
+				) {
+					void this.loadArtifacts();
 				}
 			},
 		},
@@ -862,6 +907,65 @@
 				if (!this.activeInfo) return;
 				this.store.answerQuestion(this.activeInfo.room, question);
 				this.questionsOpen = false;
+			},
+			onSelectTab(tab: import('./store').PanelTab) {
+				void this.store.setTab(tab);
+				if (tab === 'artifacts') {
+					void this.loadArtifacts();
+				}
+			},
+			async loadArtifacts() {
+				const room = this.activeInfo?.room;
+				const key = this.store.activeKey;
+				const reqId = ++this.artifactsReqId;
+				if (!room || !key) {
+					this.artifacts = [];
+					this.artifactsLoading = false;
+					this.artifactsError = '';
+					return;
+				}
+				this.artifactsLoading = true;
+				this.artifactsError = '';
+				try {
+					const items = await managerArtifactList(room);
+					if (reqId !== this.artifactsReqId || this.store.activeKey !== key) {
+						return;
+					}
+					this.artifacts = items;
+				} catch (e) {
+					if (reqId !== this.artifactsReqId || this.store.activeKey !== key) {
+						return;
+					}
+					this.artifactsError = e instanceof Error ? e.message : String(e);
+				} finally {
+					if (reqId === this.artifactsReqId && this.store.activeKey === key) {
+						this.artifactsLoading = false;
+					}
+				}
+			},
+			openArtifact(payload: { name: string; version?: number }) {
+				this.artifactDialog = {
+					name: payload.name,
+					version: payload.version,
+					create: false,
+				};
+			},
+			openNewArtifact() {
+				this.artifactDialog = { name: '', create: true };
+			},
+			closeArtifactDialog() {
+				this.artifactDialog = null;
+			},
+			onArtifactSaved() {
+				void this.loadArtifacts();
+				void this.store.loadRooms().catch(() => undefined);
+			},
+			onArtifactQuote(text: string) {
+				const cur = this.store.draft.text;
+				const sep =
+					cur === '' || cur.endsWith('\n') || cur.endsWith(' ') ? '' : '\n';
+				this.store.draft.text = cur + sep + text;
+				this.artifactDialog = null;
 			},
 			pick() {
 				(this.$refs.file as HTMLInputElement).click();

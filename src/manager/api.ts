@@ -4,6 +4,9 @@ import type { Receipt } from './delivery';
 import { DEFAULT_SPAWN_PROFILES } from './newSession';
 import type {
 	ActivityEvent,
+	ArtifactDocument,
+	ArtifactSummary,
+	ArtifactVersionsResult,
 	AuditEntry,
 	ChatMessage,
 	FollowerInfo,
@@ -78,6 +81,54 @@ export const managerDismissQuestion = (room: RoomRef, questionId: string) =>
 
 export const managerDismissAllQuestions = (room: RoomRef) =>
 	invoke<number>('manager_dismiss_all_questions', { room });
+export const managerArtifactList = (room: RoomRef) =>
+	invoke<ArtifactSummary[]>('manager_artifact_list', { room });
+
+export const managerArtifactRead = (
+	room: RoomRef,
+	name: string,
+	version?: number,
+) =>
+	invoke<ArtifactDocument>('manager_artifact_read', {
+		room,
+		name,
+		version: version ?? null,
+	});
+
+export const managerArtifactWrite = (params: {
+	room: RoomRef;
+	name: string;
+	content: string;
+	mime?: string;
+	summary?: string;
+	expectedVersion?: number;
+}) =>
+	invoke<ArtifactDocument>('manager_artifact_write', {
+		room: params.room,
+		name: params.name,
+		content: params.content,
+		mime: params.mime ?? null,
+		summary: params.summary ?? null,
+		expectedVersion: params.expectedVersion ?? null,
+	});
+
+export const managerArtifactVersions = (room: RoomRef, name: string) =>
+	invoke<ArtifactVersionsResult>('manager_artifact_versions', { room, name });
+
+export const managerArtifactRollback = (params: {
+	room: RoomRef;
+	name: string;
+	targetVersion: number;
+	expectedVersion?: number;
+	summary?: string;
+}) =>
+	invoke<ArtifactDocument>('manager_artifact_rollback', {
+		room: params.room,
+		name: params.name,
+		targetVersion: params.targetVersion,
+		expectedVersion: params.expectedVersion ?? null,
+		summary: params.summary ?? null,
+	});
 
 export const managerMentionInject = (
 	room: RoomRef,

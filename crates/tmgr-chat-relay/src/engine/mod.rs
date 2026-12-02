@@ -28,8 +28,9 @@ use crate::wire::{open_message_checked, random_msg_id, seal_message, Opened, Pee
 use tmgr_phone::Error;
 
 pub use ports::{
-    ActivitySubSink, ChatSink, KeyStore, MemKeyStore, PermitOkSink, PollSink, ReceiptSink,
-    RoomsSink, RpcSink, Slot, SpawnKeySink, SpawnOkSink, SwitchOkSink, Transport,
+    ActivitySubSink, ArtifactReqSink, ArtifactResSink, ChatSink, KeyStore, MemKeyStore,
+    PermitOkSink, PollSink, ReceiptSink, RoomsSink, RpcSink, Slot, SpawnKeySink, SpawnOkSink,
+    SwitchOkSink, Transport,
 };
 pub use trust_state::{
     DeviceState, PendingJoin, PendingRevoke, SeqGap, TrustAlert, TrustDevice, TrustState,
@@ -946,6 +947,8 @@ pub struct RelayEngine<T: Transport, K: KeyStore, S: ChatSink> {
     activity_sub: Option<Arc<dyn ActivitySubSink>>,
     rooms: Option<Arc<dyn RoomsSink>>,
     receipt: Option<Arc<dyn ReceiptSink>>,
+    artifact_req: Option<Arc<dyn ArtifactReqSink>>,
+    artifact_res: Option<Arc<dyn ArtifactResSink>>,
     core: Mutex<Core>,
 }
 
@@ -993,6 +996,8 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             activity_sub: None,
             rooms: None,
             receipt: None,
+            artifact_req: None,
+            artifact_res: None,
             core: Mutex::new(core),
         })
     }
@@ -1053,6 +1058,16 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
 
     pub fn with_receipt_sink(mut self, sink: Arc<dyn ReceiptSink>) -> Self {
         self.receipt = Some(sink);
+        self
+    }
+
+    pub fn with_artifact_req_sink(mut self, sink: Arc<dyn ArtifactReqSink>) -> Self {
+        self.artifact_req = Some(sink);
+        self
+    }
+
+    pub fn with_artifact_res_sink(mut self, sink: Arc<dyn ArtifactResSink>) -> Self {
+        self.artifact_res = Some(sink);
         self
     }
 
@@ -1619,6 +1634,123 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             }
             self.s
                 .deliver_secret_cap(&opened.from, &opened.from_fp, cap)?;
+            c.unsaved = true;
+            c.st.seen.push(Seen {
+                from: opened.from,
+                id: opened.id,
+                at: opened.sent_at,
+            });
+            c.st.seen
+                .retain(|s| s.at.saturating_add(SEEN_TTL_MS) >= now);
+            trim_seen(&mut c.st.seen, MAX_SEEN, &mut c.st.seen_floor);
+            return Ok(None);
+        }
+        if opened.kind == tmgr_ipc::artifacts::RELAY_REQ_KIND {
+            let sender_kind_ok = matches!(
+                sender_kind(c, &opened.from, &opened.from_fp),
+                Some("desktop" | "mobile" | "terminal")
+            );
+            if !opened.trusted
+                || !c.st.joined
+                || self.kind != "runner"
+                || !c
+                    .st
+                    .trusted
+                    .iter()
+                    .any(|d| d.id == opened.from && d.fp == opened.from_fp)
+                || !sender_kind_ok
+                || !opened.id.starts_with("q_")
+            {
+                c.drop_reason = Some("artifact request from an unauthorized sender");
+                return Ok(None);
+            }
+            if opened.sent_at.saturating_add(SEEN_TTL_MS) < now
+                || c.st
+                    .seen_floor
+                    .get(&opened.from)
+                    .is_some_and(|f| opened.sent_at <= *f)
+            {
+                c.drop_reason = Some("replayed or too old");
+                return Ok(None);
+            }
+            if c.st
+                .seen
+                .iter()
+                .any(|s| s.from == opened.from && s.id == opened.id)
+            {
+                return Ok(None);
+            }
+            if !tmgr_ipc::artifacts::fits_relay_payload_budget(&opened.payload)
+                || opened.payload.get("v").and_then(Value::as_u64) != Some(1)
+            {
+                c.drop_reason = Some("malformed or oversized artifact request");
+                return Ok(None);
+            }
+            if let Some(sink) = &self.artifact_req {
+                sink.deliver_artifact_req(
+                    &opened.from,
+                    &opened.from_fp,
+                    &opened.id,
+                    opened.payload,
+                );
+            }
+            c.unsaved = true;
+            c.st.seen.push(Seen {
+                from: opened.from,
+                id: opened.id,
+                at: opened.sent_at,
+            });
+            c.st.seen
+                .retain(|s| s.at.saturating_add(SEEN_TTL_MS) >= now);
+            trim_seen(&mut c.st.seen, MAX_SEEN, &mut c.st.seen_floor);
+            return Ok(None);
+        }
+        if opened.kind == tmgr_ipc::artifacts::RELAY_RES_KIND {
+            let sender_kind_ok = sender_kind(c, &opened.from, &opened.from_fp) == Some("runner");
+            if !opened.trusted
+                || !c.st.joined
+                || self.kind == "runner"
+                || !c
+                    .st
+                    .trusted
+                    .iter()
+                    .any(|d| d.id == opened.from && d.fp == opened.from_fp)
+                || !sender_kind_ok
+                || !opened.id.starts_with("v_")
+            {
+                c.drop_reason = Some("artifact response from an unauthorized sender");
+                return Ok(None);
+            }
+            if opened.sent_at.saturating_add(SEEN_TTL_MS) < now
+                || c.st
+                    .seen_floor
+                    .get(&opened.from)
+                    .is_some_and(|f| opened.sent_at <= *f)
+            {
+                c.drop_reason = Some("replayed or too old");
+                return Ok(None);
+            }
+            if c.st
+                .seen
+                .iter()
+                .any(|s| s.from == opened.from && s.id == opened.id)
+            {
+                return Ok(None);
+            }
+            if !tmgr_ipc::artifacts::fits_relay_payload_budget(&opened.payload)
+                || opened.payload.get("v").and_then(Value::as_u64) != Some(1)
+            {
+                c.drop_reason = Some("malformed or oversized artifact response");
+                return Ok(None);
+            }
+            if let Some(sink) = &self.artifact_res {
+                sink.deliver_artifact_res(
+                    &opened.from,
+                    &opened.from_fp,
+                    &opened.id,
+                    opened.payload,
+                );
+            }
             c.unsaved = true;
             c.st.seen.push(Seen {
                 from: opened.from,
@@ -2429,6 +2561,95 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             return Err("the requesting mobile device is not trusted".into());
         }
         self.seal_and_post(c, "switch_result", &msg_id, payload, &targets, false)?;
+        self.save_now(c)
+    }
+
+    /// Send an E2E artifact RPC request from an owner device to a pinned runner `(device, fp)`.
+    pub fn send_artifact_req(
+        &self,
+        runner_device: &str,
+        runner_fp: &str,
+        payload: &Value,
+    ) -> Result<(), String> {
+        if self.kind == "runner" {
+            return Err("runners do not send artifact requests".into());
+        }
+        if !tmgr_ipc::artifacts::fits_relay_payload_budget(payload) {
+            return Err("artifact request exceeds relay size limit".into());
+        }
+        let msg_id = random_msg_id(tmgr_ipc::artifacts::RELAY_REQ_KIND).map_err(err)?;
+        let mut g = self.lock();
+        let c = &mut *g;
+        self.ensure_registered(c)?;
+        let (id, _) = Self::own(c)?;
+        if !c.st.joined || !c.st.trusted.iter().any(|d| d.id == id.device_id) {
+            return Err("this device is not a trusted member of the chat yet".into());
+        }
+        let targets: Vec<Dev> =
+            c.st.trusted
+                .iter()
+                .filter(|d| {
+                    d.id == runner_device
+                        && d.fp == runner_fp
+                        && d.id != id.device_id
+                        && !c.st.revoked.contains(&d.fp)
+                        && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp)
+                        && c.st.kind_of(&d.id, &d.fp) == Some("runner")
+                })
+                .cloned()
+                .collect();
+        if targets.len() != 1 {
+            return Err("the target runner device is not trusted".into());
+        }
+        self.seal_and_post(
+            c,
+            tmgr_ipc::artifacts::RELAY_REQ_KIND,
+            &msg_id,
+            payload,
+            &targets,
+            false,
+        )?;
+        self.save_now(c)
+    }
+
+    /// Send an E2E artifact RPC response from a runner back to the exact requesting owner `(device, fp)`.
+    pub fn send_artifact_res(&self, device: &str, fp: &str, payload: &Value) -> Result<(), String> {
+        if self.kind != "runner" {
+            return Err("only a runner can send artifact responses".into());
+        }
+        if !tmgr_ipc::artifacts::fits_relay_payload_budget(payload) {
+            return Err("artifact response exceeds relay size limit".into());
+        }
+        let msg_id = random_msg_id(tmgr_ipc::artifacts::RELAY_RES_KIND).map_err(err)?;
+        let mut g = self.lock();
+        let c = &mut *g;
+        self.ensure_registered(c)?;
+        let (id, _) = Self::own(c)?;
+        if !c.st.joined || !c.st.trusted.iter().any(|d| d.id == id.device_id) {
+            return Err("this device is not a trusted member of the chat yet".into());
+        }
+        let targets: Vec<Dev> = Self::owner_targets(c, &id.device_id, Some(&[device.to_owned()]))
+            .into_iter()
+            .filter(|d| {
+                d.fp == fp
+                    && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp)
+                    && matches!(
+                        c.st.kind_of(&d.id, &d.fp),
+                        Some("desktop" | "mobile" | "terminal")
+                    )
+            })
+            .collect();
+        if targets.len() != 1 {
+            return Err("the requesting owner device is not trusted".into());
+        }
+        self.seal_and_post(
+            c,
+            tmgr_ipc::artifacts::RELAY_RES_KIND,
+            &msg_id,
+            payload,
+            &targets,
+            false,
+        )?;
         self.save_now(c)
     }
 

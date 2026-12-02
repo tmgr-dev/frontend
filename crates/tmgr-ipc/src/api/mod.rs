@@ -78,6 +78,7 @@ pub mod caps {
     pub const CHAT_ACTIVITY_V1: &str = "chat.activity.v1";
     pub const CHAT_MENTION_V1: &str = "chat.mention.v1";
     pub const CHAT_BLOB_V1: &str = "chat.blob.v1";
+    pub const CHAT_ARTIFACTS_V1: &str = "chat.artifacts.v1";
     pub const RUN_PROMPT_V1: &str = "run_prompt.v1";
     pub const HANDOFF_V1: &str = "handoff.v1";
     pub const SWITCH_V1: &str = "switch.v1";
@@ -88,7 +89,7 @@ pub mod caps {
     pub const SPAWN_DECIDE_V1: &str = "spawn_decide.v1";
     pub const MANAGER_REMOTE_POLICY_V1: &str = "manager.remote_policy.v1";
 
-    pub const ALL: [&str; 52] = [
+    pub const ALL: [&str; 53] = [
         SESSIONS_V1,
         ATTACH_V1,
         RUNS_CREATE_V1,
@@ -141,6 +142,7 @@ pub mod caps {
         MANAGER_REMOTE_POLICY_V1,
         CHAT_BLOB_V1,
         SWITCH_MODEL_V1,
+        CHAT_ARTIFACTS_V1,
     ];
 }
 

@@ -229,6 +229,7 @@ pub(super) fn post_with_activity(
     chat.append_with_activity(
         ChatMessage {
             secret_drop: None,
+            artifact: None,
             poll: None,
             v: CHAT_V,
             id: chat.mint_id(),

@@ -151,6 +151,7 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
                     .take(tmgr_ipc::chat::limits::MAX_OPEN_QUESTIONS)
                     .cloned()
                     .collect(),
+                artifact_count: r.artifact_count,
             }
         })
         .collect();
@@ -164,6 +165,7 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
         activity: true,
         blob: true,
         terminal_input: true,
+        artifacts: true,
         switch_models: s.switch_models.clone(),
     }
 }
@@ -397,6 +399,7 @@ mod tests {
     fn chat_msg(room: &RoomRef, ts: u64, body: &str) -> ChatMessage {
         ChatMessage {
             secret_drop: None,
+            artifact: None,
             poll: None,
             v: CHAT_V,
             id: new_message_id(),
@@ -437,6 +440,7 @@ mod tests {
             mention: None,
             terminal_draft: None,
             questions: Vec::new(),
+            artifact_count: None,
         }
     }
 

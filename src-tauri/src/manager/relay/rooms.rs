@@ -51,6 +51,8 @@ pub struct IndexRoom {
   pub terminal_draft: Option<tmgr_ipc::chat::TerminalDraft>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub questions: Vec<tmgr_ipc::chat::OpenQuestion>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub artifact_count: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -66,6 +68,8 @@ pub struct RoomsIndex {
   pub activity: bool,
   #[serde(default)]
   pub blob: bool,
+  #[serde(default)]
+  pub artifacts: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -136,7 +140,8 @@ impl RoomsIndex {
         let agent_ok = r.agent.as_ref().is_none_or(|a| (1..=MAX_AGENT).contains(&a.chars().count()) && !a.chars().any(char::is_control));
         let model_ok = r.model.as_ref().is_none_or(|m| !m.is_empty() && m.len() <= 128 && m.bytes().all(|b| b.is_ascii_graphic()));
         let effort_ok = r.effort.as_deref().is_none_or(|e| matches!(e, "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"));
-        let options_ok = r.effort_options.as_ref().is_none_or(|levels| levels.len() <= 8 && levels.iter().all(|e| matches!(e.as_str(), "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra")));
+        let options_ok =
+          r.effort_options.as_ref().is_none_or(|levels| levels.len() <= 8 && levels.iter().all(|e| matches!(e.as_str(), "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra")));
         let draft_ok = r.terminal_draft.as_ref().is_none_or(|d| d.validate().is_ok());
         let questions_ok = r.questions.len() <= tmgr_ipc::chat::limits::MAX_OPEN_QUESTIONS && r.questions.iter().all(|q| q.validate().is_ok());
         shape && r.room.machine == self.machine && r.title.len() <= MAX_TITLE && agent_ok && model_ok && effort_ok && options_ok && draft_ok && questions_ok

@@ -64,6 +64,11 @@ chat status | Other | -
 chat secret send | Other | file, session, machine, host
 chat remote allow-ask | Other | leader, state
 chat remote policy | Other | -
+artifact list | Other | session, manager
+artifact read | Other | name, session, manager
+artifact write | Other | name, file, mime, summary, expected_version, author, session, manager
+artifact versions | Other | name, session, manager
+artifact rollback | Other | name, summary, expected_version, author, session, manager
 device pair | Other | -
 device unpair | Other | -
 device status | Other | -

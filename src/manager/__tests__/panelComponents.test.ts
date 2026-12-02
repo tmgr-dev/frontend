@@ -240,7 +240,7 @@ describe('manager detail panel components', () => {
 		expect(html).toContain('What the AI provider sees');
 	});
 
-	it('DetailPanel renders five tabs and the selected one', async () => {
+	it('DetailPanel renders six tabs including Artifacts and the selected one', async () => {
 		const html = await render('DetailPanel', {
 			tab: 'hierarchy',
 			rooms,
@@ -248,6 +248,7 @@ describe('manager detail panel components', () => {
 		});
 		for (const t of [
 			'Session',
+			'Artifacts',
 			'Hierarchy',
 			'Audit log',
 			'Encryption',

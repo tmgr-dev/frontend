@@ -527,6 +527,7 @@ impl Runner {
         let machine = self.chat.machine().to_owned();
         let msg = ChatMessage {
             secret_drop: None,
+            artifact: None,
             poll: None,
             v: CHAT_V,
             id: self.chat.mint_id(),

@@ -545,6 +545,7 @@ fn owner() -> Author {
 fn text_msg(id: String, text: &str) -> ChatMessage {
     ChatMessage {
         secret_drop: None,
+        artifact: None,
         poll: None,
         v: 1,
         id,
@@ -6505,4 +6506,108 @@ fn the_sent_log_survives_a_restart_and_is_bounded() {
     let kept = a.sent_log();
     assert_eq!(kept.len(), SENT_KEEP);
     assert_eq!(kept.last().unwrap().0, format!("m{}", SENT_KEEP + 49));
+}
+
+#[test]
+fn artifact_req_and_res_round_trip_with_fingerprint_pinning() {
+    #[derive(Default)]
+    struct ReqSink(Mutex<Vec<(String, String, Value)>>);
+    impl ArtifactReqSink for ReqSink {
+        fn deliver_artifact_req(&self, from: &str, fp: &str, _id: &str, payload: Value) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((from.to_owned(), fp.to_owned(), payload));
+        }
+    }
+    #[derive(Default)]
+    struct ResSink(Mutex<Vec<(String, String, Value)>>);
+    impl ArtifactResSink for ResSink {
+        fn deliver_artifact_res(&self, from: &str, fp: &str, _id: &str, payload: Value) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((from.to_owned(), fp.to_owned(), payload));
+        }
+    }
+
+    let (fake, clock) = (Fake::default(), Clock::new(T0));
+    let res_sink = Arc::new(ResSink::default());
+    let req_sink = Arc::new(ReqSink::default());
+    let a = engine_with(&fake, &clock, "Mac")
+        .with_kind("desktop")
+        .with_artifact_res_sink(res_sink.clone());
+    let r = engine_with(&fake, &clock, "Runner")
+        .with_kind("runner")
+        .with_artifact_req_sink(req_sink.clone());
+    let code = a.open_join_code().unwrap();
+    r.join_with_code(&code).unwrap();
+    a.poll_once().unwrap();
+    a.decide_join(&my_id(&r), true).unwrap();
+    r.poll_once().unwrap();
+
+    let req_payload = json!({
+        "v": 1,
+        "req_id": tmgr_ipc::artifacts::new_artifact_req_id(),
+        "room": {"kind": "manager", "machine": "mx_0123456789abcdef"},
+        "op": "list",
+        "args": {}
+    });
+    // Wrong runner fingerprint is refused
+    assert!(a
+        .send_artifact_req(&my_id(&r), &"a".repeat(64), &req_payload)
+        .is_err());
+    // Exact pinned runner succeeds
+    a.send_artifact_req(&my_id(&r), &fp_of(&r), &req_payload)
+        .unwrap();
+    r.poll_once().unwrap();
+    let got_req = req_sink.0.lock().unwrap().clone();
+    assert_eq!(got_req.len(), 1);
+    assert_eq!(got_req[0].0, my_id(&a));
+    assert_eq!(got_req[0].1, fp_of(&a));
+    assert_eq!(got_req[0].2, req_payload);
+
+    let res_payload = json!({
+        "v": 1,
+        "req_id": req_payload["req_id"],
+        "ok": true,
+        "result": {"artifacts": []}
+    });
+    // Wrong owner fingerprint is refused
+    assert!(r
+        .send_artifact_res(&my_id(&a), &"b".repeat(64), &res_payload)
+        .is_err());
+    // Exact pinned owner succeeds
+    r.send_artifact_res(&my_id(&a), &fp_of(&a), &res_payload)
+        .unwrap();
+    a.poll_once().unwrap();
+    let got_res = res_sink.0.lock().unwrap().clone();
+    assert_eq!(got_res.len(), 1);
+    assert_eq!(got_res[0].0, my_id(&r));
+    assert_eq!(got_res[0].1, fp_of(&r));
+    assert_eq!(got_res[0].2, res_payload);
+    // Neither packet enters chat history
+    assert!(a.s.got.lock().unwrap().is_empty());
+    assert!(r.s.got.lock().unwrap().is_empty());
+
+    // Replay / seen_floor / stale sent_at are rejected before invoking sinks
+    r.lock().st.seen_floor.insert(my_id(&a), T0 + 10);
+    a.send_artifact_req(&my_id(&r), &fp_of(&r), &req_payload)
+        .unwrap();
+    r.poll_once().unwrap();
+    assert_eq!(req_sink.0.lock().unwrap().len(), 1);
+
+    a.lock().st.seen_floor.insert(my_id(&r), T0 + 10);
+    r.send_artifact_res(&my_id(&a), &fp_of(&a), &res_payload)
+        .unwrap();
+    a.poll_once().unwrap();
+    assert_eq!(res_sink.0.lock().unwrap().len(), 1);
+
+    // Envelope older than SEEN_TTL_MS is rejected even without seen_floor
+    r.lock().st.seen_floor.clear();
+    a.send_artifact_req(&my_id(&r), &fp_of(&r), &req_payload)
+        .unwrap();
+    clock.set(T0 + SEEN_TTL_MS + 1_000);
+    r.poll_once().unwrap();
+    assert_eq!(req_sink.0.lock().unwrap().len(), 1);
 }

@@ -125,6 +125,11 @@
 					</div>
 					<slot v-if="isDecision" name="decision" :message="message"></slot>
 					<SecretDropCard v-else-if="message.secret_drop" :message="message" />
+					<ArtifactCard
+						v-else-if="message.artifact"
+						:card="message.artifact"
+						@open="$emit('open-artifact', $event)"
+					/>
 					<template v-else>
 						<MessageAttachments :items="message.attachments" />
 						<div
@@ -267,6 +272,7 @@
 	import Avatar from './Avatar.vue';
 	import Icon from './Icon.vue';
 	import MessageAttachments from './MessageAttachments.vue';
+	import ArtifactCard from './ArtifactCard.vue';
 	import SecretDropCard from './SecretDropCard.vue';
 	import ToolCallList from './ToolCallList.vue';
 	import {
@@ -279,6 +285,7 @@
 	export default defineComponent({
 		name: 'ManagerMessageBubble',
 		components: {
+			ArtifactCard,
 			Avatar,
 			Icon,
 			MessageAttachments,
@@ -307,6 +314,7 @@
 			'quote-selection',
 			'cancel-queued',
 			'retry',
+			'open-artifact',
 		],
 		data() {
 			return { externalVoice };

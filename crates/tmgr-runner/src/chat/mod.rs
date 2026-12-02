@@ -1,5 +1,6 @@
 mod activity;
 mod agy;
+pub mod artifacts;
 pub mod attach;
 pub mod blobs;
 pub mod mention;
@@ -254,6 +255,7 @@ pub struct Chat {
     relay_owners: Mutex<Option<OwnersFn>>,
     receipt_sink: Mutex<Option<ReceiptFn>>,
     switch_result_sink: Mutex<Option<SwitchResultFn>>,
+    artifact_res_sink: Mutex<Option<ArtifactResFn>>,
     receipts_sent: Mutex<VecDeque<(String, ReceiptState)>>,
     blobs: Option<Arc<blobs::BlobStore>>,
     attach_target: Mutex<Option<AttachTargetFn>>,
@@ -278,6 +280,8 @@ pub struct Receipt {
 
 pub type ReceiptFn = Arc<dyn Fn(Receipt) -> bool + Send + Sync>;
 pub type SwitchResultFn =
+    Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
+pub type ArtifactResFn =
     Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
 
 const RECEIPTS_REMEMBERED: usize = 512;
@@ -320,6 +324,7 @@ impl Chat {
             relay_owners: Mutex::new(None),
             receipt_sink: Mutex::new(None),
             switch_result_sink: Mutex::new(None),
+            artifact_res_sink: Mutex::new(None),
             receipts_sent: Mutex::new(VecDeque::new()),
             blobs: blobs::BlobStore::open(runner_dir)
                 .map(Arc::new)
@@ -456,6 +461,7 @@ impl Chat {
                 expires_at_ms,
                 cap_sha256: tmgr_ipc::api::sha256_hex(url.as_bytes()),
             }),
+            artifact: None,
         };
         let cap = SecretCap {
             v: 1,
@@ -504,6 +510,22 @@ impl Chat {
         payload: &serde_json::Value,
     ) -> Result<(), String> {
         let sink = lock(&self.switch_result_sink)
+            .clone()
+            .ok_or("chat relay is unavailable")?;
+        sink(device, fp, payload)
+    }
+
+    pub fn set_artifact_res_sink(&self, sink: Option<ArtifactResFn>) {
+        *lock(&self.artifact_res_sink) = sink;
+    }
+
+    pub fn send_artifact_res(
+        &self,
+        device: &str,
+        fp: &str,
+        payload: &serde_json::Value,
+    ) -> Result<(), String> {
+        let sink = lock(&self.artifact_res_sink)
             .clone()
             .ok_or("chat relay is unavailable")?;
         sink(device, fp, payload)
@@ -661,6 +683,7 @@ impl Chat {
         self.own(&room)?;
         let msg = ChatMessage {
             secret_drop: None,
+            artifact: None,
             poll: None,
             v: CHAT_V,
             id: self.mint_id(),
@@ -692,6 +715,7 @@ impl Chat {
         let mention = Some(make(&id));
         self.append(ChatMessage {
             secret_drop: None,
+            artifact: None,
             poll: None,
             v: CHAT_V,
             id,
@@ -814,6 +838,7 @@ impl Chat {
         let (client, device, owner_device) = (m.client, m.device.clone(), m.owner_device);
         let msg = ChatMessage {
             secret_drop: None,
+            artifact: None,
             poll: None,
             v: CHAT_V,
             id: m.id,
@@ -1138,6 +1163,7 @@ impl Chat {
             mention: None,
             terminal_draft: None,
             questions: Vec::new(),
+            artifact_count: None,
         }];
         let live_id = live.map(|s| s.id.as_str());
         let mut sessions: Vec<&SessionInfo> = sessions
@@ -1176,6 +1202,7 @@ impl Chat {
                 mention: None,
                 terminal_draft: None,
                 questions: Vec::new(),
+                artifact_count: None,
             });
         }
         out
@@ -1253,6 +1280,7 @@ fn same_content(a: &ChatMessage, b: &ChatMessage) -> bool {
 fn system_message(room: &RoomRef, id: String, ts_ms: u64, text: &str) -> ChatMessage {
     ChatMessage {
         secret_drop: None,
+        artifact: None,
         poll: None,
         v: CHAT_V,
         id,

@@ -19,8 +19,8 @@ use tmgr_chat_relay::trust::{
   trusted_set_by_kind, v2_self_markers, verify_join_mac, verify_revoke, DirEntry, IntroStatement, JoinCode, JoinMacInput, KeyPurpose, KindCtx, RevokeStatement, SpawnKey, SpawnStatement, Trusted,
 };
 use tmgr_chat_relay::wire::{open_message_checked, random_msg_id, seal_message, Opened, Peer, SealParams};
-use tmgr_phone::{b64, b64_decode, h, hex, Error};
 use tmgr_ipc::chat::{ActivityState, ChatActivity, PollPick};
+use tmgr_phone::{b64, b64_decode, h, hex, Error};
 use tmgr_spawn_auth::PermitKey;
 
 use super::super::presence::{Presence, ANSWER_REASON, NOT_SET_UP, SETUP_REASON};
@@ -29,9 +29,7 @@ use super::poll::{build_answer, PollBook};
 use super::port::{DeviceState, PendingJoin, PendingRevoke, Receipt, ReceiptState, RelayPort, SeqGap, TrustAlert, TrustDevice, TrustState};
 use super::ports::{KeyStore, LogCap, Slot, Transport};
 use super::rooms::{serialize_persisted_rooms, valid_index_msg_id, valid_machine, MachineIndex, RoomsIndex, StoredRooms};
-use crate::manager::backend::{
-  valid_attachment, Attachment, ChatMessage, HistoryParams, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, MAX_ATTACHMENTS, MAX_BODY, MAX_HISTORY, MAX_QUERY,
-};
+use crate::manager::backend::{valid_attachment, Attachment, ChatMessage, HistoryParams, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, MAX_ATTACHMENTS, MAX_BODY, MAX_HISTORY, MAX_QUERY};
 use crate::manager::secret_drop::{valid_cap_at, valid_cap_id, valid_card, valid_card_wire, SecretCapStore, SecretCapWire};
 
 const WAITING_MSG: &str = "this device is waiting for another device to approve it";
@@ -102,10 +100,7 @@ fn push_activity(queue: &mut Vec<ChatActivity>, event: ChatActivity) {
 }
 
 fn parse_activity(payload: &Value, machine: &str) -> Option<Vec<ChatActivity>> {
-  if serde_json::to_vec(payload).ok()?.len() > ACTIVITY_MAX_BYTES
-    || payload.get("v")?.as_u64()? != 1
-    || payload.get("snapshot")?.as_bool().is_none()
-  {
+  if serde_json::to_vec(payload).ok()?.len() > ACTIVITY_MAX_BYTES || payload.get("v")?.as_u64()? != 1 || payload.get("snapshot")?.as_bool().is_none() {
     return None;
   }
   if let Some(more) = payload.get("more") {
@@ -126,10 +121,7 @@ fn parse_activity(payload: &Value, machine: &str) -> Option<Vec<ChatActivity>> {
       || event.used.len() > 50
       || event.used.iter().any(|s| s.len() > 512)
       || event.calls.len() > 10
-      || event
-        .calls
-        .iter()
-        .any(|c| c.name.len() > 512 || c.summary.len() > 512 || c.result.as_ref().is_some_and(|s| s.len() > 2048))
+      || event.calls.iter().any(|c| c.name.len() > 512 || c.summary.len() > 512 || c.result.as_ref().is_some_and(|s| s.len() > 2048))
     {
       return None;
     }
@@ -276,10 +268,7 @@ impl State {
       && r.index.is_valid()
       && self.bindings.get(&r.index.machine).map(String::as_str) == Some(r.from.as_str())
       && !self.superseded(&r.from)
-      && self
-        .trusted
-        .iter()
-        .any(|d| d.id == r.from && !self.revoked.contains(&d.fp) && self.kind_of(&d.id, &d.fp) == Some("runner") && r.from_fp.as_deref() == Some(d.fp.as_str()))
+      && self.trusted.iter().any(|d| d.id == r.from && !self.revoked.contains(&d.fp) && self.kind_of(&d.id, &d.fp) == Some("runner") && r.from_fp.as_deref() == Some(d.fp.as_str()))
   }
 
   fn superseded(&self, bound: &str) -> bool {
@@ -288,11 +277,7 @@ impl State {
     };
     self.pending_revokes.iter().any(|p| {
       let cutoff = if p.issued_at_ms > 0 { p.issued_at_ms.min(p.received_at_ms) } else { p.received_at_ms };
-      p.target_id == d.id
-        && p.target_fp == d.fp
-        && cutoff > 0
-        && self.last_sent.get(bound).is_none_or(|&s| s <= cutoff)
-        && self.trusted.iter().any(|t| t.fp == p.revoker_fp)
+      p.target_id == d.id && p.target_fp == d.fp && cutoff > 0 && self.last_sent.get(bound).is_none_or(|&s| s <= cutoff) && self.trusted.iter().any(|t| t.fp == p.revoker_fp)
     })
   }
 
@@ -325,16 +310,8 @@ struct Hold {
   drops: Vec<(u64, &'static str, String)>,
 }
 
-fn queue_secret_cap(
-  pending: &mut Vec<(String, SecretCapWire, String, String)>,
-  scope_fp: String,
-  cap: SecretCapWire,
-  sender: String,
-  sender_fp: String,
-) -> Result<bool, &'static str> {
-  if let Some((_, old, _, old_fp)) = pending.iter().find(|(_, old, old_sender, _)|
-    old.card_id == cap.card_id && old.room == cap.room && old_sender == &sender
-  ) {
+fn queue_secret_cap(pending: &mut Vec<(String, SecretCapWire, String, String)>, scope_fp: String, cap: SecretCapWire, sender: String, sender_fp: String) -> Result<bool, &'static str> {
+  if let Some((_, old, _, old_fp)) = pending.iter().find(|(_, old, old_sender, _)| old.card_id == cap.card_id && old.room == cap.room && old_sender == &sender) {
     if old.url == cap.url && old.expires_at_ms == cap.expires_at_ms && old_fp == &sender_fp {
       return Ok(false);
     }
@@ -400,6 +377,13 @@ struct Core {
   polls: PollBook,
   history_reset: bool,
   pending_secret_caps: Vec<(String, SecretCapWire, String, String)>,
+  pending_artifact_reqs: std::collections::HashMap<String, PendingArtifactReq>,
+}
+
+struct PendingArtifactReq {
+  runner_id: String,
+  runner_fp: String,
+  tx: std::sync::mpsc::SyncSender<tmgr_ipc::artifacts::ArtifactRpcRes>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -464,14 +448,7 @@ fn trust_key(st: &State) -> String {
 }
 
 fn dev_from(d: &api::Device) -> Dev {
-  Dev {
-    id: d.device_id.clone(),
-    kind: d.kind.clone(),
-    label: d.label.clone(),
-    fp: fingerprint(&d.sign_pub, &d.kex_pub),
-    sign_pub: d.sign_pub.clone(),
-    kex_pub: d.kex_pub.clone(),
-  }
+  Dev { id: d.device_id.clone(), kind: d.kind.clone(), label: d.label.clone(), fp: fingerprint(&d.sign_pub, &d.kex_pub), sign_pub: d.sign_pub.clone(), kex_pub: d.kex_pub.clone() }
 }
 
 fn to_trusted(d: &Dev) -> Trusted {
@@ -538,24 +515,11 @@ fn recompute(c: &mut Core, dir: Option<&Directory>, uid: u64, now: u64, from_bas
   if !from_base {
     pins.extend(c.st.trusted.iter().map(to_trusted));
   }
-  let mut entries: Vec<DirEntry> = dir_devices
-    .iter()
-    .map(|d| DirEntry { device_id: d.device_id.clone(), sign_pub_b64: d.sign_pub.clone(), kex_pub_b64: d.kex_pub.clone() })
-    .collect();
-  entries.extend(
-    c.st.trusted.iter().chain(c.st.base.iter()).map(|d| DirEntry { device_id: d.id.clone(), sign_pub_b64: d.sign_pub.clone(), kex_pub_b64: d.kex_pub.clone() }),
-  );
-  let assumed: BTreeSet<String> =
-    if from_base { c.st.base.iter().map(|d| kind_key(&d.id, &d.fp)).filter(|k| !c.st.kinds.contains_key(k)).collect() } else { BTreeSet::new() };
+  let mut entries: Vec<DirEntry> = dir_devices.iter().map(|d| DirEntry { device_id: d.device_id.clone(), sign_pub_b64: d.sign_pub.clone(), kex_pub_b64: d.kex_pub.clone() }).collect();
+  entries.extend(c.st.trusted.iter().chain(c.st.base.iter()).map(|d| DirEntry { device_id: d.id.clone(), sign_pub_b64: d.sign_pub.clone(), kex_pub_b64: d.kex_pub.clone() }));
+  let assumed: BTreeSet<String> = if from_base { c.st.base.iter().map(|d| kind_key(&d.id, &d.fp)).filter(|k| !c.st.kinds.contains_key(k)).collect() } else { BTreeSet::new() };
   let own = own_key(c);
-  let mut set = trusted_set_by_kind(
-    uid,
-    &pins,
-    &c.st.revoked,
-    &intros,
-    &entries,
-    Some(&KindCtx { known: &c.st.kinds, own: own.as_deref(), assumed: &assumed, max_passes: c.pass_cap }),
-  );
+  let mut set = trusted_set_by_kind(uid, &pins, &c.st.revoked, &intros, &entries, Some(&KindCtx { known: &c.st.kinds, own: own.as_deref(), assumed: &assumed, max_passes: c.pass_cap }));
   if from_base {
     let before: BTreeSet<String> = c.st.trusted.iter().map(|d| kind_key(&d.id, &d.fp)).collect();
     set = restrict_to_before(set, &before, &c.st.kinds);
@@ -591,20 +555,11 @@ fn recompute(c: &mut Core, dir: Option<&Directory>, uid: u64, now: u64, from_bas
       log::warn!("[chat-relay] directory keys of device {id} differ from the pinned ones");
     }
   }
-  c.st.intros = intros
-    .into_iter()
-    .filter(|i| parse_intro(i).is_ok_and(|p| out.iter().any(|t| t.id == p.parsed.target_id && t.fp == p.parsed.target_fp)))
-    .take(MAX_INTROS)
-    .collect();
+  c.st.intros = intros.into_iter().filter(|i| parse_intro(i).is_ok_and(|p| out.iter().any(|t| t.id == p.parsed.target_id && t.fp == p.parsed.target_fp))).take(MAX_INTROS).collect();
   c.st.trusted = out;
   let own_id = c.identity.as_ref().map(|i| i.device_id.clone());
-  let unknown: Vec<String> = c
-    .st
-    .trusted
-    .iter()
-    .filter(|d| Some(&d.id) != own_id.as_ref() && !c.st.base.iter().any(|b| b.id == d.id) && c.st.kind_of(&d.id, &d.fp).is_none())
-    .map(|d| d.id.clone())
-    .collect();
+  let unknown: Vec<String> =
+    c.st.trusted.iter().filter(|d| Some(&d.id) != own_id.as_ref() && !c.st.base.iter().any(|b| b.id == d.id) && c.st.kind_of(&d.id, &d.fp).is_none()).map(|d| d.id.clone()).collect();
   for id in unknown {
     record_alert_once(c, "kind_unknown", &id, now);
   }
@@ -694,14 +649,7 @@ fn migrate_kinds(c: &mut Core, own_kind: &str) {
 
 fn unknown_roots(c: &Core, except_fp: Option<&str>) -> Vec<String> {
   let own = c.identity.as_ref().map(|i| i.device_id.as_str());
-  c.st
-    .base
-    .iter()
-    .filter(|d| {
-      Some(d.id.as_str()) != own && Some(d.fp.as_str()) != except_fp && !c.st.revoked.contains(&d.fp) && c.st.kind_of(&d.id, &d.fp).is_none()
-    })
-    .map(|d| d.id.clone())
-    .collect()
+  c.st.base.iter().filter(|d| Some(d.id.as_str()) != own && Some(d.fp.as_str()) != except_fp && !c.st.revoked.contains(&d.fp) && c.st.kind_of(&d.id, &d.fp).is_none()).map(|d| d.id.clone()).collect()
 }
 
 fn stamp_pins(c: &mut Core, now: u64) {
@@ -769,12 +717,7 @@ fn apply_revoke(c: &mut Core, uid: u64, now: u64, target_id: &str, target_fp: &s
   if !c.st.revoked.iter().any(|f| f == target_fp) {
     c.st.revoked.push(target_fp.to_owned());
   }
-  let kind = c
-    .st
-    .kind_of(target_id, target_fp)
-    .map(str::to_owned)
-    .or_else(|| c.st.trusted.iter().find(|d| d.fp == target_fp).map(|d| d.kind.clone()))
-    .unwrap_or_default();
+  let kind = c.st.kind_of(target_id, target_fp).map(str::to_owned).or_else(|| c.st.trusted.iter().find(|d| d.fp == target_fp).map(|d| d.kind.clone())).unwrap_or_default();
   c.st.kinds.remove(&kind_key(target_id, target_fp));
   c.st.revoked_devs.push(Dev { id: target_id.to_owned(), kind, label: label.to_owned(), fp: target_fp.to_owned(), sign_pub: String::new(), kex_pub: String::new() });
   c.st.pending_revokes.retain(|p| p.target_fp != target_fp);
@@ -859,6 +802,7 @@ pub struct RelayEngine<T: Transport, K: KeyStore> {
   next_gen: AtomicU64,
   send_budget: Duration,
   presence: Option<Arc<Presence>>,
+  poll_wake: Arc<(Mutex<usize>, std::sync::Condvar)>,
   #[cfg(test)]
   drops: Mutex<Vec<&'static str>>,
   #[cfg(test)]
@@ -927,6 +871,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       next_gen: AtomicU64::new(0),
       send_budget: SEND_BUDGET,
       presence: None,
+      poll_wake: Arc::new((Mutex::new(0), std::sync::Condvar::new())),
       #[cfg(test)]
       drops: Mutex::default(),
       #[cfg(test)]
@@ -1023,9 +968,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     if !force && trust == c.written_trust && !rooms_dirty && now.abs_diff(c.last_write) < WRITE_EVERY_MS {
       return Ok(None);
     }
-    let log = if log_dirty { Some((log_rev, trimmed_log(&mut c.log, self.k.log_cap())?)) } else {
-      None
-    };
+    let log = if log_dirty { Some((log_rev, trimmed_log(&mut c.log, self.k.log_cap())?)) } else { None };
     let gen = self.next_gen.fetch_add(1, Ordering::SeqCst) + 1;
     Ok(Some(Snapshot { gen, log, state: state_changed.then_some(st), cursor: c.st.cursor, trust, rooms_rev: c.rooms_persist_rev, at: now }))
   }
@@ -1114,14 +1057,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     let keys = DeviceKeys::generate().map_err(err)?;
     let req = api::register_device(&self.kind, &self.cfg.label, &keys.sign_pub_b64(), &keys.kex_pub_b64(), None).map_err(err)?;
     let reg = api::parse_registered(&self.t.call(&req, None)?).map_err(err)?;
-    let me = Dev {
-      id: reg.device_id.clone(),
-      kind: self.kind.clone(),
-      label: self.cfg.label.clone(),
-      fp: keys.fingerprint(),
-      sign_pub: keys.sign_pub_b64(),
-      kex_pub: keys.kex_pub_b64(),
-    };
+    let me = Dev { id: reg.device_id.clone(), kind: self.kind.clone(), label: self.cfg.label.clone(), fp: keys.fingerprint(), sign_pub: keys.sign_pub_b64(), kex_pub: keys.kex_pub_b64() };
     let identity = Identity { device_id: reg.device_id, token: reg.device_token, sign_secret: b64(keys.sign_secret()), kex_secret: b64(keys.kex_secret()) };
     self.k.save(Slot::Identity, &serde_json::to_string(&identity).map_err(err)?)?;
     let mut g = self.lock();
@@ -1464,11 +1400,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     if already(c) {
       return Err("this device already has trusted devices".into());
     }
-    let p = dir
-      .devices
-      .iter()
-      .find(|d| d.device_id == code.device_id && fingerprint(&d.sign_pub, &d.kex_pub) == code.fp)
-      .ok_or_else(|| "the device of the join code was not found".to_owned())?;
+    let p = dir.devices.iter().find(|d| d.device_id == code.device_id && fingerprint(&d.sign_pub, &d.kex_pub) == code.fp).ok_or_else(|| "the device of the join code was not found".to_owned())?;
     if code.kind.as_deref().is_some_and(|k| k != p.kind) {
       return Err("the join code does not match the device".into());
     }
@@ -1528,10 +1460,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     };
     let trusted: Vec<Trusted> = c.st.trusted.iter().map(to_trusted).collect();
     let opened = open_message_checked(keys, self.cfg.user_id, &id.device_id, &m.from, &m.msg_id, &m.body, now, &trusted, |from| {
-      join_open
-        .then(|| dir.devices.iter().find(|d| d.device_id == from))
-        .flatten()
-        .map(|d| Peer { device_id: &d.device_id, sign_pub_b64: &d.sign_pub, kex_pub_b64: &d.kex_pub })
+      join_open.then(|| dir.devices.iter().find(|d| d.device_id == from)).flatten().map(|d| Peer { device_id: &d.device_id, sign_pub_b64: &d.sign_pub, kex_pub_b64: &d.kex_pub })
     });
     match opened {
       Ok(o) if c.st.seen.iter().any(|s| s.from == o.from && s.id == o.id) => match o.trusted {
@@ -1636,11 +1565,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     let sender_trusted = c.st.trusted.iter().any(|d| d.id == opened.from);
     let mut stored = None;
     match opened.kind.as_str() {
-      "secret_cap"
-        if opened.trusted
-          && c.st.trusted.iter().any(|d| d.id == opened.from && d.fp == opened.from_fp)
-          && c.st.joined =>
-      {
+      "secret_cap" if opened.trusted && c.st.trusted.iter().any(|d| d.id == opened.from && d.fp == opened.from_fp) && c.st.joined => {
         if c.st.kind_of(&opened.from, &opened.from_fp) != Some("runner") || !valid_cap_id(&opened.id) {
           c.drop_reason = Some("secret capability sender is not a runner");
           return None;
@@ -1656,6 +1581,36 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         if let Err(reason) = queue_secret_cap(&mut c.pending_secret_caps, own_fp, cap, opened.from.clone(), opened.from_fp.clone()) {
           c.drop_reason = Some(reason);
           return None;
+        }
+      }
+      "artifact_res"
+        if opened.trusted && c.st.trusted.iter().any(|d| d.id == opened.from && d.fp == opened.from_fp) && !c.st.pending_revokes.iter().any(|p| p.target_fp == opened.from_fp) && c.st.joined =>
+      {
+        if opened.sent_at.saturating_add(SEEN_TTL_MS) < now || c.st.seen_floor.get(&opened.from).is_some_and(|f| opened.sent_at <= *f) {
+          c.drop_reason = Some("replayed or too old");
+          return None;
+        }
+        if c.st.kind_of(&opened.from, &opened.from_fp) != Some("runner") || !opened.id.starts_with("v_") || !tmgr_ipc::artifacts::fits_relay_payload_budget(&opened.payload) {
+          c.drop_reason = Some("invalid artifact response");
+          return None;
+        }
+        let Ok(res) = serde_json::from_value::<tmgr_ipc::artifacts::ArtifactRpcRes>(opened.payload.clone()) else {
+          c.drop_reason = Some("malformed artifact response");
+          return None;
+        };
+        if res.validate().is_err() {
+          c.drop_reason = Some("invalid artifact response");
+          return None;
+        }
+        if let Some(pending) = c.pending_artifact_reqs.get(&res.req_id) {
+          if pending.runner_id == opened.from && pending.runner_fp == opened.from_fp {
+            if let Some(entry) = c.pending_artifact_reqs.remove(&res.req_id) {
+              let _ = entry.tx.try_send(res);
+            }
+          } else {
+            c.drop_reason = Some("artifact response from unexpected runner");
+            return None;
+          }
         }
       }
       "chat" if sender_trusted && c.st.joined => {
@@ -1695,21 +1650,14 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
           c.drop_reason = Some("receipt from a device that is not a runner");
           return None;
         }
-        let receipt = serde_json::from_value::<Receipt>(opened.payload.clone())
-          .ok()
-          .filter(|r| valid_chat_id(&r.id) && r.reason.as_ref().is_none_or(|x| x.chars().count() <= MAX_RECEIPT_REASON));
+        let receipt = serde_json::from_value::<Receipt>(opened.payload.clone()).ok().filter(|r| valid_chat_id(&r.id) && r.reason.as_ref().is_none_or(|x| x.chars().count() <= MAX_RECEIPT_REASON));
         let Some(receipt) = receipt else {
           c.drop_reason = Some("malformed receipt");
           return None;
         };
         let own_id = c.identity.as_ref().map(|i| i.device_id.as_str()).unwrap_or_default();
         c.st.drop_untrusted_bindings();
-        let machine = c
-          .log
-          .iter()
-          .find(|x| x.from == own_id && x.msg.id == receipt.id)
-          .map(|x| &x.msg.room.machine)
-          .or_else(|| c.sending.get(&receipt.id));
+        let machine = c.log.iter().find(|x| x.from == own_id && x.msg.id == receipt.id).map(|x| &x.msg.room.machine).or_else(|| c.sending.get(&receipt.id));
         let Some(machine) = machine else {
           c.drop_reason = Some("receipt for a message this device did not send");
           return None;
@@ -1760,10 +1708,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
           } else {
             c.pending_activity_snapshots.remove(machine);
             for room in tracked.drain(..).filter(|room| !seen_rooms.iter().any(|r| r == room)) {
-              push_activity(
-                &mut c.activities,
-                ChatActivity { v: 1, room, state: ActivityState::Idle, current: None, used: vec![], calls: vec![] },
-              );
+              push_activity(&mut c.activities, ChatActivity { v: 1, room, state: ActivityState::Idle, current: None, used: vec![], calls: vec![] });
             }
             seen_rooms.clear();
           }
@@ -1777,10 +1722,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
             c.pending_activity_snapshots.insert(machine.to_owned(), seen_rooms);
           } else {
             for room in tracked.drain(..).filter(|room| !seen_rooms.iter().any(|r| r == room)) {
-              push_activity(
-                &mut c.activities,
-                ChatActivity { v: 1, room, state: ActivityState::Idle, current: None, used: vec![], calls: vec![] },
-              );
+              push_activity(&mut c.activities, ChatActivity { v: 1, room, state: ActivityState::Idle, current: None, used: vec![], calls: vec![] });
             }
           }
         }
@@ -1877,7 +1819,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         let json = json!({ "v": 1, "statement": statement, "sig": sig }).to_string();
         ingest_revoke(c, self.cfg.user_id, now, &json, None, &mut BTreeMap::new());
       }
-      "chat" | "receipt" | "secret_cap" => {
+      "chat" | "receipt" | "secret_cap" | "artifact_res" => {
         c.drop_reason = Some(if sender_trusted { "this device has not joined" } else { "sender is not a trusted member" });
         return None;
       }
@@ -1981,7 +1923,9 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       let (_, keys) = Self::own(c)?;
       let signed = match &presence {
         Some(p) => sign_answer(stored, answer, confirmed, &user_id, &keys.fingerprint(), now, PermitKey::Presence, |m| p.sign_unlocked(m))?,
-        None => sign_answer(stored, answer, confirmed, &user_id, &keys.fingerprint(), now, PermitKey::Chat, |m| tmgr_phone::sign(keys.sign_secret(), m).map_err(|_| "Could not sign the answer".to_owned()))?,
+        None => {
+          sign_answer(stored, answer, confirmed, &user_id, &keys.fingerprint(), now, PermitKey::Chat, |m| tmgr_phone::sign(keys.sign_secret(), m).map_err(|_| "Could not sign the answer".to_owned()))?
+        }
       };
       serde_json::to_value(&signed).map_err(err)
     })
@@ -2004,7 +1948,9 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     let statement = {
       let g = self.lock();
       let (id, keys) = Self::own(&g)?;
-      SpawnStatement { purpose: KeyPurpose::Presence, user_id: self.cfg.user_id, device_fp: keys.fingerprint(), device_id: id.device_id.clone(), spawn_pub_b64: b64(&public), issued_at_ms: self.now() }.to_statement().map_err(err)?
+      SpawnStatement { purpose: KeyPurpose::Presence, user_id: self.cfg.user_id, device_fp: keys.fingerprint(), device_id: id.device_id.clone(), spawn_pub_b64: b64(&public), issued_at_ms: self.now() }
+        .to_statement()
+        .map_err(err)?
     };
     p.unlock(SETUP_REASON)?;
     let spawn_sig = p.sign_unlocked(&statement)?;
@@ -2151,7 +2097,13 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     self.send_to_poster(format!("poll:{card_id}"), UNKNOWN_POLL_MSG, target, |_| {})
   }
 
-  fn send_to_poster(&self, guard_key: String, unknown: &str, target: impl FnOnce(&mut Core) -> Result<(String, String, serde_json::Value), String>, on_sent: impl FnOnce(&mut Core)) -> Result<(), String> {
+  fn send_to_poster(
+    &self,
+    guard_key: String,
+    unknown: &str,
+    target: impl FnOnce(&mut Core) -> Result<(String, String, serde_json::Value), String>,
+    on_sent: impl FnOnce(&mut Core),
+  ) -> Result<(), String> {
     let deadline = Instant::now() + self.send_budget;
     let (msg_id, token, sealed) = {
       let mut g = self.lock();
@@ -2233,9 +2185,128 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       _ => {}
     }
   }
+
+  pub fn has_pending_artifact_reqs(&self) -> bool {
+    *self.poll_wake.0.lock().unwrap_or_else(|e| e.into_inner()) > 0
+  }
+
+  pub fn wait_for_poll_wakeup(&self, dur: Duration) {
+    let (lock, cv) = &*self.poll_wake;
+    let g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if *g > 0 {
+      drop(g);
+      std::thread::sleep(dur.min(Duration::from_millis(250)));
+      return;
+    }
+    let _ = cv.wait_timeout(g, dur);
+  }
+
+  pub fn artifact_rpc(&self, room: &RoomRef, op: tmgr_ipc::artifacts::ArtifactRpcOp, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let ipc_room = tmgr_ipc::chat::RoomRef {
+      kind: match room.kind {
+        RoomKind::Manager => tmgr_ipc::chat::RoomKind::Manager,
+        RoomKind::Session => tmgr_ipc::chat::RoomKind::Session,
+      },
+      machine: room.machine.clone(),
+      session: room.session.clone(),
+    };
+    ipc_room.validate()?;
+    let req_id = tmgr_ipc::artifacts::new_artifact_req_id();
+    let req = tmgr_ipc::artifacts::ArtifactRpcReq { v: tmgr_ipc::artifacts::ARTIFACT_V, req_id: req_id.clone(), room: ipc_room, op, args };
+    let payload = serde_json::to_value(&req).map_err(err)?;
+    if !tmgr_ipc::artifacts::fits_relay_payload_budget(&payload) {
+      return Err("artifact request exceeds relay size limit".into());
+    }
+
+    let (tx, rx) = std::sync::mpsc::sync_channel::<tmgr_ipc::artifacts::ArtifactRpcRes>(1);
+    let deadline = Instant::now() + self.send_budget;
+
+    struct PendingGuard<'a, T: Transport, K: KeyStore> {
+      engine: &'a RelayEngine<T, K>,
+      req_id: String,
+    }
+    impl<T: Transport, K: KeyStore> Drop for PendingGuard<'_, T, K> {
+      fn drop(&mut self) {
+        self.engine.lock().pending_artifact_reqs.remove(&self.req_id);
+        let (lock, _) = &*self.engine.poll_wake;
+        let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *count = count.saturating_sub(1);
+      }
+    }
+
+    let (msg_id, token, sealed, _guard) = {
+      let mut g = self.lock();
+      let c = &mut *g;
+      if !c.st.joined {
+        return Err("this device is not a trusted member of the chat yet".into());
+      }
+      if c.pending_artifact_reqs.len() >= 32 {
+        return Err("too many artifact requests in flight".into());
+      }
+      let runner_id = c.st.bindings.get(&room.machine).cloned().ok_or_else(|| "remote runner is not connected".to_owned())?;
+      let runner = c
+        .st
+        .trusted
+        .iter()
+        .find(|d| d.id == runner_id && !c.st.revoked.contains(&d.fp) && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp) && c.st.kind_of(&d.id, &d.fp) == Some("runner"))
+        .cloned()
+        .ok_or_else(|| "remote runner is not trusted".to_owned())?;
+      let supported = c.st.rooms.get(&room.machine).is_some_and(|stored| stored.from == runner.id && stored.index.artifacts);
+      if !supported {
+        return Err("Remote runner does not support artifacts yet. Update the runner on that machine.".into());
+      }
+      let msg_id = random_msg_id(tmgr_ipc::artifacts::RELAY_REQ_KIND).map_err(err)?;
+      let sealed = self.seal_items(c, tmgr_ipc::artifacts::RELAY_REQ_KIND, &msg_id, &payload, std::slice::from_ref(&runner))?;
+      let token = Self::token_of(c)?;
+      c.pending_artifact_reqs.insert(req_id.clone(), PendingArtifactReq { runner_id: runner.id, runner_fp: runner.fp, tx });
+      {
+        let (lock, cv) = &*self.poll_wake;
+        let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *count += 1;
+        cv.notify_all();
+      }
+      (msg_id, token, sealed, PendingGuard { engine: self, req_id: req_id.clone() })
+    };
+
+    let posted = self.post_phase(Some(&token), &msg_id, false, &sealed, Some(deadline));
+    {
+      let mut g = self.lock();
+      let c = &mut *g;
+      if !Self::is_identity(c, &token) {
+        return Err("the chat identity changed while sending".into());
+      }
+      Self::settle(c, &sealed.items, &posted.done);
+    }
+    posted.outcome?;
+
+    let res = rx.recv_timeout(Duration::from_secs(15)).map_err(|_| "Timed out waiting for remote runner artifact response".to_owned())?;
+    if res.ok {
+      res.result.ok_or_else(|| "empty artifact response".to_owned())
+    } else {
+      let e = res.error.ok_or_else(|| "artifact request failed".to_owned())?;
+      let prefix = match e.code {
+        tmgr_ipc::artifacts::ArtifactRpcErrorCode::Conflict => "conflict: ",
+        tmgr_ipc::artifacts::ArtifactRpcErrorCode::NotFound => "not_found: ",
+        tmgr_ipc::artifacts::ArtifactRpcErrorCode::Limit => "limit: ",
+        tmgr_ipc::artifacts::ArtifactRpcErrorCode::Forbidden => "forbidden: ",
+        tmgr_ipc::artifacts::ArtifactRpcErrorCode::Invalid => "invalid_params: ",
+        tmgr_ipc::artifacts::ArtifactRpcErrorCode::Internal => "",
+      };
+      Err(format!("{prefix}{}", e.message))
+    }
+  }
 }
 
 impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
+  fn artifact_rpc(&self, room: &RoomRef, op: tmgr_ipc::artifacts::ArtifactRpcOp, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    RelayEngine::artifact_rpc(self, room, op, args)
+  }
+  fn has_pending_artifact_reqs(&self) -> bool {
+    RelayEngine::has_pending_artifact_reqs(self)
+  }
+  fn wait_for_poll_wakeup(&self, dur: Duration) {
+    RelayEngine::wait_for_poll_wakeup(self, dur)
+  }
   fn answer_poll(&self, card_id: &str, picks: &[PollPick]) -> Result<(), String> {
     RelayEngine::answer_poll(self, card_id, picks)
   }
@@ -2263,7 +2334,24 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         (RoomKind::Session, Some(s)) => s.to_owned(),
         _ => "Manager".to_owned(),
       };
-      rooms.push(RoomInfo { room: m.room.clone(), title, agent: None, state: None, context_pct: None, context_tokens: None, model: None, effort: None, effort_options: None, last, local: false, unrestricted: false, mention: None, terminal_draft: None, questions: Vec::new() });
+      rooms.push(RoomInfo {
+        room: m.room.clone(),
+        title,
+        agent: None,
+        state: None,
+        context_pct: None,
+        context_tokens: None,
+        model: None,
+        effort: None,
+        effort_options: None,
+        last,
+        local: false,
+        unrestricted: false,
+        mention: None,
+        terminal_draft: None,
+        questions: Vec::new(),
+        artifact_count: None,
+      });
     }
     let mut index_ts: Vec<(RoomRef, u64)> = Vec::new();
     for ir in self.live_indexes(&g).into_iter().flat_map(|r| r.index.rooms.iter()).filter(|ir| self.owns(&ir.room)) {
@@ -2282,6 +2370,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           r.effort_options = ir.effort_options.clone();
           r.terminal_draft = ir.terminal_draft.clone();
           r.questions = ir.questions.clone();
+          r.artifact_count = ir.artifact_count;
         }
         None => rooms.push(RoomInfo {
           room: ir.room.clone(),
@@ -2299,6 +2388,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           mention: None,
           terminal_draft: ir.terminal_draft.clone(),
           questions: ir.questions.clone(),
+          artifact_count: ir.artifact_count,
         }),
       }
     }
@@ -2330,13 +2420,8 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
     }
     let limit = params.limit.unwrap_or(50).min(MAX_HISTORY) as usize;
     let g = self.lock();
-    let mut hits: Vec<ChatMessage> = g
-      .log
-      .iter()
-      .filter(|e| params.room.as_ref().is_none_or(|r| r == &e.msg.room))
-      .filter(|e| e.msg.body_md.to_lowercase().contains(&needle))
-      .map(|e| Self::stamped(&g, e))
-      .collect();
+    let mut hits: Vec<ChatMessage> =
+      g.log.iter().filter(|e| params.room.as_ref().is_none_or(|r| r == &e.msg.room)).filter(|e| e.msg.body_md.to_lowercase().contains(&needle)).map(|e| Self::stamped(&g, e)).collect();
     hits.sort_by_key(|m| std::cmp::Reverse(m.ts_ms));
     hits.truncate(limit);
     Ok(hits)
@@ -2364,7 +2449,9 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
       }
       if !params.attachments.is_empty() {
         let runner = Self::blob_runner(c, &params.room.machine)?;
-        let held = |a: &Attachment| c.uploaded.iter().any(|u| u.me == own_id && u.runner == runner.id && u.runner_fp == runner.fp && u.machine == params.room.machine && u.sha256 == a.sha256 && u.size == a.size);
+        let held = |a: &Attachment| {
+          c.uploaded.iter().any(|u| u.me == own_id && u.runner == runner.id && u.runner_fp == runner.fp && u.machine == params.room.machine && u.sha256 == a.sha256 && u.size == a.size)
+        };
         if !params.attachments.iter().all(held) {
           return Err(NOT_UPLOADED_MSG.into());
         }
@@ -2415,6 +2502,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         mention: None,
         poll: None,
         secret_drop: None,
+        artifact: None,
       };
       validate_chat(&msg)?;
       let payload = serde_json::to_value(&msg).map_err(err)?;
@@ -2474,13 +2562,18 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
   fn trust_state(&self) -> Result<TrustState, String> {
     let g = self.lock();
     let own_id = g.identity.as_ref().map(|i| i.device_id.as_str());
-    let dev = |d: &Dev, state| TrustDevice { id: d.id.clone(), kind: g.st.kind_of(&d.id, &d.fp).unwrap_or(&d.kind).to_owned(), label: d.label.clone(), fp: d.fp.clone(), state, is_self: Some(d.id.as_str()) == own_id,
+    let dev = |d: &Dev, state| TrustDevice {
+      id: d.id.clone(),
+      kind: g.st.kind_of(&d.id, &d.fp).unwrap_or(&d.kind).to_owned(),
+      label: d.label.clone(),
+      fp: d.fp.clone(),
+      state,
+      is_self: Some(d.id.as_str()) == own_id,
       kind_verified: g.st.kind_of(&d.id, &d.fp).is_some(),
       can_confirm_kind: g.st.kind_of(&d.id, &d.fp).is_none() && g.st.legacy_unknown.contains(&kind_key(&d.id, &d.fp)),
     };
     let joined = g.st.joined;
-    let mut devices: Vec<TrustDevice> =
-      g.st.trusted.iter().map(|d| dev(d, if joined || Some(d.id.as_str()) == own_id { DeviceState::Trusted } else { DeviceState::Pending })).collect();
+    let mut devices: Vec<TrustDevice> = g.st.trusted.iter().map(|d| dev(d, if joined || Some(d.id.as_str()) == own_id { DeviceState::Trusted } else { DeviceState::Pending })).collect();
     devices.extend(g.st.revoked_devs.iter().map(|d| dev(d, DeviceState::Revoked)));
     Ok(TrustState {
       registered: g.identity.is_some(),
@@ -2851,11 +2944,8 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     open(&g)?;
     let c = &mut *g;
     let dir = Self::adopt_dir(c, &raw, gen)?;
-    let entry = dir
-      .devices
-      .iter()
-      .find(|d| d.device_id == rec.device_id && fingerprint(&d.sign_pub, &d.kex_pub) == rec.fp)
-      .ok_or_else(|| "the device keys changed, ask it to join again".to_owned())?;
+    let entry =
+      dir.devices.iter().find(|d| d.device_id == rec.device_id && fingerprint(&d.sign_pub, &d.kex_pub) == rec.fp).ok_or_else(|| "the device keys changed, ask it to join again".to_owned())?;
     let mut dev = dev_from(entry);
     dev.kind = rec.kind.clone();
     let blocked = gate_blocked(c, self.cfg.user_id);
@@ -2965,14 +3055,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     let now = self.now();
     let exp_ms = match c.st.join_code.as_ref().filter(|j| now < j.exp_ms) {
       Some(j) => j.exp_ms,
-      None => c
-        .st
-        .pending_joins
-        .iter()
-        .find(|j| j.device_id == device_id)
-        .map(|j| j.requested_at_ms + JOIN_TTL_MS)
-        .filter(|exp| now < *exp)
-        .ok_or_else(|| "the join code is not open".to_owned())?,
+      None => c.st.pending_joins.iter().find(|j| j.device_id == device_id).map(|j| j.requested_at_ms + JOIN_TTL_MS).filter(|exp| now < *exp).ok_or_else(|| "the join code is not open".to_owned())?,
     };
     c.st.expected = Some(ExpectedJoin { device_id: device_id.to_owned(), fp: fp.to_owned(), exp_ms });
     c.auto_join_error = None;
@@ -3030,16 +3113,8 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       vec![]
     };
     let desired_ids: BTreeSet<&str> = desired.iter().map(|d| d.id.as_str()).collect();
-    let stale: Vec<Dev> = g
-      .activity_leases
-      .keys()
-      .filter(|id| !desired_ids.contains(id.as_str()))
-      .filter_map(|id| g.st.trusted.iter().find(|d| &d.id == id).cloned())
-      .collect();
-    let renew: Vec<Dev> = desired
-      .into_iter()
-      .filter(|d| g.activity_leases.get(&d.id).is_none_or(|at| now.saturating_sub(*at) >= ACTIVITY_KEEPALIVE_MS))
-      .collect();
+    let stale: Vec<Dev> = g.activity_leases.keys().filter(|id| !desired_ids.contains(id.as_str())).filter_map(|id| g.st.trusted.iter().find(|d| &d.id == id).cloned()).collect();
+    let renew: Vec<Dev> = desired.into_iter().filter(|d| g.activity_leases.get(&d.id).is_none_or(|at| now.saturating_sub(*at) >= ACTIVITY_KEEPALIVE_MS)).collect();
     let live_runners: BTreeSet<String> = self.live_indexes(&g).into_iter().map(|r| r.from.clone()).collect();
     let mut missing_runners: Vec<Dev> = g
       .st
@@ -3097,13 +3172,8 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     }
     let trusted_ids: BTreeSet<String> = g.st.trusted.iter().map(|d| d.id.clone()).collect();
     g.activity_leases.retain(|id, _| trusted_ids.contains(id));
-    let eligible_runners: BTreeSet<String> = g
-      .st
-      .trusted
-      .iter()
-      .filter(|d| !g.st.revoked.contains(&d.fp) && g.st.kind_of(&d.id, &d.fp) == Some("runner") && !g.st.superseded(&d.id))
-      .map(|d| d.id.clone())
-      .collect();
+    let eligible_runners: BTreeSet<String> =
+      g.st.trusted.iter().filter(|d| !g.st.revoked.contains(&d.fp) && g.st.kind_of(&d.id, &d.fp) == Some("runner") && !g.st.superseded(&d.id)).map(|d| d.id.clone()).collect();
     g.rooms_req_at.retain(|id, _| eligible_runners.contains(id));
     first_error.map_or(Ok(()), Err)
   }

@@ -61,14 +61,7 @@ impl ActivityCache {
     let mut cleared = Vec::new();
     entries.retain(|entry| {
       if entry.remote == remote {
-        cleared.push(ChatActivity {
-          v: 1,
-          room: entry.event.room.clone(),
-          state: ActivityState::Idle,
-          current: None,
-          used: Vec::new(),
-          calls: Vec::new(),
-        });
+        cleared.push(ChatActivity { v: 1, room: entry.event.room.clone(), state: ActivityState::Idle, current: None, used: Vec::new(), calls: Vec::new() });
         false
       } else {
         true
@@ -110,7 +103,9 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 }
 
 fn focus_existing<R: Runtime>(app: &AppHandle<R>) -> bool {
-  let Some(window) = app.get_webview_window(LABEL) else { return false };
+  let Some(window) = app.get_webview_window(LABEL) else {
+    return false;
+  };
   let _ = window.unminimize();
   let _ = window.show();
   let _ = window.set_focus();
@@ -124,16 +119,9 @@ pub(crate) fn is_manager_url(url: &Url, dev: Option<&Url>) -> bool {
     return false;
   }
   let is_dev = dev.is_some_and(|d| {
-    d.scheme() == "http"
-      && matches!(d.host_str(), Some("localhost") | Some("127.0.0.1"))
-      && d.port().is_some()
-      && (d.scheme(), d.host_str(), d.port()) == (url.scheme(), url.host_str(), url.port())
+    d.scheme() == "http" && matches!(d.host_str(), Some("localhost") | Some("127.0.0.1")) && d.port().is_some() && (d.scheme(), d.host_str(), d.port()) == (url.scheme(), url.host_str(), url.port())
   });
-  is_dev
-    || matches!(
-      (url.scheme(), url.host_str(), url.port()),
-      ("tauri", Some("localhost"), None) | ("http" | "https", Some("tauri.localhost"), None)
-    )
+  is_dev || matches!((url.scheme(), url.host_str(), url.port()), ("tauri", Some("localhost"), None) | ("http" | "https", Some("tauri.localhost"), None))
 }
 
 pub(crate) fn validate_external_url(raw: &str) -> Result<Url, String> {
@@ -150,11 +138,7 @@ pub(crate) fn validate_external_url(raw: &str) -> Result<Url, String> {
 }
 
 #[tauri::command]
-pub async fn manager_open_external_url<R: Runtime>(
-  window: tauri::WebviewWindow<R>,
-  app: AppHandle<R>,
-  url: String,
-) -> Result<(), String> {
+pub async fn manager_open_external_url<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, url: String) -> Result<(), String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -495,6 +479,83 @@ pub async fn manager_dismiss_all_questions<R: Runtime>(window: tauri::WebviewWin
 }
 
 #[tauri::command]
+pub async fn manager_artifact_list<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: RoomRef) -> Result<Vec<tmgr_ipc::artifacts::ArtifactSummary>, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  blocking(move || backend.artifact_list(&room)).await
+}
+
+#[tauri::command]
+pub async fn manager_artifact_read<R: Runtime>(
+  window: tauri::WebviewWindow<R>,
+  app: AppHandle<R>,
+  room: RoomRef,
+  name: String,
+  version: Option<u32>,
+) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  blocking(move || backend.artifact_read(&room, &name, version)).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn manager_artifact_write<R: Runtime>(
+  window: tauri::WebviewWindow<R>,
+  app: AppHandle<R>,
+  room: RoomRef,
+  name: String,
+  content: String,
+  mime: Option<String>,
+  summary: Option<String>,
+  expected_version: Option<u32>,
+) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  let res = blocking(move || backend.artifact_write(&room, &name, &content, mime.as_deref(), summary.as_deref(), expected_version)).await;
+  if res.is_ok() {
+    let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  }
+  res
+}
+
+#[tauri::command]
+pub async fn manager_artifact_versions<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: RoomRef, name: String) -> Result<tmgr_ipc::artifacts::ArtifactVersionsResult, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  blocking(move || backend.artifact_versions(&room, &name)).await
+}
+
+#[tauri::command]
+pub async fn manager_artifact_rollback<R: Runtime>(
+  window: tauri::WebviewWindow<R>,
+  app: AppHandle<R>,
+  room: RoomRef,
+  name: String,
+  target_version: u32,
+  expected_version: Option<u32>,
+  summary: Option<String>,
+) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  let res = blocking(move || backend.artifact_rollback(&room, &name, target_version, expected_version, summary.as_deref())).await;
+  if res.is_ok() {
+    let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  }
+  res
+}
+
+#[tauri::command]
 pub async fn manager_agent_models<R: Runtime>(app: AppHandle<R>, agent: String) -> Result<Vec<agent_models::ModelChoice>, String> {
   let home = app.path().home_dir().ok();
   blocking(move || agent_models::load(&agent, home.as_deref())).await
@@ -564,7 +625,13 @@ pub async fn manager_permit_answer<R: Runtime>(window: tauri::WebviewWindow<R>, 
 }
 
 #[tauri::command]
-pub async fn manager_poll_answer<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: backend::RoomRef, card_id: String, answers: Vec<tmgr_ipc::chat::PollPick>) -> Result<(), String> {
+pub async fn manager_poll_answer<R: Runtime>(
+  window: tauri::WebviewWindow<R>,
+  app: AppHandle<R>,
+  room: backend::RoomRef,
+  card_id: String,
+  answers: Vec<tmgr_ipc::chat::PollPick>,
+) -> Result<(), String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -1168,12 +1235,7 @@ pub async fn manager_remote_policy<R: Runtime>(window: tauri::WebviewWindow<R>, 
 }
 
 #[tauri::command]
-pub async fn manager_remote_policy_set<R: Runtime>(
-  window: tauri::WebviewWindow<R>,
-  app: AppHandle<R>,
-  leader: String,
-  ask: bool,
-) -> Result<tmgr_ipc::api::RemotePolicyInfo, String> {
+pub async fn manager_remote_policy_set<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, leader: String, ask: bool) -> Result<tmgr_ipc::api::RemotePolicyInfo, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -1216,7 +1278,8 @@ mod tests {
       {"room":{"kind":"manager","machine":"mx_local"},"title":"Manager","local":true},
       {"room":{"kind":"session","machine":"mx_local","session":"s_abcdefghij"},"title":"Local","local":true},
       {"room":{"kind":"session","machine":"mx_remote","session":"s_klmnopqrst"},"title":"Remote","local":true}
-    ])).unwrap();
+    ]))
+    .unwrap();
     let local: RoomRef = serde_json::from_value(serde_json::json!({"kind":"session","machine":"mx_local","session":"s_abcdefghij"})).unwrap();
     let remote: RoomRef = serde_json::from_value(serde_json::json!({"kind":"session","machine":"mx_remote","session":"s_klmnopqrst"})).unwrap();
     assert!(local_switch_room(&rooms, &local));
@@ -1313,11 +1376,7 @@ mod tests {
   #[test]
   fn manager_window_stays_on_its_own_page() {
     let dev = tauri::Url::parse("http://localhost:5173").unwrap();
-    for ok in [
-      "tauri://localhost/manager.html",
-      "http://tauri.localhost/manager.html",
-      "https://tauri.localhost/manager.html",
-    ] {
+    for ok in ["tauri://localhost/manager.html", "http://tauri.localhost/manager.html", "https://tauri.localhost/manager.html"] {
       assert!(super::is_manager_url(&tauri::Url::parse(ok).unwrap(), None), "{ok}");
     }
     let dev_page = tauri::Url::parse("http://localhost:5173/manager.html").unwrap();
@@ -1343,13 +1402,7 @@ mod tests {
 
   #[test]
   fn external_url_allowlist_accepts_only_http_https_and_mailto() {
-    for ok in [
-      "https://example.com/a?b=1#c",
-      "http://localhost:3000/dashboard",
-      "https://tmgr.dev/tmgrdev/tasks/11541",
-      "mailto:team@tmgr.dev",
-      "mailto:?subject=Hello",
-    ] {
+    for ok in ["https://example.com/a?b=1#c", "http://localhost:3000/dashboard", "https://tmgr.dev/tmgrdev/tasks/11541", "mailto:team@tmgr.dev", "mailto:?subject=Hello"] {
       assert!(super::validate_external_url(ok).is_ok(), "{ok}");
     }
     for bad in [

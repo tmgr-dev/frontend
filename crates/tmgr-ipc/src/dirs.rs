@@ -81,6 +81,10 @@ pub fn questions_dir(runner_dir: &Path) -> PathBuf {
     persistent_dir(runner_dir, "questions")
 }
 
+pub fn artifacts_dir(runner_dir: &Path) -> PathBuf {
+    persistent_dir(runner_dir, "artifacts")
+}
+
 pub const QUESTIONS_LOCK: &str = "scan.lock";
 
 /// `Ok(false)`: a scan holds the lock for longer than `wait`, nothing was removed.

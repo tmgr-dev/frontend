@@ -129,6 +129,8 @@ pub fn msg_id_from(kind: &str, random: &[u8; 16]) -> Result<String> {
         "activity" => "t",
         "activity_on" => "u",
         "secret_cap" => "z",
+        "artifact_req" => "q",
+        "artifact_res" => "v",
         _ => return Err(Error::UnexpectedKind),
     };
     Ok(format!("{prefix}_{}", hex(random)))
@@ -940,6 +942,8 @@ mod tests {
             ("activity", "t"),
             ("activity_on", "u"),
             ("secret_cap", "z"),
+            ("artifact_req", "q"),
+            ("artifact_res", "v"),
         ] {
             assert_eq!(msg_id_from(kind, &r).unwrap(), format!("{p}_{hexs}"));
             let id = random_msg_id(kind).unwrap();

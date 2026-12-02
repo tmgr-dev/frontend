@@ -3,15 +3,15 @@
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
+use super::super::presence::Presence;
 use super::auth::{AuthCell, BoundLogin, RelayAuth};
 use super::engine::{retry_after_secs, EngineConfig, RelayEngine};
 use super::http::{HttpTransport, LoginToken};
 use super::port::{NoRelay, Receipt, RelayPort, TrustState};
 use super::ports::{KeyStore, KeychainStore};
 use super::vault::FileVault;
-use super::super::presence::Presence;
-use tmgr_ipc::chat::ChatActivity;
 use crate::manager::backend::{ChatMessage, HistoryParams, RoomInfo, RoomRef, SearchParams, SendParams};
+use tmgr_ipc::chat::ChatActivity;
 
 const LABEL: &str = "Desktop";
 const CADENCE: Duration = Duration::from_secs(5);
@@ -65,14 +65,7 @@ pub struct SwitchRelay {
 
 impl SwitchRelay {
   pub fn new(enabled: bool, build: Builder, machine: MachineSource) -> Self {
-    Self {
-      enabled,
-      auth: Arc::new(AuthCell::default()),
-      slot: RwLock::new(Slot { relay: Arc::new(NoRelay), built_for: None, machine_known: false }),
-      gate: Mutex::new(false),
-      build,
-      machine,
-    }
+    Self { enabled, auth: Arc::new(AuthCell::default()), slot: RwLock::new(Slot { relay: Arc::new(NoRelay), built_for: None, machine_known: false }), gate: Mutex::new(false), build, machine }
   }
 
   pub fn enabled(&self) -> bool {
@@ -256,6 +249,15 @@ impl RelayPort for SwitchRelay {
   fn poll_with_receipts(&self, on_receipt: &dyn Fn(Receipt)) -> Result<Vec<ChatMessage>, String> {
     self.cur().poll_with_receipts(on_receipt)
   }
+  fn artifact_rpc(&self, room: &RoomRef, op: tmgr_ipc::artifacts::ArtifactRpcOp, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    self.cur().artifact_rpc(room, op, args)
+  }
+  fn has_pending_artifact_reqs(&self) -> bool {
+    self.cur().has_pending_artifact_reqs()
+  }
+  fn wait_for_poll_wakeup(&self, dur: Duration) {
+    self.cur().wait_for_poll_wakeup(dur)
+  }
 }
 
 pub trait Pollee {
@@ -435,6 +437,7 @@ pub fn spawn_poll(
   let weak = Arc::downgrade(switch);
   let snap = weak.clone();
   let rooms_snap = weak.clone();
+  let sleep_weak = weak.clone();
   let watch = TrustWatch {
     inner: weak,
     snapshot: move || snap.upgrade()?.trust_state().ok(),
@@ -444,7 +447,11 @@ pub fn spawn_poll(
     notify_rooms: on_resync,
     last_rooms: Mutex::new(None),
   };
-  let spawned = std::thread::Builder::new().name("manager-relay-poll".into()).spawn(move || run_poll(&watch, &emit, &emit_receipt, &emit_activity, &visible, &std::thread::sleep));
+  let sleep = move |dur: Duration| match sleep_weak.upgrade() {
+    Some(s) => s.wait_for_poll_wakeup(dur),
+    None => std::thread::sleep(dur),
+  };
+  let spawned = std::thread::Builder::new().name("manager-relay-poll".into()).spawn(move || run_poll(&watch, &emit, &emit_receipt, &emit_activity, &visible, &sleep));
   if let Err(e) = spawned {
     log::error!("[manager] relay polling did not start: {e}");
   }
@@ -700,12 +707,7 @@ mod tests {
 
   #[test]
   fn build_failures_never_contain_the_token() {
-    let spec = |base: &str, login: &str| EngineSpec {
-      user_id: 7,
-      api_base: base.to_owned(),
-      local_machine: "mx".into(),
-      login: Arc::new(TokenOnly(login.to_owned())),
-    };
+    let spec = |base: &str, login: &str| EngineSpec { user_id: 7, api_base: base.to_owned(), local_machine: "mx".into(), login: Arc::new(TokenOnly(login.to_owned())) };
     let bad = [
       build_engine(spec(&format!("https://u:{SECRET}@api.example.com"), SECRET), MemKeyStore::default(), None),
       build_engine(spec(&format!("http://{SECRET}.example.com"), SECRET), MemKeyStore::default(), None),
@@ -756,6 +758,7 @@ mod tests {
       mention: None,
       poll: None,
       secret_drop: None,
+      artifact: None,
     }
   }
 
@@ -785,7 +788,11 @@ mod tests {
     fn poll(&self) -> Result<Vec<ChatMessage>, String> {
       self.polls.set(self.polls.get() + 1);
       let mut s = self.script.borrow_mut();
-      if s.is_empty() { Ok(vec![]) } else { s.remove(0) }
+      if s.is_empty() {
+        Ok(vec![])
+      } else {
+        s.remove(0)
+      }
     }
     fn take_receipts(&self) -> Vec<Receipt> {
       std::mem::take(&mut self.receipts.borrow_mut())
@@ -873,13 +880,21 @@ mod tests {
       inner: fake,
       snapshot: || {
         let mut s = states.borrow_mut();
-        if s.is_empty() { None } else { Some(s.remove(0)) }
+        if s.is_empty() {
+          None
+        } else {
+          Some(s.remove(0))
+        }
       },
       notify: || notified.set(notified.get() + 1),
       last: Mutex::new(None),
       rooms_snapshot: || {
         let mut d = digests.borrow_mut();
-        if d.is_empty() { None } else { Some(d.remove(0)) }
+        if d.is_empty() {
+          None
+        } else {
+          Some(d.remove(0))
+        }
       },
       notify_rooms: || rooms_notified.set(rooms_notified.get() + 1),
       last_rooms: Mutex::new(None),
@@ -907,11 +922,7 @@ mod tests {
 
   #[test]
   fn retry_after_sets_a_minimum_wait() {
-    let fake = Fake::new(
-      3,
-      true,
-      vec![Err("relay is busy, retry in 90s".into()), Err(r#"{"error":"rate_limited","retry_after":2}"#.into()), Err("relay is busy, retry in 9999999s".into())],
-    );
+    let fake = Fake::new(3, true, vec![Err("relay is busy, retry in 90s".into()), Err(r#"{"error":"rate_limited","retry_after":2}"#.into()), Err("relay is busy, retry in 9999999s".into())]);
     let (sleeps, _) = run(&fake);
     assert_eq!(sleeps, secs(&[90, 10, 3600]));
   }

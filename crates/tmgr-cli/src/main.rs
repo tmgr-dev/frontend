@@ -188,6 +188,8 @@ fn dispatch(ctx: &Ctx, cli: &Cli) -> Result<Output> {
         #[cfg(feature = "runner")]
         Some(Command::Chat { command }) => cmd::chat::run(ctx, command),
         #[cfg(feature = "runner")]
+        Some(Command::Artifact { command }) => cmd::artifact::run(command),
+        #[cfg(feature = "runner")]
         Some(Command::Time(args)) => cmd::time::run(ctx, args),
         #[cfg(feature = "runner")]
         Some(Command::Questions(args)) => cmd::questions::run(ctx, args),

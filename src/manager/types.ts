@@ -101,6 +101,71 @@ export interface SecretDropWire {
 	cap_sha256: string;
 }
 
+export type ArtifactAuthor = 'agent' | 'user';
+export type ArtifactAction = 'created' | 'updated' | 'rolled_back';
+
+export interface ArtifactCard {
+	v: 1;
+	name: string;
+	version: number;
+	action: ArtifactAction;
+	author: ArtifactAuthor;
+	added_lines: number;
+	removed_lines: number;
+	size: number;
+	summary?: string;
+	rolled_back_from?: number;
+}
+
+export interface ArtifactVersionMeta {
+	version: number;
+	mime: string;
+	author: ArtifactAuthor;
+	ts_ms: number;
+	size: number;
+	sha256: string;
+	added_lines: number;
+	removed_lines: number;
+	summary?: string;
+	rolled_back_from?: number;
+}
+
+export interface ArtifactSummary {
+	name: string;
+	mime: string;
+	latest_version: number;
+	version_count: number;
+	updated_at_ms: number;
+	updated_by: ArtifactAuthor;
+	size: number;
+	added_lines: number;
+	removed_lines: number;
+	summary?: string;
+}
+
+export interface ArtifactDocument {
+	name: string;
+	mime: string;
+	version: number;
+	latest_version: number;
+	author: ArtifactAuthor;
+	ts_ms: number;
+	size: number;
+	sha256: string;
+	added_lines: number;
+	removed_lines: number;
+	summary?: string;
+	rolled_back_from?: number;
+	content: string;
+}
+
+export interface ArtifactVersionsResult {
+	name: string;
+	mime: string;
+	latest_version: number;
+	versions: ArtifactVersionMeta[];
+}
+
 export interface DecisionRef {
 	card_id: string;
 	spawn?: SpawnCardWire;
@@ -159,6 +224,7 @@ export interface ChatMessage {
 	mention?: MentionRef;
 	poll?: PollWire;
 	secret_drop?: SecretDropWire;
+	artifact?: ArtifactCard;
 	user_turn?: boolean;
 	fresh?: boolean;
 }
@@ -193,6 +259,7 @@ export interface RoomInfo {
 	mention?: MentionTarget;
 	terminal_draft?: TerminalDraft;
 	questions?: OpenQuestion[];
+	artifact_count?: number;
 	task?: string;
 	stuck?: string;
 }

@@ -1025,7 +1025,8 @@ fn constants_are_pinned() {
             "chat.mention.v1",
             "manager.remote_policy.v1",
             "chat.blob.v1",
-            "switch.model.v1"
+            "switch.model.v1",
+            "chat.artifacts.v1"
         ]
     );
     let methods = [
@@ -1162,7 +1163,7 @@ fn unknown_fields_are_ignored_everywhere() {
     let Handshake::Welcome(w) = serde_json::from_value(welcome).unwrap() else {
         panic!("welcome expected");
     };
-    assert_eq!(w.caps.len(), 52);
+    assert_eq!(w.caps.len(), 53);
 
     let mut push = fixture("screen_push_diff");
     push["future"] = json!(1);

@@ -3016,3 +3016,245 @@ html.dark .manager .call-out {
 	-webkit-user-select: none;
 	user-select: none;
 }
+
+/* Manager Chat Artifacts */
+.manager .tabs .tab-badge {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 16px;
+	height: 16px;
+	padding: 0 4px;
+	margin-left: 4px;
+	border-radius: 999px;
+	background: var(--brand-soft);
+	color: var(--brand-fg);
+	font-size: 11px;
+	font-weight: 600;
+}
+.manager .artifacts-tab {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.manager .artifacts-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+.manager .artifacts-list {
+	list-style: none;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.manager .artifact-row,
+.manager .artifact-card {
+	width: 100%;
+	text-align: left;
+	padding: 8px 10px;
+	border-radius: var(--r-md);
+	border: 1px solid var(--line);
+	background: var(--raised);
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	transition:
+		border-color 0.15s ease,
+		background 0.15s ease;
+}
+.manager .artifact-row:hover,
+.manager .artifact-card:hover {
+	border-color: var(--brand);
+	background: var(--hover);
+}
+.manager .artifact-row-top,
+.manager .artifact-card-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+}
+.manager .artifact-row-name,
+.manager .artifact-card-name {
+	font-family: var(--font-mono);
+	font-weight: 600;
+	font-size: 13px;
+	word-break: break-all;
+}
+.manager .artifact-card-ver {
+	font-family: var(--font-mono);
+	font-size: 11px;
+	padding: 1px 5px;
+	border-radius: var(--r-xs);
+	background: var(--brand-soft);
+	color: var(--brand-fg);
+}
+.manager .artifact-card-action {
+	font-size: 12px;
+	color: var(--muted);
+}
+.manager .artifact-row-meta,
+.manager .artifact-card-meta {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	font-size: 12px;
+	color: var(--muted);
+	flex-wrap: wrap;
+}
+.manager .artifact-card-open {
+	margin-left: auto;
+	color: var(--brand);
+	font-weight: 600;
+}
+.manager .artifact-diff-add {
+	color: var(--done);
+	font-family: var(--font-mono);
+	font-weight: 600;
+}
+.manager .artifact-diff-del {
+	color: var(--fix);
+	font-family: var(--font-mono);
+	font-weight: 600;
+}
+.manager .artifact-row-summary,
+.manager .artifact-card-summary {
+	font-size: 12px;
+	color: var(--subtle);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.manager .artifact-dialog {
+	width: min(920px, 94vw);
+	max-height: 88vh;
+	display: flex;
+	flex-direction: column;
+}
+.manager .artifact-ver-row {
+	margin-top: 4px;
+}
+.manager .artifact-ver-select {
+	font-size: 12px;
+	padding: 3px 6px;
+	border-radius: var(--r-xs);
+	border: 1px solid var(--line-strong);
+	background: var(--sunken);
+	color: var(--ink);
+	max-width: 100%;
+}
+.manager .artifact-modes {
+	display: inline-flex;
+	gap: 4px;
+}
+.manager .artifact-banner {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px 14px;
+	font-size: 13px;
+	border-bottom: 1px solid var(--line);
+}
+.manager .artifact-banner-warn {
+	background: var(--testing-bg);
+	color: var(--testing-fg);
+}
+.manager .artifact-banner-err {
+	background: var(--fix-bg);
+	color: var(--fix-fg);
+}
+.manager .artifact-banner-info {
+	background: var(--progress-bg);
+	color: var(--progress-fg);
+}
+.manager .artifact-body {
+	flex: 1;
+	overflow: auto;
+	padding: 14px 16px;
+}
+.manager .artifact-edit-form {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.manager .artifact-field {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.manager .artifact-field-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+}
+.manager .artifact-field label {
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--muted);
+}
+.manager .artifact-field input,
+.manager .artifact-textarea {
+	width: 100%;
+	padding: 8px 10px;
+	border-radius: var(--r-sm);
+	border: 1px solid var(--line-strong);
+	background: var(--sunken);
+	color: var(--ink);
+}
+.manager .artifact-textarea {
+	font-family: var(--font-mono);
+	font-size: 13px;
+	line-height: 1.5;
+	resize: vertical;
+	min-height: 260px;
+}
+.manager .artifact-bytes {
+	font-family: var(--font-mono);
+	font-size: 11px;
+	color: var(--muted);
+}
+.manager .artifact-bytes.over,
+.manager .artifact-field-err {
+	color: var(--fix);
+	font-size: 12px;
+}
+.manager .artifact-edit-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+}
+.manager .artifact-code-pre,
+.manager .artifact-diff-pre {
+	font-family: var(--font-mono);
+	font-size: 13px;
+	line-height: 1.5;
+	padding: 10px 12px;
+	border-radius: var(--r-sm);
+	background: var(--sunken);
+	overflow-x: auto;
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+.manager .artifact-diff-line {
+	display: flex;
+	gap: 8px;
+	padding: 0 4px;
+}
+.manager .artifact-diff-line.diff-add {
+	background: var(--done-bg);
+	color: var(--done-fg);
+}
+.manager .artifact-diff-line.diff-del {
+	background: var(--fix-bg);
+	color: var(--fix-fg);
+}
+.manager .diff-sigil {
+	user-select: none;
+	opacity: 0.7;
+	width: 10px;
+	flex-shrink: 0;
+}

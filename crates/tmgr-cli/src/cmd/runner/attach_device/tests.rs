@@ -167,6 +167,7 @@ fn info(room: RoomRef, title: &str) -> RoomInfo {
         mention: None,
         terminal_draft: None,
         questions: Vec::new(),
+        artifact_count: None,
     }
 }
 
@@ -382,6 +383,7 @@ fn note(cache: &RoomCache, device: &str, machine: &str, capable: bool) {
         activity: false,
         blob: false,
         terminal_input: capable,
+        artifacts: false,
         switch_models: Default::default(),
     };
     cache.note_runner(device, &index).unwrap();

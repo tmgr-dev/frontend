@@ -30,6 +30,11 @@ pub mod method {
     pub const DISMISS_QUESTION: &str = "chat.dismiss_question";
     pub const DISMISS_ALL_QUESTIONS: &str = "chat.dismiss_all_questions";
     pub const PROPOSE_REMOTE_SPAWN: &str = "chat.propose_remote_spawn";
+    pub const ARTIFACT_LIST: &str = "chat.artifact.list";
+    pub const ARTIFACT_READ: &str = "chat.artifact.read";
+    pub const ARTIFACT_WRITE: &str = "chat.artifact.write";
+    pub const ARTIFACT_VERSIONS: &str = "chat.artifact.versions";
+    pub const ARTIFACT_ROLLBACK: &str = "chat.artifact.rollback";
 }
 
 pub mod limits {
@@ -81,6 +86,8 @@ pub struct ChatMessage {
     pub poll: Option<PollMsg>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_drop: Option<SecretDrop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<crate::artifacts::ArtifactCard>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -744,6 +751,8 @@ pub struct RoomInfo {
     pub terminal_draft: Option<TerminalDraft>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<OpenQuestion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_count: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -996,6 +1005,9 @@ impl ChatMessage {
         if let Some(secret) = &self.secret_drop {
             secret.validate(self)?;
         }
+        if let Some(artifact) = &self.artifact {
+            artifact.validate(self)?;
+        }
         match (&self.kind, &self.decision) {
             (MessageKind::Decision, None) => {
                 Err("a decision message needs decision.card_id".into())
@@ -1117,6 +1129,7 @@ mod tests {
         assert_eq!(
             props,
             [
+                "artifact",
                 "attachments",
                 "author",
                 "body_md",

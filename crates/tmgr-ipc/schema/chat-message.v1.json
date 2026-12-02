@@ -182,6 +182,23 @@
         "model": { "type": "string", "pattern": "^[!-~]{1,128}$" },
         "effort": { "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] }
       }
+    },
+    "artifact": {
+      "description": "Compact artifact create/update/rollback card emitted by the runner. Readers that do not know it show body_md.",
+      "type": "object",
+      "required": ["v", "name", "version", "action", "author", "added_lines", "removed_lines", "size"],
+      "properties": {
+        "v": { "const": 1 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "version": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "action": { "enum": ["created", "updated", "rolled_back"] },
+        "author": { "enum": ["agent", "user"] },
+        "added_lines": { "type": "integer", "minimum": 0 },
+        "removed_lines": { "type": "integer", "minimum": 0 },
+        "size": { "type": "integer", "minimum": 0, "maximum": 524288 },
+        "summary": { "type": "string", "maxLength": 256 },
+        "rolled_back_from": { "type": "integer", "minimum": 1, "maximum": 99 }
+      }
     }
   },
   "$defs": {

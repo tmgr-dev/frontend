@@ -24,5 +24,48 @@
 		"removeQuote": "Удалить цитату от {who}",
 		"clearQuotes": "Очистить все цитаты",
 		"cancelReply": "Отменить ответ"
+	},
+	"panel": {
+		"tabs": {
+			"artifacts": "Артефакты"
+		}
+	},
+	"artifacts": {
+		"newArtifact": "Новый артефакт",
+		"refresh": "Обновить",
+		"loading": "Загрузка артефактов…",
+		"empty": "В этой комнате пока нет артефактов.",
+		"open": "Открыть",
+		"openAria": "Открыть артефакт {name} версии {version}",
+		"selectVersion": "Выбрать версию артефакта",
+		"askAgent": "Спросить агента",
+		"quoteSelection": "Цитировать выделение",
+		"nameLabel": "Имя файла",
+		"namePlaceholder": "plan.md",
+		"invalidName": "Используйте 1–128 ASCII-символов: буквы, цифры, '.', '_', '-' (без начальных '.'/'-', конечной '.', '..' и зарезервированных имён).",
+		"contentLabel": "Содержимое",
+		"summaryLabel": "Краткое описание изменения (необязательно)",
+		"summaryPlaceholder": "Что изменилось в этой версии",
+		"save": "Сохранить",
+		"saving": "Сохранение…",
+		"cancel": "Отмена",
+		"conflict": "Артефакт был изменён в другом месте. Загрузите последнюю версию перед сохранением.",
+		"reloadLatest": "Загрузить последнюю",
+		"viewingOlder": "Просмотр v{version} (актуальная — v{latest})",
+		"rollbackTo": "Откатить к v{version}",
+		"mode": {
+			"view": "Просмотр",
+			"diff": "Изменения",
+			"edit": "Редактировать"
+		},
+		"action": {
+			"created": "Создан",
+			"updated": "Обновлён",
+			"rolledBackFrom": "Откат с v{version}"
+		},
+		"author": {
+			"agent": "Агент",
+			"user": "Вы"
+		}
 	}
 }

@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
-use serde::Serialize;
 use serde::Deserialize;
+use serde::Serialize;
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -42,6 +42,29 @@ pub trait LocalPort: Send + Sync {
     Err(NOT_RUNNING.to_owned())
   }
   fn dismiss_all_questions(&self, _room: &RoomRef) -> Result<usize, String> {
+    Err(NOT_RUNNING.to_owned())
+  }
+  fn artifact_list(&self, _room: &RoomRef) -> Result<Vec<tmgr_ipc::artifacts::ArtifactSummary>, String> {
+    Err(NOT_RUNNING.to_owned())
+  }
+  fn artifact_read(&self, _room: &RoomRef, _name: &str, _version: Option<u32>) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
+    Err(NOT_RUNNING.to_owned())
+  }
+  fn artifact_write(
+    &self,
+    _room: &RoomRef,
+    _name: &str,
+    _content: &str,
+    _mime: Option<&str>,
+    _summary: Option<&str>,
+    _expected_version: Option<u32>,
+  ) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
+    Err(NOT_RUNNING.to_owned())
+  }
+  fn artifact_versions(&self, _room: &RoomRef, _name: &str) -> Result<tmgr_ipc::artifacts::ArtifactVersionsResult, String> {
+    Err(NOT_RUNNING.to_owned())
+  }
+  fn artifact_rollback(&self, _room: &RoomRef, _name: &str, _target_version: u32, _expected_version: Option<u32>, _summary: Option<&str>) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
     Err(NOT_RUNNING.to_owned())
   }
 }
@@ -194,12 +217,7 @@ fn is_conflict(e: &str) -> bool {
 
 impl LocalPort for RunnerLocal {
   fn machine(&self) -> Result<String, String> {
-    self
-      .rooms()?
-      .into_iter()
-      .find(|r| r.room.kind == RoomKind::Manager)
-      .map(|r| r.room.machine)
-      .ok_or_else(|| "the runner has no manager room".to_owned())
+    self.rooms()?.into_iter().find(|r| r.room.kind == RoomKind::Manager).map(|r| r.room.machine).ok_or_else(|| "the runner has no manager room".to_owned())
   }
 
   fn rooms(&self) -> Result<Vec<RoomInfo>, String> {
@@ -287,6 +305,54 @@ impl LocalPort for RunnerLocal {
     Ok(val.get("dismissed").and_then(Value::as_u64).unwrap_or(0) as usize)
   }
 
+  fn artifact_list(&self, room: &RoomRef) -> Result<Vec<tmgr_ipc::artifacts::ArtifactSummary>, String> {
+    let res: tmgr_ipc::artifacts::ArtifactListResult = self.request(method::ARTIFACT_LIST, &serde_json::json!({ "room": room }))?;
+    Ok(res.artifacts)
+  }
+
+  fn artifact_read(&self, room: &RoomRef, name: &str, version: Option<u32>) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
+    self.request(method::ARTIFACT_READ, &serde_json::json!({ "room": room, "name": name, "version": version }))
+  }
+
+  fn artifact_write(
+    &self,
+    room: &RoomRef,
+    name: &str,
+    content: &str,
+    mime: Option<&str>,
+    summary: Option<&str>,
+    expected_version: Option<u32>,
+  ) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
+    self.request(
+      method::ARTIFACT_WRITE,
+      &serde_json::json!({
+        "room": room,
+        "name": name,
+        "content": content,
+        "mime": mime,
+        "summary": summary,
+        "expected_version": expected_version,
+      }),
+    )
+  }
+
+  fn artifact_versions(&self, room: &RoomRef, name: &str) -> Result<tmgr_ipc::artifacts::ArtifactVersionsResult, String> {
+    self.request(method::ARTIFACT_VERSIONS, &serde_json::json!({ "room": room, "name": name }))
+  }
+
+  fn artifact_rollback(&self, room: &RoomRef, name: &str, target_version: u32, expected_version: Option<u32>, summary: Option<&str>) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
+    self.request(
+      method::ARTIFACT_ROLLBACK,
+      &serde_json::json!({
+        "room": room,
+        "name": name,
+        "target_version": target_version,
+        "expected_version": expected_version,
+        "summary": summary,
+      }),
+    )
+  }
+
   fn send(&self, mut params: SendParams) -> Result<ChatMessage, String> {
     if params.id.is_some() && params.ts_ms.is_none() {
       params.ts_ms = Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64));
@@ -315,14 +381,7 @@ impl LocalPort for RunnerLocal {
     }
     let parts = parts_for(size) as u32;
     for (index, chunk) in bytes.chunks(PART_BYTES).enumerate() {
-      let part = BlobPutParams {
-        v: 1,
-        sha256: sha256.to_owned(),
-        size,
-        part: index as u32,
-        parts,
-        data: base64::engine::general_purpose::STANDARD.encode(chunk),
-      };
+      let part = BlobPutParams { v: 1, sha256: sha256.to_owned(), size, part: index as u32, parts, data: base64::engine::general_purpose::STANDARD.encode(chunk) };
       let result: BlobPutResult = self.request("chat.blob.put", &part)?;
       if index as u32 + 1 == parts && result.complete != Some(true) {
         return Err("The runner did not store the file".to_owned());
@@ -384,6 +443,7 @@ mod tests {
       mention: None,
       poll: None,
       secret_drop: None,
+      artifact: None,
     }
   }
 
@@ -561,11 +621,7 @@ mod tests {
   #[test]
   fn poll_answer_maps_runner_errors_and_refuses_bad_shapes_without_calling() {
     let pick = [PollPick { question_idx: 0, choices: vec![0], other: None }];
-    for (raw, shown) in [
-      ("not_found unknown or closed question", "Unknown or closed question"),
-      ("busy busy", "The runner is busy, try again"),
-      ("forbidden nope", "forbidden nope"),
-    ] {
+    for (raw, shown) in [("not_found unknown or closed question", "Unknown or closed question"), ("busy busy", "The runner is busy, try again"), ("forbidden nope", "forbidden nope")] {
       let raw = raw.to_owned();
       let (l, _) = local(move |_, _| Err(raw.clone()));
       assert_eq!(l.poll_answer("poll_abc", &pick).unwrap_err(), shown);

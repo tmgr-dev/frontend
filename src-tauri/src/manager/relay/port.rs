@@ -176,6 +176,15 @@ pub trait RelayPort: Send + Sync {
   fn poll_with_receipts(&self, _on_receipt: &dyn Fn(Receipt)) -> Result<Vec<ChatMessage>, String> {
     self.poll_once()
   }
+  fn artifact_rpc(&self, _room: &RoomRef, _op: tmgr_ipc::artifacts::ArtifactRpcOp, _args: serde_json::Value) -> Result<serde_json::Value, String> {
+    Err("chat sync is not set up".into())
+  }
+  fn has_pending_artifact_reqs(&self) -> bool {
+    false
+  }
+  fn wait_for_poll_wakeup(&self, dur: std::time::Duration) {
+    std::thread::sleep(dur);
+  }
 }
 
 pub struct NoRelay;

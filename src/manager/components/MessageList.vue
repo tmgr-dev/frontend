@@ -45,6 +45,7 @@
 						@copy-selection="copySelected(row.message)"
 						@cancel-queued="$emit('cancel-queued', $event)"
 						@retry="$emit('retry', $event)"
+						@open-artifact="$emit('open-artifact', $event)"
 					>
 						<template #decision="slotProps">
 							<slot name="decision" :message="slotProps.message"></slot>
@@ -186,6 +187,7 @@
 			'retry',
 			'open-room',
 			'inject',
+			'open-artifact',
 		],
 		data() {
 			return {

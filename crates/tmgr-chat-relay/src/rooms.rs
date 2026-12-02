@@ -57,6 +57,8 @@ pub struct RoomEntry {
     pub terminal_draft: Option<TerminalDraft>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<OpenQuestion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_count: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +76,8 @@ pub struct RoomsIndex {
     pub blob: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub terminal_input: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub artifacts: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub switch_models: BTreeMap<String, Vec<String>>,
 }
@@ -168,6 +172,11 @@ impl RoomsIndex {
             }
             for q in &r.questions {
                 q.validate()?;
+            }
+            if r.artifact_count
+                .is_some_and(|c| c as usize > tmgr_ipc::artifacts::limits::MAX_ARTIFACTS_PER_ROOM)
+            {
+                return Err("invalid artifact count".into());
             }
         }
         if self.switch_models.len() > 4

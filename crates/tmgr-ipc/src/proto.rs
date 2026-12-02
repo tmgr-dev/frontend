@@ -339,6 +339,7 @@ mod tests {
         use crate::chat::{Author, AuthorKind, ChatMessage, ChatPush, MessageKind, RoomRef};
         let message = ChatMessage {
             secret_drop: None,
+            artifact: None,
             poll: None,
             v: 1,
             id: crate::chat::message_id_at(1, [0; 10]),

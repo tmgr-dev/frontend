@@ -392,6 +392,9 @@ pub(super) mod tests {
             switch_lock: Mutex::new(HashSet::new()),
             switch_relay: Mutex::new(()),
             chat: Arc::new(crate::chat::Chat::open(&t.join("run"))),
+            artifacts: Arc::new(
+                crate::chat::artifacts::ArtifactStore::open(&t.join("run")).unwrap(),
+            ),
             cfg: RunnerConfig {
                 dir: t.join("run"),
                 homes: t.join("homes"),

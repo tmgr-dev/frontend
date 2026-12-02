@@ -130,6 +130,37 @@ impl Runner {
         }
     }
 
+    fn decorate_artifacts(&self, rooms: &mut [tmgr_ipc::chat::RoomInfo]) {
+        for room in rooms {
+            if room.room.machine != self.chat.machine() {
+                continue;
+            }
+            let count = self.artifacts.count(&room.room);
+            room.artifact_count = Some(count);
+        }
+    }
+
+    fn require_artifact_client(
+        &self,
+        conn: &Arc<Conn>,
+        room: &tmgr_ipc::chat::RoomRef,
+    ) -> Result<(), ApiErr> {
+        if conn.client != CLIENT_CLI && conn.client != CLIENT_DESKTOP {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "artifact actions require the local CLI or desktop app",
+            ));
+        }
+        room.validate().map_err(bad)?;
+        if room.machine != self.chat.machine() {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "artifacts are only served for rooms on this machine",
+            ));
+        }
+        Ok(())
+    }
+
     fn handle_draft_action(
         &self,
         conn: &Arc<Conn>,
@@ -743,6 +774,7 @@ impl Runner {
             permitok: Some(self.start_permitok_intake()),
             switchok: Some(self.start_switchok_intake()),
             poll: Some(self.start_poll_intake()),
+            artifact_req: Some(self.start_artifact_intake()),
             serve_rpc: Arc::new(move |send| serve_rt.spawn_rpc_server(serve_inbox.clone(), send)),
             on_device: Arc::new(move |d| device_rt.chat.set_relay_device(d)),
             on_owners: Arc::new(move |f| owners_rt.chat.set_relay_owners(Some(f))),
@@ -752,12 +784,17 @@ impl Runner {
                 let rt = self.clone();
                 Arc::new(move |f| rt.chat.set_switch_result_sink(f))
             },
+            on_artifact_res: {
+                let rt = self.clone();
+                Arc::new(move |f| rt.chat.set_artifact_res_sink(f))
+            },
             rooms: Arc::new(move || {
                 let sessions: Vec<SessionInfo> = rooms_rt.all().iter().map(|s| s.info()).collect();
                 let mut rooms = rooms_rt.chat.rooms(&sessions, None);
                 rooms_rt.decorate_effort(&mut rooms);
                 rooms_rt.decorate_draft(&mut rooms);
                 rooms_rt.decorate_questions(&mut rooms);
+                rooms_rt.decorate_artifacts(&mut rooms);
                 rooms_rt.mention_decorate(&mut rooms);
                 rooms
             }),
@@ -908,6 +945,7 @@ impl Runner {
                 self.decorate_effort(&mut rooms);
                 self.decorate_draft(&mut rooms);
                 self.decorate_questions(&mut rooms);
+                self.decorate_artifacts(&mut rooms);
                 self.mention_decorate(&mut rooms);
                 rooms.extend(chat_remote::rooms(&self.remote_link()));
                 Ok(to_json(&rooms))
@@ -1091,6 +1129,92 @@ impl Runner {
                 self.handle_dismiss_all_questions(conn, params(p)?)
             }
             chat_method::PROPOSE_REMOTE_SPAWN => self.handle_propose_remote_spawn(conn, p),
+            chat_method::ARTIFACT_LIST => {
+                let q: tmgr_ipc::artifacts::ArtifactListParams = params(p)?;
+                self.require_artifact_client(conn, &q.room)?;
+                let artifacts = self
+                    .artifacts
+                    .list(&q.room, || self.artifact_room_exists(&q.room))
+                    .map_err(super::artifactrelay::artifact_error_to_api)?;
+                Ok(to_json(&tmgr_ipc::artifacts::ArtifactListResult {
+                    artifacts,
+                }))
+            }
+            chat_method::ARTIFACT_READ => {
+                let q: tmgr_ipc::artifacts::ArtifactReadParams = params(p)?;
+                self.require_artifact_client(conn, &q.room)?;
+                let doc = self
+                    .artifacts
+                    .read(&q.room, &q.name, q.version, || {
+                        self.artifact_room_exists(&q.room)
+                    })
+                    .map_err(super::artifactrelay::artifact_error_to_api)?;
+                Ok(to_json(&doc))
+            }
+            chat_method::ARTIFACT_VERSIONS => {
+                let q: tmgr_ipc::artifacts::ArtifactVersionsParams = params(p)?;
+                self.require_artifact_client(conn, &q.room)?;
+                let res = self
+                    .artifacts
+                    .versions(&q.room, &q.name, || self.artifact_room_exists(&q.room))
+                    .map_err(super::artifactrelay::artifact_error_to_api)?;
+                Ok(to_json(&res))
+            }
+            chat_method::ARTIFACT_WRITE => {
+                let q: tmgr_ipc::artifacts::ArtifactWriteParams = params(p)?;
+                self.require_artifact_client(conn, &q.room)?;
+                let author = if conn.client == CLIENT_DESKTOP {
+                    tmgr_ipc::artifacts::ArtifactAuthor::User
+                } else {
+                    q.author
+                        .unwrap_or(tmgr_ipc::artifacts::ArtifactAuthor::Agent)
+                };
+                let outcome = self
+                    .artifacts
+                    .write(
+                        &q.room,
+                        crate::chat::artifacts::WriteRequest {
+                            name: &q.name,
+                            content: &q.content,
+                            mime: q.mime.as_deref(),
+                            summary: q.summary.as_deref(),
+                            expected_version: q.expected_version,
+                            author,
+                            idempotency: None,
+                        },
+                        || self.artifact_room_exists(&q.room),
+                    )
+                    .map_err(super::artifactrelay::artifact_error_to_api)?;
+                self.emit_artifact_card(&q.room, &outcome);
+                Ok(to_json(&outcome.doc))
+            }
+            chat_method::ARTIFACT_ROLLBACK => {
+                let q: tmgr_ipc::artifacts::ArtifactRollbackParams = params(p)?;
+                self.require_artifact_client(conn, &q.room)?;
+                let author = if conn.client == CLIENT_DESKTOP {
+                    tmgr_ipc::artifacts::ArtifactAuthor::User
+                } else {
+                    q.author
+                        .unwrap_or(tmgr_ipc::artifacts::ArtifactAuthor::User)
+                };
+                let outcome = self
+                    .artifacts
+                    .rollback(
+                        &q.room,
+                        crate::chat::artifacts::RollbackRequest {
+                            name: &q.name,
+                            target_version: q.target_version,
+                            expected_version: q.expected_version,
+                            summary: q.summary.as_deref(),
+                            author,
+                            idempotency: None,
+                        },
+                        || self.artifact_room_exists(&q.room),
+                    )
+                    .map_err(super::artifactrelay::artifact_error_to_api)?;
+                self.emit_artifact_card(&q.room, &outcome);
+                Ok(to_json(&outcome.doc))
+            }
             chat_method::RELAY_SELF => {
                 self.chat.relay_self().map(|r| to_json(&r)).ok_or_else(|| {
                     api(
@@ -1418,6 +1542,7 @@ mod tests {
             switch_lock: Mutex::new(HashSet::new()),
             switch_relay: Mutex::new(()),
             chat: chat_store.clone(),
+            artifacts: Arc::new(crate::chat::artifacts::ArtifactStore::open(&cfg.dir).unwrap()),
             mgr: Arc::new(crate::manager::State::new(Box::new(chat_store))),
             spawn_gate: spawnauth::SpawnGate::default(),
             permit_relay: permitrelay::PermitRelay::default(),
@@ -2821,6 +2946,7 @@ mod tests {
             decision: None,
             poll: None,
             secret_drop: None,
+            artifact: None,
             session_meta: None,
             user_turn: false,
             mention: None,
@@ -2912,6 +3038,7 @@ mod tests {
             decision: None,
             poll: None,
             secret_drop: None,
+            artifact: None,
             session_meta: None,
             user_turn: false,
             mention: None,
@@ -2988,6 +3115,7 @@ mod tests {
             decision: None,
             poll: None,
             secret_drop: None,
+            artifact: None,
             session_meta: None,
             user_turn: false,
             mention: None,
@@ -3092,6 +3220,7 @@ mod tests {
             decision: None,
             poll: None,
             secret_drop: None,
+            artifact: None,
             session_meta: None,
             user_turn: false,
             mention: None,

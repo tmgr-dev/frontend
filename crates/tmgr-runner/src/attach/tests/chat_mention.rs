@@ -50,6 +50,7 @@ fn info(r: RoomRef, title: &str, agent: &str, m: Option<MentionTarget>) -> RoomI
         mention: m,
         terminal_draft: None,
         questions: Vec::new(),
+        artifact_count: None,
     }
 }
 
@@ -95,6 +96,7 @@ fn status(v: &ViewState) -> String {
 fn msg(id: &str, r: RoomRef, body: &str, mention: Option<(&str, MentionState)>) -> ChatMessage {
     ChatMessage {
         secret_drop: None,
+        artifact: None,
         poll: None,
         v: 1,
         id: id.into(),

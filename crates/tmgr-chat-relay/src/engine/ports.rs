@@ -194,3 +194,27 @@ pub trait RoomsSink: Send + Sync {
 pub trait ReceiptSink: Send + Sync {
     fn deliver_receipt(&self, from_device: &str, id: &str, state: &str, reason: Option<&str>);
 }
+
+/// Runs under the engine lock: implementations must only enqueue (try_send) and never call back into the engine.
+/// Only a runner engine calls this. The sender is a trusted, joined, non-revoked owner device (`desktop`, `mobile`, or `terminal`).
+pub trait ArtifactReqSink: Send + Sync {
+    fn deliver_artifact_req(
+        &self,
+        from_device: &str,
+        from_fp: &str,
+        msg_id: &str,
+        payload: serde_json::Value,
+    );
+}
+
+/// Runs under the engine lock: implementations must only enqueue (try_send) and never call back into the engine.
+/// Only non-runner engines call this. The sender is a trusted, joined, non-revoked `runner`.
+pub trait ArtifactResSink: Send + Sync {
+    fn deliver_artifact_res(
+        &self,
+        from_device: &str,
+        from_fp: &str,
+        msg_id: &str,
+        payload: serde_json::Value,
+    );
+}

@@ -395,6 +395,7 @@ impl ChatState {
                     mention: None,
                     terminal_draft: None,
                     questions: Vec::new(),
+                    artifact_count: None,
                     room: room.clone(),
                 },
                 unread: false,

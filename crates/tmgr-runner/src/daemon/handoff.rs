@@ -188,6 +188,7 @@ pub(super) mod tests {
             poll_relay: super::pollrelay::PollRelay::default(),
             capture_fast_until: Mutex::new(None),
             chat: chat_store.clone(),
+            artifacts: Arc::new(crate::chat::artifacts::ArtifactStore::open(&cfg.dir).unwrap()),
             mgr: Arc::new(crate::manager::State::new(Box::new(chat_store))),
             cfg,
             secret: String::new(),

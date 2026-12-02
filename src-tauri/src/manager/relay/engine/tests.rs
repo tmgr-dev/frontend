@@ -15,13 +15,7 @@ const USER: u64 = 42;
 
 #[test]
 fn failed_secret_vault_retries_do_not_fill_the_pending_queue() {
-  let make_cap = |n: usize| SecretCapWire {
-    v: 1,
-    card_id: format!("m_{n:032x}"),
-    room: room(),
-    url: format!("https://onetime.aow.space/v/#{n:042}"),
-    expires_at_ms: T0 + 3_600_000,
-  };
+  let make_cap = |n: usize| SecretCapWire { v: 1, card_id: format!("m_{n:032x}"), room: room(), url: format!("https://onetime.aow.space/v/#{n:042}"), expires_at_ms: T0 + 3_600_000 };
   let mut pending = Vec::new();
   assert_eq!(queue_secret_cap(&mut pending, "a".repeat(64), make_cap(1), "runner".into(), "b".repeat(64)), Ok(true));
   // A failed Keychain flush restores this same pending item. Relay replay must
@@ -161,7 +155,11 @@ impl Transport for Fake {
     let paused = {
       let mut s = self.0.lock().unwrap();
       let hit = s.pause.as_ref().is_some_and(|(m, p, _)| *m == req.method && req.path.ends_with(p.as_str()));
-      if hit { s.pause.take().map(|p| p.2) } else { None }
+      if hit {
+        s.pause.take().map(|p| p.2)
+      } else {
+        None
+      }
     };
     if let Some(wait) = paused {
       wait();
@@ -261,12 +259,7 @@ impl Transport for Fake {
       (Method::Get, ["messages"]) => {
         let me = caller.ok_or("401")?;
         let after: i64 = path.split("after=").nth(1).unwrap().split('&').next().unwrap().parse().unwrap();
-        let mine: Vec<Value> = s
-          .msgs
-          .iter()
-          .filter(|m| m.to == me && m.cursor > after)
-          .map(|m| json!({ "cursor": m.cursor, "msg_id": m.msg_id, "from": m.from, "body": m.body }))
-          .collect();
+        let mine: Vec<Value> = s.msgs.iter().filter(|m| m.to == me && m.cursor > after).map(|m| json!({ "cursor": m.cursor, "msg_id": m.msg_id, "from": m.from, "body": m.body })).collect();
         wrap(json!({ "messages": mine, "more": false }))
       }
       (Method::Post, ["messages", "ack"]) => {
@@ -435,7 +428,7 @@ fn join_needs_confirmation_on_existing_device() {
   a.decide_join(&bid, true).unwrap();
   assert_eq!(a.trust_state().unwrap().devices.len(), 2);
   b.poll_once().unwrap();
-  assert!(b.trust_state().unwrap().devices.iter().any(|d| d.is_self) );
+  assert!(b.trust_state().unwrap().devices.iter().any(|d| d.is_self));
   send(&b, "now allowed").unwrap();
   assert_eq!(a.poll_once().unwrap().len(), 1);
 }
@@ -648,6 +641,7 @@ fn chat_validation_rejects_bad_ids_and_rooms() {
     mention: None,
     poll: None,
     secret_drop: None,
+    artifact: None,
   };
   assert!(validate_chat(&m).is_ok());
   m.id = "m_short".into();
@@ -743,13 +737,7 @@ fn at_most_fifty_directory_revocations_per_revoking_device_are_considered() {
     let keys = g.keys.as_ref().unwrap();
     for i in 0..51 {
       let fp = tmgr_phone::h(&format!("target {i}"));
-      let st = RevokeStatement {
-        user_id: USER,
-        revoker_fp: keys.fingerprint(),
-        target_id: format!("00000000-0000-4000-8000-{i:012x}"),
-        target_fp: fp.clone(),
-        issued_at_ms: T0,
-      };
+      let st = RevokeStatement { user_id: USER, revoker_fp: keys.fingerprint(), target_id: format!("00000000-0000-4000-8000-{i:012x}"), target_fp: fp.clone(), issued_at_ms: T0 };
       fake.add_revocation(&fp, &aid, &sign_revoke(keys, &st).unwrap());
     }
   }
@@ -773,6 +761,7 @@ fn same_id_msg() -> ChatMessage {
     mention: None,
     poll: None,
     secret_drop: None,
+    artifact: None,
   }
 }
 
@@ -852,9 +841,7 @@ fn dedupe_is_per_sender_and_message_id() {
 
 fn engine_on(fake: &Fake, clock: &Clock, store: Arc<MemKeyStore>, local: &str) -> Engine {
   let c = clock.0.clone();
-  RelayEngine::new(fake.clone(), store, EngineConfig { user_id: USER, label: "Desktop A".into(), local_machine: local.into() })
-    .unwrap()
-    .with_clock(move || c.load(Ordering::SeqCst))
+  RelayEngine::new(fake.clone(), store, EngineConfig { user_id: USER, label: "Desktop A".into(), local_machine: local.into() }).unwrap().with_clock(move || c.load(Ordering::SeqCst))
 }
 
 fn fp_of(e: &Engine) -> String {
@@ -1273,9 +1260,7 @@ fn send_with_an_id_is_idempotent_and_conflicts_on_different_content() {
 fn counted(fake: &Fake, clock: &Clock, label: &str) -> (RelayEngine<Fake, Arc<CountingStore>>, Arc<CountingStore>) {
   let store = Arc::new(CountingStore::default());
   let c = clock.0.clone();
-  let e = RelayEngine::new(fake.clone(), store.clone(), EngineConfig { user_id: USER, label: label.into(), local_machine: "mx_local".into() })
-    .unwrap()
-    .with_clock(move || c.load(Ordering::SeqCst));
+  let e = RelayEngine::new(fake.clone(), store.clone(), EngineConfig { user_id: USER, label: label.into(), local_machine: "mx_local".into() }).unwrap().with_clock(move || c.load(Ordering::SeqCst));
   (e, store)
 }
 
@@ -1344,15 +1329,7 @@ fn raw_r_s_signature_on_an_intro_is_rejected() {
   c.register().unwrap();
   let cid = my_id(&c);
   let (aid, c_dev) = (my_id(&a), c.lock().st.trusted[0].clone());
-  let st = IntroStatement {
-    version: 2,
-    user_id: USER,
-    introducer_fp: fp_of(&a),
-    target_id: cid.clone(),
-    target_fp: c_dev.fp.clone(),
-    target_kind: "desktop".into(),
-    issued_at_ms: T0,
-  };
+  let st = IntroStatement { version: 2, user_id: USER, introducer_fp: fp_of(&a), target_id: cid.clone(), target_fp: c_dev.fp.clone(), target_kind: "desktop".into(), issued_at_ms: T0 };
   let der = sign_intro(a.lock().keys.as_ref().unwrap(), &aid, &st).unwrap();
   let sig = serde_json::from_str::<Value>(&der).unwrap()["sig"].as_str().unwrap().to_owned();
   let put = |intro: &str| {
@@ -1514,12 +1491,10 @@ fn unwritten_messages_stay_on_the_server_until_stored() {
   clock.set(T0 + 1000);
   send(&a, "pending write").unwrap();
   assert_eq!(b.poll_once().unwrap().len(), 1);
-  let restarted = RelayEngine::new(fake.clone(), store, EngineConfig { user_id: USER, label: "Desktop B".into(), local_machine: "mx_local".into() })
-    .unwrap()
-    .with_clock({
-      let c = clock.0.clone();
-      move || c.load(Ordering::SeqCst)
-    });
+  let restarted = RelayEngine::new(fake.clone(), store, EngineConfig { user_id: USER, label: "Desktop B".into(), local_machine: "mx_local".into() }).unwrap().with_clock({
+    let c = clock.0.clone();
+    move || c.load(Ordering::SeqCst)
+  });
   assert_eq!(restarted.poll_once().unwrap().len(), 1);
   assert_eq!(history(&restarted), ["pending write"]);
 }
@@ -1954,7 +1929,10 @@ fn signed_intro(signer: &Engine, target_id: &str, target_fp: &str, kind: &str) -
 
 fn signed_intro_v(version: u8, signer: &Engine, target_id: &str, target_fp: &str, kind: &str) -> String {
   let st = IntroStatement { version, user_id: USER, introducer_fp: fp_of(signer), target_id: target_id.to_owned(), target_fp: target_fp.to_owned(), target_kind: kind.into(), issued_at_ms: T0 };
-  { let sid = my_id(signer); sign_intro(signer.lock().keys.as_ref().unwrap(), &sid, &st).unwrap() }
+  {
+    let sid = my_id(signer);
+    sign_intro(signer.lock().keys.as_ref().unwrap(), &sid, &st).unwrap()
+  }
 }
 
 fn clear_intros(fake: &Fake, e: &Engine) {
@@ -2673,9 +2651,7 @@ fn m1_revoke_from_base_never_trusts_a_device_that_was_untrusted_before() {
   fake.0.lock().unwrap().devices.iter_mut().find(|d| d.id == aid).unwrap().intros.clear();
   put_raw_intro(&fake, &aid, &did, &signed_intro(&a, &did, &d_fp, "desktop"));
   b.poll_once().unwrap();
-  let trusted_ids = |e: &Engine| -> Vec<String> {
-    e.trust_state().unwrap().devices.iter().filter(|d| d.state == DeviceState::Trusted).map(|d| d.id.clone()).collect()
-  };
+  let trusted_ids = |e: &Engine| -> Vec<String> { e.trust_state().unwrap().devices.iter().filter(|d| d.state == DeviceState::Trusted).map(|d| d.id.clone()).collect() };
   let before = trusted_ids(&b);
   assert!(!before.contains(&did));
   {
@@ -3009,7 +2985,11 @@ fn activity_from_a_bound_runner_is_ephemeral() {
   let machine = "mx_0123456789abcdef";
   post_rooms(&r, &aid, IDX_ID, &rooms_payload(machine, "top", json!([session_room(machine, "s_abc")])));
   a.poll_once().unwrap();
-  post_activity(&r, &aid, &json!({"v":1,"machine":machine,"snapshot":false,"rooms":[{"room":{"kind":"session","machine":machine,"session":"s_abc"},"state":"working","current":"Run tool","used":["ls"],"calls":[{"n":1,"name":"exec","summary":"ls","running":true}]}]}));
+  post_activity(
+    &r,
+    &aid,
+    &json!({"v":1,"machine":machine,"snapshot":false,"rooms":[{"room":{"kind":"session","machine":machine,"session":"s_abc"},"state":"working","current":"Run tool","used":["ls"],"calls":[{"n":1,"name":"exec","summary":"ls","running":true}]}]}),
+  );
   assert!(a.poll_once().unwrap().is_empty());
   let activity = a.take_activities();
   assert_eq!(activity.len(), 1);
@@ -3077,23 +3057,35 @@ fn multipart_remote_activity_snapshot_waits_for_final_part_before_clearing() {
   let room_a = json!({"kind":"session","machine":machine,"session":"s_a"});
   let room_b = json!({"kind":"session","machine":machine,"session":"s_b"});
   let room_c = json!({"kind":"session","machine":machine,"session":"s_c"});
-  post_activity(&r, &aid, &json!({"v":1,"machine":machine,"snapshot":true,"rooms":[
-    {"room":room_a,"state":"working","current":"toolA","used":[],"calls":[]},
-    {"room":room_b,"state":"working","current":"toolB","used":[],"calls":[]},
-    {"room":room_c,"state":"working","current":"toolC","used":[],"calls":[]}
-  ]}));
+  post_activity(
+    &r,
+    &aid,
+    &json!({"v":1,"machine":machine,"snapshot":true,"rooms":[
+      {"room":room_a,"state":"working","current":"toolA","used":[],"calls":[]},
+      {"room":room_b,"state":"working","current":"toolB","used":[],"calls":[]},
+      {"room":room_c,"state":"working","current":"toolC","used":[],"calls":[]}
+    ]}),
+  );
   a.poll_once().unwrap();
   assert_eq!(a.take_activities().len(), 3);
-  post_activity(&r, &aid, &json!({"v":1,"machine":machine,"snapshot":true,"more":true,"rooms":[
-    {"room":room_a,"state":"working","current":"toolA2","used":[],"calls":[]}
-  ]}));
+  post_activity(
+    &r,
+    &aid,
+    &json!({"v":1,"machine":machine,"snapshot":true,"more":true,"rooms":[
+      {"room":room_a,"state":"working","current":"toolA2","used":[],"calls":[]}
+    ]}),
+  );
   a.poll_once().unwrap();
   let part1 = a.take_activities();
   assert_eq!(part1.len(), 1);
   assert_eq!(part1[0].room.session.as_deref(), Some("s_a"));
-  post_activity(&r, &aid, &json!({"v":1,"machine":machine,"snapshot":false,"rooms":[
-    {"room":room_b,"state":"working","current":"toolB2","used":[],"calls":[]}
-  ]}));
+  post_activity(
+    &r,
+    &aid,
+    &json!({"v":1,"machine":machine,"snapshot":false,"rooms":[
+      {"room":room_b,"state":"working","current":"toolB2","used":[],"calls":[]}
+    ]}),
+  );
   a.poll_once().unwrap();
   let part2 = a.take_activities();
   assert_eq!(part2.len(), 2);
@@ -3772,9 +3764,7 @@ type SlowEngine = RelayEngine<Fake, Arc<SlowStore>>;
 
 fn slow_engine(fake: &Fake, clock: &Clock, store: &Arc<SlowStore>) -> SlowEngine {
   let c = clock.0.clone();
-  RelayEngine::new(fake.clone(), store.clone(), EngineConfig { user_id: USER, label: "Slow".into(), local_machine: "mx_local".into() })
-    .unwrap()
-    .with_clock(move || c.load(Ordering::SeqCst))
+  RelayEngine::new(fake.clone(), store.clone(), EngineConfig { user_id: USER, label: "Slow".into(), local_machine: "mx_local".into() }).unwrap().with_clock(move || c.load(Ordering::SeqCst))
 }
 
 fn slow_pair(fake: &Fake, clock: &Clock, store: &Arc<SlowStore>) -> (SlowEngine, Engine) {
@@ -3881,9 +3871,7 @@ fn a_failed_log_write_keeps_the_message_on_the_server() {
   let (fake, clock) = (Fake::default(), Clock::new(T0));
   let broken = Arc::new(Broken(Arc::default(), std::sync::atomic::AtomicBool::new(false)));
   let c = clock.0.clone();
-  let a = RelayEngine::new(fake.clone(), broken.clone(), EngineConfig { user_id: USER, label: "A".into(), local_machine: "mx_local".into() })
-    .unwrap()
-    .with_clock(move || c.load(Ordering::SeqCst));
+  let a = RelayEngine::new(fake.clone(), broken.clone(), EngineConfig { user_id: USER, label: "A".into(), local_machine: "mx_local".into() }).unwrap().with_clock(move || c.load(Ordering::SeqCst));
   let b = engine_with(&fake, &clock, "Desktop B");
   b.join_with_code(&a.open_join_code().unwrap()).unwrap();
   a.poll_once().unwrap();
@@ -4866,9 +4854,8 @@ impl KeyStore for Arc<HeldStore> {
 fn held_store_engine(fake: &Fake, clock: &Clock) -> (RelayEngine<Fake, Arc<HeldStore>>, Arc<HeldStore>) {
   let store = Arc::new(HeldStore::default());
   let c = clock.0.clone();
-  let e = RelayEngine::new(fake.clone(), store.clone(), EngineConfig { user_id: USER, label: "Desktop A".into(), local_machine: "mx_local".into() })
-    .unwrap()
-    .with_clock(move || c.load(Ordering::SeqCst));
+  let e =
+    RelayEngine::new(fake.clone(), store.clone(), EngineConfig { user_id: USER, label: "Desktop A".into(), local_machine: "mx_local".into() }).unwrap().with_clock(move || c.load(Ordering::SeqCst));
   (e, store)
 }
 
@@ -4878,11 +4865,7 @@ fn opening_a_join_code_does_not_wait_for_a_chat_log_write_in_flight() {
   let (a, store) = held_store_engine(&fake, &clock);
   a.register().unwrap();
   a.mark_log();
-  let (res, free) = probe_while_held(
-    |hold| *store.hold_log.lock().unwrap() = Some(hold),
-    || a.persist_out(a.lock(), true).map(drop),
-    || drop(a.open_join_code().unwrap()),
-  );
+  let (res, free) = probe_while_held(|hold| *store.hold_log.lock().unwrap() = Some(hold), || a.persist_out(a.lock(), true).map(drop), || drop(a.open_join_code().unwrap()));
   res.unwrap();
   assert!(free, "open_join_code waited for the chat log keychain write");
 }
@@ -5109,6 +5092,7 @@ fn chat_validation_restricts_user_turn_to_session_messages() {
     mention: None,
     poll: None,
     secret_drop: None,
+    artifact: None,
   };
   assert!(validate_chat(&m).is_ok());
 
@@ -5154,6 +5138,7 @@ fn runner_user_turn_survives_relay_delivery_and_vault_restart_and_rejects_non_se
     mention: None,
     poll: None,
     secret_drop: None,
+    artifact: None,
   };
   let mut forged_mgr = valid.clone();
   forged_mgr.id = format!("m_{}", "d".repeat(32));
@@ -5204,16 +5189,7 @@ fn untrusted_secret_cap_spoofing_runner_id_is_rejected() {
     "url": "https://onetime.aow.space/v/#ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop",
     "expires_at_ms": T0 + 3_600_000,
   });
-  let spoofed = Opened {
-    id: format!("z_{}", "2".repeat(32)),
-    from: rid.clone(),
-    from_fp: "f".repeat(64),
-    seq: 1,
-    sent_at: T0,
-    kind: "secret_cap".into(),
-    payload: cap_payload,
-    trusted: false,
-  };
+  let spoofed = Opened { id: format!("z_{}", "2".repeat(32)), from: rid.clone(), from_fp: "f".repeat(64), seq: 1, sent_at: T0, kind: "secret_cap".into(), payload: cap_payload, trusted: false };
   let mut g = a.lock();
   assert!(a.handle(&mut g, &spoofed, T0).is_none());
   assert!(g.pending_secret_caps.is_empty());
@@ -5431,4 +5407,61 @@ fn an_uploaded_file_is_not_valid_if_the_runner_key_fingerprint_changes() {
     g.st.kinds.insert(kind_key(&rid, &new_fp), "runner".into());
   }
   assert_eq!(send_files(&a, None, "x", vec![attachment(&sha, bytes.len())]).unwrap_err(), NOT_UPLOADED_MSG);
+}
+
+#[test]
+fn artifact_res_rejects_seen_floor_and_stale_sent_at() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r) = blob_runner_pair(&fake, &clock, true);
+  let rid = my_id(&r);
+  let rfp = a.lock().st.trusted.iter().find(|d| d.id == rid).unwrap().fp.clone();
+
+  let make_opened = |req_id: &str, msg_id: &str, sent_at: u64| Opened {
+    from: rid.clone(),
+    from_fp: rfp.clone(),
+    kind: "artifact_res".into(),
+    id: msg_id.into(),
+    sent_at,
+    seq: 1,
+    trusted: true,
+    payload: serde_json::to_value(tmgr_ipc::artifacts::ArtifactRpcRes::ok(req_id, json!({ "artifacts": [] }))).unwrap(),
+  };
+
+  // 1. seen_floor blocks delivery
+  let req1 = tmgr_ipc::artifacts::new_artifact_req_id();
+  let (tx1, rx1) = std::sync::mpsc::sync_channel(1);
+  {
+    let mut g = a.lock();
+    g.st.seen_floor.insert(rid.clone(), T0 + 10);
+    g.pending_artifact_reqs.insert(req1.clone(), PendingArtifactReq { runner_id: rid.clone(), runner_fp: rfp.clone(), tx: tx1 });
+    assert!(a.handle(&mut g, &make_opened(&req1, "v_0001", T0), T0).is_none());
+    assert!(g.pending_artifact_reqs.contains_key(&req1));
+  }
+  assert!(rx1.try_recv().is_err());
+
+  // 2. sent_at older than SEEN_TTL_MS is blocked even without seen_floor
+  let req2 = tmgr_ipc::artifacts::new_artifact_req_id();
+  let (tx2, rx2) = std::sync::mpsc::sync_channel(1);
+  {
+    let mut g = a.lock();
+    g.st.seen_floor.clear();
+    g.pending_artifact_reqs.insert(req2.clone(), PendingArtifactReq { runner_id: rid.clone(), runner_fp: rfp.clone(), tx: tx2 });
+    let now = T0 + SEEN_TTL_MS + 1_000;
+    assert!(a.handle(&mut g, &make_opened(&req2, "v_0002", T0), now).is_none());
+    assert!(g.pending_artifact_reqs.contains_key(&req2));
+  }
+  assert!(rx2.try_recv().is_err());
+
+  // 3. Fresh valid artifact_res resolves pending request
+  let req3 = tmgr_ipc::artifacts::new_artifact_req_id();
+  let (tx3, rx3) = std::sync::mpsc::sync_channel(1);
+  {
+    let mut g = a.lock();
+    g.pending_artifact_reqs.insert(req3.clone(), PendingArtifactReq { runner_id: rid.clone(), runner_fp: rfp.clone(), tx: tx3 });
+    assert!(a.handle(&mut g, &make_opened(&req3, "v_0003", T0), T0).is_some());
+    assert!(!g.pending_artifact_reqs.contains_key(&req3));
+  }
+  let res = rx3.try_recv().unwrap();
+  assert!(res.ok);
+  assert_eq!(res.req_id, req3);
 }

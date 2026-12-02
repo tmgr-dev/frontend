@@ -1246,6 +1246,7 @@ fn a_removed_terminal_stops_routing_and_hides_its_rooms_without_more_calls() {
         mention: None,
         terminal_draft: None,
         questions: Vec::new(),
+        artifact_count: None,
     }];
     assert_eq!(dev.merge(kept.clone()), kept);
     let mark = w.net.mark();

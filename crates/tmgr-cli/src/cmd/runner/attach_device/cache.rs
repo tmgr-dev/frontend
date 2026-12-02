@@ -200,6 +200,7 @@ impl RoomCache {
             mention: None,
             terminal_draft: None,
             questions: Vec::new(),
+            artifact_count: None,
         };
         let mut rooms: Vec<RoomInfo> = Vec::new();
         for e in d
@@ -281,6 +282,7 @@ mod tests {
     fn msg(n: u32, room: RoomRef, ts: u64) -> ChatMessage {
         ChatMessage {
             secret_drop: None,
+            artifact: None,
             v: CHAT_V,
             id: format!("m_{n:032x}"),
             room,
@@ -328,11 +330,13 @@ mod tests {
                     switch_available: false,
                     terminal_draft: None,
                     questions: Vec::new(),
+                    artifact_count: None,
                 })
                 .collect(),
             activity: false,
             blob: false,
             terminal_input: false,
+            artifacts: false,
             switch_models: Default::default(),
         }
     }
