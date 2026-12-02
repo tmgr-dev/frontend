@@ -1238,7 +1238,7 @@ mod linux {
         if let Some(dir) = &policy.artifact_dir {
             let p = Path::new(dir);
             if p.is_dir() {
-                let resolve_unix = AccessFs::ResolveUnix & AccessFs::from_all(abi);
+                let resolve_unix = AccessFs::from_all(abi) & AccessFs::ResolveUnix;
                 if !resolve_unix.is_empty() {
                     let fd = open_exact(p)?;
                     rs = rs
@@ -1251,7 +1251,7 @@ mod linux {
                     rs = rs
                         .add_rule(PathBeneath::new(
                             fd,
-                            AccessFs::ReadFile & AccessFs::from_file(abi),
+                            AccessFs::from_file(abi) & AccessFs::ReadFile,
                         ))
                         .map_err(|e| err(&e))?;
                 }
