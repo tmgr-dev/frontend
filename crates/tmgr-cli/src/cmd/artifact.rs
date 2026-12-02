@@ -36,7 +36,7 @@ pub struct RoomScopeArgs {
     pub manager: bool,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum AuthorArg {
     Agent,
     User,
@@ -113,19 +113,83 @@ pub struct RollbackArgs {
 }
 
 pub fn run(command: &ArtifactCommand) -> Result<Output> {
-    let dir = tmgr_ipc::dirs::runner_dir()
-        .map_err(|e| Error::internal(format!("runner dir unavailable: {e}")))?;
-    let local_machine = tmgr_runner::chat::machine_id(&dir)
-        .map_err(|e| Error::internal(format!("runner machine id unavailable: {e}")))?;
+    let artifact_sock = std::env::var("TMGR_ARTIFACT_SOCK")
+        .ok()
+        .filter(|v| !v.is_empty());
     let in_session = std::env::var("TMGR_SESSION_ID")
         .ok()
         .filter(|v| !v.is_empty());
-    let mut runner =
-        Client::connect(&dir).map_err(|e| Error::internal(format!("runner unavailable: {e}")))?;
+    run_with_env(command, artifact_sock.as_deref(), in_session.as_deref())
+}
+
+fn command_scope(command: &ArtifactCommand) -> &RoomScopeArgs {
+    match command {
+        ArtifactCommand::List(scope) => scope,
+        ArtifactCommand::Read(args) => &args.scope,
+        ArtifactCommand::Write(args) => &args.scope,
+        ArtifactCommand::Versions(args) => &args.scope,
+        ArtifactCommand::Rollback(args) => &args.scope,
+    }
+}
+
+fn resolve_author(
+    explicit: Option<AuthorArg>,
+    in_session: Option<&str>,
+    via_artifact_sock: bool,
+) -> Result<ArtifactAuthor> {
+    if via_artifact_sock {
+        if explicit == Some(AuthorArg::User) {
+            return Err(Error::usage(
+                "--author user is not allowed inside a managed agent session",
+            ));
+        }
+        return Ok(ArtifactAuthor::Agent);
+    }
+    Ok(explicit.map(ArtifactAuthor::from).unwrap_or_else(|| {
+        if in_session.is_some() {
+            ArtifactAuthor::Agent
+        } else {
+            ArtifactAuthor::User
+        }
+    }))
+}
+
+fn run_with_env(
+    command: &ArtifactCommand,
+    artifact_sock: Option<&str>,
+    in_session: Option<&str>,
+) -> Result<Output> {
+    let via_artifact_sock = artifact_sock.is_some();
+    if let ArtifactCommand::Write(args) = command {
+        let _ = resolve_author(args.author, in_session, via_artifact_sock)?;
+    } else if let ArtifactCommand::Rollback(args) = command {
+        let _ = resolve_author(args.author, in_session, via_artifact_sock)?;
+    }
+    let (room, mut runner) = if let Some(sock) = artifact_sock {
+        let sock_path = std::path::Path::new(sock);
+        if !sock_path.is_absolute() {
+            return Err(Error::usage("TMGR_ARTIFACT_SOCK must be an absolute path"));
+        }
+        let sid = in_session
+            .filter(|s| tmgr_ipc::proto::valid_session_id(s))
+            .ok_or_else(|| Error::usage("TMGR_ARTIFACT_SOCK requires a valid TMGR_SESSION_ID"))?;
+        let room = resolve_room(command_scope(command), "", Some(sid))?;
+        let client = Client::connect_artifact_socket(sock_path)
+            .map_err(|e| Error::internal(format!("artifact socket unavailable: {e}")))?;
+        (room, client)
+    } else {
+        let dir = tmgr_ipc::dirs::runner_dir()
+            .map_err(|e| Error::internal(format!("runner dir unavailable: {e}")))?;
+        let local_machine = tmgr_runner::chat::machine_id(&dir)
+            .map_err(|e| Error::internal(format!("runner machine id unavailable: {e}")))?;
+        let room = resolve_room(command_scope(command), &local_machine, in_session)?;
+        let client = Client::connect(&dir)
+            .map_err(|e| Error::internal(format!("runner unavailable: {e}")))?;
+        (room, client)
+    };
 
     match command {
-        ArtifactCommand::List(scope) => {
-            let room = resolve_room(scope, &local_machine, in_session.as_deref())?;
+        ArtifactCommand::List(_) => {
             let resp = runner
                 .call(
                     method::ARTIFACT_LIST,
@@ -166,7 +230,6 @@ pub fn run(command: &ArtifactCommand) -> Result<Output> {
             Ok(Output::new(serde_json::to_value(&res).unwrap(), human))
         }
         ArtifactCommand::Read(args) => {
-            let room = resolve_room(&args.scope, &local_machine, in_session.as_deref())?;
             let resp = runner
                 .call(
                     method::ARTIFACT_READ,
@@ -184,15 +247,8 @@ pub fn run(command: &ArtifactCommand) -> Result<Output> {
             Ok(Output::new(serde_json::to_value(&doc).unwrap(), human))
         }
         ArtifactCommand::Write(args) => {
-            let room = resolve_room(&args.scope, &local_machine, in_session.as_deref())?;
+            let author = resolve_author(args.author, in_session, via_artifact_sock)?;
             let content = read_content(args.file.as_ref())?;
-            let author = args.author.map(ArtifactAuthor::from).unwrap_or_else(|| {
-                if in_session.is_some() {
-                    ArtifactAuthor::Agent
-                } else {
-                    ArtifactAuthor::User
-                }
-            });
             let resp = runner
                 .call(
                     method::ARTIFACT_WRITE,
@@ -217,7 +273,6 @@ pub fn run(command: &ArtifactCommand) -> Result<Output> {
             Ok(Output::new(serde_json::to_value(&doc).unwrap(), human))
         }
         ArtifactCommand::Versions(args) => {
-            let room = resolve_room(&args.scope, &local_machine, in_session.as_deref())?;
             let resp = runner
                 .call(
                     method::ARTIFACT_VERSIONS,
@@ -257,14 +312,7 @@ pub fn run(command: &ArtifactCommand) -> Result<Output> {
             Ok(Output::new(serde_json::to_value(&res).unwrap(), human))
         }
         ArtifactCommand::Rollback(args) => {
-            let room = resolve_room(&args.scope, &local_machine, in_session.as_deref())?;
-            let author = args.author.map(ArtifactAuthor::from).unwrap_or_else(|| {
-                if in_session.is_some() {
-                    ArtifactAuthor::Agent
-                } else {
-                    ArtifactAuthor::User
-                }
-            });
+            let author = resolve_author(args.author, in_session, via_artifact_sock)?;
             let resp = runner
                 .call(
                     method::ARTIFACT_ROLLBACK,
@@ -374,5 +422,99 @@ mod tests {
             RoomRef::manager(m)
         );
         assert!(resolve_room(&RoomScopeArgs::default(), m, None).is_err());
+    }
+
+    #[test]
+    fn run_with_env_rejects_invalid_artifact_sock_env_and_flags() {
+        let list = ArtifactCommand::List(RoomScopeArgs::default());
+        assert!(run_with_env(&list, Some("relative/s"), Some("s_abcdefghij")).is_err());
+        assert!(run_with_env(&list, Some("/tmp/fake/s"), None).is_err());
+        assert!(run_with_env(&list, Some("/tmp/fake/s"), Some("not_a_sid")).is_err());
+
+        let mgr = ArtifactCommand::List(RoomScopeArgs {
+            session: None,
+            manager: true,
+        });
+        assert!(run_with_env(&mgr, Some("/tmp/fake/s"), Some("s_abcdefghij")).is_err());
+
+        let other = ArtifactCommand::List(RoomScopeArgs {
+            session: Some("s_other00001".into()),
+            manager: false,
+        });
+        assert!(run_with_env(&other, Some("/tmp/fake/s"), Some("s_abcdefghij")).is_err());
+
+        let write_user = ArtifactCommand::Write(WriteArgs {
+            name: "plan.md".into(),
+            file: Some(PathBuf::from("/nonexistent")),
+            mime: None,
+            summary: None,
+            expected_version: None,
+            author: Some(AuthorArg::User),
+            scope: RoomScopeArgs::default(),
+        });
+        assert!(run_with_env(&write_user, Some("/tmp/fake/s"), Some("s_abcdefghij")).is_err());
+
+        let rb_user = ArtifactCommand::Rollback(RollbackArgs {
+            name: "plan.md".into(),
+            version: 1,
+            summary: None,
+            expected_version: None,
+            author: Some(AuthorArg::User),
+            scope: RoomScopeArgs::default(),
+        });
+        assert!(run_with_env(&rb_user, Some("/tmp/fake/s"), Some("s_abcdefghij")).is_err());
+    }
+
+    #[test]
+    fn run_with_env_e2e_over_artifact_socket_without_runner_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+        use tmgr_ipc::frame::{read_frame, write_json, Frame};
+        use tmgr_ipc::proto::{ClientMsg, Response, ServerMsg};
+
+        let tmp = tempfile::Builder::new()
+            .prefix("cliart")
+            .tempdir_in("/tmp")
+            .unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let sock_path = tmp.path().join("s");
+        let tok_path = tmp.path().join("t");
+        let secret = tmgr_ipc::secret::write_new(&tok_path).unwrap();
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let secret_srv = secret.clone();
+        let srv = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            tmgr_ipc::server::handshake_server(&stream, &secret_srv, "test").unwrap();
+            let Frame::Json(v) = read_frame(&mut &stream).unwrap().unwrap() else {
+                panic!("expected json");
+            };
+            let ClientMsg::Request(req) = serde_json::from_value(v).unwrap() else {
+                panic!("expected request");
+            };
+            assert_eq!(req.method, method::ARTIFACT_LIST);
+            let p: ArtifactListParams = serde_json::from_value(req.params).unwrap();
+            assert_eq!(p.room, RoomRef::session("", "s_abcdefghij"));
+            let res = ArtifactListResult { artifacts: vec![] };
+            write_json(
+                &mut &stream,
+                &ServerMsg::Response(Response {
+                    id: req.id,
+                    ok: Some(serde_json::to_value(res).unwrap()),
+                    err: None,
+                }),
+            )
+            .unwrap();
+        });
+
+        let out = run_with_env(
+            &ArtifactCommand::List(RoomScopeArgs::default()),
+            Some(sock_path.to_str().unwrap()),
+            Some("s_abcdefghij"),
+        )
+        .unwrap();
+        assert_eq!(out.human, "No artifacts in this room.");
+        srv.join().unwrap();
     }
 }

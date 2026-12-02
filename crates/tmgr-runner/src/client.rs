@@ -104,6 +104,43 @@ impl Client {
         })
     }
 
+    pub fn connect_artifact_socket(sock_path: &Path) -> io::Result<Client> {
+        if !sock_path.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "artifact socket path must be absolute",
+            ));
+        }
+        if sock_path.as_os_str().len() > endpoint::MAX_SUN_PATH {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "artifact socket path exceeds {} bytes: {}",
+                    endpoint::MAX_SUN_PATH,
+                    sock_path.display()
+                ),
+            ));
+        }
+        let parent = sock_path.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "artifact socket path has no parent directory",
+            )
+        })?;
+        let secret = secret::read_secret(&parent.join("t"))?;
+        let stream = UnixStream::connect(sock_path)?;
+        server::accept_check(&stream)?;
+        let welcome = server::handshake_client(&stream, CLIENT_CLI, &secret)?;
+        let timeout = std::time::Duration::from_secs(30);
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        Ok(Client {
+            stream,
+            next_id: 1,
+            welcome,
+        })
+    }
+
     pub fn set_timeouts(&self, d: std::time::Duration) -> io::Result<()> {
         self.stream.set_read_timeout(Some(d))?;
         self.stream.set_write_timeout(Some(d))

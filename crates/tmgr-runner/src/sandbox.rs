@@ -30,6 +30,7 @@ pub struct SandboxSpec {
     pub cwd_id: Option<(u64, u64)>,
     pub network: Network,
     pub spool: Option<PathBuf>,
+    pub artifact_sock: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -245,6 +246,9 @@ fn build_env(spec: &SandboxSpec, home: &Path, tmp: &Path) -> Result<Vec<(String,
     env.insert("HOME".into(), h.clone());
     env.insert("TERM".into(), "xterm-256color".into());
     env.insert("TMGR_SESSION_ID".into(), spec.session_id.clone());
+    if let Some(sock) = &spec.artifact_sock {
+        env.insert("TMGR_ARTIFACT_SOCK".into(), path_str(sock)?);
+    }
     if spec.grants.run_id {
         env.insert("TMGR_RUN_ID".into(), spec.session_id.clone());
     }
@@ -303,6 +307,9 @@ pub struct PolicyPaths {
     pub deny: Vec<PathBuf>,
     pub write_prefixes: Vec<String>,
     pub network: Network,
+    pub artifact_sock: Vec<PathBuf>,
+    pub artifact_token: Vec<PathBuf>,
+    pub artifact_dir: Option<PathBuf>,
 }
 
 #[cfg(target_os = "macos")]
@@ -353,6 +360,41 @@ fn push_unique(v: &mut Vec<PathBuf>, p: PathBuf) {
     if !v.contains(&p) {
         v.push(p);
     }
+}
+
+#[derive(Default)]
+struct ArtifactSockForms {
+    socks: Vec<PathBuf>,
+    tokens: Vec<PathBuf>,
+    roots: Vec<PathBuf>,
+    canon_dir: Option<PathBuf>,
+}
+
+fn artifact_sock_forms(sock: &Path) -> Result<ArtifactSockForms, String> {
+    require_abs("artifact socket", sock)?;
+    let parent = sock
+        .parent()
+        .ok_or_else(|| format!("artifact socket has no parent: {}", sock.display()))?;
+    let leaf = sock
+        .file_name()
+        .ok_or_else(|| format!("artifact socket has no filename: {}", sock.display()))?;
+    let mut socks = Vec::new();
+    let mut tokens = Vec::new();
+    let mut roots = Vec::new();
+    for dir in [parent.to_path_buf(), canon_lossy(parent)] {
+        push_unique(&mut socks, dir.join(leaf));
+        push_unique(&mut tokens, dir.join("t"));
+        if let Some(root) = dir.parent() {
+            push_unique(&mut roots, root.to_path_buf());
+        }
+    }
+    let canon_dir = parent.canonicalize().ok();
+    Ok(ArtifactSockForms {
+        socks,
+        tokens,
+        roots,
+        canon_dir,
+    })
 }
 
 fn private_dirs(dirs: &[&Path]) -> Result<(), String> {
@@ -522,6 +564,15 @@ fn plan(spec: &SandboxSpec) -> Result<Plan, String> {
             env.push((n.to_string(), v));
         }
     }
+    let art = match spec.artifact_sock.as_deref() {
+        Some(sock) => artifact_sock_forms(sock)?,
+        None => ArtifactSockForms::default(),
+    };
+    for r in &art.roots {
+        if !r.starts_with(&runner_dir) {
+            push_unique(&mut deny, r.clone());
+        }
+    }
     Ok(Plan {
         cwd,
         cwd_id,
@@ -536,6 +587,9 @@ fn plan(spec: &SandboxSpec) -> Result<Plan, String> {
             deny,
             write_prefixes: xcrun_cache_prefix().into_iter().collect(),
             network: spec.network,
+            artifact_sock: art.socks,
+            artifact_token: art.tokens,
+            artifact_dir: art.canon_dir,
         },
         env,
     })
@@ -567,7 +621,8 @@ fn denied_ancestors(p: &PolicyPaths) -> Vec<PathBuf> {
         .read
         .iter()
         .chain(p.write.iter())
-        .chain(std::iter::once(&p.home));
+        .chain(std::iter::once(&p.home))
+        .chain(p.artifact_sock.iter());
     for root in roots {
         for a in root.ancestors().skip(1) {
             if p.deny.iter().any(|d| a.starts_with(d)) && !out.iter().any(|o| o == a) {
@@ -651,6 +706,19 @@ pub fn seatbelt_profile(p: &PolicyPaths) -> Result<String, String> {
         s.push_str("(deny lsopen)\n");
         s.push_str("(deny mach-lookup (global-name \"com.apple.coreservices.launchservicesd\") (global-name \"com.apple.nsurlsessiond\"))\n");
     }
+    for sock in &p.artifact_sock {
+        let q = sbpl_quote(sock)?;
+        s.push_str(&format!(
+            "(allow network-outbound (remote unix-socket (literal {q})))\n"
+        ));
+        s.push_str(&format!("(allow file-read-metadata (literal {q}))\n"));
+    }
+    for tok in &p.artifact_token {
+        let q = sbpl_quote(tok)?;
+        s.push_str(&format!(
+            "(allow file-read-data file-read-metadata (literal {q}))\n"
+        ));
+    }
     Ok(s)
 }
 
@@ -677,6 +745,7 @@ pub fn unsandboxed_env(
     real_home: &Path,
     session_id: &str,
     run_id: bool,
+    artifact_sock: Option<&Path>,
 ) -> Result<Vec<(String, String)>, String> {
     let mut env = BTreeMap::new();
     let source: Vec<(&String, &String)> = if caller.is_empty() {
@@ -694,6 +763,9 @@ pub fn unsandboxed_env(
         }
     }
     env.insert("TMGR_SESSION_ID".into(), session_id.to_string());
+    if let Some(sock) = artifact_sock {
+        env.insert("TMGR_ARTIFACT_SOCK".into(), path_str(sock)?);
+    }
     if run_id {
         env.insert("TMGR_RUN_ID".into(), session_id.to_string());
     }
@@ -710,6 +782,8 @@ pub struct ControlPlane {
     pub allowed: Vec<PathBuf>,
     pub readable: Vec<PathBuf>,
     pub stat_only: Vec<PathBuf>,
+    pub artifact_sock: Vec<PathBuf>,
+    pub artifact_token: Vec<PathBuf>,
 }
 
 pub fn control_plane(spec: &SandboxSpec, env: &[(String, String)]) -> ControlPlane {
@@ -765,8 +839,20 @@ pub fn control_plane(spec: &SandboxSpec, env: &[(String, String)]) -> ControlPla
             }
         }
     }
+    let art = match spec.artifact_sock.as_deref() {
+        Some(sock) => artifact_sock_forms(sock).unwrap_or_default(),
+        None => ArtifactSockForms::default(),
+    };
+    for r in &art.roots {
+        if !hidden.iter().any(|h| r.starts_with(h)) {
+            push_unique(&mut hidden, r.clone());
+            push_unique(&mut fenced, r.clone());
+        }
+    }
+    let artifact_sock = art.socks;
+    let artifact_token = art.tokens;
     let mut stat_only = Vec::new();
-    for r in &readable {
+    for r in readable.iter().chain(artifact_sock.iter()) {
         for a in r.ancestors().skip(1) {
             if hidden.iter().any(|h| a.starts_with(h)) {
                 push_unique(&mut stat_only, a.to_path_buf());
@@ -780,6 +866,8 @@ pub fn control_plane(spec: &SandboxSpec, env: &[(String, String)]) -> ControlPla
         allowed,
         readable,
         stat_only,
+        artifact_sock,
+        artifact_token,
     }
 }
 
@@ -817,6 +905,19 @@ pub fn control_plane_profile(c: &ControlPlane) -> Result<String, String> {
         s.push_str(&format!(
             "(allow file-read-metadata (literal {}))\n",
             sbpl_quote(d)?
+        ));
+    }
+    for sock in &c.artifact_sock {
+        let q = sbpl_quote(sock)?;
+        s.push_str(&format!(
+            "(allow network-outbound (remote unix-socket (literal {q})))\n"
+        ));
+        s.push_str(&format!("(allow file-read-metadata (literal {q}))\n"));
+    }
+    for tok in &c.artifact_token {
+        let q = sbpl_quote(tok)?;
+        s.push_str(&format!(
+            "(allow file-read-data file-read-metadata (literal {q}))\n"
         ));
     }
     Ok(s)
@@ -945,6 +1046,7 @@ pub fn prepare(spec: &SandboxSpec) -> Result<Launch, String> {
         "write_ids": write_ids,
         "system_read": system_read,
         "deny": plan.paths.deny,
+        "artifact_dir": plan.paths.artifact_dir,
     });
     let mut f = std::fs::OpenOptions::new()
         .write(true)
@@ -1030,6 +1132,8 @@ mod linux {
         write_ids: Vec<(String, u64, u64)>,
         system_read: Vec<String>,
         deny: Vec<String>,
+        #[serde(default)]
+        artifact_dir: Option<String>,
     }
 
     fn open_exact(p: &Path) -> Result<PathFd, String> {
@@ -1130,6 +1234,28 @@ mod linux {
             rs = rs
                 .add_rule(PathBeneath::new(fd, rights))
                 .map_err(|e| err(&e))?;
+        }
+        if let Some(dir) = &policy.artifact_dir {
+            let p = Path::new(dir);
+            if p.is_dir() {
+                let resolve_unix = AccessFs::ResolveUnix & AccessFs::from_all(abi);
+                if !resolve_unix.is_empty() {
+                    let fd = open_exact(p)?;
+                    rs = rs
+                        .add_rule(PathBeneath::new(fd, resolve_unix))
+                        .map_err(|e| err(&e))?;
+                }
+                let tok = p.join("t");
+                if tok.is_file() {
+                    let fd = open_exact(&tok)?;
+                    rs = rs
+                        .add_rule(PathBeneath::new(
+                            fd,
+                            AccessFs::ReadFile & AccessFs::from_file(abi),
+                        ))
+                        .map_err(|e| err(&e))?;
+                }
+            }
         }
         if let Some(fd) = own_terminal() {
             rs = rs
@@ -1766,6 +1892,7 @@ mod tests {
             cwd_id: None,
             network: Network::Open,
             spool: None,
+            artifact_sock: None,
         };
         Fx { _t: t, spec }
     }
@@ -1828,6 +1955,7 @@ mod tests {
             Path::new("/home/u"),
             "s_abcdefghij",
             false,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -1848,6 +1976,7 @@ mod tests {
             Path::new("/home/u"),
             "s_abcdefghij",
             true,
+            None,
         )
         .unwrap();
         let e: BTreeMap<_, _> = empty.into_iter().collect();
@@ -3225,5 +3354,108 @@ mod tests {
         let mut f = fx();
         f.spec.session_id = "../x".into();
         assert!(prepare(&f.spec).is_err());
+    }
+
+    #[test]
+    fn artifact_socket_sbpl_and_control_plane_rules_are_strictly_literal_and_after_denies() {
+        let mut f = fx();
+        let sock_dir = f.spec.runner_dir.join("a").join(&f.spec.session_id);
+        fs::create_dir_all(&sock_dir).unwrap();
+        let sock = sock_dir.join("s");
+        let tok = sock_dir.join("t");
+        f.spec.artifact_sock = Some(sock.clone());
+        f.spec.network = Network::Restricted { proxy_port: 12345 };
+
+        let p = plan(&f.spec).unwrap();
+        let env: BTreeMap<_, _> = p.env.iter().cloned().collect();
+        assert_eq!(env["TMGR_ARTIFACT_SOCK"], sock.to_str().unwrap());
+
+        let sbpl = seatbelt_profile(&p.paths).unwrap();
+        let deny_net = sbpl
+            .find("(deny network-outbound)\n")
+            .expect("restricted network deny");
+        let allow_sock = format!(
+            "(allow network-outbound (remote unix-socket (literal {})))\n",
+            sbpl_quote(&sock).unwrap()
+        );
+        let allow_sock_pos = sbpl.find(&allow_sock).expect("literal sock allow");
+        assert!(
+            allow_sock_pos > deny_net,
+            "artifact socket allow must appear after (deny network-outbound)"
+        );
+        let allow_tok = format!(
+            "(allow file-read-data file-read-metadata (literal {}))\n",
+            sbpl_quote(&tok).unwrap()
+        );
+        assert!(sbpl.contains(&allow_tok));
+        assert!(sbpl.contains(&format!(
+            "(allow file-read-metadata (literal {}))\n",
+            sbpl_quote(&sock_dir).unwrap()
+        )));
+        assert!(!sbpl.contains(&format!(
+            "(allow file-write* (subpath {}))",
+            sbpl_quote(&sock_dir).unwrap()
+        )));
+
+        let cp = control_plane(&f.spec, &p.env);
+        let cp_sbpl = control_plane_profile(&cp).unwrap();
+        let deny_runner_sock = cp_sbpl
+            .find(&format!(
+                "(deny network-outbound (remote unix-socket (subpath {})))\n",
+                sbpl_quote(&f.spec.runner_dir).unwrap()
+            ))
+            .expect("fenced runner_dir socket deny");
+        let cp_allow_pos = cp_sbpl.find(&allow_sock).expect("cp literal sock allow");
+        assert!(cp_allow_pos > deny_runner_sock);
+        assert!(cp_sbpl.contains(&allow_tok));
+    }
+
+    #[test]
+    fn fallback_artifact_socket_root_outside_runner_dir_is_fenced_in_both_profiles() {
+        let mut f = fx();
+        let fb_root = f
+            .spec
+            .home
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("fb-art");
+        let fb_dir = fb_root.join(&f.spec.session_id);
+        fs::create_dir_all(&fb_dir).unwrap();
+        let sock = fb_dir.join("s");
+        let tok = fb_dir.join("t");
+        f.spec.artifact_sock = Some(sock.clone());
+
+        let p = plan(&f.spec).unwrap();
+        let sbpl = seatbelt_profile(&p.paths).unwrap();
+        let deny_fb_file = format!(
+            "(deny file-read* file-write* (subpath {}))\n",
+            sbpl_quote(&fb_root).unwrap()
+        );
+        let deny_fb_sock = format!(
+            "(deny network-outbound (remote unix-socket (subpath {})))\n",
+            sbpl_quote(&fb_root).unwrap()
+        );
+        let allow_sock = format!(
+            "(allow network-outbound (remote unix-socket (literal {})))\n",
+            sbpl_quote(&sock).unwrap()
+        );
+        let allow_tok = format!(
+            "(allow file-read-data file-read-metadata (literal {}))\n",
+            sbpl_quote(&tok).unwrap()
+        );
+        assert!(sbpl.contains(&deny_fb_file));
+        assert!(sbpl.find(&allow_sock).unwrap() > sbpl.find(&deny_fb_sock).unwrap());
+        assert!(sbpl.contains(&allow_tok));
+
+        let cp = control_plane(&f.spec, &p.env);
+        let cp_sbpl = control_plane_profile(&cp).unwrap();
+        assert!(cp_sbpl.contains(&format!(
+            "(deny file-read* (subpath {}))\n",
+            sbpl_quote(&fb_root).unwrap()
+        )));
+        assert!(cp_sbpl.find(&allow_sock).unwrap() > cp_sbpl.find(&deny_fb_sock).unwrap());
+        assert!(cp_sbpl.contains(&allow_tok));
     }
 }

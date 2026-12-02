@@ -438,6 +438,7 @@ fn read_only_grant_denies_metadata_changes() {
             cwd_id: None,
             network: Network::Open,
             spool: None,
+            artifact_sock: None,
         };
         let l = prepare(&spec).expect("prepare");
         let o = Command::new(&l.argv[0])
@@ -501,4 +502,170 @@ fn a_self_contained_clone_works_without_an_objects_grant() {
         "git -c user.name=t -c user.email=t@example.com log --oneline >/dev/null && git fsck --no-progress && echo b > b.txt && git add b.txt && git -c user.name=t -c user.email=t@example.com commit -q -m b && git gc -q && git fsck --no-progress",
     );
     assert!(o.ok(), "{} {}", o.stdout, o.stderr);
+}
+
+#[test]
+fn sandbox_allows_only_own_artifact_socket_and_denies_runner_dir_and_siblings() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    use std::process::Stdio;
+    use tmgr_runner::sandbox::{prepare, Network, SandboxSpec};
+
+    let f = fx();
+    let own_dir = f.runner_dir.join("a").join(SID);
+    let other_dir = f.runner_dir.join("a").join("s_other00001");
+    let chat_dir = f.runner_dir.join("chat");
+    for d in [&own_dir, &other_dir, &chat_dir] {
+        fs::create_dir_all(d).unwrap();
+        fs::set_permissions(d, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let own_sock = own_dir.join("s");
+    let own_tok = own_dir.join("t");
+    let other_sock = other_dir.join("s");
+    let other_tok = other_dir.join("t");
+    let runner_sock = f.runner_dir.join("r.sock");
+    let machine_id = chat_dir.join("machine-id");
+
+    let _l_own = UnixListener::bind(&own_sock).unwrap();
+    let _l_other = UnixListener::bind(&other_sock).unwrap();
+    let _l_runner = UnixListener::bind(&runner_sock).unwrap();
+    fs::write(&own_tok, "own-secret").unwrap();
+    fs::write(&other_tok, "other-secret").unwrap();
+    fs::write(&machine_id, "mx_0123456789abcdef").unwrap();
+
+    // Symlink in writable home pointing to another session's socket must still be denied.
+    fs::create_dir_all(&f.home).unwrap();
+    let home_link = f.home.join("evil.sock");
+    std::os::unix::fs::symlink(&other_sock, &home_link).unwrap();
+
+    let script = format!(
+        r#"
+use strict;
+use warnings;
+use Socket;
+
+sub can_connect {{
+    my ($p) = @_;
+    socket(my $s, PF_UNIX, SOCK_STREAM, 0) or return 0;
+    my $ok = connect($s, sockaddr_un($p)) ? 1 : 0;
+    close($s);
+    return $ok;
+}}
+
+sub can_read {{
+    my ($p) = @_;
+    open(my $fh, '<', $p) or return 0;
+    local $/;
+    my $d = <$fh>;
+    close($fh);
+    return defined($d) ? 1 : 0;
+}}
+
+sub can_listdir {{
+    my ($p) = @_;
+    opendir(my $dh, $p) or return 0;
+    my @e = readdir($dh);
+    closedir($dh);
+    return scalar(@e) > 0 ? 1 : 0;
+}}
+
+($ENV{{TMGR_ARTIFACT_SOCK}} // '') eq '{own_sock}' or die 'bad TMGR_ARTIFACT_SOCK';
+can_read('{own_tok}') or die 'must read own token';
+can_connect('{own_sock}') or die 'must connect to own artifact socket';
+!can_connect('{other_sock}') or die 'must NOT connect to sibling artifact socket';
+!can_connect('{home_link}') or die 'must NOT bypass via symlink in home';
+!can_connect('{runner_sock}') or die 'must NOT connect to runner.sock';
+!can_read('{other_tok}') or die 'must NOT read sibling token';
+!can_read('{machine_id}') or die 'must NOT read machine-id';
+!can_listdir('{a_dir}') or die 'must NOT list runner_dir/a';
+!can_listdir('{own_dir}') or die 'must NOT list runner_dir/a/<sid>';
+!unlink('{own_sock}') or die 'must NOT unlink own artifact socket';
+print "ALL_OK\n";
+"#,
+        own_sock = own_sock.to_str().unwrap(),
+        own_tok = own_tok.to_str().unwrap(),
+        other_sock = other_sock.to_str().unwrap(),
+        other_tok = other_tok.to_str().unwrap(),
+        home_link = home_link.to_str().unwrap(),
+        runner_sock = runner_sock.to_str().unwrap(),
+        machine_id = machine_id.to_str().unwrap(),
+        a_dir = f.runner_dir.join("a").to_str().unwrap(),
+        own_dir = own_dir.to_str().unwrap(),
+    );
+
+    for net in [Network::Open, Network::Restricted { proxy_port: 12345 }] {
+        let spec = SandboxSpec {
+            session_id: SID.into(),
+            argv: vec!["/usr/bin/perl".into(), "-e".into(), script.clone()],
+            cwd: f.cwd.clone(),
+            home: f.home.clone(),
+            real_home: f.real_home.clone(),
+            runner_dir: f.runner_dir.clone(),
+            self_exe: f.self_exe.clone(),
+            env_pass: vec![],
+            base_env: vec![("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into())],
+            grants: Default::default(),
+            cwd_id: None,
+            network: net,
+            spool: None,
+            artifact_sock: Some(own_sock.clone()),
+        };
+        let l = prepare(&spec).expect("prepare");
+        let o = Command::new(&l.argv[0])
+            .args(&l.argv[1..])
+            .env_clear()
+            .envs(l.env.iter().cloned())
+            .current_dir(&l.cwd)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&o.stdout);
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            o.status.success() && stdout.contains("ALL_OK"),
+            "net={net:?} failed: stdout={stdout} stderr={stderr}"
+        );
+    }
+
+    // Also verify unsandboxed control-plane fence on macOS.
+    let spec = SandboxSpec {
+        session_id: SID.into(),
+        argv: vec!["/usr/bin/perl".into(), "-e".into(), script],
+        cwd: f.cwd.clone(),
+        home: f.home.clone(),
+        real_home: f.real_home.clone(),
+        runner_dir: f.runner_dir.clone(),
+        self_exe: f.self_exe.clone(),
+        env_pass: vec![],
+        base_env: vec![("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into())],
+        grants: Default::default(),
+        cwd_id: None,
+        network: Network::Open,
+        spool: None,
+        artifact_sock: Some(own_sock.clone()),
+    };
+    let env = tmgr_runner::sandbox::unsandboxed_env(
+        &std::collections::BTreeMap::new(),
+        &spec.base_env,
+        &spec.real_home,
+        SID,
+        false,
+        Some(&own_sock),
+    )
+    .unwrap();
+    let l = tmgr_runner::sandbox::prepare_unsandboxed(&spec, env).expect("prepare_unsandboxed");
+    let o = Command::new(&l.argv[0])
+        .args(&l.argv[1..])
+        .env_clear()
+        .envs(l.env.iter().cloned())
+        .current_dir(&l.cwd)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        o.status.success() && stdout.contains("ALL_OK"),
+        "control-plane failed: stdout={stdout} stderr={stderr}"
+    );
 }

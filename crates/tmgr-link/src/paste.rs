@@ -447,6 +447,7 @@ mod profile_tests {
             cwd_id: None,
             network: Network::Open,
             spool: None,
+            artifact_sock: None,
         };
         Session { _t: t, spec }
     }

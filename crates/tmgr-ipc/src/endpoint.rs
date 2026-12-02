@@ -11,7 +11,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const MAX_SUN_PATH: usize = 103;
+pub const MAX_SUN_PATH: usize = 103;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Endpoint {

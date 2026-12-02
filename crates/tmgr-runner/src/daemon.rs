@@ -66,6 +66,7 @@ use tmgr_ipc::proto::{
 use tmgr_ipc::{auth, secret, server};
 
 mod artifactrelay;
+mod artifactsock;
 mod chat_api;
 mod checkpoints;
 mod draft;
@@ -809,6 +810,8 @@ struct Session {
     aw_busy: Arc<AtomicBool>,
     aw_pending: Mutex<Option<agentwork::Intent>>,
     proxy: Mutex<Option<crate::egress::Proxy>>,
+    artifact_sock: Mutex<Option<artifactsock::ArtifactSocket>>,
+    artifact_gate: Mutex<()>,
     halted: AtomicBool,
     foreign_input: AtomicBool,
     resuming: AtomicBool,
@@ -1012,6 +1015,14 @@ impl Session {
         self.state().kind == StateKind::Exited
     }
 
+    fn install_artifact_sock(&self, sock: artifactsock::ArtifactSocket) {
+        *lock(&self.artifact_sock) = Some(sock);
+        if self.is_exited() {
+            let dropped = lock(&self.artifact_sock).take();
+            drop(dropped);
+        }
+    }
+
     fn persist(&self) {
         let _g = lock(&self.meta_lock);
         let meta = lock(&self.inner).meta.clone();
@@ -1031,6 +1042,12 @@ impl Session {
         self.cp_note(&states);
         if states.iter().any(|s| s.kind == StateKind::Working) {
             self.working_seen.fetch_add(1, Ordering::SeqCst);
+        }
+        if states.iter().any(|s| s.kind == StateKind::Exited) {
+            let _gate = lock(&self.artifact_gate);
+            drop(_gate);
+            let sock = lock(&self.artifact_sock).take();
+            drop(sock);
         }
         for state in states {
             self.hub.broadcast(to_json(&EventMsg {
@@ -2151,6 +2168,8 @@ impl Session {
     fn agent_work(self: &Arc<Self>) {
         if self.is_exited() {
             lock(&self.proxy).take();
+            let sock = lock(&self.artifact_sock).take();
+            drop(sock);
         }
         let now = now_ms();
         if now < self.aw_next.load(Ordering::SeqCst) {
@@ -5622,6 +5641,8 @@ impl Runner {
             ),
             None => None,
         };
+        let bound_artifact_sock = artifactsock::BoundArtifactSocket::bind(&self.cfg.dir, id, false)
+            .map_err(|e| api(ErrorCode::Internal, format!("artifact socket: {e}")))?;
         let spec = SandboxSpec {
             session_id: id.to_string(),
             argv: run_argv,
@@ -5638,6 +5659,7 @@ impl Runner {
                 sandbox::Network::Restricted { proxy_port: p.port }
             }),
             spool,
+            artifact_sock: Some(bound_artifact_sock.sock_path().to_path_buf()),
         };
         let launch = match unsandboxed {
             Some(caller) => sandbox::unsandboxed_env(
@@ -5646,6 +5668,7 @@ impl Runner {
                 &spec.real_home,
                 id,
                 extra.run_id_env,
+                spec.artifact_sock.as_deref(),
             )
             .and_then(|env| sandbox::prepare_unsandboxed(&spec, env)),
             None => sandbox::prepare(&spec),
@@ -5871,6 +5894,12 @@ impl Runner {
         );
         session.attach_shim(stream, hello, true);
         lock(&self.sessions).insert(id.to_string(), session.clone());
+        let art_sock = bound_artifact_sock.start(
+            Arc::downgrade(self),
+            id.to_string(),
+            self.cfg.version.clone(),
+        );
+        session.install_artifact_sock(art_sock);
         log(&format!("session {id} created: {}", req.argv[0]));
         Ok(session.info())
     }
@@ -5923,6 +5952,8 @@ impl Runner {
             aw_busy: Arc::new(AtomicBool::new(false)),
             aw_pending: Mutex::new(None),
             proxy: Mutex::new(None),
+            artifact_sock: Mutex::new(None),
+            artifact_gate: Mutex::new(()),
             halted: AtomicBool::new(false),
             foreign_input: AtomicBool::new(false),
             resuming: AtomicBool::new(false),
@@ -6011,6 +6042,9 @@ impl Runner {
         let _ = fs::remove_dir_all(self.sdir(id));
         let _ = fs::remove_dir_all(self.cfg.homes.join(id));
         let _ = fs::remove_dir_all(tmgr_ipc::dirs::paste_dir(&self.cfg.dir).join(id));
+        let art_sock = lock(&s.artifact_sock).take();
+        drop(art_sock);
+        artifactsock::remove_session_dir(&self.cfg.dir, id);
         let s_dir = self.cfg.dir.join("s");
         let _ = fs::remove_file(s_dir.join(format!("{id}.sock")));
         let _ = fs::remove_file(s_dir.join(format!("{id}.addr")));
@@ -6096,8 +6130,27 @@ impl Runner {
         }
         if session.is_exited() {
             finish_seeds(&sdir, id);
+            artifactsock::remove_session_dir(&self.cfg.dir, id);
         }
-        lock(&self.sessions).insert(id.to_string(), session);
+        let exited = session.is_exited();
+        lock(&self.sessions).insert(id.to_string(), session.clone());
+        if !exited {
+            match artifactsock::BoundArtifactSocket::bind(&self.cfg.dir, id, true) {
+                Ok(bound) => {
+                    let art_sock = bound.start(
+                        Arc::downgrade(self),
+                        id.to_string(),
+                        self.cfg.version.clone(),
+                    );
+                    session.install_artifact_sock(art_sock);
+                }
+                Err(e) => {
+                    log(&format!(
+                        "session {id}: artifact socket not rebound on adoption: {e}"
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -6567,6 +6620,9 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
         }
     });
     rt.adopt_all();
+    artifactsock::prune_stale(&cfg.dir, |id| {
+        rt.session(id).is_some_and(|s| !s.is_exited())
+    });
     rt.stop_orphaned_workers(true);
     let ep = Endpoint::new_runner(&cfg.dir)?;
     let listener: UnixListener = endpoint::bind(&ep)?;
@@ -6665,6 +6721,10 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
     }
     rt.with_clock(|c| c.shutdown(now_ms()));
     rt.autopilot.shutdown(&cfg.self_exe);
+    for s in rt.all() {
+        let art_sock = lock(&s.artifact_sock).take();
+        drop(art_sock);
+    }
     thread::sleep(Duration::from_millis(100));
     match &ep {
         Endpoint::Path(p) => {
@@ -10159,6 +10219,7 @@ mod tests {
             Path::new("/home/u"),
             "s_abcdefghij",
             false,
+            None,
         )
         .unwrap();
         let env: BTreeMap<_, _> = env.into_iter().collect();
