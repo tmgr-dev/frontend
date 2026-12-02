@@ -579,8 +579,18 @@ describe('VoiceTab STT models & cloud links', () => {
 		pttHotkey: 'Alt+Space',
 		wakePhrases: '',
 		sleepPhrases: '',
+		sendPhrases: '',
 		cloud: { baseUrl: '', model: 'whisper-1', allowRemote: false },
+		llm: {
+			enabled: false,
+			baseUrl: '',
+			model: 'qwen2.5:7b',
+			allowRemote: false,
+			resolveCommands: true,
+			polishDictation: true,
+		},
 		hasApiKey: false,
+		hasLlmApiKey: false,
 	};
 
 	const sttBackend = () => {
@@ -715,6 +725,45 @@ describe('VoiceTab on-device packs', () => {
 			rowButton(m.el, 'en', 'Download English voice (94 MB)') ?? null,
 		);
 		expect(invoke).toHaveBeenCalledWith('tts_install', { lang: 'en' });
+		m.unmount();
+	});
+
+	it('saves custom send phrases and Voice LLM Assistant settings', async () => {
+		packBackend({ en: false, ru: false });
+		const m = mountDom();
+		await flush();
+		const sendInput = m.el.querySelector(
+			'.vt-stt-send-phrases',
+		) as HTMLInputElement;
+		sendInput.value = 'погнали, пуляй';
+		sendInput.dispatchEvent(new Event('input'));
+
+		const llmToggle = m.el.querySelector('.vt-llm-enabled') as HTMLInputElement;
+		llmToggle.checked = true;
+		llmToggle.dispatchEvent(new Event('change'));
+		await flush();
+
+		const urlInput = m.el.querySelector('.vt-llm-url') as HTMLInputElement;
+		urlInput.value = 'http://127.0.0.1:11434/v1';
+		urlInput.dispatchEvent(new Event('input'));
+
+		const keyInput = m.el.querySelector('.vt-llm-key') as HTMLInputElement;
+		keyInput.value = 'sk-llm-test';
+		keyInput.dispatchEvent(new Event('input'));
+
+		await click(m.el.querySelector('.vt-stt-save') as HTMLElement);
+		await flush();
+		expect(invoke).toHaveBeenCalledWith('manager_stt_settings_set', {
+			input: expect.objectContaining({
+				sendPhrases: 'погнали, пуляй',
+				llmApiKey: 'sk-llm-test',
+				llm: expect.objectContaining({
+					enabled: true,
+					baseUrl: 'http://127.0.0.1:11434/v1',
+					model: 'qwen2.5:7b',
+				}),
+			}),
+		});
 		m.unmount();
 	});
 });

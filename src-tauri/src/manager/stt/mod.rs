@@ -226,7 +226,12 @@ pub async fn manager_stt_settings_get<R: Runtime>(app: AppHandle<R>) -> Result<S
     } else {
       cloud::get_api_key_for_base(&settings.cloud.base_url).ok().flatten().is_some()
     };
-    Ok(SttSettingsView { settings, has_api_key })
+    let has_llm_api_key = if settings.llm.base_url.is_empty() {
+      false
+    } else {
+      cloud::get_llm_api_key_for_base(&settings.llm.base_url).ok().flatten().is_some()
+    };
+    Ok(SttSettingsView { settings, has_api_key, has_llm_api_key })
   })
   .await
   .map_err(|e| e.to_string())?
@@ -241,16 +246,50 @@ pub async fn manager_stt_settings_set<R: Runtime>(app: AppHandle<R>, input: SttS
         cloud::set_api_key_for_base(&validated.cloud.base_url, &key)?;
       }
     }
+    if let Some(key) = input.llm_api_key {
+      if !validated.llm.base_url.is_empty() {
+        cloud::set_llm_api_key_for_base(&validated.llm.base_url, &key)?;
+      }
+    }
     cloud::save_settings(&app, &validated)?;
     let has_api_key = if validated.cloud.base_url.is_empty() {
       false
     } else {
       cloud::get_api_key_for_base(&validated.cloud.base_url).ok().flatten().is_some()
     };
-    Ok(SttSettingsView { settings: validated, has_api_key })
+    let has_llm_api_key = if validated.llm.base_url.is_empty() {
+      false
+    } else {
+      cloud::get_llm_api_key_for_base(&validated.llm.base_url).ok().flatten().is_some()
+    };
+    Ok(SttSettingsView { settings: validated, has_api_key, has_llm_api_key })
   })
   .await
   .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn manager_stt_llm_chat<R: Runtime>(
+  app: AppHandle<R>,
+  system_prompt: String,
+  user_prompt: String,
+  timeout_ms: Option<u64>,
+) -> Result<String, String> {
+  let (settings, api_key) = tauri::async_runtime::spawn_blocking({
+    let app = app.clone();
+    move || -> Result<_, String> {
+      let settings = cloud::load_settings(&app)?;
+      let api_key = if settings.llm.base_url.is_empty() {
+        None
+      } else {
+        cloud::get_llm_api_key_for_base(&settings.llm.base_url)?
+      };
+      Ok((settings, api_key))
+    }
+  })
+  .await
+  .map_err(|e| e.to_string())??;
+  cloud::llm_chat(&settings.llm, api_key, &system_prompt, &user_prompt, timeout_ms.unwrap_or(2500)).await
 }
 
 #[tauri::command]
@@ -259,6 +298,7 @@ pub async fn manager_stt_transcribe<R: Runtime>(
   audio_pcm_b64: String,
   sample_rate: u32,
   language: Option<String>,
+  prompt: Option<String>,
 ) -> Result<TranscribeResult, String> {
   let started = Instant::now();
   let samples_i16 = decode_pcm16_b64(&audio_pcm_b64, sample_rate)?;
@@ -274,7 +314,7 @@ pub async fn manager_stt_transcribe<R: Runtime>(
     let api_key = tauri::async_runtime::spawn_blocking(move || cloud::get_api_key_for_base(&base_url))
       .await
       .map_err(|e| e.to_string())??;
-    let text = cloud::transcribe_cloud(&settings.cloud, api_key, sample_rate, &samples_i16, lang).await?;
+    let text = cloud::transcribe_cloud_with_prompt(&settings.cloud, api_key, sample_rate, &samples_i16, lang, prompt.as_deref()).await?;
     return Ok(TranscribeResult {
       text,
       engine: "cloud".to_owned(),

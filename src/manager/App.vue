@@ -952,6 +952,10 @@
 			this.bindTalkHost();
 			this.stopMachines = this.pairing.watch(5000);
 			window.addEventListener('keydown', this.onGlobalKey);
+			window.addEventListener('focus', this.syncTalkWindowFocus);
+			window.addEventListener('blur', this.syncTalkWindowFocus);
+			document.addEventListener('visibilitychange', this.syncTalkWindowFocus);
+			this.syncTalkWindowFocus();
 			window.addEventListener('keyup', this.onGlobalKeyUp);
 			window.addEventListener('blur', this.onWindowBlur);
 			window.addEventListener('focus', this.onWindowFocus);
@@ -961,6 +965,13 @@
 		},
 		beforeUnmount() {
 			talkMode.stop();
+			window.removeEventListener('keydown', this.onGlobalKey);
+			window.removeEventListener('focus', this.syncTalkWindowFocus);
+			window.removeEventListener('blur', this.syncTalkWindowFocus);
+			document.removeEventListener(
+				'visibilitychange',
+				this.syncTalkWindowFocus,
+			);
 			talkMode.bindHost(null);
 			this.unlistenResync?.();
 			this.stopWatch?.();
@@ -1062,6 +1073,13 @@
 					!e.metaKey &&
 					!e.shiftKey
 				);
+			},
+			syncTalkWindowFocus() {
+				const focused =
+					typeof document === 'undefined'
+						? true
+						: document.hasFocus() && document.visibilityState !== 'hidden';
+				talkMode.setWindowFocused(focused);
 			},
 			onGlobalKey(e: KeyboardEvent) {
 				if (e.isComposing) return;

@@ -500,6 +500,7 @@ pub fn run() {
       manager::stt::manager_stt_remove,
       manager::stt::manager_stt_settings_get,
       manager::stt::manager_stt_settings_set,
+      manager::stt::manager_stt_llm_chat,
       manager::stt::manager_stt_transcribe,
       manager::manager_stop,
       manager::manager_remove,
