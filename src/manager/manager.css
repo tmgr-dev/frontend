@@ -4091,6 +4091,22 @@ html.dark .manager .talk-hud {
 	);
 	border-bottom-color: rgba(245, 158, 11, 0.4);
 }
+.manager .talk-hud.talk-standby {
+	background: linear-gradient(
+		90deg,
+		rgba(100, 116, 139, 0.14),
+		rgba(100, 116, 139, 0.04)
+	);
+	border-bottom-color: rgba(100, 116, 139, 0.35);
+}
+html.dark .manager .talk-hud.talk-standby {
+	background: linear-gradient(
+		90deg,
+		rgba(148, 163, 184, 0.16),
+		rgba(148, 163, 184, 0.05)
+	);
+	border-bottom-color: rgba(148, 163, 184, 0.3);
+}
 .manager .talk-hud-row {
 	display: flex;
 	align-items: center;
@@ -4125,6 +4141,19 @@ html.dark .manager .talk-hud-label {
 .manager .talk-hud.talk-paused .talk-dot {
 	background: #f59e0b;
 	box-shadow: 0 0 6px rgba(245, 158, 11, 0.7);
+}
+.manager .talk-hud.talk-standby .talk-hud-label {
+	color: #475569;
+}
+html.dark .manager .talk-hud.talk-standby .talk-hud-label {
+	color: #cbd5e1;
+}
+.manager .talk-hud.talk-standby .talk-dot {
+	background: #64748b;
+	box-shadow: none;
+}
+html.dark .manager .talk-hud.talk-standby .talk-dot {
+	background: #94a3b8;
 }
 .manager .talk-target {
 	font-weight: 700;
@@ -4166,6 +4195,14 @@ html.dark .manager .talk-mode-badge.is-dictation {
 	background: var(--testing-bg);
 	color: var(--testing-fg);
 }
+.manager .talk-mode-badge.is-standby {
+	background: rgba(100, 116, 139, 0.2);
+	color: #334155;
+}
+html.dark .manager .talk-mode-badge.is-standby {
+	background: rgba(148, 163, 184, 0.22);
+	color: #e2e8f0;
+}
 .manager .talk-mode-badge.is-confirm-stop {
 	background: var(--fix-bg);
 	color: var(--fix-fg);
@@ -4193,6 +4230,13 @@ html.dark .manager .talk-mode-badge.is-dictation {
 }
 .manager .talk-hud.talk-paused .talk-bar {
 	background: #f59e0b;
+}
+.manager .talk-hud.talk-standby .talk-bar {
+	background: #64748b;
+	opacity: 0.45;
+}
+html.dark .manager .talk-hud.talk-standby .talk-bar {
+	background: #94a3b8;
 }
 .manager .talk-transcript {
 	font-size: 13px;

@@ -4,10 +4,13 @@ import { reactive, watch } from 'vue';
 import { speaker } from '../tts/speaker';
 import { SttAudioCapture, type CaptureSegment } from './audioCapture';
 import {
+	matchWakePhrase,
+	parseCustomPhrases,
 	routeVoiceInput,
 	type RoomMatchCandidate,
 	type VoiceCommand,
 } from './commandRouter';
+import { playTalkCue } from './talkCue';
 
 export type SttEngineKind = 'local' | 'cloud';
 export type SttModelId = 'tiny' | 'base' | 'small';
@@ -18,6 +21,7 @@ export type PttHotkey = 'Alt+Space' | 'Ctrl+Shift+Space' | 'F9';
 export type TalkBadge =
 	| 'idle'
 	| 'listening'
+	| 'standby'
 	| 'dictation'
 	| 'command'
 	| 'transcribing'
@@ -40,6 +44,8 @@ export interface SttSettings {
 	autoReadReplies: boolean;
 	techNormalize: boolean;
 	pttHotkey: PttHotkey;
+	wakePhrases: string;
+	sleepPhrases: string;
 	cloud: CloudSttSettings;
 }
 
@@ -108,6 +114,8 @@ export const defaultSttSettings = (): SttSettings => ({
 	autoReadReplies: false,
 	techNormalize: true,
 	pttHotkey: 'Alt+Space',
+	wakePhrases: '',
+	sleepPhrases: '',
 	cloud: {
 		baseUrl: '',
 		model: 'whisper-1',
@@ -156,7 +164,15 @@ const createSttSettingsStore = () => {
 
 	const applyView = (view: SttSettingsView): void => {
 		const { hasApiKey, ...rest } = view;
-		store.settings = rest;
+		const defaults = defaultSttSettings();
+		store.settings = {
+			...defaults,
+			...rest,
+			cloud: { ...defaults.cloud, ...(rest.cloud ?? {}) },
+			wakePhrases: typeof rest.wakePhrases === 'string' ? rest.wakePhrases : '',
+			sleepPhrases:
+				typeof rest.sleepPhrases === 'string' ? rest.sleepPhrases : '',
+		};
 		store.hasApiKey = hasApiKey;
 	};
 
@@ -249,13 +265,16 @@ const createTalkModeController = () => {
 	let host: TalkActionHost | null = null;
 	let sessionGen = 0;
 	let roomGen = 0;
+	let standbyGen = 0;
 	let pttPressToken = 0;
 	let pttHeld = false;
 	let segmentQueue: Array<{
 		segment: CaptureSegment;
 		gen: number;
 		roomGen: number;
+		standbyGen: number;
 		capturedRoomKey: string | null;
+		fromPtt: boolean;
 	}> = [];
 	let drainingQueue = false;
 	let ttsCooldownTimer: ReturnType<typeof setTimeout> | null = null;
@@ -274,6 +293,7 @@ const createTalkModeController = () => {
 		active: false,
 		pttActive: false,
 		muted: false,
+		standby: false,
 		pausedByTts: false,
 		speaking: false,
 		transcribing: false,
@@ -339,6 +359,10 @@ const createTalkModeController = () => {
 			state.badge = 'muted';
 			return;
 		}
+		if (state.standby && !state.pttActive) {
+			state.badge = 'standby';
+			return;
+		}
 		if (state.transcribing) {
 			state.badge = 'transcribing';
 			return;
@@ -387,7 +411,12 @@ const createTalkModeController = () => {
 
 	const startAutoSendCountdown = (): void => {
 		cancelAutoSend();
-		if (!host || !state.active || sttSettings.settings.sendMode !== 'auto') {
+		if (
+			!host ||
+			!state.active ||
+			state.standby ||
+			sttSettings.settings.sendMode !== 'auto'
+		) {
 			return;
 		}
 		const roomKey = host.getActiveRoomKey();
@@ -405,6 +434,7 @@ const createTalkModeController = () => {
 				autoSendSnapshot.gen !== sessionGen ||
 				!state.active ||
 				state.muted ||
+				state.standby ||
 				state.pausedByTts ||
 				host.getActiveRoomKey() !== autoSendSnapshot.roomKey ||
 				host.getDraftText() !== autoSendSnapshot.draftText
@@ -443,6 +473,32 @@ const createTalkModeController = () => {
 		const sep =
 			prev === '' || prev.endsWith(' ') || prev.endsWith('\n') ? '' : ' ';
 		host.setDraftText(prev + sep + text.trim());
+	};
+
+	const enterStandby = (): void => {
+		if (!state.active || state.standby) return;
+		standbyGen += 1;
+		segmentQueue = [];
+		capture?.discardPending();
+		cancelAutoSend();
+		clearPendingConfirm();
+		clearSentBadgeTimer();
+		state.muted = false;
+		state.standby = true;
+		state.lastAction = 'sleep';
+		playTalkCue('sleep');
+		syncCapturePause();
+	};
+
+	const wakeFromStandby = (): void => {
+		if (!state.active || !state.standby) return;
+		standbyGen += 1;
+		segmentQueue = [];
+		capture?.discardPending();
+		state.standby = false;
+		state.lastAction = 'wake';
+		if (!state.muted) playTalkCue('wake');
+		syncCapturePause();
 	};
 
 	const executeCommand = async (
@@ -663,6 +719,9 @@ const createTalkModeController = () => {
 				clearPendingConfirm();
 				state.lastAction = 'cancel';
 				break;
+			case 'sleep':
+				enterStandby();
+				break;
 			case 'dictate':
 				if (!cmd.text) break;
 				if (
@@ -684,6 +743,46 @@ const createTalkModeController = () => {
 		}
 	};
 
+	const handleTranscript = async (
+		text: string,
+		capturedRoomKey: string | null,
+		fromPtt = false,
+	): Promise<void> => {
+		const trimmed = text.trim();
+		if (!trimmed) return;
+		if (state.standby && !fromPtt) {
+			const wake = matchWakePhrase(
+				trimmed,
+				parseCustomPhrases(sttSettings.settings.wakePhrases),
+			);
+			if (!wake.matched) return;
+			wakeFromStandby();
+			if (!wake.remainder) {
+				state.lastTranscript = '';
+				return;
+			}
+			state.lastTranscript = trimmed;
+			const cmd = routeVoiceInput(wake.remainder, {
+				rooms: host?.getRooms() ?? [],
+				pendingConfirmation: null,
+				techNormalize: sttSettings.settings.techNormalize,
+				customSleepPhrases: parseCustomPhrases(
+					sttSettings.settings.sleepPhrases,
+				),
+			});
+			await executeCommand(cmd, capturedRoomKey);
+			return;
+		}
+		state.lastTranscript = trimmed;
+		const cmd = routeVoiceInput(trimmed, {
+			rooms: host?.getRooms() ?? [],
+			pendingConfirmation: state.pendingConfirmRoomKey ? 'stop-agent' : null,
+			techNormalize: sttSettings.settings.techNormalize,
+			customSleepPhrases: parseCustomPhrases(sttSettings.settings.sleepPhrases),
+		});
+		await executeCommand(cmd, capturedRoomKey);
+	};
+
 	const enqueueSegment = (segment: CaptureSegment): void => {
 		if (segmentQueue.length >= 4) {
 			segmentQueue.shift();
@@ -692,7 +791,9 @@ const createTalkModeController = () => {
 			segment,
 			gen: sessionGen,
 			roomGen,
+			standbyGen,
 			capturedRoomKey: host?.getActiveRoomKey() ?? null,
+			fromPtt: state.pttActive,
 		});
 		void drainSegmentQueue();
 	};
@@ -703,7 +804,11 @@ const createTalkModeController = () => {
 		try {
 			while (segmentQueue.length > 0) {
 				const item = segmentQueue.shift()!;
-				if (item.gen !== sessionGen || item.roomGen !== roomGen) {
+				if (
+					item.gen !== sessionGen ||
+					item.roomGen !== roomGen ||
+					item.standbyGen !== standbyGen
+				) {
 					continue;
 				}
 				state.transcribing = true;
@@ -718,20 +823,14 @@ const createTalkModeController = () => {
 							language: sttSettings.settings.language,
 						},
 					);
-					if (item.gen !== sessionGen || item.roomGen !== roomGen) {
+					if (
+						item.gen !== sessionGen ||
+						item.roomGen !== roomGen ||
+						item.standbyGen !== standbyGen
+					) {
 						continue;
 					}
-					const text = res.text.trim();
-					if (!text) continue;
-					state.lastTranscript = text;
-					const cmd = routeVoiceInput(text, {
-						rooms: host?.getRooms() ?? [],
-						pendingConfirmation: state.pendingConfirmRoomKey
-							? 'stop-agent'
-							: null,
-						techNormalize: sttSettings.settings.techNormalize,
-					});
-					await executeCommand(cmd, item.capturedRoomKey);
+					await handleTranscript(res.text, item.capturedRoomKey, item.fromPtt);
 				} catch (e) {
 					if (item.gen !== sessionGen) continue;
 					state.error = String(e);
@@ -807,6 +906,7 @@ const createTalkModeController = () => {
 		const gen = sessionGen;
 		state.active = true;
 		state.muted = false;
+		state.standby = false;
 		state.pausedByTts = speaker.speakingId !== null;
 		try {
 			await ensureCapture(false);
@@ -825,6 +925,7 @@ const createTalkModeController = () => {
 	const stop = (): void => {
 		sessionGen += 1;
 		roomGen += 1;
+		standbyGen += 1;
 		pttPressToken += 1;
 		pttHeld = false;
 		segmentQueue = [];
@@ -837,6 +938,7 @@ const createTalkModeController = () => {
 		state.active = false;
 		state.pttActive = false;
 		state.muted = false;
+		state.standby = false;
 		state.pausedByTts = false;
 		state.speaking = false;
 		state.transcribing = false;
@@ -856,7 +958,7 @@ const createTalkModeController = () => {
 	};
 
 	const toggleMute = (): void => {
-		if (!state.active) return;
+		if (!state.active || state.standby) return;
 		state.muted = !state.muted;
 		if (state.muted) cancelAutoSend();
 		syncCapturePause();
@@ -964,6 +1066,8 @@ const createTalkModeController = () => {
 		stop,
 		toggleHandsFree,
 		toggleMute,
+		enterStandby,
+		wakeFromStandby,
 		startPtt,
 		endPtt,
 		cancelAutoSend,
@@ -977,13 +1081,7 @@ const createTalkModeController = () => {
 			text: string,
 			capturedRoomKey: string | null = null,
 		) => {
-			state.lastTranscript = text;
-			const cmd = routeVoiceInput(text, {
-				rooms: host?.getRooms() ?? [],
-				pendingConfirmation: state.pendingConfirmRoomKey ? 'stop-agent' : null,
-				techNormalize: sttSettings.settings.techNormalize,
-			});
-			await executeCommand(cmd, capturedRoomKey);
+			await handleTranscript(text, capturedRoomKey, false);
 		},
 	};
 };

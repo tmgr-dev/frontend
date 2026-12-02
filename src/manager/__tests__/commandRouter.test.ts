@@ -1,5 +1,7 @@
 import {
 	matchRoom,
+	matchWakePhrase,
+	parseCustomPhrases,
 	routeVoiceInput,
 	type RoomMatchCandidate,
 } from '../stt/commandRouter';
@@ -216,5 +218,151 @@ describe('commandRouter', () => {
 			kind: 'dictate',
 			text: 'please send me the logs tomorrow',
 		});
+	});
+
+	it('routes exact RU/EN sleep commands without false positives inside dictated sentences', () => {
+		for (const phrase of [
+			'пауза',
+			'Подожди.',
+			'не слушай',
+			'усни',
+			'спящий режим',
+			'стоп слушай',
+			'отдыхай',
+			'тихо',
+			'pause',
+			'standby',
+			'sleep',
+			'stop listening',
+			'go to sleep!',
+		]) {
+			expect(routeVoiceInput(phrase, { rooms: ROOMS })).toEqual({
+				kind: 'sleep',
+			});
+		}
+		expect(routeVoiceInput('отмена', { rooms: ROOMS })).toEqual({
+			kind: 'cancel',
+		});
+		expect(
+			routeVoiceInput('сделай паузу в этом тесте пожалуйста', { rooms: ROOMS }),
+		).toEqual({
+			kind: 'dictate',
+			text: 'сделай паузу в этом тесте пожалуйста',
+		});
+		expect(
+			routeVoiceInput('перерыв', {
+				rooms: ROOMS,
+				customSleepPhrases: ['перерыв'],
+			}),
+		).toEqual({ kind: 'sleep' });
+	});
+
+	it('matches built-in RU/EN wake phrases, Whisper drift, custom triggers, and trailing remainders', () => {
+		expect(matchWakePhrase('ТМГР')).toEqual({
+			matched: true,
+			phrase: 'тмгр',
+			remainder: '',
+		});
+		expect(matchWakePhrase('нгр.')).toEqual({
+			matched: true,
+			phrase: 'нгр',
+			remainder: '',
+		});
+		expect(matchWakePhrase('давай продолжим работу!')).toEqual({
+			matched: true,
+			phrase: 'давай продолжим работу',
+			remainder: '',
+		});
+		expect(matchWakePhrase('Давай продолжим, проверь статус')).toEqual({
+			matched: true,
+			phrase: 'давай продолжим',
+			remainder: 'проверь статус',
+		});
+		expect(matchWakePhrase('Эй, ТМГР! Открой бэкенд')).toEqual({
+			matched: true,
+			phrase: 'эй тмгр',
+			remainder: 'Открой бэкенд',
+		});
+		expect(matchWakePhrase("Let's continue: check tests")).toEqual({
+			matched: true,
+			phrase: "let's continue",
+			remainder: 'check tests',
+		});
+		expect(
+			matchWakePhrase('давай работать, проверь логи', [
+				...parseCustomPhrases('давай работать, эй бро'),
+			]),
+		).toEqual({
+			matched: true,
+			phrase: 'давай работать',
+			remainder: 'проверь логи',
+		});
+		expect(matchWakePhrase('просто обычный разговор').matched).toBe(false);
+		expect(matchWakePhrase('атмг тест').matched).toBe(false);
+	});
+
+	it('matches multi-machine rooms with RU phonetic aliases, stopwords, and natural openings', () => {
+		const multiMachineRooms: RoomMatchCandidate[] = [
+			{
+				key: 'manager:studio',
+				title: 'TMGR-AGY-BYPASS',
+				slug: 'manager',
+				agent: 'agy',
+				machine: 'Mac Studio',
+				machineId: 'studio',
+			},
+			{
+				key: 'manager:spark',
+				title: 'TMGR',
+				slug: 'manager',
+				machine: 'Spark Box',
+				machineId: 'spark',
+			},
+			{
+				key: 'session:studio:s1',
+				title: 'Desktop UI',
+				slug: 'desktop-ui',
+				agent: 'codex',
+				machine: 'Mac Studio',
+				machineId: 'studio',
+			},
+			{
+				key: 'session:spark:s2',
+				title: 'Auth Service',
+				slug: 'auth-service',
+				agent: 'claude',
+				machine: 'Spark Box',
+				machineId: 'spark',
+			},
+		];
+
+		expect(
+			routeVoiceInput('открой кодекс', { rooms: multiMachineRooms }),
+		).toMatchObject({ kind: 'switch-room', roomKey: 'session:studio:s1' });
+		expect(
+			routeVoiceInput('открой клод', { rooms: multiMachineRooms }),
+		).toMatchObject({ kind: 'switch-room', roomKey: 'session:spark:s2' });
+		expect(
+			routeVoiceInput('открой байпас', { rooms: multiMachineRooms }),
+		).toMatchObject({ kind: 'switch-room', roomKey: 'manager:studio' });
+		expect(
+			routeVoiceInput('открой чат тмгр на спарке', {
+				rooms: multiMachineRooms,
+			}),
+		).toMatchObject({ kind: 'switch-room', roomKey: 'manager:spark' });
+		expect(
+			routeVoiceInput('открой пожалуйста десктоп', {
+				rooms: multiMachineRooms,
+			}),
+		).toMatchObject({ kind: 'switch-room', roomKey: 'session:studio:s1' });
+		expect(
+			routeVoiceInput('открой аги', { rooms: multiMachineRooms }),
+		).toMatchObject({ kind: 'switch-room', roomKey: 'manager:studio' });
+		expect(
+			routeVoiceInput('зайди в байпас', { rooms: multiMachineRooms }),
+		).toMatchObject({ kind: 'switch-room', roomKey: 'manager:studio' });
+		expect(
+			routeVoiceInput('открой нгр на спарке', { rooms: multiMachineRooms }),
+		).toMatchObject({ kind: 'switch-room', roomKey: 'manager:spark' });
 	});
 });

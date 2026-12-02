@@ -147,4 +147,81 @@ describe('TalkModeHud.vue', () => {
 		app.unmount();
 		el.remove();
 	});
+
+	it('renders Standby state, wake hint, Wake button, always-visible close button, and Sleep button when listening', async () => {
+		const events: string[] = [];
+		const el = document.createElement('div');
+		document.body.appendChild(el);
+		const app = createApp({
+			render: () =>
+				h(load('TalkModeHud'), {
+					active: true,
+					standby: true,
+					badge: 'standby',
+					wakePhrases: 'hey bro, back to work',
+					targetLabel: 'TMGR-AGY-BYPASS',
+					bars: [0.1, 0.2, 0.1],
+					hasDraft: true,
+					sendMode: 'explicit',
+					helpOpen: true,
+					onWake: () => events.push('wake'),
+					onStop: () => events.push('stop'),
+				}),
+		}).use(i18n);
+		app.mount(el);
+		await nextTick();
+
+		expect(el.querySelector('.talk-hud.talk-standby')).not.toBeNull();
+		expect(el.textContent).toContain('Standby');
+		expect(el.textContent).toContain(
+			'Say "hey bro / back to work" or "TMGR" to wake',
+		);
+		expect(el.querySelector('.talk-draft-confirm')).toBeNull();
+		expect(el.querySelector('.talk-mute-btn')).toBeNull();
+		expect(el.textContent).toContain('sleep / pause / standby');
+
+		const wakeBtn = el.querySelector(
+			'.talk-wake-btn',
+		) as HTMLButtonElement | null;
+		const closeBtn = el.querySelector(
+			'.talk-close-btn',
+		) as HTMLButtonElement | null;
+		expect(wakeBtn).not.toBeNull();
+		expect(closeBtn).not.toBeNull();
+
+		wakeBtn!.click();
+		closeBtn!.click();
+		expect(events).toEqual(['wake', 'stop']);
+
+		app.unmount();
+		el.remove();
+
+		// When listening (not standby), Sleep button is rendered and emits sleep
+		const events2: string[] = [];
+		const el2 = document.createElement('div');
+		document.body.appendChild(el2);
+		const app2 = createApp({
+			render: () =>
+				h(load('TalkModeHud'), {
+					active: true,
+					standby: false,
+					badge: 'listening',
+					targetLabel: 'TMGR-AGY-BYPASS',
+					bars: [0.2, 0.4, 0.2],
+					onSleep: () => events2.push('sleep'),
+				}),
+		}).use(i18n);
+		app2.mount(el2);
+		await nextTick();
+
+		const sleepBtn = el2.querySelector(
+			'.talk-sleep-btn',
+		) as HTMLButtonElement | null;
+		expect(sleepBtn).not.toBeNull();
+		sleepBtn!.click();
+		expect(events2).toEqual(['sleep']);
+
+		app2.unmount();
+		el2.remove();
+	});
 });

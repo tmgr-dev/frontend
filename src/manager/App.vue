@@ -101,6 +101,8 @@
 				v-if="talk.active || talk.pttActive || talk.error"
 				:active="talk.active"
 				:muted="talk.muted"
+				:standby="talk.standby"
+				:wake-phrases="sttSettings.settings.wakePhrases"
 				:paused-by-tts="talk.pausedByTts"
 				:speaking="talk.speaking || talk.pttActive"
 				:badge="talk.badge"
@@ -116,6 +118,8 @@
 				:error="talk.error"
 				@stop="stopTalkMode"
 				@toggle-mute="toggleTalkMute"
+				@sleep="sleepTalkMode"
+				@wake="wakeTalkMode"
 				@toggle-help="talk.helpOpen = !talk.helpOpen"
 				@cancel-autosend="cancelTalkAutoSend"
 				@send-draft="sendTalkDraftNow"
@@ -1087,15 +1091,20 @@
 			bindTalkHost() {
 				talkMode.bindHost({
 					getRooms: () =>
-						this.store.rooms.map((r) => ({
-							key: roomKey(r.room),
-							title: r.title,
-							slug: r.room.kind === 'session' ? r.room.session : 'manager',
-							agent: r.agent,
-							machine:
-								this.pairing.machines.find((m) => m.machine === r.room.machine)
-									?.label ?? r.room.machine,
-						})),
+						this.store.rooms.map((r) => {
+							const machineEntry = this.pairing.machines.find(
+								(m) => m.machine === r.room.machine,
+							);
+							return {
+								key: roomKey(r.room),
+								title: r.title,
+								slug: r.room.kind === 'session' ? r.room.session : 'manager',
+								agent: r.agent,
+								machine: machineEntry?.label ?? r.room.machine,
+								machineId: r.room.machine,
+								lastActivityMs: r.last?.ts_ms,
+							};
+						}),
 					getActiveRoomKey: () => this.store.activeKey,
 					getDraftText: () => this.store.draft.text,
 					setDraftText: (text: string) => {
@@ -1207,6 +1216,12 @@
 			},
 			toggleTalkMute() {
 				talkMode.toggleMute();
+			},
+			sleepTalkMode() {
+				talkMode.enterStandby();
+			},
+			wakeTalkMode() {
+				talkMode.wakeFromStandby();
 			},
 			startPushToTalk() {
 				void talkMode.startPtt();

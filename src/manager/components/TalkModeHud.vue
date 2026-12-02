@@ -3,7 +3,11 @@
 		class="talk-hud"
 		:class="[
 			`talk-badge-${badge}`,
-			{ 'talk-speaking': speaking, 'talk-paused': muted || pausedByTts },
+			{
+				'talk-speaking': speaking && !standby,
+				'talk-paused': muted || pausedByTts,
+				'talk-standby': standby,
+			},
 		]"
 		role="region"
 		:aria-label="$t('manager.talk.hudTitle')"
@@ -38,6 +42,13 @@
 					{{ $t('manager.talk.setupRequired') }}
 				</span>
 				<span
+					v-else-if="standby"
+					class="talk-transcript is-hint talk-standby-hint"
+					:title="standbyHintText"
+				>
+					{{ standbyHintText }}
+				</span>
+				<span
 					v-else-if="lastTranscript"
 					class="talk-transcript"
 					:title="lastTranscript"
@@ -51,7 +62,26 @@
 
 			<div class="talk-hud-actions">
 				<button
-					v-if="active"
+					v-if="active && standby"
+					type="button"
+					class="btn sm pri talk-wake-btn"
+					:title="$t('manager.talk.wakeHint')"
+					@click="$emit('wake')"
+				>
+					<Icon name="mic" />
+					<span>{{ $t('manager.talk.wake') }}</span>
+				</button>
+				<button
+					v-else-if="active"
+					type="button"
+					class="btn sm talk-sleep-btn"
+					:title="$t('manager.talk.sleepHint')"
+					@click="$emit('sleep')"
+				>
+					<span>{{ $t('manager.talk.sleep') }}</span>
+				</button>
+				<button
+					v-if="active && !standby"
 					type="button"
 					class="btn sm talk-mute-btn"
 					:class="{ active: muted }"
@@ -99,6 +129,7 @@
 		<div
 			v-if="
 				active &&
+				!standby &&
 				hasDraft &&
 				sendMode === 'explicit' &&
 				!pendingConfirmStop &&
@@ -222,6 +253,7 @@
 				<div>
 					<h5>{{ $t('manager.talk.helpSessionTitle') }}</h5>
 					<ul>
+						<li>{{ $t('manager.talk.helpSleepWake') }}</li>
 						<li>{{ $t('manager.talk.helpReadStop') }}</li>
 						<li>{{ $t('manager.talk.helpQuestions') }}</li>
 						<li>{{ $t('manager.talk.helpArtifactsStop') }}</li>
@@ -234,6 +266,7 @@
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
+	import { parseCustomPhrases } from '../stt/commandRouter';
 	import type { TalkBadge } from '../stt/talkMode';
 	import Icon from './Icon.vue';
 
@@ -243,6 +276,8 @@
 		props: {
 			active: { type: Boolean, default: false },
 			muted: { type: Boolean, default: false },
+			standby: { type: Boolean, default: false },
+			wakePhrases: { type: String, default: '' },
 			pausedByTts: { type: Boolean, default: false },
 			speaking: { type: Boolean, default: false },
 			badge: { type: String as PropType<TalkBadge>, default: 'listening' },
@@ -260,6 +295,8 @@
 		emits: [
 			'stop',
 			'toggle-mute',
+			'sleep',
+			'wake',
 			'toggle-help',
 			'cancel-autosend',
 			'send-draft',
@@ -273,6 +310,7 @@
 				const map: Record<TalkBadge, string> = {
 					idle: 'manager.talk.badgeIdle',
 					listening: 'manager.talk.badgeListening',
+					standby: 'manager.talk.badgeStandby',
 					dictation: 'manager.talk.badgeDictation',
 					command: 'manager.talk.badgeCommand',
 					transcribing: 'manager.talk.badgeTranscribing',
@@ -282,6 +320,15 @@
 					'confirm-stop': 'manager.talk.badgeConfirmStop',
 				};
 				return this.$t(map[this.badge] ?? 'manager.talk.badgeListening');
+			},
+			standbyHintText(): string {
+				const custom = parseCustomPhrases(this.wakePhrases);
+				if (custom.length > 0) {
+					return this.$t('manager.talk.standbyHintCustom', {
+						phrase: custom.slice(0, 2).join(' / '),
+					});
+				}
+				return this.$t('manager.talk.standbyHint');
 			},
 			errorMessage(): string {
 				if (!this.error) return '';

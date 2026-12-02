@@ -231,6 +231,27 @@
 				/>
 				<span>{{ $t('manager.voice.sttTechNormalize') }}</span>
 			</label>
+			<label class="vt-row">
+				<span>{{ $t('manager.voice.sttWakePhrases') }}</span>
+				<input
+					v-model="sttDraft.wakePhrases"
+					class="vt-stt-wake"
+					type="text"
+					:placeholder="$t('manager.voice.sttWakePhrasesPlaceholder')"
+				/>
+			</label>
+			<label class="vt-row">
+				<span>{{ $t('manager.voice.sttSleepPhrases') }}</span>
+				<input
+					v-model="sttDraft.sleepPhrases"
+					class="vt-stt-sleep"
+					type="text"
+					:placeholder="$t('manager.voice.sttSleepPhrasesPlaceholder')"
+				/>
+			</label>
+			<p class="hint vt-stt-wake-hint">
+				{{ $t('manager.voice.sttWakeSleepHint') }}
+			</p>
 			<template v-if="sttDraft.engine === 'local'">
 				<label class="vt-row">
 					<span>{{ $t('manager.voice.sttLocalModel') }}</span>

@@ -6,6 +6,9 @@ export interface RoomMatchCandidate {
 	slug?: string;
 	agent?: string;
 	machine?: string;
+	machineId?: string;
+	cwd?: string;
+	lastActivityMs?: number;
 }
 
 export type VoiceCommand =
@@ -36,12 +39,20 @@ export type VoiceCommand =
 	| { kind: 'stop-agent' }
 	| { kind: 'confirm-stop-agent' }
 	| { kind: 'cancel-stop-agent' }
+	| { kind: 'sleep' }
 	| { kind: 'dictate'; text: string };
 
 export interface RouteOptions {
 	rooms: RoomMatchCandidate[];
 	pendingConfirmation?: 'stop-agent' | null;
 	techNormalize?: boolean;
+	customSleepPhrases?: string[];
+}
+
+export interface WakeMatchResult {
+	matched: boolean;
+	phrase: string;
+	remainder: string;
 }
 
 const stripEdgePunctuation = (s: string): string =>
@@ -88,13 +99,105 @@ const RU_TO_LAT: Record<string, string> = {
 	я: 'ya',
 };
 
+const ROOM_VOICE_ALIASES: Array<[RegExp, string]> = [
+	[/(^|\s)(?:кодекс[ауео]?м?|кодэкс[ауео]?м?)(?=$|\s)/giu, '$1codex'],
+	[/(^|\s)(?:клод[ауео]?м?|клауд[ауео]?м?)(?=$|\s)/giu, '$1claude'],
+	[/(^|\s)(?:байпасс?[ауео]?м?)(?=$|\s)/giu, '$1bypass'],
+	[/(^|\s)(?:антигравити|эй\s+джи\s+вай|аги|эджи)(?=$|\s)/giu, '$1agy'],
+	[/(^|\s)(?:ти\s+эм\s+джи\s+ар|тиэмджиар|тмгр|тмг|нгр)(?=$|\s)/giu, '$1tmgr'],
+	[/(^|\s)(?:десктоп[ауео]?м?)(?=$|\s)/giu, '$1desktop'],
+	[/(^|\s)(?:мобайл[ауео]?м?)(?=$|\s)/giu, '$1mobile'],
+	[/(^|\s)(?:спарк[ауео]?м?)(?=$|\s)/giu, '$1spark'],
+	[/(^|\s)(?:студио|студи[яиюей])(?=$|\s)/giu, '$1studio'],
+	[/(^|\s)(?:опен\s*код[ауео]?м?)(?=$|\s)/giu, '$1opencode'],
+	[/(^|\s)(?:курсор[ауео]?м?)(?=$|\s)/giu, '$1cursor'],
+	[/(^|\s)(?:фронт[еэ]нд[ауео]?м?|фронт)(?=$|\s)/giu, '$1frontend'],
+	[/(^|\s)(?:б[еэ]кенд[ауео]?м?|б[еэ]к)(?=$|\s)/giu, '$1backend'],
+	[/(^|\s)(?:менеджер[ауео]?м?)(?=$|\s)/giu, '$1manager'],
+];
+
+const ROOM_QUERY_STOPWORDS = new Set([
+	'чат',
+	'чатик',
+	'чата',
+	'чате',
+	'комнату',
+	'комната',
+	'комнате',
+	'сессию',
+	'сессия',
+	'сессии',
+	'проект',
+	'проекта',
+	'проекте',
+	'на',
+	'в',
+	'во',
+	'с',
+	'со',
+	'из',
+	'к',
+	'по',
+	'машине',
+	'машины',
+	'машина',
+	'машину',
+	'пожалуйста',
+	'плиз',
+	'мне',
+	'тут',
+	'этот',
+	'эту',
+	'chat',
+	'room',
+	'session',
+	'project',
+	'on',
+	'in',
+	'from',
+	'to',
+	'with',
+	'machine',
+	'please',
+	'the',
+	'my',
+]);
+
+const applyRoomAliases = (s: string): string => {
+	let out = normalizeTechTerms(canonical(s));
+	for (const [re, replacement] of ROOM_VOICE_ALIASES) {
+		out = out.replace(re, replacement);
+	}
+	return out;
+};
+
+const stripRoomStopwords = (s: string): string => {
+	const words = canonical(s).split(/\s+/).filter(Boolean);
+	const filtered = words.filter((w) => !ROOM_QUERY_STOPWORDS.has(w));
+	return (filtered.length > 0 ? filtered : words).join(' ');
+};
+
+const phoneticFold = (token: string): string =>
+	token
+		.replace(/ks/g, 'x')
+		.replace(/ph/g, 'f')
+		.replace(/ck/g, 'k')
+		.replace(/c/g, 'k')
+		.replace(/[yj]/g, 'i')
+		.replace(/(.)\1+/g, '$1');
+
 const foldSearch = (s: string): string => {
-	const lowered = canonical(s);
+	const lowered = applyRoomAliases(s);
 	let out = '';
 	for (const ch of lowered) {
 		out += RU_TO_LAT[ch] ?? ch;
 	}
 	return out.replace(/[^a-z0-9]+/g, ' ').trim();
+};
+
+const basenameOf = (p: string): string => {
+	const parts = p.replace(/[\\/]+$/, '').split(/[\\/]/);
+	return parts[parts.length - 1] ?? '';
 };
 
 const levenshtein = (a: string, b: string): number => {
@@ -116,15 +219,20 @@ const levenshtein = (a: string, b: string): number => {
 
 const tokenMatches = (qt: string, ct: string): boolean => {
 	if (ct === qt || ct.startsWith(qt) || ct.includes(qt)) return true;
+	const qp = phoneticFold(qt);
+	const cp = phoneticFold(ct);
+	if (qp.length >= 2 && (cp === qp || cp.startsWith(qp))) return true;
 	if (qt.length >= 4 && ct.length >= 4) {
 		const maxDist = qt.length >= 6 ? 2 : 1;
-		return levenshtein(qt, ct) <= maxDist;
+		if (levenshtein(qt, ct) <= maxDist || levenshtein(qp, cp) <= maxDist) {
+			return true;
+		}
 	}
 	if (
 		qt.length >= 3 &&
 		ct.length >= 3 &&
-		qt.slice(0, 2) === ct.slice(0, 2) &&
-		levenshtein(qt, ct) <= 2
+		(qt.slice(0, 2) === ct.slice(0, 2) || qp.slice(0, 2) === cp.slice(0, 2)) &&
+		Math.min(levenshtein(qt, ct), levenshtein(qp, cp)) <= 2
 	) {
 		return true;
 	}
@@ -135,17 +243,24 @@ const scoreRoomMatch = (
 	query: string,
 	candidate: RoomMatchCandidate,
 ): number => {
-	const q = foldSearch(query);
+	const cleanedQuery = stripRoomStopwords(query);
+	const q = foldSearch(cleanedQuery);
 	if (!q) return 0;
 	const fields = [
 		candidate.title,
 		candidate.slug ?? '',
 		candidate.agent ?? '',
 		candidate.machine ?? '',
+		candidate.machineId ?? '',
+		candidate.cwd ? basenameOf(candidate.cwd) : '',
 	]
 		.map(foldSearch)
 		.filter(Boolean);
 	if (!fields.length) return 0;
+	const machineField = foldSearch(
+		`${candidate.machine ?? ''} ${candidate.machineId ?? ''}`,
+	);
+	const machineTokens = machineField ? machineField.split(' ') : [];
 	const combined = fields.join(' ');
 	let best = 0;
 	for (const field of fields) {
@@ -157,13 +272,28 @@ const scoreRoomMatch = (
 	if (qTokens.length > 0) {
 		const cTokens = combined.split(' ').filter(Boolean);
 		let matched = 0;
+		let exactCount = 0;
+		let machineMatched = false;
 		for (const qt of qTokens) {
 			if (cTokens.some((ct) => tokenMatches(qt, ct))) {
 				matched += 1;
+				if (
+					cTokens.some(
+						(ct) => ct === qt || phoneticFold(ct) === phoneticFold(qt),
+					)
+				) {
+					exactCount += 1;
+				}
+				if (machineTokens.some((mt) => tokenMatches(qt, mt))) {
+					machineMatched = true;
+				}
 			}
 		}
 		if (matched === qTokens.length) {
-			best = Math.max(best, 65 + Math.min(20, qTokens.length * 5));
+			const multiBonus = Math.min(20, qTokens.length * 6);
+			const exactBonus = exactCount === qTokens.length ? 8 : 0;
+			const machineBonus = machineMatched && qTokens.length > 1 ? 10 : 0;
+			best = Math.max(best, 65 + multiBonus + exactBonus + machineBonus);
 		} else if (matched > 0) {
 			best = Math.max(best, Math.round((matched / qTokens.length) * 55));
 		}
@@ -405,7 +535,135 @@ const EXACT_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
 		]),
 		'stop-agent',
 	],
+	[
+		new Set([
+			'пауза',
+			'подожди',
+			'не слушай',
+			'усни',
+			'спящий режим',
+			'стоп слушай',
+			'отдыхай',
+			'тихо',
+			'pause',
+			'standby',
+			'sleep',
+			'stop listening',
+			'go to sleep',
+		]),
+		'sleep',
+	],
 ];
+
+const BUILTIN_WAKE_PHRASES: readonly string[] = [
+	'тмгр',
+	'ти эм джи ар',
+	'тмг',
+	'нгр',
+	'т м г р',
+	'давай продолжим работу',
+	'давай продолжим',
+	'продолжим работу',
+	'продолжаем работу',
+	'продолжаем',
+	'проснись',
+	'слушай',
+	'эй тмгр',
+	'эй менеджер',
+	'tmgr',
+	't m g r',
+	'hey tmgr',
+	'wake up',
+	'resume',
+	"let's continue",
+	'continue working',
+	'start listening',
+];
+
+const WORD_TOKEN_RE = /[\p{L}\p{N}'’]+/gu;
+const HAS_ALNUM_RE = /[\p{L}\p{N}]/u;
+const LEADING_SEP_RE = /^[.,!?;:«»"'`—–\-\s]+/u;
+
+interface IndexedToken {
+	norm: string;
+	end: number;
+}
+
+const normalizeToken = (raw: string): string =>
+	raw.toLowerCase().replace(/ё/g, 'е').replace(/['’]/g, '');
+
+const tokenizeIndexed = (text: string): IndexedToken[] => {
+	const out: IndexedToken[] = [];
+	WORD_TOKEN_RE.lastIndex = 0;
+	let m: RegExpExecArray | null;
+	while ((m = WORD_TOKEN_RE.exec(text)) !== null) {
+		const norm = normalizeToken(m[0]);
+		if (norm) {
+			out.push({ norm, end: m.index + m[0].length });
+		}
+	}
+	return out;
+};
+
+export const parseCustomPhrases = (
+	raw: string | undefined | null,
+): string[] => {
+	if (!raw) return [];
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const part of raw.split(/[,;\n]+/)) {
+		const trimmed = stripEdgePunctuation(part);
+		const key = canonical(trimmed);
+		if (!key || seen.has(key)) continue;
+		seen.add(key);
+		out.push(trimmed);
+	}
+	return out;
+};
+
+export const matchWakePhrase = (
+	rawText: string,
+	customWakePhrases?: string[],
+): WakeMatchResult => {
+	const inputTokens = tokenizeIndexed(rawText);
+	if (inputTokens.length === 0) {
+		return { matched: false, phrase: '', remainder: '' };
+	}
+
+	const candidates: Array<{ phrase: string; tokens: string[] }> = [];
+	const seen = new Set<string>();
+	const allPhrases = [...(customWakePhrases ?? []), ...BUILTIN_WAKE_PHRASES];
+	for (const phrase of allPhrases) {
+		const tokens = tokenizeIndexed(phrase).map((t) => t.norm);
+		if (tokens.length === 0) continue;
+		const key = tokens.join(' ');
+		if (seen.has(key)) continue;
+		seen.add(key);
+		candidates.push({ phrase: phrase.trim(), tokens });
+	}
+	candidates.sort(
+		(a, b) =>
+			b.tokens.length - a.tokens.length || b.phrase.length - a.phrase.length,
+	);
+
+	for (const candidate of candidates) {
+		if (inputTokens.length < candidate.tokens.length) continue;
+		let ok = true;
+		for (let i = 0; i < candidate.tokens.length; i++) {
+			if (inputTokens[i].norm !== candidate.tokens[i]) {
+				ok = false;
+				break;
+			}
+		}
+		if (!ok) continue;
+		const endIdx = inputTokens[candidate.tokens.length - 1].end;
+		const after = rawText.slice(endIdx).replace(LEADING_SEP_RE, '').trim();
+		const remainder = HAS_ALNUM_RE.test(after) ? after : '';
+		return { matched: true, phrase: candidate.phrase, remainder };
+	}
+
+	return { matched: false, phrase: '', remainder: '' };
+};
 
 const CONFIRM_YES = new Set([
 	'да',
@@ -437,8 +695,8 @@ const REPLACE_PATTERNS: RegExp[] = [
 ];
 
 const SWITCH_PATTERNS: RegExp[] = [
-	/^(?:открой|переключи\s+на|переключись\s+на|переключи|перейди\s+в|перейди\s+на|перейди)\s+(?:чат\s+)?(.+)$/iu,
-	/^(?:open|switch\s+to|switch|go\s+to)\s+(?:chat\s+|room\s+)?(.+)$/iu,
+	/^(?:открой|переключи\s+на|переключись\s+на|переключи|перейди\s+в|перейди\s+на|перейди|зайди\s+в|зайди\s+на|давай\s+в)\s+(?:(?:пожалуйста|плиз)\s+)?(?:(?:чат|комнату|сессию)\s+)?(?:(?:с|в|на)\s+)?(.+)$/iu,
+	/^(?:open|switch\s+to|switch|go\s+to)\s+(?:please\s+)?(?:(?:chat|room|session)\s+)?(?:(?:with|on|in)\s+)?(.+)$/iu,
 ];
 
 export const routeVoiceInput = (
@@ -452,6 +710,14 @@ export const routeVoiceInput = (
 	if (options.pendingConfirmation === 'stop-agent') {
 		if (CONFIRM_YES.has(norm)) return { kind: 'confirm-stop-agent' };
 		if (CONFIRM_NO.has(norm)) return { kind: 'cancel-stop-agent' };
+	}
+
+	if (options.customSleepPhrases?.length) {
+		for (const phrase of options.customSleepPhrases) {
+			if (canonical(phrase) === norm) {
+				return { kind: 'sleep' };
+			}
+		}
 	}
 
 	for (const [phrases, kind] of EXACT_COMMANDS) {

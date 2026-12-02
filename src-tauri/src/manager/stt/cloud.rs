@@ -44,6 +44,8 @@ pub struct SttSettings {
   pub auto_read_replies: bool,
   pub tech_normalize: bool,
   pub ptt_hotkey: String,
+  pub wake_phrases: String,
+  pub sleep_phrases: String,
   pub cloud: CloudSettings,
 }
 
@@ -57,6 +59,8 @@ impl Default for SttSettings {
       auto_read_replies: false,
       tech_normalize: true,
       ptt_hotkey: "Alt+Space".to_owned(),
+      wake_phrases: String::new(),
+      sleep_phrases: String::new(),
       cloud: CloudSettings::default(),
     }
   }
@@ -179,6 +183,8 @@ pub fn validate(settings: &SttSettings) -> Result<SttSettings, String> {
   let mut out = settings.clone();
   out.cloud.base_url = out.cloud.base_url.trim().to_owned();
   out.cloud.model = out.cloud.model.trim().to_owned();
+  out.wake_phrases = out.wake_phrases.trim().chars().take(500).collect();
+  out.sleep_phrases = out.sleep_phrases.trim().chars().take(500).collect();
   if out.cloud.model.is_empty() {
     out.cloud.model = "whisper-1".to_owned();
   }

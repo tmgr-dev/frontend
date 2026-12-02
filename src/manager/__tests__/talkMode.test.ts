@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import {
 	computeRms,
 	float32ToPcm16Base64,
@@ -66,6 +67,8 @@ describe('talkMode state machine & audio helpers', () => {
 		talkMode.stop();
 		sttSettings.settings.sendMode = 'auto';
 		sttSettings.settings.techNormalize = true;
+		sttSettings.settings.wakePhrases = '';
+		sttSettings.settings.sleepPhrases = '';
 	});
 
 	afterEach(() => {
@@ -226,5 +229,120 @@ describe('talkMode state machine & audio helpers', () => {
 		const b64 = float32ToPcm16Base64(new Float32Array([0, 0.5, -0.5]));
 		expect(typeof b64).toBe('string');
 		expect(b64.length).toBeGreaterThan(0);
+	});
+
+	it('enters standby on sleep voice command, preserves draft, ignores speech/commands while sleeping, and wakes cleanly on RU/EN triggers', async () => {
+		sttSettings.settings.sendMode = 'explicit';
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+
+		await talkMode.processTranscriptForTest('keep this draft', 'room-1');
+		expect(env.getDraft()).toBe('keep this draft');
+
+		await talkMode.processTranscriptForTest('пауза', 'room-1');
+		expect(talkMode.state.standby).toBe(true);
+		expect(talkMode.state.badge).toBe('standby');
+		expect(env.getDraft()).toBe('keep this draft');
+
+		// While sleeping, ignore normal speech and voice commands completely
+		await talkMode.processTranscriptForTest('random background talk', 'room-1');
+		await talkMode.processTranscriptForTest('отправь', 'room-1');
+		await talkMode.processTranscriptForTest('confirm', 'room-1');
+		await talkMode.processTranscriptForTest('очисти', 'room-1');
+		await talkMode.processTranscriptForTest('останови агента', 'room-1');
+		expect(talkMode.state.standby).toBe(true);
+		expect(env.getDraft()).toBe('keep this draft');
+		expect(env.calls).toEqual([]);
+		expect(talkMode.state.pendingConfirmRoomKey).toBeNull();
+
+		// Whisper RU drift wake phrase ("нгр") wakes cleanly without mutating draft
+		await talkMode.processTranscriptForTest('нгр.', 'room-1');
+		expect(talkMode.state.standby).toBe(false);
+		expect(talkMode.state.badge).toBe('listening');
+		expect(env.getDraft()).toBe('keep this draft');
+		expect(talkMode.state.lastTranscript).toBe('');
+
+		// Sleep in EN and wake with "давай продолжим работу"
+		await talkMode.processTranscriptForTest('go to sleep', 'room-1');
+		expect(talkMode.state.standby).toBe(true);
+		await talkMode.processTranscriptForTest(
+			'давай продолжим работу!',
+			'room-1',
+		);
+		expect(talkMode.state.standby).toBe(false);
+		expect(env.getDraft()).toBe('keep this draft');
+	});
+
+	it('wakes and processes trailing text or command in a single utterance', async () => {
+		sttSettings.settings.sendMode = 'explicit';
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+
+		talkMode.enterStandby();
+		expect(talkMode.state.standby).toBe(true);
+
+		await talkMode.processTranscriptForTest(
+			'давай продолжим, проверь билд',
+			'room-1',
+		);
+		expect(talkMode.state.standby).toBe(false);
+		expect(env.getDraft()).toBe('проверь билд');
+
+		talkMode.enterStandby();
+		await talkMode.processTranscriptForTest('ТМГР, отправь', 'room-1');
+		expect(talkMode.state.standby).toBe(false);
+		expect(env.calls).toEqual(['send:room-1:проверь билд']);
+	});
+
+	it('supports custom wake and sleep phrases and persists them via sttSettings', async () => {
+		const mockedInvoke = invoke as jest.Mock;
+		const nextSettings = {
+			...defaultSttSettings(),
+			wakePhrases: 'давай работать, эй бро',
+			sleepPhrases: 'перерыв',
+		};
+		mockedInvoke.mockResolvedValueOnce({ ...nextSettings, hasApiKey: false });
+		const saved = await sttSettings.save(nextSettings);
+		expect(saved).toBe(true);
+		expect(mockedInvoke).toHaveBeenCalledWith('manager_stt_settings_set', {
+			input: expect.objectContaining({
+				wakePhrases: 'давай работать, эй бро',
+				sleepPhrases: 'перерыв',
+			}),
+		});
+		expect(sttSettings.settings.wakePhrases).toBe('давай работать, эй бро');
+		expect(sttSettings.settings.sleepPhrases).toBe('перерыв');
+
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+
+		await talkMode.processTranscriptForTest('перерыв', 'room-1');
+		expect(talkMode.state.standby).toBe(true);
+
+		await talkMode.processTranscriptForTest('эй бро, запусти тесты', 'room-1');
+		expect(talkMode.state.standby).toBe(false);
+		expect(env.getDraft()).toBe('запусти тесты');
+	});
+
+	it('clears mute when entering standby and blocks toggleMute while sleeping', () => {
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+
+		talkMode.toggleMute();
+		expect(talkMode.state.muted).toBe(true);
+		expect(talkMode.state.badge).toBe('muted');
+
+		talkMode.enterStandby();
+		expect(talkMode.state.standby).toBe(true);
+		expect(talkMode.state.muted).toBe(false);
+		expect(talkMode.state.badge).toBe('standby');
+
+		talkMode.toggleMute();
+		expect(talkMode.state.muted).toBe(false);
+		expect(talkMode.state.badge).toBe('standby');
 	});
 });

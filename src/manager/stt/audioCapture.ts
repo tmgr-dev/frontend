@@ -169,9 +169,13 @@ export class SttAudioCapture {
 		if (this.paused === paused) return;
 		this.paused = paused;
 		if (paused) {
-			this.resetBuffers();
-			this.callbacks.onLevel(0, false);
+			this.discardPending();
 		}
+	}
+
+	discardPending(): void {
+		this.resetBuffers();
+		this.callbacks.onLevel(0, false);
 	}
 
 	setPttMode(ptt: boolean): void {
