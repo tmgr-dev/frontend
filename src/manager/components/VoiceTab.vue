@@ -541,6 +541,7 @@
 			<p v-if="sttStore.saveError" class="mgr-error" role="alert">
 				{{ sttStore.saveError }}
 			</p>
+			<TalkV4Settings />
 			<div v-if="sttPackList.length" class="vt-stt-packs">
 				<h5>{{ $t('manager.voice.sttOnDeviceTitle') }}</h5>
 				<div
@@ -596,6 +597,7 @@
 <script lang="ts">
 	import { defineComponent } from 'vue';
 	import { copyText } from '../format';
+	import TalkV4Settings from './TalkV4Settings.vue';
 	import {
 		enumerateAudioInputs,
 		type AudioInputDeviceInfo,
@@ -632,6 +634,7 @@
 
 	export default defineComponent({
 		name: 'ManagerVoiceTab',
+		components: { TalkV4Settings },
 		data() {
 			return {
 				store: externalVoice,

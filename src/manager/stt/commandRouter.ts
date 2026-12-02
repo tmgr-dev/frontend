@@ -51,6 +51,14 @@ export type VoiceCommand =
 	| { kind: 'confirm-stop-agent' }
 	| { kind: 'cancel-stop-agent' }
 	| { kind: 'sleep' }
+	| { kind: 'insert-newline' }
+	| { kind: 'insert-paragraph' }
+	| { kind: 'cursor-start' }
+	| { kind: 'cursor-end' }
+	| { kind: 'insert-after-word'; word: string; text: string }
+	| { kind: 'reply-to-fragment'; query: string }
+	| { kind: 'copy-message'; which: 'last' | 'previous'; plain: boolean }
+	| { kind: 'copy-code'; which: 'first' | 'last' | number }
 	| { kind: 'dictate'; text: string }
 	| { kind: 'dictate-and-send'; text: string };
 
@@ -850,6 +858,147 @@ const COMBO_PATTERNS: RegExp[] = [
 	/^in\s+(?:chat\s+|room\s+)?(.+?)\s+(?:say|write|send)\s+(.+)$/iu,
 ];
 
+const PLAIN_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
+	[
+		new Set([
+			'новая строка',
+			'перенос строки',
+			'с новой строки',
+			'new line',
+			'newline',
+		]),
+		'insert-newline',
+	],
+	[new Set(['новый абзац', 'new paragraph']), 'insert-paragraph'],
+	[
+		new Set([
+			'в начало текста',
+			'курсор в начало',
+			'go to the start',
+			'cursor to start',
+			'to the beginning',
+		]),
+		'cursor-start',
+	],
+	[
+		new Set([
+			'в конец текста',
+			'курсор в конец',
+			'go to the end',
+			'cursor to end',
+		]),
+		'cursor-end',
+	],
+];
+
+const stripPolite = (s: string): string =>
+	s.replace(/^(?:пожалуйста|please)\s+|\s+(?:пожалуйста|плиз|please)$/giu, '');
+
+const CODE_ORDINALS = new Map<string, 'first' | 'last' | number>([
+	['первый', 'first'],
+	['первого', 'first'],
+	['один', 'first'],
+	['first', 'first'],
+	['one', 'first'],
+	['последний', 'last'],
+	['последнего', 'last'],
+	['last', 'last'],
+	['второй', 2],
+	['второго', 2],
+	['два', 2],
+	['две', 2],
+	['two', 2],
+	['третий', 3],
+	['третьего', 3],
+	['три', 3],
+	['three', 3],
+]);
+
+const codeWhich = (token: string): 'first' | 'last' | number | null => {
+	const key = canonical(token);
+	const known = CODE_ORDINALS.get(key);
+	if (known !== undefined) return known;
+	if (/^\d+$/.test(key)) {
+		const n = Number(key);
+		return n === 1 ? 'first' : n;
+	}
+	return null;
+};
+
+const COPY_CODE_PATTERNS: RegExp[] = [
+	/^скопируй(?:\s+(\S+))?\s+(?:сниппет|блок кода|код)$/iu,
+	/^скопируй\s+(?:сниппет|блок кода|код)\s+(?:номер\s+)?(\S+)$/iu,
+	/^copy(?:\s+the)?(?:\s+(\S+))?\s+(?:snippet|code block|code)$/iu,
+	/^copy(?:\s+the)?\s+(?:snippet|code block|code)\s+(?:number\s+)?(\S+)$/iu,
+];
+
+const matchExtendedCommand = (
+	text: string,
+	techNormalize: boolean | undefined,
+): VoiceCommand | null => {
+	const plain = canonical(text);
+	for (const [phrases, kind] of PLAIN_COMMANDS) {
+		if (phrases.has(plain)) return { kind } as VoiceCommand;
+	}
+
+	const afterWord =
+		/^(?:после слова|after(?: the word)?)\s+(?:"([^"]+)"|«([^»]+)»|(\S+))\s+(?:вставь|добавь|insert)\s+(.+)$/iu.exec(
+			text,
+		);
+	if (afterWord) {
+		const word = (afterWord[1] ?? afterWord[2] ?? afterWord[3]).trim();
+		const body = afterWord[4].trim();
+		if (word && body) {
+			return {
+				kind: 'insert-after-word',
+				word,
+				text: techNormalize ? normalizeTechTerms(body) : body,
+			};
+		}
+	}
+
+	const replyMatch =
+		/^(?:сделай\s+реплай|реплай|ответь)\s+на\s+сообщение\s+(?:про|со\s+словами)\s+(.+)$/iu.exec(
+			text,
+		) ?? /^reply\s+to\s+(?:the\s+)?message\s+about\s+(.+)$/iu.exec(text);
+	if (replyMatch) {
+		const query = replyMatch[1].trim();
+		if (query) return { kind: 'reply-to-fragment', query };
+	}
+
+	const copyMessage =
+		/^скопируй\s+(последнее|предыдущее|предпоследнее)\s+сообщение(?:\s+(как обычный текст|как простой текст|без форматирования))?$/iu.exec(
+			text,
+		);
+	if (copyMessage) {
+		return {
+			kind: 'copy-message',
+			which: copyMessage[1].toLowerCase() === 'последнее' ? 'last' : 'previous',
+			plain: copyMessage[2] !== undefined,
+		};
+	}
+	const copyMessageEn =
+		/^copy\s+(?:the\s+)?(last|previous)\s+message(\s+as\s+plain\s+text)?$/iu.exec(
+			text,
+		);
+	if (copyMessageEn) {
+		return {
+			kind: 'copy-message',
+			which: copyMessageEn[1].toLowerCase() === 'last' ? 'last' : 'previous',
+			plain: copyMessageEn[2] !== undefined,
+		};
+	}
+
+	for (const re of COPY_CODE_PATTERNS) {
+		const m = re.exec(text);
+		if (!m) continue;
+		const which = m[1] === undefined ? 'last' : codeWhich(m[1]);
+		if (which !== null) return { kind: 'copy-code', which };
+	}
+
+	return null;
+};
+
 const REPLACE_PATTERNS: RegExp[] = [
 	/^(?:замени|поправь|исправь)\s+(.+?)\s+на\s+(.+)$/iu,
 	/^replace\s+(.+?)\s+with\s+(.+)$/iu,
@@ -933,6 +1082,11 @@ export const routeVoiceInput = (
 	}
 
 	const cleaned = stripEdgePunctuation(trimmed);
+	const extended = matchExtendedCommand(
+		stripPolite(cleaned),
+		options.techNormalize,
+	);
+	if (extended) return extended;
 	for (const re of REPLACE_PATTERNS) {
 		const m = re.exec(cleaned);
 		if (!m) continue;

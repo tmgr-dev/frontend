@@ -11,7 +11,21 @@ import {
 	type RoomMatchCandidate,
 	type VoiceCommand,
 } from './commandRouter';
+import {
+	pickCodeBlock,
+	pickMessage,
+	stripMarkdown,
+	type CopyCandidate,
+} from './copyTargets';
+import { insertAfterWord, insertAtCaret } from './draftEdit';
 import { playTalkCue } from './talkCue';
+import { talkV4 } from './talkV4Settings';
+import {
+	applySelfCorrection,
+	parseDictionary,
+	postProcessDictation,
+	startsWithCorrectionMarker,
+} from './textPipeline';
 import {
 	defaultVoiceLlmSettings,
 	looksShortOrCommandLike,
@@ -115,6 +129,9 @@ export interface TalkActionHost {
 	dropAllQuestions: () => void;
 	openArtifacts: () => void;
 	stopAgent: (roomKey: string) => void;
+	getCopyCandidates?: () => CopyCandidate[];
+	copyToClipboard?: (text: string) => boolean | Promise<boolean>;
+	replyToFragment?: (query: string) => boolean;
 }
 
 const PROGRESS_EVENT = 'manager://stt-progress';
@@ -126,6 +143,7 @@ const AUTO_SEND_TICK_MS = 60;
 const CONFIRM_TIMEOUT_MS = 10_000;
 const SENT_BADGE_MS = 1600;
 const BAR_COUNT = 12;
+const NOTICE_MS = 2200;
 
 export type PendingActionKind =
 	| 'send'
@@ -373,7 +391,34 @@ const createTalkModeController = () => {
 		pendingActionRemainingMs: 0,
 		pendingConfirmRoomKey: null as string | null,
 		helpOpen: false,
+		notice: '',
 	});
+	let voiceCaret: number | null = null;
+	let caretDraft: string | null = null;
+	let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const showNotice = (text: string): void => {
+		if (noticeTimer) clearTimeout(noticeTimer);
+		state.notice = text;
+		noticeTimer = setTimeout(() => {
+			noticeTimer = null;
+			state.notice = '';
+		}, NOTICE_MS);
+	};
+
+	const resetVoiceCaret = (): void => {
+		voiceCaret = null;
+		caretDraft = null;
+	};
+
+	const activeCaret = (draft: string): number | null => {
+		if (voiceCaret === null) return null;
+		if (caretDraft !== draft) {
+			resetVoiceCaret();
+			return null;
+		}
+		return Math.min(voiceCaret, draft.length);
+	};
 
 	const clearTtsCooldown = (): void => {
 		if (ttsCooldownTimer) {
@@ -627,15 +672,52 @@ const createTalkModeController = () => {
 		}, SENT_BADGE_MS);
 	};
 
-	const appendToDraft = (text: string): void => {
-		if (!host || !text.trim()) return;
+	const prepareDictation = (text: string): string =>
+		postProcessDictation(text, {
+			selfCorrection: talkV4.settings.selfCorrection,
+			smartFormat: talkV4.settings.smartFormat,
+			dictionary: parseDictionary(talkV4.settings.dictionary),
+		});
+
+	const commitDictation = (text: string): void => {
+		if (
+			host &&
+			talkV4.settings.selfCorrection &&
+			startsWithCorrectionMarker(text)
+		) {
+			const cur = host.getDraftText();
+			if (cur.trim() && activeCaret(cur) === null) {
+				const joined = `${cur} ${text}`;
+				const corrected = applySelfCorrection(joined);
+				if (corrected !== joined.trim()) {
+					undoStack.push(cur);
+					if (undoStack.length > 20) undoStack.shift();
+					host.setDraftText(corrected);
+					return;
+				}
+			}
+		}
+		appendToDraft(prepareDictation(text));
+	};
+
+	const appendToDraft = (text: string, raw = false): void => {
+		if (!host) return;
+		const piece = raw ? text : text.trim();
+		if (raw ? !piece : !piece.trim()) return;
 		if (pendingActionDraftGuard) clearPendingActionState(false);
 		const prev = host.getDraftText();
+		if (raw && !prev.trim()) return;
 		undoStack.push(prev);
 		if (undoStack.length > 20) undoStack.shift();
-		const sep =
-			prev === '' || prev.endsWith(' ') || prev.endsWith('\n') ? '' : ' ';
-		host.setDraftText(prev + sep + text.trim());
+		const caret = activeCaret(prev);
+		const edit = insertAtCaret(prev, caret, piece, raw);
+		host.setDraftText(edit.text);
+		if (caret === null) {
+			resetVoiceCaret();
+		} else {
+			voiceCaret = edit.caret;
+			caretDraft = edit.text;
+		}
 	};
 
 	const enterStandby = (): void => {
@@ -1015,6 +1097,77 @@ const createTalkModeController = () => {
 				clearPendingConfirm();
 				state.lastAction = 'cancel';
 				break;
+			case 'insert-newline':
+			case 'insert-paragraph':
+				cancelAutoSend();
+				appendToDraft(cmd.kind === 'insert-newline' ? '\n' : '\n\n', true);
+				state.lastAction = cmd.kind;
+				break;
+			case 'cursor-start': {
+				cancelAutoSend();
+				const draft = host.getDraftText();
+				if (draft) {
+					voiceCaret = 0;
+					caretDraft = draft;
+				}
+				state.lastAction = 'cursor-start';
+				break;
+			}
+			case 'cursor-end':
+				cancelAutoSend();
+				resetVoiceCaret();
+				state.lastAction = 'cursor-end';
+				break;
+			case 'insert-after-word': {
+				cancelAutoSend();
+				const cur = host.getDraftText();
+				const edit = insertAfterWord(cur, cmd.word, prepareDictation(cmd.text));
+				if (!edit) {
+					state.error = `word-not-found:${cmd.word}`;
+					break;
+				}
+				undoStack.push(cur);
+				if (undoStack.length > 20) undoStack.shift();
+				host.setDraftText(edit.text);
+				voiceCaret = edit.caret;
+				caretDraft = edit.text;
+				state.lastAction = 'insert-after-word';
+				break;
+			}
+			case 'reply-to-fragment':
+				cancelAutoSend();
+				if (host.replyToFragment?.(cmd.query)) {
+					state.lastAction = 'reply-to-fragment';
+				} else {
+					state.error = `reply-not-found:${cmd.query}`;
+				}
+				break;
+			case 'copy-message':
+			case 'copy-code': {
+				cancelAutoSend();
+				const candidates = host.getCopyCandidates?.() ?? [];
+				let text: string | null = null;
+				if (cmd.kind === 'copy-message') {
+					const picked = pickMessage(candidates, cmd.which);
+					text = picked
+						? cmd.plain
+							? stripMarkdown(picked.body)
+							: picked.body
+						: null;
+				} else {
+					text = pickCodeBlock(candidates, cmd.which);
+				}
+				if (text === null) {
+					state.error =
+						cmd.kind === 'copy-code' ? 'no-code-block' : 'nothing-to-copy';
+					break;
+				}
+				const ok = await host.copyToClipboard?.(text);
+				if (ok) showNotice('copied');
+				else state.error = 'copy-failed';
+				state.lastAction = cmd.kind;
+				break;
+			}
 			case 'sleep':
 				enterStandby();
 				break;
@@ -1027,7 +1180,7 @@ const createTalkModeController = () => {
 				) {
 					return;
 				}
-				appendToDraft(cmd.text);
+				commitDictation(cmd.text);
 				state.lastAction = 'dictate';
 				if (state.active && sttSettings.settings.sendMode === 'auto') {
 					startAutoSendCountdown();
@@ -1042,7 +1195,7 @@ const createTalkModeController = () => {
 				) {
 					return;
 				}
-				appendToDraft(cmd.text);
+				commitDictation(cmd.text);
 				state.lastAction = 'dictate-and-send';
 				if (state.active) {
 					schedulePendingAction('send', '', () => executeSend());

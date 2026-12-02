@@ -882,5 +882,21 @@
 			"agent": "Agent",
 			"user": "You"
 		}
+	},
+	"talkV4": {
+		"title": "Talk Mode extras",
+		"selfCorrection": "Self-correction (\"deploy to stage, oh no, to prod\" keeps the final thought)",
+		"smartFormat": "Smart formatting (spoken lists, \"new line\")",
+		"dictionary": "Personal dictionary",
+		"dictionaryPlaceholder": "kubernetes => Kubernetes\nmy email => me{'@'}example.com",
+		"dictionaryHint": "One rule per line: what you say => what is inserted. Matches whole phrases, case-insensitive, instantly and without a model.",
+		"copied": "Copied",
+		"nothingToCopy": "Nothing to copy",
+		"noCodeBlock": "No code block found",
+		"replyNotFound": "No message matches \"{query}\".",
+		"wordNotFound": "Could not find \"{word}\" in the draft.",
+		"copyFailed": "Could not copy to the clipboard",
+		"helpEdit": "\"new line\", \"to the start of the text\", \"after the word X insert Y\", \"reply to the message about X\"",
+		"helpCopy": "\"copy the last message\" (+ \"as plain text\"), \"copy the previous message\", \"copy code\", \"copy the first snippet\""
 	}
 }

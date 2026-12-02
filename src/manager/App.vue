@@ -120,6 +120,7 @@
 				:pending-confirm-stop="!!talk.pendingConfirmRoomKey"
 				:help-open="talk.helpOpen"
 				:error="talk.error"
+				:notice="talk.notice"
 				@stop="stopTalkMode"
 				@toggle-mute="toggleTalkMute"
 				@sleep="sleepTalkMode"
@@ -620,6 +621,7 @@
 	import { loadResetSeen, saveResetSeen, unseenResetAt } from './historyReset';
 	import { sharedWithPhone } from './machineTree';
 	import { usePairingStore } from './pairingStore';
+	import { findMessageByFragment } from './stt/copyTargets';
 	import {
 		composeWidths,
 		DEFAULT_WIDTH,
@@ -1278,6 +1280,28 @@
 								return;
 							}
 						}
+					},
+					getCopyCandidates: () =>
+						this.shownMessages
+							.filter(
+								(m) =>
+									m.kind === 'text' && !isOwnerMessage(m) && m.body_md.trim(),
+							)
+							.map((m) => ({ id: m.id, body: m.body_md })),
+					copyToClipboard: (text: string) => copyText(text),
+					replyToFragment: (query: string) => {
+						const hit = findMessageByFragment(
+							this.shownMessages
+								.filter((m) => m.kind === 'text' && m.body_md.trim())
+								.map((m) => ({ id: m.id, body: m.body_md })),
+							query,
+						);
+						const target = hit
+							? this.shownMessages.find((m) => m.id === hit.id)
+							: null;
+						if (!target) return false;
+						this.store.setReply(target);
+						return true;
 					},
 					showQuestions: () => {
 						if (this.activeInfo?.questions?.length) {

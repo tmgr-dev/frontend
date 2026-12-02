@@ -4392,6 +4392,13 @@ html.dark .manager .talk-hud.talk-standby .talk-bar {
 	color: var(--fix-fg);
 	font-size: 12px;
 }
+.manager .talk-notice {
+	padding: 6px 10px;
+	border-radius: var(--r-sm);
+	background: var(--raised);
+	border: 1px solid var(--line-strong);
+	font-size: 12px;
+}
 .manager .talk-cheatsheet {
 	padding: 10px 12px;
 	border-radius: var(--r-md);

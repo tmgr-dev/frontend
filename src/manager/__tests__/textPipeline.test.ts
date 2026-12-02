@@ -1,0 +1,302 @@
+import {
+	applyDictionary,
+	applySelfCorrection,
+	expandSpokenNewlines,
+	formatSpokenLists,
+	parseDictionary,
+	postProcessDictation,
+	startsWithCorrectionMarker,
+} from '../stt/textPipeline';
+
+const off = { selfCorrection: false, smartFormat: false, dictionary: [] };
+
+describe('applySelfCorrection', () => {
+	it.each([
+		['задеплой на стейдж, ой нет, на прод', 'задеплой на прод'],
+		['задеплой на стейдж... ой, нет, на прод', 'задеплой на прод'],
+		['открой файл a, точнее файл b', 'открой файл b'],
+		['отправь Пете, нет, сделай Васе', 'сделай Васе'],
+		['Отправь Пете, нет, сделай Васе', 'Сделай Васе'],
+		['задеплой на стейдж, нет, точнее на прод', 'задеплой на прод'],
+		['открой файл a, вернее, файл b', 'открой файл b'],
+		['deploy to staging, no wait, to production', 'deploy to production'],
+		['Send it to Bob scratch that send it to Alice', 'Send it to Alice'],
+		['call Bob, sorry, I mean call Alice', 'call Alice'],
+		['задеплой на стейдж – ой нет – на прод', 'задеплой на прод'],
+	])('corrects %j', (input, expected) => {
+		expect(applySelfCorrection(input)).toBe(expected);
+	});
+
+	it('leaves text without markers unchanged', () => {
+		const text = '  Просто текст, без правок.  ';
+		expect(applySelfCorrection(text)).toBe(text);
+	});
+
+	it('does not match a marker inside a longer word', () => {
+		expect(applySelfCorrection('неточнее всё')).toBe('неточнее всё');
+	});
+
+	it('strips a marker at the very start', () => {
+		expect(applySelfCorrection(', точнее на прод')).toBe('на прод');
+		expect(applySelfCorrection('Ой нет, на прод')).toBe('На прод');
+	});
+
+	it('leaves ordinary uses of точнее, вернее and I mean alone', () => {
+		for (const text of [
+			'это работает точнее чем раньше',
+			'он вернее всех',
+			'I mean it works',
+			'no wait time is needed',
+		]) {
+			expect(applySelfCorrection(text)).toBe(text);
+		}
+	});
+
+	it('detects a leading marker for cross-utterance correction', () => {
+		expect(startsWithCorrectionMarker('Ой нет, на прод')).toBe(true);
+		expect(startsWithCorrectionMarker('на прод ой нет')).toBe(false);
+	});
+
+	it('returns the head when nothing follows the marker', () => {
+		expect(applySelfCorrection('задеплой на стейдж, ой нет')).toBe(
+			'задеплой на стейдж',
+		);
+	});
+
+	it('applies several markers left to right', () => {
+		expect(
+			applySelfCorrection(
+				'задеплой на стейдж, ой нет, на прод, точнее на тест',
+			),
+		).toBe('задеплой на тест');
+	});
+
+	it('keeps a sentence before a verb correction and capitalises the tail', () => {
+		expect(
+			applySelfCorrection('Открой файл. Отправь Пете, нет, сделай Васе'),
+		).toBe('Открой файл. Сделай Васе');
+	});
+
+	it('drops the whole clause when the correction shares no word with it', () => {
+		expect(applySelfCorrection('отправь отчёт, точнее новость')).toBe(
+			'новость',
+		);
+	});
+});
+
+describe('formatSpokenLists', () => {
+	it('converts consecutive ordinals into a numbered list with intro', () => {
+		expect(
+			formatSpokenLists(
+				'Нужно сделать: первое, поправить тесты, второе, задеплоить, третье, написать changelog',
+			),
+		).toBe(
+			'Нужно сделать:\n1. поправить тесты\n2. задеплоить\n3. написать changelog',
+		);
+	});
+
+	it('handles English ordinals', () => {
+		expect(formatSpokenLists('first, fix tests, second, ship it')).toBe(
+			'1. fix tests\n2. ship it',
+		);
+	});
+
+	it('strips a leading "и" from list items', () => {
+		expect(formatSpokenLists('первое, тесты, второе, и деплой')).toBe(
+			'1. тесты\n2. деплой',
+		);
+	});
+
+	it('handles the пункт forms', () => {
+		expect(formatSpokenLists('пункт один, яблоки, пункт два, груши')).toBe(
+			'1. яблоки\n2. груши',
+		);
+	});
+
+	it('returns text unchanged with a single ordinal', () => {
+		const text = 'первое, и всё';
+		expect(formatSpokenLists(text)).toBe(text);
+	});
+
+	it('returns text unchanged when the sequence does not start at first', () => {
+		const text = 'второе, задеплоить, третье, changelog';
+		expect(formatSpokenLists(text)).toBe(text);
+	});
+
+	it('returns text unchanged when markers are not consecutive', () => {
+		const text = 'первое, a, третье, b';
+		expect(formatSpokenLists(text)).toBe(text);
+	});
+
+	it('returns text unchanged when an item is empty', () => {
+		const text = 'первое, второе, третье, c';
+		expect(formatSpokenLists(text)).toBe(text);
+	});
+});
+
+describe('expandSpokenNewlines', () => {
+	it('replaces Russian newline phrases and swallows surrounding punctuation', () => {
+		expect(expandSpokenNewlines('первая строка, новая строка, вторая')).toBe(
+			'первая строка\nвторая',
+		);
+		expect(expandSpokenNewlines('текст перенос строки далее')).toBe(
+			'текст\nдалее',
+		);
+		expect(expandSpokenNewlines('текст с новой строки далее')).toBe(
+			'текст\nдалее',
+		);
+	});
+
+	it('replaces English newline phrases', () => {
+		expect(expandSpokenNewlines('one new line two newline three')).toBe(
+			'one\ntwo\nthree',
+		);
+	});
+
+	it('maps paragraph phrases to a blank line', () => {
+		expect(expandSpokenNewlines('one новый абзац two')).toBe('one\n\ntwo');
+		expect(expandSpokenNewlines('one. new paragraph. two')).toBe('one\n\ntwo');
+	});
+
+	it('does not match phrases inside words', () => {
+		const text = 'newlines and новаястрока';
+		expect(expandSpokenNewlines(text)).toBe(text);
+	});
+});
+
+describe('parseDictionary', () => {
+	it('parses the supported separators and skips blanks and comments', () => {
+		const raw = [
+			'# comment',
+			'',
+			'тмгр => tmgr',
+			'кубер -> Kubernetes',
+			'деплой → deploy',
+			'Пете\tPeter',
+			'   ',
+			'=> nothing',
+		].join('\n');
+		expect(parseDictionary(raw)).toEqual([
+			{ said: 'тмгр', insert: 'tmgr' },
+			{ said: 'кубер', insert: 'Kubernetes' },
+			{ said: 'деплой', insert: 'deploy' },
+			{ said: 'Пете', insert: 'Peter' },
+		]);
+	});
+
+	it('turns \\n escapes into real newlines', () => {
+		expect(parseDictionary('подпись => Best\\nAnna')).toEqual([
+			{ said: 'подпись', insert: 'Best\nAnna' },
+		]);
+	});
+
+	it('skips lines without a separator', () => {
+		expect(parseDictionary('просто строка')).toEqual([]);
+	});
+
+	it('caps the number of entries at 500', () => {
+		const raw = Array.from({ length: 600 }, (_, i) => `w${i} => x${i}`).join(
+			'\n',
+		);
+		expect(parseDictionary(raw)).toHaveLength(500);
+	});
+});
+
+describe('applyDictionary', () => {
+	const entries = [
+		{ said: 'тмгр', insert: 'tmgr' },
+		{ said: 'ТМГР', insert: 'TMGR' },
+		{ said: 'кубер', insert: 'Kubernetes' },
+	];
+
+	it('replaces whole phrases case-insensitively and keeps punctuation', () => {
+		expect(applyDictionary('Открой (Тмгр), пожалуйста.', [entries[0]])).toBe(
+			'Открой (tmgr), пожалуйста.',
+		);
+	});
+
+	it('does not replace inside longer words', () => {
+		expect(applyDictionary('тмгрово кубер', entries)).toBe(
+			'тмгрово Kubernetes',
+		);
+	});
+
+	it('prefers the longest matching said', () => {
+		expect(
+			applyDictionary('кубер', [
+				{ said: 'кубер', insert: 'short' },
+				{ said: 'кубер та', insert: 'long' },
+			]),
+		).toBe('short');
+		expect(
+			applyDictionary('кубер та', [
+				{ said: 'кубер', insert: 'short' },
+				{ said: 'кубер та', insert: 'long' },
+			]),
+		).toBe('long');
+	});
+
+	it('does not rescan inserted text', () => {
+		expect(
+			applyDictionary('a', [
+				{ said: 'a', insert: 'b' },
+				{ said: 'b', insert: 'c' },
+			]),
+		).toBe('b');
+	});
+
+	it('escapes regex metacharacters in said', () => {
+		expect(
+			applyDictionary('цена $5 (ок)', [{ said: '$5 (ок)', insert: 'five' }]),
+		).toBe('цена five');
+	});
+
+	it('returns text unchanged for an empty dictionary', () => {
+		expect(applyDictionary('текст', [])).toBe('текст');
+	});
+
+	it('is idempotent when inserts contain no said phrase', () => {
+		const once = applyDictionary('тмгр и кубер', entries);
+		expect(once).toBe('tmgr и Kubernetes');
+		expect(applyDictionary(once, entries)).toBe(once);
+	});
+});
+
+describe('postProcessDictation', () => {
+	it('runs no stages when all options are off', () => {
+		const text = 'точнее, первое, a, второе, b';
+		expect(postProcessDictation(text, off)).toBe(text);
+	});
+
+	it('applies self-correction, lists, newlines and dictionary in order', () => {
+		const out = postProcessDictation(
+			'Итог: первое, тмгр, второе, деплой, третье, тест новая строка',
+			{
+				selfCorrection: true,
+				smartFormat: true,
+				dictionary: [{ said: 'тмгр', insert: 'tmgr' }],
+			},
+		);
+		expect(out).toBe('Итог:\n1. tmgr\n2. деплой\n3. тест');
+	});
+
+	it('lets a dictionary entry override a marker word', () => {
+		expect(
+			postProcessDictation('a, точнее b', {
+				selfCorrection: true,
+				smartFormat: false,
+				dictionary: [{ said: 'b', insert: 'B!' }],
+			}),
+		).toBe('B!');
+	});
+
+	it('trims the result', () => {
+		expect(
+			postProcessDictation('  текст  ', {
+				selfCorrection: false,
+				smartFormat: false,
+				dictionary: [],
+			}),
+		).toBe('текст');
+	});
+});

@@ -226,6 +226,10 @@
 			</div>
 		</div>
 
+		<div v-if="notice" class="talk-notice" role="status">
+			{{ $t(`manager.talkV4.${notice}`) }}
+		</div>
+
 		<div v-if="errorMessage" class="talk-error" role="alert">
 			<span>{{ errorMessage }}</span>
 			<button
@@ -277,6 +281,8 @@
 						<li>{{ $t('manager.talk.helpReplace') }}</li>
 						<li>{{ $t('manager.talk.helpClearUndo') }}</li>
 						<li>{{ $t('manager.talk.helpCancel') }}</li>
+						<li>{{ $t('manager.talkV4.helpEdit') }}</li>
+						<li>{{ $t('manager.talkV4.helpCopy') }}</li>
 					</ul>
 				</div>
 				<div>
@@ -327,6 +333,7 @@
 			pendingConfirmStop: { type: Boolean, default: false },
 			helpOpen: { type: Boolean, default: false },
 			error: { type: String as PropType<string | null>, default: null },
+			notice: { type: String, default: '' },
 		},
 		emits: [
 			'stop',
@@ -413,6 +420,25 @@
 					return this.$t('manager.talk.replaceNotFound', {
 						phrase: this.error.slice('replace-not-found:'.length),
 					});
+				}
+				if (this.error.startsWith('word-not-found:')) {
+					return this.$t('manager.talkV4.wordNotFound', {
+						word: this.error.slice('word-not-found:'.length),
+					});
+				}
+				if (this.error.startsWith('reply-not-found:')) {
+					return this.$t('manager.talkV4.replyNotFound', {
+						query: this.error.slice('reply-not-found:'.length),
+					});
+				}
+				if (this.error === 'no-code-block') {
+					return this.$t('manager.talkV4.noCodeBlock');
+				}
+				if (this.error === 'nothing-to-copy') {
+					return this.$t('manager.talkV4.nothingToCopy');
+				}
+				if (this.error === 'copy-failed') {
+					return this.$t('manager.talkV4.copyFailed');
 				}
 				return this.error;
 			},
