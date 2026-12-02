@@ -104,6 +104,7 @@
 		"subcategories": "Subcategorías",
 		"categoryChildren": "Categorías hijas",
 		"slack": "Slack",
+		"githubPrWatcher": "GitHub PR Watcher",
 		"telegramGroups": "Telegram groups"
 	}
 }

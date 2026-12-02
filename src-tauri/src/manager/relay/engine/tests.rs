@@ -3320,26 +3320,139 @@ fn a_revoked_runner_drops_out_of_the_machine_list() {
 }
 
 #[test]
-fn rooms_indexes_are_not_persisted_and_leave_no_trace_in_seen() {
+fn rooms_indexes_persist_across_restart_and_leave_no_trace_in_seen() {
   let (fake, clock) = (Fake::default(), Clock::new(T0));
   let store = Arc::new(MemKeyStore::default());
   let a = engine_on(&fake, &clock, store.clone(), "mx_local");
   let r = join_as(&fake, &clock, &a, "Runner", "runner");
   let mx = "mx_0123456789abcdef";
-  post_rooms(&r, &my_id(&a), IDX_ID, &rooms_payload(mx, "top", json!([manager_room(mx)])));
+  let mut session = session_room(mx, "s_abc");
+  session["agent"] = json!("claude-code");
+  session["terminal_draft"] = json!({
+    "text": "unsent secret draft",
+    "fingerprint": "0123456789abcdef",
+    "truncated": false
+  });
+  post_rooms(&r, &my_id(&a), IDX_ID, &rooms_payload(mx, "top", json!([manager_room(mx), session])));
   a.poll_once().unwrap();
   assert_eq!(indexed(&a), [mx]);
   assert!(a.lock().st.seen.iter().all(|s| s.id != IDX_ID));
-  clock.set(T0 + 31_000);
-  a.poll_once().unwrap();
+  assert_eq!(a.rooms().unwrap().iter().find(|x| x.room.session.as_deref() == Some("s_abc")).unwrap().terminal_draft.as_ref().map(|d| d.text.as_str()), Some("unsent secret draft"));
   let saved = store.load(Slot::State).unwrap().unwrap();
-  assert!(!saved.contains("\"rooms\""));
+  assert!(saved.contains("\"rooms\""));
+  assert!(!saved.contains("unsent secret draft"));
   let again = engine_on(&fake, &clock, store, "mx_local");
-  assert!(indexed(&again).is_empty());
+  assert_eq!(indexed(&again), [mx]);
+  let hydrated = again.rooms().unwrap();
+  let s = hydrated.iter().find(|x| x.room.session.as_deref() == Some("s_abc")).unwrap();
+  assert_eq!(s.title, "fix login");
+  assert_eq!(s.agent.as_deref(), Some("claude-code"));
+  assert!(s.terminal_draft.is_none());
 }
 
 #[test]
-fn a_state_saved_with_rooms_by_an_older_build_still_loads() {
+fn a_rooms_index_with_oversized_title_and_null_followers_is_sanitized_and_accepted() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let a = engine_with(&fake, &clock, "Desktop A");
+  let r = join_as(&fake, &clock, &a, "Runner", "runner");
+  let mx = "mx_0123456789abcdef";
+  let mut session = session_room(mx, "s_abc");
+  session["title"] = json!("Ж".repeat(200));
+  let mut payload = rooms_payload(mx, "sub", json!([manager_room(mx), session]));
+  payload["followers"] = Value::Null;
+  post_rooms(&r, &my_id(&a), IDX_ID, &payload);
+  a.poll_once().unwrap();
+  assert_eq!(indexed(&a), [mx]);
+  let rooms = a.rooms().unwrap();
+  let s = rooms.iter().find(|x| x.room.session.as_deref() == Some("s_abc")).unwrap();
+  assert!(s.title.len() <= 256);
+  assert!(!s.title.is_empty());
+}
+
+#[test]
+fn same_machine_rooms_index_update_within_throttle_persists_immediately_and_survives_restart() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let store = Arc::new(MemKeyStore::default());
+  let a = engine_on(&fake, &clock, store.clone(), "mx_local");
+  let r = join_as(&fake, &clock, &a, "Runner", "runner");
+  let mx = "mx_0123456789abcdef";
+  post_rooms(&r, &my_id(&a), IDX_ID, &rooms_payload(mx, "top", json!([manager_room(mx), session_room(mx, "s_abc")])));
+  a.poll_once().unwrap();
+  clock.set(T0 + 2_000);
+  let mut updated = session_room(mx, "s_abc");
+  updated["title"] = json!("Renamed Session");
+  updated["agent"] = json!("codex");
+  updated["state"] = json!("working");
+  post_rooms(&r, &my_id(&a), "i_11111111111111111111111111111111", &rooms_payload(mx, "top", json!([manager_room(mx), updated])));
+  a.poll_once().unwrap();
+  let again = engine_on(&fake, &clock, store, "mx_local");
+  let rooms = again.rooms().unwrap();
+  let s = rooms.iter().find(|x| x.room.session.as_deref() == Some("s_abc")).unwrap();
+  assert_eq!(s.title, "Renamed Session");
+  assert_eq!(s.agent.as_deref(), Some("codex"));
+  assert_eq!(s.state.as_deref(), Some("working"));
+}
+
+#[test]
+fn startup_purges_persisted_terminal_draft_and_rewrites_sanitized_state() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let store = Arc::new(MemKeyStore::default());
+  let a = engine_on(&fake, &clock, store.clone(), "mx_local");
+  let r = join_as(&fake, &clock, &a, "Runner", "runner");
+  let mx = "mx_0123456789abcdef";
+  post_rooms(&r, &my_id(&a), IDX_ID, &rooms_payload(mx, "top", json!([manager_room(mx), session_room(mx, "s_abc")])));
+  a.poll_once().unwrap();
+  let mut state_json: Value = serde_json::from_str(&store.load(Slot::State).unwrap().unwrap()).unwrap();
+  state_json["rooms"][mx]["index"]["rooms"][1]["terminal_draft"] = json!({
+    "text": "leaked on disk",
+    "fingerprint": "0123456789abcdef",
+    "truncated": false
+  });
+  store.save(Slot::State, &state_json.to_string()).unwrap();
+  let again = engine_on(&fake, &clock, store.clone(), "mx_local");
+  let s = again.rooms().unwrap().into_iter().find(|x| x.room.session.as_deref() == Some("s_abc")).unwrap();
+  assert!(s.terminal_draft.is_none());
+  // Purged synchronously on startup, even before any poll runs.
+  let rewritten = store.load(Slot::State).unwrap().unwrap();
+  assert!(!rewritten.contains("leaked on disk"));
+}
+
+#[test]
+fn missing_rooms_index_requests_resync_and_rebind_prunes_and_re_requests() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let a = engine_with(&fake, &clock, "Desktop A");
+  let r1 = join_as(&fake, &clock, &a, "Runner 1", "runner");
+  let r2 = join_as(&fake, &clock, &a, "Runner 2", "runner");
+  let (aid, r1id, r2id) = (my_id(&a), my_id(&r1), my_id(&r2));
+  let before1 = fake.queue_len(&r1id);
+  let before2 = fake.queue_len(&r2id);
+  a.subscribe_activity(false).unwrap();
+  assert_eq!(fake.queue_len(&r1id), before1 + 1);
+  assert_eq!(fake.queue_len(&r2id), before2 + 1);
+  // Throttled on immediate repeat
+  a.subscribe_activity(false).unwrap();
+  assert_eq!(fake.queue_len(&r1id), before1 + 1);
+  // Once r1 sends RoomsIndex for mx_1 and r2 sends for mx_2, conflict then rebind prunes both and re-requests r2
+  let mx1 = "mx_1111111111111111";
+  let mx2 = "mx_2222222222222222";
+  post_rooms(&r1, &aid, IDX_ID, &rooms_payload(mx1, "top", json!([manager_room(mx1)])));
+  post_rooms(&r2, &aid, "i_22222222222222222222222222222222", &rooms_payload(mx2, "sub", json!([manager_room(mx2)])));
+  a.poll_once().unwrap();
+  assert_eq!(indexed(&a), [mx1, mx2]);
+  // r2 conflicts on mx1 -> alert recorded
+  post_rooms(&r2, &aid, "i_33333333333333333333333333333333", &rooms_payload(mx1, "top", json!([manager_room(mx1)])));
+  a.poll_once().unwrap();
+  let digest_before = a.rooms_digest();
+  a.rebind_machine(mx1, &r2id).unwrap();
+  assert!(indexed(&a).is_empty());
+  assert_ne!(a.rooms_digest(), digest_before);
+  let q_before = fake.queue_len(&r2id);
+  a.subscribe_activity(false).unwrap();
+  assert_eq!(fake.queue_len(&r2id), q_before + 1);
+}
+
+#[test]
+fn a_state_saved_with_rooms_by_an_older_build_still_loads_and_prunes_unpinned_entries() {
   let (fake, clock) = (Fake::default(), Clock::new(T0));
   let store = Arc::new(MemKeyStore::default());
   let a = engine_on(&fake, &clock, store.clone(), "mx_local");
@@ -3348,8 +3461,9 @@ fn a_state_saved_with_rooms_by_an_older_build_still_loads() {
   let mx = "mx_0123456789abcdef";
   v["rooms"] = json!({ mx: { "from": "d", "index": rooms_payload(mx, "top", json!([manager_room(mx)])) } });
   store.save(Slot::State, &v.to_string()).unwrap();
-  let again = engine_on(&fake, &clock, store, "mx_local");
-  assert_eq!(again.lock().st.rooms.len(), 1);
+  let again = engine_on(&fake, &clock, store.clone(), "mx_local");
+  assert!(again.lock().st.rooms.is_empty());
+  assert!(!store.load(Slot::State).unwrap().unwrap().contains("\"rooms\""));
 }
 
 fn post_receipt(from: &Engine, to_id: &str, relay_id: &str, payload: Value) {

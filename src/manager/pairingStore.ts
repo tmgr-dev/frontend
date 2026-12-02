@@ -13,14 +13,17 @@ export interface RunnerNotice {
 }
 
 export const createPairingStore = (api: PairingApi) => {
+	let machinesGen = 0;
 	const store = reactive({
 		machines: [] as ManagerMachine[],
 		notice: null as RunnerNotice | null,
 		blockers: [] as string[],
 
 		async refreshMachines() {
+			const gen = ++machinesGen;
 			try {
-				store.machines = await api.machines();
+				const next = await api.machines();
+				if (gen === machinesGen) store.machines = next;
 			} catch {
 				return;
 			}

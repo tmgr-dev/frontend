@@ -39,7 +39,14 @@ describe('settingsNavGroups', () => {
 	it('shows every group and item when all flags are on', () => {
 		expect(shape(ALL_ON)).toEqual({
 			Account: ['Profile', 'Notifications', 'Smart Devices', 'Privacy'],
-			Workspace: ['General', 'Modules', 'Personas', 'Slack', 'Telegram groups'],
+			Workspace: [
+				'General',
+				'Modules',
+				'Personas',
+				'Slack',
+				'GitHub PR Watcher',
+				'Telegram groups',
+			],
 			Agents: ['Agent work', 'Agent alerts', 'Plugins'],
 			App: ['Theme', 'Desktop', 'Local data', 'Experimental', 'About'],
 		});

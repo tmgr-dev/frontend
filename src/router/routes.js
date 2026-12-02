@@ -622,6 +622,22 @@ const routes = [
 		name: 'SlackSettings',
 	},
 	{
+		path: '/settings/integrations/github-pr-watcher',
+		component: gatedPage(
+			'github',
+			'GitHub PR Watcher',
+			() => import('@/pages/Settings/GithubPrWatcherPage.vue'),
+		),
+		meta: {
+			title: 'nav.routes.githubPrWatcher',
+			transitionName: 'fade-fast',
+			navbarHidden: true,
+			settingsLayout: true,
+			returnAfterLogin: true,
+		},
+		name: 'GithubPrWatcherSettings',
+	},
+	{
 		path: '/settings/integrations/telegram',
 		component: gatedPage(
 			'telegram',

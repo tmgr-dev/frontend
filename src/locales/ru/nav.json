@@ -109,6 +109,7 @@
 		"categoryChildren": "Вложенные категории",
 		"slack": "Slack",
 		"personaMemory": "Память персон",
+		"githubPrWatcher": "GitHub PR Watcher",
 		"telegramGroups": "Группы Telegram"
 	}
 }

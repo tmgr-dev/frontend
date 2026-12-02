@@ -109,6 +109,7 @@
 		"subcategories": "Subcategories",
 		"categoryChildren": "Category Children",
 		"slack": "Slack",
+		"githubPrWatcher": "GitHub PR Watcher",
 		"telegramGroups": "Telegram groups"
 	}
 }

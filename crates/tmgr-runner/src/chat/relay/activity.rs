@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use crate::chat::ActivityRx;
 pub const FLUSH_EVERY: Duration = Duration::from_secs(3);
 const LEASE_MS: u64 = 150_000;
 const MAX_LEASES: usize = 20;
+const MAX_RESYNC: usize = 64;
 const KEEPALIVE_MS: u64 = 30_000;
 const MAX_ROOMS: usize = 256;
 const MAX_CALLS: usize = 10;
@@ -25,6 +26,7 @@ pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 pub struct Leases {
     clock: Clock,
     map: Mutex<BTreeMap<String, u64>>,
+    rooms_resync: Mutex<BTreeSet<String>>,
 }
 
 impl Leases {
@@ -32,6 +34,7 @@ impl Leases {
         Self {
             clock,
             map: Mutex::new(BTreeMap::new()),
+            rooms_resync: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -40,6 +43,11 @@ impl Leases {
         let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, exp| *exp > now);
         map.keys().cloned().collect()
+    }
+
+    pub fn take_rooms_resync(&self) -> Vec<String> {
+        let mut set = self.rooms_resync.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *set).into_iter().collect()
     }
 }
 
@@ -56,6 +64,14 @@ impl ActivitySubSink for Leases {
             return;
         }
         map.insert(from_device.to_owned(), now + LEASE_MS);
+    }
+
+    fn deliver_rooms_resync(&self, from_device: &str) {
+        let mut set = self.rooms_resync.lock().unwrap_or_else(|e| e.into_inner());
+        if set.len() >= MAX_RESYNC && !set.contains(from_device) {
+            return;
+        }
+        set.insert(from_device.to_owned());
     }
 }
 

@@ -28,7 +28,7 @@ use super::permit::{needs_presence, sign_answer, PermitAnswer, PermitBook, Store
 use super::poll::{build_answer, PollBook};
 use super::port::{DeviceState, PendingJoin, PendingRevoke, Receipt, ReceiptState, RelayPort, SeqGap, TrustAlert, TrustDevice, TrustState};
 use super::ports::{KeyStore, LogCap, Slot, Transport};
-use super::rooms::{valid_index_msg_id, valid_machine, MachineIndex, RoomsIndex, StoredRooms};
+use super::rooms::{serialize_persisted_rooms, valid_index_msg_id, valid_machine, MachineIndex, RoomsIndex, StoredRooms};
 use crate::manager::backend::{
   valid_attachment, Attachment, ChatMessage, HistoryParams, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, MAX_ATTACHMENTS, MAX_BODY, MAX_HISTORY, MAX_QUERY,
 };
@@ -252,7 +252,7 @@ struct State {
   bindings: BTreeMap<String, String>,
   #[serde(default)]
   expected: Option<ExpectedJoin>,
-  #[serde(default, skip_serializing)]
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty", serialize_with = "serialize_persisted_rooms")]
   rooms: BTreeMap<String, StoredRooms>,
 }
 
@@ -269,6 +269,17 @@ impl State {
   fn drop_untrusted_bindings(&mut self) {
     let trusted: BTreeSet<String> = self.trusted.iter().map(|d| d.id.clone()).collect();
     self.bindings.retain(|_, d| trusted.contains(d));
+  }
+
+  fn valid_live_room(&self, key: &str, r: &StoredRooms) -> bool {
+    key == r.index.machine
+      && r.index.is_valid()
+      && self.bindings.get(&r.index.machine).map(String::as_str) == Some(r.from.as_str())
+      && !self.superseded(&r.from)
+      && self
+        .trusted
+        .iter()
+        .any(|d| d.id == r.from && !self.revoked.contains(&d.fp) && self.kind_of(&d.id, &d.fp) == Some("runner") && r.from_fp.as_deref() == Some(d.fp.as_str()))
   }
 
   fn superseded(&self, bound: &str) -> bool {
@@ -381,6 +392,9 @@ struct Core {
   activity_rooms: BTreeMap<String, Vec<tmgr_ipc::chat::RoomRef>>,
   pending_activity_snapshots: BTreeMap<String, Vec<tmgr_ipc::chat::RoomRef>>,
   activity_leases: BTreeMap<String, u64>,
+  rooms_req_at: BTreeMap<String, u64>,
+  rooms_persist_rev: u64,
+  written_rooms_rev: u64,
   held_receipts: Vec<HeldReceipt>,
   permits: PermitBook,
   polls: PollBook,
@@ -424,7 +438,17 @@ struct Snapshot {
   state: Option<String>,
   cursor: u64,
   trust: String,
+  rooms_rev: u64,
   at: u64,
+}
+
+fn reconcile_rooms(c: &mut Core) {
+  let before = c.st.rooms.len();
+  let keep: BTreeSet<String> = c.st.rooms.iter().filter(|(k, r)| c.st.valid_live_room(k, r)).map(|(k, _)| k.clone()).collect();
+  if keep.len() != before {
+    c.st.rooms.retain(|k, _| keep.contains(k));
+    c.rooms_persist_rev = c.rooms_persist_rev.wrapping_add(1);
+  }
 }
 
 fn drop_line(reason: &str, detail: &str) -> String {
@@ -584,6 +608,8 @@ fn recompute(c: &mut Core, dir: Option<&Directory>, uid: u64, now: u64, from_bas
   for id in unknown {
     record_alert_once(c, "kind_unknown", &id, now);
   }
+  c.st.drop_untrusted_bindings();
+  reconcile_rooms(c);
 }
 
 fn own_key(c: &Core) -> Option<String> {
@@ -764,6 +790,8 @@ fn apply_revoke(c: &mut Core, uid: u64, now: u64, target_id: &str, target_fp: &s
       c.st.kinds.remove(&kind_key(&d.id, &d.fp));
     }
   }
+  c.st.drop_untrusted_bindings();
+  reconcile_rooms(c);
 }
 
 fn revoker_kind<'a>(c: &'a Core, revoker: &Dev) -> Option<&'a str> {
@@ -845,14 +873,40 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       let keys = DeviceKeys::from_secrets(&b64_decode(&id.sign_secret).map_err(err)?, &b64_decode(&id.kex_secret).map_err(err)?).map_err(err)?;
       core.keys = Some(keys);
       core.identity = Some(id);
+      let mut rooms_sanitized = false;
       if let Some(raw) = k.load(Slot::State)? {
         core.st = serde_json::from_str(&raw).map_err(|_| "the chat state is unreadable".to_owned())?;
+        let before = core.st.rooms.len();
+        let keep: BTreeSet<String> = core.st.rooms.iter().filter(|(k, r)| core.st.valid_live_room(k, r)).map(|(k, _)| k.clone()).collect();
+        if keep.len() != before {
+          core.st.rooms.retain(|k, _| keep.contains(k));
+          rooms_sanitized = true;
+        }
+        for stored in core.st.rooms.values_mut() {
+          for room in &mut stored.index.rooms {
+            if room.terminal_draft.take().is_some() {
+              rooms_sanitized = true;
+            }
+          }
+        }
       }
       if let Some(raw) = k.load(Slot::Log)? {
         core.log = serde_json::from_str(&raw).map_err(|_| "the chat log is unreadable".to_owned())?;
       }
       core.history_reset = k.log_reset();
-      core.written_state = serde_json::to_string(&core.st).map_err(err)?;
+      let serialized = serde_json::to_string(&core.st).map_err(err)?;
+      if rooms_sanitized {
+        match k.save(Slot::State, &serialized) {
+          Ok(()) => core.written_state = serialized,
+          Err(e) => {
+            log::warn!("[chat-relay] failed to rewrite sanitized chat state on startup: {e}");
+            core.rooms_persist_rev = 1;
+            core.written_state = String::new();
+          }
+        }
+      } else {
+        core.written_state = serialized;
+      }
       core.written_trust = trust_key(&core.st);
       core.written_cursor = core.st.cursor;
       core.acked = core.st.cursor;
@@ -965,14 +1019,15 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     }
     let now = self.now();
     let trust = trust_key(&c.st);
-    if !force && trust == c.written_trust && now.abs_diff(c.last_write) < WRITE_EVERY_MS {
+    let rooms_dirty = c.rooms_persist_rev != c.written_rooms_rev;
+    if !force && trust == c.written_trust && !rooms_dirty && now.abs_diff(c.last_write) < WRITE_EVERY_MS {
       return Ok(None);
     }
     let log = if log_dirty { Some((log_rev, trimmed_log(&mut c.log, self.k.log_cap())?)) } else {
       None
     };
     let gen = self.next_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    Ok(Some(Snapshot { gen, log, state: state_changed.then_some(st), cursor: c.st.cursor, trust, at: now }))
+    Ok(Some(Snapshot { gen, log, state: state_changed.then_some(st), cursor: c.st.cursor, trust, rooms_rev: c.rooms_persist_rev, at: now }))
   }
 
   /// Without the core lock: one writer at a time, and a snapshot older than one already written is dropped (the newer one carries everything).
@@ -1010,6 +1065,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     if let Some(st) = snap.state {
       c.written_state = st;
       c.written_cursor = snap.cursor;
+      c.written_rooms_rev = snap.rooms_rev;
     }
     c.written_trust = snap.trust;
     c.last_write = snap.at;
@@ -1521,6 +1577,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       Some(d) if d == from => true,
       Some(d) if !bound_elsewhere && c.st.superseded(d) && !c.st.superseded(from) => {
         c.st.bindings.insert(machine.to_owned(), from.to_owned());
+        reconcile_rooms(c);
         Self::release_held_receipts(c, from, machine, now);
         true
       }
@@ -1760,11 +1817,30 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         c.st.pending_joins.push(JoinRec { device_id: opened.from.clone(), label, fp: opened.from_fp.clone(), kind: entry.kind.clone(), requested_at_ms: now, v });
       }
       "rooms" if sender_trusted && c.st.joined => {
-        let index = serde_json::from_value::<RoomsIndex>(opened.payload.clone()).ok().filter(|i| valid_index_msg_id(&opened.id) && i.is_valid());
         let from_runner = c.st.kind_of_trusted(&opened.from) == Some("runner");
-        if let Some(index) = index.filter(|_| from_runner) {
-          if Self::claim_machine(c, &opened.from, &index.machine, now) {
-            c.st.rooms.insert(index.machine.clone(), StoredRooms { from: opened.from.clone(), index });
+        if from_runner {
+          let parsed = serde_json::from_value::<RoomsIndex>(opened.payload.clone()).map(|mut idx| {
+            idx.sanitize();
+            idx
+          });
+          match parsed {
+            Ok(index) if valid_index_msg_id(&opened.id) && index.is_valid() => {
+              if Self::claim_machine(c, &opened.from, &index.machine, now) {
+                let next = StoredRooms { from: opened.from.clone(), from_fp: Some(opened.from_fp.clone()), index };
+                let changed = c.st.rooms.get(&next.index.machine).map(StoredRooms::without_drafts) != Some(next.without_drafts());
+                c.st.rooms.insert(next.index.machine.clone(), next);
+                c.rooms_req_at.remove(&opened.from);
+                if changed {
+                  c.rooms_persist_rev = c.rooms_persist_rev.wrapping_add(1);
+                }
+              }
+            }
+            Ok(index) => {
+              log::warn!("[manager] relay dropped invalid rooms index from {} for {}", short_id(&opened.from), short_id(&index.machine));
+            }
+            Err(e) => {
+              log::warn!("[manager] relay dropped unreadable rooms index from {}: {e}", short_id(&opened.from));
+            }
           }
         }
       }
@@ -2549,6 +2625,10 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
     RelayEngine::machine_indexes(self)
   }
 
+  fn rooms_digest(&self) -> Option<[u8; 32]> {
+    Some(RelayEngine::rooms_digest(self))
+  }
+
   /// The relay calls run with the core lock released; the registration gate keeps a poll or send from re-registering midway.
   fn reset_identity(&self) -> Result<(), String> {
     let _gate = self.registering.lock().unwrap_or_else(|p| p.into_inner());
@@ -2868,6 +2948,8 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     }
     c.st.bindings.retain(|_, d| d != device_id);
     c.st.bindings.insert(machine.to_owned(), device_id.to_owned());
+    reconcile_rooms(c);
+    c.rooms_req_at.remove(device_id);
     c.st.alerts.retain(|a| !(a.kind == "room_conflict" && a.device_id == device_id));
     Self::release_held_receipts(c, device_id, machine, now);
     self.persist_out(g, true).map(drop)
@@ -2901,7 +2983,14 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
   }
 
   fn live_indexes<'a>(&self, c: &'a Core) -> Vec<&'a StoredRooms> {
-    c.st.rooms.values().filter(|r| c.st.kind_of_trusted(&r.from) == Some("runner")).collect()
+    c.st.rooms.iter().filter(|(k, r)| c.st.valid_live_room(k, r)).map(|(_, r)| r).collect()
+  }
+
+  pub fn rooms_digest(&self) -> [u8; 32] {
+    let g = self.lock();
+    let live = self.live_indexes(&g);
+    let bytes = serde_json::to_vec(&live).unwrap_or_default();
+    Sha256::digest(&bytes).into()
   }
 
   pub fn machine_indexes(&self) -> Vec<MachineIndex> {
@@ -2923,16 +3012,11 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     g.activity_leases.retain(|_, at| now.abs_diff(*at) < ACTIVITY_LEASE_MS);
     let mut seen = BTreeSet::new();
     let desired: Vec<Dev> = if visible {
-      g.st
-        .rooms
-        .values()
+      self
+        .live_indexes(&g)
+        .into_iter()
         .filter_map(|r| {
-          if !r.index.activity
-            || r.index.machine == local_machine
-            || g.st.bindings.get(&r.index.machine) != Some(&r.from)
-            || g.st.kind_of_trusted(&r.from) != Some("runner")
-            || g.st.superseded(&r.from)
-          {
+          if !r.index.activity || r.index.machine == local_machine {
             return None;
           }
           g.st.trusted.iter().find(|d| d.id == r.from && !g.st.revoked.contains(&d.fp)).cloned()
@@ -2954,6 +3038,26 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       .into_iter()
       .filter(|d| g.activity_leases.get(&d.id).is_none_or(|at| now.saturating_sub(*at) >= ACTIVITY_KEEPALIVE_MS))
       .collect();
+    let live_runners: BTreeSet<String> = self.live_indexes(&g).into_iter().map(|r| r.from.clone()).collect();
+    let mut missing_runners: Vec<Dev> = g
+      .st
+      .trusted
+      .iter()
+      .filter(|d| {
+        !g.st.revoked.contains(&d.fp)
+          && g.st.kind_of(&d.id, &d.fp) == Some("runner")
+          && !g.st.superseded(&d.id)
+          && !live_runners.contains(&d.id)
+          && g.rooms_req_at.get(&d.id).is_none_or(|at| now.saturating_sub(*at) >= ACTIVITY_KEEPALIVE_MS)
+      })
+      .cloned()
+      .collect();
+    missing_runners.sort_by(|a, b| {
+      let ta = g.rooms_req_at.get(&a.id).copied().unwrap_or(0);
+      let tb = g.rooms_req_at.get(&b.id).copied().unwrap_or(0);
+      ta.cmp(&tb).then_with(|| a.id.cmp(&b.id))
+    });
+    missing_runners.truncate(20);
     let mut first_error = None;
     for (targets, on) in [(renew, true), (stale, false)] {
       if targets.is_empty() {
@@ -2978,8 +3082,27 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         }
       }
     }
+    if !missing_runners.is_empty() {
+      let id = tmgr_chat_relay::wire::random_msg_id("activity_on").map_err(err)?;
+      let (next, result) = self.post_unlocked(g, "activity_on", &id, &json!({"v":1,"on":visible,"rooms":true}), &missing_runners, false);
+      g = next;
+      for target in &missing_runners {
+        g.rooms_req_at.insert(target.id.clone(), now);
+      }
+      if let Err(e) = result {
+        first_error.get_or_insert(e);
+      }
+    }
     let trusted_ids: BTreeSet<String> = g.st.trusted.iter().map(|d| d.id.clone()).collect();
     g.activity_leases.retain(|id, _| trusted_ids.contains(id));
+    let eligible_runners: BTreeSet<String> = g
+      .st
+      .trusted
+      .iter()
+      .filter(|d| !g.st.revoked.contains(&d.fp) && g.st.kind_of(&d.id, &d.fp) == Some("runner") && !g.st.superseded(&d.id))
+      .map(|d| d.id.clone())
+      .collect();
+    g.rooms_req_at.retain(|id, _| eligible_runners.contains(id));
     first_error.map_or(Ok(()), Err)
   }
 

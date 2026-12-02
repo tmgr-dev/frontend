@@ -1980,6 +1980,9 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
                 }
                 let on = obj.get("on")?.as_bool()?;
                 sink.deliver_activity_on(&dev.id, on);
+                if obj.get("rooms").and_then(Value::as_bool) == Some(true) {
+                    sink.deliver_rooms_resync(&dev.id);
+                }
             }
             "chat" => {
                 c.drop_reason = Some(if sender_trusted {

@@ -1,6 +1,8 @@
 //! Sealed `rooms` index sent by a runner to owner devices: display data only, no trust decision reads it.
 
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::manager::backend::{RoomKind, RoomRef};
 
@@ -9,6 +11,21 @@ const MAX_FOLLOWERS: usize = 200;
 const MAX_LABEL: usize = 64;
 const MAX_TITLE: usize = 256;
 const MAX_AGENT: usize = 64;
+
+fn null_as_empty<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+  Ok(Option::<Vec<String>>::deserialize(d)?.unwrap_or_default())
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+  if s.len() <= max_bytes {
+    return s.to_owned();
+  }
+  let mut end = max_bytes;
+  while end > 0 && !s.is_char_boundary(end) {
+    end -= 1;
+  }
+  s[..end].to_owned()
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IndexRoom {
@@ -40,7 +57,7 @@ pub struct RoomsIndex {
   pub machine: String,
   pub machine_label: String,
   pub role: String,
-  #[serde(default)]
+  #[serde(default, deserialize_with = "null_as_empty")]
   pub followers: Vec<String>,
   pub rooms: Vec<IndexRoom>,
   #[serde(default)]
@@ -52,7 +69,24 @@ pub struct RoomsIndex {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StoredRooms {
   pub from: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub from_fp: Option<String>,
   pub index: RoomsIndex,
+}
+
+impl StoredRooms {
+  pub fn without_drafts(&self) -> Self {
+    let mut copy = self.clone();
+    for room in &mut copy.index.rooms {
+      room.terminal_draft = None;
+    }
+    copy
+  }
+}
+
+pub fn serialize_persisted_rooms<S: Serializer>(rooms: &BTreeMap<String, StoredRooms>, s: S) -> Result<S::Ok, S::Error> {
+  let stripped: BTreeMap<&String, StoredRooms> = rooms.iter().map(|(k, v)| (k, v.without_drafts())).collect();
+  stripped.serialize(s)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -72,6 +106,14 @@ pub fn valid_index_msg_id(id: &str) -> bool {
 }
 
 impl RoomsIndex {
+  pub fn sanitize(&mut self) {
+    for room in &mut self.rooms {
+      if room.title.len() > MAX_TITLE {
+        room.title = truncate_utf8_bytes(&room.title, MAX_TITLE);
+      }
+    }
+  }
+
   pub fn is_valid(&self) -> bool {
     let label_ok = (1..=MAX_LABEL).contains(&self.machine_label.chars().count()) && !self.machine_label.chars().any(char::is_control);
     let role_ok = match self.role.as_str() {
