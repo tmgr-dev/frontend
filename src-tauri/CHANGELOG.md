@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.248 — 2026-12-03
+
+- Talk Mode v4, part 2 (`TM-1198`): quiet whisper mode (more sensitive microphone for soft dictation), optional barge-in (speaking interrupts the voice reading; best with headphones), standby rescue (a long phrase said while the voice is asleep is kept in a banner with Wake & insert / Ignore), a live accent border on the input while listening, a dimmed input with a hint while the voice is asleep, and a soft sound when you talk for over 2 seconds while asleep. Settings are in Voice → Talk Mode extras.
+
 ## 0.9.247 — 2026-12-03
 
 - Talk Mode v4, part 1 (`TM-1198`): self-correction while dictating ("deploy to stage, oh no, to prod" keeps the final thought), spoken lists ("first, second, third" become a numbered list), spoken line breaks, a personal dictionary of replacements (Voice settings), voice cursor editing ("new line", "to the start of the text", "after the word X insert Y"), voice reply to a message by a fragment of its text, and voice copy ("copy the last message" with "as plain text", "copy code", "copy the first snippet"). These settings are in Voice → Talk Mode extras.
