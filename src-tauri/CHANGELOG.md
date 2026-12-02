@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.247 — 2026-12-03
+
+- Talk Mode v4, part 1 (`TM-1198`): self-correction while dictating ("deploy to stage, oh no, to prod" keeps the final thought), spoken lists ("first, second, third" become a numbered list), spoken line breaks, a personal dictionary of replacements (Voice settings), voice cursor editing ("new line", "to the start of the text", "after the word X insert Y"), voice reply to a message by a fragment of its text, and voice copy ("copy the last message" with "as plain text", "copy code", "copy the first snippet"). These settings are in Voice → Talk Mode extras.
+
 ## 0.9.246 — 2026-12-02
 
 - Talk Mode v3 (`TM-1197`): add microphone input device picker (`devicechange` hot-plug refresh and automatic fallback to system default), message-by-message scroll and slow teleprompter auto-scroll (with speed control and auto-stop on user scroll, room change, blur, or bottom), first/last chat navigation and conversational aliases, trailing send trigger stripping, 3-second Action Undo Countdown toast (`Cancel (Esc)` / `Now`) with soft WebAudio earcons, and opt-in background window wake-focus (`эй менеджер` / `hey manager` / `тмгр фокус`).
