@@ -172,3 +172,76 @@ describe('talkMode v4 text commands', () => {
 		expect(talkMode.state.error).toBe('reply-not-found:погоду');
 	});
 });
+
+describe('talkMode v4 standby rescue', () => {
+	beforeEach(() => {
+		jest.useFakeTimers();
+		talkMode.stop();
+		sttSettings.settings.sendMode = 'explicit';
+		sttSettings.settings.techNormalize = false;
+		talkV4.update({ standbyRescue: true, selfCorrection: false });
+	});
+	afterEach(() => {
+		talkMode.stop();
+		talkMode.bindHost(null);
+		jest.useRealTimers();
+	});
+
+	const asleep = () => {
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+		talkMode.state.standby = true;
+		return env;
+	};
+	const say = (text: string) =>
+		talkMode.processTranscriptForTest(text, 'room-1');
+
+	it('keeps a long phrase said in standby and inserts it on wake', async () => {
+		const env = asleep();
+		await say('please deploy the backend to production today');
+		expect(talkMode.state.rescueText).toBe(
+			'please deploy the backend to production today',
+		);
+		expect(env.getDraft()).toBe('');
+		await talkMode.rescueWake();
+		expect(talkMode.state.standby).toBe(false);
+		expect(talkMode.state.rescueText).toBe('');
+		expect(env.getDraft()).toBe(
+			'please deploy the backend to production today',
+		);
+	});
+
+	it('ignores short phrases and drops the rescue on ignore', async () => {
+		asleep();
+		await say('just four words here');
+		expect(talkMode.state.rescueText).toBe('');
+		await say('this one has five words');
+		expect(talkMode.state.rescueText).not.toBe('');
+		talkMode.rescueIgnore();
+		expect(talkMode.state.rescueText).toBe('');
+		expect(talkMode.state.standby).toBe(true);
+	});
+
+	it('does not rescue when the setting is off or window is unfocused', async () => {
+		asleep();
+		talkV4.update({ standbyRescue: false });
+		await say('this one has five words');
+		expect(talkMode.state.rescueText).toBe('');
+		talkV4.update({ standbyRescue: true });
+		await talkMode.processTranscriptForTest(
+			'this one has five words',
+			'room-1',
+			false,
+		);
+		expect(talkMode.state.rescueText).toBe('');
+	});
+
+	it('clears the rescue when the voice wakes by phrase', async () => {
+		asleep();
+		await say('this one has five words');
+		await say('тмгр');
+		expect(talkMode.state.standby).toBe(false);
+		expect(talkMode.state.rescueText).toBe('');
+	});
+});
