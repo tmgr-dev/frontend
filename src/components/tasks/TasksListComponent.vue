@@ -510,6 +510,7 @@
 		v-if="confirm"
 		:body="confirm.body"
 		:title="confirm.title"
+		:hide-cancel="!!confirm.hideCancel"
 		@onCancel="
 			confirm = undefined;
 			backlogStatusChangeConfirm = null;
@@ -805,6 +806,7 @@
 							title: string;
 							body: string;
 							action: () => void;
+							hideCancel?: boolean;
 					  }
 					| null
 					| undefined,
@@ -1134,6 +1136,10 @@
 
 				const { task, prompt } = this.backlogStatusChangeConfirm;
 				const activeStatus = prompt.targetStatus;
+				if (!activeStatus) {
+					this.showConfirm(prompt.title, prompt.message, () => {}, true);
+					return;
+				}
 
 				this.showConfirm(prompt.title, prompt.message, async () => {
 					if (!this.backlogStatusChangeConfirm || !task.id) return;
@@ -1294,8 +1300,13 @@
 					this.loadingActionsForMultipleTasks.filter((s) => s !== status);
 				this.resetSelectedTasks();
 			},
-			showConfirm(title: string, body: string, action: () => void) {
-				this.confirm = { title, body, action };
+			showConfirm(
+				title: string,
+				body: string,
+				action: () => void,
+				hideCancel = false,
+			) {
+				this.confirm = { title, body, action, hideCancel };
 			},
 			formatRelativeTime(dateString: string) {
 				return formatRelativeTime(dateString);

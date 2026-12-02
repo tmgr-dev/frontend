@@ -35,6 +35,54 @@ describe('backlogTimerPrompt', () => {
 		).toBeNull();
 	});
 
+	it('skips a queue column and offers the first active one that counts as in progress (TM-1135)', () => {
+		const withQueue = [
+			{ id: 1, name: 'Backlog', type: 'default' },
+			{
+				id: 5,
+				name: 'Ready',
+				type: 'active',
+				pivot: { counts_in_progress: false },
+			},
+			{
+				id: 2,
+				name: 'In progress',
+				type: 'active',
+				pivot: { counts_in_progress: true },
+			},
+		];
+		expect(
+			backlogTimerPrompt({ title: 'Fix login', status_id: 1 }, withQueue)
+				?.targetStatus,
+		).toBe(withQueue[2]);
+	});
+
+	it('offers no target when every active column is a queue, so the status stays (TM-1135)', () => {
+		const onlyQueues = [
+			{ id: 1, name: 'Backlog', type: 'default' },
+			{
+				id: 5,
+				name: 'Ready',
+				type: 'active',
+				pivot: { counts_in_progress: false },
+			},
+			{
+				id: 6,
+				name: 'Review',
+				type: 'active',
+				pivot: { counts_in_progress: false },
+			},
+		];
+		expect(
+			backlogTimerPrompt({ title: 'Fix login', status_id: 1 }, onlyQueues),
+		).toEqual({
+			targetStatus: null,
+			title: 'Task in Backlog',
+			message:
+				'Task "Fix login" is in backlog. No column on this board counts as in progress, so the status stays as it is. Move the task to the column you work in.',
+		});
+	});
+
 	it('returns null when the task status is unknown or missing', () => {
 		expect(
 			backlogTimerPrompt({ title: 'x', status_id: 999 }, statuses),

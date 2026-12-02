@@ -243,7 +243,8 @@
 		},
 		"backlogTimer": {
 			"title": "Task in Backlog",
-			"message": "Task \"{title}\" is in backlog. Switch to \"{status}\" status?"
+			"message": "Task \"{title}\" is in backlog. Switch to \"{status}\" status?",
+			"noTargetMessage": "Task \"{title}\" is in backlog. No column on this board counts as in progress, so the status stays as it is. Move the task to the column you work in."
 		},
 		"fileSize": {
 			"b": "{n} B",

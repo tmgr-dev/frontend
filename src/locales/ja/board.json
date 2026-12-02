@@ -581,7 +581,14 @@
 				"hidden": "非表示",
 				"archived": "アーカイブ済み",
 				"completed": "完了"
-			}
+			},
+			"wipLimitLabel": "WIP 上限：",
+			"wipLimitPlaceholder": "上限なし",
+			"wipLimitHint": "この列に置けるタスクの最大数（1〜999）。警告のみで、移動が止められることはありません。",
+			"wipLimitInvalid": "1〜999 の整数を入力するか、空欄のままにしてください。",
+			"countsInProgressLabel": "進行中として数える",
+			"countsInProgressHint": "Ready や Review のような待ち行列ではオフにします。その列のタスクは進行中の数に含まれず、バックログで開始したタイマーもこの列を提案しません。",
+			"boardSettingsFailed": "ステータスは保存されましたが、WIP 設定は保存されていません。もう一度保存してください。"
 		},
 		"moveModal": {
 			"title": "すべてのタスクの移動先",
@@ -636,6 +643,10 @@
 		"userSaved": {
 			"title": "保存しました",
 			"body": "ユーザーデータを保存しました"
+		},
+		"wipLimit": {
+			"tooltip": "この列のタスク：{count}。WIP 上限：{limit}。",
+			"filtersIgnored": "この数にはフィルターが適用されません。"
 		}
 	},
 	"dashboardPage": {

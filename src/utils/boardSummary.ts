@@ -1,3 +1,5 @@
+import { countsAsInProgress, type BoardStatusLike } from '@/utils/wipLimit';
+
 export interface BoardCounts {
 	total: number;
 	inProgress: number;
@@ -7,7 +9,7 @@ export interface BoardCounts {
 }
 
 interface BoardColumnLike {
-	status?: { type?: string } | null;
+	status?: BoardStatusLike | null;
 	taskCount?: number;
 	tasks?: unknown[];
 }
@@ -15,7 +17,8 @@ interface BoardColumnLike {
 /**
  * How many tasks the board holds, by status type. A column knows its server-side
  * `taskCount`; while it is still loading, the tasks already rendered are counted
- * instead. The archive is skipped: it is not part of the board people look at.
+ * instead. The archive is skipped: it is not part of the board people look at. An active column counts as in
+ * progress unless this board marked it as a queue (TM-1135).
  */
 export const boardTaskCounts = (
 	columns: (BoardColumnLike | null | undefined)[],
@@ -28,8 +31,9 @@ export const boardTaskCounts = (
 		}
 		const n = column?.taskCount ?? column?.tasks?.length ?? 0;
 		counts.total += n;
-		if (type === 'active') counts.inProgress += n;
-		else if (type === 'completed') counts.done += n;
+		if (type === 'active') {
+			if (countsAsInProgress(column?.status)) counts.inProgress += n;
+		} else if (type === 'completed') counts.done += n;
 		else if (type === 'hidden') counts.hidden += n;
 	}
 	const percent = counts.total

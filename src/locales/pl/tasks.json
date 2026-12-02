@@ -242,7 +242,8 @@
 		},
 		"backlogTimer": {
 			"title": "Zadanie w backlogu",
-			"message": "Zadanie „{title}” jest w backlogu. Przełączyć na status „{status}”?"
+			"message": "Zadanie „{title}” jest w backlogu. Przełączyć na status „{status}”?",
+			"noTargetMessage": "Zadanie „{title}” jest w backlogu. Żadna kolumna na tej tablicy nie liczy się jako w toku, więc status się nie zmienia. Przenieś zadanie do kolumny, w której pracujesz."
 		},
 		"fileSize": {
 			"b": "{n} B",

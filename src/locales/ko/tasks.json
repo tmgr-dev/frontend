@@ -242,7 +242,8 @@
 		},
 		"backlogTimer": {
 			"title": "백로그의 작업",
-			"message": "\"{title}\" 작업이 백로그에 있어요. \"{status}\" 상태로 바꿀까요?"
+			"message": "\"{title}\" 작업이 백로그에 있어요. \"{status}\" 상태로 바꿀까요?",
+			"noTargetMessage": "작업 \"{title}\"이(가) 백로그에 있습니다. 이 보드에는 진행 중으로 계산되는 열이 없어 상태가 바뀌지 않습니다. 작업 중인 열로 직접 옮겨 주세요."
 		},
 		"fileSize": {
 			"b": "{n} B",

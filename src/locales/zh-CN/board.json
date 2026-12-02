@@ -581,7 +581,14 @@
 				"hidden": "隐藏",
 				"archived": "已归档",
 				"completed": "已完成"
-			}
+			},
+			"wipLimitLabel": "WIP 上限：",
+			"wipLimitPlaceholder": "无上限",
+			"wipLimitHint": "此列最多应容纳的任务数，1–999。仅作提醒：移动任务永远不会被阻止。",
+			"wipLimitInvalid": "请输入 1 到 999 之间的整数，或留空。",
+			"countsInProgressLabel": "计为进行中",
+			"countsInProgressHint": "对于 Ready 或 Review 这类队列请关闭：其中的任务不计入进行中，在待办中启动计时器时也不会建议此列。",
+			"boardSettingsFailed": "状态已保存，但 WIP 设置未保存。请再保存一次。"
 		},
 		"moveModal": {
 			"title": "将所有任务移到",
@@ -636,6 +643,10 @@
 		"userSaved": {
 			"title": "已保存",
 			"body": "用户数据已保存"
+		},
+		"wipLimit": {
+			"tooltip": "此列任务：{count}。WIP 上限：{limit}。",
+			"filtersIgnored": "此数字不受筛选影响。"
 		}
 	},
 	"dashboardPage": {

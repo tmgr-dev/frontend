@@ -242,7 +242,8 @@
 		},
 		"backlogTimer": {
 			"title": "Aufgabe im Backlog",
-			"message": "Die Aufgabe „{title}“ ist im Backlog. Zum Status „{status}“ wechseln?"
+			"message": "Die Aufgabe „{title}“ ist im Backlog. Zum Status „{status}“ wechseln?",
+			"noTargetMessage": "Die Aufgabe „{title}“ ist im Backlog. Keine Spalte dieses Boards zählt als in Arbeit, daher bleibt der Status unverändert. Verschiebe die Aufgabe in die Spalte, in der du arbeitest."
 		},
 		"fileSize": {
 			"b": "{n} B",

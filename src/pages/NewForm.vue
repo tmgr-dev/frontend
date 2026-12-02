@@ -25,7 +25,7 @@
 	import { getAssignablePersonas } from '@/actions/tmgr/personas';
 	import {
 		getStatuses,
-		getStatusesOfWorkspace,
+		getBoardStatusesOfWorkspace,
 		Status,
 	} from '@/actions/tmgr/statuses';
 	import {
@@ -1125,7 +1125,9 @@
 					},
 					{
 						getStatuses,
-						getStatusesOfWorkspace,
+						// The board list carries the pivot (TM-1135), which the backlog timer
+						// prompt needs to skip queue columns.
+						getStatusesOfWorkspace: getBoardStatusesOfWorkspace,
 						getCategories,
 						getCategoriesOfWorkspace,
 						getWorkspaceMembers,
@@ -2081,6 +2083,11 @@
 		if (!backlogStatusChangeConfirm.value) return;
 
 		const activeStatus = backlogStatusChangeConfirm.value.prompt.targetStatus;
+		if (!activeStatus) {
+			showBacklogStatusChangeConfirm.value = false;
+			backlogStatusChangeConfirm.value = null;
+			return;
+		}
 
 		isLoading.value = true;
 		try {
@@ -3897,6 +3904,7 @@
 			v-if="showBacklogStatusChangeConfirm"
 			:title="$t('taskForm.form.backlogTitle')"
 			:body="backlogConfirmBody"
+			:hide-cancel="!backlogStatusChangeConfirm?.prompt.targetStatus"
 			@onCancel="
 				showBacklogStatusChangeConfirm = false;
 				backlogStatusChangeConfirm = null;

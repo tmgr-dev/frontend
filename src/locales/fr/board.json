@@ -581,7 +581,14 @@
 				"hidden": "Masqué",
 				"archived": "Archivé",
 				"completed": "Terminé"
-			}
+			},
+			"wipLimitLabel": "Limite WIP :",
+			"wipLimitPlaceholder": "Sans limite",
+			"wipLimitHint": "Nombre maximal de tâches que cette colonne doit contenir, de 1 à 999. Simple avertissement : les déplacements ne sont jamais bloqués.",
+			"wipLimitInvalid": "Saisissez un nombre entier de 1 à 999 ou laissez le champ vide.",
+			"countsInProgressLabel": "Compte comme en cours",
+			"countsInProgressHint": "Désactivez-le pour une file comme Ready ou Review : ses tâches ne comptent plus comme en cours, et un minuteur lancé depuis le backlog ne propose pas cette colonne.",
+			"boardSettingsFailed": "Le statut est enregistré, mais pas ses réglages WIP. Enregistrez à nouveau pour réessayer."
 		},
 		"moveModal": {
 			"title": "Déplacer toutes les tâches vers",
@@ -636,6 +643,10 @@
 		"userSaved": {
 			"title": "Enregistré",
 			"body": "Données utilisateur enregistrées"
+		},
+		"wipLimit": {
+			"tooltip": "Tâches dans cette colonne : {count}. Limite WIP : {limit}.",
+			"filtersIgnored": "Les filtres ne s’appliquent pas à ce nombre."
 		}
 	},
 	"dashboardPage": {

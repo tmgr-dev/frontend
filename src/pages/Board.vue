@@ -298,10 +298,32 @@
 																</span>
 
 																<span
-																	v-if="column.taskCount !== undefined"
+																	v-if="
+																		column.taskCount !== undefined &&
+																		!(
+																			wipBadges[column.status.id] &&
+																			!wipBadges[column.status.id].unfiltered
+																		)
+																	"
 																	class="text-xs text-ink-subtle tabular-nums"
 																>
 																	{{ column.taskCount }}
+																</span>
+																<span
+																	v-if="wipBadges[column.status.id]"
+																	data-testid="wip-badge"
+																	class="text-xs tabular-nums"
+																	:class="[
+																		wipBadges[column.status.id].unfiltered &&
+																			'rounded-pill border border-line px-1.5',
+																		wipBadges[column.status.id].over
+																			? 'font-semibold text-status-fix-fg'
+																			: 'text-ink-subtle',
+																	]"
+																	:title="wipTitle(wipBadges[column.status.id])"
+																>
+																	{{ wipBadges[column.status.id].count }} /
+																	{{ wipBadges[column.status.id].limit }}
 																</span>
 
 																<div class="ml-auto flex items-center gap-2">
@@ -616,6 +638,54 @@
 														value-key="value"
 													/>
 												</label>
+												<template v-if="!boardSettingsLocked">
+													<label class="mb-3 flex flex-col gap-2 font-medium">
+														{{ $t('board.boardPage.statusForm.wipLimitLabel') }}
+														<TextField
+															type="number"
+															name="wip_limit"
+															:placeholder="
+																$t(
+																	'board.boardPage.statusForm.wipLimitPlaceholder',
+																)
+															"
+															v-model="statusWipLimit"
+															:errors="errors.wip_limit"
+														/>
+														<span class="text-xs font-normal text-ink-subtle">
+															{{
+																$t('board.boardPage.statusForm.wipLimitHint')
+															}}
+														</span>
+													</label>
+													<label
+														v-if="statusType === 'active'"
+														class="mb-4 flex items-start gap-2 font-medium"
+													>
+														<input
+															v-model="statusCountsInProgress"
+															type="checkbox"
+															name="counts_in_progress"
+															class="mt-1"
+														/>
+														<span>
+															{{
+																$t(
+																	'board.boardPage.statusForm.countsInProgressLabel',
+																)
+															}}
+															<span
+																class="block text-xs font-normal text-ink-subtle"
+															>
+																{{
+																	$t(
+																		'board.boardPage.statusForm.countsInProgressHint',
+																	)
+																}}
+															</span>
+														</span>
+													</label>
+												</template>
 												<div
 													class="mb-3 flex items-center justify-between font-medium"
 												>
@@ -852,7 +922,9 @@
 	import {
 		createStatus,
 		deleteStatus,
+		getStatusTaskCounts,
 		updateStatus,
+		updateStatusBoardSettings,
 	} from '@/actions/tmgr/statuses';
 	import {
 		createTask,
@@ -923,6 +995,12 @@
 	import { isLocalWorkspaceId } from '@/local/classify';
 	import { boardViewQuery, withBoardView } from '@/utils/boardViewQuery';
 	import { boardTaskCounts } from '@/utils/boardSummary';
+	import {
+		columnWipLimit,
+		parseWipLimit,
+		statusSavePlan,
+		wipBadge,
+	} from '@/utils/wipLimit';
 	import { currentLocale, t } from '@/i18n';
 	import { hexToHsl, hslToHex } from '@/utils/colors';
 	import {
@@ -1006,6 +1084,15 @@
 			statusType: '',
 			statusColor: '#077fe8',
 			statusId: '',
+			// TM-1135: board settings of the column in the status modal.
+			statusWipLimit: '',
+			statusCountsInProgress: true,
+			statusOriginal: null,
+			// A status created by the modal whose board settings still have to be saved.
+			pendingBoardStatusId: null,
+			wipCounts: null,
+			wipCountsTimer: null,
+			wipCountsInterval: null,
 			oldColumns: [
 				{
 					title: 'Backlog',
@@ -1151,6 +1238,30 @@
 			},
 		},
 		computed: {
+			boardSettingsLocked() {
+				return (
+					!!this.$store.getters.isLocalOnly ||
+					isLocalWorkspaceId(this.workspaceId)
+				);
+			},
+			boardFiltered() {
+				return (
+					!!this.loadedSubset || isSubsetFiltered(this.$store.state.filter)
+				);
+			},
+			hasWipLimits() {
+				return this.columns.some(
+					(column) => columnWipLimit(column.status) !== null,
+				);
+			},
+			wipBadges() {
+				const badges = {};
+				for (const column of this.columns) {
+					const badge = wipBadge(column, this.boardFiltered, this.wipCounts);
+					if (badge) badges[column.status.id] = badge;
+				}
+				return badges;
+			},
 			boardScopeActive() {
 				const code = this.$route.params.workspace_code;
 				return (
@@ -1637,6 +1748,8 @@
 						overtime: overtimeFormatted,
 					};
 				});
+				// Column contents changed (load, move, realtime): the unfiltered limit counts may have too.
+				this.scheduleWipCountsRefresh();
 			},
 			scrollHorizontally() {
 				document.querySelector('.board-container').scrollTo({
@@ -1748,41 +1861,82 @@
 				this.statusName = '';
 				this.statusType = '';
 				this.statusColor = '#077fe8';
+				this.statusWipLimit = '';
+				this.statusCountsInProgress = true;
+				this.statusOriginal = null;
+				this.pendingBoardStatusId = null;
 				this.errors = {};
 			},
 			async saveNewStatus() {
-				const newStatus = {
+				const wipLimit = this.boardSettingsLocked
+					? null
+					: parseWipLimit(this.statusWipLimit);
+				if (wipLimit === undefined) {
+					this.errors = {
+						wip_limit: [t('board.boardPage.statusForm.wipLimitInvalid')],
+					};
+					return;
+				}
+				const edited = {
 					name: this.statusName,
 					type: this.statusType,
 					color: this.statusColor,
+					wipLimit,
+					countsInProgress: !!this.statusCountsInProgress,
 				};
+				// A retry after a failed settings save must not create the status again.
+				const plan = this.pendingBoardStatusId
+					? { shared: null, board: statusSavePlan(null, edited).board }
+					: statusSavePlan(
+							this.isCreatingStatus ? null : this.statusOriginal,
+							edited,
+						);
+				if (this.boardSettingsLocked) plan.board = null;
 
-				if (this.isCreatingStatus) {
+				let statusId = this.pendingBoardStatusId || this.statusId;
+				try {
+					if (plan.shared && this.isCreatingStatus) {
+						const created = await createStatus(this.workspaceId, plan.shared);
+						statusId = created?.id;
+						if (plan.board && statusId) this.pendingBoardStatusId = statusId;
+					} else if (plan.shared) {
+						await updateStatus(this.statusId, plan.shared);
+						// A retry of failed board settings must not send the same PUT again.
+						if (this.statusOriginal)
+							this.statusOriginal = { ...this.statusOriginal, ...plan.shared };
+					}
+				} catch (error) {
+					if (error) {
+						this.errors = error.response?.data?.errors || {};
+					}
+					return;
+				}
+				if (plan.board && statusId) {
 					try {
-						await createStatus(this.workspaceId, newStatus);
-						// this.showAlert('Save', 'The status was created');
-						this.closeModal();
-						await this.loadColumns();
-						await this.loadTasks();
+						await updateStatusBoardSettings(
+							this.workspaceId,
+							Number(statusId),
+							plan.board,
+						);
+						this.pendingBoardStatusId = null;
 					} catch (error) {
-						if (error) {
-							this.errors = error.response?.data?.errors;
+						// The status itself is saved; only the board settings are retried.
+						if (plan.shared) {
+							await this.loadColumns();
+							await this.loadTasks();
 						}
+						this.errors = {
+							wip_limit: [
+								error?.response?.data?.message ||
+									t('board.boardPage.statusForm.boardSettingsFailed'),
+							],
+						};
+						return;
 					}
 				}
-				if (!this.isCreatingStatus) {
-					try {
-						await updateStatus(this.statusId, newStatus);
-						// this.showAlert('Saved', 'The status was edited');
-						this.closeModal();
-						await this.loadColumns();
-						await this.loadTasks();
-					} catch (error) {
-						if (error) {
-							this.errors = error.response?.data?.errors;
-						}
-					}
-				}
+				this.closeModal();
+				await this.loadColumns();
+				await this.loadTasks();
 			},
 			showConfirm(title, body, action) {
 				this.confirm = { title, body, action };
@@ -1809,7 +1963,51 @@
 				this.statusName = column.status.name;
 				this.statusColor = column.status.color;
 				this.statusId = column.status.id;
+				const limit = columnWipLimit(column.status);
+				this.statusWipLimit = limit === null ? '' : String(limit);
+				this.statusCountsInProgress =
+					column.status.pivot?.counts_in_progress !== false;
+				this.statusOriginal = {
+					name: column.status.name,
+					type: column.status.type,
+					color: column.status.color,
+					wipLimit: limit,
+					countsInProgress: this.statusCountsInProgress,
+				};
+				this.pendingBoardStatusId = null;
 				this.setColorFromHex(this.statusColor);
+			},
+			wipTitle(badge) {
+				if (!badge) return '';
+				const text = t('board.boardPage.wipLimit.tooltip', {
+					count: badge.count,
+					limit: badge.limit,
+				});
+				return badge.unfiltered
+					? `${text} ${t('board.boardPage.wipLimit.filtersIgnored')}`
+					: text;
+			},
+			async refreshWipCounts() {
+				if (this.boardDisposed || this.boardSettingsLocked) return;
+				if (!this.workspaceId || !this.hasWipLimits) {
+					this.wipCounts = null;
+					return;
+				}
+				const workspaceId = this.workspaceId;
+				try {
+					const counts = await getStatusTaskCounts(workspaceId);
+					if (!this.boardDisposed && this.workspaceId === workspaceId)
+						this.wipCounts = counts;
+				} catch (e) {
+					console.error('Failed to load column task counts:', e);
+				}
+			},
+			scheduleWipCountsRefresh() {
+				if (this.boardSettingsLocked || !this.hasWipLimits) return;
+				clearTimeout(this.wipCountsTimer);
+				this.wipCountsTimer = setTimeout(() => {
+					void this.refreshWipCounts();
+				}, 1000);
 			},
 			openTaskModal(column) {
 				this.$store.commit('setShowCreatingTaskModal', column.status.id);
@@ -2594,6 +2792,13 @@
 					this.boardReady = true;
 					await this.loadTasks();
 					if (this.boardDisposed) return;
+					// Bulk status moves and category transfers send no realtime event, so limit counts are
+					// also refreshed once a minute while the board is visible.
+					clearInterval(this.wipCountsInterval);
+					this.wipCountsInterval = setInterval(() => {
+						if (document.visibilityState === 'visible')
+							void this.refreshWipCounts();
+					}, 60000);
 					this.setColorFromHex(this.statusColor);
 					if (this.workspaceId) {
 						this.pusherSubscriptionId = this.pusher.subscribeToWorkspace(
@@ -2821,6 +3026,8 @@
 			this.boardLoader.dispose();
 			this.columnSequence.dispose();
 			clearTimeout(this.totalsTimer);
+			clearTimeout(this.wipCountsTimer);
+			clearInterval(this.wipCountsInterval);
 		},
 		unmounted() {
 			document.body.classList.remove('overflow-hidden');

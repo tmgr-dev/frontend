@@ -336,6 +336,7 @@
 			v-if="timerStatusConfirm"
 			:title="timerStatusConfirm.title"
 			:body="timerStatusConfirm.message"
+			:hide-cancel="!timerStatusConfirm.targetStatus"
 			@onCancel="timerStatusConfirm = null"
 			@onOk="confirmTimerStatusSwitch"
 		/>
@@ -881,6 +882,7 @@
 				if (!this.timerStatusConfirm) return;
 				const { targetStatus } = this.timerStatusConfirm;
 				this.timerStatusConfirm = null;
+				if (!targetStatus) return;
 				try {
 					await updateTaskStatus(this.task.id, targetStatus.id);
 					this.task.status_id = targetStatus.id;

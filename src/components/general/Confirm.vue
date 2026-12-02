@@ -23,7 +23,12 @@
 
 			<slot name="footer">
 				<div class="mt-6 flex justify-end gap-3">
-					<Button type="button" variant="outline" @click="$emit('onCancel')">
+					<Button
+						v-if="!hideCancel"
+						type="button"
+						variant="outline"
+						@click="$emit('onCancel')"
+					>
 						{{ $t('common.actions.cancel') }}
 					</Button>
 					<Button type="button" @click="$emit('onOk')">
@@ -43,6 +48,7 @@
 		title: String;
 		body: String;
 		cancelOnBgClick?: Boolean;
+		hideCancel?: Boolean;
 	}
 
 	interface Data extends Props {}
@@ -57,6 +63,11 @@
 			cancelOnBgClick: {
 				type: Boolean,
 				default: true,
+			},
+			/** A notice with a single OK, when there is nothing to decline. */
+			hideCancel: {
+				type: Boolean,
+				default: false,
 			},
 		},
 		setup({ title, body, cancelOnBgClick = true }: Props): Data {

@@ -52,6 +52,21 @@ describe('boardTaskCounts', () => {
 		});
 	});
 
+	it('leaves an active queue column out of in progress but keeps it in the total (TM-1135)', () => {
+		const counts = boardTaskCounts([
+			{
+				status: { type: 'active', pivot: { counts_in_progress: false } },
+				taskCount: 4,
+			},
+			{
+				status: { type: 'active', pivot: { counts_in_progress: true } },
+				taskCount: 2,
+			},
+			{ status: { type: 'active', pivot: null }, taskCount: 1 },
+		]);
+		expect(counts).toMatchObject({ total: 7, inProgress: 3 });
+	});
+
 	it('survives a column that has neither a status nor tasks', () => {
 		expect(boardTaskCounts([{}, null, undefined]).total).toBe(0);
 	});

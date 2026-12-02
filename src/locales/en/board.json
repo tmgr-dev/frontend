@@ -584,7 +584,14 @@
 				"hidden": "Hidden",
 				"archived": "Archived",
 				"completed": "Completed"
-			}
+			},
+			"wipLimitLabel": "WIP limit :",
+			"wipLimitPlaceholder": "No limit",
+			"wipLimitHint": "How many tasks this column should hold at most, 1–999. Only a warning: moves are never blocked.",
+			"wipLimitInvalid": "Enter a whole number from 1 to 999, or leave the field empty.",
+			"countsInProgressLabel": "Counts as in progress",
+			"countsInProgressHint": "Turn off for a queue such as Ready or Review: its tasks leave the in-progress count, and a timer started in the backlog does not offer this column.",
+			"boardSettingsFailed": "The status is saved, but its WIP settings are not. Save again to retry."
 		},
 		"moveModal": {
 			"title": "Move all tasks to",
@@ -639,6 +646,10 @@
 		"userSaved": {
 			"title": "Saved",
 			"body": "User data saved"
+		},
+		"wipLimit": {
+			"tooltip": "Tasks in this column: {count}. WIP limit: {limit}.",
+			"filtersIgnored": "Filters are not applied to this count."
 		}
 	},
 	"dashboardPage": {

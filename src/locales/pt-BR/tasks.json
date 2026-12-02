@@ -242,7 +242,8 @@
 		},
 		"backlogTimer": {
 			"title": "Tarefa no backlog",
-			"message": "A tarefa \"{title}\" está no backlog. Mudar para o status \"{status}\"?"
+			"message": "A tarefa \"{title}\" está no backlog. Mudar para o status \"{status}\"?",
+			"noTargetMessage": "A tarefa \"{title}\" está no backlog. Nenhuma coluna deste quadro conta como em andamento, então o status não muda. Mova a tarefa para a coluna em que você trabalha."
 		},
 		"fileSize": {
 			"b": "{n} B",

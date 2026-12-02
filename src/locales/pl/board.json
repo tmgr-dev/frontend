@@ -581,7 +581,14 @@
 				"hidden": "Ukryty",
 				"archived": "Zarchiwizowany",
 				"completed": "Ukończony"
-			}
+			},
+			"wipLimitLabel": "Limit WIP:",
+			"wipLimitPlaceholder": "Bez limitu",
+			"wipLimitHint": "Ile zadań najwyżej powinno być w tej kolumnie, od 1 do 999. To tylko ostrzeżenie: przenoszenie nigdy nie jest blokowane.",
+			"wipLimitInvalid": "Wpisz liczbę całkowitą od 1 do 999 albo zostaw pole puste.",
+			"countsInProgressLabel": "Liczy się jako w toku",
+			"countsInProgressHint": "Wyłącz dla kolejki, np. Ready lub Review: jej zadania nie liczą się jako w toku, a timer uruchomiony w backlogu nie proponuje tej kolumny.",
+			"boardSettingsFailed": "Status zapisano, ale jego ustawień WIP nie. Zapisz ponownie."
 		},
 		"moveModal": {
 			"title": "Przenieś wszystkie zadania do",
@@ -636,6 +643,10 @@
 		"userSaved": {
 			"title": "Zapisano",
 			"body": "Dane użytkownika zapisane"
+		},
+		"wipLimit": {
+			"tooltip": "Zadania w tej kolumnie: {count}. Limit WIP: {limit}.",
+			"filtersIgnored": "Filtry nie dotyczą tej liczby."
 		}
 	},
 	"dashboardPage": {

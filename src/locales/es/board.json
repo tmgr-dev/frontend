@@ -581,7 +581,14 @@
 				"hidden": "Oculto",
 				"archived": "Archivado",
 				"completed": "Completado"
-			}
+			},
+			"wipLimitLabel": "Límite WIP :",
+			"wipLimitPlaceholder": "Sin límite",
+			"wipLimitHint": "Cuántas tareas debería tener como máximo esta columna, de 1 a 999. Solo es un aviso: siempre se pueden mover tareas.",
+			"wipLimitInvalid": "Escribe un número entero de 1 a 999 o deja el campo vacío.",
+			"countsInProgressLabel": "Cuenta como en curso",
+			"countsInProgressHint": "Desactívalo para una cola como Ready o Review: sus tareas dejan de contar como en curso y un temporizador iniciado en el backlog no propone esta columna.",
+			"boardSettingsFailed": "El estado se guardó, pero su configuración WIP no. Guarda de nuevo para reintentar."
 		},
 		"moveModal": {
 			"title": "Mover todas las tareas a",
@@ -636,6 +643,10 @@
 		"userSaved": {
 			"title": "Guardado",
 			"body": "Datos de usuario guardados"
+		},
+		"wipLimit": {
+			"tooltip": "Tareas en esta columna: {count}. Límite WIP: {limit}.",
+			"filtersIgnored": "Los filtros no se aplican a este número."
 		}
 	},
 	"dashboardPage": {

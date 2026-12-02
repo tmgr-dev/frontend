@@ -242,7 +242,8 @@
 		},
 		"backlogTimer": {
 			"title": "任务在待办中",
-			"message": "任务“{title}”在待办中。要切换到“{status}”状态吗？"
+			"message": "任务“{title}”在待办中。要切换到“{status}”状态吗？",
+			"noTargetMessage": "任务“{title}”在待办中。此看板没有计为进行中的列，因此状态保持不变。请把任务移到你正在处理的列。"
 		},
 		"fileSize": {
 			"b": "{n} B",

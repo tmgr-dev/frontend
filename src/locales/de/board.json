@@ -581,7 +581,14 @@
 				"hidden": "Ausgeblendet",
 				"archived": "Archiviert",
 				"completed": "Abgeschlossen"
-			}
+			},
+			"wipLimitLabel": "WIP-Limit:",
+			"wipLimitPlaceholder": "Kein Limit",
+			"wipLimitHint": "Wie viele Aufgaben diese Spalte höchstens enthalten soll, 1–999. Nur eine Warnung: Verschieben bleibt immer möglich.",
+			"wipLimitInvalid": "Gib eine ganze Zahl von 1 bis 999 ein oder lass das Feld leer.",
+			"countsInProgressLabel": "Zählt als in Arbeit",
+			"countsInProgressHint": "Für eine Warteschlange wie Ready oder Review ausschalten: Ihre Aufgaben zählen nicht mehr als in Arbeit, und ein im Backlog gestarteter Timer schlägt diese Spalte nicht vor.",
+			"boardSettingsFailed": "Der Status ist gespeichert, seine WIP-Einstellungen aber nicht. Speichere erneut."
 		},
 		"moveModal": {
 			"title": "Alle Aufgaben verschieben nach",
@@ -636,6 +643,10 @@
 		"userSaved": {
 			"title": "Gespeichert",
 			"body": "Nutzerdaten gespeichert"
+		},
+		"wipLimit": {
+			"tooltip": "Aufgaben in dieser Spalte: {count}. WIP-Limit: {limit}.",
+			"filtersIgnored": "Filter gelten nicht für diese Zahl."
 		}
 	},
 	"dashboardPage": {

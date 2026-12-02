@@ -242,7 +242,8 @@
 		},
 		"backlogTimer": {
 			"title": "Tarea en pendientes",
-			"message": "La tarea \"{title}\" está en pendientes. ¿Cambiar al estado \"{status}\"?"
+			"message": "La tarea \"{title}\" está en pendientes. ¿Cambiar al estado \"{status}\"?",
+			"noTargetMessage": "La tarea \"{title}\" está en el backlog. Ninguna columna de este tablero cuenta como en curso, así que el estado no cambia. Mueve la tarea a la columna en la que trabajas."
 		},
 		"fileSize": {
 			"b": "{n} B",

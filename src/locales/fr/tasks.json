@@ -242,7 +242,8 @@
 		},
 		"backlogTimer": {
 			"title": "Tâche dans le backlog",
-			"message": "La tâche « {title} » est dans le backlog. Passer au statut « {status} » ?"
+			"message": "La tâche « {title} » est dans le backlog. Passer au statut « {status} » ?",
+			"noTargetMessage": "La tâche « {title} » est dans le backlog. Aucune colonne de ce tableau ne compte comme en cours, le statut reste donc inchangé. Déplacez la tâche dans la colonne où vous travaillez."
 		},
 		"fileSize": {
 			"b": "{n} o",

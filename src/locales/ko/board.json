@@ -581,7 +581,14 @@
 				"hidden": "숨김",
 				"archived": "보관됨",
 				"completed": "완료"
-			}
+			},
+			"wipLimitLabel": "WIP 한도:",
+			"wipLimitPlaceholder": "한도 없음",
+			"wipLimitHint": "이 열에 둘 수 있는 최대 작업 수(1~999). 경고일 뿐이며 이동은 막지 않습니다.",
+			"wipLimitInvalid": "1에서 999 사이의 정수를 입력하거나 비워 두세요.",
+			"countsInProgressLabel": "진행 중으로 계산",
+			"countsInProgressHint": "Ready나 Review 같은 대기열이면 끄세요. 이 열의 작업은 진행 중 수에서 빠지고, 백로그에서 시작한 타이머도 이 열을 제안하지 않습니다.",
+			"boardSettingsFailed": "상태는 저장되었지만 WIP 설정은 저장되지 않았습니다. 다시 저장해 주세요."
 		},
 		"moveModal": {
 			"title": "모든 작업 이동",
@@ -636,6 +643,10 @@
 		"userSaved": {
 			"title": "저장됨",
 			"body": "사용자 데이터를 저장했어요"
+		},
+		"wipLimit": {
+			"tooltip": "이 열의 작업: {count}. WIP 한도: {limit}.",
+			"filtersIgnored": "이 숫자에는 필터가 적용되지 않습니다."
 		}
 	},
 	"dashboardPage": {
