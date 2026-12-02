@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.218
+
+- Outbox v1 (`TM-1195`): add `tmgr outbox add | list | done | snooze | restore` CLI subcommands and `propose_reply` MCP tool backed by the atomic local Outbox store (`0700`/`0600` with `flock` and deep-link scheme validation), notifying running Desktop instances via `outbox.sock`.
+- Runner / Policy (`#11558`, `TM-1187`): enforce manual-only `agy` automation policy and owner-only `agy` manager mode.
+
 ## 1.0.217
 
 - fix(runner): Linux Landlock BitFlags operator order for `TMGR_ARTIFACT_SOCK` (#11565)
