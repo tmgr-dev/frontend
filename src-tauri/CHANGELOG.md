@@ -3,6 +3,12 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.246 — 2026-12-02
+
+- Talk Mode v3 (`TM-1197`): add microphone input device picker (`devicechange` hot-plug refresh and automatic fallback to system default), message-by-message scroll and slow teleprompter auto-scroll (with speed control and auto-stop on user scroll, room change, blur, or bottom), first/last chat navigation and conversational aliases, trailing send trigger stripping, 3-second Action Undo Countdown toast (`Cancel (Esc)` / `Now`) with soft WebAudio earcons, and opt-in background window wake-focus (`эй менеджер` / `hey manager` / `тмгр фокус`).
+- Talk Mode v2: foreground-focus gating, custom send triggers and Whisper drift variants, `delete-last-sentence` / `delete-last-paragraph`, dynamic Whisper `initial_prompt`, and opt-in Tier-2 Voice LLM router.
+- Manager Chat (`TM-1196`): fix white-on-white `<input>`, `<select>`, `<textarea>`, and `::placeholder` contrast in Dark Mode.
+
 ## 0.9.245 — 2026-12-02
 
 - Outbox v1 (`TM-1195`): add the **Outbox** window (`outbox.html`), 3-tab desktop header pill (`Manager | Decisions (N) | Outbox (M)`), Focus Mode (`F`), `Latest topic` TL;DR card, `Reply target` banner, smart `5 + summary + 5` context drawer, variant switcher, `Copy & open` (`⌘↵`) with strict deep-link scheme allowlist, `Done`, `Snooze` (`2h` / `tomorrow 10:00`) with background expiry wake, and Manager Chat **Mini-Outbox** (`📤 В Outbox` on agent messages).
