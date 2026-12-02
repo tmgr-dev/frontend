@@ -76,116 +76,127 @@
 			<p class="text-sm font-medium text-ink">
 				{{ $t('settings.telegramGroups.feed.rules') }}
 			</p>
-			<p v-if="!rules.length" class="text-sm text-ink-subtle">
-				{{ $t('settings.telegramGroups.feed.noRules') }}
-			</p>
-			<ul
-				v-else
-				class="divide-y divide-border flex flex-col rounded-md border border-border"
+			<p
+				v-if="loading"
+				class="text-sm text-ink-subtle"
+				data-testid="telegram-feed-loading"
 			>
-				<li
-					v-for="rule in rules"
-					:key="rule.id"
-					class="flex items-center justify-between gap-3 px-3 py-2 text-sm text-ink"
-					data-testid="telegram-feed-rule"
+				{{ $t('settings.telegramGroups.loading') }}
+			</p>
+			<template v-else>
+				<p v-if="!rules.length" class="text-sm text-ink-subtle">
+					{{ $t('settings.telegramGroups.feed.noRules') }}
+				</p>
+				<ul
+					v-else
+					class="divide-y divide-border flex flex-col rounded-md border border-border"
 				>
-					<span class="min-w-0">{{ describe(rule) }}</span>
-					<Button variant="outline" size="sm" @click="removeRule(rule.id)">
-						{{ $t('settings.telegramGroups.feed.delete') }}
-					</Button>
-				</li>
-			</ul>
+					<li
+						v-for="rule in rules"
+						:key="rule.id"
+						class="flex items-center justify-between gap-3 px-3 py-2 text-sm text-ink"
+						data-testid="telegram-feed-rule"
+					>
+						<span class="min-w-0">{{ describe(rule) }}</span>
+						<Button variant="outline" size="sm" @click="removeRule(rule.id)">
+							{{ $t('settings.telegramGroups.feed.delete') }}
+						</Button>
+					</li>
+				</ul>
 
-			<form class="flex flex-col gap-3" @submit.prevent="addRule">
-				<div class="flex flex-wrap gap-2">
-					<select
-						v-model="draft.message_thread_id"
-						:class="SELECT"
-						data-testid="telegram-feed-topic"
-					>
-						<option :value="null">
-							{{ $t('settings.telegramGroups.feed.group') }}
-						</option>
-						<option
-							v-for="topic in chat.topics"
-							:key="topic.message_thread_id"
-							:value="topic.message_thread_id"
+				<form class="flex flex-col gap-3" @submit.prevent="addRule">
+					<div class="flex flex-wrap gap-2">
+						<select
+							v-model="draft.message_thread_id"
+							:class="SELECT"
+							data-testid="telegram-feed-topic"
 						>
-							{{ topicName(topic.message_thread_id) }}
-						</option>
-					</select>
-					<select v-model="draft.project_category_id" :class="SELECT">
-						<option :value="null">
-							{{ $t('settings.telegramGroups.feed.allProjects') }}
-						</option>
-						<option
-							v-for="category in categories"
-							:key="category.id"
-							:value="category.id"
-						>
-							{{ category.title }}
-						</option>
-					</select>
-					<select v-model="draft.min_priority" :class="SELECT">
-						<option :value="null">
-							{{ $t('settings.telegramGroups.feed.anyPriority') }}
-						</option>
-						<option v-for="p in PRIORITIES" :key="p" :value="p">
-							{{ priorityLabel(p) }}
-						</option>
-					</select>
-				</div>
-				<div class="flex flex-wrap gap-x-4 gap-y-1">
-					<label
-						v-for="event in EVENTS"
-						:key="event"
-						class="flex items-center gap-2 text-sm text-ink"
-					>
-						<input
-							v-model="draft.events"
-							type="checkbox"
-							:value="event"
-							class="h-4 w-4 rounded border-border accent-primary"
-						/>
-						{{ $t(`settings.telegramGroups.feed.events.${event}`) }}
-					</label>
-				</div>
-				<div
-					v-if="draft.events.includes('task_status_changed') && statuses.length"
-					class="flex flex-col gap-1"
-				>
-					<p class="text-sm text-ink">
-						{{ $t('settings.telegramGroups.feed.statuses') }}
-					</p>
+							<option :value="null">
+								{{ $t('settings.telegramGroups.feed.group') }}
+							</option>
+							<option
+								v-for="topic in chat.topics"
+								:key="topic.message_thread_id"
+								:value="topic.message_thread_id"
+							>
+								{{ topicName(topic.message_thread_id) }}
+							</option>
+						</select>
+						<select v-model="draft.project_category_id" :class="SELECT">
+							<option :value="null">
+								{{ $t('settings.telegramGroups.feed.allProjects') }}
+							</option>
+							<option
+								v-for="category in categories"
+								:key="category.id"
+								:value="category.id"
+							>
+								{{ category.title }}
+							</option>
+						</select>
+						<select v-model="draft.min_priority" :class="SELECT">
+							<option :value="null">
+								{{ $t('settings.telegramGroups.feed.anyPriority') }}
+							</option>
+							<option v-for="p in PRIORITIES" :key="p" :value="p">
+								{{ priorityLabel(p) }}
+							</option>
+						</select>
+					</div>
 					<div class="flex flex-wrap gap-x-4 gap-y-1">
 						<label
-							v-for="status in statuses"
-							:key="status.id"
+							v-for="event in EVENTS"
+							:key="event"
 							class="flex items-center gap-2 text-sm text-ink"
 						>
 							<input
-								v-model="draft.status_ids"
+								v-model="draft.events"
 								type="checkbox"
-								:value="status.id"
+								:value="event"
 								class="h-4 w-4 rounded border-border accent-primary"
 							/>
-							{{ status.name }}
+							{{ $t(`settings.telegramGroups.feed.events.${event}`) }}
 						</label>
 					</div>
-					<p class="text-xs text-ink-subtle">
-						{{ $t('settings.telegramGroups.feed.statusesHint') }}
-					</p>
-				</div>
-				<div>
-					<Button
-						type="submit"
-						size="sm"
-						:disabled="!draft.events.length || busy"
+					<div
+						v-if="
+							draft.events.includes('task_status_changed') && statuses.length
+						"
+						class="flex flex-col gap-1"
 					>
-						{{ $t('settings.telegramGroups.feed.add') }}
-					</Button>
-				</div>
-			</form>
+						<p class="text-sm text-ink">
+							{{ $t('settings.telegramGroups.feed.statuses') }}
+						</p>
+						<div class="flex flex-wrap gap-x-4 gap-y-1">
+							<label
+								v-for="status in statuses"
+								:key="status.id"
+								class="flex items-center gap-2 text-sm text-ink"
+							>
+								<input
+									v-model="draft.status_ids"
+									type="checkbox"
+									:value="status.id"
+									class="h-4 w-4 rounded border-border accent-primary"
+								/>
+								{{ status.name }}
+							</label>
+						</div>
+						<p class="text-xs text-ink-subtle">
+							{{ $t('settings.telegramGroups.feed.statusesHint') }}
+						</p>
+					</div>
+					<div>
+						<Button
+							type="submit"
+							size="sm"
+							:disabled="!draft.events.length || busy"
+						>
+							{{ $t('settings.telegramGroups.feed.add') }}
+						</Button>
+					</div>
+				</form>
+			</template>
 		</div>
 	</div>
 </template>
@@ -222,9 +233,10 @@
 	import { t } from '@/i18n';
 	import {
 		defineComponent,
-		onMounted,
+		onBeforeUnmount,
 		reactive,
 		ref,
+		watch,
 		type PropType,
 	} from 'vue';
 
@@ -276,12 +288,15 @@
 		},
 		emits: ['updated'],
 		setup(props, { emit }) {
+			const loading = ref(true);
 			const busy = ref(false);
 			const error = ref('');
 			const rules = ref<TelegramChatSubscription[]>([]);
 			const categories = ref<Category[]>([]);
 			const statuses = ref<Status[]>([]);
 			const draft = reactive<TelegramChatSubscriptionInput>(emptyDraft());
+			let loadGeneration = 0;
+			let rulesMutationEpoch = 0;
 
 			const priorityLabel = (priority: string) =>
 				t('settings.telegramGroups.feed.minPriority', {
@@ -330,20 +345,23 @@
 				feed_enabled?: boolean;
 				language?: TelegramFeedLanguage;
 			}) => {
+				const generation = loadGeneration;
+				const wsId = props.workspaceId;
+				const chatId = props.chat.id;
 				busy.value = true;
 				error.value = '';
 				try {
-					emit(
-						'updated',
-						await updateTelegramChat(props.workspaceId, props.chat.id, patch),
-					);
+					const updated = await updateTelegramChat(wsId, chatId, patch);
+					if (generation !== loadGeneration) return;
+					emit('updated', updated);
 				} catch (failure) {
+					if (generation !== loadGeneration) return;
 					error.value =
 						reasonOf(failure) === 'telegram_module_off'
 							? t('settings.telegramGroups.feed.moduleOff')
 							: t('settings.telegramGroups.feed.updateFailed');
 				} finally {
-					busy.value = false;
+					if (generation === loadGeneration) busy.value = false;
 				}
 			};
 
@@ -352,6 +370,10 @@
 				update({ language });
 
 			const addRule = async () => {
+				const generation = loadGeneration;
+				const wsId = props.workspaceId;
+				const chatId = props.chat.id;
+				rulesMutationEpoch += 1;
 				busy.value = true;
 				error.value = '';
 				try {
@@ -362,48 +384,76 @@
 							? [...draft.status_ids]
 							: [],
 					};
+					const created = await createTelegramChatSubscription(
+						wsId,
+						chatId,
+						input,
+					);
+					if (generation !== loadGeneration) return;
 					rules.value = [
-						...rules.value,
-						await createTelegramChatSubscription(
-							props.workspaceId,
-							props.chat.id,
-							input,
-						),
+						...rules.value.filter((rule) => rule.id !== created.id),
+						created,
 					];
 					Object.assign(draft, emptyDraft());
 				} catch {
+					if (generation !== loadGeneration) return;
 					error.value = t('settings.telegramGroups.feed.addFailed');
 				} finally {
-					busy.value = false;
+					if (generation === loadGeneration) busy.value = false;
 				}
 			};
 
 			const removeRule = async (id: number) => {
+				const generation = loadGeneration;
+				const wsId = props.workspaceId;
+				const chatId = props.chat.id;
+				rulesMutationEpoch += 1;
 				error.value = '';
 				try {
-					await deleteTelegramChatSubscription(
-						props.workspaceId,
-						props.chat.id,
-						id,
-					);
+					await deleteTelegramChatSubscription(wsId, chatId, id);
+					if (generation !== loadGeneration) return;
 					rules.value = rules.value.filter((rule) => rule.id !== id);
 				} catch {
+					if (generation !== loadGeneration) return;
 					error.value = t('settings.telegramGroups.feed.deleteFailed');
 				}
 			};
 
-			onMounted(async () => {
-				const [loaded, categoryList, statusList] = await Promise.allSettled([
-					getTelegramChatSubscriptions(props.workspaceId, props.chat.id),
-					getCategoriesOfWorkspace(props.workspaceId),
-					getStatusesOfWorkspace(props.workspaceId),
-				]);
-				if (loaded.status === 'fulfilled') rules.value = loaded.value;
-				else error.value = t('settings.telegramGroups.feed.loadFailed');
-				categories.value =
-					categoryList.status === 'fulfilled' ? categoryList.value : [];
-				statuses.value =
-					statusList.status === 'fulfilled' ? statusList.value : [];
+			watch(
+				() => [props.workspaceId, props.chat.id] as const,
+				async ([wsId, chatId]) => {
+					const generation = ++loadGeneration;
+					const mutationEpoch = rulesMutationEpoch;
+					loading.value = true;
+					busy.value = false;
+					error.value = '';
+					rules.value = [];
+					categories.value = [];
+					statuses.value = [];
+					Object.assign(draft, emptyDraft());
+
+					const [loaded, categoryList, statusList] = await Promise.allSettled([
+						getTelegramChatSubscriptions(wsId, chatId),
+						getCategoriesOfWorkspace(wsId),
+						getStatusesOfWorkspace(wsId),
+					]);
+					if (generation !== loadGeneration) return;
+
+					categories.value =
+						categoryList.status === 'fulfilled' ? categoryList.value : [];
+					statuses.value =
+						statusList.status === 'fulfilled' ? statusList.value : [];
+					if (mutationEpoch === rulesMutationEpoch) {
+						if (loaded.status === 'fulfilled') rules.value = loaded.value;
+						else error.value = t('settings.telegramGroups.feed.loadFailed');
+					}
+					loading.value = false;
+				},
+				{ immediate: true },
+			);
+
+			onBeforeUnmount(() => {
+				loadGeneration += 1;
 			});
 
 			return {
@@ -411,6 +461,7 @@
 				EVENTS,
 				PRIORITIES,
 				LANGUAGES,
+				loading,
 				busy,
 				error,
 				rules,
