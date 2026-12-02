@@ -897,6 +897,15 @@
 		"wordNotFound": "Could not find \"{word}\" in the draft.",
 		"copyFailed": "Could not copy to the clipboard",
 		"helpEdit": "\"new line\", \"to the start of the text\", \"after the word X insert Y\", \"reply to the message about X\"",
-		"helpCopy": "\"copy the last message\" (+ \"as plain text\"), \"copy the previous message\", \"copy code\", \"copy the first snippet\""
+		"helpCopy": "\"copy the last message\" (+ \"as plain text\"), \"copy the previous message\", \"copy code\", \"copy the first snippet\"",
+		"quietWhisper": "Quiet whisper mode (more sensitive microphone for soft dictation)",
+		"bargeIn": "Barge-in (speaking interrupts the voice reading)",
+		"bargeInHint": "Works best with headphones. With speakers the reading itself can interrupt it.",
+		"standbyRescue": "Standby rescue (keep a long phrase said while the voice is asleep)",
+		"standbyThud": "Soft sound when you talk for over 2 seconds while the voice is asleep",
+		"rescueBanner": "Voice is asleep — you said: «{text}»",
+		"rescueWake": "Wake & insert",
+		"rescueIgnore": "Ignore",
+		"asleepPlaceholder": "😴 Voice asleep · say «TMGR» or «давай продолжим»"
 	}
 }

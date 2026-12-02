@@ -2,7 +2,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { reactive, watch } from 'vue';
 import { speaker } from '../tts/speaker';
-import { SttAudioCapture, type CaptureSegment } from './audioCapture';
+import {
+	SttAudioCapture,
+	type CaptureSegment,
+	type VadPresetName,
+} from './audioCapture';
 import {
 	matchFocusPhrase,
 	matchWakePhrase,
@@ -144,6 +148,11 @@ const CONFIRM_TIMEOUT_MS = 10_000;
 const SENT_BADGE_MS = 1600;
 const BAR_COUNT = 12;
 const NOTICE_MS = 2200;
+const RESCUE_MIN_WORDS = 5;
+const THUD_MIN_MS = 2000;
+const THUD_COOLDOWN_MS = 4000;
+const BARGE_IN_RMS = 0.05;
+const BARGE_IN_SUSTAIN_MS = 350;
 
 export type PendingActionKind =
 	| 'send'
@@ -392,7 +401,9 @@ const createTalkModeController = () => {
 		pendingConfirmRoomKey: null as string | null,
 		helpOpen: false,
 		notice: '',
+		rescueText: '',
 	});
+	let rescueRoomKey: string | null = null;
 	let voiceCaret: number | null = null;
 	let caretDraft: string | null = null;
 	let noticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -405,6 +416,16 @@ const createTalkModeController = () => {
 			state.notice = '';
 		}, NOTICE_MS);
 	};
+
+	const clearRescue = (): void => {
+		state.rescueText = '';
+		rescueRoomKey = null;
+	};
+
+	let lastThudAt = 0;
+
+	const vadPreset = (): VadPresetName =>
+		talkV4.settings.quietWhisper ? 'whisper' : 'normal';
 
 	const resetVoiceCaret = (): void => {
 		voiceCaret = null;
@@ -596,6 +617,14 @@ const createTalkModeController = () => {
 			}
 			state.pausedByTts = true;
 			cancelAutoSend();
+			capture?.setBargeInMonitor(
+				talkV4.settings.bargeIn &&
+					state.windowFocused &&
+					!state.muted &&
+					!state.standby
+					? { thresholdRms: BARGE_IN_RMS, sustainMs: BARGE_IN_SUSTAIN_MS }
+					: null,
+			);
 			syncCapturePause();
 			return;
 		}
@@ -605,9 +634,17 @@ const createTalkModeController = () => {
 			ttsCooldownTimer = null;
 			if (gen !== sessionGen || speaker.speakingId !== null) return;
 			state.pausedByTts = false;
+			capture?.setBargeInMonitor(null);
 			syncCapturePause();
 		}, TTS_COOLDOWN_MS);
 	};
+
+	watch(
+		() => talkV4.settings.quietWhisper,
+		() => {
+			capture?.setVadPreset(vadPreset());
+		},
+	);
 
 	watch(
 		() => speaker.speakingId !== null,
@@ -746,6 +783,7 @@ const createTalkModeController = () => {
 		segmentQueue = [];
 		capture?.discardPending();
 		state.standby = false;
+		clearRescue();
 		state.lastAction = 'wake';
 		if (!state.muted) playTalkCue('wake');
 		syncCapturePause();
@@ -1247,7 +1285,16 @@ const createTalkModeController = () => {
 				trimmed,
 				parseCustomPhrases(sttSettings.settings.wakePhrases),
 			);
-			if (!wake.matched) return;
+			if (!wake.matched) {
+				if (
+					talkV4.settings.standbyRescue &&
+					trimmed.split(/\s+/).length >= RESCUE_MIN_WORDS
+				) {
+					state.rescueText = trimmed;
+					rescueRoomKey = capturedRoomKey;
+				}
+				return;
+			}
 			wakeFromStandby();
 			if (!wake.remainder) {
 				state.lastTranscript = '';
@@ -1334,6 +1381,16 @@ const createTalkModeController = () => {
 		if (!state.windowFocused && !state.pttActive && !allowBgFocus) {
 			capture?.discardPending();
 			return;
+		}
+		if (
+			state.standby &&
+			!state.pttActive &&
+			talkV4.settings.standbyThud &&
+			segment.durationMs >= THUD_MIN_MS &&
+			Date.now() - lastThudAt >= THUD_COOLDOWN_MS
+		) {
+			lastThudAt = Date.now();
+			playTalkCue('thud');
 		}
 		if (segmentQueue.length >= 4) {
 			segmentQueue.shift();
@@ -1430,6 +1487,15 @@ const createTalkModeController = () => {
 				if (gen !== sessionGen || capture !== instance) return;
 				enqueueSegment(seg);
 			},
+			onBargeIn: () => {
+				if (gen !== sessionGen || capture !== instance) return;
+				if (!state.windowFocused || !state.pausedByTts) return;
+				clearTtsCooldown();
+				state.pausedByTts = false;
+				syncCapturePause();
+				speaker.stop();
+				state.lastAction = 'barge-in';
+			},
 			onError: (reason) => {
 				if (gen !== sessionGen || capture !== instance) return;
 				stop();
@@ -1437,6 +1503,7 @@ const createTalkModeController = () => {
 			},
 		});
 		capture = instance;
+		instance.setVadPreset(vadPreset());
 		try {
 			await instance.start(pttOnly, sttSettings.settings.inputDeviceId);
 			if (gen !== sessionGen || capture !== instance) {
@@ -1513,6 +1580,7 @@ const createTalkModeController = () => {
 		state.helpOpen = false;
 		state.badge = 'idle';
 		state.error = null;
+		clearRescue();
 	};
 
 	const toggleHandsFree = async (): Promise<boolean> => {
@@ -1607,11 +1675,21 @@ const createTalkModeController = () => {
 		clearPendingConfirm();
 		host?.stopAutoScroll?.();
 		undoStack = [];
+		clearRescue();
 	};
 
 	const onUserTyped = (): void => {
 		if (autoSendSnapshot) cancelAutoSend();
 		if (pendingActionDraftGuard) clearPendingActionState(false);
+	};
+
+	const rescueWake = async (): Promise<void> => {
+		const text = state.rescueText;
+		const roomKey = rescueRoomKey;
+		clearRescue();
+		if (!text || !state.standby) return;
+		wakeFromStandby();
+		await handleTranscript(text, roomKey);
 	};
 
 	const bindHost = (nextHost: TalkActionHost | null): void => {
@@ -1652,6 +1730,8 @@ const createTalkModeController = () => {
 		cancelStopAgent: clearPendingConfirm,
 		onRoomChanged,
 		onUserTyped,
+		rescueWake,
+		rescueIgnore: clearRescue,
 		setWindowFocused: (focused: boolean) => {
 			if (state.windowFocused === focused) return;
 			state.windowFocused = focused;

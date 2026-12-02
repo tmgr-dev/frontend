@@ -4,6 +4,10 @@ export interface TalkV4Settings {
 	selfCorrection: boolean;
 	smartFormat: boolean;
 	dictionary: string;
+	quietWhisper: boolean;
+	bargeIn: boolean;
+	standbyRescue: boolean;
+	standbyThud: boolean;
 }
 
 const STORAGE_KEY = 'tmgr.talkV4.settings';
@@ -12,6 +16,10 @@ export const defaultTalkV4Settings = (): TalkV4Settings => ({
 	selfCorrection: true,
 	smartFormat: true,
 	dictionary: '',
+	quietWhisper: false,
+	bargeIn: false,
+	standbyRescue: true,
+	standbyThud: true,
 });
 
 export const sanitizeTalkV4Settings = (raw: unknown): TalkV4Settings => {
@@ -29,6 +37,17 @@ export const sanitizeTalkV4Settings = (raw: unknown): TalkV4Settings => {
 			typeof src.dictionary === 'string'
 				? src.dictionary.slice(0, 20_000)
 				: base.dictionary,
+		quietWhisper:
+			typeof src.quietWhisper === 'boolean'
+				? src.quietWhisper
+				: base.quietWhisper,
+		bargeIn: typeof src.bargeIn === 'boolean' ? src.bargeIn : base.bargeIn,
+		standbyRescue:
+			typeof src.standbyRescue === 'boolean'
+				? src.standbyRescue
+				: base.standbyRescue,
+		standbyThud:
+			typeof src.standbyThud === 'boolean' ? src.standbyThud : base.standbyThud,
 	};
 };
 

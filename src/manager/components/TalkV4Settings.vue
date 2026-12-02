@@ -19,6 +19,45 @@
 			/>
 			<span>{{ $t('manager.talkV4.smartFormat') }}</span>
 		</label>
+		<label class="vt-row">
+			<input
+				class="tv4-quiet-whisper"
+				type="checkbox"
+				:checked="talkV4.settings.quietWhisper"
+				@change="onToggle('quietWhisper', $event)"
+			/>
+			<span>{{ $t('manager.talkV4.quietWhisper') }}</span>
+		</label>
+		<label class="vt-row">
+			<input
+				class="tv4-barge-in"
+				type="checkbox"
+				:checked="talkV4.settings.bargeIn"
+				@change="onToggle('bargeIn', $event)"
+			/>
+			<span>{{ $t('manager.talkV4.bargeIn') }}</span>
+		</label>
+		<p v-if="talkV4.settings.bargeIn" class="hint">
+			{{ $t('manager.talkV4.bargeInHint') }}
+		</p>
+		<label class="vt-row">
+			<input
+				class="tv4-standby-rescue"
+				type="checkbox"
+				:checked="talkV4.settings.standbyRescue"
+				@change="onToggle('standbyRescue', $event)"
+			/>
+			<span>{{ $t('manager.talkV4.standbyRescue') }}</span>
+		</label>
+		<label class="vt-row">
+			<input
+				class="tv4-standby-thud"
+				type="checkbox"
+				:checked="talkV4.settings.standbyThud"
+				@change="onToggle('standbyThud', $event)"
+			/>
+			<span>{{ $t('manager.talkV4.standbyThud') }}</span>
+		</label>
 		<label class="vt-row tv4-dict-row">
 			<span>{{ $t('manager.talkV4.dictionary') }}</span>
 			<textarea
@@ -38,13 +77,14 @@
 	import { defineComponent } from 'vue';
 	import { talkV4, type TalkV4Settings } from '../stt/talkV4Settings';
 
+	type ToggleKey = {
+		[K in keyof TalkV4Settings]: TalkV4Settings[K] extends boolean ? K : never;
+	}[keyof TalkV4Settings];
+
 	export default defineComponent({
 		name: 'TalkV4Settings',
 		setup() {
-			const onToggle = (
-				key: 'selfCorrection' | 'smartFormat',
-				event: Event,
-			): void => {
+			const onToggle = (key: ToggleKey, event: Event): void => {
 				talkV4.update({
 					[key]: (event.target as HTMLInputElement).checked,
 				} as Partial<TalkV4Settings>);

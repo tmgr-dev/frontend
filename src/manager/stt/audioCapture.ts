@@ -3,9 +3,22 @@ const PRE_ROLL_MS = 300;
 const MIN_SPEECH_MS = 240;
 const SILENCE_HANGOVER_MS = 850;
 const MAX_UTTERANCE_MS = 25_000;
-const SPEECH_START_RMS = 0.018;
-const SPEECH_CONTINUE_RMS = 0.011;
 const LEVEL_THROTTLE_MS = 40;
+const BARGE_PRE_ROLL_MS = 600;
+const BARGE_GAP_TOLERANCE_MS = 120;
+
+export interface VadConfig {
+	speechStartRms: number;
+	speechContinueRms: number;
+	gain: number;
+}
+
+export type VadPresetName = 'normal' | 'whisper';
+
+export const VAD_PRESETS: Record<VadPresetName, VadConfig> = {
+	normal: { speechStartRms: 0.018, speechContinueRms: 0.011, gain: 1 },
+	whisper: { speechStartRms: 0.006, speechContinueRms: 0.004, gain: 3 },
+};
 
 export interface AudioInputDeviceInfo {
 	deviceId: string;
@@ -51,6 +64,7 @@ export interface AudioCaptureCallbacks {
 	onLevel: (level: number, speaking: boolean) => void;
 	onSegment: (segment: CaptureSegment) => void;
 	onError: (reason: string) => void;
+	onBargeIn?: () => void;
 }
 
 export const resampleToTarget = (
@@ -117,6 +131,13 @@ export class SttAudioCapture {
 	private inSpeech = false;
 	private silenceSamples = 0;
 	private lastLevelAt = 0;
+	private vad: VadConfig = VAD_PRESETS.normal;
+	private bargeIn: { thresholdRms: number; sustainMs: number } | null = null;
+	private bargeArmed = false;
+	private bargePre: Float32Array[] = [];
+	private bargePreSamples = 0;
+	private bargeRunMs = 0;
+	private bargeBelowMs = 0;
 
 	constructor(private readonly callbacks: AudioCaptureCallbacks) {}
 
@@ -215,9 +236,23 @@ export class SttAudioCapture {
 	setPaused(paused: boolean): void {
 		if (this.paused === paused) return;
 		this.paused = paused;
+		this.resetBargeState();
 		if (paused) {
+			this.bargeArmed = this.bargeIn !== null;
 			this.discardPending();
 		}
+	}
+
+	setVadPreset(name: VadPresetName): void {
+		this.vad = VAD_PRESETS[name];
+	}
+
+	setBargeInMonitor(
+		opts: { thresholdRms: number; sustainMs: number } | null,
+	): void {
+		this.bargeIn = opts;
+		this.bargeArmed = opts !== null;
+		this.resetBargeState();
 	}
 
 	discardPending(): void {
@@ -292,10 +327,61 @@ export class SttAudioCapture {
 		this.silenceSamples = 0;
 	}
 
+	private resetBargeState(): void {
+		this.bargePre = [];
+		this.bargePreSamples = 0;
+		this.bargeRunMs = 0;
+		this.bargeBelowMs = 0;
+	}
+
+	private monitorBargeIn(frame: Float32Array, rms: number): void {
+		const cfg = this.bargeIn;
+		if (!cfg) return;
+		this.bargePre.push(frame);
+		this.bargePreSamples += frame.length;
+		const preMax = Math.round((TARGET_SAMPLE_RATE * BARGE_PRE_ROLL_MS) / 1000);
+		while (this.bargePreSamples > preMax && this.bargePre.length > 1) {
+			const dropped = this.bargePre.shift();
+			if (dropped) this.bargePreSamples -= dropped.length;
+		}
+		const frameMs = (frame.length * 1000) / TARGET_SAMPLE_RATE;
+		if (rms >= cfg.thresholdRms) {
+			this.bargeRunMs += frameMs;
+			this.bargeBelowMs = 0;
+		} else {
+			this.bargeBelowMs += frameMs;
+			if (this.bargeBelowMs >= BARGE_GAP_TOLERANCE_MS) this.bargeRunMs = 0;
+		}
+		if (this.bargeRunMs < cfg.sustainMs) return;
+		this.speechChunks = this.bargePre;
+		this.speechSamples = this.bargePreSamples;
+		this.inSpeech = true;
+		this.silenceSamples = 0;
+		this.bargeArmed = false;
+		this.bargePre = [];
+		this.bargePreSamples = 0;
+		this.bargeRunMs = 0;
+		this.bargeBelowMs = 0;
+		this.callbacks.onBargeIn?.();
+	}
+
 	private onPcmFrame(raw: Float32Array, inputRate: number): void {
-		if (this.stopped || this.paused) return;
-		const frame = resampleToTarget(raw, inputRate, TARGET_SAMPLE_RATE);
+		if (this.stopped) return;
+		if (this.paused && (this.pttMode || !this.bargeArmed)) return;
+		let frame = resampleToTarget(raw, inputRate, TARGET_SAMPLE_RATE);
+		if (!this.pttMode && this.vad.gain !== 1) {
+			const gain = this.vad.gain;
+			const amplified = new Float32Array(frame.length);
+			for (let i = 0; i < frame.length; i++) {
+				amplified[i] = Math.max(-1, Math.min(1, frame[i] * gain));
+			}
+			frame = amplified;
+		}
 		const rms = computeRms(frame);
+		if (this.paused) {
+			this.monitorBargeIn(frame, rms);
+			return;
+		}
 		const now = Date.now();
 		const normalizedLevel = Math.min(1, rms * 10);
 		if (now - this.lastLevelAt >= LEVEL_THROTTLE_MS) {
@@ -331,7 +417,7 @@ export class SttAudioCapture {
 				const dropped = this.preRollChunks.shift();
 				if (dropped) this.preRollSamples -= dropped.length;
 			}
-			if (rms >= SPEECH_START_RMS) {
+			if (rms >= this.vad.speechStartRms) {
 				this.inSpeech = true;
 				this.silenceSamples = 0;
 				this.speechChunks = [...this.preRollChunks];
@@ -345,7 +431,7 @@ export class SttAudioCapture {
 
 		this.speechChunks.push(frame);
 		this.speechSamples += frame.length;
-		if (rms >= SPEECH_CONTINUE_RMS) {
+		if (rms >= this.vad.speechContinueRms) {
 			this.silenceSamples = 0;
 		} else {
 			this.silenceSamples += frame.length;
@@ -371,7 +457,7 @@ export class SttAudioCapture {
 			merged.set(chunk, offset);
 			offset += chunk.length;
 		}
-		if (!fromPtt && computeRms(merged) < SPEECH_CONTINUE_RMS * 0.7) {
+		if (!fromPtt && computeRms(merged) < this.vad.speechContinueRms * 0.7) {
 			return;
 		}
 		const durationMs = Math.round((total / TARGET_SAMPLE_RATE) * 1000);

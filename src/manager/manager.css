@@ -893,6 +893,17 @@ html.dark .manager .qt {
 	box-shadow: var(--shadow-sm);
 	padding: 8px 8px 8px 14px;
 }
+.manager .cbox.voice-listening {
+	box-shadow:
+		var(--shadow-sm),
+		0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent),
+		0 0 calc(2px + var(--voice-level, 0) * 10px)
+			color-mix(in srgb, var(--accent) 45%, transparent);
+	transition: box-shadow 0.08s linear;
+}
+.manager .cbox.voice-asleep {
+	opacity: 0.6;
+}
 .manager .cbox .in {
 	display: flex;
 	gap: 8px;
@@ -4391,6 +4402,23 @@ html.dark .manager .talk-hud.talk-standby .talk-bar {
 	background: var(--fix-bg);
 	color: var(--fix-fg);
 	font-size: 12px;
+}
+.manager .talk-rescue {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 6px 10px;
+	border-radius: var(--r-sm);
+	background: var(--raised);
+	border: 1px solid var(--line-strong);
+	font-size: 12px;
+}
+.manager .talk-rescue-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 .manager .talk-notice {
 	padding: 6px 10px;

@@ -121,6 +121,9 @@
 				:help-open="talk.helpOpen"
 				:error="talk.error"
 				:notice="talk.notice"
+				:rescue-text="talk.rescueText"
+				@rescue-wake="rescueWakeTalk"
+				@rescue-ignore="rescueIgnoreTalk"
 				@stop="stopTalkMode"
 				@toggle-mute="toggleTalkMute"
 				@sleep="sleepTalkMode"
@@ -301,7 +304,9 @@
 					:pending-replies="activePendingReplies"
 					:attachments="store.draft.attachments"
 					:previews="store.attachmentPreviews"
-					:placeholder="placeholder"
+					:placeholder="composerVoicePlaceholder"
+					:voice-state="composerVoiceState"
+					:voice-level="talk.level"
 					:hint="hint"
 					@update:model-value="onDraftInput"
 					@send="store.send"
@@ -571,10 +576,11 @@
 </template>
 
 <script lang="ts">
+	import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
 	import { defineComponent } from 'vue';
 	import { managerArtifactList, onManagerResync } from './api';
+	import { attachFilesToStore } from './clipboard';
 	import ArtifactDialog from './components/ArtifactDialog.vue';
-	import { bindManagerResync } from './resync';
 	import ChatHeader from './components/ChatHeader.vue';
 	import ChatList from './components/ChatList.vue';
 	import Composer from './components/Composer.vue';
@@ -584,15 +590,14 @@
 	import DetailPanel from './components/DetailPanel.vue';
 	import GateBlockersBanner from './components/GateBlockersBanner.vue';
 	import Icon from './components/Icon.vue';
+	import InteractiveDialogCard from './components/InteractiveDialogCard.vue';
 	import MentionConfirmDialog from './components/MentionConfirmDialog.vue';
 	import MentionMenu from './components/MentionMenu.vue';
 	import MessageList from './components/MessageList.vue';
 	import MessageReaderDialog from './components/MessageReaderDialog.vue';
 	import MiniOutboxDialog from './components/MiniOutboxDialog.vue';
-	import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
 	import NewSessionDialog from './components/NewSessionDialog.vue';
 	import PermitCard from './components/PermitCard.vue';
-	import InteractiveDialogCard from './components/InteractiveDialogCard.vue';
 	import PollCard from './components/PollCard.vue';
 	import QuestionsPocketPopover from './components/QuestionsPocketPopover.vue';
 	import RemotePolicy from './components/RemotePolicy.vue';
@@ -614,6 +619,7 @@
 	import {
 		composerPlaceholder,
 		headerSubtitle,
+		isOwnerMessage,
 		slashHint,
 	} from './components/viewHelpers';
 	import { useFollowersStore } from './followersStore';
@@ -621,7 +627,6 @@
 	import { loadResetSeen, saveResetSeen, unseenResetAt } from './historyReset';
 	import { sharedWithPhone } from './machineTree';
 	import { usePairingStore } from './pairingStore';
-	import { findMessageByFragment } from './stt/copyTargets';
 	import {
 		composeWidths,
 		DEFAULT_WIDTH,
@@ -633,14 +638,14 @@
 	} from './panelWidths';
 	import { permitGroups } from './permitCards';
 	import { pollGroups, pollHidden } from './pollCards';
-	import { attachFilesToStore } from './clipboard';
 	import { useRemotePolicyStore } from './remotePolicyStore';
+	import { bindManagerResync } from './resync';
 	import { useManagerStore } from './store';
-	import { useTrustStore } from './trustStore';
+	import { findMessageByFragment } from './stt/copyTargets';
 	import { sttModels, sttSettings, talkMode } from './stt/talkMode';
+	import { useTrustStore } from './trustStore';
 	import { externalVoice } from './tts/externalVoice';
 	import { speaker } from './tts/speaker';
-	import { isOwnerMessage } from './components/viewHelpers';
 	import {
 		roomKey,
 		type ChatMessage,
@@ -792,6 +797,16 @@
 							this.$t(k, { count: n }, n),
 						)
 					: '';
+			},
+			composerVoiceState(): 'listening' | 'asleep' | '' {
+				if (!this.talk.active) return '';
+				if (this.talk.standby) return 'asleep';
+				return this.talk.muted ? '' : 'listening';
+			},
+			composerVoicePlaceholder(): string {
+				return this.composerVoiceState === 'asleep'
+					? this.$t('manager.talkV4.asleepPlaceholder')
+					: this.placeholder;
 			},
 			placeholder(): string {
 				return composerPlaceholder(this.activeInfo, (k, p) =>
@@ -1338,6 +1353,12 @@
 			},
 			wakeTalkMode() {
 				talkMode.wakeFromStandby();
+			},
+			rescueWakeTalk() {
+				void talkMode.rescueWake();
+			},
+			rescueIgnoreTalk() {
+				talkMode.rescueIgnore();
 			},
 			startPushToTalk() {
 				void talkMode.startPtt();

@@ -13,7 +13,8 @@ const getAudioContext = (): AudioContext | null => {
 	return sharedAudioCtx;
 };
 
-export type TalkCueKind = 'sleep' | 'wake' | 'pending' | 'confirm' | 'cancel';
+export type TalkCueKind =
+	'sleep' | 'wake' | 'pending' | 'confirm' | 'cancel' | 'thud';
 
 const CUE_NOTES: Record<TalkCueKind, { freqs: number[]; gain: number }> = {
 	wake: { freqs: [523.25, 659.25], gain: 0.06 },
@@ -21,6 +22,7 @@ const CUE_NOTES: Record<TalkCueKind, { freqs: number[]; gain: number }> = {
 	pending: { freqs: [698.46], gain: 0.035 },
 	confirm: { freqs: [587.33, 783.99], gain: 0.045 },
 	cancel: { freqs: [440, 349.23], gain: 0.045 },
+	thud: { freqs: [130.81], gain: 0.05 },
 };
 
 export const playTalkCue = (kind: TalkCueKind): void => {

@@ -3,7 +3,12 @@
 		<div class="cin">
 			<slot name="popover"></slot>
 			<div
-				class="cbox"
+				:class="['cbox', voiceState ? `voice-${voiceState}` : '']"
+				:style="
+					voiceState === 'listening'
+						? { '--voice-level': String(voiceLevel) }
+						: undefined
+				"
 				@dragover.prevent
 				@drop.prevent="onDrop"
 				@paste="onPaste"
@@ -183,6 +188,11 @@
 				default: () => ({}),
 			},
 			disabled: { type: Boolean, default: false },
+			voiceState: {
+				type: String as PropType<'listening' | 'asleep' | ''>,
+				default: '',
+			},
+			voiceLevel: { type: Number, default: 0 },
 			hint: { type: Object as PropType<SlashCommand>, default: undefined },
 		},
 		emits: [

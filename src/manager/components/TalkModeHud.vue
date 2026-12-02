@@ -226,6 +226,28 @@
 			</div>
 		</div>
 
+		<div v-if="rescueText && standby" class="talk-rescue" role="alert">
+			<span class="talk-rescue-text">{{
+				$t('manager.talkV4.rescueBanner', { text: rescueText })
+			}}</span>
+			<div class="talk-confirm-actions">
+				<button
+					type="button"
+					class="btn sm talk-rescue-ignore-btn"
+					@click="$emit('rescue-ignore')"
+				>
+					{{ $t('manager.talkV4.rescueIgnore') }}
+				</button>
+				<button
+					type="button"
+					class="btn sm pri talk-rescue-wake-btn"
+					@click="$emit('rescue-wake')"
+				>
+					{{ $t('manager.talkV4.rescueWake') }}
+				</button>
+			</div>
+		</div>
+
 		<div v-if="notice" class="talk-notice" role="status">
 			{{ $t(`manager.talkV4.${notice}`) }}
 		</div>
@@ -334,6 +356,7 @@
 			helpOpen: { type: Boolean, default: false },
 			error: { type: String as PropType<string | null>, default: null },
 			notice: { type: String, default: '' },
+			rescueText: { type: String, default: '' },
 		},
 		emits: [
 			'stop',
@@ -343,6 +366,8 @@
 			'toggle-help',
 			'cancel-autosend',
 			'cancel-pending-action',
+			'rescue-wake',
+			'rescue-ignore',
 			'execute-pending-action',
 			'send-draft',
 			'clear-draft',
