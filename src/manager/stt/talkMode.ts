@@ -612,6 +612,7 @@ const createTalkModeController = () => {
 		clearTtsCooldown();
 		if (isSpeaking) {
 			if (state.pttActive || pttHeld) {
+				capture?.setBargeInMonitor(null);
 				speaker.stop();
 				return;
 			}
@@ -771,6 +772,7 @@ const createTalkModeController = () => {
 		clearPendingConfirm();
 		clearSentBadgeTimer();
 		state.muted = false;
+		capture?.setBargeInMonitor(null);
 		state.standby = true;
 		state.lastAction = 'sleep';
 		playTalkCue('sleep');
@@ -1288,7 +1290,8 @@ const createTalkModeController = () => {
 			if (!wake.matched) {
 				if (
 					talkV4.settings.standbyRescue &&
-					trimmed.split(/\s+/).length >= RESCUE_MIN_WORDS
+					trimmed.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length >=
+						RESCUE_MIN_WORDS
 				) {
 					state.rescueText = trimmed;
 					rescueRoomKey = capturedRoomKey;
@@ -1384,6 +1387,7 @@ const createTalkModeController = () => {
 		}
 		if (
 			state.standby &&
+			state.windowFocused &&
 			!state.pttActive &&
 			talkV4.settings.standbyThud &&
 			segment.durationMs >= THUD_MIN_MS &&
@@ -1489,7 +1493,11 @@ const createTalkModeController = () => {
 			},
 			onBargeIn: () => {
 				if (gen !== sessionGen || capture !== instance) return;
-				if (!state.windowFocused || !state.pausedByTts) return;
+				instance.setBargeInMonitor(null);
+				if (!state.windowFocused || !state.pausedByTts || state.muted) {
+					instance.discardPending();
+					return;
+				}
 				clearTtsCooldown();
 				state.pausedByTts = false;
 				syncCapturePause();
@@ -1595,6 +1603,7 @@ const createTalkModeController = () => {
 		if (!state.active || state.standby) return;
 		state.muted = !state.muted;
 		if (state.muted) {
+			capture?.setBargeInMonitor(null);
 			cancelAutoSend();
 			clearPendingActionState(false);
 		}
@@ -1606,6 +1615,7 @@ const createTalkModeController = () => {
 		pttHeld = true;
 		const pressToken = ++pttPressToken;
 		state.error = null;
+		capture?.setBargeInMonitor(null);
 		if (speaker.speakingId !== null) {
 			speaker.stop();
 		}
@@ -1741,6 +1751,7 @@ const createTalkModeController = () => {
 				segmentQueue.length = 0;
 				capture?.discardPending();
 			}
+			if (!focused) capture?.setBargeInMonitor(null);
 			if (!focused && !state.pttActive) {
 				cancelAutoSend();
 				clearPendingActionState(false);

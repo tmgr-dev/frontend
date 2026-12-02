@@ -236,3 +236,40 @@ describe('barge-in monitor', () => {
 		expect(segments).toHaveLength(0);
 	});
 });
+
+describe('barge-in safety', () => {
+	const monitor = { thresholdRms: 0.05, sustainMs: 100 };
+
+	it('does not keep a monitor armed after it is cleared, so muted speech is dropped', () => {
+		const { capture, segments, feed } = setup();
+		capture.setBargeInMonitor(monitor);
+		capture.setPaused(true);
+		capture.setBargeInMonitor(null);
+		feed(tone(0.1), 20);
+		capture.setPaused(false);
+		feed(silence(), 60);
+		expect(segments).toHaveLength(0);
+	});
+
+	it('discards an adopted barge-in buffer when nothing unpauses it', () => {
+		const { capture, segments, feed } = setup();
+		capture.setBargeInMonitor(monitor);
+		capture.setPaused(true);
+		feed(tone(0.1), 20);
+		capture.discardPending();
+		capture.setPaused(false);
+		feed(silence(), 60);
+		expect(segments).toHaveLength(0);
+	});
+
+	it('compares the barge-in threshold before gain in whisper mode', () => {
+		const { capture, onBargeIn, feed } = setup();
+		capture.setVadPreset('whisper');
+		capture.setBargeInMonitor(monitor);
+		capture.setPaused(true);
+		feed(tone(0.02), 40);
+		expect(onBargeIn).not.toHaveBeenCalled();
+		feed(tone(0.08), 20);
+		expect(onBargeIn).toHaveBeenCalledTimes(1);
+	});
+});

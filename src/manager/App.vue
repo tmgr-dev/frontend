@@ -801,7 +801,14 @@
 			composerVoiceState(): 'listening' | 'asleep' | '' {
 				if (!this.talk.active) return '';
 				if (this.talk.standby) return 'asleep';
-				return this.talk.muted ? '' : 'listening';
+				if (
+					this.talk.muted ||
+					this.talk.pausedByTts ||
+					!this.talk.windowFocused
+				) {
+					return '';
+				}
+				return 'listening';
 			},
 			composerVoicePlaceholder(): string {
 				return this.composerVoiceState === 'asleep'

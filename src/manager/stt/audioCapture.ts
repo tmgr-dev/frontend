@@ -134,6 +134,7 @@ export class SttAudioCapture {
 	private vad: VadConfig = VAD_PRESETS.normal;
 	private bargeIn: { thresholdRms: number; sustainMs: number } | null = null;
 	private bargeArmed = false;
+	private bargeAdopted = false;
 	private bargePre: Float32Array[] = [];
 	private bargePreSamples = 0;
 	private bargeRunMs = 0;
@@ -237,6 +238,10 @@ export class SttAudioCapture {
 		if (this.paused === paused) return;
 		this.paused = paused;
 		this.resetBargeState();
+		if (!paused) {
+			if (!this.bargeAdopted) this.resetBuffers();
+			this.bargeAdopted = false;
+		}
 		if (paused) {
 			this.bargeArmed = this.bargeIn !== null;
 			this.discardPending();
@@ -358,6 +363,7 @@ export class SttAudioCapture {
 		this.inSpeech = true;
 		this.silenceSamples = 0;
 		this.bargeArmed = false;
+		this.bargeAdopted = true;
 		this.bargePre = [];
 		this.bargePreSamples = 0;
 		this.bargeRunMs = 0;
@@ -379,7 +385,7 @@ export class SttAudioCapture {
 		}
 		const rms = computeRms(frame);
 		if (this.paused) {
-			this.monitorBargeIn(frame, rms);
+			this.monitorBargeIn(frame, rms / this.vad.gain);
 			return;
 		}
 		const now = Date.now();
