@@ -1,6 +1,11 @@
 import { currentLocale } from '@/i18n';
 import store from '@/store';
-import { desktopWindowLabel } from '@/utils/desktop';
+import {
+	handleUnauthorizedResponse,
+	readStoredTokenSafe,
+	withCrossTabLockFallback,
+} from '@/utils/authRetry';
+import { desktopWindowLabel, isDesktopApp } from '@/utils/desktop';
 import {
 	createFeatureDisabledNotifier,
 	showFeatureDisabledToast,
@@ -11,18 +16,13 @@ import {
 	workspaceIdInUrl,
 } from '@/utils/moduleRequestGate';
 import { markSessionExpired } from '@/utils/sessionExpiry';
-import {
-	isSocialCallbackPath,
-	shouldReplayWithCurrentToken,
-	wasSentWithCurrentToken,
-} from '@/utils/sessionGuards';
+import { isSocialCallbackPath } from '@/utils/sessionGuards';
 import {
 	SOURCE_INSTANCE_HEADER,
 	SOURCE_INSTANCE_ID,
 } from '@/utils/sourceInstance';
 import { isDetachedWindowLabel } from '@/utils/taskWindow';
-import { createTokenRefresher, isAuthUrl } from '@/utils/tokenRefresher';
-import { parseStoredToken, TOKEN_STORAGE_KEY } from '@/utils/tokenSync';
+import { createTokenRefresher } from '@/utils/tokenRefresher';
 import { shouldAttachWorkspaceHeader } from '@/utils/workspaceContext';
 import axios from 'axios';
 
@@ -59,24 +59,20 @@ const notifyFeatureDisabled = createFeatureDisabledNotifier(
 // Every tab persists the envelope under the same key, so storage (not this
 // tab's Vuex copy) is the source of truth for the refresh token: another tab
 // may have rotated it while this one was throttled in the background.
-const readStoredToken = () => {
-	try {
-		return (
-			parseStoredToken(localStorage.getItem(TOKEN_STORAGE_KEY)) ??
-			store.state.token ??
-			null
-		);
-	} catch {
-		return store.state.token ?? null;
-	}
-};
+const readStoredToken = () =>
+	readStoredTokenSafe(
+		typeof localStorage !== 'undefined' ? localStorage : null,
+		store.state.token ?? null,
+	);
 
-// One refresh at a time across tabs; without Web Locks fall back to the
-// per-tab single-flight inside the refresher.
+// One refresh at a time across tabs; if Web Locks is unavailable or acquisition
+// rejects, fall back to the per-tab single-flight inside the refresher.
 const withCrossTabLock = <T>(fn: () => Promise<T>): Promise<T> =>
-	typeof navigator !== 'undefined' && navigator.locks
-		? navigator.locks.request('tmgr-token-refresh', fn)
-		: fn();
+	withCrossTabLockFallback(
+		typeof navigator !== 'undefined' ? navigator.locks : null,
+		'tmgr-token-refresh',
+		fn,
+	);
 
 // Bare axios (not $axios): the refresh call must bypass the 401 interceptor
 // below, or a rejected refresh would recurse into itself.
@@ -89,7 +85,13 @@ const refreshAuthToken = createTokenRefresher({
 			.post(
 				'auth/refresh',
 				{ refreshToken },
-				{ baseURL: API_BASE_URL, timeout: API_TIMEOUT },
+				{
+					baseURL: API_BASE_URL,
+					timeout: API_TIMEOUT,
+					headers: isDesktopApp()
+						? { 'X-Tmgr-Client': 'desktop-app' }
+						: undefined,
+				},
 			)
 			.then(({ data: { data } }) => data),
 	onSuccess: (envelope) => store.commit('setToken', envelope),
@@ -181,48 +183,14 @@ $axios.interceptors.response.use(
 		}
 
 		if (error.response?.status === 401) {
-			// The session rotated while this request was in flight (a social
-			// login just set a fresh token, or another flow logged out): the
-			// 401 belongs to the old session and must not touch the new one.
-			if (
-				!wasSentWithCurrentToken(
-					config.headers?.Authorization,
-					store.state.token?.token,
-				)
-			) {
-				// Another tab rotated the token while this request was in
-				// flight (the storage listener already adopted it): replay
-				// once with the current token, the request interceptor
-				// re-attaches it.
-				if (
-					shouldReplayWithCurrentToken(
-						config.headers?.Authorization,
-						store.state.token?.token,
-						!!config.__authRetried,
-					)
-				) {
-					config.__authRetried = true;
-					return $axios(config);
-				}
-				throw error;
-			}
-			// A second 401 after a successful refresh+replay means the
-			// new token is rejected too — give up.
-			if (config.__authRetried) {
-				await hardLogout();
-				throw error;
-			}
-			// Failed login/register/refresh must not nuke the session.
-			if (isAuthUrl(config.url)) {
-				throw error;
-			}
-			const newAccessToken = await refreshAuthToken();
-			if (newAccessToken) {
-				config.__authRetried = true;
-				return $axios(config);
-			}
-			await hardLogout();
-			throw error;
+			return handleUnauthorizedResponse(error, {
+				currentToken: () => store.state.token,
+				readStored: readStoredToken,
+				refresh: refreshAuthToken,
+				replay: (retryConfig) => $axios(retryConfig as any),
+				hardLogout: () => hardLogout(),
+				withLock: withCrossTabLock,
+			});
 		}
 
 		// Server errors are handled by the owning read operation or explicit UI retry.
