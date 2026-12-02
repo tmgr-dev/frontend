@@ -446,6 +446,7 @@ describe('docs content', () => {
 		'desktop/capture-and-time',
 		'desktop/local-workspaces',
 		'desktop/plugins',
+		'desktop/manager-chat',
 		'mcp',
 		'cli/queue',
 		'cli/usage',

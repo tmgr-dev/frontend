@@ -52,6 +52,7 @@ User docs as plain HTML pages. Every page exists in English and Russian.
 - [Quick add, shortcuts and time](https://tmgr.dev/docs/desktop/capture-and-time): add routines, tasks and notes from any app, set global shortcuts, turn screenshots and selected text into tasks, and let the app keep your timer right
 - [Local workspaces and backups](https://tmgr.dev/docs/desktop/local-workspaces): keep a workspace on your computer without an account, back it up, export it, move it to the cloud, and connect agents and a local AI model to it
 - [Plugins](https://tmgr.dev/docs/desktop/plugins): install plugins from GitHub, turn them on per workspace, and stay in control with signatures, permissions and safe mode
+- [AI agents in Manager Chat](https://tmgr.dev/docs/desktop/manager-chat): set up the tmgr runner on your computer, start AI agent sessions from the desktop Manager Chat, and answer their permission prompts, questions and cards in one window
 - [1. Install and sign in](https://tmgr.dev/docs/cli/install-and-sign-in): install tmgr, sign in with a device code, pick a workspace and open the menu
 - [2. Tasks from the terminal](https://tmgr.dev/docs/cli/tasks-from-the-terminal): create, list and open tasks, move them on the board and script tmgr with JSON
 - [3. The start → done cycle](https://tmgr.dev/docs/cli/the-start-done-cycle): start a task, track time, link commits and finish with one command
@@ -97,6 +98,7 @@ User docs as plain HTML pages. Every page exists in English and Russian.
 - [Быстрое добавление, сочетания клавиш и время](https://tmgr.dev/docs/ru/desktop/capture-and-time): как добавлять рутины, задачи и заметки из любого приложения, настраивать глобальные сочетания клавиш, превращать скриншоты и выделенный текст в задачи и держать таймер в порядке
 - [Локальные рабочие пространства и резервные копии](https://tmgr.dev/docs/ru/desktop/local-workspaces): как держать рабочее пространство на своём компьютере без аккаунта, делать резервные копии, экспортировать, переносить в облако и подключать к нему агентов и локальную ИИ-модель
 - [Плагины](https://tmgr.dev/docs/ru/desktop/plugins): как устанавливать плагины из GitHub, включать их для рабочих пространств и сохранять контроль с помощью подписей, разрешений и безопасного режима
+- [AI-агенты в Manager Chat](https://tmgr.dev/docs/ru/desktop/manager-chat): как настроить раннер tmgr на своём компьютере, запускать сессии AI-агентов из Manager Chat в десктопном приложении и отвечать на их запросы разрешений, вопросы и карточки в одном окне
 - [1. Установка и вход](https://tmgr.dev/docs/ru/cli/install-and-sign-in): установка tmgr, вход по коду устройства, выбор воркспейса и интерактивное меню
 - [2. Задачи из терминала](https://tmgr.dev/docs/ru/cli/tasks-from-the-terminal): создаём и смотрим задачи, двигаем их по доске и используем JSON в скриптах
 - [3. Рабочий цикл start → done](https://tmgr.dev/docs/ru/cli/the-start-done-cycle): старт задачи, таймер, связь коммитов с задачей и завершение одной командой

@@ -5,7 +5,7 @@ order: 61
 description: Find, rename, talk to, stop and resume the sessions that tmgr run starts, search, summarize or export their transcripts, and see your attach time and open agent questions.
 ---
 
-`tmgr run` starts an agent and gives you a session. This guide is about what you do with the session afterwards. To start your first one, see [AI agents under supervision](/docs/cli/ai-agents-under-supervision). To look after the process behind the sessions, see [Runner maintenance](/docs/cli/runner). The overview is in the [command line guide](/docs/cli#runner).
+`tmgr run` starts an agent and gives you a session. This guide is about what you do with the session afterwards. To start your first one, see [AI agents under supervision](/docs/cli/ai-agents-under-supervision). To look after the process behind the sessions, see [Runner maintenance](/docs/cli/runner). The overview is in the [command line guide](/docs/cli#runner). To start and answer the same sessions in the desktop app, see [AI agents in Manager Chat](/docs/desktop/manager-chat).
 
 All of these commands are experimental. Anywhere a command takes a session, you can give its id or its name.
 

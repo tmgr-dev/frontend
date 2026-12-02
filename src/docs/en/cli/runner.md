@@ -5,7 +5,7 @@ order: 60
 description: Start, restart and stop the background runner, keep it alive after a reboot, and clean up what finished agent tasks leave behind.
 ---
 
-The runner is the background process that owns your agent sessions. `tmgr run` starts it when needed, so most days you never touch it. This guide covers the cases where you do. For the first run, see [AI agents under supervision](/docs/cli/ai-agents-under-supervision) and [The agent queue](/docs/cli/the-agent-queue). The overview is in the [command line guide](/docs/cli#runner).
+The runner is the background process that owns your agent sessions. `tmgr run` starts it when needed, so most days you never touch it. This guide covers the cases where you do. For the first run, see [AI agents under supervision](/docs/cli/ai-agents-under-supervision) and [The agent queue](/docs/cli/the-agent-queue). The overview is in the [command line guide](/docs/cli#runner). To use the runner from the desktop app, see [AI agents in Manager Chat](/docs/desktop/manager-chat).
 
 All runner commands are experimental.
 
