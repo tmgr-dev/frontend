@@ -3,6 +3,14 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.245 — 2026-12-02
+
+- Outbox v1 (`TM-1195`): add the **Outbox** window (`outbox.html`), 3-tab desktop header pill (`Manager | Decisions (N) | Outbox (M)`), Focus Mode (`F`), `Latest topic` TL;DR card, `Reply target` banner, smart `5 + summary + 5` context drawer, variant switcher, `Copy & open` (`⌘↵`) with strict deep-link scheme allowlist, `Done`, `Snooze` (`2h` / `tomorrow 10:00`) with background expiry wake, and Manager Chat **Mini-Outbox** (`📤 В Outbox` on agent messages).
+- Manager Chat (`TM-1194`): unified Claude-style inline multi-reply (`Reply ↩` on text selection in messages & artifacts with `CSS.highlights` and composer chips) and always-ready Milkdown WYSIWYG live co-editing artifacts with debounced autosave, optimistic-lock conflict banner, and 5-second live agent-diff highlighting.
+- Desktop Auto-Update: opt-in automatic update checks with Pusher trigger and safe restart toast.
+- Voice / STT: add Whisper `medium` and `large-v3-turbo` local STT models plus Silero/Cloud voice guides.
+- Runner / Policy (`#11558`, `TM-1187`): enforce manual-only `agy` automation policy and owner-only `agy` manager mode.
+
 ## 0.9.244 — 2026-12-02
 
 - Desktop status bar: add a manual "Check for updates" refresh icon button next to the app version (`v0.9.244`) with spinning/disabled in-flight state, temporary up-to-date/error feedback, and seamless handoff to the update installer.
