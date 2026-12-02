@@ -1,3 +1,4 @@
+import { isLocalWorkspaceId } from '@/local/classify';
 import type { BoardFilterState } from '@/types/store';
 import { MY_PERSONAS_FILTER } from '@/utils/boardLoading';
 import { serializePriorityFilter } from '@/utils/priority';
@@ -17,7 +18,24 @@ export type BoardViewQuery = Partial<
 	Record<(typeof filterKeys)[number], string>
 >;
 
-export function boardViewQuery(filter: BoardFilterState): BoardViewQuery {
+export function isBlockedFilterAllowed(
+	isLocalOnly: boolean,
+	workspaceId: unknown,
+): boolean {
+	return !isLocalOnly && !isLocalWorkspaceId(workspaceId);
+}
+
+export function resolveOnlyBlockedQuery(
+	query: LocationQuery | Record<string, unknown>,
+	allowBlocked: boolean,
+): boolean {
+	return allowBlocked && query.blocked === '1';
+}
+
+export function boardViewQuery(
+	filter: BoardFilterState,
+	options?: { allowBlocked?: boolean },
+): BoardViewQuery {
 	const query: BoardViewQuery = {};
 	if (filter.searchText) query.search = filter.searchText;
 	if (filter.selectedUser) query.user = String(filter.selectedUser);
@@ -27,7 +45,8 @@ export function boardViewQuery(filter: BoardFilterState): BoardViewQuery {
 	const priority = serializePriorityFilter(filter.selectedPriorities);
 	if (priority) query.priority = priority;
 	if (filter.prioritySort) query.priority_sort = '1';
-	if (filter.onlyBlocked) query.blocked = '1';
+	if (options?.allowBlocked !== false && filter.onlyBlocked)
+		query.blocked = '1';
 	return query;
 }
 

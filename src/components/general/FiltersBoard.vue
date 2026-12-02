@@ -469,7 +469,7 @@
 
 	import { useFeatureToggles } from '@/composable/useFeatureToggles';
 	import { useStore } from 'vuex';
-	import { isLocalWorkspaceId } from '@/local/classify';
+	import { isBlockedFilterAllowed } from '@/utils/boardViewQuery';
 
 	interface State {
 		selectedCategory: number;
@@ -564,17 +564,18 @@
 	});
 
 	// TM-1142: only blocked tasks; local workspaces have no blocked flag yet.
+	const showBlockedFilter = computed(() =>
+		isBlockedFilterAllowed(!!store.getters.isLocalOnly, props.workspaceId),
+	);
 	const onlyBlocked = computed({
 		get: () =>
+			showBlockedFilter.value &&
 			!!(store.state as unknown as { filter: { onlyBlocked?: boolean } }).filter
 				.onlyBlocked,
 		set: (value: boolean) => {
-			store.commit('updateOnlyBlocked', value);
+			store.commit('updateOnlyBlocked', showBlockedFilter.value && value);
 		},
 	});
-	const showBlockedFilter = computed(
-		() => !store.getters.isLocalOnly && !isLocalWorkspaceId(props.workspaceId),
-	);
 
 	const hasActiveFilters = computed(() => {
 		return !!(

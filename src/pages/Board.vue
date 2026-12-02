@@ -993,7 +993,12 @@
 		unpagedDropSave,
 	} from '@/utils/boardDropPlan';
 	import { isLocalWorkspaceId } from '@/local/classify';
-	import { boardViewQuery, withBoardView } from '@/utils/boardViewQuery';
+	import {
+		boardViewQuery,
+		isBlockedFilterAllowed,
+		resolveOnlyBlockedQuery,
+		withBoardView,
+	} from '@/utils/boardViewQuery';
 	import { boardTaskCounts } from '@/utils/boardSummary';
 	import {
 		columnWipLimit,
@@ -1222,6 +1227,19 @@
 				},
 				deep: true,
 			},
+			blockedFilterAllowed(allowed) {
+				if (!allowed && this.$store.state.filter.onlyBlocked) {
+					this.$store.commit('updateOnlyBlocked', false);
+				}
+				if (!allowed && this.$route.query.blocked !== undefined) {
+					this.syncBoardQuery();
+				}
+			},
+			'$store.getters.currentWorkspaceId'(next) {
+				if (isLocalWorkspaceId(next) && this.$store.state.filter.onlyBlocked) {
+					this.$store.commit('updateOnlyBlocked', false);
+				}
+			},
 			pluginBoardFilters(next) {
 				const valid = new Set(next.map((filter) => filter.key));
 				const kept = Object.fromEntries(
@@ -1299,11 +1317,30 @@
 					this.$route.params.workspace_code,
 				]);
 			},
+			blockedFilterAllowed() {
+				if (this.$store.getters.isLocalOnly) return false;
+				if (this.workspaceId) {
+					return isBlockedFilterAllowed(false, this.workspaceId);
+				}
+				if (!this.$route.params.workspace_code) {
+					return isBlockedFilterAllowed(
+						false,
+						this.$store.getters.currentWorkspaceId,
+					);
+				}
+				return true;
+			},
 			dropPlanState() {
 				return {
 					sorted: this.loadedSorted || this.prioritySortActive,
 					subset:
-						this.loadedSubset || isSubsetFiltered(this.$store.state.filter),
+						this.loadedSubset ||
+						isSubsetFiltered({
+							...this.$store.state.filter,
+							onlyBlocked:
+								this.blockedFilterAllowed &&
+								!!this.$store.state.filter.onlyBlocked,
+						}),
 					local:
 						!!this.$store.getters.isLocalOnly ||
 						isLocalWorkspaceId(this.workspaceId),
@@ -1569,7 +1606,7 @@
 				if (filter.selectedCategory)
 					params.project_category_id = filter.selectedCategory;
 				if (filter.selectedUser) params.assignee_id = filter.selectedUser;
-				if (filter.onlyBlocked) params.blocked = 1;
+				if (this.blockedFilterAllowed && filter.onlyBlocked) params.blocked = 1;
 				if (filter.selectedPersona === MY_PERSONAS_FILTER)
 					params.my_personas = 1;
 				else if (filter.selectedPersona)
@@ -1618,6 +1655,8 @@
 				column.unpagedRefresh = request;
 				const filter = {
 					...this.$store.state.filter,
+					onlyBlocked:
+						this.blockedFilterAllowed && !!this.$store.state.filter.onlyBlocked,
 					myUserId: this.$store.state.user?.id,
 				};
 				try {
@@ -2622,6 +2661,8 @@
 				const columns = this.columns;
 				const filter = {
 					...this.$store.state.filter,
+					onlyBlocked:
+						this.blockedFilterAllowed && !!this.$store.state.filter.onlyBlocked,
 					myUserId: this.$store.state.user?.id,
 				};
 				const keyset = !this.needsFullLoad && !this.$store.getters.isLocalOnly;
@@ -2688,12 +2729,23 @@
 				)
 					this.$store.commit('updateSelectedPriorities', priorities);
 				this.$store.commit('updatePrioritySort', query.priority_sort === '1');
-				this.$store.commit('updateOnlyBlocked', query.blocked === '1');
+				this.$store.commit(
+					'updateOnlyBlocked',
+					resolveOnlyBlockedQuery(query, this.blockedFilterAllowed),
+				);
+				if (
+					!this.blockedFilterAllowed &&
+					this.$route.query.blocked !== undefined
+				) {
+					this.syncBoardQuery();
+				}
 			},
 			syncBoardQuery() {
 				const query = withBoardView(
 					this.$route.query,
-					boardViewQuery(this.$store.state.filter),
+					boardViewQuery(this.$store.state.filter, {
+						allowBlocked: this.blockedFilterAllowed,
+					}),
 				);
 				if (JSON.stringify(query) !== JSON.stringify(this.$route.query)) {
 					void this.$router.replace({
@@ -2771,6 +2823,14 @@
 						return;
 					}
 					this.workspaceId = resolvedWorkspaceId;
+					if (!this.blockedFilterAllowed) {
+						if (this.$store.state.filter.onlyBlocked) {
+							this.$store.commit('updateOnlyBlocked', false);
+						}
+						if (this.$route.query.blocked !== undefined) {
+							this.syncBoardQuery();
+						}
+					}
 					if (this.workspaceId !== guessedWorkspaceId) {
 						[users, personas] = await Promise.all([
 							fetchMembers(this.workspaceId),
@@ -2977,7 +3037,12 @@
 				() => {
 					this.syncBoardQuery();
 					return this.dragSaveQueue.then(() => {
-						const filter = this.$store.state.filter;
+						const filter = {
+							...this.$store.state.filter,
+							onlyBlocked:
+								this.blockedFilterAllowed &&
+								!!this.$store.state.filter.onlyBlocked,
+						};
 						const snapshot = {
 							subset: isSubsetFiltered(filter),
 							sorted: !!filter.prioritySort,
