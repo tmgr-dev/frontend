@@ -27,6 +27,19 @@
 		"clearQuotes": "Очистить все цитаты",
 		"cancelReply": "Отменить ответ"
 	},
+	"inlineReply": {
+		"replyLabel": "Ответить",
+		"replyPill": "Ответить на выделенное",
+		"composeTitle": "Ответ на фрагмент",
+		"editTitle": "Изменить ответ",
+		"placeholder": "Комментарий… (Enter — добавить, ⌘↵ — отправить)",
+		"addToMessage": "Добавить к сообщению",
+		"addToMessageHint": "Добавить к сообщению (Enter)",
+		"sendNow": "Отправить ответ",
+		"sendNowHint": "Отправить сейчас (⌘↵)",
+		"save": "Сохранить",
+		"delete": "Удалить ответ"
+	},
 	"panel": {
 		"tabs": {
 			"artifacts": "Артефакты"
@@ -55,15 +68,19 @@
 		"summaryPlaceholder": "Что изменилось в этой версии",
 		"save": "Сохранить",
 		"saving": "Сохранение…",
+		"savedVersion": "Сохранено v{version}",
 		"cancel": "Отмена",
 		"conflict": "Артефакт был изменён в другом месте. Загрузите последнюю версию перед сохранением.",
 		"reloadLatest": "Загрузить последнюю",
+		"overwrite": "Перезаписать",
+		"tooLarge": "Размер превышает лимит 512 KiB.",
 		"viewingOlder": "Просмотр v{version} (актуальная — v{latest})",
 		"rollbackTo": "Откатить к v{version}",
 		"mode": {
 			"view": "Просмотр",
 			"diff": "Изменения",
-			"edit": "Редактировать"
+			"edit": "Редактировать",
+			"raw": "Markdown"
 		},
 		"action": {
 			"created": "Создан",

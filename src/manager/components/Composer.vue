@@ -13,6 +13,51 @@
 					<span class="mono">{{ hint.args }}</span>
 					<em>{{ hint.description }}</em>
 				</div>
+				<div v-if="pendingReplies.length > 0" class="reply-chips">
+					<div v-for="chip in pendingReplies" :key="chip.id" class="reply-chip">
+						<button
+							type="button"
+							class="reply-chip-main"
+							:title="chip.comment || chip.preview"
+							@click="openChipEdit(chip, $event)"
+						>
+							<span class="reply-chip-icon" aria-hidden="true">💬</span>
+							<span
+								v-if="chip.kind === 'artifact' && chip.artifactName"
+								class="reply-chip-badge"
+							>
+								<Icon name="file" />
+								<span>{{ chip.artifactName }}</span>
+								<span v-if="chip.artifactVersion"
+									>v{{ chip.artifactVersion }}</span
+								>
+							</span>
+							<span class="reply-chip-text">{{
+								chip.comment || chip.preview
+							}}</span>
+						</button>
+						<button
+							type="button"
+							class="reply-chip-remove"
+							:aria-label="$t('manager.inlineReply.delete')"
+							@click.stop="onRemoveChip(chip.id)"
+						>
+							<Icon name="x" />
+						</button>
+					</div>
+				</div>
+				<InlineReplyPopover
+					v-if="editingChip && editingRect"
+					mode="edit"
+					:anchor-rect="editingRect"
+					:excerpt="editingChip.excerpt"
+					:artifact-name="editingChip.artifactName"
+					:artifact-version="editingChip.artifactVersion"
+					:initial-comment="editingChip.comment"
+					@save="onSaveChipEdit"
+					@delete="onDeleteChipEdit"
+					@close="closeChipEdit"
+				/>
 				<div v-if="quotes.length > 0" class="qlist">
 					<div v-if="quotes.length > 1" class="qlist-head">
 						<button type="button" class="qclear" @click="$emit('clear-reply')">
@@ -113,19 +158,25 @@
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
 	import { clipboardFiles } from '../clipboard';
+	import type { PendingReply, SelectionRect } from '../pendingReplies';
 	import type { SelectedQuote } from '../quoteSelection';
 	import type { Attachment, ChatMessage, SlashCommand } from '../types';
 	import Icon from './Icon.vue';
+	import InlineReplyPopover from './InlineReplyPopover.vue';
 	import { authorLabel, truncate } from './viewHelpers';
 
 	export default defineComponent({
 		name: 'ManagerComposer',
-		components: { Icon },
+		components: { Icon, InlineReplyPopover },
 		props: {
 			modelValue: { type: String, default: '' },
 			placeholder: { type: String, default: '' },
 			replyTo: { type: Object as PropType<ChatMessage>, default: undefined },
 			quotes: { type: Array as PropType<SelectedQuote[]>, default: () => [] },
+			pendingReplies: {
+				type: Array as PropType<PendingReply[]>,
+				default: () => [],
+			},
 			attachments: { type: Array as PropType<Attachment[]>, default: () => [] },
 			previews: {
 				type: Object as PropType<Record<string, string>>,
@@ -139,12 +190,20 @@
 			'send',
 			'clear-reply',
 			'remove-quote',
+			'update-pending-reply',
+			'remove-pending-reply',
 			'remove-attachment',
 			'attach',
 			'drop',
 			'paste',
 			'keydown',
 		],
+		data() {
+			return {
+				editingChipId: '' as string,
+				editingRect: null as SelectionRect | null,
+			};
+		},
 		watch: {
 			modelValue(): void {
 				void this.$nextTick(() => {
@@ -152,12 +211,29 @@
 					if (el) this.fit(el);
 				});
 			},
+			pendingReplies(next: PendingReply[]): void {
+				if (
+					this.editingChipId &&
+					!next.some((item) => item.id === this.editingChipId)
+				) {
+					this.closeChipEdit();
+				}
+			},
 		},
 		computed: {
 			canSend(): boolean {
 				return (
 					!this.disabled &&
-					(this.modelValue.trim() !== '' || this.attachments.length > 0)
+					(this.modelValue.trim() !== '' ||
+						this.attachments.length > 0 ||
+						this.pendingReplies.length > 0)
+				);
+			},
+			editingChip(): PendingReply | null {
+				if (!this.editingChipId) return null;
+				return (
+					this.pendingReplies.find((item) => item.id === this.editingChipId) ??
+					null
 				);
 			},
 			replyWho(): string {
@@ -180,6 +256,46 @@
 					quote.source.user_turn,
 					quote.source.room.kind,
 				);
+			},
+			openChipEdit(chip: PendingReply, e: MouseEvent): void {
+				if (this.editingChipId === chip.id) {
+					this.closeChipEdit();
+					return;
+				}
+				const target = e.currentTarget as HTMLElement | null;
+				const rect = target?.getBoundingClientRect();
+				if (!rect) return;
+				this.editingChipId = chip.id;
+				this.editingRect = {
+					top: rect.top,
+					left: rect.left,
+					bottom: rect.bottom,
+					right: rect.right,
+					width: rect.width,
+					height: rect.height,
+				};
+			},
+			closeChipEdit(): void {
+				this.editingChipId = '';
+				this.editingRect = null;
+			},
+			onSaveChipEdit(comment: string): void {
+				if (!this.editingChipId) return;
+				this.$emit('update-pending-reply', {
+					id: this.editingChipId,
+					comment,
+				});
+				this.closeChipEdit();
+			},
+			onDeleteChipEdit(): void {
+				if (!this.editingChipId) return;
+				const id = this.editingChipId;
+				this.closeChipEdit();
+				this.$emit('remove-pending-reply', id);
+			},
+			onRemoveChip(id: string): void {
+				if (this.editingChipId === id) this.closeChipEdit();
+				this.$emit('remove-pending-reply', id);
 			},
 			focus(): void {
 				(this.$refs.input as HTMLTextAreaElement | undefined)?.focus();

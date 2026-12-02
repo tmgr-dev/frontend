@@ -85,6 +85,16 @@
 		>
 			<span aria-hidden="true">↓</span> {{ newBelow }}
 		</button>
+		<InlineReplyPopover
+			v-if="selected && selectionRect && replyPopoverMode"
+			:mode="replyPopoverMode"
+			:anchor-rect="selectionRect"
+			:excerpt="selected.text"
+			@open-compose="replyPopoverMode = 'compose'"
+			@add="onAddPendingReply"
+			@send="onSendImmediateReply"
+			@close="clearReplyPopover"
+		/>
 	</div>
 </template>
 
@@ -93,6 +103,15 @@
 	import type { Delivery } from '../delivery';
 	import { latestMentions, mentionRole } from '../mentions';
 	import { buildRows, type MessageRow } from '../messageRows';
+	import {
+		findReplyHighlightRanges,
+		rangeTextOffsets,
+		REPLY_HIGHLIGHT_NAME,
+		syncCustomHighlight,
+		type NewPendingReply,
+		type PendingReply,
+		type SelectionRect,
+	} from '../pendingReplies';
 	import {
 		readMessageSelection,
 		type MessageSelection,
@@ -112,6 +131,9 @@
 		ToolCall,
 	} from '../types';
 	import Icon from './Icon.vue';
+	import InlineReplyPopover, {
+		type InlineReplyMode,
+	} from './InlineReplyPopover.vue';
 	import MentionReply from './MentionReply.vue';
 	import MessageBubble from './MessageBubble.vue';
 	import ToolCallList from './ToolCallList.vue';
@@ -123,7 +145,13 @@
 
 	export default defineComponent({
 		name: 'ManagerMessageList',
-		components: { Icon, MentionReply, MessageBubble, ToolCallList },
+		components: {
+			Icon,
+			InlineReplyPopover,
+			MentionReply,
+			MessageBubble,
+			ToolCallList,
+		},
 		props: {
 			messages: { type: Array as PropType<ChatMessage[]>, required: true },
 			bodyHtml: {
@@ -177,12 +205,18 @@
 				type: Function as PropType<() => Promise<boolean | null>>,
 				default: undefined,
 			},
+			pendingReplies: {
+				type: Array as PropType<PendingReply[]>,
+				default: () => [],
+			},
 		},
 		emits: [
 			'reply',
 			'copy',
 			'expand',
 			'quote-selection',
+			'add-pending-reply',
+			'send-immediate-reply',
 			'cancel-queued',
 			'retry',
 			'open-room',
@@ -205,17 +239,34 @@
 				views: new Map<string, { scrollTop: number; pinned: boolean }>(),
 				observer: null as ResizeObserver | null,
 				selected: null as MessageSelection | null,
+				selectionRect: null as SelectionRect | null,
+				selectionOffsets: null as {
+					startOffset: number;
+					endOffset: number;
+				} | null,
+				replyPopoverMode: null as InlineReplyMode | null,
 				selecting: false,
 			};
 		},
 		watch: {
 			messages() {
 				this.sync();
+				void this.$nextTick(() => this.syncHighlights());
+			},
+			bodyHtml() {
+				void this.$nextTick(() => this.syncHighlights());
+			},
+			pendingReplies: {
+				handler() {
+					void this.$nextTick(() => this.syncHighlights());
+				},
+				deep: true,
 			},
 			roomKey() {
 				this.endPointerSelect();
-				this.selected = null;
+				this.clearReplyPopover();
 				this.sync();
+				void this.$nextTick(() => this.syncHighlights());
 			},
 		},
 		mounted() {
@@ -227,31 +278,131 @@
 				this.observer.observe(this.$refs.inner as Element);
 			}
 			this.sync();
+			void this.$nextTick(() => this.syncHighlights());
 		},
 		beforeUnmount() {
 			this.endPointerSelect();
 			document.removeEventListener('selectionchange', this.onSelectionChange);
 			this.observer?.disconnect();
 			clearTimeout(this.jumpTimer);
+			syncCustomHighlight(`${REPLY_HIGHLIGHT_NAME}-msg`, []);
 		},
 		methods: {
 			setSelected(next: MessageSelection | null) {
+				if (!next) {
+					if (this.replyPopoverMode === 'compose') return;
+					this.selected = null;
+					this.selectionRect = null;
+					this.selectionOffsets = null;
+					this.replyPopoverMode = null;
+					return;
+				}
+				const sel = window.getSelection();
+				if (sel && sel.rangeCount === 1 && !sel.isCollapsed) {
+					const range = sel.getRangeAt(0);
+					const rect =
+						typeof range.getBoundingClientRect === 'function'
+							? range.getBoundingClientRect()
+							: null;
+					if (rect && (rect.width > 0 || rect.height > 0)) {
+						this.selectionRect = {
+							top: rect.top,
+							left: rect.left,
+							bottom: rect.bottom,
+							right: rect.right,
+							width: rect.width,
+							height: rect.height,
+						};
+					}
+					const msgEl = (this.$el as HTMLElement).querySelector<HTMLElement>(
+						`[data-mid="${next.messageId}"] .txt`,
+					);
+					this.selectionOffsets = msgEl ? rangeTextOffsets(msgEl, range) : null;
+				}
 				const cur = this.selected;
 				if (
-					cur === next ||
-					(cur &&
-						next &&
-						cur.messageId === next.messageId &&
-						cur.roomKey === next.roomKey &&
-						cur.text === next.text)
-				)
+					cur &&
+					cur.messageId === next.messageId &&
+					cur.roomKey === next.roomKey &&
+					cur.text === next.text
+				) {
+					if (!this.replyPopoverMode && this.selectionRect) {
+						this.replyPopoverMode = 'pill';
+					}
 					return;
+				}
 				this.selected = next;
+				this.replyPopoverMode = this.selectionRect ? 'pill' : null;
+			},
+			clearReplyPopover() {
+				this.selected = null;
+				this.selectionRect = null;
+				this.selectionOffsets = null;
+				this.replyPopoverMode = null;
+				window.getSelection()?.removeAllRanges();
+			},
+			buildReplyPayload(comment: string): NewPendingReply | null {
+				if (!this.selected) return null;
+				const source = this.messages.find(
+					(m) => m.id === this.selected?.messageId,
+				);
+				return {
+					kind: 'message',
+					roomKey: this.roomKey,
+					messageId: this.selected.messageId,
+					source,
+					excerpt: this.selected.text,
+					comment,
+					...(this.selectionOffsets ?? {}),
+				};
+			},
+			onAddPendingReply(comment: string) {
+				const payload = this.buildReplyPayload(comment);
+				if (payload) this.$emit('add-pending-reply', payload);
+				this.clearReplyPopover();
+			},
+			onSendImmediateReply(comment: string) {
+				const payload = this.buildReplyPayload(comment);
+				if (payload) this.$emit('send-immediate-reply', payload);
+				this.clearReplyPopover();
+			},
+			syncHighlights() {
+				const root = this.$el as HTMLElement | undefined;
+				if (!root) return;
+				const msgReplies = this.pendingReplies.filter(
+					(r) =>
+						r.kind === 'message' && r.roomKey === this.roomKey && r.messageId,
+				);
+				if (msgReplies.length === 0) {
+					syncCustomHighlight(`${REPLY_HIGHLIGHT_NAME}-msg`, []);
+					return;
+				}
+				const byMsg = new Map<string, PendingReply[]>();
+				for (const item of msgReplies) {
+					const list = byMsg.get(item.messageId!) ?? [];
+					list.push(item);
+					byMsg.set(item.messageId!, list);
+				}
+				const ranges: Range[] = [];
+				for (const [mid, items] of byMsg.entries()) {
+					const txtEl = root.querySelector<HTMLElement>(
+						`[data-mid="${mid}"] .txt`,
+					);
+					if (!txtEl) continue;
+					ranges.push(...findReplyHighlightRanges(txtEl, items));
+				}
+				syncCustomHighlight(`${REPLY_HIGHLIGHT_NAME}-msg`, ranges);
 			},
 			onPointerDown(event: PointerEvent) {
 				if (event.button !== 0) return;
 				const target = event.target instanceof Element ? event.target : null;
-				if (target?.closest('.selection-action')) return;
+				if (
+					target?.closest(
+						'.selection-action, .reply-float-pill, .reply-inline-popover',
+					)
+				) {
+					return;
+				}
 				this.selecting = true;
 				window.addEventListener('pointerup', this.onWindowPointerEnd);
 				window.addEventListener('pointercancel', this.onWindowPointerEnd);
@@ -264,7 +415,13 @@
 			onWindowPointerEnd(event: Event) {
 				this.endPointerSelect();
 				const target = event.target instanceof Element ? event.target : null;
-				if (target?.closest('.selection-action')) return;
+				if (
+					target?.closest(
+						'.selection-action, .reply-float-pill, .reply-inline-popover',
+					)
+				) {
+					return;
+				}
 				const selection = window.getSelection();
 				const next = readMessageSelection(
 					this.$el as HTMLElement,

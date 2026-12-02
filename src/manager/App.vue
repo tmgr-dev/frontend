@@ -191,6 +191,9 @@
 					@copy="copy"
 					@expand="openReader"
 					@quote-selection="store.quoteSelection"
+					@add-pending-reply="store.addPendingReply"
+					@send-immediate-reply="onSendImmediateReply"
+					:pending-replies="activePendingReplies"
 					:room-key="store.activeKey ?? ''"
 					:shown-rooms="store.shownRooms"
 					:load-older="store.loadOlder"
@@ -287,6 +290,7 @@
 					v-model="store.draft.text"
 					:reply-to="store.replyTo ?? undefined"
 					:quotes="store.selectedQuotes"
+					:pending-replies="activePendingReplies"
 					:attachments="store.draft.attachments"
 					:previews="store.attachmentPreviews"
 					:placeholder="placeholder"
@@ -295,6 +299,8 @@
 					@send="store.send"
 					@clear-reply="store.setReply(null)"
 					@remove-quote="store.removeQuote"
+					@update-pending-reply="onUpdatePendingReply"
+					@remove-pending-reply="store.removePendingReply"
 					@remove-attachment="store.removeAttachment"
 					@attach="pick"
 					@drop="addFiles"
@@ -352,6 +358,7 @@
 			:artifact-view-mode="inlineArtifact.viewMode"
 			:artifact-refresh-token="inlineArtifactRefreshToken"
 			:artifact-busy="inlineArtifactBusy"
+			:pending-replies="activePendingReplies"
 			@tab="onSelectTab"
 			@select="store.selectFromHierarchy"
 			@devices="trust.openPanel()"
@@ -362,6 +369,8 @@
 			@refresh-artifacts="loadArtifacts"
 			@artifact-saved="onArtifactSaved"
 			@artifact-quote="onArtifactQuote"
+			@add-pending-reply="store.addPendingReply"
+			@send-immediate-reply="onSendImmediateReply"
 			@artifact-state="onArtifactState"
 			@artifact-busy="inlineArtifactBusy = $event"
 			@copy="copy"
@@ -534,9 +543,13 @@
 			:initial-draft-content="artifactDialog.draftContent"
 			:initial-draft-summary="artifactDialog.draftSummary"
 			:create="artifactDialog.create"
+			:refresh-token="inlineArtifactRefreshToken"
+			:pending-replies="activePendingReplies"
 			@close="closeArtifactDialog"
 			@saved="onArtifactSaved"
 			@quote="onArtifactQuote"
+			@add-pending-reply="store.addPendingReply"
+			@send-immediate-reply="onSendImmediateReply"
 			@copy="copy"
 		/>
 	</div>
@@ -674,6 +687,11 @@
 			};
 		},
 		computed: {
+			activePendingReplies() {
+				const key = this.store.activeKey;
+				if (!key) return [];
+				return this.store.pendingReplies.filter((r) => r.roomKey === key);
+			},
 			historyResetAt(): number {
 				return unseenResetAt(this.trust.trust?.alerts ?? [], this.resetSeen);
 			},
@@ -883,13 +901,17 @@
 						.filter((a): a is import('./types').ArtifactCard => !!a);
 					if (addedArtifacts.length > 0) {
 						void this.loadArtifacts();
-						if (
+						const matchesInline =
 							this.inlineArtifact.viewMode === 'viewer' &&
-							this.inlineArtifact.mode !== 'edit' &&
 							this.inlineArtifact.version === undefined &&
 							this.inlineArtifact.name &&
-							addedArtifacts.some((a) => a.name === this.inlineArtifact.name)
-						) {
+							addedArtifacts.some((a) => a.name === this.inlineArtifact.name);
+						const matchesDialog =
+							this.artifactDialog &&
+							!this.artifactDialog.create &&
+							this.artifactDialog.version === undefined &&
+							addedArtifacts.some((a) => a.name === this.artifactDialog?.name);
+						if (matchesInline || matchesDialog) {
 							this.inlineArtifactRefreshToken += 1;
 						}
 					}
@@ -1488,6 +1510,14 @@
 					cur === '' || cur.endsWith('\n') || cur.endsWith(' ') ? '' : '\n';
 				this.store.draft.text = cur + sep + text;
 				this.artifactDialog = null;
+			},
+			onUpdatePendingReply(payload: { id: string; comment: string }) {
+				this.store.updatePendingReply(payload.id, payload.comment);
+			},
+			onSendImmediateReply(
+				payload: import('./pendingReplies').NewPendingReply,
+			) {
+				void this.store.sendImmediateReply(payload);
 			},
 			pick() {
 				(this.$refs.file as HTMLInputElement).click();
