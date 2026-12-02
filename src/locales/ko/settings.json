@@ -41,7 +41,8 @@
 			"experimental": "실험 기능",
 			"about": "정보",
 			"slack": "Slack",
-			"github-pr-watcher": "GitHub PR Watcher"
+			"github-pr-watcher": "GitHub PR Watcher",
+			"telegram-groups": "Telegram groups"
 		}
 	},
 	"alerts": {
@@ -309,6 +310,87 @@
 			"loadFailed": "Failed to load PR Watcher settings.",
 			"saveFailed": "Failed to save PR Watcher settings.",
 			"pollFailed": "Failed to run PR Watcher poll (cooldown or server error)."
+		}
+	},
+	"telegramGroups": {
+		"title": "Telegram groups",
+		"subtitle": "Link a team group to this workspace: /task in the group then creates tasks here.",
+		"loading": "Loading…",
+		"loadFailed": "Couldn't load the linked groups. Try again.",
+		"askAdmin": "Only a workspace owner or admin can link Telegram groups.",
+		"link": {
+			"title": "Link a group",
+			"description": "Create a one-time code, then add it to the group. You must be an administrator of the group, and your Telegram account must be connected to tmgr.",
+			"create": "Create a link code",
+			"stepOpen": "Open this link, pick the group, and Telegram adds the bot with the code:",
+			"openTelegram": "Open in Telegram",
+			"stepCommand": "Or, in a group where the bot already is, send:",
+			"copy": "Copy",
+			"copied": "Copied",
+			"expires": "The code works once, until {time}.",
+			"adminOnly": "Only you can use it.",
+			"done": "Done, refresh the list",
+			"failed": "Couldn't create a link code. Try again."
+		},
+		"chats": {
+			"title": "Linked groups",
+			"empty": "No group is linked to this workspace yet.",
+			"untitled": "Untitled group",
+			"active": "Linked",
+			"inactive": "Inactive",
+			"inactiveHint": "The bot was removed from this group. Add it back and link the group again.",
+			"topics": "Topics:",
+			"topicHint": "To let a forum topic receive the task feed, send /topic to the bot inside that topic.",
+			"unlink": "Unlink",
+			"unlinkTitle": "Unlink this group?",
+			"unlinkBody": "/task in the group will stop creating tasks here. Messages already in Telegram stay.",
+			"unlinkFailed": "Couldn't unlink the group. Try again."
+		},
+		"feed": {
+			"title": "Task feed",
+			"open": "Feed",
+			"hide": "Hide feed settings",
+			"on": "The feed is on: subscribed tasks are posted into this group.",
+			"off": "The feed is off. Nothing is posted into this group.",
+			"turnOn": "Turn on the feed",
+			"turnOff": "Turn off the feed",
+			"consentTitle": "Post tasks into this group?",
+			"consentBody": "Everyone in the group will see the titles of subscribed tasks and their comments (private comments never), whether they are workspace members or not. Your name is recorded as the admin who allowed it. Linking the group again turns the feed off.",
+			"consentConfirm": "Turn on",
+			"moduleOff": "Turn on the Telegram bot in Settings → Modules first.",
+			"updateFailed": "Couldn't change the feed. Try again.",
+			"language": "Feed language",
+			"languages": {
+				"en": "English",
+				"ru": "Русский"
+			},
+			"rules": "What to post",
+			"noRules": "No rules yet: the feed posts nothing until you add one.",
+			"group": "The group itself",
+			"topic": "Topic: {name}",
+			"allProjects": "All projects",
+			"anyPriority": "Any priority",
+			"minPriority": "{priority} and above",
+			"priorities": {
+				"low": "Low",
+				"medium": "Medium",
+				"high": "High",
+				"urgent": "Urgent"
+			},
+			"events": {
+				"task_created": "Task created",
+				"task_status_changed": "Status changed",
+				"task_assigned": "Assigned",
+				"comment_created": "Comment"
+			},
+			"statuses": "Post status changes only into:",
+			"statusesHint": "None checked: any status.",
+			"onlyInto": "only into {statuses}",
+			"add": "Add rule",
+			"delete": "Remove",
+			"loadFailed": "Couldn't load the feed rules. Try again.",
+			"addFailed": "Couldn't add the rule. Check the fields and try again.",
+			"deleteFailed": "Couldn't remove the rule. Try again."
 		}
 	}
 }

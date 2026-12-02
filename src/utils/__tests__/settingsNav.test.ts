@@ -45,6 +45,7 @@ describe('settingsNavGroups', () => {
 				'Personas',
 				'Slack',
 				'GitHub PR Watcher',
+				'Telegram groups',
 			],
 			Agents: ['Agent work', 'Agent alerts', 'Plugins'],
 			App: ['Theme', 'Desktop', 'Local data', 'Experimental', 'About'],
@@ -98,6 +99,21 @@ describe('settingsNavGroups', () => {
 			keys({ ...ALL_ON, isFeatureEnabled: (k) => k !== 'slack' }),
 		).not.toContain('slack');
 		expect(item('slack').path).toBe('/settings/integrations/slack');
+	});
+
+	it('Telegram groups follow the telegram module and need a cloud account (TM-1133)', () => {
+		expect(
+			keys({ ...ALL_OFF, isFeatureEnabled: (k) => k === 'telegram' }),
+		).toContain('telegram-groups');
+		expect(
+			keys({ ...ALL_ON, isFeatureEnabled: (k) => k !== 'telegram' }),
+		).not.toContain('telegram-groups');
+		expect(keys({ ...ALL_ON, isLocalOnly: true })).not.toContain(
+			'telegram-groups',
+		);
+		expect(item('telegram-groups').path).toBe(
+			'/settings/integrations/telegram',
+		);
 	});
 
 	it('Agent alerts needs the alerts module and a cloud account', () => {

@@ -104,6 +104,7 @@
 		"subcategories": "子分类",
 		"categoryChildren": "子分类",
 		"slack": "Slack",
-		"githubPrWatcher": "GitHub PR Watcher"
+		"githubPrWatcher": "GitHub PR Watcher",
+		"telegramGroups": "Telegram groups"
 	}
 }

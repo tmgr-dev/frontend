@@ -638,6 +638,22 @@ const routes = [
 		name: 'GithubPrWatcherSettings',
 	},
 	{
+		path: '/settings/integrations/telegram',
+		component: gatedPage(
+			'telegram',
+			'Telegram',
+			() => import('@/pages/Settings/TelegramGroupsPage.vue'),
+		),
+		meta: {
+			title: 'nav.routes.telegramGroups',
+			transitionName: 'fade-fast',
+			navbarHidden: true,
+			settingsLayout: true,
+			returnAfterLogin: true,
+		},
+		name: 'TelegramGroupsSettings',
+	},
+	{
 		path: '/settings/agent-notifications',
 		component: gatedPage(
 			'alerts',

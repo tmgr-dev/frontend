@@ -59,6 +59,7 @@ const GROUPS: { key: string; items: NavItemDef[] }[] = [
 				'/settings/integrations/github-pr-watcher',
 				'github-pr-watcher',
 			),
+			page('telegram-groups', '/settings/integrations/telegram', 'telegram'),
 		],
 	},
 	{
@@ -87,6 +88,7 @@ const VISIBLE: Record<string, (f: SettingsNavFlags) => boolean> = {
 	personas: (f) => f.isFeatureEnabled('personas'),
 	slack: (f) => f.isFeatureEnabled('slack'),
 	'github-pr-watcher': (f) => !f.isLocalOnly && f.isFeatureEnabled('github'),
+	'telegram-groups': (f) => !f.isLocalOnly && f.isFeatureEnabled('telegram'),
 	'agent-work': (f) => !f.isLocalOnly,
 	'agent-notifications': (f) => !f.isLocalOnly && f.isFeatureEnabled('alerts'),
 	plugins: (f) => f.isDesktop,
