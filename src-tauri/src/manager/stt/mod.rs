@@ -1,0 +1,329 @@
+pub mod cloud;
+pub mod pack;
+
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", all(target_os = "windows", target_arch = "x86_64"))), path = "engine_stub.rs")]
+pub mod engine;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use base64::Engine as _;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+
+use super::LABEL;
+use cloud::{SttSettingsInput, SttSettingsView};
+use engine::LangMode;
+use pack::ModelId;
+
+const PROGRESS_EVENT: &str = "manager://stt-progress";
+const MIN_SAMPLE_RATE: u32 = 8_000;
+const MAX_SAMPLE_RATE: u32 = 48_000;
+const MAX_AUDIO_SECONDS: u32 = 60;
+const MAX_AUDIO_SAMPLES: usize = (16_000 * MAX_AUDIO_SECONDS) as usize;
+const MAX_PCM_BYTES: usize = MAX_AUDIO_SAMPLES * 2;
+const MAX_PCM_B64_LEN: usize = MAX_PCM_BYTES.div_ceil(3) * 4 + 16;
+
+#[derive(Default)]
+pub struct SttState {
+  active_engine: Mutex<Option<(ModelId, LangMode, Arc<engine::Engine>)>>,
+  model_lifecycle: Mutex<()>,
+  install: Mutex<Option<(ModelId, Arc<AtomicBool>)>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelStatus {
+  pub model: &'static str,
+  pub label: &'static str,
+  pub supported: bool,
+  pub installed: bool,
+  pub installing: bool,
+  pub size_bytes: u64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Progress {
+  model: &'static str,
+  received: u64,
+  total: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscribeResult {
+  pub text: String,
+  pub engine: String,
+  pub duration_ms: u64,
+}
+
+fn dir_of<R: Runtime>(app: &AppHandle<R>, model: ModelId) -> Result<PathBuf, String> {
+  app.path().app_data_dir().map(|d| pack::pack_dir(&d, model)).map_err(|e| e.to_string())
+}
+
+fn decode_pcm16_b64(b64: &str, sample_rate: u32) -> Result<Vec<i16>, String> {
+  if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate) {
+    return Err(format!("unsupported sample rate: {sample_rate} Hz"));
+  }
+  if b64.len() > MAX_PCM_B64_LEN {
+    return Err("audio segment exceeds maximum allowed duration".to_owned());
+  }
+  let raw = base64::engine::general_purpose::STANDARD
+    .decode(b64.trim())
+    .map_err(|e| format!("invalid audio payload: {e}"))?;
+  if raw.is_empty() || raw.len() % 2 != 0 {
+    return Err("audio payload must contain 16-bit PCM samples".to_owned());
+  }
+  let max_samples = (sample_rate as usize)
+    .saturating_mul(MAX_AUDIO_SECONDS as usize)
+    .min(MAX_AUDIO_SAMPLES);
+  let samples: Vec<i16> = raw.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c)).collect();
+  if samples.len() > max_samples {
+    return Err("audio segment exceeds maximum allowed duration".to_owned());
+  }
+  Ok(samples)
+}
+
+fn pcm16_to_f32(samples: &[i16]) -> Vec<f32> {
+  samples.iter().map(|&s| f32::from(s) / 32768.0).collect()
+}
+
+fn engine_of<R: Runtime>(app: &AppHandle<R>, model: ModelId, lang: LangMode) -> Result<Arc<engine::Engine>, String> {
+  let state = app.state::<SttState>();
+  {
+    let guard = state.active_engine.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((m, l, eng)) = guard.as_ref() {
+      if *m == model && *l == lang {
+        return Ok(eng.clone());
+      }
+    }
+  }
+  let _lifecycle = state.model_lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+  {
+    let guard = state.active_engine.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((m, l, eng)) = guard.as_ref() {
+      if *m == model && *l == lang {
+        return Ok(eng.clone());
+      }
+    }
+  }
+  let dir = dir_of(app, model)?;
+  if !pack::is_installed(&dir, pack::spec(model).files) {
+    return Err(format!("{} is not installed", model.label()));
+  }
+  let loaded = Arc::new(engine::Engine::load(&dir, model, lang)?);
+  let mut guard = state.active_engine.lock().unwrap_or_else(|e| e.into_inner());
+  *guard = Some((model, lang, loaded.clone()));
+  Ok(loaded)
+}
+
+#[tauri::command]
+pub async fn manager_stt_models<R: Runtime>(app: AppHandle<R>) -> Result<Vec<ModelStatus>, String> {
+  let installing_model = app
+    .state::<SttState>()
+    .install
+    .lock()
+    .unwrap_or_else(|e| e.into_inner())
+    .as_ref()
+    .map(|(m, _)| *m);
+  let mut out = Vec::with_capacity(ModelId::ALL.len());
+  for model in ModelId::ALL {
+    let spec = pack::spec(model);
+    let dir = dir_of(&app, model)?;
+    out.push(ModelStatus {
+      model: model.code(),
+      label: model.label(),
+      supported: engine::SUPPORTED,
+      installed: engine::SUPPORTED && pack::is_installed(&dir, spec.files),
+      installing: installing_model == Some(model),
+      size_bytes: pack::total_size(spec.files),
+    });
+  }
+  Ok(out)
+}
+
+#[tauri::command]
+pub async fn manager_stt_install<R: Runtime>(app: AppHandle<R>, model: Option<String>) -> Result<(), String> {
+  let model = ModelId::parse(model.as_deref())?;
+  if !engine::SUPPORTED {
+    return Err("local speech recognition is not available on this platform".to_owned());
+  }
+  let spec = pack::spec(model);
+  let dir = dir_of(&app, model)?;
+  let cancel = Arc::new(AtomicBool::new(false));
+  {
+    let state = app.state::<SttState>();
+    let mut slot = state.install.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_some() {
+      return Err("a speech model is already being downloaded".to_owned());
+    }
+    *slot = Some((model, cancel.clone()));
+  }
+  let last_percent = AtomicU64::new(u64::MAX);
+  let emitter = app.clone();
+  let result = pack::install(&dir, spec.base_url, spec.files, &cancel, &move |received, total| {
+    let percent = (received * 100).checked_div(total).unwrap_or(0);
+    if last_percent.swap(percent, Ordering::Relaxed) != percent {
+      let _ = emitter.emit_to(
+        LABEL,
+        PROGRESS_EVENT,
+        Progress { model: model.code(), received, total },
+      );
+    }
+  })
+  .await;
+  {
+    let state = app.state::<SttState>();
+    let mut slot = state.install.lock().unwrap_or_else(|e| e.into_inner());
+    *slot = None;
+  }
+  result
+}
+
+#[tauri::command]
+pub fn manager_stt_cancel_install<R: Runtime>(app: AppHandle<R>, model: Option<String>) {
+  let Ok(model) = ModelId::parse(model.as_deref()) else { return };
+  let state = app.state::<SttState>();
+  let slot = state.install.lock().unwrap_or_else(|e| e.into_inner());
+  if let Some((installing, cancel)) = slot.as_ref() {
+    if *installing == model {
+      cancel.store(true, Ordering::SeqCst);
+    }
+  }
+}
+
+#[tauri::command]
+pub async fn manager_stt_remove<R: Runtime>(app: AppHandle<R>, model: Option<String>) -> Result<(), String> {
+  let model = ModelId::parse(model.as_deref())?;
+  let dir = dir_of(&app, model)?;
+  tauri::async_runtime::spawn_blocking(move || {
+    let state = app.state::<SttState>();
+    let _lifecycle = state.model_lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+    if state.install.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+      return Err("a speech model is currently being downloaded".to_owned());
+    }
+    {
+      let mut guard = state.active_engine.lock().unwrap_or_else(|e| e.into_inner());
+      if guard.as_ref().is_some_and(|(m, _, _)| *m == model) {
+        *guard = None;
+      }
+    }
+    pack::remove(&dir)
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn manager_stt_settings_get<R: Runtime>(app: AppHandle<R>) -> Result<SttSettingsView, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let settings = cloud::load_settings(&app)?;
+    let has_api_key = if settings.cloud.base_url.is_empty() {
+      false
+    } else {
+      cloud::get_api_key_for_base(&settings.cloud.base_url).ok().flatten().is_some()
+    };
+    Ok(SttSettingsView { settings, has_api_key })
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn manager_stt_settings_set<R: Runtime>(app: AppHandle<R>, input: SttSettingsInput) -> Result<SttSettingsView, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let validated = cloud::validate(&input.settings)?;
+    if let Some(key) = input.api_key {
+      if !validated.cloud.base_url.is_empty() {
+        cloud::set_api_key_for_base(&validated.cloud.base_url, &key)?;
+      }
+    }
+    cloud::save_settings(&app, &validated)?;
+    let has_api_key = if validated.cloud.base_url.is_empty() {
+      false
+    } else {
+      cloud::get_api_key_for_base(&validated.cloud.base_url).ok().flatten().is_some()
+    };
+    Ok(SttSettingsView { settings: validated, has_api_key })
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn manager_stt_transcribe<R: Runtime>(
+  app: AppHandle<R>,
+  audio_pcm_b64: String,
+  sample_rate: u32,
+  language: Option<String>,
+) -> Result<TranscribeResult, String> {
+  let started = Instant::now();
+  let samples_i16 = decode_pcm16_b64(&audio_pcm_b64, sample_rate)?;
+  let settings = tauri::async_runtime::spawn_blocking({
+    let app = app.clone();
+    move || cloud::load_settings(&app)
+  })
+  .await
+  .map_err(|e| e.to_string())??;
+  let lang = LangMode::parse(language.as_deref().or(Some(&settings.language)))?;
+  if settings.engine == "cloud" {
+    let base_url = settings.cloud.base_url.clone();
+    let api_key = tauri::async_runtime::spawn_blocking(move || cloud::get_api_key_for_base(&base_url))
+      .await
+      .map_err(|e| e.to_string())??;
+    let text = cloud::transcribe_cloud(&settings.cloud, api_key, sample_rate, &samples_i16, lang).await?;
+    return Ok(TranscribeResult {
+      text,
+      engine: "cloud".to_owned(),
+      duration_ms: started.elapsed().as_millis() as u64,
+    });
+  }
+  let model = ModelId::parse(Some(&settings.local_model))?;
+  let text = tauri::async_runtime::spawn_blocking(move || {
+    let eng = engine_of(&app, model, lang)?;
+    let samples_f32 = pcm16_to_f32(&samples_i16);
+    eng.transcribe(sample_rate as i32, &samples_f32)
+  })
+  .await
+  .map_err(|e| e.to_string())??;
+  Ok(TranscribeResult {
+    text,
+    engine: format!("local:{}", model.code()),
+    duration_ms: started.elapsed().as_millis() as u64,
+  })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn every_stt_command_is_granted_only_to_the_manager_window() {
+    let build = include_str!("../../../build.rs");
+    let capability = include_str!("../../../capabilities/manager.json");
+    let commands: Vec<&str> = build
+      .lines()
+      .filter_map(|l| l.trim().strip_prefix('"'))
+      .filter_map(|l| l.strip_suffix("\","))
+      .filter(|c| c.starts_with("manager_stt_"))
+      .collect();
+    assert!(commands.len() >= 7, "{commands:?}");
+    for command in commands {
+      let permission = format!("\"allow-{}\"", command.replace('_', "-"));
+      assert!(capability.contains(&permission), "{permission} missing in manager.json");
+    }
+  }
+
+  #[test]
+  fn decode_pcm16_enforces_rate_and_duration_bounds() {
+    assert!(decode_pcm16_b64("AAAA", 4000).is_err());
+    assert!(decode_pcm16_b64("AAAA", 96000).is_err());
+    assert!(decode_pcm16_b64("", 16000).is_err());
+    let valid = base64::engine::general_purpose::STANDARD.encode([0u8, 0u8, 0x00, 0x40]);
+    let samples = decode_pcm16_b64(&valid, 16000).unwrap();
+    assert_eq!(samples, vec![0i16, 16384i16]);
+  }
+}

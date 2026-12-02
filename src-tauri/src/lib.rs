@@ -228,6 +228,7 @@ pub fn run() {
     .plugin(tauri_plugin_deep_link::init())
     .plugin(tauri_plugin_clipboard_manager::init())
     .manage(manager::tts::TtsState::default())
+    .manage(manager::stt::SttState::default())
     .manage(tray::TrayStore::default())
     .manage(tray::DndStore::default())
     .manage(tray::HotkeyStore::default())
@@ -490,6 +491,13 @@ pub fn run() {
       manager::tts::external::tts_external_synthesize,
       manager::tts::external::tts_external_test,
       manager::tts::external::tts_external_health,
+      manager::stt::manager_stt_models,
+      manager::stt::manager_stt_install,
+      manager::stt::manager_stt_cancel_install,
+      manager::stt::manager_stt_remove,
+      manager::stt::manager_stt_settings_get,
+      manager::stt::manager_stt_settings_set,
+      manager::stt::manager_stt_transcribe,
       manager::manager_stop,
       manager::manager_remove,
       manager::manager_spawn_profiles,

@@ -1,0 +1,253 @@
+<template>
+	<div
+		class="talk-hud"
+		:class="[
+			`talk-badge-${badge}`,
+			{ 'talk-speaking': speaking, 'talk-paused': muted || pausedByTts },
+		]"
+		role="region"
+		:aria-label="$t('manager.talk.hudTitle')"
+	>
+		<div class="talk-hud-row">
+			<div class="talk-hud-left">
+				<span class="talk-hud-label">
+					<span class="talk-dot" aria-hidden="true"></span>
+					<b>{{ $t('manager.talk.hudTitle') }}</b>
+				</span>
+				<span class="talk-target" :title="targetLabel">
+					&rarr; {{ targetLabel }}
+				</span>
+				<span :class="['talk-mode-badge', `is-${badge}`]">
+					{{ badgeLabel }}
+				</span>
+			</div>
+
+			<div class="talk-hud-mid">
+				<div class="talk-wave" aria-hidden="true">
+					<span
+						v-for="(bar, idx) in bars"
+						:key="idx"
+						class="talk-bar"
+						:style="{ height: `${Math.max(16, Math.round(bar * 100))}%` }"
+					></span>
+				</div>
+				<span
+					v-if="lastTranscript"
+					class="talk-transcript"
+					:title="lastTranscript"
+				>
+					{{ lastTranscript }}
+				</span>
+				<span v-else class="talk-transcript is-hint">
+					{{ $t('manager.talk.listeningHint') }}
+				</span>
+			</div>
+
+			<div class="talk-hud-actions">
+				<button
+					v-if="active"
+					type="button"
+					class="btn sm talk-mute-btn"
+					:class="{ active: muted }"
+					:aria-pressed="muted ? 'true' : 'false'"
+					:title="$t('manager.talk.muteHint')"
+					@click="$emit('toggle-mute')"
+				>
+					<Icon :name="muted ? 'micOff' : 'mic'" />
+					<span>{{
+						$t(muted ? 'manager.talk.resume' : 'manager.talk.mute')
+					}}</span>
+				</button>
+				<button
+					type="button"
+					class="ibd talk-help-btn"
+					:class="{ active: helpOpen }"
+					:aria-expanded="helpOpen ? 'true' : 'false'"
+					:aria-label="$t('manager.talk.commandsHelp')"
+					:title="$t('manager.talk.commandsHelp')"
+					@click="$emit('toggle-help')"
+				>
+					<Icon name="help" />
+				</button>
+				<button
+					v-if="active"
+					type="button"
+					class="btn talk-stop-btn"
+					@click="$emit('stop')"
+				>
+					<Icon name="stop" />
+					<span>{{ $t('manager.talk.turnOff') }}</span>
+				</button>
+			</div>
+		</div>
+
+		<div v-if="autoSendProgress > 0" class="talk-autosend" role="status">
+			<div class="talk-autosend-bar">
+				<i :style="{ width: `${Math.round(autoSendProgress * 100)}%` }"></i>
+			</div>
+			<span>
+				{{
+					$t('manager.talk.autoSendCountdown', {
+						seconds: (autoSendRemainingMs / 1000).toFixed(1),
+					})
+				}}
+			</span>
+			<button
+				type="button"
+				class="btn sm talk-cancel-btn"
+				@click="$emit('cancel-autosend')"
+			>
+				{{ $t('manager.talk.cancel') }}
+			</button>
+		</div>
+
+		<div v-if="pendingConfirmStop" class="talk-confirm" role="alertdialog">
+			<span>{{
+				$t('manager.talk.confirmStopPrompt', { target: targetLabel })
+			}}</span>
+			<div class="talk-confirm-actions">
+				<button
+					type="button"
+					class="btn sm talk-confirm-yes"
+					@click="$emit('confirm-stop')"
+				>
+					{{ $t('manager.talk.confirmStopYes') }}
+				</button>
+				<button type="button" class="btn sm" @click="$emit('cancel-stop')">
+					{{ $t('manager.talk.cancel') }}
+				</button>
+			</div>
+		</div>
+
+		<div v-if="errorMessage" class="talk-error" role="alert">
+			<span>{{ errorMessage }}</span>
+			<button
+				v-if="error === 'model-not-installed'"
+				type="button"
+				class="btn sm"
+				@click="$emit('open-voice-settings')"
+			>
+				{{ $t('manager.talk.openVoiceSettings') }}
+			</button>
+		</div>
+
+		<div
+			v-if="helpOpen"
+			class="talk-cheatsheet"
+			role="dialog"
+			:aria-label="$t('manager.talk.commandsHelp')"
+		>
+			<div class="talk-cheatsheet-head">
+				<b>{{ $t('manager.talk.commandsHelp') }}</b>
+				<button type="button" class="btn sm" @click="$emit('toggle-help')">
+					&times;
+				</button>
+			</div>
+			<div class="talk-cheatsheet-grid">
+				<div>
+					<h5>{{ $t('manager.talk.helpScrollTitle') }}</h5>
+					<ul>
+						<li>{{ $t('manager.talk.helpScrollDown') }}</li>
+						<li>{{ $t('manager.talk.helpScrollUp') }}</li>
+						<li>{{ $t('manager.talk.helpScrollBottom') }}</li>
+						<li>{{ $t('manager.talk.helpScrollTop') }}</li>
+						<li>{{ $t('manager.talk.helpExpandClose') }}</li>
+					</ul>
+				</div>
+				<div>
+					<h5>{{ $t('manager.talk.helpRoomsTitle') }}</h5>
+					<ul>
+						<li>{{ $t('manager.talk.helpSwitchRoom') }}</li>
+						<li>{{ $t('manager.talk.helpNextPrev') }}</li>
+						<li>{{ $t('manager.talk.helpUnreadQuestions') }}</li>
+						<li>{{ $t('manager.talk.helpCombo') }}</li>
+					</ul>
+				</div>
+				<div>
+					<h5>{{ $t('manager.talk.helpDraftTitle') }}</h5>
+					<ul>
+						<li>{{ $t('manager.talk.helpSend') }}</li>
+						<li>{{ $t('manager.talk.helpClearUndo') }}</li>
+						<li>{{ $t('manager.talk.helpCancel') }}</li>
+					</ul>
+				</div>
+				<div>
+					<h5>{{ $t('manager.talk.helpSessionTitle') }}</h5>
+					<ul>
+						<li>{{ $t('manager.talk.helpReadStop') }}</li>
+						<li>{{ $t('manager.talk.helpQuestions') }}</li>
+						<li>{{ $t('manager.talk.helpArtifactsStop') }}</li>
+					</ul>
+				</div>
+			</div>
+		</div>
+	</div>
+</template>
+
+<script lang="ts">
+	import { defineComponent, type PropType } from 'vue';
+	import type { TalkBadge } from '../stt/talkMode';
+	import Icon from './Icon.vue';
+
+	export default defineComponent({
+		name: 'ManagerTalkModeHud',
+		components: { Icon },
+		props: {
+			active: { type: Boolean, default: false },
+			muted: { type: Boolean, default: false },
+			pausedByTts: { type: Boolean, default: false },
+			speaking: { type: Boolean, default: false },
+			badge: { type: String as PropType<TalkBadge>, default: 'listening' },
+			targetLabel: { type: String, default: '' },
+			bars: { type: Array as PropType<number[]>, default: () => [] },
+			lastTranscript: { type: String, default: '' },
+			autoSendProgress: { type: Number, default: 0 },
+			autoSendRemainingMs: { type: Number, default: 0 },
+			pendingConfirmStop: { type: Boolean, default: false },
+			helpOpen: { type: Boolean, default: false },
+			error: { type: String as PropType<string | null>, default: null },
+		},
+		emits: [
+			'stop',
+			'toggle-mute',
+			'toggle-help',
+			'cancel-autosend',
+			'confirm-stop',
+			'cancel-stop',
+			'open-voice-settings',
+		],
+		computed: {
+			badgeLabel(): string {
+				const map: Record<TalkBadge, string> = {
+					idle: 'manager.talk.badgeIdle',
+					listening: 'manager.talk.badgeListening',
+					dictation: 'manager.talk.badgeDictation',
+					command: 'manager.talk.badgeCommand',
+					transcribing: 'manager.talk.badgeTranscribing',
+					sent: 'manager.talk.badgeSent',
+					'paused-tts': 'manager.talk.badgePausedTts',
+					muted: 'manager.talk.badgeMuted',
+					'confirm-stop': 'manager.talk.badgeConfirmStop',
+				};
+				return this.$t(map[this.badge] ?? 'manager.talk.badgeListening');
+			},
+			errorMessage(): string {
+				if (!this.error) return '';
+				if (this.error === 'model-not-installed') {
+					return this.$t('manager.talk.modelNotInstalled');
+				}
+				if (this.error.startsWith('ambiguous-room:')) {
+					return this.$t('manager.talk.ambiguousRoom', {
+						query: this.error.slice('ambiguous-room:'.length),
+					});
+				}
+				if (this.error.startsWith('room-not-found:')) {
+					return this.$t('manager.talk.roomNotFound', {
+						query: this.error.slice('room-not-found:'.length),
+					});
+				}
+				return this.error;
+			},
+		},
+	});
+</script>

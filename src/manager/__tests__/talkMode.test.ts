@@ -1,0 +1,164 @@
+import {
+	computeRms,
+	float32ToPcm16Base64,
+	resampleToTarget,
+} from '../stt/audioCapture';
+import {
+	AUTO_SEND_MS,
+	sttSettings,
+	talkMode,
+	type TalkActionHost,
+} from '../stt/talkMode';
+
+jest.mock('@tauri-apps/api/core', () => ({ invoke: jest.fn() }));
+jest.mock('@tauri-apps/api/event', () => ({ listen: jest.fn() }));
+
+const makeHost = () => {
+	let activeRoom = 'room-1';
+	let draft = '';
+	const calls: string[] = [];
+	const host: TalkActionHost = {
+		getRooms: () => [
+			{ key: 'room-1', title: 'Alpha', slug: 'alpha' },
+			{ key: 'room-2', title: 'Backend Auth', slug: 'backend-auth' },
+		],
+		getActiveRoomKey: () => activeRoom,
+		getDraftText: () => draft,
+		setDraftText: (t) => {
+			draft = t;
+		},
+		sendDraft: () => {
+			calls.push(`send:${activeRoom}:${draft}`);
+			draft = '';
+		},
+		selectRoom: (k) => {
+			activeRoom = k;
+			calls.push(`select:${k}`);
+		},
+		scrollBy: (d) => calls.push(`scroll:${d}`),
+		scrollTo: (e) => calls.push(`scroll:${e}`),
+		expandLast: () => calls.push('expand-last'),
+		closeModal: () => calls.push('close-modal'),
+		nextChat: (s) => calls.push(`next-chat:${s}`),
+		nextUnread: () => calls.push('next-unread'),
+		nextQuestions: () => calls.push('next-questions'),
+		readAloud: () => calls.push('read-aloud'),
+		showQuestions: () => calls.push('show-questions'),
+		dropAllQuestions: () => calls.push('drop-all-questions'),
+		openArtifacts: () => calls.push('open-artifacts'),
+		stopAgent: (k) => calls.push(`stop-agent:${k}`),
+	};
+	return {
+		host,
+		calls,
+		getDraft: () => draft,
+		setActiveRoom: (k: string) => {
+			activeRoom = k;
+		},
+	};
+};
+
+describe('talkMode state machine & audio helpers', () => {
+	beforeEach(() => {
+		jest.useFakeTimers();
+		talkMode.stop();
+		sttSettings.settings.sendMode = 'auto';
+		sttSettings.settings.techNormalize = true;
+	});
+
+	afterEach(() => {
+		talkMode.stop();
+		talkMode.bindHost(null);
+		jest.useRealTimers();
+	});
+
+	it('auto-sends after countdown in default auto mode and cancels on voice cancel or typing', async () => {
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+
+		await talkMode.processTranscriptForTest('проверь гит статус', 'room-1');
+		expect(env.getDraft()).toBe('проверь git статус');
+		expect(talkMode.state.autoSendProgress).toBeGreaterThan(0);
+
+		await talkMode.processTranscriptForTest('отмена', 'room-1');
+		expect(talkMode.state.autoSendProgress).toBe(0);
+		jest.advanceTimersByTime(AUTO_SEND_MS + 500);
+		expect(env.calls).toEqual([]);
+
+		await talkMode.processTranscriptForTest('запусти тесты', 'room-1');
+		jest.advanceTimersByTime(AUTO_SEND_MS + 200);
+		expect(env.calls).toEqual(['send:room-1:проверь git статус запусти тесты']);
+	});
+
+	it('does not auto-send in explicit mode until send command is spoken', async () => {
+		sttSettings.settings.sendMode = 'explicit';
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+
+		await talkMode.processTranscriptForTest('hello world', 'room-1');
+		jest.advanceTimersByTime(AUTO_SEND_MS + 500);
+		expect(env.calls).toEqual([]);
+
+		await talkMode.processTranscriptForTest('отправь', 'room-1');
+		expect(env.calls).toEqual(['send:room-1:hello world']);
+	});
+
+	it('supports undo-last and clear-draft cleanly', async () => {
+		sttSettings.settings.sendMode = 'explicit';
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+
+		await talkMode.processTranscriptForTest('first part', 'room-1');
+		await talkMode.processTranscriptForTest('second part', 'room-1');
+		expect(env.getDraft()).toBe('first part second part');
+
+		await talkMode.processTranscriptForTest('удали последнее', 'room-1');
+		expect(env.getDraft()).toBe('first part');
+
+		await talkMode.processTranscriptForTest('очисти', 'room-1');
+		expect(env.getDraft()).toBe('');
+	});
+
+	it('requires two-step confirmation for stop-agent bound to the exact room', async () => {
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+
+		await talkMode.processTranscriptForTest('останови агента', 'room-1');
+		expect(talkMode.state.pendingConfirmRoomKey).toBe('room-1');
+		expect(env.calls).toEqual([]);
+
+		await talkMode.processTranscriptForTest('да', 'room-1');
+		expect(talkMode.state.pendingConfirmRoomKey).toBeNull();
+		expect(env.calls).toEqual(['stop-agent:room-1']);
+	});
+
+	it('drops stale dictation, send, and stop-agent commands when the active room changed mid-transcription', async () => {
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+
+		env.host.setDraftText('important draft in room 2');
+		env.setActiveRoom('room-2');
+		await talkMode.processTranscriptForTest('stale text', 'room-1');
+		await talkMode.processTranscriptForTest('отправь', 'room-1');
+		await talkMode.processTranscriptForTest('останови агента', 'room-1');
+		expect(env.getDraft()).toBe('important draft in room 2');
+		expect(env.calls).toEqual([]);
+		expect(talkMode.state.pendingConfirmRoomKey).toBeNull();
+	});
+
+	it('resamples audio to 16 kHz and encodes PCM16 base64 cleanly', () => {
+		const input = new Float32Array(480);
+		input.fill(0.5);
+		const resampled = resampleToTarget(input, 48_000, 16_000);
+		expect(resampled.length).toBe(160);
+		expect(computeRms(resampled)).toBeCloseTo(0.5, 2);
+		const b64 = float32ToPcm16Base64(new Float32Array([0, 0.5, -0.5]));
+		expect(typeof b64).toBe('string');
+		expect(b64.length).toBeGreaterThan(0);
+	});
+});

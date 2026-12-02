@@ -45,6 +45,33 @@
 		</button>
 		<button
 			type="button"
+			class="btn sm talk-toggle-btn"
+			:class="{ active: talkActive }"
+			:aria-pressed="talkActive ? 'true' : 'false'"
+			:title="$t(talkActive ? 'manager.talk.turnOff' : 'manager.talk.turnOn')"
+			@click="$emit('toggle-talk')"
+		>
+			<Icon :name="talkActive ? 'mic' : 'mic'" />
+			<span>{{
+				$t(talkActive ? 'manager.header.talkOn' : 'manager.header.talkOff')
+			}}</span>
+		</button>
+		<button
+			type="button"
+			class="ibd talk-ptt-btn"
+			:class="{ active: pttActive }"
+			:aria-pressed="pttActive ? 'true' : 'false'"
+			:aria-label="$t('manager.header.pushToTalk', { hotkey: pttHotkey })"
+			:title="$t('manager.header.pushToTalk', { hotkey: pttHotkey })"
+			@pointerdown.prevent="$emit('ptt-start')"
+			@pointerup="$emit('ptt-end')"
+			@pointercancel="$emit('ptt-end')"
+			@pointerleave="$emit('ptt-end')"
+		>
+			<Icon name="mic" />
+		</button>
+		<button
+			type="button"
 			class="ibd"
 			:aria-label="$t('manager.header.search')"
 			:title="$t('manager.header.search')"
@@ -138,6 +165,9 @@
 			busy: { type: Boolean, default: false },
 			effortBusy: { type: Boolean, default: false },
 			questionsOpen: { type: Boolean, default: false },
+			talkActive: { type: Boolean, default: false },
+			pttActive: { type: Boolean, default: false },
+			pttHotkey: { type: String, default: 'Alt+Space' },
 		},
 		emits: [
 			'search',
@@ -147,6 +177,9 @@
 			'delete',
 			'effort',
 			'toggle-questions',
+			'toggle-talk',
+			'ptt-start',
+			'ptt-end',
 		],
 		computed: {
 			questionCount(): number {

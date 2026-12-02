@@ -50,7 +50,14 @@
 				@select="store.select"
 			/>
 		</aside>
-		<section class="main">
+		<section
+			class="main"
+			:class="{
+				'talk-live': talk.active || talk.pttActive,
+				'talk-speaking': talk.speaking || talk.pttActive,
+				'talk-paused': talk.muted || talk.pausedByTts,
+			}"
+		>
 			<GateBlockersBanner :labels="gateBlockers" />
 			<RunnerAddedNotice
 				v-if="pairing.notice"
@@ -64,17 +71,46 @@
 				:info="activeInfo"
 				:sub="subtitle"
 				:questions-open="questionsOpen"
+				:talk-active="talk.active"
+				:ptt-active="talk.pttActive"
+				:ptt-hotkey="sttSettings.settings.pttHotkey"
 				@search="store.openSearch(store.activeKey ?? undefined)"
 				:busy="store.control.busy"
 				:effort-busy="
 					!!(store.activeKey && store.effortPendingByRoom[store.activeKey])
 				"
 				@toggle-questions="toggleQuestions"
+				@toggle-talk="toggleTalkMode"
+				@ptt-start="startPushToTalk"
+				@ptt-end="endPushToTalk"
 				@switch="store.openSwitch()"
 				@effort="store.setEffort($event)"
 				@stop="store.stopActive()"
 				@force="store.openControl('force')"
 				@delete="store.openControl('delete')"
+			/>
+			<TalkModeHud
+				v-if="talk.active || talk.pttActive || talk.error"
+				:active="talk.active"
+				:muted="talk.muted"
+				:paused-by-tts="talk.pausedByTts"
+				:speaking="talk.speaking || talk.pttActive"
+				:badge="talk.badge"
+				:target-label="talkTargetLabel"
+				:bars="talk.bars"
+				:last-transcript="talk.lastTranscript"
+				:auto-send-progress="talk.autoSendProgress"
+				:auto-send-remaining-ms="talk.autoSendRemainingMs"
+				:pending-confirm-stop="!!talk.pendingConfirmRoomKey"
+				:help-open="talk.helpOpen"
+				:error="talk.error"
+				@stop="stopTalkMode"
+				@toggle-mute="toggleTalkMute"
+				@toggle-help="talk.helpOpen = !talk.helpOpen"
+				@cancel-autosend="cancelTalkAutoSend"
+				@confirm-stop="confirmTalkStopAgent"
+				@cancel-stop="cancelTalkStopAgent"
+				@open-voice-settings="openVoiceSettings"
 			/>
 			<QuestionsPocketPopover
 				v-if="questionsOpen && activeInfo && activeInfo.questions?.length"
@@ -211,7 +247,7 @@
 					:previews="store.attachmentPreviews"
 					:placeholder="placeholder"
 					:hint="hint"
-					@update:model-value="store.onInput"
+					@update:model-value="onDraftInput"
 					@send="store.send"
 					@clear-reply="store.setReply(null)"
 					@remove-quote="store.removeQuote"
@@ -470,6 +506,7 @@
 	import SpawnApprovalCard from './components/SpawnApprovalCard.vue';
 	import StatusBar from './components/StatusBar.vue';
 	import SwitchAgentDialog from './components/SwitchAgentDialog.vue';
+	import TalkModeHud from './components/TalkModeHud.vue';
 	import TerminalDraftBanner from './components/TerminalDraftBanner.vue';
 	import ConfirmKindDialog from './components/trust/ConfirmKindDialog.vue';
 	import DevicesPanel from './components/trust/DevicesPanel.vue';
@@ -502,7 +539,10 @@
 	import { useRemotePolicyStore } from './remotePolicyStore';
 	import { useManagerStore } from './store';
 	import { useTrustStore } from './trustStore';
+	import { sttModels, sttSettings, talkMode } from './stt/talkMode';
 	import { externalVoice } from './tts/externalVoice';
+	import { speaker } from './tts/speaker';
+	import { isOwnerMessage } from './components/viewHelpers';
 	import {
 		roomKey,
 		type ChatMessage,
@@ -544,6 +584,7 @@
 			SlashMenu,
 			StatusBar,
 			SwitchAgentDialog,
+			TalkModeHud,
 			TerminalDraftBanner,
 		},
 		setup() {
@@ -551,6 +592,8 @@
 			const pairing = usePairingStore();
 			return {
 				store: useManagerStore(),
+				talk: talkMode.state,
+				sttSettings,
 				RIGHT_PANEL_HIDE_AT,
 				trust,
 				pairing,
@@ -697,6 +740,12 @@
 					this.store.rooms.map((r) => [roomKey(r.room), r.title]),
 				);
 			},
+			talkTargetLabel(): string {
+				const info = this.activeInfo;
+				if (!info) return '';
+				const machine = this.deliveryMachine;
+				return machine ? `${info.title} · ${machine}` : info.title;
+			},
 		},
 		data() {
 			return {
@@ -722,6 +771,7 @@
 		},
 		watch: {
 			'store.activeKey'() {
+				talkMode.onRoomChanged();
 				this.expandedMessageId = null;
 				this.questionsOpen = false;
 				this.artifactDialog = null;
@@ -745,6 +795,24 @@
 				) {
 					void this.loadArtifacts();
 				}
+				if (
+					this.talk.active &&
+					!this.talk.pttActive &&
+					this.sttSettings.settings.autoReadReplies &&
+					prev.length > 0 &&
+					next.length > prev.length
+				) {
+					const fresh = next
+						.slice(prev.length)
+						.filter(
+							(m) =>
+								m.kind === 'text' && !isOwnerMessage(m) && m.body_md.trim(),
+						);
+					const last = fresh[fresh.length - 1];
+					if (last) {
+						speaker.toggle(last.id, last.body_md);
+					}
+				}
 			},
 		},
 		mounted() {
@@ -758,21 +826,32 @@
 			void this.followers.refresh();
 			void this.remotePolicy.refresh();
 			void externalVoice.load();
+			void sttSettings.load();
+			void sttModels.refresh();
+			this.bindTalkHost();
 			this.stopMachines = this.pairing.watch(5000);
 			window.addEventListener('keydown', this.onGlobalKey);
+			window.addEventListener('keyup', this.onGlobalKeyUp);
+			window.addEventListener('blur', this.onWindowBlur);
 			window.addEventListener('focus', this.onWindowFocus);
 			window.addEventListener('resize', this.onWindowResize);
+			document.addEventListener('visibilitychange', this.onVisibilityChange);
 			this.stopWatch = this.store.watchRooms(5000);
 		},
 		beforeUnmount() {
+			talkMode.stop();
+			talkMode.bindHost(null);
 			this.unlistenResync?.();
 			this.stopWatch?.();
 			this.store.stopQueuePoll();
 			this.stopMachines?.();
 			this.store.clearAttachmentPreviews();
 			window.removeEventListener('keydown', this.onGlobalKey);
+			window.removeEventListener('keyup', this.onGlobalKeyUp);
+			window.removeEventListener('blur', this.onWindowBlur);
 			window.removeEventListener('focus', this.onWindowFocus);
 			window.removeEventListener('resize', this.onWindowResize);
+			document.removeEventListener('visibilitychange', this.onVisibilityChange);
 			this.trust.dispose();
 		},
 		methods: {
@@ -829,13 +908,236 @@
 			onWindowFocus() {
 				void this.store.loadRooms().catch(() => undefined);
 			},
+			onDraftInput(text: string) {
+				talkMode.onUserTyped();
+				this.store.onInput(text);
+			},
+			isEditableTarget(target: EventTarget | null): boolean {
+				const el = target as HTMLElement | null;
+				if (!el) return false;
+				const tag = el.tagName?.toLowerCase();
+				if (
+					tag === 'input' ||
+					tag === 'textarea' ||
+					tag === 'select' ||
+					tag === 'button' ||
+					tag === 'a'
+				) {
+					return true;
+				}
+				return Boolean(
+					el.isContentEditable || el.closest?.('[contenteditable]'),
+				);
+			},
+			matchesPttHotkey(e: KeyboardEvent): boolean {
+				const hk = this.sttSettings.settings.pttHotkey;
+				if (hk === 'F9')
+					return e.key === 'F9' && !e.ctrlKey && !e.metaKey && !e.altKey;
+				if (hk === 'Ctrl+Shift+Space') {
+					return (
+						e.code === 'Space' &&
+						e.ctrlKey &&
+						e.shiftKey &&
+						!e.altKey &&
+						!e.metaKey
+					);
+				}
+				return (
+					e.code === 'Space' &&
+					e.altKey &&
+					!e.ctrlKey &&
+					!e.metaKey &&
+					!e.shiftKey
+				);
+			},
 			onGlobalKey(e: KeyboardEvent) {
+				if (e.isComposing) return;
+				if (!this.isEditableTarget(e.target) && this.matchesPttHotkey(e)) {
+					e.preventDefault();
+					if (!e.repeat) void talkMode.startPtt();
+					return;
+				}
+				if (
+					e.code === 'Space' &&
+					!e.altKey &&
+					!e.ctrlKey &&
+					!e.metaKey &&
+					!e.shiftKey &&
+					!e.repeat &&
+					this.talk.active &&
+					!this.isEditableTarget(e.target)
+				) {
+					e.preventDefault();
+					talkMode.toggleMute();
+					return;
+				}
 				if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
 					e.preventDefault();
 					this.store.openSearch();
 				} else if (e.key === 'Escape' && this.store.search.open) {
 					this.store.closeSearch();
 				}
+			},
+			onGlobalKeyUp(e: KeyboardEvent) {
+				const hk = this.sttSettings.settings.pttHotkey;
+				const released =
+					(hk === 'F9' && e.key === 'F9') ||
+					(hk !== 'F9' &&
+						(e.code === 'Space' ||
+							e.key === 'Alt' ||
+							e.key === 'Control' ||
+							e.key === 'Shift'));
+				if (released) {
+					talkMode.endPtt();
+				}
+			},
+			onWindowBlur() {
+				talkMode.endPtt();
+			},
+			onVisibilityChange() {
+				if (document.hidden) talkMode.endPtt();
+			},
+			bindTalkHost() {
+				talkMode.bindHost({
+					getRooms: () =>
+						this.store.rooms.map((r) => ({
+							key: roomKey(r.room),
+							title: r.title,
+							slug: r.room.kind === 'session' ? r.room.session : 'manager',
+							agent: r.agent,
+							machine:
+								this.pairing.machines.find((m) => m.machine === r.room.machine)
+									?.label ?? r.room.machine,
+						})),
+					getActiveRoomKey: () => this.store.activeKey,
+					getDraftText: () => this.store.draft.text,
+					setDraftText: (text: string) => {
+						this.store.draft.text = text;
+						this.store.onInput(text);
+					},
+					sendDraft: () => this.store.send(),
+					selectRoom: (key: string) => this.store.select(key),
+					scrollBy: (direction) => {
+						(
+							this.$refs.list as
+								{ scrollByStep?: (d: 'up' | 'down') => void } | undefined
+						)?.scrollByStep?.(direction);
+					},
+					scrollTo: (edge) => {
+						const list = this.$refs.list as
+							{ scrollToTop?: () => void; jumpToEnd?: () => void } | undefined;
+						if (edge === 'top') list?.scrollToTop?.();
+						else list?.jumpToEnd?.();
+					},
+					expandLast: () => {
+						const list = this.shownMessages;
+						for (let i = list.length - 1; i >= 0; i--) {
+							const m = list[i];
+							if (m.kind === 'text' && !isOwnerMessage(m)) {
+								this.openReader(m);
+								return;
+							}
+						}
+						const last = list[list.length - 1];
+						if (last) this.openReader(last);
+					},
+					closeModal: () => {
+						if (this.expandedMessageId) this.closeReader();
+						else if (this.artifactDialog) this.closeArtifactDialog();
+						else if (this.questionsOpen) this.closeQuestions(false);
+						else if (this.store.search.open) this.store.closeSearch();
+						else if (this.store.control.open) this.store.closeControl();
+						else if (this.store.switcher.open) this.store.closeSwitch();
+						else if (this.store.newSession.open) this.store.closeNewSession();
+					},
+					nextChat: (step) => {
+						const rooms = this.store.rooms;
+						if (!rooms.length) return;
+						const idx = rooms.findIndex(
+							(r) => roomKey(r.room) === this.store.activeKey,
+						);
+						const nextIdx =
+							idx < 0 ? 0 : (idx + step + rooms.length) % rooms.length;
+						void this.store.select(roomKey(rooms[nextIdx].room));
+					},
+					nextUnread: () => {
+						const rooms = this.store.rooms;
+						const target = rooms.find((r) => {
+							const k = roomKey(r.room);
+							return (
+								k !== this.store.activeKey &&
+								(this.store.unreadByRoom[k] ?? 0) > 0
+							);
+						});
+						if (target) void this.store.select(roomKey(target.room));
+					},
+					nextQuestions: () => {
+						const rooms = this.store.rooms;
+						const target = rooms.find((r) => {
+							const k = roomKey(r.room);
+							return (
+								k !== this.store.activeKey && (r.questions?.length ?? 0) > 0
+							);
+						});
+						if (target) void this.store.select(roomKey(target.room));
+					},
+					readAloud: () => {
+						const list = this.shownMessages;
+						for (let i = list.length - 1; i >= 0; i--) {
+							const m = list[i];
+							if (m.kind === 'text' && !isOwnerMessage(m) && m.body_md.trim()) {
+								speaker.toggle(m.id, m.body_md);
+								return;
+							}
+						}
+					},
+					showQuestions: () => {
+						if (this.activeInfo?.questions?.length) {
+							this.questionsOpen = true;
+						}
+					},
+					dropAllQuestions: () => {
+						if (this.activeInfo?.questions?.length) {
+							void this.store.dismissAllQuestions(this.activeInfo.room);
+							this.questionsOpen = false;
+						}
+					},
+					openArtifacts: () => {
+						this.onSelectTab('artifacts');
+					},
+					stopAgent: (targetRoomKey: string) => {
+						if (this.store.activeKey === targetRoomKey) {
+							void this.store.stopActive();
+						}
+					},
+				});
+			},
+			toggleTalkMode() {
+				void talkMode.toggleHandsFree();
+			},
+			stopTalkMode() {
+				talkMode.stop();
+			},
+			toggleTalkMute() {
+				talkMode.toggleMute();
+			},
+			startPushToTalk() {
+				void talkMode.startPtt();
+			},
+			endPushToTalk() {
+				talkMode.endPtt();
+			},
+			cancelTalkAutoSend() {
+				talkMode.cancelAutoSend();
+			},
+			confirmTalkStopAgent() {
+				talkMode.confirmStopAgent();
+			},
+			cancelTalkStopAgent() {
+				talkMode.cancelStopAgent();
+			},
+			openVoiceSettings() {
+				this.onSelectTab('voice');
 			},
 			openRoom(room: RoomRef) {
 				void this.store.select(roomKey(room));
