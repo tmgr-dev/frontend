@@ -56,7 +56,9 @@
 		"managerTooltipWithShortcut": "Открыть Менеджер Чат ({shortcut})",
 		"decisionsLabel": "Решения",
 		"decisionsTooltip": "Открыть Решения",
-		"decisionsTooltipWithShortcut": "Открыть Решения ({shortcut})"
+		"decisionsTooltipWithShortcut": "Открыть Решения ({shortcut})",
+		"outboxLabel": "Outbox",
+		"outboxTooltip": "Открыть Outbox"
 	},
 	"hotkeys": {
 		"confirmTitle": "Разрешить {pluginName} запускать «{commandTitle}» по ссылке?",

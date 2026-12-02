@@ -206,6 +206,16 @@
 						>
 							<Icon name="reply" />
 						</button>
+						<button
+							v-if="showOutboxAction"
+							type="button"
+							data-testid="message-to-outbox-btn"
+							:aria-label="$t('outbox.mini.toOutbox')"
+							:title="$t('outbox.mini.toOutbox')"
+							@click="$emit('to-outbox', message)"
+						>
+							📤
+						</button>
 					</div>
 				</div>
 				<details v-if="tools?.length" class="tools">
@@ -253,6 +263,7 @@
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
+	import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
 	import { managerOpenExternalUrl } from '../api';
 	import {
 		canRetry,
@@ -318,6 +329,7 @@
 			'reply',
 			'copy',
 			'expand',
+			'to-outbox',
 			'copy-selection',
 			'quote-selection',
 			'cancel-queued',
@@ -334,6 +346,10 @@
 			}
 		},
 		computed: {
+			showOutboxAction(): boolean {
+				const p = desktopPlatform();
+				return isDesktopApp() && (p === 'macos' || p === 'linux');
+			},
 			showRetry(): boolean {
 				return canRetry(this.delivery) && !this.message.mention;
 			},

@@ -173,6 +173,12 @@ pub enum Command {
         #[command(subcommand)]
         command: crate::cmd::decisions::DecisionsCommand,
     },
+    /// Manage draft replies in the TMGR Desktop Outbox
+    #[cfg(unix)]
+    Outbox {
+        #[command(subcommand)]
+        command: crate::cmd::outbox::OutboxCommand,
+    },
     /// Send a push notification to your phone
     Notify(NotifyArgs),
     /// Raise a phone alarm (push, then a voice call), or check one

@@ -27,6 +27,8 @@ pub mod mcp;
 pub mod note;
 pub mod notify;
 pub mod notifyenv;
+#[cfg(unix)]
+pub mod outbox;
 pub mod page;
 pub mod project;
 pub mod prompt;

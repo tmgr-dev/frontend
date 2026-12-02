@@ -1,0 +1,84 @@
+{
+	"window": {
+		"titlebar": "Outbox",
+		"focus": "Focus mode",
+		"progress": "{done} / {total} cleared",
+		"allClear": "All clear!"
+	},
+	"tabs": {
+		"pending": "Pending",
+		"snoozed": "Snoozed",
+		"done": "Done"
+	},
+	"urgency": {
+		"urgent": "Urgent",
+		"promise": "Promise",
+		"normal": "Normal"
+	},
+	"tldr": {
+		"title": "Latest topic",
+		"topic": "Topic",
+		"status": "Where we left off",
+		"waitingFor": "Waiting on you"
+	},
+	"context": {
+		"show": "Show context ({count})",
+		"hide": "Hide context ({count})",
+		"replyHere": "Reply here",
+		"replyAnchorPrefix": "Replying to",
+		"showAll": "Show all {count}",
+		"collapseMiddle": "Collapse {count}",
+		"defaultSummary": "{count} more messages in between"
+	},
+	"draft": {
+		"label": "Draft reply",
+		"sentLabel": "Done",
+		"placeholder": "Write or edit your reply...",
+		"edited": "edited"
+	},
+	"actions": {
+		"copyAndOpen": "Copy & open in {app}",
+		"copyOnly": "Copy draft",
+		"done": "Done",
+		"snooze": "Snooze",
+		"snooze2h": "In 2 hours",
+		"snoozeTomorrow": "Tomorrow 10:00",
+		"restore": "Restore to Pending",
+		"delete": "Delete",
+		"openLink": "Open in {app}",
+		"hints": "⌘↵ copy & open · S snooze · J/K next/prev · F focus"
+	},
+	"empty": {
+		"pending": "No pending drafts.",
+		"snoozed": "No snoozed drafts.",
+		"done": "Nothing marked done yet.",
+		"allClearTitle": "All clear!",
+		"allClearSubtitle": "Zero pending drafts in your Outbox."
+	},
+	"toast": {
+		"copiedAndOpened": "Copied draft and opened {app}",
+		"copiedOnly": "Draft copied to clipboard",
+		"clipboardFailed": "Could not copy draft to clipboard",
+		"unsafeLink": "Blocked unsafe deep link",
+		"markedDone": "Marked done",
+		"snoozed": "Snoozed until {time}",
+		"restored": "Restored to Pending",
+		"queued": "Added to Outbox",
+		"error": "Action failed: {message}"
+	},
+	"mini": {
+		"title": "Mini-Outbox",
+		"fromManager": "from Manager Chat",
+		"channel": "Channel",
+		"recipient": "Recipient / thread",
+		"recipientPlaceholder": "{'@'}username, #channel, or ISSUE-123",
+		"where": "Context",
+		"wherePlaceholder": "Direct message, #backend-team, MR !312...",
+		"deepLink": "Deep link (optional)",
+		"deepLinkPlaceholder": "https://..., tg://..., slack://..., mailto:...",
+		"draft": "Draft reply",
+		"queue": "Add to Outbox",
+		"copyAndOpen": "Copy & open in {app}",
+		"toOutbox": "To Outbox"
+	}
+}

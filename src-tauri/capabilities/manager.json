@@ -96,6 +96,11 @@
 		"allow-manager-stt-transcribe",
 		"allow-manager-resolve-dialog",
 		"allow-decisions-get",
-		"allow-decisions-answer"
+		"allow-decisions-answer",
+		"allow-outbox-create",
+		"allow-outbox-mark-done",
+		"allow-outbox-open-link",
+		"allow-outbox-pending-count",
+		"allow-hotkey-open"
 	]
 }

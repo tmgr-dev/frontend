@@ -1,0 +1,84 @@
+{
+	"window": {
+		"titlebar": "Outbox",
+		"focus": "Фокус-поток",
+		"progress": "{done} / {total} разобрано",
+		"allClear": "Всё разобрано!"
+	},
+	"tabs": {
+		"pending": "Ожидают",
+		"snoozed": "Отложено",
+		"done": "Готово"
+	},
+	"urgency": {
+		"urgent": "Горит",
+		"promise": "Обещание",
+		"normal": "Обычное"
+	},
+	"tldr": {
+		"title": "Последний топик",
+		"topic": "Тема",
+		"status": "На чём остановились",
+		"waitingFor": "Ждут от тебя"
+	},
+	"context": {
+		"show": "Показать контекст ({count})",
+		"hide": "Скрыть контекст ({count})",
+		"replyHere": "Ответ сюда",
+		"replyAnchorPrefix": "Ответ на сообщение",
+		"showAll": "Показать все {count}",
+		"collapseMiddle": "Свернуть {count}",
+		"defaultSummary": "Ещё {count} сообщений между ними"
+	},
+	"draft": {
+		"label": "Черновик ответа",
+		"sentLabel": "Готово",
+		"placeholder": "Напишите или отредактируйте ответ...",
+		"edited": "правлено"
+	},
+	"actions": {
+		"copyAndOpen": "Скопировать и открыть в {app}",
+		"copyOnly": "Скопировать",
+		"done": "Готово",
+		"snooze": "Отложить",
+		"snooze2h": "Через 2 часа",
+		"snoozeTomorrow": "Завтра 10:00",
+		"restore": "Вернуть в очередь",
+		"delete": "Удалить",
+		"openLink": "Открыть в {app}",
+		"hints": "⌘↵ копировать и открыть · S отложить · J/K след./пред. · F фокус"
+	},
+	"empty": {
+		"pending": "Ожидающих черновиков нет.",
+		"snoozed": "Отложенных черновиков нет.",
+		"done": "Пока ничего не завершено.",
+		"allClearTitle": "Всё разобрано!",
+		"allClearSubtitle": "В очереди Outbox не осталось необработанных черновиков."
+	},
+	"toast": {
+		"copiedAndOpened": "Скопировано и открыто в {app}",
+		"copiedOnly": "Черновик скопирован в буфер",
+		"clipboardFailed": "Не удалось скопировать черновик в буфер",
+		"unsafeLink": "Небезопасная ссылка заблокирована",
+		"markedDone": "Отмечено готовым",
+		"snoozed": "Отложено до {time}",
+		"restored": "Возвращено в очередь",
+		"queued": "Добавлено в Outbox",
+		"error": "Ошибка: {message}"
+	},
+	"mini": {
+		"title": "Мини-Outbox",
+		"fromManager": "из Manager Chat",
+		"channel": "Канал",
+		"recipient": "Получатель / тред",
+		"recipientPlaceholder": "{'@'}username, #channel или ISSUE-123",
+		"where": "Контекст",
+		"wherePlaceholder": "Личное сообщение, #backend-team, MR !312...",
+		"deepLink": "Ссылка (необязательно)",
+		"deepLinkPlaceholder": "https://..., tg://..., slack://..., mailto:...",
+		"draft": "Черновик ответа",
+		"queue": "В очередь Outbox",
+		"copyAndOpen": "Скопировать и открыть в {app}",
+		"toOutbox": "В Outbox"
+	}
+}

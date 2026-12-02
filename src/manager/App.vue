@@ -190,6 +190,7 @@
 					@reply="store.setReply"
 					@copy="copy"
 					@expand="openReader"
+					@to-outbox="openMiniOutbox"
 					@quote-selection="store.quoteSelection"
 					@add-pending-reply="store.addPendingReply"
 					@send-immediate-reply="onSendImmediateReply"
@@ -533,6 +534,13 @@
 			@copy="copy"
 			@close="closeReader"
 		/>
+		<MiniOutboxDialog
+			v-else-if="miniOutboxOpen"
+			:open="miniOutboxOpen"
+			:initial-draft="miniOutboxDraft"
+			:initial-where="miniOutboxWhere"
+			@close="closeMiniOutbox"
+		/>
 		<ArtifactDialog
 			v-else-if="artifactDialog && activeInfo"
 			:room="activeInfo.room"
@@ -573,6 +581,8 @@
 	import MentionMenu from './components/MentionMenu.vue';
 	import MessageList from './components/MessageList.vue';
 	import MessageReaderDialog from './components/MessageReaderDialog.vue';
+	import MiniOutboxDialog from './components/MiniOutboxDialog.vue';
+	import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
 	import NewSessionDialog from './components/NewSessionDialog.vue';
 	import PermitCard from './components/PermitCard.vue';
 	import InteractiveDialogCard from './components/InteractiveDialogCard.vue';
@@ -657,6 +667,7 @@
 			MentionMenu,
 			MessageList,
 			MessageReaderDialog,
+			MiniOutboxDialog,
 			NewSessionDialog,
 			ResetIdentityDialog,
 			RunnerAddedNotice,
@@ -842,6 +853,9 @@
 				stopMachines: null as (() => void) | null,
 				resetSeen: loadResetSeen(),
 				expandedMessageId: null as string | null,
+				miniOutboxOpen: false,
+				miniOutboxDraft: '',
+				miniOutboxWhere: 'Manager Chat',
 				questionsOpen: false,
 				artifacts: [] as import('./types').ArtifactSummary[],
 				artifactsLoading: false,
@@ -1323,6 +1337,18 @@
 			},
 			closeReader() {
 				this.expandedMessageId = null;
+			},
+			openMiniOutbox(message: ChatMessage) {
+				const p = desktopPlatform();
+				if (!isDesktopApp() || (p !== 'macos' && p !== 'linux')) return;
+				this.miniOutboxDraft = message.body_md;
+				this.miniOutboxWhere = this.activeInfo?.title
+					? `Manager Chat · ${this.activeInfo.title}`
+					: 'Manager Chat';
+				this.miniOutboxOpen = true;
+			},
+			closeMiniOutbox() {
+				this.miniOutboxOpen = false;
 			},
 			toggleQuestions() {
 				this.questionsOpen = !this.questionsOpen;

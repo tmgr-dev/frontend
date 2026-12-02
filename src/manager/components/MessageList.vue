@@ -41,6 +41,7 @@
 						@reply="$emit('reply', $event)"
 						@copy="$emit('copy', $event)"
 						@expand="$emit('expand', $event)"
+						@to-outbox="$emit('to-outbox', $event)"
 						@quote-selection="quoteSelected(row.message)"
 						@copy-selection="copySelected(row.message)"
 						@cancel-queued="$emit('cancel-queued', $event)"
@@ -214,6 +215,7 @@
 			'reply',
 			'copy',
 			'expand',
+			'to-outbox',
 			'quote-selection',
 			'add-pending-reply',
 			'send-immediate-reply',

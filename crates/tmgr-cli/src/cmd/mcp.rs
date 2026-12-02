@@ -97,6 +97,7 @@ fn tool_defs() -> Value {
     ]);
     #[cfg(unix)]
     if let Some(list) = tools.as_array_mut() {
+        list.push(crate::cmd::outbox::mcp_def());
         list.extend(crate::cmd::decisions_mcp::defs());
     }
     tools
@@ -278,6 +279,12 @@ pub fn call_tool(
     let _ = (cancel, meta_session);
     if name == "tmgr_cli" {
         return text_result(CLI_HELP, false);
+    }
+    #[cfg(unix)]
+    if name == "propose_reply" {
+        let empty = json!({});
+        let args = if args.is_object() { args } else { &empty };
+        return crate::cmd::outbox::mcp_call(args);
     }
     #[cfg(unix)]
     if name == "propose_action" {

@@ -56,7 +56,9 @@
 		"managerTooltipWithShortcut": "Open Manager Chat ({shortcut})",
 		"decisionsLabel": "Decisions",
 		"decisionsTooltip": "Open Decisions",
-		"decisionsTooltipWithShortcut": "Open Decisions ({shortcut})"
+		"decisionsTooltipWithShortcut": "Open Decisions ({shortcut})",
+		"outboxLabel": "Outbox",
+		"outboxTooltip": "Open Outbox"
 	},
 	"hotkeys": {
 		"confirmTitle": "Let {pluginName} run \"{commandTitle}\" from a link?",

@@ -1,0 +1,26 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "outbox",
+	"description": "Outbox window: only its own commands, window basics, hotkey navigation, and event listening.",
+	"windows": ["outbox"],
+	"permissions": [
+		"core:event:allow-listen",
+		"core:event:allow-unlisten",
+		"core:window:allow-minimize",
+		"core:window:allow-toggle-maximize",
+		"core:window:allow-internal-toggle-maximize",
+		"core:window:allow-close",
+		"core:window:allow-start-dragging",
+		"allow-hotkey-open",
+		"allow-decisions-open-count",
+		"allow-outbox-list",
+		"allow-outbox-pending-count",
+		"allow-outbox-create",
+		"allow-outbox-update-draft",
+		"allow-outbox-mark-done",
+		"allow-outbox-snooze",
+		"allow-outbox-restore",
+		"allow-outbox-delete",
+		"allow-outbox-open-link"
+	]
+}

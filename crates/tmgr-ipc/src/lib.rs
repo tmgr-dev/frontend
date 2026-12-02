@@ -5,6 +5,8 @@ pub mod chat;
 pub mod folders;
 pub mod manager;
 pub mod mgr_rpc;
+#[cfg(unix)]
+pub mod outbox;
 pub mod proto;
 pub mod session_ctrl;
 

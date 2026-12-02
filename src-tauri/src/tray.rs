@@ -571,6 +571,8 @@ pub fn hotkey_open<R: Runtime>(app: AppHandle<R>, target: String) -> Result<(), 
   match target.as_str() {
     "manager" => crate::manager::open_window(&app),
     #[cfg(unix)]
+    "outbox" => crate::outbox::open_window(&app),
+    #[cfg(unix)]
     "decisions" => crate::decisions::open_window(&app),
     _ => return Err(format!("unknown hotkey target {target}")),
   }

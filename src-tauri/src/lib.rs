@@ -7,6 +7,8 @@ mod capture;
 #[cfg(unix)]
 mod decisions;
 mod manager;
+#[cfg(unix)]
+mod outbox;
 #[cfg(feature = "relay-probe")]
 pub mod relay_probe {
   pub use crate::manager::relay::http::LoginToken;
@@ -452,6 +454,24 @@ pub fn run() {
       decisions::phone::phones_cancel,
       #[cfg(unix)]
       decisions::phone::phones_revoke,
+      #[cfg(unix)]
+      outbox::outbox_list,
+      #[cfg(unix)]
+      outbox::outbox_pending_count,
+      #[cfg(unix)]
+      outbox::outbox_create,
+      #[cfg(unix)]
+      outbox::outbox_update_draft,
+      #[cfg(unix)]
+      outbox::outbox_mark_done,
+      #[cfg(unix)]
+      outbox::outbox_snooze,
+      #[cfg(unix)]
+      outbox::outbox_restore,
+      #[cfg(unix)]
+      outbox::outbox_delete,
+      #[cfg(unix)]
+      outbox::outbox_open_link,
       manager::manager_rooms,
       manager::manager_activity_snapshot,
       manager::manager_history,
@@ -630,6 +650,10 @@ pub fn run() {
       #[cfg(unix)]
       if let Err(error) = decisions::setup(app.handle()) {
         log::error!("[decisions] failed to start: {error}");
+      }
+      #[cfg(unix)]
+      if let Err(error) = outbox::setup(app.handle()) {
+        log::error!("[outbox] failed to start: {error}");
       }
       manager::setup(app.handle());
       Ok(())

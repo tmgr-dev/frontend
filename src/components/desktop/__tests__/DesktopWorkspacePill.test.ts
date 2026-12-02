@@ -38,6 +38,11 @@ jest.mock('lucide-vue-next', () => {
 				return h('svg', { ...this.$attrs, 'data-icon': 'bot-message-square' });
 			},
 		},
+		Send: {
+			render(this: any) {
+				return h('svg', { ...this.$attrs, 'data-icon': 'send' });
+			},
+		},
 		Zap: {
 			render(this: any) {
 				return h('svg', { ...this.$attrs, 'data-icon': 'zap' });
@@ -354,9 +359,45 @@ test('does not invoke Tauri commands when not in Desktop runtime', async () => {
 	const { state } = mountPill();
 
 	await state.startDecisionsSync();
+	await state.startOutboxSync();
 	await state.openManagerChat();
 	await state.openDecisions();
+	await state.openOutbox();
 
 	expect(mockListen).not.toHaveBeenCalled();
 	expect(mockInvoke).not.toHaveBeenCalled();
+});
+
+test('renders Outbox tab with live pending badge and opens outbox on click', async () => {
+	mockInvoke.mockResolvedValueOnce(4).mockResolvedValueOnce(7);
+	let capturedHandler: (() => void) | undefined;
+	mockListen.mockImplementationOnce(async (_event, cb) => {
+		capturedHandler = cb;
+		return jest.fn();
+	});
+
+	const { state, render } = mountPill();
+	await state.startOutboxSync();
+
+	expect(mockListen).toHaveBeenCalledWith(
+		'outbox://changed',
+		expect.any(Function),
+	);
+	expect(mockInvoke).toHaveBeenCalledWith('outbox_pending_count');
+	expect(state.pendingOutbox.value).toBe(4);
+
+	let html = await render();
+	expect(html).toContain('data-testid="desktop-pill-outbox"');
+	expect(html).toContain('data-testid="desktop-pill-outbox-badge"');
+	expect(html).toContain('>4<');
+
+	capturedHandler?.();
+	await flush();
+	html = await render();
+	expect(html).toContain('>7<');
+
+	await state.openOutbox();
+	expect(mockInvoke).toHaveBeenCalledWith('hotkey_open', {
+		target: 'outbox',
+	});
 });
