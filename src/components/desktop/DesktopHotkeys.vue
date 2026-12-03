@@ -66,7 +66,7 @@
 	import { deepLinkConsentStore } from '@/pluginSystem/storage';
 	import router from '@/router';
 	import store from '@/store';
-	import { toAppLink } from '@/utils/appLinks';
+	import { deadlineGuard, toAppLink } from '@/utils/appLinks';
 	import {
 		pluginWindowsUnavailable,
 		supportsPluginWindows,
@@ -148,6 +148,7 @@
 			let unlistenDeepLink = null;
 			let unlistenAppLink = null;
 			let unlistenChatLink = null;
+			let unmounted = false;
 			const pendingConfirm = ref(null);
 
 			const toggleTimer = async () => {
@@ -320,7 +321,13 @@
 				await showMainWindow();
 			};
 
-			const openLinks = async (urls, dedupe = true, fallback = false) => {
+			const openLinks = async (
+				urls,
+				dedupe = true,
+				fallback = false,
+				deadline = null,
+			) => {
+				const guard = deadlineGuard(deadline);
 				const url = (urls || []).find((u) => {
 					const parsed = parseDeepLink(u);
 					return parsed && parsed.type !== 'auth';
@@ -349,11 +356,12 @@
 								$axios.get(`tasks/${taskId}`, {
 									headers: { 'X-Workspace-Id': String(workspaceId) },
 								}),
-							focusTaskWindow,
-							showMain: showMainWindow,
-							navigate: (path) => router.push(path),
-							openModal: (taskId) =>
+							focusTaskWindow: guard(focusTaskWindow),
+							showMain: guard(showMainWindow),
+							navigate: guard((path) => router.push(path)),
+							openModal: guard((taskId) =>
 								store.commit('setCurrentTaskIdForModal', taskId),
+							),
 						},
 					);
 					if (!result.ok && !fallback) {
@@ -376,12 +384,12 @@
 						},
 						isLocalOnly: () => store.getters.isLocalOnly,
 						showMain: fallback ? async () => undefined : showMainWindow,
-						navigate: (path) => router.push(path),
+						navigate: guard((path) => router.push(path)),
 						notify: (title) => {
 							if (!fallback) toast({ title, variant: 'destructive' });
 						},
 					});
-					if (fallback && opened) await showMainWindow();
+					if (fallback && opened) await guard(showMainWindow)();
 					return opened;
 				}
 				if (link.type === 'page') {
@@ -395,8 +403,8 @@
 						currentWorkspaceId: () => store.getters.currentWorkspaceId,
 						resolvePageId: async (slug) => (await getPage(slug)).id,
 						focusPageWindow,
-						showMain: showMainWindow,
-						navigate: (path) => router.push(path),
+						showMain: fallback ? async () => undefined : showMainWindow,
+						navigate: guard((path) => router.push(path)),
 					}).catch(() => false);
 					if (!opened && !fallback) cantOpenLink();
 					return opened;
@@ -423,18 +431,19 @@
 					openLinks([event.payload], false),
 				);
 				unlistenChatLink = await listen(OPEN_CHAT_LINK_EVENT, async (event) => {
-					const { id, url } = event.payload;
+					const { id, url, deadline } = event.payload;
 					const target = toAppLink(url);
 					let ok = false;
 					if (target) {
 						try {
-							ok = (await openLinks([target], false, true)) === true;
+							ok = (await openLinks([target], false, true, deadline)) === true;
 						} catch {
 							ok = false;
 						}
 					}
 					await emit(OPEN_CHAT_LINK_ACK_EVENT, { id, ok });
 				});
+				if (unmounted) unlistenChatLink();
 				if (!coldStartHandled) {
 					coldStartHandled = true;
 					openLinks(await deepLink.getCurrent());
@@ -442,6 +451,7 @@
 			});
 
 			onBeforeUnmount(async () => {
+				unmounted = true;
 				unlistenDeepLink?.();
 				unlistenAppLink?.();
 				unlistenChatLink?.();

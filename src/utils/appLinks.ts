@@ -15,3 +15,13 @@ export const toAppLink = (href: string): string | null => {
 	const path = url.pathname.replace(/\/$/, '');
 	return OPEN_PATH.test(path) ? buildOpenUrl(path) : null;
 };
+
+export const deadlineGuard =
+	(deadline: number | null | undefined, now: () => number = Date.now) =>
+	<A extends unknown[], R>(fn: (...args: A) => R) =>
+	(...args: A): R => {
+		if (typeof deadline === 'number' && now() > deadline) {
+			throw new Error('link open timed out');
+		}
+		return fn(...args);
+	};
