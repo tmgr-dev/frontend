@@ -550,6 +550,7 @@
 				{{ sttStore.saveError }}
 			</p>
 			<TalkV4Settings />
+			<VoiceCommandTest />
 			<div v-if="sttPackList.length" class="vt-stt-packs">
 				<h5>{{ $t('manager.voice.sttOnDeviceTitle') }}</h5>
 				<div
@@ -606,7 +607,6 @@
 	import { defineComponent } from 'vue';
 	import { isDesktopApp } from '../../utils/desktop';
 	import { copyText } from '../format';
-	import TalkV4Settings from './TalkV4Settings.vue';
 	import {
 		enumerateAudioInputs,
 		type AudioInputDeviceInfo,
@@ -617,6 +617,8 @@
 	import { speaker } from '../tts/speaker';
 	import { voicePacks, type PackLang } from '../tts/voicePack';
 	import LocalLlmPanel from './LocalLlmPanel.vue';
+	import TalkV4Settings from './TalkV4Settings.vue';
+	import VoiceCommandTest from './VoiceCommandTest.vue';
 
 	const DEFAULT_TIMEOUT = 30;
 	const SILERO_CMD =
@@ -645,7 +647,7 @@
 
 	export default defineComponent({
 		name: 'ManagerVoiceTab',
-		components: { TalkV4Settings, LocalLlmPanel },
+		components: { TalkV4Settings, LocalLlmPanel, VoiceCommandTest },
 		data() {
 			return {
 				store: externalVoice,
