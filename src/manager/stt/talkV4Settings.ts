@@ -12,6 +12,7 @@ export interface TalkV4Settings {
 	confirmDelayMs: number;
 }
 
+export const CONFIRM_DELAY_OFF = -1;
 export const CONFIRM_DELAY_PRESETS_MS = [1500, 3000, 5000, 10000] as const;
 
 const STORAGE_KEY = 'tmgr.talkV4.settings';
@@ -59,11 +60,13 @@ export const sanitizeTalkV4Settings = (raw: unknown): TalkV4Settings => {
 			Number.isFinite(src.walkIdleMinutes)
 				? Math.min(30, Math.max(5, Math.round(src.walkIdleMinutes)))
 				: base.walkIdleMinutes,
-		confirmDelayMs: (CONFIRM_DELAY_PRESETS_MS as readonly unknown[]).includes(
-			src.confirmDelayMs,
-		)
-			? (src.confirmDelayMs as number)
-			: base.confirmDelayMs,
+		confirmDelayMs:
+			src.confirmDelayMs === CONFIRM_DELAY_OFF ||
+			(CONFIRM_DELAY_PRESETS_MS as readonly unknown[]).includes(
+				src.confirmDelayMs,
+			)
+				? (src.confirmDelayMs as number)
+				: base.confirmDelayMs,
 	};
 };
 

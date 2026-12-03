@@ -757,6 +757,13 @@
 		"llmServerDownloading": "Downloading llama-server… {percent}%"
 	},
 	"talk": {
+		"llmOk": "✨ LLM {ms} ms",
+		"llmTimeout": "LLM timeout",
+		"llmError": "LLM error",
+		"llmKind": {
+			"resolve": "Last LLM call: command routing",
+			"polish": "Last LLM call: dictation polish"
+		},
 		"hudTitle": "Voice Control",
 		"turnOn": "Start Hands-Free Talk Mode",
 		"turnOff": "Turn off Hands-Free",
@@ -921,13 +928,25 @@
 	},
 	"voiceTest": {
 		"title": "Test command",
-		"hint": "Type a phrase to see which voice command it would trigger. Nothing is executed. Room names are not available here, so room commands report no room. In standby only the text after the wake phrase is routed.",
+		"hint": "Type a phrase to see which voice command it would trigger. Nothing is executed. If the LLM is enabled and could resolve the phrase, it is called for real (saved settings). In standby only the text after the wake phrase is routed.",
 		"placeholder": "e.g. scroll down",
 		"run": "Test",
 		"matched": "Command:",
 		"noMatch": "No command matched: this would be dictated as text.",
 		"numbersActive": "Numbers overlay is shown (enables \"open 3\", \"reply to 3\")",
-		"llmMayResolve": "In Talk Mode an LLM may still resolve this phrase."
+		"llmMayResolve": "In Talk Mode an LLM may still resolve this phrase.",
+		"llmChecking": "Asking the LLM…",
+		"llmResolved": "LLM resolved to:",
+		"llmNoCommand": "LLM did not return a command: this would be dictated as text.",
+		"llmRaw": "Raw LLM output:",
+		"llmLatency": "{ms} ms",
+		"llmTimeout": "LLM timed out after {ms} ms.",
+		"llmError": "LLM error: {error}",
+		"llmNoRooms": "No room list here (open Talk Mode in a chat window), so room names cannot be matched.",
+		"polishRun": "Test polish",
+		"polishResult": "Polished text:",
+		"polishSkipped": "Enable the LLM and configure a server or built-in model first.",
+		"llmUsesSaved": "The LLM test uses saved settings."
 	},
 	"talkV4": {
 		"title": "Talk Mode extras",
@@ -975,6 +994,7 @@
 		"confirmDelay": "Confirmation delay for voice actions and auto-send",
 		"confirmDelayDefault": "Default (3 s for actions, 1.8 s for auto-send)",
 		"confirmDelaySeconds": "{seconds} s",
+		"confirmDelayOff": "Off — run immediately",
 		"walkHint": "Walk Mode keeps listening in the background, only while it is on. It turns off on silence, sleep, lock or microphone loss. Say \"stop walk mode\" to end it.",
 		"walkNeedsVoice": "Walk Mode needs a working voice for spoken replies.",
 		"walkIndicatorFailed": "Could not show the tray indicator. Walk Mode did not start.",

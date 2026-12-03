@@ -5,7 +5,10 @@
 		<form class="vt-row" @submit.prevent="run">
 			<input
 				v-model="phrase"
-				@input="outcome = null"
+				@input="
+					outcome = null;
+					llmResult = null;
+				"
 				class="vct-input"
 				type="text"
 				:placeholder="$t('manager.voiceTest.placeholder')"
@@ -14,13 +17,24 @@
 			<button type="submit" class="btn sm">
 				{{ $t('manager.voiceTest.run') }}
 			</button>
+			<button
+				type="button"
+				class="btn sm vct-polish-btn"
+				:disabled="busy"
+				@click="runPolish"
+			>
+				{{ $t('manager.voiceTest.polishRun') }}
+			</button>
 		</form>
 		<label class="vt-row">
 			<input
 				v-model="numbersActive"
 				class="vct-numbers"
 				type="checkbox"
-				@change="outcome = null"
+				@change="
+					outcome = null;
+					llmResult = null;
+				"
 			/>
 			<span>{{ $t('manager.voiceTest.numbersActive') }}</span>
 		</label>
@@ -38,14 +52,53 @@
 		<p v-if="outcome && outcome.llmMayResolve" class="hint vct-llm">
 			{{ $t('manager.voiceTest.llmMayResolve') }}
 		</p>
+		<p v-if="busy" class="hint vct-llm-busy" role="status">
+			{{ $t('manager.voiceTest.llmChecking') }}
+		</p>
+		<div v-if="llmResult" class="vct-llm-result" role="status">
+			<p v-if="llmResult.outcome === 'skipped'">
+				{{ $t('manager.voiceTest.polishSkipped') }}
+			</p>
+			<p v-else-if="llmResult.outcome === 'timeout'" class="vct-llm-fail">
+				{{ $t('manager.voiceTest.llmTimeout', { ms: llmResult.ms }) }}
+			</p>
+			<p v-else-if="llmResult.outcome === 'error'" class="vct-llm-fail">
+				{{ $t('manager.voiceTest.llmError', { error: llmResult.error }) }}
+			</p>
+			<template v-else>
+				<p v-if="llmResult.kind === 'polish'">
+					{{ $t('manager.voiceTest.polishResult') }}
+					<code class="vct-polished">{{ llmResult.text }}</code>
+				</p>
+				<p v-else-if="llmResult.command">
+					{{ $t('manager.voiceTest.llmResolved') }}
+					<code class="vct-llm-command">{{ llmResult.command }}</code>
+				</p>
+				<p v-else>{{ $t('manager.voiceTest.llmNoCommand') }}</p>
+				<p>
+					{{ $t('manager.voiceTest.llmRaw') }}
+					<code class="vct-llm-raw">{{ llmResult.raw }}</code>
+				</p>
+				<p class="hint vct-llm-latency">
+					{{ $t('manager.voiceTest.llmLatency', { ms: llmResult.ms }) }}
+				</p>
+			</template>
+			<p v-if="llmResult.noRooms" class="hint vct-llm-norooms">
+				{{ $t('manager.voiceTest.llmNoRooms') }}
+			</p>
+		</div>
 	</div>
 </template>
 
 <script lang="ts">
 	import { defineComponent, ref } from 'vue';
 	import { parseCustomPhrases, routeVoiceInput } from '../stt/commandRouter';
-	import { sttSettings } from '../stt/talkMode';
-	import { looksShortOrCommandLike } from '../stt/voiceLlm';
+	import { sttSettings, talkMode } from '../stt/talkMode';
+	import {
+		looksShortOrCommandLike,
+		polishDictatedTextDetailed,
+		resolveAmbiguousCommandDetailed,
+	} from '../stt/voiceLlm';
 
 	interface Outcome {
 		matched: boolean;
@@ -54,20 +107,46 @@
 		llmMayResolve: boolean;
 	}
 
+	interface LlmResult {
+		kind: 'resolve' | 'polish';
+		outcome: 'ok' | 'timeout' | 'error' | 'skipped';
+		ms: number;
+		raw: string;
+		text: string;
+		command: string;
+		error: string;
+		noRooms: boolean;
+	}
+
+	const commandSummary = (cmd: { kind: string }): string => {
+		const { kind, ...args } = cmd as Record<string, unknown> & {
+			kind: string;
+		};
+		return Object.keys(args).length ? `${kind} ${JSON.stringify(args)}` : kind;
+	};
+
 	export default defineComponent({
 		name: 'VoiceCommandTest',
 		setup() {
 			const phrase = ref('');
 			const numbersActive = ref(false);
 			const outcome = ref<Outcome | null>(null);
-			const run = (): void => {
+			const llmResult = ref<LlmResult | null>(null);
+			const busy = ref(false);
+			let token = 0;
+			const run = async (): Promise<void> => {
+				token += 1;
+				const mine = token;
+				llmResult.value = null;
+				busy.value = false;
 				if (!phrase.value.trim()) {
 					outcome.value = null;
 					return;
 				}
 				const { settings } = sttSettings;
+				const rooms = talkMode.getRooms();
 				const cmd = routeVoiceInput(phrase.value, {
-					rooms: [],
+					rooms,
 					techNormalize: settings.techNormalize,
 					numbersActive: numbersActive.value,
 					customSleepPhrases: parseCustomPhrases(settings.sleepPhrases),
@@ -90,8 +169,60 @@
 						(kind === 'room-not-found' ||
 							(cmd.kind === 'dictate' && looksShortOrCommandLike(cmd.text))),
 				};
+				if (!outcome.value.llmMayResolve) return;
+				busy.value = true;
+				const result = await resolveAmbiguousCommandDetailed(
+					phrase.value,
+					rooms,
+					settings.llm,
+				);
+				if (mine !== token) return;
+				busy.value = false;
+				llmResult.value = {
+					kind: 'resolve',
+					outcome: result.outcome,
+					ms: result.ms,
+					raw: result.raw,
+					text: '',
+					command: result.command ? commandSummary(result.command) : '',
+					error: result.error ?? '',
+					noRooms: rooms.length === 0,
+				};
 			};
-			return { phrase, numbersActive, outcome, run };
+			const runPolish = async (): Promise<void> => {
+				const text = phrase.value.trim();
+				if (!text) return;
+				token += 1;
+				const mine = token;
+				outcome.value = null;
+				llmResult.value = null;
+				busy.value = true;
+				const result = await polishDictatedTextDetailed(text, {
+					...sttSettings.settings.llm,
+					polishDictation: true,
+				});
+				if (mine !== token) return;
+				busy.value = false;
+				llmResult.value = {
+					kind: 'polish',
+					outcome: result.outcome,
+					ms: result.ms,
+					raw: result.raw,
+					text: result.text,
+					command: '',
+					error: result.error ?? '',
+					noRooms: false,
+				};
+			};
+			return {
+				phrase,
+				numbersActive,
+				outcome,
+				llmResult,
+				busy,
+				run,
+				runPolish,
+			};
 		},
 	});
 </script>

@@ -30,7 +30,7 @@ import {
 } from './copyTargets';
 import { insertAfterWord, insertAtCaret, splitLastSentence } from './draftEdit';
 import { playTalkCue } from './talkCue';
-import { talkV4 } from './talkV4Settings';
+import { CONFIRM_DELAY_OFF, talkV4 } from './talkV4Settings';
 import {
 	applySelfCorrection,
 	parseDictionary,
@@ -41,9 +41,12 @@ import {
 	defaultVoiceLlmSettings,
 	looksShortOrCommandLike,
 	planWalkAction,
-	polishDictatedText,
-	resolveAmbiguousCommand,
+	polishDictatedTextDetailed,
+	resolveAmbiguousCommandDetailed,
 	summarizeForSpeech,
+	type LlmCallKind,
+	type LlmCallStatus,
+	type LlmOutcome,
 	type VoiceLlmSettings,
 } from './voiceLlm';
 import {
@@ -185,6 +188,8 @@ const CANCELLED = /cancel/i;
 const TTS_COOLDOWN_MS = 450;
 export const AUTO_SEND_MS = 1800;
 export const PENDING_ACTION_MS = 3000;
+const confirmDelayOff = (): boolean =>
+	talkV4.settings.confirmDelayMs === CONFIRM_DELAY_OFF;
 const pendingActionDurationMs = (): number =>
 	talkV4.settings.confirmDelayMs || PENDING_ACTION_MS;
 const autoSendDurationMs = (): number =>
@@ -458,7 +463,17 @@ const createTalkModeController = () => {
 		numbersActive: false,
 		walkActive: false,
 		walkState: 'idle' as WalkState,
+		llmStatus: null as LlmCallStatus | null,
 	});
+	let polishUndo: { afterDraft: string; rawDraft: string } | null = null;
+
+	const recordLlm = (
+		kind: LlmCallKind,
+		r: { outcome: LlmOutcome | 'skipped'; ms: number },
+	): void => {
+		if (r.outcome === 'skipped') return;
+		state.llmStatus = { kind, outcome: r.outcome, ms: r.ms };
+	};
 	let rescueRoomKey: string | null = null;
 	let voiceCaret: number | null = null;
 	let caretDraft: string | null = null;
@@ -575,6 +590,10 @@ const createTalkModeController = () => {
 	): void => {
 		cancelAutoSend();
 		clearPendingActionState(false);
+		if (confirmDelayOff()) {
+			void Promise.resolve(runner());
+			return;
+		}
 		const gen = sessionGen;
 		const rGen = roomGen;
 		const sGen = standbyGen;
@@ -729,6 +748,10 @@ const createTalkModeController = () => {
 		const roomKey = host.getActiveRoomKey();
 		const draftText = host.getDraftText();
 		if (!roomKey || !draftText.trim()) return;
+		if (confirmDelayOff()) {
+			executeSend();
+			return;
+		}
 		const gen = sessionGen;
 		autoSendTotalMs = autoSendDurationMs();
 		const endsAt = Date.now() + autoSendTotalMs;
@@ -853,6 +876,77 @@ const createTalkModeController = () => {
 		state.lastAction = 'wake';
 		if (!state.muted) playTalkCue('wake');
 		syncCapturePause();
+	};
+
+	let dictationChain: Promise<unknown> = Promise.resolve();
+
+	const commitPolishedDictation = (
+		text: string,
+		capturedRoomKey: string | null,
+		fromPtt: boolean,
+		capturedFocusGen: number,
+	): Promise<boolean> => {
+		const run = dictationChain.then(() =>
+			commitPolishedDictationNow(
+				text,
+				capturedRoomKey,
+				fromPtt,
+				capturedFocusGen,
+			),
+		);
+		dictationChain = run.catch(() => undefined);
+		return run;
+	};
+
+	const commitPolishedDictationNow = async (
+		text: string,
+		capturedRoomKey: string | null,
+		fromPtt: boolean,
+		capturedFocusGen: number,
+	): Promise<boolean> => {
+		const llm = sttSettings.settings.llm;
+		const eligible =
+			llm.enabled &&
+			llm.polishDictation &&
+			llmReady() &&
+			!(talkV4.settings.selfCorrection && startsWithCorrectionMarker(text));
+		if (!eligible) {
+			commitDictation(text);
+			return true;
+		}
+		const gen = sessionGen;
+		const rGen = roomGen;
+		const sGen = standbyGen;
+		const result = await polishDictatedTextDetailed(text, llm);
+		recordLlm('polish', result);
+		if (
+			!host ||
+			gen !== sessionGen ||
+			rGen !== roomGen ||
+			sGen !== standbyGen ||
+			(!fromPtt && (capturedFocusGen !== focusGen || !state.windowFocused)) ||
+			capturedRoomKey !== host.getActiveRoomKey()
+		) {
+			return false;
+		}
+		commitDictation(result.text);
+		if (result.outcome === 'ok' && result.text !== text) {
+			const after = host.getDraftText();
+			const polishedPiece = prepareDictation(result.text).trim();
+			const rawPiece = prepareDictation(text).trim();
+			const idx = polishedPiece ? after.lastIndexOf(polishedPiece) : -1;
+			polishUndo =
+				idx >= 0 && rawPiece
+					? {
+							afterDraft: after,
+							rawDraft:
+								after.slice(0, idx) +
+								rawPiece +
+								after.slice(idx + polishedPiece.length),
+						}
+					: null;
+		}
+		return true;
 	};
 
 	const executeCommand = async (
@@ -1074,10 +1168,12 @@ const createTalkModeController = () => {
 					const gen = sessionGen;
 					const rGen = roomGen;
 					const sGen = standbyGen;
-					const polished = await polishDictatedText(
+					const result = await polishDictatedTextDetailed(
 						draft,
 						sttSettings.settings.llm,
 					);
+					recordLlm('polish', result);
+					const polished = result.text;
 					if (
 						gen !== sessionGen ||
 						rGen !== roomGen ||
@@ -1122,7 +1218,11 @@ const createTalkModeController = () => {
 			}
 			case 'undo-last':
 				cancelAutoSend();
-				if (undoStack.length > 0) {
+				if (polishUndo && host.getDraftText() === polishUndo.afterDraft) {
+					host.setDraftText(polishUndo.rawDraft);
+					polishUndo = null;
+				} else if (undoStack.length > 0) {
+					polishUndo = null;
 					host.setDraftText(undoStack.pop() ?? '');
 				}
 				state.lastAction = 'undo-last';
@@ -1364,7 +1464,16 @@ const createTalkModeController = () => {
 				) {
 					return;
 				}
-				commitDictation(cmd.text);
+				if (
+					!(await commitPolishedDictation(
+						cmd.text,
+						capturedRoomKey,
+						fromPtt,
+						capturedFocusGen,
+					))
+				) {
+					return;
+				}
 				state.lastAction = 'dictate';
 				if (state.active && sttSettings.settings.sendMode === 'auto') {
 					startAutoSendCountdown();
@@ -1379,7 +1488,16 @@ const createTalkModeController = () => {
 				) {
 					return;
 				}
-				commitDictation(cmd.text);
+				if (
+					!(await commitPolishedDictation(
+						cmd.text,
+						capturedRoomKey,
+						fromPtt,
+						capturedFocusGen,
+					))
+				) {
+					return;
+				}
 				state.lastAction = 'dictate-and-send';
 				if (state.active) {
 					schedulePendingAction('send', '', () => executeSend());
@@ -1778,11 +1896,13 @@ const createTalkModeController = () => {
 				const gen = sessionGen;
 				const rGen = roomGen;
 				const sGen = standbyGen;
-				const resolved = await resolveAmbiguousCommand(
+				const result = await resolveAmbiguousCommandDetailed(
 					wake.remainder,
 					rooms,
 					sttSettings.settings.llm,
 				);
+				recordLlm('resolve', result);
+				const resolved = result.command;
 				if (
 					gen !== sessionGen ||
 					rGen !== roomGen ||
@@ -1816,11 +1936,13 @@ const createTalkModeController = () => {
 			const gen = sessionGen;
 			const rGen = roomGen;
 			const sGen = standbyGen;
-			const resolved = await resolveAmbiguousCommand(
+			const result = await resolveAmbiguousCommandDetailed(
 				trimmed,
 				rooms,
 				sttSettings.settings.llm,
 			);
+			recordLlm('resolve', result);
+			const resolved = result.command;
 			if (
 				gen !== sessionGen ||
 				rGen !== roomGen ||
@@ -2030,6 +2152,8 @@ const createTalkModeController = () => {
 		if (noticeTimer) clearTimeout(noticeTimer);
 		noticeTimer = null;
 		state.notice = '';
+		state.llmStatus = null;
+		polishUndo = null;
 		roomGen += 1;
 		standbyGen += 1;
 		pttPressToken += 1;
@@ -2221,6 +2345,7 @@ const createTalkModeController = () => {
 		onUserTyped,
 		rescueWake,
 		rescueIgnore: clearRescue,
+		getRooms: (): RoomMatchCandidate[] => host?.getRooms() ?? [],
 		setWindowFocused: (focused: boolean) => {
 			if (state.windowFocused === focused) return;
 			state.windowFocused = focused;

@@ -63,6 +63,15 @@
 				<span v-else class="talk-transcript is-hint">
 					{{ $t('manager.talk.listeningHint') }}
 				</span>
+				<span
+					v-if="llmLabel"
+					class="talk-llm"
+					:class="`is-${llmStatus?.outcome}`"
+					role="status"
+					:title="$t(`manager.talk.llmKind.${llmStatus?.kind}`)"
+				>
+					{{ llmLabel }}
+				</span>
 			</div>
 
 			<div class="talk-hud-actions">
@@ -413,6 +422,14 @@
 			rescueText: { type: String, default: '' },
 			walkActive: { type: Boolean, default: false },
 			compact: { type: Boolean, default: false },
+			llmStatus: {
+				type: Object as PropType<{
+					kind: 'resolve' | 'polish';
+					outcome: 'ok' | 'timeout' | 'error';
+					ms: number;
+				} | null>,
+				default: null,
+			},
 		},
 		emits: [
 			'stop',
@@ -488,6 +505,18 @@
 			},
 		},
 		computed: {
+			llmLabel(): string {
+				const s = this.llmStatus;
+				if (!s) return '';
+				if (s.outcome === 'ok') {
+					return this.$t('manager.talk.llmOk', { ms: Math.round(s.ms) });
+				}
+				return this.$t(
+					s.outcome === 'timeout'
+						? 'manager.talk.llmTimeout'
+						: 'manager.talk.llmError',
+				);
+			},
 			overlayKind(): 'pending' | 'autosend' | null {
 				if (this.compact) return null;
 				if (this.pendingActionKind && this.pendingActionProgress > 0) {

@@ -252,6 +252,9 @@ describe('talkMode v4 standby rescue', () => {
 		expect(
 			sanitizeTalkV4Settings({ confirmDelayMs: 10000 }).confirmDelayMs,
 		).toBe(10000);
+		expect(sanitizeTalkV4Settings({ confirmDelayMs: -1 }).confirmDelayMs).toBe(
+			-1,
+		);
 		expect(
 			sanitizeTalkV4Settings({ confirmDelayMs: 4242 }).confirmDelayMs,
 		).toBe(0);
