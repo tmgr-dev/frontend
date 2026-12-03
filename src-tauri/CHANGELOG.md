@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.256 — 2026-12-03
+
+- Manager voice: while an action is about to run (send, clear draft, delete paragraph, switch room) or auto-send is counting down, a translucent overlay covers the whole Manager window with the action, seconds left and a progress bar. Click anywhere, press Esc or say "cancel" to stop it; press Enter or Space to run it right away. Without input it runs when the countdown ends. In a narrow window the small bar in the Talk Mode panel is kept.
+- Voice settings: new "Confirmation delay" (1.5 / 3 / 5 / 10 s) for voice actions and auto-send. The default keeps the current timings.
+
 ## 0.9.255 — 2026-12-03
 
 - Manager chat: "To Outbox" moved from the message toolbar to each code block, next to Copy. The Mini-Outbox draft is filled with that block's code instead of the whole message.
