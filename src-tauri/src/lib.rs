@@ -50,6 +50,7 @@ mod plugin_selftest;
 mod plugin_tick;
 mod plugin_windows;
 mod popover;
+mod recorder;
 mod quick_add;
 mod runner;
 mod skill_files;
