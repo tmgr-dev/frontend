@@ -622,6 +622,33 @@ describe('send', () => {
 		expect(store.messagesByRoom[MGR_KEY].slice(-1)[0]?.id).toBe('m099');
 	});
 
+	it('sendTextToRoom posts the text and leaves the draft untouched', async () => {
+		const { api, store } = setup();
+		await store.init();
+		store.draft.text = 'unsent draft';
+		store.setReply(msg(2));
+		const ok = await store.sendTextToRoom(MGR_KEY, ' hello there ');
+		expect(ok).toBe(true);
+		expect(api.send).toHaveBeenCalledTimes(1);
+		expect(api.send).toHaveBeenCalledWith({
+			id: expect.stringMatching(/^m_[0-9a-f]{32}$/),
+			ts_ms: expect.any(Number),
+			room: MGR,
+			body_md: 'hello there',
+			attachments: [],
+		});
+		expect(store.draft.text).toBe('unsent draft');
+		expect(store.replyTo).not.toBeNull();
+	});
+
+	it('sendTextToRoom ignores unknown rooms and blank text', async () => {
+		const { api, store } = setup();
+		await store.init();
+		expect(await store.sendTextToRoom('nope', 'x')).toBe(false);
+		expect(await store.sendTextToRoom(MGR_KEY, '  ')).toBe(false);
+		expect(api.send).not.toHaveBeenCalled();
+	});
+
 	it('ignores empty drafts', async () => {
 		const { api, store } = setup();
 		await store.init();

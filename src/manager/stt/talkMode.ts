@@ -1382,12 +1382,12 @@ const createTalkModeController = () => {
 		return llm.enabled && Boolean(llm.baseUrl.trim() || llm.builtinModel);
 	};
 
-	const walkSpeak = (text: string): Promise<void> => {
-		if (!state.walkActive) return Promise.resolve();
+	const walkSpeak = (text: string): Promise<boolean> => {
+		if (!state.walkActive) return Promise.resolve(false);
 		const id = `walk-${++walkSpeakSeq}`;
 		speaker.toggle(id, text);
-		if (speaker.speakingId !== id) return Promise.resolve();
-		return new Promise<void>((resolve) => {
+		if (speaker.speakingId !== id) return Promise.resolve(false);
+		return new Promise<boolean>((resolve) => {
 			const startedAt = Date.now();
 			const poll = setInterval(() => {
 				if (
@@ -1395,7 +1395,7 @@ const createTalkModeController = () => {
 					Date.now() - startedAt > WALK_SPEAK_MAX_MS
 				) {
 					clearInterval(poll);
-					resolve();
+					resolve(speaker.errorId !== id && state.walkActive);
 				}
 			}, 100);
 		});
@@ -1506,6 +1506,10 @@ const createTalkModeController = () => {
 			showNotice('walkNeedsLlm');
 			return false;
 		}
+		if (!speaker.available) {
+			showNotice('walkNeedsVoice');
+			return false;
+		}
 		walkStarting = true;
 		try {
 			const wasActive = state.active;
@@ -1553,9 +1557,14 @@ const createTalkModeController = () => {
 					},
 				);
 			}
-			void invoke('walk_mode_indicator', { active: true }).catch(
-				() => undefined,
-			);
+			try {
+				await invoke('walk_mode_indicator', { active: true });
+			} catch {
+				walkOff('stopped');
+				showNotice('walkIndicatorFailed');
+				return false;
+			}
+			if (!state.walkActive) return false;
 			playTalkCue('walk-on');
 			state.lastAction = 'walk-on';
 			refreshBadge();

@@ -53,7 +53,7 @@ export interface WalkHost {
 		date: string;
 		time: string;
 	}): Promise<boolean>;
-	speak(text: string): Promise<void>;
+	speak(text: string): Promise<boolean>;
 	now(): number;
 }
 
@@ -61,7 +61,7 @@ export type WalkEvent =
 	| { type: 'state'; state: WalkState }
 	| { type: 'plan'; plan: WalkPlan }
 	| { type: 'refused'; reason: 'unknown_action' | 'invalid' }
-	| { type: 'cancelled'; reason: 'user' | 'timeout' }
+	| { type: 'cancelled'; reason: 'user' | 'timeout' | 'prompt_failed' }
 	| { type: 'executed'; plan: WalkPlan; ok: boolean };
 
 export const MAX_SEND_CHARS = 300;
@@ -264,6 +264,7 @@ const EXIT_PHRASES = new Set([
 	'выключи режим',
 	'выключи режим разговора',
 	'stop walk mode',
+	'stop talking',
 	'exit walk mode',
 	'walk mode off',
 ]);
@@ -314,12 +315,12 @@ export const createWalkDialog = (
 		emit({ type: 'state', state });
 	};
 
-	const say = async (text: string): Promise<void> => {
-		if (!text) return;
+	const say = async (text: string): Promise<boolean> => {
+		if (!text) return true;
 		try {
-			await host.speak(text);
+			return (await host.speak(text)) !== false;
 		} catch {
-			return;
+			return false;
 		}
 	};
 
@@ -354,8 +355,14 @@ export const createWalkDialog = (
 		pending = plan;
 		promptFinishedAt = null;
 		setState('confirming');
-		await say(confirmPrompt(plan));
+		const played = await say(confirmPrompt(plan));
 		if (g !== generation || pending !== plan) return;
+		if (!played) {
+			pending = null;
+			emit({ type: 'cancelled', reason: 'prompt_failed' });
+			setState('listening');
+			return;
+		}
 		promptFinishedAt = host.now();
 	};
 

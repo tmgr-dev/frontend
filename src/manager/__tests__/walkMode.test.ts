@@ -53,7 +53,7 @@ const routine = JSON.stringify({
 const makeHost = () => {
 	const state = { t: 1000, rooms: [...ROOMS], manualSpeech: false };
 	const spoken: string[] = [];
-	const speechQueue: Deferred<void>[] = [];
+	const speechQueue: Deferred<boolean>[] = [];
 	const planQueue: Deferred<string>[] = [];
 	const planCalls: Array<{ utterance: string; previous: unknown }> = [];
 	const calls = {
@@ -93,8 +93,8 @@ const makeHost = () => {
 		},
 		speak: (text) => {
 			spoken.push(text);
-			if (!state.manualSpeech) return Promise.resolve();
-			const d = deferred<void>();
+			if (!state.manualSpeech) return Promise.resolve(true);
+			const d = deferred<boolean>();
 			speechQueue.push(d);
 			return d.promise;
 		},
@@ -483,6 +483,27 @@ describe('walk dialog: refusals', () => {
 		expect(s.dialog.state).toBe('listening');
 	});
 
+	it('a confirmation prompt that did not play is not armed', async () => {
+		const s = setup();
+		jest.spyOn(s.host, 'speak').mockResolvedValue(false);
+		s.queuePlans(
+			JSON.stringify({
+				action: 'send_message',
+				roomKey: 'room-a',
+				text: 'hi',
+			}),
+			'{"action":"none"}',
+		);
+		await s.dialog.onUtterance('напиши привет', { startedAt: s.state.t });
+		expect(s.dialog.pendingPlan).toBeNull();
+		await s.dialog.onUtterance('да', { startedAt: s.state.t + 1000 });
+		expect(s.calls.sendMessage).toHaveLength(0);
+	});
+
+	it('stop talking is an exit phrase', () => {
+		expect(isWalkExitPhrase('Stop talking.')).toBe(true);
+	});
+
 	it('a failing speak does not wedge the dialog', async () => {
 		const s = setup();
 		jest.spyOn(s.host, 'speak').mockRejectedValue(new Error('tts down'));
@@ -639,7 +660,7 @@ describe('walk dialog: write actions need a post-prompt yes', () => {
 		await s.dialog.onUtterance('да', { startedAt: s.state.t });
 		expect(s.writeCalls()).toBe(0);
 		s.state.t += 300;
-		s.speechQueue[0].resolve();
+		s.speechQueue[0].resolve(true);
 		await first;
 		s.state.manualSpeech = false;
 		await s.dialog.onUtterance('да', { startedAt: s.state.t - 100 });
@@ -702,7 +723,7 @@ describe('walk dialog: timeout', () => {
 		s.state.t += CONFIRM_TIMEOUT_MS + 5000;
 		s.dialog.tick();
 		expect(s.dialog.state).toBe('confirming');
-		s.speechQueue[0].resolve();
+		s.speechQueue[0].resolve(true);
 		await first;
 		s.state.t += CONFIRM_TIMEOUT_MS - 1;
 		s.dialog.tick();
@@ -765,7 +786,7 @@ describe('walk dialog: correction', () => {
 		expect(s.writeCalls()).toBe(0);
 
 		s.state.t += 50;
-		s.speechQueue[0].resolve();
+		s.speechQueue[0].resolve(true);
 		await correction;
 		await s.dialog.onUtterance('да', { startedAt: staleYesAt });
 		expect(s.writeCalls()).toBe(0);
@@ -907,7 +928,7 @@ describe('walk dialog: re-entrancy and stop', () => {
 		await flush();
 		s.dialog.stop();
 		s.dialog.start();
-		s.speechQueue[0].resolve();
+		s.speechQueue[0].resolve(true);
 		await first;
 		s.state.manualSpeech = false;
 		s.queuePlans('garbage');

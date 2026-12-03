@@ -6,6 +6,26 @@ import { planWalkAction } from '../stt/voiceLlm';
 
 jest.mock('@tauri-apps/api/core', () => ({ invoke: jest.fn() }));
 jest.mock('@tauri-apps/api/event', () => ({ listen: jest.fn() }));
+let pendingSpeechId: string | null = null;
+const mockSpeaker = {
+	available: true,
+	get speakingId(): string | null {
+		const id = pendingSpeechId;
+		pendingSpeechId = null;
+		return id;
+	},
+	errorId: null as string | null,
+	error: null as string | null,
+	toggle: jest.fn((id: string) => {
+		pendingSpeechId = id;
+	}),
+	stop: jest.fn(),
+};
+jest.mock('../tts/speaker', () => ({
+	get speaker() {
+		return mockSpeaker;
+	},
+}));
 jest.mock('../stt/voiceLlm', () => ({
 	...jest.requireActual('../stt/voiceLlm'),
 	planWalkAction: jest.fn(),
@@ -94,6 +114,8 @@ describe('talkMode walk mode', () => {
 		captures.length = 0;
 		inputs = [{ deviceId: 'mic-1', label: 'Mic' }];
 		mockPlan.mockReset();
+		mockSpeaker.available = true;
+		pendingSpeechId = null;
 		mockInvoke.mockReset();
 		mockInvoke.mockResolvedValue(undefined);
 		mockListen.mockReset();
@@ -128,6 +150,10 @@ describe('talkMode walk mode', () => {
 	const say = async (text: string) => {
 		await talkMode.processTranscriptForTest(text, 'room-1');
 		await flush();
+		for (let i = 0; i < 3; i++) {
+			jest.advanceTimersByTime(150);
+			await flush();
+		}
 	};
 
 	it('does not start without the voice language model', async () => {
@@ -135,6 +161,25 @@ describe('talkMode walk mode', () => {
 			...sttSettings.settings.llm,
 			enabled: false,
 		};
+		talkMode.bindHost(makeHost().host);
+		talkMode.state.active = true;
+		expect(await talkMode.toggleWalk()).toBe(false);
+		expect(talkMode.state.walkActive).toBe(false);
+	});
+
+	it('does not start without a working voice', async () => {
+		mockSpeaker.available = false;
+		talkMode.bindHost(makeHost().host);
+		talkMode.state.active = true;
+		expect(await talkMode.toggleWalk()).toBe(false);
+		expect(talkMode.state.walkActive).toBe(false);
+	});
+
+	it('does not start when the tray indicator fails', async () => {
+		mockInvoke.mockImplementation(async (cmd: string) => {
+			if (cmd === 'walk_mode_indicator') throw new Error('no tray');
+			return undefined;
+		});
 		talkMode.bindHost(makeHost().host);
 		talkMode.state.active = true;
 		expect(await talkMode.toggleWalk()).toBe(false);
