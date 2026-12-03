@@ -968,6 +968,7 @@
 				}
 				if (
 					this.talk.active &&
+					!this.talk.walkActive &&
 					!this.talk.pttActive &&
 					this.sttSettings.settings.autoReadReplies &&
 					prev.length > 0 &&

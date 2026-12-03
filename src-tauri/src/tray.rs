@@ -393,16 +393,17 @@ fn current_tooltip<R: Runtime>(app: &AppHandle<R>) -> String {
   }
 }
 
-pub(crate) fn set_walk_look<R: Runtime>(app: &AppHandle<R>, active: bool) {
-  let Some(tray) = tray(app) else { return };
+pub(crate) fn set_walk_look<R: Runtime>(app: &AppHandle<R>, active: bool) -> bool {
+  let Some(tray) = tray(app) else { return false };
   let icon = if active {
     tauri::include_image!("icons/tray-walk.png")
   } else {
     tauri::include_image!("icons/tray.png")
   };
-  let _ = tray.set_icon(Some(icon));
+  let icon_set = tray.set_icon(Some(icon)).is_ok();
   let _ = tray.set_icon_as_template(!active);
   let _ = tray.set_tooltip(Some(current_tooltip(app)));
+  icon_set
 }
 
 const POPOVER_TRAY: bool = cfg!(any(target_os = "macos", windows));

@@ -6,26 +6,28 @@ import { planWalkAction } from '../stt/voiceLlm';
 
 jest.mock('@tauri-apps/api/core', () => ({ invoke: jest.fn() }));
 jest.mock('@tauri-apps/api/event', () => ({ listen: jest.fn() }));
-let pendingSpeechId: string | null = null;
-const mockSpeaker = {
-	available: true,
-	get speakingId(): string | null {
-		const id = pendingSpeechId;
-		pendingSpeechId = null;
-		return id;
-	},
-	errorId: null as string | null,
-	error: null as string | null,
-	toggle: jest.fn((id: string) => {
-		pendingSpeechId = id;
-	}),
-	stop: jest.fn(),
-};
-jest.mock('../tts/speaker', () => ({
-	get speaker() {
-		return mockSpeaker;
-	},
-}));
+jest.mock('../tts/speaker', () => {
+	let pendingId: string | null = null;
+	const mock = {
+		available: true,
+		get speakingId(): string | null {
+			const id = pendingId;
+			pendingId = null;
+			return id;
+		},
+		errorId: null as string | null,
+		error: null as string | null,
+		outcome: 'ended' as string | null,
+		outcomeFor: () => mock.outcome,
+		toggle: (id: string) => {
+			pendingId = id;
+		},
+		stop: () => {
+			pendingId = null;
+		},
+	};
+	return { speaker: mock };
+});
 jest.mock('../stt/voiceLlm', () => ({
 	...jest.requireActual('../stt/voiceLlm'),
 	planWalkAction: jest.fn(),
@@ -61,9 +63,15 @@ jest.mock('../stt/audioCapture', () => ({
 	},
 }));
 
+const mockSpeaker = jest.requireMock('../tts/speaker').speaker as {
+	available: boolean;
+	outcome: string | null;
+};
 const mockPlan = planWalkAction as jest.Mock;
 const mockInvoke = invoke as jest.Mock;
 const mockListen = listen as jest.Mock;
+
+const registry: Record<string, (e?: unknown) => void> = {};
 
 const flush = async () => {
 	for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -115,11 +123,14 @@ describe('talkMode walk mode', () => {
 		inputs = [{ deviceId: 'mic-1', label: 'Mic' }];
 		mockPlan.mockReset();
 		mockSpeaker.available = true;
-		pendingSpeechId = null;
+		mockSpeaker.outcome = 'ended';
 		mockInvoke.mockReset();
 		mockInvoke.mockResolvedValue(undefined);
 		mockListen.mockReset();
-		mockListen.mockResolvedValue(() => undefined);
+		mockListen.mockImplementation(async (name: string, h: () => void) => {
+			registry[name] = h;
+			return () => undefined;
+		});
 		talkMode.stop();
 		sttSettings.loaded = true;
 		sttSettings.settings.engine = 'cloud';
@@ -180,6 +191,60 @@ describe('talkMode walk mode', () => {
 			if (cmd === 'walk_mode_indicator') throw new Error('no tray');
 			return undefined;
 		});
+		talkMode.bindHost(makeHost().host);
+		talkMode.state.active = true;
+		expect(await talkMode.toggleWalk()).toBe(false);
+		expect(talkMode.state.walkActive).toBe(false);
+	});
+
+	it('a prompt that was cut off never arms the confirmation', async () => {
+		mockPlan.mockResolvedValue(sendPlan('текст'));
+		const env = await setup();
+		mockSpeaker.outcome = 'cancelled';
+		await say('напиши Альфе текст');
+		mockSpeaker.outcome = 'ended';
+		await say('да');
+		expect(env.sendToRoom).not.toHaveBeenCalled();
+	});
+
+	it('turns off when Rust reports walk inactive on a heartbeat', async () => {
+		await setup();
+		mockInvoke.mockImplementation(async (cmd: string) =>
+			cmd === 'walk_mode_heartbeat' ? false : undefined,
+		);
+		jest.advanceTimersByTime(5_100);
+		await flush();
+		expect(talkMode.state.walkActive).toBe(false);
+	});
+
+	it('the tray toggle starts walk only with a Rust-held token', async () => {
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+		const toggle = registry['walk://toggle'];
+		expect(toggle).toBeDefined();
+		mockInvoke.mockImplementation(async (cmd: string) =>
+			cmd === 'walk_take_toggle' ? false : undefined,
+		);
+		toggle();
+		await flush();
+		expect(talkMode.state.walkActive).toBe(false);
+		mockInvoke.mockImplementation(async (cmd: string) =>
+			cmd === 'walk_take_toggle' ? true : undefined,
+		);
+		toggle();
+		await flush();
+		expect(talkMode.state.walkActive).toBe(true);
+	});
+
+	it('entering standby turns walk off', async () => {
+		await setup();
+		talkMode.enterStandby();
+		expect(talkMode.state.walkActive).toBe(false);
+	});
+
+	it('does not start when the event listeners cannot be registered', async () => {
+		mockListen.mockRejectedValue(new Error('no events'));
 		talkMode.bindHost(makeHost().host);
 		talkMode.state.active = true;
 		expect(await talkMode.toggleWalk()).toBe(false);

@@ -81,6 +81,7 @@ const APP_COMMANDS: &[&str] = &[
   "hotkey_open",
   "walk_mode_indicator",
   "walk_mode_heartbeat",
+  "walk_take_toggle",
   "popover_state",
   "popover_action",
   "popover_quick_add",

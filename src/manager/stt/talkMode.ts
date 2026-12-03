@@ -4,7 +4,6 @@ import { reactive, watch } from 'vue';
 import { speaker } from '../tts/speaker';
 import {
 	SttAudioCapture,
-	enumerateAudioInputs,
 	type CaptureSegment,
 	type VadPresetName,
 } from './audioCapture';
@@ -802,6 +801,7 @@ const createTalkModeController = () => {
 	};
 
 	const enterStandby = (): void => {
+		walkOff('user');
 		if (!state.active || state.standby) return;
 		standbyGen += 1;
 		segmentQueue = [];
@@ -1395,7 +1395,11 @@ const createTalkModeController = () => {
 					Date.now() - startedAt > WALK_SPEAK_MAX_MS
 				) {
 					clearInterval(poll);
-					resolve(speaker.errorId !== id && state.walkActive);
+					resolve(
+						speaker.outcomeFor(id) === 'ended' &&
+							state.walkActive &&
+							speaker.speakingId !== id,
+					);
 				}
 			}, 100);
 		});
@@ -1416,7 +1420,7 @@ const createTalkModeController = () => {
 			planWalkAction(
 				utterance,
 				rooms,
-				previous?.summary ?? null,
+				previous ? JSON.stringify({ ...previous, id: undefined }) : null,
 				sttSettings.settings.llm,
 			),
 		listChats: async () => host?.walk?.listChats() ?? '',
@@ -1439,7 +1443,6 @@ const createTalkModeController = () => {
 
 	const handleWalkUtterance = (text: string, startedAt: number): void => {
 		if (!walkDialog) return;
-		resetWalkIdle();
 		if (isWalkExitPhrase(text)) {
 			walkOff('voice');
 			return;
@@ -1491,15 +1494,6 @@ const createTalkModeController = () => {
 		refreshBadge();
 	};
 
-	const checkWalkDevice = async (): Promise<void> => {
-		if (!state.walkActive || !capture) return;
-		const active = capture.activeDeviceId();
-		if (!active || active === 'default') return;
-		const inputs = await enumerateAudioInputs();
-		if (!state.walkActive) return;
-		if (!inputs.some((d) => d.deviceId === active)) walkOff('device');
-	};
-
 	const walkOn = async (): Promise<boolean> => {
 		if (state.walkActive || walkStarting) return state.walkActive;
 		if (!llmReady()) {
@@ -1521,6 +1515,19 @@ const createTalkModeController = () => {
 				showNotice('walkDeviceMismatch');
 				return false;
 			}
+			const unlisten: Array<() => void> = [];
+			try {
+				for (const name of ['walk://system-away', 'walk://force-off']) {
+					unlisten.push(await listen(name, () => walkOff('system')));
+				}
+				await invoke('walk_mode_indicator', { active: true });
+			} catch {
+				unlisten.forEach((fn) => fn());
+				if (!wasActive) stop();
+				showNotice('walkIndicatorFailed');
+				return false;
+			}
+			walkUnlisten = unlisten;
 			walkStartedHandsFree = !wasActive;
 			state.walkActive = true;
 			state.standby = false;
@@ -1532,6 +1539,13 @@ const createTalkModeController = () => {
 			clearPendingActionState(false);
 			walkDialog = createWalkDialog(buildWalkHost(), (e) => {
 				if (e.type === 'state') state.walkState = e.state;
+				if (
+					e.type === 'plan' ||
+					e.type === 'executed' ||
+					e.type === 'cancelled'
+				) {
+					resetWalkIdle();
+				}
 			});
 			walkDialog.start();
 			resetWalkIdle();
@@ -1539,31 +1553,18 @@ const createTalkModeController = () => {
 			walkTicker = setInterval(() => {
 				walkDialog?.tick();
 				if (++beat % WALK_HEARTBEAT_EVERY === 0) {
-					void invoke('walk_mode_heartbeat').catch(() => undefined);
+					void Promise.resolve(invoke<boolean>('walk_mode_heartbeat'))
+						.then((alive) => {
+							if (alive === false) walkOff('system');
+						})
+						.catch(() => walkOff('system'));
 				}
 			}, WALK_TICK_MS);
-			walkDeviceHandler = () => void checkWalkDevice();
+			walkDeviceHandler = () => walkOff('device');
 			navigator.mediaDevices?.addEventListener?.(
 				'devicechange',
 				walkDeviceHandler,
 			);
-			for (const name of ['walk://system-away', 'walk://force-off']) {
-				subscribe(
-					name,
-					() => walkOff('system'),
-					(un) => {
-						if (state.walkActive) walkUnlisten.push(un);
-						else un();
-					},
-				);
-			}
-			try {
-				await invoke('walk_mode_indicator', { active: true });
-			} catch {
-				walkOff('stopped');
-				showNotice('walkIndicatorFailed');
-				return false;
-			}
 			if (!state.walkActive) return false;
 			playTalkCue('walk-on');
 			state.lastAction = 'walk-on';
@@ -1572,6 +1573,20 @@ const createTalkModeController = () => {
 		} finally {
 			walkStarting = false;
 		}
+	};
+
+	const onTrayWalkToggle = async (): Promise<void> => {
+		if (state.walkActive) {
+			walkOff('user');
+			return;
+		}
+		let allowed = false;
+		try {
+			allowed = (await invoke<boolean>('walk_take_toggle')) === true;
+		} catch {
+			allowed = false;
+		}
+		if (allowed) await walkOn();
 	};
 
 	const toggleWalk = async (): Promise<boolean> => {
@@ -1849,6 +1864,7 @@ const createTalkModeController = () => {
 			},
 			onError: (reason) => {
 				if (gen !== sessionGen || capture !== instance) return;
+				walkOff('device');
 				stop();
 				state.error = reason;
 			},
@@ -2057,7 +2073,7 @@ const createTalkModeController = () => {
 			walkToggleBound = true;
 			subscribe(
 				'walk://toggle',
-				() => void toggleWalk(),
+				() => void onTrayWalkToggle(),
 				() => undefined,
 			);
 		}

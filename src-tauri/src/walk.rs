@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -83,6 +84,7 @@ struct Inner {
 pub struct WalkState {
   inner: Mutex<Inner>,
   changed: Condvar,
+  toggle_requested: AtomicBool,
 }
 
 impl WalkState {
@@ -104,11 +106,12 @@ impl WalkState {
     changed
   }
 
-  fn beat(&self, now: Instant) {
+  fn beat(&self, now: Instant) -> bool {
     let mut inner = self.lock();
     if inner.active {
       inner.last_heartbeat = Some(now);
     }
+    inner.active
   }
 
   fn heartbeat_expired(&self, now: Instant) -> bool {
@@ -139,6 +142,7 @@ pub fn on_manager_destroyed<R: Runtime>(app: &AppHandle<R>) {
 }
 
 pub fn emit_toggle<R: Runtime>(app: &AppHandle<R>) {
+  app.state::<WalkState>().toggle_requested.store(true, Ordering::SeqCst);
   let existed = app.get_webview_window(crate::manager::LABEL).is_some();
   crate::manager::open_window(app);
   if existed {
@@ -209,14 +213,30 @@ fn screen_locked() -> bool {
 }
 
 #[tauri::command]
-pub fn walk_mode_indicator<R: Runtime>(app: AppHandle<R>, state: State<'_, WalkState>, active: bool) {
-  state.set_active(active, Instant::now());
-  crate::tray::set_walk_look(&app, active);
+pub fn walk_mode_indicator<R: Runtime>(app: AppHandle<R>, state: State<'_, WalkState>, active: bool) -> Result<(), String> {
+  if active {
+    if !cfg!(target_os = "macos") {
+      return Err("Walk Mode needs screen lock detection, available on macOS only".to_owned());
+    }
+    if !crate::tray::set_walk_look(&app, true) {
+      return Err("tray indicator unavailable".to_owned());
+    }
+    state.set_active(true, Instant::now());
+    return Ok(());
+  }
+  state.set_active(false, Instant::now());
+  crate::tray::set_walk_look(&app, false);
+  Ok(())
 }
 
 #[tauri::command]
-pub fn walk_mode_heartbeat(state: State<'_, WalkState>) {
-  state.beat(Instant::now());
+pub fn walk_mode_heartbeat(state: State<'_, WalkState>) -> bool {
+  state.beat(Instant::now())
+}
+
+#[tauri::command]
+pub fn walk_take_toggle(state: State<'_, WalkState>) -> bool {
+  state.toggle_requested.swap(false, Ordering::SeqCst)
 }
 
 #[cfg(test)]

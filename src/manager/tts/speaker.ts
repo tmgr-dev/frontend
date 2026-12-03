@@ -18,12 +18,15 @@ interface Speaker {
 	readonly error: string | null;
 	readonly errorId: string | null;
 	readonly available: boolean;
+	outcomeFor(messageId: string): 'ended' | 'error' | 'cancelled' | null;
 	toggle(messageId: string, bodyMd: string): void;
 	stop(): void;
 }
 
 let engine: TtsEngine = speechSynthesisEngine;
 let run = 0;
+
+const outcomes = new Map<string, 'ended' | 'error' | 'cancelled'>();
 
 const state = reactive({
 	speakingId: null as string | null,
@@ -44,7 +47,11 @@ export const speaker: Speaker = {
 	get available() {
 		return externalVoice.usable || anyPackReady() || engine.isAvailable();
 	},
+	outcomeFor(messageId) {
+		return outcomes.get(messageId) ?? null;
+	},
 	toggle(messageId, bodyMd) {
+		outcomes.delete(messageId);
 		if (state.speakingId === messageId) {
 			speaker.stop();
 			return;
@@ -55,12 +62,18 @@ export const speaker: Speaker = {
 		let token = 0;
 		const hooks: TtsHooks = {
 			onEnd() {
-				if (token === run) state.speakingId = null;
+				if (token !== run) return;
+				state.speakingId = null;
+				outcomes.set(messageId, 'ended');
 			},
 			onError(reason) {
 				if (token !== run) return;
 				state.speakingId = null;
-				if (CANCELLED.includes(reason)) return;
+				if (CANCELLED.includes(reason)) {
+					outcomes.set(messageId, 'cancelled');
+					return;
+				}
+				outcomes.set(messageId, 'error');
 				state.error = reason;
 				state.errorId = messageId;
 			},
@@ -108,6 +121,7 @@ export const speaker: Speaker = {
 		advance('no-voice');
 	},
 	stop() {
+		if (state.speakingId) outcomes.set(state.speakingId, 'cancelled');
 		run++;
 		externalEngine.stop();
 		piperEngine.stop();

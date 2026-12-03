@@ -266,6 +266,7 @@ pub fn run() {
       tray::hotkey_open,
       walk::walk_mode_indicator,
       walk::walk_mode_heartbeat,
+      walk::walk_take_toggle,
       popover::popover_state,
       popover::popover_action,
       popover::popover_quick_add,
