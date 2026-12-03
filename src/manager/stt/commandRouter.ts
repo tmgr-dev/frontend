@@ -52,6 +52,7 @@ export type VoiceCommand =
 	| { kind: 'confirm-stop-agent' }
 	| { kind: 'cancel-stop-agent' }
 	| { kind: 'sleep' }
+	| { kind: 'walk-start' }
 	| { kind: 'insert-newline' }
 	| { kind: 'insert-paragraph' }
 	| { kind: 'cursor-start' }
@@ -716,6 +717,16 @@ const EXACT_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
 	],
 ];
 
+const WALK_START_PHRASES = new Set([
+	'режим разговора',
+	'включи режим разговора',
+	'включи режим прогулки',
+	'режим прогулки',
+	'walk mode',
+	'start walk mode',
+	'conversation mode',
+]);
+
 const BUILTIN_WAKE_PHRASES: readonly string[] = [
 	'тмгр',
 	'ти эм джи ар',
@@ -1146,6 +1157,8 @@ export const routeVoiceInput = (
 	if (options.pendingAction && (norm === 'стоп' || norm === 'stop')) {
 		return { kind: 'cancel' };
 	}
+
+	if (WALK_START_PHRASES.has(norm)) return { kind: 'walk-start' };
 
 	if (options.customSleepPhrases?.length) {
 		for (const phrase of options.customSleepPhrases) {

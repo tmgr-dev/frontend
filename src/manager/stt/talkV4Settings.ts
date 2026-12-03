@@ -8,6 +8,7 @@ export interface TalkV4Settings {
 	bargeIn: boolean;
 	standbyRescue: boolean;
 	standbyThud: boolean;
+	walkIdleMinutes: number;
 }
 
 const STORAGE_KEY = 'tmgr.talkV4.settings';
@@ -20,6 +21,7 @@ export const defaultTalkV4Settings = (): TalkV4Settings => ({
 	bargeIn: false,
 	standbyRescue: true,
 	standbyThud: true,
+	walkIdleMinutes: 10,
 });
 
 export const sanitizeTalkV4Settings = (raw: unknown): TalkV4Settings => {
@@ -48,6 +50,11 @@ export const sanitizeTalkV4Settings = (raw: unknown): TalkV4Settings => {
 				: base.standbyRescue,
 		standbyThud:
 			typeof src.standbyThud === 'boolean' ? src.standbyThud : base.standbyThud,
+		walkIdleMinutes:
+			typeof src.walkIdleMinutes === 'number' &&
+			Number.isFinite(src.walkIdleMinutes)
+				? Math.min(30, Math.max(5, Math.round(src.walkIdleMinutes)))
+				: base.walkIdleMinutes,
 	};
 };
 

@@ -947,6 +947,15 @@
 		"pendingCreateRoutine": "Create routine: {target}",
 		"routineCreated": "Routine created, reminder 5 min before",
 		"routineFailed": "Could not create the routine. Are you signed in?",
+		"walkBadge": "Walk Mode",
+		"walkStart": "Walk Mode",
+		"walkStop": "End Walk Mode",
+		"walkStartHint": "Hands-free dialog that keeps listening while this window is in the background",
+		"walkStopHint": "Stop listening in the background",
+		"walkIdleMinutes": "Walk Mode turns off after silence (minutes)",
+		"walkHint": "Walk Mode keeps listening in the background, only while it is on. It turns off on silence, sleep, lock or microphone loss. Say \"stop talking\" to end it.",
+		"walkNeedsLlm": "Walk Mode needs the voice language model. Enable it in Voice settings.",
+		"walkDeviceMismatch": "The selected microphone is unavailable. Walk Mode did not start.",
 		"helpRoutine": "\"promised Pete in an hour to send the logs\" creates a routine with a 5-minute reminder"
 	}
 }

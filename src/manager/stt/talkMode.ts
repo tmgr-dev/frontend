@@ -4,6 +4,7 @@ import { reactive, watch } from 'vue';
 import { speaker } from '../tts/speaker';
 import {
 	SttAudioCapture,
+	enumerateAudioInputs,
 	type CaptureSegment,
 	type VadPresetName,
 } from './audioCapture';
@@ -33,10 +34,19 @@ import {
 import {
 	defaultVoiceLlmSettings,
 	looksShortOrCommandLike,
+	planWalkAction,
 	polishDictatedText,
 	resolveAmbiguousCommand,
+	summarizeForSpeech,
 	type VoiceLlmSettings,
 } from './voiceLlm';
+import {
+	createWalkDialog,
+	isWalkExitPhrase,
+	type WalkDialog,
+	type WalkHost,
+	type WalkState,
+} from './walkMode';
 
 export type SttEngineKind = 'local' | 'cloud';
 export type SttModelId = 'tiny' | 'base' | 'small' | 'medium' | 'turbo';
@@ -141,6 +151,11 @@ export interface TalkActionHost {
 		date: string;
 		time: string;
 	}) => Promise<boolean>;
+	walk?: {
+		listChats: () => string;
+		threadText: (roomKey: string) => string;
+		sendToRoom: (roomKey: string, text: string) => Promise<boolean>;
+	};
 	showNumbers?: () => number;
 	hideNumbers?: () => void;
 	refreshNumbers?: () => void;
@@ -367,6 +382,7 @@ const createTalkModeController = () => {
 		capturedRoomKey: string | null;
 		fromPtt: boolean;
 		capturedFocused: boolean;
+		startedAt: number;
 	}> = [];
 	let drainingQueue = false;
 	let ttsCooldownTimer: ReturnType<typeof setTimeout> | null = null;
@@ -418,6 +434,8 @@ const createTalkModeController = () => {
 		notice: '',
 		rescueText: '',
 		numbersActive: false,
+		walkActive: false,
+		walkState: 'idle' as WalkState,
 	});
 	let rescueRoomKey: string | null = null;
 	let voiceCaret: number | null = null;
@@ -640,6 +658,7 @@ const createTalkModeController = () => {
 			cancelAutoSend();
 			capture?.setBargeInMonitor(
 				talkV4.settings.bargeIn &&
+					!state.walkActive &&
 					state.windowFocused &&
 					!state.muted &&
 					!state.standby
@@ -1288,6 +1307,9 @@ const createTalkModeController = () => {
 			case 'sleep':
 				enterStandby();
 				break;
+			case 'walk-start':
+				void walkOn();
+				break;
 			case 'dictate':
 				if (!cmd.text) break;
 				if (
@@ -1326,14 +1348,244 @@ const createTalkModeController = () => {
 		}
 	};
 
+	const WALK_TICK_MS = 1000;
+	const WALK_HEARTBEAT_EVERY = 5;
+	const WALK_SPEAK_MAX_MS = 90_000;
+	const WALK_SUMMARY_MAX_CHARS = 4000;
+	let walkDialog: WalkDialog | null = null;
+	let walkTicker: ReturnType<typeof setInterval> | null = null;
+	let walkIdleTimer: ReturnType<typeof setTimeout> | null = null;
+	let walkStartedHandsFree = false;
+	let walkSpeakSeq = 0;
+	let walkUnlisten: Array<() => void> = [];
+	let walkDeviceHandler: (() => void) | null = null;
+	let walkStarting = false;
+
+	const subscribe = (
+		name: string,
+		handler: () => void,
+		onReady: (unlisten: () => void) => void,
+	): void => {
+		try {
+			void Promise.resolve(listen(name, handler))
+				.then((un) => {
+					if (typeof un === 'function') onReady(un);
+				})
+				.catch(() => undefined);
+		} catch {
+			return;
+		}
+	};
+
+	const llmReady = (): boolean => {
+		const llm = sttSettings.settings.llm;
+		return llm.enabled && Boolean(llm.baseUrl.trim() || llm.builtinModel);
+	};
+
+	const walkSpeak = (text: string): Promise<void> => {
+		if (!state.walkActive) return Promise.resolve();
+		const id = `walk-${++walkSpeakSeq}`;
+		speaker.toggle(id, text);
+		if (speaker.speakingId !== id) return Promise.resolve();
+		return new Promise<void>((resolve) => {
+			const startedAt = Date.now();
+			const poll = setInterval(() => {
+				if (
+					speaker.speakingId !== id ||
+					Date.now() - startedAt > WALK_SPEAK_MAX_MS
+				) {
+					clearInterval(poll);
+					resolve();
+				}
+			}, 100);
+		});
+	};
+
+	const resetWalkIdle = (): void => {
+		if (walkIdleTimer) clearTimeout(walkIdleTimer);
+		walkIdleTimer = setTimeout(
+			() => walkOff('timeout'),
+			talkV4.settings.walkIdleMinutes * 60_000,
+		);
+	};
+
+	const buildWalkHost = (): WalkHost => ({
+		rooms: () =>
+			(host?.getRooms() ?? []).map((r) => ({ key: r.key, title: r.title })),
+		plan: (utterance, rooms, previous) =>
+			planWalkAction(
+				utterance,
+				rooms,
+				previous?.summary ?? null,
+				sttSettings.settings.llm,
+			),
+		listChats: async () => host?.walk?.listChats() ?? '',
+		readThread: async (roomKey, summarize) => {
+			const text = host?.walk?.threadText(roomKey) ?? '';
+			if (!text) return 'No messages.';
+			if (!summarize) return text;
+			return summarizeForSpeech(
+				text.slice(-WALK_SUMMARY_MAX_CHARS),
+				sttSettings.settings.llm,
+			);
+		},
+		sendMessage: async (roomKey, text) =>
+			(await host?.walk?.sendToRoom(roomKey, text)) ?? false,
+		createRoutine: async (input) =>
+			(await host?.createRoutine?.(input)) ?? false,
+		speak: walkSpeak,
+		now: () => Date.now(),
+	});
+
+	const handleWalkUtterance = (text: string, startedAt: number): void => {
+		if (!walkDialog) return;
+		resetWalkIdle();
+		if (isWalkExitPhrase(text)) {
+			walkOff('voice');
+			return;
+		}
+		state.lastTranscript = text;
+		void walkDialog.onUtterance(text, { startedAt });
+	};
+
+	const walkOff = (
+		reason: 'voice' | 'timeout' | 'user' | 'system' | 'device' | 'stopped',
+	): void => {
+		if (!state.walkActive) return;
+		const dialog = walkDialog;
+		const stopHandsFree = walkStartedHandsFree;
+		walkDialog = null;
+		walkStartedHandsFree = false;
+		state.walkActive = false;
+		state.walkState = 'idle';
+		if (walkTicker) clearInterval(walkTicker);
+		walkTicker = null;
+		if (walkIdleTimer) clearTimeout(walkIdleTimer);
+		walkIdleTimer = null;
+		walkUnlisten.forEach((fn) => fn());
+		walkUnlisten = [];
+		if (walkDeviceHandler) {
+			navigator.mediaDevices?.removeEventListener?.(
+				'devicechange',
+				walkDeviceHandler,
+			);
+			walkDeviceHandler = null;
+		}
+		dialog?.stop();
+		speaker.stop();
+		standbyGen += 1;
+		segmentQueue.length = 0;
+		capture?.discardPending();
+		void invoke('walk_mode_indicator', { active: false }).catch(
+			() => undefined,
+		);
+		if (reason !== 'stopped') {
+			playTalkCue('walk-off');
+			state.lastAction = 'walk-off';
+		}
+		if (reason === 'voice' || reason === 'timeout' || reason === 'user') {
+			const id = `walk-${++walkSpeakSeq}`;
+			speaker.toggle(id, 'Walk mode off.');
+		}
+		if (stopHandsFree && reason !== 'stopped') stop();
+		refreshBadge();
+	};
+
+	const checkWalkDevice = async (): Promise<void> => {
+		if (!state.walkActive || !capture) return;
+		const active = capture.activeDeviceId();
+		if (!active || active === 'default') return;
+		const inputs = await enumerateAudioInputs();
+		if (!state.walkActive) return;
+		if (!inputs.some((d) => d.deviceId === active)) walkOff('device');
+	};
+
+	const walkOn = async (): Promise<boolean> => {
+		if (state.walkActive || walkStarting) return state.walkActive;
+		if (!llmReady()) {
+			showNotice('walkNeedsLlm');
+			return false;
+		}
+		walkStarting = true;
+		try {
+			const wasActive = state.active;
+			if (!wasActive && !(await startHandsFree())) return false;
+			const wanted = sttSettings.settings.inputDeviceId?.trim();
+			const actual = capture?.activeDeviceId() ?? null;
+			if (wanted && actual && wanted !== actual) {
+				if (!wasActive) stop();
+				showNotice('walkDeviceMismatch');
+				return false;
+			}
+			walkStartedHandsFree = !wasActive;
+			state.walkActive = true;
+			state.standby = false;
+			standbyGen += 1;
+			segmentQueue.length = 0;
+			capture?.discardPending();
+			clearRescue();
+			cancelAutoSend();
+			clearPendingActionState(false);
+			walkDialog = createWalkDialog(buildWalkHost(), (e) => {
+				if (e.type === 'state') state.walkState = e.state;
+			});
+			walkDialog.start();
+			resetWalkIdle();
+			let beat = 0;
+			walkTicker = setInterval(() => {
+				walkDialog?.tick();
+				if (++beat % WALK_HEARTBEAT_EVERY === 0) {
+					void invoke('walk_mode_heartbeat').catch(() => undefined);
+				}
+			}, WALK_TICK_MS);
+			walkDeviceHandler = () => void checkWalkDevice();
+			navigator.mediaDevices?.addEventListener?.(
+				'devicechange',
+				walkDeviceHandler,
+			);
+			for (const name of ['walk://system-away', 'walk://force-off']) {
+				subscribe(
+					name,
+					() => walkOff('system'),
+					(un) => {
+						if (state.walkActive) walkUnlisten.push(un);
+						else un();
+					},
+				);
+			}
+			void invoke('walk_mode_indicator', { active: true }).catch(
+				() => undefined,
+			);
+			playTalkCue('walk-on');
+			state.lastAction = 'walk-on';
+			refreshBadge();
+			return true;
+		} finally {
+			walkStarting = false;
+		}
+	};
+
+	const toggleWalk = async (): Promise<boolean> => {
+		if (state.walkActive) {
+			walkOff('user');
+			return false;
+		}
+		return walkOn();
+	};
+
 	const handleTranscript = async (
 		text: string,
 		capturedRoomKey: string | null,
 		fromPtt = false,
 		capturedFocused = state.windowFocused,
+		startedAt = Date.now(),
 	): Promise<void> => {
 		const trimmed = text.trim();
 		if (!trimmed) return;
+		if (state.walkActive && !fromPtt) {
+			handleWalkUtterance(trimmed, startedAt);
+			return;
+		}
 		const fGen = focusGen;
 		if ((!state.windowFocused || !capturedFocused) && !fromPtt) {
 			if (
@@ -1456,7 +1708,12 @@ const createTalkModeController = () => {
 	const enqueueSegment = (segment: CaptureSegment): void => {
 		const allowBgFocus =
 			state.active && sttSettings.settings.allowBackgroundFocus;
-		if (!state.windowFocused && !state.pttActive && !allowBgFocus) {
+		if (
+			!state.windowFocused &&
+			!state.pttActive &&
+			!allowBgFocus &&
+			!state.walkActive
+		) {
 			capture?.discardPending();
 			return;
 		}
@@ -1482,6 +1739,7 @@ const createTalkModeController = () => {
 			capturedRoomKey: host?.getActiveRoomKey() ?? null,
 			fromPtt: state.pttActive,
 			capturedFocused: state.windowFocused,
+			startedAt: Date.now() - segment.durationMs,
 		});
 		void drainSegmentQueue();
 	};
@@ -1527,6 +1785,7 @@ const createTalkModeController = () => {
 						item.capturedRoomKey,
 						item.fromPtt,
 						item.capturedFocused,
+						item.startedAt,
 					);
 				} catch (e) {
 					if (item.gen !== sessionGen) continue;
@@ -1635,6 +1894,7 @@ const createTalkModeController = () => {
 
 	const stop = (): void => {
 		sessionGen += 1;
+		walkOff('stopped');
 		host?.hideNumbers?.();
 		state.numbersActive = false;
 		if (noticeTimer) clearTimeout(noticeTimer);
@@ -1781,8 +2041,17 @@ const createTalkModeController = () => {
 		await handleTranscript(text, roomKey);
 	};
 
+	let walkToggleBound = false;
 	const bindHost = (nextHost: TalkActionHost | null): void => {
 		host = nextHost;
+		if (nextHost && !walkToggleBound) {
+			walkToggleBound = true;
+			subscribe(
+				'walk://toggle',
+				() => void toggleWalk(),
+				() => undefined,
+			);
+		}
 	};
 
 	const sendDraftNow = (): void => {
@@ -1806,6 +2075,7 @@ const createTalkModeController = () => {
 		stop,
 		toggleHandsFree,
 		toggleMute,
+		toggleWalk,
 		enterStandby,
 		wakeFromStandby,
 		startPtt,

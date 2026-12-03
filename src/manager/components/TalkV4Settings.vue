@@ -58,6 +58,19 @@
 			/>
 			<span>{{ $t('manager.talkV4.standbyThud') }}</span>
 		</label>
+		<label class="vt-row">
+			<span>{{ $t('manager.talkV4.walkIdleMinutes') }}</span>
+			<input
+				class="tv4-walk-idle"
+				type="number"
+				min="5"
+				max="30"
+				step="1"
+				:value="talkV4.settings.walkIdleMinutes"
+				@change="onWalkIdle"
+			/>
+		</label>
+		<p class="hint">{{ $t('manager.talkV4.walkHint') }}</p>
 		<label class="vt-row tv4-dict-row">
 			<span>{{ $t('manager.talkV4.dictionary') }}</span>
 			<textarea
@@ -94,7 +107,12 @@
 					dictionary: (event.target as HTMLTextAreaElement).value,
 				});
 			};
-			return { talkV4, onToggle, onDictionary };
+			const onWalkIdle = (event: Event): void => {
+				talkV4.update({
+					walkIdleMinutes: Number((event.target as HTMLInputElement).value),
+				});
+			};
+			return { talkV4, onToggle, onDictionary, onWalkIdle };
 		},
 	});
 </script>

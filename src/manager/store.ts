@@ -1244,6 +1244,20 @@ export const createManagerStore = (api: ManagerApi) => {
 			return true;
 		},
 
+		async sendTextToRoom(key: string, text: string): Promise<boolean> {
+			const room = store.roomRef(key);
+			const body = text.trim();
+			if (!room || !body) return false;
+			return deliver({
+				key,
+				room,
+				text: '',
+				body,
+				attachments: [],
+				fromDraft: false,
+			});
+		},
+
 		addAttachment(file: FileLike) {
 			if (store.draft.attachments.length >= MAX_ATTACHMENTS) {
 				store.error = `At most ${MAX_ATTACHMENTS} attachments per message`;

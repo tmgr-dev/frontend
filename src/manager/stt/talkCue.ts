@@ -14,7 +14,14 @@ const getAudioContext = (): AudioContext | null => {
 };
 
 export type TalkCueKind =
-	'sleep' | 'wake' | 'pending' | 'confirm' | 'cancel' | 'thud';
+	| 'sleep'
+	| 'wake'
+	| 'pending'
+	| 'confirm'
+	| 'cancel'
+	| 'thud'
+	| 'walk-on'
+	| 'walk-off';
 
 const CUE_NOTES: Record<TalkCueKind, { freqs: number[]; gain: number }> = {
 	wake: { freqs: [523.25, 659.25], gain: 0.06 },
@@ -23,6 +30,8 @@ const CUE_NOTES: Record<TalkCueKind, { freqs: number[]; gain: number }> = {
 	confirm: { freqs: [587.33, 783.99], gain: 0.045 },
 	cancel: { freqs: [440, 349.23], gain: 0.045 },
 	thud: { freqs: [130.81], gain: 0.05 },
+	'walk-on': { freqs: [523.25, 659.25, 783.99], gain: 0.06 },
+	'walk-off': { freqs: [783.99, 523.25, 392], gain: 0.06 },
 };
 
 export const playTalkCue = (kind: TalkCueKind): void => {

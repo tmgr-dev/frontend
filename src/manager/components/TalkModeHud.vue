@@ -24,6 +24,10 @@
 				<span :class="['talk-mode-badge', `is-${badge}`]">
 					{{ badgeLabel }}
 				</span>
+				<span v-if="walkActive" class="talk-walk-badge" role="status">
+					<span class="talk-walk-dot" aria-hidden="true"></span>
+					{{ $t('manager.talkV4.walkBadge') }}
+				</span>
 			</div>
 
 			<div class="talk-hud-mid">
@@ -79,6 +83,24 @@
 					@click="$emit('sleep')"
 				>
 					<span>{{ $t('manager.talk.sleep') }}</span>
+				</button>
+				<button
+					v-if="active && !standby && !walkActive"
+					type="button"
+					class="btn sm talk-walk-btn"
+					:title="$t('manager.talkV4.walkStartHint')"
+					@click="$emit('toggle-walk')"
+				>
+					<span>{{ $t('manager.talkV4.walkStart') }}</span>
+				</button>
+				<button
+					v-else-if="walkActive"
+					type="button"
+					class="btn sm talk-walk-btn is-on"
+					:title="$t('manager.talkV4.walkStopHint')"
+					@click="$emit('toggle-walk')"
+				>
+					<span>{{ $t('manager.talkV4.walkStop') }}</span>
 				</button>
 				<button
 					v-if="active && !standby"
@@ -359,10 +381,12 @@
 			error: { type: String as PropType<string | null>, default: null },
 			notice: { type: String, default: '' },
 			rescueText: { type: String, default: '' },
+			walkActive: { type: Boolean, default: false },
 		},
 		emits: [
 			'stop',
 			'toggle-mute',
+			'toggle-walk',
 			'sleep',
 			'wake',
 			'toggle-help',

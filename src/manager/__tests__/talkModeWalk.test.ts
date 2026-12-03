@@ -1,0 +1,334 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { sttSettings, talkMode, type TalkActionHost } from '../stt/talkMode';
+import { talkV4 } from '../stt/talkV4Settings';
+import { planWalkAction } from '../stt/voiceLlm';
+
+jest.mock('@tauri-apps/api/core', () => ({ invoke: jest.fn() }));
+jest.mock('@tauri-apps/api/event', () => ({ listen: jest.fn() }));
+jest.mock('../stt/voiceLlm', () => ({
+	...jest.requireActual('../stt/voiceLlm'),
+	planWalkAction: jest.fn(),
+	summarizeForSpeech: jest.fn(),
+}));
+
+interface CaptureCallbacks {
+	onSegment: (seg: unknown) => void;
+	onError: (reason: string) => void;
+	onLevel: (level: number, speaking: boolean) => void;
+	onBargeIn: () => void;
+}
+
+const captures: Array<{ cb: CaptureCallbacks; deviceId: string }> = [];
+let inputs: Array<{ deviceId: string; label: string }> = [];
+
+jest.mock('../stt/audioCapture', () => ({
+	enumerateAudioInputs: jest.fn(async () => inputs),
+	SttAudioCapture: class {
+		private entry: { cb: CaptureCallbacks; deviceId: string };
+		constructor(cb: CaptureCallbacks) {
+			this.entry = { cb, deviceId: 'mic-1' };
+			captures.push(this.entry);
+		}
+		setVadPreset = jest.fn();
+		start = jest.fn(async () => undefined);
+		stop = jest.fn();
+		setPaused = jest.fn();
+		setPttMode = jest.fn();
+		setBargeInMonitor = jest.fn();
+		discardPending = jest.fn();
+		activeDeviceId = () => this.entry.deviceId;
+	},
+}));
+
+const mockPlan = planWalkAction as jest.Mock;
+const mockInvoke = invoke as jest.Mock;
+const mockListen = listen as jest.Mock;
+
+const flush = async () => {
+	for (let i = 0; i < 20; i++) await Promise.resolve();
+};
+
+const makeHost = () => {
+	const setDraft = jest.fn();
+	const copy = jest.fn(() => true);
+	const sendToRoom = jest.fn(async () => true);
+	const listChats = jest.fn(() => 'Alpha, 2 unread');
+	const host = {
+		getRooms: () => [{ key: 'room-1', title: 'Alpha', slug: 'alpha' }],
+		getActiveRoomKey: () => 'room-1',
+		getDraftText: () => '',
+		setDraftText: setDraft,
+		sendDraft: jest.fn(),
+		selectRoom: () => undefined,
+		scrollBy: () => undefined,
+		scrollTo: () => undefined,
+		expandLast: () => undefined,
+		closeModal: () => undefined,
+		nextChat: () => undefined,
+		nextUnread: () => undefined,
+		nextQuestions: () => undefined,
+		readAloud: () => undefined,
+		showQuestions: () => undefined,
+		dropAllQuestions: () => undefined,
+		openArtifacts: () => undefined,
+		stopAgent: () => undefined,
+		copyToClipboard: copy,
+		createRoutine: jest.fn(async () => true),
+		walk: { listChats, threadText: () => '', sendToRoom },
+	} as unknown as TalkActionHost;
+	return { host, setDraft, copy, sendToRoom, listChats };
+};
+
+const sendPlan = (text: string) =>
+	JSON.stringify({
+		action: 'send_message',
+		roomKey: 'room-1',
+		text,
+		summary: text,
+	});
+
+describe('talkMode walk mode', () => {
+	beforeEach(() => {
+		jest.useFakeTimers();
+		captures.length = 0;
+		inputs = [{ deviceId: 'mic-1', label: 'Mic' }];
+		mockPlan.mockReset();
+		mockInvoke.mockReset();
+		mockInvoke.mockResolvedValue(undefined);
+		mockListen.mockReset();
+		mockListen.mockResolvedValue(() => undefined);
+		talkMode.stop();
+		sttSettings.loaded = true;
+		sttSettings.settings.engine = 'cloud';
+		sttSettings.settings.allowBackgroundFocus = false;
+		sttSettings.settings.inputDeviceId = '';
+		sttSettings.settings.llm = {
+			...sttSettings.settings.llm,
+			enabled: true,
+			builtinModel: 'test-model',
+		};
+		talkV4.update({ walkIdleMinutes: 10 });
+		talkMode.setWindowFocused(true);
+	});
+	afterEach(() => {
+		talkMode.stop();
+		talkMode.bindHost(null);
+		jest.useRealTimers();
+	});
+
+	const setup = async () => {
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+		const ok = await talkMode.toggleWalk();
+		expect(ok).toBe(true);
+		return env;
+	};
+	const say = async (text: string) => {
+		await talkMode.processTranscriptForTest(text, 'room-1');
+		await flush();
+	};
+
+	it('does not start without the voice language model', async () => {
+		sttSettings.settings.llm = {
+			...sttSettings.settings.llm,
+			enabled: false,
+		};
+		talkMode.bindHost(makeHost().host);
+		talkMode.state.active = true;
+		expect(await talkMode.toggleWalk()).toBe(false);
+		expect(talkMode.state.walkActive).toBe(false);
+	});
+
+	it('is off in a fresh module instance', () => {
+		jest.isolateModules(() => {
+			const fresh = jest.requireActual('../stt/talkMode') as {
+				talkMode: typeof talkMode;
+			};
+			expect(fresh.talkMode.state.walkActive).toBe(false);
+		});
+	});
+
+	it('routes unfocused speech to the dialog and never to the draft or clipboard', async () => {
+		mockPlan.mockResolvedValue(JSON.stringify({ action: 'list_chats' }));
+		const env = await setup();
+		talkMode.setWindowFocused(false);
+		await say('какие у меня чаты');
+		expect(env.listChats).toHaveBeenCalledTimes(1);
+		expect(env.setDraft).not.toHaveBeenCalled();
+		expect(env.copy).not.toHaveBeenCalled();
+	});
+
+	it('accepts out-of-focus audio segments only while walk is on', async () => {
+		mockInvoke.mockImplementation(async (cmd: string) =>
+			cmd === 'manager_stt_transcribe'
+				? { text: 'какие у меня чаты', engine: 'x', durationMs: 1 }
+				: undefined,
+		);
+		mockPlan.mockResolvedValue(JSON.stringify({ action: 'list_chats' }));
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		await talkMode.startHandsFree();
+		talkMode.setWindowFocused(false);
+		const segment = {
+			pcm16Base64: 'AA==',
+			sampleRate: 16000,
+			durationMs: 500,
+		};
+		captures[0].cb.onSegment(segment);
+		await flush();
+		expect(env.listChats).not.toHaveBeenCalled();
+		expect(mockInvoke).not.toHaveBeenCalledWith(
+			'manager_stt_transcribe',
+			expect.anything(),
+		);
+		await talkMode.toggleWalk();
+		captures[0].cb.onSegment(segment);
+		await flush();
+		expect(env.listChats).toHaveBeenCalledTimes(1);
+		expect(env.setDraft).not.toHaveBeenCalled();
+	});
+
+	it('drops unfocused speech when walk is off', async () => {
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+		talkMode.setWindowFocused(false);
+		await say('привет мир');
+		expect(env.setDraft).not.toHaveBeenCalled();
+		expect(env.sendToRoom).not.toHaveBeenCalled();
+	});
+
+	it('never writes without a yes for the exact plan', async () => {
+		mockPlan.mockResolvedValue(sendPlan('буду через десять минут'));
+		const env = await setup();
+		await say('напиши Альфе что буду через десять минут');
+		expect(env.sendToRoom).not.toHaveBeenCalled();
+		await say('может быть');
+		expect(env.sendToRoom).not.toHaveBeenCalled();
+		await say('да');
+		expect(env.sendToRoom).toHaveBeenCalledTimes(1);
+		expect(env.sendToRoom).toHaveBeenCalledWith(
+			'room-1',
+			'буду через десять минут',
+		);
+		expect(env.setDraft).not.toHaveBeenCalled();
+	});
+
+	it('invalidates the old yes when the plan is replaced', async () => {
+		mockPlan
+			.mockResolvedValueOnce(sendPlan('первый текст'))
+			.mockResolvedValueOnce(sendPlan('второй текст'));
+		const env = await setup();
+		await say('напиши Альфе первый текст');
+		await say('нет, второй текст');
+		expect(env.sendToRoom).not.toHaveBeenCalled();
+		await say('да');
+		expect(env.sendToRoom).toHaveBeenCalledTimes(1);
+		expect(env.sendToRoom).toHaveBeenCalledWith('room-1', 'второй текст');
+	});
+
+	it('a yes after cancel sends nothing', async () => {
+		mockPlan.mockResolvedValue(sendPlan('текст'));
+		const env = await setup();
+		await say('напиши Альфе текст');
+		await say('отмена');
+		await say('да');
+		expect(env.sendToRoom).not.toHaveBeenCalled();
+	});
+
+	it('turns off on the exit phrase and drops later unfocused speech', async () => {
+		mockPlan.mockResolvedValue(JSON.stringify({ action: 'list_chats' }));
+		const env = await setup();
+		await say('стоп разговор');
+		expect(talkMode.state.walkActive).toBe(false);
+		talkMode.setWindowFocused(false);
+		await say('какие у меня чаты');
+		expect(env.listChats).not.toHaveBeenCalled();
+		expect(env.setDraft).not.toHaveBeenCalled();
+	});
+
+	it('turns off after the idle timeout', async () => {
+		await setup();
+		jest.advanceTimersByTime(9 * 60_000);
+		expect(talkMode.state.walkActive).toBe(true);
+		jest.advanceTimersByTime(60_000 + 10);
+		expect(talkMode.state.walkActive).toBe(false);
+	});
+
+	it('an utterance resets the idle timer', async () => {
+		mockPlan.mockResolvedValue(JSON.stringify({ action: 'list_chats' }));
+		await setup();
+		jest.advanceTimersByTime(9 * 60_000);
+		await say('какие чаты');
+		jest.advanceTimersByTime(9 * 60_000);
+		expect(talkMode.state.walkActive).toBe(true);
+	});
+
+	it.each(['walk://system-away', 'walk://force-off'])(
+		'turns off on %s',
+		async (name) => {
+			await setup();
+			const registered = mockListen.mock.calls.find((c) => c[0] === name);
+			expect(registered).toBeDefined();
+			registered![1]({ payload: { reason: 'sleep' } });
+			expect(talkMode.state.walkActive).toBe(false);
+		},
+	);
+
+	it('turns off when the microphone disconnects', async () => {
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		await talkMode.startHandsFree();
+		await talkMode.toggleWalk();
+		expect(talkMode.state.walkActive).toBe(true);
+		captures[0].cb.onError('microphone disconnected');
+		expect(talkMode.state.walkActive).toBe(false);
+	});
+
+	it('turns off when the active input device disappears', async () => {
+		const addSpy = jest.fn();
+		const handlers: Array<() => void> = [];
+		addSpy.mockImplementation((_: string, h: () => void) => handlers.push(h));
+		Object.defineProperty(navigator, 'mediaDevices', {
+			configurable: true,
+			value: { addEventListener: addSpy, removeEventListener: jest.fn() },
+		});
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		await talkMode.startHandsFree();
+		await talkMode.toggleWalk();
+		expect(handlers).toHaveLength(1);
+		inputs = [];
+		handlers[0]();
+		await flush();
+		expect(talkMode.state.walkActive).toBe(false);
+	});
+
+	it('refuses to start when the chosen microphone fell back to another device', async () => {
+		sttSettings.settings.inputDeviceId = 'mic-2';
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		await talkMode.startHandsFree();
+		expect(await talkMode.toggleWalk()).toBe(false);
+		expect(talkMode.state.walkActive).toBe(false);
+	});
+
+	it('stopping hands-free turns walk off', async () => {
+		await setup();
+		talkMode.stop();
+		expect(talkMode.state.walkActive).toBe(false);
+	});
+
+	it('flips the tray indicator with walk state', async () => {
+		await setup();
+		expect(mockInvoke).toHaveBeenCalledWith('walk_mode_indicator', {
+			active: true,
+		});
+		await talkMode.toggleWalk();
+		expect(mockInvoke).toHaveBeenCalledWith('walk_mode_indicator', {
+			active: false,
+		});
+	});
+});

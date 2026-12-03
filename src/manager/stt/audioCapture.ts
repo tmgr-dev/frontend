@@ -142,6 +142,11 @@ export class SttAudioCapture {
 
 	constructor(private readonly callbacks: AudioCaptureCallbacks) {}
 
+	activeDeviceId(): string | null {
+		const track = this.stream?.getAudioTracks()[0];
+		return track?.getSettings().deviceId ?? null;
+	}
+
 	async start(pttMode = false, deviceId?: string): Promise<void> {
 		this.stopped = false;
 		this.pttMode = pttMode;

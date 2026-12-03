@@ -122,6 +122,8 @@
 				:error="talk.error"
 				:notice="talk.notice"
 				:rescue-text="talk.rescueText"
+				:walk-active="talk.walkActive"
+				@toggle-walk="toggleTalkWalk"
 				@rescue-wake="rescueWakeTalk"
 				@rescue-ignore="rescueIgnoreTalk"
 				@stop="stopTalkMode"
@@ -1315,6 +1317,26 @@
 							)
 							.map((m) => ({ id: m.id, body: m.body_md })),
 					copyToClipboard: (text: string) => copyText(text),
+					walk: {
+						listChats: () => {
+							const rows = this.store.rooms.map((r) => {
+								const n = this.store.unreadByRoom[roomKey(r.room)] ?? 0;
+								return n > 0 ? `${r.title}, ${n} unread` : r.title;
+							});
+							return rows.length ? rows.slice(0, 12).join('. ') : 'No chats.';
+						},
+						threadText: (key: string) =>
+							(this.store.messagesByRoom[key] ?? [])
+								.filter((m) => m.kind === 'text' && m.body_md.trim())
+								.slice(-5)
+								.map(
+									(m) =>
+										`${isOwnerMessage(m) ? 'You' : 'They'}: ${m.body_md.trim().slice(0, 600)}`,
+								)
+								.join('\n'),
+						sendToRoom: (key: string, text: string) =>
+							this.store.sendTextToRoom(key, text),
+					},
 					replyToFragment: (query: string) => {
 						const hit = findMessageByFragment(
 							this.shownMessages
@@ -1402,6 +1424,9 @@
 			},
 			toggleTalkMute() {
 				talkMode.toggleMute();
+			},
+			toggleTalkWalk() {
+				void talkMode.toggleWalk();
 			},
 			sleepTalkMode() {
 				talkMode.enterStandby();
