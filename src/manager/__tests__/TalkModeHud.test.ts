@@ -395,6 +395,34 @@ describe('TalkModeHud.vue', () => {
 			done();
 		});
 
+		it('ignores Space with modifiers (push-to-talk) and Space typed in a text field', async () => {
+			const events: string[] = [];
+			const { done } = await mountHud({
+				...pending,
+				onExecutePendingAction: () => events.push('execute'),
+			});
+			document.dispatchEvent(
+				new KeyboardEvent('keydown', {
+					key: ' ',
+					code: 'Space',
+					altKey: true,
+					bubbles: true,
+				}),
+			);
+			const input = document.createElement('textarea');
+			document.body.appendChild(input);
+			input.dispatchEvent(
+				new KeyboardEvent('keydown', {
+					key: ' ',
+					code: 'Space',
+					bubbles: true,
+				}),
+			);
+			input.remove();
+			expect(events).toEqual([]);
+			done();
+		});
+
 		it('confirms immediately on Enter and on Space', async () => {
 			const events: string[] = [];
 			const { done } = await mountHud({

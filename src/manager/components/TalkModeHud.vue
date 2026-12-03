@@ -7,6 +7,7 @@
 				'talk-speaking': speaking && !standby,
 				'talk-paused': muted || pausedByTts,
 				'talk-standby': standby,
+				'talk-overlaid': !!overlayKind,
 			},
 		]"
 		role="region"
@@ -463,8 +464,15 @@
 				);
 			},
 			onOverlayKey(e: KeyboardEvent) {
-				if (!this.overlayKind || e.repeat) return;
-				const confirm = e.key === 'Enter' || e.code === 'Space';
+				if (!this.overlayKind || e.repeat || e.isComposing) return;
+				const plain = !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+				const target = e.target as HTMLElement | null;
+				const editable = Boolean(
+					target?.closest?.('input, textarea, select, [contenteditable]'),
+				);
+				const confirm =
+					plain && (e.key === 'Enter' || (e.code === 'Space' && !editable));
+				if (e.code === 'Space' && !confirm) return;
 				if (e.key !== 'Escape' && !confirm) return;
 				e.preventDefault();
 				e.stopImmediatePropagation();

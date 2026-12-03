@@ -4491,6 +4491,9 @@ html.dark .manager .talk-hud.talk-standby .talk-bar {
 .manager .talk-pending-action .talk-autosend-bar i {
 	background: #f59e0b;
 }
+.manager .talk-hud.talk-overlaid {
+	z-index: 1000;
+}
 .manager .talk-overlay {
 	position: fixed;
 	inset: 0;
