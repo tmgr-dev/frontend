@@ -67,7 +67,6 @@
 					v-if="llmLabel"
 					class="talk-llm"
 					:class="`is-${llmStatus?.outcome}`"
-					role="status"
 					:title="$t(`manager.talk.llmKind.${llmStatus?.kind}`)"
 				>
 					{{ llmLabel }}

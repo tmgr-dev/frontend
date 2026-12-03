@@ -64,3 +64,31 @@ describe('voice LLM call outcomes', () => {
 		expect(transport).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe('cold-start allowance', () => {
+	beforeEach(() => resetLlmWarmupForTest());
+
+	it('reports a Rust-side timeout without a timeout message as timeout', async () => {
+		const transport = jest.fn(async (_s: string, _u: string, t: number) => {
+			await new Promise((r) => setTimeout(r, t - 20));
+			throw new Error('Voice LLM request failed: error sending request');
+		});
+		jest.useFakeTimers();
+		const p = polishDictatedTextDetailed('a', llm(), transport);
+		await jest.advanceTimersByTimeAsync(10_000);
+		expect((await p).outcome).toBe('timeout');
+		jest.useRealTimers();
+	});
+
+	it('does not spend the cold allowance on fast errors', async () => {
+		const timeouts: number[] = [];
+		const transport = jest.fn(async (_s: string, _u: string, t: number) => {
+			timeouts.push(t);
+			throw new Error('the built-in Voice LLM is not running yet');
+		});
+		for (let i = 0; i < 3; i += 1) {
+			await polishDictatedTextDetailed('a', llm(), transport);
+		}
+		expect(timeouts).toEqual([10_000, 10_000, 10_000]);
+	});
+});

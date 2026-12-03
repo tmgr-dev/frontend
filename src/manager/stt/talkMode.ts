@@ -787,6 +787,7 @@ const createTalkModeController = () => {
 		if (!host) return;
 		if (!host.getDraftText().trim()) return;
 		undoStack = [];
+		polishUndo = null;
 		void host.sendDraft();
 		state.badge = 'sent';
 		clearSentBadgeTimer();
@@ -879,6 +880,8 @@ const createTalkModeController = () => {
 	};
 
 	let dictationChain: Promise<unknown> = Promise.resolve();
+	let polishWaiting = 0;
+	let polishRunning = 0;
 
 	const commitPolishedDictation = (
 		text: string,
@@ -886,14 +889,18 @@ const createTalkModeController = () => {
 		fromPtt: boolean,
 		capturedFocusGen: number,
 	): Promise<boolean> => {
-		const run = dictationChain.then(() =>
-			commitPolishedDictationNow(
+		const gens = { gen: sessionGen, rGen: roomGen, sGen: standbyGen };
+		polishWaiting += 1;
+		const run = dictationChain.then(() => {
+			polishWaiting -= 1;
+			return commitPolishedDictationNow(
 				text,
 				capturedRoomKey,
 				fromPtt,
 				capturedFocusGen,
-			),
-		);
+				gens,
+			);
+		});
 		dictationChain = run.catch(() => undefined);
 		return run;
 	};
@@ -903,32 +910,36 @@ const createTalkModeController = () => {
 		capturedRoomKey: string | null,
 		fromPtt: boolean,
 		capturedFocusGen: number,
+		gens: { gen: number; rGen: number; sGen: number },
 	): Promise<boolean> => {
+		const stale = (): boolean =>
+			!host ||
+			gens.gen !== sessionGen ||
+			gens.rGen !== roomGen ||
+			gens.sGen !== standbyGen ||
+			(!fromPtt && (capturedFocusGen !== focusGen || !state.windowFocused)) ||
+			capturedRoomKey !== host.getActiveRoomKey();
+		if (stale()) return false;
 		const llm = sttSettings.settings.llm;
 		const eligible =
 			llm.enabled &&
 			llm.polishDictation &&
 			llmReady() &&
+			segmentQueue.length === 0 &&
 			!(talkV4.settings.selfCorrection && startsWithCorrectionMarker(text));
 		if (!eligible) {
 			commitDictation(text);
 			return true;
 		}
-		const gen = sessionGen;
-		const rGen = roomGen;
-		const sGen = standbyGen;
-		const result = await polishDictatedTextDetailed(text, llm);
-		recordLlm('polish', result);
-		if (
-			!host ||
-			gen !== sessionGen ||
-			rGen !== roomGen ||
-			sGen !== standbyGen ||
-			(!fromPtt && (capturedFocusGen !== focusGen || !state.windowFocused)) ||
-			capturedRoomKey !== host.getActiveRoomKey()
-		) {
-			return false;
+		polishRunning += 1;
+		let result;
+		try {
+			result = await polishDictatedTextDetailed(text, llm);
+		} finally {
+			polishRunning -= 1;
 		}
+		if (stale() || !host) return false;
+		recordLlm('polish', result);
 		commitDictation(result.text);
 		if (result.outcome === 'ok' && result.text !== text) {
 			const after = host.getDraftText();
@@ -1979,7 +1990,7 @@ const createTalkModeController = () => {
 			lastThudAt = Date.now();
 			playTalkCue('thud');
 		}
-		if (segmentQueue.length >= 4) {
+		if (segmentQueue.length >= (polishRunning + polishWaiting > 0 ? 8 : 4)) {
 			segmentQueue.shift();
 		}
 		segmentQueue.push({

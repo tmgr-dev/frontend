@@ -5,10 +5,7 @@
 		<form class="vt-row" @submit.prevent="run">
 			<input
 				v-model="phrase"
-				@input="
-					outcome = null;
-					llmResult = null;
-				"
+				@input="invalidate"
 				class="vct-input"
 				type="text"
 				:placeholder="$t('manager.voiceTest.placeholder')"
@@ -31,10 +28,7 @@
 				v-model="numbersActive"
 				class="vct-numbers"
 				type="checkbox"
-				@change="
-					outcome = null;
-					llmResult = null;
-				"
+				@change="invalidate"
 			/>
 			<span>{{ $t('manager.voiceTest.numbersActive') }}</span>
 		</label>
@@ -134,6 +128,12 @@
 			const llmResult = ref<LlmResult | null>(null);
 			const busy = ref(false);
 			let token = 0;
+			const invalidate = (): void => {
+				token += 1;
+				busy.value = false;
+				outcome.value = null;
+				llmResult.value = null;
+			};
 			const run = async (): Promise<void> => {
 				token += 1;
 				const mine = token;
@@ -222,6 +222,7 @@
 				busy,
 				run,
 				runPolish,
+				invalidate,
 			};
 		},
 	});
