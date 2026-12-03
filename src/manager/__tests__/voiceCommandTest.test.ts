@@ -101,6 +101,8 @@ describe('VoiceCommandTest', () => {
 		sttSettings.settings.sendPhrases = '';
 		sttSettings.settings.sleepPhrases = '';
 		sttSettings.settings.techNormalize = false;
+		sttSettings.settings.llm.enabled = false;
+		sttSettings.settings.llm.resolveCommands = false;
 	});
 
 	it('shows the command the router picks for a phrase', async () => {
@@ -134,6 +136,49 @@ describe('VoiceCommandTest', () => {
 		const m = mountDom();
 		const res = await test_(m.el, 'ship it');
 		expect(res?.querySelector('.vct-kind')?.textContent).toBe('send');
+		m.unmount();
+	});
+
+	it('shows the text that would be dictated', async () => {
+		const m = mountDom();
+		const res = await test_(m.el, 'the weather is nice today');
+		expect(res?.querySelector('.vct-text')?.textContent).toBe(
+			'the weather is nice today',
+		);
+		m.unmount();
+	});
+
+	it('reports a room command without known rooms', async () => {
+		const m = mountDom();
+		const res = await test_(m.el, 'switch to alpha');
+		expect(res?.querySelector('.vct-kind')?.textContent).toBe('room-not-found');
+		m.unmount();
+	});
+
+	it('routes number commands only when the numbers overlay is on', async () => {
+		const m = mountDom();
+		const before = await test_(m.el, 'open 3');
+		expect(before?.querySelector('.vct-kind')?.textContent).not.toBe(
+			'number-open',
+		);
+		const box = m.el.querySelector<HTMLInputElement>('.vct-numbers')!;
+		box.checked = true;
+		box.dispatchEvent(new Event('change'));
+		await nextTick();
+		const after = await test_(m.el, 'open 3');
+		expect(after?.querySelector('.vct-kind')?.textContent).toBe('number-open');
+		m.unmount();
+	});
+
+	it('warns that the LLM may resolve a short unmatched phrase', async () => {
+		sttSettings.settings.llm.enabled = true;
+		sttSettings.settings.llm.resolveCommands = true;
+		const m = mountDom();
+		await test_(m.el, 'hello there');
+		expect(m.el.querySelector('.vct-llm')).not.toBeNull();
+		sttSettings.settings.llm.resolveCommands = false;
+		await test_(m.el, 'hello there');
+		expect(m.el.querySelector('.vct-llm')).toBeNull();
 		m.unmount();
 	});
 

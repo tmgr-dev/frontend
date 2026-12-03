@@ -919,11 +919,13 @@
 	},
 	"voiceTest": {
 		"title": "Test command",
-		"hint": "Type a phrase to see which voice command it would trigger. Nothing is executed. Room names are not available here, so room commands report no room.",
+		"hint": "Type a phrase to see which voice command it would trigger. Nothing is executed. Room names are not available here, so room commands report no room. In standby only the text after the wake phrase is routed.",
 		"placeholder": "e.g. scroll down",
 		"run": "Test",
 		"matched": "Command:",
-		"noMatch": "No command matched: this would be dictated as text."
+		"noMatch": "No command matched: this would be dictated as text.",
+		"numbersActive": "Numbers overlay is shown (enables \"open 3\", \"reply to 3\")",
+		"llmMayResolve": "In Talk Mode an LLM may still resolve this phrase."
 	},
 	"talkV4": {
 		"title": "Talk Mode extras",
