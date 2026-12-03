@@ -4,9 +4,10 @@
 use super::{lock, tail, Chat};
 use crate::attach::redact;
 use crate::attach::status::event_label;
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -109,15 +110,17 @@ struct Saved {
 }
 
 fn is_agy(s: &SessionInfo) -> bool {
-    match s.profile.as_deref() {
+    agy_named(
+        s.profile.as_deref(),
+        s.argv.first().map_or("", String::as_str),
+    )
+}
+
+pub(crate) fn agy_named(profile: Option<&str>, argv0: &str) -> bool {
+    match profile {
         Some("agy") => true,
         Some(_) => false,
-        None => {
-            s.argv
-                .first()
-                .and_then(|a| Path::new(a).file_name()?.to_str())
-                == Some("agy")
-        }
+        None => Path::new(argv0).file_name().and_then(|n| n.to_str()) == Some("agy"),
     }
 }
 
@@ -1056,6 +1059,224 @@ fn build_activity(
         };
     }
     super::activity::blank_idle(room)
+}
+
+const TITLE_DB_CAP: u64 = 64 << 20;
+const TITLE_QUERY_BOUND: Duration = Duration::from_millis(100);
+const TITLE_EVERY: Duration = Duration::from_secs(10);
+type SeenTitles = HashMap<String, (Instant, Option<String>)>;
+const TITLE_DB: &str = "conversation_summaries.db";
+
+fn openat_file(dir: &OwnedFd, name: &str) -> Option<File> {
+    let cname = CString::new(name).ok()?;
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+    // SAFETY: `dir` is a valid open directory fd and `cname` is a NUL-terminated filename.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), cname.as_ptr(), flags) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: `fd` is a newly opened owned file descriptor.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let meta = file.metadata().ok()?;
+    (meta.is_file() && meta.len() <= TITLE_DB_CAP).then_some(file)
+}
+
+fn copy_private(from: File, to: &Path) -> Option<()> {
+    let mut out = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(to)
+        .ok()?;
+    std::io::copy(&mut from.take(TITLE_DB_CAP), &mut out).ok()?;
+    Some(())
+}
+
+fn query_title(db: &Path, id: &str) -> Option<String> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let conn = Connection::open_with_flags(db, flags).ok()?;
+    conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .ok()?;
+    conn.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA,
+        false,
+    )
+    .ok()?;
+    conn.execute_batch("PRAGMA query_only = ON;").ok()?;
+    let handle = conn.get_interrupt_handle();
+    let (stop, timer) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        if timer.recv_timeout(TITLE_QUERY_BOUND) == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            handle.interrupt();
+        }
+    });
+    let found = (|| {
+        let plain: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE type = 'table' \
+                 AND name = 'conversation_summaries' AND sql NOT LIKE 'CREATE VIRTUAL%'",
+                [],
+                |r| r.get(0),
+            )
+            .ok()?;
+        let cols: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('conversation_summaries') \
+                 WHERE name IN ('conversation_id', 'title')",
+                [],
+                |r| r.get(0),
+            )
+            .ok()?;
+        if plain != 1 || cols != 2 {
+            return None;
+        }
+        conn.query_row(
+            "SELECT substr(title, 1, 256) FROM conversation_summaries WHERE conversation_id = ?1",
+            [id],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+    })();
+    drop(stop);
+    let _ = watchdog.join();
+    let title = found?;
+    let title = title.trim();
+    (!title.is_empty()).then(|| title.to_string())
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    const SUFFIXES: [&'static str; 4] = ["", "-wal", "-shm", "-journal"];
+
+    fn new(dir: PathBuf) -> Scratch {
+        let s = Scratch(dir);
+        s.clear();
+        s
+    }
+
+    fn file(&self, suffix: &str) -> PathBuf {
+        self.0.join(format!("agy-title.db{suffix}"))
+    }
+
+    fn clear(&self) {
+        for suffix in Self::SUFFIXES {
+            let _ = fs::remove_file(self.file(suffix));
+        }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+type FileSig = (u64, u64, i64, i64);
+type TitleKey = (PathBuf, String);
+type TitleCache = HashMap<TitleKey, ((FileSig, Option<FileSig>), String)>;
+
+fn file_sig(f: &File) -> Option<FileSig> {
+    use std::os::unix::fs::MetadataExt;
+    let m = f.metadata().ok()?;
+    Some((m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
+}
+
+fn wal_header(f: &File) -> Option<(usize, [u8; 32])> {
+    use std::os::unix::fs::FileExt;
+    let mut buf = [0u8; 32];
+    let n = f.read_at(&mut buf, 0).ok()?;
+    Some((n, buf))
+}
+
+fn read_title(transcript: &Path, scratch: &Path) -> Option<String> {
+    static LAST: std::sync::OnceLock<std::sync::Mutex<TitleCache>> = std::sync::OnceLock::new();
+    let mut up = transcript.ancestors().skip(3);
+    let conv = up.next()?;
+    let brain = up.next()?;
+    let cli = up.next()?;
+    let gemini = up.next()?;
+    let home = up.next()?;
+    let id = conv.file_name()?.to_str().filter(|id| valid_id(id))?;
+    if brain.file_name()?.to_str()? != "brain"
+        || cli.file_name()?.to_str()? != "antigravity-cli"
+        || gemini.file_name()?.to_str()? != ".gemini"
+    {
+        return None;
+    }
+    let dir = openat_dir(
+        &openat_dir(&open_dir_root(home)?, ".gemini")?,
+        "antigravity-cli",
+    )?;
+    let main = openat_file(&dir, TITLE_DB)?;
+    let wal = openat_file(&dir, &format!("{TITLE_DB}-wal"));
+    let sig = (file_sig(&main)?, wal.as_ref().and_then(file_sig));
+    let key = (home.to_path_buf(), id.to_string());
+    if let Some((seen, title)) = lock(LAST.get_or_init(Default::default)).get(&key) {
+        if *seen == sig {
+            return Some(title.clone());
+        }
+    }
+    let scratch = Scratch::new(fs::canonicalize(scratch).ok()?);
+    let before = wal.as_ref().map(wal_header);
+    if let Some(wal) = &wal {
+        copy_private(wal.try_clone().ok()?, &scratch.file("-wal"))?;
+    }
+    copy_private(main.try_clone().ok()?, &scratch.file(""))?;
+    if wal.as_ref().map(wal_header) != before || file_sig(&main)? != sig.0 {
+        return None;
+    }
+    let title = query_title(&scratch.file(""), id)?;
+    let mut last = lock(LAST.get_or_init(Default::default));
+    if last.len() > 256 {
+        last.clear();
+    }
+    last.insert(key, (sig, title.clone()));
+    Some(title)
+}
+
+pub(super) fn titles(
+    chat: &Chat,
+    sessions: &[SessionInfo],
+    allowed: bool,
+) -> Vec<(String, String)> {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<SeenTitles>> = std::sync::OnceLock::new();
+    let mut seen = lock(SEEN.get_or_init(Default::default));
+    if !allowed {
+        seen.clear();
+        return Vec::new();
+    }
+    let Some(scratch) = chat.store.as_ref().map(|s| s.dir().to_path_buf()) else {
+        return Vec::new();
+    };
+    let bound: Vec<(String, PathBuf)> = {
+        let tails = lock(&chat.agy_tails);
+        sessions
+            .iter()
+            .filter(|s| is_agy(s) && s.state.kind != StateKind::Exited)
+            .filter_map(|s| Some((s.id.clone(), tails.get(&s.id)?.bound()?.path.clone())))
+            .collect()
+    };
+    seen.retain(|id, _| bound.iter().any(|(b, _)| b == id));
+    let now = Instant::now();
+    bound
+        .into_iter()
+        .filter_map(|(id, path)| {
+            let fresh = seen
+                .get(&id)
+                .is_some_and(|(at, _)| now.duration_since(*at) < TITLE_EVERY);
+            if !fresh {
+                let title = read_title(&path, &scratch);
+                seen.insert(id.clone(), (now, title));
+            }
+            let title = seen.get(&id)?.1.clone()?;
+            Some((id, title))
+        })
+        .collect()
 }
 
 pub(super) fn capture(chat: &Chat, sessions: &[SessionInfo], allowed: bool) {
@@ -2036,5 +2257,243 @@ mod tests {
         assert_eq!(events[0].used, ["edit_file"]);
         assert_eq!(events[0].calls.len(), 1);
         assert_eq!(events[0].calls[0].name, "edit_file");
+    }
+
+    fn summaries_db(root: &Path, rows: &[(&str, &str)]) {
+        let dir = root.join(".gemini").join("antigravity-cli");
+        fs::create_dir_all(&dir).unwrap();
+        let c = Connection::open(dir.join(TITLE_DB)).unwrap();
+        c.execute_batch(
+            "CREATE TABLE conversation_summaries(conversation_id text PRIMARY KEY, title text NOT NULL DEFAULT '');",
+        )
+        .unwrap();
+        for (id, title) in rows {
+            c.execute(
+                "INSERT INTO conversation_summaries VALUES(?1, ?2)",
+                [id, title],
+            )
+            .unwrap();
+        }
+    }
+
+    fn db_path(root: &Path) -> PathBuf {
+        root.join(".gemini/antigravity-cli").join(TITLE_DB)
+    }
+
+    const MINE: &str = "11111111-aaaa-bbbb-cccc-000000000001";
+
+    fn title_in(root: &Path, id: &str, scratch: &Path) -> Option<String> {
+        read_title(&make_transcript(root, id), scratch)
+    }
+
+    #[test]
+    fn the_title_is_read_for_the_bound_conversation_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let other = "22222222-aaaa-bbbb-cccc-000000000002";
+        let blank = "33333333-aaaa-bbbb-cccc-000000000003";
+        summaries_db(
+            tmp.path(),
+            &[(MINE, "  Auth refactor "), (other, "Other"), (blank, "")],
+        );
+        assert_eq!(
+            title_in(tmp.path(), MINE, scratch.path()).as_deref(),
+            Some("Auth refactor")
+        );
+        assert_eq!(title_in(tmp.path(), blank, scratch.path()), None);
+        assert_eq!(
+            title_in(
+                tmp.path(),
+                "44444444-aaaa-bbbb-cccc-000000000004",
+                scratch.path()
+            ),
+            None
+        );
+        assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_missing_database_or_a_foreign_path_gives_no_title() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let path = make_transcript(tmp.path(), MINE);
+        assert_eq!(read_title(&path, scratch.path()), None);
+        assert_eq!(
+            read_title(Path::new("/tmp/x/transcript_full.jsonl"), scratch.path()),
+            None
+        );
+    }
+
+    #[test]
+    fn the_title_follows_a_rename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        summaries_db(tmp.path(), &[(MINE, "First")]);
+        assert_eq!(
+            title_in(tmp.path(), MINE, scratch.path()).as_deref(),
+            Some("First")
+        );
+        Connection::open(db_path(tmp.path()))
+            .unwrap()
+            .execute("UPDATE conversation_summaries SET title='Renamed'", [])
+            .unwrap();
+        assert_eq!(
+            title_in(tmp.path(), MINE, scratch.path()).as_deref(),
+            Some("Renamed")
+        );
+    }
+
+    #[test]
+    fn a_view_or_a_virtual_table_in_place_of_the_table_gives_no_title() {
+        let scratch = tempfile::tempdir().unwrap();
+        for ddl in [
+            "CREATE TABLE real(conversation_id text, title text);
+             INSERT INTO real VALUES('11111111-aaaa-bbbb-cccc-000000000001', 'Faked');
+             CREATE VIEW conversation_summaries AS SELECT conversation_id, title FROM real;",
+            "CREATE VIRTUAL TABLE conversation_summaries USING fts5(conversation_id, title);
+             INSERT INTO conversation_summaries VALUES('11111111-aaaa-bbbb-cccc-000000000001', 'Faked');",
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join(".gemini/antigravity-cli");
+            fs::create_dir_all(&dir).unwrap();
+            Connection::open(dir.join(TITLE_DB))
+                .unwrap()
+                .execute_batch(ddl)
+                .unwrap();
+            let started = Instant::now();
+            assert_eq!(title_in(tmp.path(), MINE, scratch.path()), None);
+            assert!(started.elapsed() < Duration::from_secs(2));
+        }
+    }
+
+    #[test]
+    fn a_table_without_the_expected_columns_gives_no_title() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".gemini/antigravity-cli");
+        fs::create_dir_all(&dir).unwrap();
+        Connection::open(dir.join(TITLE_DB))
+            .unwrap()
+            .execute_batch("CREATE TABLE conversation_summaries(conversation_id text, name text);")
+            .unwrap();
+        assert_eq!(title_in(tmp.path(), MINE, scratch.path()), None);
+    }
+
+    #[test]
+    fn a_symlinked_database_or_directory_gives_no_title() {
+        let scratch = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        summaries_db(elsewhere.path(), &[(MINE, "Planted")]);
+        let dir = tmp.path().join(".gemini/antigravity-cli");
+        fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(db_path(elsewhere.path()), dir.join(TITLE_DB)).unwrap();
+        assert_eq!(title_in(tmp.path(), MINE, scratch.path()), None);
+
+        let tmp2 = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp2.path().join(".gemini")).unwrap();
+        std::os::unix::fs::symlink(
+            elsewhere.path().join(".gemini/antigravity-cli"),
+            tmp2.path().join(".gemini/antigravity-cli"),
+        )
+        .unwrap();
+        let path = tmp2
+            .path()
+            .join(".gemini/antigravity-cli/brain")
+            .join(MINE)
+            .join(".system_generated/logs/transcript_full.jsonl");
+        assert_eq!(read_title(&path, scratch.path()), None);
+    }
+
+    #[test]
+    fn an_oversized_database_gives_no_title() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        summaries_db(tmp.path(), &[(MINE, "Big")]);
+        let f = OpenOptions::new()
+            .write(true)
+            .open(db_path(tmp.path()))
+            .unwrap();
+        f.set_len(TITLE_DB_CAP + 1).unwrap();
+        assert_eq!(title_in(tmp.path(), MINE, scratch.path()), None);
+    }
+
+    #[test]
+    fn a_wal_database_is_read_without_side_files_next_to_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        summaries_db(tmp.path(), &[(MINE, "From wal db")]);
+        let c = Connection::open(db_path(tmp.path())).unwrap();
+        let mode: String = c
+            .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        drop(c);
+        let dir = tmp.path().join(".gemini/antigravity-cli");
+        for suffix in ["-wal", "-shm"] {
+            let _ = fs::remove_file(dir.join(format!("{TITLE_DB}{suffix}")));
+        }
+        assert_eq!(
+            title_in(tmp.path(), MINE, scratch.path()).as_deref(),
+            Some("From wal db")
+        );
+        assert!(!dir.join(format!("{TITLE_DB}-shm")).exists());
+        assert!(!dir.join(format!("{TITLE_DB}-wal")).exists());
+        assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_live_wal_is_read_and_leaves_the_agy_directory_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        summaries_db(tmp.path(), &[(MINE, "Before")]);
+        let writer = Connection::open(db_path(tmp.path())).unwrap();
+        let _: String = writer
+            .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+            .unwrap();
+        writer
+            .execute_batch("PRAGMA wal_autocheckpoint = 0;")
+            .unwrap();
+        writer
+            .execute("UPDATE conversation_summaries SET title = 'Live title'", [])
+            .unwrap();
+        let dir = tmp.path().join(".gemini/antigravity-cli");
+        assert!(
+            dir.join(format!("{TITLE_DB}-wal"))
+                .metadata()
+                .unwrap()
+                .len()
+                > 0
+        );
+        let listing = || {
+            let mut names: Vec<_> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        let path = make_transcript(tmp.path(), MINE);
+        let before = listing();
+        assert_eq!(
+            read_title(&path, scratch.path()).as_deref(),
+            Some("Live title")
+        );
+        assert_eq!(listing(), before);
+        assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
+        drop(writer);
+    }
+
+    #[test]
+    fn an_unchanged_database_is_not_copied_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        summaries_db(tmp.path(), &[(MINE, "Cached")]);
+        assert_eq!(
+            title_in(tmp.path(), MINE, scratch.path()).as_deref(),
+            Some("Cached")
+        );
+        let gone = scratch.path().join("missing");
+        assert_eq!(title_in(tmp.path(), MINE, &gone).as_deref(), Some("Cached"));
     }
 }
