@@ -31,6 +31,7 @@
 			<template #icon><Icon :name="s.icon" /></template>
 			<component :is="s.comp" />
 		</VoiceSection>
+		<SystemVoiceCard />
 	</div>
 </template>
 
@@ -48,6 +49,7 @@
 	import { externalVoice } from '../tts/externalVoice';
 	import { voicePacks } from '../tts/voicePack';
 	import Icon from './Icon.vue';
+	import SystemVoiceCard from './SystemVoiceCard.vue';
 	import VoiceCommandsSection from './VoiceCommandsSection.vue';
 	import VoiceLlmSection from './VoiceLlmSection.vue';
 	import VoiceReadAloudSection from './VoiceReadAloudSection.vue';
@@ -71,7 +73,7 @@
 
 	export default defineComponent({
 		name: 'ManagerVoiceTab',
-		components: { Icon, VoiceSection },
+		components: { Icon, VoiceSection, SystemVoiceCard },
 		data() {
 			return {
 				sections: [

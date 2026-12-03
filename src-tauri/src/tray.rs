@@ -311,6 +311,11 @@ fn compact_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
   for item in recorder_items(app)? {
     menu = menu.item(&item);
   }
+  #[cfg(target_os = "macos")]
+  let menu = {
+    let (status, pause, undo) = crate::system_voice::tray_items(app)?;
+    menu.separator().item(&status).item(&pause).item(&undo).separator()
+  };
   menu.item(&MenuItemBuilder::with_id("quit", tr(Key::Quit)).build(app)?).build()
 }
 
@@ -525,6 +530,10 @@ pub fn refresh_current<R: Runtime>(app: &AppHandle<R>) {
 
 pub(crate) fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
   log::info!("[tray] menu {id}");
+  #[cfg(target_os = "macos")]
+  if crate::system_voice::on_menu_event(app, id) {
+    return;
+  }
   if let Some(task_id) = id.strip_prefix("open:") {
     // JS shows the main window only when the task has no window of its own.
     let _ = app.emit("tray://open", task_ref(task_id));

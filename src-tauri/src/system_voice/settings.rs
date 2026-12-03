@@ -1,0 +1,114 @@
+use std::path::{Path, PathBuf};
+
+use tauri::{AppHandle, Manager, Runtime};
+
+use super::types::SystemVoiceSettings;
+
+const FILE_NAME: &str = "system-voice.json";
+const MAX_ALIASES_CHARS: usize = 4_000;
+const MAX_ENTRIES: usize = 500;
+const MAX_FIELD_CHARS: usize = 200;
+const MAX_PHRASES: usize = 50;
+const MAX_PHRASE_CHARS: usize = 64;
+const MAX_BLOCKED: usize = 200;
+
+pub fn validate(input: SystemVoiceSettings) -> Result<SystemVoiceSettings, String> {
+  let mut s = input;
+  s.hotkey = s.hotkey.trim().to_owned();
+  if s.aliases.chars().count() > MAX_ALIASES_CHARS {
+    return Err(format!("aliases are limited to {MAX_ALIASES_CHARS} characters"));
+  }
+  if s.dictionary.len() > MAX_ENTRIES {
+    return Err(format!("the dictionary is limited to {MAX_ENTRIES} entries"));
+  }
+  if s.dictionary.iter().any(|e| e.said.chars().count() > MAX_FIELD_CHARS || e.insert.chars().count() > MAX_FIELD_CHARS) {
+    return Err(format!("dictionary entries are limited to {MAX_FIELD_CHARS} characters"));
+  }
+  if s.send_phrases.len() > MAX_PHRASES || s.send_phrases.iter().any(|p| p.chars().count() > MAX_PHRASE_CHARS) {
+    return Err("too many or too long send phrases".to_owned());
+  }
+  if s.blocked_apps.len() > MAX_BLOCKED || s.blocked_apps.iter().any(|b| b.chars().count() > MAX_FIELD_CHARS) {
+    return Err("too many or too long blocked app ids".to_owned());
+  }
+  if s.input_device_name.chars().count() > MAX_FIELD_CHARS {
+    return Err("the input device name is too long".to_owned());
+  }
+  Ok(s)
+}
+
+fn path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+  app.path().app_data_dir().map(|d| d.join(FILE_NAME)).map_err(|e| e.to_string())
+}
+
+pub fn load_from(path: &Path) -> SystemVoiceSettings {
+  std::fs::read(path)
+    .ok()
+    .and_then(|bytes| serde_json::from_slice::<SystemVoiceSettings>(&bytes).ok())
+    .and_then(|s| validate(s).ok())
+    .unwrap_or_default()
+}
+
+pub fn save_to(path: &Path, settings: &SystemVoiceSettings) -> Result<(), String> {
+  if let Some(parent) = path.parent() {
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+  }
+  let bytes = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
+  let tmp = path.with_extension("json.tmp");
+  std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+  std::fs::rename(&tmp, path).map_err(|e| {
+    let _ = std::fs::remove_file(&tmp);
+    e.to_string()
+  })
+}
+
+pub fn load<R: Runtime>(app: &AppHandle<R>) -> SystemVoiceSettings {
+  path(app).map(|p| load_from(&p)).unwrap_or_default()
+}
+
+pub fn save<R: Runtime>(app: &AppHandle<R>, settings: &SystemVoiceSettings) -> Result<(), String> {
+  save_to(&path(app)?, settings)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::system_voice::types::DictEntry;
+
+  #[test]
+  fn the_full_snapshot_round_trips_through_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("nested").join(FILE_NAME);
+    let settings = SystemVoiceSettings {
+      enabled: true,
+      hotkey: "Command+Shift+K".into(),
+      send_command_enabled: true,
+      aliases: "telegram = телеграм".into(),
+      blocked_apps: vec!["com.1password.1password".into()],
+      input_device_name: "USB Mic".into(),
+      dictionary: vec![DictEntry { said: "тмгр".into(), insert: "TMGR".into() }],
+      send_phrases: vec!["поехали".into()],
+      ..SystemVoiceSettings::default()
+    };
+    save_to(&file, &settings).unwrap();
+    assert_eq!(load_from(&file), settings);
+  }
+
+  #[test]
+  fn a_missing_or_corrupt_file_gives_the_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(FILE_NAME);
+    assert_eq!(load_from(&file), SystemVoiceSettings::default());
+    std::fs::write(&file, b"{nope").unwrap();
+    assert_eq!(load_from(&file), SystemVoiceSettings::default());
+  }
+
+  #[test]
+  fn oversized_input_is_rejected() {
+    let long = SystemVoiceSettings { aliases: "a".repeat(MAX_ALIASES_CHARS + 1), ..SystemVoiceSettings::default() };
+    assert!(validate(long).is_err());
+    let many = SystemVoiceSettings { send_phrases: vec!["x".into(); MAX_PHRASES + 1], ..SystemVoiceSettings::default() };
+    assert!(validate(many).is_err());
+    let trimmed = validate(SystemVoiceSettings { hotkey: "  Control+Shift+Space ".into(), ..SystemVoiceSettings::default() }).unwrap();
+    assert_eq!(trimmed.hotkey, "Control+Shift+Space");
+  }
+}

@@ -151,7 +151,11 @@ probes!(
   manager_pty_input,
   manager_pty_resize,
   manager_pty_scroll,
-  manager_pty_detach
+  manager_pty_detach,
+  system_voice_apply,
+  system_voice_status,
+  system_voice_request_permission,
+  system_voice_input_devices
 );
 
 fn build_app() -> tauri::App<tauri::test::MockRuntime> {
@@ -1103,6 +1107,29 @@ fn manager_popout_commands_are_scoped_to_manager_webviews_only() {
     }
     for child in ["main", "decisions", "outbox", "terminal"] {
       assert!(denied(child, cmd), "{cmd} on child {child}");
+    }
+  }
+}
+
+#[test]
+fn system_voice_commands_are_allowed_for_main_and_manager_only() {
+  let build = include_str!("../build.rs");
+  let commands: Vec<&str> = build
+    .lines()
+    .filter_map(|l| l.trim().strip_prefix('"'))
+    .filter_map(|l| l.strip_suffix("\","))
+    .filter(|c| c.starts_with("system_voice_"))
+    .collect();
+  assert_eq!(commands.len(), 4, "{commands:?}");
+  for cmd in commands {
+    assert!(child_call("main", cmd).is_ok(), "{cmd} on main child");
+    assert!(child_call("manager", cmd).is_ok(), "{cmd} on manager child");
+    assert!(call("manager", cmd).is_ok(), "{cmd} on manager window");
+    for child in ["decisions", "outbox", "terminal"] {
+      assert!(denied(child, cmd), "{cmd} on child {child}");
+    }
+    for label in ["task-1", "page-1", "decisions", "quick-add", "popover"] {
+      assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on {label}");
     }
   }
 }
