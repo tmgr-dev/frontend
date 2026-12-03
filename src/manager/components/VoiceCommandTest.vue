@@ -5,6 +5,7 @@
 		<form class="vt-row" @submit.prevent="run">
 			<input
 				v-model="phrase"
+				@input="outcome = null"
 				class="vct-input"
 				type="text"
 				:placeholder="$t('manager.voiceTest.placeholder')"
@@ -14,6 +15,15 @@
 				{{ $t('manager.voiceTest.run') }}
 			</button>
 		</form>
+		<label class="vt-row">
+			<input
+				v-model="numbersActive"
+				class="vct-numbers"
+				type="checkbox"
+				@change="outcome = null"
+			/>
+			<span>{{ $t('manager.voiceTest.numbersActive') }}</span>
+		</label>
 		<p v-if="outcome" class="vct-result" role="status">
 			<template v-if="outcome.matched">
 				{{ $t('manager.voiceTest.matched') }}
@@ -22,7 +32,11 @@
 			</template>
 			<template v-else>
 				{{ $t('manager.voiceTest.noMatch') }}
+				<code v-if="outcome.args" class="vct-text">{{ outcome.args }}</code>
 			</template>
+		</p>
+		<p v-if="outcome && outcome.llmMayResolve" class="hint vct-llm">
+			{{ $t('manager.voiceTest.llmMayResolve') }}
 		</p>
 	</div>
 </template>
@@ -31,17 +45,20 @@
 	import { defineComponent, ref } from 'vue';
 	import { parseCustomPhrases, routeVoiceInput } from '../stt/commandRouter';
 	import { sttSettings } from '../stt/talkMode';
+	import { looksShortOrCommandLike } from '../stt/voiceLlm';
 
 	interface Outcome {
 		matched: boolean;
 		kind: string;
 		args: string;
+		llmMayResolve: boolean;
 	}
 
 	export default defineComponent({
 		name: 'VoiceCommandTest',
 		setup() {
 			const phrase = ref('');
+			const numbersActive = ref(false);
 			const outcome = ref<Outcome | null>(null);
 			const run = (): void => {
 				if (!phrase.value.trim()) {
@@ -52,17 +69,29 @@
 				const cmd = routeVoiceInput(phrase.value, {
 					rooms: [],
 					techNormalize: settings.techNormalize,
+					numbersActive: numbersActive.value,
 					customSleepPhrases: parseCustomPhrases(settings.sleepPhrases),
 					customSendPhrases: parseCustomPhrases(settings.sendPhrases),
 				});
 				const { kind, ...args } = cmd;
+				const dictated = cmd.kind === 'dictate' ? cmd.text : '';
 				outcome.value = {
 					matched: kind !== 'dictate',
 					kind,
-					args: Object.keys(args).length ? JSON.stringify(args) : '',
+					args:
+						kind === 'dictate'
+							? dictated
+							: Object.keys(args).length
+								? JSON.stringify(args)
+								: '',
+					llmMayResolve:
+						settings.llm.enabled &&
+						settings.llm.resolveCommands &&
+						(kind === 'room-not-found' ||
+							(cmd.kind === 'dictate' && looksShortOrCommandLike(cmd.text))),
 				};
 			};
-			return { phrase, outcome, run };
+			return { phrase, numbersActive, outcome, run };
 		},
 	});
 </script>
