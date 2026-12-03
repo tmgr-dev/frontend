@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.249 — 2026-12-03
+
+- Talk Mode v4, part 3 (`TM-1198`): numbers mode (say "numbers" to show badges on visible messages, links and buttons, then "open 3", "reply 2", "copy 4"; "hide numbers" removes them; approval cards are never numbered) and voice routines ("promised Pete in an hour to send the logs" creates a routine with a reminder 5 minutes before, after a 3-second undo window; cancelling puts the text back into the draft).
+
 ## 0.9.248 — 2026-12-03
 
 - Talk Mode v4, part 2 (`TM-1198`): quiet whisper mode (more sensitive microphone for soft dictation), optional barge-in (speaking interrupts the voice reading; best with headphones), standby rescue (a long phrase said while the voice is asleep is kept in a banner with Wake & insert / Ignore), a live accent border on the input while listening, a dimmed input with a hint while the voice is asleep, and a soft sound when you talk for over 2 seconds while asleep. Settings are in Voice → Talk Mode extras.
