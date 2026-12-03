@@ -59,6 +59,7 @@ const setup = (over: Partial<ManagerApi> = {}) => {
 		switchAgent: jest.fn(async () => ({ new_session: { id: 's2' } })),
 		stop: jest.fn(async () => ({ exited: true })),
 		remove: jest.fn(async () => undefined),
+		rename: jest.fn(async () => undefined),
 		onMessage: jest.fn(async (h) => {
 			push = h;
 			return () => {};
@@ -1753,6 +1754,31 @@ describe('chat control', () => {
 		expect((api.rooms as jest.Mock).mock.calls.length).toBe(before + 1);
 		expect(store.control.busy).toBe(false);
 		expect(store.control.error).toBe('');
+	});
+
+	it('renameActive trims the name, calls the api and refreshes the rooms', async () => {
+		const { api, store } = withRooms(running);
+		await store.init();
+		await store.select(S1_KEY);
+		const before = (api.rooms as jest.Mock).mock.calls.length;
+		expect(await store.renameActive('  new name  ')).toBe(true);
+		expect(api.rename).toHaveBeenCalledWith(S1, 'new name');
+		expect((api.rooms as jest.Mock).mock.calls.length).toBe(before + 1);
+		expect(store.control.busy).toBe(false);
+	});
+
+	it('renameActive surfaces a backend error and ignores the manager room', async () => {
+		const rename = jest.fn(async () => {
+			throw new Error('Another chat already has this name.');
+		});
+		const { store } = withRooms(running, { rename });
+		await store.init();
+		await store.select(S1_KEY);
+		expect(await store.renameActive('x')).toBe(false);
+		expect(store.control.error).toBe('Another chat already has this name.');
+		await store.select(MGR_KEY);
+		expect(await store.renameActive('y')).toBe(false);
+		expect(rename).toHaveBeenCalledTimes(1);
 	});
 
 	it('stopActive shows busy while the call is in flight and ignores a second click', async () => {

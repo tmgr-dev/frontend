@@ -730,6 +730,12 @@ pub async fn manager_remove<R: Runtime>(app: AppHandle<R>, room: RoomRef) -> Res
   blocking(move || backend.remove(&room)).await
 }
 
+#[tauri::command]
+pub async fn manager_rename<R: Runtime>(app: AppHandle<R>, room: RoomRef, name: String) -> Result<(), String> {
+  let backend = backend_of(&app)?;
+  blocking(move || backend.rename(&room, &name)).await
+}
+
 fn relay_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<dyn relay::port::RelayPort>, String> {
   app.try_state::<ManagerState>().map(|m| m.relay.clone()).ok_or_else(|| "the manager chat is not running".to_owned())
 }

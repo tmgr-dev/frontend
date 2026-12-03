@@ -355,6 +355,17 @@ html.dark .manager select option {
 	border-bottom: 1px solid var(--line);
 	background: var(--raised);
 }
+.manager .mh2 .rename-input {
+	width: 100%;
+	font: inherit;
+	font-size: 16px;
+	font-weight: var(--fw-title);
+	padding: 2px 6px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: var(--bg);
+	color: inherit;
+}
 .manager .mh2 .t {
 	flex: 1 1 180px;
 	min-width: 0;

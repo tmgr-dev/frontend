@@ -186,6 +186,13 @@ impl ManagerBackend for CompositeBackend {
     }
   }
 
+  fn rename(&self, room: &RoomRef, name: &str) -> Result<(), String> {
+    match self.route(room)? {
+      Route::Local => self.local.rename(room, name),
+      Route::Relay => Err("Renaming sessions on another machine needs a newer runner".into()),
+    }
+  }
+
   fn mention_inject(&self, room: &RoomRef, mention_id: &str, confirmed_risky: bool) -> Result<(), String> {
     match self.route(room)? {
       Route::Local => self.local.mention_inject(room, mention_id, confirmed_risky),
@@ -518,6 +525,10 @@ mod tests {
       self.note("remove");
       self.up()
     }
+    fn rename(&self, _: &RoomRef, _: &str) -> Result<(), String> {
+      self.note("rename");
+      self.up()
+    }
     fn mention_inject(&self, _: &RoomRef, _: &str, _: bool) -> Result<(), String> {
       self.note("inject");
       self.up()
@@ -789,6 +800,15 @@ mod tests {
     let unknown = room(RoomKind::Session, "mx_none", Some("z"));
     assert_eq!(c.remove(&unknown).unwrap_err(), "unknown room");
     assert_eq!(l.calls.lock().unwrap().len(), 3);
+  }
+
+  #[test]
+  fn rename_is_local_only() {
+    let (c, l, _) = build(FakeLocal::default(), relay_with_far());
+    c.rename(&room(RoomKind::Session, ME, Some("s_abcdefghij")), "x").unwrap();
+    assert_eq!(*l.calls.lock().unwrap(), ["rename"]);
+    assert_eq!(c.rename(&far_sess(), "x").unwrap_err(), "Renaming sessions on another machine needs a newer runner");
+    assert_eq!(l.calls.lock().unwrap().len(), 1);
   }
 
   fn forged(id: &str) -> ChatMessage {

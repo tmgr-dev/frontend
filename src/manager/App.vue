@@ -96,6 +96,7 @@
 				@stop="store.stopActive()"
 				@force="store.openControl('force')"
 				@delete="store.openControl('delete')"
+				@rename="store.renameActive($event)"
 			/>
 			<TalkModeHud
 				v-if="talk.active || talk.pttActive || talk.error"

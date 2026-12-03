@@ -246,6 +246,7 @@ pub trait ManagerBackend: Send + Sync {
   fn cancel(&self, room: &RoomRef, id: &str) -> Result<bool, String>;
   fn stop(&self, room: &RoomRef, force: bool) -> Result<StopOutcome, String>;
   fn remove(&self, room: &RoomRef) -> Result<(), String>;
+  fn rename(&self, room: &RoomRef, name: &str) -> Result<(), String>;
   fn mention_inject(&self, room: &RoomRef, mention_id: &str, confirmed_risky: bool) -> Result<(), String>;
   fn blob_put(&self, room: &RoomRef, sha256: &str, bytes: &[u8]) -> Result<(), String>;
   fn poll_answer(&self, _room: &RoomRef, _card_id: &str, _picks: &[tmgr_ipc::chat::PollPick]) -> Result<(), String> {
@@ -553,6 +554,10 @@ impl ManagerBackend for StubBackend {
   }
 
   fn remove(&self, _room: &RoomRef) -> Result<(), String> {
+    Err("controlling chats needs the local runner".into())
+  }
+
+  fn rename(&self, _room: &RoomRef, _name: &str) -> Result<(), String> {
     Err("controlling chats needs the local runner".into())
   }
 

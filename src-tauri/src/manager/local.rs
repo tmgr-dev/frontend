@@ -27,6 +27,7 @@ pub trait LocalPort: Send + Sync {
   fn cancel(&self, room: &RoomRef, id: &str) -> Result<bool, String>;
   fn stop(&self, room: &RoomRef, force: bool) -> Result<StopOutcome, String>;
   fn remove(&self, room: &RoomRef) -> Result<(), String>;
+  fn rename(&self, room: &RoomRef, name: &str) -> Result<(), String>;
   fn mention_inject(&self, room: &RoomRef, mention_id: &str, confirmed_risky: bool) -> Result<(), String>;
   fn blob_put(&self, sha256: &str, bytes: &[u8]) -> Result<(), String>;
   fn poll_answer(&self, _card_id: &str, _picks: &[PollPick]) -> Result<(), String> {
@@ -135,6 +136,16 @@ fn control_error(e: String) -> String {
     NOT_RUNNING.to_owned()
   } else {
     e
+  }
+}
+
+fn rename_error(e: String) -> String {
+  if e.contains("already named") {
+    "Another chat already has this name.".to_owned()
+  } else if e.contains("1 to 64") {
+    "The name must be 1 to 64 characters.".to_owned()
+  } else {
+    control_error(e)
   }
 }
 
@@ -276,6 +287,11 @@ impl LocalPort for RunnerLocal {
     self.stopped(room)?;
     let id = self.stopped(room)?.id;
     self.runner.call("sessions.remove", serde_json::json!({ "id": id })).map(drop).map_err(control_error)
+  }
+
+  fn rename(&self, room: &RoomRef, name: &str) -> Result<(), String> {
+    let id = self.target(room)?.id;
+    self.runner.call("sessions.rename", serde_json::json!({ "id": id, "name": name })).map(drop).map_err(rename_error)
   }
 
   fn poll_answer(&self, card_id: &str, picks: &[PollPick]) -> Result<(), String> {
@@ -930,6 +946,44 @@ mod tests {
       let log = f.log.lock().unwrap();
       let last = log.last().unwrap();
       assert_eq!((last.0.as_str(), last.1["id"].as_str()), ("sessions.remove", Some(SID)));
+    }
+
+    #[test]
+    fn rename_calls_sessions_rename_for_running_and_exited() {
+      for state in ["working", "exited"] {
+        let (l, f) = local(move |method, _| match method {
+          "chat.rooms" => Ok(rooms_reply()),
+          "sessions.list" => Ok(sess_json(state, false)),
+          _ => Ok(Value::Null),
+        });
+        l.rename(&sess_room(), "new name").unwrap();
+        let log = f.log.lock().unwrap();
+        let last = log.last().unwrap();
+        assert_eq!((last.0.as_str(), last.1["id"].as_str(), last.1["name"].as_str()), ("sessions.rename", Some(SID), Some("new name")));
+      }
+    }
+
+    #[test]
+    fn rename_refuses_the_manager_session() {
+      let (l, f) = local(|method, _| if method == "chat.rooms" { Ok(rooms_reply()) } else { Ok(sess_json("working", true)) });
+      assert!(l.rename(&sess_room(), "x").is_err());
+      assert!(!methods(&f).contains(&"sessions.rename".to_owned()));
+    }
+
+    #[test]
+    fn rename_errors_become_clear_messages() {
+      let (l, _) = local(|method, _| match method {
+        "chat.rooms" => Ok(rooms_reply()),
+        "sessions.list" => Ok(sess_json("working", false)),
+        _ => Err("busy: a session is already named \"x\"".into()),
+      });
+      assert_eq!(l.rename(&sess_room(), "x").unwrap_err(), "Another chat already has this name.");
+      let (l, _) = local(|method, _| match method {
+        "chat.rooms" => Ok(rooms_reply()),
+        "sessions.list" => Ok(sess_json("working", false)),
+        _ => Err("invalid_params: name must be 1 to 64 characters".into()),
+      });
+      assert_eq!(l.rename(&sess_room(), "").unwrap_err(), "The name must be 1 to 64 characters.");
     }
 
     #[test]

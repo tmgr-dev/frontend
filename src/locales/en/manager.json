@@ -61,6 +61,8 @@
 		"stop": "Stop",
 		"forceStop": "Force stop",
 		"delete": "Delete",
+		"rename": "Rename",
+		"renameLabel": "Chat name",
 		"sessionCount": "{count} session | {count} sessions",
 		"machineCount": "{count} machine | {count} machines",
 		"talkOn": "Hands-Free ON",

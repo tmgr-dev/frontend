@@ -537,6 +537,7 @@ pub fn run() {
       manager::stt::llm_runtime::manager_llm_stop,
       manager::manager_stop,
       manager::manager_remove,
+      manager::manager_rename,
       manager::manager_spawn_profiles,
       manager::manager_spawn_session,
       manager::manager_spawn_card,

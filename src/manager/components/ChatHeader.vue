@@ -2,7 +2,19 @@
 	<div class="mh2" data-tauri-drag-region>
 		<Avatar :agent="info.agent" :manager="isManager" />
 		<div class="t" data-tauri-drag-region>
-			<b data-tauri-drag-region
+			<input
+				v-if="renaming"
+				ref="renameInput"
+				v-model="draft"
+				class="rename-input"
+				type="text"
+				maxlength="64"
+				:aria-label="$t('manager.header.renameLabel')"
+				@keydown.enter.prevent="commitRename"
+				@keydown.esc.prevent="renaming = false"
+				@blur="renaming = false"
+			/>
+			<b v-else data-tauri-drag-region
 				>{{ info.title }}
 				<span v-if="isManager" class="lockb"
 					><Icon name="lock" />{{ $t('manager.header.encrypted') }}</span
@@ -106,6 +118,15 @@
 				</option>
 			</select>
 		</label>
+		<button
+			v-if="canRename && !renaming"
+			type="button"
+			class="btn sm"
+			:disabled="busy"
+			@click="startRename"
+		>
+			{{ $t('manager.header.rename') }}
+		</button>
 		<template v-if="canStop && !exited">
 			<button
 				type="button"
@@ -175,13 +196,20 @@
 			'stop',
 			'force',
 			'delete',
+			'rename',
 			'effort',
 			'toggle-questions',
 			'toggle-talk',
 			'ptt-start',
 			'ptt-end',
 		],
+		data() {
+			return { renaming: false, draft: '' };
+		},
 		computed: {
+			canRename(): boolean {
+				return this.canDelete;
+			},
 			questionCount(): number {
 				return this.info.questions?.length ?? 0;
 			},
@@ -226,6 +254,20 @@
 			},
 		},
 		methods: {
+			startRename(): void {
+				this.draft = this.info.title;
+				this.renaming = true;
+				this.$nextTick(() => {
+					const el = this.$refs.renameInput as HTMLInputElement | undefined;
+					el?.focus();
+					el?.select();
+				});
+			},
+			commitRename(): void {
+				const name = this.draft.trim();
+				this.renaming = false;
+				if (name && name !== this.info.title) this.$emit('rename', name);
+			},
 			focusQuestionsTrigger(): void {
 				(
 					this.$refs.questionsTrigger as HTMLButtonElement | undefined

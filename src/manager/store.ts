@@ -90,6 +90,7 @@ export interface ManagerApi {
 	switchAgent: typeof realApi.managerSwitchAgent;
 	stop: typeof realApi.managerStop;
 	remove: typeof realApi.managerRemove;
+	rename?: typeof realApi.managerRename;
 	caps?: typeof realApi.runnerCaps;
 	status?: typeof realApi.runnerStatus;
 	mentionInject?: typeof realApi.managerMentionInject;
@@ -2053,6 +2054,26 @@ export const createManagerStore = (api: ManagerApi) => {
 			});
 		},
 
+		async renameActive(name: string): Promise<boolean> {
+			const info = store.controllable(store.activeKey);
+			const ctl = store.control;
+			const next = name.trim();
+			if (!info || ctl.busy || !next || !api.rename) return false;
+			ctl.busy = true;
+			ctl.error = '';
+			let done = false;
+			try {
+				await api.rename(info.room, next);
+				done = true;
+			} catch (e) {
+				ctl.error = errorText(e);
+			} finally {
+				ctl.busy = false;
+			}
+			if (done) await store.loadRooms().catch(() => undefined);
+			return done;
+		},
+
 		async jumpToHit(hit: ChatMessage): Promise<boolean> {
 			const key = roomKey(hit.room);
 			store.closeSearch();
@@ -2102,6 +2123,7 @@ export const useManagerStore = (): ManagerStore => {
 		switchAgent: realApi.managerSwitchAgent,
 		stop: realApi.managerStop,
 		remove: realApi.managerRemove,
+		rename: realApi.managerRename,
 		caps: realApi.runnerCaps,
 		status: realApi.runnerStatus,
 		mentionInject: realApi.managerMentionInject,

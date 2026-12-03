@@ -205,6 +205,9 @@ export const managerStop = (room: RoomRef, force: boolean) =>
 export const managerRemove = (room: RoomRef) =>
 	invoke<void>('manager_remove', { room });
 
+export const managerRename = (room: RoomRef, name: string) =>
+	invoke<void>('manager_rename', { room, name });
+
 export const spawnCard = (cardId: string) =>
 	invoke<SpawnCardStatus>('manager_spawn_card', { cardId });
 
