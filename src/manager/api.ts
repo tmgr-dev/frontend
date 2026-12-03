@@ -429,6 +429,9 @@ export const managerRemotePolicySet = (leader: string, ask: boolean) =>
 export const managerOpenExternalUrl = (url: string) =>
 	invoke<void>('manager_open_external_url', { url });
 
+export const managerOpenAppLink = (url: string) =>
+	invoke<void>('manager_open_app_link', { url });
+
 export const managerOpenApps = async (): Promise<OpenApps | null> => {
 	try {
 		return await invoke<OpenApps>('manager_open_apps');

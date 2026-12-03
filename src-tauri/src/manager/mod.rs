@@ -14,12 +14,13 @@ pub mod secret_drop;
 pub mod stt;
 pub mod tts;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::NewWindowResponse;
-use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Listener, Manager, Runtime, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 use tmgr_ipc::chat::{ActivityState, ChatActivity};
 
@@ -148,6 +149,56 @@ pub async fn manager_open_external_url<R: Runtime>(window: tauri::WebviewWindow<
   app.opener().open_url(parsed.as_str(), None::<&str>).map_err(|e| e.to_string())
 }
 
+const OPEN_CHAT_LINK_EVENT: &str = "open-chat-link";
+const OPEN_CHAT_LINK_ACK_EVENT: &str = "open-chat-link-ack";
+const CHAT_LINK_ACK_TIMEOUT: Duration = Duration::from_secs(4);
+static CHAT_LINK_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(serde::Deserialize)]
+struct ChatLinkAck {
+  id: String,
+  ok: bool,
+}
+
+async fn open_in_main<R: Runtime>(app: &AppHandle<R>, url: &str) -> bool {
+  let id = CHAT_LINK_SEQ.fetch_add(1, Ordering::Relaxed).to_string();
+  let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+  let tx = Mutex::new(Some(tx));
+  let wanted = id.clone();
+  let listener = app.listen(OPEN_CHAT_LINK_ACK_EVENT, move |event| {
+    let Ok(ack) = serde_json::from_str::<ChatLinkAck>(event.payload()) else {
+      return;
+    };
+    if ack.id != wanted {
+      return;
+    }
+    if let Some(tx) = tx.lock().ok().and_then(|mut t| t.take()) {
+      let _ = tx.send(ack.ok);
+    }
+  });
+  let emitted = app.emit_to("main", OPEN_CHAT_LINK_EVENT, serde_json::json!({ "id": id, "url": url }));
+  let ok = match emitted {
+    Ok(()) => matches!(tokio::time::timeout(CHAT_LINK_ACK_TIMEOUT, rx).await, Ok(Ok(true))),
+    Err(_) => false,
+  };
+  app.unlisten(listener);
+  ok
+}
+
+#[tauri::command]
+pub async fn manager_open_app_link<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, url: String) -> Result<(), String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let trimmed = url.trim();
+  let in_app = trimmed.len() <= MAX_EXTERNAL_URL && Url::parse(trimmed).is_ok_and(|u| crate::app_links::is_chat_app_link(&u));
+  if in_app && open_in_main(&app, trimmed).await {
+    return Ok(());
+  }
+  let parsed = validate_external_url(trimmed)?;
+  app.opener().open_url(parsed.as_str(), None::<&str>).map_err(|e| e.to_string())
+}
+
 pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
   if focus_existing(app) {
     return;
@@ -169,12 +220,20 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
       if is_manager_url(url, dev.as_ref()) {
         return true;
       }
+      if crate::app_links::is_task_web_link(url) {
+        crate::app_links::forward_task_link(&nav_handle, url);
+        return false;
+      }
       if validate_external_url(url.as_str()).is_ok() {
         let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
       }
       false
     })
     .on_new_window(move |url, _features| {
+      if crate::app_links::is_task_web_link(&url) {
+        crate::app_links::forward_task_link(&popup_handle, &url);
+        return NewWindowResponse::Deny;
+      }
       if validate_external_url(url.as_str()).is_ok() {
         let _ = popup_handle.opener().open_url(url.as_str(), None::<&str>);
       }

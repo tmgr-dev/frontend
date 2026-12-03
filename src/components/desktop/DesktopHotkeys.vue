@@ -66,6 +66,7 @@
 	import { deepLinkConsentStore } from '@/pluginSystem/storage';
 	import router from '@/router';
 	import store from '@/store';
+	import { toAppLink } from '@/utils/appLinks';
 	import {
 		pluginWindowsUnavailable,
 		supportsPluginWindows,
@@ -84,7 +85,11 @@
 	import { openPageLink } from '@/utils/openPageLink';
 	import { openTaskLink, taskLinkFailureMessage } from '@/utils/openTaskLink';
 	import { focusPageWindow } from '@/utils/pageWindow';
-	import { OPEN_APP_LINK_EVENT } from '@/utils/taskLinkClicks';
+	import {
+		OPEN_APP_LINK_EVENT,
+		OPEN_CHAT_LINK_ACK_EVENT,
+		OPEN_CHAT_LINK_EVENT,
+	} from '@/utils/taskLinkClicks';
 	import { focusTaskWindow } from '@/utils/taskWindow';
 	import {
 		computed,
@@ -142,6 +147,7 @@
 			let registered = [];
 			let unlistenDeepLink = null;
 			let unlistenAppLink = null;
+			let unlistenChatLink = null;
 			const pendingConfirm = ref(null);
 
 			const toggleTimer = async () => {
@@ -314,13 +320,20 @@
 				await showMainWindow();
 			};
 
-			const openLinks = async (urls, dedupe = true) => {
+			const openLinks = async (urls, dedupe = true, fallback = false) => {
 				const url = (urls || []).find((u) => {
 					const parsed = parseDeepLink(u);
 					return parsed && parsed.type !== 'auth';
 				});
-				if (!url || (dedupe && isRecentDuplicateUrl(url))) return;
+				if (!url || (dedupe && isRecentDuplicateUrl(url))) return false;
 				const link = parseDeepLink(url);
+				if (
+					fallback &&
+					link.type !== 'task' &&
+					link.type !== 'open' &&
+					link.type !== 'page'
+				)
+					return false;
 				if (link.type === 'task') {
 					const result = await openTaskLink(
 						{ workspaceCode: link.workspaceCode ?? null, taskId: link.taskId },
@@ -343,17 +356,17 @@
 								store.commit('setCurrentTaskIdForModal', taskId),
 						},
 					);
-					if (!result.ok) {
+					if (!result.ok && !fallback) {
 						await showMainWindow();
 						toast({
 							title: taskLinkFailureMessage(result.reason),
 							variant: 'destructive',
 						});
 					}
-					return;
+					return result.ok;
 				}
 				if (link.type === 'open') {
-					await openAppPath(link, {
+					const opened = await openAppPath(link, {
 						resolve: (p) => router.resolve(p),
 						loadWorkspaces: async () => {
 							if (!store.state.workspaces?.length) {
@@ -362,11 +375,14 @@
 							return store.state.workspaces || [];
 						},
 						isLocalOnly: () => store.getters.isLocalOnly,
-						showMain: showMainWindow,
+						showMain: fallback ? async () => undefined : showMainWindow,
 						navigate: (path) => router.push(path),
-						notify: (title) => toast({ title, variant: 'destructive' }),
+						notify: (title) => {
+							if (!fallback) toast({ title, variant: 'destructive' });
+						},
 					});
-					return;
+					if (fallback && opened) await showMainWindow();
+					return opened;
 				}
 				if (link.type === 'page') {
 					const opened = await openPageLink(link, {
@@ -382,8 +398,8 @@
 						showMain: showMainWindow,
 						navigate: (path) => router.push(path),
 					}).catch(() => false);
-					if (!opened) cantOpenLink();
-					return;
+					if (!opened && !fallback) cantOpenLink();
+					return opened;
 				}
 				const ready = await Promise.race([
 					pluginsReady().then(() => true),
@@ -402,10 +418,23 @@
 				await register(shortcutConfig.value);
 				const deepLink = await import('@tauri-apps/plugin-deep-link');
 				unlistenDeepLink = await deepLink.onOpenUrl(openLinks);
-				const { listen } = await import('@tauri-apps/api/event');
+				const { listen, emit } = await import('@tauri-apps/api/event');
 				unlistenAppLink = await listen(OPEN_APP_LINK_EVENT, (event) =>
 					openLinks([event.payload], false),
 				);
+				unlistenChatLink = await listen(OPEN_CHAT_LINK_EVENT, async (event) => {
+					const { id, url } = event.payload;
+					const target = toAppLink(url);
+					let ok = false;
+					if (target) {
+						try {
+							ok = (await openLinks([target], false, true)) === true;
+						} catch {
+							ok = false;
+						}
+					}
+					await emit(OPEN_CHAT_LINK_ACK_EVENT, { id, ok });
+				});
 				if (!coldStartHandled) {
 					coldStartHandled = true;
 					openLinks(await deepLink.getCurrent());
@@ -415,6 +444,7 @@
 			onBeforeUnmount(async () => {
 				unlistenDeepLink?.();
 				unlistenAppLink?.();
+				unlistenChatLink?.();
 				if (registered.length) {
 					const shortcuts = await import('@tauri-apps/plugin-global-shortcut');
 					await shortcuts.unregister(registered).catch(() => {});

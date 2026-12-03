@@ -10,6 +10,8 @@ interface ClickLike {
 }
 
 export const OPEN_APP_LINK_EVENT = 'open-app-link';
+export const OPEN_CHAT_LINK_EVENT = 'open-chat-link';
+export const OPEN_CHAT_LINK_ACK_EVENT = 'open-chat-link-ack';
 
 export const isPlainTaskLinkClick = (
 	event: ClickLike,

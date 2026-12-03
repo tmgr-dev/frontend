@@ -256,9 +256,8 @@
 </template>
 
 <script lang="ts">
-	import { defineComponent, type PropType } from 'vue';
 	import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
-	import { managerOpenExternalUrl } from '../api';
+	import { defineComponent, type PropType } from 'vue';
 	import {
 		canRetry,
 		isQueuedWhy,
@@ -282,16 +281,17 @@
 		openApps,
 		type OpenInScope,
 	} from '../openInApp';
+	import { openChatLink } from '../openLink';
 	import { hasPollQuestions } from '../pollCards';
 	import { externalVoice } from '../tts/externalVoice';
 	import { prepareSpeech } from '../tts/prepareText';
 	import { speaker } from '../tts/speaker';
 	import { voicePacks } from '../tts/voicePack';
 	import type { ChatMessage, ToolCall } from '../types';
+	import ArtifactCard from './ArtifactCard.vue';
 	import Avatar from './Avatar.vue';
 	import Icon from './Icon.vue';
 	import MessageAttachments from './MessageAttachments.vue';
-	import ArtifactCard from './ArtifactCard.vue';
 	import SecretDropCard from './SecretDropCard.vue';
 	import ToolCallList from './ToolCallList.vue';
 	import {
@@ -543,7 +543,7 @@
 				if (href) {
 					const selection = window.getSelection();
 					if (selection && !selection.isCollapsed) return;
-					void managerOpenExternalUrl(href).catch(() => undefined);
+					openChatLink(e, href);
 				}
 			},
 			onBodyContextMenu(e: MouseEvent) {
