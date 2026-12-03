@@ -59,6 +59,7 @@
 	import { Button } from '@/components/ui/button';
 	import { toast } from '@/components/ui/toast';
 	import { t } from '@/i18n';
+	import { bootSystemVoice } from '@/manager/stt/systemVoice';
 	import $axios from '@/plugins/axios';
 	import { pluginsReady } from '@/pluginSystem/app';
 	import { storageIdOf } from '@/pluginSystem/host';
@@ -399,6 +400,7 @@
 			watch(shortcutConfig, register, { deep: true });
 
 			onMounted(async () => {
+				void bootSystemVoice();
 				await register(shortcutConfig.value);
 				const deepLink = await import('@tauri-apps/plugin-deep-link');
 				unlistenDeepLink = await deepLink.onOpenUrl(openLinks);

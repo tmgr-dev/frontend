@@ -193,6 +193,43 @@ It runs Claude Code by default; `--agent codex` runs Codex. Without it, your mes
 
 `tmgr attach` opens the same sessions in a full-screen terminal view. It is an alternative to Manager Chat, not a requirement. See [Agent sessions](/docs/cli/sessions#list).
 
+## System voice (macOS) {#system-voice}
+
+System voice lets you dictate into any app and switch apps by voice, with a global hotkey. It is a macOS desktop feature: it needs the TMGR desktop app and does nothing on other systems. It is off by default.
+
+It works only while TMGR runs. Start TMGR at login (TMGR autostart, or macOS Login Items) if you want it always available.
+
+**Turn it on**
+
+1. Open the Manager's **Voice** tab and find the **System voice (macOS)** card, below the speech settings.
+2. Click **Grant** next to **Microphone** and allow TMGR in the macOS prompt.
+3. Click **Grant** next to **Accessibility**. macOS opens **Privacy & Security > Accessibility**; turn TMGR on there. TMGR needs this to paste text and press keys.
+4. If the Accessibility row still says **Not granted** after you turned it on, quit and reopen TMGR. macOS applies the change after a restart.
+5. Tick **Enable system voice**. The toggle stays locked until both permissions are granted.
+
+The default hotkey is **Control+Shift+Space**. Hold it, speak, and release. You can change it in the card: click the hotkey field and press the new combination. Hotkeys without a modifier key are refused.
+
+**Voice commands**
+
+- **Dictation.** Speak while the hotkey is held. The text is pasted into the focused field of the app you are in.
+- **Switch apps.** Say "switch to Telegram" (or any name from **App aliases**) to bring that app to the front. Turn this off in the card if you do not want it. It is on by default.
+- **Send (optional).** With **Press Enter by voice** on, saying "send", "enter" or "отправить" alone presses Enter. It is off by default, so dictated text is never submitted by accident.
+
+**Safety**
+
+- Enter is pressed only for the exact standalone words above, and only when that option is on.
+- Dictated text never contains a command. It is pasted as plain text without a trailing newline.
+- Password fields receive nothing. The paste is refused when the focused field is secure.
+- TMGR restores your clipboard after pasting, unless you copied something else in the meantime.
+- Apps listed under **Blocked apps** (bundle ids, one per line) never receive dictation or Enter.
+- Audio stays on this Mac. Recognition runs on this Mac with the local speech engine; system voice does not send audio to a server.
+
+**Limitations**
+
+- macOS only, and only while the TMGR desktop app is running. Quitting TMGR stops the feature.
+- Commands and dictation work in the app that is focused when you speak. Some apps block pasting or key events; there the text does not appear.
+- Microphone and Accessibility are required. Without them the card cannot enable the feature.
+
 ## Troubleshooting {#troubleshooting}
 
 | Problem | What to do |

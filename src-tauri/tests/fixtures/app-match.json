@@ -1,0 +1,486 @@
+{
+ "apps": [
+  {
+   "name": "Telegram",
+   "bundle_id": "ru.keepcoder.Telegram",
+   "running": true
+  },
+  {
+   "name": "Google Chrome",
+   "bundle_id": "com.google.Chrome",
+   "running": true
+  },
+  {
+   "name": "Safari",
+   "bundle_id": "com.apple.Safari",
+   "running": false
+  },
+  {
+   "name": "Visual Studio Code",
+   "bundle_id": "com.microsoft.VSCode",
+   "running": true
+  },
+  {
+   "name": "Terminal",
+   "bundle_id": "com.apple.Terminal",
+   "running": false
+  },
+  {
+   "name": "iTerm",
+   "bundle_id": "com.googlecode.iterm2",
+   "running": false
+  },
+  {
+   "name": "Slack",
+   "bundle_id": "com.tinyspeck.slackmacgap",
+   "running": true
+  },
+  {
+   "name": "zoom.us",
+   "bundle_id": "us.zoom.xos",
+   "running": false
+  },
+  {
+   "name": "Notion",
+   "bundle_id": "notion.id",
+   "running": false
+  },
+  {
+   "name": "Obsidian",
+   "bundle_id": "md.obsidian",
+   "running": false
+  },
+  {
+   "name": "Finder",
+   "bundle_id": "com.apple.finder",
+   "running": true
+  },
+  {
+   "name": "Mail",
+   "bundle_id": "com.apple.mail",
+   "running": false
+  },
+  {
+   "name": "Notes",
+   "bundle_id": "com.apple.Notes",
+   "running": false
+  },
+  {
+   "name": "System Settings",
+   "bundle_id": "com.apple.systempreferences",
+   "running": false
+  },
+  {
+   "name": "Calendar",
+   "bundle_id": "com.apple.iCal",
+   "running": false
+  },
+  {
+   "name": "Music",
+   "bundle_id": "com.apple.Music",
+   "running": false
+  },
+  {
+   "name": "Cursor",
+   "bundle_id": "com.todesktop.cursor",
+   "running": false
+  },
+  {
+   "name": "Warp",
+   "bundle_id": "dev.warp.Warp-Stable",
+   "running": false
+  },
+  {
+   "name": "TMGR",
+   "bundle_id": "dev.tmgr.app",
+   "running": false
+  },
+  {
+   "name": "WhatsApp",
+   "bundle_id": "net.whatsapp.WhatsApp",
+   "running": false
+  },
+  {
+   "name": "Discord",
+   "bundle_id": "com.hnc.Discord",
+   "running": false
+  },
+  {
+   "name": "Figma",
+   "bundle_id": "com.figma.Desktop",
+   "running": false
+  },
+  {
+   "name": "Activity Monitor",
+   "bundle_id": "com.apple.ActivityMonitor",
+   "running": false
+  },
+  {
+   "name": "App Store",
+   "bundle_id": "com.apple.AppStore",
+   "running": false
+  },
+  {
+   "name": "Google Drive",
+   "bundle_id": "com.google.drivefs",
+   "running": false
+  },
+  {
+   "name": "Preview",
+   "bundle_id": "com.apple.Preview",
+   "running": false
+  }
+ ],
+ "cases": [
+  {
+   "query": "Телеграм",
+   "expect": "Telegram",
+   "must": true
+  },
+  {
+   "query": "телеграм",
+   "expect": "Telegram",
+   "must": true
+  },
+  {
+   "query": "Telegram",
+   "expect": "Telegram",
+   "must": true
+  },
+  {
+   "query": "телега",
+   "expect": "Telegram",
+   "must": true
+  },
+  {
+   "query": "Телеграмм",
+   "expect": "Telegram",
+   "must": true
+  },
+  {
+   "query": "telegram app",
+   "expect": "Telegram",
+   "must": true
+  },
+  {
+   "query": "Телеграм.",
+   "expect": "Telegram",
+   "must": true
+  },
+  {
+   "query": "телеграм приложение",
+   "expect": "Telegram",
+   "must": true
+  },
+  {
+   "query": "Хром",
+   "expect": "Google Chrome",
+   "must": true
+  },
+  {
+   "query": "Google Chrome",
+   "expect": "Google Chrome",
+   "must": true
+  },
+  {
+   "query": "гугл хром",
+   "expect": "Google Chrome",
+   "must": true
+  },
+  {
+   "query": "Chrome",
+   "expect": "Google Chrome",
+   "must": true
+  },
+  {
+   "query": "Гугл Хром.",
+   "expect": "Google Chrome",
+   "must": true
+  },
+  {
+   "query": "google chrome",
+   "expect": "Google Chrome",
+   "must": true
+  },
+  {
+   "query": "VS Code",
+   "expect": "Visual Studio Code",
+   "must": true
+  },
+  {
+   "query": "vscode",
+   "expect": "Visual Studio Code",
+   "must": true
+  },
+  {
+   "query": "вскод",
+   "expect": "Visual Studio Code",
+   "must": true
+  },
+  {
+   "query": "вс код",
+   "expect": "Visual Studio Code",
+   "must": true
+  },
+  {
+   "query": "Visual Studio Code",
+   "expect": "Visual Studio Code",
+   "must": true
+  },
+  {
+   "query": "визуал студио код",
+   "expect": "Visual Studio Code",
+   "must": true
+  },
+  {
+   "query": "в эс код",
+   "expect": "Visual Studio Code",
+   "must": true
+  },
+  {
+   "query": "Сафари",
+   "expect": "Safari"
+  },
+  {
+   "query": "Safari",
+   "expect": "Safari"
+  },
+  {
+   "query": "Терминал",
+   "expect": "Terminal"
+  },
+  {
+   "query": "terminal",
+   "expect": "Terminal"
+  },
+  {
+   "query": "айтерм",
+   "expect": "iTerm"
+  },
+  {
+   "query": "ай терм",
+   "expect": "iTerm"
+  },
+  {
+   "query": "iTerm",
+   "expect": "iTerm"
+  },
+  {
+   "query": "iterm2",
+   "expect": "iTerm"
+  },
+  {
+   "query": "Слак",
+   "expect": "Slack"
+  },
+  {
+   "query": "Slack",
+   "expect": "Slack"
+  },
+  {
+   "query": "слэк",
+   "expect": "Slack"
+  },
+  {
+   "query": "Зум",
+   "expect": "zoom.us"
+  },
+  {
+   "query": "Zoom",
+   "expect": "zoom.us"
+  },
+  {
+   "query": "Нотион",
+   "expect": "Notion"
+  },
+  {
+   "query": "Notion",
+   "expect": "Notion"
+  },
+  {
+   "query": "Обсидиан",
+   "expect": "Obsidian"
+  },
+  {
+   "query": "Obsidian",
+   "expect": "Obsidian"
+  },
+  {
+   "query": "Финдер",
+   "expect": "Finder"
+  },
+  {
+   "query": "Finder",
+   "expect": "Finder"
+  },
+  {
+   "query": "Почта",
+   "expect": "Mail"
+  },
+  {
+   "query": "Mail",
+   "expect": "Mail"
+  },
+  {
+   "query": "Заметки",
+   "expect": "Notes"
+  },
+  {
+   "query": "Notes",
+   "expect": "Notes"
+  },
+  {
+   "query": "Настройки",
+   "expect": "System Settings"
+  },
+  {
+   "query": "System Settings",
+   "expect": "System Settings"
+  },
+  {
+   "query": "system settings",
+   "expect": "System Settings"
+  },
+  {
+   "query": "Календарь",
+   "expect": "Calendar"
+  },
+  {
+   "query": "Calendar",
+   "expect": "Calendar"
+  },
+  {
+   "query": "Музыка",
+   "expect": "Music"
+  },
+  {
+   "query": "Music",
+   "expect": "Music"
+  },
+  {
+   "query": "Курсор",
+   "expect": "Cursor"
+  },
+  {
+   "query": "Cursor",
+   "expect": "Cursor"
+  },
+  {
+   "query": "Warp",
+   "expect": "Warp"
+  },
+  {
+   "query": "Варп",
+   "expect": "Warp"
+  },
+  {
+   "query": "тмгр",
+   "expect": "TMGR"
+  },
+  {
+   "query": "ти эм джи ар",
+   "expect": "TMGR"
+  },
+  {
+   "query": "TMGR",
+   "expect": "TMGR"
+  },
+  {
+   "query": "Ватсап",
+   "expect": "WhatsApp"
+  },
+  {
+   "query": "WhatsApp",
+   "expect": "WhatsApp"
+  },
+  {
+   "query": "вотсап",
+   "expect": "WhatsApp"
+  },
+  {
+   "query": "Дискорд",
+   "expect": "Discord"
+  },
+  {
+   "query": "Discord",
+   "expect": "Discord"
+  },
+  {
+   "query": "Фигма",
+   "expect": "Figma"
+  },
+  {
+   "query": "Figma",
+   "expect": "Figma"
+  },
+  {
+   "query": "Activity Monitor",
+   "expect": "Activity Monitor"
+  },
+  {
+   "query": "активити монитор",
+   "expect": "Activity Monitor"
+  },
+  {
+   "query": "App Store",
+   "expect": "App Store"
+  },
+  {
+   "query": "превью",
+   "expect": "Preview"
+  },
+  {
+   "query": "Preview",
+   "expect": "Preview"
+  },
+  {
+   "query": "Obsidian app",
+   "expect": "Obsidian"
+  },
+  {
+   "query": "Слак приложение",
+   "expect": "Slack"
+  },
+  {
+   "query": "Фотошоп",
+   "expect": null,
+   "must": true
+  },
+  {
+   "query": "Photoshop",
+   "expect": null,
+   "must": true
+  },
+  {
+   "query": "Skype",
+   "expect": null,
+   "must": true
+  },
+  {
+   "query": "Spotify",
+   "expect": null,
+   "must": true
+  },
+  {
+   "query": "Экселя",
+   "expect": null
+  },
+  {
+   "query": "Блендер",
+   "expect": null
+  },
+  {
+   "query": "xyz",
+   "expect": null
+  },
+  {
+   "query": "игра",
+   "expect": null
+  },
+  {
+   "query": "блокнот",
+   "expect": "Notes",
+   "aliases": "Notes = блокнот, нотс"
+  }
+ ]
+}

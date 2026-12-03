@@ -139,7 +139,7 @@ describe('off macOS', () => {
 			register: async (accelerator: string) => {
 				registered.push(accelerator);
 			},
-			unregisterAll: async () => {},
+			unregister: async () => {},
 		};
 		const result = await registerShortcuts(
 			api,
@@ -377,8 +377,8 @@ describe('registerShortcuts', () => {
 				}
 				grabbed.set(accelerator, handler);
 			},
-			unregisterAll: async () => {
-				grabbed.clear();
+			unregister: async (accelerator: string) => {
+				grabbed.delete(accelerator);
 			},
 		};
 	};
@@ -438,6 +438,27 @@ describe('registerShortcuts', () => {
 		api.grabbed.get('Alt+Space')?.({ state: 'Pressed' });
 		expect(reloadedPage).toEqual(['quickAdd']);
 		expect(previousPage).toEqual([]);
+	});
+
+	it('never calls unregisterAll and leaves shortcuts registered by Rust alone', async () => {
+		const api = fakeGlobalShortcuts();
+		const unregisterAll = jest.fn();
+		const spiedApi = Object.assign(api, { unregisterAll });
+		const unregistered: string[] = [];
+		const unregister = api.unregister;
+		api.unregister = async (accelerator: string) => {
+			unregistered.push(accelerator);
+			return unregister(accelerator);
+		};
+		api.grabbed.set('Control+Shift+Space', () => {});
+
+		await registerShortcuts(spiedApi, DEFAULT_SHORTCUTS, () => {}, 'macos');
+		await registerShortcuts(spiedApi, DEFAULT_SHORTCUTS, () => {}, 'macos');
+
+		expect(unregisterAll).not.toHaveBeenCalled();
+		expect(unregistered).not.toContain('Control+Shift+Space');
+		expect(unregistered.length).toBeGreaterThan(0);
+		expect(api.grabbed.has('Control+Shift+Space')).toBe(true);
 	});
 
 	it('fires only on press, not on release', async () => {
@@ -511,7 +532,7 @@ describe('Manager and Decisions hotkeys', () => {
 	it('are registered with the other shortcuts and report a taken key', async () => {
 		const calls: string[] = [];
 		const api = {
-			unregisterAll: async () => {},
+			unregister: async () => {},
 			register: async (accelerator: string) => {
 				if (accelerator === 'Alt+Shift+M') throw new Error('taken');
 				calls.push(accelerator);

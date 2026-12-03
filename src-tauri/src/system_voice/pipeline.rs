@@ -1,0 +1,644 @@
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use super::appmatch::{AppEntry, MatchOutcome};
+use super::capture::speech_ms;
+use super::hotkey::HotkeyEvent;
+use super::insert::{FrontApp, InsertError};
+use super::router::{RouteOptions, Routed};
+use super::state::{Machine, RateLimiter, Shared, RATE_LIMIT};
+use super::types::{DictEntry, SystemVoiceSettings};
+
+pub const OWN_BUNDLE_ID: &str = "dev.tmgr.desktop";
+pub const MIN_SPEECH_MS: u32 = 250;
+pub const UNDO_WINDOW_MS: u64 = 10_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cue {
+  Start,
+  Stop,
+  Cancel,
+}
+
+pub trait Services: Send + Sync {
+  fn route(&self, utterance: &str, opts: &RouteOptions) -> Routed;
+  fn apply_dictionary(&self, text: &str, entries: &[DictEntry]) -> String;
+  fn sanitize(&self, text: &str) -> String;
+  fn resolve_app(&self, query: &str, user_aliases: &str) -> MatchOutcome;
+  fn activate(&self, app: &AppEntry) -> Result<(), String>;
+  fn paste(&self, text: &str, pid: i32, blocked: &[String]) -> Result<(), InsertError>;
+  fn enter(&self, pid: i32, blocked: &[String]) -> Result<(), InsertError>;
+  fn frontmost(&self) -> Option<FrontApp>;
+  fn now(&self) -> u64;
+}
+
+pub trait Take {
+  fn finish(self: Box<Self>) -> Vec<i16>;
+  fn cancel(self: Box<Self>);
+}
+
+pub trait Audio: Send + Sync {
+  fn start(&self, device_name: &str) -> Result<Box<dyn Take>, String>;
+  fn cue(&self, cue: Cue);
+}
+
+pub trait Stt: Send + Sync {
+  fn transcribe(&self, samples: Vec<i16>) -> Result<String, String>;
+}
+
+pub fn local_engine_only(engine: &str) -> Result<(), String> {
+  if engine == "cloud" {
+    return Err("System voice uses the local engine only".to_owned());
+  }
+  Ok(())
+}
+
+fn describe(error: &InsertError) -> String {
+  match error {
+    InsertError::NotTrusted => "Accessibility permission is missing".to_owned(),
+    InsertError::SecureInput => "Secure input is active, nothing was typed".to_owned(),
+    InsertError::FrontmostChanged => "The focused app changed, command cancelled".to_owned(),
+    InsertError::Blocked => "This app is on the block list".to_owned(),
+    InsertError::ModifiersHeld => "Release the modifier keys and try again".to_owned(),
+    InsertError::TooLong => "The text is too long to paste".to_owned(),
+    InsertError::Pasteboard(e) => format!("Clipboard error: {e}"),
+    InsertError::Event(e) => format!("Keyboard event error: {e}"),
+  }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+  Skipped,
+  Done { command: String, pasted_pid: Option<i32> },
+}
+
+pub fn process(
+  settings: &SystemVoiceSettings,
+  release_pid: i32,
+  samples: Vec<i16>,
+  svc: &dyn Services,
+  stt: &dyn Stt,
+  limiter: &mut RateLimiter,
+  on_stage: &mut dyn FnMut(Stage) -> bool,
+) -> Result<Outcome, String> {
+  let speech = speech_ms(&samples);
+  if speech < MIN_SPEECH_MS {
+    return Ok(Outcome::Skipped);
+  }
+  if !on_stage(Stage::Transcribing) {
+    return Ok(Outcome::Skipped);
+  }
+  let heard = stt.transcribe(samples)?;
+  let text = svc.apply_dictionary(&heard, &settings.dictionary);
+  let opts = RouteOptions {
+    switch_enabled: settings.switch_command_enabled,
+    send_enabled: settings.send_command_enabled,
+    custom_send_phrases: settings.send_phrases.clone(),
+    speech_ms: speech,
+  };
+  let routed = svc.route(&text, &opts);
+  if matches!(routed, Routed::Reject(_)) {
+    return Ok(Outcome::Skipped);
+  }
+  if !limiter.allow(svc.now()) {
+    return Err(format!("Rate limit reached: at most {RATE_LIMIT} voice commands per minute"));
+  }
+  if !on_stage(Stage::Executing) {
+    return Ok(Outcome::Skipped);
+  }
+  let blocked = &settings.blocked_apps;
+  let still_front = || svc.frontmost().is_some_and(|f| f.pid == release_pid);
+  match routed {
+    Routed::Reject(_) => Ok(Outcome::Skipped),
+    Routed::Switch { app } => match svc.resolve_app(&app, &settings.aliases) {
+      MatchOutcome::Matched(entry) => {
+        svc.activate(&entry)?;
+        Ok(Outcome::Done { command: text, pasted_pid: None })
+      }
+      MatchOutcome::Ambiguous(found) => {
+        let names: Vec<&str> = found.iter().take(2).map(|a| a.name.as_str()).collect();
+        Err(format!("ambiguous: {}", names.join(" or ")))
+      }
+      MatchOutcome::NoMatch => Err(format!("No app matched: {app}")),
+    },
+    Routed::Send => {
+      if !settings.send_command_enabled {
+        return Err("The send command is disabled".to_owned());
+      }
+      if !still_front() {
+        return Err(describe(&InsertError::FrontmostChanged));
+      }
+      svc.enter(release_pid, blocked).map_err(|e| describe(&e))?;
+      Ok(Outcome::Done { command: text, pasted_pid: None })
+    }
+    Routed::Dictate(raw) => {
+      let clean = svc.sanitize(&raw);
+      if clean.is_empty() {
+        return Ok(Outcome::Skipped);
+      }
+      if !still_front() {
+        return Err(describe(&InsertError::FrontmostChanged));
+      }
+      svc.paste(&clean, release_pid, blocked).map_err(|e| describe(&e))?;
+      Ok(Outcome::Done { command: clean, pasted_pid: Some(release_pid) })
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+  Transcribing,
+  Executing,
+}
+
+pub struct LastPaste {
+  pub pid: i32,
+  pub at_ms: u64,
+}
+
+pub struct Timing {
+  pub cap: Duration,
+  pub tail: Duration,
+  pub min_hold_ms: u64,
+}
+
+impl Default for Timing {
+  fn default() -> Self {
+    Self { cap: Duration::from_secs(30), tail: Duration::from_millis(150), min_hold_ms: 250 }
+  }
+}
+
+pub struct Worker<S, A, T> {
+  pub settings: Arc<Mutex<SystemVoiceSettings>>,
+  pub shared: Arc<Shared>,
+  pub last_paste: Arc<Mutex<Option<LastPaste>>>,
+  pub services: S,
+  pub audio: A,
+  pub stt: T,
+  pub timing: Timing,
+}
+
+impl<S: Services, A: Audio, T: Stt> Worker<S, A, T> {
+  pub fn run(&self, rx: Receiver<HotkeyEvent>) {
+    let mut limiter = RateLimiter::default();
+    while let Ok(event) = rx.recv() {
+      if event == HotkeyEvent::Pressed {
+        self.session(&rx, &mut limiter);
+        while rx.try_recv().is_ok() {}
+      }
+    }
+  }
+
+  fn settings(&self) -> SystemVoiceSettings {
+    self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone()
+  }
+
+  fn fail(&self, reason: String, settings: &SystemVoiceSettings) {
+    log::warn!("[system-voice] failed, reason length {}", reason.len());
+    if self.shared.apply(|m| m.fail(reason)) && settings.cues {
+      self.audio.cue(Cue::Cancel);
+    }
+  }
+
+  fn session(&self, rx: &Receiver<HotkeyEvent>, limiter: &mut RateLimiter) {
+    let settings = self.settings();
+    if !settings.enabled {
+      return;
+    }
+    if self.services.frontmost().is_some_and(|f| f.bundle_id == OWN_BUNDLE_ID) {
+      return;
+    }
+    if !self.shared.apply(Machine::listen) {
+      return;
+    }
+    let take = match self.audio.start(&settings.input_device_name) {
+      Ok(take) => take,
+      Err(e) => return self.fail(format!("Microphone unavailable: {e}"), &settings),
+    };
+    if settings.cues {
+      self.audio.cue(Cue::Start);
+    }
+    let pressed_at = self.services.now();
+    let deadline = Instant::now() + self.timing.cap;
+    loop {
+      match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(HotkeyEvent::Released) => break,
+        Ok(HotkeyEvent::Pressed) => {}
+        Err(RecvTimeoutError::Timeout) => {
+          take.cancel();
+          return self.fail(format!("Recording exceeded {} s and was cancelled", self.timing.cap.as_secs()), &settings);
+        }
+        Err(RecvTimeoutError::Disconnected) => {
+          take.cancel();
+          return;
+        }
+      }
+    }
+    if self.services.now().saturating_sub(pressed_at) < self.timing.min_hold_ms {
+      take.cancel();
+      self.shared.apply(|m| m.finish(None));
+      return;
+    }
+    let Some(front) = self.services.frontmost() else {
+      take.cancel();
+      return self.fail("No focused app".to_owned(), &settings);
+    };
+    std::thread::sleep(self.timing.tail);
+    let samples = take.finish();
+    if settings.cues {
+      self.audio.cue(Cue::Stop);
+    }
+    log::info!("[system-voice] captured {} samples", samples.len());
+    let mut stage = |stage: Stage| match stage {
+      Stage::Transcribing => self.shared.apply(Machine::transcribe),
+      Stage::Executing => self.shared.apply(Machine::execute),
+    };
+    match process(&settings, front.pid, samples, &self.services, &self.stt, limiter, &mut stage) {
+      Ok(Outcome::Skipped) => {
+        self.shared.apply(|m| m.finish(None));
+      }
+      Ok(Outcome::Done { command, pasted_pid }) => {
+        if let Some(pid) = pasted_pid {
+          *self.last_paste.lock().unwrap_or_else(|e| e.into_inner()) = Some(LastPaste { pid, at_ms: self.services.now() });
+        }
+        log::info!("[system-voice] executed, command length {}", command.len());
+        self.shared.apply(|m| m.finish(Some(command)));
+      }
+      Err(reason) => self.fail(reason, &settings),
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::system_voice::router::RejectReason;
+  use crate::system_voice::state::VoiceState;
+  use std::collections::VecDeque;
+  use std::sync::atomic::{AtomicU64, Ordering};
+  use std::sync::mpsc::channel;
+
+  fn entry(name: &str) -> AppEntry {
+    AppEntry { name: name.to_owned(), names: vec![], bundle_id: String::new(), path: String::new(), running: true, pid: Some(7) }
+  }
+
+  struct Fake {
+    routed: Mutex<Routed>,
+    resolve: Mutex<MatchOutcome>,
+    front_pid: AtomicU64,
+    clock: AtomicU64,
+    calls: Mutex<Vec<String>>,
+    paste_result: Mutex<Result<(), InsertError>>,
+  }
+
+  impl Fake {
+    fn new(routed: Routed) -> Arc<Self> {
+      Arc::new(Self {
+        routed: Mutex::new(routed),
+        resolve: Mutex::new(MatchOutcome::NoMatch),
+        front_pid: AtomicU64::new(100),
+        clock: AtomicU64::new(1_000),
+        calls: Mutex::new(vec![]),
+        paste_result: Mutex::new(Ok(())),
+      })
+    }
+    fn calls(&self) -> Vec<String> {
+      self.calls.lock().unwrap().clone()
+    }
+    fn log(&self, s: &str) {
+      self.calls.lock().unwrap().push(s.to_owned());
+    }
+  }
+
+  impl Services for Arc<Fake> {
+    fn route(&self, _: &str, _: &RouteOptions) -> Routed {
+      self.routed.lock().unwrap().clone()
+    }
+    fn apply_dictionary(&self, text: &str, _: &[DictEntry]) -> String {
+      text.to_owned()
+    }
+    fn sanitize(&self, text: &str) -> String {
+      text.trim().to_owned()
+    }
+    fn resolve_app(&self, _: &str, _: &str) -> MatchOutcome {
+      self.resolve.lock().unwrap().clone()
+    }
+    fn activate(&self, app: &AppEntry) -> Result<(), String> {
+      self.log(&format!("activate {}", app.name));
+      Ok(())
+    }
+    fn paste(&self, text: &str, _: i32, _: &[String]) -> Result<(), InsertError> {
+      self.log(&format!("paste {text}"));
+      self.paste_result.lock().unwrap().clone()
+    }
+    fn enter(&self, _: i32, _: &[String]) -> Result<(), InsertError> {
+      self.log("enter");
+      Ok(())
+    }
+    fn frontmost(&self) -> Option<FrontApp> {
+      let pid = self.front_pid.load(Ordering::SeqCst) as i32;
+      let bundle_id = if pid == 1 { OWN_BUNDLE_ID } else { "com.example.app" };
+      Some(FrontApp { pid, bundle_id: bundle_id.to_owned() })
+    }
+    fn now(&self) -> u64 {
+      self.clock.load(Ordering::SeqCst)
+    }
+  }
+
+  struct FakeStt {
+    text: String,
+    calls: Mutex<u32>,
+  }
+
+  impl Stt for FakeStt {
+    fn transcribe(&self, _: Vec<i16>) -> Result<String, String> {
+      *self.calls.lock().unwrap() += 1;
+      if self.text == "cloud" {
+        local_engine_only("cloud")?;
+      }
+      Ok(self.text.clone())
+    }
+  }
+
+  fn speech() -> Vec<i16> {
+    (0..16_000).map(|i| ((i as f32 * 0.3).sin() * 8000.0) as i16).collect()
+  }
+
+  fn settings(send: bool) -> SystemVoiceSettings {
+    SystemVoiceSettings { enabled: true, send_command_enabled: send, ..SystemVoiceSettings::default() }
+  }
+
+  fn run(fake: &Arc<Fake>, s: &SystemVoiceSettings, samples: Vec<i16>, stt: &FakeStt, limiter: &mut RateLimiter) -> Result<Outcome, String> {
+    process(s, 100, samples, fake, stt, limiter, &mut |_| true)
+  }
+
+  fn stt(text: &str) -> FakeStt {
+    FakeStt { text: text.to_owned(), calls: Mutex::new(0) }
+  }
+
+  #[test]
+  fn send_presses_enter_only_when_enabled() {
+    let fake = Fake::new(Routed::Send);
+    let ok = run(&fake, &settings(true), speech(), &stt("send"), &mut RateLimiter::default());
+    assert!(matches!(ok, Ok(Outcome::Done { .. })));
+    assert_eq!(fake.calls(), vec!["enter"]);
+    let fake = Fake::new(Routed::Send);
+    assert!(run(&fake, &settings(false), speech(), &stt("send"), &mut RateLimiter::default()).is_err());
+    assert!(fake.calls().is_empty());
+  }
+
+  #[test]
+  fn dictation_pastes_the_sanitized_text_and_reports_the_pid() {
+    let fake = Fake::new(Routed::Dictate("  hello  ".into()));
+    let out = run(&fake, &settings(false), speech(), &stt("hello"), &mut RateLimiter::default());
+    assert_eq!(out, Ok(Outcome::Done { command: "hello".into(), pasted_pid: Some(100) }));
+    assert_eq!(fake.calls(), vec!["paste hello"]);
+  }
+
+  #[test]
+  fn a_switch_activates_the_matched_app() {
+    let fake = Fake::new(Routed::Switch { app: "mail".into() });
+    *fake.resolve.lock().unwrap() = MatchOutcome::Matched(entry("Mail"));
+    assert!(run(&fake, &settings(false), speech(), &stt("open mail"), &mut RateLimiter::default()).is_ok());
+    assert_eq!(fake.calls(), vec!["activate Mail"]);
+  }
+
+  #[test]
+  fn a_failed_switch_never_pastes() {
+    let routed = Routed::Switch { app: "teligram".into() };
+    let fake = Fake::new(routed);
+    let err = run(&fake, &settings(true), speech(), &stt("switch to teligram"), &mut RateLimiter::default()).unwrap_err();
+    assert_eq!(err, "No app matched: teligram");
+    assert!(fake.calls().is_empty());
+  }
+
+  #[test]
+  fn an_ambiguous_switch_does_nothing() {
+    let fake = Fake::new(Routed::Switch { app: "code".into() });
+    *fake.resolve.lock().unwrap() = MatchOutcome::Ambiguous(vec![entry("Code"), entry("Codex")]);
+    let err = run(&fake, &settings(true), speech(), &stt("open code"), &mut RateLimiter::default()).unwrap_err();
+    assert_eq!(err, "ambiguous: Code or Codex");
+    assert!(fake.calls().is_empty());
+  }
+
+  #[test]
+  fn the_eleventh_command_in_a_minute_is_refused() {
+    let fake = Fake::new(Routed::Dictate("x".into()));
+    let mut limiter = RateLimiter::default();
+    for _ in 0..10 {
+      assert!(run(&fake, &settings(false), speech(), &stt("x"), &mut limiter).is_ok());
+    }
+    let err = run(&fake, &settings(false), speech(), &stt("x"), &mut limiter).unwrap_err();
+    assert!(err.starts_with("Rate limit"), "{err}");
+    assert_eq!(fake.calls().len(), 10);
+  }
+
+  #[test]
+  fn a_changed_frontmost_app_aborts_paste_and_enter() {
+    for routed in [Routed::Dictate("x".into()), Routed::Send] {
+      let fake = Fake::new(routed);
+      fake.front_pid.store(999, Ordering::SeqCst);
+      let err = run(&fake, &settings(true), speech(), &stt("x"), &mut RateLimiter::default()).unwrap_err();
+      assert!(err.contains("focused app changed"), "{err}");
+      assert!(fake.calls().is_empty());
+    }
+  }
+
+  #[test]
+  fn silence_skips_stt_entirely() {
+    let fake = Fake::new(Routed::Dictate("x".into()));
+    let s = stt("x");
+    let out = run(&fake, &settings(false), vec![0; 16_000], &s, &mut RateLimiter::default());
+    assert_eq!(out, Ok(Outcome::Skipped));
+    assert_eq!(*s.calls.lock().unwrap(), 0);
+  }
+
+  #[test]
+  fn rejected_text_is_dropped_quietly() {
+    let fake = Fake::new(Routed::Reject(RejectReason::Hallucination));
+    assert_eq!(run(&fake, &settings(true), speech(), &stt("thanks"), &mut RateLimiter::default()), Ok(Outcome::Skipped));
+    assert!(fake.calls().is_empty());
+  }
+
+  #[test]
+  fn a_cloud_engine_is_refused_before_any_audio_leaves() {
+    assert_eq!(local_engine_only("cloud").unwrap_err(), "System voice uses the local engine only");
+    assert!(local_engine_only("local").is_ok());
+    let fake = Fake::new(Routed::Dictate("x".into()));
+    let err = run(&fake, &settings(false), speech(), &stt("cloud"), &mut RateLimiter::default()).unwrap_err();
+    assert_eq!(err, "System voice uses the local engine only");
+    assert!(fake.calls().is_empty());
+  }
+
+  #[test]
+  fn a_paste_failure_is_reported() {
+    let fake = Fake::new(Routed::Dictate("x".into()));
+    *fake.paste_result.lock().unwrap() = Err(InsertError::SecureInput);
+    let err = run(&fake, &settings(false), speech(), &stt("x"), &mut RateLimiter::default()).unwrap_err();
+    assert!(err.contains("Secure input"), "{err}");
+  }
+
+  struct FakeTake {
+    samples: Vec<i16>,
+    log: Arc<Mutex<Vec<String>>>,
+  }
+
+  impl Take for FakeTake {
+    fn finish(self: Box<Self>) -> Vec<i16> {
+      self.log.lock().unwrap().push("finish".into());
+      self.samples
+    }
+    fn cancel(self: Box<Self>) {
+      self.log.lock().unwrap().push("cancel".into());
+    }
+  }
+
+  struct FakeAudio {
+    log: Arc<Mutex<Vec<String>>>,
+    starts: Mutex<VecDeque<Result<(), String>>>,
+  }
+
+  impl Audio for FakeAudio {
+    fn start(&self, _: &str) -> Result<Box<dyn Take>, String> {
+      self.starts.lock().unwrap().pop_front().unwrap_or(Ok(())).map(|_| Box::new(FakeTake { samples: speech(), log: self.log.clone() }) as Box<dyn Take>)
+    }
+    fn cue(&self, cue: Cue) {
+      self.log.lock().unwrap().push(format!("{cue:?}"));
+    }
+  }
+
+  struct Rig {
+    fake: Arc<Fake>,
+    log: Arc<Mutex<Vec<String>>>,
+    shared: Arc<Shared>,
+    settings: Arc<Mutex<SystemVoiceSettings>>,
+    last_paste: Arc<Mutex<Option<LastPaste>>>,
+    worker: Worker<Arc<Fake>, Arc<FakeAudio>, Arc<FakeStt>>,
+  }
+
+  impl Audio for Arc<FakeAudio> {
+    fn start(&self, d: &str) -> Result<Box<dyn Take>, String> {
+      (**self).start(d)
+    }
+    fn cue(&self, c: Cue) {
+      (**self).cue(c)
+    }
+  }
+
+  impl Stt for Arc<FakeStt> {
+    fn transcribe(&self, s: Vec<i16>) -> Result<String, String> {
+      (**self).transcribe(s)
+    }
+  }
+
+  fn rig(routed: Routed, cap_ms: u64) -> Rig {
+    let fake = Fake::new(routed);
+    let log = Arc::new(Mutex::new(vec![]));
+    let shared = Arc::new(Shared::new(Box::new(|| {})));
+    let settings = Arc::new(Mutex::new(settings(true)));
+    let last_paste = Arc::new(Mutex::new(None));
+    let worker = Worker {
+      settings: settings.clone(),
+      shared: shared.clone(),
+      last_paste: last_paste.clone(),
+      services: fake.clone(),
+      audio: Arc::new(FakeAudio { log: log.clone(), starts: Mutex::new(VecDeque::new()) }),
+      stt: Arc::new(stt("hi")),
+      timing: Timing { cap: Duration::from_millis(cap_ms), tail: Duration::ZERO, min_hold_ms: 250 },
+    };
+    Rig { fake, log, shared, settings, last_paste, worker }
+  }
+
+  fn drive(rig: &Rig, events: &[HotkeyEvent]) {
+    let (tx, rx) = channel();
+    for e in events {
+      tx.send(*e).unwrap();
+    }
+    drop(tx);
+    rig.worker.run(rx);
+  }
+
+  #[test]
+  fn hold_then_release_pastes_and_remembers_the_paste() {
+    let rig = rig(Routed::Dictate("hello".into()), 5_000);
+    let (tx, rx) = channel();
+    tx.send(HotkeyEvent::Pressed).unwrap();
+    let fake = rig.fake.clone();
+    let releaser = std::thread::spawn(move || {
+      std::thread::sleep(Duration::from_millis(50));
+      fake.clock.fetch_add(800, Ordering::SeqCst);
+      tx.send(HotkeyEvent::Released).unwrap();
+    });
+    rig.worker.run(rx);
+    releaser.join().unwrap();
+    assert_eq!(rig.fake.calls(), vec!["paste hello"]);
+    assert_eq!(rig.shared.state(), VoiceState::Idle);
+    assert_eq!(rig.shared.with(|m| m.last_command().map(str::to_owned)), Some("hello".into()));
+    assert_eq!(rig.last_paste.lock().unwrap().as_ref().map(|p| p.pid), Some(100));
+    assert_eq!(*rig.log.lock().unwrap(), vec!["Start", "finish", "Stop"]);
+  }
+
+  #[test]
+  fn a_short_tap_never_reaches_stt_or_the_target() {
+    let rig = rig(Routed::Dictate("hello".into()), 5_000);
+    let (tx, rx) = channel();
+    tx.send(HotkeyEvent::Pressed).unwrap();
+    tx.send(HotkeyEvent::Released).unwrap();
+    drop(tx);
+    rig.worker.run(rx);
+    assert!(rig.fake.calls().is_empty());
+    assert_eq!(rig.shared.state(), VoiceState::Idle);
+    assert!(rig.log.lock().unwrap().contains(&"cancel".to_owned()));
+  }
+
+  #[test]
+  fn the_hard_cap_cancels_and_never_executes() {
+    let rig = rig(Routed::Send, 60);
+    let (tx, rx) = channel();
+    tx.send(HotkeyEvent::Pressed).unwrap();
+    std::thread::scope(|scope| {
+      let worker = scope.spawn(|| rig.worker.run(rx));
+      std::thread::sleep(Duration::from_millis(300));
+      tx.send(HotkeyEvent::Released).unwrap();
+      drop(tx);
+      worker.join().unwrap();
+    });
+    assert!(rig.fake.calls().is_empty());
+    assert_eq!(rig.shared.state(), VoiceState::Error);
+    assert!(rig.shared.with(|m| m.last_error().unwrap().contains("exceeded")));
+    let log = rig.log.lock().unwrap();
+    assert!(log.contains(&"cancel".to_owned()));
+    assert!(!log.contains(&"finish".to_owned()));
+  }
+
+  #[test]
+  fn presses_are_ignored_when_disabled_or_paused_or_tmgr_is_in_front() {
+    let rig_disabled = rig(Routed::Send, 5_000);
+    rig_disabled.settings.lock().unwrap().enabled = false;
+    drive(&rig_disabled, &[HotkeyEvent::Pressed, HotkeyEvent::Released]);
+    assert!(rig_disabled.log.lock().unwrap().is_empty());
+
+    let rig_paused = rig(Routed::Send, 5_000);
+    rig_paused.shared.apply(Machine::pause);
+    drive(&rig_paused, &[HotkeyEvent::Pressed, HotkeyEvent::Released]);
+    assert!(rig_paused.log.lock().unwrap().is_empty());
+    assert_eq!(rig_paused.shared.state(), VoiceState::Paused);
+
+    let rig_own = rig(Routed::Send, 5_000);
+    rig_own.fake.front_pid.store(1, Ordering::SeqCst);
+    drive(&rig_own, &[HotkeyEvent::Pressed, HotkeyEvent::Released]);
+    assert!(rig_own.log.lock().unwrap().is_empty());
+    assert_eq!(rig_own.shared.state(), VoiceState::Idle);
+  }
+
+  #[test]
+  fn a_missing_microphone_is_an_error_not_a_hang() {
+    let rig = rig(Routed::Send, 5_000);
+    rig.worker.audio.starts.lock().unwrap().push_back(Err("denied".into()));
+    drive(&rig, &[HotkeyEvent::Pressed, HotkeyEvent::Released]);
+    assert_eq!(rig.shared.state(), VoiceState::Error);
+    assert!(rig.shared.with(|m| m.last_error().unwrap().contains("denied")));
+    assert!(rig.fake.calls().is_empty());
+  }
+}

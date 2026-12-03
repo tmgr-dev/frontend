@@ -1,0 +1,12 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "system-voice",
+	"description": "System-wide voice (macOS): the always-loaded main window pushes settings on boot, the Manager window owns the card.",
+	"windows": ["main", "manager"],
+	"permissions": [
+		"allow-system-voice-apply",
+		"allow-system-voice-status",
+		"allow-system-voice-request-permission",
+		"allow-system-voice-input-devices"
+	]
+}

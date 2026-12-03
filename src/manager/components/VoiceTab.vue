@@ -550,6 +550,7 @@
 				{{ sttStore.saveError }}
 			</p>
 			<TalkV4Settings />
+			<SystemVoiceCard />
 			<VoiceCommandTest />
 			<div v-if="sttPackList.length" class="vt-stt-packs">
 				<h5>{{ $t('manager.voice.sttOnDeviceTitle') }}</h5>
@@ -617,6 +618,7 @@
 	import { speaker } from '../tts/speaker';
 	import { voicePacks, type PackLang } from '../tts/voicePack';
 	import LocalLlmPanel from './LocalLlmPanel.vue';
+	import SystemVoiceCard from './SystemVoiceCard.vue';
 	import TalkV4Settings from './TalkV4Settings.vue';
 	import VoiceCommandTest from './VoiceCommandTest.vue';
 
@@ -647,7 +649,12 @@
 
 	export default defineComponent({
 		name: 'ManagerVoiceTab',
-		components: { TalkV4Settings, LocalLlmPanel, VoiceCommandTest },
+		components: {
+			TalkV4Settings,
+			LocalLlmPanel,
+			VoiceCommandTest,
+			SystemVoiceCard,
+		},
 		data() {
 			return {
 				store: externalVoice,

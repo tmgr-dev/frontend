@@ -999,5 +999,48 @@
 			"defaultAppBlocked": "This file cannot be opened in the default app",
 			"failed": "Could not open"
 		}
+	},
+	"systemVoice": {
+		"title": "System voice (macOS)",
+		"intro": "Dictate into any app and switch apps by voice with a global hotkey. Works only while TMGR runs.",
+		"permissionsTitle": "Permissions",
+		"mic": "Microphone",
+		"accessibility": "Accessibility",
+		"granted": "Granted",
+		"notGranted": "Not granted",
+		"grant": "Grant",
+		"restartHint": "If you turned on TMGR in Accessibility, restart TMGR. macOS applies the change after a restart.",
+		"enable": "Enable system voice",
+		"enableLocked": "Grant Microphone and Accessibility to turn this on.",
+		"hotkey": "Hotkey",
+		"hotkeyCapture": "Press a key combination",
+		"hotkeyNeedsModifier": "Add a modifier key: Control, Option, Shift or Command.",
+		"hotkeyReserved": "This combination is reserved by macOS or TMGR.",
+		"hotkeyError": "The hotkey could not be registered: {error}",
+		"switchApps": "Switch apps by voice (\"switch to Telegram\")",
+		"sendCommand": "Press Enter by voice",
+		"sendCommandHint": "Reacts only to the exact words \"send\", \"enter\" or \"отправить\" said alone. Off by default.",
+		"aliases": "App aliases",
+		"aliasesPlaceholder": "Telegram = телеграм, телега",
+		"aliasesHint": "One app per line: App = word, word.",
+		"blockedApps": "Blocked apps",
+		"blockedAppsPlaceholder": "com.apple.Terminal",
+		"blockedAppsHint": "Bundle ids, one per line. Dictation and Enter are refused in these apps.",
+		"cues": "Sound cues when a command runs",
+		"microphone": "Microphone input",
+		"systemDefault": "System default",
+		"state": {
+			"idle": "idle",
+			"listening": "listening",
+			"transcribing": "transcribing",
+			"executing": "running a command",
+			"paused": "paused",
+			"error": "error"
+		},
+		"stateLine": "State: {state}",
+		"lastCommand": "Last command: {command}",
+		"lastError": "Last error: {error}",
+		"privacyNote": "Audio stays on this device and works only while TMGR runs. Start TMGR at login to keep it available.",
+		"saveFailed": "Could not apply the settings: {error}"
 	}
 }

@@ -1,0 +1,191 @@
+import { invoke } from '@tauri-apps/api/core';
+import { parseCustomPhrases } from '../commandRouter';
+import {
+	bootSystemVoice,
+	buildSystemVoiceSnapshot,
+	canEnableSystemVoice,
+	defaultSystemVoiceSettings,
+	pushSystemVoiceSettings,
+	sanitizeSystemVoiceSettings,
+	systemVoice,
+} from '../systemVoice';
+import { sttSettings } from '../talkMode';
+import { talkV4 } from '../talkV4Settings';
+
+jest.mock('@tauri-apps/api/core', () => ({ invoke: jest.fn() }));
+jest.mock('@tauri-apps/api/event', () => ({ listen: jest.fn() }));
+
+const mockedInvoke = invoke as jest.MockedFunction<typeof invoke>;
+
+describe('system voice settings defaults', () => {
+	it('starts disabled with the documented defaults', () => {
+		expect(defaultSystemVoiceSettings()).toEqual({
+			enabled: false,
+			hotkey: 'Control+Shift+Space',
+			sendCommandEnabled: false,
+			switchCommandEnabled: true,
+			aliases: '',
+			blockedApps: [],
+			cues: true,
+			inputDeviceName: '',
+		});
+	});
+
+	it('returns defaults for non-object input', () => {
+		expect(sanitizeSystemVoiceSettings(null)).toEqual(
+			defaultSystemVoiceSettings(),
+		);
+		expect(sanitizeSystemVoiceSettings('x')).toEqual(
+			defaultSystemVoiceSettings(),
+		);
+	});
+});
+
+describe('sanitizeSystemVoiceSettings', () => {
+	it('keeps valid values', () => {
+		const out = sanitizeSystemVoiceSettings({
+			enabled: true,
+			hotkey: 'Command+Alt+K',
+			sendCommandEnabled: true,
+			switchCommandEnabled: false,
+			aliases: 'Telegram = телеграм',
+			blockedApps: ['com.apple.Terminal'],
+			cues: false,
+			inputDeviceName: 'MacBook Pro Microphone',
+		});
+		expect(out).toEqual({
+			enabled: true,
+			hotkey: 'Command+Alt+K',
+			sendCommandEnabled: true,
+			switchCommandEnabled: false,
+			aliases: 'Telegram = телеграм',
+			blockedApps: ['com.apple.Terminal'],
+			cues: false,
+			inputDeviceName: 'MacBook Pro Microphone',
+		});
+	});
+
+	it('falls back per field on wrong types', () => {
+		const out = sanitizeSystemVoiceSettings({
+			enabled: 'yes',
+			sendCommandEnabled: 1,
+			switchCommandEnabled: null,
+			cues: 'no',
+			aliases: 42,
+			inputDeviceName: {},
+		});
+		expect(out).toEqual(defaultSystemVoiceSettings());
+	});
+
+	it.each(['', 'Control+', '+Space', 'Control+Shift Space', 'Control;Space'])(
+		'replaces malformed hotkey %j with the default',
+		(hotkey) => {
+			expect(sanitizeSystemVoiceSettings({ hotkey }).hotkey).toBe(
+				'Control+Shift+Space',
+			);
+		},
+	);
+
+	it('rejects a non-string hotkey and an overlong one', () => {
+		expect(sanitizeSystemVoiceSettings({ hotkey: 7 }).hotkey).toBe(
+			'Control+Shift+Space',
+		);
+		expect(
+			sanitizeSystemVoiceSettings({ hotkey: `Control+${'A'.repeat(70)}` })
+				.hotkey,
+		).toBe('Control+Shift+Space');
+	});
+
+	it('caps aliases at 4000 characters', () => {
+		const out = sanitizeSystemVoiceSettings({ aliases: 'a'.repeat(5000) });
+		expect(out.aliases).toHaveLength(4000);
+	});
+
+	it('trims blocked apps, drops empty entries and caps the list at 50', () => {
+		const input = [
+			'  com.apple.Terminal  ',
+			'',
+			'   ',
+			42,
+			...Array.from({ length: 60 }, (_, i) => `app.${i}`),
+		];
+		const out = sanitizeSystemVoiceSettings({ blockedApps: input });
+		expect(out.blockedApps).toHaveLength(50);
+		expect(out.blockedApps[0]).toBe('com.apple.Terminal');
+		expect(out.blockedApps).not.toContain('');
+	});
+
+	it('treats a non-array blockedApps as the default list', () => {
+		expect(
+			sanitizeSystemVoiceSettings({ blockedApps: 'com.x' }).blockedApps,
+		).toEqual([]);
+	});
+});
+
+describe('canEnableSystemVoice', () => {
+	const base = { mic: 'granted', accessibility: true } as const;
+
+	it('allows enabling only when microphone and accessibility are both granted', () => {
+		expect(canEnableSystemVoice(base)).toBe(true);
+		expect(canEnableSystemVoice({ ...base, mic: 'denied' })).toBe(false);
+		expect(canEnableSystemVoice({ ...base, mic: 'undetermined' })).toBe(false);
+		expect(canEnableSystemVoice({ ...base, accessibility: false })).toBe(false);
+	});
+
+	it('blocks enabling while the status is unknown', () => {
+		expect(canEnableSystemVoice(null)).toBe(false);
+		expect(canEnableSystemVoice(undefined)).toBe(false);
+	});
+});
+
+describe('buildSystemVoiceSnapshot', () => {
+	beforeEach(() => {
+		systemVoice.update(defaultSystemVoiceSettings());
+		talkV4.update({ dictionary: '' });
+		sttSettings.settings.sendPhrases = '';
+	});
+
+	it('carries the stored settings plus dictionary and send phrases', () => {
+		systemVoice.update({ enabled: true, aliases: 'Telegram = телеграм' });
+		talkV4.update({ dictionary: 'kubernetes => Kubernetes' });
+		sttSettings.settings.sendPhrases = 'send it, go';
+
+		const snapshot = buildSystemVoiceSnapshot();
+
+		expect(snapshot).toEqual({
+			...defaultSystemVoiceSettings(),
+			enabled: true,
+			aliases: 'Telegram = телеграм',
+			dictionary: [{ said: 'kubernetes', insert: 'Kubernetes' }],
+			sendPhrases: parseCustomPhrases('send it, go'),
+		});
+		expect(snapshot.sendPhrases).toEqual(
+			expect.arrayContaining(['send it', 'go']),
+		);
+	});
+
+	it('gives an empty dictionary and no send phrases when none are set', () => {
+		const snapshot = buildSystemVoiceSnapshot();
+		expect(snapshot.dictionary).toEqual([]);
+		expect(snapshot.sendPhrases).toEqual([]);
+	});
+});
+
+describe('pushSystemVoiceSettings and bootSystemVoice', () => {
+	beforeEach(() => {
+		mockedInvoke.mockReset();
+	});
+
+	it('sends the snapshot to the system_voice_apply command', async () => {
+		mockedInvoke.mockResolvedValue({ supported: true });
+		await pushSystemVoiceSettings();
+		expect(mockedInvoke).toHaveBeenCalledWith('system_voice_apply', {
+			settings: buildSystemVoiceSnapshot(),
+		});
+	});
+
+	it('does nothing outside the desktop app', async () => {
+		await expect(bootSystemVoice()).resolves.toBeUndefined();
+		expect(mockedInvoke).not.toHaveBeenCalled();
+	});
+});

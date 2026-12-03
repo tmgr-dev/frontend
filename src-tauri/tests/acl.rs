@@ -62,7 +62,11 @@ probes!(
   activity_update,
   activity_suggestions,
   activity_consume,
-  activity_forget
+  activity_forget,
+  system_voice_apply,
+  system_voice_status,
+  system_voice_request_permission,
+  system_voice_input_devices
 );
 
 fn call(label: &str, cmd: &str) -> Result<(), String> {
@@ -211,5 +215,25 @@ fn toast_push_is_for_the_main_window_and_toast_action_for_the_toast_window() {
   assert!(call("toast", "toast_hover").is_ok());
   for label in ["main", "popover"] {
     assert!(call(label, "toast_hover").unwrap_err().contains("not allowed on window"), "toast_hover on {label}");
+  }
+}
+
+#[test]
+fn system_voice_commands_are_allowed_for_main_and_manager_only() {
+  let build = include_str!("../build.rs");
+  let commands: Vec<&str> = build
+    .lines()
+    .filter_map(|l| l.trim().strip_prefix('"'))
+    .filter_map(|l| l.strip_suffix("\","))
+    .filter(|c| c.starts_with("system_voice_"))
+    .collect();
+  assert_eq!(commands.len(), 4, "{commands:?}");
+  for cmd in commands {
+    for label in ["main", "manager"] {
+      assert!(call(label, cmd).is_ok(), "{cmd} on {label}");
+    }
+    for label in ["task-1", "page-1", "decisions", "quick-add", "popover"] {
+      assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on {label}");
+    }
   }
 }

@@ -7,6 +7,7 @@ mod capture;
 #[cfg(unix)]
 mod decisions;
 mod manager;
+mod system_voice;
 #[cfg(unix)]
 mod outbox;
 #[cfg(feature = "relay-probe")]
@@ -232,6 +233,7 @@ pub fn run() {
     .plugin(tauri_plugin_clipboard_manager::init())
     .manage(manager::tts::TtsState::default())
     .manage(manager::stt::SttState::default())
+    .manage(system_voice::SystemVoiceState::default())
     .manage(manager::stt::llm_runtime::LlmRuntimeState::default())
     .manage(tray::TrayStore::default())
     .manage(tray::DndStore::default())
@@ -528,6 +530,10 @@ pub fn run() {
       manager::stt::manager_stt_settings_set,
       manager::stt::manager_stt_llm_chat,
       manager::stt::manager_stt_transcribe,
+      system_voice::system_voice_apply,
+      system_voice::system_voice_status,
+      system_voice::system_voice_request_permission,
+      system_voice::system_voice_input_devices,
       manager::stt::llm_runtime::manager_llm_catalog,
       manager::stt::llm_runtime::manager_llm_download,
       manager::stt::llm_runtime::manager_llm_cancel_download,
@@ -678,6 +684,7 @@ pub fn run() {
       }
       manager::setup(app.handle());
       manager::stt::llm_runtime::setup(app.handle());
+      system_voice::setup(app.handle());
       Ok(())
     })
     .build(tauri::generate_context!())
