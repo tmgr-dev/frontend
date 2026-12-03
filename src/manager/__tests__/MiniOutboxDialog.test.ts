@@ -68,6 +68,18 @@ describe('MiniOutboxDialog', () => {
 		expect(html).toContain('data-testid="mini-outbox-copy-open-btn"');
 	});
 
+	it('uses Manager window styles, not Tailwind utilities the window does not load', async () => {
+		const Dialog = loadMiniOutbox();
+		const html = await renderToString(
+			createSSRApp(Dialog, { open: true, initialDraft: 'hi' }).use(i18n),
+		);
+
+		expect(html).toContain('class="trust-overlay"');
+		expect(html).toContain('trust-dialog');
+		expect(html).toMatch(/class="mob-chip on"[^>]*mini-outbox-ch-telegram/);
+		expect(html).not.toMatch(/\b(inset-0|bg-surface|border-line|text-ink)\b/);
+	});
+
 	it('blocks unsafe deep links and creates Outbox items for valid input', async () => {
 		const Dialog = loadMiniOutbox();
 		mockInvoke.mockResolvedValue({ id: 'ob_123' });

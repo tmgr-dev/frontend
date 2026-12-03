@@ -1,27 +1,23 @@
 <template>
 	<div
 		v-if="open"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+		class="trust-overlay"
 		data-testid="mini-outbox-backdrop"
 		@click.self="$emit('close')"
 	>
 		<div
-			class="w-full max-w-lg rounded-xl border border-line bg-surface p-4 text-ink shadow-xl dark:border-line-strong"
+			class="trust-dialog wide mob"
 			role="dialog"
 			aria-modal="true"
 			data-testid="mini-outbox-dialog"
 		>
-			<div class="mb-3 flex items-center gap-2">
-				<b class="text-sm font-semibold">📤 {{ $t('outbox.mini.title') }}</b>
-				<span
-					class="rounded-full bg-surface-sunken px-2 py-0.5 text-[11px] text-ink-muted"
-				>
-					{{ $t('outbox.mini.fromManager') }}
-				</span>
-				<span class="flex-1"></span>
+			<div class="mob-head">
+				<b class="mob-title">📤 {{ $t('outbox.mini.title') }}</b>
+				<span class="mob-badge">{{ $t('outbox.mini.fromManager') }}</span>
+				<span class="mob-spacer"></span>
 				<button
 					type="button"
-					class="h-7 w-7 rounded-md border border-line text-ink-muted hover:bg-surface-sunken"
+					class="mob-close"
 					data-testid="mini-outbox-close"
 					aria-label="Close"
 					@click="$emit('close')"
@@ -30,20 +26,13 @@
 				</button>
 			</div>
 
-			<div
-				class="mb-3 flex flex-wrap gap-1.5"
-				data-testid="mini-outbox-channels"
-			>
+			<div class="mob-chips" data-testid="mini-outbox-channels">
 				<button
 					v-for="ch in channels"
 					:key="ch.id"
 					type="button"
-					class="rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
-					:class="
-						channel === ch.id
-							? 'border-sky-500 bg-sky-500/15 text-sky-700 dark:text-sky-300'
-							: 'border-line text-ink-muted hover:text-ink'
-					"
+					class="mob-chip"
+					:class="{ on: channel === ch.id }"
 					:data-testid="`mini-outbox-ch-${ch.id}`"
 					@click="channel = ch.id"
 				>
@@ -51,35 +40,32 @@
 				</button>
 			</div>
 
-			<div class="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-				<label class="flex flex-col gap-1 text-xs">
-					<span class="text-ink-muted">{{ $t('outbox.mini.recipient') }}</span>
+			<div class="mob-row">
+				<label class="mob-field">
+					<span>{{ $t('outbox.mini.recipient') }}</span>
 					<input
 						v-model="who"
 						type="text"
-						class="rounded-lg border border-line bg-surface-sunken px-2.5 py-1.5 text-xs text-ink focus:border-sky-500 focus:outline-none"
 						data-testid="mini-outbox-who"
 						:placeholder="$t('outbox.mini.recipientPlaceholder')"
 					/>
 				</label>
-				<label class="flex flex-col gap-1 text-xs">
-					<span class="text-ink-muted">{{ $t('outbox.mini.where') }}</span>
+				<label class="mob-field">
+					<span>{{ $t('outbox.mini.where') }}</span>
 					<input
 						v-model="where"
 						type="text"
-						class="rounded-lg border border-line bg-surface-sunken px-2.5 py-1.5 text-xs text-ink focus:border-sky-500 focus:outline-none"
 						data-testid="mini-outbox-where"
 						:placeholder="$t('outbox.mini.wherePlaceholder')"
 					/>
 				</label>
 			</div>
 
-			<label class="mb-3 flex flex-col gap-1 text-xs">
-				<span class="text-ink-muted">{{ $t('outbox.mini.deepLink') }}</span>
+			<label class="mob-field">
+				<span>{{ $t('outbox.mini.deepLink') }}</span>
 				<input
 					v-model="deepLink"
 					type="text"
-					class="rounded-lg border border-line bg-surface-sunken px-2.5 py-1.5 text-xs text-ink focus:border-sky-500 focus:outline-none"
 					data-testid="mini-outbox-deeplink"
 					:placeholder="$t('outbox.mini.deepLinkPlaceholder')"
 				/>
@@ -87,47 +73,38 @@
 
 			<div
 				v-if="variants.length > 1"
-				class="mb-2 flex flex-wrap gap-1.5"
+				class="mob-chips"
 				data-testid="mini-outbox-variants"
 			>
 				<button
 					v-for="(v, idx) in variants"
 					:key="idx"
 					type="button"
-					class="rounded-full border px-2.5 py-0.5 text-xs"
-					:class="
-						idx === activeVariantIndex
-							? 'border-sky-500 bg-sky-500/15 text-sky-700 dark:text-sky-300'
-							: 'border-line text-ink-muted'
-					"
+					class="mob-chip"
+					:class="{ on: idx === activeVariantIndex }"
 					@click="pickVariant(idx)"
 				>
 					{{ v.label }}
 				</button>
 			</div>
 
-			<label class="mb-3 flex flex-col gap-1 text-xs">
-				<span class="text-ink-muted">{{ $t('outbox.mini.draft') }}</span>
+			<label class="mob-field">
+				<span>{{ $t('outbox.mini.draft') }}</span>
 				<textarea
 					v-model="draftText"
 					rows="4"
-					class="w-full rounded-lg border border-line bg-surface-sunken p-2.5 text-sm text-ink focus:border-sky-500 focus:outline-none"
 					data-testid="mini-outbox-draft"
 				></textarea>
 			</label>
 
-			<p
-				v-if="errorMsg"
-				class="mb-2 text-xs text-red-600 dark:text-red-400"
-				role="alert"
-			>
+			<p v-if="errorMsg" class="mob-error" role="alert">
 				{{ errorMsg }}
 			</p>
 
-			<div class="flex flex-wrap items-center justify-end gap-2">
+			<div class="trust-actions">
 				<button
 					type="button"
-					class="rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface-sunken disabled:opacity-50"
+					class="btn"
 					data-testid="mini-outbox-queue-btn"
 					:disabled="busy || !canSubmit"
 					@click="queueItem"
@@ -136,7 +113,7 @@
 				</button>
 				<button
 					type="button"
-					class="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-50"
+					class="btn primary"
 					data-testid="mini-outbox-copy-open-btn"
 					:disabled="busy || !draftText.trim()"
 					@click="copyAndOpen"
@@ -293,3 +270,107 @@
 		},
 	});
 </script>
+
+<style scoped>
+	.mob-head {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		margin-bottom: 12px;
+	}
+	.mob-title {
+		font-size: 14px;
+		font-weight: 700;
+	}
+	.mob-badge {
+		padding: 2px 8px;
+		border-radius: 999px;
+		background: var(--sunken);
+		color: var(--muted);
+		font-size: 11px;
+	}
+	.mob-spacer {
+		flex: 1;
+	}
+	.mob-close {
+		width: 28px;
+		height: 28px;
+		border-radius: var(--r-sm);
+		border: 1px solid var(--line);
+		background: transparent;
+		color: var(--muted);
+	}
+	.mob-close:hover {
+		background: var(--hover);
+		color: var(--ink);
+	}
+	.mob-chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		margin-bottom: 12px;
+	}
+	.mob-chip {
+		padding: 4px 10px;
+		border-radius: 999px;
+		border: 1px solid var(--line);
+		background: transparent;
+		color: var(--muted);
+		font-size: 12px;
+		font-weight: 500;
+	}
+	.mob-chip:hover {
+		color: var(--ink);
+	}
+	.mob-chip.on {
+		border-color: var(--brand);
+		background: var(--brand-soft);
+		color: var(--ink);
+	}
+	.mob-row {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 8px;
+	}
+	.mob-field {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		margin-bottom: 12px;
+		font-size: 12px;
+	}
+	.mob-field > span {
+		color: var(--muted);
+	}
+	.mob-field input,
+	.mob-field textarea {
+		width: 100%;
+		padding: 6px 10px;
+		font-size: 12.5px;
+	}
+	.mob-field textarea {
+		resize: vertical;
+		font-size: 13px;
+	}
+	.mob-field input:focus,
+	.mob-field textarea:focus {
+		outline: 2px solid var(--ring);
+		outline-offset: 1px;
+	}
+	.mob-error {
+		margin: 0 0 8px;
+		color: var(--fix-fg);
+		font-size: 12px;
+	}
+	.mob .trust-actions {
+		flex-wrap: wrap;
+	}
+	.mob .trust-actions .btn.primary {
+		color: #fff;
+	}
+	@media (max-width: 520px) {
+		.mob-row {
+			grid-template-columns: 1fr;
+		}
+	}
+</style>
