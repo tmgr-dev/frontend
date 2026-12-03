@@ -1656,7 +1656,7 @@ mod tests {
     }
 
     #[test]
-    fn room_returns_only_the_manager_room_newest_first_limited_and_after_since() {
+    fn room_returns_only_the_manager_room_limited_and_after_since() {
         let r = rig();
         let p = policy(&["room"]);
         let ids: Vec<String> = (0..5)
@@ -1722,8 +1722,7 @@ mod tests {
             next = page.last().unwrap().clone();
             seen.extend(page);
         }
-        assert_eq!(seen.len(), ids.len());
-        assert!(seen == ids);
+        assert_eq!(seen, ids);
     }
 
     #[test]
@@ -1827,6 +1826,27 @@ mod tests {
         let legacy = Policy::parse(&format!("accept_from = [\"{PEER}\"]\n{allow}")).unwrap();
         let res = r.call(&legacy, "ra3", "room", json!({}));
         assert_eq!(row_bodies(data(&res)), ["posted"]);
+    }
+
+    #[test]
+    fn room_since_hides_session_rows_from_peers_that_may_not_ask() {
+        let r = rig();
+        let cursor = post_to(&r, RoomRef::manager(ME), "cursor");
+        post_session_row(&r, "terminal reply");
+        post_to(&r, RoomRef::manager(ME), "after");
+        let allow = "allow = [\"room\", \"ask\", \"send\"]";
+        let asking = Policy::parse(&format!(
+            "accept_from = [\"{PEER}\"]\nask_from = [\"{PEER}\"]\n{allow}"
+        ))
+        .unwrap();
+        let res = r.call(&asking, "rs1", "room", json!({"since": cursor}));
+        assert_eq!(row_bodies(data(&res)), ["terminal reply", "after"]);
+        let plain = Policy::parse(&format!(
+            "accept_from = [\"{PEER}\"]\nask_from = []\n{allow}"
+        ))
+        .unwrap();
+        let res = r.call(&plain, "rs2", "room", json!({"since": cursor}));
+        assert_eq!(row_bodies(data(&res)), ["after"]);
     }
 
     #[test]
