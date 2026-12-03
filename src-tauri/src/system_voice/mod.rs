@@ -1,0 +1,113 @@
+pub mod appmatch;
+pub mod insert;
+pub mod router;
+pub mod types;
+
+#[cfg(target_os = "macos")]
+mod capture;
+#[cfg(target_os = "macos")]
+mod hotkey;
+#[cfg(target_os = "macos")]
+mod permission;
+#[cfg(target_os = "macos")]
+mod pipeline;
+#[cfg(target_os = "macos")]
+mod real;
+#[cfg(target_os = "macos")]
+mod settings;
+#[cfg(target_os = "macos")]
+mod state;
+
+use serde::Serialize;
+use tauri::{AppHandle, Runtime};
+
+pub use types::SystemVoiceSettings;
+
+const STATE_EVENT: &str = "manager://system-voice-state";
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemVoiceStatus {
+  pub supported: bool,
+  pub state: &'static str,
+  pub mic: &'static str,
+  pub accessibility: bool,
+  pub hotkey_ok: bool,
+  pub hotkey_error: Option<String>,
+  pub last_error: Option<String>,
+  pub last_command: Option<String>,
+  pub engine_ready: bool,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl SystemVoiceStatus {
+  fn unsupported() -> Self {
+    Self {
+      supported: false,
+      state: "idle",
+      mic: "undetermined",
+      accessibility: false,
+      hotkey_ok: false,
+      hotkey_error: None,
+      last_error: None,
+      last_command: None,
+      engine_ready: false,
+    }
+  }
+}
+
+#[cfg(target_os = "macos")]
+mod runtime;
+#[cfg(target_os = "macos")]
+pub use runtime::{on_menu_event, setup, tray_items, SystemVoiceState};
+
+#[cfg(not(target_os = "macos"))]
+#[derive(Default)]
+pub struct SystemVoiceState;
+
+#[cfg(not(target_os = "macos"))]
+pub fn setup<R: Runtime>(_app: &AppHandle<R>) {}
+
+#[cfg(target_os = "macos")]
+use runtime::{apply, input_devices, request_permission, status};
+
+#[tauri::command]
+pub async fn system_voice_apply<R: Runtime>(app: AppHandle<R>, settings: SystemVoiceSettings) -> Result<SystemVoiceStatus, String> {
+  #[cfg(target_os = "macos")]
+  return tauri::async_runtime::spawn_blocking(move || apply(&app, settings)).await.map_err(|e| e.to_string())?;
+  #[cfg(not(target_os = "macos"))]
+  {
+    let _ = (app, settings);
+    Ok(SystemVoiceStatus::unsupported())
+  }
+}
+
+#[tauri::command]
+pub async fn system_voice_status<R: Runtime>(app: AppHandle<R>) -> Result<SystemVoiceStatus, String> {
+  #[cfg(target_os = "macos")]
+  return tauri::async_runtime::spawn_blocking(move || status(&app)).await.map_err(|e| e.to_string());
+  #[cfg(not(target_os = "macos"))]
+  {
+    let _ = app;
+    Ok(SystemVoiceStatus::unsupported())
+  }
+}
+
+#[tauri::command]
+pub async fn system_voice_request_permission<R: Runtime>(app: AppHandle<R>, kind: String) -> Result<(), String> {
+  #[cfg(target_os = "macos")]
+  return tauri::async_runtime::spawn_blocking(move || request_permission(&app, &kind)).await.map_err(|e| e.to_string())?;
+  #[cfg(not(target_os = "macos"))]
+  {
+    let _ = (app, kind);
+    Err("system voice is available on macOS only".to_owned())
+  }
+}
+
+#[tauri::command]
+pub async fn system_voice_input_devices() -> Result<Vec<String>, String> {
+  #[cfg(target_os = "macos")]
+  return tauri::async_runtime::spawn_blocking(input_devices).await.map_err(|e| e.to_string());
+  #[cfg(not(target_os = "macos"))]
+  Ok(Vec::new())
+}

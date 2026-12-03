@@ -73,11 +73,15 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 core-foundation = "0.10"
 core-graphics = "0.25"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWindow", "NSButton", "NSControl", "NSView", "NSResponder", "NSWorkspace", "NSRunningApplication", "NSApplication", "NSPasteboard", "libc"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSArray", "NSError", "NSData", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWindow", "NSButton", "NSControl", "NSView", "NSResponder", "NSWorkspace", "NSRunningApplication", "NSApplication", "NSPasteboard", "NSPasteboardItem", "block2", "libc"] }
+plist = "1"
 # Same copy notify-rust already pulls in; exposes the click callback notify-rust does not.
 mac-notification-sys = "=0.6.15"
 keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
+cpal = "=0.17.0"
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"] }
+block2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["windows-native"] }

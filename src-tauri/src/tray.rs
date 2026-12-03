@@ -435,6 +435,10 @@ pub fn refresh_current<R: Runtime>(app: &AppHandle<R>) {
 
 pub(crate) fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
   log::info!("[tray] menu {id}");
+  #[cfg(target_os = "macos")]
+  if crate::system_voice::on_menu_event(app, id) {
+    return;
+  }
   if let Some(task_id) = id.strip_prefix("open:") {
     // JS shows the main window only when the task has no window of its own.
     let _ = app.emit("tray://open", task_ref(task_id));
@@ -501,9 +505,13 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
   let builder = {
     let menu = MenuBuilder::new(app)
       .item(&MenuItemBuilder::with_id("open", tr(Key::OpenApp)).build(app)?)
-      .item(&MenuItemBuilder::with_id(crate::walk::TRAY_ITEM_ID, crate::walk::TRAY_LABEL).build(app)?)
-      .item(&MenuItemBuilder::with_id("quit", tr(Key::Quit)).build(app)?)
-      .build()?;
+      .item(&MenuItemBuilder::with_id(crate::walk::TRAY_ITEM_ID, crate::walk::TRAY_LABEL).build(app)?);
+    #[cfg(target_os = "macos")]
+    let menu = {
+      let (status, pause, undo) = crate::system_voice::tray_items(app)?;
+      menu.separator().item(&status).item(&pause).item(&undo).separator()
+    };
+    let menu = menu.item(&MenuItemBuilder::with_id("quit", tr(Key::Quit)).build(app)?).build()?;
     builder
       .menu(&menu)
       .show_menu_on_left_click(false)

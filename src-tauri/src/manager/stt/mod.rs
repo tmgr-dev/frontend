@@ -316,6 +316,19 @@ pub async fn manager_stt_transcribe<R: Runtime>(
 ) -> Result<TranscribeResult, String> {
   let started = Instant::now();
   let samples_i16 = decode_pcm16_b64(&audio_pcm_b64, sample_rate)?;
+  let mut result = transcribe_samples(app, samples_i16, sample_rate, language, prompt).await?;
+  result.duration_ms = started.elapsed().as_millis() as u64;
+  Ok(result)
+}
+
+pub(crate) async fn transcribe_samples<R: Runtime>(
+  app: AppHandle<R>,
+  samples_i16: Vec<i16>,
+  sample_rate: u32,
+  language: Option<String>,
+  prompt: Option<String>,
+) -> Result<TranscribeResult, String> {
+  let started = Instant::now();
   let settings = tauri::async_runtime::spawn_blocking({
     let app = app.clone();
     move || cloud::load_settings(&app)
@@ -348,6 +361,26 @@ pub async fn manager_stt_transcribe<R: Runtime>(
     engine: format!("local:{}", model.code()),
     duration_ms: started.elapsed().as_millis() as u64,
   })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn local_engine_ready<R: Runtime>(app: &AppHandle<R>) -> bool {
+  let Ok(settings) = cloud::load_settings(app) else { return false };
+  let Ok(model) = ModelId::parse(Some(&settings.local_model)) else { return false };
+  let Ok(dir) = dir_of(app, model) else { return false };
+  settings.engine != "cloud" && engine::SUPPORTED && pack::is_installed(&dir, pack::spec(model).files)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn preload_local_engine<R: Runtime>(app: &AppHandle<R>) {
+  let Ok(settings) = cloud::load_settings(app) else { return };
+  if settings.engine == "cloud" {
+    return;
+  }
+  let (Ok(model), Ok(lang)) = (ModelId::parse(Some(&settings.local_model)), LangMode::parse(Some(&settings.language))) else { return };
+  if let Err(error) = engine_of(app, model, lang) {
+    log::warn!("[system-voice] model preload failed: {error}");
+  }
 }
 
 #[cfg(test)]

@@ -375,8 +375,32 @@ export interface GlobalShortcutApi {
 		accelerator: string,
 		handler: (event: { state: string }) => void,
 	): Promise<void>;
-	unregisterAll(): Promise<void>;
+	unregister(accelerator: string): Promise<void>;
 }
+
+const REGISTERED_KEY = 'desktop.shortcuts.registered';
+
+let ownRegistered: string[] = [];
+
+const previousPageRegistered = (): string[] => {
+	try {
+		const stored = JSON.parse(sessionStorage.getItem(REGISTERED_KEY) || '[]');
+		return Array.isArray(stored)
+			? stored.filter((item) => typeof item === 'string')
+			: [];
+	} catch {
+		return [];
+	}
+};
+
+const rememberRegistered = (accelerators: string[]): void => {
+	ownRegistered = accelerators;
+	try {
+		sessionStorage.setItem(REGISTERED_KEY, JSON.stringify(accelerators));
+	} catch {
+		/* storage unavailable: a reload cannot clean up the previous page */
+	}
+};
 
 export const registerShortcuts = async (
 	api: GlobalShortcutApi,
@@ -388,8 +412,10 @@ export const registerShortcuts = async (
 	status: Record<ShortcutAction, ShortcutStatus>;
 }> => {
 	// Registrations outlive a page reload on the Rust side, still bound to the dead page's
-	// callbacks, and would make every register below fail as already taken.
-	await api.unregisterAll().catch(() => {});
+	// callbacks. Release only our own: other Rust-side shortcuts (system voice) must survive.
+	for (const own of new Set([...ownRegistered, ...previousPageRegistered()])) {
+		await api.unregister(own).catch(() => {});
+	}
 	const registered: string[] = [];
 	const status = {} as Record<ShortcutAction, ShortcutStatus>;
 	const supported = shortcutActionsFor(platform);
@@ -410,6 +436,7 @@ export const registerShortcuts = async (
 			status[action] = 'taken';
 		}
 	}
+	rememberRegistered(registered);
 	return { registered, status };
 };
 
