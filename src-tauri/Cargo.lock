@@ -5795,6 +5795,7 @@ dependencies = [
  "minisign-verify 0.3.0",
  "objc2",
  "objc2-app-kit",
+ "objc2-foundation",
  "p256",
  "qrcode",
  "reqwest 0.13.5",

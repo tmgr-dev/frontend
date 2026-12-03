@@ -32,6 +32,9 @@ probes!(
   manager_switch_agent,
   manager_trust_state,
   manager_reset_identity,
+  manager_open_apps,
+  manager_open_url_in,
+  manager_open_path,
   manager_open_join_code,
   manager_close_join_code,
   manager_join_with_code,
@@ -93,6 +96,12 @@ fn the_manager_window_reaches_only_its_own_commands_and_inline_cards() {
     assert!(call("main", command).unwrap_err().contains("not allowed on window"), "{command}");
   }
   for command in ["manager_open_join_code", "manager_close_join_code", "manager_join_with_code", "manager_pair_local_runner", "manager_machines", "manager_connect_followers", "manager_followers"] {
+    assert!(call("manager", command).is_ok(), "{command}");
+    for label in ["main", "task-1", "decisions"] {
+      assert!(call(label, command).unwrap_err().contains("not allowed on window"), "{command} {label}");
+    }
+  }
+  for command in ["manager_open_apps", "manager_open_url_in", "manager_open_path"] {
     assert!(call("manager", command).is_ok(), "{command}");
     for label in ["main", "task-1", "decisions"] {
       assert!(call(label, command).unwrap_err().contains("not allowed on window"), "{command} {label}");

@@ -5,6 +5,7 @@ pub mod composite;
 pub mod followers;
 pub mod local;
 pub mod machines;
+pub mod open_in_app;
 pub mod pair;
 pub mod presence;
 pub mod relay;

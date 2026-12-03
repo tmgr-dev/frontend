@@ -568,6 +568,9 @@ pub fn run() {
       manager::manager_remote_policy,
       manager::manager_remote_policy_set,
       manager::manager_open_external_url,
+      manager::open_in_app::manager_open_apps,
+      manager::open_in_app::manager_open_url_in,
+      manager::open_in_app::manager_open_path,
       manager::manager_set_relay_auth,
       manager::manager_clear_relay_auth
     ])
