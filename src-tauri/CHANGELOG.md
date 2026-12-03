@@ -3,6 +3,14 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.258 — 2026-12-03
+
+- Manager voice: with the LLM on and "Polish dictated text" enabled, every dictated phrase is now polished (punctuation, filler words, typos) before it lands in the draft. If the LLM is slow or fails, the original text is used. Voice commands are never polished. "Undo" first returns the phrase to the raw text, the next "undo" removes it. "Polish" still works on the whole draft.
+- Manager voice: the Talk Mode panel shows the last LLM call, for example "LLM 850 ms", "LLM timeout" or "LLM error".
+- Voice settings: "Test command" now calls the real LLM when it would be used in Talk Mode (with the room list when Talk Mode is open) and shows the resolved command, the raw LLM answer and the latency or error. New "Test polish" button shows the polished text.
+- Built-in LLM: the first requests after the server starts get a longer timeout, and a small warm-up request is sent when the server is running, so the first dictation no longer times out.
+- Voice settings: the "Confirmation delay" has a new "Off — run immediately" choice. Voice actions (send, clear draft, delete paragraph, switch room) and auto-send then run at once with no countdown or overlay. "Undo" still works for draft actions.
+
 ## 0.9.257 — 2026-12-03
 
 - Manager voice scroll: "up" / "down" (and "scroll up", "прокрути вниз", "message down", "на одно сообщение вверх") now move exactly one message; a message taller than the window is scrolled through first. Page scroll: "page up" / "page down", "страницу вверх" / "страницу вниз".
