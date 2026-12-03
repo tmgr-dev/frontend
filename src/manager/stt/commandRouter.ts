@@ -1,3 +1,9 @@
+import {
+	BROWSER_ALIASES,
+	EDITOR_ALIASES,
+	type OpenBrowserId,
+	type OpenEditorId,
+} from '../openInApp';
 import { parsePromiseUtterance } from './promiseParser';
 import { normalizeTechTerms } from './techNormalize';
 
@@ -73,6 +79,12 @@ export type VoiceCommand =
 	| { kind: 'number-open'; n: number }
 	| { kind: 'number-reply'; n: number }
 	| { kind: 'number-copy'; n: number }
+	| { kind: 'open-link'; app: OpenBrowserId | null; which: 'last' | 'previous' }
+	| {
+			kind: 'open-path';
+			app: 'finder' | OpenEditorId;
+			scope: 'file' | 'folder' | 'this';
+	  }
 	| { kind: 'dictate'; text: string }
 	| { kind: 'dictate-and-send'; text: string };
 
@@ -1024,6 +1036,79 @@ const numberCommand = (text: string): VoiceCommand | null => {
 	return { kind: 'number-copy', n };
 };
 
+const OPEN_BROWSER_ANY = new Set([
+	'браузере',
+	'браузер',
+	'browser',
+	'the browser',
+]);
+
+const hasAlias = (table: object, key: string): boolean =>
+	Object.prototype.hasOwnProperty.call(table, key);
+
+const browserApp = (
+	word: string | undefined,
+): { app: OpenBrowserId | null } | null => {
+	if (word === undefined) return { app: null };
+	const key = canonical(word);
+	if (OPEN_BROWSER_ANY.has(key)) return { app: null };
+	return hasAlias(BROWSER_ALIASES, key) ? { app: BROWSER_ALIASES[key] } : null;
+};
+
+const appTarget = (word: string): 'finder' | OpenEditorId | null => {
+	const key = canonical(word);
+	return hasAlias(EDITOR_ALIASES, key) ? EDITOR_ALIASES[key] : null;
+};
+
+const thisTarget = (word: string): VoiceCommand | null => {
+	const browser = browserApp(word);
+	if (browser && browser.app !== null) {
+		return { kind: 'open-link', app: browser.app, which: 'last' };
+	}
+	const app = appTarget(word);
+	return app ? { kind: 'open-path', app, scope: 'this' } : null;
+};
+
+const matchOpenInApp = (text: string): VoiceCommand | null => {
+	const link =
+		/^открой\s+(?:(?:пожалуйста|плиз)\s+)?(последнюю|предыдущую)\s+ссылку(?:\s+в\s+(.+))?$/iu.exec(
+			text,
+		) ??
+		/^open\s+(?:please\s+)?(?:the\s+)?(last|previous)\s+link(?:\s+in\s+(.+))?$/iu.exec(
+			text,
+		);
+	if (link) {
+		const browser = browserApp(link[2]);
+		if (!browser) return null;
+		return {
+			kind: 'open-link',
+			app: browser.app,
+			which: /^(последнюю|last)$/iu.test(link[1]) ? 'last' : 'previous',
+		};
+	}
+
+	const self =
+		/^открой\s+(?:(?:пожалуйста|плиз)\s+)?это\s+в\s+(.+)$/iu.exec(text) ??
+		/^open\s+(?:please\s+)?this\s+in\s+(.+)$/iu.exec(text);
+	if (self) return thisTarget(self[1]);
+
+	const path =
+		/^(?:покажи|открой)\s+(?:(?:пожалуйста|плиз)\s+)?(последний\s+файл|папку)\s+в\s+(.+)$/iu.exec(
+			text,
+		) ??
+		/^(?:show|open)\s+(?:please\s+)?(?:the\s+)?(last\s+file|folder)\s+in\s+(.+)$/iu.exec(
+			text,
+		);
+	if (path) {
+		const app = appTarget(path[2]);
+		if (!app) return null;
+		const scope = /^(папку|folder)$/iu.test(path[1]) ? 'folder' : 'file';
+		return { kind: 'open-path', app, scope };
+	}
+
+	return null;
+};
+
 const matchExtendedCommand = (
 	text: string,
 	techNormalize: boolean | undefined,
@@ -1039,6 +1124,9 @@ const matchExtendedCommand = (
 		const numbered = numberCommand(text);
 		if (numbered) return numbered;
 	}
+
+	const openInApp = matchOpenInApp(text);
+	if (openInApp) return openInApp;
 
 	const afterWord =
 		/^(?:после слова|after the word)\s+(?:"([^"]+)"|«([^»]+)»|(\S+))\s+(?:вставь|добавь|insert)\s+(.+)$/iu.exec(

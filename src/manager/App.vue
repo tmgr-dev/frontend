@@ -583,7 +583,13 @@
 <script lang="ts">
 	import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
 	import { defineComponent } from 'vue';
-	import { managerArtifactList, onManagerResync } from './api';
+	import {
+		managerArtifactList,
+		managerOpenExternalUrl,
+		managerOpenPath,
+		managerOpenUrlIn,
+		onManagerResync,
+	} from './api';
 	import { attachFilesToStore } from './clipboard';
 	import ArtifactDialog from './components/ArtifactDialog.vue';
 	import ChatHeader from './components/ChatHeader.vue';
@@ -632,7 +638,15 @@
 	import { copyText, renderBody } from './format';
 	import { loadResetSeen, saveResetSeen, unseenResetAt } from './historyReset';
 	import { sharedWithPhone } from './machineTree';
-	import { loadOpenApps } from './openInApp';
+	import {
+		type OpenInAppApp,
+		type OpenInAppCommand,
+		type OpenMessage,
+		type ResolvedOpenTarget,
+		loadOpenApps,
+		openApps,
+		resolveOpenTarget,
+	} from './openInApp';
 	import { usePairingStore } from './pairingStore';
 	import {
 		composeWidths,
@@ -1333,6 +1347,10 @@
 							)
 							.map((m) => ({ id: m.id, body: m.body_md })),
 					copyToClipboard: (text: string) => copyText(text),
+					resolveOpenTarget: (cmd: OpenInAppCommand) =>
+						this.resolveVoiceOpenTarget(cmd),
+					runOpenTarget: (target, app, scope) =>
+						this.runVoiceOpenTarget(target, app, scope),
 					walk: {
 						listChats: () => {
 							const rows = this.store.rooms.map((r) => {
@@ -1431,6 +1449,57 @@
 						}
 					},
 				});
+			},
+			voiceOpenMessages(): OpenMessage[] {
+				const local = this.activeInfo?.local === true;
+				return this.shownMessages
+					.filter(
+						(m) => m.kind === 'text' && !isOwnerMessage(m) && m.body_md.trim(),
+					)
+					.map((m) => ({ id: m.id, body: m.body_md, roomLocal: local }));
+			},
+			resolveVoiceOpenTarget(cmd: OpenInAppCommand): ResolvedOpenTarget {
+				return resolveOpenTarget(cmd, {
+					messages: this.voiceOpenMessages(),
+					expandedId: this.expandedMessageId,
+					apps: openApps.value,
+				});
+			},
+			async runVoiceOpenTarget(
+				target: Extract<ResolvedOpenTarget, { ok: true }>,
+				app: OpenInAppApp,
+				scope: 'file' | 'folder' | 'this' | null,
+			): Promise<boolean> {
+				try {
+					if (target.kind === 'link') {
+						if (app === null) await managerOpenExternalUrl(target.value);
+						else await managerOpenUrlIn(target.value, app);
+						return true;
+					}
+					const pathScope =
+						scope === 'folder' && !target.value.endsWith('/')
+							? 'parent'
+							: 'item';
+					if (app === 'finder') {
+						await managerOpenPath({
+							path: target.value,
+							action: 'reveal',
+							scope: pathScope,
+						});
+					} else if (app !== null) {
+						await managerOpenPath({
+							path: target.value,
+							action: 'open_in',
+							appId: app,
+							scope: pathScope,
+						});
+					} else {
+						return false;
+					}
+					return true;
+				} catch {
+					return false;
+				}
 			},
 			toggleTalkMode() {
 				void talkMode.toggleHandsFree();

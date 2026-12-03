@@ -1,5 +1,6 @@
 import { reactive } from 'vue';
 import { managerOpenApps } from './api';
+import type { VoiceCommand } from './stt/commandRouter';
 
 export interface OpenAppEntry {
 	id: string;
@@ -58,6 +59,7 @@ export const BROWSER_ALIASES: Readonly<Record<string, OpenBrowserId>> = {
 	сафари: 'safari',
 	safari: 'safari',
 	файрфокс: 'firefox',
+	файрфоксе: 'firefox',
 	firefox: 'firefox',
 	арк: 'arc',
 	arc: 'arc',
@@ -83,10 +85,14 @@ export const EDITOR_ALIASES: Readonly<Record<string, OpenEditorId | 'finder'>> =
 		'visual studio code': 'vscode',
 		код: 'vscode',
 		курсор: 'cursor',
+		курсоре: 'cursor',
 		cursor: 'cursor',
 		зед: 'zed',
 		zed: 'zed',
 		файндер: 'finder',
+		файндере: 'finder',
+		финдер: 'finder',
+		финдере: 'finder',
 		finder: 'finder',
 	};
 
@@ -296,4 +302,73 @@ export const handleOpenInContextMenu = (
 	event.stopPropagation();
 	showOpenInMenu(link, { kind: 'link', value: href });
 	return true;
+};
+
+export type OpenInAppCommand = Extract<
+	VoiceCommand,
+	{ kind: 'open-link' | 'open-path' }
+>;
+
+export type OpenInAppApp = OpenBrowserId | OpenEditorId | 'finder' | null;
+
+export type ResolvedOpenTarget =
+	| { ok: true; kind: 'link' | 'path'; value: string; label: string }
+	| { ok: false; error: string };
+
+export interface OpenTargetInput {
+	messages: OpenMessage[];
+	expandedId: string | null;
+	apps: OpenApps | null;
+}
+
+const resolveLink = (
+	cmd: Extract<OpenInAppCommand, { kind: 'open-link' }>,
+	input: OpenTargetInput,
+): ResolvedOpenTarget => {
+	const apps = input.apps;
+	const last = findLastLink(input.messages);
+	const hit =
+		cmd.which === 'previous' && last
+			? findLastLink(input.messages.filter((m) => m.id !== last.messageId))
+			: last;
+	if (!hit) return { ok: false, error: 'no-link' };
+	if (cmd.app !== null && !apps?.browsers.some((b) => b.id === cmd.app)) {
+		return { ok: false, error: `app-not-found:${cmd.app}` };
+	}
+	return {
+		ok: true,
+		kind: 'link',
+		value: hit.url,
+		label: new URL(hit.url).host,
+	};
+};
+
+const resolvePath = (
+	cmd: Extract<OpenInAppCommand, { kind: 'open-path' }>,
+	input: OpenTargetInput,
+): ResolvedOpenTarget => {
+	const expanded = input.expandedId
+		? input.messages.filter((m) => m.id === input.expandedId)
+		: [];
+	const hit =
+		(cmd.scope === 'this' ? findLastPath(expanded) : null) ??
+		findLastPath(input.messages);
+	if (!hit) return { ok: false, error: 'no-path' };
+	if (!hit.roomLocal) return { ok: false, error: 'remote-path' };
+	const installed =
+		cmd.app === 'finder'
+			? input.apps?.finder === true
+			: (input.apps?.editors.some((e) => e.id === cmd.app) ?? false);
+	if (!installed) return { ok: false, error: `app-not-found:${cmd.app}` };
+	return { ok: true, kind: 'path', value: hit.value, label: hit.value };
+};
+
+export const resolveOpenTarget = (
+	cmd: OpenInAppCommand,
+	input: OpenTargetInput,
+): ResolvedOpenTarget => {
+	if (!input.apps?.supported) return { ok: false, error: 'open-unavailable' };
+	return cmd.kind === 'open-link'
+		? resolveLink(cmd, input)
+		: resolvePath(cmd, input);
 };

@@ -445,6 +445,9 @@
 					'create-routine': this.$t('manager.talkV4.pendingCreateRoutine', {
 						target: this.pendingActionTarget,
 					}),
+					'open-in-app': this.$t('manager.talkV4.pendingOpenInApp', {
+						target: this.pendingActionTarget,
+					}),
 				};
 				const label =
 					actionMap[this.pendingActionKind ?? ''] ??
@@ -504,6 +507,26 @@
 				}
 				if (this.error === 'copy-failed') {
 					return this.$t('manager.talkV4.copyFailed');
+				}
+				if (this.error === 'no-link') {
+					return this.$t('manager.talkV4.noLink');
+				}
+				if (this.error === 'no-path') {
+					return this.$t('manager.talkV4.noPath');
+				}
+				if (this.error === 'remote-path') {
+					return this.$t('manager.talkV4.remotePath');
+				}
+				if (this.error === 'open-unavailable') {
+					return this.$t('manager.talkV4.openUnavailable');
+				}
+				if (this.error.startsWith('app-not-found:')) {
+					return this.$t('manager.talkV4.appNotFound', {
+						app: this.error.slice('app-not-found:'.length),
+					});
+				}
+				if (this.error === 'open-failed') {
+					return this.$t('manager.talkV4.openFailed');
 				}
 				return this.error;
 			},

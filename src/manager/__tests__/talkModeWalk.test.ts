@@ -356,6 +356,19 @@ describe('talkMode walk mode', () => {
 		expect(env.setDraft).not.toHaveBeenCalled();
 	});
 
+	it('walk mode never schedules or runs open-in-app commands', async () => {
+		mockPlan.mockResolvedValue(JSON.stringify({ action: 'list_chats' }));
+		const env = await setup();
+		const resolveOpenTarget = jest.fn();
+		const runOpenTarget = jest.fn(async () => true);
+		Object.assign(env.host, { resolveOpenTarget, runOpenTarget });
+		await say('открой последнюю ссылку в хроме');
+		await say('покажи последний файл в Finder');
+		expect(resolveOpenTarget).not.toHaveBeenCalled();
+		expect(runOpenTarget).not.toHaveBeenCalled();
+		expect(talkMode.state.pendingActionKind).toBeNull();
+	});
+
 	it('drops unfocused speech when walk is off', async () => {
 		const env = makeHost();
 		talkMode.bindHost(env.host);

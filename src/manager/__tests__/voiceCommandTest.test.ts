@@ -121,6 +121,16 @@ describe('VoiceCommandTest', () => {
 		m.unmount();
 	});
 
+	it('shows the open-in-app arguments', async () => {
+		const m = mountDom();
+		const res = await submit(m.el, 'open the folder in VS Code');
+		expect(res?.querySelector('.vct-kind')?.textContent).toBe('open-path');
+		expect(res?.querySelector('.vct-args')?.textContent).toBe(
+			'{"app":"vscode","scope":"folder"}',
+		);
+		m.unmount();
+	});
+
 	it('reports no match for plain dictation', async () => {
 		const m = mountDom();
 		const res = await submit(m.el, 'the weather is nice today');

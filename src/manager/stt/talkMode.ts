@@ -1,6 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { reactive, watch } from 'vue';
+import type {
+	OpenInAppApp,
+	OpenInAppCommand,
+	ResolvedOpenTarget,
+} from '../openInApp';
 import { prepareSpeech } from '../tts/prepareText';
 import { speaker } from '../tts/speaker';
 import {
@@ -149,6 +154,12 @@ export interface TalkActionHost {
 	stopAgent: (roomKey: string) => void;
 	getCopyCandidates?: () => CopyCandidate[];
 	copyToClipboard?: (text: string) => boolean | Promise<boolean>;
+	resolveOpenTarget?: (cmd: OpenInAppCommand) => ResolvedOpenTarget;
+	runOpenTarget?: (
+		target: Extract<ResolvedOpenTarget, { ok: true }>,
+		app: OpenInAppApp,
+		scope: 'file' | 'folder' | 'this' | null,
+	) => Promise<boolean>;
 	replyToFragment?: (query: string) => boolean;
 	createRoutine?: (input: {
 		title: string;
@@ -192,6 +203,7 @@ export type PendingActionKind =
 	| 'delete-last-paragraph'
 	| 'switch-room'
 	| 'open-artifacts'
+	| 'open-in-app'
 	| 'create-routine';
 
 export const defaultSttSettings = (): SttSettings => ({
@@ -1233,6 +1245,26 @@ const createTalkModeController = () => {
 					state.error = `reply-not-found:${cmd.query}`;
 				}
 				break;
+			case 'open-link':
+			case 'open-path': {
+				cancelAutoSend();
+				const resolved = host.resolveOpenTarget?.(cmd) ?? {
+					ok: false as const,
+					error: 'open-unavailable',
+				};
+				if (!resolved.ok) {
+					state.error = resolved.error;
+					break;
+				}
+				const scope = cmd.kind === 'open-path' ? cmd.scope : null;
+				schedulePendingAction('open-in-app', resolved.label, async () => {
+					const ok =
+						(await host?.runOpenTarget?.(resolved, cmd.app, scope)) ?? false;
+					if (!ok) state.error = 'open-failed';
+				});
+				state.lastAction = cmd.kind;
+				break;
+			}
 			case 'copy-message':
 			case 'copy-code': {
 				cancelAutoSend();
