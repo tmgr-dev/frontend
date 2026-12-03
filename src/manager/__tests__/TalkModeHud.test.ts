@@ -494,4 +494,36 @@ describe('TalkModeHud.vue', () => {
 			el.remove();
 		});
 	});
+
+	it('shows the last LLM call status', async () => {
+		const label = async (llmStatus: unknown): Promise<string> => {
+			const el = document.createElement('div');
+			document.body.appendChild(el);
+			const app = createApp({
+				render: () =>
+					h(load('TalkModeHud'), {
+						active: true,
+						badge: 'dictation',
+						bars: [0],
+						llmStatus,
+					}),
+			}).use(i18n);
+			app.mount(el);
+			await nextTick();
+			const text = el.querySelector('.talk-llm')?.textContent?.trim() ?? '';
+			app.unmount();
+			el.remove();
+			return text;
+		};
+		expect(await label({ kind: 'polish', outcome: 'ok', ms: 850.4 })).toBe(
+			'✨ LLM 850 ms',
+		);
+		expect(await label({ kind: 'polish', outcome: 'timeout', ms: 3000 })).toBe(
+			'LLM timeout',
+		);
+		expect(await label({ kind: 'resolve', outcome: 'error', ms: 12 })).toBe(
+			'LLM error',
+		);
+		expect(await label(null)).toBe('');
+	});
 });

@@ -9,8 +9,11 @@ import { createApp, h, nextTick, type Component } from 'vue';
 import { createI18n } from 'vue-i18n';
 import manager from '../../locales/en/manager.json';
 import { sttSettings } from '../stt/talkMode';
+import { resetLlmWarmupForTest } from '../stt/voiceLlm';
 
 jest.mock('@tauri-apps/api/core', () => ({ invoke: jest.fn() }));
+const mockedInvoke = jest.requireMock('@tauri-apps/api/core')
+	.invoke as jest.Mock;
 jest.mock('@tauri-apps/api/event', () => ({ listen: jest.fn() }));
 
 const dir = join(__dirname, '..', 'components');
@@ -188,6 +191,70 @@ describe('VoiceCommandTest', () => {
 		await submit(m.el, 'hello there');
 		expect(m.el.querySelector('.vct-llm')).toBeNull();
 		m.unmount();
+	});
+
+	const flush = async () => {
+		for (let i = 0; i < 6; i += 1) await Promise.resolve();
+		await nextTick();
+	};
+
+	it('calls the real LLM tier and shows the resolved command, raw output and latency', async () => {
+		resetLlmWarmupForTest();
+		sttSettings.settings.llm.enabled = true;
+		sttSettings.settings.llm.resolveCommands = true;
+		sttSettings.settings.llm.baseUrl = 'http://127.0.0.1:1/v1';
+		mockedInvoke.mockResolvedValue('{"kind":"scroll-down"}');
+		const m = mountDom();
+		await submit(m.el, 'go lower please');
+		await flush();
+		expect(m.el.querySelector('.vct-llm-command')?.textContent).toBe(
+			'scroll-down',
+		);
+		expect(m.el.querySelector('.vct-llm-raw')?.textContent).toBe(
+			'{"kind":"scroll-down"}',
+		);
+		expect(m.el.querySelector('.vct-llm-latency')?.textContent).toMatch(
+			/\d+ ms/,
+		);
+		expect(m.el.querySelector('.vct-llm-norooms')).not.toBeNull();
+		m.unmount();
+		sttSettings.settings.llm.baseUrl = '';
+	});
+
+	it('shows an LLM error', async () => {
+		resetLlmWarmupForTest();
+		sttSettings.settings.llm.enabled = true;
+		sttSettings.settings.llm.resolveCommands = true;
+		sttSettings.settings.llm.baseUrl = 'http://127.0.0.1:1/v1';
+		mockedInvoke.mockRejectedValue(new Error('500 Internal Server Error'));
+		const m = mountDom();
+		await submit(m.el, 'go lower please');
+		await flush();
+		expect(m.el.querySelector('.vct-llm-fail')?.textContent).toContain(
+			'500 Internal Server Error',
+		);
+		m.unmount();
+		sttSettings.settings.llm.baseUrl = '';
+	});
+
+	it('tests polish and shows the polished text', async () => {
+		resetLlmWarmupForTest();
+		sttSettings.settings.llm.enabled = true;
+		sttSettings.settings.llm.polishDictation = false;
+		sttSettings.settings.llm.baseUrl = 'http://127.0.0.1:1/v1';
+		mockedInvoke.mockResolvedValue('Hello, world.');
+		const m = mountDom();
+		const input = m.el.querySelector<HTMLInputElement>('.vct-input')!;
+		input.value = 'hello world';
+		input.dispatchEvent(new Event('input'));
+		m.el.querySelector<HTMLButtonElement>('.vct-polish-btn')!.click();
+		await flush();
+		expect(m.el.querySelector('.vct-polished')?.textContent).toBe(
+			'Hello, world.',
+		);
+		m.unmount();
+		sttSettings.settings.llm.baseUrl = '';
+		sttSettings.settings.llm.polishDictation = true;
 	});
 
 	it('shows nothing for an empty phrase', async () => {

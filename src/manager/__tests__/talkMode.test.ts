@@ -428,7 +428,7 @@ describe('talkMode state machine & audio helpers', () => {
 			model: 'qwen2.5:7b',
 			allowRemote: false,
 			resolveCommands: true,
-			polishDictation: true,
+			polishDictation: false,
 		};
 
 		const env = makeHost();

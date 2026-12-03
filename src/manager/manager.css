@@ -4603,6 +4603,19 @@ html.dark .manager .talk-overlay {
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+.manager .talk-llm {
+	flex: none;
+	padding: 2px 8px;
+	border-radius: var(--r-sm);
+	background: var(--raised);
+	border: 1px solid var(--line-strong);
+	font-size: 11px;
+	white-space: nowrap;
+}
+.manager .talk-llm.is-timeout,
+.manager .talk-llm.is-error {
+	color: var(--warn, #d97706);
+}
 .manager .talk-notice {
 	padding: 6px 10px;
 	border-radius: var(--r-sm);

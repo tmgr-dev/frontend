@@ -29,6 +29,94 @@ export type LlmChatTransport = (
 
 const RESOLVE_TIMEOUT_MS = 2500;
 const POLISH_TIMEOUT_MS = 3000;
+const COLD_TIMEOUT_MS = 10_000;
+const COLD_CALLS = 2;
+
+export type LlmOutcome = 'ok' | 'timeout' | 'error';
+export type LlmCallKind = 'resolve' | 'polish';
+
+export interface LlmCallStatus {
+	kind: LlmCallKind;
+	outcome: LlmOutcome;
+	ms: number;
+}
+
+interface TimedCall {
+	outcome: LlmOutcome;
+	ms: number;
+	raw: string;
+	error?: string;
+}
+
+export interface ResolveResult {
+	command: VoiceCommand | null;
+	raw: string;
+	outcome: LlmOutcome | 'skipped';
+	ms: number;
+	error?: string;
+}
+
+export interface PolishResult {
+	text: string;
+	raw: string;
+	outcome: LlmOutcome | 'skipped';
+	ms: number;
+	error?: string;
+}
+
+let coldCallsLeft = COLD_CALLS;
+
+const TIMEOUT_PATTERN = /time(d)?[\s-]?out/i;
+
+const timedCall = async (
+	transport: LlmChatTransport,
+	systemPrompt: string,
+	userPrompt: string,
+	baseTimeoutMs: number,
+): Promise<TimedCall> => {
+	const timeoutMs =
+		coldCallsLeft > 0
+			? Math.max(baseTimeoutMs, COLD_TIMEOUT_MS)
+			: baseTimeoutMs;
+	const started = Date.now();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		const raw = await Promise.race([
+			transport(systemPrompt, userPrompt, timeoutMs),
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new Error('timeout')), timeoutMs + 100);
+			}),
+		]);
+		coldCallsLeft = 0;
+		return {
+			outcome: 'ok',
+			ms: Date.now() - started,
+			raw: typeof raw === 'string' ? raw : '',
+		};
+	} catch (e) {
+		coldCallsLeft = Math.max(0, coldCallsLeft - 1);
+		const error = e instanceof Error ? e.message : String(e);
+		return {
+			outcome: TIMEOUT_PATTERN.test(error) ? 'timeout' : 'error',
+			ms: Date.now() - started,
+			raw: '',
+			error,
+		};
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+};
+
+export const warmUpLlm = async (
+	transport: LlmChatTransport = defaultLlmChatTransport,
+): Promise<void> => {
+	if (coldCallsLeft <= 0) return;
+	await timedCall(transport, 'Reply with OK.', 'OK', COLD_TIMEOUT_MS);
+};
+
+export const resetLlmWarmupForTest = (): void => {
+	coldCallsLeft = COLD_CALLS;
+};
 
 export const defaultLlmChatTransport: LlmChatTransport = async (
 	systemPrompt,
@@ -74,21 +162,54 @@ const SIMPLE_KINDS = new Set([
 	'sleep',
 ]);
 
-export const resolveAmbiguousCommand = async (
+const llmConfigured = (llm: VoiceLlmSettings): boolean =>
+	llm.enabled && Boolean(llm.baseUrl.trim() || llm.builtinModel);
+
+const skippedResolve = (): ResolveResult => ({
+	command: null,
+	raw: '',
+	outcome: 'skipped',
+	ms: 0,
+});
+
+const parseResolved = (
+	raw: string,
+	rooms: RoomMatchCandidate[],
+): VoiceCommand | null => {
+	let parsed: { kind?: unknown; roomKey?: unknown };
+	try {
+		parsed = JSON.parse(stripJsonFences(raw));
+	} catch {
+		return null;
+	}
+	if (!parsed || typeof parsed.kind !== 'string') return null;
+	if (parsed.kind === 'dictate') return null;
+	if (parsed.kind === 'switch-room' && typeof parsed.roomKey === 'string') {
+		const match = rooms.find((r) => r.key === parsed.roomKey);
+		if (match) {
+			return {
+				kind: 'switch-room',
+				roomKey: match.key,
+				roomTitle: match.title,
+			};
+		}
+		return null;
+	}
+	if (SIMPLE_KINDS.has(parsed.kind)) {
+		return { kind: parsed.kind } as VoiceCommand;
+	}
+	return null;
+};
+
+export const resolveAmbiguousCommandDetailed = async (
 	utterance: string,
 	rooms: RoomMatchCandidate[],
 	llm: VoiceLlmSettings,
 	transport: LlmChatTransport = defaultLlmChatTransport,
-): Promise<VoiceCommand | null> => {
-	if (
-		!llm.enabled ||
-		!llm.resolveCommands ||
-		!(llm.baseUrl.trim() || llm.builtinModel)
-	) {
-		return null;
-	}
+): Promise<ResolveResult> => {
+	if (!llm.resolveCommands || !llmConfigured(llm)) return skippedResolve();
 	const trimmed = utterance.trim();
-	if (!trimmed) return null;
+	if (!trimmed) return skippedResolve();
 
 	const roomList = rooms
 		.slice(0, 30)
@@ -108,75 +229,83 @@ export const resolveAmbiguousCommand = async (
 		roomList || '(none)'
 	}`;
 
-	try {
-		const raw = await Promise.race([
-			transport(systemPrompt, userPrompt, RESOLVE_TIMEOUT_MS),
-			new Promise<never>((_, reject) =>
-				setTimeout(
-					() => reject(new Error('timeout')),
-					RESOLVE_TIMEOUT_MS + 100,
-				),
-			),
-		]);
-		const parsed = JSON.parse(stripJsonFences(raw)) as {
-			kind?: unknown;
-			roomKey?: unknown;
+	const call = await timedCall(
+		transport,
+		systemPrompt,
+		userPrompt,
+		RESOLVE_TIMEOUT_MS,
+	);
+	if (call.outcome !== 'ok') {
+		return {
+			command: null,
+			raw: '',
+			outcome: call.outcome,
+			ms: call.ms,
+			error: call.error,
 		};
-		if (!parsed || typeof parsed.kind !== 'string') return null;
-		if (parsed.kind === 'dictate') return null;
-		if (parsed.kind === 'switch-room' && typeof parsed.roomKey === 'string') {
-			const match = rooms.find((r) => r.key === parsed.roomKey);
-			if (match) {
-				return {
-					kind: 'switch-room',
-					roomKey: match.key,
-					roomTitle: match.title,
-				};
-			}
-			return null;
-		}
-		if (SIMPLE_KINDS.has(parsed.kind)) {
-			return { kind: parsed.kind } as VoiceCommand;
-		}
-		return null;
-	} catch {
-		return null;
 	}
+	return {
+		command: parseResolved(call.raw, rooms),
+		raw: call.raw,
+		outcome: 'ok',
+		ms: call.ms,
+	};
 };
 
-export const polishDictatedText = async (
+export const resolveAmbiguousCommand = async (
+	utterance: string,
+	rooms: RoomMatchCandidate[],
+	llm: VoiceLlmSettings,
+	transport: LlmChatTransport = defaultLlmChatTransport,
+): Promise<VoiceCommand | null> =>
+	(await resolveAmbiguousCommandDetailed(utterance, rooms, llm, transport))
+		.command;
+
+export const polishDictatedTextDetailed = async (
 	text: string,
 	llm: VoiceLlmSettings,
 	transport: LlmChatTransport = defaultLlmChatTransport,
-): Promise<string> => {
-	if (
-		!llm.enabled ||
-		!llm.polishDictation ||
-		!(llm.baseUrl.trim() || llm.builtinModel)
-	) {
-		return text;
-	}
+): Promise<PolishResult> => {
+	const skipped: PolishResult = { text, raw: '', outcome: 'skipped', ms: 0 };
+	if (!llm.polishDictation || !llmConfigured(llm)) return skipped;
 	const trimmed = text.trim();
-	if (!trimmed) return text;
+	if (!trimmed) return skipped;
 
 	const systemPrompt =
 		'Polish the dictated text: fix punctuation, capitalization, Whisper transcription typos, and filler words. ' +
 		'Strictly preserve all technical terms, identifiers, commands, URLs, and original meaning. ' +
 		'Reply ONLY with the polished text, no quotes or explanations.';
 
-	try {
-		const raw = await Promise.race([
-			transport(systemPrompt, trimmed, POLISH_TIMEOUT_MS),
-			new Promise<never>((_, reject) =>
-				setTimeout(() => reject(new Error('timeout')), POLISH_TIMEOUT_MS + 100),
-			),
-		]);
-		const polished = raw.trim();
-		return polished || text;
-	} catch {
-		return text;
+	const call = await timedCall(
+		transport,
+		systemPrompt,
+		trimmed,
+		POLISH_TIMEOUT_MS,
+	);
+	if (call.outcome !== 'ok') {
+		return {
+			text,
+			raw: '',
+			outcome: call.outcome,
+			ms: call.ms,
+			error: call.error,
+		};
 	}
+	const polished = call.raw.trim();
+	return {
+		text: polished || text,
+		raw: call.raw,
+		outcome: 'ok',
+		ms: call.ms,
+	};
 };
+
+export const polishDictatedText = async (
+	text: string,
+	llm: VoiceLlmSettings,
+	transport: LlmChatTransport = defaultLlmChatTransport,
+): Promise<string> =>
+	(await polishDictatedTextDetailed(text, llm, transport)).text;
 
 const PLAN_TIMEOUT_MS = 6000;
 
@@ -192,7 +321,9 @@ const localNow = (): string => {
 	const d = new Date();
 	const p = (n: number): string => String(n).padStart(2, '0');
 	const day = d.toLocaleDateString('en-US', { weekday: 'long' });
-	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())} ${day}`;
+	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(
+		d.getHours(),
+	)}:${p(d.getMinutes())} ${day}`;
 };
 
 export const planWalkAction = async (
@@ -222,7 +353,9 @@ export const planWalkAction = async (
 	const userPrompt =
 		`Utterance: ${JSON.stringify(utterance.trim())}\n` +
 		(previousSummary
-			? `Previous plan the speaker is correcting: ${JSON.stringify(previousSummary)}\n`
+			? `Previous plan the speaker is correcting: ${JSON.stringify(
+					previousSummary,
+				)}\n`
 			: '') +
 		`Now: ${localNow()}\nRooms:\n${roomList || '(none)'}`;
 	return withTimeout(transport(systemPrompt, userPrompt, PLAN_TIMEOUT_MS));

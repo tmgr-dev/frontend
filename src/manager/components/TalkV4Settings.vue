@@ -81,6 +81,9 @@
 				<option :value="0">
 					{{ $t('manager.talkV4.confirmDelayDefault') }}
 				</option>
+				<option :value="delayOff">
+					{{ $t('manager.talkV4.confirmDelayOff') }}
+				</option>
 				<option v-for="ms in delayPresets" :key="ms" :value="ms">
 					{{ $t('manager.talkV4.confirmDelaySeconds', { seconds: ms / 1000 }) }}
 				</option>
@@ -104,6 +107,7 @@
 <script lang="ts">
 	import { defineComponent } from 'vue';
 	import {
+		CONFIRM_DELAY_OFF,
 		CONFIRM_DELAY_PRESETS_MS,
 		talkV4,
 		type TalkV4Settings,
@@ -143,6 +147,7 @@
 				onWalkIdle,
 				onConfirmDelay,
 				delayPresets: CONFIRM_DELAY_PRESETS_MS,
+				delayOff: CONFIRM_DELAY_OFF,
 			};
 		},
 	});
