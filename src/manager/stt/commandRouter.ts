@@ -1244,6 +1244,9 @@ const REPLACE_PATTERNS: RegExp[] = [
 	/^replace\s+(.+?)\s+with\s+(.+)$/iu,
 ];
 
+const OPEN_ARTIFACTS_RE =
+	/^(?:открой|покажи|open|show)(?:\s+(?:мне|me))?(?:\s+(?:вкладку|the|tab))?\s+(?:артефакты?|artifacts?)(?:\s+(?:пожалуйста|please))?$/;
+
 const SWITCH_PATTERNS: RegExp[] = [
 	/^(?:открой|покажи|переключи\s+на|переключись\s+на|переключи|перейди\s+к|перейди\s+в|перейди\s+на|перейди|зайди\s+в|зайди\s+на|давай\s+в|к\s+чату)\s+(?:(?:пожалуйста|плиз)\s+)?(?:(?:чат|чату|комнату|сессию)\s+)?(?:(?:с|в|на|к)\s+)?(.+)$/iu,
 	/^(?:open|switch\s+to|switch|go\s+to)\s+(?:please\s+)?(?:(?:chat|room|session)\s+)?(?:(?:with|on|in)\s+)?(.+)$/iu,
@@ -1449,6 +1452,8 @@ export const routeVoiceInput = (
 		};
 	}
 
+	if (OPEN_ARTIFACTS_RE.test(norm)) return { kind: 'open-artifacts' };
+
 	for (const re of SWITCH_PATTERNS) {
 		const m = re.exec(cleaned);
 		if (!m) continue;
@@ -1461,6 +1466,7 @@ export const routeVoiceInput = (
 				roomTitle: matched.room.title,
 			};
 		}
+		if (/артефакт|artifact/i.test(roomQuery)) continue;
 		return {
 			kind: 'room-not-found',
 			query: roomQuery,

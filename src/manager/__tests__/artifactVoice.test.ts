@@ -18,6 +18,9 @@ describe('artifact voice phrases', () => {
 		'артефакты',
 		'открой артефакт',
 		'open artifacts',
+		'покажи артефакты пожалуйста',
+		'открой вкладку артефакты',
+		'open the artifacts',
 	])('opens the tab for the standalone command "%s"', (text) => {
 		expect(routeVoiceInput(text, { rooms: [] })).toEqual({
 			kind: 'open-artifacts',
@@ -29,6 +32,7 @@ describe('artifact voice phrases', () => {
 		'обнови артефакт',
 		'положи это в артефакт',
 		'запиши в артефакт что мы решили',
+		'покажи артефакт с планом',
 	])('dictates the sentence to the agent "%s"', async (text) => {
 		const routed = routeVoiceInput(text, { rooms: [] });
 		expect(routed).toEqual({ kind: 'dictate', text });

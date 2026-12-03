@@ -2,7 +2,8 @@ use crate::out::Output;
 use clap::{Args, Subcommand, ValueEnum};
 use std::fs;
 use std::io::{self, IsTerminal, Read};
-use std::path::PathBuf;
+use std::os::fd::AsFd;
+use std::path::{Path, PathBuf};
 use tmgr_core::error::{Error, Result};
 use tmgr_ipc::artifacts::{
     limits, ArtifactAuthor, ArtifactDocument, ArtifactListParams, ArtifactListResult,
@@ -248,7 +249,7 @@ fn run_with_env(
         }
         ArtifactCommand::Write(args) => {
             let author = resolve_author(args.author, in_session, via_artifact_sock)?;
-            let content = read_content(args.file.as_ref())?;
+            let content = read_content(args.file.as_ref(), via_artifact_sock)?;
             let resp = runner
                 .call(
                     method::ARTIFACT_WRITE,
@@ -369,9 +370,41 @@ fn resolve_room(
     ))
 }
 
-fn read_content(file: Option<&PathBuf>) -> Result<String> {
+fn confined_to_session_dirs(path: &Path) -> bool {
+    let Ok(real) = fs::canonicalize(path) else {
+        return false;
+    };
+    let roots = [
+        std::env::current_dir().ok(),
+        std::env::var_os("HOME").map(PathBuf::from),
+        Some(std::env::temp_dir()),
+    ];
+    roots
+        .into_iter()
+        .flatten()
+        .filter_map(|r| fs::canonicalize(r).ok())
+        .any(|r| real.starts_with(r))
+}
+
+fn read_content(file: Option<&PathBuf>, in_sandbox_session: bool) -> Result<String> {
     let max = limits::MAX_CONTENT_BYTES as u64;
     let mut bytes = Vec::new();
+    if in_sandbox_session {
+        let allowed = match file {
+            Some(path) => confined_to_session_dirs(path),
+            None => !io::stdin()
+                .as_fd()
+                .try_clone_to_owned()
+                .ok()
+                .and_then(|fd| fs::File::from(fd).metadata().ok())
+                .is_some_and(|m| m.is_file()),
+        };
+        if !allowed {
+            return Err(Error::usage(
+                "inside a managed session --file must be under the working folder, $HOME or the temp dir, and stdin must be a pipe",
+            ));
+        }
+    }
     if let Some(path) = file {
         let f = fs::File::open(path)
             .map_err(|e| Error::usage(format!("cannot read {}: {e}", path.display())))?;
@@ -516,5 +549,18 @@ mod tests {
         .unwrap();
         assert_eq!(out.human, "No artifacts in this room.");
         srv.join().unwrap();
+    }
+
+    #[test]
+    fn session_file_reads_are_confined_to_cwd_home_and_temp() {
+        let dir = std::env::temp_dir().join(format!("tm1224-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let ok = dir.join("plan.md");
+        fs::write(&ok, "x").unwrap();
+        assert!(confined_to_session_dirs(&ok));
+        assert!(!confined_to_session_dirs(Path::new("/etc/hosts")));
+        assert!(!confined_to_session_dirs(&dir.join("missing.md")));
+        let _ = fs::remove_file(&ok);
+        let _ = fs::remove_dir(&dir);
     }
 }

@@ -122,12 +122,18 @@ pub fn run(command: &OutboxCommand) -> Result<Output, Error> {
                 .unwrap_or_else(|| now_ms() + args.hours.max(1) * 3_600_000);
             let item = store.snooze(&args.id, until).map_err(Error::usage)?;
             notify_desktop(store.dir());
-            Ok(Output::new(&item, format!("Snoozed {} until {}.", item.id, until)))
+            Ok(Output::new(
+                &item,
+                format!("Snoozed {} until {}.", item.id, until),
+            ))
         }
         OutboxCommand::Restore(args) => {
             let item = store.restore(&args.id).map_err(Error::usage)?;
             notify_desktop(store.dir());
-            Ok(Output::new(&item, format!("Restored {} to pending.", item.id)))
+            Ok(Output::new(
+                &item,
+                format!("Restored {} to pending.", item.id),
+            ))
         }
     }
 }
@@ -201,7 +207,12 @@ fn run_add(store: &OutboxStore, args: &AddArgs) -> Result<Output, Error> {
     let human = if args.json {
         serde_json::to_string_pretty(&item).map_err(|e| Error::internal(e.to_string()))?
     } else {
-        format!("Added {} ({} · {})", item.id, item.channel.display_name(), item.who)
+        format!(
+            "Added {} ({} · {})",
+            item.id,
+            item.channel.display_name(),
+            item.who
+        )
     };
     Ok(Output::new(&item, human))
 }
@@ -211,11 +222,14 @@ fn run_list(store: &OutboxStore, args: &ListArgs) -> Result<Output, Error> {
     if woken {
         notify_desktop(store.dir());
     }
-    let filter_state = args.state.as_deref().map(|s| match s.to_ascii_lowercase().as_str() {
-        "done" | "sent" => OutboxState::Done,
-        "snoozed" => OutboxState::Snoozed,
-        _ => OutboxState::Pending,
-    });
+    let filter_state = args
+        .state
+        .as_deref()
+        .map(|s| match s.to_ascii_lowercase().as_str() {
+            "done" | "sent" => OutboxState::Done,
+            "snoozed" => OutboxState::Snoozed,
+            _ => OutboxState::Pending,
+        });
     let filtered: Vec<_> = items
         .into_iter()
         .filter(|item| filter_state.is_none_or(|st| item.state == st))
@@ -234,8 +248,16 @@ fn run_list(store: &OutboxStore, args: &ListArgs) -> Result<Output, Error> {
                     OutboxState::Done => "done",
                 };
                 let who = sanitize_terminal(&item.who);
-                let preview = sanitize_terminal(&item.draft_text.chars().take(72).collect::<String>());
-                format!("{} [{}] {} · {} — {}", item.id, state, item.channel.display_name(), who, preview)
+                let preview =
+                    sanitize_terminal(&item.draft_text.chars().take(72).collect::<String>());
+                format!(
+                    "{} [{}] {} · {} — {}",
+                    item.id,
+                    state,
+                    item.channel.display_name(),
+                    who,
+                    preview
+                )
             })
             .collect::<Vec<_>>()
             .join("\n")
