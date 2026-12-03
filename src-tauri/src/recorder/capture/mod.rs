@@ -1,4 +1,22 @@
+#![allow(dead_code)] // the consumer is wired in separately
+
 use std::sync::Arc;
+
+#[cfg(any(target_os = "macos", test))]
+mod clock;
+#[cfg(any(target_os = "macos", test))]
+mod meter;
+#[cfg(any(target_os = "macos", test))]
+mod mix;
+#[cfg(any(target_os = "macos", test))]
+mod pipeline;
+#[cfg(any(target_os = "macos", test))]
+mod resample;
+#[cfg(any(target_os = "macos", test))]
+mod ring;
+
+#[cfg(target_os = "macos")]
+mod mac;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Channel {
@@ -35,10 +53,24 @@ pub trait CaptureSession: Send {
   fn stop(self: Box<Self>);
 }
 
+#[cfg(target_os = "macos")]
+pub fn system_audio_supported() -> bool {
+  mac::system_audio_supported()
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn system_audio_supported() -> bool {
   false
 }
 
+#[cfg(target_os = "macos")]
+pub fn start(sink: ChunkSink) -> Result<Box<dyn CaptureSession>, CaptureError> {
+  mac::start(sink)
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn start(_sink: ChunkSink) -> Result<Box<dyn CaptureSession>, CaptureError> {
-  Err(CaptureError::Unsupported("meeting recording is not available on this platform".to_owned()))
+  Err(CaptureError::Unsupported(
+    "meeting recording is not available on this platform".to_owned(),
+  ))
 }
