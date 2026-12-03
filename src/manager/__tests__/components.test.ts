@@ -1083,7 +1083,7 @@ describe('MessageBubble copy buttons', () => {
 	});
 
 	it.each(['owner', 'manager'] as const)(
-		'opens clicked external links in %s messages via manager_open_external_url and prevents navigation',
+		'opens clicked links in %s messages (app links in-app, others external) and prevents navigation',
 		async (kind) => {
 			const { invoke } = jest.requireMock('@tauri-apps/api/core') as {
 				invoke: jest.Mock;
@@ -1113,7 +1113,10 @@ describe('MessageBubble copy buttons', () => {
 			expect(invoke).toHaveBeenCalledWith('manager_open_external_url', {
 				url: 'http://localhost:3000/x',
 			});
-			expect(invoke).toHaveBeenCalledWith('manager_open_external_url', {
+			expect(invoke).toHaveBeenCalledWith('manager_open_app_link', {
+				url: 'https://tmgr.dev/tmgrdev/tasks/11541',
+			});
+			expect(invoke).not.toHaveBeenCalledWith('manager_open_external_url', {
 				url: 'https://tmgr.dev/tmgrdev/tasks/11541',
 			});
 			expect(invoke).toHaveBeenCalledWith('manager_open_external_url', {

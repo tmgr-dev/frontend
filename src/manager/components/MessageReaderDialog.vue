@@ -54,7 +54,6 @@
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
-	import { managerOpenExternalUrl } from '../api';
 	import {
 		addCopyButtons,
 		addLinkCopyButtons,
@@ -70,6 +69,7 @@
 		openApps,
 		type OpenInScope,
 	} from '../openInApp';
+	import { openChatLink } from '../openLink';
 	import type { ChatMessage } from '../types';
 	import Icon from './Icon.vue';
 	import MessageAttachments from './MessageAttachments.vue';
@@ -195,7 +195,7 @@
 				if (href) {
 					const selection = window.getSelection();
 					if (selection && !selection.isCollapsed) return;
-					void managerOpenExternalUrl(href).catch(() => undefined);
+					openChatLink(e, href);
 				}
 			},
 		},

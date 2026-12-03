@@ -15,15 +15,15 @@
 </template>
 
 <script lang="ts">
+	import { renderMarkdown } from '@/decisions/markdown';
 	import type { Crepe } from '@milkdown/crepe';
 	import { defineComponent, type PropType } from 'vue';
-	import { renderMarkdown } from '@/decisions/markdown';
-	import { managerOpenExternalUrl } from '../api';
-	import { clickedExternalLink } from '../format';
 	import {
 		applyLiveBlockHighlights,
 		LIVE_HIGHLIGHT_MS,
 	} from '../artifactLiveEdit';
+	import { clickedExternalLink } from '../format';
+	import { openChatLink } from '../openLink';
 
 	type ReplaceAllFn = (markdown: string) => (ctx: unknown) => void;
 
@@ -219,7 +219,7 @@
 				if (!href) return;
 				const selection = window.getSelection();
 				if (selection && !selection.isCollapsed) return;
-				void managerOpenExternalUrl(href).catch(() => undefined);
+				openChatLink(e, href);
 			},
 			flush(): string {
 				const crepe = (this as unknown as { _crepe?: Crepe | null })._crepe;
