@@ -204,7 +204,33 @@ fn sessions_available() -> bool {
         common::skip_without_landlock(&format!("Landlock ABI {abi} < 6"));
         return false;
     }
+    if cfg!(target_os = "macos") && !seatbelt_applies() {
+        return false;
+    }
     true
+}
+
+fn seatbelt_applies() -> bool {
+    let probe = Command::new("/usr/bin/sandbox-exec")
+        .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
+        .output()
+        .unwrap();
+    if probe.status.success() {
+        return true;
+    }
+    let why = String::from_utf8_lossy(&probe.stderr);
+    assert!(
+        why.contains("sandbox_apply"),
+        "sandbox-exec was rejected: {why}"
+    );
+    assert!(
+        std::env::var_os("CI").is_none(),
+        "sandbox-exec cannot apply a profile in CI: {why}"
+    );
+    eprintln!(
+        "SKIPPED: sandbox-exec cannot apply a profile here (already inside a sandbox): {why}"
+    );
+    false
 }
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
