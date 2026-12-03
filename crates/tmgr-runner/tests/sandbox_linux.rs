@@ -241,6 +241,7 @@ fn launch_with(f: &Fx, script: &str, edit: impl FnOnce(&mut serde_json::Value)) 
         cwd_id: None,
         network: Default::default(),
         spool: None,
+        artifact_sock: None,
     };
     let l = prepare(&spec).expect("prepare");
     let pol = std::path::Path::new(&l.argv[2]);
