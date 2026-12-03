@@ -10,9 +10,9 @@
 				type="text"
 				maxlength="64"
 				:aria-label="$t('manager.header.renameLabel')"
-				@keydown.enter.prevent="commitRename"
+				@keydown.enter.prevent="onRenameEnter"
 				@keydown.esc.prevent="renaming = false"
-				@blur="renaming = false"
+				@blur="commitRename"
 			/>
 			<b v-else data-tauri-drag-region
 				>{{ info.title }}
@@ -206,7 +206,16 @@
 		data() {
 			return { renaming: false, draft: '' };
 		},
+		watch: {
+			roomKey(): void {
+				this.renaming = false;
+			},
+		},
 		computed: {
+			roomKey(): string {
+				const r = this.info.room;
+				return `${r.kind}/${r.machine}/${r.session ?? ''}`;
+			},
 			canRename(): boolean {
 				return this.canDelete;
 			},
@@ -263,7 +272,12 @@
 					el?.select();
 				});
 			},
+			onRenameEnter(e: KeyboardEvent): void {
+				if (e.isComposing) return;
+				this.commitRename();
+			},
 			commitRename(): void {
+				if (!this.renaming) return;
 				const name = this.draft.trim();
 				this.renaming = false;
 				if (name && name !== this.info.title) this.$emit('rename', name);

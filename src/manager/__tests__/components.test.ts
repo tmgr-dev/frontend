@@ -335,6 +335,50 @@ describe('manager components', () => {
 		const header = (info: RoomInfo, extra: Record<string, unknown> = {}) =>
 			mountDom('ChatHeader', { info, ...extra });
 
+		const renameButton = (el: HTMLElement) =>
+			Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find(
+				(b) => b.textContent?.trim() === 'Rename',
+			);
+		const typeName = async (el: HTMLElement, value: string) => {
+			renameButton(el)!.click();
+			await nextTick();
+			const input = el.querySelector<HTMLInputElement>('input.rename-input')!;
+			input.value = value;
+			input.dispatchEvent(new Event('input'));
+			return input;
+		};
+
+		it('Rename shows for local sessions only and emits the trimmed name on Enter', async () => {
+			const onRename = jest.fn();
+			const a = header(rooms[0], { onRename });
+			const input = await typeName(a.el, '  api work  ');
+			input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+			await nextTick();
+			expect(onRename).toHaveBeenCalledWith('api work');
+			expect(a.el.querySelector('input.rename-input')).toBeNull();
+			a.unmount();
+			for (const info of [rooms[1], { ...rooms[0], local: false }]) {
+				const b = header(info);
+				expect(renameButton(b.el)).toBeUndefined();
+				b.unmount();
+			}
+		});
+
+		it('Escape cancels a rename and blur saves it', async () => {
+			const onRename = jest.fn();
+			const a = header(rooms[0], { onRename });
+			const input = await typeName(a.el, 'cancelled');
+			input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+			input.dispatchEvent(new Event('blur'));
+			await nextTick();
+			expect(onRename).not.toHaveBeenCalled();
+			const again = await typeName(a.el, 'saved on blur');
+			again.dispatchEvent(new Event('blur'));
+			await nextTick();
+			expect(onRename).toHaveBeenCalledWith('saved on blur');
+			a.unmount();
+		});
+
 		it('running local session shows Stop and Force stop', () => {
 			const { el, unmount } = header(rooms[0]);
 			expect(labels(el)).toEqual(['Stop', 'Force stop']);

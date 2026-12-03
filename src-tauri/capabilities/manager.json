@@ -43,6 +43,7 @@
 		"allow-manager-switch-agent",
 		"allow-manager-stop",
 		"allow-manager-remove",
+		"allow-manager-rename",
 		"allow-manager-spawn-profiles",
 		"allow-manager-spawn-session",
 		"allow-manager-spawn-card",
