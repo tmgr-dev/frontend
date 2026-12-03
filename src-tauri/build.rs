@@ -79,6 +79,8 @@ const APP_COMMANDS: &[&str] = &[
   "dnd_update",
   "hotkeys_update",
   "hotkey_open",
+  "walk_mode_indicator",
+  "walk_mode_heartbeat",
   "popover_state",
   "popover_action",
   "popover_quick_add",

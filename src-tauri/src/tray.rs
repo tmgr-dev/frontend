@@ -318,6 +318,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, state: &TrayState) -> tauri::Resul
   }
   let (manager_key, decisions_key) = app.try_state::<HotkeyStore>().map(|s| s.0.lock().unwrap().clone()).unwrap_or_default();
   menu = menu.item(&MenuItemBuilder::with_id("open", tr(Key::OpenApp)).build(app)?);
+  menu = menu.item(&MenuItemBuilder::with_id(crate::walk::TRAY_ITEM_ID, crate::walk::TRAY_LABEL).build(app)?);
   #[cfg(unix)]
   {
     let label = decisions_label(crate::decisions::open_count());
@@ -378,6 +379,32 @@ fn tray<R: Runtime>(app: &AppHandle<R>) -> Option<TrayIcon<R>> {
   app.tray_by_id(TRAY_ID)
 }
 
+fn walk_active<R: Runtime>(app: &AppHandle<R>) -> bool {
+  app.try_state::<crate::walk::WalkState>().is_some_and(|s| s.is_active())
+}
+
+fn current_tooltip<R: Runtime>(app: &AppHandle<R>) -> String {
+  if walk_active(app) {
+    crate::walk::TOOLTIP_ACTIVE.to_owned()
+  } else if cfg!(windows) {
+    tooltip(open_decisions())
+  } else {
+    "TMGR".to_owned()
+  }
+}
+
+pub(crate) fn set_walk_look<R: Runtime>(app: &AppHandle<R>, active: bool) {
+  let Some(tray) = tray(app) else { return };
+  let icon = if active {
+    tauri::include_image!("icons/tray-walk.png")
+  } else {
+    tauri::include_image!("icons/tray.png")
+  };
+  let _ = tray.set_icon(Some(icon));
+  let _ = tray.set_icon_as_template(!active);
+  let _ = tray.set_tooltip(Some(current_tooltip(app)));
+}
+
 const POPOVER_TRAY: bool = cfg!(any(target_os = "macos", windows));
 
 fn refresh<R: Runtime>(app: &AppHandle<R>, state: &TrayState) {
@@ -395,7 +422,7 @@ fn refresh<R: Runtime>(app: &AppHandle<R>, state: &TrayState) {
   }
   let _ = tray.set_title(Some(display_title(state, now_secs()).unwrap_or_default()));
   if cfg!(windows) {
-    let _ = tray.set_tooltip(Some(tooltip(open_decisions())));
+    let _ = tray.set_tooltip(Some(current_tooltip(app)));
   }
 }
 
@@ -434,6 +461,7 @@ pub(crate) fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
   }
   match id {
     "open" => show_main(app),
+    crate::walk::TRAY_ITEM_ID => crate::walk::emit_toggle(app),
     #[cfg(unix)]
     crate::decisions::TRAY_ID => crate::decisions::open_window(app),
     crate::manager::TRAY_ID => crate::manager::open_window(app),
@@ -472,6 +500,7 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
   let builder = {
     let menu = MenuBuilder::new(app)
       .item(&MenuItemBuilder::with_id("open", tr(Key::OpenApp)).build(app)?)
+      .item(&MenuItemBuilder::with_id(crate::walk::TRAY_ITEM_ID, crate::walk::TRAY_LABEL).build(app)?)
       .item(&MenuItemBuilder::with_id("quit", tr(Key::Quit)).build(app)?)
       .build()?;
     builder

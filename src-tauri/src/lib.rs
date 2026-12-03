@@ -61,6 +61,7 @@ mod toast;
 mod toast_fullscreen;
 mod tray;
 mod update_relaunch;
+mod walk;
 mod usage;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
 mod widget_state;
@@ -235,6 +236,7 @@ pub fn run() {
     .manage(tray::TrayStore::default())
     .manage(tray::DndStore::default())
     .manage(tray::HotkeyStore::default())
+    .manage(walk::WalkState::default())
     .manage(popover::PopoverStore::default())
     .manage(toast::ToastStore::default())
     .manage(quick_add::QuickAddStore::default())
@@ -262,6 +264,8 @@ pub fn run() {
       tray::dnd_update,
       tray::hotkeys_update,
       tray::hotkey_open,
+      walk::walk_mode_indicator,
+      walk::walk_mode_heartbeat,
       popover::popover_state,
       popover::popover_action,
       popover::popover_quick_add,
@@ -579,6 +583,9 @@ pub fn run() {
           _ => {}
         }
       }
+      if window.label() == manager::LABEL && matches!(event, WindowEvent::Destroyed) {
+        walk::on_manager_destroyed(window.app_handle());
+      }
       if window.label() == popover::LABEL {
         popover::on_window_event(window.app_handle(), event);
       }
@@ -646,6 +653,7 @@ pub fn run() {
         log::error!("[toast] unavailable: {error}");
       }
       idle::start(app.handle());
+      walk::start(app.handle());
       git_track::start(app.handle());
       activity::start(app.handle());
       local_backups::start(app.handle());

@@ -109,6 +109,8 @@
 		"allow-outbox-mark-done",
 		"allow-outbox-open-link",
 		"allow-outbox-pending-count",
-		"allow-hotkey-open"
+		"allow-hotkey-open",
+		"allow-walk-mode-indicator",
+		"allow-walk-mode-heartbeat"
 	]
 }
