@@ -158,6 +158,8 @@ pub fn emit_toggle<R: Runtime>(app: &AppHandle<R>) {
   std::thread::spawn(move || {
     std::thread::sleep(Duration::from_millis(2000));
     let _ = app.emit_to(crate::manager::LABEL, TOGGLE_EVENT, ());
+    std::thread::sleep(TOGGLE_TOKEN_TTL);
+    app.state::<WalkState>().toggle_requested.lock().unwrap_or_else(|e| e.into_inner()).take();
   });
 }
 

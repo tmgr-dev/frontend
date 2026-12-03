@@ -1394,14 +1394,22 @@ const createTalkModeController = () => {
 	const promptIsAudible = (plan: WalkPlan): boolean => {
 		const prompt = confirmPrompt(plan);
 		if (!prompt) return true;
-		const heard = letters(prepareSpeech(prompt).chunks.join(' '));
+		const squash = (x: string): string => x.replace(/\s+/g, ' ').trim();
+		const said = (x: string): string =>
+			squash(prepareSpeech(x).chunks.join(' '));
 		const needed =
 			plan.action === 'send_message'
 				? [plan.roomTitle, plan.text]
 				: plan.action === 'create_routine'
 					? [plan.title]
 					: [];
-		return needed.every((part) => heard.includes(letters(part)));
+		const heard = letters(said(prompt));
+		return needed.every(
+			(part) =>
+				letters(part) !== '' &&
+				said(part) === squash(part) &&
+				heard.includes(letters(part)),
+		);
 	};
 
 	const walkSpeak = (text: string): Promise<boolean> => {
@@ -1545,7 +1553,10 @@ const createTalkModeController = () => {
 		try {
 			const wasActive = state.active;
 			if (!wasActive && !(await startHandsFree())) return false;
-			if (aborted()) return false;
+			if (aborted()) {
+				if (!wasActive && state.active) stop();
+				return false;
+			}
 			const wanted = sttSettings.settings.inputDeviceId?.trim();
 			const actual = capture?.activeDeviceId() ?? null;
 			if (wanted && actual && wanted !== actual) {
@@ -1632,10 +1643,18 @@ const createTalkModeController = () => {
 			walkOff('user');
 			return;
 		}
+		if (walkStarting) {
+			walkAttempt += 1;
+			return;
+		}
 		if (allowed) await walkOn();
 	};
 
 	const toggleWalk = async (): Promise<boolean> => {
+		if (walkStarting) {
+			walkAttempt += 1;
+			return false;
+		}
 		if (state.walkActive) {
 			walkOff('user');
 			return false;

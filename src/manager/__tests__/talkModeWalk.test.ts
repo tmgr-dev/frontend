@@ -285,6 +285,14 @@ describe('talkMode walk mode', () => {
 		expect(env.sendToRoom).not.toHaveBeenCalled();
 	});
 
+	it('refuses a message the speech step would alter', async () => {
+		mockPlan.mockResolvedValue(sendPlan('**секрет** план'));
+		const env = await setup();
+		await say('напиши Альфе секрет');
+		await say('да');
+		expect(env.sendToRoom).not.toHaveBeenCalled();
+	});
+
 	it('a forged tray toggle after turning off from the tray does nothing', async () => {
 		await setup();
 		const toggle = registry['walk://toggle'];
