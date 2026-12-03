@@ -552,10 +552,9 @@ impl Dispatcher {
                     let original = self
                         .state
                         .chat
-                        .history(&room, chat::limits::MAX_HISTORY)
+                        .message(&room, id)
                         .map_err(refused)?
-                        .into_iter()
-                        .find(|m| m.id == id && m.room == room && m.kind == MessageKind::Text)
+                        .filter(|m| m.room == room && m.kind == MessageKind::Text)
                         .ok_or_else(|| refused("reply target is not in this manager room"))?;
                     crate::chat::with_reply_context(&original, &text, &text)
                 } else {
@@ -2149,6 +2148,32 @@ mod tests {
         assert!(asked[0].1.contains("source: manager on another machine"));
         assert_eq!(r.call(&open(), "reply1", "ask", args), res);
         assert_eq!(r.host.asked.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn ask_reply_reaches_a_message_older_than_the_history_window() {
+        let r = rig();
+        let original = post_to(&r, RoomRef::manager(ME), "Which cards?");
+        for i in 0..(chat::limits::MAX_HISTORY + 20) {
+            post_to(&r, RoomRef::manager(ME), &format!("filler {i}"));
+        }
+        let window =
+            r.d.state()
+                .chat
+                .history(&RoomRef::manager(ME), chat::limits::MAX_HISTORY)
+                .unwrap();
+        assert!(window.iter().all(|m| m.id != original));
+        let res = r.call(
+            &open(),
+            "old",
+            "ask",
+            json!({"text": "These four", "reply_to": original}),
+        );
+        assert_eq!(data(&res)["queued"], json!(true));
+        let asked = r.host.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].1.contains("Which cards?"));
+        assert!(asked[0].1.contains("These four"));
     }
 
     #[test]

@@ -693,6 +693,7 @@ const REPLY_DEDUPE: u32 = 50;
 pub trait ChatPort: Send + Sync {
     fn post(&self, msg: ChatMessage) -> Result<ChatMessage, String>;
     fn history(&self, room: &RoomRef, limit: u32) -> Result<Vec<ChatMessage>, String>;
+    fn message(&self, room: &RoomRef, id: &str) -> Result<Option<ChatMessage>, String>;
 }
 
 pub struct UnavailableChat;
@@ -703,6 +704,10 @@ impl ChatPort for UnavailableChat {
     }
 
     fn history(&self, _: &RoomRef, _: u32) -> Result<Vec<ChatMessage>, String> {
+        Err("chat store not available".into())
+    }
+
+    fn message(&self, _: &RoomRef, _: &str) -> Result<Option<ChatMessage>, String> {
         Err("chat store not available".into())
     }
 }
@@ -725,6 +730,11 @@ impl ChatPort for MemoryChat {
         let mine: Vec<ChatMessage> = all.iter().filter(|m| &m.room == room).cloned().collect();
         let skip = mine.len().saturating_sub(limit as usize);
         Ok(mine.into_iter().skip(skip).collect())
+    }
+
+    fn message(&self, room: &RoomRef, id: &str) -> Result<Option<ChatMessage>, String> {
+        let all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(all.iter().find(|m| &m.room == room && m.id == id).cloned())
     }
 }
 

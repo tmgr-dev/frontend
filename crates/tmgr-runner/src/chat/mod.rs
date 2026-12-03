@@ -1159,6 +1159,11 @@ impl Chat {
         self.store()?.history(room, before, limit)
     }
 
+    pub fn message(&self, room: &RoomRef, id: &str) -> Result<Option<ChatMessage>, String> {
+        self.own(room)?;
+        self.store()?.get(room, id)
+    }
+
     pub fn search(
         &self,
         query: &str,
@@ -1323,6 +1328,10 @@ impl crate::manager::ChatPort for std::sync::Arc<Chat> {
 
     fn history(&self, room: &RoomRef, limit: u32) -> Result<Vec<ChatMessage>, String> {
         Chat::history(self, room, None, Some(limit))
+    }
+
+    fn message(&self, room: &RoomRef, id: &str) -> Result<Option<ChatMessage>, String> {
+        Chat::message(self, room, id)
     }
 }
 
