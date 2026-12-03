@@ -536,7 +536,13 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect();
-        let mut expected = vec!["notify_user", "alarm", "alarm_status", "tmgr_cli"];
+        let mut expected = vec![
+            "notify_user",
+            "alarm",
+            "alarm_status",
+            "tmgr_cli",
+            "propose_reply",
+        ];
         if cfg!(unix) {
             expected.extend([
                 "ask_owner",
