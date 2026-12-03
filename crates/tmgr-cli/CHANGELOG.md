@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.221
 
 - Runner (`TM-1211`): the remote Manager `room` with `since` now returns the messages after the cursor, oldest first, up to `limit`, however far back the cursor is (the room file, not the 500-message window). A full page means more follow: ask again with the last id. Without `since` it still returns the latest messages. Restart the runner to apply.
 
