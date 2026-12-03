@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.223
+
+- Runner (`TM-1226`): a session you did not name keeps following the agent's own title (including a rename made inside the agent) after resume, restore and fork, instead of freezing at the name it had. A name you give yourself, at start or with a rename, always wins, even when you rename a session back to the agent's default name such as `claude`. `agy` sessions are now named like the other agents: from the conversation title when `agy` log reading is allowed, and from the folder name while the session still has the default name (this folder naming also applies without that consent). A fork or resume that ends up with the same title as another session gets a numbered name (`Title 2`). Restart the runner to apply.
+
 ## 1.0.222
 
 - Runner (`TM-1224`): the `tmgr artifact` hint is longer and now tells the agent to create an artifact itself for plans, reports and drafts, to read the latest version before changing it (the owner edits in the desktop), to write with `--expected-version`, to name the artifact in its reply and to read the `[artifact:<name> vN]` marker the desktop "Ask agent" button puts into a message. The Manager session now gets the hint too, may run `tmgr artifact` (`Bash(tmgr artifact:*)` added to its allowed tools), and `tmgr artifact` inside the Manager session reads and writes the Manager room instead of the session's own room. Custom profiles and `agy`, `cursor-agent`, `opencode`, `aider` still get no hint. Restart the runner and the Manager session to apply.
