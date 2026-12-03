@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Runner (`TM-1224`): the `tmgr artifact` hint is longer and now tells the agent to create an artifact itself for plans, reports and drafts, to read the latest version before changing it (the owner edits in the desktop), to write with `--expected-version`, to name the artifact in its reply and to read the `[artifact:<name> vN]` marker the desktop "Ask agent" button puts into a message. The Manager session now gets the hint too, may run `tmgr artifact` (`Bash(tmgr artifact:*)` added to its allowed tools), and `tmgr artifact` inside the Manager session reads and writes the Manager room instead of the session's own room. Custom profiles and `agy`, `cursor-agent`, `opencode`, `aider` still get no hint. Restart the runner and the Manager session to apply.
+
 ## 1.0.221
 
 - Runner (`TM-1211`): the remote Manager `room` with `since` now returns the messages after the cursor, oldest first, up to `limit`, however far back the cursor is (the room file, not the 500-message window). A full page means more follow: ask again with the last id. Without `since` it still returns the latest messages. Restart the runner to apply.
