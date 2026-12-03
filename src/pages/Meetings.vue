@@ -7,6 +7,7 @@
 				</p>
 
 				<section v-if="step === 'list'" class="flex flex-col gap-3">
+					<MeetingRecorder />
 					<div>
 						<Button @click="startImport">{{
 							$t('meetings.list.import')
@@ -322,6 +323,7 @@
 	import { getStatusesOfWorkspace } from '@/actions/tmgr/statuses';
 	import { createTask } from '@/actions/tmgr/tasks';
 	import BaseLayout from '@/components/layouts/BaseLayout.vue';
+	import MeetingRecorder from '@/components/meetings/MeetingRecorder.vue';
 	import { Button } from '@/components/ui/button';
 	import { Input } from '@/components/ui/input';
 	import { Label } from '@/components/ui/label';
@@ -380,7 +382,15 @@
 
 	export default defineComponent({
 		name: 'MeetingsPage',
-		components: { BaseLayout, Button, Input, Label, RouterLink, Textarea },
+		components: {
+			BaseLayout,
+			Button,
+			Input,
+			Label,
+			MeetingRecorder,
+			RouterLink,
+			Textarea,
+		},
 		setup() {
 			const store = useStore();
 			const localOnly = !!store.getters?.isLocalOnly;
