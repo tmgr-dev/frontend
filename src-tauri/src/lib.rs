@@ -569,6 +569,7 @@ pub fn run() {
       manager::manager_remote_policy,
       manager::manager_remote_policy_set,
       manager::manager_open_external_url,
+      manager::manager_open_app_link,
       manager::open_in_app::manager_open_apps,
       manager::open_in_app::manager_open_url_in,
       manager::open_in_app::manager_open_path,

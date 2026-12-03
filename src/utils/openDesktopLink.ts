@@ -33,7 +33,7 @@ const NUMERIC_PARAM: Record<string, string> = {
 	WorkspaceCategoryTask: 'task_number',
 };
 
-const OPEN_PATH = /^\/[A-Za-z0-9_-]{1,64}(\/[A-Za-z0-9_-]{1,120}){1,3}$/;
+export const OPEN_PATH = /^\/[A-Za-z0-9_-]{1,64}(\/[A-Za-z0-9_-]{1,120}){1,3}$/;
 
 export const parseOpenPath = (
 	path: string,

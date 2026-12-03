@@ -249,6 +249,7 @@ const APP_COMMANDS: &[&str] = &[
   "manager_remote_policy",
   "manager_remote_policy_set",
   "manager_open_external_url",
+  "manager_open_app_link",
   "manager_open_apps",
   "manager_open_url_in",
   "manager_open_path",
