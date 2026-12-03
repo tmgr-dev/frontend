@@ -62,7 +62,16 @@ probes!(
   activity_update,
   activity_suggestions,
   activity_consume,
-  activity_forget
+  activity_forget,
+  recorder_status,
+  recorder_start,
+  recorder_stop,
+  recorder_list,
+  recorder_get,
+  recorder_transcribe,
+  recorder_cancel,
+  recorder_delete,
+  recorder_selftest
 );
 
 fn call(label: &str, cmd: &str) -> Result<(), String> {
@@ -169,6 +178,26 @@ fn activity_commands_are_allowed_for_the_main_window_only() {
   for cmd in ["activity_supported", "activity_apps", "activity_update", "activity_suggestions", "activity_consume", "activity_forget"] {
     assert!(call("main", cmd).is_ok(), "{cmd} on main");
     for label in ["task-1", "page-1", "decisions", "quick-add"] {
+      assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on {label}");
+    }
+  }
+}
+
+#[test]
+fn recorder_commands_are_allowed_for_the_main_window_only() {
+  for cmd in [
+    "recorder_status",
+    "recorder_start",
+    "recorder_stop",
+    "recorder_list",
+    "recorder_get",
+    "recorder_transcribe",
+    "recorder_cancel",
+    "recorder_delete",
+    "recorder_selftest",
+  ] {
+    assert!(call("main", cmd).is_ok(), "{cmd} on main");
+    for label in ["manager", "task-1", "page-1", "decisions", "quick-add"] {
       assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on {label}");
     }
   }

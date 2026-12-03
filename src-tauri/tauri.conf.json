@@ -99,7 +99,8 @@
 			"entitlements": "Entitlements.plist"
 		},
 		"resources": {
-			"resources/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt"
+			"resources/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt",
+			"resources/silero_vad.onnx": "silero_vad.onnx"
 		},
 		"createUpdaterArtifacts": true
 	},
