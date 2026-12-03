@@ -301,6 +301,45 @@ describe('talkMode walk mode', () => {
 		expect(env.sendToRoom).toHaveBeenCalledWith('room-1', 'секрет план');
 	});
 
+	it('sends decimals and domains unchanged', async () => {
+		mockPlan.mockResolvedValue(sendPlan('деплой 2.3 на tmgr.dev в 10.30'));
+		const env = await setup();
+		await say('напиши Альфе версию');
+		await say('да');
+		expect(env.sendToRoom).toHaveBeenCalledWith(
+			'room-1',
+			'деплой 2.3 на tmgr.dev в 10.30',
+		);
+	});
+
+	it('refuses a URL hidden behind an emoji', async () => {
+		mockPlan.mockResolvedValue(sendPlan('смотри h🚀ttps://evil.example/x'));
+		const env = await setup();
+		await say('напиши Альфе ссылку');
+		await say('да');
+		expect(env.sendToRoom).not.toHaveBeenCalled();
+	});
+
+	it('creates the routine with the spoken title', async () => {
+		mockPlan.mockResolvedValue(
+			JSON.stringify({
+				action: 'create_routine',
+				title: '**позвонить** врачу',
+				date: '2030-01-02',
+				time: '10:00',
+				summary: 'x',
+			}),
+		);
+		const env = await setup();
+		await say('напомни завтра в 10 позвонить врачу');
+		await say('да');
+		expect(env.host.createRoutine).toHaveBeenCalledWith({
+			title: 'позвонить врачу',
+			date: '2030-01-02',
+			time: '10:00',
+		});
+	});
+
 	it('refuses a message that is empty once sanitized', async () => {
 		mockPlan.mockResolvedValue(sendPlan('https://evil.example/x'));
 		const env = await setup();

@@ -84,12 +84,17 @@ export const chunkText = (text: string, max = MAX_CHUNK): string[] => {
 	return chunks;
 };
 
-export const prepareSpeech = (md: string): SpeechText => {
+export const speechString = (md: string): string => {
 	const stripped = stripMarkdown(md);
 	const lang = detectLang(stripped);
-	const spoken = stripped
+	return stripped
 		.replace(new RegExp(CODE, 'g'), `${PHRASE[lang]}.`)
 		.replace(/\s+/g, ' ')
 		.trim();
+};
+
+export const prepareSpeech = (md: string): SpeechText => {
+	const lang = detectLang(stripMarkdown(md));
+	const spoken = speechString(md);
 	return { lang, chunks: spoken ? chunkText(spoken) : [] };
 };

@@ -443,7 +443,9 @@ describe('walk dialog: refusals', () => {
 		s.queuePlans('{"action":"none"}');
 		await s.dialog.onUtterance('что-то непонятное', { startedAt: s.state.t });
 		expect(s.spoken).toEqual([WALK_CAPABILITIES]);
-		expect(WALK_CAPABILITIES).toMatch(/list.*chats.*summarize.*send.*routine/);
+		expect(WALK_CAPABILITIES).toMatch(
+			/list.*chats.*read.*summarize.*send.*routine/,
+		);
 		expect(s.dialog.state).toBe('listening');
 		expect(s.writeCalls()).toBe(0);
 	});

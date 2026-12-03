@@ -6,7 +6,7 @@ import type {
 	OpenInAppCommand,
 	ResolvedOpenTarget,
 } from '../openInApp';
-import { prepareSpeech } from '../tts/prepareText';
+import { speechString } from '../tts/prepareText';
 import { speaker } from '../tts/speaker';
 import {
 	SttAudioCapture,
@@ -1564,8 +1564,7 @@ const createTalkModeController = () => {
 		s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
 	const squashText = (x: string): string => x.replace(/\s+/g, ' ').trim();
-	const speakable = (x: string): string =>
-		squashText(prepareSpeech(x).chunks.join(' '));
+	const speakable = (x: string): string => squashText(speechString(x));
 
 	const promptIsAudible = (plan: WalkPlan): boolean => {
 		const prompt = confirmPrompt(plan);
