@@ -762,7 +762,8 @@
 		"llmError": "LLM error",
 		"llmKind": {
 			"resolve": "Last LLM call: command routing",
-			"polish": "Last LLM call: dictation polish"
+			"polish": "Last LLM call: dictation polish",
+			"plan": "Last LLM call: Walk Mode planner"
 		},
 		"hudTitle": "Voice Control",
 		"turnOn": "Start Hands-Free Talk Mode",

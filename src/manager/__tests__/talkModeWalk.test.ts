@@ -6,6 +6,8 @@ import { planWalkAction } from '../stt/voiceLlm';
 
 jest.mock('@tauri-apps/api/core', () => ({ invoke: jest.fn() }));
 jest.mock('@tauri-apps/api/event', () => ({ listen: jest.fn() }));
+const mockSpoken: string[] = [];
+
 jest.mock('../tts/speaker', () => {
 	let pendingId: string | null = null;
 	const mock = {
@@ -19,8 +21,9 @@ jest.mock('../tts/speaker', () => {
 		error: null as string | null,
 		outcome: 'ended' as string | null,
 		outcomeFor: () => mock.outcome,
-		toggle: (id: string) => {
+		toggle: (id: string, text?: string) => {
 			pendingId = id;
+			mockSpoken.push(text ?? '');
 		},
 		stop: () => {
 			pendingId = null;
@@ -122,6 +125,7 @@ describe('talkMode walk mode', () => {
 		captures.length = 0;
 		inputs = [{ deviceId: 'mic-1', label: 'Mic' }];
 		mockPlan.mockReset();
+		mockSpoken.length = 0;
 		mockSpeaker.available = true;
 		mockSpeaker.outcome = 'ended';
 		mockInvoke.mockReset();
@@ -277,20 +281,64 @@ describe('talkMode walk mode', () => {
 		});
 	});
 
-	it('refuses a plan whose spoken confirmation would not contain the text', async () => {
+	it('speaks and sends the sanitized text when a URL is in the message', async () => {
 		mockPlan.mockResolvedValue(sendPlan('смотри https://evil.example/x'));
 		const env = await setup();
 		await say('напиши Альфе ссылку');
+		expect(mockSpoken.join(' ')).not.toContain('evil.example');
 		await say('да');
-		expect(env.sendToRoom).not.toHaveBeenCalled();
+		expect(env.sendToRoom).toHaveBeenCalledTimes(1);
+		const sent = (env.sendToRoom.mock.calls[0] as unknown[])[1] as string;
+		expect(sent).not.toContain('evil.example');
+		expect(mockSpoken.join(' ')).toContain(sent);
 	});
 
-	it('refuses a message the speech step would alter', async () => {
+	it('sends the same words it spoke when markup is in the message', async () => {
 		mockPlan.mockResolvedValue(sendPlan('**секрет** план'));
 		const env = await setup();
 		await say('напиши Альфе секрет');
 		await say('да');
+		expect(env.sendToRoom).toHaveBeenCalledWith('room-1', 'секрет план');
+	});
+
+	it('refuses a message that is empty once sanitized', async () => {
+		mockPlan.mockResolvedValue(sendPlan('https://evil.example/x'));
+		const env = await setup();
+		await say('напиши Альфе ссылку');
+		await say('да');
 		expect(env.sendToRoom).not.toHaveBeenCalled();
+		expect(mockSpoken).toContain('I did not understand.');
+	});
+
+	it.each([
+		['emoji', '🚀 Alpha_team'],
+		['URL', 'docs https://example.com/a_b_c'],
+		['underscores', '_Alpha_ `core`'],
+		['leading dash', '- # Alpha'],
+	])(
+		'a room title with %s still reaches the confirmation',
+		async (_n, title) => {
+			mockPlan.mockResolvedValue(sendPlan('привет'));
+			const env = makeHost();
+			env.host.getRooms = () => [{ key: 'room-1', title, slug: 'alpha' }];
+			talkMode.bindHost(env.host);
+			talkMode.state.active = true;
+			expect(await talkMode.toggleWalk()).toBe(true);
+			await say('напиши в чат привет');
+			expect(mockSpoken.some((t) => t.startsWith('Send to'))).toBe(true);
+			expect(mockSpoken).not.toContain('Not available by voice.');
+			await say('да');
+			expect(env.sendToRoom).toHaveBeenCalledWith('room-1', 'привет');
+		},
+	);
+
+	it('shows the planner raw output in the HUD status', async () => {
+		mockPlan.mockResolvedValue('{"action":"none"}');
+		await setup();
+		await say('что-то странное');
+		expect(talkMode.state.llmStatus?.kind).toBe('plan');
+		expect(talkMode.state.llmStatus?.detail).toContain('refused (none)');
+		expect(talkMode.state.llmStatus?.detail).toContain('"action":"none"');
 	});
 
 	it('a forged tray toggle after turning off from the tray does nothing', async () => {

@@ -200,6 +200,7 @@ const CONFIRM_TIMEOUT_MS = 10_000;
 const SENT_BADGE_MS = 1600;
 const BAR_COUNT = 12;
 const NOTICE_MS = 2200;
+const WALK_DETAIL_CHARS = 160;
 const RESCUE_MIN_WORDS = 5;
 const NUMBERS_REFRESH_MS = 450;
 const THUD_MIN_MS = 2000;
@@ -471,9 +472,10 @@ const createTalkModeController = () => {
 	const recordLlm = (
 		kind: LlmCallKind,
 		r: { outcome: LlmOutcome | 'skipped'; ms: number },
+		detail?: string,
 	): void => {
 		if (r.outcome === 'skipped') return;
-		state.llmStatus = { kind, outcome: r.outcome, ms: r.ms };
+		state.llmStatus = { kind, outcome: r.outcome, ms: r.ms, detail };
 	};
 	let rescueRoomKey: string | null = null;
 	let voiceCaret: number | null = null;
@@ -1561,24 +1563,22 @@ const createTalkModeController = () => {
 	const letters = (s: string): string =>
 		s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
+	const squashText = (x: string): string => x.replace(/\s+/g, ' ').trim();
+	const speakable = (x: string): string =>
+		squashText(prepareSpeech(x).chunks.join(' '));
+
 	const promptIsAudible = (plan: WalkPlan): boolean => {
 		const prompt = confirmPrompt(plan);
 		if (!prompt) return true;
-		const squash = (x: string): string => x.replace(/\s+/g, ' ').trim();
-		const said = (x: string): string =>
-			squash(prepareSpeech(x).chunks.join(' '));
 		const needed =
 			plan.action === 'send_message'
 				? [plan.roomTitle, plan.text]
 				: plan.action === 'create_routine'
 					? [plan.title]
 					: [];
-		const heard = letters(said(prompt));
+		const heard = letters(speakable(prompt));
 		return needed.every(
-			(part) =>
-				letters(part) !== '' &&
-				said(part) === squash(part) &&
-				heard.includes(letters(part)),
+			(part) => letters(part) !== '' && heard.includes(letters(part)),
 		);
 	};
 
@@ -1616,14 +1616,34 @@ const createTalkModeController = () => {
 		rooms: () =>
 			(host?.getRooms() ?? []).map((r) => ({ key: r.key, title: r.title })),
 		plan: async (utterance, rooms, previous) => {
-			const raw = await planWalkAction(
-				utterance,
-				rooms,
-				previous ? JSON.stringify({ ...previous, id: undefined }) : null,
-				sttSettings.settings.llm,
+			const startedAt = Date.now();
+			let raw: string;
+			try {
+				raw = await planWalkAction(
+					utterance,
+					rooms,
+					previous ? JSON.stringify({ ...previous, id: undefined }) : null,
+					sttSettings.settings.llm,
+				);
+			} catch (e) {
+				const timedOut = e instanceof Error && e.message === 'timeout';
+				recordLlm(
+					'plan',
+					{
+						outcome: timedOut ? 'timeout' : 'error',
+						ms: Date.now() - startedAt,
+					},
+					e instanceof Error ? e.message : '',
+				);
+				throw e;
+			}
+			recordLlm(
+				'plan',
+				{ outcome: 'ok', ms: Date.now() - startedAt },
+				raw.slice(0, WALK_DETAIL_CHARS),
 			);
-			const plan = parseWalkPlan(raw, rooms, 0);
-			if (plan && !promptIsAudible(plan)) return '{"action":"none"}';
+			const plan = parseWalkPlan(raw, rooms, 0, speakable);
+			if (plan && !promptIsAudible(plan)) return '{}';
 			return raw;
 		},
 		listChats: async () => host?.walk?.listChats() ?? '',
@@ -1642,6 +1662,7 @@ const createTalkModeController = () => {
 			(await host?.createRoutine?.(input)) ?? false,
 		speak: walkSpeak,
 		now: () => Date.now(),
+		speakable,
 	});
 
 	const handleWalkUtterance = (text: string, startedAt: number): void => {
@@ -1766,6 +1787,15 @@ const createTalkModeController = () => {
 			clearPendingActionState(false);
 			walkDialog = createWalkDialog(buildWalkHost(), (e) => {
 				if (e.type === 'state') state.walkState = e.state;
+				if (e.type === 'refused' && state.llmStatus) {
+					state.llmStatus = {
+						...state.llmStatus,
+						detail: `refused (${e.reason}): ${e.raw.slice(
+							0,
+							WALK_DETAIL_CHARS,
+						)}`,
+					};
+				}
 				if (
 					e.type === 'plan' ||
 					e.type === 'executed' ||

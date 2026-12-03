@@ -67,7 +67,7 @@
 					v-if="llmLabel"
 					class="talk-llm"
 					:class="`is-${llmStatus?.outcome}`"
-					:title="$t(`manager.talk.llmKind.${llmStatus?.kind}`)"
+					:title="llmTitle"
 				>
 					{{ llmLabel }}
 				</span>
@@ -423,9 +423,10 @@
 			compact: { type: Boolean, default: false },
 			llmStatus: {
 				type: Object as PropType<{
-					kind: 'resolve' | 'polish';
+					kind: 'resolve' | 'polish' | 'plan';
 					outcome: 'ok' | 'timeout' | 'error';
 					ms: number;
+					detail?: string;
 				} | null>,
 				default: null,
 			},
@@ -504,6 +505,12 @@
 			},
 		},
 		computed: {
+			llmTitle(): string {
+				const s = this.llmStatus;
+				if (!s) return '';
+				const kind = this.$t(`manager.talk.llmKind.${s.kind}`) as string;
+				return s.detail ? `${kind}\n${s.detail}` : kind;
+			},
 			llmLabel(): string {
 				const s = this.llmStatus;
 				if (!s) return '';

@@ -55,12 +55,17 @@ export interface WalkHost {
 	}): Promise<boolean>;
 	speak(text: string): Promise<boolean>;
 	now(): number;
+	speakable?(text: string): string;
 }
 
 export type WalkEvent =
 	| { type: 'state'; state: WalkState }
 	| { type: 'plan'; plan: WalkPlan }
-	| { type: 'refused'; reason: 'unknown_action' | 'invalid' }
+	| {
+			type: 'refused';
+			reason: 'unknown_action' | 'none' | 'invalid';
+			raw: string;
+	  }
 	| { type: 'cancelled'; reason: 'user' | 'timeout' | 'prompt_failed' }
 	| { type: 'executed'; plan: WalkPlan; ok: boolean };
 
@@ -78,7 +83,10 @@ const ACTIONS: readonly string[] = [
 
 type ParseResult =
 	| { ok: true; plan: WalkPlan }
-	| { ok: false; reason: 'unknown_action' | 'invalid' };
+	| { ok: false; reason: 'unknown_action' | 'none' | 'invalid' };
+
+export const WALK_CAPABILITIES =
+	'I can list your chats, read or summarize a chat, send a message, or create a routine.';
 
 const extractJson = (raw: string): unknown => {
 	const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw);
@@ -117,6 +125,7 @@ const parseDetailed = (
 	raw: unknown,
 	rooms: WalkRoom[],
 	id: number,
+	speakable: (text: string) => string = (x) => x,
 ): ParseResult => {
 	const invalid: ParseResult = { ok: false, reason: 'invalid' };
 	if (typeof raw !== 'string') return invalid;
@@ -125,6 +134,7 @@ const parseDetailed = (
 	const obj = data as Record<string, unknown>;
 	const action = obj.action;
 	if (typeof action !== 'string' || action === '') return invalid;
+	if (action === 'none') return { ok: false, reason: 'none' };
 	if (!ACTIONS.includes(action)) return { ok: false, reason: 'unknown_action' };
 	const summary = str(obj.summary);
 
@@ -133,7 +143,7 @@ const parseDetailed = (
 	}
 
 	if (action === 'create_routine') {
-		const title = str(obj.title);
+		const title = speakable(str(obj.title)).trim();
 		const date = typeof obj.date === 'string' ? obj.date.trim() : '';
 		const time = typeof obj.time === 'string' ? obj.time.trim() : '';
 		if (
@@ -155,15 +165,16 @@ const parseDetailed = (
 	if (!room) return invalid;
 
 	if (action === 'send_message') {
-		const text = str(obj.text);
-		if (!text || text.length > MAX_SEND_CHARS) return invalid;
+		const text = speakable(str(obj.text)).trim();
+		const roomTitle = speakable(room.title).trim();
+		if (!text || !roomTitle || text.length > MAX_SEND_CHARS) return invalid;
 		return {
 			ok: true,
 			plan: {
 				id,
 				action: 'send_message',
 				roomKey,
-				roomTitle: room.title,
+				roomTitle,
 				text,
 				summary,
 			},
@@ -185,8 +196,9 @@ export const parseWalkPlan = (
 	raw: string,
 	rooms: WalkRoom[],
 	id: number,
+	speakable?: (text: string) => string,
 ): WalkPlan | null => {
-	const res = parseDetailed(raw, rooms, id);
+	const res = parseDetailed(raw, rooms, id, speakable);
 	return res.ok ? res.plan : null;
 };
 
@@ -383,14 +395,16 @@ export const createWalkDialog = (
 			raw = null;
 		}
 		if (g !== generation) return;
-		const res = parseDetailed(raw, rooms, id);
+		const res = parseDetailed(raw, rooms, id, host.speakable);
 		if (!res.ok) {
-			emit({ type: 'refused', reason: res.reason });
+			emit({ type: 'refused', reason: res.reason, raw: raw ?? '' });
 			await backToListening(
 				g,
 				res.reason === 'unknown_action'
 					? 'Not available by voice.'
-					: 'I did not understand.',
+					: res.reason === 'none'
+						? WALK_CAPABILITIES
+						: 'I did not understand.',
 			);
 			return;
 		}
