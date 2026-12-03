@@ -1476,10 +1476,7 @@
 						else await managerOpenUrlIn(target.value, app);
 						return true;
 					}
-					const pathScope =
-						scope === 'folder' && !target.value.endsWith('/')
-							? 'parent'
-							: 'item';
+					const pathScope = scope === 'folder' ? 'folder' : 'item';
 					if (app === 'finder') {
 						await managerOpenPath({
 							path: target.value,

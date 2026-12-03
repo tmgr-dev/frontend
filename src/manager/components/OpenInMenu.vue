@@ -123,7 +123,7 @@
 								path,
 								action: 'open_in',
 								appId: editor.id,
-								scope: 'parent',
+								scope: 'folder',
 							}),
 					});
 				}

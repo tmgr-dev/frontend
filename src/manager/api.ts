@@ -442,7 +442,7 @@ export interface ManagerOpenPathArgs {
 	path: string;
 	action: 'reveal' | 'open_default' | 'open_in';
 	appId?: string;
-	scope?: 'item' | 'parent';
+	scope?: 'item' | 'parent' | 'folder';
 }
 
 export const managerOpenPath = (args: ManagerOpenPathArgs) =>

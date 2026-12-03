@@ -20,6 +20,7 @@ pub enum OpenAction {
 pub enum OpenScope {
   Item,
   Parent,
+  Folder,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -58,6 +59,8 @@ fn validate_path(raw: &str, scope: Option<OpenScope>) -> Result<PathBuf, String>
   let canonical = std::fs::canonicalize(&path).map_err(|_| invalid())?;
   match scope {
     Some(OpenScope::Parent) => canonical.parent().map(PathBuf::from).ok_or_else(invalid),
+    Some(OpenScope::Folder) if canonical.is_dir() => Ok(canonical),
+    Some(OpenScope::Folder) => canonical.parent().map(PathBuf::from).ok_or_else(invalid),
     _ => Ok(canonical),
   }
 }
@@ -403,6 +406,15 @@ mod tests {
       assert_eq!(validate_path(file.to_str().unwrap(), Some(OpenScope::Parent)).unwrap(), tmp.0);
       assert_eq!(validate_path("/", Some(OpenScope::Parent)).unwrap_err(), "invalid path");
       assert_eq!(validate_path("/", Some(OpenScope::Item)).unwrap(), PathBuf::from("/"));
+    }
+
+    #[test]
+    fn folder_scope_keeps_directories_and_takes_the_parent_of_files() {
+      let tmp = TempDir::new("folder");
+      let file = tmp.0.join("a.txt");
+      std::fs::write(&file, b"x").unwrap();
+      assert_eq!(validate_path(file.to_str().unwrap(), Some(OpenScope::Folder)).unwrap(), tmp.0);
+      assert_eq!(validate_path(tmp.0.to_str().unwrap(), Some(OpenScope::Folder)).unwrap(), tmp.0);
     }
 
     #[test]

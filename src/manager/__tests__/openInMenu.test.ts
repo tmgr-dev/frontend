@@ -169,7 +169,7 @@ describe('OpenInMenu', () => {
 			path: '/a/b/c.ts',
 			action: 'open_in',
 			appId: 'vscode',
-			scope: 'parent',
+			scope: 'folder',
 		});
 	});
 
