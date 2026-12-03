@@ -3356,6 +3356,7 @@ mod tests {
         assert!(prepare(&f.spec).is_err());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn artifact_socket_sbpl_and_control_plane_rules_are_strictly_literal_and_after_denies() {
         let mut f = fx();

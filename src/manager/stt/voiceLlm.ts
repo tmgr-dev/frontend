@@ -369,7 +369,7 @@ export const planWalkAction = async (
 		(previousSummary
 			? `Previous plan the speaker is correcting: ${JSON.stringify(
 					previousSummary,
-			  )}\n`
+				)}\n`
 			: '') +
 		`Now: ${localNow()}\nRooms:\n${roomList || '(none)'}`;
 	return withTimeout(transport(systemPrompt, userPrompt, PLAN_TIMEOUT_MS));

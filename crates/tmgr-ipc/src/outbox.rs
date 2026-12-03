@@ -592,7 +592,17 @@ impl Drop for LockGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
+    use tempfile::{tempdir, TempDir};
+
+    fn private_dir() -> TempDir {
+        let dir = tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        dir
+    }
 
     fn sample_input() -> OutboxCreateIn {
         OutboxCreateIn {
@@ -637,7 +647,7 @@ mod tests {
 
     #[test]
     fn create_update_snooze_done_restore_delete_roundtrip() {
-        let dir = tempdir().unwrap();
+        let dir = private_dir();
         let store = OutboxStore::open(dir.path().join("outbox")).unwrap();
         assert_eq!(store.pending_count().unwrap(), 0);
 
@@ -684,7 +694,7 @@ mod tests {
 
     #[test]
     fn expired_snooze_auto_wakes_on_list() {
-        let dir = tempdir().unwrap();
+        let dir = private_dir();
         let store = OutboxStore::open(dir.path().join("outbox")).unwrap();
         let created = store.create(sample_input()).unwrap();
         store.snooze(&created.id, now_ms() - 1000).unwrap();
