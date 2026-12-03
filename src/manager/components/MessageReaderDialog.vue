@@ -44,6 +44,7 @@
 					class="txt"
 					v-html="copyableHtml"
 					@click="onBodyClick"
+					@contextmenu="onBodyContextMenu"
 				></div>
 				<div v-else class="txt plain">{{ message.body_md }}</div>
 			</div>
@@ -63,6 +64,12 @@
 		flashCopied,
 		handleLinkCopyClick,
 	} from '../format';
+	import {
+		handleOpenInClick,
+		handleOpenInContextMenu,
+		openApps,
+		type OpenInScope,
+	} from '../openInApp';
 	import type { ChatMessage } from '../types';
 	import Icon from './Icon.vue';
 	import MessageAttachments from './MessageAttachments.vue';
@@ -77,6 +84,7 @@
 		props: {
 			message: { type: Object as PropType<ChatMessage>, required: true },
 			html: { type: String, default: undefined },
+			roomLocal: { type: Boolean, default: false },
 		},
 		emits: ['close', 'copy'],
 		data: () => ({
@@ -125,6 +133,10 @@
 					? this.$t('manager.messages.copied')
 					: this.$t('manager.messages.copy');
 			},
+			openInScope(): OpenInScope {
+				const supported = openApps.value?.supported === true;
+				return { links: supported, paths: supported && this.roomLocal };
+			},
 			copyableHtml(): string | undefined {
 				return this.html
 					? addLinkCopyButtons(
@@ -135,6 +147,10 @@
 							{
 								copy: this.$t('manager.messages.copyLink'),
 								copied: this.$t('manager.messages.linkCopied'),
+							},
+							{
+								...this.openInScope,
+								label: this.$t('manager.openIn.trigger'),
 							},
 						)
 					: undefined;
@@ -160,8 +176,12 @@
 					this.copied = false;
 				}, COPIED_MS);
 			},
+			onBodyContextMenu(e: MouseEvent) {
+				handleOpenInContextMenu(e, this.openInScope);
+			},
 			onBodyClick(e: MouseEvent) {
 				if (handleLinkCopyClick(e)) return;
+				if (handleOpenInClick(e, this.openInScope)) return;
 				const target = e.target;
 				if (!(target instanceof Element)) return;
 				const btn = target.closest<HTMLElement>('.blk-copy');

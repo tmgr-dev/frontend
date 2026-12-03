@@ -1,4 +1,5 @@
 import { renderMarkdown } from '@/decisions/markdown';
+import { findPathSpans, isAbsolutePath, type OpenInScope } from './openInApp';
 import type { ChatMessage } from './types';
 
 export type StatusTone = 'working' | 'waiting' | 'failed' | 'idle' | 'done';
@@ -199,22 +200,104 @@ const linkCopyButton = (
 	return btn;
 };
 
+export interface OpenInButtonLabels extends OpenInScope {
+	label: string;
+}
+
+const openInButton = (kind: 'link' | 'path', value: string, label: string) => {
+	const btn = document.createElement('button');
+	btn.type = 'button';
+	btn.className = 'open-in-btn';
+	btn.textContent = '▾';
+	btn.setAttribute('aria-label', label);
+	btn.setAttribute('title', label);
+	btn.setAttribute('aria-haspopup', 'menu');
+	btn.dataset.openKind = kind;
+	btn.dataset.openValue = value;
+	return btn;
+};
+
+const stripForgedOpenIn = (root: DocumentFragment): void => {
+	root.querySelectorAll('.open-in-btn').forEach((el) => el.remove());
+	root.querySelectorAll('.open-path').forEach((el) => {
+		el.replaceWith(...Array.from(el.childNodes));
+	});
+	root
+		.querySelectorAll('[data-open-path], [data-open-value], [data-open-kind]')
+		.forEach((el) => {
+			el.removeAttribute('data-open-path');
+			el.removeAttribute('data-open-value');
+			el.removeAttribute('data-open-kind');
+		});
+};
+
+const wrapPath = (node: Element | Text, value: string, label: string): void => {
+	const span = document.createElement('span');
+	span.className = 'open-path';
+	span.dataset.openPath = value;
+	node.replaceWith(span);
+	span.append(node);
+	span.after(openInButton('path', value, label));
+};
+
+const splitPathText = (node: Text, label: string): void => {
+	const text = node.data;
+	const spans = findPathSpans(text);
+	if (spans.length === 0) return;
+	let last = 0;
+	for (const span of spans) {
+		if (span.start > last)
+			node.before(document.createTextNode(text.slice(last, span.start)));
+		const piece = document.createTextNode(text.slice(span.start, span.end));
+		node.before(piece);
+		wrapPath(piece, span.value, label);
+		last = span.end;
+	}
+	if (last < text.length)
+		node.before(document.createTextNode(text.slice(last)));
+	node.remove();
+};
+
+const addPathButtons = (root: DocumentFragment, label: string): void => {
+	const codes = Array.from(root.querySelectorAll('code')).filter(
+		(code) => !code.closest('pre, a'),
+	);
+	for (const code of codes) {
+		const value = (code.textContent ?? '').trim();
+		if (isAbsolutePath(value)) wrapPath(code, value, label);
+	}
+	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+	const texts: Text[] = [];
+	for (let n = walker.nextNode(); n; n = walker.nextNode())
+		texts.push(n as Text);
+	for (const text of texts) {
+		if (text.parentElement?.closest('a, pre, code, .open-path')) continue;
+		splitPathText(text, label);
+	}
+};
+
 export const addLinkCopyButtons = (
 	html: string,
 	labels: CopyLabels,
+	openIn?: OpenInButtonLabels,
 ): string => {
 	if (!html) return html;
 	const tpl = document.createElement('template');
 	tpl.innerHTML = html;
+	stripForgedOpenIn(tpl.content);
 	const anchors = Array.from(tpl.content.querySelectorAll('a[href]'));
 	for (const anchor of anchors) {
 		if (anchor.closest('pre')) continue;
-		if (anchor.nextElementSibling?.classList.contains('link-copy-btn'))
-			continue;
 		const href = (anchor.getAttribute('href') ?? '').trim();
 		if (!isHttpLinkUrl(href)) continue;
-		anchor.after(linkCopyButton(href, labels));
+		const hasCopy =
+			anchor.nextElementSibling?.classList.contains('link-copy-btn') ?? false;
+		if (!hasCopy) anchor.after(linkCopyButton(href, labels));
+		if (!openIn?.links) continue;
+		const trigger = anchor.nextElementSibling ?? anchor;
+		trigger.after(openInButton('link', href, openIn.label));
 	}
+	if (openIn?.paths) addPathButtons(tpl.content, openIn.label);
 	return tpl.innerHTML;
 };
 
@@ -254,7 +337,7 @@ const walkText = (node: Node): string => {
 const quoteText = (quote: Element): string => {
 	const clone = quote.cloneNode(true) as Element;
 	clone
-		.querySelectorAll('.blk-copy, .link-copy-btn, .bigcode > pre')
+		.querySelectorAll('.blk-copy, .link-copy-btn, .open-in-btn, .bigcode > pre')
 		.forEach((el) => el.remove());
 	return walkText(clone)
 		.replace(/\t+\n/g, '\n')

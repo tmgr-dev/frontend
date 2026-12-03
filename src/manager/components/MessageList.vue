@@ -35,6 +35,7 @@
 						:delivery="deliveryById[row.message.id]"
 						:delivery-who="deliveryWho"
 						:delivery-machine="deliveryMachine"
+						:room-local="roomLocal"
 						:selected-text="
 							selected?.messageId === row.message.id &&
 							selected?.roomKey === roomKey
@@ -163,6 +164,7 @@
 				default: () => ({}),
 			},
 			now: { type: Number, default: () => Date.now() },
+			roomLocal: { type: Boolean, default: false },
 			emptyHint: { type: String, default: undefined },
 			queuedIds: {
 				type: Array as PropType<string[]>,

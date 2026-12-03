@@ -969,5 +969,23 @@
 		"walkNeedsLlm": "Walk Mode needs the voice language model. Enable it in Voice settings.",
 		"walkDeviceMismatch": "The selected microphone is unavailable. Walk Mode did not start.",
 		"helpRoutine": "\"promised Pete in an hour to send the logs\" creates a routine with a 5-minute reminder"
+	},
+	"openIn": {
+		"trigger": "Open in app or browser",
+		"menu": "Open in",
+		"defaultBrowser": "Open in default browser",
+		"inApp": "Open in {app}",
+		"revealInFinder": "Show in Finder",
+		"folderInApp": "Open folder in {app}",
+		"defaultApp": "Open in default app",
+		"errors": {
+			"macOnly": "Available only on macOS",
+			"invalidLink": "Invalid link",
+			"invalidPath": "Invalid path",
+			"appNotFound": "App not found",
+			"notAllowed": "Not allowed from this window",
+			"defaultAppBlocked": "This file cannot be opened in the default app",
+			"failed": "Could not open"
+		}
 	}
 }

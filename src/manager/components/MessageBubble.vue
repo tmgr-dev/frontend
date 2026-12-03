@@ -22,6 +22,7 @@
 						class="txt"
 						v-html="ownerHtml"
 						@click="onBodyClick"
+						@contextmenu="onBodyContextMenu"
 					></div>
 					<div v-else class="txt plain">{{ message.body_md }}</div>
 				</template>
@@ -144,6 +145,7 @@
 							class="txt"
 							v-html="copyableHtml"
 							@click="onBodyClick"
+							@contextmenu="onBodyContextMenu"
 						></div>
 						<div v-else class="txt plain">{{ message.body_md }}</div>
 					</template>
@@ -284,6 +286,12 @@
 		handleLinkCopyClick,
 		type CopyLabels,
 	} from '../format';
+	import {
+		handleOpenInClick,
+		handleOpenInContextMenu,
+		openApps,
+		type OpenInScope,
+	} from '../openInApp';
 	import { hasPollQuestions } from '../pollCards';
 	import { externalVoice } from '../tts/externalVoice';
 	import { prepareSpeech } from '../tts/prepareText';
@@ -315,6 +323,7 @@
 		},
 		props: {
 			selectedText: { type: String, default: '' },
+			roomLocal: { type: Boolean, default: false },
 			message: { type: Object as PropType<ChatMessage>, required: true },
 			html: { type: String, default: undefined },
 			replyTo: { type: Object as PropType<ChatMessage>, default: undefined },
@@ -482,9 +491,23 @@
 					copied: this.$t('manager.messages.linkCopied'),
 				};
 			},
+			openInScope(): OpenInScope {
+				const supported = openApps.value?.supported === true;
+				return { links: supported, paths: supported && this.roomLocal };
+			},
+			openInButtons() {
+				return {
+					...this.openInScope,
+					label: this.$t('manager.openIn.trigger'),
+				};
+			},
 			ownerHtml(): string | undefined {
 				return this.html
-					? addLinkCopyButtons(this.html, this.linkCopyLabels)
+					? addLinkCopyButtons(
+							this.html,
+							this.linkCopyLabels,
+							this.openInButtons,
+						)
 					: undefined;
 			},
 			copyableHtml(): string | undefined {
@@ -495,6 +518,7 @@
 								copied: this.$t('manager.messages.copied'),
 							}),
 							this.linkCopyLabels,
+							this.openInButtons,
 						)
 					: undefined;
 			},
@@ -506,6 +530,7 @@
 			},
 			onBodyClick(e: MouseEvent) {
 				if (handleLinkCopyClick(e)) return;
+				if (handleOpenInClick(e, this.openInScope)) return;
 				const target = e.target;
 				if (!(target instanceof Element)) return;
 				const btn = target.closest<HTMLElement>('.blk-copy');
@@ -521,6 +546,9 @@
 					if (selection && !selection.isCollapsed) return;
 					void managerOpenExternalUrl(href).catch(() => undefined);
 				}
+			},
+			onBodyContextMenu(e: MouseEvent) {
+				handleOpenInContextMenu(e, this.openInScope);
 			},
 			labelOf(m: ChatMessage): string {
 				return authorLabel(

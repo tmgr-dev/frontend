@@ -628,6 +628,81 @@ html.dark .manager select option {
 		color 0.15s,
 		background-color 0.15s;
 }
+.manager .open-in-btn {
+	-webkit-user-select: none;
+	user-select: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	vertical-align: middle;
+	width: 18px;
+	height: 18px;
+	margin-left: 2px;
+	padding: 0;
+	border-radius: 4px;
+	color: var(--muted);
+	opacity: 0.45;
+	font-size: 11px;
+	line-height: 1;
+	cursor: pointer;
+	transition:
+		opacity 0.15s,
+		color 0.15s,
+		background-color 0.15s;
+}
+.manager .open-in-btn:hover,
+.manager .open-in-btn:focus-visible,
+.manager .open-in-btn[aria-expanded='true'] {
+	opacity: 1;
+	color: var(--ink);
+	background: var(--hover);
+}
+.manager .open-in-btn:focus-visible {
+	outline: 2px solid var(--ring);
+	outline-offset: 1px;
+}
+.manager .open-path {
+	border-radius: 3px;
+}
+.manager .open-in-menu {
+	position: fixed;
+	z-index: 1100;
+	display: flex;
+	flex-direction: column;
+	min-width: 220px;
+	max-width: calc(100vw - 16px);
+	padding: 4px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--raised);
+	color: var(--ink);
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+.manager .open-in-item {
+	display: block;
+	width: 100%;
+	padding: 6px 10px;
+	border-radius: 5px;
+	text-align: left;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	cursor: pointer;
+}
+.manager .open-in-item:hover,
+.manager .open-in-item:focus-visible {
+	background: var(--hover);
+	outline: none;
+}
+.manager .open-in-item:disabled {
+	opacity: 0.5;
+	cursor: progress;
+}
+.manager .open-in-error {
+	padding: 6px 10px 4px;
+	font-size: 12px;
+	color: var(--danger-fg, #dc2626);
+}
 .manager .link-copy-btn svg {
 	width: 12px;
 	height: 12px;

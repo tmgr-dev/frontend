@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { Receipt } from './delivery';
 import { DEFAULT_SPAWN_PROFILES } from './newSession';
+import type { OpenApps } from './openInApp';
 import type {
 	ActivityEvent,
 	ArtifactDocument,
@@ -424,3 +425,25 @@ export const managerRemotePolicySet = (leader: string, ask: boolean) =>
 
 export const managerOpenExternalUrl = (url: string) =>
 	invoke<void>('manager_open_external_url', { url });
+
+export const managerOpenApps = async (): Promise<OpenApps | null> => {
+	try {
+		return await invoke<OpenApps>('manager_open_apps');
+	} catch (e) {
+		if (commandMissing(e)) return null;
+		throw e;
+	}
+};
+
+export const managerOpenUrlIn = (url: string, appId: string) =>
+	invoke<void>('manager_open_url_in', { url, appId });
+
+export interface ManagerOpenPathArgs {
+	path: string;
+	action: 'reveal' | 'open_default' | 'open_in';
+	appId?: string;
+	scope?: 'item' | 'parent';
+}
+
+export const managerOpenPath = (args: ManagerOpenPathArgs) =>
+	invoke<void>('manager_open_path', { ...args });

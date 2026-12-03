@@ -183,6 +183,7 @@
 					ref="list"
 					:messages="shownMessages"
 					:body-html="bodyHtml"
+					:room-local="activeInfo?.local === true"
 					:empty-hint="
 						activeInfo?.room.kind === 'session'
 							? $t('manager.messages.emptySession')
@@ -545,6 +546,7 @@
 			v-else-if="expandedMessage"
 			:message="expandedMessage"
 			:html="bodyHtml[expandedMessage.id]"
+			:room-local="expandedRoomLocal"
 			@copy="copy"
 			@close="closeReader"
 		/>
@@ -574,6 +576,7 @@
 			@send-immediate-reply="onSendImmediateReply"
 			@copy="copy"
 		/>
+		<OpenInMenu />
 	</div>
 </template>
 
@@ -599,6 +602,7 @@
 	import MessageReaderDialog from './components/MessageReaderDialog.vue';
 	import MiniOutboxDialog from './components/MiniOutboxDialog.vue';
 	import NewSessionDialog from './components/NewSessionDialog.vue';
+	import OpenInMenu from './components/OpenInMenu.vue';
 	import PermitCard from './components/PermitCard.vue';
 	import PollCard from './components/PollCard.vue';
 	import QuestionsPocketPopover from './components/QuestionsPocketPopover.vue';
@@ -628,6 +632,7 @@
 	import { copyText, renderBody } from './format';
 	import { loadResetSeen, saveResetSeen, unseenResetAt } from './historyReset';
 	import { sharedWithPhone } from './machineTree';
+	import { loadOpenApps } from './openInApp';
 	import { usePairingStore } from './pairingStore';
 	import {
 		composeWidths,
@@ -686,6 +691,7 @@
 			MentionMenu,
 			MessageList,
 			MessageReaderDialog,
+			OpenInMenu,
 			MiniOutboxDialog,
 			NewSessionDialog,
 			ResetIdentityDialog,
@@ -861,6 +867,14 @@
 					this.messages.map((m) => [m.id, renderBody(m.body_md)]),
 				);
 			},
+			expandedRoomLocal(): boolean {
+				const message = this.expandedMessage;
+				if (!message) return false;
+				const key = roomKey(message.room);
+				return (
+					this.store.rooms.find((r) => roomKey(r.room) === key)?.local === true
+				);
+			},
 			expandedMessage(): ChatMessage | null {
 				if (!this.expandedMessageId) return null;
 				return (
@@ -997,6 +1011,7 @@
 			void this.pairing.start().then(() => this.trust.refresh());
 			void this.followers.refresh();
 			void this.remotePolicy.refresh();
+			void loadOpenApps();
 			void externalVoice.load();
 			void sttSettings.load();
 			void sttModels.refresh();
