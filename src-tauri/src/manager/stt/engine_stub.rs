@@ -29,6 +29,10 @@ impl Engine {
     Err("local speech recognition is not available on this platform".to_owned())
   }
 
+  pub fn load_with_threads(_dir: &Path, _model: ModelId, _lang: LangMode, _threads: i32) -> Result<Self, String> {
+    Err("local speech recognition is not available on this platform".to_owned())
+  }
+
   pub fn transcribe(&self, _sample_rate: i32, _samples: &[f32]) -> Result<String, String> {
     Err("local speech recognition is not available on this platform".to_owned())
   }
