@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.257 — 2026-12-03
+
+- Manager voice scroll: "up" / "down" (and "scroll up", "прокрути вниз", "message down", "на одно сообщение вверх") now move exactly one message; a message taller than the window is scrolled through first. Page scroll: "page up" / "page down", "страницу вверх" / "страницу вниз".
+- Slow reading auto-scroll: starts at about 20 px/s ("читаю", "прокручивай медленно", "листай медленно"); "faster" / "slower" change the speed by about 40% per step; "стоп" alone stops it while it runs.
+
 ## 0.9.256 — 2026-12-03
 
 - Manager voice: while an action is about to run (send, clear draft, delete paragraph, switch room) or auto-send is counting down, a translucent overlay covers the whole Manager window with the action, seconds left and a progress bar. Click anywhere, press Esc or say "cancel" to stop it; press Enter or Space to run it right away. Without input it runs when the countdown ends. In a narrow window the small bar in the Talk Mode panel is kept.
