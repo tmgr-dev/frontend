@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.252 — 2026-12-03
+
+- Voice settings get a Test command box (`TM-1206`): type a phrase and see which voice command Talk Mode would pick, with its arguments, or that it would be dictated as text. Nothing is executed. A toggle simulates the numbers overlay, and a note appears when the LLM router may resolve the phrase.
+
 ## 0.9.251 — 2026-12-03
 
 - Walk Mode (`TM-1207`, macOS): a hands-free spoken dialog with the Manager that keeps listening while the window is in the background. Turn it on from the Voice bar, the tray menu or by saying "walk mode"; it needs the voice language model. You can list chats, hear or summarize a thread, send a message and create a routine; sending and routines are read back and need a spoken "yes" for that exact text. The tray icon gets a red dot and the Voice bar a badge while it is on. It turns off after 10 minutes of silence (5–30 in settings), on sleep, screen lock, microphone loss, or when you say "stop walk mode". It is never restored after a restart, and background speech never goes to the chat input or clipboard.
