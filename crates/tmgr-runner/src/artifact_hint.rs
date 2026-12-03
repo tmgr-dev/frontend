@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
 
 const HINT: &str = "\
-tmgr artifact: publish long output (plan, report, summary, table) as a versioned file attached to this session, instead of pasting it into the terminal.
-Write: tmgr artifact write <name.md> --file <path> [--summary \"<what changed>\"] (or pipe the content on stdin). Writing the same name again makes a new version; --expected-version N guards against overwriting.
-Read: tmgr artifact read <name> [--version N]. Also: tmgr artifact list | versions <name> | rollback <name> <N>.";
+tmgr artifact: versioned files shared with the owner, who reads and edits them in the tmgr desktop. This is what the owner means by \"artifact\".
+Create one proactively for a plan, report, draft or table the owner should read or edit, instead of pasting it into the terminal, and name it in your reply: tmgr artifact write <name.md> --file <path> [--summary \"<what changed>\"] (or pipe the content on stdin). No --session or --manager flag is needed inside a session.
+Before changing an existing one, read the latest: tmgr artifact read <name> (also --version N); the owner may have edited it. tmgr artifact versions <name> shows the author of each version (user = the owner).
+Write back with --expected-version <latest>; on a conflict read again and merge, never overwrite the owner's edits.
+A message starting with [artifact:<name> vN] and a quote points at that artifact. Also: tmgr artifact list | rollback <name> <N>.";
 
 pub fn args(profile_id: &str) -> Vec<String> {
     match profile_id {
@@ -13,6 +15,14 @@ pub fn args(profile_id: &str) -> Vec<String> {
             format!("developer_instructions={}", toml_basic_string(HINT)),
         ],
         _ => Vec::new(),
+    }
+}
+
+pub fn session_args(builtin: bool, profile_id: &str, config_dir: Option<&Path>) -> Vec<String> {
+    if builtin && enabled(config_dir) {
+        args(profile_id)
+    } else {
+        Vec::new()
     }
 }
 
@@ -55,10 +65,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hint_fits_five_lines_and_names_the_syntax() {
-        assert!(HINT.lines().count() <= 5);
+    fn hint_is_short_and_names_the_syntax_and_the_co_editing_rules() {
+        assert!(HINT.lines().count() <= 6);
         assert!(HINT.chars().all(|c| c == '\n' || !c.is_control()));
-        for part in ["tmgr artifact write <name.md> --file", "read <name>"] {
+        for part in [
+            "tmgr artifact write <name.md> --file",
+            "read <name>",
+            "proactively",
+            "--expected-version",
+            "versions <name>",
+            "[artifact:<name> vN]",
+        ] {
             assert!(HINT.contains(part), "{part}");
         }
     }
@@ -87,6 +104,21 @@ mod tests {
         for id in ["agy", "cursor-agent", "opencode", "aider", "custom"] {
             assert!(args(id).is_empty(), "{id}");
         }
+    }
+
+    #[test]
+    fn manager_and_task_sessions_get_the_hint_but_custom_profiles_do_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        for id in ["claude-code", "codex"] {
+            assert_eq!(session_args(true, id, Some(tmp.path())), args(id), "{id}");
+            assert!(session_args(false, id, Some(tmp.path())).is_empty(), "{id}");
+        }
+        std::fs::write(
+            tmp.path().join("config.toml"),
+            "[attach]\nartifact_hint = false\n",
+        )
+        .unwrap();
+        assert!(session_args(true, "claude-code", Some(tmp.path())).is_empty());
     }
 
     #[test]

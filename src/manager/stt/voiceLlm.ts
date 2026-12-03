@@ -161,9 +161,10 @@ const SIMPLE_KINDS = new Set([
 	'next-questions',
 	'read-aloud',
 	'show-questions',
-	'open-artifacts',
 	'sleep',
 ]);
+
+const ARTIFACT_WORD = /артефакт|artifact/i;
 
 const llmConfigured = (llm: VoiceLlmSettings): boolean =>
 	llm.enabled && Boolean(llm.baseUrl.trim() || llm.builtinModel);
@@ -213,6 +214,7 @@ export const resolveAmbiguousCommandDetailed = async (
 	if (!llm.resolveCommands || !llmConfigured(llm)) return skippedResolve();
 	const trimmed = utterance.trim();
 	if (!trimmed) return skippedResolve();
+	if (ARTIFACT_WORD.test(trimmed)) return skippedResolve();
 
 	const roomList = rooms
 		.slice(0, 30)
@@ -224,8 +226,9 @@ export const resolveAmbiguousCommandDetailed = async (
 		'Allowed kinds: "polish-draft", "undo-last", ' +
 		'"scroll-up", "scroll-down", "scroll-top", "scroll-bottom", "expand-last", "close-modal", ' +
 		'"next-chat", "prev-chat", "next-unread", "next-questions", "read-aloud", "show-questions", ' +
-		'"open-artifacts", "sleep", "switch-room", "dictate". ' +
+		'"sleep", "switch-room", "dictate". ' +
 		'For "switch-room", include "roomKey" matching one of the provided rooms. ' +
+		'A command is only a short imperative addressed to the app itself. A sentence addressed to the agent (asking it to create, write, update, make, explain, put something somewhere) is dictation even when it contains words like scroll, chat, room or question: return {"kind":"dictate"}. ' +
 		'If the utterance is normal dictation and not a command, return {"kind":"dictate"}.';
 
 	const userPrompt = `Utterance: ${JSON.stringify(trimmed)}\nRooms:\n${
@@ -366,7 +369,7 @@ export const planWalkAction = async (
 		(previousSummary
 			? `Previous plan the speaker is correcting: ${JSON.stringify(
 					previousSummary,
-				)}\n`
+			  )}\n`
 			: '') +
 		`Now: ${localNow()}\nRooms:\n${roomList || '(none)'}`;
 	return withTimeout(transport(systemPrompt, userPrompt, PLAN_TIMEOUT_MS));

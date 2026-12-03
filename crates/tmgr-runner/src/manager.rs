@@ -540,6 +540,7 @@ pub fn claude_allowed_tools() -> String {
     tool::READ_ONLY
         .iter()
         .map(|t| format!("mcp__{SERVER_NAME}__{t}"))
+        .chain(std::iter::once("Bash(tmgr artifact:*)".to_string()))
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -2178,10 +2179,10 @@ mod tests {
     }
 
     #[test]
-    fn claude_pre_allows_only_the_read_only_tools() {
+    fn claude_pre_allows_only_the_read_only_tools_and_artifacts() {
         assert_eq!(
             claude_allowed_tools(),
-            "mcp__tmgr-manager__list_sessions,mcp__tmgr-manager__read_session,mcp__tmgr-manager__read_room"
+            "mcp__tmgr-manager__list_sessions,mcp__tmgr-manager__read_session,mcp__tmgr-manager__read_room,Bash(tmgr artifact:*)"
         );
     }
 

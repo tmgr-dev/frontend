@@ -5164,12 +5164,11 @@ impl Runner {
             argv.push("--allowedTools".to_string());
             argv.push(crate::manager::claude_allowed_tools());
         }
-        if prof.source == profile::Source::Builtin
-            && !req.manager
-            && crate::artifact_hint::enabled(crate::artifact_hint::config_dir().as_deref())
-        {
-            argv.extend(crate::artifact_hint::args(&prof.id));
-        }
+        argv.extend(crate::artifact_hint::session_args(
+            prof.source == profile::Source::Builtin,
+            &prof.id,
+            crate::artifact_hint::config_dir().as_deref(),
+        ));
         if let (false, Some(_), Some(b)) = (resumed, &checked, &req.bundle) {
             let args = prof.prompt_args(&bundle::prompt_with(
                 b,

@@ -404,7 +404,19 @@ fn enforce_bound_room(
     requested: &RoomRef,
     local_machine: &str,
     bound_session_id: &str,
+    bound_is_manager: bool,
 ) -> Result<RoomRef, ApiErr> {
+    if bound_is_manager && requested.kind == RoomKind::Manager {
+        if requested.session.is_some()
+            || (!requested.machine.is_empty() && requested.machine != local_machine)
+        {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "artifact socket is scoped to the local manager room",
+            ));
+        }
+        return Ok(RoomRef::manager(local_machine));
+    }
     if requested.kind != RoomKind::Session {
         return Err(api(
             ErrorCode::Forbidden,
@@ -426,6 +438,9 @@ fn enforce_bound_room(
         }
         _ => {}
     }
+    if bound_is_manager {
+        return Ok(RoomRef::manager(local_machine));
+    }
     Ok(RoomRef::session(local_machine, bound_session_id))
 }
 
@@ -436,10 +451,13 @@ fn dispatch_artifact_request(
     p: Value,
 ) -> Result<Value, ApiErr> {
     let local_machine = rt.chat.machine();
+    let is_manager = rt
+        .session(bound_session_id)
+        .is_some_and(|s| lock(&s.inner).meta.manager);
     match method {
         chat_method::ARTIFACT_LIST => {
             let q: ArtifactListParams = params(&p)?;
-            let room = enforce_bound_room(&q.room, local_machine, bound_session_id)?;
+            let room = enforce_bound_room(&q.room, local_machine, bound_session_id, is_manager)?;
             let artifacts = rt
                 .artifacts
                 .list(&room, || rt.artifact_room_exists(&room))
@@ -448,7 +466,7 @@ fn dispatch_artifact_request(
         }
         chat_method::ARTIFACT_READ => {
             let q: ArtifactReadParams = params(&p)?;
-            let room = enforce_bound_room(&q.room, local_machine, bound_session_id)?;
+            let room = enforce_bound_room(&q.room, local_machine, bound_session_id, is_manager)?;
             let doc = rt
                 .artifacts
                 .read(&room, &q.name, q.version, || rt.artifact_room_exists(&room))
@@ -457,7 +475,7 @@ fn dispatch_artifact_request(
         }
         chat_method::ARTIFACT_VERSIONS => {
             let q: ArtifactVersionsParams = params(&p)?;
-            let room = enforce_bound_room(&q.room, local_machine, bound_session_id)?;
+            let room = enforce_bound_room(&q.room, local_machine, bound_session_id, is_manager)?;
             let res = rt
                 .artifacts
                 .versions(&room, &q.name, || rt.artifact_room_exists(&room))
@@ -466,7 +484,7 @@ fn dispatch_artifact_request(
         }
         chat_method::ARTIFACT_WRITE => {
             let q: ArtifactWriteParams = params(&p)?;
-            let room = enforce_bound_room(&q.room, local_machine, bound_session_id)?;
+            let room = enforce_bound_room(&q.room, local_machine, bound_session_id, is_manager)?;
             let outcome = rt
                 .artifacts
                 .write(
@@ -488,7 +506,7 @@ fn dispatch_artifact_request(
         }
         chat_method::ARTIFACT_ROLLBACK => {
             let q: ArtifactRollbackParams = params(&p)?;
-            let room = enforce_bound_room(&q.room, local_machine, bound_session_id)?;
+            let room = enforce_bound_room(&q.room, local_machine, bound_session_id, is_manager)?;
             let outcome = rt
                 .artifacts
                 .rollback(
@@ -878,5 +896,30 @@ mod tests {
         s.install_artifact_sock(sock);
         assert!(lock(&s.artifact_sock).is_none());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_manager_session_is_mapped_to_the_manager_room_only() {
+        let m = "mx_0123456789abcdef";
+        for requested in [
+            RoomRef::session(m, SID_A),
+            RoomRef::session("", SID_A),
+            RoomRef::manager(m),
+            RoomRef::manager(""),
+        ] {
+            assert_eq!(
+                enforce_bound_room(&requested, m, SID_A, true).unwrap(),
+                RoomRef::manager(m),
+                "{requested:?}"
+            );
+        }
+        for bad in [
+            RoomRef::session(m, SID_B),
+            RoomRef::manager("mx_foreign0000001"),
+            RoomRef::session("mx_foreign0000001", SID_A),
+        ] {
+            assert!(enforce_bound_room(&bad, m, SID_A, true).is_err(), "{bad:?}");
+        }
+        assert!(enforce_bound_room(&RoomRef::manager(m), m, SID_A, false).is_err());
     }
 }
