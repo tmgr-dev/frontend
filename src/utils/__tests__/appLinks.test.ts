@@ -1,4 +1,4 @@
-import { toAppLink } from '../appLinks';
+import { deadlineGuard, toAppLink } from '../appLinks';
 
 describe('toAppLink', () => {
 	it('maps task web links to themselves', () => {
@@ -38,5 +38,25 @@ describe('toAppLink', () => {
 		'',
 	])('rejects %s', (href) => {
 		expect(toAppLink(href)).toBeNull();
+	});
+});
+
+describe('deadlineGuard', () => {
+	it('runs the function before the deadline', () => {
+		const fn = jest.fn((a: number) => a + 1);
+		expect(deadlineGuard(1000, () => 999)(fn)(1)).toBe(2);
+		expect(fn).toHaveBeenCalledTimes(1);
+	});
+
+	it('throws without running the function after the deadline', () => {
+		const fn = jest.fn();
+		expect(() => deadlineGuard(1000, () => 1001)(fn)()).toThrow();
+		expect(fn).not.toHaveBeenCalled();
+	});
+
+	it('never expires without a deadline', () => {
+		const fn = jest.fn(() => 'ok');
+		expect(deadlineGuard(null, () => Number.MAX_SAFE_INTEGER)(fn)()).toBe('ok');
+		expect(deadlineGuard(undefined)(fn)()).toBe('ok');
 	});
 });

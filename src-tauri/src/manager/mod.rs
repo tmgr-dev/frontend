@@ -176,7 +176,8 @@ async fn open_in_main<R: Runtime>(app: &AppHandle<R>, url: &str) -> bool {
       let _ = tx.send(ack.ok);
     }
   });
-  let emitted = app.emit_to("main", OPEN_CHAT_LINK_EVENT, serde_json::json!({ "id": id, "url": url }));
+  let deadline = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) + CHAT_LINK_ACK_TIMEOUT.as_millis() as u64;
+  let emitted = app.emit_to("main", OPEN_CHAT_LINK_EVENT, serde_json::json!({ "id": id, "url": url, "deadline": deadline }));
   let ok = match emitted {
     Ok(()) => matches!(tokio::time::timeout(CHAT_LINK_ACK_TIMEOUT, rx).await, Ok(Ok(true))),
     Err(_) => false,
@@ -220,20 +221,12 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
       if is_manager_url(url, dev.as_ref()) {
         return true;
       }
-      if crate::app_links::is_task_web_link(url) {
-        crate::app_links::forward_task_link(&nav_handle, url);
-        return false;
-      }
       if validate_external_url(url.as_str()).is_ok() {
         let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
       }
       false
     })
     .on_new_window(move |url, _features| {
-      if crate::app_links::is_task_web_link(&url) {
-        crate::app_links::forward_task_link(&popup_handle, &url);
-        return NewWindowResponse::Deny;
-      }
       if validate_external_url(url.as_str()).is_ok() {
         let _ = popup_handle.opener().open_url(url.as_str(), None::<&str>);
       }
