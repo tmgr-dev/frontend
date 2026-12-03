@@ -123,6 +123,7 @@
 				:notice="talk.notice"
 				:rescue-text="talk.rescueText"
 				:walk-active="talk.walkActive"
+				:compact="viewport < 640"
 				@toggle-walk="toggleTalkWalk"
 				@rescue-wake="rescueWakeTalk"
 				@rescue-ignore="rescueIgnoreTalk"

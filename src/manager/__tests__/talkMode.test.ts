@@ -14,6 +14,7 @@ import {
 	talkMode,
 	type TalkActionHost,
 } from '../stt/talkMode';
+import { talkV4 } from '../stt/talkV4Settings';
 
 jest.mock('@tauri-apps/api/core', () => ({ invoke: jest.fn() }));
 jest.mock('@tauri-apps/api/event', () => ({ listen: jest.fn() }));
@@ -780,5 +781,33 @@ describe('talkMode state machine & audio helpers', () => {
 
 		expect(env.calls).not.toContain('select:room-2');
 		expect(talkMode.state.pendingActionKind).toBeNull();
+	});
+	it('uses the configured confirmation delay for pending actions and auto-send', async () => {
+		const env = makeHost();
+		talkMode.bindHost(env.host);
+		talkMode.state.active = true;
+		talkMode.setWindowFocused(true);
+		sttSettings.settings.sendMode = 'explicit';
+		talkV4.update({ confirmDelayMs: 5000 });
+		try {
+			env.host.setDraftText('keep me');
+			await talkMode.processTranscriptForTest('очисти черновик', 'room-1');
+			expect(talkMode.state.pendingActionKind).toBe('clear-draft');
+			expect(talkMode.state.pendingActionRemainingMs).toBe(5000);
+			jest.advanceTimersByTime(PENDING_ACTION_MS + 100);
+			expect(talkMode.state.pendingActionKind).toBe('clear-draft');
+			jest.advanceTimersByTime(2100);
+			expect(talkMode.state.pendingActionKind).toBeNull();
+			expect(env.getDraft()).toBe('');
+
+			talkV4.update({ confirmDelayMs: 1500 });
+			env.host.setDraftText('again');
+			await talkMode.processTranscriptForTest('очисти черновик', 'room-1');
+			expect(talkMode.state.pendingActionRemainingMs).toBe(1500);
+			jest.advanceTimersByTime(1600);
+			expect(talkMode.state.pendingActionKind).toBeNull();
+		} finally {
+			talkV4.update({ confirmDelayMs: 0 });
+		}
 	});
 });

@@ -9,7 +9,10 @@ export interface TalkV4Settings {
 	standbyRescue: boolean;
 	standbyThud: boolean;
 	walkIdleMinutes: number;
+	confirmDelayMs: number;
 }
+
+export const CONFIRM_DELAY_PRESETS_MS = [1500, 3000, 5000, 10000] as const;
 
 const STORAGE_KEY = 'tmgr.talkV4.settings';
 
@@ -22,6 +25,7 @@ export const defaultTalkV4Settings = (): TalkV4Settings => ({
 	standbyRescue: true,
 	standbyThud: true,
 	walkIdleMinutes: 10,
+	confirmDelayMs: 0,
 });
 
 export const sanitizeTalkV4Settings = (raw: unknown): TalkV4Settings => {
@@ -55,6 +59,11 @@ export const sanitizeTalkV4Settings = (raw: unknown): TalkV4Settings => {
 			Number.isFinite(src.walkIdleMinutes)
 				? Math.min(30, Math.max(5, Math.round(src.walkIdleMinutes)))
 				: base.walkIdleMinutes,
+		confirmDelayMs: (CONFIRM_DELAY_PRESETS_MS as readonly unknown[]).includes(
+			src.confirmDelayMs,
+		)
+			? (src.confirmDelayMs as number)
+			: base.confirmDelayMs,
 	};
 };
 

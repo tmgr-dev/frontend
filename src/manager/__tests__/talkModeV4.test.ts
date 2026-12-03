@@ -1,5 +1,5 @@
 import { sttSettings, talkMode, type TalkActionHost } from '../stt/talkMode';
-import { talkV4 } from '../stt/talkV4Settings';
+import { sanitizeTalkV4Settings, talkV4 } from '../stt/talkV4Settings';
 
 jest.mock('@tauri-apps/api/core', () => ({ invoke: jest.fn() }));
 jest.mock('@tauri-apps/api/event', () => ({ listen: jest.fn() }));
@@ -243,5 +243,20 @@ describe('talkMode v4 standby rescue', () => {
 		await say('тмгр');
 		expect(talkMode.state.standby).toBe(false);
 		expect(talkMode.state.rescueText).toBe('');
+	});
+	it('sanitizes the confirmation delay to the presets, defaulting to 0', () => {
+		expect(sanitizeTalkV4Settings(null).confirmDelayMs).toBe(0);
+		expect(
+			sanitizeTalkV4Settings({ confirmDelayMs: 1500 }).confirmDelayMs,
+		).toBe(1500);
+		expect(
+			sanitizeTalkV4Settings({ confirmDelayMs: 10000 }).confirmDelayMs,
+		).toBe(10000);
+		expect(
+			sanitizeTalkV4Settings({ confirmDelayMs: 4242 }).confirmDelayMs,
+		).toBe(0);
+		expect(sanitizeTalkV4Settings({ confirmDelayMs: 'x' }).confirmDelayMs).toBe(
+			0,
+		);
 	});
 });

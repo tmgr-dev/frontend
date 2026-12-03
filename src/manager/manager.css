@@ -4491,6 +4491,65 @@ html.dark .manager .talk-hud.talk-standby .talk-bar {
 .manager .talk-pending-action .talk-autosend-bar i {
 	background: #f59e0b;
 }
+.manager .talk-overlay {
+	position: fixed;
+	inset: 0;
+	z-index: 1000;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 24px;
+	cursor: pointer;
+	background: color-mix(in srgb, var(--raised) 78%, transparent);
+	backdrop-filter: blur(6px);
+	-webkit-backdrop-filter: blur(6px);
+	user-select: none;
+}
+html.dark .manager .talk-overlay {
+	background: color-mix(in srgb, var(--raised) 70%, #000 12%);
+}
+.manager .talk-overlay-card {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 14px;
+	width: min(520px, 100%);
+	padding: 28px 32px;
+	border-radius: var(--r-lg, 16px);
+	background: var(--raised);
+	border: 1px solid var(--line-strong);
+	box-shadow: 0 0 0 3px var(--ring);
+	text-align: center;
+}
+.manager .talk-overlay-action {
+	font-size: 22px;
+	font-weight: 700;
+	color: var(--ink);
+}
+.manager .talk-overlay-seconds {
+	font-size: 64px;
+	line-height: 1;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+	color: var(--brand);
+}
+.manager .talk-overlay-bar {
+	width: 100%;
+	height: 10px;
+	border-radius: 999px;
+	background: var(--sunken);
+	overflow: hidden;
+}
+.manager .talk-overlay-bar i {
+	display: block;
+	height: 100%;
+	background: var(--brand);
+	transition: width 60ms linear;
+}
+.manager .talk-overlay-hint {
+	font-size: 13px;
+	color: var(--muted);
+}
 .manager .talk-confirm {
 	display: flex;
 	align-items: center;

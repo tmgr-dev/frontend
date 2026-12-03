@@ -5,7 +5,7 @@ import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import ts from 'typescript';
-import { createApp, h, nextTick, type Component } from 'vue';
+import { createApp, h, nextTick, reactive, type Component } from 'vue';
 import { createI18n } from 'vue-i18n';
 import manager from '../../locales/en/manager.json';
 
@@ -236,6 +236,7 @@ describe('TalkModeHud.vue', () => {
 					badge: 'listening',
 					targetLabel: 'TMGR',
 					bars: [0.2, 0.3],
+					compact: true,
 					pendingActionKind: 'switch-room',
 					pendingActionTarget: 'Backend Auth',
 					pendingActionProgress: 0.75,
@@ -292,5 +293,177 @@ describe('TalkModeHud.vue', () => {
 		expect(await text('app-not-found:vscode')).toContain('VS Code');
 		expect(await text('app-not-found:vscode')).not.toContain('vscode');
 		expect(await text('app-not-found:Netscape')).toContain('Netscape');
+	});
+	describe('countdown overlay', () => {
+		const mountHud = async (props: Record<string, unknown>) => {
+			const el = document.createElement('div');
+			document.body.appendChild(el);
+			const app = createApp({
+				render: () =>
+					h(load('TalkModeHud'), {
+						active: true,
+						badge: 'dictation',
+						targetLabel: 'TMGR',
+						bars: [0.2],
+						...props,
+					}),
+			}).use(i18n);
+			app.mount(el);
+			await nextTick();
+			return {
+				el,
+				done: () => {
+					app.unmount();
+					el.remove();
+				},
+			};
+		};
+		const pending = {
+			pendingActionKind: 'clear-draft',
+			pendingActionProgress: 0.6,
+			pendingActionRemainingMs: 1800,
+		};
+
+		it('renders an alertdialog overlay with action text, seconds and progress while an action is pending', async () => {
+			const { el, done } = await mountHud(pending);
+			const overlay = el.querySelector('.talk-overlay');
+			expect(overlay).not.toBeNull();
+			expect(overlay!.getAttribute('role')).toBe('alertdialog');
+			expect(overlay!.getAttribute('aria-live')).toBeTruthy();
+			expect(overlay!.textContent).toContain('2');
+			expect(overlay!.querySelector('.talk-overlay-bar i')).not.toBeNull();
+			expect(el.querySelector('.talk-pending-action')).toBeNull();
+			done();
+		});
+
+		it('renders the overlay for the auto-send countdown', async () => {
+			const { el, done } = await mountHud({
+				autoSendProgress: 0.5,
+				autoSendRemainingMs: 900,
+			});
+			expect(el.querySelector('.talk-overlay')).not.toBeNull();
+			expect(el.querySelector('.talk-autosend')).toBeNull();
+			done();
+		});
+
+		it('has no overlay when nothing is pending', async () => {
+			const { el, done } = await mountHud({});
+			expect(el.querySelector('.talk-overlay')).toBeNull();
+			done();
+		});
+
+		it('cancels on a click anywhere on the overlay without letting the click through', async () => {
+			const events: string[] = [];
+			const { el, done } = await mountHud({
+				...pending,
+				onCancelPendingAction: () => events.push('cancel'),
+				onExecutePendingAction: () => events.push('execute'),
+			});
+			const below = jest.fn();
+			document.body.addEventListener('click', below);
+			(el.querySelector('.talk-overlay') as HTMLElement).dispatchEvent(
+				new MouseEvent('click', { bubbles: true }),
+			);
+			document.body.removeEventListener('click', below);
+			expect(events).toEqual(['cancel']);
+			expect(below).not.toHaveBeenCalled();
+			done();
+		});
+
+		it('cancels the auto-send countdown on click', async () => {
+			const events: string[] = [];
+			const { el, done } = await mountHud({
+				autoSendProgress: 0.5,
+				autoSendRemainingMs: 900,
+				onCancelAutosend: () => events.push('cancel-autosend'),
+			});
+			(el.querySelector('.talk-overlay') as HTMLElement).click();
+			expect(events).toEqual(['cancel-autosend']);
+			done();
+		});
+
+		it('cancels on Escape', async () => {
+			const events: string[] = [];
+			const { done } = await mountHud({
+				...pending,
+				onCancelPendingAction: () => events.push('cancel'),
+			});
+			document.dispatchEvent(
+				new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+			);
+			expect(events).toEqual(['cancel']);
+			done();
+		});
+
+		it('confirms immediately on Enter and on Space', async () => {
+			const events: string[] = [];
+			const { done } = await mountHud({
+				...pending,
+				onExecutePendingAction: () => events.push('execute'),
+				onCancelPendingAction: () => events.push('cancel'),
+			});
+			document.dispatchEvent(
+				new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+			);
+			document.dispatchEvent(
+				new KeyboardEvent('keydown', {
+					key: ' ',
+					code: 'Space',
+					bubbles: true,
+				}),
+			);
+			expect(events).toEqual(['execute', 'execute']);
+			done();
+		});
+
+		it('sends the draft now on Enter during auto-send', async () => {
+			const events: string[] = [];
+			const { done } = await mountHud({
+				autoSendProgress: 0.5,
+				autoSendRemainingMs: 900,
+				onSendDraft: () => events.push('send-draft'),
+			});
+			document.dispatchEvent(
+				new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+			);
+			expect(events).toEqual(['send-draft']);
+			done();
+		});
+
+		it('keeps the HUD bar and shows no overlay in compact mode', async () => {
+			const { el, done } = await mountHud({ ...pending, compact: true });
+			expect(el.querySelector('.talk-overlay')).toBeNull();
+			expect(el.querySelector('.talk-pending-action')).not.toBeNull();
+			done();
+		});
+
+		it('stops listening to keys once the countdown is over', async () => {
+			const events: string[] = [];
+			const el = document.createElement('div');
+			document.body.appendChild(el);
+			const state = reactive({ ...pending });
+			const app = createApp({
+				render: () =>
+					h(load('TalkModeHud'), {
+						active: true,
+						badge: 'dictation',
+						targetLabel: 'TMGR',
+						bars: [0.2],
+						...state,
+						onCancelPendingAction: () => events.push('cancel'),
+					}),
+			}).use(i18n);
+			app.mount(el);
+			await nextTick();
+			state.pendingActionKind = null as unknown as string;
+			state.pendingActionProgress = 0;
+			await nextTick();
+			document.dispatchEvent(
+				new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+			);
+			expect(events).toEqual([]);
+			app.unmount();
+			el.remove();
+		});
 	});
 });

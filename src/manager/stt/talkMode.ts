@@ -185,6 +185,10 @@ const CANCELLED = /cancel/i;
 const TTS_COOLDOWN_MS = 450;
 export const AUTO_SEND_MS = 1800;
 export const PENDING_ACTION_MS = 3000;
+const pendingActionDurationMs = (): number =>
+	talkV4.settings.confirmDelayMs || PENDING_ACTION_MS;
+const autoSendDurationMs = (): number =>
+	talkV4.settings.confirmDelayMs || AUTO_SEND_MS;
 const AUTO_SEND_TICK_MS = 60;
 const CONFIRM_TIMEOUT_MS = 10_000;
 const SENT_BADGE_MS = 1600;
@@ -407,6 +411,8 @@ const createTalkModeController = () => {
 	let pendingActionRunner: (() => void | Promise<void>) | null = null;
 	let pendingOnCancel: (() => void) | null = null;
 	let pendingActionEndsAt = 0;
+	let pendingActionTotalMs = PENDING_ACTION_MS;
+	let autoSendTotalMs = AUTO_SEND_MS;
 	let pendingActionDraftGuard: {
 		roomKey: string | null;
 		draftText: string;
@@ -573,7 +579,8 @@ const createTalkModeController = () => {
 		const rGen = roomGen;
 		const sGen = standbyGen;
 		pendingActionRunner = runner;
-		pendingActionEndsAt = Date.now() + PENDING_ACTION_MS;
+		pendingActionTotalMs = pendingActionDurationMs();
+		pendingActionEndsAt = Date.now() + pendingActionTotalMs;
 		pendingActionDraftGuard =
 			kind === 'send' ||
 			kind === 'clear-draft' ||
@@ -585,7 +592,7 @@ const createTalkModeController = () => {
 				: null;
 		state.pendingActionKind = kind;
 		state.pendingActionTarget = target;
-		state.pendingActionRemainingMs = PENDING_ACTION_MS;
+		state.pendingActionRemainingMs = pendingActionTotalMs;
 		state.pendingActionProgress = 1;
 		playTalkCue('pending');
 		pendingActionTimer = setInterval(() => {
@@ -604,7 +611,7 @@ const createTalkModeController = () => {
 			}
 			const left = Math.max(0, pendingActionEndsAt - Date.now());
 			state.pendingActionRemainingMs = left;
-			state.pendingActionProgress = left / PENDING_ACTION_MS;
+			state.pendingActionProgress = left / pendingActionTotalMs;
 			if (left === 0) {
 				executePendingActionNow();
 			}
@@ -723,9 +730,10 @@ const createTalkModeController = () => {
 		const draftText = host.getDraftText();
 		if (!roomKey || !draftText.trim()) return;
 		const gen = sessionGen;
-		const endsAt = Date.now() + AUTO_SEND_MS;
+		autoSendTotalMs = autoSendDurationMs();
+		const endsAt = Date.now() + autoSendTotalMs;
 		autoSendSnapshot = { roomKey, draftText, gen, endsAt };
-		state.autoSendRemainingMs = AUTO_SEND_MS;
+		state.autoSendRemainingMs = autoSendTotalMs;
 		state.autoSendProgress = 1;
 		autoSendTimer = setInterval(() => {
 			if (
@@ -744,7 +752,7 @@ const createTalkModeController = () => {
 			}
 			const left = Math.max(0, autoSendSnapshot.endsAt - Date.now());
 			state.autoSendRemainingMs = left;
-			state.autoSendProgress = left / AUTO_SEND_MS;
+			state.autoSendProgress = left / autoSendTotalMs;
 			if (left === 0) {
 				cancelAutoSend();
 				executeSend();

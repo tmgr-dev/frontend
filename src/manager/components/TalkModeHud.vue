@@ -181,7 +181,35 @@
 			</div>
 		</div>
 
-		<div v-if="autoSendProgress > 0" class="talk-autosend" role="status">
+		<div
+			v-if="overlayKind"
+			class="talk-overlay"
+			role="alertdialog"
+			aria-live="assertive"
+			:aria-label="overlayLabel"
+			@click.stop.prevent="onOverlayCancel"
+			@mousedown.stop.prevent
+			@pointerdown.stop
+			@touchstart.stop
+			@contextmenu.stop.prevent
+		>
+			<div class="talk-overlay-card">
+				<div class="talk-overlay-action">{{ overlayLabel }}</div>
+				<div class="talk-overlay-seconds">{{ overlaySeconds }}</div>
+				<div class="talk-overlay-bar">
+					<i :style="{ width: `${Math.round(overlayProgress * 100)}%` }"></i>
+				</div>
+				<div class="talk-overlay-hint">
+					{{ $t('manager.talk.overlayHint') }}
+				</div>
+			</div>
+		</div>
+
+		<div
+			v-if="autoSendProgress > 0 && !overlayKind"
+			class="talk-autosend"
+			role="status"
+		>
 			<div class="talk-autosend-bar">
 				<i :style="{ width: `${Math.round(autoSendProgress * 100)}%` }"></i>
 			</div>
@@ -202,7 +230,7 @@
 		</div>
 
 		<div
-			v-if="pendingActionKind && pendingActionProgress > 0"
+			v-if="pendingActionKind && pendingActionProgress > 0 && !overlayKind"
 			class="talk-pending-action"
 			role="status"
 		>
@@ -383,6 +411,7 @@
 			notice: { type: String, default: '' },
 			rescueText: { type: String, default: '' },
 			walkActive: { type: Boolean, default: false },
+			compact: { type: Boolean, default: false },
 		},
 		emits: [
 			'stop',
@@ -402,7 +431,83 @@
 			'cancel-stop',
 			'open-voice-settings',
 		],
+		data() {
+			return { keyListening: false };
+		},
+		watch: {
+			overlayKind: {
+				immediate: true,
+				handler(kind: string | null) {
+					if (kind && !this.keyListening) {
+						window.addEventListener('keydown', this.onOverlayKey, true);
+						this.keyListening = true;
+					} else if (!kind && this.keyListening) {
+						this.stopKeyListening();
+					}
+				},
+			},
+		},
+		beforeUnmount() {
+			this.stopKeyListening();
+		},
+		methods: {
+			stopKeyListening() {
+				window.removeEventListener('keydown', this.onOverlayKey, true);
+				this.keyListening = false;
+			},
+			onOverlayCancel() {
+				this.$emit(
+					this.overlayKind === 'autosend'
+						? 'cancel-autosend'
+						: 'cancel-pending-action',
+				);
+			},
+			onOverlayKey(e: KeyboardEvent) {
+				if (!this.overlayKind || e.repeat) return;
+				const confirm = e.key === 'Enter' || e.code === 'Space';
+				if (e.key !== 'Escape' && !confirm) return;
+				e.preventDefault();
+				e.stopImmediatePropagation();
+				if (!confirm) {
+					this.onOverlayCancel();
+				} else {
+					this.$emit(
+						this.overlayKind === 'autosend'
+							? 'send-draft'
+							: 'execute-pending-action',
+					);
+				}
+			},
+		},
 		computed: {
+			overlayKind(): 'pending' | 'autosend' | null {
+				if (this.compact) return null;
+				if (this.pendingActionKind && this.pendingActionProgress > 0) {
+					return 'pending';
+				}
+				if (this.autoSendProgress > 0) return 'autosend';
+				return null;
+			},
+			overlayLabel(): string {
+				if (this.overlayKind === 'autosend') {
+					return this.$t('manager.talk.overlayAutoSend', {
+						target: this.targetLabel,
+					});
+				}
+				return this.pendingActionLabel;
+			},
+			overlaySeconds(): number {
+				const ms =
+					this.overlayKind === 'autosend'
+						? this.autoSendRemainingMs
+						: this.pendingActionRemainingMs;
+				return Math.max(1, Math.ceil(ms / 1000));
+			},
+			overlayProgress(): number {
+				return this.overlayKind === 'autosend'
+					? this.autoSendProgress
+					: this.pendingActionProgress;
+			},
 			badgeLabel(): string {
 				const map: Record<TalkBadge, string> = {
 					idle: 'manager.talk.badgeIdle',
@@ -428,11 +533,7 @@
 				}
 				return this.$t('manager.talk.standbyHint');
 			},
-			pendingActionText(): string {
-				const seconds = Math.max(
-					1,
-					Math.ceil(this.pendingActionRemainingMs / 1000),
-				);
+			pendingActionLabel(): string {
 				const actionMap: Record<string, string> = {
 					send: this.$t('manager.talk.pendingActionSend'),
 					'clear-draft': this.$t('manager.talk.pendingActionClearDraft'),
@@ -450,12 +551,19 @@
 						target: this.pendingActionTarget,
 					}),
 				};
-				const label =
+				return (
 					actionMap[this.pendingActionKind ?? ''] ??
 					this.pendingActionKind ??
-					'';
+					''
+				);
+			},
+			pendingActionText(): string {
+				const seconds = Math.max(
+					1,
+					Math.ceil(this.pendingActionRemainingMs / 1000),
+				);
 				return this.$t('manager.talk.pendingActionCountdown', {
-					action: label,
+					action: this.pendingActionLabel,
 					seconds,
 				});
 			},

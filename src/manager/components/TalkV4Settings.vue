@@ -71,6 +71,21 @@
 			/>
 		</label>
 		<p class="hint">{{ $t('manager.talkV4.walkHint') }}</p>
+		<label class="vt-row">
+			<span>{{ $t('manager.talkV4.confirmDelay') }}</span>
+			<select
+				class="tv4-confirm-delay"
+				:value="talkV4.settings.confirmDelayMs"
+				@change="onConfirmDelay"
+			>
+				<option :value="0">
+					{{ $t('manager.talkV4.confirmDelayDefault') }}
+				</option>
+				<option v-for="ms in delayPresets" :key="ms" :value="ms">
+					{{ $t('manager.talkV4.confirmDelaySeconds', { seconds: ms / 1000 }) }}
+				</option>
+			</select>
+		</label>
 		<label class="vt-row tv4-dict-row">
 			<span>{{ $t('manager.talkV4.dictionary') }}</span>
 			<textarea
@@ -88,7 +103,11 @@
 
 <script lang="ts">
 	import { defineComponent } from 'vue';
-	import { talkV4, type TalkV4Settings } from '../stt/talkV4Settings';
+	import {
+		CONFIRM_DELAY_PRESETS_MS,
+		talkV4,
+		type TalkV4Settings,
+	} from '../stt/talkV4Settings';
 
 	type ToggleKey = {
 		[K in keyof TalkV4Settings]: TalkV4Settings[K] extends boolean ? K : never;
@@ -112,7 +131,19 @@
 					walkIdleMinutes: Number((event.target as HTMLInputElement).value),
 				});
 			};
-			return { talkV4, onToggle, onDictionary, onWalkIdle };
+			const onConfirmDelay = (event: Event): void => {
+				talkV4.update({
+					confirmDelayMs: Number((event.target as HTMLSelectElement).value),
+				});
+			};
+			return {
+				talkV4,
+				onToggle,
+				onDictionary,
+				onWalkIdle,
+				onConfirmDelay,
+				delayPresets: CONFIRM_DELAY_PRESETS_MS,
+			};
 		},
 	});
 </script>
