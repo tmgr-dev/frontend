@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.255 — 2026-12-03
+
+- Manager chat: "To Outbox" moved from the message toolbar to each code block, next to Copy. The Mini-Outbox draft is filled with that block's code instead of the whole message.
+
 ## 0.9.254 — 2026-12-03
 
 - Manager chat: the Mini-Outbox ("Send to Outbox") opens as a proper dialog again, with the Manager theme in light and dark mode. It used to render as an unstyled block at the bottom of the chat.
