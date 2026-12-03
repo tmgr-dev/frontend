@@ -379,6 +379,7 @@ fn main() {
   if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
     build_widget_reload();
     build_presence();
+    println!("cargo:rustc-link-arg=-Wl,-weak_framework,CoreAudio");
   }
   tauri_build::try_build(
     tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(APP_COMMANDS)),
