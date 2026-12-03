@@ -3,6 +3,13 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.259 — 2026-12-03
+
+- Walk Mode: phrases are no longer answered with "Not available by voice" when the chat title or message contains emoji, links or underscores. What you hear in the confirmation is exactly what is sent.
+- Walk Mode: if the assistant cannot match a phrase, it now tells you what Walk can do: list chats, read or summarize a chat, send a message, create a routine.
+- Walk Mode: the planner understands Russian and English examples better, such as "прочитай чат X", "что нового в X", "напиши в X ...", "напомни завтра в 10 ...".
+- Manager voice: hover the LLM indicator in the Talk Mode panel to see the Walk Mode planner reply and why a phrase was refused.
+
 ## 0.9.258 — 2026-12-03
 
 - Manager voice: with the LLM on and "Polish dictated text" enabled, every dictated phrase is now polished (punctuation, filler words, typos) before it lands in the draft. If the LLM is slow or fails, the original text is used. Voice commands are never polished. "Undo" first returns the phrase to the raw text, the next "undo" removes it. "Polish" still works on the whole draft.
