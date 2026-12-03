@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.220
+
+- Runner (`TM-1209`): a remote Manager reply to a message more than 500 messages back is no longer refused with "reply target is not in this manager room"; the reply target is now looked up in its room without the 500-message window, like a local reply. Restart the runner to apply.
+
 ## 1.0.219
 
 - Runner (`TM-1205`): add a short `tmgr artifact` hint to every `claude-code` (`--append-system-prompt`) and `codex` (`-c developer_instructions=...`) session the runner starts, so agents know the command exists without any CLAUDE.md or AGENTS.md edit. `agy`, `cursor-agent`, `opencode` and `aider` have no verified inline instruction channel and are skipped. Turn it off with `tmgr config set attach.artifact_hint false` (default `true`; read from the runner's own `XDG_CONFIG_HOME` or `~/.config/tmgr` on every new session). Built-in profiles only, not manager sessions. Codex's `-c developer_instructions` overrides a `developer_instructions` set in the user's codex config. Restart the runner once to pick up the new binary.
