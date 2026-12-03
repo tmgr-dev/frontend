@@ -204,10 +204,7 @@ fn sessions_available() -> bool {
         common::skip_without_landlock(&format!("Landlock ABI {abi} < 6"));
         return false;
     }
-    if cfg!(target_os = "macos") && !seatbelt_applies() {
-        return false;
-    }
-    true
+    !cfg!(target_os = "macos") || seatbelt_applies()
 }
 
 fn seatbelt_applies() -> bool {
