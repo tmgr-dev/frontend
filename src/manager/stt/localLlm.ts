@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { reactive } from 'vue';
 import { isDesktopApp } from '../../utils/desktop';
-import { warmUpLlm } from './voiceLlm';
+import { resetLlmWarmup, warmUpLlm } from './voiceLlm';
 
 export const DEFAULT_BUILTIN_MODEL = 'qwen-3.5-4b';
 export const SERVER_TARGET = 'llama-server';
@@ -173,7 +173,10 @@ const createLocalLlmStore = () => {
 					invoke<LlmStatus>('manager_llm_start', { ...args }),
 				);
 				const running = store.status.state === 'running';
-				if (running) void warmUpLlm().catch(() => undefined);
+				if (running) {
+					resetLlmWarmup();
+					void warmUpLlm().catch(() => undefined);
+				}
 				return running;
 			} catch (e) {
 				store.error = String(e);
