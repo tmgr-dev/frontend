@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.260 — 2026-12-03
+
+- Agents and the Manager now know what a tmgr artifact is. The hint tells them to create an artifact themselves for plans, reports and drafts you should read or edit, to read the latest version before changing it (you edit in the desktop), to write with `--expected-version`, to name the artifact in the reply, and to read the `[artifact:name vN]` marker from "Ask agent". The Manager gets it too and writes to the Manager room. Needs CLI 1.0.222 and a restart of the runner and of agent sessions.
+- Manager voice: "open artifacts" now works only as a standalone command ("открой артефакты", "покажи артефакты пожалуйста", "артефакты"). A sentence to the agent such as "сделай артефакт с планом" or "положи это в артефакт" is dictated, and the LLM can no longer open the Artifacts tab.
+
 ## 0.9.259 — 2026-12-03
 
 - Walk Mode: phrases are no longer answered with "Not available by voice" when the chat title or message contains emoji, links or underscores. What you hear in the confirmation is exactly what is sent.

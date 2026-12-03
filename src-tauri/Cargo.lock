@@ -5776,7 +5776,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tmgr"
-version = "0.9.259"
+version = "0.9.260"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -5841,7 +5841,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-chat-relay"
-version = "1.0.221"
+version = "1.0.222"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -5858,7 +5858,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-ipc"
-version = "1.0.221"
+version = "1.0.222"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
@@ -5874,7 +5874,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-onetime"
-version = "1.0.221"
+version = "1.0.222"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -5889,7 +5889,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-phone"
-version = "1.0.221"
+version = "1.0.222"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -5905,7 +5905,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-session"
-version = "1.0.221"
+version = "1.0.222"
 dependencies = [
  "libc",
  "regex",
@@ -5917,7 +5917,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-spawn-auth"
-version = "1.0.221"
+version = "1.0.222"
 dependencies = [
  "base64 0.22.1",
  "hex",
@@ -5929,7 +5929,7 @@ dependencies = [
 
 [[package]]
 name = "tmgr-usage"
-version = "1.0.221"
+version = "1.0.222"
 dependencies = [
  "chrono",
  "libc",
