@@ -141,6 +141,7 @@ export interface TalkActionHost {
 	startAutoScroll?: () => void;
 	adjustAutoScroll?: (delta: number) => void;
 	stopAutoScroll?: () => void;
+	isAutoScrolling?: () => boolean;
 	expandLast: () => void;
 	closeModal: () => void;
 	nextChat: (step: 1 | -1) => void;
@@ -914,12 +915,12 @@ const createTalkModeController = () => {
 				break;
 			case 'auto-scroll-faster':
 				cancelAutoSend();
-				host.adjustAutoScroll?.(20);
+				host.adjustAutoScroll?.(1);
 				state.lastAction = 'auto-scroll-faster';
 				break;
 			case 'auto-scroll-slower':
 				cancelAutoSend();
-				host.adjustAutoScroll?.(-20);
+				host.adjustAutoScroll?.(-1);
 				state.lastAction = 'auto-scroll-slower';
 				break;
 			case 'auto-scroll-stop':
@@ -1802,6 +1803,7 @@ const createTalkModeController = () => {
 			rooms,
 			pendingConfirmation: state.pendingConfirmRoomKey ? 'stop-agent' : null,
 			pendingAction: state.pendingActionKind !== null,
+			autoScrollActive: host?.isAutoScrolling?.() ?? false,
 			techNormalize: sttSettings.settings.techNormalize,
 			numbersActive: state.numbersActive,
 			customSleepPhrases: parseCustomPhrases(sttSettings.settings.sleepPhrases),

@@ -1273,6 +1273,9 @@
 							this.$refs.list as { stopAutoScroll?: () => void } | undefined
 						)?.stopAutoScroll?.();
 					},
+					isAutoScrolling: () =>
+						(this.$refs.list as { autoScrollActive?: boolean } | undefined)
+							?.autoScrollActive === true,
 					expandLast: () => {
 						const list = this.shownMessages;
 						for (let i = list.length - 1; i >= 0; i--) {

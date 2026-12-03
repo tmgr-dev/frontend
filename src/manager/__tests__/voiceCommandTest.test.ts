@@ -105,7 +105,7 @@ describe('VoiceCommandTest', () => {
 
 	it('shows the command the router picks for a phrase', async () => {
 		const m = mountDom();
-		const res = await submit(m.el, 'scroll down');
+		const res = await submit(m.el, 'page down');
 		expect(res?.querySelector('.vct-kind')?.textContent).toBe('scroll-down');
 		expect(res?.querySelector('.vct-args')).toBeNull();
 		m.unmount();

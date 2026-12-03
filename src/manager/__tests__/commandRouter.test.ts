@@ -32,13 +32,13 @@ const ROOMS: RoomMatchCandidate[] = [
 describe('commandRouter', () => {
 	it('routes bilingual RU and EN scroll and UI commands', () => {
 		expect(routeVoiceInput('вниз', { rooms: ROOMS })).toEqual({
-			kind: 'scroll-down',
+			kind: 'scroll-next-message',
 		});
 		expect(routeVoiceInput('Прокрути вниз.', { rooms: ROOMS })).toEqual({
-			kind: 'scroll-down',
+			kind: 'scroll-next-message',
 		});
 		expect(routeVoiceInput('scroll up!', { rooms: ROOMS })).toEqual({
-			kind: 'scroll-up',
+			kind: 'scroll-prev-message',
 		});
 		expect(routeVoiceInput('в самый низ', { rooms: ROOMS })).toEqual({
 			kind: 'scroll-bottom',
@@ -433,5 +433,80 @@ describe('commandRouter', () => {
 		expect(
 			routeVoiceInput('стоп', { rooms: ROOMS, pendingAction: false }),
 		).toEqual({ kind: 'dictate', text: 'стоп' });
+	});
+
+	describe('voice scroll', () => {
+		const route = (t: string, extra = {}) =>
+			routeVoiceInput(t, { rooms: ROOMS, ...extra }).kind;
+
+		it.each([
+			'вверх',
+			'прокрути вверх',
+			'сообщение вверх',
+			'на одно сообщение вверх',
+			'вверх на сообщение',
+			'вверх на одно сообщение',
+			'скролл вверх на сообщение',
+			'листай на сообщение вверх',
+			'scroll up',
+			'up one message',
+			'scroll up by one message',
+		])('%s -> previous message', (t) => {
+			expect(route(t)).toBe('scroll-prev-message');
+		});
+
+		it.each([
+			'вниз',
+			'листай вниз',
+			'сообщение вниз',
+			'на одно сообщение вниз',
+			'вниз на сообщение',
+			'скролль вниз на одно сообщение',
+			'прокрути вниз на сообщение',
+			'scroll down',
+			'down one message',
+			'scroll down by message',
+		])('%s -> next message', (t) => {
+			expect(route(t)).toBe('scroll-next-message');
+		});
+
+		it.each([
+			['страницу вверх', 'scroll-up'],
+			['на страницу вверх', 'scroll-up'],
+			['прокрути страницу вниз', 'scroll-down'],
+			['вниз на страницу', 'scroll-down'],
+			['page up', 'scroll-up'],
+			['page down', 'scroll-down'],
+		])('%s -> page scroll', (t, kind) => {
+			expect(route(t)).toBe(kind);
+		});
+
+		it.each([
+			'прокручивай медленно',
+			'медленно листай',
+			'скролль медленно',
+			'листай медленно',
+			'читаю',
+		])('%s -> auto-scroll start', (t) => {
+			expect(route(t)).toBe('auto-scroll-start');
+		});
+
+		it('stop alone stops auto-scroll only while it is active', () => {
+			expect(route('стоп', { autoScrollActive: true })).toBe(
+				'auto-scroll-stop',
+			);
+			expect(route('stop', { autoScrollActive: true })).toBe(
+				'auto-scroll-stop',
+			);
+			expect(route('стоп')).not.toBe('auto-scroll-stop');
+			expect(
+				route('стоп', { autoScrollActive: true, pendingAction: true }),
+			).toBe('cancel');
+		});
+
+		it('does not hijack other message commands', () => {
+			expect(route('скопируй предыдущее сообщение')).not.toMatch(/^scroll/);
+			expect(route('ответь на сообщение вверх')).not.toMatch(/^scroll/);
+		});
 	});
 });

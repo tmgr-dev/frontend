@@ -109,6 +109,11 @@
 	import { latestMentions, mentionRole } from '../mentions';
 	import { buildRows, type MessageRow } from '../messageRows';
 	import {
+		AUTO_SCROLL_DEFAULT_PX,
+		nextAutoScrollSpeed,
+		planMessageScroll,
+	} from '../messageScroll';
+	import {
 		findReplyHighlightRanges,
 		rangeTextOffsets,
 		REPLY_HIGHLIGHT_NAME,
@@ -254,7 +259,7 @@
 				replyPopoverMode: null as InlineReplyMode | null,
 				selecting: false,
 				autoScrollActive: false,
-				autoScrollSpeedPx: 40,
+				autoScrollSpeedPx: AUTO_SCROLL_DEFAULT_PX,
 				autoScrollRaf: 0,
 				autoScrollLastTs: 0,
 				autoScrollCarry: 0,
@@ -619,27 +624,16 @@
 					(item) =>
 						el.scrollTop + (item.getBoundingClientRect().top - containerTop),
 				);
-				const threshold = 12;
-				let targetTop: number | null = null;
-				if (direction === 'prev') {
-					for (let i = tops.length - 1; i >= 0; i--) {
-						if (tops[i] < el.scrollTop - threshold) {
-							targetTop = tops[i];
-							break;
-						}
-					}
-					if (targetTop === null) targetTop = tops[0];
-				} else {
-					for (let i = 0; i < tops.length; i++) {
-						if (tops[i] > el.scrollTop + threshold) {
-							targetTop = tops[i];
-							break;
-						}
-					}
-					if (targetTop === null) targetTop = el.scrollHeight;
-				}
+				const targetTop = planMessageScroll({
+					direction,
+					scrollTop: el.scrollTop,
+					clientHeight: el.clientHeight,
+					scrollHeight: el.scrollHeight,
+					tops,
+				});
+				if (targetTop === null) return;
 				this.pinned = false;
-				el.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+				el.scrollTo({ top: targetTop, behavior: 'smooth' });
 			},
 			startAutoScroll() {
 				const el = this.$refs.scroll as HTMLElement | undefined;
@@ -678,9 +672,9 @@
 				this.autoScrollRaf = window.requestAnimationFrame(step);
 			},
 			adjustAutoScrollSpeed(delta: number) {
-				this.autoScrollSpeedPx = Math.max(
-					20,
-					Math.min(120, this.autoScrollSpeedPx + delta),
+				this.autoScrollSpeedPx = nextAutoScrollSpeed(
+					this.autoScrollSpeedPx,
+					delta >= 0 ? 1 : -1,
 				);
 			},
 			stopAutoScroll() {

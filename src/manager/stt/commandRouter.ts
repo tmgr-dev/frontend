@@ -99,6 +99,7 @@ export interface RouteOptions {
 	rooms: RoomMatchCandidate[];
 	pendingConfirmation?: 'stop-agent' | null;
 	pendingAction?: boolean;
+	autoScrollActive?: boolean;
 	techNormalize?: boolean;
 	customSleepPhrases?: string[];
 	customSendPhrases?: string[];
@@ -376,22 +377,24 @@ export const matchRoom = (
 const EXACT_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
 	[
 		new Set([
-			'вниз',
-			'прокрути вниз',
-			'листай вниз',
-			'скролл вниз',
-			'scroll down',
+			'страницу вниз',
+			'на страницу вниз',
+			'страница вниз',
+			'прокрути страницу вниз',
+			'листай страницу вниз',
+			'scroll page down',
 			'page down',
 		]),
 		'scroll-down',
 	],
 	[
 		new Set([
-			'вверх',
-			'прокрути вверх',
-			'листай вверх',
-			'скролл вверх',
-			'scroll up',
+			'страницу вверх',
+			'на страницу вверх',
+			'страница вверх',
+			'прокрути страницу вверх',
+			'листай страницу вверх',
+			'scroll page up',
 			'page up',
 		]),
 		'scroll-up',
@@ -420,6 +423,12 @@ const EXACT_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
 	],
 	[
 		new Set([
+			'вверх',
+			'наверх',
+			'прокрути вверх',
+			'листай вверх',
+			'скролл вверх',
+			'scroll up',
 			'вверх на одно сообщение',
 			'предыдущее сообщение',
 			'начало сообщения',
@@ -430,6 +439,11 @@ const EXACT_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
 	],
 	[
 		new Set([
+			'вниз',
+			'прокрути вниз',
+			'листай вниз',
+			'скролл вниз',
+			'scroll down',
 			'вниз на одно сообщение',
 			'следующее сообщение',
 			'next message',
@@ -443,6 +457,11 @@ const EXACT_COMMANDS: Array<[Set<string>, VoiceCommand['kind']]> = [
 			'крути вниз потихоньку',
 			'читаю сообщение',
 			'медленно вниз',
+			'прокручивай медленно',
+			'медленно листай',
+			'скролль медленно',
+			'листай медленно',
+			'читаю',
 			'автопрокрутка',
 			'scroll slowly',
 			'auto scroll',
@@ -1258,6 +1277,57 @@ const matchTrailingSend = (
 	return null;
 };
 
+const SCROLL_VERB_RU = '(?:прокрути|прокручивай|листай|скролл|скролль|крути)';
+const SCROLL_DIR_UP_RU = '(?:вверх|наверх)';
+const SCROLL_DIR_DOWN_RU = '(?:вниз)';
+const scrollTargetRes = (target: string): Array<[RegExp, 'up' | 'down']> => {
+	const ru = (dir: string) => [
+		new RegExp(
+			`^(?:${SCROLL_VERB_RU} )?(?:на )?(?:одну |одно )?${target} ${dir}$`,
+			'u',
+		),
+		new RegExp(
+			`^(?:${SCROLL_VERB_RU} )?${dir} (?:на )?(?:одну |одно )?${target}$`,
+			'u',
+		),
+	];
+	return [
+		...ru(SCROLL_DIR_UP_RU).map((re): [RegExp, 'up'] => [re, 'up']),
+		...ru(SCROLL_DIR_DOWN_RU).map((re): [RegExp, 'down'] => [re, 'down']),
+	];
+};
+const MESSAGE_SCROLL_RES = [
+	...scrollTargetRes('сообщени[ея]'),
+	[/^(?:scroll )?(up|down)(?: by)?(?: one)? message$/u, 'en'],
+] as Array<[RegExp, 'up' | 'down' | 'en']>;
+const PAGE_SCROLL_RES = [
+	...scrollTargetRes('страниц[ауе]'),
+	[/^(?:scroll )?(up|down)(?: by)?(?: one)? page$/u, 'en'],
+] as Array<[RegExp, 'up' | 'down' | 'en']>;
+
+const matchScrollTarget = (
+	norm: string,
+	res: Array<[RegExp, 'up' | 'down' | 'en']>,
+): 'up' | 'down' | null => {
+	for (const [re, dir] of res) {
+		const m = re.exec(norm);
+		if (m) return dir === 'en' ? (m[1] as 'up' | 'down') : dir;
+	}
+	return null;
+};
+
+const matchScrollPhrase = (norm: string): VoiceCommand | null => {
+	const msg = matchScrollTarget(norm, MESSAGE_SCROLL_RES);
+	if (msg) {
+		return {
+			kind: msg === 'up' ? 'scroll-prev-message' : 'scroll-next-message',
+		};
+	}
+	const page = matchScrollTarget(norm, PAGE_SCROLL_RES);
+	if (page) return { kind: page === 'up' ? 'scroll-up' : 'scroll-down' };
+	return null;
+};
+
 export const routeVoiceInput = (
 	rawText: string,
 	options: RouteOptions,
@@ -1273,6 +1343,10 @@ export const routeVoiceInput = (
 
 	if (options.pendingAction && (norm === 'стоп' || norm === 'stop')) {
 		return { kind: 'cancel' };
+	}
+
+	if (options.autoScrollActive && (norm === 'стоп' || norm === 'stop')) {
+		return { kind: 'auto-scroll-stop' };
 	}
 
 	if (WALK_START_PHRASES.has(norm)) return { kind: 'walk-start' };
@@ -1298,6 +1372,9 @@ export const routeVoiceInput = (
 			return { kind } as VoiceCommand;
 		}
 	}
+
+	const scrollCmd = matchScrollPhrase(norm);
+	if (scrollCmd) return scrollCmd;
 
 	const cleaned = stripEdgePunctuation(trimmed);
 	const extended = matchExtendedCommand(
