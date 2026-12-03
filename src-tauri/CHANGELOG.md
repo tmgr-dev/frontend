@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.250 — 2026-12-03
+
+- Voice LLM Router can run fully on this device (`TM-1199`): pick Built-in in Voice settings and TMGR downloads a pinned, SHA-256-checked llama.cpp server on first use and runs it on loopback only while the router is enabled. Choose a model with one-click download, progress and delete: Gemma 4 E4B, Qwen 3.5 4B (recommended), Qwen 3.5 9B, Gemma 4 12B, Ministral 3 8B, or your own `.gguf` (local file or HuggingFace link). Models are downloaded on demand and never bundled. Custom URL mode (Ollama, Spark, OpenAI) is unchanged.
+
 ## 0.9.249 — 2026-12-03
 
 - Talk Mode v4, part 3 (`TM-1198`): numbers mode (say "numbers" to show badges on visible messages, links and buttons, then "open 3", "reply 2", "copy 4"; "hide numbers" removes them; approval cards are never numbered) and voice routines ("promised Pete in an hour to send the logs" creates a routine with a reminder 5 minutes before, after a 3-second undo window; cancelling puts the text back into the draft).
