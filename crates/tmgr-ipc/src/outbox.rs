@@ -203,8 +203,9 @@ pub fn new_outbox_id() -> String {
 }
 
 pub fn valid_outbox_id(id: &str) -> bool {
-    id.strip_prefix("ob_")
-        .is_some_and(|rest| rest.len() == 28 && rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    id.strip_prefix("ob_").is_some_and(|rest| {
+        rest.len() == 28 && rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 pub fn validate_deep_link(raw: &str) -> Result<String, String> {
@@ -216,7 +217,10 @@ pub fn validate_deep_link(raw: &str) -> Result<String, String> {
         return Err("deepLink contains invalid characters".to_owned());
     }
     let lower = trimmed.to_ascii_lowercase();
-    if !ALLOWED_SCHEMES.iter().any(|scheme| lower.starts_with(scheme)) {
+    if !ALLOWED_SCHEMES
+        .iter()
+        .any(|scheme| lower.starts_with(scheme))
+    {
         return Err("deepLink must use https, http, tg, slack, or mailto".to_owned());
     }
     Ok(trimmed.to_owned())
@@ -314,7 +318,10 @@ impl OutboxStore {
 
     pub fn pending_count(&self) -> Result<usize, String> {
         let items = self.list()?;
-        Ok(items.into_iter().filter(|i| i.state == OutboxState::Pending).count())
+        Ok(items
+            .into_iter()
+            .filter(|i| i.state == OutboxState::Pending)
+            .count())
     }
 
     pub fn create(&self, input: OutboxCreateIn) -> Result<OutboxItem, String> {
@@ -338,7 +345,9 @@ impl OutboxStore {
                 text: draft_text.clone(),
             });
         }
-        let active_variant_index = input.active_variant_index.min(variants.len().saturating_sub(1));
+        let active_variant_index = input
+            .active_variant_index
+            .min(variants.len().saturating_sub(1));
         let item = OutboxItem {
             id: new_outbox_id(),
             channel: input.channel,
@@ -346,11 +355,17 @@ impl OutboxStore {
             where_: input.where_.trim().to_owned(),
             deep_link,
             urgency: input.urgency,
-            promise_label: input.promise_label.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+            promise_label: input
+                .promise_label
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
             last_topic: input.last_topic,
             reply_target: input.reply_target,
             context_messages: input.context_messages,
-            context_summary: input.context_summary.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+            context_summary: input
+                .context_summary
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
             variants,
             active_variant_index,
             draft_text,
@@ -487,11 +502,15 @@ fn ensure_dir(dir: &Path) -> io::Result<()> {
 
 fn read_store(path: &Path) -> Result<OutboxFile, String> {
     match fs::read_to_string(path) {
-        Ok(raw) if raw.trim().is_empty() => Ok(OutboxFile { version: 1, items: Vec::new() }),
+        Ok(raw) if raw.trim().is_empty() => Ok(OutboxFile {
+            version: 1,
+            items: Vec::new(),
+        }),
         Ok(raw) => serde_json::from_str(&raw).map_err(|e| format!("corrupt outbox store: {e}")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            Ok(OutboxFile { version: 1, items: Vec::new() })
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(OutboxFile {
+            version: 1,
+            items: Vec::new(),
+        }),
         Err(e) => Err(format!("failed to read outbox store: {e}")),
     }
 }
@@ -510,7 +529,9 @@ fn write_store_atomic(dir: &Path, path: &Path, data: &OutboxFile) -> Result<(), 
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts.open(&tmp).map_err(|e| format!("failed to create temp outbox file: {e}"))?;
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("failed to create temp outbox file: {e}"))?;
     if let Err(e) = file.write_all(&json).and_then(|()| file.sync_all()) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("failed to write outbox store: {e}"));
@@ -543,7 +564,10 @@ impl LockGuard {
                 .map_err(|e| format!("failed to open outbox lock: {e}"))?;
             let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
             if rc != 0 {
-                return Err(format!("failed to lock outbox: {}", io::Error::last_os_error()));
+                return Err(format!(
+                    "failed to lock outbox: {}",
+                    io::Error::last_os_error()
+                ));
             }
             Ok(Self { file })
         }
@@ -568,7 +592,13 @@ impl Drop for LockGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn tempdir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        dir
+    }
 
     fn sample_input() -> OutboxCreateIn {
         OutboxCreateIn {
@@ -596,8 +626,14 @@ mod tests {
             }],
             context_summary: None,
             variants: vec![
-                OutboxVariant { label: "1 · Direct".to_owned(), text: "Yes, shipped.".to_owned() },
-                OutboxVariant { label: "2 · Short".to_owned(), text: "Shipped in 0.9.220.".to_owned() },
+                OutboxVariant {
+                    label: "1 · Direct".to_owned(),
+                    text: "Yes, shipped.".to_owned(),
+                },
+                OutboxVariant {
+                    label: "2 · Short".to_owned(),
+                    text: "Shipped in 0.9.220.".to_owned(),
+                },
             ],
             active_variant_index: 0,
             draft_text: "Yes, shipped.".to_owned(),
@@ -607,7 +643,7 @@ mod tests {
 
     #[test]
     fn create_update_snooze_done_restore_delete_roundtrip() {
-        let dir = tempdir().unwrap();
+        let dir = tempdir();
         let store = OutboxStore::open(dir.path().join("outbox")).unwrap();
         assert_eq!(store.pending_count().unwrap(), 0);
 
@@ -637,7 +673,9 @@ mod tests {
         assert_eq!(done.state, OutboxState::Done);
         assert_eq!(store.pending_count().unwrap(), 0);
         assert!(store.snooze(&created.id, future).is_err());
-        assert!(store.update_draft(&created.id, "nope".to_owned(), None).is_err());
+        assert!(store
+            .update_draft(&created.id, "nope".to_owned(), None)
+            .is_err());
 
         let restored_from_done = store.restore(&created.id).unwrap();
         assert_eq!(restored_from_done.state, OutboxState::Pending);
@@ -652,7 +690,7 @@ mod tests {
 
     #[test]
     fn expired_snooze_auto_wakes_on_list() {
-        let dir = tempdir().unwrap();
+        let dir = tempdir();
         let store = OutboxStore::open(dir.path().join("outbox")).unwrap();
         let created = store.create(sample_input()).unwrap();
         store.snooze(&created.id, now_ms() - 1000).unwrap();

@@ -87,6 +87,7 @@ async fn handshake_lists_the_tools_and_negotiates_the_version() {
             "alarm",
             "alarm_status",
             "tmgr_cli",
+            "propose_reply",
             "ask_owner",
             "get_answer",
             "find_answers",

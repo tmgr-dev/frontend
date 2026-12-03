@@ -7,12 +7,12 @@ tmgr test
 │  Ag│› done_                                                                                 │    │
 │  Pa│                                                                                        │e an│
 │  Ti│done   Finish a task: stop the timer, move to review, link the PR                       │and │
-│  Us│routine done   Mark a routine done (ID as shown by `routine list`)                      │    │
-│  Ac│decisions pending-delivery   Final answers no agent has picked up yet, oldest first     │art │
-│  Ot│decisions answers   Answers and dismissals you gave in the Decisions inbox, newest first│, mo│
-│    │                                                                                        │he w│
+│  Us│outbox done   Mark an Outbox item as done                                               │    │
+│  Ac│routine done   Mark a routine done (ID as shown by `routine list`)                      │art │
+│  Ot│decisions pending-delivery   Final answers no agent has picked up yet, oldest first     │, mo│
+│    │decisions answers   Answers and dismissals you gave in the Decisions inbox, newest first│he w│
+│    │                                                                                        │    │
 │    └────────────────────────────────────────────────────────────────────────────────────────┘    │
-│                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
