@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.261 — 2026-12-04
+
+- Manager Chat: you can rename a session on this machine. Use the Rename button in the chat header; Enter saves, Esc cancels. Sessions on another machine can be renamed once their runner supports it.
+
 ## 0.9.260 — 2026-12-03
 
 - Agents and the Manager now know what a tmgr artifact is. The hint tells them to create an artifact themselves for plans, reports and drafts you should read or edit, to read the latest version before changing it (you edit in the desktop), to write with `--expected-version`, to name the artifact in the reply, and to read the `[artifact:name vN]` marker from "Ask agent". The Manager gets it too and writes to the Manager room. Needs CLI 1.0.222 and a restart of the runner and of agent sessions.
