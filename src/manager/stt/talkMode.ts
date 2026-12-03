@@ -1763,6 +1763,7 @@ const createTalkModeController = () => {
 			let cmd = routeVoiceInput(wake.remainder, {
 				rooms,
 				pendingConfirmation: null,
+				autoScrollActive: host?.isAutoScrolling?.() ?? false,
 				techNormalize: sttSettings.settings.techNormalize,
 				numbersActive: state.numbersActive,
 				customSleepPhrases: parseCustomPhrases(

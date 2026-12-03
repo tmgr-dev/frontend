@@ -63,6 +63,28 @@ describe('planMessageScroll prev', () => {
 		).toBe(1300);
 	});
 
+	it('reaches the very top from the first message', () => {
+		expect(
+			planMessageScroll({
+				...base,
+				direction: 'prev',
+				scrollTop: 47,
+				tops: [47, 300],
+			}),
+		).toBe(0);
+	});
+
+	it('moves to the top of a message that fits in one step', () => {
+		expect(
+			planMessageScroll({
+				...base,
+				direction: 'prev',
+				scrollTop: 680,
+				tops: [0, 300, 900],
+			}),
+		).toBe(300);
+	});
+
 	it('stays at the first message', () => {
 		expect(
 			planMessageScroll({ ...base, direction: 'prev', scrollTop: 0, tops }),

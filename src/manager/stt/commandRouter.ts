@@ -1277,17 +1277,18 @@ const matchTrailingSend = (
 	return null;
 };
 
-const SCROLL_VERB_RU = '(?:прокрути|прокручивай|листай|скролл|скролль|крути)';
+const SCROLL_VERB_RU =
+	'(?:прокрути|прокручивай|пролистай|промотай|листай|мотай|скролл|скролль|скрольни|крути)';
 const SCROLL_DIR_UP_RU = '(?:вверх|наверх)';
 const SCROLL_DIR_DOWN_RU = '(?:вниз)';
 const scrollTargetRes = (target: string): Array<[RegExp, 'up' | 'down']> => {
 	const ru = (dir: string) => [
 		new RegExp(
-			`^(?:${SCROLL_VERB_RU} )?(?:на )?(?:одну |одно )?${target} ${dir}$`,
+			`^(?:${SCROLL_VERB_RU} )?(?:на )?(?:одну |одно |1 )?${target} ${dir}$`,
 			'u',
 		),
 		new RegExp(
-			`^(?:${SCROLL_VERB_RU} )?${dir} (?:на )?(?:одну |одно )?${target}$`,
+			`^(?:${SCROLL_VERB_RU} )?${dir} (?:на )?(?:одну |одно |1 )?${target}$`,
 			'u',
 		),
 	];
@@ -1316,7 +1317,24 @@ const matchScrollTarget = (
 	return null;
 };
 
-const matchScrollPhrase = (norm: string): VoiceCommand | null => {
+const SCROLL_FILLER_RE = /\s+(?:пожалуйста|please)$/u;
+
+const matchScrollPhrase = (rawNorm: string): VoiceCommand | null => {
+	const norm = rawNorm
+		.replace(/[,.;:!?]/gu, ' ')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.replace(SCROLL_FILLER_RE, '');
+	const verbDir = new RegExp(
+		`^${SCROLL_VERB_RU} (${SCROLL_DIR_UP_RU}|${SCROLL_DIR_DOWN_RU})$`,
+		'u',
+	).exec(norm);
+	if (verbDir) {
+		return {
+			kind:
+				verbDir[1] === 'вниз' ? 'scroll-next-message' : 'scroll-prev-message',
+		};
+	}
 	const msg = matchScrollTarget(norm, MESSAGE_SCROLL_RES);
 	if (msg) {
 		return {

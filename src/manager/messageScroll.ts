@@ -43,10 +43,12 @@ export const planMessageScroll = ({
 	}
 	for (let i = tops.length - 1; i >= 0; i--) {
 		if (tops[i] < scrollTop - EDGE_THRESHOLD) {
+			if (i === 0) return 0;
+			if (scrollTop - tops[i] <= clientHeight) return tops[i];
 			return Math.max(tops[i], scrollTop - inner, 0);
 		}
 	}
-	return Math.max(0, tops[0]);
+	return 0;
 };
 
 export const AUTO_SCROLL_DEFAULT_PX = 20;

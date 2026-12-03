@@ -451,6 +451,9 @@ describe('commandRouter', () => {
 			'scroll up',
 			'up one message',
 			'scroll up by one message',
+			'скролль вверх',
+			'прокрути вверх, на одно сообщение',
+			'на 1 сообщение вверх',
 		])('%s -> previous message', (t) => {
 			expect(route(t)).toBe('scroll-prev-message');
 		});
@@ -466,6 +469,8 @@ describe('commandRouter', () => {
 			'scroll down',
 			'down one message',
 			'scroll down by message',
+			'крути вниз',
+			'промотай вниз на сообщение пожалуйста',
 		])('%s -> next message', (t) => {
 			expect(route(t)).toBe('scroll-next-message');
 		});
