@@ -520,23 +520,29 @@ impl Dispatcher {
             }
             Args::Room { since, limit } => {
                 let room = RoomRef::manager(&self.machine);
-                let all = self
-                    .state
-                    .chat
-                    .history(&room, chat::limits::MAX_HISTORY)
-                    .map_err(refused)?
-                    .into_iter()
-                    .filter(|m| asks || m.author.kind != AuthorKind::Session)
-                    .collect::<Vec<_>>();
-                let start = since
-                    .as_deref()
-                    .and_then(|s| all.iter().position(|m| m.id == s))
-                    .map_or(0, |i| i + 1);
                 let limit = limit.unwrap_or(ROOM_DEFAULT_LIMIT) as usize;
-                let from = all.len().saturating_sub(limit).max(start);
+                let after = match since.as_deref() {
+                    Some(s) => self.state.chat.after(&room, s).map_err(refused)?,
+                    None => None,
+                };
+                let visible = |m: &ChatMessage| asks || m.author.kind != AuthorKind::Session;
+                let page: Vec<ChatMessage> = match after {
+                    Some(rest) => rest.into_iter().filter(visible).take(limit).collect(),
+                    None => {
+                        let all = self
+                            .state
+                            .chat
+                            .history(&room, chat::limits::MAX_HISTORY)
+                            .map_err(refused)?
+                            .into_iter()
+                            .filter(visible)
+                            .collect::<Vec<_>>();
+                        let from = all.len().saturating_sub(limit);
+                        all.into_iter().skip(from).collect()
+                    }
+                };
                 Ok(Value::Array(
-                    all[from..]
-                        .iter()
+                    page.iter()
                         .map(|m| serde_json::to_value(m).unwrap_or(Value::Null))
                         .collect(),
                 ))
@@ -1672,9 +1678,52 @@ mod tests {
         let since = r.call(&p, "rc", "room", json!({"since": ids[1]}));
         assert_eq!(bodies(data(&since)), ["m2", "m3", "m4"]);
         let both = r.call(&p, "rd", "room", json!({"since": ids[1], "limit": 1}));
-        assert_eq!(bodies(data(&both)), ["m4"]);
+        assert_eq!(bodies(data(&both)), ["m2"]);
         let unknown = r.call(&p, "re", "room", json!({"since": "nope"}));
         assert_eq!(bodies(data(&unknown)), ["m0", "m1", "m2", "m3", "m4"]);
+    }
+
+    #[test]
+    fn room_since_pages_forward_from_a_cursor_older_than_the_history_window() {
+        let r = rig();
+        let p = policy(&["room"]);
+        let cursor = post_to(&r, RoomRef::manager(ME), "cursor");
+        let total = chat::limits::MAX_HISTORY as usize + 20;
+        let ids: Vec<String> = (0..total)
+            .map(|i| post_to(&r, RoomRef::manager(ME), &format!("filler {i}")))
+            .collect();
+        let window =
+            r.d.state()
+                .chat
+                .history(&RoomRef::manager(ME), chat::limits::MAX_HISTORY)
+                .unwrap();
+        assert!(window.iter().all(|m| m.id != cursor));
+        let page_len = mlimits::MAX_ROOM_LIMIT as usize;
+        let ids_of = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let mut next = cursor;
+        let mut seen: Vec<String> = Vec::new();
+        for n in 0..4 {
+            let res = r.call(
+                &p,
+                &format!("rold{n}"),
+                "room",
+                json!({"since": next, "limit": page_len}),
+            );
+            let page = ids_of(data(&res));
+            if page.is_empty() {
+                break;
+            }
+            next = page.last().unwrap().clone();
+            seen.extend(page);
+        }
+        assert_eq!(seen.len(), ids.len());
+        assert!(seen == ids);
     }
 
     #[test]

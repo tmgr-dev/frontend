@@ -694,6 +694,7 @@ pub trait ChatPort: Send + Sync {
     fn post(&self, msg: ChatMessage) -> Result<ChatMessage, String>;
     fn history(&self, room: &RoomRef, limit: u32) -> Result<Vec<ChatMessage>, String>;
     fn message(&self, room: &RoomRef, id: &str) -> Result<Option<ChatMessage>, String>;
+    fn after(&self, room: &RoomRef, id: &str) -> Result<Option<Vec<ChatMessage>>, String>;
 }
 
 pub struct UnavailableChat;
@@ -708,6 +709,10 @@ impl ChatPort for UnavailableChat {
     }
 
     fn message(&self, _: &RoomRef, _: &str) -> Result<Option<ChatMessage>, String> {
+        Err("chat store not available".into())
+    }
+
+    fn after(&self, _: &RoomRef, _: &str) -> Result<Option<Vec<ChatMessage>>, String> {
         Err("chat store not available".into())
     }
 }
@@ -735,6 +740,15 @@ impl ChatPort for MemoryChat {
     fn message(&self, room: &RoomRef, id: &str) -> Result<Option<ChatMessage>, String> {
         let all = self.0.lock().unwrap_or_else(|e| e.into_inner());
         Ok(all.iter().find(|m| &m.room == room && m.id == id).cloned())
+    }
+
+    fn after(&self, room: &RoomRef, id: &str) -> Result<Option<Vec<ChatMessage>>, String> {
+        let all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mine: Vec<&ChatMessage> = all.iter().filter(|m| &m.room == room).collect();
+        Ok(mine
+            .iter()
+            .position(|m| m.id == id)
+            .map(|i| mine[i + 1..].iter().map(|m| (*m).clone()).collect()))
     }
 }
 

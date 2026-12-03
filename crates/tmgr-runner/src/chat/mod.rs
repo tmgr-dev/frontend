@@ -1164,6 +1164,11 @@ impl Chat {
         self.store()?.get(room, id)
     }
 
+    pub fn after(&self, room: &RoomRef, id: &str) -> Result<Option<Vec<ChatMessage>>, String> {
+        self.own(room)?;
+        self.store()?.after(room, id)
+    }
+
     pub fn search(
         &self,
         query: &str,
@@ -1332,6 +1337,10 @@ impl crate::manager::ChatPort for std::sync::Arc<Chat> {
 
     fn message(&self, room: &RoomRef, id: &str) -> Result<Option<ChatMessage>, String> {
         Chat::message(self, room, id)
+    }
+
+    fn after(&self, room: &RoomRef, id: &str) -> Result<Option<Vec<ChatMessage>>, String> {
+        Chat::after(self, room, id)
     }
 }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Runner (`TM-1211`): the remote Manager `room` with `since` now returns the messages after the cursor, oldest first, up to `limit`, however far back the cursor is (the room file, not the 500-message window). A full page means more follow: ask again with the last id. Without `since` it still returns the latest messages. Restart the runner to apply.
+
 ## 1.0.220
 
 - Runner (`TM-1209`): a remote Manager reply to a message more than 500 messages back is no longer refused with "reply target is not in this manager room"; the reply target is now looked up in its room without the 500-message window, like a local reply. Restart the runner to apply.

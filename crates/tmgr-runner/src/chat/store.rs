@@ -134,6 +134,15 @@ impl Store {
         Ok(eligible.into_iter().skip(skip).collect())
     }
 
+    pub fn after(&self, room: &RoomRef, id: &str) -> Result<Option<Vec<ChatMessage>>, String> {
+        let key = room_key(room)?;
+        let all = self.read_room(&key);
+        Ok(all
+            .iter()
+            .position(|m| m.id == id)
+            .map(|i| all.into_iter().skip(i + 1).collect()))
+    }
+
     pub fn exists(&self, room: &RoomRef) -> bool {
         room_key(room).is_ok_and(|k| self.path(&k).exists() || self.older(&k).exists())
     }
@@ -329,6 +338,23 @@ mod tests {
             2
         );
         assert_eq!(s.history(&r, None, Some(9999)).unwrap().len(), 10);
+    }
+
+    #[test]
+    fn after_returns_everything_past_a_cursor_in_either_generation() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::open_with_cap(t.path(), 2000).unwrap();
+        let r = RoomRef::manager(MX);
+        for n in 1..=20 {
+            s.append(&msg(n, &r, &format!("m{n}"))).unwrap();
+        }
+        let oldest = s.read_room("manager")[0].id.clone();
+        let rest = s.after(&r, &oldest).unwrap().unwrap();
+        assert_eq!(rest.last().unwrap().body_md, "m20");
+        assert!(rest.iter().all(|m| m.id != oldest));
+        let last = message_id_at(20, [0; 10]);
+        assert!(s.after(&r, &last).unwrap().unwrap().is_empty());
+        assert!(s.after(&r, &message_id_at(99, [0; 10])).unwrap().is_none());
     }
 
     #[test]
