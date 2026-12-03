@@ -142,6 +142,10 @@ export interface CopyLabels {
 	copied: string;
 }
 
+export interface BlockLabels extends CopyLabels {
+	outbox?: string;
+}
+
 const COPIED_MS = 1500;
 const copyTimers = new WeakMap<HTMLElement, number>();
 
@@ -156,7 +160,17 @@ const copyButton = (labels: CopyLabels): HTMLButtonElement => {
 	return btn;
 };
 
-export const addCopyButtons = (html: string, labels: CopyLabels): string => {
+const outboxButton = (label: string): HTMLButtonElement => {
+	const btn = document.createElement('button');
+	btn.type = 'button';
+	btn.className = 'blk-outbox';
+	btn.textContent = '📤';
+	btn.title = label;
+	btn.setAttribute('aria-label', label);
+	return btn;
+};
+
+export const addCopyButtons = (html: string, labels: BlockLabels): string => {
 	const tpl = document.createElement('template');
 	tpl.innerHTML = html;
 	const targets = Array.from(
@@ -171,7 +185,14 @@ export const addCopyButtons = (html: string, labels: CopyLabels): string => {
 		const blk = document.createElement('div');
 		blk.className = 'blk';
 		el.before(blk);
-		blk.append(copyButton(labels), el);
+		if (labels.outbox && el.tagName !== 'BLOCKQUOTE') {
+			const tools = document.createElement('div');
+			tools.className = 'blk-tools';
+			tools.append(outboxButton(labels.outbox), copyButton(labels));
+			blk.append(tools, el);
+		} else {
+			blk.append(copyButton(labels), el);
+		}
 	}
 	return tpl.innerHTML;
 };
@@ -337,7 +358,9 @@ const walkText = (node: Node): string => {
 const quoteText = (quote: Element): string => {
 	const clone = quote.cloneNode(true) as Element;
 	clone
-		.querySelectorAll('.blk-copy, .link-copy-btn, .open-in-btn, .bigcode > pre')
+		.querySelectorAll(
+			'.blk-tools, .blk-copy, .link-copy-btn, .open-in-btn, .bigcode > pre',
+		)
 		.forEach((el) => el.remove());
 	return walkText(clone)
 		.replace(/\t+\n/g, '\n')

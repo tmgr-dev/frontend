@@ -1609,10 +1609,10 @@
 			closeReader() {
 				this.expandedMessageId = null;
 			},
-			openMiniOutbox(message: ChatMessage) {
+			openMiniOutbox({ text }: { message: ChatMessage; text: string }) {
 				const p = desktopPlatform();
 				if (!isDesktopApp() || (p !== 'macos' && p !== 'linux')) return;
-				this.miniOutboxDraft = message.body_md;
+				this.miniOutboxDraft = text;
 				this.miniOutboxWhere = this.activeInfo?.title
 					? `Manager Chat · ${this.activeInfo.title}`
 					: 'Manager Chat';

@@ -210,16 +210,6 @@
 						>
 							<Icon name="reply" />
 						</button>
-						<button
-							v-if="showOutboxAction"
-							type="button"
-							data-testid="message-to-outbox-btn"
-							:aria-label="$t('outbox.mini.toOutbox')"
-							:title="$t('outbox.mini.toOutbox')"
-							@click="$emit('to-outbox', message)"
-						>
-							📤
-						</button>
 					</div>
 				</div>
 				<details v-if="tools?.length" class="tools">
@@ -516,6 +506,9 @@
 							addCopyButtons(this.html, {
 								copy: this.$t('manager.messages.copy'),
 								copied: this.$t('manager.messages.copied'),
+								outbox: this.showOutboxAction
+									? this.$t('outbox.mini.toOutbox')
+									: undefined,
 							}),
 							this.linkCopyLabels,
 							this.openInButtons,
@@ -533,9 +526,15 @@
 				if (handleOpenInClick(e, this.openInScope)) return;
 				const target = e.target;
 				if (!(target instanceof Element)) return;
+				const outboxBtn = target.closest<HTMLElement>('.blk-outbox');
+				if (outboxBtn) {
+					const text = copyBlockText(outboxBtn.closest('.blk'));
+					if (text) this.$emit('to-outbox', { message: this.message, text });
+					return;
+				}
 				const btn = target.closest<HTMLElement>('.blk-copy');
 				if (btn) {
-					void copyText(copyBlockText(btn.parentElement)).then((ok) => {
+					void copyText(copyBlockText(btn.closest('.blk'))).then((ok) => {
 						if (ok) flashCopied(btn);
 					});
 					return;

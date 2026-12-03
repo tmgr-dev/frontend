@@ -796,11 +796,40 @@ html.dark .manager select option {
 .manager .blk-copy:hover {
 	opacity: 1;
 }
+.manager .blk-tools {
+	position: absolute;
+	top: 4px;
+	right: 4px;
+	z-index: 1;
+	display: flex;
+	gap: 4px;
+}
+.manager .blk-tools .blk-copy {
+	position: static;
+}
+.manager .blk-outbox {
+	-webkit-user-select: none;
+	user-select: none;
+	padding: 2px 6px;
+	border-radius: 6px;
+	background: var(--raised);
+	box-shadow: 0 0 0 1px var(--line-strong);
+	font-size: 11px;
+	line-height: 1.5;
+	opacity: 0;
+	transition: opacity 0.15s;
+}
+.manager .blk:hover .blk-outbox,
+.manager .blk-outbox:focus-visible,
+.manager .blk-outbox:hover {
+	opacity: 1;
+}
 .manager .blk-copy:hover {
 	color: var(--ink);
 }
 @media (hover: none) {
-	.manager .blk-copy {
+	.manager .blk-copy,
+	.manager .blk-outbox {
 		opacity: 1;
 	}
 }

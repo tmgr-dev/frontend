@@ -193,6 +193,26 @@ const withButtons = (md: string): HTMLElement => {
 const longCode = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`);
 
 describe('addCopyButtons', () => {
+	it('adds a To Outbox button to code blocks only when an outbox label is given', () => {
+		const md = '```\nconst a = 1;\n```\n\n> quoted';
+		const plain = document.createElement('div');
+		plain.innerHTML = addCopyButtons(renderBody(md), copyLabels);
+		expect(plain.querySelectorAll('.blk-outbox')).toHaveLength(0);
+
+		const root = document.createElement('div');
+		root.innerHTML = addCopyButtons(renderBody(md), {
+			...copyLabels,
+			outbox: 'To Outbox',
+		});
+		const outbox = root.querySelectorAll('button.blk-outbox');
+		expect(outbox).toHaveLength(1);
+		expect(outbox[0].getAttribute('aria-label')).toBe('To Outbox');
+		expect(root.querySelectorAll('button.blk-copy')).toHaveLength(2);
+		expect(copyBlockText(outbox[0].closest('.blk'))).toBe('const a = 1;');
+		const quoteCopy = root.querySelector('blockquote')!.parentElement!;
+		expect(quoteCopy.querySelector('.blk-outbox')).toBeNull();
+	});
+
 	it('puts one copy button next to a fenced code block', () => {
 		const root = withButtons('```\nconst a = 1;\nreturn a;\n```');
 		const buttons = root.querySelectorAll('button.blk-copy');

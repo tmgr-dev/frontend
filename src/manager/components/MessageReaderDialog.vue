@@ -186,7 +186,7 @@
 				if (!(target instanceof Element)) return;
 				const btn = target.closest<HTMLElement>('.blk-copy');
 				if (btn) {
-					void copyText(copyBlockText(btn.parentElement)).then((ok) => {
+					void copyText(copyBlockText(btn.closest('.blk'))).then((ok) => {
 						if (ok) flashCopied(btn);
 					});
 					return;
