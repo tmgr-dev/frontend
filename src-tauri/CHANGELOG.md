@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.254 — 2026-12-03
+
+- Manager chat: the Mini-Outbox ("Send to Outbox") opens as a proper dialog again, with the Manager theme in light and dark mode. It used to render as an unstyled block at the bottom of the chat.
+
 ## 0.9.253 — 2026-12-03
 
 - Open In App for Manager chat (`TM-1200`, macOS): every web link gets a small arrow menu with "Open in default browser" and "Open in" any installed browser (Chrome, Safari, Firefox, Arc, Brave, Edge, Zen, Opera, Vivaldi); right-click works too. Absolute file and folder paths in messages from local sessions get "Show in Finder", "Open in VS Code / Cursor / Zed", "Open folder in..." and "Open in default app" (plain documents and normal folders only). By voice: "open the last link in Chrome", "show the last file in Finder", "open the folder in VS Code", "open this in Cursor" (also in Russian); the target is shown for 3 seconds and can be cancelled before it opens. Apps are matched against a built-in list by bundle id, and nothing from a message ever reaches the system `open` command as an option. Windows and Linux do not show these menus yet.
