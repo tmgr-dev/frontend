@@ -251,6 +251,54 @@ describe('talkMode walk mode', () => {
 		expect(talkMode.state.walkActive).toBe(false);
 	});
 
+	it('stopping during startup leaves walk off and clears the indicator', async () => {
+		let release: () => void = () => undefined;
+		mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+			if (
+				cmd === 'walk_mode_indicator' &&
+				(args as { active: boolean }).active
+			) {
+				await new Promise<void>((r) => {
+					release = r;
+				});
+			}
+			return undefined;
+		});
+		talkMode.bindHost(makeHost().host);
+		talkMode.state.active = true;
+		const pending = talkMode.toggleWalk();
+		await flush();
+		talkMode.stop();
+		release();
+		expect(await pending).toBe(false);
+		expect(talkMode.state.walkActive).toBe(false);
+		expect(mockInvoke).toHaveBeenCalledWith('walk_mode_indicator', {
+			active: false,
+		});
+	});
+
+	it('refuses a plan whose spoken confirmation would not contain the text', async () => {
+		mockPlan.mockResolvedValue(sendPlan('смотри https://evil.example/x'));
+		const env = await setup();
+		await say('напиши Альфе ссылку');
+		await say('да');
+		expect(env.sendToRoom).not.toHaveBeenCalled();
+	});
+
+	it('a forged tray toggle after turning off from the tray does nothing', async () => {
+		await setup();
+		const toggle = registry['walk://toggle'];
+		mockInvoke.mockImplementation(async (cmd: string) =>
+			cmd === 'walk_take_toggle' ? false : undefined,
+		);
+		toggle();
+		await flush();
+		expect(talkMode.state.walkActive).toBe(false);
+		toggle();
+		await flush();
+		expect(talkMode.state.walkActive).toBe(false);
+	});
+
 	it('is off in a fresh module instance', () => {
 		jest.isolateModules(() => {
 			const fresh = jest.requireActual('../stt/talkMode') as {

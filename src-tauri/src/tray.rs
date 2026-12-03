@@ -401,9 +401,9 @@ pub(crate) fn set_walk_look<R: Runtime>(app: &AppHandle<R>, active: bool) -> boo
     tauri::include_image!("icons/tray.png")
   };
   let icon_set = tray.set_icon(Some(icon)).is_ok();
-  let _ = tray.set_icon_as_template(!active);
+  let template_set = tray.set_icon_as_template(!active).is_ok();
   let _ = tray.set_tooltip(Some(current_tooltip(app)));
-  icon_set
+  icon_set && template_set
 }
 
 const POPOVER_TRAY: bool = cfg!(any(target_os = "macos", windows));

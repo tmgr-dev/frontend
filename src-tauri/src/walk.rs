@@ -1,4 +1,3 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -16,6 +15,7 @@ pub const TOOLTIP_ACTIVE: &str = "TMGR - Walk Mode is listening";
 
 const POLL_SECS: u64 = 2;
 const SLEEP_GAP_SECS: i64 = 20;
+const TOGGLE_TOKEN_TTL: Duration = Duration::from_secs(5);
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +84,7 @@ struct Inner {
 pub struct WalkState {
   inner: Mutex<Inner>,
   changed: Condvar,
-  toggle_requested: AtomicBool,
+  toggle_requested: Mutex<Option<Instant>>,
 }
 
 impl WalkState {
@@ -142,7 +142,12 @@ pub fn on_manager_destroyed<R: Runtime>(app: &AppHandle<R>) {
 }
 
 pub fn emit_toggle<R: Runtime>(app: &AppHandle<R>) {
-  app.state::<WalkState>().toggle_requested.store(true, Ordering::SeqCst);
+  let state = app.state::<WalkState>();
+  if state.is_active() {
+    force_off(app, FORCE_OFF_EVENT, json!({ "reason": "tray" }));
+    return;
+  }
+  *state.toggle_requested.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
   let existed = app.get_webview_window(crate::manager::LABEL).is_some();
   crate::manager::open_window(app);
   if existed {
@@ -198,13 +203,16 @@ fn screen_locked() -> bool {
   // SAFETY: the call returns a retained dictionary or null; ownership passes to the wrapper (create rule).
   let raw = unsafe { CGSessionCopyCurrentDictionary() };
   if raw.is_null() {
-    return false;
+    return true;
   }
   let dict: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_create_rule(raw) };
-  dict
-    .find(CFString::from_static_string("CGSSessionScreenIsLocked"))
-    .and_then(|value| value.downcast::<CFBoolean>())
-    .is_some_and(bool::from)
+  let flag = |key: &'static str| {
+    dict
+      .find(CFString::from_static_string(key))
+      .and_then(|value| value.downcast::<CFBoolean>())
+      .map(bool::from)
+  };
+  flag("CGSSessionScreenIsLocked").unwrap_or(false) || flag("kCGSSessionOnConsoleKey") == Some(false)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -218,10 +226,12 @@ pub fn walk_mode_indicator<R: Runtime>(app: AppHandle<R>, state: State<'_, WalkS
     if !cfg!(target_os = "macos") {
       return Err("Walk Mode needs screen lock detection, available on macOS only".to_owned());
     }
+    state.set_active(true, Instant::now());
     if !crate::tray::set_walk_look(&app, true) {
+      state.set_active(false, Instant::now());
+      crate::tray::set_walk_look(&app, false);
       return Err("tray indicator unavailable".to_owned());
     }
-    state.set_active(true, Instant::now());
     return Ok(());
   }
   state.set_active(false, Instant::now());
@@ -236,7 +246,8 @@ pub fn walk_mode_heartbeat(state: State<'_, WalkState>) -> bool {
 
 #[tauri::command]
 pub fn walk_take_toggle(state: State<'_, WalkState>) -> bool {
-  state.toggle_requested.swap(false, Ordering::SeqCst)
+  let requested = state.toggle_requested.lock().unwrap_or_else(|e| e.into_inner()).take();
+  requested.is_some_and(|at| at.elapsed() <= TOGGLE_TOKEN_TTL)
 }
 
 #[cfg(test)]

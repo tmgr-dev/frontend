@@ -107,13 +107,13 @@ describe('speechSynthesisEngine', () => {
 		expect(h.onEnd).not.toHaveBeenCalled();
 	});
 
-	it('a cancellation that is not caused by stop() settles as end', () => {
+	it('a cancellation that is not caused by stop() settles as a cancelled error', () => {
 		const { spoken } = install([voice('en-US', true)]);
 		const h = hooks();
 		speechSynthesisEngine.speak(['one'], 'en', h);
 		spoken[0].onerror?.({ error: 'interrupted' });
-		expect(h.onEnd).toHaveBeenCalledTimes(1);
-		expect(h.onError).not.toHaveBeenCalled();
+		expect(h.onEnd).not.toHaveBeenCalled();
+		expect(h.onError).toHaveBeenCalledWith('interrupted');
 	});
 
 	it('a cancellation caused by stop() stays silent', () => {

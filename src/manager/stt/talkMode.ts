@@ -1,9 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { reactive, watch } from 'vue';
+import { prepareSpeech } from '../tts/prepareText';
 import { speaker } from '../tts/speaker';
 import {
 	SttAudioCapture,
+	enumerateAudioInputs,
 	type CaptureSegment,
 	type VadPresetName,
 } from './audioCapture';
@@ -40,10 +42,13 @@ import {
 	type VoiceLlmSettings,
 } from './voiceLlm';
 import {
+	confirmPrompt,
 	createWalkDialog,
 	isWalkExitPhrase,
+	parseWalkPlan,
 	type WalkDialog,
 	type WalkHost,
+	type WalkPlan,
 	type WalkState,
 } from './walkMode';
 
@@ -1360,6 +1365,7 @@ const createTalkModeController = () => {
 	let walkUnlisten: Array<() => void> = [];
 	let walkDeviceHandler: (() => void) | null = null;
 	let walkStarting = false;
+	let walkAttempt = 0;
 
 	const subscribe = (
 		name: string,
@@ -1382,6 +1388,22 @@ const createTalkModeController = () => {
 		return llm.enabled && Boolean(llm.baseUrl.trim() || llm.builtinModel);
 	};
 
+	const letters = (s: string): string =>
+		s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+	const promptIsAudible = (plan: WalkPlan): boolean => {
+		const prompt = confirmPrompt(plan);
+		if (!prompt) return true;
+		const heard = letters(prepareSpeech(prompt).chunks.join(' '));
+		const needed =
+			plan.action === 'send_message'
+				? [plan.roomTitle, plan.text]
+				: plan.action === 'create_routine'
+					? [plan.title]
+					: [];
+		return needed.every((part) => heard.includes(letters(part)));
+	};
+
 	const walkSpeak = (text: string): Promise<boolean> => {
 		if (!state.walkActive) return Promise.resolve(false);
 		const id = `walk-${++walkSpeakSeq}`;
@@ -1390,11 +1412,10 @@ const createTalkModeController = () => {
 		return new Promise<boolean>((resolve) => {
 			const startedAt = Date.now();
 			const poll = setInterval(() => {
-				if (
-					speaker.speakingId !== id ||
-					Date.now() - startedAt > WALK_SPEAK_MAX_MS
-				) {
+				const capped = Date.now() - startedAt > WALK_SPEAK_MAX_MS;
+				if (speaker.speakingId !== id || capped) {
 					clearInterval(poll);
+					if (capped) speaker.stop();
 					resolve(
 						speaker.outcomeFor(id) === 'ended' &&
 							state.walkActive &&
@@ -1416,13 +1437,17 @@ const createTalkModeController = () => {
 	const buildWalkHost = (): WalkHost => ({
 		rooms: () =>
 			(host?.getRooms() ?? []).map((r) => ({ key: r.key, title: r.title })),
-		plan: (utterance, rooms, previous) =>
-			planWalkAction(
+		plan: async (utterance, rooms, previous) => {
+			const raw = await planWalkAction(
 				utterance,
 				rooms,
 				previous ? JSON.stringify({ ...previous, id: undefined }) : null,
 				sttSettings.settings.llm,
-			),
+			);
+			const plan = parseWalkPlan(raw, rooms, 0);
+			if (plan && !promptIsAudible(plan)) return '{"action":"none"}';
+			return raw;
+		},
 		listChats: async () => host?.walk?.listChats() ?? '',
 		readThread: async (roomKey, summarize) => {
 			const text = host?.walk?.threadText(roomKey) ?? '';
@@ -1454,6 +1479,7 @@ const createTalkModeController = () => {
 	const walkOff = (
 		reason: 'voice' | 'timeout' | 'user' | 'system' | 'device' | 'stopped',
 	): void => {
+		walkAttempt += 1;
 		if (!state.walkActive) return;
 		const dialog = walkDialog;
 		const stopHandsFree = walkStartedHandsFree;
@@ -1494,6 +1520,15 @@ const createTalkModeController = () => {
 		refreshBadge();
 	};
 
+	const checkWalkDevice = async (): Promise<void> => {
+		const active = capture?.activeDeviceId();
+		if (!state.walkActive || !active || active === 'default') return;
+		const inputs = await enumerateAudioInputs();
+		if (state.walkActive && !inputs.some((d) => d.deviceId === active)) {
+			walkOff('device');
+		}
+	};
+
 	const walkOn = async (): Promise<boolean> => {
 		if (state.walkActive || walkStarting) return state.walkActive;
 		if (!llmReady()) {
@@ -1505,9 +1540,12 @@ const createTalkModeController = () => {
 			return false;
 		}
 		walkStarting = true;
+		const attempt = walkAttempt;
+		const aborted = (): boolean => attempt !== walkAttempt || !state.active;
 		try {
 			const wasActive = state.active;
 			if (!wasActive && !(await startHandsFree())) return false;
+			if (aborted()) return false;
 			const wanted = sttSettings.settings.inputDeviceId?.trim();
 			const actual = capture?.activeDeviceId() ?? null;
 			if (wanted && actual && wanted !== actual) {
@@ -1525,6 +1563,14 @@ const createTalkModeController = () => {
 				unlisten.forEach((fn) => fn());
 				if (!wasActive) stop();
 				showNotice('walkIndicatorFailed');
+				return false;
+			}
+			if (aborted()) {
+				unlisten.forEach((fn) => fn());
+				void invoke('walk_mode_indicator', { active: false }).catch(
+					() => undefined,
+				);
+				if (!wasActive && state.active) stop();
 				return false;
 			}
 			walkUnlisten = unlisten;
@@ -1560,7 +1606,7 @@ const createTalkModeController = () => {
 						.catch(() => walkOff('system'));
 				}
 			}, WALK_TICK_MS);
-			walkDeviceHandler = () => walkOff('device');
+			walkDeviceHandler = () => void checkWalkDevice();
 			navigator.mediaDevices?.addEventListener?.(
 				'devicechange',
 				walkDeviceHandler,
@@ -1576,15 +1622,15 @@ const createTalkModeController = () => {
 	};
 
 	const onTrayWalkToggle = async (): Promise<void> => {
-		if (state.walkActive) {
-			walkOff('user');
-			return;
-		}
 		let allowed = false;
 		try {
 			allowed = (await invoke<boolean>('walk_take_toggle')) === true;
 		} catch {
 			allowed = false;
+		}
+		if (state.walkActive) {
+			walkOff('user');
+			return;
 		}
 		if (allowed) await walkOn();
 	};

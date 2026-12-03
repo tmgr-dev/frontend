@@ -281,7 +281,7 @@ export interface WalkDialog {
 	tick(): void;
 }
 
-const confirmPrompt = (plan: WalkPlan): string => {
+export const confirmPrompt = (plan: WalkPlan): string => {
 	if (plan.action === 'send_message') {
 		return `Send to «${plan.roomTitle}»: «${plan.text}». Okay?`;
 	}

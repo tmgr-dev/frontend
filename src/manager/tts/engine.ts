@@ -67,7 +67,7 @@ export const speechSynthesisEngine: TtsEngine = {
 				if (i === chunks.length - 1) u.onend = () => settle(hooks.onEnd);
 				u.onerror = (e) => {
 					if (CANCELLED.includes(e.error)) {
-						settle(hooks.onEnd);
+						settle(() => hooks.onError(e.error));
 						return;
 					}
 					settle(() => {
