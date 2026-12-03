@@ -917,6 +917,14 @@
 			"user": "You"
 		}
 	},
+	"voiceTest": {
+		"title": "Test command",
+		"hint": "Type a phrase to see which voice command it would trigger. Nothing is executed. Room names are not available here, so room commands report no room.",
+		"placeholder": "e.g. scroll down",
+		"run": "Test",
+		"matched": "Command:",
+		"noMatch": "No command matched: this would be dictated as text."
+	},
 	"talkV4": {
 		"title": "Talk Mode extras",
 		"selfCorrection": "Self-correction (\"deploy to stage, oh no, to prod\" keeps the final thought)",
