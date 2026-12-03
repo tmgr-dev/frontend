@@ -57,6 +57,7 @@ mod tests {
     #[test]
     fn hint_fits_five_lines_and_names_the_syntax() {
         assert!(HINT.lines().count() <= 5);
+        assert!(HINT.chars().all(|c| c == '\n' || !c.is_control()));
         for part in ["tmgr artifact write <name.md> --file", "read <name>"] {
             assert!(HINT.contains(part), "{part}");
         }
