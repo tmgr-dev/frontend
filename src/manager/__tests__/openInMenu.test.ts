@@ -160,7 +160,7 @@ describe('OpenInMenu', () => {
 		expect(document.querySelector('[role="menu"]')).toBeNull();
 	});
 
-	it('runs the folder-in-editor item with scope parent', async () => {
+	it('runs the folder-in-editor item with scope folder', async () => {
 		showOpenInMenu(anchor, { kind: 'path', value: '/a/b/c.ts' });
 		await flush();
 		itemByText('Open folder in VS Code').click();
@@ -221,6 +221,78 @@ describe('OpenInMenu', () => {
 		const alert = document.querySelector('[role="alert"]');
 		expect(alert?.textContent).toBe('App not found');
 		expect(document.querySelector('[role="menu"]')).not.toBeNull();
+	});
+
+	it('maps known and unknown Rust errors to localized text', async () => {
+		const cases: Array<[string, string]> = [
+			['only available on macOS', 'Available only on macOS'],
+			['could not open', 'Could not open'],
+			['invalid path', 'Invalid path'],
+			['invalid link', 'Invalid link'],
+			[
+				'this file cannot be opened in the default app',
+				'This file cannot be opened in the default app',
+			],
+			['weird failure from the backend', 'Could not open'],
+		];
+		for (const [raw, text] of cases) {
+			mockInvoke.mockRejectedValueOnce(raw);
+			showOpenInMenu(anchor, { kind: 'path', value: '/a/b/c.ts' });
+			await flush();
+			itemByText('Open in Cursor').click();
+			await flush();
+			expect(document.querySelector('[role="alert"]')?.textContent).toBe(text);
+			closeOpenInMenu();
+			await flush();
+		}
+	});
+
+	it('hides folder items for a directory-looking path', async () => {
+		showOpenInMenu(anchor, { kind: 'path', value: '/a/b/project' });
+		await flush();
+		expect(() => itemByText('Open folder in VS Code')).toThrow();
+		expect(itemByText('Open in VS Code')).toBeTruthy();
+		closeOpenInMenu();
+		await flush();
+		showOpenInMenu(anchor, { kind: 'path', value: '/a/b/c.ts' });
+		await flush();
+		expect(itemByText('Open folder in VS Code')).toBeTruthy();
+	});
+
+	it('closes when the page scrolls or the anchor is detached', async () => {
+		showOpenInMenu(anchor, { kind: 'path', value: '/a/b/c.ts' });
+		await flush();
+		document.dispatchEvent(new Event('scroll'));
+		await flush();
+		expect(document.querySelector('[role="menu"]')).toBeNull();
+
+		const gone = document.createElement('button');
+		document.body.appendChild(gone);
+		showOpenInMenu(gone, { kind: 'path', value: '/a/b/c.ts' });
+		gone.remove();
+		await flush();
+		expect(document.querySelector('[role="menu"]')).toBeNull();
+	});
+
+	it('uses aria-disabled while busy so focus stays', async () => {
+		let release: () => void = () => undefined;
+		mockInvoke.mockImplementationOnce(
+			() =>
+				new Promise<undefined>((resolve) => {
+					release = () => resolve(undefined);
+				}),
+		);
+		showOpenInMenu(anchor, { kind: 'path', value: '/a/b/c.ts' });
+		await flush();
+		const item = itemByText('Open in Cursor');
+		item.focus();
+		item.click();
+		await flush();
+		expect(item.getAttribute('aria-disabled')).toBe('true');
+		expect(item.hasAttribute('disabled')).toBe(false);
+		expect(document.activeElement).toBe(item);
+		release();
+		await flush();
 	});
 
 	it('closes on Escape and returns focus to the trigger', async () => {

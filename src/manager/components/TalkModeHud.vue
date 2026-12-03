@@ -347,6 +347,7 @@
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
+	import { appLabel } from '../openInApp';
 	import { parseCustomPhrases } from '../stt/commandRouter';
 	import type { TalkBadge } from '../stt/talkMode';
 	import Icon from './Icon.vue';
@@ -522,7 +523,7 @@
 				}
 				if (this.error.startsWith('app-not-found:')) {
 					return this.$t('manager.talkV4.appNotFound', {
-						app: this.error.slice('app-not-found:'.length),
+						app: appLabel(this.error.slice('app-not-found:'.length)),
 					});
 				}
 				if (this.error === 'open-failed') {

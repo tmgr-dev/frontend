@@ -79,11 +79,18 @@ export type VoiceCommand =
 	| { kind: 'number-open'; n: number }
 	| { kind: 'number-reply'; n: number }
 	| { kind: 'number-copy'; n: number }
-	| { kind: 'open-link'; app: OpenBrowserId | null; which: 'last' | 'previous' }
+	| {
+			kind: 'open-link';
+			app: OpenBrowserId | null;
+			which: 'last' | 'previous';
+			scope?: 'this';
+			unknownApp?: string;
+	  }
 	| {
 			kind: 'open-path';
-			app: 'finder' | OpenEditorId;
+			app: 'finder' | OpenEditorId | null;
 			scope: 'file' | 'folder' | 'this';
+			unknownApp?: string;
 	  }
 	| { kind: 'dictate'; text: string }
 	| { kind: 'dictate-and-send'; text: string };
@@ -1060,13 +1067,24 @@ const appTarget = (word: string): 'finder' | OpenEditorId | null => {
 	return hasAlias(EDITOR_ALIASES, key) ? EDITOR_ALIASES[key] : null;
 };
 
-const thisTarget = (word: string): VoiceCommand | null => {
+const thisTarget = (word: string): VoiceCommand => {
 	const browser = browserApp(word);
-	if (browser && browser.app !== null) {
-		return { kind: 'open-link', app: browser.app, which: 'last' };
+	if (browser) {
+		return {
+			kind: 'open-link',
+			app: browser.app,
+			which: 'last',
+			scope: 'this',
+		};
 	}
 	const app = appTarget(word);
-	return app ? { kind: 'open-path', app, scope: 'this' } : null;
+	if (app) return { kind: 'open-path', app, scope: 'this' };
+	return {
+		kind: 'open-path',
+		app: null,
+		scope: 'this',
+		unknownApp: word.trim(),
+	};
 };
 
 const matchOpenInApp = (text: string): VoiceCommand | null => {
@@ -1078,13 +1096,17 @@ const matchOpenInApp = (text: string): VoiceCommand | null => {
 			text,
 		);
 	if (link) {
+		const which = /^(последнюю|last)$/iu.test(link[1]) ? 'last' : 'previous';
 		const browser = browserApp(link[2]);
-		if (!browser) return null;
-		return {
-			kind: 'open-link',
-			app: browser.app,
-			which: /^(последнюю|last)$/iu.test(link[1]) ? 'last' : 'previous',
-		};
+		if (!browser) {
+			return {
+				kind: 'open-link',
+				app: null,
+				which,
+				unknownApp: link[2].trim(),
+			};
+		}
+		return { kind: 'open-link', app: browser.app, which };
 	}
 
 	const self =
@@ -1100,9 +1122,16 @@ const matchOpenInApp = (text: string): VoiceCommand | null => {
 			text,
 		);
 	if (path) {
-		const app = appTarget(path[2]);
-		if (!app) return null;
 		const scope = /^(папку|folder)$/iu.test(path[1]) ? 'folder' : 'file';
+		const app = appTarget(path[2]);
+		if (!app) {
+			return {
+				kind: 'open-path',
+				app: null,
+				scope,
+				unknownApp: path[2].trim(),
+			};
+		}
 		return { kind: 'open-path', app, scope };
 	}
 

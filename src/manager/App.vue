@@ -643,6 +643,7 @@
 		type OpenInAppCommand,
 		type OpenMessage,
 		type ResolvedOpenTarget,
+		closeOpenInMenu,
 		loadOpenApps,
 		openApps,
 		resolveOpenTarget,
@@ -947,6 +948,7 @@
 		watch: {
 			'store.activeKey'() {
 				talkMode.onRoomChanged();
+				closeOpenInMenu();
 				this.expandedMessageId = null;
 				this.questionsOpen = false;
 				this.artifactDialog = null;

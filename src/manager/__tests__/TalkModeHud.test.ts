@@ -267,4 +267,30 @@ describe('TalkModeHud.vue', () => {
 		app.unmount();
 		el.remove();
 	});
+
+	it('shows the app label, or the spoken word, for app-not-found', async () => {
+		const text = async (error: string): Promise<string> => {
+			const el = document.createElement('div');
+			document.body.appendChild(el);
+			const app = createApp({
+				render: () =>
+					h(load('TalkModeHud'), {
+						active: true,
+						badge: 'listening',
+						targetLabel: 'TMGR',
+						bars: [0.2],
+						error,
+					}),
+			}).use(i18n);
+			app.mount(el);
+			await nextTick();
+			const out = el.querySelector('.talk-error')?.textContent ?? '';
+			app.unmount();
+			el.remove();
+			return out;
+		};
+		expect(await text('app-not-found:vscode')).toContain('VS Code');
+		expect(await text('app-not-found:vscode')).not.toContain('vscode');
+		expect(await text('app-not-found:Netscape')).toContain('Netscape');
+	});
 });

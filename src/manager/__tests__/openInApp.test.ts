@@ -16,6 +16,7 @@ import {
 	loadOpenApps,
 	openApps,
 	openInMenu,
+	resolveOpenTarget,
 } from '../openInApp';
 
 jest.mock('@tauri-apps/api/core', () => ({ invoke: jest.fn() }));
@@ -252,5 +253,50 @@ describe('click and contextmenu handlers', () => {
 			value: 'https://tmgr.dev/docs',
 		});
 		expect(openInMenu.anchor).toBe(link);
+	});
+});
+
+describe('resolveOpenTarget links in the reader', () => {
+	const apps = {
+		supported: true,
+		browsers: [{ id: 'chrome', label: 'Chrome' }],
+		editors: [],
+		finder: true,
+	};
+	const messages = [
+		{ id: 'm1', body: 'See https://a.example/one', roomLocal: true },
+		{ id: 'm2', body: 'And https://b.example/two', roomLocal: true },
+	];
+
+	it('prefers the expanded message for scope this', () => {
+		const cmd = {
+			kind: 'open-link' as const,
+			app: 'chrome' as const,
+			which: 'last' as const,
+			scope: 'this' as const,
+		};
+		const hit = resolveOpenTarget(cmd, { messages, expandedId: 'm1', apps });
+		expect(hit).toMatchObject({ ok: true, value: 'https://a.example/one' });
+		const plain = resolveOpenTarget(
+			{ ...cmd, scope: undefined },
+			{ messages, expandedId: 'm1', apps },
+		);
+		expect(plain).toMatchObject({ ok: true, value: 'https://b.example/two' });
+	});
+
+	it('reports an unknown spoken app as app-not-found with the word', () => {
+		const input = { messages, expandedId: null, apps };
+		expect(
+			resolveOpenTarget(
+				{ kind: 'open-link', app: null, which: 'last', unknownApp: 'курсоре' },
+				input,
+			),
+		).toEqual({ ok: false, error: 'app-not-found:курсоре' });
+		expect(
+			resolveOpenTarget(
+				{ kind: 'open-path', app: null, scope: 'file', unknownApp: 'Netscape' },
+				input,
+			),
+		).toEqual({ ok: false, error: 'app-not-found:Netscape' });
 	});
 });

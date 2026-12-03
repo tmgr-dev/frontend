@@ -7,6 +7,8 @@ import {
 const rooms = [
 	{ key: 'r-chrome', title: 'Хром', slug: 'chrome' },
 	{ key: 'r-link', title: 'Link checker', slug: 'link-checker' },
+	{ key: 'r-cursor', title: 'Курсор', slug: 'cursor' },
+	{ key: 'r-netscape', title: 'Нетскейп', slug: 'netscape' },
 ];
 
 const route = (text: string, numbersActive = false): VoiceCommand =>
@@ -71,7 +73,10 @@ const positive: Array<[string, VoiceCommand]> = [
 	['открой это в VS Code', { kind: 'open-path', app: 'vscode', scope: 'this' }],
 	['открой это в Zed', { kind: 'open-path', app: 'zed', scope: 'this' }],
 	['открой это в Finder', { kind: 'open-path', app: 'finder', scope: 'this' }],
-	['открой это в хроме', { kind: 'open-link', app: 'chrome', which: 'last' }],
+	[
+		'открой это в хроме',
+		{ kind: 'open-link', app: 'chrome', which: 'last', scope: 'this' },
+	],
 	['open the last link', { kind: 'open-link', app: null, which: 'last' }],
 	[
 		'open the last link in Chrome',
@@ -98,7 +103,10 @@ const positive: Array<[string, VoiceCommand]> = [
 		{ kind: 'open-path', app: 'finder', scope: 'folder' },
 	],
 	['open this in Cursor', { kind: 'open-path', app: 'cursor', scope: 'this' }],
-	['open this in Chrome', { kind: 'open-link', app: 'chrome', which: 'last' }],
+	[
+		'open this in Chrome',
+		{ kind: 'open-link', app: 'chrome', which: 'last', scope: 'this' },
+	],
 ];
 
 describe('voice open-in-app routing', () => {
@@ -131,15 +139,51 @@ describe('voice open-in-app routing', () => {
 		expect(route('открой артефакты')).toEqual({ kind: 'open-artifacts' });
 	});
 
-	it('treats an unknown app word as no command, not as a room switch', () => {
-		expect(route('открой последнюю ссылку в курсоре').kind).not.toBe(
-			'open-link',
-		);
-		expect(route('покажи последний файл в хроме').kind).not.toBe('open-path');
-		expect(route('открой последнюю ссылку в constructor').kind).not.toBe(
-			'open-link',
-		);
-	});
+	const unknown: Array<[string, VoiceCommand]> = [
+		[
+			'открой последнюю ссылку в курсоре',
+			{ kind: 'open-link', app: null, which: 'last', unknownApp: 'курсоре' },
+		],
+		[
+			'открой последнюю ссылку в constructor',
+			{
+				kind: 'open-link',
+				app: null,
+				which: 'last',
+				unknownApp: 'constructor',
+			},
+		],
+		[
+			'открой папку в нетскейпе',
+			{
+				kind: 'open-path',
+				app: null,
+				scope: 'folder',
+				unknownApp: 'нетскейпе',
+			},
+		],
+		[
+			'open the folder in Netscape',
+			{ kind: 'open-path', app: null, scope: 'folder', unknownApp: 'Netscape' },
+		],
+		[
+			'покажи последний файл в хроме',
+			{ kind: 'open-path', app: null, scope: 'file', unknownApp: 'хроме' },
+		],
+		[
+			'open this in Netscape',
+			{ kind: 'open-path', app: null, scope: 'this', unknownApp: 'Netscape' },
+		],
+	];
+
+	it.each(unknown)(
+		'keeps an unknown app word in "%s" as an open command with unknownApp',
+		(text, cmd) => {
+			const routed = route(text);
+			expect(['switch-room', 'room-not-found']).not.toContain(routed.kind);
+			expect(routed).toEqual(cmd);
+		},
+	);
 
 	it('never lets the LLM router return open-in-app commands', async () => {
 		const llm = {

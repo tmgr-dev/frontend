@@ -96,6 +96,27 @@ export const EDITOR_ALIASES: Readonly<Record<string, OpenEditorId | 'finder'>> =
 		finder: 'finder',
 	};
 
+export const APP_LABELS: Readonly<Record<string, string>> = {
+	chrome: 'Chrome',
+	safari: 'Safari',
+	firefox: 'Firefox',
+	arc: 'Arc',
+	brave: 'Brave',
+	edge: 'Edge',
+	zen: 'Zen',
+	opera: 'Opera',
+	vivaldi: 'Vivaldi',
+	vscode: 'VS Code',
+	cursor: 'Cursor',
+	zed: 'Zed',
+	finder: 'Finder',
+};
+
+export const appLabel = (idOrWord: string): string =>
+	Object.prototype.hasOwnProperty.call(APP_LABELS, idOrWord)
+		? APP_LABELS[idOrWord]
+		: idOrWord;
+
 const SEGMENT = '[^\\s/\\\\"\'`<>()\\[\\]{}|*?,;:!]+';
 const PATH_TOKEN = new RegExp(
 	`(?<=^|[\\s(\\["'\`])\\/${SEGMENT}(?:\\/${SEGMENT})+`,
@@ -326,11 +347,19 @@ const resolveLink = (
 	input: OpenTargetInput,
 ): ResolvedOpenTarget => {
 	const apps = input.apps;
+	if (cmd.unknownApp !== undefined) {
+		return { ok: false, error: `app-not-found:${cmd.unknownApp}` };
+	}
+	const expanded =
+		cmd.scope === 'this' && input.expandedId
+			? input.messages.filter((m) => m.id === input.expandedId)
+			: [];
 	const last = findLastLink(input.messages);
 	const hit =
-		cmd.which === 'previous' && last
+		(cmd.scope === 'this' ? findLastLink(expanded) : null) ??
+		(cmd.which === 'previous' && last
 			? findLastLink(input.messages.filter((m) => m.id !== last.messageId))
-			: last;
+			: last);
 	if (!hit) return { ok: false, error: 'no-link' };
 	if (cmd.app !== null && !apps?.browsers.some((b) => b.id === cmd.app)) {
 		return { ok: false, error: `app-not-found:${cmd.app}` };
@@ -347,6 +376,9 @@ const resolvePath = (
 	cmd: Extract<OpenInAppCommand, { kind: 'open-path' }>,
 	input: OpenTargetInput,
 ): ResolvedOpenTarget => {
+	if (cmd.unknownApp !== undefined) {
+		return { ok: false, error: `app-not-found:${cmd.unknownApp}` };
+	}
 	const expanded = input.expandedId
 		? input.messages.filter((m) => m.id === input.expandedId)
 		: [];

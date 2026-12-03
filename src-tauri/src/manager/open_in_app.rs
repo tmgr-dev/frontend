@@ -1,3 +1,4 @@
+#[cfg(target_os = "macos")]
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -5,6 +6,7 @@ use tauri::{Runtime, Url};
 
 use super::{blocking, validate_external_url, LABEL};
 
+#[cfg(target_os = "macos")]
 const MAX_PATH_BYTES: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -47,16 +49,25 @@ fn validate_browser_url(raw: &str) -> Result<Url, String> {
   Ok(url)
 }
 
+#[cfg(target_os = "macos")]
+fn is_automount(path: &std::path::Path) -> bool {
+  path.starts_with("/net") || path.starts_with("/Network")
+}
+
+#[cfg(target_os = "macos")]
 fn validate_path(raw: &str, scope: Option<OpenScope>) -> Result<PathBuf, String> {
   let invalid = || "invalid path".to_owned();
   if raw.is_empty() || raw.len() > MAX_PATH_BYTES || raw.contains('\0') {
     return Err(invalid());
   }
   let path = PathBuf::from(raw);
-  if !path.is_absolute() {
+  if !path.is_absolute() || is_automount(&path) {
     return Err(invalid());
   }
   let canonical = std::fs::canonicalize(&path).map_err(|_| invalid())?;
+  if is_automount(&canonical) {
+    return Err(invalid());
+  }
   match scope {
     Some(OpenScope::Parent) => canonical.parent().map(PathBuf::from).ok_or_else(invalid),
     Some(OpenScope::Folder) if canonical.is_dir() => Ok(canonical),
@@ -153,8 +164,14 @@ mod mac {
     }
   }
 
+  pub(super) fn command_for(args: &[OsString]) -> Command {
+    let mut command = Command::new("/usr/bin/open");
+    command.args(args).env_clear().env("PATH", "/usr/bin:/bin");
+    command
+  }
+
   pub(super) fn run_open(args: &[OsString]) -> Result<(), String> {
-    let mut child = Command::new("/usr/bin/open").args(args).env_clear().env("PATH", "/usr/bin:/bin").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| {
+    let mut child = command_for(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| {
       if e.kind() == ErrorKind::NotFound {
         "app not found".to_owned()
       } else {
@@ -263,6 +280,16 @@ mod mac {
     }
 
     #[test]
+    fn command_for_uses_absolute_open_with_a_minimal_env() {
+      let args = [OsString::from("-b"), "dev.zed.Zed".into()];
+      let command = command_for(&args);
+      assert_eq!(command.get_program(), "/usr/bin/open");
+      assert_eq!(command.get_args().collect::<Vec<_>>(), vec!["-b", "dev.zed.Zed"]);
+      let envs: Vec<_> = command.get_envs().collect();
+      assert_eq!(envs, vec![(std::ffi::OsStr::new("PATH"), Some(std::ffi::OsStr::new("/usr/bin:/bin")))]);
+    }
+
+    #[test]
     fn open_runs_with_cleared_env_and_reports_failure() {
       assert_eq!(run_open(&["-b".into(), "invalid.bundle.id.that.does.not.exist".into()]).unwrap_err(), "could not open");
     }
@@ -334,14 +361,17 @@ pub async fn manager_open_path<R: Runtime>(window: tauri::WebviewWindow<R>, path
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
-  let resolved = validate_path(&path, scope)?;
   #[cfg(target_os = "macos")]
   {
-    blocking(move || open_path_blocking(&resolved, action, app_id.as_deref())).await
+    blocking(move || {
+      let resolved = validate_path(&path, scope)?;
+      open_path_blocking(&resolved, action, app_id.as_deref())
+    })
+    .await
   }
   #[cfg(not(target_os = "macos"))]
   {
-    let _ = (resolved, action, app_id);
+    let _ = (path, action, app_id, scope);
     Err("only available on macOS".to_owned())
   }
 }
@@ -364,8 +394,8 @@ mod tests {
     assert!(validate_browser_url(&format!("https://example.com/{}", "a".repeat(9000))).is_err());
   }
 
-  #[cfg(unix)]
-  mod unix {
+  #[cfg(target_os = "macos")]
+  mod macos {
     use super::*;
 
     struct TempDir(PathBuf);
@@ -415,6 +445,21 @@ mod tests {
       std::fs::write(&file, b"x").unwrap();
       assert_eq!(validate_path(file.to_str().unwrap(), Some(OpenScope::Folder)).unwrap(), tmp.0);
       assert_eq!(validate_path(tmp.0.to_str().unwrap(), Some(OpenScope::Folder)).unwrap(), tmp.0);
+    }
+
+    #[test]
+    fn automount_paths_are_rejected_before_and_after_canonicalisation() {
+      for raw in ["/net", "/net/host/share", "/Network/Servers/x", "//net/host", "/net/../etc/hosts"] {
+        assert_eq!(validate_path(raw, None).unwrap_err(), "invalid path", "{raw}");
+      }
+      assert!(is_automount(std::path::Path::new("/net/x")));
+      assert!(is_automount(std::path::Path::new("/Network/x")));
+      assert!(!is_automount(std::path::Path::new("/netfoo/x")));
+      assert!(!is_automount(std::path::Path::new("/tmp/net")));
+      let tmp = TempDir::new("automount");
+      let link = tmp.0.join("to-net");
+      std::os::unix::fs::symlink("/net", &link).unwrap();
+      assert_eq!(validate_path(link.to_str().unwrap(), None).unwrap_err(), "invalid path");
     }
 
     #[test]

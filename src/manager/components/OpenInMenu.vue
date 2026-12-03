@@ -14,7 +14,7 @@
 			type="button"
 			role="menuitem"
 			class="open-in-item"
-			:disabled="busy"
+			:aria-disabled="busy ? 'true' : undefined"
 			@click="run(item)"
 		>
 			{{ item.label }}
@@ -39,13 +39,17 @@
 	}
 
 	const ERROR_KEYS: Record<string, string> = {
-		'only available on macOS': 'macOnly',
+		'only available on macos': 'macOnly',
 		'invalid link': 'invalidLink',
 		'invalid path': 'invalidPath',
 		'app not found': 'appNotFound',
 		'not allowed from this window': 'notAllowed',
 		'this file cannot be opened in the default app': 'defaultAppBlocked',
+		'could not open': 'failed',
 	};
+
+	const hasFileName = (path: string): boolean =>
+		/\.[^./]+$/.test(path.slice(path.lastIndexOf('/') + 1));
 
 	const messageOf = (e: unknown): string =>
 		(typeof e === 'string'
@@ -112,7 +116,7 @@
 							}),
 					});
 				}
-				for (const editor of apps?.editors ?? []) {
+				for (const editor of hasFileName(path) ? (apps?.editors ?? []) : []) {
 					list.push({
 						key: `folder:${editor.id}`,
 						label: this.$t('manager.openIn.folderInApp', {
@@ -156,15 +160,17 @@
 			itemEls(): HTMLButtonElement[] {
 				const el = this.$refs.menu as HTMLElement | undefined;
 				return Array.from(
-					el?.querySelectorAll<HTMLButtonElement>(
-						'[role="menuitem"]:not(:disabled)',
-					) ?? [],
+					el?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [],
 				);
 			},
 			place() {
 				const el = this.$refs.menu as HTMLElement | undefined;
 				const anchor = this.menu.anchor;
 				if (!el || !anchor) return;
+				if (!anchor.isConnected) {
+					this.close(false);
+					return;
+				}
 				const rect = anchor.getBoundingClientRect();
 				const height = el.offsetHeight;
 				const width = el.offsetWidth;
@@ -179,11 +185,13 @@
 			},
 			attach() {
 				this.detach();
+				window.addEventListener('scroll', this.onScroll, true);
 				window.addEventListener('keydown', this.onWindowKeydown, true);
 				document.addEventListener('mousedown', this.onOutsidePointer, true);
 				window.addEventListener('resize', this.onResize);
 			},
 			detach() {
+				window.removeEventListener('scroll', this.onScroll, true);
 				window.removeEventListener('keydown', this.onWindowKeydown, true);
 				document.removeEventListener('mousedown', this.onOutsidePointer, true);
 				window.removeEventListener('resize', this.onResize);
@@ -195,6 +203,11 @@
 				if (restoreFocus && anchor?.isConnected) anchor.focus();
 			},
 			onResize() {
+				this.close(false);
+			},
+			onScroll(e: Event) {
+				const el = this.$refs.menu as HTMLElement | undefined;
+				if (e.target instanceof Node && el?.contains(e.target)) return;
 				this.close(false);
 			},
 			onWindowKeydown(e: KeyboardEvent) {
@@ -252,7 +265,7 @@
 				const message = messageOf(e);
 				if (!message) return this.$t('manager.openIn.errors.failed');
 				const key = ERROR_KEYS[message.toLowerCase()];
-				return key ? this.$t(`manager.openIn.errors.${key}`) : message;
+				return this.$t(`manager.openIn.errors.${key ?? 'failed'}`);
 			},
 		},
 	});

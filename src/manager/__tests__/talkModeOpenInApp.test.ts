@@ -180,6 +180,22 @@ describe('talkMode open-in-app commands', () => {
 		expect(talkMode.state.pendingActionKind).toBeNull();
 	});
 
+	it.each([
+		['открой последнюю ссылку в курсоре', 'курсоре'],
+		['открой папку в нетскейпе', 'нетскейпе'],
+		['open the folder in Netscape', 'Netscape'],
+	])(
+		'reports an unknown app word in "%s" without running anything',
+		async (phrase, word) => {
+			const env = setup([LINK_MESSAGE, PATH_MESSAGE]);
+			await say(phrase);
+			expect(talkMode.state.error).toBe(`app-not-found:${word}`);
+			expect(talkMode.state.pendingActionKind).toBeNull();
+			jest.advanceTimersByTime(PENDING_ACTION_MS + 100);
+			expect(env.runOpenTarget).not.toHaveBeenCalled();
+		},
+	);
+
 	it('reports no link and no path when the chat has none', async () => {
 		setup([{ id: 'a9', body: 'Nothing to open here', roomLocal: true }]);
 		await say('открой последнюю ссылку');
