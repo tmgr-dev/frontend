@@ -11,7 +11,7 @@
 				:placeholder="$t('manager.voiceTest.placeholder')"
 				:aria-label="$t('manager.voiceTest.title')"
 			/>
-			<button type="submit" class="btn sm vct-run">
+			<button type="submit" class="btn sm">
 				{{ $t('manager.voiceTest.run') }}
 			</button>
 		</form>
