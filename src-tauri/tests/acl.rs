@@ -93,6 +93,8 @@ probes!(
   screen_pop_out,
   screen_dock_back,
   screens_popped,
+  decisions_tabs_state,
+  decisions_tab_select,
   shell_machines,
   shell_caps,
   shell_list,
@@ -614,7 +616,7 @@ fn docked_pages_never_take_a_webview_window_command_argument() {
     assert!(!signature.contains("WebviewWindow"), "{signature}");
     commands += 1;
   }
-  assert_eq!(commands, 7);
+  assert_eq!(commands, 9);
 }
 
 const SHELL: [&str; 12] = [
@@ -854,4 +856,19 @@ fn terminal_llm_suggest_is_reachable_from_the_terminal_only() {
   for child in ["main", "manager", "decisions", "outbox"] {
     assert!(denied(child, "terminal_llm_suggest"), "{child}");
   }
+}
+
+#[test]
+fn decisions_tab_bridge_is_split_between_the_docked_child_and_main() {
+  assert!(child_call("decisions", "decisions_tabs_state").is_ok());
+  assert!(denied("main", "decisions_tabs_state"));
+  assert!(child_call("main", "decisions_tab_select").is_ok());
+  for child in ["manager", "decisions", "outbox", "terminal"] {
+    assert!(denied(child, "decisions_tab_select"), "{child}");
+  }
+  for child in ["manager", "outbox", "terminal"] {
+    assert!(denied(child, "decisions_tabs_state"), "{child}");
+  }
+  assert!(call("manager", "decisions_tab_select").unwrap_err().contains("not allowed on window"));
+  assert!(call("task-1", "decisions_tabs_state").unwrap_err().contains("not allowed on window"));
 }

@@ -623,6 +623,58 @@ pub fn screen_dock_back<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, scre
   dock_back(&app, screen)
 }
 
+const TAB_SELECT_ACTIONS: [&str; 5] = ["diff", "checks", "chat", "refresh", "sync"];
+const TABS: [&str; 3] = ["diff", "checks", "chat"];
+const MAX_TAB_COUNT: u32 = 999;
+
+fn parse_tab_action(action: &str) -> Result<&'static str, String> {
+  TAB_SELECT_ACTIONS.iter().copied().find(|a| *a == action).ok_or_else(|| format!("unknown tab action: {action}"))
+}
+
+fn parse_tab(tab: &str) -> Result<&'static str, String> {
+  TABS.iter().copied().find(|t| *t == tab).ok_or_else(|| format!("unknown tab: {tab}"))
+}
+
+fn clamp_count(n: u32) -> u32 {
+  n.min(MAX_TAB_COUNT)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionsTabsState {
+  visible: bool,
+  tab: String,
+  threads: u32,
+  checks: u32,
+}
+
+#[tauri::command]
+pub fn decisions_tabs_state<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, state: DecisionsTabsState) -> Result<(), String> {
+  require_label(webview.label(), "decisions")?;
+  require_label(webview.window().label(), "main")?;
+  let tab = parse_tab(&state.tab)?;
+  app
+    .emit_to(
+      EventTarget::webview("main"),
+      "screens://decisions-tabs",
+      json!({ "visible": state.visible, "tab": tab, "threads": clamp_count(state.threads), "checks": clamp_count(state.checks) }),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn decisions_tab_select<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, action: String) -> Result<(), String> {
+  require_label(webview.label(), "main")?;
+  let action = parse_tab_action(&action)?;
+  app.emit_to(EventTarget::webview("decisions"), "decisions://tab-select", json!({ "action": action })).map_err(|e| e.to_string())?;
+  if action != "sync" {
+    if let Some(child) = app.get_webview("decisions") {
+      let _ = child.set_focus();
+    }
+  }
+  Ok(())
+}
+
 #[tauri::command]
 pub fn screens_popped<R: Runtime>(webview: Webview<R>, app: AppHandle<R>) -> Result<Vec<&'static str>, String> {
   require_label(webview.label(), "main")?;
@@ -672,6 +724,33 @@ mod tests {
     assert_eq!(Screen::parse("decisions"), Some(Screen::Decisions));
     assert_eq!(Screen::parse("outbox"), Some(Screen::Outbox));
     assert_eq!(Screen::parse("terminal"), Some(Screen::Terminal));
+  }
+
+  #[test]
+  fn tab_actions_accept_the_five_and_reject_others() {
+    for a in ["diff", "checks", "chat", "refresh", "sync"] {
+      assert_eq!(parse_tab_action(a), Ok(a));
+    }
+    for a in ["", "Diff", "close", "diff ", "sync;"] {
+      assert!(parse_tab_action(a).is_err(), "{a}");
+    }
+  }
+
+  #[test]
+  fn tabs_accept_only_the_three() {
+    for t in ["diff", "checks", "chat"] {
+      assert_eq!(parse_tab(t), Ok(t));
+    }
+    assert!(parse_tab("refresh").is_err());
+    assert!(parse_tab("").is_err());
+  }
+
+  #[test]
+  fn counts_clamp_to_999() {
+    assert_eq!(clamp_count(0), 0);
+    assert_eq!(clamp_count(999), 999);
+    assert_eq!(clamp_count(1000), 999);
+    assert_eq!(clamp_count(u32::MAX), 999);
   }
 
   #[test]

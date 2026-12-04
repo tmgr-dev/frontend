@@ -473,6 +473,8 @@ pub fn run() {
       screens::screen_pop_out,
       screens::screen_dock_back,
       screens::screens_popped,
+      screens::decisions_tabs_state,
+      screens::decisions_tab_select,
       terminal::shell_machines,
       terminal::shell_caps,
       terminal::shell_list,

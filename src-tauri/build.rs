@@ -177,6 +177,8 @@ const APP_COMMANDS: &[&str] = &[
   "screen_pop_out",
   "screen_dock_back",
   "screens_popped",
+  "decisions_tabs_state",
+  "decisions_tab_select",
   "shell_machines",
   "shell_caps",
   "shell_list",
