@@ -149,7 +149,7 @@ describe('desktop commands against the ACL', () => {
 				.filter((capability) => capability.permissions.includes(permission));
 			expect(
 				holders.map((c) => ({ windows: c.windows, webviews: c.webviews })),
-			).toEqual([{ windows: undefined, webviews: undefined, ...scope }]);
+			).toEqual([{ windows: undefined, ...scope }]);
 		}
 	});
 });
