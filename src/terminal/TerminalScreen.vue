@@ -274,8 +274,10 @@
 </template>
 
 <script lang="ts">
+	import { parseActiveScreen } from '@/components/desktop/rail/railState';
 	import { isPttRelease, matchesPttHotkey } from '@/manager/stt/pttHotkey';
 	import { desktopPlatform, isMacLike } from '@/utils/desktop';
+	import { listen } from '@tauri-apps/api/event';
 	import {
 		computed,
 		defineComponent,
@@ -319,7 +321,7 @@
 		remoteMachine,
 		submitNewTerminal,
 	} from './machines';
-	import { pasteIntoPane } from './paneRegistry';
+	import { focusPane, pasteIntoPane } from './paneRegistry';
 	import { sessionDot, tabDot } from './status';
 	import {
 		buildItems,
@@ -707,9 +709,19 @@
 
 			const endVoice = () => dictation.end();
 			const refreshVoice = () => void dictation.load();
+			const focusActivePane = () => {
+				const tab = activeTab.value;
+				if (dialog.value || confirmKill.value || switcher.value) return;
+				if (tab) focusPane(focusedLeaf(tab.layout).id);
+			};
 			const onFocusWindow = () => {
 				void refreshMachines().then(() => refresh());
+				focusActivePane();
 			};
+			const onVisible = () => {
+				if (document.visibilityState === 'visible') focusActivePane();
+			};
+			let unlistenActive: (() => void) | null = null;
 
 			const onVoiceHidden = () => {
 				if (document.hidden) dictation.end();
@@ -752,6 +764,17 @@
 				window.addEventListener('blur', endVoice);
 				window.addEventListener('focus', refreshVoice);
 				window.addEventListener('focus', onFocusWindow);
+				document.addEventListener('visibilitychange', onVisible);
+				void listen<unknown>('screens://active', (e) => {
+					if (parseActiveScreen(e.payload) === 'terminal') {
+						void nextTick(focusActivePane);
+					}
+				})
+					.then((off) => {
+						if (disposed) off();
+						else unlistenActive = off;
+					})
+					.catch(() => undefined);
 				void dictation.load();
 				try {
 					caps.value = await shellCaps();
@@ -789,6 +812,8 @@
 				window.removeEventListener('blur', endVoice);
 				window.removeEventListener('focus', refreshVoice);
 				window.removeEventListener('focus', onFocusWindow);
+				document.removeEventListener('visibilitychange', onVisible);
+				unlistenActive?.();
 				dictation.dispose();
 				if (pollTimer) clearInterval(pollTimer);
 				if (flashTimer) clearTimeout(flashTimer);

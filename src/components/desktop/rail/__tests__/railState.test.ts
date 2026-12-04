@@ -165,7 +165,8 @@ describe('docked screens', () => {
 		expect(parseActiveScreen({ screen: 'manager' })).toBe('manager');
 		expect(parseActiveScreen({ screen: 'outbox' })).toBe('outbox');
 		expect(parseActiveScreen({ screen: null })).toBeNull();
-		expect(parseActiveScreen({ screen: 'terminal' })).toBeNull();
+		expect(parseActiveScreen({ screen: 'terminal' })).toBe('terminal');
+		expect(parseActiveScreen({ screen: 'settings' })).toBeNull();
 		expect(parseActiveScreen(undefined)).toBeNull();
 	});
 
@@ -177,6 +178,14 @@ describe('docked screens', () => {
 			false,
 		);
 		expect(isRailItemActive('pages', 'WorkspacePage', 'manager')).toBe(false);
+	});
+
+	it('highlights the docked terminal', () => {
+		expect(isRailItemActive('terminal', 'WorkspaceBoard', 'terminal')).toBe(
+			true,
+		);
+		expect(isRailItemActive('tasks', 'WorkspaceBoard', 'terminal')).toBe(false);
+		expect(isRailItemActive('terminal', 'WorkspaceBoard', null)).toBe(false);
 	});
 
 	it('falls back to the route when nothing is docked', () => {

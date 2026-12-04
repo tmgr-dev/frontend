@@ -3,12 +3,13 @@ export type RailKey =
 
 export type RailScreen = Exclude<RailKey, 'tasks' | 'pages'>;
 
-export type DockedScreen = 'manager' | 'decisions' | 'outbox';
+export type DockedScreen = 'manager' | 'decisions' | 'outbox' | 'terminal';
 
 export const DOCKED_SCREENS: readonly DockedScreen[] = [
 	'manager',
 	'decisions',
 	'outbox',
+	'terminal',
 ];
 
 export const RAIL_KEYS: readonly RailKey[] = [

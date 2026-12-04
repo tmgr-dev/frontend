@@ -62,6 +62,7 @@ describe('terminal dictation', () => {
 		const paste = jest.fn();
 		const unregister = registerPane('leaf', {
 			pasteText: (t) => pasteDictation({ paste }, t),
+			focus: () => undefined,
 		});
 		let cb!: AudioCaptureCallbacks;
 		const capture = {

@@ -62,6 +62,10 @@ select {
 	font-size: 13px;
 }
 
+html.embedded .tm-titlebar {
+	display: none;
+}
+
 .ts {
 	position: relative;
 	display: flex;

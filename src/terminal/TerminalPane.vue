@@ -173,6 +173,7 @@
 
 			const unregister = registerPane(props.leafId, {
 				pasteText: (text) => (xterm ? pasteDictation(xterm.term, text) : false),
+				focus: () => xterm?.term.focus(),
 			});
 
 			onMounted(() => {
