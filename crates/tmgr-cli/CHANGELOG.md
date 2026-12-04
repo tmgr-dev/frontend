@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.224
+
+- Runner (`TM-1229`): local shell sessions for the desktop terminal. `shell.create` starts your login shell (or a given command) in a PTY that survives the desktop window closing and reattaches with its scrollback. Shells report what is running through OSC 7501 (`working`, `done`, `blocked`, `error` with progress and messages) and, with the bundled bash/zsh/fish integration, through OSC 133 prompt marks: the runner keeps the cwd, the current input line, the running command and the last exit code, and stores a per-shell command history (`shell.history`, `shell.history.clear`). New IPC caps `shell.v1` and `program_status.v1`. Only the tmgr CLI and the desktop app may open, attach or read shells; `sessions.send` to a shell is refused. Restart the runner to apply.
+
 ## 1.0.223
 
 - Runner (`TM-1226`): a session you did not name keeps following the agent's own title (including a rename made inside the agent) after resume, restore and fork, instead of freezing at the name it had. A name you give yourself, at start or with a rename, always wins, even when you rename a session back to the agent's default name such as `claude`. `agy` sessions are now named like the other agents: from the conversation title when `agy` log reading is allowed, and from the folder name while the session still has the default name (this folder naming also applies without that consent). A fork or resume that ends up with the same title as another session gets a numbered name (`Title 2`). Restart the runner to apply.
