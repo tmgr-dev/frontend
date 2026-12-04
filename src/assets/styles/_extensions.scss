@@ -448,12 +448,12 @@ html.tauri-desktop .is-scrolling::-webkit-scrollbar-thumb {
 }
 
 .statusbar-offset {
-	left: 16rem;
+	left: calc(16rem + var(--rail-w, 0px));
 	transition: left 200ms linear;
 }
 
 html:has(.peer[data-state='collapsed']) .statusbar-offset {
-	left: 3rem;
+	left: calc(3rem + var(--rail-w, 0px));
 }
 
 h1,
