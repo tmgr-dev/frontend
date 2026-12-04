@@ -94,6 +94,8 @@ describe('terminal dictation', () => {
 				allowRemote: false,
 				resolveCommands: false,
 				polishDictation: opts.managerPolish ?? true,
+				suggestCommands: false,
+				suggestCommandsOrigin: '',
 			},
 		}));
 		const dictation = createDictation({

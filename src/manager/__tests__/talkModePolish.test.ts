@@ -55,6 +55,10 @@ const setLlm = (patch: Partial<typeof sttSettings.settings.llm>): void => {
 		allowRemote: false,
 		resolveCommands: false,
 		polishDictation: true,
+
+		suggestCommands: false,
+
+		suggestCommandsOrigin: '',
 		...patch,
 	};
 };

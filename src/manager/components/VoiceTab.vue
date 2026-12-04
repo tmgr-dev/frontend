@@ -514,6 +514,19 @@
 						/>
 						<span>{{ $t('manager.voice.llmPolishDictation') }}</span>
 					</label>
+					<label class="vt-row">
+						<input
+							:checked="sttDraft.llm.suggestCommands"
+							class="vt-llm-suggest"
+							type="checkbox"
+							:disabled="!suggestAvailable"
+							@change="onSuggestToggle"
+						/>
+						<span>{{ $t('manager.voice.llmSuggestCommands') }}</span>
+					</label>
+					<p class="hint vt-llm-suggest-note">
+						{{ $t('manager.voice.llmSuggestCommandsNote') }}
+					</p>
 				</template>
 			</div>
 			<div class="vt-actions">
@@ -638,6 +651,14 @@
 		}
 	};
 
+	const endpointOrigin = (baseUrl: string): string | null => {
+		try {
+			return new URL(baseUrl.trim()).origin;
+		} catch {
+			return null;
+		}
+	};
+
 	const timeoutValue = (v: unknown): number | null | 'empty' => {
 		if (v === '' || v === null || v === undefined) return 'empty';
 		return Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 120
@@ -675,6 +696,15 @@
 			},
 			packs() {
 				return [voicePacks.en, voicePacks.ru].filter((p) => p.supported);
+			},
+			llmEndpoint(): string | null {
+				const llm = this.sttDraft.llm;
+				if (!llm.enabled) return null;
+				if (llm.builtinModel) return 'builtin';
+				return endpointOrigin(llm.baseUrl);
+			},
+			suggestAvailable(): boolean {
+				return this.llmEndpoint !== null;
 			},
 			llmPanelShown(): boolean {
 				return isDesktopApp();
@@ -724,6 +754,13 @@
 				handler(id: string) {
 					if (id) this.llmMode = 'builtin';
 				},
+			},
+			llmEndpoint(next: string | null) {
+				const llm = this.sttDraft.llm;
+				if (llm.suggestCommands && next !== llm.suggestCommandsOrigin) {
+					llm.suggestCommands = false;
+					llm.suggestCommandsOrigin = '';
+				}
 			},
 		},
 		mounted() {
@@ -797,6 +834,34 @@
 					this.sttDraft = clone(this.sttStore.settings);
 					this.llmApiKeyInput = '';
 				}
+			},
+			onSuggestToggle(e: Event) {
+				const input = e.target as HTMLInputElement;
+				const llm = this.sttDraft.llm;
+				if (!input.checked) {
+					llm.suggestCommands = false;
+					llm.suggestCommandsOrigin = '';
+					return;
+				}
+				const endpoint = this.llmEndpoint;
+				if (endpoint === null) {
+					input.checked = false;
+					return;
+				}
+				if (
+					endpoint !== 'builtin' &&
+					!isLoopback(llm.baseUrl) &&
+					!window.confirm(
+						this.$t('manager.voice.llmSuggestRemoteConfirm', {
+							host: new URL(endpoint).host,
+						}) as string,
+					)
+				) {
+					input.checked = false;
+					return;
+				}
+				llm.suggestCommands = true;
+				llm.suggestCommandsOrigin = endpoint;
 			},
 			languageName(lang: PackLang): string {
 				return this.$t(`manager.messages.languageName.${lang}`);

@@ -429,6 +429,8 @@ describe('talkMode state machine & audio helpers', () => {
 			allowRemote: false,
 			resolveCommands: true,
 			polishDictation: false,
+			suggestCommands: false,
+			suggestCommandsOrigin: '',
 		};
 
 		const env = makeHost();
@@ -476,6 +478,8 @@ describe('talkMode state machine & audio helpers', () => {
 			allowRemote: false,
 			resolveCommands: true,
 			polishDictation: true,
+			suggestCommands: false,
+			suggestCommandsOrigin: '',
 		};
 
 		const env = makeHost();
@@ -757,6 +761,8 @@ describe('talkMode state machine & audio helpers', () => {
 			allowRemote: false,
 			resolveCommands: true,
 			polishDictation: false,
+			suggestCommands: false,
+			suggestCommandsOrigin: '',
 		};
 
 		let resolveLlm!: (val: string) => void;
