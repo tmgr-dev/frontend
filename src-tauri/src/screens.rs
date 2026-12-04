@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 #[cfg(target_os = "macos")]
@@ -170,11 +171,45 @@ impl PoppedSet {
   }
 }
 
+const SUSPEND_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn should_restore(since: Instant, now: Instant) -> bool {
+  now.saturating_duration_since(since) >= SUSPEND_TIMEOUT
+}
+
+#[derive(Debug, Default)]
+struct Suspension(Option<(Screen, Instant)>);
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl Suspension {
+  fn begin(&mut self, screen: Screen, now: Instant) -> bool {
+    if self.0.is_some() {
+      return false;
+    }
+    self.0 = Some((screen, now));
+    true
+  }
+
+  fn take(&mut self) -> Option<Screen> {
+    self.0.take().map(|(screen, _)| screen)
+  }
+
+  fn take_if_expired(&mut self, now: Instant) -> Option<Screen> {
+    match self.0 {
+      Some((_, since)) if should_restore(since, now) => self.take(),
+      _ => None,
+    }
+  }
+}
+
 pub struct ScreensState {
   insets: Mutex<(f64, f64)>,
   active: Mutex<Option<Screen>>,
   popped: Mutex<PoppedSet>,
   docking: Mutex<Vec<Screen>>,
+  #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+  suspension: Mutex<Suspension>,
   exiting: AtomicBool,
 }
 
@@ -185,6 +220,7 @@ impl Default for ScreensState {
       active: Mutex::new(None),
       popped: Mutex::new(PoppedSet::default()),
       docking: Mutex::new(Vec::new()),
+      suspension: Mutex::new(Suspension::default()),
       exiting: AtomicBool::new(false),
     }
   }
@@ -256,7 +292,10 @@ pub fn release_docked<R: Runtime>(app: &AppHandle<R>) {
     return;
   }
   #[cfg(target_os = "macos")]
-  hide_docked_except(app, None);
+  {
+    clear_suspension(app);
+    hide_docked_except(app, None);
+  }
   set_active(app, None);
 }
 
@@ -306,7 +345,58 @@ fn hide_docked_except<R: Runtime>(app: &AppHandle<R>, keep: Option<Screen>) {
 }
 
 #[cfg(target_os = "macos")]
+fn clear_suspension<R: Runtime>(app: &AppHandle<R>) {
+  if let Some(state) = app.try_state::<ScreensState>() {
+    state.suspension.lock().unwrap_or_else(|e| e.into_inner()).take();
+  }
+}
+
+#[cfg(target_os = "macos")]
+fn reveal_suspended<R: Runtime>(app: &AppHandle<R>, screen: Screen) {
+  if active_screen(app) != Some(screen) {
+    return;
+  }
+  let Some(webview) = screen.docked_label().and_then(|label| app.get_webview(label)) else { return };
+  if let Some(main) = main_window(app) {
+    place(&webview, current_bounds(app, &main));
+  }
+  let _ = webview.show();
+  let _ = webview.set_focus();
+}
+
+#[cfg(target_os = "macos")]
+fn resume_suspended<R: Runtime>(app: &AppHandle<R>) {
+  let Some(state) = app.try_state::<ScreensState>() else { return };
+  let taken = state.suspension.lock().unwrap_or_else(|e| e.into_inner()).take();
+  if let Some(screen) = taken {
+    reveal_suspended(app, screen);
+  }
+}
+
+#[cfg(target_os = "macos")]
+fn suspend_active<R: Runtime>(app: &AppHandle<R>) {
+  let Some(state) = app.try_state::<ScreensState>() else { return };
+  let Some(screen) = active_screen(app) else { return };
+  let Some(webview) = screen.docked_label().and_then(|label| app.get_webview(label)) else { return };
+  let began = state.suspension.lock().unwrap_or_else(|e| e.into_inner()).begin(screen, Instant::now());
+  if !began {
+    return;
+  }
+  let _ = webview.hide();
+  let app = app.clone();
+  tauri::async_runtime::spawn(async move {
+    tokio::time::sleep(SUSPEND_TIMEOUT).await;
+    let Some(state) = app.try_state::<ScreensState>() else { return };
+    let expired = state.suspension.lock().unwrap_or_else(|e| e.into_inner()).take_if_expired(Instant::now());
+    if let Some(screen) = expired {
+      reveal_suspended(&app, screen);
+    }
+  });
+}
+
+#[cfg(target_os = "macos")]
 fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str>) {
+  resume_suspended(app);
   let Some(label) = screen.docked_label() else { return };
   if let Some(surface @ Surface::Standalone(_)) = find(app, label) {
     surface.reveal();
@@ -378,6 +468,7 @@ pub fn show_at<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str
   #[cfg(target_os = "macos")]
   match screen {
     Screen::Tasks | Screen::Pages => {
+      clear_suspension(app);
       hide_docked_except(app, None);
       set_active(app, None);
     }
@@ -413,6 +504,7 @@ fn dockable(name: &str) -> Result<Screen, String> {
 
 #[cfg(target_os = "macos")]
 fn pop_out<R: Runtime>(app: &AppHandle<R>, screen: Screen) -> Result<(), String> {
+  resume_suspended(app);
   let label = screen.docked_label().ok_or_else(|| "not supported".to_owned())?;
   match find(app, label) {
     Some(Surface::Docked(child)) => {
@@ -449,6 +541,7 @@ fn pop_out<R: Runtime>(_app: &AppHandle<R>, _screen: Screen) -> Result<(), Strin
 
 #[cfg(target_os = "macos")]
 fn dock_back<R: Runtime>(app: &AppHandle<R>, screen: Screen) -> Result<(), String> {
+  resume_suspended(app);
   let label = screen.docked_label().ok_or_else(|| "not supported".to_owned())?;
   let Some(window) = app.get_webview_window(label) else { return Err("not a standalone window".to_owned()) };
   if let Some(state) = app.try_state::<ScreensState>() {
@@ -471,7 +564,18 @@ fn dock_back<R: Runtime>(_app: &AppHandle<R>, _screen: Screen) -> Result<(), Str
 }
 
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &tauri::WindowEvent) {
-  if !matches!(event, tauri::WindowEvent::Destroyed) || !cfg!(target_os = "macos") {
+  if !cfg!(target_os = "macos") {
+    return;
+  }
+  #[cfg(target_os = "macos")]
+  if window.label() == "main" {
+    match event {
+      tauri::WindowEvent::Focused(false) => resume_suspended(window.app_handle()),
+      tauri::WindowEvent::Destroyed => clear_suspension(window.app_handle()),
+      _ => {}
+    }
+  }
+  if !matches!(event, tauri::WindowEvent::Destroyed) {
     return;
   }
   let Some(screen) = Screen::parse(window.label()).filter(|s| DOCKED.contains(s)) else { return };
@@ -522,6 +626,20 @@ pub fn screens_popped<R: Runtime>(webview: Webview<R>, app: AppHandle<R>) -> Res
 pub fn screens_active<R: Runtime>(webview: Webview<R>, app: AppHandle<R>) -> Result<Option<&'static str>, String> {
   require_label(webview.label(), "main")?;
   Ok(active_screen(&app).map(Screen::name))
+}
+
+#[tauri::command]
+pub fn screens_suspend<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, suspend: bool) -> Result<(), String> {
+  require_label(webview.label(), "main")?;
+  #[cfg(target_os = "macos")]
+  if suspend {
+    suspend_active(&app);
+  } else {
+    resume_suspended(&app);
+  }
+  #[cfg(not(target_os = "macos"))]
+  let _ = (app, suspend);
+  Ok(())
 }
 
 #[tauri::command]
@@ -664,6 +782,49 @@ mod tests {
     for screen in [Screen::Tasks, Screen::Pages, Screen::Manager, Screen::Decisions, Screen::Outbox, Screen::Terminal] {
       assert_eq!(Screen::parse(screen.name()), Some(screen));
     }
+  }
+
+  #[test]
+  fn suspension_begins_once_and_resumes_once() {
+    let now = Instant::now();
+    let mut s = Suspension::default();
+    assert_eq!(s.take(), None);
+    assert!(s.begin(Screen::Manager, now));
+    assert!(!s.begin(Screen::Manager, now));
+    assert!(!s.begin(Screen::Terminal, now));
+    assert_eq!(s.take(), Some(Screen::Manager));
+    assert_eq!(s.take(), None);
+    assert!(s.begin(Screen::Terminal, now));
+  }
+
+  #[test]
+  fn a_cleared_suspension_has_nothing_to_restore() {
+    let now = Instant::now();
+    let mut s = Suspension::default();
+    s.begin(Screen::Outbox, now);
+    s.take();
+    assert_eq!(s.take_if_expired(now + SUSPEND_TIMEOUT * 2), None);
+  }
+
+  #[test]
+  fn restores_only_after_the_timeout() {
+    let since = Instant::now();
+    assert!(!should_restore(since, since));
+    assert!(!should_restore(since, since + SUSPEND_TIMEOUT - Duration::from_millis(1)));
+    assert!(should_restore(since, since + SUSPEND_TIMEOUT));
+    assert!(should_restore(since, since + SUSPEND_TIMEOUT * 3));
+  }
+
+  #[test]
+  fn a_stale_timer_does_not_restore_a_newer_suspension() {
+    let first = Instant::now();
+    let mut s = Suspension::default();
+    s.begin(Screen::Manager, first);
+    s.take();
+    s.begin(Screen::Decisions, first + Duration::from_secs(100));
+    assert_eq!(s.take_if_expired(first + SUSPEND_TIMEOUT), None);
+    assert_eq!(s.take_if_expired(first + Duration::from_secs(100) + SUSPEND_TIMEOUT), Some(Screen::Decisions));
+    assert_eq!(s.take(), None);
   }
 
   fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
