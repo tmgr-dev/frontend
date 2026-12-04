@@ -53,9 +53,10 @@ parts:
     override-build: |
       set -eu
       dpkg -x "$SNAPCRAFT_PART_SRC"/*.deb "$SNAPCRAFT_PART_INSTALL"
-      BIN=$(find "$SNAPCRAFT_PART_INSTALL/usr/bin" -type f | head -n 1)
+      test -f "$SNAPCRAFT_PART_INSTALL/usr/bin/tmgr"
       mkdir -p "$SNAPCRAFT_PART_INSTALL/bin"
-      ln -s "../usr/bin/$(basename "$BIN")" "$SNAPCRAFT_PART_INSTALL/bin/tmgr-launch"
+      ln -s ../usr/bin/tmgr "$SNAPCRAFT_PART_INSTALL/bin/tmgr-launch"
+      rm -f "$SNAPCRAFT_PART_INSTALL/usr/bin/tmgr-cli"
       APPS="$SNAPCRAFT_PART_INSTALL/usr/share/applications"
       DESKTOP=$(find "$APPS" -name '*.desktop' | head -n 1)
       [ "$DESKTOP" = "$APPS/tmgr.desktop" ] || mv "$DESKTOP" "$APPS/tmgr.desktop"
