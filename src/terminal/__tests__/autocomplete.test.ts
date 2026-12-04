@@ -52,6 +52,11 @@ describe('isSafeCompletion', () => {
 		'a\u200b',
 		'a\u2800',
 		'a\u3164',
+		'a\u115f',
+		'a\u1160',
+		'a\uffa0',
+		'a\u{e0041}',
+		'a\u{e007f}',
 		'',
 		'a'.repeat(257),
 	])('rejects %j', (text) => {
@@ -182,6 +187,48 @@ describe('autocomplete typing', () => {
 		ac.visible(env());
 		ac.typed('s');
 		expect(ac.visible(env())).toBeNull();
+	});
+});
+
+describe('llm offers are never wider than what is shown', () => {
+	const offer = (
+		text: string,
+		cols?: number,
+		mode: 'append' | 'replace' = 'append',
+	) => ({
+		line: 'git',
+		row: 2,
+		col: 5,
+		text,
+		source: 'llm' as const,
+		mode,
+		cols,
+	});
+	const ready = () => {
+		const ac = createAutocomplete();
+		ac.update({ integration: true, atPrompt: true, inputLine: 'git' });
+		return ac;
+	};
+
+	it('refuses an offer wider than cols - 1 - col', () => {
+		const ac = ready();
+		ac.offer(offer('x'.repeat(10), 15));
+		expect(ac.visible(env({ cols: 15 }))).toBeNull();
+		ac.offer(offer('x'.repeat(9), 15));
+		expect(ac.visible(env({ cols: 15 }))?.text).toBe('x'.repeat(9));
+	});
+
+	it('counts the replace arrow in the shown width', () => {
+		const ac = ready();
+		ac.offer(offer('x'.repeat(8), 15, 'replace'));
+		expect(ac.visible(env({ cols: 15 }))).toBeNull();
+	});
+
+	it('hides an offer that no longer fits after the terminal narrows', () => {
+		const ac = ready();
+		ac.offer(offer('x'.repeat(9), 80));
+		expect(ac.visible(env({ cols: 80 }))).not.toBeNull();
+		expect(ac.visible(env({ cols: 12 }))).toBeNull();
 	});
 });
 

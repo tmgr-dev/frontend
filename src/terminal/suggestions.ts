@@ -67,6 +67,7 @@ export const createSuggestions = (deps: {
 		return {
 			row: buf.cursorY,
 			col: buf.cursorX,
+			cols: term.cols,
 			atEnd: line.slice(buf.cursorX).trimEnd() === '',
 		};
 	};

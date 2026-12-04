@@ -60,7 +60,7 @@ pub async fn suggest(llm: &VoiceLlmSettings, key: Option<Zeroizing<String>>, inp
   Ok(parse_reply(&reply))
 }
 
-type CacheKey = (String, String, String);
+type CacheKey = (String, String, String, String, String);
 
 #[derive(Default)]
 struct GateInner {
@@ -89,9 +89,9 @@ fn lock(m: &Mutex<GateInner>) -> std::sync::MutexGuard<'_, GateInner> {
   m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub fn cache_key(line: &str, cwd: Option<&str>, recent: &[String]) -> CacheKey {
+pub fn cache_key(line: &str, cwd: Option<&str>, recent: &[String], last_exit: Option<i32>, model: &str) -> CacheKey {
   let last = recent.iter().rev().find(|r| !looks_secret(r)).cloned().unwrap_or_default();
-  (line.to_owned(), cwd.unwrap_or_default().to_owned(), last)
+  (line.to_owned(), cwd.unwrap_or_default().to_owned(), last, last_exit.map(|c| c.to_string()).unwrap_or_default(), model.to_owned())
 }
 
 impl SuggestGate {
@@ -164,7 +164,8 @@ pub async fn terminal_llm_suggest<R: Runtime>(
   if prepare_context(input.line, input.cwd, input.recent, input.last_exit, input.home).is_err() {
     return Ok(None);
   }
-  let key = cache_key(&line, cwd.as_deref(), &recent);
+  let model = if settings.llm.builtin_model.is_empty() { &settings.llm.model } else { &settings.llm.builtin_model };
+  let key = cache_key(&line, cwd.as_deref(), &recent, last_exit, model);
   if let Some(hit) = gate.cached(&key) {
     return Ok(hit);
   }
@@ -306,20 +307,47 @@ mod tests {
   fn cache_is_lru_with_a_bounded_size() {
     let gate = SuggestGate::default();
     for i in 0..CACHE_SIZE {
-      gate.store((format!("l{i}"), String::new(), String::new()), Some(format!("c{i}")));
+      gate.store(ck(&format!("l{i}")), Some(format!("c{i}")));
     }
-    let first = ("l0".to_owned(), String::new(), String::new());
+    let first = ck("l0");
     assert_eq!(gate.cached(&first), Some(Some("c0".to_owned())));
-    gate.store(("new".to_owned(), String::new(), String::new()), None);
+    gate.store(ck("new"), None);
     assert_eq!(gate.cached(&first), Some(Some("c0".to_owned())));
-    assert!(gate.cached(&("l1".to_owned(), String::new(), String::new())).is_none());
-    assert_eq!(gate.cached(&("new".to_owned(), String::new(), String::new())), Some(None));
+    assert!(gate.cached(&ck("l1")).is_none());
+    assert_eq!(gate.cached(&ck("new")), Some(None));
   }
 
   #[test]
   fn cache_key_uses_last_non_secret_recent_command() {
     let recent = vec!["ls".to_owned(), "export API_KEY=abc123".to_owned()];
-    assert_eq!(cache_key("x", Some("/d"), &recent), ("x".to_owned(), "/d".to_owned(), "ls".to_owned()));
+    let key = ("x".to_owned(), "/d".to_owned(), "ls".to_owned(), "2".to_owned(), "m".to_owned());
+    assert_eq!(cache_key("x", Some("/d"), &recent, Some(2), "m"), key);
+  }
+
+  #[test]
+  fn cache_key_separates_exit_code_and_model() {
+    let recent = vec!["ls".to_owned()];
+    let base = cache_key("x", None, &recent, Some(0), "m1");
+    assert_ne!(base, cache_key("x", None, &recent, Some(1), "m1"));
+    assert_ne!(base, cache_key("x", None, &recent, None, "m1"));
+    assert_ne!(base, cache_key("x", None, &recent, Some(0), "m2"));
+  }
+
+  #[test]
+  fn consent_origin_matches_the_exact_string_the_settings_ui_writes() {
+    assert_eq!(cloud::canonical_origin("https://llm.example.com").as_deref(), Some("https://llm.example.com:443"));
+    assert_eq!(cloud::canonical_origin("http://localhost:11434").as_deref(), Some("http://localhost:11434"));
+    assert_eq!(cloud::canonical_origin("http://localhost").as_deref(), Some("http://localhost:80"));
+    let mut s = llm("https://llm.example.com/v1");
+    assert!(consented(&s));
+    s.suggest_commands_origin = "https://llm.example.com".to_owned();
+    assert!(!consented(&s));
+    s.suggest_commands_origin = " https://llm.example.com:443".to_owned();
+    assert!(!consented(&s));
+  }
+
+  fn ck(line: &str) -> CacheKey {
+    (line.to_owned(), String::new(), String::new(), String::new(), String::new())
   }
 
   fn mock_llm(reply: &'static str) -> (String, mpsc::Receiver<String>) {

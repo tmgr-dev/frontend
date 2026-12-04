@@ -17,6 +17,7 @@ export interface LlmRequest {
 export interface LlmCursor {
 	row: number;
 	col: number;
+	cols?: number;
 	atEnd: boolean;
 }
 
@@ -61,6 +62,7 @@ export const createLlmSuggest = (deps: LlmSuggestDeps) => {
 	let shell: ShellStateView | null = null;
 	let lastFrame: string | null = null;
 	let lastKey: string | null = null;
+	let inflightKey: string | null = null;
 	let recent: string[] = [];
 	let seenLast: { command: string; startedMs: number } | null = null;
 	let flag: { value: Promise<boolean>; at: number } | null = null;
@@ -91,6 +93,7 @@ export const createLlmSuggest = (deps: LlmSuggestDeps) => {
 		)
 			return;
 		seenLast = { command: last.command, startedMs: last.startedMs };
+		if (/^\s/.test(last.command)) return;
 		if (recent[recent.length - 1] !== last.command) recent.push(last.command);
 		if (recent.length > RECENT_MAX) recent = recent.slice(-RECENT_MAX);
 	};
@@ -108,10 +111,11 @@ export const createLlmSuggest = (deps: LlmSuggestDeps) => {
 		if (current.suggest && current.suggest.line === line) return;
 		const cwd = current.cwd ?? '';
 		const key = requestKey(line, cwd, current.last);
-		if (key === lastKey) return;
+		if (/^\s/.test(line)) return;
+		if (key === lastKey || key === inflightKey) return;
 		if (!(await readFlag())) return;
 		if (at !== seq) return;
-		lastKey = key;
+		inflightKey = key;
 		let command: string | null;
 		try {
 			command = await deps.ask({
@@ -122,13 +126,17 @@ export const createLlmSuggest = (deps: LlmSuggestDeps) => {
 				lastExit: current.last?.exit ?? null,
 			});
 		} catch {
+			if (inflightKey === key) inflightKey = null;
 			return;
 		}
+		if (inflightKey === key) inflightKey = null;
+		lastKey = key;
 		if (at !== seq || typeof command !== 'string') return;
 		const base = {
 			line,
 			row: cursor.row,
 			col: cursor.col,
+			cols: cursor.cols,
 			source: 'llm' as const,
 		};
 		if (line.trim() !== '' && line.trimStart().startsWith('#')) {
@@ -157,6 +165,7 @@ export const createLlmSuggest = (deps: LlmSuggestDeps) => {
 			const key = frameKey(state);
 			if (key === lastFrame) return;
 			lastFrame = key;
+			lastKey = null;
 			bump();
 		},
 		onTyped(): void {
@@ -169,6 +178,7 @@ export const createLlmSuggest = (deps: LlmSuggestDeps) => {
 			recent = [];
 			seenLast = null;
 			lastKey = null;
+			inflightKey = null;
 			lastFrame = null;
 		},
 		dispose(): void {

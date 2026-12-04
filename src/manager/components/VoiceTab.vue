@@ -651,9 +651,17 @@
 		}
 	};
 
+	const DEFAULT_PORTS: Record<string, string> = {
+		'http:': '80',
+		'https:': '443',
+	};
+
 	const endpointOrigin = (baseUrl: string): string | null => {
 		try {
-			return new URL(baseUrl.trim()).origin;
+			const url = new URL(baseUrl.trim());
+			const port = DEFAULT_PORTS[url.protocol];
+			if (!port || !url.hostname) return null;
+			return `${url.protocol}//${url.hostname.toLowerCase()}:${url.port || port}`;
 		} catch {
 			return null;
 		}

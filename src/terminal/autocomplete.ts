@@ -1,4 +1,3 @@
-/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\ufff9-\ufffb]/;
 import type { ShellStateView, ShellSuggest } from './types';
 
 const FLAG_KEY = 'tmgr.terminal.autocomplete';
@@ -23,7 +22,7 @@ export const saveAutocompleteFlag = (on: boolean): void => {
 };
 
 const UNSAFE =
-	/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\ufff9-\ufffb]/;
+	/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\ufff9-\ufffb\u115f\u1160\uffa0\u{e0000}-\u{e007f}]/u;
 
 export const isSafeCompletion = (text: unknown): text is string =>
 	typeof text === 'string' &&
@@ -69,6 +68,7 @@ export interface LlmOffer {
 	text: string;
 	source: 'llm';
 	mode: AcceptMode;
+	cols?: number;
 }
 
 interface LlmSlot {
@@ -133,6 +133,7 @@ export const createAutocomplete = () => {
 		}
 		if (env.cursorCol === g.col) pending = 0;
 		if (g.col >= env.cols - 1) return null;
+		if (llm && Array.from(g.text).length > env.cols - 1 - g.col) return null;
 		return { row: g.row, col: g.col, text: g.text };
 	};
 
@@ -166,12 +167,15 @@ export const createAutocomplete = () => {
 			if (blocked || !isInt(offer.row) || !isInt(offer.col)) return;
 			if (!isSafeCompletion(offer.text) || typeof offer.line !== 'string')
 				return;
+			const shownText =
+				offer.mode === 'replace' ? ` → ${offer.text}` : offer.text;
+			if (
+				typeof offer.cols === 'number' &&
+				Array.from(shownText).length > offer.cols - 1 - offer.col
+			)
+				return;
 			llm = { line: offer.line, mode: offer.mode, text: offer.text };
-			ghost = {
-				row: offer.row,
-				col: offer.col,
-				text: offer.mode === 'replace' ? ` → ${offer.text}` : offer.text,
-			};
+			ghost = { row: offer.row, col: offer.col, text: shownText };
 		},
 		typed(data: string): void {
 			if (!ghost && !candidate) return;

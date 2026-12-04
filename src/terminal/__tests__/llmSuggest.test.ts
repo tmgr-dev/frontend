@@ -193,6 +193,61 @@ describe('llm suggest scheduling', () => {
 		});
 	});
 
+	it('never sends commands that start with whitespace', async () => {
+		const u = unit();
+		u.llm.onShell(prompt({ last: cmd('ls', 1) }));
+		u.llm.onShell(prompt({ last: cmd(' mysql -pabc', 2) }));
+		u.llm.onShell(prompt({ last: cmd('\tsecret', 3) }));
+		u.llm.onShell(prompt({ inputLine: 'git st', last: cmd('\tsecret', 3) }));
+		await elapse();
+		expect(u.ask).toHaveBeenLastCalledWith(
+			expect.objectContaining({ recent: ['ls'] }),
+		);
+	});
+
+	it('never asks for a line that starts with whitespace', async () => {
+		const u = unit();
+		u.llm.onShell(prompt({ inputLine: ' git st' }));
+		await elapse();
+		expect(u.ask).not.toHaveBeenCalled();
+	});
+
+	it('retries after a failed request on the next keystroke', async () => {
+		const u = unit();
+		u.ask.mockRejectedValueOnce(new Error('busy'));
+		u.llm.onShell(prompt({ inputLine: 'git st' }));
+		await elapse();
+		u.llm.onTyped();
+		await elapse();
+		expect(u.ask).toHaveBeenCalledTimes(2);
+		expect(u.offer).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not loop on an empty answer but retries after the next shell frame', async () => {
+		const u = unit();
+		u.ask.mockResolvedValue(null);
+		u.llm.onShell(prompt({ inputLine: 'git st' }));
+		await elapse();
+		u.llm.onTyped();
+		await elapse();
+		expect(u.ask).toHaveBeenCalledTimes(1);
+		u.llm.onShell(prompt({ inputLine: 'git st', integration: 'zsh' as never }));
+		await elapse();
+		expect(u.ask).toHaveBeenCalledTimes(2);
+	});
+
+	it('does not send a duplicate while the same request is in flight', async () => {
+		const u = unit();
+		const d = deferred<string | null>();
+		u.ask.mockReturnValue(d.promise);
+		u.llm.onShell(prompt({ inputLine: 'git st' }));
+		await elapse();
+		u.llm.onTyped();
+		await elapse();
+		expect(u.ask).toHaveBeenCalledTimes(1);
+		d.resolve(null);
+	});
+
 	it('forgets pending work and history on reset', async () => {
 		const u = unit();
 		u.llm.onShell(prompt({ inputLine: 'git st', last: cmd('a', 1) }));
@@ -429,6 +484,19 @@ describe('llm suggest in the pane', () => {
 		await elapse();
 		expect(s.ask).not.toHaveBeenCalled();
 		expect(s.ghost()).toBeNull();
+	});
+
+	it('never shows or accepts a suggestion wider than the visible width', async () => {
+		const s = setup({
+			ask: jest.fn().mockResolvedValue('git st' + 'x'.repeat(30)),
+		});
+		s.term.cols = 20;
+		s.state.line = '$ git st';
+		s.state.cursorX = 8;
+		s.frame({ inputLine: 'git st' });
+		await elapse();
+		expect(s.ghost()).toBeNull();
+		expect(s.right()).toBe(false);
 	});
 
 	it('clears the offer when typing diverges', async () => {

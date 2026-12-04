@@ -263,11 +263,30 @@ describe('VoiceTab command suggestions toggle', () => {
 		expect(saved()).toEqual(
 			expect.objectContaining({
 				suggestCommands: true,
-				suggestCommandsOrigin: 'https://llm.example.com',
+				suggestCommandsOrigin: 'https://llm.example.com:443',
 			}),
 		);
 		m.unmount();
 	});
+
+	it.each([
+		['https://llm.example.com', 'https://llm.example.com:443'],
+		['http://localhost:11434', 'http://localhost:11434'],
+		['http://localhost', 'http://localhost:80'],
+		['HTTPS://LLM.Example.com/v1', 'https://llm.example.com:443'],
+	])(
+		'saves the origin of %s exactly as the backend canonicalises it',
+		async (baseUrl, origin) => {
+			backend({ baseUrl });
+			confirmMock.mockReturnValue(true);
+			const m = mountDom();
+			await flush();
+			await click(suggestBox(m.el));
+			await click(q(m.el, '.vt-stt-save'));
+			expect(saved()!.suggestCommandsOrigin).toBe(origin);
+			m.unmount();
+		},
+	);
 
 	it('clears the origin when turned off', async () => {
 		backend({
