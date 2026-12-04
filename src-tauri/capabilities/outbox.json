@@ -17,6 +17,7 @@
 		"allow-outbox-snooze",
 		"allow-outbox-restore",
 		"allow-outbox-delete",
-		"allow-outbox-open-link"
+		"allow-outbox-open-link",
+		"allow-outbox-header-state"
 	]
 }

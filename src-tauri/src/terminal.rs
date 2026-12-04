@@ -98,7 +98,7 @@ fn is_invisible_format(c: char) -> bool {
   matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2028}' | '\u{2029}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{00AD}')
 }
 
-fn sanitize_title(raw: &str) -> String {
+pub(crate) fn sanitize_title(raw: &str) -> String {
   let cleaned: String = raw.chars().filter(|c| !c.is_control() && !is_invisible_format(*c)).collect();
   cleaned.trim().chars().take(MAX_TITLE).collect::<String>().trim_end().to_owned()
 }

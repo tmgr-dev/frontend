@@ -54,6 +54,7 @@ mod popover;
 mod recorder;
 mod quick_add;
 mod runner;
+mod screen_header;
 mod screens;
 mod skill_files;
 mod skill_library;
@@ -475,6 +476,10 @@ pub fn run() {
       screens::screens_popped,
       screens::decisions_tabs_state,
       screens::decisions_tab_select,
+      screen_header::outbox_header_state,
+      screen_header::outbox_header_action,
+      screen_header::terminal_header_state,
+      screen_header::terminal_header_action,
       terminal::shell_machines,
       terminal::shell_caps,
       terminal::shell_list,

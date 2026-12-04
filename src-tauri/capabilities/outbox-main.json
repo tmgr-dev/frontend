@@ -1,0 +1,7 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "outbox-main",
+	"description": "Main window drives the docked Outbox header actions only.",
+	"webviews": ["main"],
+	"permissions": ["allow-outbox-header-action"]
+}

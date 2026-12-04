@@ -1,0 +1,7 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "terminal-main",
+	"description": "Main window drives the docked Terminal header actions only.",
+	"webviews": ["main"],
+	"permissions": ["allow-terminal-header-action"]
+}

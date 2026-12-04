@@ -23,6 +23,7 @@
 		"allow-manager-stt-settings-get",
 		"allow-manager-stt-transcribe",
 		"allow-manager-stt-llm-chat",
-		"allow-terminal-llm-suggest"
+		"allow-terminal-llm-suggest",
+		"allow-terminal-header-state"
 	]
 }

@@ -95,6 +95,10 @@ probes!(
   screens_popped,
   decisions_tabs_state,
   decisions_tab_select,
+  outbox_header_state,
+  outbox_header_action,
+  terminal_header_state,
+  terminal_header_action,
   shell_machines,
   shell_caps,
   shell_list,
@@ -617,6 +621,15 @@ fn docked_pages_never_take_a_webview_window_command_argument() {
     commands += 1;
   }
   assert_eq!(commands, 9);
+  let header = std::fs::read_to_string(src.join("screen_header.rs")).unwrap();
+  let header = header.split("#[cfg(test)]").next().unwrap();
+  let mut header_commands = 0;
+  for chunk in header.split("#[tauri::command]").skip(1) {
+    let signature = chunk.split('{').next().unwrap();
+    assert!(!signature.contains("WebviewWindow"), "{signature}");
+    header_commands += 1;
+  }
+  assert_eq!(header_commands, 4);
 }
 
 const SHELL: [&str; 12] = [
@@ -871,4 +884,35 @@ fn decisions_tab_bridge_is_split_between_the_docked_child_and_main() {
   }
   assert!(call("manager", "decisions_tab_select").unwrap_err().contains("not allowed on window"));
   assert!(call("task-1", "decisions_tabs_state").unwrap_err().contains("not allowed on window"));
+}
+
+#[test]
+fn outbox_header_bridge_is_split_between_the_docked_child_and_main() {
+  assert!(child_call("outbox", "outbox_header_state").is_ok());
+  assert!(child_call("main", "outbox_header_action").is_ok());
+  for child in ["main", "manager", "decisions", "terminal"] {
+    assert!(denied(child, "outbox_header_state"), "{child}");
+  }
+  for child in ["manager", "decisions", "outbox", "terminal"] {
+    assert!(denied(child, "outbox_header_action"), "{child}");
+  }
+  assert!(call("task-1", "outbox_header_state").unwrap_err().contains("not allowed on window"));
+  assert!(call("task-1", "outbox_header_action").unwrap_err().contains("not allowed on window"));
+}
+
+#[test]
+fn terminal_header_bridge_is_split_between_the_docked_child_and_main() {
+  assert!(child_call("terminal", "terminal_header_state").is_ok());
+  assert!(child_call("main", "terminal_header_action").is_ok());
+  for child in ["main", "manager", "decisions", "outbox"] {
+    assert!(denied(child, "terminal_header_state"), "{child}");
+  }
+  for child in ["manager", "decisions", "outbox", "terminal"] {
+    assert!(denied(child, "terminal_header_action"), "{child}");
+  }
+  for cmd in SHELL {
+    assert!(denied("main", cmd), "{cmd}");
+  }
+  assert!(call("task-1", "terminal_header_state").unwrap_err().contains("not allowed on window"));
+  assert!(call("task-1", "terminal_header_action").unwrap_err().contains("not allowed on window"));
 }
