@@ -623,7 +623,7 @@ pub fn screen_dock_back<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, scre
   dock_back(&app, screen)
 }
 
-const TAB_SELECT_ACTIONS: [&str; 5] = ["diff", "checks", "chat", "refresh", "sync"];
+const TAB_SELECT_ACTIONS: [&str; 4] = ["diff", "checks", "chat", "sync"];
 const TABS: [&str; 3] = ["diff", "checks", "chat"];
 const MAX_TAB_COUNT: u32 = 999;
 
@@ -728,7 +728,7 @@ mod tests {
 
   #[test]
   fn tab_actions_accept_the_five_and_reject_others() {
-    for a in ["diff", "checks", "chat", "refresh", "sync"] {
+    for a in ["diff", "checks", "chat", "sync"] {
       assert_eq!(parse_tab_action(a), Ok(a));
     }
     for a in ["", "Diff", "close", "diff ", "sync;"] {

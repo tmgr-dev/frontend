@@ -666,10 +666,7 @@
 			onTabAction(action: ReturnType<typeof parseDecisionsTabAction>) {
 				if (!action) return;
 				if (action === 'sync') tabsSync.resend();
-				else if (action === 'refresh') {
-					if (this.current && this.currentHasChanges)
-						void this.loadDiff(this.current.id, true);
-				} else this.selectTab(action);
+				else this.selectTab(action);
 			},
 			openChat() {
 				this.tab = 'chat';

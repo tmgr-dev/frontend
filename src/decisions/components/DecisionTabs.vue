@@ -1,5 +1,5 @@
 <template>
-	<div class="tabs" role="tablist">
+	<div class="tabs" role="tablist" data-tauri-drag-region>
 		<button
 			type="button"
 			role="tab"
@@ -24,7 +24,7 @@
 			:class="{ on: tab === 'chat' }"
 			@click="$emit('select', 'chat')"
 		>
-			{{ $t('decisions.tabs.chat') }} <kbd v-if="showKbd">C</kbd>
+			{{ $t('decisions.tabs.chat') }} <kbd>C</kbd>
 		</button>
 	</div>
 </template>
@@ -39,7 +39,6 @@
 			tab: { type: String as PropType<DecisionsTab>, required: true },
 			threads: { type: Number, default: 0 },
 			checks: { type: Number, default: 0 },
-			showKbd: { type: Boolean, default: true },
 		},
 		emits: ['select'],
 	});

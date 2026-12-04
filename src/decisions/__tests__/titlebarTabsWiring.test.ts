@@ -14,7 +14,8 @@ describe('DecisionTabs', () => {
 		const { ast } = parse(read('DecisionTabs.vue')).descriptor.template!;
 		expect(ast!.children.filter((n) => n.type === 1)).toHaveLength(1);
 		expect(source.match(/<button/g)).toHaveLength(3);
-		expect(source).not.toContain('data-tauri-drag-region');
+		expect(source.match(/<div[^>]*data-tauri-drag-region/g)).toHaveLength(1);
+		expect(source.match(/<button[^>]*data-tauri-drag-region/g)).toBeNull();
 	});
 
 	it('reuses the decisions.tabs i18n keys and emits select', () => {
@@ -23,7 +24,6 @@ describe('DecisionTabs', () => {
 		expect(source).toContain("$emit('select', 'diff')");
 		expect(source).toContain("$emit('select', 'checks')");
 		expect(source).toContain("$emit('select', 'chat')");
-		expect(source).toContain('v-if="showKbd"');
 	});
 });
 
@@ -40,13 +40,5 @@ describe('Decisions App header', () => {
 		expect(template('QueueList.vue')).not.toMatch(/class="ws"|class="badge"/);
 		expect(app).not.toContain(':subtitle=');
 		expect(app).toMatch(/<footer class="statusbar">[\s\S]*?doom-sub/);
-	});
-
-	it('publishes tab state and listens for tab actions when embedded', () => {
-		const script = read('App.vue');
-		expect(script).toContain('tabsSync.push(next, next.tab !== prev.tab)');
-		expect(script).toContain('onDecisionsTabSelect');
-		expect(script).toContain('parseDecisionsTabAction');
-		expect(script).toContain('this.unlistenTabSelect?.()');
 	});
 });

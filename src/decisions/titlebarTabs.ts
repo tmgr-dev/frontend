@@ -7,13 +7,13 @@ export type DecisionsTabsState = {
 	checks: number;
 };
 
-export type DecisionsTabAction = DecisionsTab | 'refresh' | 'sync';
+export type DecisionsTabAction = DecisionsTab | 'sync';
 
 export const DECISIONS_TABS_EVENT = 'screens://decisions-tabs';
 export const DECISIONS_TAB_SELECT_EVENT = 'decisions://tab-select';
 
 const TABS: readonly DecisionsTab[] = ['diff', 'checks', 'chat'];
-const ACTIONS: readonly DecisionsTabAction[] = [...TABS, 'refresh', 'sync'];
+const ACTIONS: readonly DecisionsTabAction[] = [...TABS, 'sync'];
 
 const count = (value: unknown): number =>
 	typeof value === 'number' && Number.isFinite(value)
