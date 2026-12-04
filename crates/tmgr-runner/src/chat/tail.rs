@@ -427,7 +427,7 @@ pub fn capture(chat: &Chat, sessions: &[SessionInfo]) -> Vec<(String, String)> {
         .map(|s| s.id.as_str())
         .collect();
     chat.prune_question_users(&live_ids);
-    let titles = capture_consenting_with_extra(
+    let mut titles = capture_consenting_with_extra(
         chat,
         sessions,
         &|s, a| resolve_log(s, a, home.as_deref()?),
@@ -440,6 +440,7 @@ pub fn capture(chat: &Chat, sessions: &[SessionInfo]) -> Vec<(String, String)> {
         agy_allowed || opencode_allowed,
     );
     super::agy::capture(chat, sessions, agy_allowed);
+    titles.extend(super::agy::titles(chat, sessions, agy_allowed));
     super::opencode::capture(chat, sessions, opencode_allowed);
     titles
 }

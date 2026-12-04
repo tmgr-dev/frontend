@@ -494,7 +494,24 @@ struct Meta {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     name_auto: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    name_user: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     unrestricted: bool,
+}
+
+fn name_flags(explicit: bool, kept: Option<(bool, bool)>) -> (bool, bool) {
+    kept.unwrap_or((!explicit, explicit))
+}
+
+impl Meta {
+    fn name_kept(&self) -> (bool, bool) {
+        (self.name_auto, self.name_user)
+    }
+
+    fn follows_agent(&self) -> bool {
+        !self.name_user
+            && (self.name_auto || self.name == default_name(self.argv.first().map_or("", |a| a)))
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -587,6 +604,7 @@ struct RunExtra {
     run_id_env: bool,
     handoff_from: Option<String>,
     resume_of: Option<ResumeSeed>,
+    name_kept: Option<(bool, bool)>,
     fork: Option<ForkSeed>,
     no_sandbox: Option<std::collections::BTreeMap<String, String>>,
     permission_cards: bool,
@@ -610,6 +628,7 @@ struct ResumeCtx {
     id: Option<String>,
     text: String,
     fork: Option<ForkSeed>,
+    name_kept: Option<(bool, bool)>,
 }
 
 #[derive(Clone)]
@@ -4206,6 +4225,19 @@ impl Runner {
             .find(|s| s.start_key().is_some_and(|(k, _)| k == key))
     }
 
+    fn kept_name(
+        &self,
+        ctx: Option<&ResumeCtx>,
+        restore_from: Option<&str>,
+    ) -> Option<(bool, bool)> {
+        ctx.and_then(|c| c.name_kept).or_else(|| {
+            restore_from.map(|old| {
+                self.session(old)
+                    .map_or((false, false), |s| lock(&s.inner).meta.name_kept())
+            })
+        })
+    }
+
     fn restore_run(self: &Arc<Self>, old: &str) -> Result<RestoredRun, ApiErr> {
         let store = self.intents();
         let claim = restore::claim(&store, old).map_err(|e| match e.kind() {
@@ -4481,6 +4513,7 @@ impl Runner {
             return Err(api(ErrorCode::Forbidden, "cloud runs cannot be forked"));
         }
         req.agent_work = false;
+        let name_kept = q.name.is_none().then(|| meta.name_kept());
         req.name = q
             .name
             .map(|n| n.chars().take(64).collect())
@@ -4499,6 +4532,7 @@ impl Runner {
                     rel,
                     codex,
                 }),
+                name_kept,
             }),
             None,
         )?;
@@ -4617,6 +4651,7 @@ impl Runner {
                 id,
                 text: prior,
                 fork: None,
+                name_kept: Some(meta.name_kept()),
             }),
             None,
         )?;
@@ -4636,6 +4671,7 @@ impl Runner {
                 from: old.to_string(),
                 text: prior,
             }),
+            name_kept: Some(meta.name_kept()),
             ..RunExtra::default()
         };
         let info = self.create_with(
@@ -5092,6 +5128,7 @@ impl Runner {
             egress: None,
             mode_note: plan.note.clone(),
             run_id_env: false,
+            name_kept: self.kept_name(resume_ctx.as_ref(), restore_from),
             resume_of: match (restore_from, resume_ctx) {
                 (Some(old), Some(c)) => Some(ResumeSeed {
                     from: old.to_string(),
@@ -5836,6 +5873,7 @@ impl Runner {
             let _ = child.wait();
         });
         let (stream, hello) = adopted?;
+        let (name_auto, name_user) = name_flags(req.name.is_some(), extra.name_kept);
         let meta = Meta {
             id: id.to_string(),
             name: req
@@ -5884,7 +5922,8 @@ impl Runner {
             manager: extra.manager,
             spawn_card: extra.spawn_card.clone(),
             spawned_by: None,
-            name_auto: false,
+            name_auto,
+            name_user,
             unrestricted: extra.unrestricted,
         };
         write_meta(sdir, &meta);
@@ -6014,6 +6053,7 @@ impl Runner {
             let mut i = lock(&s.inner);
             i.meta.name = name;
             i.meta.name_auto = false;
+            i.meta.name_user = true;
         }
         s.persist();
         Ok(())

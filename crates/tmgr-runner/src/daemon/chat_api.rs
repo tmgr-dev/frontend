@@ -1600,14 +1600,11 @@ impl Runner {
             let (id, current, base) = {
                 let i = lock(&s.inner);
                 let m = &i.meta;
-                let auto = m.name_auto || m.name == default_name(m.argv.first().map_or("", |a| a));
-                if !auto
+                let argv0 = m.argv.first().map_or("", String::as_str);
+                if !m.follows_agent()
                     || m.manager
-                    || chat::tail::agent_named(
-                        m.profile.as_deref(),
-                        m.argv.first().map_or("", String::as_str),
-                    )
-                    .is_none()
+                    || (chat::tail::agent_named(m.profile.as_deref(), argv0).is_none()
+                        && !chat::agy::agy_named(m.profile.as_deref(), argv0))
                 {
                     continue;
                 }
@@ -1615,7 +1612,8 @@ impl Runner {
                     .iter()
                     .find(|(t, _)| *t == m.id)
                     .and_then(|(_, t)| crate::autoname::title_name(t));
-                if from_title.is_none() && m.name_auto {
+                let at_default = m.name == default_name(m.argv.first().map_or("", |a| a));
+                if from_title.is_none() && !at_default {
                     continue;
                 }
                 let Some(base) = from_title.or_else(|| crate::autoname::folder_name(&m.cwd)) else {
@@ -1628,7 +1626,12 @@ impl Runner {
                 .filter(|(o, _)| *o != id)
                 .map(|(_, n)| n.clone())
                 .collect();
-            let Some(new) = crate::autoname::pick(&base, &current, &taken) else {
+            let duplicate = names
+                .iter()
+                .take_while(|(o, _)| *o != id)
+                .any(|(_, n)| *n == current);
+            let held = if duplicate { "" } else { current.as_str() };
+            let Some(new) = crate::autoname::pick(&base, held, &taken) else {
                 continue;
             };
             {
@@ -2744,6 +2747,258 @@ mod tests {
         rt.rename("a", "my-pinned-name").unwrap();
         rt.apply_auto_names(&[("a".into(), "Ignored after manual rename".into())]);
         assert_eq!(name_of(&rt, "a"), "my-pinned-name");
+    }
+
+    fn add_flagged(rt: &Arc<Runner>, t: &Path, id: &str, name: &str, flags: (bool, bool)) {
+        add_flagged_at(rt, t, (id, 1), name, flags);
+    }
+
+    fn add_flagged_at(
+        rt: &Arc<Runner>,
+        t: &Path,
+        (id, created): (&str, u64),
+        name: &str,
+        flags: (bool, bool),
+    ) {
+        let meta: Meta = serde_json::from_value(json!({
+            "id": id, "name": name, "argv": ["claude"], "cwd": "/work/app",
+            "profile": "claude-code", "created_ms": created, "cols": 100, "rows": 24,
+            "shim_pid": 1, "child_pid": 2,
+            "name_auto": flags.0, "name_user": flags.1,
+        }))
+        .unwrap();
+        let sdir = t.join("sessions").join(id);
+        fs::create_dir_all(&sdir).unwrap();
+        let s = rt.new_session(meta, None, &sdir);
+        lock(&rt.sessions).insert(id.to_string(), s);
+    }
+
+    fn flags_of(rt: &Arc<Runner>, id: &str) -> (bool, bool) {
+        lock(&rt.session(id).unwrap().inner).meta.name_kept()
+    }
+
+    #[test]
+    fn spawn_flags_follow_whether_a_name_was_given() {
+        assert_eq!(name_flags(false, None), (true, false));
+        assert_eq!(name_flags(true, None), (false, true));
+        assert_eq!(name_flags(true, Some((true, false))), (true, false));
+        assert_eq!(name_flags(true, Some((false, true))), (false, true));
+    }
+
+    #[test]
+    fn a_name_given_at_spawn_is_never_replaced_by_the_agent_title() {
+        let t = tempfile::Builder::new()
+            .prefix("an-x")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_flagged(&rt, t.path(), "a", "claude", name_flags(true, None));
+        rt.apply_auto_names(&[("a".into(), "Agent title".into())]);
+        assert_eq!(name_of(&rt, "a"), "claude");
+    }
+
+    #[test]
+    fn an_unnamed_spawn_follows_the_agent_title_and_renames() {
+        let t = tempfile::Builder::new()
+            .prefix("an-f")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_flagged(&rt, t.path(), "a", "claude", name_flags(false, None));
+        rt.apply_auto_names(&[]);
+        assert_eq!(name_of(&rt, "a"), "app");
+        rt.apply_auto_names(&[("a".into(), "First title".into())]);
+        assert_eq!(name_of(&rt, "a"), "First title");
+        rt.apply_auto_names(&[("a".into(), "Renamed by agent".into())]);
+        assert_eq!(name_of(&rt, "a"), "Renamed by agent");
+        assert_eq!(flags_of(&rt, "a"), (true, false));
+    }
+
+    #[test]
+    fn an_explicit_rename_to_the_agent_default_name_still_wins() {
+        let t = tempfile::Builder::new()
+            .prefix("an-d")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_flagged(&rt, t.path(), "a", "claude", name_flags(false, None));
+        rt.apply_auto_names(&[("a".into(), "Agent title".into())]);
+        rt.rename("a", "claude").unwrap();
+        assert_eq!(flags_of(&rt, "a"), (false, true));
+        rt.apply_auto_names(&[("a".into(), "Later title".into())]);
+        assert_eq!(name_of(&rt, "a"), "claude");
+    }
+
+    #[test]
+    fn a_resumed_auto_named_session_keeps_following_titles() {
+        let t = tempfile::Builder::new()
+            .prefix("an-r")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_flagged(&rt, t.path(), "old", "claude", name_flags(false, None));
+        rt.apply_auto_names(&[("old".into(), "First title".into())]);
+        let kept = flags_of(&rt, "old");
+        add_flagged(
+            &rt,
+            t.path(),
+            "new",
+            "First title",
+            name_flags(true, Some(kept)),
+        );
+        rt.apply_auto_names(&[("new".into(), "Title after resume".into())]);
+        assert_eq!(name_of(&rt, "new"), "Title after resume");
+    }
+
+    #[test]
+    fn a_resumed_explicitly_named_session_stays_fixed() {
+        let t = tempfile::Builder::new()
+            .prefix("an-e")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_flagged(&rt, t.path(), "old", "claude", name_flags(false, None));
+        rt.rename("old", "claude-mine").unwrap();
+        let kept = flags_of(&rt, "old");
+        add_flagged(
+            &rt,
+            t.path(),
+            "new",
+            "claude-mine",
+            name_flags(true, Some(kept)),
+        );
+        rt.apply_auto_names(&[("new".into(), "Agent title".into())]);
+        assert_eq!(name_of(&rt, "new"), "claude-mine");
+    }
+
+    #[test]
+    fn metas_written_before_name_user_follow_titles_at_the_default_name_or_when_auto() {
+        let t = tempfile::Builder::new()
+            .prefix("an-l")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_named(&rt, t.path(), "a", "claude", "/work/app", 1);
+        let meta: Meta = serde_json::from_value(json!({
+            "id": "b", "name": "Old auto name", "argv": ["claude"], "cwd": "/work/app",
+            "profile": "claude-code", "created_ms": 2, "cols": 100, "rows": 24,
+            "shim_pid": 1, "child_pid": 2, "name_auto": true,
+        }))
+        .unwrap();
+        let sdir = t.path().join("sessions").join("b");
+        fs::create_dir_all(&sdir).unwrap();
+        let s = rt.new_session(meta, None, &sdir);
+        lock(&rt.sessions).insert("b".to_string(), s);
+        add_named(&rt, t.path(), "c", "Typed long ago", "/work/app", 3);
+        rt.apply_auto_names(&[
+            ("a".into(), "Title A".into()),
+            ("b".into(), "Title B".into()),
+            ("c".into(), "Title C".into()),
+        ]);
+        assert_eq!(name_of(&rt, "a"), "Title A");
+        assert_eq!(name_of(&rt, "b"), "Title B");
+        assert_eq!(name_of(&rt, "c"), "Typed long ago");
+    }
+
+    #[test]
+    fn a_fork_with_the_parents_title_becomes_a_numbered_name_and_stays_put() {
+        let t = tempfile::Builder::new()
+            .prefix("an-k")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_flagged_at(
+            &rt,
+            t.path(),
+            ("parent", 1),
+            "claude",
+            name_flags(false, None),
+        );
+        rt.apply_auto_names(&[("parent".into(), "Shared title".into())]);
+        let kept = flags_of(&rt, "parent");
+        add_flagged_at(
+            &rt,
+            t.path(),
+            ("fork", 2),
+            "Shared title",
+            name_flags(true, Some(kept)),
+        );
+        let titles = [
+            ("parent".to_string(), "Shared title".to_string()),
+            ("fork".to_string(), "Shared title".to_string()),
+        ];
+        for _ in 0..3 {
+            rt.apply_auto_names(&titles);
+            assert_eq!(name_of(&rt, "parent"), "Shared title");
+            assert_eq!(name_of(&rt, "fork"), "Shared title 2");
+        }
+    }
+
+    #[test]
+    fn restore_and_resume_take_the_flags_from_the_old_session_or_the_context() {
+        let t = tempfile::Builder::new()
+            .prefix("an-w")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_flagged(&rt, t.path(), "auto", "Some title", (true, false));
+        add_flagged(&rt, t.path(), "mine", "mine", (false, true));
+        assert_eq!(rt.kept_name(None, Some("auto")), Some((true, false)));
+        assert_eq!(rt.kept_name(None, Some("mine")), Some((false, true)));
+        assert_eq!(rt.kept_name(None, Some("gone")), Some((false, false)));
+        assert_eq!(rt.kept_name(None, None), None);
+        let ctx = ResumeCtx {
+            id: None,
+            text: String::new(),
+            fork: None,
+            name_kept: Some((false, true)),
+        };
+        assert_eq!(rt.kept_name(Some(&ctx), Some("auto")), Some((false, true)));
+    }
+
+    #[test]
+    fn a_restored_session_whose_old_one_is_gone_follows_titles_only_at_the_default_name() {
+        let t = tempfile::Builder::new()
+            .prefix("an-g2")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        let kept = rt.kept_name(None, Some("gone"));
+        add_flagged(&rt, t.path(), "default", "claude", name_flags(true, kept));
+        add_flagged_at(&rt, t.path(), ("typed", 2), "typed", name_flags(true, kept));
+        rt.apply_auto_names(&[
+            ("default".into(), "Agent title".into()),
+            ("typed".into(), "Agent title".into()),
+        ]);
+        assert_eq!(name_of(&rt, "default"), "Agent title");
+        assert_eq!(name_of(&rt, "typed"), "typed");
+    }
+
+    #[test]
+    fn agy_sessions_follow_titles_unless_named_by_the_user() {
+        let t = tempfile::Builder::new()
+            .prefix("an-g")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        for (id, name, user) in [("a", "agy", false), ("b", "mine", true)] {
+            let meta: Meta = serde_json::from_value(json!({
+                "id": id, "name": name, "argv": ["agy"], "cwd": "/work/app",
+                "profile": "agy", "created_ms": 1, "cols": 100, "rows": 24,
+                "shim_pid": 1, "child_pid": 2, "name_auto": !user, "name_user": user,
+            }))
+            .unwrap();
+            let sdir = t.path().join("sessions").join(id);
+            fs::create_dir_all(&sdir).unwrap();
+            let s = rt.new_session(meta, None, &sdir);
+            lock(&rt.sessions).insert(id.to_string(), s);
+        }
+        rt.apply_auto_names(&[
+            ("a".into(), "Agy title".into()),
+            ("b".into(), "Agy title".into()),
+        ]);
+        assert_eq!(name_of(&rt, "a"), "Agy title");
+        assert_eq!(name_of(&rt, "b"), "mine");
     }
 
     mod files {
