@@ -303,14 +303,8 @@
 		groupMachines,
 		createListGuard,
 		loadMachines,
-		LOCAL_ID,
 		LOCAL_MACHINE,
-		heldMachines,
-		machineListFresh,
-		restoreDue,
-		MAX_RESTORE_ATTEMPTS,
 		remoteMachine,
-		settledMachines,
 		submitNewTerminal,
 	} from './machines';
 	import { pasteIntoPane } from './paneRegistry';
@@ -322,9 +316,6 @@
 		type SwitcherItem,
 	} from './switcher';
 	import {
-		applyRestore,
-		droppedUnsettledRemotes,
-		storedRemoteSessions,
 		emptyTabs,
 		loadTabs,
 		newTab,
@@ -364,11 +355,7 @@
 			const machines = ref<ShellMachine[]>([LOCAL_MACHINE]);
 			const collapsed = ref<Record<string, boolean>>({});
 			const listGuard = createListGuard();
-			let machinesFlight: Promise<boolean> | null = null;
-			let restoring = false;
-			let restoreAt = 0;
-			let restoreAttempts = 0;
-			let appliedTabs = '';
+			let machinesFlight: Promise<void> | null = null;
 			const flash = ref<string | null>(null);
 			const dialog = ref<DialogState | null>(null);
 			const confirmKill = ref<ShellSession | null>(null);
@@ -465,8 +452,8 @@
 			const indexOfActive = () =>
 				tabState.value.tabs.findIndex((t) => t.id === tabState.value.active);
 
-			const listMachine = async (m: ShellMachine, force = false) => {
-				const token = listGuard.begin(m.id, !m.local, force);
+			const listMachine = async (m: ShellMachine) => {
+				const token = listGuard.begin(m.id, !m.local);
 				if (token === null) return false;
 				try {
 					const list = await shellList(m.local ? undefined : m.id);
@@ -492,32 +479,21 @@
 				}
 			};
 
-			const refresh = async (remotes = true, force = false) => {
+			const refresh = async (remotes = true) => {
 				const targets = machines.value.filter(
 					(m) => m.local || (remotes && m.enabled),
 				);
-				const done = await Promise.all(
-					targets.map((m) => listMachine(m, force)),
-				);
-				return new Set(targets.filter((_, i) => done[i]).map((m) => m.id));
+				await Promise.all(targets.map((m) => listMachine(m)));
 			};
 
 			const refreshMachines = () => {
 				machinesFlight ??= (async () => {
-					let ok = true;
-					const list = await loadMachines(() =>
-						shellMachines().catch((error) => {
-							ok = false;
-							throw error;
-						}),
-					);
-					if (disposed) return ok;
-					ok = ok && machineListFresh(list);
+					const list = await loadMachines(shellMachines);
+					if (disposed) return;
 					machines.value = list;
 					sessions.value = sessions.value.filter((s) =>
 						list.some((m) => m.id === (s.machine ?? 'local')),
 					);
-					return ok;
 				})().finally(() => {
 					machinesFlight = null;
 				});
@@ -715,7 +691,6 @@
 			const refreshVoice = () => void dictation.load();
 			const onFocusWindow = () => {
 				void refreshMachines().then(() => refresh());
-				if (pollTimer && restoreIsDue()) void restoreWithRemotes();
 			};
 
 			const onVoiceHidden = () => {
@@ -747,60 +722,7 @@
 			};
 
 			const poll = () => {
-				if (document.visibilityState !== 'visible') return;
-				void refresh();
-				if (restoreIsDue()) void restoreWithRemotes();
-			};
-
-			const restoreIsDue = () =>
-				restoreDue({
-					restored,
-					restoring,
-					now: Date.now(),
-					restoreAt,
-					attempts: restoreAttempts,
-				});
-
-			const restoreWithRemotes = async () => {
-				if (restoring) return;
-				restoring = true;
-				restoreAt = Date.now();
-				restoreAttempts += 1;
-				const before = JSON.stringify(tabState.value);
-				let settled: (id: string) => boolean = (id) => id === LOCAL_ID;
-				let held: string[] = [];
-				try {
-					const machinesOk = await refreshMachines();
-					const listed = await refresh(true, true);
-					settled = settledMachines(machines.value, listed, machinesOk);
-					const giveUp = restoreAttempts >= MAX_RESTORE_ATTEMPTS;
-					if (giveUp) settled = () => true;
-					held = storedRemoteSessions(
-						heldMachines(machines.value, machinesOk, giveUp),
-					);
-					if (!disposed && JSON.stringify(tabState.value) === before) {
-						tabState.value = applyRestore(
-							tabState.value,
-							loadTabs([...sessions.value.map((s) => s.id), ...held]),
-							before === appliedTabs,
-						);
-						appliedTabs = JSON.stringify(tabState.value);
-					}
-				} catch (error) {
-					say(String(error));
-				} finally {
-					restoring = false;
-				}
-				if (disposed) return;
-				const ids = [...sessions.value.map((s) => s.id), ...held];
-				if (
-					restoreAttempts < MAX_RESTORE_ATTEMPTS &&
-					droppedUnsettledRemotes(ids, settled)
-				) {
-					return;
-				}
-				restored = true;
-				saveTabs(tabState.value);
+				if (document.visibilityState === 'visible') void refresh();
 			};
 
 			onMounted(async () => {
@@ -823,13 +745,12 @@
 				try {
 					await refresh(false);
 					tabState.value = loadTabs(sessions.value.map((s) => s.id));
-					appliedTabs = JSON.stringify(tabState.value);
 				} catch (error) {
 					say(String(error));
 				}
 				if (disposed) return;
+				restored = true;
 				pollTimer = setInterval(poll, POLL_MS);
-				void restoreWithRemotes();
 			});
 
 			watch(

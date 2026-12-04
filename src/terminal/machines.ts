@@ -23,7 +23,7 @@ export const loadMachines = async (
 export const REMOTE_LIST_MIN_MS = 30000;
 
 export interface ListGuard {
-	begin: (id: string, throttled: boolean, force?: boolean) => number | null;
+	begin: (id: string, throttled: boolean) => number | null;
 	isLatest: (id: string, token: number) => boolean;
 	end: (id: string) => void;
 }
@@ -36,11 +36,10 @@ export const createListGuard = (
 	const running = new Set<string>();
 	const startedAt = new Map<string, number>();
 	return {
-		begin: (id, throttled, force = false) => {
+		begin: (id, throttled) => {
 			const at = startedAt.get(id);
 			if (
 				throttled &&
-				!force &&
 				(running.has(id) || (at !== undefined && now() - at < minMs))
 			) {
 				return null;
@@ -59,46 +58,6 @@ export const createListGuard = (
 		},
 	};
 };
-
-export const machineListFresh = (machines: ShellMachine[]): boolean =>
-	!machines.some((m) => m.local && m.stale);
-
-export const MAX_RESTORE_ATTEMPTS = 10;
-
-export const restoreDue = (state: {
-	restored: boolean;
-	restoring: boolean;
-	now: number;
-	restoreAt: number;
-	attempts: number;
-}): boolean =>
-	!state.restored &&
-	!state.restoring &&
-	state.attempts < MAX_RESTORE_ATTEMPTS &&
-	state.now - state.restoreAt >= REMOTE_LIST_MIN_MS;
-
-export const settledMachines =
-	(
-		machines: ShellMachine[],
-		listed: ReadonlySet<string>,
-		machinesOk: boolean,
-	): ((id: string) => boolean) =>
-	(id) =>
-		id === LOCAL_ID ||
-		listed.has(id) ||
-		(machinesOk && !machines.some((m) => m.id === id && m.enabled));
-
-export const heldMachines =
-	(
-		machines: ShellMachine[],
-		machinesOk: boolean,
-		giveUp: boolean,
-	): ((id: string) => boolean) =>
-	(id) =>
-		id !== LOCAL_ID &&
-		(giveUp
-			? !(machinesOk && !machines.some((m) => m.id === id))
-			: machinesOk && machines.some((m) => m.id === id && !m.enabled));
 
 export const remoteMachine = (id?: string): string | undefined =>
 	id && id !== LOCAL_ID ? id : undefined;

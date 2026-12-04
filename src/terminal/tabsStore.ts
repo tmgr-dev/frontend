@@ -1,10 +1,9 @@
 import {
+	closeLeaf,
 	createLayout,
 	deserializeLayout,
 	leaves,
-	mapLeaves,
 	retainSessions,
-	sessionIds,
 	type Layout,
 } from './layout';
 
@@ -50,12 +49,34 @@ const defaultStorage = (): StorageLike | null => {
 	}
 };
 
+const localOnly = (layout: Layout): Layout | null => {
+	let rest: Layout | null = layout;
+	for (const leaf of leaves(layout.root)) {
+		if (rest && leaf.machine) rest = closeLeaf(rest, leaf.id);
+	}
+	return rest;
+};
+
+const withoutRemotes = (state: TabsState): TabsState => {
+	const tabs = state.tabs.flatMap((tab) => {
+		const layout = localOnly(tab.layout);
+		return layout ? [{ ...tab, layout }] : [];
+	});
+	return {
+		...state,
+		tabs,
+		active: tabs.some((t) => t.id === state.active)
+			? state.active
+			: (tabs[0]?.id ?? null),
+	};
+};
+
 export const saveTabs = (
 	state: TabsState,
 	storage: StorageLike | null = defaultStorage(),
 ): void => {
 	try {
-		storage?.setItem(TABS_KEY, JSON.stringify(state));
+		storage?.setItem(TABS_KEY, JSON.stringify(withoutRemotes(state)));
 	} catch {
 		/* storage unavailable: tabs last until the window closes */
 	}
@@ -78,7 +99,9 @@ export const restoreTabs = (
 		if (typeof id !== 'string' || !layout || tabs.some((t) => t.id === id)) {
 			continue;
 		}
-		const restored = retainSessions(layout, live);
+		const local = localOnly(layout);
+		if (!local) continue;
+		const restored = retainSessions(local, live);
 		if (leaves(restored.root).some((leaf) => leaf.session)) {
 			tabs.push({ id, layout: restored });
 		}
@@ -106,96 +129,4 @@ export const loadTabs = (
 	} catch {
 		return emptyTabs();
 	}
-};
-
-export const droppedUnsettledRemotes = (
-	alive: Iterable<string>,
-	settled: (machine: string) => boolean,
-	storage: StorageLike | null = defaultStorage(),
-): boolean => {
-	try {
-		const text = storage?.getItem(TABS_KEY);
-		if (!text) return false;
-		const raw = JSON.parse(text) as { tabs?: unknown };
-		if (!Array.isArray(raw.tabs)) return false;
-		const live = new Set(alive);
-		return raw.tabs.some((entry) => {
-			const layout = deserializeLayout(
-				(entry as { layout?: unknown } | null)?.layout,
-			);
-			return (
-				layout !== null &&
-				leaves(layout.root).some(
-					(leaf) =>
-						leaf.session &&
-						leaf.machine &&
-						!live.has(leaf.session) &&
-						!settled(leaf.machine),
-				)
-			);
-		});
-	} catch {
-		return false;
-	}
-};
-
-export const storedRemoteSessions = (
-	hold: (machine: string) => boolean,
-	storage: StorageLike | null = defaultStorage(),
-): string[] => {
-	try {
-		const text = storage?.getItem(TABS_KEY);
-		if (!text) return [];
-		const raw = JSON.parse(text) as { tabs?: unknown };
-		if (!Array.isArray(raw.tabs)) return [];
-		return raw.tabs.flatMap((entry) => {
-			const layout = deserializeLayout(
-				(entry as { layout?: unknown } | null)?.layout,
-			);
-			return layout
-				? leaves(layout.root).flatMap((leaf) =>
-						leaf.session && leaf.machine && hold(leaf.machine)
-							? [leaf.session]
-							: [],
-					)
-				: [];
-		});
-	} catch {
-		return [];
-	}
-};
-
-export const applyRestore = (
-	current: TabsState,
-	loaded: TabsState,
-	pristine: boolean,
-): TabsState => {
-	if (pristine) return loaded;
-	const taken = new Set(current.tabs.flatMap((t) => sessionIds(t.layout)));
-	const merged = loaded.tabs.map((tab) => {
-		const mine = current.tabs.find((t) => t.id === tab.id);
-		if (!mine) return tab;
-		const stored = new Map(leaves(tab.layout.root).map((l) => [l.id, l]));
-		const root = mapLeaves(mine.layout.root, (leaf) => {
-			const from = stored.get(leaf.id);
-			if (leaf.session || !from?.session || taken.has(from.session))
-				return leaf;
-			taken.add(from.session);
-			return from.machine
-				? { ...leaf, session: from.session, machine: from.machine }
-				: { ...leaf, session: from.session };
-		});
-		return { ...mine, layout: { ...mine.layout, root } };
-	});
-	const extra = current.tabs.filter(
-		(t) => !loaded.tabs.some((l) => l.id === t.id),
-	);
-	const tabs = [...merged, ...extra];
-	return {
-		tabs,
-		active: tabs.some((t) => t.id === current.active)
-			? current.active
-			: (tabs[0]?.id ?? null),
-		seq: Math.max(current.seq, loaded.seq),
-	};
 };

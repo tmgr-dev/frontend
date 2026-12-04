@@ -1,13 +1,10 @@
 import { createLayout, sessionIds, setSession, splitFocused } from '../layout';
 import {
-	applyRestore,
-	droppedUnsettledRemotes,
 	emptyTabs,
 	loadTabs,
 	newTab,
 	restoreTabs,
 	saveTabs,
-	storedRemoteSessions,
 	TABS_KEY,
 	type StorageLike,
 } from '../tabsStore';
@@ -90,71 +87,49 @@ describe('terminal tabs store', () => {
 		);
 	});
 
-	it('flags stored remote panes that a failed list would drop', () => {
+	it('never saves remote panes and drops tabs left empty', () => {
 		const storage = memory();
 		let state = newTab(emptyTabs(), 's1');
 		state = newTab(state, 'r1', 'link:box');
-		saveTabs(state, storage);
-		const none = () => false;
-		const all = () => true;
-		expect(droppedUnsettledRemotes(['s1'], none, storage)).toBe(true);
-		expect(droppedUnsettledRemotes(['s1'], all, storage)).toBe(false);
-		expect(droppedUnsettledRemotes(['s1', 'r1'], none, storage)).toBe(false);
-		expect(droppedUnsettledRemotes([], none, memory())).toBe(false);
-	});
-
-	it('a retry keeps tabs opened while the restore was pending', () => {
-		let stored = newTab(emptyTabs(), 's1');
-		stored = newTab(stored, 'r1', 'link:box');
-		const storage = memory();
-		saveTabs(stored, storage);
-		const mount = loadTabs(['s1'], storage);
-		expect(mount.tabs).toHaveLength(1);
-		const opened = newTab(mount, 'n1');
-		const retry = applyRestore(opened, loadTabs(['s1', 'r1'], storage), false);
-		const sessions = retry.tabs.map((t) => sessionIds(t.layout));
-		expect(sessions).toContainEqual(['n1']);
-		expect(sessions).toContainEqual(['r1']);
-		expect(retry.active).toBe(opened.active);
-		expect(retry.seq).toBe(opened.seq);
-	});
-
-	it('a retry refills a restored tab pane and an untouched state is replaced', () => {
-		let stored = newTab(emptyTabs(), 's1');
-		stored = {
-			...stored,
+		const split = splitFocused(createLayout('s2'), 'row');
+		state = {
+			...state,
 			tabs: [
+				...state.tabs,
 				{
-					...stored.tabs[0],
-					layout: setSession(
-						splitFocused(stored.tabs[0].layout, 'row'),
-						'p2',
-						'r1',
-						'link:box',
-					),
+					id: 't9',
+					layout: setSession(split, split.focus, 'r2', 'link:box'),
 				},
 			],
+			active: 't2',
 		};
-		const storage = memory();
-		saveTabs(stored, storage);
-		const mount = loadTabs(['s1'], storage);
-		const loaded = loadTabs(['s1', 'r1'], storage);
-		const merged = applyRestore(mount, loaded, false);
-		expect(sessionIds(merged.tabs[0].layout)).toEqual(['s1', 'r1']);
-		expect(applyRestore(mount, loaded, true)).toBe(loaded);
+		saveTabs(state, storage);
+		const raw = JSON.parse(storage.data.get(TABS_KEY) as string);
+		expect(JSON.stringify(raw)).not.toContain('link:box');
+		expect(raw.tabs.map((t: { id: string }) => t.id)).toEqual(['t1', 't9']);
+		expect(raw.active).toBe('t1');
+		expect(sessionIds(raw.tabs[1].layout)).toEqual(['s2']);
+		expect(loadTabs(['s1', 's2', 'r1', 'r2'], storage).tabs).toHaveLength(2);
 	});
 
-	it('lists stored panes of held machines only', () => {
+	it('loading stored data drops remote panes', () => {
 		const storage = memory();
-		let state = newTab(emptyTabs(), 's1');
-		state = newTab(state, 'r1', 'link:box');
-		state = newTab(state, 'r2', 'link:other');
-		saveTabs(state, storage);
-		expect(storedRemoteSessions((m) => m === 'link:box', storage)).toEqual([
-			'r1',
-		]);
-		expect(storedRemoteSessions(() => false, storage)).toEqual([]);
-		const kept = loadTabs(['s1', 'r1'], storage);
-		expect(kept.tabs).toHaveLength(2);
+		const split = splitFocused(createLayout('s1'), 'row');
+		const layout = setSession(split, split.focus, 'r1', 'link:box');
+		storage.setItem(
+			TABS_KEY,
+			JSON.stringify({
+				tabs: [
+					{ id: 't1', layout },
+					{ id: 't2', layout: createLayout('r2', 'link:box') },
+				],
+				active: 't2',
+				seq: 2,
+			}),
+		);
+		const loaded = loadTabs(['s1', 'r1', 'r2'], storage);
+		expect(loaded.tabs).toHaveLength(1);
+		expect(sessionIds(loaded.tabs[0].layout)).toEqual(['s1']);
+		expect(loaded.active).toBe('t1');
 	});
 });

@@ -2,18 +2,12 @@ import { createLayout, deserializeLayout, setSession } from '../layout';
 import {
 	createListGuard,
 	groupMachines,
-	heldMachines,
 	loadMachines,
 	LOCAL_MACHINE,
-	machineListFresh,
-	MAX_RESTORE_ATTEMPTS,
-	restoreDue,
-	settledMachines,
 	submitNewTerminal,
 	type NewTerminalForm,
 } from '../machines';
 import { buildItems } from '../switcher';
-import { emptyTabs, newTab, restoreTabs } from '../tabsStore';
 import type { ShellMachine, ShellSession } from '../types';
 
 const studio: ShellMachine = {
@@ -229,16 +223,6 @@ describe('remote sessions in layout, tabs and switcher', () => {
 		});
 	});
 
-	it('saved tabs remember the machine of each pane', () => {
-		let state = newTab(emptyTabs(), 'c', studio.id);
-		state = newTab(state, 'a');
-		const restored = restoreTabs(JSON.parse(JSON.stringify(state)), ['a', 'c']);
-		expect(restored).toEqual(state);
-		const leaf = restored.tabs[0].layout.root;
-		expect(leaf).toMatchObject({ session: 'c', machine: studio.id });
-		expect('machine' in restored.tabs[1].layout.root).toBe(false);
-	});
-
 	it('setSession replaces and drops the machine', () => {
 		const l = setSession(createLayout('a'), 'p1', 'c', studio.id);
 		expect(l.root).toMatchObject({ machine: studio.id });
@@ -246,75 +230,5 @@ describe('remote sessions in layout, tabs and switcher', () => {
 		expect(
 			deserializeLayout({ ...l, root: { ...l.root, machine: 5 } }),
 		).toBeNull();
-	});
-
-	it('a forced list bypasses the throttle and the in-flight check', () => {
-		let t = 0;
-		const guard = createListGuard(30000, () => t);
-		const first = guard.begin('link:a', true);
-		expect(guard.begin('link:a', true)).toBeNull();
-		const forced = guard.begin('link:a', true, true);
-		expect(forced).not.toBeNull();
-		expect(guard.isLatest('link:a', first as number)).toBe(false);
-		guard.end('link:a');
-		t = 10;
-		expect(guard.begin('link:a', true)).toBeNull();
-		expect(guard.begin('link:a', true, true)).not.toBeNull();
-	});
-
-	it('settles only machines whose list succeeded or that are really gone', () => {
-		const list = [LOCAL_MACHINE, studio, off];
-		const listed = new Set(['link:studio']);
-		const ok = settledMachines(list, listed, true);
-		expect(ok('local')).toBe(true);
-		expect(ok('link:studio')).toBe(true);
-		expect(ok('link:off')).toBe(true);
-		expect(ok('link:gone')).toBe(true);
-		const failed = settledMachines([LOCAL_MACHINE], new Set(), false);
-		expect(failed('link:gone')).toBe(false);
-		expect(failed('local')).toBe(true);
-	});
-
-	it('a stale list proves nothing and a fresh list is authoritative', () => {
-		const stale = { ...LOCAL_MACHINE, stale: true };
-		expect(machineListFresh([stale])).toBe(false);
-		expect(machineListFresh([LOCAL_MACHINE, studio])).toBe(true);
-		const ok = settledMachines([stale], new Set(), machineListFresh([stale]));
-		expect(ok('link:gone')).toBe(false);
-	});
-
-	it('holds stored panes of disabled machines and, on give-up, of all but the gone ones', () => {
-		const list = [LOCAL_MACHINE, studio, off];
-		const hold = heldMachines(list, true, false);
-		expect(hold('link:off')).toBe(true);
-		expect(hold('link:studio')).toBe(false);
-		expect(hold('link:gone')).toBe(false);
-		expect(heldMachines(list, false, false)('link:off')).toBe(false);
-		const all = heldMachines(list, true, true);
-		expect(all('link:studio')).toBe(true);
-		expect(all('link:gone')).toBe(false);
-		expect(all('local')).toBe(false);
-		expect(heldMachines([LOCAL_MACHINE], false, true)('link:gone')).toBe(true);
-	});
-
-	it('throttles restore retries for poll and focus alike and caps them', () => {
-		const base = {
-			restored: false,
-			restoring: false,
-			now: 100000,
-			restoreAt: 80000,
-			attempts: 1,
-		};
-		expect(restoreDue(base)).toBe(false);
-		expect(restoreDue({ ...base, restoreAt: 60000 })).toBe(true);
-		expect(restoreDue({ ...base, restoreAt: 60000, restoring: true })).toBe(
-			false,
-		);
-		expect(restoreDue({ ...base, restoreAt: 60000, restored: true })).toBe(
-			false,
-		);
-		expect(
-			restoreDue({ ...base, restoreAt: 0, attempts: MAX_RESTORE_ATTEMPTS }),
-		).toBe(false);
 	});
 });

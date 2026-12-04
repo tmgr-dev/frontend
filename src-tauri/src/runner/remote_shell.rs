@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -161,26 +161,61 @@ impl ProcSpawn {
   }
 }
 
-struct ProcKiller(Mutex<std::process::Child>);
+struct ProcKiller(Mutex<std::process::Child>, AtomicBool);
+
+#[cfg(unix)]
+fn exited_unreaped(pid: u32) -> bool {
+  let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+  let r = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+  #[cfg(any(target_os = "linux", target_os = "android"))]
+  let who = unsafe { info.si_pid() };
+  #[cfg(not(any(target_os = "linux", target_os = "android")))]
+  let who = info.si_pid;
+  r == 0 && who != 0
+}
+
+impl ProcKiller {
+  fn new(child: std::process::Child) -> ProcKiller {
+    ProcKiller(Mutex::new(child), AtomicBool::new(false))
+  }
+
+  fn kill_group(&self, c: &std::process::Child) {
+    #[cfg(unix)]
+    if !self.1.load(Ordering::SeqCst) {
+      if let Ok(pgid) = i32::try_from(c.id()) {
+        unsafe {
+          libc::kill(-pgid, libc::SIGKILL);
+        }
+      }
+    }
+  }
+}
 
 impl Killer for ProcKiller {
   fn kill(&self) {
     let mut c = lock(&self.0);
-    #[cfg(unix)]
-    if let (Ok(pgid), true) = (i32::try_from(c.id()), matches!(c.try_wait(), Ok(None))) {
-      unsafe {
-        libc::kill(-pgid, libc::SIGKILL);
-      }
-    }
+    self.kill_group(&c);
     let _ = c.kill();
     let _ = c.wait();
+    self.1.store(true, Ordering::SeqCst);
   }
 
   fn wait(&self, timeout: Duration) -> bool {
     let end = Instant::now() + timeout;
     loop {
-      if !matches!(lock(&self.0).try_wait(), Ok(None)) {
-        return true;
+      {
+        let mut c = lock(&self.0);
+        if self.1.load(Ordering::SeqCst) {
+          return true;
+        }
+        #[cfg(unix)]
+        if exited_unreaped(c.id()) {
+          self.kill_group(&c);
+        }
+        if !matches!(c.try_wait(), Ok(None)) {
+          self.1.store(true, Ordering::SeqCst);
+          return true;
+        }
       }
       if Instant::now() >= end {
         return false;
@@ -201,7 +236,7 @@ impl Spawn for ProcSpawn {
       stdin: Box::new(stdin),
       stdout: Box::new(stdout),
       stderr: stderr.map(|e| Box::new(e) as Box<dyn Read + Send>),
-      killer: Arc::new(ProcKiller(Mutex::new(child))),
+      killer: Arc::new(ProcKiller::new(child)),
     })
   }
 }
@@ -428,8 +463,6 @@ pub struct ShellMachine {
   pub enabled: bool,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub reason: Option<String>,
-  #[serde(skip_serializing_if = "std::ops::Not::not")]
-  pub stale: bool,
 }
 
 #[derive(Deserialize)]
@@ -581,11 +614,11 @@ fn machine_for(name: &str, probe: Option<Value>) -> ShellMachine {
     Some(d) if d.get("shell_allowed").and_then(Value::as_bool) != Some(true) => Some(disabled_msg(name)),
     Some(_) => None,
   };
-  ShellMachine { id: format!("link:{name}"), name: name.to_owned(), local: false, enabled: reason.is_none(), reason, stale: false }
+  ShellMachine { id: format!("link:{name}"), name: name.to_owned(), local: false, enabled: reason.is_none(), reason }
 }
 
 fn local_machine() -> ShellMachine {
-  ShellMachine { id: "local".to_owned(), name: "This Mac".to_owned(), local: true, enabled: true, reason: None, stale: false }
+  ShellMachine { id: "local".to_owned(), name: "This Mac".to_owned(), local: true, enabled: true, reason: None }
 }
 
 impl RemoteShells {
@@ -705,7 +738,6 @@ impl RemoteShells {
     let mut out = vec![local_machine()];
     match self.probe_names() {
       None => {
-        out[0].stale = true;
         out.extend(previous.iter().filter(|m| !m.local).cloned());
       }
       Some(names) => {
@@ -722,7 +754,7 @@ impl RemoteShells {
         });
         out.extend(probed);
       } else {
-        out.extend(names.iter().map(|n| ShellMachine { id: format!("link:{n}"), name: n.clone(), local: false, enabled: false, reason: Some(OLD_CLI.to_owned()), stale: false }));
+        out.extend(names.iter().map(|n| ShellMachine { id: format!("link:{n}"), name: n.clone(), local: false, enabled: false, reason: Some(OLD_CLI.to_owned()) }));
       }
       }
     }
@@ -1357,28 +1389,14 @@ mod tests {
     cli.fail_list.store(true, Ordering::SeqCst);
     lock(&r.inner.machines).as_mut().unwrap().0 -= Duration::from_secs(60);
     let second = r.machines();
-    assert!(second[0].stale && !first[0].stale);
     assert_eq!(second[1..], first[1..]);
     let empty = RemoteShells::new(Arc::new(Fake::default()), cli_empty());
     assert_eq!(empty.machines().len(), 1);
   }
 
-  #[test]
-  fn a_cold_failed_list_marks_the_machine_list_stale() {
-    let cli = Arc::new(FakeCli { names: vec!["box"], ..FakeCli::default() });
-    cli.fail_list.store(true, Ordering::SeqCst);
-    let r = RemoteShells::new(Arc::new(Fake::default()), cli);
-    let list = r.machines();
-    assert_eq!(list.len(), 1);
-    assert!(list[0].local && list[0].stale);
-    let json = serde_json::to_value(&list[0]).unwrap();
-    assert_eq!(json["stale"], true);
-    assert!(serde_json::to_value(local_machine()).unwrap().get("stale").is_none());
-  }
-
   #[cfg(unix)]
   #[test]
-  fn kill_spares_the_group_once_the_leader_is_reaped() {
+  fn shut_kills_a_grandchild_left_behind_by_a_leader_that_exited() {
     use std::os::unix::process::CommandExt;
     let mut cmd = Command::new("sh");
     cmd.args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"]).stdout(Stdio::piped()).process_group(0);
@@ -1386,14 +1404,38 @@ mod tests {
     let mut out = String::new();
     child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
     let grandchild: i32 = out.trim().parse().unwrap();
-    child.wait().unwrap();
-    ProcKiller(Mutex::new(child)).kill();
-    std::thread::sleep(Duration::from_millis(300));
-    let alive = unsafe { libc::kill(grandchild, 0) } == 0;
+    let killer = ProcKiller::new(child);
+    assert!(killer.wait(Duration::from_secs(5)));
+    let gone_after = (0..100).any(|_| {
+      std::thread::sleep(Duration::from_millis(20));
+      (unsafe { libc::kill(grandchild, 0) }) == -1
+    });
     unsafe {
       libc::kill(grandchild, libc::SIGKILL);
     }
-    assert!(alive);
+    assert!(gone_after);
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn kill_takes_a_grandchild_of_an_unreaped_exited_leader() {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"]).stdout(Stdio::piped()).process_group(0);
+    let mut child = cmd.spawn().unwrap();
+    let mut out = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    let grandchild: i32 = out.trim().parse().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    ProcKiller::new(child).kill();
+    let gone_after = (0..100).any(|_| {
+      std::thread::sleep(Duration::from_millis(20));
+      (unsafe { libc::kill(grandchild, 0) }) == -1
+    });
+    unsafe {
+      libc::kill(grandchild, libc::SIGKILL);
+    }
+    assert!(gone_after);
   }
 
   fn cli_empty() -> Arc<FakeCli> {
