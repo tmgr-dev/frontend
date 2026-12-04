@@ -624,6 +624,26 @@ fn scope_with_a_registry_directory_that_cannot_be_read_says_it_is_saved() {
 }
 
 #[test]
+fn revoking_a_shell_link_without_a_runner_cannot_confirm_its_shells_closed() {
+    let f = fx();
+    f.trust_leader(
+        "laptop",
+        Scope {
+            allow_shell: true,
+            ..f.scope()
+        },
+    );
+    let out = f
+        .tmgr()
+        .args(["link", "revoke", "laptop"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", err_text(&out));
+    assert!(err_text(&out).contains("not running"), "{}", err_text(&out));
+    assert!(Store::load(&f.paths).unwrap().leaders.is_empty());
+}
+
+#[test]
 fn revoke_is_always_allowed_and_audited() {
     let f = fx();
     f.trust_leader("laptop", f.scope());

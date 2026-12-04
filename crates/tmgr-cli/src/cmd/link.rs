@@ -678,6 +678,12 @@ fn full_access_warnings(old: &Scope, new: &Scope) -> Vec<String> {
     out
 }
 
+fn shells_possible(paths: &Paths, name: &str) -> bool {
+    Store::load(paths).map_or(true, |s| {
+        s.leaders.get(name).is_some_and(|l| l.scope.allow_shell)
+    })
+}
+
 fn revoke_shells(name: &str) -> Result<ShellRevoked> {
     use tmgr_link::runner::{Backend, RunnerClient};
     let outcome = RunnerClient::connect_default_as("cli").and_then(|mut r| r.shell_revoke(name));
@@ -724,12 +730,6 @@ fn revoke_then_close<T>(
     (shells, close())
 }
 
-fn revoke_shells_quietly(name: &str) {
-    if let Err(e) = revoke_shells(name) {
-        eprintln!("warning: {}", e.message);
-    }
-}
-
 fn close_attached(paths: &Paths, name: &str, new: &Scope) -> Result<Option<Terminated>> {
     let hint = |e: Error| e.hint(unknown_workers_hint(paths, name));
     if !registry::any_attached(paths, name, &|a| follower::must_close(new, a)).map_err(hint)? {
@@ -763,8 +763,9 @@ const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn revoke(paths: &Paths, a: &RevokeArgs) -> Result<Output> {
     let name = a.name.as_str();
+    let shells_possible = shells_possible(paths, name);
     let revoked = follower::revoke(paths, name);
-    revoke_shells_quietly(name);
+    let shells = shells_possible.then(|| revoke_shells(name).err()).flatten();
     let mut runner = tmgr_link::runner::RunnerClient::connect_default_as("cli").ok();
     let carried = revoked.as_ref().ok().and_then(|r| r.tombstone.clone());
     let contained = follower::contain_revoked(
@@ -786,6 +787,9 @@ fn revoke(paths: &Paths, a: &RevokeArgs) -> Result<Output> {
         Err(e) => return Err(e),
     };
     let mut problems = Vec::new();
+    if let Some(e) = shells {
+        problems.push(e.message);
+    }
     if contained.workers.survivors > 0 {
         problems.push(format!(
             "{} worker process(es) did not stop",
@@ -885,6 +889,7 @@ fn revoke(paths: &Paths, a: &RevokeArgs) -> Result<Output> {
 
 fn remove(paths: &Paths, name: &str) -> Result<Output> {
     grammar::link_name(name)?;
+    let shells_possible = shells_possible(paths, name);
     let in_use = |s: &Store| -> Result<()> {
         let users = jump::referenced_by(s, name);
         if users.is_empty() {
@@ -913,7 +918,10 @@ fn remove(paths: &Paths, name: &str) -> Result<Output> {
     })?;
     leader::unpin_host(paths, name)?;
     Audit::new(&paths.audit_dir()).append("link.remove", json!({"link": name}))?;
-    revoke_shells_quietly(name);
+    if shells_possible {
+        revoke_shells(name)
+            .map_err(|e| Error::internal(format!("{name} removed, but {}", e.message)))?;
+    }
     Ok(Output::new(
         json!({"link": name}),
         format!("✓ {name} removed, host key unpinned"),
