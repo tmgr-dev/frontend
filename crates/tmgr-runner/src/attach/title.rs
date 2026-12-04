@@ -40,48 +40,7 @@ impl Format {
 }
 
 pub fn clean_title(raw: &str) -> String {
-    let mut out = String::new();
-    let mut chars = raw.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\u{1b}' => match chars.next() {
-                Some('[') => {
-                    for n in chars.by_ref() {
-                        if ('\u{40}'..='\u{7e}').contains(&n) {
-                            break;
-                        }
-                    }
-                }
-                Some(']' | 'P' | 'X' | '^' | '_') => {
-                    while let Some(n) = chars.next() {
-                        if n == '\u{7}' {
-                            break;
-                        }
-                        if n == '\u{1b}' {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            },
-            '\n' | '\r' | '\t' => out.push(' '),
-            '\u{0}'..='\u{1f}'
-            | '\u{7f}'..='\u{9f}'
-            | '\u{61c}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{2069}'
-            | '\u{feff}'
-            | '\u{e0000}'..='\u{e007f}' => {}
-            c => out.push(c),
-        }
-        if out.len() > TITLE_MAX * 8 {
-            break;
-        }
-    }
-    let joined = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    joined.chars().take(TITLE_MAX).collect()
+    crate::sanitize::session_name(raw, TITLE_MAX).unwrap_or_default()
 }
 
 pub fn clip(s: &str, width: usize) -> String {

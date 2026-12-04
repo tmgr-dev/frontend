@@ -355,9 +355,10 @@ fn draw_session_row(
     let (glyph, style) = badge(row);
     put(buf, area.x + 1 + off, y, glyph, style, 1);
     let agent = st.agent_title(row);
+    let shown = row.shown_name();
     let (label, auto) = match agent {
         Some(t) => (t.text.as_str(), t.auto),
-        None => (row.name.as_str(), false),
+        None => (shown.as_str(), false),
     };
     let name_style = if row.state.kind == StateKind::Blocked {
         style
@@ -791,9 +792,10 @@ fn header_geo(p: &PaneRect, st: &ViewState) -> Option<HeaderGeo> {
     let scroll = scroll_label(p, st);
     let row = st.sessions.iter().find(|s| s.id == p.session)?;
     let agent = st.agent_title(row);
+    let shown = row.shown_name();
     let (label, auto) = match agent {
         Some(t) => (t.text.as_str(), t.auto),
-        None => (row.name.as_str(), false),
+        None => (shown.as_str(), false),
     };
     let state = state_label(row);
     let buttons = if p.outer.width >= HEADER_MIN_WIDTH {
@@ -1235,9 +1237,9 @@ fn draw_status(buf: &mut Buffer, area: Rect, st: &ViewState) {
     };
     let focused = match st.focused_row() {
         Some(r) if st.cards_on(&r.id) => {
-            format!("{} · {} · cards on", r.name, state_label(r))
+            format!("{} · {} · cards on", r.shown_name(), state_label(r))
         }
-        Some(r) => format!("{} · {}", r.name, state_label(r)),
+        Some(r) => format!("{} · {}", r.shown_name(), state_label(r)),
         None => "no sessions".to_string(),
     };
     let sep = || text(" · ", dim());

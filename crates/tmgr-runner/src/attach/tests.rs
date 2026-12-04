@@ -2614,6 +2614,25 @@ fn help_rows_resolve_in_the_action_table() {
 }
 
 #[test]
+fn palette_shows_session_names_without_invisible_characters() {
+    let mut v = ViewState::new(
+        vec![
+            row("a", "Manager\u{e0041}", StateKind::Working, "1m"),
+            row("b", "\u{301}\u{200d}", StateKind::Working, "1m"),
+        ],
+        "",
+    );
+    open_palette(&mut v);
+    let labels: Vec<String> = v
+        .entries()
+        .into_iter()
+        .filter(|r| matches!(r.entry, PaletteEntry::Session(_)))
+        .map(|r| r.label)
+        .collect();
+    assert_eq!(labels, ["Manager", "?"]);
+}
+
+#[test]
 fn palette_entries_are_exactly_the_palette_actions() {
     let mut v = ViewState::new(Vec::new(), "");
     open_palette(&mut v);

@@ -5,13 +5,7 @@ const MAX: usize = 64;
 const SUFFIX_ROOM: usize = 4;
 
 fn tidy(raw: &str) -> Option<String> {
-    let joined = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let clean: String = crate::sanitize::sanitize_text(&joined)
-        .chars()
-        .take(MAX - SUFFIX_ROOM)
-        .collect();
-    let clean = clean.trim().to_string();
-    (!clean.is_empty()).then_some(clean)
+    crate::sanitize::session_name(raw, MAX - SUFFIX_ROOM)
 }
 
 pub fn folder_name(cwd: &str) -> Option<String> {
@@ -52,6 +46,25 @@ mod tests {
 
     fn set(names: &[&str]) -> HashSet<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn spoofed_titles_are_cleaned_or_dropped() {
+        assert_eq!(title_name("Manager\u{e0041}").as_deref(), Some("Manager"));
+        assert_eq!(title_name("Man\u{2060}ager").as_deref(), Some("Manager"));
+        assert_eq!(title_name("\u{301}\u{301}"), None);
+        assert_eq!(title_name("\u{200d}"), None);
+        for hidden in ["\u{fe0f}", "\u{34f}", "\u{ad}"] {
+            assert_eq!(
+                title_name(&format!("Manager{hidden}")).as_deref(),
+                Some("Manager")
+            );
+        }
+        for blank in ["\u{3164}", "\u{2800}", "\u{ffa0}"] {
+            assert_eq!(title_name(blank), None);
+        }
+        assert_eq!(title_name("\u{202e}\u{e0041}"), None);
+        assert_eq!(folder_name("/work/app\u{200b}").as_deref(), Some("app"));
     }
 
     #[test]
