@@ -10,7 +10,7 @@
 			<span>{{ capsError || 'Connecting to the runner…' }}</span>
 		</div>
 		<template v-else>
-			<div class="ts-tabs" role="tablist">
+			<div v-if="!embedded" class="ts-tabs" role="tablist">
 				<div
 					v-for="tab in tabs"
 					:key="tab.id"
@@ -279,6 +279,7 @@
 	import { parseActiveScreen } from '@/components/desktop/rail/railState';
 	import { isPttRelease, matchesPttHotkey } from '@/manager/stt/pttHotkey';
 	import { desktopPlatform, isDesktopApp, isMacLike } from '@/utils/desktop';
+	import { isEmbedded } from '@/utils/embedded';
 	import { listen } from '@tauri-apps/api/event';
 	import {
 		computed,
@@ -303,7 +304,14 @@
 		shellKill,
 		shellList,
 		shellMachines,
+		onTerminalHeaderAction,
 	} from './api';
+	import { createHeaderSync } from './headerSync';
+	import {
+		parseTerminalHeaderAction,
+		type TerminalDot,
+		type TerminalHeaderState,
+	} from './titlebarHeader';
 	import {
 		clearSession,
 		closeLeaf,
@@ -459,6 +467,36 @@
 					(name) => titleSync.push(name),
 					{ immediate: true },
 				);
+			}
+
+			const embedded = isEmbedded();
+			const headerSync = createHeaderSync();
+			const headerDot = (tab: Tab): TerminalDot => {
+				const dot = tabStatus(tab);
+				return dot === 'none' ? 'exited' : dot;
+			};
+			const headerState = (): TerminalHeaderState => ({
+				visible: !!caps.value?.shell,
+				tabs: tabs.value.map((t) => ({
+					id: t.id,
+					title: tabTitle(t),
+					dot: headerDot(t),
+				})),
+				activeId: activeId.value ?? '',
+				voice: voice.value,
+				autocomplete: autocomplete.value,
+				polish: polish.value,
+				llmReady: llmReady.value,
+			});
+			if (embedded) {
+				watch(
+					() => activeId.value,
+					() => headerSync.push(headerState(), true),
+				);
+				watch(headerState, (state) => headerSync.push(state), {
+					immediate: true,
+					deep: true,
+				});
 			}
 
 			const updateLayout = (
@@ -738,6 +776,21 @@
 				if (document.visibilityState === 'visible') focusActivePane();
 			};
 			let unlistenActive: (() => void) | null = null;
+			let unlistenHeader: (() => void) | null = null;
+			const onHeaderAction = (payload: unknown) => {
+				const msg = parseTerminalHeaderAction(payload);
+				if (!msg) return;
+				if (msg.action === 'select') {
+					if (!tabs.value.some((t) => t.id === msg.id)) return;
+					activeId.value = msg.id as string;
+					void nextTick(focusActivePane);
+				} else if (msg.action === 'close') closeTab(msg.id as string);
+				else if (msg.action === 'new') openDialog();
+				else if (msg.action === 'autocomplete') toggleAutocomplete();
+				else if (msg.action === 'polish') {
+					if (llmReady.value) togglePolish();
+				} else headerSync.resend();
+			};
 
 			const onVoiceHidden = () => {
 				if (document.hidden) dictation.end();
@@ -791,6 +844,14 @@
 						else unlistenActive = off;
 					})
 					.catch(() => undefined);
+				if (embedded) {
+					void onTerminalHeaderAction(onHeaderAction)
+						.then((off) => {
+							if (disposed) off();
+							else unlistenHeader = off;
+						})
+						.catch(() => undefined);
+				}
 				void dictation.load();
 				try {
 					caps.value = await shellCaps();
@@ -830,6 +891,8 @@
 				window.removeEventListener('focus', onFocusWindow);
 				document.removeEventListener('visibilitychange', onVisible);
 				unlistenActive?.();
+				unlistenHeader?.();
+				headerSync.dispose();
 				titleSync.dispose();
 				dictation.dispose();
 				if (pollTimer) clearInterval(pollTimer);
@@ -837,6 +900,7 @@
 			});
 
 			return {
+				embedded,
 				caps,
 				capsError,
 				sessions,
