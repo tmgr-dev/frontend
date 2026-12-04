@@ -353,7 +353,7 @@ impl Backend for Fake {
             use std::os::unix::fs::PermissionsExt;
             for e in std::fs::read_dir(paths.audit_dir()).unwrap() {
                 let p = e.unwrap().path();
-                std::fs::set_permissions(p, std::fs::Permissions::from_mode(0)).unwrap();
+                std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o000)).unwrap();
             }
         }
         s.next += 1;
