@@ -133,16 +133,36 @@ fn secret_name(name: &str) -> bool {
 }
 
 const NAME_WORDS: [&str; 17] = [
-    "password", "passwd", "passphrase", "pass", "pwd", "token", "tokens", "secret", "secrets", "auth",
-    "authorization", "apikey", "accesskey", "privatekey", "credential", "credentials", "bearer",
+    "password",
+    "passwd",
+    "passphrase",
+    "pass",
+    "pwd",
+    "token",
+    "tokens",
+    "secret",
+    "secrets",
+    "auth",
+    "authorization",
+    "apikey",
+    "accesskey",
+    "privatekey",
+    "credential",
+    "credentials",
+    "bearer",
 ];
 const KEY_PREFIXES: [&str; 6] = ["api", "access", "private", "secret", "signing", "auth"];
 
 fn secret_label(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    let parts: Vec<&str> = lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|p| !p.is_empty()).collect();
+    let parts: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|p| !p.is_empty())
+        .collect();
     parts.iter().any(|p| NAME_WORDS.contains(p))
-        || parts.windows(2).any(|w| w[1] == "key" && KEY_PREFIXES.contains(&w[0]))
+        || parts
+            .windows(2)
+            .any(|w| w[1] == "key" && KEY_PREFIXES.contains(&w[0]))
 }
 
 fn secret_context(cmd: &str) -> bool {
@@ -207,7 +227,11 @@ pub fn looks_secret(cmd: &str) -> bool {
         .any(|c| secret_name(&c[1]))
         || p.env_set.captures_iter(cmd).any(|c| secret_name(&c[1]))
         || p.read_here.captures_iter(cmd).any(|c| secret_name(&c[1]))
-        || p.ps_env.captures_iter(cmd).any(|c| c.get(1).or(c.get(2)).is_some_and(|m| secret_name(m.as_str())))
+        || p.ps_env.captures_iter(cmd).any(|c| {
+            c.get(1)
+                .or(c.get(2))
+                .is_some_and(|m| secret_name(m.as_str()))
+        })
         || p.flag.captures_iter(cmd).any(|c| secret_label(&c[1]))
         || p.key_value.captures_iter(cmd).any(|c| secret_label(&c[1]))
         || p.stdin_pw.is_match(cmd)
@@ -227,7 +251,9 @@ pub fn looks_secret(cmd: &str) -> bool {
         || p.private_key.is_match(cmd)
         || p.secret_command.is_match(cmd)
         || p.url_user.captures_iter(cmd).any(|c| token_like(&c[1]))
-        || p.bare_secret.captures_iter(cmd).any(|c| bare_aws_secret(&c[1]))
+        || p.bare_secret
+            .captures_iter(cmd)
+            .any(|c| bare_aws_secret(&c[1]))
         || p.run.find_iter(cmd).any(|m| {
             !nix_store_hash(cmd, m.start(), m.as_str())
                 && high_entropy_run(m.as_str(), secret_context(cmd))
@@ -267,7 +293,8 @@ pub fn safe_line(s: &str) -> bool {
 fn email_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}").expect("static pattern")
+        Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+            .expect("static pattern")
     })
 }
 
@@ -283,7 +310,8 @@ fn replace_word(s: &str, word: &str, with: &str) -> String {
     while let Some(i) = s[from..].find(word) {
         let start = from + i;
         let end = start + word.len();
-        let glued = (start > 0 && word_byte(bytes[start - 1])) || bytes.get(end).is_some_and(|b| word_byte(*b));
+        let glued = (start > 0 && word_byte(bytes[start - 1]))
+            || bytes.get(end).is_some_and(|b| word_byte(*b));
         if !glued {
             out.push_str(&s[last..start]);
             out.push_str(with);
@@ -321,13 +349,18 @@ fn replace_path(s: &str, path: &str, with: &str) -> String {
 }
 
 fn normalise(s: &str, home: Option<&str>) -> String {
-    let home = home.map(|h| h.trim_end_matches('/')).filter(|h| h.len() > 1);
+    let home = home
+        .map(|h| h.trim_end_matches('/'))
+        .filter(|h| h.len() > 1);
     let mut out = match home {
         Some(h) => replace_path(s, h, "~"),
         None => s.to_owned(),
     };
     out = email_re().replace_all(&out, "<email>").into_owned();
-    if let Some(user) = home.and_then(|h| h.rsplit('/').next()).filter(|u| u.len() >= 2) {
+    if let Some(user) = home
+        .and_then(|h| h.rsplit('/').next())
+        .filter(|u| u.len() >= 2)
+    {
         out = replace_word(&out, user, "<user>");
     }
     out
@@ -335,7 +368,10 @@ fn normalise(s: &str, home: Option<&str>) -> String {
 
 fn export_assign_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(?m)(?:^|[\s;&|(])export\s+(?:-[A-Za-z]+\s+)*[A-Za-z_][A-Za-z0-9_]*=\S").expect("static pattern"))
+    R.get_or_init(|| {
+        Regex::new(r"(?m)(?:^|[\s;&|(])export\s+(?:-[A-Za-z]+\s+)*[A-Za-z_][A-Za-z0-9_]*=\S")
+            .expect("static pattern")
+    })
 }
 
 fn withheld(s: &str) -> bool {
@@ -362,7 +398,9 @@ pub fn prepare_context(
     }
     let kept: Vec<&String> = recent
         .iter()
-        .filter(|r| !r.trim().is_empty() && !r.starts_with(char::is_whitespace) && clean(r, MAX_RECENT_LEN))
+        .filter(|r| {
+            !r.trim().is_empty() && !r.starts_with(char::is_whitespace) && clean(r, MAX_RECENT_LEN)
+        })
         .collect();
     let kept = &kept[kept.len().saturating_sub(MAX_RECENT)..];
     let mut prompt = String::new();
@@ -397,7 +435,12 @@ pub fn parse_reply(raw: &str) -> Option<String> {
         .filter(|l| !l.starts_with("```"))
         .find(|l| !l.is_empty())?;
     let cmd = first.strip_prefix("$ ").unwrap_or(first).trim();
-    if !safe_line(cmd) || looks_secret(cmd) || cmd.contains('`') || cmd.contains("$(") || cmd.contains('!') {
+    if !safe_line(cmd)
+        || looks_secret(cmd)
+        || cmd.contains('`')
+        || cmd.contains("$(")
+        || cmd.contains('!')
+    {
         return None;
     }
     Some(collapse_spaces(cmd))
@@ -521,7 +564,11 @@ mod tests {
     fn home_user_and_email_are_normalised() {
         let out = prep(
             "scp /Users/alice/a.txt bob@example.com:/tmp",
-            &["cd /Users/alice/src", "git config user.email alice@example.com", "su alice"],
+            &[
+                "cd /Users/alice/src",
+                "git config user.email alice@example.com",
+                "su alice",
+            ],
         )
         .unwrap();
         assert!(!out.contains("alice"), "{out}");
@@ -533,26 +580,53 @@ mod tests {
 
     #[test]
     fn username_inside_other_words_is_kept() {
-        assert_eq!(replace_word("malice alice alice2 _alice", "alice", "<user>"), "malice <user> alice2 _alice");
-        assert_eq!(replace_word("alicealice alice", "alice", "<user>"), "alicealice <user>");
+        assert_eq!(
+            replace_word("malice alice alice2 _alice", "alice", "<user>"),
+            "malice <user> alice2 _alice"
+        );
+        assert_eq!(
+            replace_word("alicealice alice", "alice", "<user>"),
+            "alicealice <user>"
+        );
     }
 
     #[test]
     fn leading_space_commands_are_not_sent() {
         let out = prep("git st", &[" ls secret-dir", "\tpwd", "ls -la"]).unwrap();
-        assert!(!out.contains("secret-dir") && !out.contains("pwd") && out.contains("- ls -la\n"), "{out}");
+        assert!(
+            !out.contains("secret-dir") && !out.contains("pwd") && out.contains("- ls -la\n"),
+            "{out}"
+        );
         assert_eq!(prep(" ls", &[]), Err(Refused));
         assert!(prep("", &[]).is_ok());
     }
 
     #[test]
     fn home_is_replaced_only_at_a_path_boundary() {
-        let recent = vec!["cd /Users/alice/x".to_owned(), "ls /Users/alice".to_owned(), "cp /Users/alicia/f /Users/alice.bak /mnt/Users/alice/z".to_owned()];
-        let out = prepare_context("ls /Users/alice/", None, &recent, None, Some("/Users/al")).unwrap();
+        let recent = vec![
+            "cd /Users/alice/x".to_owned(),
+            "ls /Users/alice".to_owned(),
+            "cp /Users/alicia/f /Users/alice.bak /mnt/Users/alice/z".to_owned(),
+        ];
+        let out =
+            prepare_context("ls /Users/alice/", None, &recent, None, Some("/Users/al")).unwrap();
         assert!(out.contains("- cd /Users/alice/x\n"), "{out}");
-        assert!(out.contains("- cp /Users/alicia/f /Users/alice.bak /mnt/Users/alice/z\n"), "{out}");
-        let out = prepare_context("ls /Users/al/src /Users/al", Some("/Users/al/w"), &[], None, Some("/Users/al")).unwrap();
-        assert!(out.contains("cwd: ~/w\n") && out.contains("current input: ls ~/src ~"), "{out}");
+        assert!(
+            out.contains("- cp /Users/alicia/f /Users/alice.bak /mnt/Users/alice/z\n"),
+            "{out}"
+        );
+        let out = prepare_context(
+            "ls /Users/al/src /Users/al",
+            Some("/Users/al/w"),
+            &[],
+            None,
+            Some("/Users/al"),
+        )
+        .unwrap();
+        assert!(
+            out.contains("cwd: ~/w\n") && out.contains("current input: ls ~/src ~"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -566,10 +640,20 @@ mod tests {
         let recent: Vec<String> = (0..9).map(|i| format!("cmd{i}")).collect();
         let out = prepare_context("x", None, &recent, None, None).unwrap();
         assert!(!out.contains("cmd3") && out.contains("cmd4") && out.contains("cmd8"));
-        assert_eq!(out.matches("\n- ").count() + out.starts_with("- ") as usize, 5);
+        assert_eq!(
+            out.matches("\n- ").count() + out.starts_with("- ") as usize,
+            5
+        );
 
         let long = "b".repeat(301);
-        let out = prepare_context("x", None, &[long.clone(), "ok".to_owned(), "multi\nline".to_owned()], None, None).unwrap();
+        let out = prepare_context(
+            "x",
+            None,
+            &[long.clone(), "ok".to_owned(), "multi\nline".to_owned()],
+            None,
+            None,
+        )
+        .unwrap();
         assert!(!out.contains(&long) && out.contains("- ok") && !out.contains("multi"));
 
         let out = prepare_context("x", Some(&"/d".repeat(101)), &[], None, None).unwrap();
@@ -594,7 +678,10 @@ mod tests {
                 format!("DB_PASSWORD={sec}"),
                 format!("curl https://u:{sec}@example.com"),
             ];
-            for c in carriers.iter().filter(|c| sec != "hunter2" || !c.starts_with("echo")) {
+            for c in carriers
+                .iter()
+                .filter(|c| sec != "hunter2" || !c.starts_with("echo"))
+            {
                 if let Ok(out) = prep("ls", &[c, "pwd"]) {
                     assert!(!out.contains(sec), "{c}: {out}");
                 }
@@ -610,7 +697,14 @@ mod tests {
 
     #[test]
     fn secret_in_cwd_is_dropped() {
-        let out = prepare_context("ls", Some("/tmp/ghp_abcdefghijklmnopqrstuvwxyz0123456789"), &[], None, None).unwrap();
+        let out = prepare_context(
+            "ls",
+            Some("/tmp/ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
+            &[],
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(out, "current input: ls");
     }
 
@@ -637,8 +731,14 @@ mod tests {
     fn parse_reply_extracts_one_command() {
         assert_eq!(parse_reply("git status").as_deref(), Some("git status"));
         assert_eq!(parse_reply("  $ ls -la  \n").as_deref(), Some("ls -la"));
-        assert_eq!(parse_reply("```bash\nls -la\n```").as_deref(), Some("ls -la"));
-        assert_eq!(parse_reply("<think>hmm\nmaybe</think>\n\ngit log").as_deref(), Some("git log"));
+        assert_eq!(
+            parse_reply("```bash\nls -la\n```").as_deref(),
+            Some("ls -la")
+        );
+        assert_eq!(
+            parse_reply("<think>hmm\nmaybe</think>\n\ngit log").as_deref(),
+            Some("git log")
+        );
         assert_eq!(parse_reply("ls\nrm -rf /").as_deref(), Some("ls"));
         assert_eq!(parse_reply("<think>never closed ls"), None);
         assert_eq!(parse_reply(""), None);
@@ -647,7 +747,10 @@ mod tests {
 
     #[test]
     fn parse_reply_collapses_inner_space_runs() {
-        assert_eq!(parse_reply("ls   -la     /tmp").as_deref(), Some("ls -la /tmp"));
+        assert_eq!(
+            parse_reply("ls   -la     /tmp").as_deref(),
+            Some("ls -la /tmp")
+        );
         assert_eq!(parse_reply("echo a  \u{e0041}"), None);
         assert_eq!(parse_reply("echo\ta"), None);
     }
