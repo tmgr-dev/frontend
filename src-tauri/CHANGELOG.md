@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.263 — 2026-12-04
+
+- Terminal: a new Terminal window with real shells on this Mac. Open it from the tray, the Window menu, or Option+Shift+X while TMGR is focused (a system-wide shortcut can be turned on in Shortcuts). Tabs, split panes (Cmd+D right, Shift+Cmd+D down), a session list grouped by machine with "+" for a new terminal, a Cmd+K switcher and a status dot per tab. Closing a tab or the window keeps the shell running; reopening it reattaches with the scrollback. Shells are only reachable from the Terminal window.
+
 ## 0.9.262 — 2026-12-04
 
 - Manager Chat: a click on a tmgr.dev link in a message, the message reader or an artifact (task, ticket, page, board, list, dashboard and other workspace pages) now opens inside TMGR and brings the main window to the front, instead of the browser. If the app cannot open the link (unknown page or workspace, not signed in, no answer in 4 seconds) it opens in the browser as before. Cmd/Ctrl/Shift/Alt-click and the right-click "Open in" menu still open the browser. Query strings and anchors are dropped for non-task pages.
