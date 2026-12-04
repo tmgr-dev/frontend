@@ -8,7 +8,8 @@ const ANCHORS: Record<string, string[]> = {
 	'pages/NewForm.vue': ['task-form.open-window'],
 	'pages/PageView.vue': ['task-form.open-window'],
 	'components/desktop/LocalOnlyBanner.vue': ['local.banner'],
-	'components/general/CustomSidebar.vue': ['local.badge', 'nav.create-account'],
+	'components/general/CustomSidebar.vue': ['nav.create-account'],
+	'components/general/nav/WorkspaceMenu.vue': ['local.badge'],
 	'components/desktop/LocalDataSettings.vue': [
 		'settings.data-backups',
 		'settings.backup-now',

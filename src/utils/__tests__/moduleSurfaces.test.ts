@@ -44,7 +44,7 @@ const SURFACE_FILES: Record<SurfaceId, string[]> = {
 	'timer.totals': ['pages/TasksListPage.vue', 'pages/Board.vue'],
 	'routines.stats': ['components/dashboard/StatisticsGrid.vue'],
 	'checkpoints.board-card': ['components/tasks/TaskBoardCard.vue'],
-	'files.nav': ['components/general/CustomSidebar.vue'],
+	'files.nav': ['components/general/nav/ToolsNavList.vue'],
 	'timer.tray-recent': ['components/desktop/DesktopTray.vue'],
 	'timer.hotkey': ['components/desktop/DesktopHotkeys.vue'],
 	'timer.member': [

@@ -1,0 +1,283 @@
+<template>
+	<SidebarMenuItem>
+		<DropdownMenu>
+			<DropdownMenuTrigger as-child>
+				<SidebarMenuButton
+					size="lg"
+					data-tour="nav.workspace-switcher"
+					class="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
+				>
+					<div
+						class="flex min-w-0 flex-1 items-center gap-2"
+						@click="openWorkspaceHome"
+					>
+						<div
+							class="flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground"
+							:style="workspaceIconStyle(activeWorkspace?.color)"
+						>
+							<PackageOpen class="size-4" />
+						</div>
+
+						<div class="grid flex-1 text-left text-sm leading-tight">
+							<span class="flex min-w-0 items-center gap-1.5">
+								<span class="truncate font-semibold">
+									{{ activeWorkspace?.name }}
+								</span>
+								<span
+									v-if="activeWorkspace?.is_local"
+									class="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-2xs font-semibold text-amber-600 uppercase dark:text-amber-400"
+									data-testid="local-workspace-badge"
+									data-tour="local.badge"
+									>{{ $t('nav.sidebar.local') }}</span
+								>
+								<span
+									v-if="isDemo"
+									class="shrink-0 rounded bg-violet-500/15 px-1.5 py-0.5 text-2xs font-semibold text-violet-600 uppercase dark:text-violet-400"
+									data-testid="demo-badge"
+									data-tour="ghost.badge"
+									>{{ $t('nav.sidebar.demo') }}</span
+								>
+							</span>
+							<span class="truncate text-xs">{{
+								activeWorkspace?.is_local
+									? $t('nav.sidebar.storedOnComputer')
+									: $t('nav.sidebar.currentWorkspace')
+							}}</span>
+						</div>
+					</div>
+					<span
+						class="ml-auto flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-border"
+						:title="$t('nav.sidebar.switchWorkspace')"
+					>
+						<ChevronsUpDown class="size-4" />
+					</span>
+				</SidebarMenuButton>
+			</DropdownMenuTrigger>
+
+			<DropdownMenuContent
+				class="max-h-[30rem] w-(--radix-dropdown-menu-trigger-width) min-w-56 overflow-y-auto rounded-lg"
+				align="start"
+				side="bottom"
+				:side-offset="4"
+			>
+				<DropdownMenuLabel class="text-xs text-muted-foreground">
+					{{ $t('nav.sidebar.workspaces') }}
+				</DropdownMenuLabel>
+
+				<DropdownMenuItem
+					v-for="workspace in workspaces"
+					:key="workspace.name"
+					class="cursor-pointer gap-2 p-2"
+					@click="setActiveWorkspace(workspace)"
+				>
+					<div
+						class="flex size-6 items-center justify-center rounded-sm border"
+						:style="workspaceIconStyle(workspace.color)"
+					>
+						<component
+							:is="workspace.id === activeWorkspace.id ? PackageOpen : Package"
+							class="size-4 shrink-0"
+						/>
+					</div>
+
+					<span class="flex-1">{{ workspace.name }}</span>
+					<span
+						v-if="workspace.is_local"
+						class="rounded bg-muted px-1.5 py-0.5 text-2xs font-semibold text-muted-foreground dark:bg-muted"
+						:title="workspace.path"
+						>{{ $t('nav.sidebar.local') }}</span
+					>
+
+					<button
+						v-if="canLeaveWorkspace(workspace)"
+						@click.stop="handleExitWorkspace(workspace, $event)"
+						class="ml-auto flex size-6 items-center justify-center rounded transition-colors hover:bg-destructive/10 hover:text-destructive"
+						:title="$t('nav.sidebar.leaveWorkspace')"
+					>
+						<LogOut class="size-4" />
+					</button>
+				</DropdownMenuItem>
+
+				<DropdownMenuSeparator />
+
+				<DropdownMenuItem
+					class="cursor-pointer gap-2 p-2"
+					@click="$router.push('/settings/workspaces?create')"
+				>
+					<div
+						class="flex size-6 items-center justify-center rounded-md border bg-background"
+					>
+						<Plus class="size-4" />
+					</div>
+					<div class="font-medium text-muted-foreground">
+						{{ $t('nav.sidebar.addWorkspace') }}
+					</div>
+				</DropdownMenuItem>
+
+				<template v-if="isDesktop && activeWorkspace?.is_local">
+					<DropdownMenuItem
+						class="cursor-pointer gap-2 p-2"
+						@click="runLocalAction('reveal')"
+					>
+						<div
+							class="flex size-6 items-center justify-center rounded-md border bg-background"
+						>
+							<FolderOpen class="size-4" />
+						</div>
+						<div class="font-medium text-muted-foreground">
+							{{ revealLabel }}
+						</div>
+					</DropdownMenuItem>
+					<DropdownMenuItem
+						class="cursor-pointer gap-2 p-2"
+						@click="runLocalAction('export')"
+					>
+						<div
+							class="flex size-6 items-center justify-center rounded-md border bg-background"
+						>
+							<FileDown class="size-4" />
+						</div>
+						<div class="font-medium text-muted-foreground">
+							{{ $t('nav.sidebar.exportMarkdown') }}
+						</div>
+					</DropdownMenuItem>
+					<DropdownMenuItem
+						v-if="!isLocalOnly && !isDemo"
+						class="cursor-pointer gap-2 p-2"
+						data-testid="move-to-cloud-menu-item"
+						@click="moveToCloud"
+					>
+						<div
+							class="flex size-6 items-center justify-center rounded-md border bg-background"
+						>
+							<CloudUpload class="size-4" />
+						</div>
+						<div class="font-medium text-muted-foreground">
+							{{ $t('nav.sidebar.moveToCloud') }}
+						</div>
+					</DropdownMenuItem>
+				</template>
+
+				<DropdownMenuItem
+					v-if="isDesktop"
+					class="cursor-pointer gap-2 p-2"
+					@click="openLocalWorkspaceDialog"
+				>
+					<div
+						class="flex size-6 items-center justify-center rounded-md border bg-background"
+					>
+						<HardDrive class="size-4" />
+					</div>
+					<div class="font-medium text-muted-foreground">
+						{{ $t('nav.sidebar.newLocalWorkspace') }}
+					</div>
+				</DropdownMenuItem>
+
+				<DropdownMenuItem
+					class="cursor-pointer gap-2 p-2"
+					@click="$router.push('/settings/workspaces?invite')"
+				>
+					<div
+						class="flex size-6 items-center justify-center rounded-md border bg-background"
+					>
+						<UserPlus class="size-4" />
+					</div>
+					<div class="font-medium text-muted-foreground">
+						{{ $t('nav.sidebar.inviteMembers') }}
+					</div>
+				</DropdownMenuItem>
+			</DropdownMenuContent>
+		</DropdownMenu>
+	</SidebarMenuItem>
+</template>
+
+<script lang="ts">
+	import {
+		DropdownMenu,
+		DropdownMenuContent,
+		DropdownMenuItem,
+		DropdownMenuLabel,
+		DropdownMenuSeparator,
+		DropdownMenuTrigger,
+	} from '@/components/ui/dropdown-menu';
+	import { SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar';
+	import { useDemoWorkspace } from '@/composable/useDemoWorkspace';
+	import { injectWorkspaceSwitcher } from '@/composable/useWorkspaceSwitcher';
+	import { t } from '@/i18n';
+	import store from '@/store';
+	import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
+	import { workspaceIconStyle } from '@/utils/workspaceColor';
+	import {
+		ChevronsUpDown,
+		FileDown,
+		FolderOpen,
+		CloudUpload,
+		HardDrive,
+		LogOut,
+		Package,
+		PackageOpen,
+		Plus,
+		UserPlus,
+	} from 'lucide-vue-next';
+	import { computed, defineComponent } from 'vue';
+	import { useRouter } from 'vue-router';
+
+	export default defineComponent({
+		name: 'WorkspaceMenu',
+		components: {
+			DropdownMenu,
+			DropdownMenuContent,
+			DropdownMenuItem,
+			DropdownMenuLabel,
+			DropdownMenuSeparator,
+			DropdownMenuTrigger,
+			SidebarMenuButton,
+			SidebarMenuItem,
+			ChevronsUpDown,
+			CloudUpload,
+			FileDown,
+			FolderOpen,
+			HardDrive,
+			LogOut,
+			PackageOpen,
+			Plus,
+			UserPlus,
+		},
+		setup() {
+			const router = useRouter();
+			const switcher = injectWorkspaceSwitcher();
+			const { isDemo } = useDemoWorkspace();
+			const isDesktop = isDesktopApp();
+			const isLocalOnly = computed(() => store.getters.isLocalOnly === true);
+			const revealLabel = computed(() => {
+				const platform = desktopPlatform();
+				if (platform === 'windows') return t('nav.sidebar.revealWindows');
+				if (platform === 'linux') return t('nav.sidebar.revealLinux');
+				return t('nav.sidebar.revealMac');
+			});
+			const openWorkspaceHome = (event: MouseEvent) => {
+				const target = event.currentTarget as HTMLElement | null;
+				if (
+					event.button !== 0 ||
+					target?.closest('[data-collapsible="icon"]')
+				) {
+					return;
+				}
+				event.stopPropagation();
+				event.preventDefault();
+				router.push('/app');
+			};
+			return {
+				...switcher,
+				isDemo,
+				isDesktop,
+				isLocalOnly,
+				revealLabel,
+				openWorkspaceHome,
+				workspaceIconStyle,
+				Package,
+				PackageOpen,
+			};
+		},
+	});
+</script>

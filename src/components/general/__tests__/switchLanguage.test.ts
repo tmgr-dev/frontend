@@ -57,7 +57,7 @@ describe('switchLanguage', () => {
 
 describe('language switcher placement', () => {
 	it('sits in the sidebar user menu right after the theme toggle', () => {
-		const sidebar = read('components/general/CustomSidebar.vue');
+		const sidebar = read('components/general/nav/UserMenu.vue');
 		expect(sidebar).toMatch(
 			/<DarkMode \/>\s*<\/DropdownMenuItem>\s*<LanguageMenuItem \/>/,
 		);

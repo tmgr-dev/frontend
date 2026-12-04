@@ -10,7 +10,7 @@ const chart = read('components/usage/machines/MachineTotalsChart.vue');
 const page = read('pages/AiUsageMachines.vue');
 const aiUsage = read('pages/AiUsage.vue');
 const routes = read('router/routes.js');
-const sidebar = read('components/general/CustomSidebar.vue');
+const sidebar = read('components/general/nav/ToolsNavList.vue');
 const en = JSON.parse(
 	readFileSync(join(root, 'locales/en/agents.json'), 'utf8'),
 );
