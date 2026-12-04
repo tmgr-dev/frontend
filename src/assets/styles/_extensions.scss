@@ -298,7 +298,7 @@
 
 html.tauri-desktop {
 	--titlebar-h: 40px;
-	--statusbar-h: 28px;
+	--statusbar-h: 0px;
 	--app-chrome-h: calc(var(--titlebar-h) + var(--statusbar-h));
 	--canvas-gap: 8px;
 }
@@ -445,11 +445,6 @@ html.tauri-desktop ::-webkit-scrollbar-thumb {
 
 html.tauri-desktop .is-scrolling::-webkit-scrollbar-thumb {
 	background-color: hsl(var(--muted-foreground) / 0.45) !important;
-}
-
-.statusbar-offset {
-	left: calc(var(--screen-sidebar-w, 0px) + var(--rail-w, 0px));
-	transition: left 200ms linear;
 }
 
 h1,

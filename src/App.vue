@@ -30,7 +30,7 @@
 			<div class="flex min-h-screen">
 				<DesktopRail v-if="isDesktop && $store.getters.canUseApp" />
 				<DockedScreenBar v-if="isDesktop && $store.getters.canUseApp" />
-				<CustomSidebar>
+				<CustomSidebar :active-tasks="shownActiveTasks">
 					<router-view v-slot="{ Component, route }">
 						<SettingsLayout v-if="route.meta.settingsLayout">
 							<component :is="Component" :key="routeViewKey(route)" />
@@ -40,11 +40,10 @@
 				</CustomSidebar>
 			</div>
 
-			<StatusBar
-				v-if="isDesktop && $store.getters.canUseApp"
+			<ActiveTasks
+				v-if="!isDesktop || !$store.getters.canUseApp"
 				:tasks="shownActiveTasks"
 			/>
-			<ActiveTasks v-else :tasks="shownActiveTasks" />
 			<DesktopTray
 				v-if="isDesktop && $store.getters.canUseApp"
 				:tasks="shownActiveTasks"
@@ -120,7 +119,6 @@
 	import DesktopTray from '@/components/desktop/DesktopTray.vue';
 	import DesktopUpdateCheck from '@/components/desktop/DesktopUpdateCheck.vue';
 	import DesktopWhatsNew from '@/components/desktop/DesktopWhatsNew.vue';
-	import StatusBar from '@/components/desktop/StatusBar.vue';
 	import WindowControls from '@/components/desktop/WindowControls.vue';
 	import Alert from '@/components/general/Alert.vue';
 	import CommandPalette from '@/components/general/CommandPalette.vue';
@@ -209,7 +207,6 @@
 			Alert,
 			CommandPalette,
 			WindowControls,
-			StatusBar,
 			SettingsLayout,
 		},
 		setup() {

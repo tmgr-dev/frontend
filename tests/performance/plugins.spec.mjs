@@ -34,7 +34,7 @@ test('the built-in estimate plugin draws its badge, status bar item, page and ta
 
   await expect(page.getByText('150%').first()).toBeVisible();
   await expect(
-    page.locator('footer').getByText('1h 0m over estimate'),
+    page.locator('header').getByText('1h 0m over estimate'),
   ).toBeVisible();
 
   await page.getByRole('link', { name: 'Estimate vs actual' }).click();
@@ -59,7 +59,7 @@ test('the built-in estimate plugin draws its badge, status bar item, page and ta
   ).toBeVisible();
   await card.getByRole('switch').click();
   await expect(card.getByText('Off')).toBeVisible();
-  await expect(page.locator('footer').getByText('over estimate')).toHaveCount(
+  await expect(page.locator('header').getByText('over estimate')).toHaveCount(
     0,
   );
 });

@@ -117,7 +117,7 @@ test('a logged-out desktop stays silent until sign-in', async ({ page }) => {
   await expect(page.getByTestId('whats-new-modal')).toHaveCount(0);
 });
 
-test('the status bar version reopens the notes and ESC closes them', async ({
+test('the titlebar version menu reopens the notes and ESC closes them', async ({
   page,
 }) => {
   await desktopPage(
@@ -130,7 +130,8 @@ test('the status bar version reopens the notes and ESC closes them', async ({
   await expect(page.getByText('Backlog').first()).toBeVisible();
   await expect(modal).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'v0.9.8' }).click();
+  await page.getByTestId('titlebar-status-dot').click();
+  await page.getByRole('menuitem', { name: 'v0.9.8' }).click();
   await expect(modal).toBeVisible();
   const headings = await modal
     .getByRole('heading', { level: 3 })
@@ -289,7 +290,8 @@ test('a version without notes shows the empty state', async ({ page }) => {
   );
   await page.goto('/demo/board');
   await expect(page.getByText('Backlog').first()).toBeVisible();
-  await page.getByRole('button', { name: 'v0.0.1' }).click();
+  await page.getByTestId('titlebar-status-dot').click();
+  await page.getByRole('menuitem', { name: 'v0.0.1' }).click();
   await expect(
     page
       .getByTestId('whats-new-modal')

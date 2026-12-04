@@ -6,7 +6,6 @@ import { join } from 'path';
 import ts from 'typescript';
 import { createApp, nextTick, ref } from 'vue';
 
-let mockIsDesktop = true;
 const mockGetVersion = jest.fn();
 const mockCheckForUpdateManually = jest.fn();
 const mockInstallUpdate = jest.fn();
@@ -15,10 +14,6 @@ const mockUpdateState = ref<{
 	status: 'idle' | 'checking' | 'ready' | 'installing';
 	version: string;
 }>({ status: 'idle', version: '' });
-
-jest.mock('@/utils/desktop', () => ({
-	isDesktopApp: () => mockIsDesktop,
-}));
 
 jest.mock('@tauri-apps/api/app', () => ({
 	getVersion: () => mockGetVersion(),
@@ -84,10 +79,23 @@ jest.mock('@/components/ui/dropdown-menu', () => {
 			return h('div', null, this.$slots.default?.());
 		},
 	};
+	const item = {
+		emits: ['select'],
+		render(this: any) {
+			return h(
+				'div',
+				{
+					onClick: () =>
+						this.$emit('select', { preventDefault: () => undefined }),
+				},
+				this.$slots.default?.(),
+			);
+		},
+	};
 	return {
 		DropdownMenu: passthrough,
 		DropdownMenuContent: passthrough,
-		DropdownMenuItem: passthrough,
+		DropdownMenuItem: item,
 		DropdownMenuTrigger: passthrough,
 	};
 });
@@ -101,24 +109,22 @@ jest.mock('lucide-vue-next', () => {
 	});
 	return {
 		AlertCircle: icon('alert-circle'),
-		Bell: icon('bell'),
 		BellOff: icon('bell-off'),
 		Check: icon('check'),
-		ChevronRight: icon('chevron-right'),
 		Download: icon('download'),
 		RefreshCw: icon('refresh-cw'),
 		Sparkles: icon('sparkles'),
 	};
 });
 
-const loadStatusBar = () => {
-	const filename = join(__dirname, '../StatusBar.vue');
+const loadTitlebarStatus = () => {
+	const filename = join(__dirname, '../TitlebarStatus.vue');
 	const { descriptor } = parse(readFileSync(filename, 'utf8'), { filename });
-	const script = compileScript(descriptor, { id: 'status-bar' });
+	const script = compileScript(descriptor, { id: 'titlebar-status' });
 	const template = compileTemplate({
 		source: descriptor.template!.content,
 		filename,
-		id: 'status-bar',
+		id: 'titlebar-status',
 		compilerOptions: { bindingMetadata: script.bindings },
 	});
 	const transpile = (code: string) =>
@@ -149,10 +155,10 @@ const flushPromises = async () => {
 	await nextTick();
 };
 
-const mountStatusBar = async () => {
+const mountTitlebarStatus = async () => {
 	const container = document.createElement('div');
 	document.body.appendChild(container);
-	const component = loadStatusBar();
+	const component = loadTitlebarStatus();
 	const app = createApp(component).use(i18n);
 	app.config.globalProperties.$store = {
 		getters: { isLocalOnly: false },
@@ -181,7 +187,6 @@ const deferred = <T>() => {
 
 beforeEach(async () => {
 	jest.useFakeTimers();
-	mockIsDesktop = true;
 	mockGetVersion.mockReset();
 	mockGetVersion.mockResolvedValue('0.9.242');
 	mockCheckForUpdateManually.mockReset();
@@ -196,25 +201,28 @@ afterEach(() => {
 	document.body.innerHTML = '';
 });
 
-test('renders refresh update button next to version in Desktop and hides it in Web', async () => {
-	const desktop = await mountStatusBar();
+test('renders the version and a refresh update item in the connection menu', async () => {
+	const desktop = await mountTitlebarStatus();
 	const btn = desktop.container.querySelector(
-		'[data-testid="statusbar-check-updates"]',
-	) as HTMLButtonElement | null;
+		'[data-testid="titlebar-check-updates"]',
+	) as HTMLElement | null;
 	expect(desktop.container.textContent).toContain('v0.9.242');
 	expect(btn).not.toBeNull();
-	expect(btn?.disabled).toBe(false);
+	expect(btn?.getAttribute('disabled')).not.toBe('true');
 	expect(btn?.getAttribute('aria-label')).toBe('Check for updates');
 	expect(btn?.getAttribute('title')).toBe('Check for updates');
 	expect(btn?.querySelector('[data-icon="refresh-cw"]')).not.toBeNull();
 	desktop.unmount();
+});
 
-	mockIsDesktop = false;
-	const web = await mountStatusBar();
-	expect(
-		web.container.querySelector('[data-testid="statusbar-check-updates"]'),
-	).toBeNull();
-	web.unmount();
+test("opens What's new from the version item", async () => {
+	const { container, unmount } = await mountTitlebarStatus();
+	const version = Array.from(container.querySelectorAll('div')).find(
+		(el) => el.textContent?.trim() === 'v0.9.242' && el.children.length === 0,
+	);
+	version?.click();
+	expect(mockOpenWhatsNew).toHaveBeenCalledTimes(1);
+	unmount();
 });
 
 test('spins and disables during in-flight check and dedupes concurrent clicks', async () => {
@@ -224,16 +232,16 @@ test('spins and disables during in-flight check and dedupes concurrent clicks', 
 		return pending.promise;
 	});
 
-	const { container, unmount } = await mountStatusBar();
+	const { container, unmount } = await mountTitlebarStatus();
 	const btn = container.querySelector(
-		'[data-testid="statusbar-check-updates"]',
-	) as HTMLButtonElement;
+		'[data-testid="titlebar-check-updates"]',
+	) as HTMLElement;
 
 	btn.click();
 	await nextTick();
 
 	expect(mockCheckForUpdateManually).toHaveBeenCalledTimes(1);
-	expect(btn.disabled).toBe(true);
+	expect(btn.getAttribute('disabled')).toBe('true');
 	expect(btn.getAttribute('aria-busy')).toBe('true');
 	expect(btn.getAttribute('title')).toBe('Checking for updates…');
 	expect(
@@ -252,10 +260,10 @@ test('spins and disables during in-flight check and dedupes concurrent clicks', 
 
 test('shows temporary up-to-date check icon, resets after 2.5s, and cleans up timer on unmount', async () => {
 	mockCheckForUpdateManually.mockResolvedValue({ kind: 'up-to-date' });
-	const { container, unmount } = await mountStatusBar();
+	const { container, unmount } = await mountTitlebarStatus();
 	const btn = container.querySelector(
-		'[data-testid="statusbar-check-updates"]',
-	) as HTMLButtonElement;
+		'[data-testid="titlebar-check-updates"]',
+	) as HTMLElement;
 
 	btn.click();
 	await flushPromises();
@@ -284,10 +292,10 @@ test('hands off to existing update button when an update is available', async ()
 		return { kind: 'available', version: '0.9.243' };
 	});
 
-	const { container, unmount } = await mountStatusBar();
+	const { container, unmount } = await mountTitlebarStatus();
 	const btn = container.querySelector(
-		'[data-testid="statusbar-check-updates"]',
-	) as HTMLButtonElement;
+		'[data-testid="titlebar-check-updates"]',
+	) as HTMLElement;
 
 	btn.click();
 	await flushPromises();
@@ -308,10 +316,10 @@ test('handles error outcome cleanly and resets after 2.5s', async () => {
 		message: 'network error',
 	});
 
-	const { container, unmount } = await mountStatusBar();
+	const { container, unmount } = await mountTitlebarStatus();
 	const btn = container.querySelector(
-		'[data-testid="statusbar-check-updates"]',
-	) as HTMLButtonElement;
+		'[data-testid="titlebar-check-updates"]',
+	) as HTMLElement;
 
 	btn.click();
 	await flushPromises();
@@ -331,10 +339,10 @@ test('handles error outcome cleanly and resets after 2.5s', async () => {
 test('handles rejected checkForUpdateManually without unhandled rejection', async () => {
 	mockCheckForUpdateManually.mockRejectedValue(new Error('unexpected failure'));
 
-	const { container, unmount } = await mountStatusBar();
+	const { container, unmount } = await mountTitlebarStatus();
 	const btn = container.querySelector(
-		'[data-testid="statusbar-check-updates"]',
-	) as HTMLButtonElement;
+		'[data-testid="titlebar-check-updates"]',
+	) as HTMLElement;
 
 	btn.click();
 	await flushPromises();
@@ -347,12 +355,12 @@ test('handles rejected checkForUpdateManually without unhandled rejection', asyn
 test('marks refresh button busy, disabled, and spinning while update is installing', async () => {
 	mockUpdateState.value = { status: 'installing', version: '0.9.243' };
 
-	const { container, unmount } = await mountStatusBar();
+	const { container, unmount } = await mountTitlebarStatus();
 	const btn = container.querySelector(
-		'[data-testid="statusbar-check-updates"]',
-	) as HTMLButtonElement;
+		'[data-testid="titlebar-check-updates"]',
+	) as HTMLElement;
 
-	expect(btn.disabled).toBe(true);
+	expect(btn.getAttribute('disabled')).toBe('true');
 	expect(btn.getAttribute('aria-busy')).toBe('true');
 	expect(btn.getAttribute('title')).toBe('Updating…');
 	expect(

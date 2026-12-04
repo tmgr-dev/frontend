@@ -122,7 +122,6 @@
 		"awayNotifyBody": "タイマーは動き続けています。TMGR を開いて、残すか停止してください。"
 	},
 	"statusBar": {
-		"local": "ローカル",
 		"plugin": "{name}（プラグイン）",
 		"pluginTooltip": "{name}（プラグイン）: {tooltip}",
 		"dnd": "応答不可",

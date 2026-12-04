@@ -1,45 +1,28 @@
 <template>
-	<footer
-		class="statusbar-offset fixed right-0 bottom-0 z-30 flex h-[var(--statusbar-h)] items-center bg-sidebar text-xs text-muted-foreground"
+	<div
+		data-tauri-drag-region
+		class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
 	>
-		<div class="flex h-full min-w-0 items-center gap-1.5 px-3">
-			<span
-				v-if="workspace?.is_local"
-				class="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-2xs font-semibold text-amber-600 uppercase dark:text-amber-400"
-				:title="workspace.path"
-				>{{ $t('desktop.statusBar.local') }}</span
-			>
-			<router-link
-				v-if="workspace"
-				:to="`/${workspace.code}/list`"
-				class="truncate hover:text-foreground"
-			>
-				{{ workspace.name }}
-			</router-link>
-			<ChevronRight v-if="workspace && title" class="h-3 w-3 shrink-0" />
-			<span class="truncate text-foreground">{{ title }}</span>
-		</div>
-
 		<button
 			v-if="runningTask"
 			type="button"
-			class="flex h-full min-w-0 items-center gap-2 rounded-md px-2 text-foreground hover:bg-muted"
+			class="flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-foreground hover:bg-muted"
 			:title="runningTask.title"
 			@click="openTask(runningTask)"
 		>
 			<span
 				class="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500"
 			/>
-			<span class="max-w-[260px] truncate">{{ runningTask.title }}</span>
-			<span class="font-mono font-semibold text-emerald-500">
+			<span class="hidden max-w-[180px] truncate @[1100px]/titlebar:inline">{{
+				runningTask.title
+			}}</span>
+			<span class="shrink-0 font-mono font-semibold text-emerald-500">
 				{{ runningElapsed }}
 			</span>
-			<span v-if="tasks.length > 1" class="text-muted-foreground">
+			<span v-if="tasks.length > 1" class="shrink-0 text-muted-foreground">
 				+{{ tasks.length - 1 }}
 			</span>
 		</button>
-
-		<div class="flex-1" />
 
 		<component
 			:is="item.command ? 'button' : 'div'"
@@ -55,117 +38,125 @@
 					: $t('desktop.statusBar.plugin', { name: item.pluginName })
 			"
 			:class="[
-				'flex h-full items-center px-3',
+				'flex h-7 min-w-0 items-center rounded-md px-2',
 				item.command && 'hover:bg-muted hover:text-foreground',
 			]"
 			@click="item.command && runPluginCommand(item)"
 		>
-			{{ item.text }}
+			<span class="max-w-[72px] truncate @[1100px]/titlebar:max-w-[160px]">{{
+				item.text
+			}}</span>
 		</component>
-
-		<DropdownMenu v-if="!localOnly">
-			<DropdownMenuTrigger as-child>
-				<button
-					type="button"
-					class="flex h-full items-center px-2 text-muted-foreground hover:bg-muted hover:text-foreground"
-					:class="dndActive && 'text-amber-600 dark:text-amber-400'"
-					:title="
-						dndActive
-							? $t('desktop.statusBar.dndOn')
-							: $t('desktop.statusBar.dnd')
-					"
-				>
-					<BellOff v-if="dndActive" class="h-3.5 w-3.5" />
-					<Bell v-else class="h-3.5 w-3.5" />
-				</button>
-			</DropdownMenuTrigger>
-			<DropdownMenuContent align="end">
-				<DropdownMenuItem
-					v-for="option in dndOptions"
-					:key="option.value"
-					@select="setDnd(option.value)"
-				>
-					<Check
-						class="mr-2 h-3.5 w-3.5"
-						:class="dndOption === option.value ? 'opacity-100' : 'opacity-0'"
-					/>
-					{{ $t(option.labelKey) }}
-				</DropdownMenuItem>
-			</DropdownMenuContent>
-		</DropdownMenu>
-
-		<div
-			v-if="!localOnly"
-			class="flex h-full items-center gap-1.5 px-3"
-			:title="$t('desktop.statusBar.realtime', { state: connectionState })"
-		>
-			<span :class="['h-1.5 w-1.5 rounded-full', liveDotClass]" />
-			{{ liveLabel }}
-		</div>
 
 		<button
 			v-if="update.status !== 'idle'"
 			type="button"
-			class="flex h-full items-center gap-1.5 px-3 font-medium text-primary hover:bg-muted"
+			class="flex h-7 shrink-0 items-center gap-1.5 rounded-pill bg-primary/10 px-2.5 font-medium text-primary hover:bg-primary/20 disabled:opacity-70"
 			:disabled="update.status === 'installing' || update.status === 'checking'"
 			:title="$t('desktop.statusBar.restartToInstall')"
 			@click="installUpdate"
 		>
 			<Download class="h-3.5 w-3.5" />
-			{{ updateLabel }}
+			<span class="hidden @[1100px]/titlebar:inline">{{ updateLabel }}</span>
 		</button>
 
-		<div v-if="version" class="flex h-full items-center">
-			<button
-				type="button"
-				:class="[
-					'flex h-full items-center pl-3 hover:bg-muted hover:text-foreground',
-					isDesktop ? 'pr-1' : 'pr-3',
-				]"
-				:title="$t('desktop.statusBar.whatsNew')"
-				@click="openWhatsNew"
-			>
-				v{{ version }}
-			</button>
-			<button
-				v-if="isDesktop"
-				type="button"
-				data-testid="statusbar-check-updates"
-				class="mr-1.5 flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-60"
-				:disabled="updateCheckBusy"
-				:aria-busy="updateCheckBusy ? 'true' : undefined"
-				:aria-label="updateCheckTitle"
-				:title="updateCheckTitle"
-				@click="handleManualUpdateCheck"
-			>
-				<RefreshCw
-					v-if="updateCheckBusy || updateFeedback === 'idle'"
-					:class="['h-3 w-3', updateCheckBusy && 'animate-spin']"
-				/>
-				<Check
-					v-else-if="updateFeedback === 'up-to-date'"
-					class="h-3 w-3 text-emerald-500"
-				/>
-				<AlertCircle v-else class="h-3 w-3 text-destructive" />
-			</button>
-		</div>
+		<span
+			v-if="!localOnly && dndActive"
+			class="flex h-7 w-7 shrink-0 items-center justify-center text-amber-600 dark:text-amber-400"
+			:title="$t('desktop.statusBar.dndOn')"
+		>
+			<BellOff class="h-3.5 w-3.5" />
+		</span>
 
-		<div class="flex h-full items-center gap-0.5 px-1.5">
-			<button
-				v-if="aiEnabled"
-				type="button"
-				:title="$t('desktop.statusBar.askAi')"
-				:class="[
-					'flex h-6 w-7 items-center justify-center rounded-md hover:bg-muted hover:text-foreground',
-					aiPanelOpen && 'bg-muted text-foreground',
-				]"
-				@click="toggleAi"
-			>
-				<Sparkles class="h-3.5 w-3.5" />
-			</button>
-			<ActiveCursorAgents v-if="cursorEnabled" />
-		</div>
-	</footer>
+		<button
+			v-if="aiEnabled"
+			type="button"
+			:title="$t('desktop.statusBar.askAi')"
+			:class="[
+				'flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-muted hover:text-foreground',
+				aiPanelOpen && 'bg-muted text-foreground',
+			]"
+			@click="toggleAi"
+		>
+			<Sparkles class="h-3.5 w-3.5" />
+		</button>
+		<ActiveCursorAgents v-if="cursorEnabled" />
+
+		<DropdownMenu>
+			<DropdownMenuTrigger as-child>
+				<button
+					type="button"
+					data-testid="titlebar-status-dot"
+					class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-muted"
+					:title="
+						localOnly
+							? $t('desktop.statusBar.whatsNew')
+							: $t('desktop.statusBar.realtime', { state: connectionState })
+					"
+				>
+					<span
+						:class="[
+							'h-1.5 w-1.5 rounded-full',
+							localOnly ? 'bg-muted-foreground' : liveDotClass,
+						]"
+					/>
+				</button>
+			</DropdownMenuTrigger>
+			<DropdownMenuContent align="end" class="min-w-44">
+				<div
+					v-if="!localOnly"
+					class="flex items-center gap-2 px-2 py-1.5 text-xs text-muted-foreground"
+				>
+					<span :class="['h-1.5 w-1.5 rounded-full', liveDotClass]" />
+					{{ liveLabel }}
+				</div>
+				<div v-if="!localOnly" class="-mx-1 my-1 h-px bg-border" />
+				<DropdownMenuItem
+					v-if="version"
+					:title="$t('desktop.statusBar.whatsNew')"
+					@select="openWhatsNew"
+				>
+					v{{ version }}
+				</DropdownMenuItem>
+				<DropdownMenuItem
+					data-testid="titlebar-check-updates"
+					:disabled="updateCheckBusy"
+					:aria-busy="updateCheckBusy ? 'true' : undefined"
+					:aria-label="updateCheckTitle"
+					:title="updateCheckTitle"
+					@select="(event) => handleManualUpdateCheck(event)"
+				>
+					<RefreshCw
+						v-if="updateCheckBusy || updateFeedback === 'idle'"
+						:class="['h-3 w-3', updateCheckBusy && 'animate-spin']"
+					/>
+					<Check
+						v-else-if="updateFeedback === 'up-to-date'"
+						class="h-3 w-3 text-emerald-500"
+					/>
+					<AlertCircle v-else class="h-3 w-3 text-destructive" />
+					{{ updateCheckTitle }}
+				</DropdownMenuItem>
+				<template v-if="!localOnly">
+					<div class="-mx-1 my-1 h-px bg-border" />
+					<div class="px-2 py-1.5 text-xs text-muted-foreground">
+						{{ $t('desktop.statusBar.dnd') }}
+					</div>
+					<DropdownMenuItem
+						v-for="option in dndOptions"
+						:key="option.value"
+						@select="setDnd(option.value)"
+					>
+						<Check
+							class="mr-2 h-3.5 w-3.5"
+							:class="dndOption === option.value ? 'opacity-100' : 'opacity-0'"
+						/>
+						{{ $t(option.labelKey) }}
+					</DropdownMenuItem>
+				</template>
+			</DropdownMenuContent>
+		</DropdownMenu>
+	</div>
 </template>
 
 <script>
@@ -181,7 +172,6 @@
 	import { pluginHost, pluginState } from '@/pluginSystem/state';
 	import router from '@/router';
 	import store from '@/store';
-	import { isDesktopApp } from '@/utils/desktop';
 	import {
 		checkForUpdateManually,
 		installUpdate,
@@ -192,10 +182,8 @@
 	import { openWhatsNew } from '@/utils/whatsNewState';
 	import {
 		AlertCircle,
-		Bell,
 		BellOff,
 		Check,
-		ChevronRight,
 		Download,
 		RefreshCw,
 		Sparkles,
@@ -226,7 +214,7 @@
 	];
 
 	export default defineComponent({
-		name: 'StatusBar',
+		name: 'TitlebarStatus',
 		components: {
 			ActiveCursorAgents,
 			DropdownMenu,
@@ -234,10 +222,8 @@
 			DropdownMenuItem,
 			DropdownMenuTrigger,
 			AlertCircle,
-			Bell,
 			BellOff,
 			Check,
-			ChevronRight,
 			Download,
 			RefreshCw,
 			Sparkles,
@@ -246,7 +232,6 @@
 			tasks: { type: Array, default: () => [] },
 		},
 		setup(props) {
-			const isDesktop = isDesktopApp();
 			const { connectionState } = usePusher();
 			const now = ref(Math.floor(Date.now() / 1000));
 			const version = ref('');
@@ -303,7 +288,8 @@
 				}, 2500);
 			};
 
-			const handleManualUpdateCheck = async () => {
+			const handleManualUpdateCheck = async (event) => {
+				event?.preventDefault?.();
 				if (updateCheckBusy.value) return;
 				clearUpdateFeedbackTimer();
 				updateFeedback.value = 'idle';
@@ -357,8 +343,6 @@
 
 			return {
 				localOnly: computed(() => store.getters.isLocalOnly === true),
-				workspace: computed(() => store.getters.currentWorkspace),
-				title: computed(() => store.state.metaTitle || ''),
 				aiPanelOpen: computed(() => store.state.aiPanelOpen),
 				aiEnabled: computed(() =>
 					store.getters['featureToggles/isFeatureEnabled']('ai.assistant'),
@@ -380,7 +364,6 @@
 				updateLabel,
 				liveDotClass,
 				version,
-				isDesktop,
 				update: updateState,
 				updateFeedback,
 				updateCheckBusy,
