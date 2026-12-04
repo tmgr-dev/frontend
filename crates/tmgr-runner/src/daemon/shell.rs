@@ -356,7 +356,10 @@ impl Runner {
             check_command(c)?;
         }
         if let Some(n) = &q.name {
-            if n.is_empty() || n.chars().count() > 64 || n.chars().any(char::is_control) {
+            if n.chars().count() > 64
+                || n.chars().any(char::is_control)
+                || crate::sanitize::session_name(n, 64).is_none()
+            {
                 return Err(api(
                     ErrorCode::InvalidParams,
                     "name must be 1 to 64 printable characters",
@@ -378,13 +381,7 @@ impl Runner {
                     "cwd must be an existing directory",
                 )
             })?;
-        let name = q.name.clone().unwrap_or_else(|| {
-            if cwd == Path::new("/") {
-                "shell".into()
-            } else {
-                default_name(&cwd.display().to_string())
-            }
-        });
+        let name = shell_name(q.name.as_deref(), &cwd);
         let _g = lock(&self.create_lock);
         let _fence = match &origin {
             Some(o) => {
@@ -616,5 +613,30 @@ impl Runner {
             return Err(denied("link changed; re-request"));
         }
         Ok(trust)
+    }
+}
+
+fn shell_name(name: Option<&str>, cwd: &Path) -> String {
+    name.and_then(|n| crate::sanitize::session_name(n, 64))
+        .unwrap_or_else(|| {
+            if cwd == Path::new("/") {
+                "shell".into()
+            } else {
+                default_name(&cwd.display().to_string())
+            }
+        })
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn shell_names_are_cleaned() {
+        let cwd = Path::new("/work/app");
+        assert_eq!(shell_name(Some("Manager\u{e0041}"), cwd), "Manager");
+        assert_eq!(shell_name(Some("Manager\u{fe0f}"), cwd), "Manager");
+        assert_eq!(shell_name(None, cwd), "app");
+        assert_eq!(shell_name(None, Path::new("/")), "shell");
     }
 }

@@ -4,7 +4,23 @@ pub fn unsafe_char(c: char) -> bool {
   c.is_control()
     || matches!(
       c,
-      '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}'
+      '\u{00AD}'
+        | '\u{034F}'
+        | '\u{061C}'
+        | '\u{115F}'..='\u{11FF}'
+        | '\u{17B4}' | '\u{17B5}'
+        | '\u{180B}'..='\u{180F}'
+        | '\u{200B}'..='\u{200F}'
+        | '\u{2028}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}'
+        | '\u{2800}'
+        | '\u{3164}'
+        | '\u{FE00}'..='\u{FE0F}'
+        | '\u{FEFF}'
+        | '\u{FFA0}'
+        | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{E0000}'..='\u{E007F}'
+        | '\u{E0100}'..='\u{E01EF}'
     )
 }
 
@@ -36,11 +52,14 @@ mod tests {
     assert_eq!(text("Man\u{2060}ager", 50), "Manager");
     assert_eq!(text("Man\u{180E}\u{FFF9}ager\u{206A}", 50), "Manager");
     assert!(unsafe_char('\u{E007F}') && unsafe_char('\u{2065}'));
+    for hidden in ["\u{FE0F}", "\u{34F}", "\u{AD}", "\u{E0100}", "\u{17B4}", "\u{1160}", "\u{3164}", "\u{FFA0}", "\u{2800}", "\u{115F}"] {
+      assert_eq!(text(&format!("Manager{hidden}"), 50), "Manager", "{hidden:?}");
+    }
   }
 
   #[test]
   fn names_without_visible_width_become_empty() {
-    for raw in ["\u{301}\u{301}", "\u{200D}", "\u{E0041}\u{202E}", "  ", "\u{301}\u{200B}"] {
+    for raw in ["\u{301}\u{301}", "\u{200D}", "\u{E0041}\u{202E}", "  ", "\u{301}\u{200B}", "\u{3164}", "\u{2800}", "\u{FFA0}"] {
       assert_eq!(text(raw, 50), "", "{raw:?}");
     }
     assert_eq!(text("e\u{301}", 50), "e\u{301}");

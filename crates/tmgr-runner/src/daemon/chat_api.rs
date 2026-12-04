@@ -1593,7 +1593,7 @@ impl Runner {
             .iter()
             .map(|s| {
                 let i = lock(&s.inner);
-                (i.meta.id.clone(), i.meta.name.clone())
+                (i.meta.id.clone(), crate::sanitize::name_key(&i.meta.name))
             })
             .collect();
         for s in live.iter().filter(|s| !s.is_exited()) {
@@ -1612,14 +1612,15 @@ impl Runner {
                     .iter()
                     .find(|(t, _)| *t == m.id)
                     .and_then(|(_, t)| crate::autoname::title_name(t));
-                let at_default = m.name == default_name(m.argv.first().map_or("", |a| a));
+                let at_default = crate::sanitize::name_key(&m.name)
+                    == default_name(m.argv.first().map_or("", |a| a));
                 if from_title.is_none() && !at_default {
                     continue;
                 }
                 let Some(base) = from_title.or_else(|| crate::autoname::folder_name(&m.cwd)) else {
                     continue;
                 };
-                (m.id.clone(), m.name.clone(), base)
+                (m.id.clone(), crate::sanitize::name_key(&m.name), base)
             };
             let taken = names
                 .iter()
@@ -2723,16 +2724,39 @@ mod tests {
             "Manager\u{200b}",
             "Man\u{2060}ager",
             "Man\u{202e}ager",
+            "Manager\u{fe0f}",
+            "Manager\u{34f}",
+            "Manager\u{ad}",
         ] {
             let err = rt.rename("b", spoof).unwrap_err();
             assert_eq!(err.code, ErrorCode::Busy, "{spoof:?}");
         }
-        for bad in ["\u{301}\u{301}", "\u{200d}", "\u{e0041}\u{202e}"] {
+        for bad in [
+            "\u{301}\u{301}",
+            "\u{200d}",
+            "\u{e0041}\u{202e}",
+            "\u{3164}",
+            "\u{2800}",
+            "\u{ffa0}",
+        ] {
             let err = rt.rename("b", bad).unwrap_err();
             assert_eq!(err.code, ErrorCode::InvalidParams, "{bad:?}");
         }
         rt.rename("b", "Other\u{e0041}").unwrap();
         assert_eq!(name_of(&rt, "b"), "Other");
+    }
+
+    #[test]
+    fn rename_collides_with_a_name_saved_before_the_fix() {
+        let t = tempfile::Builder::new()
+            .prefix("an-old")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_named(&rt, t.path(), "a", "Manager\u{e0041}", "/work/app", 1);
+        add_named(&rt, t.path(), "b", "claude", "/work/app", 2);
+        let err = rt.rename("b", "Manager").unwrap_err();
+        assert_eq!(err.code, ErrorCode::Busy);
     }
 
     fn add_codex_named(rt: &Arc<Runner>, t: &Path, id: &str, name: &str, cwd: &str, created: u64) {

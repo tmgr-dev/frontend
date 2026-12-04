@@ -54,6 +54,15 @@ mod tests {
         assert_eq!(title_name("Man\u{2060}ager").as_deref(), Some("Manager"));
         assert_eq!(title_name("\u{301}\u{301}"), None);
         assert_eq!(title_name("\u{200d}"), None);
+        for hidden in ["\u{fe0f}", "\u{34f}", "\u{ad}"] {
+            assert_eq!(
+                title_name(&format!("Manager{hidden}")).as_deref(),
+                Some("Manager")
+            );
+        }
+        for blank in ["\u{3164}", "\u{2800}", "\u{ffa0}"] {
+            assert_eq!(title_name(blank), None);
+        }
         assert_eq!(title_name("\u{202e}\u{e0041}"), None);
         assert_eq!(folder_name("/work/app\u{200b}").as_deref(), Some("app"));
     }
