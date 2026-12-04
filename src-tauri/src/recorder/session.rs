@@ -8,6 +8,8 @@ use super::store::{self, RecordingMeta, Status};
 use super::wav::{WavWriter, SAMPLE_RATE};
 
 pub const MIN_FREE_BYTES: u64 = 1_000_000_000;
+pub const STOP_FREE_BYTES: u64 = 200_000_000;
+pub const DISK_FULL: &str = "Disk is full";
 const GAP_TOLERANCE_SAMPLES: u64 = (SAMPLE_RATE / 10) as u64;
 const SILENT_AFTER_MS: u64 = 8_000;
 const SILENT_PEAK: f32 = 0.002;
@@ -92,7 +94,11 @@ impl Shared {
       Channel::Mic => shared.mic.lock().unwrap_or_else(|e| e.into_inner()).push(t_ns, samples),
       Channel::System => {
         bump(&shared.system_peak, peak_of(samples));
-        shared.system.lock().unwrap_or_else(|e| e.into_inner()).push(t_ns, samples);
+        shared
+          .system
+          .lock()
+          .unwrap_or_else(|e| e.into_inner())
+          .push(t_ns, samples);
       }
     })
   }
@@ -113,8 +119,10 @@ impl Session {
     }
     let id = store::new_id()?;
     let now = chrono::Local::now();
-    let title =
-      title.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).unwrap_or_else(|| format!("Meeting {}", now.format("%Y-%m-%d %H:%M")));
+    let title = title
+      .map(|t| t.trim().to_owned())
+      .filter(|t| !t.is_empty())
+      .unwrap_or_else(|| format!("Meeting {}", now.format("%Y-%m-%d %H:%M")));
     let meta = RecordingMeta {
       id: id.clone(),
       title,
@@ -137,13 +145,25 @@ impl Session {
     let mic = open(store::MIC_FILE).map_err(abort)?;
     let system = open(store::SYSTEM_FILE).map_err(abort)?;
     let shared = Arc::new(Shared {
-      mic: Mutex::new(Track { writer: Some(mic), error: None }),
-      system: Mutex::new(Track { writer: Some(system), error: None }),
+      mic: Mutex::new(Track {
+        writer: Some(mic),
+        error: None,
+      }),
+      system: Mutex::new(Track {
+        writer: Some(system),
+        error: None,
+      }),
       system_peak: AtomicU32::new(0),
     });
     let started = Instant::now();
     let capture = starter(shared.sink()).map_err(|e| abort(e.to_string()))?;
-    Ok(Self { root: root.to_owned(), meta, shared, capture, started })
+    Ok(Self {
+      root: root.to_owned(),
+      meta,
+      shared,
+      capture,
+      started,
+    })
   }
 
   pub fn id(&self) -> &str {
@@ -162,14 +182,35 @@ impl Session {
     self.elapsed_ms() > SILENT_AFTER_MS && (!self.capture.system_active() || self.shared.quiet())
   }
 
+  pub fn track_error(&self) -> Option<String> {
+    let first = |m: &Mutex<Track>| m.lock().unwrap_or_else(|e| e.into_inner()).error.clone();
+    first(&self.shared.mic).or_else(|| first(&self.shared.system))
+  }
+
+  #[cfg(test)]
   pub fn stop(self) -> Result<RecordingMeta, String> {
+    self.stop_with(None)
+  }
+
+  pub fn stop_with(self, extra_error: Option<&str>) -> Result<RecordingMeta, String> {
     let silent = self.system_silent();
-    let Self { root, mut meta, shared, capture, started: _ } = self;
+    let Self {
+      root,
+      mut meta,
+      shared,
+      capture,
+      started: _,
+    } = self;
     capture.stop();
     let mut mic = shared.mic.lock().unwrap_or_else(|e| e.into_inner());
     let mut system = shared.system.lock().unwrap_or_else(|e| e.into_inner());
-    let longest = [&mic, &system].iter().filter_map(|t| t.writer.as_ref().map(WavWriter::samples)).max().unwrap_or(0);
-    let mut errors: Vec<String> = [&mic.error, &system.error].into_iter().flatten().cloned().collect();
+    let longest = [&mic, &system]
+      .iter()
+      .filter_map(|t| t.writer.as_ref().map(WavWriter::samples))
+      .max()
+      .unwrap_or(0);
+    let mut errors: Vec<String> = extra_error.map(str::to_owned).into_iter().collect();
+    errors.extend([&mic.error, &system.error].into_iter().flatten().cloned());
     for track in [&mut *mic, &mut *system] {
       if let Some(mut w) = track.writer.take() {
         let pad = longest.saturating_sub(w.samples());
@@ -235,7 +276,9 @@ mod tests {
   fn start_refuses_low_disk_and_creates_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let slot: Slot = Arc::default();
-    let err = Session::start(tmp.path(), None, &fake_starter(&slot), MIN_FREE_BYTES - 1).err().unwrap();
+    let err = Session::start(tmp.path(), None, &fake_starter(&slot), MIN_FREE_BYTES - 1)
+      .err()
+      .unwrap();
     assert!(err.contains("free disk"));
     assert!(slot.lock().unwrap().is_none());
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
@@ -244,7 +287,9 @@ mod tests {
   #[test]
   fn a_failing_capture_leaves_no_folder() {
     let tmp = tempfile::tempdir().unwrap();
-    let starter = |_sink: ChunkSink| -> Result<Box<dyn CaptureSession>, CaptureError> { Err(CaptureError::Permission("denied".into())) };
+    let starter = |_sink: ChunkSink| -> Result<Box<dyn CaptureSession>, CaptureError> {
+      Err(CaptureError::Permission("denied".into()))
+    };
     let err = Session::start(tmp.path(), None, &starter, GB).err().unwrap();
     assert_eq!(err, "denied");
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
@@ -288,7 +333,11 @@ mod tests {
     let tmp = tempfile::tempdir().unwrap();
     let (s, sink) = start(tmp.path());
     sink(Channel::System, 0, &[1; 1000]);
-    sink(Channel::System, ns(900), &(0..300).map(|i| 10 + i as i16).collect::<Vec<_>>());
+    sink(
+      Channel::System,
+      ns(900),
+      &(0..300).map(|i| 10 + i as i16).collect::<Vec<_>>(),
+    );
     sink(Channel::System, ns(1100), &[99; 100]);
     let id = s.id().to_owned();
     s.stop().unwrap();
@@ -332,6 +381,25 @@ mod tests {
     sink(Channel::System, 0, &[10; 100]);
     assert!(!s.system_silent());
     assert!(!s.stop().unwrap().system_silent);
+  }
+
+  #[test]
+  fn the_first_write_error_is_exposed_while_recording() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (s, _sink) = start(tmp.path());
+    assert_eq!(s.track_error(), None);
+    s.shared.system.lock().unwrap().error = Some("disk write failed".into());
+    assert_eq!(s.track_error().as_deref(), Some("disk write failed"));
+    assert_eq!(s.stop().unwrap().error.as_deref(), Some("disk write failed"));
+  }
+
+  #[test]
+  fn an_extra_stop_error_comes_first_in_meta() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (s, _sink) = start(tmp.path());
+    let meta = s.stop_with(Some(DISK_FULL)).unwrap();
+    assert_eq!(meta.error.as_deref(), Some(DISK_FULL));
+    assert_eq!(meta.status, Status::Recorded);
   }
 
   #[test]
