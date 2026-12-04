@@ -15,8 +15,8 @@
 			<button
 				type="button"
 				:data-testid="`desktop-rail-${item.key}`"
-				class="relative flex flex-col items-center gap-1 rounded-[10px] px-0.5 py-2 text-[10px] font-semibold text-ink-muted transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden"
-				:class="item.active ? 'bg-sidebar-primary/10 text-sidebar-primary' : ''"
+				class="focus-visible:outline-hidden relative flex flex-col items-center gap-1 rounded-[10px] px-0.5 py-2 text-[10px] font-semibold text-ink-muted transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40"
+				:class="item.active ? 'bg-sidebar-accent text-ink' : ''"
 				:title="item.label"
 				:aria-label="item.label"
 				:aria-current="item.active ? 'page' : undefined"
@@ -25,19 +25,20 @@
 				<component
 					:is="item.icon"
 					class="h-5 w-5 shrink-0"
+					:class="hints ? 'invisible' : ''"
 					aria-hidden="true"
 				/>
 				<span v-if="!collapsed" class="leading-none">{{ item.label }}</span>
 				<kbd
 					v-if="hints"
-					class="pointer-events-none absolute top-1.5 left-1/2 -translate-x-1/2 rounded bg-ink px-1 text-[10px] leading-4 font-bold text-surface"
+					class="pointer-events-none absolute left-1/2 top-2 flex h-5 w-5 -translate-x-1/2 items-center justify-center rounded bg-ink text-[11px] font-bold leading-none text-surface"
 				>
 					{{ RAIL_HOTKEY_LETTER[item.key] }}
 				</kbd>
 				<span
 					v-if="item.badge > 0"
 					:data-testid="`desktop-rail-${item.key}-badge`"
-					class="absolute top-0.5 right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] leading-none font-bold text-white tabular-nums"
+					class="absolute right-0.5 top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold tabular-nums leading-none text-white"
 				>
 					{{ item.badge }}
 				</span>
@@ -46,7 +47,7 @@
 		<button
 			type="button"
 			data-testid="desktop-rail-collapse"
-			class="mt-auto flex justify-center rounded-lg p-1.5 text-ink-muted transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden"
+			class="focus-visible:outline-hidden mt-auto flex justify-center rounded-lg p-1.5 text-ink-muted transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40"
 			:title="collapseLabel"
 			:aria-label="collapseLabel"
 			@click="toggleCollapsed"
@@ -143,8 +144,8 @@
 				key === 'decisions'
 					? pendingDecisions.value
 					: key === 'outbox'
-						? pendingOutbox.value
-						: 0;
+					? pendingOutbox.value
+					: 0;
 
 			const items = computed(() =>
 				RAIL_KEYS.map((key) => ({
