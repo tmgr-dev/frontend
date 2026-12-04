@@ -231,6 +231,7 @@ pub fn run() {
     .plugin(tauri_plugin_global_shortcut::Builder::new().build())
     .plugin(tauri_plugin_deep_link::init())
     .plugin(tauri_plugin_clipboard_manager::init())
+    .manage(runner::remote_shell::RemoteShells::system())
     .manage(manager::tts::TtsState::default())
     .manage(manager::stt::SttState::default())
     .manage(manager::stt::llm_runtime::LlmRuntimeState::default())
@@ -420,6 +421,7 @@ pub fn run() {
       runner::commands::runner_term_detach,
       runner::commands::runner_term_open_link,
       terminal::terminal_show,
+      terminal::shell_machines,
       terminal::shell_caps,
       terminal::shell_list,
       terminal::shell_create,
@@ -700,6 +702,9 @@ pub fn run() {
     .expect("error while building tauri application")
     .run(|app, event| {
       if let RunEvent::Exit = &event {
+        if let Some(remote) = app.try_state::<runner::remote_shell::RemoteShells>() {
+          remote.shutdown();
+        }
         manager::stt::llm_runtime::stop_on_exit(app);
       }
       #[cfg(target_os = "macos")]

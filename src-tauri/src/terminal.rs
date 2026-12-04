@@ -2,9 +2,11 @@ use tauri::ipc::Channel;
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{AppHandle, Manager, Runtime, State, Webview, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
+use zeroize::Zeroizing;
 
 use crate::runner::commands::{is_page_url, validate_link};
 use crate::runner::pump::TermFrame;
+use crate::runner::remote_shell::{RemoteCreate, RemoteShells, ShellMachine};
 use crate::runner::shell::{self, ShellAttach, ShellCaps, ShellSession};
 use crate::runner::Runner;
 
@@ -12,7 +14,6 @@ pub const LABEL: &str = "terminal";
 pub const TRAY_ID: &str = "terminal";
 pub const TITLE: &str = "Terminal";
 const PAGE: &str = "/terminal.html";
-const REMOTE_UNAVAILABLE: &str = "Remote terminals are not available yet";
 const NOT_ALLOWED: &str = "not allowed";
 
 pub fn require_label(label: &str, allowed: &str) -> Result<(), String> {
@@ -23,11 +24,10 @@ pub fn require_label(label: &str, allowed: &str) -> Result<(), String> {
   }
 }
 
-fn local_only(machine: &Option<String>) -> Result<(), String> {
-  if machine.is_some() {
-    Err(REMOTE_UNAVAILABLE.to_owned())
-  } else {
-    Ok(())
+fn remote_target(machine: &Option<String>) -> Result<Option<String>, String> {
+  match machine.as_deref() {
+    None | Some("local") => Ok(None),
+    Some(m) => Ok(Some(m.to_owned())),
   }
 }
 
@@ -66,6 +66,9 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
 
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
   if matches!(event, WindowEvent::Destroyed) && window.label() == LABEL {
+    if let Some(remote) = window.try_state::<RemoteShells>() {
+      remote.window_destroyed(LABEL);
+    }
     if let Some(runner) = window.try_state::<Runner>() {
       runner.shell_window_destroyed(LABEL);
     }
@@ -84,17 +87,34 @@ pub fn terminal_show<R: Runtime>(webview: Webview<R>, app: AppHandle<R>) -> Resu
 }
 
 #[tauri::command]
-pub async fn shell_caps<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, machine: Option<String>) -> Result<ShellCaps, String> {
+pub async fn shell_machines<R: Runtime>(webview: Webview<R>, remote: State<'_, RemoteShells>) -> Result<Vec<ShellMachine>, String> {
   require_label(webview.label(), LABEL)?;
-  local_only(&machine)?;
+  let remote = remote.inner().clone();
+  blocking(move || Ok(remote.machines())).await
+}
+
+#[tauri::command]
+pub async fn shell_caps<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, machine: Option<String>) -> Result<ShellCaps, String> {
+  require_label(webview.label(), LABEL)?;
+  if let Some(m) = remote_target(&machine)? {
+    let remote = remote.inner().clone();
+    return blocking(move || {
+      remote.link_name(&m)?;
+      Ok(ShellCaps { shell: true, program_status: true, remote_allowed: Some(true), reason: None })
+    })
+    .await;
+  }
   let runner = runner.inner().clone();
   blocking(move || Ok(runner.shell_caps())).await
 }
 
 #[tauri::command]
-pub async fn shell_list<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, machine: Option<String>) -> Result<Vec<ShellSession>, String> {
+pub async fn shell_list<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, machine: Option<String>) -> Result<Vec<ShellSession>, String> {
   require_label(webview.label(), LABEL)?;
-  local_only(&machine)?;
+  if let Some(m) = remote_target(&machine)? {
+    let remote = remote.inner().clone();
+    return blocking(move || remote.list(&m)).await;
+  }
   let runner = runner.inner().clone();
   blocking(move || runner.shell_list()).await
 }
@@ -105,15 +125,25 @@ pub async fn shell_create<R: Runtime>(
   webview: Webview<R>,
   app: AppHandle<R>,
   runner: State<'_, Runner>,
+  remote: State<'_, RemoteShells>,
   machine: Option<String>,
   cwd: String,
   command: Option<String>,
   name: Option<String>,
   cols: u32,
   rows: u32,
+  pin: Option<String>,
 ) -> Result<ShellSession, String> {
   require_label(webview.label(), LABEL)?;
-  local_only(&machine)?;
+  let pin = pin.map(Zeroizing::new);
+  if let Some(m) = remote_target(&machine)? {
+    let remote = remote.inner().clone();
+    let pin = pin.unwrap_or_default();
+    return blocking(move || remote.create(&m, &RemoteCreate { cwd: &cwd, command: command.as_deref(), name: name.as_deref(), size: (cols, rows), pin })).await;
+  }
+  if pin.is_some_and(|p| !p.is_empty()) {
+    return Err("A PIN is only used for remote terminals".to_owned());
+  }
   let runner = runner.inner().clone();
   let home = app.path().home_dir().ok();
   blocking(move || {
@@ -124,9 +154,11 @@ pub async fn shell_create<R: Runtime>(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn shell_attach<R: Runtime>(
   webview: Webview<R>,
   runner: State<'_, Runner>,
+  remote: State<'_, RemoteShells>,
   machine: Option<String>,
   session: String,
   cols: u32,
@@ -134,50 +166,82 @@ pub async fn shell_attach<R: Runtime>(
   on_frame: Channel<TermFrame>,
 ) -> Result<ShellAttach, String> {
   require_label(webview.label(), LABEL)?;
-  local_only(&machine)?;
-  let runner = runner.inner().clone();
   let label = webview.label().to_owned();
+  if let Some(m) = remote_target(&machine)? {
+    let remote = remote.inner().clone();
+    return blocking(move || remote.attach(&label, &m, &session, cols, rows, move |f| on_frame.send(f).is_ok())).await;
+  }
+  let runner = runner.inner().clone();
   blocking(move || runner.shell_attach(&label, &session, cols, rows, move |f| on_frame.send(f).is_ok())).await
 }
 
 #[tauri::command]
-pub async fn shell_input<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, handle: String, data: String) -> Result<(), String> {
+pub async fn shell_input<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, handle: String, data: String) -> Result<(), String> {
   require_label(webview.label(), LABEL)?;
-  let (runner, label) = (runner.inner().clone(), webview.label().to_owned());
+  let label = webview.label().to_owned();
+  if remote.owns(&handle) {
+    let remote = remote.inner().clone();
+    return blocking(move || remote.input(&label, &handle, &data)).await;
+  }
+  let runner = runner.inner().clone();
   blocking(move || runner.shell_input(&label, &handle, &data)).await
 }
 
 #[tauri::command]
-pub async fn shell_resize<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, handle: String, cols: u32, rows: u32) -> Result<(), String> {
+pub async fn shell_resize<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, handle: String, cols: u32, rows: u32) -> Result<(), String> {
   require_label(webview.label(), LABEL)?;
-  let (runner, label) = (runner.inner().clone(), webview.label().to_owned());
+  let label = webview.label().to_owned();
+  if remote.owns(&handle) {
+    let remote = remote.inner().clone();
+    return blocking(move || remote.resize(&label, &handle, cols, rows)).await;
+  }
+  let runner = runner.inner().clone();
   blocking(move || runner.shell_resize(&label, &handle, cols, rows)).await
 }
 
 #[tauri::command]
-pub async fn shell_scroll<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, handle: String, offset: u32) -> Result<(), String> {
+pub async fn shell_scroll<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, handle: String, offset: u32) -> Result<(), String> {
   require_label(webview.label(), LABEL)?;
-  let (runner, label) = (runner.inner().clone(), webview.label().to_owned());
+  let label = webview.label().to_owned();
+  if remote.owns(&handle) {
+    let remote = remote.inner().clone();
+    return blocking(move || remote.scroll(&label, &handle, offset)).await;
+  }
+  let runner = runner.inner().clone();
   blocking(move || runner.shell_scroll(&label, &handle, offset)).await
 }
 
 #[tauri::command]
-pub async fn shell_ack<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, handle: String, seq: u64) -> Result<(), String> {
+pub async fn shell_ack<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, handle: String, seq: u64) -> Result<(), String> {
   require_label(webview.label(), LABEL)?;
+  if remote.owns(&handle) {
+    return remote.ack(webview.label(), &handle, seq);
+  }
   runner.shell_ack(webview.label(), &handle, seq)
 }
 
 #[tauri::command]
-pub fn shell_detach<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, handle: String) -> Result<(), String> {
+pub fn shell_detach<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, handle: String) -> Result<(), String> {
   require_label(webview.label(), LABEL)?;
+  remote.detach(webview.label(), &handle);
   runner.shell_detach(webview.label(), &handle);
   Ok(())
 }
 
 #[tauri::command]
-pub async fn shell_kill<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, machine: Option<String>, session: String, force: Option<bool>) -> Result<(), String> {
+pub async fn shell_kill<R: Runtime>(
+  webview: Webview<R>,
+  runner: State<'_, Runner>,
+  remote: State<'_, RemoteShells>,
+  machine: Option<String>,
+  session: String,
+  force: Option<bool>,
+) -> Result<(), String> {
   require_label(webview.label(), LABEL)?;
-  local_only(&machine)?;
+  if let Some(m) = remote_target(&machine)? {
+    let remote = remote.inner().clone();
+    return blocking(move || remote.kill(&m, &session, force.unwrap_or(false))).await;
+  }
   let runner = runner.inner().clone();
   blocking(move || runner.shell_kill(&session, force.unwrap_or(false))).await
 }
@@ -240,9 +304,16 @@ mod tests {
   }
 
   #[test]
-  fn remote_machines_are_refused() {
-    assert!(local_only(&None).is_ok());
-    assert_eq!(local_only(&Some("m1".into())).unwrap_err(), "Remote terminals are not available yet");
+  fn only_local_or_link_machines_are_targets() {
+    assert_eq!(remote_target(&None).unwrap(), None);
+    assert_eq!(remote_target(&Some("local".into())).unwrap(), None);
+    assert_eq!(remote_target(&Some("link:box".into())).unwrap().as_deref(), Some("link:box"));
+  }
+
+  #[test]
+  fn the_machines_command_is_granted_to_the_terminal_window_only() {
+    let terminal = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities/terminal.json")).unwrap();
+    assert!(terminal.contains("\"allow-shell-machines\""));
   }
 
   #[test]

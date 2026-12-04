@@ -12,6 +12,7 @@
 		"core:window:allow-internal-toggle-maximize",
 		"core:window:allow-close",
 		"core:window:allow-start-dragging",
+		"allow-shell-machines",
 		"allow-shell-caps",
 		"allow-shell-list",
 		"allow-shell-create",
