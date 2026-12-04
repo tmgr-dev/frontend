@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.280 — 2026-12-04
+
+- Decisions screen gains vertical space: the empty header row is gone. The Changes / Checks / Chat tabs now sit in the titlebar next to Pop out (docked) or inline in the window titlebar (popped out), and the queue and the card start right under it. At narrow widths the tab counts and the C hint hide first.
+- Diff totals and Refresh moved into a slim bar above the diff; the playful subtitle moved to the status bar.
+
 ## 0.9.279 — 2026-12-04
 
 - Decisions chat remembers where you were: each card keeps its scroll position when you switch cards or reopen the screen. If you were at the bottom, new messages keep it there; if you scrolled up, the view stays put and a jump-to-latest button shows how many new messages arrived.
