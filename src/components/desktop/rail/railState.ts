@@ -149,3 +149,15 @@ export const normalizeBadgeCount = (value: unknown): number =>
 	typeof value === 'number' && Number.isFinite(value) && value > 0
 		? Math.floor(value)
 		: 0;
+
+export const dockedScreenTitle = (
+	screen: DockedScreen,
+	label: string,
+	counts: { decisions: number; outbox: number },
+): string => {
+	if (screen === 'decisions' && counts.decisions > 0)
+		return `${label} (${counts.decisions} pending)`;
+	if (screen === 'outbox' && counts.outbox > 0)
+		return `${label} (${counts.outbox})`;
+	return label;
+};

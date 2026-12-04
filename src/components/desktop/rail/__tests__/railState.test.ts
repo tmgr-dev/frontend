@@ -1,4 +1,5 @@
 import {
+	dockedScreenTitle,
 	isCollapseHotkey,
 	isRailChordHeld,
 	isRailItemActive,
@@ -239,5 +240,24 @@ describe('popped screens', () => {
 		);
 		expect(isRailItemActive('manager', null, 'manager', ['outbox'])).toBe(true);
 		expect(isRailItemActive('manager', null, 'manager')).toBe(true);
+	});
+});
+
+describe('dockedScreenTitle', () => {
+	const none = { decisions: 0, outbox: 0 };
+	test('plain label without counts', () => {
+		expect(
+			dockedScreenTitle('manager', 'Manager', { decisions: 3, outbox: 2 }),
+		).toBe('Manager');
+		expect(dockedScreenTitle('terminal', 'Terminal', none)).toBe('Terminal');
+		expect(dockedScreenTitle('decisions', 'Decisions', none)).toBe('Decisions');
+	});
+	test('pending counts for decisions and outbox', () => {
+		expect(
+			dockedScreenTitle('decisions', 'Decisions', { decisions: 5, outbox: 1 }),
+		).toBe('Decisions (5 pending)');
+		expect(
+			dockedScreenTitle('outbox', 'Outbox', { decisions: 5, outbox: 1 }),
+		).toBe('Outbox (1)');
 	});
 });

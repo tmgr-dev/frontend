@@ -105,7 +105,12 @@
 		writeRailCollapsed,
 		type RailKey,
 	} from './rail/railState';
-	import { activeScreen, poppedScreens } from './rail/activeScreen';
+	import {
+		activeScreen,
+		pendingDecisions,
+		pendingOutbox,
+		poppedScreens,
+	} from './rail/activeScreen';
 
 	const ICONS = {
 		tasks: LayoutGrid,
@@ -167,8 +172,6 @@
 			const collapsed = ref(readRailCollapsed());
 			const railEl = ref<HTMLElement | null>(null);
 			const hints = ref(false);
-			const pendingDecisions = ref(0);
-			const pendingOutbox = ref(0);
 			const workspaceCode = computed<string | null>(
 				() => store.getters.currentWorkspace?.code ?? null,
 			);

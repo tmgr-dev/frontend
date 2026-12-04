@@ -3,7 +3,7 @@
 		v-if="activeScreen"
 		data-testid="docked-screen-bar"
 		data-tauri-drag-region
-		class="fixed top-0 right-0 z-30 flex items-center justify-between border-b border-line bg-surface px-3"
+		class="fixed top-0 right-0 z-40 flex items-center justify-between border-b border-line bg-surface px-3"
 		:style="{
 			left: 'var(--rail-w, 0px)',
 			height: `${TITLEBAR_HEIGHT}px`,
@@ -36,15 +36,28 @@
 	import { ExternalLink } from 'lucide-vue-next';
 	import { computed, defineComponent, ref } from 'vue';
 	import WindowControls from './WindowControls.vue';
-	import { activeScreen } from './rail/activeScreen';
-	import { TITLEBAR_HEIGHT } from './rail/railState';
+	import {
+		activeScreen,
+		pendingDecisions,
+		pendingOutbox,
+	} from './rail/activeScreen';
+	import { dockedScreenTitle, TITLEBAR_HEIGHT } from './rail/railState';
 
 	export default defineComponent({
 		name: 'DockedScreenBar',
 		components: { WindowControls, ExternalLink },
 		setup() {
 			const title = computed(() =>
-				activeScreen.value ? t(`desktop.rail.${activeScreen.value}`) : '',
+				activeScreen.value
+					? dockedScreenTitle(
+							activeScreen.value,
+							t(`desktop.rail.${activeScreen.value}`),
+							{
+								decisions: pendingDecisions.value,
+								outbox: pendingOutbox.value,
+							},
+						)
+					: '',
 			);
 			const popping = ref(false);
 			const popOut = async () => {
