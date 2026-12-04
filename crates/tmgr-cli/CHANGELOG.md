@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.230
+
+- Decisions chat (`TM-1239`): the owner can reply to a specific message. `tmgr decisions` prints a `replying to: <quote>` line before the owner's message, and the event JSON carries `reply_to` and `reply_quote`. Phone chat answers sign `reply_to` when it is present; older phones keep working.
+
 ## 1.0.229
 
 - Runner (`TM-1238`): the runner accepts a rename request for a session from a trusted desktop or phone device over the Manager Chat relay (`session_ctrl_req` with `op: "rename"`), so sessions on other machines can be renamed. The name goes through the same rules as a local rename (1 to 64 characters, no invisible characters, no duplicate name); the manager session cannot be renamed remotely. The rooms index now carries `session_rename`, which tells clients that this runner understands the request. Restart the runner to apply.
