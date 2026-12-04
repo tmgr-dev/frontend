@@ -1,10 +1,8 @@
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Mutex;
 
 use serde_json::json;
 use tauri::ipc::Channel;
 use tauri::utils::config::BackgroundThrottlingPolicy;
-use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, Webview, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
 
@@ -20,7 +18,6 @@ pub const TITLE: &str = "Terminal";
 const NEW_SHELL_EVENT: &str = "terminal:new-shell";
 const PAGE: &str = "/terminal.html";
 const MAX_CWD: usize = 4096;
-const PAGE_READY_DELAY: Duration = Duration::from_millis(300);
 const REMOTE_UNAVAILABLE: &str = "Remote terminals are not available yet";
 const NOT_ALLOWED: &str = "not allowed";
 
@@ -48,6 +45,19 @@ fn emit_new_shell<R: Runtime>(app: &AppHandle<R>, cwd: &str) {
   let _ = app.emit_to(LABEL, NEW_SHELL_EVENT, json!({ "cwd": cwd }));
 }
 
+#[derive(Default)]
+pub struct PendingCwd(Mutex<Option<String>>);
+
+impl PendingCwd {
+  fn put(&self, cwd: String) {
+    *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(cwd);
+  }
+
+  fn take(&self) -> Option<String> {
+    self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+  }
+}
+
 pub fn open_window<R: Runtime>(app: &AppHandle<R>, cwd: Option<String>) {
   let cwd = cwd.map(|c| sanitize::text(&c, MAX_CWD)).filter(|c| !c.is_empty());
   if let Some(window) = app.get_webview_window(LABEL) {
@@ -59,8 +69,9 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>, cwd: Option<String>) {
     }
     return;
   }
-  let pending = Arc::new(Mutex::new(cwd));
-  let on_load = pending.clone();
+  if let (Some(cwd), Some(pending)) = (cwd, app.try_state::<PendingCwd>()) {
+    pending.put(cwd);
+  }
   let dev = app.config().build.dev_url.clone().filter(|_| cfg!(debug_assertions));
   let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("terminal.html".into()))
     .title(TITLE)
@@ -71,18 +82,7 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>, cwd: Option<String>) {
     .background_throttling(BackgroundThrottlingPolicy::Disabled)
     .center()
     .on_navigation(move |url| is_terminal_page(url, dev.as_ref()))
-    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-    .on_page_load(move |window, payload| {
-      if !matches!(payload.event(), PageLoadEvent::Finished) {
-        return;
-      }
-      let Some(cwd) = on_load.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-      let app = window.app_handle().clone();
-      std::thread::spawn(move || {
-        std::thread::sleep(PAGE_READY_DELAY);
-        emit_new_shell(&app, &cwd);
-      });
-    });
+    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
   #[cfg(target_os = "macos")]
   let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
   match builder.build() {
@@ -111,6 +111,12 @@ pub fn terminal_show<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, cwd: Op
   require_label(webview.label(), "main")?;
   open_window(&app, cwd);
   Ok(())
+}
+
+#[tauri::command]
+pub fn shell_take_pending_cwd<R: Runtime>(webview: Webview<R>, pending: State<'_, PendingCwd>) -> Result<Option<String>, String> {
+  require_label(webview.label(), LABEL)?;
+  Ok(pending.take())
 }
 
 #[tauri::command]
@@ -231,6 +237,30 @@ mod tests {
     }
     assert!(require_label("main", "main").is_ok());
     assert!(require_label("terminal", "main").is_err());
+  }
+
+  #[test]
+  fn only_the_terminal_capability_grants_shell_commands() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+    for entry in std::fs::read_dir(&dir).unwrap() {
+      let path = entry.unwrap().path();
+      let cap: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+      let perms: Vec<String> = cap["permissions"].as_array().unwrap().iter().filter_map(|p| p.as_str().map(str::to_owned)).collect();
+      let windows: Vec<&str> = cap["windows"].as_array().map(|w| w.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+      let name = path.file_name().unwrap().to_string_lossy().into_owned();
+      if name == "terminal.json" {
+        assert_eq!(windows, ["terminal"]);
+        for p in &perms {
+          assert!(p.starts_with("allow-shell-") || p.starts_with("core:event:") || p.starts_with("core:window:"), "{p}");
+        }
+      } else {
+        assert!(!perms.iter().any(|p| p.starts_with("allow-shell-")), "{name}");
+        assert!(!windows.iter().any(|w| *w == "terminal" || *w == "*"), "{name}");
+        if perms.iter().any(|p| p == "allow-terminal-show") {
+          assert_eq!(windows, ["main"], "{name}");
+        }
+      }
+    }
   }
 
   #[test]

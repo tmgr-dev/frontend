@@ -171,6 +171,7 @@ const APP_COMMANDS: &[&str] = &[
   "shell_detach",
   "shell_kill",
   "shell_open_link",
+  "shell_take_pending_cwd",
   "usage_scan",
   "usage_consent",
   "usage_consent_set",

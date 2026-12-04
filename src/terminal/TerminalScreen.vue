@@ -217,7 +217,13 @@
 		ref,
 		watch,
 	} from 'vue';
-	import { shellCaps, shellCreate, shellKill, shellList } from './api';
+	import {
+		shellCaps,
+		shellCreate,
+		shellKill,
+		shellList,
+		shellTakePendingCwd,
+	} from './api';
 	import {
 		clearSession,
 		closeLeaf,
@@ -557,6 +563,8 @@
 				}
 				restored = true;
 				pollTimer = setInterval(poll, POLL_MS);
+				const pendingCwd = await shellTakePendingCwd().catch(() => null);
+				if (pendingCwd && !disposed) openDialog({ cwd: pendingCwd });
 			});
 
 			watch(
