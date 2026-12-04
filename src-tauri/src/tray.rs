@@ -604,8 +604,15 @@ pub fn hotkeys_update<R: Runtime>(
   refresh_current(&app);
 }
 
+fn hotkey_target_allowed(label: &str, target: &str) -> bool {
+  target != "terminal" || label == "main"
+}
+
 #[tauri::command]
-pub fn hotkey_open<R: Runtime>(app: AppHandle<R>, target: String) -> Result<(), String> {
+pub fn hotkey_open<R: Runtime>(webview: tauri::Webview<R>, app: AppHandle<R>, target: String) -> Result<(), String> {
+  if !hotkey_target_allowed(webview.label(), &target) {
+    return Err(format!("{target} cannot be opened from {}", webview.label()));
+  }
   match target.as_str() {
     "manager" => crate::screens::show(&app, crate::screens::Screen::Manager),
     "terminal" => crate::screens::show(&app, crate::screens::Screen::Terminal),
@@ -621,6 +628,24 @@ pub fn hotkey_open<R: Runtime>(app: AppHandle<R>, target: String) -> Result<(), 
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn only_the_main_webview_may_open_the_terminal_by_hotkey() {
+    assert!(hotkey_target_allowed("main", "terminal"));
+    for label in ["manager", "decisions", "outbox", "task-1", "page-1", "quick-add", "terminal"] {
+      assert!(!hotkey_target_allowed(label, "terminal"));
+    }
+    for label in ["main", "manager", "outbox"] {
+      assert!(hotkey_target_allowed(label, "manager"));
+    }
+  }
+
+  #[test]
+  fn hotkey_open_takes_a_webview_so_the_caller_label_is_checked() {
+    let src = include_str!("tray.rs");
+    let sig = src.split("pub fn hotkey_open").nth(1).unwrap().split(") ->").next().unwrap();
+    assert!(sig.contains("Webview<R>"));
+  }
 
   #[test]
   fn menu_accelerator_keeps_only_strings_the_tray_can_parse() {
