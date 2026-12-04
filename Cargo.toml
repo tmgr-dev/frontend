@@ -49,6 +49,7 @@ tmgr-session = { path = "crates/tmgr-session" }
 tmgr-queue = { path = "crates/tmgr-queue" }
 tmgr-approval = { path = "crates/tmgr-approval" }
 tmgr-fuzzy = { path = "crates/tmgr-fuzzy" }
+tmgr-redact = { path = "crates/tmgr-redact" }
 tmgr-phone = { path = "crates/tmgr-phone" }
 tmgr-chat-relay = { path = "crates/tmgr-chat-relay" }
 tmgr-spawn-auth = { path = "crates/tmgr-spawn-auth" }

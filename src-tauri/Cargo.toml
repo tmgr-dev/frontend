@@ -60,6 +60,7 @@ tar = "0.4"
 unicode-width = "0.2"
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
 tmgr-ipc = { path = "../crates/tmgr-ipc" }
+tmgr-redact = { path = "../crates/tmgr-redact" }
 tmgr-usage = { path = "../crates/tmgr-usage" }
 tmgr-session = { path = "../crates/tmgr-session" }
 tmgr-phone = { path = "../crates/tmgr-phone" }

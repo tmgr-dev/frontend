@@ -4355,6 +4355,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tmgr-redact"
+version = "1.0.229"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "tmgr-runner"
 version = "1.0.229"
 dependencies = [
@@ -4378,6 +4387,7 @@ dependencies = [
  "tmgr-chat-relay",
  "tmgr-fuzzy",
  "tmgr-ipc",
+ "tmgr-redact",
  "tmgr-service",
  "tmgr-session",
  "tmgr-spawn-auth",

@@ -1,0 +1,16 @@
+[package]
+name = "tmgr-redact"
+description = "Secret detection and prompt preparation for sending shell context to an LLM"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+regex.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true
