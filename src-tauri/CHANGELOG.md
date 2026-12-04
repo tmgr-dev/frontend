@@ -7,6 +7,8 @@ workflow copies that section into the GitHub release and the in-app update notes
 
 - The Terminal and Outbox windows now use the same theme as the main app: the same background, sidebar, borders, accent, font and light/dark setting, instead of their own navy palette.
 
+- Terminal: autocomplete. While you type at a shell prompt, a gray suggestion appears after the cursor, taken from your command history, the files and git branches in the folder, npm scripts and make targets. Press the Right arrow to accept it; the text is only typed into the line, never run. It stays off inside full-screen programs such as vim, claude and codex, and when your shell already has its own autosuggestions (zsh-autosuggestions). Turn it off with the Autocomplete switch in the Terminal window. Commands that look like secrets are never suggested. Needs tmgr CLI 1.0.228 or newer; on a remote Mac it needs 1.0.228 there too.
+
 ## 0.9.267 — 2026-12-04
 
 - One-window groundwork: the main window now has a left rail with Tasks, Pages, Manager, Decisions, Outbox and Terminal. Click Manager, Decisions, Outbox or Terminal to open or focus that window. Collapse the rail to icons with the chevron at the bottom or Cmd+\ (remembered). Option+Shift+H, P, O and X jump to Tasks, Pages, Outbox and Terminal (Option+Shift+M and D keep opening Manager and Decisions through their shortcuts); hold Option+Shift to see the letter on each icon. Decisions and Outbox show their pending counts on the rail.
