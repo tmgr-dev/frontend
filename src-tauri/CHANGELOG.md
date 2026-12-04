@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.264 — 2026-12-04
+
+- Terminal: dictation works in the Terminal window. Hold the same push-to-talk key as in Manager while a terminal has focus; the text is pasted into the active pane and is never submitted, so you press Enter yourself. It also works inside claude and codex prompts. An optional Polish toggle (off by default, needs an LLM set up in Manager settings) cleans up the text before it is pasted.
+
 ## 0.9.263 — 2026-12-04
 
 - Terminal: a new Terminal window with real shells on this Mac. Open it from the tray, the Window menu, or Option+Shift+X while TMGR is focused (a system-wide shortcut can be turned on in Shortcuts). Tabs, split panes (Cmd+D right, Shift+Cmd+D down), a session list grouped by machine with "+" for a new terminal, a Cmd+K switcher and a status dot per tab. Closing a tab or the window keeps the shell running; reopening it reattaches with the scrollback. Shells are only reachable from the Terminal window.
