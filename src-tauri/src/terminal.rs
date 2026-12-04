@@ -221,11 +221,16 @@ pub async fn shell_ack<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner
 }
 
 #[tauri::command]
-pub fn shell_detach<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, handle: String) -> Result<(), String> {
+pub async fn shell_detach<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, handle: String) -> Result<(), String> {
   require_label(webview.label(), LABEL)?;
-  remote.detach(webview.label(), &handle);
-  runner.shell_detach(webview.label(), &handle);
-  Ok(())
+  let label = webview.label().to_owned();
+  let (remote, runner) = (remote.inner().clone(), runner.inner().clone());
+  blocking(move || {
+    remote.detach(&label, &handle);
+    runner.shell_detach(&label, &handle);
+    Ok(())
+  })
+  .await
 }
 
 #[tauri::command]

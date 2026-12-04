@@ -20,6 +20,45 @@ export const loadMachines = async (
 	}
 };
 
+export const REMOTE_LIST_MIN_MS = 30000;
+
+export interface ListGuard {
+	begin: (id: string, throttled: boolean) => number | null;
+	isLatest: (id: string, token: number) => boolean;
+	end: (id: string) => void;
+}
+
+export const createListGuard = (
+	minMs: number = REMOTE_LIST_MIN_MS,
+	now: () => number = Date.now,
+): ListGuard => {
+	const seq = new Map<string, number>();
+	const running = new Set<string>();
+	const startedAt = new Map<string, number>();
+	return {
+		begin: (id, throttled) => {
+			const at = startedAt.get(id);
+			if (
+				throttled &&
+				(running.has(id) || (at !== undefined && now() - at < minMs))
+			) {
+				return null;
+			}
+			if (throttled) {
+				running.add(id);
+				startedAt.set(id, now());
+			}
+			const token = (seq.get(id) ?? 0) + 1;
+			seq.set(id, token);
+			return token;
+		},
+		isLatest: (id, token) => seq.get(id) === token,
+		end: (id) => {
+			running.delete(id);
+		},
+	};
+};
+
 export const remoteMachine = (id?: string): string | undefined =>
 	id && id !== LOCAL_ID ? id : undefined;
 
@@ -58,12 +97,16 @@ export const submitNewTerminal = async (
 	size: { cols: number; rows: number },
 	create: (args: ShellCreateArgs) => Promise<ShellSession>,
 ): Promise<ShellSession | null> => {
-	if (form.busy) return null;
-	const machine = machines.find((m) => m.id === form.machine) ?? LOCAL_MACHINE;
-	const remote = !machine.local;
 	const pin = form.pin;
 	form.pin = '';
+	if (form.busy) return null;
 	form.error = null;
+	const machine = machines.find((m) => m.id === form.machine);
+	if (!machine) {
+		form.error = 'That machine is no longer available. Pick another one.';
+		return null;
+	}
+	const remote = !machine.local;
 	if (!machine.enabled) {
 		form.error = machine.reason ?? `${machine.name} is unavailable`;
 		return null;

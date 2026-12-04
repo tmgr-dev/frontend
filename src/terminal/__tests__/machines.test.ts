@@ -1,5 +1,6 @@
 import { createLayout, deserializeLayout, setSession } from '../layout';
 import {
+	createListGuard,
 	groupMachines,
 	loadMachines,
 	LOCAL_MACHINE,
@@ -149,6 +150,60 @@ describe('new terminal submit', () => {
 		await submitNewTerminal(disabled, ms, size, create);
 		expect(disabled.error).toBe(off.reason);
 		expect(create).not.toHaveBeenCalled();
+	});
+});
+
+describe('new terminal submit edge cases', () => {
+	it('shows an error and never falls back to This Mac when the machine is gone', async () => {
+		const create = jest.fn(async () => session('r'));
+		const f = form({ machine: 'link:gone', cwd: '/srv', pin: '1234' });
+		const got = await submitNewTerminal(f, [LOCAL_MACHINE], size, create);
+		expect(got).toBeNull();
+		expect(f.error).toBe(
+			'That machine is no longer available. Pick another one.',
+		);
+		expect(f.pin).toBe('');
+		expect(create).not.toHaveBeenCalled();
+	});
+
+	it('clears the pin even when a submit is already in flight', async () => {
+		const create = jest.fn(async () => session('r'));
+		const f = form({
+			machine: studio.id,
+			cwd: '/srv',
+			pin: '1234',
+			busy: true,
+		});
+		expect(
+			await submitNewTerminal(f, [LOCAL_MACHINE, studio], size, create),
+		).toBeNull();
+		expect(f.pin).toBe('');
+		expect(create).not.toHaveBeenCalled();
+	});
+});
+
+describe('list guard', () => {
+	it('lets only one remote list run and at most one per interval', () => {
+		let t = 1000;
+		const g = createListGuard(30000, () => t);
+		const first = g.begin('link:a', true);
+		expect(first).not.toBeNull();
+		expect(g.begin('link:a', true)).toBeNull();
+		g.end('link:a');
+		t += 29999;
+		expect(g.begin('link:a', true)).toBeNull();
+		t += 1;
+		expect(g.begin('link:a', true)).not.toBeNull();
+		expect(g.begin('link:b', true)).not.toBeNull();
+	});
+
+	it('an older list result is not the latest once a newer one began', () => {
+		const g = createListGuard();
+		const old = g.begin('local', false) as number;
+		const fresh = g.begin('local', false) as number;
+		expect(g.isLatest('local', old)).toBe(false);
+		expect(g.isLatest('local', fresh)).toBe(true);
+		expect(g.begin('local', false)).not.toBeNull();
 	});
 });
 

@@ -301,6 +301,7 @@
 	import LayoutView from './LayoutView.vue';
 	import {
 		groupMachines,
+		createListGuard,
 		loadMachines,
 		LOCAL_MACHINE,
 		remoteMachine,
@@ -332,7 +333,6 @@
 	const POLL_MS = 3000;
 	const FLASH_MS = 6000;
 	const DEFAULT_SIZE = { cols: 80, rows: 24 };
-	const REMOTE_EVERY = 5;
 
 	interface DialogState {
 		machine: string;
@@ -354,7 +354,8 @@
 			const tabState = ref<TabsState>(emptyTabs());
 			const machines = ref<ShellMachine[]>([LOCAL_MACHINE]);
 			const collapsed = ref<Record<string, boolean>>({});
-			let polls = 0;
+			const listGuard = createListGuard();
+			let machinesFlight: Promise<void> | null = null;
 			const flash = ref<string | null>(null);
 			const dialog = ref<DialogState | null>(null);
 			const confirmKill = ref<ShellSession | null>(null);
@@ -451,41 +452,52 @@
 			const indexOfActive = () =>
 				tabState.value.tabs.findIndex((t) => t.id === tabState.value.active);
 
-			const refresh = async (remotes = true) => {
-				const targets = machines.value.filter(
-					(m) => m.local || (remotes && m.enabled),
-				);
-				const results = await Promise.allSettled(
-					targets.map((m) => shellList(m.local ? undefined : m.id)),
-				);
-				if (disposed) return;
-				const kept = new Set<string>();
-				const next: ShellSession[] = [];
-				results.forEach((r, i) => {
-					const m = targets[i];
-					kept.add(m.id);
-					if (r.status === 'fulfilled') {
-						next.push(...r.value.map((s) => ({ ...s, machine: m.id })));
-					} else if (m.local) {
-						say(String(r.reason));
-						next.push(
-							...sessions.value.filter((s) => (s.machine ?? 'local') === m.id),
-						);
-					} else {
-						next.push(...sessions.value.filter((s) => s.machine === m.id));
+			const listMachine = async (m: ShellMachine) => {
+				const token = listGuard.begin(m.id, !m.local);
+				if (token === null) return;
+				try {
+					const list = await shellList(m.local ? undefined : m.id);
+					if (
+						disposed ||
+						!listGuard.isLatest(m.id, token) ||
+						!machines.value.some((x) => x.id === m.id)
+					) {
+						return;
 					}
-				});
-				for (const s of sessions.value) {
-					if (!kept.has(s.machine ?? 'local')) next.push(s);
+					sessions.value = [
+						...sessions.value.filter((s) => (s.machine ?? 'local') !== m.id),
+						...list.map((s) => ({ ...s, machine: m.id })),
+					];
+				} catch (error) {
+					if (m.local && !disposed && listGuard.isLatest(m.id, token)) {
+						say(String(error));
+					}
+				} finally {
+					listGuard.end(m.id);
 				}
-				sessions.value = next.filter((s) =>
-					machines.value.some((m) => m.id === (s.machine ?? 'local')),
+			};
+
+			const refresh = async (remotes = true) => {
+				await Promise.all(
+					machines.value
+						.filter((m) => m.local || (remotes && m.enabled))
+						.map(listMachine),
 				);
 			};
 
-			const refreshMachines = async () => {
-				const list = await loadMachines(shellMachines);
-				if (!disposed) machines.value = list;
+			const refreshMachines = () => {
+				machinesFlight ??= loadMachines(shellMachines)
+					.then((list) => {
+						if (disposed) return;
+						machines.value = list;
+						sessions.value = sessions.value.filter((s) =>
+							list.some((m) => m.id === (s.machine ?? 'local')),
+						);
+					})
+					.finally(() => {
+						machinesFlight = null;
+					});
+				return machinesFlight;
 			};
 
 			const openDialog = (init: Partial<DialogState> = {}) => {
@@ -595,6 +607,7 @@
 				if (!target) return;
 				try {
 					await shellKill(remoteMachine(target.machine), target.id);
+					sessions.value = sessions.value.filter((s) => s.id !== target.id);
 				} catch (error) {
 					say(String(error));
 				}
@@ -710,8 +723,23 @@
 
 			const poll = () => {
 				if (document.visibilityState !== 'visible') return;
-				polls += 1;
-				void refresh(polls % REMOTE_EVERY === 0);
+				void refresh();
+			};
+
+			const restoreWithRemotes = async () => {
+				const before = JSON.stringify(tabState.value);
+				try {
+					await refreshMachines();
+					await refresh();
+					if (!disposed && JSON.stringify(tabState.value) === before) {
+						tabState.value = loadTabs(sessions.value.map((s) => s.id));
+					}
+				} catch (error) {
+					say(String(error));
+				}
+				if (disposed) return;
+				restored = true;
+				saveTabs(tabState.value);
 			};
 
 			onMounted(async () => {
@@ -732,15 +760,14 @@
 				}
 				if (disposed || !caps.value.shell) return;
 				try {
-					machines.value = await loadMachines(shellMachines);
-					await refresh();
+					await refresh(false);
 					tabState.value = loadTabs(sessions.value.map((s) => s.id));
 				} catch (error) {
 					say(String(error));
 				}
 				if (disposed) return;
-				restored = true;
 				pollTimer = setInterval(poll, POLL_MS);
+				void restoreWithRemotes();
 			});
 
 			watch(

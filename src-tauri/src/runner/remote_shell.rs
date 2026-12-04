@@ -27,9 +27,14 @@ const MAX_SCROLL: u32 = 1_000_000;
 const REMOTE_NAME_MAX: usize = 64;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const CACHE_TTL: Duration = Duration::from_secs(15);
-const OP_TIMEOUT: Duration = Duration::from_secs(15);
-const CREATE_TIMEOUT: Duration = Duration::from_secs(30);
-const ATTACH_TIMEOUT: Duration = Duration::from_secs(20);
+const OP_TIMEOUT: Duration = Duration::from_secs(30);
+const CREATE_TIMEOUT: Duration = Duration::from_secs(45);
+const ATTACH_TIMEOUT: Duration = Duration::from_secs(40);
+const EXIT_GRACE: Duration = Duration::from_millis(1500);
+const REAP_TOTAL: Duration = Duration::from_millis(2500);
+const REPROBE_EVERY: Duration = Duration::from_secs(5);
+const WRITE_QUEUE: usize = 256;
+pub const MAX_ATTACHES_PER_FOLLOWER: usize = 3;
 pub const OLD_CLI: &str = "Update tmgr on this Mac to use remote shells (needs 1.0.225 or newer).";
 const NO_CLI: &str = "The tmgr command line tool was not found on this Mac.";
 const NO_ANSWER: &str = "The tmgr command on this Mac gave no answer. Update tmgr and try again.";
@@ -52,6 +57,28 @@ fn unsupported_msg(name: &str) -> String {
   format!("Update tmgr on {name} to use remote shells.")
 }
 
+fn busy_msg(name: &str) -> String {
+  format!("{name} is busy. Close a terminal on it and try again.")
+}
+
+fn too_many_msg(name: &str) -> String {
+  format!("Too many terminals open on {name}. Close one and try again.")
+}
+
+fn is_busy(text: &str) -> bool {
+  text.to_lowercase().contains("refused: busy")
+}
+
+fn tries_left(message: &str) -> Option<u32> {
+  let end = message.find(" tries left)").or_else(|| message.find(" try left)"))?;
+  let head = &message[..end];
+  let digits: String = head.chars().rev().take_while(char::is_ascii_digit).collect::<Vec<_>>().into_iter().rev().collect();
+  if digits.is_empty() || digits.len() > 3 || !head[..head.len() - digits.len()].ends_with('(') {
+    return None;
+  }
+  digits.parse().ok()
+}
+
 fn disabled_msg(name: &str) -> String {
   format!("Remote shells are off on {name}. On {name}, run: tmgr link scope <leader> --allow-shell")
 }
@@ -61,10 +88,15 @@ pub fn friendly(name: &str, code: &str, message: &str) -> String {
     "pin_required" if message.contains("no PIN is set") => format!("Set a PIN on {name} first (tmgr link pin set)."),
     "pin_required" => format!("Enter the PIN of {name}."),
     "pin_unset" => format!("Set a PIN on {name} first (tmgr link pin set)."),
-    "pin_invalid" => format!("Wrong PIN for {name}."),
+    "pin_invalid" => match tries_left(message) {
+      Some(1) => format!("Wrong PIN for {name} (1 try left)."),
+      Some(n) => format!("Wrong PIN for {name} ({n} tries left)."),
+      None => format!("Wrong PIN for {name}."),
+    },
     "pin_locked" => format!("Too many wrong PINs. {name} has locked remote shells for now."),
     "shell_disabled" => disabled_msg(name),
     "shell_unsupported" => unsupported_msg(name),
+    "link_error" if is_busy(message) => busy_msg(name),
     "link_error" => unreachable_msg(name),
     _ => {
       let m = sanitize::text(message, 200);
@@ -79,6 +111,7 @@ pub fn friendly(name: &str, code: &str, message: &str) -> String {
 
 pub trait Killer: Send + Sync {
   fn kill(&self);
+  fn wait(&self, timeout: Duration) -> bool;
 }
 
 pub struct Child {
@@ -126,6 +159,19 @@ impl Killer for ProcKiller {
     let mut c = lock(&self.0);
     let _ = c.kill();
     let _ = c.wait();
+  }
+
+  fn wait(&self, timeout: Duration) -> bool {
+    let end = Instant::now() + timeout;
+    loop {
+      if !matches!(lock(&self.0).try_wait(), Ok(None)) {
+        return true;
+      }
+      if Instant::now() >= end {
+        return false;
+      }
+      std::thread::sleep(Duration::from_millis(10));
+    }
   }
 }
 
@@ -220,18 +266,30 @@ enum Msg {
 
 struct Link {
   name: String,
-  writer: Mutex<Box<dyn Write + Send>>,
+  tx: Mutex<Option<mpsc::SyncSender<Zeroizing<Vec<u8>>>>>,
   rx: Mutex<mpsc::Receiver<Msg>>,
   killer: Arc<dyn Killer>,
   stderr: Arc<Mutex<Vec<u8>>>,
   stderr_done: Mutex<mpsc::Receiver<()>>,
-  _permit: Permit,
+  _permits: Vec<Permit>,
 }
 
 impl Link {
-  fn open(spawn: &dyn Spawn, slots: &Arc<Slots>, name: &str, args: &[String], full: &str) -> Result<Link, String> {
-    let permit = slots.take().ok_or_else(|| full.to_owned())?;
+  fn open(spawn: &dyn Spawn, limits: &[(&Arc<Slots>, String)], name: &str, args: &[String]) -> Result<Link, String> {
+    let mut permits = Vec::with_capacity(limits.len());
+    for (slots, full) in limits {
+      permits.push(slots.take().ok_or_else(|| full.clone())?);
+    }
     let child = spawn.spawn(args)?;
+    let (wtx, wrx) = mpsc::sync_channel::<Zeroizing<Vec<u8>>>(WRITE_QUEUE);
+    let mut stdin = child.stdin;
+    std::thread::spawn(move || {
+      while let Ok(buf) = wrx.recv() {
+        if stdin.write_all(&buf).and_then(|_| stdin.flush()).is_err() {
+          return;
+        }
+      }
+    });
     let (tx, rx) = mpsc::sync_channel::<Msg>(256);
     let mut stdout = child.stdout;
     std::thread::spawn(move || {
@@ -263,11 +321,14 @@ impl Link {
     } else {
       drop(done_tx);
     }
-    Ok(Link { name: name.to_owned(), writer: Mutex::new(child.stdin), rx: Mutex::new(rx), killer: child.killer, stderr, stderr_done: Mutex::new(done_rx), _permit: permit })
+    Ok(Link { name: name.to_owned(), tx: Mutex::new(Some(wtx)), rx: Mutex::new(rx), killer: child.killer, stderr, stderr_done: Mutex::new(done_rx), _permits: permits })
   }
 
-  fn kill(&self) {
-    self.killer.kill();
+  fn shut(&self) {
+    drop(lock(&self.tx).take());
+    if !self.killer.wait(EXIT_GRACE) {
+      self.killer.kill();
+    }
   }
 
   fn ended(&self) -> String {
@@ -275,24 +336,29 @@ impl Link {
     let text = String::from_utf8_lossy(&lock(&self.stderr)).to_lowercase();
     if text.contains("unrecognized subcommand") {
       OLD_CLI.to_owned()
+    } else if is_busy(&text) {
+      busy_msg(&self.name)
     } else {
       NO_ANSWER.to_owned()
     }
   }
 
-  fn write(&self, bytes: &[u8]) -> Result<(), String> {
-    let written = {
-      let mut w = lock(&self.writer);
-      w.write_all(bytes).and_then(|_| w.flush())
+  fn write(&self, bytes: Zeroizing<Vec<u8>>) -> Result<(), String> {
+    let sent = match lock(&self.tx).as_ref() {
+      Some(tx) => tx.try_send(bytes),
+      None => return Err(CLOSED.to_owned()),
     };
-    written.map_err(|_| match self.ended() {
-      old if old == OLD_CLI => old,
-      _ => unreachable_msg(&self.name),
+    sent.map_err(|e| match e {
+      mpsc::TrySendError::Full(_) => format!("{} is not keeping up; input dropped.", self.name),
+      mpsc::TrySendError::Disconnected(_) => match self.ended() {
+        end if end == OLD_CLI || end.ends_with("Close a terminal on it and try again.") => end,
+        _ => unreachable_msg(&self.name),
+      },
     })
   }
 
   fn send(&self, v: &Value) -> Result<(), String> {
-    self.write(&framed(&serde_json::to_vec(v).map_err(|e| e.to_string())?))
+    self.write(Zeroizing::new(framed(&serde_json::to_vec(v).map_err(|e| e.to_string())?)))
   }
 
   fn next(&self, timeout: Duration) -> Result<Value, String> {
@@ -300,7 +366,7 @@ impl Link {
       Ok(Msg::Frame(v)) => Ok(v),
       Ok(Msg::End) | Err(mpsc::RecvTimeoutError::Disconnected) => Err(self.ended()),
       Err(mpsc::RecvTimeoutError::Timeout) => {
-        self.kill();
+        self.shut();
         Err(unreachable_msg(&self.name))
       }
     }
@@ -313,7 +379,7 @@ impl Link {
 
 impl Drop for Link {
   fn drop(&mut self) {
-    self.kill();
+    self.shut();
   }
 }
 
@@ -375,7 +441,15 @@ struct Attached {
   shared: Arc<Shared>,
 }
 
+struct PerFollower {
+  attach: Arc<Slots>,
+  op: Arc<Slots>,
+}
+
 struct Inner {
+  followers: Mutex<HashMap<String, Arc<PerFollower>>>,
+  probing: Mutex<()>,
+  reprobed: Mutex<Option<Instant>>,
   tokens: Mutex<HashMap<String, Token>>,
   attaches: Mutex<HashMap<String, Attached>>,
   attach_slots: Arc<Slots>,
@@ -491,6 +565,9 @@ impl RemoteShells {
       spawn,
       cli,
       inner: Arc::new(Inner {
+        followers: Mutex::new(HashMap::new()),
+        probing: Mutex::new(()),
+        reprobed: Mutex::new(None),
         tokens: Mutex::new(HashMap::new()),
         attaches: Mutex::new(HashMap::new()),
         attach_slots: Slots::new(MAX_ATTACHES),
@@ -506,11 +583,21 @@ impl RemoteShells {
     ["link", "shell", name, "--stdio"].iter().map(|s| (*s).to_owned()).collect()
   }
 
+  fn follower(&self, name: &str) -> Arc<PerFollower> {
+    lock(&self.inner.followers)
+      .entry(name.to_owned())
+      .or_insert_with(|| Arc::new(PerFollower { attach: Slots::new(MAX_ATTACHES_PER_FOLLOWER), op: Slots::new(1) }))
+      .clone()
+  }
+
   fn op_link(&self, name: &str) -> Result<Link, String> {
-    Link::open(&*self.spawn, &self.inner.op_slots, name, &Self::link_args(name), "Too many remote requests are running. Try again in a moment.")
+    let pf = self.follower(name);
+    let limits = [(&pf.op, too_many_msg(name)), (&self.inner.op_slots, "Too many remote requests are running. Try again in a moment.".to_owned())];
+    Link::open(&*self.spawn, &limits, name, &Self::link_args(name))
   }
 
   fn probe_names(&self) -> Option<Vec<String>> {
+    *lock(&self.inner.reprobed) = Some(Instant::now());
     let out = self.cli.run(&["link", "list", "--json"], None, PROBE_TIMEOUT).ok()?;
     let names = parse_names(&out)?;
     *lock(&self.inner.names) = Some((Instant::now(), names.clone()));
@@ -519,10 +606,16 @@ impl RemoteShells {
 
   fn known(&self, name: &str) -> bool {
     let cached = lock(&self.inner.names).clone();
-    if let Some((at, names)) = cached {
-      if at.elapsed() < CACHE_TTL && names.iter().any(|n| n == name) {
-        return true;
+    let listed = cached.as_ref().is_some_and(|(_, names)| names.iter().any(|n| n == name));
+    if listed && cached.as_ref().is_some_and(|(at, _)| at.elapsed() < CACHE_TTL) {
+      return true;
+    }
+    {
+      let mut last = lock(&self.inner.reprobed);
+      if last.is_some_and(|at| at.elapsed() < REPROBE_EVERY) {
+        return listed;
       }
+      *last = Some(Instant::now());
     }
     self.probe_names().is_some_and(|n| n.iter().any(|x| x == name))
   }
@@ -555,11 +648,15 @@ impl RemoteShells {
   }
 
   pub fn machines(&self) -> Vec<ShellMachine> {
-    if let Some((at, list)) = lock(&self.inner.machines).as_ref() {
-      if at.elapsed() < CACHE_TTL {
-        return list.clone();
-      }
+    let fresh = |inner: &Inner| lock(&inner.machines).as_ref().filter(|(at, _)| at.elapsed() < CACHE_TTL).map(|(_, l)| l.clone());
+    if let Some(list) = fresh(&self.inner) {
+      return list;
     }
+    let _round = lock(&self.inner.probing);
+    if let Some(list) = fresh(&self.inner) {
+      return list;
+    }
+    let previous = lock(&self.inner.machines).as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
     let mut out = vec![local_machine()];
     if let Some(names) = self.probe_names() {
       if self.cli_supports_shell() {
@@ -567,10 +664,8 @@ impl RemoteShells {
           let handles: Vec<_> = names
             .iter()
             .map(|n| {
-              s.spawn(move || {
-                let data = self.cli.run(&["link", "test", n, "--json"], None, PROBE_TIMEOUT).ok().and_then(|o| parse_test(&o));
-                machine_for(n, data)
-              })
+              let previous = &previous;
+              s.spawn(move || self.probe_machine(n, previous))
             })
             .collect();
           handles.into_iter().zip(&names).map(|(h, n)| h.join().unwrap_or_else(|_| machine_for(n, None))).collect()
@@ -582,6 +677,18 @@ impl RemoteShells {
     }
     *lock(&self.inner.machines) = Some((Instant::now(), out.clone()));
     out
+  }
+
+  fn probe_machine(&self, name: &str, previous: &[ShellMachine]) -> ShellMachine {
+    let kept = || previous.iter().find(|m| m.name == name).cloned().unwrap_or_else(|| machine_for(name, Some(json!({"shell_supported": true, "shell_allowed": true}))));
+    let pf = self.follower(name);
+    let Some(_permit) = pf.op.take() else { return kept() };
+    let out = self.cli.run(&["link", "test", name, "--json"], None, PROBE_TIMEOUT).ok();
+    match out.as_deref().and_then(parse_test) {
+      Some(data) => machine_for(name, Some(data)),
+      None if out.as_deref().is_some_and(is_busy) => kept(),
+      None => machine_for(name, None),
+    }
   }
 
   fn assign(&self, machine: &str, sid: &str, mut session: ShellSession) -> Result<ShellSession, String> {
@@ -619,9 +726,10 @@ impl RemoteShells {
     let name = self.link_name(machine)?;
     let frame = create_frame(&name, p)?;
     let link = self.op_link(&name)?;
-    link.write(&frame)?;
-    drop(frame);
-    let result = link.reply(CREATE_TIMEOUT)?;
+    link.write(frame)?;
+    let result = link.reply(CREATE_TIMEOUT);
+    drop(link);
+    let result = result?;
     let (sid, session) = session_from_view(&result).ok_or_else(|| NO_ANSWER.to_owned())?;
     self.assign(machine, &sid, session)
   }
@@ -640,7 +748,9 @@ impl RemoteShells {
     session.id = token.to_owned();
     let generation = self.inner.closes.load(Ordering::SeqCst);
     let (cols, rows) = clamp_size(cols, rows);
-    let link = Link::open(&*self.spawn, &self.inner.attach_slots, &name, &Self::link_args(&name), &format!("Too many remote terminals are open (limit {MAX_ATTACHES})"))?;
+    let pf = self.follower(&name);
+    let limits = [(&pf.attach, too_many_msg(&name)), (&self.inner.attach_slots, format!("Too many remote terminals are open (limit {MAX_ATTACHES})"))];
+    let link = Link::open(&*self.spawn, &limits, &name, &Self::link_args(&name))?;
     link.send(&json!({"op": "attach", "session": sid, "cols": cols, "rows": rows}))?;
     let first = link.next(ATTACH_TIMEOUT)?;
     if first.get("err").is_some() {
@@ -653,7 +763,7 @@ impl RemoteShells {
       let mut attaches = lock(&self.inner.attaches);
       if self.inner.closes.load(Ordering::SeqCst) != generation {
         drop(attaches);
-        link.kill();
+        link.shut();
         return Err("detached".to_owned());
       }
       attaches.insert(handle.clone(), Attached { label: label.to_owned(), link: link.clone(), shared: shared.clone() });
@@ -685,7 +795,7 @@ impl RemoteShells {
         attaches.remove(&id);
       }
       drop(attaches);
-      pump_link.kill();
+      pump_link.shut();
     });
     if spawned.is_err() {
       self.detach(label, &handle);
@@ -742,30 +852,44 @@ impl RemoteShells {
       if let Some(a) = attaches.remove(handle) {
         drop(attaches);
         a.shared.stopped.store(true, Ordering::SeqCst);
-        a.link.kill();
+        a.link.shut();
       }
     }
   }
 
-  fn drain(&self, keep: impl Fn(&Attached) -> bool) {
+  fn drain(&self, keep: impl Fn(&Attached) -> bool, wait: Option<Duration>) {
     let mut attaches = lock(&self.inner.attaches);
     let ids: Vec<String> = attaches.iter().filter(|(_, a)| !keep(a)).map(|(h, _)| h.clone()).collect();
     let gone: Vec<Attached> = ids.iter().filter_map(|h| attaches.remove(h)).collect();
     drop(attaches);
+    let (done, finished) = mpsc::channel();
+    let count = gone.len();
     for a in gone {
       a.shared.stopped.store(true, Ordering::SeqCst);
-      a.link.kill();
+      let done = done.clone();
+      std::thread::spawn(move || {
+        a.link.shut();
+        let _ = done.send(());
+      });
+    }
+    if let Some(total) = wait {
+      let end = Instant::now() + total;
+      for _ in 0..count {
+        if finished.recv_timeout(end.saturating_duration_since(Instant::now())).is_err() {
+          break;
+        }
+      }
     }
   }
 
   pub fn window_destroyed(&self, label: &str) {
     self.inner.closes.fetch_add(1, Ordering::SeqCst);
-    self.drain(|a| a.label != label);
+    self.drain(|a| a.label != label, None);
   }
 
   pub fn shutdown(&self) {
     self.inner.closes.fetch_add(1, Ordering::SeqCst);
-    self.drain(|_| false);
+    self.drain(|_| false, Some(REAP_TOTAL));
   }
 }
 
@@ -783,15 +907,45 @@ mod tests {
     handlers: Mutex<VecDeque<Handler>>,
     argv: Mutex<Vec<Vec<String>>>,
     killed: Mutex<Vec<Arc<AtomicBool>>>,
+    exited: Mutex<Vec<Arc<AtomicBool>>>,
     stderr: Mutex<Option<String>>,
   }
 
-  struct FakeKiller(UnixStream, Arc<AtomicBool>);
+  struct FakeKiller(UnixStream, Arc<AtomicBool>, Arc<AtomicBool>);
 
   impl Killer for FakeKiller {
     fn kill(&self) {
       self.1.store(true, Ordering::SeqCst);
       let _ = self.0.shutdown(std::net::Shutdown::Both);
+      self.2.store(true, Ordering::SeqCst);
+    }
+
+    fn wait(&self, timeout: Duration) -> bool {
+      let end = Instant::now() + timeout;
+      while !self.2.load(Ordering::SeqCst) {
+        if Instant::now() >= end {
+          return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+      }
+      true
+    }
+  }
+
+  struct FakeStdin(UnixStream);
+
+  impl Write for FakeStdin {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+      self.0.write(b)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+      self.0.flush()
+    }
+  }
+
+  impl Drop for FakeStdin {
+    fn drop(&mut self) {
+      let _ = self.0.shutdown(std::net::Shutdown::Write);
     }
   }
 
@@ -806,23 +960,38 @@ mod tests {
       self.argv.lock().unwrap().push(args.to_vec());
       let handler = self.handlers.lock().unwrap().pop_front().ok_or("no handler")?;
       let (a, b) = UnixStream::pair().unwrap();
-      std::thread::spawn(move || handler(b));
+      let exited = Arc::new(AtomicBool::new(false));
+      let done = exited.clone();
+      std::thread::spawn(move || {
+        handler(b);
+        done.store(true, Ordering::SeqCst);
+      });
       let flag = Arc::new(AtomicBool::new(false));
       self.killed.lock().unwrap().push(flag.clone());
+      self.exited.lock().unwrap().push(exited.clone());
       let stderr = self.stderr.lock().unwrap().clone().map(|t| Box::new(io::Cursor::new(t.into_bytes())) as Box<dyn Read + Send>);
-      Ok(Child { stdin: Box::new(a.try_clone().unwrap()), stdout: Box::new(a.try_clone().unwrap()), stderr, killer: Arc::new(FakeKiller(a, flag)) })
+      Ok(Child { stdin: Box::new(FakeStdin(a.try_clone().unwrap())), stdout: Box::new(a.try_clone().unwrap()), stderr, killer: Arc::new(FakeKiller(a, flag, exited)) })
     }
   }
 
+  #[derive(Default)]
   struct FakeCli {
     names: Vec<&'static str>,
     tests: HashMap<&'static str, Value>,
+    calls: Mutex<Vec<String>>,
+    list_delay: Duration,
+    busy: AtomicBool,
   }
 
   impl LinkCli for FakeCli {
     fn run(&self, args: &[&str], _: Option<&str>, _: Duration) -> Result<String, CliError> {
+      self.calls.lock().unwrap().push(args.join(" "));
       match args {
-        ["link", "list", "--json"] => Ok(json!({"ok": true, "data": {"followers": self.names.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()}}).to_string()),
+        ["link", "list", "--json"] => {
+          std::thread::sleep(self.list_delay);
+          Ok(json!({"ok": true, "data": {"followers": self.names.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()}}).to_string())
+        }
+        ["link", "test", _, "--json"] if self.busy.load(Ordering::SeqCst) => Ok(json!({"ok": false, "error": {"code": "link", "message": "ssh failed: tmgr worker: refused: busy"}}).to_string()),
         ["link", "test", n, "--json"] => match self.tests.get(n) {
           Some(d) => Ok(json!({"ok": true, "data": d}).to_string()),
           None => Ok(json!({"ok": false, "error": {"code": "link", "message": "down"}}).to_string()),
@@ -833,7 +1002,7 @@ mod tests {
   }
 
   fn cli(names: &[&'static str]) -> Arc<FakeCli> {
-    Arc::new(FakeCli { names: names.to_vec(), tests: HashMap::new() })
+    Arc::new(FakeCli { names: names.to_vec(), ..FakeCli::default() })
   }
 
   fn read(s: &mut UnixStream) -> Value {
@@ -921,12 +1090,16 @@ mod tests {
     assert_eq!(frame["pin"], "hunter22");
     assert_eq!(frame["op"], "create");
     assert!(fake.argv.lock().unwrap().iter().flatten().all(|a| !a.contains("hunter22")));
-    assert!(fake.killed.lock().unwrap()[0].load(Ordering::SeqCst));
+    assert!(fake.exited.lock().unwrap()[0].load(Ordering::SeqCst));
+    assert!(!fake.killed.lock().unwrap()[0].load(Ordering::SeqCst));
     for (code, msg, expect) in [
       ("pin_locked", "x", "Too many wrong PINs. box has locked remote shells for now."),
       ("pin_required", "the follower PIN is needed to open a shell", "Enter the PIN of box."),
       ("pin_required", "no PIN is set on this follower", "Set a PIN on box first (tmgr link pin set)."),
-      ("pin_invalid", "wrong follower PIN (3 tries left)", "Wrong PIN for box."),
+      ("pin_invalid", "wrong follower PIN (3 tries left)", "Wrong PIN for box (3 tries left)."),
+      ("pin_invalid", "wrong follower PIN (1 try left)\u{1b}[2J", "Wrong PIN for box (1 try left)."),
+      ("pin_invalid", "wrong PIN: hunter22 (x tries left)", "Wrong PIN for box."),
+      ("link_error", "ssh failed: tmgr worker: refused: busy", "box is busy. Close a terminal on it and try again."),
       ("shell_disabled", "x", "Remote shells are off on box. On box, run: tmgr link scope <leader> --allow-shell"),
       ("shell_unsupported", "x", "Update tmgr on box to use remote shells."),
       ("link_error", "x", "Can't reach box right now."),
@@ -984,7 +1157,8 @@ mod tests {
     assert!(r.owns(&a.handle));
     r.detach("terminal", &a.handle);
     assert!(!r.owns(&a.handle));
-    assert!(fake.killed.lock().unwrap()[1].load(Ordering::SeqCst));
+    assert!(fake.exited.lock().unwrap()[1].load(Ordering::SeqCst));
+    assert!(!fake.killed.lock().unwrap()[1].load(Ordering::SeqCst));
     assert_eq!(r.input("terminal", &a.handle, "x").unwrap_err(), "terminal closed");
   }
 
@@ -1002,7 +1176,8 @@ mod tests {
     let a = r.attach("terminal", "link:box", &token, 80, 24, |_| true).unwrap();
     r.window_destroyed("terminal");
     assert!(!r.owns(&a.handle));
-    assert!(fake.killed.lock().unwrap()[1].load(Ordering::SeqCst));
+    wait_for(|| fake.exited.lock().unwrap()[1].load(Ordering::SeqCst));
+    assert!(!fake.killed.lock().unwrap()[1].load(Ordering::SeqCst));
   }
 
   #[test]
@@ -1017,6 +1192,178 @@ mod tests {
     });
     let err = r.attach("terminal", "link:box", &token, 80, 24, |_| true).unwrap_err();
     assert!(err.starts_with("Remote shells are off on box."));
+  }
+
+
+  fn holding(fake: &Arc<Fake>, hold: Duration) {
+    fake.push(move |mut s| {
+      read(&mut s);
+      put(&mut s, screen());
+      std::thread::sleep(hold);
+    });
+  }
+
+  fn quiet_attach(r: &RemoteShells, token: &str) -> Result<ShellAttach, String> {
+    r.attach("terminal", "link:box", token, 80, 24, |_| true)
+  }
+
+  #[test]
+  fn a_follower_gets_at_most_three_attach_children() {
+    let fake = Arc::new(Fake::default());
+    let r = remote(&fake, &["box", "lab"]);
+    listed(&fake, &[SID]);
+    let token = r.list("link:box").unwrap()[0].id.clone();
+    let mut held = Vec::new();
+    for _ in 0..MAX_ATTACHES_PER_FOLLOWER {
+      holding(&fake, Duration::from_millis(400));
+      held.push(quiet_attach(&r, &token).unwrap());
+    }
+    let spawned = fake.argv.lock().unwrap().len();
+    assert_eq!(quiet_attach(&r, &token).unwrap_err(), "Too many terminals open on box. Close one and try again.");
+    assert_eq!(fake.argv.lock().unwrap().len(), spawned);
+    r.detach("terminal", &held[0].handle);
+    holding(&fake, Duration::from_millis(400));
+    quiet_attach(&r, &token).unwrap();
+  }
+
+  #[test]
+  fn a_follower_runs_one_short_op_at_a_time() {
+    let fake = Arc::new(Fake::default());
+    let r = remote(&fake, &["box", "lab"]);
+    holding(&fake, Duration::from_millis(300));
+    let first = r.op_link("box").unwrap();
+    assert_eq!(r.list("link:box").unwrap_err(), "Too many terminals open on box. Close one and try again.");
+    holding(&fake, Duration::from_millis(10));
+    r.op_link("lab").unwrap();
+    drop(first);
+    listed(&fake, &[SID]);
+    r.list("link:box").unwrap();
+  }
+
+  #[test]
+  fn a_busy_refusal_is_reported_as_busy_not_unreachable() {
+    let fake = Arc::new(Fake::default());
+    let r = remote(&fake, &["box"]);
+    listed(&fake, &[SID]);
+    let token = r.list("link:box").unwrap()[0].id.clone();
+    fake.push(|mut s| {
+      read(&mut s);
+      put(&mut s, json!({"err": {"code": "link_error", "message": "ssh failed: tmgr worker: refused: busy"}}));
+    });
+    assert_eq!(quiet_attach(&r, &token).unwrap_err(), "box is busy. Close a terminal on it and try again.");
+  }
+
+  #[test]
+  fn a_busy_probe_keeps_the_previous_status() {
+    let fake = Arc::new(Fake::default());
+    fake.push(|_| {});
+    fake.push(|_| {});
+    let mut tests = HashMap::new();
+    tests.insert("ok", json!({"shell_allowed": true, "shell_supported": true}));
+    tests.insert("off", json!({"shell_allowed": false, "shell_supported": true}));
+    let cli = Arc::new(FakeCli { names: vec!["ok", "off", "new"], tests, ..FakeCli::default() });
+    let r = RemoteShells::new(fake.clone(), cli.clone());
+    let first = r.machines();
+    assert!(first.iter().find(|m| m.name == "ok").unwrap().enabled);
+    cli.busy.store(true, Ordering::SeqCst);
+    lock(&r.inner.machines).as_mut().unwrap().0 -= Duration::from_secs(60);
+    let second = r.machines();
+    let by = |n: &str| second.iter().find(|m| m.name == n).unwrap().clone();
+    assert!(by("ok").enabled && by("ok").reason.is_none());
+    assert_eq!(by("off"), first.iter().find(|m| m.name == "off").unwrap().clone());
+    assert_eq!(by("new"), first.iter().find(|m| m.name == "new").unwrap().clone());
+  }
+
+  #[test]
+  fn a_child_that_ignores_stdin_close_is_killed_after_the_grace_period() {
+    let fake = Arc::new(Fake::default());
+    let r = remote(&fake, &["box"]);
+    listed(&fake, &[SID]);
+    let token = r.list("link:box").unwrap()[0].id.clone();
+    holding(&fake, Duration::from_secs(4));
+    let a = quiet_attach(&r, &token).unwrap();
+    let started = Instant::now();
+    r.detach("terminal", &a.handle);
+    assert!(started.elapsed() >= Duration::from_millis(1400));
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    assert!(fake.killed.lock().unwrap()[1].load(Ordering::SeqCst));
+  }
+
+  #[test]
+  fn create_returns_only_after_the_child_has_exited() {
+    let fake = Arc::new(Fake::default());
+    let r = remote(&fake, &["box"]);
+    fake.push(|mut s| {
+      read(&mut s);
+      put(&mut s, json!({"ok": view(SID, 5)}));
+      while let Ok(Some(_)) = read_frame(&mut s) {}
+      std::thread::sleep(Duration::from_millis(300));
+    });
+    let p = RemoteCreate { cwd: "/tmp", command: None, name: None, size: (80, 24), pin: Zeroizing::new("1234".into()) };
+    r.create("link:box", &p).unwrap();
+    assert!(fake.exited.lock().unwrap()[0].load(Ordering::SeqCst));
+    assert_eq!(r.inner.followers.lock().unwrap()["box"].op.used.load(Ordering::SeqCst), 0);
+  }
+
+  #[test]
+  fn concurrent_machine_calls_share_one_probe_round() {
+    let fake = Arc::new(Fake::default());
+    fake.push(|_| {});
+    let cli = Arc::new(FakeCli { names: vec!["box"], list_delay: Duration::from_millis(200), ..FakeCli::default() });
+    let r = RemoteShells::new(fake.clone(), cli.clone());
+    let handles: Vec<_> = (0..6).map(|_| {
+      let r = r.clone();
+      std::thread::spawn(move || r.machines())
+    }).collect();
+    for h in handles {
+      h.join().unwrap();
+    }
+    r.machines();
+    let lists = cli.calls.lock().unwrap().iter().filter(|c| c.starts_with("link list")).count();
+    assert_eq!(lists, 1);
+  }
+
+  #[test]
+  fn an_unknown_name_cannot_trigger_a_probe_per_call() {
+    let fake = Arc::new(Fake::default());
+    let cli = Arc::new(FakeCli { names: vec!["box"], ..FakeCli::default() });
+    let r = RemoteShells::new(fake, cli.clone());
+    for _ in 0..30 {
+      assert_eq!(r.link_name("link:nope").unwrap_err(), "Unknown machine");
+    }
+    assert!(cli.calls.lock().unwrap().len() <= 1);
+  }
+
+  #[test]
+  fn input_never_blocks_when_the_child_stops_reading() {
+    let fake = Arc::new(Fake::default());
+    let r = remote(&fake, &["box"]);
+    listed(&fake, &[SID]);
+    let token = r.list("link:box").unwrap()[0].id.clone();
+    holding(&fake, Duration::from_secs(4));
+    let a = quiet_attach(&r, &token).unwrap();
+    let chunk = "x".repeat(4000);
+    let started = Instant::now();
+    let mut err = None;
+    for _ in 0..4000 {
+      if let Err(e) = r.input("terminal", &a.handle, &chunk) {
+        err = Some(e);
+        break;
+      }
+    }
+    assert_eq!(err.as_deref(), Some("box is not keeping up; input dropped."));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    r.detach("terminal", &a.handle);
+  }
+
+  #[test]
+  fn tries_left_keeps_only_the_count() {
+    assert_eq!(tries_left("wrong PIN (3 tries left)"), Some(3));
+    assert_eq!(tries_left("wrong PIN (1 try left)"), Some(1));
+    assert_eq!(tries_left("wrong PIN (x tries left)"), None);
+    assert_eq!(tries_left("wrong PIN 3 tries left)"), None);
+    assert_eq!(tries_left("wrong PIN (12345 tries left)"), None);
+    assert_eq!(tries_left("nothing"), None);
   }
 
   #[test]
@@ -1037,7 +1384,7 @@ mod tests {
     tests.insert("ok", json!({"shell_allowed": true, "shell_supported": true}));
     tests.insert("old", json!({"shell_allowed": true, "shell_supported": false}));
     tests.insert("off", json!({"shell_allowed": false, "shell_supported": true}));
-    let cli = Arc::new(FakeCli { names: vec!["ok", "old", "off", "gone"], tests });
+    let cli = Arc::new(FakeCli { names: vec!["ok", "old", "off", "gone"], tests, ..FakeCli::default() });
     let r = RemoteShells::new(fake.clone(), cli);
     let list = r.machines();
     assert_eq!(list[0], local_machine());
