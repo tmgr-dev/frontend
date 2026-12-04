@@ -6,6 +6,7 @@
 			<Switch
 				id="meeting-recorder-toggle"
 				:model-value="enabled"
+				:disabled="toggleLocked"
 				@update:model-value="setEnabled"
 			/>
 			<Label for="meeting-recorder-toggle">{{
@@ -16,6 +17,13 @@
 		<template v-if="enabled">
 			<p v-if="error" role="alert" class="text-sm text-destructive">
 				{{ error }}
+			</p>
+			<p
+				v-if="status && status.trackError"
+				role="alert"
+				class="text-sm text-destructive"
+			>
+				{{ status.trackError }}
 			</p>
 			<p
 				v-if="status && !status.supported"
@@ -231,8 +239,13 @@
 
 			let timer: ReturnType<typeof setInterval> | null = null;
 			let unlisten: Promise<(() => void) | null> = Promise.resolve(null);
+			let disposed = false;
 
 			const recording = computed(() => status.value?.state === 'recording');
+			const toggleLocked = computed(
+				() =>
+					starting.value || (!!status.value && status.value.state !== 'idle'),
+			);
 			const busy = computed(
 				() => starting.value || stopping.value || !!progress.value,
 			);
@@ -268,7 +281,7 @@
 			};
 
 			const syncTimer = () => {
-				if (status.value && status.value.state !== 'idle') {
+				if (!disposed && status.value && status.value.state !== 'idle') {
 					timer ??= setInterval(refreshStatus, POLL_MS);
 				} else {
 					stopTimer();
@@ -280,6 +293,13 @@
 					const previous = status.value?.state;
 					const next = await recorderStatus();
 					status.value = next;
+					if (
+						next.state === 'transcribing' &&
+						activeId.value === null &&
+						next.recordingId
+					) {
+						activeId.value = next.recordingId;
+					}
 					syncTimer();
 					if (previous && previous !== 'idle' && next.state === 'idle') {
 						await refreshList();
@@ -443,6 +463,7 @@
 			});
 
 			onUnmounted(() => {
+				disposed = true;
 				stopTimer();
 				void unlisten.then((stop) => stop?.());
 			});
@@ -471,6 +492,7 @@
 				stopRecording,
 				stopping,
 				titleDraft,
+				toggleLocked,
 				toggleView,
 				transcribe,
 				viewing,
