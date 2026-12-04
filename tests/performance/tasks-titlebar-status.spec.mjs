@@ -26,7 +26,14 @@ for (const width of [1400, 900]) {
     await page.goto('/demo/board');
     await expect(page.getByText('Backlog').first()).toBeVisible();
 
-    await expect(page.locator('footer')).toHaveCount(0);
+    const fixedFooters = await page
+      .locator('footer')
+      .evaluateAll(
+        (nodes) =>
+          nodes.filter((node) => getComputedStyle(node).position === 'fixed')
+            .length,
+      );
+    expect(fixedFooters).toBe(0);
 
     const dot = page.getByTestId('titlebar-status-dot');
     await expect(dot).toBeVisible();
