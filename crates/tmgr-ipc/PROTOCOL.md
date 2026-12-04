@@ -209,7 +209,7 @@ missing params) and `internal`.
 | `shell.create` | `ShellCreateParams` `{cwd, command?, name?, cols, rows, origin?}` | `SessionInfo` with `kind: "shell"` | `invalid_params`, `forbidden`, `limit`, `internal` | `cli`, `desktop`; `worker` with `origin` |
 | `shell.history` | `ShellHistoryParams` `{session?, cwd?, prefix?, limit?, before_ms?}` | array of `ShellHistoryEntry` | `invalid_params` | `cli`, `desktop` |
 | `shell.history.clear` | none | `null` | | `cli`, `desktop` |
-| `shell.layout.get` | none | `{layout}`: the stored JSON object or `null` | `forbidden` | `cli`, `desktop` |
+| `shell.layout.get` | none | `{layout}`: the stored JSON object or `null` when none is stored | `forbidden`, `internal` (the stored file is a symlink, not a regular file, too large or not a JSON object; `shell.layout.set` replaces it) | `cli`, `desktop` |
 | `shell.layout.set` | `{layout}` (a JSON object, at most 64 KiB serialized) | `null` | `invalid_params`, `forbidden` | `cli`, `desktop` |
 | `shell.revoke` | `{link}` | `{"hupped": n, "killed": k, "surviving": [ids]}`: n shells got `hup`, survivors of a 2 s grace were killed (k confirmed), `surviving` lists shells whose exit was not confirmed | `invalid_params`, `forbidden` | `cli` |
 
