@@ -131,12 +131,15 @@ describe('desktop commands against the ACL', () => {
 	});
 
 	it.each([
-		[['llm_config_set', 'llm_config_get', 'persona_cache_put'], ['main']],
+		[
+			['llm_config_set', 'llm_config_get', 'persona_cache_put'],
+			{ webviews: ['main'] },
+		],
 		[
 			['llm_chat', 'llm_cancel', 'persona_cache_get'],
-			['main', 'task-*'],
+			{ windows: ['task-*'], webviews: ['main'] },
 		],
-	])('%j are granted only to windows %j', (commands, windows) => {
+	])('%j are granted only to scope %j', (commands, scope) => {
 		const dir = join(tauriRoot, 'capabilities');
 		for (const command of commands) {
 			const permission = `allow-${command.replace(/_/g, '-')}`;
@@ -144,7 +147,9 @@ describe('desktop commands against the ACL', () => {
 				.filter((f) => f.endsWith('.json'))
 				.map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')))
 				.filter((capability) => capability.permissions.includes(permission));
-			expect(holders.map((c) => c.windows)).toEqual([windows]);
+			expect(
+				holders.map((c) => ({ windows: c.windows, webviews: c.webviews })),
+			).toEqual([{ windows: undefined, webviews: undefined, ...scope }]);
 		}
 	});
 });

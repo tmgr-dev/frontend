@@ -27,7 +27,8 @@ describe('sign-up migration commands in the desktop ACL', () => {
 	);
 
 	it('are for the main window only', () => {
-		expect(capability('local-profile').windows).toEqual(['main']);
+		expect(capability('local-profile').windows).toBeUndefined();
+		expect(capability('local-profile').webviews).toEqual(['main']);
 		expect(capability('local-profile').remote).toBeUndefined();
 		const entries = readdirSync(join(root, 'capabilities'), {
 			withFileTypes: true,

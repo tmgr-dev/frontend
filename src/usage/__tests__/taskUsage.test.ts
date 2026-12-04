@@ -30,7 +30,8 @@ describe('usageTask', () => {
 		const capability = JSON.parse(
 			readFileSync(join(root, 'capabilities/usage.json'), 'utf8'),
 		);
-		expect(capability.windows).toEqual(['main', 'task-*']);
+		expect(capability.windows).toEqual(['task-*']);
+		expect(capability.webviews).toEqual(['main']);
 		expect(capability.permissions).toContain('allow-usage-task');
 	});
 });

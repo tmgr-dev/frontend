@@ -123,6 +123,7 @@ impl Default for ScreensState {
   }
 }
 
+#[cfg(target_os = "macos")]
 pub fn child_bounds(inner_w: f64, inner_h: f64, rail: f64, titlebar: f64) -> (f64, f64, f64, f64) {
   let x = rail.max(0.0);
   let y = titlebar.max(0.0);
@@ -328,11 +329,13 @@ mod tests {
     assert_eq!(Screen::parse(""), None);
   }
 
+  #[cfg(target_os = "macos")]
   #[test]
   fn child_fills_the_space_right_of_the_rail_and_below_the_titlebar() {
     assert_eq!(child_bounds(1280.0, 800.0, 72.0, 40.0), (72.0, 40.0, 1208.0, 760.0));
   }
 
+  #[cfg(target_os = "macos")]
   #[test]
   fn child_bounds_never_go_negative() {
     assert_eq!(child_bounds(50.0, 20.0, 72.0, 40.0), (72.0, 40.0, 0.0, 0.0));

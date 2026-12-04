@@ -22,7 +22,8 @@ describe('persona logout cleanup commands in the desktop ACL', () => {
 				`"${command}",`,
 			);
 			const cap = capability('persona-logout');
-			expect(cap.windows).toEqual(['main']);
+			expect(cap.windows).toBeUndefined();
+			expect(cap.webviews).toEqual(['main']);
 			expect(cap.permissions).toContain(`allow-${command.replace(/_/g, '-')}`);
 		},
 	);

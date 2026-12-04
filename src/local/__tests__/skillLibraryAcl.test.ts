@@ -31,6 +31,7 @@ describe('skill library commands in the desktop ACL', () => {
 	);
 
 	it('is for the main window only', () => {
-		expect(capability.windows).toEqual(['main']);
+		expect(capability.windows).toBeUndefined();
+		expect(capability.webviews).toEqual(['main']);
 	});
 });

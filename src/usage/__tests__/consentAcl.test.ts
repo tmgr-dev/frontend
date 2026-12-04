@@ -23,13 +23,14 @@ describe('usage consent commands in the desktop ACL', () => {
 				`"${command}",`,
 			);
 			const cap = capability(file);
-			expect(cap.windows).toContain('main');
+			expect(cap.webviews).toContain('main');
 			expect(cap.permissions).toContain(`allow-${command.replace(/_/g, '-')}`);
 		},
 	);
 
 	it('changing the choice and forgetting are for the main window only', () => {
-		expect(capability('usage-consent').windows).toEqual(['main']);
+		expect(capability('usage-consent').windows).toBeUndefined();
+		expect(capability('usage-consent').webviews).toEqual(['main']);
 		const shared = capability('usage').permissions;
 		expect(shared).not.toContain('allow-usage-consent-set');
 		expect(shared).not.toContain('allow-usage-forget');
