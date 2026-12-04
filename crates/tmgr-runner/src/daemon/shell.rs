@@ -9,6 +9,8 @@ use tmgr_ipc::api::{
     ShellHistoryEntry, ShellHistoryParams, ShellRevokeParams, ShellState, ShellStatePush,
 };
 
+pub(super) const SHELL_REVOKE_GRACE: Duration = Duration::from_secs(2);
+
 pub(super) struct Aux {
     version: u64,
     at: Instant,
@@ -136,7 +138,7 @@ pub(super) fn shell_client_ok(
     match client {
         CLIENT_CLI | CLIENT_DESKTOP => true,
         CLIENT_WORKER => match (owner, given) {
-            (Some(o), Some(g)) => o.link == g.link && trusted(g),
+            (Some(o), Some(g)) => o.link == g.link && o.generation == g.generation && trusted(g),
             _ => false,
         },
         _ => false,
@@ -516,6 +518,7 @@ impl Runner {
         }
         let q: ShellRevokeParams = params(p)?;
         let mut hupped = 0u32;
+        let mut targets = Vec::new();
         for s in self.all() {
             let theirs = lock(&s.inner)
                 .meta
@@ -525,9 +528,26 @@ impl Runner {
             if s.is_shell() && theirs && !s.is_exited() && s.has_shim() {
                 self.signal_session(&s, libc::SIGHUP, Some("link shell access revoked"));
                 hupped += 1;
+                targets.push(s);
             }
         }
-        Ok(serde_json::json!({ "hupped": hupped }))
+        let deadline = Instant::now() + SHELL_REVOKE_GRACE;
+        while Instant::now() < deadline && targets.iter().any(|s| !s.is_exited()) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let left: Vec<_> = targets.iter().filter(|s| !s.is_exited()).collect();
+        let confirmed: Vec<bool> = thread::scope(|sc| {
+            let hs: Vec<_> = left.iter().map(|s| sc.spawn(|| terminate(s))).collect();
+            hs.into_iter().map(|h| h.join().unwrap_or(false)).collect()
+        });
+        let killed = confirmed.iter().filter(|c| **c).count();
+        let surviving: Vec<&str> = left
+            .iter()
+            .zip(&confirmed)
+            .filter(|(_, c)| !**c)
+            .map(|(s, _)| s.id.as_str())
+            .collect();
+        Ok(serde_json::json!({ "hupped": hupped, "killed": killed, "surviving": surviving }))
     }
 
     pub(super) fn aux_push(

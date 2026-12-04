@@ -11049,6 +11049,78 @@ mod tests {
         assert!(!ok("worker", Some(&o("a")), Some(&o("b")), true));
         assert!(!ok("worker", Some(&o("a")), Some(&o("a")), false));
         assert!(ok("worker", Some(&o("a")), Some(&o("a")), true));
+        let newer = Origin {
+            link: "a".into(),
+            generation: 2,
+        };
+        assert!(!ok("worker", Some(&o("a")), Some(&newer), true));
+        assert!(!ok("worker", Some(&newer), Some(&o("a")), true));
+    }
+
+    fn exit_state() -> State {
+        State {
+            kind: StateKind::Exited,
+            since_ms: 0,
+            detail: None,
+            exit_code: None,
+        }
+    }
+
+    fn die_on(s: &Arc<Session>, rx: mpsc::Receiver<Frame>, sigs: &'static [i32]) {
+        let s = s.clone();
+        thread::spawn(move || {
+            while let Ok(Frame::Json(v)) = rx.recv() {
+                if let Ok(ToShim::Signal { sig, .. }) = serde_json::from_value::<ToShim>(v) {
+                    if sigs.contains(&sig) {
+                        lock(&s.inner).fixed = Some(exit_state());
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn shell_revoke_hups_then_kills_and_names_the_survivors() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 4);
+        let (a, rx_a) = add_session(&rt, t.path(), "s_shell22222", true, Some("link"));
+        let (b, rx_b) = add_session(&rt, t.path(), "s_shell33333", true, Some("link"));
+        let (_c, _rx_c) = add_session(&rt, t.path(), "s_shell44444", true, Some("link"));
+        let (_d, rx_d) = add_session(&rt, t.path(), "s_shell55555", true, Some("other"));
+        die_on(&a, rx_a, &[libc::SIGHUP]);
+        die_on(&b, rx_b, &[libc::SIGKILL]);
+        let started = Instant::now();
+        let v = call(
+            &rt,
+            &test_conn("cli", &[]),
+            "shell.revoke",
+            serde_json::json!({"link": "link"}),
+        )
+        .unwrap();
+        assert_eq!(v["hupped"], 3);
+        assert_eq!(v["killed"], 1);
+        assert_eq!(v["surviving"], serde_json::json!(["s_shell44444"]));
+        assert!(started.elapsed() >= shell::SHELL_REVOKE_GRACE);
+        assert!(rx_d.try_recv().is_err());
+    }
+
+    #[test]
+    fn shell_revoke_with_nothing_to_close_replies_zeroes() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 4);
+        add_session(&rt, t.path(), "s_shell22222", true, Some("other"));
+        let v = call(
+            &rt,
+            &test_conn("cli", &[]),
+            "shell.revoke",
+            serde_json::json!({"link": "link"}),
+        )
+        .unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"hupped": 0, "killed": 0, "surviving": []})
+        );
     }
 
     #[test]
@@ -11169,10 +11241,14 @@ mod tests {
     }
 
     fn write_link_store(dir: &Path, allow_shell: bool) {
+        write_link_store_at(dir, allow_shell, 1);
+    }
+
+    fn write_link_store_at(dir: &Path, allow_shell: bool, generation: u64) {
         let path = dir.join("tmgr/links.toml");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let text = format!(
-            "generation_seq = 9\n\n[generations]\nlink = 1\n\n[leaders.link]\nkey = \"AAAA\"\nfingerprint = \"SHA256:x\"\nadded = \"2026-10-13T00:00:00Z\"\nenrollment = \"ab\"\n\n[leaders.link.scope]\nrepos = []\nagents = []\nmodels = []\nmax = 1\nallow_shell = {allow_shell}\n"
+            "generation_seq = 9\n\n[generations]\nlink = {generation}\n\n[leaders.link]\nkey = \"AAAA\"\nfingerprint = \"SHA256:x\"\nadded = \"2026-10-13T00:00:00Z\"\nenrollment = \"ab\"\n\n[leaders.link.scope]\nrepos = []\nagents = []\nmodels = []\nmax = 1\nallow_shell = {allow_shell}\n"
         );
         fs::write(&path, text).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -11253,6 +11329,31 @@ mod tests {
         }
         assert!(closed && !leaked);
         handle.join().unwrap();
+        std::env::remove_var("XDG_CONFIG_HOME");
+    }
+
+    #[test]
+    fn a_generation_bump_with_allow_shell_still_on_ends_the_shell_for_the_old_owner() {
+        let _env = env_lock();
+        let t = tempfile::tempdir().unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", t.path());
+        write_link_store_at(t.path(), true, 2);
+        let rt = shell_runner(t.path(), 4);
+        let (s, _rx) = add_session(&rt, t.path(), "s_shell22222", true, Some("link"));
+        let conn = test_conn("worker", &["s_shell22222"]);
+        let origin = |generation| Origin {
+            link: "link".into(),
+            generation,
+        };
+        assert!(!rt.shell_allowed(&conn, &s, Some(&origin(2))));
+        assert!(!rt.shell_allowed(&conn, &s, Some(&origin(1))));
+        lock(&conn.shell_origins).insert("s_shell22222".into(), origin(2));
+        assert!(!rt.watch_still_allowed(&conn, "s_shell22222"));
+        write_link_store_at(t.path(), true, 1);
+        lock(&conn.shell_origins).insert("s_shell22222".into(), origin(1));
+        assert!(rt.watch_still_allowed(&conn, "s_shell22222"));
+        write_link_store_at(t.path(), true, 3);
+        assert!(!rt.watch_still_allowed(&conn, "s_shell22222"));
         std::env::remove_var("XDG_CONFIG_HOME");
     }
 
