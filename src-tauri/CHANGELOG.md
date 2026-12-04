@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.274 — 2026-12-04
+
+- Manager Chat: you can now rename a session on another machine from the chat header (Rename). The tmgr runner on that machine must be updated to 1.0.229 and restarted; older runners show "This runner does not support renaming sessions yet". Session names no longer accept invisible look-alike characters, and the display strips them from older names.
+
 ## 0.9.272 — 2026-12-04
 
 - One window, complete (macOS): the Terminal now opens inside the main window too, next to Manager, Decisions and Outbox. Alt+Shift+X, the tray and the rail Terminal item dock it to the right of the rail. Your shells keep running when you switch to another screen. Only the Terminal itself can open shells; the rest of the app still has no access to them. Windows and Linux keep the separate Terminal window.
