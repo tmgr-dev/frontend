@@ -68,6 +68,7 @@
 							<SettingsSection :title="$t('settings.desktop.updates')">
 								<DesktopAutoUpdateSettings />
 							</SettingsSection>
+							<DesktopCliInstallSettings />
 							<SettingsSection :title="$t('settings.desktop.gitTracking')">
 								<DesktopGitTrackSettings />
 							</SettingsSection>
@@ -419,6 +420,7 @@
 		updateUserSettingsV2,
 	} from '@/actions/tmgr/user';
 	import DesktopActivitySettings from '@/components/desktop/DesktopActivitySettings.vue';
+	import DesktopCliInstallSettings from '@/components/desktop/DesktopCliInstallSettings.vue';
 	import DesktopAutoUpdateSettings from '@/components/desktop/DesktopAutoUpdateSettings.vue';
 	import DesktopGitTrackSettings from '@/components/desktop/DesktopGitTrackSettings.vue';
 	import DesktopShortcutsSettings from '@/components/desktop/DesktopShortcutsSettings.vue';
@@ -480,6 +482,7 @@
 			NotificationSettingsForm,
 			DesktopActivitySettings,
 			DesktopAutoUpdateSettings,
+			DesktopCliInstallSettings,
 			DesktopGitTrackSettings,
 			DesktopShortcutsSettings,
 			RunnerExperimentalSettings,
