@@ -91,8 +91,9 @@ pub mod caps {
     pub const FOLDERS_V1: &str = "folders.v1";
     pub const SHELL_V1: &str = "shell.v1";
     pub const PROGRAM_STATUS_V1: &str = "program_status.v1";
+    pub const SHELL_LAYOUT_V1: &str = "shell_layout.v1";
 
-    pub const ALL: [&str; 56] = [
+    pub const ALL: [&str; 57] = [
         SESSIONS_V1,
         ATTACH_V1,
         RUNS_CREATE_V1,
@@ -149,6 +150,7 @@ pub mod caps {
         FOLDERS_V1,
         SHELL_V1,
         PROGRAM_STATUS_V1,
+        SHELL_LAYOUT_V1,
     ];
 }
 
@@ -219,6 +221,8 @@ pub mod method {
     pub const SHELL_HISTORY: &str = "shell.history";
     pub const SHELL_HISTORY_CLEAR: &str = "shell.history.clear";
     pub const SHELL_REVOKE: &str = "shell.revoke";
+    pub const SHELL_LAYOUT_GET: &str = "shell.layout.get";
+    pub const SHELL_LAYOUT_SET: &str = "shell.layout.set";
 }
 
 pub mod limits {
@@ -250,7 +254,11 @@ mod caps_tests {
 
     #[test]
     fn all_has_shell_caps_and_no_duplicates() {
-        assert!(ALL.contains(&SHELL_V1) && ALL.contains(&PROGRAM_STATUS_V1));
+        assert!(
+            ALL.contains(&SHELL_V1)
+                && ALL.contains(&PROGRAM_STATUS_V1)
+                && ALL.contains(&SHELL_LAYOUT_V1)
+        );
         let mut v = ALL.to_vec();
         v.sort_unstable();
         v.dedup();

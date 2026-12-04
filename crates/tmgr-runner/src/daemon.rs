@@ -81,6 +81,7 @@ mod pollrelay;
 mod remote_policy;
 mod sessionctrlrelay;
 mod shell;
+mod shell_layout;
 mod spawnauth;
 mod spawnkeys;
 mod switch;
@@ -3974,6 +3975,8 @@ impl Runner {
             method::SHELL_HISTORY => self.shell_history_call(conn, p),
             method::SHELL_HISTORY_CLEAR => self.shell_history_clear_call(conn),
             method::SHELL_REVOKE => self.shell_revoke_call(conn, p),
+            method::SHELL_LAYOUT_GET => self.shell_layout_get(conn),
+            method::SHELL_LAYOUT_SET => self.shell_layout_set(conn, p),
             method::ATTACH_OPEN => self.attach_open(conn, p),
             method::ATTACH_SET => self.attach_set(conn, p),
             m @ (method::HANDOFF_PREPARE | method::HANDOFF_FINISH) => {
@@ -11563,5 +11566,90 @@ mod tests {
         write_link_store(t.path(), false);
         assert_eq!(code(ask("s_shell22222", "link")), ErrorCode::Forbidden);
         std::env::remove_var("XDG_CONFIG_HOME");
+    }
+
+    #[test]
+    fn shell_layout_roundtrips_and_survives_a_restart() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 4);
+        let c = test_conn("desktop", &[]);
+        let got = call(&rt, &c, "shell.layout.get", Value::Null).unwrap();
+        assert_eq!(got, serde_json::json!({"layout": null}));
+        let layout = serde_json::json!({"tabs": [{"id": "t1", "cwd": "/x", "name": "a", "splits": []}], "active": "t1"});
+        call(
+            &rt,
+            &test_conn("cli", &[]),
+            "shell.layout.set",
+            serde_json::json!({"layout": layout}),
+        )
+        .unwrap();
+        assert_eq!(
+            call(&rt, &c, "shell.layout.get", Value::Null).unwrap()["layout"],
+            layout
+        );
+        let rt2 = shell_runner(t.path(), 4);
+        assert_eq!(
+            call(&rt2, &c, "shell.layout.get", Value::Null).unwrap()["layout"],
+            layout
+        );
+        let mode = std::os::unix::fs::PermissionsExt::mode(
+            &fs::metadata(t.path().join("run").join("shell_layout.json"))
+                .unwrap()
+                .permissions(),
+        );
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(
+            call(&rt, &c, "layout.get", Value::Null).unwrap(),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn shell_layout_rejects_oversize_and_non_objects() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 4);
+        let c = test_conn("cli", &[]);
+        let big = serde_json::json!({"layout": {"pad": "x".repeat(MAX_LAYOUT)}});
+        assert_eq!(
+            code(call(&rt, &c, "shell.layout.set", big)),
+            ErrorCode::InvalidParams
+        );
+        for bad in [
+            serde_json::json!({"layout": [1]}),
+            serde_json::json!({"layout": "s"}),
+            serde_json::json!({"layout": null}),
+            serde_json::json!({}),
+        ] {
+            assert_eq!(
+                code(call(&rt, &c, "shell.layout.set", bad)),
+                ErrorCode::InvalidParams
+            );
+        }
+        assert_eq!(
+            call(&rt, &c, "shell.layout.get", Value::Null).unwrap()["layout"],
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn shell_layout_refuses_workers_and_hooks() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 4);
+        for client in ["worker", "hook"] {
+            let c = test_conn(client, &[]);
+            assert_eq!(
+                code(call(&rt, &c, "shell.layout.get", Value::Null)),
+                ErrorCode::Forbidden
+            );
+            assert_eq!(
+                code(call(
+                    &rt,
+                    &c,
+                    "shell.layout.set",
+                    serde_json::json!({"layout": {}})
+                )),
+                ErrorCode::Forbidden
+            );
+        }
     }
 }
