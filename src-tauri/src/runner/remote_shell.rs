@@ -26,6 +26,9 @@ const MAX_LINK_INPUT: usize = 4096;
 const MAX_SCROLL: u32 = 1_000_000;
 const REMOTE_NAME_MAX: usize = 64;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const TEST_TIMEOUT: Duration = Duration::from_secs(25);
+const OP_WAIT: Duration = Duration::from_secs(10);
+const ATTACH_WAIT: Duration = Duration::from_secs(2);
 const CACHE_TTL: Duration = Duration::from_secs(15);
 const OP_TIMEOUT: Duration = Duration::from_secs(30);
 const CREATE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -55,6 +58,10 @@ fn unreachable_msg(name: &str) -> String {
 
 fn unsupported_msg(name: &str) -> String {
   format!("Update tmgr on {name} to use remote shells.")
+}
+
+fn busy_now_msg(name: &str) -> String {
+  format!("{name} is busy right now. Try again in a moment.")
 }
 
 fn busy_msg(name: &str) -> String {
@@ -143,6 +150,8 @@ impl ProcSpawn {
   fn command(&self, args: &[String]) -> Option<Command> {
     let mut cmd = Command::new(self.path()?);
     cmd.args(args).env_clear();
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     for key in ["HOME", "PATH"] {
       if let Some(v) = std::env::var_os(key) {
         cmd.env(key, v);
@@ -157,6 +166,12 @@ struct ProcKiller(Mutex<std::process::Child>);
 impl Killer for ProcKiller {
   fn kill(&self) {
     let mut c = lock(&self.0);
+    #[cfg(unix)]
+    if let Ok(pgid) = i32::try_from(c.id()) {
+      unsafe {
+        libc::kill(-pgid, libc::SIGKILL);
+      }
+    }
     let _ = c.kill();
     let _ = c.wait();
   }
@@ -251,6 +266,19 @@ impl Slots {
     }
     Some(Permit(self.clone()))
   }
+
+  fn take_within(self: &Arc<Self>, wait: Duration) -> Option<Permit> {
+    let end = Instant::now() + wait;
+    loop {
+      if let Some(p) = self.take() {
+        return Some(p);
+      }
+      if Instant::now() >= end {
+        return None;
+      }
+      std::thread::sleep(Duration::from_millis(10));
+    }
+  }
 }
 
 impl Drop for Permit {
@@ -275,10 +303,10 @@ struct Link {
 }
 
 impl Link {
-  fn open(spawn: &dyn Spawn, limits: &[(&Arc<Slots>, String)], name: &str, args: &[String]) -> Result<Link, String> {
+  fn open(spawn: &dyn Spawn, limits: &[(&Arc<Slots>, Duration, String)], name: &str, args: &[String]) -> Result<Link, String> {
     let mut permits = Vec::with_capacity(limits.len());
-    for (slots, full) in limits {
-      permits.push(slots.take().ok_or_else(|| full.clone())?);
+    for (slots, wait, full) in limits {
+      permits.push(slots.take_within(*wait).ok_or_else(|| full.clone())?);
     }
     let child = spawn.spawn(args)?;
     let (wtx, wrx) = mpsc::sync_channel::<Zeroizing<Vec<u8>>>(WRITE_QUEUE);
@@ -362,7 +390,8 @@ impl Link {
   }
 
   fn next(&self, timeout: Duration) -> Result<Value, String> {
-    match lock(&self.rx).recv_timeout(timeout) {
+    let got = lock(&self.rx).recv_timeout(timeout);
+    match got {
       Ok(Msg::Frame(v)) => Ok(v),
       Ok(Msg::End) | Err(mpsc::RecvTimeoutError::Disconnected) => Err(self.ended()),
       Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -464,6 +493,8 @@ pub struct RemoteShells {
   spawn: Arc<dyn Spawn>,
   cli: Arc<dyn LinkCli>,
   inner: Arc<Inner>,
+  op_wait: Duration,
+  attach_wait: Duration,
 }
 
 #[derive(Serialize)]
@@ -564,6 +595,8 @@ impl RemoteShells {
     RemoteShells {
       spawn,
       cli,
+      op_wait: OP_WAIT,
+      attach_wait: ATTACH_WAIT,
       inner: Arc::new(Inner {
         followers: Mutex::new(HashMap::new()),
         probing: Mutex::new(()),
@@ -579,6 +612,13 @@ impl RemoteShells {
     }
   }
 
+  #[cfg(test)]
+  fn with_waits(mut self, op: Duration, attach: Duration) -> RemoteShells {
+    self.op_wait = op;
+    self.attach_wait = attach;
+    self
+  }
+
   fn link_args(name: &str) -> Vec<String> {
     ["link", "shell", name, "--stdio"].iter().map(|s| (*s).to_owned()).collect()
   }
@@ -592,7 +632,10 @@ impl RemoteShells {
 
   fn op_link(&self, name: &str) -> Result<Link, String> {
     let pf = self.follower(name);
-    let limits = [(&pf.op, too_many_msg(name)), (&self.inner.op_slots, "Too many remote requests are running. Try again in a moment.".to_owned())];
+    let limits = [
+      (&pf.op, self.op_wait, busy_now_msg(name)),
+      (&self.inner.op_slots, Duration::ZERO, "Too many remote requests are running. Try again in a moment.".to_owned()),
+    ];
     Link::open(&*self.spawn, &limits, name, &Self::link_args(name))
   }
 
@@ -658,7 +701,9 @@ impl RemoteShells {
     }
     let previous = lock(&self.inner.machines).as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
     let mut out = vec![local_machine()];
-    if let Some(names) = self.probe_names() {
+    match self.probe_names() {
+      None => out.extend(previous.iter().filter(|m| !m.local).cloned()),
+      Some(names) => {
       if self.cli_supports_shell() {
         let probed: Vec<ShellMachine> = std::thread::scope(|s| {
           let handles: Vec<_> = names
@@ -674,6 +719,7 @@ impl RemoteShells {
       } else {
         out.extend(names.iter().map(|n| ShellMachine { id: format!("link:{n}"), name: n.clone(), local: false, enabled: false, reason: Some(OLD_CLI.to_owned()) }));
       }
+      }
     }
     *lock(&self.inner.machines) = Some((Instant::now(), out.clone()));
     out
@@ -683,7 +729,7 @@ impl RemoteShells {
     let kept = || previous.iter().find(|m| m.name == name).cloned().unwrap_or_else(|| machine_for(name, Some(json!({"shell_supported": true, "shell_allowed": true}))));
     let pf = self.follower(name);
     let Some(_permit) = pf.op.take() else { return kept() };
-    let out = self.cli.run(&["link", "test", name, "--json"], None, PROBE_TIMEOUT).ok();
+    let out = self.cli.run(&["link", "test", name, "--json"], None, TEST_TIMEOUT).ok();
     match out.as_deref().and_then(parse_test) {
       Some(data) => machine_for(name, Some(data)),
       None if out.as_deref().is_some_and(is_busy) => kept(),
@@ -749,7 +795,10 @@ impl RemoteShells {
     let generation = self.inner.closes.load(Ordering::SeqCst);
     let (cols, rows) = clamp_size(cols, rows);
     let pf = self.follower(&name);
-    let limits = [(&pf.attach, too_many_msg(&name)), (&self.inner.attach_slots, format!("Too many remote terminals are open (limit {MAX_ATTACHES})"))];
+    let limits = [
+      (&pf.attach, self.attach_wait, too_many_msg(&name)),
+      (&self.inner.attach_slots, Duration::ZERO, format!("Too many remote terminals are open (limit {MAX_ATTACHES})")),
+    ];
     let link = Link::open(&*self.spawn, &limits, &name, &Self::link_args(&name))?;
     link.send(&json!({"op": "attach", "session": sid, "cols": cols, "rows": rows}))?;
     let first = link.next(ATTACH_TIMEOUT)?;
@@ -981,12 +1030,16 @@ mod tests {
     calls: Mutex<Vec<String>>,
     list_delay: Duration,
     busy: AtomicBool,
+    fail_list: AtomicBool,
+    timeouts: Mutex<Vec<(String, Duration)>>,
   }
 
   impl LinkCli for FakeCli {
-    fn run(&self, args: &[&str], _: Option<&str>, _: Duration) -> Result<String, CliError> {
+    fn run(&self, args: &[&str], _: Option<&str>, timeout: Duration) -> Result<String, CliError> {
       self.calls.lock().unwrap().push(args.join(" "));
+      self.timeouts.lock().unwrap().push((args[..2].join(" "), timeout));
       match args {
+        ["link", "list", "--json"] if self.fail_list.load(Ordering::SeqCst) => Err(CliError::Failed("down".into())),
         ["link", "list", "--json"] => {
           std::thread::sleep(self.list_delay);
           Ok(json!({"ok": true, "data": {"followers": self.names.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()}}).to_string())
@@ -1210,7 +1263,7 @@ mod tests {
   #[test]
   fn a_follower_gets_at_most_three_attach_children() {
     let fake = Arc::new(Fake::default());
-    let r = remote(&fake, &["box", "lab"]);
+    let r = remote(&fake, &["box", "lab"]).with_waits(Duration::from_millis(50), Duration::from_millis(50));
     listed(&fake, &[SID]);
     let token = r.list("link:box").unwrap()[0].id.clone();
     let mut held = Vec::new();
@@ -1229,15 +1282,82 @@ mod tests {
   #[test]
   fn a_follower_runs_one_short_op_at_a_time() {
     let fake = Arc::new(Fake::default());
-    let r = remote(&fake, &["box", "lab"]);
+    let r = remote(&fake, &["box", "lab"]).with_waits(Duration::from_millis(50), Duration::from_millis(50));
     holding(&fake, Duration::from_millis(300));
     let first = r.op_link("box").unwrap();
-    assert_eq!(r.list("link:box").unwrap_err(), "Too many terminals open on box. Close one and try again.");
+    assert_eq!(r.list("link:box").unwrap_err(), "box is busy right now. Try again in a moment.");
     holding(&fake, Duration::from_millis(10));
     r.op_link("lab").unwrap();
     drop(first);
     listed(&fake, &[SID]);
     r.list("link:box").unwrap();
+  }
+
+  #[test]
+  fn an_op_waits_for_the_slot_instead_of_refusing() {
+    let fake = Arc::new(Fake::default());
+    let r = remote(&fake, &["box"]).with_waits(Duration::from_secs(3), Duration::from_millis(50));
+    holding(&fake, Duration::from_millis(300));
+    let first = r.op_link("box").unwrap();
+    std::thread::spawn(move || {
+      std::thread::sleep(Duration::from_millis(300));
+      drop(first);
+    });
+    listed(&fake, &[SID]);
+    let started = Instant::now();
+    assert_eq!(r.list("link:box").unwrap().len(), 1);
+    assert!(started.elapsed() >= Duration::from_millis(250));
+  }
+
+  #[test]
+  fn an_attach_waits_briefly_for_a_permit_still_in_its_grace_period() {
+    let fake = Arc::new(Fake::default());
+    let r = remote(&fake, &["box"]).with_waits(Duration::from_millis(50), Duration::from_secs(3));
+    listed(&fake, &[SID]);
+    let token = r.list("link:box").unwrap()[0].id.clone();
+    let mut held = Vec::new();
+    for _ in 0..MAX_ATTACHES_PER_FOLLOWER {
+      holding(&fake, Duration::from_millis(300));
+      held.push(quiet_attach(&r, &token).unwrap());
+    }
+    holding(&fake, Duration::from_millis(50));
+    quiet_attach(&r, &token).unwrap();
+  }
+
+  #[test]
+  fn link_test_gets_the_long_probe_timeout_and_list_the_short_one() {
+    let fake = Arc::new(Fake::default());
+    fake.push(|_| {});
+    let mut tests = HashMap::new();
+    tests.insert("box", json!({"shell_allowed": true, "shell_supported": true}));
+    let cli = Arc::new(FakeCli { names: vec!["box"], tests, ..FakeCli::default() });
+    let r = RemoteShells::new(fake, cli.clone());
+    r.machines();
+    let seen = cli.timeouts.lock().unwrap().clone();
+    let of = |k: &str| seen.iter().find(|(c, _)| c == k).unwrap().1;
+    assert_eq!(of("link test"), Duration::from_secs(25));
+    assert_eq!(of("link list"), Duration::from_secs(5));
+  }
+
+  #[test]
+  fn a_failed_list_keeps_the_previous_followers_but_zero_followers_clears_them() {
+    let fake = Arc::new(Fake::default());
+    fake.push(|_| {});
+    let mut tests = HashMap::new();
+    tests.insert("box", json!({"shell_allowed": true, "shell_supported": true}));
+    let cli = Arc::new(FakeCli { names: vec!["box"], tests, ..FakeCli::default() });
+    let r = RemoteShells::new(fake, cli.clone());
+    let first = r.machines();
+    assert_eq!(first.len(), 2);
+    cli.fail_list.store(true, Ordering::SeqCst);
+    lock(&r.inner.machines).as_mut().unwrap().0 -= Duration::from_secs(60);
+    assert_eq!(r.machines(), first);
+    let empty = RemoteShells::new(Arc::new(Fake::default()), cli_empty());
+    assert_eq!(empty.machines().len(), 1);
+  }
+
+  fn cli_empty() -> Arc<FakeCli> {
+    cli(&[])
   }
 
   #[test]
@@ -1464,6 +1584,7 @@ shell)
   echo $n > "{d}/n"
   echo $$ >> "{d}/pids"
   cat "{d}/out_$n.bin"
+  if [ -e "{d}/grand_$n" ]; then sleep 30 & echo $! >> "{d}/gpids"; wait; fi
   if [ -e "{d}/hold_$n" ]; then cat > /dev/null; fi
   ;;
 esac
@@ -1590,5 +1711,22 @@ esac
     let m = r.machines();
     assert!(!m[1].enabled);
     assert_eq!(m[1].reason.as_deref(), Some(OLD_CLI));
+  }
+
+  #[test]
+  fn a_forced_kill_takes_the_whole_process_group_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    setup(dir.path());
+    out(dir.path(), 1, &[json!({"ok": {"shells": [view()]}})], false);
+    out(dir.path(), 2, &[screen()], false);
+    std::fs::write(dir.path().join("grand_2"), "").unwrap();
+    let r = real(dir.path(), false);
+    let token = r.list("link:box").unwrap()[0].id.clone();
+    let a = r.attach("terminal", "link:box", &token, 80, 24, |_| true).unwrap();
+    wait_for(|| dir.path().join("gpids").exists() && !std::fs::read_to_string(dir.path().join("gpids")).unwrap().trim().is_empty());
+    let grand: i32 = std::fs::read_to_string(dir.path().join("gpids")).unwrap().trim().parse().unwrap();
+    assert!(!gone(grand));
+    r.detach("terminal", &a.handle);
+    wait_for(|| gone(grand));
   }
 }

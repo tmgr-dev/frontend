@@ -1,5 +1,6 @@
 import { createLayout, setSession, splitFocused } from '../layout';
 import {
+	droppedUnsettledRemotes,
 	emptyTabs,
 	loadTabs,
 	newTab,
@@ -85,5 +86,18 @@ describe('terminal tabs store', () => {
 		expect(newTab(emptyTabs(), 's1').tabs[0].layout).toEqual(
 			createLayout('s1'),
 		);
+	});
+
+	it('flags stored remote panes that a failed list would drop', () => {
+		const storage = memory();
+		let state = newTab(emptyTabs(), 's1');
+		state = newTab(state, 'r1', 'link:box');
+		saveTabs(state, storage);
+		const none = () => false;
+		const all = () => true;
+		expect(droppedUnsettledRemotes(['s1'], none, storage)).toBe(true);
+		expect(droppedUnsettledRemotes(['s1'], all, storage)).toBe(false);
+		expect(droppedUnsettledRemotes(['s1', 'r1'], none, storage)).toBe(false);
+		expect(droppedUnsettledRemotes([], none, memory())).toBe(false);
 	});
 });

@@ -4,6 +4,7 @@ import {
 	groupMachines,
 	loadMachines,
 	LOCAL_MACHINE,
+	settledMachines,
 	submitNewTerminal,
 	type NewTerminalForm,
 } from '../machines';
@@ -241,5 +242,32 @@ describe('remote sessions in layout, tabs and switcher', () => {
 		expect(
 			deserializeLayout({ ...l, root: { ...l.root, machine: 5 } }),
 		).toBeNull();
+	});
+
+	it('a forced list bypasses the throttle and the in-flight check', () => {
+		let t = 0;
+		const guard = createListGuard(30000, () => t);
+		const first = guard.begin('link:a', true);
+		expect(guard.begin('link:a', true)).toBeNull();
+		const forced = guard.begin('link:a', true, true);
+		expect(forced).not.toBeNull();
+		expect(guard.isLatest('link:a', first as number)).toBe(false);
+		guard.end('link:a');
+		t = 10;
+		expect(guard.begin('link:a', true)).toBeNull();
+		expect(guard.begin('link:a', true, true)).not.toBeNull();
+	});
+
+	it('settles only machines whose list succeeded or that are really gone', () => {
+		const list = [LOCAL_MACHINE, studio, off];
+		const listed = new Set(['link:studio']);
+		const ok = settledMachines(list, listed, true);
+		expect(ok('local')).toBe(true);
+		expect(ok('link:studio')).toBe(true);
+		expect(ok('link:off')).toBe(false);
+		expect(ok('link:gone')).toBe(true);
+		const failed = settledMachines([LOCAL_MACHINE], new Set(), false);
+		expect(failed('link:gone')).toBe(false);
+		expect(failed('local')).toBe(true);
 	});
 });

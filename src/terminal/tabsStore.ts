@@ -105,3 +105,34 @@ export const loadTabs = (
 		return emptyTabs();
 	}
 };
+
+export const droppedUnsettledRemotes = (
+	alive: Iterable<string>,
+	settled: (machine: string) => boolean,
+	storage: StorageLike | null = defaultStorage(),
+): boolean => {
+	try {
+		const text = storage?.getItem(TABS_KEY);
+		if (!text) return false;
+		const raw = JSON.parse(text) as { tabs?: unknown };
+		if (!Array.isArray(raw.tabs)) return false;
+		const live = new Set(alive);
+		return raw.tabs.some((entry) => {
+			const layout = deserializeLayout(
+				(entry as { layout?: unknown } | null)?.layout,
+			);
+			return (
+				layout !== null &&
+				leaves(layout.root).some(
+					(leaf) =>
+						leaf.session &&
+						leaf.machine &&
+						!live.has(leaf.session) &&
+						!settled(leaf.machine),
+				)
+			);
+		});
+	} catch {
+		return false;
+	}
+};

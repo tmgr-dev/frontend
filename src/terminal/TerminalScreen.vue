@@ -303,8 +303,11 @@
 		groupMachines,
 		createListGuard,
 		loadMachines,
+		LOCAL_ID,
 		LOCAL_MACHINE,
+		REMOTE_LIST_MIN_MS,
 		remoteMachine,
+		settledMachines,
 		submitNewTerminal,
 	} from './machines';
 	import { pasteIntoPane } from './paneRegistry';
@@ -316,6 +319,7 @@
 		type SwitcherItem,
 	} from './switcher';
 	import {
+		droppedUnsettledRemotes,
 		emptyTabs,
 		loadTabs,
 		newTab,
@@ -355,7 +359,9 @@
 			const machines = ref<ShellMachine[]>([LOCAL_MACHINE]);
 			const collapsed = ref<Record<string, boolean>>({});
 			const listGuard = createListGuard();
-			let machinesFlight: Promise<void> | null = null;
+			let machinesFlight: Promise<boolean> | null = null;
+			let restoring = false;
+			let restoreAt = 0;
 			const flash = ref<string | null>(null);
 			const dialog = ref<DialogState | null>(null);
 			const confirmKill = ref<ShellSession | null>(null);
@@ -452,9 +458,9 @@
 			const indexOfActive = () =>
 				tabState.value.tabs.findIndex((t) => t.id === tabState.value.active);
 
-			const listMachine = async (m: ShellMachine) => {
-				const token = listGuard.begin(m.id, !m.local);
-				if (token === null) return;
+			const listMachine = async (m: ShellMachine, force = false) => {
+				const token = listGuard.begin(m.id, !m.local, force);
+				if (token === null) return false;
 				try {
 					const list = await shellList(m.local ? undefined : m.id);
 					if (
@@ -462,41 +468,51 @@
 						!listGuard.isLatest(m.id, token) ||
 						!machines.value.some((x) => x.id === m.id)
 					) {
-						return;
+						return false;
 					}
 					sessions.value = [
 						...sessions.value.filter((s) => (s.machine ?? 'local') !== m.id),
 						...list.map((s) => ({ ...s, machine: m.id })),
 					];
+					return true;
 				} catch (error) {
 					if (m.local && !disposed && listGuard.isLatest(m.id, token)) {
 						say(String(error));
 					}
+					return false;
 				} finally {
 					listGuard.end(m.id);
 				}
 			};
 
-			const refresh = async (remotes = true) => {
-				await Promise.all(
-					machines.value
-						.filter((m) => m.local || (remotes && m.enabled))
-						.map(listMachine),
+			const refresh = async (remotes = true, force = false) => {
+				const targets = machines.value.filter(
+					(m) => m.local || (remotes && m.enabled),
 				);
+				const done = await Promise.all(
+					targets.map((m) => listMachine(m, force)),
+				);
+				return new Set(targets.filter((_, i) => done[i]).map((m) => m.id));
 			};
 
 			const refreshMachines = () => {
-				machinesFlight ??= loadMachines(shellMachines)
-					.then((list) => {
-						if (disposed) return;
-						machines.value = list;
-						sessions.value = sessions.value.filter((s) =>
-							list.some((m) => m.id === (s.machine ?? 'local')),
-						);
-					})
-					.finally(() => {
-						machinesFlight = null;
-					});
+				machinesFlight ??= (async () => {
+					let ok = true;
+					const list = await loadMachines(() =>
+						shellMachines().catch((error) => {
+							ok = false;
+							throw error;
+						}),
+					);
+					if (disposed) return ok;
+					machines.value = list;
+					sessions.value = sessions.value.filter((s) =>
+						list.some((m) => m.id === (s.machine ?? 'local')),
+					);
+					return ok;
+				})().finally(() => {
+					machinesFlight = null;
+				});
 				return machinesFlight;
 			};
 
@@ -691,6 +707,7 @@
 			const refreshVoice = () => void dictation.load();
 			const onFocusWindow = () => {
 				void refreshMachines().then(() => refresh());
+				if (!restored && pollTimer) void restoreWithRemotes();
 			};
 
 			const onVoiceHidden = () => {
@@ -724,20 +741,32 @@
 			const poll = () => {
 				if (document.visibilityState !== 'visible') return;
 				void refresh();
+				if (!restored && Date.now() - restoreAt >= REMOTE_LIST_MIN_MS) {
+					void restoreWithRemotes();
+				}
 			};
 
 			const restoreWithRemotes = async () => {
+				if (restoring) return;
+				restoring = true;
+				restoreAt = Date.now();
 				const before = JSON.stringify(tabState.value);
+				let settled: (id: string) => boolean = (id) => id === LOCAL_ID;
 				try {
-					await refreshMachines();
-					await refresh();
+					const machinesOk = await refreshMachines();
+					const listed = await refresh(true, true);
+					settled = settledMachines(machines.value, listed, machinesOk);
 					if (!disposed && JSON.stringify(tabState.value) === before) {
 						tabState.value = loadTabs(sessions.value.map((s) => s.id));
 					}
 				} catch (error) {
 					say(String(error));
+				} finally {
+					restoring = false;
 				}
 				if (disposed) return;
+				const ids = sessions.value.map((s) => s.id);
+				if (droppedUnsettledRemotes(ids, settled)) return;
 				restored = true;
 				saveTabs(tabState.value);
 			};
