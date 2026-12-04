@@ -179,6 +179,7 @@ impl ProcKiller {
     ProcKiller(Mutex::new(child), AtomicBool::new(false))
   }
 
+  #[cfg_attr(not(unix), allow(unused_variables))]
   fn kill_group(&self, c: &std::process::Child) {
     #[cfg(unix)]
     if !self.1.load(Ordering::SeqCst) {
@@ -209,10 +210,13 @@ impl Killer for ProcKiller {
           return true;
         }
         #[cfg(unix)]
-        if exited_unreaped(c.id()) {
+        let exited = exited_unreaped(c.id()) && {
           self.kill_group(&c);
-        }
-        if !matches!(c.try_wait(), Ok(None)) {
+          !matches!(c.try_wait(), Ok(None))
+        };
+        #[cfg(not(unix))]
+        let exited = !matches!(c.try_wait(), Ok(None));
+        if exited {
           self.1.store(true, Ordering::SeqCst);
           return true;
         }
@@ -1410,8 +1414,10 @@ mod tests {
       std::thread::sleep(Duration::from_millis(20));
       (unsafe { libc::kill(grandchild, 0) }) == -1
     });
-    unsafe {
-      libc::kill(grandchild, libc::SIGKILL);
+    if !gone_after {
+      unsafe {
+        libc::kill(grandchild, libc::SIGKILL);
+      }
     }
     assert!(gone_after);
   }
@@ -1432,8 +1438,10 @@ mod tests {
       std::thread::sleep(Duration::from_millis(20));
       (unsafe { libc::kill(grandchild, 0) }) == -1
     });
-    unsafe {
-      libc::kill(grandchild, libc::SIGKILL);
+    if !gone_after {
+      unsafe {
+        libc::kill(grandchild, libc::SIGKILL);
+      }
     }
     assert!(gone_after);
   }
