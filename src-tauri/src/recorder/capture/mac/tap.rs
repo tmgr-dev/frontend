@@ -317,7 +317,7 @@ impl TapCapture {
     };
     let tap_uuid = unsafe { description.UUID() }.UUIDString();
 
-    let last_callback_ns = Arc::new(AtomicU64::new(host_now_ns()));
+    let last_callback_ns = Arc::new(AtomicU64::new(0));
     let mut this = Self {
       tap: UNKNOWN,
       aggregate: UNKNOWN,
@@ -409,10 +409,21 @@ impl TapCapture {
     Ok(this)
   }
 
+  pub fn output_changed(&self) -> bool {
+    default_output_device().is_ok_and(|d| d != self.output_device)
+  }
+
+  pub fn has_audio(&self) -> bool {
+    self.last_callback_ns.load(Ordering::Relaxed) != 0
+  }
+
+  pub fn stale(&self) -> bool {
+    let last = self.last_callback_ns.load(Ordering::Relaxed);
+    last != 0 && host_now_ns().saturating_sub(last) > STALE_NS
+  }
+
   pub fn needs_restart(&self) -> bool {
-    let changed = default_output_device().is_ok_and(|d| d != self.output_device);
-    let stale = host_now_ns().saturating_sub(self.last_callback_ns.load(Ordering::Relaxed)) > STALE_NS;
-    changed || stale
+    self.output_changed() || self.stale()
   }
 }
 
