@@ -1827,10 +1827,13 @@ export const createManagerStore = (api: ManagerApi) => {
 			await store.select(key);
 		},
 
-		openNewSession() {
+		openNewSession(machine?: string) {
 			store.newSession.form = {
 				...emptyForm(),
-				machine: store.machines[0] ?? '',
+				machine:
+					machine && store.machines.includes(machine)
+						? machine
+						: (store.machines[0] ?? ''),
 			};
 			store.newSession.error = '';
 			store.newSession.open = true;

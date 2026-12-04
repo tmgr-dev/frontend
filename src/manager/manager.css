@@ -5080,3 +5080,56 @@ html.embedded .manager .side .side-titlebar,
 html.embedded.mac-overlay .manager .side .side-titlebar {
 	display: none;
 }
+.manager .gl.gh {
+	padding-right: 4px;
+	padding-left: 0;
+}
+.manager .gl.gh .ghb {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 8px 4px 4px 8px;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	letter-spacing: inherit;
+	text-transform: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.manager .gl.gh .ght {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.manager .gl.gh .chev {
+	width: 12px;
+	font-size: 10px;
+	transition: transform 0.15s;
+}
+.manager .gl.gh .chev.cl {
+	transform: rotate(-90deg);
+}
+.manager .gl.gh .cnt {
+	padding: 0 6px;
+	border-radius: 999px;
+	font-size: 10px;
+	letter-spacing: 0;
+	background: var(--pill, rgba(127, 127, 127, 0.15));
+}
+.manager .gl.gh .gplus {
+	padding: 1px 6px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: inherit;
+	font-size: 15px;
+	line-height: 1;
+	cursor: pointer;
+}
+.manager .gl.gh .gplus:hover {
+	background: var(--pill, rgba(127, 127, 127, 0.15));
+}

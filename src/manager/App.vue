@@ -57,6 +57,7 @@
 				:active-key="store.activeKey ?? undefined"
 				:unread="store.unreadByRoom"
 				@select="store.select"
+				@new-session="store.openNewSession($event)"
 			/>
 		</aside>
 		<section

@@ -40,7 +40,31 @@
 					</button>
 				</div>
 			</template>
-			<div v-if="g.header" class="gl gh">{{ g.header }}</div>
+			<div v-if="g.header" class="gl gh">
+				<button
+					type="button"
+					class="ghb"
+					:aria-expanded="!g.collapsed"
+					@click="toggleMachine(g.key)"
+				>
+					<span :class="['chev', { cl: g.collapsed }]" aria-hidden="true"
+						>&#9662;</span
+					>
+					<span class="ght">{{ g.header }}</span>
+					<span v-if="g.collapsed && g.hidden > 0" class="cnt">{{
+						g.hidden
+					}}</span>
+				</button>
+				<button
+					type="button"
+					class="gplus"
+					:aria-label="$t('manager.list.newSessionOn', { label: g.name })"
+					:title="$t('manager.list.newSessionOn', { label: g.name })"
+					@click.stop="$emit('new-session', g.key)"
+				>
+					+
+				</button>
+			</div>
 			<template v-if="g.pinned.length > 0">
 				<div v-if="!g.header" class="gl">{{ $t('manager.list.pinned') }}</div>
 				<button
@@ -164,6 +188,12 @@
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
+	import {
+		hiddenCount,
+		loadCollapsed,
+		saveCollapsed,
+		toggleCollapsed,
+	} from '../machineCollapse';
 	import { groupRoomsByMachine } from '../machineTree';
 	import {
 		arrangeByKeys,
@@ -183,6 +213,9 @@
 	interface ChatGroup {
 		key: string;
 		header: string | null;
+		name: string;
+		collapsed: boolean;
+		hidden: number;
 		pinned: RoomInfo[];
 		sessions: RoomInfo[];
 	}
@@ -202,10 +235,11 @@
 				default: () => ({}),
 			},
 		},
-		emits: ['select'],
+		emits: ['select', 'new-session'],
 		data() {
 			return {
 				mode: loadSortMode() as SortMode,
+				collapsedIds: loadCollapsed(),
 				hover: false,
 				keys: [] as string[],
 				timer: null as ReturnType<typeof setTimeout> | null,
@@ -222,6 +256,10 @@
 			sessions(): RoomInfo[] {
 				const all = this.rooms.filter((r) => r.room.kind !== 'manager');
 				return arrangeByKeys(all, this.keys);
+			},
+			activeMachine(): string | null {
+				const hit = this.rooms.find((r) => roomKey(r.room) === this.activeKey);
+				return hit?.room.machine ?? null;
 			},
 			needs() {
 				return needsYou(this.rooms);
@@ -245,25 +283,46 @@
 						{
 							key: '',
 							header: null,
+							name: '',
+							collapsed: false,
+							hidden: 0,
 							pinned: this.pinned,
 							sessions: this.sessions,
 						},
 					];
-				return groups.map((g) => ({
-					key: g.machine,
-					header: g.main
-						? this.$t('manager.list.mainMachine', {
-								label: g.label ?? this.$t('manager.list.thisComputer'),
-							})
-						: this.$t('manager.list.subMachine', { label: g.label }),
-					pinned: g.rooms.filter((r) => r.room.kind === 'manager'),
-					sessions: g.rooms.filter((r) => r.room.kind !== 'manager'),
-				}));
+				return groups.map((g) => {
+					const name = g.main
+						? (g.label ?? this.$t('manager.list.thisComputer'))
+						: (g.label ?? '');
+					const collapsed = this.collapsedIds.includes(g.machine);
+					return {
+						key: g.machine,
+						header: g.main
+							? this.$t('manager.list.mainMachine', { label: name })
+							: this.$t('manager.list.subMachine', { label: g.label }),
+						name,
+						collapsed,
+						hidden: hiddenCount(g.rooms),
+						pinned: collapsed
+							? []
+							: g.rooms.filter((r) => r.room.kind === 'manager'),
+						sessions: collapsed
+							? []
+							: g.rooms.filter((r) => r.room.kind !== 'manager'),
+					};
+				});
 			},
 		},
 		watch: {
 			target() {
 				this.schedule();
+			},
+			activeMachine: {
+				immediate: true,
+				handler(machine: string | null) {
+					if (machine && this.collapsedIds.includes(machine))
+						this.toggleMachine(machine);
+				},
 			},
 		},
 		created() {
@@ -293,6 +352,10 @@
 				this.mode = this.mode === 'recent' ? 'default' : 'recent';
 				saveSortMode(this.mode);
 				this.keys = this.target;
+			},
+			toggleMachine(machine: string) {
+				this.collapsedIds = toggleCollapsed(this.collapsedIds, machine);
+				saveCollapsed(this.collapsedIds);
 			},
 			keyOf(info: RoomInfo): string {
 				return roomKey(info.room);

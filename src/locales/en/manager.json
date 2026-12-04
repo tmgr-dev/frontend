@@ -9,6 +9,7 @@
 		"noMessages": "No messages yet",
 		"you": "You: ",
 		"newSession": "New session",
+		"newSessionOn": "New agent session on {label}",
 		"noSessions": "No sessions yet. Press New session to start one. Sessions started with the tmgr runner on this machine appear here too.",
 		"mainMachine": "Main · {label}",
 		"subMachine": "{label} · Sub-manager",

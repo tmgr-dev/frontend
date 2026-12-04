@@ -212,6 +212,96 @@ describe('manager components', () => {
 		expect(html).toContain('No sessions yet.');
 	});
 
+	describe('ChatList machine groups', () => {
+		const subRoom = { kind: 'session' as const, machine: 'srv', session: 's9' };
+		const subMgr = { kind: 'manager' as const, machine: 'srv' };
+		const grouped: RoomInfo[] = [
+			...rooms,
+			{ room: subMgr, title: 'Server manager' },
+			{ room: subRoom, title: 'codex · review', agent: 'codex' },
+		];
+		const machines = [
+			{ machine: 'mac', label: 'Studio', role: 'top' as const, local: true },
+			{ machine: 'srv', label: 'Server', role: 'sub' as const },
+		];
+		const headers = (el: HTMLElement) =>
+			Array.from(el.querySelectorAll<HTMLButtonElement>('button.ghb'));
+		const titles = (el: HTMLElement) =>
+			Array.from(el.querySelectorAll('button.crow')).map((b) => b.textContent);
+
+		beforeEach(() => localStorage.clear());
+
+		it('keeps the flat list without group headers for a single machine', () => {
+			const { el, unmount } = mountDom('ChatList', { rooms });
+			expect(el.querySelector('.ghb')).toBeNull();
+			expect(el.querySelector('.gplus')).toBeNull();
+			unmount();
+		});
+
+		it('collapses a machine on header click, shows the hidden count and persists it', async () => {
+			const { el, unmount } = mountDom('ChatList', {
+				rooms: grouped,
+				machines,
+			});
+			const [, srv] = headers(el);
+			expect(srv.getAttribute('aria-expanded')).toBe('true');
+			expect(titles(el).join('|')).toContain('codex · review');
+			srv.click();
+			await nextTick();
+			expect(srv.getAttribute('aria-expanded')).toBe('false');
+			expect(titles(el).join('|')).not.toContain('codex · review');
+			expect(srv.querySelector('.cnt')?.textContent).toBe('1');
+			expect(localStorage.getItem('tmgr.manager.collapsedMachines')).toBe(
+				'["srv"]',
+			);
+			srv.click();
+			await nextTick();
+			expect(srv.querySelector('.cnt')).toBeNull();
+			unmount();
+		});
+
+		it('restores collapsed machines from storage', () => {
+			localStorage.setItem('tmgr.manager.collapsedMachines', '["srv"]');
+			const { el, unmount } = mountDom('ChatList', {
+				rooms: grouped,
+				machines,
+			});
+			expect(headers(el)[1].getAttribute('aria-expanded')).toBe('false');
+			expect(headers(el)[0].getAttribute('aria-expanded')).toBe('true');
+			unmount();
+		});
+
+		it('expands the group of the active room', () => {
+			localStorage.setItem('tmgr.manager.collapsedMachines', '["srv"]');
+			const { el, unmount } = mountDom('ChatList', {
+				rooms: grouped,
+				machines,
+				activeKey: roomKey(subRoom),
+			});
+			expect(headers(el)[1].getAttribute('aria-expanded')).toBe('true');
+			expect(titles(el).join('|')).toContain('codex · review');
+			unmount();
+		});
+
+		it('emits new-session with the machine id without toggling the group', async () => {
+			const onNew = jest.fn();
+			const { el, unmount } = mountDom('ChatList', {
+				rooms: grouped,
+				machines,
+				'onNew-session': onNew,
+			});
+			const plus = el.querySelectorAll<HTMLButtonElement>('button.gplus');
+			expect(plus[1].getAttribute('aria-label')).toBe(
+				'New agent session on Server',
+			);
+			plus[1].click();
+			await nextTick();
+			expect(onNew).toHaveBeenCalledWith('srv');
+			expect(headers(el)[1].getAttribute('aria-expanded')).toBe('true');
+			unmount();
+		});
+	});
+
 	it('ChatList hides the no-sessions hint once a session exists', async () => {
 		const html = await render('ChatList', { rooms });
 		expect(html).not.toContain('mgr-hint');

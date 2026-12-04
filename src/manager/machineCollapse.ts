@@ -1,0 +1,55 @@
+import type { RoomInfo } from './types';
+
+export type CollapseStorage = Pick<Storage, 'getItem' | 'setItem'>;
+
+const STORAGE_KEY = 'tmgr.manager.collapsedMachines';
+
+export const parseCollapsed = (raw: string | null | undefined): string[] => {
+	if (!raw) return [];
+	try {
+		const value: unknown = JSON.parse(raw);
+		if (!Array.isArray(value)) return [];
+		return [
+			...new Set(value.filter((v): v is string => typeof v === 'string')),
+		];
+	} catch {
+		return [];
+	}
+};
+
+export const toggleCollapsed = (ids: string[], machine: string): string[] =>
+	ids.includes(machine)
+		? ids.filter((id) => id !== machine)
+		: [...ids, machine];
+
+export const hiddenCount = (rooms: RoomInfo[]): number =>
+	rooms.filter((r) => r.room.kind !== 'manager').length;
+
+const defaultStorage = (): CollapseStorage | null => {
+	try {
+		return localStorage;
+	} catch {
+		return null;
+	}
+};
+
+export const loadCollapsed = (
+	storage: CollapseStorage | null = defaultStorage(),
+): string[] => {
+	try {
+		return parseCollapsed(storage?.getItem(STORAGE_KEY));
+	} catch {
+		return [];
+	}
+};
+
+export const saveCollapsed = (
+	ids: string[],
+	storage: CollapseStorage | null = defaultStorage(),
+): void => {
+	try {
+		storage?.setItem(STORAGE_KEY, JSON.stringify(ids));
+	} catch {
+		return;
+	}
+};

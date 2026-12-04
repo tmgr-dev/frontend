@@ -924,6 +924,18 @@ describe('detail panel and dialogs', () => {
 		expect(store.activeKey).toBe(S1_KEY);
 	});
 
+	it('new-session dialog preselects a known machine and ignores an unknown one', async () => {
+		const { store } = setup();
+		await store.init();
+		store.openNewSession('nope');
+		expect(store.newSession.form.machine).toBe('mac');
+		const other = store.machines.find((m) => m !== 'mac');
+		if (other) {
+			store.openNewSession(other);
+			expect(store.newSession.form.machine).toBe(other);
+		}
+	});
+
 	it('new-session dialog opens with the first machine and closes', async () => {
 		const { store } = setup();
 		await store.init();
