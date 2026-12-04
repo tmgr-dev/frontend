@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.276 — 2026-12-04
+
+- Pop out and dock back (macOS): every screen in the main window (Manager, Decisions, Outbox, Terminal) has a Pop out button in the titlebar that moves it into its own window. The rail item of a popped screen is dimmed; click it to bring that window to the front. Press Dock back in the window to return the screen to the main window. Closing a popped window docks the screen again next time. The popped state is remembered across restarts (the window opens when you next open that screen).
+- Manager: machine groups in the chat list collapse (a collapsed group shows how many sessions it hides, and the choice is remembered), and each group has a "+" to start a new agent session on that machine.
+
 ## 0.9.275 — 2026-12-04
 
 - Command line tool: TMGR now carries the `tmgr` command line tool and can install it to `~/.local/bin/tmgr`. Open Settings, Desktop, and press "Install command line tool". An existing `tmgr` (for example from install.sh) is never replaced silently: you are asked first, and a same or newer version is left alone. If the background agent runner service points at another copy, the dialog shows where and asks before switching it to `~/.local/bin/tmgr`; running agent sessions keep running. A new background service is only created if you tick "Also run the agent runner in the background at login". macOS and Linux only (not the Snap build). On Linux the .deb and .rpm now also put a `tmgr-cli` file next to the app in `/usr/bin`.
