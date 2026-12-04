@@ -18,14 +18,23 @@ pub(crate) fn is_hidden(c: char) -> bool {
     matches!(c,
         '\u{0}'..='\u{1f}'
         | '\u{7f}'..='\u{9f}'
+        | '\u{ad}'
+        | '\u{34f}'
         | '\u{61c}'
-        | '\u{180e}'
+        | '\u{115f}'..='\u{11ff}'
+        | '\u{17b4}' | '\u{17b5}'
+        | '\u{180b}'..='\u{180f}'
         | '\u{200b}'..='\u{200f}'
         | '\u{2028}'..='\u{202e}'
         | '\u{2060}'..='\u{206f}'
+        | '\u{2800}'
+        | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0f}'
         | '\u{feff}'
+        | '\u{ffa0}'
         | '\u{fff9}'..='\u{fffb}'
-        | '\u{e0000}'..='\u{e007f}')
+        | '\u{e0000}'..='\u{e007f}'
+        | '\u{e0100}'..='\u{e01ef}')
 }
 
 pub fn clean_line(raw: &str, max: usize) -> String {
@@ -72,6 +81,10 @@ pub fn session_name(raw: &str, max: usize) -> Option<String> {
         .chars()
         .any(|c| c.width().unwrap_or(0) > 0)
         .then_some(clean)
+}
+
+pub fn name_key(raw: &str) -> String {
+    session_name(raw, 64).unwrap_or_else(|| raw.to_string())
 }
 
 pub fn sanitize_text(s: &str) -> Cow<'_, str> {
@@ -136,6 +149,30 @@ mod tests {
             session_name("  two \n lines ", 64).as_deref(),
             Some("two lines")
         );
+    }
+
+    #[test]
+    fn blank_and_variation_characters_are_dropped() {
+        for hidden in [
+            "\u{fe0f}",
+            "\u{34f}",
+            "\u{ad}",
+            "\u{e0100}",
+            "\u{17b4}",
+            "\u{1160}",
+            "\u{3164}",
+            "\u{ffa0}",
+            "\u{2800}",
+            "\u{115f}",
+        ] {
+            assert_eq!(
+                session_name(&format!("Manager{hidden}"), 64).as_deref(),
+                Some("Manager"),
+                "{hidden:?}"
+            );
+        }
+        assert_eq!(name_key("Manager\u{fe0f}"), "Manager");
+        assert_eq!(name_key("\u{3164}"), "\u{3164}");
     }
 
     #[test]

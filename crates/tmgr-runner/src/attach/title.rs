@@ -40,7 +40,7 @@ impl Format {
 }
 
 pub fn clean_title(raw: &str) -> String {
-    crate::sanitize::clean_line(raw, TITLE_MAX)
+    crate::sanitize::session_name(raw, TITLE_MAX).unwrap_or_default()
 }
 
 pub fn clip(s: &str, width: usize) -> String {
