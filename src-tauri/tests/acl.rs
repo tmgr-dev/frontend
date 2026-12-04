@@ -71,7 +71,27 @@ probes!(
   recorder_transcribe,
   recorder_cancel,
   recorder_delete,
-  recorder_selftest
+  recorder_selftest,
+  screen_show,
+  shell_machines,
+  shell_caps,
+  shell_list,
+  shell_create,
+  shell_attach,
+  shell_input,
+  shell_resize,
+  shell_scroll,
+  shell_ack,
+  shell_detach,
+  shell_kill,
+  shell_open_link,
+  runner_term_attach,
+  runner_term_ack,
+  runner_term_input,
+  runner_term_resize,
+  runner_term_scroll,
+  runner_term_detach,
+  runner_term_open_link
 );
 
 fn call(label: &str, cmd: &str) -> Result<(), String> {
@@ -240,5 +260,71 @@ fn toast_push_is_for_the_main_window_and_toast_action_for_the_toast_window() {
   assert!(call("toast", "toast_hover").is_ok());
   for label in ["main", "popover"] {
     assert!(call(label, "toast_hover").unwrap_err().contains("not allowed on window"), "toast_hover on {label}");
+  }
+}
+
+#[test]
+fn the_main_window_never_reaches_shell_commands() {
+  let shell = [
+    "shell_machines",
+    "shell_caps",
+    "shell_list",
+    "shell_create",
+    "shell_attach",
+    "shell_input",
+    "shell_resize",
+    "shell_scroll",
+    "shell_ack",
+    "shell_detach",
+    "shell_kill",
+    "shell_open_link",
+  ];
+  for cmd in shell {
+    assert!(call("terminal", cmd).is_ok(), "{cmd} on terminal");
+    assert!(call("main", cmd).unwrap_err().contains("not allowed on window"), "{cmd} on main");
+  }
+  let runner_term = [
+    "runner_term_attach",
+    "runner_term_ack",
+    "runner_term_input",
+    "runner_term_resize",
+    "runner_term_scroll",
+    "runner_term_detach",
+    "runner_term_open_link",
+  ];
+  for cmd in runner_term {
+    assert!(call("runner-1", cmd).is_ok(), "{cmd} on runner-1");
+    assert!(call("main", cmd).unwrap_err().contains("not allowed on window"), "{cmd} on main");
+  }
+}
+
+#[test]
+fn screen_show_is_allowed_for_the_main_window_only() {
+  assert!(call("main", "screen_show").is_ok());
+  for label in ["terminal", "task-1", "decisions", "manager"] {
+    assert!(call(label, "screen_show").unwrap_err().contains("not allowed on window"), "{label}");
+  }
+}
+
+#[test]
+fn no_capability_reaching_main_grants_shell_permissions() {
+  let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+  let matches_main = |pattern: &str| {
+    pattern == "main" || pattern == "*" || pattern.strip_suffix('*').is_some_and(|prefix| "main".starts_with(prefix))
+  };
+  for entry in std::fs::read_dir(&dir).unwrap() {
+    let path = entry.unwrap().path();
+    let cap: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let reaches_main = ["windows", "webviews"].iter().any(|key| {
+      cap[key].as_array().is_some_and(|list| list.iter().filter_map(|v| v.as_str()).any(matches_main))
+    });
+    if !reaches_main {
+      continue;
+    }
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    for perm in cap["permissions"].as_array().unwrap().iter().filter_map(|p| p.as_str()) {
+      assert!(!perm.starts_with("allow-shell-"), "{name}: {perm}");
+      assert!(!perm.starts_with("allow-runner-term-"), "{name}: {perm}");
+    }
   }
 }

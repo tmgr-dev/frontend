@@ -53,6 +53,7 @@ mod popover;
 mod recorder;
 mod quick_add;
 mod runner;
+mod screens;
 mod skill_files;
 mod skill_library;
 mod skill_scan;
@@ -423,6 +424,7 @@ pub fn run() {
       runner::commands::runner_term_detach,
       runner::commands::runner_term_open_link,
       terminal::terminal_show,
+      screens::screen_show,
       terminal::shell_machines,
       terminal::shell_caps,
       terminal::shell_list,

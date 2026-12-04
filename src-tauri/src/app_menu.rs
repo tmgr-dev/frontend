@@ -6,6 +6,12 @@ use crate::tray;
 
 pub const CHECK_FOR_UPDATES_ID: &str = "check_for_updates";
 pub const TERMINAL_ID: &str = "open_terminal";
+pub const TASKS_ID: &str = "rail_tasks";
+pub const PAGES_ID: &str = "rail_pages";
+pub const MANAGER_ID: &str = "open_manager";
+pub const DECISIONS_ID: &str = "open_decisions";
+pub const OUTBOX_ID: &str = "open_outbox";
+pub const TOGGLE_SIDEBAR_ID: &str = "toggle_sidebar";
 pub const NAV_BACK_ID: &str = "nav_back";
 pub const NAV_FORWARD_ID: &str = "nav_forward";
 
@@ -34,7 +40,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
   if let Some(view_menu) = view_menu {
     let back = MenuItemBuilder::with_id(NAV_BACK_ID, tr(Key::Back)).build(app)?;
     let forward = MenuItemBuilder::with_id(NAV_FORWARD_ID, tr(Key::Forward)).build(app)?;
+    let toggle_sidebar = MenuItemBuilder::with_id(TOGGLE_SIDEBAR_ID, "Toggle Sidebar")
+      .accelerator("CmdOrCtrl+\\")
+      .build(app)?;
     view_menu.insert(&PredefinedMenuItem::separator(app)?, 0)?;
+    view_menu.insert(&toggle_sidebar, 0)?;
     view_menu.insert(&forward, 0)?;
     view_menu.insert(&back, 0)?;
   }
@@ -48,7 +58,17 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let terminal = MenuItemBuilder::with_id(TERMINAL_ID, crate::terminal::TITLE)
       .accelerator("Alt+Shift+X")
       .build(app)?;
+    let tasks = MenuItemBuilder::with_id(TASKS_ID, "Tasks").accelerator("Alt+Shift+H").build(app)?;
+    let pages = MenuItemBuilder::with_id(PAGES_ID, "Pages").accelerator("Alt+Shift+P").build(app)?;
+    let manager = MenuItemBuilder::with_id(MANAGER_ID, crate::manager::TITLE).build(app)?;
+    let decisions = MenuItemBuilder::with_id(DECISIONS_ID, "Decisions").build(app)?;
+    let outbox = MenuItemBuilder::with_id(OUTBOX_ID, "Outbox").accelerator("Alt+Shift+O").build(app)?;
     window_menu.append(&PredefinedMenuItem::separator(app)?)?;
+    window_menu.append(&tasks)?;
+    window_menu.append(&pages)?;
+    window_menu.append(&manager)?;
+    window_menu.append(&decisions)?;
+    window_menu.append(&outbox)?;
     window_menu.append(&terminal)?;
   }
   Ok(menu)
@@ -69,6 +89,19 @@ pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
   }
   if id == TERMINAL_ID {
     crate::terminal::open_window(app);
+  }
+  match id {
+    MANAGER_ID => crate::manager::open_window(app),
+    DECISIONS_ID => crate::decisions::open_window(app),
+    OUTBOX_ID => crate::outbox::open_window(app),
+    TASKS_ID | PAGES_ID => {
+      tray::show_main(app);
+      let _ = app.emit_to("main", "rail://go", if id == TASKS_ID { "tasks" } else { "pages" });
+    }
+    TOGGLE_SIDEBAR_ID => {
+      let _ = app.emit_to("main", "rail://toggle", ());
+    }
+    _ => {}
   }
   if let Some(event) = nav_event_name(id) {
     let focused = app

@@ -169,6 +169,7 @@ const APP_COMMANDS: &[&str] = &[
   "runner_term_detach",
   "runner_term_open_link",
   "terminal_show",
+  "screen_show",
   "shell_machines",
   "shell_caps",
   "shell_list",
