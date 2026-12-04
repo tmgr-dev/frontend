@@ -6,7 +6,6 @@ workflow copies that section into the GitHub release and the in-app update notes
 ## 0.9.268 — 2026-12-04
 
 - The Terminal and Outbox windows now use the same theme as the main app: the same background, sidebar, borders, accent, font and light/dark setting, instead of their own navy palette.
-
 - Terminal: autocomplete. While you type at a shell prompt, a gray suggestion appears after the cursor, taken from your command history, the files and git branches in the folder, npm scripts and make targets. Press the Right arrow to accept it; the text is only typed into the line, never run. It stays off inside full-screen programs such as vim, claude and codex, and when your shell already has its own autosuggestions (zsh-autosuggestions). Turn it off with the Autocomplete switch in the Terminal window. Commands that look like secrets are never suggested. Needs tmgr CLI 1.0.228 or newer; on a remote Mac it needs 1.0.228 there too.
 
 ## 0.9.267 — 2026-12-04
