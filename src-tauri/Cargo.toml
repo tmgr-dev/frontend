@@ -109,4 +109,4 @@ tauri-plugin-process = "2"
 tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "system-proxy"] }
 
 [dev-dependencies]
-tauri = { version = "2.11.6", features = ["tray-icon", "test"] }
+tauri = { version = "2.11.6", features = ["tray-icon", "test", "unstable"] }

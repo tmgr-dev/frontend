@@ -2,7 +2,7 @@
 	"$schema": "../gen/schemas/desktop-schema.json",
 	"identifier": "local-access",
 	"description": "Local access socket and token management: main window only, never plugin windows.",
-	"windows": ["main"],
+	"webviews": ["main"],
 	"permissions": [
 		"allow-local-token-issue",
 		"allow-local-token-list",

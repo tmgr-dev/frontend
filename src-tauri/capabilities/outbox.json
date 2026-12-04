@@ -3,6 +3,7 @@
 	"identifier": "outbox",
 	"description": "Outbox window: only its own commands, window basics, hotkey navigation, and event listening.",
 	"windows": ["outbox"],
+	"webviews": ["outbox"],
 	"permissions": [
 		"core:event:allow-listen",
 		"core:event:allow-unlisten",

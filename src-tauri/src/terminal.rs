@@ -294,7 +294,8 @@ mod tests {
         assert!(!perms.iter().any(|p| p.starts_with("allow-shell-")), "{name}");
         assert!(!windows.iter().any(|w| *w == "terminal" || *w == "*"), "{name}");
         if perms.iter().any(|p| p == "allow-terminal-show") {
-          assert_eq!(windows, ["main"], "{name}");
+          let webviews: Vec<&str> = cap["webviews"].as_array().map(|w| w.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+          assert!(windows.is_empty() && webviews == ["main"], "{name}");
         }
       }
     }

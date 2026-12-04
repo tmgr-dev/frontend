@@ -2,6 +2,6 @@
 	"$schema": "../gen/schemas/desktop-schema.json",
 	"identifier": "outbox-count",
 	"description": "Pending Outbox badge count in the main window header.",
-	"windows": ["main"],
+	"webviews": ["main"],
 	"permissions": ["allow-outbox-pending-count"]
 }

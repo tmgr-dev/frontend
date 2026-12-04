@@ -3,6 +3,7 @@
 	"identifier": "manager",
 	"description": "Manager chat window: only its own commands, inline Decisions cards, window basics and event listening.",
 	"windows": ["manager"],
+	"webviews": ["manager"],
 	"permissions": [
 		"core:event:allow-listen",
 		"core:event:allow-unlisten",

@@ -1,7 +1,7 @@
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::{get_ipc_response, mock_builder, INVOKE_KEY};
 use tauri::webview::InvokeRequest;
-use tauri::{WebviewUrl, WebviewWindowBuilder};
+use tauri::{LogicalPosition, LogicalSize, Manager, WebviewBuilder, WebviewUrl, WebviewWindowBuilder};
 
 macro_rules! probes {
   ($($name:ident),*) => {
@@ -12,6 +12,14 @@ macro_rules! probes {
   };
 }
 probes!(
+  decisions_answer,
+  outbox_create,
+  outbox_list,
+  outbox_pending_count,
+  decisions_open_count,
+  local_db_select,
+  local_db_execute,
+  runner_open_terminal,
   idle_supported,
   popover_state,
   popover_action,
@@ -94,8 +102,12 @@ probes!(
   runner_term_open_link
 );
 
+fn build_app() -> tauri::App<tauri::test::MockRuntime> {
+  mock_builder().invoke_handler(handler()).build(tauri::generate_context!()).unwrap()
+}
+
 fn call(label: &str, cmd: &str) -> Result<(), String> {
-  let app = mock_builder().invoke_handler(handler()).build(tauri::generate_context!()).unwrap();
+  let app = build_app();
   let window = WebviewWindowBuilder::new(&app, label, WebviewUrl::default()).build().unwrap();
   let request = InvokeRequest {
     cmd: cmd.into(),
@@ -327,4 +339,125 @@ fn no_capability_reaching_main_grants_shell_permissions() {
       assert!(!perm.starts_with("allow-runner-term-"), "{name}: {perm}");
     }
   }
+}
+
+struct Child(tauri::Webview<tauri::test::MockRuntime>);
+
+impl AsRef<tauri::Webview<tauri::test::MockRuntime>> for Child {
+  fn as_ref(&self) -> &tauri::Webview<tauri::test::MockRuntime> {
+    &self.0
+  }
+}
+
+fn child_call(child: &str, cmd: &str) -> Result<(), String> {
+  let app = build_app();
+  let window = tauri::window::WindowBuilder::new(&app, "main").build().unwrap();
+  for label in ["main", "manager", "decisions", "outbox"] {
+    window
+      .add_child(
+        WebviewBuilder::new(label, WebviewUrl::default()),
+        LogicalPosition::new(0, 0),
+        LogicalSize::new(100, 100),
+      )
+      .unwrap();
+  }
+  let webview = Child(app.get_webview(child).unwrap());
+  let request = InvokeRequest {
+    cmd: cmd.into(),
+    callback: CallbackFn(0),
+    error: CallbackFn(1),
+    url: "tauri://localhost".parse().unwrap(),
+    body: InvokeBody::default(),
+    headers: Default::default(),
+    invoke_key: INVOKE_KEY.into(),
+  };
+  get_ipc_response(&webview, request).map(|_| ()).map_err(|e| e.to_string())
+}
+
+fn denied(child: &str, cmd: &str) -> bool {
+  child_call(child, cmd).is_err_and(|e| e.contains("not allowed"))
+}
+
+#[test]
+fn child_manager_webview_gets_manager_grants_only() {
+  for cmd in ["manager_rooms", "manager_activity_snapshot", "manager_switch_agent", "manager_open_apps", "manager_revoke", "decisions_get", "manager_reset_identity", "outbox_create"] {
+    assert!(child_call("manager", cmd).is_ok(), "{cmd}");
+  }
+  for cmd in [
+    "runner_open_terminal",
+    "local_db_execute",
+    "local_db_select",
+    "screen_show",
+    "runner_enabled",
+    "decisions_list",
+    "outbox_list",
+    "shell_create",
+    "shell_input",
+    "shell_kill",
+    "shell_machines",
+    "runner_term_attach",
+  ] {
+    assert!(denied("manager", cmd), "{cmd}");
+  }
+}
+
+#[test]
+fn main_webview_cannot_reach_embedded_page_commands() {
+  for cmd in ["manager_rooms", "manager_switch_agent", "manager_reset_identity", "decisions_answer", "decisions_list", "outbox_create", "shell_create"] {
+    assert!(denied("main", cmd), "{cmd}");
+  }
+}
+
+#[test]
+fn child_decisions_webview_reaches_decisions_not_manager() {
+  assert!(child_call("decisions", "decisions_list").is_ok());
+  assert!(child_call("decisions", "decisions_open_link").is_ok());
+  for cmd in ["manager_rooms", "manager_switch_agent", "outbox_create", "runner_open_terminal", "local_db_execute", "screen_show", "shell_create"] {
+    assert!(denied("decisions", cmd), "{cmd}");
+  }
+}
+
+#[test]
+fn child_outbox_webview_reaches_outbox_not_manager() {
+  assert!(child_call("outbox", "outbox_create").is_ok());
+  for cmd in ["manager_rooms", "decisions_list", "runner_open_terminal", "local_db_execute", "screen_show", "shell_create"] {
+    assert!(denied("outbox", cmd), "{cmd}");
+  }
+}
+
+#[test]
+fn main_webview_keeps_its_migrated_permissions() {
+  for cmd in ["screen_show", "decisions_open_count", "outbox_pending_count", "local_db_select", "idle_supported", "runner_enabled", "toast_push", "recorder_status", "skill_library_read"] {
+    assert!(child_call("main", cmd).is_ok(), "{cmd}");
+  }
+}
+
+#[test]
+fn embedded_children_do_not_inherit_main_window_grants() {
+  for child in ["manager", "decisions", "outbox"] {
+    for cmd in ["screen_show", "idle_supported", "toast_push", "recorder_status", "skill_library_read", "manager_set_relay_auth"] {
+      assert!(denied(child, cmd), "{cmd} on {child}");
+    }
+  }
+  assert!(denied("manager", "decisions_open_count"));
+  assert!(denied("decisions", "decisions_open_count"));
+}
+
+#[test]
+fn no_capability_lists_main_under_windows() {
+  let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+  let mut naming_main = 0;
+  for entry in std::fs::read_dir(&dir).unwrap() {
+    let path = entry.unwrap().path();
+    let cap: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let list = |key: &str| -> Vec<String> {
+      cap[key].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
+    };
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(!list("windows").iter().any(|w| w == "main" || w == "*"), "{name} lists main under windows");
+    if list("webviews").iter().any(|w| w == "main") {
+      naming_main += 1;
+    }
+  }
+  assert!(naming_main >= 23, "{naming_main}");
 }

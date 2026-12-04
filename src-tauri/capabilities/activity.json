@@ -2,7 +2,7 @@
 	"$schema": "../gen/schemas/desktop-schema.json",
 	"identifier": "activity",
 	"description": "Activity hints from the foreground app and git branch: main window only.",
-	"windows": ["main"],
+	"webviews": ["main"],
 	"permissions": [
 		"allow-activity-supported",
 		"allow-activity-apps",
