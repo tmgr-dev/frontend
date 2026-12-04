@@ -2,7 +2,7 @@
 	<nav
 		data-testid="desktop-rail"
 		:aria-label="$t('desktop.rail.groupLabel')"
-		class="relative flex h-full shrink-0 flex-col gap-1 border-r border-sidebar-border bg-sidebar px-1.5 pb-2 text-sidebar-foreground"
+		class="sticky top-0 z-20 flex h-svh shrink-0 flex-col self-start gap-1 border-r border-sidebar-border bg-sidebar px-1.5 pb-2 text-sidebar-foreground"
 		:style="{ width: railWidthPx(collapsed) }"
 	>
 		<div
@@ -174,7 +174,13 @@
 				collapsed.value = value;
 				writeRailCollapsed(value);
 			};
-			const toggleCollapsed = () => setCollapsed(!collapsed.value);
+			let lastToggle = 0;
+			const toggleCollapsed = () => {
+				const now = Date.now();
+				if (now - lastToggle < 200) return;
+				lastToggle = now;
+				setCollapsed(!collapsed.value);
+			};
 
 			watch(
 				collapsed,
