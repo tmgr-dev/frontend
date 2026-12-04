@@ -9,6 +9,8 @@ export interface VoiceLlmSettings {
 	resolveCommands: boolean;
 	polishDictation: boolean;
 	builtinModel?: string;
+	suggestCommands: boolean;
+	suggestCommandsOrigin: string;
 }
 
 export const defaultVoiceLlmSettings = (): VoiceLlmSettings => ({
@@ -19,6 +21,8 @@ export const defaultVoiceLlmSettings = (): VoiceLlmSettings => ({
 	resolveCommands: true,
 	polishDictation: true,
 	builtinModel: '',
+	suggestCommands: false,
+	suggestCommandsOrigin: '',
 });
 
 export type LlmChatTransport = (

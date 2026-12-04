@@ -3,13 +3,17 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
-## 0.9.277 — 2026-12-04
+## 0.9.278 — 2026-12-04
 
 - One sidebar on the desktop: the left list now follows the screen. Tasks shows Main and Categories, Pages shows the pages tree, and More has no list. The duplicate global sidebar is gone.
 - The workspace switcher moved into the titlebar, and the user menu (with Create account for local-only users) and More (Settings, Chats, Docs and other tools) sit at the bottom of the rail.
 - Menus open over docked screens (Manager, Decisions, Outbox, Terminal) instead of behind them, and the docked screen comes back when the menu closes.
 - The titlebar of a docked Terminal shows the active tab name.
 - Opening Settings or another page from the user or workspace menu while a docked screen is open now switches to the page instead of showing it hidden.
+
+## 0.9.277 — 2026-12-04
+
+- Terminal: optional AI command suggestions. In Manager, Voice, turn on "Suggest shell commands in the terminal (AI)" (off by default; needs the Voice LLM to be set up). After you pause typing in a local terminal tab, the gray text shows a suggested next command, or turns a line starting with `#` into a command. Press Right arrow to accept; nothing runs until you press Enter. Only the text you are typing, the folder (home shown as `~`) and up to 5 recent commands of that tab are sent to the model you chose; anything that looks like a secret is never sent. Not used for remote machines.
 
 ## 0.9.276 — 2026-12-04
 

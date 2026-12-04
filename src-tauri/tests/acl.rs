@@ -83,6 +83,7 @@ probes!(
   manager_stt_settings_get,
   manager_stt_transcribe,
   manager_stt_llm_chat,
+  terminal_llm_suggest,
   manager_stt_models,
   screen_show,
   screens_layout,
@@ -643,7 +644,7 @@ const RUNNER_TERM: [&str; 7] = [
 
 #[test]
 fn docked_terminal_child_reaches_shell_and_voice_commands() {
-  for cmd in SHELL.into_iter().chain(["manager_stt_settings_get", "manager_stt_transcribe", "manager_stt_llm_chat"]) {
+  for cmd in SHELL.into_iter().chain(["manager_stt_settings_get", "manager_stt_transcribe", "manager_stt_llm_chat", "terminal_llm_suggest"]) {
     assert!(child_call("terminal", cmd).is_ok(), "{cmd}");
   }
 }
@@ -843,4 +844,14 @@ fn suspend_and_title_grants_are_scoped_to_one_capability_each() {
     }
   }
   assert_eq!((suspend, title), (1, 1));
+}
+
+#[test]
+fn terminal_llm_suggest_is_reachable_from_the_terminal_only() {
+  assert!(call("terminal", "terminal_llm_suggest").is_ok());
+  assert!(child_call("terminal", "terminal_llm_suggest").is_ok());
+  assert!(call("main", "terminal_llm_suggest").unwrap_err().contains("not allowed on window"));
+  for child in ["main", "manager", "decisions", "outbox"] {
+    assert!(denied(child, "terminal_llm_suggest"), "{child}");
+  }
 }

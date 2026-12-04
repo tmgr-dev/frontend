@@ -22,6 +22,7 @@
 		"allow-terminal-set-title",
 		"allow-manager-stt-settings-get",
 		"allow-manager-stt-transcribe",
-		"allow-manager-stt-llm-chat"
+		"allow-manager-stt-llm-chat",
+		"allow-terminal-llm-suggest"
 	]
 }

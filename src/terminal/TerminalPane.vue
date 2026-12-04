@@ -45,6 +45,7 @@
 		shellScroll,
 	} from './api';
 	import { pasteDictation } from './dictation';
+	import { LOCAL_ID } from './machines';
 	import { registerPane } from './paneRegistry';
 	import { createSuggestions } from './suggestions';
 	import type { ProgramRecord } from './types';
@@ -90,6 +91,7 @@
 					},
 				},
 				acceptSuggestion: (event) => suggestions?.accept(event) ?? null,
+				paste: (text) => xterm?.term.paste(text),
 				api: {
 					ack: (seq) => ready.then((h) => shellAck(h, seq)).catch(() => {}),
 					input: (data) => ready.then((h) => shellInput(h, data)),
@@ -110,7 +112,7 @@
 			const detach = () => {
 				token += 1;
 				const current = handle;
-				suggestions?.hide();
+				suggestions?.reset();
 				handle = null;
 				ready = Promise.reject(new Error('detached'));
 				ready.catch(() => undefined);
@@ -123,7 +125,7 @@
 				const { term, fit } = xterm;
 				fit.fit();
 				controller.reopened();
-				suggestions?.hide();
+				suggestions?.reset();
 				term.reset();
 				let settle!: {
 					resolve: (h: string) => void;
@@ -184,6 +186,8 @@
 				suggestions = createSuggestions({
 					term: xterm.term,
 					isScrolled: () => scrollText.value !== null,
+					handle: () => handle,
+					local: () => !props.machine || props.machine === LOCAL_ID,
 				});
 				xterm.term.onData((data) => suggestions?.onTyped(data));
 				xterm.term.onWriteParsed(() => suggestions?.onWritten());

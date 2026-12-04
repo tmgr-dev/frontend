@@ -44,6 +44,8 @@ pub struct VoiceLlmSettings {
   pub resolve_commands: bool,
   pub polish_dictation: bool,
   pub builtin_model: String,
+  pub suggest_commands: bool,
+  pub suggest_commands_origin: String,
 }
 
 impl Default for VoiceLlmSettings {
@@ -56,6 +58,8 @@ impl Default for VoiceLlmSettings {
       resolve_commands: true,
       polish_dictation: true,
       builtin_model: String::new(),
+      suggest_commands: false,
+      suggest_commands_origin: String::new(),
     }
   }
 }
@@ -239,6 +243,11 @@ pub fn validate(settings: &SttSettings) -> Result<SttSettings, String> {
   out.llm.base_url = out.llm.base_url.trim().to_owned();
   out.llm.model = out.llm.model.trim().to_owned();
   out.llm.builtin_model = out.llm.builtin_model.trim().chars().take(512).collect();
+  out.llm.suggest_commands_origin = if out.llm.suggest_commands {
+    out.llm.suggest_commands_origin.trim().chars().take(256).collect()
+  } else {
+    String::new()
+  };
   if out.llm.model.is_empty() {
     out.llm.model = "qwen2.5:7b".to_owned();
   }
@@ -582,12 +591,36 @@ struct LlmChatChoiceMessage {
   content: Option<String>,
 }
 
+pub fn llm_chat_body(model: &str, system_prompt: &str, user_prompt: &str, max_tokens: u32) -> Result<Vec<u8>, String> {
+  let payload = LlmChatRequest {
+    model,
+    messages: [
+      LlmChatMessage { role: "system", content: system_prompt },
+      LlmChatMessage { role: "user", content: user_prompt },
+    ],
+    temperature: 0.0,
+    max_tokens,
+  };
+  serde_json::to_vec(&payload).map_err(|e| e.to_string())
+}
+
 pub async fn llm_chat(
   settings: &VoiceLlmSettings,
   api_key: Option<Zeroizing<String>>,
   system_prompt: &str,
   user_prompt: &str,
   timeout_ms: u64,
+) -> Result<String, String> {
+  llm_chat_with(settings, api_key, system_prompt, user_prompt, timeout_ms, 1024).await
+}
+
+pub async fn llm_chat_with(
+  settings: &VoiceLlmSettings,
+  api_key: Option<Zeroizing<String>>,
+  system_prompt: &str,
+  user_prompt: &str,
+  timeout_ms: u64,
+  max_tokens: u32,
 ) -> Result<String, String> {
   if !settings.enabled {
     return Err("Voice LLM is disabled".to_owned());
@@ -613,16 +646,7 @@ pub async fn llm_chat(
     .user_agent("TMGR-desktop-stt")
     .build()
     .map_err(|e| e.to_string())?;
-  let payload = LlmChatRequest {
-    model: &settings.model,
-    messages: [
-      LlmChatMessage { role: "system", content: system_prompt },
-      LlmChatMessage { role: "user", content: user_prompt },
-    ],
-    temperature: 0.0,
-    max_tokens: 1024,
-  };
-  let body_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+  let body_bytes = llm_chat_body(&settings.model, system_prompt, user_prompt, max_tokens)?;
   let mut req = client
     .post(endpoint)
     .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -817,5 +841,32 @@ mod tests {
   #[test]
   fn builtin_endpoint_passes_llm_chat_address_rules() {
     assert!(chat_completions_endpoint("http://127.0.0.1:54321/v1", false).is_ok());
+  }
+
+  #[test]
+  fn suggest_commands_consent_defaults_off_and_round_trips() {
+    let old: SttSettings = serde_json::from_str(r#"{"llm":{"enabled":true,"baseUrl":"http://127.0.0.1:11434/v1"}}"#).unwrap();
+    assert!(!old.llm.suggest_commands);
+    assert_eq!(old.llm.suggest_commands_origin, "");
+
+    let mut s = SttSettings::default();
+    s.llm.enabled = true;
+    s.llm.base_url = "http://127.0.0.1:11434/v1".to_owned();
+    s.llm.suggest_commands = true;
+    s.llm.suggest_commands_origin = "  http://127.0.0.1:11434  ".to_owned();
+    let v = validate(&s).unwrap();
+    assert_eq!(v.llm.suggest_commands_origin, "http://127.0.0.1:11434");
+    let json = serde_json::to_string(&v).unwrap();
+    assert!(json.contains("\"suggestCommands\":true") && json.contains("\"suggestCommandsOrigin\":\"http://127.0.0.1:11434\""));
+
+    s.llm.suggest_commands = false;
+    assert_eq!(validate(&s).unwrap().llm.suggest_commands_origin, "");
+  }
+
+  #[test]
+  fn llm_chat_body_carries_max_tokens() {
+    let v: serde_json::Value = serde_json::from_slice(&llm_chat_body("m", "s", "u", 64).unwrap()).unwrap();
+    assert_eq!(v["max_tokens"], 64);
+    assert_eq!(v["messages"][1]["content"], "u");
   }
 }

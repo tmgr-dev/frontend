@@ -93,6 +93,8 @@ const defaultSettings = (): VoiceSettings => ({
 		allowRemote: false,
 		resolveCommands: false,
 		polishDictation: false,
+		suggestCommands: false,
+		suggestCommandsOrigin: '',
 	},
 });
 

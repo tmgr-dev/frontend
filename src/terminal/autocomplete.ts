@@ -22,7 +22,7 @@ export const saveAutocompleteFlag = (on: boolean): void => {
 };
 
 const UNSAFE =
-	/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\ufff9-\ufffb]/;
+	/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\ufff9-\ufffb\u115f\u1160\uffa0\u{e0000}-\u{e007f}]/u;
 
 export const isSafeCompletion = (text: unknown): text is string =>
 	typeof text === 'string' &&
@@ -54,6 +54,29 @@ export interface AcceptKey {
 	isComposing?: boolean;
 }
 
+export type AcceptMode = 'append' | 'replace';
+
+export interface Accepted {
+	mode: AcceptMode;
+	text: string;
+}
+
+export interface LlmOffer {
+	line: string;
+	row: number;
+	col: number;
+	text: string;
+	source: 'llm';
+	mode: AcceptMode;
+	cols?: number;
+}
+
+interface LlmSlot {
+	line: string;
+	mode: AcceptMode;
+	text: string;
+}
+
 const isInt = (n: unknown): n is number =>
 	Number.isInteger(n) && (n as number) >= 0;
 
@@ -74,11 +97,13 @@ export const createAutocomplete = () => {
 	let candidate: Ghost | null = null;
 	let ghost: Ghost | null = null;
 	let pending = 0;
+	let llm: LlmSlot | null = null;
 
 	const clear = () => {
 		candidate = null;
 		ghost = null;
 		pending = 0;
+		llm = null;
 	};
 
 	const visible = (env: AutocompleteEnv, settled = true): Ghost | null => {
@@ -108,27 +133,56 @@ export const createAutocomplete = () => {
 		}
 		if (env.cursorCol === g.col) pending = 0;
 		if (g.col >= env.cols - 1) return null;
+		if (llm && Array.from(g.text).length > env.cols - 1 - g.col) return null;
 		return { row: g.row, col: g.col, text: g.text };
 	};
 
 	return {
 		update(shell: ShellStateView | null): void {
+			const kept = llm && ghost ? { llm, ghost, pending } : null;
 			clear();
 			blocked =
 				!shell ||
 				!shell.integration ||
 				!shell.atPrompt ||
 				!!shell.nativeSuggest;
-			if (blocked || !shell || !validSuggest(shell, shell.suggest)) return;
-			candidate = {
-				row: shell.suggest.row,
-				col: shell.suggest.col,
-				text: shell.suggest.completion,
-			};
+			if (blocked || !shell) return;
+			if (validSuggest(shell, shell.suggest)) {
+				candidate = {
+					row: shell.suggest.row,
+					col: shell.suggest.col,
+					text: shell.suggest.completion,
+				};
+				return;
+			}
+			if (kept && (shell.inputLine ?? '') === kept.llm.line) {
+				llm = kept.llm;
+				ghost = kept.ghost;
+				pending = kept.pending;
+			}
 		},
 		visible,
+		offer(offer: LlmOffer): void {
+			clear();
+			if (blocked || !isInt(offer.row) || !isInt(offer.col)) return;
+			if (!isSafeCompletion(offer.text) || typeof offer.line !== 'string')
+				return;
+			const shownText =
+				offer.mode === 'replace' ? ` → ${offer.text}` : offer.text;
+			if (
+				typeof offer.cols === 'number' &&
+				Array.from(shownText).length > offer.cols - 1 - offer.col
+			)
+				return;
+			llm = { line: offer.line, mode: offer.mode, text: offer.text };
+			ghost = { row: offer.row, col: offer.col, text: shownText };
+		},
 		typed(data: string): void {
 			if (!ghost && !candidate) return;
+			if (llm?.mode === 'replace') {
+				clear();
+				return;
+			}
 			const g = ghost ?? candidate;
 			if (!g) return;
 			const [first] = Array.from(data);
@@ -148,8 +202,9 @@ export const createAutocomplete = () => {
 			}
 			ghost = { row: g.row, col: g.col + 1, text: rest };
 			pending += 1;
+			if (llm) llm = { line: llm.line + first, mode: llm.mode, text: rest };
 		},
-		accept(event: AcceptKey, env: AutocompleteEnv): string | null {
+		accept(event: AcceptKey, env: AutocompleteEnv): Accepted | null {
 			if (
 				event.key !== 'ArrowRight' ||
 				event.shiftKey ||
@@ -161,9 +216,11 @@ export const createAutocomplete = () => {
 				return null;
 			const g = visible(env);
 			if (!g || env.cursorCol !== g.col) return null;
-			const text = g.text;
+			const picked: Accepted = llm
+				? { mode: llm.mode, text: llm.text }
+				: { mode: 'append', text: g.text };
 			clear();
-			return isSafeCompletion(text) ? text : null;
+			return isSafeCompletion(picked.text) ? picked : null;
 		},
 		hide(): void {
 			clear();
