@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.269 — 2026-12-04
+
+- One window (macOS): Manager, Decisions and Outbox now open inside the main window, to the right of the left rail, instead of as separate windows. The screen title sits in the titlebar. Click Tasks or Pages in the rail to go back to the main app. The tray, the Window menu, the global shortcuts and Decisions toasts open the same docked screens. Terminal still opens in its own window. Windows and Linux keep the separate windows for now.
+
 ## 0.9.268 — 2026-12-04
 
 - The Terminal and Outbox windows now use the same theme as the main app: the same background, sidebar, borders, accent, font and light/dark setting, instead of their own navy palette.
