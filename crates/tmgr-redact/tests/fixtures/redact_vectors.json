@@ -138,7 +138,23 @@
     "echo abc | gh auth login --with-token",
     "curl -X POST https://{hooks}/services/T00000000/B00000000/abcdefghijklmnop",
     "curl https://{discord}/123456789012345678/abcdefghijklmnop",
-    "echo {xapp}-1-A0123-abcdefghijkl"
+    "echo {xapp}-1-A0123-abcdefghijkl",
+    "npm config set //registry.npmjs.org/:_authToken={uuid}",
+    "npm config set //registry.npmjs.org/:_auth=abc",
+    "npm config set //registry.npmjs.org/:_password=abc",
+    "gh secret set DEPLOY_KEY < key.pem",
+    "gh secret set FOO --body bar -R org/repo",
+    "gh variable set FOO --body bar",
+    "glab variable set FOO bar",
+    "fly secrets set FOO=bar",
+    "flyctl secrets set FOO bar",
+    "kubectl create secret generic db --from-literal=pw=abc",
+    "kubectl -n app create secret generic db --from-literal=x=y",
+    "vault kv put secret/app foo=bar",
+    "security add-generic-password -a me -s svc -w abc",
+    "security add-internet-password -a me -s example.com -w abc",
+    "aws ssm put-parameter --name /app/x --value abc --type SecureString",
+    "docker secret create db_pw -"
   ],
   "safe": [
     "export PATH=$PATH:/usr/local/bin",
@@ -267,6 +283,21 @@
     "gh auth status",
     "git push --set-upstream origin main",
     "tool --author=alice run",
-    "tool --verbose --token-file"
+    "tool --verbose --token-file",
+    "gh pr create --fill",
+    "gh secret list",
+    "gh variable list",
+    "kubectl get secrets",
+    "kubectl create deployment web --image=nginx",
+    "fly deploy",
+    "fly secrets list",
+    "vault status",
+    "vault kv get secret/app",
+    "security find-generic-password -s svc",
+    "aws ssm get-parameter --name /app/x",
+    "docker secret ls",
+    "npm config get registry",
+    "npm config set registry https://registry.npmjs.org/",
+    "npm install"
   ]
 }

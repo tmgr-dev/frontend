@@ -63,6 +63,7 @@ struct Patterns {
     webhook: Regex,
     private_key: Regex,
     bare_secret: Regex,
+    secret_command: Regex,
 }
 
 fn patterns() -> &'static Patterns {
@@ -70,7 +71,7 @@ fn patterns() -> &'static Patterns {
     P.get_or_init(|| {
         let re = |s: &str| Regex::new(s).expect("static pattern");
         Patterns {
-            assign: re(r#"(?m)(?:^|[\s;&|(='",])([A-Za-z_][A-Za-z0-9_]*)=\S"#),
+            assign: re(r#"(?m)(?:^|[\s;&|(='",:])([A-Za-z_][A-Za-z0-9_]*)=\S"#),
             fish_set: re(r"(?m)(?:^|[\s;&|(])set\s+(?:-[A-Za-z]+\s+)*([A-Za-z_][A-Za-z0-9_]*)\s+\S"),
             env_set: re(
                 r"(?i)\b(?:launchctl\s+setenv|setenv|setx)\s+(?:/[A-Za-z]\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+\S",
@@ -115,6 +116,9 @@ fn patterns() -> &'static Patterns {
             ),
             private_key: re(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY"),
             bare_secret: re(r"(?:^|[^A-Za-z0-9/+_.-])([A-Za-z0-9/+]{40})(?:$|[^A-Za-z0-9/+_.-])"),
+            secret_command: re(
+                r"\b(?:gh|glab)\b[^\n|;&]*\b(?:secret|variable)\s+set\b|\b(?:fly|flyctl)\b[^\n|;&]*\bsecrets\s+(?:set|import)\b|\bkubectl\b[^\n|;&]*\bcreate\s+secret\b|\bvault\s+kv\s+(?:put|patch)\b|\bsecurity\s+add-(?:generic|internet)-password\b|\baws\s+ssm\s+put-parameter\b[^\n|;&]*--value\b|\bdocker\s+secret\s+create\b",
+            ),
         }
     })
 }
@@ -221,6 +225,7 @@ pub fn looks_secret(cmd: &str) -> bool {
         || p.htpasswd.is_match(cmd)
         || p.sudo_stdin.is_match(cmd)
         || p.private_key.is_match(cmd)
+        || p.secret_command.is_match(cmd)
         || p.url_user.captures_iter(cmd).any(|c| token_like(&c[1]))
         || p.bare_secret.captures_iter(cmd).any(|c| bare_aws_secret(&c[1]))
         || p.run.find_iter(cmd).any(|m| {
@@ -432,7 +437,8 @@ mod tests {
                 .replace("{jwt}", "eyJ")
                 .replace("{hooks}", "hooks.slack.com")
                 .replace("{discord}", "discord.com/api/webhooks")
-                .replace("{xapp}", "xapp"),
+                .replace("{xapp}", "xapp")
+                .replace("{uuid}", "3f2b9c1e-7a4d-4e8b-9c6a-1d5e8f0a2b34"),
         )
         .unwrap()
     }

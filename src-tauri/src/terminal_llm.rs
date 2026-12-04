@@ -47,6 +47,7 @@ pub struct SuggestInput<'a> {
   pub home: Option<&'a str>,
 }
 
+#[cfg(test)]
 pub fn build_request(model: &str, input: &SuggestInput) -> Option<Vec<u8>> {
   let prompt = prepare_context(input.line, input.cwd, input.recent, input.last_exit, input.home).ok()?;
   cloud::llm_chat_body(model, SYSTEM_PROMPT, &prompt, MAX_TOKENS).ok()
@@ -135,6 +136,7 @@ fn home_dir() -> Option<String> {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn terminal_llm_suggest<R: Runtime>(
   webview: Webview<R>,
   app: AppHandle<R>,
