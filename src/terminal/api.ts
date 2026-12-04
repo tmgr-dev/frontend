@@ -60,6 +60,3 @@ export const shellKill = (
 
 export const shellOpenLink = (url: string): Promise<void> =>
 	invoke<void>('shell_open_link', { url });
-
-export const shellTakePendingCwd = (): Promise<string | null> =>
-	invoke<string | null>('shell_take_pending_cwd');

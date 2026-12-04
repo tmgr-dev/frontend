@@ -79,6 +79,7 @@ struct Inner {
   terms: Mutex<HashMap<String, Arc<TermHandle>>>,
   shells: Mutex<HashMap<String, shell::ShellEntry>>,
   kinds: Mutex<HashMap<String, bool>>,
+  shell_ids: Mutex<HashMap<String, String>>,
   next_watch: AtomicU64,
   disable_gen: AtomicU64,
   closes: Mutex<HashMap<String, u64>>,
@@ -150,6 +151,7 @@ impl Runner {
       terms: Mutex::new(HashMap::new()),
       shells: Mutex::new(HashMap::new()),
       kinds: Mutex::new(HashMap::new()),
+      shell_ids: Mutex::new(HashMap::new()),
       next_watch: AtomicU64::new(1),
       disable_gen: AtomicU64::new(0),
       closes: Mutex::new(HashMap::new()),
@@ -356,7 +358,7 @@ impl Runner {
   pub fn session_exists(&self, sid: &str) -> Result<bool, String> {
     self.gate()?;
     api::check_session_id(sid)?;
-    Ok(find_session(&mut self.connect()?.0, sid).map_err(err)?.is_some_and(|v| !api::is_shell_value(&v)))
+    Ok(find_session(&mut self.connect()?.0, sid).map_err(err)?.is_some_and(|v| !api::has_kind(&v)))
   }
 
   pub fn watch(&self, sink: impl Fn(WatchEvent) -> bool + Send + Sync + 'static) -> Result<u64, String> {

@@ -431,7 +431,6 @@ pub fn run() {
       terminal::shell_detach,
       terminal::shell_kill,
       terminal::shell_open_link,
-      terminal::shell_take_pending_cwd,
       #[cfg(unix)]
       decisions::decisions_open_count,
       #[cfg(unix)]
@@ -681,7 +680,6 @@ pub fn run() {
       plugin_tick::start(app.handle());
       local_watch::start(app.handle());
       runner::commands::setup(app.handle());
-      app.manage(terminal::PendingCwd::default());
       plugin_dev::init_safe_mode(app.handle());
       if let Err(error) = local_access::setup(app.handle()) {
         log::error!("[local-access] failed to start: {error}");

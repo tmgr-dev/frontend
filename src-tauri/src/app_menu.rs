@@ -66,7 +66,7 @@ pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     let _ = app.emit("menu://check-for-updates", ());
   }
   if id == TERMINAL_ID {
-    crate::terminal::open_window(app, None);
+    crate::terminal::open_window(app);
   }
   if let Some(event) = nav_event_name(id) {
     let focused = app

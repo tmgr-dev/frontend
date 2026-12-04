@@ -467,7 +467,7 @@ pub(crate) fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     #[cfg(unix)]
     crate::decisions::TRAY_ID => crate::decisions::open_window(app),
     crate::manager::TRAY_ID => crate::manager::open_window(app),
-    crate::terminal::TRAY_ID => crate::terminal::open_window(app, None),
+    crate::terminal::TRAY_ID => crate::terminal::open_window(app),
     "shortcuts" => {
       show_main(app);
       let _ = app.emit("tray://shortcuts", ());
@@ -603,7 +603,7 @@ pub fn hotkeys_update<R: Runtime>(
 pub fn hotkey_open<R: Runtime>(app: AppHandle<R>, target: String) -> Result<(), String> {
   match target.as_str() {
     "manager" => crate::manager::open_window(&app),
-    "terminal" => crate::terminal::open_window(&app, None),
+    "terminal" => crate::terminal::open_window(&app),
     #[cfg(unix)]
     "outbox" => crate::outbox::open_window(&app),
     #[cfg(unix)]

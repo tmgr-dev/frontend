@@ -1,23 +1,17 @@
-use std::sync::Mutex;
-
-use serde_json::json;
 use tauri::ipc::Channel;
 use tauri::utils::config::BackgroundThrottlingPolicy;
-use tauri::{AppHandle, Emitter, Manager, Runtime, State, Webview, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
+use tauri::{AppHandle, Manager, Runtime, State, Webview, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::runner::commands::{is_page_url, validate_link};
 use crate::runner::pump::TermFrame;
-use crate::runner::sanitize;
 use crate::runner::shell::{self, ShellAttach, ShellCaps, ShellSession};
 use crate::runner::Runner;
 
 pub const LABEL: &str = "terminal";
 pub const TRAY_ID: &str = "terminal";
 pub const TITLE: &str = "Terminal";
-const NEW_SHELL_EVENT: &str = "terminal:new-shell";
 const PAGE: &str = "/terminal.html";
-const MAX_CWD: usize = 4096;
 const REMOTE_UNAVAILABLE: &str = "Remote terminals are not available yet";
 const NOT_ALLOWED: &str = "not allowed";
 
@@ -41,36 +35,12 @@ pub fn is_terminal_page(url: &url::Url, dev: Option<&url::Url>) -> bool {
   is_page_url(url, dev, PAGE)
 }
 
-fn emit_new_shell<R: Runtime>(app: &AppHandle<R>, cwd: &str) {
-  let _ = app.emit_to(LABEL, NEW_SHELL_EVENT, json!({ "cwd": cwd }));
-}
-
-#[derive(Default)]
-pub struct PendingCwd(Mutex<Option<String>>);
-
-impl PendingCwd {
-  fn put(&self, cwd: String) {
-    *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(cwd);
-  }
-
-  fn take(&self) -> Option<String> {
-    self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
-  }
-}
-
-pub fn open_window<R: Runtime>(app: &AppHandle<R>, cwd: Option<String>) {
-  let cwd = cwd.map(|c| sanitize::text(&c, MAX_CWD)).filter(|c| !c.is_empty());
+pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
   if let Some(window) = app.get_webview_window(LABEL) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
-    if let Some(cwd) = cwd {
-      emit_new_shell(app, &cwd);
-    }
     return;
-  }
-  if let (Some(cwd), Some(pending)) = (cwd, app.try_state::<PendingCwd>()) {
-    pending.put(cwd);
   }
   let dev = app.config().build.dev_url.clone().filter(|_| cfg!(debug_assertions));
   let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("terminal.html".into()))
@@ -107,16 +77,10 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 }
 
 #[tauri::command]
-pub fn terminal_show<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, cwd: Option<String>) -> Result<(), String> {
+pub fn terminal_show<R: Runtime>(webview: Webview<R>, app: AppHandle<R>) -> Result<(), String> {
   require_label(webview.label(), "main")?;
-  open_window(&app, cwd);
+  open_window(&app);
   Ok(())
-}
-
-#[tauri::command]
-pub fn shell_take_pending_cwd<R: Runtime>(webview: Webview<R>, pending: State<'_, PendingCwd>) -> Result<Option<String>, String> {
-  require_label(webview.label(), LABEL)?;
-  Ok(pending.take())
 }
 
 #[tauri::command]
@@ -261,6 +225,14 @@ mod tests {
         }
       }
     }
+  }
+
+  #[test]
+  fn terminal_show_takes_no_cwd() {
+    let src = include_str!("terminal.rs");
+    let sig = src.split("pub fn terminal_show").nth(1).unwrap().split(") ->").next().unwrap();
+    assert!(!sig.contains("cwd"), "{sig}");
+    assert!(!src.contains(concat!("shell_take", "_pending_cwd")));
   }
 
   #[test]

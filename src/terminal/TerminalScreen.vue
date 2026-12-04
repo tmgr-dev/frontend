@@ -207,7 +207,6 @@
 
 <script lang="ts">
 	import { desktopPlatform, isMacLike } from '@/utils/desktop';
-	import { listen } from '@tauri-apps/api/event';
 	import {
 		computed,
 		defineComponent,
@@ -217,13 +216,7 @@
 		ref,
 		watch,
 	} from 'vue';
-	import {
-		shellCaps,
-		shellCreate,
-		shellKill,
-		shellList,
-		shellTakePendingCwd,
-	} from './api';
+	import { shellCaps, shellCreate, shellKill, shellList } from './api';
 	import {
 		clearSession,
 		closeLeaf,
@@ -288,7 +281,6 @@
 			let restored = false;
 			let flashTimer: ReturnType<typeof setTimeout> | null = null;
 			let pollTimer: ReturnType<typeof setInterval> | null = null;
-			let unlisten: (() => void) | null = null;
 			let disposed = false;
 
 			const tabs = computed(() => tabState.value.tabs);
@@ -543,28 +535,22 @@
 			onMounted(async () => {
 				document.addEventListener('visibilitychange', poll);
 				document.addEventListener('keydown', onKey, true);
-				unlisten = await listen<{ cwd?: string }>(
-					'terminal:new-shell',
-					(event) => openDialog({ cwd: event.payload?.cwd || '~' }),
-				).catch(() => null);
-				if (disposed) unlisten?.();
 				try {
 					caps.value = await shellCaps();
 				} catch (error) {
 					capsError.value = String(error);
 					return;
 				}
-				if (!caps.value.shell) return;
+				if (disposed || !caps.value.shell) return;
 				try {
 					sessions.value = await shellList();
 					tabState.value = loadTabs(sessions.value.map((s) => s.id));
 				} catch (error) {
 					say(String(error));
 				}
+				if (disposed) return;
 				restored = true;
 				pollTimer = setInterval(poll, POLL_MS);
-				const pendingCwd = await shellTakePendingCwd().catch(() => null);
-				if (pendingCwd && !disposed) openDialog({ cwd: pendingCwd });
 			});
 
 			watch(
@@ -581,7 +567,6 @@
 				document.removeEventListener('keydown', onKey, true);
 				if (pollTimer) clearInterval(pollTimer);
 				if (flashTimer) clearTimeout(flashTimer);
-				unlisten?.();
 			});
 
 			return {

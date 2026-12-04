@@ -1,6 +1,6 @@
 use serde::Serialize;
 use serde_json::Value;
-use tmgr_ipc::api::{caps, method, limits, AuthorKind, AutopilotCommand, AutopilotControlParams, AutopilotControlled, AutopilotStatus, ClientMsg, CwdPin, LoginCheck, LoginCheckParams, Request, RunCreateReq, SessionInfo, SessionKind, State, TeamLink, TeamRole};
+use tmgr_ipc::api::{caps, method, limits, AuthorKind, AutopilotCommand, AutopilotControlParams, AutopilotControlled, AutopilotStatus, ClientMsg, CwdPin, LoginCheck, LoginCheckParams, Request, RunCreateReq, SessionInfo, State, TeamLink, TeamRole};
 
 pub use tmgr_ipc::api::StateKind;
 
@@ -109,7 +109,7 @@ pub fn valid_profile(p: &str) -> bool {
 }
 
 pub fn session_from_info(w: SessionInfo) -> Option<RunnerSession> {
-  if !valid_session_id(&w.id) || w.kind == Some(SessionKind::Shell) {
+  if !valid_session_id(&w.id) || w.kind.is_some() {
     return None;
   }
   Some(RunnerSession {
@@ -143,8 +143,8 @@ pub fn find_session(conn: &mut Conn, id: &str) -> Result<Option<Value>, ConnErro
   Ok(v.as_array().and_then(|a| a.iter().find(|s| s["id"] == id).cloned()))
 }
 
-pub fn is_shell_value(v: &Value) -> bool {
-  v["kind"] == "shell"
+pub fn has_kind(v: &Value) -> bool {
+  !v["kind"].is_null()
 }
 
 pub fn list_infos(conn: &mut Conn) -> Result<Vec<SessionInfo>, ConnError> {
@@ -328,7 +328,7 @@ pub fn kill_session_with_reason(conn: &mut Conn, id: &str, reason: &str) -> Resu
 pub fn session_infos(conn: &mut Conn) -> Result<Vec<SessionInfo>, ConnError> {
   let v = conn.call(method::SESSIONS_LIST, Value::Null)?;
   let all: Vec<SessionInfo> = serde_json::from_value(v).map_err(|_| ConnError::Failed("unexpected reply from runner".to_owned()))?;
-  Ok(all.into_iter().filter(|s| s.kind != Some(SessionKind::Shell)).collect())
+  Ok(all.into_iter().filter(|s| s.kind.is_none()).collect())
 }
 
 pub fn login_problem(conn: &mut Conn, profile: &str) -> Result<Option<String>, ConnError> {

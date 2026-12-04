@@ -22,7 +22,6 @@
 		"allow-shell-ack",
 		"allow-shell-detach",
 		"allow-shell-kill",
-		"allow-shell-open-link",
-		"allow-shell-take-pending-cwd"
+		"allow-shell-open-link"
 	]
 }
