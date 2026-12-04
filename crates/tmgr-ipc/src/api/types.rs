@@ -395,6 +395,148 @@ pub struct SessionInfo {
     pub managed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub manager: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SessionKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_status: Option<Vec<ProgramRecord>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<ShellState>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionKind {
+    Shell,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgramState {
+    Idle,
+    Working,
+    Done,
+    Blocked,
+    Error,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockKind {
+    Permission,
+    Question,
+    Auth,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One OSC 7501 program status record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub state: ProgramState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<BlockKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub msg: Option<String>,
+    pub updated_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellCommand {
+    pub command: String,
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
+    pub started_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellState {
+    pub integration: bool,
+    pub at_prompt: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_line: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<ShellCommand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<ShellCommand>,
+}
+
+/// Params of `shell.create`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellCreateParams {
+    pub cwd: std::path::PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub cols: u16,
+    pub rows: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+}
+
+/// Push `program_status`: the full record set of one session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramStatusPush {
+    pub session: String,
+    pub records: Vec<ProgramRecord>,
+}
+
+/// Push `shell_state`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellStatePush {
+    pub session: String,
+    #[serde(flatten)]
+    pub state: ShellState,
+}
+
+/// Params of `shell.history`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellHistoryParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellHistoryEntry {
+    pub command: String,
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
+    pub started_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    pub session: String,
+}
+
+/// Params of `shell.revoke`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellRevokeParams {
+    pub link: String,
 }
 
 /// The agent printed its usage-limit message and the message stayed on screen.
@@ -643,4 +785,160 @@ pub struct PermissionAnswer {
     pub choice: PermissionChoice,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirmed: bool,
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn rt<T: Serialize + for<'a> Deserialize<'a> + PartialEq + std::fmt::Debug>(v: T) {
+        let j = serde_json::to_string(&v).unwrap();
+        assert_eq!(serde_json::from_str::<T>(&j).unwrap(), v);
+    }
+
+    fn record() -> ProgramRecord {
+        ProgramRecord {
+            id: Some("build/x".into()),
+            state: ProgramState::Blocked,
+            kind: Some(BlockKind::Auth),
+            progress: Some(40),
+            app: Some("npm".into()),
+            title: Some("t".into()),
+            msg: Some("m".into()),
+            updated_ms: 7,
+        }
+    }
+
+    fn cmd() -> ShellCommand {
+        ShellCommand {
+            command: "ls".into(),
+            cwd: "/a".into(),
+            exit: Some(0),
+            started_ms: 1,
+            duration_ms: Some(2),
+        }
+    }
+
+    fn state() -> ShellState {
+        ShellState {
+            integration: true,
+            at_prompt: false,
+            cwd: Some("/a".into()),
+            input_line: Some("ls".into()),
+            running: Some(cmd()),
+            last: Some(cmd()),
+        }
+    }
+
+    #[test]
+    fn new_types_round_trip() {
+        rt(record());
+        rt(cmd());
+        rt(state());
+        rt(ShellCreateParams {
+            cwd: "/tmp".into(),
+            command: Some("ls".into()),
+            name: Some("w".into()),
+            cols: 80,
+            rows: 24,
+            origin: Some(Origin {
+                link: "l".into(),
+                generation: 2,
+            }),
+        });
+        rt(ProgramStatusPush {
+            session: "s_1".into(),
+            records: vec![record()],
+        });
+        rt(ShellStatePush {
+            session: "s_1".into(),
+            state: state(),
+        });
+        rt(ShellHistoryParams {
+            session: Some("s".into()),
+            cwd: Some("/".into()),
+            prefix: Some("g".into()),
+            limit: Some(5),
+            before_ms: Some(9),
+        });
+        rt(ShellHistoryEntry {
+            command: "ls".into(),
+            cwd: "/".into(),
+            exit: Some(1),
+            started_ms: 1,
+            duration_ms: None,
+            session: "s".into(),
+        });
+        rt(ShellRevokeParams { link: "l".into() });
+    }
+
+    #[test]
+    fn shell_state_push_is_flat() {
+        let v = serde_json::to_value(ShellStatePush {
+            session: "s_1".into(),
+            state: state(),
+        })
+        .unwrap();
+        assert_eq!(v["session"], "s_1");
+        assert_eq!(v["at_prompt"], false);
+        assert!(v.get("state").is_none());
+    }
+
+    #[test]
+    fn create_params_optionals_default() {
+        let p: ShellCreateParams =
+            serde_json::from_value(json!({"cwd": "/tmp", "cols": 80, "rows": 24, "extra": 1}))
+                .unwrap();
+        assert_eq!((p.command, p.name, p.origin), (None, None, None));
+    }
+
+    #[test]
+    fn unknown_enum_values_are_tolerated() {
+        assert_eq!(
+            serde_json::from_value::<SessionKind>(json!("future")).unwrap(),
+            SessionKind::Unknown
+        );
+        assert_eq!(
+            serde_json::from_value::<ProgramState>(json!("clear")).unwrap(),
+            ProgramState::Unknown
+        );
+        assert_eq!(
+            serde_json::from_value::<BlockKind>(json!("x")).unwrap(),
+            BlockKind::Unknown
+        );
+        assert_eq!(
+            serde_json::to_value(SessionKind::Shell).unwrap(),
+            json!("shell")
+        );
+    }
+
+    fn base_info() -> Value {
+        json!({"id":"s_1","name":"n","argv":["/bin/sh"],"cwd":"/","profile":null,
+            "state":{"kind":"working","since_ms":1,"detail":null,"exit_code":null},"created_ms":1,"cols":80,"rows":24,"shim_pid":1,"child_pid":2})
+    }
+
+    #[test]
+    fn old_session_info_parses_and_new_fields_stay_absent() {
+        let Ok(info) = serde_json::from_value::<SessionInfo>(base_info()) else {
+            panic!("old SessionInfo no longer parses");
+        };
+        assert!(info.kind.is_none() && info.program_status.is_none() && info.shell.is_none());
+        let out = serde_json::to_value(&info).unwrap();
+        for k in ["kind", "program_status", "shell"] {
+            assert!(out.get(k).is_none(), "{k}");
+        }
+    }
+
+    #[test]
+    fn session_info_carries_shell_fields() {
+        let mut j = base_info();
+        j["kind"] = json!("shell");
+        j["program_status"] = json!([{"state":"working","updated_ms":3}]);
+        j["shell"] = json!({"integration":false,"at_prompt":true});
+        let info: SessionInfo = serde_json::from_value(j).unwrap();
+        assert_eq!(info.kind, Some(SessionKind::Shell));
+        assert_eq!(info.program_status.unwrap()[0].state, ProgramState::Working);
+        assert!(info.shell.unwrap().at_prompt);
+    }
 }

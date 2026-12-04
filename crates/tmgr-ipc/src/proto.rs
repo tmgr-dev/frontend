@@ -1,4 +1,4 @@
-use crate::api::{ErrorCode, EventMsg, ScreenPush};
+use crate::api::{ErrorCode, EventMsg, ProgramStatusPush, ScreenPush, ShellStatePush};
 use crate::chat::{ChatActivity, ChatPush};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -144,6 +144,8 @@ pub enum ServerMsg {
     Event(Value),
     Chat(Value),
     ChatActivity(Value),
+    ProgramStatus(ProgramStatusPush),
+    ShellState(ShellStatePush),
     Closed {
         reason: String,
     },
@@ -484,5 +486,22 @@ mod tests {
         let e = ServerMsg::Event(json!({"session": "s_abcdefghij", "state": "working"}));
         let back: ServerMsg = serde_json::from_value(serde_json::to_value(&e).unwrap()).unwrap();
         assert_eq!(back, e);
+    }
+
+    #[test]
+    fn program_status_and_shell_state_pushes_decode_and_unknown_stays_unknown() {
+        let m: ServerMsg = serde_json::from_value(json!({"type":"program_status","session":"s_1",
+            "records":[{"state":"working","updated_ms":1}]}))
+        .unwrap();
+        assert!(matches!(&m, ServerMsg::ProgramStatus(p) if p.records.len() == 1));
+        let m: ServerMsg = serde_json::from_value(json!({"type":"shell_state","session":"s_1",
+            "integration":true,"at_prompt":true,"cwd":"/a"}))
+        .unwrap();
+        assert!(matches!(&m, ServerMsg::ShellState(p) if p.session == "s_1" && p.state.at_prompt));
+        let wire = serde_json::to_value(&m).unwrap();
+        assert_eq!(wire["type"], "shell_state");
+        assert_eq!(wire["cwd"], "/a");
+        let u: ServerMsg = serde_json::from_value(json!({"type":"from_the_future","x":1})).unwrap();
+        assert_eq!(u, ServerMsg::Unknown);
     }
 }

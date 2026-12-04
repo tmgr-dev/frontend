@@ -82,6 +82,9 @@ impl Fake {
 
 fn info(id: &str, req: &RunCreateReq) -> SessionInfo {
     SessionInfo {
+        kind: None,
+        program_status: None,
+        shell: None,
         manager: false,
         team: None,
         agent_session_id: None,
@@ -1990,6 +1993,9 @@ fn a_slow_handshake_and_a_slow_list_still_answer_inside_the_deadline() {
 
 fn local(id: &str, edit: impl FnOnce(&mut SessionInfo)) -> SessionInfo {
     let mut s = SessionInfo {
+        kind: None,
+        program_status: None,
+        shell: None,
         manager: false,
         team: None,
         agent_session_id: None,

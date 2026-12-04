@@ -89,8 +89,10 @@ pub mod caps {
     pub const SPAWN_DECIDE_V1: &str = "spawn_decide.v1";
     pub const MANAGER_REMOTE_POLICY_V1: &str = "manager.remote_policy.v1";
     pub const FOLDERS_V1: &str = "folders.v1";
+    pub const SHELL_V1: &str = "shell.v1";
+    pub const PROGRAM_STATUS_V1: &str = "program_status.v1";
 
-    pub const ALL: [&str; 54] = [
+    pub const ALL: [&str; 56] = [
         SESSIONS_V1,
         ATTACH_V1,
         RUNS_CREATE_V1,
@@ -145,6 +147,8 @@ pub mod caps {
         SWITCH_MODEL_V1,
         CHAT_ARTIFACTS_V1,
         FOLDERS_V1,
+        SHELL_V1,
+        PROGRAM_STATUS_V1,
     ];
 }
 
@@ -211,6 +215,10 @@ pub mod method {
     pub const FOLDERS_UNPIN: &str = "folders.unpin";
     pub const FOLDERS_MKDIR: &str = "folders.mkdir";
     pub const FOLDERS_CREATE_WORKTREE: &str = "folders.create_worktree";
+    pub const SHELL_CREATE: &str = "shell.create";
+    pub const SHELL_HISTORY: &str = "shell.history";
+    pub const SHELL_HISTORY_CLEAR: &str = "shell.history.clear";
+    pub const SHELL_REVOKE: &str = "shell.revoke";
 }
 
 pub mod limits {
@@ -223,6 +231,8 @@ pub mod limits {
     pub const MAX_TEXT_LINES: u32 = 10_000;
     pub const MAX_AUTOPILOT_LOG: u32 = 1_000;
     pub const MAX_KILL_REASON: usize = 200;
+    pub const MAX_SHELLS: usize = 32;
+    pub const MAX_SHELL_COMMAND: usize = 4096;
 }
 
 /// The only `Hello.client` value allowed to call `sessions.create`.
@@ -233,3 +243,17 @@ pub const CLIENT_WORKER: &str = "worker";
 
 /// The `Hello.client` value of the desktop app; with `cli` it may use the `autopilot.*` status, control and log methods.
 pub const CLIENT_DESKTOP: &str = "desktop";
+
+#[cfg(test)]
+mod caps_tests {
+    use super::caps::*;
+
+    #[test]
+    fn all_has_shell_caps_and_no_duplicates() {
+        assert!(ALL.contains(&SHELL_V1) && ALL.contains(&PROGRAM_STATUS_V1));
+        let mut v = ALL.to_vec();
+        v.sort_unstable();
+        v.dedup();
+        assert_eq!(v.len(), ALL.len());
+    }
+}

@@ -137,6 +137,9 @@ fn origin() -> Origin {
 
 fn session_info() -> SessionInfo {
     SessionInfo {
+        kind: None,
+        program_status: None,
+        shell: None,
         manager: false,
         team: None,
         agent_session_id: None,
@@ -644,6 +647,9 @@ fn method_params_and_results() {
     golden(
         "session_info_notask",
         &SessionInfo {
+            kind: None,
+            program_status: None,
+            shell: None,
             manager: false,
             team: None,
             agent_session_id: None,
@@ -1027,7 +1033,9 @@ fn constants_are_pinned() {
             "chat.blob.v1",
             "switch.model.v1",
             "chat.artifacts.v1",
-            "folders.v1"
+            "folders.v1",
+            "shell.v1",
+            "program_status.v1"
         ]
     );
     let methods = [
@@ -1164,7 +1172,7 @@ fn unknown_fields_are_ignored_everywhere() {
     let Handshake::Welcome(w) = serde_json::from_value(welcome).unwrap() else {
         panic!("welcome expected");
     };
-    assert_eq!(w.caps.len(), 54);
+    assert_eq!(w.caps.len(), 56);
 
     let mut push = fixture("screen_push_diff");
     push["future"] = json!(1);
@@ -1703,6 +1711,9 @@ fn full_req() -> RunCreateReq {
 
 fn full_info() -> SessionInfo {
     SessionInfo {
+        kind: None,
+        program_status: None,
+        shell: None,
         manager: false,
         team: None,
         agent_session_id: None,

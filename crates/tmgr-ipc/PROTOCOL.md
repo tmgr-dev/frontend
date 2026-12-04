@@ -205,6 +205,10 @@ missing params) and `internal`.
 | `layout.set` | `{layout}` (any JSON, at most 64 KiB serialized) | `null` | | any |
 | `attach.open` | `AttachParams` | `null`, then pushes start | `not_found` | any |
 | `attach.set` | `AttachParams` | `null` | `not_found` | any |
+| `shell.create` | `ShellCreateParams` `{cwd, command?, name?, cols, rows, origin?}` | `SessionInfo` with `kind: "shell"` | `invalid_params`, `forbidden`, `limit`, `internal` | `cli`, `desktop` |
+| `shell.history` | `ShellHistoryParams` `{session?, cwd?, prefix?, limit?, before_ms?}` | array of `ShellHistoryEntry` | `invalid_params` | `cli`, `desktop` |
+| `shell.history.clear` | none | `null` | | `cli`, `desktop` |
+| `shell.revoke` | `{link}` | `null` | `invalid_params`, `forbidden` | `cli`, `desktop` |
 
 `CreateReq`: `{argv:[str], cwd, name?, profile?, cols=80, rows=24, env_pass?:[str], task?}`.
 argv has 1 to 64 entries, each at most 4096 bytes; argv[0] is an absolute path.
@@ -222,6 +226,8 @@ clamped to 1..500 and 1..200.
 
 `SessionInfo`: `{id, name, argv, cwd, profile: str|null, state, created_ms,
 cols, rows, shim_pid, child_pid, task?, bundle_sha256?, origin?, resumed_from?, human_s?, no_sandbox?, permission_cards?, team?, agent_session_id?}`. `task`, `bundle_sha256`, `origin`, `resumed_from`, `human_s`, `no_sandbox`, `permission_cards`, `team` and `agent_session_id` are absent when not set. `agent_session_id` (cap `external_resume.v1`) is the id of the agent conversation an external resume continues. `team` (cap `team.workers.v1`) is the label the run was created with. `no_sandbox` (cap `no_sandbox.v1`) is `true` for a run started with `no_sandbox`; absent otherwise, and a client treats absent as sandboxed. `human_s` (cap `human_time.v1`, `sessions.list` only) is the human seconds counted for the session, closed chunks plus the open one; absent when 0. `resumed_from` is the id of the exited session this one replaced through `sessions.resume`; a client that tracks sessions by id maps the old id to this one.
+
+Shell sessions (caps `shell.v1`, `program_status.v1`; contract: `2026-12-04-shell-session-protocol.md`): `SessionInfo` also carries optional `kind` (`"shell"`; absent for agent and raw sessions, unknown values decode to `Unknown`), `program_status` (array of `ProgramRecord` `{id?, state: idle|working|done|blocked|error, kind?: permission|question|auth, progress?, app?, title?, msg?, updated_ms}`) and `shell` (`ShellState` `{integration, at_prompt, cwd?, input_line?, running?, last?}`). Two session-scoped pushes reach only connections that watch the session: `{"type":"program_status","session","records":[ProgramRecord]}` and `{"type":"shell_state","session", ...ShellState}`. Old clients decode both as `ServerMsg::Unknown`. Limits: `MAX_SHELLS` 32 shells per runner, `MAX_SHELL_COMMAND` 4096 bytes.
 
 `TaskRef`: `{workspace_id: i64, task_id: i64}`. Local workspaces have negative
 ids. The runner treats it as opaque, stores it in the session's `meta.json` (it

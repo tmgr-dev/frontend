@@ -262,6 +262,9 @@ mod tests {
 
     fn old(mode: Option<&str>, no_sandbox: bool) -> SessionInfo {
         SessionInfo {
+            kind: None,
+            program_status: None,
+            shell: None,
             id: "old1".into(),
             name: "n".into(),
             argv: vec![],

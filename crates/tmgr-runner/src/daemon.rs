@@ -929,6 +929,9 @@ impl Session {
         let i = lock(&self.inner);
         let m = &i.meta;
         SessionInfo {
+            kind: None,
+            program_status: None,
+            shell: None,
             manager: m.manager,
             team: m.team.clone(),
             agent_session_id: m.agent_session_id.clone(),

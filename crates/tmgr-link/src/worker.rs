@@ -1346,6 +1346,9 @@ mod tests {
 
     fn session(id: &str, link: &str, generation: u64) -> SessionInfo {
         SessionInfo {
+            kind: None,
+            program_status: None,
+            shell: None,
             manager: false,
             team: None,
             agent_session_id: None,

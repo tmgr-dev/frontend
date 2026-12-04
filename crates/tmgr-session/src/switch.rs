@@ -532,6 +532,9 @@ mod tests {
 
     fn info(id: &str, profile: &str) -> SessionInfo {
         SessionInfo {
+            kind: None,
+            program_status: None,
+            shell: None,
             manager: false,
             id: id.into(),
             name: "n".into(),
