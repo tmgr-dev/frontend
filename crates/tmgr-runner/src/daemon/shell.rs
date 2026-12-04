@@ -307,11 +307,7 @@ impl Runner {
         let q: ShellCreateParams = params(p)?;
         let origin = match (conn.client.as_str(), &q.origin) {
             (CLIENT_CLI | CLIENT_DESKTOP, None) => None,
-            (CLIENT_WORKER, Some(o)) => {
-                let _fence = trust::fence_shared().map_err(|e| api(ErrorCode::Busy, e))?;
-                self.check_shell_origin(o)?;
-                Some(o.clone())
-            }
+            (CLIENT_WORKER, Some(o)) => Some(o.clone()),
             _ => {
                 return Err(api(
                     ErrorCode::Forbidden,
@@ -353,6 +349,14 @@ impl Runner {
             }
         });
         let _g = lock(&self.create_lock);
+        let _fence = match &origin {
+            Some(o) => {
+                let f = trust::fence_shared().map_err(|e| api(ErrorCode::Busy, e))?;
+                self.check_shell_origin(o)?;
+                Some(f)
+            }
+            None => None,
+        };
         let live = lock(&self.sessions)
             .values()
             .filter(|s| s.is_shell() && !s.is_exited())
