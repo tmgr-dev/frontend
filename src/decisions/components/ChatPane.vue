@@ -356,7 +356,13 @@
 				(this.$refs.input as HTMLTextAreaElement | undefined)?.focus();
 			},
 			onKey(event: KeyboardEvent) {
-				if (event.key === 'Escape') return;
+				if (event.key === 'Escape') {
+					if (this.replyTo) {
+						event.stopPropagation();
+						this.cancelReply();
+					}
+					return;
+				}
 				if (isSubmitKey(event) && this.text.trim()) {
 					event.preventDefault();
 					this.replySent = this.replyTo !== null;
