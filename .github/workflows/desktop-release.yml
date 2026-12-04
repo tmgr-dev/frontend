@@ -250,7 +250,8 @@ jobs:
         if: startsWith(matrix.name, 'linux')
         run: |
           DEB=$(ls "$PWD"/src-tauri/target/release/bundle/deb/*.deb | head -n 1)
-          dpkg -c "$DEB" | grep -E ' \./usr/bin/tmgr-cli$'
+          dpkg -c "$DEB" | grep -E 'usr/(bin|lib)/' || true
+          dpkg -c "$DEB" | awk '{print $NF}' | grep -Eq '^\.?/?usr/bin/tmgr-cli$'
 
       - name: stage bundles
         run: |
