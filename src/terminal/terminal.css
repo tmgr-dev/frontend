@@ -1,32 +1,17 @@
 :root {
-	--tm-bg: var(--bg-app, #f8fafc);
-	--tm-raised: var(--bg-surface, #ffffff);
-	--tm-sunken: var(--bg-sunken, #f1f5f9);
-	--tm-hover: rgba(15, 23, 42, 0.06);
-	--tm-active: rgba(15, 23, 42, 0.1);
-	--tm-ink: var(--text-primary, #0f172a);
-	--tm-muted: var(--text-secondary, #475569);
-	--tm-line: var(--border-subtle, #e2e8f0);
-	--tm-blue: var(--accent, #2563eb);
-	--tm-green: #16a34a;
-	--tm-amber: #d97706;
-	--tm-red: #dc2626;
-	--tm-grey: #94a3b8;
-}
-
-html.dark {
-	--tm-bg: #0b1019;
-	--tm-raised: #111827;
-	--tm-sunken: #0f172a;
-	--tm-hover: rgba(255, 255, 255, 0.07);
-	--tm-active: rgba(255, 255, 255, 0.12);
-	--tm-ink: #f1f5f9;
-	--tm-muted: #94a3b8;
-	--tm-line: #243044;
-	--tm-blue: #60a5fa;
-	--tm-green: #4ade80;
-	--tm-amber: #fbbf24;
-	--tm-red: #f87171;
+	--tm-bg: var(--bg);
+	--tm-raised: var(--bg-raised);
+	--tm-sunken: var(--bg-sunken);
+	--tm-hover: var(--bg-hover);
+	--tm-active: var(--bg-active);
+	--tm-ink: var(--fg);
+	--tm-muted: var(--fg-muted);
+	--tm-line: var(--line-color);
+	--tm-blue: var(--brand-color);
+	--tm-green: var(--s-done);
+	--tm-amber: var(--s-progress);
+	--tm-red: var(--s-fix);
+	--tm-grey: var(--fg-faint);
 }
 
 * {
@@ -40,11 +25,7 @@ body,
 	margin: 0;
 	background: var(--tm-bg);
 	color: var(--tm-ink);
-	font:
-		13px/1.4 'Exo 2',
-		-apple-system,
-		BlinkMacSystemFont,
-		sans-serif;
+	font: 13px/1.4 var(--font-sans);
 }
 
 button,
@@ -68,7 +49,7 @@ select {
 	flex: none;
 	padding: 0 16px 0 80px;
 	border-bottom: 1px solid var(--tm-line);
-	background: var(--tm-raised);
+	background: var(--tm-bg);
 	user-select: none;
 }
 
@@ -213,7 +194,7 @@ select {
 	overflow: auto;
 	padding: 8px;
 	border-right: 1px solid var(--tm-line);
-	background: var(--tm-raised);
+	background: var(--tm-sunken);
 }
 
 .mh {

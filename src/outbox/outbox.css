@@ -1,45 +1,23 @@
 :root {
-	--ob-bg: var(--bg-app, #f8fafc);
-	--ob-raised: var(--bg-surface, #ffffff);
-	--ob-sunken: var(--bg-sunken, #f1f5f9);
-	--ob-hover: var(--bg-hover, rgba(15, 23, 42, 0.05));
-	--ob-active: var(--bg-active, rgba(15, 23, 42, 0.08));
-	--ob-ink: var(--text-primary, #0f172a);
-	--ob-muted: var(--text-secondary, #475569);
-	--ob-subtle: var(--text-muted, #64748b);
-	--ob-line: var(--border-subtle, #e2e8f0);
-	--ob-line-strong: var(--border-strong, #cbd5e1);
-	--ob-brand: var(--accent, #2563eb);
-	--ob-brand-soft: rgba(37, 99, 235, 0.12);
-	--ob-brand-fg: #1d4ed8;
-	--ob-done-bg: rgba(16, 185, 129, 0.14);
-	--ob-done-fg: #047857;
-	--ob-urgent-bg: rgba(239, 68, 68, 0.14);
-	--ob-urgent-fg: #b91c1c;
-	--ob-promise-bg: rgba(245, 158, 11, 0.16);
-	--ob-promise-fg: #b45309;
-}
-
-html.dark {
-	--ob-bg: #0b1019;
-	--ob-raised: #111827;
-	--ob-sunken: #0f172a;
-	--ob-hover: rgba(255, 255, 255, 0.06);
-	--ob-active: rgba(255, 255, 255, 0.1);
-	--ob-ink: #f1f5f9;
-	--ob-muted: #cbd5e1;
-	--ob-subtle: #94a3b8;
-	--ob-line: rgba(148, 163, 184, 0.16);
-	--ob-line-strong: rgba(148, 163, 184, 0.28);
-	--ob-brand: #3b82f6;
-	--ob-brand-soft: rgba(59, 130, 246, 0.18);
-	--ob-brand-fg: #93c5fd;
-	--ob-done-bg: rgba(16, 185, 129, 0.18);
-	--ob-done-fg: #6ee7b7;
-	--ob-urgent-bg: rgba(239, 68, 68, 0.18);
-	--ob-urgent-fg: #fca5a5;
-	--ob-promise-bg: rgba(245, 158, 11, 0.18);
-	--ob-promise-fg: #fcd34d;
+	--ob-bg: var(--bg);
+	--ob-raised: var(--bg-raised);
+	--ob-sunken: var(--bg-sunken);
+	--ob-hover: var(--bg-hover);
+	--ob-active: var(--bg-active);
+	--ob-ink: var(--fg);
+	--ob-muted: var(--fg-muted);
+	--ob-subtle: var(--fg-subtle);
+	--ob-line: var(--line-color);
+	--ob-line-strong: var(--line-strong-color);
+	--ob-brand: var(--brand-color);
+	--ob-brand-soft: var(--brand-bg-color);
+	--ob-brand-fg: var(--brand-fg-color);
+	--ob-done-bg: var(--s-done-bg);
+	--ob-done-fg: var(--s-done-fg);
+	--ob-urgent-bg: var(--s-fix-bg);
+	--ob-urgent-fg: var(--s-fix-fg);
+	--ob-promise-bg: var(--s-progress-bg);
+	--ob-promise-fg: var(--s-progress-fg);
 }
 
 * {
@@ -53,11 +31,7 @@ body,
 	height: 100%;
 	background: var(--ob-bg);
 	color: var(--ob-ink);
-	font-family:
-		'Exo 2',
-		-apple-system,
-		BlinkMacSystemFont,
-		sans-serif;
+	font-family: var(--font-sans);
 }
 
 .ob-shell {
@@ -73,7 +47,7 @@ body,
 	gap: 10px;
 	padding: 10px 16px 10px 80px;
 	border-bottom: 1px solid var(--ob-line);
-	background: var(--ob-raised);
+	background: var(--ob-bg);
 	flex: none;
 	user-select: none;
 }
