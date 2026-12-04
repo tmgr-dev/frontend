@@ -17,6 +17,7 @@ use tmgr_link::jump;
 use tmgr_link::leader::{self, Client, SshTarget};
 use tmgr_link::privileged;
 use tmgr_link::registry::{self, Terminated};
+use tmgr_link::runner::{BackendError, ShellRevoked};
 use tmgr_link::scope::Scope;
 use tmgr_link::sshd::{self, Verdict};
 use tmgr_link::store::{Follower, Paths, Store};
@@ -564,7 +565,12 @@ fn scope(ctx: &Ctx, paths: &Paths, a: &ScopeArgs) -> Result<Output> {
     }
     let bin = std::env::current_exe()?;
     follower::apply_scope(paths, &plan, &bin)?;
-    let closed = close_attached(paths, &plan.name, &plan.new).map_err(|mut e| {
+    let (shells, closed) = revoke_then_close(
+        a.deny_shell,
+        || revoke_shells(&plan.name),
+        || close_attached(paths, &plan.name, &plan.new),
+    );
+    let closed = closed.map_err(|mut e| {
         e.message = format!("the scope is saved, but {}", e.message);
         e
     })?;
@@ -583,14 +589,13 @@ fn scope(ctx: &Ctx, paths: &Paths, a: &ScopeArgs) -> Result<Output> {
                 .hint(unknown_workers_hint(paths, &plan.name)),
         );
     }
-    let shells_hupped = if a.deny_shell {
-        Some(revoke_shells(&plan.name).map_err(|mut e| {
+    let shells_hupped = shells
+        .transpose()
+        .map_err(|mut e| {
             e.message = format!("the scope is saved, but {}", e.message);
             e
-        })?)
-    } else {
-        None
-    };
+        })?
+        .map(|r| r.hupped);
     let kind = if plan.widening {
         "widened"
     } else if plan.old == plan.new {
@@ -673,25 +678,49 @@ fn full_access_warnings(old: &Scope, new: &Scope) -> Vec<String> {
     out
 }
 
-fn revoke_shells(name: &str) -> Result<u32> {
-    use tmgr_link::runner::{Backend, BackendError};
-    let mut runner = match tmgr_link::runner::RunnerClient::connect_default_as("cli") {
-        Ok(r) => r,
-        Err(BackendError::Unavailable(_)) => return Ok(0),
-        Err(e) => return Err(Error::internal(format!("cannot reach the runner: {e:?}"))),
-    };
-    match runner.shell_revoke(name) {
-        Ok(n) => Ok(n),
-        Err(BackendError::Unavailable(_)) => Ok(0),
-        Err(e) => Err(
-            Error::internal(format!("ending live shells of {name} failed: {e:?}"))
-                .hint(format!("tmgr link scope {name} --deny-shell")),
-        ),
+fn revoke_shells(name: &str) -> Result<ShellRevoked> {
+    use tmgr_link::runner::{Backend, RunnerClient};
+    let outcome = RunnerClient::connect_default_as("cli").and_then(|mut r| r.shell_revoke(name));
+    shells_verdict(name, outcome, tmgr_link::runner::runner_absent)
+}
+
+fn shells_verdict(
+    name: &str,
+    outcome: std::result::Result<ShellRevoked, BackendError>,
+    absent: impl FnOnce() -> bool,
+) -> Result<ShellRevoked> {
+    let hint = format!("tmgr link scope {name} --deny-shell");
+    match outcome {
+        Ok(r) if r.surviving.is_empty() => Ok(r),
+        Ok(r) => Err(Error::internal(format!(
+            "live shell(s) of {name} did not exit: {}",
+            r.surviving.join(", ")
+        ))
+        .hint(hint)),
+        Err(BackendError::Unavailable(_)) if absent() => Ok(ShellRevoked::default()),
+        Err(e) => Err(Error::internal(format!(
+            "could not confirm that live shells of {name} are closed: {e}"
+        ))
+        .hint(hint)),
     }
 }
 
+fn revoke_then_close<T>(
+    deny_shell: bool,
+    revoke: impl FnOnce() -> Result<ShellRevoked>,
+    close: impl FnOnce() -> Result<T>,
+) -> (Option<Result<ShellRevoked>>, Result<T>) {
+    let shells = deny_shell.then(revoke);
+    if let Some(Err(e)) = &shells {
+        eprintln!("warning: {}", e.message);
+    }
+    (shells, close())
+}
+
 fn revoke_shells_quietly(name: &str) {
-    let _ = revoke_shells(name);
+    if let Err(e) = revoke_shells(name) {
+        eprintln!("warning: {}", e.message);
+    }
 }
 
 fn close_attached(paths: &Paths, name: &str, new: &Scope) -> Result<Option<Terminated>> {
@@ -1139,6 +1168,57 @@ mod tests {
             a: ScopeArgs,
         }
         W::try_parse_from(std::iter::once("w").chain(args.iter().copied())).map(|w| w.a)
+    }
+
+    #[test]
+    fn shells_are_revoked_before_the_registry_cleanup_even_when_it_fails() {
+        let order = std::cell::RefCell::new(Vec::new());
+        let (shells, closed) = revoke_then_close(
+            true,
+            || {
+                order.borrow_mut().push("revoke");
+                Ok(ShellRevoked::default())
+            },
+            || {
+                order.borrow_mut().push("close");
+                Err::<(), _>(Error::internal("registry unreadable"))
+            },
+        );
+        assert_eq!(*order.borrow(), ["revoke", "close"]);
+        assert!(shells.unwrap().is_ok() && closed.is_err());
+        let (none, _) = revoke_then_close(false, || panic!("not asked"), || Ok(()));
+        assert!(none.is_none());
+    }
+
+    #[test]
+    fn a_runner_that_is_running_but_unreachable_is_not_a_silent_zero() {
+        let unreachable = || Err(BackendError::Unavailable("timed out".into()));
+        let ok = shells_verdict("laptop", unreachable(), || true).unwrap();
+        assert_eq!(ok, ShellRevoked::default());
+        let e = shells_verdict("laptop", unreachable(), || false).unwrap_err();
+        assert!(e.message.contains("could not confirm"));
+        let refused = Err(BackendError::Refused {
+            code: "forbidden".into(),
+            message: "no".into(),
+        });
+        assert!(shells_verdict("laptop", refused, || true).is_err());
+    }
+
+    #[test]
+    fn surviving_shells_fail_the_verdict_and_are_named() {
+        let r = ShellRevoked {
+            hupped: 2,
+            killed: 1,
+            surviving: vec!["s_abcdefghij".into()],
+        };
+        let e = shells_verdict("laptop", Ok(r), || true).unwrap_err();
+        assert!(e.message.contains("s_abcdefghij"));
+        let done = ShellRevoked {
+            hupped: 2,
+            killed: 2,
+            surviving: Vec::new(),
+        };
+        assert_eq!(shells_verdict("laptop", Ok(done.clone()), || true).unwrap(), done);
     }
 
     #[test]

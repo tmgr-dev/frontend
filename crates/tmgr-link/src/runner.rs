@@ -43,6 +43,26 @@ impl std::fmt::Display for BackendError {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShellRevoked {
+    pub hupped: u32,
+    pub killed: u32,
+    pub surviving: Vec<String>,
+}
+
+pub fn runner_absent() -> bool {
+    let Ok(dir) = dirs::runner_dir() else {
+        return false;
+    };
+    match endpoint::Endpoint::load_runner(&dir) {
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+        Ok(ep) => matches!(
+            endpoint::connect(&ep),
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused)
+        ),
+    }
+}
+
 fn unavailable(e: io::Error) -> BackendError {
     BackendError::Unavailable(tmgr_core::text::sanitize_line(&e.to_string()))
 }
@@ -110,8 +130,8 @@ pub trait Backend: Send {
     fn shell_supported(&self) -> bool {
         false
     }
-    fn shell_revoke(&mut self, _link: &str) -> Result<u32, BackendError> {
-        Ok(0)
+    fn shell_revoke(&mut self, _link: &str) -> Result<ShellRevoked, BackendError> {
+        Ok(ShellRevoked::default())
     }
     fn shell_create(&mut self, _req: &ShellCreateParams) -> Result<SessionInfo, BackendError> {
         Err(shell_unsupported())
@@ -316,6 +336,29 @@ fn call_on(
     }
 }
 
+fn shell_revoked(v: &Value) -> ShellRevoked {
+    let count = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_u64)
+            .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX))
+    };
+    ShellRevoked {
+        hupped: revoked_count(v),
+        killed: count("killed"),
+        surviving: v
+            .get("surviving")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|id| valid_session_id(id))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
 fn revoked_count(v: &Value) -> u32 {
     let n = v.as_u64().or_else(|| {
         ["hupped", "count"]
@@ -350,13 +393,13 @@ impl Backend for RunnerClient {
         self.shell
     }
 
-    fn shell_revoke(&mut self, link: &str) -> Result<u32, BackendError> {
+    fn shell_revoke(&mut self, link: &str) -> Result<ShellRevoked, BackendError> {
         if !self.shell {
-            return Ok(0);
+            return Ok(ShellRevoked::default());
         }
         let p = ShellRevokeParams { link: link.into() };
         let v = self.call(method::SHELL_REVOKE, params(&p)?)?;
-        Ok(revoked_count(&v))
+        Ok(shell_revoked(&v))
     }
 
     fn shell_create(&mut self, req: &ShellCreateParams) -> Result<SessionInfo, BackendError> {
@@ -686,6 +729,28 @@ mod tests {
     fn a_backend_without_shell_support_reports_none_and_revokes_nothing() {
         let mut b = Bare;
         assert!(!b.shell_supported());
-        assert_eq!(b.shell_revoke("laptop").unwrap(), 0);
+        assert_eq!(b.shell_revoke("laptop").unwrap(), ShellRevoked::default());
+    }
+
+    #[test]
+    fn the_shell_revoke_reply_carries_killed_and_surviving_and_old_runners_still_parse() {
+        let v = serde_json::json!({"hupped": 3, "killed": 1, "surviving": ["s_abcdefghij", "../x"]});
+        assert_eq!(
+            shell_revoked(&v),
+            ShellRevoked {
+                hupped: 3,
+                killed: 1,
+                surviving: vec!["s_abcdefghij".into()],
+            }
+        );
+        let old = serde_json::json!({"hupped": 2});
+        assert_eq!(
+            shell_revoked(&old),
+            ShellRevoked {
+                hupped: 2,
+                killed: 0,
+                surviving: Vec::new(),
+            }
+        );
     }
 }
