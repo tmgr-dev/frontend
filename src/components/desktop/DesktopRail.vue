@@ -49,10 +49,11 @@
 				</span>
 			</button>
 		</template>
+		<div ref="bottomEl" class="mt-auto flex flex-col gap-1" />
 		<button
 			type="button"
 			data-testid="desktop-rail-collapse"
-			class="mt-auto flex justify-center rounded-lg p-1.5 text-ink-muted transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden"
+			class="flex justify-center rounded-lg p-1.5 text-ink-muted transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden"
 			:title="collapseLabel"
 			:aria-label="collapseLabel"
 			@click="toggleCollapsed"
@@ -95,6 +96,7 @@
 		normalizeBadgeCount,
 		parseActiveScreen,
 		parsePoppedScreens,
+		parseScreenTitle,
 		RAIL_HOTKEY_LETTER,
 		RAIL_KEYS,
 		railKeyFromHotkey,
@@ -110,7 +112,10 @@
 		pendingDecisions,
 		pendingOutbox,
 		poppedScreens,
+		terminalTitle,
 	} from './rail/activeScreen';
+	import { railBottomEl, railCollapsed } from './rail/railHost';
+	import { showScreen } from './rail/screenCommands';
 
 	const ICONS = {
 		tasks: LayoutGrid,
@@ -119,15 +124,6 @@
 		decisions: ClipboardCheck,
 		outbox: Send,
 		terminal: SquareTerminal,
-	};
-
-	const openScreen = async (screen: RailKey) => {
-		try {
-			const { invoke } = await import('@tauri-apps/api/core');
-			await invoke('screen_show', { screen });
-		} catch (error) {
-			console.error(`Could not open ${screen}`, error);
-		}
 	};
 
 	const sendLayout = async (collapsed: boolean) => {
@@ -169,8 +165,10 @@
 			const router = useRouter();
 			const needsTitlebarInset = !hasNativeTitleBar();
 
-			const collapsed = ref(readRailCollapsed());
+			const collapsed = railCollapsed;
+			collapsed.value = readRailCollapsed();
 			const railEl = ref<HTMLElement | null>(null);
+			const bottomEl = ref<HTMLElement | null>(null);
 			const hints = ref(false);
 			const workspaceCode = computed<string | null>(
 				() => store.getters.currentWorkspace?.code ?? null,
@@ -206,11 +204,11 @@
 			const activate = (key: RailKey) => {
 				const path = railRoute(key, workspaceCode.value);
 				if (path) {
-					void openScreen(key).then(() => router.push(path));
+					void showScreen(key).then(() => router.push(path));
 					return;
 				}
 				if (key === 'tasks' || key === 'pages') return;
-				void openScreen(key);
+				void showScreen(key);
 			};
 
 			const setCollapsed = (value: boolean) => {
@@ -295,6 +293,7 @@
 
 			onMounted(() => {
 				if (!isDesktopApp()) return;
+				railBottomEl.value = bottomEl.value;
 				window.addEventListener('keydown', onKeydown, true);
 				window.addEventListener('keyup', onKeyup, true);
 				window.addEventListener('blur', onBlur);
@@ -326,6 +325,13 @@
 							}),
 						);
 						keep(
+							await listen<unknown>('screens://title', (e) => {
+								const parsed = parseScreenTitle(e.payload);
+								if (parsed?.screen === 'terminal')
+									terminalTitle.value = parsed.title;
+							}),
+						);
+						keep(
 							await listen<unknown>('screens://popped', (e) => {
 								poppedScreens.value = parsePoppedScreens(e.payload);
 							}),
@@ -341,6 +347,7 @@
 
 			onBeforeUnmount(() => {
 				disposed = true;
+				railBottomEl.value = null;
 				window.removeEventListener('keydown', onKeydown, true);
 				window.removeEventListener('keyup', onKeyup, true);
 				window.removeEventListener('blur', onBlur);
@@ -353,6 +360,7 @@
 			return {
 				RAIL_HOTKEY_LETTER,
 				railEl,
+				bottomEl,
 				collapsed,
 				collapseLabel,
 				hints,

@@ -1,8 +1,37 @@
 <template>
-	<SidebarMenuItem>
-		<DropdownMenu>
+	<component
+		:is="compact ? 'div' : SidebarMenuItem"
+		:class="compact && 'min-w-0'"
+	>
+		<DropdownMenu :open="open" @update:open="open = $event">
 			<DropdownMenuTrigger as-child>
+				<button
+					v-if="compact"
+					type="button"
+					data-testid="titlebar-workspace-switcher"
+					data-tour="nav.workspace-switcher"
+					:title="$t('nav.sidebar.switchWorkspace')"
+					:aria-label="$t('nav.sidebar.switchWorkspace')"
+					class="flex h-8 max-w-[11rem] min-w-0 items-center gap-1.5 rounded-md px-1.5 text-sm font-semibold text-ink transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden data-[state=open]:bg-surface-hover"
+				>
+					<span
+						class="flex size-5 shrink-0 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground"
+						:style="workspaceIconStyle(activeWorkspace?.color)"
+					>
+						<PackageOpen class="size-3" />
+					</span>
+					<span class="truncate">{{ activeWorkspace?.name }}</span>
+					<span
+						v-if="activeWorkspace?.is_local"
+						class="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-2xs font-semibold text-amber-600 uppercase dark:text-amber-400"
+						data-testid="local-workspace-badge"
+						data-tour="local.badge"
+						>{{ $t('nav.sidebar.local') }}</span
+					>
+					<ChevronsUpDown class="size-3.5 shrink-0 text-ink-subtle" />
+				</button>
 				<SidebarMenuButton
+					v-else
 					size="lg"
 					data-tour="nav.workspace-switcher"
 					class="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
@@ -55,7 +84,10 @@
 			</DropdownMenuTrigger>
 
 			<DropdownMenuContent
-				class="max-h-[30rem] w-(--radix-dropdown-menu-trigger-width) min-w-56 overflow-y-auto rounded-lg"
+				:class="[
+					'max-h-[30rem] min-w-56 overflow-y-auto rounded-lg',
+					compact ? 'w-64' : 'w-(--radix-dropdown-menu-trigger-width)',
+				]"
 				align="start"
 				side="bottom"
 				:side-offset="4"
@@ -188,7 +220,7 @@
 				</DropdownMenuItem>
 			</DropdownMenuContent>
 		</DropdownMenu>
-	</SidebarMenuItem>
+	</component>
 </template>
 
 <script lang="ts">
@@ -219,7 +251,8 @@
 		Plus,
 		UserPlus,
 	} from 'lucide-vue-next';
-	import { computed, defineComponent } from 'vue';
+	import { useDockedSuspend } from '@/components/desktop/rail/dockedSuspend';
+	import { computed, defineComponent, markRaw, ref } from 'vue';
 	import { useRouter } from 'vue-router';
 
 	export default defineComponent({
@@ -243,7 +276,12 @@
 			Plus,
 			UserPlus,
 		},
-		setup() {
+		props: {
+			compact: { type: Boolean, default: false },
+		},
+		setup(props) {
+			const open = ref(false);
+			if (props.compact) useDockedSuspend('workspace-menu', open);
 			const router = useRouter();
 			const switcher = injectWorkspaceSwitcher();
 			const { isDemo } = useDemoWorkspace();
@@ -269,6 +307,8 @@
 			};
 			return {
 				...switcher,
+				open,
+				SidebarMenuItem: markRaw(SidebarMenuItem),
 				isDemo,
 				isDesktop,
 				isLocalOnly,

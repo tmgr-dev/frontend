@@ -1,8 +1,25 @@
 <template>
-	<SidebarMenuItem>
-		<DropdownMenu>
+	<component :is="compact ? 'div' : SidebarMenuItem">
+		<DropdownMenu :open="open" @update:open="open = $event">
 			<DropdownMenuTrigger as-child>
+				<button
+					v-if="compact"
+					type="button"
+					data-testid="rail-user-menu"
+					data-tour="nav.user-menu"
+					:title="user?.name"
+					:aria-label="$t('nav.sidebar.profile')"
+					class="mx-auto flex size-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden data-[state=open]:bg-sidebar-accent"
+				>
+					<UserAvatar
+						:user-id="user?.id ?? 0"
+						:name="user?.name ?? ''"
+						:has-avatar="user?.has_avatar ?? false"
+						:size="32"
+					/>
+				</button>
 				<SidebarMenuButton
+					v-else
 					size="lg"
 					data-tour="nav.user-menu"
 					class="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
@@ -32,8 +49,11 @@
 			</DropdownMenuTrigger>
 
 			<DropdownMenuContent
-				class="w-(--radix-dropdown-menu-trigger-width) min-w-56 rounded-lg"
-				side="bottom"
+				:class="[
+					'min-w-56 rounded-lg',
+					compact ? 'w-60' : 'w-(--radix-dropdown-menu-trigger-width)',
+				]"
+				:side="compact ? 'right' : 'bottom'"
 				align="end"
 				:side-offset="4"
 			>
@@ -57,6 +77,18 @@
 				</DropdownMenuLabel>
 
 				<DropdownMenuSeparator />
+
+				<template v-if="compact && isLocalOnly">
+					<DropdownMenuItem
+						class="cursor-pointer"
+						data-testid="sidebar-create-account"
+						data-tour="nav.create-account"
+						@click="$router.push({ name: 'Register' })"
+					>
+						<UserPlus /> {{ $t('nav.sidebar.createAccount') }}
+					</DropdownMenuItem>
+					<DropdownMenuSeparator />
+				</template>
 
 				<DropdownMenuGroup>
 					<DropdownMenuItem
@@ -94,7 +126,7 @@
 				</template>
 			</DropdownMenuContent>
 		</DropdownMenu>
-	</SidebarMenuItem>
+	</component>
 </template>
 
 <script lang="ts">
@@ -112,6 +144,7 @@
 		DropdownMenuTrigger,
 	} from '@/components/ui/dropdown-menu';
 	import { SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar';
+	import { useDockedSuspend } from '@/components/desktop/rail/dockedSuspend';
 	import { injectWorkspaceSwitcher } from '@/composable/useWorkspaceSwitcher';
 	import store from '@/store';
 	import { useTours } from '@/tours/useTours';
@@ -121,8 +154,9 @@
 		LifeBuoy,
 		LogOut,
 		Settings2,
+		UserPlus,
 	} from 'lucide-vue-next';
-	import { computed, defineComponent } from 'vue';
+	import { computed, defineComponent, markRaw, ref } from 'vue';
 
 	export default defineComponent({
 		name: 'UserMenu',
@@ -144,8 +178,14 @@
 			SidebarMenuItem,
 			Settings2,
 			UserAvatar,
+			UserPlus,
 		},
-		setup() {
+		props: {
+			compact: { type: Boolean, default: false },
+		},
+		setup(props) {
+			const open = ref(false);
+			if (props.compact) useDockedSuspend('user-menu', open);
 			const { user, activeWorkspace } = injectWorkspaceSwitcher();
 			const { onboarding } = useTours();
 			const hubHidden = computed(() => onboarding.value?.hub_hidden === true);
@@ -165,7 +205,15 @@
 				}
 			}
 
-			return { user, activeWorkspace, hubHidden, isLocalOnly, logout };
+			return {
+				open,
+				SidebarMenuItem: markRaw(SidebarMenuItem),
+				user,
+				activeWorkspace,
+				hubHidden,
+				isLocalOnly,
+				logout,
+			};
 		},
 	});
 </script>

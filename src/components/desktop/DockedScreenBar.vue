@@ -40,6 +40,7 @@
 		activeScreen,
 		pendingDecisions,
 		pendingOutbox,
+		terminalTitle,
 	} from './rail/activeScreen';
 	import { dockedScreenTitle, TITLEBAR_HEIGHT } from './rail/railState';
 
@@ -56,6 +57,7 @@
 								decisions: pendingDecisions.value,
 								outbox: pendingOutbox.value,
 							},
+							terminalTitle.value,
 						)
 					: '',
 			);

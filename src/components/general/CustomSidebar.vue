@@ -75,6 +75,8 @@
 	} from 'vue';
 	import { useRoute } from 'vue-router';
 	import MainNavGroup from './nav/MainNavGroup.vue';
+	import RailBottom from '@/components/desktop/rail/RailBottom.vue';
+	import { railBottomEl } from '@/components/desktop/rail/railHost';
 	import ToolsNavList from './nav/ToolsNavList.vue';
 	import UserMenu from './nav/UserMenu.vue';
 	import WorkspaceMenu from './nav/WorkspaceMenu.vue';
@@ -292,6 +294,10 @@
 							<WindowControls />
 						</div>
 						<SidebarTrigger class="-ml-1" data-tour="nav.menu-button" />
+						<WorkspaceMenu v-if="isDesktop" compact />
+						<Teleport v-if="isDesktop && railBottomEl" :to="railBottomEl">
+							<RailBottom :show-chats="showChats" :chats-unread="chatsUnread" />
+						</Teleport>
 						<div v-if="isDesktop" class="flex items-center">
 							<button
 								type="button"
