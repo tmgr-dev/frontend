@@ -218,9 +218,10 @@ impl Runner {
     if let Some(shell) = known {
       return shell;
     }
-    if let Some(infos) = self.connect().ok().and_then(|(mut c, _)| api::list_infos(&mut c).ok()) {
-      self.note_kinds(&infos);
-    }
+    let Some(infos) = self.connect().ok().and_then(|(mut c, _)| api::list_infos(&mut c).ok()) else {
+      return true;
+    };
+    self.note_kinds(&infos);
     *lock(&self.0.kinds).entry(sid.to_owned()).or_insert(true)
   }
 
@@ -489,6 +490,29 @@ mod tests {
     wait_for(|| seen.lock().unwrap().iter().any(|s| s == NORMAL));
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(*seen.lock().unwrap(), [NORMAL]);
+  }
+
+  #[test]
+  fn a_failed_kind_lookup_hides_the_event_without_caching_the_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let n = calls.clone();
+    let servers: Servers = Arc::default();
+    let s = servers.clone();
+    let connector: Connector = Arc::new(move || {
+      if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+        return Err(crate::runner::conn::ConnError::Absent("down".to_owned()));
+      }
+      let (a, b) = UnixStream::pair().unwrap();
+      a.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+      let mut m = Mock::new("secret");
+      m.sessions = vec![session(NORMAL, json!({"kind": "working", "since_ms": 1, "detail": null}))];
+      s.lock().unwrap().push(mock::spawn(b, m));
+      Conn::handshake(a, "secret", "desktop")
+    });
+    let r = Runner::new(dir.path().join("runner.json"), connector);
+    assert!(r.is_shell_event(NORMAL));
+    assert!(!r.is_shell_event(NORMAL));
   }
 
   #[test]
