@@ -759,6 +759,12 @@ pub fn connect(cfg: &RunnerConfig) -> Result<Client> {
     Client::connect(&cfg.dir).map_err(rerr)
 }
 
+fn host_session() -> Option<&'static str> {
+    static HOST: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    HOST.get_or_init(|| std::env::var("TMGR_SHELL_SESSION").ok())
+        .as_deref()
+}
+
 pub fn bin() -> String {
     std::env::args_os()
         .next()

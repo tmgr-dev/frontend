@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.231
+
+- Attach (`TM-1241`): `tmgr attach` run inside a desktop Terminal tab no longer squashes the tab. Attach used to list the shell it was running in, show it in a pane and resize that shell to the pane, which shrank its own terminal in a loop until only the header and status line were left. Attach now leaves the shell it runs in out of the session list, and `tmgr attach` without an argument picks another session (naming the current shell is refused).
+
 ## 1.0.230
 
 - Decisions chat (`TM-1239`): the owner can reply to a specific message. `tmgr decisions` prints a `replying to: <quote>` line before the owner's message, and the event JSON carries `reply_to` and `reply_quote`. Phone chat answers sign `reply_to` when it is present; older phones keep working.

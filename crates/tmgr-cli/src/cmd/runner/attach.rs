@@ -386,8 +386,13 @@ fn git_branch_only(
 }
 
 fn rows(list: &[SessionInfo]) -> Vec<SessionRow> {
+    rows_outside(list, super::host_session())
+}
+
+fn rows_outside(list: &[SessionInfo], host: Option<&str>) -> Vec<SessionRow> {
     let now = now_ms();
     list.iter()
+        .filter(|s| host != Some(s.id.as_str()))
         .map(|s| SessionRow {
             id: s.id.clone(),
             name: if super::manager::is_unrestricted(s) {
@@ -6211,6 +6216,19 @@ mod tests {
         assert_eq!(session_kind(&i).as_deref(), Some("agent:claude"));
         i.profile = None;
         assert_eq!(session_kind(&i), None);
+    }
+
+    #[test]
+    fn the_shell_attach_runs_in_is_not_listed() {
+        let list = [info("s_aaaaaaaaaa"), info("s_bbbbbbbbbb")];
+        let ids = |host| {
+            rows_outside(&list, host)
+                .into_iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(None), ["s_aaaaaaaaaa", "s_bbbbbbbbbb"]);
+        assert_eq!(ids(Some("s_aaaaaaaaaa")), ["s_bbbbbbbbbb"]);
     }
 
     #[test]

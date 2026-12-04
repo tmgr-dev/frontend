@@ -910,17 +910,33 @@ pub(super) fn resolve<'a>(sessions: &'a [SessionInfo], key: &str) -> Result<&'a 
         })
 }
 
+fn attach_target<'a>(
+    sessions: &'a [SessionInfo],
+    key: Option<&str>,
+    host: Option<&str>,
+) -> Result<&'a SessionInfo> {
+    match key {
+        Some(key) => {
+            let target = resolve(sessions, key)?;
+            if host == Some(target.id.as_str()) {
+                return Err(Error::usage("this terminal is that session"));
+            }
+            Ok(target)
+        }
+        None => newest(sessions, |s| {
+            host != Some(s.id.as_str()) && s.state.kind != StateKind::Exited
+        })
+        .or_else(|| newest(sessions, |s| host != Some(s.id.as_str())))
+        .ok_or_else(|| {
+            Error::not_found("no sessions to attach to").hint(format!("{} run", super::bin()))
+        }),
+    }
+}
+
 fn attach_cmd(a: &AttachArgs) -> Result<i32> {
     let cfg = runner_config()?;
     let sessions = connect(&cfg)?.list().map_err(rerr)?;
-    let target = match &a.session {
-        Some(key) => resolve(&sessions, key)?,
-        None => newest(&sessions, |s| s.state.kind != StateKind::Exited)
-            .or_else(|| newest(&sessions, |_| true))
-            .ok_or_else(|| {
-                Error::not_found("no sessions to attach to").hint(format!("{} run", super::bin()))
-            })?,
-    };
+    let target = attach_target(&sessions, a.session.as_deref(), super::host_session())?;
     attach::run_with(&cfg, &target.id, !a.no_mouse, !a.no_links)
 }
 
@@ -1250,6 +1266,26 @@ mod tests {
             "via": via,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn attach_never_targets_the_shell_it_runs_in() {
+        let mut host = restored(None, false).session;
+        host.id = "s_hhhhhhhhhh".into();
+        host.created_ms = 9;
+        let mut other = host.clone();
+        other.id = "s_oooooooooo".into();
+        other.created_ms = 1;
+        let list = [other.clone(), host.clone()];
+        let pick = |key, h| attach_target(&list, key, h).map(|s| s.id.clone());
+        assert_eq!(pick(None, None).unwrap(), "s_hhhhhhhhhh");
+        assert_eq!(pick(None, Some("s_hhhhhhhhhh")).unwrap(), "s_oooooooooo");
+        assert!(pick(Some("s_hhhhhhhhhh"), Some("s_hhhhhhhhhh")).is_err());
+        assert_eq!(
+            pick(Some("s_oooooooooo"), Some("s_hhhhhhhhhh")).unwrap(),
+            "s_oooooooooo"
+        );
+        assert!(attach_target(&[host], None, Some("s_hhhhhhhhhh")).is_err());
     }
 
     #[test]
