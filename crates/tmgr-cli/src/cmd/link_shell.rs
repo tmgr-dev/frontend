@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tmgr_core::config::{self, Config};
 use tmgr_core::creds::Backend;
+use tmgr_ipc::api::limits::MAX_SHELLS;
+use tmgr_ipc::proto::valid_session_id;
 use tmgr_link::attach::{self, Outgoing};
 use tmgr_link::leader::{self, Client};
 use tmgr_link::proto::{read_frame, write_frame, Reply, MAX_FRAME};
@@ -17,9 +19,24 @@ const PING_EVERY: Duration = Duration::from_secs(15);
 #[derive(Debug, PartialEq)]
 enum Op {
     List,
-    Create(Map<String, Value>),
+    Create(Secret),
     Attach(Map<String, Value>),
     Kill(Map<String, Value>),
+}
+
+#[derive(Debug, PartialEq, Default)]
+struct Secret(Map<String, Value>);
+
+fn wipe(m: &mut Map<String, Value>) {
+    if let Some(Value::String(pin)) = m.get_mut("pin") {
+        pin.zeroize();
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
 }
 
 fn take(obj: &mut Map<String, Value>, keys: &[&str]) -> Result<Map<String, Value>, String> {
@@ -30,7 +47,10 @@ fn take(obj: &mut Map<String, Value>, keys: &[&str]) -> Result<Map<String, Value
         }
     }
     match obj.keys().next() {
-        Some(extra) => Err(format!("unknown field {:?}", attach::clean_text(extra))),
+        Some(extra) => {
+            wipe(&mut out);
+            Err(format!("unknown field {:?}", attach::clean_text(extra)))
+        }
         None => Ok(out),
     }
 }
@@ -40,21 +60,27 @@ fn parse_op(bytes: &[u8]) -> Result<Op, String> {
     else {
         return Err("the first frame must be an object".into());
     };
+    let parsed = parse_fields(&mut obj);
+    wipe(&mut obj);
+    parsed
+}
+
+fn parse_fields(obj: &mut Map<String, Value>) -> Result<Op, String> {
     let op = obj
         .remove("op")
         .and_then(|v| v.as_str().map(str::to_string))
         .ok_or("the first frame needs an op")?;
     Ok(match op.as_str() {
         "list" => {
-            take(&mut obj, &[])?;
+            take(obj, &[])?;
             Op::List
         }
-        "create" => Op::Create(take(
-            &mut obj,
+        "create" => Op::Create(Secret(take(
+            obj,
             &["cwd", "command", "name", "cols", "rows", "pin"],
-        )?),
-        "attach" => Op::Attach(take(&mut obj, &["session", "cols", "rows"])?),
-        "kill" => Op::Kill(take(&mut obj, &["session", "force"])?),
+        )?)),
+        "attach" => Op::Attach(take(obj, &["session", "cols", "rows"])?),
+        "kill" => Op::Kill(take(obj, &["session", "force"])?),
         _ => return Err("unknown op".into()),
     })
 }
@@ -205,7 +231,46 @@ fn stream(mut client: Client, session: &str) -> i32 {
 }
 
 fn session_of(v: &Value) -> Option<String> {
-    v.get("id").and_then(Value::as_str).map(str::to_string)
+    v.get("id")
+        .and_then(Value::as_str)
+        .filter(|id| valid_session_id(id))
+        .map(str::to_string)
+}
+
+fn vet_reply(
+    method: &str,
+    requested: Option<&str>,
+    result: &mut Value,
+) -> Result<(), &'static str> {
+    let drop_origin = |v: &mut Value| {
+        if let Value::Object(m) = v {
+            m.remove("origin");
+        }
+    };
+    match method {
+        "shell.list" => {
+            let Some(shells) = result.get_mut("shells").and_then(Value::as_array_mut) else {
+                return Err("the follower sent a malformed shell list");
+            };
+            shells.retain(|s| session_of(s).is_some());
+            shells.truncate(MAX_SHELLS);
+            shells.iter_mut().for_each(drop_origin);
+        }
+        "shell.create" => {
+            if session_of(result).is_none() {
+                return Err("the follower sent no valid session id");
+            }
+            drop_origin(result);
+        }
+        "shell.attach" => {
+            let echoed = result.get("session").and_then(Value::as_str);
+            if echoed.is_none() || echoed != requested {
+                return Err("the follower answered for another session");
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 pub fn run(args: &ShellArgs) -> i32 {
@@ -250,18 +315,18 @@ pub fn run(args: &ShellArgs) -> i32 {
         Op::List => ("shell.list", Map::new()),
         Op::Kill(p) => ("shell.kill", p),
         Op::Attach(p) => ("shell.attach", p),
-        Op::Create(p) => ("shell.create", p),
+        Op::Create(mut s) => ("shell.create", std::mem::take(&mut s.0)),
     };
     let creating = method == "shell.create";
     let size: Map<String, Value> = ["cols", "rows"]
         .iter()
         .filter_map(|k| params.get(*k).map(|v| ((*k).to_string(), v.clone())))
         .collect();
-    let reply = client.call(method, Value::Object(params.clone()));
-    if let Some(Value::String(pin)) = params.get_mut("pin") {
-        pin.zeroize();
-    }
-    drop(params);
+    let requested = params
+        .get("session")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let reply = client.call(method, Value::Object(std::mem::take(&mut params)));
     let reply = match reply {
         Ok(r) => r,
         Err(e) => {
@@ -276,6 +341,10 @@ pub fn run(args: &ShellArgs) -> i32 {
         }
         Reply::Ok(mut v) => {
             attach::clean_value(&mut v);
+            if let Err(why) = vet_reply(method, requested.as_deref(), &mut v) {
+                send(&mut stdout, &err_frame("internal", why));
+                return 1;
+            }
             v
         }
     };
@@ -307,7 +376,13 @@ pub fn run(args: &ShellArgs) -> i32 {
         p.insert("session".into(), json!(session));
         p.extend(size);
         match client.call("shell.attach", Value::Object(p)) {
-            Ok(Reply::Ok(_)) => {}
+            Ok(Reply::Ok(mut v)) => {
+                attach::clean_value(&mut v);
+                if let Err(why) = vet_reply("shell.attach", Some(&session), &mut v) {
+                    send(&mut stdout, &err_frame("internal", why));
+                    return 1;
+                }
+            }
             Ok(Reply::Err { code, message }) => {
                 send(&mut stdout, &err_frame(&code, &message));
                 return 0;
@@ -349,7 +424,7 @@ mod tests {
         assert_eq!(p(json!({"op":"list"})), Ok(Op::List));
         assert!(matches!(
             p(json!({"op":"create","cwd":"/tmp","cols":80,"rows":24,"pin":"x"})),
-            Ok(Op::Create(m)) if m.len() == 4 && m.contains_key("pin")
+            Ok(Op::Create(m)) if m.0.len() == 4 && m.0.contains_key("pin")
         ));
         assert!(matches!(
             p(json!({"op":"kill","session":"s","force":true})),
@@ -360,6 +435,50 @@ mod tests {
         assert!(p(json!({"op":"nope"})).is_err());
         assert!(p(json!({"cwd":"/"})).is_err());
         assert!(parse_op(b"[]").is_err());
+    }
+
+    #[test]
+    fn an_attach_reply_must_name_the_requested_session() {
+        let mut ok = json!({"session":"s_abcdefghij","input":true});
+        assert!(vet_reply("shell.attach", Some("s_abcdefghij"), &mut ok).is_ok());
+        let mut other = json!({"session":"s_abcdefghik"});
+        assert!(vet_reply("shell.attach", Some("s_abcdefghij"), &mut other).is_err());
+        let mut none = json!({"input":true});
+        assert!(vet_reply("shell.attach", Some("s_abcdefghij"), &mut none).is_err());
+    }
+
+    #[test]
+    fn create_and_list_replies_carry_only_valid_session_ids_and_no_origin() {
+        let mut bad = json!({"id":"../etc","kind":"shell"});
+        assert!(vet_reply("shell.create", None, &mut bad).is_err());
+        let mut good = json!({"id":"s_abcdefghij","origin":{"link":"x","generation":1}});
+        assert!(vet_reply("shell.create", None, &mut good).is_ok());
+        assert!(good.get("origin").is_none());
+        let mut list = json!({"shells":[
+            {"id":"s_abcdefghij","origin":{"link":"x"}},
+            {"id":"nope"},
+            {"name":"no id"}
+        ]});
+        assert!(vet_reply("shell.list", None, &mut list).is_ok());
+        assert_eq!(list["shells"], json!([{"id":"s_abcdefghij"}]));
+        let mut shape = json!({"shells":"x"});
+        assert!(vet_reply("shell.list", None, &mut shape).is_err());
+        let mut many =
+            json!({"shells": (0..40).map(|_| json!({"id":"s_abcdefghij"})).collect::<Vec<_>>()});
+        vet_reply("shell.list", None, &mut many).unwrap();
+        assert_eq!(many["shells"].as_array().unwrap().len(), MAX_SHELLS);
+    }
+
+    #[test]
+    fn a_pin_in_a_refused_first_frame_is_not_kept() {
+        let bytes =
+            serde_json::to_vec(&json!({"op":"create","cwd":"/","pin":"secret","extra":1})).unwrap();
+        assert!(parse_op(&bytes).is_err());
+        let mut m = Map::new();
+        m.insert("pin".into(), json!("secret"));
+        let mut s = Secret(m);
+        wipe(&mut s.0);
+        assert_eq!(s.0["pin"], json!(""));
     }
 
     #[test]

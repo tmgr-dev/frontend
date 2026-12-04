@@ -734,7 +734,8 @@ mod tests {
 
     #[test]
     fn the_shell_revoke_reply_carries_killed_and_surviving_and_old_runners_still_parse() {
-        let v = serde_json::json!({"hupped": 3, "killed": 1, "surviving": ["s_abcdefghij", "../x"]});
+        let v =
+            serde_json::json!({"hupped": 3, "killed": 1, "surviving": ["s_abcdefghij", "../x"]});
         assert_eq!(
             shell_revoked(&v),
             ShellRevoked {

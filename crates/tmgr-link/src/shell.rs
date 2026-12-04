@@ -13,6 +13,7 @@ use std::time::Instant;
 use tmgr_ipc::api::limits::{MAX_COLS, MAX_ROWS, MAX_SHELL_COMMAND};
 use tmgr_ipc::api::{Origin, SessionInfo, SessionKind, ShellCreateParams, StateKind};
 use tmgr_ipc::proto::ServerMsg;
+use zeroize::Zeroizing;
 
 const MAX_CWD: usize = 4096;
 const NAME_MAX: usize = 64;
@@ -92,9 +93,9 @@ fn view(s: &SessionInfo) -> Value {
     v
 }
 
-fn object(params: &Value) -> Result<Map<String, Value>, &'static str> {
+fn object(params: Value) -> Result<Map<String, Value>, &'static str> {
     match params {
-        Value::Object(m) => Ok(m.clone()),
+        Value::Object(m) => Ok(m),
         Value::Null => Ok(Map::new()),
         _ => Err("params must be an object"),
     }
@@ -133,11 +134,21 @@ fn printable(s: &str) -> bool {
 
 struct Create {
     params: ShellCreateParams,
-    pin: String,
+    pin: Zeroizing<String>,
 }
 
-fn parse_create(obj: &Map<String, Value>) -> Result<Create, String> {
-    only(obj, &["cwd", "command", "name", "cols", "rows", "pin"]).map_err(str::to_string)?;
+fn take_pin(obj: &mut Map<String, Value>) -> Result<Zeroizing<String>, String> {
+    match obj.remove("pin") {
+        None | Some(Value::Null) => Ok(Zeroizing::new(String::new())),
+        Some(Value::String(s)) => Ok(Zeroizing::new(s)),
+        Some(_) => Err("pin must be a string".into()),
+    }
+}
+
+fn parse_create(obj: &mut Map<String, Value>) -> Result<Create, String> {
+    let pin = take_pin(obj)?;
+    let obj = &*obj;
+    only(obj, &["cwd", "command", "name", "cols", "rows"]).map_err(str::to_string)?;
     let text = |key: &str| match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
@@ -169,7 +180,7 @@ fn parse_create(obj: &Map<String, Value>) -> Result<Create, String> {
             rows: dimension(obj, "rows", DEFAULT_SIZE.1, MAX_ROWS)?,
             origin: None,
         },
-        pin: text("pin")?.unwrap_or_default(),
+        pin,
     })
 }
 
@@ -209,9 +220,10 @@ pub(crate) fn shell_method(
     conn: &Conn,
     st: &mut State,
     chan: &mut dyn Channel,
-    req: &Request,
+    req: &mut Request,
 ) -> Step {
     let id = Some(req.id);
+    let params = std::mem::take(&mut req.params);
     let method = req.method.as_str();
     st.upload = None;
     let (scope, generation) = match conn.current_gen() {
@@ -233,13 +245,13 @@ pub(crate) fn shell_method(
         link: conn.name.to_string(),
         generation,
     };
-    let obj = match object(&req.params) {
+    let mut obj = match object(params) {
         Ok(o) => o,
         Err(why) => return bad(conn, method, id, why),
     };
     match method {
         "shell.list" => list(conn, st, id, &obj, &origin),
-        "shell.create" => create(conn, st, id, &obj, origin),
+        "shell.create" => create(conn, st, id, &mut obj, origin),
         "shell.kill" => kill(conn, st, id, &obj, &origin),
         _ => attach_shell(conn, st, chan, id, &obj, &origin),
     }
@@ -264,7 +276,9 @@ fn list(
         Ok(listed) => {
             let shells: Vec<Value> = listed
                 .iter()
-                .filter(|s| is_shell(s) && s.state.kind != StateKind::Exited && ours(conn, s, origin))
+                .filter(|s| {
+                    is_shell(s) && s.state.kind != StateKind::Exited && ours(conn, s, origin)
+                })
                 .map(view)
                 .collect();
             Step::Reply(proto::ok(id, json!({"shells": shells})))
@@ -276,7 +290,7 @@ fn create(
     conn: &Conn,
     st: &mut State,
     id: Option<u64>,
-    obj: &Map<String, Value>,
+    obj: &mut Map<String, Value>,
     origin: Origin,
 ) -> Step {
     let method = "shell.create";
@@ -563,4 +577,26 @@ fn attach_shell(
         );
     }
     Step::Done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pin_is_moved_out_of_the_request_map() {
+        let mut obj = match json!({"cwd":"/tmp","pin":"1234-pin"}) {
+            Value::Object(m) => m,
+            _ => unreachable!(),
+        };
+        let c = parse_create(&mut obj).unwrap();
+        assert_eq!(c.pin.as_str(), "1234-pin");
+        assert!(!obj.contains_key("pin"));
+        let mut bad = match json!({"cwd":"relative","pin":"1234-pin"}) {
+            Value::Object(m) => m,
+            _ => unreachable!(),
+        };
+        assert!(parse_create(&mut bad).is_err());
+        assert!(!bad.contains_key("pin"));
+    }
 }

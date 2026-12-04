@@ -4282,6 +4282,7 @@ dependencies = [
  "tmgr-ipc",
  "tmgr-runner",
  "toml",
+ "zeroize",
 ]
 
 [[package]]

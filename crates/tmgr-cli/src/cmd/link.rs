@@ -1218,7 +1218,10 @@ mod tests {
             killed: 2,
             surviving: Vec::new(),
         };
-        assert_eq!(shells_verdict("laptop", Ok(done.clone()), || true).unwrap(), done);
+        assert_eq!(
+            shells_verdict("laptop", Ok(done.clone()), || true).unwrap(),
+            done
+        );
     }
 
     #[test]

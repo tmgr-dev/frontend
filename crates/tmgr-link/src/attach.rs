@@ -142,6 +142,7 @@ pub fn guard_event(mut ev: EventMsg, session: &str) -> Option<EventMsg> {
         return None;
     }
     ev.state.detail = ev.state.detail.map(|d| clean_short(&d, MAX_TEXT));
+    ev.origin = None;
     Some(ev)
 }
 
@@ -615,10 +616,14 @@ mod tests {
                 exit_code: None,
             },
             task: None,
-            origin: None,
+            origin: Some(tmgr_ipc::api::Origin {
+                link: "x\u{1b}y".into(),
+                generation: 3,
+            }),
         };
         let got = guard_event(ev, SID).unwrap();
         assert_eq!(got.state.detail.as_deref(), Some("Allow??[2J"));
+        assert!(got.origin.is_none());
     }
 
     #[test]

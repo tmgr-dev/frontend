@@ -385,7 +385,10 @@ impl Backend for Fake {
         Ok(())
     }
 
-    fn shell_revoke(&mut self, link: &str) -> Result<tmgr_link::runner::ShellRevoked, BackendError> {
+    fn shell_revoke(
+        &mut self,
+        link: &str,
+    ) -> Result<tmgr_link::runner::ShellRevoked, BackendError> {
         let mut s = self.0.lock().unwrap();
         s.calls.push("shell.revoke".into());
         s.shell_revokes.push(link.into());

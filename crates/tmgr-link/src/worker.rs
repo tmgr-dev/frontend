@@ -13,6 +13,7 @@ use std::ffi::OsString;
 use std::net::IpAddr;
 use tmgr_core::error::{Error, Result};
 use tmgr_ipc::api::SessionInfo;
+use zeroize::Zeroize;
 
 pub const MAX_REQUESTS: u32 = 256;
 pub const REQUESTS_PER_MINUTE: u32 = 120;
@@ -429,7 +430,7 @@ pub fn serve_with(
     .map_err(|_| refuse("audit"))?;
     let mut requests = 0u32;
     loop {
-        let frame = match chan.recv() {
+        let mut frame = match chan.recv() {
             Ok(Some(f)) => f,
             Ok(None) => break,
             Err(e) => {
@@ -478,7 +479,9 @@ pub fn serve_with(
             requests -= 1;
             break;
         }
-        match handle(&conn, &mut state, chan, &frame) {
+        let step = handle(&conn, &mut state, chan, &frame);
+        frame.zeroize();
+        match step {
             Step::Reply(r) => {
                 if !say(chan, r) {
                     break;
@@ -515,7 +518,7 @@ pub(crate) struct State {
 
 fn handle(conn: &Conn, state: &mut State, chan: &mut dyn Channel, frame: &[u8]) -> Step {
     let audit_down = || Step::Close(proto::error(None, "audit_unavailable", "request refused"));
-    let req = match proto::parse_request(frame) {
+    let mut req = match proto::parse_request(frame) {
         Ok(r) => r,
         Err(why) => {
             if conn.record("?", json!({}), "rejected", why).is_err() {
@@ -610,7 +613,7 @@ fn handle(conn: &Conn, state: &mut State, chan: &mut dyn Channel, frame: &[u8]) 
             crate::runs::run_method(conn, state, chan, &req, &scope)
         }
         "shell.list" | "shell.create" | "shell.attach" | "shell.kill" => {
-            crate::shell::shell_method(conn, state, chan, &req)
+            crate::shell::shell_method(conn, state, chan, &mut req)
         }
         crate::enroll::METHOD => crate::enroll::chat_enroll(conn, &req, &scope),
         other => {
