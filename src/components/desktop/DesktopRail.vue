@@ -72,6 +72,16 @@
 		parseDecisionsTabs,
 		selectDecisionsTab,
 	} from '@/decisions/titlebarTabs';
+	import {
+		OUTBOX_HEADER_EVENT,
+		parseOutboxHeader,
+		sendOutboxHeaderAction,
+	} from '@/outbox/titlebarHeader';
+	import {
+		parseTerminalHeader,
+		sendTerminalHeaderAction,
+		TERMINAL_HEADER_EVENT,
+	} from '@/terminal/titlebarHeader';
 	import { hasNativeTitleBar, isDesktopApp } from '@/utils/desktop';
 	import {
 		ChevronsLeft,
@@ -115,9 +125,11 @@
 	import {
 		activeScreen,
 		decisionsTabs,
+		outboxHeader,
 		pendingDecisions,
 		pendingOutbox,
 		poppedScreens,
+		terminalHeader,
 		terminalTitle,
 	} from './rail/activeScreen';
 	import { railBottomEl, railCollapsed } from './rail/railHost';
@@ -251,9 +263,18 @@
 			watch(activeScreen, (screen) => {
 				if (screen !== 'decisions') decisionsTabs.value = null;
 				else void selectDecisionsTab('sync').catch(() => undefined);
+				if (screen !== 'outbox') outboxHeader.value = null;
+				else void sendOutboxHeaderAction('sync').catch(() => undefined);
+				if (screen !== 'terminal') terminalHeader.value = null;
+				else
+					void sendTerminalHeaderAction({ action: 'sync' }).catch(
+						() => undefined,
+					);
 			});
 			watch(poppedScreens, (popped) => {
 				if (popped.includes('decisions')) decisionsTabs.value = null;
+				if (popped.includes('outbox')) outboxHeader.value = null;
+				if (popped.includes('terminal')) terminalHeader.value = null;
 			});
 
 			const onKeydown = (event: KeyboardEvent) => {
@@ -362,8 +383,22 @@
 								decisionsTabs.value = parseDecisionsTabs(e.payload);
 							}),
 						);
+						keep(
+							await listen<unknown>(OUTBOX_HEADER_EVENT, (e) => {
+								outboxHeader.value = parseOutboxHeader(e.payload);
+							}),
+						);
+						keep(
+							await listen<unknown>(TERMINAL_HEADER_EVENT, (e) => {
+								terminalHeader.value = parseTerminalHeader(e.payload);
+							}),
+						);
 					} catch {}
 					void selectDecisionsTab('sync').catch(() => undefined);
+					void sendOutboxHeaderAction('sync').catch(() => undefined);
+					void sendTerminalHeaderAction({ action: 'sync' }).catch(
+						() => undefined,
+					);
 				})();
 			});
 

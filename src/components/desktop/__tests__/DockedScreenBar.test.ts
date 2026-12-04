@@ -5,7 +5,12 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import ts from 'typescript';
 import { createApp, nextTick } from 'vue';
-import { activeScreen, decisionsTabs } from '../rail/activeScreen';
+import {
+	activeScreen,
+	decisionsTabs,
+	outboxHeader,
+	terminalHeader,
+} from '../rail/activeScreen';
 
 const mockInvoke = jest.fn();
 
@@ -20,6 +25,8 @@ jest.mock('@tauri-apps/api/core', () => ({
 
 jest.mock('lucide-vue-next', () => ({
 	ExternalLink: { render: () => null },
+	Sparkles: { render: () => null },
+	TextCursorInput: { render: () => null },
 }));
 
 const run = (code: string, filename: string, require: (id: string) => any) => {
@@ -53,8 +60,14 @@ const loadSfc = (file: string): any => {
 	const resolve = (request: string) =>
 		request.endsWith('.vue')
 			? {
-					default: request.includes('DockedDecisionsTabs')
-						? loadSfc('DockedDecisionsTabs.vue')
+					default: [
+						'DockedDecisionsTabs',
+						'DockedOutboxHeader',
+						'DockedTerminalTabs',
+					]
+						.map((name) => `${name}.vue`)
+						.includes(request.replace('./', ''))
+						? loadSfc(request.replace('./', ''))
 						: { render: () => null },
 				}
 			: require(
@@ -88,6 +101,8 @@ beforeEach(async () => {
 	await setLocale('en', { persist: false });
 	activeScreen.value = null;
 	decisionsTabs.value = null;
+	outboxHeader.value = null;
+	terminalHeader.value = null;
 	document.body.innerHTML = '';
 });
 
@@ -181,5 +196,168 @@ describe('DockedScreenBar decisions tabs', () => {
 		expect(mockInvoke).toHaveBeenCalledWith('decisions_tab_select', {
 			action: 'checks',
 		});
+	});
+});
+
+const byId = (container: HTMLElement, id: string) =>
+	container.querySelector(`[data-testid="${id}"]`) as HTMLButtonElement | null;
+
+describe('DockedScreenBar outbox header', () => {
+	const state = {
+		visible: true,
+		done: 2,
+		total: 5,
+		pending: 3,
+		focus: false,
+	};
+
+	it('renders progress and the focus toggle before Pop out only on outbox', async () => {
+		activeScreen.value = 'outbox';
+		outboxHeader.value = state;
+		const container = await mountBar();
+
+		expect(byId(container, 'outbox-progress-text')?.textContent).toBe(
+			'2 / 5 cleared',
+		);
+		const focus = byId(container, 'outbox-focus-toggle')!;
+		expect(focus.getAttribute('aria-pressed')).toBe('false');
+		expect(focus.hasAttribute('data-tauri-drag-region')).toBe(false);
+		expect(
+			focus.compareDocumentPosition(byId(container, 'docked-screen-pop-out')!) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+
+		activeScreen.value = 'terminal';
+		await nextTick();
+		expect(byId(container, 'outbox-focus-toggle')).toBeNull();
+	});
+
+	it('shows All clear when nothing is pending', async () => {
+		activeScreen.value = 'outbox';
+		outboxHeader.value = { ...state, done: 5, pending: 0, focus: true };
+		const container = await mountBar();
+
+		expect(byId(container, 'outbox-progress-text')?.textContent).toBe(
+			'All clear!',
+		);
+		expect(
+			byId(container, 'outbox-focus-toggle')?.getAttribute('aria-pressed'),
+		).toBe('true');
+	});
+
+	it('hides when not visible and invokes outbox_header_action on click', async () => {
+		activeScreen.value = 'outbox';
+		outboxHeader.value = { ...state, visible: false };
+		const container = await mountBar();
+		expect(byId(container, 'outbox-focus-toggle')).toBeNull();
+
+		outboxHeader.value = state;
+		await nextTick();
+		byId(container, 'outbox-focus-toggle')!.click();
+		await flush();
+		expect(mockInvoke).toHaveBeenCalledWith('outbox_header_action', {
+			action: 'focus',
+		});
+	});
+});
+
+describe('DockedScreenBar terminal tabs', () => {
+	const state = {
+		visible: true,
+		tabs: [
+			{ id: 't1', title: 'zsh', dot: 'running' as const },
+			{ id: 't2', title: 'build', dot: 'error' as const },
+		],
+		activeId: 't2',
+		voice: 'idle' as const,
+		autocomplete: true,
+		polish: false,
+		llmReady: false,
+	};
+
+	it('renders tabs with the active one selected, only on terminal', async () => {
+		activeScreen.value = 'terminal';
+		terminalHeader.value = state;
+		const container = await mountBar();
+
+		expect(
+			byId(container, 'docked-terminal-select-t2')?.getAttribute(
+				'aria-selected',
+			),
+		).toBe('true');
+		expect(
+			byId(container, 'docked-terminal-select-t1')?.getAttribute(
+				'aria-selected',
+			),
+		).toBe('false');
+		expect(byId(container, 'voice-state')).toBeNull();
+		expect(byId(container, 'polish-toggle')?.disabled).toBe(true);
+		expect(
+			byId(container, 'autocomplete-toggle')?.getAttribute('aria-pressed'),
+		).toBe('true');
+
+		activeScreen.value = 'outbox';
+		await nextTick();
+		expect(byId(container, 'docked-terminal-tabs')).toBeNull();
+	});
+
+	it('does not render when hidden', async () => {
+		activeScreen.value = 'terminal';
+		terminalHeader.value = { ...state, visible: false };
+		const container = await mountBar();
+		expect(byId(container, 'docked-terminal-tabs')).toBeNull();
+	});
+
+	it('shows the voice label', async () => {
+		activeScreen.value = 'terminal';
+		terminalHeader.value = { ...state, voice: 'recording' };
+		const container = await mountBar();
+		expect(byId(container, 'voice-state')?.textContent).toBe('Listening…');
+	});
+
+	it('passes the tab id for select and close', async () => {
+		activeScreen.value = 'terminal';
+		terminalHeader.value = state;
+		const container = await mountBar();
+
+		byId(container, 'docked-terminal-select-t1')!.click();
+		byId(container, 'docked-terminal-close-t2')!.click();
+		await flush();
+		expect(mockInvoke).toHaveBeenCalledWith('terminal_header_action', {
+			action: 'select',
+			id: 't1',
+		});
+		expect(mockInvoke).toHaveBeenCalledWith('terminal_header_action', {
+			action: 'close',
+			id: 't2',
+		});
+	});
+
+	it('sends new, autocomplete and polish without an id', async () => {
+		activeScreen.value = 'terminal';
+		terminalHeader.value = { ...state, llmReady: true };
+		const container = await mountBar();
+
+		byId(container, 'docked-terminal-new')!.click();
+		byId(container, 'autocomplete-toggle')!.click();
+		byId(container, 'polish-toggle')!.click();
+		await flush();
+		for (const action of ['new', 'autocomplete', 'polish']) {
+			expect(mockInvoke).toHaveBeenCalledWith('terminal_header_action', {
+				action,
+				id: null,
+			});
+		}
+	});
+
+	it('keeps drag regions off the buttons', async () => {
+		activeScreen.value = 'terminal';
+		terminalHeader.value = state;
+		const container = await mountBar();
+		container
+			.querySelectorAll('[data-testid="docked-terminal-tabs"] button')
+			.forEach((button) =>
+				expect(button.hasAttribute('data-tauri-drag-region')).toBe(false),
+			);
 	});
 });
