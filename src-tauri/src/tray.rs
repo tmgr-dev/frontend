@@ -369,7 +369,7 @@ pub(crate) fn plugin_section_label(section: &PluginTraySection) -> String {
 }
 
 pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
-  if let Some(window) = app.get_webview_window("main") {
+  if let Some(window) = crate::screens::main_window(app) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();

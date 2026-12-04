@@ -148,7 +148,7 @@ pub fn emit_toggle<R: Runtime>(app: &AppHandle<R>) {
     return;
   }
   *state.toggle_requested.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-  let existed = app.get_webview_window(crate::manager::LABEL).is_some();
+  let existed = crate::screens::find(app, crate::manager::LABEL).is_some();
   crate::manager::open_window(app);
   if existed {
     let _ = app.emit_to(crate::manager::LABEL, TOGGLE_EVENT, ());
@@ -176,7 +176,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
         if !state.is_active() {
           break;
         }
-        if app.get_webview_window(crate::manager::LABEL).is_none() || state.heartbeat_expired(Instant::now()) {
+        if crate::screens::find(&app, crate::manager::LABEL).is_none() || state.heartbeat_expired(Instant::now()) {
           force_off(&app, FORCE_OFF_EVENT, json!({ "reason": "heartbeat" }));
           break;
         }

@@ -24,10 +24,8 @@ fn store_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<OutboxStore>, String> 
 }
 
 fn focus_existing<R: Runtime>(app: &AppHandle<R>) -> bool {
-  let Some(window) = app.get_webview_window(LABEL) else { return false };
-  let _ = window.unminimize();
-  let _ = window.show();
-  let _ = window.set_focus();
+  let Some(surface) = crate::screens::find(app, LABEL) else { return false };
+  surface.reveal();
   true
 }
 

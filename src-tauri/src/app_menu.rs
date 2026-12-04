@@ -105,7 +105,7 @@ pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
   }
   if let Some(event) = nav_event_name(id) {
     let focused = app
-      .webview_windows()
+      .windows()
       .into_values()
       .find(|window| window.is_focused().unwrap_or(false));
     if let Some(window) = focused {

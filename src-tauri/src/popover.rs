@@ -585,13 +585,12 @@ fn activate_pid<R: Runtime>(app: &AppHandle<R>, pid: i32) {
 fn activate_pid<R: Runtime>(_app: &AppHandle<R>, _pid: i32) {}
 
 fn main_is_active<R: Runtime>(app: &AppHandle<R>) -> bool {
-  app
-    .get_webview_window("main")
+  crate::screens::main_window(app)
     .is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
 }
 
 fn other_windows_visible<R: Runtime>(app: &AppHandle<R>) -> bool {
-  app.webview_windows().iter().any(|(label, w)| {
+  app.windows().iter().any(|(label, w)| {
     !matches!(label.as_str(), LABEL | "main" | crate::toast::LABEL) && w.is_visible().unwrap_or(false)
   })
 }

@@ -325,7 +325,7 @@ fn open_path_blocking(path: &std::path::Path, action: OpenAction, app_id: Option
 }
 
 #[tauri::command]
-pub async fn manager_open_apps<R: Runtime>(window: tauri::WebviewWindow<R>) -> Result<OpenApps, String> {
+pub async fn manager_open_apps<R: Runtime>(window: tauri::Webview<R>) -> Result<OpenApps, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -340,7 +340,7 @@ pub async fn manager_open_apps<R: Runtime>(window: tauri::WebviewWindow<R>) -> R
 }
 
 #[tauri::command]
-pub async fn manager_open_url_in<R: Runtime>(window: tauri::WebviewWindow<R>, url: String, app_id: String) -> Result<(), String> {
+pub async fn manager_open_url_in<R: Runtime>(window: tauri::Webview<R>, url: String, app_id: String) -> Result<(), String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -357,7 +357,7 @@ pub async fn manager_open_url_in<R: Runtime>(window: tauri::WebviewWindow<R>, ur
 }
 
 #[tauri::command]
-pub async fn manager_open_path<R: Runtime>(window: tauri::WebviewWindow<R>, path: String, action: OpenAction, app_id: Option<String>, scope: Option<OpenScope>) -> Result<(), String> {
+pub async fn manager_open_path<R: Runtime>(window: tauri::Webview<R>, path: String, action: OpenAction, app_id: Option<String>, scope: Option<OpenScope>) -> Result<(), String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }

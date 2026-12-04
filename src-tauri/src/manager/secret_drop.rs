@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Runtime, WebviewWindow};
+use tauri::{AppHandle, Runtime, Webview};
 use tauri_plugin_dialog::DialogExt;
 use tmgr_onetime::{read_once, OneTimeError, OpenedSecret};
 use url::Url;
@@ -521,7 +521,7 @@ fn card_in_history(
 
 #[tauri::command]
 pub async fn manager_secret_drop_status<R: Runtime>(
-    window: WebviewWindow<R>,
+    window: Webview<R>,
     app: AppHandle<R>,
     card_id: String,
     room: RoomRef,
@@ -576,7 +576,7 @@ pub async fn manager_secret_drop_status<R: Runtime>(
 
 #[tauri::command]
 pub async fn manager_secret_drop_reveal<R: Runtime>(
-    window: WebviewWindow<R>,
+    window: Webview<R>,
     app: AppHandle<R>,
     card_id: String,
     room: RoomRef,
@@ -679,7 +679,7 @@ pub async fn manager_secret_drop_reveal<R: Runtime>(
 
 #[tauri::command]
 pub async fn manager_secret_drop_retry_save<R: Runtime>(
-    window: WebviewWindow<R>, app: AppHandle<R>, card_id: String, room: RoomRef,
+    window: Webview<R>, app: AppHandle<R>, card_id: String, room: RoomRef,
 ) -> Result<SecretDropReveal, String> {
     if window.label() != super::LABEL || !valid_card_id(&card_id) || room.kind != RoomKind::Manager || room.session.is_some() {
         return Err("invalid secret card".into());
@@ -707,7 +707,7 @@ pub async fn manager_secret_drop_retry_save<R: Runtime>(
 /// Reauthenticate before showing a result that arrived while Manager was hidden.
 /// No bearer URL or revealed content crosses this command boundary.
 #[tauri::command]
-pub async fn manager_secret_drop_reauth<R: Runtime>(window: WebviewWindow<R>) -> Result<(), String> {
+pub async fn manager_secret_drop_reauth<R: Runtime>(window: Webview<R>) -> Result<(), String> {
     if window.label() != super::LABEL {
         return Err("invalid Manager window".into());
     }

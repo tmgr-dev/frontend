@@ -106,12 +106,10 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 }
 
 fn focus_existing<R: Runtime>(app: &AppHandle<R>) -> bool {
-  let Some(window) = app.get_webview_window(LABEL) else {
+  let Some(surface) = crate::screens::find(app, LABEL) else {
     return false;
   };
-  let _ = window.unminimize();
-  let _ = window.show();
-  let _ = window.set_focus();
+  surface.reveal();
   true
 }
 
@@ -141,7 +139,7 @@ pub(crate) fn validate_external_url(raw: &str) -> Result<Url, String> {
 }
 
 #[tauri::command]
-pub async fn manager_open_external_url<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, url: String) -> Result<(), String> {
+pub async fn manager_open_external_url<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, url: String) -> Result<(), String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -187,7 +185,7 @@ async fn open_in_main<R: Runtime>(app: &AppHandle<R>, url: &str) -> bool {
 }
 
 #[tauri::command]
-pub async fn manager_open_app_link<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, url: String) -> Result<(), String> {
+pub async fn manager_open_app_link<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, url: String) -> Result<(), String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -328,7 +326,7 @@ fn presence_setup<R: Runtime>(_app: &AppHandle<R>) -> Option<Arc<presence::Prese
   None
 }
 
-fn presence_of<R: Runtime>(window: &tauri::WebviewWindow<R>, app: &AppHandle<R>) -> Result<Option<Arc<presence::Presence>>, String> {
+fn presence_of<R: Runtime>(window: &tauri::Webview<R>, app: &AppHandle<R>) -> Result<Option<Arc<presence::Presence>>, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -336,13 +334,13 @@ fn presence_of<R: Runtime>(window: &tauri::WebviewWindow<R>, app: &AppHandle<R>)
 }
 
 #[tauri::command]
-pub async fn manager_presence_status<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>) -> Result<Option<presence::PresenceStatus>, String> {
+pub async fn manager_presence_status<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>) -> Result<Option<presence::PresenceStatus>, String> {
   let p = presence_of(&window, &app)?;
   blocking(move || Ok(p.map(|p| p.status()))).await
 }
 
 #[tauri::command]
-pub async fn manager_presence_setup<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>) -> Result<usize, String> {
+pub async fn manager_presence_setup<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>) -> Result<usize, String> {
   let p = presence_of(&window, &app)?.ok_or_else(|| "Desktop approvals need macOS".to_owned())?;
   let relay = relay_of(&app)?;
   blocking(move || {
@@ -353,14 +351,14 @@ pub async fn manager_presence_setup<R: Runtime>(window: tauri::WebviewWindow<R>,
 }
 
 #[tauri::command]
-pub async fn manager_presence_publish<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>) -> Result<usize, String> {
+pub async fn manager_presence_publish<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>) -> Result<usize, String> {
   presence_of(&window, &app)?.ok_or_else(|| "Desktop approvals need macOS".to_owned())?;
   let relay = relay_of(&app)?;
   blocking(move || relay.publish_presence()).await
 }
 
 #[tauri::command]
-pub async fn manager_presence_lock<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>) -> Result<(), String> {
+pub async fn manager_presence_lock<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>) -> Result<(), String> {
   if let Some(p) = presence_of(&window, &app)? {
     p.lock_now();
   }
@@ -368,7 +366,7 @@ pub async fn manager_presence_lock<R: Runtime>(window: tauri::WebviewWindow<R>, 
 }
 
 fn manager_window_visible<R: Runtime>(app: &AppHandle<R>) -> bool {
-  app.get_webview_window(LABEL).is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
+  crate::screens::find(app, LABEL).is_some_and(|w| w.is_visible() && !w.is_minimized())
 }
 
 fn switch_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<relay::switch::SwitchRelay>, String> {
@@ -489,7 +487,7 @@ pub async fn manager_cancel<R: Runtime>(app: AppHandle<R>, room: RoomRef, id: St
 }
 
 #[tauri::command]
-pub async fn manager_submit_draft<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: RoomRef, expected_fingerprint: String) -> Result<(), String> {
+pub async fn manager_submit_draft<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef, expected_fingerprint: String) -> Result<(), String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -500,7 +498,7 @@ pub async fn manager_submit_draft<R: Runtime>(window: tauri::WebviewWindow<R>, a
 }
 
 #[tauri::command]
-pub async fn manager_clear_draft<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: RoomRef, expected_fingerprint: String) -> Result<(), String> {
+pub async fn manager_clear_draft<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef, expected_fingerprint: String) -> Result<(), String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -511,7 +509,7 @@ pub async fn manager_clear_draft<R: Runtime>(window: tauri::WebviewWindow<R>, ap
 }
 
 #[tauri::command]
-pub async fn manager_dismiss_question<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: RoomRef, question_id: String) -> Result<(), String> {
+pub async fn manager_dismiss_question<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef, question_id: String) -> Result<(), String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -522,7 +520,7 @@ pub async fn manager_dismiss_question<R: Runtime>(window: tauri::WebviewWindow<R
 }
 
 #[tauri::command]
-pub async fn manager_dismiss_all_questions<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: RoomRef) -> Result<usize, String> {
+pub async fn manager_dismiss_all_questions<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef) -> Result<usize, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -534,7 +532,7 @@ pub async fn manager_dismiss_all_questions<R: Runtime>(window: tauri::WebviewWin
 
 #[tauri::command]
 pub async fn manager_resolve_dialog<R: Runtime>(
-  window: tauri::WebviewWindow<R>,
+  window: tauri::Webview<R>,
   app: AppHandle<R>,
   room: RoomRef,
   dialog_id: String,
@@ -551,7 +549,7 @@ pub async fn manager_resolve_dialog<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn manager_artifact_list<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: RoomRef) -> Result<Vec<tmgr_ipc::artifacts::ArtifactSummary>, String> {
+pub async fn manager_artifact_list<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef) -> Result<Vec<tmgr_ipc::artifacts::ArtifactSummary>, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -561,7 +559,7 @@ pub async fn manager_artifact_list<R: Runtime>(window: tauri::WebviewWindow<R>, 
 
 #[tauri::command]
 pub async fn manager_artifact_read<R: Runtime>(
-  window: tauri::WebviewWindow<R>,
+  window: tauri::Webview<R>,
   app: AppHandle<R>,
   room: RoomRef,
   name: String,
@@ -577,7 +575,7 @@ pub async fn manager_artifact_read<R: Runtime>(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn manager_artifact_write<R: Runtime>(
-  window: tauri::WebviewWindow<R>,
+  window: tauri::Webview<R>,
   app: AppHandle<R>,
   room: RoomRef,
   name: String,
@@ -598,7 +596,7 @@ pub async fn manager_artifact_write<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn manager_artifact_versions<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: RoomRef, name: String) -> Result<tmgr_ipc::artifacts::ArtifactVersionsResult, String> {
+pub async fn manager_artifact_versions<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef, name: String) -> Result<tmgr_ipc::artifacts::ArtifactVersionsResult, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -608,7 +606,7 @@ pub async fn manager_artifact_versions<R: Runtime>(window: tauri::WebviewWindow<
 
 #[tauri::command]
 pub async fn manager_artifact_rollback<R: Runtime>(
-  window: tauri::WebviewWindow<R>,
+  window: tauri::Webview<R>,
   app: AppHandle<R>,
   room: RoomRef,
   name: String,
@@ -666,7 +664,7 @@ pub async fn manager_agent_models<R: Runtime>(app: AppHandle<R>, agent: String, 
 }
 
 #[tauri::command]
-pub async fn manager_folder_projects<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, machine: String) -> Result<tmgr_ipc::folders::FolderProjectsResult, String> {
+pub async fn manager_folder_projects<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, machine: String) -> Result<tmgr_ipc::folders::FolderProjectsResult, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -675,7 +673,7 @@ pub async fn manager_folder_projects<R: Runtime>(window: tauri::WebviewWindow<R>
 }
 
 #[tauri::command]
-pub async fn manager_folder_browse<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, machine: String, dir: String) -> Result<tmgr_ipc::folders::FolderBrowseResult, String> {
+pub async fn manager_folder_browse<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, machine: String, dir: String) -> Result<tmgr_ipc::folders::FolderBrowseResult, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -685,7 +683,7 @@ pub async fn manager_folder_browse<R: Runtime>(window: tauri::WebviewWindow<R>, 
 
 #[tauri::command]
 pub async fn manager_folder_worktrees<R: Runtime>(
-  window: tauri::WebviewWindow<R>,
+  window: tauri::Webview<R>,
   app: AppHandle<R>,
   machine: String,
   repo: Option<String>,
@@ -698,7 +696,7 @@ pub async fn manager_folder_worktrees<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn manager_folder_pin<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, machine: String, path: String) -> Result<tmgr_ipc::folders::FolderPinResult, String> {
+pub async fn manager_folder_pin<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, machine: String, path: String) -> Result<tmgr_ipc::folders::FolderPinResult, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -707,7 +705,7 @@ pub async fn manager_folder_pin<R: Runtime>(window: tauri::WebviewWindow<R>, app
 }
 
 #[tauri::command]
-pub async fn manager_folder_unpin<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, machine: String, path: String) -> Result<tmgr_ipc::folders::FolderPinResult, String> {
+pub async fn manager_folder_unpin<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, machine: String, path: String) -> Result<tmgr_ipc::folders::FolderPinResult, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -717,7 +715,7 @@ pub async fn manager_folder_unpin<R: Runtime>(window: tauri::WebviewWindow<R>, a
 
 #[tauri::command]
 pub async fn manager_folder_mkdir<R: Runtime>(
-  window: tauri::WebviewWindow<R>,
+  window: tauri::Webview<R>,
   app: AppHandle<R>,
   machine: String,
   parent: String,
@@ -732,7 +730,7 @@ pub async fn manager_folder_mkdir<R: Runtime>(
 
 #[tauri::command]
 pub async fn manager_folder_create_worktree<R: Runtime>(
-  window: tauri::WebviewWindow<R>,
+  window: tauri::Webview<R>,
   app: AppHandle<R>,
   machine: String,
   repo: String,
@@ -746,7 +744,7 @@ pub async fn manager_folder_create_worktree<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn manager_switch_agent<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, room: RoomRef, agent: String, model: String) -> Result<serde_json::Value, String> {
+pub async fn manager_switch_agent<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef, agent: String, model: String) -> Result<serde_json::Value, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -803,7 +801,7 @@ pub async fn manager_trust_state<R: Runtime>(app: AppHandle<R>) -> Result<relay:
 }
 
 #[tauri::command]
-pub async fn manager_permit_answer<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, card_id: String, choice: relay::permit::PermitAnswer, confirmed: bool) -> Result<(), String> {
+pub async fn manager_permit_answer<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, card_id: String, choice: relay::permit::PermitAnswer, confirmed: bool) -> Result<(), String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -813,7 +811,7 @@ pub async fn manager_permit_answer<R: Runtime>(window: tauri::WebviewWindow<R>, 
 
 #[tauri::command]
 pub async fn manager_poll_answer<R: Runtime>(
-  window: tauri::WebviewWindow<R>,
+  window: tauri::Webview<R>,
   app: AppHandle<R>,
   room: backend::RoomRef,
   card_id: String,
@@ -827,7 +825,7 @@ pub async fn manager_poll_answer<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn manager_permit_refresh<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, card_id: String) -> Result<(), String> {
+pub async fn manager_permit_refresh<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, card_id: String) -> Result<(), String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -1288,7 +1286,7 @@ pub async fn manager_spawn_profiles<R: Runtime>(app: AppHandle<R>) -> Result<Vec
 }
 
 #[tauri::command]
-pub async fn manager_spawn_session<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, req: ManagerSpawnReq) -> Result<ManagerSpawnRes, String> {
+pub async fn manager_spawn_session<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, req: ManagerSpawnReq) -> Result<ManagerSpawnRes, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -1376,7 +1374,7 @@ fn runner_of<R: Runtime>(app: &AppHandle<R>) -> Result<crate::runner::Runner, St
 }
 
 #[tauri::command]
-pub async fn manager_remote_policy<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>) -> Result<tmgr_ipc::api::RemotePolicyInfo, String> {
+pub async fn manager_remote_policy<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>) -> Result<tmgr_ipc::api::RemotePolicyInfo, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -1385,7 +1383,7 @@ pub async fn manager_remote_policy<R: Runtime>(window: tauri::WebviewWindow<R>, 
 }
 
 #[tauri::command]
-pub async fn manager_remote_policy_set<R: Runtime>(window: tauri::WebviewWindow<R>, app: AppHandle<R>, leader: String, ask: bool) -> Result<tmgr_ipc::api::RemotePolicyInfo, String> {
+pub async fn manager_remote_policy_set<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, leader: String, ask: bool) -> Result<tmgr_ipc::api::RemotePolicyInfo, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -1395,7 +1393,7 @@ pub async fn manager_remote_policy_set<R: Runtime>(window: tauri::WebviewWindow<
 
 #[tauri::command]
 pub async fn manager_spawn_decide<R: Runtime>(
-  window: tauri::WebviewWindow<R>,
+  window: tauri::Webview<R>,
   app: AppHandle<R>,
   card_id: String,
   request: String,
