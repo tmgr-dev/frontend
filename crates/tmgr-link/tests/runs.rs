@@ -59,6 +59,10 @@ struct FakeState {
     shell_kills: Vec<(String, String)>,
     shell_attach_origins: Vec<Origin>,
     attach_inputs: Vec<Vec<u8>>,
+    break_audit_on_shell_create: Option<Paths>,
+    fail_shell_kill: bool,
+    shell_revokes: Vec<String>,
+    refuse_shell_create: Option<&'static str>,
 }
 
 #[derive(Clone, Default)]
@@ -338,7 +342,20 @@ impl Backend for Fake {
     fn shell_create(&mut self, req: &ShellCreateParams) -> Result<SessionInfo, BackendError> {
         let mut s = self.0.lock().unwrap();
         s.calls.push("shell.create".into());
+        if let Some(code) = s.refuse_shell_create {
+            return Err(BackendError::Refused {
+                code: code.into(),
+                message: "no".into(),
+            });
+        }
         s.shell_creates.push(req.clone());
+        if let Some(paths) = s.break_audit_on_shell_create.clone() {
+            use std::os::unix::fs::PermissionsExt;
+            for e in std::fs::read_dir(paths.audit_dir()).unwrap() {
+                let p = e.unwrap().path();
+                std::fs::set_permissions(p, std::fs::Permissions::from_mode(0)).unwrap();
+            }
+        }
         s.next += 1;
         let id = format!("s_shl{:06}", s.next);
         let i = shell_info(&id, &req.cwd.to_string_lossy(), req.origin.clone());
@@ -362,7 +379,17 @@ impl Backend for Fake {
         let mut s = self.0.lock().unwrap();
         s.calls.push("shell.kill".into());
         s.shell_kills.push((id.into(), signal.into()));
+        if s.fail_shell_kill {
+            return Err(BackendError::Unavailable("gone".into()));
+        }
         Ok(())
+    }
+
+    fn shell_revoke(&mut self, link: &str) -> Result<tmgr_link::runner::ShellRevoked, BackendError> {
+        let mut s = self.0.lock().unwrap();
+        s.calls.push("shell.revoke".into());
+        s.shell_revokes.push(link.into());
+        Ok(Default::default())
     }
 
     fn shell_attach(
@@ -3478,6 +3505,8 @@ fn shell_params_are_validated_strictly() {
         json!({"id":3,"method":"shell.create","params":{"cwd":"/tmp","pin":PIN,"cols":0}}),
         json!({"id":4,"method":"shell.create","params":{"cwd":"/tmp","pin":PIN,"command":"a\nb"}}),
         json!({"id":5,"method":"shell.kill","params":{"session":"../x"}}),
+        json!({"id":6,"method":"shell.create","params":{"cwd":"/tmp","pin":PIN,"name":"a\u{202e}b"}}),
+        json!({"id":7,"method":"shell.create","params":{"cwd":"/tmp/a\u{2028}b","pin":PIN}}),
     ];
     let r = session(&w, "laptop", E1, &fake, &items);
     for reply in &r {
@@ -3746,6 +3775,49 @@ fn a_generation_bump_ends_a_live_shell_attach_even_with_allow_shell_on() {
     }
     l.finish();
     assert!(fake.0.lock().unwrap().attach_inputs.is_empty());
+}
+
+fn audit_failing_shell_create(kill_fails: bool) -> (World, Fake, Vec<Value>) {
+    let w = shell_world(true);
+    let fake = shell_fake();
+    {
+        let mut s = fake.0.lock().unwrap();
+        s.break_audit_on_shell_create = Some(w.paths.clone());
+        s.fail_shell_kill = kill_fails;
+    }
+    let r = session(&w, "laptop", E1, &fake, &[open_shell(PIN)]);
+    (w, fake, r)
+}
+
+#[test]
+fn a_shell_whose_open_audit_fails_is_killed_and_the_request_refused() {
+    let (_w, fake, r) = audit_failing_shell_create(false);
+    assert_eq!(r[0]["error"], "audit_unavailable", "{}", r[0]);
+    let s = fake.0.lock().unwrap();
+    assert_eq!(s.shell_kills.len(), 1);
+    assert_eq!(s.shell_kills[0].1, "kill");
+    assert!(s.shell_revokes.is_empty());
+}
+
+#[test]
+fn when_the_kill_after_a_failed_open_audit_fails_the_link_is_revoked_on_the_runner() {
+    let (_w, fake, r) = audit_failing_shell_create(true);
+    assert_eq!(r[0]["error"], "audit_unavailable", "{}", r[0]);
+    let s = fake.0.lock().unwrap();
+    assert_eq!(s.shell_kills.len(), 1);
+    assert_eq!(s.shell_revokes, ["laptop"]);
+}
+
+#[test]
+fn the_runner_shell_limit_is_audited_as_a_limit_refusal() {
+    let w = shell_world(true);
+    let fake = shell_fake();
+    fake.0.lock().unwrap().refuse_shell_create = Some("limit");
+    let r = session(&w, "laptop", E1, &fake, &[open_shell(PIN)]);
+    assert_eq!(r[0]["error"], "limit", "{}", r[0]);
+    let ev = w.audit();
+    assert!(refusals(&ev).iter().any(|e| e["reason"] == "limit"));
+    assert_eq!(failures(&w), 0);
 }
 
 #[test]

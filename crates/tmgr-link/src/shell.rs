@@ -128,7 +128,7 @@ fn dimension(obj: &Map<String, Value>, key: &str, default: u16, max: u16) -> Res
 }
 
 fn printable(s: &str) -> bool {
-    !s.chars().any(char::is_control)
+    !s.chars().any(char::is_control) && attach::is_clean(s)
 }
 
 struct Create {
@@ -149,7 +149,7 @@ fn parse_create(obj: &Map<String, Value>) -> Result<Create, String> {
     let command = text("command")?;
     if command
         .as_deref()
-        .is_some_and(|c| c.len() > MAX_SHELL_COMMAND || !printable(c))
+        .is_some_and(|c| c.len() > MAX_SHELL_COMMAND || c.chars().any(char::is_control))
     {
         return Err("command must be at most 4096 bytes without control characters".into());
     }
@@ -356,12 +356,30 @@ fn create(
                 },
             )
         }
+        Err(BackendError::Refused { code, .. }) if code == "limit" => {
+            return refused(
+                conn,
+                id,
+                "limit",
+                "limit",
+                "the follower has too many shells open; close one and retry",
+            )
+        }
         Err(e) => return failed(conn, method, args, id, &e),
     };
     let stop = |st: &mut State| {
-        let _ = with_backend(conn, st, false, None, |b| {
+        let killed = with_backend(conn, st, false, None, |b| {
             b.shell_kill(&info.id, "kill", &origin)
         });
+        if killed.is_err() {
+            let revoked = with_backend(conn, st, false, None, |b| b.shell_revoke(&origin.link));
+            if !matches!(&revoked, Ok(r) if r.surviving.is_empty()) {
+                eprintln!(
+                    "tmgr worker: could not confirm that shell {} was closed after an audit failure",
+                    info.id
+                );
+            }
+        }
     };
     if !is_shell(&info) {
         stop(st);
@@ -528,7 +546,7 @@ fn attach_shell(
     let (why, stats) = attach_loop(conn, st, chan, stream.as_mut(), &session, &access);
     stream.detach();
     let _ = marker(None);
-    let _ = conn.note(
+    let ended = conn.note(
         "worker.shell_end",
         json!({
             "link": conn.name,
@@ -538,5 +556,11 @@ fn attach_shell(
             "input_bytes": stats.bytes,
         }),
     );
+    if let Err(e) = ended {
+        eprintln!(
+            "tmgr worker: could not record worker.shell_end for {session}: {}",
+            clean_line(&e.to_string(), 200)
+        );
+    }
     Step::Done
 }
