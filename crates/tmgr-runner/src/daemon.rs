@@ -6095,7 +6095,7 @@ impl Runner {
         let shell = (meta.kind == Some(SessionKind::Shell)).then(|| {
             screen.set_shell_nonce(meta.shell_nonce.clone());
             screen.set_osc_status_reply(true);
-            det.set_shell(now_ms());
+            det.set_shell();
             ShellRt {
                 tracker: osc::ShellTracker::new(Some(meta.cwd.clone())),
                 start_cmd: None,
