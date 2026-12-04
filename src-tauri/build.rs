@@ -318,6 +318,8 @@ const APP_COMMANDS: &[&str] = &[
   "phones_confirm",
   "phones_cancel",
   "phones_revoke",
+  "cli_install_status",
+  "cli_install",
 ];
 
 fn build_widget_reload() {

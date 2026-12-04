@@ -43,6 +43,7 @@ tmgr-core = { path = "crates/tmgr-core" }
 tmgr-link = { path = "crates/tmgr-link" }
 tmgr-ipc = { path = "crates/tmgr-ipc" }
 tmgr-runner = { path = "crates/tmgr-runner" }
+tmgr-service = { path = "crates/tmgr-service" }
 tmgr-usage = { path = "crates/tmgr-usage" }
 tmgr-session = { path = "crates/tmgr-session" }
 tmgr-queue = { path = "crates/tmgr-queue" }

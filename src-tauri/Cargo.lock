@@ -5979,6 +5979,7 @@ dependencies = [
  "tmgr-ipc",
  "tmgr-onetime",
  "tmgr-phone",
+ "tmgr-service",
  "tmgr-session",
  "tmgr-spawn-auth",
  "tmgr-usage",
@@ -6054,6 +6055,10 @@ dependencies = [
  "sha2 0.11.1",
  "subtle",
 ]
+
+[[package]]
+name = "tmgr-service"
+version = "1.0.227"
 
 [[package]]
 name = "tmgr-session"
