@@ -3,6 +3,14 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.277 — 2026-12-04
+
+- One sidebar on the desktop: the left list now follows the screen. Tasks shows Main and Categories, Pages shows the pages tree, and More has no list. The duplicate global sidebar is gone.
+- The workspace switcher moved into the titlebar, and the user menu (with Create account for local-only users) and More (Settings, Chats, Docs and other tools) sit at the bottom of the rail.
+- Menus open over docked screens (Manager, Decisions, Outbox, Terminal) instead of behind them, and the docked screen comes back when the menu closes.
+- The titlebar of a docked Terminal shows the active tab name.
+- Opening Settings or another page from the user or workspace menu while a docked screen is open now switches to the page instead of showing it hidden.
+
 ## 0.9.276 — 2026-12-04
 
 - Pop out and dock back (macOS): every screen in the main window (Manager, Decisions, Outbox, Terminal) has a Pop out button in the titlebar that moves it into its own window. The rail item of a popped screen is dimmed; click it to bring that window to the front. Press Dock back in the window to return the screen to the main window. Closing a popped window docks the screen again next time. The popped state is remembered across restarts (the window opens when you next open that screen).
