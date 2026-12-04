@@ -15,6 +15,7 @@ struct Fake {
   bootstrap_fail_times: usize,
   restart_json: String,
   broken_target: Option<PathBuf>,
+  broken_temp: bool,
 }
 
 impl Sys for Fake {
@@ -34,6 +35,9 @@ impl Sys for Fake {
 impl Host for Fake {
   fn probe_version(&mut self, exe: &Path) -> Option<String> {
     if self.broken_target.as_deref() == Some(exe) {
+      return None;
+    }
+    if self.broken_temp && exe.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".tmgr.tmp")) {
       return None;
     }
     if fs::read(exe).ok().as_deref() == Some(b"bundled-binary".as_slice()) {
@@ -465,10 +469,52 @@ fn systemd_repoint_keeps_path_and_starts_the_unit() {
 }
 
 #[test]
-fn install_that_does_not_run_is_failed() {
+fn install_that_does_not_run_is_failed_and_leaves_the_old_target() {
   let mut e = env(Platform::Launchd);
-  e.host.broken_target = Some(e.ctx.target.clone());
-  let r = run_install(&e.ctx, &mut e.host, false, false);
+  put_target(&mut e, b"old", Some("1.0.100"));
+  e.host.broken_temp = true;
+  let r = run_install(&e.ctx, &mut e.host, true, false);
   assert_eq!(r.outcome, Outcome::Failed);
   assert!(r.message.contains("does not run"));
+  assert_eq!(fs::read(&e.ctx.target).unwrap(), b"old");
+  let left: Vec<_> = fs::read_dir(e.ctx.target.parent().unwrap()).unwrap().map(|f| f.unwrap().file_name()).collect();
+  assert_eq!(left.len(), 1);
+}
+
+#[test]
+fn unrunnable_bundled_cli_fails_before_touching_anything() {
+  let mut e = env(Platform::Launchd);
+  put_target(&mut e, b"newer-cli", Some("9.0.0"));
+  e.host.broken_target = e.ctx.bundled.clone();
+  for confirm in [false, true] {
+    let r = run_install(&e.ctx, &mut e.host, confirm, false);
+    assert_eq!((r.outcome, r.needs.is_empty()), (Outcome::Failed, true));
+    assert!(r.message.contains("bundled"));
+  }
+  assert_eq!(fs::read(&e.ctx.target).unwrap(), b"newer-cli");
+  assert!(e.host.calls.is_empty());
+}
+
+#[test]
+fn replace_and_repoint_are_asked_together_before_anything_changes() {
+  let mut e = env(Platform::Launchd);
+  let old = plist_with("/old/place/tmgr", "/keep/me");
+  put_service(&e, &old);
+  put_target(&mut e, b"old", Some("1.0.100"));
+  let r = run_install(&e.ctx, &mut e.host, false, false);
+  assert_eq!((r.outcome, r.needs), (Outcome::NeedsConfirm, vec![Need::ReplaceBinary, Need::RepointService]));
+  assert!(r.message.contains("/old/place/tmgr"));
+  assert!(e.host.calls.is_empty());
+  assert_eq!(fs::read_to_string(&e.ctx.svc.file).unwrap(), old);
+  assert_eq!(fs::read(&e.ctx.target).unwrap(), b"old");
+}
+
+#[test]
+fn service_exe_through_a_symlink_to_the_target_counts_as_the_target() {
+  let mut e = env(Platform::Launchd);
+  put_target(&mut e, b"bundled-binary", Some("1.0.230"));
+  let link = e.dir.path().join("link-to-tmgr");
+  symlink(&e.ctx.target, &link).unwrap();
+  put_service(&e, &plist_with(link.to_str().unwrap(), "/p"));
+  assert_eq!(status(&e.ctx, &mut e.host).service, ServiceState::Ok);
 }

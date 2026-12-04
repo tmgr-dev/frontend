@@ -60,7 +60,7 @@ export const installCliTool = async (
 	confirm: (pending: CliInstallResult) => Promise<boolean>,
 ): Promise<CliInstallResult> => {
 	const first = await cliInstall(false, registerService);
-	if (first.outcome !== 'needsConfirm') return first;
+	if (first.needs.length === 0) return first;
 	if (!(await confirm(first))) return first;
 	return cliInstall(true, registerService);
 };

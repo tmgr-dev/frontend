@@ -138,6 +138,22 @@ describe('install click', () => {
 		});
 	});
 
+	it('asks for confirmation when an installed binary still needs a service repoint', async () => {
+		const pending = result({ outcome: 'updated', needs: ['repointService'] });
+		mockInvoke
+			.mockResolvedValueOnce(pending)
+			.mockResolvedValueOnce(result({ outcome: 'updated' }));
+		const confirm = jest.fn().mockResolvedValue(true);
+
+		await installCliTool(false, confirm);
+
+		expect(confirm).toHaveBeenCalledWith(pending);
+		expect(mockInvoke).toHaveBeenNthCalledWith(2, 'cli_install', {
+			confirmReplace: true,
+			registerService: false,
+		});
+	});
+
 	it('leaves everything untouched when the confirmation is declined', async () => {
 		mockInvoke.mockResolvedValueOnce(
 			result({ outcome: 'needsConfirm', needs: ['replaceBinary'] }),
