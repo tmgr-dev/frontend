@@ -344,21 +344,20 @@ fn shell_revoked(v: &Value) -> ShellRevoked {
             .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX))
     };
     let hupped = revoked_count(v);
+    let listed = v.get("surviving").and_then(Value::as_array);
+    let surviving: Vec<String> = listed
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|id| valid_session_id(id))
+        .map(str::to_string)
+        .collect();
+    let malformed = listed.is_some_and(|a| a.len() != surviving.len());
     ShellRevoked {
         hupped,
-        unconfirmed: hupped > 0 && !v.get("surviving").is_some_and(Value::is_array),
+        unconfirmed: malformed || (hupped > 0 && listed.is_none()),
         killed: count("killed"),
-        surviving: v
-            .get("surviving")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .filter(|id| valid_session_id(id))
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default(),
+        surviving,
     }
 }
 
@@ -737,8 +736,7 @@ mod tests {
 
     #[test]
     fn the_shell_revoke_reply_carries_killed_and_surviving_and_old_runners_still_parse() {
-        let v =
-            serde_json::json!({"hupped": 3, "killed": 1, "surviving": ["s_abcdefghij", "../x"]});
+        let v = serde_json::json!({"hupped": 3, "killed": 1, "surviving": ["s_abcdefghij"]});
         assert_eq!(
             shell_revoked(&v),
             ShellRevoked {
@@ -758,6 +756,9 @@ mod tests {
                 unconfirmed: true,
             }
         );
+        let bad = serde_json::json!({"hupped": 1, "surviving": ["../x", 7]});
+        let r = shell_revoked(&bad);
+        assert!(r.unconfirmed && r.surviving.is_empty());
         let none = serde_json::json!({"hupped": 0});
         assert!(!shell_revoked(&none).unconfirmed);
     }

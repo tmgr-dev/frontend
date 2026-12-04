@@ -62,6 +62,8 @@ struct FakeState {
     break_audit_on_shell_create: Option<Paths>,
     fail_shell_kill: bool,
     kill_leaves_shell_alive: bool,
+    bump_generation_on_kill: Option<Paths>,
+    hide_after_kill: bool,
     lists_after_kill: u32,
     refuse_shell_create: Option<&'static str>,
 }
@@ -370,6 +372,9 @@ impl Backend for Fake {
         if !s.shell_kills.is_empty() {
             s.lists_after_kill += 1;
         }
+        if s.hide_after_kill && !s.shell_kills.is_empty() {
+            return Ok(Vec::new());
+        }
         Ok(s.sessions
             .iter()
             .filter(|x| {
@@ -385,6 +390,13 @@ impl Backend for Fake {
         s.shell_kills.push((id.into(), signal.into()));
         if s.fail_shell_kill {
             return Err(BackendError::Unavailable("gone".into()));
+        }
+        if let Some(paths) = s.bump_generation_on_kill.clone() {
+            Store::update(&paths, |st| {
+                st.generations.insert("laptop".into(), 99);
+                Ok(())
+            })
+            .unwrap();
         }
         if signal == "kill" && !s.kill_leaves_shell_alive {
             s.sessions.retain(|x| x.id != id);
@@ -3807,6 +3819,22 @@ fn a_shell_that_keeps_listing_after_the_kill_is_polled_until_the_deadline_and_re
     let s = fake.0.lock().unwrap();
     assert_eq!(s.shell_kills.len(), 1);
     assert!(s.lists_after_kill >= 5, "{}", s.lists_after_kill);
+}
+
+#[test]
+fn a_shell_hidden_by_a_generation_change_during_containment_is_not_a_confirmed_exit() {
+    let w = shell_world(true);
+    let fake = shell_fake();
+    {
+        let mut s = fake.0.lock().unwrap();
+        s.break_audit_on_shell_create = Some(w.paths.clone());
+        s.kill_leaves_shell_alive = true;
+        s.hide_after_kill = true;
+        s.bump_generation_on_kill = Some(w.paths.clone());
+    }
+    let r = session(&w, "laptop", E1, &fake, &[open_shell(PIN)]);
+    assert_eq!(r[0]["error"], "audit_unavailable", "{}", r[0]);
+    assert_eq!(fake.0.lock().unwrap().lists_after_kill, 1);
 }
 
 #[test]

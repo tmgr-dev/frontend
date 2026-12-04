@@ -382,10 +382,10 @@ fn create(
         Err(e) => return failed(conn, method, args, id, &e),
     };
     let stop = |st: &mut State| {
-        let killed = with_backend(conn, st, false, None, |b| {
+        let deadline = Instant::now() + CONTAIN_WAIT;
+        let killed = with_backend(conn, st, false, Some(deadline), |b| {
             b.shell_kill(&info.id, "kill", &origin)
         });
-        let deadline = Instant::now() + CONTAIN_WAIT;
         if killed.is_err() || !confirm_exit(conn, st, &info.id, &origin, deadline) {
             eprintln!(
                 "tmgr worker: shell {} could not be confirmed closed after an audit failure",
@@ -419,17 +419,23 @@ fn create(
 const CONTAIN_WAIT: Duration = Duration::from_secs(2);
 const CONTAIN_POLL: Duration = Duration::from_millis(50);
 
+fn exit_confirmed(listed: &[SessionInfo], id: &str, still_current: bool) -> bool {
+    still_current
+        && listed
+            .iter()
+            .find(|s| s.id == id)
+            .is_none_or(|s| s.state.kind == StateKind::Exited)
+}
+
 fn confirm_exit(conn: &Conn, st: &mut State, id: &str, origin: &Origin, deadline: Instant) -> bool {
     loop {
-        let gone = with_backend(conn, st, false, None, |b| b.shell_list(origin)).is_ok_and(|l| {
-            l.iter()
-                .find(|s| s.id == id)
-                .is_none_or(|s| s.state.kind == StateKind::Exited)
-        });
-        if gone {
-            return true;
+        let listed = with_backend(conn, st, false, Some(deadline), |b| b.shell_list(origin));
+        if let Ok(l) = listed {
+            if exit_confirmed(&l, id, still_allowed(conn, origin.generation)) {
+                return true;
+            }
         }
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline || !still_allowed(conn, origin.generation) {
             return false;
         }
         std::thread::sleep(CONTAIN_POLL);
@@ -616,5 +622,19 @@ mod tests {
         };
         assert!(parse_create(&mut bad).is_err());
         assert!(!bad.contains_key("pin"));
+    }
+
+    #[test]
+    fn an_absent_shell_confirms_the_exit_only_while_the_origin_is_current() {
+        let live: SessionInfo = serde_json::from_value(json!({
+            "id": "s_abcdefghij", "name": "shell", "argv": ["sh"], "cwd": "/",
+            "state": {"kind": "working", "since_ms": 1},
+            "created_ms": 1, "cols": 80, "rows": 24, "shim_pid": 1, "child_pid": 2,
+            "kind": "shell",
+        }))
+        .unwrap();
+        assert!(exit_confirmed(&[], "s_abcdefghij", true));
+        assert!(!exit_confirmed(&[], "s_abcdefghij", false));
+        assert!(!exit_confirmed(&[live], "s_abcdefghij", true));
     }
 }
