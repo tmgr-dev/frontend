@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use tmgr_ipc::api::{
     caps, limits, method, AttachParams, ErrorCode, IdParams, KillParams, OriginRevokeParams,
-    RenameParams, RunCreateReq, SendParams, SessionInfo,
+    RenameParams, RunCreateReq, SendParams, SessionInfo, ShellRevokeParams,
 };
 use tmgr_ipc::frame::{read_frame, write_json, Frame};
 use tmgr_ipc::proto::{valid_session_id, ClientMsg, Request, Resize, Scroll, ServerMsg};
@@ -96,6 +96,12 @@ pub trait Backend: Send {
         bracketed: bool,
     ) -> Result<(), BackendError>;
     fn origin_revoke(&mut self, link: &str, generation: u64) -> Result<OriginKilled, BackendError>;
+    fn shell_supported(&self) -> bool {
+        false
+    }
+    fn shell_revoke(&mut self, _link: &str) -> Result<u32, BackendError> {
+        Ok(0)
+    }
     fn attach(
         &mut self,
         id: &str,
@@ -109,6 +115,7 @@ pub struct RunnerClient {
     next_id: u64,
     deadline: Option<Instant>,
     modes: bool,
+    shell: bool,
 }
 
 const HANDSHAKE_CAP: Duration = Duration::from_secs(5);
@@ -131,7 +138,7 @@ fn open(
     client: &str,
     required: &[&str],
     deadline: Option<Instant>,
-) -> Result<(UnixStream, bool), BackendError> {
+) -> Result<(UnixStream, bool, bool), BackendError> {
     dirs::check_private_dir(dir).map_err(unavailable)?;
     let secret = secret::read(&dir.join("client.secret")).map_err(unavailable)?;
     let ep = endpoint::Endpoint::load_runner(dir).map_err(unavailable)?;
@@ -167,7 +174,8 @@ fn open(
     let modes = [caps::NO_SANDBOX_V1, caps::PERMISSION_MODE_V1]
         .iter()
         .all(|cap| welcome.caps.iter().any(|c| c == cap));
-    Ok((stream, modes))
+    let shell = welcome.caps.iter().any(|c| c == caps::SHELL_V1);
+    Ok((stream, modes, shell))
 }
 
 impl RunnerClient {
@@ -184,7 +192,7 @@ impl RunnerClient {
         client: &str,
         deadline: Option<Instant>,
     ) -> Result<RunnerClient, BackendError> {
-        let (stream, modes) = open(
+        let (stream, modes, shell) = open(
             dir,
             client,
             &[
@@ -201,6 +209,7 @@ impl RunnerClient {
             next_id: 1,
             deadline,
             modes,
+            shell,
         })
     }
 
@@ -274,6 +283,15 @@ fn call_on(
     }
 }
 
+fn revoked_count(v: &Value) -> u32 {
+    let n = v.as_u64().or_else(|| {
+        ["hupped", "count"]
+            .iter()
+            .find_map(|k| v.get(k).and_then(Value::as_u64))
+    });
+    n.map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX))
+}
+
 fn attach_clean(s: &str) -> String {
     crate::attach::clean_text(&tmgr_core::text::truncate_chars(s, 40).0)
 }
@@ -293,6 +311,19 @@ impl Backend for RunnerClient {
 
     fn set_deadline(&mut self, deadline: Option<Instant>) {
         self.deadline = deadline;
+    }
+
+    fn shell_supported(&self) -> bool {
+        self.shell
+    }
+
+    fn shell_revoke(&mut self, link: &str) -> Result<u32, BackendError> {
+        if !self.shell {
+            return Ok(0);
+        }
+        let p = ShellRevokeParams { link: link.into() };
+        let v = self.call(method::SHELL_REVOKE, params(&p)?)?;
+        Ok(revoked_count(&v))
     }
 
     fn list(&mut self) -> Result<Vec<SessionInfo>, BackendError> {
@@ -399,7 +430,7 @@ impl Backend for RunnerClient {
         id: &str,
         size: Option<(u16, u16)>,
     ) -> Result<Box<dyn AttachSession>, BackendError> {
-        let (mut stream, _) = open(
+        let (mut stream, _, _) = open(
             &self.dir,
             CLIENT_NAME,
             &[caps::ATTACH_V1, caps::SESSIONS_V1],
@@ -501,5 +532,63 @@ impl AttachSession for RunnerAttach {
 impl Drop for RunnerAttach {
     fn drop(&mut self) {
         let _ = self.writer.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_revoke_reply_count_is_read_leniently() {
+        assert_eq!(revoked_count(&Value::Null), 0);
+        assert_eq!(revoked_count(&json!(3)), 3);
+        assert_eq!(revoked_count(&json!({"hupped": 2})), 2);
+        assert_eq!(revoked_count(&json!({"count": 1})), 1);
+        assert_eq!(revoked_count(&json!({"x": 1})), 0);
+        assert_eq!(revoked_count(&json!(u64::MAX)), u32::MAX);
+    }
+
+    struct Bare;
+    impl Backend for Bare {
+        fn list(&mut self) -> Result<Vec<SessionInfo>, BackendError> {
+            Ok(vec![])
+        }
+        fn create_run(&mut self, _: &RunCreateReq) -> Result<SessionInfo, BackendError> {
+            Err(BackendError::Unavailable("x".into()))
+        }
+        fn kill(&mut self, _: &str, _: &str) -> Result<(), BackendError> {
+            Ok(())
+        }
+        fn send(&mut self, _: &str, _: &str) -> Result<(), BackendError> {
+            Ok(())
+        }
+        fn remove(&mut self, _: &str) -> Result<(), BackendError> {
+            Ok(())
+        }
+        fn rename(&mut self, _: &str, _: &str) -> Result<(), BackendError> {
+            Ok(())
+        }
+        fn paste_image(&mut self, _: &str, _: &[u8], _: &str, _: bool) -> Result<(), BackendError> {
+            Ok(())
+        }
+        fn origin_revoke(&mut self, _: &str, _: u64) -> Result<OriginKilled, BackendError> {
+            Err(BackendError::Unavailable("x".into()))
+        }
+        fn attach(
+            &mut self,
+            _: &str,
+            _: Option<(u16, u16)>,
+        ) -> Result<Box<dyn AttachSession>, BackendError> {
+            Err(BackendError::Unavailable("x".into()))
+        }
+    }
+
+    #[test]
+    fn a_backend_without_shell_support_reports_none_and_revokes_nothing() {
+        let mut b = Bare;
+        assert!(!b.shell_supported());
+        assert_eq!(b.shell_revoke("laptop").unwrap(), 0);
     }
 }

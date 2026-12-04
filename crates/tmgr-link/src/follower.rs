@@ -23,6 +23,7 @@ pub struct ScopeInput {
     pub allow_bypass: Option<bool>,
     pub allow_no_sandbox: Option<bool>,
     pub chat_enroll: Option<bool>,
+    pub allow_shell: Option<bool>,
 }
 
 fn build_scope(base: &Scope, input: &ScopeInput) -> Result<Scope> {
@@ -92,6 +93,9 @@ fn build_scope(base: &Scope, input: &ScopeInput) -> Result<Scope> {
     }
     if let Some(on) = input.chat_enroll {
         scope.chat_enroll = on;
+    }
+    if let Some(on) = input.allow_shell {
+        scope.allow_shell = on;
     }
     Ok(scope)
 }
@@ -385,6 +389,7 @@ pub fn apply_scope(paths: &Paths, plan: &ScopePlan, bin: &Path) -> Result<()> {
         "allow_bypass": plan.new.allow_bypass,
         "allow_no_sandbox": plan.new.allow_no_sandbox,
         "chat_enroll": plan.new.chat_enroll,
+        "allow_shell": plan.new.allow_shell,
     });
     if plan.widening {
         audit.append("link.scope.intent", fields.clone())?;
@@ -549,7 +554,8 @@ fn survivors(backend: &mut dyn crate::runner::Backend, link: &str, cutoff: u64) 
 }
 
 pub fn must_close(new: &Scope, attached: &crate::registry::Attached) -> bool {
-    attached.remote && (!new.remote_control || (attached.bypass && !new.include_bypass))
+    (attached.remote && (!new.remote_control || (attached.bypass && !new.include_bypass)))
+        || (attached.shell && !new.allow_shell)
 }
 
 pub fn close_after_scope_change(
@@ -747,6 +753,7 @@ mod tests {
                 allow_bypass: None,
                 allow_no_sandbox: None,
                 chat_enroll: None,
+                allow_shell: None,
             },
         }
     }
@@ -1339,6 +1346,10 @@ mod tests {
     }
 
     fn marked_worker(f: &Fx, remote: bool, bypass: bool) -> std::process::Child {
+        marked_worker_as(f, remote, bypass, false)
+    }
+
+    fn marked_worker_as(f: &Fx, remote: bool, bypass: bool, shell: bool) -> std::process::Child {
         let child = std::process::Command::new("sleep")
             .arg("60")
             .stdin(std::process::Stdio::null())
@@ -1352,7 +1363,7 @@ mod tests {
             "pid": child.id(),
             "start": crate::registry::process_start(child.id()).unwrap(),
             "enrollment": "e",
-            "attached": {"run": "s_abc", "input": true, "remote": remote, "bypass": bypass},
+            "attached": {"run": "s_abc", "input": true, "remote": remote, "bypass": bypass, "shell": shell},
         });
         std::fs::write(
             dir.join(format!("laptop.{}.json", child.id())),
@@ -1407,6 +1418,57 @@ mod tests {
         .unwrap();
         assert_eq!(t.signalled, 2);
         assert_survivors(&mut ws, &[false, false, true]);
+    }
+
+    #[test]
+    fn must_close_ends_shell_attaches_only_when_allow_shell_is_off() {
+        let shell = crate::registry::Attached {
+            run: "s_abc".into(),
+            input: true,
+            remote: false,
+            bypass: false,
+            shell: true,
+        };
+        let plain = crate::registry::Attached {
+            shell: false,
+            ..shell.clone()
+        };
+        let on = Scope {
+            allow_shell: true,
+            ..Default::default()
+        };
+        assert!(must_close(&Scope::default(), &shell));
+        assert!(!must_close(&on, &shell));
+        assert!(!must_close(&Scope::default(), &plain));
+        let remote_shell = crate::registry::Attached {
+            remote: true,
+            ..shell
+        };
+        assert!(must_close(
+            &Scope {
+                remote_control: true,
+                ..Default::default()
+            },
+            &remote_shell
+        ));
+    }
+
+    #[test]
+    fn denying_the_shell_closes_shell_attaches_and_spares_the_rest() {
+        let f = fx();
+        let mut ws = [
+            marked_worker_as(&f, false, false, true),
+            marked_worker_as(&f, true, false, false),
+        ];
+        let t = close_after_scope_change(
+            &f.paths,
+            "laptop",
+            &flags(true, false),
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(t.signalled, 1);
+        assert_survivors(&mut ws, &[false, true]);
     }
 
     #[test]

@@ -27,6 +27,8 @@ pub struct Scope {
     pub allow_no_sandbox: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chat_enroll: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_shell: bool,
 }
 
 pub fn is_bypass_session(s: &tmgr_ipc::api::SessionInfo) -> bool {
@@ -70,7 +72,8 @@ impl Scope {
         let remote = (self.remote_control && !old.remote_control)
             || (self.include_bypass && !old.include_bypass)
             || (self.allow_bypass && !old.allow_bypass)
-            || (self.allow_no_sandbox && !old.allow_no_sandbox);
+            || (self.allow_no_sandbox && !old.allow_no_sandbox)
+            || (self.allow_shell && !old.allow_shell);
         repos || agents || models || self.max > old.max || from || input || remote || enroll
     }
 
@@ -116,8 +119,13 @@ impl Scope {
         } else {
             "chat enroll: forbidden"
         };
+        let shell = if self.allow_shell {
+            "remote shell: allowed with the PIN"
+        } else {
+            "remote shell: forbidden"
+        };
         format!(
-            "{repos} · {agents} · {models} · max {} running · {from} · {input} · {remote} · bypass-permissions: {} · no-sandbox: {} · {enroll}",
+            "{repos} · {agents} · {models} · max {} running · {from} · {input} · {remote} · bypass-permissions: {} · no-sandbox: {} · {enroll} · {shell}",
             self.max,
             privileged(self.allow_bypass),
             privileged(self.allow_no_sandbox)
@@ -934,6 +942,41 @@ mod tests {
         };
         let back: Scope = toml::from_str(&toml::to_string(&on).unwrap()).unwrap();
         assert_eq!(back, on);
+    }
+
+    #[test]
+    fn allow_shell_defaults_off_is_not_written_when_off_widens_and_is_summarized() {
+        let old: Scope = toml::from_str("max = 1").unwrap();
+        assert!(!old.allow_shell);
+        assert!(!toml::to_string(&old).unwrap().contains("allow_shell"));
+        let on = Scope {
+            allow_shell: true,
+            ..old.clone()
+        };
+        assert!(toml::to_string(&on).unwrap().contains("allow_shell = true"));
+        let back: Scope = toml::from_str(&toml::to_string(&on).unwrap()).unwrap();
+        assert!(back.allow_shell);
+        assert!(on.widens(&old));
+        assert!(!old.widens(&on));
+        assert!(old.summary().contains("remote shell: forbidden"));
+        assert!(on.summary().contains("remote shell: allowed"));
+    }
+
+    #[test]
+    fn allow_shell_is_independent_of_remote_control_and_visibility() {
+        let shell = Scope {
+            allow_shell: true,
+            ..scope("/srv/a")
+        };
+        assert!(!shell.remote_control && !shell.controls(false));
+        assert!(!shell.may_see(false, false) && !shell.may_input(false, false));
+        assert!(shell.may_see(true, false));
+        let remote = Scope {
+            remote_control: true,
+            ..scope("/srv/a")
+        };
+        assert!(!remote.allow_shell);
+        assert!(remote.may_see(false, false) && remote.may_input(false, false));
     }
 
     #[test]

@@ -11,6 +11,8 @@ pub struct Attached {
     pub input: bool,
     pub remote: bool,
     pub bypass: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shell: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -629,6 +631,7 @@ mod tests {
             input: true,
             remote: true,
             bypass: false,
+            shell: false,
         };
         set_attached(&paths, "laptop", "e", Some(a)).unwrap();
         let got = attached_leaders(&paths);
@@ -665,6 +668,7 @@ mod tests {
                 input: false,
                 remote: true,
                 bypass: true,
+                shell: false,
             }),
         };
         write_atomic(
@@ -707,6 +711,7 @@ mod tests {
                 input: false,
                 remote: true,
                 bypass: false,
+                shell: false,
             }),
         };
         registry_dir(paths);

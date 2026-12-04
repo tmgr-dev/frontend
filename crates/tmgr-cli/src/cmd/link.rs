@@ -288,7 +288,7 @@ fn expand_agents(raw: &[String]) -> Vec<String> {
 }
 
 fn scope_json(s: &Scope) -> Value {
-    json!({"repos": s.repos, "agents": s.agents, "models": s.models, "max": s.max, "from": s.from, "allow_attach_input": s.allow_attach_input, "remote_control": s.remote_control, "include_bypass": s.include_bypass, "allow_bypass": s.allow_bypass, "allow_no_sandbox": s.allow_no_sandbox, "chat_enroll": s.chat_enroll})
+    json!({"repos": s.repos, "agents": s.agents, "models": s.models, "max": s.max, "from": s.from, "allow_attach_input": s.allow_attach_input, "remote_control": s.remote_control, "include_bypass": s.include_bypass, "allow_bypass": s.allow_bypass, "allow_no_sandbox": s.allow_no_sandbox, "chat_enroll": s.chat_enroll, "allow_shell": s.allow_shell})
 }
 
 fn trust(paths: &Paths, a: &TrustArgs) -> Result<Output> {
@@ -323,6 +323,7 @@ fn trust(paths: &Paths, a: &TrustArgs) -> Result<Output> {
             allow_bypass: None,
             allow_no_sandbox: None,
             chat_enroll: Some(!a.no_chat_enroll),
+            allow_shell: None,
         },
     };
     let plan = follower::plan_trust(paths, &input, &bin, check)?;
@@ -496,6 +497,11 @@ fn scope(ctx: &Ctx, paths: &Paths, a: &ScopeArgs) -> Result<Output> {
         allow_bypass: a.allow_bypass.map(Switch::is_on),
         allow_no_sandbox: a.allow_no_sandbox.map(Switch::is_on),
         chat_enroll: a.chat_enroll,
+        allow_shell: match (a.allow_shell, a.deny_shell) {
+            (true, _) => Some(true),
+            (_, true) => Some(false),
+            _ => None,
+        },
     };
     let plan = follower::plan_scope(paths, &a.name, &input)?;
     let changes = a.repos.is_some()
@@ -508,7 +514,9 @@ fn scope(ctx: &Ctx, paths: &Paths, a: &ScopeArgs) -> Result<Output> {
         || a.include_bypass.is_some()
         || a.allow_bypass.is_some()
         || a.allow_no_sandbox.is_some()
-        || a.chat_enroll.is_some();
+        || a.chat_enroll.is_some()
+        || a.allow_shell
+        || a.deny_shell;
     if !changes {
         return Ok(Output::new(
             json!({"link": plan.name, "scope": scope_json(&plan.new)}),
@@ -517,6 +525,13 @@ fn scope(ctx: &Ctx, paths: &Paths, a: &ScopeArgs) -> Result<Output> {
     }
     if plan.widening {
         privileged::guard()?;
+        if input.allow_shell == Some(true)
+            && !plan.old.allow_shell
+            && !tmgr_link::pin::status(paths)?.set
+        {
+            return Err(Error::usage("--allow-shell needs a follower PIN")
+                .hint("set a PIN first: tmgr link pin set"));
+        }
         if (input.allow_bypass == Some(true) || input.allow_no_sandbox == Some(true))
             && !plan.new.remote_control
         {
@@ -557,12 +572,24 @@ fn scope(ctx: &Ctx, paths: &Paths, a: &ScopeArgs) -> Result<Output> {
         "{unknown} worker record(s) of {} could not be checked, so an attach may still be open until its next check",
         plan.name
     );
-    if unknown > 0 && (input.remote_control == Some(false) || input.include_bypass == Some(false)) {
+    if unknown > 0
+        && (input.remote_control == Some(false)
+            || input.include_bypass == Some(false)
+            || input.allow_shell == Some(false))
+    {
         return Err(
             Error::internal(format!("the scope is saved, but {unchecked}"))
                 .hint(unknown_workers_hint(paths, &plan.name)),
         );
     }
+    let shells_hupped = if a.deny_shell {
+        Some(revoke_shells(&plan.name).map_err(|mut e| {
+            e.message = format!("the scope is saved, but {}", e.message);
+            e
+        })?)
+    } else {
+        None
+    };
     let kind = if plan.widening {
         "widened"
     } else if plan.old == plan.new {
@@ -587,6 +614,9 @@ fn scope(ctx: &Ctx, paths: &Paths, a: &ScopeArgs) -> Result<Output> {
             t.signalled, t.survivors
         ));
     }
+    if let Some(n) = shells_hupped {
+        human.push_str(&format!("\nended {n} live remote shell(s)"));
+    }
     if unknown > 0 {
         human.push_str(&format!("\nwarning: {unchecked}"));
     }
@@ -595,6 +625,7 @@ fn scope(ctx: &Ctx, paths: &Paths, a: &ScopeArgs) -> Result<Output> {
             "link": plan.name,
             "change": kind,
             "scope": scope_json(&plan.new),
+            "shells_ended": shells_hupped,
             "closed": closed.as_ref().map(|t| json!({"signalled": t.signalled, "survivors": t.survivors, "unknown": t.unknown})),
         }),
         human,
@@ -632,7 +663,34 @@ fn full_access_warnings(old: &Scope, new: &Scope) -> Vec<String> {
                 .to_string(),
         );
     }
+    if new.allow_shell && !old.allow_shell {
+        out.push(
+            "Allow-shell lets this leader open interactive shells on this machine as your user: full access to your files, tokens and keys. Each new shell also needs the follower PIN."
+                .to_string(),
+        );
+    }
     out
+}
+
+fn revoke_shells(name: &str) -> Result<u32> {
+    use tmgr_link::runner::{Backend, BackendError};
+    let mut runner = match tmgr_link::runner::RunnerClient::connect_default_as("cli") {
+        Ok(r) => r,
+        Err(BackendError::Unavailable(_)) => return Ok(0),
+        Err(e) => return Err(Error::internal(format!("cannot reach the runner: {e:?}"))),
+    };
+    match runner.shell_revoke(name) {
+        Ok(n) => Ok(n),
+        Err(BackendError::Unavailable(_)) => Ok(0),
+        Err(e) => Err(
+            Error::internal(format!("ending live shells of {name} failed: {e:?}"))
+                .hint(format!("tmgr link scope {name} --deny-shell")),
+        ),
+    }
+}
+
+fn revoke_shells_quietly(name: &str) {
+    let _ = revoke_shells(name);
 }
 
 fn close_attached(paths: &Paths, name: &str, new: &Scope) -> Result<Option<Terminated>> {
@@ -669,6 +727,7 @@ const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 fn revoke(paths: &Paths, a: &RevokeArgs) -> Result<Output> {
     let name = a.name.as_str();
     let revoked = follower::revoke(paths, name);
+    revoke_shells_quietly(name);
     let mut runner = tmgr_link::runner::RunnerClient::connect_default_as("cli").ok();
     let carried = revoked.as_ref().ok().and_then(|r| r.tombstone.clone());
     let contained = follower::contain_revoked(
@@ -817,6 +876,7 @@ fn remove(paths: &Paths, name: &str) -> Result<Output> {
     })?;
     leader::unpin_host(paths, name)?;
     Audit::new(&paths.audit_dir()).append("link.remove", json!({"link": name}))?;
+    revoke_shells_quietly(name);
     Ok(Output::new(
         json!({"link": name}),
         format!("✓ {name} removed, host key unpinned"),
@@ -830,11 +890,21 @@ fn test(ctx: &Ctx, paths: &Paths, name: &str) -> Result<Output> {
     let ms = started.elapsed().as_millis() as u64;
     let version = sanitize_line(hello.get("version").and_then(Value::as_str).unwrap_or("?"));
     let chat_enroll = hello.pointer("/scope/chat_enroll").and_then(Value::as_bool);
+    let shell_allowed = hello
+        .pointer("/scope/allow_shell")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let shell_supported = hello
+        .get("shell_supported")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Ok(Output::new(
-        json!({"link": name, "rtt_ms": ms, "follower_version": version, "chat_enroll": chat_enroll}),
+        json!({"link": name, "rtt_ms": ms, "follower_version": version, "chat_enroll": chat_enroll, "shell_allowed": shell_allowed, "shell_supported": shell_supported}),
         format!(
-            "{} {name}: handshake ok in {ms} ms (follower tmgr {version})",
-            ctx.style.good("✓")
+            "{} {name}: handshake ok in {ms} ms (follower tmgr {version})\nremote shell: {}, runner support: {}",
+            ctx.style.good("✓"),
+            if shell_allowed { "allowed" } else { "off" },
+            if shell_supported { "yes" } else { "no" }
         ),
     ))
 }
@@ -1059,6 +1129,41 @@ fn remote_line(e: &Value, when: &str, link: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_scope(args: &[&str]) -> std::result::Result<ScopeArgs, clap::Error> {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct W {
+            #[command(flatten)]
+            a: ScopeArgs,
+        }
+        W::try_parse_from(std::iter::once("w").chain(args.iter().copied())).map(|w| w.a)
+    }
+
+    #[test]
+    fn allow_shell_and_deny_shell_are_flags_that_conflict() {
+        let a = parse_scope(&["laptop", "--allow-shell"]).unwrap();
+        assert!(a.allow_shell && !a.deny_shell);
+        let d = parse_scope(&["laptop", "--deny-shell"]).unwrap();
+        assert!(d.deny_shell && !d.allow_shell);
+        assert!(parse_scope(&["laptop", "--allow-shell", "--deny-shell"]).is_err());
+        let none = parse_scope(&["laptop"]).unwrap();
+        assert!(!none.allow_shell && !none.deny_shell);
+    }
+
+    #[test]
+    fn the_scope_json_shows_allow_shell_and_widening_it_warns_about_full_access() {
+        let off = Scope::default();
+        let on = Scope {
+            allow_shell: true,
+            ..Scope::default()
+        };
+        assert_eq!(scope_json(&off)["allow_shell"], json!(false));
+        assert_eq!(scope_json(&on)["allow_shell"], json!(true));
+        assert!(full_access_warnings(&off, &on)[0].contains("shells"));
+        assert!(full_access_warnings(&on, &on).is_empty());
+        assert!(full_access_warnings(&on, &off).is_empty());
+    }
 
     #[test]
     fn attach_input_audit_names_link_and_session_but_never_content() {

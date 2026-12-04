@@ -73,7 +73,7 @@ fn failed(conn: &Conn, method: &str, args: Value, id: Option<u64>, e: &BackendEr
     Step::Reply(backend_reply(id, e))
 }
 
-fn with_backend<T>(
+pub(crate) fn with_backend<T>(
     conn: &Conn,
     st: &mut State,
     retry: bool,
@@ -1133,6 +1133,7 @@ fn attach_open(
         input,
         remote,
         bypass: reach.bypass,
+        shell: false,
     }))
     .is_err()
     {

@@ -51,6 +51,7 @@ struct FakeState {
     pastes: Vec<(String, Vec<u8>, String, bool)>,
     next: u32,
     reports_modes: bool,
+    shell_supported: bool,
     remote_off_on_list: Option<Paths>,
     remote_off_skip: u32,
     place_outside: Option<String>,
@@ -122,6 +123,10 @@ fn info(id: &str, req: &RunCreateReq) -> SessionInfo {
 impl Backend for Fake {
     fn reports_modes(&self) -> bool {
         self.0.lock().unwrap().reports_modes
+    }
+
+    fn shell_supported(&self) -> bool {
+        self.0.lock().unwrap().shell_supported
     }
 
     fn set_deadline(&mut self, deadline: Option<Instant>) {
@@ -3080,14 +3085,31 @@ fn hello_lists_start_and_carries_the_scope_and_unknown_methods_keep_the_connecti
             "chat_enroll": false,
             "remote_control": false,
             "allow_bypass": false,
-            "allow_no_sandbox": false
+            "allow_no_sandbox": false,
+            "allow_shell": false
         })
     );
+    assert_eq!(r[0]["result"]["shell_supported"], json!(false));
     let features = r[0]["result"]["features"].as_array().unwrap();
     assert!(features.contains(&json!("permission_cards")));
     assert!(features.contains(&json!("checkpoints")));
     assert_eq!(r[1]["error"], "unknown_method");
     assert!(r[2]["result"]["runs"].is_array());
+}
+
+#[test]
+fn hello_reports_the_shell_scope_and_the_runner_shell_support() {
+    let w = world();
+    w.set_scope("laptop", |s| s.allow_shell = true);
+    let fake = Fake::default();
+    fake.0.lock().unwrap().shell_supported = true;
+    let hello = [json!({"id":1,"method":"hello","params":{"protocol":1}})];
+    let r = session(&w, "laptop", E1, &fake, &hello);
+    assert_eq!(r[0]["result"]["scope"]["allow_shell"], json!(true));
+    assert_eq!(r[0]["result"]["shell_supported"], json!(true));
+    let r = session(&w, "phone", E2, &Fake::default(), &hello);
+    assert_eq!(r[0]["result"]["scope"]["allow_shell"], json!(false));
+    assert_eq!(r[0]["result"]["shell_supported"], json!(false));
 }
 
 #[test]

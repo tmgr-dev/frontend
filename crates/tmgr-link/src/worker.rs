@@ -587,7 +587,18 @@ fn handle(conn: &Conn, state: &mut State, chan: &mut dyn Channel, frame: &[u8]) 
                     "remote_control": scope.remote_control,
                     "allow_bypass": scope.allow_bypass,
                     "allow_no_sandbox": scope.allow_no_sandbox,
+                    "allow_shell": scope.allow_shell,
                 });
+                let supported =
+                    crate::runs::with_backend(
+                        conn,
+                        state,
+                        false,
+                        None,
+                        |b| Ok(b.shell_supported()),
+                    )
+                    .unwrap_or(false);
+                reply["shell_supported"] = json!(supported);
             }
             if let Ok(Some(own)) = crate::cycle::own_key(conn.paths) {
                 reply["link_key"] = json!(own.openssh());

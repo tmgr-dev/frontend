@@ -138,6 +138,12 @@ pub struct ScopeArgs {
     /// Let this leader enrol this machine into the manager chat with a join code (widening needs a terminal)
     #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
     pub chat_enroll: Option<bool>,
+    /// Let this leader open interactive shells on this machine as your user (needs a follower PIN, a terminal and typed confirmations; each new shell also needs the PIN)
+    #[arg(long, conflicts_with = "deny_shell")]
+    pub allow_shell: bool,
+    /// Take the remote shell permission away and end this leader's live shells (always allowed)
+    #[arg(long, conflicts_with = "allow_shell")]
+    pub deny_shell: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
