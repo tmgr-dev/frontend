@@ -1,6 +1,7 @@
 <template>
 	<div class="ob-shell">
 		<header
+			v-if="!embedded"
 			class="ob-titlebar"
 			:class="{ 'no-lights': !isMac }"
 			data-tauri-drag-region
@@ -467,6 +468,7 @@
 	import {
 		copyAndOpenOutboxDraft,
 		onOutboxChanged,
+		onOutboxHeaderAction,
 		outboxDelete,
 		outboxList,
 		outboxMarkDone,
@@ -485,13 +487,21 @@
 		nextSelectedId,
 		stepSelectedId,
 	} from '../logic';
+	import { createHeaderSync } from '../headerSync';
 	import type { OutboxChannel, OutboxItem, OutboxState } from '../types';
+	import {
+		parseOutboxHeaderAction,
+		type OutboxHeaderState,
+	} from '../titlebarHeader';
+
+	const headerSync = createHeaderSync();
 
 	export default defineComponent({
 		name: 'OutboxApp',
 		components: { DockBackButton },
 		data() {
 			return {
+				embedded: isEmbedded(),
 				items: [] as OutboxItem[],
 				tab: 'pending' as OutboxState,
 				selectedId: null as string | null,
@@ -513,6 +523,7 @@
 				unlistenOutbox: null as UnlistenFn | null,
 				unlistenDecisions: null as UnlistenFn | null,
 				unlistenClose: null as UnlistenFn | null,
+				unlistenHeaderAction: null as UnlistenFn | null,
 			};
 		},
 		computed: {
@@ -535,6 +546,15 @@
 			},
 			doneCount(): number {
 				return this.counts.done;
+			},
+			headerState(): OutboxHeaderState {
+				return {
+					visible: true,
+					done: this.doneCount,
+					total: this.items.length,
+					pending: this.pendingCount,
+					focus: this.focusMode,
+				};
 			},
 			progressPct(): number {
 				if (!this.items.length) return 0;
@@ -585,6 +605,9 @@
 			},
 		},
 		watch: {
+			headerState(next: OutboxHeaderState, prev: OutboxHeaderState) {
+				if (this.embedded) headerSync.push(next, next.focus !== prev.focus);
+			},
 			selectedId: {
 				immediate: true,
 				handler(nextId: string | null) {
@@ -634,6 +657,16 @@
 			} catch {
 				// Ignore in non-Tauri test environments
 			}
+			if (this.embedded) {
+				headerSync.push(this.headerState, true);
+				try {
+					this.unlistenHeaderAction = await onOutboxHeaderAction((payload) =>
+						this.onHeaderAction(parseOutboxHeaderAction(payload)),
+					);
+				} catch {
+					this.unlistenHeaderAction = null;
+				}
+			}
 			if (isEmbedded()) {
 				window.addEventListener('pagehide', this.flushOnHide);
 				document.addEventListener('visibilitychange', this.flushOnHide);
@@ -680,6 +713,8 @@
 			this.unlistenOutbox?.();
 			this.unlistenDecisions?.();
 			this.unlistenClose?.();
+			this.unlistenHeaderAction?.();
+			headerSync.dispose();
 			if (this.toastTimer) clearTimeout(this.toastTimer);
 			if (this.draftSaveTimer) clearTimeout(this.draftSaveTimer);
 		},
@@ -1009,6 +1044,10 @@
 			},
 			onWindowClick() {
 				this.snoozeMenuOpen = false;
+			},
+			onHeaderAction(action: ReturnType<typeof parseOutboxHeaderAction>) {
+				if (action === 'focus') this.focusMode = !this.focusMode;
+				else if (action === 'sync') headerSync.resend();
 			},
 			onKeydown(e: KeyboardEvent) {
 				if (this.isClosing) return;

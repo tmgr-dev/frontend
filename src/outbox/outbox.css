@@ -673,11 +673,3 @@ body,
 	font-size: 13px;
 	z-index: 60;
 }
-
-html.embedded .ob-titlebar,
-html.embedded .ob-titlebar.no-lights {
-	padding-left: 16px;
-}
-html.embedded .ob-tray {
-	display: none;
-}

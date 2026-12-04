@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { isSafeDeepLink } from './logic';
+import { OUTBOX_HEADER_ACTION_EVENT } from './titlebarHeader';
 import type { OutboxCreateInput, OutboxItem } from './types';
 
 export const outboxList = () => invoke<OutboxItem[]>('outbox_list');
@@ -76,3 +77,8 @@ export const onOutboxChanged = (
 	listen<{ count?: number }>('outbox://changed', (event) =>
 		handler(event.payload?.count),
 	);
+
+export const onOutboxHeaderAction = (
+	handler: (payload: unknown) => void,
+): Promise<UnlistenFn> =>
+	listen(OUTBOX_HEADER_ACTION_EVENT, (event) => handler(event.payload));
