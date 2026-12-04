@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.229
 
 - Runner (`TM-1238`): the runner accepts a rename request for a session from a trusted desktop or phone device over the Manager Chat relay (`session_ctrl_req` with `op: "rename"`), so sessions on other machines can be renamed. The name goes through the same rules as a local rename (1 to 64 characters, no invisible characters, no duplicate name); the manager session cannot be renamed remotely. The rooms index now carries `session_rename`, which tells clients that this runner understands the request. Restart the runner to apply.
 
