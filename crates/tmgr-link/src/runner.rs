@@ -48,6 +48,7 @@ pub struct ShellRevoked {
     pub hupped: u32,
     pub killed: u32,
     pub surviving: Vec<String>,
+    pub unconfirmed: bool,
 }
 
 pub fn runner_absent() -> bool {
@@ -342,8 +343,10 @@ fn shell_revoked(v: &Value) -> ShellRevoked {
             .and_then(Value::as_u64)
             .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX))
     };
+    let hupped = revoked_count(v);
     ShellRevoked {
-        hupped: revoked_count(v),
+        hupped,
+        unconfirmed: hupped > 0 && !v.get("surviving").is_some_and(Value::is_array),
         killed: count("killed"),
         surviving: v
             .get("surviving")
@@ -742,6 +745,7 @@ mod tests {
                 hupped: 3,
                 killed: 1,
                 surviving: vec!["s_abcdefghij".into()],
+                unconfirmed: false,
             }
         );
         let old = serde_json::json!({"hupped": 2});
@@ -751,7 +755,10 @@ mod tests {
                 hupped: 2,
                 killed: 0,
                 surviving: Vec::new(),
+                unconfirmed: true,
             }
         );
+        let none = serde_json::json!({"hupped": 0});
+        assert!(!shell_revoked(&none).unconfirmed);
     }
 }

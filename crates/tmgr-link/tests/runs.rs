@@ -61,7 +61,8 @@ struct FakeState {
     attach_inputs: Vec<Vec<u8>>,
     break_audit_on_shell_create: Option<Paths>,
     fail_shell_kill: bool,
-    shell_revokes: Vec<String>,
+    kill_leaves_shell_alive: bool,
+    lists_after_kill: u32,
     refuse_shell_create: Option<&'static str>,
 }
 
@@ -366,6 +367,9 @@ impl Backend for Fake {
     fn shell_list(&mut self, origin: &Origin) -> Result<Vec<SessionInfo>, BackendError> {
         let mut s = self.0.lock().unwrap();
         s.calls.push("shell.list".into());
+        if !s.shell_kills.is_empty() {
+            s.lists_after_kill += 1;
+        }
         Ok(s.sessions
             .iter()
             .filter(|x| {
@@ -382,17 +386,10 @@ impl Backend for Fake {
         if s.fail_shell_kill {
             return Err(BackendError::Unavailable("gone".into()));
         }
+        if signal == "kill" && !s.kill_leaves_shell_alive {
+            s.sessions.retain(|x| x.id != id);
+        }
         Ok(())
-    }
-
-    fn shell_revoke(
-        &mut self,
-        link: &str,
-    ) -> Result<tmgr_link::runner::ShellRevoked, BackendError> {
-        let mut s = self.0.lock().unwrap();
-        s.calls.push("shell.revoke".into());
-        s.shell_revokes.push(link.into());
-        Ok(Default::default())
     }
 
     fn shell_attach(
@@ -3780,35 +3777,43 @@ fn a_generation_bump_ends_a_live_shell_attach_even_with_allow_shell_on() {
     assert!(fake.0.lock().unwrap().attach_inputs.is_empty());
 }
 
-fn audit_failing_shell_create(kill_fails: bool) -> (World, Fake, Vec<Value>) {
+fn audit_failing_shell_create(kill_fails: bool, stays_alive: bool) -> (World, Fake, Vec<Value>) {
     let w = shell_world(true);
     let fake = shell_fake();
     {
         let mut s = fake.0.lock().unwrap();
         s.break_audit_on_shell_create = Some(w.paths.clone());
         s.fail_shell_kill = kill_fails;
+        s.kill_leaves_shell_alive = stays_alive;
     }
     let r = session(&w, "laptop", E1, &fake, &[open_shell(PIN)]);
     (w, fake, r)
 }
 
 #[test]
-fn a_shell_whose_open_audit_fails_is_killed_and_the_request_refused() {
-    let (_w, fake, r) = audit_failing_shell_create(false);
+fn a_shell_whose_open_audit_fails_is_killed_and_confirmed_gone_without_polling_on() {
+    let (_w, fake, r) = audit_failing_shell_create(false, false);
     assert_eq!(r[0]["error"], "audit_unavailable", "{}", r[0]);
     let s = fake.0.lock().unwrap();
     assert_eq!(s.shell_kills.len(), 1);
     assert_eq!(s.shell_kills[0].1, "kill");
-    assert!(s.shell_revokes.is_empty());
+    assert_eq!(s.lists_after_kill, 1);
 }
 
 #[test]
-fn when_the_kill_after_a_failed_open_audit_fails_the_link_is_revoked_on_the_runner() {
-    let (_w, fake, r) = audit_failing_shell_create(true);
+fn a_shell_that_keeps_listing_after_the_kill_is_polled_until_the_deadline_and_refused() {
+    let (_w, fake, r) = audit_failing_shell_create(false, true);
     assert_eq!(r[0]["error"], "audit_unavailable", "{}", r[0]);
     let s = fake.0.lock().unwrap();
     assert_eq!(s.shell_kills.len(), 1);
-    assert_eq!(s.shell_revokes, ["laptop"]);
+    assert!(s.lists_after_kill >= 5, "{}", s.lists_after_kill);
+}
+
+#[test]
+fn when_the_kill_after_a_failed_open_audit_errors_the_request_is_still_refused() {
+    let (_w, fake, r) = audit_failing_shell_create(true, true);
+    assert_eq!(r[0]["error"], "audit_unavailable", "{}", r[0]);
+    assert_eq!(fake.0.lock().unwrap().shell_kills.len(), 1);
 }
 
 #[test]

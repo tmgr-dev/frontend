@@ -9,7 +9,7 @@ use crate::runs::{
 };
 use crate::worker::{say, Conn, State, Step};
 use serde_json::{json, Map, Value};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tmgr_ipc::api::limits::{MAX_COLS, MAX_ROWS, MAX_SHELL_COMMAND};
 use tmgr_ipc::api::{Origin, SessionInfo, SessionKind, ShellCreateParams, StateKind};
 use tmgr_ipc::proto::ServerMsg;
@@ -385,14 +385,12 @@ fn create(
         let killed = with_backend(conn, st, false, None, |b| {
             b.shell_kill(&info.id, "kill", &origin)
         });
-        if killed.is_err() {
-            let revoked = with_backend(conn, st, false, None, |b| b.shell_revoke(&origin.link));
-            if !matches!(&revoked, Ok(r) if r.surviving.is_empty()) {
-                eprintln!(
-                    "tmgr worker: could not confirm that shell {} was closed after an audit failure",
-                    info.id
-                );
-            }
+        let deadline = Instant::now() + CONTAIN_WAIT;
+        if killed.is_err() || !confirm_exit(conn, st, &info.id, &origin, deadline) {
+            eprintln!(
+                "tmgr worker: shell {} could not be confirmed closed after an audit failure",
+                info.id
+            );
         }
     };
     if !is_shell(&info) {
@@ -416,6 +414,26 @@ fn create(
         return audit_down();
     }
     Step::Reply(proto::ok(id, view(&info)))
+}
+
+const CONTAIN_WAIT: Duration = Duration::from_secs(2);
+const CONTAIN_POLL: Duration = Duration::from_millis(50);
+
+fn confirm_exit(conn: &Conn, st: &mut State, id: &str, origin: &Origin, deadline: Instant) -> bool {
+    loop {
+        let gone = with_backend(conn, st, false, None, |b| b.shell_list(origin)).is_ok_and(|l| {
+            l.iter()
+                .find(|s| s.id == id)
+                .is_none_or(|s| s.state.kind == StateKind::Exited)
+        });
+        if gone {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(CONTAIN_POLL);
+    }
 }
 
 fn kill(

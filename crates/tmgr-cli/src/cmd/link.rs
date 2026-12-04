@@ -691,7 +691,11 @@ fn shells_verdict(
 ) -> Result<ShellRevoked> {
     let hint = format!("tmgr link scope {name} --deny-shell");
     match outcome {
-        Ok(r) if r.surviving.is_empty() => Ok(r),
+        Ok(r) if r.surviving.is_empty() && !r.unconfirmed => Ok(r),
+        Ok(r) if r.surviving.is_empty() => Err(Error::internal(format!(
+            "could not confirm that live shells of {name} are closed: the runner is too old to report survivors"
+        ))
+        .hint(hint)),
         Ok(r) => Err(Error::internal(format!(
             "live shell(s) of {name} did not exit: {}",
             r.surviving.join(", ")
@@ -1210,6 +1214,7 @@ mod tests {
             hupped: 2,
             killed: 1,
             surviving: vec!["s_abcdefghij".into()],
+            unconfirmed: false,
         };
         let e = shells_verdict("laptop", Ok(r), || true).unwrap_err();
         assert!(e.message.contains("s_abcdefghij"));
@@ -1217,11 +1222,24 @@ mod tests {
             hupped: 2,
             killed: 2,
             surviving: Vec::new(),
+            unconfirmed: false,
         };
         assert_eq!(
             shells_verdict("laptop", Ok(done.clone()), || true).unwrap(),
             done
         );
+    }
+
+    #[test]
+    fn a_legacy_revoke_reply_that_signalled_shells_is_not_a_confirmation() {
+        let legacy = ShellRevoked {
+            hupped: 1,
+            unconfirmed: true,
+            ..Default::default()
+        };
+        let e = shells_verdict("laptop", Ok(legacy), || true).unwrap_err();
+        assert!(e.message.contains("could not confirm"));
+        assert!(shells_verdict("laptop", Ok(ShellRevoked::default()), || true).is_ok());
     }
 
     #[test]
