@@ -68,6 +68,7 @@
 		"decisions": "Decisions",
 		"outbox": "Outbox",
 		"terminal": "Terminal",
+		"more": "More",
 		"collapse": "Collapse sidebar (⌘\\)",
 		"expand": "Expand sidebar (⌘\\)",
 		"popOut": "Pop out",

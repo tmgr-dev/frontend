@@ -9,6 +9,7 @@ import {
 	normalizeBadgeCount,
 	parseActiveScreen,
 	parsePoppedScreens,
+	parseScreenTitle,
 	RAIL_STORAGE_KEY,
 	RAIL_WIDTH,
 	railKeyFromHotkey,
@@ -259,5 +260,34 @@ describe('dockedScreenTitle', () => {
 		expect(
 			dockedScreenTitle('outbox', 'Outbox', { decisions: 5, outbox: 1 }),
 		).toBe('Outbox (1)');
+	});
+});
+
+describe('terminal title', () => {
+	const counts = { decisions: 0, outbox: 0 };
+	it('appends the active tab title to the terminal label', () => {
+		expect(dockedScreenTitle('terminal', 'Terminal', counts, 'zsh - api')).toBe(
+			'Terminal · zsh - api',
+		);
+	});
+	it('falls back to the label when the tab title is empty', () => {
+		expect(dockedScreenTitle('terminal', 'Terminal', counts, '  ')).toBe(
+			'Terminal',
+		);
+		expect(dockedScreenTitle('terminal', 'Terminal', counts)).toBe('Terminal');
+	});
+	it('ignores the terminal title for other screens', () => {
+		expect(dockedScreenTitle('manager', 'Manager', counts, 'zsh')).toBe(
+			'Manager',
+		);
+	});
+	it('parses the screens://title payload', () => {
+		expect(parseScreenTitle({ screen: 'terminal', title: ' vim ' })).toEqual({
+			screen: 'terminal',
+			title: 'vim',
+		});
+		expect(parseScreenTitle({ screen: 'nope', title: 'x' })).toBeNull();
+		expect(parseScreenTitle({ screen: 'terminal', title: 4 })).toBeNull();
+		expect(parseScreenTitle(null)).toBeNull();
 	});
 });

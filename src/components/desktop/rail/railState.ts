@@ -154,10 +154,26 @@ export const dockedScreenTitle = (
 	screen: DockedScreen,
 	label: string,
 	counts: { decisions: number; outbox: number },
+	terminalTitle?: string | null,
 ): string => {
+	const tab = terminalTitle?.trim();
+	if (screen === 'terminal' && tab) return `${label} · ${tab}`;
 	if (screen === 'decisions' && counts.decisions > 0)
 		return `${label} (${counts.decisions} pending)`;
 	if (screen === 'outbox' && counts.outbox > 0)
 		return `${label} (${counts.outbox})`;
 	return label;
+};
+
+export const parseScreenTitle = (
+	payload: unknown,
+): { screen: DockedScreen; title: string } | null => {
+	const { screen, title } = (payload ?? {}) as {
+		screen?: unknown;
+		title?: unknown;
+	};
+	if (typeof title !== 'string') return null;
+	return (DOCKED_SCREENS as readonly unknown[]).includes(screen)
+		? { screen: screen as DockedScreen, title: title.trim() }
+		: null;
 };
