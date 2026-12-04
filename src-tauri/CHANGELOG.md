@@ -3,6 +3,14 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.282 — 2026-12-05
+
+- More room on every desktop screen: the header rows are folded into the titlebar.
+  - Pages: Archive, Import, Export all and Create page (a "+" button) sit in the titlebar; the big "Pages" heading row is gone.
+  - Outbox: the progress ("x / y") and the Focus button moved into the titlebar when the screen is docked.
+  - Terminal: the tabs, "+" and the voice state are in the titlebar; Autocomplete and Polish are now icon toggles with tooltips. On narrow windows the tabs scroll instead of overlapping.
+  - Tasks: the bottom status bar is gone. The running task, plugin items, Do Not Disturb, updates, Ask AI and the connection status (a small dot with a menu for version and update check) live in the titlebar.
+
 ## 0.9.280 — 2026-12-04
 
 - Decisions screen gains vertical space: the empty header row is gone. The Changes / Checks / Chat tabs now sit in the titlebar next to Pop out (docked) or inline in the window titlebar (popped out), and the queue and the card start right under it. At narrow widths the tab counts and the C hint hide first.
