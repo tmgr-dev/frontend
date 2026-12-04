@@ -33,6 +33,7 @@ pub struct Plan {
     pub argv: Vec<OsString>,
     pub env: Vec<(OsString, OsString)>,
     pub integrated: bool,
+    pub nonce_in_env: bool,
 }
 
 fn private_dir(path: &Path) -> io::Result<()> {
@@ -70,7 +71,13 @@ fn fish_quote(p: &Path) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
-pub fn plan(shell: &Path, integ_dir: &Path, home: &Path, zdotdir: Option<&Path>) -> Plan {
+pub fn plan(
+    shell: &Path,
+    integ_dir: &Path,
+    home: &Path,
+    zdotdir: Option<&Path>,
+    nonce: &str,
+) -> Plan {
     let name = shell.file_name().unwrap_or_default();
     let login = |extra: &[OsString]| {
         let mut argv = vec![shell.as_os_str().to_owned()];
@@ -88,6 +95,7 @@ pub fn plan(shell: &Path, integ_dir: &Path, home: &Path, zdotdir: Option<&Path>)
                 ),
             ],
             integrated: true,
+            nonce_in_env: true,
         }
     } else if name == OsStr::new("bash") {
         Plan {
@@ -98,6 +106,7 @@ pub fn plan(shell: &Path, integ_dir: &Path, home: &Path, zdotdir: Option<&Path>)
             ]),
             env: Vec::new(),
             integrated: true,
+            nonce_in_env: true,
         }
     } else if name == OsStr::new("fish") {
         let script = integ_dir.join("fish").join("tmgr.fish");
@@ -105,16 +114,22 @@ pub fn plan(shell: &Path, integ_dir: &Path, home: &Path, zdotdir: Option<&Path>)
             argv: login(&[
                 "-l".into(),
                 "--init-command".into(),
-                format!("source {}", fish_quote(&script)).into(),
+                format!(
+                    "set -g __tmgr_nonce {nonce}; source {}",
+                    fish_quote(&script)
+                )
+                .into(),
             ]),
             env: Vec::new(),
             integrated: true,
+            nonce_in_env: false,
         }
     } else {
         Plan {
             argv: login(&["-l".into()]),
             env: Vec::new(),
             integrated: false,
+            nonce_in_env: true,
         }
     }
 }
@@ -136,6 +151,7 @@ mod tests {
             Path::new("/r/shell-integration"),
             Path::new("/home/u"),
             None,
+            "ab12",
         );
         assert_eq!(p.argv, vec![os("/bin/zsh"), os("-l")]);
         assert_eq!(
@@ -151,6 +167,7 @@ mod tests {
             Path::new("/r/i"),
             Path::new("/home/u"),
             Some(Path::new("/home/u/.config/zsh")),
+            "ab12",
         );
         assert_eq!(p.env[1].1, os("/home/u/.config/zsh"));
     }
@@ -162,6 +179,7 @@ mod tests {
             Path::new("/r/i"),
             Path::new("/h"),
             None,
+            "ab12",
         );
         assert_eq!(
             p.argv,
@@ -172,7 +190,7 @@ mod tests {
                 os("-i")
             ]
         );
-        assert!(p.env.is_empty() && p.integrated);
+        assert!(p.env.is_empty() && p.integrated && p.nonce_in_env);
     }
 
     #[test]
@@ -182,11 +200,15 @@ mod tests {
             Path::new("/r/it's"),
             Path::new("/h"),
             None,
+            "ab12",
         );
         assert_eq!(p.argv[1], os("-l"));
         assert_eq!(p.argv[2], os("--init-command"));
-        assert_eq!(p.argv[3], os("source '/r/it\\'s/fish/tmgr.fish'"));
-        assert!(p.integrated);
+        assert_eq!(
+            p.argv[3],
+            os("set -g __tmgr_nonce ab12; source '/r/it\\'s/fish/tmgr.fish'")
+        );
+        assert!(p.integrated && p.env.is_empty() && !p.nonce_in_env);
     }
 
     #[test]
@@ -196,9 +218,10 @@ mod tests {
             Path::new("/r/i"),
             Path::new("/h"),
             None,
+            "ab12",
         );
         assert_eq!(p.argv, vec![os("/bin/dash"), os("-l")]);
-        assert!(p.env.is_empty() && !p.integrated);
+        assert!(p.env.is_empty() && !p.integrated && p.nonce_in_env);
     }
 
     #[test]

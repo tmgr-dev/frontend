@@ -230,22 +230,27 @@ fn shell_launch(id: &str, run_dir: &Path) -> Result<ShellLaunch, ApiErr> {
         ("COLORTERM".into(), "truecolor".into()),
         ("TERM_PROGRAM".into(), "tmgr".into()),
         ("TMGR_SHELL_SESSION".into(), id.to_string()),
-        ("TMGR_SHELL_NONCE".into(), nonce.clone()),
     ];
+    let mut nonce_in_env = true;
     let mut argv = vec![shell_s.clone(), "-l".to_string()];
     if std::env::var("TMGR_SHELL_INTEGRATION").as_deref() != Ok("0") {
         match shell_integration::prepare(run_dir) {
             Ok(integ) => {
                 let zdotdir = std::env::var_os("ZDOTDIR").map(PathBuf::from);
-                let plan = shell_integration::plan(&shell, &integ, &home, zdotdir.as_deref());
+                let plan =
+                    shell_integration::plan(&shell, &integ, &home, zdotdir.as_deref(), &nonce);
                 if plan.integrated {
                     let text = |o: &std::ffi::OsStr| o.to_string_lossy().into_owned();
                     argv = plan.argv.iter().map(|a| text(a)).collect();
                     env.extend(plan.env.iter().map(|(k, v)| (text(k), text(v))));
+                    nonce_in_env = plan.nonce_in_env;
                 }
             }
             Err(e) => log(&format!("session {id}: shell integration unavailable: {e}")),
         }
+    }
+    if nonce_in_env {
+        env.push(("TMGR_SHELL_NONCE".into(), nonce.clone()));
     }
     Ok(ShellLaunch { argv, env, nonce })
 }

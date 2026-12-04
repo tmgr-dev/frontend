@@ -1,8 +1,3 @@
-if set -q TMGR_SHELL_NONCE
-    set -g __tmgr_nonce $TMGR_SHELL_NONCE
-    set -e TMGR_SHELL_NONCE
-end
-
 if status is-interactive; and test "$TMGR_SHELL_INTEGRATION" != 0; and set -q __tmgr_nonce
     set -g __tmgr_running 0
 
