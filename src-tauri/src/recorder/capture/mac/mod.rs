@@ -16,7 +16,36 @@ const LANE_CAPACITY: usize = 48_000 * 10;
 const PUMP_INTERVAL: Duration = Duration::from_millis(10);
 const HEALTH_INTERVAL: Duration = Duration::from_millis(500);
 const MIC_RETRY: Duration = Duration::from_secs(1);
-const TAP_RETRY: Duration = Duration::from_secs(3);
+const TAP_BACKOFF_BASE: Duration = Duration::from_secs(3);
+const TAP_BACKOFF_CAP: Duration = Duration::from_secs(60);
+const TAP_MAX_FAILURES: u32 = 5;
+const TAP_SILENT_GRACE: Duration = Duration::from_secs(10);
+const UNAVAILABLE_MESSAGE: &str = "Microphone and system audio are unavailable. Allow TMGR in System Settings > Privacy & Security > Microphone / Audio Recording.";
+
+fn tap_backoff(failures: u32) -> Option<Duration> {
+  if failures >= TAP_MAX_FAILURES {
+    return None;
+  }
+  let factor = 1u32 << failures.saturating_sub(1).min(16);
+  Some((TAP_BACKOFF_BASE * factor).min(TAP_BACKOFF_CAP))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum StartPlan {
+  Both,
+  MicOnly,
+  SystemOnly,
+  Unavailable,
+}
+
+fn start_plan(mic_ok: bool, tap_ok: bool) -> StartPlan {
+  match (mic_ok, tap_ok) {
+    (true, true) => StartPlan::Both,
+    (true, false) => StartPlan::MicOnly,
+    (false, true) => StartPlan::SystemOnly,
+    (false, false) => StartPlan::Unavailable,
+  }
+}
 
 pub fn system_audio_supported() -> bool {
   tap::supported()
@@ -133,25 +162,43 @@ fn run(
   let mut mic = match mic::MicCapture::start(clock, tx) {
     Ok(m) => Some(m),
     Err(e) => {
-      let _ = ready.send(Err(e));
-      return;
+      log::warn!("[recorder] microphone unavailable: {e}");
+      None
     }
   };
 
   let tap_supported = tap::supported();
   let mut tap: Option<tap::TapCapture> = None;
+  let mut tap_failures: u32 = 0;
+  let mut tap_gave_up = !tap_supported;
+  let mut tap_confirmed = false;
+  let mut tap_built_at = Instant::now();
+  let mut tap_retry_at = Instant::now();
   if tap_supported {
     let tx = fresh_lane(&mut system_stage, &sink, started);
     match tap::TapCapture::start(clock, tx) {
-      Ok(t) => tap = Some(t),
-      Err(e) => log::warn!("[recorder] system audio unavailable: {e}"),
+      Ok(t) => {
+        tap = Some(t);
+        tap_built_at = Instant::now();
+      }
+      Err(e) => {
+        log::warn!("[recorder] system audio unavailable: {e}");
+        tap_failures = 1;
+        match tap_backoff(tap_failures) {
+          Some(d) => tap_retry_at = Instant::now() + d,
+          None => tap_gave_up = true,
+        }
+      }
     }
+  }
+  if start_plan(mic.is_some(), tap.is_some()) == StartPlan::Unavailable {
+    let _ = ready.send(Err(CaptureError::Permission(UNAVAILABLE_MESSAGE.to_owned())));
+    return;
   }
   let _ = ready.send(Ok(()));
 
   let mut last_health = Instant::now();
   let mut mic_retry_at = Instant::now();
-  let mut tap_retry_at = Instant::now() + TAP_RETRY;
   while !stop.load(Ordering::Acquire) {
     let now_ns = started.elapsed().as_nanos() as u64;
     mic_stage.pump(&*sink, now_ns);
@@ -176,19 +223,48 @@ fn run(
       mic_retry_at = Instant::now() + MIC_RETRY;
     }
 
-    if tap_supported {
-      let tap_bad = tap.as_ref().is_none_or(|t| t.needs_restart());
-      if tap_bad && Instant::now() >= tap_retry_at {
+    if !tap_gave_up {
+      if let Some(t) = tap.as_ref() {
+        if !tap_confirmed && t.has_audio() {
+          tap_confirmed = true;
+          tap_failures = 0;
+        }
+      }
+      let changed = tap.as_ref().is_some_and(|t| t.output_changed());
+      let stale = tap.as_ref().is_some_and(|t| t.stale());
+      let silent = tap.is_some() && !tap_confirmed && tap_built_at.elapsed() >= TAP_SILENT_GRACE;
+      if silent {
+        tap_failures += 1;
+        tap = None;
+        match tap_backoff(tap_failures) {
+          Some(d) => tap_retry_at = Instant::now() + d,
+          None => {
+            tap_gave_up = true;
+            log::warn!("[recorder] system audio tap stayed silent, giving up");
+          }
+        }
+      } else if (tap.is_none() && Instant::now() >= tap_retry_at) || changed || stale {
         tap = None;
         let tx = fresh_lane(&mut system_stage, &sink, started);
         match tap::TapCapture::start(clock, tx) {
           Ok(t) => {
             log::info!("[recorder] system audio tap rebuilt");
             tap = Some(t);
+            tap_built_at = Instant::now();
+            tap_confirmed = false;
           }
-          Err(e) => log::warn!("[recorder] system audio rebuild failed: {e}"),
+          Err(e) => {
+            log::warn!("[recorder] system audio rebuild failed: {e}");
+            tap_failures += 1;
+            match tap_backoff(tap_failures) {
+              Some(d) => tap_retry_at = Instant::now() + d,
+              None => {
+                tap_gave_up = true;
+                log::warn!("[recorder] system audio rebuild failed repeatedly, giving up");
+              }
+            }
+          }
         }
-        tap_retry_at = Instant::now() + TAP_RETRY;
       }
     }
   }
@@ -210,6 +286,23 @@ mod tests {
   use std::sync::Mutex;
 
   type Seen = (usize, usize, u64, u64, i16);
+
+  #[test]
+  fn backoff_grows_caps_and_gives_up() {
+    let secs: Vec<_> = (1..=4).map(|f| tap_backoff(f).unwrap().as_secs()).collect();
+    assert_eq!(secs, [3, 6, 12, 24]);
+    assert_eq!(tap_backoff(5), None);
+    assert_eq!(tap_backoff(50), None);
+    assert!(tap_backoff(0).unwrap() <= TAP_BACKOFF_CAP);
+  }
+
+  #[test]
+  fn start_plan_covers_all_combinations() {
+    assert_eq!(start_plan(true, true), StartPlan::Both);
+    assert_eq!(start_plan(true, false), StartPlan::MicOnly);
+    assert_eq!(start_plan(false, true), StartPlan::SystemOnly);
+    assert_eq!(start_plan(false, false), StartPlan::Unavailable);
+  }
 
   #[test]
   fn host_clock_is_monotonic() {
