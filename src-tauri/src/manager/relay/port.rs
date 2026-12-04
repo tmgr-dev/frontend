@@ -108,9 +108,11 @@ pub struct TrustState {
   pub can_join_with_code: bool,
 }
 
-#[allow(dead_code)]
+pub const RENAME_TIMEOUT: &str = "The runner on that machine did not answer. It may need an update.";
+
 pub const RENAME_UNSUPPORTED: &str = "This runner does not support renaming sessions yet. Update tmgr on that machine.";
 
+#[allow(dead_code)]
 pub trait RelayPort: Send + Sync {
   fn rooms(&self) -> Result<Vec<RoomInfo>, String>;
   fn history(&self, params: &HistoryParams) -> Result<Vec<ChatMessage>, String>;

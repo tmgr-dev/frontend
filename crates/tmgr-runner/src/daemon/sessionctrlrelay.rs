@@ -468,7 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn rename_request_cleans_or_refuses_spoofed_names() {
+    fn rename_request_collides_with_the_plain_name_after_policy_cleaning() {
         let (_t, rt) = rig();
         let res =
             rt.execute_session_ctrl_rpc(&rename_req(&rt, "s_bbbbbbbbbb", "Manager"), now_ms());
@@ -485,16 +485,99 @@ mod tests {
         assert_eq!(name_of(&rt, "s_cccccccccc"), "Other");
     }
 
-    #[test]
-    fn rename_request_from_an_unauthorized_sender_changes_nothing() {
-        let (_t, rt) = rig();
+    struct Gate(Mutex<TrustStatus>, Option<PermitSenderKind>);
+
+    impl crate::spawnauth::TrustSource for Gate {
+        fn status(&self, _: &str, _: &str) -> TrustStatus {
+            *lock(&self.0)
+        }
+
+        fn permit_sender_kind(&self, _: &str, _: &str) -> Option<PermitSenderKind> {
+            (*lock(&self.0) == TrustStatus::Trusted)
+                .then_some(self.1)
+                .flatten()
+        }
+    }
+
+    fn gated(
+        rt: &Arc<Runner>,
+        dir: &Path,
+        status: TrustStatus,
+        kind: Option<PermitSenderKind>,
+    ) -> Arc<Mutex<Vec<Value>>> {
+        let identity = crate::spawnauth::Identity::new(
+            "00000000-0000-4000-8000-0000000000aa",
+            rt.chat.machine(),
+            &"b".repeat(64),
+        )
+        .unwrap();
+        let gate = Arc::new(Gate(Mutex::new(status), kind));
+        let auth =
+            Arc::new(crate::spawnauth::SpawnAuth::open(&dir.join("sa"), identity, gate).unwrap());
+        *lock(&rt.spawn_gate.fixed) = Some(auth);
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let sink = replies.clone();
+        rt.chat
+            .set_session_ctrl_res_sink(Some(Arc::new(move |_, _, v| {
+                lock(&sink).push(v.clone());
+                Ok(())
+            })));
+        replies
+    }
+
+    fn send(rt: &Runner, name: &str, session: &str) {
         let item = Item {
-            device: "dev_untrusted".into(),
+            device: "dev_a".into(),
             fp: "fp".into(),
-            payload: serde_json::to_value(rename_req(&rt, "s_bbbbbbbbbb", "Hijacked")).unwrap(),
+            payload: serde_json::to_value(rename_req(rt, session, name)).unwrap(),
         };
-        assert!(!rt.authorize_session_ctrl_sender("dev_untrusted", "fp"));
         rt.process_session_ctrl_req(&item, &mut HashMap::new(), now_ms());
+    }
+
+    #[test]
+    fn rename_request_from_a_trusted_desktop_renames_and_marks_the_name_user_set() {
+        let (t, rt) = rig();
+        let replies = gated(
+            &rt,
+            t.path(),
+            TrustStatus::Trusted,
+            Some(PermitSenderKind::Desktop),
+        );
+        send(&rt, "Build box", "s_bbbbbbbbbb");
+        let got = lock(&replies).clone();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["ok"], true, "{got:?}");
+        assert_eq!(name_of(&rt, "s_bbbbbbbbbb"), "Build box");
+        assert!(
+            lock(&rt.session("s_bbbbbbbbbb").unwrap().inner)
+                .meta
+                .name_user
+        );
+    }
+
+    #[test]
+    fn rename_request_from_an_untrusted_sender_is_forbidden_and_changes_nothing() {
+        let (t, rt) = rig();
+        let replies = gated(
+            &rt,
+            t.path(),
+            TrustStatus::Revoked,
+            Some(PermitSenderKind::Desktop),
+        );
+        send(&rt, "Hijacked", "s_bbbbbbbbbb");
+        let got = lock(&replies).clone();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["error"]["code"], "forbidden", "{got:?}");
+        assert_eq!(name_of(&rt, "s_bbbbbbbbbb"), "alpha");
+    }
+
+    #[test]
+    fn rename_request_from_a_trusted_sender_of_a_forbidden_kind_is_refused() {
+        let (t, rt) = rig();
+        let replies = gated(&rt, t.path(), TrustStatus::Trusted, None);
+        send(&rt, "Hijacked", "s_bbbbbbbbbb");
+        let got = lock(&replies).clone();
+        assert_eq!(got[0]["error"]["code"], "forbidden", "{got:?}");
         assert_eq!(name_of(&rt, "s_bbbbbbbbbb"), "alpha");
     }
 }

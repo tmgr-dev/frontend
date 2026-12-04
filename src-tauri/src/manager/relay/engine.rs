@@ -2550,7 +2550,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     }
     posted.outcome?;
 
-    let res = rx.recv_timeout(Duration::from_secs(15)).map_err(|_| "Timed out waiting for remote runner response".to_owned())?;
+    let res = rx.recv_timeout(Duration::from_secs(15)).map_err(|_| if op == tmgr_ipc::session_ctrl::SessionCtrlOp::Rename { super::port::RENAME_TIMEOUT } else { "Timed out waiting for remote runner response" }.to_owned())?;
     if res.ok {
       Ok(res)
     } else {
