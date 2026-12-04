@@ -45,7 +45,9 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
       .cloned()
   });
   if let Some(window_menu) = window_menu {
-    let terminal = MenuItemBuilder::with_id(TERMINAL_ID, crate::terminal::TITLE).build(app)?;
+    let terminal = MenuItemBuilder::with_id(TERMINAL_ID, crate::terminal::TITLE)
+      .accelerator("Alt+Shift+X")
+      .build(app)?;
     window_menu.append(&PredefinedMenuItem::separator(app)?)?;
     window_menu.append(&terminal)?;
   }

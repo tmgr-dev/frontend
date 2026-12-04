@@ -80,8 +80,10 @@ it('merges stored settings over defaults', () => {
 	expect(merged.quickAdd).toEqual(DEFAULT_SHORTCUTS.quickAdd);
 });
 
-it('enables every shortcut by default', () => {
-	expect(Object.values(DEFAULT_SHORTCUTS).every((s) => s.enabled)).toBe(true);
+it('enables every shortcut except terminal by default', () => {
+	const { terminal, ...rest } = DEFAULT_SHORTCUTS;
+	expect(Object.values(rest).every((s) => s.enabled)).toBe(true);
+	expect(terminal.enabled).toBe(false);
 });
 
 it('describes an accelerator with macOS symbols', () => {
@@ -388,6 +390,7 @@ describe('registerShortcuts', () => {
 		const config = {
 			...DEFAULT_SHORTCUTS,
 			selection: { accelerator: 'Alt+Shift+C', enabled: false },
+			terminal: { accelerator: 'Alt+Shift+X', enabled: true },
 		};
 
 		const result = await registerShortcuts(api, config, () => {}, 'macos');
@@ -436,7 +439,7 @@ describe('registerShortcuts', () => {
 			selection: 'ok',
 			manager: 'ok',
 			decisions: 'ok',
-			terminal: 'ok',
+			terminal: 'off',
 		});
 		api.grabbed.get('Alt+Space')?.({ state: 'Pressed' });
 		expect(reloadedPage).toEqual(['quickAdd']);
@@ -480,10 +483,10 @@ describe('registerShortcuts', () => {
 });
 
 describe('Terminal hotkey', () => {
-	it('defaults to Alt+Shift+X', () => {
+	it('defaults to Alt+Shift+X, off', () => {
 		expect(DEFAULT_SHORTCUTS.terminal).toEqual({
 			accelerator: 'Alt+Shift+X',
-			enabled: true,
+			enabled: false,
 		});
 	});
 
@@ -497,6 +500,24 @@ describe('Terminal hotkey', () => {
 			mergeShortcuts({ timer: { accelerator: 'Control+T', enabled: true } })
 				.terminal,
 		).toEqual(DEFAULT_SHORTCUTS.terminal);
+	});
+
+	it('stays off when upgrading a stored config with other keys enabled', () => {
+		const merged = mergeShortcuts({
+			quickAdd: { accelerator: 'Alt+Space', enabled: true },
+			timer: { accelerator: 'Alt+Shift+T', enabled: true },
+			manager: { accelerator: 'Alt+Shift+M', enabled: true },
+		});
+		expect(merged.terminal.enabled).toBe(false);
+		expect(merged.timer.enabled).toBe(true);
+	});
+
+	it('keeps a stored enabled terminal hotkey', () => {
+		expect(
+			mergeShortcuts({
+				terminal: { accelerator: 'Alt+Shift+X', enabled: true },
+			}).terminal.enabled,
+		).toBe(true);
 	});
 
 	it('reports a conflict with another action', () => {

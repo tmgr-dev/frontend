@@ -46,7 +46,7 @@ export const DEFAULT_SHORTCUTS: ShortcutConfig = {
 	selection: { accelerator: 'Alt+Shift+C', enabled: true },
 	manager: { accelerator: 'Alt+Shift+M', enabled: true },
 	decisions: { accelerator: 'Alt+Shift+D', enabled: true },
-	terminal: { accelerator: 'Alt+Shift+X', enabled: true },
+	terminal: { accelerator: 'Alt+Shift+X', enabled: false },
 };
 
 const PRIMARY_MODIFIERS = [
