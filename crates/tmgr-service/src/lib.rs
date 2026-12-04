@@ -169,6 +169,84 @@ pub fn unit(exe: &str, path_env: &str) -> io::Result<String> {
     ))
 }
 
+fn unxml(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn plist_value(content: &str, key: &str) -> Option<String> {
+    let after = content.split_once(&format!("<key>{key}</key>"))?.1;
+    let rest = after.split_once("<string>")?.1;
+    Some(unxml(rest.split_once("</string>")?.0))
+}
+
+pub fn plist_exe(content: &str) -> Option<String> {
+    plist_value(content, "ProgramArguments")
+}
+
+pub fn plist_path(content: &str) -> Option<String> {
+    plist_value(content, "PATH")
+}
+
+pub fn plist_log(content: &str) -> Option<String> {
+    plist_value(content, "StandardOutPath")
+}
+
+fn unescape_systemd(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        match (c, it.peek().copied()) {
+            ('\\', Some(n @ ('\\' | '"'))) => {
+                out.push(n);
+                it.next();
+            }
+            ('%', Some('%')) | ('$', Some('$')) => {
+                out.push(c);
+                it.next();
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn unit_exe(content: &str) -> Option<String> {
+    let line = content
+        .lines()
+        .find_map(|l| l.strip_prefix("ExecStart="))?
+        .strip_suffix(" runner serve")?;
+    match line.strip_prefix('"') {
+        Some(q) => Some(unescape_systemd(q.strip_suffix('"')?)),
+        None => Some(unescape_systemd(line)),
+    }
+}
+
+pub fn unit_path(content: &str) -> Option<String> {
+    let line = content
+        .lines()
+        .find_map(|l| l.strip_prefix("Environment=\"PATH="))?
+        .strip_suffix('"')?;
+    Some(unescape_systemd(line))
+}
+
+pub fn service_exe(platform: Platform, content: &str) -> Option<String> {
+    match platform {
+        Platform::Launchd => plist_exe(content),
+        Platform::Systemd => unit_exe(content),
+    }
+}
+
+pub fn service_path(platform: Platform, content: &str) -> Option<String> {
+    match platform {
+        Platform::Launchd => plist_path(content),
+        Platform::Systemd => unit_path(content),
+    }
+}
+
 pub fn capture_path(raw: &str) -> String {
     let mut seen: Vec<&str> = Vec::new();
     for p in raw.split(':') {
@@ -417,6 +495,24 @@ mod tests {
 
     fn paths(p: Platform, home: &Path) -> ServicePaths {
         ServicePaths::new(p, home, None, 501)
+    }
+
+    #[test]
+    fn parsers_invert_plist_and_unit() {
+        for exe in ["/opt/a b/tmgr", "/x/t&<mgr>\"'", "/plain/tmgr"] {
+            for path in ["/usr/bin:/bin", "/a b:/c%d:/e$f:/g\"h\\"] {
+                let p = plist(exe, path, "/l&g").unwrap();
+                assert_eq!(plist_exe(&p).as_deref(), Some(exe));
+                assert_eq!(plist_path(&p).as_deref(), Some(path));
+                assert_eq!(plist_log(&p).as_deref(), Some("/l&g"));
+                let u = unit(exe, path).unwrap();
+                assert_eq!(unit_exe(&u).as_deref(), Some(exe));
+                assert_eq!(unit_path(&u).as_deref(), Some(path));
+            }
+        }
+        assert_eq!(plist_exe("junk"), None);
+        assert_eq!(unit_exe("junk"), None);
+        assert_eq!(unit_path("[Service]\nExecStart=/x runner serve\n"), None);
     }
 
     #[test]

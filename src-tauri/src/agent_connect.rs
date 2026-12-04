@@ -487,6 +487,19 @@ mod imp {
     Resolved::build(&home, uid, pw.as_ref().map(|p| p.name.as_str()), Some(login), process_path.as_deref())
   }
 
+  pub fn login_path() -> Option<String> {
+    let uid = unsafe { libc::getuid() };
+    let pw = passwd(uid)?;
+    let shells_file = std::fs::read_to_string("/etc/shells").unwrap_or_default();
+    [Some(pw.shell), std::env::var("SHELL").ok()]
+      .into_iter()
+      .flatten()
+      .map(PathBuf::from)
+      .find(|s| shell_allowed(s, &shells_file, uid))
+      .and_then(|s| login_env(&s, &shells_file, uid, LOGIN_TIMEOUT))
+      .and_then(|e| e.path)
+  }
+
   pub fn resolved(refresh_if_empty: bool) -> std::sync::Arc<Resolved> {
     static CELL: std::sync::Mutex<Option<std::sync::Arc<Resolved>>> = std::sync::Mutex::new(None);
     let mut guard = CELL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1256,6 +1269,11 @@ mod imp {
       assert_eq!(json["agents"][0]["found"], false);
     }
   }
+}
+
+#[cfg(unix)]
+pub fn login_path() -> Option<String> {
+  imp::login_path()
 }
 
 #[cfg(unix)]
