@@ -22,6 +22,7 @@ pub mod init;
 pub mod link;
 #[cfg(feature = "runner")]
 pub mod link_enroll;
+pub mod link_shell;
 pub mod log;
 pub mod mcp;
 pub mod note;

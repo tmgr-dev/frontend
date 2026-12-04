@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tmgr_ipc::api::{Origin, RunCreateReq, SessionInfo, State, StateKind};
+use tmgr_ipc::api::{Origin, RunCreateReq, SessionInfo, ShellCreateParams, State, StateKind};
 use tmgr_ipc::proto::ServerMsg;
 use tmgr_link::attach::{self, Incoming, Outgoing};
 use tmgr_link::audit::Audit;
@@ -55,6 +55,10 @@ struct FakeState {
     remote_off_on_list: Option<Paths>,
     remote_off_skip: u32,
     place_outside: Option<String>,
+    shell_creates: Vec<ShellCreateParams>,
+    shell_kills: Vec<(String, String)>,
+    shell_attach_origins: Vec<Origin>,
+    attach_inputs: Vec<Vec<u8>>,
 }
 
 #[derive(Clone, Default)]
@@ -331,6 +335,49 @@ impl Backend for Fake {
         Ok(())
     }
 
+    fn shell_create(&mut self, req: &ShellCreateParams) -> Result<SessionInfo, BackendError> {
+        let mut s = self.0.lock().unwrap();
+        s.calls.push("shell.create".into());
+        s.shell_creates.push(req.clone());
+        s.next += 1;
+        let id = format!("s_shl{:06}", s.next);
+        let i = shell_info(&id, &req.cwd.to_string_lossy(), req.origin.clone());
+        s.sessions.push(i.clone());
+        Ok(i)
+    }
+
+    fn shell_list(&mut self, origin: &Origin) -> Result<Vec<SessionInfo>, BackendError> {
+        let mut s = self.0.lock().unwrap();
+        s.calls.push("shell.list".into());
+        Ok(s.sessions
+            .iter()
+            .filter(|x| {
+                x.kind.is_none() || x.origin.as_ref().is_some_and(|o| o.link == origin.link)
+            })
+            .cloned()
+            .collect())
+    }
+
+    fn shell_kill(&mut self, id: &str, signal: &str, _origin: &Origin) -> Result<(), BackendError> {
+        let mut s = self.0.lock().unwrap();
+        s.calls.push("shell.kill".into());
+        s.shell_kills.push((id.into(), signal.into()));
+        Ok(())
+    }
+
+    fn shell_attach(
+        &mut self,
+        _id: &str,
+        _size: Option<(u16, u16)>,
+        origin: &Origin,
+    ) -> Result<Box<dyn AttachSession>, BackendError> {
+        let mut s = self.0.lock().unwrap();
+        s.calls.push("shell.attach".into());
+        s.shell_attach_origins.push(origin.clone());
+        drop(s);
+        Ok(Box::new(FakeAttach(self.0.clone())))
+    }
+
     fn attach(
         &mut self,
         _id: &str,
@@ -364,7 +411,22 @@ impl AttachSession for FakeAttach {
         Ok(())
     }
 
+    fn input(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
+        self.0.lock().unwrap().attach_inputs.push(bytes.to_vec());
+        Ok(())
+    }
+
     fn detach(&mut self) {}
+}
+
+fn shell_info(id: &str, cwd: &str, origin: Option<Origin>) -> SessionInfo {
+    serde_json::from_value(json!({
+        "id": id, "name": "shell", "argv": ["/bin/zsh", "-l"], "cwd": cwd,
+        "state": {"kind": "working", "since_ms": 1},
+        "created_ms": 1, "cols": 80, "rows": 24, "shim_pid": 1, "child_pid": 2,
+        "kind": "shell", "origin": origin,
+    }))
+    .unwrap()
 }
 
 struct World {
@@ -3307,4 +3369,314 @@ fn the_pin_is_checked_once_per_request_and_a_plain_start_never_touches_it() {
     assert!(r[1]["result"]["id"].is_string());
     let s = fake.0.lock().unwrap();
     assert!(s.creates[0].permission_mode.is_none() && s.creates[0].no_sandbox.is_none());
+}
+
+fn shell_world(allow: bool) -> World {
+    let w = world();
+    w.set_scope("laptop", |s| s.allow_shell = allow);
+    tmgr_link::pin::set(&w.paths, PIN).unwrap();
+    w
+}
+
+fn shell_fake() -> Fake {
+    let f = Fake::default();
+    f.0.lock().unwrap().shell_supported = true;
+    f
+}
+
+fn open_shell(pin: &str) -> Value {
+    json!({"id":1,"method":"shell.create","params":{"cwd":"/tmp","cols":80,"rows":24,"pin":pin}})
+}
+
+fn refusals(ev: &[Value]) -> Vec<&Value> {
+    ev.iter()
+        .filter(|e| e["event"] == "worker.shell_refused")
+        .collect()
+}
+
+#[test]
+fn every_shell_method_is_refused_and_audited_without_allow_shell() {
+    let w = shell_world(false);
+    let fake = shell_fake();
+    let items = [
+        json!({"id":1,"method":"shell.list","params":{}}),
+        open_shell(PIN),
+        json!({"id":3,"method":"shell.attach","params":{"session":"s_x","cols":80,"rows":24}}),
+        json!({"id":4,"method":"shell.kill","params":{"session":"s_x"}}),
+    ];
+    let r = session(&w, "laptop", E1, &fake, &items);
+    assert_eq!(r.len(), 4);
+    for reply in &r {
+        assert_eq!(reply["error"], "shell_disabled", "{reply}");
+    }
+    assert!(fake.calls().is_empty());
+    let ev = w.audit();
+    let refused = refusals(&ev);
+    assert_eq!(refused.len(), 4);
+    assert!(refused
+        .iter()
+        .all(|e| e["reason"] == "shell_off" && e["ip"] == "192.0.2.5" && e["link"] == "laptop"));
+    assert_eq!(failures(&w), 0);
+}
+
+#[test]
+fn a_shell_needs_the_pin_and_a_wrong_pin_counts_and_locks() {
+    let w = shell_world(true);
+    let fake = shell_fake();
+    let mut items = vec![open_shell("")];
+    items.extend((0..5).map(|_| open_shell("wrong-pin-value")));
+    items.push(open_shell(PIN));
+    let r = session(&w, "laptop", E1, &fake, &items);
+    assert_eq!(r[0]["error"], "pin_required");
+    for reply in &r[1..5] {
+        assert_eq!(reply["error"], "pin_invalid");
+    }
+    assert_eq!(r[5]["error"], "pin_locked");
+    assert_eq!(r[6]["error"], "pin_locked");
+    assert_eq!(fake.called("shell.create"), 0);
+    let log = serde_json::to_string(&w.audit()).unwrap();
+    assert!(!log.contains(PIN) && !log.contains("wrong-pin-value"));
+}
+
+#[test]
+fn a_shell_is_created_with_the_link_origin_and_audited_without_the_pin() {
+    let w = shell_world(true);
+    let fake = shell_fake();
+    let items = [
+        json!({"id":1,"method":"shell.create","params":{"cwd":"/tmp","command":"ls","name":"ops","cols":100,"rows":30,"pin":PIN}}),
+    ];
+    let r = session(&w, "laptop", E1, &fake, &items);
+    let id = r[0]["result"]["id"].as_str().unwrap().to_string();
+    assert_eq!(r[0]["result"]["kind"], "shell");
+    assert!(r[0]["result"].get("argv").is_none());
+    let made = fake.0.lock().unwrap().shell_creates.clone();
+    assert_eq!(made.len(), 1);
+    let origin = made[0].origin.clone().unwrap();
+    assert_eq!(origin.link, "laptop");
+    assert_eq!((made[0].cols, made[0].rows), (100, 30));
+    assert_eq!(made[0].command.as_deref(), Some("ls"));
+    let ev = w.audit();
+    let open: Vec<&Value> = ev
+        .iter()
+        .filter(|e| e["event"] == "worker.shell_open")
+        .collect();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["session"], json!(id));
+    assert_eq!(open[0]["created"], true);
+    assert_eq!(open[0]["fp"], "SHA256:laptop");
+    let log = serde_json::to_string(&ev).unwrap();
+    assert!(!log.contains(PIN));
+}
+
+#[test]
+fn shell_params_are_validated_strictly() {
+    let w = shell_world(true);
+    let fake = shell_fake();
+    let items = [
+        json!({"id":1,"method":"shell.create","params":{"cwd":"relative","pin":PIN}}),
+        json!({"id":2,"method":"shell.create","params":{"cwd":"/tmp","pin":PIN,"extra":1}}),
+        json!({"id":3,"method":"shell.create","params":{"cwd":"/tmp","pin":PIN,"cols":0}}),
+        json!({"id":4,"method":"shell.create","params":{"cwd":"/tmp","pin":PIN,"command":"a\nb"}}),
+        json!({"id":5,"method":"shell.kill","params":{"session":"../x"}}),
+    ];
+    let r = session(&w, "laptop", E1, &fake, &items);
+    for reply in &r {
+        assert_eq!(reply["error"], "invalid_params", "{reply}");
+    }
+    assert_eq!(failures(&w), 0);
+    assert!(fake.calls().is_empty());
+}
+
+fn make_shell(w: &World, fake: &Fake, link: &'static str, enr: &'static str) -> String {
+    let r = session(w, link, enr, fake, &[open_shell(PIN)]);
+    r[0]["result"]["id"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn list_shows_only_this_links_live_shells_and_kill_is_owner_only() {
+    let w = shell_world(true);
+    w.set_scope("phone", |s| s.allow_shell = true);
+    let fake = shell_fake();
+    let mine = make_shell(&w, &fake, "laptop", E1);
+    let theirs = make_shell(&w, &fake, "phone", E2);
+    let run = session(&w, "laptop", E1, &fake, &[create(&w, json!({}))]);
+    let run = run_id(&run[0]);
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[json!({"id":1,"method":"shell.list","params":{}})],
+    );
+    let ids: Vec<&str> = r[0]["result"]["shells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [mine.as_str()]);
+    let items = [
+        json!({"id":1,"method":"shell.kill","params":{"session":theirs}}),
+        json!({"id":2,"method":"shell.kill","params":{"session":run}}),
+        json!({"id":3,"method":"shell.kill","params":{"session":mine}}),
+        json!({"id":4,"method":"shell.kill","params":{"session":mine,"force":true}}),
+    ];
+    let r = session(&w, "laptop", E1, &fake, &items);
+    assert_eq!(r[0]["error"], "not_found");
+    assert_eq!(r[1]["error"], "forbidden");
+    assert_eq!(r[2]["result"]["signal"], "hup");
+    assert_eq!(r[3]["result"]["signal"], "kill");
+    assert_eq!(
+        fake.0.lock().unwrap().shell_kills,
+        [
+            (mine.clone(), "hup".to_string()),
+            (mine, "kill".to_string())
+        ]
+    );
+}
+
+#[test]
+fn a_shell_of_an_unknown_enrollment_is_forbidden_to_attach() {
+    let w = shell_world(true);
+    let fake = shell_fake();
+    let foreign = shell_info(
+        "s_shlfore",
+        "/tmp",
+        Some(Origin {
+            link: "laptop".into(),
+            generation: 77,
+        }),
+    );
+    fake.0.lock().unwrap().sessions.push(foreign);
+    fake.0.lock().unwrap().shell_supported = true;
+    let items = [
+        json!({"id":1,"method":"shell.attach","params":{"session":"s_shlfore","cols":80,"rows":24}}),
+    ];
+    let r = session(&w, "laptop", E1, &fake, &items);
+    assert_eq!(r[0]["error"], "forbidden");
+    assert_eq!(fake.called("shell.attach"), 0);
+    let ev = w.audit();
+    assert!(refusals(&ev).iter().any(|e| e["reason"] == "not_owner"));
+}
+
+#[test]
+fn runs_methods_never_show_or_touch_shells_even_with_remote_control() {
+    let w = shell_world(true);
+    w.set_scope("laptop", |s| {
+        s.remote_control = true;
+        s.allow_attach_input = true;
+    });
+    let fake = shell_fake();
+    fake.0.lock().unwrap().reports_modes = true;
+    let sh = make_shell(&w, &fake, "laptop", E1);
+    let items = [
+        json!({"id":1,"method":"runs.list","params":{}}),
+        json!({"id":2,"method":"runs.get","params":{"run":sh}}),
+        json!({"id":3,"method":"runs.halt","params":{"run":sh}}),
+        json!({"id":4,"method":"runs.rename","params":{"run":sh,"name":"x"}}),
+        json!({"id":5,"method":"attach.open","params":{"run":sh}}),
+        json!({"id":6,"method":"runs.paste_image","params":{"run":sh,"total":4,"offset":0,"data":"AAAA"}}),
+    ];
+    let r = session(&w, "laptop", E1, &fake, &items);
+    assert_eq!(r[0]["result"]["runs"], json!([]));
+    for reply in &r[1..] {
+        assert!(reply["error"].is_string(), "{reply}");
+    }
+    assert_eq!(r[1]["error"], "not_found");
+    assert_eq!(fake.called("attach.open"), 0);
+    assert_eq!(fake.called("sessions.kill"), 0);
+    assert_eq!(fake.called("sessions.rename"), 0);
+    assert_eq!(fake.called("sessions.paste_image"), 0);
+}
+
+#[test]
+fn a_shell_attach_forwards_input_through_the_attach_stream_and_audits_content_free() {
+    let w = shell_world(true);
+    let fake = shell_fake();
+    let id = make_shell(&w, &fake, "laptop", E1);
+    fake.push(ServerMsg::ProgramStatus(tmgr_ipc::api::ProgramStatusPush {
+        session: id.clone(),
+        records: vec![tmgr_ipc::api::ProgramRecord {
+            id: None,
+            state: tmgr_ipc::api::ProgramState::Working,
+            kind: None,
+            progress: Some(250),
+            app: None,
+            title: Some("t\u{1b}x".into()),
+            msg: None,
+            updated_ms: 1,
+        }],
+    }));
+    let mut l = live(&w, "laptop", E1, &fake);
+    let r = l.call(
+        1,
+        "shell.attach",
+        json!({"session": id, "cols": 90, "rows": 30}),
+    );
+    assert_eq!(r["result"]["input"], true);
+    let got = loop {
+        let f = l.tx.recv().unwrap().expect("a frame");
+        let v: Value = serde_json::from_slice(&f).unwrap();
+        if v["type"] == "program_status" {
+            break v;
+        }
+    };
+    assert_eq!(got["records"][0]["progress"], 100);
+    assert_eq!(got["records"][0]["title"], "t?x");
+    l.say(Outgoing::Input("secret-keystrokes\r".into()));
+    let end = Instant::now() + Duration::from_secs(5);
+    while fake.0.lock().unwrap().attach_inputs.is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    l.say(Outgoing::Detach);
+    l.finish();
+    assert_eq!(
+        fake.0.lock().unwrap().attach_inputs,
+        [b"secret-keystrokes\r".to_vec()]
+    );
+    assert!(fake.0.lock().unwrap().sends.is_empty());
+    assert_eq!(
+        fake.0.lock().unwrap().shell_attach_origins[0].link,
+        "laptop"
+    );
+    let ev = w.audit();
+    let opens: Vec<&Value> = ev
+        .iter()
+        .filter(|e| e["event"] == "worker.shell_open" && e["created"] == false)
+        .collect();
+    assert_eq!(opens.len(), 1);
+    let ends: Vec<&Value> = ev
+        .iter()
+        .filter(|e| e["event"] == "worker.shell_end")
+        .collect();
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0]["input_bytes"], 18);
+    assert!(ends[0]["duration_ms"].is_u64());
+    assert_eq!(ends[0]["session"], json!(id));
+    let log = serde_json::to_string(&ev).unwrap();
+    assert!(!log.contains("secret-keystrokes") && !log.contains(PIN));
+}
+
+#[test]
+fn dropping_allow_shell_ends_a_live_shell_attach_on_the_next_input() {
+    let w = shell_world(true);
+    let fake = shell_fake();
+    let id = make_shell(&w, &fake, "laptop", E1);
+    let mut l = live(&w, "laptop", E1, &fake);
+    l.call(1, "shell.attach", json!({"session": id}));
+    w.set_scope("laptop", |s| s.allow_shell = false);
+    l.say(Outgoing::Input("ls\r".into()));
+    match l.next(&id) {
+        Some(Incoming::Closed(why)) => assert!(why.contains("no longer allowed"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    l.finish();
+    assert!(fake.0.lock().unwrap().attach_inputs.is_empty());
+}
+
+#[test]
+fn the_shell_methods_are_advertised_in_hello() {
+    for m in ["shell.list", "shell.create", "shell.attach", "shell.kill"] {
+        assert!(proto::METHODS.contains(&m));
+    }
 }

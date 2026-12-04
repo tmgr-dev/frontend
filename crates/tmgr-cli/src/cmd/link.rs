@@ -32,6 +32,7 @@ pub fn run(ctx: &Ctx, cmd: &LinkCommand) -> Result<Output> {
         LinkCommand::Revoke(a) => revoke(&paths, a),
         LinkCommand::Remove { name } => remove(&paths, name),
         LinkCommand::Test { name } => test(ctx, &paths, name),
+        LinkCommand::Shell(_) => Err(Error::internal("handled before the session starts")),
         LinkCommand::ChatEnroll(a) => chat_enroll(ctx, &paths, a),
         LinkCommand::Audit(a) => audit(ctx, &paths, a),
         LinkCommand::Pin(c) => pin(&paths, c),

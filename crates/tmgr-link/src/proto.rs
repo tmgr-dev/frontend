@@ -3,7 +3,7 @@ use std::io::{Read, Write};
 
 pub const MAX_FRAME: usize = 1 << 20;
 pub const PROTOCOL: u32 = 1;
-pub const METHODS: [&str; 10] = [
+pub const METHODS: [&str; 14] = [
     "hello",
     "runs.list",
     "runs.get",
@@ -14,6 +14,10 @@ pub const METHODS: [&str; 10] = [
     "runs.paste_image",
     "runs.start",
     "chat.enroll",
+    "shell.list",
+    "shell.create",
+    "shell.attach",
+    "shell.kill",
 ];
 
 #[derive(Debug, PartialEq, Eq)]

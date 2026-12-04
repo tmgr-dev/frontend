@@ -15,29 +15,36 @@ use tmgr_ipc::api::{EventMsg, Origin, RunCreateReq, ScreenPush, SessionInfo, Sta
 use tmgr_ipc::proto::ServerMsg;
 
 pub const ATTACH_MAX: Duration = Duration::from_secs(3600);
-const ATTACH_IDLE: Duration = Duration::from_secs(45);
-const TICK: Duration = Duration::from_secs(1);
-const INPUT_MSGS_PER_SEC: u32 = 100;
-const INPUT_BYTES_PER_SEC: usize = 64 * 1024;
-const DEFAULT_SIZE: (u16, u16) = (120, 40);
+pub(crate) const ATTACH_IDLE: Duration = Duration::from_secs(45);
+pub(crate) const TICK: Duration = Duration::from_secs(1);
+pub(crate) const INPUT_MSGS_PER_SEC: u32 = 100;
+pub(crate) const INPUT_BYTES_PER_SEC: usize = 64 * 1024;
+pub(crate) const DEFAULT_SIZE: (u16, u16) = (120, 40);
 pub const BUSY_BUDGET: Duration = Duration::from_secs(10);
 pub const BUSY_PAUSE: Duration = Duration::from_millis(500);
 pub const BUSY_ATTEMPT_MAX: Duration = Duration::from_secs(6);
 const BUSY_MARGIN: Duration = Duration::from_millis(1500);
 const HALT_STEP: Duration = Duration::from_secs(3);
 
-fn audit_down() -> Step {
+pub(crate) fn audit_down() -> Step {
     Step::Close(proto::error(None, "audit_unavailable", "request refused"))
 }
 
-fn deny(conn: &Conn, method: &str, args: Value, id: Option<u64>, code: &str, reason: &str) -> Step {
+pub(crate) fn deny(
+    conn: &Conn,
+    method: &str,
+    args: Value,
+    id: Option<u64>,
+    code: &str,
+    reason: &str,
+) -> Step {
     if conn.record(method, args, "rejected", reason).is_err() {
         return audit_down();
     }
     Step::Reply(proto::error(id, code, reason))
 }
 
-fn backend_reply(id: Option<u64>, e: &BackendError) -> Vec<u8> {
+pub(crate) fn backend_reply(id: Option<u64>, e: &BackendError) -> Vec<u8> {
     match e {
         BackendError::Unavailable(why) if why == "runner not installed" => {
             proto::error(id, "not_available", "runner not installed")
@@ -65,7 +72,13 @@ fn backend_reply(id: Option<u64>, e: &BackendError) -> Vec<u8> {
     }
 }
 
-fn failed(conn: &Conn, method: &str, args: Value, id: Option<u64>, e: &BackendError) -> Step {
+pub(crate) fn failed(
+    conn: &Conn,
+    method: &str,
+    args: Value,
+    id: Option<u64>,
+    e: &BackendError,
+) -> Step {
     let reason = tmgr_core::text::truncate_chars(&e.to_string(), 200).0;
     if conn.record(method, args, "failed", &reason).is_err() {
         return audit_down();
@@ -101,7 +114,7 @@ pub(crate) fn with_backend<T>(
     Err(BackendError::Unavailable("runner not running".into()))
 }
 
-fn clean_line(s: &str, max: usize) -> String {
+pub(crate) fn clean_line(s: &str, max: usize) -> String {
     attach::clean_text(&tmgr_core::text::truncate_chars(s, max).0)
 }
 
@@ -179,6 +192,9 @@ fn resolve(
         Err(e) if !owned => return Err(failed(conn, method, args.clone(), id, e)),
         Err(_) => None,
     };
+    if found.is_some_and(crate::shell::is_shell) {
+        return Err(hidden());
+    }
     let bypass = found.map_or(owned, is_bypass_session);
     if owned {
         return Ok(Reach { owned, bypass });
@@ -255,6 +271,7 @@ fn list(conn: &Conn, st: &mut State, id: Option<u64>, args: Value, scope: &Scope
     let modes = reports_modes(st);
     let visible: Vec<(&SessionInfo, Option<RunRecord>)> = listed
         .iter()
+        .filter(|s| !crate::shell::is_shell(s))
         .filter(|s| {
             runs.owns(conn.name, conn.enrollment, &s.id)
                 || (modes && scope.may_see(false, is_bypass_session(s)))
@@ -278,7 +295,7 @@ fn list(conn: &Conn, st: &mut State, id: Option<u64>, args: Value, scope: &Scope
 }
 
 fn adopt(conn: &Conn, runs: &mut Runs, listed: &[SessionInfo], store: &crate::store::Store) {
-    for s in listed {
+    for s in listed.iter().filter(|s| !crate::shell::is_shell(s)) {
         let ours = s.origin.as_ref().is_some_and(|o| {
             o.link == conn.name
                 && store.enrollment_of(&o.link, o.generation).as_deref() == Some(conn.enrollment)
@@ -331,7 +348,10 @@ fn get(
     }
     match with_backend(conn, st, true, None, |b| b.list()) {
         Err(e) => failed(conn, "runs.get", args, id, &e),
-        Ok(list) => match list.iter().find(|s| s.id == run) {
+        Ok(list) => match list
+            .iter()
+            .find(|s| s.id == run && !crate::shell::is_shell(s))
+        {
             None => Step::Reply(proto::error(id, "not_found", "no such run")),
             Some(s) => {
                 let rec = Runs::lock(conn.paths)
@@ -482,7 +502,7 @@ fn rename(
             let clash = with_backend(conn, st, true, None, |b| b.list())
                 .map(|list| {
                     let modes = reports_modes(st);
-                    list.iter().any(|s| {
+                    list.iter().filter(|s| !crate::shell::is_shell(s)).any(|s| {
                         s.id != run
                             && s.name == name
                             && (owned(conn, &s.id) == Some(true)
@@ -811,7 +831,7 @@ struct StartRun<'a> {
     persona: Option<String>,
 }
 
-fn pin_refusal(verdict: crate::pin::Verdict) -> Option<(&'static str, String)> {
+pub(crate) fn pin_refusal(verdict: crate::pin::Verdict) -> Option<(&'static str, String)> {
     use crate::pin::Verdict;
     match verdict {
         Verdict::Ok => None,
@@ -1074,9 +1094,9 @@ fn start_run(
     Step::Reply(proto::ok(id, view(&info, Some(&record), None)))
 }
 
-struct Stats {
-    msgs: u32,
-    bytes: u64,
+pub(crate) struct Stats {
+    pub(crate) msgs: u32,
+    pub(crate) bytes: u64,
 }
 
 fn attach_open(
@@ -1176,6 +1196,7 @@ fn attach_open(
         bypass: reach.bypass,
         input,
         remote,
+        shell: false,
     };
     let (why, stats) = attach_loop(conn, st, chan, session.as_mut(), &run, &access);
     session.detach();
@@ -1194,7 +1215,7 @@ fn attach_open(
     Step::Done
 }
 
-fn forward(chan: &mut dyn Channel, run: &str, msg: ServerMsg) -> Result<bool, String> {
+pub(crate) fn forward(chan: &mut dyn Channel, run: &str, msg: ServerMsg) -> Result<bool, String> {
     match msg {
         ServerMsg::Screen(v) => {
             let Ok(push) = serde_json::from_value::<ScreenPush>(v) else {
@@ -1219,18 +1240,22 @@ fn forward(chan: &mut dyn Channel, run: &str, msg: ServerMsg) -> Result<bool, St
     }
 }
 
-struct Access {
-    owned: bool,
-    bypass: bool,
-    input: bool,
-    remote: bool,
+pub(crate) struct Access {
+    pub(crate) owned: bool,
+    pub(crate) bypass: bool,
+    pub(crate) input: bool,
+    pub(crate) remote: bool,
+    pub(crate) shell: bool,
 }
 
 fn input_still_allowed(conn: &Conn, access: &Access) -> bool {
+    if access.shell {
+        return crate::shell::still_allowed(conn);
+    }
     matches!(conn.current(), Ok(Ok(s)) if s.may_input(access.owned, access.bypass))
 }
 
-fn attach_loop(
+pub(crate) fn attach_loop(
     conn: &Conn,
     st: &mut State,
     chan: &mut dyn Channel,
@@ -1246,6 +1271,10 @@ fn attach_loop(
     let mut window = (Instant::now(), 0u32, 0usize);
     let mut pending = (0u32, 0usize);
     let flush = |pending: &mut (u32, usize)| -> bool {
+        if access.shell {
+            *pending = (0, 0);
+            return true;
+        }
         if pending.0 == 0 {
             return true;
         }
@@ -1278,7 +1307,11 @@ fn attach_loop(
                         ServerMsg::Closed { reason } => {
                             return end(chan, &format!("runner: {reason}"), &mut pending, stats)
                         }
-                        other => match forward(chan, run, other) {
+                        other => match if access.shell {
+                            crate::shell::forward(chan, run, other)
+                        } else {
+                            forward(chan, run, other)
+                        } {
                             Ok(true) => {}
                             Ok(false) => {
                                 let _ = flush(&mut pending);
@@ -1351,22 +1384,19 @@ fn attach_loop(
                             );
                             return end(chan, "input is not allowed here", &mut pending, stats);
                         }
-                        match conn.current() {
-                            Ok(Ok(s)) if s.may_input(access.owned, access.bypass) => {}
-                            _ => {
-                                let _ = conn.record(
-                                    "attach.input",
-                                    json!({"run": run}),
-                                    "rejected",
-                                    "attach input is no longer allowed",
-                                );
-                                return end(
-                                    chan,
-                                    "attach input is no longer allowed",
-                                    &mut pending,
-                                    stats,
-                                );
-                            }
+                        if !input_still_allowed(conn, access) {
+                            let _ = conn.record(
+                                "attach.input",
+                                json!({"run": run}),
+                                "rejected",
+                                "attach input is no longer allowed",
+                            );
+                            return end(
+                                chan,
+                                "attach input is no longer allowed",
+                                &mut pending,
+                                stats,
+                            );
                         }
                         let now = Instant::now();
                         if now.duration_since(window.0) >= Duration::from_secs(1) {
@@ -1389,7 +1419,12 @@ fn attach_loop(
                             }
                             announced = true;
                         }
-                        match with_backend(conn, st, false, None, |b| b.send(run, &text)) {
+                        let sent = if access.shell {
+                            session.input(text.as_bytes())
+                        } else {
+                            with_backend(conn, st, false, None, |b| b.send(run, &text))
+                        };
+                        match sent {
                             Ok(()) => {
                                 stats.msgs += 1;
                                 stats.bytes += text.len() as u64;
@@ -1438,7 +1473,11 @@ fn attach_loop(
             let Ok(Ok(now)) = conn.current() else {
                 return end(chan, "this link is no longer trusted", &mut pending, stats);
             };
-            let seen = now.may_see(owned(conn, run) == Some(true), access.bypass);
+            let seen = if access.shell {
+                now.allow_shell
+            } else {
+                now.may_see(owned(conn, run) == Some(true), access.bypass)
+            };
             if !seen {
                 return end(chan, "the run is no longer yours", &mut pending, stats);
             }

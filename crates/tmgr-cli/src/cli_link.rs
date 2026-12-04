@@ -18,6 +18,8 @@ pub enum LinkCommand {
     Remove { name: String },
     /// Connect to a follower and run the handshake
     Test { name: String },
+    /// Remote shell on a follower, framed on stdin and stdout (used by the desktop app)
+    Shell(ShellArgs),
     /// Enrol a follower machine into the manager chat; the join code is read from stdin
     ChatEnroll(ChatEnrollArgs),
     /// Show the local link audit log, or verify its hash chain
@@ -174,6 +176,15 @@ pub struct AuditArgs {
     /// Check the hash chain instead of listing entries
     #[arg(long)]
     pub verify: bool,
+}
+
+#[derive(Args)]
+pub struct ShellArgs {
+    /// Link name of the follower
+    pub name: String,
+    /// Length-prefixed JSON frames on stdin and stdout
+    #[arg(long, required = true)]
+    pub stdio: bool,
 }
 
 #[derive(Args)]

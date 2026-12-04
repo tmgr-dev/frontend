@@ -746,7 +746,11 @@ fn leader_talks_to_the_worker_over_a_pipe_pair() {
             "runs.rename",
             "runs.paste_image",
             "runs.start",
-            "chat.enroll"
+            "chat.enroll",
+            "shell.list",
+            "shell.create",
+            "shell.attach",
+            "shell.kill"
         ])
     );
 

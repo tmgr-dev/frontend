@@ -1,6 +1,9 @@
 use serde_json::{json, Value};
 use tmgr_ipc::api::limits::{MAX_COLS, MAX_PUSH, MAX_ROWS};
-use tmgr_ipc::api::{EventMsg, Line, ScreenPush, Snapshot, Span};
+use tmgr_ipc::api::{
+    EventMsg, Line, ProgramRecord, ProgramStatusPush, ScreenPush, ShellCommand, ShellState,
+    ShellStatePush, Snapshot, Span,
+};
 
 pub const MAX_INPUT_TEXT: usize = 4096;
 pub const MAX_SPANS_PER_LINE: usize = 512;
@@ -151,6 +154,107 @@ pub fn encode_event(ev: &EventMsg) -> Vec<u8> {
         m.insert("type".into(), json!("event"));
     }
     serde_json::to_vec(&v).unwrap_or_default()
+}
+
+const MAX_RECORDS: usize = 32;
+const MAX_COMMAND: usize = 4096;
+const MAX_CWD: usize = 4096;
+
+fn clean_opt(s: Option<String>, max: usize) -> Option<String> {
+    s.map(|s| clean_short(&s, max))
+}
+
+fn guard_command(c: ShellCommand) -> ShellCommand {
+    ShellCommand {
+        command: clean_short(&c.command, MAX_COMMAND),
+        cwd: clean_short(&c.cwd, MAX_CWD),
+        ..c
+    }
+}
+
+pub fn guard_shell_state(s: ShellState) -> ShellState {
+    ShellState {
+        integration: s.integration,
+        at_prompt: s.at_prompt,
+        cwd: clean_opt(s.cwd, MAX_CWD),
+        input_line: clean_opt(s.input_line, MAX_COMMAND),
+        running: s.running.map(guard_command),
+        last: s.last.map(guard_command),
+    }
+}
+
+pub fn guard_program_status(mut p: ProgramStatusPush, session: &str) -> Option<ProgramStatusPush> {
+    if p.session != session {
+        return None;
+    }
+    p.records.truncate(MAX_RECORDS);
+    let records = p
+        .records
+        .into_iter()
+        .map(|r| ProgramRecord {
+            id: clean_opt(r.id, 64),
+            state: r.state,
+            kind: r.kind,
+            progress: r.progress.map(|n| n.min(100)),
+            app: clean_opt(r.app, 64),
+            title: clean_opt(r.title, MAX_TEXT),
+            msg: clean_opt(r.msg, MAX_TEXT),
+            updated_ms: r.updated_ms,
+        })
+        .collect();
+    Some(ProgramStatusPush {
+        session: p.session,
+        records,
+    })
+}
+
+pub fn guard_shell_push(p: ShellStatePush, session: &str) -> Option<ShellStatePush> {
+    (p.session == session).then(|| ShellStatePush {
+        session: p.session,
+        state: guard_shell_state(p.state),
+    })
+}
+
+pub fn encode_program_status(p: &ProgramStatusPush) -> Vec<u8> {
+    let mut v = serde_json::to_value(p).unwrap_or(Value::Null);
+    if let Value::Object(m) = &mut v {
+        m.insert("type".into(), json!("program_status"));
+    }
+    serde_json::to_vec(&v).unwrap_or_default()
+}
+
+pub fn encode_shell_state(p: &ShellStatePush) -> Vec<u8> {
+    let mut v = serde_json::to_value(p).unwrap_or(Value::Null);
+    if let Value::Object(m) = &mut v {
+        m.insert("type".into(), json!("shell_state"));
+    }
+    serde_json::to_vec(&v).unwrap_or_default()
+}
+
+/// Re-validates one frame of a shell attach stream and returns the bytes to pass on,
+/// or `None` for a frame of an unknown type or for another session.
+pub fn relay_shell_frame(bytes: &[u8], session: &str) -> Result<Option<Vec<u8>>, String> {
+    let v: Value = serde_json::from_slice(bytes).map_err(|_| "the follower sent invalid JSON")?;
+    match v.get("type").and_then(Value::as_str).unwrap_or("") {
+        "program_status" => {
+            let p: ProgramStatusPush = serde_json::from_value(v)
+                .map_err(|_| "the follower sent a malformed program status")?;
+            Ok(guard_program_status(p, session).map(|p| encode_program_status(&p)))
+        }
+        "shell_state" => {
+            let p: ShellStatePush = serde_json::from_value(v)
+                .map_err(|_| "the follower sent a malformed shell state")?;
+            Ok(guard_shell_push(p, session).map(|p| encode_shell_state(&p)))
+        }
+        _ => Ok(match decode_incoming(bytes, session)? {
+            Some(Incoming::Screen(p)) => Some(encode_screen(&p)),
+            Some(Incoming::Event(e)) => Some(encode_event(&e)),
+            Some(Incoming::Notice(t)) => Some(encode_notice(&t)),
+            Some(Incoming::Closed(r)) => Some(encode_closed(&r)),
+            Some(Incoming::Pong) => Some(encode_pong()),
+            None => None,
+        }),
+    }
 }
 
 pub fn encode_notice(text: &str) -> Vec<u8> {

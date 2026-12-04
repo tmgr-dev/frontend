@@ -1,0 +1,547 @@
+use crate::attach;
+use crate::grammar;
+use crate::proto::{self, Channel, Request};
+use crate::registry::{self, Attached};
+use crate::runner::BackendError;
+use crate::runs::{
+    attach_loop, audit_down, clean_line, deny, failed, pin_refusal, with_backend, Access,
+    ATTACH_MAX, DEFAULT_SIZE,
+};
+use crate::store::Store;
+use crate::worker::{say, Conn, State, Step};
+use serde_json::{json, Map, Value};
+use std::time::Instant;
+use tmgr_ipc::api::limits::{MAX_COLS, MAX_ROWS, MAX_SHELL_COMMAND};
+use tmgr_ipc::api::{Origin, SessionInfo, SessionKind, ShellCreateParams, StateKind};
+use tmgr_ipc::proto::ServerMsg;
+
+const MAX_CWD: usize = 4096;
+const NAME_MAX: usize = 64;
+
+pub(crate) fn is_shell(s: &SessionInfo) -> bool {
+    s.kind == Some(SessionKind::Shell)
+}
+
+pub(crate) fn still_allowed(conn: &Conn) -> bool {
+    matches!(conn.current(), Ok(Ok(s)) if s.allow_shell)
+}
+
+pub(crate) fn forward(
+    chan: &mut dyn Channel,
+    session: &str,
+    msg: ServerMsg,
+) -> Result<bool, String> {
+    match msg {
+        ServerMsg::ProgramStatus(p) => Ok(match attach::guard_program_status(p, session) {
+            Some(p) => say(chan, attach::encode_program_status(&p)),
+            None => true,
+        }),
+        ServerMsg::ShellState(p) => Ok(match attach::guard_shell_push(p, session) {
+            Some(p) => say(chan, attach::encode_shell_state(&p)),
+            None => true,
+        }),
+        other => crate::runs::forward(chan, session, other),
+    }
+}
+
+fn refused(conn: &Conn, id: Option<u64>, code: &str, reason: &str, message: &str) -> Step {
+    let fact = json!({
+        "link": conn.name,
+        "fp": conn.fingerprint,
+        "ip": conn.client.to_string(),
+        "reason": reason,
+    });
+    if conn.note("worker.shell_refused", fact).is_err() {
+        return audit_down();
+    }
+    Step::Reply(proto::error(id, code, message))
+}
+
+fn shell_off(conn: &Conn, id: Option<u64>) -> Step {
+    refused(
+        conn,
+        id,
+        "shell_disabled",
+        "shell_off",
+        "remote shells are off for this link; on this machine run: tmgr link scope <leader> --allow-shell",
+    )
+}
+
+fn bad(conn: &Conn, method: &str, id: Option<u64>, why: &str) -> Step {
+    deny(conn, method, json!({}), id, "invalid_params", why)
+}
+
+fn view(s: &SessionInfo) -> Value {
+    let mut v = json!({
+        "id": s.id,
+        "name": clean_line(&s.name, NAME_MAX),
+        "kind": "shell",
+        "cwd": clean_line(&s.cwd, MAX_CWD),
+        "state": {
+            "kind": s.state.kind,
+            "since_ms": s.state.since_ms,
+            "detail": s.state.detail.as_deref().map(|d| clean_line(d, 200)),
+            "exit_code": s.state.exit_code,
+        },
+        "created_ms": s.created_ms,
+        "cols": s.cols,
+        "rows": s.rows,
+    });
+    if let Some(state) = s.shell.clone().map(attach::guard_shell_state) {
+        v["shell"] = serde_json::to_value(state).unwrap_or(Value::Null);
+    }
+    v
+}
+
+fn object(params: &Value) -> Result<Map<String, Value>, &'static str> {
+    match params {
+        Value::Object(m) => Ok(m.clone()),
+        Value::Null => Ok(Map::new()),
+        _ => Err("params must be an object"),
+    }
+}
+
+fn only(obj: &Map<String, Value>, allowed: &[&str]) -> Result<(), &'static str> {
+    if obj.keys().all(|k| allowed.contains(&k.as_str())) {
+        Ok(())
+    } else {
+        Err("unknown parameter")
+    }
+}
+
+fn session_id(obj: &Map<String, Value>) -> Result<String, &'static str> {
+    obj.get("session")
+        .and_then(Value::as_str)
+        .filter(|s| grammar::token(s, 64) && !s.contains('/'))
+        .map(str::to_string)
+        .ok_or("invalid session id")
+}
+
+fn dimension(obj: &Map<String, Value>, key: &str, default: u16, max: u16) -> Result<u16, String> {
+    match obj.get(key) {
+        None => Ok(default),
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=u64::from(max)).contains(n))
+            .map(|n| n as u16)
+            .ok_or_else(|| format!("{key} is out of range")),
+    }
+}
+
+fn printable(s: &str) -> bool {
+    !s.chars().any(char::is_control)
+}
+
+struct Create {
+    params: ShellCreateParams,
+    pin: String,
+}
+
+fn parse_create(obj: &Map<String, Value>) -> Result<Create, String> {
+    only(obj, &["cwd", "command", "name", "cols", "rows", "pin"]).map_err(str::to_string)?;
+    let text = |key: &str| match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("{key} must be a string")),
+    };
+    let cwd = text("cwd")?
+        .filter(|c| c.starts_with('/') && c.len() <= MAX_CWD && printable(c))
+        .ok_or("cwd must be an absolute path")?;
+    let command = text("command")?;
+    if command
+        .as_deref()
+        .is_some_and(|c| c.len() > MAX_SHELL_COMMAND || !printable(c))
+    {
+        return Err("command must be at most 4096 bytes without control characters".into());
+    }
+    let name = text("name")?;
+    if name
+        .as_deref()
+        .is_some_and(|n| n.is_empty() || n.chars().count() > NAME_MAX || !printable(n))
+    {
+        return Err("name must be 1 to 64 printable characters".into());
+    }
+    Ok(Create {
+        params: ShellCreateParams {
+            cwd: cwd.into(),
+            command,
+            name,
+            cols: dimension(obj, "cols", DEFAULT_SIZE.0, MAX_COLS)?,
+            rows: dimension(obj, "rows", DEFAULT_SIZE.1, MAX_ROWS)?,
+            origin: None,
+        },
+        pin: text("pin")?.unwrap_or_default(),
+    })
+}
+
+fn ours(conn: &Conn, s: &SessionInfo) -> bool {
+    s.origin.as_ref().is_some_and(|o| {
+        o.link == conn.name
+            && Store::load(conn.paths)
+                .ok()
+                .and_then(|store| store.enrollment_of(&o.link, o.generation))
+                .as_deref()
+                == Some(conn.enrollment)
+    })
+}
+
+fn owned_shell(
+    conn: &Conn,
+    st: &mut State,
+    id: Option<u64>,
+    method: &str,
+    session: &str,
+    origin: &Origin,
+) -> Result<SessionInfo, Step> {
+    let args = json!({"session": session});
+    let listed = with_backend(conn, st, true, None, |b| b.shell_list(origin))
+        .map_err(|e| failed(conn, method, args.clone(), id, &e))?;
+    let Some(found) = listed.into_iter().find(|s| s.id == session) else {
+        return Err(deny(conn, method, args, id, "not_found", "no such shell"));
+    };
+    if !is_shell(&found) || !ours(conn, &found) {
+        return Err(refused(
+            conn,
+            id,
+            "forbidden",
+            "not_owner",
+            "this link did not create that shell",
+        ));
+    }
+    Ok(found)
+}
+
+pub(crate) fn shell_method(
+    conn: &Conn,
+    st: &mut State,
+    chan: &mut dyn Channel,
+    req: &Request,
+) -> Step {
+    let id = Some(req.id);
+    let method = req.method.as_str();
+    st.upload = None;
+    let (scope, generation) = match conn.current_gen() {
+        Ok(Ok(v)) => v,
+        Ok(Err(reason)) => {
+            let _ = conn.record(method, json!({}), "rejected", reason);
+            return Step::Close(proto::error(
+                id,
+                "revoked",
+                "this link is no longer trusted",
+            ));
+        }
+        Err(_) => return Step::Close(proto::error(id, "unavailable", "request refused")),
+    };
+    if !scope.allow_shell {
+        return shell_off(conn, id);
+    }
+    let origin = Origin {
+        link: conn.name.to_string(),
+        generation,
+    };
+    let obj = match object(&req.params) {
+        Ok(o) => o,
+        Err(why) => return bad(conn, method, id, why),
+    };
+    match method {
+        "shell.list" => list(conn, st, id, &obj, &origin),
+        "shell.create" => create(conn, st, id, &obj, origin),
+        "shell.kill" => kill(conn, st, id, &obj, &origin),
+        _ => attach_shell(conn, st, chan, id, &obj, &origin),
+    }
+}
+
+fn list(
+    conn: &Conn,
+    st: &mut State,
+    id: Option<u64>,
+    obj: &Map<String, Value>,
+    origin: &Origin,
+) -> Step {
+    let method = "shell.list";
+    if let Err(why) = only(obj, &[]) {
+        return bad(conn, method, id, why);
+    }
+    if conn.record(method, json!({}), "accepted", "").is_err() {
+        return audit_down();
+    }
+    match with_backend(conn, st, true, None, |b| b.shell_list(origin)) {
+        Err(e) => failed(conn, method, json!({}), id, &e),
+        Ok(listed) => {
+            let shells: Vec<Value> = listed
+                .iter()
+                .filter(|s| is_shell(s) && s.state.kind != StateKind::Exited && ours(conn, s))
+                .map(view)
+                .collect();
+            Step::Reply(proto::ok(id, json!({"shells": shells})))
+        }
+    }
+}
+
+fn create(
+    conn: &Conn,
+    st: &mut State,
+    id: Option<u64>,
+    obj: &Map<String, Value>,
+    origin: Origin,
+) -> Step {
+    let method = "shell.create";
+    let Create { mut params, pin } = match parse_create(obj) {
+        Ok(c) => c,
+        Err(why) => return bad(conn, method, id, &why),
+    };
+    let args = json!({
+        "cwd": clean_line(&params.cwd.to_string_lossy(), MAX_CWD),
+        "name": params.name.as_deref().map(|n| clean_line(n, NAME_MAX)),
+        "cols": params.cols,
+        "rows": params.rows,
+    });
+    if pin.is_empty() {
+        return refused(
+            conn,
+            id,
+            "pin_required",
+            "pin_required",
+            "the follower PIN is needed to open a shell",
+        );
+    }
+    match crate::pin::verify_strong(conn.paths, &pin) {
+        Ok(verdict) => {
+            if let Some((word, message)) = pin_refusal(verdict) {
+                let (code, reason) = match word {
+                    "unset" => ("pin_required", "pin_unset"),
+                    "locked" => ("pin_locked", "pin_locked"),
+                    _ => ("pin_invalid", "pin_wrong"),
+                };
+                return refused(conn, id, code, reason, &message);
+            }
+        }
+        Err(_) => {
+            return refused(
+                conn,
+                id,
+                "internal",
+                "pin_error",
+                "the follower PIN cannot be checked",
+            )
+        }
+    }
+    drop(pin);
+    let generation = match conn.current_gen() {
+        Ok(Ok((fresh, generation))) if fresh.allow_shell => generation,
+        Ok(Ok(_)) => return shell_off(conn, id),
+        Ok(Err(reason)) => {
+            let _ = conn.record(method, args, "rejected", reason);
+            return Step::Close(proto::error(
+                id,
+                "revoked",
+                "this link is no longer trusted",
+            ));
+        }
+        Err(_) => return Step::Close(proto::error(id, "unavailable", "request refused")),
+    };
+    let origin = Origin {
+        generation,
+        ..origin
+    };
+    params.origin = Some(origin.clone());
+    if conn.record(method, args.clone(), "accepted", "").is_err() {
+        return audit_down();
+    }
+    let info = match with_backend(conn, st, false, None, |b| b.shell_create(&params)) {
+        Ok(i) => i,
+        Err(BackendError::Busy) => {
+            return failed(
+                conn,
+                method,
+                args,
+                id,
+                &BackendError::Refused {
+                    code: "busy".into(),
+                    message: "the follower's runner is busy; try again".into(),
+                },
+            )
+        }
+        Err(e) => return failed(conn, method, args, id, &e),
+    };
+    let stop = |st: &mut State| {
+        let _ = with_backend(conn, st, false, None, |b| {
+            b.shell_kill(&info.id, "kill", &origin)
+        });
+    };
+    if !is_shell(&info) {
+        stop(st);
+        return Step::Reply(proto::error(
+            id,
+            "internal",
+            "the runner did not create a shell",
+        ));
+    }
+    let fact = json!({
+        "link": conn.name,
+        "fp": conn.fingerprint,
+        "ip": conn.client.to_string(),
+        "session": info.id,
+        "cwd": clean_line(&info.cwd, MAX_CWD),
+        "created": true,
+    });
+    if conn.note("worker.shell_open", fact).is_err() {
+        stop(st);
+        return audit_down();
+    }
+    Step::Reply(proto::ok(id, view(&info)))
+}
+
+fn kill(
+    conn: &Conn,
+    st: &mut State,
+    id: Option<u64>,
+    obj: &Map<String, Value>,
+    origin: &Origin,
+) -> Step {
+    let method = "shell.kill";
+    if let Err(why) = only(obj, &["session", "force"]) {
+        return bad(conn, method, id, why);
+    }
+    let session = match session_id(obj) {
+        Ok(s) => s,
+        Err(why) => return bad(conn, method, id, why),
+    };
+    let force = match obj.get("force") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return bad(conn, method, id, "force must be a boolean"),
+    };
+    if let Err(step) = owned_shell(conn, st, id, method, &session, origin) {
+        return step;
+    }
+    let args = json!({"session": session, "force": force});
+    if conn.record(method, args.clone(), "accepted", "").is_err() {
+        return audit_down();
+    }
+    let signal = if force { "kill" } else { "hup" };
+    match with_backend(conn, st, false, None, |b| {
+        b.shell_kill(&session, signal, origin)
+    }) {
+        Ok(()) => Step::Reply(proto::ok(id, json!({"id": session, "signal": signal}))),
+        Err(e) => failed(conn, method, args, id, &e),
+    }
+}
+
+fn attach_shell(
+    conn: &Conn,
+    st: &mut State,
+    chan: &mut dyn Channel,
+    id: Option<u64>,
+    obj: &Map<String, Value>,
+    origin: &Origin,
+) -> Step {
+    let method = "shell.attach";
+    if let Err(why) = only(obj, &["session", "cols", "rows"]) {
+        return bad(conn, method, id, why);
+    }
+    let session = match session_id(obj) {
+        Ok(s) => s,
+        Err(why) => return bad(conn, method, id, why),
+    };
+    let size = match (
+        dimension(obj, "cols", DEFAULT_SIZE.0, MAX_COLS),
+        dimension(obj, "rows", DEFAULT_SIZE.1, MAX_ROWS),
+    ) {
+        (Ok(c), Ok(r)) => (c, r),
+        (Err(why), _) | (_, Err(why)) => return bad(conn, method, id, &why),
+    };
+    let found = match owned_shell(conn, st, id, method, &session, origin) {
+        Ok(s) => s,
+        Err(step) => return step,
+    };
+    let args = json!({"session": session});
+    if found.state.kind == StateKind::Exited {
+        return deny(
+            conn,
+            method,
+            args,
+            id,
+            "not_running",
+            "the shell has exited",
+        );
+    }
+    let marker = |attached: Option<Attached>| {
+        registry::set_attached(conn.paths, conn.name, conn.enrollment, attached)
+    };
+    let mark = Attached {
+        run: session.clone(),
+        input: true,
+        remote: false,
+        bypass: false,
+        shell: true,
+    };
+    if marker(Some(mark)).is_err() {
+        let _ = marker(None);
+        return deny(
+            conn,
+            method,
+            args,
+            id,
+            "unavailable",
+            "cannot record the attach",
+        );
+    }
+    if !still_allowed(conn) {
+        let _ = marker(None);
+        return shell_off(conn, id);
+    }
+    let mut stream = match with_backend(conn, st, true, None, |b| {
+        b.shell_attach(&session, Some(size), origin)
+    }) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = marker(None);
+            return failed(conn, method, args, id, &e);
+        }
+    };
+    let opened = json!({
+        "link": conn.name,
+        "fp": conn.fingerprint,
+        "ip": conn.client.to_string(),
+        "session": session,
+        "cwd": clean_line(&found.cwd, MAX_CWD),
+        "created": false,
+    });
+    if conn.note("worker.shell_open", opened).is_err() {
+        stream.detach();
+        let _ = marker(None);
+        return audit_down();
+    }
+    if !say(
+        chan,
+        proto::ok(id, json!({"session": session, "input": true})),
+    ) {
+        stream.detach();
+        let _ = marker(None);
+        return Step::Done;
+    }
+    chan.extend_deadline(ATTACH_MAX);
+    let started = Instant::now();
+    let access = Access {
+        owned: true,
+        bypass: false,
+        input: true,
+        remote: false,
+        shell: true,
+    };
+    let (why, stats) = attach_loop(conn, st, chan, stream.as_mut(), &session, &access);
+    stream.detach();
+    let _ = marker(None);
+    let _ = conn.note(
+        "worker.shell_end",
+        json!({
+            "link": conn.name,
+            "session": session,
+            "reason": clean_line(&why, 200),
+            "duration_ms": started.elapsed().as_millis() as u64,
+            "input_bytes": stats.bytes,
+        }),
+    );
+    Step::Done
+}

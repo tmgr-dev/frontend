@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use tmgr_ipc::api::{
-    caps, limits, method, AttachParams, ErrorCode, IdParams, KillParams, OriginRevokeParams,
-    RenameParams, RunCreateReq, SendParams, SessionInfo, ShellRevokeParams,
+    caps, limits, method, AttachParams, ErrorCode, IdParams, KillParams, Origin,
+    OriginRevokeParams, RenameParams, RunCreateReq, SendParams, SessionInfo, ShellCreateParams,
+    ShellRevokeParams,
 };
-use tmgr_ipc::frame::{read_frame, write_json, Frame};
+use tmgr_ipc::frame::{read_frame, write_frame, write_json, BinFrame, Frame, TAG_INPUT};
 use tmgr_ipc::proto::{valid_session_id, ClientMsg, Request, Resize, Scroll, ServerMsg};
 use tmgr_ipc::{dirs, endpoint, secret, server};
 
@@ -74,7 +75,17 @@ pub trait AttachSession: Send {
     fn recv(&mut self, wait: Duration) -> AttachRecv;
     fn resize(&mut self, cols: u16, rows: u16) -> Result<(), BackendError>;
     fn scroll(&mut self, offset: u32) -> Result<(), BackendError>;
+    fn input(&mut self, _bytes: &[u8]) -> Result<(), BackendError> {
+        Err(shell_unsupported())
+    }
     fn detach(&mut self);
+}
+
+fn shell_unsupported() -> BackendError {
+    BackendError::Refused {
+        code: "shell_unsupported".into(),
+        message: "this runner has no shell support".into(),
+    }
 }
 
 pub trait Backend: Send {
@@ -101,6 +112,28 @@ pub trait Backend: Send {
     }
     fn shell_revoke(&mut self, _link: &str) -> Result<u32, BackendError> {
         Ok(0)
+    }
+    fn shell_create(&mut self, _req: &ShellCreateParams) -> Result<SessionInfo, BackendError> {
+        Err(shell_unsupported())
+    }
+    fn shell_list(&mut self, _origin: &Origin) -> Result<Vec<SessionInfo>, BackendError> {
+        Err(shell_unsupported())
+    }
+    fn shell_kill(
+        &mut self,
+        _id: &str,
+        _signal: &str,
+        _origin: &Origin,
+    ) -> Result<(), BackendError> {
+        Err(shell_unsupported())
+    }
+    fn shell_attach(
+        &mut self,
+        _id: &str,
+        _size: Option<(u16, u16)>,
+        _origin: &Origin,
+    ) -> Result<Box<dyn AttachSession>, BackendError> {
+        Err(shell_unsupported())
     }
     fn attach(
         &mut self,
@@ -326,6 +359,49 @@ impl Backend for RunnerClient {
         Ok(revoked_count(&v))
     }
 
+    fn shell_create(&mut self, req: &ShellCreateParams) -> Result<SessionInfo, BackendError> {
+        if !self.shell {
+            return Err(shell_unsupported());
+        }
+        typed(self.call(method::SHELL_CREATE, params(req)?)?)
+    }
+
+    fn shell_list(&mut self, origin: &Origin) -> Result<Vec<SessionInfo>, BackendError> {
+        if !self.shell {
+            return Err(shell_unsupported());
+        }
+        typed(self.call(
+            method::SESSIONS_LIST,
+            serde_json::json!({ "origin": origin }),
+        )?)
+    }
+
+    fn shell_kill(&mut self, id: &str, signal: &str, origin: &Origin) -> Result<(), BackendError> {
+        if !self.shell {
+            return Err(shell_unsupported());
+        }
+        let p = KillParams {
+            id: id.into(),
+            signal: signal.into(),
+            reason: None,
+        };
+        let mut v = params(&p)?;
+        v["origin"] = params(origin)?;
+        self.call(method::SESSIONS_KILL, v).map(drop)
+    }
+
+    fn shell_attach(
+        &mut self,
+        id: &str,
+        size: Option<(u16, u16)>,
+        origin: &Origin,
+    ) -> Result<Box<dyn AttachSession>, BackendError> {
+        if !self.shell {
+            return Err(shell_unsupported());
+        }
+        self.attach_with(id, size, Some(origin))
+    }
+
     fn list(&mut self) -> Result<Vec<SessionInfo>, BackendError> {
         typed(self.call(method::SESSIONS_LIST, Value::Null)?)
     }
@@ -430,12 +506,23 @@ impl Backend for RunnerClient {
         id: &str,
         size: Option<(u16, u16)>,
     ) -> Result<Box<dyn AttachSession>, BackendError> {
-        let (mut stream, _, _) = open(
-            &self.dir,
-            CLIENT_NAME,
-            &[caps::ATTACH_V1, caps::SESSIONS_V1],
-            None,
-        )?;
+        self.attach_with(id, size, None)
+    }
+}
+
+impl RunnerClient {
+    fn attach_with(
+        &mut self,
+        id: &str,
+        size: Option<(u16, u16)>,
+        origin: Option<&Origin>,
+    ) -> Result<Box<dyn AttachSession>, BackendError> {
+        let required: &[&str] = if origin.is_some() {
+            &[caps::ATTACH_V1, caps::SESSIONS_V1, caps::SHELL_V1]
+        } else {
+            &[caps::ATTACH_V1, caps::SESSIONS_V1]
+        };
+        let (mut stream, _, _) = open(&self.dir, CLIENT_NAME, required, None)?;
         let mut next = 1u64;
         let mut p = AttachParams {
             sessions: vec![id.to_string()],
@@ -444,13 +531,11 @@ impl Backend for RunnerClient {
         if let Some(size) = size {
             p.sizes.insert(id.to_string(), size);
         }
-        call_on(
-            &mut stream,
-            &mut next,
-            method::ATTACH_OPEN,
-            params(&p)?,
-            None,
-        )?;
+        let mut raw = params(&p)?;
+        if let Some(origin) = origin {
+            raw["origin"] = params(origin)?;
+        }
+        call_on(&mut stream, &mut next, method::ATTACH_OPEN, raw, None)?;
         stream.set_read_timeout(None).map_err(unavailable)?;
         let writer = stream.try_clone().map_err(unavailable)?;
         let (tx, rx) = mpsc::sync_channel(ATTACH_QUEUE);
@@ -521,6 +606,18 @@ impl AttachSession for RunnerAttach {
             offset,
         });
         self.write(&msg)
+    }
+
+    fn input(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
+        for chunk in bytes.chunks(limits::MAX_INPUT) {
+            let frame = Frame::Bin(BinFrame {
+                tag: TAG_INPUT,
+                session: self.session.clone(),
+                data: chunk.to_vec(),
+            });
+            write_frame(&mut self.writer, &frame).map_err(unavailable)?;
+        }
+        Ok(())
     }
 
     fn detach(&mut self) {

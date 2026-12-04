@@ -17,6 +17,7 @@ pub mod registry;
 pub mod runner;
 pub mod runs;
 pub mod scope;
+pub mod shell;
 pub mod sshd;
 pub mod store;
 pub mod taskref;

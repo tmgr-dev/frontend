@@ -17,6 +17,7 @@ use clap::error::ErrorKind;
 use clap::Parser;
 use cli::{AuthCommand, Cli, Command, GitCommand, HookCommand, VERSION};
 use cli_agent::HookCmd;
+use cli_link::LinkCommand;
 use cli_usage::{UsageArgs, UsageCommand};
 use ctx::Ctx;
 use out::Output;
@@ -99,6 +100,9 @@ fn standalone(cli: &Cli) -> Option<i32> {
         })) => Some(cmd::usage::statusline_hook(args)),
         Some(Command::Mcp) => Some(cmd::mcp::run(cli.server.clone(), cli.verbose)),
         Some(Command::Worker(_)) => Some(cmd::worker::run()),
+        Some(Command::Link {
+            command: LinkCommand::Shell(args),
+        }) => Some(cmd::link_shell::run(args)),
         _ => None,
     }
 }

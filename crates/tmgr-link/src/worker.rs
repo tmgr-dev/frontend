@@ -190,7 +190,7 @@ pub(crate) struct Conn<'a> {
     pub(crate) audit: Audit,
     pub(crate) name: &'a str,
     pub(crate) enrollment: &'a str,
-    client: IpAddr,
+    pub(crate) client: IpAddr,
     pub(crate) fingerprint: String,
     pub(crate) rt: &'a Runtime<'a>,
     hello_only: bool,
@@ -608,6 +608,9 @@ fn handle(conn: &Conn, state: &mut State, chan: &mut dyn Channel, frame: &[u8]) 
         "runs.list" | "runs.get" | "runs.create" | "runs.halt" | "attach.open" | "runs.rename"
         | "runs.paste_image" | "runs.start" => {
             crate::runs::run_method(conn, state, chan, &req, &scope)
+        }
+        "shell.list" | "shell.create" | "shell.attach" | "shell.kill" => {
+            crate::shell::shell_method(conn, state, chan, &req)
         }
         crate::enroll::METHOD => crate::enroll::chat_enroll(conn, &req, &scope),
         other => {
