@@ -355,7 +355,7 @@ mod tests {
         let voice = ["allow-manager-stt-settings-get", "allow-manager-stt-transcribe", "allow-manager-stt-llm-chat"];
         for p in &perms {
           assert!(
-            p.starts_with("allow-shell-") || p == "allow-terminal-set-title" || p.starts_with("core:event:") || voice.contains(&p.as_str()),
+            p.starts_with("allow-shell-") || p == "allow-terminal-set-title" || p == "allow-terminal-llm-suggest" || p.starts_with("core:event:") || voice.contains(&p.as_str()),
             "{p}"
           );
         }
