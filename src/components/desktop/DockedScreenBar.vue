@@ -3,7 +3,7 @@
 		v-if="activeScreen"
 		data-testid="docked-screen-bar"
 		data-tauri-drag-region
-		class="fixed top-0 right-0 z-40 flex items-center justify-between border-b border-line bg-surface px-3"
+		class="@container fixed top-0 right-0 z-40 flex items-center justify-between border-b border-line bg-surface px-3"
 		:style="{
 			left: 'var(--rail-w, 0px)',
 			height: `${TITLEBAR_HEIGHT}px`,
@@ -11,10 +11,11 @@
 	>
 		<span
 			data-tauri-drag-region
-			class="truncate text-[12.5px] font-semibold text-ink-muted"
+			class="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-ink-muted"
 			>{{ title }}</span
 		>
-		<div class="flex items-center gap-2">
+		<div class="flex shrink-0 items-center gap-2">
+			<DockedDecisionsTabs v-if="tabsState" :state="tabsState" />
 			<button
 				type="button"
 				data-testid="docked-screen-pop-out"
@@ -35,9 +36,11 @@
 	import { hasNativeTitleBar } from '@/utils/desktop';
 	import { ExternalLink } from 'lucide-vue-next';
 	import { computed, defineComponent, ref } from 'vue';
+	import DockedDecisionsTabs from './DockedDecisionsTabs.vue';
 	import WindowControls from './WindowControls.vue';
 	import {
 		activeScreen,
+		decisionsTabs,
 		pendingDecisions,
 		pendingOutbox,
 		terminalTitle,
@@ -46,7 +49,7 @@
 
 	export default defineComponent({
 		name: 'DockedScreenBar',
-		components: { WindowControls, ExternalLink },
+		components: { DockedDecisionsTabs, WindowControls, ExternalLink },
 		setup() {
 			const title = computed(() =>
 				activeScreen.value
@@ -60,6 +63,11 @@
 							terminalTitle.value,
 						)
 					: '',
+			);
+			const tabsState = computed(() =>
+				activeScreen.value === 'decisions' && decisionsTabs.value?.visible
+					? decisionsTabs.value
+					: null,
 			);
 			const popping = ref(false);
 			const popOut = async () => {
@@ -79,6 +87,7 @@
 				popOut,
 				popping,
 				activeScreen,
+				tabsState,
 				title,
 				showControls: !hasNativeTitleBar(),
 				TITLEBAR_HEIGHT,

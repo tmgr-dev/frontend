@@ -67,6 +67,11 @@
 <script lang="ts">
 	import { t } from '@/i18n';
 	import store from '@/store';
+	import {
+		DECISIONS_TABS_EVENT,
+		parseDecisionsTabs,
+		selectDecisionsTab,
+	} from '@/decisions/titlebarTabs';
 	import { hasNativeTitleBar, isDesktopApp } from '@/utils/desktop';
 	import {
 		ChevronsLeft,
@@ -109,6 +114,7 @@
 	} from './rail/railState';
 	import {
 		activeScreen,
+		decisionsTabs,
 		pendingDecisions,
 		pendingOutbox,
 		poppedScreens,
@@ -242,6 +248,14 @@
 			};
 			watch(collapsed, scheduleLayout);
 
+			watch(activeScreen, (screen) => {
+				if (screen !== 'decisions') decisionsTabs.value = null;
+				else void selectDecisionsTab('sync').catch(() => undefined);
+			});
+			watch(poppedScreens, (popped) => {
+				if (popped.includes('decisions')) decisionsTabs.value = null;
+			});
+
 			const onKeydown = (event: KeyboardEvent) => {
 				if (isCollapseHotkey(event)) {
 					event.preventDefault();
@@ -343,7 +357,13 @@
 								if (isRailKey(e.payload)) activate(e.payload);
 							}),
 						);
+						keep(
+							await listen<unknown>(DECISIONS_TABS_EVENT, (e) => {
+								decisionsTabs.value = parseDecisionsTabs(e.payload);
+							}),
+						);
 					} catch {}
+					void selectDecisionsTab('sync').catch(() => undefined);
 				})();
 			});
 
