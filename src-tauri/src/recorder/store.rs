@@ -9,6 +9,7 @@ pub const MIC_FILE: &str = "mic.wav";
 pub const SYSTEM_FILE: &str = "system.wav";
 const META_FILE: &str = "meta.json";
 const TRANSCRIPT_FILE: &str = "transcript.json";
+const PARTIAL_FILE: &str = "transcript.partial.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -65,7 +66,14 @@ pub fn new_id() -> Result<String, String> {
   b[6] = (b[6] & 0x0f) | 0x40;
   b[8] = (b[8] & 0x3f) | 0x80;
   let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-  Ok(format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]))
+  Ok(format!(
+    "{}-{}-{}-{}-{}",
+    &h[0..8],
+    &h[8..12],
+    &h[12..16],
+    &h[16..20],
+    &h[20..32]
+  ))
 }
 
 pub fn dir(root: &Path, id: &str) -> Result<PathBuf, String> {
@@ -93,21 +101,57 @@ pub fn read_meta(root: &Path, id: &str) -> Result<RecordingMeta, String> {
   serde_json::from_slice(&bytes).map_err(|e| format!("recording metadata is damaged: {e}"))
 }
 
+#[cfg(test)]
 pub fn save_transcript(root: &Path, id: &str, segments: &[Segment]) -> Result<(), String> {
   let bytes = serde_json::to_vec(segments).map_err(|e| e.to_string())?;
   write_atomic(&dir(root, id)?.join(TRANSCRIPT_FILE), &bytes)
 }
 
+pub fn save_partial(root: &Path, id: &str, segments: &[Segment]) -> Result<(), String> {
+  let bytes = serde_json::to_vec(segments).map_err(|e| e.to_string())?;
+  write_atomic(&dir(root, id)?.join(PARTIAL_FILE), &bytes)
+}
+
+pub fn commit_partial(root: &Path, id: &str) -> Result<(), String> {
+  let d = dir(root, id)?;
+  fs::rename(d.join(PARTIAL_FILE), d.join(TRANSCRIPT_FILE)).map_err(|e| e.to_string())
+}
+
+pub fn discard_partial(root: &Path, id: &str) {
+  if let Ok(d) = dir(root, id) {
+    let _ = fs::remove_file(d.join(PARTIAL_FILE));
+  }
+}
+
+#[cfg(test)]
+pub fn read_partial(root: &Path, id: &str) -> Vec<Segment> {
+  dir(root, id)
+    .ok()
+    .and_then(|d| fs::read(d.join(PARTIAL_FILE)).ok())
+    .and_then(|b| serde_json::from_slice(&b).ok())
+    .unwrap_or_default()
+}
+
+pub fn has_transcript(root: &Path, id: &str) -> bool {
+  dir(root, id).is_ok_and(|d| d.join(TRANSCRIPT_FILE).exists())
+}
+
 pub fn read_transcript(root: &Path, id: &str) -> Vec<Segment> {
-  dir(root, id).ok().and_then(|d| fs::read(d.join(TRANSCRIPT_FILE)).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+  dir(root, id)
+    .ok()
+    .and_then(|d| fs::read(d.join(TRANSCRIPT_FILE)).ok())
+    .and_then(|b| serde_json::from_slice(&b).ok())
+    .unwrap_or_default()
 }
 
 pub fn list(root: &Path) -> Vec<RecordingMeta> {
   let Ok(entries) = fs::read_dir(root) else {
     return Vec::new();
   };
-  let mut out: Vec<RecordingMeta> =
-    entries.flatten().filter_map(|e| e.file_name().to_str().and_then(|id| read_meta(root, id).ok())).collect();
+  let mut out: Vec<RecordingMeta> = entries
+    .flatten()
+    .filter_map(|e| e.file_name().to_str().and_then(|id| read_meta(root, id).ok()))
+    .collect();
   out.sort_by_key(|m| std::cmp::Reverse(m.started_at));
   out
 }
@@ -159,7 +203,13 @@ pub fn recover(app_dir: &Path) {
         meta.status = Status::Interrupted;
       }
       Status::Transcribing => {
-        meta.status = if meta.has_audio { Status::Recorded } else { Status::Failed };
+        meta.status = if has_transcript(&root, &id) {
+          Status::Done
+        } else if meta.has_audio {
+          Status::Recorded
+        } else {
+          Status::Failed
+        };
       }
       _ => continue,
     }
@@ -196,7 +246,15 @@ mod tests {
   fn ids_are_validated_and_generated_ids_pass() {
     assert!(valid_id(A));
     assert!(valid_id(&new_id().unwrap()));
-    for bad in ["", "short", "../etc/passwd", "aaaaaaaa/bbbb", "aaaaaaaa\\bbbb", "zzzzzzzzzz", &"a".repeat(41)] {
+    for bad in [
+      "",
+      "short",
+      "../etc/passwd",
+      "aaaaaaaa/bbbb",
+      "aaaaaaaa\\bbbb",
+      "zzzzzzzzzz",
+      &"a".repeat(41),
+    ] {
       assert!(!valid_id(bad), "{bad}");
     }
     assert!(dir(Path::new("/r"), "../x").is_err());
@@ -210,7 +268,13 @@ mod tests {
     assert_eq!(json["hasAudio"], true);
     assert_eq!(json["systemSilent"], false);
     assert_eq!(json["status"], "interrupted");
-    let seg = serde_json::to_value(Segment { start_ms: 1, end_ms: 2, speaker: Speaker::Others, text: "x".into() }).unwrap();
+    let seg = serde_json::to_value(Segment {
+      start_ms: 1,
+      end_ms: 2,
+      speaker: Speaker::Others,
+      text: "x".into(),
+    })
+    .unwrap();
     assert_eq!(seg["startMs"], 1);
     assert_eq!(seg["speaker"], "Others");
   }
@@ -224,7 +288,12 @@ mod tests {
     fs::create_dir_all(r.join("cccccccc-junk")).unwrap();
     let ids: Vec<String> = list(&r).into_iter().map(|m| m.id).collect();
     assert_eq!(ids, vec![B.to_owned(), A.to_owned()]);
-    let seg = Segment { start_ms: 0, end_ms: 900, speaker: Speaker::You, text: "hi".into() };
+    let seg = Segment {
+      start_ms: 0,
+      end_ms: 900,
+      speaker: Speaker::You,
+      text: "hi".into(),
+    };
     save_transcript(&r, A, std::slice::from_ref(&seg)).unwrap();
     let (m, segs) = get(&r, A).unwrap();
     assert_eq!(m.id, A);
@@ -284,5 +353,44 @@ mod tests {
     write_meta(&r, &meta(A, 1, Status::Transcribing)).unwrap();
     recover(tmp.path());
     assert_eq!(read_meta(&r, A).unwrap().status, Status::Recorded);
+  }
+
+  #[test]
+  fn recover_keeps_done_for_an_interrupted_retranscription() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = root(tmp.path());
+    write_meta(&r, &meta(A, 1, Status::Transcribing)).unwrap();
+    save_transcript(&r, A, &[]).unwrap();
+    recover(tmp.path());
+    assert_eq!(read_meta(&r, A).unwrap().status, Status::Done);
+  }
+
+  #[test]
+  fn a_partial_is_separate_until_committed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = root(tmp.path());
+    write_meta(&r, &meta(A, 1, Status::Done)).unwrap();
+    let old = Segment {
+      start_ms: 0,
+      end_ms: 1,
+      speaker: Speaker::You,
+      text: "old".into(),
+    };
+    let new = Segment {
+      start_ms: 0,
+      end_ms: 1,
+      speaker: Speaker::You,
+      text: "new".into(),
+    };
+    save_transcript(&r, A, std::slice::from_ref(&old)).unwrap();
+    save_partial(&r, A, std::slice::from_ref(&new)).unwrap();
+    assert_eq!(read_transcript(&r, A), vec![old]);
+    assert_eq!(read_partial(&r, A), vec![new.clone()]);
+    commit_partial(&r, A).unwrap();
+    assert_eq!(read_transcript(&r, A), vec![new]);
+    assert!(read_partial(&r, A).is_empty());
+    save_partial(&r, A, &[]).unwrap();
+    discard_partial(&r, A);
+    assert!(!r.join(A).join(PARTIAL_FILE).exists());
   }
 }

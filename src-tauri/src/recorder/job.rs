@@ -72,7 +72,8 @@ pub fn merge_windows(ranges: &[(u64, u64)]) -> Ranges {
   let mut out: Ranges = Vec::new();
   for (s, e) in sorted {
     match out.last_mut() {
-      Some(last) if s.saturating_sub(last.1) <= MERGE_GAP && e - last.0 <= MAX_WINDOW => last.1 = e.max(last.1),
+      Some(last) if e <= last.1 => {}
+      Some(last) if s.saturating_sub(last.1) <= MERGE_GAP && e - last.0 <= MAX_WINDOW => last.1 = e,
       _ => out.push((s, e)),
     }
   }
@@ -93,7 +94,10 @@ pub fn split_long(samples: &[i16]) -> Vec<(usize, usize)> {
     for &s in region {
       prefix.push(prefix[prefix.len() - 1] + (i64::from(s) * i64::from(s)) as u64);
     }
-    let best = (0..=region.len() - win).step_by(win / 10).min_by_key(|&w| prefix[w + win] - prefix[w]).unwrap_or(0);
+    let best = (0..=region.len() - win)
+      .step_by(win / 10)
+      .min_by_key(|&w| prefix[w + win] - prefix[w])
+      .unwrap_or(0);
     let cut = from + best + win / 2;
     out.push((pos, cut));
     pos = cut;
@@ -103,7 +107,12 @@ pub fn split_long(samples: &[i16]) -> Vec<(usize, usize)> {
 }
 
 fn normalize(text: &str) -> Vec<String> {
-  text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+  text
+    .to_lowercase()
+    .split(|c: char| !c.is_alphanumeric())
+    .filter(|w| !w.is_empty())
+    .map(str::to_owned)
+    .collect()
 }
 
 pub fn is_hallucination(text: &str) -> bool {
@@ -164,7 +173,11 @@ fn plan(reader: &mut WavReader, speaker: Speaker, io: &Io) -> Result<Vec<Unit>, 
     }
     let samples = reader.read(start, end - start).map_err(|e| e.to_string())?;
     for (s, e) in split_long(&samples) {
-      units.push(Unit { speaker, start: start + s as u64, end: start + e as u64 });
+      units.push(Unit {
+        speaker,
+        start: start + s as u64,
+        end: start + e as u64,
+      });
     }
   }
   units.retain(|u| u.end - u.start >= MIN_SEGMENT);
@@ -172,9 +185,23 @@ fn plan(reader: &mut WavReader, speaker: Speaker, io: &Io) -> Result<Vec<Unit>, 
 }
 
 pub fn execute(io: &Io) -> Result<Outcome, String> {
+  let result = execute_inner(io);
+  if !matches!(result, Ok(Outcome::Done)) {
+    store::discard_partial(io.root, io.id);
+  }
+  result
+}
+
+fn execute_inner(io: &Io) -> Result<Outcome, String> {
   let dir = store::dir(io.root, io.id)?;
   let progress = |phase, done_ms, total_ms| {
-    (io.emit)(&Progress { id: io.id.to_owned(), phase, done_ms, total_ms, error: None });
+    (io.emit)(&Progress {
+      id: io.id.to_owned(),
+      phase,
+      done_ms,
+      total_ms,
+      error: None,
+    });
   };
   progress(Phase::Preparing, 0, 0);
   let mut readers = Vec::new();
@@ -199,18 +226,30 @@ pub fn execute(io: &Io) -> Result<Outcome, String> {
   let (mut you, mut others): (Vec<Segment>, Vec<Segment>) = (Vec::new(), Vec::new());
   let mut done = 0u64;
   let mut kept = 0usize;
-  let save = |you: &[Segment], others: &[Segment]| store::save_transcript(io.root, io.id, &merge_channels(you.to_vec(), others.to_vec()));
+  let save = |you: &[Segment], others: &[Segment]| {
+    store::save_partial(io.root, io.id, &merge_channels(you.to_vec(), others.to_vec()))
+  };
   for unit in &units {
     if io.cancel.load(Ordering::SeqCst) {
-      save(&you, &others)?;
       return Ok(Outcome::Cancelled);
     }
-    let reader = &mut readers.iter_mut().find(|(_, s)| *s == unit.speaker).ok_or("missing channel")?.0;
-    let pcm = reader.read(unit.start, unit.end - unit.start).map_err(|e| e.to_string())?;
+    let reader = &mut readers
+      .iter_mut()
+      .find(|(_, s)| *s == unit.speaker)
+      .ok_or("missing channel")?
+      .0;
+    let pcm = reader
+      .read(unit.start, unit.end - unit.start)
+      .map_err(|e| e.to_string())?;
     let floats: Vec<f32> = pcm.iter().map(|&s| f32::from(s) / 32768.0).collect();
     let text = (io.decode)(&floats)?;
     if !is_hallucination(&text) {
-      let seg = Segment { start_ms: ms(unit.start), end_ms: ms(unit.end), speaker: unit.speaker, text };
+      let seg = Segment {
+        start_ms: ms(unit.start),
+        end_ms: ms(unit.end),
+        speaker: unit.speaker,
+        text,
+      };
       match unit.speaker {
         Speaker::You => you.push(seg),
         Speaker::Others => others.push(seg),
@@ -224,16 +263,26 @@ pub fn execute(io: &Io) -> Result<Outcome, String> {
     progress(Phase::Transcribing, done, total);
   }
   save(&you, &others)?;
+  store::commit_partial(io.root, io.id)?;
   progress(Phase::Done, total, total);
   Ok(Outcome::Done)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", all(target_os = "windows", target_arch = "x86_64")))]
+#[cfg(any(
+  target_os = "macos",
+  target_os = "linux",
+  all(target_os = "windows", target_arch = "x86_64")
+))]
 fn silero(model: &Path, reader: &mut WavReader, cancel: &AtomicBool) -> Result<Ranges, String> {
   use sherpa_onnx::{SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
   let cfg = VadModelConfig {
     silero_vad: SileroVadModelConfig {
-      model: Some(model.to_str().ok_or("the VAD model path is not valid UTF-8")?.to_owned()),
+      model: Some(
+        model
+          .to_str()
+          .ok_or("the VAD model path is not valid UTF-8")?
+          .to_owned(),
+      ),
       threshold: 0.5,
       min_silence_duration: 0.5,
       min_speech_duration: 0.25,
@@ -273,7 +322,11 @@ fn silero(model: &Path, reader: &mut WavReader, cancel: &AtomicBool) -> Result<R
   Ok(ranges)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux", all(target_os = "windows", target_arch = "x86_64"))))]
+#[cfg(not(any(
+  target_os = "macos",
+  target_os = "linux",
+  all(target_os = "windows", target_arch = "x86_64")
+)))]
 fn silero(_model: &Path, _reader: &mut WavReader, _cancel: &AtomicBool) -> Result<Ranges, String> {
   Err("local speech recognition is not available on this platform".to_owned())
 }
@@ -286,15 +339,23 @@ pub fn pick_model(local_model: &str, installed: impl Fn(ModelId) -> bool) -> Opt
 }
 
 pub fn installed_model(app_dir: &Path, local_model: &str) -> Option<ModelId> {
-  pick_model(local_model, |m| pack::is_installed(&pack::pack_dir(app_dir, m), pack::spec(m).files))
+  pick_model(local_model, |m| {
+    pack::is_installed(&pack::pack_dir(app_dir, m), pack::spec(m).files)
+  })
 }
 
 fn vad_model_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
-  let bundled = app.path().resolve("silero_vad.onnx", BaseDirectory::Resource).map_err(|e| e.to_string())?;
+  let bundled = app
+    .path()
+    .resolve("silero_vad.onnx", BaseDirectory::Resource)
+    .map_err(|e| e.to_string())?;
   if bundled.exists() || !cfg!(debug_assertions) {
     return Ok(bundled);
   }
-  Ok(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/resources/silero_vad.onnx")))
+  Ok(PathBuf::from(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/resources/silero_vad.onnx"
+  )))
 }
 
 fn batch_threads() -> i32 {
@@ -310,11 +371,16 @@ struct Prepared {
 
 fn prepare<R: Runtime>(app: &AppHandle<R>, app_dir: &Path) -> Result<Prepared, String> {
   let settings = cloud::load_settings(app)?;
-  let model =
-    installed_model(app_dir, &settings.local_model).ok_or("speech model not installed: install a Whisper model in Voice settings first")?;
+  let model = installed_model(app_dir, &settings.local_model)
+    .ok_or("speech model not installed: install a Whisper model in Voice settings first")?;
   let lang = LangMode::parse(Some(&settings.language))?;
   let engine = Engine::load_with_threads(&pack::pack_dir(app_dir, model), model, lang, batch_threads())?;
-  Ok(Prepared { model, engine, vad_model: vad_model_path(app)?, language: settings.language })
+  Ok(Prepared {
+    model,
+    engine,
+    vad_model: vad_model_path(app)?,
+    language: settings.language,
+  })
 }
 
 pub fn run<R: Runtime>(app: &AppHandle<R>, id: &str, cancel: &AtomicBool) {
@@ -334,14 +400,35 @@ pub fn run<R: Runtime>(app: &AppHandle<R>, id: &str, cancel: &AtomicBool) {
     Ok((Outcome::Cancelled, _)) => (Phase::Cancelled, None),
     Err(e) => (Phase::Failed, Some(e.clone())),
   };
-  apply_outcome(&mut meta, &result);
+  apply_outcome(&mut meta, &result, store::has_transcript(&root, id));
   let _ = store::write_meta(&root, &meta);
   if phase != Phase::Done {
-    emit(&Progress { id: id.to_owned(), phase, done_ms: 0, total_ms: 0, error });
+    emit(&Progress {
+      id: id.to_owned(),
+      phase,
+      done_ms: 0,
+      total_ms: 0,
+      error,
+    });
   }
 }
 
-fn apply_outcome(meta: &mut RecordingMeta, result: &Result<(Outcome, (String, String)), String>) {
+pub fn mark_crashed(root: &Path, id: &str) {
+  let Ok(mut meta) = store::read_meta(root, id) else {
+    return;
+  };
+  if meta.status == Status::Transcribing {
+    apply_outcome(
+      &mut meta,
+      &Err("transcription stopped unexpectedly".to_owned()),
+      store::has_transcript(root, id),
+    );
+    let _ = store::write_meta(root, &meta);
+  }
+}
+
+fn apply_outcome(meta: &mut RecordingMeta, result: &Result<(Outcome, (String, String)), String>, had_transcript: bool) {
+  let kept = if had_transcript { Status::Done } else { Status::Recorded };
   match result {
     Ok((Outcome::Done, (model, language))) => {
       meta.status = Status::Done;
@@ -349,7 +436,11 @@ fn apply_outcome(meta: &mut RecordingMeta, result: &Result<(Outcome, (String, St
       meta.language = Some(language.clone());
       meta.error = None;
     }
-    Ok((Outcome::Cancelled, _)) => meta.status = Status::Recorded,
+    Ok((Outcome::Cancelled, _)) => meta.status = kept,
+    Err(e) if had_transcript => {
+      meta.status = kept;
+      meta.error = Some(e.clone());
+    }
     Err(e) => {
       meta.status = Status::Failed;
       meta.error = Some(e.clone());
@@ -365,11 +456,24 @@ fn run_inner<R: Runtime>(
 ) -> Result<(Outcome, (String, String)), String> {
   let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
   let root = store::root(&app_dir);
-  emit(&Progress { id: id.to_owned(), phase: Phase::Preparing, done_ms: 0, total_ms: 0, error: None });
+  emit(&Progress {
+    id: id.to_owned(),
+    phase: Phase::Preparing,
+    done_ms: 0,
+    total_ms: 0,
+    error: None,
+  });
   let p = prepare(app, &app_dir)?;
   let vad = |r: &mut WavReader, c: &AtomicBool| silero(&p.vad_model, r, c);
   let decode = |s: &[f32]| p.engine.transcribe(SAMPLE_RATE as i32, s);
-  let io = Io { root: &root, id, cancel, emit, vad: &vad, decode: &decode };
+  let io = Io {
+    root: &root,
+    id,
+    cancel,
+    emit,
+    vad: &vad,
+    decode: &decode,
+  };
   let outcome = execute(&io)?;
   Ok((outcome, (p.model.code().to_owned(), p.language.clone())))
 }
@@ -398,6 +502,12 @@ mod tests {
     assert!(merged.iter().all(|(a, b)| b - a <= MAX_WINDOW));
     assert_eq!(merged[0].0, 0);
     assert_eq!(merged.last().unwrap().1, s(49.0));
+  }
+
+  #[test]
+  fn a_range_inside_an_overlong_window_is_absorbed() {
+    assert_eq!(merge_windows(&[(0, s(50.0)), (s(10.0), s(20.0))]), vec![(0, s(50.0))]);
+    assert_eq!(merge_windows(&[(0, s(50.0)), (s(10.0), s(50.0))]), vec![(0, s(50.0))]);
   }
 
   #[test]
@@ -451,13 +561,20 @@ mod tests {
   }
 
   fn seg(start: u64, speaker: Speaker) -> Segment {
-    Segment { start_ms: start, end_ms: start + 100, speaker, text: format!("{start}") }
+    Segment {
+      start_ms: start,
+      end_ms: start + 100,
+      speaker,
+      text: format!("{start}"),
+    }
   }
 
   #[test]
   fn channels_are_merged_by_start_time_with_labels_kept() {
-    let m =
-      merge_channels(vec![seg(500, Speaker::You), seg(5000, Speaker::You)], vec![seg(100, Speaker::Others), seg(3000, Speaker::Others)]);
+    let m = merge_channels(
+      vec![seg(500, Speaker::You), seg(5000, Speaker::You)],
+      vec![seg(100, Speaker::Others), seg(3000, Speaker::Others)],
+    );
     let order: Vec<u64> = m.iter().map(|x| x.start_ms).collect();
     assert_eq!(order, vec![100, 500, 3000, 5000]);
     assert_eq!(m[0].speaker, Speaker::Others);
@@ -486,7 +603,12 @@ mod tests {
 
   fn fake_vad(r: &mut WavReader, _c: &AtomicBool) -> Result<Ranges, String> {
     let secs = r.samples() / RATE;
-    Ok((0..secs / 10).map(|i| (s(i as f64 * 10.0 + 1.0), s(i as f64 * 10.0 + 4.0))).chain([(s(6.0), s(6.3))]).collect::<Ranges>())
+    Ok(
+      (0..secs / 10)
+        .map(|i| (s(i as f64 * 10.0 + 1.0), s(i as f64 * 10.0 + 4.0)))
+        .chain([(s(6.0), s(6.3))])
+        .collect::<Ranges>(),
+    )
   }
 
   #[test]
@@ -500,7 +622,11 @@ mod tests {
       let mut n = calls.lock().unwrap();
       *n += 1;
       assert!(samples.len() as u64 <= MAX_WINDOW);
-      Ok(if *n == 2 { "Thanks for watching".to_owned() } else { format!("text {n}") })
+      Ok(if *n == 2 {
+        "Thanks for watching".to_owned()
+      } else {
+        format!("text {n}")
+      })
     };
     let cancel = AtomicBool::new(false);
     let vad = |r: &mut WavReader, c: &AtomicBool| {
@@ -508,7 +634,14 @@ mod tests {
       v.sort();
       Ok(v)
     };
-    let io = Io { root: tmp.path(), id: ID, cancel: &cancel, emit: &emit, vad: &vad, decode: &decode };
+    let io = Io {
+      root: tmp.path(),
+      id: ID,
+      cancel: &cancel,
+      emit: &emit,
+      vad: &vad,
+      decode: &decode,
+    };
     assert_eq!(execute(&io).unwrap(), Outcome::Done);
     let segs = store::read_transcript(tmp.path(), ID);
     assert_eq!(segs.len(), 5);
@@ -524,7 +657,7 @@ mod tests {
   }
 
   #[test]
-  fn cancel_stops_the_job_and_keeps_the_partial_transcript() {
+  fn cancel_stops_the_job_and_keeps_the_previous_transcript() {
     let tmp = tempfile::tempdir().unwrap();
     fixture(tmp.path(), 40, 0);
     let cancel = AtomicBool::new(false);
@@ -533,9 +666,83 @@ mod tests {
       cancel.store(true, Ordering::SeqCst);
       Ok("one".to_owned())
     };
-    let io = Io { root: tmp.path(), id: ID, cancel: &cancel, emit: &emit, vad: &fake_vad, decode: &decode };
+    let io = Io {
+      root: tmp.path(),
+      id: ID,
+      cancel: &cancel,
+      emit: &emit,
+      vad: &fake_vad,
+      decode: &decode,
+    };
     assert_eq!(execute(&io).unwrap(), Outcome::Cancelled);
-    assert_eq!(store::read_transcript(tmp.path(), ID).len(), 1);
+    assert!(store::read_transcript(tmp.path(), ID).is_empty());
+    assert!(store::read_partial(tmp.path(), ID).is_empty());
+  }
+
+  fn old_segment() -> Segment {
+    Segment {
+      start_ms: 0,
+      end_ms: 500,
+      speaker: Speaker::You,
+      text: "old".into(),
+    }
+  }
+
+  #[test]
+  fn cancel_and_failure_keep_a_previous_transcript() {
+    let tmp = tempfile::tempdir().unwrap();
+    fixture(tmp.path(), 40, 0);
+    store::save_transcript(tmp.path(), ID, &[old_segment()]).unwrap();
+    let cancel = AtomicBool::new(false);
+    let emit = |_: &Progress| {};
+    let decode = |_: &[f32]| {
+      cancel.store(true, Ordering::SeqCst);
+      Ok("one".to_owned())
+    };
+    let io = Io {
+      root: tmp.path(),
+      id: ID,
+      cancel: &cancel,
+      emit: &emit,
+      vad: &fake_vad,
+      decode: &decode,
+    };
+    assert_eq!(execute(&io).unwrap(), Outcome::Cancelled);
+    assert_eq!(store::read_transcript(tmp.path(), ID), vec![old_segment()]);
+    let failing = |_: &[f32]| Err("engine crashed".to_owned());
+    let cancel = AtomicBool::new(false);
+    let io = Io {
+      root: tmp.path(),
+      id: ID,
+      cancel: &cancel,
+      emit: &emit,
+      vad: &fake_vad,
+      decode: &failing,
+    };
+    assert!(execute(&io).is_err());
+    assert_eq!(store::read_transcript(tmp.path(), ID), vec![old_segment()]);
+    assert!(store::read_partial(tmp.path(), ID).is_empty());
+  }
+
+  #[test]
+  fn a_finished_job_replaces_the_previous_transcript() {
+    let tmp = tempfile::tempdir().unwrap();
+    fixture(tmp.path(), 30, 0);
+    store::save_transcript(tmp.path(), ID, &[old_segment()]).unwrap();
+    let cancel = AtomicBool::new(false);
+    let emit = |_: &Progress| {};
+    let decode = |_: &[f32]| Ok("fresh".to_owned());
+    let io = Io {
+      root: tmp.path(),
+      id: ID,
+      cancel: &cancel,
+      emit: &emit,
+      vad: &fake_vad,
+      decode: &decode,
+    };
+    assert_eq!(execute(&io).unwrap(), Outcome::Done);
+    let segs = store::read_transcript(tmp.path(), ID);
+    assert!(!segs.is_empty() && segs.iter().all(|x| x.text == "fresh"));
   }
 
   #[test]
@@ -545,7 +752,14 @@ mod tests {
     let cancel = AtomicBool::new(false);
     let emit = |_: &Progress| {};
     let decode = |_: &[f32]| Ok(String::new());
-    let io = Io { root: tmp.path(), id: ID, cancel: &cancel, emit: &emit, vad: &fake_vad, decode: &decode };
+    let io = Io {
+      root: tmp.path(),
+      id: ID,
+      cancel: &cancel,
+      emit: &emit,
+      vad: &fake_vad,
+      decode: &decode,
+    };
     assert!(execute(&io).unwrap_err().contains("deleted"));
   }
 
@@ -560,14 +774,25 @@ mod tests {
       let mut n = seen.lock().unwrap();
       *n += 1;
       if *n == 22 {
-        assert_eq!(store::read_transcript(tmp.path(), ID).len(), 20);
+        assert_eq!(store::read_partial(tmp.path(), ID).len(), 20);
       }
       Ok(format!("segment {n}"))
     };
     let vad = |r: &mut WavReader, _c: &AtomicBool| -> Result<Ranges, String> {
-      Ok((0..r.samples() / RATE / 10).map(|i| (s(i as f64 * 10.0), s(i as f64 * 10.0 + 5.0))).collect())
+      Ok(
+        (0..r.samples() / RATE / 10)
+          .map(|i| (s(i as f64 * 10.0), s(i as f64 * 10.0 + 5.0)))
+          .collect(),
+      )
     };
-    let io = Io { root: tmp.path(), id: ID, cancel: &cancel, emit: &emit, vad: &vad, decode: &decode };
+    let io = Io {
+      root: tmp.path(),
+      id: ID,
+      cancel: &cancel,
+      emit: &emit,
+      vad: &vad,
+      decode: &decode,
+    };
     execute(&io).unwrap();
     assert!(*seen.lock().unwrap() >= 30);
   }
@@ -587,13 +812,22 @@ mod tests {
       system_silent: false,
     };
     let mut m = base.clone();
-    apply_outcome(&mut m, &Ok((Outcome::Done, ("turbo".into(), "auto".into()))));
-    assert_eq!((m.status, m.model.as_deref(), m.language.as_deref()), (Status::Done, Some("turbo"), Some("auto")));
+    apply_outcome(&mut m, &Ok((Outcome::Done, ("turbo".into(), "auto".into()))), false);
+    assert_eq!(
+      (m.status, m.model.as_deref(), m.language.as_deref()),
+      (Status::Done, Some("turbo"), Some("auto"))
+    );
     let mut m = base.clone();
-    apply_outcome(&mut m, &Ok((Outcome::Cancelled, (String::new(), String::new()))));
+    apply_outcome(&mut m, &Ok((Outcome::Cancelled, (String::new(), String::new()))), false);
     assert_eq!(m.status, Status::Recorded);
+    let mut m = base.clone();
+    apply_outcome(&mut m, &Ok((Outcome::Cancelled, (String::new(), String::new()))), true);
+    assert_eq!(m.status, Status::Done);
+    let mut m = base.clone();
+    apply_outcome(&mut m, &Err("boom".into()), true);
+    assert_eq!((m.status, m.error.as_deref()), (Status::Done, Some("boom")));
     let mut m = base;
-    apply_outcome(&mut m, &Err("boom".into()));
+    apply_outcome(&mut m, &Err("boom".into()), false);
     assert_eq!((m.status, m.error.as_deref()), (Status::Failed, Some("boom")));
   }
 
@@ -601,13 +835,20 @@ mod tests {
   #[test]
   #[ignore]
   fn real_engine_decodes_a_real_wav() {
-    let Ok(spike) = std::env::var("TMGR_SPIKE_DIR") else { return };
+    let Ok(spike) = std::env::var("TMGR_SPIKE_DIR") else {
+      return;
+    };
     let model_dir = Path::new(&spike).join("model");
     if !model_dir.exists() {
       return;
     }
     let wave = sherpa_onnx::Wave::read(&format!("{spike}/audio/en.wav")).expect("wav");
-    let pcm: Vec<i16> = wave.samples().iter().take(60 * 16_000).map(|&x| (x * 32767.0) as i16).collect();
+    let pcm: Vec<i16> = wave
+      .samples()
+      .iter()
+      .take(60 * 16_000)
+      .map(|&x| (x * 32767.0) as i16)
+      .collect();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join(ID);
     std::fs::create_dir_all(&dir).unwrap();
@@ -620,7 +861,14 @@ mod tests {
     let decode = |x: &[f32]| engine.transcribe(16_000, x);
     let cancel = AtomicBool::new(false);
     let emit = |p: &Progress| println!("progress {:?} {}/{}", p.phase, p.done_ms, p.total_ms);
-    let io = Io { root: tmp.path(), id: ID, cancel: &cancel, emit: &emit, vad: &vad, decode: &decode };
+    let io = Io {
+      root: tmp.path(),
+      id: ID,
+      cancel: &cancel,
+      emit: &emit,
+      vad: &vad,
+      decode: &decode,
+    };
     assert_eq!(execute(&io).unwrap(), Outcome::Done);
     let segs = store::read_transcript(tmp.path(), ID);
     for seg in segs.iter().take(4) {
