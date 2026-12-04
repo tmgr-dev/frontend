@@ -2,7 +2,7 @@ use crate::cmd::runner::{connect, rerr, runner_config};
 use crate::out::{print_error, stderr_style};
 use clap::{Args, Subcommand};
 use serde_json::Value;
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 use tmgr_core::error::{Error, Result};
 use tmgr_core::text::sanitize_line;
 
@@ -116,14 +116,20 @@ fn lookup(method: &str) -> Result<&'static Entry> {
     })
 }
 
+const MAX_PARAMS: usize = tmgr_ipc::frame::MAX_JSON - 4096;
+
 fn parse_params(arg: Option<&str>, stdin: &mut dyn Read) -> Result<Value> {
     let text = match arg {
         None => return Ok(Value::Object(Default::default())),
         Some("-") => {
             let mut s = String::new();
             stdin
+                .take(MAX_PARAMS as u64 + 1)
                 .read_to_string(&mut s)
                 .map_err(|e| Error::usage(format!("cannot read params from stdin: {e}")))?;
+            if s.len() > MAX_PARAMS {
+                return Err(Error::usage("params from stdin are too large"));
+            }
             s
         }
         Some(s) => s.to_string(),
@@ -154,7 +160,14 @@ fn call(method: &str, params: Option<&str>) -> std::result::Result<String, Failu
     let cfg = runner_config().map_err(Failure::Local)?;
     let mut c = connect(&cfg).map_err(Failure::Local)?;
     match c.call(e.method, params) {
-        Ok(v) => Ok(serde_json::to_string_pretty(&v).expect("a JSON value serializes")),
+        Ok(v) => {
+            let text = serde_json::to_string_pretty(&v).expect("a JSON value serializes");
+            Ok(if std::io::stdout().is_terminal() {
+                escape_unsafe(&text)
+            } else {
+                text
+            })
+        }
         Err(err)
             if err.kind() == std::io::ErrorKind::Other
                 || err.kind() == std::io::ErrorKind::InvalidData =>
@@ -163,6 +176,22 @@ fn call(method: &str, params: Option<&str>) -> std::result::Result<String, Failu
         }
         Err(err) => Err(Failure::Local(rerr(err))),
     }
+}
+
+fn escape_unsafe(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch != '\n' && (ch.is_control() || is_bidi_or_invisible(ch)) {
+            out.push_str(&format!("\\u{:04x}", ch as u32));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn is_bidi_or_invisible(ch: char) -> bool {
+    matches!(ch, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
 }
 
 enum Failure {
@@ -248,6 +277,22 @@ mod tests {
             serde_json::json!({"layout": {}})
         );
         assert!(parse_params(Some("{nope"), &mut empty).is_err());
+    }
+
+    #[test]
+    fn oversize_stdin_params_are_refused() {
+        let mut endless = std::io::repeat(b' ');
+        let e = parse_params(Some("-"), &mut endless).unwrap_err();
+        assert!(e.message.contains("too large"));
+    }
+
+    #[test]
+    fn terminal_output_escapes_controls_and_bidi_but_keeps_text() {
+        let text = "{\n  \"a\": \"ok \u{9b}31m \u{202e}x\u{200b} \u{e9}\"\n}";
+        assert_eq!(
+            escape_unsafe(text),
+            "{\n  \"a\": \"ok \\u009b31m \\u202ex\\u200b \u{e9}\"\n}"
+        );
     }
 
     #[test]

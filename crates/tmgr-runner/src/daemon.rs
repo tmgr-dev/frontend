@@ -11632,6 +11632,44 @@ mod tests {
     }
 
     #[test]
+    fn shell_layout_get_refuses_unsafe_or_corrupt_files() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 4);
+        let c = test_conn("cli", &[]);
+        let path = t.path().join("run").join("shell_layout.json");
+        let target = t.path().join("target.json");
+        fs::write(&target, b"{}").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert_eq!(
+            code(call(&rt, &c, "shell.layout.get", Value::Null)),
+            ErrorCode::Internal
+        );
+        fs::remove_file(&path).unwrap();
+        for bad in [
+            b"[1]".to_vec(),
+            b"{".to_vec(),
+            format!("{{\"pad\":\"{}\"}}", "x".repeat(MAX_LAYOUT)).into_bytes(),
+        ] {
+            fs::write(&path, bad).unwrap();
+            assert_eq!(
+                code(call(&rt, &c, "shell.layout.get", Value::Null)),
+                ErrorCode::Internal
+            );
+        }
+        call(
+            &rt,
+            &c,
+            "shell.layout.set",
+            serde_json::json!({"layout": {"a": 1}}),
+        )
+        .unwrap();
+        assert_eq!(
+            call(&rt, &c, "shell.layout.get", Value::Null).unwrap()["layout"],
+            serde_json::json!({"a": 1})
+        );
+    }
+
+    #[test]
     fn shell_layout_refuses_workers_and_hooks() {
         let t = tempfile::tempdir().unwrap();
         let rt = shell_runner(t.path(), 4);
