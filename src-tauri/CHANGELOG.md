@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.267 — 2026-12-04
+
+- One-window groundwork: the main window now has a left rail with Tasks, Pages, Manager, Decisions, Outbox and Terminal. Click Manager, Decisions, Outbox or Terminal to open or focus that window. Collapse the rail to icons with the chevron at the bottom or Cmd+\ (remembered). Option+Shift+H, P, O and X jump to Tasks, Pages, Outbox and Terminal (Option+Shift+M and D keep opening Manager and Decisions through their shortcuts); hold Option+Shift to see the letter on each icon. Decisions and Outbox show their pending counts on the rail.
+
 ## 0.9.266 — 2026-12-04
 
 - Meeting recorder (beta, macOS): on the Meetings page, turn on "Meeting recorder (beta)", tick "I told the participants" and press Record to capture your microphone ("You") and the audio playing on your Mac ("Others") from any call app, with no bot joining. Press Stop and the recording is transcribed on this Mac with the local Whisper model (large-v3-turbo when installed, with a progress bar and Cancel). Recordings stay in a local list with timecoded You/Others transcripts you can view and copy; audio can be deleted separately. Nothing is uploaded. System audio needs macOS 14.2 or newer and the Audio Recording permission; on macOS 13.3 to 14.1 only the microphone is recorded. A self-test button checks both channels. Install a speech model first in Manager, Voice.
