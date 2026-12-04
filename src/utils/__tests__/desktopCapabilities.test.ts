@@ -13,7 +13,7 @@ describe('main window capabilities', () => {
 	it('lets the main window register, unregister and reset its global shortcuts', () => {
 		const defaults = capability('default');
 
-		expect(defaults.windows).toContain('main');
+		expect(defaults.webviews).toContain('main');
 		expect(defaults.permissions).toEqual(
 			expect.arrayContaining([
 				'global-shortcut:allow-register',
