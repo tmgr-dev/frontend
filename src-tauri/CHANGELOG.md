@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.277 — 2026-12-04
+
+- Terminal: optional AI command suggestions. In Manager, Voice, turn on "Suggest shell commands in the terminal (AI)" (off by default; needs the Voice LLM to be set up). After you pause typing in a local terminal tab, the gray text shows a suggested next command, or turns a line starting with `#` into a command. Press Right arrow to accept; nothing runs until you press Enter. Only the text you are typing, the folder (home shown as `~`) and up to 5 recent commands of that tab are sent to the model you chose; anything that looks like a secret is never sent. Not used for remote machines.
+
 ## 0.9.276 — 2026-12-04
 
 - Pop out and dock back (macOS): every screen in the main window (Manager, Decisions, Outbox, Terminal) has a Pop out button in the titlebar that moves it into its own window. The rail item of a popped screen is dimmed; click it to bring that window to the front. Press Dock back in the window to return the screen to the main window. Closing a popped window docks the screen again next time. The popped state is remembered across restarts (the window opens when you next open that screen).
