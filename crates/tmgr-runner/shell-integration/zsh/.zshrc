@@ -26,7 +26,9 @@ if [[ -o interactive && ${TMGR_SHELL_INTEGRATION-} != 0 && -n ${_tmgr_nonce-} ]]
       _tmgr_running=
     fi
     _tmgr_enc $PWD
-    printf '\033]133;A;tmgr=%s;cwd=%s\033\\' $_tmgr_nonce $REPLY
+    local sugg=
+    (( ${+functions[_zsh_autosuggest_start]} )) && sugg=';sugg=1'
+    printf '\033]133;A;tmgr=%s;cwd=%s%s\033\\' $_tmgr_nonce $REPLY $sugg
     return $ret
   }
   _tmgr_precmd_last() {

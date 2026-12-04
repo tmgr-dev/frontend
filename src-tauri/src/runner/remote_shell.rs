@@ -1257,6 +1257,36 @@ mod tests {
   }
 
   #[test]
+  fn a_remote_shell_state_frame_reaches_the_ui_with_its_suggestion() {
+    let fake = Arc::new(Fake::default());
+    let r = remote(&fake, &["box"]);
+    listed(&fake, &[SID]);
+    let token = r.list("link:box").unwrap()[0].id.clone();
+    let got = Arc::new(Mutex::new(Vec::<TermFrame>::new()));
+    let g2 = got.clone();
+    fake.push(move |mut s| {
+      read(&mut s);
+      put(&mut s, screen());
+      put(
+        &mut s,
+        json!({"type": "shell_state", "session": SID, "integration": true, "at_prompt": true, "input_line": "git ch",
+          "suggest": {"line": "git ch", "completion": "eckout", "source": "history", "row": 2, "col": 6}}),
+      );
+      let _ = read_frame(&mut s);
+    });
+    r.attach("terminal", "link:box", &token, 80, 24, move |f| {
+      g2.lock().unwrap().push(f);
+      true
+    })
+    .unwrap();
+    wait_for(|| got.lock().unwrap().iter().any(|f| matches!(f, TermFrame::Shell { .. })));
+    let frames = got.lock().unwrap();
+    let Some(TermFrame::Shell { state }) = frames.iter().find(|f| matches!(f, TermFrame::Shell { .. })) else { unreachable!() };
+    let sug = state.suggest.as_ref().unwrap();
+    assert_eq!((sug.completion.as_str(), sug.line.as_str(), sug.row, sug.col), ("eckout", "git ch", 2, 6));
+  }
+
+  #[test]
   fn destroying_the_window_kills_its_children() {
     let fake = Arc::new(Fake::default());
     let r = remote(&fake, &["box"]);

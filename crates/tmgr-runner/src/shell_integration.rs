@@ -350,4 +350,48 @@ mod tests {
             "{m:?}"
         );
     }
+
+    #[test]
+    fn bash_prompt_mark_reports_ble_as_native_suggestions() {
+        if !have("bash") {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let root = prepare(d.path()).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let prompt_mark = |ble: bool| {
+            let mut cmd = Command::new("bash");
+            cmd.arg("--rcfile")
+                .arg(root.join("bash/rc"))
+                .arg("-i")
+                .env("HOME", home.path())
+                .env("TMGR_SHELL_NONCE", "n0nce")
+                .env("PS1", "$ ")
+                .env_remove("BLE_VERSION");
+            if ble {
+                cmd.env("BLE_VERSION", "0.4");
+            }
+            let out = cmd
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .and_then(|mut c| {
+                    use std::io::Write;
+                    c.stdin
+                        .take()
+                        .unwrap()
+                        .write_all(b"eval \"$PROMPT_COMMAND\"\n")?;
+                    c.wait_with_output()
+                })
+                .unwrap();
+            marks(&out.stdout)
+                .into_iter()
+                .find(|x| x.starts_with("A;"))
+                .unwrap_or_default()
+        };
+        assert!(prompt_mark(true).ends_with(";sugg=1"));
+        let plain = prompt_mark(false);
+        assert!(plain.starts_with("A;tmgr=n0nce;cwd=/") && !plain.contains("sugg"));
+    }
 }

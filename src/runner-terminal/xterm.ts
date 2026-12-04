@@ -3,6 +3,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
+import type { KeyEventLike } from './controller';
 
 const LIGHT = {
 	background: '#ffffff',
@@ -52,7 +53,7 @@ export const wireTerminal = (
 	term: Terminal,
 	host: HTMLElement,
 	controller: {
-		handleKey(event: { key: string; shiftKey: boolean }): boolean;
+		handleKey(event: KeyEventLike): boolean;
 		wheel(deltaY: number): void;
 		onInput(data: string): void;
 	},

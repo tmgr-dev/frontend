@@ -192,6 +192,10 @@ select {
 	margin-left: 0;
 }
 
+.ts-ac + .ts-polish {
+	margin-left: 0;
+}
+
 .ts-polish.on {
 	color: var(--tm-blue);
 	background: var(--tm-hover);

@@ -92,8 +92,9 @@ pub mod caps {
     pub const SHELL_V1: &str = "shell.v1";
     pub const PROGRAM_STATUS_V1: &str = "program_status.v1";
     pub const SHELL_LAYOUT_V1: &str = "shell_layout.v1";
+    pub const SHELL_SUGGEST_V1: &str = "shell_suggest.v1";
 
-    pub const ALL: [&str; 57] = [
+    pub const ALL: [&str; 58] = [
         SESSIONS_V1,
         ATTACH_V1,
         RUNS_CREATE_V1,
@@ -151,6 +152,7 @@ pub mod caps {
         SHELL_V1,
         PROGRAM_STATUS_V1,
         SHELL_LAYOUT_V1,
+        SHELL_SUGGEST_V1,
     ];
 }
 
@@ -258,6 +260,7 @@ mod caps_tests {
             ALL.contains(&SHELL_V1)
                 && ALL.contains(&PROGRAM_STATUS_V1)
                 && ALL.contains(&SHELL_LAYOUT_V1)
+                && ALL.contains(&SHELL_SUGGEST_V1)
         );
         let mut v = ALL.to_vec();
         v.sort_unstable();

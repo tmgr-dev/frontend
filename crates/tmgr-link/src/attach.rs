@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use tmgr_ipc::api::limits::{MAX_COLS, MAX_PUSH, MAX_ROWS};
 use tmgr_ipc::api::{
     EventMsg, Line, ProgramRecord, ProgramStatusPush, ScreenPush, ShellCommand, ShellState,
-    ShellStatePush, Snapshot, Span,
+    ShellStatePush, ShellSuggest, Snapshot, Span, SuggestSource,
 };
 
 pub const MAX_INPUT_TEXT: usize = 4096;
@@ -178,6 +178,26 @@ fn guard_command(c: ShellCommand) -> ShellCommand {
     }
 }
 
+const MAX_COMPLETION: usize = 256;
+
+fn safe_completion(c: &str) -> bool {
+    !c.is_empty()
+        && c.len() <= MAX_COMPLETION
+        && is_clean(c)
+        && !c
+            .chars()
+            .any(|ch| ch.is_control() || tmgr_core::text::is_hidden(ch))
+}
+
+fn guard_suggest(s: Option<ShellSuggest>) -> Option<ShellSuggest> {
+    let s = s?;
+    (s.source != SuggestSource::Unknown
+        && !s.line.is_empty()
+        && s.line.len() <= MAX_COMMAND
+        && safe_completion(&s.completion))
+    .then_some(s)
+}
+
 pub fn guard_shell_state(s: ShellState) -> ShellState {
     ShellState {
         integration: s.integration,
@@ -186,6 +206,8 @@ pub fn guard_shell_state(s: ShellState) -> ShellState {
         input_line: clean_opt(s.input_line, MAX_COMMAND),
         running: s.running.map(guard_command),
         last: s.last.map(guard_command),
+        suggest: guard_suggest(s.suggest),
+        native_suggest: s.native_suggest,
     }
 }
 
@@ -248,6 +270,14 @@ pub fn relay_shell_frame(bytes: &[u8], session: &str) -> Result<Option<Vec<u8>>,
             Ok(guard_program_status(p, session).map(|p| encode_program_status(&p)))
         }
         "shell_state" => {
+            let mut v = v;
+            if v.get("suggest")
+                .is_some_and(|s| serde_json::from_value::<ShellSuggest>(s.clone()).is_err())
+            {
+                if let Value::Object(m) = &mut v {
+                    m.remove("suggest");
+                }
+            }
             let p: ShellStatePush = serde_json::from_value(v)
                 .map_err(|_| "the follower sent a malformed shell state")?;
             Ok(guard_shell_push(p, session).map(|p| encode_shell_state(&p)))
@@ -686,5 +716,99 @@ mod tests {
         }
         let long = encode_outgoing(&Outgoing::Input("a".repeat(MAX_INPUT_TEXT + 1)));
         assert!(parse_outgoing(&long).is_err());
+    }
+
+    fn state_with(suggest: Option<ShellSuggest>) -> ShellState {
+        ShellState {
+            integration: true,
+            at_prompt: true,
+            cwd: None,
+            input_line: Some("git ch".into()),
+            running: None,
+            last: None,
+            suggest,
+            native_suggest: false,
+        }
+    }
+
+    fn suggest(line: &str, completion: &str) -> ShellSuggest {
+        ShellSuggest {
+            line: line.into(),
+            completion: completion.into(),
+            source: SuggestSource::History,
+            row: 1,
+            col: 6,
+        }
+    }
+
+    #[test]
+    fn a_valid_suggestion_passes_the_shell_state_guard_unchanged() {
+        let ok = suggest("git ch", "eckout main");
+        assert_eq!(
+            guard_shell_state(state_with(Some(ok.clone()))).suggest,
+            Some(ok)
+        );
+        let at_limit = suggest(&"a".repeat(MAX_COMMAND), &"b".repeat(256));
+        assert!(guard_shell_state(state_with(Some(at_limit)))
+            .suggest
+            .is_some());
+    }
+
+    #[test]
+    fn an_unsafe_suggestion_is_dropped_but_the_state_survives() {
+        let bad = [
+            suggest("git ch", ""),
+            suggest("git ch", &"b".repeat(257)),
+            suggest("git ch", "a\u{1b}[31m"),
+            suggest("git ch", "a\u{7f}"),
+            suggest("git ch", "a\tb"),
+            suggest("git ch", "a\nb"),
+            suggest("git ch", "a\u{2028}"),
+            suggest("git ch", "a\u{2029}"),
+            suggest("git ch", "a\u{202e}"),
+            suggest("git ch", "a\u{200b}"),
+            suggest("git ch", "a\u{85}"),
+            ShellSuggest {
+                source: SuggestSource::Unknown,
+                ..suggest("git ch", "eckout")
+            },
+            suggest("", "eckout"),
+            suggest(&"a".repeat(MAX_COMMAND + 1), "eckout"),
+        ];
+        for s in bad {
+            let g = guard_shell_state(state_with(Some(s.clone())));
+            assert_eq!(g.suggest, None, "{s:?}");
+            assert_eq!(g.input_line.as_deref(), Some("git ch"));
+            assert!(g.at_prompt);
+        }
+    }
+
+    #[test]
+    fn a_shell_frame_keeps_a_good_suggestion_and_drops_a_malformed_one() {
+        let frame = |suggest: Value| {
+            serde_json::to_vec(&json!({
+                "type": "shell_state", "session": SID, "integration": true,
+                "at_prompt": true, "input_line": "git ch", "suggest": suggest,
+            }))
+            .unwrap()
+        };
+        let good =
+            json!({"line":"git ch","completion":"eckout","source":"history","row":0,"col":6});
+        let out = relay_shell_frame(&frame(good), SID).unwrap().unwrap();
+        let v: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["suggest"]["completion"], "eckout");
+        assert_eq!(v["input_line"], "git ch");
+
+        for bad in [
+            json!({"line":"git ch","completion":"eckout","source":"svn","row":0,"col":6}),
+            json!({"line":"git ch","completion":"a\u{1b}b","source":"git","row":0,"col":6}),
+            json!({"completion":"eckout"}),
+            json!("x"),
+        ] {
+            let out = relay_shell_frame(&frame(bad), SID).unwrap().unwrap();
+            let v: Value = serde_json::from_slice(&out).unwrap();
+            assert!(v.get("suggest").is_none(), "{v}");
+            assert_eq!(v["input_line"], "git ch");
+        }
     }
 }

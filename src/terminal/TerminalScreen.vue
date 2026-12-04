@@ -43,6 +43,17 @@
 				</span>
 				<button
 					type="button"
+					class="ts-ib ts-polish ts-ac"
+					:class="{ on: autocomplete }"
+					:aria-pressed="autocomplete"
+					title="Show command suggestions while typing; press Right Arrow to accept"
+					data-testid="autocomplete-toggle"
+					@click="toggleAutocomplete"
+				>
+					Autocomplete
+				</button>
+				<button
+					type="button"
 					class="ts-ib ts-polish"
 					:class="{ on: polish }"
 					:aria-pressed="polish"
@@ -274,6 +285,7 @@
 		ref,
 		watch,
 	} from 'vue';
+	import { loadAutocompleteFlag, saveAutocompleteFlag } from './autocomplete';
 	import {
 		createDictation,
 		loadPolishFlag,
@@ -364,6 +376,7 @@
 			const switcherInput = ref<HTMLInputElement | null>(null);
 			const voice = ref<DictationState>('idle');
 			const polish = ref(loadPolishFlag());
+			const autocomplete = ref(loadAutocompleteFlag());
 			const llmReady = ref(false);
 			let restored = false;
 			let flashTimer: ReturnType<typeof setTimeout> | null = null;
@@ -658,6 +671,11 @@
 				onError: (message) => say(message),
 			});
 
+			const toggleAutocomplete = () => {
+				autocomplete.value = !autocomplete.value;
+				saveAutocompleteFlag(autocomplete.value);
+			};
+
 			const togglePolish = () => {
 				polish.value = !polish.value;
 				savePolishFlag(polish.value);
@@ -793,6 +811,8 @@
 				flash,
 				voice,
 				polish,
+				autocomplete,
+				toggleAutocomplete,
 				llmReady,
 				togglePolish,
 				dialog,
