@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.265 — 2026-12-04
+
+- Terminal: open shells on your other Macs from the Terminal window. Every machine linked with `tmgr link` gets its own group with a "+"; a new remote terminal asks for that machine's PIN (needed to create a shell, never stored) and an absolute folder path. If a machine is offline, runs an old tmgr, or has remote shells turned off, its "+" is disabled and a hint explains why (turn them on there with `tmgr link scope <this-mac> --allow-shell`). Needs tmgr CLI 1.0.225 or newer on both Macs. Remote tabs are not reopened when you reopen the Terminal window; the shells keep running and stay listed under their machine.
+
 ## 0.9.264 — 2026-12-04
 
 - Terminal: dictation works in the Terminal window. Hold the same push-to-talk key as in Manager while a terminal has focus; the text is pasted into the active pane and is never submitted, so you press Enter yourself. It also works inside claude and codex prompts. An optional Polish toggle (off by default, needs an LLM set up in Manager settings) cleans up the text before it is pasted.
