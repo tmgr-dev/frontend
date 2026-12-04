@@ -3,17 +3,42 @@ import { useRoute } from 'vue-router';
 import { activeScreen } from './activeScreen';
 import { suspendDocked } from './suspendDocked';
 
+export const RESTORE_DEBOUNCE_MS = 50;
+
 export const createSuspendController = (
 	apply: (on: boolean) => Promise<void> | void,
+	restoreDelay = RESTORE_DEBOUNCE_MS,
 ) => {
 	const owners = new Set<string>();
 	let applied = false;
 	let chain: Promise<void> = Promise.resolve();
-	const sync = () => {
-		const want = owners.size > 0;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const run = (want: boolean) => {
 		if (want === applied) return;
 		applied = want;
 		chain = chain.then(() => apply(want)).catch(() => {});
+	};
+	const cancel = () => {
+		clearTimeout(timer);
+		timer = undefined;
+	};
+	const sync = (immediate = false) => {
+		if (owners.size > 0) {
+			cancel();
+			run(true);
+			return;
+		}
+		if (!applied) return;
+		if (immediate || restoreDelay <= 0) {
+			cancel();
+			run(false);
+			return;
+		}
+		if (timer !== undefined) return;
+		timer = setTimeout(() => {
+			timer = undefined;
+			if (owners.size === 0) run(false);
+		}, restoreDelay);
 	};
 	return {
 		acquire(id: string) {
@@ -26,7 +51,7 @@ export const createSuspendController = (
 		},
 		releaseAll() {
 			owners.clear();
-			sync();
+			sync(true);
 		},
 		sweep(isOpen: (id: string) => boolean) {
 			for (const id of [...owners]) if (!isOpen(id)) owners.delete(id);

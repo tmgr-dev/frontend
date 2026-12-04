@@ -100,7 +100,7 @@
 					v-for="workspace in workspaces"
 					:key="workspace.name"
 					class="cursor-pointer gap-2 p-2"
-					@click="setActiveWorkspace(workspace)"
+					@click="switchWorkspace(workspace)"
 				>
 					<div
 						class="flex size-6 items-center justify-center rounded-sm border"
@@ -122,7 +122,7 @@
 
 					<button
 						v-if="canLeaveWorkspace(workspace)"
-						@click.stop="handleExitWorkspace(workspace, $event)"
+						@click.stop="exitWorkspace(workspace, $event)"
 						class="ml-auto flex size-6 items-center justify-center rounded transition-colors hover:bg-destructive/10 hover:text-destructive"
 						:title="$t('nav.sidebar.leaveWorkspace')"
 					>
@@ -134,7 +134,7 @@
 
 				<DropdownMenuItem
 					class="cursor-pointer gap-2 p-2"
-					@click="$router.push('/settings/workspaces?create')"
+					@click="go('/settings/workspaces?create')"
 				>
 					<div
 						class="flex size-6 items-center justify-center rounded-md border bg-background"
@@ -177,7 +177,7 @@
 						v-if="!isLocalOnly && !isDemo"
 						class="cursor-pointer gap-2 p-2"
 						data-testid="move-to-cloud-menu-item"
-						@click="moveToCloud"
+						@click="moveToCloudAfterLeave"
 					>
 						<div
 							class="flex size-6 items-center justify-center rounded-md border bg-background"
@@ -193,7 +193,7 @@
 				<DropdownMenuItem
 					v-if="isDesktop"
 					class="cursor-pointer gap-2 p-2"
-					@click="openLocalWorkspaceDialog"
+					@click="openLocalDialogAfterLeave"
 				>
 					<div
 						class="flex size-6 items-center justify-center rounded-md border bg-background"
@@ -207,7 +207,7 @@
 
 				<DropdownMenuItem
 					class="cursor-pointer gap-2 p-2"
-					@click="$router.push('/settings/workspaces?invite')"
+					@click="go('/settings/workspaces?invite')"
 				>
 					<div
 						class="flex size-6 items-center justify-center rounded-md border bg-background"
@@ -252,6 +252,7 @@
 		UserPlus,
 	} from 'lucide-vue-next';
 	import { useDockedSuspend } from '@/components/desktop/rail/dockedSuspend';
+	import { afterLeavingDocked } from '@/components/desktop/rail/screenCommands';
 	import { computed, defineComponent, markRaw, ref } from 'vue';
 	import { useRouter } from 'vue-router';
 
@@ -293,6 +294,13 @@
 				if (platform === 'linux') return t('nav.sidebar.revealLinux');
 				return t('nav.sidebar.revealMac');
 			});
+			const go = afterLeavingDocked((to: string) => router.push(to));
+			const switchWorkspace = afterLeavingDocked(switcher.setActiveWorkspace);
+			const exitWorkspace = afterLeavingDocked(switcher.handleExitWorkspace);
+			const moveToCloudAfterLeave = afterLeavingDocked(switcher.moveToCloud);
+			const openLocalDialogAfterLeave = afterLeavingDocked(
+				switcher.openLocalWorkspaceDialog,
+			);
 			const openWorkspaceHome = (event: MouseEvent) => {
 				const target = event.currentTarget as HTMLElement | null;
 				if (
@@ -303,7 +311,7 @@
 				}
 				event.stopPropagation();
 				event.preventDefault();
-				router.push('/app');
+				void go('/app');
 			};
 			return {
 				...switcher,
@@ -314,6 +322,11 @@
 				isLocalOnly,
 				revealLabel,
 				openWorkspaceHome,
+				go,
+				switchWorkspace,
+				exitWorkspace,
+				moveToCloudAfterLeave,
+				openLocalDialogAfterLeave,
 				workspaceIconStyle,
 				Package,
 				PackageOpen,

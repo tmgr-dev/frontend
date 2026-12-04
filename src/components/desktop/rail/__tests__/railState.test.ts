@@ -357,6 +357,10 @@ describe('terminal title', () => {
 			screen: 'terminal',
 			title: 'vim',
 		});
+		expect(
+			parseScreenTitle({ screen: 'terminal', title: `${'x'.repeat(200)}` })
+				?.title,
+		).toHaveLength(80);
 		expect(parseScreenTitle({ screen: 'nope', title: 'x' })).toBeNull();
 		expect(parseScreenTitle({ screen: 'terminal', title: 4 })).toBeNull();
 		expect(parseScreenTitle(null)).toBeNull();

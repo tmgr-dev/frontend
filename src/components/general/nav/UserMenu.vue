@@ -83,7 +83,7 @@
 						class="cursor-pointer"
 						data-testid="sidebar-create-account"
 						data-tour="nav.create-account"
-						@click="$router.push({ name: 'Register' })"
+						@click="go({ name: 'Register' })"
 					>
 						<UserPlus /> {{ $t('nav.sidebar.createAccount') }}
 					</DropdownMenuItem>
@@ -92,13 +92,13 @@
 
 				<DropdownMenuGroup>
 					<DropdownMenuItem
-						@click="$router.push('/settings?tab=profile')"
+						@click="go('/settings?tab=profile')"
 						class="cursor-pointer"
 					>
 						<BadgeCheck /> {{ $t('nav.sidebar.profile') }}
 					</DropdownMenuItem>
 					<DropdownMenuItem
-						@click="$router.push('/settings/sections')"
+						@click="go('/settings/sections')"
 						class="cursor-pointer"
 					>
 						<Settings2 /> {{ $t('nav.sidebar.settings') }}
@@ -106,7 +106,7 @@
 					<DropdownMenuItem
 						v-if="activeWorkspace?.code && hubHidden"
 						data-tour="nav.getting-started"
-						@click="$router.push(`/${activeWorkspace.code}/getting-started`)"
+						@click="go(`/${activeWorkspace.code}/getting-started`)"
 						class="cursor-pointer"
 					>
 						<LifeBuoy /> {{ $t('nav.sidebar.gettingStarted') }}
@@ -145,6 +145,7 @@
 	} from '@/components/ui/dropdown-menu';
 	import { SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar';
 	import { useDockedSuspend } from '@/components/desktop/rail/dockedSuspend';
+	import { afterLeavingDocked } from '@/components/desktop/rail/screenCommands';
 	import { injectWorkspaceSwitcher } from '@/composable/useWorkspaceSwitcher';
 	import store from '@/store';
 	import { useTours } from '@/tours/useTours';
@@ -157,6 +158,7 @@
 		UserPlus,
 	} from 'lucide-vue-next';
 	import { computed, defineComponent, markRaw, ref } from 'vue';
+	import { useRouter, type RouteLocationRaw } from 'vue-router';
 
 	export default defineComponent({
 		name: 'UserMenu',
@@ -186,6 +188,8 @@
 		setup(props) {
 			const open = ref(false);
 			if (props.compact) useDockedSuspend('user-menu', open);
+			const router = useRouter();
+			const go = afterLeavingDocked((to: RouteLocationRaw) => router.push(to));
 			const { user, activeWorkspace } = injectWorkspaceSwitcher();
 			const { onboarding } = useTours();
 			const hubHidden = computed(() => onboarding.value?.hub_hidden === true);
@@ -213,6 +217,7 @@
 				hubHidden,
 				isLocalOnly,
 				logout,
+				go,
 			};
 		},
 	});

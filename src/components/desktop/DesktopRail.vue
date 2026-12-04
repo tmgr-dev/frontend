@@ -116,6 +116,7 @@
 	} from './rail/activeScreen';
 	import { railBottomEl, railCollapsed } from './rail/railHost';
 	import { showScreen } from './rail/screenCommands';
+	import { suspendDocked } from './rail/suspendDocked';
 
 	const ICONS = {
 		tasks: LayoutGrid,
@@ -303,6 +304,7 @@
 					observer.observe(railEl.value);
 					keep(() => observer.disconnect());
 				}
+				void suspendDocked(false);
 				void sendLayout(collapsed.value);
 				void syncPoppedScreens();
 				void syncCount(

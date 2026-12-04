@@ -278,7 +278,7 @@
 	import DockBackButton from '@/components/desktop/DockBackButton.vue';
 	import { parseActiveScreen } from '@/components/desktop/rail/railState';
 	import { isPttRelease, matchesPttHotkey } from '@/manager/stt/pttHotkey';
-	import { desktopPlatform, isMacLike } from '@/utils/desktop';
+	import { desktopPlatform, isDesktopApp, isMacLike } from '@/utils/desktop';
 	import { listen } from '@tauri-apps/api/event';
 	import {
 		computed,
@@ -290,6 +290,7 @@
 		watch,
 	} from 'vue';
 	import { loadAutocompleteFlag, saveAutocompleteFlag } from './autocomplete';
+	import { createTitleSync, sendTerminalTitle } from './titleSync';
 	import {
 		createDictation,
 		loadPolishFlag,
@@ -446,6 +447,19 @@
 				const id = focusedLeaf(tab.layout).session;
 				return (id && byId.value.get(id)?.name) || 'Terminal';
 			};
+
+			const titleSync = createTitleSync(sendTerminalTitle);
+			if (isDesktopApp()) {
+				watch(
+					() => {
+						const tab = activeTab.value;
+						const id = tab ? focusedLeaf(tab.layout).session : null;
+						return (id && byId.value.get(id)?.name) || '';
+					},
+					(name) => titleSync.push(name),
+					{ immediate: true },
+				);
+			}
 
 			const updateLayout = (
 				tabId: string,
@@ -816,6 +830,7 @@
 				window.removeEventListener('focus', onFocusWindow);
 				document.removeEventListener('visibilitychange', onVisible);
 				unlistenActive?.();
+				titleSync.dispose();
 				dictation.dispose();
 				if (pollTimer) clearInterval(pollTimer);
 				if (flashTimer) clearTimeout(flashTimer);
