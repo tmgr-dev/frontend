@@ -1,0 +1,17 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "recorder",
+	"description": "Meeting recorder: main window only.",
+	"windows": ["main"],
+	"permissions": [
+		"allow-recorder-status",
+		"allow-recorder-start",
+		"allow-recorder-stop",
+		"allow-recorder-list",
+		"allow-recorder-get",
+		"allow-recorder-transcribe",
+		"allow-recorder-cancel",
+		"allow-recorder-delete",
+		"allow-recorder-selftest"
+	]
+}

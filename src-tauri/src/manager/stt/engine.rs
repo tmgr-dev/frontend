@@ -42,6 +42,10 @@ pub struct Engine {
 
 impl Engine {
   pub fn load(dir: &Path, model: ModelId, lang: LangMode) -> Result<Self, String> {
+    Self::load_with_threads(dir, model, lang, THREADS)
+  }
+
+  pub fn load_with_threads(dir: &Path, model: ModelId, lang: LangMode, threads: i32) -> Result<Self, String> {
     let s = pack::spec(model);
     let path = |n: &str| {
       dir
@@ -61,7 +65,7 @@ impl Engine {
           ..Default::default()
         },
         tokens: Some(path(s.tokens)?),
-        num_threads: THREADS,
+        num_threads: threads,
         provider: Some("cpu".to_owned()),
         ..Default::default()
       },

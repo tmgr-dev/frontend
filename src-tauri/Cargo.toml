@@ -73,11 +73,15 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 core-foundation = "0.10"
 core-graphics = "0.25"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSArray", "NSDictionary", "NSValue", "NSUUID", "NSProcessInfo", "NSObject"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWindow", "NSButton", "NSControl", "NSView", "NSResponder", "NSWorkspace", "NSRunningApplication", "NSApplication", "NSPasteboard", "libc"] }
 # Same copy notify-rust already pulls in; exposes the click callback notify-rust does not.
 mac-notification-sys = "=0.6.15"
 keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
+cpal = "=0.17.0"
+objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware", "objc2", "objc2-core-audio-types", "objc2-foundation"] }
+objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString", "CFDictionary"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["windows-native"] }

@@ -3,6 +3,8 @@
 <plist version="1.0">
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>TMGR uses the microphone only when you press the mic button to dictate a message or comment.</string>
+	<string>TMGR uses the microphone only when you press the mic button to dictate a message or comment, or while you press Record in Meeting recorder.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>TMGR records the audio playing on this Mac (other call participants) only while you press Record in Meeting recorder. Audio stays on this Mac.</string>
 </dict>
 </plist>

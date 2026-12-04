@@ -50,6 +50,7 @@ mod plugin_selftest;
 mod plugin_tick;
 mod plugin_windows;
 mod popover;
+mod recorder;
 mod quick_add;
 mod runner;
 mod skill_files;
@@ -234,6 +235,7 @@ pub fn run() {
     .manage(runner::remote_shell::RemoteShells::system())
     .manage(manager::tts::TtsState::default())
     .manage(manager::stt::SttState::default())
+    .manage(recorder::RecorderState::default())
     .manage(manager::stt::llm_runtime::LlmRuntimeState::default())
     .manage(tray::TrayStore::default())
     .manage(tray::DndStore::default())
@@ -543,6 +545,15 @@ pub fn run() {
       manager::stt::manager_stt_settings_set,
       manager::stt::manager_stt_llm_chat,
       manager::stt::manager_stt_transcribe,
+      recorder::recorder_status,
+      recorder::recorder_start,
+      recorder::recorder_stop,
+      recorder::recorder_list,
+      recorder::recorder_get,
+      recorder::recorder_transcribe,
+      recorder::recorder_cancel,
+      recorder::recorder_delete,
+      recorder::recorder_selftest,
       manager::stt::llm_runtime::manager_llm_catalog,
       manager::stt::llm_runtime::manager_llm_download,
       manager::stt::llm_runtime::manager_llm_cancel_download,
@@ -695,6 +706,9 @@ pub fn run() {
         log::error!("[outbox] failed to start: {error}");
       }
       manager::setup(app.handle());
+      if let Ok(dir) = app.path().app_data_dir() {
+        recorder::recover(&dir);
+      }
       manager::stt::llm_runtime::setup(app.handle());
       Ok(())
     })

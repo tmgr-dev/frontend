@@ -57,6 +57,15 @@ const APP_COMMANDS: &[&str] = &[
   "activity_suggestions",
   "activity_consume",
   "activity_forget",
+  "recorder_status",
+  "recorder_start",
+  "recorder_stop",
+  "recorder_list",
+  "recorder_get",
+  "recorder_transcribe",
+  "recorder_cancel",
+  "recorder_delete",
+  "recorder_selftest",
   "skills_pick_folder",
   "skills_read_files",
   "skill_library_read",
@@ -370,6 +379,7 @@ fn main() {
   if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
     build_widget_reload();
     build_presence();
+    println!("cargo:rustc-link-arg=-Wl,-weak_framework,CoreAudio");
   }
   tauri_build::try_build(
     tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(APP_COMMANDS)),

@@ -1,0 +1,514 @@
+pub mod capture;
+pub mod job;
+pub mod session;
+pub mod store;
+pub mod wav;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+use tauri::{AppHandle, Manager, Runtime};
+
+use crate::manager::stt::cloud;
+use session::{Session, Starter};
+use store::{RecordingMeta, Segment, Status};
+
+const SELFTEST_MS: u64 = 3_000;
+
+struct Job {
+  id: String,
+  cancel: Arc<AtomicBool>,
+}
+
+pub struct RecorderState {
+  session: Mutex<Option<Session>>,
+  stopping: Mutex<Option<String>>,
+  job: Mutex<Option<Job>>,
+  selftest: AtomicBool,
+  last_track_error: Mutex<Option<String>>,
+  starter: Box<Starter>,
+}
+
+impl Default for RecorderState {
+  fn default() -> Self {
+    Self::with_starter(Box::new(capture::start))
+  }
+}
+
+struct StopMarker<'a>(&'a Mutex<Option<String>>);
+
+impl Drop for StopMarker<'_> {
+  fn drop(&mut self) {
+    *lock(self.0) = None;
+  }
+}
+
+struct JobGuard<'a> {
+  state: &'a RecorderState,
+  root: PathBuf,
+  id: String,
+}
+
+impl Drop for JobGuard<'_> {
+  fn drop(&mut self) {
+    job::mark_crashed(&self.root, &self.id);
+    *lock(&self.state.job) = None;
+  }
+}
+
+impl RecorderState {
+  fn with_starter(starter: Box<Starter>) -> Self {
+    Self {
+      session: Mutex::new(None),
+      stopping: Mutex::new(None),
+      job: Mutex::new(None),
+      selftest: AtomicBool::new(false),
+      last_track_error: Mutex::new(None),
+      starter,
+    }
+  }
+
+  fn check_idle(&self, session: &Option<Session>) -> Result<(), String> {
+    if self.selftest.load(Ordering::SeqCst) {
+      return Err("the audio self-test is running".to_owned());
+    }
+    if session.is_some() || lock(&self.stopping).is_some() {
+      return Err("a recording is already in progress".to_owned());
+    }
+    if lock(&self.job).is_some() {
+      return Err("a transcription is running".to_owned());
+    }
+    Ok(())
+  }
+
+  fn claim_selftest(&self) -> Result<(), String> {
+    let session = lock(&self.session);
+    if session.is_some() || lock(&self.stopping).is_some() || lock(&self.job).is_some() {
+      return Err("a recording or transcription is in progress".to_owned());
+    }
+    if self.selftest.swap(true, Ordering::SeqCst) {
+      return Err("the audio self-test is already running".to_owned());
+    }
+    Ok(())
+  }
+
+  fn take_for_stop(&self) -> Result<Session, String> {
+    let mut slot = lock(&self.session);
+    let session = slot.take().ok_or("no recording in progress")?;
+    *lock(&self.stopping) = Some(session.id().to_owned());
+    Ok(session)
+  }
+
+  fn in_use(&self, id: &str) -> bool {
+    let session = lock(&self.session);
+    session.as_ref().is_some_and(|s| s.id() == id)
+      || lock(&self.stopping).as_deref() == Some(id)
+      || lock(&self.job).as_ref().is_some_and(|j| j.id == id)
+  }
+
+  fn stop_session(&self, extra_error: Option<&str>) -> Result<RecordingMeta, String> {
+    let session = self.take_for_stop()?;
+    let _marker = StopMarker(&self.stopping);
+    session.stop_with(extra_error)
+  }
+
+  fn auto_stop_if_low(&self, free: u64) {
+    let low = lock(&self.session)
+      .as_ref()
+      .is_some_and(|_| free < session::STOP_FREE_BYTES);
+    if !low {
+      return;
+    }
+    *lock(&self.last_track_error) = Some(session::DISK_FULL.to_owned());
+    if let Err(e) = self.stop_session(Some(session::DISK_FULL)) {
+      log::warn!("[recorder] auto-stop failed: {e}");
+    }
+  }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+  m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn app_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+  app.path().app_data_dir().map_err(|e| e.to_string())
+}
+
+fn root<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+  Ok(store::root(&app_dir(app)?))
+}
+
+pub fn recover(app_dir: &std::path::Path) {
+  store::recover(app_dir);
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecorderStatus {
+  supported: bool,
+  system_audio_supported: bool,
+  state: &'static str,
+  recording_id: Option<String>,
+  elapsed_ms: u64,
+  mic_level: f32,
+  system_level: f32,
+  system_silent: bool,
+  track_error: Option<String>,
+  free_bytes: u64,
+  model_installed: bool,
+  model: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingDetail {
+  meta: RecordingMeta,
+  segments: Vec<Segment>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelftestResult {
+  mic_peak: f32,
+  system_peak: f32,
+  system_supported: bool,
+}
+
+fn status_of<R: Runtime>(app: &AppHandle<R>) -> Result<RecorderStatus, String> {
+  let state = app.state::<RecorderState>();
+  let dir = app_dir(app)?;
+  let local_model = cloud::load_settings(app).map(|s| s.local_model).unwrap_or_default();
+  let model = job::installed_model(&dir, &local_model);
+  let free_bytes = {
+    let _ = std::fs::create_dir_all(&dir);
+    session::free_bytes(&dir)
+  };
+  state.auto_stop_if_low(free_bytes);
+  let mut out = RecorderStatus {
+    supported: crate::manager::stt::engine::SUPPORTED,
+    system_audio_supported: capture::system_audio_supported(),
+    state: "idle",
+    recording_id: None,
+    elapsed_ms: 0,
+    mic_level: 0.0,
+    system_level: 0.0,
+    system_silent: false,
+    track_error: None,
+    free_bytes,
+    model_installed: model.is_some(),
+    model: model.map(|m| m.code()),
+  };
+  if let Some(s) = lock(&state.session).as_ref() {
+    let levels = s.levels();
+    out.state = "recording";
+    out.recording_id = Some(s.id().to_owned());
+    out.elapsed_ms = s.elapsed_ms();
+    out.mic_level = levels.mic;
+    out.system_level = levels.system;
+    out.system_silent = s.system_silent();
+    out.track_error = s.track_error();
+  } else if let Some(id) = lock(&state.stopping).as_ref() {
+    out.state = "recording";
+    out.recording_id = Some(id.clone());
+    out.track_error = lock(&state.last_track_error).clone();
+  } else if let Some(j) = lock(&state.job).as_ref() {
+    out.state = "transcribing";
+    out.recording_id = Some(j.id.clone());
+  }
+  if out.state == "idle" {
+    out.track_error = lock(&state.last_track_error).clone();
+  }
+  Ok(out)
+}
+
+#[tauri::command]
+pub async fn recorder_status<R: Runtime>(app: AppHandle<R>) -> Result<RecorderStatus, String> {
+  tauri::async_runtime::spawn_blocking(move || status_of(&app))
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn recorder_start<R: Runtime>(app: AppHandle<R>, title: Option<String>) -> Result<RecordingMeta, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let state = app.state::<RecorderState>();
+    let mut session = lock(&state.session);
+    state.check_idle(&session)?;
+    let dir = app_dir(&app)?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let started = Session::start(
+      &store::root(&dir),
+      title,
+      state.starter.as_ref(),
+      session::free_bytes(&dir),
+    )?;
+    let meta = store::read_meta(&store::root(&dir), started.id())?;
+    *lock(&state.last_track_error) = None;
+    *session = Some(started);
+    Ok(meta)
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn recorder_stop<R: Runtime>(app: AppHandle<R>) -> Result<RecordingMeta, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let state = app.state::<RecorderState>();
+    state.stop_session(None)
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn recorder_list<R: Runtime>(app: AppHandle<R>) -> Result<Vec<RecordingMeta>, String> {
+  let root = root(&app)?;
+  tauri::async_runtime::spawn_blocking(move || store::list(&root))
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn recorder_get<R: Runtime>(app: AppHandle<R>, id: String) -> Result<RecordingDetail, String> {
+  let root = root(&app)?;
+  tauri::async_runtime::spawn_blocking(move || {
+    store::get(&root, &id).map(|(meta, segments)| RecordingDetail { meta, segments })
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn recorder_transcribe<R: Runtime>(app: AppHandle<R>, id: String) -> Result<(), String> {
+  let root = root(&app)?;
+  let state = app.state::<RecorderState>();
+  if !store::valid_id(&id) {
+    return Err("invalid recording id".to_owned());
+  }
+  let cancel = Arc::new(AtomicBool::new(false));
+  {
+    let session = lock(&state.session);
+    let mut job = lock(&state.job);
+    if session.is_some() || lock(&state.stopping).is_some() {
+      return Err("a recording is in progress".to_owned());
+    }
+    if job.is_some() {
+      return Err("a transcription is already running".to_owned());
+    }
+    let mut meta = store::read_meta(&root, &id)?;
+    if meta.status == Status::Recording || !meta.has_audio {
+      return Err("this recording has no audio to transcribe".to_owned());
+    }
+    meta.status = Status::Transcribing;
+    meta.error = None;
+    store::write_meta(&root, &meta)?;
+    *job = Some(Job {
+      id: id.clone(),
+      cancel: cancel.clone(),
+    });
+  }
+  std::thread::spawn(move || {
+    let state = app.state::<RecorderState>();
+    let _guard = JobGuard {
+      state: &state,
+      root,
+      id: id.clone(),
+    };
+    job::run(&app, &id, &cancel);
+  });
+  Ok(())
+}
+
+#[tauri::command]
+pub fn recorder_cancel<R: Runtime>(app: AppHandle<R>) {
+  if let Some(j) = lock(&app.state::<RecorderState>().job).as_ref() {
+    j.cancel.store(true, Ordering::SeqCst);
+  }
+}
+
+#[tauri::command]
+pub async fn recorder_delete<R: Runtime>(app: AppHandle<R>, id: String, audio_only: bool) -> Result<(), String> {
+  let root = root(&app)?;
+  let state = app.state::<RecorderState>();
+  if state.in_use(&id) {
+    return Err("this recording is in use".to_owned());
+  }
+  tauri::async_runtime::spawn_blocking(move || store::delete(&root, &id, audio_only))
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn recorder_selftest<R: Runtime>(app: AppHandle<R>) -> Result<SelftestResult, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    use std::sync::atomic::AtomicU32;
+    let state = app.state::<RecorderState>();
+    state.claim_selftest()?;
+    let peaks = Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
+    let sink_peaks = peaks.clone();
+    let sink: capture::ChunkSink = Arc::new(move |channel, _t_ns, samples| {
+      let slot = &sink_peaks[usize::from(channel == capture::Channel::System)];
+      let peak = session::peak_of(samples);
+      slot.fetch_max(peak.to_bits(), Ordering::Relaxed);
+    });
+    let result = (state.starter)(sink).map(|c| {
+      std::thread::sleep(std::time::Duration::from_millis(SELFTEST_MS));
+      c.stop();
+    });
+    state.selftest.store(false, Ordering::SeqCst);
+    result.map_err(|e| e.to_string())?;
+    let peak = |i: usize| f32::from_bits(peaks[i].load(Ordering::Relaxed)).min(1.0);
+    Ok(SelftestResult {
+      mic_peak: peak(0),
+      system_peak: peak(1),
+      system_supported: capture::system_audio_supported(),
+    })
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use capture::{CaptureError, CaptureSession, ChunkSink, Levels};
+
+  struct Fake;
+  impl CaptureSession for Fake {
+    fn levels(&self) -> Levels {
+      Levels::default()
+    }
+    fn system_active(&self) -> bool {
+      true
+    }
+    fn stop(self: Box<Self>) {}
+  }
+
+  fn state() -> RecorderState {
+    RecorderState::with_starter(Box::new(
+      |_sink: ChunkSink| -> Result<Box<dyn CaptureSession>, CaptureError> { Ok(Box::new(Fake)) },
+    ))
+  }
+
+  const GB: u64 = 10_000_000_000;
+  const ID: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+
+  fn begin(state: &RecorderState, root: &std::path::Path) -> String {
+    let mut slot = lock(&state.session);
+    let s = Session::start(root, None, state.starter.as_ref(), GB).unwrap();
+    let id = s.id().to_owned();
+    *slot = Some(s);
+    id
+  }
+
+  fn meta(status: Status) -> RecordingMeta {
+    RecordingMeta {
+      id: ID.into(),
+      title: "t".into(),
+      started_at: 0,
+      duration_ms: 0,
+      status,
+      model: None,
+      language: None,
+      has_audio: true,
+      error: None,
+      system_silent: false,
+    }
+  }
+
+  #[test]
+  fn a_panicking_job_frees_the_slot_and_marks_the_recording_failed() {
+    let tmp = tempfile::tempdir().unwrap();
+    store::write_meta(tmp.path(), &meta(Status::Transcribing)).unwrap();
+    let st = state();
+    *lock(&st.job) = Some(Job {
+      id: ID.into(),
+      cancel: Arc::new(AtomicBool::new(false)),
+    });
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      let _guard = JobGuard {
+        state: &st,
+        root: tmp.path().to_owned(),
+        id: ID.into(),
+      };
+      panic!("engine exploded");
+    }));
+    assert!(result.is_err());
+    assert!(lock(&st.job).is_none());
+    let m = store::read_meta(tmp.path(), ID).unwrap();
+    assert_eq!(m.status, Status::Failed);
+    assert!(m.error.is_some());
+  }
+
+  #[test]
+  fn a_finished_job_leaves_its_final_status_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    store::write_meta(tmp.path(), &meta(Status::Done)).unwrap();
+    let st = state();
+    *lock(&st.job) = Some(Job {
+      id: ID.into(),
+      cancel: Arc::new(AtomicBool::new(false)),
+    });
+    drop(JobGuard {
+      state: &st,
+      root: tmp.path().to_owned(),
+      id: ID.into(),
+    });
+    assert!(lock(&st.job).is_none());
+    assert_eq!(store::read_meta(tmp.path(), ID).unwrap().status, Status::Done);
+  }
+
+  #[test]
+  fn while_stopping_everything_else_is_refused_and_the_id_is_in_use() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state();
+    let id = begin(&st, tmp.path());
+    let session = st.take_for_stop().unwrap();
+    assert!(st.in_use(&id));
+    assert!(st.check_idle(&lock(&st.session)).is_err());
+    assert!(st.claim_selftest().is_err());
+    assert!(st.take_for_stop().is_err());
+    let marker = StopMarker(&st.stopping);
+    session.stop_with(None).unwrap();
+    drop(marker);
+    assert!(!st.in_use(&id));
+    assert!(st.check_idle(&lock(&st.session)).is_ok());
+  }
+
+  #[test]
+  fn only_one_selftest_runs_and_it_blocks_start() {
+    let st = state();
+    st.claim_selftest().unwrap();
+    assert!(st.claim_selftest().is_err());
+    assert!(st.check_idle(&lock(&st.session)).is_err());
+    st.selftest.store(false, Ordering::SeqCst);
+    assert!(st.check_idle(&lock(&st.session)).is_ok());
+  }
+
+  #[test]
+  fn selftest_is_refused_during_a_recording() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state();
+    begin(&st, tmp.path());
+    assert!(st.claim_selftest().is_err());
+    assert!(!st.selftest.load(Ordering::SeqCst));
+  }
+
+  #[test]
+  fn low_disk_stops_the_recording_and_records_the_reason() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state();
+    let id = begin(&st, tmp.path());
+    st.auto_stop_if_low(session::STOP_FREE_BYTES);
+    assert!(lock(&st.session).is_some());
+    st.auto_stop_if_low(session::STOP_FREE_BYTES - 1);
+    assert!(lock(&st.session).is_none());
+    assert!(lock(&st.stopping).is_none());
+    assert_eq!(lock(&st.last_track_error).as_deref(), Some("Disk is full"));
+    let m = store::read_meta(tmp.path(), &id).unwrap();
+    assert_eq!((m.status, m.error.as_deref()), (Status::Recorded, Some("Disk is full")));
+  }
+}
