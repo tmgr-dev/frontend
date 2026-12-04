@@ -2714,6 +2714,7 @@ fn default_name(argv0: &str) -> String {
         .map_or_else(|| argv0.to_string(), |n| n.to_string_lossy().into_owned());
     let name: String = crate::sanitize::sanitize_text(&base)
         .chars()
+        .filter(|c| !crate::sanitize::is_hidden(*c))
         .take(64)
         .collect();
     if name.is_empty() {
@@ -4135,7 +4136,10 @@ impl Runner {
             return bad("argv[0] must be an absolute path");
         }
         if let Some(n) = &r.name {
-            if n.is_empty() || n.chars().count() > 64 || n.chars().any(char::is_control) {
+            if n.chars().count() > 64
+                || n.chars().any(char::is_control)
+                || crate::sanitize::session_name(n, 64).is_none()
+            {
                 return bad("name must be 1 to 64 printable characters");
             }
         }
@@ -6014,7 +6018,8 @@ impl Runner {
             id: id.to_string(),
             name: req
                 .name
-                .clone()
+                .as_deref()
+                .and_then(|n| crate::sanitize::session_name(n, 64))
                 .unwrap_or_else(|| default_name(&req.argv[0])),
             argv: shown_argv(&req.argv, extra.prompt_at),
             cwd: cwd.display().to_string(),
@@ -6178,15 +6183,9 @@ impl Runner {
     }
 
     fn rename(&self, id: &str, name: &str) -> Result<(), ApiErr> {
-        let name: String = crate::sanitize::sanitize_text(name.trim())
-            .trim()
-            .to_string();
-        if name.is_empty() || name.chars().count() > 64 {
-            return Err(api(
-                ErrorCode::InvalidParams,
-                "name must be 1 to 64 characters",
-            ));
-        }
+        let name = crate::sanitize::session_name(name, 65)
+            .filter(|n| n.chars().count() <= 64)
+            .ok_or_else(|| api(ErrorCode::InvalidParams, "name must be 1 to 64 characters"))?;
         let s = self
             .session(id)
             .ok_or_else(|| api(ErrorCode::NotFound, "no such session"))?;

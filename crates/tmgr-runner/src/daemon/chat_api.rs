@@ -2708,6 +2708,33 @@ mod tests {
         assert_eq!(name_of(&rt, "e"), "Fix the build 2");
     }
 
+    #[test]
+    fn rename_cleans_invisible_characters_and_collides_with_the_plain_name() {
+        let t = tempfile::Builder::new()
+            .prefix("an-spoof")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_named(&rt, t.path(), "a", "claude", "/work/app", 1);
+        add_named(&rt, t.path(), "b", "claude", "/work/app", 2);
+        rt.rename("a", "Manager").unwrap();
+        for spoof in [
+            "Manager\u{e0041}",
+            "Manager\u{200b}",
+            "Man\u{2060}ager",
+            "Man\u{202e}ager",
+        ] {
+            let err = rt.rename("b", spoof).unwrap_err();
+            assert_eq!(err.code, ErrorCode::Busy, "{spoof:?}");
+        }
+        for bad in ["\u{301}\u{301}", "\u{200d}", "\u{e0041}\u{202e}"] {
+            let err = rt.rename("b", bad).unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidParams, "{bad:?}");
+        }
+        rt.rename("b", "Other\u{e0041}").unwrap();
+        assert_eq!(name_of(&rt, "b"), "Other");
+    }
+
     fn add_codex_named(rt: &Arc<Runner>, t: &Path, id: &str, name: &str, cwd: &str, created: u64) {
         let meta: Meta = serde_json::from_value(json!({
             "id": id, "name": name, "argv": ["codex"], "cwd": cwd,

@@ -49,6 +49,10 @@ pub struct SessionRow {
 }
 
 impl SessionRow {
+    pub fn shown_name(&self) -> String {
+        crate::sanitize::session_name(&self.name, 64).unwrap_or_else(|| "?".into())
+    }
+
     pub fn can_interrupt(&self) -> bool {
         self.state.kind == StateKind::Working
     }

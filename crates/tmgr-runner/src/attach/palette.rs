@@ -244,8 +244,8 @@ impl ViewState {
             }))
             .chain(self.sidebar_rows().into_iter().map(|s| Item {
                 entry: PaletteEntry::Session(s.id.clone()),
-                label: s.name.clone(),
-                search: s.name.clone(),
+                label: s.shown_name(),
+                search: s.shown_name(),
                 right: state_label(s).to_string(),
             }))
             .collect();
