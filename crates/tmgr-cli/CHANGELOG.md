@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Runner (`TM-1238`): the runner accepts a rename request for a session from a trusted desktop or phone device over the Manager Chat relay (`session_ctrl_req` with `op: "rename"`), so sessions on other machines can be renamed. The name goes through the same rules as a local rename (1 to 64 characters, no invisible characters, no duplicate name); the manager session cannot be renamed remotely. The rooms index now carries `session_rename`, which tells clients that this runner understands the request. Restart the runner to apply.
+
 ## 1.0.228
 
 - Runner (`TM-1232`): terminal autocomplete. For shell sessions with the bundled shell integration, the runner suggests the rest of the command you are typing from your command history (ranked by folder, recency and exit code 0), from files and folders in the current folder, git branches after `git checkout|switch|merge|branch|rebase|cherry-pick`, scripts after `npm|pnpm|yarn|bun run`, and Makefile targets after `make`. Only the single completion is sent to the desktop, and nothing is ever run for you. Commands that look like secrets (tokens, keys, `export SECRET=...`, `Authorization` headers, URLs with credentials, `.env`-like lines) are no longer saved to the shell history and are never suggested; older entries are hidden too. Suggestions are off when the shell has its own autosuggestions (zsh-autosuggestions, ble.sh, fish), in full-screen programs, and when text sits right of the cursor. New IPC cap `shell_suggest.v1`; for a remote shell the target machine computes the suggestion and sends only that one completion. Restart the runner to apply.

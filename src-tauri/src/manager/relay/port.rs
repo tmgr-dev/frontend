@@ -109,6 +109,8 @@ pub struct TrustState {
 }
 
 #[allow(dead_code)]
+pub const RENAME_UNSUPPORTED: &str = "This runner does not support renaming sessions yet. Update tmgr on that machine.";
+
 pub trait RelayPort: Send + Sync {
   fn rooms(&self) -> Result<Vec<RoomInfo>, String>;
   fn history(&self, params: &HistoryParams) -> Result<Vec<ChatMessage>, String>;
@@ -177,6 +179,9 @@ pub trait RelayPort: Send + Sync {
     self.poll_once()
   }
   fn artifact_rpc(&self, _room: &RoomRef, _op: tmgr_ipc::artifacts::ArtifactRpcOp, _args: serde_json::Value) -> Result<serde_json::Value, String> {
+    Err("chat sync is not set up".into())
+  }
+  fn rename_rpc(&self, _room: &RoomRef, _name: &str) -> Result<(), String> {
     Err("chat sync is not set up".into())
   }
   fn session_ctrl_rpc(&self, _room: &RoomRef, _op: tmgr_ipc::session_ctrl::SessionCtrlOp, _question_id: Option<&str>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {

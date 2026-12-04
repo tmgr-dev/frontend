@@ -217,7 +217,10 @@
 				return `${r.kind}/${r.machine}/${r.session ?? ''}`;
 			},
 			canRename(): boolean {
-				return this.canDelete;
+				return (
+					this.info.room.kind === 'session' &&
+					(this.info.local !== false || this.info.can_rename === true)
+				);
 			},
 			questionCount(): number {
 				return this.info.questions?.length ?? 0;

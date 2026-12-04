@@ -252,6 +252,9 @@ impl RelayPort for SwitchRelay {
   fn artifact_rpc(&self, room: &RoomRef, op: tmgr_ipc::artifacts::ArtifactRpcOp, args: serde_json::Value) -> Result<serde_json::Value, String> {
     self.cur().artifact_rpc(room, op, args)
   }
+  fn rename_rpc(&self, room: &RoomRef, name: &str) -> Result<(), String> {
+    self.cur().rename_rpc(room, name)
+  }
   fn session_ctrl_rpc(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, question_id: Option<&str>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     self.cur().session_ctrl_rpc(room, op, question_id)
   }

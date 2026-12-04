@@ -281,6 +281,7 @@ export interface RoomInfo {
 	active_dialog?: InteractiveDialog;
 	switch_available?: boolean;
 	can_stop?: boolean;
+	can_rename?: boolean;
 	can_dismiss_questions?: boolean;
 	can_resolve_dialog?: boolean;
 	task?: string;

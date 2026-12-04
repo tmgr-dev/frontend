@@ -364,6 +364,25 @@ describe('manager components', () => {
 			}
 		});
 
+		it('Rename shows for a remote session only when the runner can rename and emits', async () => {
+			const onRename = jest.fn();
+			const a = header(
+				{ ...rooms[0], local: false, can_rename: true },
+				{ onRename },
+			);
+			const input = await typeName(a.el, 'far box');
+			input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+			await nextTick();
+			expect(onRename).toHaveBeenCalledWith('far box');
+			a.unmount();
+			const b = header({ ...rooms[0], local: false, can_stop: true });
+			expect(renameButton(b.el)).toBeUndefined();
+			b.unmount();
+			const c = header({ ...rooms[1], local: false, can_rename: true });
+			expect(renameButton(c.el)).toBeUndefined();
+			c.unmount();
+		});
+
 		it('Escape cancels a rename and blur saves it', async () => {
 			const onRename = jest.fn();
 			const a = header(rooms[0], { onRename });

@@ -1767,6 +1767,25 @@ describe('chat control', () => {
 		expect(store.control.busy).toBe(false);
 	});
 
+	it('renameActive renames a remote room only when it can_rename', async () => {
+		const remote = { ...running, local: false };
+		const off = withRooms(remote);
+		await off.store.init();
+		await off.store.select(S1_KEY);
+		expect(await off.store.renameActive('x')).toBe(false);
+		expect(off.api.rename).not.toHaveBeenCalled();
+		const stopOnly = withRooms({ ...remote, can_stop: true });
+		await stopOnly.store.init();
+		await stopOnly.store.select(S1_KEY);
+		expect(await stopOnly.store.renameActive('x')).toBe(false);
+		const on = withRooms({ ...remote, can_rename: true });
+		await on.store.init();
+		await on.store.select(S1_KEY);
+		expect(await on.store.renameActive(' far name ')).toBe(true);
+		expect(on.api.rename).toHaveBeenCalledWith(S1, 'far name');
+		expect(on.store.controllable(S1_KEY, false)).toBeNull();
+	});
+
 	it('renameActive surfaces a backend error and ignores the manager room', async () => {
 		const rename = jest.fn(async () => {
 			throw new Error('Another chat already has this name.');

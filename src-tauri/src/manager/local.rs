@@ -139,7 +139,7 @@ fn control_error(e: String) -> String {
   }
 }
 
-fn rename_error(e: String) -> String {
+pub(super) fn rename_error(e: String) -> String {
   if e.contains("already named") {
     "Another chat already has this name.".to_owned()
   } else if e.contains("1 to 64") {

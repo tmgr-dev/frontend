@@ -76,6 +76,8 @@ pub struct RoomsIndex {
   pub artifacts: bool,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub session_ctrl: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub session_rename: bool,
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub switch_models: BTreeMap<String, Vec<String>>,
   #[serde(default)]

@@ -179,6 +179,8 @@ pub struct RoomInfo {
   pub can_dismiss_questions: bool,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub can_resolve_dialog: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub can_rename: bool,
 }
 
 fn yes() -> bool {
@@ -419,6 +421,7 @@ impl ManagerBackend for StubBackend {
         can_stop: false,
         can_dismiss_questions: true,
         can_resolve_dialog: false,
+        can_rename: false,
       }];
       let mut sessions: Vec<RoomInfo> = s
         .sessions
@@ -445,6 +448,7 @@ impl ManagerBackend for StubBackend {
           can_stop: true,
           can_dismiss_questions: true,
           can_resolve_dialog: true,
+          can_rename: false,
         })
         .collect();
       sessions.sort_by(|a, b| b.last.as_ref().map(|m| m.ts_ms).cmp(&a.last.as_ref().map(|m| m.ts_ms)).then(a.title.cmp(&b.title)));

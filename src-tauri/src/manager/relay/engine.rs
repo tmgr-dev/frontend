@@ -397,6 +397,15 @@ struct PendingArtifactReq {
   tx: std::sync::mpsc::SyncSender<tmgr_ipc::artifacts::ArtifactRpcRes>,
 }
 
+#[derive(Default)]
+struct CtrlArgs<'a> {
+  question_id: Option<&'a str>,
+  dialog_id: Option<&'a str>,
+  option_index: Option<u8>,
+  cancel: Option<bool>,
+  name: Option<&'a str>,
+}
+
 struct PendingSessionCtrlReq {
   runner_id: String,
   runner_fp: String,
@@ -2437,22 +2446,18 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
   }
 
   pub fn session_ctrl_rpc(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, question_id: Option<&str>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
-    self.session_ctrl_rpc_full(room, op, question_id, None, None, None)
+    self.session_ctrl_rpc_full(room, op, CtrlArgs { question_id, ..Default::default() })
+  }
+
+  pub fn rename_rpc(&self, room: &RoomRef, name: &str) -> Result<(), String> {
+    self.session_ctrl_rpc_full(room, tmgr_ipc::session_ctrl::SessionCtrlOp::Rename, CtrlArgs { name: Some(name), ..Default::default() }).map(drop)
   }
 
   pub fn resolve_dialog_rpc(&self, room: &RoomRef, dialog_id: &str, option_index: Option<u8>, cancel: Option<bool>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
-    self.session_ctrl_rpc_full(room, tmgr_ipc::session_ctrl::SessionCtrlOp::ResolveDialog, None, Some(dialog_id), option_index, cancel)
+    self.session_ctrl_rpc_full(room, tmgr_ipc::session_ctrl::SessionCtrlOp::ResolveDialog, CtrlArgs { dialog_id: Some(dialog_id), option_index, cancel, ..Default::default() })
   }
 
-  fn session_ctrl_rpc_full(
-    &self,
-    room: &RoomRef,
-    op: tmgr_ipc::session_ctrl::SessionCtrlOp,
-    question_id: Option<&str>,
-    dialog_id: Option<&str>,
-    option_index: Option<u8>,
-    cancel: Option<bool>,
-  ) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
+  fn session_ctrl_rpc_full(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, args: CtrlArgs<'_>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     let ipc_room = tmgr_ipc::chat::RoomRef {
       kind: match room.kind {
         RoomKind::Manager => tmgr_ipc::chat::RoomKind::Manager,
@@ -2468,10 +2473,11 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       req_id: req_id.clone(),
       room: ipc_room,
       op,
-      question_id: question_id.map(str::to_owned),
-      dialog_id: dialog_id.map(str::to_owned),
-      option_index,
-      cancel,
+      question_id: args.question_id.map(str::to_owned),
+      dialog_id: args.dialog_id.map(str::to_owned),
+      option_index: args.option_index,
+      cancel: args.cancel,
+      name: args.name.map(str::to_owned),
       exp_ms: now.saturating_add(15_000),
     };
     req.validate()?;
@@ -2516,6 +2522,9 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       let supported = c.st.rooms.get(&room.machine).is_some_and(|stored| stored.from == runner.id && stored.index.session_ctrl);
       if !supported {
         return Err("Remote runner does not support remote session controls yet. Update the runner on that machine.".into());
+      }
+      if op == tmgr_ipc::session_ctrl::SessionCtrlOp::Rename && c.st.rooms.get(&room.machine).is_some_and(|stored| !stored.index.session_rename) {
+        return Err(super::port::RENAME_UNSUPPORTED.into());
       }
       let msg_id = random_msg_id(tmgr_ipc::session_ctrl::RELAY_REQ_KIND).map_err(err)?;
       let sealed = self.seal_items(c, tmgr_ipc::session_ctrl::RELAY_REQ_KIND, &msg_id, &payload, std::slice::from_ref(&runner))?;
@@ -2772,6 +2781,9 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
   fn folder_rpc(&self, machine: &str, op: tmgr_ipc::folders::FolderRpcOp, args: serde_json::Value) -> Result<serde_json::Value, String> {
     RelayEngine::folder_rpc(self, machine, op, args)
   }
+  fn rename_rpc(&self, room: &RoomRef, name: &str) -> Result<(), String> {
+    RelayEngine::rename_rpc(self, room, name)
+  }
   fn session_ctrl_rpc(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, question_id: Option<&str>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     RelayEngine::session_ctrl_rpc(self, room, op, question_id)
   }
@@ -2840,15 +2852,17 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         can_stop: false,
         can_dismiss_questions: false,
         can_resolve_dialog: false,
+        can_rename: false,
       });
     }
     let mut index_ts: Vec<(RoomRef, u64)> = Vec::new();
-    for (session_ctrl, ir) in self.live_indexes(&g).into_iter().flat_map(|r| r.index.rooms.iter().map(move |ir| (r.index.session_ctrl, ir))).filter(|(_, ir)| self.owns(&ir.room)) {
+    for (session_ctrl, session_rename, ir) in self.live_indexes(&g).into_iter().flat_map(|r| r.index.rooms.iter().map(move |ir| (r.index.session_ctrl, r.index.session_rename, ir))).filter(|(_, _, ir)| self.owns(&ir.room)) {
       if let Some(ts) = ir.last_ts {
         index_ts.push((ir.room.clone(), ts));
       }
       let can_stop = ir.room.kind == RoomKind::Session && session_ctrl;
       let can_resolve_dialog = ir.room.kind == RoomKind::Session && session_ctrl;
+      let can_rename = ir.room.kind == RoomKind::Session && session_ctrl && session_rename;
       match rooms.iter_mut().find(|r| r.room == ir.room) {
         Some(r) => {
           r.title = ir.title.clone();
@@ -2867,6 +2881,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           r.can_stop = can_stop;
           r.can_dismiss_questions = session_ctrl;
           r.can_resolve_dialog = can_resolve_dialog;
+          r.can_rename = can_rename;
         }
         None => rooms.push(RoomInfo {
           room: ir.room.clone(),
@@ -2890,6 +2905,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           can_stop,
           can_dismiss_questions: session_ctrl,
           can_resolve_dialog,
+          can_rename,
         }),
       }
     }

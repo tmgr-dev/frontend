@@ -1972,10 +1972,15 @@ export const createManagerStore = (api: ManagerApi) => {
 			}
 		},
 
-		controllable(key: string | null, allowRemoteStop = false): RoomInfo | null {
+		controllable(
+			key: string | null,
+			allowRemoteStop = false,
+			allowRemoteRename = false,
+		): RoomInfo | null {
 			const info = store.rooms.find((r) => roomKey(r.room) === key);
 			if (!info || info.room.kind !== 'session') return null;
 			if (info.local !== false) return info;
+			if (allowRemoteRename && info.can_rename === true) return info;
 			return allowRemoteStop && info.can_stop === true ? info : null;
 		},
 
@@ -2055,7 +2060,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		},
 
 		async renameActive(name: string): Promise<boolean> {
-			const info = store.controllable(store.activeKey);
+			const info = store.controllable(store.activeKey, false, true);
 			const ctl = store.control;
 			const next = name.trim();
 			if (!info || ctl.busy || !next || !api.rename) return false;

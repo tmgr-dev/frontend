@@ -5647,3 +5647,65 @@ fn desktop_signed_switch_passes_tmgr_spawn_auth_verify_switch() {
   let pinned = PinnedKey { user_id: a.cfg.user_id.to_string(), device_id: dev_id.clone(), device_fp: dev_fp.clone(), spawn_pub: tmgr_phone::b64_decode(&sign_pub_b64).unwrap() };
   verify_switch(&signed, &pinned, &AllowOne(dev_id.clone(), dev_fp.clone()), &dev_id, &dev_fp, true, "mx_0123456789abcdef", &rfp, T0).unwrap();
 }
+
+fn rename_pair(fake: &Fake, clock: &Clock, rename: bool) -> (Engine, Engine, RoomRef) {
+  let (a, r) = runner_pair(fake, clock);
+  let machine = room().machine;
+  let mut index = rooms_payload(&machine, "top", json!([manager_room(&machine), session_room(&machine, "s_abcdefghij")]));
+  index["session_ctrl"] = json!(true);
+  if rename {
+    index["session_rename"] = json!(true);
+  }
+  post_rooms(&r, &my_id(&a), IDX_ID, &index);
+  a.poll_once().unwrap();
+  let sess = RoomRef { kind: RoomKind::Session, machine, session: Some("s_abcdefghij".into()) };
+  (a, r, sess)
+}
+
+#[test]
+fn rename_is_refused_without_the_runner_capability_and_sends_nothing() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r, sess) = rename_pair(&fake, &clock, false);
+  let before = bodies_to(&fake, &my_id(&r)).len();
+  assert_eq!(a.rename_rpc(&sess, "new name").unwrap_err(), crate::manager::relay::port::RENAME_UNSUPPORTED);
+  assert_eq!(bodies_to(&fake, &my_id(&r)).len(), before);
+  let rooms = a.rooms().unwrap();
+  assert!(rooms.iter().all(|i| !i.can_rename));
+  assert!(rooms.iter().any(|i| i.room == sess && i.can_stop));
+}
+
+#[test]
+fn rename_sends_a_rename_request_and_surfaces_the_runner_error() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r, sess) = rename_pair(&fake, &clock, true);
+  let rid = my_id(&r);
+  let rfp = a.lock().st.trusted.iter().find(|d| d.id == rid).unwrap().fp.clone();
+  let rooms = a.rooms().unwrap();
+  assert!(rooms.iter().any(|i| i.room == sess && i.can_rename));
+  assert!(rooms.iter().any(|i| i.room.kind == RoomKind::Manager && !i.can_rename));
+  let before = bodies_to(&fake, &rid).len();
+  let result = std::thread::scope(|s| {
+    let call = s.spawn(|| a.rename_rpc(&sess, "Build box"));
+    let started = std::time::Instant::now();
+    let req = loop {
+      let found = bodies_to(&fake, &rid).into_iter().skip(before).map(|m| open_as(&r, &m)).find(|o| o.kind == "session_ctrl_req");
+      if let Some(o) = found {
+        break o;
+      }
+      assert!(started.elapsed() < Duration::from_secs(5), "no session_ctrl_req was posted");
+      std::thread::sleep(Duration::from_millis(10));
+    };
+    let parsed: tmgr_ipc::session_ctrl::SessionCtrlReq = serde_json::from_value(req.payload.clone()).unwrap();
+    parsed.validate().unwrap();
+    assert_eq!(parsed.op, tmgr_ipc::session_ctrl::SessionCtrlOp::Rename);
+    assert_eq!(parsed.name.as_deref(), Some("Build box"));
+    assert_eq!(parsed.room.session.as_deref(), Some("s_abcdefghij"));
+    let res = tmgr_ipc::session_ctrl::SessionCtrlRes::err(&parsed.req_id, tmgr_ipc::session_ctrl::SessionCtrlErrorCode::Invalid, "a session is already named \"Build box\"");
+    let opened = Opened { from: rid.clone(), from_fp: rfp.clone(), kind: "session_ctrl_res".into(), id: "d_0001".into(), sent_at: T0, seq: 1, trusted: true, payload: serde_json::to_value(res).unwrap() };
+    let mut g = a.lock();
+    assert!(a.handle(&mut g, &opened, T0).is_some());
+    drop(g);
+    call.join().unwrap()
+  });
+  assert_eq!(result.unwrap_err(), "a session is already named \"Build box\"");
+}

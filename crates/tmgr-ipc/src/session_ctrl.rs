@@ -35,6 +35,7 @@ pub enum SessionCtrlOp {
     DismissQuestion,
     DismissAllQuestions,
     ResolveDialog,
+    Rename,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,8 +70,12 @@ pub struct SessionCtrlReq {
     pub option_index: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub exp_ms: u64,
 }
+
+pub const MAX_SESSION_NAME_CHARS: usize = 64;
 
 impl SessionCtrlReq {
     pub fn validate(&self) -> Result<(), String> {
@@ -86,7 +91,25 @@ impl SessionCtrlReq {
         self.room.validate()?;
         let has_dialog_fields =
             self.dialog_id.is_some() || self.option_index.is_some() || self.cancel.is_some();
+        if self.op != SessionCtrlOp::Rename && self.name.is_some() {
+            return Err("unexpected name field".into());
+        }
         match self.op {
+            SessionCtrlOp::Rename => {
+                if self.room.kind != RoomKind::Session {
+                    return Err("rename requires a session room".into());
+                }
+                if self.question_id.is_some() || has_dialog_fields {
+                    return Err("unexpected extra fields for rename".into());
+                }
+                let Some(name) = self.name.as_deref() else {
+                    return Err("rename requires name".into());
+                };
+                let n = name.chars().count();
+                if n == 0 || n > MAX_SESSION_NAME_CHARS || name.chars().any(char::is_control) {
+                    return Err("invalid session name".into());
+                }
+            }
             SessionCtrlOp::Stop | SessionCtrlOp::ForceStop => {
                 if self.room.kind != RoomKind::Session {
                     return Err("stop requires a session room".into());
@@ -186,6 +209,10 @@ impl SessionCtrlRes {
         }
     }
 
+    pub fn ok_rename(req_id: impl Into<String>) -> Self {
+        Self::ok_dismiss_question(req_id)
+    }
+
     pub fn err(
         req_id: impl Into<String>,
         code: SessionCtrlErrorCode,
@@ -246,6 +273,7 @@ mod tests {
             dialog_id: None,
             option_index: None,
             cancel: None,
+            name: None,
             exp_ms: 1_800_000_015_000,
         };
         stop.validate().unwrap();
@@ -281,6 +309,7 @@ mod tests {
             dialog_id: None,
             option_index: None,
             cancel: None,
+            name: None,
             exp_ms: 1_800_000_015_000,
         };
         dismiss.validate().unwrap();
@@ -300,6 +329,7 @@ mod tests {
             dialog_id: Some("0123456789abcdef".into()),
             option_index: Some(0),
             cancel: None,
+            name: None,
             exp_ms: 1_800_000_015_000,
         };
         resolve.validate().unwrap();
@@ -312,7 +342,7 @@ mod tests {
         resolve_cancel.validate().unwrap();
 
         assert!(SessionCtrlReq {
-            room: manager_room,
+            room: manager_room.clone(),
             ..resolve.clone()
         }
         .validate()
@@ -337,6 +367,52 @@ mod tests {
         }
         .validate()
         .is_err());
+
+        let rename = SessionCtrlReq {
+            op: SessionCtrlOp::Rename,
+            name: Some("Build box".into()),
+            ..stop.clone()
+        };
+        rename.validate().unwrap();
+        assert_eq!(serde_json::to_value(&rename).unwrap()["op"], "rename");
+        assert_eq!(serde_json::to_value(&rename).unwrap()["name"], "Build box");
+        let rename_with = |f: &dyn Fn(&mut SessionCtrlReq)| {
+            let mut r = rename.clone();
+            f(&mut r);
+            r.validate()
+        };
+        assert!(rename_with(&|r| r.name = None).is_err());
+        assert!(rename_with(&|r| r.name = Some(String::new())).is_err());
+        assert!(rename_with(&|r| r.name = Some("a\nb".into())).is_err());
+        assert!(rename_with(&|r| r.name = Some("x".repeat(65))).is_err());
+        rename_with(&|r| r.name = Some("x".repeat(64))).unwrap();
+        assert!(rename_with(&|r| r.room = manager_room.clone()).is_err());
+        assert!(rename_with(&|r| r.question_id = Some("0123456789ab".into())).is_err());
+        assert!(rename_with(&|r| r.cancel = Some(true)).is_err());
+        assert!(SessionCtrlReq {
+            name: Some("x".into()),
+            ..stop.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(SessionCtrlReq {
+            name: Some("x".into()),
+            ..dismiss.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(SessionCtrlReq {
+            name: Some("x".into()),
+            ..resolve.clone()
+        }
+        .validate()
+        .is_err());
+
+        let mut old = serde_json::to_value(&stop).unwrap();
+        old.as_object_mut().unwrap().remove("name");
+        let parsed: SessionCtrlReq = serde_json::from_value(old).unwrap();
+        assert_eq!(parsed.name, None);
+        parsed.validate().unwrap();
 
         SessionCtrlRes::ok_stop(&req_id, true).validate().unwrap();
         SessionCtrlRes::ok_dismiss_question(&req_id)

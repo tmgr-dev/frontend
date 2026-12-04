@@ -232,6 +232,47 @@ impl Runner {
                 let exited = self.wait_session_exit(&session, STOP_WAIT_MS, req.exp_ms);
                 SessionCtrlRes::ok_stop(&req.req_id, exited)
             }
+            SessionCtrlOp::Rename => {
+                let Some(session_id) = req.room.session.as_deref() else {
+                    return SessionCtrlRes::err(
+                        &req.req_id,
+                        SessionCtrlErrorCode::Invalid,
+                        "missing session id",
+                    );
+                };
+                let Some(name) = req.name.as_deref() else {
+                    return SessionCtrlRes::err(
+                        &req.req_id,
+                        SessionCtrlErrorCode::Invalid,
+                        "missing name",
+                    );
+                };
+                let Some(session) = self.session(session_id) else {
+                    return SessionCtrlRes::err(
+                        &req.req_id,
+                        SessionCtrlErrorCode::NotFound,
+                        "session not found",
+                    );
+                };
+                if session.info().manager {
+                    return SessionCtrlRes::err(
+                        &req.req_id,
+                        SessionCtrlErrorCode::Forbidden,
+                        "manager session cannot be renamed remotely",
+                    );
+                }
+                match self.rename(session_id, name) {
+                    Ok(()) => SessionCtrlRes::ok_rename(&req.req_id),
+                    Err(e) => {
+                        let code = if e.code == ErrorCode::NotFound {
+                            SessionCtrlErrorCode::NotFound
+                        } else {
+                            SessionCtrlErrorCode::Invalid
+                        };
+                        SessionCtrlRes::err(&req.req_id, code, e.msg)
+                    }
+                }
+            }
             SessionCtrlOp::DismissQuestion => {
                 let Some(question_id) = req.question_id.as_deref() else {
                     return SessionCtrlRes::err(
@@ -349,5 +390,111 @@ impl Runner {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::manager::tests::{add_meta, runner};
+    use serde_json::json;
+    use tmgr_ipc::chat::RoomRef;
+    use tmgr_ipc::session_ctrl::new_session_ctrl_req_id;
+
+    fn rig() -> (tempfile::TempDir, Arc<Runner>) {
+        let t = tempfile::Builder::new()
+            .prefix("scr")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_meta(&rt, t.path(), "s_aaaaaaaaaa", json!({"manager": true}));
+        add_meta(&rt, t.path(), "s_bbbbbbbbbb", json!({"name": "alpha"}));
+        add_meta(&rt, t.path(), "s_cccccccccc", json!({"name": "beta"}));
+        (t, rt)
+    }
+
+    fn rename_req(rt: &Runner, session: &str, name: &str) -> SessionCtrlReq {
+        SessionCtrlReq {
+            v: 1,
+            req_id: new_session_ctrl_req_id(),
+            room: RoomRef::session(rt.chat.machine(), session),
+            op: SessionCtrlOp::Rename,
+            question_id: None,
+            dialog_id: None,
+            option_index: None,
+            cancel: None,
+            name: Some(name.into()),
+            exp_ms: now_ms() + 10_000,
+        }
+    }
+
+    fn name_of(rt: &Runner, id: &str) -> String {
+        rt.session(id).unwrap().info().name
+    }
+
+    #[test]
+    fn rename_request_renames_the_session() {
+        let (_t, rt) = rig();
+        let req = rename_req(&rt, "s_bbbbbbbbbb", "Build box");
+        req.validate().unwrap();
+        let res = rt.execute_session_ctrl_rpc(&req, now_ms());
+        res.validate().unwrap();
+        assert!(res.ok, "{res:?}");
+        assert_eq!(name_of(&rt, "s_bbbbbbbbbb"), "Build box");
+        let again = rt.execute_session_ctrl_rpc(&req, now_ms());
+        assert!(again.ok);
+    }
+
+    #[test]
+    fn rename_request_refuses_a_duplicate_name_and_a_missing_session() {
+        let (_t, rt) = rig();
+        let res = rt.execute_session_ctrl_rpc(&rename_req(&rt, "s_bbbbbbbbbb", "beta"), now_ms());
+        assert!(!res.ok);
+        let e = res.error.unwrap();
+        assert_eq!(e.code, SessionCtrlErrorCode::Invalid);
+        assert!(e.message.contains("already named"), "{}", e.message);
+        assert_eq!(name_of(&rt, "s_bbbbbbbbbb"), "alpha");
+        let res = rt.execute_session_ctrl_rpc(&rename_req(&rt, "s_zzzzzzzzzz", "x"), now_ms());
+        assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::NotFound);
+    }
+
+    #[test]
+    fn rename_request_refuses_the_manager_session() {
+        let (_t, rt) = rig();
+        let before = name_of(&rt, "s_aaaaaaaaaa");
+        let res = rt.execute_session_ctrl_rpc(&rename_req(&rt, "s_aaaaaaaaaa", "Other"), now_ms());
+        assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Forbidden);
+        assert_eq!(name_of(&rt, "s_aaaaaaaaaa"), before);
+    }
+
+    #[test]
+    fn rename_request_cleans_or_refuses_spoofed_names() {
+        let (_t, rt) = rig();
+        let res =
+            rt.execute_session_ctrl_rpc(&rename_req(&rt, "s_bbbbbbbbbb", "Manager"), now_ms());
+        assert!(res.ok);
+        let res = rt.execute_session_ctrl_rpc(
+            &rename_req(&rt, "s_cccccccccc", "Manager\u{e0041}"),
+            now_ms(),
+        );
+        assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Invalid);
+        assert_eq!(name_of(&rt, "s_cccccccccc"), "beta");
+        let res = rt
+            .execute_session_ctrl_rpc(&rename_req(&rt, "s_cccccccccc", "Other\u{e0041}"), now_ms());
+        assert!(res.ok);
+        assert_eq!(name_of(&rt, "s_cccccccccc"), "Other");
+    }
+
+    #[test]
+    fn rename_request_from_an_unauthorized_sender_changes_nothing() {
+        let (_t, rt) = rig();
+        let item = Item {
+            device: "dev_untrusted".into(),
+            fp: "fp".into(),
+            payload: serde_json::to_value(rename_req(&rt, "s_bbbbbbbbbb", "Hijacked")).unwrap(),
+        };
+        assert!(!rt.authorize_session_ctrl_sender("dev_untrusted", "fp"));
+        rt.process_session_ctrl_req(&item, &mut HashMap::new(), now_ms());
+        assert_eq!(name_of(&rt, "s_bbbbbbbbbb"), "alpha");
     }
 }

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::backend::{ChatMessage, HistoryParams, ManagerBackend, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, SlashCommand, StopOutcome, MAX_HISTORY};
-use super::local::LocalPort;
+use super::local::{rename_error, LocalPort};
 use super::relay::port::RelayPort;
 
 pub struct CompositeBackend {
@@ -189,7 +189,7 @@ impl ManagerBackend for CompositeBackend {
   fn rename(&self, room: &RoomRef, name: &str) -> Result<(), String> {
     match self.route(room)? {
       Route::Local => self.local.rename(room, name),
-      Route::Relay => Err("Renaming sessions on another machine needs a newer runner".into()),
+      Route::Relay => self.relay.rename_rpc(room, name).map_err(rename_error),
     }
   }
 
@@ -437,6 +437,7 @@ mod tests {
       can_stop: false,
       can_dismiss_questions: false,
       can_resolve_dialog: false,
+      can_rename: false,
     }
   }
 
@@ -564,9 +565,15 @@ mod tests {
     rooms: Vec<RoomInfo>,
     hits: Vec<ChatMessage>,
     calls: Mutex<Vec<&'static str>>,
+    renamed: Mutex<Vec<String>>,
+    rename_err: Option<String>,
   }
 
   impl RelayPort for FakeRelay {
+    fn rename_rpc(&self, _: &RoomRef, name: &str) -> Result<(), String> {
+      self.renamed.lock().unwrap().push(name.to_owned());
+      self.rename_err.clone().map_or(Ok(()), Err)
+    }
     fn rooms(&self) -> Result<Vec<RoomInfo>, String> {
       Ok(self.rooms.clone())
     }
@@ -803,12 +810,19 @@ mod tests {
   }
 
   #[test]
-  fn rename_is_local_only() {
-    let (c, l, _) = build(FakeLocal::default(), relay_with_far());
+  fn rename_routes_local_and_relay_by_machine() {
+    let (c, l, r) = build(FakeLocal::default(), relay_with_far());
     c.rename(&room(RoomKind::Session, ME, Some("s_abcdefghij")), "x").unwrap();
+    c.rename(&far_sess(), "far name").unwrap();
     assert_eq!(*l.calls.lock().unwrap(), ["rename"]);
-    assert_eq!(c.rename(&far_sess(), "x").unwrap_err(), "Renaming sessions on another machine needs a newer runner");
-    assert_eq!(l.calls.lock().unwrap().len(), 1);
+    assert_eq!(*r.renamed.lock().unwrap(), ["far name"]);
+  }
+
+  #[test]
+  fn relay_rename_errors_become_readable() {
+    let relay = FakeRelay { rename_err: Some("a session is already named \"x\"".into()), ..relay_with_far() };
+    let (c, ..) = build(FakeLocal::default(), relay);
+    assert_eq!(c.rename(&far_sess(), "x").unwrap_err(), "Another chat already has this name.");
   }
 
   fn forged(id: &str) -> ChatMessage {
@@ -925,6 +939,7 @@ mod tests {
         blob: true,
         artifacts: true,
         session_ctrl: true,
+        session_rename: false,
         switch_models: Default::default(),
         folders: true,
       },
