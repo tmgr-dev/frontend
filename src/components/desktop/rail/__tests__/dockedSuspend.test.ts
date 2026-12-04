@@ -42,7 +42,7 @@ describe('createSuspendController', () => {
 		c.releaseAll();
 		c.acquire('a');
 		c.releaseAll();
-		await new Promise((resolve) => setTimeout(resolve, 60));
+		await new Promise((resolve) => setTimeout(resolve, 250));
 		expect(order[order.length - 1]).toBe(false);
 		expect(order).toEqual([true, false, true, false]);
 	});

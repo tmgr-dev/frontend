@@ -9,7 +9,16 @@ const ANCHORS: Record<string, string[]> = {
 	'pages/PageView.vue': ['task-form.open-window'],
 	'components/desktop/LocalOnlyBanner.vue': ['local.banner'],
 	'components/general/CustomSidebar.vue': ['nav.create-account'],
-	'components/general/nav/WorkspaceMenu.vue': ['local.badge'],
+	'components/desktop/DesktopScreenSidebar.vue': ['nav.create-account'],
+	'components/general/nav/UserMenu.vue': [
+		'nav.user-menu',
+		'nav.create-account',
+	],
+	'components/general/nav/WorkspaceMenu.vue': [
+		'nav.workspace-switcher',
+		'local.badge',
+	],
+	'components/general/nav/MainNavGroup.vue': ['nav.archive'],
 	'components/desktop/LocalDataSettings.vue': [
 		'settings.data-backups',
 		'settings.backup-now',

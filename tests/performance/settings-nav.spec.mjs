@@ -61,6 +61,11 @@ const sidebar = (page) => page.locator('[data-sidebar="sidebar"]').first();
 const openUserMenu = (page, scope = page) =>
   scope.locator('[data-sidebar="footer"] [aria-haspopup="menu"]').click();
 
+const openRailUserMenu = async (page) => {
+  await page.waitForLoadState('networkidle');
+  await page.getByTestId('rail-user-menu').click();
+};
+
 const groupItems = (page, group) =>
   settingsNav(page).locator(`ul[aria-labelledby="settings-nav-${group}"] a`);
 
@@ -612,7 +617,7 @@ test.describe('desktop app', () => {
     await quietTours(page);
     await desktopPage(page, { onboarding: {} });
     await page.goto('/demo/board');
-    await openUserMenu(page);
+    await openRailUserMenu(page);
     await expect(page.getByRole('menuitem')).toHaveText([
       'Profile',
       'Settings',
@@ -634,9 +639,11 @@ test.describe('desktop app', () => {
       'Experimental',
       'About',
     ]);
+    await page.getByTestId('desktop-rail-more').click();
     await expect(
-      sidebar(page).getByRole('link', { name: 'AI usage', exact: true }),
+      page.getByRole('dialog').getByRole('link', { name: 'AI usage' }),
     ).toBeVisible();
+    await page.keyboard.press('Escape');
     await expect(page.locator('[data-tour="nav.ask-ai"]')).toHaveCount(0);
 
     await page.getByTestId('settings-nav-desktop').click();
@@ -671,7 +678,7 @@ test.describe('desktop app', () => {
     );
     await page.goto('/');
     await expect(page).toHaveURL(/\/local-my-workspace\//);
-    await openUserMenu(page);
+    await openRailUserMenu(page);
     await expect(page.getByRole('menuitem', { name: 'Log out' })).toHaveCount(
       0,
     );
