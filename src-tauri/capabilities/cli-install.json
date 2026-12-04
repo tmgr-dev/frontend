@@ -3,8 +3,5 @@
 	"identifier": "cli-install",
 	"description": "Install the bundled tmgr command-line tool: main window only.",
 	"windows": ["main"],
-	"permissions": [
-		"allow-cli-install-status",
-		"allow-cli-install"
-	]
+	"permissions": ["allow-cli-install-status", "allow-cli-install"]
 }
