@@ -326,6 +326,11 @@ mod unix {
     fs::read(&ctx.svc.file).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
   }
 
+  fn same_exe(ctx: &Ctx, exe: Option<&str>) -> bool {
+    let Some(exe) = exe.map(Path::new) else { return false };
+    exe == ctx.target.as_path() || matches!((fs::canonicalize(exe), fs::canonicalize(&ctx.target)), (Ok(a), Ok(b)) if a == b)
+  }
+
   fn service_state(ctx: &Ctx) -> (ServiceState, Option<String>) {
     let Some(content) = read_service(ctx) else {
       return (ServiceState::None, None);
@@ -334,7 +339,7 @@ mod unix {
       return (ServiceState::Foreign, None);
     }
     let exe = service::service_exe(ctx.svc.platform, &content);
-    let state = if exe.as_deref().map(Path::new) == Some(ctx.target.as_path()) { ServiceState::Ok } else { ServiceState::RepointNeeded };
+    let state = if same_exe(ctx, exe.as_deref()) { ServiceState::Ok } else { ServiceState::RepointNeeded };
     (state, exe)
   }
 
@@ -415,14 +420,19 @@ mod unix {
       f.sync_all()?;
       drop(f);
       let _ = host.strip_quarantine(&tmp);
-      fs::rename(&tmp, &ctx.target)
+      Ok(())
     })();
     if let Err(e) = res {
       let _ = fs::remove_file(&tmp);
       return Err(format!("Cannot write {}: {e}", ctx.target.display()));
     }
-    if host.probe_version(&ctx.target).is_none() {
-      return Err(format!("{} was written but does not run", ctx.target.display()));
+    if host.probe_version(&tmp).is_none() {
+      let _ = fs::remove_file(&tmp);
+      return Err("The bundled tmgr does not run, so nothing was replaced".into());
+    }
+    if let Err(e) = fs::rename(&tmp, &ctx.target) {
+      let _ = fs::remove_file(&tmp);
+      return Err(format!("Cannot write {}: {e}", ctx.target.display()));
     }
     let mut state = read_state(&ctx.state_file);
     state.installed_sha = Some(sha.clone());
@@ -533,6 +543,9 @@ mod unix {
       Ok(f) => f,
       Err(e) => return result(Outcome::Failed, e, vec![], vec![], None),
     };
+    if facts.bundled_ver.is_none() {
+      return result(Outcome::Failed, "The bundled tmgr does not run.", vec![], vec![], None);
+    }
     let mut warnings = Vec::new();
     let mut needs = Vec::new();
     let mut changed: Option<Outcome> = None;
@@ -542,6 +555,16 @@ mod unix {
       Decision::Foreign | Decision::Ask if confirm_replace => Some(Outcome::Updated),
       Decision::Foreign | Decision::Ask => {
         needs.push(Need::ReplaceBinary);
+        if let (ServiceState::RepointNeeded, exe) = service_state(ctx) {
+          needs.push(Need::RepointService);
+          return result(
+            Outcome::NeedsConfirm,
+            format!("{} needs to be replaced and the runner service currently runs {}.", ctx.target.display(), exe.as_deref().unwrap_or("another copy")),
+            needs,
+            warnings,
+            None,
+          );
+        }
         return result(Outcome::NeedsConfirm, format!("{} needs to be replaced.", ctx.target.display()), needs, warnings, None);
       }
       Decision::Unchanged | Decision::Keep { .. } => None,
@@ -565,7 +588,7 @@ mod unix {
       }
       Some(content) => {
         let exe = service::service_exe(ctx.svc.platform, &content);
-        if exe.as_deref().map(Path::new) == Some(ctx.target.as_path()) {
+        if same_exe(ctx, exe.as_deref()) {
           if changed.is_some() {
             restart_if_running(ctx, host, &mut warnings);
           }

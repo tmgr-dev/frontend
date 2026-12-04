@@ -70,6 +70,7 @@ stdenv.mkDerivation {
     runHook preInstall
     mkdir -p $out
     cp -r usr/bin usr/share $out/
+    rm -f $out/bin/tmgr-cli
     runHook postInstall
   '';
 
