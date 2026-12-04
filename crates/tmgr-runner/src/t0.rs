@@ -27,6 +27,15 @@ pub struct Detector {
     tty_waiting: Option<bool>,
     cpu_samples: Vec<(u64, u64)>,
     exited: bool,
+    shell: Option<ShellPhase>,
+}
+
+const SHELL_START_MS: u64 = 500;
+
+struct ShellPhase {
+    created: u64,
+    prompt_seen: bool,
+    fg_is_shell: Option<bool>,
 }
 
 impl Detector {
@@ -47,7 +56,30 @@ impl Detector {
             tty_waiting: None,
             cpu_samples: Vec::new(),
             exited: false,
+            shell: None,
         }
+    }
+
+    pub fn set_shell(&mut self, now: u64) {
+        self.shell = Some(ShellPhase {
+            created: now,
+            prompt_seen: false,
+            fg_is_shell: None,
+        });
+    }
+
+    pub fn on_shell_prompt(&mut self, now: u64) -> Option<State> {
+        if let Some(sh) = &mut self.shell {
+            sh.prompt_seen = true;
+        }
+        self.tick(now)
+    }
+
+    pub fn on_shell_fg(&mut self, now: u64, fg_is_shell: bool) -> Option<State> {
+        if let Some(sh) = &mut self.shell {
+            sh.fg_is_shell = Some(fg_is_shell);
+        }
+        self.tick(now)
     }
 
     pub fn state(&self) -> &State {
@@ -159,6 +191,16 @@ impl Detector {
         if let Some(d) = &self.blocked {
             return (StateKind::Blocked, Some(d.clone()));
         }
+        if let Some(sh) = &self.shell {
+            if !sh.prompt_seen && now.saturating_sub(sh.created) < SHELL_START_MS {
+                return (StateKind::Starting, None);
+            }
+            return if sh.fg_is_shell == Some(false) {
+                (StateKind::Working, None)
+            } else {
+                (StateKind::Waiting, None)
+            };
+        }
         if self.bell {
             return (StateKind::Waiting, Some("bell".to_string()));
         }
@@ -227,6 +269,28 @@ mod tests {
         assert_eq!(d.tick(99999), None);
         assert_eq!(d.on_output(100000), None);
         assert_eq!(kinds(&d), StateKind::Exited);
+    }
+
+    #[test]
+    fn a_shell_starts_then_follows_the_foreground_group() {
+        let mut d = Detector::new(5000, 0);
+        d.set_shell(0);
+        assert_eq!(d.tick(100), None);
+        assert_eq!(d.tick(600).unwrap().kind, StateKind::Waiting);
+        assert_eq!(d.on_shell_fg(700, false).unwrap().kind, StateKind::Working);
+        assert_eq!(d.on_output(800), None);
+        assert_eq!(d.on_shell_fg(900, true).unwrap().kind, StateKind::Waiting);
+        assert_eq!(
+            d.on_exit(1000, Some(0), None).unwrap().kind,
+            StateKind::Exited
+        );
+    }
+
+    #[test]
+    fn a_shell_prompt_ends_starting_early() {
+        let mut d = Detector::new(5000, 0);
+        d.set_shell(0);
+        assert_eq!(d.on_shell_prompt(50).unwrap().kind, StateKind::Waiting);
     }
 
     #[test]

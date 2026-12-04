@@ -12,6 +12,7 @@ use crate::login;
 use crate::objectmodes;
 use crate::objects_exempt;
 use crate::orchestrator;
+use crate::osc::{self, OscEvent};
 use crate::permit::{self, spool, Eval};
 use crate::permit_hook;
 use crate::profile::{self, Matcher, MidTurnSubmit, Profile, ProfileSet};
@@ -50,9 +51,9 @@ use tmgr_ipc::api::{
     EventMsg, ExePin, ExemptFolder, ForkParams, LoginCheck, LoginCheckParams, LookupParams,
     ObjectsAllowParams, ObjectsDenied, OrchestratorCreateReq, Origin, OriginRevokeParams,
     OriginRevoked, PathParams, PermissionAnswer, PermissionCard, PermissionChoice, RestoredRun,
-    ResumeParams, RunCreateReq, RunStatus, SessionInfo, SessionText, Snapshot, State, StateKind,
-    StatusInfo, TaskRef, TeamLink, TeamRole, TextParams, TrustRemoved, CLIENT_CLI, CLIENT_DESKTOP,
-    CLIENT_WORKER,
+    ResumeParams, RunCreateReq, RunStatus, SessionInfo, SessionKind, SessionText, Snapshot, State,
+    StateKind, StatusInfo, TaskRef, TeamLink, TeamRole, TextParams, TrustRemoved, CLIENT_CLI,
+    CLIENT_DESKTOP, CLIENT_WORKER,
 };
 use tmgr_ipc::dirs::{self, ensure_private_dir, ensure_private_leaf};
 use tmgr_ipc::endpoint::{self, Endpoint};
@@ -79,11 +80,14 @@ mod permitrelay;
 mod pollrelay;
 mod remote_policy;
 mod sessionctrlrelay;
+mod shell;
 mod spawnauth;
 mod spawnkeys;
 mod switch;
 mod switchrelay;
 mod unrestricted;
+
+use self::shell::{apply_osc, origin_param, program_record, shell_state, Aux};
 
 pub(crate) fn argv_model(argv: &[String]) -> Option<&str> {
     let mut iter = argv.iter().skip(1);
@@ -119,6 +123,8 @@ const MAX_REPLIES_PER_SEC: u32 = 32;
 const MAX_PENDING: usize = 16;
 const REJECT_LOG_EVERY: Duration = Duration::from_secs(10);
 const PUSH_INTERVAL: Duration = Duration::from_millis(33);
+const SHELL_START_COMMAND_WAIT: Duration = Duration::from_millis(500);
+const AUX_PUSH_INTERVAL: Duration = Duration::from_millis(250);
 const MID_FRAME_POLL: Duration = Duration::from_millis(8);
 const SYNC_MAX_HOLD: Duration = Duration::from_millis(100);
 const HIDE_CURSOR_MAX_HOLD: Duration = Duration::from_millis(50);
@@ -425,7 +431,7 @@ fn write_timeout() -> Duration {
 
 type OriginArg<'a> = (&'a Origin, Option<&'a str>);
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 struct Meta {
     id: String,
     name: String,
@@ -497,6 +503,10 @@ struct Meta {
     name_user: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     unrestricted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<SessionKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shell_nonce: Option<String>,
 }
 
 fn name_flags(explicit: bool, kept: Option<(bool, bool)>) -> (bool, bool) {
@@ -668,6 +678,20 @@ struct Inner {
     hidden_since: Option<Instant>,
     dialog_state: crate::dialog::DialogOccurrenceState,
     dialog_input_pending: bool,
+    prog: osc::ProgramStatus,
+    shell: Option<ShellRt>,
+}
+
+struct ShellRt {
+    tracker: osc::ShellTracker,
+    start_cmd: Option<String>,
+    created: Instant,
+}
+
+#[derive(Default)]
+struct OscFx {
+    finished: Vec<osc::FinishedCmd>,
+    start_cmd: Option<String>,
 }
 
 #[derive(Default)]
@@ -842,6 +866,7 @@ struct Session {
     foreign_gen: AtomicU64,
     working_seen: AtomicU64,
     effort_busy: AtomicBool,
+    history: crate::shell_history::ShellHistory,
 }
 
 fn write_meta(dir: &Path, meta: &Meta) {
@@ -929,9 +954,11 @@ impl Session {
         let i = lock(&self.inner);
         let m = &i.meta;
         SessionInfo {
-            kind: None,
-            program_status: None,
-            shell: None,
+            kind: m.kind,
+            program_status: Some(i.prog.records())
+                .filter(|r| !r.is_empty())
+                .map(|r| r.iter().map(program_record).collect()),
+            shell: i.shell.as_ref().map(|sh| shell_state(sh, &i.screen)),
             manager: m.manager,
             team: m.team.clone(),
             agent_session_id: m.agent_session_id.clone(),
@@ -999,6 +1026,9 @@ impl Session {
 
     fn holds_cwd(&self, id: (u64, u64), path: &Path) -> Option<bool> {
         let i = lock(&self.inner);
+        if i.meta.kind == Some(SessionKind::Shell) {
+            return None;
+        }
         let same = match i.meta.cwd_id {
             Some(h) => h == id,
             None => Path::new(&i.meta.cwd) == path,
@@ -1017,7 +1047,14 @@ impl Session {
     }
 
     fn identity_unknown(&self) -> bool {
-        !self.is_exited() && lock(&self.inner).meta.cwd_id.is_none()
+        !self.is_exited() && {
+            let i = lock(&self.inner);
+            i.meta.cwd_id.is_none() && i.meta.kind != Some(SessionKind::Shell)
+        }
+    }
+
+    fn is_shell(&self) -> bool {
+        lock(&self.inner).meta.kind == Some(SessionKind::Shell)
     }
 
     fn adopt_cwd_id(&self, hello: &ShimHello) {
@@ -1191,8 +1228,13 @@ impl Session {
 
     fn feed(&self, bytes: &[u8], live: bool) {
         let mut replies = Vec::new();
+        let mut fx = OscFx::default();
         self.change(|i, now, out| {
-            let r = i.screen.feed(bytes);
+            let mut r = i.screen.feed(bytes);
+            let events = std::mem::take(&mut r.osc);
+            if !events.is_empty() {
+                apply_osc(i, events, (now, live), &mut fx, out);
+            }
             if !r.sync_active {
                 i.sync_since = None;
             } else if r.sync_opened {
@@ -1238,6 +1280,25 @@ impl Session {
             }
         });
         self.version.fetch_add(1, Ordering::SeqCst);
+        for f in fx.finished {
+            let entry = crate::shell_history::Entry {
+                command: f.command,
+                cwd: f.cwd,
+                exit: f.exit,
+                started_ms: f.started_ms,
+                duration_ms: f.duration_ms,
+                session: self.id.clone(),
+            };
+            if let Err(e) = self.history.append(entry) {
+                log(&format!(
+                    "session {}: shell history not saved: {e}",
+                    self.id
+                ));
+            }
+        }
+        if let Some(cmd) = fx.start_cmd {
+            self.type_start_command(&cmd);
+        }
         if live {
             self.watch_limit(None);
         }
@@ -1245,6 +1306,22 @@ impl Session {
             if self.reply_allowed() {
                 let _ = self.shim_input(&reply);
             }
+        }
+    }
+
+    fn type_start_command(&self, cmd: &str) {
+        let mut bytes = cmd.as_bytes().to_vec();
+        bytes.push(b'\r');
+        self.shim_input(&bytes);
+    }
+
+    fn start_command_due(&self) -> Option<String> {
+        let mut i = lock(&self.inner);
+        let sh = i.shell.as_mut()?;
+        if sh.created.elapsed() >= SHELL_START_COMMAND_WAIT {
+            sh.start_cmd.take()
+        } else {
+            None
         }
     }
 
@@ -2110,6 +2187,9 @@ impl Session {
 
     fn tick(self: &Arc<Self>) {
         self.change(|i, now, out| out.extend(i.det.tick(now)));
+        if let Some(cmd) = self.start_command_due() {
+            self.type_start_command(&cmd);
+        }
         if !self.is_exited() {
             self.watch_limit(None);
         }
@@ -2275,7 +2355,12 @@ impl Session {
                 Frame::Json(v) => match serde_json::from_value::<FromShim>(v) {
                     Ok(FromShim::Stat(s)) => {
                         *lock(&self.fg) = s.fg_pgid.map(|p| (p, Instant::now()));
-                        self.on_stat(s.fg_cpu_ns, s.fg_waiting_tty)
+                        self.on_stat(s.fg_cpu_ns, s.fg_waiting_tty);
+                        if let Some(pg) = s.fg_pgid.filter(|_| self.is_shell()) {
+                            let child = lock(&self.inner).meta.child_pid;
+                            let is_shell = u32::try_from(pg).is_ok_and(|p| p == child);
+                            self.change(|i, now, out| out.extend(i.det.on_shell_fg(now, is_shell)));
+                        }
                     }
                     Ok(FromShim::Exited(e)) => self.on_exit_report(&e),
                     Ok(FromShim::SignalAck { id, delivered, .. }) => {
@@ -2573,6 +2658,7 @@ struct Conn {
     pending_rx: Mutex<Option<Receiver<Value>>>,
     chat_rx: Mutex<Option<chat::ChatSub>>,
     chat_subscribed: AtomicBool,
+    shell_origins: Mutex<HashMap<String, Origin>>,
 }
 
 impl Conn {
@@ -3419,7 +3505,13 @@ impl Runner {
                 Ok(to_json(&LoginCheck { problem }))
             }
             method::SESSIONS_LIST => {
-                let mut list: Vec<SessionInfo> = self.all().iter().map(|s| s.info()).collect();
+                let origin = origin_param(p)?;
+                let mut list: Vec<SessionInfo> = self
+                    .all()
+                    .iter()
+                    .filter(|s| !s.is_shell() || self.shell_allowed(conn, s, origin.as_ref()))
+                    .map(|s| s.info())
+                    .collect();
                 {
                     let clock = lock(&self.clock);
                     for i in &mut list {
@@ -3664,11 +3756,21 @@ impl Runner {
             }
             method::SESSIONS_KILL => {
                 let sid = session_id_param(p)?;
+                if let Some(s) = self.session(&sid) {
+                    self.guard_shell(conn, &s, p)?;
+                    if s.is_shell() && s.is_exited() {
+                        return Err(api(ErrorCode::NotRunning, "session is not running"));
+                    }
+                }
                 if let Some(s) = self.session(&sid).filter(|s| s.is_exited()) {
                     return self.kill_leftovers(conn, &s, p);
                 }
                 let s = self.live(&sid)?;
-                let name = p.get("signal").and_then(Value::as_str).unwrap_or("");
+                let default_signal = if s.is_shell() { "hup" } else { "" };
+                let name = p
+                    .get("signal")
+                    .and_then(Value::as_str)
+                    .unwrap_or(default_signal);
                 let sig = signal_number(name).ok_or_else(|| {
                     api(
                         ErrorCode::InvalidParams,
@@ -3727,6 +3829,12 @@ impl Runner {
             }
             method::SESSIONS_SEND => {
                 let s = self.live(&session_id_param(p)?)?;
+                if s.is_shell() {
+                    return Err(api(
+                        ErrorCode::Forbidden,
+                        "input to a shell goes through the attach stream",
+                    ));
+                }
                 let text = p
                     .get("text")
                     .and_then(Value::as_str)
@@ -3802,6 +3910,7 @@ impl Runner {
                 let s = self
                     .session(&q.id)
                     .ok_or_else(|| api(ErrorCode::NotFound, "no such session"))?;
+                self.guard_shell(conn, &s, p)?;
                 Ok(to_json(&s.text(q.lines)))
             }
             method::CHECKPOINTS_ENABLE
@@ -3833,6 +3942,9 @@ impl Runner {
             }
             method::SESSIONS_REMOVE => {
                 let id = session_id_param(p)?;
+                if let Some(s) = self.session(&id) {
+                    self.guard_shell(conn, &s, p)?;
+                }
                 self.remove(&id)?;
                 restore::forget(&self.intents(), &id);
                 Ok(Value::Null)
@@ -3842,11 +3954,18 @@ impl Runner {
                 if !valid_session_id(&q.id) {
                     return Err(api(ErrorCode::InvalidParams, "invalid session id"));
                 }
+                if let Some(s) = self.session(&q.id) {
+                    self.guard_shell(conn, &s, p)?;
+                }
                 self.rename(&q.id, &q.name)?;
                 Ok(Value::Null)
             }
             method::LAYOUT_GET => Ok(self.layout_get()),
             method::LAYOUT_SET => self.layout_set(p).map(|_| Value::Null),
+            method::SHELL_CREATE => self.shell_create(conn, p).map(|i| to_json(&i)),
+            method::SHELL_HISTORY => self.shell_history_call(conn, p),
+            method::SHELL_HISTORY_CLEAR => self.shell_history_clear_call(conn),
+            method::SHELL_REVOKE => self.shell_revoke_call(conn, p),
             method::ATTACH_OPEN => self.attach_open(conn, p),
             method::ATTACH_SET => self.attach_set(conn, p),
             m @ (method::HANDOFF_PREPARE | method::HANDOFF_FINISH) => {
@@ -4109,19 +4228,7 @@ impl Runner {
         want: LinkWants,
     ) -> Result<(), ApiErr> {
         let denied = |m: &str| api(ErrorCode::Forbidden, m);
-        if self
-            .revoked()?
-            .get(&origin.link)
-            .is_some_and(|g| origin.generation <= *g)
-        {
-            return Err(denied("link revoked"));
-        }
-        let trust = trust::read(&origin.link)
-            .map_err(|e| denied(&e))?
-            .ok_or_else(|| denied("unknown or revoked link"))?;
-        if trust.generation != origin.generation {
-            return Err(denied("link changed; re-request"));
-        }
+        let trust = self.link_trust(origin)?;
         let scope = &trust.scope;
         check_link_privileges(scope, want)?;
         let profile = req.profile.as_deref().unwrap_or("");
@@ -5428,7 +5535,8 @@ impl Runner {
             let replaced = restore_from
                 .and_then(|old| sessions.get(old))
                 .is_some_and(|s| s.is_exited());
-            if sessions.len() - usize::from(replaced) >= self.cfg.max_sessions {
+            let agents = sessions.values().filter(|s| !s.is_shell()).count();
+            if agents - usize::from(replaced) >= self.cfg.max_sessions {
                 return Err(api(ErrorCode::Limit, "too many sessions"));
             }
             if bundle.is_some() && sessions.values().any(|s| s.identity_unknown()) {
@@ -5540,6 +5648,79 @@ impl Runner {
             }
         }
         result
+    }
+
+    fn start_shim(
+        &self,
+        id: &str,
+        sdir: &Path,
+        dir: &bundle::Dir,
+        adopt_secret: &str,
+        before_spawn: impl FnOnce() -> Result<(), ApiErr>,
+    ) -> Result<(UnixStream, ShimHello, u32), ApiErr> {
+        let internal = |e: io::Error| api(ErrorCode::Internal, e.to_string());
+        let log_file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(sdir.join("shim.log"))
+            .map_err(internal)?;
+        let handover = unsafe { libc::fcntl(dir.raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+        if handover < 0 {
+            return Err(internal(io::Error::last_os_error()));
+        }
+        let handover = unsafe { File::from_raw_fd(handover) };
+        let src = handover.as_raw_fd();
+        let mut shim_cmd = Command::new(&self.cfg.self_exe);
+        shim_cmd
+            .env_clear()
+            .envs(daemon_env())
+            .arg("__shim")
+            .arg(&self.cfg.dir)
+            .arg(id)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log_file);
+        let fd_limit = crate::wire::inherited_fd_limit();
+        unsafe {
+            shim_cmd.pre_exec(move || {
+                if libc::dup2(src, SHIM_CWD_FD) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                crate::wire::cloexec_from(SHIM_CWD_FD + 1, fd_limit);
+                Ok(())
+            })
+        };
+        before_spawn()?;
+        let spawned = shim_cmd.spawn();
+        drop(handover);
+        let mut child = spawned.map_err(internal)?;
+        let shim_pid = child.id();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let adopted = loop {
+            match adopt_shim(&self.cfg.dir, id, adopt_secret, Some(shim_pid)) {
+                Ok(r) => break Ok(r),
+                Err(e) => {
+                    if let Ok(Some(st)) = child.try_wait() {
+                        let tail = shim_log_tail(&sdir.join("shim.log"));
+                        break Err(api(
+                            ErrorCode::Internal,
+                            format!("shim exited early ({st}){tail}"),
+                        ));
+                    }
+                    if Instant::now() >= deadline {
+                        unsafe { libc::kill(shim_pid as i32, libc::SIGKILL) };
+                        let _ = child.wait();
+                        break Err(api(ErrorCode::Internal, format!("shim did not start: {e}")));
+                    }
+                    thread::sleep(Duration::from_millis(30));
+                }
+            }
+        };
+        thread::spawn(move || {
+            let _ = child.wait();
+        });
+        adopted.map(|(stream, hello)| (stream, hello, shim_pid))
     }
 
     fn spawn_session(
@@ -5801,81 +5982,22 @@ impl Runner {
         for o in extra.objects.iter().filter(|o| o.borrows) {
             o.reverify().map_err(|e| api(ErrorCode::Sandbox, e))?;
         }
-        let log_file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(sdir.join("shim.log"))
-            .map_err(internal)?;
-        let handover = unsafe { libc::fcntl(dir.raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
-        if handover < 0 {
-            return Err(internal(io::Error::last_os_error()));
-        }
-        let handover = unsafe { File::from_raw_fd(handover) };
-        let src = handover.as_raw_fd();
-        let mut shim_cmd = Command::new(&self.cfg.self_exe);
-        shim_cmd
-            .env_clear()
-            .envs(daemon_env())
-            .arg("__shim")
-            .arg(&self.cfg.dir)
-            .arg(id)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(log_file);
-        let fd_limit = crate::wire::inherited_fd_limit();
-        unsafe {
-            shim_cmd.pre_exec(move || {
-                if libc::dup2(src, SHIM_CWD_FD) < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                crate::wire::cloexec_from(SHIM_CWD_FD + 1, fd_limit);
-                Ok(())
-            })
-        };
-        if extra.checkpoints {
-            let store = crate::checkpoint::Store {
-                session: id.to_string(),
-                sdir: sdir.to_path_buf(),
-                cwd: cwd.to_path_buf(),
-                keep: crate::checkpoint::DEFAULT_KEEP,
-            };
-            store.snapshot().map_err(|e| match e {
-                crate::checkpoint::CpError::NotGit(m) | crate::checkpoint::CpError::Refused(m) => {
-                    api(ErrorCode::InvalidParams, m)
-                }
-                crate::checkpoint::CpError::Failed(m) => api(ErrorCode::Internal, m),
-            })?;
-        }
-        let spawned = shim_cmd.spawn();
-        drop(handover);
-        let mut child = spawned.map_err(internal)?;
-        let shim_pid = child.id();
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let adopted = loop {
-            match adopt_shim(&self.cfg.dir, id, &adopt_secret, Some(shim_pid)) {
-                Ok(r) => break Ok(r),
-                Err(e) => {
-                    if let Ok(Some(st)) = child.try_wait() {
-                        let tail = shim_log_tail(&sdir.join("shim.log"));
-                        break Err(api(
-                            ErrorCode::Internal,
-                            format!("shim exited early ({st}){tail}"),
-                        ));
-                    }
-                    if Instant::now() >= deadline {
-                        unsafe { libc::kill(shim_pid as i32, libc::SIGKILL) };
-                        let _ = child.wait();
-                        break Err(api(ErrorCode::Internal, format!("shim did not start: {e}")));
-                    }
-                    thread::sleep(Duration::from_millis(30));
-                }
+        let (stream, hello, shim_pid) = self.start_shim(id, sdir, dir, &adopt_secret, || {
+            if extra.checkpoints {
+                let store = crate::checkpoint::Store {
+                    session: id.to_string(),
+                    sdir: sdir.to_path_buf(),
+                    cwd: cwd.to_path_buf(),
+                    keep: crate::checkpoint::DEFAULT_KEEP,
+                };
+                store.snapshot().map_err(|e| match e {
+                    crate::checkpoint::CpError::NotGit(m)
+                    | crate::checkpoint::CpError::Refused(m) => api(ErrorCode::InvalidParams, m),
+                    crate::checkpoint::CpError::Failed(m) => api(ErrorCode::Internal, m),
+                })?;
             }
-        };
-        thread::spawn(move || {
-            let _ = child.wait();
-        });
-        let (stream, hello) = adopted?;
+            Ok(())
+        })?;
         let (name_auto, name_user) = name_flags(req.name.is_some(), extra.name_kept);
         let meta = Meta {
             id: id.to_string(),
@@ -5928,6 +6050,8 @@ impl Runner {
             name_auto,
             name_user,
             unrestricted: extra.unrestricted,
+            kind: None,
+            shell_nonce: None,
         };
         write_meta(sdir, &meta);
         let session = self.new_session(meta, matcher, sdir);
@@ -5964,8 +6088,19 @@ impl Runner {
 
     fn new_session(&self, mut meta: Meta, matcher: Option<Matcher>, sdir: &Path) -> Arc<Session> {
         (meta.cols, meta.rows) = clamp_size(meta.cols, meta.rows);
-        let screen = ScreenModel::new(meta.rows, meta.cols, SCROLLBACK);
-        let home = if meta.no_sandbox {
+        let mut screen = ScreenModel::new(meta.rows, meta.cols, SCROLLBACK);
+        let mut det = Detector::new(self.cfg.quiet_ms, now_ms());
+        let shell = (meta.kind == Some(SessionKind::Shell)).then(|| {
+            screen.set_shell_nonce(meta.shell_nonce.clone());
+            screen.set_osc_status_reply(true);
+            det.set_shell(now_ms());
+            ShellRt {
+                tracker: osc::ShellTracker::new(Some(meta.cwd.clone())),
+                start_cmd: None,
+                created: Instant::now(),
+            }
+        });
+        let home = if meta.no_sandbox || meta.kind == Some(SessionKind::Shell) {
             std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .unwrap_or_default()
@@ -5980,7 +6115,7 @@ impl Runner {
             inner: Mutex::new(Inner {
                 meta,
                 screen,
-                det: Detector::new(self.cfg.quiet_ms, now_ms()),
+                det,
                 matcher,
                 fixed: None,
                 size_owner: None,
@@ -5991,6 +6126,8 @@ impl Runner {
                 hidden_since: None,
                 dialog_state: crate::dialog::DialogOccurrenceState::default(),
                 dialog_input_pending: false,
+                prog: osc::ProgramStatus::default(),
+                shell,
             }),
             version: AtomicU64::new(0),
             shim: Mutex::new(None),
@@ -6023,6 +6160,7 @@ impl Runner {
             foreign_gen: AtomicU64::new(0),
             working_seen: AtomicU64::new(0),
             effort_busy: AtomicBool::new(false),
+            history: crate::shell_history::ShellHistory::new(&self.cfg.dir),
         });
         session.cp_refresh();
         session
@@ -6174,11 +6312,13 @@ impl Runner {
                         if done { "terminated" } else { "pending" }
                     ));
                 }
-                let s = session.clone();
-                thread::spawn(move || {
-                    thread::sleep(Duration::from_millis(150));
-                    s.nudge();
-                });
+                if !session.is_shell() {
+                    let s = session.clone();
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(150));
+                        s.nudge();
+                    });
+                }
                 log(&format!("session {id} adopted"));
             }
             Err(e) => {
@@ -6193,7 +6333,7 @@ impl Runner {
         }
         let exited = session.is_exited();
         lock(&self.sessions).insert(id.to_string(), session.clone());
-        if !exited {
+        if !exited && !session.is_shell() {
             match artifactsock::BoundArtifactSocket::bind(&self.cfg.dir, id, true) {
                 Ok(bound) => {
                     let art_sock = bound.start(
@@ -6255,6 +6395,20 @@ impl Runner {
 
     fn attach_set(&self, conn: &Arc<Conn>, p: &Value) -> Result<Value, ApiErr> {
         let ids = self.watch_list(p)?;
+        let origin = origin_param(p)?;
+        let mut shell_origins = HashMap::new();
+        for id in &ids {
+            let Some(s) = self.session(id).filter(|s| s.is_shell()) else {
+                continue;
+            };
+            if !self.shell_allowed(conn, &s, origin.as_ref()) {
+                return Err(api(ErrorCode::Forbidden, "this client may not use shells"));
+            }
+            if let Some(o) = &origin {
+                shell_origins.insert(id.clone(), o.clone());
+            }
+        }
+        *lock(&conn.shell_origins) = shell_origins;
         if let Some(sizes) = p.get("sizes").and_then(Value::as_object) {
             for (id, v) in sizes {
                 if let (true, Ok((cols, rows))) = (
@@ -6290,6 +6444,7 @@ impl Runner {
             at: Instant,
         }
         let mut sent: HashMap<String, Sent> = HashMap::new();
+        let mut aux: HashMap<String, Aux> = HashMap::new();
         let mut wait = PUSH_INTERVAL;
         let fail = |conn: &Conn| {
             let _ = lock(&conn.w).shutdown(std::net::Shutdown::Both);
@@ -6316,6 +6471,13 @@ impl Runner {
             }
             let watched = lock(&conn.watched).clone();
             sent.retain(|id, _| watched.contains(id));
+            aux.retain(|id, _| watched.contains(id));
+            for id in &watched {
+                let Some(s) = self.session(id) else { continue };
+                if self.aux_push(conn, &s, &mut aux).is_err() {
+                    return fail(conn);
+                }
+            }
             let mut deferred = false;
             for id in watched {
                 let Some(s) = self.session(&id) else { continue };
@@ -6395,8 +6557,15 @@ impl Runner {
         })
     }
 
-    fn client_input(&self, conn: &Conn, id: &str, data: &[u8]) {
-        let Some(s) = self.session(id) else { return };
+    fn client_input(&self, conn: &Conn, id: &str, data: &[u8]) -> bool {
+        let Some(s) = self.session(id) else {
+            return true;
+        };
+        if s.is_shell()
+            && !(lock(&conn.watched).iter().any(|w| w == id) && self.shell_allowed(conn, &s, None))
+        {
+            return false;
+        }
         let owner_matches = lock(&s.inner).size_owner == Some(conn.id);
         if !owner_matches {
             let size = lock(&conn.sizes).get(id).copied();
@@ -6407,6 +6576,7 @@ impl Runner {
         s.note_input_from(&conn.client);
         s.wait_input_room(data.len());
         let _ = s.input(data);
+        true
     }
 
     fn client_resize(&self, conn: &Conn, id: &str, cols: u16, rows: u16) {
@@ -6464,6 +6634,7 @@ impl Runner {
             pending_rx: Mutex::new(None),
             chat_rx: Mutex::new(None),
             chat_subscribed: AtomicBool::new(false),
+            shell_origins: Mutex::new(HashMap::new()),
         });
         let closed = |reason: &str| {
             let _ = conn.write(&ServerMsg::Closed {
@@ -6477,7 +6648,10 @@ impl Runner {
                         closed("input frame too large");
                         break;
                     }
-                    self.client_input(&conn, &b.session, &b.data);
+                    if !self.client_input(&conn, &b.session, &b.data) {
+                        closed("forbidden");
+                        break;
+                    }
                     if conn.client == CLIENT_CLI {
                         self.with_clock(|c| c.input(conn.id, now_ms(), &b.session));
                     }
@@ -10657,6 +10831,7 @@ mod tests {
             pending_rx: Mutex::new(None),
             chat_rx: Mutex::new(None),
             chat_subscribed: AtomicBool::new(false),
+            shell_origins: Mutex::new(HashMap::new()),
         });
         let (ev_tx, ev_rx) = mpsc::channel();
         let rt_p = rt.clone();
@@ -10713,5 +10888,396 @@ mod tests {
         let rendered = screens[0].to_string();
         assert!(rendered.contains("complete-frame"), "{rendered}");
         assert!(!rendered.contains("half-drawn"), "{rendered}");
+    }
+
+    fn shell_runner(t: &Path, max_sessions: usize) -> Arc<Runner> {
+        let cfg = RunnerConfig {
+            dir: t.join("run"),
+            homes: t.join("homes"),
+            self_exe: PathBuf::from("tmgr"),
+            quiet_ms: 1000,
+            version: "test".into(),
+            max_sessions,
+            relay: None,
+            pin_check: None,
+        };
+        let chat_store = Arc::new(chat::Chat::open(&cfg.dir));
+        let artifact_store = Arc::new(chat::artifacts::ArtifactStore::open(&cfg.dir).unwrap());
+        Arc::new(Runner {
+            chat: chat_store.clone(),
+            artifacts: artifact_store,
+            rename_lock: Mutex::new(()),
+            switch_lock: Mutex::new(HashSet::new()),
+            switch_relay: Mutex::new(()),
+            cfg,
+            secret: String::new(),
+            started: Instant::now(),
+            sessions: Mutex::new(HashMap::new()),
+            hub: Arc::new(Hub::default()),
+            create_lock: Mutex::new(()),
+            key_lock: Mutex::new(()),
+            external_lock: Mutex::new(()),
+            layout_lock: Mutex::new(()),
+            stop: AtomicBool::new(false),
+            conns: Arc::new(AtomicUsize::new(0)),
+            pending: Arc::new(AtomicUsize::new(0)),
+            rejects: Mutex::new(Rejects::default()),
+            client_config_dirs: Mutex::new(Vec::new()),
+            config_dir_warned: AtomicBool::new(false),
+            next_conn: AtomicU64::new(1),
+            autopilot: autopilot::Host::default(),
+            clock: Mutex::new(humantime::Clock::new(0)),
+            mgr: Arc::new(crate::manager::State::new(Box::new(chat_store))),
+            spawn_gate: spawnauth::SpawnGate::default(),
+            permit_relay: permitrelay::PermitRelay::default(),
+            poll_relay: pollrelay::PollRelay::default(),
+            capture_fast_until: Mutex::new(None),
+            dialog_seen: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn add_session(
+        rt: &Arc<Runner>,
+        t: &Path,
+        id: &str,
+        shell: bool,
+        origin: Option<&str>,
+    ) -> (Arc<Session>, mpsc::Receiver<Frame>) {
+        let mut meta: Meta = serde_json::from_value(serde_json::json!({
+            "id": id, "name": id, "argv": ["sh"], "cwd": t, "profile": null,
+            "created_ms": 0, "cols": 80, "rows": 24, "shim_pid": 1, "child_pid": 2,
+        }))
+        .unwrap();
+        if shell {
+            meta.kind = Some(SessionKind::Shell);
+            meta.shell_nonce = Some("n0nce".into());
+        }
+        meta.origin = origin.map(|l| Origin {
+            link: l.into(),
+            generation: 1,
+        });
+        let sdir = t.join(id);
+        fs::create_dir_all(&sdir).unwrap();
+        let s = rt.new_session(meta, None, &sdir);
+        let (tx, rx) = mpsc::sync_channel::<Frame>(SHIM_QUEUE);
+        *lock(&s.shim) = Some(ShimLink {
+            tx,
+            queued_bytes: Arc::new(AtomicUsize::new(0)),
+            queued_frames: Arc::new(AtomicUsize::new(0)),
+            credit: None,
+        });
+        lock(&rt.sessions).insert(id.to_string(), s.clone());
+        (s, rx)
+    }
+
+    fn test_conn(client: &str, watched: &[&str]) -> Arc<Conn> {
+        let (_c, server_sock) = UnixStream::pair().unwrap();
+        Arc::new(Conn {
+            id: 1,
+            client: client.into(),
+            peer_pid: None,
+            w: Mutex::new(server_sock),
+            watched: Mutex::new(watched.iter().map(|w| w.to_string()).collect()),
+            scroll: Mutex::new(HashMap::new()),
+            sizes: Mutex::new(HashMap::new()),
+            closed: AtomicBool::new(false),
+            attached: AtomicBool::new(false),
+            pending_rx: Mutex::new(None),
+            chat_rx: Mutex::new(None),
+            chat_subscribed: AtomicBool::new(false),
+            shell_origins: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn call(rt: &Arc<Runner>, conn: &Arc<Conn>, m: &str, p: Value) -> Result<Value, ApiErr> {
+        rt.dispatch(
+            conn,
+            &Request {
+                id: 1,
+                method: m.into(),
+                params: p,
+            },
+        )
+    }
+
+    fn code(r: Result<Value, ApiErr>) -> ErrorCode {
+        r.unwrap_err().code
+    }
+
+    #[test]
+    fn the_shell_client_gate_follows_the_contract() {
+        let o = |l: &str| Origin {
+            link: l.into(),
+            generation: 1,
+        };
+        let ok = |c, owner: Option<&Origin>, given: Option<&Origin>, trusted| {
+            shell::shell_client_ok(c, owner, given, |_| trusted)
+        };
+        assert!(ok("cli", None, None, false));
+        assert!(ok("desktop", None, None, false));
+        assert!(!ok("hook", None, None, true));
+        assert!(!ok("worker", Some(&o("a")), None, true));
+        assert!(!ok("worker", None, Some(&o("a")), true));
+        assert!(!ok("worker", Some(&o("a")), Some(&o("b")), true));
+        assert!(!ok("worker", Some(&o("a")), Some(&o("a")), false));
+        assert!(ok("worker", Some(&o("a")), Some(&o("a")), true));
+    }
+
+    #[test]
+    fn workers_and_hooks_do_not_see_shells_in_the_list() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 4);
+        add_session(&rt, t.path(), "s_agent22222", false, None);
+        add_session(&rt, t.path(), "s_shell22222", true, None);
+        let ids = |client: &str| {
+            let v = call(&rt, &test_conn(client, &[]), "sessions.list", Value::Null).unwrap();
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["id"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("cli").len(), 2);
+        assert_eq!(ids("desktop").len(), 2);
+        assert_eq!(ids("worker"), ["s_agent22222"]);
+        assert_eq!(ids("hook"), ["s_agent22222"]);
+        let v = call(&rt, &test_conn("cli", &[]), "sessions.list", Value::Null).unwrap();
+        let shell = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "s_shell22222")
+            .unwrap();
+        assert_eq!(shell["kind"], "shell");
+    }
+
+    #[test]
+    fn shell_methods_refuse_workers_and_hooks() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 4);
+        add_session(&rt, t.path(), "s_shell22222", true, Some("link"));
+        for client in ["worker", "hook"] {
+            let c = test_conn(client, &[]);
+            let sid = serde_json::json!({"id": "s_shell22222", "session": "s_shell22222"});
+            for m in [
+                "sessions.kill",
+                "sessions.remove",
+                "sessions.text",
+                "sessions.rename",
+                "sessions.send",
+            ] {
+                let mut p = sid.clone();
+                p["name"] = "x".into();
+                p["text"] = "x".into();
+                assert_eq!(
+                    code(call(&rt, &c, m, p)),
+                    ErrorCode::Forbidden,
+                    "{client} {m}"
+                );
+            }
+            let attach = serde_json::json!({"sessions": ["s_shell22222"]});
+            assert_eq!(
+                code(call(&rt, &c, "attach.open", attach)),
+                ErrorCode::Forbidden
+            );
+            assert_eq!(
+                code(call(
+                    &rt,
+                    &c,
+                    "shell.create",
+                    serde_json::json!({"cwd": t.path(), "cols": 80, "rows": 24})
+                )),
+                ErrorCode::Forbidden
+            );
+            assert_eq!(
+                code(call(&rt, &c, "shell.history", serde_json::json!({}))),
+                ErrorCode::Forbidden
+            );
+        }
+        let c = test_conn("desktop", &[]);
+        assert_eq!(
+            code(call(
+                &rt,
+                &c,
+                "shell.revoke",
+                serde_json::json!({"link": "link"})
+            )),
+            ErrorCode::Forbidden
+        );
+    }
+
+    #[test]
+    fn sessions_send_to_a_shell_is_forbidden_even_for_the_cli() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 4);
+        add_session(&rt, t.path(), "s_shell22222", true, None);
+        let c = test_conn("cli", &[]);
+        assert_eq!(
+            code(call(
+                &rt,
+                &c,
+                "sessions.send",
+                serde_json::json!({"id": "s_shell22222", "text": "ls"})
+            )),
+            ErrorCode::Forbidden
+        );
+    }
+
+    #[test]
+    fn shell_input_needs_a_watch_and_the_gate_but_agent_input_is_unchanged() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 4);
+        let (_s, _rx) = add_session(&rt, t.path(), "s_shell22222", true, Some("link"));
+        add_session(&rt, t.path(), "s_agent22222", false, None);
+        assert!(!rt.client_input(&test_conn("cli", &[]), "s_shell22222", b"x"));
+        assert!(rt.client_input(&test_conn("cli", &["s_shell22222"]), "s_shell22222", b"x"));
+        assert!(!rt.client_input(&test_conn("hook", &["s_shell22222"]), "s_shell22222", b"x"));
+        assert!(!rt.client_input(
+            &test_conn("worker", &["s_shell22222"]),
+            "s_shell22222",
+            b"x"
+        ));
+        assert!(rt.client_input(&test_conn("hook", &[]), "s_agent22222", b"x"));
+    }
+
+    #[test]
+    fn killing_a_shell_defaults_to_hup_and_an_agent_still_needs_a_signal() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 4);
+        let (_s, rx) = add_session(&rt, t.path(), "s_shell22222", true, None);
+        add_session(&rt, t.path(), "s_agent22222", false, None);
+        let c = test_conn("cli", &[]);
+        call(
+            &rt,
+            &c,
+            "sessions.kill",
+            serde_json::json!({"id": "s_shell22222"}),
+        )
+        .unwrap();
+        let Frame::Json(v) = rx.try_recv().unwrap() else {
+            panic!("not json")
+        };
+        match serde_json::from_value::<ToShim>(v).unwrap() {
+            ToShim::Signal { sig, .. } => assert_eq!(sig, libc::SIGHUP),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            code(call(
+                &rt,
+                &c,
+                "sessions.kill",
+                serde_json::json!({"id": "s_agent22222"})
+            )),
+            ErrorCode::InvalidParams
+        );
+    }
+
+    #[test]
+    fn shells_have_their_own_cap_and_do_not_use_the_agent_one() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 2);
+        for n in 0..limits::MAX_SHELLS {
+            add_session(
+                &rt,
+                t.path(),
+                &format!(
+                    "s_shell{}",
+                    char::from(b"abcdefghijklmnopqrstuvwxyz234567"[n])
+                        .to_string()
+                        .repeat(5)
+                ),
+                true,
+                None,
+            );
+        }
+        let work = tempfile::tempdir().unwrap();
+        let c = test_conn("cli", &[]);
+        let create = serde_json::json!({"cwd": work.path(), "cols": 80, "rows": 24});
+        assert_eq!(
+            code(call(&rt, &c, "shell.create", create)),
+            ErrorCode::Limit
+        );
+        let req = CreateReq {
+            argv: vec!["/bin/sh".into()],
+            cwd: work.path().display().to_string(),
+            name: None,
+            profile: None,
+            cols: 80,
+            rows: 24,
+            env_pass: Vec::new(),
+            task: None,
+        };
+        if let Err(e) = rt.create(req) {
+            assert_ne!(e.msg, "too many sessions");
+        }
+        lock(&rt.sessions).retain(|_, s| s.is_shell());
+        for n in 0..2 {
+            add_session(
+                &rt,
+                t.path(),
+                &format!(
+                    "s_agent{}",
+                    char::from(b"abcdefghijklmnopqrstuvwxyz234567"[n])
+                        .to_string()
+                        .repeat(5)
+                ),
+                false,
+                None,
+            );
+        }
+        let req = CreateReq {
+            argv: vec!["/bin/sh".into()],
+            cwd: work.path().display().to_string(),
+            name: None,
+            profile: None,
+            cols: 80,
+            rows: 24,
+            env_pass: Vec::new(),
+            task: None,
+        };
+        assert_eq!(rt.create(req).unwrap_err().msg, "too many sessions");
+    }
+
+    #[test]
+    fn shell_osc_marks_drive_history_state_and_program_status() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 4);
+        let (s, _rx) = add_session(&rt, t.path(), "s_shell22222", true, None);
+        s.feed(
+            b"\x1b]133;A;tmgr=n0nce;cwd=%2Ftmp\x07$ \x1b]133;B;tmgr=n0nce\x07",
+            true,
+        );
+        s.feed(
+            b"\x1b]133;C;tmgr=n0nce;cmdline_url=echo%20hi\x07hi\r\n",
+            true,
+        );
+        s.feed(b"\x1b]7501;state=working:app=npm\x07", true);
+        let info = s.info();
+        assert_eq!(
+            info.shell
+                .as_ref()
+                .unwrap()
+                .running
+                .as_ref()
+                .unwrap()
+                .command,
+            "echo hi"
+        );
+        assert_eq!(info.program_status.as_ref().unwrap().len(), 1);
+        s.feed(
+            b"\x1b]133;D;0;tmgr=n0nce\x07\x1b]133;A;tmgr=n0nce\x07",
+            true,
+        );
+        let info = s.info();
+        assert_eq!(
+            info.shell.as_ref().unwrap().last.as_ref().unwrap().exit,
+            Some(0)
+        );
+        assert!(info.program_status.is_none());
+        let hist = s.history.query(None, None, None, None, None);
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].command, "echo hi");
+        s.feed(b"\x1b]133;C;tmgr=forged;cmdline_url=rm\x07", true);
+        assert_eq!(s.history.query(None, None, None, None, None).len(), 1);
     }
 }

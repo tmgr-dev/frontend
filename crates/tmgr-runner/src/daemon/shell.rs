@@ -1,0 +1,561 @@
+use super::*;
+use crate::osc::Mark;
+use crate::shell_integration;
+use std::ffi::{CStr, OsString};
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::PermissionsExt;
+use tmgr_ipc::api::{
+    BlockKind, ProgramRecord, ProgramState, ProgramStatusPush, ShellCommand, ShellCreateParams,
+    ShellHistoryEntry, ShellHistoryParams, ShellRevokeParams, ShellState, ShellStatePush,
+};
+
+pub(super) struct Aux {
+    version: u64,
+    at: Instant,
+    records: Vec<ProgramRecord>,
+    shell: Option<ShellState>,
+}
+
+pub(super) fn program_record(r: &osc::Record) -> ProgramRecord {
+    ProgramRecord {
+        id: r.id.clone(),
+        state: match r.state {
+            osc::State::Idle => ProgramState::Idle,
+            osc::State::Working => ProgramState::Working,
+            osc::State::Done => ProgramState::Done,
+            osc::State::Blocked => ProgramState::Blocked,
+            osc::State::Error => ProgramState::Error,
+        },
+        kind: r.kind.map(|k| match k {
+            osc::Kind::Permission => BlockKind::Permission,
+            osc::Kind::Question => BlockKind::Question,
+            osc::Kind::Auth => BlockKind::Auth,
+        }),
+        progress: r.progress,
+        app: r.app.clone(),
+        title: r.title.clone(),
+        msg: r.msg.clone(),
+        updated_ms: r.updated_ms,
+    }
+}
+
+pub(super) fn shell_state(sh: &ShellRt, screen: &ScreenModel) -> ShellState {
+    let t = &sh.tracker;
+    ShellState {
+        integration: t.integration,
+        at_prompt: t.at_prompt,
+        cwd: t.cwd.clone(),
+        input_line: t
+            .input_anchor
+            .filter(|_| t.at_prompt)
+            .map(|a| osc::input_line(screen.vt_screen(), a))
+            .filter(|l| !l.is_empty()),
+        running: t.running.as_ref().map(|c| ShellCommand {
+            command: c.command.clone(),
+            cwd: c.cwd.clone().unwrap_or_default(),
+            exit: None,
+            started_ms: c.started_ms,
+            duration_ms: None,
+        }),
+        last: t.last.as_ref().map(|c| ShellCommand {
+            command: c.command.clone(),
+            cwd: c.cwd.clone().unwrap_or_default(),
+            exit: c.exit,
+            started_ms: c.started_ms,
+            duration_ms: Some(c.duration_ms),
+        }),
+    }
+}
+
+pub(super) fn apply_osc(
+    i: &mut Inner,
+    events: Vec<OscEvent>,
+    (now, live): (u64, bool),
+    fx: &mut OscFx,
+    out: &mut Vec<State>,
+) {
+    for ev in events {
+        let OscEvent::Mark(mark) = ev else {
+            if let OscEvent::Status(report) = ev {
+                i.prog.apply(report, now);
+            }
+            continue;
+        };
+        let prompt = matches!(mark, Mark::PromptStart { .. });
+        let input = matches!(mark, Mark::InputStart);
+        if prompt {
+            i.prog.on_prompt();
+        }
+        let Some(sh) = &mut i.shell else { continue };
+        let finished = sh.tracker.on_mark(mark, now);
+        if input {
+            sh.tracker
+                .set_input_anchor(Some(i.screen.vt_screen().cursor_position()));
+        }
+        if let Some(f) = finished.filter(|_| live) {
+            fx.finished.push(f);
+        }
+        if prompt {
+            out.extend(i.det.on_shell_prompt(now));
+            if live {
+                fx.start_cmd = fx.start_cmd.take().or_else(|| sh.start_cmd.take());
+            }
+        }
+    }
+}
+
+pub(super) fn shell_client_ok(
+    client: &str,
+    owner: Option<&Origin>,
+    given: Option<&Origin>,
+    trusted: impl FnOnce(&Origin) -> bool,
+) -> bool {
+    match client {
+        CLIENT_CLI | CLIENT_DESKTOP => true,
+        CLIENT_WORKER => match (owner, given) {
+            (Some(o), Some(g)) => o.link == g.link && trusted(g),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+pub(super) fn origin_param(p: &Value) -> Result<Option<Origin>, ApiErr> {
+    match p.get("origin") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => serde_json::from_value(v.clone())
+            .map(Some)
+            .map_err(|_| api(ErrorCode::InvalidParams, "origin is malformed")),
+    }
+}
+
+struct Passwd {
+    name: String,
+    dir: PathBuf,
+    shell: PathBuf,
+}
+
+fn passwd() -> Option<Passwd> {
+    let mut buf = vec![0u8; 8192];
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut res: *mut libc::passwd = std::ptr::null_mut();
+    let rc = unsafe {
+        libc::getpwuid_r(
+            libc::geteuid(),
+            &mut pw,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            &mut res,
+        )
+    };
+    if rc != 0 || res.is_null() {
+        return None;
+    }
+    let text = |p: *const libc::c_char| {
+        if p.is_null() {
+            OsString::new()
+        } else {
+            OsString::from_vec(unsafe { CStr::from_ptr(p) }.to_bytes().to_vec())
+        }
+    };
+    Some(Passwd {
+        name: text(pw.pw_name).to_string_lossy().into_owned(),
+        dir: PathBuf::from(text(pw.pw_dir)),
+        shell: PathBuf::from(text(pw.pw_shell)),
+    })
+}
+
+fn executable(p: &Path) -> bool {
+    p.is_absolute()
+        && fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+fn login_shell(pw: Option<&Passwd>) -> Option<PathBuf> {
+    let from_env = std::env::var_os("SHELL").map(PathBuf::from);
+    let fallback = if cfg!(target_os = "macos") {
+        PathBuf::from("/bin/zsh")
+    } else {
+        PathBuf::from("/bin/sh")
+    };
+    pw.map(|p| p.shell.clone())
+        .into_iter()
+        .chain(from_env)
+        .chain([fallback])
+        .find(|p| executable(p))
+}
+
+fn hex_nonce() -> Result<String, ApiErr> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|e| api(ErrorCode::Internal, format!("random source: {e}")))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+struct ShellLaunch {
+    argv: Vec<String>,
+    env: Vec<(String, String)>,
+    nonce: String,
+}
+
+fn shell_launch(id: &str, run_dir: &Path) -> Result<ShellLaunch, ApiErr> {
+    let pw = passwd();
+    let shell = login_shell(pw.as_ref())
+        .ok_or_else(|| api(ErrorCode::Internal, "login shell not executable"))?;
+    let home = pw
+        .as_ref()
+        .map(|p| p.dir.clone())
+        .filter(|d| d.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|d| d.is_absolute())
+        })
+        .ok_or_else(|| api(ErrorCode::Internal, "no home directory"))?;
+    let user = pw
+        .as_ref()
+        .map(|p| p.name.clone())
+        .or_else(|| std::env::var("USER").ok())
+        .unwrap_or_default();
+    let nonce = hex_nonce()?;
+    let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin:/usr/sbin:/sbin".into());
+    let lang = std::env::var("LANG").unwrap_or_else(|_| "en_US.UTF-8".into());
+    let shell_s = shell.display().to_string();
+    let mut env: Vec<(String, String)> = vec![
+        ("HOME".into(), home.display().to_string()),
+        ("USER".into(), user.clone()),
+        ("LOGNAME".into(), user),
+        ("SHELL".into(), shell_s.clone()),
+        ("PATH".into(), path),
+        ("LANG".into(), lang),
+        ("TERM".into(), "xterm-256color".into()),
+        ("COLORTERM".into(), "truecolor".into()),
+        ("TERM_PROGRAM".into(), "tmgr".into()),
+        ("TMGR_SHELL_SESSION".into(), id.to_string()),
+        ("TMGR_SHELL_NONCE".into(), nonce.clone()),
+    ];
+    let mut argv = vec![shell_s.clone(), "-l".to_string()];
+    if std::env::var("TMGR_SHELL_INTEGRATION").as_deref() != Ok("0") {
+        match shell_integration::prepare(run_dir) {
+            Ok(integ) => {
+                let zdotdir = std::env::var_os("ZDOTDIR").map(PathBuf::from);
+                let plan = shell_integration::plan(&shell, &integ, &home, zdotdir.as_deref());
+                if plan.integrated {
+                    let text = |o: &std::ffi::OsStr| o.to_string_lossy().into_owned();
+                    argv = plan.argv.iter().map(|a| text(a)).collect();
+                    env.extend(plan.env.iter().map(|(k, v)| (text(k), text(v))));
+                }
+            }
+            Err(e) => log(&format!("session {id}: shell integration unavailable: {e}")),
+        }
+    }
+    Ok(ShellLaunch { argv, env, nonce })
+}
+
+fn check_command(c: &str) -> Result<(), ApiErr> {
+    if c.len() > limits::MAX_SHELL_COMMAND || c.chars().any(char::is_control) {
+        return Err(api(
+            ErrorCode::InvalidParams,
+            "command must be at most 4096 bytes without control characters",
+        ));
+    }
+    Ok(())
+}
+
+impl Runner {
+    fn check_shell_origin(&self, origin: &Origin) -> Result<(), ApiErr> {
+        let trust = self.link_trust(origin)?;
+        if !trust.scope.allow_shell {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "shells are not allowed for this link",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn shell_allowed(&self, conn: &Conn, s: &Session, given: Option<&Origin>) -> bool {
+        let stored;
+        let given = match given {
+            Some(g) => Some(g),
+            None => {
+                stored = lock(&conn.shell_origins).get(&s.id).cloned();
+                stored.as_ref()
+            }
+        };
+        let owner = lock(&s.inner).meta.origin.clone();
+        shell_client_ok(&conn.client, owner.as_ref(), given, |o| {
+            self.check_shell_origin(o).is_ok()
+        })
+    }
+
+    pub(super) fn guard_shell(&self, conn: &Conn, s: &Session, p: &Value) -> Result<(), ApiErr> {
+        if !s.is_shell() {
+            return Ok(());
+        }
+        let given = origin_param(p)?;
+        if self.shell_allowed(conn, s, given.as_ref()) {
+            Ok(())
+        } else {
+            Err(api(ErrorCode::Forbidden, "this client may not use shells"))
+        }
+    }
+
+    pub(super) fn shell_create(
+        self: &Arc<Self>,
+        conn: &Conn,
+        p: &Value,
+    ) -> Result<SessionInfo, ApiErr> {
+        let q: ShellCreateParams = params(p)?;
+        let origin = match (conn.client.as_str(), &q.origin) {
+            (CLIENT_CLI | CLIENT_DESKTOP, None) => None,
+            (CLIENT_WORKER, Some(o)) => {
+                let _fence = trust::fence_shared().map_err(|e| api(ErrorCode::Busy, e))?;
+                self.check_shell_origin(o)?;
+                Some(o.clone())
+            }
+            _ => {
+                return Err(api(
+                    ErrorCode::Forbidden,
+                    "shells are created only by the tmgr CLI, the desktop app or a link worker that names its origin",
+                ))
+            }
+        };
+        if let Some(c) = &q.command {
+            check_command(c)?;
+        }
+        if let Some(n) = &q.name {
+            if n.is_empty() || n.chars().count() > 64 || n.chars().any(char::is_control) {
+                return Err(api(
+                    ErrorCode::InvalidParams,
+                    "name must be 1 to 64 printable characters",
+                ));
+            }
+        }
+        if !q.cwd.is_absolute() || q.cwd.as_os_str().as_encoded_bytes().contains(&0) {
+            return Err(api(
+                ErrorCode::InvalidParams,
+                "cwd must be an absolute path",
+            ));
+        }
+        let cwd = fs::canonicalize(&q.cwd)
+            .ok()
+            .filter(|c| c.is_dir())
+            .ok_or_else(|| {
+                api(
+                    ErrorCode::InvalidParams,
+                    "cwd must be an existing directory",
+                )
+            })?;
+        let name = q.name.clone().unwrap_or_else(|| {
+            if cwd == Path::new("/") {
+                "shell".into()
+            } else {
+                default_name(&cwd.display().to_string())
+            }
+        });
+        let _g = lock(&self.create_lock);
+        let live = lock(&self.sessions)
+            .values()
+            .filter(|s| s.is_shell() && !s.is_exited())
+            .count();
+        if live >= limits::MAX_SHELLS {
+            return Err(api(ErrorCode::Limit, "too many shells"));
+        }
+        let id = new_session_id();
+        let sdir = self.sdir(&id);
+        let result = self.spawn_shell(&id, &sdir, (&cwd, &name), &q, origin);
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&sdir);
+        }
+        result
+    }
+
+    fn spawn_shell(
+        self: &Arc<Self>,
+        id: &str,
+        sdir: &Path,
+        (cwd, name): (&Path, &str),
+        q: &ShellCreateParams,
+        origin: Option<Origin>,
+    ) -> Result<SessionInfo, ApiErr> {
+        let internal = |e: io::Error| api(ErrorCode::Internal, e.to_string());
+        ensure_private_dir(sdir).map_err(internal)?;
+        let dir = bundle::open_path(cwd.to_path_buf()).map_err(|(code, m)| api(code, m))?;
+        let launch = shell_launch(id, &self.cfg.dir)?;
+        let (cols, rows) = clamp_size(q.cols, q.rows);
+        let lf = LaunchFile {
+            argv: launch.argv.clone(),
+            env: launch.env,
+            cwd: cwd.display().to_string(),
+            cols,
+            rows,
+        };
+        let bytes = serde_json::to_vec(&lf).map_err(|e| api(ErrorCode::Internal, e.to_string()))?;
+        write_atomic(&sdir.join("launch.json"), &bytes).map_err(internal)?;
+        let adopt_secret = secret::write_new(&sdir.join("adopt.secret")).map_err(internal)?;
+        bundle::verify_cwd(&dir).map_err(|(code, m)| api(code, m))?;
+        let (stream, hello, shim_pid) =
+            self.start_shim(id, sdir, &dir, &adopt_secret, || Ok(()))?;
+        let shown = vec![launch.argv[0].clone(), "-l".to_string()];
+        let meta = Meta {
+            id: id.to_string(),
+            name: name.to_string(),
+            argv: shown,
+            cwd: cwd.display().to_string(),
+            created_ms: now_ms(),
+            cols,
+            rows,
+            shim_pid,
+            child_pid: hello.child_pid,
+            origin,
+            cwd_id: Some(dir.id()),
+            boot: restore::boot_marker(),
+            kind: Some(SessionKind::Shell),
+            shell_nonce: Some(launch.nonce),
+            ..Meta::default()
+        };
+        write_meta(sdir, &meta);
+        let session = self.new_session(meta, None, sdir);
+        if let Some(sh) = lock(&session.inner).shell.as_mut() {
+            sh.start_cmd = q.command.clone().filter(|c| !c.is_empty());
+        }
+        session.attach_shim(stream, hello, true);
+        lock(&self.sessions).insert(id.to_string(), session.clone());
+        log(&format!("session {id} created: shell"));
+        Ok(session.info())
+    }
+
+    pub(super) fn shell_history_call(&self, conn: &Conn, p: &Value) -> Result<Value, ApiErr> {
+        self.local_shell_client(conn)?;
+        let q: ShellHistoryParams = params(p)?;
+        let history = crate::shell_history::ShellHistory::new(&self.cfg.dir);
+        let out: Vec<ShellHistoryEntry> = history
+            .query(
+                q.session.as_deref(),
+                q.cwd.as_deref(),
+                q.prefix.as_deref(),
+                q.limit.map(|n| n as usize),
+                q.before_ms,
+            )
+            .into_iter()
+            .map(|e| ShellHistoryEntry {
+                command: e.command,
+                cwd: e.cwd.unwrap_or_default(),
+                exit: e.exit,
+                started_ms: e.started_ms,
+                duration_ms: Some(e.duration_ms),
+                session: e.session,
+            })
+            .collect();
+        Ok(to_json(&out))
+    }
+
+    pub(super) fn shell_history_clear_call(&self, conn: &Conn) -> Result<Value, ApiErr> {
+        self.local_shell_client(conn)?;
+        crate::shell_history::ShellHistory::new(&self.cfg.dir)
+            .clear()
+            .map_err(|e| api(ErrorCode::Internal, e.to_string()))?;
+        Ok(Value::Null)
+    }
+
+    fn local_shell_client(&self, conn: &Conn) -> Result<(), ApiErr> {
+        if conn.client == CLIENT_CLI || conn.client == CLIENT_DESKTOP {
+            Ok(())
+        } else {
+            Err(api(
+                ErrorCode::Forbidden,
+                "shell history is available only to the tmgr CLI and the desktop app",
+            ))
+        }
+    }
+
+    pub(super) fn shell_revoke_call(&self, conn: &Conn, p: &Value) -> Result<Value, ApiErr> {
+        if conn.client != CLIENT_CLI {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "shell.revoke is accepted only from the tmgr CLI",
+            ));
+        }
+        let q: ShellRevokeParams = params(p)?;
+        let mut hupped = 0u32;
+        for s in self.all() {
+            let theirs = lock(&s.inner)
+                .meta
+                .origin
+                .as_ref()
+                .is_some_and(|o| o.link == q.link);
+            if s.is_shell() && theirs && !s.is_exited() && s.has_shim() {
+                self.signal_session(&s, libc::SIGHUP, Some("link shell access revoked"));
+                hupped += 1;
+            }
+        }
+        Ok(serde_json::json!({ "hupped": hupped }))
+    }
+
+    pub(super) fn aux_push(
+        &self,
+        conn: &Conn,
+        s: &Session,
+        aux: &mut HashMap<String, Aux>,
+    ) -> io::Result<()> {
+        let version = s.version.load(Ordering::SeqCst);
+        let prev = aux.get(&s.id);
+        if prev.is_some_and(|e| e.version == version || e.at.elapsed() < AUX_PUSH_INTERVAL) {
+            return Ok(());
+        }
+        let (records, shell) = {
+            let i = lock(&s.inner);
+            (
+                i.prog
+                    .records()
+                    .iter()
+                    .map(program_record)
+                    .collect::<Vec<_>>(),
+                i.shell.as_ref().map(|sh| shell_state(sh, &i.screen)),
+            )
+        };
+        let first = prev.is_none();
+        let (old_records, old_shell) = prev
+            .map(|e| (e.records.as_slice(), e.shell.as_ref()))
+            .unwrap_or((&[], None));
+        if records.as_slice() != old_records && (!first || !records.is_empty()) {
+            conn.write(&ServerMsg::ProgramStatus(ProgramStatusPush {
+                session: s.id.clone(),
+                records: records.clone(),
+            }))?;
+        }
+        if let Some(state) = shell.as_ref().filter(|st| first || Some(*st) != old_shell) {
+            conn.write(&ServerMsg::ShellState(ShellStatePush {
+                session: s.id.clone(),
+                state: state.clone(),
+            }))?;
+        }
+        aux.insert(
+            s.id.clone(),
+            Aux {
+                version,
+                at: Instant::now(),
+                records,
+                shell,
+            },
+        );
+        Ok(())
+    }
+
+    pub(super) fn link_trust(&self, origin: &Origin) -> Result<trust::LinkTrust, ApiErr> {
+        let denied = |m: &str| api(ErrorCode::Forbidden, m);
+        if self
+            .revoked()?
+            .get(&origin.link)
+            .is_some_and(|g| origin.generation <= *g)
+        {
+            return Err(denied("link revoked"));
+        }
+        let trust = trust::read(&origin.link)
+            .map_err(|e| denied(&e))?
+            .ok_or_else(|| denied("unknown or revoked link"))?;
+        if trust.generation != origin.generation {
+            return Err(denied("link changed; re-request"));
+        }
+        Ok(trust)
+    }
+}

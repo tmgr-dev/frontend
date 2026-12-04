@@ -1736,6 +1736,7 @@ mod tests {
             pending_rx: Mutex::new(None),
             chat_rx: Mutex::new(None),
             chat_subscribed: AtomicBool::new(false),
+            shell_origins: Mutex::new(HashMap::new()),
         });
         (c, b)
     }

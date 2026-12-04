@@ -12,6 +12,7 @@ pub struct LinkScope {
     pub remote_control: bool,
     pub allow_bypass: bool,
     pub allow_no_sandbox: bool,
+    pub allow_shell: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +37,8 @@ struct ScopeRec {
     allow_bypass: bool,
     #[serde(default)]
     allow_no_sandbox: bool,
+    #[serde(default)]
+    allow_shell: bool,
 }
 
 #[derive(Deserialize)]
@@ -131,6 +134,7 @@ fn parse(text: &str, link: &str) -> Result<Option<LinkTrust>, String> {
             remote_control: l.scope.remote_control,
             allow_bypass: l.scope.allow_bypass,
             allow_no_sandbox: l.scope.allow_no_sandbox,
+            allow_shell: l.scope.allow_shell,
         },
         generation: store.generations.get(link).copied().unwrap_or(0),
     }))
