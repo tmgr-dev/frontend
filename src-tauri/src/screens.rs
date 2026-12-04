@@ -420,6 +420,9 @@ fn pop_out<R: Runtime>(app: &AppHandle<R>, screen: Screen) -> Result<(), String>
       if screen == Screen::Terminal {
         crate::terminal::release_attachments(app);
       }
+      if screen == Screen::Manager {
+        crate::walk::on_manager_destroyed(app);
+      }
       if active_screen(app) == Some(screen) {
         set_active(app, None);
       }
@@ -582,7 +585,7 @@ mod tests {
   #[test]
   fn popped_set_round_trips_through_json() {
     let mut set = PoppedSet::default();
-    set.add(Screen::Outbox);
+    set.add(Screen::Manager);
     set.add(Screen::Terminal);
     assert_eq!(PoppedSet::from_json(&set.to_json()), set);
     assert_eq!(PoppedSet::from_json(&PoppedSet::default().to_json()), PoppedSet::default());
@@ -610,11 +613,11 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(POPPED_FILE);
     let mut set = PoppedSet::default();
-    set.add(Screen::Decisions);
+    set.add(Screen::Manager);
     set.save(&path).unwrap();
     assert_eq!(PoppedSet::load(&path), set);
     assert!(!path.with_extension("json.tmp").exists());
-    set.remove(Screen::Decisions);
+    set.remove(Screen::Manager);
     set.save(&path).unwrap();
     assert_eq!(PoppedSet::load(&path), PoppedSet::default());
   }

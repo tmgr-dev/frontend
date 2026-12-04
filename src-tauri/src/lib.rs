@@ -650,7 +650,6 @@ pub fn run() {
     .on_window_event(|window, event| {
       runner::commands::on_window_event(window, event);
       terminal::on_window_event(window, event);
-      screens::on_window_event(window, event);
       persona_llm::on_window_event(window.label(), event);
       #[cfg(unix)]
       if window.label() == decisions::LABEL {
@@ -668,6 +667,7 @@ pub fn run() {
       if window.label() == manager::LABEL && matches!(event, WindowEvent::Destroyed) {
         walk::on_manager_destroyed(window.app_handle());
       }
+      screens::on_window_event(window, event);
       if window.label() == popover::LABEL {
         popover::on_window_event(window.app_handle(), event);
       }
