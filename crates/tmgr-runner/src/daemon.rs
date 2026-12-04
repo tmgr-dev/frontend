@@ -3894,7 +3894,13 @@ impl Runner {
                 Ok(Value::Null)
             }
             method::SESSIONS_TEXT => {
-                if conn.client == CLIENT_WORKER {
+                if conn.client == CLIENT_WORKER
+                    && !p
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .and_then(|id| self.session(id))
+                        .is_some_and(|s| s.is_shell())
+                {
                     return Err(api(
                         ErrorCode::Forbidden,
                         "screen text is never available to link workers",
@@ -11412,5 +11418,33 @@ mod tests {
         assert_eq!(left[0].id.as_deref(), Some("b"));
         assert!(s.version.load(Ordering::SeqCst) > before);
         assert_eq!(s.state().kind, StateKind::Exited);
+    }
+
+    #[test]
+    fn an_owning_authorized_worker_reads_its_shell_text_but_never_an_agent_screen() {
+        let _env = env_lock();
+        let t = tempfile::tempdir().unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", t.path());
+        write_link_store(t.path(), true);
+        let rt = shell_runner(t.path(), 4);
+        add_session(&rt, t.path(), "s_shell22222", true, Some("link"));
+        add_session(&rt, t.path(), "s_other22222", true, Some("other"));
+        add_session(&rt, t.path(), "s_agent22222", false, None);
+        let c = test_conn("worker", &[]);
+        let ask = |id: &str, link: &str| {
+            call(
+                &rt,
+                &c,
+                "sessions.text",
+                serde_json::json!({"id": id, "origin": {"link": link, "generation": 1}}),
+            )
+        };
+        assert!(ask("s_shell22222", "link").is_ok());
+        assert_eq!(code(ask("s_shell22222", "other")), ErrorCode::Forbidden);
+        assert_eq!(code(ask("s_other22222", "link")), ErrorCode::Forbidden);
+        assert_eq!(code(ask("s_agent22222", "link")), ErrorCode::Forbidden);
+        write_link_store(t.path(), false);
+        assert_eq!(code(ask("s_shell22222", "link")), ErrorCode::Forbidden);
+        std::env::remove_var("XDG_CONFIG_HOME");
     }
 }
