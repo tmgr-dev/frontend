@@ -38,6 +38,19 @@
 				>
 					+
 				</button>
+				<span v-if="voice !== 'idle'" class="ts-mic" data-testid="voice-state">
+					{{ voice === 'recording' ? 'Listening…' : 'Transcribing…' }}
+				</span>
+				<button
+					type="button"
+					class="ts-ib ts-polish"
+					:class="{ on: polish }"
+					:aria-pressed="polish"
+					title="Polish dictated text with the voice LLM"
+					@click="togglePolish"
+				>
+					Polish
+				</button>
 			</div>
 			<div class="ts-body">
 				<nav class="ts-list" aria-label="Terminal sessions">
@@ -206,6 +219,7 @@
 </template>
 
 <script lang="ts">
+	import { isPttRelease, matchesPttHotkey } from '@/manager/stt/pttHotkey';
 	import { desktopPlatform, isMacLike } from '@/utils/desktop';
 	import {
 		computed,
@@ -216,6 +230,12 @@
 		ref,
 		watch,
 	} from 'vue';
+	import {
+		createDictation,
+		loadPolishFlag,
+		savePolishFlag,
+		type DictationState,
+	} from './dictation';
 	import { shellCaps, shellCreate, shellKill, shellList } from './api';
 	import {
 		clearSession,
@@ -229,6 +249,7 @@
 		type SplitDir,
 	} from './layout';
 	import LayoutView from './LayoutView.vue';
+	import { pasteIntoPane } from './paneRegistry';
 	import { sessionDot, tabDot } from './status';
 	import {
 		buildItems,
@@ -278,6 +299,8 @@
 			const switcher = ref<{ query: string; index: number } | null>(null);
 			const cwdInput = ref<HTMLInputElement | null>(null);
 			const switcherInput = ref<HTMLInputElement | null>(null);
+			const voice = ref<DictationState>('idle');
+			const polish = ref(loadPolishFlag());
 			let restored = false;
 			let flashTimer: ReturnType<typeof setTimeout> | null = null;
 			let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -504,6 +527,48 @@
 			const isMod = (event: KeyboardEvent) =>
 				mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && event.altKey;
 
+			const dictation = createDictation({
+				paste: pasteIntoPane,
+				polishEnabled: () => polish.value,
+				onState: (state) => (voice.value = state),
+				onError: (message) => say(message),
+			});
+
+			const togglePolish = () => {
+				polish.value = !polish.value;
+				savePolishFlag(polish.value);
+			};
+
+			const onVoiceKey = (event: KeyboardEvent) => {
+				const overlay = dialog.value || confirmKill.value || switcher.value;
+				if (
+					event.isComposing ||
+					!caps.value?.shell ||
+					overlay ||
+					!matchesPttHotkey(dictation.hotkey(), event)
+				) {
+					return;
+				}
+				event.preventDefault();
+				event.stopPropagation();
+				const tab = activeTab.value;
+				const leaf = tab ? focusedLeaf(tab.layout) : null;
+				if (event.repeat || !leaf?.session) return;
+				void dictation.start(leaf.id);
+			};
+
+			const onVoiceKeyUp = (event: KeyboardEvent) => {
+				if (dictation.isHeld() && isPttRelease(dictation.hotkey(), event)) {
+					dictation.end();
+				}
+			};
+
+			const endVoice = () => dictation.end();
+
+			const onVoiceHidden = () => {
+				if (document.hidden) dictation.end();
+			};
+
 			const onKey = (event: KeyboardEvent) => {
 				if (event.key === 'Escape' && (dialog.value || confirmKill.value)) {
 					dialog.value = null;
@@ -535,6 +600,11 @@
 			onMounted(async () => {
 				document.addEventListener('visibilitychange', poll);
 				document.addEventListener('keydown', onKey, true);
+				document.addEventListener('keydown', onVoiceKey, true);
+				document.addEventListener('keyup', onVoiceKeyUp, true);
+				document.addEventListener('visibilitychange', onVoiceHidden);
+				window.addEventListener('blur', endVoice);
+				void dictation.load();
 				try {
 					caps.value = await shellCaps();
 				} catch (error) {
@@ -565,6 +635,11 @@
 				disposed = true;
 				document.removeEventListener('visibilitychange', poll);
 				document.removeEventListener('keydown', onKey, true);
+				document.removeEventListener('keydown', onVoiceKey, true);
+				document.removeEventListener('keyup', onVoiceKeyUp, true);
+				document.removeEventListener('visibilitychange', onVoiceHidden);
+				window.removeEventListener('blur', endVoice);
+				dictation.dispose();
 				if (pollTimer) clearInterval(pollTimer);
 				if (flashTimer) clearTimeout(flashTimer);
 			});
@@ -582,6 +657,9 @@
 				machines: MACHINES,
 				collapsed,
 				flash,
+				voice,
+				polish,
+				togglePolish,
 				dialog,
 				confirmKill,
 				switcher,

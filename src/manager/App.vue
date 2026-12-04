@@ -667,6 +667,7 @@
 	import { bindManagerResync } from './resync';
 	import { useManagerStore } from './store';
 	import { findMessageByFragment } from './stt/copyTargets';
+	import { isPttRelease, matchesPttHotkey } from './stt/pttHotkey';
 	import { createNumbersController } from './numbersMode';
 	import { createVoiceRoutine, readStoredToken } from './routinesClient';
 	import { sttModels, sttSettings, talkMode } from './stt/talkMode';
@@ -1139,25 +1140,7 @@
 				);
 			},
 			matchesPttHotkey(e: KeyboardEvent): boolean {
-				const hk = this.sttSettings.settings.pttHotkey;
-				if (hk === 'F9')
-					return e.key === 'F9' && !e.ctrlKey && !e.metaKey && !e.altKey;
-				if (hk === 'Ctrl+Shift+Space') {
-					return (
-						e.code === 'Space' &&
-						e.ctrlKey &&
-						e.shiftKey &&
-						!e.altKey &&
-						!e.metaKey
-					);
-				}
-				return (
-					e.code === 'Space' &&
-					e.altKey &&
-					!e.ctrlKey &&
-					!e.metaKey &&
-					!e.shiftKey
-				);
+				return matchesPttHotkey(this.sttSettings.settings.pttHotkey, e);
 			},
 			syncTalkWindowFocus() {
 				const focused =
@@ -1198,14 +1181,7 @@
 				}
 			},
 			onGlobalKeyUp(e: KeyboardEvent) {
-				const hk = this.sttSettings.settings.pttHotkey;
-				const released =
-					(hk === 'F9' && e.key === 'F9') ||
-					(hk !== 'F9' &&
-						(e.code === 'Space' ||
-							e.key === 'Alt' ||
-							e.key === 'Control' ||
-							e.key === 'Shift'));
+				const released = isPttRelease(this.sttSettings.settings.pttHotkey, e);
 				if (released) {
 					talkMode.endPtt();
 				}

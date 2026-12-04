@@ -214,8 +214,12 @@ mod tests {
       let name = path.file_name().unwrap().to_string_lossy().into_owned();
       if name == "terminal.json" {
         assert_eq!(windows, ["terminal"]);
+        let voice = ["allow-manager-stt-settings-get", "allow-manager-stt-transcribe", "allow-manager-stt-llm-chat"];
         for p in &perms {
-          assert!(p.starts_with("allow-shell-") || p.starts_with("core:event:") || p.starts_with("core:window:"), "{p}");
+          assert!(
+            p.starts_with("allow-shell-") || p.starts_with("core:event:") || p.starts_with("core:window:") || voice.contains(&p.as_str()),
+            "{p}"
+          );
         }
       } else {
         assert!(!perms.iter().any(|p| p.starts_with("allow-shell-")), "{name}");

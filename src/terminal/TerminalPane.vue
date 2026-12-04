@@ -44,6 +44,8 @@
 		shellResize,
 		shellScroll,
 	} from './api';
+	import { pasteDictation } from './dictation';
+	import { registerPane } from './paneRegistry';
 	import type { ProgramRecord } from './types';
 
 	export default defineComponent({
@@ -157,6 +159,10 @@
 				}
 			};
 
+			const unregister = registerPane(props.leafId, {
+				pasteText: (text) => (xterm ? pasteDictation(xterm.term, text) : false),
+			});
+
 			onMounted(() => {
 				const el = host.value;
 				if (!el) return;
@@ -195,6 +201,7 @@
 			);
 
 			onBeforeUnmount(() => {
+				unregister();
 				detach();
 				observer?.disconnect();
 				xterm?.dispose();
