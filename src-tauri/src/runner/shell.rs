@@ -11,11 +11,11 @@ use super::pump::{run_attach, TermFrame};
 use super::sanitize;
 use super::{clamp_size, err, lock, Runner, TermHandle};
 
-const NAME_MAX: usize = 120;
+pub(super) const NAME_MAX: usize = 120;
 const TITLE_MAX: usize = 200;
-const TEXT_MAX: usize = 4096;
+pub(super) const TEXT_MAX: usize = 4096;
 const MAX_RECORDS: usize = 32;
-const MAX_CWD: usize = 4096;
+pub(super) const MAX_CWD: usize = 4096;
 pub const UPDATE_SHELL: &str = "Update the tmgr runner to open terminals";
 pub const NOT_RUNNING: &str = "The tmgr runner is not running";
 pub const TURNED_OFF: &str = "Agent runner is turned off";
@@ -198,7 +198,7 @@ fn create_error(e: ConnError) -> String {
   }
 }
 
-fn new_handle() -> Result<String, String> {
+pub(super) fn new_handle() -> Result<String, String> {
   let mut b = [0u8; 16];
   getrandom::fill(&mut b).map_err(|e| e.to_string())?;
   Ok(b.iter().map(|x| format!("{x:02x}")).collect())

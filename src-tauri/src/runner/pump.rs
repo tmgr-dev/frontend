@@ -315,11 +315,15 @@ fn next_message<R: Read>(reader: &mut R) -> std::io::Result<Option<ServerMsg>> {
 }
 
 pub fn run_attach<R: Read>(reader: &mut R, sid: &str, shared: &Shared) {
+  run_attach_with(|| next_message(reader), sid, shared)
+}
+
+pub fn run_attach_with(mut next: impl FnMut() -> std::io::Result<Option<ServerMsg>>, sid: &str, shared: &Shared) {
   let reason = loop {
     if shared.stopped.load(Ordering::SeqCst) {
       return;
     }
-    let msg = match next_message(reader) {
+    let msg = match next() {
       Ok(Some(m)) => m,
       Ok(None) => break "connection closed".to_owned(),
       Err(e) => break sanitize::text(&e.to_string(), 200),

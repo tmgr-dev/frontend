@@ -12,6 +12,7 @@ mod live;
 mod mock;
 pub(crate) mod pump;
 mod render;
+pub(crate) mod remote_shell;
 pub(crate) mod sanitize;
 pub(crate) mod shell;
 mod task_lookup;
