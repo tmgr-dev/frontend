@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.275 — 2026-12-04
+
+- Command line tool: TMGR now carries the `tmgr` command line tool and can install it to `~/.local/bin/tmgr`. Open Settings, Desktop, and press "Install command line tool". An existing `tmgr` (for example from install.sh) is never replaced silently: you are asked first, and a same or newer version is left alone. If the background agent runner service points at another copy, the dialog shows where and asks before switching it to `~/.local/bin/tmgr`; running agent sessions keep running. A new background service is only created if you tick "Also run the agent runner in the background at login". macOS and Linux only (not the Snap build). On Linux the .deb and .rpm now also put a `tmgr-cli` file next to the app in `/usr/bin`.
+
 ## 0.9.274 — 2026-12-04
 
 - Manager Chat: you can now rename a session on another machine from the chat header (Rename). The tmgr runner on that machine must be updated to 1.0.229 and restarted; older runners show "This runner does not support renaming sessions yet". Session names no longer accept invisible look-alike characters, and the display strips them from older names.
