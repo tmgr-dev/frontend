@@ -1,5 +1,7 @@
 use std::borrow::Cow;
 
+use unicode_width::UnicodeWidthChar;
+
 pub(crate) fn is_unsafe(c: char) -> bool {
     matches!(c,
         '\u{0}'..='\u{1f}'
@@ -10,6 +12,66 @@ pub(crate) fn is_unsafe(c: char) -> bool {
         | '\u{202a}'..='\u{202e}'
         | '\u{2066}'..='\u{2069}'
         | '\u{feff}')
+}
+
+pub(crate) fn is_hidden(c: char) -> bool {
+    matches!(c,
+        '\u{0}'..='\u{1f}'
+        | '\u{7f}'..='\u{9f}'
+        | '\u{61c}'
+        | '\u{180e}'
+        | '\u{200b}'..='\u{200f}'
+        | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}'
+        | '\u{feff}'
+        | '\u{fff9}'..='\u{fffb}'
+        | '\u{e0000}'..='\u{e007f}')
+}
+
+pub fn clean_line(raw: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                Some('[') => {
+                    for n in chars.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&n) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    while let Some(n) = chars.next() {
+                        if n == '\u{7}' {
+                            break;
+                        }
+                        if n == '\u{1b}' {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\n' | '\r' | '\t' => out.push(' '),
+            c if is_hidden(c) => {}
+            c => out.push(c),
+        }
+        if out.len() > max.saturating_mul(8) {
+            break;
+        }
+    }
+    let joined = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    joined.chars().take(max).collect()
+}
+
+pub fn session_name(raw: &str, max: usize) -> Option<String> {
+    let clean = clean_line(raw, max);
+    clean
+        .chars()
+        .any(|c| c.width().unwrap_or(0) > 0)
+        .then_some(clean)
 }
 
 pub fn sanitize_text(s: &str) -> Cow<'_, str> {
@@ -46,5 +108,48 @@ mod tests {
     #[test]
     fn keeps_combining_marks() {
         assert_eq!(sanitize_text("e\u{301}\u{1}"), "e\u{301}?");
+    }
+
+    #[test]
+    fn session_names_drop_invisible_characters() {
+        assert_eq!(
+            session_name("Manager\u{e0041}", 64).as_deref(),
+            Some("Manager")
+        );
+        assert_eq!(
+            session_name("Manager\u{200b}", 64).as_deref(),
+            Some("Manager")
+        );
+        assert_eq!(
+            session_name("Man\u{2060}ager", 64).as_deref(),
+            Some("Manager")
+        );
+        assert_eq!(
+            session_name("Man\u{180e}\u{fff9}ager", 64).as_deref(),
+            Some("Manager")
+        );
+        assert_eq!(
+            session_name("Ma\u{202e}n\u{2066}a\u{e0041}g\u{206a}er", 64).as_deref(),
+            Some("Manager")
+        );
+        assert_eq!(
+            session_name("  two \n lines ", 64).as_deref(),
+            Some("two lines")
+        );
+    }
+
+    #[test]
+    fn session_names_without_visible_width_are_rejected() {
+        for raw in [
+            "",
+            "   ",
+            "\u{301}\u{301}",
+            "\u{200d}",
+            "\u{e0041}\u{202e}",
+            "\u{301}\u{200b}",
+        ] {
+            assert_eq!(session_name(raw, 64), None, "{raw:?}");
+        }
+        assert_eq!(session_name("e\u{301}", 64).as_deref(), Some("e\u{301}"));
     }
 }
