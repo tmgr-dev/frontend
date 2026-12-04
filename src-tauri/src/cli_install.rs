@@ -328,7 +328,11 @@ mod unix {
 
   fn same_exe(ctx: &Ctx, exe: Option<&str>) -> bool {
     let Some(exe) = exe.map(Path::new) else { return false };
-    exe == ctx.target.as_path() || matches!((fs::canonicalize(exe), fs::canonicalize(&ctx.target)), (Ok(a), Ok(b)) if a == b)
+    if exe == ctx.target.as_path() {
+      return true;
+    }
+    let (Some(dir), Some(name)) = (ctx.target.parent(), ctx.target.file_name()) else { return false };
+    matches!((fs::canonicalize(exe), fs::canonicalize(dir)), (Ok(a), Ok(d)) if a == d.join(name))
   }
 
   fn service_state(ctx: &Ctx) -> (ServiceState, Option<String>) {

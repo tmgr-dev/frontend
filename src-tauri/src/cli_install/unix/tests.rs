@@ -518,3 +518,21 @@ fn service_exe_through_a_symlink_to_the_target_counts_as_the_target() {
   put_service(&e, &plist_with(link.to_str().unwrap(), "/p"));
   assert_eq!(status(&e.ctx, &mut e.host).service, ServiceState::Ok);
 }
+
+#[test]
+fn symlinked_target_with_service_on_the_real_file_asks_about_the_service_too() {
+  let mut e = env(Platform::Launchd);
+  let real = e.dir.path().join("real-place").join("tmgr");
+  fs::create_dir_all(real.parent().unwrap()).unwrap();
+  fs::write(&real, b"old").unwrap();
+  fs::create_dir_all(e.ctx.target.parent().unwrap()).unwrap();
+  symlink(&real, &e.ctx.target).unwrap();
+  e.host.versions.insert(e.ctx.target.clone(), "1.0.100".into());
+  let plist = plist_with(real.to_str().unwrap(), "/p");
+  put_service(&e, &plist);
+  let r = run_install(&e.ctx, &mut e.host, false, false);
+  assert_eq!((r.outcome, r.needs), (Outcome::NeedsConfirm, vec![Need::ReplaceBinary, Need::RepointService]));
+  assert!(e.host.calls.is_empty());
+  assert_eq!(fs::read_to_string(&e.ctx.svc.file).unwrap(), plist);
+  assert!(fs::symlink_metadata(&e.ctx.target).unwrap().file_type().is_symlink());
+}
