@@ -1,4 +1,5 @@
 /** @jest-environment jsdom */
+jest.mock('@tauri-apps/api/core', () => ({ invoke: jest.fn() }));
 import { createController } from '@/runner-terminal/controller';
 import { createSuggestions, type SuggestTerm } from '../suggestions';
 import type { ShellStateView } from '../types';

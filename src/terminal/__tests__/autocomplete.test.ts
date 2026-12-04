@@ -190,7 +190,10 @@ describe('autocomplete accept', () => {
 
 	it('returns exactly the completion for a plain ArrowRight', () => {
 		const ac = armed();
-		expect(ac.accept(right, env())).toBe(' status');
+		expect(ac.accept(right, env())).toEqual({
+			mode: 'append',
+			text: ' status',
+		});
 		expect(ac.accept(right, env())).toBeNull();
 	});
 
@@ -202,13 +205,19 @@ describe('autocomplete accept', () => {
 	])('ignores ArrowRight with %s', (_name, mods) => {
 		const ac = armed();
 		expect(ac.accept({ ...right, ...mods }, env())).toBeNull();
-		expect(ac.accept(right, env())).toBe(' status');
+		expect(ac.accept(right, env())).toEqual({
+			mode: 'append',
+			text: ' status',
+		});
 	});
 
 	it('ignores ArrowRight while an IME is composing', () => {
 		const ac = armed();
 		expect(ac.accept({ ...right, isComposing: true }, env())).toBeNull();
-		expect(ac.accept(right, env())).toBe(' status');
+		expect(ac.accept(right, env())).toEqual({
+			mode: 'append',
+			text: ' status',
+		});
 	});
 
 	it('ignores other keys', () => {

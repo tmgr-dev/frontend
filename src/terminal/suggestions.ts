@@ -3,10 +3,18 @@ import {
 	AUTOCOMPLETE_EVENT,
 	createAutocomplete,
 	loadAutocompleteFlag,
+	type Accepted,
 	type AcceptKey,
 	type AutocompleteEnv,
 	type Ghost,
 } from './autocomplete';
+import {
+	createLlmSuggest,
+	defaultAsk,
+	defaultLoadFlag,
+	type LlmCursor,
+	type LlmRequest,
+} from './llmSuggest';
 import type { ShellStateView } from './types';
 
 export type SuggestTerm = Pick<
@@ -25,6 +33,12 @@ export const createSuggestions = (deps: {
 	term: SuggestTerm;
 	isScrolled: () => boolean;
 	isEnabled?: () => boolean;
+	handle?: () => string | null;
+	local?: () => boolean;
+	llm?: {
+		ask?: (request: LlmRequest) => Promise<string | null>;
+		loadFlag?: () => Promise<boolean>;
+	};
 }) => {
 	const { term } = deps;
 	const isEnabled = deps.isEnabled ?? loadAutocompleteFlag;
@@ -43,6 +57,17 @@ export const createSuggestions = (deps: {
 			altScreen: buf.type === 'alternate',
 			scrolled: deps.isScrolled(),
 			enabled: isEnabled(),
+		};
+	};
+
+	const cursor = (): LlmCursor => {
+		const buf = term.buffer.active;
+		const line =
+			buf.getLine(buf.baseY + buf.cursorY)?.translateToString(false) ?? '';
+		return {
+			row: buf.cursorY,
+			col: buf.cursorX,
+			atEnd: line.slice(buf.cursorX).trimEnd() === '',
 		};
 	};
 
@@ -100,6 +125,18 @@ export const createSuggestions = (deps: {
 
 	const refresh = (settled = true) => render(ac.visible(env(), settled));
 
+	const llm = createLlmSuggest({
+		ask: deps.llm?.ask ?? defaultAsk,
+		loadFlag: deps.llm?.loadFlag ?? defaultLoadFlag,
+		handle: deps.handle ?? (() => null),
+		local: deps.local ?? (() => false),
+		cursor,
+		offer: (offer) => {
+			ac.offer(offer);
+			refresh();
+		},
+	});
+
 	const onToggle = () => refresh();
 	globalThis.addEventListener?.(AUTOCOMPLETE_EVENT, onToggle);
 
@@ -107,6 +144,7 @@ export const createSuggestions = (deps: {
 		onShell(state: ShellStateView) {
 			ac.update(state);
 			render(null);
+			llm.onShell(state);
 			term.write('', () => refresh());
 		},
 		onWritten() {
@@ -115,20 +153,27 @@ export const createSuggestions = (deps: {
 		onTyped(data: string) {
 			ac.typed(data);
 			refresh(false);
+			llm.onTyped();
 		},
-		accept(event: AcceptKey): string | null {
-			const text = ac.accept(event, env());
-			if (text !== null) render(null);
+		accept(event: AcceptKey): Accepted | null {
+			const hit = ac.accept(event, env());
+			if (hit) render(null);
 			else refresh();
-			return text;
+			return hit;
 		},
 		hide() {
+			ac.hide();
+			render(null);
+		},
+		reset() {
+			llm.reset();
 			ac.hide();
 			render(null);
 		},
 		dispose() {
 			globalThis.removeEventListener?.(AUTOCOMPLETE_EVENT, onToggle);
 			disposed = true;
+			llm.dispose();
 			erase();
 		},
 	};

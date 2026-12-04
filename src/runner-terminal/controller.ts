@@ -37,6 +37,11 @@ export interface KeyEventLike {
 	metaKey?: boolean;
 }
 
+export interface AcceptedSuggestion {
+	mode: 'append' | 'replace';
+	text: string;
+}
+
 const WHEEL_STEP = 3;
 
 export const scrollIndicatorText = (offset: number): string =>
@@ -46,7 +51,8 @@ export const createController = (deps: {
 	term: TermLike;
 	api: TermHostApi;
 	view: TermView;
-	acceptSuggestion?: (event: KeyEventLike) => string | null;
+	acceptSuggestion?: (event: KeyEventLike) => AcceptedSuggestion | null;
+	paste?: (text: string) => void;
 }) => {
 	const { term, api, view } = deps;
 	let offset = 0;
@@ -124,9 +130,12 @@ export const createController = (deps: {
 			scrollTo(offset + (deltaY < 0 ? WHEEL_STEP : -WHEEL_STEP));
 		},
 		handleKey(event: KeyEventLike): boolean {
-			const completion = deps.acceptSuggestion?.(event);
-			if (completion) {
-				onInput(completion);
+			const accepted = deps.acceptSuggestion?.(event);
+			if (accepted) {
+				if (accepted.mode === 'replace') {
+					onInput('\x15');
+					deps.paste?.(accepted.text);
+				} else onInput(accepted.text);
 				return true;
 			}
 			const page = Math.max(1, term.rows - 1);
