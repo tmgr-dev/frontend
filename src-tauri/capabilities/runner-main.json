@@ -24,6 +24,7 @@
 		"allow-runner-unwatch",
 		"allow-terminal-show",
 		"allow-screen-show",
-		"allow-screens-layout"
+		"allow-screens-layout",
+		"allow-screens-active"
 	]
 }

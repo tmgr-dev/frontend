@@ -1,5 +1,9 @@
 /** @jest-environment jsdom */
-import { applyEmbeddedClass, isEmbedded } from '../embedded';
+import {
+	applyEmbeddedClass,
+	disableDragRegions,
+	isEmbedded,
+} from '../embedded';
 
 const win = (search: string, flag?: unknown) =>
 	({ location: { search }, __TMGR_EMBEDDED__: flag }) as any;
@@ -26,5 +30,26 @@ describe('applyEmbeddedClass', () => {
 		expect(root.classList.contains('embedded')).toBe(false);
 		expect(applyEmbeddedClass(root, true)).toBe(true);
 		expect(root.classList.contains('embedded')).toBe(true);
+	});
+});
+
+describe('disableDragRegions', () => {
+	it('leaves a standalone page alone', () => {
+		const root = document.createElement('div');
+		root.innerHTML = '<b data-tauri-drag-region></b>';
+		expect(disableDragRegions(root, false)).toBe(false);
+		expect(root.querySelector('[data-tauri-drag-region]')).not.toBeNull();
+	});
+	it('strips existing and later added drag regions when embedded', async () => {
+		const root = document.createElement('div');
+		root.innerHTML = '<b data-tauri-drag-region></b>';
+		expect(disableDragRegions(root, true)).toBe(true);
+		expect(root.querySelector('[data-tauri-drag-region]')).toBeNull();
+		const late = document.createElement('div');
+		late.innerHTML = '<i data-tauri-drag-region></i>';
+		late.setAttribute('data-tauri-drag-region', '');
+		root.appendChild(late);
+		await Promise.resolve();
+		expect(root.querySelector('[data-tauri-drag-region]')).toBeNull();
 	});
 });

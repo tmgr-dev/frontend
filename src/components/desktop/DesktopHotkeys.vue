@@ -104,6 +104,10 @@
 	const MAX_PARAM_VALUE_DISPLAY = 60;
 
 	const showMainWindow = async () => {
+		try {
+			const { invoke } = await import('@tauri-apps/api/core');
+			await invoke('screen_show', { screen: 'tasks' });
+		} catch {}
 		const { getCurrentWindow } = await import('@tauri-apps/api/window');
 		const win = getCurrentWindow();
 		await win.show();

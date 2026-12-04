@@ -216,7 +216,7 @@ pub(crate) fn with_app_webview_handlers<'a, R: Runtime>(builder: WebviewWindowBu
     .on_download(app_download_handler(app))
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 pub(crate) fn with_app_child_handlers<R: Runtime>(builder: tauri::WebviewBuilder<R>, app: &AppHandle<R>) -> tauri::WebviewBuilder<R> {
   let dev_load = configured_dev_url(app);
   let home = home_url(app);
@@ -461,6 +461,7 @@ pub fn run() {
       terminal::terminal_show,
       screens::screen_show,
       screens::screens_layout,
+      screens::screens_active,
       terminal::shell_machines,
       terminal::shell_caps,
       terminal::shell_list,

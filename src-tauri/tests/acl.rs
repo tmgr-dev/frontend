@@ -82,6 +82,7 @@ probes!(
   recorder_selftest,
   screen_show,
   screens_layout,
+  screens_active,
   shell_machines,
   shell_caps,
   shell_list,
@@ -389,6 +390,8 @@ fn child_manager_webview_gets_manager_grants_only() {
     "local_db_execute",
     "local_db_select",
     "screen_show",
+    "screens_active",
+    "terminal_show",
     "runner_enabled",
     "decisions_list",
     "outbox_list",
@@ -445,22 +448,15 @@ fn embedded_children_do_not_inherit_main_window_grants() {
 }
 
 fn glob_matches(pattern: &str, text: &str) -> bool {
-  let parts: Vec<&str> = pattern.split('*').collect();
-  if parts.len() == 1 {
-    return pattern == text;
-  }
-  let (first, last) = (parts[0], parts[parts.len() - 1]);
-  if !text.starts_with(first) || text.len() < first.len() + last.len() || !text.ends_with(last) {
-    return false;
-  }
-  let mut rest = &text[first.len()..text.len() - last.len()];
-  for part in &parts[1..parts.len() - 1] {
-    match rest.find(part) {
-      Some(i) => rest = &rest[i + part.len()..],
-      None => return false,
+  fn go(p: &[char], t: &[char]) -> bool {
+    match p.split_first() {
+      None => t.is_empty(),
+      Some(('*', rest)) => (0..=t.len()).any(|i| go(rest, &t[i..])),
+      Some(('?', rest)) => !t.is_empty() && go(rest, &t[1..]),
+      Some((c, rest)) => t.first() == Some(c) && go(rest, &t[1..]),
     }
   }
-  true
+  go(&pattern.chars().collect::<Vec<_>>(), &text.chars().collect::<Vec<_>>())
 }
 
 #[test]
@@ -475,6 +471,10 @@ fn glob_matcher_handles_wildcards() {
   assert!(!glob_matches("task-*", "main"));
   assert!(!glob_matches("mainx*", "main"));
   assert!(!glob_matches("ma*ain", "main"));
+  assert!(glob_matches("ma?n", "main"));
+  assert!(glob_matches("?*", "m"));
+  assert!(!glob_matches("ma?n", "man"));
+  assert!(!glob_matches("?", ""));
 }
 
 #[test]
@@ -558,9 +558,10 @@ fn a_real_main_webview_window_can_dock_children_with_production_grants() {
   };
   assert!(get_ipc_response(&main, request("screens_layout")).is_ok());
   assert!(get_ipc_response(&main, request("screen_show")).is_ok());
+  assert!(get_ipc_response(&main, request("screens_active")).is_ok());
   let child = Child(app.get_webview("manager").unwrap());
   assert!(get_ipc_response(&child, request("manager_rooms")).is_ok());
-  for cmd in ["screens_layout", "screen_show", "plugin:window|close", "plugin:window|start_dragging"] {
+  for cmd in ["screens_layout", "screens_active", "screen_show", "plugin:window|close", "plugin:window|start_dragging"] {
     let err = get_ipc_response(&child, request(cmd)).unwrap_err().to_string();
     assert!(err.contains("not allowed"), "{cmd}: {err}");
   }
@@ -569,12 +570,14 @@ fn a_real_main_webview_window_can_dock_children_with_production_grants() {
 
 #[test]
 fn screens_layout_is_allowed_for_the_main_webview_only() {
-  assert!(child_call("main", "screens_layout").is_ok());
-  for child in ["manager", "decisions", "outbox"] {
-    assert!(denied(child, "screens_layout"), "{child}");
-  }
-  for label in ["terminal", "task-1", "decisions", "manager"] {
-    assert!(call(label, "screens_layout").unwrap_err().contains("not allowed on window"), "{label}");
+  for cmd in ["screens_layout", "screens_active"] {
+    assert!(child_call("main", cmd).is_ok(), "{cmd}");
+    for child in ["manager", "decisions", "outbox"] {
+      assert!(denied(child, cmd), "{cmd} on {child}");
+    }
+    for label in ["terminal", "task-1", "decisions", "manager"] {
+      assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on {label}");
+    }
   }
 }
 
@@ -589,5 +592,5 @@ fn docked_pages_never_take_a_webview_window_command_argument() {
     assert!(!signature.contains("WebviewWindow"), "{signature}");
     commands += 1;
   }
-  assert_eq!(commands, 2);
+  assert_eq!(commands, 3);
 }

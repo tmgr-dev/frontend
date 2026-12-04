@@ -26,7 +26,7 @@ pub fn find<R: Runtime>(app: &AppHandle<R>, label: &str) -> Option<Surface<R>> {
 impl<R: Runtime> Surface<R> {
   pub fn is_visible(&self) -> bool {
     match self {
-      Self::Docked(w) => w.window().is_visible().unwrap_or(false),
+      Self::Docked(w) => w.window().is_visible().unwrap_or(false) && active_screen(w.app_handle()).and_then(Screen::docked_label) == Some(w.label()),
       Self::Standalone(w) => w.is_visible().unwrap_or(false),
     }
   }
@@ -137,6 +137,23 @@ pub fn child_builder<R: Runtime>(label: &str, path: &str) -> tauri::WebviewBuild
     .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
 }
 
+fn active_screen<R: Runtime>(app: &AppHandle<R>) -> Option<Screen> {
+  app.try_state::<ScreensState>().and_then(|s| *s.active.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+fn should_release(active: Option<Screen>) -> bool {
+  active.is_some()
+}
+
+pub fn release_docked<R: Runtime>(app: &AppHandle<R>) {
+  if !should_release(active_screen(app)) {
+    return;
+  }
+  #[cfg(target_os = "macos")]
+  hide_docked_except(app, None);
+  set_active(app, None);
+}
+
 fn set_active<R: Runtime>(app: &AppHandle<R>, screen: Option<Screen>) {
   if let Some(state) = app.try_state::<ScreensState>() {
     *state.active.lock().unwrap_or_else(|e| e.into_inner()) = screen;
@@ -177,11 +194,7 @@ fn hide_docked_except<R: Runtime>(app: &AppHandle<R>, keep: Option<Screen>) {
   for screen in DOCKED.iter().copied().filter(|s| Some(*s) != keep) {
     let Some(label) = screen.docked_label() else { continue };
     if let Some(webview) = app.get_webview(label) {
-      let was_active = app.try_state::<ScreensState>().is_some_and(|s| *s.active.lock().unwrap_or_else(|e| e.into_inner()) == Some(screen));
       let _ = webview.hide();
-      if was_active && screen == Screen::Manager {
-        crate::walk::on_manager_destroyed(app);
-      }
     }
   }
 }
@@ -198,7 +211,7 @@ fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str
     return;
   };
   if !main.is_visible().unwrap_or(false) || main.is_minimized().unwrap_or(false) {
-    crate::tray::show_main(app);
+    crate::tray::show_main_keep_docked(app);
   }
   let bounds = current_bounds(app, &main);
   let webview = match app.get_webview(label) {
@@ -216,6 +229,8 @@ fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str
         Ok(webview) => webview,
         Err(e) => {
           log::error!("[screens] {label} child failed: {e}");
+          open_standalone(app, screen, card);
+          set_active(app, None);
           return;
         }
       }
@@ -277,6 +292,12 @@ pub fn screen_show<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, screen: S
 }
 
 #[tauri::command]
+pub fn screens_active<R: Runtime>(webview: Webview<R>, app: AppHandle<R>) -> Result<Option<&'static str>, String> {
+  require_label(webview.label(), "main")?;
+  Ok(active_screen(&app).map(Screen::name))
+}
+
+#[tauri::command]
 pub fn screens_layout<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, state: State<'_, ScreensState>, rail_width: f64, titlebar_height: f64) -> Result<(), String> {
   require_label(webview.label(), "main")?;
   if !rail_width.is_finite() || !titlebar_height.is_finite() {
@@ -316,6 +337,14 @@ mod tests {
   fn child_bounds_never_go_negative() {
     assert_eq!(child_bounds(50.0, 20.0, 72.0, 40.0), (72.0, 40.0, 0.0, 0.0));
     assert_eq!(child_bounds(500.0, 500.0, -5.0, -1.0), (0.0, 0.0, 500.0, 500.0));
+  }
+
+  #[test]
+  fn showing_main_releases_docked_pages_only_when_one_is_active() {
+    assert!(!should_release(None));
+    for screen in DOCKED {
+      assert!(should_release(Some(screen)));
+    }
   }
 
   #[test]

@@ -2,7 +2,7 @@ import '@/assets/styles/_design-tokens.scss';
 import { detectLocale, i18n, setLocale, storedLocale } from '@/i18n';
 import { followStoredLocale } from '@/i18n/followStoredLocale';
 import { followStoredTheme } from '@/theme/followStoredTheme';
-import { applyEmbeddedClass } from '@/utils/embedded';
+import { applyEmbeddedClass, disableDragRegions } from '@/utils/embedded';
 import '@fontsource/exo-2/400.css';
 import '@fontsource/exo-2/500.css';
 import '@fontsource/exo-2/600.css';
@@ -14,6 +14,7 @@ import App from './components/App.vue';
 import './outbox.css';
 
 applyEmbeddedClass();
+disableDragRegions();
 followStoredTheme();
 followStoredLocale();
 

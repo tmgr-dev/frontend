@@ -369,6 +369,11 @@ pub(crate) fn plugin_section_label(section: &PluginTraySection) -> String {
 }
 
 pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
+  crate::screens::release_docked(app);
+  show_main_keep_docked(app);
+}
+
+pub fn show_main_keep_docked<R: Runtime>(app: &AppHandle<R>) {
   if let Some(window) = crate::screens::main_window(app) {
     let _ = window.unminimize();
     let _ = window.show();

@@ -124,6 +124,15 @@
 			const { invoke } = await import('@tauri-apps/api/core');
 			await invoke('screens_layout', screensLayoutArgs(collapsed));
 		} catch {}
+		await syncActiveScreen();
+	};
+
+	const syncActiveScreen = async () => {
+		try {
+			const { invoke } = await import('@tauri-apps/api/core');
+			const screen = await invoke('screens_active');
+			activeScreen.value = parseActiveScreen({ screen });
+		} catch {}
 	};
 
 	const readCount = async (command: string): Promise<number> => {

@@ -171,6 +171,7 @@ const APP_COMMANDS: &[&str] = &[
   "terminal_show",
   "screen_show",
   "screens_layout",
+  "screens_active",
   "shell_machines",
   "shell_caps",
   "shell_list",
