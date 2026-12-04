@@ -565,7 +565,7 @@
 			};
 
 			const onVoiceKeyUp = (event: KeyboardEvent) => {
-				if (dictation.isHeld() && isPttRelease(dictation.hotkey(), event)) {
+				if (dictation.isHeld() && isPttRelease(dictation.heldHotkey(), event)) {
 					dictation.end();
 				}
 			};

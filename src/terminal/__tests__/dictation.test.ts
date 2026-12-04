@@ -55,6 +55,7 @@ describe('terminal dictation', () => {
 			polishFails?: boolean;
 			llmEnabled?: boolean;
 			managerPolish?: boolean;
+			hotkey?: 'F9' | 'Alt+Space';
 		} = {},
 	) => {
 		const input = jest.fn();
@@ -81,7 +82,7 @@ describe('terminal dictation', () => {
 		const states: string[] = [];
 		const errors: string[] = [];
 		const loadSettings = jest.fn(async () => ({
-			pttHotkey: 'Alt+Space' as const,
+			pttHotkey: opts.hotkey ?? ('Alt+Space' as const),
 			language: 'auto' as const,
 			techNormalize: false,
 			inputDeviceId: '',
@@ -184,6 +185,17 @@ describe('terminal dictation', () => {
 		t.dictation.end();
 		await flush();
 		expect(t.loadSettings).toHaveBeenCalledTimes(2);
+		t.unregister();
+	});
+
+	it('keeps the hotkey of the press when settings change mid-press', async () => {
+		const t = setup({ hotkey: 'F9' });
+		expect(t.dictation.heldHotkey()).toBe('Alt+Space');
+		await t.dictation.start('leaf');
+		expect(t.dictation.hotkey()).toBe('F9');
+		expect(t.dictation.heldHotkey()).toBe('Alt+Space');
+		t.dictation.end();
+		expect(t.dictation.heldHotkey()).toBe('F9');
 		t.unregister();
 	});
 

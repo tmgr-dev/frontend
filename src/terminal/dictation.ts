@@ -130,6 +130,7 @@ export const createDictation = (
 ) => {
 	const d: DictationDeps = { ...defaultDeps(deps), ...deps };
 	let settings: VoiceSettings = defaultSettings();
+	let pressHotkey = settings.pttHotkey;
 	let capture: CaptureLike | null = null;
 	let held = false;
 	let pressToken = 0;
@@ -193,6 +194,7 @@ export const createDictation = (
 	const start = async (target: string): Promise<void> => {
 		if (held || capture) return;
 		held = true;
+		pressHotkey = settings.pttHotkey;
 		const token = ++pressToken;
 		await load();
 		if (!held || token !== pressToken) return;
@@ -241,6 +243,7 @@ export const createDictation = (
 		end,
 		load,
 		hotkey: () => settings.pttHotkey,
+		heldHotkey: () => (held ? pressHotkey : settings.pttHotkey),
 		llmReady: () => llmConfigured(settings.llm),
 		isHeld: () => held,
 		dispose: end,
