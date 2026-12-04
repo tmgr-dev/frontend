@@ -1,0 +1,7 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "cli-install",
+	"description": "Install the bundled tmgr command-line tool: main window only.",
+	"webviews": ["main"],
+	"permissions": ["allow-cli-install-status", "allow-cli-install"]
+}

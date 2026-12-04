@@ -1,5 +1,6 @@
 mod activity;
 mod agent_connect;
+mod cli_install;
 mod app_links;
 #[cfg(target_os = "macos")]
 mod app_menu;
@@ -639,7 +640,9 @@ pub fn run() {
       manager::open_in_app::manager_open_url_in,
       manager::open_in_app::manager_open_path,
       manager::manager_set_relay_auth,
-      manager::manager_clear_relay_auth
+      manager::manager_clear_relay_auth,
+      cli_install::cli_install_status,
+      cli_install::cli_install
     ])
     .on_window_event(|window, event| {
       runner::commands::on_window_event(window, event);
@@ -735,6 +738,7 @@ pub fn run() {
       plugin_tick::start(app.handle());
       local_watch::start(app.handle());
       runner::commands::setup(app.handle());
+      cli_install::startup(app.handle());
       plugin_dev::init_safe_mode(app.handle());
       if let Err(error) = local_access::setup(app.handle()) {
         log::error!("[local-access] failed to start: {error}");

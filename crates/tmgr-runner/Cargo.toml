@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 tmgr-ipc.workspace = true
+tmgr-service.workspace = true
 tmgr-fuzzy.workspace = true
 tmgr-approval.workspace = true
 tmgr-usage.workspace = true

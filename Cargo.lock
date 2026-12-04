@@ -4378,6 +4378,7 @@ dependencies = [
  "tmgr-chat-relay",
  "tmgr-fuzzy",
  "tmgr-ipc",
+ "tmgr-service",
  "tmgr-session",
  "tmgr-spawn-auth",
  "tmgr-usage",
@@ -4386,6 +4387,13 @@ dependencies = [
  "unicode-width",
  "vt100",
  "vte",
+]
+
+[[package]]
+name = "tmgr-service"
+version = "1.0.229"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

@@ -38,4 +38,22 @@ if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
 	extra_args+=(--config '{"bundle":{"createUpdaterArtifacts":false}}')
 fi
 
+case "$(uname -s)-$(uname -m)" in
+	Darwin-arm64) cli_build=aarch64-apple-darwin; cli_name=aarch64-apple-darwin ;;
+	Linux-x86_64) cli_build=x86_64-unknown-linux-musl; cli_name=x86_64-unknown-linux-gnu ;;
+	Linux-aarch64) cli_build=aarch64-unknown-linux-musl; cli_name=aarch64-unknown-linux-gnu ;;
+	*) cli_build=""; cli_name="" ;;
+esac
+if [[ -n "$cli_build" ]]; then
+	rustup target add "$cli_build"
+	TMGR_BUILD_COMMIT="${TMGR_BUILD_COMMIT:-$(git rev-parse HEAD)}" \
+		cargo build --release --locked -p tmgr-cli --features runner --target "$cli_build"
+	mkdir -p src-tauri/binaries
+	cp "${CARGO_TARGET_DIR:-target}/$cli_build/release/tmgr" "src-tauri/binaries/tmgr-cli-$cli_name"
+	"src-tauri/binaries/tmgr-cli-$cli_name" --version
+	extra_args+=(--config src-tauri/tauri.cli-sidecar.conf.json)
+else
+	echo "No bundled CLI for this host; building the app without it." >&2
+fi
+
 CI="${CI:-true}" npx tauri build ${extra_args[@]+"${extra_args[@]}"} "$@"

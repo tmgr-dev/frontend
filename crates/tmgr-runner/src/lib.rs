@@ -75,7 +75,7 @@ pub mod questions;
 #[cfg(unix)]
 pub mod restore;
 #[cfg(unix)]
-pub mod service;
+pub use tmgr_service as service;
 #[cfg(unix)]
 pub mod sessionwt;
 #[cfg(unix)]

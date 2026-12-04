@@ -1,6 +1,6 @@
 [package]
 name = "tmgr"
-version = "0.9.274"
+version = "0.9.275"
 description = "TMGR desktop app"
 authors = ["TMGR"]
 license = ""
@@ -98,6 +98,7 @@ sherpa-onnx = "=2.0.3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+tmgr-service = { path = "../crates/tmgr-service" }
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-autostart = "2"

@@ -5924,7 +5924,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tmgr"
-version = "0.9.274"
+version = "0.9.275"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -5979,6 +5979,7 @@ dependencies = [
  "tmgr-ipc",
  "tmgr-onetime",
  "tmgr-phone",
+ "tmgr-service",
  "tmgr-session",
  "tmgr-spawn-auth",
  "tmgr-usage",
@@ -6054,6 +6055,10 @@ dependencies = [
  "sha2 0.11.1",
  "subtle",
 ]
+
+[[package]]
+name = "tmgr-service"
+version = "1.0.229"
 
 [[package]]
 name = "tmgr-session"

@@ -851,5 +851,28 @@
 		"addFailed": "Could not add the time entry: {message}",
 		"toastTitle": "{n} time suggestion from activity | {n} time suggestions from activity",
 		"toastReview": "Review"
+	},
+	"cliInstall": {
+		"title": "Command line tool",
+		"label": "tmgr in the terminal",
+		"install": "Install command line tool",
+		"update": "Update command line tool",
+		"states": {
+			"notBundled": "This build does not include the command line tool.",
+			"missing": "Not installed. It will be installed to {path}.",
+			"upToDate": "Version {version} is installed at {path}. Up to date.",
+			"updateAvailable": "Version {installed} is installed at {path}. Version {bundled} is available.",
+			"newerInstalled": "A newer tmgr ({installed}) is installed at {path}. It was left unchanged.",
+			"foreign": "Another program is at {path}. It is replaced only after you confirm."
+		},
+		"pathHint": "The install folder is not on your PATH. Add it to your shell profile:",
+		"shadowedBy": "Another tmgr at {path} runs before this one in your PATH.",
+		"registerService": "Also run the agent runner in the background at login",
+		"confirm": {
+			"title": "Replace the command line tool?",
+			"replaceBinary": "Replace the existing tmgr at {path}?",
+			"repointService": "The background runner service currently runs {path}; switch it to ~/.local/bin/tmgr?",
+			"action": "Continue"
+		}
 	}
 }

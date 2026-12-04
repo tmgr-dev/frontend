@@ -104,7 +104,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: |
+            . -> target
+            ./src-tauri -> target
 
       - run: npm ci
 
@@ -157,6 +159,26 @@ jobs:
           fi
           rm -f "$RUNNER_TEMP/widget-cert.p12"
 
+      - name: build the bundled tmgr CLI
+        if: matrix.name != 'windows'
+        env:
+          TMGR_BUILD_COMMIT: ${{ github.sha }}
+        run: |
+          case "${{ matrix.name }}" in
+            macos) BUILD=aarch64-apple-darwin; NAME=aarch64-apple-darwin ;;
+            linux) BUILD=x86_64-unknown-linux-musl; NAME=x86_64-unknown-linux-gnu ;;
+            linux-arm) BUILD=aarch64-unknown-linux-musl; NAME=aarch64-unknown-linux-gnu ;;
+          esac
+          if [ "${{ matrix.name }}" != "macos" ]; then
+            sudo apt-get install -y musl-tools
+          fi
+          rustup target add "$BUILD"
+          cargo build --release --locked -p tmgr-cli --features runner --target "$BUILD"
+          mkdir -p src-tauri/binaries
+          cp "target/$BUILD/release/tmgr" "src-tauri/binaries/tmgr-cli-$NAME"
+          file "src-tauri/binaries/tmgr-cli-$NAME"
+          "src-tauri/binaries/tmgr-cli-$NAME" --version
+
       # The widget step and this step see signing secrets, and only on tag pushes. Tauri treats a set-but-empty
       # APPLE_* variable as configured, so empty ones are dropped before the build.
       - name: build and sign
@@ -179,7 +201,11 @@ jobs:
             if [ -z "${!name}" ]; then unset "$name"; fi
           done
           if [ "$DRY_RUN" = "true" ]; then export TAURI_SIGNING_PRIVATE_KEY="$DRY_RUN_KEY"; fi
-          npx tauri build --bundles ${{ matrix.bundles }}
+          SIDECAR=()
+          if [ "${{ matrix.name }}" != "windows" ]; then
+            SIDECAR=(--config src-tauri/tauri.cli-sidecar.conf.json)
+          fi
+          npx tauri build --bundles ${{ matrix.bundles }} ${SIDECAR[@]+"${SIDECAR[@]}"}
 
       - name: no espeak in the release binary
         run: |
@@ -204,6 +230,28 @@ jobs:
           fi
           codesign -d --entitlements - "$APPEX" 2>&1 | tee "$RUNNER_TEMP/appex-entitlements.txt"
           grep -q 'com.apple.security.app-sandbox' "$RUNNER_TEMP/appex-entitlements.txt"
+
+      - name: verify the bundled CLI in the macOS bundle
+        if: matrix.name == 'macos'
+        run: |
+          CLI=src-tauri/target/release/bundle/macos/TMGR.app/Contents/MacOS/tmgr-cli
+          test -x "$CLI"
+          codesign -dv --verbose=4 "$CLI" 2> "$RUNNER_TEMP/cli-sig.txt"
+          cat "$RUNNER_TEMP/cli-sig.txt"
+          grep '^Identifier=' "$RUNNER_TEMP/cli-sig.txt"
+          if [ "$DRY_RUN" = "false" ]; then
+            codesign --verify --strict --verbose=2 "$CLI"
+            grep -q 'Authority=Developer ID Application' "$RUNNER_TEMP/cli-sig.txt"
+            grep -Eq 'flags=0x[0-9a-f]+\(.*runtime' "$RUNNER_TEMP/cli-sig.txt"
+            grep -q '^Timestamp=' "$RUNNER_TEMP/cli-sig.txt"
+          fi
+
+      - name: verify the bundled CLI in the deb
+        if: startsWith(matrix.name, 'linux')
+        run: |
+          DEB=$(ls "$PWD"/src-tauri/target/release/bundle/deb/*.deb | head -n 1)
+          dpkg -c "$DEB" | grep -E 'usr/(bin|lib)/' || true
+          dpkg -c "$DEB" | awk '{print $NF}' | grep -Eq '^\.?/?usr/bin/tmgr-cli$'
 
       - name: stage bundles
         run: |
@@ -243,7 +291,9 @@ jobs:
         run: |
           DEB=$(ls "$PWD"/staging/TMGR_${APP_VERSION}_*.deb)
           sudo apt-get install -y "$DEB"
-          BIN=$(dpkg -L "$(dpkg-deb -f "$DEB" Package)" | grep '^/usr/bin/' | head -n 1)
+          BIN=/usr/bin/tmgr
+          test -x "$BIN"
+          test -x /usr/bin/tmgr-cli
           echo "binary: $BIN"
           LOG="$RUNNER_TEMP/smoke.log"
           export LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 RUST_BACKTRACE=1
