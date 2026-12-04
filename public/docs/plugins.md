@@ -443,7 +443,7 @@ Rules:
 | --- | --- | --- | --- |
 | `tmgr.ui.notify(message, options?)` | Shows a notification, attributed to the plugin. Suppressed while Do Not Disturb is on. | `notifications` | Rate limited per plugin. |
 | `tmgr.ui.refresh(kind, id)` | Asks the app to draw the plugin's badges, page or section again. | none | Throttled per plugin. |
-| `tmgr.ui.setStatusBarItem(id, item)` | Text (and optional command) in the status bar. `null` removes it. | none | `id` must be in `contributes.statusBarItems`; `text` at most 60 characters. |
+| `tmgr.ui.setStatusBarItem(id, item)` | Text (and optional command) in the desktop titlebar. `null` removes it. | none | `id` must be in `contributes.statusBarItems`; `text` at most 60 characters. |
 | `tmgr.ui.setTrayItem(id, item)` | A submenu in the menu bar icon. `null` removes it. | `tray` (needs machine consent in shared workspaces) | `id` in `contributes.trayItems`, at most 5; at most 10 entries; titles are shortened, see below. |
 | `tmgr.ui.setTrayTitle(text)` | Text next to the menu bar icon. | `tray` | Only the plugin chosen in Settings; at most 12 characters, one line. |
 | `tmgr.ui.dnd()` | Reads whether Do Not Disturb is active. | none | Read-only. |

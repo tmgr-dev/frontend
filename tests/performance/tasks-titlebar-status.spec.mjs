@@ -12,7 +12,8 @@ const headerOverflow = (page) =>
     return {
       scroll: header.scrollWidth,
       client: header.clientWidth,
-      right: document.querySelector('[data-testid="titlebar-status-dot"]')
+      right: document
+        .querySelector('[data-testid="titlebar-status-dot"]')
         .getBoundingClientRect().right,
       viewport: window.innerWidth,
     };
@@ -29,7 +30,9 @@ for (const width of [1400, 900]) {
 
     const dot = page.getByTestId('titlebar-status-dot');
     await expect(dot).toBeVisible();
-    await expect(page.locator('header').getByTestId('titlebar-status-dot')).toHaveCount(1);
+    await expect(
+      page.locator('header').getByTestId('titlebar-status-dot'),
+    ).toHaveCount(1);
 
     const overflow = await headerOverflow(page);
     console.log(`width=${width}`, JSON.stringify(overflow));
