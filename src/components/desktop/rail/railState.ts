@@ -3,6 +3,14 @@ export type RailKey =
 
 export type RailScreen = Exclude<RailKey, 'tasks' | 'pages'>;
 
+export type DockedScreen = 'manager' | 'decisions' | 'outbox';
+
+export const DOCKED_SCREENS: readonly DockedScreen[] = [
+	'manager',
+	'decisions',
+	'outbox',
+];
+
 export const RAIL_KEYS: readonly RailKey[] = [
 	'tasks',
 	'pages',
@@ -15,6 +23,8 @@ export const RAIL_KEYS: readonly RailKey[] = [
 export const RAIL_STORAGE_KEY = 'tmgr.rail.collapsed';
 
 export const RAIL_WIDTH = { expanded: 72, collapsed: 52 } as const;
+
+export const TITLEBAR_HEIGHT = 40;
 
 const HOTKEY_CODES = new Map<string, RailKey>([
 	['KeyH', 'tasks'],
@@ -67,6 +77,22 @@ export const railRoute = (
 	return null;
 };
 
+export const parseActiveScreen = (payload: unknown): DockedScreen | null => {
+	const screen = (payload as { screen?: unknown } | null | undefined)?.screen;
+	return (DOCKED_SCREENS as readonly unknown[]).includes(screen)
+		? (screen as DockedScreen)
+		: null;
+};
+
+export const isRailItemActive = (
+	key: RailKey,
+	routeName: string | null | undefined,
+	activeScreen: DockedScreen | null,
+): boolean => {
+	if (activeScreen) return key === activeScreen;
+	return isRailRouteActive(key, routeName);
+};
+
 export const isRailRouteActive = (
 	key: RailKey,
 	routeName: string | null | undefined,
@@ -95,6 +121,13 @@ export const writeRailCollapsed = (collapsed: boolean): void => {
 
 export const railWidthPx = (collapsed: boolean): string =>
 	`${collapsed ? RAIL_WIDTH.collapsed : RAIL_WIDTH.expanded}px`;
+
+export const screensLayoutArgs = (
+	collapsed: boolean,
+): { railWidth: number; titlebarHeight: number } => ({
+	railWidth: collapsed ? RAIL_WIDTH.collapsed : RAIL_WIDTH.expanded,
+	titlebarHeight: TITLEBAR_HEIGHT,
+});
 
 export const normalizeBadgeCount = (value: unknown): number =>
 	typeof value === 'number' && Number.isFinite(value) && value > 0

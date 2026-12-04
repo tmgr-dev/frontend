@@ -5075,3 +5075,8 @@ html.dark .manager .reply-chip {
 	pointer-events: none;
 	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
 }
+
+html.embedded .manager .side .side-titlebar,
+html.embedded.mac-overlay .manager .side .side-titlebar {
+	display: none;
+}

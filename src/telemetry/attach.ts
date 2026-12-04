@@ -1,3 +1,4 @@
+import { isEmbedded } from '@/utils/embedded';
 import type { Telemetry } from './client';
 import type { UsageConsent } from './consent';
 
@@ -29,6 +30,7 @@ export const attachTelemetry = (
 
 // Any JS close-requested listener makes Tauri block the native close; only `main` hides instead of closing.
 export const onMainWindowClose = async (handler: () => void): Promise<void> => {
+	if (isEmbedded()) return;
 	const { getCurrentWindow } = await import('@tauri-apps/api/window');
 	const win = getCurrentWindow();
 	if (win.label !== 'main') return;

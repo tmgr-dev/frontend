@@ -1,9 +1,17 @@
 import { t } from '@/i18n';
+import { isEmbedded } from './embedded';
 export const isDesktopApp = (): boolean =>
 	typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
-export const desktopWindowLabel = (): string | null =>
-	(window as any).__TAURI_INTERNALS__?.metadata?.currentWindow?.label ?? null;
+export const desktopWindowLabel = (): string | null => {
+	const meta = (window as any).__TAURI_INTERNALS__?.metadata;
+	if (isEmbedded()) {
+		return (
+			(window as any).__TMGR_LABEL__ ?? meta?.currentWebview?.label ?? null
+		);
+	}
+	return meta?.currentWindow?.label ?? null;
+};
 
 export type DesktopPlatform = 'macos' | 'windows' | 'linux';
 

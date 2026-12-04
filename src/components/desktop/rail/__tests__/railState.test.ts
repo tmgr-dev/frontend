@@ -1,14 +1,19 @@
 import {
 	isCollapseHotkey,
 	isRailChordHeld,
+	isRailItemActive,
 	isRailKey,
 	isRailRouteActive,
 	normalizeBadgeCount,
+	parseActiveScreen,
 	RAIL_STORAGE_KEY,
+	RAIL_WIDTH,
 	railKeyFromHotkey,
 	railRoute,
 	railWidthPx,
 	readRailCollapsed,
+	screensLayoutArgs,
+	TITLEBAR_HEIGHT,
 	writeRailCollapsed,
 } from '../railState';
 
@@ -152,5 +157,41 @@ describe('normalizeBadgeCount', () => {
 		expect(normalizeBadgeCount(Number.NaN)).toBe(0);
 		expect(normalizeBadgeCount('4')).toBe(0);
 		expect(normalizeBadgeCount(undefined)).toBe(0);
+	});
+});
+
+describe('docked screens', () => {
+	it('parses the screens://active payload', () => {
+		expect(parseActiveScreen({ screen: 'manager' })).toBe('manager');
+		expect(parseActiveScreen({ screen: 'outbox' })).toBe('outbox');
+		expect(parseActiveScreen({ screen: null })).toBeNull();
+		expect(parseActiveScreen({ screen: 'terminal' })).toBeNull();
+		expect(parseActiveScreen(undefined)).toBeNull();
+	});
+
+	it('highlights the docked screen and not the route', () => {
+		expect(isRailItemActive('decisions', 'WorkspaceBoard', 'decisions')).toBe(
+			true,
+		);
+		expect(isRailItemActive('tasks', 'WorkspaceBoard', 'decisions')).toBe(
+			false,
+		);
+		expect(isRailItemActive('pages', 'WorkspacePage', 'manager')).toBe(false);
+	});
+
+	it('falls back to the route when nothing is docked', () => {
+		expect(isRailItemActive('tasks', 'WorkspaceBoard', null)).toBe(true);
+		expect(isRailItemActive('manager', 'WorkspaceBoard', null)).toBe(false);
+	});
+
+	it('builds the screens_layout payload', () => {
+		expect(screensLayoutArgs(false)).toEqual({
+			railWidth: RAIL_WIDTH.expanded,
+			titlebarHeight: TITLEBAR_HEIGHT,
+		});
+		expect(screensLayoutArgs(true)).toEqual({
+			railWidth: RAIL_WIDTH.collapsed,
+			titlebarHeight: TITLEBAR_HEIGHT,
+		});
 	});
 });

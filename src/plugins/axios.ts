@@ -113,6 +113,12 @@ const hardLogout = async ({ expired = true } = {}) => {
 		await getCurrentWindow().close();
 		return;
 	}
+	if (isDesktopApp()) {
+		try {
+			const { invoke } = await import('@tauri-apps/api/core');
+			await invoke('screen_show', { screen: 'tasks' });
+		} catch {}
+	}
 	if (expired && store.state.token) {
 		markSessionExpired();
 	}

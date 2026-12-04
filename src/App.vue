@@ -29,6 +29,7 @@
 		<div class="font-sans text-ink" :key="$store.state.appRerenderKey">
 			<div class="flex min-h-screen">
 				<DesktopRail v-if="isDesktop && $store.getters.canUseApp" />
+				<DockedScreenBar v-if="isDesktop && $store.getters.canUseApp" />
 				<CustomSidebar>
 					<router-view v-slot="{ Component, route }">
 						<SettingsLayout v-if="route.meta.settingsLayout">
@@ -115,6 +116,7 @@
 	import DesktopDownloads from '@/components/desktop/DesktopDownloads.vue';
 	import DesktopHotkeys from '@/components/desktop/DesktopHotkeys.vue';
 	import DesktopRail from '@/components/desktop/DesktopRail.vue';
+	import DockedScreenBar from '@/components/desktop/DockedScreenBar.vue';
 	import DesktopTray from '@/components/desktop/DesktopTray.vue';
 	import DesktopUpdateCheck from '@/components/desktop/DesktopUpdateCheck.vue';
 	import DesktopWhatsNew from '@/components/desktop/DesktopWhatsNew.vue';
@@ -194,6 +196,7 @@
 			DesktopDownloads,
 			DesktopHotkeys,
 			DesktopRail,
+			DockedScreenBar,
 			DesktopTray,
 			DesktopUpdateCheck,
 			DesktopWhatsNew,

@@ -1,5 +1,6 @@
 <template>
 	<nav
+		ref="railEl"
 		data-testid="desktop-rail"
 		:aria-label="$t('desktop.rail.groupLabel')"
 		class="sticky top-0 z-20 flex h-svh shrink-0 flex-col gap-1 self-start border-r border-sidebar-border bg-sidebar px-1.5 pb-2 text-sidebar-foreground"
@@ -84,19 +85,21 @@
 	import {
 		isCollapseHotkey,
 		isRailChordHeld,
+		isRailItemActive,
 		isRailKey,
-		isRailRouteActive,
 		normalizeBadgeCount,
+		parseActiveScreen,
 		RAIL_HOTKEY_LETTER,
 		RAIL_KEYS,
 		railKeyFromHotkey,
 		railRoute,
 		railWidthPx,
 		readRailCollapsed,
+		screensLayoutArgs,
 		writeRailCollapsed,
 		type RailKey,
-		type RailScreen,
 	} from './rail/railState';
+	import { activeScreen } from './rail/activeScreen';
 
 	const ICONS = {
 		tasks: LayoutGrid,
@@ -107,13 +110,20 @@
 		terminal: SquareTerminal,
 	};
 
-	const openScreen = async (screen: RailScreen) => {
+	const openScreen = async (screen: RailKey) => {
 		try {
 			const { invoke } = await import('@tauri-apps/api/core');
 			await invoke('screen_show', { screen });
 		} catch (error) {
 			console.error(`Could not open ${screen}`, error);
 		}
+	};
+
+	const sendLayout = async (collapsed: boolean) => {
+		try {
+			const { invoke } = await import('@tauri-apps/api/core');
+			await invoke('screens_layout', screensLayoutArgs(collapsed));
+		} catch {}
 	};
 
 	const readCount = async (command: string): Promise<number> => {
@@ -133,6 +143,7 @@
 			const needsTitlebarInset = !hasNativeTitleBar();
 
 			const collapsed = ref(readRailCollapsed());
+			const railEl = ref<HTMLElement | null>(null);
 			const hints = ref(false);
 			const pendingDecisions = ref(0);
 			const pendingOutbox = ref(0);
@@ -153,7 +164,11 @@
 					icon: ICONS[key],
 					label: t(`desktop.rail.${key}`),
 					badge: badgeOf(key),
-					active: isRailRouteActive(key, route.name as string | undefined),
+					active: isRailItemActive(
+						key,
+						route.name as string | undefined,
+						activeScreen.value,
+					),
 				})),
 			);
 
@@ -164,7 +179,7 @@
 			const activate = (key: RailKey) => {
 				const path = railRoute(key, workspaceCode.value);
 				if (path) {
-					void router.push(path);
+					void openScreen(key).then(() => router.push(path));
 					return;
 				}
 				if (key === 'tasks' || key === 'pages') return;
@@ -193,6 +208,13 @@
 				},
 				{ immediate: true },
 			);
+
+			let layoutTimer: ReturnType<typeof setTimeout> | undefined;
+			const scheduleLayout = () => {
+				clearTimeout(layoutTimer);
+				layoutTimer = setTimeout(() => void sendLayout(collapsed.value), 50);
+			};
+			watch(collapsed, scheduleLayout);
 
 			const onKeydown = (event: KeyboardEvent) => {
 				if (isCollapseHotkey(event)) {
@@ -249,6 +271,13 @@
 				window.addEventListener('keydown', onKeydown, true);
 				window.addEventListener('keyup', onKeyup, true);
 				window.addEventListener('blur', onBlur);
+				window.addEventListener('resize', scheduleLayout);
+				if (typeof ResizeObserver !== 'undefined' && railEl.value) {
+					const observer = new ResizeObserver(scheduleLayout);
+					observer.observe(railEl.value);
+					keep(() => observer.disconnect());
+				}
+				void sendLayout(collapsed.value);
 				void syncCount(
 					'decisions://changed',
 					'decisions_open_count',
@@ -264,6 +293,11 @@
 						const { listen } = await import('@tauri-apps/api/event');
 						keep(await listen('rail://toggle', () => toggleCollapsed()));
 						keep(
+							await listen<unknown>('screens://active', (e) => {
+								activeScreen.value = parseActiveScreen(e.payload);
+							}),
+						);
+						keep(
 							await listen<unknown>('rail://go', (e) => {
 								if (isRailKey(e.payload)) activate(e.payload);
 							}),
@@ -277,12 +311,15 @@
 				window.removeEventListener('keydown', onKeydown, true);
 				window.removeEventListener('keyup', onKeyup, true);
 				window.removeEventListener('blur', onBlur);
+				window.removeEventListener('resize', scheduleLayout);
+				clearTimeout(layoutTimer);
 				stops.splice(0).forEach((stop) => stop());
 				document.documentElement.style.removeProperty('--rail-w');
 			});
 
 			return {
 				RAIL_HOTKEY_LETTER,
+				railEl,
 				collapsed,
 				collapseLabel,
 				hints,

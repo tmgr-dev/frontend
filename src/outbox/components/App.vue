@@ -456,6 +456,7 @@
 <script lang="ts">
 	import { i18n, t } from '@/i18n';
 	import { desktopPlatform } from '@/utils/desktop';
+	import { isEmbedded } from '@/utils/embedded';
 	import { invoke } from '@tauri-apps/api/core';
 	import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -629,43 +630,49 @@
 			} catch {
 				// Ignore in non-Tauri test environments
 			}
-			try {
-				let allowClose = false;
-				this.unlistenClose = await getCurrentWindow().onCloseRequested(
-					async (event) => {
-						if (allowClose) return;
-						event.preventDefault();
-						if (this.isClosing) return;
-						this.isClosing = true;
-						this.cancelDraftSaveTimer();
-						try {
-							await this.flushAllDirtyDrafts();
-							await this.mutationQueue;
-							if (Object.keys(this.dirtyById).length > 0) {
-								throw new Error('Pending draft edits remain unsaved');
+			if (isEmbedded()) {
+				window.addEventListener('pagehide', this.flushOnHide);
+				document.addEventListener('visibilitychange', this.flushOnHide);
+			} else
+				try {
+					let allowClose = false;
+					this.unlistenClose = await getCurrentWindow().onCloseRequested(
+						async (event) => {
+							if (allowClose) return;
+							event.preventDefault();
+							if (this.isClosing) return;
+							this.isClosing = true;
+							this.cancelDraftSaveTimer();
+							try {
+								await this.flushAllDirtyDrafts();
+								await this.mutationQueue;
+								if (Object.keys(this.dirtyById).length > 0) {
+									throw new Error('Pending draft edits remain unsaved');
+								}
+								allowClose = true;
+								await getCurrentWindow().close();
+							} catch (err) {
+								allowClose = false;
+								this.isClosing = false;
+								this.showToast(
+									t('outbox.toast.error', {
+										message: err instanceof Error ? err.message : String(err),
+									}),
+								);
 							}
-							allowClose = true;
-							await getCurrentWindow().close();
-						} catch (err) {
-							allowClose = false;
-							this.isClosing = false;
-							this.showToast(
-								t('outbox.toast.error', {
-									message: err instanceof Error ? err.message : String(err),
-								}),
-							);
-						}
-					},
-				);
-			} catch {
-				// Ignore in non-Tauri test environments
-			}
+						},
+					);
+				} catch {
+					// Ignore in non-Tauri test environments
+				}
 			await this.refresh();
 			await this.refreshDecisionsCount();
 		},
 		unmounted() {
 			window.removeEventListener('keydown', this.onKeydown);
 			window.removeEventListener('click', this.onWindowClick);
+			window.removeEventListener('pagehide', this.flushOnHide);
+			document.removeEventListener('visibilitychange', this.flushOnHide);
 			this.unlistenOutbox?.();
 			this.unlistenDecisions?.();
 			this.unlistenClose?.();
@@ -673,6 +680,12 @@
 			if (this.draftSaveTimer) clearTimeout(this.draftSaveTimer);
 		},
 		methods: {
+			flushOnHide(event: Event) {
+				if (event.type !== 'pagehide' && document.visibilityState !== 'hidden')
+					return;
+				this.cancelDraftSaveTimer();
+				void this.flushAllDirtyDrafts();
+			},
 			channelName(channel: OutboxChannel): string {
 				return channelDisplayName(channel);
 			},

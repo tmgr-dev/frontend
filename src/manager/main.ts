@@ -1,6 +1,7 @@
 import '@/assets/styles/_design-tokens.scss';
 import { detectLocale, i18n, setLocale, storedLocale } from '@/i18n';
 import { followStoredLocale } from '@/i18n/followStoredLocale';
+import { applyEmbeddedClass } from '@/utils/embedded';
 import '@fontsource/exo-2/400.css';
 import '@fontsource/exo-2/600.css';
 import '@fontsource/exo-2/700.css';
@@ -18,6 +19,7 @@ const applyScheme = () =>
 applyScheme();
 scheme.addEventListener('change', applyScheme);
 
+applyEmbeddedClass();
 applyMacOverlayClass();
 
 followStoredLocale();

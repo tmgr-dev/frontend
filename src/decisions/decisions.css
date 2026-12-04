@@ -1662,3 +1662,10 @@ kbd {
 		transform: rotate(360deg);
 	}
 }
+
+html.embedded .titlebar {
+	display: none;
+}
+html.embedded #root {
+	--titlebar-h: 0px;
+}
