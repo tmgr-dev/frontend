@@ -35,6 +35,15 @@ pub fn is_terminal_page(url: &url::Url, dev: Option<&url::Url>) -> bool {
   is_page_url(url, dev, PAGE)
 }
 
+#[cfg(target_os = "macos")]
+pub fn docked_builder<R: Runtime>(app: &AppHandle<R>) -> tauri::WebviewBuilder<R> {
+  let dev = crate::configured_dev_url(app);
+  crate::screens::child_builder(LABEL, "terminal.html")
+    .disable_drag_drop_handler()
+    .on_navigation(move |url| is_terminal_page(url, dev.as_ref()))
+    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+}
+
 pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
   if let Some(window) = app.get_webview_window(LABEL) {
     let _ = window.unminimize();
@@ -65,7 +74,7 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
 }
 
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
-  if matches!(event, WindowEvent::Destroyed) && window.label() == LABEL {
+  if matches!(event, WindowEvent::Destroyed) && (window.label() == LABEL || window.label() == "main") {
     if let Some(remote) = window.try_state::<RemoteShells>() {
       remote.window_destroyed(LABEL);
     }
@@ -82,7 +91,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 #[tauri::command]
 pub fn terminal_show<R: Runtime>(webview: Webview<R>, app: AppHandle<R>) -> Result<(), String> {
   require_label(webview.label(), "main")?;
-  open_window(&app);
+  crate::screens::show(&app, crate::screens::Screen::Terminal);
   Ok(())
 }
 
@@ -281,12 +290,17 @@ mod tests {
       let perms: Vec<String> = cap["permissions"].as_array().unwrap().iter().filter_map(|p| p.as_str().map(str::to_owned)).collect();
       let windows: Vec<&str> = cap["windows"].as_array().map(|w| w.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
       let name = path.file_name().unwrap().to_string_lossy().into_owned();
-      if name == "terminal.json" {
+      if name == "terminal-window.json" {
         assert_eq!(windows, ["terminal"]);
+        assert!(cap.get("webviews").is_none());
+        assert!(perms.iter().all(|p| p.starts_with("core:window:")), "{perms:?}");
+      } else if name == "terminal.json" {
+        assert_eq!(windows, ["terminal"]);
+        assert_eq!(cap["webviews"], serde_json::json!(["terminal"]));
         let voice = ["allow-manager-stt-settings-get", "allow-manager-stt-transcribe", "allow-manager-stt-llm-chat"];
         for p in &perms {
           assert!(
-            p.starts_with("allow-shell-") || p.starts_with("core:event:") || p.starts_with("core:window:") || voice.contains(&p.as_str()),
+            p.starts_with("allow-shell-") || p.starts_with("core:event:") || voice.contains(&p.as_str()),
             "{p}"
           );
         }

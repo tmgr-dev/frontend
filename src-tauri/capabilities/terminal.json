@@ -1,17 +1,12 @@
 {
 	"$schema": "../gen/schemas/desktop-schema.json",
 	"identifier": "terminal",
-	"description": "Terminal window: the shell commands, window basics, event listening, and voice dictation.",
+	"description": "Terminal: the shell commands, event listening, and voice dictation.",
 	"windows": ["terminal"],
 	"webviews": ["terminal"],
 	"permissions": [
 		"core:event:allow-listen",
 		"core:event:allow-unlisten",
-		"core:window:allow-minimize",
-		"core:window:allow-toggle-maximize",
-		"core:window:allow-internal-toggle-maximize",
-		"core:window:allow-close",
-		"core:window:allow-start-dragging",
 		"allow-shell-machines",
 		"allow-shell-caps",
 		"allow-shell-list",

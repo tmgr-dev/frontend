@@ -80,6 +80,10 @@ probes!(
   recorder_cancel,
   recorder_delete,
   recorder_selftest,
+  manager_stt_settings_get,
+  manager_stt_transcribe,
+  manager_stt_llm_chat,
+  manager_stt_models,
   screen_show,
   screens_layout,
   screens_active,
@@ -354,7 +358,7 @@ impl AsRef<tauri::Webview<tauri::test::MockRuntime>> for Child {
 fn child_call(child: &str, cmd: &str) -> Result<(), String> {
   let app = build_app();
   let window = tauri::window::WindowBuilder::new(&app, "main").build().unwrap();
-  for label in ["main", "manager", "decisions", "outbox"] {
+  for label in ["main", "manager", "decisions", "outbox", "terminal"] {
     window
       .add_child(
         WebviewBuilder::new(label, WebviewUrl::default()),
@@ -506,7 +510,7 @@ const WINDOW_CHROME: [&str; 5] = [
 
 #[test]
 fn docked_children_get_no_window_chrome_while_standalone_windows_keep_it() {
-  for label in ["manager", "decisions", "outbox"] {
+  for label in ["manager", "decisions", "outbox", "terminal"] {
     for cmd in WINDOW_CHROME {
       assert!(denied(label, cmd), "{cmd} on child {label}");
       let standalone = call(label, cmd);
@@ -518,7 +522,7 @@ fn docked_children_get_no_window_chrome_while_standalone_windows_keep_it() {
 #[test]
 fn window_chrome_capabilities_are_window_scoped_only() {
   let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
-  for label in ["manager", "decisions", "outbox"] {
+  for label in ["manager", "decisions", "outbox", "terminal"] {
     let text = std::fs::read_to_string(dir.join(format!("{label}-window.json"))).unwrap();
     let cap: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(cap["windows"], serde_json::json!([label]));
@@ -593,4 +597,121 @@ fn docked_pages_never_take_a_webview_window_command_argument() {
     commands += 1;
   }
   assert_eq!(commands, 3);
+}
+
+const SHELL: [&str; 12] = [
+  "shell_machines",
+  "shell_caps",
+  "shell_list",
+  "shell_create",
+  "shell_attach",
+  "shell_input",
+  "shell_resize",
+  "shell_scroll",
+  "shell_ack",
+  "shell_detach",
+  "shell_kill",
+  "shell_open_link",
+];
+
+const RUNNER_TERM: [&str; 7] = [
+  "runner_term_attach",
+  "runner_term_ack",
+  "runner_term_input",
+  "runner_term_resize",
+  "runner_term_scroll",
+  "runner_term_detach",
+  "runner_term_open_link",
+];
+
+#[test]
+fn docked_terminal_child_reaches_shell_and_voice_commands() {
+  for cmd in SHELL.into_iter().chain(["manager_stt_settings_get", "manager_stt_transcribe", "manager_stt_llm_chat"]) {
+    assert!(child_call("terminal", cmd).is_ok(), "{cmd}");
+  }
+}
+
+#[test]
+fn docked_terminal_child_is_denied_everything_else() {
+  for cmd in [
+    "screen_show",
+    "screens_layout",
+    "screens_active",
+    "manager_rooms",
+    "manager_switch_agent",
+    "manager_reset_identity",
+    "manager_stt_models",
+    "decisions_list",
+    "decisions_get",
+    "decisions_answer",
+    "outbox_create",
+    "outbox_list",
+    "runner_open_terminal",
+    "local_db_execute",
+    "idle_supported",
+  ]
+  .into_iter()
+  .chain(RUNNER_TERM)
+  .chain(WINDOW_CHROME)
+  {
+    assert!(denied("terminal", cmd), "{cmd}");
+  }
+}
+
+#[test]
+fn standalone_terminal_window_keeps_shell_and_window_controls() {
+  for cmd in SHELL {
+    assert!(call("terminal", cmd).is_ok(), "{cmd}");
+  }
+  for cmd in WINDOW_CHROME {
+    let result = call("terminal", cmd);
+    assert!(!result.as_ref().is_err_and(|e| e.contains("not allowed")), "{cmd}: {result:?}");
+  }
+}
+
+#[test]
+fn main_and_other_docked_children_never_reach_shell_commands() {
+  for child in ["main", "manager", "decisions", "outbox"] {
+    for cmd in SHELL.into_iter().chain(RUNNER_TERM) {
+      assert!(denied(child, cmd), "{cmd} on {child}");
+    }
+  }
+}
+
+#[test]
+fn shell_grants_live_only_in_terminal_scoped_capabilities() {
+  let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+  let docked_or_main = ["main", "manager", "decisions", "outbox"];
+  for entry in std::fs::read_dir(&dir).unwrap() {
+    let path = entry.unwrap().path();
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    let cap: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let list = |key: &str| -> Vec<String> {
+      cap[key].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
+    };
+    let targets: Vec<String> = list("windows").into_iter().chain(list("webviews")).collect();
+    let perms = list("permissions");
+    let shell = perms.iter().any(|p| p.starts_with("allow-shell-"));
+    let runner_term = perms.iter().any(|p| p.starts_with("allow-runner-term-"));
+    if shell {
+      assert!(!targets.is_empty() && targets.iter().all(|t| t == "terminal"), "{name}: {targets:?}");
+    }
+    if runner_term {
+      assert!(!targets.is_empty() && targets.iter().all(|t| t.starts_with("runner-")), "{name}: {targets:?}");
+    }
+    if shell || runner_term {
+      for label in docked_or_main {
+        assert!(!targets.iter().any(|t| glob_matches(t, label)), "{name} reaches {label}");
+      }
+    }
+    if name == "terminal-window.json" {
+      assert!(cap.get("webviews").is_none());
+      assert_eq!(list("windows"), ["terminal"]);
+      assert!(!shell && !runner_term);
+    }
+    if name == "terminal.json" {
+      assert_eq!(list("windows"), ["terminal"]);
+      assert_eq!(list("webviews"), ["terminal"]);
+    }
+  }
 }

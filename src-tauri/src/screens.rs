@@ -93,6 +93,7 @@ impl Screen {
   fn docked_label(self) -> Option<&'static str> {
     match self {
       Self::Manager => Some(crate::manager::LABEL),
+      Self::Terminal => Some(crate::terminal::LABEL),
       #[cfg(unix)]
       Self::Decisions => Some(crate::decisions::LABEL),
       #[cfg(unix)]
@@ -104,10 +105,10 @@ impl Screen {
 
 #[cfg(unix)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-const DOCKED: [Screen; 3] = [Screen::Manager, Screen::Decisions, Screen::Outbox];
+const DOCKED: [Screen; 4] = [Screen::Manager, Screen::Decisions, Screen::Outbox, Screen::Terminal];
 #[cfg(not(unix))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-const DOCKED: [Screen; 1] = [Screen::Manager];
+const DOCKED: [Screen; 2] = [Screen::Manager, Screen::Terminal];
 
 const DEFAULT_RAIL: f64 = 72.0;
 const DEFAULT_TITLEBAR: f64 = 40.0;
@@ -224,6 +225,7 @@ fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str
       let builder = match screen {
         Screen::Manager => crate::manager::docked_builder(app),
         Screen::Decisions => crate::decisions::docked_builder(app, card),
+        Screen::Terminal => crate::terminal::docked_builder(app),
         _ => crate::outbox::docked_builder(app),
       };
       match main.add_child(builder, LogicalPosition::new(bounds.0, bounds.1), LogicalSize::new(bounds.2, bounds.3)) {
@@ -250,6 +252,7 @@ fn open_standalone<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<
     Screen::Decisions => crate::decisions::open_window_at(app, card),
     #[cfg(unix)]
     Screen::Outbox => crate::outbox::open_window(app),
+    Screen::Terminal => crate::terminal::open_window(app),
     _ => {}
   }
   #[cfg(not(unix))]
@@ -261,10 +264,6 @@ pub fn show<R: Runtime>(app: &AppHandle<R>, screen: Screen) {
 }
 
 pub fn show_at<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str>) {
-  if screen == Screen::Terminal {
-    crate::terminal::open_window(app);
-    return;
-  }
   #[cfg(target_os = "macos")]
   match screen {
     Screen::Tasks | Screen::Pages => {
@@ -347,6 +346,25 @@ mod tests {
     assert!(!should_release(None));
     for screen in DOCKED {
       assert!(should_release(Some(screen)));
+    }
+  }
+
+  #[test]
+  fn the_terminal_docks_under_its_own_label() {
+    assert_eq!(Screen::Terminal.docked_label(), Some("terminal"));
+    assert!(DOCKED.contains(&Screen::Terminal));
+    assert!(should_release(Some(Screen::Terminal)));
+    for screen in [Screen::Tasks, Screen::Pages] {
+      assert_eq!(screen.docked_label(), None);
+    }
+  }
+
+  #[test]
+  fn docked_labels_are_unique() {
+    let labels: Vec<_> = DOCKED.iter().filter_map(|s| s.docked_label()).collect();
+    assert_eq!(labels.len(), DOCKED.len());
+    for (i, a) in labels.iter().enumerate() {
+      assert!(!labels[i + 1..].contains(a), "{a}");
     }
   }
 
