@@ -19,13 +19,13 @@ fn unsafe_char(c: char) -> bool {
         | '\u{61c}'
         | '\u{200e}' | '\u{200f}'
         | '\u{202a}'..='\u{202e}'
-        | '\u{2028}' | '\u{2029}'
         | '\u{2066}'..='\u{2069}'
         | '\u{feff}')
 }
 
 pub fn is_clean(s: &str) -> bool {
-    !s.chars().any(unsafe_char)
+    !s.chars()
+        .any(|c| unsafe_char(c) || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
 pub fn clean_text(s: &str) -> String {
