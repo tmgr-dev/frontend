@@ -19,6 +19,7 @@
 		"allow-shell-detach",
 		"allow-shell-kill",
 		"allow-shell-open-link",
+		"allow-terminal-set-title",
 		"allow-manager-stt-settings-get",
 		"allow-manager-stt-transcribe",
 		"allow-manager-stt-llm-chat"

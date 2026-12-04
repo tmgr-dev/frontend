@@ -462,6 +462,8 @@ pub fn run() {
       terminal::terminal_show,
       screens::screen_show,
       screens::screens_layout,
+      screens::screens_suspend,
+      terminal::terminal_set_title,
       screens::screens_active,
       screens::screen_pop_out,
       screens::screen_dock_back,

@@ -86,6 +86,8 @@ probes!(
   manager_stt_models,
   screen_show,
   screens_layout,
+  screens_suspend,
+  terminal_set_title,
   screens_active,
   screen_pop_out,
   screen_dock_back,
@@ -599,7 +601,7 @@ fn docked_pages_never_take_a_webview_window_command_argument() {
     assert!(!signature.contains("WebviewWindow"), "{signature}");
     commands += 1;
   }
-  assert_eq!(commands, 6);
+  assert_eq!(commands, 7);
 }
 
 const SHELL: [&str; 12] = [
@@ -775,4 +777,53 @@ fn dock_back_is_granted_only_by_window_scoped_capabilities() {
       assert!(cap.get("windows").is_none());
     }
   }
+}
+
+#[test]
+fn screens_suspend_is_allowed_for_the_main_webview_only() {
+  assert!(child_call("main", "screens_suspend").is_ok());
+  assert!(call("main", "screens_suspend").is_ok());
+  for child in ["manager", "decisions", "outbox", "terminal"] {
+    assert!(denied(child, "screens_suspend"), "child {child}");
+  }
+  for label in ["manager", "decisions", "outbox", "terminal", "task-1", "page-1"] {
+    assert!(call(label, "screens_suspend").unwrap_err().contains("not allowed on window"), "window {label}");
+  }
+}
+
+#[test]
+fn terminal_set_title_is_allowed_for_the_terminal_only() {
+  assert!(child_call("terminal", "terminal_set_title").is_ok());
+  assert!(call("terminal", "terminal_set_title").is_ok());
+  for child in ["main", "manager", "decisions", "outbox"] {
+    assert!(denied(child, "terminal_set_title"), "child {child}");
+  }
+  for label in ["main", "manager", "decisions", "outbox", "task-1"] {
+    assert!(call(label, "terminal_set_title").unwrap_err().contains("not allowed on window"), "window {label}");
+  }
+}
+
+#[test]
+fn suspend_and_title_grants_are_scoped_to_one_capability_each() {
+  let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+  let (mut suspend, mut title) = (0, 0);
+  for entry in std::fs::read_dir(&dir).unwrap() {
+    let path = entry.unwrap().path();
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    let cap: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let has = |perm: &str| cap["permissions"].as_array().is_some_and(|a| a.iter().any(|p| p == perm));
+    if has("allow-screens-suspend") {
+      suspend += 1;
+      assert_eq!(name, "runner-main.json");
+      assert_eq!(cap["webviews"], serde_json::json!(["main"]));
+      assert!(cap.get("windows").is_none());
+    }
+    if has("allow-terminal-set-title") {
+      title += 1;
+      assert_eq!(name, "terminal.json");
+      assert_eq!(cap["webviews"], serde_json::json!(["terminal"]));
+      assert!(!cap["permissions"].as_array().unwrap().iter().any(|p| p == "allow-screens-suspend"));
+    }
+  }
+  assert_eq!((suspend, title), (1, 1));
 }

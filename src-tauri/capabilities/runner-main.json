@@ -25,6 +25,7 @@
 		"allow-terminal-show",
 		"allow-screen-show",
 		"allow-screens-layout",
+		"allow-screens-suspend",
 		"allow-screens-active",
 		"allow-screen-pop-out",
 		"allow-screens-popped"

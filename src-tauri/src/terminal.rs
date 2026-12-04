@@ -1,6 +1,6 @@
 use tauri::ipc::Channel;
 use tauri::utils::config::BackgroundThrottlingPolicy;
-use tauri::{AppHandle, Manager, Runtime, State, Webview, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, Runtime, State, Webview, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
 use zeroize::Zeroizing;
 
@@ -90,6 +90,19 @@ pub fn release_attachments<M: Manager<R>, R: Runtime>(manager: &M) {
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
   tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+}
+
+const MAX_TITLE: usize = 80;
+
+fn sanitize_title(raw: &str) -> String {
+  let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+  cleaned.trim().chars().take(MAX_TITLE).collect::<String>().trim_end().to_owned()
+}
+
+#[tauri::command]
+pub fn terminal_set_title<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, title: String) -> Result<(), String> {
+  require_label(webview.label(), LABEL)?;
+  app.emit_to(EventTarget::webview("main"), "screens://title", serde_json::json!({ "screen": "terminal", "title": sanitize_title(&title) })).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -276,6 +289,21 @@ mod tests {
   use super::*;
 
   #[test]
+  fn title_is_trimmed_and_stripped_of_control_characters() {
+    assert_eq!(sanitize_title("  vim  main.rs \n"), "vim  main.rs");
+    assert_eq!(sanitize_title("a\u{1b}[31mb\u{7}\r\nc\t"), "a[31mbc");
+    assert_eq!(sanitize_title("\n\t "), "");
+    assert_eq!(sanitize_title(""), "");
+  }
+
+  #[test]
+  fn title_is_capped_at_eighty_characters() {
+    assert_eq!(sanitize_title(&"x".repeat(200)).chars().count(), 80);
+    assert_eq!(sanitize_title(&"ж".repeat(200)).chars().count(), 80);
+    assert_eq!(sanitize_title(&format!("{} tail", "y".repeat(79))), "y".repeat(79));
+  }
+
+  #[test]
   fn only_the_named_webview_passes_the_label_check() {
     assert!(require_label("terminal", LABEL).is_ok());
     for bad in ["main", "runner-s_abcdefghij", "terminal2", "Terminal", "", "terminal ", "outbox"] {
@@ -304,7 +332,7 @@ mod tests {
         let voice = ["allow-manager-stt-settings-get", "allow-manager-stt-transcribe", "allow-manager-stt-llm-chat"];
         for p in &perms {
           assert!(
-            p.starts_with("allow-shell-") || p.starts_with("core:event:") || voice.contains(&p.as_str()),
+            p.starts_with("allow-shell-") || p == "allow-terminal-set-title" || p.starts_with("core:event:") || voice.contains(&p.as_str()),
             "{p}"
           );
         }
