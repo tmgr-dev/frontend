@@ -40,7 +40,12 @@ const MIN_ENTROPY_BITS: f64 = 3.5;
 struct Patterns {
     assign: Regex,
     fish_set: Regex,
+    env_set: Regex,
+    ps_env: Regex,
+    read_here: Regex,
     flag: Regex,
+    key_value: Regex,
+    stdin_pw: Regex,
     header: Regex,
     aws: Regex,
     url: Regex,
@@ -55,6 +60,7 @@ struct Patterns {
     htpasswd: Regex,
     sudo_stdin: Regex,
     url_user: Regex,
+    webhook: Regex,
     private_key: Regex,
     bare_secret: Regex,
 }
@@ -64,10 +70,21 @@ fn patterns() -> &'static Patterns {
     P.get_or_init(|| {
         let re = |s: &str| Regex::new(s).expect("static pattern");
         Patterns {
-            assign: re(r#"(?m)(?:^|[\s;&|(='"])([A-Za-z_][A-Za-z0-9_]*)=\S"#),
+            assign: re(r#"(?m)(?:^|[\s;&|(='",])([A-Za-z_][A-Za-z0-9_]*)=\S"#),
             fish_set: re(r"(?m)(?:^|[\s;&|(])set\s+(?:-[A-Za-z]+\s+)*([A-Za-z_][A-Za-z0-9_]*)\s+\S"),
-            flag: re(
-                r"(?i)(?:^|\s)--(?:password|passwd|token|secret|api-?key|access-?key|private-?key)(?:=|\s+)\S",
+            env_set: re(
+                r"(?i)\b(?:launchctl\s+setenv|setenv|setx)\s+(?:/[A-Za-z]\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+\S",
+            ),
+            ps_env: re(
+                r#"(?i)\$env:([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\S|SetEnvironmentVariable\(\s*\\?["']([A-Za-z_][A-Za-z0-9_]*)\\?["']\s*,"#,
+            ),
+            read_here: re(r"(?m)\bread\s+(?:-[A-Za-z]+\s+)*([A-Za-z_][A-Za-z0-9_]*)\s*<<<?\s*\S"),
+            flag: re(r"(?:^|\s)--([A-Za-z0-9][A-Za-z0-9_.-]*)(?:=\S|\s+[^\s-])"),
+            key_value: re(
+                r#"(?:^|[\s{,;'"(\\])([A-Za-z][A-Za-z0-9_-]*)\\?["']?\s*:\s*\\?["']?[^\s"'/\\,}]"#,
+            ),
+            stdin_pw: re(
+                r"(?i)--password-stdin\b|--with-token\b|--stdin-password\b|\bpasswd\b[^\n|;&]*--stdin\b|\bchpasswd\b",
             ),
             header: re(
                 r"(?i)authorization:|\bbearer\s+\S|\bx-[a-z-]*(?:api-?key|token|secret|auth)[a-z-]*\s*:|\b(?:set-)?cookie\s*:",
@@ -75,12 +92,12 @@ fn patterns() -> &'static Patterns {
             aws: re(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
             url: re(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]*:[^\s/@]+@"),
             token: re(
-                r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[bapsr]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{16,})",
+                r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[bapsr]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{16,})",
             ),
             run: re(&format!(r"[A-Za-z0-9]{{{MIN_ENTROPY_RUN},}}")),
             curl_user: re(r"(?i)\bcurl\b[^\n|;&]*\s(?:-[A-Za-z]*u|--user)(?:=|\s*)[^\s:]+:\S"),
             password_flag: re(
-                r"(?i)\bmysql\w*\b[^\n|;&]*\s-p\S|\bsshpass\b[^\n|;&]*\s-p\s*\S|\b(?:docker|podman|nerdctl)\s+login\b[^\n|;&]*\s-p(?:=|\s+)\S",
+                r"(?i)\bmysql\w*\b[^\n|;&]*\s-p\S|\bsshpass\b[^\n|;&]*\s-p\s*\S|\b(?:docker|podman|nerdctl)\s+login\b[^\n|;&]*\s-p(?:=|\s+)\S|\bredis-cli\b[^\n|;&]*\s-a\s*\S|\baz\s+login\b[^\n|;&]*\s-p(?:=|\s*)\S|\b7za?\b[^\n|;&]*\s-p\S|\bvault\s+login\s+(?:-\S+\s+)*[^-\s=][^\s=]*(?:\s|$)|\b(?:smbclient|rpcclient|smbmap)\b[^\n|;&]*\s-U\s*[^\s%]+%\S|\b(?:un)?zip\b[^\n|;&]*\s-P\s*\S",
             ),
             query: re(
                 r"(?i)[?&](?:token|access_token|id_token|refresh_token|api[_-]?key|secret|client_secret|password|passwd)=[^&\s#]",
@@ -93,6 +110,9 @@ fn patterns() -> &'static Patterns {
             htpasswd: re(r"\bhtpasswd\b[^\n|;&]*\s-[A-Za-z]*b[A-Za-z]*\s+\S+\s+\S"),
             sudo_stdin: re(r"\bsudo\b[^\n|;&]*\s(?:-[A-Za-z]*S[A-Za-z]*|--stdin)(?:\s|$)"),
             url_user: re(r"[A-Za-z][A-Za-z0-9+.-]*://([^\s/:@]{16,})@"),
+            webhook: re(
+                r"(?i)hooks\.slack\.com/(?:services|workflows|triggers)/\S|discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/\S",
+            ),
             private_key: re(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY"),
             bare_secret: re(r"(?:^|[^A-Za-z0-9/+_.-])([A-Za-z0-9/+]{40})(?:$|[^A-Za-z0-9/+_.-])"),
         }
@@ -106,6 +126,19 @@ fn secret_name(name: &str) -> bool {
             SECRET_PART_EXACT.contains(&part)
                 || SECRET_PART_CONTAINS.iter().any(|w| part.contains(w))
         })
+}
+
+const NAME_WORDS: [&str; 17] = [
+    "password", "passwd", "passphrase", "pass", "pwd", "token", "tokens", "secret", "secrets", "auth",
+    "authorization", "apikey", "accesskey", "privatekey", "credential", "credentials", "bearer",
+];
+const KEY_PREFIXES: [&str; 6] = ["api", "access", "private", "secret", "signing", "auth"];
+
+fn secret_label(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let parts: Vec<&str> = lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|p| !p.is_empty()).collect();
+    parts.iter().any(|p| NAME_WORDS.contains(p))
+        || parts.windows(2).any(|w| w[1] == "key" && KEY_PREFIXES.contains(&w[0]))
 }
 
 fn secret_context(cmd: &str) -> bool {
@@ -168,7 +201,13 @@ pub fn looks_secret(cmd: &str) -> bool {
         .captures_iter(cmd)
         .chain(p.fish_set.captures_iter(cmd))
         .any(|c| secret_name(&c[1]))
-        || p.flag.is_match(cmd)
+        || p.env_set.captures_iter(cmd).any(|c| secret_name(&c[1]))
+        || p.read_here.captures_iter(cmd).any(|c| secret_name(&c[1]))
+        || p.ps_env.captures_iter(cmd).any(|c| c.get(1).or(c.get(2)).is_some_and(|m| secret_name(m.as_str())))
+        || p.flag.captures_iter(cmd).any(|c| secret_label(&c[1]))
+        || p.key_value.captures_iter(cmd).any(|c| secret_label(&c[1]))
+        || p.stdin_pw.is_match(cmd)
+        || p.webhook.is_match(cmd)
         || p.header.is_match(cmd)
         || p.aws.is_match(cmd)
         || p.url.is_match(cmd)
@@ -211,7 +250,8 @@ fn invisible(c: char) -> bool {
     matches!(c,
         '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
         | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
-        | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}')
+        | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+        | '\u{115f}' | '\u{1160}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}')
 }
 
 pub fn safe_line(s: &str) -> bool {
@@ -250,10 +290,35 @@ fn replace_word(s: &str, word: &str, with: &str) -> String {
     out
 }
 
+fn path_byte(b: u8) -> bool {
+    word_byte(b) || matches!(b, b'-' | b'.')
+}
+
+fn replace_path(s: &str, path: &str, with: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut last = 0;
+    let mut from = 0;
+    while let Some(i) = s[from..].find(path) {
+        let start = from + i;
+        let end = start + path.len();
+        let glued = (start > 0 && (path_byte(bytes[start - 1]) || bytes[start - 1] == b'/'))
+            || bytes.get(end).is_some_and(|b| path_byte(*b));
+        if !glued {
+            out.push_str(&s[last..start]);
+            out.push_str(with);
+            last = end;
+        }
+        from = end;
+    }
+    out.push_str(&s[last..]);
+    out
+}
+
 fn normalise(s: &str, home: Option<&str>) -> String {
     let home = home.map(|h| h.trim_end_matches('/')).filter(|h| h.len() > 1);
     let mut out = match home {
-        Some(h) => s.replace(h, "~"),
+        Some(h) => replace_path(s, h, "~"),
         None => s.to_owned(),
     };
     out = email_re().replace_all(&out, "<email>").into_owned();
@@ -283,12 +348,16 @@ pub fn prepare_context(
     last_exit: Option<i32>,
     home: Option<&str>,
 ) -> Result<String, Refused> {
-    if line.len() > MAX_LINE || line.chars().any(|c| c.is_control() || invisible(c)) || withheld(line) {
+    if line.len() > MAX_LINE
+        || line.starts_with(char::is_whitespace)
+        || line.chars().any(|c| c.is_control() || invisible(c))
+        || withheld(line)
+    {
         return Err(Refused);
     }
     let kept: Vec<&String> = recent
         .iter()
-        .filter(|r| !r.trim().is_empty() && clean(r, MAX_RECENT_LEN))
+        .filter(|r| !r.trim().is_empty() && !r.starts_with(char::is_whitespace) && clean(r, MAX_RECENT_LEN))
         .collect();
     let kept = &kept[kept.len().saturating_sub(MAX_RECENT)..];
     let mut prompt = String::new();
@@ -326,7 +395,20 @@ pub fn parse_reply(raw: &str) -> Option<String> {
     if !safe_line(cmd) || looks_secret(cmd) || cmd.contains('`') || cmd.contains("$(") || cmd.contains('!') {
         return None;
     }
-    Some(cmd.to_owned())
+    Some(collapse_spaces(cmd))
+}
+
+fn collapse_spaces(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = false;
+    for c in s.chars() {
+        if c == ' ' && prev_space {
+            continue;
+        }
+        prev_space = c == ' ';
+        out.push(c);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -347,7 +429,10 @@ mod tests {
                 .replace("{live}", "live")
                 .replace("{aiza}", "AIza")
                 .replace("{begin}", "-----BEGIN")
-                .replace("{jwt}", "eyJ"),
+                .replace("{jwt}", "eyJ")
+                .replace("{hooks}", "hooks.slack.com")
+                .replace("{discord}", "discord.com/api/webhooks")
+                .replace("{xapp}", "xapp"),
         )
         .unwrap()
     }
@@ -447,6 +532,24 @@ mod tests {
     }
 
     #[test]
+    fn leading_space_commands_are_not_sent() {
+        let out = prep("git st", &[" ls secret-dir", "\tpwd", "ls -la"]).unwrap();
+        assert!(!out.contains("secret-dir") && !out.contains("pwd") && out.contains("- ls -la\n"), "{out}");
+        assert_eq!(prep(" ls", &[]), Err(Refused));
+        assert!(prep("", &[]).is_ok());
+    }
+
+    #[test]
+    fn home_is_replaced_only_at_a_path_boundary() {
+        let recent = vec!["cd /Users/alice/x".to_owned(), "ls /Users/alice".to_owned(), "cp /Users/alicia/f /Users/alice.bak /mnt/Users/alice/z".to_owned()];
+        let out = prepare_context("ls /Users/alice/", None, &recent, None, Some("/Users/al")).unwrap();
+        assert!(out.contains("- cd /Users/alice/x\n"), "{out}");
+        assert!(out.contains("- cp /Users/alicia/f /Users/alice.bak /mnt/Users/alice/z\n"), "{out}");
+        let out = prepare_context("ls /Users/al/src /Users/al", Some("/Users/al/w"), &[], None, Some("/Users/al")).unwrap();
+        assert!(out.contains("cwd: ~/w\n") && out.contains("current input: ls ~/src ~"), "{out}");
+    }
+
+    #[test]
     fn caps_are_enforced() {
         assert_eq!(prep(&"a".repeat(1025), &[]), Err(Refused));
         assert!(prep(&"a".repeat(1024), &[]).is_ok());
@@ -517,6 +620,11 @@ mod tests {
         assert!(!safe_line("a\u{202e}b"));
         assert!(!safe_line("a\u{7f}b"));
         assert!(!safe_line("a\u{feff}"));
+        assert!(!safe_line("a\u{e0041}b"));
+        assert!(!safe_line("a\u{e007f}"));
+        for c in ['\u{115f}', '\u{1160}', '\u{ffa0}'] {
+            assert!(!safe_line(&format!("a{c}b")), "{c:?}");
+        }
     }
 
     #[test]
@@ -529,6 +637,13 @@ mod tests {
         assert_eq!(parse_reply("<think>never closed ls"), None);
         assert_eq!(parse_reply(""), None);
         assert_eq!(parse_reply("```\n```"), None);
+    }
+
+    #[test]
+    fn parse_reply_collapses_inner_space_runs() {
+        assert_eq!(parse_reply("ls   -la     /tmp").as_deref(), Some("ls -la /tmp"));
+        assert_eq!(parse_reply("echo a  \u{e0041}"), None);
+        assert_eq!(parse_reply("echo\ta"), None);
     }
 
     #[test]
