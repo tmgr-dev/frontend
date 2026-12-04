@@ -8,7 +8,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 describe('createSuspendController', () => {
 	it('suspends on first owner and restores after the last release', async () => {
 		const apply = jest.fn();
-		const c = createSuspendController(apply);
+		const c = createSuspendController(apply, 0);
 		c.acquire('a');
 		c.acquire('b');
 		c.release('a');
@@ -21,7 +21,7 @@ describe('createSuspendController', () => {
 
 	it('sweep restores when no owner menu is open any more', async () => {
 		const apply = jest.fn();
-		const c = createSuspendController(apply);
+		const c = createSuspendController(apply, 0);
 		c.acquire('a');
 		c.acquire('b');
 		c.sweep((id) => id === 'a');
@@ -37,7 +37,7 @@ describe('createSuspendController', () => {
 		const c = createSuspendController(async (on) => {
 			await new Promise((resolve) => setTimeout(resolve, on ? 20 : 0));
 			order.push(on);
-		});
+		}, 0);
 		c.acquire('a');
 		c.releaseAll();
 		c.acquire('a');
@@ -49,9 +49,31 @@ describe('createSuspendController', () => {
 
 	it('survives a failing apply', async () => {
 		const apply = jest.fn().mockRejectedValueOnce(new Error('x'));
-		const c = createSuspendController(apply);
+		const c = createSuspendController(apply, 0);
 		c.acquire('a');
 		c.release('a');
+		await flush();
+		expect(apply.mock.calls).toEqual([[true], [false]]);
+	});
+
+	it('does not restore between two menus handing over within the debounce', async () => {
+		const apply = jest.fn();
+		const c = createSuspendController(apply, 30);
+		c.acquire('a');
+		c.release('a');
+		c.acquire('b');
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		expect(apply.mock.calls).toEqual([[true]]);
+		c.release('b');
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		expect(apply.mock.calls).toEqual([[true], [false]]);
+	});
+
+	it('releaseAll restores immediately', async () => {
+		const apply = jest.fn();
+		const c = createSuspendController(apply, 1000);
+		c.acquire('a');
+		c.releaseAll();
 		await flush();
 		expect(apply.mock.calls).toEqual([[true], [false]]);
 	});

@@ -209,6 +209,9 @@ pub(crate) fn with_app_webview_handlers<'a, R: Runtime>(builder: WebviewWindowBu
     // Embed addresses are allowed for iframes, but the hook cannot tell frames apart. If the page itself
     // ever lands on one, bring the app back.
     .on_page_load(move |window, payload| {
+      if window.label() == "main" && payload.event() == PageLoadEvent::Started {
+        screens::resume_on_main_load(window.app_handle());
+      }
       if left_the_app(window.label(), &payload, dev_load.as_ref()) {
         let _ = window.navigate(home.clone());
       }

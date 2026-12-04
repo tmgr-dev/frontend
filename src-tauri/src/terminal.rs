@@ -94,8 +94,12 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 
 const MAX_TITLE: usize = 80;
 
+fn is_invisible_format(c: char) -> bool {
+  matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2028}' | '\u{2029}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{00AD}')
+}
+
 fn sanitize_title(raw: &str) -> String {
-  let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+  let cleaned: String = raw.chars().filter(|c| !c.is_control() && !is_invisible_format(*c)).collect();
   cleaned.trim().chars().take(MAX_TITLE).collect::<String>().trim_end().to_owned()
 }
 
@@ -297,6 +301,13 @@ mod tests {
   }
 
   #[test]
+  fn title_drops_bidi_and_invisible_format_characters() {
+    assert_eq!(sanitize_title("a\u{202E}b\u{2066}c\u{2069}d"), "abcd");
+    assert_eq!(sanitize_title("\u{200B}x\u{200F}y\u{FEFF}z\u{2028}w\u{2029}"), "xyzw");
+    assert_eq!(sanitize_title("\u{202A}\u{202B}\u{202C}\u{202D}"), "");
+  }
+
+  #[test]
   fn title_is_capped_at_eighty_characters() {
     assert_eq!(sanitize_title(&"x".repeat(200)).chars().count(), 80);
     assert_eq!(sanitize_title(&"ж".repeat(200)).chars().count(), 80);
@@ -314,12 +325,24 @@ mod tests {
   }
 
   #[test]
+  fn set_title_is_terminal_only_and_suspend_is_main_only() {
+    assert!(require_label("terminal", LABEL).is_ok());
+    for bad in ["manager", "main", "decisions", "outbox"] {
+      assert!(require_label(bad, LABEL).is_err(), "{bad}");
+    }
+    assert!(require_label("main", "main").is_ok());
+    for bad in ["manager", "terminal", "decisions", "outbox"] {
+      assert!(require_label(bad, "main").is_err(), "{bad}");
+    }
+  }
+
+  #[test]
   fn only_the_terminal_capability_grants_shell_commands() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
     for entry in std::fs::read_dir(&dir).unwrap() {
       let path = entry.unwrap().path();
       let cap: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-      let perms: Vec<String> = cap["permissions"].as_array().unwrap().iter().filter_map(|p| p.as_str().map(str::to_owned)).collect();
+      let perms: Vec<String> = cap["permissions"].as_array().unwrap().iter().filter_map(|p| p.as_str().or_else(|| p["identifier"].as_str()).map(str::to_owned)).collect();
       let windows: Vec<&str> = cap["windows"].as_array().map(|w| w.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
       let name = path.file_name().unwrap().to_string_lossy().into_owned();
       if name == "terminal-window.json" {

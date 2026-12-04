@@ -11,7 +11,7 @@
 	>
 		<span
 			data-tauri-drag-region
-			class="text-[12.5px] font-semibold text-ink-muted"
+			class="truncate text-[12.5px] font-semibold text-ink-muted"
 			>{{ title }}</span
 		>
 		<div class="flex items-center gap-2">

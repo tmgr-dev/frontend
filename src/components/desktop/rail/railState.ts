@@ -206,6 +206,8 @@ export const dockedScreenTitle = (
 	return label;
 };
 
+export const MAX_SCREEN_TITLE = 80;
+
 export const parseScreenTitle = (
 	payload: unknown,
 ): { screen: DockedScreen; title: string } | null => {
@@ -215,6 +217,9 @@ export const parseScreenTitle = (
 	};
 	if (typeof title !== 'string') return null;
 	return (DOCKED_SCREENS as readonly unknown[]).includes(screen)
-		? { screen: screen as DockedScreen, title: title.trim() }
+		? {
+				screen: screen as DockedScreen,
+				title: title.trim().slice(0, MAX_SCREEN_TITLE).trimEnd(),
+			}
 		: null;
 };

@@ -361,7 +361,6 @@ fn reveal_suspended<R: Runtime>(app: &AppHandle<R>, screen: Screen) {
     place(&webview, current_bounds(app, &main));
   }
   let _ = webview.show();
-  let _ = webview.set_focus();
 }
 
 #[cfg(target_os = "macos")]
@@ -389,7 +388,8 @@ fn suspend_active<R: Runtime>(app: &AppHandle<R>) {
     let Some(state) = app.try_state::<ScreensState>() else { return };
     let expired = state.suspension.lock().unwrap_or_else(|e| e.into_inner()).take_if_expired(Instant::now());
     if let Some(screen) = expired {
-      reveal_suspended(&app, screen);
+      let handle = app.clone();
+      let _ = app.run_on_main_thread(move || reveal_suspended(&handle, screen));
     }
   });
 }
@@ -561,6 +561,13 @@ fn dock_back<R: Runtime>(app: &AppHandle<R>, screen: Screen) -> Result<(), Strin
 #[cfg(not(target_os = "macos"))]
 fn dock_back<R: Runtime>(_app: &AppHandle<R>, _screen: Screen) -> Result<(), String> {
   Err("not supported".to_owned())
+}
+
+pub fn resume_on_main_load<R: Runtime>(app: &AppHandle<R>) {
+  #[cfg(target_os = "macos")]
+  resume_suspended(app);
+  #[cfg(not(target_os = "macos"))]
+  let _ = app;
 }
 
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &tauri::WindowEvent) {

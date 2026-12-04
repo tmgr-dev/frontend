@@ -117,6 +117,18 @@ fn build_app() -> tauri::App<tauri::test::MockRuntime> {
   mock_builder().invoke_handler(handler()).build(tauri::generate_context!()).unwrap()
 }
 
+fn perm_ids(cap: &serde_json::Value) -> Vec<String> {
+  cap["permissions"]
+    .as_array()
+    .map(|list| {
+      list
+        .iter()
+        .filter_map(|p| p.as_str().or_else(|| p["identifier"].as_str()).map(str::to_owned))
+        .collect()
+    })
+    .unwrap_or_default()
+}
+
 fn call(label: &str, cmd: &str) -> Result<(), String> {
   let app = build_app();
   let window = WebviewWindowBuilder::new(&app, label, WebviewUrl::default()).build().unwrap();
@@ -345,7 +357,7 @@ fn no_capability_reaching_main_grants_shell_permissions() {
       continue;
     }
     let name = path.file_name().unwrap().to_string_lossy().into_owned();
-    for perm in cap["permissions"].as_array().unwrap().iter().filter_map(|p| p.as_str()) {
+    for perm in perm_ids(&cap) {
       assert!(!perm.starts_with("allow-shell-"), "{name}: {perm}");
       assert!(!perm.starts_with("allow-runner-term-"), "{name}: {perm}");
     }
@@ -695,7 +707,7 @@ fn shell_grants_live_only_in_terminal_scoped_capabilities() {
       cap[key].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
     };
     let targets: Vec<String> = list("windows").into_iter().chain(list("webviews")).collect();
-    let perms = list("permissions");
+    let perms = perm_ids(&cap);
     let shell = perms.iter().any(|p| p.starts_with("allow-shell-"));
     let runner_term = perms.iter().any(|p| p.starts_with("allow-runner-term-"));
     if shell {
@@ -703,6 +715,11 @@ fn shell_grants_live_only_in_terminal_scoped_capabilities() {
     }
     if runner_term {
       assert!(!targets.is_empty() && targets.iter().all(|t| t.starts_with("runner-")), "{name}: {targets:?}");
+    }
+    if perms.iter().any(|p| p == "allow-terminal-set-title") {
+      for label in docked_or_main {
+        assert!(!targets.iter().any(|t| glob_matches(t, label)), "{name} reaches {label}");
+      }
     }
     if shell || runner_term {
       for label in docked_or_main {
@@ -768,7 +785,7 @@ fn dock_back_is_granted_only_by_window_scoped_capabilities() {
     let path = entry.unwrap().path();
     let name = path.file_name().unwrap().to_string_lossy().into_owned();
     let cap: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let has = |perm: &str| cap["permissions"].as_array().is_some_and(|a| a.iter().any(|p| p == perm));
+    let has = |perm: &str| perm_ids(&cap).iter().any(|p| p == perm);
     let is_window_file = ["manager", "decisions", "outbox", "terminal"].iter().any(|l| name == format!("{l}-window.json"));
     assert_eq!(has("allow-screen-dock-back"), is_window_file, "{name}");
     if has("allow-screen-pop-out") || has("allow-screens-popped") {
@@ -811,7 +828,7 @@ fn suspend_and_title_grants_are_scoped_to_one_capability_each() {
     let path = entry.unwrap().path();
     let name = path.file_name().unwrap().to_string_lossy().into_owned();
     let cap: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let has = |perm: &str| cap["permissions"].as_array().is_some_and(|a| a.iter().any(|p| p == perm));
+    let has = |perm: &str| perm_ids(&cap).iter().any(|p| p == perm);
     if has("allow-screens-suspend") {
       suspend += 1;
       assert_eq!(name, "runner-main.json");
@@ -822,7 +839,7 @@ fn suspend_and_title_grants_are_scoped_to_one_capability_each() {
       title += 1;
       assert_eq!(name, "terminal.json");
       assert_eq!(cap["webviews"], serde_json::json!(["terminal"]));
-      assert!(!cap["permissions"].as_array().unwrap().iter().any(|p| p == "allow-screens-suspend"));
+      assert!(!perm_ids(&cap).iter().any(|p| p == "allow-screens-suspend"));
     }
   }
   assert_eq!((suspend, title), (1, 1));
