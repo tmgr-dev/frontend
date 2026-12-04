@@ -2,8 +2,12 @@ import { createLayout, deserializeLayout, setSession } from '../layout';
 import {
 	createListGuard,
 	groupMachines,
+	heldMachines,
 	loadMachines,
 	LOCAL_MACHINE,
+	machineListFresh,
+	MAX_RESTORE_ATTEMPTS,
+	restoreDue,
 	settledMachines,
 	submitNewTerminal,
 	type NewTerminalForm,
@@ -264,10 +268,53 @@ describe('remote sessions in layout, tabs and switcher', () => {
 		const ok = settledMachines(list, listed, true);
 		expect(ok('local')).toBe(true);
 		expect(ok('link:studio')).toBe(true);
-		expect(ok('link:off')).toBe(false);
+		expect(ok('link:off')).toBe(true);
 		expect(ok('link:gone')).toBe(true);
 		const failed = settledMachines([LOCAL_MACHINE], new Set(), false);
 		expect(failed('link:gone')).toBe(false);
 		expect(failed('local')).toBe(true);
+	});
+
+	it('a stale list proves nothing and a fresh list is authoritative', () => {
+		const stale = { ...LOCAL_MACHINE, stale: true };
+		expect(machineListFresh([stale])).toBe(false);
+		expect(machineListFresh([LOCAL_MACHINE, studio])).toBe(true);
+		const ok = settledMachines([stale], new Set(), machineListFresh([stale]));
+		expect(ok('link:gone')).toBe(false);
+	});
+
+	it('holds stored panes of disabled machines and, on give-up, of all but the gone ones', () => {
+		const list = [LOCAL_MACHINE, studio, off];
+		const hold = heldMachines(list, true, false);
+		expect(hold('link:off')).toBe(true);
+		expect(hold('link:studio')).toBe(false);
+		expect(hold('link:gone')).toBe(false);
+		expect(heldMachines(list, false, false)('link:off')).toBe(false);
+		const all = heldMachines(list, true, true);
+		expect(all('link:studio')).toBe(true);
+		expect(all('link:gone')).toBe(false);
+		expect(all('local')).toBe(false);
+		expect(heldMachines([LOCAL_MACHINE], false, true)('link:gone')).toBe(true);
+	});
+
+	it('throttles restore retries for poll and focus alike and caps them', () => {
+		const base = {
+			restored: false,
+			restoring: false,
+			now: 100000,
+			restoreAt: 80000,
+			attempts: 1,
+		};
+		expect(restoreDue(base)).toBe(false);
+		expect(restoreDue({ ...base, restoreAt: 60000 })).toBe(true);
+		expect(restoreDue({ ...base, restoreAt: 60000, restoring: true })).toBe(
+			false,
+		);
+		expect(restoreDue({ ...base, restoreAt: 60000, restored: true })).toBe(
+			false,
+		);
+		expect(
+			restoreDue({ ...base, restoreAt: 0, attempts: MAX_RESTORE_ATTEMPTS }),
+		).toBe(false);
 	});
 });

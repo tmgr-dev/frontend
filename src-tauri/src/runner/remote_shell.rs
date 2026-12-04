@@ -167,7 +167,7 @@ impl Killer for ProcKiller {
   fn kill(&self) {
     let mut c = lock(&self.0);
     #[cfg(unix)]
-    if let Ok(pgid) = i32::try_from(c.id()) {
+    if let (Ok(pgid), true) = (i32::try_from(c.id()), matches!(c.try_wait(), Ok(None))) {
       unsafe {
         libc::kill(-pgid, libc::SIGKILL);
       }
@@ -428,6 +428,8 @@ pub struct ShellMachine {
   pub enabled: bool,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub reason: Option<String>,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  pub stale: bool,
 }
 
 #[derive(Deserialize)]
@@ -579,11 +581,11 @@ fn machine_for(name: &str, probe: Option<Value>) -> ShellMachine {
     Some(d) if d.get("shell_allowed").and_then(Value::as_bool) != Some(true) => Some(disabled_msg(name)),
     Some(_) => None,
   };
-  ShellMachine { id: format!("link:{name}"), name: name.to_owned(), local: false, enabled: reason.is_none(), reason }
+  ShellMachine { id: format!("link:{name}"), name: name.to_owned(), local: false, enabled: reason.is_none(), reason, stale: false }
 }
 
 fn local_machine() -> ShellMachine {
-  ShellMachine { id: "local".to_owned(), name: "This Mac".to_owned(), local: true, enabled: true, reason: None }
+  ShellMachine { id: "local".to_owned(), name: "This Mac".to_owned(), local: true, enabled: true, reason: None, stale: false }
 }
 
 impl RemoteShells {
@@ -702,7 +704,10 @@ impl RemoteShells {
     let previous = lock(&self.inner.machines).as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
     let mut out = vec![local_machine()];
     match self.probe_names() {
-      None => out.extend(previous.iter().filter(|m| !m.local).cloned()),
+      None => {
+        out[0].stale = true;
+        out.extend(previous.iter().filter(|m| !m.local).cloned());
+      }
       Some(names) => {
       if self.cli_supports_shell() {
         let probed: Vec<ShellMachine> = std::thread::scope(|s| {
@@ -717,7 +722,7 @@ impl RemoteShells {
         });
         out.extend(probed);
       } else {
-        out.extend(names.iter().map(|n| ShellMachine { id: format!("link:{n}"), name: n.clone(), local: false, enabled: false, reason: Some(OLD_CLI.to_owned()) }));
+        out.extend(names.iter().map(|n| ShellMachine { id: format!("link:{n}"), name: n.clone(), local: false, enabled: false, reason: Some(OLD_CLI.to_owned()), stale: false }));
       }
       }
     }
@@ -1351,9 +1356,44 @@ mod tests {
     assert_eq!(first.len(), 2);
     cli.fail_list.store(true, Ordering::SeqCst);
     lock(&r.inner.machines).as_mut().unwrap().0 -= Duration::from_secs(60);
-    assert_eq!(r.machines(), first);
+    let second = r.machines();
+    assert!(second[0].stale && !first[0].stale);
+    assert_eq!(second[1..], first[1..]);
     let empty = RemoteShells::new(Arc::new(Fake::default()), cli_empty());
     assert_eq!(empty.machines().len(), 1);
+  }
+
+  #[test]
+  fn a_cold_failed_list_marks_the_machine_list_stale() {
+    let cli = Arc::new(FakeCli { names: vec!["box"], ..FakeCli::default() });
+    cli.fail_list.store(true, Ordering::SeqCst);
+    let r = RemoteShells::new(Arc::new(Fake::default()), cli);
+    let list = r.machines();
+    assert_eq!(list.len(), 1);
+    assert!(list[0].local && list[0].stale);
+    let json = serde_json::to_value(&list[0]).unwrap();
+    assert_eq!(json["stale"], true);
+    assert!(serde_json::to_value(local_machine()).unwrap().get("stale").is_none());
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn kill_spares_the_group_once_the_leader_is_reaped() {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"]).stdout(Stdio::piped()).process_group(0);
+    let mut child = cmd.spawn().unwrap();
+    let mut out = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    let grandchild: i32 = out.trim().parse().unwrap();
+    child.wait().unwrap();
+    ProcKiller(Mutex::new(child)).kill();
+    std::thread::sleep(Duration::from_millis(300));
+    let alive = unsafe { libc::kill(grandchild, 0) } == 0;
+    unsafe {
+      libc::kill(grandchild, libc::SIGKILL);
+    }
+    assert!(alive);
   }
 
   fn cli_empty() -> Arc<FakeCli> {

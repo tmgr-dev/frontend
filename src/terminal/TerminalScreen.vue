@@ -305,7 +305,10 @@
 		loadMachines,
 		LOCAL_ID,
 		LOCAL_MACHINE,
-		REMOTE_LIST_MIN_MS,
+		heldMachines,
+		machineListFresh,
+		restoreDue,
+		MAX_RESTORE_ATTEMPTS,
 		remoteMachine,
 		settledMachines,
 		submitNewTerminal,
@@ -319,7 +322,9 @@
 		type SwitcherItem,
 	} from './switcher';
 	import {
+		applyRestore,
 		droppedUnsettledRemotes,
+		storedRemoteSessions,
 		emptyTabs,
 		loadTabs,
 		newTab,
@@ -362,6 +367,8 @@
 			let machinesFlight: Promise<boolean> | null = null;
 			let restoring = false;
 			let restoreAt = 0;
+			let restoreAttempts = 0;
+			let appliedTabs = '';
 			const flash = ref<string | null>(null);
 			const dialog = ref<DialogState | null>(null);
 			const confirmKill = ref<ShellSession | null>(null);
@@ -505,6 +512,7 @@
 						}),
 					);
 					if (disposed) return ok;
+					ok = ok && machineListFresh(list);
 					machines.value = list;
 					sessions.value = sessions.value.filter((s) =>
 						list.some((m) => m.id === (s.machine ?? 'local')),
@@ -707,7 +715,7 @@
 			const refreshVoice = () => void dictation.load();
 			const onFocusWindow = () => {
 				void refreshMachines().then(() => refresh());
-				if (!restored && pollTimer) void restoreWithRemotes();
+				if (pollTimer && restoreIsDue()) void restoreWithRemotes();
 			};
 
 			const onVoiceHidden = () => {
@@ -741,23 +749,42 @@
 			const poll = () => {
 				if (document.visibilityState !== 'visible') return;
 				void refresh();
-				if (!restored && Date.now() - restoreAt >= REMOTE_LIST_MIN_MS) {
-					void restoreWithRemotes();
-				}
+				if (restoreIsDue()) void restoreWithRemotes();
 			};
+
+			const restoreIsDue = () =>
+				restoreDue({
+					restored,
+					restoring,
+					now: Date.now(),
+					restoreAt,
+					attempts: restoreAttempts,
+				});
 
 			const restoreWithRemotes = async () => {
 				if (restoring) return;
 				restoring = true;
 				restoreAt = Date.now();
+				restoreAttempts += 1;
 				const before = JSON.stringify(tabState.value);
 				let settled: (id: string) => boolean = (id) => id === LOCAL_ID;
+				let held: string[] = [];
 				try {
 					const machinesOk = await refreshMachines();
 					const listed = await refresh(true, true);
 					settled = settledMachines(machines.value, listed, machinesOk);
+					const giveUp = restoreAttempts >= MAX_RESTORE_ATTEMPTS;
+					if (giveUp) settled = () => true;
+					held = storedRemoteSessions(
+						heldMachines(machines.value, machinesOk, giveUp),
+					);
 					if (!disposed && JSON.stringify(tabState.value) === before) {
-						tabState.value = loadTabs(sessions.value.map((s) => s.id));
+						tabState.value = applyRestore(
+							tabState.value,
+							loadTabs([...sessions.value.map((s) => s.id), ...held]),
+							before === appliedTabs,
+						);
+						appliedTabs = JSON.stringify(tabState.value);
 					}
 				} catch (error) {
 					say(String(error));
@@ -765,8 +792,13 @@
 					restoring = false;
 				}
 				if (disposed) return;
-				const ids = sessions.value.map((s) => s.id);
-				if (droppedUnsettledRemotes(ids, settled)) return;
+				const ids = [...sessions.value.map((s) => s.id), ...held];
+				if (
+					restoreAttempts < MAX_RESTORE_ATTEMPTS &&
+					droppedUnsettledRemotes(ids, settled)
+				) {
+					return;
+				}
 				restored = true;
 				saveTabs(tabState.value);
 			};
@@ -791,6 +823,7 @@
 				try {
 					await refresh(false);
 					tabState.value = loadTabs(sessions.value.map((s) => s.id));
+					appliedTabs = JSON.stringify(tabState.value);
 				} catch (error) {
 					say(String(error));
 				}

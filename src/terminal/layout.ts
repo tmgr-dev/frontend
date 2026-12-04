@@ -59,7 +59,7 @@ export const focusedLeaf = (layout: Layout): LeafNode =>
 export const sessionIds = (layout: Layout): string[] =>
 	leaves(layout.root).flatMap((leaf) => (leaf.session ? [leaf.session] : []));
 
-const mapLeaves = (
+export const mapLeaves = (
 	node: LayoutNode,
 	fn: (leaf: LeafNode) => LayoutNode,
 ): LayoutNode =>

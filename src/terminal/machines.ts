@@ -60,6 +60,23 @@ export const createListGuard = (
 	};
 };
 
+export const machineListFresh = (machines: ShellMachine[]): boolean =>
+	!machines.some((m) => m.local && m.stale);
+
+export const MAX_RESTORE_ATTEMPTS = 10;
+
+export const restoreDue = (state: {
+	restored: boolean;
+	restoring: boolean;
+	now: number;
+	restoreAt: number;
+	attempts: number;
+}): boolean =>
+	!state.restored &&
+	!state.restoring &&
+	state.attempts < MAX_RESTORE_ATTEMPTS &&
+	state.now - state.restoreAt >= REMOTE_LIST_MIN_MS;
+
 export const settledMachines =
 	(
 		machines: ShellMachine[],
@@ -69,7 +86,19 @@ export const settledMachines =
 	(id) =>
 		id === LOCAL_ID ||
 		listed.has(id) ||
-		(machinesOk && !machines.some((m) => m.id === id));
+		(machinesOk && !machines.some((m) => m.id === id && m.enabled));
+
+export const heldMachines =
+	(
+		machines: ShellMachine[],
+		machinesOk: boolean,
+		giveUp: boolean,
+	): ((id: string) => boolean) =>
+	(id) =>
+		id !== LOCAL_ID &&
+		(giveUp
+			? !(machinesOk && !machines.some((m) => m.id === id))
+			: machinesOk && machines.some((m) => m.id === id && !m.enabled));
 
 export const remoteMachine = (id?: string): string | undefined =>
 	id && id !== LOCAL_ID ? id : undefined;

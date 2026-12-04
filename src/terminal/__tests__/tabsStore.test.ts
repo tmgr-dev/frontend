@@ -1,11 +1,13 @@
-import { createLayout, setSession, splitFocused } from '../layout';
+import { createLayout, sessionIds, setSession, splitFocused } from '../layout';
 import {
+	applyRestore,
 	droppedUnsettledRemotes,
 	emptyTabs,
 	loadTabs,
 	newTab,
 	restoreTabs,
 	saveTabs,
+	storedRemoteSessions,
 	TABS_KEY,
 	type StorageLike,
 } from '../tabsStore';
@@ -99,5 +101,60 @@ describe('terminal tabs store', () => {
 		expect(droppedUnsettledRemotes(['s1'], all, storage)).toBe(false);
 		expect(droppedUnsettledRemotes(['s1', 'r1'], none, storage)).toBe(false);
 		expect(droppedUnsettledRemotes([], none, memory())).toBe(false);
+	});
+
+	it('a retry keeps tabs opened while the restore was pending', () => {
+		let stored = newTab(emptyTabs(), 's1');
+		stored = newTab(stored, 'r1', 'link:box');
+		const storage = memory();
+		saveTabs(stored, storage);
+		const mount = loadTabs(['s1'], storage);
+		expect(mount.tabs).toHaveLength(1);
+		const opened = newTab(mount, 'n1');
+		const retry = applyRestore(opened, loadTabs(['s1', 'r1'], storage), false);
+		const sessions = retry.tabs.map((t) => sessionIds(t.layout));
+		expect(sessions).toContainEqual(['n1']);
+		expect(sessions).toContainEqual(['r1']);
+		expect(retry.active).toBe(opened.active);
+		expect(retry.seq).toBe(opened.seq);
+	});
+
+	it('a retry refills a restored tab pane and an untouched state is replaced', () => {
+		let stored = newTab(emptyTabs(), 's1');
+		stored = {
+			...stored,
+			tabs: [
+				{
+					...stored.tabs[0],
+					layout: setSession(
+						splitFocused(stored.tabs[0].layout, 'row'),
+						'p2',
+						'r1',
+						'link:box',
+					),
+				},
+			],
+		};
+		const storage = memory();
+		saveTabs(stored, storage);
+		const mount = loadTabs(['s1'], storage);
+		const loaded = loadTabs(['s1', 'r1'], storage);
+		const merged = applyRestore(mount, loaded, false);
+		expect(sessionIds(merged.tabs[0].layout)).toEqual(['s1', 'r1']);
+		expect(applyRestore(mount, loaded, true)).toBe(loaded);
+	});
+
+	it('lists stored panes of held machines only', () => {
+		const storage = memory();
+		let state = newTab(emptyTabs(), 's1');
+		state = newTab(state, 'r1', 'link:box');
+		state = newTab(state, 'r2', 'link:other');
+		saveTabs(state, storage);
+		expect(storedRemoteSessions((m) => m === 'link:box', storage)).toEqual([
+			'r1',
+		]);
+		expect(storedRemoteSessions(() => false, storage)).toEqual([]);
+		const kept = loadTabs(['s1', 'r1'], storage);
+		expect(kept.tabs).toHaveLength(2);
 	});
 });
