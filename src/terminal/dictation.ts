@@ -11,6 +11,7 @@ import {
 	postProcessDictation,
 } from '@/manager/stt/textPipeline';
 import {
+	llmConfigured,
 	polishDictatedTextDetailed,
 	type VoiceLlmSettings,
 } from '@/manager/stt/voiceLlm';
@@ -76,6 +77,7 @@ export interface DictationDeps {
 	paste(target: string, text: string): boolean;
 	polishEnabled(): boolean;
 	onState(state: DictationState): void;
+	onSettings?(): void;
 	onError(message: string): void;
 }
 
@@ -111,7 +113,8 @@ const defaultDeps = (
 		return res.text;
 	},
 	polish: async (text, llm) =>
-		(await polishDictatedTextDetailed(text, llm)).text,
+		(await polishDictatedTextDetailed(text, { ...llm, polishDictation: true }))
+			.text,
 	prepare: (text) =>
 		postProcessDictation(text, {
 			selfCorrection: talkV4.settings.selfCorrection,
@@ -127,7 +130,6 @@ export const createDictation = (
 ) => {
 	const d: DictationDeps = { ...defaultDeps(deps), ...deps };
 	let settings: VoiceSettings = defaultSettings();
-	let loaded = false;
 	let capture: CaptureLike | null = null;
 	let held = false;
 	let pressToken = 0;
@@ -149,9 +151,9 @@ export const createDictation = (
 	const load = async (): Promise<void> => {
 		try {
 			settings = { ...defaultSettings(), ...(await d.loadSettings()) };
-			loaded = true;
+			d.onSettings?.();
 		} catch {
-			loaded = false;
+			return;
 		}
 	};
 
@@ -164,7 +166,7 @@ export const createDictation = (
 			if (!raw) return;
 			let text = settings.techNormalize ? normalizeTechTerms(raw) : raw;
 			text = d.prepare(text);
-			if (text && d.polishEnabled()) {
+			if (text && d.polishEnabled() && llmConfigured(settings.llm)) {
 				try {
 					text = (await d.polish(text, settings.llm)) || text;
 				} catch {
@@ -192,7 +194,7 @@ export const createDictation = (
 		if (held || capture) return;
 		held = true;
 		const token = ++pressToken;
-		if (!loaded) await load();
+		await load();
 		if (!held || token !== pressToken) return;
 		const instance = d.createCapture({
 			onLevel: () => undefined,
@@ -239,6 +241,7 @@ export const createDictation = (
 		end,
 		load,
 		hotkey: () => settings.pttHotkey,
+		llmReady: () => llmConfigured(settings.llm),
 		isHeld: () => held,
 		dispose: end,
 	};

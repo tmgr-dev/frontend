@@ -166,7 +166,7 @@ const SIMPLE_KINDS = new Set([
 
 const ARTIFACT_WORD = /артефакт|artifact/i;
 
-const llmConfigured = (llm: VoiceLlmSettings): boolean =>
+export const llmConfigured = (llm: VoiceLlmSettings): boolean =>
 	llm.enabled && Boolean(llm.baseUrl.trim() || llm.builtinModel);
 
 const skippedResolve = (): ResolveResult => ({

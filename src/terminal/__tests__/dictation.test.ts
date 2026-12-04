@@ -49,7 +49,14 @@ const flush = async () => {
 };
 
 describe('terminal dictation', () => {
-	const setup = (opts: { polish?: boolean; polishFails?: boolean } = {}) => {
+	const setup = (
+		opts: {
+			polish?: boolean;
+			polishFails?: boolean;
+			llmEnabled?: boolean;
+			managerPolish?: boolean;
+		} = {},
+	) => {
 		const input = jest.fn();
 		const paste = jest.fn();
 		const unregister = registerPane('leaf', {
@@ -73,21 +80,22 @@ describe('terminal dictation', () => {
 		});
 		const states: string[] = [];
 		const errors: string[] = [];
+		const loadSettings = jest.fn(async () => ({
+			pttHotkey: 'Alt+Space' as const,
+			language: 'auto' as const,
+			techNormalize: false,
+			inputDeviceId: '',
+			llm: {
+				enabled: opts.llmEnabled ?? true,
+				baseUrl: 'x',
+				model: 'm',
+				allowRemote: false,
+				resolveCommands: false,
+				polishDictation: opts.managerPolish ?? true,
+			},
+		}));
 		const dictation = createDictation({
-			loadSettings: async () => ({
-				pttHotkey: 'Alt+Space',
-				language: 'auto',
-				techNormalize: false,
-				inputDeviceId: '',
-				llm: {
-					enabled: true,
-					baseUrl: 'x',
-					model: 'm',
-					allowRemote: false,
-					resolveCommands: false,
-					polishDictation: true,
-				},
-			}),
+			loadSettings,
 			createCapture: (callbacks) => {
 				cb = callbacks;
 				return capture;
@@ -106,6 +114,7 @@ describe('terminal dictation', () => {
 			input,
 			capture,
 			polish,
+			loadSettings,
 			states,
 			errors,
 			unregister,
@@ -143,6 +152,39 @@ describe('terminal dictation', () => {
 		expect(failing.paste).toHaveBeenCalledWith('hello world');
 		expect(failing.errors).toEqual([]);
 		failing.unregister();
+	});
+
+	it('polishes with the terminal toggle even when Manager polish is off', async () => {
+		const t = setup({ polish: true, managerPolish: false });
+		await t.dictation.start('leaf');
+		t.dictation.end();
+		await flush();
+		expect(t.polish).toHaveBeenCalledTimes(1);
+		expect(t.paste).toHaveBeenCalledWith('hello world!');
+		t.unregister();
+	});
+
+	it('skips polish when the LLM is not configured', async () => {
+		const t = setup({ polish: true, llmEnabled: false });
+		await t.dictation.start('leaf');
+		t.dictation.end();
+		await flush();
+		expect(t.polish).not.toHaveBeenCalled();
+		expect(t.dictation.llmReady()).toBe(false);
+		expect(t.paste).toHaveBeenCalledWith('hello world');
+		t.unregister();
+	});
+
+	it('re-reads settings on every press', async () => {
+		const t = setup();
+		await t.dictation.start('leaf');
+		t.dictation.end();
+		await flush();
+		await t.dictation.start('leaf');
+		t.dictation.end();
+		await flush();
+		expect(t.loadSettings).toHaveBeenCalledTimes(2);
+		t.unregister();
 	});
 
 	it('does nothing when released before the microphone is ready', async () => {

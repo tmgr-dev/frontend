@@ -46,7 +46,12 @@
 					class="ts-ib ts-polish"
 					:class="{ on: polish }"
 					:aria-pressed="polish"
-					title="Polish dictated text with the voice LLM"
+					:disabled="!llmReady"
+					:title="
+						llmReady
+							? 'Polish dictated text with the voice LLM'
+							: 'Set up an LLM in Manager settings to polish dictation'
+					"
 					@click="togglePolish"
 				>
 					Polish
@@ -301,6 +306,7 @@
 			const switcherInput = ref<HTMLInputElement | null>(null);
 			const voice = ref<DictationState>('idle');
 			const polish = ref(loadPolishFlag());
+			const llmReady = ref(false);
 			let restored = false;
 			let flashTimer: ReturnType<typeof setTimeout> | null = null;
 			let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -530,6 +536,7 @@
 			const dictation = createDictation({
 				paste: pasteIntoPane,
 				polishEnabled: () => polish.value,
+				onSettings: () => (llmReady.value = dictation.llmReady()),
 				onState: (state) => (voice.value = state),
 				onError: (message) => say(message),
 			});
@@ -564,6 +571,7 @@
 			};
 
 			const endVoice = () => dictation.end();
+			const refreshVoice = () => void dictation.load();
 
 			const onVoiceHidden = () => {
 				if (document.hidden) dictation.end();
@@ -604,6 +612,7 @@
 				document.addEventListener('keyup', onVoiceKeyUp, true);
 				document.addEventListener('visibilitychange', onVoiceHidden);
 				window.addEventListener('blur', endVoice);
+				window.addEventListener('focus', refreshVoice);
 				void dictation.load();
 				try {
 					caps.value = await shellCaps();
@@ -639,6 +648,7 @@
 				document.removeEventListener('keyup', onVoiceKeyUp, true);
 				document.removeEventListener('visibilitychange', onVoiceHidden);
 				window.removeEventListener('blur', endVoice);
+				window.removeEventListener('focus', refreshVoice);
 				dictation.dispose();
 				if (pollTimer) clearInterval(pollTimer);
 				if (flashTimer) clearTimeout(flashTimer);
@@ -659,6 +669,7 @@
 				flash,
 				voice,
 				polish,
+				llmReady,
 				togglePolish,
 				dialog,
 				confirmKill,
