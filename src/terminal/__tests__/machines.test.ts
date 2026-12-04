@@ -1,0 +1,190 @@
+import { createLayout, deserializeLayout, setSession } from '../layout';
+import {
+	groupMachines,
+	loadMachines,
+	LOCAL_MACHINE,
+	submitNewTerminal,
+	type NewTerminalForm,
+} from '../machines';
+import { buildItems } from '../switcher';
+import { emptyTabs, newTab, restoreTabs } from '../tabsStore';
+import type { ShellMachine, ShellSession } from '../types';
+
+const studio: ShellMachine = {
+	id: 'link:studio',
+	name: 'studio',
+	local: false,
+	enabled: true,
+};
+const off: ShellMachine = {
+	id: 'link:off',
+	name: 'off',
+	local: false,
+	enabled: false,
+	reason:
+		'Remote shells are off on off. On off, run: tmgr link scope <leader> --allow-shell',
+};
+const old: ShellMachine = {
+	id: 'link:old',
+	name: 'old',
+	local: false,
+	enabled: false,
+	reason:
+		'Update tmgr on this Mac to use remote shells (needs 1.0.225 or newer).',
+};
+
+const session = (id: string, machine?: string): ShellSession => ({
+	id,
+	machine,
+	name: `n-${id}`,
+	cwd: '/work/x',
+	state: { kind: 'working', sinceMs: 0, detail: null },
+	createdMs: 0,
+	program: [],
+	shell: null,
+});
+
+const form = (over: Partial<NewTerminalForm> = {}): NewTerminalForm => ({
+	machine: 'local',
+	cwd: '~',
+	command: '',
+	pin: '',
+	error: null,
+	busy: false,
+	...over,
+});
+const size = { cols: 80, rows: 24 };
+
+describe('machines', () => {
+	it('renders one group per machine with its own sessions', () => {
+		const groups = groupMachines(
+			[LOCAL_MACHINE, studio],
+			[session('a'), session('b', 'local'), session('c', 'link:studio')],
+		);
+		expect(groups.map((g) => g.machine.name)).toEqual(['This Mac', 'studio']);
+		expect(groups[0].sessions.map((s) => s.id)).toEqual(['a', 'b']);
+		expect(groups[1].sessions.map((s) => s.id)).toEqual(['c']);
+	});
+
+	it('disabled machine shows its reason as title and hint', () => {
+		const [, a, b] = groupMachines([LOCAL_MACHINE, off, old], []);
+		expect(a.plusTitle).toBe(off.reason);
+		expect(a.hint).toBe(off.reason);
+		expect(b.hint).toBe(old.reason);
+		expect(groupMachines([LOCAL_MACHINE], [])[0].hint).toBeNull();
+	});
+
+	it('falls back to This Mac when the call fails', async () => {
+		expect(await loadMachines(() => Promise.reject(new Error('x')))).toEqual([
+			LOCAL_MACHINE,
+		]);
+		expect(await loadMachines(async () => [studio])).toEqual([
+			LOCAL_MACHINE,
+			studio,
+		]);
+	});
+});
+
+describe('new terminal submit', () => {
+	it('local create sends no pin and no machine', async () => {
+		const create = jest.fn(async () => session('l'));
+		const f = form({ pin: 'stray' });
+		await submitNewTerminal(f, [LOCAL_MACHINE], size, create);
+		expect(create).toHaveBeenCalledWith({
+			cwd: '~',
+			command: undefined,
+			...size,
+		});
+		expect(f.pin).toBe('');
+	});
+
+	it('remote create passes pin and machine, clears pin on success', async () => {
+		const create = jest.fn(async () => session('r'));
+		const f = form({ machine: studio.id, cwd: '/srv', pin: '1234' });
+		const got = await submitNewTerminal(
+			f,
+			[LOCAL_MACHINE, studio],
+			size,
+			create,
+		);
+		expect(create).toHaveBeenCalledWith({
+			machine: studio.id,
+			pin: '1234',
+			cwd: '/srv',
+			command: undefined,
+			...size,
+		});
+		expect(got?.machine).toBe(studio.id);
+		expect(f.pin).toBe('');
+	});
+
+	it('clears pin on failure, shows the backend message, never retries', async () => {
+		const create = jest.fn(async () => {
+			throw 'Too many wrong PINs. studio has locked remote shells for now.';
+		});
+		const f = form({ machine: studio.id, cwd: '/srv', pin: '1234' });
+		const got = await submitNewTerminal(
+			f,
+			[LOCAL_MACHINE, studio],
+			size,
+			create,
+		);
+		expect(got).toBeNull();
+		expect(f.pin).toBe('');
+		expect(f.error).toContain('Too many wrong PINs');
+		expect(f.busy).toBe(false);
+		expect(create).toHaveBeenCalledTimes(1);
+	});
+
+	it('requires a pin and a path for remote, and an enabled machine', async () => {
+		const create = jest.fn(async () => session('r'));
+		const ms = [LOCAL_MACHINE, studio, off];
+		const noPin = form({ machine: studio.id, cwd: '/srv' });
+		await submitNewTerminal(noPin, ms, size, create);
+		expect(noPin.error).toBe('Enter the PIN of studio.');
+		const noCwd = form({ machine: studio.id, cwd: ' ', pin: '1' });
+		await submitNewTerminal(noCwd, ms, size, create);
+		expect(noCwd.error).toBe('Enter an absolute path on studio.');
+		const disabled = form({ machine: off.id, cwd: '/a', pin: '1' });
+		await submitNewTerminal(disabled, ms, size, create);
+		expect(disabled.error).toBe(off.reason);
+		expect(create).not.toHaveBeenCalled();
+	});
+});
+
+describe('remote sessions in layout, tabs and switcher', () => {
+	it('switcher lists remote sessions with the machine name', () => {
+		const items = buildItems(
+			[session('a'), session('c', studio.id)],
+			[
+				{ id: 'local', name: 'This Mac', enabled: true },
+				{ id: studio.id, name: 'studio', enabled: true },
+			],
+		);
+		const remote = items.find((i) => i.id === 'c');
+		expect(remote).toMatchObject({
+			kind: 'session',
+			machine: studio.id,
+			detail: 'studio: /work/x',
+		});
+	});
+
+	it('saved tabs remember the machine of each pane', () => {
+		let state = newTab(emptyTabs(), 'c', studio.id);
+		state = newTab(state, 'a');
+		const restored = restoreTabs(JSON.parse(JSON.stringify(state)), ['a', 'c']);
+		expect(restored).toEqual(state);
+		const leaf = restored.tabs[0].layout.root;
+		expect(leaf).toMatchObject({ session: 'c', machine: studio.id });
+		expect('machine' in restored.tabs[1].layout.root).toBe(false);
+	});
+
+	it('setSession replaces and drops the machine', () => {
+		const l = setSession(createLayout('a'), 'p1', 'c', studio.id);
+		expect(l.root).toMatchObject({ machine: studio.id });
+		expect('machine' in setSession(l, 'p1', 'a').root).toBe(false);
+		expect(
+			deserializeLayout({ ...l, root: { ...l.root, machine: 5 } }),
+		).toBeNull();
+	});
+});

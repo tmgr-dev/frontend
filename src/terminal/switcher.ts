@@ -7,7 +7,13 @@ export interface MachineEntry {
 }
 
 export type SwitcherItem =
-	| { kind: 'session'; id: string; label: string; detail: string }
+	| {
+			kind: 'session';
+			id: string;
+			machine?: string;
+			label: string;
+			detail: string;
+	  }
 	| { kind: 'machine'; id: string; label: string; detail: string };
 
 export const cwdTail = (cwd: string): string => {
@@ -38,12 +44,16 @@ export const buildItems = (
 	sessions: ShellSession[],
 	machines: MachineEntry[],
 ): SwitcherItem[] => [
-	...sessions.map((s): SwitcherItem => ({
-		kind: 'session',
-		id: s.id,
-		label: s.name,
-		detail: s.cwd,
-	})),
+	...sessions.map((s): SwitcherItem => {
+		const remote = machines.find((m) => m.id === s.machine && m.id !== 'local');
+		return {
+			kind: 'session',
+			id: s.id,
+			machine: s.machine,
+			label: s.name,
+			detail: remote ? `${remote.name}: ${s.cwd}` : s.cwd,
+		};
+	}),
 	...machines
 		.filter((m) => m.enabled)
 		.map((m): SwitcherItem => ({

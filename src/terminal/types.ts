@@ -38,8 +38,17 @@ export interface ShellStateView {
 	last?: ShellCommand;
 }
 
+export interface ShellMachine {
+	id: string;
+	name: string;
+	local: boolean;
+	enabled: boolean;
+	reason?: string;
+}
+
 export interface ShellSession {
 	id: string;
+	machine?: string;
 	name: string;
 	cwd: string;
 	state: RunnerState;
@@ -65,4 +74,5 @@ export interface ShellCreateArgs {
 	name?: string;
 	cols: number;
 	rows: number;
+	pin?: string;
 }

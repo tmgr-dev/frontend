@@ -4,11 +4,15 @@ import type {
 	ShellCaps,
 	ShellCreateArgs,
 	ShellFrame,
+	ShellMachine,
 	ShellSession,
 } from './types';
 
 export const shellCaps = (machine?: string): Promise<ShellCaps> =>
 	invoke<ShellCaps>('shell_caps', { machine });
+
+export const shellMachines = (): Promise<ShellMachine[]> =>
+	invoke<ShellMachine[]>('shell_machines');
 
 export const shellList = (machine?: string): Promise<ShellSession[]> =>
 	invoke<ShellSession[]>('shell_list', { machine });

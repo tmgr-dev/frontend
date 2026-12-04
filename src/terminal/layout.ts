@@ -4,6 +4,7 @@ export interface LeafNode {
 	kind: 'leaf';
 	id: string;
 	session: string | null;
+	machine?: string;
 }
 
 export interface SplitNode {
@@ -27,8 +28,26 @@ const MAX_LEAVES = 16;
 export const leaves = (node: LayoutNode): LeafNode[] =>
 	node.kind === 'leaf' ? [node] : [...leaves(node.a), ...leaves(node.b)];
 
-export const createLayout = (session: string | null): Layout => ({
-	root: { kind: 'leaf', id: 'p1', session },
+const leafSession = (
+	leaf: LeafNode,
+	session: string | null,
+	machine?: string,
+): LeafNode => {
+	const { machine: _drop, ...rest } = leaf;
+	return machine && session
+		? { ...rest, session, machine }
+		: { ...rest, session };
+};
+
+export const createLayout = (
+	session: string | null,
+	machine?: string,
+): Layout => ({
+	root: leafSession(
+		{ kind: 'leaf', id: 'p1', session: null },
+		session,
+		machine,
+	),
 	focus: 'p1',
 	seq: 1,
 });
@@ -61,24 +80,25 @@ export const setSession = (
 	layout: Layout,
 	leafId: string,
 	session: string | null,
+	machine?: string,
 ): Layout => ({
 	...layout,
 	root: mapLeaves(layout.root, (leaf) =>
-		leaf.id === leafId ? { ...leaf, session } : leaf,
+		leaf.id === leafId ? leafSession(leaf, session, machine) : leaf,
 	),
 });
 
 export const clearSession = (layout: Layout, session: string): Layout => ({
 	...layout,
 	root: mapLeaves(layout.root, (leaf) =>
-		leaf.session === session ? { ...leaf, session: null } : leaf,
+		leaf.session === session ? leafSession(leaf, null) : leaf,
 	),
 });
 
 export const retainSessions = (layout: Layout, live: Set<string>): Layout => ({
 	...layout,
 	root: mapLeaves(layout.root, (leaf) =>
-		leaf.session && !live.has(leaf.session) ? { ...leaf, session: null } : leaf,
+		leaf.session && !live.has(leaf.session) ? leafSession(leaf, null) : leaf,
 	),
 });
 
@@ -132,13 +152,21 @@ const parseNode = (
 ): LayoutNode | null => {
 	if (!isRecord(value) || depth > MAX_DEPTH) return null;
 	if (value.kind === 'leaf') {
-		const { id, session } = value;
+		const { id, session, machine } = value;
 		if (typeof id !== 'string' || id.length === 0 || id.length > 16)
 			return null;
 		if (session !== null && typeof session !== 'string') return null;
 		if (ids.has(id) || ids.size >= MAX_LEAVES) return null;
+		if (
+			machine !== undefined &&
+			(typeof machine !== 'string' ||
+				machine.length === 0 ||
+				machine.length > 80)
+		) {
+			return null;
+		}
 		ids.add(id);
-		return { kind: 'leaf', id, session };
+		return leafSession({ kind: 'leaf', id, session: null }, session, machine);
 	}
 	if (value.kind === 'split') {
 		if (value.dir !== 'row' && value.dir !== 'col') return null;

@@ -25,6 +25,7 @@
 		:key="node.id"
 		:leaf-id="node.id"
 		:session-id="node.session"
+		:machine="node.machine"
 		:focused="node.id === focusId"
 		:multi="multi"
 		@focus="$emit('focus', $event)"

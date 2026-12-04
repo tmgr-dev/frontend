@@ -59,26 +59,46 @@
 			</div>
 			<div class="ts-body">
 				<nav class="ts-list" aria-label="Terminal sessions">
-					<div class="mach" :class="{ cl: collapsed }">
-						<div class="mh" @click="collapsed = !collapsed">
+					<div
+						v-for="g in groups"
+						:key="g.machine.id"
+						class="mach"
+						:class="{ cl: collapsed[g.machine.id] }"
+						:data-testid="`machine-${g.machine.id}`"
+					>
+						<div
+							class="mh"
+							@click="collapsed[g.machine.id] = !collapsed[g.machine.id]"
+						>
 							<span class="chev">▾</span>
-							<span class="mname">{{ machines[0].name }}</span>
-							<span class="cnt">{{ sessions.length }}</span>
+							<span class="mname">{{ g.machine.name }}</span>
+							<span class="cnt">{{ g.sessions.length }}</span>
 							<button
 								type="button"
 								class="gplus"
-								title="New terminal on This Mac"
-								@click.stop="openDialog()"
+								:disabled="!g.machine.enabled"
+								:title="g.plusTitle"
+								@click.stop="openDialog({ machine: g.machine.id })"
 							>
 								+
 							</button>
 						</div>
-						<template v-if="!collapsed">
-							<div v-if="sessions.length === 0" class="ts-none">
+						<div
+							v-if="g.hint"
+							class="ts-none ts-hint"
+							data-testid="machine-hint"
+						>
+							{{ g.hint }}
+						</div>
+						<template v-if="!collapsed[g.machine.id]">
+							<div
+								v-if="g.sessions.length === 0 && g.machine.enabled"
+								class="ts-none"
+							>
 								No terminals yet
 							</div>
 							<div
-								v-for="s in sessions"
+								v-for="s in g.sessions"
 								:key="s.id"
 								class="sess"
 								:class="{
@@ -111,7 +131,7 @@
 						:multi="isMulti"
 						@focus="onFocus"
 						@close="closePane"
-						@ended="refresh"
+						@ended="refresh()"
 						@program="onProgram"
 					/>
 					<div v-else class="ts-empty">
@@ -136,8 +156,9 @@
 						:key="m.id"
 						:value="m.id"
 						:disabled="!m.enabled"
+						:title="m.reason"
 					>
-						{{ m.name }}
+						{{ m.enabled ? m.name : `${m.name} (${m.reason})` }}
 					</option>
 				</select>
 				<label for="ts-cwd">Folder</label>
@@ -145,8 +166,22 @@
 					id="ts-cwd"
 					ref="cwdInput"
 					v-model="dialog.cwd"
+					:placeholder="
+						dialogRemote ? `Absolute path on ${dialogRemote.name}` : ''
+					"
 					@keydown.enter="submitDialog"
 				/>
+				<template v-if="dialogRemote">
+					<label for="ts-pin">PIN of {{ dialogRemote.name }}</label>
+					<input
+						id="ts-pin"
+						v-model="dialog.pin"
+						type="password"
+						autocomplete="off"
+						required
+						@keydown.enter="submitDialog"
+					/>
+				</template>
 				<label for="ts-cmd">Run on start (optional)</label>
 				<input
 					id="ts-cmd"
@@ -154,7 +189,11 @@
 					placeholder="e.g. tmgr attach"
 					@keydown.enter="submitDialog"
 				/>
-				<div class="hint">
+				<div v-if="dialogRemote" class="hint">
+					The shell runs on {{ dialogRemote.name }} and keeps running when you
+					close this window.
+				</div>
+				<div v-else class="hint">
 					The shell runs inside the runner, so it keeps running when you close
 					this window.
 				</div>
@@ -241,7 +280,13 @@
 		savePolishFlag,
 		type DictationState,
 	} from './dictation';
-	import { shellCaps, shellCreate, shellKill, shellList } from './api';
+	import {
+		shellCaps,
+		shellCreate,
+		shellKill,
+		shellList,
+		shellMachines,
+	} from './api';
 	import {
 		clearSession,
 		closeLeaf,
@@ -254,13 +299,19 @@
 		type SplitDir,
 	} from './layout';
 	import LayoutView from './LayoutView.vue';
+	import {
+		groupMachines,
+		loadMachines,
+		LOCAL_MACHINE,
+		remoteMachine,
+		submitNewTerminal,
+	} from './machines';
 	import { pasteIntoPane } from './paneRegistry';
 	import { sessionDot, tabDot } from './status';
 	import {
 		buildItems,
 		cwdTail,
 		filterItems,
-		type MachineEntry,
 		type SwitcherItem,
 	} from './switcher';
 	import {
@@ -271,19 +322,23 @@
 		type Tab,
 		type TabsState,
 	} from './tabsStore';
-	import type { ProgramRecord, ShellCaps, ShellSession } from './types';
+	import type {
+		ProgramRecord,
+		ShellCaps,
+		ShellMachine,
+		ShellSession,
+	} from './types';
 
 	const POLL_MS = 3000;
 	const FLASH_MS = 6000;
 	const DEFAULT_SIZE = { cols: 80, rows: 24 };
-	const MACHINES: MachineEntry[] = [
-		{ id: 'local', name: 'This Mac', enabled: true },
-	];
+	const REMOTE_EVERY = 5;
 
 	interface DialogState {
 		machine: string;
 		cwd: string;
 		command: string;
+		pin: string;
 		error: string | null;
 		busy: boolean;
 	}
@@ -297,7 +352,9 @@
 			const capsError = ref<string | null>(null);
 			const sessions = ref<ShellSession[]>([]);
 			const tabState = ref<TabsState>(emptyTabs());
-			const collapsed = ref(false);
+			const machines = ref<ShellMachine[]>([LOCAL_MACHINE]);
+			const collapsed = ref<Record<string, boolean>>({});
+			let polls = 0;
 			const flash = ref<string | null>(null);
 			const dialog = ref<DialogState | null>(null);
 			const confirmKill = ref<ShellSession | null>(null);
@@ -339,10 +396,17 @@
 			const focusedSession = computed(() =>
 				activeTab.value ? focusedLeaf(activeTab.value.layout).session : null,
 			);
+			const groups = computed(() =>
+				groupMachines(machines.value, sessions.value),
+			);
+			const dialogRemote = computed(() => {
+				const m = machines.value.find((x) => x.id === dialog.value?.machine);
+				return m && !m.local ? m : null;
+			});
 			const switcherItems = computed<SwitcherItem[]>(() =>
 				switcher.value
 					? filterItems(
-							buildItems(sessions.value, MACHINES),
+							buildItems(sessions.value, machines.value),
 							switcher.value.query,
 						)
 					: [],
@@ -387,20 +451,51 @@
 			const indexOfActive = () =>
 				tabState.value.tabs.findIndex((t) => t.id === tabState.value.active);
 
-			const refresh = async () => {
-				try {
-					const list = await shellList();
-					if (!disposed) sessions.value = list;
-				} catch (error) {
-					if (!disposed) say(String(error));
+			const refresh = async (remotes = true) => {
+				const targets = machines.value.filter(
+					(m) => m.local || (remotes && m.enabled),
+				);
+				const results = await Promise.allSettled(
+					targets.map((m) => shellList(m.local ? undefined : m.id)),
+				);
+				if (disposed) return;
+				const kept = new Set<string>();
+				const next: ShellSession[] = [];
+				results.forEach((r, i) => {
+					const m = targets[i];
+					kept.add(m.id);
+					if (r.status === 'fulfilled') {
+						next.push(...r.value.map((s) => ({ ...s, machine: m.id })));
+					} else if (m.local) {
+						say(String(r.reason));
+						next.push(
+							...sessions.value.filter((s) => (s.machine ?? 'local') === m.id),
+						);
+					} else {
+						next.push(...sessions.value.filter((s) => s.machine === m.id));
+					}
+				});
+				for (const s of sessions.value) {
+					if (!kept.has(s.machine ?? 'local')) next.push(s);
 				}
+				sessions.value = next.filter((s) =>
+					machines.value.some((m) => m.id === (s.machine ?? 'local')),
+				);
+			};
+
+			const refreshMachines = async () => {
+				const list = await loadMachines(shellMachines);
+				if (!disposed) machines.value = list;
 			};
 
 			const openDialog = (init: Partial<DialogState> = {}) => {
+				void refreshMachines();
+				const machine = init.machine ?? 'local';
 				dialog.value = {
-					machine: MACHINES[0].id,
-					cwd: '~',
+					machine,
+					cwd: machine === 'local' ? '~' : '',
 					command: '',
+					pin: '',
 					error: null,
 					busy: false,
 					...init,
@@ -410,46 +505,52 @@
 
 			const openSession = (id: string) => {
 				const tab = activeTab.value;
+				const machine = remoteMachine(byId.value.get(id)?.machine);
 				if (!tab) {
-					tabState.value = newTab(tabState.value, id);
+					tabState.value = newTab(tabState.value, id, machine);
 					return;
 				}
 				const shown = leaves(tab.layout.root).find((l) => l.session === id);
 				updateLayout(tab.id, (layout) =>
 					shown
 						? focusLeaf(layout, shown.id)
-						: setSession(layout, layout.focus, id),
+						: setSession(layout, layout.focus, id, machine),
 				);
 			};
 
 			const submitDialog = async () => {
 				const d = dialog.value;
-				if (!d || d.busy) return;
-				d.busy = true;
-				d.error = null;
-				try {
-					const created = await shellCreate({
-						cwd: d.cwd.trim() || '~',
-						command: d.command.trim() || undefined,
-						...DEFAULT_SIZE,
-					});
-					sessions.value = [
-						...sessions.value.filter((s) => s.id !== created.id),
-						created,
-					];
-					dialog.value = null;
-					tabState.value = newTab(tabState.value, created.id);
-					void refresh();
-				} catch (error) {
-					d.error = String(error);
-					d.busy = false;
-				}
+				if (!d) return;
+				const created = await submitNewTerminal(
+					d,
+					machines.value,
+					DEFAULT_SIZE,
+					shellCreate,
+				);
+				if (!created) return;
+				sessions.value = [
+					...sessions.value.filter((s) => s.id !== created.id),
+					created,
+				];
+				dialog.value = null;
+				tabState.value = newTab(
+					tabState.value,
+					created.id,
+					remoteMachine(created.machine),
+				);
+				void refresh();
 			};
 
 			const split = async (dir: SplitDir) => {
 				const tab = activeTab.value;
 				if (!tab) return;
 				const from = byId.value.get(focusedLeaf(tab.layout).session ?? '');
+				if (remoteMachine(from?.machine)) {
+					say(
+						'Use + to open another terminal on a remote machine (a PIN is needed).',
+					);
+					return;
+				}
 				const layout = splitFocused(tab.layout, dir);
 				if (layout === tab.layout) return;
 				const leafId = layout.focus;
@@ -459,7 +560,10 @@
 						cwd: from?.cwd ?? '~',
 						...DEFAULT_SIZE,
 					});
-					sessions.value = [...sessions.value, created];
+					sessions.value = [
+						...sessions.value,
+						{ ...created, machine: 'local' },
+					];
 					updateLayout(tab.id, (l) => setSession(l, leafId, created.id));
 					void refresh();
 				} catch (error) {
@@ -490,7 +594,7 @@
 				confirmKill.value = null;
 				if (!target) return;
 				try {
-					await shellKill(undefined, target.id);
+					await shellKill(remoteMachine(target.machine), target.id);
 				} catch (error) {
 					say(String(error));
 				}
@@ -503,7 +607,7 @@
 			const pick = (item: SwitcherItem) => {
 				switcher.value = null;
 				if (item.kind === 'session') openSession(item.id);
-				else openDialog();
+				else openDialog({ machine: item.id });
 			};
 			const openSwitcher = () => {
 				switcher.value = { query: '', index: 0 };
@@ -572,6 +676,9 @@
 
 			const endVoice = () => dictation.end();
 			const refreshVoice = () => void dictation.load();
+			const onFocusWindow = () => {
+				void refreshMachines().then(() => refresh());
+			};
 
 			const onVoiceHidden = () => {
 				if (document.hidden) dictation.end();
@@ -602,7 +709,9 @@
 			};
 
 			const poll = () => {
-				if (document.visibilityState === 'visible') void refresh();
+				if (document.visibilityState !== 'visible') return;
+				polls += 1;
+				void refresh(polls % REMOTE_EVERY === 0);
 			};
 
 			onMounted(async () => {
@@ -613,6 +722,7 @@
 				document.addEventListener('visibilitychange', onVoiceHidden);
 				window.addEventListener('blur', endVoice);
 				window.addEventListener('focus', refreshVoice);
+				window.addEventListener('focus', onFocusWindow);
 				void dictation.load();
 				try {
 					caps.value = await shellCaps();
@@ -622,7 +732,8 @@
 				}
 				if (disposed || !caps.value.shell) return;
 				try {
-					sessions.value = await shellList();
+					machines.value = await loadMachines(shellMachines);
+					await refresh();
 					tabState.value = loadTabs(sessions.value.map((s) => s.id));
 				} catch (error) {
 					say(String(error));
@@ -649,6 +760,7 @@
 				document.removeEventListener('visibilitychange', onVoiceHidden);
 				window.removeEventListener('blur', endVoice);
 				window.removeEventListener('focus', refreshVoice);
+				window.removeEventListener('focus', onFocusWindow);
 				dictation.dispose();
 				if (pollTimer) clearInterval(pollTimer);
 				if (flashTimer) clearTimeout(flashTimer);
@@ -664,7 +776,9 @@
 				isMulti,
 				visibleSessions,
 				focusedSession,
-				machines: MACHINES,
+				machines,
+				groups,
+				dialogRemote,
 				collapsed,
 				flash,
 				voice,

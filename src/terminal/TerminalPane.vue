@@ -53,6 +53,10 @@
 		props: {
 			leafId: { type: String, required: true },
 			sessionId: { type: String as PropType<string | null>, default: null },
+			machine: {
+				type: String as PropType<string | undefined>,
+				default: undefined,
+			},
 			focused: { type: Boolean, default: false },
 			multi: { type: Boolean, default: false },
 		},
@@ -128,7 +132,7 @@
 				const rows = term.rows;
 				try {
 					const info = await shellAttach(
-						undefined,
+						props.machine,
 						sessionId,
 						cols,
 						rows,

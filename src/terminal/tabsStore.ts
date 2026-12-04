@@ -26,11 +26,15 @@ export const TABS_KEY = 'terminal.tabs.v1';
 
 export const emptyTabs = (): TabsState => ({ tabs: [], active: null, seq: 0 });
 
-export const newTab = (state: TabsState, session: string | null): TabsState => {
+export const newTab = (
+	state: TabsState,
+	session: string | null,
+	machine?: string,
+): TabsState => {
 	const seq = state.seq + 1;
 	const id = `t${seq}`;
 	return {
-		tabs: [...state.tabs, { id, layout: createLayout(session) }],
+		tabs: [...state.tabs, { id, layout: createLayout(session, machine) }],
 		active: id,
 		seq,
 	};
