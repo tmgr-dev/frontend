@@ -12,7 +12,13 @@ import { parseTaskLink } from '@/utils/taskLinks';
 import { ref } from 'vue';
 
 export type ShortcutAction =
-	'quickAdd' | 'timer' | 'screenshot' | 'selection' | 'manager' | 'decisions';
+	| 'quickAdd'
+	| 'timer'
+	| 'screenshot'
+	| 'selection'
+	| 'manager'
+	| 'decisions'
+	| 'terminal';
 
 export interface ShortcutSetting {
 	accelerator: string;
@@ -30,6 +36,7 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
 	'selection',
 	'manager',
 	'decisions',
+	'terminal',
 ];
 
 export const DEFAULT_SHORTCUTS: ShortcutConfig = {
@@ -39,6 +46,7 @@ export const DEFAULT_SHORTCUTS: ShortcutConfig = {
 	selection: { accelerator: 'Alt+Shift+C', enabled: true },
 	manager: { accelerator: 'Alt+Shift+M', enabled: true },
 	decisions: { accelerator: 'Alt+Shift+D', enabled: true },
+	terminal: { accelerator: 'Alt+Shift+X', enabled: true },
 };
 
 const PRIMARY_MODIFIERS = [
@@ -187,10 +195,18 @@ export const mergeShortcuts = (
 export const trayHotkeys = (
 	config: ShortcutConfig,
 	status: Partial<Record<ShortcutAction, ShortcutStatus>>,
-): { manager: string | null; decisions: string | null } => {
-	const shown = (action: 'manager' | 'decisions') =>
+): {
+	manager: string | null;
+	decisions: string | null;
+	terminal: string | null;
+} => {
+	const shown = (action: 'manager' | 'decisions' | 'terminal') =>
 		status[action] === 'ok' ? config[action].accelerator : null;
-	return { manager: shown('manager'), decisions: shown('decisions') };
+	return {
+		manager: shown('manager'),
+		decisions: shown('decisions'),
+		terminal: shown('terminal'),
+	};
 };
 
 export const describeAccelerator = (

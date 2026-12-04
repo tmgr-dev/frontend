@@ -194,6 +194,7 @@
 				selection: captureSelection,
 				manager: () => openWindow('manager'),
 				decisions: () => openWindow('decisions'),
+				terminal: () => openWindow('terminal'),
 			};
 
 			const register = async (config) => {

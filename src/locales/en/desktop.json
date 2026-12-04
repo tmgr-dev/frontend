@@ -95,6 +95,10 @@
 				"label": "Open Decisions",
 				"hint": "Opens the Decisions window from any app"
 			},
+			"terminal": {
+				"label": "Open Terminal",
+				"hint": "Opens the Terminal window from any app"
+			},
 			"selection": {
 				"label": "Selected text to task",
 				"hint": "Copies the selection from any app; needs Accessibility permission"

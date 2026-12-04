@@ -97,6 +97,7 @@ const docsPrerender = (): Plugin => {
 
 const standaloneDevPages = [
 	'/runner-terminal.html',
+	'/terminal.html',
 	'/decisions.html',
 	'/outbox.html',
 	'/decisions-phones.html',
@@ -216,6 +217,7 @@ export default defineConfig({
 				'runner-terminal': fileURLToPath(
 					new URL('./runner-terminal.html', import.meta.url),
 				),
+				terminal: fileURLToPath(new URL('./terminal.html', import.meta.url)),
 				decisions: fileURLToPath(new URL('./decisions.html', import.meta.url)),
 				outbox: fileURLToPath(new URL('./outbox.html', import.meta.url)),
 				manager: fileURLToPath(new URL('./manager.html', import.meta.url)),

@@ -399,6 +399,7 @@ describe('registerShortcuts', () => {
 			selection: 'off',
 			manager: 'ok',
 			decisions: 'ok',
+			terminal: 'ok',
 		});
 		expect(result.registered).toEqual([
 			'Alt+Space',
@@ -406,6 +407,7 @@ describe('registerShortcuts', () => {
 			'Alt+Shift+S',
 			'Alt+Shift+M',
 			'Alt+Shift+D',
+			'Alt+Shift+X',
 		]);
 	});
 
@@ -434,6 +436,7 @@ describe('registerShortcuts', () => {
 			selection: 'ok',
 			manager: 'ok',
 			decisions: 'ok',
+			terminal: 'ok',
 		});
 		api.grabbed.get('Alt+Space')?.({ state: 'Pressed' });
 		expect(reloadedPage).toEqual(['quickAdd']);
@@ -473,6 +476,34 @@ describe('registerShortcuts', () => {
 
 		expect(result.status.quickAdd).toBe('taken');
 		expect(result.registered).not.toContain('Alt+Space');
+	});
+});
+
+describe('Terminal hotkey', () => {
+	it('defaults to Alt+Shift+X', () => {
+		expect(DEFAULT_SHORTCUTS.terminal).toEqual({
+			accelerator: 'Alt+Shift+X',
+			enabled: true,
+		});
+	});
+
+	it('is offered on every platform', () => {
+		expect(shortcutActionsFor('macos')).toContain('terminal');
+		expect(shortcutActionsFor('windows')).toContain('terminal');
+	});
+
+	it('keeps a stored config without it valid', () => {
+		expect(
+			mergeShortcuts({ timer: { accelerator: 'Control+T', enabled: true } })
+				.terminal,
+		).toEqual(DEFAULT_SHORTCUTS.terminal);
+	});
+
+	it('reports a conflict with another action', () => {
+		const config = mergeShortcuts({
+			manager: { accelerator: 'Alt+Shift+X', enabled: true },
+		});
+		expect(findConflict(config, 'terminal', 'Alt+Shift+X')).toBe('manager');
 	});
 });
 
@@ -533,10 +564,18 @@ describe('Manager and Decisions hotkeys', () => {
 		expect(trayHotkeys(DEFAULT_SHORTCUTS, status)).toEqual({
 			manager: null,
 			decisions: 'Alt+Shift+D',
+			terminal: null,
 		});
 		expect(trayHotkeys(DEFAULT_SHORTCUTS, { decisions: 'off' })).toEqual({
 			manager: null,
 			decisions: null,
+			terminal: null,
 		});
+	});
+
+	it('show the terminal hotkey in the tray once registered', () => {
+		expect(trayHotkeys(DEFAULT_SHORTCUTS, { terminal: 'ok' }).terminal).toBe(
+			'Alt+Shift+X',
+		);
 	});
 });

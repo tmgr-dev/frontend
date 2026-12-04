@@ -112,6 +112,11 @@
 			labelKey: 'desktop.shortcuts.actions.decisions.label',
 			hintKey: 'desktop.shortcuts.actions.decisions.hint',
 		},
+		{
+			id: 'terminal',
+			labelKey: 'desktop.shortcuts.actions.terminal.label',
+			hintKey: 'desktop.shortcuts.actions.terminal.hint',
+		},
 	];
 
 	const LABELS = Object.fromEntries(ACTIONS.map((a) => [a.id, a.labelKey]));

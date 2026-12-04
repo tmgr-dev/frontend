@@ -1,0 +1,68 @@
+import type { RunnerState, TermFrame } from '@/runner/api';
+
+export interface ShellCaps {
+	shell: boolean;
+	programStatus: boolean;
+	remoteAllowed?: boolean;
+	reason?: string;
+}
+
+export type ProgramStateName =
+	'idle' | 'working' | 'done' | 'blocked' | 'error' | 'unknown';
+
+export interface ProgramRecord {
+	id?: string;
+	state: ProgramStateName;
+	kind?: 'permission' | 'question' | 'auth' | 'unknown';
+	progress?: number;
+	app?: string;
+	title?: string;
+	msg?: string;
+	updatedMs: number;
+}
+
+export interface ShellCommand {
+	command: string;
+	cwd: string;
+	exit?: number;
+	startedMs: number;
+	durationMs?: number;
+}
+
+export interface ShellStateView {
+	integration: boolean;
+	atPrompt: boolean;
+	cwd?: string;
+	inputLine?: string;
+	running?: ShellCommand;
+	last?: ShellCommand;
+}
+
+export interface ShellSession {
+	id: string;
+	name: string;
+	cwd: string;
+	state: RunnerState;
+	createdMs: number;
+	program: ProgramRecord[];
+	shell: ShellStateView | null;
+}
+
+export interface ShellAttach {
+	handle: string;
+	session: ShellSession;
+}
+
+export type ShellFrame =
+	| TermFrame
+	| { type: 'program'; records: ProgramRecord[] }
+	| { type: 'shell'; state: ShellStateView };
+
+export interface ShellCreateArgs {
+	machine?: string;
+	cwd: string;
+	command?: string;
+	name?: string;
+	cols: number;
+	rows: number;
+}
