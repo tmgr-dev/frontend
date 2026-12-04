@@ -1,10 +1,5 @@
 export type RailKey =
-	| 'tasks'
-	| 'pages'
-	| 'manager'
-	| 'decisions'
-	| 'outbox'
-	| 'terminal';
+	'tasks' | 'pages' | 'manager' | 'decisions' | 'outbox' | 'terminal';
 
 export type RailScreen = Exclude<RailKey, 'tasks' | 'pages'>;
 
