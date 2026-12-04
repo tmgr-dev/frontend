@@ -50,6 +50,8 @@ struct MessageOut {
   seq: u64,
   author: String,
   text: String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  reply_to: Option<u64>,
   created_ms: i64,
 }
 
@@ -262,6 +264,7 @@ fn build(view: &CardView, session: &str, context_max: usize, skip: usize, light:
         seq: m.seq,
         author: m.author.clone(),
         text: chars(&m.text, MESSAGE_MAX).0,
+        reply_to: m.reply_to,
         created_ms: m.created_ms,
       })
       .collect(),

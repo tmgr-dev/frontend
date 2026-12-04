@@ -1376,6 +1376,9 @@ fn side_note(side: Option<&str>) -> &'static str {
 pub fn event_text(e: &Event) -> String {
     let mut lines = Vec::new();
     if e.kind == "message" {
+        if let Some(q) = &e.reply_quote {
+            lines.push(format!("replying to: {q}"));
+        }
         lines.push(format!("message: {}", e.text.as_deref().unwrap_or("")));
         if let Some(t) = &e.thread {
             lines.push(format!(
@@ -2295,5 +2298,26 @@ mod tests {
         assert!(text.contains("Created: 1970-01-01 00:00 UTC"));
         assert_eq!(text.matches("Ship it?").count(), 2);
         assert_eq!(answers_human(&[]), "No answers");
+    }
+
+    #[test]
+    fn a_reply_message_shows_the_quoted_message_first() {
+        let e = Event {
+            kind: "message".into(),
+            text: Some("the first one".into()),
+            reply_to: Some(1),
+            reply_quote: Some("Agent: which option?".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            event_text(&e),
+            "replying to: Agent: which option?\nmessage: the first one"
+        );
+        let plain = Event {
+            reply_quote: None,
+            reply_to: None,
+            ..e
+        };
+        assert_eq!(event_text(&plain), "message: the first one");
     }
 }

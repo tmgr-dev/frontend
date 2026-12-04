@@ -360,6 +360,10 @@ pub struct Event {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_fp: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_quote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<crate::actions::Approved>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<crate::actions::ActionResult>,
@@ -1888,5 +1892,21 @@ mod tests {
         };
         let v = serde_json::to_value(&r).unwrap();
         assert!(v.get("found").is_none() && v.get("similar").is_none());
+    }
+
+    #[test]
+    fn reply_fields_are_optional_on_the_wire() {
+        let old: Event =
+            serde_json::from_str(r#"{"card_id":"c","type":"message","text":"t"}"#).unwrap();
+        assert_eq!((old.reply_to, old.reply_quote.as_deref()), (None, None));
+        let text = serde_json::to_string(&old).unwrap();
+        assert!(!text.contains("reply_to") && !text.contains("reply_quote"));
+        let ev = Event {
+            reply_to: Some(3),
+            reply_quote: Some("Agent: q".into()),
+            ..old.clone()
+        };
+        let back: Event = serde_json::from_str(&serde_json::to_string(&ev).unwrap()).unwrap();
+        assert_eq!(back, ev);
     }
 }

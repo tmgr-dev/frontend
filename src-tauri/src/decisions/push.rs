@@ -78,6 +78,13 @@ fn flatten(s: &str) -> Option<String> {
   (!flat.is_empty()).then_some(flat)
 }
 
+fn with_quote(text: &str, quote: Option<&str>) -> String {
+  match quote {
+    Some(q) if !text.trim_start().starts_with('/') => format!("{text} (replying to: {q})"),
+    _ => text.to_owned(),
+  }
+}
+
 fn invisible(c: char) -> bool {
   matches!(c,
     '\u{00AD}' | '\u{034F}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}'
@@ -134,7 +141,7 @@ fn text_for(reply_via: &str, id: &str, event: &Event) -> Option<String> {
   }
   let text = match event.kind.as_str() {
     "answer" => delivery_text(event),
-    "message" => event.text.as_deref().and_then(flatten),
+    "message" => event.text.as_deref().and_then(|t| flatten(&with_quote(t, event.reply_quote.as_deref()))),
     _ => None,
   }?;
   if event.via.as_deref() == Some("phone") {
@@ -1852,5 +1859,40 @@ mod tests {
       assert_eq!(loopback::listener_owned(other, addr), Ok(false));
       assert_eq!(deliver_opencode(&var("TMGR_E2E_OPENCODE_URL"), pass().as_deref(), &session, "x", other, &loopback::listener_owned), Err(PushErr::Gone));
     }
+  }
+
+  #[test]
+  fn a_reply_appends_the_quote_after_the_text() {
+    let e = Event {
+      kind: "message".into(),
+      text: Some("the first one".into()),
+      reply_to: Some(1),
+      reply_quote: Some("Agent: which\noption?".into()),
+      ..Default::default()
+    };
+    let t = text_for("hook", "c1", &e).unwrap();
+    assert_eq!(t, "the first one (replying to: Agent: which option?)");
+    let phone = Event { via: Some("phone".into()), ..e.clone() };
+    assert_eq!(
+      text_for("hook", "c1", &phone).unwrap(),
+      "Owner via phone: the first one (replying to: Agent: which option?)"
+    );
+    let long = Event { text: Some("x".repeat(DELIVERY_MAX * 2)), ..e };
+    assert_eq!(text_for("hook", "c1", &long).unwrap().len(), DELIVERY_MAX);
+  }
+
+  #[test]
+  fn a_slash_command_reply_stays_a_bare_command() {
+    let e = Event {
+      kind: "message".into(),
+      text: Some("/quit".into()),
+      via: Some("phone".into()),
+      reply_to: Some(1),
+      reply_quote: Some("Agent: done?".into()),
+      ..Default::default()
+    };
+    assert_eq!(text_for("hook", "c1", &e).unwrap(), "Owner via phone: /quit");
+    let desktop = Event { via: None, ..e };
+    assert_eq!(text_for("hook", "c1", &desktop).unwrap(), "/quit");
   }
 }

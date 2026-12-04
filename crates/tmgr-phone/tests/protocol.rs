@@ -81,6 +81,7 @@ fn answer_body() -> AnswerBody {
         choice: Some("yes".into()),
         text: Some("go ahead".into()),
         choices: None,
+        reply_to: None,
     }
 }
 
@@ -1194,4 +1195,23 @@ fn v2_answer_fixture_opens() {
 fn write_v2_fixtures() {
     std::fs::write(V2_ANSWER_FIXTURE_PATH, v2_answer_fixture_text()).unwrap();
     std::fs::write(V3_PROJECTION_FIXTURE_PATH, v3_projection_fixture_text()).unwrap();
+}
+
+#[test]
+fn reply_to_is_optional_on_the_wire() {
+    let plain = answer_body();
+    let text = serde_json::to_string(&plain).unwrap();
+    assert!(!text.contains("reply_to"));
+    assert_eq!(
+        serde_json::from_str::<AnswerBody>(&text).unwrap().reply_to,
+        None
+    );
+    let replied = AnswerBody {
+        action: Action::Chat,
+        reply_to: Some(4),
+        ..plain
+    };
+    let text = serde_json::to_string(&replied).unwrap();
+    assert!(text.contains("\"reply_to\":4"));
+    assert_eq!(serde_json::from_str::<AnswerBody>(&text).unwrap(), replied);
 }

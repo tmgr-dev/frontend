@@ -768,6 +768,7 @@ mod tests {
       action: tmgr_phone::Action::Answer,
       choice: Some("approve".into()),
       text: None,
+      reply_to: None,
       choices: None,
       issued_at: 1_000,
     };

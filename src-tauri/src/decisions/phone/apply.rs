@@ -110,6 +110,7 @@ impl Phones {
       action: body.action,
       choice: body.choice,
       text: body.text,
+      reply_to: body.reply_to,
       choices: body.choices,
       issued_at: body.issued_at,
     };

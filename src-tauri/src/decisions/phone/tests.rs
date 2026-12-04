@@ -226,6 +226,7 @@ impl Rig {
       choice: choice.map(Into::into),
       text: text.map(Into::into),
       choices: None,
+      reply_to: None,
     }
   }
 
@@ -1884,4 +1885,26 @@ fn a_very_long_line_is_cut_and_flagged() {
   let v = projection_of(&r, &p, &id);
   assert_eq!(v["code"]["lines"][0].as_str().unwrap().len(), 300);
   assert_eq!(v["code_cut"], true);
+}
+
+#[test]
+fn a_chat_reply_to_carries_into_the_message_event_and_projection() {
+  let r = rig();
+  let p = r.pair("mb1", "Pocket", 10);
+  let id = r.card("Ship it?");
+  r.hub.message(&id, tmgr_ipc_message("first")).unwrap();
+  let (digest, session) = r.bind(&p, &id);
+  let mut body = r.body(&id, &digest, &session, Action::Chat, None, Some("about that"));
+  body.reply_to = Some(1);
+  let ack = r.answer_ack(&p, &body);
+  assert_eq!(ack.result, AckResult::Applied);
+  let msgs = r.hub.get(&id).unwrap().messages;
+  assert_eq!(msgs.iter().map(|m| m.reply_to).collect::<Vec<_>>(), [None, Some(1)]);
+  let event = r.hub.wait(&id, 1, std::time::Duration::ZERO, false).unwrap().1.unwrap();
+  assert_eq!((event.reply_to, event.reply_quote.as_deref()), (Some(1), Some("You: first")));
+  let snap = r.snapshot(&p);
+  let proj: serde_json::Value =
+    serde_json::from_str(&snap.cards.iter().find(|c| c.id == id).unwrap().projection).unwrap();
+  assert!(proj["messages"][0].get("reply_to").is_none());
+  assert_eq!(proj["messages"][1]["reply_to"], 1);
 }

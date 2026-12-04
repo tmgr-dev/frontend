@@ -112,6 +112,8 @@ pub struct MessageIn {
   pub side: Option<String>,
   #[serde(default)]
   pub action: Option<String>,
+  #[serde(default)]
+  pub reply_to: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -125,6 +127,8 @@ pub struct MessageView {
   pub line: Option<u32>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub side: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub reply_to: Option<u64>,
   pub created_ms: i64,
   pub delivered: bool,
 }
@@ -239,6 +243,7 @@ pub struct PhoneReq {
   pub action: tmgr_phone::Action,
   pub choice: Option<String>,
   pub text: Option<String>,
+  pub reply_to: Option<u64>,
   pub choices: Option<Vec<tmgr_phone::Choice>>,
   pub issued_at: i64,
 }
@@ -304,6 +309,7 @@ fn phone_answer_in_of(r: &PhoneReq, card: &CardIn, multi: bool, notes: bool) -> 
       choice: r.choice.clone(),
       text: r.text.clone(),
       choices: Some(picked.clone()),
+      reply_to: None,
     };
     let known = picked.iter().all(|c| card.options.iter().any(|o| o.id == c.id));
     let capable = (picked.len() < 2 || multi) && (notes || picked.iter().all(|c| c.note.is_none()));
@@ -712,13 +718,25 @@ pub(super) fn comment_body(c: &CardIn, a: &Event, card_id: &str) -> String {
   format!("{}\n\n{tail}", cap(&head, room))
 }
 
-fn message_comment_body(c: &CardIn, text: &str, card_id: &str, seq: u64) -> String {
+const QUOTE_MAX: usize = 200;
+
+fn quote_of(author: &str, text: &str) -> String {
+  let who = if author == "owner" { "You" } else { "Agent" };
+  let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+  format!("{who}: {}", flat.chars().take(QUOTE_MAX).collect::<String>())
+}
+
+fn message_comment_body(c: &CardIn, text: &str, quote: Option<&str>, card_id: &str, seq: u64) -> String {
   let head = format!("Message on decision: {}", unmarked(&c.title));
   let tail = [
+    quote.map(|q| format!("> {}", cap(&unmarked(q), COMMENT_TAIL_FIELD_MAX))).unwrap_or_default(),
     format!("Message: {}", cap(&unmarked(text), COMMENT_TAIL_FIELD_MAX)),
     format!("Card: {card_id}"),
     format!("[decision {card_id}#{seq}]"),
   ]
+  .into_iter()
+  .filter(|p| !p.is_empty())
+  .collect::<Vec<_>>()
   .join("\n\n");
   let room = COMMENT_BODY_MAX.saturating_sub(tail.len() + 2);
   format!("{}\n\n{tail}", cap(&head, room))
@@ -928,6 +946,12 @@ impl Store {
       .map_err(sql_err)?;
     if has_side == 0 {
       tx.execute("ALTER TABLE messages ADD COLUMN side TEXT", []).map_err(sql_err)?;
+    }
+    let has_reply_to: i64 = tx
+      .query_row("SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name='reply_to'", [], |r| r.get(0))
+      .map_err(sql_err)?;
+    if has_reply_to == 0 {
+      tx.execute("ALTER TABLE messages ADD COLUMN reply_to INTEGER", []).map_err(sql_err)?;
     }
     let has_at: i64 = tx
       .query_row("SELECT COUNT(*) FROM pragma_table_info('events') WHERE name='at_ms'", [], |r| r.get(0))
@@ -1328,7 +1352,7 @@ impl Store {
       .map_err(sql_err)?;
     let mut stmt = self
       .conn
-      .prepare("SELECT seq, author, text, file, line, side, created_ms FROM messages WHERE card_id=?1 ORDER BY seq")
+      .prepare("SELECT seq, author, text, file, line, side, created_ms, reply_to FROM messages WHERE card_id=?1 ORDER BY seq")
       .map_err(sql_err)?;
     let messages = stmt
       .query_map([&r.id], |m| {
@@ -1339,6 +1363,7 @@ impl Store {
           file: m.get(3)?,
           line: m.get::<_, Option<i64>>(4)?.map(|l| l as u32),
           side: m.get(5)?,
+          reply_to: m.get::<_, Option<i64>>(7)?.map(|r| r as u64),
           created_ms: m.get(6)?,
           delivered: false,
         })
@@ -1524,7 +1549,7 @@ impl Store {
         continue;
       }
       let Some((origin, workspace, task_id)) = cloud_task(&c) else { continue };
-      let body = message_comment_body(&c, event.text.as_deref().unwrap_or_default(), &card_id, seq);
+      let body = message_comment_body(&c, event.text.as_deref().unwrap_or_default(), event.reply_quote.as_deref(), &card_id, seq);
       out.push((created, PendingTaskComment { card_id, seq, task_id, origin, workspace, body }));
     }
     out.sort_by_key(|(created, _)| *created);
@@ -2003,7 +2028,7 @@ impl Store {
       let Some(text) = text.filter(|_| r.choice.is_none()) else { return reject(self, AckResult::Invalid) };
       let fp = r.phone_fp.get(..8).unwrap_or(&r.phone_fp);
       let event =
-        self.owner_message_in(&self.conn, &r.card_id, MessageIn { text, ..Default::default() }, Some(("phone", fp)))?;
+        self.owner_message_in(&self.conn, &r.card_id, MessageIn { text, reply_to: r.reply_to, ..Default::default() }, Some(("phone", fp)))?;
       let out = PhoneOutcome {
         result: AckResult::Applied,
         winner: None,
@@ -2063,6 +2088,20 @@ impl Store {
       ..Default::default()
     };
     let mseq = self.next_message_seq(id)?;
+    let quoted = match m.reply_to.and_then(|r| i64::try_from(r).ok()) {
+      Some(r) => conn
+        .query_row("SELECT author, text FROM messages WHERE card_id=?1 AND seq=?2", params![id, r], |q| {
+          Ok((r, q.get::<_, String>(0)?, q.get::<_, String>(1)?))
+        })
+        .optional()
+        .map_err(sql_err)?,
+      None => None,
+    };
+    let event = Event {
+      reply_to: quoted.as_ref().map(|q| q.0 as u64),
+      reply_quote: quoted.as_ref().map(|q| quote_of(&q.1, &q.2)),
+      ..event
+    };
     conn
       .execute(
         "INSERT INTO events(card_id, seq, json) VALUES(?1, ?2, ?3)",
@@ -2071,8 +2110,8 @@ impl Store {
       .map_err(sql_err)?;
     conn
       .execute(
-        "INSERT INTO messages(card_id, seq, author, text, file, line, side, created_ms) VALUES(?1, ?2, 'owner', ?3, ?4, ?5, ?6, ?7)",
-        params![id, mseq, text, file, line.map(i64::from), side, now_ms()],
+        "INSERT INTO messages(card_id, seq, author, text, file, line, side, reply_to, created_ms) VALUES(?1, ?2, 'owner', ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![id, mseq, text, file, line.map(i64::from), side, event.reply_to.map(|r| r as i64), now_ms()],
       )
       .map_err(sql_err)?;
     Ok(event)
@@ -2489,7 +2528,7 @@ mod tests {
     let mut s = mem();
     let id = s.create_id(card("Review"));
     let other = s.create_id(card("Other"));
-    let m = MessageIn { text: "why?".into(), file: Some("a.rs".into()), line: Some(4), side: None, action: Some("fix".into()) };
+    let m = MessageIn { text: "why?".into(), file: Some("a.rs".into()), line: Some(4), side: None, action: Some("fix".into()), reply_to: None };
     let e = s.owner_message(&id, m).unwrap();
     assert_eq!((e.seq, e.kind.as_str(), e.action.as_deref()), (1, "message", Some("fix")));
     assert_eq!(e.thread.unwrap().line, 4);
@@ -4026,5 +4065,85 @@ mod tests {
     s.record_delivery(&mcp, m, "delivered", "agent", "").unwrap();
     assert!(s.live_messages(&mcp, "mcp")[0].delivered_ms.is_some());
     assert!(s.pending_task_comments_at(late).unwrap().is_empty());
+  }
+
+  fn reply(s: &mut Store, id: &str, text: &str, to: Option<u64>) -> Event {
+    s.owner_message(id, MessageIn { text: text.into(), reply_to: to, ..Default::default() }).unwrap()
+  }
+
+  fn reply_tos(s: &Store, id: &str) -> Vec<Option<u64>> {
+    s.get(id).unwrap().unwrap().messages.into_iter().map(|m| m.reply_to).collect()
+  }
+
+  #[test]
+  fn an_old_schema_db_upgrades_and_old_messages_have_no_reply_to() {
+    let dir = tempfile::Builder::new().prefix("ds").tempdir_in("/tmp").unwrap();
+    let path = dir.path().join("decisions.db");
+    let id = {
+      let mut s = Store::open(&path).unwrap();
+      let id = s.create(card("Ship?")).unwrap().id;
+      s.agent_message(&id, Some("old agent".into()), vec![]).unwrap();
+      reply(&mut s, &id, "old owner", None);
+      id
+    };
+    Connection::open(&path).unwrap().execute("ALTER TABLE messages DROP COLUMN reply_to", []).unwrap();
+    let mut s = Store::open(&path).unwrap();
+    let v = s.get(&id).unwrap().unwrap();
+    assert_eq!(v.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["old agent", "old owner"]);
+    assert_eq!(reply_tos(&s, &id), [None, None]);
+    reply(&mut s, &id, "new", Some(1));
+    assert_eq!(reply_tos(&s, &id), [None, None, Some(1)]);
+  }
+
+  #[test]
+  fn reply_to_round_trips_and_the_event_carries_the_quote() {
+    let mut s = mem();
+    let id = s.create_id(card("Ship?"));
+    s.agent_message(&id, Some("Which   option\n do you want?".into()), vec![]).unwrap();
+    let first = reply(&mut s, &id, "plain", None);
+    assert_eq!((first.reply_to, first.reply_quote), (None, None));
+    let e = reply(&mut s, &id, "the first one", Some(1));
+    assert_eq!(e.text.as_deref(), Some("the first one"));
+    assert_eq!(e.reply_to, Some(1));
+    assert_eq!(e.reply_quote.as_deref(), Some("Agent: Which option do you want?"));
+    let again = reply(&mut s, &id, "and this", Some(2));
+    assert_eq!(again.reply_quote.as_deref(), Some("You: plain"));
+    assert_eq!(reply_tos(&s, &id), [None, None, Some(1), Some(2)]);
+    let stored = s.wait_event(&id, 1, false).unwrap().unwrap();
+    assert_eq!(stored.reply_to, Some(1));
+  }
+
+  #[test]
+  fn the_reply_quote_is_one_line_and_capped() {
+    let mut s = mem();
+    let id = s.create_id(card("Ship?"));
+    s.agent_message(&id, Some(format!("a\n\n{}", "b".repeat(500))), vec![]).unwrap();
+    let e = reply(&mut s, &id, "re", Some(1));
+    let q = e.reply_quote.unwrap();
+    assert!(!q.contains('\n') && q.starts_with("Agent: a b"));
+    assert_eq!(q.chars().count(), "Agent: ".len() + QUOTE_MAX);
+  }
+
+  #[test]
+  fn a_missing_or_foreign_reply_to_is_dropped() {
+    let mut s = mem();
+    let a = s.create_id(card("A"));
+    let b = s.create_id(card("B"));
+    s.agent_message(&a, Some("only".into()), vec![]).unwrap();
+    s.agent_message(&b, Some("one".into()), vec![]).unwrap();
+    s.agent_message(&b, Some("two".into()), vec![]).unwrap();
+    for to in [2, 0, 99, u64::MAX] {
+      let e = reply(&mut s, &a, "x", Some(to));
+      assert_eq!((e.reply_to, e.reply_quote), (None, None));
+    }
+    assert_eq!(reply_tos(&s, &a), [None, None, None, None, None]);
+  }
+
+  #[test]
+  fn the_task_comment_quotes_the_replied_message() {
+    let c = linked("Q", CLOUD_TASK);
+    let body = message_comment_body(&c, "yes", Some("Agent: ship it?"), "c_1", 4);
+    assert!(body.contains("> Agent: ship it?\n\nMessage: yes"));
+    assert!(!message_comment_body(&c, "yes", None, "c_1", 4).contains("> "));
   }
 }
