@@ -5980,6 +5980,9 @@ mod tests {
             no_sandbox: false,
             checkpoints: None,
             permission_cards: false,
+            kind: None,
+            program_status: None,
+            shell: None,
         }
     }
 
