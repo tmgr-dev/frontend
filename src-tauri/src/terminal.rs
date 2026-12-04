@@ -74,7 +74,7 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
 }
 
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
-  if matches!(event, WindowEvent::Destroyed) && (window.label() == LABEL || window.label() == "main") {
+  if matches!(event, WindowEvent::Destroyed) && (window.label() == LABEL || (cfg!(target_os = "macos") && window.label() == "main")) {
     if let Some(remote) = window.try_state::<RemoteShells>() {
       remote.window_destroyed(LABEL);
     }
