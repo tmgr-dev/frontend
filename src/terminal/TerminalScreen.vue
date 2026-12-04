@@ -67,6 +67,7 @@
 				>
 					Polish
 				</button>
+				<DockBackButton screen="terminal" class="ts-dock" />
 			</div>
 			<div class="ts-body">
 				<nav class="ts-list" aria-label="Terminal sessions">
@@ -274,6 +275,7 @@
 </template>
 
 <script lang="ts">
+	import DockBackButton from '@/components/desktop/DockBackButton.vue';
 	import { parseActiveScreen } from '@/components/desktop/rail/railState';
 	import { isPttRelease, matchesPttHotkey } from '@/manager/stt/pttHotkey';
 	import { desktopPlatform, isMacLike } from '@/utils/desktop';
@@ -359,7 +361,7 @@
 
 	export default defineComponent({
 		name: 'TerminalScreen',
-		components: { LayoutView },
+		components: { DockBackButton, LayoutView },
 		setup() {
 			const mac = isMacLike(desktopPlatform());
 			const caps = ref<ShellCaps | null>(null);

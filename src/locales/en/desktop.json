@@ -69,7 +69,10 @@
 		"outbox": "Outbox",
 		"terminal": "Terminal",
 		"collapse": "Collapse sidebar (⌘\\)",
-		"expand": "Expand sidebar (⌘\\)"
+		"expand": "Expand sidebar (⌘\\)",
+		"popOut": "Pop out",
+		"dockBack": "Dock back",
+		"popped": "Opened in its own window - click to focus"
 	},
 	"hotkeys": {
 		"confirmTitle": "Let {pluginName} run \"{commandTitle}\" from a link?",

@@ -14,26 +14,55 @@
 			class="text-[12.5px] font-semibold text-ink-muted"
 			>{{ title }}</span
 		>
-		<WindowControls v-if="showControls" />
+		<div class="flex items-center gap-2">
+			<button
+				type="button"
+				data-testid="docked-screen-pop-out"
+				class="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-transparent px-2.5 py-1 text-[12px] text-ink-muted transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden disabled:opacity-50"
+				:disabled="popping"
+				@click="popOut"
+			>
+				<ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
+				{{ $t('desktop.rail.popOut') }}
+			</button>
+			<WindowControls v-if="showControls" />
+		</div>
 	</div>
 </template>
 
 <script lang="ts">
 	import { t } from '@/i18n';
 	import { hasNativeTitleBar } from '@/utils/desktop';
-	import { computed, defineComponent } from 'vue';
+	import { ExternalLink } from 'lucide-vue-next';
+	import { computed, defineComponent, ref } from 'vue';
 	import WindowControls from './WindowControls.vue';
 	import { activeScreen } from './rail/activeScreen';
 	import { TITLEBAR_HEIGHT } from './rail/railState';
 
 	export default defineComponent({
 		name: 'DockedScreenBar',
-		components: { WindowControls },
+		components: { WindowControls, ExternalLink },
 		setup() {
 			const title = computed(() =>
 				activeScreen.value ? t(`desktop.rail.${activeScreen.value}`) : '',
 			);
+			const popping = ref(false);
+			const popOut = async () => {
+				const screen = activeScreen.value;
+				if (!screen || popping.value) return;
+				popping.value = true;
+				try {
+					const { invoke } = await import('@tauri-apps/api/core');
+					await invoke('screen_pop_out', { screen });
+				} catch (error) {
+					console.error(`Could not pop out ${screen}`, error);
+				} finally {
+					popping.value = false;
+				}
+			};
 			return {
+				popOut,
+				popping,
 				activeScreen,
 				title,
 				showControls: !hasNativeTitleBar(),

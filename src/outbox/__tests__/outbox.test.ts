@@ -34,6 +34,11 @@ jest.mock('@tauri-apps/api/window', () => ({
 	}),
 }));
 
+jest.mock('@/components/desktop/DockBackButton.vue', () => ({
+	__esModule: true,
+	default: { render: () => null },
+}));
+
 const makeMessages = (count: number, targetIdx = 0): OutboxContextMessage[] =>
 	Array.from({ length: count }, (_, i) => ({
 		author: `User ${i + 1}`,

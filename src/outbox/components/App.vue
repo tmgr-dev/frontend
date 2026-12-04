@@ -52,6 +52,8 @@
 
 			<span class="ob-sp"></span>
 
+			<DockBackButton screen="outbox" />
+
 			<button
 				type="button"
 				class="ob-hbtn"
@@ -454,6 +456,7 @@
 </template>
 
 <script lang="ts">
+	import DockBackButton from '@/components/desktop/DockBackButton.vue';
 	import { i18n, t } from '@/i18n';
 	import { desktopPlatform } from '@/utils/desktop';
 	import { isEmbedded } from '@/utils/embedded';
@@ -486,6 +489,7 @@
 
 	export default defineComponent({
 		name: 'OutboxApp',
+		components: { DockBackButton },
 		data() {
 			return {
 				items: [] as OutboxItem[],

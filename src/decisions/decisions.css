@@ -99,7 +99,9 @@ kbd {
 	font-weight: 400;
 }
 .titlebar .balance {
-	width: 76px;
+	display: flex;
+	justify-content: flex-end;
+	min-width: 76px;
 	flex-shrink: 0;
 }
 

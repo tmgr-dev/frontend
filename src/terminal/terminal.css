@@ -159,6 +159,10 @@ html.embedded .tm-titlebar {
 	color: var(--tm-ink);
 }
 
+.ts-dock {
+	margin: 0 0 4px auto;
+}
+
 .ts-mic {
 	margin: 0 6px 5px auto;
 	padding: 2px 8px;

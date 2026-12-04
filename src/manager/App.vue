@@ -9,6 +9,7 @@
 			<div class="top" data-tauri-drag-region>
 				<b data-tauri-drag-region>{{ $t('manager.list.label') }}</b>
 				<div class="top-actions">
+					<DockBackButton screen="manager" icon-only />
 					<button
 						type="button"
 						class="btn pri sm"
@@ -584,6 +585,7 @@
 </template>
 
 <script lang="ts">
+	import DockBackButton from '@/components/desktop/DockBackButton.vue';
 	import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
 	import { defineComponent } from 'vue';
 	import {
@@ -687,6 +689,7 @@
 		name: 'ManagerApp',
 		components: {
 			ChatHeader,
+			DockBackButton,
 			ControlDialog,
 			ChatList,
 			Composer,

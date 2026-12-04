@@ -9,7 +9,9 @@
 			<div class="wtitle" data-tauri-drag-region>
 				{{ $t('decisions.window.titlebar') }} <span>— tmgr.dev</span>
 			</div>
-			<div class="balance" data-tauri-drag-region></div>
+			<div class="balance" data-tauri-drag-region>
+				<DockBackButton screen="decisions" />
+			</div>
 		</div>
 		<div class="shell">
 			<QueueList
@@ -184,6 +186,7 @@
 </template>
 
 <script lang="ts">
+	import DockBackButton from '@/components/desktop/DockBackButton.vue';
 	import { onLocaleChange, t } from '@/i18n';
 	import { defineComponent } from 'vue';
 	import {
@@ -282,7 +285,14 @@
 
 	export default defineComponent({
 		name: 'DecisionsApp',
-		components: { CardPane, ChatPane, ChecksPane, DiffPane, QueueList },
+		components: {
+			CardPane,
+			ChatPane,
+			ChecksPane,
+			DiffPane,
+			DockBackButton,
+			QueueList,
+		},
 		data() {
 			return {
 				cards: [] as CardView[],

@@ -2,10 +2,12 @@ import {
 	isCollapseHotkey,
 	isRailChordHeld,
 	isRailItemActive,
+	isRailItemPopped,
 	isRailKey,
 	isRailRouteActive,
 	normalizeBadgeCount,
 	parseActiveScreen,
+	parsePoppedScreens,
 	RAIL_STORAGE_KEY,
 	RAIL_WIDTH,
 	railKeyFromHotkey,
@@ -202,5 +204,40 @@ describe('docked screens', () => {
 			railWidth: RAIL_WIDTH.collapsed,
 			titlebarHeight: TITLEBAR_HEIGHT,
 		});
+	});
+});
+
+describe('popped screens', () => {
+	it('parses a list or an event payload and drops unknown names', () => {
+		expect(parsePoppedScreens(['terminal', 'manager'])).toEqual([
+			'manager',
+			'terminal',
+		]);
+		expect(
+			parsePoppedScreens({ screens: ['outbox', 'tasks', 'bogus', 3] }),
+		).toEqual(['outbox']);
+		expect(parsePoppedScreens(['manager', 'manager'])).toEqual(['manager']);
+	});
+
+	it('returns an empty list for malformed payloads', () => {
+		expect(parsePoppedScreens(null)).toEqual([]);
+		expect(parsePoppedScreens(undefined)).toEqual([]);
+		expect(parsePoppedScreens('manager')).toEqual([]);
+		expect(parsePoppedScreens({ screens: 'manager' })).toEqual([]);
+		expect(parsePoppedScreens({})).toEqual([]);
+	});
+
+	it('flags only popped rail items', () => {
+		expect(isRailItemPopped('manager', ['manager'])).toBe(true);
+		expect(isRailItemPopped('decisions', ['manager'])).toBe(false);
+		expect(isRailItemPopped('tasks', [])).toBe(false);
+	});
+
+	it('never shows a popped item as the active docked screen', () => {
+		expect(isRailItemActive('manager', null, 'manager', ['manager'])).toBe(
+			false,
+		);
+		expect(isRailItemActive('manager', null, 'manager', ['outbox'])).toBe(true);
+		expect(isRailItemActive('manager', null, 'manager')).toBe(true);
 	});
 });

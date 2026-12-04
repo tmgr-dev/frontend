@@ -17,8 +17,12 @@
 				type="button"
 				:data-testid="`desktop-rail-${item.key}`"
 				class="relative flex flex-col items-center gap-1 rounded-[10px] px-0.5 py-2 text-[10px] font-semibold text-ink-muted transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40 focus-visible:outline-hidden"
-				:class="item.active ? 'bg-sidebar-accent text-ink' : ''"
-				:title="item.label"
+				:class="[
+					item.active ? 'bg-sidebar-accent text-ink' : '',
+					item.popped ? 'opacity-45' : '',
+				]"
+				:data-popped="item.popped ? 'true' : undefined"
+				:title="item.popped ? $t('desktop.rail.popped') : item.label"
 				:aria-label="item.label"
 				:aria-current="item.active ? 'page' : undefined"
 				@click="activate(item.key)"
@@ -86,9 +90,11 @@
 		isCollapseHotkey,
 		isRailChordHeld,
 		isRailItemActive,
+		isRailItemPopped,
 		isRailKey,
 		normalizeBadgeCount,
 		parseActiveScreen,
+		parsePoppedScreens,
 		RAIL_HOTKEY_LETTER,
 		RAIL_KEYS,
 		railKeyFromHotkey,
@@ -99,7 +105,7 @@
 		writeRailCollapsed,
 		type RailKey,
 	} from './rail/railState';
-	import { activeScreen } from './rail/activeScreen';
+	import { activeScreen, poppedScreens } from './rail/activeScreen';
 
 	const ICONS = {
 		tasks: LayoutGrid,
@@ -132,6 +138,13 @@
 			const { invoke } = await import('@tauri-apps/api/core');
 			const screen = await invoke('screens_active');
 			activeScreen.value = parseActiveScreen({ screen });
+		} catch {}
+	};
+
+	const syncPoppedScreens = async () => {
+		try {
+			const { invoke } = await import('@tauri-apps/api/core');
+			poppedScreens.value = parsePoppedScreens(await invoke('screens_popped'));
 		} catch {}
 	};
 
@@ -177,7 +190,9 @@
 						key,
 						route.name as string | undefined,
 						activeScreen.value,
+						poppedScreens.value,
 					),
+					popped: isRailItemPopped(key, poppedScreens.value),
 				})),
 			);
 
@@ -287,6 +302,7 @@
 					keep(() => observer.disconnect());
 				}
 				void sendLayout(collapsed.value);
+				void syncPoppedScreens();
 				void syncCount(
 					'decisions://changed',
 					'decisions_open_count',
@@ -304,6 +320,11 @@
 						keep(
 							await listen<unknown>('screens://active', (e) => {
 								activeScreen.value = parseActiveScreen(e.payload);
+							}),
+						);
+						keep(
+							await listen<unknown>('screens://popped', (e) => {
+								poppedScreens.value = parsePoppedScreens(e.payload);
 							}),
 						);
 						keep(

@@ -85,11 +85,26 @@ export const parseActiveScreen = (payload: unknown): DockedScreen | null => {
 		: null;
 };
 
+export const parsePoppedScreens = (payload: unknown): DockedScreen[] => {
+	const list = Array.isArray(payload)
+		? payload
+		: (payload as { screens?: unknown } | null | undefined)?.screens;
+	if (!Array.isArray(list)) return [];
+	return DOCKED_SCREENS.filter((screen) => list.includes(screen));
+};
+
+export const isRailItemPopped = (
+	key: RailKey,
+	popped: readonly DockedScreen[],
+): boolean => (popped as readonly string[]).includes(key);
+
 export const isRailItemActive = (
 	key: RailKey,
 	routeName: string | null | undefined,
 	activeScreen: DockedScreen | null,
+	popped: readonly DockedScreen[] = [],
 ): boolean => {
+	if (isRailItemPopped(key, popped)) return false;
 	if (activeScreen) return key === activeScreen;
 	return isRailRouteActive(key, routeName);
 };
