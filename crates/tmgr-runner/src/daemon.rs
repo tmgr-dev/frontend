@@ -2112,8 +2112,8 @@ impl Session {
 
     fn on_exited(&self, e: &ExitInfo) {
         let at = now_ms();
+        lock(&self.inner).prog.on_exit();
         self.change(|i, now, out| {
-            i.prog.on_exit();
             let changed = i.det.on_exit(now, e.code, e.signal);
             if changed.is_some() {
                 i.meta.exit_signal = e.signal;
@@ -11176,6 +11176,22 @@ mod tests {
         );
         fs::write(&path, text).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    #[test]
+    fn a_worker_watching_a_shell_without_a_recorded_origin_is_refused() {
+        let _env = env_lock();
+        let t = tempfile::tempdir().unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", t.path());
+        write_link_store(t.path(), true);
+        let rt = shell_runner(t.path(), 4);
+        let (_s, _rx) = add_session(&rt, t.path(), "s_shell33333", true, Some("link"));
+        let worker = test_conn("worker", &["s_shell33333"]);
+        assert!(!rt.watch_still_allowed(&worker, "s_shell33333"));
+        let hook = test_conn("hook", &["s_shell33333"]);
+        assert!(!rt.watch_still_allowed(&hook, "s_shell33333"));
+        let desktop = test_conn("desktop", &["s_shell33333"]);
+        assert!(rt.watch_still_allowed(&desktop, "s_shell33333"));
     }
 
     #[test]
