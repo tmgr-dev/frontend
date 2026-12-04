@@ -1,0 +1,291 @@
+<template>
+	<nav
+		data-testid="desktop-rail"
+		:aria-label="$t('desktop.rail.groupLabel')"
+		class="relative flex h-full shrink-0 flex-col gap-1 border-r border-sidebar-border bg-sidebar px-1.5 pb-2 text-sidebar-foreground"
+		:style="{ width: railWidthPx(collapsed) }"
+	>
+		<div
+			v-if="needsTitlebarInset"
+			data-tauri-drag-region
+			class="h-[var(--titlebar-h,0px)] shrink-0"
+		/>
+		<template v-for="item in items" :key="item.key">
+			<div v-if="item.key === 'manager'" class="my-1 h-px bg-line" />
+			<button
+				type="button"
+				:data-testid="`desktop-rail-${item.key}`"
+				class="focus-visible:outline-hidden relative flex flex-col items-center gap-1 rounded-[10px] px-0.5 py-2 text-[10px] font-semibold text-ink-muted transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40"
+				:class="item.active ? 'bg-sidebar-primary/10 text-sidebar-primary' : ''"
+				:title="item.label"
+				:aria-label="item.label"
+				:aria-current="item.active ? 'page' : undefined"
+				@click="activate(item.key)"
+			>
+				<component
+					:is="item.icon"
+					class="h-5 w-5 shrink-0"
+					aria-hidden="true"
+				/>
+				<span v-if="!collapsed" class="leading-none">{{ item.label }}</span>
+				<kbd
+					v-if="hints"
+					class="pointer-events-none absolute left-1/2 top-1.5 -translate-x-1/2 rounded bg-ink px-1 text-[10px] font-bold leading-4 text-surface"
+				>
+					{{ RAIL_HOTKEY_LETTER[item.key] }}
+				</kbd>
+				<span
+					v-if="item.badge > 0"
+					:data-testid="`desktop-rail-${item.key}-badge`"
+					class="absolute right-0.5 top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold tabular-nums leading-none text-white"
+				>
+					{{ item.badge }}
+				</span>
+			</button>
+		</template>
+		<button
+			type="button"
+			data-testid="desktop-rail-collapse"
+			class="focus-visible:outline-hidden mt-auto flex justify-center rounded-lg p-1.5 text-ink-muted transition-colors hover:bg-sidebar-accent hover:text-ink focus-visible:ring-2 focus-visible:ring-sidebar-primary/40"
+			:title="collapseLabel"
+			:aria-label="collapseLabel"
+			@click="toggleCollapsed"
+		>
+			<ChevronsRight v-if="collapsed" class="h-4 w-4" aria-hidden="true" />
+			<ChevronsLeft v-else class="h-4 w-4" aria-hidden="true" />
+		</button>
+	</nav>
+</template>
+
+<script lang="ts">
+	import { t } from '@/i18n';
+	import store from '@/store';
+	import { hasNativeTitleBar, isDesktopApp } from '@/utils/desktop';
+	import {
+		ChevronsLeft,
+		ChevronsRight,
+		ClipboardCheck,
+		FileText,
+		LayoutGrid,
+		MessageSquare,
+		Send,
+		SquareTerminal,
+	} from 'lucide-vue-next';
+	import {
+		computed,
+		defineComponent,
+		onBeforeUnmount,
+		onMounted,
+		ref,
+		watch,
+	} from 'vue';
+	import { useRoute, useRouter } from 'vue-router';
+	import {
+		isCollapseHotkey,
+		isRailChordHeld,
+		isRailKey,
+		isRailRouteActive,
+		normalizeBadgeCount,
+		RAIL_HOTKEY_LETTER,
+		RAIL_KEYS,
+		railKeyFromHotkey,
+		railRoute,
+		railWidthPx,
+		readRailCollapsed,
+		writeRailCollapsed,
+		type RailKey,
+		type RailScreen,
+	} from './rail/railState';
+
+	const ICONS = {
+		tasks: LayoutGrid,
+		pages: FileText,
+		manager: MessageSquare,
+		decisions: ClipboardCheck,
+		outbox: Send,
+		terminal: SquareTerminal,
+	};
+
+	const openScreen = async (screen: RailScreen) => {
+		try {
+			const { invoke } = await import('@tauri-apps/api/core');
+			await invoke('screen_show', { screen });
+		} catch (error) {
+			console.error(`Could not open ${screen}`, error);
+		}
+	};
+
+	const readCount = async (command: string): Promise<number> => {
+		try {
+			const { invoke } = await import('@tauri-apps/api/core');
+			return normalizeBadgeCount(await invoke(command));
+		} catch {
+			return 0;
+		}
+	};
+
+	export default defineComponent({
+		name: 'DesktopRail',
+		setup() {
+			const route = useRoute();
+			const router = useRouter();
+			const needsTitlebarInset = !hasNativeTitleBar();
+
+			const collapsed = ref(readRailCollapsed());
+			const hints = ref(false);
+			const pendingDecisions = ref(0);
+			const pendingOutbox = ref(0);
+			const workspaceCode = computed<string | null>(
+				() => store.getters.currentWorkspace?.code ?? null,
+			);
+
+			const badgeOf = (key: RailKey) =>
+				key === 'decisions'
+					? pendingDecisions.value
+					: key === 'outbox'
+					? pendingOutbox.value
+					: 0;
+
+			const items = computed(() =>
+				RAIL_KEYS.map((key) => ({
+					key,
+					icon: ICONS[key],
+					label: t(`desktop.rail.${key}`),
+					badge: badgeOf(key),
+					active: isRailRouteActive(key, route.name as string | undefined),
+				})),
+			);
+
+			const collapseLabel = computed(() =>
+				t(collapsed.value ? 'desktop.rail.expand' : 'desktop.rail.collapse'),
+			);
+
+			const activate = (key: RailKey) => {
+				const path = railRoute(key, workspaceCode.value);
+				if (path) {
+					void router.push(path);
+					return;
+				}
+				if (key === 'tasks' || key === 'pages') return;
+				void openScreen(key);
+			};
+
+			const setCollapsed = (value: boolean) => {
+				collapsed.value = value;
+				writeRailCollapsed(value);
+			};
+			const toggleCollapsed = () => setCollapsed(!collapsed.value);
+
+			watch(
+				collapsed,
+				(value) => {
+					document.documentElement.style.setProperty(
+						'--rail-w',
+						railWidthPx(value),
+					);
+				},
+				{ immediate: true },
+			);
+
+			const onKeydown = (event: KeyboardEvent) => {
+				if (isCollapseHotkey(event)) {
+					event.preventDefault();
+					toggleCollapsed();
+					return;
+				}
+				hints.value = isRailChordHeld(event);
+				const key = railKeyFromHotkey(event);
+				if (!key) return;
+				event.preventDefault();
+				event.stopImmediatePropagation();
+				activate(key);
+			};
+			const onKeyup = (event: KeyboardEvent) => {
+				if (!isRailChordHeld(event)) hints.value = false;
+			};
+			const onBlur = () => {
+				hints.value = false;
+			};
+
+			const stops: Array<() => void> = [];
+			let disposed = false;
+			const keep = (stop: () => void) => {
+				if (disposed) stop();
+				else stops.push(stop);
+			};
+
+			const syncCount = async (
+				event: string,
+				command: string,
+				apply: (count: number) => void,
+			) => {
+				let received = false;
+				try {
+					const { listen } = await import('@tauri-apps/api/event');
+					keep(
+						await listen<{ count?: unknown }>(event, (e) => {
+							received = true;
+							if (typeof e.payload?.count === 'number') {
+								apply(normalizeBadgeCount(e.payload.count));
+							} else {
+								void readCount(command).then(apply);
+							}
+						}),
+					);
+				} catch {}
+				const count = await readCount(command);
+				if (!disposed && !received) apply(count);
+			};
+
+			onMounted(() => {
+				if (!isDesktopApp()) return;
+				window.addEventListener('keydown', onKeydown, true);
+				window.addEventListener('keyup', onKeyup, true);
+				window.addEventListener('blur', onBlur);
+				void syncCount(
+					'decisions://changed',
+					'decisions_open_count',
+					(count) => (pendingDecisions.value = count),
+				);
+				void syncCount(
+					'outbox://changed',
+					'outbox_pending_count',
+					(count) => (pendingOutbox.value = count),
+				);
+				void (async () => {
+					try {
+						const { listen } = await import('@tauri-apps/api/event');
+						keep(await listen('rail://toggle', () => toggleCollapsed()));
+						keep(
+							await listen<unknown>('rail://go', (e) => {
+								if (isRailKey(e.payload)) activate(e.payload);
+							}),
+						);
+					} catch {}
+				})();
+			});
+
+			onBeforeUnmount(() => {
+				disposed = true;
+				window.removeEventListener('keydown', onKeydown, true);
+				window.removeEventListener('keyup', onKeyup, true);
+				window.removeEventListener('blur', onBlur);
+				stops.splice(0).forEach((stop) => stop());
+				document.documentElement.style.removeProperty('--rail-w');
+			});
+
+			return {
+				RAIL_HOTKEY_LETTER,
+				collapsed,
+				collapseLabel,
+				hints,
+				items,
+				needsTitlebarInset,
+				railWidthPx,
+				toggleCollapsed,
+				activate,
+			};
+		},
+		components: { ChevronsLeft, ChevronsRight },
+	});
+</script>

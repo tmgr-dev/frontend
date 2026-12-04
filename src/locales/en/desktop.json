@@ -60,6 +60,17 @@
 		"outboxLabel": "Outbox",
 		"outboxTooltip": "Open Outbox"
 	},
+	"rail": {
+		"groupLabel": "Main navigation",
+		"tasks": "Tasks",
+		"pages": "Pages",
+		"manager": "Manager",
+		"decisions": "Decisions",
+		"outbox": "Outbox",
+		"terminal": "Terminal",
+		"collapse": "Collapse sidebar (⌘\\)",
+		"expand": "Expand sidebar (⌘\\)"
+	},
 	"hotkeys": {
 		"confirmTitle": "Let {pluginName} run \"{commandTitle}\" from a link?",
 		"allowOnce": "Allow once",

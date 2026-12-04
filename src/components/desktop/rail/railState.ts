@@ -1,0 +1,107 @@
+export type RailKey =
+	| 'tasks'
+	| 'pages'
+	| 'manager'
+	| 'decisions'
+	| 'outbox'
+	| 'terminal';
+
+export type RailScreen = Exclude<RailKey, 'tasks' | 'pages'>;
+
+export const RAIL_KEYS: readonly RailKey[] = [
+	'tasks',
+	'pages',
+	'manager',
+	'decisions',
+	'outbox',
+	'terminal',
+];
+
+export const RAIL_STORAGE_KEY = 'tmgr.rail.collapsed';
+
+export const RAIL_WIDTH = { expanded: 72, collapsed: 52 } as const;
+
+const HOTKEY_CODES = new Map<string, RailKey>([
+	['KeyH', 'tasks'],
+	['KeyP', 'pages'],
+	['KeyM', 'manager'],
+	['KeyD', 'decisions'],
+	['KeyO', 'outbox'],
+	['KeyX', 'terminal'],
+]);
+
+export const RAIL_HOTKEY_LETTER: Record<RailKey, string> = {
+	tasks: 'H',
+	pages: 'P',
+	manager: 'M',
+	decisions: 'D',
+	outbox: 'O',
+	terminal: 'X',
+};
+
+export const isRailKey = (value: unknown): value is RailKey =>
+	typeof value === 'string' && (RAIL_KEYS as readonly string[]).includes(value);
+
+export const railKeyFromHotkey = (event: {
+	code: string;
+	altKey: boolean;
+	shiftKey: boolean;
+}): RailKey | null => {
+	if (!event.altKey || !event.shiftKey) return null;
+	return HOTKEY_CODES.get(event.code) ?? null;
+};
+
+export const isRailChordHeld = (event: {
+	altKey: boolean;
+	shiftKey: boolean;
+}): boolean => event.altKey && event.shiftKey;
+
+export const isCollapseHotkey = (event: {
+	code: string;
+	metaKey: boolean;
+	ctrlKey: boolean;
+}): boolean => (event.metaKey || event.ctrlKey) && event.code === 'Backslash';
+
+export const railRoute = (
+	key: RailKey,
+	workspaceCode: string | null | undefined,
+): string | null => {
+	if (!workspaceCode) return null;
+	if (key === 'tasks') return `/${workspaceCode}/board`;
+	if (key === 'pages') return `/${workspaceCode}/pages`;
+	return null;
+};
+
+export const isRailRouteActive = (
+	key: RailKey,
+	routeName: string | null | undefined,
+): boolean => {
+	if (key === 'tasks')
+		return routeName === 'WorkspaceBoard' || routeName === 'WorkspaceTasksList';
+	if (key === 'pages') return !!routeName?.startsWith('WorkspacePage');
+	return false;
+};
+
+export const readRailCollapsed = (): boolean => {
+	try {
+		return localStorage.getItem(RAIL_STORAGE_KEY) === '1';
+	} catch {
+		return false;
+	}
+};
+
+export const writeRailCollapsed = (collapsed: boolean): void => {
+	try {
+		localStorage.setItem(RAIL_STORAGE_KEY, collapsed ? '1' : '0');
+	} catch {
+		return;
+	}
+};
+
+export const railWidthPx = (collapsed: boolean): string =>
+	`${collapsed ? RAIL_WIDTH.collapsed : RAIL_WIDTH.expanded}px`;
+
+export const normalizeBadgeCount = (value: unknown): number =>
+	typeof value === 'number' && Number.isFinite(value) && value > 0
+		? Math.floor(value)
+		: 0;

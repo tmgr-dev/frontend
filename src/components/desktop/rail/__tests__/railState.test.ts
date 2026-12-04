@@ -1,0 +1,156 @@
+import {
+	isCollapseHotkey,
+	isRailChordHeld,
+	isRailKey,
+	isRailRouteActive,
+	normalizeBadgeCount,
+	RAIL_STORAGE_KEY,
+	railKeyFromHotkey,
+	railRoute,
+	railWidthPx,
+	readRailCollapsed,
+	writeRailCollapsed,
+} from '../railState';
+
+const chord = (code: string, extra: Partial<KeyboardEvent> = {}) => ({
+	code,
+	altKey: true,
+	shiftKey: true,
+	...extra,
+});
+
+describe('railKeyFromHotkey', () => {
+	test.each([
+		['KeyH', 'tasks'],
+		['KeyP', 'pages'],
+		['KeyM', 'manager'],
+		['KeyD', 'decisions'],
+		['KeyO', 'outbox'],
+		['KeyX', 'terminal'],
+	])('maps Alt+Shift+%s to %s', (code, key) => {
+		expect(railKeyFromHotkey(chord(code))).toBe(key);
+	});
+
+	test('ignores the letter without both modifiers', () => {
+		expect(railKeyFromHotkey(chord('KeyH', { altKey: false }))).toBeNull();
+		expect(railKeyFromHotkey(chord('KeyH', { shiftKey: false }))).toBeNull();
+	});
+
+	test('ignores unmapped codes', () => {
+		expect(railKeyFromHotkey(chord('KeyT'))).toBeNull();
+		expect(railKeyFromHotkey(chord('constructor'))).toBeNull();
+	});
+});
+
+describe('isRailChordHeld', () => {
+	test('is true only when Alt and Shift are both held', () => {
+		expect(isRailChordHeld({ altKey: true, shiftKey: true })).toBe(true);
+		expect(isRailChordHeld({ altKey: true, shiftKey: false })).toBe(false);
+		expect(isRailChordHeld({ altKey: false, shiftKey: true })).toBe(false);
+	});
+});
+
+describe('isCollapseHotkey', () => {
+	test('matches Backslash with Cmd or Ctrl', () => {
+		expect(
+			isCollapseHotkey({ code: 'Backslash', metaKey: true, ctrlKey: false }),
+		).toBe(true);
+		expect(
+			isCollapseHotkey({ code: 'Backslash', metaKey: false, ctrlKey: true }),
+		).toBe(true);
+	});
+
+	test('rejects Backslash without a modifier and other keys with Cmd', () => {
+		expect(
+			isCollapseHotkey({ code: 'Backslash', metaKey: false, ctrlKey: false }),
+		).toBe(false);
+		expect(
+			isCollapseHotkey({ code: 'KeyB', metaKey: true, ctrlKey: false }),
+		).toBe(false);
+	});
+});
+
+describe('isRailKey', () => {
+	test('accepts only known keys', () => {
+		expect(isRailKey('outbox')).toBe(true);
+		expect(isRailKey('settings')).toBe(false);
+		expect(isRailKey(undefined)).toBe(false);
+	});
+});
+
+describe('railRoute', () => {
+	test('routes Tasks and Pages through the workspace code', () => {
+		expect(railRoute('tasks', 'acme')).toBe('/acme/board');
+		expect(railRoute('pages', 'acme')).toBe('/acme/pages');
+	});
+
+	test('returns null for screen items and missing workspace', () => {
+		expect(railRoute('manager', 'acme')).toBeNull();
+		expect(railRoute('tasks', null)).toBeNull();
+		expect(railRoute('pages', '')).toBeNull();
+	});
+});
+
+describe('isRailRouteActive', () => {
+	test('follows the current route name', () => {
+		expect(isRailRouteActive('tasks', 'WorkspaceBoard')).toBe(true);
+		expect(isRailRouteActive('tasks', 'WorkspaceTasksList')).toBe(true);
+		expect(isRailRouteActive('tasks', 'WorkspacePages')).toBe(false);
+		expect(isRailRouteActive('pages', 'WorkspacePage')).toBe(true);
+		expect(isRailRouteActive('pages', 'WorkspacePageVersions')).toBe(true);
+		expect(isRailRouteActive('pages', 'WorkspaceBoard')).toBe(false);
+		expect(isRailRouteActive('manager', 'WorkspaceBoard')).toBe(false);
+	});
+});
+
+describe('collapsed persistence', () => {
+	const storage = new Map<string, string>();
+
+	beforeEach(() => {
+		storage.clear();
+		Object.defineProperty(globalThis, 'localStorage', {
+			configurable: true,
+			value: {
+				getItem: (key: string) => storage.get(key) ?? null,
+				setItem: (key: string, value: string) => storage.set(key, value),
+			},
+		});
+	});
+
+	afterEach(() => {
+		delete (globalThis as { localStorage?: unknown }).localStorage;
+	});
+
+	test('round-trips the collapsed flag under the rail key', () => {
+		expect(readRailCollapsed()).toBe(false);
+		writeRailCollapsed(true);
+		expect(storage.get(RAIL_STORAGE_KEY)).toBe('1');
+		expect(readRailCollapsed()).toBe(true);
+		writeRailCollapsed(false);
+		expect(readRailCollapsed()).toBe(false);
+	});
+
+	test('falls back silently when storage is unavailable', () => {
+		delete (globalThis as { localStorage?: unknown }).localStorage;
+		expect(readRailCollapsed()).toBe(false);
+		expect(() => writeRailCollapsed(true)).not.toThrow();
+	});
+});
+
+describe('railWidthPx', () => {
+	test('returns the expanded or collapsed width', () => {
+		expect(railWidthPx(false)).toBe('72px');
+		expect(railWidthPx(true)).toBe('52px');
+	});
+});
+
+describe('normalizeBadgeCount', () => {
+	test('keeps positive finite integers and zeroes everything else', () => {
+		expect(normalizeBadgeCount(3.7)).toBe(3);
+		expect(normalizeBadgeCount(0)).toBe(0);
+		expect(normalizeBadgeCount(-2)).toBe(0);
+		expect(normalizeBadgeCount(Number.NaN)).toBe(0);
+		expect(normalizeBadgeCount('4')).toBe(0);
+		expect(normalizeBadgeCount(undefined)).toBe(0);
+	});
+});
