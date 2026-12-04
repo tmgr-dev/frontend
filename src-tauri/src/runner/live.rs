@@ -351,3 +351,64 @@ fn live_watch_reports_waiting_after_working() {
   runner.unwatch(watch);
   assert!(seen.contains(&StateKind::Waiting), "watch never reported waiting, saw {seen:?}");
 }
+
+#[test]
+#[ignore = "starts a real tmgr-runner-host; run explicitly with --ignored live"]
+fn live_shell_reattach_keeps_scrollback() {
+  use super::shell::create_params;
+
+  const LABEL: &str = "terminal";
+  const MARKER: &str = "tm1231-marker";
+
+  fn collect(runner: &Runner, handle: &str, rx: &Receiver<TermFrame>, text: &mut String, wanted: usize) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while text.matches(MARKER).count() < wanted {
+      let left = deadline.saturating_duration_since(Instant::now());
+      assert!(!left.is_zero(), "timed out waiting for {wanted} x {MARKER:?} in {text:?}");
+      match rx.recv_timeout(left) {
+        Ok(TermFrame::Data { seq, data }) => {
+          text.push_str(&data);
+          runner.shell_ack(LABEL, handle, seq).unwrap();
+        }
+        Ok(_) => {}
+        Err(_) => panic!("no frame while waiting for {MARKER:?} in {text:?}"),
+      }
+    }
+  }
+
+  let stand = Stand::start();
+  let runner = stand.runner();
+  let caps = runner.shell_caps();
+  assert!(caps.shell, "{caps:?}");
+
+  let params = create_params(stand.project.to_str().unwrap(), None, None, (80, 24), None).unwrap();
+  let created = runner.shell_create(&params).unwrap();
+  assert!(runner.shell_list().unwrap().iter().any(|s| s.id == created.id));
+
+  let (tx, rx) = mpsc::channel();
+  let first = runner.shell_attach(LABEL, &created.id, 80, 24, move |f| tx.send(f).is_ok()).unwrap();
+  runner.shell_resize(LABEL, &first.handle, 80, 24).unwrap();
+  runner.shell_input(LABEL, &first.handle, &format!("echo {MARKER}\r")).unwrap();
+  let mut text = String::new();
+  collect(&runner, &first.handle, &rx, &mut text, 2);
+
+  runner.shell_detach(LABEL, &first.handle);
+  assert!(runner.shell_list().unwrap().iter().any(|s| s.id == created.id), "shell vanished after detach");
+
+  let (tx, rx) = mpsc::channel();
+  let second = runner.shell_attach(LABEL, &created.id, 80, 24, move |f| tx.send(f).is_ok()).unwrap();
+  assert_ne!(first.handle, second.handle);
+  let mut replay = String::new();
+  collect(&runner, &second.handle, &rx, &mut replay, 1);
+  assert!(replay.contains(MARKER), "no scrollback after re-attach: {replay:?}");
+
+  assert!(runner.shell_input(LABEL, &first.handle, "x").is_err(), "old handle still accepts input");
+
+  runner.shell_window_destroyed(LABEL);
+  runner.shell_kill(&created.id, false).unwrap();
+  let deadline = Instant::now() + Duration::from_secs(10);
+  while runner.shell_list().unwrap().iter().any(|s| s.id == created.id && s.state.kind != StateKind::Exited) {
+    assert!(Instant::now() < deadline, "shell {} never exited", created.id);
+    std::thread::sleep(Duration::from_millis(100));
+  }
+}
