@@ -143,7 +143,7 @@ describe('board and landing page', () => {
 		expect(routes.match(/beforeEnter: simpleModeBoardGuard/g)).toHaveLength(2);
 	});
 	it('shows the sidebar board item through the board surface', () => {
-		expect(read('components/general/CustomSidebar.vue')).toMatch(
+		expect(read('components/general/nav/MainNavGroup.vue')).toMatch(
 			/showSurface\(\s*'board\.nav'/,
 		);
 	});

@@ -27,6 +27,8 @@ export const RAIL_WIDTH = { expanded: 72, collapsed: 52 } as const;
 
 export const TITLEBAR_HEIGHT = 40;
 
+export const SCREEN_SIDEBAR_WIDTH = '14rem';
+
 const HOTKEY_CODES = new Map<string, RailKey>([
 	['KeyH', 'tasks'],
 	['KeyP', 'pages'],
@@ -109,13 +111,52 @@ export const isRailItemActive = (
 	return isRailRouteActive(key, routeName);
 };
 
+export type ScreenKind = 'tasks' | 'pages' | 'more';
+
+const MORE_ROUTES: ReadonlySet<string> = new Set([
+	'Stats',
+	'AiUsage',
+	'AiUsageMachines',
+	'Meetings',
+	'WorkspaceFiles',
+	'Chats',
+	'ChatView',
+	'WorkspaceMemory',
+	'WorkspacePersonaMemory',
+	'WorkspaceMap',
+	'WorkspaceGettingStarted',
+	'WorkspacePluginPage',
+	'Settings',
+	'SettingsSections',
+	'WorkspaceSettings',
+	'ModuleSettings',
+	'PersonaSettings',
+	'SlackSettings',
+	'GithubPrWatcherSettings',
+	'TelegramGroupsSettings',
+	'AgentNotificationSettings',
+	'PluginSettings',
+	'PluginSettingsHelp',
+	'Profile',
+	'Notifications',
+	'PushNotificationsEnableGuide',
+]);
+
+export const screenForRoute = (
+	routeName: string | null | undefined,
+): ScreenKind => {
+	if (!routeName) return 'tasks';
+	if (routeName.startsWith('WorkspacePage')) return 'pages';
+	if (MORE_ROUTES.has(routeName)) return 'more';
+	return 'tasks';
+};
+
 export const isRailRouteActive = (
 	key: RailKey,
 	routeName: string | null | undefined,
 ): boolean => {
-	if (key === 'tasks')
-		return routeName === 'WorkspaceBoard' || routeName === 'WorkspaceTasksList';
-	if (key === 'pages') return !!routeName?.startsWith('WorkspacePage');
+	if (key === 'tasks' || key === 'pages')
+		return screenForRoute(routeName) === key;
 	return false;
 };
 

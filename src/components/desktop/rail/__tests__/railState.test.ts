@@ -15,6 +15,7 @@ import {
 	railRoute,
 	railWidthPx,
 	readRailCollapsed,
+	screenForRoute,
 	screensLayoutArgs,
 	TITLEBAR_HEIGHT,
 	writeRailCollapsed,
@@ -108,6 +109,76 @@ describe('isRailRouteActive', () => {
 		expect(isRailRouteActive('pages', 'WorkspacePageVersions')).toBe(true);
 		expect(isRailRouteActive('pages', 'WorkspaceBoard')).toBe(false);
 		expect(isRailRouteActive('manager', 'WorkspaceBoard')).toBe(false);
+	});
+});
+
+describe('screenForRoute', () => {
+	test.each([
+		'Dashboard',
+		'WorkspaceDashboard',
+		'CurrentTasksList',
+		'FallbackTasksList',
+		'WorkspaceTasksList',
+		'Board',
+		'FallbackBoard',
+		'WorkspaceBoard',
+		'DailyRoutines',
+		'ArchiveTasksList',
+		'ArchiveTasksListWithWorkspace',
+		'WorkspaceCategories',
+		'WorkspaceCategory',
+		'WorkspaceCategoryChildren',
+		'WorkspaceCategoryListWithStatus',
+		'FallbackCategoriesList',
+		'ProjectCategoryChildrenList',
+		'WorkspaceTask',
+		'WorkspaceCategoryTask',
+		'TasksCreate',
+		'TasksEdit',
+		'TaskWindow',
+		'NotFound',
+		'SomethingUnknown',
+	])('%s is tasks', (name) => {
+		expect(screenForRoute(name)).toBe('tasks');
+	});
+
+	test.each([
+		'WorkspacePages',
+		'WorkspacePagesTrash',
+		'WorkspacePage',
+		'WorkspacePageVersions',
+	])('%s is pages', (name) => {
+		expect(screenForRoute(name)).toBe('pages');
+	});
+
+	test.each([
+		'Stats',
+		'AiUsage',
+		'AiUsageMachines',
+		'Meetings',
+		'WorkspaceFiles',
+		'Chats',
+		'ChatView',
+		'WorkspaceMemory',
+		'WorkspacePersonaMemory',
+		'WorkspaceMap',
+		'WorkspaceGettingStarted',
+		'WorkspacePluginPage',
+		'Settings',
+		'SettingsSections',
+		'WorkspaceSettings',
+		'ModuleSettings',
+		'PersonaSettings',
+		'SlackSettings',
+		'PluginSettings',
+		'Profile',
+	])('%s is more', (name) => {
+		expect(screenForRoute(name)).toBe('more');
+	});
+
+	test('missing route name falls back to tasks', () => {
+		expect(screenForRoute(null)).toBe('tasks');
+		expect(screenForRoute(undefined)).toBe('tasks');
 	});
 });
 

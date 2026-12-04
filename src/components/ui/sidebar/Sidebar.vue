@@ -2,7 +2,7 @@
 	import Sheet from '@/components/ui/sheet/Sheet.vue';
 	import SheetContent from '@/components/ui/sheet/SheetContent.vue';
 	import { cn } from '@/utils';
-	import { type HTMLAttributes, watch } from 'vue';
+	import { computed, type HTMLAttributes, watch } from 'vue';
 	import { useRoute } from 'vue-router';
 	import { SIDEBAR_WIDTH_MOBILE, useSidebar } from './utils';
 
@@ -16,15 +16,25 @@
 			variant?: 'sidebar' | 'floating' | 'inset';
 			collapsible?: 'offcanvas' | 'icon' | 'none';
 			class?: HTMLAttributes['class'];
+			forceCollapsed?: boolean;
 		}>(),
 		{
 			side: 'left',
 			variant: 'sidebar',
 			collapsible: 'offcanvas',
+			forceCollapsed: false,
 		},
 	);
 
-	const { isMobile, state, openMobile, setOpenMobile } = useSidebar();
+	const {
+		isMobile,
+		state: contextState,
+		openMobile,
+		setOpenMobile,
+	} = useSidebar();
+	const state = computed(() =>
+		props.forceCollapsed ? 'collapsed' : contextState.value,
+	);
 
 	const route = useRoute();
 	let openedAt = '';

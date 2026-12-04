@@ -24,11 +24,13 @@
 		defineProps<{
 			defaultOpen?: boolean;
 			open?: boolean;
+			width?: string;
 			class?: HTMLAttributes['class'];
 		}>(),
 		{
 			defaultOpen: true,
 			open: undefined,
+			width: SIDEBAR_WIDTH,
 		},
 	);
 
@@ -162,7 +164,7 @@
 	<TooltipProvider :delay-duration="0">
 		<div
 			:style="{
-				'--sidebar-width': SIDEBAR_WIDTH,
+				'--sidebar-width': props.width,
 				'--sidebar-width-icon': SIDEBAR_WIDTH_ICON,
 			}"
 			:class="

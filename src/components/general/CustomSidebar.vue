@@ -10,7 +10,11 @@
 	import LocalMoveBanner from '@/components/desktop/LocalMoveBanner.vue';
 	import LocalOnlyBanner from '@/components/desktop/LocalOnlyBanner.vue';
 	import LocalUpgradeHost from '@/components/desktop/LocalUpgradeHost.vue';
-	import DesktopWorkspacePill from '@/components/desktop/DesktopWorkspacePill.vue';
+	import DesktopScreenSidebar from '@/components/desktop/DesktopScreenSidebar.vue';
+	import {
+		screenForRoute,
+		SCREEN_SIDEBAR_WIDTH,
+	} from '@/components/desktop/rail/railState';
 	import MoveToCloudHost from '@/components/desktop/MoveToCloudHost.vue';
 	import Confirm from '@/components/general/Confirm.vue';
 	import EmailVerifyBanner from '@/components/general/EmailVerifyBanner.vue';
@@ -39,12 +43,9 @@
 		Sidebar,
 		SidebarContent,
 		SidebarFooter,
-		SidebarGroup,
-		SidebarGroupLabel,
 		SidebarHeader,
 		SidebarInset,
 		SidebarMenu,
-		SidebarMenuButton,
 		SidebarMenuItem,
 		SidebarProvider,
 		SidebarRail,
@@ -64,16 +65,7 @@
 	import HelpMenu from '@/tours/ui/HelpMenu.vue';
 	import { pagesAvailable } from '@/utils/pagesTree';
 	import { useDebounceFn, useEventListener, useMediaQuery } from '@vueuse/core';
-	import {
-		ArchiveIcon,
-		ArrowLeft,
-		ArrowRight,
-		ClipboardListIcon,
-		Inbox,
-		LayoutDashboard,
-		Sparkles,
-		SquareKanban,
-	} from 'lucide-vue-next';
+	import { ArrowLeft, ArrowRight, Sparkles } from 'lucide-vue-next';
 	import {
 		computed,
 		defineAsyncComponent,
@@ -82,10 +74,10 @@
 		watch,
 	} from 'vue';
 	import { useRoute } from 'vue-router';
+	import MainNavGroup from './nav/MainNavGroup.vue';
 	import ToolsNavList from './nav/ToolsNavList.vue';
 	import UserMenu from './nav/UserMenu.vue';
 	import WorkspaceMenu from './nav/WorkspaceMenu.vue';
-	import { NAV_ACTIVE } from './nav/navClasses';
 
 	const AiAssistantPanel = defineAsyncComponent(
 		() => import('@/components/agent/AiAssistantPanel.vue'),
@@ -112,6 +104,11 @@
 	const showChats = computed(
 		() =>
 			!isLocalOnly.value && !isLocalWorkspace.value && showSurface('chats.nav'),
+	);
+	const hideScreenList = computed(
+		() =>
+			isDesktop &&
+			screenForRoute(route.name as string | null | undefined) === 'more',
 	);
 	const showWindowControls = isDesktop && !hasNativeTitleBar();
 	const pagesEnabled = computed(() =>
@@ -201,14 +198,16 @@
 </script>
 
 <template>
-	<SidebarProvider>
+	<SidebarProvider :width="isDesktop ? SCREEN_SIDEBAR_WIDTH : undefined">
 		<SidebarMobileCloser>
 			<Sidebar
-				collapsible="icon"
+				:collapsible="isDesktop ? 'offcanvas' : 'icon'"
+				:force-collapsed="hideScreenList"
 				v-if="store.getters.canUseApp"
 				data-tour="nav.sidebar"
 			>
-				<SidebarHeader>
+				<DesktopScreenSidebar v-if="isDesktop" :hidden="hideScreenList" />
+				<SidebarHeader v-if="!isDesktop">
 					<AsyncContent
 						:pending="sidebarPending"
 						:loaded="true"
@@ -225,113 +224,8 @@
 					</SidebarMenu>
 				</SidebarHeader>
 
-				<SidebarContent>
-					<SidebarGroup>
-						<SidebarGroupLabel>{{ $t('nav.sidebar.main') }}</SidebarGroupLabel>
-
-						<SidebarMenu>
-							<SidebarMenuItem v-if="isFeatureEnabled('dashboard')">
-								<SidebarMenuButton as-child>
-									<router-link
-										:class="NAV_ACTIVE"
-										:to="
-											activeWorkspace?.code
-												? `/${activeWorkspace.code}/dashboard`
-												: '/app'
-										"
-									>
-										<LayoutDashboard />
-										<span>{{ $t('nav.sidebar.dashboard') }}</span>
-									</router-link>
-								</SidebarMenuButton>
-							</SidebarMenuItem>
-
-							<SidebarMenuItem>
-								<SidebarMenuButton as-child>
-									<router-link
-										:class="NAV_ACTIVE"
-										:to="
-											activeWorkspace?.code
-												? `/${activeWorkspace.code}/list`
-												: '/list'
-										"
-									>
-										<ClipboardListIcon />
-										<span>{{ $t('nav.sidebar.list') }}</span>
-									</router-link>
-								</SidebarMenuButton>
-							</SidebarMenuItem>
-
-							<SidebarMenuItem v-if="showSurface('board.nav')">
-								<SidebarMenuButton as-child>
-									<router-link
-										:class="NAV_ACTIVE"
-										:to="
-											activeWorkspace?.code
-												? `/${activeWorkspace.code}/board`
-												: '/board'
-										"
-									>
-										<SquareKanban />
-										<span>{{ $t('nav.sidebar.board') }}</span>
-									</router-link>
-								</SidebarMenuButton>
-							</SidebarMenuItem>
-
-							<SidebarMenuItem v-if="isFeatureEnabled('daily_routines')">
-								<SidebarMenuButton
-									as-child
-									:tooltip="
-										activeWorkspace?.is_local
-											? $t('nav.sidebar.localRoutinesTooltip')
-											: undefined
-									"
-								>
-									<router-link
-										to="/routines"
-										:class="NAV_ACTIVE"
-										:title="
-											activeWorkspace?.is_local
-												? $t('nav.sidebar.localRoutinesTooltip')
-												: undefined
-										"
-									>
-										<Inbox />
-										<span class="flex min-w-0 items-center gap-1.5">
-											<span class="truncate">{{
-												activeWorkspace?.is_local
-													? $t('nav.sidebar.localRoutines')
-													: $t('nav.sidebar.dailyRoutines')
-											}}</span>
-											<span
-												v-if="activeWorkspace?.is_local"
-												class="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-2xs font-semibold text-amber-600 uppercase dark:text-amber-400"
-												data-testid="local-routines-menu-badge"
-												>{{ $t('nav.sidebar.local') }}</span
-											>
-										</span>
-									</router-link>
-								</SidebarMenuButton>
-							</SidebarMenuItem>
-
-							<SidebarMenuItem>
-								<SidebarMenuButton as-child>
-									<router-link
-										data-tour="nav.archive"
-										:class="NAV_ACTIVE"
-										:to="
-											activeWorkspace?.code
-												? `/${activeWorkspace.code}/archive`
-												: '/archive'
-										"
-									>
-										<ArchiveIcon />
-										<span>{{ $t('nav.sidebar.archive') }}</span>
-									</router-link>
-								</SidebarMenuButton>
-							</SidebarMenuItem>
-						</SidebarMenu>
-					</SidebarGroup>
+				<SidebarContent v-if="!isDesktop">
+					<MainNavGroup />
 
 					<SidebarCategoriesSection
 						v-if="isFeatureEnabled('categories') && activeWorkspace?.code"
@@ -347,7 +241,7 @@
 					<ToolsNavList :show-chats="showChats" :chats-unread="chatsUnread" />
 				</SidebarContent>
 
-				<SidebarFooter>
+				<SidebarFooter v-if="!isDesktop">
 					<SidebarMenu>
 						<SidebarMenuItem
 							v-if="isLocalOnly"
@@ -393,7 +287,7 @@
 						<div
 							v-if="showWindowControls"
 							data-tauri-drag-region
-							class="-ml-1 flex w-[calc(var(--sidebar-width)-1rem)] shrink-0 items-center group-has-[[data-collapsible=icon]]/sidebar-wrapper:mr-1 group-has-[[data-collapsible=icon]]/sidebar-wrapper:w-auto"
+							class="-ml-1 flex w-[calc(var(--rail-w,0px)+var(--screen-sidebar-w,0px)-1rem)] min-w-28 shrink-0 items-center group-has-[[data-collapsible=icon]]/sidebar-wrapper:mr-1 group-has-[[data-collapsible=icon]]/sidebar-wrapper:w-auto"
 						>
 							<WindowControls />
 						</div>
@@ -471,7 +365,6 @@
 							class="ml-auto flex min-w-0 flex-1 items-center justify-end gap-2"
 						></div>
 						<div data-tauri-drag-region class="flex items-center gap-2">
-							<DesktopWorkspacePill v-if="isDesktop" />
 							<button
 								v-if="showAskAi"
 								class="flex h-8 w-8 items-center justify-center rounded-pill text-ink-subtle transition hover:bg-surface-hover hover:text-ink"
