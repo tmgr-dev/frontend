@@ -51,3 +51,6 @@ performance-results/
 
 # macOS widget build output
 /src-tauri/widget/build/
+
+# bundled tmgr CLI sidecar
+/src-tauri/binaries/
