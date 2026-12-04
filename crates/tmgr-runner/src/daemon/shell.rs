@@ -287,6 +287,16 @@ impl Runner {
         })
     }
 
+    pub(super) fn watch_still_allowed(&self, conn: &Conn, id: &str) -> bool {
+        if !lock(&conn.shell_origins).contains_key(id) {
+            return true;
+        }
+        match self.session(id) {
+            Some(s) if s.is_shell() => self.shell_allowed(conn, &s, None),
+            _ => true,
+        }
+    }
+
     pub(super) fn guard_shell(&self, conn: &Conn, s: &Session, p: &Value) -> Result<(), ApiErr> {
         if !s.is_shell() {
             return Ok(());

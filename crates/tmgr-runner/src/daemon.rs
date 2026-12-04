@@ -6464,12 +6464,18 @@ impl Runner {
             while let Ok(ev) = rx.try_recv() {
                 events.push(ev);
             }
+            let watched = lock(&conn.watched).clone();
+            if !watched.iter().all(|id| self.watch_still_allowed(conn, id)) {
+                let _ = conn.write(&ServerMsg::Closed {
+                    reason: "forbidden".into(),
+                });
+                return fail(conn);
+            }
             for ev in events {
                 if conn.write(&ServerMsg::Event(ev)).is_err() {
                     return fail(conn);
                 }
             }
-            let watched = lock(&conn.watched).clone();
             sent.retain(|id, _| watched.contains(id));
             aux.retain(|id, _| watched.contains(id));
             for id in &watched {
@@ -6680,11 +6686,19 @@ impl Runner {
                     }
                     Ok(ClientMsg::Resize(r)) => {
                         if lock(&conn.watched).contains(&r.session) {
+                            if !self.watch_still_allowed(&conn, &r.session) {
+                                closed("forbidden");
+                                break;
+                            }
                             self.client_resize(&conn, &r.session, r.cols, r.rows);
                         }
                     }
                     Ok(ClientMsg::Scroll(s)) => {
                         if lock(&conn.watched).contains(&s.session) {
+                            if !self.watch_still_allowed(&conn, &s.session) {
+                                closed("forbidden");
+                                break;
+                            }
                             if conn.client == CLIENT_CLI {
                                 self.with_clock(|c| c.scroll(conn.id, now_ms(), &s.session));
                             }
@@ -7638,6 +7652,7 @@ fn prompt_draft(m: &Matcher, lines: &[String]) -> bool {
 mod tests {
     use super::*;
     use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
     use std::thread::JoinHandle;
 
     fn fork_dirs() -> (tempfile::TempDir, PathBuf, PathBuf) {
@@ -10890,6 +10905,11 @@ mod tests {
         assert!(!rendered.contains("half-drawn"), "{rendered}");
     }
 
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        static L: Mutex<()> = Mutex::new(());
+        lock(&L)
+    }
+
     fn shell_runner(t: &Path, max_sessions: usize) -> Arc<Runner> {
         let cfg = RunnerConfig {
             dir: t.join("run"),
@@ -11138,6 +11158,78 @@ mod tests {
             b"x"
         ));
         assert!(rt.client_input(&test_conn("hook", &[]), "s_agent22222", b"x"));
+    }
+
+    fn write_link_store(dir: &Path, allow_shell: bool) {
+        let path = dir.join("tmgr/links.toml");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text = format!(
+            "generation_seq = 9\n\n[generations]\nlink = 1\n\n[leaders.link]\nkey = \"AAAA\"\nfingerprint = \"SHA256:x\"\nadded = \"2026-10-13T00:00:00Z\"\nenrollment = \"ab\"\n\n[leaders.link.scope]\nrepos = []\nagents = []\nmodels = []\nmax = 1\nallow_shell = {allow_shell}\n"
+        );
+        fs::write(&path, text).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    #[test]
+    fn a_worker_attached_to_its_shell_loses_output_and_scroll_when_trust_is_revoked() {
+        let _env = env_lock();
+        let t = tempfile::tempdir().unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", t.path());
+        write_link_store(t.path(), true);
+        let rt = shell_runner(t.path(), 4);
+        let (s, _rx) = add_session(&rt, t.path(), "s_shell22222", true, Some("link"));
+        let conn = test_conn("worker", &["s_shell22222"]);
+        lock(&conn.shell_origins).insert(
+            "s_shell22222".into(),
+            Origin {
+                link: "link".into(),
+                generation: 1,
+            },
+        );
+        assert!(rt.watch_still_allowed(&conn, "s_shell22222"));
+        let cli = test_conn("cli", &["s_shell22222"]);
+        assert!(rt.watch_still_allowed(&cli, "s_shell22222"));
+
+        let (mut client_sock, server_sock) = UnixStream::pair().unwrap();
+        client_sock
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        *lock(&conn.w) = server_sock;
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let (rt_p, conn_p) = (rt.clone(), conn.clone());
+        let handle = thread::spawn(move || rt_p.pusher(&conn_p, ev_rx));
+        s.feed(b"secret output", true);
+        ev_tx.send(serde_json::json!({"wake": 1})).unwrap();
+        let mut got_screen = false;
+        while let Ok(Some(f)) = tmgr_ipc::frame::read_frame(&mut client_sock) {
+            if matches!(&f, Frame::Json(v) if v["type"] == "screen") {
+                got_screen = true;
+                break;
+            }
+        }
+        assert!(got_screen);
+
+        write_link_store(t.path(), false);
+        assert!(!rt.watch_still_allowed(&conn, "s_shell22222"));
+        assert!(rt.watch_still_allowed(&cli, "s_shell22222"));
+        s.feed(b" more secret", true);
+        ev_tx.send(serde_json::json!({"wake": 2})).unwrap();
+        let mut closed = false;
+        let mut leaked = false;
+        while let Ok(Some(f)) = tmgr_ipc::frame::read_frame(&mut client_sock) {
+            if let Frame::Json(v) = &f {
+                if v["type"] == "closed" && v["reason"] == "forbidden" {
+                    closed = true;
+                    break;
+                }
+                if v["type"] == "screen" || v["type"] == "shell_state" {
+                    leaked = true;
+                }
+            }
+        }
+        assert!(closed && !leaked);
+        handle.join().unwrap();
+        std::env::remove_var("XDG_CONFIG_HOME");
     }
 
     #[test]
