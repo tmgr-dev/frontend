@@ -19,7 +19,7 @@ if status is-interactive; and test "$TMGR_SHELL_INTEGRATION" != 0; and set -q __
     end
 
     function __tmgr_prompt_event --on-event fish_prompt
-        printf '\033]133;A;tmgr=%s;cwd=%s\033\\' $__tmgr_nonce (__tmgr_enc "$PWD")
+        printf '\033]133;A;tmgr=%s;cwd=%s;sugg=1\033\\' $__tmgr_nonce (__tmgr_enc "$PWD")
     end
 
     if functions -q fish_prompt

@@ -46,6 +46,7 @@
 	} from './api';
 	import { pasteDictation } from './dictation';
 	import { registerPane } from './paneRegistry';
+	import { createSuggestions } from './suggestions';
 	import type { ProgramRecord } from './types';
 
 	export default defineComponent({
@@ -74,6 +75,7 @@
 			const modKey = isMacLike(desktopPlatform()) ? '⌘' : 'Ctrl+Alt+';
 
 			let xterm: ReturnType<typeof createXterm> | null = null;
+			let suggestions: ReturnType<typeof createSuggestions> | null = null;
 			let observer: ResizeObserver | null = null;
 			let handle: string | null = null;
 			let ready: Promise<string> = Promise.reject(new Error('detached'));
@@ -87,6 +89,7 @@
 						return xterm?.term.rows ?? 24;
 					},
 				},
+				acceptSuggestion: (event) => suggestions?.accept(event) ?? null,
 				api: {
 					ack: (seq) => ready.then((h) => shellAck(h, seq)).catch(() => {}),
 					input: (data) => ready.then((h) => shellInput(h, data)),
@@ -107,6 +110,7 @@
 			const detach = () => {
 				token += 1;
 				const current = handle;
+				suggestions?.hide();
 				handle = null;
 				ready = Promise.reject(new Error('detached'));
 				ready.catch(() => undefined);
@@ -119,6 +123,7 @@
 				const { term, fit } = xterm;
 				fit.fit();
 				controller.reopened();
+				suggestions?.hide();
 				term.reset();
 				let settle!: {
 					resolve: (h: string) => void;
@@ -142,7 +147,10 @@
 								emit('program', sessionId, frame.records);
 								return;
 							}
-							if (frame.type === 'shell') return;
+							if (frame.type === 'shell') {
+								suggestions?.onShell(frame.state);
+								return;
+							}
 							if (frame.type === 'closed') emit('ended', sessionId);
 							controller.handleFrame(frame);
 						},
@@ -172,7 +180,14 @@
 				if (!el) return;
 				xterm = createXterm((uri) => controller.openLink(uri));
 				wireTerminal(xterm.term, el, controller);
+				suggestions = createSuggestions({
+					term: xterm.term,
+					isScrolled: () => scrollText.value !== null,
+				});
+				xterm.term.onData((data) => suggestions?.onTyped(data));
+				xterm.term.onWriteParsed(() => suggestions?.onWritten());
 				xterm.term.onResize(({ cols, rows }) => {
+					suggestions?.hide();
 					if (handle) void shellResize(handle, cols, rows).catch(() => {});
 				});
 				xterm.term.open(el);
@@ -197,6 +212,10 @@
 				},
 			);
 
+			watch(scrollText, (text) => {
+				if (text !== null) suggestions?.hide();
+			});
+
 			watch(
 				() => props.focused,
 				(focused) => {
@@ -208,6 +227,8 @@
 				unregister();
 				detach();
 				observer?.disconnect();
+				suggestions?.dispose();
+				suggestions = null;
 				xterm?.dispose();
 				xterm = null;
 			});

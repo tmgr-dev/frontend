@@ -535,6 +535,29 @@ mod tests {
     }
 
     #[test]
+    fn shell_state_suggestions_survive_when_safe_and_are_dropped_when_not() {
+        let sug = |c: &str| json!({"line":"git ch","completion":c,"source":"git","row":0,"col":6});
+        let state = |c: &str| json!({"type":"shell_state","session":"s_1","integration":true,"at_prompt":true,"input_line":"git ch","suggest":sug(c)});
+        let input = framed(&[
+            state("eckout"),
+            state("a\u{1b}[2J"),
+            state(&"x".repeat(300)),
+        ]);
+        let mut out = Vec::new();
+        assert_eq!(
+            pump_down(&mut Cursor::new(input), &mut out, "s_1"),
+            Ended::Transport
+        );
+        let got = frames(out);
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0]["suggest"]["completion"], "eckout");
+        assert_eq!(got[0]["suggest"]["row"], 0);
+        assert!(got[1].get("suggest").is_none());
+        assert!(got[2].get("suggest").is_none());
+        assert_eq!(got[1]["input_line"], "git ch");
+    }
+
+    #[test]
     fn a_malformed_or_cut_stream_is_a_transport_error() {
         let bad = framed(&[json!({"type":"program_status","session":"s_1","records":"x"})]);
         assert_eq!(

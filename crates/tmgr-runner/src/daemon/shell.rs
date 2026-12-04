@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use tmgr_ipc::api::{
     BlockKind, ProgramRecord, ProgramState, ProgramStatusPush, ShellCommand, ShellCreateParams,
     ShellHistoryEntry, ShellHistoryParams, ShellRevokeParams, ShellState, ShellStatePush,
+    ShellSuggest,
 };
 
 pub(super) const SHELL_REVOKE_GRACE: Duration = Duration::from_secs(2);
@@ -66,7 +67,175 @@ pub(super) fn shell_state(sh: &ShellRt, screen: &ScreenModel) -> ShellState {
             started_ms: c.started_ms,
             duration_ms: Some(c.duration_ms),
         }),
+        suggest: None,
+        native_suggest: t.native_suggest,
     }
+}
+
+const SUGGEST_PUSH_MIN: Duration = Duration::from_millis(30);
+
+fn suggest_allowed(conn: &Conn, s: &Session) -> bool {
+    match conn.client.as_str() {
+        CLIENT_CLI | CLIENT_DESKTOP => true,
+        CLIENT_WORKER => s.is_shell() && lock(&conn.shell_origins).contains_key(&s.id),
+        _ => false,
+    }
+}
+
+fn suggest_differs(
+    prev: Option<&ShellState>,
+    suggest: Option<&ShellSuggest>,
+    native: bool,
+) -> bool {
+    prev.is_none_or(|p| p.suggest.as_ref() != suggest || p.native_suggest != native)
+}
+
+fn suggest_moved(s: &Session, prev: &Aux, may_suggest: bool) -> bool {
+    let i = lock(&s.inner);
+    let Some(sh) = i.shell.as_ref() else {
+        return false;
+    };
+    let current = if may_suggest {
+        sh.suggest.as_ref()
+    } else {
+        None
+    };
+    suggest_differs(prev.shell.as_ref(), current, sh.tracker.native_suggest)
+}
+
+pub(super) type SuggestKey = (String, u16, u16, Option<String>);
+
+fn suggest_input(t: &osc::ShellTracker, screen: &vt100::Screen, busy: bool) -> Option<SuggestKey> {
+    if !t.integration || !t.at_prompt || t.native_suggest || busy {
+        return None;
+    }
+    if screen.alternate_screen() || screen.scrollback() != 0 {
+        return None;
+    }
+    let (row, col) = screen.cursor_position();
+    let (_, cols) = screen.size();
+    if (col..cols).any(|c| screen.cell(row, c).is_some_and(|cell| cell.has_contents())) {
+        return None;
+    }
+    let line = osc::input_line(screen, t.input_anchor?);
+    (!line.is_empty() && !line.contains('\n')).then(|| (line, row, col, t.cwd.clone()))
+}
+
+pub(super) fn refresh_suggest(i: &mut Inner) -> Option<SuggestKey> {
+    let busy = i
+        .prog
+        .records()
+        .iter()
+        .any(|r| matches!(r.state, osc::State::Working | osc::State::Blocked));
+    let sh = i.shell.as_mut()?;
+    let key = suggest_input(&sh.tracker, i.screen.vt_screen(), busy);
+    if key == sh.suggest_key {
+        return None;
+    }
+    sh.suggest = None;
+    sh.suggest_key = key.clone();
+    key
+}
+
+pub(super) type SuggestFn = Arc<
+    dyn Fn(
+            &str,
+            Option<&str>,
+            &crate::shell_history::ShellHistory,
+        ) -> Option<crate::suggest::Suggestion>
+        + Send
+        + Sync,
+>;
+
+pub(super) struct SuggestSlot {
+    job: Mutex<Option<SuggestKey>>,
+    wake: Condvar,
+    source: Mutex<SuggestFn>,
+}
+
+impl SuggestSlot {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            job: Mutex::new(None),
+            wake: Condvar::new(),
+            source: Mutex::new(Arc::new(|line, cwd, history| {
+                crate::suggest::suggest(line, cwd, history)
+            })),
+        })
+    }
+
+    pub(super) fn enqueue(&self, key: SuggestKey) {
+        *lock(&self.job) = Some(key);
+        self.wake.notify_one();
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_source(&self, source: SuggestFn) {
+        *lock(&self.source) = source;
+    }
+
+    fn next(&self, alive: &Weak<Session>) -> Option<SuggestKey> {
+        let mut g = lock(&self.job);
+        loop {
+            if let Some(k) = g.take() {
+                return Some(k);
+            }
+            if alive.strong_count() == 0 {
+                return None;
+            }
+            g = self
+                .wake
+                .wait_timeout(g, SUGGEST_IDLE_POLL)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+const SUGGEST_IDLE_POLL: Duration = Duration::from_secs(2);
+
+pub(super) fn spawn_suggest_worker(s: &Arc<Session>) {
+    let weak = Arc::downgrade(s);
+    let slot = s.suggest_slot.clone();
+    let history = s.history.clone();
+    let _ = thread::Builder::new()
+        .name("tmgr-suggest".into())
+        .spawn(move || {
+            history.with_entries(|_| ());
+            while let Some(key) = slot.next(&weak) {
+                let Some(s) = weak.upgrade() else { return };
+                let current = lock(&s.inner)
+                    .shell
+                    .as_ref()
+                    .is_some_and(|sh| sh.suggest_key.as_ref() == Some(&key));
+                drop(s);
+                if !current {
+                    continue;
+                }
+                let source = lock(&slot.source).clone();
+                let found = source(&key.0, key.3.as_deref(), &history);
+                let Some(s) = weak.upgrade() else { return };
+                let stored = {
+                    let mut i = lock(&s.inner);
+                    match i.shell.as_mut() {
+                        Some(sh) if sh.suggest_key.as_ref() == Some(&key) => {
+                            sh.suggest = found.map(|f| ShellSuggest {
+                                line: key.0.clone(),
+                                completion: f.completion,
+                                source: f.source,
+                                row: key.1,
+                                col: key.2,
+                            });
+                            true
+                        }
+                        _ => false,
+                    }
+                };
+                if stored {
+                    s.version.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
 }
 
 pub(super) fn apply_osc(
@@ -555,8 +724,18 @@ impl Runner {
     ) -> io::Result<()> {
         let version = s.version.load(Ordering::SeqCst);
         let prev = aux.get(&s.id);
-        if prev.is_some_and(|e| e.version == version || e.at.elapsed() < AUX_PUSH_INTERVAL) {
-            return Ok(());
+        let may_suggest =
+            suggest_allowed(conn, s) && lock(&conn.scroll).get(&s.id).copied().unwrap_or(0) == 0;
+        if let Some(e) = prev {
+            if e.version == version {
+                return Ok(());
+            }
+            let elapsed = e.at.elapsed();
+            if elapsed < AUX_PUSH_INTERVAL
+                && (elapsed < SUGGEST_PUSH_MIN || !suggest_moved(s, e, may_suggest))
+            {
+                return Ok(());
+            }
         }
         let (records, shell) = {
             let i = lock(&s.inner);
@@ -566,7 +745,13 @@ impl Runner {
                     .iter()
                     .map(program_record)
                     .collect::<Vec<_>>(),
-                i.shell.as_ref().map(|sh| shell_state(sh, &i.screen)),
+                i.shell.as_ref().map(|sh| {
+                    let mut state = shell_state(sh, &i.screen);
+                    if may_suggest {
+                        state.suggest = sh.suggest.clone();
+                    }
+                    state
+                }),
             )
         };
         let first = prev.is_none();
@@ -638,5 +823,83 @@ mod name_tests {
         assert_eq!(shell_name(Some("Manager\u{fe0f}"), cwd), "Manager");
         assert_eq!(shell_name(None, cwd), "app");
         assert_eq!(shell_name(None, Path::new("/")), "shell");
+    }
+}
+
+#[cfg(test)]
+mod suggest_tests {
+    use super::*;
+
+    fn tracker() -> osc::ShellTracker {
+        let mut t = osc::ShellTracker::new(Some("/w".into()));
+        t.integration = true;
+        t.at_prompt = true;
+        t.input_anchor = Some((0, 2));
+        t
+    }
+
+    fn screen(bytes: &str) -> vt100::Parser {
+        let mut p = vt100::Parser::new(5, 40, 50);
+        p.process(bytes.as_bytes());
+        p
+    }
+
+    fn key(t: &osc::ShellTracker, p: &vt100::Parser, busy: bool) -> Option<SuggestKey> {
+        suggest_input(t, p.screen(), busy)
+    }
+
+    #[test]
+    fn typed_line_at_the_end_of_an_integrated_prompt_is_eligible() {
+        let p = screen("$ git st");
+        assert_eq!(
+            key(&tracker(), &p, false),
+            Some(("git st".into(), 0, 8, Some("/w".into())))
+        );
+    }
+
+    #[test]
+    fn prompt_state_guards() {
+        let p = screen("$ git st");
+        let mut t = tracker();
+        t.at_prompt = false;
+        assert_eq!(key(&t, &p, false), None);
+        let mut t = tracker();
+        t.integration = false;
+        assert_eq!(key(&t, &p, false), None);
+        let mut t = tracker();
+        t.native_suggest = true;
+        assert_eq!(key(&t, &p, false), None);
+        let mut t = tracker();
+        t.input_anchor = None;
+        assert_eq!(key(&t, &p, false), None);
+        assert_eq!(key(&tracker(), &p, true), None);
+        assert_eq!(key(&tracker(), &screen("$ "), false), None);
+    }
+
+    #[test]
+    fn text_right_of_the_cursor_blocks_suggestions() {
+        let p = screen("$ git st\x1b[3D");
+        assert_eq!(key(&tracker(), &p, false), None);
+        let p = screen("$ git st\x1b[40G rprompt\x1b[1;9H");
+        assert_eq!(key(&tracker(), &p, false), None);
+    }
+
+    #[test]
+    fn alternate_screen_and_scrollback_block_suggestions() {
+        let p = screen("$ git st\x1b[?1049h$ git st");
+        assert_eq!(key(&tracker(), &p, false), None);
+        let mut p = screen(&"line\r\n".repeat(20));
+        p.process(b"\x1b[1;1H$ git st");
+        let mut t = tracker();
+        t.input_anchor = Some((0, 2));
+        assert!(key(&t, &p, false).is_some());
+        p.screen_mut().set_scrollback(3);
+        assert_eq!(key(&t, &p, false), None);
+    }
+
+    #[test]
+    fn multiline_input_is_not_suggested() {
+        let p = screen("$ echo a\r\n> b");
+        assert_eq!(key(&tracker(), &p, false), None);
     }
 }

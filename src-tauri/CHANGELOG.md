@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.268 — 2026-12-04
+
+- Terminal: autocomplete. While you type at a shell prompt, a gray suggestion appears after the cursor, taken from your command history, the files and git branches in the folder, npm scripts and make targets. Press the Right arrow to accept it; the text is only typed into the line, never run. It stays off inside full-screen programs such as vim, claude and codex, and when your shell already has its own autosuggestions (zsh-autosuggestions). Turn it off with the Autocomplete switch in the Terminal window. Commands that look like secrets are never suggested. Needs tmgr CLI 1.0.228 or newer; on a remote Mac the suggestion is computed on that Mac (it needs 1.0.228 there too).
+
 ## 0.9.266 — 2026-12-04
 
 - Meeting recorder (beta, macOS): on the Meetings page, turn on "Meeting recorder (beta)", tick "I told the participants" and press Record to capture your microphone ("You") and the audio playing on your Mac ("Others") from any call app, with no bot joining. Press Stop and the recording is transcribed on this Mac with the local Whisper model (large-v3-turbo when installed, with a progress bar and Cancel). Recordings stay in a local list with timecoded You/Others transcripts you can view and copy; audio can be deleted separately. Nothing is uploaded. System audio needs macOS 14.2 or newer and the Audio Recording permission; on macOS 13.3 to 14.1 only the microphone is recorded. A self-test button checks both channels. Install a speech model first in Manager, Voice.

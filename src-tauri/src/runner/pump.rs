@@ -23,7 +23,7 @@ pub enum TermFrame {
   Scroll { offset: usize, max: usize },
   Closed { reason: String },
   Program { records: Vec<ProgramView> },
-  Shell { state: ShellView },
+  Shell { state: Box<ShellView> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -350,7 +350,7 @@ pub fn run_attach_with(mut next: impl FnMut() -> std::io::Result<Option<ServerMs
       }
       ServerMsg::ShellState(p) => {
         if p.session == sid {
-          shared.emit(TermFrame::Shell { state: ShellView::from(&p.state) });
+          shared.emit(TermFrame::Shell { state: Box::new(ShellView::from(&p.state)) });
         }
       }
       ServerMsg::Closed { reason } => break closed_reason(&reason),

@@ -475,6 +475,31 @@ pub struct ShellState {
     pub running: Option<ShellCommand>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<ShellCommand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggest: Option<ShellSuggest>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native_suggest: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestSource {
+    History,
+    Path,
+    Git,
+    Npm,
+    Make,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellSuggest {
+    pub line: String,
+    pub completion: String,
+    pub source: SuggestSource,
+    pub row: u16,
+    pub col: u16,
 }
 
 /// Params of `shell.create`.
@@ -828,7 +853,32 @@ mod shell_tests {
             input_line: Some("ls".into()),
             running: Some(cmd()),
             last: Some(cmd()),
+            suggest: Some(ShellSuggest {
+                line: "git ch".into(),
+                completion: "eckout".into(),
+                source: SuggestSource::History,
+                row: 3,
+                col: 8,
+            }),
+            native_suggest: true,
         }
+    }
+
+    #[test]
+    fn suggest_fields_are_optional_on_the_wire() {
+        let old: ShellState =
+            serde_json::from_str(r#"{"integration":true,"at_prompt":true}"#).unwrap();
+        assert_eq!(old.suggest, None);
+        assert!(!old.native_suggest);
+        let json = serde_json::to_value(&old).unwrap();
+        assert!(json.get("suggest").is_none() && json.get("native_suggest").is_none());
+        let json = serde_json::to_value(state()).unwrap();
+        assert_eq!(json["suggest"]["source"], "history");
+        assert_eq!(json["native_suggest"], true);
+        let odd: ShellSuggest =
+            serde_json::from_str(r#"{"line":"a","completion":"b","source":"zzz","row":0,"col":1}"#)
+                .unwrap();
+        assert_eq!(odd.source, SuggestSource::Unknown);
     }
 
     #[test]

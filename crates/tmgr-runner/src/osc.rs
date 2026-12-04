@@ -39,7 +39,7 @@ pub struct StatusReport {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mark {
-    PromptStart { cwd: Option<String> },
+    PromptStart { cwd: Option<String>, native: bool },
     InputStart,
     CommandStart { command: String },
     CommandEnd { exit: Option<i32> },
@@ -218,9 +218,12 @@ fn parse_mark(rest: &[&[u8]], nonce: &str) -> Option<OscEvent> {
     let mut cwd = None;
     let mut command = None;
     let mut exit = None;
+    let mut native = false;
     for p in &rest[1..] {
         if let Some(n) = p.strip_prefix(b"tmgr=") {
             authed = nonce_eq(n, nonce.as_bytes());
+        } else if kind == b'A' && *p == b"sugg=1" {
+            native = true;
         } else if let Some(v) = p.strip_prefix(b"cwd=") {
             let path = percent_decode(v)?;
             if path.len() > MAX_PATH || !path.starts_with('/') || path.contains('\0') {
@@ -247,7 +250,7 @@ fn parse_mark(rest: &[&[u8]], nonce: &str) -> Option<OscEvent> {
         return None;
     }
     Some(OscEvent::Mark(match kind {
-        b'A' => Mark::PromptStart { cwd },
+        b'A' => Mark::PromptStart { cwd, native },
         b'B' => Mark::InputStart,
         b'C' => Mark::CommandStart {
             command: command.unwrap_or_default(),
@@ -386,6 +389,7 @@ pub struct ShellTracker {
     pub running: Option<Cmd>,
     pub last: Option<FinishedCmd>,
     pub integration: bool,
+    pub native_suggest: bool,
     pub input_anchor: Option<(u16, u16)>,
 }
 
@@ -404,10 +408,11 @@ impl ShellTracker {
     pub fn on_mark(&mut self, mark: Mark, now_ms: u64) -> Option<FinishedCmd> {
         self.integration = true;
         match mark {
-            Mark::PromptStart { cwd } => {
+            Mark::PromptStart { cwd, native } => {
                 if cwd.is_some() {
                     self.cwd = cwd;
                 }
+                self.native_suggest = native;
                 self.at_prompt = false;
                 self.input_anchor = None;
                 self.running = None;
@@ -749,18 +754,51 @@ mod tests {
         assert_eq!(
             mark("133;A;tmgr=7;cwd=/home/a%20b/%C3%A9", Some("7")),
             Some(Mark::PromptStart {
-                cwd: Some("/home/a b/é".into())
+                cwd: Some("/home/a b/é".into()),
+                native: false
             })
         );
         assert_eq!(
             mark("133;A;tmgr=7", Some("7")),
-            Some(Mark::PromptStart { cwd: None })
+            Some(Mark::PromptStart {
+                cwd: None,
+                native: false
+            })
         );
         assert_eq!(mark("133;A;tmgr=7;cwd=relative", Some("7")), None);
         assert_eq!(mark("133;A;tmgr=7;cwd=/a%zz", Some("7")), None);
         assert_eq!(mark("133;A;tmgr=7;cwd=/a%2", Some("7")), None);
         let long = format!("133;A;tmgr=7;cwd=/{}", "a".repeat(4096));
         assert_eq!(mark(&long, Some("7")), None);
+    }
+
+    #[test]
+    fn native_suggest_flag_is_parsed_on_prompt_start_only() {
+        let native = |s: &str| match mark(s, Some("7")) {
+            Some(Mark::PromptStart { native, .. }) => Some(native),
+            _ => None,
+        };
+        assert_eq!(native("133;A;tmgr=7;cwd=/w;sugg=1"), Some(true));
+        assert_eq!(native("133;A;tmgr=7;sugg=1"), Some(true));
+        assert_eq!(native("133;A;sugg=1;tmgr=7"), Some(true));
+        assert_eq!(native("133;A;tmgr=7;cwd=/w"), Some(false));
+        assert_eq!(native("133;A;tmgr=7;sugg=0"), Some(false));
+        assert_eq!(native("133;A;tmgr=7;sugg=11"), Some(false));
+        assert_eq!(native("133;A;sugg=1"), None);
+        assert_eq!(
+            mark("133;B;tmgr=7;sugg=1", Some("7")),
+            Some(Mark::InputStart)
+        );
+    }
+
+    #[test]
+    fn tracker_follows_native_suggest_per_prompt() {
+        let mut t = ShellTracker::new(None);
+        let prompt = |native| Mark::PromptStart { cwd: None, native };
+        t.on_mark(prompt(true), 1);
+        assert!(t.native_suggest);
+        t.on_mark(prompt(false), 2);
+        assert!(!t.native_suggest);
     }
 
     #[test]
@@ -818,6 +856,7 @@ mod tests {
         t.on_mark(
             Mark::PromptStart {
                 cwd: Some("/w".into()),
+                native: false,
             },
             1,
         );

@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 use tmgr_ipc::api::{
@@ -88,7 +88,10 @@ mod switch;
 mod switchrelay;
 mod unrestricted;
 
-use self::shell::{apply_osc, origin_param, program_record, shell_state, Aux};
+use self::shell::{
+    apply_osc, origin_param, program_record, refresh_suggest, shell_state, spawn_suggest_worker,
+    Aux, SuggestSlot,
+};
 
 pub(crate) fn argv_model(argv: &[String]) -> Option<&str> {
     let mut iter = argv.iter().skip(1);
@@ -689,6 +692,8 @@ struct ShellRt {
     tracker: osc::ShellTracker,
     start_cmd: Option<String>,
     created: Instant,
+    suggest_key: Option<shell::SuggestKey>,
+    suggest: Option<tmgr_ipc::api::ShellSuggest>,
 }
 
 #[derive(Default)]
@@ -870,6 +875,7 @@ struct Session {
     working_seen: AtomicU64,
     effort_busy: AtomicBool,
     history: crate::shell_history::ShellHistory,
+    suggest_slot: Arc<SuggestSlot>,
 }
 
 fn write_meta(dir: &Path, meta: &Meta) {
@@ -1232,12 +1238,14 @@ impl Session {
     fn feed(&self, bytes: &[u8], live: bool) {
         let mut replies = Vec::new();
         let mut fx = OscFx::default();
+        let mut job = None;
         self.change(|i, now, out| {
             let mut r = i.screen.feed(bytes);
             let events = std::mem::take(&mut r.osc);
             if !events.is_empty() {
                 apply_osc(i, events, (now, live), &mut fx, out);
             }
+            job = refresh_suggest(i);
             if !r.sync_active {
                 i.sync_since = None;
             } else if r.sync_opened {
@@ -1283,6 +1291,9 @@ impl Session {
             }
         });
         self.version.fetch_add(1, Ordering::SeqCst);
+        if let Some(key) = job {
+            self.suggest_slot.enqueue(key);
+        }
         for f in fx.finished {
             let entry = crate::shell_history::Entry {
                 command: f.command,
@@ -6116,6 +6127,8 @@ impl Runner {
                 tracker: osc::ShellTracker::new(Some(meta.cwd.clone())),
                 start_cmd: None,
                 created: Instant::now(),
+                suggest_key: None,
+                suggest: None,
             }
         });
         let home = if meta.no_sandbox || meta.kind == Some(SessionKind::Shell) {
@@ -6179,7 +6192,11 @@ impl Runner {
             working_seen: AtomicU64::new(0),
             effort_busy: AtomicBool::new(false),
             history: crate::shell_history::ShellHistory::new(&self.cfg.dir),
+            suggest_slot: SuggestSlot::new(),
         });
+        if lock(&session.inner).shell.is_some() {
+            spawn_suggest_worker(&session);
+        }
         session.cp_refresh();
         session
     }
@@ -11336,6 +11353,176 @@ mod tests {
         assert!(closed && !leaked);
         handle.join().unwrap();
         std::env::remove_var("XDG_CONFIG_HOME");
+    }
+
+    fn suggest_of(text: &str) -> tmgr_ipc::api::ShellSuggest {
+        tmgr_ipc::api::ShellSuggest {
+            line: "git ch".into(),
+            completion: text.into(),
+            source: tmgr_ipc::api::SuggestSource::History,
+            row: 0,
+            col: 6,
+        }
+    }
+
+    fn pushed_suggest(sock: &mut UnixStream) -> Vec<Option<String>> {
+        sock.set_nonblocking(true).unwrap();
+        let mut out = Vec::new();
+        while let Ok(Some(Frame::Json(v))) = tmgr_ipc::frame::read_frame(sock) {
+            if v["type"] == "shell_state" {
+                out.push(v["suggest"]["completion"].as_str().map(str::to_string));
+            }
+        }
+        out
+    }
+
+    fn wired(client: &str, id: &str, with_origin: bool) -> (Arc<Conn>, UnixStream) {
+        let conn = test_conn(client, &[id]);
+        let (peer, server_sock) = UnixStream::pair().unwrap();
+        *lock(&conn.w) = server_sock;
+        if with_origin {
+            lock(&conn.shell_origins).insert(
+                id.into(),
+                Origin {
+                    link: "link".into(),
+                    generation: 1,
+                },
+            );
+        }
+        (conn, peer)
+    }
+
+    fn set_suggest(s: &Session, text: Option<&str>) {
+        lock(&s.inner).shell.as_mut().unwrap().suggest = text.map(suggest_of);
+        s.version.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn suggest_session(rt: &Arc<Runner>, t: &Path, id: &str) -> Arc<Session> {
+        let (s, _rx) = add_session(rt, t, id, true, None);
+        s.feed(
+            b"\x1b]133;A;tmgr=n0nce;cwd=%2Ftmp\x07$ \x1b]133;B;tmgr=n0nce\x07",
+            true,
+        );
+        s
+    }
+
+    fn current_suggest(s: &Session) -> Option<(String, String)> {
+        lock(&s.inner)
+            .shell
+            .as_ref()
+            .unwrap()
+            .suggest
+            .as_ref()
+            .map(|g| (g.line.clone(), g.completion.clone()))
+    }
+
+    fn wait_until(what: &str, f: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !f() {
+            assert!(Instant::now() < end, "timed out: {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_blocked_suggestion_source_never_stalls_feed_and_stale_results_are_discarded() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 4);
+        let s = suggest_session(&rt, t.path(), "s_shell66666");
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let entered = Arc::new(AtomicUsize::new(0));
+        let seen = entered.clone();
+        s.suggest_slot.set_source(Arc::new(move |line, _, _| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let _ = lock(&gate).recv();
+            Some(crate::suggest::Suggestion {
+                completion: format!("<{line}>"),
+                source: tmgr_ipc::api::SuggestSource::History,
+            })
+        }));
+
+        let started = Instant::now();
+        s.feed(b"git st", true);
+        assert!(started.elapsed() < Duration::from_millis(500));
+        wait_until("first computation starts", || {
+            entered.load(Ordering::SeqCst) == 1
+        });
+
+        let started = Instant::now();
+        s.feed(b"a", true);
+        s.feed(b"t", true);
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert_eq!(current_suggest(&s), None);
+
+        release.send(()).unwrap();
+        wait_until("latest job starts", || entered.load(Ordering::SeqCst) == 2);
+        assert_eq!(current_suggest(&s), None);
+
+        release.send(()).unwrap();
+        wait_until("latest result stored", || current_suggest(&s).is_some());
+        assert_eq!(
+            current_suggest(&s),
+            Some(("git stat".into(), "<git stat>".into()))
+        );
+        assert_eq!(entered.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn suggestions_reach_only_local_clients_and_link_workers_attached_to_a_shell() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 4);
+        let (s, _rx) = add_session(&rt, t.path(), "s_shell44444", true, Some("link"));
+        set_suggest(&s, Some("eckout"));
+        let mut seen = Vec::new();
+        for (client, origin) in [
+            ("cli", false),
+            ("desktop", false),
+            ("worker", true),
+            ("worker", false),
+            ("hook", false),
+        ] {
+            let (conn, mut peer) = wired(client, "s_shell44444", origin);
+            rt.aux_push(&conn, &s, &mut HashMap::new()).unwrap();
+            drop(conn);
+            seen.push(pushed_suggest(&mut peer));
+        }
+        let some = Some("eckout".to_string());
+        assert_eq!(seen[0], vec![some.clone()]);
+        assert_eq!(seen[1], vec![some.clone()]);
+        assert_eq!(seen[2], vec![some]);
+        assert_eq!(seen[3], vec![None]);
+        assert_eq!(seen[4], vec![None]);
+    }
+
+    #[test]
+    fn a_changed_suggestion_skips_the_aux_throttle_but_other_changes_do_not() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 4);
+        let (s, _rx) = add_session(&rt, t.path(), "s_shell55555", true, None);
+        let (conn, mut peer) = wired("desktop", "s_shell55555", false);
+        let mut aux = HashMap::new();
+        rt.aux_push(&conn, &s, &mut aux).unwrap();
+        assert_eq!(pushed_suggest(&mut peer), vec![None]);
+
+        set_suggest(&s, Some("eckout"));
+        rt.aux_push(&conn, &s, &mut aux).unwrap();
+        assert!(pushed_suggest(&mut peer).is_empty());
+
+        thread::sleep(Duration::from_millis(35));
+        rt.aux_push(&conn, &s, &mut aux).unwrap();
+        assert_eq!(pushed_suggest(&mut peer), vec![Some("eckout".to_string())]);
+
+        lock(&s.inner).shell.as_mut().unwrap().tracker.cwd = Some("/elsewhere".into());
+        s.version.fetch_add(1, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(35));
+        rt.aux_push(&conn, &s, &mut aux).unwrap();
+        assert!(pushed_suggest(&mut peer).is_empty());
+
+        set_suggest(&s, None);
+        thread::sleep(Duration::from_millis(35));
+        rt.aux_push(&conn, &s, &mut aux).unwrap();
+        assert_eq!(pushed_suggest(&mut peer), vec![None]);
     }
 
     #[test]

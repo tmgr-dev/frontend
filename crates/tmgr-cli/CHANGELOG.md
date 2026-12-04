@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.228
+
+- Runner (`TM-1232`): terminal autocomplete. For shell sessions with the bundled shell integration, the runner suggests the rest of the command you are typing from your command history (ranked by folder, recency and exit code 0), from files and folders in the current folder, git branches after `git checkout|switch|merge|branch|rebase|cherry-pick`, scripts after `npm|pnpm|yarn|bun run`, and Makefile targets after `make`. Only the single completion is sent to the desktop, and nothing is ever run for you. Commands that look like secrets (tokens, keys, `export SECRET=...`, `Authorization` headers, URLs with credentials, `.env`-like lines) are no longer saved to the shell history and are never suggested; older entries are hidden too. Suggestions are off when the shell has its own autosuggestions (zsh-autosuggestions, ble.sh, fish), in full-screen programs, and when text sits right of the cursor. New IPC cap `shell_suggest.v1`; for a remote shell the target machine computes the suggestion and sends only that one completion. Restart the runner to apply.
+
 ## 1.0.227
 
 - Runner (`TM-1234`): Claude session titles are read from the transcript only while log reading is allowed for Claude, and the scan stops when consent is revoked. The Antigravity (agy) title read is bounded: the title database is capped at 16 MiB and its journal at 4 MiB, the copy and query share a 100 ms budget, a failed read is not retried for 60 s, and leftover scratch files from earlier runs are removed. Restart the runner to apply.

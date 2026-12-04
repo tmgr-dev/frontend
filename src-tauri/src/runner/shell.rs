@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Serialize;
-use tmgr_ipc::api::{caps, limits, method, BlockKind, ClientMsg, ProgramRecord, ProgramState, Resize, Scroll, SessionInfo, SessionKind, ShellCommand, ShellCreateParams, ShellState};
+use tmgr_ipc::api::{caps, limits, method, BlockKind, ClientMsg, ProgramRecord, ProgramState, Resize, Scroll, SessionInfo, SessionKind, ShellCommand, ShellCreateParams, ShellState, ShellSuggest, SuggestSource};
 
 use super::api::{self, state_from_ipc, Detail, RunnerState};
 use super::conn::{valid_session_id, ConnError, MAX_INPUT};
@@ -94,6 +94,33 @@ pub struct ShellView {
   pub running: Option<CommandView>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub last: Option<CommandView>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub suggest: Option<SuggestView>,
+  #[serde(skip_serializing_if = "is_false")]
+  pub native_suggest: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+  !*v
+}
+
+const SUGGEST_MAX: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestView {
+  pub line: String,
+  pub completion: String,
+  pub source: SuggestSource,
+  pub row: u16,
+  pub col: u16,
+}
+
+impl SuggestView {
+  fn from_wire(s: &ShellSuggest) -> Option<SuggestView> {
+    let safe = !s.completion.is_empty() && s.completion.len() <= SUGGEST_MAX && s.completion.chars().all(|c| !sanitize::unsafe_char(c));
+    safe.then(|| SuggestView { line: sanitize::text(&s.line, TEXT_MAX), completion: s.completion.clone(), source: s.source, row: s.row, col: s.col })
+  }
 }
 
 impl From<&ShellState> for ShellView {
@@ -105,6 +132,8 @@ impl From<&ShellState> for ShellView {
       input_line: clean(&s.input_line, TEXT_MAX),
       running: s.running.as_ref().map(CommandView::from),
       last: s.last.as_ref().map(CommandView::from),
+      suggest: s.suggest.as_ref().and_then(SuggestView::from_wire),
+      native_suggest: s.native_suggest,
     }
   }
 }
@@ -612,6 +641,34 @@ mod tests {
         json!({"type": "shell", "state": {"integration": true, "atPrompt": false, "inputLine": "ls", "running": {"command": "sleep 1", "cwd": "/tmp", "startedMs": 9}}}),
       ]
     );
+  }
+
+  fn wire_state(suggest: Option<ShellSuggest>, native: bool) -> ShellState {
+    ShellState { integration: true, at_prompt: true, cwd: None, input_line: Some("gi".into()), running: None, last: None, suggest, native_suggest: native }
+  }
+
+  fn wire_suggest(completion: &str) -> ShellSuggest {
+    ShellSuggest { line: "gi".into(), completion: completion.into(), source: SuggestSource::History, row: 3, col: 5 }
+  }
+
+  #[test]
+  fn suggest_is_forwarded_in_camel_case() {
+    let view = ShellView::from(&wire_state(Some(wire_suggest("t status")), true));
+    assert_eq!(
+      serde_json::to_value(&view).unwrap(),
+      json!({"integration": true, "atPrompt": true, "inputLine": "gi", "suggest": {"line": "gi", "completion": "t status", "source": "history", "row": 3, "col": 5}, "nativeSuggest": true})
+    );
+    let plain = serde_json::to_value(ShellView::from(&wire_state(None, false))).unwrap();
+    assert!(plain.get("suggest").is_none() && plain.get("nativeSuggest").is_none());
+  }
+
+  #[test]
+  fn unsafe_or_oversized_completions_are_dropped() {
+    for bad in ["t\r", "t\n", "t\u{1b}[31m", "t\tx", "t\u{7f}", "t\u{85}", "t\u{200b}", "t\u{202e}", ""] {
+      assert!(ShellView::from(&wire_state(Some(wire_suggest(bad)), false)).suggest.is_none(), "{bad:?}");
+    }
+    assert!(ShellView::from(&wire_state(Some(wire_suggest(&"a".repeat(257))), false)).suggest.is_none());
+    assert!(ShellView::from(&wire_state(Some(wire_suggest(&"a".repeat(256))), false)).suggest.is_some());
   }
 
   #[test]

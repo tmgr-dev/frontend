@@ -14,6 +14,7 @@ pub mod osc;
 pub mod permit;
 pub mod poll;
 pub mod profile;
+pub mod redact;
 pub mod resume;
 pub mod sandbox;
 pub mod sanitize;
@@ -25,6 +26,8 @@ pub mod shell_history;
 pub mod shell_integration;
 #[cfg(unix)]
 pub mod spawnauth;
+#[cfg(unix)]
+pub mod suggest;
 pub mod t0;
 
 #[cfg(unix)]

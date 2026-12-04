@@ -29,6 +29,14 @@ export interface TermView {
 	closeWindow(): void;
 }
 
+export interface KeyEventLike {
+	key: string;
+	shiftKey: boolean;
+	altKey?: boolean;
+	ctrlKey?: boolean;
+	metaKey?: boolean;
+}
+
 const WHEEL_STEP = 3;
 
 export const scrollIndicatorText = (offset: number): string =>
@@ -38,6 +46,7 @@ export const createController = (deps: {
 	term: TermLike;
 	api: TermHostApi;
 	view: TermView;
+	acceptSuggestion?: (event: KeyEventLike) => string | null;
 }) => {
 	const { term, api, view } = deps;
 	let offset = 0;
@@ -79,6 +88,12 @@ export const createController = (deps: {
 		void api.scroll(next);
 	};
 
+	const onInput = (data: string) => {
+		if (closed || data.length === 0) return;
+		pendingInput += data;
+		flushInput();
+	};
+
 	return {
 		handleFrame(frame: TermFrame) {
 			switch (frame.type) {
@@ -103,16 +118,17 @@ export const createController = (deps: {
 					break;
 			}
 		},
-		onInput(data: string) {
-			if (closed || data.length === 0) return;
-			pendingInput += data;
-			flushInput();
-		},
+		onInput,
 		wheel(deltaY: number) {
 			if (deltaY === 0) return;
 			scrollTo(offset + (deltaY < 0 ? WHEEL_STEP : -WHEEL_STEP));
 		},
-		handleKey(event: { key: string; shiftKey: boolean }): boolean {
+		handleKey(event: KeyEventLike): boolean {
+			const completion = deps.acceptSuggestion?.(event);
+			if (completion) {
+				onInput(completion);
+				return true;
+			}
 			const page = Math.max(1, term.rows - 1);
 			if (event.shiftKey && event.key === 'PageUp') {
 				scrollTo(offset + page);

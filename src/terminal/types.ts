@@ -29,6 +29,14 @@ export interface ShellCommand {
 	durationMs?: number;
 }
 
+export interface ShellSuggest {
+	line: string;
+	completion: string;
+	source: 'history' | 'path' | 'git' | 'npm' | 'make';
+	row: number;
+	col: number;
+}
+
 export interface ShellStateView {
 	integration: boolean;
 	atPrompt: boolean;
@@ -36,6 +44,8 @@ export interface ShellStateView {
 	inputLine?: string;
 	running?: ShellCommand;
 	last?: ShellCommand;
+	suggest?: ShellSuggest;
+	nativeSuggest?: boolean;
 }
 
 export interface ShellMachine {
