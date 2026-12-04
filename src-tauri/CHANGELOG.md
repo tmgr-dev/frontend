@@ -3,6 +3,13 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.279 — 2026-12-04
+
+- Decisions chat remembers where you were: each card keeps its scroll position when you switch cards or reopen the screen. If you were at the bottom, new messages keep it there; if you scrolled up, the view stays put and a jump-to-latest button shows how many new messages arrived.
+- Every chat message shows when it was sent (time today, date and time otherwise; hover for the full date).
+- Reply to a specific message, like in a messenger: the reply button on a message puts a "Replying to" chip over the composer, the sent message shows the quoted original, and clicking the quote scrolls to it. The agent sees which message you replied to.
+- Replies from the phone app reach the agent once the phone app is updated; older phones keep working without them.
+
 ## 0.9.278 — 2026-12-04
 
 - One sidebar on the desktop: the left list now follows the screen. Tasks shows Main and Categories, Pages shows the pages tree, and More has no list. The duplicate global sidebar is gone.
