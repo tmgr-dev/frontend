@@ -27,8 +27,12 @@ pub fn screen_show<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, screen: S
   require_label(webview.label(), "main")?;
   match Screen::parse(&screen).ok_or_else(|| format!("unknown screen: {screen}"))? {
     Screen::Manager => crate::manager::open_window(&app),
+    #[cfg(unix)]
     Screen::Decisions => crate::decisions::open_window(&app),
+    #[cfg(unix)]
     Screen::Outbox => crate::outbox::open_window(&app),
+    #[cfg(not(unix))]
+    Screen::Decisions | Screen::Outbox => return Err(format!("{screen} is not available on this platform")),
     Screen::Terminal => crate::terminal::open_window(&app),
   }
   Ok(())
