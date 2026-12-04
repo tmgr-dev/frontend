@@ -157,7 +157,13 @@
 		"agent": "Агент",
 		"placeholder": "Спросите агента об этой карточке… Enter",
 		"unavailable": "Чат недоступен",
-		"answerInSession": "Ответьте в сессии агента."
+		"answerInSession": "Ответьте в сессии агента.",
+		"reply": "Reply",
+		"replyingTo": "Replying to {who}",
+		"cancelReply": "Cancel reply",
+		"quoteMissing": "Message not available",
+		"jumpToLatest": "Jump to latest message",
+		"newCount": "{n} new"
 	},
 	"checks": {
 		"empty": "Проверок нет."

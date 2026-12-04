@@ -152,7 +152,13 @@
 		"agent": "智能体",
 		"placeholder": "就此卡片向智能体提问… Enter",
 		"unavailable": "聊天不可用",
-		"answerInSession": "请在智能体会话中回答。"
+		"answerInSession": "请在智能体会话中回答。",
+		"reply": "Reply",
+		"replyingTo": "Replying to {who}",
+		"cancelReply": "Cancel reply",
+		"quoteMissing": "Message not available",
+		"jumpToLatest": "Jump to latest message",
+		"newCount": "{n} new"
 	},
 	"checks": {
 		"empty": "没有列出检查项。"

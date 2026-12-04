@@ -81,3 +81,44 @@ export const updatedLabel = (ms: number): string =>
 		hour: '2-digit',
 		minute: '2-digit',
 	});
+
+const SNIPPET_MAX = 120;
+
+export const replySnippet = (
+	text: string,
+	max: number = SNIPPET_MAX,
+): string => {
+	const flat = text.replace(/\s+/g, ' ').trim();
+	const chars = Array.from(flat);
+	return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : flat;
+};
+
+const sameDay = (a: Date, b: Date): boolean =>
+	a.getFullYear() === b.getFullYear() &&
+	a.getMonth() === b.getMonth() &&
+	a.getDate() === b.getDate();
+
+export const messageTimeLabel = (ms: number, now: number): string => {
+	if (!ms) return '';
+	const at = new Date(ms);
+	const today = new Date(now);
+	const time: Intl.DateTimeFormatOptions = {
+		hour: '2-digit',
+		minute: '2-digit',
+	};
+	if (sameDay(at, today)) return at.toLocaleTimeString(currentLocale(), time);
+	return at.toLocaleString(currentLocale(), {
+		...(at.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' }),
+		month: 'short',
+		day: 'numeric',
+		...time,
+	});
+};
+
+export const messageFullLabel = (ms: number): string =>
+	ms
+		? new Date(ms).toLocaleString(currentLocale(), {
+				dateStyle: 'medium',
+				timeStyle: 'medium',
+			})
+		: '';

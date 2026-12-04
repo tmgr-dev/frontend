@@ -157,7 +157,13 @@
 		"agent": "Agent",
 		"placeholder": "Ask the agent about this card… Enter",
 		"unavailable": "Chat is unavailable",
-		"answerInSession": "Answer in the agent session."
+		"answerInSession": "Answer in the agent session.",
+		"reply": "Reply",
+		"replyingTo": "Replying to {who}",
+		"cancelReply": "Cancel reply",
+		"quoteMissing": "Message not available",
+		"jumpToLatest": "Jump to latest message",
+		"newCount": "{n} new"
 	},
 	"checks": {
 		"empty": "No checks listed."

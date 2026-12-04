@@ -17,7 +17,7 @@ describe('draft wiring', () => {
 
 	it('chat draft is cleared only after a successful send', () => {
 		expect(app).toMatch(
-			/async sendChat\(text: string\) \{[\s\S]*?if \(await this\.sendMessage\([\s\S]*?\)\) \{[\s\S]*?clearChatDraft/,
+			/async sendChat\(text: string(?:, replyTo\?: number)?\) \{[\s\S]*?if \(await this\.sendMessage\([\s\S]*?\)\) \{[\s\S]*?clearChatDraft/,
 		);
 		expect(chat).not.toMatch(
 			/this\.\$emit\('send'[\s\S]{0,40}\n\s*this\.text = ''/,

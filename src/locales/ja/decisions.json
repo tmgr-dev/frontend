@@ -152,7 +152,13 @@
 		"agent": "エージェント",
 		"placeholder": "このカードについてエージェントに質問… Enter",
 		"unavailable": "チャットは利用できません",
-		"answerInSession": "エージェントのセッションで回答してください。"
+		"answerInSession": "エージェントのセッションで回答してください。",
+		"reply": "Reply",
+		"replyingTo": "Replying to {who}",
+		"cancelReply": "Cancel reply",
+		"quoteMissing": "Message not available",
+		"jumpToLatest": "Jump to latest message",
+		"newCount": "{n} new"
 	},
 	"checks": {
 		"empty": "チェック項目はありません。"

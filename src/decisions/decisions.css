@@ -1224,6 +1224,13 @@ kbd {
 	gap: 10px;
 	overflow: auto;
 }
+.chat-wrap {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
 .msg {
 	max-width: 88%;
 	padding: 9px 12px;
@@ -1238,6 +1245,136 @@ kbd {
 	align-self: flex-end;
 	background: var(--brand-bg);
 	box-shadow: none;
+}
+.msg .when {
+	margin-left: auto;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.msg .reply-btn {
+	border: 0;
+	background: none;
+	color: var(--fg-subtle);
+	cursor: pointer;
+	font: inherit;
+	line-height: 1;
+	padding: 2px 4px;
+	border-radius: 4px;
+	opacity: 0;
+}
+.msg:hover .reply-btn,
+.msg:focus-within .reply-btn,
+.msg .reply-btn:focus-visible {
+	opacity: 1;
+}
+.msg .reply-btn:hover {
+	color: var(--fg);
+	background: var(--bg-sunken);
+}
+.msg .quote {
+	display: block;
+	width: 100%;
+	text-align: left;
+	font: inherit;
+	font-size: 12px;
+	color: var(--fg-subtle);
+	background: var(--bg-sunken);
+	border: 0;
+	border-left: 3px solid var(--brand);
+	border-radius: 6px;
+	padding: 4px 8px;
+	margin-bottom: 6px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+button.quote {
+	cursor: pointer;
+}
+button.quote:hover {
+	color: var(--fg);
+}
+.msg .quote.gone {
+	font-style: italic;
+}
+.msg .quote b {
+	color: var(--fg);
+	font-weight: 600;
+	margin-right: 4px;
+}
+.msg.flash {
+	animation: msg-flash 1.6s ease-out;
+}
+@keyframes msg-flash {
+	0%,
+	40% {
+		box-shadow:
+			0 0 0 2px var(--brand),
+			0 0 0 5px var(--ring);
+	}
+}
+.jump {
+	position: absolute;
+	right: 16px;
+	bottom: 10px;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 10px;
+	border: 0;
+	border-radius: 999px;
+	background: var(--bg-raised);
+	color: var(--fg);
+	box-shadow:
+		0 0 0 1px var(--line-strong),
+		0 2px 8px rgba(0, 0, 0, 0.18);
+	font: inherit;
+	font-size: 12px;
+	cursor: pointer;
+}
+.jump:hover {
+	background: var(--bg-sunken);
+}
+.jump-n {
+	background: var(--brand);
+	color: var(--on-brand);
+	border-radius: 999px;
+	padding: 0 7px;
+	font-weight: 600;
+}
+.reply-chip {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 10px;
+	border-left: 3px solid var(--brand);
+	border-radius: 8px;
+	background: var(--bg-sunken);
+	font-size: 12px;
+	color: var(--fg-subtle);
+}
+.reply-chip-text {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.reply-chip em {
+	font-style: normal;
+	color: var(--fg);
+}
+.reply-cancel {
+	border: 0;
+	background: none;
+	color: var(--fg-subtle);
+	cursor: pointer;
+	font-size: 16px;
+	line-height: 1;
+	padding: 0 4px;
+}
+.reply-cancel:hover {
+	color: var(--fg);
 }
 .chatbox {
 	margin: 0 12px 12px;

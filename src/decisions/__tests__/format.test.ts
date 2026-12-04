@@ -2,7 +2,10 @@ import {
 	isHttpUrl,
 	linkLabel,
 	linkSections,
+	messageFullLabel,
+	messageTimeLabel,
 	recommendedOption,
+	replySnippet,
 	sourceLabel,
 } from '../format';
 import { makeCard } from './fixtures';
@@ -84,5 +87,40 @@ describe('link sections', () => {
 
 	it('is empty without links', () => {
 		expect(linkSections({})).toEqual([]);
+	});
+});
+
+describe('message timestamps', () => {
+	const now = new Date(2026, 11, 4, 15, 0).getTime();
+
+	it('shows only the time for today and the date for other days', () => {
+		const today = messageTimeLabel(new Date(2026, 11, 4, 9, 5).getTime(), now);
+		const older = messageTimeLabel(new Date(2026, 10, 20, 9, 5).getTime(), now);
+		const lastYear = messageTimeLabel(
+			new Date(2025, 10, 20, 9, 5).getTime(),
+			now,
+		);
+		expect(today).toMatch(/9:05|09:05/);
+		expect(today).not.toMatch(/Dec|Nov/);
+		expect(older).toMatch(/Nov/);
+		expect(older).toMatch(/9:05|09:05/);
+		expect(lastYear).toMatch(/2025/);
+		expect(messageTimeLabel(0, now)).toBe('');
+	});
+
+	it('gives a full date-time for the tooltip', () => {
+		const full = messageFullLabel(new Date(2026, 11, 4, 9, 5, 7).getTime());
+		expect(full).toMatch(/2026/);
+		expect(full).toMatch(/9:05:07|09:05:07/);
+		expect(messageFullLabel(0)).toBe('');
+	});
+});
+
+describe('replySnippet', () => {
+	it('flattens whitespace and truncates', () => {
+		expect(replySnippet('  a\n\n b\tc  ')).toBe('a b c');
+		const long = replySnippet('x'.repeat(300));
+		expect(Array.from(long)).toHaveLength(120);
+		expect(long.endsWith('…')).toBe(true);
 	});
 });

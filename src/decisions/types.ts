@@ -77,6 +77,7 @@ export interface CardMessage {
 	action?: MessageAction;
 	created_ms: number;
 	delivered?: boolean;
+	reply_to?: number;
 }
 
 export type ThreadSide = 'old' | 'new';
@@ -119,6 +120,7 @@ export interface OutgoingMessage {
 	line?: number;
 	side?: ThreadSide;
 	action: MessageAction;
+	reply_to?: number;
 }
 
 export type DeliveryState = 'sent' | 'delivered' | 'queued' | 'undelivered';

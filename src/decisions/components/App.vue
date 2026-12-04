@@ -117,6 +117,7 @@
 							v-else
 							ref="chatPane"
 							:key="'c' + current.id"
+							:card-id="current.id"
 							:draft="chatDraft"
 							:messages="chatMessages"
 							:can-reply="current.can_reply && !isFinal(current)"
@@ -200,8 +201,8 @@
 	} from '../answer';
 	import {
 		decisionsAnswer,
-		decisionsDismissAll,
 		decisionsDiff,
+		decisionsDismissAll,
 		decisionsGet,
 		decisionsList,
 		decisionsMessage,
@@ -262,6 +263,7 @@
 		stepCardId,
 		visibleCards,
 	} from '../queue';
+	import { pruneStoredScroll } from '../scroll';
 	import type {
 		CardView,
 		DiffGroup,
@@ -479,10 +481,11 @@
 				try {
 					this.cards = await decisionsList();
 					this.loadFailed = false;
-					this.textDrafts = pruneDrafts(
-						this.textDrafts,
-						new Set(this.cards.filter((c) => !isFinal(c)).map((c) => c.id)),
+					const openIds = new Set(
+						this.cards.filter((c) => !isFinal(c)).map((c) => c.id),
 					);
+					this.textDrafts = pruneDrafts(this.textDrafts, openIds);
+					pruneStoredScroll(openIds);
 				} catch (error) {
 					this.loadFailed = true;
 					this.showToast(
@@ -746,12 +749,14 @@
 				}
 				return true;
 			},
-			async sendChat(text: string) {
+			async sendChat(text: string, replyTo?: number) {
 				const card = this.current;
 				if (!card || this.sendingChat.includes(card.id)) return;
 				this.sendingChat.push(card.id);
 				try {
-					if (await this.sendMessage({ text, action: 'reply' })) {
+					const message: OutgoingMessage = { text, action: 'reply' };
+					if (replyTo !== undefined) message.reply_to = replyTo;
+					if (await this.sendMessage(message)) {
 						this.clearChatDraft(card.id, text);
 					}
 				} finally {

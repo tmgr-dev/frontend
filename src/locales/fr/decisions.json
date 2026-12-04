@@ -152,7 +152,13 @@
 		"agent": "Agent",
 		"placeholder": "Interrogez l'agent sur cette carte… Entrée",
 		"unavailable": "Le chat est indisponible",
-		"answerInSession": "Répondez dans la session de l'agent."
+		"answerInSession": "Répondez dans la session de l'agent.",
+		"reply": "Reply",
+		"replyingTo": "Replying to {who}",
+		"cancelReply": "Cancel reply",
+		"quoteMissing": "Message not available",
+		"jumpToLatest": "Jump to latest message",
+		"newCount": "{n} new"
 	},
 	"checks": {
 		"empty": "Aucune vérification listée."

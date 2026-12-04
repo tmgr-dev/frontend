@@ -152,7 +152,13 @@
 		"agent": "Agente",
 		"placeholder": "Pregunta al agente sobre esta tarjeta… Enter",
 		"unavailable": "El chat no está disponible",
-		"answerInSession": "Responde en la sesión del agente."
+		"answerInSession": "Responde en la sesión del agente.",
+		"reply": "Reply",
+		"replyingTo": "Replying to {who}",
+		"cancelReply": "Cancel reply",
+		"quoteMissing": "Message not available",
+		"jumpToLatest": "Jump to latest message",
+		"newCount": "{n} new"
 	},
 	"checks": {
 		"empty": "No hay verificaciones."

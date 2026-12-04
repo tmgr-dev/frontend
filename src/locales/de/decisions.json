@@ -152,7 +152,13 @@
 		"agent": "Agent",
 		"placeholder": "Frag den Agent zu dieser Karte… Enter",
 		"unavailable": "Chat ist nicht verfügbar",
-		"answerInSession": "Antworte in der Agent-Sitzung."
+		"answerInSession": "Antworte in der Agent-Sitzung.",
+		"reply": "Reply",
+		"replyingTo": "Replying to {who}",
+		"cancelReply": "Cancel reply",
+		"quoteMissing": "Message not available",
+		"jumpToLatest": "Jump to latest message",
+		"newCount": "{n} new"
 	},
 	"checks": {
 		"empty": "Keine Prüfungen aufgelistet."
