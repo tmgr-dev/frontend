@@ -60,6 +60,7 @@ mod skill_library;
 mod skill_scan;
 mod task_windows;
 mod terminal;
+mod terminal_llm;
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 mod toast;
 mod toast_fullscreen;
@@ -269,6 +270,7 @@ pub fn run() {
     .plugin(tauri_plugin_deep_link::init())
     .plugin(tauri_plugin_clipboard_manager::init())
     .manage(runner::remote_shell::RemoteShells::system())
+    .manage(terminal_llm::SuggestGate::default())
     .manage(screens::ScreensState::default())
     .manage(manager::tts::TtsState::default())
     .manage(manager::stt::SttState::default())
@@ -478,6 +480,7 @@ pub fn run() {
       terminal::shell_detach,
       terminal::shell_kill,
       terminal::shell_open_link,
+      terminal_llm::terminal_llm_suggest,
       #[cfg(unix)]
       decisions::decisions_open_count,
       #[cfg(unix)]

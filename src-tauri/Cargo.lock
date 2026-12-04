@@ -5979,6 +5979,7 @@ dependencies = [
  "tmgr-ipc",
  "tmgr-onetime",
  "tmgr-phone",
+ "tmgr-redact",
  "tmgr-service",
  "tmgr-session",
  "tmgr-spawn-auth",
@@ -6054,6 +6055,13 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "subtle",
+]
+
+[[package]]
+name = "tmgr-redact"
+version = "1.0.229"
+dependencies = [
+ "regex",
 ]
 
 [[package]]
