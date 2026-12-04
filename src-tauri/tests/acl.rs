@@ -87,6 +87,9 @@ probes!(
   screen_show,
   screens_layout,
   screens_active,
+  screen_pop_out,
+  screen_dock_back,
+  screens_popped,
   shell_machines,
   shell_caps,
   shell_list,
@@ -596,7 +599,7 @@ fn docked_pages_never_take_a_webview_window_command_argument() {
     assert!(!signature.contains("WebviewWindow"), "{signature}");
     commands += 1;
   }
-  assert_eq!(commands, 3);
+  assert_eq!(commands, 6);
 }
 
 const SHELL: [&str; 12] = [
@@ -712,6 +715,64 @@ fn shell_grants_live_only_in_terminal_scoped_capabilities() {
     if name == "terminal.json" {
       assert_eq!(list("windows"), ["terminal"]);
       assert_eq!(list("webviews"), ["terminal"]);
+    }
+  }
+}
+
+#[test]
+fn pop_out_and_popped_are_allowed_for_the_main_webview_only() {
+  for cmd in ["screen_pop_out", "screens_popped"] {
+    assert!(child_call("main", cmd).is_ok(), "{cmd}");
+    assert!(call("main", cmd).is_ok(), "{cmd} on window main");
+    for label in ["manager", "decisions", "outbox", "terminal", "task-1"] {
+      assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on window {label}");
+    }
+  }
+}
+
+#[test]
+fn dock_back_is_allowed_for_the_standalone_screen_windows_only() {
+  for label in ["manager", "decisions", "outbox", "terminal"] {
+    assert!(call(label, "screen_dock_back").is_ok(), "{label}");
+  }
+  for label in ["main", "task-1", "page-1"] {
+    assert!(call(label, "screen_dock_back").unwrap_err().contains("not allowed on window"), "{label}");
+  }
+  assert!(denied("main", "screen_dock_back"));
+}
+
+#[test]
+fn docked_children_are_denied_pop_out_dock_back_and_popped() {
+  for child in ["manager", "decisions", "outbox", "terminal"] {
+    for cmd in ["screen_pop_out", "screen_dock_back", "screens_popped"] {
+      assert!(denied(child, cmd), "{cmd} on child {child}");
+    }
+  }
+}
+
+#[test]
+fn standalone_screen_windows_are_denied_pop_out() {
+  for label in ["manager", "decisions", "outbox", "terminal"] {
+    for cmd in ["screen_pop_out", "screens_popped"] {
+      assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on {label}");
+    }
+  }
+}
+
+#[test]
+fn dock_back_is_granted_only_by_window_scoped_capabilities() {
+  let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+  for entry in std::fs::read_dir(&dir).unwrap() {
+    let path = entry.unwrap().path();
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    let cap: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let has = |perm: &str| cap["permissions"].as_array().is_some_and(|a| a.iter().any(|p| p == perm));
+    let is_window_file = ["manager", "decisions", "outbox", "terminal"].iter().any(|l| name == format!("{l}-window.json"));
+    assert_eq!(has("allow-screen-dock-back"), is_window_file, "{name}");
+    if has("allow-screen-pop-out") || has("allow-screens-popped") {
+      assert_eq!(name, "runner-main.json");
+      assert_eq!(cap["webviews"], serde_json::json!(["main"]));
+      assert!(cap.get("windows").is_none());
     }
   }
 }

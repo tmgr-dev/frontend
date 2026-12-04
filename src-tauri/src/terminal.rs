@@ -75,12 +75,16 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
 
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
   if matches!(event, WindowEvent::Destroyed) && (window.label() == LABEL || (cfg!(target_os = "macos") && window.label() == "main")) {
-    if let Some(remote) = window.try_state::<RemoteShells>() {
-      remote.window_destroyed(LABEL);
-    }
-    if let Some(runner) = window.try_state::<Runner>() {
-      runner.shell_window_destroyed(LABEL);
-    }
+    release_attachments(window);
+  }
+}
+
+pub fn release_attachments<M: Manager<R>, R: Runtime>(manager: &M) {
+  if let Some(remote) = manager.try_state::<RemoteShells>() {
+    remote.window_destroyed(LABEL);
+  }
+  if let Some(runner) = manager.try_state::<Runner>() {
+    runner.shell_window_destroyed(LABEL);
   }
 }
 
@@ -293,7 +297,7 @@ mod tests {
       if name == "terminal-window.json" {
         assert_eq!(windows, ["terminal"]);
         assert!(cap.get("webviews").is_none());
-        assert!(perms.iter().all(|p| p.starts_with("core:window:")), "{perms:?}");
+        assert!(perms.iter().all(|p| p.starts_with("core:window:") || p == "allow-screen-dock-back"), "{perms:?}");
       } else if name == "terminal.json" {
         assert_eq!(windows, ["terminal"]);
         assert_eq!(cap["webviews"], serde_json::json!(["terminal"]));

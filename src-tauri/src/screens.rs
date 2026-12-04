@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use serde_json::json;
@@ -113,15 +115,117 @@ const DOCKED: [Screen; 2] = [Screen::Manager, Screen::Terminal];
 const DEFAULT_RAIL: f64 = 72.0;
 const DEFAULT_TITLEBAR: f64 = 40.0;
 
+const POPPED_FILE: &str = "popped-screens.json";
+
+#[derive(Debug, Default, PartialEq, Eq, Clone)]
+pub struct PoppedSet(Vec<Screen>);
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl PoppedSet {
+  fn add(&mut self, screen: Screen) -> bool {
+    if self.0.contains(&screen) {
+      return false;
+    }
+    self.0.push(screen);
+    true
+  }
+
+  fn remove(&mut self, screen: Screen) -> bool {
+    let before = self.0.len();
+    self.0.retain(|s| *s != screen);
+    self.0.len() != before
+  }
+
+  fn contains(&self, screen: Screen) -> bool {
+    self.0.contains(&screen)
+  }
+
+  fn names(&self) -> Vec<&'static str> {
+    self.0.iter().map(|s| s.name()).collect()
+  }
+
+  fn to_json(&self) -> String {
+    json!({ "screens": self.names() }).to_string()
+  }
+
+  fn from_json(text: &str) -> Self {
+    let mut set = Self::default();
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return set };
+    for name in value.get("screens").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str()) {
+      if let Some(screen) = Screen::parse(name).filter(|s| DOCKED.contains(s)) {
+        set.add(screen);
+      }
+    }
+    set
+  }
+
+  fn load(path: &Path) -> Self {
+    std::fs::read_to_string(path).map(|text| Self::from_json(&text)).unwrap_or_default()
+  }
+
+  fn save(&self, path: &Path) -> Result<(), String> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, self.to_json()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+  }
+}
+
 pub struct ScreensState {
   insets: Mutex<(f64, f64)>,
   active: Mutex<Option<Screen>>,
+  popped: Mutex<PoppedSet>,
+  docking: Mutex<Vec<Screen>>,
+  exiting: AtomicBool,
 }
 
 impl Default for ScreensState {
   fn default() -> Self {
-    Self { insets: Mutex::new((DEFAULT_RAIL, DEFAULT_TITLEBAR)), active: Mutex::new(None) }
+    Self {
+      insets: Mutex::new((DEFAULT_RAIL, DEFAULT_TITLEBAR)),
+      active: Mutex::new(None),
+      popped: Mutex::new(PoppedSet::default()),
+      docking: Mutex::new(Vec::new()),
+      exiting: AtomicBool::new(false),
+    }
   }
+}
+
+fn popped_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+  app.path().app_data_dir().ok().map(|d| d.join(POPPED_FILE))
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn restore_popped<R: Runtime>(app: &AppHandle<R>) {
+  if !cfg!(target_os = "macos") {
+    return;
+  }
+  let (Some(state), Some(path)) = (app.try_state::<ScreensState>(), popped_path(app)) else { return };
+  *state.popped.lock().unwrap_or_else(|e| e.into_inner()) = PoppedSet::load(&path);
+}
+
+fn popped_set<R: Runtime>(app: &AppHandle<R>) -> PoppedSet {
+  app.try_state::<ScreensState>().map(|s| s.popped.lock().unwrap_or_else(|e| e.into_inner()).clone()).unwrap_or_default()
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn update_popped<R: Runtime>(app: &AppHandle<R>, change: impl FnOnce(&mut PoppedSet) -> bool) {
+  let Some(state) = app.try_state::<ScreensState>() else { return };
+  let snapshot = {
+    let mut set = state.popped.lock().unwrap_or_else(|e| e.into_inner());
+    if !change(&mut set) {
+      return;
+    }
+    set.clone()
+  };
+  if let Some(path) = popped_path(app) {
+    if let Some(dir) = path.parent() {
+      let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = snapshot.save(&path) {
+      log::error!("[screens] popped state not saved: {e}");
+    }
+  }
+  let _ = app.emit_to(EventTarget::webview("main"), "screens://popped", json!({ "screens": snapshot.names() }));
 }
 
 #[cfg(target_os = "macos")]
@@ -208,6 +312,13 @@ fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str
     surface.reveal();
     return;
   }
+  if popped_set(app).contains(screen) {
+    open_standalone(app, screen, card);
+    if matches!(find(app, label), Some(Surface::Standalone(_))) {
+      return;
+    }
+    update_popped(app, |set| set.remove(screen));
+  }
   let Some(main) = main_window(app) else {
     open_standalone(app, screen, card);
     return;
@@ -291,6 +402,119 @@ pub fn screen_show<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, screen: S
   Ok(())
 }
 
+fn dockable(name: &str) -> Result<Screen, String> {
+  let screen = Screen::parse(name).ok_or_else(|| format!("unknown screen: {name}"))?;
+  if DOCKED.contains(&screen) {
+    Ok(screen)
+  } else {
+    Err(format!("{name} cannot be popped out"))
+  }
+}
+
+#[cfg(target_os = "macos")]
+fn pop_out<R: Runtime>(app: &AppHandle<R>, screen: Screen) -> Result<(), String> {
+  let label = screen.docked_label().ok_or_else(|| "not supported".to_owned())?;
+  match find(app, label) {
+    Some(Surface::Docked(child)) => {
+      child.close().map_err(|e| e.to_string())?;
+      if screen == Screen::Terminal {
+        crate::terminal::release_attachments(app);
+      }
+      if active_screen(app) == Some(screen) {
+        set_active(app, None);
+      }
+    }
+    Some(surface @ Surface::Standalone(_)) => {
+      update_popped(app, |set| set.add(screen));
+      surface.reveal();
+      return Ok(());
+    }
+    None => {}
+  }
+  open_standalone(app, screen, None);
+  if !matches!(find(app, label), Some(Surface::Standalone(_))) {
+    return Err(format!("{} window failed to open", screen.name()));
+  }
+  update_popped(app, |set| set.add(screen));
+  Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn pop_out<R: Runtime>(_app: &AppHandle<R>, _screen: Screen) -> Result<(), String> {
+  Err("not supported".to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn dock_back<R: Runtime>(app: &AppHandle<R>, screen: Screen) -> Result<(), String> {
+  let label = screen.docked_label().ok_or_else(|| "not supported".to_owned())?;
+  let Some(window) = app.get_webview_window(label) else { return Err("not a standalone window".to_owned()) };
+  if let Some(state) = app.try_state::<ScreensState>() {
+    let mut docking = state.docking.lock().unwrap_or_else(|e| e.into_inner());
+    if !docking.contains(&screen) {
+      docking.push(screen);
+    }
+  }
+  window.destroy().map_err(|e| {
+    if let Some(state) = app.try_state::<ScreensState>() {
+      state.docking.lock().unwrap_or_else(|e| e.into_inner()).retain(|s| *s != screen);
+    }
+    e.to_string()
+  })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn dock_back<R: Runtime>(_app: &AppHandle<R>, _screen: Screen) -> Result<(), String> {
+  Err("not supported".to_owned())
+}
+
+pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &tauri::WindowEvent) {
+  if !matches!(event, tauri::WindowEvent::Destroyed) || !cfg!(target_os = "macos") {
+    return;
+  }
+  let Some(screen) = Screen::parse(window.label()).filter(|s| DOCKED.contains(s)) else { return };
+  let app = window.app_handle();
+  let Some(state) = app.try_state::<ScreensState>() else { return };
+  if state.exiting.load(Ordering::SeqCst) {
+    return;
+  }
+  update_popped(app, |set| set.remove(screen));
+  let redock = {
+    let mut docking = state.docking.lock().unwrap_or_else(|e| e.into_inner());
+    let before = docking.len();
+    docking.retain(|s| *s != screen);
+    docking.len() != before
+  };
+  if redock {
+    show(app, screen);
+  }
+}
+
+pub fn mark_exiting<R: Runtime>(app: &AppHandle<R>) {
+  if let Some(state) = app.try_state::<ScreensState>() {
+    state.exiting.store(true, Ordering::SeqCst);
+  }
+}
+
+#[tauri::command]
+pub fn screen_pop_out<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, screen: String) -> Result<(), String> {
+  require_label(webview.label(), "main")?;
+  pop_out(&app, dockable(&screen)?)
+}
+
+#[tauri::command]
+pub fn screen_dock_back<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, screen: String) -> Result<(), String> {
+  let screen = dockable(&screen)?;
+  require_label(webview.label(), screen.name())?;
+  require_label(webview.window().label(), screen.name())?;
+  dock_back(&app, screen)
+}
+
+#[tauri::command]
+pub fn screens_popped<R: Runtime>(webview: Webview<R>, app: AppHandle<R>) -> Result<Vec<&'static str>, String> {
+  require_label(webview.label(), "main")?;
+  Ok(popped_set(&app).names())
+}
+
 #[tauri::command]
 pub fn screens_active<R: Runtime>(webview: Webview<R>, app: AppHandle<R>) -> Result<Option<&'static str>, String> {
   require_label(webview.label(), "main")?;
@@ -339,6 +563,70 @@ mod tests {
   fn child_bounds_never_go_negative() {
     assert_eq!(child_bounds(50.0, 20.0, 72.0, 40.0), (72.0, 40.0, 0.0, 0.0));
     assert_eq!(child_bounds(500.0, 500.0, -5.0, -1.0), (0.0, 0.0, 500.0, 500.0));
+  }
+
+  #[test]
+  fn popped_set_dedupes_and_removes() {
+    let mut set = PoppedSet::default();
+    assert!(set.add(Screen::Manager));
+    assert!(!set.add(Screen::Manager));
+    assert!(set.add(Screen::Terminal));
+    assert!(set.contains(Screen::Manager));
+    assert_eq!(set.names(), ["manager", "terminal"]);
+    assert!(set.remove(Screen::Manager));
+    assert!(!set.remove(Screen::Manager));
+    assert!(!set.contains(Screen::Manager));
+    assert_eq!(set.names(), ["terminal"]);
+  }
+
+  #[test]
+  fn popped_set_round_trips_through_json() {
+    let mut set = PoppedSet::default();
+    set.add(Screen::Outbox);
+    set.add(Screen::Terminal);
+    assert_eq!(PoppedSet::from_json(&set.to_json()), set);
+    assert_eq!(PoppedSet::from_json(&PoppedSet::default().to_json()), PoppedSet::default());
+  }
+
+  #[test]
+  fn popped_set_ignores_unknown_and_non_dockable_names() {
+    let set = PoppedSet::from_json(r#"{"screens":["manager","tasks","pages","nope",7,"manager","terminal"]}"#);
+    assert_eq!(set.names(), ["manager", "terminal"]);
+  }
+
+  #[test]
+  fn popped_set_from_corrupt_or_missing_input_is_empty() {
+    for text in ["", "not json", "[]", r#"{"screens":"manager"}"#, r#"{"other":1}"#] {
+      assert_eq!(PoppedSet::from_json(text), PoppedSet::default(), "{text}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(PoppedSet::load(&dir.path().join("missing.json")), PoppedSet::default());
+    std::fs::write(dir.path().join("bad.json"), "{{{").unwrap();
+    assert_eq!(PoppedSet::load(&dir.path().join("bad.json")), PoppedSet::default());
+  }
+
+  #[test]
+  fn popped_set_saves_atomically_and_loads_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(POPPED_FILE);
+    let mut set = PoppedSet::default();
+    set.add(Screen::Decisions);
+    set.save(&path).unwrap();
+    assert_eq!(PoppedSet::load(&path), set);
+    assert!(!path.with_extension("json.tmp").exists());
+    set.remove(Screen::Decisions);
+    set.save(&path).unwrap();
+    assert_eq!(PoppedSet::load(&path), PoppedSet::default());
+  }
+
+  #[test]
+  fn only_docked_screens_can_pop_out() {
+    for name in ["manager", "terminal"] {
+      assert!(dockable(name).is_ok(), "{name}");
+    }
+    for name in ["tasks", "pages", "nope", ""] {
+      assert!(dockable(name).is_err(), "{name}");
+    }
   }
 
   #[test]

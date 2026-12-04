@@ -463,6 +463,9 @@ pub fn run() {
       screens::screen_show,
       screens::screens_layout,
       screens::screens_active,
+      screens::screen_pop_out,
+      screens::screen_dock_back,
+      screens::screens_popped,
       terminal::shell_machines,
       terminal::shell_caps,
       terminal::shell_list,
@@ -647,6 +650,7 @@ pub fn run() {
     .on_window_event(|window, event| {
       runner::commands::on_window_event(window, event);
       terminal::on_window_event(window, event);
+      screens::on_window_event(window, event);
       persona_llm::on_window_event(window.label(), event);
       #[cfg(unix)]
       if window.label() == decisions::LABEL {
@@ -751,6 +755,7 @@ pub fn run() {
       if let Err(error) = outbox::setup(app.handle()) {
         log::error!("[outbox] failed to start: {error}");
       }
+      screens::restore_popped(app.handle());
       manager::setup(app.handle());
       if let Ok(dir) = app.path().app_data_dir() {
         recorder::recover(&dir);
@@ -761,6 +766,9 @@ pub fn run() {
     .build(tauri::generate_context!())
     .expect("error while building tauri application")
     .run(|app, event| {
+      if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+        screens::mark_exiting(app);
+      }
       if let RunEvent::Exit = &event {
         if let Some(remote) = app.try_state::<runner::remote_shell::RemoteShells>() {
           remote.shutdown();

@@ -4,6 +4,7 @@
 	"description": "Standalone manager window chrome. Window-scoped on purpose: a docked child webview lives in window main and must not get these.",
 	"windows": ["manager"],
 	"permissions": [
+		"allow-screen-dock-back",
 		"core:window:allow-minimize",
 		"core:window:allow-toggle-maximize",
 		"core:window:allow-internal-toggle-maximize",
