@@ -1,3 +1,4 @@
+use crate::osc::{self, OscEvent};
 use crate::sanitize::sanitize_text;
 use tmgr_ipc::api::{
     Attr, Color, Line, Modes, MouseEncoding, MouseLevel, MouseMode, Snapshot, Span, BOLD, DIM,
@@ -6,6 +7,7 @@ use tmgr_ipc::api::{
 
 const MAX_CSI_LEN: usize = 16;
 const MAX_STRING: usize = 4096;
+const MAX_OSC_EVENTS: usize = 256;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct FeedResult {
@@ -16,12 +18,15 @@ pub struct FeedResult {
     pub sync_opened: bool,
     pub cursor_hidden: bool,
     pub cursor_hidden_opened: bool,
+    pub osc: Vec<OscEvent>,
 }
 
 #[derive(Default)]
 struct Signals {
     bell: bool,
     notify: bool,
+    nonce: Option<String>,
+    osc: Vec<OscEvent>,
 }
 
 impl vt100::Callbacks for Signals {
@@ -32,6 +37,11 @@ impl vt100::Callbacks for Signals {
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
         if params.first() == Some(&&b"9"[..]) {
             self.notify = true;
+        }
+        if let Some(event) = osc::parse(params, self.nonce.as_deref()) {
+            if self.osc.len() < MAX_OSC_EVENTS {
+                self.osc.push(event);
+            }
         }
     }
 }
@@ -302,6 +312,7 @@ pub struct ScreenModel {
     parser: vt100::Parser<Signals>,
     scanner: Scanner,
     sync_update: bool,
+    osc_status_reply: bool,
 }
 
 fn clamp_dims(rows: u16, cols: u16) -> (u16, u16) {
@@ -325,7 +336,16 @@ impl ScreenModel {
             parser: vt100::Parser::new_with_callbacks(rows, cols, scrollback, Signals::default()),
             scanner: Scanner::default(),
             sync_update: false,
+            osc_status_reply: false,
         }
+    }
+
+    pub fn set_osc_status_reply(&mut self, on: bool) {
+        self.osc_status_reply = on;
+    }
+
+    pub fn set_shell_nonce(&mut self, nonce: Option<String>) {
+        self.parser.callbacks_mut().nonce = nonce;
     }
 
     pub fn sync_update(&self) -> bool {
@@ -459,6 +479,12 @@ impl ScreenModel {
         let signals = self.parser.callbacks_mut();
         result.bell = std::mem::take(&mut signals.bell);
         result.notify = std::mem::take(&mut signals.notify);
+        result.osc = std::mem::take(&mut signals.osc);
+        if self.osc_status_reply {
+            for _ in result.osc.iter().filter(|e| **e == OscEvent::StatusQuery) {
+                result.replies.push(osc::STATUS_REPLY.to_vec());
+            }
+        }
         result.sync_active = self.sync_update;
         result.sync_opened = self.sync_update && sync_opened;
         result.cursor_hidden = self.parser.screen().hide_cursor();
@@ -1481,5 +1507,56 @@ mod tests {
             bytewise.feed(&[b]);
         }
         assert_eq!(whole.snapshot(0), bytewise.snapshot(0));
+    }
+
+    #[test]
+    fn osc_status_events_arrive_with_either_terminator() {
+        use crate::osc::{State, StatusReport};
+        let mut m = model();
+        let fr = m.feed(b"\x1b]7501;state=working:app=npm\x1b\\x\x1b]7501;state=done\x07");
+        assert_eq!(fr.osc.len(), 2);
+        let OscEvent::Status(StatusReport { state, app, .. }) = &fr.osc[0] else {
+            panic!("{:?}", fr.osc)
+        };
+        assert_eq!(*state, Some(State::Working));
+        assert_eq!(app.as_deref(), Some("npm"));
+        assert!(m.feed(b"plain").osc.is_empty());
+    }
+
+    #[test]
+    fn osc_marks_need_the_nonce() {
+        let mut m = model();
+        assert!(m.feed(b"\x1b]133;B;tmgr=7\x1b\\").osc.is_empty());
+        m.set_shell_nonce(Some("7".into()));
+        assert_eq!(
+            m.feed(b"\x1b]133;B;tmgr=7\x07\x1b]133;B;tmgr=8\x07").osc,
+            vec![OscEvent::Mark(crate::osc::Mark::InputStart)]
+        );
+        let fr = m.feed(b"\x1b]133;D;3;tmgr=7\x1b\\");
+        assert_eq!(
+            fr.osc,
+            vec![OscEvent::Mark(crate::osc::Mark::CommandEnd {
+                exit: Some(3)
+            })]
+        );
+    }
+
+    #[test]
+    fn osc_status_query_is_answered_only_when_enabled() {
+        let mut m = model();
+        let fr = m.feed(b"\x1b]7501;?\x1b\\");
+        assert!(fr.replies.is_empty());
+        assert_eq!(fr.osc, vec![OscEvent::StatusQuery]);
+        m.set_osc_status_reply(true);
+        let fr = m.feed(b"\x1b]7501;?\x07");
+        assert_eq!(fr.replies, vec![osc::STATUS_REPLY.to_vec()]);
+    }
+
+    #[test]
+    fn osc_notify_still_works_and_split_feeds_parse() {
+        let mut m = model();
+        assert!(m.feed(b"\x1b]9;hi\x07").notify);
+        assert!(m.feed(b"\x1b]7501;state=id").osc.is_empty());
+        assert_eq!(m.feed(b"le\x07").osc.len(), 1);
     }
 }

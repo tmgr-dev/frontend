@@ -10,6 +10,7 @@ pub mod login;
 pub mod manager;
 pub mod manager_remote;
 pub mod orchestrator;
+pub mod osc;
 pub mod permit;
 pub mod poll;
 pub mod profile;
@@ -18,6 +19,10 @@ pub mod sandbox;
 pub mod sanitize;
 pub mod screen;
 pub mod seedguard;
+#[cfg(unix)]
+pub mod shell_history;
+#[cfg(unix)]
+pub mod shell_integration;
 #[cfg(unix)]
 pub mod spawnauth;
 pub mod t0;
