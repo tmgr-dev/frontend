@@ -430,7 +430,7 @@ fn current_max_height<R: Runtime>(app: &AppHandle<R>) -> f64 {
 }
 
 fn hotkeys<R: Runtime>(app: &AppHandle<R>) -> PopoverHotkeys {
-  let (manager, decisions) =
+  let (manager, decisions, _) =
     app.try_state::<crate::tray::HotkeyStore>().map(|s| s.0.lock().unwrap().clone()).unwrap_or_default();
   PopoverHotkeys { manager, decisions }
 }

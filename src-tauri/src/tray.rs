@@ -16,7 +16,7 @@ const DND_OPTIONS: [(&str, Key); 4] =
   [("off", Key::DndOff), ("1h", Key::Dnd1h), ("3h", Key::Dnd3h), ("tomorrow", Key::DndTomorrow)];
 
 #[derive(Default)]
-pub struct HotkeyStore(pub Mutex<(Option<String>, Option<String>)>);
+pub struct HotkeyStore(pub Mutex<(Option<String>, Option<String>, Option<String>)>);
 
 pub(crate) fn menu_accelerator(raw: Option<&str>) -> Option<String> {
   let raw = raw?.trim();
@@ -316,7 +316,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, state: &TrayState) -> tauri::Resul
         .build(app)?,
     );
   }
-  let (manager_key, decisions_key) = app.try_state::<HotkeyStore>().map(|s| s.0.lock().unwrap().clone()).unwrap_or_default();
+  let (manager_key, decisions_key, terminal_key) = app.try_state::<HotkeyStore>().map(|s| s.0.lock().unwrap().clone()).unwrap_or_default();
   menu = menu.item(&MenuItemBuilder::with_id("open", tr(Key::OpenApp)).build(app)?);
   menu = menu.item(&MenuItemBuilder::with_id(crate::walk::TRAY_ITEM_ID, crate::walk::TRAY_LABEL).build(app)?);
   #[cfg(unix)]
@@ -328,6 +328,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, state: &TrayState) -> tauri::Resul
   let _ = decisions_key;
   menu = menu
     .item(&with_accelerator(app, crate::manager::TRAY_ID, crate::manager::TITLE.to_owned(), manager_key.as_deref())?)
+    .item(&with_accelerator(app, crate::terminal::TRAY_ID, crate::terminal::TITLE.to_owned(), terminal_key.as_deref())?)
     .item(&dnd_menu.build()?)
     .item(&MenuItemBuilder::with_id("shortcuts", tr(Key::Shortcuts)).build(app)?)
     .item(
@@ -466,6 +467,7 @@ pub(crate) fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     #[cfg(unix)]
     crate::decisions::TRAY_ID => crate::decisions::open_window(app),
     crate::manager::TRAY_ID => crate::manager::open_window(app),
+    crate::terminal::TRAY_ID => crate::terminal::open_window(app, None),
     "shortcuts" => {
       show_main(app);
       let _ = app.emit("tray://shortcuts", ());
@@ -584,8 +586,9 @@ pub fn hotkeys_update<R: Runtime>(
   hotkeys: State<'_, HotkeyStore>,
   manager: Option<String>,
   decisions: Option<String>,
+  terminal: Option<String>,
 ) {
-  let next = (menu_accelerator(manager.as_deref()), menu_accelerator(decisions.as_deref()));
+  let next = (menu_accelerator(manager.as_deref()), menu_accelerator(decisions.as_deref()), menu_accelerator(terminal.as_deref()));
   {
     let mut current = hotkeys.0.lock().unwrap();
     if *current == next {
@@ -600,6 +603,7 @@ pub fn hotkeys_update<R: Runtime>(
 pub fn hotkey_open<R: Runtime>(app: AppHandle<R>, target: String) -> Result<(), String> {
   match target.as_str() {
     "manager" => crate::manager::open_window(&app),
+    "terminal" => crate::terminal::open_window(&app, None),
     #[cfg(unix)]
     "outbox" => crate::outbox::open_window(&app),
     #[cfg(unix)]

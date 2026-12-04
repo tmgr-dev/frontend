@@ -10,9 +10,10 @@ mod folder;
 mod live;
 #[cfg(all(test, unix))]
 mod mock;
-mod pump;
+pub(crate) mod pump;
 mod render;
-mod sanitize;
+pub(crate) mod sanitize;
+pub(crate) mod shell;
 mod task_lookup;
 
 use std::collections::HashMap;
@@ -65,7 +66,7 @@ struct WatchHandle {
   sock: Sock,
 }
 
-struct TermHandle {
+pub(crate) struct TermHandle {
   shared: Arc<Shared>,
   writer: Mutex<Sock>,
   sock: Sock,
@@ -76,6 +77,8 @@ struct Inner {
   connector: Connector,
   watchers: Mutex<HashMap<u64, WatchHandle>>,
   terms: Mutex<HashMap<String, Arc<TermHandle>>>,
+  shells: Mutex<HashMap<String, shell::ShellEntry>>,
+  kinds: Mutex<HashMap<String, bool>>,
   next_watch: AtomicU64,
   disable_gen: AtomicU64,
   closes: Mutex<HashMap<String, u64>>,
@@ -145,6 +148,8 @@ impl Runner {
       connector,
       watchers: Mutex::new(HashMap::new()),
       terms: Mutex::new(HashMap::new()),
+      shells: Mutex::new(HashMap::new()),
+      kinds: Mutex::new(HashMap::new()),
       next_watch: AtomicU64::new(1),
       disable_gen: AtomicU64::new(0),
       closes: Mutex::new(HashMap::new()),
@@ -351,7 +356,7 @@ impl Runner {
   pub fn session_exists(&self, sid: &str) -> Result<bool, String> {
     self.gate()?;
     api::check_session_id(sid)?;
-    Ok(find_session(&mut self.connect()?.0, sid).map_err(err)?.is_some())
+    Ok(find_session(&mut self.connect()?.0, sid).map_err(err)?.is_some_and(|v| !api::is_shell_value(&v)))
   }
 
   pub fn watch(&self, sink: impl Fn(WatchEvent) -> bool + Send + Sync + 'static) -> Result<u64, String> {
@@ -365,7 +370,11 @@ impl Runner {
     let stop = Arc::new(AtomicBool::new(false));
     let pending = Arc::new(AtomicBool::new(false));
     let co = Arc::new(Coalescer::default());
-    let sink = Arc::new(sink);
+    let gate = self.clone();
+    let sink = Arc::new(move |ev: WatchEvent| match &ev {
+      WatchEvent::State { session, .. } if gate.is_shell_event(session) => true,
+      _ => sink(ev),
+    });
     {
       let mut watchers = lock(&self.0.watchers);
       if let Err(e) = self.still_current(None, generation) {
@@ -442,17 +451,7 @@ impl Runner {
     let session = session_from_value(&found).ok_or_else(|| "session not found".to_owned())?;
     let state = state_from_value(&found["state"], Detail::Text).unwrap_or(session.state.clone());
 
-    let (mut conn, _) = self.connect()?;
-    conn.call(method::ATTACH_OPEN, json!({"sessions": [sid]})).map_err(err)?;
-    let _ = conn.stream.set_read_timeout(None);
-    conn.stream.set_write_timeout(Some(TERM_WRITE_TIMEOUT)).map_err(|e| e.to_string())?;
-    let (cols, rows) = clamp_size(cols, rows);
-    write_json(&mut conn.stream, &ClientMsg::Resize(Resize { session: sid.to_owned(), cols, rows })).map_err(|e| e.to_string())?;
-    let handle = Arc::new(TermHandle {
-      shared: Arc::new(Shared::new_with_viewport(sink, cols, rows)),
-      writer: Mutex::new(conn.stream.try_clone().map_err(|e| e.to_string())?),
-      sock: conn.stream.try_clone().map_err(|e| e.to_string())?,
-    });
+    let (handle, mut reader) = self.open_attach(sid, cols, rows, sink)?;
     let old = {
       let mut terms = lock(&self.0.terms);
       if let Err(e) = self.still_current(Some(sid), generation) {
@@ -466,7 +465,6 @@ impl Runner {
       Self::close_term(&old);
     }
 
-    let mut reader = conn.stream;
     let (me, h, sid_owned) = (self.clone(), handle.clone(), sid.to_owned());
     let spawned = std::thread::Builder::new().name("runner-term".into()).spawn(move || {
       run_attach(&mut reader, &sid_owned, &h.shared);
@@ -480,6 +478,27 @@ impl Runner {
       return Err("could not start terminal".to_owned());
     }
     Ok(TermInfo { session: session.id, name: session.name, task: session.task, state })
+  }
+
+  fn open_attach(
+    &self,
+    sid: &str,
+    cols: u32,
+    rows: u32,
+    sink: impl Fn(TermFrame) -> bool + Send + Sync + 'static,
+  ) -> Result<(Arc<TermHandle>, Sock), String> {
+    let (mut conn, _) = self.connect()?;
+    conn.call(method::ATTACH_OPEN, json!({"sessions": [sid]})).map_err(err)?;
+    let _ = conn.stream.set_read_timeout(None);
+    conn.stream.set_write_timeout(Some(TERM_WRITE_TIMEOUT)).map_err(|e| e.to_string())?;
+    let (cols, rows) = clamp_size(cols, rows);
+    write_json(&mut conn.stream, &ClientMsg::Resize(Resize { session: sid.to_owned(), cols, rows })).map_err(|e| e.to_string())?;
+    let handle = Arc::new(TermHandle {
+      shared: Arc::new(Shared::new_with_viewport(sink, cols, rows)),
+      writer: Mutex::new(conn.stream.try_clone().map_err(|e| e.to_string())?),
+      sock: conn.stream.try_clone().map_err(|e| e.to_string())?,
+    });
+    Ok((handle, conn.stream))
   }
 
   fn close_term(t: &TermHandle) {
@@ -505,6 +524,10 @@ impl Runner {
       return Err("input too large".to_owned());
     }
     let t = self.term(sid)?;
+    Self::write_input(&t, sid, data)
+  }
+
+  fn write_input(t: &TermHandle, sid: &str, data: &str) -> Result<(), String> {
     let mut w = lock(&t.writer);
     write_frame(&mut *w, &input_frame(sid, data.as_bytes())).map_err(|e| e.to_string())?;
     w.flush().map_err(|e| e.to_string())
@@ -564,6 +587,10 @@ impl Runner {
     for (_, t) in terms {
       t.shared.emit(TermFrame::Closed { reason: "disabled".to_owned() });
       Self::close_term(&t);
+    }
+    for e in self.drain_shells() {
+      e.term.shared.emit(TermFrame::Closed { reason: "disabled".to_owned() });
+      Self::close_term(&e.term);
     }
   }
 }

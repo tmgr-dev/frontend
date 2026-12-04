@@ -1,6 +1,6 @@
 use serde::Serialize;
 use serde_json::Value;
-use tmgr_ipc::api::{caps, method, limits, AuthorKind, AutopilotCommand, AutopilotControlParams, AutopilotControlled, AutopilotStatus, ClientMsg, CwdPin, LoginCheck, LoginCheckParams, Request, RunCreateReq, SessionInfo, State, TeamLink, TeamRole};
+use tmgr_ipc::api::{caps, method, limits, AuthorKind, AutopilotCommand, AutopilotControlParams, AutopilotControlled, AutopilotStatus, ClientMsg, CwdPin, LoginCheck, LoginCheckParams, Request, RunCreateReq, SessionInfo, SessionKind, State, TeamLink, TeamRole};
 
 pub use tmgr_ipc::api::StateKind;
 
@@ -109,7 +109,7 @@ pub fn valid_profile(p: &str) -> bool {
 }
 
 pub fn session_from_info(w: SessionInfo) -> Option<RunnerSession> {
-  if !valid_session_id(&w.id) {
+  if !valid_session_id(&w.id) || w.kind == Some(SessionKind::Shell) {
     return None;
   }
   Some(RunnerSession {
@@ -141,6 +141,16 @@ pub fn list_sessions(conn: &mut Conn) -> Result<Vec<RunnerSession>, ConnError> {
 pub fn find_session(conn: &mut Conn, id: &str) -> Result<Option<Value>, ConnError> {
   let v = conn.call(method::SESSIONS_LIST, Value::Null)?;
   Ok(v.as_array().and_then(|a| a.iter().find(|s| s["id"] == id).cloned()))
+}
+
+pub fn is_shell_value(v: &Value) -> bool {
+  v["kind"] == "shell"
+}
+
+pub fn list_infos(conn: &mut Conn) -> Result<Vec<SessionInfo>, ConnError> {
+  let v = conn.call(method::SESSIONS_LIST, Value::Null)?;
+  let arr = v.as_array().ok_or_else(|| ConnError::Failed("unexpected reply from runner".to_owned()))?;
+  Ok(arr.iter().filter_map(|s| serde_json::from_value(s.clone()).ok()).collect())
 }
 
 pub struct StartRun {
@@ -317,7 +327,8 @@ pub fn kill_session_with_reason(conn: &mut Conn, id: &str, reason: &str) -> Resu
 
 pub fn session_infos(conn: &mut Conn) -> Result<Vec<SessionInfo>, ConnError> {
   let v = conn.call(method::SESSIONS_LIST, Value::Null)?;
-  serde_json::from_value(v).map_err(|_| ConnError::Failed("unexpected reply from runner".to_owned()))
+  let all: Vec<SessionInfo> = serde_json::from_value(v).map_err(|_| ConnError::Failed("unexpected reply from runner".to_owned()))?;
+  Ok(all.into_iter().filter(|s| s.kind != Some(SessionKind::Shell)).collect())
 }
 
 pub fn login_problem(conn: &mut Conn, profile: &str) -> Result<Option<String>, ConnError> {
@@ -330,6 +341,11 @@ pub fn login_problem(conn: &mut Conn, profile: &str) -> Result<Option<String>, C
 
 pub fn kill_session(conn: &mut Conn, id: &str) -> Result<(), ConnError> {
   conn.call(method::SESSIONS_KILL, serde_json::json!({"id": id, "signal": "term"})).map(drop)
+}
+
+pub fn kill_shell(conn: &mut Conn, id: &str, force: bool) -> Result<(), ConnError> {
+  let signal = if force { "kill" } else { "hup" };
+  conn.call(method::SESSIONS_KILL, serde_json::json!({"id": id, "signal": signal})).map(drop)
 }
 
 pub fn autopilot_status(conn: &mut Conn) -> Result<AutopilotStatus, ConnError> {

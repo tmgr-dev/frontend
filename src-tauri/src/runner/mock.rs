@@ -19,11 +19,13 @@ pub struct Mock {
   pub login_problem: Option<String>,
   pub reject_activity: bool,
   pub switch_reply: Option<Value>,
+  pub pushes: Vec<Value>,
+  pub shell_limit: bool,
 }
 
 impl Mock {
   pub fn new(secret: &str) -> Mock {
-    Mock { secret: secret.into(), bad_server_proof: false, reject_proto: false, welcome_proto: 1, caps: None, busy: false, folder_id: None, sessions: Vec::new(), login_problem: None, reject_activity: false, switch_reply: None }
+    Mock { secret: secret.into(), bad_server_proof: false, reject_proto: false, welcome_proto: 1, caps: None, busy: false, folder_id: None, sessions: Vec::new(), login_problem: None, reject_activity: false, switch_reply: None, pushes: Vec::new(), shell_limit: false }
   }
 
   fn standard(&self) -> bool {
@@ -149,6 +151,16 @@ fn handle(mock: &Mock, method: &str, params: &Value) -> Result<Value, ErrorBody>
     },
     "chat.subscribe" if mock.reject_activity && params["activity"] == true => Err(err(ErrorCode::InvalidParams, "unknown param")),
     "chat.subscribe" => Ok(Value::Null),
+    "shell.create" if mock.shell_limit => Err(err(ErrorCode::Limit, "too many shells")),
+    "shell.create" => {
+      let mut sess = session("s_newsessio2", json!({"kind": "working", "since_ms": 1, "detail": null, "exit_code": null}));
+      sess["kind"] = json!("shell");
+      sess["profile"] = Value::Null;
+      sess["cwd"] = params["cwd"].clone();
+      sess["name"] = json!(params["name"].as_str().unwrap_or("shell"));
+      sess["task"] = Value::Null;
+      Ok(sess)
+    }
     "attach.open" | "attach.set" => Ok(Value::Null),
     other => Err(err(ErrorCode::UnknownMethod, other)),
   }
@@ -173,6 +185,9 @@ pub fn spawn(mut s: UnixStream, mock: Mock) -> JoinHandle<Log> {
             Err(e) => (None, Some(e)),
           };
           if write_json(&mut s, &ServerMsg::Response(Response { id, ok, err })).is_err() {
+            break;
+          }
+          if v["method"] == "attach.open" && mock.pushes.iter().any(|p| write_json(&mut s, p).is_err()) {
             break;
           }
         }

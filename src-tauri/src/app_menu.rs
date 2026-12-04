@@ -5,6 +5,7 @@ use crate::native_i18n::{tr, Key};
 use crate::tray;
 
 pub const CHECK_FOR_UPDATES_ID: &str = "check_for_updates";
+pub const TERMINAL_ID: &str = "open_terminal";
 pub const NAV_BACK_ID: &str = "nav_back";
 pub const NAV_FORWARD_ID: &str = "nav_forward";
 
@@ -37,6 +38,17 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     view_menu.insert(&forward, 0)?;
     view_menu.insert(&back, 0)?;
   }
+  let window_menu = menu.items()?.into_iter().find_map(|item| {
+    item
+      .as_submenu()
+      .filter(|submenu| submenu.text().ok().as_deref() == Some("Window"))
+      .cloned()
+  });
+  if let Some(window_menu) = window_menu {
+    let terminal = MenuItemBuilder::with_id(TERMINAL_ID, crate::terminal::TITLE).build(app)?;
+    window_menu.append(&PredefinedMenuItem::separator(app)?)?;
+    window_menu.append(&terminal)?;
+  }
   Ok(menu)
 }
 
@@ -52,6 +64,9 @@ pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
   if id == CHECK_FOR_UPDATES_ID {
     tray::show_main(app);
     let _ = app.emit("menu://check-for-updates", ());
+  }
+  if id == TERMINAL_ID {
+    crate::terminal::open_window(app, None);
   }
   if let Some(event) = nav_event_name(id) {
     let focused = app

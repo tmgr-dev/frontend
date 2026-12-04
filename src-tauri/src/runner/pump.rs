@@ -10,6 +10,7 @@ use super::api::{state_from_ipc, Detail, RunnerSession, RunnerState, TaskRef};
 use super::conn::{read_frame, Frame};
 use super::render::{cap_line, cap_snapshot, empty_line, render_diff, render_full_window, ScreenPush, MAX_COLS, MAX_ROWS};
 use super::sanitize;
+use super::shell::{program_views, ProgramView, ShellView};
 
 pub const MAX_UNACKED: u64 = 4;
 const MAX_WATCH_SESSIONS: usize = 1024;
@@ -21,6 +22,8 @@ pub enum TermFrame {
   State { state: RunnerState },
   Scroll { offset: usize, max: usize },
   Closed { reason: String },
+  Program { records: Vec<ProgramView> },
+  Shell { state: ShellView },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -336,8 +339,18 @@ pub fn run_attach<R: Read>(reader: &mut R, sid: &str, shared: &Shared) {
           }
         }
       }
+      ServerMsg::ProgramStatus(p) => {
+        if p.session == sid {
+          shared.emit(TermFrame::Program { records: program_views(&p.records) });
+        }
+      }
+      ServerMsg::ShellState(p) => {
+        if p.session == sid {
+          shared.emit(TermFrame::Shell { state: ShellView::from(&p.state) });
+        }
+      }
       ServerMsg::Closed { reason } => break closed_reason(&reason),
-      ServerMsg::Response(_) | ServerMsg::Chat(_) | ServerMsg::ChatActivity(_) | ServerMsg::ProgramStatus(_) | ServerMsg::ShellState(_) | ServerMsg::Unknown => {}
+      ServerMsg::Response(_) | ServerMsg::Chat(_) | ServerMsg::ChatActivity(_) | ServerMsg::Unknown => {}
     }
   };
   if !shared.stopped.swap(true, Ordering::SeqCst) {

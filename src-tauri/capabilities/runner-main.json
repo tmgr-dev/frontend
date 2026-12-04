@@ -21,6 +21,7 @@
 		"allow-runner-autopilot-control",
 		"allow-runner-open-terminal",
 		"allow-runner-watch",
-		"allow-runner-unwatch"
+		"allow-runner-unwatch",
+		"allow-terminal-show"
 	]
 }

@@ -1,0 +1,606 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::Serialize;
+use tmgr_ipc::api::{caps, limits, method, BlockKind, ClientMsg, ProgramRecord, ProgramState, Resize, Scroll, SessionInfo, SessionKind, ShellCommand, ShellCreateParams, ShellState};
+
+use super::api::{self, state_from_ipc, Detail, RunnerState};
+use super::conn::{valid_session_id, ConnError, MAX_INPUT};
+use super::pump::{run_attach, TermFrame};
+use super::sanitize;
+use super::{clamp_size, err, lock, Runner, TermHandle};
+
+const NAME_MAX: usize = 120;
+const TITLE_MAX: usize = 200;
+const TEXT_MAX: usize = 4096;
+const MAX_RECORDS: usize = 32;
+pub const UPDATE_SHELL: &str = "Update the tmgr runner to open terminals";
+pub const NOT_RUNNING: &str = "The tmgr runner is not running";
+pub const TURNED_OFF: &str = "Agent runner is turned off";
+pub const TERMINAL_CLOSED: &str = "terminal closed";
+
+fn clean(s: &Option<String>, max: usize) -> Option<String> {
+  s.as_deref().map(|s| sanitize::text(s, max)).filter(|s| !s.is_empty())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgramView {
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub id: Option<String>,
+  pub state: ProgramState,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub kind: Option<BlockKind>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub progress: Option<u8>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub app: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub title: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub msg: Option<String>,
+  pub updated_ms: u64,
+}
+
+impl From<&ProgramRecord> for ProgramView {
+  fn from(r: &ProgramRecord) -> Self {
+    ProgramView {
+      id: clean(&r.id, TITLE_MAX),
+      state: r.state,
+      kind: r.kind,
+      progress: r.progress.map(|p| p.min(100)),
+      app: clean(&r.app, TITLE_MAX),
+      title: clean(&r.title, TITLE_MAX),
+      msg: clean(&r.msg, TITLE_MAX),
+      updated_ms: r.updated_ms,
+    }
+  }
+}
+
+pub fn program_views(records: &[ProgramRecord]) -> Vec<ProgramView> {
+  records.iter().take(MAX_RECORDS).map(ProgramView::from).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandView {
+  pub command: String,
+  pub cwd: String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub exit: Option<i32>,
+  pub started_ms: u64,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub duration_ms: Option<u64>,
+}
+
+impl From<&ShellCommand> for CommandView {
+  fn from(c: &ShellCommand) -> Self {
+    CommandView { command: sanitize::text(&c.command, TEXT_MAX), cwd: sanitize::text(&c.cwd, TEXT_MAX), exit: c.exit, started_ms: c.started_ms, duration_ms: c.duration_ms }
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellView {
+  pub integration: bool,
+  pub at_prompt: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub cwd: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub input_line: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub running: Option<CommandView>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub last: Option<CommandView>,
+}
+
+impl From<&ShellState> for ShellView {
+  fn from(s: &ShellState) -> Self {
+    ShellView {
+      integration: s.integration,
+      at_prompt: s.at_prompt,
+      cwd: clean(&s.cwd, TEXT_MAX),
+      input_line: clean(&s.input_line, TEXT_MAX),
+      running: s.running.as_ref().map(CommandView::from),
+      last: s.last.as_ref().map(CommandView::from),
+    }
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellSession {
+  pub id: String,
+  pub name: String,
+  pub cwd: String,
+  pub state: RunnerState,
+  pub created_ms: u64,
+  pub program: Vec<ProgramView>,
+  pub shell: Option<ShellView>,
+}
+
+impl ShellSession {
+  pub fn from_info(w: SessionInfo) -> Option<ShellSession> {
+    if w.kind != Some(SessionKind::Shell) || !valid_session_id(&w.id) {
+      return None;
+    }
+    Some(ShellSession {
+      name: sanitize::text(&w.name, NAME_MAX),
+      cwd: sanitize::text(&w.cwd, TEXT_MAX),
+      state: state_from_ipc(&w.state, Detail::ExitOnly),
+      created_ms: w.created_ms,
+      program: program_views(w.program_status.as_deref().unwrap_or_default()),
+      shell: w.shell.as_ref().map(ShellView::from),
+      id: w.id,
+    })
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellCaps {
+  pub shell: bool,
+  pub program_status: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub remote_allowed: Option<bool>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShellAttach {
+  pub handle: String,
+  pub session: ShellSession,
+}
+
+pub struct ShellEntry {
+  pub sid: String,
+  pub label: String,
+  pub term: Arc<TermHandle>,
+}
+
+fn expand_home(raw: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+  let rest = if raw == "~" { Some("") } else { raw.strip_prefix("~/") };
+  match rest {
+    Some(rest) => Ok(home.ok_or_else(|| "The home folder is unknown".to_owned())?.join(rest)),
+    None => Ok(PathBuf::from(raw)),
+  }
+}
+
+pub fn create_params(cwd: &str, command: Option<&str>, name: Option<&str>, (cols, rows): (u32, u32), home: Option<&Path>) -> Result<ShellCreateParams, String> {
+  let cwd = expand_home(cwd.trim(), home)?;
+  if !cwd.is_absolute() {
+    return Err("The folder must be an absolute path".to_owned());
+  }
+  if !cwd.is_dir() {
+    return Err("The folder does not exist".to_owned());
+  }
+  let command = command.filter(|c| !c.is_empty());
+  if command.is_some_and(|c| c.len() > limits::MAX_SHELL_COMMAND) {
+    return Err(format!("The command is too long (limit {} bytes)", limits::MAX_SHELL_COMMAND));
+  }
+  let (cols, rows) = clamp_size(cols, rows);
+  let name = name.map(|n| sanitize::text(n, NAME_MAX)).filter(|n| !n.is_empty());
+  Ok(ShellCreateParams { cwd, command: command.map(str::to_owned), name, cols, rows, origin: None })
+}
+
+fn create_error(e: ConnError) -> String {
+  let m = e.message();
+  if m.starts_with("limit:") {
+    format!("Too many terminals are open (limit {})", limits::MAX_SHELLS)
+  } else {
+    m.to_owned()
+  }
+}
+
+fn new_handle() -> Result<String, String> {
+  let mut b = [0u8; 16];
+  getrandom::fill(&mut b).map_err(|e| e.to_string())?;
+  Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+fn view_key(label: &str) -> String {
+  format!("shellview-{label}")
+}
+
+impl Runner {
+  pub(super) fn note_kinds(&self, infos: &[SessionInfo]) {
+    *lock(&self.0.kinds) = infos.iter().map(|s| (s.id.clone(), s.kind == Some(SessionKind::Shell))).collect();
+  }
+
+  pub(super) fn is_shell_event(&self, sid: &str) -> bool {
+    let known = lock(&self.0.kinds).get(sid).copied();
+    if let Some(shell) = known {
+      return shell;
+    }
+    if let Some(infos) = self.connect().ok().and_then(|(mut c, _)| api::list_infos(&mut c).ok()) {
+      self.note_kinds(&infos);
+    }
+    *lock(&self.0.kinds).entry(sid.to_owned()).or_insert(true)
+  }
+
+  pub fn shell_caps(&self) -> ShellCaps {
+    let caps_of = |shell, program_status, reason: Option<&str>| ShellCaps { shell, program_status, remote_allowed: None, reason: reason.map(str::to_owned) };
+    if !self.enabled() {
+      return caps_of(false, false, Some(TURNED_OFF));
+    }
+    match (self.0.connector)() {
+      Ok((_, w)) if w.has(caps::SHELL_V1) => caps_of(true, w.has(caps::PROGRAM_STATUS_V1), None),
+      Ok((_, w)) => caps_of(false, w.has(caps::PROGRAM_STATUS_V1), Some(UPDATE_SHELL)),
+      Err(ConnError::Absent(_)) => caps_of(false, false, Some(NOT_RUNNING)),
+      Err(e) => caps_of(false, false, Some(&sanitize::text(e.message(), TITLE_MAX))),
+    }
+  }
+
+  pub fn shell_list(&self) -> Result<Vec<ShellSession>, String> {
+    self.gate()?;
+    let infos = api::list_infos(&mut self.connect()?.0).map_err(err)?;
+    self.note_kinds(&infos);
+    let mut out: Vec<ShellSession> = infos.into_iter().filter_map(ShellSession::from_info).collect();
+    out.sort_by_key(|s| s.created_ms);
+    Ok(out)
+  }
+
+  pub fn shell_create(&self, params: &ShellCreateParams) -> Result<ShellSession, String> {
+    self.gate()?;
+    let (mut conn, welcome) = self.connect()?;
+    if !welcome.has(caps::SHELL_V1) {
+      return Err(UPDATE_SHELL.to_owned());
+    }
+    let value = serde_json::to_value(params).map_err(|e| e.to_string())?;
+    let reply = conn.call(method::SHELL_CREATE, value).map_err(create_error)?;
+    let info: SessionInfo = serde_json::from_value(reply).map_err(|_| "unexpected reply from runner".to_owned())?;
+    let session = ShellSession::from_info(info).ok_or_else(|| "unexpected reply from runner".to_owned())?;
+    lock(&self.0.kinds).insert(session.id.clone(), true);
+    Ok(session)
+  }
+
+  pub fn shell_attach(
+    &self,
+    label: &str,
+    sid: &str,
+    cols: u32,
+    rows: u32,
+    sink: impl Fn(TermFrame) -> bool + Send + Sync + 'static,
+  ) -> Result<ShellAttach, String> {
+    self.gate()?;
+    api::check_session_id(sid)?;
+    let key = view_key(label);
+    let generation = self.generation(Some(&key));
+    let infos = api::list_infos(&mut self.connect()?.0).map_err(err)?;
+    self.note_kinds(&infos);
+    let info = infos.into_iter().find(|s| s.id == sid).ok_or_else(|| "session not found".to_owned())?;
+    let session = ShellSession::from_info(info).ok_or_else(|| "not a terminal session".to_owned())?;
+
+    let (term, mut reader) = self.open_attach(sid, cols, rows, sink)?;
+    let handle = new_handle()?;
+    {
+      let mut shells = lock(&self.0.shells);
+      if let Err(e) = self.still_current(Some(&key), generation) {
+        drop(shells);
+        Self::close_term(&term);
+        return Err(e);
+      }
+      shells.insert(handle.clone(), ShellEntry { sid: sid.to_owned(), label: label.to_owned(), term: term.clone() });
+    }
+    let (me, h, id, sid_owned) = (self.clone(), term.clone(), handle.clone(), sid.to_owned());
+    let spawned = std::thread::Builder::new().name("runner-shell".into()).spawn(move || {
+      run_attach(&mut reader, &sid_owned, &h.shared);
+      let mut shells = lock(&me.0.shells);
+      if shells.get(&id).is_some_and(|e| Arc::ptr_eq(&e.term, &h)) {
+        shells.remove(&id);
+      }
+    });
+    if spawned.is_err() {
+      self.shell_detach(label, &handle);
+      return Err("could not start terminal".to_owned());
+    }
+    Ok(ShellAttach { handle, session })
+  }
+
+  fn shell_term(&self, label: &str, handle: &str) -> Result<(String, Arc<TermHandle>), String> {
+    self.gate()?;
+    lock(&self.0.shells)
+      .get(handle)
+      .filter(|e| e.label == label)
+      .map(|e| (e.sid.clone(), e.term.clone()))
+      .ok_or_else(|| TERMINAL_CLOSED.to_owned())
+  }
+
+  pub fn shell_input(&self, label: &str, handle: &str, data: &str) -> Result<(), String> {
+    if data.len() > MAX_INPUT {
+      return Err("input too large".to_owned());
+    }
+    let (sid, t) = self.shell_term(label, handle)?;
+    Self::write_input(&t, &sid, data)
+  }
+
+  pub fn shell_resize(&self, label: &str, handle: &str, cols: u32, rows: u32) -> Result<(), String> {
+    let (sid, t) = self.shell_term(label, handle)?;
+    let (cols, rows) = clamp_size(cols, rows);
+    t.shared.set_viewport(cols, rows);
+    Self::send(&t, &ClientMsg::Resize(Resize { session: sid, cols, rows }))
+  }
+
+  pub fn shell_scroll(&self, label: &str, handle: &str, offset: u32) -> Result<(), String> {
+    let (sid, t) = self.shell_term(label, handle)?;
+    Self::send(&t, &ClientMsg::Scroll(Scroll { session: sid, offset }))
+  }
+
+  pub fn shell_ack(&self, label: &str, handle: &str, seq: u64) -> Result<(), String> {
+    self.shell_term(label, handle)?.1.shared.ack(seq);
+    Ok(())
+  }
+
+  pub fn shell_detach(&self, label: &str, handle: &str) {
+    let mut shells = lock(&self.0.shells);
+    if shells.get(handle).is_some_and(|e| e.label == label) {
+      if let Some(e) = shells.remove(handle) {
+        drop(shells);
+        Self::close_term(&e.term);
+      }
+    }
+  }
+
+  pub fn shell_window_destroyed(&self, label: &str) {
+    *lock(&self.0.closes).entry(view_key(label)).or_insert(0) += 1;
+    let mut shells = lock(&self.0.shells);
+    let owned: Vec<String> = shells.iter().filter(|(_, e)| e.label == label).map(|(h, _)| h.clone()).collect();
+    let entries: Vec<ShellEntry> = owned.iter().filter_map(|h| shells.remove(h)).collect();
+    drop(shells);
+    for e in entries {
+      Self::close_term(&e.term);
+    }
+  }
+
+  pub fn shell_kill(&self, sid: &str, force: bool) -> Result<(), String> {
+    self.gate()?;
+    api::check_session_id(sid)?;
+    let mut conn = self.connect()?.0;
+    let infos = api::list_infos(&mut conn).map_err(err)?;
+    let info = infos.iter().find(|s| s.id == sid).ok_or_else(|| "session not found".to_owned())?;
+    if info.kind != Some(SessionKind::Shell) {
+      return Err("not a terminal session".to_owned());
+    }
+    api::kill_shell(&mut conn, sid, force).map_err(err)
+  }
+
+  pub(super) fn drain_shells(&self) -> Vec<ShellEntry> {
+    lock(&self.0.shells).drain().map(|(_, e)| e).collect()
+  }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+  use super::*;
+  use crate::runner::conn::{Conn, Frame};
+  use crate::runner::mock::{self, session, Mock};
+  use crate::runner::pump::WatchEvent;
+  use crate::runner::Connector;
+  use serde_json::{json, Value};
+  use std::os::unix::net::UnixStream;
+  use std::time::{Duration, Instant};
+
+  const NORMAL: &str = "s_abcdefghij";
+  const SHELL: &str = "s_bcdfghjkmn";
+  const OTHER: &str = "s_pqrstvwxyz";
+  const LABEL: &str = "terminal";
+
+  type Servers = Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<mock::Log>>>>;
+
+  fn shell_session(id: &str, created: u64) -> Value {
+    let mut s = session(id, json!({"kind": "working", "since_ms": 1, "detail": null}));
+    s["kind"] = json!("shell");
+    s["created_ms"] = json!(created);
+    s["task"] = Value::Null;
+    s
+  }
+
+  fn shell_runner(tune: impl Fn(&mut Mock) + Send + Sync + 'static) -> (Runner, Servers, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let servers: Servers = Arc::default();
+    let s = servers.clone();
+    let connector: Connector = Arc::new(move || {
+      let (a, b) = UnixStream::pair().unwrap();
+      a.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+      let mut m = Mock::new("secret");
+      let mut future = session("s_cdfghjkmnp", json!({"kind": "working", "since_ms": 1, "detail": null}));
+      future["kind"] = json!("future");
+      m.sessions = vec![session(NORMAL, json!({"kind": "working", "since_ms": 1, "detail": null})), shell_session(OTHER, 30), shell_session(SHELL, 20), future];
+      tune(&mut m);
+      s.lock().unwrap().push(mock::spawn(b, m));
+      Conn::handshake(a, "secret", "desktop")
+    });
+    let runner = Runner::new(dir.path().join("runner.json"), connector);
+    runner.set_enabled(true).unwrap();
+    (runner, servers, dir)
+  }
+
+  fn requests(servers: &Servers) -> Vec<Value> {
+    let handles: Vec<_> = servers.lock().unwrap().drain(..).collect();
+    handles.into_iter().flat_map(|h| h.join().unwrap().requests).collect()
+  }
+
+  fn wait_for(mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while !done() {
+      assert!(Instant::now() < end, "timed out");
+      std::thread::sleep(Duration::from_millis(20));
+    }
+  }
+
+  #[test]
+  fn sessions_exclude_shells_but_keep_unknown_and_missing_kinds() {
+    let (r, _s, _d) = shell_runner(|_| {});
+    let ids: Vec<String> = r.sessions().unwrap().into_iter().map(|s| s.id).collect();
+    assert_eq!(ids, [NORMAL, "s_cdfghjkmnp"]);
+    let infos: Vec<String> = r.session_infos().unwrap().into_iter().map(|s| s.id).collect();
+    assert_eq!(infos, [NORMAL, "s_cdfghjkmnp"]);
+  }
+
+  #[test]
+  fn the_watch_stream_drops_shell_events() {
+    let event = |sid: &str| json!({"type": "event", "session": sid, "state": {"kind": "working", "since_ms": 2, "detail": null, "exit_code": null}});
+    let (r, _s, _d) = shell_runner(move |m| m.pushes = vec![event(SHELL), event(OTHER), event(NORMAL)]);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    r.watch(move |ev| {
+      if let WatchEvent::State { session, .. } = ev {
+        sink.lock().unwrap().push(session);
+      }
+      true
+    })
+    .unwrap();
+    wait_for(|| seen.lock().unwrap().iter().any(|s| s == NORMAL));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(*seen.lock().unwrap(), [NORMAL]);
+  }
+
+  #[test]
+  fn main_facing_paths_reject_a_shell_session() {
+    let (r, _s, _d) = shell_runner(|_| {});
+    assert!(!r.sessions().unwrap().iter().any(|s| s.id == SHELL));
+    assert!(!r.session_exists(SHELL).unwrap());
+    assert!(r.session_exists(NORMAL).unwrap());
+    assert_eq!(r.term_attach(SHELL, 80, 24, |_| true).unwrap_err(), "session not found");
+    assert!(!r.session_infos().unwrap().iter().any(|s| s.id == SHELL));
+    assert_eq!(r.shell_attach(LABEL, NORMAL, 80, 24, |_| true).unwrap_err(), "not a terminal session");
+    assert_eq!(r.shell_kill(NORMAL, false).unwrap_err(), "not a terminal session");
+  }
+
+  #[test]
+  fn shell_list_is_shells_only_oldest_first() {
+    let (r, _s, _d) = shell_runner(|_| {});
+    let ids: Vec<String> = r.shell_list().unwrap().into_iter().map(|s| s.id).collect();
+    assert_eq!(ids, [SHELL, OTHER]);
+  }
+
+  #[test]
+  fn attach_hands_out_distinct_opaque_handles() {
+    let (r, _s, _d) = shell_runner(|_| {});
+    let a = r.shell_attach(LABEL, SHELL, 80, 24, |_| true).unwrap();
+    let b = r.shell_attach(LABEL, SHELL, 80, 24, |_| true).unwrap();
+    for h in [&a.handle, &b.handle] {
+      assert_eq!(h.len(), 32);
+      assert!(h.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+      assert_ne!(h, SHELL);
+    }
+    assert_ne!(a.handle, b.handle);
+    assert_eq!(a.session.id, SHELL);
+    r.shell_input(LABEL, &a.handle, "ls\r").unwrap();
+    assert_eq!(r.shell_input(LABEL, "0".repeat(32).as_str(), "x").unwrap_err(), "terminal closed");
+    assert_eq!(r.shell_input("main", &a.handle, "x").unwrap_err(), "terminal closed");
+    r.shell_detach("main", &a.handle);
+    r.shell_input(LABEL, &a.handle, "x").unwrap();
+    r.shell_detach(LABEL, &a.handle);
+    assert_eq!(r.shell_input(LABEL, &a.handle, "x").unwrap_err(), "terminal closed");
+    r.shell_input(LABEL, &b.handle, "x").unwrap();
+  }
+
+  #[test]
+  fn program_and_shell_pushes_for_the_attached_session_become_frames() {
+    let program = |sid: &str| json!({"type": "program_status", "session": sid, "records": [{"state": "blocked", "kind": "auth", "title": "Log\u{1b}in", "updated_ms": 5}]});
+    let state = |sid: &str| json!({"type": "shell_state", "session": sid, "integration": true, "at_prompt": false, "input_line": "ls", "running": {"command": "sleep 1", "cwd": "/tmp", "started_ms": 9}});
+    let (r, _s, _d) = shell_runner(move |m| m.pushes = vec![program(OTHER), state(OTHER), program(SHELL), state(SHELL)]);
+    let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = frames.clone();
+    r.shell_attach(LABEL, SHELL, 80, 24, move |f| {
+      sink.lock().unwrap().push(serde_json::to_value(f).unwrap());
+      true
+    })
+    .unwrap();
+    wait_for(|| frames.lock().unwrap().len() >= 2);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+      *frames.lock().unwrap(),
+      [
+        json!({"type": "program", "records": [{"state": "blocked", "kind": "auth", "title": "Login", "updatedMs": 5}]}),
+        json!({"type": "shell", "state": {"integration": true, "atPrompt": false, "inputLine": "ls", "running": {"command": "sleep 1", "cwd": "/tmp", "startedMs": 9}}}),
+      ]
+    );
+  }
+
+  #[test]
+  fn destroying_the_window_detaches_its_handles_and_never_kills() {
+    let (r, servers, _d) = shell_runner(|_| {});
+    let a = r.shell_attach(LABEL, SHELL, 80, 24, |_| true).unwrap();
+    r.shell_attach(LABEL, OTHER, 80, 24, |_| true).unwrap();
+    r.shell_window_destroyed(LABEL);
+    assert!(lock(&r.0.shells).is_empty());
+    assert_eq!(r.shell_input(LABEL, &a.handle, "x").unwrap_err(), "terminal closed");
+    let handles: Vec<_> = servers.lock().unwrap().drain(..).collect();
+    let logs: Vec<mock::Log> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert!(!logs.iter().flat_map(|l| &l.requests).any(|q| q["method"] == "sessions.kill"));
+    let detaches = logs.iter().flat_map(|l| &l.frames).filter(|f| matches!(f, Frame::Json(v) if v["type"] == "detach")).count();
+    assert_eq!(detaches, 2);
+  }
+
+  #[test]
+  fn an_attach_racing_the_window_close_leaves_no_handle() {
+    let (r, _s, _d) = shell_runner(|_| {});
+    let key = view_key(LABEL);
+    let g = r.generation(Some(&key));
+    r.shell_window_destroyed(LABEL);
+    assert_eq!(r.still_current(Some(&key), g).unwrap_err(), "detached");
+  }
+
+  #[test]
+  fn kill_sends_hup_or_kill_for_shells_only() {
+    let (r, servers, _d) = shell_runner(|_| {});
+    r.shell_kill(SHELL, false).unwrap();
+    r.shell_kill(SHELL, true).unwrap();
+    drop(r);
+    let signals: Vec<Value> = requests(&servers).into_iter().filter(|q| q["method"] == "sessions.kill").map(|q| q["params"].clone()).collect();
+    assert_eq!(signals, [json!({"id": SHELL, "signal": "hup"}), json!({"id": SHELL, "signal": "kill"})]);
+  }
+
+  #[test]
+  fn create_maps_the_shell_limit_and_old_runners() {
+    let (r, servers, _d) = shell_runner(|m| m.shell_limit = true);
+    let params = create_params("/", None, None, (80, 24), None).unwrap();
+    assert_eq!(r.shell_create(&params).unwrap_err(), "Too many terminals are open (limit 32)");
+    let (r2, _s2, _d2) = shell_runner(|m| m.caps = Some(vec!["runs.create.v1".into()]));
+    assert_eq!(r2.shell_create(&params).unwrap_err(), UPDATE_SHELL);
+    let (r3, _s3, _d3) = shell_runner(|_| {});
+    let made = r3.shell_create(&params).unwrap();
+    assert_eq!(made.id, "s_newsessio2");
+    drop((r, r3));
+    assert!(requests(&servers).iter().any(|q| q["method"] == "shell.create" && q["params"]["cols"] == 80));
+  }
+
+  #[test]
+  fn caps_report_the_reason_the_terminal_is_unavailable() {
+    let (r, _s, _d) = shell_runner(|_| {});
+    assert_eq!(r.shell_caps(), ShellCaps { shell: true, program_status: true, remote_allowed: None, reason: None });
+    let (old, _s2, _d2) = shell_runner(|m| m.caps = Some(vec!["runs.create.v1".into()]));
+    let c = old.shell_caps();
+    assert!(!c.shell && c.reason.as_deref() == Some(UPDATE_SHELL));
+    r.set_enabled(false).unwrap();
+    assert_eq!(r.shell_caps().reason.as_deref(), Some(TURNED_OFF));
+    let dir = tempfile::tempdir().unwrap();
+    let down: Connector = Arc::new(|| Err(ConnError::Absent("x".into())));
+    let gone = Runner::new(dir.path().join("runner.json"), down);
+    gone.set_enabled(true).unwrap();
+    assert_eq!(gone.shell_caps().reason.as_deref(), Some(NOT_RUNNING));
+  }
+
+  #[test]
+  fn create_params_validate_the_folder_command_and_name() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join("work")).unwrap();
+    let h = Some(home.path());
+    assert_eq!(create_params("~", None, None, (80, 24), h).unwrap().cwd, home.path());
+    assert_eq!(create_params("~/work", None, None, (80, 24), h).unwrap().cwd, home.path().join("work"));
+    assert_eq!(create_params("relative/dir", None, None, (80, 24), h).unwrap_err(), "The folder must be an absolute path");
+    assert_eq!(create_params("~other", None, None, (80, 24), h).unwrap_err(), "The folder must be an absolute path");
+    assert_eq!(create_params("~/missing", None, None, (80, 24), h).unwrap_err(), "The folder does not exist");
+    assert_eq!(create_params("/definitely/not/here", None, None, (80, 24), None).unwrap_err(), "The folder does not exist");
+    assert!(create_params("~/work", None, None, (80, 24), None).is_err());
+    let long = "x".repeat(limits::MAX_SHELL_COMMAND + 1);
+    assert!(create_params("~", Some(&long), None, (80, 24), h).unwrap_err().contains("too long"));
+    let ok = "x".repeat(limits::MAX_SHELL_COMMAND);
+    assert_eq!(create_params("~", Some(&ok), None, (80, 24), h).unwrap().command.as_deref(), Some(ok.as_str()));
+    let p = create_params("~", Some(""), Some("  my\u{1b} term "), (9999, 0), h).unwrap();
+    assert_eq!((p.command, p.name, p.cols, p.rows), (None, Some("my term".to_owned()), 500, 1));
+  }
+}

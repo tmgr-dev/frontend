@@ -1,0 +1,27 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "terminal",
+	"description": "Terminal window: only the shell commands, window basics, and event listening.",
+	"windows": ["terminal"],
+	"webviews": ["terminal"],
+	"permissions": [
+		"core:event:allow-listen",
+		"core:event:allow-unlisten",
+		"core:window:allow-minimize",
+		"core:window:allow-toggle-maximize",
+		"core:window:allow-internal-toggle-maximize",
+		"core:window:allow-close",
+		"core:window:allow-start-dragging",
+		"allow-shell-caps",
+		"allow-shell-list",
+		"allow-shell-create",
+		"allow-shell-attach",
+		"allow-shell-input",
+		"allow-shell-resize",
+		"allow-shell-scroll",
+		"allow-shell-ack",
+		"allow-shell-detach",
+		"allow-shell-kill",
+		"allow-shell-open-link"
+	]
+}

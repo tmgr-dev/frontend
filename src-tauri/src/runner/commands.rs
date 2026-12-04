@@ -501,7 +501,11 @@ pub async fn runner_term_detach<R: Runtime>(window: WebviewWindow<R>, runner: St
 }
 
 pub fn is_terminal_url(url: &url::Url, dev: Option<&url::Url>) -> bool {
-  if url.path() != "/runner-terminal.html" || !url.username().is_empty() || url.password().is_some() {
+  is_page_url(url, dev, "/runner-terminal.html")
+}
+
+pub(crate) fn is_page_url(url: &url::Url, dev: Option<&url::Url>, path: &str) -> bool {
+  if url.path() != path || !url.username().is_empty() || url.password().is_some() {
     return false;
   }
   let dev = dev.is_some_and(|d| d.scheme() == "http" && d.host_str() == Some("localhost") && d.port().is_some() && (d.scheme(), d.host_str(), d.port()) == (url.scheme(), url.host_str(), url.port()));

@@ -56,6 +56,7 @@ mod skill_files;
 mod skill_library;
 mod skill_scan;
 mod task_windows;
+mod terminal;
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 mod toast;
 mod toast_fullscreen;
@@ -418,6 +419,18 @@ pub fn run() {
       runner::commands::runner_term_scroll,
       runner::commands::runner_term_detach,
       runner::commands::runner_term_open_link,
+      terminal::terminal_show,
+      terminal::shell_caps,
+      terminal::shell_list,
+      terminal::shell_create,
+      terminal::shell_attach,
+      terminal::shell_input,
+      terminal::shell_resize,
+      terminal::shell_scroll,
+      terminal::shell_ack,
+      terminal::shell_detach,
+      terminal::shell_kill,
+      terminal::shell_open_link,
       #[cfg(unix)]
       decisions::decisions_open_count,
       #[cfg(unix)]
@@ -578,6 +591,7 @@ pub fn run() {
     ])
     .on_window_event(|window, event| {
       runner::commands::on_window_event(window, event);
+      terminal::on_window_event(window, event);
       persona_llm::on_window_event(window.label(), event);
       #[cfg(unix)]
       if window.label() == decisions::LABEL {
