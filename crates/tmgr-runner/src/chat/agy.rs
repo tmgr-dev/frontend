@@ -1061,8 +1061,11 @@ fn build_activity(
     super::activity::blank_idle(room)
 }
 
-const TITLE_DB_CAP: u64 = 64 << 20;
-const TITLE_QUERY_BOUND: Duration = Duration::from_millis(100);
+const TITLE_DB_CAP: u64 = 16 << 20;
+const TITLE_WAL_CAP: u64 = 4 << 20;
+const TITLE_BUDGET: Duration = Duration::from_millis(100);
+const TITLE_RETRY_AFTER: Duration = Duration::from_secs(60);
+const COPY_CHUNK: usize = 64 << 10;
 const TITLE_EVERY: Duration = Duration::from_secs(10);
 type SeenTitles = HashMap<String, (Instant, Option<String>)>;
 const TITLE_DB: &str = "conversation_summaries.db";
@@ -1077,11 +1080,14 @@ fn openat_file(dir: &OwnedFd, name: &str) -> Option<File> {
     }
     // SAFETY: `fd` is a newly opened owned file descriptor.
     let file = unsafe { File::from_raw_fd(fd) };
-    let meta = file.metadata().ok()?;
-    (meta.is_file() && meta.len() <= TITLE_DB_CAP).then_some(file)
+    file.metadata().ok()?.is_file().then_some(file)
 }
 
-fn copy_private(from: File, to: &Path) -> Option<()> {
+fn within(f: &File, cap: u64) -> bool {
+    f.metadata().is_ok_and(|m| m.len() <= cap)
+}
+
+fn copy_private(from: File, to: &Path, cap: u64, deadline: Instant) -> Option<()> {
     let mut out = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1089,11 +1095,21 @@ fn copy_private(from: File, to: &Path) -> Option<()> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(to)
         .ok()?;
-    std::io::copy(&mut from.take(TITLE_DB_CAP), &mut out).ok()?;
-    Some(())
+    let mut from = from.take(cap);
+    let mut buf = vec![0u8; COPY_CHUNK];
+    loop {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let n = from.read(&mut buf).ok()?;
+        if n == 0 {
+            return Some(());
+        }
+        out.write_all(&buf[..n]).ok()?;
+    }
 }
 
-fn query_title(db: &Path, id: &str) -> Option<String> {
+fn query_title(db: &Path, id: &str, bound: Duration) -> Option<Option<String>> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
@@ -1109,8 +1125,7 @@ fn query_title(db: &Path, id: &str) -> Option<String> {
     let handle = conn.get_interrupt_handle();
     let (stop, timer) = std::sync::mpsc::channel::<()>();
     let watchdog = std::thread::spawn(move || {
-        if timer.recv_timeout(TITLE_QUERY_BOUND) == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-        {
+        if timer.recv_timeout(bound) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
             handle.interrupt();
         }
     });
@@ -1118,7 +1133,8 @@ fn query_title(db: &Path, id: &str) -> Option<String> {
         let plain: i64 = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_schema WHERE type = 'table' \
-                 AND name = 'conversation_summaries' AND sql NOT LIKE 'CREATE VIRTUAL%'",
+                 AND name = 'conversation_summaries' AND rootpage > 0 \
+                 AND sql NOT LIKE 'CREATE VIRTUAL%'",
                 [],
                 |r| r.get(0),
             )
@@ -1134,33 +1150,44 @@ fn query_title(db: &Path, id: &str) -> Option<String> {
         if plain != 1 || cols != 2 {
             return None;
         }
-        conn.query_row(
+        match conn.query_row(
             "SELECT substr(title, 1, 256) FROM conversation_summaries WHERE conversation_id = ?1",
             [id],
             |r| r.get::<_, String>(0),
-        )
-        .ok()
+        ) {
+            Ok(title) => Some(Some(title)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Some(None),
+            Err(_) => None,
+        }
     })();
     drop(stop);
     let _ = watchdog.join();
     let title = found?;
-    let title = title.trim();
-    (!title.is_empty()).then(|| title.to_string())
+    Some(
+        title
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty()),
+    )
 }
 
-struct Scratch(PathBuf);
+const SCRATCH_PREFIX: &str = "agy-title";
+
+struct Scratch(PathBuf, String);
 
 impl Scratch {
     const SUFFIXES: [&'static str; 4] = ["", "-wal", "-shm", "-journal"];
 
     fn new(dir: PathBuf) -> Scratch {
-        let s = Scratch(dir);
-        s.clear();
-        s
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Scratch(
+            dir,
+            format!("{SCRATCH_PREFIX}-{}-{n}.db", std::process::id()),
+        )
     }
 
     fn file(&self, suffix: &str) -> PathBuf {
-        self.0.join(format!("agy-title.db{suffix}"))
+        self.0.join(format!("{}{suffix}", self.1))
     }
 
     fn clear(&self) {
@@ -1173,6 +1200,22 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         self.clear();
+    }
+}
+
+fn remove_leftover_scratch(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with(SCRATCH_PREFIX))
+            && entry.file_type().is_ok_and(|t| t.is_file())
+        {
+            let _ = fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -1194,7 +1237,18 @@ fn wal_header(f: &File) -> Option<(usize, [u8; 32])> {
 }
 
 fn read_title(transcript: &Path, scratch: &Path) -> Option<String> {
+    read_title_at(transcript, scratch, TITLE_BUDGET, Instant::now())
+}
+
+fn read_title_at(
+    transcript: &Path,
+    scratch: &Path,
+    budget: Duration,
+    now: Instant,
+) -> Option<String> {
     static LAST: std::sync::OnceLock<std::sync::Mutex<TitleCache>> = std::sync::OnceLock::new();
+    static FAILED: std::sync::OnceLock<std::sync::Mutex<HashMap<TitleKey, Instant>>> =
+        std::sync::OnceLock::new();
     let mut up = transcript.ancestors().skip(3);
     let conv = up.next()?;
     let brain = up.next()?;
@@ -1208,35 +1262,90 @@ fn read_title(transcript: &Path, scratch: &Path) -> Option<String> {
     {
         return None;
     }
+    let key = (home.to_path_buf(), id.to_string());
+    let failed = || FAILED.get_or_init(Default::default);
+    if lock(failed())
+        .get(&key)
+        .is_some_and(|at| now.saturating_duration_since(*at) < TITLE_RETRY_AFTER)
+    {
+        return None;
+    }
+    let read = read_bounded(
+        home,
+        id,
+        &key,
+        scratch,
+        budget,
+        now,
+        LAST.get_or_init(Default::default),
+    );
+    if read.is_none() {
+        let mut failed = lock(failed());
+        if failed.len() > 256 {
+            failed.clear();
+        }
+        failed.insert(key, now);
+    } else {
+        lock(failed()).remove(&key);
+    }
+    read.flatten()
+}
+
+fn read_bounded(
+    home: &Path,
+    id: &str,
+    key: &TitleKey,
+    scratch: &Path,
+    budget: Duration,
+    now: Instant,
+    last: &std::sync::Mutex<TitleCache>,
+) -> Option<Option<String>> {
     let dir = openat_dir(
         &openat_dir(&open_dir_root(home)?, ".gemini")?,
         "antigravity-cli",
     )?;
     let main = openat_file(&dir, TITLE_DB)?;
     let wal = openat_file(&dir, &format!("{TITLE_DB}-wal"));
+    if !within(&main, TITLE_DB_CAP) || wal.as_ref().is_some_and(|w| !within(w, TITLE_WAL_CAP)) {
+        return None;
+    }
     let sig = (file_sig(&main)?, wal.as_ref().and_then(file_sig));
-    let key = (home.to_path_buf(), id.to_string());
-    if let Some((seen, title)) = lock(LAST.get_or_init(Default::default)).get(&key) {
+    if let Some((seen, title)) = lock(last).get(key) {
         if *seen == sig {
-            return Some(title.clone());
+            return Some(Some(title.clone()));
         }
     }
     let scratch = Scratch::new(fs::canonicalize(scratch).ok()?);
     let before = wal.as_ref().map(wal_header);
+    let copy_deadline = now + budget / 2;
     if let Some(wal) = &wal {
-        copy_private(wal.try_clone().ok()?, &scratch.file("-wal"))?;
+        copy_private(
+            wal.try_clone().ok()?,
+            &scratch.file("-wal"),
+            TITLE_WAL_CAP,
+            copy_deadline,
+        )?;
     }
-    copy_private(main.try_clone().ok()?, &scratch.file(""))?;
+    copy_private(
+        main.try_clone().ok()?,
+        &scratch.file(""),
+        TITLE_DB_CAP,
+        copy_deadline,
+    )?;
     if wal.as_ref().map(wal_header) != before || file_sig(&main)? != sig.0 {
         return None;
     }
-    let title = query_title(&scratch.file(""), id)?;
-    let mut last = lock(LAST.get_or_init(Default::default));
+    let bound = (now + budget).saturating_duration_since(Instant::now());
+    let title = query_title(&scratch.file(""), id, bound)?;
+    let Some(title) = title else {
+        return Some(None);
+    };
+    let mut last = lock(last);
     if last.len() > 256 {
         last.clear();
     }
-    last.insert(key, (sig, title.clone()));
-    Some(title)
+    last.insert(key.clone(), (sig, title.clone()));
+    Some(Some(title))
 }
 
 pub(super) fn titles(
@@ -1245,7 +1354,11 @@ pub(super) fn titles(
     allowed: bool,
 ) -> Vec<(String, String)> {
     static SEEN: std::sync::OnceLock<std::sync::Mutex<SeenTitles>> = std::sync::OnceLock::new();
+    static SWEPT: std::sync::Once = std::sync::Once::new();
     let mut seen = lock(SEEN.get_or_init(Default::default));
+    if let Some(store) = chat.store.as_ref() {
+        SWEPT.call_once(|| remove_leftover_scratch(store.dir()));
+    }
     if !allowed {
         seen.clear();
         return Vec::new();
@@ -2416,6 +2529,90 @@ mod tests {
             .unwrap();
         f.set_len(TITLE_DB_CAP + 1).unwrap();
         assert_eq!(title_in(tmp.path(), MINE, scratch.path()), None);
+    }
+
+    #[test]
+    fn an_oversized_wal_gives_no_title_and_copies_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        summaries_db(tmp.path(), &[(MINE, "Wal")]);
+        let wal = tmp
+            .path()
+            .join(".gemini/antigravity-cli")
+            .join(format!("{TITLE_DB}-wal"));
+        let f = File::create(&wal).unwrap();
+        f.set_len(TITLE_WAL_CAP + 1).unwrap();
+        assert_eq!(title_in(tmp.path(), MINE, scratch.path()), None);
+        assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_copy_over_its_time_budget_is_aborted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        summaries_db(tmp.path(), &[(MINE, "Slow")]);
+        let path = make_transcript(tmp.path(), MINE);
+        assert_eq!(
+            read_title_at(&path, scratch.path(), Duration::ZERO, Instant::now()),
+            None
+        );
+        assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
+        assert_eq!(
+            read_title_at(
+                &path,
+                scratch.path(),
+                TITLE_BUDGET,
+                Instant::now() + TITLE_RETRY_AFTER
+            )
+            .as_deref(),
+            Some("Slow")
+        );
+    }
+
+    #[test]
+    fn a_failed_read_is_not_retried_within_the_backoff_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        summaries_db(tmp.path(), &[(MINE, "Later")]);
+        let path = make_transcript(tmp.path(), MINE);
+        let t0 = Instant::now();
+        let big = OpenOptions::new()
+            .write(true)
+            .open(db_path(tmp.path()))
+            .unwrap();
+        let healthy = fs::read(db_path(tmp.path())).unwrap();
+        big.set_len(TITLE_DB_CAP + 1).unwrap();
+        assert_eq!(read_title_at(&path, scratch.path(), TITLE_BUDGET, t0), None);
+        fs::write(db_path(tmp.path()), healthy).unwrap();
+        let soon = t0 + TITLE_RETRY_AFTER - Duration::from_secs(1);
+        assert_eq!(
+            read_title_at(&path, scratch.path(), TITLE_BUDGET, soon),
+            None
+        );
+        let later = t0 + TITLE_RETRY_AFTER;
+        assert_eq!(
+            read_title_at(&path, scratch.path(), TITLE_BUDGET, later).as_deref(),
+            Some("Later")
+        );
+    }
+
+    #[test]
+    fn leftover_scratch_files_are_swept_and_unrelated_ones_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "agy-title.db",
+            "agy-title.db-wal",
+            "agy-title-1-2.db",
+            "keep.txt",
+        ] {
+            fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        remove_leftover_scratch(dir.path());
+        let left: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["keep.txt"]);
     }
 
     #[test]

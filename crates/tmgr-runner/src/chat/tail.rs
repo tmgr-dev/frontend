@@ -611,7 +611,7 @@ fn capture_consenting_with_extra(
                         }
                     };
                     let mut t = Tail {
-                        title: title_scan(agent, &path),
+                        title: None,
                         status: None,
                         sent: None,
                         finished_activity_until: None,
@@ -657,6 +657,13 @@ fn capture_consenting_with_extra(
         let Some(t) = tails.get_mut(&s.id) else {
             continue;
         };
+        if agent == Agent::Claude {
+            if !reading_allowed(Agent::Claude) {
+                t.title = None;
+            } else if t.title.is_none() {
+                t.title = title_scan(agent, &t.path);
+            }
+        }
         if agent == Agent::Codex {
             if reading_allowed(Agent::Codex) {
                 match codex_title_target(&t.path, s.agent_session_id.as_deref()) {
@@ -859,13 +866,14 @@ mod tests {
         append(&log, &line("hi"));
         let s = [info(SID, "claude-code", "working")];
         let resolve = |_: &SessionInfo, _: Agent| Some(log.clone());
-        assert!(capture_with(&chat, &s, &resolve).is_empty());
+        let granted = |_: Agent| true;
+        assert!(capture_consenting(&chat, &s, &resolve, &granted).is_empty());
         append(
             &log,
             "{\"type\":\"ai-title\",\"aiTitle\":\"Fix the build\"}\n",
         );
         assert_eq!(
-            capture_with(&chat, &s, &resolve),
+            capture_consenting(&chat, &s, &resolve, &granted),
             [(SID.to_string(), "Fix the build".to_string())]
         );
         append(
@@ -873,9 +881,34 @@ mod tests {
             "{\"type\":\"custom-title\",\"customTitle\":\"Mine\"}\n",
         );
         assert_eq!(
-            capture_with(&chat, &s, &resolve),
+            capture_consenting(&chat, &s, &resolve, &granted),
             [(SID.to_string(), "Mine".to_string())]
         );
+    }
+
+    #[test]
+    fn the_claude_title_is_read_only_with_log_consent() {
+        let t = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&t.path().join("run"));
+        let log = t.path().join("log.jsonl");
+        append(&log, &line("hi"));
+        append(
+            &log,
+            "{\"type\":\"custom-title\",\"customTitle\":\"Secret\"}\n",
+        );
+        let s = [info(SID, "claude-code", "working")];
+        let resolve = |_: &SessionInfo, _: Agent| Some(log.clone());
+        let denied = |_: Agent| false;
+        let granted = |_: Agent| true;
+        assert!(capture_consenting(&chat, &s, &resolve, &denied).is_empty());
+        assert!(capture_consenting(&chat, &s, &resolve, &denied).is_empty());
+        assert!(lock(&chat.tails).get(SID).unwrap().title.is_none());
+        let found = [(SID.to_string(), "Secret".to_string())];
+        assert_eq!(capture_consenting(&chat, &s, &resolve, &granted), found);
+        assert_eq!(capture_consenting(&chat, &s, &resolve, &granted), found);
+        assert!(capture_consenting(&chat, &s, &resolve, &denied).is_empty());
+        assert!(lock(&chat.tails).get(SID).unwrap().title.is_none());
+        assert_eq!(capture_consenting(&chat, &s, &resolve, &granted), found);
     }
 
     fn tool_line(id: &str, name: &str, input: serde_json::Value) -> String {
