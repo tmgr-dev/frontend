@@ -321,6 +321,10 @@ pub fn answer_signed(p: &Pairing, a: &AnswerBody) -> String {
         s.push(':');
         s.push_str(&choices_hash(c));
     }
+    if let Some(r) = a.reply_to {
+        s.push_str(":reply_to:");
+        s.push_str(&r.to_string());
+    }
     s
 }
 

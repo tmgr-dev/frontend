@@ -1215,3 +1215,21 @@ fn reply_to_is_optional_on_the_wire() {
     assert!(text.contains("\"reply_to\":4"));
     assert_eq!(serde_json::from_str::<AnswerBody>(&text).unwrap(), replied);
 }
+
+#[test]
+fn reply_to_is_covered_by_the_signature_and_absent_means_unchanged() {
+    let (d, p) = (desktop(), phone());
+    let pr = pairing(&d, &p);
+    let plain = answer_body();
+    let replied = AnswerBody {
+        reply_to: Some(4),
+        ..plain.clone()
+    };
+    let other = AnswerBody {
+        reply_to: Some(5),
+        ..plain.clone()
+    };
+    let base = answer_signed(&pr, &plain);
+    assert_eq!(answer_signed(&pr, &replied), format!("{base}:reply_to:4"));
+    assert_ne!(answer_signed(&pr, &replied), answer_signed(&pr, &other));
+}
