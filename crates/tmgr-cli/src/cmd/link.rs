@@ -693,7 +693,7 @@ fn shells_verdict(
     match outcome {
         Ok(r) if r.surviving.is_empty() && !r.unconfirmed => Ok(r),
         Ok(r) if r.surviving.is_empty() => Err(Error::internal(format!(
-            "could not confirm that live shells of {name} are closed: the runner is too old to report survivors"
+            "live shells of {name} could not be confirmed closed because the runner is too old; upgrade the runner"
         ))
         .hint(hint)),
         Ok(r) => Err(Error::internal(format!(
@@ -701,7 +701,10 @@ fn shells_verdict(
             r.surviving.join(", ")
         ))
         .hint(hint)),
-        Err(BackendError::Unavailable(_)) if absent() => Ok(ShellRevoked::default()),
+        Err(BackendError::Unavailable(_)) if absent() => Err(Error::internal(format!(
+            "live shells of {name} could not be confirmed closed because the runner is not running; start the runner"
+        ))
+        .hint(hint)),
         Err(e) => Err(Error::internal(format!(
             "could not confirm that live shells of {name} are closed: {e}"
         ))
@@ -1197,8 +1200,12 @@ mod tests {
     #[test]
     fn a_runner_that_is_running_but_unreachable_is_not_a_silent_zero() {
         let unreachable = || Err(BackendError::Unavailable("timed out".into()));
-        let ok = shells_verdict("laptop", unreachable(), || true).unwrap();
-        assert_eq!(ok, ShellRevoked::default());
+        let stopped = shells_verdict("laptop", unreachable(), || true).unwrap_err();
+        assert!(stopped.message.contains("not running"));
+        assert_eq!(
+            stopped.hint.as_deref(),
+            Some("tmgr link scope laptop --deny-shell")
+        );
         let e = shells_verdict("laptop", unreachable(), || false).unwrap_err();
         assert!(e.message.contains("could not confirm"));
         let refused = Err(BackendError::Refused {
@@ -1238,7 +1245,12 @@ mod tests {
             ..Default::default()
         };
         let e = shells_verdict("laptop", Ok(legacy), || true).unwrap_err();
-        assert!(e.message.contains("could not confirm"));
+        assert!(e.message.contains("too old"));
+        let silent = ShellRevoked {
+            unconfirmed: true,
+            ..Default::default()
+        };
+        assert!(shells_verdict("laptop", Ok(silent), || true).is_err());
         assert!(shells_verdict("laptop", Ok(ShellRevoked::default()), || true).is_ok());
     }
 

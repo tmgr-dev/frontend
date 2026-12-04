@@ -66,6 +66,7 @@ struct FakeState {
     hide_after_kill: bool,
     lists_after_kill: u32,
     refuse_shell_create: Option<&'static str>,
+    lose_shell_create_reply: bool,
 }
 
 #[derive(Clone, Default)]
@@ -363,6 +364,9 @@ impl Backend for Fake {
         let id = format!("s_shl{:06}", s.next);
         let i = shell_info(&id, &req.cwd.to_string_lossy(), req.origin.clone());
         s.sessions.push(i.clone());
+        if s.lose_shell_create_reply {
+            return Err(BackendError::Unavailable("connection reset".into()));
+        }
         Ok(i)
     }
 
@@ -3842,6 +3846,51 @@ fn when_the_kill_after_a_failed_open_audit_errors_the_request_is_still_refused()
     let (_w, fake, r) = audit_failing_shell_create(true, true);
     assert_eq!(r[0]["error"], "audit_unavailable", "{}", r[0]);
     assert_eq!(fake.0.lock().unwrap().shell_kills.len(), 1);
+}
+
+fn lost_create_reply(stays_alive: bool) -> (Fake, String, Value) {
+    let w = shell_world(true);
+    let fake = shell_fake();
+    let old = make_shell(&w, &fake, "laptop", E1);
+    {
+        let mut s = fake.0.lock().unwrap();
+        s.lose_shell_create_reply = true;
+        s.kill_leaves_shell_alive = stays_alive;
+    }
+    let r = session(&w, "laptop", E1, &fake, &[open_shell(PIN)]);
+    (fake, old, r[0].clone())
+}
+
+#[test]
+fn a_shell_created_behind_a_lost_reply_is_killed_and_confirmed_gone() {
+    let (fake, old, r) = lost_create_reply(false);
+    assert!(r.get("error").is_some(), "{r}");
+    let s = fake.0.lock().unwrap();
+    assert_eq!(s.shell_kills.len(), 1);
+    assert_ne!(s.shell_kills[0].0, old);
+    assert_eq!(s.shell_kills[0].1, "kill");
+    assert_eq!(s.lists_after_kill, 1);
+    assert!(s.sessions.iter().any(|x| x.id == old));
+}
+
+#[test]
+fn a_shell_behind_a_lost_reply_that_stays_alive_is_polled_until_the_deadline() {
+    let (fake, old, r) = lost_create_reply(true);
+    assert!(r.get("error").is_some(), "{r}");
+    let s = fake.0.lock().unwrap();
+    assert_eq!(s.shell_kills.len(), 1);
+    assert_ne!(s.shell_kills[0].0, old);
+    assert!(s.lists_after_kill >= 5, "{}", s.lists_after_kill);
+}
+
+#[test]
+fn a_refused_shell_create_is_not_reconciled() {
+    let w = shell_world(true);
+    let fake = shell_fake();
+    make_shell(&w, &fake, "laptop", E1);
+    fake.0.lock().unwrap().refuse_shell_create = Some("limit");
+    session(&w, "laptop", E1, &fake, &[open_shell(PIN)]);
+    assert!(fake.0.lock().unwrap().shell_kills.is_empty());
 }
 
 #[test]

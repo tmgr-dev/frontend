@@ -9,6 +9,7 @@ use crate::runs::{
 };
 use crate::worker::{say, Conn, State, Step};
 use serde_json::{json, Map, Value};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tmgr_ipc::api::limits::{MAX_COLS, MAX_ROWS, MAX_SHELL_COMMAND};
 use tmgr_ipc::api::{Origin, SessionInfo, SessionKind, ShellCreateParams, StateKind};
@@ -356,7 +357,18 @@ fn create(
     if conn.record(method, args.clone(), "accepted", "").is_err() {
         return audit_down();
     }
-    let info = match with_backend(conn, st, false, None, |b| b.shell_create(&params)) {
+    static CREATING: Mutex<()> = Mutex::new(());
+    let serial = CREATING.lock().unwrap_or_else(PoisonError::into_inner);
+    let before: Vec<String> = match with_backend(conn, st, false, None, |b| b.shell_list(&origin)) {
+        Ok(l) => l.into_iter().map(|s| s.id).collect(),
+        Err(e) => return failed(conn, method, args, id, &e),
+    };
+    let created = with_backend(conn, st, false, None, |b| b.shell_create(&params));
+    if let Err(BackendError::Unavailable(_) | BackendError::Protocol(_)) = &created {
+        reconcile_lost_create(conn, st, &origin, &before);
+    }
+    drop(serial);
+    let info = match created {
         Ok(i) => i,
         Err(BackendError::Busy) => {
             return failed(
@@ -427,6 +439,28 @@ fn exit_confirmed(listed: &[SessionInfo], id: &str, still_current: bool) -> bool
             .is_none_or(|s| s.state.kind == StateKind::Exited)
 }
 
+fn reconcile_lost_create(conn: &Conn, st: &mut State, origin: &Origin, before: &[String]) {
+    let deadline = Instant::now() + CONTAIN_WAIT;
+    let Ok(listed) = with_backend(conn, st, false, Some(deadline), |b| b.shell_list(origin)) else {
+        eprintln!("tmgr worker: a shell may have been created but could not be reconciled");
+        return;
+    };
+    for s in listed
+        .iter()
+        .filter(|s| is_shell(s) && !before.contains(&s.id) && s.state.kind != StateKind::Exited)
+    {
+        let killed = with_backend(conn, st, false, Some(deadline), |b| {
+            b.shell_kill(&s.id, "kill", origin)
+        });
+        if killed.is_err() || !confirm_exit(conn, st, &s.id, origin, deadline) {
+            eprintln!(
+                "tmgr worker: shell {} could not be confirmed closed after a lost create reply",
+                s.id
+            );
+        }
+    }
+}
+
 fn confirm_exit(conn: &Conn, st: &mut State, id: &str, origin: &Origin, deadline: Instant) -> bool {
     loop {
         let listed = with_backend(conn, st, false, Some(deadline), |b| b.shell_list(origin));
@@ -438,7 +472,7 @@ fn confirm_exit(conn: &Conn, st: &mut State, id: &str, origin: &Origin, deadline
         if Instant::now() >= deadline || !still_allowed(conn, origin.generation) {
             return false;
         }
-        std::thread::sleep(CONTAIN_POLL);
+        std::thread::sleep(CONTAIN_POLL.min(deadline.saturating_duration_since(Instant::now())));
     }
 }
 

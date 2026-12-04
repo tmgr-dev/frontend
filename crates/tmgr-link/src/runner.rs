@@ -187,6 +187,22 @@ fn arm(stream: &UnixStream, deadline: Option<Instant>) -> Result<(), BackendErro
     stream.set_write_timeout(Some(limit)).map_err(unavailable)
 }
 
+struct Deadlined<'a> {
+    stream: &'a UnixStream,
+    deadline: Instant,
+}
+
+impl io::Read for Deadlined<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "deadline reached"));
+        }
+        self.stream.set_read_timeout(Some(left.min(IO_TIMEOUT)))?;
+        io::Read::read(&mut self.stream, buf)
+    }
+}
+
 fn open(
     dir: &Path,
     client: &str,
@@ -311,9 +327,15 @@ fn call_on(
     write_json(stream, &msg).map_err(unavailable)?;
     loop {
         arm(stream, deadline)?;
-        let frame = read_frame(stream)
-            .map_err(unavailable)?
-            .ok_or_else(|| BackendError::Unavailable("the runner closed the connection".into()))?;
+        let frame = match deadline {
+            Some(deadline) => read_frame(&mut Deadlined {
+                stream: &*stream,
+                deadline,
+            }),
+            None => read_frame(stream),
+        }
+        .map_err(unavailable)?
+        .ok_or_else(|| BackendError::Unavailable("the runner closed the connection".into()))?;
         let Frame::Json(v) = frame else {
             return Err(BackendError::Protocol("unexpected binary frame".into()));
         };
@@ -355,7 +377,7 @@ fn shell_revoked(v: &Value) -> ShellRevoked {
     let malformed = listed.is_some_and(|a| a.len() != surviving.len());
     ShellRevoked {
         hupped,
-        unconfirmed: malformed || (hupped > 0 && listed.is_none()),
+        unconfirmed: malformed || listed.is_none(),
         killed: count("killed"),
         surviving,
     }
@@ -397,7 +419,10 @@ impl Backend for RunnerClient {
 
     fn shell_revoke(&mut self, link: &str) -> Result<ShellRevoked, BackendError> {
         if !self.shell {
-            return Ok(ShellRevoked::default());
+            return Ok(ShellRevoked {
+                unconfirmed: true,
+                ..ShellRevoked::default()
+            });
         }
         let p = ShellRevokeParams { link: link.into() };
         let v = self.call(method::SHELL_REVOKE, params(&p)?)?;
@@ -728,6 +753,30 @@ mod tests {
     }
 
     #[test]
+    fn a_trickling_reply_cannot_outlive_the_deadline() {
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || {
+            let frame = [&[0, 0, 0, 64, 0][..], &[b' '; 63]].concat();
+            for b in frame {
+                if io::Write::write_all(&mut writer, &[b]).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let start = Instant::now();
+        let r = read_frame(&mut Deadlined {
+            stream: &reader,
+            deadline: start + Duration::from_millis(300),
+        });
+        assert!(matches!(
+            r.unwrap_err().kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        ));
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
     fn a_backend_without_shell_support_reports_none_and_revokes_nothing() {
         let mut b = Bare;
         assert!(!b.shell_supported());
@@ -759,7 +808,15 @@ mod tests {
         let bad = serde_json::json!({"hupped": 1, "surviving": ["../x", 7]});
         let r = shell_revoked(&bad);
         assert!(r.unconfirmed && r.surviving.is_empty());
-        let none = serde_json::json!({"hupped": 0});
-        assert!(!shell_revoked(&none).unconfirmed);
+        for none in [
+            serde_json::json!({"hupped": 0}),
+            serde_json::json!({}),
+            serde_json::json!(0),
+            Value::Null,
+        ] {
+            assert!(shell_revoked(&none).unconfirmed);
+        }
+        let empty = serde_json::json!({"hupped": 0, "surviving": []});
+        assert!(!shell_revoked(&empty).unconfirmed);
     }
 }
