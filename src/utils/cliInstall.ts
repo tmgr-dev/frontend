@@ -53,7 +53,7 @@ export const cliInstallRowVisible = (
 };
 
 export const cliPathHint = (status: CliInstallStatus): string | null =>
-	status.onPath ? null : status.pathHint ?? null;
+	status.onPath ? null : (status.pathHint ?? null);
 
 export const installCliTool = async (
 	registerService: boolean,
