@@ -7,7 +7,6 @@ use crate::runs::{
     attach_loop, audit_down, clean_line, deny, failed, pin_refusal, with_backend, Access,
     ATTACH_MAX, DEFAULT_SIZE,
 };
-use crate::store::Store;
 use crate::worker::{say, Conn, State, Step};
 use serde_json::{json, Map, Value};
 use std::time::Instant;
@@ -22,8 +21,8 @@ pub(crate) fn is_shell(s: &SessionInfo) -> bool {
     s.kind == Some(SessionKind::Shell)
 }
 
-pub(crate) fn still_allowed(conn: &Conn) -> bool {
-    matches!(conn.current(), Ok(Ok(s)) if s.allow_shell)
+pub(crate) fn still_allowed(conn: &Conn, generation: u64) -> bool {
+    matches!(conn.current_gen(), Ok(Ok((s, g))) if s.allow_shell && g == generation)
 }
 
 pub(crate) fn forward(
@@ -174,15 +173,10 @@ fn parse_create(obj: &Map<String, Value>) -> Result<Create, String> {
     })
 }
 
-fn ours(conn: &Conn, s: &SessionInfo) -> bool {
-    s.origin.as_ref().is_some_and(|o| {
-        o.link == conn.name
-            && Store::load(conn.paths)
-                .ok()
-                .and_then(|store| store.enrollment_of(&o.link, o.generation))
-                .as_deref()
-                == Some(conn.enrollment)
-    })
+fn ours(conn: &Conn, s: &SessionInfo, current: &Origin) -> bool {
+    s.origin
+        .as_ref()
+        .is_some_and(|o| o.link == conn.name && o.generation == current.generation)
 }
 
 fn owned_shell(
@@ -199,7 +193,7 @@ fn owned_shell(
     let Some(found) = listed.into_iter().find(|s| s.id == session) else {
         return Err(deny(conn, method, args, id, "not_found", "no such shell"));
     };
-    if !is_shell(&found) || !ours(conn, &found) {
+    if !is_shell(&found) || !ours(conn, &found, origin) {
         return Err(refused(
             conn,
             id,
@@ -270,7 +264,7 @@ fn list(
         Ok(listed) => {
             let shells: Vec<Value> = listed
                 .iter()
-                .filter(|s| is_shell(s) && s.state.kind != StateKind::Exited && ours(conn, s))
+                .filter(|s| is_shell(s) && s.state.kind != StateKind::Exited && ours(conn, s, origin))
                 .map(view)
                 .collect();
             Step::Reply(proto::ok(id, json!({"shells": shells})))
@@ -487,7 +481,7 @@ fn attach_shell(
             "cannot record the attach",
         );
     }
-    if !still_allowed(conn) {
+    if !still_allowed(conn, origin.generation) {
         let _ = marker(None);
         return shell_off(conn, id);
     }
@@ -529,6 +523,7 @@ fn attach_shell(
         input: true,
         remote: false,
         shell: true,
+        generation: origin.generation,
     };
     let (why, stats) = attach_loop(conn, st, chan, stream.as_mut(), &session, &access);
     stream.detach();

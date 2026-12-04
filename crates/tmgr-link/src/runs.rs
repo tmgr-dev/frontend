@@ -1197,6 +1197,7 @@ fn attach_open(
         input,
         remote,
         shell: false,
+        generation: 0,
     };
     let (why, stats) = attach_loop(conn, st, chan, session.as_mut(), &run, &access);
     session.detach();
@@ -1246,11 +1247,12 @@ pub(crate) struct Access {
     pub(crate) input: bool,
     pub(crate) remote: bool,
     pub(crate) shell: bool,
+    pub(crate) generation: u64,
 }
 
 fn input_still_allowed(conn: &Conn, access: &Access) -> bool {
     if access.shell {
-        return crate::shell::still_allowed(conn);
+        return crate::shell::still_allowed(conn, access.generation);
     }
     matches!(conn.current(), Ok(Ok(s)) if s.may_input(access.owned, access.bypass))
 }
@@ -1470,11 +1472,11 @@ pub(crate) fn attach_loop(
             if !flush(&mut pending) {
                 return end(chan, "audit unavailable", &mut pending, stats);
             }
-            let Ok(Ok(now)) = conn.current() else {
+            let Ok(Ok((now, generation))) = conn.current_gen() else {
                 return end(chan, "this link is no longer trusted", &mut pending, stats);
             };
             let seen = if access.shell {
-                now.allow_shell
+                now.allow_shell && generation == access.generation
             } else {
                 now.may_see(owned(conn, run) == Some(true), access.bypass)
             };

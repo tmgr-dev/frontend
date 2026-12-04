@@ -3674,6 +3674,80 @@ fn dropping_allow_shell_ends_a_live_shell_attach_on_the_next_input() {
     assert!(fake.0.lock().unwrap().attach_inputs.is_empty());
 }
 
+fn set_generation(w: &World, generation: u64) {
+    Store::update(&w.paths, |s| {
+        s.generations.insert("laptop".into(), generation);
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn shell_is_unreachable(w: &World, enr: &'static str, fake: &Fake, id: &str) {
+    let items = [
+        json!({"id":1,"method":"shell.list","params":{}}),
+        json!({"id":2,"method":"shell.attach","params":{"session":id,"cols":80,"rows":24}}),
+        json!({"id":3,"method":"shell.kill","params":{"session":id}}),
+    ];
+    let r = session(w, "laptop", enr, fake, &items);
+    assert_eq!(r[0]["result"]["shells"], json!([]), "{}", r[0]);
+    assert_eq!(r[1]["error"], "forbidden", "{}", r[1]);
+    assert_eq!(r[2]["error"], "forbidden", "{}", r[2]);
+    assert_eq!(fake.called("shell.attach"), 0);
+    assert!(fake.0.lock().unwrap().shell_kills.is_empty());
+}
+
+#[test]
+fn a_scope_bump_with_allow_shell_still_on_strands_the_old_shell() {
+    let w = shell_world(true);
+    let fake = shell_fake();
+    let id = make_shell(&w, &fake, "laptop", E1);
+    set_generation(&w, 10);
+    shell_is_unreachable(&w, E1, &fake, &id);
+}
+
+#[test]
+fn deny_then_allow_again_does_not_revive_an_old_shell() {
+    let w = shell_world(true);
+    let fake = shell_fake();
+    let id = make_shell(&w, &fake, "laptop", E1);
+    w.set_scope("laptop", |s| s.allow_shell = false);
+    set_generation(&w, 10);
+    w.set_scope("laptop", |s| s.allow_shell = true);
+    set_generation(&w, 11);
+    shell_is_unreachable(&w, E1, &fake, &id);
+}
+
+#[test]
+fn removing_and_re_enrolling_leaves_the_old_shell_unreachable() {
+    let w = shell_world(true);
+    let fake = shell_fake();
+    let id = make_shell(&w, &fake, "laptop", E1);
+    Store::update(&w.paths, |s| {
+        s.leaders.get_mut("laptop").unwrap().enrollment = E2.into();
+        s.generations.insert("laptop".into(), 10);
+        Ok(())
+    })
+    .unwrap();
+    shell_is_unreachable(&w, E2, &fake, &id);
+}
+
+#[test]
+fn a_generation_bump_ends_a_live_shell_attach_even_with_allow_shell_on() {
+    let w = shell_world(true);
+    let fake = shell_fake();
+    let id = make_shell(&w, &fake, "laptop", E1);
+    let mut l = live(&w, "laptop", E1, &fake);
+    l.call(1, "shell.attach", json!({"session": id}));
+    set_generation(&w, 10);
+    l.say(Outgoing::Input("ls\r".into()));
+    match l.next(&id) {
+        Some(Incoming::Closed(_)) => {}
+        other => panic!("{other:?}"),
+    }
+    l.finish();
+    assert!(fake.0.lock().unwrap().attach_inputs.is_empty());
+}
+
 #[test]
 fn the_shell_methods_are_advertised_in_hello() {
     for m in ["shell.list", "shell.create", "shell.attach", "shell.kill"] {
