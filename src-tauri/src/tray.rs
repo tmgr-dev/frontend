@@ -465,9 +465,9 @@ pub(crate) fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     "open" => show_main(app),
     crate::walk::TRAY_ITEM_ID => crate::walk::emit_toggle(app),
     #[cfg(unix)]
-    crate::decisions::TRAY_ID => crate::decisions::open_window(app),
-    crate::manager::TRAY_ID => crate::manager::open_window(app),
-    crate::terminal::TRAY_ID => crate::terminal::open_window(app),
+    crate::decisions::TRAY_ID => crate::screens::show(app, crate::screens::Screen::Decisions),
+    crate::manager::TRAY_ID => crate::screens::show(app, crate::screens::Screen::Manager),
+    crate::terminal::TRAY_ID => crate::screens::show(app, crate::screens::Screen::Terminal),
     "shortcuts" => {
       show_main(app);
       let _ = app.emit("tray://shortcuts", ());
@@ -602,12 +602,12 @@ pub fn hotkeys_update<R: Runtime>(
 #[tauri::command]
 pub fn hotkey_open<R: Runtime>(app: AppHandle<R>, target: String) -> Result<(), String> {
   match target.as_str() {
-    "manager" => crate::manager::open_window(&app),
-    "terminal" => crate::terminal::open_window(&app),
+    "manager" => crate::screens::show(&app, crate::screens::Screen::Manager),
+    "terminal" => crate::screens::show(&app, crate::screens::Screen::Terminal),
     #[cfg(unix)]
-    "outbox" => crate::outbox::open_window(&app),
+    "outbox" => crate::screens::show(&app, crate::screens::Screen::Outbox),
     #[cfg(unix)]
-    "decisions" => crate::decisions::open_window(&app),
+    "decisions" => crate::screens::show(&app, crate::screens::Screen::Decisions),
     _ => return Err(format!("unknown hotkey target {target}")),
   }
   Ok(())

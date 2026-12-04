@@ -1,0 +1,13 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "decisions-window",
+	"description": "Standalone decisions window chrome. Window-scoped on purpose: a docked child webview lives in window main and must not get these.",
+	"windows": ["decisions"],
+	"permissions": [
+		"core:window:allow-minimize",
+		"core:window:allow-toggle-maximize",
+		"core:window:allow-internal-toggle-maximize",
+		"core:window:allow-close",
+		"core:window:allow-start-dragging"
+	]
+}

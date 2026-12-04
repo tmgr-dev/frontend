@@ -81,6 +81,7 @@ probes!(
   recorder_delete,
   recorder_selftest,
   screen_show,
+  screens_layout,
   shell_machines,
   shell_caps,
   shell_list,
@@ -443,6 +444,39 @@ fn embedded_children_do_not_inherit_main_window_grants() {
   assert!(denied("decisions", "decisions_open_count"));
 }
 
+fn glob_matches(pattern: &str, text: &str) -> bool {
+  let parts: Vec<&str> = pattern.split('*').collect();
+  if parts.len() == 1 {
+    return pattern == text;
+  }
+  let (first, last) = (parts[0], parts[parts.len() - 1]);
+  if !text.starts_with(first) || text.len() < first.len() + last.len() || !text.ends_with(last) {
+    return false;
+  }
+  let mut rest = &text[first.len()..text.len() - last.len()];
+  for part in &parts[1..parts.len() - 1] {
+    match rest.find(part) {
+      Some(i) => rest = &rest[i + part.len()..],
+      None => return false,
+    }
+  }
+  true
+}
+
+#[test]
+fn glob_matcher_handles_wildcards() {
+  assert!(glob_matches("main", "main"));
+  assert!(!glob_matches("main", "mai"));
+  assert!(glob_matches("*", "main"));
+  assert!(glob_matches("ma*", "main"));
+  assert!(glob_matches("*in", "main"));
+  assert!(glob_matches("m*n", "main"));
+  assert!(glob_matches("*a*i*", "main"));
+  assert!(!glob_matches("task-*", "main"));
+  assert!(!glob_matches("mainx*", "main"));
+  assert!(!glob_matches("ma*ain", "main"));
+}
+
 #[test]
 fn no_capability_lists_main_under_windows() {
   let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
@@ -454,10 +488,106 @@ fn no_capability_lists_main_under_windows() {
       cap[key].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
     };
     let name = path.file_name().unwrap().to_string_lossy().into_owned();
-    assert!(!list("windows").iter().any(|w| w == "main" || w == "*"), "{name} lists main under windows");
+    assert!(!list("windows").iter().any(|w| glob_matches(w, "main")), "{name} lists main under windows");
     if list("webviews").iter().any(|w| w == "main") {
       naming_main += 1;
     }
   }
   assert!(naming_main >= 23, "{naming_main}");
+}
+
+const WINDOW_CHROME: [&str; 5] = [
+  "plugin:window|close",
+  "plugin:window|minimize",
+  "plugin:window|start_dragging",
+  "plugin:window|toggle_maximize",
+  "plugin:window|internal_toggle_maximize",
+];
+
+#[test]
+fn docked_children_get_no_window_chrome_while_standalone_windows_keep_it() {
+  for label in ["manager", "decisions", "outbox"] {
+    for cmd in WINDOW_CHROME {
+      assert!(denied(label, cmd), "{cmd} on child {label}");
+      let standalone = call(label, cmd);
+      assert!(!standalone.as_ref().is_err_and(|e| e.contains("not allowed")), "{cmd} on standalone {label}: {standalone:?}");
+    }
+  }
+}
+
+#[test]
+fn window_chrome_capabilities_are_window_scoped_only() {
+  let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+  for label in ["manager", "decisions", "outbox"] {
+    let text = std::fs::read_to_string(dir.join(format!("{label}-window.json"))).unwrap();
+    let cap: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(cap["windows"], serde_json::json!([label]));
+    assert!(cap.get("webviews").is_none(), "{label}-window must not name webviews");
+    let main = std::fs::read_to_string(dir.join(format!("{label}.json"))).unwrap();
+    assert!(!main.contains("core:window:"), "{label}.json still grants window chrome");
+  }
+}
+
+#[test]
+fn standalone_pages_keep_default_commands_and_children_do_not_get_them() {
+  for label in ["task-1", "page-1", "quick-add"] {
+    assert!(call(label, "local_db_select").is_ok(), "{label}");
+  }
+  for child in ["manager", "decisions", "outbox"] {
+    assert!(denied(child, "local_db_select"), "{child}");
+  }
+}
+
+#[test]
+fn a_real_main_webview_window_can_dock_children_with_production_grants() {
+  let app = build_app();
+  let main = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default()).build().unwrap();
+  main
+    .as_ref()
+    .window()
+    .add_child(WebviewBuilder::new("manager", WebviewUrl::default()), LogicalPosition::new(72, 40), LogicalSize::new(400, 300))
+    .unwrap();
+  let request = |cmd: &str| InvokeRequest {
+    cmd: cmd.into(),
+    callback: CallbackFn(0),
+    error: CallbackFn(1),
+    url: "tauri://localhost".parse().unwrap(),
+    body: InvokeBody::default(),
+    headers: Default::default(),
+    invoke_key: INVOKE_KEY.into(),
+  };
+  assert!(get_ipc_response(&main, request("screens_layout")).is_ok());
+  assert!(get_ipc_response(&main, request("screen_show")).is_ok());
+  let child = Child(app.get_webview("manager").unwrap());
+  assert!(get_ipc_response(&child, request("manager_rooms")).is_ok());
+  for cmd in ["screens_layout", "screen_show", "plugin:window|close", "plugin:window|start_dragging"] {
+    let err = get_ipc_response(&child, request(cmd)).unwrap_err().to_string();
+    assert!(err.contains("not allowed"), "{cmd}: {err}");
+  }
+  assert!(app.get_webview("main").is_some());
+}
+
+#[test]
+fn screens_layout_is_allowed_for_the_main_webview_only() {
+  assert!(child_call("main", "screens_layout").is_ok());
+  for child in ["manager", "decisions", "outbox"] {
+    assert!(denied(child, "screens_layout"), "{child}");
+  }
+  for label in ["terminal", "task-1", "decisions", "manager"] {
+    assert!(call(label, "screens_layout").unwrap_err().contains("not allowed on window"), "{label}");
+  }
+}
+
+#[test]
+fn docked_pages_never_take_a_webview_window_command_argument() {
+  let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+  let text = std::fs::read_to_string(src.join("screens.rs")).unwrap();
+  let production = text.split("#[cfg(test)]").next().unwrap();
+  let mut commands = 0;
+  for chunk in production.split("#[tauri::command]").skip(1) {
+    let signature = chunk.split('{').next().unwrap();
+    assert!(!signature.contains("WebviewWindow"), "{signature}");
+    commands += 1;
+  }
+  assert_eq!(commands, 2);
 }

@@ -23,6 +23,7 @@
 		"allow-runner-watch",
 		"allow-runner-unwatch",
 		"allow-terminal-show",
-		"allow-screen-show"
+		"allow-screen-show",
+		"allow-screens-layout"
 	]
 }

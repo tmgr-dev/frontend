@@ -170,6 +170,7 @@ const APP_COMMANDS: &[&str] = &[
   "runner_term_open_link",
   "terminal_show",
   "screen_show",
+  "screens_layout",
   "shell_machines",
   "shell_caps",
   "shell_list",

@@ -88,12 +88,12 @@ pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     let _ = app.emit("menu://check-for-updates", ());
   }
   if id == TERMINAL_ID {
-    crate::terminal::open_window(app);
+    crate::screens::show(app, crate::screens::Screen::Terminal);
   }
   match id {
-    MANAGER_ID => crate::manager::open_window(app),
-    DECISIONS_ID => crate::decisions::open_window(app),
-    OUTBOX_ID => crate::outbox::open_window(app),
+    MANAGER_ID => crate::screens::show(app, crate::screens::Screen::Manager),
+    DECISIONS_ID => crate::screens::show(app, crate::screens::Screen::Decisions),
+    OUTBOX_ID => crate::screens::show(app, crate::screens::Screen::Outbox),
     TASKS_ID | PAGES_ID => {
       tray::show_main(app);
       let _ = app.emit_to("main", "rail://go", if id == TASKS_ID { "tasks" } else { "pages" });

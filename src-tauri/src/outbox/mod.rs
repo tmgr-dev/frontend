@@ -29,6 +29,11 @@ fn focus_existing<R: Runtime>(app: &AppHandle<R>) -> bool {
   true
 }
 
+#[cfg(target_os = "macos")]
+pub fn docked_builder<R: Runtime>(app: &AppHandle<R>) -> tauri::WebviewBuilder<R> {
+  crate::with_app_child_handlers(crate::screens::child_builder(LABEL, "outbox.html").disable_drag_drop_handler(), app)
+}
+
 pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
   if focus_existing(app) {
     return;

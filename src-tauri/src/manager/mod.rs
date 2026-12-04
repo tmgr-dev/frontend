@@ -198,6 +198,35 @@ pub async fn manager_open_app_link<R: Runtime>(window: tauri::Webview<R>, app: A
   app.opener().open_url(parsed.as_str(), None::<&str>).map_err(|e| e.to_string())
 }
 
+fn navigation_guard<R: Runtime>(app: &AppHandle<R>) -> impl Fn(&Url) -> bool + Send + 'static {
+  let dev = crate::configured_dev_url(app);
+  let nav_handle = app.clone();
+  move |url| {
+    if is_manager_url(url, dev.as_ref()) {
+      return true;
+    }
+    if validate_external_url(url.as_str()).is_ok() {
+      let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
+    }
+    false
+  }
+}
+
+fn new_window_guard<R: Runtime>(app: &AppHandle<R>) -> impl Fn(Url, tauri::webview::NewWindowFeatures) -> NewWindowResponse<R> + Send + 'static {
+  let popup_handle = app.clone();
+  move |url, _features| {
+    if validate_external_url(url.as_str()).is_ok() {
+      let _ = popup_handle.opener().open_url(url.as_str(), None::<&str>);
+    }
+    NewWindowResponse::Deny
+  }
+}
+
+#[cfg(target_os = "macos")]
+pub fn docked_builder<R: Runtime>(app: &AppHandle<R>) -> tauri::WebviewBuilder<R> {
+  crate::screens::child_builder(LABEL, "manager.html").on_navigation(navigation_guard(app)).on_new_window(new_window_guard(app))
+}
+
 pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
   if focus_existing(app) {
     return;
@@ -211,25 +240,7 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
     .center();
   #[cfg(target_os = "macos")]
   let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
-  let dev = crate::configured_dev_url(app);
-  let nav_handle = app.clone();
-  let popup_handle = app.clone();
-  let builder = builder
-    .on_navigation(move |url| {
-      if is_manager_url(url, dev.as_ref()) {
-        return true;
-      }
-      if validate_external_url(url.as_str()).is_ok() {
-        let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
-      }
-      false
-    })
-    .on_new_window(move |url, _features| {
-      if validate_external_url(url.as_str()).is_ok() {
-        let _ = popup_handle.opener().open_url(url.as_str(), None::<&str>);
-      }
-      NewWindowResponse::Deny
-    });
+  let builder = builder.on_navigation(navigation_guard(app)).on_new_window(new_window_guard(app));
   match builder.build() {
     Ok(window) => {
       let _ = window.show();

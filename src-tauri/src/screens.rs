@@ -1,4 +1,9 @@
-use tauri::{AppHandle, Manager, Runtime, Webview, WebviewWindow, Window};
+use std::sync::Mutex;
+
+use serde_json::json;
+#[cfg(target_os = "macos")]
+use tauri::{LogicalPosition, LogicalSize};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, Runtime, State, Webview, WebviewWindow, Window};
 
 use crate::terminal::require_label;
 
@@ -51,7 +56,9 @@ impl<R: Runtime> Surface<R> {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-enum Screen {
+pub enum Screen {
+  Tasks,
+  Pages,
   Manager,
   Decisions,
   Outbox,
@@ -61,6 +68,8 @@ enum Screen {
 impl Screen {
   fn parse(name: &str) -> Option<Self> {
     match name {
+      "tasks" => Some(Self::Tasks),
+      "pages" => Some(Self::Pages),
       "manager" => Some(Self::Manager),
       "decisions" => Some(Self::Decisions),
       "outbox" => Some(Self::Outbox),
@@ -68,21 +77,213 @@ impl Screen {
       _ => None,
     }
   }
+
+  fn name(self) -> &'static str {
+    match self {
+      Self::Tasks => "tasks",
+      Self::Pages => "pages",
+      Self::Manager => "manager",
+      Self::Decisions => "decisions",
+      Self::Outbox => "outbox",
+      Self::Terminal => "terminal",
+    }
+  }
+
+  #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+  fn docked_label(self) -> Option<&'static str> {
+    match self {
+      Self::Manager => Some(crate::manager::LABEL),
+      #[cfg(unix)]
+      Self::Decisions => Some(crate::decisions::LABEL),
+      #[cfg(unix)]
+      Self::Outbox => Some(crate::outbox::LABEL),
+      _ => None,
+    }
+  }
+}
+
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const DOCKED: [Screen; 3] = [Screen::Manager, Screen::Decisions, Screen::Outbox];
+#[cfg(not(unix))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const DOCKED: [Screen; 1] = [Screen::Manager];
+
+const DEFAULT_RAIL: f64 = 72.0;
+const DEFAULT_TITLEBAR: f64 = 40.0;
+
+pub struct ScreensState {
+  insets: Mutex<(f64, f64)>,
+  active: Mutex<Option<Screen>>,
+}
+
+impl Default for ScreensState {
+  fn default() -> Self {
+    Self { insets: Mutex::new((DEFAULT_RAIL, DEFAULT_TITLEBAR)), active: Mutex::new(None) }
+  }
+}
+
+pub fn child_bounds(inner_w: f64, inner_h: f64, rail: f64, titlebar: f64) -> (f64, f64, f64, f64) {
+  let x = rail.max(0.0);
+  let y = titlebar.max(0.0);
+  (x, y, (inner_w - x).max(0.0), (inner_h - y).max(0.0))
+}
+
+#[cfg(target_os = "macos")]
+pub fn child_builder<R: Runtime>(label: &str, path: &str) -> tauri::WebviewBuilder<R> {
+  let url = if path.contains('?') { format!("{path}&embedded=1") } else { format!("{path}?embedded=1") };
+  tauri::WebviewBuilder::new(label, tauri::WebviewUrl::App(url.into()))
+    .initialization_script("window.__TMGR_EMBEDDED__ = true;")
+    .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+}
+
+fn set_active<R: Runtime>(app: &AppHandle<R>, screen: Option<Screen>) {
+  if let Some(state) = app.try_state::<ScreensState>() {
+    *state.active.lock().unwrap_or_else(|e| e.into_inner()) = screen;
+  }
+  let _ = app.emit_to(EventTarget::webview("main"), "screens://active", json!({ "screen": screen.map(Screen::name) }));
+}
+
+#[cfg(target_os = "macos")]
+fn current_bounds<R: Runtime>(app: &AppHandle<R>, main: &Window<R>) -> (f64, f64, f64, f64) {
+  let (rail, titlebar) = app.try_state::<ScreensState>().map(|s| *s.insets.lock().unwrap_or_else(|e| e.into_inner())).unwrap_or((DEFAULT_RAIL, DEFAULT_TITLEBAR));
+  let scale = main.scale_factor().unwrap_or(1.0);
+  let (w, h) = main.inner_size().map(|s| (s.width as f64 / scale, s.height as f64 / scale)).unwrap_or((0.0, 0.0));
+  child_bounds(w, h, rail, titlebar)
+}
+
+#[cfg(target_os = "macos")]
+fn place<R: Runtime>(webview: &Webview<R>, (x, y, w, h): (f64, f64, f64, f64)) {
+  let _ = webview.set_position(LogicalPosition::new(x, y));
+  let _ = webview.set_size(LogicalSize::new(w, h));
+}
+
+pub fn relayout<R: Runtime>(app: &AppHandle<R>) {
+  #[cfg(target_os = "macos")]
+  if let Some(main) = main_window(app) {
+    let bounds = current_bounds(app, &main);
+    for label in DOCKED.iter().filter_map(|s| s.docked_label()) {
+      if let Some(webview) = app.get_webview(label) {
+        place(&webview, bounds);
+      }
+    }
+  }
+  #[cfg(not(target_os = "macos"))]
+  let _ = app;
+}
+
+#[cfg(target_os = "macos")]
+fn hide_docked_except<R: Runtime>(app: &AppHandle<R>, keep: Option<Screen>) {
+  for screen in DOCKED.iter().copied().filter(|s| Some(*s) != keep) {
+    let Some(label) = screen.docked_label() else { continue };
+    if let Some(webview) = app.get_webview(label) {
+      let was_active = app.try_state::<ScreensState>().is_some_and(|s| *s.active.lock().unwrap_or_else(|e| e.into_inner()) == Some(screen));
+      let _ = webview.hide();
+      if was_active && screen == Screen::Manager {
+        crate::walk::on_manager_destroyed(app);
+      }
+    }
+  }
+}
+
+#[cfg(target_os = "macos")]
+fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str>) {
+  let Some(label) = screen.docked_label() else { return };
+  if let Some(surface @ Surface::Standalone(_)) = find(app, label) {
+    surface.reveal();
+    return;
+  }
+  let Some(main) = main_window(app) else {
+    open_standalone(app, screen, card);
+    return;
+  };
+  if !main.is_visible().unwrap_or(false) || main.is_minimized().unwrap_or(false) {
+    crate::tray::show_main(app);
+  }
+  let bounds = current_bounds(app, &main);
+  let webview = match app.get_webview(label) {
+    Some(webview) => {
+      place(&webview, bounds);
+      webview
+    }
+    None => {
+      let builder = match screen {
+        Screen::Manager => crate::manager::docked_builder(app),
+        Screen::Decisions => crate::decisions::docked_builder(app, card),
+        _ => crate::outbox::docked_builder(app),
+      };
+      match main.add_child(builder, LogicalPosition::new(bounds.0, bounds.1), LogicalSize::new(bounds.2, bounds.3)) {
+        Ok(webview) => webview,
+        Err(e) => {
+          log::error!("[screens] {label} child failed: {e}");
+          return;
+        }
+      }
+    }
+  };
+  hide_docked_except(app, Some(screen));
+  let _ = webview.show();
+  let _ = webview.set_focus();
+  set_active(app, Some(screen));
+}
+
+fn open_standalone<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str>) {
+  match screen {
+    Screen::Manager => crate::manager::open_window(app),
+    #[cfg(unix)]
+    Screen::Decisions => crate::decisions::open_window_at(app, card),
+    #[cfg(unix)]
+    Screen::Outbox => crate::outbox::open_window(app),
+    _ => {}
+  }
+  #[cfg(not(unix))]
+  let _ = card;
+}
+
+pub fn show<R: Runtime>(app: &AppHandle<R>, screen: Screen) {
+  show_at(app, screen, None);
+}
+
+pub fn show_at<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str>) {
+  if screen == Screen::Terminal {
+    crate::terminal::open_window(app);
+    return;
+  }
+  #[cfg(target_os = "macos")]
+  match screen {
+    Screen::Tasks | Screen::Pages => {
+      hide_docked_except(app, None);
+      set_active(app, None);
+    }
+    _ => show_docked(app, screen, card),
+  }
+  #[cfg(not(target_os = "macos"))]
+  {
+    open_standalone(app, screen, card);
+    set_active(app, None);
+  }
 }
 
 #[tauri::command]
 pub fn screen_show<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, screen: String) -> Result<(), String> {
   require_label(webview.label(), "main")?;
-  match Screen::parse(&screen).ok_or_else(|| format!("unknown screen: {screen}"))? {
-    Screen::Manager => crate::manager::open_window(&app),
-    #[cfg(unix)]
-    Screen::Decisions => crate::decisions::open_window(&app),
-    #[cfg(unix)]
-    Screen::Outbox => crate::outbox::open_window(&app),
-    #[cfg(not(unix))]
-    Screen::Decisions | Screen::Outbox => return Err(format!("{screen} is not available on this platform")),
-    Screen::Terminal => crate::terminal::open_window(&app),
+  let screen = Screen::parse(&screen).ok_or_else(|| format!("unknown screen: {screen}"))?;
+  #[cfg(not(unix))]
+  if matches!(screen, Screen::Decisions | Screen::Outbox) {
+    return Err(format!("{} is not available on this platform", screen.name()));
   }
+  show(&app, screen);
+  Ok(())
+}
+
+#[tauri::command]
+pub fn screens_layout<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, state: State<'_, ScreensState>, rail_width: f64, titlebar_height: f64) -> Result<(), String> {
+  require_label(webview.label(), "main")?;
+  if !rail_width.is_finite() || !titlebar_height.is_finite() {
+    return Err("insets must be finite numbers".to_owned());
+  }
+  *state.insets.lock().unwrap_or_else(|e| e.into_inner()) = (rail_width.max(0.0), titlebar_height.max(0.0));
+  relayout(&app);
   Ok(())
 }
 
@@ -91,7 +292,9 @@ mod tests {
   use super::*;
 
   #[test]
-  fn maps_the_four_windows() {
+  fn maps_every_screen() {
+    assert_eq!(Screen::parse("tasks"), Some(Screen::Tasks));
+    assert_eq!(Screen::parse("pages"), Some(Screen::Pages));
     assert_eq!(Screen::parse("manager"), Some(Screen::Manager));
     assert_eq!(Screen::parse("decisions"), Some(Screen::Decisions));
     assert_eq!(Screen::parse("outbox"), Some(Screen::Outbox));
@@ -100,8 +303,26 @@ mod tests {
 
   #[test]
   fn rejects_anything_else() {
-    assert_eq!(Screen::parse("tasks"), None);
+    assert_eq!(Screen::parse("Tasks"), None);
     assert_eq!(Screen::parse(""), None);
+  }
+
+  #[test]
+  fn child_fills_the_space_right_of_the_rail_and_below_the_titlebar() {
+    assert_eq!(child_bounds(1280.0, 800.0, 72.0, 40.0), (72.0, 40.0, 1208.0, 760.0));
+  }
+
+  #[test]
+  fn child_bounds_never_go_negative() {
+    assert_eq!(child_bounds(50.0, 20.0, 72.0, 40.0), (72.0, 40.0, 0.0, 0.0));
+    assert_eq!(child_bounds(500.0, 500.0, -5.0, -1.0), (0.0, 0.0, 500.0, 500.0));
+  }
+
+  #[test]
+  fn screen_names_round_trip() {
+    for screen in [Screen::Tasks, Screen::Pages, Screen::Manager, Screen::Decisions, Screen::Outbox, Screen::Terminal] {
+      assert_eq!(Screen::parse(screen.name()), Some(screen));
+    }
   }
 
   fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {

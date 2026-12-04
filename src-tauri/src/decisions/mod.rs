@@ -49,10 +49,6 @@ fn focus_existing<R: Runtime>(app: &AppHandle<R>) -> bool {
   true
 }
 
-pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
-  open_window_at(app, None);
-}
-
 pub fn window_path(card: Option<&str>) -> String {
   match card {
     Some(id) if tmgr_ipc::decisions::valid_card_id(id) => format!("decisions.html?card={id}"),
@@ -61,14 +57,19 @@ pub fn window_path(card: Option<&str>) -> String {
 }
 
 pub fn focus_card<R: Runtime>(app: &AppHandle<R>, id: &str) {
-  if focus_existing(app) {
+  let existed = crate::screens::find(app, LABEL).is_some();
+  crate::screens::show_at(app, crate::screens::Screen::Decisions, (!existed).then_some(id));
+  if existed {
     let _ = app.emit_to(LABEL, "decisions://focus", json!({ "id": id }));
-    return;
   }
-  open_window_at(app, Some(id));
 }
 
-fn open_window_at<R: Runtime>(app: &AppHandle<R>, card: Option<&str>) {
+#[cfg(target_os = "macos")]
+pub fn docked_builder<R: Runtime>(app: &AppHandle<R>, card: Option<&str>) -> tauri::WebviewBuilder<R> {
+  crate::with_app_child_handlers(crate::screens::child_builder(LABEL, &window_path(card)).disable_drag_drop_handler(), app)
+}
+
+pub(crate) fn open_window_at<R: Runtime>(app: &AppHandle<R>, card: Option<&str>) {
   if focus_existing(app) {
     return;
   }

@@ -149,7 +149,7 @@ pub fn emit_toggle<R: Runtime>(app: &AppHandle<R>) {
   }
   *state.toggle_requested.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
   let existed = crate::screens::find(app, crate::manager::LABEL).is_some();
-  crate::manager::open_window(app);
+  crate::screens::show(app, crate::screens::Screen::Manager);
   if existed {
     let _ = app.emit_to(crate::manager::LABEL, TOGGLE_EVENT, ());
     return;

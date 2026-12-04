@@ -143,58 +143,92 @@ fn home_url<R: Runtime>(app: &AppHandle<R>) -> Url {
   }
 }
 
-pub(crate) fn with_app_webview_handlers<'a, R: Runtime>(builder: WebviewWindowBuilder<'a, R, AppHandle<R>>, app: &AppHandle<R>) -> WebviewWindowBuilder<'a, R, AppHandle<R>> {
+fn app_navigation_guard<R: Runtime>(app: &AppHandle<R>) -> impl Fn(&Url) -> bool + Send + 'static {
   let nav_handle = app.clone();
-  let popup_handle = app.clone();
-  let download_handle = app.clone();
   let dev_nav = configured_dev_url(app);
-  let dev_load = dev_nav.clone();
-  let dev_popup = dev_nav.clone();
+  move |url| {
+    if is_app_url_with_dev(url, dev_nav.as_ref()) || embeds::is_embed_url(url) {
+      return true;
+    }
+    if app_links::is_task_web_link(url) {
+      app_links::forward_task_link(&nav_handle, url);
+    } else if is_external_url_with_dev(url, dev_nav.as_ref()) {
+      let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
+    }
+    false
+  }
+}
+
+fn app_new_window_guard<R: Runtime>(app: &AppHandle<R>) -> impl Fn(Url, tauri::webview::NewWindowFeatures) -> NewWindowResponse<R> + Send + 'static {
+  let popup_handle = app.clone();
+  let dev_popup = configured_dev_url(app);
+  move |url, _features| {
+    if app_links::is_task_web_link(&url) {
+      app_links::forward_task_link(&popup_handle, &url);
+    } else if is_external_url_with_dev(&url, dev_popup.as_ref()) {
+      let _ = popup_handle.opener().open_url(url.as_str(), None::<&str>);
+    }
+    NewWindowResponse::Deny
+  }
+}
+
+fn app_download_handler<R: Runtime>(app: &AppHandle<R>) -> impl Fn(tauri::Webview<R>, DownloadEvent<'_>) -> bool + Send + Sync + 'static {
+  let download_handle = app.clone();
+  move |_webview, event| {
+    match event {
+      DownloadEvent::Requested { url, destination } => {
+        if let Ok(dir) = download_handle.path().download_dir() {
+          *destination = unique_download_path(dir, destination, &url);
+        }
+        downloads::remember(&download_handle, url.as_str(), destination);
+      }
+      DownloadEvent::Finished { url, path, success } => {
+        downloads::finished(&download_handle, url.as_str(), path, success);
+      }
+      _ => {}
+    }
+    true
+  }
+}
+
+fn left_the_app(label: &str, payload: &tauri::webview::PageLoadPayload<'_>, dev: Option<&Url>) -> bool {
+  persona_llm::on_page_load(label, payload.event());
+  let left = payload.event() == PageLoadEvent::Started && !is_app_url_with_dev(payload.url(), dev);
+  if left {
+    log::warn!("[nav] {label} left the app for {}; returning", payload.url().host_str().unwrap_or(""));
+  }
+  left
+}
+
+pub(crate) fn with_app_webview_handlers<'a, R: Runtime>(builder: WebviewWindowBuilder<'a, R, AppHandle<R>>, app: &AppHandle<R>) -> WebviewWindowBuilder<'a, R, AppHandle<R>> {
+  let dev_load = configured_dev_url(app);
   let home = home_url(app);
   builder
-    .on_navigation(move |url| {
-      if is_app_url_with_dev(url, dev_nav.as_ref()) || embeds::is_embed_url(url) {
-        return true;
-      }
-      if app_links::is_task_web_link(url) {
-        app_links::forward_task_link(&nav_handle, url);
-      } else if is_external_url_with_dev(url, dev_nav.as_ref()) {
-        let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
-      }
-      false
-    })
+    .on_navigation(app_navigation_guard(app))
     // Embed addresses are allowed for iframes, but the hook cannot tell frames apart. If the page itself
     // ever lands on one, bring the app back.
     .on_page_load(move |window, payload| {
-      persona_llm::on_page_load(window.label(), payload.event());
-      if payload.event() == PageLoadEvent::Started && !is_app_url_with_dev(payload.url(), dev_load.as_ref()) {
-        log::warn!("[nav] {} left the app for {}; returning", window.label(), payload.url().host_str().unwrap_or(""));
+      if left_the_app(window.label(), &payload, dev_load.as_ref()) {
         let _ = window.navigate(home.clone());
       }
     })
-    .on_new_window(move |url, _features| {
-      if app_links::is_task_web_link(&url) {
-        app_links::forward_task_link(&popup_handle, &url);
-      } else if is_external_url_with_dev(&url, dev_popup.as_ref()) {
-        let _ = popup_handle.opener().open_url(url.as_str(), None::<&str>);
+    .on_new_window(app_new_window_guard(app))
+    .on_download(app_download_handler(app))
+}
+
+#[cfg(unix)]
+pub(crate) fn with_app_child_handlers<R: Runtime>(builder: tauri::WebviewBuilder<R>, app: &AppHandle<R>) -> tauri::WebviewBuilder<R> {
+  let dev_load = configured_dev_url(app);
+  let home = home_url(app);
+  builder
+    .on_navigation(app_navigation_guard(app))
+    .on_page_load(move |webview, payload| {
+      if left_the_app(webview.label(), &payload, dev_load.as_ref()) {
+        let _ = webview.navigate(home.clone());
       }
-      NewWindowResponse::Deny
     })
-    .on_download(move |_webview, event| {
-      match event {
-        DownloadEvent::Requested { url, destination } => {
-          if let Ok(dir) = download_handle.path().download_dir() {
-            *destination = unique_download_path(dir, destination, &url);
-          }
-          downloads::remember(&download_handle, url.as_str(), destination);
-        }
-        DownloadEvent::Finished { url, path, success } => {
-          downloads::finished(&download_handle, url.as_str(), path, success);
-        }
-        _ => {}
-      }
-      true
-    })
+    .on_new_window(app_new_window_guard(app))
+    .on_download(app_download_handler(app))
 }
 
 #[cfg(target_os = "macos")]
@@ -234,6 +268,7 @@ pub fn run() {
     .plugin(tauri_plugin_deep_link::init())
     .plugin(tauri_plugin_clipboard_manager::init())
     .manage(runner::remote_shell::RemoteShells::system())
+    .manage(screens::ScreensState::default())
     .manage(manager::tts::TtsState::default())
     .manage(manager::stt::SttState::default())
     .manage(recorder::RecorderState::default())
@@ -425,6 +460,7 @@ pub fn run() {
       runner::commands::runner_term_open_link,
       terminal::terminal_show,
       screens::screen_show,
+      screens::screens_layout,
       terminal::shell_machines,
       terminal::shell_caps,
       terminal::shell_list,
@@ -617,6 +653,9 @@ pub fn run() {
           WindowEvent::Destroyed => log::info!("[decisions] window destroyed"),
           _ => {}
         }
+      }
+      if window.label() == "main" && matches!(event, WindowEvent::Resized(_)) {
+        screens::relayout(window.app_handle());
       }
       if window.label() == manager::LABEL && matches!(event, WindowEvent::Destroyed) {
         walk::on_manager_destroyed(window.app_handle());
