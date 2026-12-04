@@ -15,6 +15,7 @@ export interface RecorderStatus {
 	freeBytes: number;
 	modelInstalled: boolean;
 	model: string;
+	trackError?: string | null;
 }
 
 export interface RecordingMeta {
