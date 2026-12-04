@@ -2113,6 +2113,7 @@ impl Session {
     fn on_exited(&self, e: &ExitInfo) {
         let at = now_ms();
         self.change(|i, now, out| {
+            i.prog.on_exit();
             let changed = i.det.on_exit(now, e.code, e.signal);
             if changed.is_some() {
                 i.meta.exit_signal = e.signal;
@@ -2123,6 +2124,7 @@ impl Session {
             }
             out.extend(changed)
         });
+        self.version.fetch_add(1, Ordering::SeqCst);
         self.watch_limit(Some(e.code));
         self.worklog.exited(at, e.code, e.signal);
         self.learn_trust();
@@ -11371,5 +11373,44 @@ mod tests {
         assert_eq!(hist[0].command, "echo hi");
         s.feed(b"\x1b]133;C;tmgr=forged;cmdline_url=rm\x07", true);
         assert_eq!(s.history.query(None, None, None, None, None).len(), 1);
+    }
+
+    #[test]
+    fn a_blocked_program_record_blocks_the_shell_until_it_clears() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 4);
+        let (s, _rx) = add_session(&rt, t.path(), "s_shell22222", true, None);
+        s.feed(b"\x1b]133;A;tmgr=n0nce\x07", true);
+        s.feed(b"\x1b]7501;state=blocked:kind=permission\x07", true);
+        assert_eq!(s.state().kind, StateKind::Blocked);
+        s.feed(b"\x1b]7501;state=working\x07", true);
+        assert_ne!(s.state().kind, StateKind::Blocked);
+        s.feed(b"\x1b]7501;state=blocked:kind=question\x07", true);
+        assert_eq!(s.state().kind, StateKind::Blocked);
+        s.feed(b"\x1b]133;A;tmgr=n0nce\x07", true);
+        assert_ne!(s.state().kind, StateKind::Blocked);
+    }
+
+    #[test]
+    fn process_exit_clears_working_and_blocked_program_records_and_bumps_the_version() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = shell_runner(t.path(), 4);
+        let (s, _rx) = add_session(&rt, t.path(), "s_shell22222", true, None);
+        s.feed(
+            b"\x1b]7501;id=a:state=working\x07\x1b]7501;id=b:state=done\x07",
+            true,
+        );
+        s.feed(b"\x1b]7501;id=c:state=blocked\x07", true);
+        assert_eq!(s.info().program_status.unwrap().len(), 3);
+        let before = s.version.load(Ordering::SeqCst);
+        s.on_exited(&ExitInfo {
+            code: Some(0),
+            signal: None,
+        });
+        let left = s.info().program_status.unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id.as_deref(), Some("b"));
+        assert!(s.version.load(Ordering::SeqCst) > before);
+        assert_eq!(s.state().kind, StateKind::Exited);
     }
 }

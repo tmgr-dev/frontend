@@ -70,6 +70,29 @@ pub(super) fn shell_state(sh: &ShellRt, screen: &ScreenModel) -> ShellState {
 pub(super) fn apply_osc(
     i: &mut Inner,
     events: Vec<OscEvent>,
+    at: (u64, bool),
+    fx: &mut OscFx,
+    out: &mut Vec<State>,
+) {
+    apply_events(i, events, at, fx, out);
+    if i.shell.is_some() {
+        match i.prog.blocked() {
+            Some(r) => {
+                let kind = r.kind.map_or("blocked", |k| match k {
+                    osc::Kind::Permission => "permission",
+                    osc::Kind::Question => "question",
+                    osc::Kind::Auth => "auth",
+                });
+                out.extend(i.det.on_blocked(at.0, "program", kind));
+            }
+            None => out.extend(i.det.on_unblocked(at.0)),
+        }
+    }
+}
+
+fn apply_events(
+    i: &mut Inner,
+    events: Vec<OscEvent>,
     (now, live): (u64, bool),
     fx: &mut OscFx,
     out: &mut Vec<State>,

@@ -346,6 +346,12 @@ impl ProgramStatus {
         self.drop_active()
     }
 
+    pub fn blocked(&self) -> Option<Record> {
+        self.records()
+            .into_iter()
+            .find(|r| r.state == State::Blocked)
+    }
+
     pub fn records(&self) -> Vec<Record> {
         let mut out = self.records.clone();
         out.sort_by(|a, b| a.id.cmp(&b.id));
