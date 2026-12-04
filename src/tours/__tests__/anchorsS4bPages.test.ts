@@ -2,7 +2,11 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 
 const ANCHORS: Record<string, string[]> = {
-	'pages/PagesIndex.vue': ['pages.new', 'pages.import', 'pages.export'],
+	'components/pagesNav/PagesIndexActions.vue': [
+		'pages.new',
+		'pages.import',
+		'pages.export',
+	],
 	'components/pagesNav/SidebarPagesSection.vue': [
 		'pages.tree',
 		'pages.type-picker',
