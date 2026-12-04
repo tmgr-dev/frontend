@@ -16,6 +16,7 @@
 			>{{ title }}</span
 		>
 		<div
+			data-tauri-drag-region
 			class="flex items-center gap-2"
 			:class="terminalState ? 'min-w-0 flex-1 pl-2' : 'shrink-0'"
 		>

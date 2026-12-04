@@ -1,5 +1,6 @@
 <template>
 	<div
+		data-tauri-drag-region
 		data-testid="docked-terminal-tabs"
 		class="flex min-w-0 flex-1 items-center gap-1"
 	>
