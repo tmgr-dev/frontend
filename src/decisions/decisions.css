@@ -89,7 +89,12 @@ kbd {
 	width: 0;
 }
 .wtitle {
-	margin: 0 auto;
+	margin-left: 4px;
+	min-width: 0;
+	flex: 0 1 auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 	font-size: 12.5px;
 	font-weight: 600;
 	color: var(--fg-muted);
@@ -103,6 +108,7 @@ kbd {
 	justify-content: flex-end;
 	min-width: 76px;
 	flex-shrink: 0;
+	margin-left: auto;
 }
 
 .shell {
@@ -121,41 +127,10 @@ kbd {
 	padding: 0 8px 8px;
 	overflow: auto;
 }
-.ws {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	padding: 8px 8px 6px;
-}
-.ws .logo {
-	width: 22px;
-	height: 22px;
-	border-radius: 6px;
-	background: var(--brand);
-	display: grid;
-	place-items: center;
-	font-weight: 700;
-	font-size: 12px;
-	color: var(--on-brand);
-}
-.ws b {
-	font-weight: 600;
-	font-size: 13px;
-}
-.badge {
-	margin-left: auto;
-	background: var(--brand);
-	color: var(--on-brand);
-	font-size: 11px;
-	font-weight: 600;
-	border-radius: 999px;
-	padding: 0 7px;
-	line-height: 18px;
-}
 .sect {
 	display: flex;
 	align-items: center;
-	padding: 14px 8px 4px;
+	padding: 6px 8px 4px;
 	color: var(--fg-subtle);
 	font-size: 11px;
 	font-weight: 600;
@@ -909,10 +884,13 @@ kbd {
 .tabs {
 	display: flex;
 	gap: 4px;
-	padding: 8px 10px;
-	border-bottom: 1px solid var(--line);
+	flex: 1 1 0;
+	min-width: 0;
+	overflow: hidden;
+	container-type: inline-size;
 }
 .tabs button {
+	flex-shrink: 0;
 	background: none;
 	border: 0;
 	color: var(--fg-muted);
@@ -939,31 +917,43 @@ kbd {
 	font-size: 10.5px;
 	padding: 0 6px;
 }
-.tabs .totals {
-	margin-left: auto;
+.diffbar {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 4px 10px;
+	border-bottom: 1px solid var(--line);
+}
+@container (max-width: 420px) {
+	.tabs kbd {
+		display: none;
+	}
+}
+@container (max-width: 300px) {
+	.tabs .cnt {
+		display: none;
+	}
+}
+.diffbar .totals {
 	align-self: center;
 	font: 12px var(--font-mono);
 	white-space: nowrap;
 	display: inline-flex;
 	gap: 6px;
 }
-.tabs .totals .a {
+.diffbar .totals .a {
 	color: var(--done);
 }
-.tabs .totals .d {
+.diffbar .totals .d {
 	color: var(--fix);
 }
-.tabs .totals .partial {
+.diffbar .totals .partial {
 	color: var(--fg-subtle);
 	font-family: var(--font-sans);
 	font-size: 11px;
 }
-.tabs .totals + .refresh {
-	margin-left: 8px;
-}
-.tabs .refresh {
-	margin-left: auto;
-}
+
 .pane {
 	flex: 1;
 	min-height: 0;
@@ -1509,12 +1499,6 @@ button.quote:hover {
 	font-size: 13px;
 }
 
-.ws-name {
-	display: flex;
-	flex-direction: column;
-	line-height: 1.15;
-	min-width: 0;
-}
 .doom-sub {
 	font-size: 10px;
 	letter-spacing: 0.08em;

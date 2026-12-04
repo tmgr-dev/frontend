@@ -7,8 +7,15 @@
 		>
 			<div class="lights" data-tauri-drag-region></div>
 			<div class="wtitle" data-tauri-drag-region>
-				{{ $t('decisions.window.titlebar') }} <span>— tmgr.dev</span>
+				{{ windowTitle }} <span>— tmgr.dev</span>
 			</div>
+			<DecisionTabs
+				v-if="!embedded && current"
+				:tab="tab"
+				:threads="threadCount"
+				:checks="current.checks.length"
+				@select="selectTab"
+			/>
 			<div class="balance" data-tauri-drag-region>
 				<DockBackButton screen="decisions" />
 			</div>
@@ -19,7 +26,6 @@
 				:selected-id="selectedId"
 				:progress="progress"
 				:query="query"
-				:subtitle="subtitle"
 				@update:query="query = $event"
 				@select="select"
 				:clear-ids="clearIds"
@@ -43,34 +49,9 @@
 						@open-link="openLink"
 					/>
 					<section class="right">
-						<div class="tabs" role="tablist">
-							<button
-								type="button"
-								:class="{ on: tab === 'diff' }"
-								@click="tab = 'diff'"
-							>
-								{{ $t('decisions.tabs.changes') }}
-								<span v-if="threadCount" class="cnt">{{ threadCount }}</span>
-							</button>
-							<button
-								type="button"
-								:class="{ on: tab === 'checks' }"
-								@click="tab = 'checks'"
-							>
-								{{ $t('decisions.tabs.checks') }}
-								<span v-if="current.checks.length" class="cnt">{{
-									current.checks.length
-								}}</span>
-							</button>
-							<button
-								type="button"
-								:class="{ on: tab === 'chat' }"
-								@click="openChat"
-							>
-								{{ $t('decisions.tabs.chat') }} <kbd>C</kbd>
-							</button>
+						<div v-if="tab === 'diff' && currentHasChanges" class="diffbar">
 							<span
-								v-if="tab === 'diff' && currentHasChanges && totals"
+								v-if="totals"
 								class="totals"
 								data-totals
 								:title="
@@ -85,7 +66,6 @@
 								}}</span></span
 							>
 							<button
-								v-if="tab === 'diff' && currentHasChanges"
 								type="button"
 								class="refresh"
 								@click="loadDiff(current.id, true)"
@@ -155,6 +135,7 @@
 		<footer class="statusbar">
 			<span>tmgr.dev</span><span>›</span>
 			<span style="color: var(--fg)">Decisions</span>
+			<span class="doom-sub">{{ $t(subtitle) }}</span>
 			<span class="grow"></span>
 			<div class="keys">
 				<span><kbd>Enter</kbd> {{ $t('decisions.statusbar.accept') }}</span>
@@ -188,6 +169,8 @@
 
 <script lang="ts">
 	import DockBackButton from '@/components/desktop/DockBackButton.vue';
+	import { dockedScreenTitle } from '@/components/desktop/rail/railState';
+	import { isEmbedded } from '@/utils/embedded';
 	import { onLocaleChange, t } from '@/i18n';
 	import { defineComponent } from 'vue';
 	import {
@@ -209,6 +192,7 @@
 		decisionsOpenLink,
 		onDecisionsChanged,
 		onDecisionsFocus,
+		onDecisionsTabSelect,
 	} from '../api';
 	import {
 		beginRequest,
@@ -264,6 +248,12 @@
 		visibleCards,
 	} from '../queue';
 	import { pruneStoredScroll } from '../scroll';
+	import { createTabsSync } from '../tabsSync';
+	import {
+		parseDecisionsTabAction,
+		type DecisionsTab,
+		type DecisionsTabsState,
+	} from '../titlebarTabs';
 	import type {
 		CardView,
 		DiffGroup,
@@ -273,6 +263,7 @@
 	import CardPane from './CardPane.vue';
 	import ChatPane from './ChatPane.vue';
 	import ChecksPane from './ChecksPane.vue';
+	import DecisionTabs from './DecisionTabs.vue';
 	import DiffPane from './DiffPane.vue';
 	import QueueList from './QueueList.vue';
 
@@ -283,7 +274,9 @@
 		stamp?: number;
 	}
 
-	type Tab = 'diff' | 'checks' | 'chat';
+	type Tab = DecisionsTab;
+
+	const tabsSync = createTabsSync();
 
 	export default defineComponent({
 		name: 'DecisionsApp',
@@ -291,6 +284,7 @@
 			CardPane,
 			ChatPane,
 			ChecksPane,
+			DecisionTabs,
 			DiffPane,
 			DockBackButton,
 			QueueList,
@@ -303,6 +297,8 @@
 				selectedId: null as string | null,
 				focusId: null as string | null,
 				unlistenFocus: null as null | (() => void),
+				unlistenTabSelect: null as null | (() => void),
+				embedded: isEmbedded(),
 				query: '',
 				tab: 'diff' as Tab,
 				loaded: false,
@@ -336,6 +332,20 @@
 			};
 		},
 		computed: {
+			windowTitle(): string {
+				return dockedScreenTitle('decisions', t('decisions.window.titlebar'), {
+					decisions: this.progress.pending,
+					outbox: 0,
+				});
+			},
+			tabsState(): DecisionsTabsState {
+				return {
+					visible: !!this.current,
+					tab: this.tab,
+					threads: this.threadCount,
+					checks: this.current?.checks.length ?? 0,
+				};
+			},
 			visible(): CardView[] {
 				return visibleCards(this.cards, new Set(this.resolvedHere));
 			},
@@ -406,6 +416,9 @@
 			},
 		},
 		watch: {
+			tabsState(next: DecisionsTabsState, prev: DecisionsTabsState) {
+				if (this.embedded) tabsSync.push(next, next.tab !== prev.tab);
+			},
 			textDrafts(value: TextDrafts) {
 				saveDrafts(window.localStorage, value);
 			},
@@ -456,6 +469,16 @@
 			} catch {
 				this.unlistenFocus = null;
 			}
+			if (this.embedded) {
+				tabsSync.push(this.tabsState, true);
+				try {
+					this.unlistenTabSelect = await onDecisionsTabSelect((payload) =>
+						this.onTabAction(parseDecisionsTabAction(payload)),
+					);
+				} catch {
+					this.unlistenTabSelect = null;
+				}
+			}
 			await this.refresh();
 		},
 		beforeUnmount() {
@@ -466,6 +489,8 @@
 			window.clearInterval(this.clock);
 			this.unlisten?.();
 			this.unlistenFocus?.();
+			this.unlistenTabSelect?.();
+			tabsSync.dispose();
 			this.stopLocale?.();
 		},
 		methods: {
@@ -633,6 +658,18 @@
 			},
 			openLink(url: string) {
 				if (isHttpUrl(url)) void decisionsOpenLink(url).catch(() => undefined);
+			},
+			selectTab(tab: Tab) {
+				if (tab === 'chat') this.openChat();
+				else this.tab = tab;
+			},
+			onTabAction(action: ReturnType<typeof parseDecisionsTabAction>) {
+				if (!action) return;
+				if (action === 'sync') tabsSync.resend();
+				else if (action === 'refresh') {
+					if (this.current && this.currentHasChanges)
+						void this.loadDiff(this.current.id, true);
+				} else this.selectTab(action);
 			},
 			openChat() {
 				this.tab = 'chat';

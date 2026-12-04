@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { DECISIONS_TAB_SELECT_EVENT } from './titlebarTabs';
 import type { Answer, CardView, DiffGroups, OutgoingMessage } from './types';
 
 export const decisionsList = () => invoke<CardView[]>('decisions_list');
@@ -29,3 +30,8 @@ export const onDecisionsFocus = (
 	handler: (payload: unknown) => void,
 ): Promise<UnlistenFn> =>
 	listen('decisions://focus', (event) => handler(event.payload));
+
+export const onDecisionsTabSelect = (
+	handler: (payload: unknown) => void,
+): Promise<UnlistenFn> =>
+	listen(DECISIONS_TAB_SELECT_EVENT, (event) => handler(event.payload));

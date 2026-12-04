@@ -1,13 +1,5 @@
 <template>
 	<nav class="sidebar">
-		<div class="ws">
-			<div class="logo">⚡</div>
-			<div class="ws-name">
-				<b>Decisions</b>
-				<small class="doom-sub">{{ $t(subtitle) }}</small>
-			</div>
-			<span v-if="progress.pending" class="badge">{{ progress.pending }}</span>
-		</div>
 		<div class="sect">
 			{{ $t('decisions.queue.title')
 			}}<span>{{
@@ -133,7 +125,6 @@
 			selectedId: { type: String as PropType<string | null>, default: null },
 			progress: { type: Object as PropType<QueueProgress>, required: true },
 			query: { type: String, default: '' },
-			subtitle: { type: String, default: 'decisions.subtitle.default' },
 			clearIds: { type: Array as PropType<string[]>, default: () => [] },
 		},
 		emits: ['select', 'dismiss', 'update:query', 'clear-all', 'confirming'],
