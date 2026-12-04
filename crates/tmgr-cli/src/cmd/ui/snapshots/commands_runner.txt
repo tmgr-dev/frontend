@@ -83,6 +83,9 @@ questions haiku | Agents | state
 checkpoints list | Agents | session
 checkpoints diff | Agents | session, n, current
 checkpoints restore | Agents | session, n
+api list | Other | -
+api describe | Other | method
+api call | Other | method, params
 version | Other | -
 login | Account | scopes, with_token, label, no_browser
 logout | Account | -

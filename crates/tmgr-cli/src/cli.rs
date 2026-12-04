@@ -70,6 +70,9 @@ pub enum Command {
     /// Saved states of an agent session's working folder: list, diff and restore
     #[cfg(feature = "runner")]
     Checkpoints(crate::cmd::runner::checkpoints::CheckpointsArgs),
+    /// Call a runner method directly: list, describe and call
+    #[cfg(feature = "runner")]
+    Api(crate::cmd::api::ApiArgs),
     /// Print version, commit and build target
     Version,
     /// Sign in with a device code
