@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.266 — 2026-12-04
+
+- Meeting recorder (beta, macOS): on the Meetings page, turn on "Meeting recorder (beta)", tick "I told the participants" and press Record to capture your microphone ("You") and the audio playing on your Mac ("Others") from any call app, with no bot joining. Press Stop and the recording is transcribed on this Mac with the local Whisper model (large-v3-turbo when installed, with a progress bar and Cancel). Recordings stay in a local list with timecoded You/Others transcripts you can view and copy; audio can be deleted separately. Nothing is uploaded. System audio needs macOS 14.2 or newer and the Audio Recording permission; on macOS 13.3 to 14.1 only the microphone is recorded. A self-test button checks both channels. Install a speech model first in Manager, Voice.
+
 ## 0.9.265 — 2026-12-04
 
 - Terminal: open shells on your other Macs from the Terminal window. Every machine linked with `tmgr link` gets its own group with a "+"; a new remote terminal asks for that machine's PIN (needed to create a shell, never stored) and an absolute folder path. If a machine is offline, runs an old tmgr, or has remote shells turned off, its "+" is disabled and a hint explains why (turn them on there with `tmgr link scope <this-mac> --allow-shell`). Needs tmgr CLI 1.0.225 or newer on both Macs. Remote tabs are not reopened when you reopen the Terminal window; the shells keep running and stay listed under their machine.
