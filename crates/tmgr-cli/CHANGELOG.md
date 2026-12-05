@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.232
+
+- Runner (`TM-1244`): `opencode` now has a bypass mode. `tmgr run --agent opencode --mode bypass` (and New session in `tmgr attach` and the desktop Manager Chat) starts `opencode --agent build --auto`: every permission opencode would ask for, including `.env` reads and access outside the project, is allowed once; explicit deny rules still hold. It needs an opencode that has `--auto` (1.19.6 checked; an older opencode ignores the flag and keeps asking). Same gates as for Claude Code and Codex: the typed confirmation, the cloud approval for unattended runs, no manager writes into the session, and agent switch never carries it over. Restart the runner to apply.
+- Runner (`TM-1244`): a run prompt that starts with `-` once invisible, control or bidi characters are removed is refused, as is a prompt that is empty after that. Before, such a prompt could reach the agent as a command-line flag (for example `--yolo` for opencode). Restart the runner to apply.
+
 ## 1.0.231
 
 - Attach (`TM-1241`): `tmgr attach` run inside a desktop Terminal tab no longer squashes the tab. Attach used to list the shell it was running in, show it in a pane and resize that shell to the pane, which shrank its own terminal in a loop until only the header and status line were left. Attach now leaves the shell it runs in out of the session list, and `tmgr attach` without an argument picks another session (naming the current shell is refused).
