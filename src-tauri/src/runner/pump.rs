@@ -8,7 +8,7 @@ use tmgr_ipc::api::{EventMsg, Line, ServerMsg, Snapshot};
 
 use super::api::{state_from_ipc, Detail, RunnerSession, RunnerState, TaskRef};
 use super::conn::{read_frame, Frame};
-use super::render::{cap_line, cap_snapshot, empty_line, render_diff, render_full_window, ScreenPush, MAX_COLS, MAX_ROWS};
+use super::render::{mouse_seq, cap_line, cap_snapshot, empty_line, render_diff, render_full_window, ScreenPush, MAX_COLS, MAX_ROWS};
 use super::sanitize;
 use super::shell::{program_views, ProgramView, ShellView};
 
@@ -39,6 +39,7 @@ pub struct PumpCore {
   snap: Option<Snapshot>,
   viewport: Option<(u16, u16)>,
   sent_window: Option<(usize, usize, usize)>,
+  sent_mouse: tmgr_ipc::api::MouseMode,
   seq: u64,
   acked: u64,
   dirty: bool,
@@ -82,9 +83,20 @@ impl PumpCore {
       return Vec::new();
     }
     self.sent_window = Some(win);
+    let data = render_full_window(snap, win.0, win.1, win.2) + &self.mouse_update();
     self.seq += 1;
-    vec![TermFrame::Data { seq: self.seq, data: render_full_window(snap, win.0, win.1, win.2) }]
+    vec![TermFrame::Data { seq: self.seq, data }]
   }
+  fn mouse_update(&mut self) -> String {
+    let Some(snap) = self.snap.as_ref() else { return String::new() };
+    let mouse = snap.modes.mouse;
+    if self.sent_mouse == mouse {
+      return String::new();
+    }
+    self.sent_mouse = mouse;
+    mouse_seq(mouse)
+  }
+
   fn unacked(&self) -> u64 {
     self.seq - self.acked
   }
@@ -183,6 +195,7 @@ impl PumpCore {
       render_diff(&shifted, cursor, push.modes, rows, cols)
     };
     self.sent_window = Some(win);
+    let data = data + &self.mouse_update();
     self.seq += 1;
     out.push(TermFrame::Data { seq: self.seq, data });
     out
@@ -205,8 +218,9 @@ impl PumpCore {
     if let Some(snap) = self.snap.as_ref() {
       let win = window_for(snap, self.viewport);
       self.sent_window = Some(win);
+      let data = render_full_window(snap, win.0, win.1, win.2) + &self.mouse_update();
       self.seq += 1;
-      out.push(TermFrame::Data { seq: self.seq, data: render_full_window(snap, win.0, win.1, win.2) });
+      out.push(TermFrame::Data { seq: self.seq, data });
     }
     out
   }
@@ -434,6 +448,36 @@ mod tests {
         _ => None,
       })
       .collect()
+  }
+
+  fn with_mouse(mut p: ScreenPush, level: &str) -> ScreenPush {
+    let mo = json!({"l": level, "e": "sgr"});
+    let modes = json!({"ac": false, "bp": false, "alt": false, "hc": false, "mo": mo});
+    if let Some(snapshot) = p.snapshot.as_mut() {
+      snapshot.modes = serde_json::from_value(modes.clone()).unwrap();
+    }
+    p.modes = Some(serde_json::from_value(modes).unwrap());
+    p
+  }
+
+  #[test]
+  fn mouse_mode_is_sent_once_and_again_only_when_it_changes() {
+    let mut core = PumpCore::default();
+    let first = data(&core.on_push(&with_mouse(full(0), "any")));
+    assert!(first[0].1.ends_with("\x1b[?1003h\x1b[?1006h"), "{:?}", first[0].1);
+    let mut next_seq = 1;
+    let mut push = |core: &mut PumpCore, p: ScreenPush| {
+      let out = data(&core.on_push(&p));
+      core.on_ack(next_seq);
+      next_seq += 1;
+      out
+    };
+    let same = push(&mut core, with_mouse(diff(1), "any"));
+    assert!(!same[0].1.contains("?1003") && !same[0].1.contains("?1000"), "{:?}", same[0].1);
+    let changed = push(&mut core, with_mouse(diff(2), "drag"));
+    assert!(changed[0].1.ends_with("\x1b[?1002h\x1b[?1006h"), "{:?}", changed[0].1);
+    let off = push(&mut core, with_mouse(diff(3), "off"));
+    assert!(off[0].1.ends_with("\x1b[?1000l\x1b[?1006l"), "{:?}", off[0].1);
   }
 
   #[test]
