@@ -481,6 +481,21 @@ mod tests {
   }
 
   #[test]
+  fn a_mouse_change_held_back_by_missing_acks_arrives_with_the_catch_up_redraw() {
+    let mut core = PumpCore::default();
+    let mut sent = core.on_push(&full(0));
+    for n in 1..8 {
+      sent.extend(core.on_push(&diff(n)));
+    }
+    sent.extend(core.on_push(&with_mouse(diff(8), "any")));
+    assert!(data(&sent).iter().all(|(_, d)| !d.contains("?1003h")));
+    let redraw = data(&core.on_ack(4));
+    assert!(redraw[0].1.ends_with("\x1b[?1003h\x1b[?1006h"), "{:?}", redraw[0].1);
+    let later = data(&core.on_push(&with_mouse(diff(9), "any")));
+    assert!(later.iter().all(|(_, d)| !d.contains("?1003")));
+  }
+
+  #[test]
   fn ten_pushes_without_acks_send_four_frames_then_one_full_redraw() {
     let mut core = PumpCore::default();
     let mut sent = core.on_push(&full(0));
