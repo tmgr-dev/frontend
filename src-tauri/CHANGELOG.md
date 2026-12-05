@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.285 — 2026-12-05
+
+- Terminal: the mouse wheel now goes to the program inside `tmgr attach` (and other full-screen programs that track the mouse) instead of scrolling the runner scrollback; with mouse reporting off the wheel scrolls as before. Clicks from programs that use the old X10 mouse encoding are now delivered too.
+
 ## 0.9.284 — 2026-12-05
 
 - Manager Chat: New session offers Bypass permissions for opencode (it runs `opencode --auto`; the runner on that machine must be updated too). Desktop-side prompts that start with `-` after invisible characters are removed are refused by the runner.
