@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.286 — 2026-12-05
+
+- The bottom status bar is back: running task, plugin items, Local badge, breadcrumb and version are in the footer again, as before 0.9.282. The compact headers of Pages, Outbox, Terminal and Decisions stay.
+- Minimize and fullscreen buttons are visible next to Close on every screen, including Manager, Decisions, Outbox and Terminal.
+
 ## 0.9.285 — 2026-12-05
 
 - Terminal: the mouse wheel now goes to the program inside `tmgr attach` (and other full-screen programs that track the mouse) instead of scrolling the runner scrollback; with mouse reporting off the wheel scrolls as before. Clicks from programs that use the old X10 mouse encoding are now delivered too.
