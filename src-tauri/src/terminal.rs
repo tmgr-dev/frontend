@@ -206,15 +206,19 @@ pub async fn shell_attach<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn shell_input<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, handle: String, data: String) -> Result<(), String> {
+pub async fn shell_input<R: Runtime>(webview: Webview<R>, runner: State<'_, Runner>, remote: State<'_, RemoteShells>, handle: String, data: String, binary: Option<bool>) -> Result<(), String> {
   require_label(webview.label(), LABEL)?;
   let label = webview.label().to_owned();
+  let binary = binary.unwrap_or(false);
   if remote.owns(&handle) {
+    if binary && !data.is_ascii() {
+      return Ok(());
+    }
     let remote = remote.inner().clone();
     return blocking(move || remote.input(&label, &handle, &data)).await;
   }
   let runner = runner.inner().clone();
-  blocking(move || runner.shell_input(&label, &handle, &data)).await
+  blocking(move || runner.shell_input_as(&label, &handle, &data, binary)).await
 }
 
 #[tauri::command]

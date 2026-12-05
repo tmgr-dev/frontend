@@ -363,12 +363,17 @@ impl Runner {
       .ok_or_else(|| TERMINAL_CLOSED.to_owned())
   }
 
+  #[cfg(test)]
   pub fn shell_input(&self, label: &str, handle: &str, data: &str) -> Result<(), String> {
+    self.shell_input_as(label, handle, data, false)
+  }
+
+  pub fn shell_input_as(&self, label: &str, handle: &str, data: &str, binary: bool) -> Result<(), String> {
     if data.len() > MAX_INPUT {
       return Err("input too large".to_owned());
     }
     let (sid, t) = self.shell_term(label, handle)?;
-    Self::write_input(&t, &sid, data)
+    Self::write_input(&t, &sid, &super::input_bytes(data, binary)?)
   }
 
   pub fn shell_resize(&self, label: &str, handle: &str, cols: u32, rows: u32) -> Result<(), String> {

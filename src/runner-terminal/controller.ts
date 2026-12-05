@@ -6,11 +6,12 @@ import { describeState, sanitizeState, type StateView } from '@/runner/states';
 export interface TermLike {
 	write(data: string, done?: () => void): void;
 	rows: number;
+	modes?: { mouseTrackingMode: string };
 }
 
 export interface TermHostApi {
 	ack(seq: number): unknown;
-	input(data: string): unknown;
+	input(data: string, binary?: boolean): unknown;
 	scroll(offset: number): unknown;
 	detach(): unknown;
 	openLink(url: string): unknown;
@@ -61,14 +62,13 @@ export const createController = (deps: {
 	let noticeError: unknown = null;
 	let hasNotice = false;
 	let inputInFlight = false;
-	let pendingInput = '';
+	let pendingInput: { data: string; binary: boolean }[] = [];
 
 	const flushInput = () => {
 		if (inputInFlight || closed || pendingInput.length === 0) return;
-		const chunk = pendingInput;
-		pendingInput = '';
+		const { data: chunk, binary } = pendingInput.shift()!;
 		inputInFlight = true;
-		Promise.resolve(api.input(chunk))
+		Promise.resolve(binary ? api.input(chunk, true) : api.input(chunk))
 			.then(
 				() => {
 					hasNotice = false;
@@ -94,11 +94,15 @@ export const createController = (deps: {
 		void api.scroll(next);
 	};
 
-	const onInput = (data: string) => {
+	const queueInput = (data: string, binary: boolean) => {
 		if (closed || data.length === 0) return;
-		pendingInput += data;
+		const last = pendingInput[pendingInput.length - 1];
+		if (last && last.binary === binary) last.data += data;
+		else pendingInput.push({ data, binary });
 		flushInput();
 	};
+
+	const onInput = (data: string) => queueInput(data, false);
 
 	return {
 		handleFrame(frame: TermFrame) {
@@ -119,12 +123,14 @@ export const createController = (deps: {
 					break;
 				case 'closed':
 					closed = true;
-					pendingInput = '';
+					pendingInput = [];
 					view.showClosed(frame.reason);
 					break;
 			}
 		},
 		onInput,
+		onBinary: (data: string) => queueInput(data, true),
+		mouseTracking: () => (term.modes?.mouseTrackingMode ?? 'none') !== 'none',
 		wheel(deltaY: number) {
 			if (deltaY === 0) return;
 			scrollTo(offset + (deltaY < 0 ? WHEEL_STEP : -WHEEL_STEP));
@@ -170,7 +176,7 @@ export const createController = (deps: {
 			offset = 0;
 			max = 0;
 			hasNotice = false;
-			pendingInput = '';
+			pendingInput = [];
 			view.hideClosed();
 			view.setScrollText(null);
 			view.setNotice(null);

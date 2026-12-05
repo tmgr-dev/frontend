@@ -139,6 +139,13 @@ fn err(e: ConnError) -> String {
   e.message().to_owned()
 }
 
+pub fn input_bytes(data: &str, binary: bool) -> Result<Vec<u8>, String> {
+  if !binary {
+    return Ok(data.as_bytes().to_vec());
+  }
+  data.chars().map(|c| u8::try_from(u32::from(c)).map_err(|_| "invalid binary input".to_owned())).collect()
+}
+
 pub fn clamp_size(cols: u32, rows: u32) -> (u16, u16) {
   (cols.clamp(1, MAX_COLS) as u16, rows.clamp(1, MAX_ROWS) as u16)
 }
@@ -522,17 +529,22 @@ impl Runner {
     Ok(())
   }
 
+  #[cfg(test)]
   pub fn term_input(&self, sid: &str, data: &str) -> Result<(), String> {
+    self.term_input_as(sid, data, false)
+  }
+
+  pub fn term_input_as(&self, sid: &str, data: &str, binary: bool) -> Result<(), String> {
     if data.len() > MAX_INPUT {
       return Err("input too large".to_owned());
     }
     let t = self.term(sid)?;
-    Self::write_input(&t, sid, data)
+    Self::write_input(&t, sid, &input_bytes(data, binary)?)
   }
 
-  fn write_input(t: &TermHandle, sid: &str, data: &str) -> Result<(), String> {
+  fn write_input(t: &TermHandle, sid: &str, data: &[u8]) -> Result<(), String> {
     let mut w = lock(&t.writer);
-    write_frame(&mut *w, &input_frame(sid, data.as_bytes())).map_err(|e| e.to_string())?;
+    write_frame(&mut *w, &input_frame(sid, data)).map_err(|e| e.to_string())?;
     w.flush().map_err(|e| e.to_string())
   }
 
@@ -1021,6 +1033,8 @@ mod tests {
     let info = r.term_attach(SID, 9999, 0, |_| true).unwrap();
     assert_eq!(info.session, SID);
     r.term_input(SID, "ls\r").unwrap();
+    r.term_input_as(SID, "\x1b[M \u{e0}\u{ff}", true).unwrap();
+    assert_eq!(r.term_input_as(SID, "\u{100}", true).unwrap_err(), "invalid binary input");
     assert_eq!(r.term_input(SID, &"a".repeat(MAX_INPUT + 1)).unwrap_err(), "input too large");
     r.term_input(SID, &"a".repeat(MAX_INPUT)).unwrap();
     r.term_resize(SID, 0, 9999).unwrap();
@@ -1041,7 +1055,8 @@ mod tests {
     assert_eq!(jsons[3], json!({"type": "detach"}));
     let inputs: Vec<_> = log.frames.iter().filter_map(|f| if let Frame::Bin(b) = f { Some(b) } else { None }).collect();
     assert_eq!((inputs[0].tag, inputs[0].session.as_str(), inputs[0].data.as_slice()), (3, SID, &b"ls\r"[..]));
-    assert_eq!(inputs[1].data.len(), MAX_INPUT);
+    assert_eq!(inputs[1].data.as_slice(), &b"\x1b[M \xe0\xff"[..]);
+    assert_eq!(inputs[2].data.len(), MAX_INPUT);
   }
 
   #[test]

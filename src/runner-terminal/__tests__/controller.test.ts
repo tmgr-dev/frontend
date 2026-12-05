@@ -195,4 +195,31 @@ describe('terminal controller', () => {
 		await Promise.resolve();
 		expect(sent).toEqual(['a', 'bc', 'd']);
 	});
+
+	it('sends binary input as a separate binary chunk, in order', async () => {
+		const { controller, api } = setup();
+		controller.onInput('a');
+		controller.onBinary('\x1b[M \xe0\xe0');
+		controller.onBinary('\x1b[M!!!');
+		controller.onInput('b');
+		for (let i = 0; i < 8; i++) await Promise.resolve();
+		expect(api.input.mock.calls).toEqual([
+			['a'],
+			['\x1b[M \xe0\xe0\x1b[M!!!', true],
+			['b'],
+		]);
+	});
+
+	it('reports mouse tracking from the terminal modes', () => {
+		const { controller, term } = setup();
+		expect(controller.mouseTracking()).toBe(false);
+		(term as { modes?: { mouseTrackingMode: string } }).modes = {
+			mouseTrackingMode: 'none',
+		};
+		expect(controller.mouseTracking()).toBe(false);
+		(term as { modes?: { mouseTrackingMode: string } }).modes = {
+			mouseTrackingMode: 'vt200',
+		};
+		expect(controller.mouseTracking()).toBe(true);
+	});
 });

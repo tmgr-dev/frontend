@@ -40,8 +40,15 @@ export const shellAttach = (
 	});
 };
 
-export const shellInput = (handle: string, data: string): Promise<void> =>
-	invoke<void>('shell_input', { handle, data });
+export const shellInput = (
+	handle: string,
+	data: string,
+	binary?: boolean,
+): Promise<void> =>
+	invoke<void>(
+		'shell_input',
+		binary ? { handle, data, binary } : { handle, data },
+	);
 
 export const shellResize = (
 	handle: string,

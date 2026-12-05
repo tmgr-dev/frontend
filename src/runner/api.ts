@@ -159,8 +159,11 @@ export const runnerTermAttach = (
 export const runnerTermAck = (seq: number): Promise<void> =>
 	invoke<void>('runner_term_ack', { seq });
 
-export const runnerTermInput = (data: string): Promise<void> =>
-	invoke<void>('runner_term_input', { data });
+export const runnerTermInput = (
+	data: string,
+	binary?: boolean,
+): Promise<void> =>
+	invoke<void>('runner_term_input', binary ? { data, binary } : { data });
 
 export const runnerTermResize = (cols: number, rows: number): Promise<void> =>
 	invoke<void>('runner_term_resize', { cols, rows });

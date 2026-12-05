@@ -86,6 +86,9 @@
 			const controller = createController({
 				term: {
 					write: (data, done) => xterm?.term.write(data, done),
+					get modes() {
+						return xterm?.term.modes;
+					},
 					get rows() {
 						return xterm?.term.rows ?? 24;
 					},
@@ -94,7 +97,10 @@
 				paste: (text) => xterm?.term.paste(text),
 				api: {
 					ack: (seq) => ready.then((h) => shellAck(h, seq)).catch(() => {}),
-					input: (data) => ready.then((h) => shellInput(h, data)),
+					input: (data, binary) =>
+						ready.then((h) =>
+							binary ? shellInput(h, data, true) : shellInput(h, data),
+						),
 					scroll: (offset) => ready.then((h) => shellScroll(h, offset)),
 					detach: () => Promise.resolve(),
 					openLink: (url) => shellOpenLink(url),

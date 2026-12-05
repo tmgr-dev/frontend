@@ -471,9 +471,9 @@ pub async fn runner_term_ack<R: Runtime>(window: WebviewWindow<R>, runner: State
 }
 
 #[tauri::command]
-pub async fn runner_term_input<R: Runtime>(window: WebviewWindow<R>, runner: State<'_, Runner>, data: String) -> Result<(), String> {
+pub async fn runner_term_input<R: Runtime>(window: WebviewWindow<R>, runner: State<'_, Runner>, data: String, binary: Option<bool>) -> Result<(), String> {
   let (runner, sid) = (runner.inner().clone(), term_session(&window)?);
-  blocking(move || runner.term_input(&sid, &data)).await
+  blocking(move || runner.term_input_as(&sid, &data, binary.unwrap_or(false))).await
 }
 
 #[tauri::command]

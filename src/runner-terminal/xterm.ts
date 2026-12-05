@@ -56,6 +56,8 @@ export const wireTerminal = (
 		handleKey(event: KeyEventLike): boolean;
 		wheel(deltaY: number): void;
 		onInput(data: string): void;
+		onBinary(data: string): void;
+		mouseTracking(): boolean;
 	},
 ) => {
 	term.attachCustomKeyEventHandler(
@@ -64,6 +66,7 @@ export const wireTerminal = (
 	host.addEventListener(
 		'wheel',
 		(event) => {
+			if (controller.mouseTracking()) return;
 			event.preventDefault();
 			event.stopPropagation();
 			controller.wheel(event.deltaY);
@@ -71,4 +74,5 @@ export const wireTerminal = (
 		{ capture: true, passive: false },
 	);
 	term.onData((data) => controller.onInput(data));
+	term.onBinary((data) => controller.onBinary(data));
 };
