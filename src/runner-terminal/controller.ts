@@ -130,7 +130,8 @@ export const createController = (deps: {
 		},
 		onInput,
 		onBinary: (data: string) => queueInput(data, true),
-		mouseTracking: () => (term.modes?.mouseTrackingMode ?? 'none') !== 'none',
+		mouseTracking: () =>
+			!['none', 'x10'].includes(term.modes?.mouseTrackingMode ?? 'none'),
 		wheel(deltaY: number) {
 			if (deltaY === 0) return;
 			scrollTo(offset + (deltaY < 0 ? WHEEL_STEP : -WHEEL_STEP));

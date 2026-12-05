@@ -218,6 +218,10 @@ describe('terminal controller', () => {
 		};
 		expect(controller.mouseTracking()).toBe(false);
 		(term as { modes?: { mouseTrackingMode: string } }).modes = {
+			mouseTrackingMode: 'x10',
+		};
+		expect(controller.mouseTracking()).toBe(false);
+		(term as { modes?: { mouseTrackingMode: string } }).modes = {
 			mouseTrackingMode: 'vt200',
 		};
 		expect(controller.mouseTracking()).toBe(true);
