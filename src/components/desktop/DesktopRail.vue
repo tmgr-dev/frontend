@@ -96,6 +96,7 @@
 	import {
 		computed,
 		defineComponent,
+		nextTick,
 		onBeforeUnmount,
 		onMounted,
 		ref,
@@ -220,10 +221,20 @@
 				t(collapsed.value ? 'desktop.rail.expand' : 'desktop.rail.collapse'),
 			);
 
+			let activation = 0;
 			const activate = (key: RailKey) => {
+				activation += 1;
 				const path = railRoute(key, workspaceCode.value);
 				if (path) {
-					void showScreen(key).then(() => router.push(path));
+					const seq = activation;
+					void router
+						.push(path)
+						.catch(() => {})
+						.then(() => nextTick())
+						.then(() => new Promise((r) => requestAnimationFrame(r)))
+						.then(() => {
+							if (seq === activation) return showScreen(key);
+						});
 					return;
 				}
 				if (key === 'tasks' || key === 'pages') return;

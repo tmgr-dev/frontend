@@ -5,6 +5,7 @@
 	"windows": ["outbox"],
 	"webviews": ["outbox"],
 	"permissions": [
+		"allow-screens-trace",
 		"core:event:allow-listen",
 		"core:event:allow-unlisten",
 		"allow-hotkey-open",

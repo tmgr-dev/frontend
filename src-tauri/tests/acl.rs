@@ -88,6 +88,8 @@ probes!(
   screen_show,
   screens_layout,
   screens_suspend,
+  screens_set_background,
+  screens_trace,
   terminal_set_title,
   screens_active,
   screen_pop_out,
@@ -620,7 +622,7 @@ fn docked_pages_never_take_a_webview_window_command_argument() {
     assert!(!signature.contains("WebviewWindow"), "{signature}");
     commands += 1;
   }
-  assert_eq!(commands, 9);
+  assert_eq!(commands, 11);
   let header = std::fs::read_to_string(src.join("screen_header.rs")).unwrap();
   let header = header.split("#[cfg(test)]").next().unwrap();
   let mut header_commands = 0;
@@ -809,6 +811,22 @@ fn dock_back_is_granted_only_by_window_scoped_capabilities() {
       assert_eq!(cap["webviews"], serde_json::json!(["main"]));
       assert!(cap.get("windows").is_none());
     }
+  }
+}
+
+#[test]
+fn screens_set_background_is_allowed_for_the_main_webview_only() {
+  assert!(call("main", "screens_set_background").is_ok());
+  for child in ["manager", "decisions", "outbox", "terminal"] {
+    assert!(denied(child, "screens_set_background"), "child {child}");
+  }
+}
+
+#[test]
+fn screens_trace_is_allowed_for_main_and_docked_children() {
+  assert!(call("main", "screens_trace").is_ok());
+  for child in ["manager", "decisions", "outbox", "terminal"] {
+    assert!(child_call(child, "screens_trace").is_ok(), "child {child}");
   }
 }
 

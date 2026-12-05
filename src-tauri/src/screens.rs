@@ -113,6 +113,9 @@ const DOCKED: [Screen; 4] = [Screen::Manager, Screen::Decisions, Screen::Outbox,
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const DOCKED: [Screen; 2] = [Screen::Manager, Screen::Terminal];
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const FALLBACK_BACKGROUND: (u8, u8, u8) = (17, 24, 39);
+
 const DEFAULT_RAIL: f64 = 72.0;
 const DEFAULT_TITLEBAR: f64 = 40.0;
 
@@ -211,6 +214,8 @@ pub struct ScreensState {
   #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
   suspension: Mutex<Suspension>,
   exiting: AtomicBool,
+  #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+  background: Mutex<Option<(u8, u8, u8)>>,
 }
 
 impl Default for ScreensState {
@@ -222,6 +227,7 @@ impl Default for ScreensState {
       docking: Mutex::new(Vec::new()),
       suspension: Mutex::new(Suspension::default()),
       exiting: AtomicBool::new(false),
+      background: Mutex::new(None),
     }
   }
 }
@@ -272,10 +278,14 @@ pub fn child_bounds(inner_w: f64, inner_h: f64, rail: f64, titlebar: f64) -> (f6
 }
 
 #[cfg(target_os = "macos")]
+const THEME_BOOTSTRAP: &str = r#"(function(){try{var h=document.documentElement,b=localStorage.getItem('tmgr.screenBg'),d=localStorage.getItem('tmgr.screenDark');if(b){h.style.backgroundColor=b;}h.classList.toggle('dark',d===null?matchMedia('(prefers-color-scheme: dark)').matches:d==='1');}catch(e){}})();"#;
+
+#[cfg(target_os = "macos")]
 pub fn child_builder<R: Runtime>(label: &str, path: &str) -> tauri::WebviewBuilder<R> {
   let url = if path.contains('?') { format!("{path}&embedded=1") } else { format!("{path}?embedded=1") };
   tauri::WebviewBuilder::new(label, tauri::WebviewUrl::App(url.into()))
     .initialization_script("window.__TMGR_EMBEDDED__ = true;")
+    .initialization_script(THEME_BOOTSTRAP)
     .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
 }
 
@@ -312,6 +322,12 @@ fn current_bounds<R: Runtime>(app: &AppHandle<R>, main: &Window<R>) -> (f64, f64
   let scale = main.scale_factor().unwrap_or(1.0);
   let (w, h) = main.inner_size().map(|s| (s.width as f64 / scale, s.height as f64 / scale)).unwrap_or((0.0, 0.0));
   child_bounds(w, h, rail, titlebar)
+}
+
+#[cfg(target_os = "macos")]
+fn background_color<R: Runtime>(app: &AppHandle<R>) -> tauri::utils::config::Color {
+  let (r, g, b) = app.try_state::<ScreensState>().and_then(|s| *s.background.lock().unwrap_or_else(|e| e.into_inner())).unwrap_or(FALLBACK_BACKGROUND);
+  tauri::utils::config::Color(r, g, b, 255)
 }
 
 #[cfg(target_os = "macos")]
@@ -394,8 +410,31 @@ fn suspend_active<R: Runtime>(app: &AppHandle<R>) {
   });
 }
 
+const TRACE_FILE: &str = "switch-trace.log";
+const TRACE_MAX_BYTES: u64 = 256 * 1024;
+
+fn trace<R: Runtime>(app: &AppHandle<R>, who: &str, event: &str) {
+  use std::io::Write;
+  let Ok(dir) = app.path().app_log_dir() else { return };
+  let _ = std::fs::create_dir_all(&dir);
+  let path = dir.join(TRACE_FILE);
+  let oversized = std::fs::metadata(&path).map(|m| m.len() > TRACE_MAX_BYTES).unwrap_or(false);
+  let mut options = std::fs::OpenOptions::new();
+  options.create(true);
+  if oversized {
+    options.write(true).truncate(true);
+  } else {
+    options.append(true);
+  }
+  let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+  if let Ok(mut file) = options.open(path) {
+    let _ = writeln!(file, "t={ms} {who} {event}");
+  }
+}
+
 #[cfg(target_os = "macos")]
 fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str>) {
+  trace(app, "rust", &format!("show_docked {} begin", screen.name()));
   resume_suspended(app);
   let Some(label) = screen.docked_label() else { return };
   if let Some(surface @ Surface::Standalone(_)) = find(app, label) {
@@ -420,6 +459,7 @@ fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str
   let webview = match app.get_webview(label) {
     Some(webview) => {
       place(&webview, bounds);
+      trace(app, "rust", &format!("{label} placed (warm)"));
       webview
     }
     None => {
@@ -430,7 +470,10 @@ fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str
         _ => crate::outbox::docked_builder(app),
       };
       match main.add_child(builder, LogicalPosition::new(bounds.0, bounds.1), LogicalSize::new(bounds.2, bounds.3)) {
-        Ok(webview) => webview,
+        Ok(webview) => {
+          trace(app, "rust", &format!("{label} add_child done (cold)"));
+          webview
+        }
         Err(e) => {
           log::error!("[screens] {label} child failed: {e}");
           open_standalone(app, screen, card);
@@ -441,8 +484,11 @@ fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str
     }
   };
   hide_docked_except(app, Some(screen));
+  trace(app, "rust", &format!("{label} others hidden"));
   let _ = webview.show();
+  trace(app, "rust", &format!("{label} shown"));
   let _ = webview.set_focus();
+  trace(app, "rust", &format!("{label} focused"));
   set_active(app, Some(screen));
 }
 
@@ -709,6 +755,28 @@ pub fn screens_layout<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, state:
   }
   *state.insets.lock().unwrap_or_else(|e| e.into_inner()) = (rail_width.max(0.0), titlebar_height.max(0.0));
   relayout(&app);
+  Ok(())
+}
+
+#[tauri::command]
+pub fn screens_trace<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, event: String) {
+  let event: String = event.chars().filter(|c| c.is_ascii_alphanumeric() || " =_-".contains(*c)).take(48).collect();
+  trace(&app, webview.label(), &event);
+}
+
+#[tauri::command]
+pub fn screens_set_background<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, state: State<'_, ScreensState>, r: u8, g: u8, b: u8) -> Result<(), String> {
+  require_label(webview.label(), "main")?;
+  *state.background.lock().unwrap_or_else(|e| e.into_inner()) = Some((r, g, b));
+  #[cfg(target_os = "macos")]
+  {
+    let color = background_color(&app);
+    if let Some(main) = main_window(&app) {
+      let _ = main.set_background_color(Some(color));
+    }
+  }
+  #[cfg(not(target_os = "macos"))]
+  let _ = app;
   Ok(())
 }
 

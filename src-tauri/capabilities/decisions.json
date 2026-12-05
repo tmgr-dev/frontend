@@ -5,6 +5,7 @@
 	"windows": ["decisions"],
 	"webviews": ["decisions"],
 	"permissions": [
+		"allow-screens-trace",
 		"core:event:allow-listen",
 		"core:event:allow-unlisten",
 		"allow-decisions-list",

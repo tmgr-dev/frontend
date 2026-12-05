@@ -172,6 +172,8 @@ const APP_COMMANDS: &[&str] = &[
   "screen_show",
   "screens_layout",
   "screens_suspend",
+  "screens_set_background",
+  "screens_trace",
   "terminal_set_title",
   "screens_active",
   "screen_pop_out",
