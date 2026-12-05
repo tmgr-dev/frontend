@@ -1,6 +1,10 @@
 import { expect, test } from '@playwright/test';
 import { desktopPage } from './desktopShell.mjs';
 
+const MAC_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+const MAC = { platform: 'MacIntel', userAgent: MAC_UA };
+
 const SHOTS = process.env.TM1247_SHOTS;
 
 const SCREENS = [
@@ -16,7 +20,7 @@ const SCREENS = [
 const CONTROLS = ['Close', 'Minimize', 'Maximize'];
 
 const open = async (page, { path, docked }, width) => {
-  await desktopPage(page, { taskCount: 3 }, {});
+  await desktopPage(page, { taskCount: 3 }, { platform: MAC });
   await page.setViewportSize({ width, height: 700 });
   if (docked)
     await page.addInitScript((screen) => {
