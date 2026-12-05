@@ -5,7 +5,7 @@
 		data-tauri-drag-region
 		class="@container fixed top-0 right-0 z-40 flex items-center justify-between border-b border-line bg-surface px-3"
 		:style="{
-			left: 'var(--rail-w, 0px)',
+			left: barLeft,
 			height: `${TITLEBAR_HEIGHT}px`,
 		}"
 	>
@@ -35,7 +35,6 @@
 				<ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
 				<span class="@max-[700px]:hidden">{{ $t('desktop.rail.popOut') }}</span>
 			</button>
-			<WindowControls v-if="showControls" class="shrink-0" />
 		</div>
 	</div>
 </template>
@@ -48,7 +47,6 @@
 	import DockedDecisionsTabs from './DockedDecisionsTabs.vue';
 	import DockedOutboxHeader from './DockedOutboxHeader.vue';
 	import DockedTerminalTabs from './DockedTerminalTabs.vue';
-	import WindowControls from './WindowControls.vue';
 	import {
 		activeScreen,
 		decisionsTabs,
@@ -66,7 +64,6 @@
 			DockedDecisionsTabs,
 			DockedOutboxHeader,
 			DockedTerminalTabs,
-			WindowControls,
 			ExternalLink,
 		},
 		setup() {
@@ -120,7 +117,9 @@
 				outboxState,
 				terminalState,
 				title,
-				showControls: !hasNativeTitleBar(),
+				barLeft: hasNativeTitleBar()
+					? 'var(--rail-w, 0px)'
+					: 'max(var(--rail-w, 0px), 7rem)',
 				TITLEBAR_HEIGHT,
 			};
 		},

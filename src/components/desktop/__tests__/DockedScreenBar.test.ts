@@ -13,9 +13,10 @@ import {
 } from '../rail/activeScreen';
 
 const mockInvoke = jest.fn();
+let mockNativeTitleBar = true;
 
 jest.mock('@/utils/desktop', () => ({
-	hasNativeTitleBar: () => true,
+	hasNativeTitleBar: () => mockNativeTitleBar,
 	isDesktopApp: () => true,
 }));
 
@@ -103,6 +104,7 @@ beforeEach(async () => {
 	decisionsTabs.value = null;
 	outboxHeader.value = null;
 	terminalHeader.value = null;
+	mockNativeTitleBar = true;
 	document.body.innerHTML = '';
 });
 
@@ -359,5 +361,29 @@ describe('DockedScreenBar terminal tabs', () => {
 			.forEach((button) =>
 				expect(button.hasAttribute('data-tauri-drag-region')).toBe(false),
 			);
+	});
+});
+
+describe('DockedScreenBar left edge', () => {
+	const leftOf = (container: HTMLElement) =>
+		(
+			container.querySelector(
+				'[data-testid="docked-screen-bar"]',
+			) as HTMLElement
+		).style.left;
+
+	it('leaves the sidebar window controls uncovered without a native titlebar', async () => {
+		mockNativeTitleBar = false;
+		activeScreen.value = 'manager';
+		const container = await mountBar();
+
+		expect(leftOf(container)).toBe('max(var(--rail-w, 0px), 7rem)');
+	});
+
+	it('starts at the rail edge with a native titlebar', async () => {
+		activeScreen.value = 'manager';
+		const container = await mountBar();
+
+		expect(leftOf(container)).toBe('var(--rail-w, 0px)');
 	});
 });
