@@ -410,8 +410,14 @@ fn suspend_active<R: Runtime>(app: &AppHandle<R>) {
   });
 }
 
+fn trace(who: &str, event: &str) {
+  let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+  log::info!("[switch-trace] t={ms} {who} {event}");
+}
+
 #[cfg(target_os = "macos")]
 fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str>) {
+  trace("rust", &format!("show_docked {} begin", screen.name()));
   resume_suspended(app);
   let Some(label) = screen.docked_label() else { return };
   if let Some(surface @ Surface::Standalone(_)) = find(app, label) {
@@ -436,6 +442,7 @@ fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str
   let webview = match app.get_webview(label) {
     Some(webview) => {
       place(&webview, bounds);
+      trace("rust", &format!("{label} placed (warm)"));
       webview
     }
     None => {
@@ -446,7 +453,10 @@ fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str
         _ => crate::outbox::docked_builder(app),
       };
       match main.add_child(builder, LogicalPosition::new(bounds.0, bounds.1), LogicalSize::new(bounds.2, bounds.3)) {
-        Ok(webview) => webview,
+        Ok(webview) => {
+          trace("rust", &format!("{label} add_child done (cold)"));
+          webview
+        }
         Err(e) => {
           log::error!("[screens] {label} child failed: {e}");
           open_standalone(app, screen, card);
@@ -457,8 +467,11 @@ fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str
     }
   };
   hide_docked_except(app, Some(screen));
+  trace("rust", &format!("{label} others hidden"));
   let _ = webview.show();
+  trace("rust", &format!("{label} shown"));
   let _ = webview.set_focus();
+  trace("rust", &format!("{label} focused"));
   set_active(app, Some(screen));
 }
 
@@ -726,6 +739,12 @@ pub fn screens_layout<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, state:
   *state.insets.lock().unwrap_or_else(|e| e.into_inner()) = (rail_width.max(0.0), titlebar_height.max(0.0));
   relayout(&app);
   Ok(())
+}
+
+#[tauri::command]
+pub fn screens_trace<R: Runtime>(webview: Webview<R>, event: String) {
+  let event: String = event.chars().filter(|c| c.is_ascii_alphanumeric() || " =_-".contains(*c)).take(48).collect();
+  trace(webview.label(), &event);
 }
 
 #[tauri::command]

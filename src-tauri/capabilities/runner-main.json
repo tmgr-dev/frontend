@@ -4,6 +4,7 @@
 	"description": "Agent runner control: main window only.",
 	"webviews": ["main"],
 	"permissions": [
+		"allow-screens-trace",
 		"allow-runner-enabled",
 		"allow-runner-allowed-list",
 		"allow-runner-set-enabled",

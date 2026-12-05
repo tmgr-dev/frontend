@@ -470,6 +470,7 @@ pub fn run() {
       screens::screens_layout,
       screens::screens_suspend,
       screens::screens_set_background,
+      screens::screens_trace,
       terminal::terminal_set_title,
       screens::screens_active,
       screens::screen_pop_out,

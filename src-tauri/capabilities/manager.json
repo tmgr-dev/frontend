@@ -5,6 +5,7 @@
 	"windows": ["manager"],
 	"webviews": ["manager"],
 	"permissions": [
+		"allow-screens-trace",
 		"core:event:allow-listen",
 		"core:event:allow-unlisten",
 		"core:app:allow-version",

@@ -3,6 +3,7 @@ import { detectLocale, i18n, setLocale, storedLocale } from '@/i18n';
 import { followStoredLocale } from '@/i18n/followStoredLocale';
 import { followStoredTheme } from '@/theme/followStoredTheme';
 import { applyEmbeddedClass, disableDragRegions } from '@/utils/embedded';
+import { installSwitchTrace } from '@/utils/switchTrace';
 import '@fontsource/exo-2/400.css';
 import '@fontsource/exo-2/500.css';
 import '@fontsource/exo-2/600.css';
@@ -12,6 +13,8 @@ import '@fontsource/jetbrains-mono/500.css';
 import { createApp } from 'vue';
 import App from './components/App.vue';
 import './outbox.css';
+
+installSwitchTrace();
 
 applyEmbeddedClass();
 disableDragRegions();
