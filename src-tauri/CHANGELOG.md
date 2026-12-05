@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.283 — 2026-12-05
+
+- Terminal: the mouse now works inside full-screen programs such as `tmgr attach` (clicks, hover, drag). The desktop terminal never told xterm that a program had switched mouse reporting on, so every click was treated as plain text selection.
+
 ## 0.9.282 — 2026-12-05
 
 - More room on every desktop screen: the header rows are folded into the titlebar.

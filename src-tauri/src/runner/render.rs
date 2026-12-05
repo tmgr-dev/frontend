@@ -1,4 +1,4 @@
-use tmgr_ipc::api::{Attr, Color, Line, Modes, Snapshot, Span};
+use tmgr_ipc::api::{Attr, Color, Line, Modes, MouseEncoding, MouseLevel, Snapshot, Span};
 use unicode_width::UnicodeWidthChar;
 
 pub use tmgr_ipc::api::ScreenPush;
@@ -118,11 +118,33 @@ fn line(out: &mut String, l: &Line, cols: usize) {
   out.push_str("\x1b[0m");
 }
 
+fn mouse(out: &mut String, m: Modes) {
+  let level = match m.mouse.level {
+    MouseLevel::Press => 1000,
+    MouseLevel::Drag => 1002,
+    MouseLevel::Any => 1003,
+    MouseLevel::Off | MouseLevel::Unknown => 0,
+  };
+  let encoding = match m.mouse.encoding {
+    MouseEncoding::Utf8 => 1005,
+    MouseEncoding::Sgr => 1006,
+    MouseEncoding::Default | MouseEncoding::Unknown => 0,
+  };
+  out.push_str("\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l");
+  if level != 0 {
+    out.push_str(&format!("\x1b[?{level}h"));
+    if encoding != 0 {
+      out.push_str(&format!("\x1b[?{encoding}h"));
+    }
+  }
+}
+
 fn tail(out: &mut String, cursor: Option<(u16, u16)>, modes: Option<Modes>, rows: usize, cols: usize) {
   if let Some(m) = modes {
     for (on, code) in [(m.app_cursor, 1), (m.bracketed_paste, 2004)] {
       out.push_str(&format!("\x1b[?{code}{}", if on { 'h' } else { 'l' }));
     }
+    mouse(out, m);
   }
   let visible = cursor.is_some() && modes.is_none_or(|m| !m.hide_cursor);
   if let Some((r, c)) = cursor {
@@ -275,6 +297,25 @@ mod tests {
     assert!(out.contains("\x1b[2;1H\x1b[0;1;7;38;5;1;48;2;1;2;3mtwo"));
     assert!(out.contains("\x1b[?1h") && out.contains("\x1b[?2004l"));
     assert!(out.ends_with("\x1b[2;5H\x1b[?25h\x1b[?2026l"));
+  }
+
+  #[test]
+  fn mouse_reporting_is_mirrored_to_the_terminal() {
+    let on = |level, encoding| {
+      let mut s = snap(vec![vec![span("x")]]);
+      s.modes = Modes { mouse: tmgr_ipc::api::MouseMode { level, encoding }, ..no_modes() };
+      let out = render_full(&s);
+      only_allowed_sequences(&out);
+      out
+    };
+    let out = on(MouseLevel::Any, MouseEncoding::Sgr);
+    assert!(out.contains("\x1b[?1006l\x1b[?1003h\x1b[?1006h"), "{out:?}");
+    let out = on(MouseLevel::Press, MouseEncoding::Default);
+    assert!(out.contains("\x1b[?1006l\x1b[?1000h") && !out.contains("?1006h"), "{out:?}");
+    let out = on(MouseLevel::Off, MouseEncoding::Sgr);
+    assert!(out.contains("\x1b[?1006l") && !out.contains("?1000h") && !out.contains("?1006h"), "{out:?}");
+    let diff = render_diff(&[], Some((0, 0)), Some(Modes { mouse: tmgr_ipc::api::MouseMode { level: MouseLevel::Drag, encoding: MouseEncoding::Sgr }, ..no_modes() }), 24, 80);
+    assert!(diff.contains("\x1b[?1002h") && diff.contains("\x1b[?1006h"), "{diff:?}");
   }
 
   #[test]
