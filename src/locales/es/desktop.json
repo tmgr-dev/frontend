@@ -122,6 +122,7 @@
 		"awayNotifyBody": "El temporizador siguió en marcha. Abre TMGR para conservarlo o detenerlo."
 	},
 	"statusBar": {
+		"local": "Local",
 		"plugin": "{name} (complemento)",
 		"pluginTooltip": "{name} (complemento): {tooltip}",
 		"dnd": "No molestar",

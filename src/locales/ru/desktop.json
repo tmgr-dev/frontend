@@ -151,6 +151,7 @@
 		"awayNotifyBody": "Таймер продолжал работать. Откройте TMGR, чтобы оставить или остановить его."
 	},
 	"statusBar": {
+		"local": "Локально",
 		"plugin": "{name} (плагин)",
 		"pluginTooltip": "{name} (плагин): {tooltip}",
 		"dnd": "Не беспокоить",

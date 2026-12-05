@@ -122,6 +122,7 @@
 		"awayNotifyBody": "타이머가 계속 실행됐어요. TMGR을 열어 유지하거나 중지하세요."
 	},
 	"statusBar": {
+		"local": "로컬",
 		"plugin": "{name} (플러그인)",
 		"pluginTooltip": "{name} (플러그인): {tooltip}",
 		"dnd": "방해 금지",

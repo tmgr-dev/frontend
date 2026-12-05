@@ -6,7 +6,6 @@
 
 	import SidebarCategoriesSection from '@/components/categories/SidebarCategoriesSection.vue';
 	import ActiveCursorAgents from '@/components/cursor/ActiveCursorAgents.vue';
-	import TitlebarStatus from '@/components/desktop/TitlebarStatus.vue';
 	import DesktopAppBar from '@/components/desktop/DesktopAppBar.vue';
 	import LocalMoveBanner from '@/components/desktop/LocalMoveBanner.vue';
 	import LocalOnlyBanner from '@/components/desktop/LocalOnlyBanner.vue';
@@ -81,10 +80,6 @@
 	import ToolsNavList from './nav/ToolsNavList.vue';
 	import UserMenu from './nav/UserMenu.vue';
 	import WorkspaceMenu from './nav/WorkspaceMenu.vue';
-
-	withDefaults(defineProps<{ activeTasks?: Record<string, any>[] }>(), {
-		activeTasks: () => [],
-	});
 
 	const AiAssistantPanel = defineAsyncComponent(
 		() => import('@/components/agent/AiAssistantPanel.vue'),
@@ -282,7 +277,7 @@
 					data-tauri-drag-region
 					:class="
 						isDesktop
-							? '@container/titlebar fixed inset-x-0 top-0 z-30 flex h-[var(--titlebar-h)] items-center gap-2 bg-sidebar'
+							? 'fixed inset-x-0 top-0 z-30 flex h-[var(--titlebar-h)] items-center gap-2 bg-sidebar'
 							: 'flex h-16 shrink-0 items-center gap-2 transition-[width,height] ease-linear group-has-[[data-collapsible=icon]]/sidebar-wrapper:h-12'
 					"
 				>
@@ -375,11 +370,7 @@
 							data-tauri-drag-region
 							class="ml-auto flex min-w-0 flex-1 items-center justify-end gap-2"
 						></div>
-						<div data-tauri-drag-region class="flex min-w-0 items-center gap-2">
-							<TitlebarStatus
-								v-if="isDesktop && store.getters.canUseApp"
-								:tasks="activeTasks"
-							/>
+						<div data-tauri-drag-region class="flex items-center gap-2">
 							<button
 								v-if="showAskAi"
 								class="flex h-8 w-8 items-center justify-center rounded-pill text-ink-subtle transition hover:bg-surface-hover hover:text-ink"

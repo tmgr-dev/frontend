@@ -122,6 +122,7 @@
 		"awayNotifyBody": "Timer działał nadal. Otwórz TMGR, aby go zachować lub zatrzymać."
 	},
 	"statusBar": {
+		"local": "Lokalnie",
 		"plugin": "{name} (wtyczka)",
 		"pluginTooltip": "{name} (wtyczka): {tooltip}",
 		"dnd": "Nie przeszkadzać",

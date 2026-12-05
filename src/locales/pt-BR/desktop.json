@@ -122,6 +122,7 @@
 		"awayNotifyBody": "O cronômetro continuou em execução. Abra o TMGR para mantê-lo ou pará-lo."
 	},
 	"statusBar": {
+		"local": "Local",
 		"plugin": "{name} (plugin)",
 		"pluginTooltip": "{name} (plugin): {tooltip}",
 		"dnd": "Não perturbe",

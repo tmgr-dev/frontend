@@ -171,6 +171,7 @@
 		"awayNotifyBody": "The timer kept running. Open TMGR to keep or stop it."
 	},
 	"statusBar": {
+		"local": "Local",
 		"plugin": "{name} (plugin)",
 		"pluginTooltip": "{name} (plugin): {tooltip}",
 		"dnd": "Do not disturb",
