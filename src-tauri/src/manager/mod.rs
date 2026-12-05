@@ -1018,7 +1018,7 @@ pub struct ManagerSpawnRes {
 }
 
 const BUILTIN_SPAWN_PROFILES: [(&str, &str, bool); 6] =
-  [("claude-code", "Claude Code", true), ("codex", "Codex", true), ("opencode", "opencode", false), ("agy", "Antigravity CLI", true), ("cursor-agent", "Cursor CLI", false), ("aider", "Aider", false)];
+  [("claude-code", "Claude Code", true), ("codex", "Codex", true), ("opencode", "opencode", true), ("agy", "Antigravity CLI", true), ("cursor-agent", "Cursor CLI", false), ("aider", "Aider", false)];
 
 fn valid_profile_id(id: &str) -> bool {
   let b = id.as_bytes();
@@ -1595,7 +1595,8 @@ mod tests {
     let ids: Vec<&str> = list.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(ids, ["claude-code", "codex", "opencode", "agy", "cursor-agent", "aider", "my-cli"]);
     assert!(list.iter().find(|p| p.id == "agy").unwrap().bypass);
-    assert!(!list.iter().find(|p| p.id == "opencode").unwrap().bypass);
+    assert!(list.iter().find(|p| p.id == "opencode").unwrap().bypass);
+    assert!(!list.iter().find(|p| p.id == "cursor-agent").unwrap().bypass);
     let custom = list.iter().find(|p| p.id == "my-cli").unwrap();
     assert!(!custom.builtin && custom.bypass && custom.label == "My CLI");
   }

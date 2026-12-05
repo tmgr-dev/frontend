@@ -22,7 +22,7 @@ const SHORT_ID = 12;
 export const DEFAULT_SPAWN_PROFILES: SpawnProfile[] = [
 	{ id: 'claude-code', label: 'Claude Code', bypass: true, builtin: true },
 	{ id: 'codex', label: 'Codex', bypass: true, builtin: true },
-	{ id: 'opencode', label: 'opencode', bypass: false, builtin: true },
+	{ id: 'opencode', label: 'opencode', bypass: true, builtin: true },
 	{ id: 'agy', label: 'Antigravity CLI', bypass: true, builtin: true },
 	{ id: 'cursor-agent', label: 'Cursor CLI', bypass: false, builtin: true },
 	{ id: 'aider', label: 'Aider', bypass: false, builtin: true },

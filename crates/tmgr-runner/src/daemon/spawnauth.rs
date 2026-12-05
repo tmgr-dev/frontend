@@ -2067,7 +2067,7 @@ mod tests {
         with_dirs(&e);
         let h = TestHost::new(&e);
         let args = serde_json::json!({
-            "profile": "opencode", "cwd": e.work.join("a"), "permission_mode": "bypass", "prompt": "go"
+            "profile": "cursor-agent", "cwd": e.work.join("a"), "permission_mode": "bypass", "prompt": "go"
         });
         let card = run(&h, &e, "propose_spawn", args.clone()).unwrap()["card_id"]
             .as_str()

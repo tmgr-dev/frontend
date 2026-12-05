@@ -96,7 +96,7 @@ describe('spawn profiles and capabilities', () => {
 		expect(canonicalAgentId('agy')).toBe('agy');
 		expect(supportsBypass(withCustom, 'claude')).toBe(true);
 		expect(supportsBypass(withCustom, 'agy')).toBe(true);
-		expect(supportsBypass(withCustom, 'opencode')).toBe(false);
+		expect(supportsBypass(withCustom, 'opencode')).toBe(true);
 		expect(supportsBypass(withCustom, 'cursor-agent')).toBe(false);
 		expect(supportsBypass(withCustom, 'aider')).toBe(false);
 		expect(supportsBypass(withCustom, 'my-agent')).toBe(true);

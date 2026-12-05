@@ -844,7 +844,7 @@ pub(super) mod tests {
         host.precheck_spawn(&spec("claude-code", "ask", None))
             .unwrap();
         assert!(host
-            .precheck_spawn(&spec("opencode", "bypass", Some("card_1")))
+            .precheck_spawn(&spec("cursor-agent", "bypass", Some("card_1")))
             .unwrap_err()
             .contains("cannot run in mode bypass"));
         assert!(host

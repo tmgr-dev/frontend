@@ -1413,6 +1413,17 @@ idle = ['^> $']
             ["--agent", "tmgr-accept-edits"]
         );
         assert_eq!(args("opencode", "plan").unwrap(), ["--agent", "plan"]);
+        assert_eq!(
+            args("opencode", "bypass").unwrap(),
+            ["--agent", "build", "--auto"]
+        );
+        let oc = set.get("opencode").unwrap();
+        assert_eq!(
+            oc.resume_argv_with(None, oc.bypass_args().unwrap())
+                .unwrap()
+                .unwrap(),
+            ["opencode", "--agent", "build", "--auto", "--continue"]
+        );
         assert!(args("codex", "plan").is_err());
         for id in ["cursor-agent", "aider"] {
             assert!(set.get(id).unwrap().permission_modes.is_none(), "{id}");
@@ -1445,7 +1456,11 @@ idle = ['^> $']
             set.get("agy").unwrap().bypass_args().unwrap(),
             ["--dangerously-skip-permissions"]
         );
-        for id in ["opencode", "cursor-agent", "aider"] {
+        assert_eq!(
+            set.get("opencode").unwrap().bypass_args().unwrap(),
+            ["--agent", "build", "--auto"]
+        );
+        for id in ["cursor-agent", "aider"] {
             assert!(set.get(id).unwrap().bypass_args().is_none(), "{id}");
         }
         let hosts = |id: &str, host: &str| {

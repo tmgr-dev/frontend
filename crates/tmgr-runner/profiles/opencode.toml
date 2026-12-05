@@ -41,3 +41,5 @@ idle = ['(?i)\bctrl\+p\b']
 ask = ["--agent", "build"]
 accept-edits = ["--agent", "tmgr-accept-edits"]
 plan = ["--agent", "plan"]
+# --auto (opencode 1.19.6 --help, TUI and run) answers every "ask" with allow-once, including .env reads and outside-project access; explicit denies stay. Pinned to build so the global default_agent cannot change which rules apply. Older opencode ignores the unknown flag and keeps asking.
+bypass = ["--agent", "build", "--auto"]

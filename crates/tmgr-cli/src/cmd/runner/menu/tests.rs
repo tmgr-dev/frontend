@@ -1755,7 +1755,7 @@ fn agents_from_lists_all_builtins_in_order_plus_custom_profiles_and_sanitizes_na
     assert!(by_id("codex").bypass);
     assert!(by_id("codex").permission_cards);
 
-    assert!(!by_id("opencode").bypass);
+    assert!(by_id("opencode").bypass);
     assert!(!by_id("opencode").permission_cards);
 
     assert!(by_id("agy").installed);
