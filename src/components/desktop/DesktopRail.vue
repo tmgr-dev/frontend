@@ -221,14 +221,20 @@
 				t(collapsed.value ? 'desktop.rail.expand' : 'desktop.rail.collapse'),
 			);
 
+			let activation = 0;
 			const activate = (key: RailKey) => {
+				activation += 1;
 				const path = railRoute(key, workspaceCode.value);
 				if (path) {
+					const seq = activation;
 					void router
 						.push(path)
+						.catch(() => {})
 						.then(() => nextTick())
 						.then(() => new Promise((r) => requestAnimationFrame(r)))
-						.then(() => showScreen(key));
+						.then(() => {
+							if (seq === activation) return showScreen(key);
+						});
 					return;
 				}
 				if (key === 'tasks' || key === 'pages') return;

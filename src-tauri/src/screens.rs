@@ -410,14 +410,31 @@ fn suspend_active<R: Runtime>(app: &AppHandle<R>) {
   });
 }
 
-fn trace(who: &str, event: &str) {
+const TRACE_FILE: &str = "switch-trace.log";
+const TRACE_MAX_BYTES: u64 = 256 * 1024;
+
+fn trace<R: Runtime>(app: &AppHandle<R>, who: &str, event: &str) {
+  use std::io::Write;
+  let Ok(dir) = app.path().app_log_dir() else { return };
+  let _ = std::fs::create_dir_all(&dir);
+  let path = dir.join(TRACE_FILE);
+  let oversized = std::fs::metadata(&path).map(|m| m.len() > TRACE_MAX_BYTES).unwrap_or(false);
+  let mut options = std::fs::OpenOptions::new();
+  options.create(true);
+  if oversized {
+    options.write(true).truncate(true);
+  } else {
+    options.append(true);
+  }
   let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-  log::info!("[switch-trace] t={ms} {who} {event}");
+  if let Ok(mut file) = options.open(path) {
+    let _ = writeln!(file, "t={ms} {who} {event}");
+  }
 }
 
 #[cfg(target_os = "macos")]
 fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str>) {
-  trace("rust", &format!("show_docked {} begin", screen.name()));
+  trace(app, "rust", &format!("show_docked {} begin", screen.name()));
   resume_suspended(app);
   let Some(label) = screen.docked_label() else { return };
   if let Some(surface @ Surface::Standalone(_)) = find(app, label) {
@@ -442,7 +459,7 @@ fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str
   let webview = match app.get_webview(label) {
     Some(webview) => {
       place(&webview, bounds);
-      trace("rust", &format!("{label} placed (warm)"));
+      trace(app, "rust", &format!("{label} placed (warm)"));
       webview
     }
     None => {
@@ -454,7 +471,7 @@ fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str
       };
       match main.add_child(builder, LogicalPosition::new(bounds.0, bounds.1), LogicalSize::new(bounds.2, bounds.3)) {
         Ok(webview) => {
-          trace("rust", &format!("{label} add_child done (cold)"));
+          trace(app, "rust", &format!("{label} add_child done (cold)"));
           webview
         }
         Err(e) => {
@@ -467,11 +484,11 @@ fn show_docked<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str
     }
   };
   hide_docked_except(app, Some(screen));
-  trace("rust", &format!("{label} others hidden"));
+  trace(app, "rust", &format!("{label} others hidden"));
   let _ = webview.show();
-  trace("rust", &format!("{label} shown"));
+  trace(app, "rust", &format!("{label} shown"));
   let _ = webview.set_focus();
-  trace("rust", &format!("{label} focused"));
+  trace(app, "rust", &format!("{label} focused"));
   set_active(app, Some(screen));
 }
 
@@ -742,9 +759,9 @@ pub fn screens_layout<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, state:
 }
 
 #[tauri::command]
-pub fn screens_trace<R: Runtime>(webview: Webview<R>, event: String) {
+pub fn screens_trace<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, event: String) {
   let event: String = event.chars().filter(|c| c.is_ascii_alphanumeric() || " =_-".contains(*c)).take(48).collect();
-  trace(webview.label(), &event);
+  trace(&app, webview.label(), &event);
 }
 
 #[tauri::command]
