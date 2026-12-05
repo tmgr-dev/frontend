@@ -1,5 +1,6 @@
 import { buildPaletteCss } from '@/theme/paletteCss';
 import { DEFAULT_THEME, THEME_IS_DARK, THEME_REGISTRY } from '@/theme/registry';
+import { reportScreenBackground } from '@/theme/reportScreenBackground';
 
 export function computeThemeClasses(
 	theme: string | null | undefined,
@@ -47,6 +48,7 @@ export function applyThemeToDocument(
 		.forEach((c) => html.classList.remove(c));
 	if (paletteClass) html.classList.add(paletteClass);
 	html.classList.toggle('dark', dark);
+	reportScreenBackground(doc, dark);
 }
 
 /** Effective dark flag: a chosen palette wins over the color scheme, which wins over the OS. */

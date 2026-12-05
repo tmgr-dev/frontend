@@ -96,6 +96,7 @@
 	import {
 		computed,
 		defineComponent,
+		nextTick,
 		onBeforeUnmount,
 		onMounted,
 		ref,
@@ -223,7 +224,11 @@
 			const activate = (key: RailKey) => {
 				const path = railRoute(key, workspaceCode.value);
 				if (path) {
-					void showScreen(key).then(() => router.push(path));
+					void router
+						.push(path)
+						.then(() => nextTick())
+						.then(() => new Promise((r) => requestAnimationFrame(r)))
+						.then(() => showScreen(key));
 					return;
 				}
 				if (key === 'tasks' || key === 'pages') return;

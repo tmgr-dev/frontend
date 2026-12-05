@@ -113,6 +113,9 @@ const DOCKED: [Screen; 4] = [Screen::Manager, Screen::Decisions, Screen::Outbox,
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const DOCKED: [Screen; 2] = [Screen::Manager, Screen::Terminal];
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const FALLBACK_BACKGROUND: (u8, u8, u8) = (17, 24, 39);
+
 const DEFAULT_RAIL: f64 = 72.0;
 const DEFAULT_TITLEBAR: f64 = 40.0;
 
@@ -211,6 +214,8 @@ pub struct ScreensState {
   #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
   suspension: Mutex<Suspension>,
   exiting: AtomicBool,
+  #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+  background: Mutex<Option<(u8, u8, u8)>>,
 }
 
 impl Default for ScreensState {
@@ -222,6 +227,7 @@ impl Default for ScreensState {
       docking: Mutex::new(Vec::new()),
       suspension: Mutex::new(Suspension::default()),
       exiting: AtomicBool::new(false),
+      background: Mutex::new(None),
     }
   }
 }
@@ -272,10 +278,14 @@ pub fn child_bounds(inner_w: f64, inner_h: f64, rail: f64, titlebar: f64) -> (f6
 }
 
 #[cfg(target_os = "macos")]
+const THEME_BOOTSTRAP: &str = r#"(function(){try{var h=document.documentElement,b=localStorage.getItem('tmgr.screenBg'),d=localStorage.getItem('tmgr.screenDark');if(b){h.style.backgroundColor=b;}h.classList.toggle('dark',d===null?matchMedia('(prefers-color-scheme: dark)').matches:d==='1');}catch(e){}})();"#;
+
+#[cfg(target_os = "macos")]
 pub fn child_builder<R: Runtime>(label: &str, path: &str) -> tauri::WebviewBuilder<R> {
   let url = if path.contains('?') { format!("{path}&embedded=1") } else { format!("{path}?embedded=1") };
   tauri::WebviewBuilder::new(label, tauri::WebviewUrl::App(url.into()))
     .initialization_script("window.__TMGR_EMBEDDED__ = true;")
+    .initialization_script(THEME_BOOTSTRAP)
     .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
 }
 
@@ -312,6 +322,12 @@ fn current_bounds<R: Runtime>(app: &AppHandle<R>, main: &Window<R>) -> (f64, f64
   let scale = main.scale_factor().unwrap_or(1.0);
   let (w, h) = main.inner_size().map(|s| (s.width as f64 / scale, s.height as f64 / scale)).unwrap_or((0.0, 0.0));
   child_bounds(w, h, rail, titlebar)
+}
+
+#[cfg(target_os = "macos")]
+fn background_color<R: Runtime>(app: &AppHandle<R>) -> tauri::utils::config::Color {
+  let (r, g, b) = app.try_state::<ScreensState>().and_then(|s| *s.background.lock().unwrap_or_else(|e| e.into_inner())).unwrap_or(FALLBACK_BACKGROUND);
+  tauri::utils::config::Color(r, g, b, 255)
 }
 
 #[cfg(target_os = "macos")]
@@ -709,6 +725,22 @@ pub fn screens_layout<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, state:
   }
   *state.insets.lock().unwrap_or_else(|e| e.into_inner()) = (rail_width.max(0.0), titlebar_height.max(0.0));
   relayout(&app);
+  Ok(())
+}
+
+#[tauri::command]
+pub fn screens_set_background<R: Runtime>(webview: Webview<R>, app: AppHandle<R>, state: State<'_, ScreensState>, r: u8, g: u8, b: u8) -> Result<(), String> {
+  require_label(webview.label(), "main")?;
+  *state.background.lock().unwrap_or_else(|e| e.into_inner()) = Some((r, g, b));
+  #[cfg(target_os = "macos")]
+  {
+    let color = background_color(&app);
+    if let Some(main) = main_window(&app) {
+      let _ = main.set_background_color(Some(color));
+    }
+  }
+  #[cfg(not(target_os = "macos"))]
+  let _ = app;
   Ok(())
 }
 

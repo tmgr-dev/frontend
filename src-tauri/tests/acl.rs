@@ -88,6 +88,7 @@ probes!(
   screen_show,
   screens_layout,
   screens_suspend,
+  screens_set_background,
   terminal_set_title,
   screens_active,
   screen_pop_out,
@@ -809,6 +810,14 @@ fn dock_back_is_granted_only_by_window_scoped_capabilities() {
       assert_eq!(cap["webviews"], serde_json::json!(["main"]));
       assert!(cap.get("windows").is_none());
     }
+  }
+}
+
+#[test]
+fn screens_set_background_is_allowed_for_the_main_webview_only() {
+  assert!(call("main", "screens_set_background").is_ok());
+  for child in ["manager", "decisions", "outbox", "terminal"] {
+    assert!(denied(child, "screens_set_background"), "child {child}");
   }
 }
 
