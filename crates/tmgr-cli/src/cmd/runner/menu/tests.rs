@@ -1828,8 +1828,8 @@ fn permission_cards_bypass_and_model_are_gated_per_profile() {
             supports_model: true,
         },
         AgentOpt {
-            id: "opencode".into(),
-            name: "opencode".into(),
+            id: "cursor-agent".into(),
+            name: "Cursor CLI".into(),
             installed: true,
             bypass: false,
             permission_cards: false,
@@ -1863,7 +1863,7 @@ fn permission_cards_bypass_and_model_are_gated_per_profile() {
         "tmgr run --agent agy --cwd /work/app --mode bypass"
     );
 
-    // Switch to opencode (no model, no bypass, no permission cards).
+    // Switch to cursor-agent (no model, no bypass, no permission cards).
     press(
         &mut s,
         &[Key::Esc, Key::Esc, Key::Down, Key::Enter, Key::Enter],
@@ -1876,7 +1876,7 @@ fn permission_cards_bypass_and_model_are_gated_per_profile() {
     assert_eq!(s.bypass_lock(), Some((false, BYPASS_UNAVAILABLE)));
     assert_eq!(
         words(&s.argv()),
-        "tmgr run --agent opencode --cwd /work/app"
+        "tmgr run --agent cursor-agent --cwd /work/app"
     );
 }
 

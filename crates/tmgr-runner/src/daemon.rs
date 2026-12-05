@@ -3355,7 +3355,9 @@ fn prompt_verdict(req: &RunCreateReq, from_cli: bool) -> Result<(), &'static str
     if !from_cli {
         return Err("prompt is accepted only from the tmgr CLI and the desktop");
     }
-    if prompt.trim().is_empty() || prompt.len() > tmgr_ipc::api::limits::MAX_RUN_PROMPT {
+    if prompt.trim().is_empty()
+        || crate::bundle::clean(prompt).trim().is_empty()
+        || prompt.len() > tmgr_ipc::api::limits::MAX_RUN_PROMPT {
         return Err("prompt must be 1 to 100000 bytes of text");
     }
     if prompt.starts_with('-') || crate::bundle::clean(prompt).starts_with('-') {
@@ -8261,6 +8263,9 @@ mod tests {
         let mut flag = r.clone();
         flag.prompt = Some("--dangerously-skip-permissions".into());
         assert!(prompt_verdict(&flag, true).is_err());
+        let mut invisible = r.clone();
+        invisible.prompt = Some("\u{200e}".into());
+        assert!(prompt_verdict(&invisible, true).is_err());
         for hidden in ["\u{200e}--yolo", "\u{202e}--auto", "\u{7}--auto", "\u{2066}-x"] {
             let mut sneaky = r.clone();
             sneaky.prompt = Some(hidden.into());
