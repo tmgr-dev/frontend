@@ -1,7 +1,11 @@
 import {
+	actionItemsDraft,
 	errorMessage,
 	formatBytes,
 	formatDuration,
+	importDraft,
+	insightsToText,
+	mergeTimeline,
 	peakStatus,
 	transcriptToText,
 } from '../recorderFormat';
@@ -83,5 +87,82 @@ describe('errorMessage', () => {
 		expect(errorMessage('model missing')).toBe('model missing');
 		expect(errorMessage(new Error('disk full'))).toBe('disk full');
 		expect(errorMessage(42)).toBe('42');
+	});
+});
+
+describe('notes and import drafts', () => {
+	const segments = [
+		{ startMs: 5_000, endMs: 9_000, speaker: 'You' as const, text: 'Start' },
+		{
+			startMs: 3_723_000,
+			endMs: 3_730_000,
+			speaker: 'Others' as const,
+			text: 'Late',
+		},
+	];
+	const notes = [
+		{ tMs: 5_000, text: 'Check\nthe budget', tag: 'task' },
+		{ tMs: 60_000, text: 'Plain note', tag: null },
+	];
+
+	it('places notes between segments by timecode and keeps segments first on ties', () => {
+		const order = mergeTimeline(segments, notes).map((entry) => entry.kind);
+
+		expect(order).toEqual(['segment', 'note', 'note', 'segment']);
+	});
+
+	it('builds the import text from segments and notes with hour timecodes', () => {
+		const draft = importDraft(
+			{ title: 'Standup', startedAt: new Date(2026, 11, 6, 10).getTime() },
+			segments,
+			notes,
+		);
+
+		expect(draft.title).toBe('Standup');
+		expect(draft.date).toBe('2026-12-06');
+		expect(draft.text).toBe(
+			[
+				'[00:05] You: Start',
+				'[00:05] Note (task): Check the budget',
+				'[01:00] Note: Plain note',
+				'[1:02:03] Others: Late',
+			].join('\n'),
+		);
+	});
+
+	it('round-trips through the transcript parser', () => {
+		const draft = importDraft({ title: 't', startedAt: 0 }, segments, notes);
+
+		expect(parseTranscript(draft.text).segments).toHaveLength(4);
+	});
+
+	it('writes action items as timecoded owner lines', () => {
+		const draft = actionItemsDraft({ title: 'Standup', startedAt: 0 }, [
+			{ text: 'Send the deck', owner: 'Ana', startMs: 65_000 },
+			{ text: 'Book a room', owner: null, startMs: null },
+		]);
+
+		expect(draft.text).toBe(
+			'[01:05] Ana: Send the deck\n[00:00] Unassigned: Book a room',
+		);
+	});
+
+	it('renders insights as plain text sections', () => {
+		const text = insightsToText({
+			generatedAt: 0,
+			model: 'm',
+			source: 'local',
+			remoteHost: null,
+			language: 'en',
+			summary: 'We met.',
+			decisions: ['Ship it'],
+			actionItems: [{ text: 'Do it', owner: 'Ana', startMs: 1_000 }],
+			openQuestions: [],
+			noteSections: [],
+		});
+
+		expect(text).toBe(
+			'Summary\nWe met.\n\nDecisions\n- Ship it\n\nAction items\n- [00:01] Ana: Do it',
+		);
 	});
 });

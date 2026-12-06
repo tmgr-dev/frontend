@@ -1,4 +1,9 @@
-import type { RecorderSegment } from './recorderApi';
+import type {
+	InsightsActionItem,
+	RecorderInsights,
+	RecorderNote,
+	RecorderSegment,
+} from './recorderApi';
 import { formatTimecode } from './transcriptParser';
 
 export const SILENT_PEAK = 0.02;
@@ -12,6 +17,102 @@ export const transcriptToText = (
 				`[${formatTimecode(segment.startMs)}] ${segment.speaker}: ${segment.text.replace(/\s+/g, ' ').trim()}`,
 		)
 		.join('\n');
+
+const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
+export const noteLine = (
+	note: Pick<RecorderNote, 'tMs' | 'text' | 'tag'>,
+): string =>
+	`[${formatTimecode(note.tMs)}] Note${note.tag ? ` (${note.tag})` : ''}: ${oneLine(note.text)}`;
+
+export type TranscriptEntry =
+	| { kind: 'segment'; tMs: number; segment: RecorderSegment }
+	| { kind: 'note'; tMs: number; note: RecorderNote };
+
+export const mergeTimeline = (
+	segments: RecorderSegment[],
+	notes: RecorderNote[],
+): TranscriptEntry[] => {
+	const entries: TranscriptEntry[] = [
+		...segments.map((segment) => ({
+			kind: 'segment' as const,
+			tMs: segment.startMs,
+			segment,
+		})),
+		...notes.map((note) => ({ kind: 'note' as const, tMs: note.tMs, note })),
+	];
+	return entries
+		.map((entry, index) => ({ entry, index }))
+		.sort((a, b) => a.entry.tMs - b.entry.tMs || a.index - b.index)
+		.map(({ entry }) => entry);
+};
+
+export interface ImportDraft {
+	title: string;
+	date: string;
+	text: string;
+}
+
+const isoDate = (ms: number): string => {
+	const d = new Date(ms);
+	const pad = (n: number) => String(n).padStart(2, '0');
+	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
+export const importDraft = (
+	meta: { title: string; startedAt: number },
+	segments: RecorderSegment[],
+	notes: RecorderNote[],
+): ImportDraft => ({
+	title: meta.title,
+	date: isoDate(meta.startedAt),
+	text: mergeTimeline(segments, notes)
+		.map((entry) =>
+			entry.kind === 'segment'
+				? transcriptToText([entry.segment])
+				: noteLine(entry.note),
+		)
+		.join('\n'),
+});
+
+export const actionItemsDraft = (
+	meta: { title: string; startedAt: number },
+	items: InsightsActionItem[],
+): ImportDraft => ({
+	title: meta.title,
+	date: isoDate(meta.startedAt),
+	text: items
+		.map(
+			(item) =>
+				`[${formatTimecode(item.startMs ?? 0)}] ${item.owner?.trim() || 'Unassigned'}: ${oneLine(item.text)}`,
+		)
+		.join('\n'),
+});
+
+export const insightsToText = (insights: RecorderInsights): string => {
+	const blocks = [`Summary\n${insights.summary.trim()}`];
+	const list = (title: string, lines: string[]) => {
+		if (lines.length)
+			blocks.push(`${title}\n${lines.map((l) => `- ${l}`).join('\n')}`);
+	};
+	list('Decisions', insights.decisions.map(oneLine));
+	list(
+		'Action items',
+		insights.actionItems.map(
+			(item) =>
+				`${item.startMs === null ? '' : `[${formatTimecode(item.startMs)}] `}${item.owner ? `${item.owner}: ` : ''}${oneLine(item.text)}`,
+		),
+	);
+	list('Open questions', insights.openQuestions.map(oneLine));
+	list(
+		'Notes',
+		insights.noteSections.map(
+			(section) =>
+				`[${formatTimecode(section.tMs)}] ${section.tag}: ${oneLine(section.text)}`,
+		),
+	);
+	return blocks.join('\n\n');
+};
 
 export const formatDuration = (ms: number): string => formatTimecode(ms);
 

@@ -12,6 +12,7 @@ export interface RecorderStatus {
 	micLevel: number;
 	systemLevel: number;
 	systemSilent: boolean;
+	muted: boolean;
 	freeBytes: number;
 	modelInstalled: boolean;
 	model: string;
@@ -29,6 +30,13 @@ export interface RecordingMeta {
 	hasAudio: boolean;
 	error: string | null;
 	systemSilent: boolean;
+	resumable: boolean;
+	mutedRanges: MutedRange[];
+}
+
+export interface MutedRange {
+	startMs: number;
+	endMs: number;
 }
 
 export interface RecorderSegment {
@@ -38,10 +46,67 @@ export interface RecorderSegment {
 	text: string;
 }
 
+export interface RecorderNote {
+	tMs: number;
+	text: string;
+	tag: string | null;
+}
+
+export interface InsightsActionItem {
+	text: string;
+	owner: string | null;
+	startMs: number | null;
+}
+
+export interface InsightsNoteSection {
+	tMs: number;
+	tag: string;
+	text: string;
+}
+
+export interface RecorderInsights {
+	generatedAt: number;
+	model: string;
+	source: string;
+	remoteHost: string | null;
+	language: string;
+	summary: string;
+	decisions: string[];
+	actionItems: InsightsActionItem[];
+	openQuestions: string[];
+	noteSections: InsightsNoteSection[];
+}
+
 export interface RecordingDetail {
 	meta: RecordingMeta;
 	segments: RecorderSegment[];
+	notes: RecorderNote[];
+	insights: RecorderInsights | null;
+	insightsStale: boolean;
 }
+
+export type LlmState =
+	'ready' | 'starting' | 'remote' | 'notConfigured' | 'notInstalled';
+
+export interface LlmStatus {
+	state: LlmState;
+	label: string;
+	remoteHost: string | null;
+}
+
+export type ProcessPhase =
+	'preparing' | 'mapping' | 'reducing' | 'done' | 'failed' | 'cancelled';
+
+export interface ProcessProgress {
+	id: string;
+	phase: ProcessPhase;
+	done: number;
+	total: number;
+	error: string | null;
+}
+
+export type NoteTag = 'clarify' | 'task' | 'dig';
+export type ExportKind = 'md' | 'txt';
 
 export type RecorderPhase =
 	'preparing' | 'transcribing' | 'done' | 'failed' | 'cancelled';
@@ -61,6 +126,9 @@ export interface SelfTestResult {
 }
 
 export const PROGRESS_EVENT = 'recorder://progress';
+export const PROCESS_EVENT = 'recorder://process-progress';
+export const OPEN_MEETINGS_EVENT = 'recorder://open-meetings';
+export const OPEN_INSIGHTS_EVENT = 'recorder://open-insights';
 
 type Invoke = <T>(
 	command: string,
@@ -90,8 +158,35 @@ export const recorderList = (): Promise<RecordingMeta[]> =>
 export const recorderGet = (id: string): Promise<RecordingDetail> =>
 	call<RecordingDetail>('recorder_get', { id });
 
-export const recorderTranscribe = (id: string): Promise<void> =>
-	call<void>('recorder_transcribe', { id });
+export const recorderTranscribe = (id: string, resume = false): Promise<void> =>
+	call<void>('recorder_transcribe', resume ? { id, resume } : { id });
+
+export const recorderNoteAdd = (
+	text: string,
+	tag: NoteTag | null,
+): Promise<RecorderNote> =>
+	call<RecorderNote>('recorder_note_add', { text, tag });
+
+export const recorderSetMuted = (muted: boolean): Promise<void> =>
+	call<void>('recorder_set_muted', { muted });
+
+export const recorderExport = (
+	id: string,
+	kind: ExportKind,
+): Promise<string | null> =>
+	call<string | null>('recorder_export', { id, kind });
+
+export const recorderLlmStatus = (): Promise<LlmStatus> =>
+	call<LlmStatus>('recorder_llm_status');
+
+export const recorderProcess = (
+	id: string,
+	confirmHost?: string | null,
+): Promise<void> =>
+	call<void>('recorder_process', confirmHost ? { id, confirmHost } : { id });
+
+export const recorderProcessCancel = (): Promise<void> =>
+	call<void>('recorder_process_cancel');
 
 export const recorderCancel = (): Promise<void> =>
 	call<void>('recorder_cancel');
@@ -108,5 +203,24 @@ export const listenProgress = async (
 	const event = await import('@tauri-apps/api/event');
 	return event.listen<RecorderProgress>(PROGRESS_EVENT, (message) =>
 		callback(message.payload),
+	);
+};
+
+export const listenProcess = async (
+	callback: (progress: ProcessProgress) => void,
+): Promise<() => void> => {
+	const event = await import('@tauri-apps/api/event');
+	return event.listen<ProcessProgress>(PROCESS_EVENT, (message) =>
+		callback(message.payload),
+	);
+};
+
+export const listenOpen = async (
+	eventName: string,
+	callback: (id: string) => void,
+): Promise<() => void> => {
+	const event = await import('@tauri-apps/api/event');
+	return event.listen<{ id: string }>(eventName, (message) =>
+		callback(message.payload.id),
 	);
 };

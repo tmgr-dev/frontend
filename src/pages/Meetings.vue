@@ -7,7 +7,11 @@
 				</p>
 
 				<section v-if="step === 'list'" class="flex flex-col gap-3">
-					<MeetingRecorder />
+					<MeetingRecorder
+						:open-request="openRequest"
+						@import="onRecorderImport"
+						@opened="openRequest = null"
+					/>
 					<div>
 						<Button @click="startImport">{{
 							$t('meetings.list.import')
@@ -324,6 +328,12 @@
 	import { createTask } from '@/actions/tmgr/tasks';
 	import BaseLayout from '@/components/layouts/BaseLayout.vue';
 	import MeetingRecorder from '@/components/meetings/MeetingRecorder.vue';
+	import {
+		listenOpen,
+		OPEN_INSIGHTS_EVENT,
+		OPEN_MEETINGS_EVENT,
+	} from '@/utils/meetings/recorderApi';
+	import type { ImportDraft } from '@/utils/meetings/recorderFormat';
 	import { Button } from '@/components/ui/button';
 	import { Input } from '@/components/ui/input';
 	import { Label } from '@/components/ui/label';
@@ -360,7 +370,7 @@
 		parseTranscript,
 		type TranscriptSegment,
 	} from '@/utils/meetings/transcriptParser';
-	import { computed, defineComponent, onMounted, ref } from 'vue';
+	import { computed, defineComponent, onMounted, onUnmounted, ref } from 'vue';
 	import { RouterLink } from 'vue-router';
 	import { useStore } from 'vuex';
 
@@ -404,6 +414,11 @@
 			const date = ref(today());
 			const text = ref('');
 			const informed = ref(false);
+			const openRequest = ref<{
+				id: string;
+				insights: boolean;
+				seq: number;
+			} | null>(null);
 			const aiOrigin = ref<string | null>(null);
 			const lanOrigin = ref<string | null>(null);
 			const finding = ref(false);
@@ -456,12 +471,38 @@
 				return config.base_url;
 			};
 
+			let openSeq = 0;
+			const stops: Promise<(() => void) | null>[] = [];
+
+			const onRecorderImport = (draft: ImportDraft) => {
+				error.value = null;
+				title.value = draft.title;
+				date.value = draft.date;
+				text.value = draft.text;
+				informed.value = false;
+				step.value = 'import';
+			};
+
+			const requestOpen = (insights: boolean) => (id: string) => {
+				openSeq += 1;
+				step.value = 'list';
+				openRequest.value = { id, insights, seq: openSeq };
+			};
+
 			onMounted(async () => {
+				stops.push(
+					listenOpen(OPEN_MEETINGS_EVENT, requestOpen(false)).catch(() => null),
+					listenOpen(OPEN_INSIGHTS_EVENT, requestOpen(true)).catch(() => null),
+				);
 				reload();
 				aiOrigin.value = await baseUrl().then(
 					(url) => (url ? originOf(url) : null),
 					() => null,
 				);
+			});
+
+			onUnmounted(() => {
+				stops.forEach((stop) => void stop.then((off) => off?.()));
 			});
 
 			const toList = () => {
@@ -668,6 +709,8 @@
 			};
 
 			return {
+				openRequest,
+				onRecorderImport,
 				step,
 				records,
 				error,

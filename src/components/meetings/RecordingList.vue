@@ -39,11 +39,13 @@
 						v-if="canTranscribe(item)"
 						size="sm"
 						variant="outline"
-						@click="emit('transcribe', item)"
+						@click="emit('transcribe', item, item.resumable)"
 						>{{
-							item.status === 'failed'
-								? $t('meetings.recorder.retry')
-								: $t('meetings.recorder.transcribe')
+							item.resumable
+								? $t('meetings.recorder.resume')
+								: item.status === 'failed'
+									? $t('meetings.recorder.retry')
+									: $t('meetings.recorder.transcribe')
 						}}</Button
 					>
 					<Button
@@ -65,7 +67,20 @@
 				</div>
 			</li>
 		</ul>
-		<RecorderTranscript v-if="viewing" :segments="viewing.segments" />
+		<template v-if="viewing">
+			<RecorderTranscript
+				:segments="viewing.segments"
+				:notes="viewing.notes"
+				:meta="viewing.meta"
+				@import="emit('import', $event)"
+			/>
+			<RecorderInsights
+				:detail="viewing"
+				:blocked="busy || recording"
+				@import="emit('import', $event)"
+				@processed="emit('processed')"
+			/>
+		</template>
 	</section>
 </template>
 
@@ -73,6 +88,7 @@
 	import { t } from '@/i18n';
 	import { Button } from '@/components/ui/button';
 	import RecorderTranscript from '@/components/meetings/RecorderTranscript.vue';
+	import RecorderInsights from '@/components/meetings/RecorderInsights.vue';
 	import type {
 		RecordingDetail,
 		RecordingMeta,
@@ -109,7 +125,7 @@
 
 	export default defineComponent({
 		name: 'RecordingList',
-		components: { Button, RecorderTranscript },
+		components: { Button, RecorderInsights, RecorderTranscript },
 		props: {
 			recordings: {
 				type: Array as PropType<RecordingMeta[]>,
@@ -126,7 +142,14 @@
 			busy: { type: Boolean, default: false },
 			recording: { type: Boolean, default: false },
 		},
-		emits: ['view', 'transcribe', 'remove-audio', 'remove'],
+		emits: [
+			'view',
+			'transcribe',
+			'remove-audio',
+			'remove',
+			'import',
+			'processed',
+		],
 		setup(props, { emit }) {
 			const dateLabel = (ms: number) => new Date(ms).toLocaleString();
 			const statusLabel = (value: RecordingStatus) => t(STATUS_KEYS[value]);

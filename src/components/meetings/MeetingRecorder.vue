@@ -116,6 +116,53 @@
 
 			<RecorderMeters v-if="recording && status" :status="status" />
 
+			<div v-if="recording" class="flex flex-col gap-2">
+				<div class="flex flex-wrap items-center gap-2">
+					<Button
+						size="sm"
+						:variant="status?.muted ? 'destructive' : 'outline'"
+						:title="$t('meetings.recorder.muteHint')"
+						@click="toggleMute"
+						>{{
+							status?.muted
+								? $t('meetings.recorder.unmute')
+								: $t('meetings.recorder.mute')
+						}}</Button
+					>
+					<span class="text-xs text-ink-subtle">{{
+						$t('meetings.recorder.muteHint')
+					}}</span>
+				</div>
+				<form
+					class="flex flex-wrap items-center gap-2"
+					@submit.prevent="addNote"
+				>
+					<Input
+						v-model="noteDraft"
+						class="max-w-xs"
+						:placeholder="$t('meetings.recorder.notePlaceholder')"
+					/>
+					<button
+						v-for="tag in NOTE_TAGS"
+						:key="tag"
+						type="button"
+						class="rounded-full border px-2 py-0.5 text-xs"
+						:class="
+							noteTag === tag
+								? 'border-primary bg-primary text-primary-foreground'
+								: 'border-line text-ink'
+						"
+						:aria-pressed="noteTag === tag"
+						@click="noteTag = noteTag === tag ? null : tag"
+					>
+						{{ tag }}
+					</button>
+					<Button size="sm" type="submit" :disabled="!noteDraft.trim()">{{
+						$t('meetings.recorder.addNote')
+					}}</Button>
+				</form>
+			</div>
+
 			<div
 				v-if="progress"
 				class="flex flex-col gap-2 rounded-card border border-line bg-surface-sunken p-3 text-sm text-ink"
@@ -154,6 +201,8 @@
 				:recording="recording"
 				@view="toggleView"
 				@transcribe="transcribe"
+				@import="emit('import', $event)"
+				@processed="reloadViewing"
 				@remove-audio="removeAudio"
 				@remove="removeRecording"
 			/>
@@ -176,11 +225,14 @@
 		recorderDelete,
 		recorderGet,
 		recorderList,
+		recorderNoteAdd,
+		recorderSetMuted,
 		recorderSelftest,
 		recorderStart,
 		recorderStatus,
 		recorderStop,
 		recorderTranscribe,
+		type NoteTag,
 		type RecorderProgress,
 		type RecorderStatus,
 		type RecordingDetail,
@@ -188,11 +240,27 @@
 		type SelfTestResult,
 	} from '@/utils/meetings/recorderApi';
 	import { errorMessage, peakStatus } from '@/utils/meetings/recorderFormat';
-	import { computed, defineComponent, onMounted, onUnmounted, ref } from 'vue';
+	import {
+		computed,
+		defineComponent,
+		nextTick,
+		onMounted,
+		onUnmounted,
+		ref,
+		watch,
+		type PropType,
+	} from 'vue';
 
 	const ENABLED_KEY = 'tmgr.meetings.recorder.enabled.v1';
 	const ACK_KEY = 'tmgr.meetings.recorder.consent.v1';
 	const POLL_MS = 1000;
+	const NOTE_TAGS: NoteTag[] = ['clarify', 'task', 'dig'];
+
+	interface OpenRequest {
+		id: string;
+		insights: boolean;
+		seq: number;
+	}
 
 	const readFlag = (key: string): boolean => {
 		try {
@@ -221,7 +289,14 @@
 			RecordingList,
 			Switch,
 		},
-		setup() {
+		props: {
+			openRequest: {
+				type: Object as PropType<OpenRequest | null>,
+				default: null,
+			},
+		},
+		emits: ['import', 'opened'],
+		setup(props, { emit }) {
 			const enabled = ref(readFlag(ENABLED_KEY));
 			const acknowledged = ref(readFlag(ACK_KEY));
 			const status = ref<RecorderStatus | null>(null);
@@ -236,6 +311,8 @@
 			const selfTest = ref<SelfTestResult | null>(null);
 			const progress = ref<RecorderProgress | null>(null);
 			const activeId = ref<string | null>(null);
+			const noteDraft = ref('');
+			const noteTag = ref<NoteTag | null>(null);
 
 			let timer: ReturnType<typeof setInterval> | null = null;
 			let unlisten: Promise<(() => void) | null> = Promise.resolve(null);
@@ -343,7 +420,7 @@
 				progress.value = payload;
 			};
 
-			const transcribe = async (item: RecordingMeta) => {
+			const transcribe = async (item: RecordingMeta, resume = false) => {
 				error.value = null;
 				activeId.value = item.id;
 				progress.value = {
@@ -353,7 +430,7 @@
 					totalMs: 0,
 				};
 				try {
-					await recorderTranscribe(item.id);
+					await recorderTranscribe(item.id, resume);
 				} catch (caught) {
 					if (activeId.value === item.id) {
 						activeId.value = null;
@@ -423,6 +500,67 @@
 				}
 			};
 
+			const reloadViewing = async () => {
+				const id = viewing.value?.meta.id;
+				if (!id) return;
+				try {
+					viewing.value = await recorderGet(id);
+				} catch (caught) {
+					error.value = errorMessage(caught);
+				}
+			};
+
+			const toggleMute = async () => {
+				error.value = null;
+				try {
+					await recorderSetMuted(!status.value?.muted);
+					await refreshStatus();
+				} catch (caught) {
+					error.value = errorMessage(caught);
+				}
+			};
+
+			const addNote = async () => {
+				const text = noteDraft.value.trim();
+				if (!text) return;
+				error.value = null;
+				try {
+					await recorderNoteAdd(text, noteTag.value);
+					noteDraft.value = '';
+					noteTag.value = null;
+				} catch (caught) {
+					error.value = errorMessage(caught);
+				}
+			};
+
+			const openRecording = async (request: OpenRequest) => {
+				if (!enabled.value) setEnabled(true);
+				await refreshList();
+				error.value = null;
+				try {
+					viewing.value = await recorderGet(request.id);
+				} catch (caught) {
+					error.value = errorMessage(caught);
+					return;
+				}
+				if (request.insights) {
+					await nextTick();
+					document
+						.getElementById('recorder-insights')
+						?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+				}
+			};
+
+			watch(
+				() => props.openRequest,
+				(request) => {
+					if (!request) return;
+					emit('opened');
+					void openRecording(request);
+				},
+				{ immediate: true },
+			);
+
 			const removeAudio = async (item: RecordingMeta) => {
 				error.value = null;
 				try {
@@ -469,6 +607,13 @@
 			});
 
 			return {
+				NOTE_TAGS,
+				addNote,
+				emit,
+				noteDraft,
+				noteTag,
+				reloadViewing,
+				toggleMute,
 				acknowledged,
 				busy,
 				canRecord,
