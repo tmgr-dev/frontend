@@ -723,6 +723,11 @@ async fn llm_chat_inner(
   let resp = req.send().await.map_err(|e| format!("Voice LLM request failed: {e}"))?;
   if !resp.status().is_success() {
     let status = resp.status();
+    if status == reqwest::StatusCode::BAD_REQUEST {
+      let body = read_bounded(resp).await.unwrap_or_default();
+      let snippet: String = String::from_utf8_lossy(&body).trim().chars().take(200).collect();
+      return Err(format!("Voice LLM server returned {status}: {snippet}"));
+    }
     return Err(format!("Voice LLM server returned {status}"));
   }
   let bytes = read_bounded(resp).await?;

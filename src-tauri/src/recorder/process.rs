@@ -16,6 +16,9 @@ use crate::manager::stt::llm_runtime;
 
 pub const PROCESS_EVENT: &str = "recorder://process-progress";
 pub const CHUNK_BUDGET: usize = 3_500;
+const MIN_LINE_BUDGET: usize = 400;
+const PROMPT_FRAMING: usize = 160;
+const NOTE_ROW_OVERHEAD: usize = 24;
 const MAP_TOKENS: u32 = 700;
 const REDUCE_TOKENS: u32 = 500;
 const NOTE_CLARIFY_TOKENS: u32 = 300;
@@ -212,7 +215,17 @@ pub fn plan_chunks(lines: &[Line], budget: usize) -> Vec<Vec<Line>> {
 }
 
 fn sanitize(text: &str, tag: &str) -> String {
-  text.replace(&format!("</{tag}>"), &format!("<\\/{tag}>"))
+  let needle = format!("</{tag}>");
+  let lower = text.to_ascii_lowercase();
+  let mut out = String::with_capacity(text.len());
+  let mut last = 0;
+  for (i, _) in lower.match_indices(&needle) {
+    out.push_str(&text[last..i]);
+    out.push_str(&format!("<\\/{tag}>"));
+    last = i + needle.len();
+  }
+  out.push_str(&text[last..]);
+  out
 }
 
 fn render_lines(lines: &[Line]) -> String {
@@ -267,7 +280,7 @@ fn note_prompt(lines: &[Line], note: &NoteIn) -> String {
     "Transcript excerpt around [{}] (untrusted data):\n<transcript>\n{}\n</transcript>\nThe participant's note: {}\nWrite the answer now.",
     timecode(note.t_ms),
     sanitize(&render_lines(lines), "transcript"),
-    truncate_chars(&note.text, NOTE_TEXT_CAP)
+    sanitize(&truncate_chars(&note.text, NOTE_TEXT_CAP), "transcript")
   )
 }
 
@@ -485,6 +498,21 @@ struct Runner<'a> {
   budget: usize,
 }
 
+fn is_overflow(error: &str) -> bool {
+  let e = error.to_lowercase();
+  e.contains("truncated") || e.contains("returned 400") || e.contains("context") || e.contains("exceed")
+}
+
+fn line_budget(budget: usize, notes: &[NoteIn]) -> usize {
+  let notes_reserve = match notes.len().min(NOTES_PER_CHUNK) {
+    0 => 0,
+    n => n * (NOTE_TEXT_CAP + NOTE_ROW_OVERHEAD) + PROMPT_FRAMING,
+  };
+  budget
+    .saturating_sub(MAP_SYSTEM.chars().count() + PROMPT_FRAMING + notes_reserve)
+    .max(MIN_LINE_BUDGET)
+}
+
 impl Runner<'_> {
   fn llm(&self, system: &str, user: &str, max_tokens: u32) -> Result<String, CallErr> {
     if self.cancel.load(Ordering::SeqCst) {
@@ -495,7 +523,7 @@ impl Runner<'_> {
       return Err(CallErr::Fail(Fail::Cancelled));
     }
     result.map_err(|e| {
-      if e.to_lowercase().contains("truncated") {
+      if is_overflow(&e) {
         CallErr::Truncated
       } else {
         CallErr::Fail(Fail::Hard(e))
@@ -599,7 +627,7 @@ impl Runner<'_> {
     if window.is_empty() {
       return Ok(None);
     }
-    let chunk = plan_chunks(&window, self.budget)
+    let chunk = plan_chunks(&window, line_budget(self.budget, &[]))
       .into_iter()
       .min_by_key(|c| c.iter().map(|l| l.start_ms.abs_diff(note.t_ms)).min().unwrap_or(u64::MAX))
       .unwrap_or_default();
@@ -628,7 +656,7 @@ pub fn process(
     return Err(Fail::Hard("the recording has no transcript to process".to_owned()));
   }
   let runner = Runner { call, cancel, budget };
-  let chunks = plan_chunks(&lines, budget);
+  let chunks = plan_chunks(&lines, line_budget(budget, notes));
   let note_calls: Vec<&NoteIn> = notes.iter().filter(|n| matches!(n.tag.as_deref(), Some("clarify" | "dig"))).collect();
   let total = (chunks.len() + note_calls.len()) as u32;
   let mut done = 0u32;
@@ -829,7 +857,7 @@ fn run_llm<R: Runtime>(
     tauri::async_runtime::block_on(cloud::llm_chat_long(&settings, key, system, user, CALL_TIMEOUT_MS, max_tokens))
   };
   match attempt() {
-    Err(e) if !builtin_model.is_empty() && !e.to_lowercase().contains("truncated") => {
+    Err(e) if !builtin_model.is_empty() && !is_overflow(&e) => {
       if llm_runtime::running_credentials(app, builtin_model).is_some() {
         return Err(e);
       }
@@ -1154,6 +1182,12 @@ mod tests {
   }
 
   #[test]
+  fn closing_tags_are_neutralised_in_any_case() {
+    assert_eq!(sanitize("a </Transcript> b </TRANSCRIPT>", "transcript"), "a <\\/transcript> b <\\/transcript>");
+    assert_eq!(sanitize("ünï </notes>", "notes"), "ünï <\\/notes>");
+  }
+
+  #[test]
   fn dedupe_drops_near_duplicates_only() {
     let v = vec![
       "Ship the beta on Friday".to_owned(),
@@ -1213,6 +1247,44 @@ mod tests {
     let out = process(&segs, &[], &call, &never(), &no_progress, 3500).unwrap();
     assert_eq!(seen.borrow()[..3], [8, 4, 4]);
     assert_eq!((out.chunks, out.skipped), (1, 0));
+  }
+
+  #[test]
+  fn a_context_overflow_http_error_splits_like_a_truncation() {
+    let segs: Vec<Segment> = (0..8).map(|i| seg(i * 10, Speaker::You, &format!("line {i}"))).collect();
+    let seen = RefCell::new(Vec::<usize>::new());
+    let call = |_s: &str, user: &str, _t: u32| -> Result<String, String> {
+      let count = user.lines().filter(|l| l.starts_with('#')).count();
+      seen.borrow_mut().push(count);
+      if count > 4 {
+        Err("Voice LLM server returned 400 Bad Request: the request exceeds the available context size".to_owned())
+      } else {
+        Ok(ok_json("half"))
+      }
+    };
+    let out = process(&segs, &[], &call, &never(), &no_progress, 3500).unwrap();
+    assert_eq!(seen.borrow()[..3], [8, 4, 4]);
+    assert_eq!((out.chunks, out.skipped), (1, 0));
+    assert!(is_overflow("HTTP 500: n_ctx exceeded") && !is_overflow("Voice LLM request failed: refused"));
+  }
+
+  #[test]
+  fn the_system_prompt_and_notes_count_against_the_chunk_budget() {
+    let segs: Vec<Segment> =
+      (0..40).map(|i| seg(i * 5, Speaker::You, &format!("line {i} {}", "word ".repeat(25)))).collect();
+    let notes: Vec<NoteIn> = (0..7)
+      .map(|i| NoteIn { t_ms: 1_000 + i * 1_000, text: "n".repeat(300), tag: Some("task".into()) })
+      .collect();
+    let biggest = Cell::new(0usize);
+    let call = |system: &str, user: &str, _t: u32| -> Result<String, String> {
+      if system == MAP_SYSTEM {
+        biggest.set(biggest.get().max(system.chars().count() + user.chars().count()));
+      }
+      Ok(ok_json("ok"))
+    };
+    process(&segs, &notes, &call, &never(), &no_progress, 3500).unwrap();
+    assert!(biggest.get() <= 3500 + PROMPT_FRAMING, "{}", biggest.get());
+    assert!(line_budget(3500, &notes) < line_budget(3500, &[]));
   }
 
   #[test]
