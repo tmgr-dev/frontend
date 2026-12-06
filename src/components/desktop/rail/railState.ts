@@ -21,6 +21,15 @@ export const RAIL_KEYS: readonly RailKey[] = [
 	'terminal',
 ];
 
+const WINDOWS_UNAVAILABLE: readonly RailKey[] = ['decisions', 'outbox'];
+
+export const railKeysFor = (
+	platform: 'macos' | 'windows' | 'linux' | null,
+): readonly RailKey[] =>
+	platform === 'windows'
+		? RAIL_KEYS.filter((key) => !WINDOWS_UNAVAILABLE.includes(key))
+		: RAIL_KEYS;
+
 export const RAIL_STORAGE_KEY = 'tmgr.rail.collapsed';
 
 export const RAIL_WIDTH = { expanded: 72, collapsed: 52 } as const;

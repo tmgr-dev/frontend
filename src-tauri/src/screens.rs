@@ -81,6 +81,11 @@ impl Screen {
     }
   }
 
+  #[cfg_attr(target_os = "macos", allow(dead_code))]
+  fn has_window(self) -> bool {
+    !matches!(self, Self::Tasks | Self::Pages)
+  }
+
   fn name(self) -> &'static str {
     match self {
       Self::Tasks => "tasks",
@@ -510,6 +515,9 @@ pub fn show<R: Runtime>(app: &AppHandle<R>, screen: Screen) {
   show_at(app, screen, None);
 }
 
+#[cfg(not(target_os = "macos"))]
+static STANDALONE_OPEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn show_at<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str>) {
   #[cfg(target_os = "macos")]
   match screen {
@@ -522,7 +530,14 @@ pub fn show_at<R: Runtime>(app: &AppHandle<R>, screen: Screen, card: Option<&str
   }
   #[cfg(not(target_os = "macos"))]
   {
-    open_standalone(app, screen, card);
+    if screen.has_window() {
+      let app = app.clone();
+      let card = card.map(str::to_owned);
+      std::thread::spawn(move || {
+        let _serial = STANDALONE_OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        open_standalone(&app, screen, card.as_deref());
+      });
+    }
     set_active(app, None);
   }
 }
@@ -783,6 +798,16 @@ pub fn screens_set_background<R: Runtime>(webview: Webview<R>, app: AppHandle<R>
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn only_the_main_window_screens_have_no_window() {
+    assert!(!Screen::Tasks.has_window());
+    assert!(!Screen::Pages.has_window());
+    assert!(Screen::Manager.has_window());
+    assert!(Screen::Decisions.has_window());
+    assert!(Screen::Outbox.has_window());
+    assert!(Screen::Terminal.has_window());
+  }
 
   #[test]
   fn maps_every_screen() {

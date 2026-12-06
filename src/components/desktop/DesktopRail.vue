@@ -82,7 +82,11 @@
 		sendTerminalHeaderAction,
 		TERMINAL_HEADER_EVENT,
 	} from '@/terminal/titlebarHeader';
-	import { hasNativeTitleBar, isDesktopApp } from '@/utils/desktop';
+	import {
+		desktopPlatform,
+		hasNativeTitleBar,
+		isDesktopApp,
+	} from '@/utils/desktop';
 	import {
 		ChevronsLeft,
 		ChevronsRight,
@@ -114,7 +118,7 @@
 		parsePoppedScreens,
 		parseScreenTitle,
 		RAIL_HOTKEY_LETTER,
-		RAIL_KEYS,
+		railKeysFor,
 		railKeyFromHotkey,
 		railRoute,
 		railWidthPx,
@@ -184,6 +188,7 @@
 			const route = useRoute();
 			const router = useRouter();
 			const needsTitlebarInset = !hasNativeTitleBar();
+			const railKeys = railKeysFor(desktopPlatform());
 
 			const collapsed = railCollapsed;
 			collapsed.value = readRailCollapsed();
@@ -202,7 +207,7 @@
 						: 0;
 
 			const items = computed(() =>
-				RAIL_KEYS.map((key) => ({
+				railKeys.map((key) => ({
 					key,
 					icon: ICONS[key],
 					label: t(`desktop.rail.${key}`),
@@ -223,6 +228,7 @@
 
 			let activation = 0;
 			const activate = (key: RailKey) => {
+				if (!railKeys.includes(key)) return;
 				activation += 1;
 				const path = railRoute(key, workspaceCode.value);
 				if (path) {

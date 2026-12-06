@@ -10,9 +10,11 @@ import {
 	parseActiveScreen,
 	parsePoppedScreens,
 	parseScreenTitle,
+	RAIL_KEYS,
 	RAIL_STORAGE_KEY,
 	RAIL_WIDTH,
 	railKeyFromHotkey,
+	railKeysFor,
 	railRoute,
 	railWidthPx,
 	readRailCollapsed,
@@ -364,5 +366,22 @@ describe('terminal title', () => {
 		expect(parseScreenTitle({ screen: 'nope', title: 'x' })).toBeNull();
 		expect(parseScreenTitle({ screen: 'terminal', title: 4 })).toBeNull();
 		expect(parseScreenTitle(null)).toBeNull();
+	});
+});
+
+describe('railKeysFor', () => {
+	it('hides Decisions and Outbox on Windows', () => {
+		expect(railKeysFor('windows')).toEqual([
+			'tasks',
+			'pages',
+			'manager',
+			'terminal',
+		]);
+	});
+
+	it('keeps every screen elsewhere', () => {
+		expect(railKeysFor('macos')).toEqual(RAIL_KEYS);
+		expect(railKeysFor('linux')).toEqual(RAIL_KEYS);
+		expect(railKeysFor(null)).toEqual(RAIL_KEYS);
 	});
 });
