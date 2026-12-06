@@ -153,6 +153,7 @@
 	import store from '@/store';
 	import { desktopWindowLabel, isDesktopApp } from '@/utils/desktop';
 	import { syncActiveLocalWorkspace } from '@/utils/localWorkspaceSync';
+	import { installRecorderOpenRouting } from '@/utils/meetings/openRouting';
 	import { visibleActiveTasks } from '@/utils/moduleSurfaces';
 	import {
 		NTFY_SUBSCRIBED_KEY_PREFIX,
@@ -230,6 +231,7 @@
 			if (isDesktopApp() && desktopWindowLabel() === 'main') {
 				installNavHistory(router, store);
 				useNavHistoryInputs();
+				installRecorderOpenRouting(router);
 				useDecisionTaskComments(() => store.getters.isLoggedIn);
 				useDecisionActions(() => store.getters.isLoggedIn);
 			}

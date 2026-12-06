@@ -333,6 +333,7 @@
 		OPEN_INSIGHTS_EVENT,
 		OPEN_MEETINGS_EVENT,
 	} from '@/utils/meetings/recorderApi';
+	import { takePendingOpen } from '@/utils/meetings/openRouting';
 	import type { ImportDraft } from '@/utils/meetings/recorderFormat';
 	import { Button } from '@/components/ui/button';
 	import { Input } from '@/components/ui/input';
@@ -490,6 +491,8 @@
 			};
 
 			onMounted(async () => {
+				const queued = takePendingOpen();
+				if (queued) requestOpen(queued.insights)(queued.id);
 				stops.push(
 					listenOpen(OPEN_MEETINGS_EVENT, requestOpen(false)).catch(() => null),
 					listenOpen(OPEN_INSIGHTS_EVENT, requestOpen(true)).catch(() => null),
