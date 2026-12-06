@@ -126,6 +126,10 @@
 		"kbdHint": "↑↓ выбор · → внутрь · Tab вкладки · ★ пин"
 	},
 	"header": {
+		"moreActions": "Ещё",
+		"copySessionId": "Скопировать id сессии",
+		"reasoningEffort": "Глубина рассуждений",
+		"effortNote": "Меняется, пока сессия ждёт или простаивает.",
 		"talkOn": "Hands-Free ВКЛ",
 		"talkOff": "Голос",
 		"pushToTalk": "Push-to-Talk (удерживайте или нажмите {hotkey})"

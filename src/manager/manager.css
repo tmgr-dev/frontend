@@ -468,6 +468,8 @@ html.dark .manager mark {
 	flex: none;
 }
 .manager .mh2 {
+	position: relative;
+	z-index: 3;
 	display: flex;
 	align-items: center;
 	flex-wrap: nowrap;
@@ -664,11 +666,11 @@ html.dark .manager mark {
 	justify-content: space-between;
 	gap: 8px;
 }
-.manager .mh2 .effort-control {
+.manager .mh2-pop .effort-control {
 	display: flex;
 	gap: 4px;
 }
-.manager .mh2 .effort-control button {
+.manager .mh2-pop .effort-control button {
 	flex: 1 1 0;
 	height: 28px;
 	padding: 0 8px;
@@ -679,12 +681,12 @@ html.dark .manager mark {
 	font-size: 12px;
 	cursor: pointer;
 }
-.manager .mh2 .effort-control button.on {
+.manager .mh2-pop .effort-control button.on {
 	border-color: var(--brand);
 	color: var(--ink);
 	font-weight: 600;
 }
-.manager .mh2 .effort-control button:disabled {
+.manager .mh2-pop .effort-control button:disabled {
 	opacity: 0.45;
 	cursor: not-allowed;
 }
@@ -3828,6 +3830,7 @@ html.dark .manager .call-out {
 .manager .day,
 .manager .av,
 .manager .av-spacer,
+.manager .mh2-bar,
 .manager .who,
 .manager .meta,
 .manager .macts,

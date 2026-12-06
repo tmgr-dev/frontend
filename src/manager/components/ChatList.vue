@@ -283,7 +283,7 @@
 				return hit?.room.machine ?? null;
 			},
 			needs() {
-				return needsYou(this.rooms);
+				return needsYou(this.rooms, this.machineLabelOf, this.translate);
 			},
 			countItems() {
 				const c = stateCounts(this.rooms);

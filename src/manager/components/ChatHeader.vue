@@ -175,7 +175,7 @@
 	import { defineComponent, type PropType } from 'vue';
 	import { copyText } from '../format';
 	import type { RoomInfo } from '../types';
-	import { infoTitle } from '../sessionTitle';
+	import { infoTitle, isRawSessionId } from '../sessionTitle';
 	import AgentConfigPopover from './AgentConfigPopover.vue';
 	import Avatar from './Avatar.vue';
 	import HeaderMenu, { type HeaderMenuItem } from './HeaderMenu.vue';
@@ -314,7 +314,7 @@
 		},
 		methods: {
 			startRename(): void {
-				this.draft = this.info.title;
+				this.draft = isRawSessionId(this.info.title) ? '' : this.info.title;
 				this.renaming = true;
 				this.$nextTick(() => {
 					const el = this.$refs.renameInput as HTMLInputElement | undefined;

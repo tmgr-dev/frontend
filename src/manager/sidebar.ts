@@ -46,11 +46,20 @@ const NEED_TAG: Record<string, NeedsYouRow['tag']> = {
 };
 const NEED_ORDER: NeedsYouRow['tag'][] = ['permission', 'question', 'failed'];
 
-export const needsYou = (rooms: RoomInfo[]): NeedsYouRow[] => {
+export const needsYou = (
+	rooms: RoomInfo[],
+	machineLabel?: (info: RoomInfo) => string | undefined,
+	t?: Translate,
+): NeedsYouRow[] => {
 	const rows: NeedsYouRow[] = [];
 	for (const r of sessionsOf(rooms)) {
 		const tag = r.state ? NEED_TAG[r.state] : undefined;
-		if (tag) rows.push({ key: roomKey(r.room), tag, title: rowTitle(r) });
+		if (tag)
+			rows.push({
+				key: roomKey(r.room),
+				tag,
+				title: rowTitle(r, machineLabel?.(r), t),
+			});
 	}
 	return rows.sort(
 		(a, b) => NEED_ORDER.indexOf(a.tag) - NEED_ORDER.indexOf(b.tag),

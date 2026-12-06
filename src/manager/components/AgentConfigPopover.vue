@@ -92,11 +92,16 @@
 		},
 		mounted() {
 			document.addEventListener('pointerdown', this.onDocumentPointer);
+			document.addEventListener('keydown', this.onDocumentKey);
 		},
 		beforeUnmount() {
 			document.removeEventListener('pointerdown', this.onDocumentPointer);
+			document.removeEventListener('keydown', this.onDocumentKey);
 		},
 		methods: {
+			onDocumentKey(event: KeyboardEvent): void {
+				if (this.open && event.key === 'Escape') this.close();
+			},
 			onDocumentPointer(event: Event): void {
 				if (this.open && !this.$el.contains(event.target as Node))
 					this.open = false;
