@@ -464,80 +464,265 @@ html.dark .manager mark {
 	background: var(--fix);
 }
 
-.manager .mh2 {
+.manager .mh2-wrap {
 	flex: none;
+}
+.manager .mh2 {
 	display: flex;
 	align-items: center;
-	flex-wrap: wrap;
-	gap: 8px 10px;
-	padding: 12px 20px;
+	flex-wrap: nowrap;
+	gap: 10px;
+	box-sizing: border-box;
+	height: 56px;
+	padding: 0 16px 0 20px;
 	border-bottom: 1px solid var(--line);
 	background: var(--raised);
+	container: mh2 / inline-size;
+}
+.manager .mh2 > * {
+	flex: none;
+}
+.manager .mh2 .t {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.manager .mh2 .t > b {
+	min-width: 0;
+	padding: 0 4px;
+	margin-left: -4px;
+	border-radius: 4px;
+	font-size: 16px;
+	font-weight: 700;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 .manager .mh2 .rename-input {
-	width: 100%;
+	flex: 1 1 auto;
+	min-width: 0;
 	font: inherit;
 	font-size: 16px;
-	font-weight: var(--fw-title);
+	font-weight: 700;
 	padding: 2px 6px;
 	border: 1px solid var(--line);
-	border-radius: 6px;
+	border-radius: 4px;
 	background: var(--bg);
 	color: inherit;
 }
-.manager .mh2 .t {
-	flex: 1 1 180px;
-	min-width: 0;
-	overflow-wrap: anywhere;
-}
-.manager .mh2 > .btn,
-.manager .mh2 .hxx {
+.manager .mh2 .pen {
+	display: grid;
+	place-items: center;
 	flex: none;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border: 0;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--subtle);
+	font-size: 14px;
+	opacity: 0;
+	cursor: pointer;
+}
+.manager .mh2:hover .pen,
+.manager .mh2 .pen:focus-visible {
+	opacity: 0.55;
+}
+.manager .mh2 .pen:hover {
+	opacity: 1;
+	background: var(--hover);
+	color: var(--ink);
+}
+.manager .mh2 .pen:disabled {
+	opacity: 0.25;
+	cursor: not-allowed;
+}
+.manager .mh2 .lockb,
+.manager .mh2 .unrb {
 	white-space: nowrap;
 }
-.manager .mh2 b {
-	font-size: 16px;
-	font-weight: var(--fw-title);
+.manager .mh2-acts {
 	display: flex;
-	gap: 8px;
 	align-items: center;
+	gap: 4px;
+	flex: none;
 }
-.manager .mh2 small {
-	color: var(--subtle);
-	font-size: 12px;
+@container mh2 (max-width: 799px) {
+	.manager .mh2 .talk-label {
+		display: none;
+	}
 }
-.manager .mh2 .t small:not(.mdlp) {
-	display: block;
-}
-.manager .mh2 .mdlp {
-	display: inline-block;
-	margin-right: 8px;
-	font-size: 11px;
-	font-weight: 600;
-	color: var(--muted);
+.manager .mh2-bar {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	box-sizing: border-box;
+	height: 36px;
+	padding: 0 16px 0 20px;
 	background: var(--sunken);
-	padding: 1px 8px;
-	border-radius: 99px;
+	border-bottom: 1px solid var(--line);
+	font-size: 12px;
+	color: var(--subtle);
+	white-space: nowrap;
+}
+.manager .mh2-bar .pill,
+.manager .mh2-bar .ctx {
+	flex: none;
+}
+.manager .mh2-bar .pill {
+	height: 20px;
+	padding: 0 8px 0 6px;
+	font-size: 11px;
+}
+.manager .mh2-bar .ctx {
+	margin-left: auto;
+}
+.manager .mh2-sub {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.manager .mh2-agent {
+	position: relative;
+	min-width: 0;
+}
+.manager .mh2-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+	max-width: 240px;
+	height: 22px;
+	padding: 0 8px;
+	border-radius: 4px;
+	background: var(--raised);
+	color: var(--muted);
+	font: inherit;
+	white-space: nowrap;
+}
+.manager .mh2-chip-btn {
+	border: 0;
+	cursor: pointer;
+}
+.manager .mh2-chip-btn:hover,
+.manager .mh2-chip-btn[aria-expanded='true'] {
+	color: var(--ink);
+	background: var(--hover);
+}
+.manager .mh2-chip-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.manager .mh2-chip-btn > svg {
+	flex: none;
+	font-size: 11px;
+}
+.manager .mh2-pop,
+.manager .mh2-menu-pop {
+	position: absolute;
+	top: calc(100% + 4px);
+	z-index: 30;
+	padding: 4px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--raised);
+	box-shadow: var(--shadow-sm);
+}
+.manager .mh2-pop {
+	left: 0;
+	width: 300px;
+	box-sizing: border-box;
+	padding: 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	color: var(--ink);
+	font-size: 13px;
+	white-space: normal;
+}
+.manager .mh2-sec {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.manager .mh2-sec-h {
+	font-size: 11px;
+	font-weight: 700;
+	color: var(--subtle);
+}
+.manager .mh2-sec-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
 }
 .manager .mh2 .effort-control {
 	display: flex;
-	align-items: center;
-	gap: 6px;
-	font-size: 12px;
-	color: var(--muted);
+	gap: 4px;
 }
-.manager .mh2 .effort-control select {
-	min-height: 32px;
-	padding: 0 6px;
+.manager .mh2 .effort-control button {
+	flex: 1 1 0;
+	height: 28px;
+	padding: 0 8px;
 	border: 1px solid var(--line);
-	border-radius: var(--r-sm);
+	border-radius: 4px;
 	background: var(--sunken);
-	color: var(--ink);
+	color: var(--muted);
+	font-size: 12px;
+	cursor: pointer;
 }
-.manager .hxx {
+.manager .mh2 .effort-control button.on {
+	border-color: var(--brand);
+	color: var(--ink);
+	font-weight: 600;
+}
+.manager .mh2 .effort-control button:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+.manager .mh2-note {
+	margin: 0;
+	font-size: 11px;
+	color: var(--subtle);
+}
+.manager .mh2-menu {
+	position: relative;
+	flex: none;
+}
+.manager .mh2-menu-pop {
+	right: 0;
+	min-width: 200px;
 	display: flex;
-	gap: 10px;
-	align-items: center;
+	flex-direction: column;
+}
+.manager .mh2-menu-item {
+	width: 100%;
+	padding: 8px 12px;
+	border: 0;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--ink);
+	font: inherit;
+	font-size: 13px;
+	text-align: left;
+	white-space: nowrap;
+	cursor: pointer;
+}
+.manager .mh2-menu-item:hover,
+.manager .mh2-menu-item:focus-visible {
+	background: var(--hover);
+}
+.manager .mh2-menu-item.danger {
+	color: var(--danger, #dc2626);
+}
+.manager .mh2-menu-item:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
 }
 .manager .ibd {
 	display: grid;
@@ -1818,19 +2003,26 @@ html.dark .manager .qt {
 }
 html.mac-overlay .manager .side .side-titlebar {
 	display: block;
-	flex: none;
+	position: fixed;
+	top: 0;
+	left: 0;
+	right: 0;
 	height: 38px;
 	border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
 }
+html.mac-overlay:not(.embedded) .manager.app-shell {
+	box-sizing: border-box;
+	padding-top: 38px;
+}
 .manager .side .top {
-	padding: 12px 12px 8px;
+	box-sizing: border-box;
+	height: 56px;
+	padding: 0 12px 0 16px;
+	border-bottom: 1px solid var(--line);
 	display: flex;
 	align-items: center;
 	gap: 8px;
 	min-width: 0;
-}
-html.mac-overlay .manager .side .top {
-	padding-top: 10px;
 }
 .manager .side .top b {
 	font-size: 14px;
@@ -2286,8 +2478,10 @@ body:has(.manager.app-shell) {
 	display: flex;
 	flex-wrap: nowrap;
 	gap: 2px;
+	box-sizing: border-box;
+	height: 56px;
 	padding: 0 14px;
-	border-bottom: 1px solid var(--line);
+	box-shadow: inset 0 -1px 0 var(--line);
 	flex: none;
 	overflow-x: auto;
 	scrollbar-width: none;
@@ -2329,16 +2523,19 @@ body:has(.manager.app-shell) {
 }
 .manager .tabs button {
 	flex: none;
+	display: inline-flex;
+	align-items: center;
+	height: 100%;
 	white-space: nowrap;
-	padding: 12px 10px;
+	padding: 0 10px;
 	font-weight: 600;
 	color: var(--subtle);
-	border-bottom: 2px solid transparent;
+	box-shadow: inset 0 -2px 0 transparent;
 	font-size: 13px;
 }
 .manager .tabs button.on {
 	color: var(--ink);
-	border-color: var(--brand);
+	box-shadow: inset 0 -2px 0 var(--brand);
 }
 .manager .dbody {
 	flex: 1;

@@ -76,9 +76,13 @@
 		"renameLabel": "Chat name",
 		"sessionCount": "{count} session | {count} sessions",
 		"machineCount": "{count} machine | {count} machines",
-		"talkOn": "Hands-Free ON",
+		"talkOn": "Talk on",
 		"talkOff": "Talk",
-		"pushToTalk": "Push-to-Talk (hold or press {hotkey})"
+		"pushToTalk": "Push-to-Talk (hold or press {hotkey})",
+		"moreActions": "More actions",
+		"copySessionId": "Copy session id",
+		"reasoningEffort": "Reasoning effort",
+		"effortNote": "Can be changed while the session is waiting or idle."
 	},
 	"state": {
 		"working": "Working",

@@ -1,21 +1,51 @@
 <template>
-	<div class="mh2" data-tauri-drag-region>
-		<Avatar :agent="info.agent" :manager="isManager" />
-		<div class="t" data-tauri-drag-region>
-			<input
-				v-if="renaming"
-				ref="renameInput"
-				v-model="draft"
-				class="rename-input"
-				type="text"
-				maxlength="64"
-				:aria-label="$t('manager.header.renameLabel')"
-				@keydown.enter.prevent="onRenameEnter"
-				@keydown.esc.prevent="renaming = false"
-				@blur="commitRename"
-			/>
-			<b v-else data-tauri-drag-region
-				>{{ info.title }}
+	<div class="mh2-wrap">
+		<div class="mh2" data-tauri-drag-region>
+			<Avatar :agent="info.agent" :manager="isManager" :state="info.state" />
+			<div
+				class="t"
+				tabindex="-1"
+				data-tauri-drag-region
+				@keydown.f2.prevent="onTitleF2"
+			>
+				<input
+					v-if="renaming"
+					ref="renameInput"
+					v-model="draft"
+					class="rename-input"
+					type="text"
+					maxlength="64"
+					:aria-label="$t('manager.header.renameLabel')"
+					@keydown.enter.prevent="onRenameEnter"
+					@keydown.esc.prevent="renaming = false"
+					@blur="commitRename"
+				/>
+				<template v-else>
+					<b data-tauri-drag-region>{{ displayTitle }}</b>
+					<button
+						v-if="canRename"
+						type="button"
+						class="pen"
+						:disabled="busy"
+						:aria-label="$t('manager.header.rename')"
+						:title="$t('manager.header.rename')"
+						@click="startRename"
+					>
+						<svg
+							viewBox="0 0 24 24"
+							width="1em"
+							height="1em"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="2"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							aria-hidden="true"
+						>
+							<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+						</svg>
+					</button>
+				</template>
 				<span v-if="isManager" class="lockb"
 					><Icon name="lock" />{{ $t('manager.header.encrypted') }}</span
 				>
@@ -24,138 +54,110 @@
 					class="unrb"
 					:title="$t('manager.header.unrestrictedHint')"
 					><Icon name="bolt" />{{ $t('manager.header.unrestricted') }}</span
-				></b
-			>
-			<small
-				v-if="modelText"
-				class="mdlp"
-				:title="
-					info.effort ? `${info.model} · ${info.effort} effort` : info.model
-				"
-				data-tauri-drag-region
-				>{{ modelText }}</small
-			>
-			<small v-if="sub" data-tauri-drag-region>{{ sub }}</small>
-		</div>
-		<button
-			v-if="questionCount > 0"
-			ref="questionsTrigger"
-			type="button"
-			class="btn sm qpocket-trigger"
-			:class="{ active: questionsOpen }"
-			aria-haspopup="dialog"
-			:aria-expanded="questionsOpen ? 'true' : 'false'"
-			:aria-label="
-				$t('manager.questionsPocket.badgeLabel', { count: questionCount })
-			"
-			:title="
-				$t('manager.questionsPocket.badgeLabel', { count: questionCount })
-			"
-			@click="$emit('toggle-questions')"
-		>
-			?{{ questionCount }}
-		</button>
-		<button
-			type="button"
-			class="btn sm talk-toggle-btn"
-			:class="{ active: talkActive }"
-			:aria-pressed="talkActive ? 'true' : 'false'"
-			:title="$t(talkActive ? 'manager.talk.turnOff' : 'manager.talk.turnOn')"
-			@click="$emit('toggle-talk')"
-		>
-			<Icon :name="talkActive ? 'mic' : 'mic'" />
-			<span>{{
-				$t(talkActive ? 'manager.header.talkOn' : 'manager.header.talkOff')
-			}}</span>
-		</button>
-		<button
-			type="button"
-			class="ibd talk-ptt-btn"
-			:class="{ active: pttActive }"
-			:aria-pressed="pttActive ? 'true' : 'false'"
-			:aria-label="$t('manager.header.pushToTalk', { hotkey: pttHotkey })"
-			:title="$t('manager.header.pushToTalk', { hotkey: pttHotkey })"
-			@pointerdown.prevent="$emit('ptt-start')"
-			@pointerup="$emit('ptt-end')"
-			@pointercancel="$emit('ptt-end')"
-			@pointerleave="$emit('ptt-end')"
-		>
-			<Icon name="mic" />
-		</button>
-		<button
-			type="button"
-			class="ibd"
-			:aria-label="$t('manager.header.search')"
-			:title="$t('manager.header.search')"
-			@click="$emit('search')"
-		>
-			<Icon name="search" />
-		</button>
-		<button
-			v-if="canSwitch"
-			type="button"
-			class="btn sm"
-			@click="$emit('switch')"
-		>
-			{{ $t('manager.header.switchAgent') }}
-		</button>
-		<label v-if="canEffort" class="effort-control">
-			<span>Effort</span>
-			<select
-				:value="info.effort"
-				:disabled="
-					busy || effortBusy || !['waiting', 'idle'].includes(info.state ?? '')
-				"
-				aria-label="Reasoning effort"
-				@change="pickEffort"
-			>
-				<option
-					v-for="level in info.effort_options"
-					:key="level"
-					:value="level"
 				>
-					{{ level }}
-				</option>
-			</select>
-		</label>
-		<button
-			v-if="canRename && !renaming"
-			type="button"
-			class="btn sm"
-			:disabled="busy"
-			@click="startRename"
-		>
-			{{ $t('manager.header.rename') }}
-		</button>
-		<template v-if="canStop && !exited">
-			<button
-				type="button"
-				class="btn sm ctl"
-				:disabled="busy"
-				@click="$emit('stop')"
-			>
-				{{ $t('manager.header.stop') }}
-			</button>
-			<button
-				type="button"
-				class="btn sm ctl"
-				:disabled="busy"
-				@click="$emit('force')"
-			>
-				{{ $t('manager.header.forceStop') }}
-			</button>
-		</template>
-		<button
-			v-else-if="canDelete && exited"
-			type="button"
-			class="btn sm ctl"
-			:disabled="busy"
-			@click="$emit('delete')"
-		>
-			{{ $t('manager.header.delete') }}
-		</button>
-		<span v-if="info.state" class="hxx">
-			<StatePill :state="info.state" />
+			</div>
+			<div class="mh2-acts">
+				<button
+					v-if="questionCount > 0"
+					ref="questionsTrigger"
+					type="button"
+					class="btn sm qpocket-trigger"
+					:class="{ active: questionsOpen }"
+					aria-haspopup="dialog"
+					:aria-expanded="questionsOpen ? 'true' : 'false'"
+					:aria-label="
+						$t('manager.questionsPocket.badgeLabel', { count: questionCount })
+					"
+					:title="
+						$t('manager.questionsPocket.badgeLabel', { count: questionCount })
+					"
+					@click="$emit('toggle-questions')"
+				>
+					?{{ questionCount }}
+				</button>
+				<button
+					type="button"
+					class="ibd"
+					:aria-label="$t('manager.header.search')"
+					:title="$t('manager.header.search')"
+					@click="$emit('search')"
+				>
+					<Icon name="search" />
+				</button>
+				<button
+					type="button"
+					class="btn sm talk-toggle-btn"
+					:class="{ active: talkActive }"
+					:aria-pressed="talkActive ? 'true' : 'false'"
+					:aria-label="talkLabel"
+					:title="
+						$t(talkActive ? 'manager.talk.turnOff' : 'manager.talk.turnOn')
+					"
+					@click="$emit('toggle-talk')"
+				>
+					<Icon name="mic" />
+					<span class="talk-label">{{ talkLabel }}</span>
+				</button>
+				<button
+					type="button"
+					class="ibd talk-ptt-btn"
+					:class="{ active: pttActive }"
+					:aria-pressed="pttActive ? 'true' : 'false'"
+					:aria-label="$t('manager.header.pushToTalk', { hotkey: pttHotkey })"
+					:title="$t('manager.header.pushToTalk', { hotkey: pttHotkey })"
+					@pointerdown.prevent="$emit('ptt-start')"
+					@pointerup="$emit('ptt-end')"
+					@pointercancel="$emit('ptt-end')"
+					@pointerleave="$emit('ptt-end')"
+				>
+					<Icon name="mic" />
+				</button>
+				<button
+					v-if="canStop && !exited"
+					type="button"
+					class="btn sm ctl"
+					:disabled="busy"
+					@click="$emit('stop')"
+				>
+					<Icon name="stop" />{{ $t('manager.header.stop') }}
+				</button>
+				<button
+					v-else-if="canDelete && exited"
+					type="button"
+					class="btn sm ctl"
+					:disabled="busy"
+					@click="$emit('delete')"
+				>
+					<Icon name="trash" />{{ $t('manager.header.delete') }}
+				</button>
+				<HeaderMenu
+					v-if="menuItems.length"
+					:label="$t('manager.header.moreActions')"
+					:items="menuItems"
+					@select="onMenuSelect"
+				/>
+			</div>
+		</div>
+		<div class="mh2-bar">
+			<StatePill v-if="info.state" :state="info.state" />
+			<AgentConfigPopover
+				v-if="modelText"
+				:label="modelText"
+				:info="info"
+				:busy="busy"
+				:effort-busy="effortBusy"
+				:can-switch="canSwitch"
+				:can-effort="canEffort"
+				@switch="$emit('switch')"
+				@effort="$emit('effort', $event)"
+			/>
+			<span v-if="info.project" class="mh2-chip" :title="info.project">{{
+				info.project
+			}}</span>
+			<span v-if="info.branch" class="mh2-chip" :title="info.branch">{{
+				info.branch
+			}}</span>
+			<span v-if="sub" class="mh2-sub">{{ sub }}</span>
 			<span
 				v-if="
 					info.context_tokens !== undefined || info.context_pct !== undefined
@@ -165,21 +167,31 @@
 					><i :style="{ width: `${info.context_pct ?? 0}%` }"></i></span
 				><em>{{ ctxText }}</em></span
 			>
-		</span>
+		</div>
 	</div>
 </template>
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
+	import { copyText } from '../format';
 	import type { RoomInfo } from '../types';
+	import { infoTitle } from '../sessionTitle';
+	import AgentConfigPopover from './AgentConfigPopover.vue';
 	import Avatar from './Avatar.vue';
+	import HeaderMenu, { type HeaderMenuItem } from './HeaderMenu.vue';
 	import Icon from './Icon.vue';
 	import StatePill from './StatePill.vue';
 	import { contextFull, contextLevel, modelPillText } from './viewHelpers';
 
 	export default defineComponent({
 		name: 'ManagerChatHeader',
-		components: { Avatar, Icon, StatePill },
+		components: {
+			AgentConfigPopover,
+			Avatar,
+			HeaderMenu,
+			Icon,
+			StatePill,
+		},
 		props: {
 			info: { type: Object as PropType<RoomInfo>, required: true },
 			sub: { type: String, default: '' },
@@ -215,6 +227,14 @@
 			roomKey(): string {
 				const r = this.info.room;
 				return `${r.kind}/${r.machine}/${r.session ?? ''}`;
+			},
+			displayTitle(): string {
+				return infoTitle(this.info, undefined, (k, p) => this.$t(k, p)).text;
+			},
+			talkLabel(): string {
+				return this.$t(
+					this.talkActive ? 'manager.header.talkOn' : 'manager.header.talkOff',
+				);
 			},
 			canRename(): boolean {
 				return (
@@ -258,6 +278,33 @@
 			modelText(): string {
 				return modelPillText(this.info);
 			},
+			menuItems(): HeaderMenuItem[] {
+				const items: HeaderMenuItem[] = [];
+				if (this.canRename)
+					items.push({
+						id: 'rename',
+						label: this.$t('manager.header.rename'),
+						disabled: this.busy,
+					});
+				if (this.canSwitch)
+					items.push({
+						id: 'switch',
+						label: this.$t('manager.header.switchAgent'),
+					});
+				if (this.info.room.session)
+					items.push({
+						id: 'copy',
+						label: this.$t('manager.header.copySessionId'),
+					});
+				if (this.canStop && !this.exited)
+					items.push({
+						id: 'force',
+						label: this.$t('manager.header.forceStop'),
+						danger: true,
+						disabled: this.busy,
+					});
+				return items;
+			},
 			ctxLevel(): string {
 				return contextLevel(this.info.context_pct);
 			},
@@ -275,6 +322,15 @@
 					el?.select();
 				});
 			},
+			onTitleF2(): void {
+				if (this.canRename && !this.renaming && !this.busy) this.startRename();
+			},
+			onMenuSelect(id: string): void {
+				if (id === 'rename') this.startRename();
+				else if (id === 'switch') this.$emit('switch');
+				else if (id === 'copy') void copyText(this.info.room.session ?? '');
+				else if (id === 'force') this.$emit('force');
+			},
 			onRenameEnter(e: KeyboardEvent): void {
 				if (e.isComposing) return;
 				this.commitRename();
@@ -289,22 +345,6 @@
 				(
 					this.$refs.questionsTrigger as HTMLButtonElement | undefined
 				)?.focus?.();
-			},
-			pickEffort(event: Event): void {
-				const select = event.target as HTMLSelectElement;
-				const target = select.value;
-				select.value = this.info.effort ?? '';
-				if (
-					!this.info.effort_options?.includes(target) ||
-					target === this.info.effort
-				)
-					return;
-				this.$emit('effort', {
-					room: this.info.room,
-					model: this.info.model,
-					current: this.info.effort,
-					target,
-				});
 			},
 		},
 	});

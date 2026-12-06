@@ -368,11 +368,10 @@ describe('manager components', () => {
 			},
 		});
 		expect(codex).toContain('Codex · gpt-5-codex · high');
-		expect(codex).toContain('aria-label="Reasoning effort"');
 		const off = await render('ChatHeader', {
 			info: { ...rooms[0], model: undefined },
 		});
-		expect(off).not.toContain('mdlp');
+		expect(off).not.toContain('mh2-chip-btn');
 		const manager = await render('ChatHeader', {
 			info: {
 				room: mgrRoom,
@@ -381,7 +380,43 @@ describe('manager components', () => {
 				model: 'claude-opus-4-1',
 			},
 		});
-		expect(manager).not.toContain('mdlp');
+		expect(manager).not.toContain('mh2-chip-btn');
+	});
+
+	it('ChatHeader keeps reasoning effort in the agent popover, locked unless waiting or idle', async () => {
+		const onEffort = jest.fn();
+		const codex = {
+			...rooms[0],
+			agent: 'codex',
+			model: 'gpt-5-codex',
+			effort: 'high',
+			effort_options: ['low', 'high'],
+			state: 'waiting',
+		};
+		const a = mountDom('ChatHeader', { info: codex, onEffort });
+		a.el.querySelector<HTMLButtonElement>('.mh2-chip-btn')!.click();
+		await nextTick();
+		const buttons = a.el.querySelectorAll<HTMLButtonElement>(
+			'[aria-label="Reasoning effort"] button',
+		);
+		expect(buttons[1].disabled).toBe(false);
+		buttons[0].click();
+		expect(onEffort).toHaveBeenCalledWith(
+			expect.objectContaining({ target: 'low', current: 'high' }),
+		);
+		a.unmount();
+		const b = mountDom('ChatHeader', { info: { ...codex, state: 'working' } });
+		b.el.querySelector<HTMLButtonElement>('.mh2-chip-btn')!.click();
+		await nextTick();
+		expect(
+			b.el.querySelector<HTMLButtonElement>(
+				'[aria-label="Reasoning effort"] button',
+			)!.disabled,
+		).toBe(true);
+		expect(b.el.textContent).toContain(
+			'Can be changed while the session is waiting or idle.',
+		);
+		b.unmount();
 	});
 
 	it('StatusBar shows scope, chat and Live only when live', async () => {
@@ -432,9 +467,15 @@ describe('manager components', () => {
 			mountDom('ChatHeader', { info, ...extra });
 
 		const renameButton = (el: HTMLElement) =>
-			Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find(
-				(b) => b.textContent?.trim() === 'Rename',
-			);
+			el.querySelector<HTMLButtonElement>('button.pen');
+		const openMenu = async (el: HTMLElement) => {
+			el.querySelector<HTMLButtonElement>('.mh2-menu > button')!.click();
+			await nextTick();
+		};
+		const menuItem = (el: HTMLElement, label: string) =>
+			Array.from(
+				el.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+			).find((b) => b.textContent?.trim() === label);
 		const typeName = async (el: HTMLElement, value: string) => {
 			renameButton(el)!.click();
 			await nextTick();
@@ -455,9 +496,28 @@ describe('manager components', () => {
 			a.unmount();
 			for (const info of [rooms[1], { ...rooms[0], local: false }]) {
 				const b = header(info);
-				expect(renameButton(b.el)).toBeUndefined();
+				expect(renameButton(b.el)).toBeNull();
 				b.unmount();
 			}
+		});
+
+		it('F2 on the title starts a rename', async () => {
+			const a = header(rooms[0]);
+			a.el
+				.querySelector<HTMLElement>('.t')!
+				.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2' }));
+			await nextTick();
+			expect(a.el.querySelector('input.rename-input')).not.toBeNull();
+			a.unmount();
+		});
+
+		it('overflow menu Rename starts renaming the chat', async () => {
+			const a = header(rooms[0]);
+			await openMenu(a.el);
+			menuItem(a.el, 'Rename')!.click();
+			await nextTick();
+			expect(a.el.querySelector('input.rename-input')).not.toBeNull();
+			a.unmount();
 		});
 
 		it('Rename shows for a remote session only when the runner can rename and emits', async () => {
@@ -472,10 +532,10 @@ describe('manager components', () => {
 			expect(onRename).toHaveBeenCalledWith('far box');
 			a.unmount();
 			const b = header({ ...rooms[0], local: false, can_stop: true });
-			expect(renameButton(b.el)).toBeUndefined();
+			expect(renameButton(b.el)).toBeNull();
 			b.unmount();
 			const c = header({ ...rooms[1], local: false, can_rename: true });
-			expect(renameButton(c.el)).toBeUndefined();
+			expect(renameButton(c.el)).toBeNull();
 			c.unmount();
 		});
 
@@ -494,9 +554,11 @@ describe('manager components', () => {
 			a.unmount();
 		});
 
-		it('running local session shows Stop and Force stop', () => {
+		it('running local session shows Stop and keeps Force stop in the menu', async () => {
 			const { el, unmount } = header(rooms[0]);
-			expect(labels(el)).toEqual(['Stop', 'Force stop']);
+			expect(labels(el)).toEqual(['Stop']);
+			await openMenu(el);
+			expect(menuItem(el, 'Force stop')).toBeDefined();
 			unmount();
 		});
 
@@ -508,7 +570,7 @@ describe('manager components', () => {
 
 		it('a session without a state yet can be stopped', () => {
 			const { el, unmount } = header({ ...rooms[0], state: undefined });
-			expect(labels(el)).toEqual(['Stop', 'Force stop']);
+			expect(labels(el)).toEqual(['Stop']);
 			unmount();
 		});
 
@@ -524,16 +586,14 @@ describe('manager components', () => {
 			}
 		});
 
-		it('buttons emit and busy disables them', () => {
+		it('buttons emit and busy disables them', async () => {
 			const onStop = jest.fn();
 			const onForce = jest.fn();
 			const onDelete = jest.fn();
 			const a = header(rooms[0], { onStop, onForce });
-			const [stop, force] = Array.from(
-				a.el.querySelectorAll<HTMLButtonElement>('button.ctl'),
-			);
-			stop.click();
-			force.click();
+			a.el.querySelector<HTMLButtonElement>('button.ctl')!.click();
+			await openMenu(a.el);
+			menuItem(a.el, 'Force stop')!.click();
 			expect(onStop).toHaveBeenCalledTimes(1);
 			expect(onForce).toHaveBeenCalledTimes(1);
 			a.unmount();
@@ -544,6 +604,8 @@ describe('manager components', () => {
 			const c = header(rooms[0], { busy: true });
 			for (const btn of c.el.querySelectorAll<HTMLButtonElement>('button.ctl'))
 				expect(btn.disabled).toBe(true);
+			await openMenu(c.el);
+			expect(menuItem(c.el, 'Force stop')!.disabled).toBe(true);
 			c.unmount();
 		});
 	});
@@ -655,7 +717,7 @@ describe('manager components', () => {
 	it('ChatHeader bar and title are window drag regions, buttons are not', async () => {
 		const html = await render('ChatHeader', { info: rooms[0], sub: 'x' });
 		expect(html).toMatch(/<div class="mh2" data-tauri-drag-region/);
-		expect(html).toMatch(/<div class="t" data-tauri-drag-region/);
+		expect(html).toMatch(/<div class="t"[^>]*data-tauri-drag-region/);
 		expect(html).toMatch(/<b data-tauri-drag-region/);
 		expect(html).not.toMatch(/<button[^>]*data-tauri-drag-region/);
 	});

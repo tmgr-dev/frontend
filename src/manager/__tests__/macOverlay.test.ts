@@ -64,19 +64,22 @@ describe('macOS overlay titlebar wiring and CSS order', () => {
 		const macBar = css.indexOf(
 			'html.mac-overlay .manager .side .side-titlebar {',
 		);
-		const baseTop = css.indexOf('.manager .side .top {');
-		const macTop = css.indexOf('html.mac-overlay .manager .side .top {');
-
 		expect(baseBar).toBeGreaterThan(-1);
 		expect(macBar).toBeGreaterThan(baseBar);
-		expect(baseTop).toBeGreaterThan(-1);
-		expect(macTop).toBeGreaterThan(baseTop);
 
 		const macBarBlock = css.slice(macBar, css.indexOf('}', macBar) + 1);
 		expect(macBarBlock).toContain('display: block;');
 		const heightMatch = macBarBlock.match(/height:\s*(\d+)px;/);
 		expect(heightMatch).not.toBeNull();
 		expect(Number(heightMatch![1])).toBeGreaterThanOrEqual(36);
+		expect(macBarBlock).toContain('position: fixed;');
+	});
+
+	it('pads the app shell below the full-width mac titlebar except in embedded mode', () => {
+		const shellRule = css.match(
+			/html\.mac-overlay:not\(\.embedded\) \.manager\.app-shell \{[^}]+\}/,
+		);
+		expect(shellRule?.[0]).toContain('padding-top: 38px;');
 	});
 
 	it('aligns sidebar header button heights and prevents label wrap', () => {

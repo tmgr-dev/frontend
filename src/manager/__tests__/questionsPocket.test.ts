@@ -259,6 +259,8 @@ describe('ChatHeader ?N badge', () => {
 		'./Avatar.vue': stub,
 		'./Icon.vue': stub,
 		'./StatePill.vue': stub,
+		'./HeaderMenu.vue': stub,
+		'./AgentConfigPopover.vue': stub,
 	});
 
 	it('shows ?N trigger when questions exist, hides when empty, and emits toggle-questions', () => {
