@@ -129,8 +129,15 @@
 					</button>
 				</div>
 			</template>
-			<template v-if="g.sessions.length > 0">
-				<div v-if="!g.header || gi === 0" class="gl glsort">
+			<template v-for="(list, li) in [g.sessions, g.closedRows]" :key="li">
+				<div
+					v-if="
+						li === 0 &&
+						list.length + g.closed.length > 0 &&
+						(!g.header || gi === 0)
+					"
+					class="gl glsort"
+				>
 					<span>{{ $t('manager.list.sessions') }}</span>
 					<button
 						type="button"
@@ -146,8 +153,23 @@
 						}}
 					</button>
 				</div>
+				<div v-if="li === 1 && g.closed.length > 0" class="gl gh cg">
+					<button
+						type="button"
+						class="ghb"
+						:aria-expanded="g.closedOpen"
+						@click="toggleClosed(g)"
+					>
+						<span :class="['chev', { cl: !g.closedOpen }]" aria-hidden="true"
+							>&#9662;</span
+						>
+						<span class="ght">{{
+							$t('manager.list.closed', { n: g.closed.length })
+						}}</span>
+					</button>
+				</div>
 				<button
-					v-for="info in g.sessions"
+					v-for="info in list"
 					:key="keyOf(info)"
 					type="button"
 					role="option"
@@ -206,9 +228,12 @@
 	import {
 		hiddenCount,
 		loadCollapsed,
+		loadExpandedClosed,
 		saveCollapsed,
+		saveExpandedClosed,
 		toggleCollapsed,
 	} from '../machineCollapse';
+	import { splitClosed } from '../closedSessions';
 	import { groupRoomsByMachine } from '../machineTree';
 	import {
 		arrangeByKeys,
@@ -239,7 +264,12 @@
 		hidden: number;
 		pinned: RoomInfo[];
 		sessions: RoomInfo[];
+		closed: RoomInfo[];
+		closedOpen: boolean;
+		closedRows: RoomInfo[];
 	}
+
+	type GroupBase = Omit<ChatGroup, 'closedOpen' | 'closedRows'>;
 
 	export default defineComponent({
 		name: 'ManagerChatList',
@@ -261,6 +291,7 @@
 			return {
 				mode: loadSortMode() as SortMode,
 				collapsedIds: loadCollapsed(),
+				closedOpenIds: loadExpandedClosed(),
 				hover: false,
 				keys: [] as string[],
 				timer: null as ReturnType<typeof setTimeout> | null,
@@ -299,24 +330,30 @@
 					[...this.pinned, ...this.sessions],
 					this.machines,
 				);
-				if (!groups)
+				if (!groups) {
+					const { live, closed } = splitClosed(this.sessions);
 					return [
-						{
+						this.closedState({
 							key: '',
 							header: null,
 							name: '',
 							collapsed: false,
 							hidden: 0,
 							pinned: this.pinned,
-							sessions: this.sessions,
-						},
+							sessions: live,
+							closed,
+						}),
 					];
+				}
 				return groups.map((g) => {
 					const name = g.main
 						? (g.label ?? this.$t('manager.list.thisComputer'))
 						: (g.label ?? '');
 					const collapsed = this.collapsedIds.includes(g.machine);
-					return {
+					const { live, closed } = splitClosed(
+						g.rooms.filter((r) => r.room.kind !== 'manager'),
+					);
+					return this.closedState({
 						key: g.machine,
 						header: g.main
 							? this.$t('manager.list.mainMachine', { label: name })
@@ -327,10 +364,9 @@
 						pinned: collapsed
 							? []
 							: g.rooms.filter((r) => r.room.kind === 'manager'),
-						sessions: collapsed
-							? []
-							: g.rooms.filter((r) => r.room.kind !== 'manager'),
-					};
+						sessions: collapsed ? [] : live,
+						closed: collapsed ? [] : closed,
+					});
 				});
 			},
 		},
@@ -394,6 +430,16 @@
 			toggleMachine(machine: string) {
 				this.collapsedIds = toggleCollapsed(this.collapsedIds, machine);
 				saveCollapsed(this.collapsedIds);
+			},
+			closedState(g: GroupBase): ChatGroup {
+				const forced = g.closed.some((r) => this.keyOf(r) === this.activeKey);
+				const closedOpen = forced || this.closedOpenIds.includes(g.key);
+				return { ...g, closedOpen, closedRows: closedOpen ? g.closed : [] };
+			},
+			toggleClosed(g: ChatGroup) {
+				if (g.closed.some((r) => this.keyOf(r) === this.activeKey)) return;
+				this.closedOpenIds = toggleCollapsed(this.closedOpenIds, g.key);
+				saveExpandedClosed(this.closedOpenIds);
 			},
 			keyOf(info: RoomInfo): string {
 				return roomKey(info.room);

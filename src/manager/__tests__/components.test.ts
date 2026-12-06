@@ -308,6 +308,136 @@ describe('manager components', () => {
 		});
 	});
 
+	describe('ChatList closed subgroup', () => {
+		const srvMgr = { kind: 'manager' as const, machine: 'srv' };
+		const liveRoom = {
+			kind: 'session' as const,
+			machine: 'srv',
+			session: 'l1',
+		};
+		const deadRoom = {
+			kind: 'session' as const,
+			machine: 'srv',
+			session: 'x1',
+		};
+		const dead2Room = {
+			kind: 'session' as const,
+			machine: 'srv',
+			session: 'x2',
+		};
+		const all: RoomInfo[] = [
+			...rooms,
+			{ room: srvMgr, title: 'Server manager' },
+			{ room: deadRoom, title: 'old chat', state: 'exited' },
+			{ room: liveRoom, title: 'live chat', state: 'idle' },
+			{ room: dead2Room, title: 'older chat', state: 'exited' },
+		];
+		const machines = [
+			{ machine: 'mac', label: 'Studio', role: 'top' as const, local: true },
+			{ machine: 'srv', label: 'Server', role: 'sub' as const },
+		];
+		const rowTitles = (el: HTMLElement) =>
+			Array.from(el.querySelectorAll('button.crow')).map((b) => b.textContent);
+		const closedBtn = (el: HTMLElement) =>
+			el.querySelector<HTMLButtonElement>('.cg .ghb');
+
+		beforeEach(() => localStorage.clear());
+
+		it('hides closed rows behind a collapsed Closed (N) header', () => {
+			const { el, unmount } = mountDom('ChatList', { rooms: all, machines });
+			expect(closedBtn(el)?.textContent).toContain('Closed (2)');
+			expect(closedBtn(el)?.getAttribute('aria-expanded')).toBe('false');
+			const joined = rowTitles(el).join('|');
+			expect(joined).toContain('live chat');
+			expect(joined).not.toContain('old chat');
+			unmount();
+		});
+
+		it('shows closed rows after live ones when expanded and remembers it', async () => {
+			const { el, unmount } = mountDom('ChatList', { rooms: all, machines });
+			closedBtn(el)!.click();
+			await nextTick();
+			expect(closedBtn(el)?.getAttribute('aria-expanded')).toBe('true');
+			const list = rowTitles(el);
+			const liveAt = list.findIndex((t) => t?.includes('live chat'));
+			const deadAt = list.findIndex((t) => t?.includes('old chat'));
+			expect(deadAt).toBeGreaterThan(liveAt);
+			expect(localStorage.getItem('tmgr.manager.expandedClosed')).toBe(
+				'["srv"]',
+			);
+			unmount();
+		});
+
+		it('restores the expanded state from storage', () => {
+			localStorage.setItem('tmgr.manager.expandedClosed', '["srv"]');
+			const { el, unmount } = mountDom('ChatList', { rooms: all, machines });
+			expect(rowTitles(el).join('|')).toContain('older chat');
+			unmount();
+		});
+
+		it('keeps an active closed session visible without saving the state', async () => {
+			const { el, unmount } = mountDom('ChatList', {
+				rooms: all,
+				machines,
+				activeKey: roomKey(deadRoom),
+			});
+			expect(closedBtn(el)?.getAttribute('aria-expanded')).toBe('true');
+			expect(rowTitles(el).join('|')).toContain('old chat');
+			closedBtn(el)!.click();
+			await nextTick();
+			expect(closedBtn(el)?.getAttribute('aria-expanded')).toBe('true');
+			expect(localStorage.getItem('tmgr.manager.expandedClosed')).toBeNull();
+			unmount();
+		});
+
+		it('keeps the Sessions header when every session is closed', () => {
+			const onlyClosed: RoomInfo[] = [
+				{ room: mgrRoom, title: 'Manager' },
+				{ room: srvMgr, title: 'Server manager' },
+				{
+					room: { ...deadRoom, machine: 'mac' },
+					title: 'old',
+					state: 'exited',
+				},
+			];
+			const { el, unmount } = mountDom('ChatList', {
+				rooms: onlyClosed,
+				machines,
+			});
+			expect(el.querySelector('.sortb')).not.toBeNull();
+			unmount();
+		});
+
+		it('leaves counts and the machine badge intact', async () => {
+			const { el, unmount } = mountDom('ChatList', { rooms: all, machines });
+			const headers = Array.from(
+				el.querySelectorAll<HTMLButtonElement>('button.ghb'),
+			);
+			expect(el.querySelector('.cnts')?.textContent).toContain('1 working');
+			const srv = headers.find((b) => b.textContent?.includes('Server'))!;
+			srv.click();
+			await nextTick();
+			expect(srv.querySelector('.cnt')?.textContent).toBe('3');
+			expect(el.querySelector('.cg')).toBeNull();
+			unmount();
+		});
+
+		it('groups closed sessions in flat single-machine mode too', () => {
+			const flat: RoomInfo[] = [
+				...rooms,
+				{
+					room: { ...deadRoom, machine: 'mac' },
+					title: 'old chat',
+					state: 'exited',
+				},
+			];
+			const { el, unmount } = mountDom('ChatList', { rooms: flat });
+			expect(closedBtn(el)?.textContent).toContain('Closed (1)');
+			expect(rowTitles(el).join('|')).not.toContain('old chat');
+			unmount();
+		});
+	});
+
 	it('ChatList hides the no-sessions hint once a session exists', async () => {
 		const html = await render('ChatList', { rooms });
 		expect(html).not.toContain('mgr-hint');

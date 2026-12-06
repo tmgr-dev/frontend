@@ -5534,6 +5534,12 @@ html.embedded.mac-overlay .manager .side .side-titlebar {
 	letter-spacing: 0;
 	background: var(--pill, rgba(127, 127, 127, 0.15));
 }
+.manager .gl.gh.cg {
+	padding-top: 2px;
+}
+.manager .gl.gh.cg .ghb {
+	padding-left: 20px;
+}
 .manager .gl.gh .gplus {
 	padding: 1px 6px;
 	border: 0;
