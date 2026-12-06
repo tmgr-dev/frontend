@@ -3,6 +3,13 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.291 — 2026-12-06
+
+- Voice settings redesign: the Voice tab is now five collapsible sections (Speech-to-text, Voice LLM, Talk mode, Read aloud, Commands), each with its state in words in the header. Problems such as a failing Voice LLM server, a failing external voice or a blocked microphone show a banner at the top with a Fix button.
+- Whisper models are one list: pick a model and download, cancel, delete or retry it in the same row. The Voice LLM shows its server state (running, starting, stopped, error with Retry) and model downloads inline.
+- Toggles, selects and pickers apply immediately. Server addresses, models and API keys have their own Apply and Cancel strip; the two Save buttons are gone.
+- Fixed: choosing a built-in Voice LLM model or clearing an API key no longer saves other half-typed fields, and unrelated changes no longer interrupt a llama-server download.
+
 ## 0.9.290 — 2026-12-06
 
 - Manager chat redesign: sessions and search results show an agent tile and a readable title instead of a grey "?" and a raw session id; search results are grouped by session with day sections and a calm highlight; the session list marks state with a dot and a left rail; the chat header is one 56 px row aligned across the sidebar, chat and right panel, with status, agent, model, effort and context in a slim bar below it.
