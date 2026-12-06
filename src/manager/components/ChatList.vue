@@ -79,17 +79,21 @@
 					<Avatar manager />
 					<span class="cm2">
 						<span class="cn"
-							><b>{{ info.title }}</b
-							><i>{{ time(info) }}</i></span
+							><b>{{ info.title }}</b></span
 						>
-						<span class="cp">{{ preview(info) }}</span>
+						<span class="cp"
+							><span class="ptxt">{{ preview(info) }}</span></span
+						>
 						<span class="cmeta"
 							><span class="lockb"
 								><Icon name="lock" />{{ $t('manager.header.encrypted') }}</span
 							></span
 						>
 					</span>
-					<span v-if="badge(info)" class="ub">{{ badge(info) }}</span>
+					<span class="cside">
+						<i>{{ time(info) }}</i>
+						<span v-if="badge(info)" class="ub">{{ badge(info) }}</span>
+					</span>
 				</button>
 			</template>
 			<template v-if="gi === 0 && !g.header">
@@ -151,32 +155,43 @@
 					:class="[
 						'crow',
 						`st-${info.state ?? 'idle'}`,
-						{ on: keyOf(info) === activeKey },
+						{
+							on: keyOf(info) === activeKey,
+							rail: isLive(info),
+							needs: isNeeds(info),
+						},
 					]"
 					@click="$emit('select', keyOf(info))"
 				>
-					<Avatar :agent="info.agent" />
+					<Avatar :agent="info.agent" :state="info.state" />
 					<span class="cm2">
 						<span class="cn"
-							><b>{{ rowTitle(info) }}</b
-							><i>{{ time(info) }}</i></span
+							><b>{{
+								rowTitle(info, machineLabelOf(info), translate)
+							}}</b></span
 						>
-						<span class="cp">{{ preview(info) }}</span>
-						<span class="cmeta">
-							<StatePill v-if="info.state" :state="info.state" />
+						<span class="cp">
+							<span v-if="info.project" class="proj">{{ info.project }}</span>
+							<span v-if="isNeeds(info)" class="stag">{{
+								$t(`manager.list.stateTag.${info.state}`)
+							}}</span>
 							<span v-if="info.unrestricted" class="bypass">{{
 								$t('manager.list.bypass')
 							}}</span>
 							<span v-if="info.stuck" class="stuck">{{ info.stuck }}</span>
+							<span class="ptxt">{{ preview(info) }}</span>
 						</span>
-						<ContextMeter
-							v-if="info.context_tokens !== undefined"
-							full
-							:tokens="info.context_tokens"
-							:pct="info.context_pct"
-						/>
 					</span>
-					<span v-if="badge(info)" class="ub">{{ badge(info) }}</span>
+					<span class="cside">
+						<i>{{ time(info) }}</i>
+						<span v-if="badge(info)" class="ub">{{ badge(info) }}</span>
+						<span
+							v-else-if="info.context_tokens !== undefined"
+							:class="['cbar', contextLevel(info.context_pct)]"
+							:title="contextFull(info.context_tokens, info.context_pct)"
+							><i :style="{ width: `${info.context_pct ?? 0}%` }"></i
+						></span>
+					</span>
 				</button>
 			</template>
 		</template>
@@ -205,10 +220,16 @@
 	import { needsYou, rowTitle, stateCounts } from '../sidebar';
 	import { roomKey, type ManagerMachine, type RoomInfo } from '../types';
 	import Avatar from './Avatar.vue';
-	import ContextMeter from './ContextMeter.vue';
 	import Icon from './Icon.vue';
-	import StatePill from './StatePill.vue';
-	import { formatClock, isOwnerMessage, plainPreview } from './viewHelpers';
+	import {
+		contextFull,
+		contextLevel,
+		formatClock,
+		isOwnerMessage,
+		plainPreview,
+	} from './viewHelpers';
+
+	const NEEDS_STATES = ['waiting', 'blocked', 'asking', 'failed'];
 
 	interface ChatGroup {
 		key: string;
@@ -222,7 +243,7 @@
 
 	export default defineComponent({
 		name: 'ManagerChatList',
-		components: { Avatar, ContextMeter, Icon, StatePill },
+		components: { Avatar, Icon },
 		props: {
 			rooms: { type: Array as PropType<RoomInfo[]>, required: true },
 			machines: {
@@ -333,6 +354,23 @@
 		},
 		methods: {
 			rowTitle,
+			contextFull,
+			contextLevel,
+			translate(key: string, params?: Record<string, string>): string {
+				return this.$t(key, params ?? {});
+			},
+			machineLabelOf(info: RoomInfo): string | undefined {
+				return (
+					this.machines.find((m) => m.machine === info.room.machine)?.label ??
+					undefined
+				);
+			},
+			isNeeds(info: RoomInfo): boolean {
+				return NEEDS_STATES.includes(info.state ?? '');
+			},
+			isLive(info: RoomInfo): boolean {
+				return info.state === 'working' || this.isNeeds(info);
+			},
 			schedule() {
 				if (this.timer) clearTimeout(this.timer);
 				if (this.hover) return;

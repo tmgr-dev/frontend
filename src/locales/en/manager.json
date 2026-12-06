@@ -31,6 +31,12 @@
 			"permission": "Permission",
 			"question": "Question",
 			"failed": "Failed"
+		},
+		"stateTag": {
+			"waiting": "Waiting",
+			"blocked": "Permission",
+			"asking": "Asking",
+			"failed": "Failed"
 		}
 	},
 	"pairing": {

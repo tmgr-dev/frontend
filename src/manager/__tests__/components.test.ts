@@ -152,13 +152,19 @@ describe('manager components', () => {
 			html.indexOf('claude · TM-1021'),
 		);
 		expect(html).toContain('Pinned');
-		expect(html).toContain('142k');
-		expect(html).toContain('Working');
+		expect(html).toContain('working');
 		expect(html).toContain('<span class="ub">3</span>');
 		expect(html).toContain('role="listbox"');
 		expect(html).toContain('aria-selected="true"');
 		expect(html).toContain('Running tests');
 		expect(html).toContain('09:15');
+	});
+
+	it('ChatList swaps the unread badge for a context bar when nothing is unread', async () => {
+		const html = await render('ChatList', { rooms });
+		expect(html).not.toContain('class="ub"');
+		expect(html).toContain('class="cbar"');
+		expect(html).toContain('title="142k / 200k · 71%"');
 	});
 
 	it('ChatList emits the room key when a session row is clicked', () => {
