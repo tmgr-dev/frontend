@@ -1287,7 +1287,7 @@ mod tests {
     let pcm: Vec<i16> = wave
       .samples()
       .iter()
-      .take(60 * 16_000)
+      .take(std::env::var("TMGR_SPIKE_SECS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(60) * 16_000)
       .map(|&x| (x * 32767.0) as i16)
       .collect();
     let tmp = tempfile::tempdir().unwrap();
@@ -1314,6 +1314,13 @@ mod tests {
     let segs = store::read_transcript(tmp.path(), ID);
     for seg in segs.iter().take(4) {
       println!("[{} - {}] {:?}: {}", seg.start_ms, seg.end_ms, seg.speaker, seg.text);
+    }
+    if let Ok(out) = std::env::var("TMGR_SPIKE_OUT") {
+      let text: String = segs
+        .iter()
+        .map(|s| format!("[{}:{:02}] {:?}: {}\n", s.start_ms / 60_000, s.start_ms / 1000 % 60, s.speaker, s.text))
+        .collect();
+      std::fs::write(out, text).unwrap();
     }
     assert!(!segs.is_empty());
   }
