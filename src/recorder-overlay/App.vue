@@ -94,7 +94,9 @@
 					>
 						{{ tag }}
 					</button>
-					<button type="button" class="stop" @click="stopRecording">Stop</button>
+					<button type="button" class="stop" @click="stopRecording">
+						Stop
+					</button>
 				</div>
 			</template>
 
@@ -236,7 +238,9 @@
 				api.onVisible((visible) => {
 					this.visible = visible;
 				}),
-				api.onProgress((progress) => this.apply({ type: 'progress', progress })),
+				api.onProgress((progress) =>
+					this.apply({ type: 'progress', progress }),
+				),
 			]);
 		},
 		beforeUnmount() {
@@ -350,7 +354,11 @@
 	}
 
 	body {
-		font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+		font-family:
+			system-ui,
+			-apple-system,
+			'Segoe UI',
+			sans-serif;
 		font-size: 12px;
 		-webkit-font-smoothing: antialiased;
 		user-select: none;

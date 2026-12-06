@@ -1,6 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { NoteTag, ProgressPayload, StatusPoll, TranscriptLine } from './overlayState';
+import type {
+	NoteTag,
+	ProgressPayload,
+	StatusPoll,
+	TranscriptLine,
+} from './overlayState';
 
 export interface StopResult {
 	id: string;
@@ -31,7 +36,9 @@ export const open = (id: string, insights: boolean) =>
 	invoke<void>('recorder_overlay_open', { id, insights });
 
 export const segments = async (id: string): Promise<TranscriptLine[]> => {
-	const detail = await invoke<{ segments: TranscriptLine[] }>('recorder_get', { id });
+	const detail = await invoke<{ segments: TranscriptLine[] }>('recorder_get', {
+		id,
+	});
 	return detail.segments;
 };
 
@@ -40,5 +47,7 @@ export const onProgress = (
 ): Promise<UnlistenFn> =>
 	listen<ProgressPayload>('recorder://progress', (e) => handler(e.payload));
 
-export const onVisible = (handler: (visible: boolean) => void): Promise<UnlistenFn> =>
+export const onVisible = (
+	handler: (visible: boolean) => void,
+): Promise<UnlistenFn> =>
 	listen<boolean>('recorder-overlay://visible', (e) => handler(e.payload));

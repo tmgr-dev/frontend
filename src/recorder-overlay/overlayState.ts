@@ -1,9 +1,5 @@
 export type OverlayKind =
-	| 'idle'
-	| 'recording'
-	| 'transcribing'
-	| 'done'
-	| 'error';
+	'idle' | 'recording' | 'transcribing' | 'done' | 'error';
 
 export interface OverlayState {
 	kind: OverlayKind;
@@ -59,7 +55,9 @@ const clamp01 = (value: number): number =>
 	Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
 
 export const percentOf = (doneMs: number, totalMs: number): number =>
-	totalMs > 0 ? Math.min(100, Math.max(0, Math.floor((doneMs / totalMs) * 100))) : 0;
+	totalMs > 0
+		? Math.min(100, Math.max(0, Math.floor((doneMs / totalMs) * 100)))
+		: 0;
 
 const fromStatus = (state: OverlayState, status: StatusPoll): OverlayState => {
 	if (status.state === 'recording') {
@@ -76,7 +74,8 @@ const fromStatus = (state: OverlayState, status: StatusPoll): OverlayState => {
 		};
 	}
 	if (status.state === 'transcribing') {
-		const same = state.kind === 'transcribing' && state.recordingId === status.recordingId;
+		const same =
+			state.kind === 'transcribing' && state.recordingId === status.recordingId;
 		return {
 			...initialState,
 			kind: 'transcribing',
@@ -89,12 +88,20 @@ const fromStatus = (state: OverlayState, status: StatusPoll): OverlayState => {
 		return { ...initialState, kind: 'done', recordingId: state.recordingId };
 	}
 	if (state.kind === 'transcribing') {
-		return { ...initialState, kind: 'done', recordingId: state.recordingId, hasTranscript: true };
+		return {
+			...initialState,
+			kind: 'done',
+			recordingId: state.recordingId,
+			hasTranscript: true,
+		};
 	}
 	return state;
 };
 
-const fromProgress = (state: OverlayState, progress: ProgressPayload): OverlayState => {
+const fromProgress = (
+	state: OverlayState,
+	progress: ProgressPayload,
+): OverlayState => {
 	if (state.kind === 'recording') {
 		return state;
 	}
@@ -109,7 +116,12 @@ const fromProgress = (state: OverlayState, progress: ProgressPayload): OverlaySt
 				hasTranscript: true,
 			};
 		case 'done':
-			return { ...initialState, kind: 'done', recordingId: progress.id, hasTranscript: true };
+			return {
+				...initialState,
+				kind: 'done',
+				recordingId: progress.id,
+				hasTranscript: true,
+			};
 		case 'failed':
 			return {
 				...initialState,
@@ -122,7 +134,10 @@ const fromProgress = (state: OverlayState, progress: ProgressPayload): OverlaySt
 	}
 };
 
-export const reduce = (state: OverlayState, event: OverlayEvent): OverlayState => {
+export const reduce = (
+	state: OverlayState,
+	event: OverlayEvent,
+): OverlayState => {
 	switch (event.type) {
 		case 'status':
 			return fromStatus(state, event.status);
@@ -130,7 +145,12 @@ export const reduce = (state: OverlayState, event: OverlayEvent): OverlayState =
 			return fromProgress(state, event.progress);
 		case 'stopped':
 			return event.transcribing
-				? { ...initialState, kind: 'transcribing', recordingId: event.id, hasTranscript: true }
+				? {
+						...initialState,
+						kind: 'transcribing',
+						recordingId: event.id,
+						hasTranscript: true,
+					}
 				: { ...initialState, kind: 'done', recordingId: event.id };
 		default:
 			return initialState;
@@ -144,7 +164,9 @@ export const formatClock = (ms: number): string => {
 	const hours = Math.floor(total / 3600);
 	const minutes = Math.floor(total / 60) % 60;
 	const seconds = total % 60;
-	return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`;
+	return hours > 0
+		? `${hours}:${pad(minutes)}:${pad(seconds)}`
+		: `${pad(minutes)}:${pad(seconds)}`;
 };
 
 export interface TranscriptLine {
@@ -161,5 +183,7 @@ export const copyText = (segments: TranscriptLine[]): string =>
 
 export type NoteTag = 'clarify' | 'task' | 'dig';
 
-export const toggleTag = (current: NoteTag | null, next: NoteTag): NoteTag | null =>
-	current === next ? null : next;
+export const toggleTag = (
+	current: NoteTag | null,
+	next: NoteTag,
+): NoteTag | null => (current === next ? null : next);

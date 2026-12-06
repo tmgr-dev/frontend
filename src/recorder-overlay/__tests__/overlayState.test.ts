@@ -60,12 +60,20 @@ describe('overlay state machine', () => {
 			type: 'status',
 			status: { ...recording, state: 'idle', recordingId: null },
 		});
-		expect(next).toMatchObject({ kind: 'done', recordingId: 'r1', hasTranscript: false });
+		expect(next).toMatchObject({
+			kind: 'done',
+			recordingId: 'r1',
+			hasTranscript: false,
+		});
 	});
 
 	it('shows transcribing with percent from progress events', () => {
 		const rec = reduce(initialState, { type: 'status', status: recording });
-		const stopped = reduce(rec, { type: 'stopped', id: 'r1', transcribing: true });
+		const stopped = reduce(rec, {
+			type: 'stopped',
+			id: 'r1',
+			transcribing: true,
+		});
 		expect(stopped.kind).toBe('transcribing');
 		const next = reduce(stopped, progress('transcribing', 42, 100));
 		expect(next).toMatchObject({ kind: 'transcribing', percent: 42 });
@@ -90,11 +98,15 @@ describe('overlay state machine', () => {
 	});
 
 	it('reports failures with the message and falls back to a default', () => {
-		expect(reduce(initialState, progress('failed', 0, 0, 'no model'))).toMatchObject({
+		expect(
+			reduce(initialState, progress('failed', 0, 0, 'no model')),
+		).toMatchObject({
 			kind: 'error',
 			message: 'no model',
 		});
-		expect(reduce(initialState, progress('failed')).message).toBe('Transcription failed');
+		expect(reduce(initialState, progress('failed')).message).toBe(
+			'Transcription failed',
+		);
 	});
 
 	it('returns to idle on cancel and on dismiss', () => {
@@ -110,7 +122,11 @@ describe('overlay state machine', () => {
 	});
 
 	it('treats an idle poll during transcribing as finished', () => {
-		const t: OverlayState = { ...initialState, kind: 'transcribing', recordingId: 'r1' };
+		const t: OverlayState = {
+			...initialState,
+			kind: 'transcribing',
+			recordingId: 'r1',
+		};
 		const next = reduce(t, {
 			type: 'status',
 			status: { ...recording, state: 'idle', recordingId: null },
@@ -119,7 +135,9 @@ describe('overlay state machine', () => {
 	});
 
 	it('stopped without a model goes straight to done', () => {
-		expect(reduce(initialState, { type: 'stopped', id: 'r2', transcribing: false })).toMatchObject({
+		expect(
+			reduce(initialState, { type: 'stopped', id: 'r2', transcribing: false }),
+		).toMatchObject({
 			kind: 'done',
 			recordingId: 'r2',
 			hasTranscript: false,
