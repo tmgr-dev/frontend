@@ -37,6 +37,11 @@
 	--r-panel: var(--radius-xl);
 	--fw-title: 800;
 	--sidebar: var(--bg-sunken);
+	--ag-claude: #b8691c;
+	--ag-codex: #2f8a58;
+	--ag-opencode: #3f77b0;
+	--ag-agy: #7466bd;
+	--ag-other: #6b6b75;
 	color: var(--ink);
 	font-family: var(--font-sans);
 	font-size: 14px;
@@ -45,6 +50,11 @@
 	-webkit-font-smoothing: antialiased;
 }
 html.dark .manager {
+	--ag-claude: #e0a05a;
+	--ag-codex: #5fbf87;
+	--ag-opencode: #7fa9d6;
+	--ag-agy: #a79bdf;
+	--ag-other: #9a9aa4;
 	--term-bg: #0b0b0d;
 	--term-ink: #c9c9d0;
 	color-scheme: dark;
@@ -147,28 +157,57 @@ html.dark .manager select option {
 }
 
 .manager .av {
-	--ac: #888;
+	--ac: var(--ag-other);
+	position: relative;
 	display: inline-grid;
 	place-items: center;
 	flex: none;
 	width: 32px;
 	height: 32px;
-	border-radius: 50%;
-	background: color-mix(in srgb, var(--ac) 18%, var(--raised));
+	border-radius: 8px;
+	background: color-mix(in srgb, var(--ac) 16%, var(--raised));
 	color: var(--ac);
+	font-family: var(--font-mono);
 	font-weight: 700;
-	font-size: 14px;
-	box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ac) 45%, transparent);
+	font-size: 12px;
+	letter-spacing: -0.02em;
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ac) 38%, transparent);
+}
+.manager .av.ag-claude {
+	--ac: var(--ag-claude);
+}
+.manager .av.ag-codex {
+	--ac: var(--ag-codex);
+}
+.manager .av.ag-opencode {
+	--ac: var(--ag-opencode);
+}
+.manager .av.ag-agy {
+	--ac: var(--ag-agy);
 }
 .manager .av.xs {
 	width: 20px;
 	height: 20px;
-	font-size: 11px;
+	border-radius: 6px;
+	font-size: 10px;
 }
 .manager .av.mgr {
+	border-radius: 50%;
 	background: var(--brand);
 	color: #fff;
 	box-shadow: none;
+	font-family: var(--font-sans);
+	font-size: 13px;
+}
+.manager .av-dot {
+	position: absolute;
+	right: -3px;
+	bottom: -3px;
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+	background: var(--c);
+	box-shadow: 0 0 0 2px var(--bg);
 }
 .manager .av-spacer {
 	flex: none;

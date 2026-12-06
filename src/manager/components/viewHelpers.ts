@@ -6,22 +6,32 @@ import type {
 	SlashCommand,
 } from '../types';
 
-const AGENT_COLORS: Record<string, string> = {
-	claude: '#c77b2d',
-	'claude-code': '#c77b2d',
-	codex: '#4a9266',
-	opencode: '#608ab5',
-	agy: '#857ac4',
+const AGENT_CLASS: Record<string, string> = {
+	claude: 'claude',
+	'claude-code': 'claude',
+	codex: 'codex',
+	opencode: 'opencode',
+	agy: 'agy',
 };
 
-export const agentColor = (agent?: string): string =>
-	(agent && AGENT_COLORS[agent]) || '#888';
+export const agentClass = (agent?: string): string =>
+	(agent && AGENT_CLASS[agent]) || 'other';
 
 export const isManagerAuthor = (author: Author): boolean =>
 	author.kind === 'manager';
 
-export const avatarLetter = (agent?: string, manager = false): string =>
-	manager ? 'M' : (agent?.[0] ?? '?').toUpperCase();
+const AGENT_GLYPHS: Record<string, string> = {
+	claude: 'CC',
+	codex: 'CX',
+	opencode: 'OC',
+	agy: 'AG',
+};
+
+export const avatarGlyph = (agent?: string, manager = false): string => {
+	if (manager) return 'M';
+	if (!agent) return '>_';
+	return AGENT_GLYPHS[agentClass(agent)] ?? agent.slice(0, 2).toUpperCase();
+};
 
 export const roomAgent = (info: RoomInfo): string | undefined =>
 	info.room.kind === 'manager' ? undefined : info.agent;
