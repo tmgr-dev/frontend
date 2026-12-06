@@ -120,7 +120,7 @@ fn dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
 }
 
 fn areas<R: Runtime>(app: &AppHandle<R>) -> (Vec<Rect>, Option<Rect>) {
-  let rect = |m: &tauri::monitor::Monitor| {
+  let rect = |m: &tauri::Monitor| {
     let work = m.work_area();
     (work.position.x, work.position.y, work.size.width as i32, work.size.height as i32)
   };
