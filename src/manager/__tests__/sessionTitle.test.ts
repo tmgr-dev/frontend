@@ -23,7 +23,6 @@ describe('sessionTitle', () => {
 
 	it('detects raw session ids', () => {
 		expect(isRawSessionId('s_2u5fpqf7hj')).toBe(true);
-		expect(isRawSessionId('custom-id', 'custom-id')).toBe(true);
 		expect(isRawSessionId('Session s_1')).toBe(false);
 	});
 

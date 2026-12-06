@@ -1,4 +1,8 @@
 {
+	"sessionTitle": {
+		"closed": "Closed session",
+		"session": "{agent} session"
+	},
 	"list": {
 		"label": "Agents",
 		"pinned": "Pinned",

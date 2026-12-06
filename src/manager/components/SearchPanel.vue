@@ -155,6 +155,10 @@
 				type: Object as PropType<Record<string, string>>,
 				default: () => ({}),
 			},
+			roomAgents: {
+				type: Object as PropType<Record<string, string | undefined>>,
+				default: () => ({}),
+			},
 		},
 		emits: ['update:query', 'update:scope', 'select', 'close'],
 		data: () => ({

@@ -174,10 +174,11 @@
 				v-if="store.search.open"
 				:query="store.search.text"
 				:scope="searchScope"
-				:chat-label="activeInfo?.title ?? ''"
+				:chat-label="activeTitle"
 				:can-manager="!!managerKey && managerKey !== store.activeKey"
 				:hits="store.search.hits"
 				:room-titles="roomTitles"
+				:room-agents="roomAgents"
 				@update:query="store.runSearch"
 				@update:scope="onScope"
 				@select="onHit"
@@ -398,7 +399,7 @@
 		/>
 		<StatusBar
 			:scope="$t('manager.statusbar.scope')"
-			:chat="activeInfo?.title ?? ''"
+			:chat="activeTitle"
 			:live="live"
 		/>
 		<div
@@ -433,7 +434,7 @@
 		<ControlDialog
 			v-else-if="store.control.open"
 			:mode="store.control.open"
-			:title="activeInfo?.title ?? ''"
+			:title="activeTitle"
 			:busy="store.control.busy"
 			:error="store.control.error"
 			@confirm="
@@ -638,6 +639,7 @@
 		composerPlaceholder,
 		headerSubtitle,
 		isOwnerMessage,
+		roomAgent,
 		slashHint,
 	} from './components/viewHelpers';
 	import { useFollowersStore } from './followersStore';
@@ -667,6 +669,7 @@
 	import { permitGroups } from './permitCards';
 	import { pollGroups, pollHidden } from './pollCards';
 	import { useRemotePolicyStore } from './remotePolicyStore';
+	import { infoTitle } from './sessionTitle';
 	import { bindManagerResync } from './resync';
 	import { useManagerStore } from './store';
 	import { findMessageByFragment } from './stt/copyTargets';
@@ -681,6 +684,7 @@
 		roomKey,
 		type ChatMessage,
 		type OpenQuestion,
+		type RoomInfo,
 		type RoomRef,
 	} from './types';
 
@@ -906,14 +910,23 @@
 			},
 			roomTitles(): Record<string, string> {
 				return Object.fromEntries(
-					this.store.rooms.map((r) => [roomKey(r.room), r.title]),
+					this.store.rooms.map((r) => [roomKey(r.room), this.roomTitle(r)]),
 				);
+			},
+			roomAgents(): Record<string, string | undefined> {
+				return Object.fromEntries(
+					this.store.rooms.map((r) => [roomKey(r.room), roomAgent(r)]),
+				);
+			},
+			activeTitle(): string {
+				return this.activeInfo ? this.roomTitle(this.activeInfo) : '';
 			},
 			talkTargetLabel(): string {
 				const info = this.activeInfo;
 				if (!info) return '';
 				const machine = this.deliveryMachine;
-				return machine ? `${info.title} · ${machine}` : info.title;
+				const title = this.roomTitle(info);
+				return machine ? `${title} · ${machine}` : title;
 			},
 		},
 		data() {
@@ -1196,6 +1209,15 @@
 			onVisibilityChange() {
 				if (document.hidden) talkMode.endPtt();
 			},
+			machineLabel(id: string): string {
+				const known = this.pairing.machines.find((m) => m.machine === id);
+				return known?.label || id.slice(0, 12);
+			},
+			roomTitle(info: RoomInfo): string {
+				return infoTitle(info, this.machineLabel(info.room.machine), (k, p) =>
+					this.$t(k, p),
+				).text;
+			},
 			bindTalkHost() {
 				talkMode.bindHost({
 					getRooms: () =>
@@ -1205,7 +1227,7 @@
 							);
 							return {
 								key: roomKey(r.room),
-								title: r.title,
+								title: this.roomTitle(r),
 								slug: r.room.kind === 'session' ? r.room.session : 'manager',
 								agent: r.agent,
 								machine: machineEntry?.label ?? r.room.machine,
@@ -1343,7 +1365,8 @@
 						listChats: () => {
 							const rows = this.store.rooms.map((r) => {
 								const n = this.store.unreadByRoom[roomKey(r.room)] ?? 0;
-								return n > 0 ? `${r.title}, ${n} unread` : r.title;
+								const title = this.roomTitle(r);
+								return n > 0 ? `${title}, ${n} unread` : title;
 							});
 							return rows.length ? rows.slice(0, 12).join('. ') : 'No chats.';
 						},
@@ -1599,8 +1622,8 @@
 				const p = desktopPlatform();
 				if (!isDesktopApp() || (p !== 'macos' && p !== 'linux')) return;
 				this.miniOutboxDraft = text;
-				this.miniOutboxWhere = this.activeInfo?.title
-					? `Manager Chat · ${this.activeInfo.title}`
+				this.miniOutboxWhere = this.activeTitle
+					? `Manager Chat · ${this.activeTitle}`
 					: 'Manager Chat';
 				this.miniOutboxOpen = true;
 			},
