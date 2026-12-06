@@ -238,6 +238,10 @@ pub async fn manager_stt_settings_get<R: Runtime>(app: AppHandle<R>) -> Result<S
   .map_err(|e| e.to_string())?
 }
 
+fn builtin_target(settings: &cloud::SttSettings) -> Option<&str> {
+  Some(settings.llm.builtin_model.as_str()).filter(|m| settings.llm.enabled && !m.is_empty())
+}
+
 #[tauri::command]
 pub async fn manager_stt_settings_set<R: Runtime>(app: AppHandle<R>, input: SttSettingsInput) -> Result<SttSettingsView, String> {
   tauri::async_runtime::spawn_blocking(move || {
@@ -254,9 +258,8 @@ pub async fn manager_stt_settings_set<R: Runtime>(app: AppHandle<R>, input: SttS
     }
     let previous = cloud::load_settings(&app)?;
     cloud::save_settings(&app, &validated)?;
-    let builtin = Some(validated.llm.builtin_model.as_str()).filter(|m| validated.llm.enabled && !m.is_empty());
-    let previous_builtin = Some(previous.llm.builtin_model.as_str()).filter(|m| previous.llm.enabled && !m.is_empty());
-    if builtin != previous_builtin {
+    let builtin = builtin_target(&validated);
+    if builtin != builtin_target(&previous) {
       llm_runtime::apply_voice_llm_target(&app, builtin);
     }
     let has_api_key = if validated.cloud.base_url.is_empty() {
@@ -357,6 +360,22 @@ pub async fn manager_stt_transcribe<R: Runtime>(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn builtin_target_only_changes_with_the_enabled_model() {
+    let mut s = cloud::SttSettings::default();
+    assert_eq!(builtin_target(&s), None);
+    s.llm.builtin_model = "qwen".to_owned();
+    assert_eq!(builtin_target(&s), None);
+    s.llm.enabled = true;
+    assert_eq!(builtin_target(&s), Some("qwen"));
+    let before = builtin_target(&s).map(str::to_owned);
+    s.language = "ru".to_owned();
+    s.llm.base_url = "http://127.0.0.1:1/v1".to_owned();
+    assert_eq!(builtin_target(&s).map(str::to_owned), before);
+    s.llm.builtin_model = "other".to_owned();
+    assert_ne!(builtin_target(&s).map(str::to_owned), before);
+  }
 
   #[test]
   fn every_stt_command_is_granted_only_to_the_manager_window() {

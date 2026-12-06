@@ -80,6 +80,19 @@ describe('sttSettings.patch', () => {
 		expect(llm.suggestCommandsOrigin).toBe('');
 	});
 
+	it('switching between built-in models keeps suggest commands on', async () => {
+		saved.llm.enabled = true;
+		saved.llm.builtinModel = 'a';
+		saved.llm.suggestCommands = true;
+		saved.llm.suggestCommandsOrigin = 'builtin';
+		sttSettings.loaded = false;
+		await sttSettings.load();
+		await sttSettings.patch({ llm: { builtinModel: 'b' } });
+		const llm = sets()[0][1].input.llm;
+		expect(llm.suggestCommands).toBe(true);
+		expect(llm.suggestCommandsOrigin).toBe('builtin');
+	});
+
 	it('two quick patches both land', async () => {
 		backend(5);
 		await Promise.all([

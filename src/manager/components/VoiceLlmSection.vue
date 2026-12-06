@@ -255,6 +255,9 @@
 			},
 		},
 		watch: {
+			'store.loaded'(loaded: boolean) {
+				if (loaded) this.mode = initialMode(this.saved.llm);
+			},
 			'saved.llm.enabled'(next: boolean) {
 				this.llmOn = next;
 			},

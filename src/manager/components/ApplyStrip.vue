@@ -20,6 +20,9 @@
 				{{ $t(saving ? 'manager.voice.saving' : 'manager.voice.apply') }}
 			</button>
 		</div>
+		<p v-if="dirty && blocked && blockedReason" class="vs-why">
+			{{ blockedReason }}
+		</p>
 		<p v-if="error" class="vs-error" role="alert">{{ error }}</p>
 	</div>
 </template>

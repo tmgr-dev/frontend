@@ -37,6 +37,7 @@ import {
 	postProcessDictation,
 	startsWithCorrectionMarker,
 } from './textPipeline';
+import { endpointOrigin } from './voiceEndpoint';
 import {
 	defaultVoiceLlmSettings,
 	looksShortOrCommandLike,
@@ -299,6 +300,9 @@ const createSttSettingsStore = () => {
 		},
 	});
 
+	const llmOrigin = (l: VoiceLlmSettings): string | null =>
+		l.builtinModel ? 'builtin' : endpointOrigin(l.baseUrl);
+
 	let queue: Promise<unknown> = Promise.resolve();
 
 	store.patch = (
@@ -309,9 +313,7 @@ const createSttSettingsStore = () => {
 			if (!store.loaded) await store.load();
 			const base = store.settings;
 			const llm = { ...base.llm, ...(partial.llm ?? {}) };
-			const endpointMoved =
-				llm.baseUrl !== base.llm.baseUrl ||
-				(llm.builtinModel ?? '') !== (base.llm.builtinModel ?? '');
+			const endpointMoved = llmOrigin(llm) !== llmOrigin(base.llm);
 			if (endpointMoved && partial.llm?.suggestCommands === undefined) {
 				llm.suggestCommands = false;
 				llm.suggestCommandsOrigin = '';

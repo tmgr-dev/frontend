@@ -9,7 +9,7 @@ import { createApp, h, nextTick, type Component } from 'vue';
 import { createI18n } from 'vue-i18n';
 import manager from '../../locales/en/manager.json';
 import { localLlm } from '../stt/localLlm';
-import { sttModels, sttSettings } from '../stt/talkMode';
+import { defaultSttSettings, sttModels, sttSettings } from '../stt/talkMode';
 
 jest.setTimeout(30000);
 jest.mock('@tauri-apps/api/core', () => ({ invoke: jest.fn() }));
@@ -304,6 +304,47 @@ describe('VoiceTab built-in LLM panel', () => {
 		expect(radio.checked).toBe(true);
 		expect(q(m.el, '[data-model="qwen-3.5-4b"] .vt-llm-delete')).not.toBeNull();
 		expect(q<HTMLButtonElement>(m.el, '.vt-llm-start')!.disabled).toBe(false);
+		m.unmount();
+	});
+
+	it('opens in Custom URL mode when saved settings arrive after mount', async () => {
+		backend();
+		const base = invoke.getMockImplementation()!;
+		invoke.mockImplementation(async (cmd: string, args: any) => {
+			if (cmd === 'manager_stt_settings_get') {
+				const s = baseStt();
+				s.llm.baseUrl = 'http://127.0.0.1:11434/v1';
+				return s;
+			}
+			return base(cmd, args);
+		});
+		sttSettings.settings = defaultSttSettings();
+		sttSettings.loaded = false;
+		const el = document.createElement('div');
+		document.body.appendChild(el);
+		const app = createApp({
+			render: () => h(load('VoiceLlmSection')),
+		}).use(i18n);
+		app.mount(el);
+		await flush();
+		await sttSettings.load();
+		await flush();
+		expect(q(el, '.vt-llm-url')).not.toBeNull();
+		app.unmount();
+		el.remove();
+	});
+
+	it('segmented control moves with arrow keys', async () => {
+		cat = catalog('qwen-3.5-4b');
+		backend('qwen-3.5-4b');
+		const m = await mountDom();
+		await flush();
+		const builtin = segBtn(m.el, 'Built-in')!;
+		builtin.dispatchEvent(
+			new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+		);
+		await flush();
+		expect(q(m.el, '.vt-llm-url')).not.toBeNull();
 		m.unmount();
 	});
 
