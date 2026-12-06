@@ -1215,7 +1215,7 @@
 			},
 			roomTitle(info: RoomInfo): string {
 				return infoTitle(info, this.machineLabel(info.room.machine), (k, p) =>
-					this.$t(k, p),
+					this.$t(k, p ?? {}),
 				).text;
 			},
 			bindTalkHost() {

@@ -229,7 +229,8 @@
 				return `${r.kind}/${r.machine}/${r.session ?? ''}`;
 			},
 			displayTitle(): string {
-				return infoTitle(this.info, undefined, (k, p) => this.$t(k, p)).text;
+				return infoTitle(this.info, undefined, (k, p) => this.$t(k, p ?? {}))
+					.text;
 			},
 			talkLabel(): string {
 				return this.$t(
