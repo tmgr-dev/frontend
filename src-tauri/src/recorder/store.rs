@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::process::Insights;
 use super::wav;
 
 pub const MIC_FILE: &str = "mic.wav";
@@ -15,6 +16,7 @@ const MUTED_FILE: &str = "muted.jsonl";
 pub const PARTIAL_VERSION: u32 = 1;
 pub const NOTE_MAX_CHARS: usize = 2000;
 pub const NOTE_TAGS: [&str; 3] = ["clarify", "task", "dig"];
+const INSIGHTS_FILE: &str = "insights.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -260,6 +262,16 @@ fn read_lines<T: serde::de::DeserializeOwned>(root: &Path, id: &str, file: &str)
     .lines()
     .filter_map(|l| serde_json::from_str(l).ok())
     .collect()
+}
+
+pub fn save_insights(root: &Path, id: &str, insights: &Insights) -> Result<(), String> {
+  let bytes = serde_json::to_vec(insights).map_err(|e| e.to_string())?;
+  write_atomic(&dir(root, id)?.join(INSIGHTS_FILE), &bytes)
+}
+
+pub fn read_insights(root: &Path, id: &str) -> Option<Insights> {
+  let bytes = fs::read(dir(root, id).ok()?.join(INSIGHTS_FILE)).ok()?;
+  serde_json::from_slice(&bytes).ok()
 }
 
 pub fn has_transcript(root: &Path, id: &str) -> bool {

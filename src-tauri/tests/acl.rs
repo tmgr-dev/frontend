@@ -83,6 +83,9 @@ probes!(
   recorder_cancel,
   recorder_delete,
   recorder_selftest,
+  recorder_llm_status,
+  recorder_process,
+  recorder_process_cancel,
   manager_stt_settings_get,
   manager_stt_transcribe,
   manager_stt_llm_chat,
@@ -265,6 +268,9 @@ fn recorder_commands_are_allowed_for_the_main_window_only() {
     "recorder_cancel",
     "recorder_delete",
     "recorder_selftest",
+    "recorder_llm_status",
+    "recorder_process",
+    "recorder_process_cancel",
   ] {
     assert!(call("main", cmd).is_ok(), "{cmd} on main");
     for label in ["manager", "task-1", "page-1", "decisions", "quick-add"] {

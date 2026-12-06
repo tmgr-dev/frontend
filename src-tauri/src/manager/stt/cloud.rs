@@ -622,6 +622,71 @@ pub async fn llm_chat_with(
   timeout_ms: u64,
   max_tokens: u32,
 ) -> Result<String, String> {
+  llm_chat_inner(settings, api_key, system_prompt, user_prompt, timeout_ms, max_tokens, false).await
+}
+
+const LONG_TIMEOUT_CAP_MS: u64 = 600_000;
+const LONG_DNS_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub async fn llm_chat_long(
+  settings: &VoiceLlmSettings,
+  api_key: Option<Zeroizing<String>>,
+  system_prompt: &str,
+  user_prompt: &str,
+  timeout_ms: u64,
+  max_tokens: u32,
+) -> Result<String, String> {
+  llm_chat_inner(settings, api_key, system_prompt, user_prompt, timeout_ms, max_tokens, true)
+    .await
+    .map(|reply| strip_think(&reply))
+}
+
+pub fn strip_think(text: &str) -> String {
+  let mut out = String::with_capacity(text.len());
+  let mut rest = text;
+  while let Some(open) = rest.find("<think>") {
+    out.push_str(&rest[..open]);
+    match rest[open..].find("</think>") {
+      Some(close) => rest = &rest[open + close + "</think>".len()..],
+      None => {
+        rest = "";
+        break;
+      }
+    }
+  }
+  out.push_str(rest);
+  out.trim().to_owned()
+}
+
+pub async fn remote_host(base: &str, allow_remote: bool) -> Result<Option<String>, String> {
+  let url = parse_cloud_base(base, allow_remote)?;
+  if is_loopback(&url) {
+    return Ok(None);
+  }
+  let host = url.host_str().ok_or_else(|| "the server address has no host".to_owned())?;
+  let port = url.port_or_known_default().ok_or_else(|| "the server address has no port".to_owned())?;
+  let resolved: Vec<SocketAddr> = tokio::time::timeout(LONG_DNS_TIMEOUT, tokio::net::lookup_host((host, port)))
+    .await
+    .map_err(|_| "Voice LLM DNS lookup timed out".to_owned())?
+    .map_err(|e| format!("could not resolve Voice LLM server host: {e}"))?
+    .collect();
+  let addrs = validate_resolved_addrs(&resolved, allow_remote, url.scheme() == "https")?;
+  if addrs.iter().all(|a| a.ip().is_loopback()) {
+    Ok(None)
+  } else {
+    Ok(Some(host.to_ascii_lowercase()))
+  }
+}
+
+async fn llm_chat_inner(
+  settings: &VoiceLlmSettings,
+  api_key: Option<Zeroizing<String>>,
+  system_prompt: &str,
+  user_prompt: &str,
+  timeout_ms: u64,
+  max_tokens: u32,
+  long: bool,
+) -> Result<String, String> {
   if !settings.enabled {
     return Err("Voice LLM is disabled".to_owned());
   }
@@ -631,8 +696,9 @@ pub async fn llm_chat_with(
   let endpoint = chat_completions_endpoint(&settings.base_url, settings.allow_remote)?;
   let host_str = endpoint.host_str().ok_or_else(|| "the server address has no host".to_owned())?;
   let port = endpoint.port_or_known_default().ok_or_else(|| "the server address has no port".to_owned())?;
-  let timeout = Duration::from_millis(timeout_ms.clamp(500, 10_000));
-  let resolved: Vec<SocketAddr> = tokio::time::timeout(timeout, tokio::net::lookup_host((host_str, port)))
+  let timeout = Duration::from_millis(timeout_ms.clamp(500, if long { LONG_TIMEOUT_CAP_MS } else { 10_000 }));
+  let dns_timeout = if long { LONG_DNS_TIMEOUT } else { timeout };
+  let resolved: Vec<SocketAddr> = tokio::time::timeout(dns_timeout, tokio::net::lookup_host((host_str, port)))
     .await
     .map_err(|_| "Voice LLM DNS lookup timed out".to_owned())?
     .map_err(|e| format!("could not resolve Voice LLM server host: {e}"))?
@@ -868,5 +934,53 @@ mod tests {
     let v: serde_json::Value = serde_json::from_slice(&llm_chat_body("m", "s", "u", 64).unwrap()).unwrap();
     assert_eq!(v["max_tokens"], 64);
     assert_eq!(v["messages"][1]["content"], "u");
+  }
+
+  #[test]
+  fn think_blocks_are_stripped() {
+    assert_eq!(strip_think("<think>a\nb</think>\n{\"x\":1}"), "{\"x\":1}");
+    assert_eq!(strip_think("one<think>x</think> two<think>y</think> three"), "one two three");
+    assert_eq!(strip_think("answer<think>never closed"), "answer");
+    assert_eq!(strip_think("plain"), "plain");
+  }
+
+  #[tokio::test]
+  async fn llm_chat_long_strips_think_and_sends_max_tokens() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+      if let Ok((mut stream, _)) = listener.accept() {
+        let mut buf = [0u8; 8192];
+        let n = stream.read(&mut buf).unwrap_or(0);
+        let req = String::from_utf8_lossy(&buf[..n]);
+        assert!(req.starts_with("POST /v1/chat/completions HTTP/1.1"), "{req}");
+        assert!(req.contains("\"max_tokens\":700"), "{req}");
+        let body = r#"{"choices":[{"message":{"content":"<think>hmm</think>done"},"finish_reason":"stop"}]}"#;
+        let _ = write!(
+          stream,
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+          body.len(),
+          body
+        );
+      }
+    });
+    let settings = VoiceLlmSettings {
+      enabled: true,
+      base_url: format!("http://127.0.0.1:{port}"),
+      ..VoiceLlmSettings::default()
+    };
+    let reply = llm_chat_long(&settings, None, "s", "u", 60_000, 700).await.unwrap();
+    assert_eq!(reply, "done");
+  }
+
+  #[tokio::test]
+  async fn loopback_targets_have_no_remote_host_and_invalid_ones_are_rejected() {
+    assert_eq!(remote_host("http://127.0.0.1:8080/v1", false).await.unwrap(), None);
+    assert_eq!(remote_host("http://localhost:8080/v1", false).await.unwrap(), None);
+    assert!(remote_host("http://100.64.1.2:8080/v1", false).await.is_err());
+    assert_eq!(
+      remote_host("http://100.64.1.2:8080/v1", true).await.unwrap().as_deref(),
+      Some("100.64.1.2")
+    );
   }
 }

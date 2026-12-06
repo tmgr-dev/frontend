@@ -15,6 +15,9 @@
 		"allow-recorder-export",
 		"allow-recorder-cancel",
 		"allow-recorder-delete",
-		"allow-recorder-selftest"
+		"allow-recorder-selftest",
+		"allow-recorder-llm-status",
+		"allow-recorder-process",
+		"allow-recorder-process-cancel"
 	]
 }

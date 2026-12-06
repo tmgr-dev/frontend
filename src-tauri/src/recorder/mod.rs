@@ -1,6 +1,7 @@
 pub mod capture;
 pub mod export;
 pub mod job;
+pub mod process;
 pub mod session;
 pub mod store;
 pub mod wav;
@@ -27,6 +28,7 @@ pub struct RecorderState {
   session: Mutex<Option<Session>>,
   stopping: Mutex<Option<String>>,
   job: Mutex<Option<Job>>,
+  process: Mutex<Option<process::ProcessJob>>,
   selftest: AtomicBool,
   last_track_error: Mutex<Option<String>>,
   starter: Box<Starter>,
@@ -65,6 +67,7 @@ impl RecorderState {
       session: Mutex::new(None),
       stopping: Mutex::new(None),
       job: Mutex::new(None),
+      process: Mutex::new(None),
       selftest: AtomicBool::new(false),
       last_track_error: Mutex::new(None),
       starter,
@@ -107,6 +110,7 @@ impl RecorderState {
     session.as_ref().is_some_and(|s| s.id() == id)
       || lock(&self.stopping).as_deref() == Some(id)
       || lock(&self.job).as_ref().is_some_and(|j| j.id == id)
+      || lock(&self.process).as_ref().is_some_and(|j| j.id == id)
   }
 
   fn stop_session(&self, extra_error: Option<&str>) -> Result<RecordingMeta, String> {
@@ -169,6 +173,8 @@ pub struct RecordingDetail {
   meta: RecordingMeta,
   segments: Vec<Segment>,
   notes: Vec<Note>,
+  insights: Option<process::Insights>,
+  insights_stale: bool,
 }
 
 #[derive(Serialize)]
@@ -280,10 +286,19 @@ pub async fn recorder_list<R: Runtime>(app: AppHandle<R>) -> Result<Vec<Recordin
 pub async fn recorder_get<R: Runtime>(app: AppHandle<R>, id: String) -> Result<RecordingDetail, String> {
   let root = root(&app)?;
   tauri::async_runtime::spawn_blocking(move || {
-    store::get(&root, &id).map(|(meta, segments)| RecordingDetail {
-      meta,
-      segments,
-      notes: store::read_notes(&root, &id),
+    store::get(&root, &id).map(|(meta, segments)| {
+      let notes = store::read_notes(&root, &id);
+      let insights = store::read_insights(&root, &id);
+      let insights_stale = insights
+        .as_ref()
+        .is_some_and(|i| i.input_hash != process::input_hash(&segments, &process::load_notes(&root, &id)));
+      RecordingDetail {
+        meta,
+        segments,
+        notes,
+        insights,
+        insights_stale,
+      }
     })
   })
   .await
@@ -310,6 +325,9 @@ pub async fn recorder_transcribe<R: Runtime>(
     }
     if job.is_some() {
       return Err("a transcription is already running".to_owned());
+    }
+    if lock(&state.process).as_ref().is_some_and(|p| p.id == id) {
+      return Err("this recording is being processed".to_owned());
     }
     let mut meta = store::read_meta(&root, &id)?;
     if meta.status == Status::Recording || !meta.has_audio {
