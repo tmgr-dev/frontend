@@ -440,7 +440,12 @@ pub async fn manager_history<R: Runtime>(app: AppHandle<R>, params: HistoryParam
 #[tauri::command]
 pub async fn manager_send<R: Runtime>(app: AppHandle<R>, params: SendParams) -> Result<ChatMessage, String> {
   let backend = backend_of(&app)?;
-  blocking(move || backend.send(params)).await
+  let (machine, session) = (params.room.machine.clone(), params.room.session.clone());
+  let sent = blocking(move || backend.send(params)).await;
+  if let Err(e) = &sent {
+    log::warn!("[manager] send failed (machine {machine}, session {}): {e}", session.as_deref().unwrap_or("manager"));
+  }
+  sent
 }
 
 #[tauri::command]

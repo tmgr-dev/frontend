@@ -155,6 +155,18 @@ describe('delivery tracker', () => {
 		expect(t.get('a')?.state).toBe('delivered');
 	});
 
+	it('a failed receipt after unconfirmed shows its reason', () => {
+		const t = createDeliveryTracker(() => undefined);
+		t.begin('a', true);
+		t.accepted('a');
+		jest.advanceTimersByTime(CONFIRM_MS);
+		t.receipt('a', 'failed', 'the session was not found on this machine');
+		expect(t.get('a')).toMatchObject({
+			state: 'failed',
+			reason: 'the session was not found on this machine',
+		});
+	});
+
 	it('forgets local deliveries on accept and moves entries on rename', () => {
 		const t = createDeliveryTracker(() => undefined);
 		t.begin('l', false);

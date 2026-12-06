@@ -1814,7 +1814,12 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         let machine = machine.clone();
         let runner = c.st.kind_of_trusted(&opened.from) == Some("runner");
         match c.st.bindings.get(&machine).cloned() {
-          Some(d) if d == opened.from => c.receipts.push(receipt),
+          Some(d) if d == opened.from => {
+            if receipt.state == ReceiptState::Failed {
+              log::warn!("[manager] message {} was not delivered: {}", receipt.id, receipt.reason.as_deref().unwrap_or("no reason"));
+            }
+            c.receipts.push(receipt)
+          }
           _ if runner && receipt.state != ReceiptState::Failed && Self::claim_machine(c, &opened.from, &machine, now) => c.receipts.push(receipt),
           _ => {
             if runner && !c.st.bindings.contains_key(&machine) {

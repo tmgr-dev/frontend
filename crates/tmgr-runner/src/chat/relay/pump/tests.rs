@@ -170,6 +170,31 @@ fn giving_up_on_an_invalid_message_from_a_desktop_tells_it_once() {
 }
 
 #[test]
+fn a_desktop_message_that_cannot_be_stored_is_failed_back_with_the_reason() {
+    for (err, reason) in [
+        (
+            IngestError::NotFound("no such room".into()),
+            "the session was not found on this machine",
+        ),
+        (
+            IngestError::Conflict("that message id holds different content".into()),
+            "that message id holds different content",
+        ),
+    ] {
+        for kind in ["desktop", "terminal"] {
+            let (sink, told) = told_sink(err.clone());
+            let m = msg(AuthorKind::Owner, MACHINE, None);
+            assert_eq!(sink.deliver("dev-9", Some(kind), m.clone()), Ok(()));
+            assert_eq!(
+                *told.lock().unwrap(),
+                [("dev-9".to_owned(), m.id, reason.to_owned())],
+                "{kind}"
+            );
+        }
+    }
+}
+
+#[test]
 fn input_from_an_unpinned_or_unknown_kind_is_failed_back_to_the_sender_once_per_message() {
     for kind in [None, Some("runner"), Some("weird")] {
         let (sink, told) = told_sink(IngestError::Invalid("bad".into()));

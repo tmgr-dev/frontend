@@ -103,6 +103,7 @@ pub fn machine_id(runner_dir: &Path) -> io::Result<String> {
 
 pub const REJECT_INVALID: &str = "invalid message";
 pub const REJECT_REVOKE_PENDING: &str = "revoke_pending";
+pub const REJECT_NO_SESSION: &str = "the session was not found on this machine";
 pub const RELAY_CLIENT: &str = "relay";
 pub const RELAY_MOBILE_CLIENT: &str = "relay-mobile";
 

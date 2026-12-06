@@ -235,8 +235,18 @@ impl ChatSink for RelaySink {
         };
         match (self.ingest)(incoming, target) {
             Ok(_) => Ok(()),
-            Err(IngestError::NotFound(e) | IngestError::Conflict(e)) => {
+            Err(IngestError::NotFound(e)) => {
                 crate::daemon::log(&format!("chat relay: message not stored: {e}"));
+                if let (true, Some(give_up)) = (desktop, &self.give_up) {
+                    give_up(from_device, &id, crate::chat::REJECT_NO_SESSION);
+                }
+                Ok(())
+            }
+            Err(IngestError::Conflict(e)) => {
+                crate::daemon::log(&format!("chat relay: message not stored: {e}"));
+                if let (true, Some(give_up)) = (desktop, &self.give_up) {
+                    give_up(from_device, &id, &e);
+                }
                 Ok(())
             }
             Err(IngestError::Storage(e)) => Err(e),
