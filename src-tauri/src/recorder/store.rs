@@ -10,6 +10,11 @@ pub const SYSTEM_FILE: &str = "system.wav";
 const META_FILE: &str = "meta.json";
 const TRANSCRIPT_FILE: &str = "transcript.json";
 const PARTIAL_FILE: &str = "transcript.partial.json";
+const NOTES_FILE: &str = "notes.jsonl";
+const MUTED_FILE: &str = "muted.jsonl";
+pub const PARTIAL_VERSION: u32 = 1;
+pub const NOTE_MAX_CHARS: usize = 2000;
+pub const NOTE_TAGS: [&str; 3] = ["clarify", "task", "dig"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -35,6 +40,81 @@ pub struct RecordingMeta {
   pub has_audio: bool,
   pub error: Option<String>,
   pub system_silent: bool,
+  #[serde(default)]
+  pub resumable: bool,
+  #[serde(default)]
+  pub muted_ranges: Vec<MutedRange>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MutedRange {
+  pub start_ms: u64,
+  pub end_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MuteToggle {
+  pub t_ms: u64,
+  pub muted: bool,
+}
+
+pub fn muted_ranges(toggles: &[MuteToggle], end_ms: u64) -> Vec<MutedRange> {
+  let mut out = Vec::new();
+  let mut open: Option<u64> = None;
+  for t in toggles {
+    match (t.muted, open) {
+      (true, None) => open = Some(t.t_ms),
+      (false, Some(start)) => {
+        open = None;
+        if t.t_ms > start {
+          out.push(MutedRange {
+            start_ms: start,
+            end_ms: t.t_ms,
+          });
+        }
+      }
+      _ => {}
+    }
+  }
+  if let Some(start) = open.filter(|&s| end_ms > s) {
+    out.push(MutedRange {
+      start_ms: start,
+      end_ms,
+    });
+  }
+  out
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Note {
+  pub t_ms: u64,
+  pub text: String,
+  pub tag: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoneUntil {
+  pub you: u64,
+  pub others: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartialHeader {
+  pub version: u32,
+  pub model: String,
+  pub language: String,
+  pub done_until_ms: DoneUntil,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Partial {
+  pub header: PartialHeader,
+  pub segments: Vec<Segment>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,14 +187,17 @@ pub fn save_transcript(root: &Path, id: &str, segments: &[Segment]) -> Result<()
   write_atomic(&dir(root, id)?.join(TRANSCRIPT_FILE), &bytes)
 }
 
-pub fn save_partial(root: &Path, id: &str, segments: &[Segment]) -> Result<(), String> {
-  let bytes = serde_json::to_vec(segments).map_err(|e| e.to_string())?;
+pub fn save_partial(root: &Path, id: &str, partial: &Partial) -> Result<(), String> {
+  let bytes = serde_json::to_vec(partial).map_err(|e| e.to_string())?;
   write_atomic(&dir(root, id)?.join(PARTIAL_FILE), &bytes)
 }
 
 pub fn commit_partial(root: &Path, id: &str) -> Result<(), String> {
   let d = dir(root, id)?;
-  fs::rename(d.join(PARTIAL_FILE), d.join(TRANSCRIPT_FILE)).map_err(|e| e.to_string())
+  let partial = read_partial(root, id).ok_or("no partial transcript to commit")?;
+  let bytes = serde_json::to_vec(&partial.segments).map_err(|e| e.to_string())?;
+  write_atomic(&d.join(TRANSCRIPT_FILE), &bytes)?;
+  fs::remove_file(d.join(PARTIAL_FILE)).map_err(|e| e.to_string())
 }
 
 pub fn discard_partial(root: &Path, id: &str) {
@@ -123,13 +206,60 @@ pub fn discard_partial(root: &Path, id: &str) {
   }
 }
 
-#[cfg(test)]
-pub fn read_partial(root: &Path, id: &str) -> Vec<Segment> {
-  dir(root, id)
-    .ok()
-    .and_then(|d| fs::read(d.join(PARTIAL_FILE)).ok())
-    .and_then(|b| serde_json::from_slice(&b).ok())
-    .unwrap_or_default()
+pub fn read_partial(root: &Path, id: &str) -> Option<Partial> {
+  let bytes = fs::read(dir(root, id).ok()?.join(PARTIAL_FILE)).ok()?;
+  serde_json::from_slice(&bytes).ok()
+}
+
+pub fn append_note(root: &Path, id: &str, note: &Note) -> Result<(), String> {
+  let d = dir(root, id)?;
+  let mut line = serde_json::to_vec(note).map_err(|e| e.to_string())?;
+  line.push(b'\n');
+  append_line(&d.join(NOTES_FILE), &line)
+}
+
+pub fn read_notes(root: &Path, id: &str) -> Vec<Note> {
+  read_lines(root, id, NOTES_FILE)
+}
+
+pub fn append_mute_toggle(root: &Path, id: &str, toggle: &MuteToggle) -> Result<(), String> {
+  let d = dir(root, id)?;
+  let mut line = serde_json::to_vec(toggle).map_err(|e| e.to_string())?;
+  line.push(b'\n');
+  append_line(&d.join(MUTED_FILE), &line)
+}
+
+fn append_line(path: &Path, line: &[u8]) -> Result<(), String> {
+  use std::io::{Read, Seek, SeekFrom, Write};
+  let mut f = fs::OpenOptions::new()
+    .read(true)
+    .append(true)
+    .create(true)
+    .open(path)
+    .map_err(|e| e.to_string())?;
+  let len = f.metadata().map_err(|e| e.to_string())?.len();
+  let mut buf = Vec::with_capacity(line.len() + 1);
+  if len > 0 {
+    let mut last = [0u8; 1];
+    f.seek(SeekFrom::Start(len - 1)).map_err(|e| e.to_string())?;
+    f.read_exact(&mut last).map_err(|e| e.to_string())?;
+    if last[0] != b'\n' {
+      buf.push(b'\n');
+    }
+  }
+  buf.extend_from_slice(line);
+  f.write_all(&buf).map_err(|e| e.to_string())?;
+  f.flush().map_err(|e| e.to_string())
+}
+
+fn read_lines<T: serde::de::DeserializeOwned>(root: &Path, id: &str, file: &str) -> Vec<T> {
+  let Some(bytes) = dir(root, id).ok().and_then(|d| fs::read(d.join(file)).ok()) else {
+    return Vec::new();
+  };
+  String::from_utf8_lossy(&bytes)
+    .lines()
+    .filter_map(|l| serde_json::from_str(l).ok())
+    .collect()
 }
 
 pub fn has_transcript(root: &Path, id: &str) -> bool {
@@ -171,6 +301,7 @@ pub fn delete(root: &Path, id: &str, audio_only: bool) -> Result<(), String> {
       }
     }
     meta.has_audio = false;
+    meta.resumable = false;
     write_meta(root, &meta)
   } else {
     fs::remove_dir_all(d).map_err(|e| e.to_string())
@@ -201,6 +332,8 @@ pub fn recover(app_dir: &Path) {
         meta.duration_ms = longest * 1000 / u64::from(wav::SAMPLE_RATE);
         meta.has_audio = longest > 0;
         meta.status = Status::Interrupted;
+        let toggles: Vec<MuteToggle> = read_lines(&root, &id, MUTED_FILE);
+        meta.muted_ranges = muted_ranges(&toggles, meta.duration_ms);
       }
       Status::Transcribing => {
         meta.status = if has_transcript(&root, &id) {
@@ -210,6 +343,7 @@ pub fn recover(app_dir: &Path) {
         } else {
           Status::Failed
         };
+        meta.resumable = meta.has_audio && read_partial(&root, &id).is_some();
       }
       _ => continue,
     }
@@ -236,6 +370,8 @@ mod tests {
       has_audio: true,
       error: None,
       system_silent: false,
+      resumable: false,
+      muted_ranges: Vec::new(),
     }
   }
 
@@ -365,6 +501,18 @@ mod tests {
     assert_eq!(read_meta(&r, A).unwrap().status, Status::Done);
   }
 
+  fn partial_of(segments: Vec<Segment>) -> Partial {
+    Partial {
+      header: PartialHeader {
+        version: PARTIAL_VERSION,
+        model: "turbo".into(),
+        language: "auto".into(),
+        done_until_ms: DoneUntil { you: 1, others: 0 },
+      },
+      segments,
+    }
+  }
+
   #[test]
   fn a_partial_is_separate_until_committed() {
     let tmp = tempfile::tempdir().unwrap();
@@ -383,14 +531,133 @@ mod tests {
       text: "new".into(),
     };
     save_transcript(&r, A, std::slice::from_ref(&old)).unwrap();
-    save_partial(&r, A, std::slice::from_ref(&new)).unwrap();
+    save_partial(&r, A, &partial_of(vec![new.clone()])).unwrap();
     assert_eq!(read_transcript(&r, A), vec![old]);
-    assert_eq!(read_partial(&r, A), vec![new.clone()]);
+    assert_eq!(read_partial(&r, A).unwrap().segments, vec![new.clone()]);
     commit_partial(&r, A).unwrap();
     assert_eq!(read_transcript(&r, A), vec![new]);
-    assert!(read_partial(&r, A).is_empty());
-    save_partial(&r, A, &[]).unwrap();
+    assert!(read_partial(&r, A).is_none());
+    save_partial(&r, A, &partial_of(Vec::new())).unwrap();
     discard_partial(&r, A);
     assert!(!r.join(A).join(PARTIAL_FILE).exists());
+  }
+
+  #[test]
+  fn recover_marks_a_transcribing_recording_with_a_partial_and_audio_resumable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = root(tmp.path());
+    write_meta(&r, &meta(A, 1, Status::Transcribing)).unwrap();
+    save_partial(&r, A, &partial_of(Vec::new())).unwrap();
+    let mut no_audio = meta(B, 2, Status::Transcribing);
+    no_audio.has_audio = false;
+    write_meta(&r, &no_audio).unwrap();
+    save_partial(&r, B, &partial_of(Vec::new())).unwrap();
+    let c = "cccccccc-0000-4000-8000-000000000003";
+    write_meta(&r, &meta(c, 3, Status::Transcribing)).unwrap();
+    recover(tmp.path());
+    assert!(read_meta(&r, A).unwrap().resumable);
+    assert_eq!(read_meta(&r, A).unwrap().status, Status::Recorded);
+    assert!(!read_meta(&r, B).unwrap().resumable);
+    assert!(!read_meta(&r, c).unwrap().resumable);
+  }
+
+  #[test]
+  fn deleting_the_audio_clears_resumable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = root(tmp.path());
+    let mut m = meta(A, 1, Status::Recorded);
+    m.resumable = true;
+    write_meta(&r, &m).unwrap();
+    delete(&r, A, true).unwrap();
+    assert!(!read_meta(&r, A).unwrap().resumable);
+  }
+
+  #[test]
+  fn an_old_meta_without_the_new_fields_still_lists() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = root(tmp.path());
+    fs::create_dir_all(r.join(A)).unwrap();
+    fs::write(
+      r.join(A).join(META_FILE),
+      r#"{"id":"aaaaaaaa-0000-4000-8000-000000000001","title":"old","startedAt":5,"durationMs":9,"status":"done","model":null,"language":null,"hasAudio":true,"error":null,"systemSilent":false}"#,
+    )
+    .unwrap();
+    let listed = list(&r);
+    assert_eq!(listed.len(), 1);
+    assert!(!listed[0].resumable);
+    assert!(listed[0].muted_ranges.is_empty());
+  }
+
+  #[test]
+  fn notes_are_appended_one_per_line_and_a_torn_last_line_is_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = root(tmp.path());
+    fs::create_dir_all(r.join(A)).unwrap();
+    let n = |t_ms, text: &str, tag: Option<&str>| Note {
+      t_ms,
+      text: text.into(),
+      tag: tag.map(str::to_owned),
+    };
+    append_note(&r, A, &n(1000, "first", Some("task"))).unwrap();
+    append_note(&r, A, &n(2000, "second", None)).unwrap();
+    let raw = fs::read_to_string(r.join(A).join(NOTES_FILE)).unwrap();
+    assert_eq!(raw.lines().count(), 2);
+    assert_eq!(
+      raw.lines().next().unwrap(),
+      r#"{"tMs":1000,"text":"first","tag":"task"}"#
+    );
+    assert!(raw.lines().nth(1).unwrap().ends_with(r#""tag":null}"#));
+    let mut f = fs::OpenOptions::new()
+      .append(true)
+      .open(r.join(A).join(NOTES_FILE))
+      .unwrap();
+    std::io::Write::write_all(&mut f, br#"{"tMs":3000,"te"#).unwrap();
+    assert_eq!(read_notes(&r, A).len(), 2);
+    append_note(&r, A, &n(4000, "after", None)).unwrap();
+    let got = read_notes(&r, A);
+    assert_eq!(got.iter().map(|x| x.t_ms).collect::<Vec<_>>(), vec![1000, 2000, 4000]);
+    assert!(read_notes(&r, B).is_empty());
+  }
+
+  #[test]
+  fn muted_ranges_are_rebuilt_from_toggles_and_an_open_range_is_closed() {
+    let t = |t_ms, muted| MuteToggle { t_ms, muted };
+    let r = |start_ms, end_ms| MutedRange { start_ms, end_ms };
+    assert_eq!(muted_ranges(&[], 5000), vec![]);
+    assert_eq!(
+      muted_ranges(&[t(1000, true), t(2000, false), t(3000, true)], 5000),
+      vec![r(1000, 2000), r(3000, 5000)]
+    );
+    assert_eq!(muted_ranges(&[t(1000, true), t(1000, false)], 5000), vec![]);
+    assert_eq!(muted_ranges(&[t(6000, true)], 5000), vec![]);
+  }
+
+  #[test]
+  fn recover_rebuilds_muted_ranges_from_the_toggle_log() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = root(tmp.path());
+    write_meta(&r, &meta(A, 1, Status::Recording)).unwrap();
+    let mut mic = WavWriter::create(&r.join(A).join(MIC_FILE)).unwrap();
+    mic.write(&vec![1i16; 80_000]).unwrap();
+    mic.finalize().unwrap();
+    for (t_ms, muted) in [(1000, true), (2000, false), (3000, true)] {
+      append_mute_toggle(&r, A, &MuteToggle { t_ms, muted }).unwrap();
+    }
+    recover(tmp.path());
+    let m = read_meta(&r, A).unwrap();
+    assert_eq!(m.duration_ms, 5000);
+    assert_eq!(
+      m.muted_ranges,
+      vec![
+        MutedRange {
+          start_ms: 1000,
+          end_ms: 2000
+        },
+        MutedRange {
+          start_ms: 3000,
+          end_ms: 5000
+        }
+      ]
+    );
   }
 }

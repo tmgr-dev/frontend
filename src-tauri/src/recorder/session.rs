@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::capture::{CaptureError, CaptureSession, Channel, ChunkSink, Levels};
-use super::store::{self, RecordingMeta, Status};
+use super::store::{self, MuteToggle, Note, RecordingMeta, Status};
 use super::wav::{WavWriter, SAMPLE_RATE};
 
 pub const MIN_FREE_BYTES: u64 = 1_000_000_000;
@@ -81,6 +81,7 @@ struct Shared {
   mic: Mutex<Track>,
   system: Mutex<Track>,
   system_peak: AtomicU32,
+  muted: AtomicBool,
 }
 
 impl Shared {
@@ -91,7 +92,14 @@ impl Shared {
   fn sink(self: &Arc<Self>) -> ChunkSink {
     let shared = self.clone();
     Arc::new(move |channel, t_ns, samples| match channel {
-      Channel::Mic => shared.mic.lock().unwrap_or_else(|e| e.into_inner()).push(t_ns, samples),
+      Channel::Mic => {
+        let mut track = shared.mic.lock().unwrap_or_else(|e| e.into_inner());
+        if shared.muted.load(Ordering::SeqCst) {
+          track.push(t_ns, &vec![0i16; samples.len()]);
+        } else {
+          track.push(t_ns, samples);
+        }
+      }
       Channel::System => {
         bump(&shared.system_peak, peak_of(samples));
         shared
@@ -110,6 +118,7 @@ pub struct Session {
   shared: Arc<Shared>,
   capture: Box<dyn CaptureSession>,
   started: Instant,
+  toggles: Vec<MuteToggle>,
 }
 
 impl Session {
@@ -134,6 +143,8 @@ impl Session {
       has_audio: true,
       error: None,
       system_silent: false,
+      resumable: false,
+      muted_ranges: Vec::new(),
     };
     store::write_meta(root, &meta)?;
     let dir = store::dir(root, &id)?;
@@ -154,6 +165,7 @@ impl Session {
         error: None,
       }),
       system_peak: AtomicU32::new(0),
+      muted: AtomicBool::new(false),
     });
     let started = Instant::now();
     let capture = starter(shared.sink()).map_err(|e| abort(e.to_string()))?;
@@ -163,6 +175,7 @@ impl Session {
       shared,
       capture,
       started,
+      toggles: Vec::new(),
     })
   }
 
@@ -172,6 +185,41 @@ impl Session {
 
   pub fn elapsed_ms(&self) -> u64 {
     self.started.elapsed().as_millis() as u64
+  }
+
+  pub fn muted(&self) -> bool {
+    self.shared.muted.load(Ordering::SeqCst)
+  }
+
+  pub fn set_muted(&mut self, muted: bool) -> Result<(), String> {
+    if self.muted() == muted {
+      return Ok(());
+    }
+    let toggle = MuteToggle {
+      t_ms: self.elapsed_ms(),
+      muted,
+    };
+    store::append_mute_toggle(&self.root, &self.meta.id, &toggle)?;
+    self.toggles.push(toggle);
+    self.shared.muted.store(muted, Ordering::SeqCst);
+    Ok(())
+  }
+
+  pub fn add_note(&self, text: &str, tag: Option<&str>) -> Result<Note, String> {
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > store::NOTE_MAX_CHARS {
+      return Err(format!("a note must be 1 to {} characters", store::NOTE_MAX_CHARS));
+    }
+    if tag.is_some_and(|t| !store::NOTE_TAGS.contains(&t)) {
+      return Err("unknown note tag".to_owned());
+    }
+    let note = Note {
+      t_ms: self.elapsed_ms(),
+      text: text.to_owned(),
+      tag: tag.map(str::to_owned),
+    };
+    store::append_note(&self.root, &self.meta.id, &note)?;
+    Ok(note)
   }
 
   pub fn levels(&self) -> Levels {
@@ -200,6 +248,7 @@ impl Session {
       shared,
       capture,
       started: _,
+      toggles,
     } = self;
     capture.stop();
     let mut mic = shared.mic.lock().unwrap_or_else(|e| e.into_inner());
@@ -220,6 +269,7 @@ impl Session {
       }
     }
     meta.duration_ms = longest * 1000 / u64::from(SAMPLE_RATE);
+    meta.muted_ranges = store::muted_ranges(&toggles, meta.duration_ms);
     meta.status = Status::Recorded;
     meta.system_silent = silent;
     meta.error = errors.first().cloned();
@@ -400,6 +450,82 @@ mod tests {
     let meta = s.stop_with(Some(DISK_FULL)).unwrap();
     assert_eq!(meta.error.as_deref(), Some(DISK_FULL));
     assert_eq!(meta.status, Status::Recorded);
+  }
+
+  #[test]
+  fn a_muted_mic_is_zeroed_before_the_wav_and_others_are_untouched() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut s, sink) = start(tmp.path());
+    sink(Channel::Mic, 0, &[7; 1600]);
+    s.set_muted(true).unwrap();
+    assert!(s.muted());
+    sink(Channel::Mic, ns(1600), &[8; 1600]);
+    sink(Channel::System, 0, &[9; 3200]);
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    s.set_muted(false).unwrap();
+    sink(Channel::Mic, ns(3200), &[6; 1600]);
+    let id = s.id().to_owned();
+    let meta = s.stop().unwrap();
+    let mic = read(tmp.path(), &id, store::MIC_FILE);
+    assert_eq!(mic.len(), 4800);
+    assert!(mic[..1600].iter().all(|&v| v == 7));
+    assert!(mic[1600..3200].iter().all(|&v| v == 0));
+    assert!(mic[3200..].iter().all(|&v| v == 6));
+    assert!(read(tmp.path(), &id, store::SYSTEM_FILE)[..3200]
+      .iter()
+      .all(|&v| v == 9));
+    assert_eq!(meta.muted_ranges.len(), 1);
+    assert!(meta.muted_ranges[0].end_ms >= meta.muted_ranges[0].start_ms);
+    assert_eq!(
+      store::read_meta(tmp.path(), &id).unwrap().muted_ranges,
+      meta.muted_ranges
+    );
+    let log = std::fs::read_to_string(tmp.path().join(&id).join("muted.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 2);
+  }
+
+  #[test]
+  fn muting_twice_logs_once_and_an_open_range_closes_at_stop() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut s, sink) = start(tmp.path());
+    sink(Channel::Mic, 0, &[1; 16_000]);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    s.set_muted(true).unwrap();
+    s.set_muted(true).unwrap();
+    sink(Channel::Mic, ns(16_000), &[1; 16_000]);
+    let id = s.id().to_owned();
+    let meta = s.stop().unwrap();
+    assert_eq!(
+      std::fs::read_to_string(tmp.path().join(&id).join("muted.jsonl"))
+        .unwrap()
+        .lines()
+        .count(),
+      1
+    );
+    assert_eq!(meta.muted_ranges.len(), 1);
+    assert_eq!(meta.muted_ranges[0].end_ms, meta.duration_ms);
+  }
+
+  #[test]
+  fn notes_are_validated_trimmed_and_stored_with_the_session_clock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (s, _sink) = start(tmp.path());
+    let id = s.id().to_owned();
+    let note = s.add_note("  ask about budget  ", Some("task")).unwrap();
+    assert_eq!(
+      (note.text.as_str(), note.tag.as_deref()),
+      ("ask about budget", Some("task"))
+    );
+    assert!(s.add_note("   ", None).is_err());
+    assert!(s.add_note(&"x".repeat(2001), None).is_err());
+    assert!(s.add_note(&"x".repeat(2000), None).is_ok());
+    assert!(s.add_note("a", Some("bogus")).is_err());
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    let later = s.add_note("later", None).unwrap();
+    assert!(later.t_ms >= note.t_ms + 10);
+    let stored = store::read_notes(tmp.path(), &id);
+    assert_eq!(stored.len(), 3);
+    assert_eq!(stored[0], note);
   }
 
   #[test]

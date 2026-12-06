@@ -10,6 +10,9 @@
 		"allow-recorder-list",
 		"allow-recorder-get",
 		"allow-recorder-transcribe",
+		"allow-recorder-set-muted",
+		"allow-recorder-note-add",
+		"allow-recorder-export",
 		"allow-recorder-cancel",
 		"allow-recorder-delete",
 		"allow-recorder-selftest"

@@ -177,7 +177,7 @@ fn validate_library(data: &Value) -> Result<(), String> {
   Ok(())
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
   let dir = path.parent().ok_or("invalid path")?;
   fs::create_dir_all(dir).map_err(|e| e.to_string())?;
   let name = path.file_name().and_then(|n| n.to_str()).ok_or("invalid path")?;

@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
-use super::store::{self, RecordingMeta, Segment, Speaker, Status};
+use super::store::{self, DoneUntil, MutedRange, Partial, PartialHeader, RecordingMeta, Segment, Speaker, Status};
 use super::wav::{WavReader, SAMPLE_RATE};
 use crate::manager::stt::cloud;
 use crate::manager::stt::engine::{Engine, LangMode};
@@ -19,6 +20,7 @@ const ENERGY_WINDOW: u64 = RATE / 10;
 const MIN_SEGMENT: u64 = RATE * 7 / 10;
 const MERGE_GAP: u64 = RATE * 3 / 2;
 const SAVE_EVERY: usize = 20;
+const SAVE_INTERVAL: Duration = Duration::from_secs(60);
 const VAD_BLOCK: u64 = 10 * RATE;
 
 const BLOCKLIST: &[&str] = &[
@@ -184,15 +186,35 @@ fn plan(reader: &mut WavReader, speaker: Speaker, io: &Io) -> Result<Vec<Unit>, 
   Ok(units)
 }
 
-pub fn execute(io: &Io) -> Result<Outcome, String> {
-  let result = execute_inner(io);
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+  pub model: String,
+  pub language: String,
+  pub resume: bool,
+  pub muted: Vec<MutedRange>,
+}
+
+fn header_matches(h: &PartialHeader, opts: &Options) -> bool {
+  h.version == store::PARTIAL_VERSION && h.model == opts.model && h.language == opts.language
+}
+
+fn should_save(kept_since_save: usize, since_last: Duration) -> bool {
+  kept_since_save >= SAVE_EVERY || since_last >= SAVE_INTERVAL
+}
+
+fn overlaps_muted(muted: &[MutedRange], start_ms: u64, end_ms: u64) -> bool {
+  muted.iter().any(|r| start_ms < r.end_ms && r.start_ms < end_ms)
+}
+
+pub fn execute(io: &Io, opts: &Options) -> Result<Outcome, String> {
+  let result = execute_inner(io, opts);
   if !matches!(result, Ok(Outcome::Done)) {
     store::discard_partial(io.root, io.id);
   }
   result
 }
 
-fn execute_inner(io: &Io) -> Result<Outcome, String> {
+fn execute_inner(io: &Io, opts: &Options) -> Result<Outcome, String> {
   let dir = store::dir(io.root, io.id)?;
   let progress = |phase, done_ms, total_ms| {
     (io.emit)(&Progress {
@@ -221,15 +243,55 @@ fn execute_inner(io: &Io) -> Result<Outcome, String> {
     }
     units.extend(plan(reader, *speaker, io)?);
   }
+  units.retain(|u| u.speaker != Speaker::You || !overlaps_muted(&opts.muted, ms(u.start), ms(u.end)));
   let total: u64 = units.iter().map(|u| ms(u.end - u.start)).sum();
-  progress(Phase::Transcribing, 0, total);
+  let resumed = if opts.resume {
+    store::read_partial(io.root, io.id).filter(|p| header_matches(&p.header, opts))
+  } else {
+    None
+  };
   let (mut you, mut others): (Vec<Segment>, Vec<Segment>) = (Vec::new(), Vec::new());
-  let mut done = 0u64;
-  let mut kept = 0usize;
-  let save = |you: &[Segment], others: &[Segment]| {
-    store::save_partial(io.root, io.id, &merge_channels(you.to_vec(), others.to_vec()))
+  let mut until = DoneUntil::default();
+  if let Some(p) = resumed {
+    until = p.header.done_until_ms;
+    for seg in p.segments {
+      match seg.speaker {
+        Speaker::You => you.push(seg),
+        Speaker::Others => others.push(seg),
+      }
+    }
+  }
+  let until_of = |u: &DoneUntil, speaker: Speaker| match speaker {
+    Speaker::You => u.you,
+    Speaker::Others => u.others,
+  };
+  let mut done: u64 = units
+    .iter()
+    .filter(|u| ms(u.end) <= until_of(&until, u.speaker))
+    .map(|u| ms(u.end - u.start))
+    .sum();
+  progress(Phase::Transcribing, done, total);
+  let mut kept_since_save = 0usize;
+  let mut last_save = Instant::now();
+  let save = |you: &[Segment], others: &[Segment], until: DoneUntil| {
+    store::save_partial(
+      io.root,
+      io.id,
+      &Partial {
+        header: PartialHeader {
+          version: store::PARTIAL_VERSION,
+          model: opts.model.clone(),
+          language: opts.language.clone(),
+          done_until_ms: until,
+        },
+        segments: merge_channels(you.to_vec(), others.to_vec()),
+      },
+    )
   };
   for unit in &units {
+    if ms(unit.end) <= until_of(&until, unit.speaker) {
+      continue;
+    }
     if io.cancel.load(Ordering::SeqCst) {
       return Ok(Outcome::Cancelled);
     }
@@ -254,15 +316,21 @@ fn execute_inner(io: &Io) -> Result<Outcome, String> {
         Speaker::You => you.push(seg),
         Speaker::Others => others.push(seg),
       }
-      kept += 1;
-      if kept.is_multiple_of(SAVE_EVERY) {
-        save(&you, &others)?;
-      }
+      kept_since_save += 1;
+    }
+    match unit.speaker {
+      Speaker::You => until.you = ms(unit.end),
+      Speaker::Others => until.others = ms(unit.end),
+    }
+    if should_save(kept_since_save, last_save.elapsed()) {
+      save(&you, &others, until)?;
+      kept_since_save = 0;
+      last_save = Instant::now();
     }
     done += ms(unit.end - unit.start);
     progress(Phase::Transcribing, done, total);
   }
-  save(&you, &others)?;
+  save(&you, &others, until)?;
   store::commit_partial(io.root, io.id)?;
   progress(Phase::Done, total, total);
   Ok(Outcome::Done)
@@ -383,11 +451,11 @@ fn prepare<R: Runtime>(app: &AppHandle<R>, app_dir: &Path) -> Result<Prepared, S
   })
 }
 
-pub fn run<R: Runtime>(app: &AppHandle<R>, id: &str, cancel: &AtomicBool) {
+pub fn run<R: Runtime>(app: &AppHandle<R>, id: &str, cancel: &AtomicBool, resume: bool) {
   let emit = |p: &Progress| {
     let _ = app.emit_to("main", PROGRESS_EVENT, p.clone());
   };
-  let result = run_inner(app, id, cancel, &emit);
+  let result = run_inner(app, id, cancel, resume, &emit);
   let app_dir = app.path().app_data_dir().ok();
   let Some(root) = app_dir.as_deref().map(store::root) else {
     return;
@@ -428,6 +496,7 @@ pub fn mark_crashed(root: &Path, id: &str) {
 }
 
 fn apply_outcome(meta: &mut RecordingMeta, result: &Result<(Outcome, (String, String)), String>, had_transcript: bool) {
+  meta.resumable = false;
   let kept = if had_transcript { Status::Done } else { Status::Recorded };
   match result {
     Ok((Outcome::Done, (model, language))) => {
@@ -452,6 +521,7 @@ fn run_inner<R: Runtime>(
   app: &AppHandle<R>,
   id: &str,
   cancel: &AtomicBool,
+  resume: bool,
   emit: &dyn Fn(&Progress),
 ) -> Result<(Outcome, (String, String)), String> {
   let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -474,8 +544,14 @@ fn run_inner<R: Runtime>(
     vad: &vad,
     decode: &decode,
   };
-  let outcome = execute(&io)?;
-  Ok((outcome, (p.model.code().to_owned(), p.language.clone())))
+  let opts = Options {
+    model: p.model.code().to_owned(),
+    language: p.language.clone(),
+    resume,
+    muted: store::read_meta(&root, id).map(|m| m.muted_ranges).unwrap_or_default(),
+  };
+  let outcome = execute(&io, &opts)?;
+  Ok((outcome, (opts.model, opts.language)))
 }
 
 #[cfg(test)]
@@ -642,7 +718,7 @@ mod tests {
       vad: &vad,
       decode: &decode,
     };
-    assert_eq!(execute(&io).unwrap(), Outcome::Done);
+    assert_eq!(execute(&io, &Options::default()).unwrap(), Outcome::Done);
     let segs = store::read_transcript(tmp.path(), ID);
     assert_eq!(segs.len(), 5);
     assert!(segs.iter().all(|x| x.end_ms > x.start_ms));
@@ -674,9 +750,9 @@ mod tests {
       vad: &fake_vad,
       decode: &decode,
     };
-    assert_eq!(execute(&io).unwrap(), Outcome::Cancelled);
+    assert_eq!(execute(&io, &Options::default()).unwrap(), Outcome::Cancelled);
     assert!(store::read_transcript(tmp.path(), ID).is_empty());
-    assert!(store::read_partial(tmp.path(), ID).is_empty());
+    assert!(store::read_partial(tmp.path(), ID).is_none());
   }
 
   fn old_segment() -> Segment {
@@ -707,7 +783,7 @@ mod tests {
       vad: &fake_vad,
       decode: &decode,
     };
-    assert_eq!(execute(&io).unwrap(), Outcome::Cancelled);
+    assert_eq!(execute(&io, &Options::default()).unwrap(), Outcome::Cancelled);
     assert_eq!(store::read_transcript(tmp.path(), ID), vec![old_segment()]);
     let failing = |_: &[f32]| Err("engine crashed".to_owned());
     let cancel = AtomicBool::new(false);
@@ -719,9 +795,9 @@ mod tests {
       vad: &fake_vad,
       decode: &failing,
     };
-    assert!(execute(&io).is_err());
+    assert!(execute(&io, &Options::default()).is_err());
     assert_eq!(store::read_transcript(tmp.path(), ID), vec![old_segment()]);
-    assert!(store::read_partial(tmp.path(), ID).is_empty());
+    assert!(store::read_partial(tmp.path(), ID).is_none());
   }
 
   #[test]
@@ -740,7 +816,7 @@ mod tests {
       vad: &fake_vad,
       decode: &decode,
     };
-    assert_eq!(execute(&io).unwrap(), Outcome::Done);
+    assert_eq!(execute(&io, &Options::default()).unwrap(), Outcome::Done);
     let segs = store::read_transcript(tmp.path(), ID);
     assert!(!segs.is_empty() && segs.iter().all(|x| x.text == "fresh"));
   }
@@ -760,7 +836,7 @@ mod tests {
       vad: &fake_vad,
       decode: &decode,
     };
-    assert!(execute(&io).unwrap_err().contains("deleted"));
+    assert!(execute(&io, &Options::default()).unwrap_err().contains("deleted"));
   }
 
   #[test]
@@ -774,7 +850,7 @@ mod tests {
       let mut n = seen.lock().unwrap();
       *n += 1;
       if *n == 22 {
-        assert_eq!(store::read_partial(tmp.path(), ID).len(), 20);
+        assert_eq!(store::read_partial(tmp.path(), ID).unwrap().segments.len(), 20);
       }
       Ok(format!("segment {n}"))
     };
@@ -793,8 +869,281 @@ mod tests {
       vad: &vad,
       decode: &decode,
     };
-    execute(&io).unwrap();
+    execute(&io, &Options::default()).unwrap();
     assert!(*seen.lock().unwrap() >= 30);
+  }
+
+  fn ramp_fixture(root: &Path, secs: u64) {
+    let dir = root.join(ID);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in [store::MIC_FILE, store::SYSTEM_FILE] {
+      let mut w = WavWriter::create(&dir.join(f)).unwrap();
+      let pcm: Vec<i16> = (0..secs * RATE).map(|i| (i / RATE) as i16 + 100).collect();
+      w.write(&pcm).unwrap();
+      w.finalize().unwrap();
+    }
+  }
+
+  fn five_second_vad(r: &mut WavReader, _c: &AtomicBool) -> Result<Ranges, String> {
+    Ok(
+      (0..r.samples() / RATE / 10)
+        .map(|i| (s(i as f64 * 10.0), s(i as f64 * 10.0 + 5.0)))
+        .collect(),
+    )
+  }
+
+  fn by_content(x: &[f32]) -> Result<String, String> {
+    Ok(format!("v{}", (x[0] * 32768.0).round() as i32))
+  }
+
+  fn opts(model: &str, resume: bool) -> Options {
+    Options {
+      model: model.into(),
+      language: "auto".into(),
+      resume,
+      muted: Vec::new(),
+    }
+  }
+
+  fn run_to_the_end(root: &Path, o: &Options, decode: &DecodeFn) -> Vec<Segment> {
+    let cancel = AtomicBool::new(false);
+    let emit = |_: &Progress| {};
+    let io = Io {
+      root,
+      id: ID,
+      cancel: &cancel,
+      emit: &emit,
+      vad: &five_second_vad,
+      decode,
+    };
+    assert_eq!(execute(&io, o).unwrap(), Outcome::Done);
+    store::read_transcript(root, ID)
+  }
+
+  fn crash_after(root: &Path, calls: usize, o: &Options) {
+    let cancel = AtomicBool::new(false);
+    let emit = |_: &Progress| {};
+    let n = Mutex::new(0usize);
+    let decode = |x: &[f32]| {
+      let mut n = n.lock().unwrap();
+      *n += 1;
+      assert!(*n <= calls, "simulated crash");
+      by_content(x)
+    };
+    let io = Io {
+      root,
+      id: ID,
+      cancel: &cancel,
+      emit: &emit,
+      vad: &five_second_vad,
+      decode: &decode,
+    };
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute(&io, o)));
+    assert!(crashed.is_err());
+  }
+
+  #[test]
+  fn a_resumed_run_equals_an_uninterrupted_one_and_skips_done_units() {
+    let full = tempfile::tempdir().unwrap();
+    ramp_fixture(full.path(), 300);
+    let expected = run_to_the_end(full.path(), &opts("turbo", false), &by_content);
+    assert!(expected.len() >= 50);
+
+    let tmp = tempfile::tempdir().unwrap();
+    ramp_fixture(tmp.path(), 300);
+    crash_after(tmp.path(), 30, &opts("turbo", false));
+    let partial = store::read_partial(tmp.path(), ID).unwrap();
+    assert_eq!(partial.segments.len(), 20);
+    assert_eq!(partial.header.model, "turbo");
+    assert!(partial.header.done_until_ms.you > 0 || partial.header.done_until_ms.others > 0);
+
+    let calls = Mutex::new(0usize);
+    let counting = |x: &[f32]| {
+      *calls.lock().unwrap() += 1;
+      by_content(x)
+    };
+    let resumed = run_to_the_end(tmp.path(), &opts("turbo", true), &counting);
+    assert_eq!(resumed, expected);
+    assert_eq!(*calls.lock().unwrap(), expected.len() - 20);
+    assert!(store::read_partial(tmp.path(), ID).is_none());
+  }
+
+  #[test]
+  fn a_header_mismatch_or_no_resume_flag_restarts_from_scratch() {
+    let full = tempfile::tempdir().unwrap();
+    ramp_fixture(full.path(), 300);
+    let expected = run_to_the_end(full.path(), &opts("turbo", false), &by_content);
+    for (model, resume) in [("small", true), ("turbo", false)] {
+      let tmp = tempfile::tempdir().unwrap();
+      ramp_fixture(tmp.path(), 300);
+      crash_after(tmp.path(), 30, &opts("turbo", false));
+      assert!(store::read_partial(tmp.path(), ID).is_some());
+      let calls = Mutex::new(0usize);
+      let counting = |x: &[f32]| {
+        *calls.lock().unwrap() += 1;
+        by_content(x)
+      };
+      let got = run_to_the_end(tmp.path(), &opts(model, resume), &counting);
+      assert_eq!(got, expected, "{model} {resume}");
+      assert_eq!(*calls.lock().unwrap(), expected.len(), "{model} {resume}");
+    }
+  }
+
+  #[test]
+  fn a_partial_is_saved_after_the_wall_clock_interval_too() {
+    assert!(!should_save(0, Duration::from_secs(59)));
+    assert!(should_save(0, SAVE_INTERVAL));
+    assert!(should_save(SAVE_EVERY, Duration::ZERO));
+    assert!(!should_save(SAVE_EVERY - 1, Duration::ZERO));
+  }
+
+  #[test]
+  fn a_crashed_recording_is_recovered_and_transcribed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app_dir = tmp.path();
+    let root = store::root(app_dir);
+    let mut m = RecordingMeta {
+      id: ID.into(),
+      title: "t".into(),
+      started_at: 0,
+      duration_ms: 0,
+      status: Status::Recording,
+      model: None,
+      language: None,
+      has_audio: true,
+      error: None,
+      system_silent: false,
+      resumable: false,
+      muted_ranges: Vec::new(),
+    };
+    store::write_meta(&root, &m).unwrap();
+    let dir = root.join(ID);
+    for f in [store::MIC_FILE, store::SYSTEM_FILE] {
+      let mut w = WavWriter::create(&dir.join(f)).unwrap();
+      let pcm: Vec<i16> = (0..30 * RATE).map(|i| (i / RATE) as i16 + 100).collect();
+      w.write(&pcm).unwrap();
+      std::mem::forget(w);
+    }
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+      .append(true)
+      .open(dir.join(store::MIC_FILE))
+      .unwrap()
+      .write_all(&[7])
+      .unwrap();
+    store::recover(app_dir);
+    m = store::read_meta(&root, ID).unwrap();
+    assert_eq!(m.status, Status::Interrupted);
+    assert!(m.has_audio);
+    assert_eq!(m.duration_ms, 30_000);
+    let segs = run_to_the_end(&root, &opts("turbo", false), &by_content);
+    assert!(segs.iter().any(|x| x.speaker == Speaker::You));
+    assert!(segs.iter().any(|x| x.speaker == Speaker::Others));
+    assert_eq!(segs.len(), 6);
+  }
+
+  #[test]
+  fn you_units_overlapping_a_muted_range_are_dropped_and_others_are_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    ramp_fixture(tmp.path(), 60);
+    let mut o = opts("turbo", false);
+    o.muted = vec![MutedRange {
+      start_ms: 9_000,
+      end_ms: 21_000,
+    }];
+    let segs = run_to_the_end(tmp.path(), &o, &by_content);
+    let you: Vec<u64> = segs
+      .iter()
+      .filter(|x| x.speaker == Speaker::You)
+      .map(|x| x.start_ms)
+      .collect();
+    let others: Vec<u64> = segs
+      .iter()
+      .filter(|x| x.speaker == Speaker::Others)
+      .map(|x| x.start_ms)
+      .collect();
+    assert_eq!(you, vec![0, 30_000, 40_000, 50_000]);
+    assert_eq!(others, vec![0, 10_000, 20_000, 30_000, 40_000, 50_000]);
+  }
+
+  #[test]
+  fn muted_samples_on_disk_are_silent_and_produce_no_you_segments() {
+    use crate::recorder::capture::{CaptureError, CaptureSession, Channel, ChunkSink, Levels};
+    struct Fake;
+    impl CaptureSession for Fake {
+      fn levels(&self) -> Levels {
+        Levels::default()
+      }
+      fn system_active(&self) -> bool {
+        true
+      }
+      fn stop(self: Box<Self>) {}
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let slot: std::sync::Arc<Mutex<Option<ChunkSink>>> = Default::default();
+    let starter = {
+      let slot = slot.clone();
+      move |sink: ChunkSink| -> Result<Box<dyn CaptureSession>, CaptureError> {
+        *slot.lock().unwrap() = Some(sink);
+        Ok(Box::new(Fake))
+      }
+    };
+    let mut session = crate::recorder::session::Session::start(tmp.path(), None, &starter, 10_000_000_000).unwrap();
+    let sink = slot.lock().unwrap().clone().unwrap();
+    let id = session.id().to_owned();
+    let chunk = vec![3000i16; RATE as usize * 5];
+    let ns = |sec: u64| sec * 1_000_000_000;
+    sink(Channel::Mic, 0, &chunk);
+    sink(Channel::System, 0, &chunk);
+    session.set_muted(true).unwrap();
+    sink(Channel::Mic, ns(5), &chunk);
+    sink(Channel::System, ns(5), &chunk);
+    session.set_muted(false).unwrap();
+    sink(Channel::Mic, ns(10), &chunk);
+    sink(Channel::System, ns(10), &chunk);
+    session.stop().unwrap();
+    let mut mic = WavReader::open(&tmp.path().join(&id).join(store::MIC_FILE)).unwrap();
+    let mut sys = WavReader::open(&tmp.path().join(&id).join(store::SYSTEM_FILE)).unwrap();
+    assert_eq!(mic.samples(), sys.samples());
+    assert_eq!(mic.samples(), RATE * 15);
+    assert!(mic.read(RATE * 5, RATE * 5).unwrap().iter().all(|&v| v == 0));
+    assert!(sys.read(RATE * 5, RATE * 5).unwrap().iter().all(|&v| v == 3000));
+    let cancel = AtomicBool::new(false);
+    let emit = |_: &Progress| {};
+    let energy = |r: &mut WavReader, _c: &AtomicBool| -> Result<Ranges, String> {
+      let pcm = r.read(0, r.samples()).map_err(|e| e.to_string())?;
+      let mut out = Ranges::new();
+      let mut start = None;
+      for (i, v) in pcm.iter().enumerate() {
+        match (start, *v != 0) {
+          (None, true) => start = Some(i as u64),
+          (Some(a), false) => {
+            out.push((a, i as u64));
+            start = None;
+          }
+          _ => {}
+        }
+      }
+      out.extend(start.map(|a| (a, pcm.len() as u64)));
+      Ok(out)
+    };
+    let io = Io {
+      root: tmp.path(),
+      id: &id,
+      cancel: &cancel,
+      emit: &emit,
+      vad: &energy,
+      decode: &by_content,
+    };
+    assert_eq!(execute(&io, &Options::default()).unwrap(), Outcome::Done);
+    let segs = store::read_transcript(tmp.path(), &id);
+    let you: Vec<(u64, u64)> = segs
+      .iter()
+      .filter(|x| x.speaker == Speaker::You)
+      .map(|x| (x.start_ms, x.end_ms))
+      .collect();
+    assert_eq!(you, vec![(0, 5000), (10_000, 15_000)]);
+    assert_eq!(segs.iter().filter(|x| x.speaker == Speaker::Others).count(), 1);
   }
 
   #[test]
@@ -810,6 +1159,8 @@ mod tests {
       has_audio: true,
       error: None,
       system_silent: false,
+      resumable: true,
+      muted_ranges: Vec::new(),
     };
     let mut m = base.clone();
     apply_outcome(&mut m, &Ok((Outcome::Done, ("turbo".into(), "auto".into()))), false);
@@ -817,6 +1168,7 @@ mod tests {
       (m.status, m.model.as_deref(), m.language.as_deref()),
       (Status::Done, Some("turbo"), Some("auto"))
     );
+    assert!(!m.resumable);
     let mut m = base.clone();
     apply_outcome(&mut m, &Ok((Outcome::Cancelled, (String::new(), String::new()))), false);
     assert_eq!(m.status, Status::Recorded);
@@ -869,7 +1221,7 @@ mod tests {
       vad: &vad,
       decode: &decode,
     };
-    assert_eq!(execute(&io).unwrap(), Outcome::Done);
+    assert_eq!(execute(&io, &Options::default()).unwrap(), Outcome::Done);
     let segs = store::read_transcript(tmp.path(), ID);
     for seg in segs.iter().take(4) {
       println!("[{} - {}] {:?}: {}", seg.start_ms, seg.end_ms, seg.speaker, seg.text);

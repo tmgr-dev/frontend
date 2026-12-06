@@ -1,4 +1,5 @@
 pub mod capture;
+pub mod export;
 pub mod job;
 pub mod session;
 pub mod store;
@@ -13,7 +14,7 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use crate::manager::stt::cloud;
 use session::{Session, Starter};
-use store::{RecordingMeta, Segment, Status};
+use store::{Note, RecordingMeta, Segment, Status};
 
 const SELFTEST_MS: u64 = 3_000;
 
@@ -155,6 +156,7 @@ pub struct RecorderStatus {
   mic_level: f32,
   system_level: f32,
   system_silent: bool,
+  muted: bool,
   track_error: Option<String>,
   free_bytes: u64,
   model_installed: bool,
@@ -166,6 +168,7 @@ pub struct RecorderStatus {
 pub struct RecordingDetail {
   meta: RecordingMeta,
   segments: Vec<Segment>,
+  notes: Vec<Note>,
 }
 
 #[derive(Serialize)]
@@ -195,6 +198,7 @@ fn status_of<R: Runtime>(app: &AppHandle<R>) -> Result<RecorderStatus, String> {
     mic_level: 0.0,
     system_level: 0.0,
     system_silent: false,
+    muted: false,
     track_error: None,
     free_bytes,
     model_installed: model.is_some(),
@@ -205,7 +209,8 @@ fn status_of<R: Runtime>(app: &AppHandle<R>) -> Result<RecorderStatus, String> {
     out.state = "recording";
     out.recording_id = Some(s.id().to_owned());
     out.elapsed_ms = s.elapsed_ms();
-    out.mic_level = levels.mic;
+    out.muted = s.muted();
+    out.mic_level = if out.muted { 0.0 } else { levels.mic };
     out.system_level = levels.system;
     out.system_silent = s.system_silent();
     out.track_error = s.track_error();
@@ -275,14 +280,22 @@ pub async fn recorder_list<R: Runtime>(app: AppHandle<R>) -> Result<Vec<Recordin
 pub async fn recorder_get<R: Runtime>(app: AppHandle<R>, id: String) -> Result<RecordingDetail, String> {
   let root = root(&app)?;
   tauri::async_runtime::spawn_blocking(move || {
-    store::get(&root, &id).map(|(meta, segments)| RecordingDetail { meta, segments })
+    store::get(&root, &id).map(|(meta, segments)| RecordingDetail {
+      meta,
+      segments,
+      notes: store::read_notes(&root, &id),
+    })
   })
   .await
   .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn recorder_transcribe<R: Runtime>(app: AppHandle<R>, id: String) -> Result<(), String> {
+pub async fn recorder_transcribe<R: Runtime>(
+  app: AppHandle<R>,
+  id: String,
+  resume: Option<bool>,
+) -> Result<(), String> {
   let root = root(&app)?;
   let state = app.state::<RecorderState>();
   if !store::valid_id(&id) {
@@ -304,6 +317,7 @@ pub async fn recorder_transcribe<R: Runtime>(app: AppHandle<R>, id: String) -> R
     }
     meta.status = Status::Transcribing;
     meta.error = None;
+    meta.resumable = false;
     store::write_meta(&root, &meta)?;
     *job = Some(Job {
       id: id.clone(),
@@ -317,9 +331,86 @@ pub async fn recorder_transcribe<R: Runtime>(app: AppHandle<R>, id: String) -> R
       root,
       id: id.clone(),
     };
-    job::run(&app, &id, &cancel);
+    job::run(&app, &id, &cancel, resume.unwrap_or(false));
   });
   Ok(())
+}
+
+#[tauri::command]
+pub async fn recorder_set_muted<R: Runtime>(app: AppHandle<R>, muted: bool) -> Result<(), String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let state = app.state::<RecorderState>();
+    let mut session = lock(&state.session);
+    session.as_mut().ok_or("no recording in progress")?.set_muted(muted)
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn recorder_note_add<R: Runtime>(
+  app: AppHandle<R>,
+  text: String,
+  tag: Option<String>,
+) -> Result<Note, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let state = app.state::<RecorderState>();
+    let session = lock(&state.session);
+    session
+      .as_ref()
+      .ok_or("no recording in progress")?
+      .add_note(&text, tag.as_deref())
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn recorder_export<R: Runtime>(
+  app: AppHandle<R>,
+  id: String,
+  kind: String,
+) -> Result<Option<String>, String> {
+  use tauri_plugin_dialog::DialogExt;
+  if kind != "md" && kind != "txt" {
+    return Err("unknown export kind".to_owned());
+  }
+  let root = root(&app)?;
+  let (name, content) = {
+    let kind = kind.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+      let (meta, segments) = store::get(&root, &id)?;
+      let content = if kind == "md" {
+        export::to_markdown(&meta, &segments, &store::read_notes(&root, &id))
+      } else {
+        export::to_txt(&segments)
+      };
+      Ok::<_, String>((export::file_name(&meta.title, &kind), content))
+    })
+    .await
+    .map_err(|e| e.to_string())??
+  };
+  let label = if kind == "md" { "Markdown" } else { "Text" };
+  let picked = tauri::async_runtime::spawn_blocking(move || {
+    app
+      .dialog()
+      .file()
+      .set_title("Export transcript")
+      .set_file_name(name)
+      .add_filter(label, &[kind.as_str()])
+      .blocking_save_file()
+  })
+  .await
+  .map_err(|e| e.to_string())?;
+  let Some(picked) = picked else {
+    return Ok(None);
+  };
+  let target = picked.into_path().map_err(|e| e.to_string())?;
+  let shown = target.to_string_lossy().into_owned();
+  tauri::async_runtime::spawn_blocking(move || crate::skill_library::atomic_write(&target, content.as_bytes()))
+    .await
+    .map_err(|e| e.to_string())??;
+  Ok(Some(shown))
 }
 
 #[tauri::command]
@@ -416,6 +507,8 @@ mod tests {
       has_audio: true,
       error: None,
       system_silent: false,
+      resumable: false,
+      muted_ranges: Vec::new(),
     }
   }
 
