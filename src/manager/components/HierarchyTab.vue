@@ -41,11 +41,13 @@
 								`st-${info.state ?? 'idle'}`,
 								{ on: keyOf(info) === activeKey },
 							]"
+							:title="sessionLabel(info)"
 							@click="$emit('select', keyOf(info))"
 						>
 							<Avatar :agent="info.agent" size="xs" /><b>{{
-								info.agent ?? info.title
+								sessionName(info)
 							}}</b
+							><em v-if="idSuffix(info)">({{ idSuffix(info) }})</em
 							><i v-if="info.task">{{ info.task }}</i
 							><span class="dt"></span>
 						</button>
@@ -62,6 +64,7 @@
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
 	import { buildHierarchy, type HierarchyNode } from '../hierarchy';
+	import { sessionTitle } from '../sessionTitle';
 	import { roomKey, type ManagerMachine, type RoomInfo } from '../types';
 	import Avatar from './Avatar.vue';
 	import Icon from './Icon.vue';
@@ -86,6 +89,21 @@
 		},
 		methods: {
 			keyOf: (info: RoomInfo) => roomKey(info.room),
+			sessionName(info: RoomInfo): string {
+				const named = sessionTitle(info.title, { agent: info.agent });
+				if (!named.fallback && info.title.trim() !== info.room.session)
+					return named.text;
+				return info.agent ?? (info.title.trim() || info.room.session || '');
+			},
+			idSuffix(info: RoomInfo): string {
+				const id = info.room.session ?? '';
+				return id === this.sessionName(info) ? '' : id;
+			},
+			sessionLabel(info: RoomInfo): string {
+				const id = this.idSuffix(info);
+				const name = this.sessionName(info);
+				return id ? `${name} (${id})` : name;
+			},
 			roleLine(node: HierarchyNode): string {
 				const m = node.manager as RoomInfo;
 				const parts = [

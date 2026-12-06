@@ -64,6 +64,7 @@ const localRequire = (id: string): unknown => {
 	if (id === './trust/trustHelpers')
 		return require('../components/trust/trustHelpers');
 	if (id === '../types') return require('../types');
+	if (id === '../sessionTitle') return require('../sessionTitle');
 	return require(id);
 };
 
@@ -172,8 +173,30 @@ describe('manager detail panel components', () => {
 			html.indexOf('>studio<'),
 		);
 		expect(html).toContain('Main · mac · asks you to approve risky actions');
-		expect(html).toContain('<b>codex</b>');
+		expect(html).toContain('<b>claude · TM-1021</b>');
+		expect(html).toContain('<em>(s1)</em>');
 		expect(html).toContain('hs st-working on');
+	});
+
+	it('HierarchyTab falls back to the agent when the title is the raw id or empty', async () => {
+		const html = await render('HierarchyTab', {
+			rooms: [
+				{ room: sess('s_d4s5kpu3ix'), title: 's_d4s5kpu3ix', agent: 'codex' },
+				{ room: sess('s_abc123xyz9'), title: 'Refactor auth', agent: 'codex' },
+				{ room: sess('s_zzz999aaa1'), title: 's_zzz999aaa1' },
+				{ room: sess('s_blank00001'), title: '  ' },
+			],
+			machines: [],
+			activeKey: null,
+		});
+		expect(html).toContain('<b>codex</b><em>(s_d4s5kpu3ix)</em>');
+		expect(html).toContain('<b>Refactor auth</b><em>(s_abc123xyz9)</em>');
+		expect(html).toContain('title="Refactor auth (s_abc123xyz9)"');
+		expect(html).not.toContain('s_d4s5kpu3ix (s_d4s5kpu3ix)');
+		expect(html).toContain('<b>s_zzz999aaa1</b>');
+		expect(html).not.toContain('<em>(s_zzz999aaa1)</em>');
+		expect(html).toContain('<b>s_blank00001</b>');
+		expect(html).not.toContain('<em>(s_blank00001)</em>');
 	});
 
 	it('HierarchyTab shows a sub-manager with its local scope banner and task ids', async () => {

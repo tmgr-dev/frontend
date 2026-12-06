@@ -2699,24 +2699,40 @@ body:has(.manager.app-shell) {
 }
 .manager .hss {
 	display: flex;
-	flex-wrap: wrap;
+	flex-direction: column;
 	gap: 6px;
 }
 .manager .hs {
-	display: inline-flex;
+	display: flex;
 	gap: 5px;
 	align-items: center;
+	min-width: 0;
 	padding: 3px 9px 3px 4px;
 	border-radius: 999px;
 	background: var(--raised);
 	box-shadow: var(--shadow-sm);
 	font-size: 12px;
 }
+.manager .hs b {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.manager .hs em {
+	flex: none;
+	font-style: normal;
+	color: var(--subtle);
+}
 .manager .hs i {
+	flex: none;
 	font-style: normal;
 	color: var(--subtle);
 }
 .manager .hs .dt {
+	flex: none;
+	margin-left: auto;
 	width: 7px;
 	height: 7px;
 	border-radius: 50%;

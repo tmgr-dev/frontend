@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.293 — 2026-12-06
+
+- Manager: the Hierarchy tab lists one session per row with its name and the session id in parentheses, so sessions of the same agent can be told apart. Unnamed sessions show the agent name and the id.
+
 ## 0.9.292 — 2026-12-06
 
 - Meeting recorder: floating overlay that stays above other apps while you are in a call. It shows the recording time, You and Others level meters, a Mute button (mutes only the TMGR recording, not the call app; the muted audio is never written), a Note field with clarify, task and dig tags, and Stop. After Stop it shows transcription progress with Cancel, then Open, Process locally and Copy. The tray menu can start and stop a recording and mute the microphone once the recorder is enabled and the consent box was ticked on the Meetings page.
