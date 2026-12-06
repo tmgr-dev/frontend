@@ -103,6 +103,16 @@ export interface SttSettings {
 	llm: VoiceLlmSettings;
 }
 
+export type SttSettingsPatch = Partial<Omit<SttSettings, 'cloud' | 'llm'>> & {
+	cloud?: Partial<CloudSttSettings>;
+	llm?: Partial<VoiceLlmSettings>;
+};
+
+type SttPatchFn = (
+	partial: SttSettingsPatch,
+	keys?: { apiKey?: string; llmApiKey?: string },
+) => Promise<boolean>;
+
 export interface SttSettingsView extends SttSettings {
 	hasApiKey: boolean;
 	hasLlmApiKey: boolean;
@@ -247,6 +257,9 @@ const createSttSettingsStore = () => {
 		loaded: false,
 		saving: false,
 		saveError: null as string | null,
+		patch: null as unknown as SttPatchFn,
+		clearApiKey: null as unknown as () => Promise<boolean>,
+		clearLlmApiKey: null as unknown as () => Promise<boolean>,
 		async load(): Promise<void> {
 			try {
 				const view = await invoke<SttSettingsView>('manager_stt_settings_get');
@@ -285,6 +298,38 @@ const createSttSettingsStore = () => {
 			}
 		},
 	});
+
+	let queue: Promise<unknown> = Promise.resolve();
+
+	store.patch = (
+		partial: SttSettingsPatch,
+		keys?: { apiKey?: string; llmApiKey?: string },
+	): Promise<boolean> => {
+		const run = queue.then(async () => {
+			if (!store.loaded) await store.load();
+			const base = store.settings;
+			const llm = { ...base.llm, ...(partial.llm ?? {}) };
+			const endpointMoved =
+				llm.baseUrl !== base.llm.baseUrl ||
+				(llm.builtinModel ?? '') !== (base.llm.builtinModel ?? '');
+			if (endpointMoved && partial.llm?.suggestCommands === undefined) {
+				llm.suggestCommands = false;
+				llm.suggestCommandsOrigin = '';
+			}
+			const next: SttSettings = {
+				...base,
+				...partial,
+				cloud: { ...base.cloud, ...(partial.cloud ?? {}) },
+				llm,
+			};
+			return store.save(next, keys?.apiKey, keys?.llmApiKey);
+		});
+		queue = run.catch(() => undefined);
+		return run;
+	};
+	store.clearApiKey = (): Promise<boolean> => store.patch({}, { apiKey: '' });
+	store.clearLlmApiKey = (): Promise<boolean> =>
+		store.patch({}, { llmApiKey: '' });
 
 	const applyView = (view: SttSettingsView): void => {
 		const { hasApiKey, hasLlmApiKey, ...rest } = view;

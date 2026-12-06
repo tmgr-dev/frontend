@@ -252,9 +252,13 @@ pub async fn manager_stt_settings_set<R: Runtime>(app: AppHandle<R>, input: SttS
         cloud::set_llm_api_key_for_base(&validated.llm.base_url, &key)?;
       }
     }
+    let previous = cloud::load_settings(&app)?;
     cloud::save_settings(&app, &validated)?;
     let builtin = Some(validated.llm.builtin_model.as_str()).filter(|m| validated.llm.enabled && !m.is_empty());
-    llm_runtime::apply_voice_llm_target(&app, builtin);
+    let previous_builtin = Some(previous.llm.builtin_model.as_str()).filter(|m| previous.llm.enabled && !m.is_empty());
+    if builtin != previous_builtin {
+      llm_runtime::apply_voice_llm_target(&app, builtin);
+    }
     let has_api_key = if validated.cloud.base_url.is_empty() {
       false
     } else {

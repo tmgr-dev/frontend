@@ -781,7 +781,66 @@
 			"stopped": "Stopped",
 			"error": "Error"
 		},
-		"llmServerDownloading": "Downloading llama-server… {percent}%"
+		"llmServerDownloading": "Downloading llama-server… {percent}%",
+		"unapplied": "Unapplied changes",
+		"cancel": "Cancel",
+		"apply": "Apply",
+		"sections": {
+			"stt": "Speech-to-text",
+			"llm": "Voice LLM",
+			"talk": "Talk mode",
+			"tts": "Read aloud",
+			"cmd": "Commands"
+		},
+		"fix": "Fix",
+		"banner": {
+			"micTitle": "Microphone access is blocked",
+			"micHint": "Allow the microphone for this app in system settings, then check again.",
+			"sttTitle": "Speech-to-text is not working",
+			"llmTitle": "Voice LLM server is not working",
+			"llmHint": "See the error and retry in Voice LLM.",
+			"ttsTitle": "External voice is not responding",
+			"ttsHint": "Read aloud falls back to the on-device voice when one is installed."
+		},
+		"st": {
+			"stt": {
+				"ready": "Ready · Whisper {name}",
+				"downloading": "Downloading Whisper {name} {percent}%",
+				"downloadNeeded": "Download Whisper {name} to start",
+				"remoteBlocked": "Outside server not allowed",
+				"urlNeeded": "Server URL needed",
+				"server": "Server · {model}"
+			},
+			"llm": {
+				"off": "Off",
+				"remoteBlocked": "Outside server not allowed",
+				"urlNeeded": "URL needed",
+				"custom": "Custom · {model}",
+				"downloadingModel": "Downloading {percent}%",
+				"downloadModel": "Download a model to start",
+				"running": "Running · {name}",
+				"starting": "Starting…",
+				"failed": "Not working",
+				"stopped": "Stopped · {name}"
+			},
+			"tts": {
+				"notConfigured": "Not configured · external voice",
+				"failed": "Not working · external voice",
+				"readyServer": "Ready · server {voice}",
+				"readyCommand": "Ready · local command",
+				"readyDevice": "Ready · on-device {lang}",
+				"downloadVoice": "Download a voice or add a server"
+			},
+			"talk": {
+				"summary": "{mode} · {hotkey}",
+				"summaryBarge": "{mode} · {hotkey} · barge-in"
+			},
+			"cmd": {
+				"custom": "{count} custom phrases",
+				"builtinOnly": "Built-in phrases only"
+			}
+		},
+		"checkAgain": "Check again"
 	},
 	"talk": {
 		"llmOk": "✨ LLM {ms} ms",

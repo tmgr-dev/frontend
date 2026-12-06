@@ -5531,3 +5531,307 @@ html.embedded.mac-overlay .manager .side .side-titlebar {
 .manager .gl.gh .gplus:hover {
 	background: var(--pill, rgba(127, 127, 127, 0.15));
 }
+
+/* voice settings: shared */
+.manager .vs {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px;
+	font-size: 13px;
+}
+.manager .vs-ban {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 12px;
+	border-radius: 12px;
+	background: var(--fix-bg);
+	color: var(--fix-fg);
+	font-size: 12px;
+}
+.manager .vs-ban .tx {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.manager .vs-ban b {
+	font-size: 13px;
+}
+.manager .vs-sec {
+	background: var(--raised);
+	border: 1px solid var(--line);
+	border-radius: 12px;
+}
+.manager .vs-head {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	width: 100%;
+	padding: 12px;
+	text-align: left;
+	border-radius: 12px;
+}
+.manager .vs-head:hover {
+	background: var(--hover);
+}
+.manager .vs-ico {
+	display: grid;
+	place-items: center;
+	width: 32px;
+	height: 32px;
+	flex: none;
+	border-radius: 8px;
+	background: var(--sunken);
+	color: var(--muted);
+	font-size: 14px;
+}
+.manager .vs-title {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.manager .vs-title b {
+	font-size: 14px;
+	font-weight: 600;
+}
+.manager .vs-status {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	color: var(--muted);
+}
+.manager .vs-status em {
+	font-style: normal;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.manager .vs-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 999px;
+	flex: none;
+	background: var(--faint);
+}
+.manager .vs-done {
+	background: var(--done);
+}
+.manager .vs-working {
+	background: var(--progress);
+}
+.manager .vs-needs {
+	background: var(--testing);
+}
+.manager .vs-failed {
+	background: var(--fix);
+}
+.manager .vs-idle {
+	background: var(--todo);
+}
+.manager .vs-off {
+	background: var(--faint);
+}
+.manager .vs-chev {
+	color: var(--subtle);
+	transition: transform 0.15s;
+}
+.manager .vs-sec.open .vs-chev {
+	transform: rotate(180deg);
+}
+.manager .vs-body {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 0 12px 12px;
+}
+.manager .vs-fld {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.manager .vs-lbl {
+	font-size: 13px;
+	font-weight: 600;
+}
+.manager .vs-fld small,
+.manager .vs-body small {
+	font-size: 12px;
+	color: var(--muted);
+}
+.manager .vs-fld input:not([type='checkbox']):not([type='radio']),
+.manager .vs-fld select,
+.manager .vs-fld textarea {
+	width: 100%;
+	padding: 8px 12px;
+	border-radius: 8px;
+	font-size: 13px;
+}
+.manager .vs-grp {
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	color: var(--subtle);
+	padding-top: 12px;
+	border-top: 1px solid var(--line);
+}
+.manager .vs-seg {
+	display: flex;
+	padding: 4px;
+	gap: 4px;
+	border-radius: 8px;
+	background: var(--sunken);
+	border: 1px solid var(--line);
+}
+.manager .vs-seg-btn {
+	flex: 1;
+	padding: 4px 8px;
+	border-radius: 4px;
+	font-size: 13px;
+	color: var(--muted);
+}
+.manager .vs-seg-btn.on {
+	background: var(--raised);
+	color: var(--ink);
+	font-weight: 600;
+	box-shadow: 0 0 0 1px var(--line-strong);
+}
+.manager .vs-switch-row {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 12px;
+}
+.manager .vs-switch-text {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+.manager .vs-switch-text b {
+	font-size: 13px;
+	font-weight: 600;
+}
+.manager .vs-switch-text small,
+.manager .vs-why {
+	font-size: 12px;
+	color: var(--muted);
+}
+.manager input.vs-switch {
+	appearance: none;
+	flex: none;
+	width: 36px;
+	height: 20px;
+	border-radius: 999px;
+	background: var(--line-strong);
+	position: relative;
+	cursor: pointer;
+	transition: background 0.15s;
+}
+.manager input.vs-switch::after {
+	content: '';
+	position: absolute;
+	top: 2px;
+	left: 2px;
+	width: 16px;
+	height: 16px;
+	border-radius: 999px;
+	background: var(--raised);
+	transition: transform 0.15s;
+}
+.manager input.vs-switch:checked {
+	background: var(--ink);
+}
+.manager input.vs-switch:checked::after {
+	transform: translateX(16px);
+	background: var(--raised);
+}
+.manager input.vs-switch:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+.manager input.vs-switch:focus-visible,
+.manager .vs-seg-btn:focus-visible,
+.manager .vs-head:focus-visible {
+	outline: 2px solid var(--ring);
+	outline-offset: 2px;
+}
+.manager .vs-apply {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 8px 12px;
+	border-radius: 8px;
+	background: var(--sunken);
+	font-size: 12px;
+	color: var(--muted);
+}
+.manager .vs-apply span {
+	flex: 1;
+}
+.manager .vs-apply .vs-apply-btn {
+	background: var(--brand);
+	color: #fff;
+}
+.manager .vs-error {
+	font-size: 12px;
+	color: var(--fix-fg);
+}
+.manager .vs-warn {
+	font-size: 12px;
+	padding: 8px 12px;
+	border-radius: 8px;
+	background: var(--progress-bg);
+	color: var(--progress-fg);
+}
+.manager .vs-mrow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	padding: 12px;
+	border-radius: 12px;
+	border: 1px solid var(--line);
+	cursor: pointer;
+}
+.manager .vs-mrow.sel {
+	border-color: var(--ink);
+	box-shadow: 0 0 0 1px var(--ink);
+}
+.manager .vs-mrow .nm {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.manager .vs-tag {
+	display: inline-block;
+	padding: 0 8px;
+	border-radius: 4px;
+	font-size: 11px;
+	background: var(--sunken);
+	color: var(--muted);
+}
+.manager .vs-tag.need {
+	background: var(--testing-bg);
+	color: var(--testing-fg);
+}
+.manager .vs-prog {
+	width: 100%;
+	height: 4px;
+	border-radius: 4px;
+}
+.manager .vs-more > summary {
+	cursor: pointer;
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--muted);
+}
