@@ -38,6 +38,7 @@ describe('recorder api wrappers', () => {
 			{ text: 'hi', tag: 'task' },
 		],
 		['recorderSetMuted', [true], 'recorder_set_muted', { muted: true }],
+		['recorderSetConsent', [true], 'recorder_set_consent', { consent: true }],
 		[
 			'recorderExport',
 			['r1', 'md'],

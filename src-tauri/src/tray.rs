@@ -289,10 +289,14 @@ fn display_title(state: &TrayState, now: i64) -> Option<String> {
 fn recorder_items<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Vec<tauri::menu::MenuItem<R>>> {
   let recording = REC_SECS.load(Ordering::Relaxed) >= 0;
   let (toggle, mute) = crate::recorder_overlay::tray_labels(recording, REC_MUTED.load(Ordering::Relaxed));
-  let supported = recording || crate::manager::stt::engine::SUPPORTED;
-  let mut items = vec![MenuItemBuilder::with_id(crate::recorder_overlay::TRAY_TOGGLE_ID, toggle)
-    .enabled(supported)
-    .build(app)?];
+  if !crate::recorder_overlay::start_allowed(
+    recording,
+    crate::manager::stt::engine::SUPPORTED,
+    crate::recorder_overlay::consent_given(),
+  ) {
+    return Ok(Vec::new());
+  }
+  let mut items = vec![MenuItemBuilder::with_id(crate::recorder_overlay::TRAY_TOGGLE_ID, toggle).build(app)?];
   if let Some(mute) = mute {
     items.push(MenuItemBuilder::with_id(crate::recorder_overlay::TRAY_MUTE_ID, mute).build(app)?);
   }
@@ -320,6 +324,16 @@ pub(crate) fn set_recording<R: Runtime>(app: &AppHandle<R>, live: Option<(i64, b
   }
   let Some(tray) = tray(app) else { return };
   let _ = tray.set_tooltip(Some(current_tooltip(app)));
+  rebuild_menu(app, &tray);
+}
+
+pub(crate) fn refresh_recorder_items<R: Runtime>(app: &AppHandle<R>) {
+  if let Some(tray) = tray(app) {
+    rebuild_menu(app, &tray);
+  }
+}
+
+fn rebuild_menu<R: Runtime>(app: &AppHandle<R>, tray: &tauri::tray::TrayIcon<R>) {
   if POPOVER_TRAY {
     #[cfg(any(target_os = "macos", windows))]
     match compact_menu(app) {

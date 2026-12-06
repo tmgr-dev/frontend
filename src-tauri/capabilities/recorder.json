@@ -18,6 +18,7 @@
 		"allow-recorder-selftest",
 		"allow-recorder-llm-status",
 		"allow-recorder-process",
-		"allow-recorder-process-cancel"
+		"allow-recorder-process-cancel",
+		"allow-recorder-set-consent"
 	]
 }

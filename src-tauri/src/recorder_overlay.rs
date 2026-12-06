@@ -30,6 +30,17 @@ pub struct Settings {
   pub y: Option<i32>,
   pub shortcut_start: String,
   pub shortcut_mute: String,
+  pub consent: bool,
+}
+
+static CONSENT: AtomicBool = AtomicBool::new(false);
+
+pub fn consent_given() -> bool {
+  CONSENT.load(Ordering::SeqCst)
+}
+
+pub fn start_allowed(recording: bool, supported: bool, consent: bool) -> bool {
+  recording || (supported && consent)
 }
 
 #[derive(Default)]
@@ -192,6 +203,11 @@ fn remember_position<R: Runtime>(app: &AppHandle<R>, position: PhysicalPosition<
 }
 
 fn start_stop<R: Runtime>(app: &AppHandle<R>) {
+  if recorder::live(app).is_none() && !start_allowed(false, crate::manager::stt::engine::SUPPORTED, consent_given()) {
+    log::info!("[recorder-overlay] start refused: enable the recorder and accept the consent in Meetings first");
+    crate::tray::show_main(app);
+    return;
+  }
   let app = app.clone();
   tauri::async_runtime::spawn(async move {
     let result = if recorder::live(&app).is_some() {
@@ -273,8 +289,11 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     }
   });
   if let Some(dir) = dir(app) {
-    register_shortcuts(app, &load(&dir));
+    let settings = load(&dir);
+    CONSENT.store(settings.consent, Ordering::SeqCst);
+    register_shortcuts(app, &settings);
   }
+  crate::tray::refresh_recorder_items(app);
   let handle = app.clone();
   std::thread::spawn(move || loop {
     std::thread::sleep(TICK);
@@ -307,6 +326,19 @@ pub async fn recorder_overlay_stop<R: Runtime>(app: AppHandle<R>) -> Result<Stop
 }
 
 #[tauri::command]
+pub fn recorder_set_consent<R: Runtime>(app: AppHandle<R>, consent: bool) -> Result<(), String> {
+  let dir = dir(&app).ok_or("app data directory is unavailable")?;
+  let mut settings = load(&dir);
+  if settings.consent != consent {
+    settings.consent = consent;
+    save(&dir, &settings)?;
+  }
+  CONSENT.store(consent, Ordering::SeqCst);
+  crate::tray::refresh_recorder_items(&app);
+  Ok(())
+}
+
+#[tauri::command]
 pub fn recorder_overlay_hide<R: Runtime>(app: AppHandle<R>) {
   hide(&app);
 }
@@ -330,6 +362,7 @@ pub fn recorder_overlay_focus_note<R: Runtime>(app: AppHandle<R>, focus: bool) -
   let window = app.get_webview_window(LABEL).ok_or("overlay window is missing")?;
   window.set_focusable(focus).map_err(|e| e.to_string())?;
   if focus {
+    log::info!("[recorder-overlay] note field takes keyboard focus");
     window.set_focus().map_err(|e| e.to_string())?;
   }
   Ok(())
@@ -402,6 +435,28 @@ mod tests {
     let s = parse_settings(r#"{"x":10,"y":20,"shortcut_mute":"Alt+M","extra":1}"#);
     assert_eq!((s.x, s.y), (Some(10), Some(20)));
     assert_eq!((s.shortcut_start.as_str(), s.shortcut_mute.as_str()), ("", "Alt+M"));
+  }
+
+  #[test]
+  fn consent_defaults_to_false_and_gates_a_start_but_never_a_stop() {
+    assert!(!parse_settings("{}").consent);
+    assert!(parse_settings(r#"{"consent":true}"#).consent);
+    assert!(!start_allowed(false, true, false));
+    assert!(!start_allowed(false, false, true));
+    assert!(start_allowed(false, true, true));
+    assert!(start_allowed(true, false, false));
+  }
+
+  #[test]
+  fn consent_survives_a_save_and_a_position_update() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = load(tmp.path());
+    s.consent = true;
+    save(tmp.path(), &s).unwrap();
+    let mut again = load(tmp.path());
+    again.x = Some(5);
+    save(tmp.path(), &again).unwrap();
+    assert!(load(tmp.path()).consent);
   }
 
   #[test]

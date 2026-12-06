@@ -13,6 +13,7 @@ export interface RecorderStatus {
 	systemLevel: number;
 	systemSilent: boolean;
 	muted: boolean;
+	consentGiven: boolean;
 	freeBytes: number;
 	modelInstalled: boolean;
 	model: string;
@@ -169,6 +170,9 @@ export const recorderNoteAdd = (
 
 export const recorderSetMuted = (muted: boolean): Promise<void> =>
 	call<void>('recorder_set_muted', { muted });
+
+export const recorderSetConsent = (consent: boolean): Promise<void> =>
+	call<void>('recorder_set_consent', { consent });
 
 export const recorderExport = (
 	id: string,

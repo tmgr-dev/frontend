@@ -226,6 +226,7 @@
 		recorderGet,
 		recorderList,
 		recorderNoteAdd,
+		recorderSetConsent,
 		recorderSetMuted,
 		recorderSelftest,
 		recorderStart,
@@ -386,6 +387,14 @@
 					stopTimer();
 				}
 			};
+
+			watch(
+				() => enabled.value && (informed.value || acknowledged.value),
+				(consent) => {
+					void recorderSetConsent(consent).catch(() => null);
+				},
+				{ immediate: true },
+			);
 
 			const refreshAll = async () => {
 				await Promise.all([refreshStatus(), refreshList()]);

@@ -86,6 +86,7 @@ probes!(
   recorder_llm_status,
   recorder_process,
   recorder_process_cancel,
+  recorder_set_consent,
   recorder_overlay_stop,
   recorder_overlay_hide,
   recorder_overlay_resize,
@@ -276,6 +277,7 @@ fn recorder_commands_are_allowed_for_the_main_window_only() {
     "recorder_llm_status",
     "recorder_process",
     "recorder_process_cancel",
+    "recorder_set_consent",
   ] {
     assert!(call("main", cmd).is_ok(), "{cmd} on main");
     for label in ["manager", "task-1", "page-1", "decisions", "quick-add"] {
@@ -326,7 +328,7 @@ fn the_recorder_overlay_window_reaches_only_what_it_needs() {
   ] {
     assert!(call("recorder-overlay", cmd).is_ok(), "{cmd} on the overlay");
   }
-  for cmd in ["recorder_start", "recorder_stop", "recorder_transcribe", "recorder_list", "recorder_delete", "recorder_export", "recorder_selftest"] {
+  for cmd in ["recorder_start", "recorder_stop", "recorder_transcribe", "recorder_list", "recorder_delete", "recorder_export", "recorder_selftest", "recorder_set_consent"] {
     assert!(call("recorder-overlay", cmd).unwrap_err().contains("not allowed on window"), "{cmd} on the overlay");
   }
   for cmd in ["recorder_overlay_stop", "recorder_overlay_hide", "recorder_overlay_resize", "recorder_overlay_focus_note", "recorder_overlay_open"] {

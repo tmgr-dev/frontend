@@ -157,7 +157,7 @@
 		type OverlayState,
 	} from './overlayState';
 
-	const POLL_MS = 400;
+	const POLL_MS = 1000;
 	const DONE_HIDE_MS = 10_000;
 
 	export default defineComponent({
