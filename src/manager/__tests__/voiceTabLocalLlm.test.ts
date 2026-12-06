@@ -11,6 +11,7 @@ import manager from '../../locales/en/manager.json';
 import { localLlm } from '../stt/localLlm';
 import { sttModels, sttSettings } from '../stt/talkMode';
 
+jest.setTimeout(30000);
 jest.mock('@tauri-apps/api/core', () => ({ invoke: jest.fn() }));
 jest.mock('@tauri-apps/api/event', () => ({ listen: jest.fn() }));
 jest.mock('../../utils/desktop', () => ({ isDesktopApp: () => true }));

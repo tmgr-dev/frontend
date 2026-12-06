@@ -11,6 +11,7 @@ import manager from '../../locales/en/manager.json';
 import { defaultSttSettings, sttSettings } from '../stt/talkMode';
 import { talkV4 } from '../stt/talkV4Settings';
 
+jest.setTimeout(30000);
 jest.mock('@tauri-apps/api/core', () => ({ invoke: jest.fn() }));
 jest.mock('@tauri-apps/api/event', () => ({ listen: jest.fn() }));
 

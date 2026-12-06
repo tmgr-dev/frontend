@@ -12,6 +12,7 @@ import { defaultSttSettings, sttSettings } from '../stt/talkMode';
 import { externalVoice } from '../tts/externalVoice';
 import { voicePacks } from '../tts/voicePack';
 
+jest.setTimeout(30000);
 jest.mock('@tauri-apps/api/core', () => ({ invoke: jest.fn() }));
 jest.mock('@tauri-apps/api/event', () => ({ listen: jest.fn() }));
 

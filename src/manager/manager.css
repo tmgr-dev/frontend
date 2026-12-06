@@ -5624,8 +5624,11 @@ html.embedded.mac-overlay .manager .side .side-titlebar {
 	color: var(--fix-fg);
 	font-size: 12px;
 }
+.manager .vs-ban {
+	flex-wrap: wrap;
+}
 .manager .vs-ban .tx {
-	flex: 1;
+	flex: 1 1 140px;
 	min-width: 0;
 	display: flex;
 	flex-direction: column;
@@ -5879,8 +5882,11 @@ html.embedded.mac-overlay .manager .side .side-titlebar {
 	border-color: var(--ink);
 	box-shadow: 0 0 0 1px var(--ink);
 }
+.manager .vs-mrow .btn {
+	flex: none;
+}
 .manager .vs-mrow .nm {
-	flex: 1;
+	flex: 1 1 96px;
 	min-width: 0;
 	display: flex;
 	flex-direction: column;
@@ -5893,6 +5899,9 @@ html.embedded.mac-overlay .manager .side .side-titlebar {
 	font-size: 11px;
 	background: var(--sunken);
 	color: var(--muted);
+}
+.manager .vs-mrow .vs-tag {
+	align-self: flex-start;
 }
 .manager .vs-tag.need {
 	background: var(--testing-bg);

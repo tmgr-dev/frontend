@@ -184,8 +184,8 @@
 				if (id === 'talk') {
 					params.mode = this.$t(
 						params.mode === 'auto'
-							? 'manager.voice.sttSendAuto'
-							: 'manager.voice.sttSendExplicit',
+							? 'manager.voice.st.talk.modeAuto'
+							: 'manager.voice.st.talk.modeConfirm',
 					) as string;
 				}
 				if (id === 'tts' && params.lang) {

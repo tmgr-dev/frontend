@@ -926,7 +926,9 @@
 			},
 			"talk": {
 				"summary": "{mode} · {hotkey}",
-				"summaryBarge": "{mode} · {hotkey} · barge-in"
+				"summaryBarge": "{mode} · {hotkey} · barge-in",
+				"modeConfirm": "Confirm by voice",
+				"modeAuto": "Auto-send"
 			},
 			"cmd": {
 				"custom": "{count} custom phrases",
