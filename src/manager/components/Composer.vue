@@ -26,7 +26,9 @@
 							:title="chip.comment || chip.preview"
 							@click="openChipEdit(chip, $event)"
 						>
-							<span class="reply-chip-icon" aria-hidden="true">💬</span>
+							<span class="reply-chip-icon" aria-hidden="true"
+								><Icon name="reply"
+							/></span>
 							<span
 								v-if="chip.kind === 'artifact' && chip.artifactName"
 								class="reply-chip-badge"

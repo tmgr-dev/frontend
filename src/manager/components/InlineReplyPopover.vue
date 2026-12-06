@@ -76,7 +76,9 @@
 					"
 					@click="onAddOrSave"
 				>
-					<span class="reply-btn-glyph" aria-hidden="true">💬+</span>
+					<span class="reply-btn-glyph" aria-hidden="true"
+						><Icon name="reply"
+					/></span>
 				</button>
 				<button
 					v-if="mode === 'compose'"

@@ -106,7 +106,7 @@ html.dark .manager select option {
 	background: color-mix(in srgb, var(--ink) 14%, transparent);
 	color: inherit;
 	font-weight: 600;
-	border-radius: 2px;
+	border-radius: 4px;
 	padding: 0 1px;
 }
 html.dark .manager mark {
@@ -192,8 +192,8 @@ html.dark .manager mark {
 .manager .av.xs {
 	width: 20px;
 	height: 20px;
-	border-radius: 6px;
-	font-size: 10px;
+	border-radius: 8px;
+	font-size: 11px;
 }
 .manager .av.mgr {
 	border-radius: 50%;
@@ -222,10 +222,10 @@ html.dark .manager mark {
 	align-items: center;
 	gap: 4px;
 	padding: 2px 8px 2px 6px;
-	border-radius: 99px;
+	border-radius: 999px;
 	background: var(--cb);
 	color: var(--cf);
-	font-size: 11.5px;
+	font-size: 12px;
 	font-weight: 600;
 	white-space: nowrap;
 	flex: none;
@@ -243,7 +243,7 @@ html.dark .manager mark {
 	color: var(--done-fg);
 	background: var(--done-bg);
 	padding: 2px 8px 2px 6px;
-	border-radius: 99px;
+	border-radius: 999px;
 }
 .manager .unrb {
 	display: inline-flex;
@@ -255,13 +255,13 @@ html.dark .manager mark {
 	color: var(--fix-fg);
 	background: var(--fix-bg);
 	padding: 2px 8px 2px 6px;
-	border-radius: 99px;
+	border-radius: 999px;
 }
 .manager .ctx {
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
-	font-size: 11.5px;
+	font-size: 12px;
 	color: var(--muted);
 }
 .manager .ctx em {
@@ -271,7 +271,7 @@ html.dark .manager mark {
 .manager .ctx .bar {
 	width: 64px;
 	height: 5px;
-	border-radius: 3px;
+	border-radius: 4px;
 	background: var(--line-strong);
 	overflow: hidden;
 	flex: none;
@@ -280,7 +280,7 @@ html.dark .manager mark {
 	display: block;
 	height: 100%;
 	background: var(--done);
-	border-radius: 3px;
+	border-radius: 4px;
 }
 .manager .ctx.warn .bar i {
 	background: var(--progress);
@@ -331,7 +331,7 @@ html.dark .manager mark {
 	top: 8px;
 	bottom: 8px;
 	width: 3px;
-	border-radius: 2px;
+	border-radius: 4px;
 }
 .manager .crow.rail::before {
 	background: var(--c);
@@ -437,7 +437,7 @@ html.dark .manager mark {
 	flex: none;
 	min-width: 20px;
 	height: 20px;
-	border-radius: 10px;
+	border-radius: 8px;
 	background: var(--brand);
 	color: #fff;
 	font-size: 11px;
@@ -450,7 +450,7 @@ html.dark .manager mark {
 	display: block;
 	width: 26px;
 	height: 3px;
-	border-radius: 2px;
+	border-radius: 4px;
 	background: var(--line);
 	overflow: hidden;
 }
@@ -775,7 +775,7 @@ html.dark .manager mark {
 	min-width: 18px;
 	height: 18px;
 	padding: 0 5px;
-	border-radius: 9px;
+	border-radius: 8px;
 	background: var(--ink);
 	color: var(--bg);
 	font-size: 11px;
@@ -808,7 +808,7 @@ html.dark .manager mark {
 }
 .manager .day {
 	align-self: center;
-	font-size: 11.5px;
+	font-size: 12px;
 	color: var(--subtle);
 	font-weight: 600;
 	background: var(--sunken);
@@ -944,7 +944,7 @@ html.dark .manager mark {
 .manager .bubble a:focus-visible {
 	outline: 2px solid var(--ring);
 	outline-offset: 1px;
-	border-radius: 2px;
+	border-radius: 4px;
 }
 .manager .link-copy-btn {
 	-webkit-user-select: none;
@@ -1001,7 +1001,7 @@ html.dark .manager mark {
 	outline-offset: 1px;
 }
 .manager .open-path {
-	border-radius: 3px;
+	border-radius: 4px;
 }
 .manager .open-in-menu {
 	position: fixed;
@@ -1021,7 +1021,7 @@ html.dark .manager mark {
 	display: block;
 	width: 100%;
 	padding: 6px 10px;
-	border-radius: 5px;
+	border-radius: 4px;
 	text-align: left;
 	white-space: nowrap;
 	overflow: hidden;
@@ -1085,7 +1085,7 @@ html.dark .manager mark {
 	font-family: var(--font-mono);
 	background: var(--sunken);
 	padding: 1px 5px;
-	border-radius: 5px;
+	border-radius: 4px;
 	font-size: 12px;
 }
 .manager .txt pre,
@@ -1121,7 +1121,7 @@ html.dark .manager mark {
 	right: 4px;
 	z-index: 1;
 	padding: 2px 8px;
-	border-radius: 6px;
+	border-radius: 8px;
 	background: var(--raised);
 	box-shadow: 0 0 0 1px var(--line-strong);
 	color: var(--muted);
@@ -1150,7 +1150,7 @@ html.dark .manager mark {
 	-webkit-user-select: none;
 	user-select: none;
 	padding: 2px 6px;
-	border-radius: 6px;
+	border-radius: 8px;
 	background: var(--raised);
 	box-shadow: 0 0 0 1px var(--line-strong);
 	font-size: 11px;
@@ -1191,7 +1191,7 @@ html.dark .manager mark {
 	border-collapse: collapse;
 	border-radius: var(--r-sm);
 	box-shadow: inset 0 0 0 1px var(--line-strong);
-	font-size: 12.5px;
+	font-size: 13px;
 }
 .manager .txt th,
 .manager .bubble th {
@@ -1209,7 +1209,7 @@ html.dark .manager mark {
 .manager .qt {
 	border-left: 3px solid var(--brand);
 	background: rgba(0, 0, 0, 0.05);
-	border-radius: 6px;
+	border-radius: 8px;
 	padding: 4px 8px;
 	margin-bottom: 6px;
 	font-size: 12px;
@@ -1220,7 +1220,7 @@ html.dark .manager .qt {
 	background: rgba(255, 255, 255, 0.06);
 }
 .manager .qt b {
-	font-size: 11.5px;
+	font-size: 12px;
 	color: var(--brand-fg);
 }
 .manager .qt span {
@@ -1243,7 +1243,7 @@ html.dark .manager .qt {
 }
 .manager .file b {
 	display: block;
-	font-size: 12.5px;
+	font-size: 13px;
 }
 .manager .file small {
 	color: var(--subtle);
@@ -1269,9 +1269,9 @@ html.dark .manager .qt {
 	place-items: center;
 	width: 24px;
 	height: 22px;
-	border-radius: 5px;
+	border-radius: 4px;
 	color: var(--subtle);
-	font-size: 13.5px;
+	font-size: 13px;
 	opacity: 0.8;
 	transition:
 		color 0.12s,
@@ -1359,7 +1359,7 @@ html.dark .manager .qt {
 	border: 0;
 	outline: none;
 	resize: none;
-	font-size: 14.5px;
+	font-size: 14px;
 	line-height: 1.45;
 	padding: 6px 0;
 	max-height: 160px;
@@ -1512,7 +1512,7 @@ html.dark .manager .qt {
 	flex-wrap: wrap;
 }
 .manager .idialog-badge {
-	font-size: 10px;
+	font-size: 11px;
 	font-weight: 700;
 	text-transform: uppercase;
 	letter-spacing: 0.04em;
@@ -1789,9 +1789,9 @@ html.dark .manager .qt {
 .manager .pop .ask {
 	color: var(--progress-fg);
 	background: var(--progress-bg);
-	border-radius: 99px;
+	border-radius: 999px;
 	padding: 0 6px;
-	font-size: 10.5px;
+	font-size: 11px;
 	font-weight: 700;
 	margin-left: 4px;
 }
@@ -1821,7 +1821,7 @@ html.dark .manager .qt {
 	border: 0;
 	outline: none;
 	padding: 10px 0;
-	font-size: 14.5px;
+	font-size: 14px;
 	color: var(--ink);
 }
 .manager .sbox2:focus-within {
@@ -1846,7 +1846,7 @@ html.dark .manager .qt {
 	background: var(--bg);
 	color: var(--subtle);
 	padding: 1px 6px;
-	border-radius: 5px;
+	border-radius: 4px;
 }
 .manager .sclose:hover kbd {
 	color: var(--ink);
@@ -1856,7 +1856,7 @@ html.dark .manager .qt {
 	gap: 5px;
 	align-items: center;
 	padding: 4px 10px;
-	border-radius: 99px;
+	border-radius: 999px;
 	background: var(--sunken);
 	font-size: 12px;
 	font-weight: 600;
@@ -2008,11 +2008,14 @@ html.mac-overlay .manager .side .side-titlebar {
 	left: 0;
 	right: 0;
 	height: 38px;
+	z-index: 5;
+	background: var(--sidebar);
 	border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
 }
 html.mac-overlay:not(.embedded) .manager.app-shell {
 	box-sizing: border-box;
 	padding-top: 38px;
+	background: var(--bg);
 }
 .manager .side .top {
 	box-sizing: border-box;
@@ -2043,7 +2046,7 @@ html.mac-overlay:not(.embedded) .manager.app-shell {
 .manager .side .top .btn.sm {
 	height: 28px;
 	padding: 0 10px;
-	font-size: 12.5px;
+	font-size: 13px;
 	line-height: 1;
 	white-space: nowrap;
 }
@@ -2076,7 +2079,7 @@ html.mac-overlay:not(.embedded) .manager.app-shell {
 	font-size: 11px;
 	background: var(--sunken);
 	padding: 1px 6px;
-	border-radius: 5px;
+	border-radius: 4px;
 }
 .manager .welcome {
 	flex: 1;
@@ -2107,7 +2110,7 @@ html.mac-overlay:not(.embedded) .manager.app-shell {
 .manager .welcome p {
 	max-width: 380px;
 	color: var(--muted);
-	font-size: 13.5px;
+	font-size: 13px;
 }
 .manager .welcome .btn {
 	margin-top: 6px;
@@ -2121,13 +2124,13 @@ html.mac-overlay:not(.embedded) .manager.app-shell {
 .manager .mgr-error {
 	margin: 0 24px 8px;
 	color: var(--fix-fg);
-	font-size: 12.5px;
+	font-size: 13px;
 }
 
 .manager .mgr-notice {
 	margin: 0 24px 8px;
 	color: var(--muted);
-	font-size: 12.5px;
+	font-size: 13px;
 }
 
 .manager .mgr-notice-dismiss {
@@ -2138,7 +2141,7 @@ html.mac-overlay:not(.embedded) .manager.app-shell {
 .manager .mgr-remote-decision {
 	margin: 0;
 	color: var(--ink-3, inherit);
-	font-size: 12.5px;
+	font-size: 13px;
 	font-style: italic;
 }
 .manager .dcard {
@@ -2170,7 +2173,7 @@ html.mac-overlay:not(.embedded) .manager.app-shell {
 .manager .dc-opt,
 .manager .dc-free button {
 	border: 1px solid var(--line-strong);
-	border-radius: 6px;
+	border-radius: 8px;
 	padding: 4px 10px;
 	font-size: 13px;
 	color: var(--ink);
@@ -2193,7 +2196,7 @@ html.mac-overlay:not(.embedded) .manager.app-shell {
 	min-width: 0;
 	background: var(--sunken);
 	border: 1px solid var(--line);
-	border-radius: 6px;
+	border-radius: 8px;
 	padding: 4px 8px;
 	font-size: 13px;
 	color: var(--ink);
@@ -2220,7 +2223,7 @@ body:has(.manager.app-shell) {
 	border-radius: var(--r-card);
 	box-shadow: var(--shadow-sm);
 	padding: 20px;
-	font-size: 13.5px;
+	font-size: 13px;
 }
 .manager .trust-dialog.wide {
 	width: min(560px, calc(100vw - 32px));
@@ -2325,7 +2328,7 @@ body:has(.manager.app-shell) {
 }
 .manager .trust-fp {
 	font-family: var(--font-mono);
-	font-size: 12.5px;
+	font-size: 13px;
 	letter-spacing: 0.04em;
 }
 .manager .trust-warn {
@@ -2552,7 +2555,7 @@ body:has(.manager.app-shell) {
 	margin: 10px 0 4px;
 }
 .manager .hint {
-	font-size: 11.5px;
+	font-size: 12px;
 	color: var(--subtle);
 	margin-top: 8px;
 }
@@ -2577,7 +2580,7 @@ body:has(.manager.app-shell) {
 	display: grid;
 	grid-template-columns: auto 1fr;
 	gap: 3px 14px;
-	font-size: 12.5px;
+	font-size: 13px;
 	min-width: 0;
 }
 .manager .kv span {
@@ -2594,7 +2597,7 @@ body:has(.manager.app-shell) {
 	display: flex;
 	flex-direction: column;
 	gap: 4px;
-	font-size: 12.5px;
+	font-size: 13px;
 	color: var(--muted);
 }
 .manager .pv b {
@@ -2617,7 +2620,7 @@ body:has(.manager.app-shell) {
 .manager .hn small {
 	display: block;
 	color: var(--subtle);
-	font-size: 11.5px;
+	font-size: 12px;
 }
 .manager .hn.top {
 	background: var(--brand-soft);
@@ -2663,7 +2666,7 @@ body:has(.manager.app-shell) {
 	border-radius: var(--r-sm);
 	background: var(--progress-bg);
 	color: var(--progress-fg);
-	font-size: 12.5px;
+	font-size: 13px;
 }
 .manager .handoff b,
 .manager .handoff small {
@@ -2671,7 +2674,7 @@ body:has(.manager.app-shell) {
 }
 .manager .handoff small {
 	opacity: 0.85;
-	font-size: 11.5px;
+	font-size: 12px;
 }
 .manager .hn.on,
 .manager .hs.on {
@@ -2686,7 +2689,7 @@ body:has(.manager.app-shell) {
 	gap: 6px;
 }
 .manager .hl {
-	font-size: 11.5px;
+	font-size: 12px;
 	color: var(--subtle);
 }
 .manager .hss {
@@ -2699,7 +2702,7 @@ body:has(.manager.app-shell) {
 	gap: 5px;
 	align-items: center;
 	padding: 3px 9px 3px 4px;
-	border-radius: 99px;
+	border-radius: 999px;
 	background: var(--raised);
 	box-shadow: var(--shadow-sm);
 	font-size: 12px;
@@ -2734,7 +2737,7 @@ body:has(.manager.app-shell) {
 	padding: 8px 0;
 	border-bottom: 1px solid var(--line);
 	align-items: flex-start;
-	font-size: 12.5px;
+	font-size: 13px;
 }
 .manager .audit .ar i {
 	font-style: normal;
@@ -2757,7 +2760,7 @@ body:has(.manager.app-shell) {
 	color: var(--progress-fg);
 	background: var(--progress-bg);
 	padding: 1px 7px;
-	border-radius: 99px;
+	border-radius: 999px;
 	font-weight: 600;
 }
 .manager .e2e {
@@ -2823,7 +2826,7 @@ body:has(.manager.app-shell) {
 	color: var(--done-fg);
 	background: var(--done-bg);
 	padding: 1px 6px;
-	border-radius: 99px;
+	border-radius: 999px;
 	margin-left: 4px;
 }
 .manager .di {
@@ -2876,9 +2879,9 @@ body:has(.manager.app-shell) {
 }
 .manager .mchip {
 	padding: 6px 12px;
-	border-radius: 99px;
+	border-radius: 999px;
 	background: var(--sunken);
-	font-size: 12.5px;
+	font-size: 13px;
 	font-weight: 600;
 }
 .manager .mchip.on {
@@ -2924,7 +2927,7 @@ body:has(.manager.app-shell) {
 	border-radius: var(--r-md);
 	padding: 10px 12px;
 	margin: 12px 0;
-	font-size: 12.5px;
+	font-size: 13px;
 }
 .manager .hoff ul {
 	padding-left: 18px;
@@ -2995,7 +2998,7 @@ body:has(.manager.app-shell) {
 	justify-content: space-between;
 }
 .manager .sortb {
-	font-size: 10px;
+	font-size: 11px;
 	font-weight: 700;
 	letter-spacing: 0.05em;
 	text-transform: uppercase;
@@ -3089,7 +3092,7 @@ body:has(.manager.app-shell) {
 .manager .mgr-share {
 	margin: 0;
 	padding: 4px 12px 8px;
-	font-size: 11.5px;
+	font-size: 12px;
 	color: var(--subtle);
 }
 .manager .mgr-banner {
@@ -3099,7 +3102,7 @@ body:has(.manager.app-shell) {
 	margin: 8px 24px 0;
 	padding: 8px 12px;
 	border-radius: 8px;
-	font-size: 12.5px;
+	font-size: 13px;
 	background: var(--sunken);
 	color: var(--fix-fg);
 }
@@ -3161,10 +3164,10 @@ body:has(.manager.app-shell) {
 .manager .tools ul {
 	margin: 4px 0 0;
 	padding: 6px 8px 6px 22px;
-	border-radius: 6px;
+	border-radius: 8px;
 	background: rgba(0, 0, 0, 0.05);
 	font-family: var(--mono, ui-monospace, monospace);
-	font-size: 11.5px;
+	font-size: 12px;
 	overflow-wrap: anywhere;
 }
 html.dark .manager .tools ul {
@@ -3186,7 +3189,7 @@ html.dark .manager .tools ul {
 }
 .manager .mgr-followers-line {
 	margin: 4px 0 0;
-	font-size: 11.5px;
+	font-size: 12px;
 	color: var(--subtle);
 }
 
@@ -3248,8 +3251,8 @@ html.dark .manager .tools ul {
 .manager .bypass,
 .manager .stuck {
 	padding: 2px 8px;
-	border-radius: 99px;
-	font-size: 10.5px;
+	border-radius: 999px;
+	font-size: 11px;
 	font-weight: 700;
 	letter-spacing: 0.03em;
 	text-transform: uppercase;
@@ -3312,8 +3315,8 @@ html.dark .manager .tools ul {
 	align-items: center;
 	gap: 4px;
 	padding: 2px 8px 2px 6px;
-	border-radius: 99px;
-	font-size: 11.5px;
+	border-radius: 999px;
+	font-size: 12px;
 	font-weight: 600;
 	color: var(--fix-fg);
 	background: var(--fix-bg);
@@ -3344,7 +3347,7 @@ html.dark .manager .tools ul {
 	border-radius: var(--r-sm);
 	background: var(--sunken);
 	color: var(--muted);
-	font-size: 12.5px;
+	font-size: 13px;
 }
 .manager .dcard.spawn .sp-lines {
 	padding: 8px 10px;
@@ -3353,7 +3356,7 @@ html.dark .manager .tools ul {
 }
 .manager .sp-payload-label {
 	color: var(--subtle);
-	font-size: 10.5px;
+	font-size: 11px;
 	font-weight: 700;
 	letter-spacing: 0.06em;
 	text-transform: uppercase;
@@ -3385,7 +3388,7 @@ html.dark .manager .tools ul {
 	border-top: 1px solid var(--line);
 	background: var(--raised);
 	color: var(--subtle);
-	font-size: 11.5px;
+	font-size: 12px;
 }
 .manager .mgr-statusbar .crumb {
 	display: flex;
@@ -3439,7 +3442,7 @@ html.dark .manager .tools ul {
 	display: inline-flex;
 	gap: 2px;
 	padding: 3px;
-	border-radius: 99px;
+	border-radius: 999px;
 	background: var(--sunken);
 }
 .manager .seg .mchip {
@@ -3480,7 +3483,7 @@ html.dark .manager .tools ul {
 	font-weight: 700;
 }
 .manager .safe-txt span {
-	font-size: 11.5px;
+	font-size: 12px;
 	color: var(--subtle);
 }
 .manager .safe-row .tgl {
@@ -3488,7 +3491,7 @@ html.dark .manager .tools ul {
 	flex: none;
 	width: 32px;
 	height: 18px;
-	border-radius: 99px;
+	border-radius: 999px;
 	background: var(--active);
 	transition: background 0.15s;
 }
@@ -3521,7 +3524,7 @@ html.dark .manager .tools ul {
 	border-radius: var(--r-md);
 	background: var(--done-bg);
 	color: var(--done-fg);
-	font-size: 11.5px;
+	font-size: 12px;
 	line-height: 1.4;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -3580,7 +3583,7 @@ html.dark .manager .tools ul {
 	list-style: none;
 	margin: 4px 0 0;
 	padding: 0;
-	font-size: 11.5px;
+	font-size: 12px;
 }
 .manager .live-calls {
 	padding: 0 12px 4px 28px;
@@ -3636,7 +3639,7 @@ html.dark .manager .call-row:hover:not(:disabled) {
 .manager .call-out {
 	margin: 2px 0 4px 6px;
 	padding: 6px 8px;
-	border-radius: 6px;
+	border-radius: 8px;
 	background: rgba(0, 0, 0, 0.05);
 	font-family: var(--mono, ui-monospace, monospace);
 	font-size: 11px;
@@ -3686,10 +3689,10 @@ html.dark .manager .call-out {
 .manager .dcard.permit .pm-text {
 	margin: 0;
 	padding: 6px 8px;
-	border-radius: 6px;
+	border-radius: 8px;
 	background: var(--bg);
 	font-family: var(--mono, monospace);
-	font-size: 12.5px;
+	font-size: 13px;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 	max-height: 160px;
@@ -3700,7 +3703,7 @@ html.dark .manager .call-out {
 	grid-template-columns: auto 1fr;
 	gap: 2px 10px;
 	margin: 0;
-	font-size: 12.5px;
+	font-size: 13px;
 }
 .manager .dcard.permit .pm-lines dt {
 	color: var(--muted);
@@ -3729,7 +3732,7 @@ html.dark .manager .call-out {
 	border-radius: 999px;
 	background: var(--bg);
 	border: 1px solid var(--line-strong);
-	font-size: 11.5px;
+	font-size: 12px;
 	color: var(--muted);
 }
 .manager .dcard.poll .po-text {
@@ -3753,7 +3756,7 @@ html.dark .manager .call-out {
 	text-align: left;
 	padding: 6px 10px;
 	border: 1px solid var(--line-strong);
-	border-radius: 6px;
+	border-radius: 8px;
 	background: transparent;
 	color: inherit;
 	font: inherit;
@@ -3779,7 +3782,7 @@ html.dark .manager .call-out {
 }
 .manager .dcard.poll .po-desc {
 	flex-basis: 100%;
-	font-size: 12.5px;
+	font-size: 13px;
 	color: var(--muted);
 	overflow-wrap: anywhere;
 }
@@ -3792,7 +3795,7 @@ html.dark .manager .call-out {
 	min-width: 0;
 	padding: 5px 8px;
 	border: 1px solid var(--line-strong);
-	border-radius: 6px;
+	border-radius: 8px;
 	background: var(--bg);
 	color: inherit;
 	font: inherit;
@@ -3931,7 +3934,7 @@ html.dark .manager .call-out {
 }
 .manager .artifact-viewer-compact .artifact-viewer-title {
 	font-family: var(--font-mono);
-	font-size: 13.5px;
+	font-size: 13px;
 }
 .manager .artifact-viewer-compact .artifact-viewer-actions {
 	flex-wrap: wrap;
@@ -4232,7 +4235,7 @@ html.dark .manager .call-out {
 	outline: 0;
 	color: var(--ink);
 	font-family: var(--font-mono);
-	font-size: 12.5px;
+	font-size: 13px;
 }
 .manager .fp-input::placeholder {
 	color: var(--faint);
@@ -4281,7 +4284,7 @@ html.dark .manager .call-out {
 }
 .manager .fp-cnt {
 	font-family: var(--font-mono);
-	font-size: 10.5px;
+	font-size: 11px;
 	color: var(--faint);
 }
 .manager .fp-actions-mini {
@@ -4292,7 +4295,7 @@ html.dark .manager .call-out {
 	border: 1px solid var(--line);
 	background: var(--sunken);
 	color: var(--muted);
-	font-size: 11.5px;
+	font-size: 12px;
 	padding: 3px 8px;
 	border-radius: var(--r-xs);
 }
@@ -4331,7 +4334,7 @@ html.dark .manager .call-out {
 	border-bottom: 1px solid var(--line);
 	background: var(--raised);
 	font-family: var(--font-mono);
-	font-size: 11.5px;
+	font-size: 12px;
 }
 .manager .fp-crumb {
 	color: var(--muted);
@@ -4355,7 +4358,7 @@ html.dark .manager .call-out {
 	background: var(--done-bg);
 	color: var(--done-fg);
 	font-family: var(--font-sans);
-	font-size: 11.5px;
+	font-size: 12px;
 	font-weight: 600;
 	padding: 2px 8px;
 	border-radius: var(--r-xs);
@@ -4366,7 +4369,7 @@ html.dark .manager .call-out {
 	padding: 6px;
 }
 .manager .fp-sec-hdr {
-	font-size: 10.5px;
+	font-size: 11px;
 	font-weight: 650;
 	text-transform: uppercase;
 	letter-spacing: 0.06em;
@@ -4430,7 +4433,7 @@ html.dark .manager .call-out {
 }
 .manager .fp-row-path {
 	font-family: var(--font-mono);
-	font-size: 11.5px;
+	font-size: 12px;
 	color: var(--faint);
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -4444,7 +4447,7 @@ html.dark .manager .call-out {
 }
 .manager .fp-badge {
 	font-family: var(--font-mono);
-	font-size: 10.5px;
+	font-size: 11px;
 	padding: 2px 6px;
 	border-radius: var(--r-xs);
 	background: var(--active);
@@ -4481,7 +4484,7 @@ html.dark .manager .call-out {
 	padding: 18px 12px;
 	text-align: center;
 	color: var(--faint);
-	font-size: 12.5px;
+	font-size: 13px;
 }
 .manager .fp-inline-err {
 	padding: 6px 10px;
@@ -4785,7 +4788,7 @@ html.dark .manager .talk-mode-badge.is-standby {
 .manager .talk-bar {
 	width: 3px;
 	min-height: 3px;
-	border-radius: 2px;
+	border-radius: 4px;
 	background: #10b981;
 	transition: height 60ms linear;
 }
@@ -4851,7 +4854,7 @@ html.dark .manager .talk-hud.talk-standby .talk-bar {
 	border-radius: var(--r-sm);
 	background: var(--raised);
 	border: 1px solid rgba(16, 185, 129, 0.45);
-	font-size: 12.5px;
+	font-size: 13px;
 	color: var(--ink);
 }
 .manager .talk-autosend {
@@ -4882,7 +4885,7 @@ html.dark .manager .talk-hud.talk-standby .talk-bar {
 	border-radius: var(--r-sm);
 	background: var(--raised);
 	border: 1px solid rgba(245, 158, 11, 0.5);
-	font-size: 12.5px;
+	font-size: 13px;
 	color: var(--ink);
 }
 .manager .talk-pending-action .talk-autosend-bar {
@@ -5087,7 +5090,7 @@ html.dark .manager .talk-overlay {
 	margin-top: 8px;
 	padding: 8px;
 	border: 1px solid var(--line);
-	border-radius: 6px;
+	border-radius: 8px;
 }
 .manager .vt-llm-pick {
 	flex: 1 1 160px;
@@ -5271,7 +5274,7 @@ html.dark ::highlight(tmgr-reply-quote-art) {
 	justify-content: center;
 	width: 28px;
 	height: 28px;
-	border-radius: 7px;
+	border-radius: 8px;
 	border: 1px solid var(--border, rgba(128, 128, 128, 0.24));
 	background: transparent;
 	color: var(--fg, #18181b);
@@ -5410,7 +5413,7 @@ html.dark .manager .reply-chip {
 .manager .artifact-milkdown .milkdown .ProseMirror {
 	padding: 8px 4px;
 	outline: none;
-	font-size: 13.5px;
+	font-size: 13px;
 	line-height: 1.55;
 }
 
@@ -5451,7 +5454,7 @@ html.dark .manager .reply-chip {
 	min-width: 18px;
 	height: 18px;
 	padding: 0 4px;
-	border-radius: 9px;
+	border-radius: 8px;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -5496,7 +5499,7 @@ html.embedded.mac-overlay .manager .side .side-titlebar {
 }
 .manager .gl.gh .chev {
 	width: 12px;
-	font-size: 10px;
+	font-size: 11px;
 	transition: transform 0.15s;
 }
 .manager .gl.gh .chev.cl {
@@ -5512,7 +5515,7 @@ html.embedded.mac-overlay .manager .side .side-titlebar {
 .manager .gl.gh .gplus {
 	padding: 1px 6px;
 	border: 0;
-	border-radius: 6px;
+	border-radius: 8px;
 	background: transparent;
 	color: inherit;
 	font-size: 15px;
