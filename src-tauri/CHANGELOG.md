@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.294 — 2026-12-06
+
+- Manager: closed sessions are grouped into a collapsed "Closed (N)" row at the bottom of each machine, so they no longer crowd the list. Click it to expand; the choice is remembered per machine. A closed session you open (for example from search) expands its group automatically.
+
 ## 0.9.293 — 2026-12-06
 
 - Manager: the Hierarchy tab lists one session per row with its name and the session id in parentheses, so sessions of the same agent can be told apart. Unnamed sessions show the agent name and the id.
