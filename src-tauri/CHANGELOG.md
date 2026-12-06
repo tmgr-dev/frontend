@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.290 — 2026-12-06
+
+- Manager chat redesign: sessions and search results show an agent tile and a readable title instead of a grey "?" and a raw session id; search results are grouped by session with day sections and a calm highlight; the session list marks state with a dot and a left rail; the chat header is one 56 px row aligned across the sidebar, chat and right panel, with status, agent, model, effort and context in a slim bar below it.
+
 ## 0.9.289 — 2026-12-06
 
 - Windows: Manager and Terminal open with content instead of a blank, frozen window; Decisions and Outbox, which are not available on Windows yet, are hidden from the rail.
