@@ -454,6 +454,7 @@ fn prepare<R: Runtime>(app: &AppHandle<R>, app_dir: &Path) -> Result<Prepared, S
 pub fn run<R: Runtime>(app: &AppHandle<R>, id: &str, cancel: &AtomicBool, resume: bool) {
   let emit = |p: &Progress| {
     let _ = app.emit_to("main", PROGRESS_EVENT, p.clone());
+    let _ = app.emit_to(crate::recorder_overlay::LABEL, PROGRESS_EVENT, p.clone());
   };
   let result = run_inner(app, id, cancel, resume, &emit);
   let app_dir = app.path().app_data_dir().ok();

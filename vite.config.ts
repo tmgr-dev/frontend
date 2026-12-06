@@ -104,6 +104,7 @@ const standaloneDevPages = [
 	'/manager.html',
 	'/popover.html',
 	'/toast.html',
+	'/recorder-overlay.html',
 ];
 
 const runnerTerminalDevCsp = (): Plugin => ({
@@ -226,6 +227,9 @@ export default defineConfig({
 				),
 				popover: fileURLToPath(new URL('./popover.html', import.meta.url)),
 				toast: fileURLToPath(new URL('./toast.html', import.meta.url)),
+				'recorder-overlay': fileURLToPath(
+					new URL('./recorder-overlay.html', import.meta.url),
+				),
 			},
 			output: {
 				// Vite 8 builds with rolldown: the object form of manualChunks is gone and the

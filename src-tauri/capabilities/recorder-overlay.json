@@ -1,0 +1,21 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "recorder-overlay",
+	"description": "Recorder overlay window: its own commands, recording controls, event listening and dragging.",
+	"windows": ["recorder-overlay"],
+	"permissions": [
+		"core:event:allow-listen",
+		"core:event:allow-unlisten",
+		"core:window:allow-start-dragging",
+		"allow-recorder-status",
+		"allow-recorder-get",
+		"allow-recorder-set-muted",
+		"allow-recorder-note-add",
+		"allow-recorder-cancel",
+		"allow-recorder-overlay-stop",
+		"allow-recorder-overlay-hide",
+		"allow-recorder-overlay-resize",
+		"allow-recorder-overlay-focus-note",
+		"allow-recorder-overlay-open"
+	]
+}

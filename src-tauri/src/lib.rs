@@ -52,6 +52,7 @@ mod plugin_tick;
 mod plugin_windows;
 mod popover;
 mod recorder;
+mod recorder_overlay;
 mod quick_add;
 mod runner;
 mod screen_header;
@@ -620,6 +621,11 @@ pub fn run() {
       recorder::process::recorder_llm_status,
       recorder::process::recorder_process,
       recorder::process::recorder_process_cancel,
+      recorder_overlay::recorder_overlay_stop,
+      recorder_overlay::recorder_overlay_hide,
+      recorder_overlay::recorder_overlay_resize,
+      recorder_overlay::recorder_overlay_focus_note,
+      recorder_overlay::recorder_overlay_open,
       manager::stt::llm_runtime::manager_llm_catalog,
       manager::stt::llm_runtime::manager_llm_download,
       manager::stt::llm_runtime::manager_llm_cancel_download,
@@ -756,6 +762,9 @@ pub fn run() {
       #[cfg(any(target_os = "macos", windows))]
       if let Err(error) = toast::setup(app.handle()) {
         log::error!("[toast] unavailable: {error}");
+      }
+      if let Err(error) = recorder_overlay::setup(app.handle()) {
+        log::error!("[recorder-overlay] unavailable: {error}");
       }
       idle::start(app.handle());
       walk::start(app.handle());

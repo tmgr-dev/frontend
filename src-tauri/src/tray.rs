@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -262,12 +263,73 @@ fn open_decisions() -> usize {
   0
 }
 
+static REC_SECS: AtomicI64 = AtomicI64::new(-1);
+static REC_MUTED: AtomicBool = AtomicBool::new(false);
+
+pub fn with_recording(title: Option<String>, secs: i64) -> Option<String> {
+  if secs < 0 {
+    return title;
+  }
+  let rec = crate::recorder_overlay::rec_title(secs);
+  Some(match title {
+    Some(title) => format!("{rec} · {title}"),
+    None => rec,
+  })
+}
+
 fn display_title(state: &TrayState, now: i64) -> Option<String> {
-  let title = tray_title(state, now);
+  let title = with_recording(tray_title(state, now), REC_SECS.load(Ordering::Relaxed));
   if cfg!(target_os = "macos") {
     with_badge(title, open_decisions())
   } else {
     title
+  }
+}
+
+fn recorder_items<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Vec<tauri::menu::MenuItem<R>>> {
+  let recording = REC_SECS.load(Ordering::Relaxed) >= 0;
+  let (toggle, mute) = crate::recorder_overlay::tray_labels(recording, REC_MUTED.load(Ordering::Relaxed));
+  let supported = recording || crate::manager::stt::engine::SUPPORTED;
+  let mut items = vec![MenuItemBuilder::with_id(crate::recorder_overlay::TRAY_TOGGLE_ID, toggle)
+    .enabled(supported)
+    .build(app)?];
+  if let Some(mute) = mute {
+    items.push(MenuItemBuilder::with_id(crate::recorder_overlay::TRAY_MUTE_ID, mute).build(app)?);
+  }
+  Ok(items)
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn compact_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+  let mut menu = MenuBuilder::new(app)
+    .item(&MenuItemBuilder::with_id("open", tr(Key::OpenApp)).build(app)?)
+    .item(&MenuItemBuilder::with_id(crate::walk::TRAY_ITEM_ID, crate::walk::TRAY_LABEL).build(app)?);
+  for item in recorder_items(app)? {
+    menu = menu.item(&item);
+  }
+  menu.item(&MenuItemBuilder::with_id("quit", tr(Key::Quit)).build(app)?).build()
+}
+
+pub(crate) fn set_recording<R: Runtime>(app: &AppHandle<R>, live: Option<(i64, bool)>) {
+  let secs = live.map_or(-1, |(secs, _)| secs);
+  let muted = live.is_some_and(|(_, muted)| muted);
+  let was_recording = REC_SECS.swap(secs, Ordering::Relaxed) >= 0;
+  let was_muted = REC_MUTED.swap(muted, Ordering::Relaxed);
+  if was_recording == live.is_some() && was_muted == muted {
+    return;
+  }
+  let Some(tray) = tray(app) else { return };
+  let _ = tray.set_tooltip(Some(current_tooltip(app)));
+  if POPOVER_TRAY {
+    #[cfg(any(target_os = "macos", windows))]
+    match compact_menu(app) {
+      Ok(menu) => {
+        let _ = tray.set_menu(Some(menu));
+      }
+      Err(err) => log::error!("[tray] menu build failed: {err}"),
+    }
+  } else {
+    refresh_current(app);
   }
 }
 
@@ -319,6 +381,9 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, state: &TrayState) -> tauri::Resul
   let (manager_key, decisions_key, terminal_key) = app.try_state::<HotkeyStore>().map(|s| s.0.lock().unwrap().clone()).unwrap_or_default();
   menu = menu.item(&MenuItemBuilder::with_id("open", tr(Key::OpenApp)).build(app)?);
   menu = menu.item(&MenuItemBuilder::with_id(crate::walk::TRAY_ITEM_ID, crate::walk::TRAY_LABEL).build(app)?);
+  for item in recorder_items(app)? {
+    menu = menu.item(&item);
+  }
   #[cfg(unix)]
   {
     let label = decisions_label(crate::decisions::open_count());
@@ -390,7 +455,9 @@ fn walk_active<R: Runtime>(app: &AppHandle<R>) -> bool {
 }
 
 fn current_tooltip<R: Runtime>(app: &AppHandle<R>) -> String {
-  if walk_active(app) {
+  if REC_SECS.load(Ordering::Relaxed) >= 0 {
+    "TMGR · Recording".to_owned()
+  } else if walk_active(app) {
     crate::walk::TOOLTIP_ACTIVE.to_owned()
   } else if cfg!(windows) {
     tooltip(open_decisions())
@@ -466,6 +533,9 @@ pub(crate) fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     let _ = app.emit_to("main", "tray://dnd", option.to_owned());
     return;
   }
+  if crate::recorder_overlay::on_tray_item(app, id) {
+    return;
+  }
   match id {
     "open" => show_main(app),
     crate::walk::TRAY_ITEM_ID => crate::walk::emit_toggle(app),
@@ -506,11 +576,7 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     .tooltip("TMGR");
   #[cfg(any(target_os = "macos", windows))]
   let builder = {
-    let menu = MenuBuilder::new(app)
-      .item(&MenuItemBuilder::with_id("open", tr(Key::OpenApp)).build(app)?)
-      .item(&MenuItemBuilder::with_id(crate::walk::TRAY_ITEM_ID, crate::walk::TRAY_LABEL).build(app)?)
-      .item(&MenuItemBuilder::with_id("quit", tr(Key::Quit)).build(app)?)
-      .build()?;
+    let menu = compact_menu(app)?;
     builder
       .menu(&menu)
       .show_menu_on_left_click(false)
@@ -672,6 +738,14 @@ mod tests {
       assert!(!tray_ids.contains(&id), "{id} is handled by both menus");
       assert!(!tray_prefixes.iter().any(|p| id.starts_with(p)), "{id} matches a tray prefix");
     }
+  }
+
+  #[test]
+  fn recording_prefixes_the_title_only_while_recording() {
+    assert_eq!(with_recording(Some("TM-1 · 0:05".into()), -1), Some("TM-1 · 0:05".into()));
+    assert_eq!(with_recording(None, -1), None);
+    assert_eq!(with_recording(None, 75), Some("REC 01:15".into()));
+    assert_eq!(with_recording(Some("TM-1".into()), 3), Some("REC 00:03 · TM-1".into()));
   }
 
   #[test]

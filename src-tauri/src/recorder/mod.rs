@@ -234,6 +234,24 @@ fn status_of<R: Runtime>(app: &AppHandle<R>) -> Result<RecorderStatus, String> {
   Ok(out)
 }
 
+pub(crate) struct Live {
+  pub muted: bool,
+  pub elapsed_ms: u64,
+}
+
+pub(crate) fn live<R: Runtime>(app: &AppHandle<R>) -> Option<Live> {
+  let state = app.try_state::<RecorderState>()?;
+  let session = lock(&state.session);
+  session.as_ref().map(|s| Live {
+    muted: s.muted(),
+    elapsed_ms: s.elapsed_ms(),
+  })
+}
+
+pub(crate) fn model_installed<R: Runtime>(app: &AppHandle<R>) -> bool {
+  status_of(app).map(|s| s.model_installed).unwrap_or(false)
+}
+
 #[tauri::command]
 pub async fn recorder_status<R: Runtime>(app: AppHandle<R>) -> Result<RecorderStatus, String> {
   tauri::async_runtime::spawn_blocking(move || status_of(&app))
@@ -258,6 +276,8 @@ pub async fn recorder_start<R: Runtime>(app: AppHandle<R>, title: Option<String>
     let meta = store::read_meta(&store::root(&dir), started.id())?;
     *lock(&state.last_track_error) = None;
     *session = Some(started);
+    drop(session);
+    crate::recorder_overlay::show(&app);
     Ok(meta)
   })
   .await

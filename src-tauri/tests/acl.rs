@@ -86,6 +86,11 @@ probes!(
   recorder_llm_status,
   recorder_process,
   recorder_process_cancel,
+  recorder_overlay_stop,
+  recorder_overlay_hide,
+  recorder_overlay_resize,
+  recorder_overlay_focus_note,
+  recorder_overlay_open,
   manager_stt_settings_get,
   manager_stt_transcribe,
   manager_stt_llm_chat,
@@ -303,6 +308,32 @@ fn popover_commands_are_scoped_to_the_popover_and_main_windows() {
   }
   assert!(call("popover", "decisions_list").is_ok());
   assert!(call("popover", "idle_supported").unwrap_err().contains("not allowed on window"));
+}
+
+#[test]
+fn the_recorder_overlay_window_reaches_only_what_it_needs() {
+  for cmd in [
+    "recorder_status",
+    "recorder_get",
+    "recorder_set_muted",
+    "recorder_note_add",
+    "recorder_cancel",
+    "recorder_overlay_stop",
+    "recorder_overlay_hide",
+    "recorder_overlay_resize",
+    "recorder_overlay_focus_note",
+    "recorder_overlay_open",
+  ] {
+    assert!(call("recorder-overlay", cmd).is_ok(), "{cmd} on the overlay");
+  }
+  for cmd in ["recorder_start", "recorder_stop", "recorder_transcribe", "recorder_list", "recorder_delete", "recorder_export", "recorder_selftest"] {
+    assert!(call("recorder-overlay", cmd).unwrap_err().contains("not allowed on window"), "{cmd} on the overlay");
+  }
+  for cmd in ["recorder_overlay_stop", "recorder_overlay_hide", "recorder_overlay_resize", "recorder_overlay_focus_note", "recorder_overlay_open"] {
+    for label in ["main", "toast", "popover", "task-1"] {
+      assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on {label}");
+    }
+  }
 }
 
 #[test]
