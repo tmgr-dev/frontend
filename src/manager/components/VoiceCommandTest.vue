@@ -1,12 +1,12 @@
 <template>
-	<div class="vct">
-		<h5>{{ $t('manager.voiceTest.title') }}</h5>
-		<p class="hint">{{ $t('manager.voiceTest.hint') }}</p>
-		<form class="vt-row" @submit.prevent="run">
+	<div class="vct vs-stack">
+		<span class="vs-lbl">{{ $t('manager.voiceTest.title') }}</span>
+		<small class="vs-hint">{{ $t('manager.voiceTest.hint') }}</small>
+		<form class="vs-row2" @submit.prevent="run">
 			<input
 				v-model="phrase"
 				@input="invalidate"
-				class="vct-input"
+				class="vct-input vs-grow"
 				type="text"
 				:placeholder="$t('manager.voiceTest.placeholder')"
 				:aria-label="$t('manager.voiceTest.title')"
@@ -23,16 +23,19 @@
 				{{ $t('manager.voiceTest.polishRun') }}
 			</button>
 		</form>
-		<label class="vt-row">
+		<label class="vs-switch-row">
+			<span class="vs-switch-text">
+				<b>{{ $t('manager.voiceTest.numbersActive') }}</b>
+			</span>
 			<input
 				v-model="numbersActive"
-				class="vct-numbers"
+				class="vct-numbers vs-switch"
 				type="checkbox"
+				role="switch"
 				@change="invalidate"
 			/>
-			<span>{{ $t('manager.voiceTest.numbersActive') }}</span>
 		</label>
-		<p v-if="outcome" class="vct-result" role="status">
+		<p v-if="outcome" class="vct-result vs-res" role="status">
 			<template v-if="outcome.matched">
 				{{ $t('manager.voiceTest.matched') }}
 				<code class="vct-kind">{{ outcome.kind }}</code>
@@ -43,13 +46,13 @@
 				<code v-if="outcome.args" class="vct-text">{{ outcome.args }}</code>
 			</template>
 		</p>
-		<p v-if="outcome && outcome.llmMayResolve" class="hint vct-llm">
+		<p v-if="outcome && outcome.llmMayResolve" class="vs-hint vct-llm">
 			{{ $t('manager.voiceTest.llmMayResolve') }}
 		</p>
-		<p v-if="busy" class="hint vct-llm-busy" role="status">
+		<p v-if="busy" class="vs-hint vct-llm-busy" role="status">
 			{{ $t('manager.voiceTest.llmChecking') }}
 		</p>
-		<div v-if="llmResult" class="vct-llm-result" role="status">
+		<div v-if="llmResult" class="vct-llm-result vs-res" role="status">
 			<p v-if="llmResult.outcome === 'skipped'">
 				{{ $t('manager.voiceTest.polishSkipped') }}
 			</p>
@@ -73,11 +76,11 @@
 					{{ $t('manager.voiceTest.llmRaw') }}
 					<code class="vct-llm-raw">{{ llmResult.raw }}</code>
 				</p>
-				<p class="hint vct-llm-latency">
+				<p class="vs-hint vct-llm-latency">
 					{{ $t('manager.voiceTest.llmLatency', { ms: llmResult.ms }) }}
 				</p>
 			</template>
-			<p v-if="llmResult.noRooms" class="hint vct-llm-norooms">
+			<p v-if="llmResult.noRooms" class="vs-hint vct-llm-norooms">
 				{{ $t('manager.voiceTest.llmNoRooms') }}
 			</p>
 		</div>
@@ -227,15 +230,3 @@
 		},
 	});
 </script>
-
-<style scoped>
-	.vct {
-		margin-top: 12px;
-	}
-	.vct-input {
-		flex: 1;
-	}
-	.vct-result code {
-		margin-left: 6px;
-	}
-</style>

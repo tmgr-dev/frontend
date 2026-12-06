@@ -933,7 +933,61 @@
 				"builtinOnly": "Built-in phrases only"
 			}
 		},
-		"checkAgain": "Check again"
+		"checkAgain": "Check again",
+		"sy": {
+			"talk": {
+				"sendLabel": "Hands-free send",
+				"sendConfirm": "Confirm by voice",
+				"sendAuto": "Auto-send 1.8 s",
+				"sendHintConfirm": "Say “send” to send the dictated message.",
+				"sendHintAuto": "The message is sent after a 1.8 s countdown. You can cancel it.",
+				"delayLabel": "Confirmation delay",
+				"delayHint": "How long voice actions wait before they run.",
+				"delayDefault": "Default (3 s, auto-send 1.8 s)",
+				"delayOff": "Off, run immediately",
+				"pttLabel": "Push-to-talk key",
+				"pttHint": "Hold to dictate from anywhere in the app.",
+				"asleepGroup": "While the voice is asleep",
+				"rescueLabel": "Keep long phrases",
+				"rescueHint": "A phrase you say while asleep is offered back with Wake and insert.",
+				"thudLabel": "Soft sound after 2 s of speech",
+				"thudHint": "So you know you were heard.",
+				"listenGroup": "Reading and listening",
+				"bargeLabel": "Barge-in",
+				"bargeHint": "Speaking interrupts the reading in Talk mode. Not active in Walk Mode, standby or while muted. Works best with headphones.",
+				"walkGroup": "Walk Mode",
+				"walkLabel": "Turn off after silence",
+				"walkHint": "Walk Mode keeps listening in the background, only while it is on. It turns off on silence, sleep, lock or microphone loss. Say “stop walk mode” to end it.",
+				"walkUnit": "minutes (5 to 30)",
+				"walkAria": "Minutes"
+			},
+			"tts": {
+				"autoRead": "Read agent replies aloud",
+				"autoReadHint": "With echo suppression, so it does not hear itself.",
+				"externalGroup": "External voice (optional)",
+				"useLabel": "Use",
+				"useHint": "Replaces the on-device voice with a speech server or a program you run yourself.",
+				"modeOff": "Off",
+				"modeServer": "Server",
+				"modeCommand": "Command",
+				"remoteHint": "Takes effect with Apply.",
+				"timeoutUnit": "seconds (1 to 120)",
+				"blockedRemote": "Allow a server outside this computer first.",
+				"testGroup": "Test",
+				"testNote": "Test uses saved settings.",
+				"testBlocked": "Apply your changes first: the test uses saved settings."
+			},
+			"cmd": {
+				"intro": "Say a phrase to wake, sleep or send. Separate several phrases with commas. Built-in phrases always work.",
+				"wake": "Wake phrases",
+				"sleep": "Sleep phrases",
+				"send": "Send phrases",
+				"focus": "Window focus phrases",
+				"backgroundLabel": "Wake the window from the background",
+				"backgroundHint": "A custom phrase can bring TMGR to the front.",
+				"builtin": "Built-in phrases"
+			}
+		}
 	},
 	"talk": {
 		"llmOk": "✨ LLM {ms} ms",
