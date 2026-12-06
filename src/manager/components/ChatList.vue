@@ -158,6 +158,7 @@
 						type="button"
 						class="ghb"
 						:aria-expanded="g.closedOpen"
+						:aria-disabled="g.closed.some((r) => keyOf(r) === activeKey)"
 						@click="toggleClosed(g)"
 					>
 						<span :class="['chev', { cl: !g.closedOpen }]" aria-hidden="true"
