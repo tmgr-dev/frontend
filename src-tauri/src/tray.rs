@@ -334,6 +334,8 @@ pub(crate) fn refresh_recorder_items<R: Runtime>(app: &AppHandle<R>) {
 }
 
 fn rebuild_menu<R: Runtime>(app: &AppHandle<R>, tray: &tauri::tray::TrayIcon<R>) {
+  #[cfg(not(any(target_os = "macos", windows)))]
+  let _ = tray;
   if POPOVER_TRAY {
     #[cfg(any(target_os = "macos", windows))]
     match compact_menu(app) {
