@@ -87,37 +87,65 @@
 					}}
 					{{ $t('manager.search.inChats', { count: chats }, chats) }}
 				</div>
-				<button
-					v-for="hit in hits"
-					:key="hit.id"
-					type="button"
-					class="sr"
-					@click="$emit('select', hit)"
-				>
-					<Avatar
-						size="xs"
-						:agent="hit.author.agent"
-						:manager="
-							hit.author.kind === 'manager' || hit.room.kind === 'manager'
-						"
-					/>
-					<span class="srb">
-						<span class="srh"
-							><b>{{ titleOf(hit) }}</b
-							><i>{{ formatClock(hit.ts_ms) }}</i></span
+				<section v-for="section in sections" :key="section.key" class="sday">
+					<div class="sdl">{{ $t(`manager.search.${section.kind}`) }}</div>
+					<div v-for="group in section.groups" :key="group.roomKey" class="sg">
+						<div class="sgh">
+							<Avatar
+								size="xs"
+								:agent="roomAgents[group.roomKey]"
+								:manager="group.room.kind === 'manager'"
+							/>
+							<b>{{ titleOf(group.hits[0]) }}</b>
+							<span class="sgc">{{
+								$t(
+									'manager.search.matches',
+									{ count: group.hits.length },
+									group.hits.length,
+								)
+							}}</span>
+							<i>{{ when(group.newestTs) }}</i>
+						</div>
+						<button
+							v-for="hit in visibleHits(group)"
+							:key="hit.id"
+							type="button"
+							class="sr"
+							@click="$emit('select', hit)"
 						>
-						<span class="srt">
-							<span v-if="hit.attachments?.length" class="srat"
-								><Icon name="file"
-							/></span>
-							<em>{{ who(hit) }}:</em>{{ ' ' }}
-							<template v-for="(part, i) in parts(hit)" :key="i"
-								><mark v-if="part.hit">{{ part.text }}</mark
-								><template v-else>{{ part.text }}</template></template
-							>
-						</span>
-					</span>
-				</button>
+							<span class="srb">
+								<span class="srh"
+									><b>{{ who(hit) }}</b
+									><i>{{ formatClock(hit.ts_ms) }}</i></span
+								>
+								<span class="srt">
+									<span v-if="hit.attachments?.length" class="srat"
+										><Icon name="file"
+									/></span>
+									<template v-for="(part, i) in parts(hit)" :key="i"
+										><mark v-if="part.hit">{{ part.text }}</mark
+										><template v-else>{{ part.text }}</template></template
+									>
+								</span>
+							</span>
+						</button>
+						<button
+							v-if="group.hits.length > 2"
+							type="button"
+							class="sshow"
+							:aria-expanded="!!expanded[group.roomKey]"
+							@click="toggle(group.roomKey)"
+						>
+							{{
+								expanded[group.roomKey]
+									? $t('manager.search.showLess')
+									: $t('manager.search.showMore', {
+											count: group.hits.length - 2,
+										})
+							}}
+						</button>
+					</div>
+				</section>
 			</template>
 		</div>
 		<div class="sprivacy">
@@ -130,14 +158,19 @@
 	import { defineComponent, type PropType } from 'vue';
 	import { distinctChats } from '../newSession';
 	import { roomKey, type ChatMessage } from '../types';
+	import { groupHits, type HitGroup } from '../searchGroups';
+	import { sessionTitle } from '../sessionTitle';
 	import Avatar from './Avatar.vue';
 	import Icon from './Icon.vue';
 	import {
 		authorLabel,
 		formatClock,
+		formatDay,
 		highlightParts,
 		snippetAround,
 	} from './viewHelpers';
+
+	const PREVIEW_HITS = 2;
 
 	export default defineComponent({
 		name: 'ManagerSearchPanel',
@@ -168,20 +201,42 @@
 				'scopeSessions',
 				'scopeAttachment',
 			],
+			expanded: {} as Record<string, boolean>,
 		}),
 		computed: {
 			chats(): number {
 				return distinctChats(this.hits);
 			},
+			sections(): ReturnType<typeof groupHits> {
+				return groupHits(this.hits, Date.now());
+			},
 		},
 		methods: {
 			formatClock,
 			titleOf(hit: ChatMessage): string {
-				return (
-					this.roomTitles[roomKey(hit.room)] ??
-					hit.room.session ??
-					hit.room.machine
-				);
+				const key = roomKey(hit.room);
+				if (this.roomTitles[key]) return this.roomTitles[key];
+				if (hit.room.kind === 'manager')
+					return this.$t('manager.messages.manager');
+				return sessionTitle(
+					undefined,
+					{ agent: this.roomAgents[key] },
+					(k, params) => this.$t(k, params ?? {}),
+				).text;
+			},
+			when(tsMs: number): string {
+				return `${formatDay(tsMs, Date.now(), {
+					today: this.$t('manager.search.today'),
+					yesterday: this.$t('manager.search.yesterday'),
+				})} ${formatClock(tsMs)}`;
+			},
+			visibleHits(group: HitGroup): ChatMessage[] {
+				return this.expanded[group.roomKey]
+					? group.hits
+					: group.hits.slice(0, PREVIEW_HITS);
+			},
+			toggle(key: string): void {
+				this.expanded = { ...this.expanded, [key]: !this.expanded[key] };
 			},
 			who(hit: ChatMessage): string {
 				return authorLabel(

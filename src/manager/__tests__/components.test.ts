@@ -1158,6 +1158,37 @@ describe('manager components', () => {
 		expect(html).toContain('aria-label="Search filters"');
 	});
 
+	it('SearchPanel groups hits per session with a count and folds extra hits', async () => {
+		const hits = [1, 2, 3].map((i) =>
+			msg({
+				id: `h${i}`,
+				room: sessRoom,
+				author: { kind: 'session', id: 's1', agent: 'claude' },
+				body_md: `needle ${i}`,
+			}),
+		);
+		const html = await render('SearchPanel', {
+			query: 'needle',
+			hits,
+			roomTitles: { [roomKey(sessRoom)]: 'claude · TM-1021' },
+			roomAgents: { [roomKey(sessRoom)]: 'claude' },
+		});
+		expect(html).toContain('3 matches');
+		expect(html.match(/class="sr"/g)).toHaveLength(2);
+		expect(html).toContain('Show 1 more');
+		expect(html).toContain('CC');
+		expect(html).not.toContain('>?<');
+	});
+
+	it('SearchPanel names unknown rooms without showing the raw session id', async () => {
+		const html = await render('SearchPanel', {
+			query: 'tests',
+			hits: [msg({ id: 'x', room: sessRoom, body_md: 'All tests pass' })],
+		});
+		expect(html).toContain('Closed session');
+		expect(html).not.toContain('>s1<');
+	});
+
 	it('SearchPanel shows empty states', async () => {
 		expect(await render('SearchPanel', { query: '' })).toContain(
 			'Search all your chats',
