@@ -75,11 +75,17 @@ const i18n = createI18n({
 	messages: { en: { manager } },
 });
 
-const mountDom = () => {
+const mountDom = async () => {
+	await sttSettings.load();
+	await sttModels.refresh();
+	await localLlm.refresh();
 	const el = document.createElement('div');
 	document.body.appendChild(el);
-	const app = createApp({ render: () => h(load('VoiceTab')) }).use(i18n);
+	const app = createApp({
+		render: () => h('div', [h(load('VoiceLlmSection'))]),
+	}).use(i18n);
 	app.mount(el);
+	await flush();
 	return {
 		el,
 		unmount: () => {
@@ -174,9 +180,13 @@ const saved = () =>
 		.pop();
 
 const suggestBox = (el: HTMLElement) =>
-	q<HTMLInputElement>(el, '.vt-llm-suggest');
+	q<HTMLInputElement>(el, '.vt-llm-suggest input');
 
-describe('VoiceTab command suggestions toggle', () => {
+const setCount = () =>
+	invoke.mock.calls.filter(([cmd]) => cmd === 'manager_stt_settings_set')
+		.length;
+
+describe('VoiceLlmSection command suggestions toggle', () => {
 	const confirmMock = jest.fn();
 
 	beforeEach(() => {
@@ -197,36 +207,35 @@ describe('VoiceTab command suggestions toggle', () => {
 
 	it('is off by default and enabled for a configured local endpoint', async () => {
 		backend();
-		const m = mountDom();
-		await flush();
+		const m = await mountDom();
 		expect(suggestBox(m.el)!.checked).toBe(false);
 		expect(suggestBox(m.el)!.disabled).toBe(false);
 		expect(m.el.textContent).toContain('Not used for remote machines');
 		m.unmount();
 	});
 
-	it('is absent when the LLM is off and disabled when it has no endpoint', async () => {
+	it('is absent when the LLM is off and disabled with a reason when it has no endpoint', async () => {
 		backend({ enabled: false });
-		const off = mountDom();
-		await flush();
+		const off = await mountDom();
 		expect(suggestBox(off.el)).toBeNull();
 		off.unmount();
 
 		backend({ baseUrl: '' });
-		const unconfigured = mountDom();
-		await flush();
+		const unconfigured = await mountDom();
 		expect(suggestBox(unconfigured.el)!.disabled).toBe(true);
+		expect(unconfigured.el.textContent).toContain(
+			'Needs a model or an endpoint',
+		);
 		unconfigured.unmount();
 	});
 
-	it('saves the origin of a local endpoint when turned on', async () => {
+	it('saves the origin of a local endpoint with one call when turned on', async () => {
 		backend();
-		const m = mountDom();
-		await flush();
+		const m = await mountDom();
 		await click(suggestBox(m.el));
 		expect(suggestBox(m.el)!.checked).toBe(true);
 		expect(confirmMock).not.toHaveBeenCalled();
-		await click(q(m.el, '.vt-stt-save'));
+		expect(setCount()).toBe(1);
 		expect(saved()).toEqual(
 			expect.objectContaining({
 				suggestCommands: true,
@@ -236,30 +245,29 @@ describe('VoiceTab command suggestions toggle', () => {
 		m.unmount();
 	});
 
-	it('asks before enabling for a remote host and stays off when declined', async () => {
+	it('asks inline before enabling for a remote host and stays off when cancelled', async () => {
 		backend({ baseUrl: 'https://llm.example.com/v1' });
-		confirmMock.mockReturnValue(false);
-		const m = mountDom();
-		await flush();
+		const m = await mountDom();
 		await click(suggestBox(m.el));
-		expect(confirmMock).toHaveBeenCalledWith(
-			expect.stringContaining('llm.example.com'),
+		expect(confirmMock).not.toHaveBeenCalled();
+		expect(q(m.el, '.vt-llm-suggest-confirm')!.textContent).toContain(
+			'llm.example.com',
 		);
 		expect(suggestBox(m.el)!.checked).toBe(false);
-		await click(q(m.el, '.vt-stt-save'));
-		expect(saved()!.suggestCommands).toBe(false);
-		expect(saved()!.suggestCommandsOrigin).toBe('');
+		expect(setCount()).toBe(0);
+		await click(q(m.el, '.vt-llm-suggest-no'));
+		expect(q(m.el, '.vt-llm-suggest-confirm')).toBeNull();
+		expect(setCount()).toBe(0);
 		m.unmount();
 	});
 
-	it('enables a remote host after confirmation and saves its origin', async () => {
+	it('enables a remote host after the inline confirmation and saves its origin', async () => {
 		backend({ baseUrl: 'https://llm.example.com/v1' });
-		confirmMock.mockReturnValue(true);
-		const m = mountDom();
-		await flush();
+		const m = await mountDom();
 		await click(suggestBox(m.el));
+		await click(q(m.el, '.vt-llm-suggest-ok'));
+		expect(confirmMock).not.toHaveBeenCalled();
 		expect(suggestBox(m.el)!.checked).toBe(true);
-		await click(q(m.el, '.vt-stt-save'));
 		expect(saved()).toEqual(
 			expect.objectContaining({
 				suggestCommands: true,
@@ -278,11 +286,11 @@ describe('VoiceTab command suggestions toggle', () => {
 		'saves the origin of %s exactly as the backend canonicalises it',
 		async (baseUrl, origin) => {
 			backend({ baseUrl });
-			confirmMock.mockReturnValue(true);
-			const m = mountDom();
-			await flush();
+			const m = await mountDom();
 			await click(suggestBox(m.el));
-			await click(q(m.el, '.vt-stt-save'));
+			if (q(m.el, '.vt-llm-suggest-ok')) {
+				await click(q(m.el, '.vt-llm-suggest-ok'));
+			}
 			expect(saved()!.suggestCommandsOrigin).toBe(origin);
 			m.unmount();
 		},
@@ -293,11 +301,9 @@ describe('VoiceTab command suggestions toggle', () => {
 			suggestCommands: true,
 			suggestCommandsOrigin: 'http://127.0.0.1:11434',
 		});
-		const m = mountDom();
-		await flush();
+		const m = await mountDom();
 		expect(suggestBox(m.el)!.checked).toBe(true);
 		await click(suggestBox(m.el));
-		await click(q(m.el, '.vt-stt-save'));
 		expect(saved()).toEqual(
 			expect.objectContaining({
 				suggestCommands: false,
@@ -307,37 +313,36 @@ describe('VoiceTab command suggestions toggle', () => {
 		m.unmount();
 	});
 
-	it('turns itself off when the base URL changes to another origin', async () => {
+	it('turns itself off and says why when an applied endpoint change moves the origin', async () => {
 		backend({
 			suggestCommands: true,
 			suggestCommandsOrigin: 'http://127.0.0.1:11434',
 		});
-		const m = mountDom();
-		await flush();
+		const m = await mountDom();
+		expect(q(m.el, '.vt-llm-suggest-off')).toBeNull();
 		await type(
 			q<HTMLInputElement>(m.el, '.vt-llm-url')!,
-			'http://other.example.com:11434/v1',
+			'http://localhost:11434/v1',
 		);
-		await flush();
-		expect(suggestBox(m.el)!.checked).toBe(false);
-		await click(q(m.el, '.vt-stt-save'));
+		expect(suggestBox(m.el)!.checked).toBe(true);
+		await click(q<HTMLInputElement>(m.el, '.vt-llm-custom .vs-apply-btn'));
 		expect(saved()).toEqual(
 			expect.objectContaining({
 				suggestCommands: false,
 				suggestCommandsOrigin: '',
 			}),
 		);
+		expect(suggestBox(m.el)!.checked).toBe(false);
+		expect(q(m.el, '.vt-llm-suggest-off')).not.toBeNull();
 		m.unmount();
 	});
 
-	it('keeps the toggle on when the saved settings load into the draft', async () => {
+	it('keeps the toggle on when the saved settings load', async () => {
 		backend({
 			suggestCommands: true,
 			suggestCommandsOrigin: 'http://127.0.0.1:11434',
 		});
-		const m = mountDom();
-		await flush();
-		await flush();
+		const m = await mountDom();
 		expect(suggestBox(m.el)!.checked).toBe(true);
 		m.unmount();
 	});

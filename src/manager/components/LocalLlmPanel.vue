@@ -1,150 +1,49 @@
 <template>
-	<div class="vt-llm-panel">
-		<p v-if="!store.status.supported" class="hint vt-llm-unsupported">
+	<div class="vt-llm-panel vs-fld">
+		<p v-if="!store.status.supported" class="vs-warn vt-llm-unsupported">
 			{{ $t('manager.voice.llmUnsupported') }}
 		</p>
 		<template v-else>
-			<div
-				class="vt-llm-modes"
-				role="radiogroup"
-				:aria-label="$t('manager.voice.llmModeLabel')"
-			>
-				<label class="vt-llm-mode">
-					<input
-						type="radio"
-						name="vt-llm-mode"
-						class="vt-llm-mode-builtin"
-						value="builtin"
-						:checked="mode === 'builtin'"
-						@change="setMode('builtin')"
-					/>
-					<span>{{ $t('manager.voice.llmModeBuiltin') }}</span>
-				</label>
-				<label class="vt-llm-mode">
-					<input
-						type="radio"
-						name="vt-llm-mode"
-						class="vt-llm-mode-custom"
-						value="custom"
-						:checked="mode === 'custom'"
-						@change="setMode('custom')"
-					/>
-					<span>{{ $t('manager.voice.llmModeCustom') }}</span>
-				</label>
+			<div class="vs-fld vt-llm-modes">
+				<span class="vs-lbl">{{ $t('manager.voice.sx.source') }}</span>
+				<VoiceSegmented
+					:model-value="mode"
+					:options="modeOptions"
+					:label="$t('manager.voice.llmModeLabel')"
+					@update:model-value="setMode"
+				/>
+				<small>{{
+					$t(
+						mode === 'builtin'
+							? 'manager.voice.sx.sourceBuiltinHint'
+							: 'manager.voice.sx.sourceCustomHint',
+					)
+				}}</small>
 			</div>
 			<template v-if="mode === 'builtin'">
-				<p class="hint vt-llm-note">{{ $t('manager.voice.llmBuiltinNote') }}</p>
 				<div
-					v-for="m in store.items"
-					:key="m.id"
-					class="vt-llm-item"
-					:data-model="m.id"
+					:class="['vs-srv', `vs-srv-${store.status.state}`]"
+					class="vt-llm-server"
 				>
-					<label class="vt-llm-pick">
-						<input
-							type="radio"
-							name="vt-llm-model"
-							class="vt-llm-radio"
-							:checked="llm.builtinModel === m.id"
-							:disabled="!m.installed || store.downloading || store.busy"
-							:aria-label="$t('manager.voice.llmUseModel', { model: m.label })"
-							@change="select(m.id)"
-						/>
-						<span class="vt-llm-name">{{ m.label }}</span>
-					</label>
-					<span :class="['vt-llm-badge', `vt-llm-badge-${m.badge}`]">
-						{{ $t(`manager.voice.llmBadge.${m.badge}`) }}
-					</span>
-					<span v-if="m.id === recommended" class="vt-llm-badge vt-llm-rec">
-						{{ $t('manager.voice.llmRecommended') }}
-					</span>
-					<span class="vt-llm-size">{{
-						$t('manager.voice.llmSizeGb', { size: sizeGb(m.sizeBytes) })
-					}}</span>
-					<span class="vt-llm-actions">
-						<template v-if="isInstalling(m)">
-							<progress
-								class="vt-llm-bar"
-								max="1"
-								:value="store.progress[m.id] ?? 0"
-							></progress>
-							<span class="vt-llm-percent">{{
-								$t('manager.voice.llmDownloading', {
-									percent: percent(store.progress[m.id]),
+					<div class="vs-srv-tx vt-llm-status" aria-live="polite">
+						<template v-if="serverDownloading">
+							<b>{{ $t('manager.voice.sx.srvDownloading') }}</b>
+							<small class="vt-llm-server-download">{{
+								$t('manager.voice.llmServerDownloading', {
+									percent: percent(store.progress[serverTarget]),
 								})
-							}}</span>
-							<button
-								type="button"
-								class="btn sm vt-llm-cancel"
-								@click="store.cancel()"
-							>
-								{{ $t('manager.voice.llmCancel') }}
-							</button>
-						</template>
-						<template v-else-if="m.installed">
-							<button
-								type="button"
-								class="btn sm vt-llm-delete"
-								:disabled="store.downloading || store.busy"
-								@click="store.remove(m.id)"
-							>
-								{{ $t('manager.voice.llmDelete') }}
-							</button>
+							}}</small>
+							<progress
+								class="vs-prog"
+								max="1"
+								:value="store.progress[serverTarget] ?? 0"
+							></progress>
 						</template>
 						<template v-else>
-							<button
-								type="button"
-								class="btn sm vt-llm-download"
-								:disabled="store.downloading"
-								@click="onDownload(m.id)"
-							>
-								{{ $t('manager.voice.llmDownload') }}
-							</button>
+							<b>{{ $t(`manager.voice.sx.srv.${store.status.state}`) }}</b>
+							<small>{{ statusDetail }}</small>
 						</template>
-					</span>
-					<p v-if="m.id === recommended" class="hint vt-llm-why">
-						{{ $t('manager.voice.llmRecommendedWhy') }}
-					</p>
-				</div>
-				<div class="vt-llm-own">
-					<h6>{{ $t('manager.voice.llmOwnTitle') }}</h6>
-					<div class="vt-row">
-						<input
-							v-model="filePath"
-							class="vt-llm-file"
-							type="text"
-							:placeholder="$t('manager.voice.llmFilePlaceholder')"
-						/>
-						<button
-							type="button"
-							class="btn sm vt-llm-use-file"
-							:disabled="!filePath.trim() || store.downloading || store.busy"
-							@click="onUseFile"
-						>
-							{{ $t('manager.voice.llmUseFile') }}
-						</button>
 					</div>
-					<div class="vt-row">
-						<input
-							v-model="hfUrl"
-							class="vt-llm-hf"
-							type="url"
-							:placeholder="$t('manager.voice.llmHfPlaceholder')"
-						/>
-						<button
-							type="button"
-							class="btn sm vt-llm-download-url"
-							:disabled="!hfUrl.trim() || store.downloading"
-							@click="onDownloadUrl"
-						>
-							{{ $t('manager.voice.llmDownloadUrl') }}
-						</button>
-					</div>
-				</div>
-				<div class="vt-row vt-llm-server">
-					<span class="vt-llm-status" aria-live="polite">
-						<b>{{ $t('manager.voice.llmServer') }}:</b> {{ statusText }}
-					</span>
 					<button
 						v-if="running"
 						type="button"
@@ -154,25 +53,182 @@
 						{{ $t('manager.voice.llmStop') }}
 					</button>
 					<button
-						v-else
+						v-else-if="!serverDownloading"
 						type="button"
 						class="btn sm vt-llm-start"
 						:disabled="!canStart"
 						@click="onStart"
 					>
-						{{ $t('manager.voice.llmStart') }}
+						{{
+							$t(
+								store.status.state === 'error'
+									? 'manager.voice.sx.retry'
+									: 'manager.voice.llmStart',
+							)
+						}}
 					</button>
 				</div>
-				<p v-if="serverDownloading" class="hint vt-llm-server-download">
-					{{
-						$t('manager.voice.llmServerDownloading', {
-							percent: percent(store.progress[serverTarget]),
-						})
-					}}
-				</p>
-				<p v-if="store.error" class="mgr-error vt-llm-error" role="alert">
+				<p v-if="store.error" class="vs-error vt-llm-error" role="alert">
 					{{ store.error }}
 				</p>
+				<p v-if="saveError" class="vs-error vt-llm-save-error" role="alert">
+					{{ saveError }}
+				</p>
+				<div class="vs-fld">
+					<span class="vs-lbl">{{ $t('manager.voice.model') }}</span>
+					<div
+						:key="rev"
+						class="vs-mlist"
+						role="radiogroup"
+						:aria-label="$t('manager.voice.sx.llmModels')"
+					>
+						<div
+							v-for="m in store.items"
+							:key="m.id"
+							:class="[
+								'vs-mrow',
+								'vt-llm-item',
+								{ sel: llm.builtinModel === m.id, dis: !m.installed },
+							]"
+							:data-model="m.id"
+						>
+							<input
+								type="radio"
+								name="vt-llm-model"
+								class="vs-rd vt-llm-radio"
+								:checked="llm.builtinModel === m.id"
+								:disabled="!m.installed || store.downloading || store.busy"
+								:aria-label="
+									$t('manager.voice.llmUseModel', { model: m.label })
+								"
+								@change="select(m.id)"
+							/>
+							<div class="nm">
+								<b class="vt-llm-name">{{ m.label }}</b>
+								<span class="vs-chips">
+									<span
+										:class="[
+											'vs-tag',
+											'vt-llm-badge',
+											`vt-llm-badge-${m.badge}`,
+										]"
+									>
+										{{ $t(`manager.voice.llmBadge.${m.badge}`) }}
+									</span>
+									<span
+										v-if="m.id === recommended"
+										class="vs-tag vt-llm-badge vt-llm-rec"
+									>
+										{{ $t('manager.voice.llmRecommended') }}
+									</span>
+									<span class="vs-tag vt-llm-size">{{
+										$t('manager.voice.llmSizeGb', { size: sizeGb(m.sizeBytes) })
+									}}</span>
+								</span>
+								<small v-if="m.id === recommended" class="vt-llm-why">
+									{{ $t('manager.voice.llmRecommendedWhy') }}
+								</small>
+								<small
+									v-if="!m.installed && store.downloading && !isInstalling(m)"
+									class="vt-llm-wait"
+									>{{ $t('manager.voice.sx.waitDownload') }}</small
+								>
+							</div>
+							<div class="ac vt-llm-actions">
+								<template v-if="isInstalling(m)">
+									<button
+										type="button"
+										class="btn sm vt-llm-cancel"
+										@click="store.cancel()"
+									>
+										{{ $t('manager.voice.llmCancel') }}
+									</button>
+								</template>
+								<template v-else-if="m.installed">
+									<button
+										type="button"
+										class="btn sm vt-llm-delete"
+										:disabled="store.downloading || store.busy"
+										@click="store.remove(m.id)"
+									>
+										{{ $t('manager.voice.llmDelete') }}
+									</button>
+								</template>
+								<template v-else>
+									<button
+										type="button"
+										class="btn sm vt-llm-download"
+										:disabled="store.downloading"
+										@click="onDownload(m.id)"
+									>
+										{{
+											$t('manager.voice.sx.downloadGb', {
+												size: sizeGb(m.sizeBytes),
+											})
+										}}
+									</button>
+								</template>
+							</div>
+							<div v-if="isInstalling(m)" class="full">
+								<progress
+									class="vs-prog vt-llm-bar"
+									max="1"
+									:value="store.progress[m.id] ?? 0"
+								></progress>
+								<small class="vt-llm-percent">{{
+									$t('manager.voice.llmDownloading', {
+										percent: percent(store.progress[m.id]),
+									})
+								}}</small>
+							</div>
+						</div>
+					</div>
+					<small>{{ $t('manager.voice.llmBuiltinNote') }}</small>
+				</div>
+				<details class="vs-more vt-llm-own">
+					<summary>{{ $t('manager.voice.sx.ownModel') }}</summary>
+					<div class="vs-fld">
+						<span class="vs-lbl">{{ $t('manager.voice.sx.ownFile') }}</span>
+						<div class="vs-krow">
+							<input
+								v-model="filePath"
+								class="vt-llm-file"
+								type="text"
+								spellcheck="false"
+								:placeholder="$t('manager.voice.llmFilePlaceholder')"
+							/>
+							<button
+								type="button"
+								class="btn sm vt-llm-use-file"
+								:disabled="!filePath.trim() || store.downloading || store.busy"
+								@click="onUseFile"
+							>
+								{{ $t('manager.voice.llmUseFile') }}
+							</button>
+						</div>
+					</div>
+					<div class="vs-fld">
+						<span class="vs-lbl">{{ $t('manager.voice.sx.ownUrl') }}</span>
+						<div class="vs-krow">
+							<input
+								v-model="hfUrl"
+								class="vt-llm-hf"
+								type="url"
+								spellcheck="false"
+								:placeholder="$t('manager.voice.llmHfPlaceholder')"
+							/>
+							<button
+								type="button"
+								class="btn sm vt-llm-download-url"
+								:disabled="!hfUrl.trim() || store.downloading"
+								@click="onDownloadUrl"
+							>
+								{{ $t('manager.voice.llmDownloadUrl') }}
+							</button>
+						</div>
+						<small>{{ $t('manager.voice.sx.ownUrlHint') }}</small>
+					</div>
+				</details>
 			</template>
 		</template>
 	</div>
@@ -184,24 +240,21 @@
 		DEFAULT_BUILTIN_MODEL,
 		SERVER_TARGET,
 		localLlm,
-		statusLabel,
 		type LlmCatalogItem,
 	} from '../stt/localLlm';
-	import type { VoiceLlmSettings } from '../stt/voiceLlm';
+	import { sttSettings } from '../stt/talkMode';
+	import VoiceSegmented from './VoiceSegmented.vue';
 
 	const FILE_PREFIX = 'file:';
+	const DEFAULT_URL = 'http://127.0.0.1:11434/v1';
 
 	export default defineComponent({
 		name: 'ManagerLocalLlmPanel',
+		components: { VoiceSegmented },
 		props: {
-			llm: { type: Object as PropType<VoiceLlmSettings>, required: true },
 			mode: { type: String as PropType<'builtin' | 'custom'>, required: true },
-			saveSettings: {
-				type: Function as PropType<() => Promise<unknown>>,
-				default: null,
-			},
 		},
-		emits: ['update:mode', 'save'],
+		emits: ['update:mode'],
 		data() {
 			return {
 				store: localLlm,
@@ -209,19 +262,41 @@
 				hfUrl: '',
 				recommended: DEFAULT_BUILTIN_MODEL,
 				serverTarget: SERVER_TARGET,
+				saveError: '',
+				rev: 0,
 			};
 		},
 		computed: {
+			llm() {
+				return sttSettings.settings.llm;
+			},
+			modeOptions(): Array<{ value: string; label: string }> {
+				return [
+					{
+						value: 'builtin',
+						label: this.$t('manager.voice.sx.modeBuiltin') as string,
+					},
+					{
+						value: 'custom',
+						label: this.$t('manager.voice.sx.modeCustom') as string,
+					},
+				];
+			},
 			running(): boolean {
 				const s = this.store.status.state;
 				return s === 'running' || s === 'starting';
 			},
-			statusText(): string {
-				return statusLabel(
-					this.store.status,
-					(key, params) =>
-						this.$t(`manager.voice.llmStatus.${key}`, params ?? {}) as string,
-				);
+			statusDetail(): string {
+				const st = this.store.status;
+				if (st.state === 'running') {
+					const name = st.activeModelLabel ?? st.activeModelId ?? '';
+					return st.port ? `${name} · ${st.port}` : name;
+				}
+				if (st.state === 'error') return st.lastError ?? '';
+				if (st.state === 'starting') return '';
+				return this.llm.builtinModel
+					? (this.$t('manager.voice.sx.srvReady') as string)
+					: (this.$t('manager.voice.sx.srvPick') as string);
 			},
 			serverDownloading(): boolean {
 				return this.store.busy && SERVER_TARGET in this.store.progress;
@@ -253,38 +328,29 @@
 					? { customPath: id.slice(FILE_PREFIX.length) }
 					: { modelId: id };
 			},
-			async activate(id: string) {
-				this.llm.builtinModel = id;
-				if (!this.llm.baseUrl.trim()) {
-					this.llm.baseUrl = 'http://127.0.0.1:11434/v1';
+			async activate(id: string): Promise<boolean> {
+				this.saveError = '';
+				const ok = await sttSettings.patch({
+					llm: {
+						enabled: true,
+						builtinModel: id,
+						baseUrl: this.llm.baseUrl.trim() || DEFAULT_URL,
+					},
+				});
+				if (!ok) {
+					this.saveError = sttSettings.saveError ?? '';
+					this.rev++;
+					return false;
 				}
-				if (!(await this.persist())) return;
 				await this.store.start(this.startArgs(id));
-			},
-			async persist(): Promise<boolean> {
-				if (!this.saveSettings) {
-					this.$emit('save');
-					return true;
-				}
-				return (await this.saveSettings()) !== false;
+				return true;
 			},
 			async select(id: string) {
 				await this.activate(id);
 			},
-			setMode(next: 'builtin' | 'custom') {
+			setMode(next: string) {
 				if (next === this.mode) return;
 				this.$emit('update:mode', next);
-				if (next === 'custom') {
-					this.llm.builtinModel = '';
-					if (this.running) void this.store.stop();
-					void this.persist();
-					return;
-				}
-				if (this.llm.builtinModel) return;
-				const installed = this.store.items.filter((m) => m.installed);
-				const pick =
-					installed.find((m) => m.id === DEFAULT_BUILTIN_MODEL) ?? installed[0];
-				if (pick) this.llm.builtinModel = pick.id;
 			},
 			async onDownload(id: string) {
 				const ok = await this.store.download({ modelId: id });

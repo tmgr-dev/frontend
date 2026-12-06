@@ -75,10 +75,16 @@ const i18n = createI18n({
 	messages: { en: { manager } },
 });
 
-const mountDom = () => {
+const mountDom = async () => {
+	await sttSettings.load();
+	await sttModels.refresh();
+	await localLlm.refresh();
 	const el = document.createElement('div');
 	document.body.appendChild(el);
-	const app = createApp({ render: () => h(load('VoiceTab')) }).use(i18n);
+	const app = createApp({
+		render: () =>
+			h('div', [h(load('VoiceSttSection')), h(load('VoiceLlmSection'))]),
+	}).use(i18n);
 	app.mount(el);
 	return {
 		el,
@@ -157,6 +163,15 @@ const baseStt = (builtinModel = '') => ({
 
 const q = <T extends Element>(el: HTMLElement, sel: string) =>
 	el.querySelector<T>(sel);
+const segBtn = (el: HTMLElement, text: string) =>
+	Array.from(
+		el.querySelectorAll<HTMLButtonElement>('.vt-llm-modes .vs-seg-btn'),
+	).find((b) => b.textContent?.trim() === text) ?? null;
+const type = async (input: HTMLInputElement, value: string) => {
+	input.value = value;
+	input.dispatchEvent(new Event('input'));
+	await nextTick();
+};
 const click = async (el: Element | null) => {
 	(el as HTMLElement).click();
 	await flush();
@@ -199,6 +214,10 @@ describe('VoiceTab built-in LLM panel', () => {
 				});
 				return status;
 			}
+			if (cmd === 'manager_llm_stop') {
+				status = llmStatus();
+				return status;
+			}
 			return undefined;
 		});
 	};
@@ -219,35 +238,38 @@ describe('VoiceTab built-in LLM panel', () => {
 		localLlm.progress = {};
 	});
 
-	it('defaults to Custom URL fields and switches to the built-in list', async () => {
+	it('defaults to the built-in list and switches to Custom URL fields', async () => {
 		backend();
-		const m = mountDom();
+		const m = await mountDom();
 		await flush();
-		expect(q(m.el, '.vt-llm-url')).not.toBeNull();
-		expect(q(m.el, '.vt-llm-model')).not.toBeNull();
-		expect(q(m.el, '.vt-llm-key')).not.toBeNull();
-		expect(q(m.el, '.vt-llm-item')).toBeNull();
-
-		await click(q(m.el, '.vt-llm-mode-builtin'));
 		expect(q(m.el, '.vt-llm-url')).toBeNull();
-		expect(q(m.el, '.vt-llm-resolve')).not.toBeNull();
 		const rows = m.el.querySelectorAll('.vt-llm-item');
 		expect(rows).toHaveLength(3);
 		expect(rows[1].textContent).toContain('Qwen 3.5 4B');
 		expect(rows[1].textContent).toContain('Recommended');
 		expect(rows[1].textContent).toContain('2.5 GB');
 		expect(rows[2].textContent).toContain('5.8 GB');
+		expect(q(m.el, '.vt-llm-resolve')).not.toBeNull();
 
-		await click(q(m.el, '.vt-llm-mode-custom'));
+		await click(segBtn(m.el, 'Custom URL'));
 		expect(q(m.el, '.vt-llm-url')).not.toBeNull();
+		expect(q(m.el, '.vt-llm-model')).not.toBeNull();
+		expect(q(m.el, '.vt-llm-key')).not.toBeNull();
+		expect(q(m.el, '.vt-llm-item')).toBeNull();
+		expect(invoke).not.toHaveBeenCalledWith(
+			'manager_stt_settings_set',
+			expect.anything(),
+		);
+
+		await click(segBtn(m.el, 'Built-in'));
+		expect(q(m.el, '.vt-llm-url')).toBeNull();
 		m.unmount();
 	});
 
 	it('download click calls invoke, then selects, starts and saves', async () => {
 		backend();
-		const m = mountDom();
+		const m = await mountDom();
 		await flush();
-		await click(q(m.el, '.vt-llm-mode-builtin'));
 		await click(q(m.el, '[data-model="qwen-3.5-4b"] .vt-llm-download'));
 		await flush();
 		expect(invoke).toHaveBeenCalledWith('manager_llm_download', {
@@ -261,9 +283,8 @@ describe('VoiceTab built-in LLM panel', () => {
 				llm: expect.objectContaining({ builtinModel: 'qwen-3.5-4b' }),
 			}),
 		});
-		expect(q(m.el, '.vt-llm-status')!.textContent).toContain(
-			'Running · Qwen 3.5 4B',
-		);
+		expect(q(m.el, '.vt-llm-status')!.textContent).toContain('Server running');
+		expect(q(m.el, '.vt-llm-status')!.textContent).toContain('Qwen 3.5 4B');
 		expect(q(m.el, '.vt-llm-stop')).not.toBeNull();
 		m.unmount();
 	});
@@ -271,7 +292,7 @@ describe('VoiceTab built-in LLM panel', () => {
 	it('opens in built-in mode when builtinModel is set and shows delete', async () => {
 		cat = catalog('qwen-3.5-4b');
 		backend('qwen-3.5-4b');
-		const m = mountDom();
+		const m = await mountDom();
 		await flush();
 		await flush();
 		expect(q(m.el, '.vt-llm-url')).toBeNull();
@@ -285,29 +306,56 @@ describe('VoiceTab built-in LLM panel', () => {
 		m.unmount();
 	});
 
-	it('switching back to Custom URL clears builtinModel and saves', async () => {
+	it('Custom URL is a draft until Apply, which clears builtinModel and stops the server', async () => {
 		cat = catalog('qwen-3.5-4b');
+		status = llmStatus({ state: 'running', activeModelLabel: 'Qwen 3.5 4B' });
 		backend('qwen-3.5-4b');
-		const m = mountDom();
+		const m = await mountDom();
 		await flush();
-		await flush();
-		await click(q(m.el, '.vt-llm-mode-custom'));
+		await click(segBtn(m.el, 'Custom URL'));
+		expect(invoke).not.toHaveBeenCalledWith(
+			'manager_stt_settings_set',
+			expect.anything(),
+		);
+		await type(
+			q<HTMLInputElement>(m.el, '.vt-llm-url')!,
+			'http://127.0.0.1:11434/v1',
+		);
+		await click(q(m.el, '.vt-llm-custom .vs-apply-btn'));
 		expect(invoke).toHaveBeenCalledWith('manager_stt_settings_set', {
 			input: expect.objectContaining({
-				llm: expect.objectContaining({ builtinModel: '' }),
+				llm: expect.objectContaining({
+					enabled: true,
+					builtinModel: '',
+					baseUrl: 'http://127.0.0.1:11434/v1',
+				}),
 			}),
 		});
-		expect(q(m.el, '.vt-llm-url')).not.toBeNull();
+		expect(invoke).toHaveBeenCalledWith('manager_llm_stop');
+		m.unmount();
+	});
+
+	it('turning the Voice LLM off patches enabled only', async () => {
+		cat = catalog('qwen-3.5-4b');
+		backend('qwen-3.5-4b');
+		const m = await mountDom();
+		await click(q(m.el, '.vt-llm-enabled input'));
+		const calls = invoke.mock.calls.filter(
+			([c]) => c === 'manager_stt_settings_set',
+		);
+		expect(calls).toHaveLength(1);
+		expect(calls[0][1].input.llm.enabled).toBe(false);
+		expect(calls[0][1].input.llm.builtinModel).toBe('qwen-3.5-4b');
 		m.unmount();
 	});
 
 	it('shows only the unsupported note when the platform is unsupported', async () => {
 		status = llmStatus({ supported: false });
 		backend();
-		const m = mountDom();
+		const m = await mountDom();
 		await flush();
 		expect(q(m.el, '.vt-llm-unsupported')).not.toBeNull();
-		expect(q(m.el, '.vt-llm-mode-builtin')).toBeNull();
+		expect(q(m.el, '.vt-llm-modes')).toBeNull();
 		expect(q(m.el, '.vt-llm-url')).not.toBeNull();
 		m.unmount();
 	});
@@ -320,7 +368,7 @@ describe('VoiceTab built-in LLM panel', () => {
 			if (cmd === 'manager_llm_start') throw 'port busy';
 			return base(cmd, args);
 		});
-		const m = mountDom();
+		const m = await mountDom();
 		await flush();
 		await flush();
 		await click(q(m.el, '.vt-llm-start'));

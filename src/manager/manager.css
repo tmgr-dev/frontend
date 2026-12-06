@@ -5835,3 +5835,115 @@ html.embedded.mac-overlay .manager .side .side-titlebar {
 	font-weight: 600;
 	color: var(--muted);
 }
+
+/* voice settings: stt + llm */
+.manager .vs-sx {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.manager .vs-draft {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 12px;
+	border-radius: 12px;
+	border: 1px solid var(--line);
+}
+.manager .vs-mlist {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.manager .vs-mrow .full {
+	flex: 0 0 100%;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin: 0;
+}
+.manager .vs-mrow .ac {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+}
+.manager .vs-mrow.dis {
+	cursor: default;
+}
+.manager input.vs-rd {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	margin: 0;
+}
+.manager .vs-mrow .nm b {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	font-size: 13px;
+}
+.manager .vs-chips {
+	display: flex;
+	gap: 4px;
+	flex-wrap: wrap;
+}
+.manager .vs-tag.ok {
+	background: var(--done-bg);
+	color: var(--done-fg);
+}
+.manager .vs-krow {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.manager .vs-krow input {
+	flex: 1;
+	min-width: 0;
+}
+.manager .vs-ktag {
+	flex: 1;
+	padding: 8px 12px;
+	font-size: 12px;
+	border-radius: 8px;
+}
+.manager .vs-srv {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 12px;
+	border-radius: 8px;
+	background: var(--sunken);
+}
+.manager .vs-srv-tx {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.manager .vs-srv-tx small {
+	overflow-wrap: anywhere;
+}
+.manager .vs-srv-running {
+	background: var(--done-bg);
+	color: var(--done-fg);
+}
+.manager .vs-srv-starting {
+	background: var(--progress-bg);
+	color: var(--progress-fg);
+}
+.manager .vs-srv-error {
+	background: var(--fix-bg);
+	color: var(--fix-fg);
+}
+.manager .vs-srv-running small,
+.manager .vs-srv-starting small,
+.manager .vs-srv-error small {
+	color: inherit;
+}
+.manager .vs-more[open] > summary {
+	margin-bottom: 8px;
+}
