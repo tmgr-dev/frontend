@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.233
+
+- Runner (`TM-1259`): a desktop or terminal chat message the runner cannot store (no such session on this machine, or an id already used for different content) is now answered with a "not delivered" receipt carrying the reason, and runner.log records `chat relay: message not stored: <reason>`. Before, the message was dropped silently and the sender kept waiting. Restart the runner to apply.
+
 ## 1.0.232
 
 - Runner (`TM-1244`): `opencode` now has a bypass mode. `tmgr run --agent opencode --mode bypass` (and New session in `tmgr attach` and the desktop Manager Chat) starts `opencode --agent build --auto`: every permission opencode would ask for, including `.env` reads and access outside the project, is allowed once; explicit deny rules still hold. It needs an opencode that has `--auto` (1.19.6 checked; an older opencode ignores the flag and keeps asking). Same gates as for Claude Code and Codex: the typed confirmation, the cloud approval for unattended runs, no manager writes into the session, and agent switch never carries it over. Restart the runner to apply.

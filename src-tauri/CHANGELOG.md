@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.295 — 2026-12-06
+
+- Manager Chat: a message the runner could not deliver shows "Not delivered" with the reason in its bubble, and the app log records a warning for every failed send or failed delivery. Needs runner 1.0.233 for the reason from the runner side.
+
 ## 0.9.294 — 2026-12-06
 
 - Manager: closed sessions are grouped into a collapsed "Closed (N)" row at the bottom of each machine, so they no longer crowd the list. Click it to expand; the choice is remembered per machine. A closed session you open (for example from search) expands its group automatically.
