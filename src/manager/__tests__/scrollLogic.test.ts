@@ -1,6 +1,7 @@
 import {
 	anchoredScrollTop,
 	arrivalsAfter,
+	isFarFromBottom,
 	isNearBottom,
 	newBelowCount,
 	shouldLoadOlder,
@@ -73,5 +74,28 @@ describe('anchoredScrollTop', () => {
 
 	it('keeps the position when nothing was prepended', () => {
 		expect(anchoredScrollTop(10, 1000, 1000)).toBe(10);
+	});
+});
+
+describe('isFarFromBottom', () => {
+	const at = (distance: number) => ({
+		scrollHeight: 1000,
+		clientHeight: 400,
+		scrollTop: 600 - distance,
+	});
+
+	it('is false up to the 200 px threshold', () => {
+		expect(isFarFromBottom(at(0))).toBe(false);
+		expect(isFarFromBottom(at(200))).toBe(false);
+	});
+
+	it('is true beyond the threshold', () => {
+		expect(isFarFromBottom(at(201))).toBe(true);
+	});
+
+	it('is false when the content does not overflow', () => {
+		expect(
+			isFarFromBottom({ scrollHeight: 300, clientHeight: 400, scrollTop: 0 }),
+		).toBe(false);
 	});
 });

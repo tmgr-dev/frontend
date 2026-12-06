@@ -13,6 +13,14 @@ export const isNearBottom = (
 ): boolean =>
 	metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight <= threshold;
 
+export const JUMP_SHOW_PX = 200;
+
+export const isFarFromBottom = (
+	metrics: ScrollMetrics,
+	threshold = JUMP_SHOW_PX,
+): boolean =>
+	metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight > threshold;
+
 export const shouldLoadOlder = (
 	scrollTop: number,
 	busy: boolean,

@@ -1579,7 +1579,9 @@ describe('MessageList scroll behaviour', () => {
 			scroller.dispatchEvent(new Event('scroll'));
 		};
 		const jump = () =>
-			el.querySelector('button.jump') as HTMLButtonElement | null;
+			el.querySelector(
+				'button.jump:not(.jump-fade-leave-active)',
+			) as HTMLButtonElement | null;
 		mounted.push(() => {
 			app.unmount();
 			el.remove();
@@ -1613,6 +1615,24 @@ describe('MessageList scroll behaviour', () => {
 		expect(scroller.scrollTop).toBe(metrics.bottom());
 	});
 
+	it('shows the jump button without a badge when scrolled up past 200 px', async () => {
+		const { scrollTo, jump, metrics } = mountList(long);
+		await settle();
+		scrollTo(metrics.bottom() - 300);
+		await settle();
+		expect(jump()).not.toBeNull();
+		expect(jump()?.getAttribute('aria-label')).toBe('Scroll to latest');
+		expect(jump()?.querySelector('.jump-n')).toBeNull();
+	});
+
+	it('hides the jump button when scrolled up by less than 200 px', async () => {
+		const { scrollTo, jump, metrics } = mountList(long);
+		await settle();
+		scrollTo(metrics.bottom() - 100);
+		await settle();
+		expect(jump()).toBeNull();
+	});
+
 	it('shows no jump button while pinned to the bottom', async () => {
 		const { jump } = mountList();
 		await settle();
@@ -1626,9 +1646,11 @@ describe('MessageList scroll behaviour', () => {
 		state.messages = [...state.messages, fromOther('c')];
 		await settle();
 		expect(scroller.scrollTop).toBe(100);
-		expect(jump()?.getAttribute('aria-label')).toBe('1 new message');
-		expect(jump()?.textContent).toContain('↓');
-		expect(jump()?.textContent).toContain('1');
+		expect(jump()?.getAttribute('aria-label')).toBe(
+			'Scroll to latest, 1 new message',
+		);
+		expect(jump()?.querySelector('svg')).not.toBeNull();
+		expect(jump()?.querySelector('.jump-n')?.textContent).toBe('1');
 	});
 
 	it('does not count own messages and scrolls to them', async () => {
@@ -1711,7 +1733,9 @@ describe('MessageList scroll behaviour', () => {
 			scrollTo(300);
 			state.messages = [...state.messages, fromOther('d', T0 + 120_000)];
 			await settle();
-			expect(jump()?.getAttribute('aria-label')).toBe('1 new message');
+			expect(jump()?.getAttribute('aria-label')).toBe(
+				'Scroll to latest, 1 new message',
+			);
 		} finally {
 			jest.useRealTimers();
 		}
@@ -1830,7 +1854,9 @@ describe('MessageList scroll behaviour', () => {
 		await settle();
 		page.resolve(false);
 		await settle();
-		expect(jump()?.getAttribute('aria-label')).toBe('1 new message');
+		expect(jump()?.getAttribute('aria-label')).toBe(
+			'Scroll to latest, 1 new message',
+		);
 	});
 
 	it('pins to the bottom for an own message that arrives during loadOlder', async () => {
@@ -2184,7 +2210,7 @@ describe('live tool activity UI', () => {
 			await settle();
 			expect(el.querySelector('.live')).not.toBeNull();
 			expect(scroller.scrollTop).toBe(100);
-			expect(el.querySelector('button.jump')).toBeNull();
+			expect(el.querySelector('.jump-n')).toBeNull();
 			state.activity = null;
 			await settle();
 			expect(el.querySelector('.live')).toBeNull();
@@ -2202,7 +2228,9 @@ describe('live tool activity UI', () => {
 			await settle();
 			state.activity = null;
 			await settle();
-			expect(el.querySelector('button.jump')).toBeNull();
+			expect(
+				el.querySelector('button.jump:not(.jump-fade-leave-active)'),
+			).toBeNull();
 			expect(scroller.scrollTop).toBe(bottom());
 			app.unmount();
 			el.remove();

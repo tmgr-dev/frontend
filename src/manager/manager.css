@@ -448,20 +448,44 @@ html.dark .manager select option {
 .manager .jump {
 	position: absolute;
 	right: 20px;
-	bottom: 14px;
+	bottom: 16px;
 	display: inline-flex;
 	align-items: center;
-	gap: 6px;
-	padding: 6px 12px;
+	justify-content: center;
+	width: 40px;
+	height: 40px;
+	padding: 0;
 	border: 1px solid var(--line-strong);
-	border-radius: 999px;
+	border-radius: 50%;
 	background: var(--raised);
 	color: var(--ink);
 	font: inherit;
-	font-size: 13px;
-	font-weight: 600;
+	font-size: 20px;
 	box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
 	cursor: pointer;
+}
+.manager .jump-n {
+	position: absolute;
+	top: -6px;
+	right: -6px;
+	min-width: 18px;
+	height: 18px;
+	padding: 0 5px;
+	border-radius: 9px;
+	background: var(--brand);
+	color: var(--brand-fg);
+	font-size: 11px;
+	font-weight: 700;
+	line-height: 18px;
+	text-align: center;
+}
+.manager .jump-fade-enter-active,
+.manager .jump-fade-leave-active {
+	transition: opacity 0.12s ease;
+}
+.manager .jump-fade-enter-from,
+.manager .jump-fade-leave-to {
+	opacity: 0;
 }
 .manager .jump:hover {
 	background: var(--hover);

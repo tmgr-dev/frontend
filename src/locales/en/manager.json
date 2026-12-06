@@ -262,7 +262,8 @@
 		"system": "System",
 		"today": "Today",
 		"yesterday": "Yesterday",
-		"newBelow": "{count} new message | {count} new messages"
+		"scrollToLatest": "Scroll to latest",
+		"scrollToLatestNew": "Scroll to latest, {count} new message | Scroll to latest, {count} new messages"
 	},
 	"composer": {
 		"placeholder": "Message the Manager, or type / for commands",

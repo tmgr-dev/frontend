@@ -81,15 +81,25 @@
 				/>
 			</div>
 		</div>
-		<button
-			v-if="!pinned && newBelow > 0"
-			type="button"
-			class="jump"
-			:aria-label="$t('manager.messages.newBelow', newBelow)"
-			@click="jumpToEnd"
-		>
-			<span aria-hidden="true">↓</span> {{ newBelow }}
-		</button>
+		<Transition name="jump-fade">
+			<button
+				v-if="!pinned && (far || newBelow > 0)"
+				type="button"
+				class="jump"
+				:aria-label="
+					newBelow > 0
+						? $t('manager.messages.scrollToLatestNew', newBelow)
+						: $t('manager.messages.scrollToLatest')
+				"
+				:title="$t('manager.messages.scrollToLatest')"
+				@click="jumpToEnd"
+			>
+				<Icon name="chevronDown" />
+				<span v-if="newBelow > 0" class="jump-n" aria-hidden="true">{{
+					newBelow
+				}}</span>
+			</button>
+		</Transition>
 		<InlineReplyPopover
 			v-if="selected && selectionRect && replyPopoverMode"
 			:mode="replyPopoverMode"
@@ -129,6 +139,7 @@
 	import {
 		anchoredScrollTop,
 		arrivalsAfter,
+		isFarFromBottom,
 		isNearBottom,
 		newBelowCount,
 		shouldLoadOlder,
@@ -239,6 +250,7 @@
 			return {
 				pinned: true,
 				newBelow: 0,
+				far: false,
 				trackedKey: '',
 				gen: 0,
 				lastId: undefined as string | undefined,
@@ -292,8 +304,10 @@
 			if (typeof ResizeObserver !== 'undefined') {
 				this.observer = new ResizeObserver(() => {
 					if (this.pinned && !this.selecting) this.pinEnd();
+					else this.syncFar();
 				});
 				this.observer.observe(this.$refs.inner as Element);
+				this.observer.observe(this.$refs.scroll as Element);
 			}
 			this.sync();
 			void this.$nextTick(() => this.syncHighlights());
@@ -551,6 +565,7 @@
 						? scroller.scrollHeight
 						: saved.scrollTop;
 					this.pinned = isNearBottom(scroller);
+					this.syncFar();
 				});
 			},
 			enterRoom(list: ChatMessage[]) {
@@ -560,13 +575,19 @@
 				this.olderDone = false;
 				this.olderBusy = false;
 				this.newBelow = 0;
+				this.far = false;
 				this.lastId = list[list.length - 1]?.id;
 				this.firstId = list[0]?.id;
 				this.pendingBottom = !this.shownRooms.has(this.roomKey);
 			},
+			syncFar() {
+				const el = this.$refs.scroll as HTMLElement | undefined;
+				this.far = !!el && !this.jumping && isFarFromBottom(el);
+			},
 			pinEnd() {
 				this.pinned = true;
 				this.newBelow = 0;
+				this.far = false;
 				this.$nextTick(() => {
 					const el = this.$refs.scroll as HTMLElement | undefined;
 					if (el) el.scrollTop = el.scrollHeight;
@@ -592,6 +613,7 @@
 				this.jumpTimer = window.setTimeout(() => this.endJump(), 600);
 				this.pinned = true;
 				this.newBelow = 0;
+				this.far = false;
 				el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
 				el.focus({ preventScroll: true });
 			},
@@ -699,6 +721,7 @@
 				}
 				this.pinned = near;
 				if (near) this.newBelow = 0;
+				this.syncFar();
 				if (
 					this.loadOlder &&
 					shouldLoadOlder(el.scrollTop, this.olderBusy, this.olderDone)
