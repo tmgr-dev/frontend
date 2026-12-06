@@ -286,6 +286,8 @@ export interface RoomInfo {
 	can_resolve_dialog?: boolean;
 	task?: string;
 	stuck?: string;
+	project?: string;
+	branch?: string;
 }
 
 export interface ToolCall {
