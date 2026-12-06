@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.289 — 2026-12-06
+
+- Windows: Manager and Terminal open with content instead of a blank, frozen window; Decisions and Outbox, which are not available on Windows yet, are hidden from the rail.
+
 ## 0.9.288 — 2026-12-06
 
 - Manager chat: a floating scroll-to-latest button appears when you scroll up, with a count of new messages that arrived meanwhile.
