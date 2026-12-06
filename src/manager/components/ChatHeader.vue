@@ -110,7 +110,7 @@
 					@pointercancel="$emit('ptt-end')"
 					@pointerleave="$emit('ptt-end')"
 				>
-					<Icon name="mic" />
+					<Icon name="wave" />
 				</button>
 				<button
 					v-if="canStop && !exited"

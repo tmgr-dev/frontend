@@ -582,12 +582,15 @@ html.dark .manager mark {
 	margin-left: auto;
 }
 .manager .mh2-sub {
+	flex: 1 1 0;
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
 .manager .mh2-agent {
 	position: relative;
+	display: inline-flex;
+	flex: none;
 	min-width: 0;
 }
 .manager .mh2-chip {
