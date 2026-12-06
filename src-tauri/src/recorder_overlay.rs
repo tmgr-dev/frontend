@@ -225,9 +225,9 @@ pub fn on_tray_item<R: Runtime>(app: &AppHandle<R>, id: &str) -> bool {
 }
 
 fn register_shortcuts<R: Runtime>(app: &AppHandle<R>, settings: &Settings) {
-  let actions: [(&str, fn(&AppHandle<R>)); 2] =
-    [(&settings.shortcut_start, start_stop::<R>), (&settings.shortcut_mute, toggle_mute::<R>)];
-  for (keys, action) in actions {
+  let start: fn(&AppHandle<R>) = start_stop::<R>;
+  let mute: fn(&AppHandle<R>) = toggle_mute::<R>;
+  for (keys, action) in [(&settings.shortcut_start, start), (&settings.shortcut_mute, mute)] {
     let keys = keys.trim();
     if keys.is_empty() {
       continue;
