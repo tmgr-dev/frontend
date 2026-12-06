@@ -82,6 +82,38 @@ struct Shared {
   system: Mutex<Track>,
   system_peak: AtomicU32,
   muted: AtomicBool,
+  toggles: Mutex<Vec<(u64, bool)>>,
+}
+
+fn mute_mask(toggles: &[(u64, bool)], t_ns: u64, samples: &[i16]) -> Option<Vec<i16>> {
+  let len_ns = samples.len() as u64 * 1_000_000_000 / u64::from(SAMPLE_RATE);
+  let mut state = toggles
+    .iter()
+    .rev()
+    .find(|(t, _)| *t <= t_ns)
+    .is_some_and(|(_, muted)| *muted);
+  let inside: Vec<&(u64, bool)> = toggles
+    .iter()
+    .filter(|(t, _)| *t > t_ns && *t < t_ns + len_ns)
+    .collect();
+  if !state && inside.is_empty() {
+    return None;
+  }
+  let mut out = samples.to_vec();
+  let mut from = 0usize;
+  for (t, muted) in inside {
+    let at = ((t - t_ns) * u64::from(SAMPLE_RATE) / 1_000_000_000) as usize;
+    let at = at.min(out.len());
+    if state {
+      out[from..at].fill(0);
+    }
+    from = at;
+    state = *muted;
+  }
+  if state {
+    out[from..].fill(0);
+  }
+  Some(out)
 }
 
 impl Shared {
@@ -94,11 +126,8 @@ impl Shared {
     Arc::new(move |channel, t_ns, samples| match channel {
       Channel::Mic => {
         let mut track = shared.mic.lock().unwrap_or_else(|e| e.into_inner());
-        if shared.muted.load(Ordering::SeqCst) {
-          track.push(t_ns, &vec![0i16; samples.len()]);
-        } else {
-          track.push(t_ns, samples);
-        }
+        let masked = mute_mask(&shared.toggles.lock().unwrap_or_else(|e| e.into_inner()), t_ns, samples);
+        track.push(t_ns, masked.as_deref().unwrap_or(samples));
       }
       Channel::System => {
         bump(&shared.system_peak, peak_of(samples));
@@ -166,6 +195,7 @@ impl Session {
       }),
       system_peak: AtomicU32::new(0),
       muted: AtomicBool::new(false),
+      toggles: Mutex::new(Vec::new()),
     });
     let started = Instant::now();
     let capture = starter(shared.sink()).map_err(|e| abort(e.to_string()))?;
@@ -191,18 +221,38 @@ impl Session {
     self.shared.muted.load(Ordering::SeqCst)
   }
 
-  pub fn set_muted(&mut self, muted: bool) -> Result<(), String> {
+  pub fn set_muted(&mut self, muted: bool) {
     if self.muted() == muted {
-      return Ok(());
+      return;
     }
+    let t_ns = self.started.elapsed().as_nanos() as u64;
     let toggle = MuteToggle {
-      t_ms: self.elapsed_ms(),
+      t_ms: t_ns / 1_000_000,
       muted,
     };
-    store::append_mute_toggle(&self.root, &self.meta.id, &toggle)?;
+    let record = |this: &Self| {
+      if let Err(e) = store::append_mute_toggle(&this.root, &this.meta.id, &toggle) {
+        log::warn!("[recorder] cannot log the mute change: {e}");
+      }
+    };
+    if muted {
+      self.apply_mute(t_ns, true);
+      record(self);
+    } else {
+      record(self);
+      self.apply_mute(t_ns, false);
+    }
     self.toggles.push(toggle);
+  }
+
+  fn apply_mute(&self, t_ns: u64, muted: bool) {
+    self
+      .shared
+      .toggles
+      .lock()
+      .unwrap_or_else(|e| e.into_inner())
+      .push((t_ns, muted));
     self.shared.muted.store(muted, Ordering::SeqCst);
-    Ok(())
   }
 
   pub fn add_note(&self, text: &str, tag: Option<&str>) -> Result<Note, String> {
@@ -457,12 +507,12 @@ mod tests {
     let tmp = tempfile::tempdir().unwrap();
     let (mut s, sink) = start(tmp.path());
     sink(Channel::Mic, 0, &[7; 1600]);
-    s.set_muted(true).unwrap();
+    s.set_muted(true);
     assert!(s.muted());
     sink(Channel::Mic, ns(1600), &[8; 1600]);
     sink(Channel::System, 0, &[9; 3200]);
     std::thread::sleep(std::time::Duration::from_millis(10));
-    s.set_muted(false).unwrap();
+    s.set_muted(false);
     sink(Channel::Mic, ns(3200), &[6; 1600]);
     let id = s.id().to_owned();
     let meta = s.stop().unwrap();
@@ -485,13 +535,60 @@ mod tests {
   }
 
   #[test]
+  fn chunks_captured_while_muted_are_zeroed_even_when_pumped_after_unmute() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (s, sink) = start(tmp.path());
+    s.shared
+      .toggles
+      .lock()
+      .unwrap()
+      .extend([(ns(1600), true), (ns(3200), false)]);
+    sink(Channel::Mic, 0, &[1; 1600]);
+    sink(Channel::Mic, ns(1600), &[2; 1600]);
+    sink(Channel::Mic, ns(3200), &[3; 1600]);
+    assert!(!s.muted());
+    let id = s.id().to_owned();
+    s.stop().unwrap();
+    let mic = read(tmp.path(), &id, store::MIC_FILE);
+    assert!(mic[..1600].iter().all(|&v| v == 1));
+    assert!(mic[1600..3200].iter().all(|&v| v == 0));
+    assert!(mic[3200..].iter().all(|&v| v == 3));
+  }
+
+  #[test]
+  fn a_chunk_straddling_a_toggle_is_zeroed_from_the_toggle_sample() {
+    let toggles = [(ns(800), true), (ns(1200), false)];
+    let out = mute_mask(&toggles, 0, &[5; 1600]).unwrap();
+    assert!(out[..800].iter().all(|&v| v == 5));
+    assert!(out[800..1200].iter().all(|&v| v == 0));
+    assert!(out[1200..].iter().all(|&v| v == 5));
+    assert!(mute_mask(&toggles, ns(1200), &[5; 100]).is_none());
+    assert!(mute_mask(&[], 0, &[5; 100]).is_none());
+  }
+
+  #[test]
+  fn muting_still_takes_effect_when_the_log_cannot_be_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut s, sink) = start(tmp.path());
+    let id = s.id().to_owned();
+    std::fs::remove_dir_all(tmp.path().join(&id)).unwrap();
+    s.set_muted(true);
+    assert!(s.muted());
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    sink(Channel::Mic, ns(16_000), &[9; 1600]);
+    assert!(s.shared.mic.lock().unwrap().writer.is_some());
+    s.set_muted(false);
+    assert!(!s.muted());
+  }
+
+  #[test]
   fn muting_twice_logs_once_and_an_open_range_closes_at_stop() {
     let tmp = tempfile::tempdir().unwrap();
     let (mut s, sink) = start(tmp.path());
     sink(Channel::Mic, 0, &[1; 16_000]);
     std::thread::sleep(std::time::Duration::from_millis(20));
-    s.set_muted(true).unwrap();
-    s.set_muted(true).unwrap();
+    s.set_muted(true);
+    s.set_muted(true);
     sink(Channel::Mic, ns(16_000), &[1; 16_000]);
     let id = s.id().to_owned();
     let meta = s.stop().unwrap();

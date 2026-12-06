@@ -202,13 +202,19 @@ fn should_save(kept_since_save: usize, since_last: Duration) -> bool {
   kept_since_save >= SAVE_EVERY || since_last >= SAVE_INTERVAL
 }
 
-fn overlaps_muted(muted: &[MutedRange], start_ms: u64, end_ms: u64) -> bool {
-  muted.iter().any(|r| start_ms < r.end_ms && r.start_ms < end_ms)
+const MUTED_SHARE_PERCENT: u64 = 80;
+
+fn mostly_muted(muted: &[MutedRange], start_ms: u64, end_ms: u64) -> bool {
+  let covered: u64 = muted
+    .iter()
+    .map(|r| r.end_ms.min(end_ms).saturating_sub(r.start_ms.max(start_ms)))
+    .sum();
+  covered * 100 >= (end_ms - start_ms) * MUTED_SHARE_PERCENT
 }
 
 pub fn execute(io: &Io, opts: &Options) -> Result<Outcome, String> {
   let result = execute_inner(io, opts);
-  if !matches!(result, Ok(Outcome::Done)) {
+  if matches!(result, Ok(Outcome::Cancelled)) {
     store::discard_partial(io.root, io.id);
   }
   result
@@ -243,7 +249,7 @@ fn execute_inner(io: &Io, opts: &Options) -> Result<Outcome, String> {
     }
     units.extend(plan(reader, *speaker, io)?);
   }
-  units.retain(|u| u.speaker != Speaker::You || !overlaps_muted(&opts.muted, ms(u.start), ms(u.end)));
+  units.retain(|u| u.speaker != Speaker::You || !mostly_muted(&opts.muted, ms(u.start), ms(u.end)));
   let total: u64 = units.iter().map(|u| ms(u.end - u.start)).sum();
   let resumed = if opts.resume {
     store::read_partial(io.root, io.id).filter(|p| header_matches(&p.header, opts))
@@ -469,7 +475,8 @@ pub fn run<R: Runtime>(app: &AppHandle<R>, id: &str, cancel: &AtomicBool, resume
     Ok((Outcome::Cancelled, _)) => (Phase::Cancelled, None),
     Err(e) => (Phase::Failed, Some(e.clone())),
   };
-  apply_outcome(&mut meta, &result, store::has_transcript(&root, id));
+  let has_partial = store::read_partial(&root, id).is_some();
+  apply_outcome(&mut meta, &result, store::has_transcript(&root, id), has_partial);
   let _ = store::write_meta(&root, &meta);
   if phase != Phase::Done {
     emit(&Progress {
@@ -491,13 +498,19 @@ pub fn mark_crashed(root: &Path, id: &str) {
       &mut meta,
       &Err("transcription stopped unexpectedly".to_owned()),
       store::has_transcript(root, id),
+      store::read_partial(root, id).is_some(),
     );
     let _ = store::write_meta(root, &meta);
   }
 }
 
-fn apply_outcome(meta: &mut RecordingMeta, result: &Result<(Outcome, (String, String)), String>, had_transcript: bool) {
-  meta.resumable = false;
+fn apply_outcome(
+  meta: &mut RecordingMeta,
+  result: &Result<(Outcome, (String, String)), String>,
+  had_transcript: bool,
+  has_partial: bool,
+) {
+  meta.resumable = result.is_err() && has_partial && meta.has_audio;
   let kept = if had_transcript { Status::Done } else { Status::Recorded };
   match result {
     Ok((Outcome::Done, (model, language))) => {
@@ -1044,7 +1057,7 @@ mod tests {
   }
 
   #[test]
-  fn you_units_overlapping_a_muted_range_are_dropped_and_others_are_kept() {
+  fn you_units_mostly_inside_a_muted_range_are_dropped_and_others_are_kept() {
     let tmp = tempfile::tempdir().unwrap();
     ramp_fixture(tmp.path(), 60);
     let mut o = opts("turbo", false);
@@ -1063,8 +1076,17 @@ mod tests {
       .filter(|x| x.speaker == Speaker::Others)
       .map(|x| x.start_ms)
       .collect();
-    assert_eq!(you, vec![0, 30_000, 40_000, 50_000]);
+    assert_eq!(you, vec![0, 20_000, 30_000, 40_000, 50_000]);
     assert_eq!(others, vec![0, 10_000, 20_000, 30_000, 40_000, 50_000]);
+  }
+
+  #[test]
+  fn a_you_unit_is_dropped_from_eighty_percent_muted_and_kept_below() {
+    let muted = |a, b| vec![MutedRange { start_ms: a, end_ms: b }];
+    assert!(mostly_muted(&muted(10_000, 14_000), 10_000, 15_000));
+    assert!(!mostly_muted(&muted(10_000, 13_999), 10_000, 15_000));
+    assert!(!mostly_muted(&muted(14_990, 20_000), 10_000, 15_000));
+    assert!(!mostly_muted(&[], 10_000, 15_000));
   }
 
   #[test]
@@ -1096,10 +1118,10 @@ mod tests {
     let ns = |sec: u64| sec * 1_000_000_000;
     sink(Channel::Mic, 0, &chunk);
     sink(Channel::System, 0, &chunk);
-    session.set_muted(true).unwrap();
+    session.set_muted(true);
     sink(Channel::Mic, ns(5), &chunk);
     sink(Channel::System, ns(5), &chunk);
-    session.set_muted(false).unwrap();
+    session.set_muted(false);
     sink(Channel::Mic, ns(10), &chunk);
     sink(Channel::System, ns(10), &chunk);
     session.stop().unwrap();
@@ -1164,24 +1186,90 @@ mod tests {
       muted_ranges: Vec::new(),
     };
     let mut m = base.clone();
-    apply_outcome(&mut m, &Ok((Outcome::Done, ("turbo".into(), "auto".into()))), false);
+    apply_outcome(
+      &mut m,
+      &Ok((Outcome::Done, ("turbo".into(), "auto".into()))),
+      false,
+      true,
+    );
     assert_eq!(
       (m.status, m.model.as_deref(), m.language.as_deref()),
       (Status::Done, Some("turbo"), Some("auto"))
     );
     assert!(!m.resumable);
     let mut m = base.clone();
-    apply_outcome(&mut m, &Ok((Outcome::Cancelled, (String::new(), String::new()))), false);
+    apply_outcome(
+      &mut m,
+      &Ok((Outcome::Cancelled, (String::new(), String::new()))),
+      false,
+      true,
+    );
     assert_eq!(m.status, Status::Recorded);
     let mut m = base.clone();
-    apply_outcome(&mut m, &Ok((Outcome::Cancelled, (String::new(), String::new()))), true);
+    apply_outcome(
+      &mut m,
+      &Ok((Outcome::Cancelled, (String::new(), String::new()))),
+      true,
+      true,
+    );
     assert_eq!(m.status, Status::Done);
     let mut m = base.clone();
-    apply_outcome(&mut m, &Err("boom".into()), true);
+    apply_outcome(&mut m, &Err("boom".into()), true, false);
     assert_eq!((m.status, m.error.as_deref()), (Status::Done, Some("boom")));
-    let mut m = base;
-    apply_outcome(&mut m, &Err("boom".into()), false);
+    assert!(!m.resumable);
+    let mut m = base.clone();
+    apply_outcome(&mut m, &Err("boom".into()), false, true);
     assert_eq!((m.status, m.error.as_deref()), (Status::Failed, Some("boom")));
+    assert!(m.resumable);
+    let mut m = base;
+    m.has_audio = false;
+    apply_outcome(&mut m, &Err("boom".into()), false, true);
+    assert!(!m.resumable);
+  }
+
+  #[test]
+  fn a_failed_job_keeps_its_partial_and_a_crash_marks_it_resumable() {
+    let tmp = tempfile::tempdir().unwrap();
+    ramp_fixture(tmp.path(), 300);
+    let cancel = AtomicBool::new(false);
+    let emit = |_: &Progress| {};
+    let calls = Mutex::new(0usize);
+    let decode = |x: &[f32]| {
+      let mut n = calls.lock().unwrap();
+      *n += 1;
+      if *n > 25 {
+        return Err("engine crashed".to_owned());
+      }
+      by_content(x)
+    };
+    let io = Io {
+      root: tmp.path(),
+      id: ID,
+      cancel: &cancel,
+      emit: &emit,
+      vad: &five_second_vad,
+      decode: &decode,
+    };
+    assert!(execute(&io, &opts("turbo", false)).is_err());
+    assert!(store::read_partial(tmp.path(), ID).is_some());
+    let meta = RecordingMeta {
+      id: ID.into(),
+      title: "t".into(),
+      started_at: 0,
+      duration_ms: 300_000,
+      status: Status::Transcribing,
+      model: None,
+      language: None,
+      has_audio: true,
+      error: None,
+      system_silent: false,
+      resumable: false,
+      muted_ranges: Vec::new(),
+    };
+    store::write_meta(tmp.path(), &meta).unwrap();
+    mark_crashed(tmp.path(), ID);
+    assert!(store::read_meta(tmp.path(), ID).unwrap().resumable);
+    assert!(store::read_partial(tmp.path(), ID).is_some());
   }
 
   #[cfg(any(target_os = "macos", target_os = "linux"))]

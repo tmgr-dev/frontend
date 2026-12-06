@@ -379,7 +379,8 @@ pub async fn recorder_set_muted<R: Runtime>(app: AppHandle<R>, muted: bool) -> R
   tauri::async_runtime::spawn_blocking(move || {
     let state = app.state::<RecorderState>();
     let mut session = lock(&state.session);
-    session.as_mut().ok_or("no recording in progress")?.set_muted(muted)
+    session.as_mut().ok_or("no recording in progress")?.set_muted(muted);
+    Ok(())
   })
   .await
   .map_err(|e| e.to_string())?
