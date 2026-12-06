@@ -3,6 +3,14 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.292 — 2026-12-06
+
+- Meeting recorder: floating overlay that stays above other apps while you are in a call. It shows the recording time, You and Others level meters, a Mute button (mutes only the TMGR recording, not the call app; the muted audio is never written), a Note field with clarify, task and dig tags, and Stop. After Stop it shows transcription progress with Cancel, then Open, Process locally and Copy. The tray menu can start and stop a recording and mute the microphone once the recorder is enabled and the consent box was ticked on the Meetings page.
+- Meeting recorder: timestamped notes are saved with the recording the moment you press Enter, appear inline in the transcript and in the Markdown export.
+- Meeting recorder: Process locally turns a finished transcript into a summary, decisions, action items with timecodes and open questions using your local Voice LLM; long calls are split into chunks and merged, with progress and Cancel, and the result is saved with the recording. Notes steer it: every task note becomes an action item. If no local model is set up the panel says so; a remote server needs an explicit confirmation of its host.
+- Meeting recorder: export the transcript as Markdown or text, send it (or the action items) to Meeting transcripts to make tasks with timecodes.
+- Meeting recorder: a transcription interrupted by a crash or an error can be resumed from the saved partial instead of starting over; a recording that was cut off is recovered on the next start.
+
 ## 0.9.291 — 2026-12-06
 
 - Voice settings redesign: the Voice tab is now five collapsible sections (Speech-to-text, Voice LLM, Talk mode, Read aloud, Commands), each with its state in words in the header. Problems such as a failing Voice LLM server, a failing external voice or a blocked microphone show a banner at the top with a Fix button.
