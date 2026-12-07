@@ -253,6 +253,7 @@ fn user_rows(
     conn: &Connection,
     s: &SessionInfo,
     since_ms: u64,
+    window: (u64, u64),
     claimed: &HashSet<String>,
 ) -> Option<Vec<UserRow>> {
     let mut stmt = conn
@@ -260,19 +261,27 @@ fn user_rows(
             "SELECT v.id, m.id, m.time_created, v.time_created FROM session v \
              JOIN message m ON m.session_id=v.id \
              WHERE v.directory=?1 AND v.parent_id IS NULL AND v.time_created>=?2 \
-               AND m.time_created>=?2 AND json_extract(m.data, '$.role')='user' \
+               AND m.time_created BETWEEN ?3 AND ?4 AND json_extract(m.data, '$.role')='user' \
              ORDER BY m.time_created ASC, m.id ASC",
         )
         .ok()?;
     let rows = stmt
-        .query_map(params![s.cwd, since_ms as i64], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, i64>(3)?,
-            ))
-        })
+        .query_map(
+            params![
+                s.cwd,
+                since_ms as i64,
+                window.0.max(since_ms) as i64,
+                window.1 as i64
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )
         .ok()?
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
@@ -354,13 +363,42 @@ fn claimed_by_others(
         .filter_map(|o| o.agent_session_id.clone());
     let tails_claim = tails
         .iter()
-        .filter(|(id, _)| id.as_str() != me)
+        .filter(|(id, ..)| id.as_str() != me)
         .map(|(_, t)| t.id.clone());
     sessions_claim.chain(tails_claim).collect()
 }
 
-fn newest_owner_ts(owners: &[(String, u64)]) -> u64 {
-    owners.iter().map(|(_, ts)| *ts).max().unwrap_or(0)
+fn settled_owner_ts(owners: &[(String, u64)], now: u64) -> u64 {
+    owners
+        .iter()
+        .map(|(_, ts)| *ts)
+        .filter(|ts| ts.saturating_add(OWNER_MATCH_AFTER_MS) < now)
+        .max()
+        .unwrap_or(0)
+}
+
+fn owner_window(owners: &[(String, u64)]) -> (u64, u64) {
+    let lo = owners.iter().map(|(_, ts)| *ts).min().unwrap_or(0);
+    let hi = owners.iter().map(|(_, ts)| *ts).max().unwrap_or(0);
+    (
+        lo.saturating_sub(OWNER_MATCH_BEFORE_MS),
+        hi.saturating_add(OWNER_MATCH_AFTER_MS),
+    )
+}
+
+fn unbound_sibling(
+    sessions: &[SessionInfo],
+    tails: &HashMap<String, OpenTail>,
+    s: &SessionInfo,
+) -> bool {
+    sessions.iter().any(|o| {
+        o.id != s.id
+            && is_opencode(o)
+            && o.cwd == s.cwd
+            && o.agent_session_id.is_none()
+            && o.state.kind != StateKind::Exited
+            && !tails.contains_key(&o.id)
+    })
 }
 
 fn follow(
@@ -370,6 +408,7 @@ fn follow(
     dir: &Path,
     owners: &[(String, u64)],
     claimed: &HashSet<String>,
+    sibling_unbound: bool,
 ) -> bool {
     let Some((norm, ts)) = owners
         .iter()
@@ -378,13 +417,21 @@ fn follow(
     else {
         return false;
     };
+    let expired = super::now_ms() > ts.saturating_add(OWNER_MATCH_AFTER_MS);
+    if sibling_unbound {
+        if expired {
+            t.owner_seen = *ts;
+        }
+        return false;
+    }
     let since_ms = s.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS);
-    let Some(rows) = user_rows(conn, s, since_ms, claimed) else {
+    let window = owner_window(std::slice::from_ref(&(norm.clone(), *ts)));
+    let Some(rows) = user_rows(conn, s, since_ms, window, claimed) else {
         return false;
     };
     let matches = matching(&rows, norm, *ts);
     if matches.is_empty() {
-        if super::now_ms() > ts.saturating_add(OWNER_MATCH_AFTER_MS) {
+        if expired {
             t.owner_seen = *ts;
         }
         return false;
@@ -415,26 +462,31 @@ fn resolve(
     chat: &Chat,
     s: &SessionInfo,
     claimed: &HashSet<String>,
-) -> Option<(String, Cursor)> {
+) -> Option<(String, Cursor, Option<u64>)> {
     let since_ms = s.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS);
     if let Some(id) = s
         .agent_session_id
         .as_deref()
         .filter(|id| valid_id(id) && exists(conn, id, &s.cwd))
     {
-        return Some((id.to_owned(), initial_cursor(conn, id, since_ms)));
+        return Some((id.to_owned(), initial_cursor(conn, id, since_ms), None));
     }
     let room = tail::room_of(chat, s);
     let owners = owner_messages(chat, &room, since_ms);
     if owners.is_empty() {
         return None;
     }
-    let candidates = user_rows(conn, s, since_ms, claimed)?;
+    let candidates = user_rows(conn, s, since_ms, owner_window(&owners), claimed)?;
     for (owner_norm, owner_ts) in owners.iter().rev() {
         let matches = matching(&candidates, owner_norm, *owner_ts);
         match matches.len() {
             0 => {}
-            1 => return matches.into_iter().next().map(|(id, c)| (id.to_owned(), c)),
+            1 => {
+                return matches
+                    .into_iter()
+                    .next()
+                    .map(|(id, c)| (id.to_owned(), c, Some(*owner_ts)))
+            }
             _ => return None,
         }
     }
@@ -451,7 +503,7 @@ pub(crate) fn load_session_for_switch(
     let room = tail::room_of(chat, s);
     let oc_id = match load(chat_dir, &s.id, &room) {
         LoadState::Loaded(t) => Some(t.id),
-        _ => resolve(&conn, chat, s, &HashSet::new()).map(|(id, _)| id),
+        _ => resolve(&conn, chat, s, &HashSet::new()).map(|(id, ..)| id),
     }
     .or_else(|| {
         if s.no_sandbox {
@@ -1025,11 +1077,10 @@ fn report_stuck_to(
     if !owners
         .iter()
         .any(|(_, ts)| ts.saturating_add(STUCK_AFTER_MS) < now)
-        || !first_report(&s.id)
     {
         return;
     }
-    let rows = conn.and_then(|c| user_rows(c, s, since_ms, claimed));
+    let rows = conn.and_then(|c| user_rows(c, s, since_ms, owner_window(&owners), claimed));
     let matched = rows
         .as_deref()
         .and_then(|rows| {
@@ -1042,10 +1093,12 @@ fn report_stuck_to(
         .unwrap_or(0);
     let reason = stuck_reason(rows.is_some(), rows.as_ref().map_or(0, Vec::len), matched);
     if let Some(reason) = reason {
-        sink(&format!(
-            "chat: OpenCode session {} has owner messages but no tail: {reason}",
-            s.id
-        ));
+        if first_report(&s.id) {
+            sink(&format!(
+                "chat: OpenCode session {} has owner messages but no tail: {reason}",
+                s.id
+            ));
+        }
     }
 }
 
@@ -1079,6 +1132,7 @@ fn capture_with(
             continue;
         }
         let claimed = claimed_by_others(sessions, &tails, &s.id);
+        let sibling = unbound_sibling(sessions, &tails, s);
         let Some(conn) = open_db(s) else {
             if !exited && !tails.contains_key(&s.id) {
                 report_stuck(chat, s, &room, None, &claimed);
@@ -1107,7 +1161,7 @@ fn capture_with(
                 (!exited)
                     .then(|| resolve(&conn, chat, s, &claimed))
                     .flatten()
-                    .map(|(id, (ts, after))| OpenTail {
+                    .map(|(id, (ts, after), matched)| OpenTail {
                         id,
                         room: room.clone(),
                         ts,
@@ -1115,7 +1169,7 @@ fn capture_with(
                         sent: None,
                         drained_exit: false,
                         exit_attempts: 0,
-                        owner_seen: 0,
+                        owner_seen: matched.unwrap_or(0),
                     })
             }) else {
                 if !exited {
@@ -1124,11 +1178,16 @@ fn capture_with(
                 continue;
             };
             let mut t = t;
-            t.owner_seen = newest_owner_ts(&owner_messages(
-                chat,
-                &room,
-                s.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS),
-            ));
+            if t.owner_seen == 0 {
+                t.owner_seen = settled_owner_ts(
+                    &owner_messages(
+                        chat,
+                        &room,
+                        s.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS),
+                    ),
+                    super::now_ms(),
+                );
+            }
             if t.ts == LEGACY_CURSOR {
                 (t.ts, t.after) = end_cursor(&conn, &t.id);
             }
@@ -1138,10 +1197,10 @@ fn capture_with(
         if let Some(t) = tails.get_mut(&s.id) {
             let hist = room_history(chat, &room);
             let mut caught_up = poll(&conn, chat, s, t, store.dir(), &hist);
-            if !exited {
+            if !exited && caught_up {
                 let since_ms = s.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS);
                 let owners = owners_in(&hist, since_ms);
-                if follow(&conn, s, t, store.dir(), &owners, &claimed) {
+                if follow(&conn, s, t, store.dir(), &owners, &claimed, sibling) {
                     let hist = room_history(chat, &room);
                     caught_up = poll(&conn, chat, s, t, store.dir(), &hist);
                 }
@@ -1429,7 +1488,7 @@ mod tests {
             now + 10,
         );
 
-        let (id, cur) = resolve(&c, &chat, &s, &HashSet::new()).expect("bind by owner text");
+        let (id, cur, _) = resolve(&c, &chat, &s, &HashSet::new()).expect("bind by owner text");
         assert_eq!(id, "ses_real");
         assert_eq!(cur, (now, "msg_001".to_string()));
         let mut t = tail_at(&chat, &s, &id, (cur.0, &cur.1));
@@ -1465,7 +1524,7 @@ mod tests {
         add_user(&c, "msg_one", "ses_one", "unique prompt", now);
         add_user(&c, "msg_two", "ses_two", "different prompt", now);
         assert_eq!(
-            resolve(&c, &chat, &s, &HashSet::new()),
+            resolve(&c, &chat, &s, &HashSet::new()).map(|(id, c, _)| (id, c)),
             Some(("ses_one".into(), (now, "msg_one".to_string())))
         );
 
@@ -1480,7 +1539,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            resolve(&c, &chat, &s, &HashSet::new()),
+            resolve(&c, &chat, &s, &HashSet::new()).map(|(id, c, _)| (id, c)),
             Some(("ses_one".into(), (now, "msg_one".to_string())))
         );
 
@@ -1523,7 +1582,7 @@ mod tests {
         add_session(&c, "ses_exp", "/work", now - 20_000);
         add_user(&c, "msg_h", "ses_exp", "earlier", now - 10_000);
         assert_eq!(
-            resolve(&c, &chat, &s, &HashSet::new()),
+            resolve(&c, &chat, &s, &HashSet::new()).map(|(id, c, _)| (id, c)),
             Some(("ses_exp".into(), (now - 10_000, "msg_h".to_string())))
         );
         s.agent_session_id = Some("ses_missing".into());
@@ -2317,7 +2376,7 @@ mod tests {
     }
 
     #[test]
-    fn after_a_restart_an_old_owner_message_does_not_move_a_saved_tail() {
+    fn after_a_restart_an_owner_message_still_inside_its_window_is_followed() {
         let st = stand();
         let s = session(st.now as u64 - 5_000);
         let list = vec![s.clone()];
@@ -2332,8 +2391,104 @@ mod tests {
         let t = tail_at(&st.chat, &s, "ses_b", (cts, &cid));
         save(&dir, &s.id, &t);
         capture_with(&st.chat, &list, true, &open);
+        assert_eq!(tail_state(&st.chat, &s).0, "ses_a");
+        assert_eq!(replies(&st.chat, &s), vec!["a reply"]);
+    }
+
+    #[test]
+    fn after_a_restart_an_owner_message_older_than_its_window_does_not_move_a_saved_tail() {
+        let st = stand();
+        let s = session(st.now as u64 - 400_000);
+        let list = vec![s.clone()];
+        let open = |_: &SessionInfo| Connection::open(&st.path).ok();
+        add_session(&st.c, "ses_b", "/work", st.now - 390_000);
+        answer(&st.c, "1", "ses_b", "earlier", "b reply", st.now - 389_000);
+        add_session(&st.c, "ses_a", "/work", st.now - 300_000);
+        answer(&st.c, "2", "ses_a", "Test", "a reply", st.now - 200_000);
+        owner_says_at(&st.chat, &s, "Test", (st.now - 200_000) as u64);
+        let dir = st.chat.store.as_ref().unwrap().dir().to_path_buf();
+        let (cts, cid) = end_cursor(&st.c, "ses_b");
+        let t = tail_at(&st.chat, &s, "ses_b", (cts, &cid));
+        save(&dir, &s.id, &t);
+        capture_with(&st.chat, &list, true, &open);
         assert_eq!(tail_state(&st.chat, &s).0, "ses_b");
         assert!(replies(&st.chat, &s).is_empty());
+    }
+
+    #[test]
+    fn a_tail_bound_by_an_older_owner_message_still_follows_a_newer_one_that_logs_later() {
+        let st = stand();
+        let s = session(st.now as u64 - 60_000);
+        let list = vec![s.clone()];
+        let open = |_: &SessionInfo| Connection::open(&st.path).ok();
+        add_session(&st.c, "ses_a", "/work", st.now - 50_000);
+        let t1 = (st.now - 30_000) as u64;
+        let t2 = (st.now - 10_000) as u64;
+        owner_says_at(&st.chat, &s, "one", t1);
+        answer(&st.c, "1", "ses_a", "one", "first", t1 as i64 + 10);
+        owner_says_at(&st.chat, &s, "two", t2);
+        capture_with(&st.chat, &list, true, &open);
+        assert_eq!(tail_state(&st.chat, &s), ("ses_a".into(), t1));
+        add_session(&st.c, "ses_b", "/work", st.now - 5_000);
+        answer(&st.c, "2", "ses_b", "two", "second", st.now - 4_000);
+        capture_with(&st.chat, &list, true, &open);
+        assert_eq!(tail_state(&st.chat, &s), ("ses_b".into(), t2));
+        assert_eq!(replies(&st.chat, &s), vec!["first", "second"]);
+    }
+
+    #[test]
+    fn a_bound_tail_stays_while_an_unbound_sibling_session_could_own_the_new_conversation() {
+        let st = stand();
+        let (s, _) = bound_to_a(st.now);
+        let sibling = session_with("s_second0002", st.now as u64 - 1_000, "working");
+        let list = vec![s.clone(), sibling];
+        let open = |_: &SessionInfo| Connection::open(&st.path).ok();
+        add_session(&st.c, "ses_a", "/work", st.now - 900);
+        capture_with(&st.chat, &list, true, &open);
+        let ts = (st.now + 40) as u64;
+        owner_says_at(&st.chat, &s, "ok", ts);
+        add_session(&st.c, "ses_b", "/work", st.now + 45);
+        answer(&st.c, "1", "ses_b", "ok", "for the sibling", st.now + 50);
+        capture_with(&st.chat, &list, true, &open);
+        assert_eq!(tail_state(&st.chat, &s).0, "ses_a");
+        assert!(replies(&st.chat, &s).is_empty());
+    }
+
+    #[test]
+    fn the_tail_moves_only_after_the_old_conversation_is_fully_drained() {
+        let st = stand();
+        let (s, list) = bound_to_a(st.now);
+        let open = |_: &SessionInfo| Connection::open(&st.path).ok();
+        add_session(&st.c, "ses_a", "/work", st.now - 900);
+        capture_with(&st.chat, &list, true, &open);
+        add_user(&st.c, "msg_q", "ses_a", "question", st.now + 10);
+        add_assistant(&st.c, "msg_r", "ses_a", None, st.now + 12);
+        add_text(&st.c, "msg_r", "ses_a", "0", "final", st.now + 13);
+        owner_says_at(&st.chat, &s, "Test", (st.now + 40) as u64);
+        add_session(&st.c, "ses_b", "/work", st.now + 45);
+        answer(&st.c, "1", "ses_b", "Test", "pong", st.now + 50);
+        capture_with(&st.chat, &list, true, &open);
+        assert_eq!(tail_state(&st.chat, &s).0, "ses_a");
+        assert!(replies(&st.chat, &s).is_empty());
+        finish_assistant(&st.c, "msg_r", "stop");
+        capture_with(&st.chat, &list, true, &open);
+        assert_eq!(replies(&st.chat, &s), vec!["final", "pong"]);
+    }
+
+    #[test]
+    fn a_stuck_session_with_a_unique_match_is_not_marked_reported() {
+        let st = stand();
+        let now = super::super::now_ms();
+        let s = session_with("s_no_reason1", now - 120_000, "working");
+        let room = tail::room_of(&st.chat, &s);
+        owner_says_at(&st.chat, &s, "x", now - 60_000);
+        add_session(&st.c, "ses_a", "/work", st.now - 100_000);
+        add_user(&st.c, "msg_x", "ses_a", "x", st.now - 59_990);
+        let lines = std::cell::RefCell::new(Vec::<String>::new());
+        let sink = |l: &str| lines.borrow_mut().push(l.to_owned());
+        report_stuck_to(&st.chat, &s, &room, Some(&st.c), &HashSet::new(), &sink);
+        assert!(lines.borrow().is_empty());
+        assert!(!reported("s_no_reason1"));
     }
 
     #[test]
@@ -2352,13 +2507,13 @@ mod tests {
         assert_eq!(resolve(&st.c, &st.chat, &s, &HashSet::new()), None);
         let claimed: HashSet<String> = ["ses_b".to_owned()].into();
         assert_eq!(
-            resolve(&st.c, &st.chat, &s, &claimed).map(|(id, _)| id),
+            resolve(&st.c, &st.chat, &s, &claimed).map(|(id, ..)| id),
             Some("ses_a".into())
         );
         st.c.execute("UPDATE session SET parent_id='ses_a' WHERE id='ses_b'", [])
             .unwrap();
         assert_eq!(
-            resolve(&st.c, &st.chat, &s, &HashSet::new()).map(|(id, _)| id),
+            resolve(&st.c, &st.chat, &s, &HashSet::new()).map(|(id, ..)| id),
             Some("ses_a".into())
         );
     }
@@ -2440,5 +2595,28 @@ mod tests {
             &HashSet::new(),
         );
         assert!(!first_report("s_stuck_probe2"));
+    }
+
+    #[test]
+    fn user_rows_reads_only_rows_inside_the_owner_window() {
+        let st = stand();
+        let s = session(st.now as u64 - 400_000);
+        add_session(&st.c, "ses_a", "/work", st.now - 300_000);
+        add_user(&st.c, "msg_old", "ses_a", "x", st.now - 200_000);
+        add_user(&st.c, "msg_in", "ses_a", "x", st.now - 100_000);
+        add_user(&st.c, "msg_far", "ses_a", "x", st.now - 10_000);
+        let ts = (st.now - 100_000) as u64;
+        let rows = user_rows(
+            &st.c,
+            &s,
+            s.created_ms,
+            owner_window(&[("x".into(), ts)]),
+            &HashSet::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            rows.iter().map(|r| r.message.as_str()).collect::<Vec<_>>(),
+            vec!["msg_in"]
+        );
     }
 }
