@@ -2382,6 +2382,50 @@ fn flagged_resume_prefers_the_recorded_conversation_over_the_output_tail() {
     }
 }
 
+const OC: &str = "ses_dae3f7157ffewm4GNNzoVuBplk";
+const AGY: &str = "9a1b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+
+#[test]
+fn flagged_resume_uses_the_recorded_opencode_and_agy_conversation() {
+    if !sessions_available() {
+        return;
+    }
+    for (agent, id) in [("opencode", OC), ("agy", AGY)] {
+        let mut h = H::agent(agent, FLAGGED);
+        h.start();
+        let s = h.finished_external(id);
+        fs::write(h.sdir(&s.id).join("output.log"), "nothing to see\n").unwrap();
+        let r = h.resume_flags(&s.id, None, true).unwrap();
+        assert_eq!(r.session.agent_session_id.as_deref(), Some(id));
+        assert_eq!(r.session.argv[2..], ["--ask", "--resume-id", id]);
+        h.stop_and_remove(&r.session.id);
+    }
+}
+
+#[test]
+fn flagged_resume_refuses_an_id_of_another_agents_shape() {
+    if !sessions_available() {
+        return;
+    }
+    let mut h = H::agent("opencode", FLAGGED);
+    h.start();
+    let s = h.finished(Was {
+        no_sandbox: true,
+        bypass: false,
+    });
+    fs::write(h.sdir(&s.id).join("output.log"), "nothing to see\n").unwrap();
+    for bad in [U1, "ses_a-b", "--session", "-ses_abcdefgh"] {
+        let e = h
+            .resume_flags_with(&s.id, None, true, Some(bad))
+            .unwrap_err()
+            .to_string();
+        assert!(e.starts_with("invalid_params: "), "{bad}: {e}");
+    }
+    let r = h.resume_flags_with(&s.id, None, true, Some(OC)).unwrap();
+    assert_eq!(r.session.agent_session_id.as_deref(), Some(OC));
+    h.stop_and_remove(&r.session.id);
+}
+
 #[test]
 fn a_raw_session_cannot_be_resumed_with_flags() {
     if !sessions_available() {

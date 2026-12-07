@@ -423,7 +423,7 @@ impl Profile {
         let (Some(r), Some(template)) = (&self.resume, template) else {
             return Ok(None);
         };
-        if !crate::resume::valid_resume_id(id) {
+        if !crate::resume::valid_resume_id_for(&self.id, id) {
             return Err("invalid resume id".into());
         }
         let args = template
@@ -1330,6 +1330,57 @@ idle = ['^> $']
                 assert!(p.fork_argv_by_id(None, &[], bad).is_err(), "{bad:?}");
             }
         }
+    }
+
+    #[test]
+    fn agy_and_opencode_resume_by_their_own_ids() {
+        let (set, _) = ProfileSet::load(None);
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let agy = set.get("agy").unwrap();
+        let oc = set.get("opencode").unwrap();
+        let agy_id = "9a1b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+        let oc_id = "ses_dae3f7157ffewm4GNNzoVuBplk";
+        assert_eq!(
+            agy.resume_argv_by_id(None, &[], agy_id).unwrap().unwrap(),
+            v(&["agy", "--conversation", agy_id])
+        );
+        let plan = agy.permission_args("plan").unwrap().to_vec();
+        assert_eq!(
+            agy.resume_argv_by_id(None, &plan, agy_id).unwrap().unwrap(),
+            v(&["agy", "--mode", "plan", "--conversation", agy_id])
+        );
+        assert_eq!(
+            oc.resume_argv_by_id(None, &[], oc_id).unwrap().unwrap(),
+            v(&["opencode", "--session", oc_id])
+        );
+        let ask = oc.permission_args("ask").unwrap().to_vec();
+        assert_eq!(
+            oc.resume_argv_by_id(None, &ask, oc_id).unwrap().unwrap(),
+            v(&["opencode", "--agent", "build", "--session", oc_id])
+        );
+        for bad in [
+            "",
+            "--conversation",
+            "-abcdefgh",
+            "abc",
+            "a b c d e f g h",
+            U,
+        ] {
+            assert!(oc.resume_argv_by_id(None, &[], bad).is_err(), "{bad:?}");
+        }
+        for bad in [
+            "",
+            "--conversation",
+            "-abcdefgh",
+            "abc",
+            "ses_x y",
+            "x;y;z;w;q",
+        ] {
+            assert!(agy.resume_argv_by_id(None, &[], bad).is_err(), "{bad:?}");
+        }
+        assert!(oc.resume_argv_by_id(None, &[], agy_id).is_err());
+        assert!(agy.fork_argv_by_id(None, &[], agy_id).unwrap().is_none());
+        assert!(oc.fork_argv_by_id(None, &[], oc_id).unwrap().is_none());
     }
 
     #[test]

@@ -16,7 +16,7 @@ use tmgr_ipc::api::{
 use tmgr_runner::attach::Format;
 use tmgr_runner::client::Client;
 use tmgr_runner::daemon::{self, RunnerConfig};
-use tmgr_runner::resume::{id_from_log, valid_resume_id};
+use tmgr_runner::resume::{id_from_log, valid_resume_id, valid_resume_id_for};
 use tmgr_usage::paths::Env;
 
 #[derive(Debug)]
@@ -83,8 +83,15 @@ pub(super) fn check_known(id: &str, fork: bool) -> Result<Vec<String>> {
     check_live(&e, fork)
 }
 
+fn recorded_id(s: &SessionInfo) -> Option<&str> {
+    let profile = s.profile.as_deref().unwrap_or_default();
+    s.agent_session_id
+        .as_deref()
+        .filter(|i| valid_resume_id_for(profile, i))
+}
+
 pub(super) fn conversation_line(s: &SessionInfo) -> String {
-    match s.agent_session_id.as_deref().filter(|i| valid_resume_id(i)) {
+    match recorded_id(s) {
         Some(id) => format!("  conversation  {id}"),
         None => "  conversation  taken from its recorded output".to_string(),
     }
@@ -277,10 +284,11 @@ pub(super) fn tmgr_resume_checks_with(
             format!("{} is still running", clean(&s.name)),
         ));
     }
-    let known = s
-        .agent_session_id
-        .clone()
-        .filter(|id| no_sandbox && valid_resume_id(id));
+    let known = s.agent_session_id.clone().filter(|id| {
+        no_sandbox
+            && !matches!(s.profile.as_deref(), Some("opencode" | "agy"))
+            && valid_resume_id(id)
+    });
     let warnings = match &known {
         Some(id) => check(id)?,
         None => Vec::new(),
@@ -376,7 +384,7 @@ pub(super) fn with_found_conversation(
     find: &dyn Fn(&SessionInfo) -> Option<String>,
 ) -> SessionInfo {
     let mut s = s.clone();
-    let recorded = s.agent_session_id.as_deref().is_some_and(valid_resume_id);
+    let recorded = recorded_id(&s).is_some();
     if no_sandbox && s.no_sandbox && !recorded {
         s.agent_session_id = find(&s);
     }
@@ -889,6 +897,37 @@ mod tests {
         assert_eq!(
             with_found_conversation(&recorded, true, &find).agent_session_id,
             Some(uid(8))
+        );
+    }
+
+    #[test]
+    fn an_opencode_or_agy_conversation_is_shown_and_kept_and_never_checked_in_the_catalog() {
+        for (profile, id) in [
+            ("opencode", "ses_dae3f7157ffewm4GNNzoVuBplk"),
+            ("agy", "9a1b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"),
+        ] {
+            let s = session(profile, true, Some(id));
+            assert_eq!(conversation_line(&s), format!("  conversation  {id}"));
+            let find = |_: &SessionInfo| Some(uid(9));
+            assert_eq!(
+                with_found_conversation(&s, true, &find)
+                    .agent_session_id
+                    .as_deref(),
+                Some(id)
+            );
+            let called = std::cell::Cell::new(0);
+            let known = |_: &str| {
+                called.set(called.get() + 1);
+                Ok(Vec::new())
+            };
+            let (_, got) = tmgr_resume_checks_with(&s, true, &known).unwrap();
+            assert!(got.is_none());
+            assert_eq!(called.get(), 0);
+        }
+        let s = session("opencode", true, Some(&uid(1)));
+        assert_eq!(
+            conversation_line(&s),
+            "  conversation  taken from its recorded output"
         );
     }
 

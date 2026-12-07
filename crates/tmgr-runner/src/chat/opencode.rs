@@ -73,10 +73,7 @@ fn is_opencode(s: &SessionInfo) -> bool {
 }
 
 fn valid_id(id: &str) -> bool {
-    id.starts_with("ses_")
-        && id.len() > 4
-        && id.len() <= 96
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    crate::resume::valid_opencode_id(id)
 }
 
 fn valid_session_key(session: &str) -> bool {

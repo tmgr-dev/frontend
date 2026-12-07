@@ -16,6 +16,29 @@ pub fn valid_resume_id(id: &str) -> bool {
         })
 }
 
+pub fn valid_opencode_id(id: &str) -> bool {
+    id.starts_with("ses_")
+        && id.len() > 4
+        && id.len() <= 96
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+pub fn valid_agy_id(id: &str) -> bool {
+    (8..=64).contains(&id.len())
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+pub fn valid_resume_id_for(profile: &str, id: &str) -> bool {
+    match profile {
+        "opencode" => valid_opencode_id(id),
+        "agy" => valid_agy_id(id),
+        _ => valid_resume_id(id),
+    }
+}
+
 pub fn read_capped(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut f = OpenOptions::new()
@@ -129,6 +152,50 @@ mod tests {
     const U: &str = "2f0e1c3a-5b7d-4e8f-9a1b-3c4d5e6f7a8b";
     const CLAUDE: &str = "claude-code";
     const V: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
+
+    #[test]
+    fn validates_ids_per_agent() {
+        let oc = "ses_dae3f7157ffewm4GNNzoVuBplk";
+        let agy = "9a1b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+        assert!(valid_resume_id_for("claude-code", U));
+        assert!(valid_resume_id_for("codex", V));
+        assert!(valid_resume_id_for("future-agent", U));
+        assert!(!valid_resume_id_for("codex", oc));
+        assert!(!valid_resume_id_for("future-agent", oc));
+        assert!(valid_resume_id_for("opencode", oc));
+        assert!(!valid_resume_id_for("opencode", U));
+        for bad in [
+            "",
+            "ses_",
+            "ses_a b",
+            "ses_a-b",
+            "-ses_abcdefgh",
+            "ses_x/../y",
+            "ses_é",
+        ] {
+            assert!(!valid_resume_id_for("opencode", bad), "{bad:?}");
+        }
+        assert!(!valid_resume_id_for(
+            "opencode",
+            &format!("ses_{}", "a".repeat(93))
+        ));
+        assert!(valid_resume_id_for("agy", agy));
+        assert!(valid_resume_id_for("agy", "Ab12Cd34"));
+        assert!(valid_resume_id_for("agy", "a_b-c_d-e"));
+        for bad in [
+            "",
+            "short",
+            "-abcdefgh",
+            "_abcdefgh",
+            "--conversation",
+            "abcdefgh ijkl",
+            "abcdefgh;id",
+            "abcdefgh\n",
+            &"a".repeat(65),
+        ] {
+            assert!(!valid_resume_id_for("agy", bad), "{bad:?}");
+        }
+    }
 
     #[test]
     fn validates_ids() {

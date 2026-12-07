@@ -3198,7 +3198,7 @@ fn check_external_resume(
     let Some(e) = &req.external_resume else {
         return Ok(());
     };
-    if !resume::valid_resume_id(&e.id) {
+    if !resume::valid_resume_id_for(&req.profile, &e.id) {
         return Err(api(ErrorCode::InvalidParams, "invalid agent session id"));
     }
     let refuse = |m: &str| Err(api(ErrorCode::Forbidden, m));
@@ -4452,15 +4452,15 @@ impl Runner {
 
     fn resume_session(self: &Arc<Self>, q: &ResumeParams) -> Result<RestoredRun, ApiErr> {
         let (old, cols, rows) = (q.id.as_str(), q.cols, q.rows);
-        if q.agent_session_id
-            .as_deref()
-            .is_some_and(|i| !resume::valid_resume_id(i))
-        {
-            return Err(api(ErrorCode::InvalidParams, "invalid agent session id"));
-        }
         let s = self
             .session(old)
             .ok_or_else(|| api(ErrorCode::NotFound, "no such session"))?;
+        let profile_of_old = lock(&s.inner).meta.profile.clone();
+        if q.agent_session_id.as_deref().is_some_and(|i| {
+            !resume::valid_resume_id_for(profile_of_old.as_deref().unwrap_or_default(), i)
+        }) {
+            return Err(api(ErrorCode::InvalidParams, "invalid agent session id"));
+        }
         if !s.is_exited() {
             return Err(api(ErrorCode::Busy, "the session is still running"));
         }

@@ -20,6 +20,7 @@ args = ["--prompt-interactive", "{prompt}"]
 
 [resume]
 args = ["--continue"]
+by_id = ["--conversation", "{resume_id}"]
 
 # Sign-in and trust screens checked against recorded agy 1.1.1 screens (profiles/screens);
 # idle/placeholder/draft/queued prompt layouts verified against agy 1.5.20 in a real PTY.

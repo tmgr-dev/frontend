@@ -125,10 +125,7 @@ pub(crate) fn agy_named(profile: Option<&str>, argv0: &str) -> bool {
 }
 
 fn valid_id(id: &str) -> bool {
-    (8..=64).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    crate::resume::valid_agy_id(id)
 }
 
 fn sanitize_tool_name(raw: &str) -> String {
