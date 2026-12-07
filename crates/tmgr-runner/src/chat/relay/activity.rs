@@ -320,11 +320,13 @@ pub(super) fn tick(
     });
     match err {
         Some(e) => {
-            if let Some(class) = failures.note(&e) {
-                crate::daemon::log(&format!("chat relay: activity send failed ({class})"));
+            if let Some(line) = failures.note(&e) {
+                crate::daemon::log(&format!("chat relay: activity send failed ({line})"));
             }
         }
-        None => failures.clear(),
+        None => {
+            failures.recovered();
+        }
     }
 }
 

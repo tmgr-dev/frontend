@@ -85,6 +85,44 @@ pub(crate) fn failure(status: u16, retry_after: Option<u64>, body: String) -> St
     }
 }
 
+fn client() -> Result<reqwest::blocking::Client, String> {
+    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c.clone());
+    }
+    let built = reqwest::blocking::Client::builder()
+        .user_agent(Ctx::user_agent())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| unreachable(&e))?;
+    Ok(CLIENT.get_or_init(|| built).clone())
+}
+
+fn unreachable(e: &(dyn std::error::Error + 'static)) -> String {
+    let reqwest = std::iter::successors(Some(e), |e| e.source())
+        .find_map(|e| e.downcast_ref::<reqwest::Error>());
+    let kind = match reqwest {
+        Some(r) if r.is_timeout() => "timeout",
+        Some(r) if r.is_connect() => "connect",
+        Some(r) if r.is_builder() => "setup",
+        Some(r) if r.is_body() || r.is_decode() => "body",
+        Some(_) => "request",
+        None => "read",
+    };
+    let os = std::iter::successors(Some(e), |e| e.source())
+        .find_map(|e| e.downcast_ref::<std::io::Error>())
+        .and_then(|io| io.raw_os_error().map(|n| format!(", os error {n}")).or_else(|| match io.kind() {
+            std::io::ErrorKind::TimedOut => Some(", timed out".to_owned()),
+            std::io::ErrorKind::InvalidData => Some(", invalid data".to_owned()),
+            _ => None,
+        }))
+        .unwrap_or_default();
+    format!("{UNREACHABLE} ({kind}{os})")
+}
+
 impl HttpRelayTransport {
     pub(crate) fn bearer(&self, auth: Auth, device: Option<&str>) -> Result<String, String> {
         let login = self.login_token.as_deref();
@@ -105,13 +143,7 @@ impl Transport for HttpRelayTransport {
     fn call(&self, req: &Request, device_token: Option<&str>) -> Result<String, String> {
         let url = format!("{}{}", origin(&self.base_url)?, req.path);
         let bearer = self.bearer(req.auth, device_token)?;
-        let client = reqwest::blocking::Client::builder()
-            .user_agent(Ctx::user_agent())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| UNREACHABLE.to_owned())?;
+        let client = client()?;
         let method = reqwest::Method::from_bytes(req.method.as_str().as_bytes())
             .map_err(|_| UNREACHABLE.to_owned())?;
         let mut builder = client
@@ -126,7 +158,7 @@ impl Transport for HttpRelayTransport {
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(body.to_string());
         }
-        let resp = builder.send().map_err(|_| UNREACHABLE.to_owned())?;
+        let resp = builder.send().map_err(|e| unreachable(&e))?;
         let status = resp.status().as_u16();
         let retry_after = resp
             .headers()
@@ -136,7 +168,7 @@ impl Transport for HttpRelayTransport {
         let mut raw = Vec::new();
         resp.take(BODY_LIMIT)
             .read_to_end(&mut raw)
-            .map_err(|_| UNREACHABLE.to_owned())?;
+            .map_err(|e| unreachable(&e))?;
         let body = String::from_utf8_lossy(&raw).into_owned();
         if (200..300).contains(&status) {
             return Ok(body);
@@ -311,6 +343,55 @@ mod tests {
             .unwrap();
         let sent = rx.recv().unwrap().to_ascii_lowercase();
         assert!(sent.contains("x-chat-relay-kinds: terminal"), "{sent}");
+    }
+
+    #[test]
+    fn an_unreachable_relay_names_the_kind_of_failure_but_not_the_address() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let err = transport(format!("http://{addr}"))
+            .call(&request(Auth::Device), Some("DEVICE"))
+            .unwrap_err();
+        assert!(err.starts_with("relay unreachable (connect"), "{err}");
+        assert!(!err.contains("127.0.0.1"), "{err}");
+        assert!(!err.contains(&addr.port().to_string()), "{err}");
+        assert!(!err.contains("DEVICE"), "{err}");
+    }
+
+    #[test]
+    fn calls_reuse_one_connection_instead_of_a_new_handshake_each_time() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            for _ in 0..2 {
+                let mut len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap() == 0 {
+                        return;
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0u8; len];
+                r.read_exact(&mut body).unwrap();
+                s.write_all(reply("200 OK", "", "{}").as_bytes()).unwrap();
+                tx.send(()).unwrap();
+            }
+        });
+        let t = transport(base);
+        for _ in 0..2 {
+            t.call(&request(Auth::Device), Some("DEVICE")).unwrap();
+        }
+        assert_eq!(rx.try_iter().count(), 2);
     }
 
     #[test]

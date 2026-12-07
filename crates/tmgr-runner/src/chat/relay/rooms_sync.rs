@@ -172,7 +172,14 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
         session_ctrl: true,
         session_rename: true,
         folders: true,
-        switch_models: s.switch_models.clone(),
+        switch_models: s
+            .switch_models
+            .iter()
+            .filter(|(profile, _)| {
+                matches!(profile.as_str(), "claude-code" | "codex" | "opencode" | "agy")
+            })
+            .map(|(profile, models)| (profile.clone(), models.clone()))
+            .collect(),
     };
     if serde_json::to_vec(&index).is_ok_and(|v| v.len() > MAX_ROOMS_INDEX_JSON_BYTES) {
         let mut order: Vec<(u64, usize)> = index
@@ -525,6 +532,21 @@ mod tests {
         index.validate().unwrap();
         s.rooms[1].model = None;
         assert_eq!(build_index(&s).rooms[1].model.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn agents_the_index_cannot_carry_are_left_out_of_switch_models() {
+        let mut s = snap(vec![info(RoomRef::manager(MACHINE), "Manager", None)]);
+        for profile in ["claude-code", "codex", "opencode", "agy", "cursor-agent", "aider"] {
+            s.switch_models
+                .insert(profile.into(), vec!["default".into()]);
+        }
+        let index = build_index(&s);
+        index.validate().unwrap();
+        assert_eq!(
+            index.switch_models.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["agy", "claude-code", "codex", "opencode"]
+        );
     }
 
     fn snap(rooms: Vec<RoomInfo>) -> Snapshot {

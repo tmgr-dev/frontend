@@ -138,7 +138,7 @@ fn storage_errors_are_retried_forever_and_never_dropped() {
     for _ in 0..10 {
         assert_eq!(
             sink.deliver("d", Some("mobile"), m.clone()),
-            Err("disk full".into())
+            Err(STORE_FAILED.into())
         );
     }
     assert_eq!(seen.lock().unwrap().len(), 10);
@@ -517,7 +517,7 @@ fn poll_backoff_is_capped() {
         &|| false,
         &|d| sleeps.lock().unwrap().push(d.as_secs()),
     );
-    assert_eq!(sleeps.lock().unwrap().iter().max(), Some(&300));
+    assert_eq!(sleeps.lock().unwrap().iter().max(), Some(&30));
     assert!(sleeps.lock().unwrap().iter().all(|s| *s >= 5));
 }
 
@@ -684,16 +684,44 @@ fn send_wait_is_capped_at_five_minutes() {
 }
 
 #[test]
-fn poll_failures_are_logged_on_the_first_error_and_on_each_class_change() {
+fn poll_failures_are_logged_with_their_cause_on_the_first_error_and_on_each_change() {
     let mut log = FailureLog::default();
     let busy = r#"{"error":"busy","retry_after":9}"#;
-    assert_eq!(log.note("relay unreachable"), Some("failed"));
-    assert_eq!(log.note("relay unreachable"), None);
-    assert_eq!(log.note(busy), Some("rate limited"));
-    assert_eq!(log.note(busy), None);
-    assert_eq!(log.note("HTTP 401"), Some("unauthorized"));
-    log.clear();
-    assert_eq!(log.note("HTTP 401"), Some("unauthorized"));
+    let busier = r#"{"error":"busy","retry_after":30}"#;
+    assert_eq!(
+        log.note("relay unreachable (timeout)").as_deref(),
+        Some("failed: relay unreachable (timeout)")
+    );
+    assert_eq!(log.note("relay unreachable (timeout)"), None);
+    assert_eq!(
+        log.note("relay unreachable (connect, os error 61)").as_deref(),
+        Some("failed: relay unreachable (connect, os error 61)")
+    );
+    assert_eq!(log.note(busy).as_deref(), Some("rate limited"));
+    assert_eq!(log.note(busier), None);
+    assert_eq!(
+        log.note(r#"{"error":"nope","http_status":401}"#).as_deref(),
+        Some("unauthorized: HTTP 401")
+    );
+    assert_eq!(
+        log.note(r#"{"error":"gone","http_status":404}"#).as_deref(),
+        Some("failed: HTTP 404")
+    );
+    assert_eq!(log.recovered(), Some(7));
+    assert_eq!(log.recovered(), None);
+    assert_eq!(
+        log.note(r#"{"error":"gone","http_status":404}"#).as_deref(),
+        Some("failed: HTTP 404")
+    );
+}
+
+#[test]
+fn a_poll_failure_never_logs_engine_text_that_may_hold_paths_or_labels() {
+    let mut log = FailureLog::default();
+    let line = log
+        .note("cannot write /home/<user>/state.json for Desk A")
+        .unwrap();
+    assert_eq!(line, "failed: other error");
 }
 
 #[test]

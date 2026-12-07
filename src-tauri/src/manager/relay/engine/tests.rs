@@ -3709,8 +3709,9 @@ fn a_failed_receipt_for_a_room_machine_no_runner_has_claimed_is_dropped() {
   post_receipt(&r, &my_id(&a), "r_1", receipt_of(&sent.id, "failed"));
   a.poll_once().unwrap();
   assert!(a.take_receipts().is_empty());
-  assert_eq!(a.drops(), ["receipt from a runner of another machine"]);
+  assert_eq!(a.drops(), ["failed receipt held until its runner claims the machine"]);
   assert!(!a.lock().st.bindings.contains_key(&room().machine));
+  assert_eq!(a.lock().held_receipts.len(), 1);
 }
 
 #[test]

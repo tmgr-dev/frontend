@@ -31,6 +31,7 @@ const CADENCE_LIVE: Duration = Duration::from_secs(1);
 const LIVE_GRACE: Duration = Duration::from_secs(120);
 const BACKOFF_START: Duration = Duration::from_secs(5);
 const BACKOFF_CAP: Duration = Duration::from_secs(300);
+const POLL_BACKOFF_CAP: Duration = Duration::from_secs(30);
 const WAIT_SETUP: Duration = Duration::from_secs(5);
 const WAIT_BROKEN: Duration = Duration::from_secs(60);
 const OUT_QUEUE: usize = 1024;
@@ -249,7 +250,7 @@ impl ChatSink for RelaySink {
                 }
                 Ok(())
             }
-            Err(IngestError::Storage(e)) => Err(e),
+            Err(IngestError::Storage(_)) => Err(STORE_FAILED.into()),
             Err(IngestError::Invalid(_)) => {
                 crate::daemon::log("chat relay: message dropped (invalid)");
                 if let (true, Some(give_up)) = (desktop, &self.give_up) {
@@ -307,17 +308,46 @@ fn error_class(e: &str) -> &'static str {
     }
 }
 
+const STORE_FAILED: &str = "the message store failed";
+
+fn failure_cause(e: &str) -> String {
+    if e == STORE_FAILED {
+        return e.into();
+    }
+    if e.starts_with("relay unreachable") {
+        return e.chars().take(80).collect();
+    }
+    match serde_json::from_str::<Value>(e)
+        .ok()
+        .and_then(|v| v["http_status"].as_u64())
+    {
+        Some(status) => format!("HTTP {status}"),
+        None => "other error".into(),
+    }
+}
+
 #[derive(Default)]
-pub(super) struct FailureLog(Option<&'static str>);
+pub(super) struct FailureLog {
+    last: Option<String>,
+    count: usize,
+}
 
 impl FailureLog {
-    pub(super) fn note(&mut self, e: &str) -> Option<&'static str> {
-        let class = error_class(e);
-        (self.0.replace(class) != Some(class)).then_some(class)
+    pub(super) fn note(&mut self, e: &str) -> Option<String> {
+        self.count += 1;
+        let line = match error_class(e) {
+            "rate limited" => "rate limited".to_owned(),
+            class => format!("{class}: {}", failure_cause(e)),
+        };
+        (self.last.as_ref() != Some(&line)).then(|| {
+            self.last = Some(line.clone());
+            line
+        })
     }
 
-    pub(super) fn clear(&mut self) {
-        self.0 = None;
+    pub(super) fn recovered(&mut self) -> Option<usize> {
+        self.last = None;
+        Some(std::mem::take(&mut self.count)).filter(|n| *n > 0)
     }
 }
 
@@ -359,15 +389,17 @@ pub fn run_poll(
         match relay.poll() {
             Ok(()) => {
                 backoff = BACKOFF_START;
-                failures.clear();
+                if let Some(n) = failures.recovered() {
+                    crate::daemon::log(&format!("chat relay: poll recovered after {n} failures"));
+                }
                 sleep(pace.next(live(), Instant::now()));
             }
             Err(e) => {
-                if let Some(class) = failures.note(&e) {
-                    crate::daemon::log(&format!("chat relay: poll failed ({class})"));
+                if let Some(line) = failures.note(&e) {
+                    crate::daemon::log(&format!("chat relay: poll failed ({line})"));
                 }
                 sleep(wait_for(backoff, &e));
-                backoff = (backoff * 2).min(BACKOFF_CAP);
+                backoff = (backoff * 2).min(POLL_BACKOFF_CAP);
             }
         }
     }

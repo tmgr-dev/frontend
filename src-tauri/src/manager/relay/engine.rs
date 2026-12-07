@@ -1827,7 +1827,15 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
               if c.held_receipts.len() >= MAX_HELD_RECEIPTS {
                 c.held_receipts.remove(0);
               }
+              let failed = receipt.state == ReceiptState::Failed;
+              if failed {
+                log::warn!("[manager] message {} was not delivered, waiting for its runner to claim the machine: {}", receipt.id, receipt.reason.as_deref().unwrap_or("no reason"));
+              }
               c.held_receipts.push(HeldReceipt { machine, from: opened.from.clone(), at_ms: now, receipt });
+              if failed {
+                c.drop_reason = Some("failed receipt held until its runner claims the machine");
+                return None;
+              }
             }
             c.drop_reason = Some("receipt from a runner of another machine");
             return None;
