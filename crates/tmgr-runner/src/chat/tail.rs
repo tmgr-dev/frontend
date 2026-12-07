@@ -422,6 +422,7 @@ fn claimed_codex_rollouts(home: &Path, s: &SessionInfo, sessions: &[SessionInfo]
         .collect()
 }
 
+#[cfg_attr(target_os = "macos", allow(unused_variables))]
 pub(super) fn codex_conversation_id(
     home: &Path,
     s: &SessionInfo,
@@ -431,11 +432,18 @@ pub(super) fn codex_conversation_id(
         return None;
     }
     #[cfg(target_os = "macos")]
-    if let Some(open) =
-        crate::questions::tail::locate_codex_rollout_for_pid(home, s.child_pid, &s.cwd)
     {
-        return codex_rollout_id(&open);
+        crate::questions::tail::locate_codex_rollout_for_pid(home, s.child_pid, &s.cwd)
+            .and_then(|open| codex_rollout_id(&open))
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        sole_new_rollout_id(home, s, sessions)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sole_new_rollout_id(home: &Path, s: &SessionInfo, sessions: &[SessionInfo]) -> Option<String> {
     if same_cwd_codex(s, sessions)
         .any(|p| p.state.kind != StateKind::Exited && p.agent_session_id.is_none())
     {
@@ -2026,6 +2034,7 @@ mod tests {
         s
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_codex_conversation_id_comes_from_the_one_new_rollout_of_the_folder() {
         let t = tempfile::tempdir().unwrap();
@@ -2059,6 +2068,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_codex_conversation_id_is_never_guessed_between_live_siblings_or_for_old_rollouts() {
         let t = tempfile::tempdir().unwrap();
@@ -2092,7 +2102,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_codex_conversation_id_follows_the_rollout_the_process_holds_open() {
+    fn a_codex_conversation_id_on_macos_comes_only_from_the_rollout_the_process_holds() {
         let t = tempfile::tempdir().unwrap();
         let home = t.path().join("home");
         let held = codex_rollout(&home, R1, "/work/app", "x");
@@ -2106,6 +2116,12 @@ mod tests {
             Some("01a2516d-87e2-7101-b369-8d8bdf103657")
         );
         assert_eq!(codex_conversation_id(&home, &b, &[a, b.clone()]), None);
+        let lone = live_codex("s_cccccccccc", 1, "/other");
+        codex_rollout(&home, R2, "/other", "z");
+        assert_eq!(
+            codex_conversation_id(&home, &lone, std::slice::from_ref(&lone)),
+            None
+        );
     }
 
     #[test]
@@ -2126,15 +2142,16 @@ mod tests {
             conversation_ids_in(&chat, &all, &home, (false, false)),
             [("s_agyagyagy".to_string(), "Ab12Cd34ef".to_string())]
         );
+        let mut expected = vec![("s_agyagyagy".to_string(), "Ab12Cd34ef".to_string())];
+        if !cfg!(target_os = "macos") {
+            expected.push((
+                "s_codexcodex".to_string(),
+                "01a2516d-87e2-7101-b369-8d8bdf103657".to_string(),
+            ));
+        }
         assert_eq!(
             conversation_ids_in(&chat, &all, &home, (true, false)),
-            [
-                ("s_agyagyagy".to_string(), "Ab12Cd34ef".to_string()),
-                (
-                    "s_codexcodex".to_string(),
-                    "01a2516d-87e2-7101-b369-8d8bdf103657".to_string()
-                )
-            ]
+            expected
         );
         let mut known = agy.clone();
         known.agent_session_id = Some("Zz99Yy88xx".into());
