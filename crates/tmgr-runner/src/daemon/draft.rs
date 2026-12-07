@@ -1121,6 +1121,20 @@ mod tests {
     }
 
     #[test]
+    fn declining_a_dangerous_dialog_needs_no_extra_confirm() {
+        for sender in [
+            DialogSender::LocalDesktop,
+            DialogSender::RemoteDesktop,
+            DialogSender::RemoteMobile { ack: false },
+        ] {
+            let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+            s.resolve_dialog(&id, None, Some(true), None, sender, DesktopPolicy::None)
+                .unwrap();
+            assert!(!queued(&rx).is_empty(), "{sender:?}");
+        }
+    }
+
+    #[test]
     fn dangerous_dialog_from_local_cli_is_allowed_under_any_policy() {
         let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
         s.resolve_dialog(

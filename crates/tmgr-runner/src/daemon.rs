@@ -1689,7 +1689,7 @@ impl Session {
                     "the interactive prompt changed since it was shown".into(),
                 ));
             }
-            if live.dialog.dangerous {
+            if live.dialog.dangerous && cancel != Some(true) {
                 if let Some(msg) = sender.dangerous_refusal(desktop_policy) {
                     return Err(ResolveDialogErr::Forbidden(msg));
                 }
