@@ -28,16 +28,26 @@ const MAX_EXIT_RETRIES: u8 = 5;
 pub(super) struct OpenTail {
     id: String,
     room: RoomRef,
-    seq: i64,
+    ts: i64,
+    after: String,
     sent: Option<ChatActivity>,
     drained_exit: bool,
     exit_attempts: u8,
 }
 
+type Cursor = (i64, String);
+
+const LEGACY_CURSOR: i64 = -1;
+
 #[derive(Serialize, Deserialize)]
 struct Saved {
     id: String,
+    #[serde(default)]
     seq: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ts: Option<i64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    after: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     done: bool,
 }
@@ -147,7 +157,7 @@ fn load(dir: &Path, session: &str, room: &RoomRef) -> LoadState {
     let Ok(saved) = serde_json::from_slice::<Saved>(&buf) else {
         return LoadState::Corrupt;
     };
-    if !valid_id(&saved.id) || saved.seq < 0 {
+    if !valid_id(&saved.id) || saved.seq < 0 || saved.ts.is_some_and(|ts| ts < 0) {
         return LoadState::Corrupt;
     }
     if saved.done {
@@ -156,7 +166,8 @@ fn load(dir: &Path, session: &str, room: &RoomRef) -> LoadState {
     LoadState::Loaded(Box::new(OpenTail {
         id: saved.id,
         room: room.clone(),
-        seq: saved.seq,
+        ts: saved.ts.unwrap_or(LEGACY_CURSOR),
+        after: saved.after,
         sent: None,
         drained_exit: false,
         exit_attempts: 0,
@@ -182,7 +193,9 @@ fn save_state(dir: &Path, session: &str, t: &OpenTail, done: bool) {
             .open(&tmp)?;
         let bytes = serde_json::to_vec(&Saved {
             id: t.id.clone(),
-            seq: t.seq,
+            seq: 0,
+            ts: (t.ts >= 0).then_some(t.ts),
+            after: t.after.clone(),
             done,
         })
         .map_err(std::io::Error::other)?;
@@ -205,24 +218,24 @@ fn exists(conn: &Connection, id: &str, cwd: &str) -> bool {
     .is_ok_and(|n| n == 1)
 }
 
-fn initial_seq_for_explicit(conn: &Connection, id: &str, since_ms: u64) -> i64 {
+fn initial_cursor(conn: &Connection, id: &str, since_ms: u64) -> Cursor {
     conn.query_row(
-        "SELECT COALESCE(max(rowid), 0) FROM message WHERE session_id=?1 AND time_created < ?2",
+        "SELECT time_created, id FROM message WHERE session_id=?1 AND time_created < ?2 \
+         ORDER BY time_created DESC, id DESC LIMIT 1",
         params![id, since_ms as i64],
-        |r| r.get::<_, i64>(0),
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
     )
-    .unwrap_or(0)
-    .max(0)
+    .unwrap_or((0, String::new()))
 }
 
-fn resolve(conn: &Connection, chat: &Chat, s: &SessionInfo) -> Option<(String, i64)> {
+fn resolve(conn: &Connection, chat: &Chat, s: &SessionInfo) -> Option<(String, Cursor)> {
     let since_ms = s.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS);
     if let Some(id) = s
         .agent_session_id
         .as_deref()
         .filter(|id| valid_id(id) && exists(conn, id, &s.cwd))
     {
-        return Some((id.to_owned(), initial_seq_for_explicit(conn, id, since_ms)));
+        return Some((id.to_owned(), initial_cursor(conn, id, since_ms)));
     }
     let room = tail::room_of(chat, s);
     let owners: Vec<(String, u64)> = chat
@@ -240,11 +253,11 @@ fn resolve(conn: &Connection, chat: &Chat, s: &SessionInfo) -> Option<(String, i
     }
     let mut stmt = conn
         .prepare(
-            "SELECT v.id, m.id, m.rowid, m.time_created FROM session v \
+            "SELECT v.id, m.id, m.time_created FROM session v \
              JOIN message m ON m.session_id=v.id \
              WHERE v.directory=?1 AND v.time_created>=?2 AND m.time_created>=?2 \
                AND json_extract(m.data, '$.role')='user' \
-             ORDER BY m.rowid ASC",
+             ORDER BY m.time_created ASC, m.id ASC",
         )
         .ok()?;
     let rows = stmt
@@ -253,14 +266,13 @@ fn resolve(conn: &Connection, chat: &Chat, s: &SessionInfo) -> Option<(String, i
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, i64>(2)?,
-                r.get::<_, i64>(3)?,
             ))
         })
         .ok()?
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
-    let mut matches: HashMap<String, i64> = HashMap::new();
-    for (id, message_id, seq, created) in rows {
+    let mut matches: HashMap<String, Cursor> = HashMap::new();
+    for (id, message_id, created) in rows {
         if !valid_id(&id) {
             continue;
         }
@@ -277,7 +289,7 @@ fn resolve(conn: &Connection, chat: &Chat, s: &SessionInfo) -> Option<(String, i
                 && msg_ts <= owner_ts.saturating_add(OWNER_MATCH_AFTER_MS)
         });
         if correlated {
-            matches.entry(id).or_insert(seq.max(0));
+            matches.entry(id).or_insert((created, message_id));
         }
     }
     if matches.len() == 1 {
@@ -479,51 +491,32 @@ fn parse_tool_calls(raw_rows: Vec<String>, force_idle: bool) -> Vec<(ToolCall, S
 fn turn_tools(
     conn: &Connection,
     id: &str,
-    up_to_seq: Option<i64>,
+    up_to: Option<&Cursor>,
     force_idle: bool,
 ) -> Vec<(ToolCall, String)> {
     let mut raw_rows = Vec::new();
-    match up_to_seq {
-        Some(seq) => {
-            let prev_user: i64 = conn
-                .query_row(
-                    "SELECT COALESCE(max(rowid), 0) FROM message WHERE session_id=?1 AND json_extract(data, '$.role')='user' AND rowid < ?2",
-                    params![id, seq],
-                    |r| r.get(0),
-                )
-                .unwrap_or(0);
-            if let Ok(mut stmt) = conn.prepare(
-                "SELECT p.data FROM part p \
-                 JOIN message m ON m.id = p.message_id AND m.session_id = p.session_id \
-                 WHERE p.session_id=?1 AND json_extract(p.data, '$.type')='tool' AND m.rowid > ?2 AND m.rowid <= ?3 \
-                 ORDER BY m.rowid DESC, p.id DESC LIMIT 20",
-            ) {
-                if let Ok(rows) =
-                    stmt.query_map(params![id, prev_user, seq], |r| r.get::<_, String>(0))
-                {
-                    raw_rows.extend(rows.flatten());
-                }
-            }
-        }
-        None => {
-            let last_user: i64 = conn
-                .query_row(
-                    "SELECT COALESCE(max(rowid), 0) FROM message WHERE session_id=?1 AND json_extract(data, '$.role')='user'",
-                    [id],
-                    |r| r.get(0),
-                )
-                .unwrap_or(0);
-            if let Ok(mut stmt) = conn.prepare(
-                "SELECT p.data FROM part p \
-                 JOIN message m ON m.id = p.message_id AND m.session_id = p.session_id \
-                 WHERE p.session_id=?1 AND json_extract(p.data, '$.type')='tool' AND m.rowid > ?2 \
-                 ORDER BY m.rowid DESC, p.id DESC LIMIT 20",
-            ) {
-                if let Ok(rows) = stmt.query_map(params![id, last_user], |r| r.get::<_, String>(0))
-                {
-                    raw_rows.extend(rows.flatten());
-                }
-            }
+    let prev_user: Cursor = conn
+        .query_row(
+            "SELECT time_created, id FROM message WHERE session_id=?1 AND json_extract(data, '$.role')='user' \
+             AND (?2 IS NULL OR (time_created, id) < (?2, ?3)) \
+             ORDER BY time_created DESC, id DESC LIMIT 1",
+            params![id, up_to.map(|c| c.0), up_to.map(|c| c.1.as_str())],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .unwrap_or((LEGACY_CURSOR, String::new()));
+    let upper = up_to.map_or((i64::MAX, String::new()), Clone::clone);
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT p.data FROM part p \
+         JOIN message m ON m.id = p.message_id AND m.session_id = p.session_id \
+         WHERE p.session_id=?1 AND json_extract(p.data, '$.type')='tool' \
+           AND (m.time_created, m.id) > (?2, ?3) AND (m.time_created, m.id) <= (?4, ?5) \
+         ORDER BY m.time_created DESC, m.id DESC, p.id DESC LIMIT 20",
+    ) {
+        if let Ok(rows) = stmt.query_map(
+            params![id, prev_user.0, prev_user.1, upper.0, upper.1],
+            |r| r.get::<_, String>(0),
+        ) {
+            raw_rows.extend(rows.flatten());
         }
     }
     parse_tool_calls(raw_rows, force_idle)
@@ -588,19 +581,19 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
     let mut posted_finished = false;
     loop {
         let Ok(mut stmt) = conn.prepare(
-            "SELECT id, rowid, json_extract(data, '$.role'), data, time_created FROM message \
-             WHERE session_id=?1 AND rowid>?2 ORDER BY rowid LIMIT ?3",
+            "SELECT id, json_extract(data, '$.role'), data, time_created FROM message \
+             WHERE session_id=?1 AND (time_created, id) > (?2, ?3) \
+             ORDER BY time_created, id LIMIT ?4",
         ) else {
             caught_up = false;
             break;
         };
-        let Ok(mapped) = stmt.query_map(params![t.id, t.seq, PAGE_LIMIT], |r| {
+        let Ok(mapped) = stmt.query_map(params![t.id, t.ts, t.after, PAGE_LIMIT], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, i64>(4)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
             ))
         }) else {
             caught_up = false;
@@ -612,7 +605,7 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
         };
         let page_len = page.len() as i64;
         let mut stopped = false;
-        for (message_id, seq, kind, raw, created) in page {
+        for (message_id, kind, raw, created) in page {
             let kind = kind.as_deref().unwrap_or("");
             if kind == "user" {
                 let body = text(conn, &message_id);
@@ -628,6 +621,7 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
                 let finish = match data.get("finish").and_then(Value::as_str) {
                     Some(f) => f,
                     None if data.pointer("/time/completed").is_some() => "error",
+                    None if newer_user(conn, &t.id, created, &message_id) => "error",
                     None => {
                         caught_up = false;
                         stopped = true;
@@ -643,7 +637,9 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
                     if !already_posted {
                         let pre_activity = if finish != "tool-calls" {
                             let (calls, used): (Vec<_>, Vec<_>) =
-                                turn_tools(conn, &t.id, Some(seq), true).into_iter().unzip();
+                                turn_tools(conn, &t.id, Some(&(created, message_id.clone())), true)
+                                    .into_iter()
+                                    .unzip();
                             if calls.is_empty() {
                                 None
                             } else {
@@ -672,7 +668,7 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
                             user: false,
                             text: body,
                             ts,
-                            end: seq.max(0) as u64,
+                            end: created.max(0) as u64,
                         };
                         let meta = SessionMeta {
                             agent: s.profile.clone().or_else(|| Some("opencode".into())),
@@ -691,7 +687,7 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
                             user: chat.last_question_user(&s.id),
                             text: q_text,
                             asked: Vec::new(),
-                            turn: seq.max(0) as u64,
+                            turn: created.max(0) as u64,
                             asked_s,
                         };
                         if let Err(e) = chat.record_question_batch(&s.id, &[q_turn], None, now_s) {
@@ -711,7 +707,8 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
                     }
                 }
             }
-            t.seq = seq;
+            t.ts = created;
+            t.after = message_id;
             save(dir, &s.id, t);
         }
         if stopped || page_len < PAGE_LIMIT {
@@ -728,6 +725,16 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
     }
     chat.mention_pass(&room, caught_up);
     caught_up
+}
+
+fn newer_user(conn: &Connection, session: &str, created: i64, id: &str) -> bool {
+    conn.query_row(
+        "SELECT count(*) FROM message WHERE session_id=?1 AND json_extract(data, '$.role')='user' \
+         AND (time_created, id) > (?2, ?3)",
+        params![session, created, id],
+        |r| r.get::<_, i64>(0),
+    )
+    .is_ok_and(|n| n > 0)
 }
 
 fn retire_if_sent(chat: &Chat, t: &OpenTail) {
@@ -792,10 +799,11 @@ fn capture_with(
                 (!exited)
                     .then(|| resolve(&conn, chat, s))
                     .flatten()
-                    .map(|(id, seq)| OpenTail {
+                    .map(|(id, (ts, after))| OpenTail {
                         id,
                         room: room.clone(),
-                        seq,
+                        ts,
+                        after,
                         sent: None,
                         drained_exit: false,
                         exit_attempts: 0,
@@ -803,6 +811,14 @@ fn capture_with(
             }) else {
                 continue;
             };
+            let mut t = t;
+            if t.ts == LEGACY_CURSOR {
+                (t.ts, t.after) = initial_cursor(
+                    &conn,
+                    &t.id,
+                    s.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS),
+                );
+            }
             save(store.dir(), &s.id, &t);
             tails.insert(s.id.clone(), t);
         }
@@ -947,11 +963,12 @@ mod tests {
         add_part(c, msg, sid, ord, data, created);
     }
 
-    fn tail_at(chat: &Chat, s: &SessionInfo, id: &str, seq: i64) -> OpenTail {
+    fn tail_at(chat: &Chat, s: &SessionInfo, id: &str, cur: (i64, &str)) -> OpenTail {
         OpenTail {
             id: id.into(),
             room: chat.session_room(&s.id),
-            seq,
+            ts: cur.0,
+            after: cur.1.into(),
             sent: None,
             drained_exit: false,
             exit_attempts: 0,
@@ -1026,10 +1043,10 @@ mod tests {
             now + 10,
         );
 
-        let (id, seq) = resolve(&c, &chat, &s).expect("bind by owner text");
+        let (id, cur) = resolve(&c, &chat, &s).expect("bind by owner text");
         assert_eq!(id, "ses_real");
-        assert_eq!(seq, 1);
-        let mut t = tail_at(&chat, &s, &id, seq);
+        assert_eq!(cur, (now, "msg_001".to_string()));
+        let mut t = tail_at(&chat, &s, &id, (cur.0, &cur.1));
         poll(&c, &chat, &s, &mut t, tmp.path());
         let history = chat.history(&chat.session_room(&s.id), None, None).unwrap();
         let replies: Vec<_> = history
@@ -1038,7 +1055,7 @@ mod tests {
             .map(|m| m.body_md.as_str())
             .collect();
         assert_eq!(replies, vec!["Here are the files"]);
-        assert_eq!(t.seq, 3);
+        assert_eq!(t.after, "msg_003");
     }
 
     #[test]
@@ -1061,7 +1078,10 @@ mod tests {
         add_assistant(&c, "msg_old", "ses_one", Some("stop"), now - 500);
         add_user(&c, "msg_one", "ses_one", "unique prompt", now);
         add_user(&c, "msg_two", "ses_two", "different prompt", now);
-        assert_eq!(resolve(&c, &chat, &s), Some(("ses_one".into(), 2)));
+        assert_eq!(
+            resolve(&c, &chat, &s),
+            Some(("ses_one".into(), (now, "msg_one".to_string())))
+        );
 
         c.execute(
             "UPDATE part SET data=?1 WHERE message_id='msg_two'",
@@ -1073,7 +1093,10 @@ mod tests {
             [now + 120_000],
         )
         .unwrap();
-        assert_eq!(resolve(&c, &chat, &s), Some(("ses_one".into(), 2)));
+        assert_eq!(
+            resolve(&c, &chat, &s),
+            Some(("ses_one".into(), (now, "msg_one".to_string())))
+        );
 
         c.execute(
             "UPDATE message SET time_created=?1 WHERE id='msg_two'",
@@ -1113,7 +1136,10 @@ mod tests {
         let c = db();
         add_session(&c, "ses_exp", "/work", now - 20_000);
         add_user(&c, "msg_h", "ses_exp", "earlier", now - 10_000);
-        assert_eq!(resolve(&c, &chat, &s), Some(("ses_exp".into(), 1)));
+        assert_eq!(
+            resolve(&c, &chat, &s),
+            Some(("ses_exp".into(), (now - 10_000, "msg_h".to_string())))
+        );
         s.agent_session_id = Some("ses_missing".into());
         assert_eq!(resolve(&c, &chat, &s), None);
     }
@@ -1154,7 +1180,7 @@ mod tests {
         assert_eq!(event.calls[0].summary, "API_TOKEN=… cargo test");
         assert!(!encoded.contains("SECRET_ARG") && !encoded.contains("SECRET_OUTPUT"));
 
-        let mut t = tail_at(&chat, &s, "ses_one", 1);
+        let mut t = tail_at(&chat, &s, "ses_one", (now, "msg_u1"));
         poll(&c, &chat, &s, &mut t, tmp.path());
         poll(&c, &chat, &s, &mut t, tmp.path());
 
@@ -1165,7 +1191,7 @@ mod tests {
         assert_eq!(pre_event.used, vec!["bash".to_string()]);
         assert!(ordered.try_recv().is_err());
 
-        t.seq = 1;
+        (t.ts, t.after) = (now, "msg_u1".into());
         poll(&c, &chat, &s, &mut t, tmp.path());
         let history = chat.history(&chat.session_room(&s.id), None, None).unwrap();
         assert_eq!(
@@ -1187,9 +1213,9 @@ mod tests {
         add_session(&c, "ses_one", "/work", now);
         add_assistant(&c, "msg_a1", "ses_one", None, now);
         add_text(&c, "msg_a1", "ses_one", "1", "partial", now);
-        let mut t = tail_at(&chat, &s, "ses_one", 0);
+        let mut t = tail_at(&chat, &s, "ses_one", (0, ""));
         poll(&c, &chat, &s, &mut t, tmp.path());
-        assert_eq!(t.seq, 0);
+        assert_eq!(t.after, "");
         assert!(chat
             .history(&chat.session_room(&s.id), None, None)
             .unwrap()
@@ -1202,7 +1228,7 @@ mod tests {
         )
         .unwrap();
         poll(&c, &chat, &s, &mut t, tmp.path());
-        assert_eq!(t.seq, 1);
+        assert_eq!(t.after, "msg_a1");
         let history = chat.history(&chat.session_room(&s.id), None, None).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].body_md, "complete reply");
@@ -1226,12 +1252,92 @@ mod tests {
         .unwrap();
         add_assistant(&c, "msg_ok", "ses_one", Some("stop"), now + 2);
         add_text(&c, "msg_ok", "ses_one", "1", "after the error", now + 2);
-        let mut t = tail_at(&chat, &s, "ses_one", 0);
+        let mut t = tail_at(&chat, &s, "ses_one", (0, ""));
         poll(&c, &chat, &s, &mut t, tmp.path());
-        assert_eq!(t.seq, 2);
+        assert_eq!(t.after, "msg_ok");
         let history = chat.history(&chat.session_room(&s.id), None, None).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].body_md, "after the error");
+    }
+
+    #[test]
+    fn an_abandoned_assistant_row_stops_blocking_once_a_newer_user_message_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        let now = super::super::now_ms() as i64;
+        let s = session(now as u64 - 100);
+        let c = db();
+        add_session(&c, "ses_one", "/work", now);
+        add_assistant(&c, "msg_a1", "ses_one", None, now);
+        add_text(&c, "msg_a1", "ses_one", "1", "never finished", now);
+        let mut t = tail_at(&chat, &s, "ses_one", (0, ""));
+        poll(&c, &chat, &s, &mut t, tmp.path());
+        assert_eq!(t.after, "");
+
+        add_user(&c, "msg_u2", "ses_one", "next", now + 5);
+        add_assistant(&c, "msg_a2", "ses_one", Some("stop"), now + 6);
+        add_text(&c, "msg_a2", "ses_one", "1", "fresh reply", now + 6);
+        poll(&c, &chat, &s, &mut t, tmp.path());
+        assert_eq!(t.after, "msg_a2");
+        let bodies: Vec<_> = chat
+            .history(&chat.session_room(&s.id), None, None)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.body_md)
+            .collect();
+        assert!(bodies.contains(&"fresh reply".to_string()));
+    }
+
+    #[test]
+    fn the_cursor_survives_vacuum_renumbering_rowids() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        let now = super::super::now_ms() as i64;
+        let s = session(now as u64 - 100);
+        let db_file = tmp.path().join("vac.db");
+        let c = file_db(&db_file);
+        add_session(&c, "ses_one", "/work", now);
+        add_assistant(&c, "msg_a1", "ses_one", Some("stop"), now + 1);
+        add_text(&c, "msg_a1", "ses_one", "1", "first", now + 1);
+        add_assistant(&c, "msg_a2", "ses_one", Some("stop"), now + 2);
+        add_text(&c, "msg_a2", "ses_one", "1", "second", now + 2);
+        let mut t = tail_at(&chat, &s, "ses_one", (0, ""));
+        poll(&c, &chat, &s, &mut t, tmp.path());
+        c.execute("DELETE FROM message WHERE id='msg_a1'", [])
+            .unwrap();
+        c.execute_batch("VACUUM").unwrap();
+        add_assistant(&c, "msg_a3", "ses_one", Some("stop"), now + 3);
+        add_text(&c, "msg_a3", "ses_one", "1", "third", now + 3);
+        poll(&c, &chat, &s, &mut t, tmp.path());
+        let bodies: Vec<_> = chat
+            .history(&chat.session_room(&s.id), None, None)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.body_md)
+            .collect();
+        assert_eq!(bodies, vec!["first", "second", "third"]);
+    }
+
+    #[test]
+    fn saved_state_round_trips_and_legacy_state_is_rebased_on_load() {
+        let tmp = tempfile::tempdir().unwrap();
+        let room = RoomRef::session("m1", "s_abcdefghij");
+        let path = saved_path(tmp.path(), "s_abcdefghij").unwrap();
+        fs::write(&path, r#"{"id":"ses_old","seq":7}"#).unwrap();
+        let LoadState::Loaded(t) = load(tmp.path(), "s_abcdefghij", &room) else {
+            panic!("legacy state must load");
+        };
+        assert_eq!(t.ts, LEGACY_CURSOR);
+        let t2 = OpenTail {
+            ts: 55,
+            after: "msg_x".into(),
+            ..*t
+        };
+        save(tmp.path(), "s_abcdefghij", &t2);
+        let LoadState::Loaded(back) = load(tmp.path(), "s_abcdefghij", &room) else {
+            panic!("saved state must load");
+        };
+        assert_eq!((back.ts, back.after.as_str()), (55, "msg_x"));
     }
 
     #[test]
@@ -1339,7 +1445,7 @@ mod tests {
         );
         add_text(&c, "a2", "ses_multi", "2", "Done.", now + 30);
 
-        let mut t = tail_at(&chat, &s, "ses_multi", 0);
+        let mut t = tail_at(&chat, &s, "ses_multi", (0, ""));
         poll(&c, &chat, &s, &mut t, tmp.path());
 
         let (p1, pre1) = ordered.try_recv().unwrap();
