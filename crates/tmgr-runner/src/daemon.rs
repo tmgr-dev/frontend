@@ -1462,9 +1462,9 @@ impl Session {
         if let Some(p) = &i.meta.profile {
             return Some(p.clone());
         }
-        let sample = (*lock(&self.fg)).filter(|(_, at)| at.elapsed() <= STAT_FRESH);
-        match sample {
-            Some((pg, _)) => self.leader.profile(pg),
+        match *lock(&self.fg) {
+            Some((pg, at)) if at.elapsed() <= STAT_FRESH => self.leader.profile(pg),
+            Some(_) => None,
             None => {
                 let argv0 = i.meta.argv.first().map_or("", String::as_str);
                 crate::agentid::profile_of(argv0, &i.meta.argv)

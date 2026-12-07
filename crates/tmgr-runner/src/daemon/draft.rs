@@ -971,8 +971,16 @@ mod tests {
     }
 
     #[test]
-    fn a_profileless_claude_argv_session_with_a_stale_foreground_falls_back_to_argv() {
+    fn a_profileless_claude_argv_session_with_a_stale_foreground_has_no_dialog() {
         let s = claude_argv_session("/usr/bin/vim", &["vim"], false);
+        s.feed(approval_prompt().as_bytes(), true);
+        assert!(s.active_dialog().is_none());
+    }
+
+    #[test]
+    fn a_profileless_claude_argv_session_never_sampled_falls_back_to_argv() {
+        let s = claude_argv_session("/usr/bin/vim", &["vim"], false);
+        *lock(&s.fg) = None;
         s.feed(approval_prompt().as_bytes(), true);
         assert!(s.active_dialog().is_some());
     }

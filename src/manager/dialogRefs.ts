@@ -9,6 +9,8 @@ const SESSION_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const DIALOG_ID_RE = /^[0-9a-f]{16}$/;
 
 export const dialogRefOf = (m: ChatMessage): DialogRef | undefined => {
+	if (m.author.kind !== 'manager' || m.room.kind !== 'manager')
+		return undefined;
 	const ref: unknown = m.dialog_ref;
 	if (!ref || typeof ref !== 'object') return undefined;
 	const { session, dialog_id } = ref as Record<string, unknown>;

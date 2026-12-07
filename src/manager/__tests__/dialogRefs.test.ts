@@ -58,6 +58,23 @@ describe('dialogRefOf', () => {
 	])('treats %j as absent', (ref) => {
 		expect(dialogRefOf(msg(ref))).toBeUndefined();
 	});
+
+	it('ignores a ref on a message the manager did not author', () => {
+		const m = msg({ session: 's1', dialog_id: ID });
+		expect(
+			dialogRefOf({ ...m, author: { kind: 'owner', id: 'o' } } as ChatMessage),
+		).toBeUndefined();
+	});
+
+	it('ignores a ref outside the manager room', () => {
+		const m = msg({ session: 's1', dialog_id: ID });
+		expect(
+			dialogRefOf({
+				...m,
+				room: { kind: 'session', machine: 'mx', session: 's1' },
+			} as ChatMessage),
+		).toBeUndefined();
+	});
 });
 
 describe('liveDialogFor', () => {
