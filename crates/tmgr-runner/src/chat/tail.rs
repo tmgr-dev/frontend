@@ -1,5 +1,6 @@
 use super::{lock, Chat};
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -442,7 +443,56 @@ pub fn capture(chat: &Chat, sessions: &[SessionInfo]) -> Vec<(String, String)> {
     super::agy::capture(chat, sessions, agy_allowed);
     titles.extend(super::agy::titles(chat, sessions, agy_allowed));
     super::opencode::capture(chat, sessions, opencode_allowed);
+    if let Some(c) = consent.as_ref() {
+        post_consent_hints(chat, sessions, c);
+    }
     titles
+}
+
+fn post_consent_hints(chat: &Chat, sessions: &[SessionInfo], c: &tmgr_usage::consent::LogConsent) {
+    use tmgr_usage::consent::ReadLogs;
+    if c.state == ReadLogs::Denied {
+        return;
+    }
+    for s in sessions
+        .iter()
+        .filter(|s| s.state.kind != StateKind::Exited)
+    {
+        let (kind, name, flag, allowed) = match s.profile.as_deref() {
+            Some("agy") => ("agy", "Antigravity", "agy-allow", c.allows_agy()),
+            Some("opencode") => (
+                "opencode",
+                "OpenCode",
+                "opencode-allow",
+                c.allows_opencode(),
+            ),
+            _ => continue,
+        };
+        if allowed {
+            continue;
+        }
+        let steps = if c.state == ReadLogs::Granted {
+            format!("`tmgr usage consent {flag}`")
+        } else if c.claude || c.codex {
+            format!("`tmgr usage consent allow` and `tmgr usage consent {flag}`")
+        } else {
+            format!(
+                "`tmgr usage consent allow` (it also turns on Claude Code and Codex reading) and `tmgr usage consent {flag}`"
+            )
+        };
+        let text = format!(
+            "Replies are not mirrored to Manager chat because reading {name} transcripts is off. Run {steps} to turn it on."
+        );
+        let digest = sha2::Sha256::digest(format!("consent-hint:{kind}:{}", s.id).as_bytes());
+        let id = format!(
+            "m_{}",
+            digest[..16]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        let _ = chat.system_once(&room_of(chat, s), &id, super::now_ms(), &text);
+    }
 }
 
 fn activity_of(room: &RoomRef, s: &SessionInfo, scan: Option<&StatusScan>) -> ChatActivity {
@@ -857,6 +907,72 @@ mod tests {
     }
 
     const SID: &str = "s_abcdefghij";
+
+    #[test]
+    fn consent_hint_is_posted_once_per_session_without_granting() {
+        use tmgr_usage::consent::{LogConsent, ReadLogs};
+        let t = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&t.path().join("run"));
+        let granted = LogConsent {
+            state: ReadLogs::Granted,
+            claude: true,
+            codex: true,
+            ..LogConsent::default()
+        };
+        let s = [
+            info("s_opencode01", "opencode", "working"),
+            info("s_agy0000001", "agy", "waiting"),
+            info("s_claude0001", "claude-code", "working"),
+            info("s_codex00001", "codex", "working"),
+            info("s_exited0001", "opencode", "exited"),
+        ];
+        post_consent_hints(&chat, &s, &granted);
+        post_consent_hints(&chat, &s, &granted);
+        let oc = bodies(&chat, "s_opencode01");
+        assert_eq!(oc.len(), 1);
+        assert!(
+            oc[0].contains("OpenCode") && oc[0].contains("`tmgr usage consent opencode-allow`")
+        );
+        assert!(!oc[0].contains("consent allow"));
+        let agy = bodies(&chat, "s_agy0000001");
+        assert_eq!(agy.len(), 1);
+        assert!(agy[0].contains("agy-allow"));
+        assert!(bodies(&chat, "s_claude0001").is_empty());
+        assert!(bodies(&chat, "s_codex00001").is_empty());
+        assert!(bodies(&chat, "s_exited0001").is_empty());
+    }
+
+    #[test]
+    fn consent_hint_is_skipped_when_the_flag_is_on_or_reading_is_denied() {
+        use tmgr_usage::consent::{LogConsent, ReadLogs};
+        let t = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&t.path().join("run"));
+        let s = [info("s_opencode01", "opencode", "working")];
+        let on = LogConsent {
+            state: ReadLogs::Granted,
+            opencode: true,
+            ..LogConsent::default()
+        };
+        post_consent_hints(&chat, &s, &on);
+        let denied = LogConsent {
+            state: ReadLogs::Denied,
+            ..LogConsent::default()
+        };
+        post_consent_hints(&chat, &s, &denied);
+        assert!(bodies(&chat, "s_opencode01").is_empty());
+    }
+
+    #[test]
+    fn consent_hint_names_allow_when_reading_is_not_granted_yet() {
+        use tmgr_usage::consent::LogConsent;
+        let t = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&t.path().join("run"));
+        let s = [info("s_opencode01", "opencode", "working")];
+        post_consent_hints(&chat, &s, &LogConsent::default());
+        let b = bodies(&chat, "s_opencode01");
+        assert_eq!(b.len(), 1);
+        assert!(b[0].contains("`tmgr usage consent allow`") && b[0].contains("opencode-allow"));
+    }
 
     #[test]
     fn the_agent_title_follows_the_transcript_and_a_custom_one_wins() {
