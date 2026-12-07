@@ -325,16 +325,29 @@ fn consent(command: Option<ConsentCommand>) -> Result<Output> {
             "Not decided yet: tmgr reads the Claude Code and Codex logs only when you run a usage command; TMGR desktop and background scans wait for `tmgr usage consent allow`. {kept}"
         ),
     };
-    human.push_str(if c.agy && c.state == ReadLogs::Granted {
-        " Antigravity CLI (agy) chat transcript reading is on; `tmgr usage consent agy-deny` turns it off."
-    } else {
-        " Antigravity CLI (agy) chat transcript reading is off; run `tmgr usage consent allow` and `tmgr usage consent agy-allow` to enable it."
-    });
-    human.push_str(if c.opencode && c.state == ReadLogs::Granted {
-        " OpenCode chat transcript reading is on; `tmgr usage consent opencode-deny` turns it off."
-    } else {
-        " OpenCode chat transcript reading is off; run `tmgr usage consent allow` and `tmgr usage consent opencode-allow` to enable it."
-    });
+    for (on, name, flag) in [
+        (c.agy, "Antigravity CLI (agy)", "agy"),
+        (c.opencode, "OpenCode", "opencode"),
+    ] {
+        if on && c.state == ReadLogs::Granted {
+            human.push_str(&format!(
+                " {name} chat transcript reading is on; `tmgr usage consent {flag}-deny` turns it off."
+            ));
+        } else if c.state == ReadLogs::Granted {
+            human.push_str(&format!(
+                " {name} chat transcript reading is off; run `tmgr usage consent {flag}-allow` to enable it."
+            ));
+        } else {
+            let also = if c.claude || c.codex {
+                ""
+            } else {
+                " (`allow` also turns on Claude Code and Codex reading)"
+            };
+            human.push_str(&format!(
+                " {name} chat transcript reading is off; run `tmgr usage consent allow`{also} and `tmgr usage consent {flag}-allow` to enable it."
+            ));
+        }
+    }
     Ok(Output::new(
         json!({
             "state": c.state.as_str(),
