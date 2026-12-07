@@ -1212,7 +1212,24 @@ fn resume_report(r: &RestoredRun, bin: &str) -> String {
     format!("{how} {name} ({id}){conversation}; attach with: {bin} attach {id}")
 }
 
+fn refuse_unresumable_without_terminal(a: &ResumeArgs) -> Result<()> {
+    if a.fork
+        || crate::interact::is_interactive()
+        || (valid_resume_id(&a.session) && !super::resume_any::is_tmgr_session(&a.session)?)
+    {
+        return Ok(());
+    }
+    match with_session(&a.session) {
+        Ok((_, s)) => match super::resume_any::refusal_before_start(&s, a.no_sandbox) {
+            Some(e) => Err(e),
+            None => Ok(()),
+        },
+        Err(_) => Ok(()),
+    }
+}
+
 fn resume(o: &Opts, a: &ResumeArgs) -> Result<i32> {
+    refuse_unresumable_without_terminal(a)?;
     tmgr_link::privileged::guard()?;
     if valid_resume_id(&a.session) && !super::resume_any::is_tmgr_session(&a.session)? {
         return super::resume_any::external(o, a);
@@ -1230,6 +1247,14 @@ fn resume(o: &Opts, a: &ResumeArgs) -> Result<i32> {
     let (warnings, known) = super::resume_any::tmgr_resume_checks(&s, a.no_sandbox)?;
     if let Some(e) =
         super::resume_any::unresumable(&s, a.no_sandbox, super::resume_any::log_id(&s).is_some())
+            .or_else(|| {
+                super::resume_any::unresumable_without_flag(
+                    &s,
+                    a.no_sandbox,
+                    &super::resume_any::real_conversation,
+                    &|x| super::resume_any::log_id(x).is_some(),
+                )
+            })
     {
         return super::resume_any::offer_fresh(o, a, &s, e);
     }

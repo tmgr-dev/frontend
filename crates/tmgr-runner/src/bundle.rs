@@ -6,8 +6,8 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use tmgr_ipc::api::{
-    AuthorKind, BundlePersona, BundleTeam, CwdPin, ErrorCode, RunBundle, RunCreateReq, TeamLink,
-    TeamMode, TeamRole,
+    AuthorKind, BundlePersona, BundleTeam, ErrorCode, RunBundle, RunCreateReq, TeamLink, TeamMode,
+    TeamRole,
 };
 
 pub type Refusal = (ErrorCode, String);

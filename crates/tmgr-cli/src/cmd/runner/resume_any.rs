@@ -122,6 +122,29 @@ pub(super) fn unresumable(s: &SessionInfo, no_sandbox: bool, from_log: bool) -> 
     )
 }
 
+pub(super) fn unresumable_without_flag(
+    s: &SessionInfo,
+    no_sandbox: bool,
+    find: &dyn Fn(&SessionInfo) -> Option<String>,
+    from_log: &dyn Fn(&SessionInfo) -> bool,
+) -> Option<Error> {
+    if no_sandbox || !s.no_sandbox {
+        return None;
+    }
+    let found = with_found_conversation(s, true, find);
+    unresumable(&found, true, from_log(&found))
+}
+
+pub(super) fn refusal_before_start(s: &SessionInfo, no_sandbox: bool) -> Option<Error> {
+    if s.state.kind != StateKind::Exited {
+        return None;
+    }
+    let found = with_found_conversation(s, no_sandbox, &real_conversation);
+    unresumable(&found, no_sandbox, log_id(&found).is_some()).or_else(|| {
+        unresumable_without_flag(s, no_sandbox, &real_conversation, &|x| log_id(x).is_some())
+    })
+}
+
 pub(super) fn plan(e: &Entry, fork: bool, no_sandbox: bool, denial: Option<&str>) -> Result<Plan> {
     let bin = super::bin();
     check_readable(e, denial)?;
@@ -1042,6 +1065,23 @@ mod tests {
         let mut raw = session("claude-code", true, None);
         raw.profile = None;
         assert!(unresumable(&raw, true, false).is_none());
+    }
+
+    #[test]
+    fn an_unflagged_resume_of_a_no_sandbox_session_without_a_conversation_id_names_the_real_reason()
+    {
+        let none = session("opencode", true, None);
+        let nothing = |_: &SessionInfo| None;
+        let found = |_: &SessionInfo| Some("ses_dae3f7157ffewm4GNNzoVuBplk".to_string());
+        let no_log = |_: &SessionInfo| false;
+        let e = unresumable_without_flag(&none, false, &nothing, &no_log).unwrap();
+        assert!(e.message.contains("not recorded"), "{}", e.message);
+        assert!(e.hint.unwrap().contains("run --agent opencode --cwd /w"));
+        assert!(unresumable_without_flag(&none, false, &found, &no_log).is_none());
+        assert!(unresumable_without_flag(&none, false, &nothing, &|_| true).is_none());
+        assert!(unresumable_without_flag(&none, true, &nothing, &no_log).is_none());
+        let sandboxed = session("opencode", false, None);
+        assert!(unresumable_without_flag(&sandboxed, false, &nothing, &no_log).is_none());
     }
 
     #[test]
