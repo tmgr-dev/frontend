@@ -4075,9 +4075,7 @@ impl Runner {
         let id = s.sig_seq.fetch_add(1, Ordering::SeqCst) + 1;
         s.halt(reason);
         s.shim_msg(&ToShim::Signal { sig, id });
-        if matches!(sig, libc::SIGTERM | libc::SIGKILL | libc::SIGHUP) {
-            autorestore::mark_stopped(&self.sdir(&s.id));
-        }
+        autorestore::mark_stopped(&self.sdir(&s.id));
         restore::forget(&self.intents(), &s.id);
     }
 

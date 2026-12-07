@@ -35,10 +35,14 @@ pub(super) fn freeze_beat_on_term() {
     }
 }
 
-pub(super) fn died_by_signal(s: &State) -> bool {
-    s.kind == StateKind::Exited
-        && s.detail.as_deref() != Some("interrupted")
-        && matches!(s.exit_code, Some(129..=159))
+pub(super) fn died_by_signal(s: &State, signal: Option<i32>) -> bool {
+    if s.kind != StateKind::Exited || s.detail.as_deref() == Some("interrupted") {
+        return false;
+    }
+    match signal {
+        Some(sig) => matches!(sig, libc::SIGTERM | libc::SIGHUP),
+        None => matches!(s.exit_code, Some(143 | 129)),
+    }
 }
 
 const NO_PROFILE: &str = "it has no agent profile, so there is no conversation to resume";
@@ -218,7 +222,8 @@ impl Runner {
 
     fn signal_exit_kept(&self, s: &Session, now: u64) -> bool {
         let st = s.state();
-        died_by_signal(&st)
+        died_by_signal(&st, lock(&s.inner).meta.exit_signal)
+            && !s.halted.load(Ordering::SeqCst)
             && now.saturating_sub(st.since_ms) < SIGNAL_EXIT_KEEP_MS
             && !s.revoking.load(Ordering::SeqCst)
             && !s.is_shell()
@@ -261,7 +266,7 @@ impl Runner {
                 let st = s.state();
                 !s.revoking.load(Ordering::SeqCst)
                     && (is_interrupted(&st)
-                        || (died_by_signal(&st)
+                        || (died_by_signal(&st, lock(&s.inner).meta.exit_signal)
                             && prev.is_some_and(|b| b.alive.iter().any(|i| *i == s.id))))
             })
             .collect();
@@ -801,7 +806,7 @@ mod tests {
         let t = tmp();
         let sig = |code| json!({"last_state": {"kind": "exited", "since_ms": now_ms(), "exit_code": code}});
         plant(t.path(), "s_aaaaaaaaaa", sig(143));
-        plant(t.path(), "s_bbbbbbbbbb", sig(137));
+        plant(t.path(), "s_bbbbbbbbbb", sig(143));
         plant(t.path(), "s_cccccccccc", sig(1));
         plant(t.path(), "s_dddddddddd", sig(0));
         plant(
@@ -818,6 +823,47 @@ mod tests {
                 alive: vec!["s_aaaaaaaaaa".into()]
             })
         );
+    }
+
+    #[test]
+    fn every_signal_leaves_a_stop_marker() {
+        let t = tmp();
+        plant(t.path(), "s_aaaaaaaaaa", json!({}));
+        let rt = restart(t.path());
+        let s = rt.session("s_aaaaaaaaaa").unwrap();
+        rt.signal_session(&s, libc::SIGINT, None);
+        assert!(rt.sdir("s_aaaaaaaaaa").join(STOPPED_FILE).exists());
+    }
+
+    #[test]
+    fn a_halted_session_is_not_kept_in_the_heartbeat() {
+        let t = tmp();
+        let sig = json!({"last_state": exited(143)});
+        plant(t.path(), "s_aaaaaaaaaa", sig);
+        let rt = restart(t.path());
+        rt.session("s_aaaaaaaaaa")
+            .unwrap()
+            .halted
+            .store(true, Ordering::SeqCst);
+        assert!(!rt.signal_exit_kept(&rt.session("s_aaaaaaaaaa").unwrap(), now_ms()));
+    }
+
+    #[test]
+    fn only_a_term_or_hup_death_is_a_shutdown_signal() {
+        let st = |c: i32| State {
+            kind: StateKind::Exited,
+            since_ms: 1,
+            detail: None,
+            exit_code: Some(c),
+        };
+        assert!(died_by_signal(&st(143), Some(libc::SIGTERM)));
+        assert!(died_by_signal(&st(129), Some(libc::SIGHUP)));
+        assert!(died_by_signal(&st(143), None));
+        assert!(!died_by_signal(&st(137), Some(libc::SIGKILL)));
+        assert!(!died_by_signal(&st(130), Some(libc::SIGINT)));
+        assert!(!died_by_signal(&st(137), None));
+        assert!(!died_by_signal(&st(130), None));
+        assert!(!died_by_signal(&st(143), Some(libc::SIGKILL)));
     }
 
     #[test]
