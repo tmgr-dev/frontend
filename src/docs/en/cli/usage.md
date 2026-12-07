@@ -23,6 +23,7 @@ tmgr usage consent deny
 - After `deny`, nothing reads the logs. The commands show the data stored before. The agent runner stops reading session logs too.
 - What is kept: counts, tokens, cost, model names, times, session ids, project folders and branches, names of the tools, skills and commands used, types of edited files, and pull requests. The text of prompts and replies is never stored.
 - Nothing leaves your computer unless you upload it with [`tmgr usage sync`](#sync).
+- Manager chat mirrors the replies of OpenCode and Antigravity CLI (`agy`) sessions only after a separate opt-in on top of `allow`: `tmgr usage consent opencode-allow` or `agy-allow`. `opencode-deny` and `agy-deny` turn it off. `tmgr usage consent` shows both.
 
 The choice is shared with the TMGR desktop app.
 
