@@ -192,6 +192,10 @@ pub(super) fn successor(dir: &Path, old: &str, now: u64) -> Option<String> {
     (hops > 0).then(|| cur.to_string())
 }
 
+fn in_beat(exited: bool, halted: bool, kept: bool) -> bool {
+    (!exited && !halted) || kept
+}
+
 impl Runner {
     pub(super) fn live_room<'a>(
         &self,
@@ -238,7 +242,13 @@ impl Runner {
         let mut alive: Vec<String> = self
             .all()
             .iter()
-            .filter(|s| !s.is_exited() || self.signal_exit_kept(s, now))
+            .filter(|s| {
+                in_beat(
+                    s.is_exited(),
+                    s.halted.load(Ordering::SeqCst),
+                    self.signal_exit_kept(s, now),
+                )
+            })
             .map(|s| s.id.clone())
             .collect();
         alive.sort();
@@ -846,6 +856,14 @@ mod tests {
             .halted
             .store(true, Ordering::SeqCst);
         assert!(!rt.signal_exit_kept(&rt.session("s_aaaaaaaaaa").unwrap(), now_ms()));
+    }
+
+    #[test]
+    fn a_live_halted_session_is_left_out_of_the_heartbeat() {
+        assert!(in_beat(false, false, false));
+        assert!(!in_beat(false, true, false));
+        assert!(!in_beat(true, false, false));
+        assert!(in_beat(true, false, true));
     }
 
     #[test]
