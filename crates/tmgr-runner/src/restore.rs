@@ -494,7 +494,7 @@ impl Claim {
     }
 }
 
-pub fn adopt_home(homes: &Path, old: &str, new: &str) -> io::Result<bool> {
+pub fn adopt_home(homes: &Path, old: &str, new: &str, codex: bool) -> io::Result<bool> {
     check_id(old)?;
     check_id(new)?;
     let from = homes.join(old);
@@ -512,7 +512,9 @@ pub fn adopt_home(homes: &Path, old: &str, new: &str) -> io::Result<bool> {
         ));
     }
     fs::rename(&from, &to)?;
-    rebase_codex_rollouts(homes, new, old);
+    if codex {
+        rebase_codex_rollouts(homes, new, old);
+    }
     Ok(true)
 }
 
@@ -533,7 +535,14 @@ fn rebase_codex_rollouts(homes: &Path, home: &str, from: &str) {
         if !is_state || !entry.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
-        if let Err(e) = rebase_threads(&entry.path(), &prefixes, &to) {
+        let path = fs::canonicalize(&codex).map_or_else(|_| entry.path(), |c| c.join(&name));
+        if let Err(e) = state_file_is_safe(&path, &to) {
+            crate::daemon::log(&format!(
+                "run home {home}: conversation paths in {name} not updated: {e}"
+            ));
+            continue;
+        }
+        if let Err(e) = rebase_threads(&path, &prefixes, &to) {
             crate::daemon::log(&format!(
                 "run home {home}: conversation paths in {name} not updated: {e}"
             ));
@@ -541,9 +550,43 @@ fn rebase_codex_rollouts(homes: &Path, home: &str, from: &str) {
     }
 }
 
+fn state_file_is_safe(db: &Path, home: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::symlink_metadata(db).map_err(|e| e.to_string())?;
+    let home_dev = fs::symlink_metadata(home).map_err(|e| e.to_string())?.dev();
+    if !m.file_type().is_file() {
+        return Err("the state file is not a regular file".into());
+    }
+    if m.nlink() != 1 {
+        return Err("the state file has several hard links".into());
+    }
+    if m.uid() != unsafe { libc::geteuid() } {
+        return Err("the state file belongs to another user".into());
+    }
+    if m.dev() != home_dev {
+        return Err("the state file is on another filesystem".into());
+    }
+    let name = db.file_name().map(|n| n.to_string_lossy().into_owned());
+    for suffix in ["-wal", "-journal", "-shm"] {
+        let side = db.with_file_name(format!("{}{suffix}", name.as_deref().unwrap_or_default()));
+        match fs::symlink_metadata(&side) {
+            Ok(sm) if !sm.file_type().is_file() => {
+                return Err(format!("the {suffix} file is not a regular file"));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
 fn rebase_threads(db: &Path, prefixes: &[PathBuf], to: &Path) -> rusqlite::Result<()> {
-    let conn =
-        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let conn = rusqlite::Connection::open_with_flags(
+        db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_db_config(
         rusqlite::config::DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA,
         false,
@@ -638,13 +681,13 @@ pub fn clear_seed_destinations(home: &Path, tos: &[String]) -> io::Result<Vec<St
     Ok(removed)
 }
 
-pub fn return_home(homes: &Path, new: &str, old: &str) -> bool {
+pub fn return_home(homes: &Path, new: &str, old: &str, codex: bool) -> bool {
     if check_id(old).is_err() || check_id(new).is_err() {
         return false;
     }
     let to = homes.join(old);
     let moved = fs::symlink_metadata(&to).is_err() && fs::rename(homes.join(new), to).is_ok();
-    if moved {
+    if moved && codex {
         rebase_codex_rollouts(homes, old, new);
     }
     moved
@@ -977,18 +1020,18 @@ mod tests {
     #[test]
     fn home_moves_to_the_new_session_and_back() {
         let (_t, homes, _st) = dirs();
-        assert!(!adopt_home(&homes, A, B).unwrap());
+        assert!(!adopt_home(&homes, A, B, true).unwrap());
         fs::create_dir(homes.join(A)).unwrap();
         fs::write(homes.join(A).join("history"), b"x").unwrap();
-        assert!(adopt_home(&homes, A, B).unwrap());
+        assert!(adopt_home(&homes, A, B, true).unwrap());
         assert!(homes.join(B).join("history").exists());
         assert!(!homes.join(A).exists());
-        assert!(return_home(&homes, B, A));
+        assert!(return_home(&homes, B, A, true));
         assert!(homes.join(A).join("history").exists());
-        assert!(!return_home(&homes, B, A));
+        assert!(!return_home(&homes, B, A, true));
         fs::create_dir(homes.join(B)).unwrap();
-        assert!(adopt_home(&homes, A, B).is_err());
-        assert!(adopt_home(&homes, "../x", B).is_err());
+        assert!(adopt_home(&homes, A, B, true).is_err());
+        assert!(adopt_home(&homes, "../x", B, true).is_err());
     }
 
     fn codex_state(home: &Path, paths: &[&str]) {
@@ -1027,7 +1070,7 @@ mod tests {
         let elsewhere = "/home/u/.codex/sessions/r.jsonl";
         fs::create_dir(homes.join(A)).unwrap();
         codex_state(&homes.join(A), &[&inside, &other, elsewhere]);
-        assert!(adopt_home(&homes, A, B).unwrap());
+        assert!(adopt_home(&homes, A, B, true).unwrap());
         assert_eq!(
             rollout_paths(&homes.join(B)),
             [
@@ -1036,11 +1079,47 @@ mod tests {
                 elsewhere.to_string()
             ]
         );
-        assert!(return_home(&homes, B, A));
+        assert!(return_home(&homes, B, A, true));
         assert_eq!(
             rollout_paths(&homes.join(A)),
             [inside, other, elsewhere.to_string()]
         );
+    }
+
+    #[test]
+    fn a_non_codex_home_is_never_opened_as_a_database() {
+        let (_t, homes, _st) = dirs();
+        let inside = format!("{}/{A}/.codex/sessions/r.jsonl", homes.display());
+        fs::create_dir(homes.join(A)).unwrap();
+        codex_state(&homes.join(A), &[&inside]);
+        assert!(adopt_home(&homes, A, B, false).unwrap());
+        assert_eq!(rollout_paths(&homes.join(B)), [inside]);
+    }
+
+    #[test]
+    fn unsafe_state_files_are_left_alone() {
+        let (t, homes, _st) = dirs();
+        let inside = format!("{}/{A}/.codex/sessions/r.jsonl", homes.display());
+        let state = |h: &str| homes.join(h).join(".codex/state_5.sqlite");
+
+        fs::create_dir(homes.join(A)).unwrap();
+        codex_state(&homes.join(A), &[&inside]);
+        std::os::unix::fs::symlink(
+            t.path().join("nowhere"),
+            format!("{}-wal", state(A).display()),
+        )
+        .unwrap();
+        assert!(adopt_home(&homes, A, B, true).unwrap());
+        assert_eq!(rollout_paths(&homes.join(B)), [inside]);
+
+        let c = "s_cccccccccc";
+        let d = "s_dddddddddd";
+        fs::create_dir(homes.join(c)).unwrap();
+        let inside_c = format!("{}/{c}/.codex/sessions/r.jsonl", homes.display());
+        codex_state(&homes.join(c), &[&inside_c]);
+        fs::hard_link(state(c), t.path().join("alias")).unwrap();
+        assert!(adopt_home(&homes, c, d, true).unwrap());
+        assert_eq!(rollout_paths(&homes.join(d)), [inside_c]);
     }
 
     #[test]
@@ -1052,7 +1131,7 @@ mod tests {
             b"not a database",
         )
         .unwrap();
-        assert!(adopt_home(&homes, A, B).unwrap());
+        assert!(adopt_home(&homes, A, B, true).unwrap());
         assert!(homes.join(B).join(".codex/state_5.sqlite").exists());
     }
 
@@ -1091,6 +1170,6 @@ mod tests {
     fn symlinked_home_is_refused() {
         let (t, homes, _st) = dirs();
         std::os::unix::fs::symlink(t.path(), homes.join(A)).unwrap();
-        assert!(adopt_home(&homes, A, B).is_err());
+        assert!(adopt_home(&homes, A, B, true).is_err());
     }
 }

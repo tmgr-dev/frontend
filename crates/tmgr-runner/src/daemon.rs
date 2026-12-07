@@ -5645,6 +5645,7 @@ impl Runner {
         let sdir = self.sdir(&id);
         let home = self.cfg.homes.join(&id);
         let mut moved_home = false;
+        let is_codex = prof.is_some_and(|p| p.id == "codex");
         if let Some(old) = restore_from {
             for line in finish_guards(&self.sdir(old)) {
                 log(&format!("session {old}: {line}"));
@@ -5655,7 +5656,7 @@ impl Runner {
                     "the refreshed logins of the old session could not be staged for tmgr agents sync; nothing was restored",
                 ));
             }
-            let moved = restore::adopt_home(&self.cfg.homes, old, &id).map_err(|e| {
+            let moved = restore::adopt_home(&self.cfg.homes, old, &id, is_codex).map_err(|e| {
                 api(
                     ErrorCode::Internal,
                     format!("cannot reuse the run home: {e}"),
@@ -5672,7 +5673,7 @@ impl Runner {
                         }
                     }
                     Err(e) => {
-                        if !restore::return_home(&self.cfg.homes, &id, old) {
+                        if !restore::return_home(&self.cfg.homes, &id, old, is_codex) {
                             log(&format!(
                                 "session {old}: its home stays at {} after a failed restore",
                                 home.display()
@@ -5711,7 +5712,9 @@ impl Runner {
                 bundle::restore(prior);
             }
             let home_kept = match restore_from {
-                Some(old) if moved_home => !restore::return_home(&self.cfg.homes, &id, old),
+                Some(old) if moved_home => {
+                    !restore::return_home(&self.cfg.homes, &id, old, is_codex)
+                }
                 _ => false,
             };
             let _ = fs::remove_dir_all(&sdir);
