@@ -387,30 +387,70 @@ pub fn resolve_log(s: &SessionInfo, agent: Agent, home: &Path) -> Option<PathBuf
     })
 }
 
-fn unclaimed_codex_rollout(
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+fn is_unbound_unsandboxed_codex(s: &SessionInfo) -> bool {
+    agent_of(s) == Some(Agent::Codex)
+        && s.no_sandbox
+        && s.agent_session_id.is_none()
+        && s.state.kind != StateKind::Exited
+}
+
+fn assign_codex_rollout(
     home: &Path,
     s: &SessionInfo,
-    current: Option<&Path>,
-    resolved: Option<PathBuf>,
-    claimed: &[PathBuf],
-) -> Option<PathBuf> {
-    if let Some(c) = current.filter(|c| c.is_file() && !claimed.iter().any(|o| o == c)) {
-        return Some(c.to_path_buf());
+    sessions: &[SessionInfo],
+    pinned: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Option<Option<PathBuf>> {
+    if !is_unbound_unsandboxed_codex(s) {
+        return None;
     }
-    if let Some(r) = resolved.filter(|r| !claimed.contains(r)) {
-        return Some(r);
+    let mut peers: Vec<&SessionInfo> = sessions
+        .iter()
+        .filter(|p| is_unbound_unsandboxed_codex(p) && p.cwd == s.cwd)
+        .collect();
+    if peers.len() < 2 {
+        return None;
     }
-    let since = s.created_ms.saturating_sub(PID_FILE_SLACK_MS);
-    crate::questions::tail::locate_codex_rollouts_in_cwd(home, &s.cwd)
+    peers.sort_by(|a, b| (a.created_ms, &a.id).cmp(&(b.created_ms, &b.id)));
+    let since = peers[0].created_ms.saturating_sub(PID_FILE_SLACK_MS);
+    let born_after = |p: &Path| {
+        fs::metadata(p)
+            .and_then(|m| m.created().or_else(|_| m.modified()))
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .is_some_and(|d| d.as_millis() as u64 >= since)
+    };
+    let mut free: Vec<PathBuf> = crate::questions::tail::locate_codex_rollouts_in_cwd(home, &s.cwd)
         .into_iter()
-        .find(|p| {
-            !claimed.contains(p)
-                && fs::metadata(p)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .is_some_and(|d| d.as_millis() as u64 >= since)
-        })
+        .filter(|p| born_after(p))
+        .collect();
+    let mut bound: Vec<(&str, PathBuf)> = Vec::new();
+    for p in &peers {
+        if let Some(path) = pinned(&p.id).filter(|path| path.is_file()) {
+            free.retain(|f| !same_file(f, &path));
+            bound.push((p.id.as_str(), path));
+        }
+    }
+    if let Some((_, path)) = bound.iter().find(|(id, _)| *id == s.id) {
+        return Some(Some(path.clone()));
+    }
+    let mut free = free.into_iter();
+    for p in peers
+        .iter()
+        .filter(|p| !bound.iter().any(|(id, _)| *id == p.id))
+    {
+        let next = free.next();
+        if p.id == s.id {
+            return Some(next);
+        }
+    }
+    Some(None)
 }
 
 pub(crate) fn resolve_pinned_for_switch(
@@ -672,30 +712,16 @@ fn capture_consenting_with_extra(
             .get(&s.id)
             .is_none_or(|t| t.resolve_at <= Instant::now());
         if due && !exited {
-            let resolved = resolve(s, agent);
-            let resolved = if agent == Agent::Codex && s.no_sandbox && s.agent_session_id.is_none()
-            {
-                let claimed: Vec<PathBuf> = tails
-                    .iter()
-                    .filter(|(id, _)| **id != s.id)
-                    .map(|(_, t)| t.path.clone())
-                    .collect();
-                let current = tails
-                    .get(&s.id)
-                    .map(|t| t.path.clone())
-                    .or_else(|| load(dir, &s.id).map(|saved| saved.path));
-                std::env::var_os("HOME").and_then(|home| {
-                    unclaimed_codex_rollout(
-                        Path::new(&home),
-                        s,
-                        current.as_deref(),
-                        resolved.clone(),
-                        &claimed,
-                    )
-                })
-            } else {
-                resolved
-            };
+            let resolved = match std::env::var_os("HOME") {
+                Some(home) => assign_codex_rollout(Path::new(&home), s, sessions, &|id| {
+                    tails
+                        .get(id)
+                        .map(|t| t.path.clone())
+                        .or_else(|| load(dir, id).map(|saved| saved.path))
+                }),
+                None => None,
+            }
+            .unwrap_or_else(|| resolve(s, agent));
             if let Some(path) = resolved {
                 let changed = tails.get(&s.id).is_none_or(|t| t.path != path);
                 if changed {
@@ -1785,88 +1811,82 @@ mod tests {
         path
     }
 
-    #[test]
-    fn a_second_unsandboxed_codex_session_in_the_same_folder_does_not_take_the_first_ones_rollout()
-    {
-        let t = tempfile::tempdir().unwrap();
-        let home = t.path().join("home");
-        let first = codex_rollout(
-            &home,
-            "rollout-2026-12-07T16-54-22-01a2516d-87e2-7101-b369-8d8bdf103657.jsonl",
-            "/work/app",
-            "reply of the first",
-        );
-        let mut second = info("s_secondsess", "codex", "working");
-        second.no_sandbox = true;
-        second.cwd = "/work/app".into();
-        let claimed = [first.clone()];
-        assert_eq!(
-            unclaimed_codex_rollout(&home, &second, None, Some(first.clone()), &claimed),
-            None
-        );
-        let own = codex_rollout(
-            &home,
-            "rollout-2026-12-07T16-54-44-01a2516d-ddb9-7f10-9ad3-bbe99b2c3f58.jsonl",
-            "/work/app",
-            "reply of the second",
-        );
-        assert_eq!(
-            unclaimed_codex_rollout(&home, &second, None, Some(first.clone()), &claimed),
-            Some(own.clone())
-        );
-        assert_eq!(
-            unclaimed_codex_rollout(&home, &second, Some(&own), Some(first.clone()), &claimed),
-            Some(own)
-        );
-    }
-
-    #[test]
-    fn an_unsandboxed_codex_session_keeps_its_rollout_when_a_newer_one_appears_in_the_folder() {
-        let t = tempfile::tempdir().unwrap();
-        let home = t.path().join("home");
-        let first = codex_rollout(
-            &home,
-            "rollout-2026-12-07T16-54-22-01a2516d-87e2-7101-b369-8d8bdf103657.jsonl",
-            "/work/app",
-            "reply of the first",
-        );
-        let other = codex_rollout(
-            &home,
-            "rollout-2026-12-07T16-54-44-01a2516d-ddb9-7f10-9ad3-bbe99b2c3f58.jsonl",
-            "/work/app",
-            "reply of the other",
-        );
-        let mut s = info("s_firstsessi", "codex", "working");
+    fn unsandboxed_codex(id: &str, created_ms: u64) -> SessionInfo {
+        let mut s = info(id, "codex", "working");
         s.no_sandbox = true;
         s.cwd = "/work/app".into();
-        let claimed = [other.clone()];
-        assert_eq!(
-            unclaimed_codex_rollout(&home, &s, Some(&first), Some(other), &claimed),
-            Some(first)
-        );
+        s.created_ms = created_ms;
+        s
+    }
+
+    const R1: &str = "rollout-2026-12-07T16-54-22-01a2516d-87e2-7101-b369-8d8bdf103657.jsonl";
+    const R2: &str = "rollout-2026-12-07T16-54-44-01a2516d-ddb9-7f10-9ad3-bbe99b2c3f58.jsonl";
+
+    fn assigned(
+        home: &Path,
+        s: &SessionInfo,
+        all: &[SessionInfo],
+        pins: &[(&str, &Path)],
+    ) -> Option<Option<PathBuf>> {
+        assign_codex_rollout(home, s, all, &|id| {
+            pins.iter()
+                .find(|(p, _)| *p == id)
+                .map(|(_, path)| path.to_path_buf())
+        })
     }
 
     #[test]
-    fn two_unsandboxed_codex_sessions_in_one_folder_mirror_only_their_own_rollout() {
+    fn two_unsandboxed_codex_sessions_in_one_folder_get_their_own_rollouts_in_any_order() {
         let t = tempfile::tempdir().unwrap();
         let home = t.path().join("home");
-        let first = codex_rollout(
-            &home,
-            "rollout-2026-12-07T16-54-22-01a2516d-87e2-7101-b369-8d8bdf103657.jsonl",
-            "/work/app",
-            "reply of the first",
-        );
-        let mut a = info("s_aaaaaaaaaa", "codex", "working");
-        let mut b = info("s_bbbbbbbbbb", "codex", "working");
-        for s in [&mut a, &mut b] {
-            s.no_sandbox = true;
-            s.cwd = "/work/app".into();
+        let first = codex_rollout(&home, R1, "/work/app", "reply of the first");
+        let a = unsandboxed_codex("s_aaaaaaaaaa", 1);
+        let b = unsandboxed_codex("s_bbbbbbbbbb", 2);
+        for all in [[a.clone(), b.clone()], [b.clone(), a.clone()]] {
+            assert_eq!(assigned(&home, &a, &all, &[]), Some(Some(first.clone())));
+            assert_eq!(assigned(&home, &b, &all, &[]), Some(None));
         }
-        let chat = Chat::open(&t.path().join("run"));
-        let newest = first.clone();
-        capture_with(&chat, &[a.clone(), b.clone()], &|_, _| Some(newest.clone()));
-        assert_eq!(bodies(&chat, "s_aaaaaaaaaa"), ["reply of the first"]);
-        assert!(bodies(&chat, "s_bbbbbbbbbb").is_empty());
+        let second = codex_rollout(&home, R2, "/work/app", "reply of the second");
+        let all = [b.clone(), a.clone()];
+        assert_eq!(assigned(&home, &a, &all, &[]), Some(Some(first)));
+        assert_eq!(assigned(&home, &b, &all, &[]), Some(Some(second)));
+    }
+
+    #[test]
+    fn a_saved_binding_is_kept_and_counts_as_a_claim_after_a_restart() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let first = codex_rollout(&home, R1, "/work/app", "reply of the first");
+        let second = codex_rollout(&home, R2, "/work/app", "reply of the second");
+        let a = unsandboxed_codex("s_aaaaaaaaaa", 1);
+        let b = unsandboxed_codex("s_bbbbbbbbbb", 2);
+        let all = [b.clone(), a.clone()];
+        let pins = [("s_aaaaaaaaaa", second.as_path())];
+        assert_eq!(assigned(&home, &a, &all, &pins), Some(Some(second.clone())));
+        assert_eq!(assigned(&home, &b, &all, &pins), Some(Some(first)));
+    }
+
+    #[test]
+    fn a_single_unsandboxed_codex_session_or_one_with_an_id_uses_the_normal_lookup() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let a = unsandboxed_codex("s_aaaaaaaaaa", 1);
+        assert_eq!(assigned(&home, &a, std::slice::from_ref(&a), &[]), None);
+        let mut b = unsandboxed_codex("s_bbbbbbbbbb", 2);
+        b.agent_session_id = Some("01a2516d-87e2-7101-b369-8d8bdf103657".into());
+        assert_eq!(assigned(&home, &a, &[a.clone(), b.clone()], &[]), None);
+        assert_eq!(assigned(&home, &b, &[a, b.clone()], &[]), None);
+    }
+
+    #[test]
+    fn rollouts_older_than_the_sessions_are_not_assigned() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        codex_rollout(&home, R1, "/work/app", "old");
+        let late = super::super::now_ms() + 3_600_000;
+        let a = unsandboxed_codex("s_aaaaaaaaaa", late);
+        let b = unsandboxed_codex("s_bbbbbbbbbb", late + 1);
+        assert_eq!(assigned(&home, &a, &[a.clone(), b], &[]), Some(None));
     }
 
     #[cfg(target_os = "macos")]
