@@ -913,6 +913,7 @@ struct Session {
     cp: checkpoints::Cp,
     home: PathBuf,
     fg: Mutex<Option<(i32, Instant)>>,
+    leader: crate::agentid::LeaderCache,
     cards: Mutex<Cards>,
     team_stop: Mutex<Option<(Instant, Instant)>>,
     foreign_gen: AtomicU64,
@@ -1305,7 +1306,7 @@ impl Session {
                 if !Self::is_mid_frame(i, Instant::now()) {
                     i.dialog_input_pending = false;
                     let detected = crate::dialog::detect_dialog_screen(
-                        i.meta.profile.as_deref(),
+                        self.effective_profile(i).as_deref(),
                         i.screen.vt_screen(),
                         &i.meta.cwd,
                     );
@@ -1445,10 +1446,31 @@ impl Session {
         consumed.is_none_or(|c| key > c).then_some(ev)
     }
 
+    fn effective_profile(&self, i: &Inner) -> Option<String> {
+        if let Some(p) = &i.meta.profile {
+            return Some(p.clone());
+        }
+        let leader = (*lock(&self.fg)).and_then(|(pg, _)| self.leader.profile(pg));
+        leader
+            .or_else(|| {
+                let argv0 = i.meta.argv.first().map_or("", String::as_str);
+                crate::agentid::profile_of(argv0, &i.meta.argv)
+            })
+            .map(str::to_string)
+    }
+
     fn foreground_is_agent(&self) -> bool {
-        let child = lock(&self.inner).meta.child_pid;
+        let i = lock(&self.inner);
+        let profiled = i.meta.profile.is_some();
+        let child = i.meta.child_pid;
+        drop(i);
         lock(&self.fg).is_some_and(|(pg, at)| {
-            at.elapsed() <= STAT_FRESH && u32::try_from(pg).is_ok_and(|p| p == child)
+            at.elapsed() <= STAT_FRESH
+                && if profiled {
+                    u32::try_from(pg).is_ok_and(|p| p == child)
+                } else {
+                    self.leader.profile(pg).is_some()
+                }
         })
     }
 
@@ -1612,7 +1634,7 @@ impl Session {
             return None;
         }
         let detected = crate::dialog::detect_dialog_screen(
-            i.meta.profile.as_deref(),
+            self.effective_profile(&i).as_deref(),
             i.screen.vt_screen(),
             &i.meta.cwd,
         );
@@ -1652,7 +1674,7 @@ impl Session {
                 ));
             }
             let detected = crate::dialog::detect_dialog_screen(
-                i.meta.profile.as_deref(),
+                self.effective_profile(&i).as_deref(),
                 i.screen.vt_screen(),
                 &i.meta.cwd,
             );
@@ -6268,6 +6290,7 @@ impl Runner {
             cp: checkpoints::Cp::new(self.cfg.homes.clone()),
             home,
             fg: Mutex::new(None),
+            leader: crate::agentid::LeaderCache::default(),
             cards: Mutex::new(Cards::default()),
             team_stop: Mutex::new(None),
             foreign_gen: AtomicU64::new(0),

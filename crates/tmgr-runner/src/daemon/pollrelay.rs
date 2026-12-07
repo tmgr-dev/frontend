@@ -43,9 +43,7 @@ struct PendingClose {
 
 impl Session {
     fn poll_claude(&self) -> bool {
-        lock(&self.inner)
-            .meta
-            .profile
+        self.effective_profile(&lock(&self.inner))
             .as_deref()
             .and_then(permit::agent_of)
             == Some(permit::Agent::Claude)
@@ -805,6 +803,32 @@ mod tests {
         assert!(closes(&e).is_empty());
         assert!(lock(&sim).keys.is_empty());
         assert!(e.rx.as_ref().unwrap().try_recv().is_err());
+    }
+
+    fn profileless(e: &Env, exe: &str, argv: &[&str]) {
+        {
+            let mut i = lock(&e.s.inner);
+            i.meta.profile = None;
+            i.meta.argv = vec!["zsh".into()];
+        }
+        crate::agentid::fake_process(77, exe, argv);
+        *lock(&e.s.fg) = Some((77, Instant::now()));
+    }
+
+    #[test]
+    fn a_profileless_session_with_claude_in_front_is_polled() {
+        let e = env();
+        profileless(&e, "/h/.local/share/claude/versions/2.1.336", &["claude"]);
+        assert!(e.s.poll_claude());
+        assert!(e.s.foreground_is_agent());
+    }
+
+    #[test]
+    fn a_profileless_session_with_the_shell_in_front_is_not_polled() {
+        let e = env();
+        profileless(&e, "/bin/zsh", &["-zsh"]);
+        assert!(!e.s.poll_claude());
+        assert!(!e.s.foreground_is_agent());
     }
 
     #[test]

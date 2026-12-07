@@ -1,3 +1,5 @@
+#[cfg(unix)]
+pub mod agentid;
 pub mod artifact_hint;
 pub mod attach;
 pub mod autoname;

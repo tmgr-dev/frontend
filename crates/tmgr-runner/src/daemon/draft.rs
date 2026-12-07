@@ -893,6 +893,39 @@ mod tests {
         assert!(queued(&rx).is_empty());
     }
 
+    fn profileless_shell(leader_exe: &str, leader_argv: &[&str]) -> Arc<Session> {
+        let (_t, s, _rx) = lone_session_for("claude-code", 160, 40);
+        std::mem::forget((_t, _rx));
+        {
+            let mut i = lock(&s.inner);
+            i.meta.profile = None;
+            i.meta.argv = vec!["zsh".into()];
+        }
+        crate::agentid::fake_process(77, leader_exe, leader_argv);
+        *lock(&s.fg) = Some((77, Instant::now()));
+        s
+    }
+
+    #[test]
+    fn a_profileless_shell_session_detects_the_dialog_of_the_agent_in_front() {
+        let s = profileless_shell("/h/.local/share/claude/versions/2.1.336", &["claude"]);
+        let prompt =
+            include_str!("../../profiles/screens/claude-bash-subagent-warning-approval.txt")
+                .replace('\n', "\r\n");
+        s.feed(prompt.as_bytes(), true);
+        assert!(s.active_dialog().is_some());
+    }
+
+    #[test]
+    fn a_profileless_shell_session_with_the_shell_in_front_has_no_dialog() {
+        let s = profileless_shell("/bin/zsh", &["-zsh"]);
+        let prompt =
+            include_str!("../../profiles/screens/claude-bash-subagent-warning-approval.txt")
+                .replace('\n', "\r\n");
+        s.feed(prompt.as_bytes(), true);
+        assert!(s.active_dialog().is_none());
+    }
+
     #[test]
     fn resolve_dialog_enforces_stale_expired_duplicate_and_aba_guards() {
         let (_t, s, rx) = lone_session_for("claude-code", 160, 40);
