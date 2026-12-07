@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Mock model API for real-CLI capture tests. usage: mockllm.py
-Binds 127.0.0.1 on a free port, prints "PORT <n>" on stdout, answers every model call with "echo: <last user text>".
+"""Mock model API for real-CLI capture tests. usage: mockllm.py (env MOCKLLM_BIND, MOCKLLM_PORT)
+Binds 127.0.0.1 on a free port by default, prints "PORT <n>" on stdout, answers every model call with "echo: <last user text>".
 Serves Anthropic /v1/messages (+count_tokens), OpenAI /v1/responses and /v1/chat/completions. Request headers are never logged."""
 import json
+import os
 import re
 import sys
 import time
@@ -160,7 +161,7 @@ class H(BaseHTTPRequestHandler):
 
 
 def main():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    server = ThreadingHTTPServer((os.environ.get("MOCKLLM_BIND", "127.0.0.1"), int(os.environ.get("MOCKLLM_PORT", "0"))), H)
     print("PORT %d" % server.server_address[1], flush=True)
     server.serve_forever()
 
