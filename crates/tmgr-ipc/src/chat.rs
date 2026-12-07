@@ -31,6 +31,7 @@ pub mod method {
     pub const DISMISS_ALL_QUESTIONS: &str = "chat.dismiss_all_questions";
     pub const RESOLVE_DIALOG: &str = "chat.resolve_dialog";
     pub const PROPOSE_REMOTE_SPAWN: &str = "chat.propose_remote_spawn";
+    pub const SPAWN_TARGETS: &str = "chat.spawn_targets";
     pub const ARTIFACT_LIST: &str = "chat.artifact.list";
     pub const ARTIFACT_READ: &str = "chat.artifact.read";
     pub const ARTIFACT_WRITE: &str = "chat.artifact.write";
