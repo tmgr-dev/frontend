@@ -236,7 +236,7 @@ pub fn defs() -> Vec<Value> {
         }),
         json!({
             "name": "withdraw_card",
-            "description": "Withdraw a card YOU created (ask_owner or propose_action) because it is wrong, a duplicate or no longer relevant, so the owner stops seeing it as pending. The reason is REQUIRED (1 to 500 characters) and is shown to the owner; say plainly why. Only the session that created the card can withdraw it. An answered or dismissed card cannot be withdrawn: the answer wins, get_answer returns it. Calling it again on a withdrawn card is safe (status already_withdrawn). Anything waiting on the card (get_answer) returns a final event with withdrawn=true and the reason in note.",
+            "description": "Withdraw a card YOU created (ask_owner or propose_action) because it is wrong, a duplicate or no longer relevant, so the owner stops seeing it as pending. The reason is REQUIRED (1 to 500 characters) and is shown to the owner; say plainly why. Only the session that created the card can withdraw it. An answered or dismissed card cannot be withdrawn: the answer wins, get_answer returns it. If the owner wrote on the card and you have not read it yet, withdraw is refused: read it with get_answer first. Calling it again on a withdrawn card is safe (status already_withdrawn). Anything waiting on the card (get_answer) returns a final event with withdrawn=true and the reason in note.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -533,10 +533,7 @@ fn card_change_error(e: &std::io::Error) -> Value {
     match e.kind() {
         std::io::ErrorKind::Unsupported => text_result(format!("error: {e}"), true),
         _ if decisions::is_refusal(e) => text_result(format!("error: {e}"), true),
-        _ => text_result(
-            format!("error: {}; nothing was changed", decisions::PENDING_NOTE),
-            true,
-        ),
+        _ => text_result(format!("error: {}", decisions::DESKTOP_DOWN), true),
     }
 }
 

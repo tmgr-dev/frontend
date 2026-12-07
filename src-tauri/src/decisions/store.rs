@@ -31,6 +31,7 @@ const MAX_ROWS: usize = 50;
 const MAX_LINE_COMMENTS: usize = 200;
 const THREADS_LISTED: usize = 3;
 const LIST_FINISHED: i64 = 200;
+const WITHDRAWN_LIST_MS: i64 = 24 * 3600 * 1000;
 const LINK_KINDS: [&str; 5] = ["pr", "commit", "tag", "task", "url"];
 pub const FIND_LIMIT: usize = 10;
 const FIND_MAX: usize = 50;
@@ -469,8 +470,27 @@ fn clean_creator(ids: Vec<String>) -> Vec<String> {
   out
 }
 
-fn is_creator(card: &CardIn, ids: &[String]) -> bool {
-  card.creator.iter().any(|c| ids.contains(c))
+fn is_creator(card: &CardIn, ids: &[String], gone: bool) -> bool {
+  card.creator.iter().any(|c| !(gone && c.starts_with("pid:")) && ids.contains(c))
+}
+
+fn clean_reason(s: &str) -> String {
+  let kept: String = s
+    .chars()
+    .filter_map(|c| match c {
+      '\n' | '\r' | '\t' => Some(' '),
+      c if c.is_control() || invisible(c) => None,
+      c => Some(c),
+    })
+    .collect();
+  kept.trim().to_owned()
+}
+
+fn invisible(c: char) -> bool {
+  matches!(c,
+    '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+    | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+    | '\u{e0000}'..='\u{e007f}')
 }
 
 fn apply_patch(old: &CardIn, p: CardPatch) -> Result<(CardIn, Vec<String>), String> {
@@ -790,6 +810,16 @@ fn pid_of(endpoint: &str) -> Option<String> {
   let name = endpoint.rsplit('/').next()?;
   let digits: String = name.chars().take_while(char::is_ascii_digit).collect();
   (!digits.is_empty()).then_some(digits)
+}
+
+fn endpoint_alive(kind: &str, endpoint: &str) -> bool {
+  if kind != "claude" {
+    return true;
+  }
+  match pid_of(endpoint).and_then(|p| p.parse::<u32>().ok()) {
+    Some(pid) => super::hub::pid_alive(pid),
+    None => !endpoint.starts_with('/') || Path::new(endpoint).exists(),
+  }
 }
 
 fn plain(s: String, max: usize) -> Option<String> {
@@ -1124,6 +1154,7 @@ impl Store {
   }
 
   fn create_card(&mut self, card: CardIn) -> Result<Created, String> {
+    let priority_stated = card.priority.as_deref().is_some_and(|p| !p.trim().is_empty());
     let mut card = sanitize(card)?;
     let id = card.id.clone().unwrap_or_else(new_card_id);
     card.id = Some(id.clone());
@@ -1159,8 +1190,10 @@ impl Store {
       }
       card.id = Some(target.id.clone());
       card.key = card.key.take().or(old.key);
-      card.priority = card.priority.take().or(old.priority);
-      if card.creator.is_empty() {
+      if !priority_stated {
+        card.priority = old.priority;
+      }
+      if !old.creator.is_empty() {
         card.creator = old.creator;
       }
       tx.execute(
@@ -1381,10 +1414,7 @@ impl Store {
       .query_row("SELECT text FROM patches WHERE card_id=?1 ORDER BY idx LIMIT 1", [&r.id], |t| t.get::<_, String>(0))
       .optional()
       .map_err(sql_err)?;
-    let push = self
-      .conn
-      .query_row("SELECT EXISTS(SELECT 1 FROM push_targets WHERE card_id=?1)", [&r.id], |t| t.get::<_, bool>(0))
-      .map_err(sql_err)?;
+    let push = self.push_reachable(&r.id)?;
     let delivery = self
       .conn
       .query_row(
@@ -1454,6 +1484,16 @@ impl Store {
       code: c.code,
       first_patch,
     })
+  }
+
+  fn push_reachable(&self, id: &str) -> Result<bool, String> {
+    let mut stmt = self.conn.prepare("SELECT kind, endpoint FROM push_targets WHERE card_id=?1").map_err(sql_err)?;
+    let targets = stmt
+      .query_map([id], |t| Ok((t.get::<_, String>(0)?, t.get::<_, String>(1)?)))
+      .map_err(sql_err)?
+      .collect::<Result<Vec<_>, _>>()
+      .map_err(sql_err)?;
+    Ok(targets.iter().any(|(kind, endpoint)| endpoint_alive(kind, endpoint)))
   }
 
   fn withdrawn_view(&self, r: &Row) -> Result<Option<WithdrawnView>, String> {
@@ -1543,10 +1583,11 @@ impl Store {
       .prepare(&format!(
         "SELECT {CARD_COLS} FROM cards WHERE state IN ('open','deferred') OR id IN
            (SELECT id FROM cards WHERE state NOT IN ('open','deferred') ORDER BY created_ms DESC LIMIT {LIST_FINISHED})
+           OR (state='closed' AND closed_reason='{CLOSED_WITHDRAWN}' AND updated_ms >= ?1)
          ORDER BY created_ms DESC"
       ))
       .map_err(sql_err)?;
-    let rows = stmt.query_map([], row).map_err(sql_err)?.collect::<Result<Vec<_>, _>>().map_err(sql_err)?;
+    let rows = stmt.query_map([now - WITHDRAWN_LIST_MS], row).map_err(sql_err)?.collect::<Result<Vec<_>, _>>().map_err(sql_err)?;
     rows.into_iter().map(|r| self.view(r, now)).collect()
   }
 
@@ -1610,9 +1651,6 @@ impl Store {
     for (card_id, seq, json) in found {
       let (Some(r), Ok(event)) = (self.raw(&card_id)?, serde_json::from_str::<Event>(&json)) else { continue };
       let Ok(c) = serde_json::from_str::<CardIn>(&r.card) else { continue };
-      if r.state == "closed" && r.closed_reason.as_deref() == Some(CLOSED_WITHDRAWN) {
-        continue;
-      }
       let Some(created) = self.owner_messages(&card_id)?.into_iter().find(|m| m.2 == seq).map(|m| m.1) else { continue };
       let age = now - created;
       let sent = self.delivery_state(&card_id, seq)?.as_deref() == Some("sent");
@@ -2333,26 +2371,34 @@ impl Store {
     let id = self.canon(id)?;
     let row = self.raw(&id)?.ok_or_else(|| "unknown card".to_owned())?;
     let card: CardIn = serde_json::from_str(&row.card).map_err(json_err)?;
-    if !is_creator(&card, creator) {
+    if card.creator.is_empty() {
+      return Err("this card has no creator identity".into());
+    }
+    if !is_creator(&card, creator, row.session_gone) {
       return Err("not the creator of this card".into());
     }
     Ok((id, row, card))
   }
 
   pub fn withdraw(&mut self, id: &str, reason: &str, creator: &[String]) -> Result<(String, &'static str), String> {
-    let reason = reason.trim();
+    let reason = clean_reason(reason);
+    let reason = reason.as_str();
     if reason.is_empty() {
       return Err("reason required".into());
     }
     if reason.chars().count() > MAX_WITHDRAW_REASON {
       return Err(format!("reason too long (max {MAX_WITHDRAW_REASON})"));
     }
-    let (id, row, _) = self.creator_card(id, creator)?;
+    let (id, row, card) = self.creator_card(id, creator)?;
     match row.state.as_str() {
       "answered" | "dismissed" => return Err("card already answered".into()),
       "closed" if row.closed_reason.as_deref() == Some(CLOSED_WITHDRAWN) => return Ok((id, OUTCOME_ALREADY_WITHDRAWN)),
       "closed" => return Err("card is closed".into()),
+      state if !is_live(state) => return Err("card already answered".into()),
       _ => {}
+    }
+    if self.has_undelivered_owner_message(&id, &card.reply_via)? {
+      return Err("the owner wrote on this card; read it with get_answer first".into());
     }
     let tx = self.conn.unchecked_transaction().map_err(sql_err)?;
     let seq = self.next_seq(&id)?;
@@ -2373,9 +2419,15 @@ impl Store {
         params![id, seq as i64, serde_json::to_string(&event).map_err(json_err)?, now],
       )
       .map_err(sql_err)?;
-    tx
-      .execute("UPDATE cards SET state='closed', closed_reason=?2, updated_ms=?3 WHERE id=?1", params![id, CLOSED_WITHDRAWN, now])
+    let closed = tx
+      .execute(
+        "UPDATE cards SET state='closed', closed_reason=?2, updated_ms=?3 WHERE id=?1 AND state IN ('open','deferred')",
+        params![id, CLOSED_WITHDRAWN, now],
+      )
       .map_err(sql_err)?;
+    if closed != 1 {
+      return Err("card already answered".into());
+    }
     tx
       .execute(
         "INSERT OR REPLACE INTO deliveries(card_id, seq, state, via, detail, at_ms) VALUES(?1, ?2, 'delivered', 'agent', '', ?3)",
@@ -2393,16 +2445,23 @@ impl Store {
     match row.state.as_str() {
       "answered" | "dismissed" => return Err("card already answered".into()),
       "closed" => return Err("card is closed".into()),
+      state if !is_live(state) => return Err("card already answered".into()),
       _ => {}
     }
     if card.priority == wanted {
       return Ok((id, OUTCOME_SAME));
     }
     card.priority = wanted;
-    self
+    let changed = self
       .conn
-      .execute("UPDATE cards SET card=?2 WHERE id=?1", params![id, serde_json::to_string(&card).map_err(json_err)?])
+      .execute(
+        "UPDATE cards SET card=?2 WHERE id=?1 AND state IN ('open','deferred')",
+        params![id, serde_json::to_string(&card).map_err(json_err)?],
+      )
       .map_err(sql_err)?;
+    if changed != 1 {
+      return Err("card already answered".into());
+    }
     Ok((id, OUTCOME_UPDATED))
   }
 
@@ -2462,6 +2521,13 @@ impl Store {
       .map_err(sql_err)?;
     let seqs = self.message_event_seqs(id);
     Ok(rows.into_iter().zip(seqs).map(|((m, at), e)| (m, at, e)).collect())
+  }
+
+  fn has_undelivered_owner_message(&self, id: &str, reply_via: &str) -> Result<bool, String> {
+    let done: &[&str] = if reply_via == "mcp" { &["delivered"] } else { &["delivered", "sent"] };
+    Ok(self.owner_messages(id)?.into_iter().any(|(_, _, e)| {
+      !self.delivery_state(id, e).ok().flatten().is_some_and(|d| done.contains(&d.as_str()))
+    }))
   }
 
   pub fn live_messages(&self, id: &str, reply_via: &str) -> Vec<tmgr_phone::LiveMessage> {
@@ -4353,9 +4419,13 @@ mod tests {
     let mut s = mem();
     let id = s.create_id(mine("Ship?"));
     let bare = s.create_id(card("Old card"));
-    for (card, who) in [(&id, vec![OTHER.to_owned()]), (&id, vec![]), (&bare, me()), (&bare, vec![])] {
+    for (card, who) in [(&id, vec![OTHER.to_owned()]), (&id, vec![])] {
       assert_eq!(s.withdraw(card, "dup", &who).unwrap_err(), "not the creator of this card");
       assert_eq!(s.set_priority(card, "high", &who).unwrap_err(), "not the creator of this card");
+    }
+    for who in [me(), vec![]] {
+      assert_eq!(s.withdraw(&bare, "dup", &who).unwrap_err(), "this card has no creator identity");
+      assert_eq!(s.set_priority(&bare, "high", &who).unwrap_err(), "this card has no creator identity");
     }
     assert_eq!(state_of(&s, &id).0, "open");
     assert_eq!(state_of(&s, &bare).0, "open");
@@ -4412,6 +4482,7 @@ mod tests {
     let mut s = mem();
     let id = s.create_id(CardIn { creator: me(), ..asked("Ship 2.4?", SHIP_Q, Some(CLOUD_TASK)) });
     let msg = phone_msg(&s, &id, "wait", 1000, Some("phone"));
+    s.record_delivery(&id, msg, "delivered", "agent", "").unwrap();
     s.withdraw(&id, "dup", &me()).unwrap();
     assert!(ids(s.find(None, None, Some("ship"), 10).unwrap()).is_empty());
     assert!(ids(s.find(Some("TM-211"), None, None, 10).unwrap()).is_empty());
@@ -4530,5 +4601,123 @@ mod tests {
     assert_eq!(again.id, id);
     assert_eq!(s.get(&id).unwrap().unwrap().priority, "high");
     assert_eq!(s.withdraw(&id, "dup", &me()).unwrap().1, OUTCOME_WITHDRAWN);
+  }
+
+  #[test]
+  fn an_undelivered_owner_message_blocks_a_withdraw_until_the_agent_has_it() {
+    let mut s = mem();
+    let id = s.create_id(mine("Ship?"));
+    let phone = phone_msg(&s, &id, "wait", 1000, Some("phone"));
+    let desktop = phone_msg(&s, &id, "also this", 1001, None);
+    let want = "the owner wrote on this card; read it with get_answer first";
+    assert_eq!(s.withdraw(&id, "dup", &me()).unwrap_err(), want);
+    s.record_delivery(&id, phone, "delivered", "agent", "").unwrap();
+    assert_eq!(s.withdraw(&id, "dup", &me()).unwrap_err(), want);
+    s.record_delivery(&id, desktop, "queued", "runner", "w").unwrap();
+    assert_eq!(s.withdraw(&id, "dup", &me()).unwrap_err(), want);
+    assert_eq!(state_of(&s, &id).0, "open");
+    s.record_delivery(&id, desktop, "delivered", "agent", "").unwrap();
+    assert_eq!(s.withdraw(&id, "dup", &me()).unwrap().1, OUTCOME_WITHDRAWN);
+  }
+
+  #[test]
+  fn a_message_pushed_into_an_mcp_card_session_still_needs_get_answer() {
+    let mut s = mem();
+    let id = s.create_id(CardIn { reply_via: "mcp".into(), ..mine("Ship?") });
+    let seq = phone_msg(&s, &id, "wait", 1000, None);
+    s.record_delivery(&id, seq, "sent", "claude", "").unwrap();
+    assert!(s.withdraw(&id, "dup", &me()).is_err());
+    let cli = s.create_id(CardIn { reply_via: "cli".into(), ..mine("Ship 2?") });
+    let seq = phone_msg(&s, &cli, "wait", 1000, None);
+    s.record_delivery(&cli, seq, "sent", "claude", "").unwrap();
+    assert_eq!(s.withdraw(&cli, "dup", &me()).unwrap().1, OUTCOME_WITHDRAWN);
+  }
+
+  #[test]
+  fn a_resend_from_another_agent_does_not_take_over_the_creator() {
+    let mut s = mem();
+    let id = s.create_id(CardIn { key: Some("k".into()), ..mine("Q") });
+    let other = CardIn { creator: vec![OTHER.into()], replaces: Some(id.clone()), ..card("Q v2") };
+    assert_eq!(s.create(other).unwrap().id, id);
+    assert_eq!(s.withdraw(&id, "dup", &[OTHER.to_owned()]).unwrap_err(), "not the creator of this card");
+    assert_eq!(s.set_priority(&id, "high", &[OTHER.to_owned()]).unwrap_err(), "not the creator of this card");
+    assert_eq!(s.withdraw(&id, "dup", &me()).unwrap().1, OUTCOME_WITHDRAWN);
+  }
+
+  #[test]
+  fn a_resend_fills_the_creator_only_when_the_card_had_none() {
+    let mut s = mem();
+    let id = s.create_id(CardIn { key: Some("k".into()), ..card("Q") });
+    s.create(CardIn { key: Some("k".into()), creator: vec![ME.into()], ..card("Q v2") }).unwrap();
+    assert_eq!(s.withdraw(&id, "dup", &me()).unwrap().1, OUTCOME_WITHDRAWN);
+  }
+
+  #[test]
+  fn a_resend_can_lower_the_priority_to_medium_and_keeps_it_when_not_stated() {
+    let mut s = mem();
+    let id = s.create_id(CardIn { priority: Some("urgent".into()), key: Some("k".into()), ..mine("Q") });
+    s.create(CardIn { key: Some("k".into()), ..card("Q v2") }).unwrap();
+    assert_eq!(s.get(&id).unwrap().unwrap().priority, "urgent");
+    s.create(CardIn { key: Some("k".into()), priority: Some("medium".into()), ..card("Q v3") }).unwrap();
+    assert_eq!(s.get(&id).unwrap().unwrap().priority, "medium");
+    s.create(CardIn { key: Some("k".into()), priority: Some("low".into()), ..card("Q v4") }).unwrap();
+    assert_eq!(s.get(&id).unwrap().unwrap().priority, "low");
+  }
+
+  #[test]
+  fn the_withdraw_reason_loses_control_bidi_and_zero_width_characters() {
+    let mut s = mem();
+    let id = s.create_id(mine("Ship?"));
+    s.withdraw(&id, "a\u{1b}[31mred\u{202e}b\u{200b}c\nline\r\ntwo\u{7}", &me()).unwrap();
+    let reason = s.get(&id).unwrap().unwrap().withdrawn.unwrap().reason;
+    assert_eq!(reason, "a[31mredbc line  two");
+    let only = s.create_id(mine("Other"));
+    assert_eq!(s.withdraw(&only, "\u{200b}\u{202e}", &me()).unwrap_err(), "reason required");
+    assert_eq!(s.withdraw(&only, &format!("{}\u{200b}", "x".repeat(500)), &me()).unwrap().1, OUTCOME_WITHDRAWN);
+  }
+
+  #[test]
+  fn a_gone_session_does_not_match_a_creator_by_a_reused_pid() {
+    let mut s = mem();
+    let id = s.create_id(mine("Ship?"));
+    s.mark_gone(std::slice::from_ref(&id)).unwrap();
+    assert_eq!(s.withdraw(&id, "dup", &["pid:77".into()]).unwrap_err(), "not the creator of this card");
+    assert_eq!(s.set_priority(&id, "high", &["pid:77".into()]).unwrap_err(), "not the creator of this card");
+    assert_eq!(s.withdraw(&id, "dup", &me()).unwrap().1, OUTCOME_WITHDRAWN);
+  }
+
+  #[test]
+  fn an_old_card_withdrawn_now_is_in_the_list_among_many_newer_finished_cards() {
+    let mut s = mem();
+    let old = s.create_id(mine("Old"));
+    s.conn.execute("UPDATE cards SET created_ms=created_ms-100000 WHERE id=?1", [&old]).unwrap();
+    for i in 0..(LIST_FINISHED + 5) {
+      let id = s.create_id(card(&format!("Done {i}")));
+      s.dismiss_cards(&[id]).unwrap();
+    }
+    s.withdraw(&old, "dup", &me()).unwrap();
+    assert!(ids_of(&s.list().unwrap()).contains(&old));
+    let day = 25 * 3600 * 1000;
+    assert!(!ids_of(&s.list_at(now_ms() + day).unwrap()).contains(&old));
+  }
+
+  fn ids_of(v: &[CardView]) -> Vec<String> {
+    v.iter().map(|c| c.id.clone()).collect()
+  }
+
+  #[test]
+  fn a_push_target_whose_endpoint_is_dead_is_not_reachable() {
+    let mut s = mem();
+    let me_pid = std::process::id();
+    let mut with = |title: &str, endpoint: String| {
+      let inbox = Inbox { kind: "claude".into(), endpoint, token: None, session: None };
+      s.create_with(card(title), Some(inbox)).unwrap().id
+    };
+    let live = with("Live", format!("/tmp/cc-socks/{me_pid}.sock"));
+    let dead = with("Dead", "/tmp/cc-socks/2147483646.sock".into());
+    let nopid = with("No pid", "/tmp/cc-socks/does-not-exist.sock".into());
+    assert!(s.get(&live).unwrap().unwrap().push);
+    assert!(!s.get(&dead).unwrap().unwrap().push);
+    assert!(!s.get(&nopid).unwrap().unwrap().push);
   }
 }

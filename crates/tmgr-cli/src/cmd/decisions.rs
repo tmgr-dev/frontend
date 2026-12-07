@@ -33,6 +33,7 @@ const MAX_ITEMS: usize = 50;
 const MAX_OPTIONS: usize = 9;
 const MAX_TEXT: usize = 1000;
 pub const PENDING_NOTE: &str = "tmgr desktop is not running; the card will appear when it starts";
+pub const DESKTOP_DOWN: &str = "tmgr desktop is not running; nothing was changed";
 
 pub fn default_wait() -> Duration {
     std::env::var(WAIT_ENV)
@@ -1534,7 +1535,7 @@ pub fn event_text(e: &Event) -> String {
     if e.withdrawn {
         return format!(
             "withdrawn by the agent: {}",
-            e.note.as_deref().unwrap_or("no reason given")
+            tmgr_core::text::sanitize_line(e.note.as_deref().unwrap_or("no reason given"))
         );
     }
     if e.dismissed {

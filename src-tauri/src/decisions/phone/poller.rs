@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use tmgr_ipc::decisions::PRIORITIES;
 use tmgr_phone::{CardLive, Pairing, SnapshotBody, SnapshotCard, WithdrawnCard};
 
 use super::super::store::CardView;
@@ -123,7 +124,8 @@ impl Phones {
       return;
     }
     let Ok(views) = self.hub.list() else { return };
-    let live: Vec<_> = views.iter().filter(|v| eligible(v)).collect();
+    let mut live: Vec<_> = views.iter().filter(|v| eligible(v)).collect();
+    live.sort_by_key(|v| PRIORITIES.iter().position(|p| *p == v.priority).unwrap_or(usize::MAX));
     let mut cards = Vec::new();
     for v in &live {
       if cards.len() == CARDS_MAX {

@@ -649,7 +649,7 @@ mod tests {
     }
   }
 
-  const SOCK: &str = "/tmp/cc-socks/4242.sock";
+  const SOCK: &str = "/tmp/cc-socks/1.sock";
 
   fn answer(hub: &Hub, id: &str, text: Option<&str>) -> Event {
     hub
@@ -1920,7 +1920,7 @@ mod tests {
   }
 
   #[test]
-  fn a_queued_message_is_not_typed_after_the_card_is_withdrawn() {
+  fn a_card_with_a_queued_owner_message_cannot_be_withdrawn_and_the_message_is_still_typed() {
     let hub = hub();
     let q = Queue::default();
     let card = CardIn {
@@ -1931,10 +1931,8 @@ mod tests {
     let id = hub.create(card).unwrap().id;
     let msg = hub.message(&id, MessageIn { text: "hello".into(), ..Default::default() }).unwrap();
     assert_eq!(new_route(&hub, &q, &FakeSocket::default(), &id, &msg), RouteOutcome::Queued);
-    hub.withdraw(&id, "wrong card", &["pid:1".to_owned()]).unwrap();
-    let run = FakeRunner::with(vec![]);
-    q.tick(&hub, &run, Instant::now());
-    assert!(run.calls().is_empty());
-    assert!(q.is_empty());
+    let err = hub.withdraw(&id, "wrong card", &["pid:1".to_owned()]).unwrap_err();
+    assert_eq!(err, "the owner wrote on this card; read it with get_answer first");
+    assert!(!q.is_empty());
   }
 }

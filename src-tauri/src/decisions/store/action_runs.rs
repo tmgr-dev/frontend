@@ -352,7 +352,7 @@ impl Store {
       .map_err(sql_err)?;
     conn
       .execute(
-        "UPDATE cards SET state='answered', answer=?2, card=?3, updated_ms=?4 WHERE id=?1",
+        "UPDATE cards SET state='answered', answer=?2, card=?3, updated_ms=?4 WHERE id=?1 AND state='executing'",
         params![card_id, json, serde_json::to_string(&card).map_err(json_err)?, now],
       )
       .map_err(sql_err)?;
@@ -559,6 +559,32 @@ mod tests {
       })
       .unwrap();
     assert_eq!((kind.as_str(), edited, outcome.as_str()), ("tag", true, "executing"));
+  }
+
+  #[test]
+  fn an_approved_card_is_an_answer_and_cannot_be_withdrawn_or_reprioritised() {
+    let mut s = mem();
+    let id = s.create(CardIn { creator: vec!["claude:s-me".into()], ..action_card(tag()) }).unwrap().id;
+    s.answer(&id, approve(&tag())).unwrap();
+    let who = ["claude:s-me".to_owned()];
+    let before = s.events(&id).unwrap();
+    assert_eq!(s.withdraw(&id, "dup", &who).unwrap_err(), "card already answered");
+    assert_eq!(s.set_priority(&id, "high", &who).unwrap_err(), "card already answered");
+    assert_eq!(s.events(&id).unwrap(), before);
+    let v = s.get(&id).unwrap().unwrap();
+    assert_eq!((v.state.as_str(), v.priority.as_str()), ("executing", "medium"));
+    assert!(v.withdrawn.is_none());
+  }
+
+  #[test]
+  fn finishing_a_run_never_reopens_a_closed_card() {
+    let mut s = mem();
+    let id = s.create(action_card(tag())).unwrap().id;
+    s.answer(&id, approve(&tag())).unwrap();
+    let run = run_of(&s, &id);
+    s.conn.execute("UPDATE cards SET state='closed', closed_reason='withdrawn' WHERE id=?1", [&id]).unwrap();
+    s.finish_run(&run, "done", ActionResult { ok: true, ..Default::default() }).unwrap();
+    assert_eq!(s.get(&id).unwrap().unwrap().state, "closed");
   }
 
   #[test]

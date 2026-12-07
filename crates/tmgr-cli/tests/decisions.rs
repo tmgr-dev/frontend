@@ -2602,6 +2602,32 @@ fn a_refused_withdraw_is_a_tool_error_with_the_reason_of_the_desktop() {
 }
 
 #[test]
+fn withdraw_and_priority_without_a_running_desktop_change_nothing_and_do_not_promise_a_card() {
+    let st = stand();
+    let r = mcp(
+        &st,
+        "200",
+        "claude-code",
+        &[
+            ("withdraw_card", json!({"card_id": CARD_A, "reason": "dup"})),
+            (
+                "set_card_priority",
+                json!({"card_id": CARD_A, "priority": "high"}),
+            ),
+        ],
+    );
+    for resp in &r {
+        assert!(is_error(resp));
+        let msg = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            msg.contains("not running") && msg.contains("nothing was changed"),
+            "{msg}"
+        );
+        assert!(!msg.contains("will appear"), "{msg}");
+    }
+}
+
+#[test]
 fn withdraw_and_priority_on_an_old_desktop_tell_to_update_the_app() {
     let st = stand();
     let _fake = serve(&st, Box::new(|_| Response::err("bad request")));
@@ -2760,4 +2786,37 @@ fn a_withdrawn_event_reads_as_withdrawn_by_the_agent_and_keeps_its_json() {
     let ans = payload(&r[0]);
     assert_eq!(ans["withdrawn"], true);
     assert_eq!(ans["note"], "no longer relevant");
+}
+
+#[test]
+fn a_withdraw_reason_with_terminal_escapes_is_printed_without_them() {
+    let st = stand();
+    let _fake = serve(
+        &st,
+        Box::new(|req| match &req.op {
+            Op::Create { card, .. } => Response {
+                ok: true,
+                card_id: card.id.clone(),
+                ..Response::default()
+            },
+            Op::Wait { card_id, .. } => Response {
+                ok: true,
+                event: Some(Event {
+                    dismissed: true,
+                    withdrawn: true,
+                    note: Some("bad\u{1b}[31m red\u{202e}rtl\u{200b}".into()),
+                    via: Some("agent".into()),
+                    ..event(card_id, "answer", 1)
+                }),
+                ..Response::default()
+            },
+            _ => Response::ok(),
+        }),
+    );
+    let out = ask(&st, &["--title", "T", "--wait"]);
+    let shown = text(&out.stdout);
+    assert!(
+        !shown.contains('\u{1b}') && !shown.contains('\u{202e}') && !shown.contains('\u{200b}')
+    );
+    assert!(shown.contains("withdrawn by the agent: bad"), "{shown}");
 }

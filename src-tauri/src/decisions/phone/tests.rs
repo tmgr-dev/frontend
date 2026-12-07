@@ -1946,7 +1946,7 @@ fn the_snapshot_reports_reachable_for_a_card_with_a_session_socket_and_not_for_h
 fn a_card_whose_session_is_gone_is_not_reachable() {
   let r = rig();
   let p = r.pair("mb1", "Pocket", 10);
-  let (mut c, i) = creator_card("Gone soon", "pid:1", Some(claude_inbox("/tmp/cc-socks/2.sock")));
+  let (mut c, i) = creator_card("Gone soon", "pid:1", Some(claude_inbox("/tmp/cc-socks/1.sock")));
   c.source.pid = Some(4_000_000);
   let id = r.hub.create_with(c, i).unwrap().id;
   assert_eq!(r.snapshot(&p).cards[0].live.clone().unwrap().reachable, Some(true));
@@ -2054,4 +2054,24 @@ fn a_phone_answer_to_a_withdrawn_card_gets_the_closed_ack() {
   assert_eq!(r.answer_ack(&p, &body).result, AckResult::Closed);
   assert_eq!(r.state(&id), "closed");
   assert_eq!(r.hub.get(&id).unwrap().answer, None);
+}
+
+#[test]
+fn the_phone_cut_off_keeps_urgent_cards_before_low_ones() {
+  let r = rig();
+  let p = r.pair("mb1", "Pocket", 10);
+  let mut urgent = Vec::new();
+  for (i, level) in ["urgent", "high"].iter().enumerate() {
+    let (c, _) = creator_card(&format!("Q{i} {level}"), "pid:1", None);
+    urgent.push(r.hub.create(CardIn { priority: Some((*level).into()), ..c }).unwrap().id);
+  }
+  for i in 0..35 {
+    let (c, _) = creator_card(&format!("Low {i} {}", "z".repeat(i + 1)), "pid:1", None);
+    r.hub.create(CardIn { priority: Some("low".into()), ..c }).unwrap();
+  }
+  let snap = r.snapshot(&p);
+  assert_eq!(snap.cards.len(), 30);
+  assert_eq!(snap.more, 7);
+  let ids: Vec<&str> = snap.cards.iter().map(|c| c.id.as_str()).collect();
+  assert_eq!(&ids[..2], [urgent[0].as_str(), urgent[1].as_str()]);
 }
