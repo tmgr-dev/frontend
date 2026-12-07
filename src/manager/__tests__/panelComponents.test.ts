@@ -443,6 +443,26 @@ describe('manager dialogs', () => {
 			expect(startDisabled(html)).toBe(true);
 		});
 
+		it('shows the allow snippet when the paired machine refused the spawn', async () => {
+			const paired = {
+				...base,
+				targets: {
+					machine: LOCAL,
+					relay_ready: true,
+					machines: [{ id: REMOTE, label: 'Studio' }],
+				},
+			};
+			const quiet = await render('NewSessionDialog', paired);
+			expect(quiet).not.toContain('accept_from');
+			const html = await render('NewSessionDialog', {
+				...paired,
+				error: `machine ${REMOTE} refused spawn_challenge: allow "spawn_challenge" in manager-remote.toml on that machine`,
+			});
+			expect(html).not.toContain('is not paired');
+			expect(html).toContain(`accept_from = [&quot;${LOCAL}&quot;]`);
+			expect(startDisabled(html)).toBe(false);
+		});
+
 		it('does not block when targets are unknown', async () => {
 			const html = await render('NewSessionDialog', { ...base, targets: null });
 			expect(html).not.toContain('is not paired');

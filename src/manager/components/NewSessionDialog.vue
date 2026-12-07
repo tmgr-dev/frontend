@@ -100,6 +100,11 @@
 				<p v-if="pairError" class="mgr-error pair-msg" role="alert">
 					{{ pairError }}
 				</p>
+			</section>
+			<p v-else-if="relayDown" class="mgr-hint pair-relay">
+				{{ $t('manager.newSession.pair.relayDown') }}
+			</p>
+			<section v-if="unpaired || policyNeeded" class="pair-box">
 				<div class="lbl">
 					{{
 						$t('manager.newSession.pair.stepPolicy', {
@@ -121,9 +126,6 @@
 				</button>
 				<p class="mgr-hint">{{ $t('manager.newSession.pair.policyNote') }}</p>
 			</section>
-			<p v-else-if="relayDown" class="mgr-hint pair-relay">
-				{{ $t('manager.newSession.pair.relayDown') }}
-			</p>
 			<div id="mgr-new-agent" class="lbl">
 				{{ $t('manager.newSession.agent') }}
 			</div>
@@ -448,6 +450,9 @@
 					!!t &&
 					!t.machines.some((m) => m.id === this.form.machine)
 				);
+			},
+			policyNeeded(): boolean {
+				return this.isRemote && this.error.includes('manager-remote.toml');
 			},
 			relayDown(): boolean {
 				const t = this.targets;
