@@ -437,7 +437,14 @@
 			:profiles="store.newSession.profiles"
 			:busy="store.newSession.busy"
 			:error="store.newSession.error"
+			:targets="store.newSession.targets"
+			:local-line="store.newSession.localLine"
+			:line-state="store.newSession.lineState"
+			:pair-busy="store.newSession.pairBusy"
+			:pair-error="store.newSession.pairError"
 			@submit="store.submitNewSession()"
+			@need-line="store.loadLocalLine()"
+			@pair="(line, label) => store.pairMachine(line, label)"
 			@cancel="store.closeNewSession()"
 		/>
 		<ControlDialog

@@ -383,6 +383,73 @@ describe('manager dialogs', () => {
 		expect(html).not.toContain('disabled');
 	});
 
+	describe('NewSessionDialog pairing', () => {
+		const LOCAL = 'mx_00000000000000aa';
+		const REMOTE = 'mx_00000000000000bb';
+		const line = `{"id":"${LOCAL}","device_id":"d","fp":"f"}`;
+		const base = {
+			form: { ...form, machine: REMOTE, folder: '/srv/app' },
+			machines: [LOCAL, REMOTE],
+			machineInfo: [
+				{ machine: LOCAL, local: true, label: 'Laptop' },
+				{ machine: REMOTE, label: 'Studio' },
+			],
+		};
+		const startDisabled = (html: string) =>
+			/<button type="submit" class="btn primary" disabled>/.test(html);
+
+		it('shows the unpaired panel with the real ids and disables start', async () => {
+			const html = await render('NewSessionDialog', {
+				...base,
+				targets: { machine: LOCAL, relay_ready: true, machines: [] },
+				localLine: line,
+				lineState: 'ready',
+			});
+			expect(html).toContain(
+				'Studio is not paired with this computer&#39;s runner',
+			);
+			expect(html).toContain('machine add');
+			expect(html).toContain('--label &#39;Laptop&#39;');
+			expect(html).toContain(`&quot;id&quot;:&quot;${LOCAL}&quot;`);
+			expect(html).toContain(`accept_from = [&quot;${LOCAL}&quot;]`);
+			expect(html).toContain('spawn_challenge');
+			expect(startDisabled(html)).toBe(true);
+		});
+
+		it('enables start when paired and the relay is ready', async () => {
+			const html = await render('NewSessionDialog', {
+				...base,
+				targets: {
+					machine: LOCAL,
+					relay_ready: true,
+					machines: [{ id: REMOTE, label: 'Studio' }],
+				},
+			});
+			expect(html).not.toContain('is not paired');
+			expect(html).not.toContain('relay is not connected');
+			expect(startDisabled(html)).toBe(false);
+		});
+
+		it('blocks start with a reason while the relay is down', async () => {
+			const html = await render('NewSessionDialog', {
+				...base,
+				targets: {
+					machine: LOCAL,
+					relay_ready: false,
+					machines: [{ id: REMOTE, label: 'Studio' }],
+				},
+			});
+			expect(html).toContain('The runner&#39;s relay is not connected yet.');
+			expect(startDisabled(html)).toBe(true);
+		});
+
+		it('does not block when targets are unknown', async () => {
+			const html = await render('NewSessionDialog', { ...base, targets: null });
+			expect(html).not.toContain('is not paired');
+			expect(startDisabled(html)).toBe(false);
+		});
+	});
+
 	it('SwitchAgentDialog shows targets, models, and an error', async () => {
 		const html = await render('SwitchAgentDialog', {
 			agent: 'agy',

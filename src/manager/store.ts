@@ -61,6 +61,7 @@ import {
 	type SpawnProfile,
 	type SpawnRequest,
 	type SpawnSessionResult,
+	type SpawnTargets,
 	type ToolCall,
 } from './types';
 
@@ -87,6 +88,9 @@ export interface ManagerApi {
 	audit: typeof realApi.managerAudit;
 	spawn: (req: SpawnRequest) => Promise<SpawnSessionResult | void>;
 	spawnProfiles?: typeof realApi.managerSpawnProfiles;
+	spawnTargets?: typeof realApi.managerSpawnTargets;
+	machineShow?: typeof realApi.managerMachineShow;
+	machineAdd?: typeof realApi.managerMachineAdd;
 	switchAgent: typeof realApi.managerSwitchAgent;
 	stop: typeof realApi.managerStop;
 	remove: typeof realApi.managerRemove;
@@ -203,6 +207,9 @@ const SEND_TIMEOUT_TEXT =
 	'The message was not confirmed as sent in time; it may not have been sent. Retry is safe.';
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+const spawnErrorText = (e: unknown) =>
+	errorText(e).replace(/^[a-z][a-z_]*:\s+/, '');
 
 const remoteFilesRefusal = (
 	files: { name: string; size: number }[],
@@ -713,6 +720,11 @@ export const createManagerStore = (api: ManagerApi) => {
 			busy: false,
 			error: '',
 			profiles: [...DEFAULT_SPAWN_PROFILES] as SpawnProfile[],
+			targets: null as SpawnTargets | null,
+			localLine: '',
+			lineState: 'idle' as 'idle' | 'loading' | 'ready' | 'failed',
+			pairBusy: false,
+			pairError: '',
 			form: emptyForm(),
 		},
 		control: {
@@ -1836,7 +1848,10 @@ export const createManagerStore = (api: ManagerApi) => {
 						: (store.machines[0] ?? ''),
 			};
 			store.newSession.error = '';
+			store.newSession.targets = null;
+			store.newSession.pairError = '';
 			store.newSession.open = true;
+			void store.loadSpawnTargets();
 			if (api.spawnProfiles) {
 				api
 					.spawnProfiles()
@@ -1844,6 +1859,47 @@ export const createManagerStore = (api: ManagerApi) => {
 						if (list && list.length > 0) store.newSession.profiles = list;
 					})
 					.catch(() => undefined);
+			}
+		},
+
+		async loadSpawnTargets() {
+			if (!api.spawnTargets) return;
+			try {
+				store.newSession.targets = (await api.spawnTargets()) ?? null;
+			} catch {
+				store.newSession.targets = null;
+			}
+		},
+
+		async loadLocalLine() {
+			const ns = store.newSession;
+			if (!api.machineShow || ns.lineState !== 'idle') return;
+			ns.lineState = 'loading';
+			try {
+				const line = await api.machineShow();
+				ns.localLine = JSON.stringify({
+					id: line.id,
+					device_id: line.device_id,
+					fp: line.fp,
+				});
+				ns.lineState = 'ready';
+			} catch {
+				ns.lineState = 'failed';
+			}
+		},
+
+		async pairMachine(line: string, label: string) {
+			const ns = store.newSession;
+			if (!api.machineAdd || ns.pairBusy) return;
+			ns.pairBusy = true;
+			ns.pairError = '';
+			try {
+				await api.machineAdd(line, label);
+				await store.loadSpawnTargets();
+			} catch (e) {
+				ns.pairError = errorText(e);
+			} finally {
+				ns.pairBusy = false;
 			}
 		},
 
@@ -1874,7 +1930,7 @@ export const createManagerStore = (api: ManagerApi) => {
 					}
 				}
 			} catch (e) {
-				form.error = errorText(e);
+				form.error = spawnErrorText(e);
 			} finally {
 				form.busy = false;
 			}
@@ -2128,6 +2184,9 @@ export const useManagerStore = (): ManagerStore => {
 		audit: realApi.managerAudit,
 		spawn: realApi.managerSpawnSession,
 		spawnProfiles: realApi.managerSpawnProfiles,
+		spawnTargets: realApi.managerSpawnTargets,
+		machineShow: realApi.managerMachineShow,
+		machineAdd: realApi.managerMachineAdd,
 		switchAgent: realApi.managerSwitchAgent,
 		stop: realApi.managerStop,
 		remove: realApi.managerRemove,

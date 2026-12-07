@@ -32,6 +32,98 @@
 			<p v-if="isRemote" class="mgr-hint">
 				{{ $t('manager.newSession.remoteApprovalNote') }}
 			</p>
+			<section
+				v-if="unpaired"
+				class="pair-box"
+				aria-labelledby="mgr-pair-title"
+			>
+				<h3 id="mgr-pair-title">
+					{{
+						$t('manager.newSession.pair.title', { label: activeMachineLabel })
+					}}
+				</h3>
+				<p class="mgr-hint">
+					{{ $t('manager.newSession.pair.intro') }}
+				</p>
+				<div class="lbl">
+					{{
+						$t('manager.newSession.pair.stepRun', { label: activeMachineLabel })
+					}}
+				</div>
+				<template v-if="lineState === 'ready'">
+					<pre class="pair-code">{{ addCommand }}</pre>
+					<button type="button" class="btn" @click="copy('add', addCommand)">
+						{{
+							copied === 'add'
+								? $t('manager.newSession.pair.copied')
+								: $t('manager.newSession.pair.copy')
+						}}
+					</button>
+				</template>
+				<p v-else-if="lineState === 'failed'" class="mgr-error pair-msg">
+					{{ $t('manager.newSession.pair.lineFailed') }}
+				</p>
+				<p v-else class="mgr-hint">
+					{{ $t('manager.newSession.pair.lineLoading') }}
+				</p>
+				<label class="lbl" for="mgr-pair-line">{{
+					$t('manager.newSession.pair.stepPaste', { label: activeMachineLabel })
+				}}</label>
+				<input
+					id="mgr-pair-line"
+					v-model="pairLine"
+					class="fld"
+					type="text"
+					autocomplete="off"
+					spellcheck="false"
+					placeholder='{"id":"mx_...","device_id":"...","fp":"..."}'
+					@keydown.enter.prevent="onPair"
+				/>
+				<div class="pair-row">
+					<input
+						v-model="pairName"
+						class="fld"
+						type="text"
+						maxlength="64"
+						:aria-label="$t('manager.newSession.pair.labelField')"
+						@keydown.enter.prevent="onPair"
+					/>
+					<button
+						type="button"
+						class="btn primary"
+						:disabled="pairBusy || !pairLine.trim() || !pairName.trim()"
+						@click="onPair"
+					>
+						{{ $t('manager.newSession.pair.pair') }}
+					</button>
+				</div>
+				<p v-if="pairError" class="mgr-error pair-msg" role="alert">
+					{{ pairError }}
+				</p>
+				<div class="lbl">
+					{{
+						$t('manager.newSession.pair.stepPolicy', {
+							label: activeMachineLabel,
+						})
+					}}
+				</div>
+				<pre class="pair-code">{{ policySnippet }}</pre>
+				<button
+					type="button"
+					class="btn"
+					@click="copy('policy', policySnippet)"
+				>
+					{{
+						copied === 'policy'
+							? $t('manager.newSession.pair.copied')
+							: $t('manager.newSession.pair.copy')
+					}}
+				</button>
+				<p class="mgr-hint">{{ $t('manager.newSession.pair.policyNote') }}</p>
+			</section>
+			<p v-else-if="relayDown" class="mgr-hint pair-relay">
+				{{ $t('manager.newSession.pair.relayDown') }}
+			</p>
 			<div id="mgr-new-agent" class="lbl">
 				{{ $t('manager.newSession.agent') }}
 			</div>
@@ -228,6 +320,7 @@
 					class="btn primary"
 					:disabled="
 						busy ||
+						blocked ||
 						!form.machine ||
 						!form.folder.trim() ||
 						(needsConfirm && !confirmed)
@@ -248,12 +341,16 @@
 		SESSION_TEMPLATES,
 		applyTemplate,
 		canonicalAgentId,
+		addMachineCommand,
 		machineOptions,
+		pairLabel,
 		profilesForMachine,
+		remotePolicySnippet,
 		supportsBypass,
 	} from '../newSession';
 	import type {
 		ManagerMachine,
+		SpawnTargets,
 		ModelChoice,
 		SpawnProfile,
 		SpawnRequest,
@@ -296,14 +393,25 @@
 			},
 			busy: { type: Boolean, default: false },
 			error: { type: String, default: '' },
+			targets: {
+				type: Object as PropType<SpawnTargets | null>,
+				default: null,
+			},
+			localLine: { type: String, default: '' },
+			lineState: { type: String, default: 'idle' },
+			pairBusy: { type: Boolean, default: false },
+			pairError: { type: String, default: '' },
 		},
-		emits: ['submit', 'cancel'],
+		emits: ['submit', 'cancel', 'need-line', 'pair'],
 		data: () => ({
 			templates: SESSION_TEMPLATES,
 			template: 'blank',
 			modelChoices: [] as ModelChoice[],
 			modelLoadSeq: 0,
 			confirmed: false,
+			pairLine: '',
+			pairName: '',
+			copied: '',
 		}),
 		computed: {
 			options() {
@@ -333,6 +441,31 @@
 			canBypass(): boolean {
 				return supportsBypass(this.visibleProfiles, this.activeAgent);
 			},
+			unpaired(): boolean {
+				const t = this.targets;
+				return (
+					this.isRemote &&
+					!!t &&
+					!t.machines.some((m) => m.id === this.form.machine)
+				);
+			},
+			relayDown(): boolean {
+				const t = this.targets;
+				return this.isRemote && !!t && !this.unpaired && !t.relay_ready;
+			},
+			blocked(): boolean {
+				return this.unpaired || this.relayDown;
+			},
+			localLabel(): string {
+				const info = this.machineInfo.find((m) => m.local);
+				return pairLabel(info?.label || 'This computer');
+			},
+			addCommand(): string {
+				return addMachineCommand(this.localLine, this.localLabel);
+			},
+			policySnippet(): string {
+				return remotePolicySnippet(this.targets?.machine ?? '');
+			},
 			needsConfirm(): boolean {
 				return (
 					this.isRemote &&
@@ -341,6 +474,19 @@
 			},
 		},
 		watch: {
+			unpaired: {
+				immediate: true,
+				handler(v: boolean) {
+					if (v) this.$emit('need-line');
+				},
+			},
+			'form.machine': {
+				immediate: true,
+				handler() {
+					this.pairLine = '';
+					this.pairName = pairLabel(this.activeMachineLabel);
+				},
+			},
 			isRemote: {
 				immediate: true,
 				handler(remote: boolean) {
@@ -403,6 +549,20 @@
 				} catch {
 					if (seq === this.modelLoadSeq) this.modelChoices = [];
 				}
+			},
+			async copy(which: string, text: string) {
+				try {
+					await navigator.clipboard.writeText(text);
+					this.copied = which;
+				} catch {
+					this.copied = '';
+				}
+			},
+			onPair() {
+				const line = this.pairLine.trim();
+				const label = this.pairName.trim();
+				if (!line || !label || this.pairBusy) return;
+				this.$emit('pair', line, label);
 			},
 			onSubmit() {
 				if (!this.isRemote) {

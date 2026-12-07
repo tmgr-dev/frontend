@@ -2126,6 +2126,37 @@ html.mac-overlay:not(.embedded) .manager.app-shell {
 	font-size: 12px;
 	color: var(--subtle);
 }
+.manager .pair-box {
+	margin: 6px 0;
+	padding: 4px 12px 10px;
+	border: 1px solid var(--line, rgba(128, 128, 128, 0.3));
+	border-radius: 8px;
+}
+.manager .pair-box h3 {
+	margin: 8px 0 0;
+	font-size: 13px;
+}
+.manager .pair-code {
+	margin: 4px 0;
+	padding: 8px;
+	font-size: 12px;
+	white-space: pre-wrap;
+	word-break: break-all;
+	border-radius: 6px;
+	background: rgba(128, 128, 128, 0.12);
+	user-select: all;
+}
+.manager .pair-row {
+	display: flex;
+	gap: 8px;
+	margin-top: 6px;
+}
+.manager .pair-row .fld {
+	flex: 1;
+}
+.manager .pair-box .pair-msg {
+	margin: 4px 0;
+}
 .manager .mgr-error {
 	margin: 0 24px 8px;
 	color: var(--fix-fg);

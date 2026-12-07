@@ -19,6 +19,7 @@ import type {
 	FollowerInfo,
 	FollowerResult,
 	HistoryParams,
+	MachineLine,
 	ManagerMachine,
 	ModelChoice,
 	PairResult,
@@ -37,6 +38,7 @@ import type {
 	SpawnProfile,
 	SpawnRequest,
 	SpawnSessionResult,
+	SpawnTargets,
 	TrustState,
 } from './types';
 
@@ -361,6 +363,21 @@ export const managerSpawnSession = (
 	req: SpawnRequest,
 ): Promise<SpawnSessionResult> =>
 	invoke<SpawnSessionResult>('manager_spawn_session', { req });
+
+export const managerSpawnTargets = async (): Promise<SpawnTargets | null> => {
+	try {
+		return (await invoke<SpawnTargets | null>('manager_spawn_targets')) ?? null;
+	} catch (e) {
+		if (commandMissing(e)) return null;
+		throw e;
+	}
+};
+
+export const managerMachineShow = (): Promise<MachineLine> =>
+	invoke<MachineLine>('manager_machine_show');
+
+export const managerMachineAdd = (line: string, label: string): Promise<void> =>
+	invoke<void>('manager_machine_add', { line, label });
 
 export const managerSwitchAgent = (
 	room: RoomRef,

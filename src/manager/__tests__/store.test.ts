@@ -967,6 +967,88 @@ describe('detail panel and dialogs', () => {
 		expect(store.newSession.busy).toBe(false);
 	});
 
+	it('strips the error code prefix from a failed spawn only', async () => {
+		const spawn = jest.fn(async () => {
+			throw new Error(
+				'forbidden: machine mx_1 refused spawn_challenge: allow "spawn_challenge" in manager-remote.toml on that machine',
+			);
+		});
+		const { store } = setup({ spawn });
+		await store.init();
+		store.openNewSession();
+		store.newSession.form.folder = '~/app';
+		await store.submitNewSession();
+		expect(store.newSession.error).toBe(
+			'machine mx_1 refused spawn_challenge: allow "spawn_challenge" in manager-remote.toml on that machine',
+		);
+	});
+
+	it('loads spawn targets on open and treats null as unknown', async () => {
+		const targets = {
+			machine: 'mx_00000000000000aa',
+			relay_ready: true,
+			machines: [],
+		};
+		const spawnTargets = jest.fn(async () => targets);
+		const { store } = setup({ spawnTargets });
+		await store.init();
+		store.openNewSession();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(store.newSession.targets).toEqual(targets);
+		spawnTargets.mockResolvedValueOnce(null as never);
+		store.openNewSession();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(store.newSession.targets).toBeNull();
+	});
+
+	it('pairing adds the machine and refetches the targets', async () => {
+		const machineAdd = jest.fn(async () => undefined);
+		const spawnTargets = jest.fn(async () => ({
+			machine: 'mx_00000000000000aa',
+			relay_ready: true,
+			machines: [{ id: 'mx_00000000000000bb', label: 'Studio' }],
+		}));
+		const { store } = setup({ machineAdd, spawnTargets });
+		await store.init();
+		await store.pairMachine('{"id":"x"}', 'Studio');
+		expect(machineAdd).toHaveBeenCalledWith('{"id":"x"}', 'Studio');
+		expect(spawnTargets).toHaveBeenCalledTimes(1);
+		expect(store.newSession.targets?.machines).toHaveLength(1);
+		expect(store.newSession.pairError).toBe('');
+		expect(store.newSession.pairBusy).toBe(false);
+	});
+
+	it('a failed pairing shows the error and does not refetch', async () => {
+		const machineAdd = jest.fn(async () => {
+			throw new Error('machine mx_1 is already paired');
+		});
+		const spawnTargets = jest.fn(async () => null);
+		const { store } = setup({ machineAdd, spawnTargets });
+		await store.init();
+		await store.pairMachine('{}', 'x');
+		expect(store.newSession.pairError).toBe('machine mx_1 is already paired');
+		expect(spawnTargets).not.toHaveBeenCalled();
+	});
+
+	it('reads the local pairing line once', async () => {
+		const machineShow = jest.fn(async () => ({
+			id: 'mx_00000000000000aa',
+			device_id: 'd',
+			fp: 'f',
+		}));
+		const { store } = setup({ machineShow });
+		await store.init();
+		await store.loadLocalLine();
+		await store.loadLocalLine();
+		expect(machineShow).toHaveBeenCalledTimes(1);
+		expect(store.newSession.lineState).toBe('ready');
+		expect(JSON.parse(store.newSession.localLine).id).toBe(
+			'mx_00000000000000aa',
+		);
+	});
+
 	it('closes the new-session dialog after a real success', async () => {
 		const { store } = setup();
 		await store.init();

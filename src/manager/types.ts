@@ -607,3 +607,15 @@ export interface ModelChoice {
 	value: string;
 	label: string;
 }
+
+export interface SpawnTargets {
+	machine: string;
+	relay_ready: boolean;
+	machines: { id: string; label: string }[];
+}
+
+export interface MachineLine {
+	id: string;
+	device_id: string;
+	fp: string;
+}
