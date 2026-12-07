@@ -4476,9 +4476,7 @@ impl Runner {
         note: Option<&str>,
     ) -> Result<RestoredRun, ApiErr> {
         let (old, cols, rows) = (q.id.as_str(), q.cols, q.rows);
-        let s = self
-            .session(old)
-            .ok_or_else(|| api(ErrorCode::NotFound, "no such session"))?;
+        let s = self.session(old).ok_or_else(|| self.no_such_session(old))?;
         let profile_of_old = lock(&s.inner).meta.profile.clone();
         if q.agent_session_id.as_deref().is_some_and(|i| {
             !resume::valid_resume_id_for(profile_of_old.as_deref().unwrap_or_default(), i)

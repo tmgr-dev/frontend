@@ -215,6 +215,18 @@ impl Runner {
         }
     }
 
+    pub(super) fn no_such_session(&self, id: &str) -> ApiErr {
+        match successor(&self.cfg.dir, id, now_ms()).filter(|n| self.session(n).is_some()) {
+            Some(new) => api(
+                ErrorCode::NotFound,
+                format!(
+                    "session {id} was restored as {new} after a runner restart; attach with `tmgr attach {new}`"
+                ),
+            ),
+            None => api(ErrorCode::NotFound, "no such session"),
+        }
+    }
+
     pub(super) fn auto_restore_all(self: &Arc<Self>, prev: Option<Beat>) {
         let mut dirs = lock(&self.client_config_dirs).clone();
         if let Some(d) = crate::artifact_hint::config_dir().filter(|d| !dirs.contains(d)) {
@@ -948,5 +960,17 @@ mod tests {
         assert_eq!(live.session.as_deref(), Some("s_bbbbbbbbbb"));
         let gone = tmgr_ipc::chat::RoomRef::session(rt.chat.machine(), "s_cccccccccc");
         assert_eq!(rt.live_room(&gone).session.as_deref(), Some("s_cccccccccc"));
+    }
+
+    #[test]
+    fn a_resume_of_a_replaced_session_points_to_its_successor() {
+        let t = tmp();
+        plant(t.path(), "s_bbbbbbbbbb", json!({}));
+        let rt = restart(t.path());
+        remember_successor(&rt.cfg.dir, "s_aaaaaaaaaa", "s_bbbbbbbbbb", now_ms());
+        let e = rt.no_such_session("s_aaaaaaaaaa");
+        assert!(e.msg.contains("restored as s_bbbbbbbbbb"), "{}", e.msg);
+        assert!(e.msg.contains("tmgr attach s_bbbbbbbbbb"));
+        assert_eq!(rt.no_such_session("s_cccccccccc").msg, "no such session");
     }
 }
