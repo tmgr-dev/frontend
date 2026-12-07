@@ -99,7 +99,7 @@ The session starts in the folder itself instead when you add `--no-worktree`, `-
 tmgr resume <session>
 ```
 
-After a plain `resume`, the output shows the command to open the session; the live view does not open. It also accepts the id of an agent conversation that `tmgr` did not start. To continue as a new session and leave the original conversation untouched, add `--fork`. `--mode` sets the permission mode. With `--fork`, `--mode`, `--no-sandbox` or a conversation id, the live view opens right away; add `--no-attach` to skip it.
+After a plain `resume`, the output shows the command to open the session; the live view does not open. It also accepts the id of an agent conversation that `tmgr` did not start. To continue as a new session and leave the original conversation untouched, add `--fork`. `--mode` sets the permission mode. With `--fork`, `--mode`, `--no-sandbox` or a conversation id, the live view opens right away; add `--no-attach` to skip it. Before it asks you to confirm `--no-sandbox`, `resume` checks that the conversation id of the agent was recorded. The prompt shows the id, `taken from its recorded output`, or `not recorded`. If it was not recorded, nothing is confirmed or started: in a terminal you choose to start a new session of the same agent in that folder (no history), to pick another session, or to cancel; in a script the command prints the reason and the `run --agent` command for a new session, and exits with an error.
 
 If a reboot or logout stopped your sessions, this lists them and offers to start them again, one confirmation each:
 

@@ -1003,8 +1003,11 @@ fn conversation_ids_with(
         let bound = tails.get(&s.id).map(|t| t.id.as_str());
         let id = match bound {
             Some(id) => Some(id.to_owned()),
-            None if unbound.iter().filter(|p| p.cwd == s.cwd).count() > 1 => None,
-            None => open_db(s).and_then(|conn| sole_new_session(&conn, s)),
+            None if pending.iter().filter(|p| p.cwd == s.cwd).count() > 1 => None,
+            None => open_db(s)
+                .and_then(|conn| sole_new_session(&conn, s))
+                .filter(|(_, at)| !exited_rival_overlaps(&unbound, s, *at))
+                .map(|(id, _)| id),
         };
         if let Some(id) = id.filter(|id| valid_id(id) && !claimed.contains(&id.as_str())) {
             found.push((s.id.clone(), id));
@@ -1013,16 +1016,28 @@ fn conversation_ids_with(
     found
 }
 
-fn sole_new_session(conn: &Connection, s: &SessionInfo) -> Option<String> {
+fn exited_rival_overlaps(unbound: &[&SessionInfo], s: &SessionInfo, at: u64) -> bool {
+    unbound.iter().any(|o| {
+        o.id != s.id
+            && o.cwd == s.cwd
+            && o.state.kind == StateKind::Exited
+            && o.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS) <= at
+            && at <= o.state.since_ms.saturating_add(SESSION_CREATED_SLACK_MS)
+    })
+}
+
+fn sole_new_session(conn: &Connection, s: &SessionInfo) -> Option<(String, u64)> {
     let since = s.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS);
     let mut stmt = conn
         .prepare(
-            "SELECT id FROM session WHERE directory=?1 AND parent_id IS NULL AND time_created>=?2 \
+            "SELECT id, time_created FROM session WHERE directory=?1 AND parent_id IS NULL AND time_created>=?2 \
              ORDER BY time_created ASC LIMIT 2",
         )
         .ok()?;
     let ids = stmt
-        .query_map(params![s.cwd, since as i64], |r| r.get::<_, String>(0))
+        .query_map(params![s.cwd, since as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))
+        })
         .ok()?
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
@@ -1344,6 +1359,14 @@ mod tests {
         let mut gone = b.clone();
         gone.state.kind = StateKind::Exited;
         assert!(ids_of(&chat, &[a.clone(), gone], &path).is_empty());
+        let mut earlier = b.clone();
+        earlier.created_ms = 100;
+        earlier.state.kind = StateKind::Exited;
+        earlier.state.since_ms = 1_000;
+        assert_eq!(
+            ids_of(&chat, &[earlier, a.clone()], &path),
+            [("s_aaaaaaaaaa".to_string(), "ses_mine".to_string())]
+        );
         let mut claimed = b.clone();
         claimed.agent_session_id = Some("ses_mine".into());
         assert!(ids_of(&chat, &[a.clone(), claimed], &path).is_empty());
