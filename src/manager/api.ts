@@ -101,6 +101,9 @@ export const managerResolveDialog = (
 		optionIndex: optionIndex ?? null,
 		cancel: cancel ?? null,
 	});
+export const managerAllowCapture = (room: RoomRef) =>
+	invoke<void>('manager_allow_capture', { room });
+
 export const managerArtifactList = (room: RoomRef) =>
 	invoke<ArtifactSummary[]>('manager_artifact_list', { room });
 

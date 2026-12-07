@@ -105,6 +105,7 @@
 		"allow-manager-llm-start",
 		"allow-manager-llm-stop",
 		"allow-manager-resolve-dialog",
+		"allow-manager-allow-capture",
 		"allow-decisions-get",
 		"allow-decisions-answer",
 		"allow-outbox-create",

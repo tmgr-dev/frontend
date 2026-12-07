@@ -316,6 +316,24 @@
 		"warnManualClear": "Multi-line or unverified — won't auto-clear",
 		"warnRemote": "Remote session — copy only"
 	},
+	"captureBlocked": {
+		"label": "Reply capture blocked",
+		"title": "{name} replies need permission to read its local logs",
+		"allow": "Allow",
+		"notNow": "Not now",
+		"cancel": "Cancel",
+		"confirm": "Allow reading {name} logs on this computer. Reply text may be sent to Claude (Haiku) to detect questions.",
+		"remoteOpenDesktop": "Open TMGR desktop on that computer and turn it on in AI Usage.",
+		"remoteAllow": "Run `tmgr usage consent allow` on that computer.",
+		"remoteAgent": "Run `tmgr usage consent {command}` on that computer.",
+		"remoteBoth": "Run `tmgr usage consent allow` and `tmgr usage consent {command}` on that computer.",
+		"agents": {
+			"claude": "Claude Code",
+			"codex": "Codex",
+			"agy": "Antigravity",
+			"opencode": "OpenCode"
+		}
+	},
 	"interactiveDialog": {
 		"label": "Interactive agent prompt",
 		"badge": "Action required",

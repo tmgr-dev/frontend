@@ -2,7 +2,7 @@ use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, SecondsFormat,
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tmgr_usage::consent::{delete_sessions_index, forget, ConsentChange, ReadLogs, FORGET_WAIT};
+use tmgr_usage::consent::{delete_sessions_index, forget, ConsentAgent, ConsentChange, ReadLogs, FORGET_WAIT};
 use tmgr_usage::error::UsageError;
 use tmgr_usage::limits::LimitWindow;
 use tmgr_usage::pricing::PriceEntry;
@@ -185,6 +185,19 @@ fn consent_set_inner(
     delete_sessions_index(env).map_err(|_| NOT_DELETED.to_string())?;
   }
   consent_out(env, &dir, &store)
+}
+
+fn grant_agent_inner(env: &Env, now: DateTime<Utc>, agent: ConsentAgent) -> Result<UsageConsentOut, String> {
+  let (dir, store) = open(env)?;
+  store.grant_agent(agent, now).map_err(user_error)?;
+  consent_out(env, &dir, &store)
+}
+
+pub(crate) async fn grant_agent(agent: ConsentAgent) -> Result<(), String> {
+  if snap() {
+    return Err(SNAP_REASON.into());
+  }
+  blocking(move || grant_agent_inner(&Env::from_process(), Utc::now(), agent).map(drop)).await
 }
 
 const BUSY: &str = "A scan is running. Try again in a moment.";
@@ -1508,5 +1521,15 @@ mod tests {
     }
     assert_eq!(ov.windows[1].totals.events, 4);
     assert_eq!(ov.windows[2].totals.events, 10);
+  }
+
+  #[test]
+  fn grant_agent_turns_on_only_the_chosen_agent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = env_in(tmp.path());
+    grant_agent_inner(&env, local_noon(), ConsentAgent::Codex).unwrap();
+    let c = open(&env).unwrap().1.log_consent().unwrap();
+    assert_eq!(c.state, ReadLogs::Granted);
+    assert!(c.codex && !c.claude && !c.agy && !c.opencode);
   }
 }

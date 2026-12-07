@@ -105,6 +105,8 @@ Pick a session in the sidebar. Its state shows next to it: **Working**, **Waitin
 
 Type in the box at the bottom and press **Send**. The agent acts on what you write. Type `/` to see the agent's commands. **Attach a file** sends a file with the message. Each message has **Reply**, **Copy** and **Copy link**; select text in a message to quote it.
 
+If a session's replies are not captured because reading its local logs is off, the chat shows a banner: "<Agent> replies need permission to read its local logs". **Allow** turns on log reading for that agent on this computer; the first time, the app asks you to confirm, because reply text may be sent to Claude (Haiku) to detect questions. **Not now** hides the banner until the app restarts. For a session on another computer, the banner shows the `tmgr usage consent` command to run there.
+
 ## Cards in the chat {#cards}
 
 When an agent needs you, a card appears in the chat:

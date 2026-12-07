@@ -311,6 +311,24 @@
 		"helpQuestions": "покажи вопросы / show questions · дропни все вопросы / drop all questions",
 		"helpArtifactsStop": "открой артефакты / open artifacts · останови агента / stop agent"
 	},
+	"captureBlocked": {
+		"label": "Чтение ответов заблокировано",
+		"title": "Ответам {name} нужно разрешение на чтение локальных логов",
+		"allow": "Разрешить",
+		"notNow": "Не сейчас",
+		"cancel": "Отмена",
+		"confirm": "Разрешить чтение логов {name} на этом компьютере. Текст ответов может отправляться в Claude (Haiku), чтобы определять вопросы.",
+		"remoteOpenDesktop": "Откройте TMGR desktop на этом компьютере и включите в AI Usage.",
+		"remoteAllow": "Выполните `tmgr usage consent allow` на этом компьютере.",
+		"remoteAgent": "Выполните `tmgr usage consent {command}` на этом компьютере.",
+		"remoteBoth": "Выполните `tmgr usage consent allow` и `tmgr usage consent {command}` на этом компьютере.",
+		"agents": {
+			"claude": "Claude Code",
+			"codex": "Codex",
+			"agy": "Antigravity",
+			"opencode": "OpenCode"
+		}
+	},
 	"interactiveDialog": {
 		"label": "Интерактивный запрос агента",
 		"badge": "Нужен ответ",

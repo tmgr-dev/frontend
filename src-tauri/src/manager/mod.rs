@@ -96,6 +96,21 @@ fn backend_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<dyn ManagerBackend>,
   app.try_state::<ManagerState>().map(|m| m.backend.clone()).ok_or_else(|| "the manager chat is not running".to_owned())
 }
 
+fn capture_target(rooms: &[RoomInfo], room: &RoomRef) -> Result<tmgr_usage::consent::ConsentAgent, String> {
+  use tmgr_usage::consent::ConsentAgent;
+  let info = rooms
+    .iter()
+    .find(|r| r.room == *room && r.local && r.room.kind == backend::RoomKind::Session)
+    .ok_or_else(|| "Reply capture can only be allowed for a session on this computer.".to_owned())?;
+  let blocked = info.capture_blocked.ok_or_else(|| "Reply capture is not blocked in this room.".to_owned())?;
+  Ok(match blocked.agent {
+    tmgr_ipc::chat::CaptureAgent::Claude => ConsentAgent::Claude,
+    tmgr_ipc::chat::CaptureAgent::Codex => ConsentAgent::Codex,
+    tmgr_ipc::chat::CaptureAgent::Agy => ConsentAgent::Agy,
+    tmgr_ipc::chat::CaptureAgent::Opencode => ConsentAgent::Opencode,
+  })
+}
+
 fn local_switch_room(rooms: &[RoomInfo], room: &RoomRef) -> bool {
   let local_machine = rooms.iter().find(|r| r.room.kind == backend::RoomKind::Manager && r.local).map(|r| r.room.machine.as_str());
   local_machine == Some(room.machine.as_str()) && rooms.iter().any(|r| r.room == *room && r.local && r.room.kind == backend::RoomKind::Session)
@@ -560,6 +575,18 @@ pub async fn manager_resolve_dialog<R: Runtime>(
   }
   let backend = backend_of(&app)?;
   let res = blocking(move || backend.resolve_dialog(&room, &dialog_id, option_index, cancel)).await;
+  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  res
+}
+
+#[tauri::command]
+pub async fn manager_allow_capture<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef) -> Result<(), String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let backend = backend_of(&app)?;
+  let agent = blocking(move || capture_target(&backend.rooms()?, &room)).await?;
+  let res = crate::usage::grant_agent(agent).await;
   let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
   res
 }
@@ -1670,5 +1697,46 @@ mod tests {
 
     let custom = super::ManagerSpawnReq { agent: "my-cli".into(), ..req };
     assert!(super::build_remote_spawn_params(&custom).is_err());
+  }
+
+  fn capture_fixture(rooms: serde_json::Value) -> Vec<RoomInfo> {
+    serde_json::from_value(rooms).unwrap()
+  }
+
+  fn session_ref(machine: &str) -> RoomRef {
+    serde_json::from_value(serde_json::json!({"kind":"session","machine":machine,"session":"s_abcdefghij"})).unwrap()
+  }
+
+  #[test]
+  fn allow_capture_grants_the_agent_the_local_room_reports() {
+    let rooms = capture_fixture(serde_json::json!([
+      {"room":{"kind":"session","machine":"mx_local","session":"s_abcdefghij"},"title":"Local","local":true,"capture_blocked":{"agent":"agy","state":"unset"}}
+    ]));
+    assert_eq!(super::capture_target(&rooms, &session_ref("mx_local")), Ok(tmgr_usage::consent::ConsentAgent::Agy));
+  }
+
+  #[test]
+  fn allow_capture_rejects_a_room_of_another_machine() {
+    let rooms = capture_fixture(serde_json::json!([
+      {"room":{"kind":"session","machine":"mx_remote","session":"s_abcdefghij"},"title":"Remote","local":false,"capture_blocked":{"agent":"codex","state":"denied"}}
+    ]));
+    assert!(super::capture_target(&rooms, &session_ref("mx_remote")).is_err());
+  }
+
+  #[test]
+  fn allow_capture_rejects_a_room_without_capture_blocked() {
+    let rooms = capture_fixture(serde_json::json!([
+      {"room":{"kind":"session","machine":"mx_local","session":"s_abcdefghij"},"title":"Local","local":true}
+    ]));
+    assert!(super::capture_target(&rooms, &session_ref("mx_local")).is_err());
+  }
+
+  #[test]
+  fn allow_capture_rejects_a_room_that_is_not_a_session() {
+    let rooms = capture_fixture(serde_json::json!([
+      {"room":{"kind":"manager","machine":"mx_local"},"title":"Manager","local":true,"capture_blocked":{"agent":"claude","state":"unset"}}
+    ]));
+    let manager: RoomRef = serde_json::from_value(serde_json::json!({"kind":"manager","machine":"mx_local"})).unwrap();
+    assert!(super::capture_target(&rooms, &manager).is_err());
   }
 }

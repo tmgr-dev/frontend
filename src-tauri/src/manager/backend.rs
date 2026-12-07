@@ -171,6 +171,8 @@ pub struct RoomInfo {
   pub artifact_count: Option<u32>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub active_dialog: Option<tmgr_ipc::chat::InteractiveDialog>,
+  #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_capture_blocked")]
+  pub capture_blocked: Option<tmgr_ipc::chat::CaptureBlocked>,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub switch_available: bool,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -185,6 +187,13 @@ pub struct RoomInfo {
 
 fn yes() -> bool {
   true
+}
+
+pub(crate) fn lenient_capture_blocked<'de, D>(d: D) -> Result<Option<tmgr_ipc::chat::CaptureBlocked>, D::Error>
+where
+  D: serde::Deserializer<'de>,
+{
+  Ok(Option::<serde_json::Value>::deserialize(d)?.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -417,6 +426,7 @@ impl ManagerBackend for StubBackend {
         questions: Vec::new(),
         artifact_count: None,
         active_dialog: None,
+        capture_blocked: None,
         switch_available: false,
         can_stop: false,
         can_dismiss_questions: true,
@@ -444,6 +454,7 @@ impl ManagerBackend for StubBackend {
           questions: Vec::new(),
           artifact_count: None,
           active_dialog: None,
+          capture_blocked: None,
           switch_available: true,
           can_stop: true,
           can_dismiss_questions: true,
@@ -697,5 +708,16 @@ mod tests {
     assert!(plain_json.get("user_turn").is_none());
     let decoded_plain: ChatMessage = serde_json::from_value(plain_json).unwrap();
     assert!(!decoded_plain.user_turn);
+  }
+
+  #[test]
+  fn room_info_drops_unknown_capture_value_instead_of_failing() {
+    let info: RoomInfo = serde_json::from_value(serde_json::json!({
+      "room": {"kind": "session", "machine": "mx_local", "session": "s1"},
+      "title": "t",
+      "capture_blocked": {"agent": "gemini", "state": "unset"}
+    }))
+    .unwrap();
+    assert_eq!(info.capture_blocked, None);
   }
 }

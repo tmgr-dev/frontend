@@ -293,6 +293,15 @@
 						)
 					"
 				/>
+				<CaptureBlockedBanner
+					v-if="
+						activeInfo?.capture_blocked && activeInfo.room.kind === 'session'
+					"
+					:key="`${activeInfo.room.machine}/${activeInfo.room.session ?? ''}`"
+					:room="activeInfo.room"
+					:blocked="activeInfo.capture_blocked"
+					:local="activeInfo.local === true"
+				/>
 				<TerminalDraftBanner
 					v-if="activeInfo?.terminal_draft"
 					:draft="activeInfo.terminal_draft"
@@ -609,6 +618,7 @@
 	import GateBlockersBanner from './components/GateBlockersBanner.vue';
 	import Icon from './components/Icon.vue';
 	import InteractiveDialogCard from './components/InteractiveDialogCard.vue';
+	import CaptureBlockedBanner from './components/CaptureBlockedBanner.vue';
 	import MentionConfirmDialog from './components/MentionConfirmDialog.vue';
 	import MentionMenu from './components/MentionMenu.vue';
 	import MessageList from './components/MessageList.vue';
@@ -702,6 +712,7 @@
 			DecisionCard,
 			PermitCard,
 			InteractiveDialogCard,
+			CaptureBlockedBanner,
 			PollCard,
 			QuestionsPocketPopover,
 			SpawnApprovalCard,

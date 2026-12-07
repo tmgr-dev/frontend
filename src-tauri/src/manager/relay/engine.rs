@@ -2861,6 +2861,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         questions: Vec::new(),
         artifact_count: None,
         active_dialog: None,
+        capture_blocked: None,
         switch_available: false,
         can_stop: false,
         can_dismiss_questions: false,
@@ -2890,6 +2891,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           r.questions = ir.questions.clone();
           r.artifact_count = ir.artifact_count;
           r.active_dialog = ir.active_dialog.clone();
+          r.capture_blocked = ir.capture_blocked;
           r.switch_available = ir.switch_available;
           r.can_stop = can_stop;
           r.can_dismiss_questions = session_ctrl;
@@ -2914,6 +2916,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           questions: ir.questions.clone(),
           artifact_count: ir.artifact_count,
           active_dialog: ir.active_dialog.clone(),
+          capture_blocked: ir.capture_blocked,
           switch_available: ir.switch_available,
           can_stop,
           can_dismiss_questions: session_ctrl,

@@ -261,6 +261,11 @@ export interface InteractiveDialog {
 	dangerous?: boolean;
 }
 
+export interface CaptureBlocked {
+	agent: 'claude' | 'codex' | 'agy' | 'opencode';
+	state: 'unset' | 'denied' | 'granted';
+}
+
 export interface RoomInfo {
 	room: RoomRef;
 	title: string;
@@ -279,6 +284,7 @@ export interface RoomInfo {
 	questions?: OpenQuestion[];
 	artifact_count?: number;
 	active_dialog?: InteractiveDialog;
+	capture_blocked?: CaptureBlocked;
 	switch_available?: boolean;
 	can_stop?: boolean;
 	can_rename?: boolean;

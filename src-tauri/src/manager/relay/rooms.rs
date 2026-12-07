@@ -57,6 +57,8 @@ pub struct IndexRoom {
   pub artifact_count: Option<u32>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub active_dialog: Option<tmgr_ipc::chat::InteractiveDialog>,
+  #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::manager::backend::lenient_capture_blocked")]
+  pub capture_blocked: Option<tmgr_ipc::chat::CaptureBlocked>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -173,5 +175,42 @@ impl RoomsIndex {
           && models.len() <= tmgr_chat_relay::rooms::MAX_SWITCH_MODELS
           && models.iter().all(|m| tmgr_chat_relay::rooms::valid_switch_model(m))
       })
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use serde_json::json;
+  use tmgr_ipc::chat::{CaptureAgent, CaptureBlocked, CaptureState};
+
+  fn room_json(capture: serde_json::Value) -> serde_json::Value {
+    json!({ "room": { "kind": "session", "machine": "mx_local", "session": "s1" }, "title": "t", "capture_blocked": capture })
+  }
+
+  #[test]
+  fn index_room_keeps_valid_capture_blocked_and_drops_unknown_values() {
+    let ok: IndexRoom = serde_json::from_value(room_json(json!({ "agent": "codex", "state": "denied" }))).unwrap();
+    assert_eq!(ok.capture_blocked, Some(CaptureBlocked { agent: CaptureAgent::Codex, state: CaptureState::Denied }));
+    assert_eq!(serde_json::to_value(&ok).unwrap()["capture_blocked"], json!({ "agent": "codex", "state": "denied" }));
+
+    let unknown_agent: IndexRoom = serde_json::from_value(room_json(json!({ "agent": "gemini", "state": "unset" }))).unwrap();
+    assert_eq!(unknown_agent.capture_blocked, None);
+    let unknown_state: IndexRoom = serde_json::from_value(room_json(json!({ "agent": "claude", "state": "maybe" }))).unwrap();
+    assert_eq!(unknown_state.capture_blocked, None);
+  }
+
+  #[test]
+  fn index_with_unknown_capture_value_stays_valid() {
+    let index: RoomsIndex = serde_json::from_value(json!({
+      "v": 1,
+      "machine": "mx_local",
+      "machine_label": "Mac",
+      "role": "sub",
+      "rooms": [room_json(json!({ "agent": "gemini", "state": "unset" }))]
+    }))
+    .unwrap();
+    assert!(index.is_valid());
+    assert_eq!(index.rooms[0].capture_blocked, None);
   }
 }

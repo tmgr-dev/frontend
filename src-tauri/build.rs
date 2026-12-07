@@ -334,6 +334,7 @@ const APP_COMMANDS: &[&str] = &[
   "manager_llm_start",
   "manager_llm_stop",
   "manager_resolve_dialog",
+  "manager_allow_capture",
   "decisions_pending_actions",
   "decisions_claim_action",
   "decisions_finish_action",
