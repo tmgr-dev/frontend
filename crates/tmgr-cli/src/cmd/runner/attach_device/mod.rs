@@ -226,6 +226,7 @@ pub fn owner_message(room: &RoomRef, body: &str, now_ms: u64) -> ChatMessage {
     ChatMessage {
         secret_drop: None,
         artifact: None,
+        dialog_ref: None,
         v: CHAT_V,
         id: new_message_id(),
         room: room.clone(),

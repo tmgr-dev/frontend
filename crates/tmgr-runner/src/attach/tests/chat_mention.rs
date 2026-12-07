@@ -99,6 +99,7 @@ fn msg(id: &str, r: RoomRef, body: &str, mention: Option<(&str, MentionState)>) 
     ChatMessage {
         secret_drop: None,
         artifact: None,
+        dialog_ref: None,
         poll: None,
         v: 1,
         id: id.into(),

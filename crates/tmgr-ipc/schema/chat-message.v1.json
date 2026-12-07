@@ -137,6 +137,16 @@
         "why_not": { "type": "string", "maxLength": 300 }
       }
     },
+    "dialog_ref": {
+      "description": "Manager chat card for an interactive dialog waiting in a session. Only on a text message authored by the manager. Answered with chat.resolve_dialog on the session room. Readers that do not know it show body_md.",
+      "type": "object",
+      "required": ["session", "dialog_id"],
+      "properties": {
+        "session": { "$ref": "#/$defs/token" },
+        "dialog_id": { "type": "string", "pattern": "^[0-9a-f]{16}$" }
+      },
+      "additionalProperties": false
+    },
     "secret_drop": {
       "description": "Safe metadata for a one-time secret. The bearer URL is sent separately as a sealed secret_cap packet and must never appear in chat history.",
       "type": "object",

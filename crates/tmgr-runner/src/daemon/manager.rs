@@ -474,6 +474,7 @@ pub(super) mod tests {
             spawn_gate: spawnauth::SpawnGate::default(),
             permit_relay: permitrelay::PermitRelay::default(),
             poll_relay: pollrelay::PollRelay::default(),
+            dialog_relay: dialogrelay::DialogRelay::default(),
             capture_fast_until: Mutex::new(None),
             dialog_seen: Mutex::new(HashMap::new()),
         })

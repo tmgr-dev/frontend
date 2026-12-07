@@ -97,6 +97,27 @@ pub struct ChatMessage {
     pub secret_drop: Option<SecretDrop>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact: Option<crate::artifacts::ArtifactCard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog_ref: Option<DialogRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialogRef {
+    pub session: String,
+    pub dialog_id: String,
+}
+
+impl DialogRef {
+    pub fn validate(&self) -> Result<(), String> {
+        if !valid_token(&self.session) {
+            return Err("invalid dialog_ref session".into());
+        }
+        if !valid_dialog_id(&self.dialog_id) {
+            return Err("invalid dialog_ref dialog_id".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +159,7 @@ impl SecretDrop {
             || message.reply_to.is_some()
             || message.decision.is_some()
             || message.poll.is_some()
+            || message.dialog_ref.is_some()
             || message.session_meta.is_some()
             || message.user_turn
             || message.mention.is_some()
@@ -1177,6 +1199,15 @@ impl ChatMessage {
                 return Err("a poll card must be authored by the manager".into());
             }
         }
+        if let Some(d) = &self.dialog_ref {
+            d.validate()?;
+            if self.kind != MessageKind::Text {
+                return Err("a dialog_ref is only valid on a text message".into());
+            }
+            if self.author.kind != AuthorKind::Manager {
+                return Err("a dialog_ref must be authored by the manager".into());
+            }
+        }
         if let Some(secret) = &self.secret_drop {
             secret.validate(self)?;
         }
@@ -1309,6 +1340,7 @@ mod tests {
                 "author",
                 "body_md",
                 "decision",
+                "dialog_ref",
                 "id",
                 "kind",
                 "mention",
@@ -1662,6 +1694,78 @@ mod tests {
         assert!(bad.validate().is_err());
         let mut bad = m;
         bad.author.kind = AuthorKind::Owner;
+        assert!(bad.validate().is_err());
+    }
+
+    fn dialog_msg() -> ChatMessage {
+        let mut m = poll_msg();
+        m.poll = None;
+        m.body_md = "Permission in s_abcdefghij".into();
+        m.dialog_ref = Some(DialogRef {
+            session: "s_abcdefghij".into(),
+            dialog_id: "0123456789abcdef".into(),
+        });
+        m
+    }
+
+    #[test]
+    fn a_dialog_ref_round_trips_and_validates() {
+        let m = dialog_msg();
+        m.validate().unwrap();
+        let v = serde_json::to_value(&m).unwrap();
+        assert_eq!(
+            v["dialog_ref"],
+            json!({"session": "s_abcdefghij", "dialog_id": "0123456789abcdef"})
+        );
+        let back: ChatMessage = serde_json::from_value(v).unwrap();
+        assert_eq!(back, m);
+    }
+
+    #[test]
+    fn a_message_without_a_dialog_ref_parses_and_serializes_unchanged() {
+        for e in &examples() {
+            let m: ChatMessage = serde_json::from_value(e.clone()).unwrap();
+            assert!(m.dialog_ref.is_none());
+            assert!(serde_json::to_value(&m)
+                .unwrap()
+                .get("dialog_ref")
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn a_bad_dialog_ref_is_refused() {
+        for (session, id) in [
+            ("", "0123456789abcdef"),
+            ("s a", "0123456789abcdef"),
+            ("s/../x", "0123456789abcdef"),
+            ("s_abcdefghij", "0123456789ABCDEF"),
+            ("s_abcdefghij", "0123456789abcde"),
+            ("s_abcdefghij", "0123456789abcdef0"),
+            ("s_abcdefghij", "0123456789abcdeg"),
+        ] {
+            let mut m = dialog_msg();
+            m.dialog_ref = Some(DialogRef {
+                session: session.into(),
+                dialog_id: id.into(),
+            });
+            assert!(m.validate().is_err(), "{session} {id}");
+        }
+        let mut m = dialog_msg();
+        m.dialog_ref.as_mut().unwrap().session = "s".repeat(65);
+        assert!(m.validate().is_err());
+    }
+
+    #[test]
+    fn a_dialog_ref_needs_a_text_message_and_a_manager_author() {
+        let mut bad = dialog_msg();
+        bad.kind = MessageKind::System;
+        assert!(bad.validate().is_err());
+        let mut bad = dialog_msg();
+        bad.author.kind = AuthorKind::Owner;
+        assert!(bad.validate().is_err());
+        let mut bad = dialog_msg();
+        bad.author.kind = AuthorKind::Session;
         assert!(bad.validate().is_err());
     }
 

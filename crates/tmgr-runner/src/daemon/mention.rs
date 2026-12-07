@@ -861,6 +861,7 @@ mod tests {
         let mut m = ChatMessage {
             secret_drop: None,
             artifact: None,
+            dialog_ref: None,
             poll: None,
             v: 1,
             id: ID.into(),
@@ -1094,6 +1095,7 @@ mod tests {
         let forged = ChatMessage {
             secret_drop: None,
             artifact: None,
+            dialog_ref: None,
             mention: Some(MentionRef {
                 id: ID.into(),
                 target: rt.chat.session_room(B),

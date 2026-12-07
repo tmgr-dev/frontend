@@ -546,6 +546,7 @@ fn text_msg(id: String, text: &str) -> ChatMessage {
     ChatMessage {
         secret_drop: None,
         artifact: None,
+        dialog_ref: None,
         poll: None,
         v: 1,
         id,

@@ -321,6 +321,7 @@ pub(super) mod tests {
             spawn_gate: super::spawnauth::SpawnGate::default(),
             permit_relay: super::permitrelay::PermitRelay::default(),
             poll_relay: super::pollrelay::PollRelay::default(),
+            dialog_relay: super::dialogrelay::DialogRelay::default(),
             capture_fast_until: Mutex::new(None),
             chat: chat_store.clone(),
             artifacts: Arc::new(crate::chat::artifacts::ArtifactStore::open(&cfg.dir).unwrap()),

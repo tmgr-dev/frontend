@@ -2222,6 +2222,7 @@ mod tests {
         chat.append(ChatMessage {
             secret_drop: None,
             artifact: None,
+            dialog_ref: None,
             poll: None,
             v: tmgr_ipc::chat::CHAT_V,
             id: chat.mint_id(),

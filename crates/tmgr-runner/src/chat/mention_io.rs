@@ -167,6 +167,7 @@ impl Chat {
         let msg = ChatMessage {
             secret_drop: None,
             artifact: None,
+            dialog_ref: None,
             poll: None,
             v: CHAT_V,
             id: self.mint_id(),

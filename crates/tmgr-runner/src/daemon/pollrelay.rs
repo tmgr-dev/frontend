@@ -257,6 +257,7 @@ impl Runner {
         ChatMessage {
             secret_drop: None,
             artifact: None,
+            dialog_ref: None,
             poll: Some(poll),
             v: CHAT_V,
             id: self.chat.mint_id(),

@@ -218,6 +218,7 @@ mod tests {
         ChatMessage {
             secret_drop: None,
             artifact: None,
+            dialog_ref: None,
             poll: None,
             v: CHAT_V,
             id: format!("m_{n:032x}"),

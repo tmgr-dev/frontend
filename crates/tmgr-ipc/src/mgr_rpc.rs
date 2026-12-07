@@ -276,6 +276,7 @@ mod tests {
         let m = ChatMessage {
             secret_drop: None,
             artifact: None,
+            dialog_ref: None,
             poll: None,
             v: crate::chat::CHAT_V,
             id: crate::chat::new_message_id(),

@@ -72,6 +72,7 @@ mod autorestore;
 mod chat_api;
 use tmgr_spawn_auth::{DesktopPolicy, PermitSenderKind};
 mod checkpoints;
+mod dialogrelay;
 mod draft;
 mod effort;
 mod folderrelay;
@@ -2789,6 +2790,7 @@ struct Runner {
     spawn_gate: spawnauth::SpawnGate,
     permit_relay: permitrelay::PermitRelay,
     poll_relay: pollrelay::PollRelay,
+    dialog_relay: dialogrelay::DialogRelay,
     capture_fast_until: Mutex<Option<Instant>>,
     dialog_seen: Mutex<HashMap<String, Option<String>>>,
 }
@@ -6985,6 +6987,7 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
         spawn_gate: spawnauth::SpawnGate::default(),
         permit_relay: permitrelay::PermitRelay::default(),
         poll_relay: pollrelay::PollRelay::default(),
+        dialog_relay: dialogrelay::DialogRelay::default(),
         capture_fast_until: Mutex::new(None),
         dialog_seen: Mutex::new(HashMap::new()),
     });
@@ -8363,6 +8366,7 @@ mod tests {
             spawn_gate: spawnauth::SpawnGate::default(),
             permit_relay: permitrelay::PermitRelay::default(),
             poll_relay: pollrelay::PollRelay::default(),
+            dialog_relay: dialogrelay::DialogRelay::default(),
             capture_fast_until: Mutex::new(None),
             dialog_seen: Mutex::new(HashMap::new()),
         };
@@ -11045,6 +11049,7 @@ mod tests {
             spawn_gate: spawnauth::SpawnGate::default(),
             permit_relay: permitrelay::PermitRelay::default(),
             poll_relay: pollrelay::PollRelay::default(),
+            dialog_relay: dialogrelay::DialogRelay::default(),
             capture_fast_until: Mutex::new(None),
             dialog_seen: Mutex::new(HashMap::new()),
         });
@@ -11184,6 +11189,7 @@ mod tests {
             spawn_gate: spawnauth::SpawnGate::default(),
             permit_relay: permitrelay::PermitRelay::default(),
             poll_relay: pollrelay::PollRelay::default(),
+            dialog_relay: dialogrelay::DialogRelay::default(),
             capture_fast_until: Mutex::new(None),
             dialog_seen: Mutex::new(HashMap::new()),
         })

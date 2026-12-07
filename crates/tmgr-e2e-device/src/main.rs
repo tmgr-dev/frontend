@@ -452,6 +452,7 @@ fn send(
         let msg = ChatMessage {
             secret_drop: None,
             artifact: None,
+            dialog_ref: None,
             poll: None,
             v: 1,
             id: id.clone(),

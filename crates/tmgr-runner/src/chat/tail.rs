@@ -281,6 +281,7 @@ pub(super) fn post_with_activity(
         ChatMessage {
             secret_drop: None,
             artifact: None,
+            dialog_ref: None,
             poll: None,
             v: CHAT_V,
             id: chat.mint_id(),

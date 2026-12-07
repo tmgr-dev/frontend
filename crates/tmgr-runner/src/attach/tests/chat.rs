@@ -59,6 +59,7 @@ fn msg(n: u64, room: RoomRef, author: AuthorKind, kind: MessageKind, body: &str)
     ChatMessage {
         secret_drop: None,
         artifact: None,
+        dialog_ref: None,
         poll: None,
         v: 1,
         id: format!("m_{n:012x}{:020x}", 0),

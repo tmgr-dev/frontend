@@ -477,6 +477,7 @@ impl Chat {
                 cap_sha256: tmgr_ipc::api::sha256_hex(url.as_bytes()),
             }),
             artifact: None,
+            dialog_ref: None,
         };
         let cap = SecretCap {
             v: 1,
@@ -771,6 +772,7 @@ impl Chat {
         let msg = ChatMessage {
             secret_drop: None,
             artifact: None,
+            dialog_ref: None,
             poll: None,
             v: CHAT_V,
             id: self.mint_id(),
@@ -803,6 +805,7 @@ impl Chat {
         self.append(ChatMessage {
             secret_drop: None,
             artifact: None,
+            dialog_ref: None,
             poll: None,
             v: CHAT_V,
             id,
@@ -926,6 +929,7 @@ impl Chat {
         let msg = ChatMessage {
             secret_drop: None,
             artifact: None,
+            dialog_ref: None,
             poll: None,
             v: CHAT_V,
             id: m.id,
@@ -1390,6 +1394,7 @@ fn system_message(room: &RoomRef, id: String, ts_ms: u64, text: &str) -> ChatMes
     ChatMessage {
         secret_drop: None,
         artifact: None,
+        dialog_ref: None,
         poll: None,
         v: CHAT_V,
         id,

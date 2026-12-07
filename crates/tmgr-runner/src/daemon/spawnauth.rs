@@ -540,6 +540,7 @@ impl Runner {
         let msg = ChatMessage {
             secret_drop: None,
             artifact: None,
+            dialog_ref: None,
             poll: None,
             v: CHAT_V,
             id: self.chat.mint_id(),
@@ -819,6 +820,7 @@ impl Runner {
             thread::sleep(Duration::from_millis(250));
             self.permit_tick(now_ms());
             self.dialog_tick();
+            self.dialog_post_tick();
             self.poll_tick();
             if last.elapsed() < CARD_TICK {
                 continue;

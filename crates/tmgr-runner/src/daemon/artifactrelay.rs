@@ -152,6 +152,7 @@ impl Runner {
             user_turn: false,
             mention: None,
             poll: None,
+            dialog_ref: None,
             secret_drop: None,
             artifact: Some(card),
         };
