@@ -139,6 +139,27 @@ pub(crate) fn open_root(path: &Path) -> io::Result<File> {
     Ok(cur)
 }
 
+pub(crate) fn folder_matches(
+    recorded_cwd: &str,
+    canonical: &Path,
+    recorded: Option<(u64, u64)>,
+    actual: (u64, u64),
+    mount_root: bool,
+) -> bool {
+    match recorded {
+        Some(r) if r == actual => true,
+        Some((_, ino)) => !mount_root && ino == actual.1 && canonical == Path::new(recorded_cwd),
+        None => false,
+    }
+}
+
+pub(crate) fn is_mount_root(canonical: &Path, dev: u64) -> bool {
+    let Some(parent) = canonical.parent() else {
+        return true;
+    };
+    parent == Path::new("/Volumes")
+        || fs::metadata(parent).map_or(true, |m| std::os::unix::fs::MetadataExt::dev(&m) != dev)
+}
 pub fn open_dir(req: &RunCreateReq) -> Result<Dir, Refusal> {
     let bad_cwd = || {
         (
@@ -151,8 +172,15 @@ pub fn open_dir(req: &RunCreateReq) -> Result<Dir, Refusal> {
     }
     let path = fs::canonicalize(&req.cwd).map_err(|_| bad_cwd())?;
     let dir = open_path(path)?;
-    if let Some(CwdPin { dev, ino }) = req.cwd_pin {
-        if (dev, ino) != dir.id() {
+    if let Some(pin) = req.cwd_pin {
+        let id = dir.id();
+        if !folder_matches(
+            &req.cwd,
+            &dir.path,
+            Some((pin.dev, pin.ino)),
+            id,
+            is_mount_root(&dir.path, id.0),
+        ) {
             return refuse("approved folder changed");
         }
     }
@@ -870,6 +898,39 @@ mod tests {
     #[test]
     fn clean_drops_the_arabic_letter_mark() {
         assert_eq!(clean("a\u{61c}b\u{202e}c"), "abc");
+    }
+
+    #[test]
+    fn open_dir_accepts_a_changed_device_for_the_same_inode_and_path_only() {
+        let d = tempfile::tempdir().unwrap();
+        let path = fs::canonicalize(d.path()).unwrap();
+        let (dev, ino) = open_path(path.clone()).unwrap().id();
+        let mut r = req(&path);
+        r.cwd = path.to_string_lossy().into_owned();
+        r.cwd_pin = Some(CwdPin { dev, ino });
+        assert!(open_dir(&r).is_ok());
+        r.cwd_pin = Some(CwdPin { dev: dev + 1, ino });
+        assert!(open_dir(&r).is_ok());
+        r.cwd_pin = Some(CwdPin { dev, ino: ino + 1 });
+        assert_eq!(open_dir(&r).unwrap_err().1, "approved folder changed");
+        r.cwd_pin = Some(CwdPin {
+            dev: dev + 1,
+            ino: ino + 1,
+        });
+        assert!(open_dir(&r).is_err());
+    }
+
+    #[test]
+    fn open_dir_refuses_a_changed_device_when_the_path_is_not_the_recorded_one() {
+        let d = tempfile::tempdir().unwrap();
+        let path = fs::canonicalize(d.path()).unwrap();
+        let link = path.join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        let (dev, ino) = open_path(path.clone()).unwrap().id();
+        let mut r = req(&path);
+        r.cwd = link.to_string_lossy().into_owned();
+        r.cwd_pin = Some(CwdPin { dev: dev + 1, ino });
+        assert!(open_dir(&r).is_err());
     }
 
     fn req(dir: &Path) -> RunCreateReq {

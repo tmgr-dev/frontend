@@ -2897,28 +2897,6 @@ fn intent_from_meta(meta: &Meta, profile: &str) -> Result<restore::Intent, ApiEr
     })
 }
 
-fn folder_matches(
-    recorded_cwd: &str,
-    canonical: &Path,
-    recorded: Option<(u64, u64)>,
-    actual: (u64, u64),
-    mount_root: bool,
-) -> bool {
-    match recorded {
-        Some(r) if r == actual => true,
-        Some((_, ino)) => !mount_root && ino == actual.1 && canonical == Path::new(recorded_cwd),
-        None => false,
-    }
-}
-
-fn is_mount_root(canonical: &Path, dev: u64) -> bool {
-    let Some(parent) = canonical.parent() else {
-        return true;
-    };
-    parent == Path::new("/Volumes")
-        || fs::metadata(parent).map_or(true, |m| std::os::unix::fs::MetadataExt::dev(&m) != dev)
-}
-
 fn same_folder(cwd_text: &str, recorded: Option<(u64, u64)>) -> Result<bundle::Dir, ApiErr> {
     let cwd = fs::canonicalize(cwd_text).map_err(|_| {
         api(
@@ -2928,7 +2906,13 @@ fn same_folder(cwd_text: &str, recorded: Option<(u64, u64)>) -> Result<bundle::D
     })?;
     let dir = bundle::open_path(cwd.clone()).map_err(|(code, m)| api(code, m))?;
     let id = dir.id();
-    if !folder_matches(cwd_text, &cwd, recorded, id, is_mount_root(&cwd, id.0)) {
+    if !bundle::folder_matches(
+        cwd_text,
+        &cwd,
+        recorded,
+        id,
+        bundle::is_mount_root(&cwd, id.0),
+    ) {
         return Err(api(
             ErrorCode::Forbidden,
             "the folder of this session changed since it started",
@@ -7741,6 +7725,7 @@ fn prompt_draft(m: &Matcher, lines: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bundle::{folder_matches, is_mount_root};
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     use std::thread::JoinHandle;

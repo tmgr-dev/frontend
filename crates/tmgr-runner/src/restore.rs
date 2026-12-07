@@ -1004,6 +1004,19 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_request_survives_a_changed_device_but_not_a_changed_inode() {
+        let d = tempfile::tempdir().unwrap();
+        let path = fs::canonicalize(d.path()).unwrap();
+        let (dev, ino) = crate::bundle::open_path(path.clone()).unwrap().id();
+        let mut i = intent(A);
+        i.cwd = path.to_string_lossy().into_owned();
+        i.cwd_pin = CwdPin { dev: dev + 1, ino };
+        assert!(crate::bundle::open_dir(&request(&i, None)).is_ok());
+        i.cwd_pin = CwdPin { dev, ino: ino + 1 };
+        assert!(crate::bundle::open_dir(&request(&i, None)).is_err());
+    }
+
+    #[test]
     fn request_carries_the_permission_cards_flag_and_old_records_default_to_off() {
         let mut i = intent(A);
         assert!(!request(&i, None).permission_cards);
