@@ -145,6 +145,17 @@ impl H {
     }
 
     fn crash(&mut self, sessions: &[&SessionInfo]) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !sessions.iter().all(|s| {
+            fs::read_to_string(self.run.join("runner-up.json"))
+                .is_ok_and(|b| b.contains(&format!("\"{}\"", s.id)))
+        }) {
+            assert!(
+                Instant::now() < deadline,
+                "no heartbeat listed the sessions"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
         let pids: Vec<i32> = sessions
             .iter()
             .filter_map(|s| fs::read_to_string(self.sdir(&s.id).join("shim.pid")).ok())

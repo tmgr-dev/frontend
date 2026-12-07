@@ -4073,6 +4073,9 @@ impl Runner {
         let id = s.sig_seq.fetch_add(1, Ordering::SeqCst) + 1;
         s.halt(reason);
         s.shim_msg(&ToShim::Signal { sig, id });
+        if matches!(sig, libc::SIGTERM | libc::SIGKILL | libc::SIGHUP) {
+            autorestore::mark_stopped(&self.sdir(&s.id));
+        }
         restore::forget(&self.intents(), &s.id);
     }
 
@@ -4538,15 +4541,17 @@ impl Runner {
         }
         let (info, resumed, via) = match &meta.profile {
             Some(profile) => {
-                let resume_id =
-                    resume::pick_resume_id(profile, meta.agent_session_id.clone(), || {
-                        resume::id_from_log(&self.sdir(old).join("output.log"), profile)
-                    })
-                    .or_else(|| {
-                        q.agent_session_id
-                            .clone()
-                            .filter(|_| q.no_sandbox.is_some())
-                    });
+                let resume_id = resume::pick_resume_id(
+                    profile,
+                    meta.agent_session_id.clone(),
+                    || resume::id_from_log(&self.sdir(old).join("output.log"), profile),
+                    note.is_some(),
+                )
+                .or_else(|| {
+                    q.agent_session_id
+                        .clone()
+                        .filter(|_| q.no_sandbox.is_some())
+                });
                 self.resume_agent(
                     (&meta, profile.as_str()),
                     (cols, rows),
@@ -4565,7 +4570,9 @@ impl Runner {
         restore::forget(&self.intents(), old);
         self.carry_checkpoints(old, &info.id);
         let _ = self.remove_session(old);
-        log(&format!("session {old} resumed as {} ({via})", info.id));
+        if note.is_none() {
+            log(&format!("session {old} resumed as {} ({via})", info.id));
+        }
         Ok(RestoredRun {
             session: info,
             resumed,
@@ -6937,8 +6944,12 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
 
     rt.autopilot.resume(&cfg.self_exe);
 
+    let prev_beat = autorestore::read_beat(&cfg.dir);
+    let beat_ready = Arc::new(AtomicBool::new(false));
+    let beat_gate = beat_ready.clone();
     let ticker = rt.clone();
     thread::spawn(move || {
+        let mut last_beat: Option<Vec<String>> = None;
         let mut settings_at: Option<Instant> = None;
         let mut machine_sync_at = Instant::now();
         while !ticker.stop.load(Ordering::SeqCst) {
@@ -6961,6 +6972,9 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
                 s.tick();
             }
             ticker.stop_orphaned_workers(false);
+            if beat_gate.load(Ordering::SeqCst) {
+                ticker.beat(&mut last_beat);
+            }
             ticker.autopilot.tick(&ticker.cfg.self_exe);
             if machine_sync_at.elapsed() >= crate::usage_sync::EVERY {
                 machine_sync_at = Instant::now();
@@ -6970,7 +6984,8 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
     });
 
     rt.wire_chat_attach();
-    rt.auto_restore_all();
+    rt.auto_restore_all(prev_beat);
+    beat_ready.store(true, Ordering::SeqCst);
     rt.start_relay_pump();
     let capturer = rt.clone();
     thread::spawn(move || capturer.chat_capture_loop());

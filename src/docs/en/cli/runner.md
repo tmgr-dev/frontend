@@ -58,11 +58,12 @@ The session's screen and its chat room show the line `Restored after runner rest
 
 These sessions are not restored:
 
-- sessions you stopped, and sessions that finished or exited on their own;
-- sessions older than 7 days;
-- sessions started by the queue, a team, an agent work approval or a link, and shells and managers;
+- sessions you stopped (a stop or kill from you is remembered), sessions that finished or exited on their own, and sessions whose process died while the runner kept running. Only a session that was alive when the previous runner last wrote its heartbeat is restored. The runner records the list of live sessions in `runner-up.json` whenever it changes. After you upgrade to a version with this rule, the first start restores nothing, because there is no heartbeat yet;
+- sessions older than 7 days, including bypass and `--no-sandbox` sessions;
+- sessions started by the queue, a team, an agent work approval, a spawn card, another agent or a link, and shells and managers;
 - sessions whose agent conversation cannot be found. For Claude Code and Codex the recorded conversation id is used. For OpenCode and Antigravity (`agy`) it is used when it was recorded; otherwise only a sandboxed session continues the last conversation of its own home. `tmgr` never guesses an id, and the session stays exited with the reason in `runner.log`. You can still run `tmgr resume <session>` yourself;
-- a session that was already restored 3 times in the last 10 minutes. The chat shows `Not restored` and the reason.
+- a session that was already restored 3 times in the last 10 minutes. The attempt is counted before the restore starts, so a crash during a restore counts too. The chat shows `Not restored` and the reason;
+- a session that cannot be restored right now (for example, its processes may still be running). It is not retried on a later start.
 
 To turn this off, set `runner.auto_restore` to `false`:
 
@@ -70,7 +71,7 @@ To turn this off, set `runner.auto_restore` to `false`:
 tmgr config set runner.auto_restore false
 ```
 
-The runner reads the setting when it starts. Sessions that were left down while it was off are not restored later when you turn it back on.
+The runner reads the setting when it starts. Sessions that were left down while it was off are not restored later when you turn it back on. If `config.toml` cannot be read or parsed, or the value is not `true` or `false`, the setting counts as off; a missing setting means on.
 
 ## Keep the runner alive after a reboot {#service}
 

@@ -149,8 +149,9 @@ pub fn pick_resume_id(
     profile: &str,
     recorded: Option<String>,
     from_log: impl FnOnce() -> Option<String>,
+    recorded_first: bool,
 ) -> Option<String> {
-    if profile == "codex" {
+    if profile == "codex" && !recorded_first {
         from_log().or(recorded)
     } else {
         recorded.or_else(from_log)
@@ -162,23 +163,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_recorded_first_pick_ignores_the_log_unless_nothing_is_recorded() {
+        let logged = || Some("logged".to_string());
+        let rec = || Some("recorded".to_string());
+        assert_eq!(
+            pick_resume_id("codex", rec(), logged, true).as_deref(),
+            Some("recorded")
+        );
+        assert_eq!(
+            pick_resume_id("codex", None, logged, true).as_deref(),
+            Some("logged")
+        );
+    }
+
+    #[test]
     fn codex_prefers_the_logged_id_over_a_recorded_one() {
         let logged = || Some("logged".to_string());
         let rec = || Some("recorded".to_string());
         assert_eq!(
-            pick_resume_id("codex", rec(), logged).as_deref(),
+            pick_resume_id("codex", rec(), logged, false).as_deref(),
             Some("logged")
         );
         assert_eq!(
-            pick_resume_id("codex", rec(), || None).as_deref(),
+            pick_resume_id("codex", rec(), || None, false).as_deref(),
             Some("recorded")
         );
         assert_eq!(
-            pick_resume_id("claude-code", rec(), logged).as_deref(),
+            pick_resume_id("claude-code", rec(), logged, false).as_deref(),
             Some("recorded")
         );
         assert_eq!(
-            pick_resume_id("claude-code", None, logged).as_deref(),
+            pick_resume_id("claude-code", None, logged, false).as_deref(),
             Some("logged")
         );
     }
