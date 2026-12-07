@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.241
+
+- Runner (`TM-1267`): starting a session on another machine that this runner is not paired with now fails with a clear "unknown machine <id>; known: ..." error instead of "busy". A paired machine that refuses because spawning is not allowed there reports the exact `manager-remote.toml` fix. New IPC method `chat.spawn_targets` tells the desktop app which machines are paired and whether the relay is up. `tmgr runner manager machine show` now explains that the serving machine needs `"spawn_challenge"` and `"spawn"` in `allow` for remote sessions. Restart the runner to apply.
+
 ## 1.0.239
 
 - Chat (`TM-1265`): when the runner cannot read an agent's logs because log reading is off, the Manager chat room is flagged and shows "<Agent> replies need permission to read its local logs" (Claude Code, Codex, Antigravity, OpenCode), including when you chose Deny. The runner log and `tmgr attach` print one line with the reason and the command to turn it on (`tmgr usage consent allow`, plus `agy-allow` or `opencode-allow` for those agents). The flag travels only inside the end-to-end encrypted room list. Restart the runner to apply.

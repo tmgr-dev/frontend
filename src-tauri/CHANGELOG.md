@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.300 — 2026-12-07
+
+- Manager chat: New session on another computer now checks pairing before Start. When this computer is not paired with the chosen one, the dialog shows the exact command to run there, a field to paste that computer's pairing line with a Pair button, and the `manager-remote.toml` lines that allow remote sessions; Start stays off until pairing is done. If the other computer refuses because spawning is not allowed, the error shows the same lines. Errors no longer start with "busy:". Needs CLI 1.0.241.
+
 ## 0.9.299 — 2026-12-07
 
 - Manager chat: when an agent's replies cannot be captured because reading its local logs is off, the room shows a banner "<Agent> replies need permission to read its local logs" with Allow and Not now. Allow turns on reading for that agent only on this computer (after a short confirmation when log reading was not on yet); replies sent after that appear without restarting the runner. Rooms of another computer show the command to run there instead. Needs CLI 1.0.239 for the banner.
