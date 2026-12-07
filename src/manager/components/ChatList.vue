@@ -138,7 +138,7 @@
 					<button
 						v-if="groupable"
 						type="button"
-						class="sortb"
+						class="sortb groupb"
 						:aria-pressed="groupByMachine"
 						:title="$t('manager.list.groupHint')"
 						@click="toggleGrouping"
