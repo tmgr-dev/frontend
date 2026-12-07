@@ -351,7 +351,7 @@ fn backfill(
     true
 }
 
-fn resolve_log(s: &SessionInfo, agent: Agent, home: &Path) -> Option<PathBuf> {
+pub fn resolve_log(s: &SessionInfo, agent: Agent, home: &Path) -> Option<PathBuf> {
     switch::log_of(s, agent).ok().or_else(|| {
         if !s.no_sandbox {
             return None;
