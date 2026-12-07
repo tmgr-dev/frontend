@@ -1531,4 +1531,29 @@ mod tests {
     assert_eq!(c.state, ReadLogs::Granted);
     assert!(c.codex && !c.claude && !c.agy && !c.opencode);
   }
+
+  #[test]
+  fn grant_agent_enables_opencode_and_agy_like_the_cli_allow_commands() {
+    for agent in [ConsentAgent::Opencode, ConsentAgent::Agy] {
+      let tmp = tempfile::tempdir().unwrap();
+      let env = env_in(tmp.path());
+      grant_agent_inner(&env, local_noon(), agent).unwrap();
+      let c = open(&env).unwrap().1.log_consent().unwrap();
+      assert!(agent.allowed(&c));
+
+      let cli = tempfile::tempdir().unwrap();
+      let cli_env = env_in(cli.path());
+      let store = open(&cli_env).unwrap().1;
+      let flag = tmgr_usage::consent::ConsentChange {
+        agy: (agent == ConsentAgent::Agy).then_some(true),
+        opencode: (agent == ConsentAgent::Opencode).then_some(true),
+        ..Default::default()
+      };
+      store
+        .change_log_consent(&tmgr_usage::consent::ConsentChange { state: Some(ReadLogs::Granted), ..Default::default() }, local_noon())
+        .unwrap();
+      let via_cli = store.change_log_consent(&flag, local_noon()).unwrap();
+      assert!(agent.allowed(&via_cli));
+    }
+  }
 }
