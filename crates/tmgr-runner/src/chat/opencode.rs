@@ -12,6 +12,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 use tmgr_ipc::api::{SessionInfo, StateKind};
 use tmgr_ipc::chat::{ActivityState, AuthorKind, ChatActivity, RoomRef, SessionMeta, ToolCall};
@@ -23,6 +24,7 @@ const SESSION_CREATED_SLACK_MS: u64 = 2_000;
 const PAGE_LIMIT: i64 = 100;
 const MAX_TOOL_NAME: usize = 48;
 const MAX_EXIT_RETRIES: u8 = 5;
+const STUCK_AFTER_MS: u64 = 30_000;
 
 #[derive(Clone)]
 pub(super) struct OpenTail {
@@ -33,6 +35,7 @@ pub(super) struct OpenTail {
     sent: Option<ChatActivity>,
     drained_exit: bool,
     exit_attempts: u8,
+    owner_seen: u64,
 }
 
 type Cursor = (i64, String);
@@ -168,6 +171,7 @@ fn load(dir: &Path, session: &str, room: &RoomRef) -> LoadState {
         sent: None,
         drained_exit: false,
         exit_attempts: 0,
+        owner_seen: 0,
     }))
 }
 
@@ -235,29 +239,9 @@ fn end_cursor(conn: &Connection, id: &str) -> Cursor {
     .unwrap_or((0, String::new()))
 }
 
-fn resolve(conn: &Connection, chat: &Chat, s: &SessionInfo) -> Option<(String, Cursor)> {
-    let since_ms = s.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS);
-    if let Some(id) = s
-        .agent_session_id
-        .as_deref()
-        .filter(|id| valid_id(id) && exists(conn, id, &s.cwd))
-    {
-        return Some((id.to_owned(), initial_cursor(conn, id, since_ms)));
-    }
-    let room = tail::room_of(chat, s);
-    let owners: Vec<(String, u64)> = chat
-        .history(&room, None, Some(200))
-        .ok()?
-        .into_iter()
-        .filter(|m| m.author.kind == AuthorKind::Owner && m.ts_ms >= since_ms)
-        .filter_map(|m| {
-            let norm = super::normalize(&m.body_md);
-            (!norm.is_empty()).then_some((norm, m.ts_ms))
-        })
-        .collect();
-    if owners.is_empty() {
-        return None;
-    }
+type UserRow = (String, String, i64, String);
+
+fn user_rows(conn: &Connection, s: &SessionInfo, since_ms: u64) -> Option<Vec<UserRow>> {
     let mut stmt = conn
         .prepare(
             "SELECT v.id, m.id, m.time_created FROM session v \
@@ -278,7 +262,7 @@ fn resolve(conn: &Connection, chat: &Chat, s: &SessionInfo) -> Option<(String, C
         .ok()?
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
-    let mut candidates: Vec<(String, String, i64, String)> = Vec::new();
+    let mut candidates: Vec<UserRow> = Vec::new();
     for (id, message_id, created) in rows {
         if !valid_id(&id) || u64::try_from(created).is_err() {
             continue;
@@ -288,17 +272,87 @@ fn resolve(conn: &Connection, chat: &Chat, s: &SessionInfo) -> Option<(String, C
             candidates.push((id, message_id, created, norm));
         }
     }
-    for (owner_norm, owner_ts) in owners.iter().rev() {
-        let mut matches: HashMap<&str, Cursor> = HashMap::new();
-        for (id, message_id, created, norm) in &candidates {
-            let msg_ts = *created as u64;
-            if norm == owner_norm
-                && msg_ts >= owner_ts.saturating_sub(OWNER_MATCH_BEFORE_MS)
-                && msg_ts <= owner_ts.saturating_add(OWNER_MATCH_AFTER_MS)
-            {
-                matches.entry(id).or_insert((*created, message_id.clone()));
-            }
+    Some(candidates)
+}
+
+fn matching<'a>(
+    candidates: &'a [UserRow],
+    owner_norm: &str,
+    owner_ts: u64,
+) -> HashMap<&'a str, Cursor> {
+    let mut matches: HashMap<&str, Cursor> = HashMap::new();
+    for (id, message_id, created, norm) in candidates {
+        let msg_ts = *created as u64;
+        if norm == owner_norm
+            && msg_ts >= owner_ts.saturating_sub(OWNER_MATCH_BEFORE_MS)
+            && msg_ts <= owner_ts.saturating_add(OWNER_MATCH_AFTER_MS)
+        {
+            matches.entry(id).or_insert((*created, message_id.clone()));
         }
+    }
+    matches
+}
+
+fn owner_messages(chat: &Chat, room: &RoomRef, since_ms: u64) -> Vec<(String, u64)> {
+    chat.history(room, None, Some(200))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| m.author.kind == AuthorKind::Owner && m.ts_ms >= since_ms)
+        .filter_map(|m| {
+            let norm = super::normalize(&m.body_md);
+            (!norm.is_empty()).then_some((norm, m.ts_ms))
+        })
+        .collect()
+}
+
+fn follow(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: &Path) {
+    let since_ms = s.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS);
+    let room = tail::room_of(chat, s);
+    let Some((norm, ts)) = owner_messages(chat, &room, since_ms)
+        .into_iter()
+        .filter(|(_, ts)| *ts > t.owner_seen)
+        .max_by_key(|(_, ts)| *ts)
+    else {
+        return;
+    };
+    let Some(rows) = user_rows(conn, s, since_ms) else {
+        return;
+    };
+    let matches = matching(&rows, &norm, ts);
+    if matches.is_empty() {
+        if super::now_ms() > ts.saturating_add(OWNER_MATCH_AFTER_MS) {
+            t.owner_seen = ts;
+        }
+        return;
+    }
+    t.owner_seen = ts;
+    let mut found = matches.into_iter();
+    if let (Some((id, (created, after))), None) = (found.next(), found.next()) {
+        if id != t.id {
+            t.id = id.to_owned();
+            (t.ts, t.after) = (created, after);
+            save(dir, &s.id, t);
+        }
+    }
+}
+
+fn resolve(conn: &Connection, chat: &Chat, s: &SessionInfo) -> Option<(String, Cursor)> {
+    let since_ms = s.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS);
+    if let Some(id) = s
+        .agent_session_id
+        .as_deref()
+        .filter(|id| valid_id(id) && exists(conn, id, &s.cwd))
+    {
+        return Some((id.to_owned(), initial_cursor(conn, id, since_ms)));
+    }
+    let room = tail::room_of(chat, s);
+    let owners = owner_messages(chat, &room, since_ms);
+    if owners.is_empty() {
+        return None;
+    }
+    let candidates = user_rows(conn, s, since_ms)?;
+    for (owner_norm, owner_ts) in owners.iter().rev() {
+        let matches = matching(&candidates, owner_norm, *owner_ts);
         match matches.len() {
             0 => {}
             1 => return matches.into_iter().next().map(|(id, c)| (id.to_owned(), c)),
@@ -822,6 +876,54 @@ fn sole_new_session(conn: &Connection, s: &SessionInfo) -> Option<String> {
     }
 }
 
+fn stuck_reason(db_open: bool, rows: usize, matched: usize) -> Option<String> {
+    match (db_open, rows, matched) {
+        (false, ..) => Some("no opencode database".into()),
+        (_, 0, _) => Some("no user rows in this folder".into()),
+        (_, _, 0) => Some("no row matches the owner message text".into()),
+        (_, _, 1) => None,
+        (_, _, n) => Some(format!("{n} conversations match")),
+    }
+}
+
+fn first_report(session: &str) -> bool {
+    static REPORTED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    lock(&REPORTED)
+        .get_or_insert_with(HashSet::new)
+        .insert(session.to_owned())
+}
+
+fn report_stuck(chat: &Chat, s: &SessionInfo, room: &RoomRef, conn: Option<&Connection>) {
+    let since_ms = s.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS);
+    let owners = owner_messages(chat, room, since_ms);
+    let now = super::now_ms();
+    if !owners
+        .iter()
+        .any(|(_, ts)| ts.saturating_add(STUCK_AFTER_MS) < now)
+        || !first_report(&s.id)
+    {
+        return;
+    }
+    let rows = conn.and_then(|c| user_rows(c, s, since_ms));
+    let matched = rows
+        .as_deref()
+        .and_then(|rows| {
+            owners
+                .iter()
+                .rev()
+                .map(|(norm, ts)| matching(rows, norm, *ts).len())
+                .find(|n| *n > 0)
+        })
+        .unwrap_or(0);
+    let reason = stuck_reason(rows.is_some(), rows.as_ref().map_or(0, Vec::len), matched);
+    if let Some(reason) = reason {
+        crate::daemon::log(&format!(
+            "chat: OpenCode session {} has owner messages but no tail: {reason}",
+            s.id
+        ));
+    }
+}
+
 pub(super) fn capture(chat: &Chat, sessions: &[SessionInfo], allowed: bool) {
     capture_with(chat, sessions, allowed, &|s| {
         db_home(s).and_then(|home| open_under(&home))
@@ -851,6 +953,9 @@ fn capture_with(
             continue;
         }
         let Some(conn) = open_db(s) else {
+            if !exited && !tails.contains_key(&s.id) {
+                report_stuck(chat, s, &room, None);
+            }
             if exited {
                 if let Some(t) = tails.get_mut(&s.id) {
                     t.exit_attempts = t.exit_attempts.saturating_add(1);
@@ -883,8 +988,12 @@ fn capture_with(
                         sent: None,
                         drained_exit: false,
                         exit_attempts: 0,
+                        owner_seen: 0,
                     })
             }) else {
+                if !exited {
+                    report_stuck(chat, s, &room, Some(&conn));
+                }
                 continue;
             };
             let mut t = t;
@@ -895,6 +1004,9 @@ fn capture_with(
             tails.insert(s.id.clone(), t);
         }
         if let Some(t) = tails.get_mut(&s.id) {
+            if !exited {
+                follow(&conn, chat, s, t, store.dir());
+            }
             let caught_up = poll(&conn, chat, s, t, store.dir());
             if exited {
                 if caught_up {
@@ -1107,6 +1219,7 @@ mod tests {
             sent: None,
             drained_exit: false,
             exit_attempts: 0,
+            owner_seen: 0,
         }
     }
 
@@ -1884,5 +1997,118 @@ mod tests {
         );
         capture_with(&chat, &list, true, &open);
         assert_eq!(replies(&chat, &s), vec!["two"]);
+    }
+
+    fn bound_to_a(now: i64) -> (SessionInfo, Vec<SessionInfo>) {
+        let mut s = session(now as u64 - 1_000);
+        s.agent_session_id = Some("ses_a".into());
+        (s.clone(), vec![s])
+    }
+
+    #[test]
+    fn a_bound_tail_follows_the_conversation_that_matches_a_newer_owner_message() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        let path = tmp.path().join("oc.db");
+        let c = file_db(&path);
+        let now = super::super::now_ms() as i64;
+        let (s, list) = bound_to_a(now);
+        let open = |_: &SessionInfo| Connection::open(&path).ok();
+        add_session(&c, "ses_a", "/work", now - 900);
+        answer(&c, "1", "ses_a", "typed in opencode", "hello", now - 800);
+        capture_with(&chat, &list, true, &open);
+        assert_eq!(replies(&chat, &s), vec!["hello"]);
+        owner_says(&chat, &s, "Test");
+        let at = super::super::now_ms() as i64 + 50;
+        add_session(&c, "ses_b", "/work", at - 10);
+        answer(&c, "2", "ses_b", "Test", "pong", at);
+        capture_with(&chat, &list, true, &open);
+        assert_eq!(replies(&chat, &s), vec!["hello", "pong"]);
+        capture_with(&chat, &list, true, &open);
+        assert_eq!(replies(&chat, &s), vec!["hello", "pong"]);
+    }
+
+    #[test]
+    fn a_bound_tail_keeps_its_conversation_when_the_owner_message_matches_only_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        let path = tmp.path().join("oc.db");
+        let c = file_db(&path);
+        let now = super::super::now_ms() as i64;
+        let (s, list) = bound_to_a(now);
+        let open = |_: &SessionInfo| Connection::open(&path).ok();
+        add_session(&c, "ses_a", "/work", now - 900);
+        add_session(&c, "ses_b", "/work", now - 800);
+        answer(&c, "1", "ses_b", "other", "elsewhere", now - 700);
+        capture_with(&chat, &list, true, &open);
+        owner_says(&chat, &s, "Test");
+        let at = super::super::now_ms() as i64 + 50;
+        answer(&c, "2", "ses_a", "Test", "pong", at);
+        capture_with(&chat, &list, true, &open);
+        assert_eq!(replies(&chat, &s), vec!["pong"]);
+    }
+
+    #[test]
+    fn a_bound_tail_keeps_its_conversation_when_the_newest_owner_message_is_ambiguous() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        let path = tmp.path().join("oc.db");
+        let c = file_db(&path);
+        let now = super::super::now_ms() as i64;
+        let (s, list) = bound_to_a(now);
+        let open = |_: &SessionInfo| Connection::open(&path).ok();
+        add_session(&c, "ses_a", "/work", now - 900);
+        add_session(&c, "ses_b", "/work", now - 800);
+        capture_with(&chat, &list, true, &open);
+        owner_says(&chat, &s, "Test");
+        let at = super::super::now_ms() as i64 + 50;
+        answer(&c, "1", "ses_a", "Test", "from a", at);
+        answer(&c, "2", "ses_b", "Test", "from b", at + 20);
+        capture_with(&chat, &list, true, &open);
+        assert_eq!(replies(&chat, &s), vec!["from a"]);
+    }
+
+    #[test]
+    fn the_stuck_reason_names_the_first_missing_link_without_content() {
+        assert_eq!(
+            stuck_reason(false, 0, 0).as_deref(),
+            Some("no opencode database")
+        );
+        assert_eq!(
+            stuck_reason(true, 0, 0).as_deref(),
+            Some("no user rows in this folder")
+        );
+        assert_eq!(
+            stuck_reason(true, 4, 0).as_deref(),
+            Some("no row matches the owner message text")
+        );
+        assert_eq!(stuck_reason(true, 4, 1), None);
+        assert_eq!(
+            stuck_reason(true, 4, 3).as_deref(),
+            Some("3 conversations match")
+        );
+    }
+
+    #[test]
+    fn a_session_is_reported_once_per_process() {
+        assert!(first_report("s_report_once"));
+        assert!(!first_report("s_report_once"));
+        assert!(first_report("s_report_other"));
+    }
+
+    #[test]
+    fn a_stuck_session_marks_itself_reported_only_after_an_old_owner_message() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        let now = super::super::now_ms();
+        let s = session_with("s_stuck_probe", now - 120_000, "working");
+        let room = tail::room_of(&chat, &s);
+        owner_says_at(&chat, &s, "fresh", now - 5_000);
+        report_stuck(&chat, &s, &room, None);
+        assert!(first_report("s_stuck_probe"));
+        let s2 = session_with("s_stuck_probe2", now - 120_000, "working");
+        owner_says_at(&chat, &s2, "old", now - 60_000);
+        report_stuck(&chat, &s2, &tail::room_of(&chat, &s2), None);
+        assert!(!first_report("s_stuck_probe2"));
     }
 }
