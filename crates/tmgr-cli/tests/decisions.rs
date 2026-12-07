@@ -2432,3 +2432,332 @@ fn drain_validates_flags_and_handles_old_desktop() {
     assert!(!out.status.success());
     assert!(text(&out.stderr).contains("desktop too old, update TMGR desktop"));
 }
+
+const CARD_A: &str = "c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn card_changes() -> Handler {
+    Box::new(|req| match &req.op {
+        Op::Withdraw { .. } => Response {
+            ok: true,
+            outcome: Some("withdrawn".into()),
+            ..Response::default()
+        },
+        Op::SetPriority { .. } => Response {
+            ok: true,
+            outcome: Some("updated".into()),
+            ..Response::default()
+        },
+        Op::Create { card, .. } => Response {
+            ok: true,
+            card_id: card.id.clone(),
+            ..Response::default()
+        },
+        _ => Response::ok(),
+    })
+}
+
+fn card_ops(fake: &Fake) -> Vec<Op> {
+    fake.ops()
+        .into_iter()
+        .filter(|op| matches!(op, Op::Withdraw { .. } | Op::SetPriority { .. }))
+        .collect()
+}
+
+#[test]
+fn an_mcp_card_carries_its_priority_and_the_agent_pid_as_creator() {
+    let st = stand();
+    let fake = serve(&st, silent());
+    mcp(
+        &st,
+        "200",
+        "claude-code",
+        &[("ask_owner", json!({"title": "t", "priority": "urgent"}))],
+    );
+    let c = &fake.created()[0];
+    assert_eq!(c["priority"], "urgent");
+    let pid = c["source"]["pid"].as_u64().unwrap();
+    assert_eq!(c["creator"], json!([format!("pid:{pid}")]));
+}
+
+#[test]
+fn a_cli_card_takes_its_creator_from_the_environment() {
+    let st = stand();
+    let fake = serve(&st, silent());
+    let out = base(&st, &["ask", "--title", "T", "--priority", "low"])
+        .env("CLAUDE_CODE_SESSION_ID", "sess-1")
+        .env("CLAUDE_PID", "4242")
+        .env("TMGR_SESSION_ID", "s_abcdefghij")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let c = &fake.created()[0];
+    assert_eq!(c["priority"], "low");
+    assert_eq!(
+        c["creator"],
+        json!(["runner:s_abcdefghij", "claude:sess-1", "pid:4242"])
+    );
+    let plain = ask(&st, &["--title", "T2"]);
+    assert!(plain.status.success());
+    assert!(fake.created()[1].get("priority").is_none());
+    assert!(fake.created()[1].get("creator").is_none());
+}
+
+#[test]
+fn an_unknown_priority_is_refused_before_sending() {
+    let st = stand();
+    let fake = serve(&st, silent());
+    let out = ask(&st, &["--title", "T", "--priority", "asap"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    let r = mcp(
+        &st,
+        "200",
+        "claude-code",
+        &[("ask_owner", json!({"title": "t", "priority": "asap"}))],
+    );
+    assert!(is_error(&r[0]));
+    assert!(fake.created().is_empty());
+}
+
+#[test]
+fn withdraw_card_sends_the_trimmed_reason_and_the_creator() {
+    let st = stand();
+    let fake = serve(&st, card_changes());
+    let r = mcp(
+        &st,
+        "200",
+        "claude-code",
+        &[(
+            "withdraw_card",
+            json!({"card_id": CARD_A, "reason": "  duplicate of the first card  "}),
+        )],
+    );
+    assert!(!is_error(&r[0]), "{r:?}");
+    assert_eq!(payload(&r[0])["status"], "withdrawn");
+    let ops = card_ops(&fake);
+    let [Op::Withdraw {
+        card_id,
+        reason,
+        creator,
+    }] = ops.as_slice()
+    else {
+        panic!("{ops:?}")
+    };
+    assert_eq!(card_id, CARD_A);
+    assert_eq!(reason, "duplicate of the first card");
+    assert_eq!(creator.len(), 1);
+    assert!(creator[0].starts_with("pid:"));
+}
+
+#[test]
+fn withdraw_card_without_a_usable_reason_sends_nothing() {
+    let st = stand();
+    let fake = serve(&st, card_changes());
+    let long = "x".repeat(501);
+    let r = mcp(
+        &st,
+        "200",
+        "claude-code",
+        &[
+            ("withdraw_card", json!({"card_id": CARD_A})),
+            ("withdraw_card", json!({"card_id": CARD_A, "reason": ""})),
+            ("withdraw_card", json!({"card_id": CARD_A, "reason": "   "})),
+            ("withdraw_card", json!({"card_id": CARD_A, "reason": long})),
+            ("withdraw_card", json!({"card_id": "bad", "reason": "dup"})),
+        ],
+    );
+    for (i, resp) in r.iter().enumerate() {
+        assert!(is_error(resp), "{i}: {resp}");
+    }
+    assert!(card_ops(&fake).is_empty());
+    let ok = mcp(
+        &st,
+        "200",
+        "claude-code",
+        &[(
+            "withdraw_card",
+            json!({"card_id": CARD_A, "reason": "x".repeat(500)}),
+        )],
+    );
+    assert!(!is_error(&ok[0]));
+}
+
+#[test]
+fn a_refused_withdraw_is_a_tool_error_with_the_reason_of_the_desktop() {
+    let st = stand();
+    let _fake = serve(
+        &st,
+        Box::new(|_| Response::err("not the creator of this card")),
+    );
+    let r = mcp(
+        &st,
+        "200",
+        "claude-code",
+        &[("withdraw_card", json!({"card_id": CARD_A, "reason": "dup"}))],
+    );
+    assert!(is_error(&r[0]));
+    assert!(r[0]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("not the creator of this card"));
+}
+
+#[test]
+fn withdraw_and_priority_on_an_old_desktop_tell_to_update_the_app() {
+    let st = stand();
+    let _fake = serve(&st, Box::new(|_| Response::err("bad request")));
+    let r = mcp(
+        &st,
+        "200",
+        "claude-code",
+        &[
+            ("withdraw_card", json!({"card_id": CARD_A, "reason": "dup"})),
+            (
+                "set_card_priority",
+                json!({"card_id": CARD_A, "priority": "high"}),
+            ),
+        ],
+    );
+    for resp in &r {
+        assert!(is_error(resp));
+        assert!(resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("update the TMGR desktop app"));
+    }
+    let out = base(&st, &["decisions", "withdraw", CARD_A, "--reason", "dup"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("update the TMGR desktop app"));
+}
+
+#[test]
+fn set_card_priority_validates_the_level_and_sends_the_creator() {
+    let st = stand();
+    let fake = serve(&st, card_changes());
+    let r = mcp(
+        &st,
+        "200",
+        "claude-code",
+        &[
+            (
+                "set_card_priority",
+                json!({"card_id": CARD_A, "priority": "asap"}),
+            ),
+            ("set_card_priority", json!({"card_id": CARD_A})),
+            (
+                "set_card_priority",
+                json!({"card_id": CARD_A, "priority": "high"}),
+            ),
+        ],
+    );
+    assert!(is_error(&r[0]));
+    assert!(is_error(&r[1]));
+    assert_eq!(payload(&r[2])["status"], "updated");
+    let ops = card_ops(&fake);
+    let [Op::SetPriority {
+        card_id,
+        priority,
+        creator,
+    }] = ops.as_slice()
+    else {
+        panic!("{ops:?}")
+    };
+    assert_eq!((card_id.as_str(), priority.as_str()), (CARD_A, "high"));
+    assert!(creator[0].starts_with("pid:"));
+}
+
+#[test]
+fn the_cli_withdraws_with_a_required_reason_and_the_environment_creator() {
+    let st = stand();
+    let fake = serve(&st, card_changes());
+    let missing = base(&st, &["decisions", "withdraw", CARD_A])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(2));
+    let blank = base(&st, &["decisions", "withdraw", CARD_A, "--reason", "  "])
+        .output()
+        .unwrap();
+    assert_eq!(blank.status.code(), Some(2), "{}", text(&blank.stderr));
+    assert!(card_ops(&fake).is_empty());
+    let out = base(
+        &st,
+        &[
+            "decisions",
+            "withdraw",
+            CARD_A,
+            "--reason",
+            "wrong repo",
+            "--json",
+        ],
+    )
+    .env("CLAUDE_CODE_SESSION_ID", "sess-9")
+    .output()
+    .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["data"]["status"], "withdrawn");
+    let ops = card_ops(&fake);
+    let [Op::Withdraw {
+        reason, creator, ..
+    }] = ops.as_slice()
+    else {
+        panic!("{ops:?}")
+    };
+    assert_eq!(reason, "wrong repo");
+    assert_eq!(creator, &["claude:sess-9"]);
+    let prio = base(&st, &["decisions", "priority", CARD_A, "urgent"])
+        .output()
+        .unwrap();
+    assert!(prio.status.success(), "{}", text(&prio.stderr));
+    let bad = base(&st, &["decisions", "priority", CARD_A, "asap"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+}
+
+#[test]
+fn a_withdrawn_event_reads_as_withdrawn_by_the_agent_and_keeps_its_json() {
+    let st = stand();
+    let _fake = serve(
+        &st,
+        Box::new(|req| match &req.op {
+            Op::Create { card, .. } => Response {
+                ok: true,
+                card_id: card.id.clone(),
+                ..Response::default()
+            },
+            Op::Wait { card_id, .. } => Response {
+                ok: true,
+                event: Some(Event {
+                    dismissed: true,
+                    withdrawn: true,
+                    note: Some("no longer relevant".into()),
+                    via: Some("agent".into()),
+                    ..event(card_id, "answer", 1)
+                }),
+                ..Response::default()
+            },
+            _ => Response::ok(),
+        }),
+    );
+    let out = ask(&st, &["--title", "T", "--wait"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout).trim(),
+        "withdrawn by the agent: no longer relevant"
+    );
+    let j = ask(&st, &["--title", "T", "--wait", "--json"]);
+    let v: Value = serde_json::from_slice(&j.stdout).unwrap();
+    assert_eq!(v["data"]["answer"]["withdrawn"], true);
+    assert_eq!(v["data"]["answer"]["note"], "no longer relevant");
+    let r = mcp(
+        &st,
+        "3000",
+        "claude-code",
+        &[("ask_owner", json!({"title": "t"}))],
+    );
+    let ans = payload(&r[0]);
+    assert_eq!(ans["withdrawn"], true);
+    assert_eq!(ans["note"], "no longer relevant");
+}

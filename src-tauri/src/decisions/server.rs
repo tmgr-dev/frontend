@@ -176,6 +176,20 @@ fn dispatch(hub: &Arc<Hub>, op: Op, stream: &UnixStream) -> Response {
         .reassign_pending(&card_id, runner_session.as_deref(), reason.as_deref())
         .map(|(card_id, event)| Response { ok: true, card_id: Some(card_id), event: Some(event), ..Default::default() }),
     ),
+    Op::Withdraw { card_id, reason, creator } => done(hub.withdraw(&card_id, &reason, &creator).map(|(card_id, outcome)| Response {
+      ok: true,
+      card_id: Some(card_id),
+      outcome: Some(outcome.to_owned()),
+      ..Default::default()
+    })),
+    Op::SetPriority { card_id, priority, creator } => {
+      done(hub.set_priority(&card_id, &priority, &creator).map(|(card_id, outcome)| Response {
+        ok: true,
+        card_id: Some(card_id),
+        outcome: Some(outcome.to_owned()),
+        ..Default::default()
+      }))
+    }
     Op::CloseSession { agent, session } => {
       done(hub.close_session(&agent, &session).map(|n| Response { ok: true, closed: Some(n), ..Default::default() }))
     }
@@ -988,5 +1002,42 @@ mod tests {
     let found = c.find(Some(task), None, None, None).unwrap();
     assert_eq!(found.iter().map(|f| f.card_id.as_str()).collect::<Vec<_>>(), [id.as_str()]);
     assert!(c.find(None, None, Some("nomatch"), Some(5)).unwrap().is_empty());
+  }
+
+  #[test]
+  fn withdraw_and_set_priority_work_over_the_socket_with_the_creator_rule() {
+    let r = rig();
+    let c = Client::open_in(&r.dir).unwrap();
+    let mut a = card("Mine");
+    a.creator = vec!["claude:s1".into()];
+    a.priority = Some("high".into());
+    let id = c.create(a).unwrap();
+    assert_eq!(r.hub.get(&id).unwrap().priority, "high");
+    let me = vec!["claude:s1".to_owned()];
+    let other = vec!["claude:s2".to_owned()];
+    assert_eq!(c.set_priority(&id, "urgent", &me).unwrap(), "updated");
+    assert_eq!(c.set_priority(&id, "urgent", &me).unwrap(), "same");
+    assert_eq!(c.set_priority(&id, "low", &other).unwrap_err().to_string(), "not the creator of this card");
+    assert_eq!(c.withdraw(&id, "dup", &other).unwrap_err().to_string(), "not the creator of this card");
+    assert_eq!(c.withdraw(&id, "  ", &me).unwrap_err().to_string(), "reason required");
+    assert_eq!(c.withdraw(&id, &"x".repeat(501), &me).unwrap_err().to_string(), "reason too long (max 500)");
+    assert_eq!(r.hub.get(&id).unwrap().state, "open");
+    assert_eq!(c.withdraw(&id, "dup", &me).unwrap(), "withdrawn");
+    assert_eq!(c.withdraw(&id, "dup", &me).unwrap(), "already_withdrawn");
+    assert_eq!(c.set_priority(&id, "low", &me).unwrap_err().to_string(), "card is closed");
+    let e = c.wait(&id, 0, Duration::from_millis(50), true).unwrap().unwrap();
+    assert!(e.withdrawn && e.is_final());
+    assert_eq!(e.note.as_deref(), Some("dup"));
+    assert!(c.find(None, None, Some("mine"), None).unwrap().is_empty());
+    assert!(c.pending_delivery().unwrap().is_empty());
+    assert_eq!(r.hub.get(&id).unwrap().withdrawn.unwrap().reason, "dup");
+  }
+
+  #[test]
+  fn an_unknown_op_on_the_socket_is_a_bad_request_so_clients_can_tell_an_old_desktop() {
+    let r = rig();
+    let token = std::fs::read_to_string(r.dir.join(TOKEN)).unwrap();
+    let resp = raw(&r.dir, &format!(r#"{{"v":1,"token":"{}","op":"from_the_future"}}"#, token.trim()));
+    assert!(resp.contains("bad request"), "{resp}");
   }
 }

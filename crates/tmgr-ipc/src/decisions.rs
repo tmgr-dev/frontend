@@ -29,6 +29,10 @@ pub const OUTCOME_SIMILAR: &str = "similar";
 pub const UNAUTHORIZED: &str = "unauthorized";
 pub const BAD_REQUEST: &str = "bad request";
 pub const MAX_WAIT_MS: u64 = 3_600_000;
+pub const PRIORITIES: [&str; 4] = ["urgent", "high", "medium", "low"];
+pub const MAX_WITHDRAW_REASON: usize = 500;
+pub const UPDATE_DESKTOP: &str =
+    "this TMGR desktop is too old for this command; update the TMGR desktop app";
 pub const MAX_WAIT_CARDS: usize = 64;
 pub const BUSY_LINE: &str = r#"{"busy":true,"error":"busy: too many connections"}"#;
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
@@ -248,6 +252,10 @@ pub struct CardIn {
     pub force_new: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<crate::actions::ActionIn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub creator: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -349,6 +357,8 @@ pub struct Event {
     pub deferred: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dismissed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withdrawn: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -442,6 +452,19 @@ pub enum Op {
     CloseSession {
         agent: String,
         session: String,
+    },
+    /// The creating session closes its own open card; `reason` is required and shown to the owner.
+    Withdraw {
+        card_id: String,
+        reason: String,
+        #[serde(default)]
+        creator: Vec<String>,
+    },
+    SetPriority {
+        card_id: String,
+        priority: String,
+        #[serde(default)]
+        creator: Vec<String>,
     },
     /// Like `Wait`, over several cards at once: the first card with an event wins.
     WaitAny {
@@ -1048,6 +1071,39 @@ impl Client {
             return Err(io::Error::new(io::ErrorKind::Unsupported, msg));
         }
         Err(io::Error::other(msg))
+    }
+
+    fn outcome_of(&self, op: Op) -> io::Result<String> {
+        let r = self.call(op)?;
+        if r.ok {
+            return Ok(r.outcome.unwrap_or_default());
+        }
+        let msg = r.error.unwrap_or_else(|| "refused".into());
+        if msg == BAD_REQUEST {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, UPDATE_DESKTOP));
+        }
+        Err(io::Error::other(msg))
+    }
+
+    pub fn withdraw(&self, card_id: &str, reason: &str, creator: &[String]) -> io::Result<String> {
+        self.outcome_of(Op::Withdraw {
+            card_id: card_id.to_string(),
+            reason: reason.to_string(),
+            creator: creator.to_vec(),
+        })
+    }
+
+    pub fn set_priority(
+        &self,
+        card_id: &str,
+        priority: &str,
+        creator: &[String],
+    ) -> io::Result<String> {
+        self.outcome_of(Op::SetPriority {
+            card_id: card_id.to_string(),
+            priority: priority.to_string(),
+            creator: creator.to_vec(),
+        })
     }
 
     pub fn close_session(&self, agent: &str, session: &str) -> io::Result<u64> {
@@ -1763,6 +1819,106 @@ mod tests {
             .wait("c_1", 0, Duration::from_millis(10), false)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn withdraw_and_priority_wire_shapes_are_additive() {
+        let creator = vec!["claude:s1".to_string(), "pid:42".to_string()];
+        let w = Request {
+            v: PROTO,
+            token: "t".into(),
+            op: Op::Withdraw {
+                card_id: "c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                reason: "duplicate".into(),
+                creator: creator.clone(),
+            },
+        };
+        let v = serde_json::to_value(&w).unwrap();
+        assert_eq!(v["op"], "withdraw");
+        assert_eq!(v["reason"], "duplicate");
+        assert_eq!(v["creator"], serde_json::json!(["claude:s1", "pid:42"]));
+        assert_eq!(serde_json::from_value::<Request>(v).unwrap(), w);
+        let p = Request {
+            v: PROTO,
+            token: "t".into(),
+            op: Op::SetPriority {
+                card_id: "c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                priority: "high".into(),
+                creator,
+            },
+        };
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["op"], "set_priority");
+        assert_eq!(v["priority"], "high");
+        assert_eq!(serde_json::from_value::<Request>(v).unwrap(), p);
+    }
+
+    #[test]
+    fn card_priority_and_creator_are_omitted_when_empty_and_default_when_absent() {
+        let plain = serde_json::to_string(&CardIn::default()).unwrap();
+        assert!(!plain.contains("priority"));
+        assert!(!plain.contains("creator"));
+        let old: CardIn = serde_json::from_str(r#"{"title":"t"}"#).unwrap();
+        assert_eq!(old.priority, None);
+        assert!(old.creator.is_empty());
+        let card = CardIn {
+            priority: Some("urgent".into()),
+            creator: vec!["pid:7".into()],
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&card).unwrap();
+        assert!(text.contains(r#""priority":"urgent""#));
+        assert!(text.contains(r#""creator":["pid:7"]"#));
+        assert_eq!(serde_json::from_str::<CardIn>(&text).unwrap(), card);
+    }
+
+    #[test]
+    fn a_withdrawn_event_keeps_its_flag_and_old_events_stay_unflagged() {
+        let e: Event = serde_json::from_str(
+            r#"{"card_id":"c","type":"answer","seq":2,"dismissed":true,"withdrawn":true,"note":"dup","via":"agent"}"#,
+        )
+        .unwrap();
+        assert!(e.withdrawn && e.is_final());
+        assert!(serde_json::to_string(&e)
+            .unwrap()
+            .contains(r#""withdrawn":true"#));
+        let old: Event = serde_json::from_str(r#"{"card_id":"c","type":"answer"}"#).unwrap();
+        assert!(!old.withdrawn);
+        assert!(!serde_json::to_string(&old).unwrap().contains("withdrawn"));
+    }
+
+    #[test]
+    fn withdraw_and_set_priority_on_an_old_desktop_say_to_update_the_app() {
+        let t = private_tmp();
+        let dir = t.path().join("d");
+        prepare_server_dir(&dir).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(dir.join(SOCK)).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let Ok(Some(line)) = read_line_limited(&stream) else {
+                    continue;
+                };
+                #[derive(Deserialize)]
+                #[serde(tag = "op", rename_all = "snake_case")]
+                enum OldOp {
+                    Wait {},
+                }
+                let resp = match serde_json::from_slice::<OldOp>(&line) {
+                    Ok(_) => Response::ok(),
+                    Err(_) => Response::err(BAD_REQUEST),
+                };
+                let _ = write_line(&mut stream, &resp);
+            }
+        });
+        let client = Client::open_in(&dir).unwrap();
+        let id = "c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let err = client.withdraw(id, "dup", &["pid:1".into()]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(err.to_string(), UPDATE_DESKTOP);
+        let err = client.set_priority(id, "high", &[]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(err.to_string(), UPDATE_DESKTOP);
     }
 
     #[test]

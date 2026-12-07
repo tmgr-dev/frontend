@@ -52,12 +52,16 @@ pub struct SnapshotCard {
     pub projection: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<CardLive>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct CardLive {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listening: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reachable: Option<bool>,
     #[serde(default)]
     pub messages: Vec<LiveMessage>,
 }
@@ -79,6 +83,16 @@ pub struct SnapshotBody {
     pub desktop_name: String,
     pub cards: Vec<SnapshotCard>,
     pub more: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawn: Vec<WithdrawnCard>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct WithdrawnCard {
+    pub id: String,
+    pub title: String,
+    pub reason: String,
+    pub at_ms: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]

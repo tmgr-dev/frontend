@@ -1,7 +1,8 @@
 use crate::cmd::decisions::{
     self, agent_name, check_checked, default_wait, event_text, fact_checked, parent_pid,
-    parse_check, parse_fact, pending_json, send_card_full_meta, source, wait_cards, SentFull, Spec,
-    Waited, KINDS, MAX_CODE_BYTES, MAX_CONTEXT, MAX_TITLE,
+    parse_check, parse_fact, pending_json, priority_checked, reason_checked, send_card_full_meta,
+    send_priority, send_withdraw, source, wait_cards, SentFull, Spec, Waited, KINDS,
+    MAX_CODE_BYTES, MAX_CONTEXT, MAX_TITLE,
 };
 use crate::cmd::mcp::{arg_err, bool_arg, int_arg, str_arg, text_result};
 use serde_json::{json, Value};
@@ -10,7 +11,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tmgr_ipc::decisions::{
     Cancel, CardPatch, Client, CodeIn, DiffSpec, Found, LineComment, PatchIn, Source, WaitCard,
-    MAX_PATCH_BYTES, MAX_WAIT_CARDS, OUTCOME_SIMILAR,
+    MAX_PATCH_BYTES, MAX_WAIT_CARDS, MAX_WITHDRAW_REASON, OUTCOME_SIMILAR, PRIORITIES,
 };
 use tmgr_ipc::decisions::{MAX_DIFFS, MAX_PATCHES};
 
@@ -59,7 +60,12 @@ const SIMILAR_HINT: &str = "An earlier card on this task looks like the same que
 pub fn is_decisions_tool(name: &str) -> bool {
     matches!(
         name,
-        "ask_owner" | "get_answer" | "reply_owner" | "find_answers"
+        "ask_owner"
+            | "get_answer"
+            | "reply_owner"
+            | "find_answers"
+            | "withdraw_card"
+            | "set_card_priority"
     )
 }
 
@@ -77,6 +83,7 @@ pub fn defs() -> Vec<Value> {
                     "context": {"type": "string", "maxLength": MAX_CONTEXT, "description": "Background in Markdown"},
                     "kind": {"type": "string", "enum": KINDS, "description": "Default decision"},
                     "blocking": {"type": "boolean", "description": "Whether you cannot continue without the answer (default true)"},
+                    "priority": {"type": "string", "enum": PRIORITIES, "description": "How soon the owner should look at it. The owner's list is sorted by it. Default medium; use urgent only when work is stuck on the answer."},
                     "options": {
                         "type": "array",
                         "maxItems": 9,
@@ -227,6 +234,32 @@ pub fn defs() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "withdraw_card",
+            "description": "Withdraw a card YOU created (ask_owner or propose_action) because it is wrong, a duplicate or no longer relevant, so the owner stops seeing it as pending. The reason is REQUIRED (1 to 500 characters) and is shown to the owner; say plainly why. Only the session that created the card can withdraw it. An answered or dismissed card cannot be withdrawn: the answer wins, get_answer returns it. Calling it again on a withdrawn card is safe (status already_withdrawn). Anything waiting on the card (get_answer) returns a final event with withdrawn=true and the reason in note.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "card_id": {"type": "string", "description": "card_id of the card to withdraw"},
+                    "reason": {"type": "string", "minLength": 1, "maxLength": MAX_WITHDRAW_REASON, "description": "Why the card is withdrawn; shown to the owner (required)"}
+                },
+                "required": ["card_id", "reason"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "set_card_priority",
+            "description": "Change the priority of a card YOU created while it is still open or deferred. The owner's list is sorted by priority (urgent, high, medium, low). Only the session that created the card can change it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "card_id": {"type": "string", "description": "card_id of the card"},
+                    "priority": {"type": "string", "enum": PRIORITIES}
+                },
+                "required": ["card_id", "priority"],
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -254,6 +287,7 @@ fn parse_spec(a: &Value) -> Result<Spec, String> {
         blocking: bool_arg(a, "blocking")?.unwrap_or(true),
         recommended: int_arg(a, "recommended", 1, 9)?.map(|n| n as usize),
         force_new: Some(bool_arg(a, "force_new")?.unwrap_or(false)),
+        priority: str_arg(a, "priority", 1, 10)?.map(str::to_string),
         repo: str_arg(a, "repo", 1, 4096)?.map(str::to_string),
         base: str_arg(a, "base", 1, 300)?.map(str::to_string),
         head: str_arg(a, "head", 1, 300)?.map(str::to_string),
@@ -495,6 +529,51 @@ fn ask_owner(
     }
 }
 
+fn card_change_error(e: &std::io::Error) -> Value {
+    match e.kind() {
+        std::io::ErrorKind::Unsupported => text_result(format!("error: {e}"), true),
+        _ if decisions::is_refusal(e) => text_result(format!("error: {e}"), true),
+        _ => text_result(
+            format!("error: {}; nothing was changed", decisions::PENDING_NOTE),
+            true,
+        ),
+    }
+}
+
+fn withdraw_card(a: &Value) -> Value {
+    let parsed = card_id_arg(a).and_then(|id| {
+        let reason = reason_checked(str_arg(a, "reason", 0, 100_000)?.unwrap_or_default())?;
+        Ok((id, reason))
+    });
+    let (id, reason) = match parsed {
+        Ok(p) => p,
+        Err(m) => return arg_err(&m),
+    };
+    match send_withdraw(&id, &reason, true) {
+        Ok(status) => text_result(json!({"status": status, "card_id": id}).to_string(), false),
+        Err(e) => card_change_error(&e),
+    }
+}
+
+fn set_card_priority(a: &Value) -> Value {
+    let parsed = card_id_arg(a).and_then(|id| {
+        let level =
+            priority_checked(str_arg(a, "priority", 1, 20)?.ok_or("priority is required")?)?;
+        Ok((id, level))
+    });
+    let (id, level) = match parsed {
+        Ok(p) => p,
+        Err(m) => return arg_err(&m),
+    };
+    match send_priority(&id, &level, true) {
+        Ok(status) => text_result(
+            json!({"status": status, "card_id": id, "priority": level}).to_string(),
+            false,
+        ),
+        Err(e) => card_change_error(&e),
+    }
+}
+
 fn get_answer(a: &Value, cancel: Option<&Cancel>, progress: &mut dyn FnMut(&str)) -> Value {
     let parsed = card_ids_arg(a).and_then(|ids| Ok((ids, wait_arg(a)?)));
     match parsed {
@@ -680,6 +759,8 @@ pub fn call(
         "find_answers" => find_answers(args),
         "ask_owner" => ask_owner(args, cancel, meta_session, progress),
         "get_answer" => get_answer(args, cancel, progress),
+        "withdraw_card" => withdraw_card(args),
+        "set_card_priority" => set_card_priority(args),
         _ => reply_owner(args, cancel, progress),
     }
 }

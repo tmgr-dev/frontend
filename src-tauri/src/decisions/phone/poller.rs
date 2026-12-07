@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use tmgr_phone::{CardLive, Pairing, SnapshotBody, SnapshotCard};
+use tmgr_phone::{CardLive, Pairing, SnapshotBody, SnapshotCard, WithdrawnCard};
 
 use super::super::store::CardView;
 
@@ -21,16 +21,33 @@ const REFRESH_MS: i64 = 60_000;
 const HEARTBEAT_MS: i64 = 45_000;
 const WAKE_JUMP_MS: i64 = 30_000;
 const PENDING_MAX: usize = 999;
+const WITHDRAWN_KEEP_MS: i64 = 24 * 3600 * 1000;
+const WITHDRAWN_MAX: usize = 20;
 
 fn live_of(hub: &Hub, v: &CardView, projection: &str) -> CardLive {
-  let listening = matches!(v.reply_via.as_str(), "mcp" | "cli").then_some(v.listening);
+  let agent_card = matches!(v.reply_via.as_str(), "mcp" | "cli");
+  let listening = agent_card.then_some(v.listening);
+  let reachable = agent_card.then_some(v.push && !v.session_gone);
   let kept: HashSet<u64> = serde_json::from_str::<serde_json::Value>(projection)
     .ok()
     .and_then(|p| p["messages"].as_array().map(|m| m.iter().filter_map(|m| m["seq"].as_u64()).collect()))
     .unwrap_or_default();
   let mut messages = hub.live_messages(&v.id, &v.reply_via);
   messages.retain(|m| kept.contains(&m.seq));
-  CardLive { listening, messages }
+  CardLive { listening, reachable, messages }
+}
+
+fn withdrawn_of(views: &[CardView], now: i64) -> Vec<WithdrawnCard> {
+  let mut out: Vec<WithdrawnCard> = views
+    .iter()
+    .filter_map(|v| {
+      let w = v.withdrawn.as_ref().filter(|w| now - w.at_ms <= WITHDRAWN_KEEP_MS)?;
+      Some(WithdrawnCard { id: v.id.clone(), title: v.title.clone(), reason: w.reason.clone(), at_ms: w.at_ms })
+    })
+    .collect();
+  out.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then_with(|| a.id.cmp(&b.id)));
+  out.truncate(WITHDRAWN_MAX);
+  out
 }
 
 fn live_sig(c: &SnapshotCard) -> String {
@@ -119,26 +136,31 @@ impl Phones {
           state: v.state.clone(),
           session_gone: v.session_gone,
           live: Some(live_of(&self.hub, v, &p.json)),
+          priority: (v.priority != "medium").then(|| v.priority.clone()),
           projection: p.json,
         });
       }
     }
     let more = (live.len() - cards.len()) as u32;
+    let withdrawn = withdrawn_of(&views, now);
     let sig = tmgr_phone::h(
       &cards
         .iter()
-        .map(|c| format!("{}:{}:{}:{}:{}", c.id, c.digest, c.state, c.session_gone, live_sig(c)))
+        .map(|c| {
+          format!("{}:{}:{}:{}:{}:{}", c.id, c.digest, c.state, c.session_gone, c.priority.as_deref().unwrap_or(""), live_sig(c))
+        })
+        .chain(withdrawn.iter().map(|w| format!("w:{}:{}:{}", w.id, w.reason, w.at_ms)))
         .collect::<Vec<_>>()
         .join("|"),
     ) + &more.to_string();
     let pending = live.iter().filter(|v| v.state == "open").count().min(PENDING_MAX) as u32;
     for pin in pins {
-      self.upload_snapshot(&pin, &cards, more, pending, &sig, force, now);
+      self.upload_snapshot(&pin, &cards, &withdrawn, more, pending, &sig, force, now);
     }
   }
 
   #[allow(clippy::too_many_arguments)]
-  fn upload_snapshot(&self, pin: &Pin, cards: &[SnapshotCard], more: u32, pending: u32, sig: &str, force: bool, now: i64) {
+  fn upload_snapshot(&self, pin: &Pin, cards: &[SnapshotCard], withdrawn: &[WithdrawnCard], more: u32, pending: u32, sig: &str, force: bool, now: i64) {
     let (nudge, skip) = {
       let g = self.synced.lock().unwrap_or_else(|p| p.into_inner());
       match g.get(&pin.mailbox) {
@@ -167,6 +189,7 @@ impl Phones {
       desktop_name: current.desktop_name.clone(),
       cards: cards.to_vec(),
       more,
+      withdrawn: withdrawn.to_vec(),
     };
     let pairing = Pairing { mailbox: &current.mailbox, desktop_fp: &current.desktop_fp, phone_fp: &current.phone_fp };
     let Ok(sealed) = tmgr_phone::seal_snapshot(&keys.phone_kex_pub, &pairing, &keys.sign_secret, &body) else {

@@ -98,8 +98,10 @@ fn snapshot_body() -> SnapshotBody {
             session_gone: false,
             projection: CARD_PROJECTION.into(),
             live: None,
+            priority: None,
         }],
         more: 0,
+        withdrawn: vec![],
     }
 }
 
@@ -790,6 +792,7 @@ fn compressed_or_short_public_keys_are_refused() {
 fn live_card() -> CardLive {
     CardLive {
         listening: Some(true),
+        reachable: None,
         messages: vec![
             LiveMessage {
                 seq: 3,
@@ -1232,4 +1235,34 @@ fn reply_to_is_covered_by_the_signature_and_absent_means_unchanged() {
     let base = answer_signed(&pr, &plain);
     assert_eq!(answer_signed(&pr, &replied), format!("{base}:reply_to:4"));
     assert_ne!(answer_signed(&pr, &replied), answer_signed(&pr, &other));
+}
+
+#[test]
+fn priority_reachable_and_withdrawn_are_additive_on_the_wire() {
+    let plain = serde_json::to_string(&snapshot_body()).unwrap();
+    assert!(!plain.contains("priority"));
+    assert!(!plain.contains("reachable"));
+    assert!(!plain.contains("withdrawn"));
+    let mut body = snapshot_body();
+    body.cards[0].priority = Some("urgent".into());
+    body.cards[0].live = Some(CardLive {
+        listening: Some(false),
+        reachable: Some(true),
+        messages: vec![],
+    });
+    body.withdrawn = vec![WithdrawnCard {
+        id: "c_1".into(),
+        title: "Old question".into(),
+        reason: "duplicate".into(),
+        at_ms: NOW,
+    }];
+    let text = serde_json::to_string(&body).unwrap();
+    assert!(text.contains(r#""priority":"urgent""#));
+    assert!(text.contains(r#""reachable":true"#));
+    assert!(text.contains(
+        r#""withdrawn":[{"id":"c_1","title":"Old question","reason":"duplicate","at_ms":"#
+    ));
+    assert_eq!(serde_json::from_str::<SnapshotBody>(&text).unwrap(), body);
+    let old: SnapshotBody = serde_json::from_str(&plain).unwrap();
+    assert!(old.withdrawn.is_empty() && old.cards[0].priority.is_none());
 }

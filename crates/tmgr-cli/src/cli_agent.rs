@@ -268,6 +268,9 @@ pub struct AskArgs {
     /// The work is blocked until answered (implied by --wait)
     #[arg(long)]
     pub blocking: bool,
+    /// How soon the owner should look at it; the owner's list is sorted by it (default medium)
+    #[arg(long, value_parser = ["urgent", "high", "medium", "low"], value_name = "LEVEL")]
+    pub priority: Option<String>,
     /// Git repository to show the diff of
     #[arg(long, value_name = "DIR")]
     pub repo: Option<String>,

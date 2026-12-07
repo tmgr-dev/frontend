@@ -1908,3 +1908,150 @@ fn a_chat_reply_to_carries_into_the_message_event_and_projection() {
   assert!(proj["messages"][0].get("reply_to").is_none());
   assert_eq!(proj["messages"][1]["reply_to"], 1);
 }
+
+fn creator_card(title: &str, creator: &str, inbox: Option<Inbox>) -> (CardIn, Option<Inbox>) {
+  let card = CardIn {
+    title: title.into(),
+    source: Source { agent: "claude".into(), session: Some("s1".into()), ..Default::default() },
+    options: vec![
+      Opt { id: "a".into(), label: "Ship".into(), recommended: true },
+      Opt { id: "b".into(), label: "Hold".into(), recommended: false },
+    ],
+    creator: vec![creator.into()],
+    ..Default::default()
+  };
+  (card, inbox)
+}
+
+fn claude_inbox(endpoint: &str) -> Inbox {
+  Inbox { kind: "claude".into(), endpoint: endpoint.into(), token: Some(Secret::new("tok")), session: Some("sess-1".into()) }
+}
+
+#[test]
+fn the_snapshot_reports_reachable_for_a_card_with_a_session_socket_and_not_for_hook_cards() {
+  let r = rig();
+  let p = r.pair("mb1", "Pocket", 10);
+  let (c, i) = creator_card("Reachable", "pid:1", Some(claude_inbox("/tmp/cc-socks/1.sock")));
+  let reachable = r.hub.create_with(c, i).unwrap().id;
+  let lonely = r.card("No socket");
+  let hook = plain_hook_card(&r, "Hook only");
+  let snap = r.snapshot(&p);
+  let live = |id: &str| snap.cards.iter().find(|c| c.id == id).unwrap().live.clone().unwrap();
+  assert_eq!((live(&reachable).listening, live(&reachable).reachable), (Some(false), Some(true)));
+  assert_eq!((live(&lonely).listening, live(&lonely).reachable), (Some(false), Some(false)));
+  assert_eq!(live(&hook).reachable, None);
+}
+
+#[test]
+fn a_card_whose_session_is_gone_is_not_reachable() {
+  let r = rig();
+  let p = r.pair("mb1", "Pocket", 10);
+  let (mut c, i) = creator_card("Gone soon", "pid:1", Some(claude_inbox("/tmp/cc-socks/2.sock")));
+  c.source.pid = Some(4_000_000);
+  let id = r.hub.create_with(c, i).unwrap().id;
+  assert_eq!(r.snapshot(&p).cards[0].live.clone().unwrap().reachable, Some(true));
+  r.hub.check_liveness(|_| false);
+  let card = r.snapshot(&p).cards.into_iter().find(|c| c.id == id).unwrap();
+  assert!(card.session_gone);
+  assert_eq!(card.live.unwrap().reachable, Some(false));
+}
+
+#[test]
+fn priority_is_in_the_snapshot_outside_the_digest_and_a_change_is_uploaded() {
+  let r = rig();
+  r.clock.store(crate::decisions::store::now_ms(), Ordering::SeqCst);
+  let p = r.pair("mb1", "Pocket", 10);
+  let (c, _) = creator_card("Ship it?", "pid:1", None);
+  let id = r.hub.create(c).unwrap().id;
+  let first = r.snapshot(&p);
+  let before = first.cards.iter().find(|c| c.id == id).unwrap().clone();
+  assert_eq!(before.priority, None);
+  assert!(!serde_json::to_string(&first).unwrap().contains("priority"));
+  r.phones.refresh_snapshots(false);
+  let sent = snapshots_sent(&r);
+  r.hub.set_priority(&id, "urgent", &["pid:1".to_owned()]).unwrap();
+  r.phones.refresh_snapshots(false);
+  assert_eq!(snapshots_sent(&r), sent + 1);
+  let after = r.snapshot(&p).cards.into_iter().find(|c| c.id == id).unwrap();
+  assert_eq!(after.priority.as_deref(), Some("urgent"));
+  assert_eq!(after.digest, before.digest);
+  assert_eq!(after.projection, before.projection);
+  r.hub.set_priority(&id, "medium", &["pid:1".to_owned()]).unwrap();
+  assert_eq!(r.snapshot(&p).cards[0].priority, None);
+}
+
+#[test]
+fn withdrawn_cards_travel_in_their_own_list_for_a_day_and_are_not_pending() {
+  let r = rig();
+  r.clock.store(crate::decisions::store::now_ms(), Ordering::SeqCst);
+  let p = r.pair("mb1", "Pocket", 10);
+  let (a, _) = creator_card("Old question", "pid:1", None);
+  let (b, _) = creator_card("Open question", "pid:1", None);
+  let withdrawn = r.hub.create(a).unwrap().id;
+  let open = r.hub.create(b).unwrap().id;
+  r.phones.refresh_snapshots(true);
+  r.hub.withdraw(&withdrawn, "duplicate of the open one", &["pid:1".to_owned()]).unwrap();
+  let snap = r.snapshot(&p);
+  assert_eq!(snap.cards.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [open.as_str()]);
+  assert_eq!(snap.more, 0);
+  assert_eq!(snap.withdrawn.len(), 1);
+  let w = &snap.withdrawn[0];
+  assert_eq!((w.id.as_str(), w.title.as_str(), w.reason.as_str()), (withdrawn.as_str(), "Old question", "duplicate of the open one"));
+  assert!(w.at_ms > 0);
+  assert_eq!(pendings(&r).last(), Some(&1));
+  r.clock.fetch_add(25 * HOUR, Ordering::SeqCst);
+  assert!(r.snapshot(&p).withdrawn.is_empty());
+}
+
+#[test]
+fn the_withdrawn_list_is_newest_first_and_capped_at_twenty() {
+  let r = rig();
+  r.clock.store(crate::decisions::store::now_ms(), Ordering::SeqCst);
+  let p = r.pair("mb1", "Pocket", 10);
+  let mut ids = Vec::new();
+  for i in 0..22 {
+    let (c, _) = creator_card(&format!("Q{i}"), "pid:1", None);
+    let id = r.hub.create(c).unwrap().id;
+    r.hub.withdraw(&id, "dup", &["pid:1".to_owned()]).unwrap();
+    ids.push(id);
+    std::thread::sleep(std::time::Duration::from_millis(2));
+  }
+  let snap = r.snapshot(&p);
+  assert_eq!(snap.withdrawn.len(), 20);
+  assert_eq!(snap.withdrawn[0].id, ids[21]);
+  assert!(snap.withdrawn.windows(2).all(|w| w[0].at_ms >= w[1].at_ms));
+  assert!(snap.cards.is_empty());
+}
+
+#[test]
+fn a_withdrawn_card_changes_the_upload_signature() {
+  let r = rig();
+  r.clock.store(crate::decisions::store::now_ms(), Ordering::SeqCst);
+  r.pair("mb1", "Pocket", 10);
+  let (c, _) = creator_card("Q", "pid:1", None);
+  let keep = r.hub.create(c).unwrap().id;
+  let (c2, _) = creator_card("R", "pid:1", None);
+  let gone = r.hub.create(c2).unwrap().id;
+  r.phones.refresh_snapshots(false);
+  r.hub.withdraw(&gone, "dup", &["pid:1".to_owned()]).unwrap();
+  let sent = snapshots_sent(&r);
+  r.phones.refresh_snapshots(false);
+  assert_eq!(snapshots_sent(&r), sent + 1);
+  r.phones.refresh_snapshots(false);
+  assert_eq!(snapshots_sent(&r), sent + 1);
+  assert_eq!(r.hub.get(&keep).unwrap().state, "open");
+}
+
+#[test]
+fn a_phone_answer_to_a_withdrawn_card_gets_the_closed_ack() {
+  let r = rig();
+  let p = r.pair("mb1", "Pocket", 10);
+  let (c, _) = creator_card("Ship it?", "pid:1", None);
+  let id = r.hub.create(c).unwrap().id;
+  let (digest, session) = r.bind(&p, &id);
+  r.hub.withdraw(&id, "dup", &["pid:1".to_owned()]).unwrap();
+  let body = r.body(&id, &digest, &session, Action::Answer, Some("a"), None);
+  assert_eq!(r.answer_ack(&p, &body).result, AckResult::Closed);
+  assert_eq!(r.state(&id), "closed");
+  assert_eq!(r.hub.get(&id).unwrap().answer, None);
+}

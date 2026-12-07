@@ -12,8 +12,8 @@ use tmgr_ipc::actions::{ActionDecision, ActionIn, OPT_APPROVE, OPT_REJECT};
 use tmgr_ipc::loopback;
 use tmgr_ipc::decisions::{
   new_card_id, valid_card_id, CardIn, CardPatch, Check, ChoiceOut, CodeIn, DiffSpec, DrainedDelivery, Event, Fact, Found, Inbox, LineComment,
-  LinkItem, Links, Opt, PatchIn, PendingDelivery, Secret, Source, ThreadRef, MAX_DIFFS, MAX_LINKS, MAX_PATCHES, MAX_PATCH_BYTES, OUTCOME_CREATED,
-  OUTCOME_FINAL, OUTCOME_SIMILAR, OUTCOME_UPDATED,
+  LinkItem, Links, Opt, PatchIn, PendingDelivery, Secret, Source, ThreadRef, MAX_DIFFS, MAX_LINKS, MAX_PATCHES, MAX_PATCH_BYTES,
+  MAX_WITHDRAW_REASON, OUTCOME_CREATED, OUTCOME_FINAL, OUTCOME_SIMILAR, OUTCOME_UPDATED, PRIORITIES,
 };
 
 mod action_runs;
@@ -50,6 +50,12 @@ pub const KINDS: [&str; 7] = ["decision", "review", "release", "check", "questio
 const REPLY_VIA: [&str; 3] = ["mcp", "cli", "hook"];
 pub const CLOSED_SUPERSEDED: &str = "superseded";
 pub const CLOSED_IN_SESSION: &str = "answered in the session";
+pub const CLOSED_WITHDRAWN: &str = "withdrawn";
+pub const OUTCOME_WITHDRAWN: &str = "withdrawn";
+pub const OUTCOME_ALREADY_WITHDRAWN: &str = "already_withdrawn";
+pub const OUTCOME_SAME: &str = "same";
+const DEFAULT_PRIORITY: &str = "medium";
+const MAX_CREATOR_IDS: usize = 8;
 
 pub fn now_ms() -> i64 {
   SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -164,6 +170,8 @@ pub struct CardView {
   pub answer: Option<Event>,
   pub messages: Vec<MessageView>,
   pub unpicked: bool,
+  pub priority: String,
+  pub withdrawn: Option<WithdrawnView>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub action: Option<ActionView>,
   #[serde(skip)]
@@ -172,6 +180,12 @@ pub struct CardView {
   pub code: Option<CodeIn>,
   #[serde(skip)]
   pub first_patch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct WithdrawnView {
+  pub reason: String,
+  pub at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -416,6 +430,8 @@ fn sanitize(mut c: CardIn) -> Result<CardIn, String> {
   c.links.pr = safe_ref(c.links.pr.take());
   c.replaces = cap_opt(c.replaces.take(), 64);
   c.key = cap_opt(c.key.take(), KEY_MAX);
+  c.priority = clean_priority(c.priority.take())?;
+  c.creator = clean_creator(std::mem::take(&mut c.creator));
   if let Some(a) = &c.action {
     a.validate()?;
     if c.replaces.is_some() {
@@ -431,6 +447,30 @@ fn sanitize(mut c: CardIn) -> Result<CardIn, String> {
     ];
   }
   Ok(c)
+}
+
+fn clean_priority(p: Option<String>) -> Result<Option<String>, String> {
+  let Some(p) = p.map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty()) else { return Ok(None) };
+  if !PRIORITIES.contains(&p.as_str()) {
+    return Err(format!("unknown priority {}; use {}", cap(&p, 40), PRIORITIES.join(", ")));
+  }
+  Ok((p != DEFAULT_PRIORITY).then_some(p))
+}
+
+fn clean_creator(ids: Vec<String>) -> Vec<String> {
+  let mut out: Vec<String> = Vec::new();
+  for id in ids {
+    let id = cap(&id, 200);
+    if !id.is_empty() && !out.contains(&id) {
+      out.push(id);
+    }
+  }
+  out.truncate(MAX_CREATOR_IDS);
+  out
+}
+
+fn is_creator(card: &CardIn, ids: &[String]) -> bool {
+  card.creator.iter().any(|c| ids.contains(c))
 }
 
 fn apply_patch(old: &CardIn, p: CardPatch) -> Result<(CardIn, Vec<String>), String> {
@@ -1119,6 +1159,10 @@ impl Store {
       }
       card.id = Some(target.id.clone());
       card.key = card.key.take().or(old.key);
+      card.priority = card.priority.take().or(old.priority);
+      if card.creator.is_empty() {
+        card.creator = old.creator;
+      }
       tx.execute(
         "UPDATE cards SET card=?2, session_gone=0, updated_ms=?3 WHERE id=?1",
         params![target.id, serde_json::to_string(&card).map_err(json_err)?, now_ms()],
@@ -1374,6 +1418,7 @@ impl Store {
     let rev = self.revision(&r, &messages)?;
     let unpicked = self.unpicked(&r, &c, answer.as_ref(), now)?;
     let action = self.action_view(&r.id, &c)?;
+    let withdrawn = self.withdrawn_view(&r)?;
     Ok(CardView {
       id: r.id,
       created_ms: r.created_ms,
@@ -1402,11 +1447,31 @@ impl Store {
       answer,
       messages,
       unpicked,
+      priority: c.priority.unwrap_or_else(|| DEFAULT_PRIORITY.into()),
+      withdrawn,
       action,
       rev,
       code: c.code,
       first_patch,
     })
+  }
+
+  fn withdrawn_view(&self, r: &Row) -> Result<Option<WithdrawnView>, String> {
+    if r.state != "closed" || r.closed_reason.as_deref() != Some(CLOSED_WITHDRAWN) {
+      return Ok(None);
+    }
+    let found = self
+      .conn
+      .query_row(
+        "SELECT json, at_ms FROM events WHERE card_id=?1 AND json_extract(json,'$.withdrawn')=1 ORDER BY seq DESC LIMIT 1",
+        [&r.id],
+        |t| Ok((t.get::<_, String>(0)?, t.get::<_, Option<i64>>(1)?)),
+      )
+      .optional()
+      .map_err(sql_err)?;
+    let Some((json, at)) = found else { return Ok(None) };
+    let event: Event = serde_json::from_str(&json).map_err(json_err)?;
+    Ok(Some(WithdrawnView { reason: event.note.unwrap_or_default(), at_ms: at.or(r.updated_ms).unwrap_or(r.created_ms) }))
   }
 
   fn revision(&self, r: &Row, messages: &[MessageView]) -> Result<String, String> {
@@ -1415,7 +1480,13 @@ impl Store {
       h.update((s.len() as u64).to_be_bytes());
       h.update(s.as_bytes());
     };
-    put(&r.card);
+    let stable = match serde_json::from_str::<CardIn>(&r.card) {
+      Ok(c) if c.priority.is_some() || !c.creator.is_empty() => {
+        serde_json::to_string(&CardIn { priority: None, creator: Vec::new(), ..c }).map_err(json_err)?
+      }
+      _ => r.card.clone(),
+    };
+    put(&stable);
     put(&r.state);
     put(if r.session_gone { "gone" } else { "live" });
     for m in messages {
@@ -1539,6 +1610,9 @@ impl Store {
     for (card_id, seq, json) in found {
       let (Some(r), Ok(event)) = (self.raw(&card_id)?, serde_json::from_str::<Event>(&json)) else { continue };
       let Ok(c) = serde_json::from_str::<CardIn>(&r.card) else { continue };
+      if r.state == "closed" && r.closed_reason.as_deref() == Some(CLOSED_WITHDRAWN) {
+        continue;
+      }
       let Some(created) = self.owner_messages(&card_id)?.into_iter().find(|m| m.2 == seq).map(|m| m.1) else { continue };
       let age = now - created;
       let sent = self.delivery_state(&card_id, seq)?.as_deref() == Some("sent");
@@ -2253,6 +2327,83 @@ impl Store {
         Err(format!("{n} line threads are waiting: {shown}{more}; answer them with line_replies"))
       }
     }
+  }
+
+  fn creator_card(&self, id: &str, creator: &[String]) -> Result<(String, Row, CardIn), String> {
+    let id = self.canon(id)?;
+    let row = self.raw(&id)?.ok_or_else(|| "unknown card".to_owned())?;
+    let card: CardIn = serde_json::from_str(&row.card).map_err(json_err)?;
+    if !is_creator(&card, creator) {
+      return Err("not the creator of this card".into());
+    }
+    Ok((id, row, card))
+  }
+
+  pub fn withdraw(&mut self, id: &str, reason: &str, creator: &[String]) -> Result<(String, &'static str), String> {
+    let reason = reason.trim();
+    if reason.is_empty() {
+      return Err("reason required".into());
+    }
+    if reason.chars().count() > MAX_WITHDRAW_REASON {
+      return Err(format!("reason too long (max {MAX_WITHDRAW_REASON})"));
+    }
+    let (id, row, _) = self.creator_card(id, creator)?;
+    match row.state.as_str() {
+      "answered" | "dismissed" => return Err("card already answered".into()),
+      "closed" if row.closed_reason.as_deref() == Some(CLOSED_WITHDRAWN) => return Ok((id, OUTCOME_ALREADY_WITHDRAWN)),
+      "closed" => return Err("card is closed".into()),
+      _ => {}
+    }
+    let tx = self.conn.unchecked_transaction().map_err(sql_err)?;
+    let seq = self.next_seq(&id)?;
+    let event = Event {
+      card_id: id.clone(),
+      kind: "answer".into(),
+      seq,
+      dismissed: true,
+      withdrawn: true,
+      note: Some(reason.to_owned()),
+      via: Some("agent".into()),
+      ..Default::default()
+    };
+    let now = now_ms();
+    tx
+      .execute(
+        "INSERT INTO events(card_id, seq, json, at_ms) VALUES(?1, ?2, ?3, ?4)",
+        params![id, seq as i64, serde_json::to_string(&event).map_err(json_err)?, now],
+      )
+      .map_err(sql_err)?;
+    tx
+      .execute("UPDATE cards SET state='closed', closed_reason=?2, updated_ms=?3 WHERE id=?1", params![id, CLOSED_WITHDRAWN, now])
+      .map_err(sql_err)?;
+    tx
+      .execute(
+        "INSERT OR REPLACE INTO deliveries(card_id, seq, state, via, detail, at_ms) VALUES(?1, ?2, 'delivered', 'agent', '', ?3)",
+        params![id, seq as i64, now],
+      )
+      .map_err(sql_err)?;
+    tx.execute("DELETE FROM push_targets WHERE card_id=?1", [&id]).map_err(sql_err)?;
+    tx.commit().map_err(sql_err)?;
+    Ok((id, OUTCOME_WITHDRAWN))
+  }
+
+  pub fn set_priority(&mut self, id: &str, priority: &str, creator: &[String]) -> Result<(String, &'static str), String> {
+    let wanted = clean_priority(Some(priority.to_owned()))?;
+    let (id, row, mut card) = self.creator_card(id, creator)?;
+    match row.state.as_str() {
+      "answered" | "dismissed" => return Err("card already answered".into()),
+      "closed" => return Err("card is closed".into()),
+      _ => {}
+    }
+    if card.priority == wanted {
+      return Ok((id, OUTCOME_SAME));
+    }
+    card.priority = wanted;
+    self
+      .conn
+      .execute("UPDATE cards SET card=?2 WHERE id=?1", params![id, serde_json::to_string(&card).map_err(json_err)?])
+      .map_err(sql_err)?;
+    Ok((id, OUTCOME_UPDATED))
   }
 
   pub fn close_session(&mut self, agent: &str, session: &str) -> Result<u64, String> {
@@ -4145,5 +4296,239 @@ mod tests {
     let body = message_comment_body(&c, "yes", Some("Agent: ship it?"), "c_1", 4);
     assert!(body.contains("> Agent: ship it?\n\nMessage: yes"));
     assert!(!message_comment_body(&c, "yes", None, "c_1", 4).contains("> "));
+  }
+
+  const ME: &str = "claude:s-me";
+  const OTHER: &str = "claude:s-other";
+
+  fn mine(title: &str) -> CardIn {
+    CardIn { creator: vec![ME.into(), "pid:77".into()], ..card(title) }
+  }
+
+  fn me() -> Vec<String> {
+    vec![ME.to_owned()]
+  }
+
+  fn state_of(s: &Store, id: &str) -> (String, Option<String>) {
+    let v = s.get(id).unwrap().unwrap();
+    (v.state, v.closed_reason)
+  }
+
+  #[test]
+  fn a_creator_withdraws_its_open_card_with_one_final_event() {
+    let mut s = mem();
+    let id = s.create_id(mine("Ship?"));
+    let (canon, outcome) = s.withdraw(&id, "  duplicate of the first card  ", &["pid:77".into()]).unwrap();
+    assert_eq!((canon.as_str(), outcome), (id.as_str(), OUTCOME_WITHDRAWN));
+    assert_eq!(state_of(&s, &id), ("closed".into(), Some("withdrawn".into())));
+    let events = s.events(&id).unwrap();
+    assert_eq!(events.len(), 1);
+    let e = &events[0];
+    assert_eq!((e.kind.as_str(), e.seq, e.dismissed, e.withdrawn), ("answer", 1, true, true));
+    assert_eq!((e.note.as_deref(), e.via.as_deref()), (Some("duplicate of the first card"), Some("agent")));
+    assert!(e.is_final());
+    assert!(s.is_delivered(&id, 1));
+    let v = s.get(&id).unwrap().unwrap();
+    let w = v.withdrawn.unwrap();
+    assert_eq!(w.reason, "duplicate of the first card");
+    assert!(w.at_ms > 0);
+    assert!(v.answer.is_none());
+    assert_eq!(s.open_count(), 0);
+  }
+
+  #[test]
+  fn withdrawing_twice_is_the_same_state_and_one_event() {
+    let mut s = mem();
+    let id = s.create_id(mine("Ship?"));
+    s.withdraw(&id, "dup", &me()).unwrap();
+    let before = s.events(&id).unwrap();
+    let (_, outcome) = s.withdraw(&id, "other words", &me()).unwrap();
+    assert_eq!(outcome, OUTCOME_ALREADY_WITHDRAWN);
+    assert_eq!(s.events(&id).unwrap(), before);
+    assert_eq!(s.get(&id).unwrap().unwrap().withdrawn.unwrap().reason, "dup");
+  }
+
+  #[test]
+  fn another_creator_and_a_card_without_creator_are_refused_and_nothing_changes() {
+    let mut s = mem();
+    let id = s.create_id(mine("Ship?"));
+    let bare = s.create_id(card("Old card"));
+    for (card, who) in [(&id, vec![OTHER.to_owned()]), (&id, vec![]), (&bare, me()), (&bare, vec![])] {
+      assert_eq!(s.withdraw(card, "dup", &who).unwrap_err(), "not the creator of this card");
+      assert_eq!(s.set_priority(card, "high", &who).unwrap_err(), "not the creator of this card");
+    }
+    assert_eq!(state_of(&s, &id).0, "open");
+    assert_eq!(state_of(&s, &bare).0, "open");
+    assert!(s.events(&id).unwrap().is_empty() && s.events(&bare).unwrap().is_empty());
+  }
+
+  #[test]
+  fn a_missing_blank_or_too_long_reason_is_refused() {
+    let mut s = mem();
+    let id = s.create_id(mine("Ship?"));
+    assert_eq!(s.withdraw(&id, "", &me()).unwrap_err(), "reason required");
+    assert_eq!(s.withdraw(&id, " \n\t ", &me()).unwrap_err(), "reason required");
+    assert_eq!(s.withdraw(&id, &"x".repeat(501), &me()).unwrap_err(), "reason too long (max 500)");
+    assert_eq!(s.withdraw(&id, &"я".repeat(501), &me()).unwrap_err(), "reason too long (max 500)");
+    assert_eq!(state_of(&s, &id).0, "open");
+    assert!(s.events(&id).unwrap().is_empty());
+    s.withdraw(&id, &"я".repeat(500), &me()).unwrap();
+    assert_eq!(state_of(&s, &id).0, "closed");
+  }
+
+  #[test]
+  fn an_answered_or_dismissed_card_cannot_be_withdrawn_and_the_answer_stays() {
+    let mut s = mem();
+    let answered = s.create_id(mine("A"));
+    let dismissed = s.create_id(mine("B"));
+    s.answer(&answered, pick_a()).unwrap();
+    s.dismiss_cards(std::slice::from_ref(&dismissed)).unwrap();
+    for id in [&answered, &dismissed] {
+      let before = s.events(id).unwrap();
+      assert_eq!(s.withdraw(id, "dup", &me()).unwrap_err(), "card already answered");
+      assert_eq!(s.events(id).unwrap(), before);
+      assert!(s.get(id).unwrap().unwrap().withdrawn.is_none());
+    }
+    assert_eq!(state_of(&s, &answered).0, "answered");
+    assert_eq!(state_of(&s, &dismissed).0, "dismissed");
+  }
+
+  #[test]
+  fn a_card_closed_for_another_reason_is_refused_and_a_deferred_card_can_be_withdrawn() {
+    let mut s = mem();
+    let hook = s.create_id(CardIn { creator: me(), ..hook("h", "s1") });
+    s.close_session("claude", "s1").unwrap();
+    assert_eq!(s.withdraw(&hook, "dup", &me()).unwrap_err(), "card is closed");
+    let deferred = s.create_id(mine("D"));
+    s.answer(&deferred, AnswerIn { deferred: true, ..Default::default() }).unwrap();
+    assert_eq!(s.withdraw(&deferred, "dup", &me()).unwrap().1, OUTCOME_WITHDRAWN);
+    assert_eq!(s.events(&deferred).unwrap().len(), 2);
+    assert!(s.events(&deferred).unwrap()[1].withdrawn);
+    assert_eq!(s.withdraw("c_00000000000000000000000000000000", "dup", &me()).unwrap_err(), "unknown card");
+  }
+
+  #[test]
+  fn a_withdrawn_card_is_gone_from_find_similar_pending_and_task_comments() {
+    let mut s = mem();
+    let id = s.create_id(CardIn { creator: me(), ..asked("Ship 2.4?", SHIP_Q, Some(CLOUD_TASK)) });
+    let msg = phone_msg(&s, &id, "wait", 1000, Some("phone"));
+    s.withdraw(&id, "dup", &me()).unwrap();
+    assert!(ids(s.find(None, None, Some("ship"), 10).unwrap()).is_empty());
+    assert!(ids(s.find(Some("TM-211"), None, None, 10).unwrap()).is_empty());
+    let again = s.create(asked("Ship 2.4?", SHIP_Q, Some(CLOUD_TASK))).unwrap();
+    assert_eq!((again.fresh, again.outcome), (true, OUTCOME_CREATED));
+    assert_ne!(again.id, id);
+    assert!(s.pending_task_comments_at(1000 + 10 * HALF_HOUR).unwrap().is_empty());
+    assert!(s.pending_delivery_at(now_ms()).unwrap().is_empty());
+    assert!(s.pending_phone_messages(1000 + 10 * HALF_HOUR).unwrap().is_empty());
+    assert_eq!(msg, 1);
+    assert!(!s.get(&id).unwrap().unwrap().unpicked);
+  }
+
+  #[test]
+  fn a_resend_by_key_after_a_withdraw_opens_a_new_card() {
+    let mut s = mem();
+    let first = s.create_id(CardIn { creator: me(), key: Some("k".into()), ..card("Q") });
+    s.withdraw(&first, "wrong", &me()).unwrap();
+    let again = s.create(CardIn { creator: me(), key: Some("k".into()), ..card("Q") }).unwrap();
+    assert!(again.fresh);
+    assert_ne!(again.id, first);
+  }
+
+  #[test]
+  fn a_phone_answer_to_a_withdrawn_card_is_closed() {
+    let mut s = mem();
+    let id = s.create_id(mine("Ship?"));
+    s.withdraw(&id, "dup", &me()).unwrap();
+    let req = PhoneReq {
+      answer_id: "a1".into(),
+      phone_fp: "ffffffffffffffff".into(),
+      card_id: id.clone(),
+      card_digest: "x".into(),
+      session: String::new(),
+      action: tmgr_phone::Action::Answer,
+      choice: Some("a".into()),
+      text: None,
+      choices: None,
+      reply_to: None,
+      issued_at: now_ms(),
+    };
+    let out = s.phone_answer(&req, now_ms()).unwrap();
+    assert_eq!(out.result, AckResult::Closed);
+    assert!(out.applied.is_none());
+    assert_eq!(s.events(&id).unwrap().len(), 1);
+  }
+
+  #[test]
+  fn priority_is_set_by_the_creator_on_open_cards_only() {
+    let mut s = mem();
+    let id = s.create_id(mine("Ship?"));
+    assert_eq!(s.get(&id).unwrap().unwrap().priority, "medium");
+    assert_eq!(s.set_priority(&id, "medium", &me()).unwrap().1, OUTCOME_SAME);
+    assert_eq!(s.set_priority(&id, "high", &me()).unwrap().1, OUTCOME_UPDATED);
+    assert_eq!(s.get(&id).unwrap().unwrap().priority, "high");
+    assert_eq!(s.set_priority(&id, "high", &me()).unwrap().1, OUTCOME_SAME);
+    assert!(s.set_priority(&id, "asap", &me()).unwrap_err().starts_with("unknown priority"));
+    assert_eq!(s.set_priority(&id, "medium", &me()).unwrap().1, OUTCOME_UPDATED);
+    assert_eq!(s.get(&id).unwrap().unwrap().priority, "medium");
+    s.answer(&id, pick_a()).unwrap();
+    assert_eq!(s.set_priority(&id, "low", &me()).unwrap_err(), "card already answered");
+    let w = s.create_id(mine("W"));
+    s.withdraw(&w, "dup", &me()).unwrap();
+    assert_eq!(s.set_priority(&w, "low", &me()).unwrap_err(), "card is closed");
+  }
+
+  #[test]
+  fn a_card_is_created_with_a_priority_and_a_bad_one_is_refused() {
+    let mut s = mem();
+    let id = s.create_id(CardIn { priority: Some(" Urgent ".into()), ..card("A") });
+    assert_eq!(s.get(&id).unwrap().unwrap().priority, "urgent");
+    let low = s.create_id(CardIn { priority: Some("low".into()), ..card("B") });
+    assert_eq!(s.get(&low).unwrap().unwrap().priority, "low");
+    let med = s.create_id(CardIn { priority: Some("medium".into()), ..card("C") });
+    assert_eq!(s.get(&med).unwrap().unwrap().priority, "medium");
+    let refused = s.create(CardIn { priority: Some("asap".into()), ..card("D") });
+    assert!(refused.err().is_some_and(|e| e.starts_with("unknown priority")));
+  }
+
+  #[test]
+  fn a_priority_change_keeps_the_revision_and_an_in_flight_answer_valid() {
+    let mut s = mem();
+    let id = s.create_id(mine("Ship?"));
+    let before = s.get(&id).unwrap().unwrap();
+    s.set_priority(&id, "urgent", &me()).unwrap();
+    let after = s.get(&id).unwrap().unwrap();
+    assert_eq!(before.rev, after.rev);
+    assert_eq!(before.updated_ms, after.updated_ms);
+    s.answer(&id, AnswerIn { seen_ms: Some(before.updated_ms.unwrap_or(before.created_ms)), ..pick_a() }).unwrap();
+  }
+
+  #[test]
+  fn the_creator_never_reaches_the_window_or_the_phone() {
+    let mut s = mem();
+    let id = s.create_id(mine("Ship?"));
+    let v = s.get(&id).unwrap().unwrap();
+    let json = serde_json::to_string(&v).unwrap();
+    assert!(!json.contains("creator") && !json.contains(ME) && !json.contains("pid:77"), "{json}");
+    let value: serde_json::Value = serde_json::to_value(&v).unwrap();
+    assert_eq!(value["priority"], "medium");
+    assert!(value["withdrawn"].is_null());
+    let projected = phone::project(&v, "target").unwrap().json;
+    assert!(!projected.contains("creator") && !projected.contains(ME), "{projected}");
+    s.withdraw(&id, "dup", &me()).unwrap();
+    let w = serde_json::to_value(s.get(&id).unwrap().unwrap()).unwrap();
+    assert_eq!(w["closed_reason"], "withdrawn");
+    assert_eq!(w["withdrawn"]["reason"], "dup");
+    assert!(w["withdrawn"]["at_ms"].as_i64().unwrap() > 0);
+  }
+
+  #[test]
+  fn a_resend_keeps_the_creator_and_priority_it_does_not_restate() {
+    let mut s = mem();
+    let id = s.create_id(CardIn { priority: Some("high".into()), key: Some("k".into()), ..mine("Q") });
+    let again = s.create(CardIn { key: Some("k".into()), ..card("Q v2") }).unwrap();
+    assert_eq!(again.id, id);
+    assert_eq!(s.get(&id).unwrap().unwrap().priority, "high");
+    assert_eq!(s.withdraw(&id, "dup", &me()).unwrap().1, OUTCOME_WITHDRAWN);
   }
 }

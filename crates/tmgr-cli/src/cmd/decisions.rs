@@ -12,7 +12,8 @@ use tmgr_core::text::sanitize_line;
 use tmgr_ipc::decisions::{
     self, Cancel, CardIn, Check, ChoiceOut, Client, CodeIn, DiffSpec, DrainedDelivery, Event, Fact,
     Found, Inbox, LinkItem, Links, Opt, PatchIn, PendingDelivery, Response, Secret, Source,
-    WaitCard, MAX_DIFFS, MAX_LINE, MAX_LINKS, MAX_PATCHES, MAX_PATCH_BYTES,
+    WaitCard, MAX_DIFFS, MAX_LINE, MAX_LINKS, MAX_PATCHES, MAX_PATCH_BYTES, MAX_WITHDRAW_REASON,
+    PRIORITIES,
 };
 use tmgr_ipc::loopback::{self, HttpErr};
 
@@ -59,6 +60,78 @@ pub fn runner_session() -> Option<String> {
     std::env::var("TMGR_SESSION_ID")
         .ok()
         .filter(|s| tmgr_ipc::proto::valid_session_id(s))
+}
+
+pub fn creator_ids_with(
+    get: impl Fn(&str) -> Option<String>,
+    mcp_parent: Option<u32>,
+) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    let mut add = |id: String| {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    };
+    if let Some(s) = get("TMGR_SESSION_ID").filter(|s| tmgr_ipc::proto::valid_session_id(s)) {
+        add(format!("runner:{s}"));
+    }
+    if let Some(s) = get("CLAUDE_CODE_SESSION_ID").filter(|s| !s.is_empty()) {
+        add(format!("claude:{s}"));
+    }
+    if let Some(p) = get("CLAUDE_PID")
+        .and_then(|p| p.trim().parse::<u32>().ok())
+        .filter(|p| *p > 0)
+    {
+        add(format!("pid:{p}"));
+    }
+    if let Some(p) = mcp_parent.filter(|p| *p > 0) {
+        add(format!("pid:{p}"));
+    }
+    ids
+}
+
+pub fn creator_ids(mcp_parent: Option<u32>) -> Vec<String> {
+    creator_ids_with(|k| std::env::var(k).ok(), mcp_parent)
+}
+
+fn creator_for(reply_via: &str) -> Vec<String> {
+    match reply_via {
+        "mcp" => creator_ids(Some(parent_pid())),
+        "cli" => creator_ids(None),
+        _ => Vec::new(),
+    }
+}
+
+pub fn reason_checked(raw: &str) -> Result<String, String> {
+    let reason = raw.trim();
+    if reason.is_empty() {
+        return Err("reason is required: say why the card is withdrawn, the owner sees it".into());
+    }
+    if reason.chars().count() > MAX_WITHDRAW_REASON {
+        return Err(format!(
+            "reason must be at most {MAX_WITHDRAW_REASON} characters"
+        ));
+    }
+    Ok(reason.to_string())
+}
+
+pub fn priority_checked(raw: &str) -> Result<String, String> {
+    let p = raw.trim().to_ascii_lowercase();
+    if PRIORITIES.contains(&p.as_str()) {
+        Ok(p)
+    } else {
+        Err(format!("priority must be one of {}", PRIORITIES.join(", ")))
+    }
+}
+
+pub fn send_withdraw(card_id: &str, reason: &str, mcp: bool) -> io::Result<String> {
+    let creator = creator_ids(mcp.then(parent_pid));
+    Client::open_in(&decisions::decisions_dir()?)?.withdraw(card_id, reason, &creator)
+}
+
+pub fn send_priority(card_id: &str, priority: &str, mcp: bool) -> io::Result<String> {
+    let creator = creator_ids(mcp.then(parent_pid));
+    Client::open_in(&decisions::decisions_dir()?)?.set_priority(card_id, priority, &creator)
 }
 
 pub fn source(agent: &str, pid: Option<u32>) -> Source {
@@ -271,6 +344,9 @@ pub fn send_card_full(card: CardIn) -> io::Result<SentFull> {
 
 pub fn send_card_full_meta(mut card: CardIn, meta_session: Option<&str>) -> io::Result<SentFull> {
     card.id.get_or_insert_with(decisions::new_card_id);
+    if card.creator.is_empty() {
+        card.creator = creator_for(&card.reply_via);
+    }
     let dir = decisions::decisions_dir()?;
     match Client::open_in(&dir)
         .and_then(|c| c.create_with(card.clone(), inbox_from_env(meta_session)))
@@ -287,6 +363,9 @@ pub const ACTIONS_OLD: &str = "update the TMGR desktop app to approve actions";
 
 pub fn send_action_card(mut card: CardIn, meta_session: Option<&str>) -> io::Result<Response> {
     card.id.get_or_insert_with(decisions::new_card_id);
+    if card.creator.is_empty() {
+        card.creator = creator_for(&card.reply_via);
+    }
     let down = |_| io::Error::new(io::ErrorKind::NotConnected, ACTIONS_DOWN);
     let client = decisions::decisions_dir()
         .and_then(|d| Client::open_in(&d))
@@ -510,6 +589,7 @@ pub struct Spec {
     pub replaces: Option<String>,
     pub key: Option<String>,
     pub force_new: Option<bool>,
+    pub priority: Option<String>,
 }
 
 const MAX_URL: usize = 2000;
@@ -1009,8 +1089,10 @@ impl Spec {
                 return Err(format!("key must be 1 to {MAX_KEY} printable characters"));
             }
         }
+        let priority = self.priority.as_deref().map(priority_checked).transpose()?;
         let card = CardIn {
             id: Some(decisions::new_card_id()),
+            priority,
             source,
             kind,
             blocking: self.blocking,
@@ -1035,6 +1117,7 @@ impl Spec {
             reply_via: reply_via.to_string(),
             supersede: false,
             action: None,
+            creator: Vec::new(),
         };
         let line = serde_json::to_vec(&card).map_or(0, |v| v.len());
         if line + 4096 > MAX_LINE {
@@ -1052,6 +1135,30 @@ pub enum DecisionsCommand {
     PendingDelivery,
     /// Acknowledge, expire, pick up, or reassign pending-delivery answers
     Drain(DrainArgs),
+    /// Withdraw a card you created that is wrong, a duplicate or no longer relevant
+    Withdraw(WithdrawArgs),
+    /// Change the priority of a card you created
+    Priority(PriorityArgs),
+}
+
+#[derive(Args)]
+pub struct WithdrawArgs {
+    /// The card to withdraw
+    #[arg(value_name = "CARD_ID")]
+    pub card_id: String,
+    /// Why (1 to 500 characters); the owner sees it
+    #[arg(long, value_name = "TEXT", required = true)]
+    pub reason: String,
+}
+
+#[derive(Args)]
+pub struct PriorityArgs {
+    /// The card to change
+    #[arg(value_name = "CARD_ID")]
+    pub card_id: String,
+    /// urgent, high, medium or low
+    #[arg(value_parser = ["urgent", "high", "medium", "low"], value_name = "LEVEL")]
+    pub level: String,
 }
 
 #[derive(Args)]
@@ -1105,7 +1212,41 @@ pub fn run(command: &DecisionsCommand) -> CoreResult<Output> {
         DecisionsCommand::Answers(args) => answers(args),
         DecisionsCommand::PendingDelivery => pending_delivery(),
         DecisionsCommand::Drain(args) => drain(args),
+        DecisionsCommand::Withdraw(args) => withdraw(args),
+        DecisionsCommand::Priority(args) => priority(args),
     }
+}
+
+fn card_command_error(e: io::Error) -> Error {
+    match e.kind() {
+        io::ErrorKind::Unsupported => Error::usage(decisions::UPDATE_DESKTOP),
+        io::ErrorKind::Other => Error::usage(format!("the Decisions inbox refused: {e}")),
+        _ => Error::internal(format!("the Decisions inbox could not be reached: {e}")),
+    }
+}
+
+fn withdraw(args: &WithdrawArgs) -> CoreResult<Output> {
+    let reason = reason_checked(&args.reason).map_err(Error::usage)?;
+    if !decisions::valid_card_id(&args.card_id) {
+        return Err(Error::usage("card_id is not a card id"));
+    }
+    let outcome = send_withdraw(&args.card_id, &reason, false).map_err(card_command_error)?;
+    Ok(Output::new(
+        json!({"card_id": args.card_id, "status": outcome}),
+        format!("{outcome}: {}", args.card_id),
+    ))
+}
+
+fn priority(args: &PriorityArgs) -> CoreResult<Output> {
+    let level = priority_checked(&args.level).map_err(Error::usage)?;
+    if !decisions::valid_card_id(&args.card_id) {
+        return Err(Error::usage("card_id is not a card id"));
+    }
+    let outcome = send_priority(&args.card_id, &level, false).map_err(card_command_error)?;
+    Ok(Output::new(
+        json!({"card_id": args.card_id, "status": outcome, "priority": level}),
+        format!("{outcome}: {} is {level}", args.card_id),
+    ))
 }
 
 fn answers(args: &AnswersArgs) -> CoreResult<Output> {
@@ -1390,6 +1531,12 @@ pub fn event_text(e: &Event) -> String {
         }
         return lines.join("\n");
     }
+    if e.withdrawn {
+        return format!(
+            "withdrawn by the agent: {}",
+            e.note.as_deref().unwrap_or("no reason given")
+        );
+    }
     if e.dismissed {
         lines.push("dismissed".to_string());
     }
@@ -1553,6 +1700,61 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         move |k| map.get(k).cloned()
+    }
+
+    #[test]
+    fn creator_ids_come_from_the_environment_and_the_mcp_parent() {
+        assert!(creator_ids_with(env_of(&[]), None).is_empty());
+        let ids = creator_ids_with(
+            env_of(&[
+                ("TMGR_SESSION_ID", "s_abcdefghij"),
+                ("CLAUDE_CODE_SESSION_ID", "sess-1"),
+                ("CLAUDE_PID", "4242"),
+            ]),
+            Some(7),
+        );
+        assert_eq!(
+            ids,
+            ["runner:s_abcdefghij", "claude:sess-1", "pid:4242", "pid:7"]
+        );
+        let dup = creator_ids_with(env_of(&[("CLAUDE_PID", "7")]), Some(7));
+        assert_eq!(dup, ["pid:7"]);
+        let bad = creator_ids_with(
+            env_of(&[
+                ("TMGR_SESSION_ID", "not a session"),
+                ("CLAUDE_CODE_SESSION_ID", ""),
+                ("CLAUDE_PID", "abc"),
+            ]),
+            Some(0),
+        );
+        assert!(bad.is_empty());
+    }
+
+    #[test]
+    fn reasons_and_priorities_are_checked_and_normalized() {
+        assert_eq!(reason_checked("  dup  ").unwrap(), "dup");
+        assert!(reason_checked("").is_err());
+        assert!(reason_checked(" \n ").is_err());
+        assert!(reason_checked(&"x".repeat(500)).is_ok());
+        assert!(reason_checked(&"x".repeat(501)).is_err());
+        assert!(reason_checked(&"я".repeat(500)).is_ok());
+        assert_eq!(priority_checked(" High ").unwrap(), "high");
+        assert!(priority_checked("asap").is_err());
+        assert!(priority_checked("").is_err());
+    }
+
+    #[test]
+    fn a_withdrawn_event_is_one_line_with_the_reason() {
+        let e = Event {
+            kind: "answer".into(),
+            dismissed: true,
+            withdrawn: true,
+            note: Some("wrong repo".into()),
+            ..Default::default()
+        };
+        assert_eq!(event_text(&e), "withdrawn by the agent: wrong repo");
+        let bare = Event { note: None, ..e };
+        assert_eq!(event_text(&bare), "withdrawn by the agent: no reason given");
     }
 
     const SOCK_ENV: (&str, &str) = ("CLAUDE_CODE_MESSAGING_SOCKET", "/tmp/claude.sock");

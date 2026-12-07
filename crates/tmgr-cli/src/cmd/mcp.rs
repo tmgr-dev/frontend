@@ -550,6 +550,8 @@ mod tests {
                 "find_answers",
                 "reply_owner",
                 "propose_action",
+                "withdraw_card",
+                "set_card_priority",
             ]);
         }
         assert_eq!(names, expected);

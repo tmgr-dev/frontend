@@ -4,7 +4,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use tmgr_ipc::decisions::{
-  drain_spool, CardIn, CardPatch, DrainedDelivery, Event, Found, Inbox, LineComment, PatchIn, PendingDelivery,
+  drain_spool, CardIn, CardPatch, DrainedDelivery, Event, Found, Inbox, LineComment, PatchIn, PendingDelivery, OUTCOME_UPDATED,
 };
 
 use tmgr_ipc::actions::{ActionIn, ActionResult};
@@ -12,7 +12,7 @@ use tmgr_ipc::actions::{ActionIn, ActionResult};
 use super::actions::Outcome;
 use super::store::{
   AnswerIn, CardView, Created, MessageIn, PendingAction, PendingTaskComment, PhoneOutcome, PhoneReq, Recorded, Routing,
-  Store,
+  Store, OUTCOME_WITHDRAWN,
 };
 
 pub enum Change {
@@ -399,6 +399,22 @@ impl Hub {
       self.changed(Change::Updated);
     }
     Ok(n)
+  }
+
+  pub fn withdraw(&self, id: &str, reason: &str, creator: &[String]) -> Result<(String, &'static str), String> {
+    let (id, outcome) = self.lock().withdraw(id, reason, creator)?;
+    if outcome == OUTCOME_WITHDRAWN {
+      self.changed(Change::Updated);
+    }
+    Ok((id, outcome))
+  }
+
+  pub fn set_priority(&self, id: &str, priority: &str, creator: &[String]) -> Result<(String, &'static str), String> {
+    let (id, outcome) = self.lock().set_priority(id, priority, creator)?;
+    if outcome == OUTCOME_UPDATED {
+      self.changed(Change::Updated);
+    }
+    Ok((id, outcome))
   }
 
   pub fn answer(&self, id: &str, a: AnswerIn) -> Result<(Event, CardIn), String> {
@@ -952,5 +968,58 @@ mod tests {
     assert!(finished.lock().unwrap().is_empty());
     assert_eq!(hub.pending_actions().unwrap().len(), 1);
     assert_eq!(hub.get(&id).unwrap().state, "executing");
+  }
+
+  fn mine(hub: &Hub) -> String {
+    let card = CardIn {
+      title: "Mine".into(),
+      creator: vec!["pid:1".into()],
+      source: Source { agent: "claude".into(), ..Default::default() },
+      ..Default::default()
+    };
+    hub.create(card).unwrap().id
+  }
+
+  #[test]
+  fn withdraw_wakes_a_blocked_waiter_with_the_withdrawn_final_event() {
+    let (hub, updates, _) = rig();
+    let id = mine(&hub);
+    updates.store(0, Ordering::SeqCst);
+    let (h, id2) = (hub.clone(), id.clone());
+    let t = std::thread::spawn(move || h.wait(&id2, 0, Duration::from_secs(10), false).unwrap());
+    until("listening", || listening(&hub, &id));
+    let before = updates.load(Ordering::SeqCst);
+    assert_eq!(hub.withdraw(&id, "wrong card", &["pid:1".to_owned()]).unwrap().1, "withdrawn");
+    let e = t.join().unwrap().1.expect("an event");
+    assert!(e.withdrawn && e.dismissed && e.is_final());
+    assert_eq!((e.note.as_deref(), e.via.as_deref(), e.seq), (Some("wrong card"), Some("agent"), 1));
+    assert!(updates.load(Ordering::SeqCst) > before);
+    until("idle", || !listening(&hub, &id));
+    assert_eq!(hub.lock_listen().get(&id).map(|l| l.waiters).unwrap_or(0), 0);
+    let again = hub.wait(&id, 0, Duration::ZERO, true).unwrap().1.unwrap();
+    assert!(again.withdrawn);
+  }
+
+  #[test]
+  fn a_rerun_or_a_refused_withdraw_emits_no_update() {
+    let (hub, updates, _) = rig();
+    let id = mine(&hub);
+    hub.withdraw(&id, "dup", &["pid:1".to_owned()]).unwrap();
+    updates.store(0, Ordering::SeqCst);
+    assert_eq!(hub.withdraw(&id, "dup", &["pid:1".to_owned()]).unwrap().1, "already_withdrawn");
+    assert!(hub.withdraw(&id, "dup", &["pid:2".to_owned()]).is_err());
+    assert_eq!(updates.load(Ordering::SeqCst), 0);
+  }
+
+  #[test]
+  fn set_priority_emits_one_update_only_when_it_changes() {
+    let (hub, updates, _) = rig();
+    let id = mine(&hub);
+    updates.store(0, Ordering::SeqCst);
+    assert_eq!(hub.set_priority(&id, "high", &["pid:1".to_owned()]).unwrap().1, "updated");
+    assert_eq!(updates.load(Ordering::SeqCst), 1);
+    assert_eq!(hub.set_priority(&id, "high", &["pid:1".to_owned()]).unwrap().1, "same");
+    assert_eq!(updates.load(Ordering::SeqCst), 1);
+    assert_eq!(hub.get(&id).unwrap().priority, "high");
   }
 }

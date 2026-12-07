@@ -241,6 +241,9 @@ pub fn route_with(
   event: &Event,
   bound_target: Option<&str>,
 ) -> RouteOutcome {
+  if event.withdrawn {
+    return RouteOutcome::Skipped;
+  }
   let Ok(Some(r)) = hub.routing(card_id) else { return RouteOutcome::Skipped };
   let card = &r.card;
   if !(matches!(card.reply_via.as_str(), "mcp" | "cli") || types_into_terminal(card)) {
@@ -1894,5 +1897,44 @@ mod tests {
     assert_eq!(text_for("hook", "c1", &e).unwrap(), "Owner via phone: /quit");
     let desktop = Event { via: None, ..e };
     assert_eq!(text_for("hook", "c1", &desktop).unwrap(), "/quit");
+  }
+
+  #[test]
+  fn a_withdrawn_event_is_never_pushed_to_the_session_or_queued() {
+    let hub = hub();
+    let q = Queue::default();
+    let card = CardIn {
+      creator: vec!["pid:1".into()],
+      source: Source { runner_session: Some("r1".into()), ..mcp("Q").source },
+      ..mcp("Q")
+    };
+    let id = hub.create_with(card, Some(inbox(SOCK))).unwrap().id;
+    hub.withdraw(&id, "wrong card", &["pid:1".to_owned()]).unwrap();
+    let e = hub.wait(&id, 0, Duration::ZERO, true).unwrap().1.unwrap();
+    assert!(e.withdrawn && e.is_final());
+    let s = FakeSocket::default();
+    assert_eq!(new_route(&hub, &q, &s, &id, &e), RouteOutcome::Skipped);
+    assert!(s.calls().is_empty());
+    assert!(q.is_empty());
+    assert_eq!(state(&hub, &id), Some(("delivered".into(), "agent".into(), String::new())));
+  }
+
+  #[test]
+  fn a_queued_message_is_not_typed_after_the_card_is_withdrawn() {
+    let hub = hub();
+    let q = Queue::default();
+    let card = CardIn {
+      creator: vec!["pid:1".into()],
+      source: Source { runner_session: Some("r1".into()), ..mcp("Q").source },
+      ..mcp("Q")
+    };
+    let id = hub.create(card).unwrap().id;
+    let msg = hub.message(&id, MessageIn { text: "hello".into(), ..Default::default() }).unwrap();
+    assert_eq!(new_route(&hub, &q, &FakeSocket::default(), &id, &msg), RouteOutcome::Queued);
+    hub.withdraw(&id, "wrong card", &["pid:1".to_owned()]).unwrap();
+    let run = FakeRunner::with(vec![]);
+    q.tick(&hub, &run, Instant::now());
+    assert!(run.calls().is_empty());
+    assert!(q.is_empty());
   }
 }
