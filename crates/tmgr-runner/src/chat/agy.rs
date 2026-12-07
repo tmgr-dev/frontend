@@ -2693,4 +2693,92 @@ mod tests {
         let gone = scratch.path().join("missing");
         assert_eq!(title_in(tmp.path(), MINE, &gone).as_deref(), Some("Cached"));
     }
+
+    #[test]
+    fn replays_a_real_shaped_turn_through_the_presence_lock_to_the_final_reply() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&tmp.path().join("run"));
+        chat.set_activity_consent(true);
+        let id = "99999999-9999-9999-9999-999999999999";
+        let log = make_transcript(tmp.path(), id);
+        let presence = tmp.path().join(".gemini/antigravity-cli/presence");
+        fs::create_dir_all(&presence).unwrap();
+        let lock = File::create(presence.join(format!("{id}.lock"))).unwrap();
+        let mut s = agy_session(SID, "working", true);
+        s.child_pid = std::process::id();
+        let home = tmp.path().to_path_buf();
+        let resolve = |s: &SessionInfo| resolve_transcript(s, Some(&home));
+        let list = [s];
+
+        assert_eq!(resolve(&list[0]).as_deref(), Some(log.as_path()));
+        capture_with(&chat, &list, true, &resolve);
+
+        let step = |i: u32, source: &str, kind: &str, status: &str, extra: Value| {
+            let mut v = json!({
+                "step_index": i,
+                "source": source,
+                "type": kind,
+                "status": status,
+                "created_at": "2026-12-01T00:00:01Z"
+            });
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            jline(v)
+        };
+        let planner = json!({
+            "model": "gemini-4-neon-medium",
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "cache_read_tokens": 90,
+            "thinking": "t"
+        });
+        let with = |extra: Value| {
+            let mut v = planner.clone();
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            v
+        };
+        for line in [
+            step(
+                0,
+                "USER_EXPLICIT",
+                "USER_INPUT",
+                "DONE",
+                json!({"content": "<USER_REQUEST>\nowner question\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nmeta\n</ADDITIONAL_METADATA>"}),
+            ),
+            step(
+                1,
+                "SYSTEM",
+                "SYSTEM_MESSAGE",
+                "DONE",
+                json!({"content": "sys"}),
+            ),
+            step(
+                2,
+                "MODEL",
+                "PLANNER_RESPONSE",
+                "DONE",
+                with(
+                    json!({"tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls"}}]}),
+                ),
+            ),
+            step(3, "MODEL", "GENERIC", "DONE", json!({"content": "out"})),
+            step(
+                4,
+                "MODEL",
+                "PLANNER_RESPONSE",
+                "DONE",
+                with(json!({"content": "Here is the answer."})),
+            ),
+            step(5, "SYSTEM", "CHECKPOINT", "DONE", json!({"content": "cp"})),
+        ] {
+            append(&log, &line);
+        }
+        capture_with(&chat, &list, true, &resolve);
+
+        assert_eq!(manager_bodies(&chat), ["Here is the answer."]);
+        drop(lock);
+    }
 }
