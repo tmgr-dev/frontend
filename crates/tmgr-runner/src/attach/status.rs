@@ -280,6 +280,7 @@ fn clock_label(secs: u64) -> String {
 pub struct AskPoll {
     pub tool_use_id: String,
     pub questions: Vec<AskQuestion>,
+    pub screen: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1266,6 +1267,7 @@ fn ask_poll(id: &str, input: &Value) -> Option<AskPoll> {
     (!questions.is_empty()).then(|| AskPoll {
         tool_use_id: id.to_string(),
         questions,
+        screen: false,
     })
 }
 

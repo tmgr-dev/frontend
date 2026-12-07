@@ -7,13 +7,14 @@ pub(crate) mod sim;
 #[cfg(test)]
 mod tests;
 
-use crate::attach::status::AskQuestion;
+use crate::attach::status::{AskOption, AskPoll, AskQuestion};
+use crate::permit::digest;
 use crate::sanitize::is_unsafe;
 use tmgr_ipc::chat::PollPick;
 
 pub use picker::{
-    collapse, parse_picker, parse_review, parse_screen, Cursor, Picker, PickerOption, Review,
-    ReviewItem, Screen, TabInfo,
+    collapse, parse_picker, parse_picker_at_bottom, parse_review, parse_screen, Cursor, Picker,
+    PickerOption, Review, ReviewItem, Screen, TabInfo,
 };
 
 const KEY_DOWN: &[u8] = b"\x1b[B";
@@ -46,6 +47,31 @@ pub enum Next {
     Step(Step),
     Done,
     Refuse(&'static str),
+}
+
+pub fn screen_poll(generation: u64, p: &Picker) -> AskPoll {
+    let options: Vec<AskOption> = p
+        .options
+        .iter()
+        .filter(|o| !o.is_text_row)
+        .map(|o| AskOption {
+            label: o.label.clone(),
+            description: String::new(),
+        })
+        .collect();
+    let mut parts: Vec<&str> = vec![&p.header, &p.question];
+    parts.push(if p.multi { "multi" } else { "single" });
+    parts.extend(options.iter().map(|o| o.label.as_str()));
+    AskPoll {
+        tool_use_id: format!("screen_{generation}_{}", &digest(&parts)[..16]),
+        questions: vec![AskQuestion {
+            header: p.header.clone(),
+            question: p.question.clone(),
+            multi_select: p.multi,
+            options,
+        }],
+        screen: true,
+    }
 }
 
 pub fn sanitize_other(text: &str) -> String {

@@ -262,6 +262,14 @@ pub fn parse_picker(rows: &[String]) -> Option<Picker> {
     })
 }
 
+pub fn parse_picker_at_bottom(rows: &[String]) -> Option<Picker> {
+    let last = rows.iter().rposition(|r| !blank(r))?;
+    if !rows[last].trim().starts_with(FOOTER) {
+        return None;
+    }
+    parse_picker(rows).filter(|p| p.tabs.is_empty())
+}
+
 pub fn parse_review(rows: &[String]) -> Option<Review> {
     let title = rows.iter().rposition(|r| r.trim() == REVIEW_TITLE)?;
     let below = &rows[title + 1..];

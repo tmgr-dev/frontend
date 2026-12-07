@@ -1,8 +1,9 @@
 use super::permitrelay::clean;
 use super::spawnauth::release_queued;
 use super::*;
+use crate::attach::status::AskPoll;
 use crate::poll::desk::{self, Action, Outcome, PollDesk, Sent, Terminal};
-use crate::poll::{parse_screen, Screen};
+use crate::poll::{parse_picker_at_bottom, parse_screen, screen_poll, Picker, Screen};
 use std::collections::VecDeque;
 use tmgr_chat_relay::engine::PollSink;
 use tmgr_ipc::chat::{
@@ -20,6 +21,7 @@ const WHY_MAX: usize = 300;
 const PENDING_CAP: usize = 64;
 const PENDING_GIVE_UP: Duration = Duration::from_secs(300);
 const BUSY_CAP: usize = 64;
+const SCREEN_SETTLE_TICKS: u32 = 3;
 const BUSY_WHY: &str = "the runner was busy, answer in terminal";
 
 #[derive(Default)]
@@ -30,8 +32,15 @@ pub(super) struct PollRelay {
     pending: Mutex<VecDeque<PendingClose>>,
     busy: Arc<Mutex<VecDeque<String>>>,
     inbox: Mutex<Option<Arc<PollInbox>>>,
+    screen_seen: Mutex<HashMap<String, ScreenSeen>>,
     #[cfg(test)]
     fail_appends: AtomicUsize,
+}
+
+#[derive(Default)]
+struct ScreenSeen {
+    generation: u64,
+    ticks: u32,
 }
 
 struct PendingClose {
@@ -70,6 +79,18 @@ impl Session {
         Sent::Ok
     }
 
+    fn poll_strict_picker(&self) -> Option<Picker> {
+        if !self.poll_claude() || !self.has_shim() || !self.foreground_is_agent() {
+            return None;
+        }
+        let i = &mut *lock(&self.inner);
+        if Self::is_mid_frame(i, Instant::now()) {
+            return None;
+        }
+        let rows = i.screen.text_lines(None).3;
+        parse_picker_at_bottom(&rows)
+    }
+
     fn poll_ready(&self) -> bool {
         !self.is_exited() && self.poll_claude() && self.has_shim() && self.foreground_is_agent()
     }
@@ -79,6 +100,7 @@ struct SessionTerm<'a> {
     rt: &'a Runner,
     session: &'a Session,
     tool_use_id: &'a str,
+    screen: bool,
 }
 
 impl Terminal for SessionTerm<'_> {
@@ -91,10 +113,18 @@ impl Terminal for SessionTerm<'_> {
     }
 
     fn allowed(&self) -> bool {
-        self.rt.chat.claude_read()
+        self.screen || self.rt.chat.claude_read()
     }
 
     fn poll_open(&self) -> bool {
+        if self.screen {
+            return self.session.poll_strict_picker().is_some_and(|p| {
+                let generation = lock(&self.rt.poll_relay.screen_seen)
+                    .get(&self.session.id)
+                    .map_or(0, |s| s.generation);
+                screen_poll(generation, &p).tool_use_id == self.tool_use_id
+            });
+        }
         self.rt
             .chat
             .asking_poll(&self.session.id)
@@ -197,6 +227,26 @@ impl Runner {
         self.chat.append(msg).map(|_| ())
     }
 
+    fn screen_poll_for(&self, s: &Session) -> Option<AskPoll> {
+        let picker = s.poll_strict_picker();
+        let mut seen = lock(&self.poll_relay.screen_seen);
+        let st = seen.entry(s.id.clone()).or_default();
+        let Some(p) = picker else {
+            if st.ticks > 0 {
+                st.generation += 1;
+                st.ticks = 0;
+            }
+            return None;
+        };
+        st.ticks = st.ticks.saturating_add(1);
+        let need = if self.chat.claude_read() {
+            SCREEN_SETTLE_TICKS
+        } else {
+            1
+        };
+        (st.ticks >= need).then(|| screen_poll(st.generation, &p))
+    }
+
     fn poll_observe(&self) {
         let tracked = lock(&self.poll_relay.desk).sessions();
         let sessions = self.all();
@@ -206,7 +256,13 @@ impl Runner {
             if !claude && !tracked.contains(&s.id) {
                 continue;
             }
-            let poll = claude.then(|| self.chat.asking_poll(&s.id)).flatten();
+            let poll = claude
+                .then(|| {
+                    self.chat
+                        .asking_poll(&s.id)
+                        .or_else(|| self.screen_poll_for(s))
+                })
+                .flatten();
             if poll.is_none() && !tracked.contains(&s.id) {
                 continue;
             }
@@ -366,7 +422,7 @@ impl Runner {
         };
         let outcome = match self.session(&ans.session).filter(|s| s.poll_ready()) {
             None => Outcome::Failed("the session is not ready for an answer".into()),
-            Some(_) if !self.chat.claude_read() => {
+            Some(_) if !ans.screen && !self.chat.claude_read() => {
                 Outcome::Failed("reading Claude transcripts is off".into())
             }
             Some(s) => {
@@ -383,6 +439,7 @@ impl Runner {
                         rt: self,
                         session: &s,
                         tool_use_id: &ans.tool_use_id,
+                        screen: ans.screen,
                     },
                     &ans,
                 )
@@ -737,12 +794,12 @@ mod tests {
     }
 
     #[test]
-    fn without_reading_consent_nothing_is_posted() {
+    fn without_reading_consent_the_transcript_is_not_the_source() {
         let e = env();
         e.consent.store(false, Ordering::SeqCst);
         ask(&e, vec![scope_q()]);
         tick(&e);
-        assert!(polls(&e).is_empty());
+        assert!(cards(&e).iter().all(|c| c.card_id.starts_with("poll_")));
         assert!(e.rt.chat.asking_poll(SID).is_none());
     }
 
@@ -1067,5 +1124,138 @@ mod tests {
         let err = e.rt.poll_answer_local("desktop", a.clone()).unwrap_err();
         assert_eq!(err.msg, "busy");
         assert!(e.rt.poll_answer_local("cli", a).is_ok());
+    }
+
+    const SHORT: &str = include_str!("../../profiles/screens/claude-askuser-single-short.txt");
+    const TABS: &str = include_str!("../../profiles/screens/claude-askuser-multi-q2.txt");
+
+    fn rows_of(text: &str) -> Vec<String> {
+        text.lines().map(String::from).collect()
+    }
+
+    fn no_consent(e: &Env) {
+        e.consent.store(false, Ordering::SeqCst);
+        capture(e);
+        assert!(!e.rt.chat.claude_read());
+    }
+
+    fn shown_screen_only(e: &Env, qs: Vec<AskQuestion>) -> Arc<Mutex<Sim>> {
+        no_consent(e);
+        let sim = Arc::new(Mutex::new(Sim::new(qs, 100)));
+        show(&e.s, &lock(&sim).render());
+        sim
+    }
+
+    #[test]
+    fn without_consent_a_screen_picker_becomes_an_answerable_card() {
+        let mut e = env();
+        let sim = shown_screen_only(&e, vec![scope_q()]);
+        tick(&e);
+        tick(&e);
+        let c = cards(&e);
+        assert_eq!(c.len(), 1);
+        assert!(c[0].can_answer && c[0].why_not.is_none());
+        assert_eq!(c[0].questions[0].options.len(), 3);
+        assert_eq!(c[0].questions[0].header, "Scope");
+        let stop = responder(&mut e, sim.clone());
+        let item = answer(&e, vec![pick(0, &[1], None)]);
+        fg(&e);
+        e.rt.process_poll_item(&item);
+        stop.store(true, Ordering::SeqCst);
+        let acks = closes(&e);
+        assert_eq!(acks.len(), 1);
+        assert_eq!(acks[0].closed.as_deref(), Some("applied"));
+        assert_eq!(lock(&sim).answers, ["All sources at once"]);
+    }
+
+    #[test]
+    fn without_consent_free_text_goes_through_the_text_row() {
+        let mut e = env();
+        let sim = shown_screen_only(&e, vec![scope_q()]);
+        tick(&e);
+        let stop = responder(&mut e, sim.clone());
+        let item = answer(&e, vec![pick(0, &[], Some("only docs"))]);
+        fg(&e);
+        e.rt.process_poll_item(&item);
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(closes(&e)[0].closed.as_deref(), Some("applied"));
+        assert_eq!(lock(&sim).answers, ["only docs"]);
+    }
+
+    #[test]
+    fn without_consent_a_profileless_claude_session_gets_a_card() {
+        let e = env();
+        no_consent(&e);
+        show(&e.s, &rows_of(SHORT));
+        profileless(&e, "/h/.local/share/claude/versions/2.1.336", &["claude"]);
+        e.rt.poll_observe();
+        let c = cards(&e);
+        assert_eq!(c.len(), 1);
+        assert!(c[0].can_answer);
+        assert_eq!(c[0].questions[0].question, "Which color?");
+    }
+
+    #[test]
+    fn a_picker_followed_by_the_input_box_is_not_a_card() {
+        let e = env();
+        no_consent(&e);
+        let mut rows = rows_of(SHORT);
+        rows.extend(rows_of(
+            "\n────────────\n❯ \n────────────\n  ? for shortcuts",
+        ));
+        show(&e.s, &rows);
+        tick(&e);
+        tick(&e);
+        assert!(polls(&e).is_empty());
+    }
+
+    #[test]
+    fn without_the_foreground_a_screen_picker_is_not_a_card() {
+        let e = env();
+        no_consent(&e);
+        show(&e.s, &rows_of(SHORT));
+        e.rt.poll_observe();
+        assert!(polls(&e).is_empty());
+    }
+
+    #[test]
+    fn a_multi_tab_picker_without_consent_is_not_a_card() {
+        let e = env();
+        no_consent(&e);
+        show(&e.s, &rows_of(TABS));
+        tick(&e);
+        tick(&e);
+        assert!(polls(&e).is_empty());
+    }
+
+    #[test]
+    fn the_same_picker_shown_again_is_a_new_card_and_the_old_one_is_dead() {
+        let e = env();
+        no_consent(&e);
+        show(&e.s, &rows_of(SHORT));
+        tick(&e);
+        let first = cards(&e)[0].clone();
+        show(&e.s, &rows_of("plain output"));
+        tick(&e);
+        assert_eq!(closes(&e).len(), 1);
+        show(&e.s, &rows_of(SHORT));
+        tick(&e);
+        let all = cards(&e);
+        assert_eq!(all.len(), 2);
+        assert_ne!(all[0].card_id, all[1].card_id);
+        let old = PollItem {
+            device: "phone-1".into(),
+            fp: "ab".repeat(32),
+            local: false,
+            answer: PollAnswer {
+                v: 1,
+                card_id: first.card_id,
+                answers: vec![pick(0, &[0], None)],
+            },
+        };
+        fg(&e);
+        e.rt.process_poll_item(&old);
+        assert_eq!(closes(&e).len(), 1);
+        assert!(e.rx.as_ref().unwrap().try_recv().is_err());
     }
 }

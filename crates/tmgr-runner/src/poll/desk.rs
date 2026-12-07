@@ -121,6 +121,7 @@ pub struct Answering {
     pub card_id: String,
     pub session: String,
     pub tool_use_id: String,
+    pub screen: bool,
     pub questions: Vec<AskQuestion>,
     pub picks: Vec<PollPick>,
 }
@@ -135,6 +136,7 @@ enum State {
 struct Card {
     session: String,
     tool_use_id: String,
+    screen: bool,
     questions: Vec<AskQuestion>,
     state: State,
     posted_answerable: bool,
@@ -232,6 +234,7 @@ impl PollDesk {
                     let c = Card {
                         session: session.to_string(),
                         tool_use_id: p.tool_use_id.clone(),
+                        screen: p.screen,
                         questions: p.questions.clone(),
                         state: State::Open,
                         posted_answerable: can,
@@ -282,6 +285,7 @@ impl PollDesk {
             card_id: card_id.to_string(),
             session: c.session.clone(),
             tool_use_id: c.tool_use_id.clone(),
+            screen: c.screen,
             questions: c.questions.clone(),
             picks,
         })

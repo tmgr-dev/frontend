@@ -71,6 +71,7 @@ fn answering(qs: Vec<AskQuestion>, picks: Vec<PollPick>) -> Answering {
         card_id: "poll_x".into(),
         session: "s_aaaaaaaaaa".into(),
         tool_use_id: "t".into(),
+        screen: false,
         questions: qs,
         picks,
     }
@@ -224,6 +225,7 @@ fn poll(tool: &str, qs: Vec<AskQuestion>) -> AskPoll {
     AskPoll {
         tool_use_id: tool.into(),
         questions: qs,
+        screen: false,
     }
 }
 
