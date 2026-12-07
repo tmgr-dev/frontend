@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.296 — 2026-12-07
+
+- Manager Chat: a "not delivered" receipt that arrives before the app knows which runner owns the room is kept until that runner shows up, and the app log now records a warning with the reason. Needs runner 1.0.234 for faster delivery on slow networks.
+
 ## 0.9.295 — 2026-12-06
 
 - Manager Chat: a message the runner could not deliver shows "Not delivered" with the reason in its bubble, and the app log records a warning for every failed send or failed delivery. Needs runner 1.0.233 for the reason from the runner side.

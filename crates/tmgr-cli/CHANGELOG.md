@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.234
+
+- Runner (`TM-1259`): relay calls reuse one keep-alive connection instead of a new TLS handshake for every call, so a slow network delays chat delivery far less. A failed call now names the kind of failure in runner.log, for example `relay unreachable (timeout)` or `relay unreachable (connect, os error 61)`, without the address. Restart the runner to apply.
+- Runner (`TM-1259`): after a failed poll the runner retries within 30 s at most (it was up to 5 minutes), runner.log names the cause of each new poll failure and logs `chat relay: poll recovered after N failures` once polling works again. Restart the runner to apply.
+- Runner (`TM-1259`): the rooms index no longer lists models for agents the relay index does not accept (`cursor-agent`, `aider`), so `rooms sync failed: invalid switch models` is gone and the desktop can tie this machine's rooms to it again. Restart the runner to apply.
+
 ## 1.0.233
 
 - Runner (`TM-1259`): a desktop or terminal chat message the runner cannot store (no such session on this machine, or an id already used for different content) is now answered with a "not delivered" receipt carrying the reason, and runner.log records `chat relay: message not stored: <reason>`. Before, the message was dropped silently and the sender kept waiting. Restart the runner to apply.
