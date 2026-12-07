@@ -13,7 +13,7 @@ pub mod tail;
 
 pub use activity::ActivityRx;
 pub use queue::Submit;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -260,6 +260,8 @@ pub struct Chat {
     session_ctrl_res_sink: Mutex<Option<SessionCtrlResFn>>,
     folder_res_sink: Mutex<Option<FolderResFn>>,
     rooms_wake: Arc<relay::pump::RoomsWake>,
+    consent: Mutex<Option<tmgr_usage::consent::LogConsent>>,
+    capture_warned: Mutex<HashSet<String>>,
     receipts_sent: Mutex<VecDeque<(String, ReceiptState)>>,
     blobs: Option<Arc<blobs::BlobStore>>,
     attach_target: Mutex<Option<AttachTargetFn>>,
@@ -336,6 +338,8 @@ impl Chat {
             session_ctrl_res_sink: Mutex::new(None),
             folder_res_sink: Mutex::new(None),
             rooms_wake: Arc::new(relay::pump::RoomsWake::new()),
+            consent: Mutex::new(None),
+            capture_warned: Mutex::default(),
             receipts_sent: Mutex::new(VecDeque::new()),
             blobs: blobs::BlobStore::open(runner_dir)
                 .map(Arc::new)
@@ -587,6 +591,22 @@ impl Chat {
 
     pub fn wake_rooms_sync(&self) {
         self.rooms_wake.notify();
+    }
+
+    pub(crate) fn consent_snapshot(&self) -> Option<tmgr_usage::consent::LogConsent> {
+        *lock(&self.consent)
+    }
+
+    fn set_consent_snapshot(&self, c: tmgr_usage::consent::LogConsent) {
+        let changed = {
+            let mut cur = lock(&self.consent);
+            let changed = *cur != Some(c);
+            *cur = Some(c);
+            changed
+        };
+        if changed {
+            self.wake_rooms_sync();
+        }
     }
 
     pub fn blobs(&self) -> Option<&Arc<blobs::BlobStore>> {
@@ -1233,6 +1253,7 @@ impl Chat {
             questions: Vec::new(),
             artifact_count: None,
             active_dialog: None,
+            capture_blocked: None,
         }];
         let live_id = live.map(|s| s.id.as_str());
         let mut sessions: Vec<&SessionInfo> = sessions
@@ -1273,6 +1294,7 @@ impl Chat {
                 questions: Vec::new(),
                 artifact_count: None,
                 active_dialog: None,
+                capture_blocked: None,
             });
         }
         out

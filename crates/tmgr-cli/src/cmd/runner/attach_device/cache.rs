@@ -202,6 +202,7 @@ impl RoomCache {
             questions: Vec::new(),
             artifact_count: None,
             active_dialog: None,
+            capture_blocked: None,
         };
         let mut rooms: Vec<RoomInfo> = Vec::new();
         for e in d
@@ -333,6 +334,7 @@ mod tests {
                     questions: Vec::new(),
                     artifact_count: None,
                     active_dialog: None,
+                    capture_blocked: None,
                 })
                 .collect(),
             activity: false,

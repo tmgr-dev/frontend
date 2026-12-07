@@ -5221,6 +5221,18 @@ pub fn run_with(cfg: &RunnerConfig, initial: &str, mouse: bool, links: bool) -> 
             Some("worktrees on: new agent sessions get their own checkout (tmgr config set attach.worktree false)".into());
         notice_set = true;
     }
+    let attached = list.iter().find(|s| s.id == initial || s.name == initial);
+    if let Some(line) = attached.and_then(|s| {
+        super::attach_consent::capture_off_line_for(
+            s.profile.as_deref(),
+            &tmgr_usage::paths::Env::from_process(),
+        )
+    }) {
+        if view.notice.is_none() {
+            view.notice = Some(line);
+            notice_set = true;
+        }
+    }
     let web_base = {
         let cfg = tmgr_core::config::config_dir()
             .ok()

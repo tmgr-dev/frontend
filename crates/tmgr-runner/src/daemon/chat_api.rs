@@ -147,6 +147,31 @@ impl Runner {
         }
     }
 
+    fn decorate_consent(&self, rooms: &mut [tmgr_ipc::chat::RoomInfo]) {
+        let Some(consent) = self.chat.consent_snapshot() else {
+            return;
+        };
+        for room in rooms {
+            if room.room.machine != self.chat.machine()
+                || room.room.kind != tmgr_ipc::chat::RoomKind::Session
+            {
+                continue;
+            }
+            let Some(id) = room.room.session.as_deref() else {
+                continue;
+            };
+            let Some(session) = self.session(id) else {
+                continue;
+            };
+            let info = session.info();
+            if info.state.kind == StateKind::Exited {
+                continue;
+            }
+            room.capture_blocked = tail::consent_agent_of(&info)
+                .and_then(|agent| tail::capture_block(agent, &consent));
+        }
+    }
+
     fn handle_resolve_dialog(
         &self,
         conn: &Arc<Conn>,
@@ -938,6 +963,7 @@ impl Runner {
                 rooms_rt.decorate_effort(&mut rooms);
                 rooms_rt.decorate_draft(&mut rooms);
                 rooms_rt.decorate_dialog(&mut rooms);
+                rooms_rt.decorate_consent(&mut rooms);
                 rooms_rt.decorate_questions(&mut rooms);
                 rooms_rt.decorate_artifacts(&mut rooms);
                 rooms_rt.mention_decorate(&mut rooms);
@@ -1091,6 +1117,7 @@ impl Runner {
                 self.decorate_effort(&mut rooms);
                 self.decorate_draft(&mut rooms);
                 self.decorate_dialog(&mut rooms);
+                self.decorate_consent(&mut rooms);
                 self.decorate_questions(&mut rooms);
                 self.decorate_artifacts(&mut rooms);
                 self.mention_decorate(&mut rooms);

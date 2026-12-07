@@ -169,6 +169,7 @@ fn info(room: RoomRef, title: &str) -> RoomInfo {
         questions: Vec::new(),
         artifact_count: None,
         active_dialog: None,
+        capture_blocked: None,
     }
 }
 

@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use tmgr_ipc::chat::{limits, InteractiveDialog, OpenQuestion, RoomRef, TerminalDraft};
+use tmgr_ipc::chat::{
+    limits, CaptureBlocked, InteractiveDialog, OpenQuestion, RoomRef, TerminalDraft,
+};
 use tmgr_ipc::mgr_rpc::valid_machine_id;
 
 pub const ROOMS_V: u8 = 1;
@@ -61,6 +63,19 @@ pub struct RoomEntry {
     pub artifact_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_dialog: Option<InteractiveDialog>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_capture_blocked"
+    )]
+    pub capture_blocked: Option<CaptureBlocked>,
+}
+
+fn lenient_capture_blocked<'de, D>(d: D) -> Result<Option<CaptureBlocked>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<serde_json::Value>::deserialize(d)?.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +231,7 @@ impl RoomsIndex {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+    use tmgr_ipc::chat::{CaptureAgent, CaptureState};
 
     const FIXTURE: &str = include_str!("../tests/fixtures/rooms_v1.json");
 
@@ -235,6 +251,32 @@ mod tests {
         assert_eq!(idx.role, Role::Top);
         assert_eq!(idx.rooms.len(), 2);
         assert_eq!(serde_json::to_value(&idx).unwrap(), fixture());
+    }
+
+    #[test]
+    fn capture_blocked_round_trips_and_unknown_agent_is_dropped() {
+        let v = with(|v| {
+            v["rooms"][0]["capture_blocked"] = json!({ "agent": "agy", "state": "unset" });
+        });
+        let idx = RoomsIndex::parse(v.clone()).unwrap();
+        assert_eq!(
+            idx.rooms[0].capture_blocked,
+            Some(CaptureBlocked {
+                agent: CaptureAgent::Agy,
+                state: CaptureState::Unset,
+            })
+        );
+        assert_eq!(serde_json::to_value(&idx).unwrap(), v);
+
+        let v = with(|v| {
+            v["rooms"][0]["capture_blocked"] = json!({ "agent": "gemini", "state": "unset" });
+        });
+        let idx = RoomsIndex::parse(v).unwrap();
+        assert_eq!(idx.rooms[0].capture_blocked, None);
+        assert!(serde_json::to_value(&idx.rooms[0])
+            .unwrap()
+            .get("capture_blocked")
+            .is_none());
     }
 
     #[test]

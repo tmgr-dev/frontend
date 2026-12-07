@@ -1,5 +1,5 @@
 use tmgr_runner::attach::Format;
-use tmgr_usage::consent::consent_read_only;
+use tmgr_usage::consent::{capture_off_line, consent_read_only, ConsentAgent, LogConsent};
 use tmgr_usage::paths::Env;
 use tmgr_usage::Tool;
 
@@ -13,6 +13,18 @@ const BOTH_OFF: &str = "Titles and questions are off: run tmgr usage consent all
 const CLAUDE_OFF: &str =
     "Claude Code titles and questions are off: turn it on in TMGR desktop (AI Usage)";
 const CODEX_OFF: &str = "Codex titles and questions are off: turn it on in TMGR desktop (AI Usage)";
+
+pub fn capture_off_line_for(profile: Option<&str>, env: &Env) -> Option<String> {
+    let agent = match profile? {
+        "claude-code" => ConsentAgent::Claude,
+        "codex" => ConsentAgent::Codex,
+        "agy" => ConsentAgent::Agy,
+        "opencode" => ConsentAgent::Opencode,
+        _ => return None,
+    };
+    let c: LogConsent = consent_read_only(env).unwrap_or_default();
+    (!agent.allowed(&c)).then(|| capture_off_line(agent, c.state))
+}
 
 impl Reads {
     pub fn of(env: &Env) -> Reads {
@@ -159,6 +171,29 @@ mod tests {
         );
         assert!(r.allows(Format::Claude) && !r.allows(Format::Codex));
         assert!(r.any());
+    }
+
+    #[test]
+    fn the_attached_agents_line_follows_its_own_flag_and_the_denied_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = env_in(tmp.path());
+        assert_eq!(
+            capture_off_line_for(Some("agy"), &env),
+            Some(capture_off_line(ConsentAgent::Agy, ReadLogs::Unset))
+        );
+        assert!(capture_off_line_for(Some("claude-code"), &env).is_some());
+        assert_eq!(capture_off_line_for(Some("my-profile"), &env), None);
+        assert_eq!(capture_off_line_for(None, &env), None);
+        set(tmp.path(), change(Some(ReadLogs::Granted), None, None));
+        assert_eq!(capture_off_line_for(Some("claude-code"), &env), None);
+        assert_eq!(
+            capture_off_line_for(Some("opencode"), &env),
+            Some(capture_off_line(ConsentAgent::Opencode, ReadLogs::Granted))
+        );
+        set(tmp.path(), change(Some(ReadLogs::Denied), None, None));
+        assert!(capture_off_line_for(Some("codex"), &env)
+            .unwrap()
+            .ends_with("run `tmgr usage consent allow`"));
     }
 
     #[test]

@@ -155,6 +155,7 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
                     .collect(),
                 artifact_count: r.artifact_count,
                 active_dialog: r.active_dialog.clone().filter(|d| d.validate().is_ok()),
+                capture_blocked: r.capture_blocked,
             }
         })
         .collect();
@@ -456,7 +457,9 @@ impl Default for RoomsSync {
 mod tests {
     use super::*;
     use std::cell::RefCell;
-    use tmgr_ipc::chat::{new_message_id, Author, MessageKind, CHAT_V};
+    use tmgr_ipc::chat::{
+        new_message_id, Author, CaptureAgent, CaptureBlocked, CaptureState, MessageKind, CHAT_V,
+    };
 
     const MACHINE: &str = "mx_0123456789abcdef";
 
@@ -506,6 +509,7 @@ mod tests {
             questions: Vec::new(),
             artifact_count: None,
             active_dialog: None,
+            capture_blocked: None,
         }
     }
 
@@ -955,6 +959,44 @@ mod tests {
         assert!(idx.rooms[1].title.len() <= MAX_TITLE_BYTES);
         assert_eq!(idx.rooms[1].title.len(), 256);
         assert!(idx.validate().is_ok());
+    }
+
+    #[test]
+    fn capture_blocked_is_indexed_and_resent_when_it_appears_and_clears() {
+        let blocked = RefCell::new(None);
+        let snapshot = || {
+            let mut rooms = two_rooms();
+            rooms[1].capture_blocked = *blocked.borrow();
+            snap(rooms)
+        };
+        let idx = build_index(&snapshot());
+        assert_eq!(idx.rooms[1].capture_blocked, None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let sink = Sink::with_owners(&["desktop"]);
+        let hist = history_of(0, 0);
+        let mut sync = RoomsSync::new();
+        sync.tick(&sink, dir.path(), &snapshot, &hist);
+        assert_eq!(sink.index_to.borrow().len(), 1);
+
+        *blocked.borrow_mut() = Some(CaptureBlocked {
+            agent: CaptureAgent::Codex,
+            state: CaptureState::Unset,
+        });
+        let idx = build_index(&snapshot());
+        assert_eq!(
+            idx.rooms[1].capture_blocked,
+            Some(CaptureBlocked {
+                agent: CaptureAgent::Codex,
+                state: CaptureState::Unset,
+            })
+        );
+        sync.tick(&sink, dir.path(), &snapshot, &hist);
+        assert_eq!(sink.index_to.borrow().len(), 2);
+
+        *blocked.borrow_mut() = None;
+        sync.tick(&sink, dir.path(), &snapshot, &hist);
+        assert_eq!(sink.index_to.borrow().len(), 3);
     }
 
     #[test]

@@ -59,7 +59,7 @@ enum LoadState {
     Corrupt,
 }
 
-fn is_opencode(s: &SessionInfo) -> bool {
+pub(super) fn is_opencode(s: &SessionInfo) -> bool {
     match s.profile.as_deref() {
         Some("opencode") => true,
         Some(_) => false,

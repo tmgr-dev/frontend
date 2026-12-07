@@ -13,7 +13,9 @@ use tmgr_ipc::chat::{
     limits, ActivityState, Author, AuthorKind, ChatActivity, ChatMessage, MessageKind, RoomRef,
     SessionMeta, CHAT_V,
 };
+use tmgr_ipc::chat::{CaptureAgent, CaptureBlocked, CaptureState};
 use tmgr_session::{switch, tail, Agent};
+use tmgr_usage::consent::{capture_off_line, ConsentAgent, LogConsent, ReadLogs};
 
 use crate::attach::{AskPoll, Format, StatusScan, TitleScan};
 
@@ -102,6 +104,52 @@ fn agent_of(s: &SessionInfo) -> Option<Agent> {
         s.profile.as_deref(),
         s.argv.first().map_or("", String::as_str),
     )
+}
+
+pub(crate) fn consent_agent_of(s: &SessionInfo) -> Option<ConsentAgent> {
+    match agent_of(s) {
+        Some(Agent::Claude) => return Some(ConsentAgent::Claude),
+        Some(Agent::Codex) => return Some(ConsentAgent::Codex),
+        _ => {}
+    }
+    let argv0 = s.argv.first().map_or("", String::as_str);
+    if super::agy::agy_named(s.profile.as_deref(), argv0) {
+        Some(ConsentAgent::Agy)
+    } else if super::opencode::is_opencode(s) {
+        Some(ConsentAgent::Opencode)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn capture_block(agent: ConsentAgent, c: &LogConsent) -> Option<CaptureBlocked> {
+    if agent.allowed(c) {
+        return None;
+    }
+    let wire = match agent {
+        ConsentAgent::Claude => CaptureAgent::Claude,
+        ConsentAgent::Codex => CaptureAgent::Codex,
+        ConsentAgent::Agy => CaptureAgent::Agy,
+        ConsentAgent::Opencode => CaptureAgent::Opencode,
+    };
+    let state = match c.state {
+        ReadLogs::Unset => CaptureState::Unset,
+        ReadLogs::Denied => CaptureState::Denied,
+        ReadLogs::Granted => CaptureState::Granted,
+    };
+    Some(CaptureBlocked { agent: wire, state })
+}
+
+fn capture_off_warning(
+    chat: &Chat,
+    s: &SessionInfo,
+    agent: ConsentAgent,
+    c: &LogConsent,
+) -> Option<String> {
+    capture_block(agent, c)?;
+    lock(&chat.capture_warned)
+        .insert(s.id.clone())
+        .then(|| capture_off_line(agent, c.state))
 }
 
 fn state_path(dir: &Path, session: &str) -> PathBuf {
@@ -542,7 +590,33 @@ pub(crate) fn resolve_pinned_for_switch(
 
 pub fn capture(chat: &Chat, sessions: &[SessionInfo]) -> Vec<(String, String)> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let consent = tmgr_usage::consent::consent_read_only(&tmgr_usage::paths::Env::from_process());
+    capture_in(
+        chat,
+        sessions,
+        &tmgr_usage::paths::Env::from_process(),
+        home.as_deref(),
+    )
+}
+
+fn capture_in(
+    chat: &Chat,
+    sessions: &[SessionInfo],
+    env: &tmgr_usage::paths::Env,
+    home: Option<&Path>,
+) -> Vec<(String, String)> {
+    let consent = tmgr_usage::consent::consent_read_only(env);
+    chat.set_consent_snapshot(consent.unwrap_or_default());
+    for s in sessions
+        .iter()
+        .filter(|s| s.state.kind != StateKind::Exited)
+    {
+        let Some(agent) = consent_agent_of(s) else {
+            continue;
+        };
+        if let Some(line) = capture_off_warning(chat, s, agent, &consent.unwrap_or_default()) {
+            crate::daemon::log(&line);
+        }
+    }
     let claude_allowed = consent
         .as_ref()
         .is_some_and(|c| c.allows(tmgr_usage::Tool::Claude, false));
@@ -561,7 +635,7 @@ pub fn capture(chat: &Chat, sessions: &[SessionInfo]) -> Vec<(String, String)> {
     let mut titles = capture_consenting_with_extra(
         chat,
         sessions,
-        &|s, a| resolve_log(s, a, home.as_deref()?),
+        &|s, a| resolve_log(s, a, home?),
         &|agent| match agent {
             Agent::Claude => claude_allowed,
             Agent::Codex => codex_allowed,
@@ -1184,6 +1258,122 @@ mod tests {
             capture_consenting(&chat, &s, &resolve, &granted),
             [(SID.to_string(), "Mine".to_string())]
         );
+    }
+
+    #[test]
+    fn capture_block_follows_each_agents_own_flag_and_the_global_state() {
+        use tmgr_ipc::chat::{CaptureAgent, CaptureBlocked, CaptureState};
+        use tmgr_usage::consent::{ConsentAgent, LogConsent, ReadLogs};
+        let all = |state, on| LogConsent {
+            state,
+            claude: on,
+            codex: on,
+            agy: on,
+            opencode: on,
+            decided_at: None,
+        };
+        let blocked = |agent, state| Some(CaptureBlocked { agent, state });
+        let cases = [
+            (ConsentAgent::Claude, CaptureAgent::Claude),
+            (ConsentAgent::Codex, CaptureAgent::Codex),
+            (ConsentAgent::Agy, CaptureAgent::Agy),
+            (ConsentAgent::Opencode, CaptureAgent::Opencode),
+        ];
+        for (agent, wire) in cases {
+            assert_eq!(
+                capture_block(agent, &all(ReadLogs::Unset, true)),
+                blocked(wire, CaptureState::Unset)
+            );
+            assert_eq!(
+                capture_block(agent, &all(ReadLogs::Denied, true)),
+                blocked(wire, CaptureState::Denied)
+            );
+            assert_eq!(
+                capture_block(agent, &all(ReadLogs::Granted, false)),
+                blocked(wire, CaptureState::Granted)
+            );
+            assert_eq!(capture_block(agent, &all(ReadLogs::Granted, true)), None);
+        }
+        let other_on = LogConsent {
+            state: ReadLogs::Granted,
+            claude: true,
+            codex: false,
+            agy: true,
+            opencode: false,
+            decided_at: None,
+        };
+        assert_eq!(
+            capture_block(ConsentAgent::Codex, &other_on),
+            blocked(CaptureAgent::Codex, CaptureState::Granted)
+        );
+        assert_eq!(capture_block(ConsentAgent::Agy, &other_on), None);
+    }
+
+    #[test]
+    fn consent_agent_comes_from_the_profile_or_a_profile_less_argv0() {
+        use tmgr_usage::consent::ConsentAgent;
+        let named = |profile: &str| info("s_detect0001", profile, "working");
+        assert_eq!(
+            consent_agent_of(&named("claude-code")),
+            Some(ConsentAgent::Claude)
+        );
+        assert_eq!(consent_agent_of(&named("codex")), Some(ConsentAgent::Codex));
+        assert_eq!(consent_agent_of(&named("agy")), Some(ConsentAgent::Agy));
+        assert_eq!(
+            consent_agent_of(&named("opencode")),
+            Some(ConsentAgent::Opencode)
+        );
+        assert_eq!(consent_agent_of(&named("my-custom")), None);
+        let bare: SessionInfo = serde_json::from_value(json!({
+            "id": "s_detect0002", "name": "work", "argv": ["/usr/local/bin/opencode"],
+            "cwd": "/x", "profile": null,
+            "state": {"kind": "working", "since_ms": 0, "detail": null},
+            "created_ms": 1, "cols": 80, "rows": 24, "shim_pid": 1, "child_pid": 2,
+        }))
+        .unwrap();
+        assert_eq!(consent_agent_of(&bare), Some(ConsentAgent::Opencode));
+    }
+
+    #[test]
+    fn capture_off_warning_is_once_per_session_and_a_grant_applies_on_the_next_tick() {
+        use tmgr_usage::consent::{ConsentAgent, ReadLogs};
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("usage");
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = tmgr_usage::paths::Env {
+            home: Some(t.path().to_path_buf()),
+            vars: [("TMGR_USAGE_DIR".to_string(), dir.display().to_string())]
+                .into_iter()
+                .collect(),
+        };
+        let chat = Chat::open(&t.path().join("run"));
+        let codex = [info(SID, "codex", "working")];
+        let before = |s: &SessionInfo| {
+            let c = chat.consent_snapshot().unwrap_or_default();
+            capture_off_warning(&chat, s, consent_agent_of(s).unwrap(), &c)
+        };
+        assert_eq!(capture_in(&chat, &codex, &env, None), Vec::new());
+        assert_eq!(chat.consent_snapshot().unwrap().state, ReadLogs::Unset);
+        assert_eq!(
+            before(&codex[0]),
+            None,
+            "capture_in already warned for this session"
+        );
+        assert!(capture_off_warning(
+            &chat,
+            &info("s_other00001", "agy", "working"),
+            ConsentAgent::Agy,
+            &chat.consent_snapshot().unwrap(),
+        )
+        .is_some());
+
+        let store = tmgr_usage::store::Store::open(&tmgr_usage::paths::db_path(&dir)).unwrap();
+        store
+            .grant_agent(ConsentAgent::Codex, chrono::Utc::now())
+            .unwrap();
+        capture_in(&chat, &codex, &env, None);
+        let c = chat.consent_snapshot().unwrap();
+        assert_eq!(capture_block(ConsentAgent::Codex, &c), None);
     }
 
     #[test]

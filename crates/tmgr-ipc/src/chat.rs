@@ -891,6 +891,31 @@ pub struct RoomInfo {
     pub artifact_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_dialog: Option<InteractiveDialog>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_blocked: Option<CaptureBlocked>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureAgent {
+    Claude,
+    Codex,
+    Agy,
+    Opencode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureState {
+    Unset,
+    Denied,
+    Granted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureBlocked {
+    pub agent: CaptureAgent,
+    pub state: CaptureState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1897,6 +1922,33 @@ mod tests {
         assert!(serde_json::to_value(&info)
             .unwrap()
             .get("active_dialog")
+            .is_none());
+    }
+
+    #[test]
+    fn room_info_capture_blocked_round_trips_snake_case() {
+        let raw = json!({
+            "room": { "kind": "session", "machine": "m_0123456789abcdef", "session": "s_abcdefghij" },
+            "title": "dev",
+            "capture_blocked": { "agent": "opencode", "state": "denied" }
+        });
+        let info: RoomInfo = serde_json::from_value(raw).unwrap();
+        let blocked = info.capture_blocked.unwrap();
+        assert_eq!(blocked.agent, CaptureAgent::Opencode);
+        assert_eq!(blocked.state, CaptureState::Denied);
+        let back = serde_json::to_value(&info).unwrap();
+        assert_eq!(
+            back["capture_blocked"],
+            json!({ "agent": "opencode", "state": "denied" })
+        );
+        let plain: RoomInfo = serde_json::from_value(json!({
+            "room": { "kind": "session", "machine": "m_0123456789abcdef", "session": "s_abcdefghij" },
+            "title": "dev"
+        }))
+        .unwrap();
+        assert!(serde_json::to_value(&plain)
+            .unwrap()
+            .get("capture_blocked")
             .is_none());
     }
 

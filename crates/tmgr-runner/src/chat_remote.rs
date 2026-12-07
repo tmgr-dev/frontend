@@ -44,6 +44,7 @@ pub fn rooms(link: &dyn Link) -> Vec<RoomInfo> {
             questions: Vec::new(),
             artifact_count: None,
             active_dialog: None,
+            capture_blocked: None,
         })
         .collect()
 }

@@ -76,6 +76,74 @@ impl ConsentChange {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsentAgent {
+    Claude,
+    Codex,
+    Agy,
+    Opencode,
+}
+
+impl ConsentAgent {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            "agy" => Some(Self::Agy),
+            "opencode" => Some(Self::Opencode),
+            _ => None,
+        }
+    }
+
+    pub fn allowed(self, c: &LogConsent) -> bool {
+        match self {
+            Self::Claude => c.allows(Tool::Claude, false),
+            Self::Codex => c.allows(Tool::Codex, false),
+            Self::Agy => c.allows_agy(),
+            Self::Opencode => c.allows_opencode(),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+            Self::Agy => "Antigravity",
+            Self::Opencode => "OpenCode",
+        }
+    }
+
+    fn set(self, c: &mut LogConsent, on: bool) {
+        match self {
+            Self::Claude => c.claude = on,
+            Self::Codex => c.codex = on,
+            Self::Agy => c.agy = on,
+            Self::Opencode => c.opencode = on,
+        }
+    }
+}
+
+pub fn capture_off_line(agent: ConsentAgent, state: ReadLogs) -> String {
+    let command = match (agent, state) {
+        (ConsentAgent::Claude | ConsentAgent::Codex, ReadLogs::Granted) => {
+            "turn it on in TMGR desktop (AI Usage)"
+        }
+        (ConsentAgent::Claude | ConsentAgent::Codex, _) => "run `tmgr usage consent allow`",
+        (ConsentAgent::Agy, ReadLogs::Granted) => "run `tmgr usage consent agy-allow`",
+        (ConsentAgent::Opencode, ReadLogs::Granted) => "run `tmgr usage consent opencode-allow`",
+        (ConsentAgent::Agy, _) => {
+            "run `tmgr usage consent allow` and `tmgr usage consent agy-allow`"
+        }
+        (ConsentAgent::Opencode, _) => {
+            "run `tmgr usage consent allow` and `tmgr usage consent opencode-allow`"
+        }
+    };
+    format!(
+        "{} replies are not mirrored to Manager chat: reading its logs is off; {command}",
+        agent.label()
+    )
+}
+
 pub fn remove_index_files(path: &Path) -> std::io::Result<()> {
     let mut first = None;
     for suffix in ["", "-wal", "-shm"] {
@@ -237,6 +305,22 @@ impl Store {
             {
                 (c.claude, c.codex) = (true, true);
             }
+        }
+        c.decided_at = Some(now);
+        self.set_log_consent(&c)?;
+        tx.commit()?;
+        self.log_consent()
+    }
+
+    pub fn grant_agent(&self, agent: ConsentAgent, now: DateTime<Utc>) -> Result<LogConsent> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let mut c = self.log_consent()?;
+        if c.state == ReadLogs::Granted {
+            agent.set(&mut c, true);
+        } else {
+            c.state = ReadLogs::Granted;
+            (c.claude, c.codex, c.agy, c.opencode) = (false, false, false, false);
+            agent.set(&mut c, true);
         }
         c.decided_at = Some(now);
         self.set_log_consent(&c)?;
@@ -558,6 +642,99 @@ mod tests {
         assert!(s
             .change_log_consent(&change(Some(ReadLogs::Unset), None, None), t())
             .is_err());
+    }
+
+    #[test]
+    fn grant_agent_from_unset_turns_on_only_that_agent() {
+        let (_tmp, s) = store();
+        let c = s.grant_agent(ConsentAgent::Agy, t()).unwrap();
+        assert_eq!(
+            (c.state, c.claude, c.codex, c.agy, c.opencode),
+            (ReadLogs::Granted, false, false, true, false)
+        );
+        assert!(c.allows_agy() && !c.allows_opencode());
+        assert!(!c.allows(Tool::Claude, true) && !c.allows(Tool::Codex, true));
+        assert_eq!(c.decided_at, Some(t()));
+    }
+
+    #[test]
+    fn grant_agent_from_denied_turns_on_only_that_agent() {
+        let (_tmp, s) = store();
+        s.change_log_consent(&change(Some(ReadLogs::Denied), None, None), t())
+            .unwrap();
+        let c = s.grant_agent(ConsentAgent::Claude, t()).unwrap();
+        assert_eq!(
+            (c.state, c.claude, c.codex, c.agy, c.opencode),
+            (ReadLogs::Granted, true, false, false, false)
+        );
+        assert!(c.allows(Tool::Claude, false) && !c.allows(Tool::Codex, false));
+    }
+
+    #[test]
+    fn grant_agent_while_granted_leaves_other_flags_untouched() {
+        let (_tmp, s) = store();
+        s.change_log_consent(&change(Some(ReadLogs::Granted), None, None), t())
+            .unwrap();
+        s.change_log_consent(&change(None, None, Some(false)), t())
+            .unwrap();
+        let c = s.grant_agent(ConsentAgent::Opencode, t()).unwrap();
+        assert_eq!(
+            (c.state, c.claude, c.codex, c.agy, c.opencode),
+            (ReadLogs::Granted, true, false, false, true)
+        );
+        assert!(c.allows_opencode() && !c.allows_agy());
+    }
+
+    #[test]
+    fn grant_agent_while_granted_turns_on_codex_without_touching_claude() {
+        let (_tmp, s) = store();
+        s.change_log_consent(
+            &change(Some(ReadLogs::Granted), Some(false), Some(false)),
+            t(),
+        )
+        .unwrap();
+        s.change_log_consent(&change(None, None, Some(false)), t())
+            .unwrap();
+        let c = s.grant_agent(ConsentAgent::Codex, t()).unwrap();
+        assert_eq!(
+            (c.state, c.claude, c.codex),
+            (ReadLogs::Granted, false, true)
+        );
+        assert!(c.allows(Tool::Codex, false) && !c.allows(Tool::Claude, false));
+    }
+
+    #[test]
+    fn capture_off_line_names_the_command_for_each_agent_and_state() {
+        let line = |agent, state| capture_off_line(agent, state);
+        assert_eq!(
+            line(ConsentAgent::Claude, ReadLogs::Granted),
+            "Claude Code replies are not mirrored to Manager chat: reading its logs is off; turn it on in TMGR desktop (AI Usage)"
+        );
+        assert_eq!(
+            line(ConsentAgent::Codex, ReadLogs::Denied),
+            "Codex replies are not mirrored to Manager chat: reading its logs is off; run `tmgr usage consent allow`"
+        );
+        assert_eq!(
+            line(ConsentAgent::Agy, ReadLogs::Granted),
+            "Antigravity replies are not mirrored to Manager chat: reading its logs is off; run `tmgr usage consent agy-allow`"
+        );
+        assert_eq!(
+            line(ConsentAgent::Opencode, ReadLogs::Unset),
+            "OpenCode replies are not mirrored to Manager chat: reading its logs is off; run `tmgr usage consent allow` and `tmgr usage consent opencode-allow`"
+        );
+    }
+
+    #[test]
+    fn consent_agent_parses_known_names_only() {
+        assert_eq!(ConsentAgent::parse("claude"), Some(ConsentAgent::Claude));
+        assert_eq!(ConsentAgent::parse("codex"), Some(ConsentAgent::Codex));
+        assert_eq!(ConsentAgent::parse("agy"), Some(ConsentAgent::Agy));
+        assert_eq!(
+            ConsentAgent::parse("opencode"),
+            Some(ConsentAgent::Opencode)
+        );
+        assert_eq!(ConsentAgent::parse("Claude"), None);
+        assert_eq!(ConsentAgent::parse("gemini"), None);
     }
 
     #[test]

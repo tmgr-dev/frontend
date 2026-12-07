@@ -38,6 +38,7 @@ fn info(room: RoomRef, title: &str, agent: Option<&str>, pct: Option<u8>) -> Roo
         questions: Vec::new(),
         artifact_count: None,
         active_dialog: None,
+        capture_blocked: None,
     }
 }
 

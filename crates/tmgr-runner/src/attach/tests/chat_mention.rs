@@ -52,6 +52,7 @@ fn info(r: RoomRef, title: &str, agent: &str, m: Option<MentionTarget>) -> RoomI
         questions: Vec::new(),
         artifact_count: None,
         active_dialog: None,
+        capture_blocked: None,
     }
 }
 
