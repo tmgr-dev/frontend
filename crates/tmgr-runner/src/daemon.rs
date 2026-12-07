@@ -2897,15 +2897,28 @@ fn intent_from_meta(meta: &Meta, profile: &str) -> Result<restore::Intent, ApiEr
     })
 }
 
-fn same_folder(cwd: &str, recorded: Option<(u64, u64)>) -> Result<bundle::Dir, ApiErr> {
-    let cwd = fs::canonicalize(cwd).map_err(|_| {
+fn folder_matches(
+    recorded_cwd: &str,
+    canonical: &Path,
+    recorded: Option<(u64, u64)>,
+    actual: (u64, u64),
+) -> bool {
+    match recorded {
+        Some(r) if r == actual => true,
+        Some((_, ino)) => ino == actual.1 && canonical == Path::new(recorded_cwd),
+        None => false,
+    }
+}
+
+fn same_folder(cwd_text: &str, recorded: Option<(u64, u64)>) -> Result<bundle::Dir, ApiErr> {
+    let cwd = fs::canonicalize(cwd_text).map_err(|_| {
         api(
             ErrorCode::InvalidParams,
             "cwd must be an existing directory",
         )
     })?;
-    let dir = bundle::open_path(cwd).map_err(|(code, m)| api(code, m))?;
-    if recorded != Some(dir.id()) {
+    let dir = bundle::open_path(cwd.clone()).map_err(|(code, m)| api(code, m))?;
+    if !folder_matches(cwd_text, &cwd, recorded, dir.id()) {
         return Err(api(
             ErrorCode::Forbidden,
             "the folder of this session changed since it started",
@@ -6945,6 +6958,7 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
     rt.autopilot.resume(&cfg.self_exe);
 
     let prev_beat = autorestore::read_beat(&cfg.dir);
+    autorestore::freeze_beat_on_term();
     let beat_ready = Arc::new(AtomicBool::new(false));
     let beat_gate = beat_ready.clone();
     let ticker = rt.clone();
@@ -7737,6 +7751,17 @@ mod tests {
         fs::create_dir_all(from.join(".claude/projects/p")).unwrap();
         fs::create_dir_all(&to).unwrap();
         (t, from, to)
+    }
+
+    #[test]
+    fn a_changed_device_number_is_tolerated_only_for_the_same_inode_and_path() {
+        let canon = Path::new("/work/proj");
+        assert!(folder_matches("/work/proj", canon, Some((1, 7)), (2, 7)));
+        assert!(folder_matches("/work/proj", canon, Some((1, 7)), (1, 7)));
+        assert!(!folder_matches("/work/proj", canon, Some((1, 7)), (2, 8)));
+        assert!(!folder_matches("/work/proj", canon, Some((1, 8)), (1, 7)));
+        assert!(!folder_matches("/work/link", canon, Some((1, 7)), (2, 7)));
+        assert!(!folder_matches("/work/proj", canon, None, (1, 7)));
     }
 
     #[test]

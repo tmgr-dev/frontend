@@ -492,6 +492,19 @@ pub(super) fn codex_conversation_id(
     }
 }
 
+fn claude_conversation_id(home: &Path, s: &SessionInfo) -> Option<String> {
+    if agent_of(s) != Some(Agent::Claude) || !s.no_sandbox || s.state.kind == StateKind::Exited {
+        return None;
+    }
+    crate::attach::locate_unsandboxed_claude(
+        home,
+        &s.cwd,
+        s.child_pid,
+        s.created_ms.saturating_sub(PID_FILE_SLACK_MS),
+    )
+    .map(|(_, id)| id)
+}
+
 #[cfg(not(target_os = "macos"))]
 fn sole_new_rollout_id(home: &Path, s: &SessionInfo, sessions: &[SessionInfo]) -> Option<String> {
     if same_cwd_codex(s, sessions).any(|p| p.agent_session_id.is_none()) {
@@ -670,14 +683,22 @@ pub fn conversation_ids(chat: &Chat, sessions: &[SessionInfo]) -> Vec<(String, S
         .as_ref()
         .is_some_and(|c| c.allows(tmgr_usage::Tool::Codex, false));
     let opencode_allowed = consent.as_ref().is_some_and(|c| c.allows_opencode());
-    conversation_ids_in(chat, sessions, &home, (codex_allowed, opencode_allowed))
+    let claude_allowed = consent
+        .as_ref()
+        .is_some_and(|c| c.allows(tmgr_usage::Tool::Claude, false));
+    conversation_ids_in(
+        chat,
+        sessions,
+        &home,
+        (codex_allowed, opencode_allowed, claude_allowed),
+    )
 }
 
 fn conversation_ids_in(
     chat: &Chat,
     sessions: &[SessionInfo],
     home: &Path,
-    (codex_allowed, opencode_allowed): (bool, bool),
+    (codex_allowed, opencode_allowed, claude_allowed): (bool, bool, bool),
 ) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = Vec::new();
     for s in sessions.iter().filter(|s| {
@@ -686,8 +707,10 @@ fn conversation_ids_in(
         let argv0 = s.argv.first().map_or("", String::as_str);
         let id = if super::agy::agy_named(s.profile.as_deref(), argv0) {
             super::agy::presence_conversation_id(home, s.child_pid)
-        } else if codex_allowed {
+        } else if codex_allowed && agent_of(s) == Some(Agent::Codex) {
             codex_conversation_id(home, s, sessions)
+        } else if claude_allowed {
+            claude_conversation_id(home, s)
         } else {
             None
         };
@@ -2443,7 +2466,7 @@ mod tests {
         let chat = Chat::open(&t.path().join("run"));
         let all = [agy.clone(), codex.clone()];
         assert_eq!(
-            conversation_ids_in(&chat, &all, &home, (false, false)),
+            conversation_ids_in(&chat, &all, &home, (false, false, false)),
             [("s_agyagyagy".to_string(), "Ab12Cd34ef".to_string())]
         );
         let mut expected = vec![("s_agyagyagy".to_string(), "Ab12Cd34ef".to_string())];
@@ -2454,14 +2477,51 @@ mod tests {
             ));
         }
         assert_eq!(
-            conversation_ids_in(&chat, &all, &home, (true, false)),
+            conversation_ids_in(&chat, &all, &home, (true, false, false)),
             expected
         );
         let mut known = agy.clone();
         known.agent_session_id = Some("Zz99Yy88xx".into());
         let mut sandboxed = codex.clone();
         sandboxed.no_sandbox = false;
-        assert!(conversation_ids_in(&chat, &[known, sandboxed], &home, (true, true)).is_empty());
+        assert!(
+            conversation_ids_in(&chat, &[known, sandboxed], &home, (true, true, true)).is_empty()
+        );
+    }
+
+    #[test]
+    fn a_claude_conversation_id_comes_from_the_pid_file_and_needs_consent() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let id = "2f0e1c3a-5b7d-4e8f-9a1b-3c4d5e6f7a8b";
+        let proj = home.join(".claude/projects").join("-work-app");
+        fs::create_dir_all(&proj).unwrap();
+        fs::create_dir_all(home.join(".claude/sessions")).unwrap();
+        fs::write(
+            home.join(".claude/sessions/2.json"),
+            json!({"pid": 2, "sessionId": id}).to_string(),
+        )
+        .unwrap();
+        let mut s = info(SID, "claude-code", "working");
+        s.no_sandbox = true;
+        s.cwd = "/work/app".into();
+        let chat = Chat::open(&t.path().join("run"));
+        let ids = |s: &SessionInfo, allowed| {
+            conversation_ids_in(&chat, std::slice::from_ref(s), &home, (true, true, allowed))
+        };
+        assert!(ids(&s, true).is_empty());
+        append(&proj.join(format!("{id}.jsonl")), &line("hello"));
+        assert!(ids(&s, false).is_empty());
+        assert_eq!(ids(&s, true), [(SID.to_string(), id.to_string())]);
+        let mut sandboxed = s.clone();
+        sandboxed.no_sandbox = false;
+        assert!(ids(&sandboxed, true).is_empty());
+        let mut known = s.clone();
+        known.agent_session_id = Some(id.into());
+        assert!(ids(&known, true).is_empty());
+        let mut exited = s.clone();
+        exited.state.kind = StateKind::Exited;
+        assert!(ids(&exited, true).is_empty());
     }
 
     #[test]

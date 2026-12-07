@@ -512,7 +512,53 @@ pub fn adopt_home(homes: &Path, old: &str, new: &str) -> io::Result<bool> {
         ));
     }
     fs::rename(&from, &to)?;
+    rebase_codex_rollouts(homes, new, old);
     Ok(true)
+}
+
+fn rebase_codex_rollouts(homes: &Path, home: &str, from: &str) {
+    let codex = homes.join(home).join(".codex");
+    if !fs::symlink_metadata(&codex).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(&codex) else { return };
+    let mut prefixes = vec![homes.join(from)];
+    if let Ok(canon) = fs::canonicalize(homes) {
+        prefixes.push(canon.join(from));
+    }
+    let to = homes.join(home);
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_state = name.starts_with("state_") && name.ends_with(".sqlite");
+        if !is_state || !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        if let Err(e) = rebase_threads(&entry.path(), &prefixes, &to) {
+            crate::daemon::log(&format!(
+                "run home {home}: conversation paths in {name} not updated: {e}"
+            ));
+        }
+    }
+}
+
+fn rebase_threads(db: &Path, prefixes: &[PathBuf], to: &Path) -> rusqlite::Result<()> {
+    let conn =
+        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA,
+        false,
+    )?;
+    conn.busy_timeout(Duration::from_secs(3))?;
+    let to = format!("{}/", to.display());
+    for prefix in prefixes {
+        let old = format!("{}/", prefix.display());
+        conn.execute(
+            "UPDATE threads SET rollout_path = ?1 || substr(rollout_path, length(?2) + 1) \
+             WHERE substr(rollout_path, 1, length(?2)) = ?2",
+            rusqlite::params![to, old],
+        )?;
+    }
+    Ok(())
 }
 
 fn open_dir_at(dirfd: i32, name: &std::ffi::CStr) -> io::Result<fs::File> {
@@ -597,7 +643,11 @@ pub fn return_home(homes: &Path, new: &str, old: &str) -> bool {
         return false;
     }
     let to = homes.join(old);
-    fs::symlink_metadata(&to).is_err() && fs::rename(homes.join(new), to).is_ok()
+    let moved = fs::symlink_metadata(&to).is_err() && fs::rename(homes.join(new), to).is_ok();
+    if moved {
+        rebase_codex_rollouts(homes, old, new);
+    }
+    moved
 }
 
 pub fn staging_complete(sdir: &Path) -> bool {
@@ -939,6 +989,71 @@ mod tests {
         fs::create_dir(homes.join(B)).unwrap();
         assert!(adopt_home(&homes, A, B).is_err());
         assert!(adopt_home(&homes, "../x", B).is_err());
+    }
+
+    fn codex_state(home: &Path, paths: &[&str]) {
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        let c = rusqlite::Connection::open(home.join(".codex/state_5.sqlite")).unwrap();
+        c.execute(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        for (i, p) in paths.iter().enumerate() {
+            c.execute(
+                "INSERT INTO threads VALUES (?1, ?2)",
+                rusqlite::params![i.to_string(), p],
+            )
+            .unwrap();
+        }
+    }
+
+    fn rollout_paths(home: &Path) -> Vec<String> {
+        let c = rusqlite::Connection::open(home.join(".codex/state_5.sqlite")).unwrap();
+        let mut st = c
+            .prepare("SELECT rollout_path FROM threads ORDER BY id")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    #[test]
+    fn codex_rollout_paths_follow_the_home_to_the_new_session_and_back() {
+        let (_t, homes, _st) = dirs();
+        let inside = format!("{}/{A}/.codex/sessions/r.jsonl", homes.display());
+        let other = format!("{}/{A}x/.codex/sessions/r.jsonl", homes.display());
+        let elsewhere = "/home/u/.codex/sessions/r.jsonl";
+        fs::create_dir(homes.join(A)).unwrap();
+        codex_state(&homes.join(A), &[&inside, &other, elsewhere]);
+        assert!(adopt_home(&homes, A, B).unwrap());
+        assert_eq!(
+            rollout_paths(&homes.join(B)),
+            [
+                format!("{}/{B}/.codex/sessions/r.jsonl", homes.display()),
+                other.clone(),
+                elsewhere.to_string()
+            ]
+        );
+        assert!(return_home(&homes, B, A));
+        assert_eq!(
+            rollout_paths(&homes.join(A)),
+            [inside, other, elsewhere.to_string()]
+        );
+    }
+
+    #[test]
+    fn a_home_without_a_usable_codex_state_still_moves() {
+        let (_t, homes, _st) = dirs();
+        fs::create_dir_all(homes.join(A).join(".codex")).unwrap();
+        fs::write(
+            homes.join(A).join(".codex/state_5.sqlite"),
+            b"not a database",
+        )
+        .unwrap();
+        assert!(adopt_home(&homes, A, B).unwrap());
+        assert!(homes.join(B).join(".codex/state_5.sqlite").exists());
     }
 
     #[test]

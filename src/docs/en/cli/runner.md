@@ -58,10 +58,10 @@ The session's screen and its chat room show the line `Restored after runner rest
 
 These sessions are not restored:
 
-- sessions you stopped (a stop or kill from you is remembered), sessions that finished or exited on their own, and sessions whose process died while the runner kept running. Only a session that was alive when the previous runner last wrote its heartbeat is restored. The runner records the list of live sessions in `runner-up.json` whenever it changes. After you upgrade to a version with this rule, the first start restores nothing, because there is no heartbeat yet;
+- sessions you stopped (a stop or kill from you is remembered), sessions that finished or exited on their own, and sessions whose process died while the runner kept running. A session whose agent was killed by a signal (for example `SIGTERM` during `shutdown -r`, exit status 128+N) without a stop from you counts as alive for 2 minutes and is restored; an agent that exits with code 0 while the machine shuts down is treated as a deliberate exit and is not restored. Only a session that was alive when the previous runner last wrote its heartbeat is restored. The runner records the list of live sessions in `runner-up.json` whenever it changes. After you upgrade to a version with this rule, the first start restores nothing, because there is no heartbeat yet;
 - sessions older than 7 days, including bypass and `--no-sandbox` sessions;
 - sessions started by the queue, a team, an agent work approval, a spawn card, another agent or a link, and shells and managers;
-- sessions whose agent conversation cannot be found. For Claude Code and Codex the recorded conversation id is used. For OpenCode and Antigravity (`agy`) it is used when it was recorded; otherwise only a sandboxed session continues the last conversation of its own home. `tmgr` never guesses an id, and the session stays exited with the reason in `runner.log`. You can still run `tmgr resume <session>` yourself;
+- sessions whose agent conversation cannot be found. For Claude Code and Codex the recorded conversation id is used. For OpenCode and Antigravity (`agy`) it is used when it was recorded; otherwise only a sandboxed session continues the last conversation of its own home. A `--no-sandbox` Claude Code session records its id while it runs when reading Claude Code logs is allowed (`tmgr usage consent allow`); without that consent the id is not recorded and the session cannot be restored. `tmgr` never guesses an id, and the session stays exited with the reason in `runner.log`. You can still run `tmgr resume <session>` yourself;
 - a session that was already restored 3 times in the last 10 minutes. The attempt is counted before the restore starts, so a crash during a restore counts too. The chat shows `Not restored` and the reason;
 - a session that cannot be restored right now (for example, its processes may still be running). It is not retried on a later start.
 
@@ -70,6 +70,8 @@ To turn this off, set `runner.auto_restore` to `false`:
 ```sh
 tmgr config set runner.auto_restore false
 ```
+
+A folder is recognised again after a reboot even though macOS gives it a new device number, as long as it is the same folder at the same path. A sandboxed Codex session keeps its conversation index in its run home. When the home moves to the restored session, the runner rewrites the paths in `.codex/state_5.sqlite`; if that cannot be done, Codex answers `no rollout found for thread id` and the session starts with an empty conversation.
 
 The runner reads the setting when it starts. Sessions that were left down while it was off are not restored later when you turn it back on. If `config.toml` cannot be read or parsed, or the value is not `true` or `false`, the setting counts as off; a missing setting means on.
 

@@ -10,6 +10,36 @@ const SUCCESSORS_FILE: &str = "restored.json";
 const SUCCESSOR_KEEP_MS: u64 = 6 * 3600 * 1000;
 const MAX_SUCCESSORS: usize = 256;
 const MAX_HOPS: usize = 4;
+const SIGNAL_EXIT_KEEP_MS: u64 = 2 * 60 * 1000;
+
+static FROZEN: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn freeze_beat_on_term() {
+    extern "C" fn on_term(sig: libc::c_int) {
+        FROZEN.store(true, Ordering::SeqCst);
+        unsafe {
+            libc::signal(sig, libc::SIG_DFL);
+            libc::raise(sig);
+        }
+    }
+    for sig in [libc::SIGTERM, libc::SIGHUP] {
+        unsafe {
+            let prev = libc::signal(
+                sig,
+                on_term as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            );
+            if prev == libc::SIG_IGN {
+                libc::signal(sig, libc::SIG_IGN);
+            }
+        }
+    }
+}
+
+pub(super) fn died_by_signal(s: &State) -> bool {
+    s.kind == StateKind::Exited
+        && s.detail.as_deref() != Some("interrupted")
+        && matches!(s.exit_code, Some(129..=159))
+}
 
 const NO_PROFILE: &str = "it has no agent profile, so there is no conversation to resume";
 
@@ -186,11 +216,24 @@ impl Runner {
         self.auto_restore_pass(on, prev.as_ref());
     }
 
+    fn signal_exit_kept(&self, s: &Session, now: u64) -> bool {
+        let st = s.state();
+        died_by_signal(&st)
+            && now.saturating_sub(st.since_ms) < SIGNAL_EXIT_KEEP_MS
+            && !s.revoking.load(Ordering::SeqCst)
+            && !s.is_shell()
+            && !self.sdir(&s.id).join(STOPPED_FILE).exists()
+    }
+
     pub(super) fn beat(&self, last: &mut Option<Vec<String>>) {
+        if FROZEN.load(Ordering::SeqCst) {
+            return;
+        }
+        let now = now_ms();
         let mut alive: Vec<String> = self
             .all()
             .iter()
-            .filter(|s| !s.is_exited())
+            .filter(|s| !s.is_exited() || self.signal_exit_kept(s, now))
             .map(|s| s.id.clone())
             .collect();
         alive.sort();
@@ -214,7 +257,13 @@ impl Runner {
         let mut found: Vec<Arc<Session>> = self
             .all()
             .into_iter()
-            .filter(|s| is_interrupted(&s.state()) && !s.revoking.load(Ordering::SeqCst))
+            .filter(|s| {
+                let st = s.state();
+                !s.revoking.load(Ordering::SeqCst)
+                    && (is_interrupted(&st)
+                        || (died_by_signal(&st)
+                            && prev.is_some_and(|b| b.alive.iter().any(|i| *i == s.id))))
+            })
             .collect();
         found.sort_by_key(|s| lock(&s.inner).meta.created_ms);
         found
@@ -507,7 +556,7 @@ mod tests {
     fn a_stopped_exited_or_shell_session_is_not_a_candidate() {
         let t = tmp();
         plant(t.path(), "s_aaaaaaaaaa", json!({"last_state": exited(0)}));
-        plant(t.path(), "s_bbbbbbbbbb", json!({"last_state": exited(143)}));
+        plant(t.path(), "s_bbbbbbbbbb", json!({"last_state": exited(1)}));
         plant(t.path(), "s_cccccccccc", json!({"kind": "shell"}));
         let rt = restart(t.path());
         let res = pass(&rt, true);
@@ -745,6 +794,45 @@ mod tests {
         let res = pass(&rt, true);
         assert!(outcome(&res, "s_aaaaaaaaaa").unwrap().contains("stopped"));
         assert!(!outcome(&res, "s_bbbbbbbbbb").unwrap().contains("stopped"));
+    }
+
+    #[test]
+    fn a_session_killed_by_a_signal_stays_in_the_heartbeat_unless_stopped() {
+        let t = tmp();
+        let sig = |code| json!({"last_state": {"kind": "exited", "since_ms": now_ms(), "exit_code": code}});
+        plant(t.path(), "s_aaaaaaaaaa", sig(143));
+        plant(t.path(), "s_bbbbbbbbbb", sig(137));
+        plant(t.path(), "s_cccccccccc", sig(1));
+        plant(t.path(), "s_dddddddddd", sig(0));
+        plant(
+            t.path(),
+            "s_eeeeeeeeee",
+            json!({"last_state": {"kind": "exited", "since_ms": 1, "exit_code": 143}}),
+        );
+        let rt = restart(t.path());
+        mark_stopped(&rt.sdir("s_bbbbbbbbbb"));
+        rt.beat(&mut None);
+        assert_eq!(
+            read_beat(&rt.cfg.dir),
+            Some(Beat {
+                alive: vec!["s_aaaaaaaaaa".into()]
+            })
+        );
+    }
+
+    #[test]
+    fn a_session_killed_by_a_signal_is_a_restore_candidate_only_if_it_was_in_the_heartbeat() {
+        let t = tmp();
+        let sig = json!({"last_state": exited(143)});
+        plant(t.path(), "s_aaaaaaaaaa", sig.clone());
+        plant(t.path(), "s_bbbbbbbbbb", sig);
+        let rt = restart(t.path());
+        let beat = Beat {
+            alive: vec!["s_aaaaaaaaaa".into()],
+        };
+        let res = rt.auto_restore_pass(true, Some(&beat));
+        assert!(outcome(&res, "s_aaaaaaaaaa").is_some());
+        assert_eq!(outcome(&res, "s_bbbbbbbbbb"), None);
     }
 
     #[test]
