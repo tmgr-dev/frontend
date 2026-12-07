@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.297 — 2026-12-07
+
+- Decisions: a card says "Agent online" when the agent's session is alive and can receive your reply, even if the agent is not waiting on the card right now. "Agent offline" now means the session is really gone. The phone shows the same label.
+- Decisions: cards show their priority (Urgent, High, Low) and the queue is sorted by it. Cards an agent withdrew stay visible for 24 hours in a "Withdrawn" section with the agent's reason; a reply you were typing on such a card is kept read-only with a Copy button. Needs CLI 1.0.236 for agents to set priority and withdraw cards.
+
 ## 0.9.296 — 2026-12-07
 
 - Manager Chat: a "not delivered" receipt that arrives before the app knows which runner owns the room is kept until that runner shows up, and the app log now records a warning with the reason. Needs runner 1.0.234 for faster delivery on slow networks.

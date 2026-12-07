@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.236
+
+- Decisions (`TM-1260`): an agent can withdraw a card it created when it filed it by mistake: `tmgr decisions withdraw <card> --reason "..."` or the MCP tool `withdraw_card`. The reason is required (up to 500 characters) and the owner sees it on the card as "Withdrawn by agent: <reason>". Only the agent that created the card can withdraw it, an answered card cannot be withdrawn, and a card with an owner message the agent has not read yet is refused until the agent reads it.
+- Decisions (`TM-1260`): cards have a priority (`urgent`, `high`, `medium`, `low`). Set it with `tmgr ask --priority` or the `priority` field of `ask_owner`, change it later with `tmgr decisions priority <card> <level>` or the MCP tool `set_card_priority`. Desktop and phone sort the queue by it.
+
 ## 1.0.235
 
 - Runner (`TM-1261`): OpenCode replies reach Manager chat again. The runner read tables that OpenCode 1.19 does not have; it now reads the real ones, keeps a reply whole when a message is queued while OpenCode is still answering, and does not replay an old session. Turn on the opt-in once with `tmgr usage consent opencode-allow`; a one-time note in the session room now tells you when OpenCode or agy mirroring is off. Restart the runner to apply.
