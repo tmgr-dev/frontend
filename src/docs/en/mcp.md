@@ -225,6 +225,6 @@ Its tools:
 - `alarm`: for urgent cases only. A push alarm, then a phone call if you do not acknowledge it.
 - `alarm_status`: checks an alarm that `alarm` raised.
 - `tmgr_cli`: short help on the `tmgr` commands.
-- `ask_owner`, `find_answers`, `get_answer`, `reply_owner`: questions to you in the Decisions inbox of the desktop app, on macOS and Linux. See [The Decisions inbox](/docs/cli/the-decisions-inbox).
+- `ask_owner`, `find_answers`, `get_answer`, `reply_owner`: questions to you in the Decisions inbox of the desktop app, on macOS and Linux. `withdraw_card` lets an agent close a card it created, with a required reason that you see on the card; `set_card_priority` changes its priority (urgent, high, medium, low), and your list is sorted by it. See [The Decisions inbox](/docs/cli/the-decisions-inbox).
 
 It does not work with your tasks. For that, connect the task MCP server too. More in the [command line guide](/docs/cli#agents).

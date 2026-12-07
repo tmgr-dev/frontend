@@ -186,7 +186,7 @@ pub enum Command {
     Notify(NotifyArgs),
     /// Raise a phone alarm (push, then a voice call), or check one
     Alarm(AlarmArgs),
-    /// Run the MCP server over stdio (notify_user, alarm, alarm_status, find_answers, ask_owner, get_answer, reply_owner, tmgr_cli)
+    /// Run the MCP server over stdio (notify_user, alarm, alarm_status, find_answers, ask_owner, get_answer, reply_owner, withdraw_card, set_card_priority, tmgr_cli)
     Mcp,
     /// Leader and follower links over SSH (experimental)
     #[command(hide = true)]
