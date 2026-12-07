@@ -442,8 +442,10 @@
 			:line-state="store.newSession.lineState"
 			:pair-busy="store.newSession.pairBusy"
 			:pair-error="store.newSession.pairError"
+			:paired="store.newSession.paired"
 			@submit="store.submitNewSession()"
 			@need-line="store.loadLocalLine()"
+			@recheck="store.recheckPairing()"
 			@pair="(line, label) => store.pairMachine(line, label)"
 			@cancel="store.closeNewSession()"
 		/>

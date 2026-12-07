@@ -2146,6 +2146,9 @@ html.mac-overlay:not(.embedded) .manager.app-shell {
 	background: rgba(128, 128, 128, 0.12);
 	user-select: all;
 }
+.manager .pair-recheck {
+	margin: 4px 0;
+}
 .manager .pair-row {
 	display: flex;
 	gap: 8px;

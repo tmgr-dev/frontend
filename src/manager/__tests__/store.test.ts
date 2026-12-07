@@ -1049,6 +1049,57 @@ describe('detail panel and dialogs', () => {
 		);
 	});
 
+	it('check again retries a failed pairing line and refetches the targets', async () => {
+		const machineShow = jest
+			.fn()
+			.mockRejectedValueOnce(new Error('runner_unavailable'))
+			.mockResolvedValue({
+				id: 'mx_00000000000000aa',
+				device_id: 'd',
+				fp: 'f',
+			});
+		const spawnTargets = jest.fn(async () => null);
+		const { store } = setup({ machineShow, spawnTargets });
+		await store.init();
+		await store.loadLocalLine();
+		expect(store.newSession.lineState).toBe('failed');
+		await store.recheckPairing();
+		expect(spawnTargets).toHaveBeenCalledTimes(1);
+		expect(machineShow).toHaveBeenCalledTimes(2);
+		expect(store.newSession.lineState).toBe('ready');
+	});
+
+	it('reopening the dialog forgets the pairing line and the pair flag', async () => {
+		const { store } = setup({ machineAdd: jest.fn(async () => undefined) });
+		await store.init();
+		store.newSession.lineState = 'failed';
+		await store.pairMachine('{}', 'x');
+		expect(store.newSession.paired).toBe(true);
+		store.openNewSession();
+		expect(store.newSession.lineState).toBe('idle');
+		expect(store.newSession.paired).toBe(false);
+	});
+
+	it('a late targets reply does not overwrite a newer one', async () => {
+		let resolveOld: (v: unknown) => void = () => undefined;
+		const fresh = {
+			machine: 'mx_00000000000000aa',
+			relay_ready: true,
+			machines: [],
+		};
+		const spawnTargets = jest
+			.fn()
+			.mockImplementationOnce(() => new Promise((r) => (resolveOld = r)))
+			.mockResolvedValueOnce(fresh);
+		const { store } = setup({ spawnTargets });
+		await store.init();
+		const old = store.loadSpawnTargets();
+		await store.loadSpawnTargets();
+		resolveOld({ ...fresh, relay_ready: false });
+		await old;
+		expect(store.newSession.targets).toEqual(fresh);
+	});
+
 	it('closes the new-session dialog after a real success', async () => {
 		const { store } = setup();
 		await store.init();

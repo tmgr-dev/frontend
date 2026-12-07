@@ -1,4 +1,6 @@
+use std::ffi::OsString;
 use std::io::Read;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -86,7 +88,7 @@ pub(crate) fn add_args(line: &MachineLine, label: &str) -> Result<Vec<String>, S
     return Err(format!("the label must be 1 to {LABEL_MAX} characters without control characters"));
   }
   let line = serde_json::to_string(line).map_err(|e| e.to_string())?;
-  Ok(["runner", "manager", "machine", "add"].iter().map(|s| (*s).to_owned()).chain([line, "--label".to_owned(), label.to_owned()]).collect())
+  Ok(["runner", "manager", "machine", "add"].iter().map(|s| (*s).to_owned()).chain([line, format!("--label={label}")]).collect())
 }
 
 pub(crate) fn clean_cli_error(raw: &str) -> String {
@@ -108,15 +110,19 @@ fn drain(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<String
   })
 }
 
+pub(crate) fn cli_env(var: impl Fn(&str) -> Option<OsString>, runner_dir: Option<PathBuf>) -> Vec<(String, OsString)> {
+  let mut env: Vec<(String, OsString)> = ["HOME", "PATH"].iter().filter_map(|k| var(k).map(|v| ((*k).to_owned(), v))).collect();
+  if let Some(dir) = runner_dir {
+    env.push(("TMGR_RUNNER_DIR".to_owned(), dir.into_os_string()));
+  }
+  env
+}
+
 fn run_cli(args: Vec<String>) -> Result<String, String> {
   let cli = crate::agent_connect::resolve_tmgr_cli().ok_or_else(|| "the tmgr command was not found".to_owned())?;
   let mut cmd = Command::new(cli);
   cmd.args(args).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-  for key in ["HOME", "PATH"] {
-    if let Some(v) = std::env::var_os(key) {
-      cmd.env(key, v);
-    }
-  }
+  cmd.envs(cli_env(|k| std::env::var_os(k), tmgr_ipc::dirs::runner_dir().ok()));
   let mut child = cmd.spawn().map_err(|e| format!("could not start the tmgr command: {e}"))?;
   let out = drain(child.stdout.take().ok_or_else(|| "no output from the tmgr command".to_owned())?);
   let err = drain(child.stderr.take().ok_or_else(|| "no output from the tmgr command".to_owned())?);
@@ -239,12 +245,27 @@ mod tests {
     let line = MachineLine { id: ID.into(), device_id: DEV.into(), fp: fp() };
     let args = add_args(&line, "it's; rm -rf").unwrap();
     assert_eq!(&args[..4], ["runner", "manager", "machine", "add"]);
-    assert_eq!(args[5], "--label");
-    assert_eq!(args[6], "it's; rm -rf");
+    assert_eq!(args[5], "--label=it's; rm -rf");
+    assert_eq!(add_args(&line, "--help").unwrap()[5], "--label=--help");
     assert!(add_args(&line, "").is_err());
     assert!(add_args(&line, "a\tb").is_err());
     assert!(add_args(&line, &"x".repeat(65)).is_err());
     assert_eq!(show_args().last().map(String::as_str), Some("show"));
+  }
+
+  #[test]
+  fn the_cli_gets_the_desktop_runner_dir_and_nothing_else_from_the_environment() {
+    let var = |k: &str| match k {
+      "HOME" => Some(OsString::from("/h")),
+      "PATH" => Some(OsString::from("/bin")),
+      _ => Some(OsString::from("leak")),
+    };
+    let env = cli_env(var, Some(PathBuf::from("/r/run")));
+    assert_eq!(
+      env,
+      vec![("HOME".to_owned(), "/h".into()), ("PATH".to_owned(), "/bin".into()), ("TMGR_RUNNER_DIR".to_owned(), "/r/run".into())]
+    );
+    assert_eq!(cli_env(|_| None, None), vec![]);
   }
 
   #[test]

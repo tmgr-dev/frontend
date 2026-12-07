@@ -409,7 +409,8 @@ describe('manager dialogs', () => {
 				'Studio is not paired with this computer&#39;s runner',
 			);
 			expect(html).toContain('machine add');
-			expect(html).toContain('--label &#39;Laptop&#39;');
+			expect(html).toContain('--label=&#39;Laptop&#39;');
+			expect(html).toContain('Check again');
 			expect(html).toContain(`&quot;id&quot;:&quot;${LOCAL}&quot;`);
 			expect(html).toContain(`accept_from = [&quot;${LOCAL}&quot;]`);
 			expect(html).toContain('spawn_challenge');
@@ -440,7 +441,32 @@ describe('manager dialogs', () => {
 				},
 			});
 			expect(html).toContain('The runner&#39;s relay is not connected yet.');
+			expect(html).toContain('Check again');
 			expect(startDisabled(html)).toBe(true);
+		});
+
+		it('keeps the allow snippet after pairing in this dialog', async () => {
+			const html = await render('NewSessionDialog', {
+				...base,
+				paired: true,
+				targets: {
+					machine: LOCAL,
+					relay_ready: true,
+					machines: [{ id: REMOTE, label: 'Studio' }],
+				},
+			});
+			expect(html).toContain(`accept_from = [&quot;${LOCAL}&quot;]`);
+			expect(html).not.toContain('Check again');
+		});
+
+		it('takes the caller id from the local machine when targets are unknown', async () => {
+			const html = await render('NewSessionDialog', {
+				...base,
+				targets: null,
+				error: `machine ${REMOTE} refused spawn_challenge: allow "spawn_challenge" in manager-remote.toml on that machine`,
+			});
+			expect(html).toContain(`accept_from = [&quot;${LOCAL}&quot;]`);
+			expect(html).not.toContain('accept_from = [&quot;&quot;]');
 		});
 
 		it('shows the allow snippet when the paired machine refused the spawn', async () => {

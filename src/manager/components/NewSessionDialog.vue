@@ -104,7 +104,15 @@
 			<p v-else-if="relayDown" class="mgr-hint pair-relay">
 				{{ $t('manager.newSession.pair.relayDown') }}
 			</p>
-			<section v-if="unpaired || policyNeeded" class="pair-box">
+			<button
+				v-if="blocked"
+				type="button"
+				class="btn pair-recheck"
+				@click="$emit('recheck')"
+			>
+				{{ $t('manager.newSession.pair.recheck') }}
+			</button>
+			<section v-if="showPolicy" class="pair-box">
 				<div class="lbl">
 					{{
 						$t('manager.newSession.pair.stepPolicy', {
@@ -403,8 +411,9 @@
 			lineState: { type: String, default: 'idle' },
 			pairBusy: { type: Boolean, default: false },
 			pairError: { type: String, default: '' },
+			paired: { type: Boolean, default: false },
 		},
-		emits: ['submit', 'cancel', 'need-line', 'pair'],
+		emits: ['submit', 'cancel', 'need-line', 'pair', 'recheck'],
 		data: () => ({
 			templates: SESSION_TEMPLATES,
 			template: 'blank',
@@ -454,6 +463,19 @@
 			policyNeeded(): boolean {
 				return this.isRemote && this.error.includes('manager-remote.toml');
 			},
+			callerId(): string {
+				return (
+					this.targets?.machine ??
+					this.machineInfo.find((m) => m.local)?.machine ??
+					''
+				);
+			},
+			showPolicy(): boolean {
+				return (
+					!!this.callerId &&
+					(this.unpaired || this.policyNeeded || (this.isRemote && this.paired))
+				);
+			},
 			relayDown(): boolean {
 				const t = this.targets;
 				return this.isRemote && !!t && !this.unpaired && !t.relay_ready;
@@ -469,7 +491,7 @@
 				return addMachineCommand(this.localLine, this.localLabel);
 			},
 			policySnippet(): string {
-				return remotePolicySnippet(this.targets?.machine ?? '');
+				return remotePolicySnippet(this.callerId);
 			},
 			needsConfirm(): boolean {
 				return (

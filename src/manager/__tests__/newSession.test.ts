@@ -5,6 +5,7 @@ import {
 	DEFAULT_SPAWN_PROFILES,
 	distinctChats,
 	machineOptions,
+	pairLabel,
 	profilesForMachine,
 	remotePolicySnippet,
 	SESSION_TEMPLATES,
@@ -108,8 +109,13 @@ describe('spawn profiles and capabilities', () => {
 describe('pairing helpers', () => {
 	it('quotes the line and label for a shell', () => {
 		expect(addMachineCommand('{"id":"mx_1"}', "Bob's Mac")).toBe(
-			`tmgr runner manager machine add '{"id":"mx_1"}' --label 'Bob'\\''s Mac'`,
+			`tmgr runner manager machine add '{"id":"mx_1"}' --label='Bob'\\''s Mac'`,
 		);
+		expect(addMachineCommand('{}', '--help')).toContain("--label='--help'");
+	});
+
+	it('cuts a pairing label by characters, not UTF-16 units', () => {
+		expect(Array.from(pairLabel('😀'.repeat(70)))).toHaveLength(64);
 	});
 
 	it('builds the policy snippet for the caller id', () => {

@@ -725,6 +725,8 @@ export const createManagerStore = (api: ManagerApi) => {
 			lineState: 'idle' as 'idle' | 'loading' | 'ready' | 'failed',
 			pairBusy: false,
 			pairError: '',
+			paired: false,
+			targetsSeq: 0,
 			form: emptyForm(),
 		},
 		control: {
@@ -1850,6 +1852,9 @@ export const createManagerStore = (api: ManagerApi) => {
 			store.newSession.error = '';
 			store.newSession.targets = null;
 			store.newSession.pairError = '';
+			store.newSession.paired = false;
+			store.newSession.localLine = '';
+			store.newSession.lineState = 'idle';
 			store.newSession.open = true;
 			void store.loadSpawnTargets();
 			if (api.spawnProfiles) {
@@ -1864,11 +1869,24 @@ export const createManagerStore = (api: ManagerApi) => {
 
 		async loadSpawnTargets() {
 			if (!api.spawnTargets) return;
+			const seq = ++store.newSession.targetsSeq;
+			let targets: SpawnTargets | null = null;
 			try {
-				store.newSession.targets = (await api.spawnTargets()) ?? null;
+				targets = (await api.spawnTargets()) ?? null;
 			} catch {
-				store.newSession.targets = null;
+				targets = null;
 			}
+			if (seq === store.newSession.targetsSeq) {
+				store.newSession.targets = targets;
+			}
+		},
+
+		async recheckPairing() {
+			const ns = store.newSession;
+			const retryLine = ns.lineState === 'failed';
+			if (retryLine) ns.lineState = 'idle';
+			await store.loadSpawnTargets();
+			if (retryLine) await store.loadLocalLine();
 		},
 
 		async loadLocalLine() {
@@ -1895,6 +1913,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			ns.pairError = '';
 			try {
 				await api.machineAdd(line, label);
+				ns.paired = true;
 				await store.loadSpawnTargets();
 			} catch (e) {
 				ns.pairError = errorText(e);

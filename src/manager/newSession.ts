@@ -97,10 +97,11 @@ export const machineOptions = (
 
 const shellQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
-export const pairLabel = (label: string): string => label.slice(0, 64);
+export const pairLabel = (label: string): string =>
+	Array.from(label).slice(0, 64).join('');
 
 export const addMachineCommand = (line: string, label: string): string =>
-	`tmgr runner manager machine add ${shellQuote(line)} --label ${shellQuote(pairLabel(label))}`;
+	`tmgr runner manager machine add ${shellQuote(line)} --label=${shellQuote(pairLabel(label))}`;
 
 export const remotePolicySnippet = (callerId: string): string =>
 	`accept_from = ["${callerId}"]\nallow = ["list", "read", "room", "spawn_challenge", "spawn"]`;
