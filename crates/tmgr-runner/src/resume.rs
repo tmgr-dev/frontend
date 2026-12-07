@@ -145,9 +145,43 @@ pub fn id_from_log(path: &Path, profile: &str) -> Option<String> {
     extract_id(&read_capped(path, TAIL).ok()?, profile)
 }
 
+pub fn pick_resume_id(
+    profile: &str,
+    recorded: Option<String>,
+    from_log: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if profile == "codex" {
+        from_log().or(recorded)
+    } else {
+        recorded.or_else(from_log)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_prefers_the_logged_id_over_a_recorded_one() {
+        let logged = || Some("logged".to_string());
+        let rec = || Some("recorded".to_string());
+        assert_eq!(
+            pick_resume_id("codex", rec(), logged).as_deref(),
+            Some("logged")
+        );
+        assert_eq!(
+            pick_resume_id("codex", rec(), || None).as_deref(),
+            Some("recorded")
+        );
+        assert_eq!(
+            pick_resume_id("claude-code", rec(), logged).as_deref(),
+            Some("recorded")
+        );
+        assert_eq!(
+            pick_resume_id("claude-code", None, logged).as_deref(),
+            Some("logged")
+        );
+    }
 
     const U: &str = "2f0e1c3a-5b7d-4e8f-9a1b-3c4d5e6f7a8b";
     const CLAUDE: &str = "claude-code";

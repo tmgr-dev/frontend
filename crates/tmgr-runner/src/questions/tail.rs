@@ -355,27 +355,41 @@ pub fn locate_codex_rollout_for_pid(home: &Path, pid: u32, cwd: &str) -> Option<
         return None;
     }
     let root = std::fs::canonicalize(home.join(".codex/sessions")).ok()?;
-    let output = std::process::Command::new("/usr/sbin/lsof")
-        .args(["-b", "-S2", "-p", &pid.to_string(), "-Fn"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    let mut held: Vec<PathBuf> = Vec::new();
+    for p in crate::chat::agy::collect_subtree_pids(pid) {
+        let Ok(output) = std::process::Command::new("/usr/sbin/lsof")
+            .args(["-b", "-S2", "-p", &p.to_string(), "-Fn"])
+            .output()
+        else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let paths = output
+            .stdout
+            .split(|b| *b == b'\n')
+            .filter_map(|line| line.strip_prefix(b"n"))
+            .filter_map(|line| std::str::from_utf8(line).ok())
+            .map(PathBuf::from)
+            .filter(|path| {
+                path.starts_with(&root)
+                    && path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
+            })
+            .filter(|path| rollout_cwd(&root, path).as_deref() == Some(cwd));
+        for path in paths {
+            if !held.contains(&path) {
+                held.push(path);
+            }
+        }
     }
-    output
-        .stdout
-        .split(|b| *b == b'\n')
-        .filter_map(|line| line.strip_prefix(b"n"))
-        .filter_map(|line| std::str::from_utf8(line).ok())
-        .map(PathBuf::from)
-        .filter(|path| {
-            path.starts_with(&root)
-                && path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
-        })
-        .find(|path| rollout_cwd(&root, path).as_deref() == Some(cwd))
+    match held.as_mut_slice() {
+        [only] => Some(std::mem::take(only)),
+        _ => None,
+    }
 }
 
 pub fn locate_codex_rollouts_in_cwd(home: &Path, cwd: &str) -> Vec<PathBuf> {

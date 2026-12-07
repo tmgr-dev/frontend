@@ -4523,10 +4523,10 @@ impl Runner {
         let prior = s.prior_text();
         let (info, resumed, via) = match &meta.profile {
             Some(profile) => {
-                let resume_id = meta
-                    .agent_session_id
-                    .clone()
-                    .or_else(|| resume::id_from_log(&self.sdir(old).join("output.log"), profile))
+                let resume_id =
+                    resume::pick_resume_id(profile, meta.agent_session_id.clone(), || {
+                        resume::id_from_log(&self.sdir(old).join("output.log"), profile)
+                    })
                     .or_else(|| {
                         q.agent_session_id
                             .clone()

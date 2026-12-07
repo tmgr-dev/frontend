@@ -281,7 +281,7 @@ fn extract_lock_id(presence_root: &Path, candidate: &Path) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn collect_subtree_pids(root_pid: u32) -> Vec<u32> {
+pub(crate) fn collect_subtree_pids(root_pid: u32) -> Vec<u32> {
     let mut pids = vec![root_pid];
     let mut seen = HashSet::from([root_pid]);
     let mut queue = VecDeque::from([(root_pid, 0usize)]);

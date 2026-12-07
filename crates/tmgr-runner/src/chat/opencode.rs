@@ -777,14 +777,13 @@ fn conversation_ids_with(
         .iter()
         .filter_map(|s| s.agent_session_id.as_deref())
         .collect();
-    let pending: Vec<&SessionInfo> = sessions
+    let unbound: Vec<&SessionInfo> = sessions
         .iter()
-        .filter(|s| {
-            is_opencode(s)
-                && s.no_sandbox
-                && s.agent_session_id.is_none()
-                && s.state.kind != StateKind::Exited
-        })
+        .filter(|s| is_opencode(s) && s.no_sandbox && s.agent_session_id.is_none())
+        .collect();
+    let pending: Vec<&&SessionInfo> = unbound
+        .iter()
+        .filter(|s| s.state.kind != StateKind::Exited)
         .collect();
     let tails = lock(&chat.opencode_tails);
     let mut found = Vec::new();
@@ -792,7 +791,7 @@ fn conversation_ids_with(
         let bound = tails.get(&s.id).map(|t| t.id.as_str());
         let id = match bound {
             Some(id) => Some(id.to_owned()),
-            None if pending.iter().filter(|p| p.cwd == s.cwd).count() > 1 => None,
+            None if unbound.iter().filter(|p| p.cwd == s.cwd).count() > 1 => None,
             None => open_db(s).and_then(|conn| sole_new_session(&conn, s)),
         };
         if let Some(id) = id.filter(|id| valid_id(id) && !claimed.contains(&id.as_str())) {
@@ -1011,7 +1010,7 @@ mod tests {
         assert!(ids_of(&chat, &[a.clone(), b.clone()], &path).is_empty());
         let mut gone = b.clone();
         gone.state.kind = StateKind::Exited;
-        assert_eq!(ids_of(&chat, &[a.clone(), gone], &path).len(), 1);
+        assert!(ids_of(&chat, &[a.clone(), gone], &path).is_empty());
         let mut claimed = b.clone();
         claimed.agent_session_id = Some("ses_mine".into());
         assert!(ids_of(&chat, &[a.clone(), claimed], &path).is_empty());

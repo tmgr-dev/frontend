@@ -1584,7 +1584,15 @@ impl Runner {
     }
 
     fn record_conversation_ids(&self, ids: &[(String, String)]) {
+        let mut taken: Vec<String> = self
+            .all()
+            .iter()
+            .filter_map(|s| lock(&s.inner).meta.agent_session_id.clone())
+            .collect();
         for (session, id) in ids {
+            if taken.contains(id) {
+                continue;
+            }
             let Some(s) = self.session(session) else {
                 continue;
             };
@@ -1601,6 +1609,7 @@ impl Runner {
                 fits
             };
             if set {
+                taken.push(id.clone());
                 s.persist();
             }
         }
@@ -2761,6 +2770,29 @@ mod tests {
         for id in ["s_exited0000", "s_sandboxed0", "s_codex00000"] {
             assert_eq!(recorded(&rt, t.path(), id).0, None, "{id}");
         }
+    }
+
+    #[test]
+    fn one_conversation_id_is_never_recorded_for_two_sessions() {
+        let t = tempfile::Builder::new()
+            .prefix("ci")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        for id in ["s_aaaaaaaaaa", "s_bbbbbbbbbb", "s_cccccccccc"] {
+            add_agent(&rt, t.path(), id, "opencode", true);
+        }
+        rt.record_conversation_ids(&[
+            ("s_aaaaaaaaaa".into(), "ses_same1234".into()),
+            ("s_bbbbbbbbbb".into(), "ses_same1234".into()),
+        ]);
+        assert_eq!(
+            recorded(&rt, t.path(), "s_aaaaaaaaaa").0.as_deref(),
+            Some("ses_same1234")
+        );
+        assert_eq!(recorded(&rt, t.path(), "s_bbbbbbbbbb").0, None);
+        rt.record_conversation_ids(&[("s_cccccccccc".into(), "ses_same1234".into())]);
+        assert_eq!(recorded(&rt, t.path(), "s_cccccccccc").0, None);
     }
 
     fn name_of(rt: &Arc<Runner>, id: &str) -> String {

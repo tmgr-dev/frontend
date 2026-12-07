@@ -444,9 +444,7 @@ pub(super) fn codex_conversation_id(
 
 #[cfg(not(target_os = "macos"))]
 fn sole_new_rollout_id(home: &Path, s: &SessionInfo, sessions: &[SessionInfo]) -> Option<String> {
-    if same_cwd_codex(s, sessions)
-        .any(|p| p.state.kind != StateKind::Exited && p.agent_session_id.is_none())
-    {
+    if same_cwd_codex(s, sessions).any(|p| p.agent_session_id.is_none()) {
         return None;
     }
     let claimed = claimed_codex_rollouts(home, s, sessions);
@@ -2082,7 +2080,7 @@ mod tests {
         );
         let mut gone = b.clone();
         gone.state.kind = StateKind::Exited;
-        assert!(codex_conversation_id(&home, &a, &[a.clone(), gone]).is_some());
+        assert_eq!(codex_conversation_id(&home, &a, &[a.clone(), gone]), None);
         let late = live_codex(
             "s_cccccccccc",
             super::super::now_ms() + 3_600_000,
@@ -2122,6 +2120,39 @@ mod tests {
             codex_conversation_id(&home, &lone, std::slice::from_ref(&lone)),
             None
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_codex_rollout_of_a_pid_is_found_in_its_subtree_and_never_among_several() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let held = codex_rollout(&home, R1, "/work/app", "x");
+        let other = codex_rollout(&home, R2, "/work/app", "y");
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("exec 3<'{}'; sleep 30", held.display()))
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let found = crate::questions::tail::locate_codex_rollout_for_pid(
+            &home,
+            std::process::id(),
+            "/work/app",
+        );
+        let _open = fs::File::open(&other).unwrap();
+        let both = crate::questions::tail::locate_codex_rollout_for_pid(
+            &home,
+            std::process::id(),
+            "/work/app",
+        );
+        child.kill().unwrap();
+        let _ = child.wait();
+        assert_eq!(
+            found.and_then(|p| codex_rollout_id(&p)).as_deref(),
+            Some("01a2516d-87e2-7101-b369-8d8bdf103657")
+        );
+        assert_eq!(both, None);
     }
 
     #[test]
