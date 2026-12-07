@@ -84,7 +84,7 @@ export const answerSummary = (card: CardView, answer: Answer): string => {
 };
 
 export const answerChoices = (card: CardView): AnswerChoice[] =>
-	card.answer?.choices ?? [];
+	card.withdrawn ? [] : (card.answer?.choices ?? []);
 
 export const answerDetail = (card: CardView): string => {
 	const { answer, options } = card;

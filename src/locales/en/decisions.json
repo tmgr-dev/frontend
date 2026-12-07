@@ -153,7 +153,8 @@
 			"chat": "chat",
 			"cards": "cards"
 		},
-		"withdrawn": "Withdrawn by agent: {reason}"
+		"withdrawn": "Withdrawn by agent: {reason}",
+		"withdrawnDraft": "Your unsent reply"
 	},
 	"chat": {
 		"empty": "No messages on this card yet.",

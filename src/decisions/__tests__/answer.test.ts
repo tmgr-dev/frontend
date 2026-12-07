@@ -1,4 +1,5 @@
 import {
+	answerChoices,
 	answerSummary,
 	answerToast,
 	buildAnswer,
@@ -274,5 +275,25 @@ describe('isTypedQueue', () => {
 		).toBe(false);
 		expect(isTypedQueue(at('delivered', 'runner', null))).toBe(false);
 		expect(isTypedQueue(null)).toBe(false);
+	});
+});
+
+describe('a deferred card that was then withdrawn', () => {
+	it('shows no deferred choices in its final block', () => {
+		const card = makeCard({
+			state: 'closed',
+			closed_reason: 'withdrawn',
+			withdrawn: { reason: 'dup', at_ms: 1 },
+			answer: {
+				line_comments: [],
+				dismissed: false,
+				deferred: true,
+				choices: [{ id: 'a', label: 'Ship' }],
+			},
+		});
+		expect(answerChoices(card)).toEqual([]);
+		expect(
+			answerChoices({ ...card, withdrawn: null, state: 'deferred' }),
+		).toHaveLength(1);
 	});
 });

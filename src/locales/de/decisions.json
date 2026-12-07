@@ -148,7 +148,8 @@
 			"chat": "Chat",
 			"cards": "Karten"
 		},
-		"withdrawn": "Vom Agenten zurückgezogen: {reason}"
+		"withdrawn": "Vom Agenten zurückgezogen: {reason}",
+		"withdrawnDraft": "Ihre nicht gesendete Antwort"
 	},
 	"chat": {
 		"empty": "Noch keine Nachrichten zu dieser Karte.",

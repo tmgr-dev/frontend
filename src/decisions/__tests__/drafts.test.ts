@@ -5,6 +5,7 @@ import {
 	pruneDrafts,
 	saveDrafts,
 	setDraft,
+	unsentText,
 } from '../drafts';
 
 const memory = () => {
@@ -42,6 +43,14 @@ describe('text drafts', () => {
 	it('prunes drafts of cards that are no longer open', () => {
 		const drafts = setDraft(setDraft({}, 'a', 'chat', 'x'), 'b', 'note', 'y');
 		expect(pruneDrafts(drafts, new Set(['b']))).toEqual({ b: { note: 'y' } });
+	});
+
+	it('joins the unsent texts of a card, skipping empty ones', () => {
+		expect(unsentText(undefined)).toBe('');
+		expect(unsentText({ chat: 'one', free: 'two', note: 'three' })).toBe(
+			'one\n\ntwo\n\nthree',
+		);
+		expect(unsentText({ chat: '  ', noteFor: 'a' })).toBe('');
 	});
 
 	it('ignores corrupt storage', () => {

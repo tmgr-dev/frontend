@@ -43,6 +43,7 @@
 						:free-draft="freeDraft"
 						:note-draft="noteDraft"
 						:note-for-draft="noteForDraft"
+						:unsent-text="unsentDraft"
 						:position="position"
 						:total="order.length"
 						@answer="submit"
@@ -209,6 +210,7 @@
 		clearCardDrafts,
 		loadStoredDrafts,
 		pruneDrafts,
+		unsentText,
 		saveDrafts,
 		setDraft,
 		type DraftField,
@@ -246,6 +248,7 @@
 		queueProgress,
 		selectionAfterFilter,
 		stepCardId,
+		keepsDraft,
 		visibleCards,
 		withdrawnCards,
 	} from '../queue';
@@ -405,6 +408,9 @@
 					? (this.textDrafts[this.current.id]?.noteFor ?? '')
 					: '';
 			},
+			unsentDraft(): string {
+				return this.current ? unsentText(this.textDrafts[this.current.id]) : '';
+			},
 			noteDraft(): string {
 				return this.current
 					? (this.textDrafts[this.current.id]?.note ?? '')
@@ -515,8 +521,9 @@
 				try {
 					this.cards = await decisionsList();
 					this.loadFailed = false;
+					const nowMs = Date.now();
 					const openIds = new Set(
-						this.cards.filter((c) => !isFinal(c)).map((c) => c.id),
+						this.cards.filter((c) => keepsDraft(c, nowMs)).map((c) => c.id),
 					);
 					this.textDrafts = pruneDrafts(this.textDrafts, openIds);
 					pruneStoredScroll(openIds);

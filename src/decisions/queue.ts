@@ -1,3 +1,4 @@
+import { isFinal } from './answer';
 import type { CardPriority, CardState, CardView } from './types';
 
 export interface QueueGroup {
@@ -86,7 +87,15 @@ export const visibleCards = (
 	cards: CardView[],
 	resolvedHere: ReadonlySet<string>,
 ): CardView[] =>
-	cards.filter((card) => isPending(card) || resolvedHere.has(card.id));
+	cards.filter(
+		(card) =>
+			isPending(card) || (resolvedHere.has(card.id) && !isWithdrawn(card)),
+	);
+
+export const keepsDraft = (card: CardView, now: number): boolean =>
+	isWithdrawn(card)
+		? now - (card.withdrawn?.at_ms ?? 0) <= WITHDRAWN_WINDOW_MS
+		: !isFinal(card);
 
 const searchText = (card: CardView): string =>
 	[

@@ -8,6 +8,7 @@ import {
 	initialCardId,
 	isPending,
 	isWithdrawn,
+	keepsDraft,
 	nextCardId,
 	queueProgress,
 	selectionAfterFilter,
@@ -330,6 +331,24 @@ describe('withdrawn cards', () => {
 			total: 0,
 			pending: 0,
 		});
+	});
+
+	it('are not shown twice after being deferred and resolved here', () => {
+		const card = withdrawn('d', 1000);
+		expect(visibleCards([card], new Set(['d']))).toEqual([]);
+		const answered = makeCard({ id: 'a', state: 'answered' });
+		expect(visibleCards([answered], new Set(['a']))).toEqual([answered]);
+	});
+
+	it('keep their drafts for 24 hours, other finished cards do not', () => {
+		expect(keepsDraft(withdrawn('w', 1000), now)).toBe(true);
+		expect(keepsDraft(withdrawn('o', WITHDRAWN_WINDOW_MS + 1), now)).toBe(
+			false,
+		);
+		expect(keepsDraft(makeCard({ state: 'open' }), now)).toBe(true);
+		expect(keepsDraft(makeCard({ state: 'deferred' }), now)).toBe(true);
+		expect(keepsDraft(makeCard({ state: 'answered' }), now)).toBe(false);
+		expect(keepsDraft(makeCard({ state: 'closed' }), now)).toBe(false);
 	});
 
 	it('lists only the last 24 hours, newest first, filtered by query', () => {

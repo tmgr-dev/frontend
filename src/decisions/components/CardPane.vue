@@ -103,6 +103,13 @@
 				</li>
 			</ul>
 			<div v-if="finalDetail">{{ finalDetail }}</div>
+			<div v-if="card.withdrawn && unsentText" class="withdrawn-draft">
+				<div class="withdrawn-draft-head">
+					<span>{{ $t('decisions.card.withdrawnDraft') }}</span>
+					<CopyButton :text="unsentText" />
+				</div>
+				<div class="withdrawn-draft-text">{{ unsentText }}</div>
+			</div>
 		</div>
 
 		<template v-else-if="!card.action">
@@ -257,6 +264,7 @@
 			freeDraft: { type: String, default: '' },
 			noteDraft: { type: String, default: '' },
 			noteForDraft: { type: String, default: '' },
+			unsentText: { type: String, default: '' },
 		},
 		emits: ['answer', 'open-link', 'update:draft'],
 		data() {

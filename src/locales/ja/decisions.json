@@ -148,7 +148,8 @@
 			"chat": "チャット",
 			"cards": "カード"
 		},
-		"withdrawn": "エージェントが取り下げ: {reason}"
+		"withdrawn": "エージェントが取り下げ: {reason}",
+		"withdrawnDraft": "未送信の返信"
 	},
 	"chat": {
 		"empty": "このカードにはまだメッセージがありません。",

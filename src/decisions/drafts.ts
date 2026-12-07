@@ -78,3 +78,9 @@ export const pruneDrafts = (
 	for (const id of keep) next[id] = drafts[id];
 	return next;
 };
+
+export const unsentText = (entry: TextDrafts[string] | undefined): string =>
+	(['chat', 'free', 'note'] as DraftField[])
+		.map((field) => entry?.[field]?.trim() ?? '')
+		.filter(Boolean)
+		.join('\n\n');

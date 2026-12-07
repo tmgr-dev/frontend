@@ -148,7 +148,8 @@
 			"chat": "채팅",
 			"cards": "카드"
 		},
-		"withdrawn": "에이전트가 철회함: {reason}"
+		"withdrawn": "에이전트가 철회함: {reason}",
+		"withdrawnDraft": "보내지 않은 답장"
 	},
 	"chat": {
 		"empty": "이 카드에는 아직 메시지가 없어요.",

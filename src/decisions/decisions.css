@@ -922,6 +922,23 @@ kbd {
 	margin: 2px 0 6px;
 	white-space: pre-wrap;
 }
+.withdrawn-draft {
+	margin-top: 10px;
+	padding-top: 8px;
+	border-top: 1px solid var(--line);
+}
+.withdrawn-draft-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	color: var(--fg-subtle);
+	font-size: 12px;
+}
+.withdrawn-draft-text {
+	margin-top: 4px;
+	white-space: pre-wrap;
+	user-select: text;
+}
 
 .right {
 	display: flex;

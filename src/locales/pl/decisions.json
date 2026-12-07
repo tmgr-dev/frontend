@@ -148,7 +148,8 @@
 			"chat": "czat",
 			"cards": "karty"
 		},
-		"withdrawn": "Wycofane przez agenta: {reason}"
+		"withdrawn": "Wycofane przez agenta: {reason}",
+		"withdrawnDraft": "Twoja niewysłana odpowiedź"
 	},
 	"chat": {
 		"empty": "Na tej karcie nie ma jeszcze wiadomości.",

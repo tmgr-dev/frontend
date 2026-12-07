@@ -148,7 +148,8 @@
 			"chat": "聊天",
 			"cards": "卡片"
 		},
-		"withdrawn": "智能体已撤回：{reason}"
+		"withdrawn": "智能体已撤回：{reason}",
+		"withdrawnDraft": "你尚未发送的回复"
 	},
 	"chat": {
 		"empty": "此卡片还没有消息。",
