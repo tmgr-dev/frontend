@@ -1654,8 +1654,10 @@ impl Runner {
             let set = {
                 let mut i = lock(&s.inner);
                 let profile = i.meta.profile.clone().unwrap_or_default();
+                let refresh = i.meta.profile.as_deref() == Some("claude-code")
+                    && i.meta.agent_session_id.as_deref() != Some(id.as_str());
                 let fits = i.meta.no_sandbox
-                    && i.meta.agent_session_id.is_none()
+                    && (i.meta.agent_session_id.is_none() || refresh)
                     && s.effective(&i).kind != StateKind::Exited
                     && crate::resume::valid_resume_id_for(&profile, id);
                 if fits {
@@ -2894,6 +2896,31 @@ mod tests {
         rt.record_conversation_ids(&[("s_aaaaaaaaaa".into(), "ses_second".into())]);
         assert_eq!(
             recorded(&rt, t.path(), "s_aaaaaaaaaa").0.as_deref(),
+            Some("ses_first")
+        );
+    }
+
+    #[test]
+    fn a_claude_conversation_id_is_refreshed_but_others_stay_pinned() {
+        let t = tempfile::Builder::new()
+            .prefix("ci")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_agent(&rt, t.path(), "s_aaaaaaaaaa", "claude-code", true);
+        add_agent(&rt, t.path(), "s_bbbbbbbbbb", "opencode", true);
+        let first = "2f0e1c3a-5b7d-4e8f-9a1b-3c4d5e6f7a8b";
+        let second = "3a0e1c3a-5b7d-4e8f-9a1b-3c4d5e6f7a8b";
+        rt.record_conversation_ids(&[("s_aaaaaaaaaa".into(), first.into())]);
+        rt.record_conversation_ids(&[("s_aaaaaaaaaa".into(), second.into())]);
+        assert_eq!(
+            recorded(&rt, t.path(), "s_aaaaaaaaaa").0.as_deref(),
+            Some(second)
+        );
+        rt.record_conversation_ids(&[("s_bbbbbbbbbb".into(), "ses_first".into())]);
+        rt.record_conversation_ids(&[("s_bbbbbbbbbb".into(), "ses_second".into())]);
+        assert_eq!(
+            recorded(&rt, t.path(), "s_bbbbbbbbbb").0.as_deref(),
             Some("ses_first")
         );
     }

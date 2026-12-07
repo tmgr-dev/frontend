@@ -701,9 +701,20 @@ fn conversation_ids_in(
     (codex_allowed, opencode_allowed, claude_allowed): (bool, bool, bool),
 ) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = Vec::new();
-    for s in sessions.iter().filter(|s| {
-        s.no_sandbox && s.agent_session_id.is_none() && s.state.kind != StateKind::Exited
-    }) {
+    for s in sessions
+        .iter()
+        .filter(|s| s.no_sandbox && s.state.kind != StateKind::Exited)
+    {
+        if s.agent_session_id.is_some() {
+            if claude_allowed {
+                if let Some(id) = claude_conversation_id(home, s)
+                    .filter(|id| s.agent_session_id.as_deref() != Some(id))
+                {
+                    found.push((s.id.clone(), id));
+                }
+            }
+            continue;
+        }
         let argv0 = s.argv.first().map_or("", String::as_str);
         let id = if super::agy::agy_named(s.profile.as_deref(), argv0) {
             super::agy::presence_conversation_id(home, s.child_pid)
@@ -2519,6 +2530,12 @@ mod tests {
         let mut known = s.clone();
         known.agent_session_id = Some(id.into());
         assert!(ids(&known, true).is_empty());
+        known.agent_session_id = Some("0a0a0a0a-0000-4000-8000-000000000000".into());
+        assert_eq!(ids(&known, true), [(SID.to_string(), id.to_string())]);
+        assert!(ids(&known, false).is_empty());
+        let mut codex_known = known.clone();
+        codex_known.profile = Some("codex".into());
+        assert!(ids(&codex_known, true).is_empty());
         let mut exited = s.clone();
         exited.state.kind = StateKind::Exited;
         assert!(ids(&exited, true).is_empty());

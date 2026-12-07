@@ -2902,12 +2902,21 @@ fn folder_matches(
     canonical: &Path,
     recorded: Option<(u64, u64)>,
     actual: (u64, u64),
+    mount_root: bool,
 ) -> bool {
     match recorded {
         Some(r) if r == actual => true,
-        Some((_, ino)) => ino == actual.1 && canonical == Path::new(recorded_cwd),
+        Some((_, ino)) => !mount_root && ino == actual.1 && canonical == Path::new(recorded_cwd),
         None => false,
     }
+}
+
+fn is_mount_root(canonical: &Path, dev: u64) -> bool {
+    let Some(parent) = canonical.parent() else {
+        return true;
+    };
+    parent == Path::new("/Volumes")
+        || fs::metadata(parent).map_or(true, |m| std::os::unix::fs::MetadataExt::dev(&m) != dev)
 }
 
 fn same_folder(cwd_text: &str, recorded: Option<(u64, u64)>) -> Result<bundle::Dir, ApiErr> {
@@ -2918,7 +2927,8 @@ fn same_folder(cwd_text: &str, recorded: Option<(u64, u64)>) -> Result<bundle::D
         )
     })?;
     let dir = bundle::open_path(cwd.clone()).map_err(|(code, m)| api(code, m))?;
-    if !folder_matches(cwd_text, &cwd, recorded, dir.id()) {
+    let id = dir.id();
+    if !folder_matches(cwd_text, &cwd, recorded, id, is_mount_root(&cwd, id.0)) {
         return Err(api(
             ErrorCode::Forbidden,
             "the folder of this session changed since it started",
@@ -7743,12 +7753,73 @@ mod tests {
     #[test]
     fn a_changed_device_number_is_tolerated_only_for_the_same_inode_and_path() {
         let canon = Path::new("/work/proj");
-        assert!(folder_matches("/work/proj", canon, Some((1, 7)), (2, 7)));
-        assert!(folder_matches("/work/proj", canon, Some((1, 7)), (1, 7)));
-        assert!(!folder_matches("/work/proj", canon, Some((1, 7)), (2, 8)));
-        assert!(!folder_matches("/work/proj", canon, Some((1, 8)), (1, 7)));
-        assert!(!folder_matches("/work/link", canon, Some((1, 7)), (2, 7)));
-        assert!(!folder_matches("/work/proj", canon, None, (1, 7)));
+        assert!(folder_matches(
+            "/work/proj",
+            canon,
+            Some((1, 7)),
+            (2, 7),
+            false
+        ));
+        assert!(folder_matches(
+            "/work/proj",
+            canon,
+            Some((1, 7)),
+            (1, 7),
+            false
+        ));
+        assert!(!folder_matches(
+            "/work/proj",
+            canon,
+            Some((1, 7)),
+            (2, 8),
+            false
+        ));
+        assert!(!folder_matches(
+            "/work/proj",
+            canon,
+            Some((1, 8)),
+            (1, 7),
+            false
+        ));
+        assert!(!folder_matches(
+            "/work/link",
+            canon,
+            Some((1, 7)),
+            (2, 7),
+            false
+        ));
+        assert!(!folder_matches("/work/proj", canon, None, (1, 7), false));
+    }
+
+    #[test]
+    fn a_mount_root_with_a_changed_device_is_refused() {
+        let canon = Path::new("/Volumes/Disk");
+        assert!(!folder_matches(
+            "/Volumes/Disk",
+            canon,
+            Some((1, 2)),
+            (2, 2),
+            true
+        ));
+        assert!(folder_matches(
+            "/Volumes/Disk",
+            canon,
+            Some((1, 2)),
+            (1, 2),
+            true
+        ));
+        assert!(is_mount_root(Path::new("/Volumes/Disk"), 1));
+        assert!(is_mount_root(Path::new("/"), 1));
+        let t = tempfile::tempdir().unwrap();
+        let md = fs::metadata(t.path()).unwrap();
+        assert!(!is_mount_root(
+            t.path(),
+            std::os::unix::fs::MetadataExt::dev(&md)
+        ));
+        assert!(is_mount_root(
+            t.path(),
+            std::os::unix::fs::MetadataExt::dev(&md) + 1
+        ));
     }
 
     #[test]
