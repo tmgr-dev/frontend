@@ -14,6 +14,7 @@ use tmgr_runner::restore;
 
 const HOST: &str = env!("CARGO_BIN_EXE_tmgr-runner-host");
 const U1: &str = "2f0e1c3a-5b7d-4e8f-9a1b-3c4d5e6f7a8b";
+const U2: &str = "7c1d9e2b-4a6f-4b3c-8d5e-0f1a2b3c4d5e";
 const OC: &str = "ses_dae3f7157ffewm4GNNzoVuBplk";
 const AGY: &str = "Ab12Cd34ef9z";
 const FLAGGED: &str =
@@ -521,7 +522,7 @@ fn bypass_and_no_sandbox_sessions_come_back_with_the_same_flags() {
         r.permission_mode = Some("bypass".into());
         r.no_sandbox = Some(NoSandbox::default());
         r.external_resume = Some(ExternalResume {
-            id: U1.into(),
+            id: U2.into(),
             fork: false,
         });
     });
@@ -542,7 +543,7 @@ fn bypass_and_no_sandbox_sessions_come_back_with_the_same_flags() {
     assert_eq!(r_ns.argv[2..], ["--ask", "--resume-id", U1]);
     assert!(r_nsb.no_sandbox);
     assert_eq!(r_nsb.permission_mode.as_deref(), Some("bypass"));
-    assert_eq!(r_nsb.argv[2..], ["--yolo", "--resume-id", U1]);
+    assert_eq!(r_nsb.argv[2..], ["--yolo", "--resume-id", U2]);
 }
 
 #[test]

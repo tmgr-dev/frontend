@@ -1196,6 +1196,7 @@ impl Runner {
                     .map(|m| to_json(&m))
                     .map_err(bad);
                 }
+                q.room = self.live_room(&q.room).into_owned();
                 let _switch_gate = {
                     let switching = lock(&self.switch_lock);
                     if q.room
@@ -2216,6 +2217,27 @@ mod tests {
         let (c, _peer) = conn(CLIENT_CLI);
         serde_json::from_value(call(rt, &c, chat_method::SEND, send_to(room.clone())).unwrap())
             .unwrap()
+    }
+
+    #[test]
+    fn a_send_to_a_replaced_sessions_room_is_stored_in_its_successors_room() {
+        let (_t, rt) = manager_rig(json!({}));
+        let old = rt.chat.session_room("s_dddddddddd");
+        let new = rt.chat.session_room("s_cccccccccc");
+        super::autorestore::remember_successor(
+            &rt.cfg.dir,
+            "s_dddddddddd",
+            "s_cccccccccc",
+            now_ms(),
+        );
+        let posted = cli_send(&rt, &old);
+        assert_eq!(posted.room, new);
+        let (c, _peer) = conn(CLIENT_CLI);
+        let hist: Vec<ChatMessage> = serde_json::from_value(
+            call(&rt, &c, chat_method::HISTORY, history_params(new)).unwrap(),
+        )
+        .unwrap();
+        assert!(hist.iter().any(|m| m.id == posted.id));
     }
 
     #[test]
