@@ -3,8 +3,8 @@ use super::catalog::{self, Entry};
 use super::menu::Pick;
 use super::resume_any::{
     create_external, fork_job, fork_refusal, fork_run, fork_source, plan, plan_header,
-    recheck_external, resume_flagged, tmgr_resume_checks_with, tmgr_resume_header,
-    with_found_conversation, Plan,
+    recheck_external, resume_flagged, tmgr_resume_checks_with, tmgr_resume_header_with,
+    unresumable, with_found_conversation, Plan,
 };
 use super::{connect, rerr, PermissionMode};
 use std::time::Duration;
@@ -42,6 +42,7 @@ pub(super) fn shape(p: &Pick) -> Shape {
 
 type KnownFn<'a> = dyn Fn(&str) -> Result<Vec<String>> + 'a;
 type ConversationFn<'a> = dyn Fn(&SessionInfo) -> Option<String> + 'a;
+type LoggedFn<'a> = dyn Fn(&SessionInfo) -> bool + 'a;
 
 pub(super) enum Go {
     External {
@@ -69,6 +70,7 @@ pub(super) struct Deps<'a> {
     pub session: &'a dyn Fn(&str) -> Result<SessionInfo>,
     pub known: &'a dyn Fn(&str) -> Result<Vec<String>>,
     pub conversation: &'a dyn Fn(&SessionInfo) -> Option<String>,
+    pub logged: &'a dyn Fn(&SessionInfo) -> bool,
     pub ask: &'a dyn Fn(bool, bool) -> Asked,
 }
 
@@ -117,14 +119,18 @@ fn external_ready(
 fn tmgr_ready(
     session: SessionInfo,
     pick: &Pick,
-    (known, conversation): (&KnownFn<'_>, &ConversationFn<'_>),
+    (known, conversation, logged): (&KnownFn<'_>, &ConversationFn<'_>, &LoggedFn<'_>),
     ask: &dyn Fn(bool, bool) -> Asked,
 ) -> std::result::Result<Ready, SpawnErr> {
     let session = with_found_conversation(&session, pick.no_sandbox, conversation);
+    let from_log = logged(&session);
     let (warnings, known) =
         tmgr_resume_checks_with(&session, pick.no_sandbox, known).map_err(task_err)?;
+    if let Some(e) = unresumable(&session, pick.no_sandbox, from_log) {
+        return Err(task_err(e));
+    }
     let mut lines = warnings;
-    lines.extend(tmgr_resume_header(&session, pick.no_sandbox));
+    lines.extend(tmgr_resume_header_with(&session, pick.no_sandbox, from_log));
     let ask = ask(pick.bypass, pick.no_sandbox).map_err(asked)?;
     Ok(Ready {
         go: Go::Tmgr {
@@ -147,7 +153,12 @@ pub(super) fn prepare_with(pick: &Pick, deps: &Deps) -> std::result::Result<Read
         Shape::External => external_ready((deps.entry)(&pick.id), pick, deps.ask),
         Shape::ResumeFlagged => {
             let session = (deps.session)(&pick.id).map_err(task_err)?;
-            tmgr_ready(session, pick, (deps.known, deps.conversation), deps.ask)
+            tmgr_ready(
+                session,
+                pick,
+                (deps.known, deps.conversation, deps.logged),
+                deps.ask,
+            )
         }
         Shape::Resume | Shape::Fork => Err(SpawnErr {
             message: "nothing to confirm".into(),
@@ -177,6 +188,7 @@ pub(super) fn prepare(cfg: &RunnerConfig, pick: &Pick) -> std::result::Result<Re
             session: &|id| session_by_id(cfg, id),
             known: &|id| super::resume_any::check_known(id, false),
             conversation: &super::resume_any::real_conversation,
+            logged: &|s| super::resume_any::log_id(s).is_some(),
             ask: &privileged_ask,
         },
     )
@@ -401,6 +413,7 @@ mod tests {
             session: &session,
             known: &known,
             conversation: &|_| None,
+            logged: &|_| false,
             ask: &ask,
         };
         let mut p = pick(false, false, false, false);
@@ -453,13 +466,42 @@ mod tests {
         let err = tmgr_ready(
             s,
             &pick(true, false, true, false),
-            (&known, &|_| None),
+            (&known, &|_| None, &|_| false),
             &ask_ok(&calls),
         )
         .err()
         .unwrap();
         assert!(err.message.contains("is still running"));
         assert!(calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_flagged_tmgr_resume_without_a_conversation_id_is_refused_before_the_prompt() {
+        let calls = RefCell::new(Vec::new());
+        let known = |_: &str| Ok(Vec::new());
+        let err = tmgr_ready(
+            exited("opencode", None),
+            &pick(true, false, false, true),
+            (&known, &|_| None, &|_| false),
+            &ask_ok(&calls),
+        )
+        .err()
+        .unwrap();
+        assert!(err.message.contains("not recorded"), "{}", err.message);
+        assert!(err.hint.unwrap().contains("run --agent opencode"));
+        assert!(calls.borrow().is_empty());
+        let ready = tmgr_ready(
+            exited("opencode", None),
+            &pick(true, false, false, true),
+            (&known, &|_| None, &|_| true),
+            &ask_ok(&calls),
+        )
+        .unwrap();
+        assert!(ready
+            .lines
+            .last()
+            .unwrap()
+            .contains("taken from its recorded output"));
     }
 
     #[test]
@@ -471,7 +513,7 @@ mod tests {
         let ready = tmgr_ready(
             s,
             &pick(true, false, false, true),
-            (&known, &|_| None),
+            (&known, &|_| None, &|_| false),
             &ask_ok(&calls),
         )
         .unwrap();
@@ -518,6 +560,7 @@ mod tests {
             session: &session,
             known: &known,
             conversation: &|_| None,
+            logged: &|_| false,
             ask: &ask,
         };
         for p in [
@@ -543,6 +586,7 @@ mod tests {
             session: &session,
             known: &known,
             conversation: &|_| None,
+            logged: &|_| false,
             ask: &ask,
         };
         for p in [

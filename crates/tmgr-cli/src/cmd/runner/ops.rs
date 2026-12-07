@@ -1228,6 +1228,11 @@ fn resume(o: &Opts, a: &ResumeArgs) -> Result<i32> {
         &super::resume_any::real_conversation,
     );
     let (warnings, known) = super::resume_any::tmgr_resume_checks(&s, a.no_sandbox)?;
+    if let Some(e) =
+        super::resume_any::unresumable(&s, a.no_sandbox, super::resume_any::log_id(&s).is_some())
+    {
+        return super::resume_any::offer_fresh(o, a, &s, e);
+    }
     for w in &warnings {
         eprintln!("{w}");
     }

@@ -90,11 +90,36 @@ fn recorded_id(s: &SessionInfo) -> Option<&str> {
         .filter(|i| valid_resume_id_for(profile, i))
 }
 
-pub(super) fn conversation_line(s: &SessionInfo) -> String {
+pub(super) fn conversation_line_with(s: &SessionInfo, from_log: bool) -> String {
     match recorded_id(s) {
         Some(id) => format!("  conversation  {id}"),
-        None => "  conversation  taken from its recorded output".to_string(),
+        None if from_log => "  conversation  taken from its recorded output".to_string(),
+        None => "  conversation  not recorded".to_string(),
     }
+}
+
+pub(super) fn unresumable(s: &SessionInfo, no_sandbox: bool, from_log: bool) -> Option<Error> {
+    let profile = s.profile.as_deref()?;
+    if !no_sandbox || from_log || recorded_id(s).is_some() {
+        return None;
+    }
+    let bin = super::bin();
+    let q = |v: &str| shell_words::quote(v).into_owned();
+    let sandbox = if s.no_sandbox { " --no-sandbox" } else { "" };
+    Some(
+        Error::new(
+            Kind::NotFound,
+            format!(
+                "the conversation id of this session was not recorded: {}",
+                tmgr_runner::resume::missing_conversation_reason(profile)
+            ),
+        )
+        .hint(format!(
+            "start a new session with no history in this folder: {bin} run --agent {} --cwd {}{sandbox}; or pick another session: {bin} session list",
+            q(profile),
+            q(&clean(&s.cwd)),
+        )),
+    )
 }
 
 pub(super) fn plan(e: &Entry, fork: bool, no_sandbox: bool, denial: Option<&str>) -> Result<Plan> {
@@ -304,6 +329,14 @@ pub(super) fn tmgr_resume_checks(
 }
 
 pub(super) fn tmgr_resume_header(s: &SessionInfo, no_sandbox: bool) -> Vec<String> {
+    tmgr_resume_header_with(s, no_sandbox, log_id(s).is_some())
+}
+
+pub(super) fn tmgr_resume_header_with(
+    s: &SessionInfo,
+    no_sandbox: bool,
+    from_log: bool,
+) -> Vec<String> {
     let mut lines = vec![
         "Resume this session?".to_string(),
         format!("  session  {}", clean(&s.id)),
@@ -311,9 +344,58 @@ pub(super) fn tmgr_resume_header(s: &SessionInfo, no_sandbox: bool) -> Vec<Strin
         format!("  folder   {}", clean(&s.cwd)),
     ];
     if no_sandbox {
-        lines.push(conversation_line(s));
+        lines.push(conversation_line_with(s, from_log));
     }
     lines
+}
+
+pub(super) fn offer_fresh(o: &Opts, a: &ResumeArgs, s: &SessionInfo, e: Error) -> Result<i32> {
+    if !crate::interact::is_interactive() {
+        return Err(e);
+    }
+    let profile = s.profile.clone().unwrap_or_default();
+    eprintln!("error: {}", e.message);
+    eprintln!(
+        "  [n] start a NEW {} session in {} (no history)",
+        clean(&profile),
+        clean(&s.cwd)
+    );
+    eprintln!("  [l] pick another session ({} session list)", super::bin());
+    eprint!("  [c] cancel (default): ");
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|_| Error::new(Kind::Interrupted, "could not read the answer"))?;
+    match line.trim().to_ascii_lowercase().as_str() {
+        "n" => start_fresh(o, a, s, &profile),
+        "l" => Err(Error::new(Kind::Interrupted, "nothing was started")
+            .hint(format!("{} session list", super::bin()))),
+        _ => Err(Error::new(
+            Kind::Interrupted,
+            "cancelled, nothing was started",
+        )),
+    }
+}
+
+fn start_fresh(o: &Opts, a: &ResumeArgs, s: &SessionInfo, profile: &str) -> Result<i32> {
+    let bypass = a.mode == Some(PermissionMode::Bypass);
+    super::privilege::confirm(bypass, s.no_sandbox, false, false)?;
+    let cfg = runner_config()?;
+    daemon::start_background(&cfg).map_err(rerr)?;
+    let mut client = connect(&cfg)?;
+    super::privilege::check_caps(&client.welcome().caps, bypass, s.no_sandbox)?;
+    let req = run_create_run(
+        profile.to_string(),
+        s.cwd.clone(),
+        None,
+        None,
+        terminal_size(),
+        false,
+    );
+    let info = client
+        .create_run(elevated(req, a.mode, s.no_sandbox))
+        .map_err(rerr)?;
+    attach_or_report(o, &cfg, a, &info)
 }
 
 pub(super) fn resume_gate(
@@ -391,13 +473,14 @@ pub(super) fn with_found_conversation(
     s
 }
 
-pub(super) fn real_conversation(s: &SessionInfo) -> Option<String> {
+pub(super) fn log_id(s: &SessionInfo) -> Option<String> {
     let cfg = runner_config().ok()?;
     let log = cfg.dir.join("sessions").join(&s.id).join("output.log");
-    if s.profile
-        .as_deref()
-        .is_some_and(|p| id_from_log(&log, p).is_some())
-    {
+    id_from_log(&log, s.profile.as_deref()?)
+}
+
+pub(super) fn real_conversation(s: &SessionInfo) -> Option<String> {
+    if log_id(s).is_some() {
         return None;
     }
     unsandboxed_conversation(s, super::attach_export::home_dir(), Reads::current())
@@ -907,7 +990,10 @@ mod tests {
             ("agy", "9a1b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"),
         ] {
             let s = session(profile, true, Some(id));
-            assert_eq!(conversation_line(&s), format!("  conversation  {id}"));
+            assert_eq!(
+                conversation_line_with(&s, false),
+                format!("  conversation  {id}")
+            );
             let find = |_: &SessionInfo| Some(uid(9));
             assert_eq!(
                 with_found_conversation(&s, true, &find)
@@ -926,9 +1012,36 @@ mod tests {
         }
         let s = session("opencode", true, Some(&uid(1)));
         assert_eq!(
-            conversation_line(&s),
+            conversation_line_with(&s, false),
+            "  conversation  not recorded"
+        );
+        assert_eq!(
+            conversation_line_with(&s, true),
             "  conversation  taken from its recorded output"
         );
+    }
+
+    #[test]
+    fn a_flagged_resume_without_any_conversation_id_is_refused_before_the_prompt() {
+        let none = session("opencode", true, None);
+        let e = unresumable(&none, true, false).unwrap();
+        assert_eq!(e.kind, Kind::NotFound);
+        assert!(e.message.contains("not recorded"), "{}", e.message);
+        let hint = e.hint.unwrap();
+        assert!(
+            hint.contains("run --agent opencode --cwd /w --no-sandbox"),
+            "{hint}"
+        );
+        assert!(hint.contains("session list"), "{hint}");
+        assert!(unresumable(&none, false, false).is_none());
+        assert!(unresumable(&none, true, true).is_none());
+        let rec = session("opencode", true, Some("ses_dae3f7157ffewm4GNNzoVuBplk"));
+        assert!(unresumable(&rec, true, false).is_none());
+        let bad = session("opencode", true, Some(&uid(1)));
+        assert!(unresumable(&bad, true, false).is_some());
+        let mut raw = session("claude-code", true, None);
+        raw.profile = None;
+        assert!(unresumable(&raw, true, false).is_none());
     }
 
     #[test]
@@ -978,7 +1091,7 @@ mod tests {
         assert!(plain[1].contains("s_aaaaaaaaaa") && plain[2].contains("work?[2J"));
         assert!(plain[3].contains("/w") && plain.len() == 4);
         let flagged = tmgr_resume_header(&s, true);
-        assert_eq!(flagged[4], conversation_line(&s));
+        assert_eq!(flagged[4], conversation_line_with(&s, false));
     }
 
     #[test]

@@ -468,7 +468,7 @@ fn a_flagged_resume_of_a_tmgr_session_uses_its_recorded_conversation_not_the_out
 }
 
 #[test]
-fn a_flagged_resume_without_a_recorded_conversation_says_where_the_id_comes_from() {
+fn a_flagged_resume_without_a_recorded_conversation_offers_a_new_session_before_any_confirmation() {
     let rig = Rig::new();
     let (code, out) = rig.pty(
         &[
@@ -487,7 +487,10 @@ fn a_flagged_resume_without_a_recorded_conversation_says_where_the_id_comes_from
     let first = json_line(&out)["data"]["id"].as_str().unwrap().to_string();
     stop_and_wait(&rig, &first);
     let (_, out) = rig.pty(&["resume", &first, "--no-sandbox", "--no-attach"], CONSENT);
-    assert!(out.contains("taken from its recorded output"), "{out}");
+    assert!(out.contains("was not recorded"), "{out}");
+    assert!(out.contains("[n] start a NEW codex session"), "{out}");
+    assert!(!out.contains("Type no-sandbox"), "{out}");
+    assert!(!out.contains("Resume this session?"), "{out}");
 }
 
 #[test]

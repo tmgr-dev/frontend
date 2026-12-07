@@ -3182,21 +3182,10 @@ fn holds_success(cloud_run: bool, team: Option<&TeamLink>) -> bool {
 }
 
 fn missing_conversation_id(profile: &str) -> ApiErr {
-    let consent = tmgr_usage::consent::consent_read_only(&tmgr_usage::paths::Env::from_process());
-    let (allows_codex, allows_opencode) = consent.as_ref().map_or((false, false), |c| {
-        (
-            c.allows(tmgr_usage::Tool::Codex, false),
-            c.allows_opencode(),
-        )
-    });
-    let msg = match profile {
-        "opencode" if !allows_opencode => "the agent's conversation id was not recorded while the session ran, because reading OpenCode data was off; run `tmgr usage consent allow` and `tmgr usage consent opencode-allow` before starting the next session",
-        "codex" if !allows_codex => "the agent's conversation id was not recorded while the session ran, because reading Codex data was off; run `tmgr usage consent allow` before starting the next session",
-        "opencode" | "codex" => "the agent's conversation id was not recorded while the session ran (several sessions in one folder, or none matched), so it cannot be resumed; a session that ended before this was recorded stays unresumable with --no-sandbox",
-        "agy" => "the agent's conversation id was not recorded: it is visible only while the session was open, so it cannot be resumed with --no-sandbox",
-        _ => "the agent's conversation id was not found in the session log, so it cannot be resumed",
-    };
-    api(ErrorCode::NotFound, msg)
+    api(
+        ErrorCode::NotFound,
+        resume::missing_conversation_reason(profile),
+    )
 }
 
 fn needs_no_sandbox() -> ApiErr {
