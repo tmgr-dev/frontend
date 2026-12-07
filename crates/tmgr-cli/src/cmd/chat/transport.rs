@@ -114,11 +114,15 @@ fn unreachable(e: &(dyn std::error::Error + 'static)) -> String {
     };
     let os = std::iter::successors(Some(e), |e| e.source())
         .find_map(|e| e.downcast_ref::<std::io::Error>())
-        .and_then(|io| io.raw_os_error().map(|n| format!(", os error {n}")).or_else(|| match io.kind() {
-            std::io::ErrorKind::TimedOut => Some(", timed out".to_owned()),
-            std::io::ErrorKind::InvalidData => Some(", invalid data".to_owned()),
-            _ => None,
-        }))
+        .and_then(|io| {
+            io.raw_os_error()
+                .map(|n| format!(", os error {n}"))
+                .or_else(|| match io.kind() {
+                    std::io::ErrorKind::TimedOut => Some(", timed out".to_owned()),
+                    std::io::ErrorKind::InvalidData => Some(", invalid data".to_owned()),
+                    _ => None,
+                })
+        })
         .unwrap_or_default();
     format!("{UNREACHABLE} ({kind}{os})")
 }

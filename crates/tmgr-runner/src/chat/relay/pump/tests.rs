@@ -694,7 +694,8 @@ fn poll_failures_are_logged_with_their_cause_on_the_first_error_and_on_each_chan
     );
     assert_eq!(log.note("relay unreachable (timeout)"), None);
     assert_eq!(
-        log.note("relay unreachable (connect, os error 61)").as_deref(),
+        log.note("relay unreachable (connect, os error 61)")
+            .as_deref(),
         Some("failed: relay unreachable (connect, os error 61)")
     );
     assert_eq!(log.note(busy).as_deref(), Some("rate limited"));

@@ -176,7 +176,10 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
             .switch_models
             .iter()
             .filter(|(profile, _)| {
-                matches!(profile.as_str(), "claude-code" | "codex" | "opencode" | "agy")
+                matches!(
+                    profile.as_str(),
+                    "claude-code" | "codex" | "opencode" | "agy"
+                )
             })
             .map(|(profile, models)| (profile.clone(), models.clone()))
             .collect(),
@@ -537,14 +540,25 @@ mod tests {
     #[test]
     fn agents_the_index_cannot_carry_are_left_out_of_switch_models() {
         let mut s = snap(vec![info(RoomRef::manager(MACHINE), "Manager", None)]);
-        for profile in ["claude-code", "codex", "opencode", "agy", "cursor-agent", "aider"] {
+        for profile in [
+            "claude-code",
+            "codex",
+            "opencode",
+            "agy",
+            "cursor-agent",
+            "aider",
+        ] {
             s.switch_models
                 .insert(profile.into(), vec!["default".into()]);
         }
         let index = build_index(&s);
         index.validate().unwrap();
         assert_eq!(
-            index.switch_models.keys().map(String::as_str).collect::<Vec<_>>(),
+            index
+                .switch_models
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
             ["agy", "claude-code", "codex", "opencode"]
         );
     }
