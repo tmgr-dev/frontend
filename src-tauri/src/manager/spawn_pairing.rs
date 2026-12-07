@@ -110,6 +110,16 @@ fn drain(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<String
   })
 }
 
+#[cfg(unix)]
+fn runner_dir() -> Option<PathBuf> {
+  tmgr_ipc::dirs::runner_dir().ok()
+}
+
+#[cfg(not(unix))]
+fn runner_dir() -> Option<PathBuf> {
+  None
+}
+
 pub(crate) fn cli_env(var: impl Fn(&str) -> Option<OsString>, runner_dir: Option<PathBuf>) -> Vec<(String, OsString)> {
   let mut env: Vec<(String, OsString)> = ["HOME", "PATH"].iter().filter_map(|k| var(k).map(|v| ((*k).to_owned(), v))).collect();
   if let Some(dir) = runner_dir {
@@ -122,7 +132,7 @@ fn run_cli(args: Vec<String>) -> Result<String, String> {
   let cli = crate::agent_connect::resolve_tmgr_cli().ok_or_else(|| "the tmgr command was not found".to_owned())?;
   let mut cmd = Command::new(cli);
   cmd.args(args).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-  cmd.envs(cli_env(|k| std::env::var_os(k), tmgr_ipc::dirs::runner_dir().ok()));
+  cmd.envs(cli_env(|k| std::env::var_os(k), runner_dir()));
   let mut child = cmd.spawn().map_err(|e| format!("could not start the tmgr command: {e}"))?;
   let out = drain(child.stdout.take().ok_or_else(|| "no output from the tmgr command".to_owned())?);
   let err = drain(child.stderr.take().ok_or_else(|| "no output from the tmgr command".to_owned())?);
