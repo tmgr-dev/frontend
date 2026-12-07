@@ -443,9 +443,7 @@ pub fn capture(chat: &Chat, sessions: &[SessionInfo]) -> Vec<(String, String)> {
     super::agy::capture(chat, sessions, agy_allowed);
     titles.extend(super::agy::titles(chat, sessions, agy_allowed));
     super::opencode::capture(chat, sessions, opencode_allowed);
-    if let Some(c) = consent.as_ref() {
-        post_consent_hints(chat, sessions, c);
-    }
+    post_consent_hints(chat, sessions, &consent.unwrap_or_default());
     titles
 }
 
@@ -480,9 +478,12 @@ fn post_consent_hints(chat: &Chat, sessions: &[SessionInfo], c: &tmgr_usage::con
                 "`tmgr usage consent allow` (it also turns on Claude Code and Codex reading) and `tmgr usage consent {flag}`"
             )
         };
-        let text = format!(
+        let mut text = format!(
             "Replies are not mirrored to Manager chat because reading {name} transcripts is off. Run {steps} to turn it on."
         );
+        if kind == "opencode" {
+            text.push_str(" OpenCode is linked to a session only after you send one message to it from Manager chat.");
+        }
         let digest = sha2::Sha256::digest(format!("consent-hint:{kind}:{}", s.id).as_bytes());
         let id = format!(
             "m_{}",
@@ -972,6 +973,7 @@ mod tests {
         let b = bodies(&chat, "s_opencode01");
         assert_eq!(b.len(), 1);
         assert!(b[0].contains("`tmgr usage consent allow`") && b[0].contains("opencode-allow"));
+        assert!(b[0].contains("after you send one message"));
     }
 
     #[test]

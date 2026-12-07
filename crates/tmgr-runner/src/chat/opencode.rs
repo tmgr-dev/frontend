@@ -228,6 +228,16 @@ fn initial_cursor(conn: &Connection, id: &str, since_ms: u64) -> Cursor {
     .unwrap_or((0, String::new()))
 }
 
+fn end_cursor(conn: &Connection, id: &str) -> Cursor {
+    conn.query_row(
+        "SELECT time_created, id FROM message WHERE session_id=?1 \
+         ORDER BY time_created DESC, id DESC LIMIT 1",
+        params![id],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+    )
+    .unwrap_or((0, String::new()))
+}
+
 fn resolve(conn: &Connection, chat: &Chat, s: &SessionInfo) -> Option<(String, Cursor)> {
     let since_ms = s.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS);
     if let Some(id) = s
@@ -336,7 +346,7 @@ pub(crate) fn load_session_from_conn(
 ) -> Option<tmgr_session::Session> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, json_extract(data, '$.role') FROM message WHERE session_id=?1 ORDER BY rowid DESC LIMIT 500",
+            "SELECT id, json_extract(data, '$.role') FROM message WHERE session_id=?1 ORDER BY time_created DESC, id DESC LIMIT 500",
         )
         .ok()?;
     let mut messages: Vec<(String, Option<String>)> = stmt
@@ -567,6 +577,7 @@ fn text(conn: &Connection, message_id: &str) -> String {
 }
 
 fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: &Path) -> bool {
+    let exited = s.state.kind == StateKind::Exited;
     let room = tail::room_of(chat, s);
     t.room = room.clone();
     let mut known: HashSet<(u64, String)> = chat
@@ -621,7 +632,7 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
                 let finish = match data.get("finish").and_then(Value::as_str) {
                     Some(f) => f,
                     None if data.pointer("/time/completed").is_some() => "error",
-                    None if newer_user(conn, &t.id, created, &message_id) => "error",
+                    None if exited || newer_assistant(conn, &t.id, created, &message_id) => "error",
                     None => {
                         caught_up = false;
                         stopped = true;
@@ -727,9 +738,9 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
     caught_up
 }
 
-fn newer_user(conn: &Connection, session: &str, created: i64, id: &str) -> bool {
+fn newer_assistant(conn: &Connection, session: &str, created: i64, id: &str) -> bool {
     conn.query_row(
-        "SELECT count(*) FROM message WHERE session_id=?1 AND json_extract(data, '$.role')='user' \
+        "SELECT count(*) FROM message WHERE session_id=?1 AND json_extract(data, '$.role')='assistant' \
          AND (time_created, id) > (?2, ?3)",
         params![session, created, id],
         |r| r.get::<_, i64>(0),
@@ -813,11 +824,7 @@ fn capture_with(
             };
             let mut t = t;
             if t.ts == LEGACY_CURSOR {
-                (t.ts, t.after) = initial_cursor(
-                    &conn,
-                    &t.id,
-                    s.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS),
-                );
+                (t.ts, t.after) = end_cursor(&conn, &t.id);
             }
             save(store.dir(), &s.id, &t);
             tails.insert(s.id.clone(), t);
@@ -1261,7 +1268,7 @@ mod tests {
     }
 
     #[test]
-    fn an_abandoned_assistant_row_stops_blocking_once_a_newer_user_message_exists() {
+    fn an_abandoned_assistant_row_stops_blocking_once_a_newer_assistant_row_exists() {
         let tmp = tempfile::tempdir().unwrap();
         let chat = Chat::open(tmp.path());
         let now = super::super::now_ms() as i64;
@@ -1275,6 +1282,8 @@ mod tests {
         assert_eq!(t.after, "");
 
         add_user(&c, "msg_u2", "ses_one", "next", now + 5);
+        poll(&c, &chat, &s, &mut t, tmp.path());
+        assert_eq!(t.after, "");
         add_assistant(&c, "msg_a2", "ses_one", Some("stop"), now + 6);
         add_text(&c, "msg_a2", "ses_one", "1", "fresh reply", now + 6);
         poll(&c, &chat, &s, &mut t, tmp.path());
@@ -1286,6 +1295,81 @@ mod tests {
             .map(|m| m.body_md)
             .collect();
         assert!(bodies.contains(&"fresh reply".to_string()));
+    }
+
+    #[test]
+    fn a_user_row_queued_mid_stream_does_not_truncate_the_reply() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        let now = super::super::now_ms() as i64;
+        let s = session(now as u64 - 100);
+        let c = db();
+        add_session(&c, "ses_one", "/work", now);
+        add_assistant(&c, "msg_a1", "ses_one", None, now);
+        add_text(&c, "msg_a1", "ses_one", "1", "partial", now);
+        add_user(&c, "msg_u2", "ses_one", "queued follow-up", now + 5);
+        let mut t = tail_at(&chat, &s, "ses_one", (0, ""));
+        poll(&c, &chat, &s, &mut t, tmp.path());
+        assert_eq!(t.after, "");
+        assert!(chat
+            .history(&chat.session_room(&s.id), None, None)
+            .unwrap()
+            .is_empty());
+
+        finish_assistant(&c, "msg_a1", "stop");
+        c.execute(
+            "UPDATE part SET data=?1 WHERE message_id='msg_a1'",
+            [json!({"type":"text","text":"the full reply"}).to_string()],
+        )
+        .unwrap();
+        poll(&c, &chat, &s, &mut t, tmp.path());
+        poll(&c, &chat, &s, &mut t, tmp.path());
+        let replies: Vec<_> = chat
+            .history(&chat.session_room(&s.id), None, None)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.author.kind == AuthorKind::Session)
+            .map(|m| m.body_md)
+            .collect();
+        assert_eq!(replies, vec!["the full reply"]);
+    }
+
+    #[test]
+    fn a_legacy_saved_state_resumes_from_the_end_without_replaying() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        chat.set_activity_consent(true);
+        let now = super::super::now_ms() as i64;
+        let db_file = tmp.path().join("legacy.db");
+        {
+            let c = file_db(&db_file);
+            add_session(&c, "ses_old", "/work", now);
+            add_assistant(&c, "msg_a1", "ses_old", Some("stop"), now + 1);
+            add_text(&c, "msg_a1", "ses_old", "1", "already seen", now + 1);
+        }
+        let mut s = session(now as u64 - 100);
+        s.agent_session_id = Some("ses_old".into());
+        let path = saved_path(chat.store.as_ref().unwrap().dir(), &s.id).unwrap();
+        fs::write(&path, r#"{"id":"ses_old","seq":1}"#).unwrap();
+        let open_fn = |_: &SessionInfo| open_readonly(&db_file);
+        capture_with(&chat, &[s.clone()], true, &open_fn);
+        assert!(chat
+            .history(&chat.session_room(&s.id), None, None)
+            .unwrap()
+            .is_empty());
+        {
+            let c = Connection::open(&db_file).unwrap();
+            add_assistant(&c, "msg_a2", "ses_old", Some("stop"), now + 2);
+            add_text(&c, "msg_a2", "ses_old", "1", "new reply", now + 2);
+        }
+        capture_with(&chat, &[s.clone()], true, &open_fn);
+        let bodies: Vec<_> = chat
+            .history(&chat.session_room(&s.id), None, None)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.body_md)
+            .collect();
+        assert_eq!(bodies, vec!["new reply"]);
     }
 
     #[test]
