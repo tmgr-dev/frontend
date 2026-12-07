@@ -891,8 +891,19 @@ pub struct RoomInfo {
     pub artifact_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_dialog: Option<InteractiveDialog>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_capture_blocked"
+    )]
     pub capture_blocked: Option<CaptureBlocked>,
+}
+
+fn lenient_capture_blocked<'de, D>(d: D) -> Result<Option<CaptureBlocked>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<serde_json::Value>::deserialize(d)?.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1950,6 +1961,22 @@ mod tests {
             .unwrap()
             .get("capture_blocked")
             .is_none());
+    }
+
+    #[test]
+    fn room_info_unknown_capture_agent_or_state_is_dropped() {
+        for bad in [
+            json!({ "agent": "gemini", "state": "unset" }),
+            json!({ "agent": "claude", "state": "maybe" }),
+        ] {
+            let info: RoomInfo = serde_json::from_value(json!({
+                "room": { "kind": "session", "machine": "m_0123456789abcdef", "session": "s_abcdefghij" },
+                "title": "dev",
+                "capture_blocked": bad
+            }))
+            .unwrap();
+            assert_eq!(info.capture_blocked, None);
+        }
     }
 
     #[test]

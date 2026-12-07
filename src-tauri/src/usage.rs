@@ -187,17 +187,16 @@ fn consent_set_inner(
   consent_out(env, &dir, &store)
 }
 
-fn grant_agent_inner(env: &Env, now: DateTime<Utc>, agent: ConsentAgent) -> Result<UsageConsentOut, String> {
-  let (dir, store) = open(env)?;
-  store.grant_agent(agent, now).map_err(user_error)?;
-  consent_out(env, &dir, &store)
+fn grant_agent_inner(env: &Env, now: DateTime<Utc>, agent: ConsentAgent) -> Result<(), String> {
+  let (_, store) = open(env)?;
+  store.grant_agent(agent, now).map(drop).map_err(user_error)
 }
 
 pub(crate) async fn grant_agent(agent: ConsentAgent) -> Result<(), String> {
   if snap() {
     return Err(SNAP_REASON.into());
   }
-  blocking(move || grant_agent_inner(&Env::from_process(), Utc::now(), agent).map(drop)).await
+  blocking(move || grant_agent_inner(&Env::from_process(), Utc::now(), agent)).await
 }
 
 const BUSY: &str = "A scan is running. Try again in a moment.";

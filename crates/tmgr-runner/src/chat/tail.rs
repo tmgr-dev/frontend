@@ -106,7 +106,7 @@ fn agent_of(s: &SessionInfo) -> Option<Agent> {
     )
 }
 
-pub(crate) fn consent_agent_of(s: &SessionInfo) -> Option<ConsentAgent> {
+pub fn consent_agent_of(s: &SessionInfo) -> Option<ConsentAgent> {
     match agent_of(s) {
         Some(Agent::Claude) => return Some(ConsentAgent::Claude),
         Some(Agent::Codex) => return Some(ConsentAgent::Codex),
@@ -121,6 +121,8 @@ pub(crate) fn consent_agent_of(s: &SessionInfo) -> Option<ConsentAgent> {
         None
     }
 }
+
+pub(crate) const CONSENT_TTL: Duration = Duration::from_secs(1);
 
 pub(crate) fn capture_block(agent: ConsentAgent, c: &LogConsent) -> Option<CaptureBlocked> {
     if agent.allowed(c) {
@@ -605,7 +607,7 @@ fn capture_in(
     home: Option<&Path>,
 ) -> Vec<(String, String)> {
     let consent = tmgr_usage::consent::consent_read_only(env);
-    chat.set_consent_snapshot(consent.unwrap_or_default());
+    chat.set_consent_snapshot(consent.unwrap_or_default(), Instant::now());
     for s in sessions
         .iter()
         .filter(|s| s.state.kind != StateKind::Exited)
@@ -613,10 +615,18 @@ fn capture_in(
         let Some(agent) = consent_agent_of(s) else {
             continue;
         };
-        if let Some(line) = capture_off_warning(chat, s, agent, &consent.unwrap_or_default()) {
+        let c = consent.unwrap_or_default();
+        if capture_block(agent, &c).is_none() {
+            lock(&chat.capture_warned).remove(&s.id);
+        } else if let Some(line) = capture_off_warning(chat, s, agent, &c) {
             crate::daemon::log(&line);
         }
     }
+    lock(&chat.capture_warned).retain(|id| {
+        sessions
+            .iter()
+            .any(|s| s.id == *id && s.state.kind != StateKind::Exited)
+    });
     let claude_allowed = consent
         .as_ref()
         .is_some_and(|c| c.allows(tmgr_usage::Tool::Claude, false));
@@ -1374,6 +1384,79 @@ mod tests {
         capture_in(&chat, &codex, &env, None);
         let c = chat.consent_snapshot().unwrap();
         assert_eq!(capture_block(ConsentAgent::Codex, &c), None);
+    }
+
+    #[test]
+    fn a_grant_clears_the_block_after_the_ttl_without_a_capture_tick() {
+        use tmgr_usage::consent::ConsentAgent;
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("usage");
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = tmgr_usage::paths::Env {
+            home: Some(t.path().to_path_buf()),
+            vars: [("TMGR_USAGE_DIR".to_string(), dir.display().to_string())]
+                .into_iter()
+                .collect(),
+        };
+        let chat = Chat::open(&t.path().join("run"));
+        let codex = [info(SID, "codex", "working")];
+        capture_in(&chat, &codex, &env, None);
+        let c = chat.consent_snapshot().unwrap();
+        assert!(capture_block(ConsentAgent::Codex, &c).is_some());
+
+        let store = tmgr_usage::store::Store::open(&tmgr_usage::paths::db_path(&dir)).unwrap();
+        store
+            .grant_agent(ConsentAgent::Codex, chrono::Utc::now())
+            .unwrap();
+        let now = Instant::now();
+        chat.refresh_consent(&env, now);
+        assert!(capture_block(ConsentAgent::Codex, &chat.consent_snapshot().unwrap()).is_some());
+        chat.refresh_consent(&env, now + CONSENT_TTL + Duration::from_millis(1));
+        assert_eq!(
+            capture_block(ConsentAgent::Codex, &chat.consent_snapshot().unwrap()),
+            None
+        );
+    }
+
+    #[test]
+    fn a_grant_forgets_the_warning_and_a_later_revoke_warns_again() {
+        use tmgr_usage::consent::{ConsentChange, ReadLogs};
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("usage");
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = tmgr_usage::paths::Env {
+            home: Some(t.path().to_path_buf()),
+            vars: [("TMGR_USAGE_DIR".to_string(), dir.display().to_string())]
+                .into_iter()
+                .collect(),
+        };
+        let chat = Chat::open(&t.path().join("run"));
+        let codex = [info(SID, "codex", "working")];
+        let store = tmgr_usage::store::Store::open(&tmgr_usage::paths::db_path(&dir)).unwrap();
+        let set = |state| {
+            store
+                .change_log_consent(
+                    &ConsentChange {
+                        state: Some(state),
+                        claude: None,
+                        codex: None,
+                        agy: None,
+                        opencode: None,
+                    },
+                    chrono::Utc::now(),
+                )
+                .unwrap();
+        };
+        capture_in(&chat, &codex, &env, None);
+        assert!(lock(&chat.capture_warned).contains(SID));
+        set(ReadLogs::Granted);
+        capture_in(&chat, &codex, &env, None);
+        assert!(!lock(&chat.capture_warned).contains(SID));
+        set(ReadLogs::Denied);
+        capture_in(&chat, &codex, &env, None);
+        assert!(lock(&chat.capture_warned).contains(SID));
+        capture_in(&chat, &[], &env, None);
+        assert!(lock(&chat.capture_warned).is_empty());
     }
 
     #[test]

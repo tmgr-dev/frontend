@@ -260,7 +260,7 @@ pub struct Chat {
     session_ctrl_res_sink: Mutex<Option<SessionCtrlResFn>>,
     folder_res_sink: Mutex<Option<FolderResFn>>,
     rooms_wake: Arc<relay::pump::RoomsWake>,
-    consent: Mutex<Option<tmgr_usage::consent::LogConsent>>,
+    consent: Mutex<Option<(tmgr_usage::consent::LogConsent, Instant)>>,
     capture_warned: Mutex<HashSet<String>>,
     receipts_sent: Mutex<VecDeque<(String, ReceiptState)>>,
     blobs: Option<Arc<blobs::BlobStore>>,
@@ -594,14 +594,23 @@ impl Chat {
     }
 
     pub(crate) fn consent_snapshot(&self) -> Option<tmgr_usage::consent::LogConsent> {
-        *lock(&self.consent)
+        lock(&self.consent).map(|(c, _)| c)
     }
 
-    fn set_consent_snapshot(&self, c: tmgr_usage::consent::LogConsent) {
+    pub(crate) fn refresh_consent(&self, env: &tmgr_usage::paths::Env, now: Instant) {
+        let stale = lock(&self.consent)
+            .is_none_or(|(_, at)| now.saturating_duration_since(at) >= tail::CONSENT_TTL);
+        if stale {
+            let c = tmgr_usage::consent::consent_read_only(env).unwrap_or_default();
+            self.set_consent_snapshot(c, now);
+        }
+    }
+
+    fn set_consent_snapshot(&self, c: tmgr_usage::consent::LogConsent, now: Instant) {
         let changed = {
             let mut cur = lock(&self.consent);
-            let changed = *cur != Some(c);
-            *cur = Some(c);
+            let changed = cur.map(|(old, _)| old) != Some(c);
+            *cur = Some((c, now));
             changed
         };
         if changed {

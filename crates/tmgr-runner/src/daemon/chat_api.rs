@@ -148,6 +148,10 @@ impl Runner {
     }
 
     fn decorate_consent(&self, rooms: &mut [tmgr_ipc::chat::RoomInfo]) {
+        self.chat.refresh_consent(
+            &tmgr_usage::paths::Env::from_process(),
+            std::time::Instant::now(),
+        );
         let Some(consent) = self.chat.consent_snapshot() else {
             return;
         };

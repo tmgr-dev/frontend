@@ -1,5 +1,7 @@
+use tmgr_ipc::api::{SessionInfo, StateKind};
 use tmgr_runner::attach::Format;
-use tmgr_usage::consent::{capture_off_line, consent_read_only, ConsentAgent, LogConsent};
+use tmgr_runner::chat::tail::consent_agent_of;
+use tmgr_usage::consent::{capture_off_line, consent_read_only, LogConsent};
 use tmgr_usage::paths::Env;
 use tmgr_usage::Tool;
 
@@ -14,14 +16,11 @@ const CLAUDE_OFF: &str =
     "Claude Code titles and questions are off: turn it on in TMGR desktop (AI Usage)";
 const CODEX_OFF: &str = "Codex titles and questions are off: turn it on in TMGR desktop (AI Usage)";
 
-pub fn capture_off_line_for(profile: Option<&str>, env: &Env) -> Option<String> {
-    let agent = match profile? {
-        "claude-code" => ConsentAgent::Claude,
-        "codex" => ConsentAgent::Codex,
-        "agy" => ConsentAgent::Agy,
-        "opencode" => ConsentAgent::Opencode,
-        _ => return None,
-    };
+pub fn capture_off_line_for(s: &SessionInfo, env: &Env) -> Option<String> {
+    if s.state.kind == StateKind::Exited {
+        return None;
+    }
+    let agent = consent_agent_of(s)?;
     let c: LogConsent = consent_read_only(env).unwrap_or_default();
     (!agent.allowed(&c)).then(|| capture_off_line(agent, c.state))
 }
@@ -71,7 +70,7 @@ mod tests {
     use super::*;
     use chrono::Utc;
     use std::collections::HashMap;
-    use tmgr_usage::consent::{ConsentChange, ReadLogs};
+    use tmgr_usage::consent::{ConsentAgent, ConsentChange, ReadLogs};
     use tmgr_usage::paths::db_path;
     use tmgr_usage::Store;
 
@@ -173,27 +172,51 @@ mod tests {
         assert!(r.any());
     }
 
+    fn session(profile: Option<&str>, argv0: &str, kind: &str) -> SessionInfo {
+        serde_json::from_value(serde_json::json!({
+            "id": "s_attach0001", "name": "work", "argv": [argv0], "cwd": "/x", "profile": profile,
+            "state": {"kind": kind, "since_ms": 0, "detail": null},
+            "created_ms": 1, "cols": 80, "rows": 24, "shim_pid": 1, "child_pid": 2,
+        }))
+        .unwrap()
+    }
+
     #[test]
     fn the_attached_agents_line_follows_its_own_flag_and_the_denied_state() {
         let tmp = tempfile::tempdir().unwrap();
         let env = env_in(tmp.path());
         assert_eq!(
-            capture_off_line_for(Some("agy"), &env),
+            capture_off_line_for(&session(Some("agy"), "agy", "working"), &env),
             Some(capture_off_line(ConsentAgent::Agy, ReadLogs::Unset))
         );
-        assert!(capture_off_line_for(Some("claude-code"), &env).is_some());
-        assert_eq!(capture_off_line_for(Some("my-profile"), &env), None);
-        assert_eq!(capture_off_line_for(None, &env), None);
-        set(tmp.path(), change(Some(ReadLogs::Granted), None, None));
-        assert_eq!(capture_off_line_for(Some("claude-code"), &env), None);
+        assert!(
+            capture_off_line_for(&session(Some("claude-code"), "claude", "working"), &env)
+                .is_some()
+        );
         assert_eq!(
-            capture_off_line_for(Some("opencode"), &env),
+            capture_off_line_for(&session(Some("my-profile"), "claude", "working"), &env),
+            None
+        );
+        let bare = |argv0, kind| session(None, argv0, kind);
+        assert!(capture_off_line_for(&bare("/usr/local/bin/claude", "working"), &env).is_some());
+        assert!(capture_off_line_for(&bare("opencode", "waiting"), &env).is_some());
+        assert_eq!(capture_off_line_for(&bare("claude", "exited"), &env), None);
+        assert_eq!(capture_off_line_for(&bare("vim", "working"), &env), None);
+        set(tmp.path(), change(Some(ReadLogs::Granted), None, None));
+        assert_eq!(
+            capture_off_line_for(&session(Some("claude-code"), "claude", "working"), &env),
+            None
+        );
+        assert_eq!(
+            capture_off_line_for(&session(Some("opencode"), "opencode", "working"), &env),
             Some(capture_off_line(ConsentAgent::Opencode, ReadLogs::Granted))
         );
         set(tmp.path(), change(Some(ReadLogs::Denied), None, None));
-        assert!(capture_off_line_for(Some("codex"), &env)
-            .unwrap()
-            .ends_with("run `tmgr usage consent allow`"));
+        assert!(
+            capture_off_line_for(&session(Some("codex"), "codex", "working"), &env)
+                .unwrap()
+                .ends_with("run `tmgr usage consent allow`")
+        );
     }
 
     #[test]

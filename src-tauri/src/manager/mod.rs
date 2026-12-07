@@ -100,7 +100,7 @@ fn capture_target(rooms: &[RoomInfo], room: &RoomRef) -> Result<tmgr_usage::cons
   use tmgr_usage::consent::ConsentAgent;
   let info = rooms
     .iter()
-    .find(|r| r.room == *room && r.local && r.room.kind == backend::RoomKind::Session)
+    .find(|r| local_switch_room(rooms, room) && r.room == *room)
     .ok_or_else(|| "Reply capture can only be allowed for a session on this computer.".to_owned())?;
   let blocked = info.capture_blocked.ok_or_else(|| "Reply capture is not blocked in this room.".to_owned())?;
   Ok(match blocked.agent {
@@ -1710,9 +1710,27 @@ mod tests {
   #[test]
   fn allow_capture_grants_the_agent_the_local_room_reports() {
     let rooms = capture_fixture(serde_json::json!([
+      {"room":{"kind":"manager","machine":"mx_local"},"title":"Manager","local":true},
       {"room":{"kind":"session","machine":"mx_local","session":"s_abcdefghij"},"title":"Local","local":true,"capture_blocked":{"agent":"agy","state":"unset"}}
     ]));
     assert_eq!(super::capture_target(&rooms, &session_ref("mx_local")), Ok(tmgr_usage::consent::ConsentAgent::Agy));
+  }
+
+  #[test]
+  fn allow_capture_rejects_a_local_flagged_room_of_another_machine() {
+    let rooms = capture_fixture(serde_json::json!([
+      {"room":{"kind":"manager","machine":"mx_local"},"title":"Manager","local":true},
+      {"room":{"kind":"session","machine":"mx_remote","session":"s_abcdefghij"},"title":"Remote","local":true,"capture_blocked":{"agent":"codex","state":"denied"}}
+    ]));
+    assert!(super::capture_target(&rooms, &session_ref("mx_remote")).is_err());
+  }
+
+  #[test]
+  fn allow_capture_rejects_when_the_local_machine_is_unknown() {
+    let rooms = capture_fixture(serde_json::json!([
+      {"room":{"kind":"session","machine":"mx_local","session":"s_abcdefghij"},"title":"Local","local":true,"capture_blocked":{"agent":"agy","state":"unset"}}
+    ]));
+    assert!(super::capture_target(&rooms, &session_ref("mx_local")).is_err());
   }
 
   #[test]
