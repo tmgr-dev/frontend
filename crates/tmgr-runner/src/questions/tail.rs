@@ -378,6 +378,23 @@ pub fn locate_codex_rollout_for_pid(home: &Path, pid: u32, cwd: &str) -> Option<
         .find(|path| rollout_cwd(&root, path).as_deref() == Some(cwd))
 }
 
+pub fn locate_codex_rollouts_in_cwd(home: &Path, cwd: &str) -> Vec<PathBuf> {
+    let root = home.join(".codex").join("sessions");
+    if !std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
+        return Vec::new();
+    }
+    let mut files = Vec::new();
+    let mut budget = WALK_BUDGET;
+    collect(&root, 0, &mut files, &mut budget);
+    files.sort();
+    let skip = files.len().saturating_sub(ROLLOUT_CHECK * 4);
+    files
+        .into_iter()
+        .skip(skip)
+        .filter(|p| rollout_cwd(&root, p).is_some_and(|c| c == cwd))
+        .collect()
+}
+
 pub fn locate_codex_rollout_of(home: &Path, id: &str) -> Option<(PathBuf, Option<String>)> {
     let path = locate_codex_rollout(home, Some(id), "")?;
     let root = home.join(".codex").join("sessions");

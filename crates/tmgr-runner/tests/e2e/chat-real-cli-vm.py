@@ -159,7 +159,7 @@ def wait_ready(vm, sid, timeout):
 def run_kind(vm, dev, desk, listener, machine, kind, timeout, outdir):
     res = {"kind": kind, "sent": False, "receipt": False, "reply": False, "latency_ms": None, "reason": None}
     name = f"e2e-{kind}"
-    out = vm.sh(f"tmgr run --agent {kind} --no-sandbox --cwd $HOME/work --name {name} 2>&1", check=False, timeout=600)
+    out = vm.sh(f"(sleep 2; printf 'no-sandbox\\n') | script -q /dev/null tmgr run --agent {kind} --no-sandbox --cwd $HOME/work --name {name} --no-attach --no-worktree 2>&1", check=False, timeout=600)
     m = re.search(r"\b(s_[a-z0-9]+)", out)
     if not m:
         res["reason"] = "session did not start: " + out.strip()[-200:]
