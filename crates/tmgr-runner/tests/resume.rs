@@ -114,6 +114,9 @@ impl H {
     }
 
     fn start(&mut self) {
+        let cfg = self.tmp.path().join("c").join("tmgr");
+        private_dir(&cfg);
+        fs::write(cfg.join("config.toml"), "[runner]\nauto_restore = false\n").unwrap();
         let err = fs::File::create(self.tmp.path().join("runner.err")).unwrap();
         self.runner = Some(
             Command::new(HOST)
