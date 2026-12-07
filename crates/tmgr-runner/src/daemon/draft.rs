@@ -926,6 +926,87 @@ mod tests {
         assert!(s.active_dialog().is_none());
     }
 
+    fn claude_argv_session(leader_exe: &str, leader_argv: &[&str], fresh: bool) -> Arc<Session> {
+        let s = profileless_shell(leader_exe, leader_argv);
+        lock(&s.inner).meta.argv = vec!["claude".into()];
+        let at = if fresh {
+            Instant::now()
+        } else {
+            Instant::now() - Duration::from_secs(30)
+        };
+        *lock(&s.fg) = Some((77, at));
+        s
+    }
+
+    fn approval_prompt() -> String {
+        include_str!("../../profiles/screens/claude-bash-subagent-warning-approval.txt")
+            .replace('\n', "\r\n")
+    }
+
+    #[test]
+    fn a_profileless_claude_argv_session_with_an_editor_in_front_has_no_dialog() {
+        let (_t, s, rx) = lone_session_for("claude-code", 160, 40);
+        std::mem::forget(_t);
+        {
+            let mut i = lock(&s.inner);
+            i.meta.profile = None;
+            i.meta.argv = vec!["claude".into()];
+        }
+        crate::agentid::fake_process(78, "/usr/bin/vim", &["vim"]);
+        *lock(&s.fg) = Some((78, Instant::now()));
+        s.feed(approval_prompt().as_bytes(), true);
+        assert!(s.active_dialog().is_none());
+        let err = s
+            .resolve_dialog(
+                "0000000000000000",
+                Some(0),
+                None,
+                None,
+                DialogSender::LocalCli,
+                DesktopPolicy::Safe,
+            )
+            .unwrap_err();
+        assert!(matches!(err, ResolveDialogErr::Stale(_)));
+        assert!(queued(&rx).is_empty());
+    }
+
+    #[test]
+    fn a_profileless_claude_argv_session_with_a_stale_foreground_falls_back_to_argv() {
+        let s = claude_argv_session("/usr/bin/vim", &["vim"], false);
+        s.feed(approval_prompt().as_bytes(), true);
+        assert!(s.active_dialog().is_some());
+    }
+
+    #[test]
+    fn a_profileless_claude_argv_session_with_the_agent_in_front_has_a_dialog() {
+        let s = claude_argv_session("/h/.local/share/claude/versions/2.1.336", &["claude"], true);
+        s.feed(approval_prompt().as_bytes(), true);
+        assert!(s.active_dialog().is_some());
+    }
+
+    #[test]
+    fn a_profiled_session_with_another_process_in_front_has_no_dialog() {
+        let (_t, s, rx) = lone_session_for("claude-code", 160, 40);
+        s.feed(approval_prompt().as_bytes(), true);
+        let child = lock(&s.inner).meta.child_pid;
+        *lock(&s.fg) = Some((i32::try_from(child).unwrap(), Instant::now()));
+        let d = s.active_dialog().expect("agent in front keeps the dialog");
+        *lock(&s.fg) = Some((i32::try_from(child).unwrap() + 1, Instant::now()));
+        assert!(s.active_dialog().is_none());
+        let err = s
+            .resolve_dialog(
+                &d.dialog_id,
+                Some(0),
+                None,
+                None,
+                DialogSender::LocalCli,
+                DesktopPolicy::Safe,
+            )
+            .unwrap_err();
+        assert!(matches!(err, ResolveDialogErr::Stale(_)));
+        assert!(queued(&rx).is_empty());
+    }
+
     #[test]
     fn resolve_dialog_enforces_stale_expired_duplicate_and_aba_guards() {
         let (_t, s, rx) = lone_session_for("claude-code", 160, 40);

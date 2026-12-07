@@ -21,7 +21,6 @@ const WHY_MAX: usize = 300;
 const PENDING_CAP: usize = 64;
 const PENDING_GIVE_UP: Duration = Duration::from_secs(300);
 const BUSY_CAP: usize = 64;
-const SCREEN_SETTLE_TICKS: u32 = 3;
 const BUSY_WHY: &str = "the runner was busy, answer in terminal";
 
 #[derive(Default)]
@@ -40,7 +39,7 @@ pub(super) struct PollRelay {
 #[derive(Default)]
 struct ScreenSeen {
     generation: u64,
-    ticks: u32,
+    shown: bool,
 }
 
 struct PendingClose {
@@ -227,24 +226,22 @@ impl Runner {
         self.chat.append(msg).map(|_| ())
     }
 
-    fn screen_poll_for(&self, s: &Session) -> Option<AskPoll> {
-        let picker = s.poll_strict_picker();
+    fn screen_poll_for(&self, s: &Session, active: bool) -> Option<AskPoll> {
+        let picker = if active { s.poll_strict_picker() } else { None };
         let mut seen = lock(&self.poll_relay.screen_seen);
+        if picker.is_none() && !seen.contains_key(&s.id) {
+            return None;
+        }
         let st = seen.entry(s.id.clone()).or_default();
         let Some(p) = picker else {
-            if st.ticks > 0 {
+            if st.shown {
                 st.generation += 1;
-                st.ticks = 0;
+                st.shown = false;
             }
             return None;
         };
-        st.ticks = st.ticks.saturating_add(1);
-        let need = if self.chat.claude_read() {
-            SCREEN_SETTLE_TICKS
-        } else {
-            1
-        };
-        (st.ticks >= need).then(|| screen_poll(st.generation, &p))
+        st.shown = true;
+        Some(screen_poll(st.generation, &p))
     }
 
     fn poll_observe(&self) {
@@ -253,15 +250,12 @@ impl Runner {
         let mut seen = Vec::new();
         for s in sessions.iter().filter(|s| !s.is_exited()) {
             let claude = s.poll_claude();
+            let screen_poll = self.screen_poll_for(s, claude && !self.chat.claude_read());
             if !claude && !tracked.contains(&s.id) {
                 continue;
             }
             let poll = claude
-                .then(|| {
-                    self.chat
-                        .asking_poll(&s.id)
-                        .or_else(|| self.screen_poll_for(s))
-                })
+                .then(|| self.chat.asking_poll(&s.id).or(screen_poll))
                 .flatten();
             if poll.is_none() && !tracked.contains(&s.id) {
                 continue;
@@ -274,6 +268,8 @@ impl Runner {
                 s.has_shim() && s.foreground_is_agent(),
             ));
         }
+        lock(&self.poll_relay.screen_seen)
+            .retain(|id, _| sessions.iter().any(|s| s.id == *id && !s.is_exited()));
         let actions: Vec<Action> = {
             let mut desk = lock(&self.poll_relay.desk);
             let mut out: Vec<Action> = tracked
@@ -799,8 +795,57 @@ mod tests {
         e.consent.store(false, Ordering::SeqCst);
         ask(&e, vec![scope_q()]);
         tick(&e);
-        assert!(cards(&e).iter().all(|c| c.card_id.starts_with("poll_")));
+        let c = cards(&e);
+        assert!(!c.is_empty());
+        assert!(c
+            .iter()
+            .flat_map(|c| &c.questions)
+            .flat_map(|q| &q.options)
+            .all(|o| o.description.is_empty()));
         assert!(e.rt.chat.asking_poll(SID).is_none());
+    }
+
+    #[test]
+    fn with_consent_a_screen_picker_without_a_transcript_poll_is_not_a_card() {
+        let e = env();
+        show(&e.s, &rows_of(SHORT));
+        assert!(e.rt.chat.claude_read());
+        for _ in 0..10 {
+            tick(&e);
+        }
+        assert!(polls(&e).is_empty());
+    }
+
+    #[test]
+    fn a_picker_that_reappears_after_a_skipped_tick_is_a_new_card() {
+        let e = env();
+        no_consent(&e);
+        let profile = lock(&e.s.inner).meta.profile.clone();
+        show(&e.s, &rows_of(SHORT));
+        tick(&e);
+        assert_eq!(cards(&e).len(), 1);
+        show(&e.s, &rows_of("plain output"));
+        profileless(&e, "/bin/zsh", &["-zsh"]);
+        e.rt.poll_observe();
+        assert_eq!(closes(&e).len(), 1);
+        show(&e.s, &rows_of(SHORT));
+        lock(&e.s.inner).meta.profile = profile;
+        tick(&e);
+        let all = cards(&e);
+        assert_eq!(all.len(), 2);
+        assert_ne!(all[0].card_id, all[1].card_id);
+    }
+
+    #[test]
+    fn screen_bookkeeping_of_a_removed_session_is_pruned() {
+        let e = env();
+        no_consent(&e);
+        show(&e.s, &rows_of(SHORT));
+        tick(&e);
+        assert!(lock(&e.rt.poll_relay.screen_seen).contains_key(SID));
+        lock(&e.rt.sessions).remove(SID);
+        e.rt.poll_observe();
+        assert!(!lock(&e.rt.poll_relay.screen_seen).contains_key(SID));
     }
 
     #[test]

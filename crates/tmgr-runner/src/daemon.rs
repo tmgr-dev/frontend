@@ -1447,32 +1447,35 @@ impl Session {
         consumed.is_none_or(|c| key > c).then_some(ev)
     }
 
+    fn fresh_foreground_is_agent(&self, i: &Inner) -> Option<bool> {
+        let (pg, at) = (*lock(&self.fg))?;
+        (at.elapsed() <= STAT_FRESH).then(|| {
+            if i.meta.profile.is_some() {
+                u32::try_from(pg).is_ok_and(|p| p == i.meta.child_pid)
+            } else {
+                self.leader.profile(pg).is_some()
+            }
+        })
+    }
+
     fn effective_profile(&self, i: &Inner) -> Option<String> {
         if let Some(p) = &i.meta.profile {
             return Some(p.clone());
         }
-        let leader = (*lock(&self.fg)).and_then(|(pg, _)| self.leader.profile(pg));
-        leader
-            .or_else(|| {
+        let sample = (*lock(&self.fg)).filter(|(_, at)| at.elapsed() <= STAT_FRESH);
+        match sample {
+            Some((pg, _)) => self.leader.profile(pg),
+            None => {
                 let argv0 = i.meta.argv.first().map_or("", String::as_str);
                 crate::agentid::profile_of(argv0, &i.meta.argv)
-            })
-            .map(str::to_string)
+            }
+        }
+        .map(str::to_string)
     }
 
     fn foreground_is_agent(&self) -> bool {
         let i = lock(&self.inner);
-        let profiled = i.meta.profile.is_some();
-        let child = i.meta.child_pid;
-        drop(i);
-        lock(&self.fg).is_some_and(|(pg, at)| {
-            at.elapsed() <= STAT_FRESH
-                && if profiled {
-                    u32::try_from(pg).is_ok_and(|p| p == child)
-                } else {
-                    self.leader.profile(pg).is_some()
-                }
-        })
+        self.fresh_foreground_is_agent(&i) == Some(true)
     }
 
     fn card(&self) -> Option<PermissionCard> {
@@ -1628,6 +1631,7 @@ impl Session {
         if self.effective(&i).kind == StateKind::Exited
             || !self.has_shim()
             || Self::is_mid_frame(&i, Instant::now())
+            || self.fresh_foreground_is_agent(&i) == Some(false)
         {
             return None;
         }
@@ -1662,6 +1666,11 @@ impl Session {
             if self.effective(&i).kind == StateKind::Exited || !self.has_shim() {
                 return Err(ResolveDialogErr::Stale(
                     "session is no longer running".into(),
+                ));
+            }
+            if self.fresh_foreground_is_agent(&i) == Some(false) {
+                return Err(ResolveDialogErr::Stale(
+                    "the interactive prompt is no longer open or was already resolved".into(),
                 ));
             }
             if Self::is_mid_frame(&i, Instant::now()) {
