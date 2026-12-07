@@ -11,6 +11,7 @@ pub mod presence;
 pub mod relay;
 pub mod remote_policy;
 pub mod secret_drop;
+pub mod spawn_pairing;
 pub mod stt;
 pub mod tts;
 
