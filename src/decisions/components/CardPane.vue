@@ -5,6 +5,13 @@
 				kindLabel(card.kind)
 			}}</span>
 			<span class="tag src">{{ sourceLabel(card) }}</span>
+			<span
+				v-if="priority"
+				class="tag prio"
+				:class="'p-' + card.priority"
+				data-priority
+				>{{ priority }}</span
+			>
 			<span v-if="card.session_gone" class="tag gone">{{
 				$t('decisions.card.sessionEnded')
 			}}</span>
@@ -16,14 +23,17 @@
 			<span
 				v-if="listen"
 				class="tag listen"
-				:class="{ on: card.listening }"
+				:class="listenState"
+				:title="listenHint ?? undefined"
 				data-listen
 				>{{ listen }}</span
 			>
 			<span v-if="card.updated_ms" class="upd">{{
 				$t('decisions.card.updatedAt', { time: updatedLabel(card.updated_ms) })
 			}}</span>
-			<span>{{ $t('decisions.card.position', { position, total }) }}</span>
+			<span v-if="position > 0">{{
+				$t('decisions.card.position', { position, total })
+			}}</span>
 		</div>
 		<h1>{{ card.title }}</h1>
 		<div v-if="contextHtml" class="ctx-copyable">
@@ -209,13 +219,17 @@
 		answerDetail,
 		cardMode,
 		deliveryLabel,
+		listenHint,
 		listenLabel,
+		listenState,
 		unpickedLabel,
 		type CardMode,
+		type ListenState,
 	} from '../answer';
 	import {
 		isHttpUrl,
 		kindLabel,
+		priorityLabel,
 		linkLabel,
 		linkSections,
 		recommendedOption,
@@ -272,6 +286,15 @@
 			listen(): string | null {
 				return listenLabel(this.card);
 			},
+			listenState(): ListenState | null {
+				return listenState(this.card);
+			},
+			listenHint(): string | null {
+				return listenHint(this.card);
+			},
+			priority(): string | null {
+				return priorityLabel(this.card);
+			},
 			unpicked(): string | null {
 				return unpickedLabel(this.card);
 			},
@@ -288,7 +311,10 @@
 				return renderWithCopy(this.card.context ?? '');
 			},
 			finalTitle(): string {
-				const { state, answer } = this.card;
+				const { state, answer, withdrawn } = this.card;
+				if (state === 'closed' && withdrawn) {
+					return t('decisions.card.withdrawn', { reason: withdrawn.reason });
+				}
 				if (state === 'dismissed') return t('decisions.card.dismissed');
 				if (state === 'closed') return t('decisions.card.closed');
 				if (answer?.deferred) return t('decisions.card.deferred');
@@ -298,8 +324,8 @@
 				return answerChoices(this.card);
 			},
 			finalDetail(): string {
-				const { state, closed_reason: reason } = this.card;
-				if (state === 'closed') return reason ?? '';
+				const { state, closed_reason: reason, withdrawn } = this.card;
+				if (state === 'closed') return withdrawn ? '' : (reason ?? '');
 				return answerDetail(this.card);
 			},
 		},

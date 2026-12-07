@@ -29,6 +29,7 @@
 				@update:query="query = $event"
 				@select="select"
 				:clear-ids="clearIds"
+				:withdrawn="withdrawn"
 				@dismiss="closeCard"
 				@clear-all="clearAll"
 				@confirming="confirmingClear = $event"
@@ -246,6 +247,7 @@
 		selectionAfterFilter,
 		stepCardId,
 		visibleCards,
+		withdrawnCards,
 	} from '../queue';
 	import { pruneStoredScroll } from '../scroll';
 	import { createTabsSync } from '../tabsSync';
@@ -352,6 +354,9 @@
 			groups() {
 				return buildQueue(filterCards(this.visible, this.query));
 			},
+			withdrawn(): CardView[] {
+				return withdrawnCards(this.cards, this.now, this.query);
+			},
 			order(): CardView[] {
 				return flattenQueue(this.groups);
 			},
@@ -362,7 +367,11 @@
 				return this.order.filter(isPending).map((card) => card.id);
 			},
 			current(): CardView | null {
-				return this.order.find((card) => card.id === this.selectedId) ?? null;
+				return (
+					this.order.find((card) => card.id === this.selectedId) ??
+					this.withdrawn.find((card) => card.id === this.selectedId) ??
+					null
+				);
 			},
 			position(): number {
 				return this.order.findIndex((card) => card.id === this.selectedId) + 1;
@@ -548,7 +557,12 @@
 				this.selectedId = id;
 			},
 			ensureSelection() {
-				if (this.order.some((card) => card.id === this.selectedId)) return;
+				if (
+					this.order.some((card) => card.id === this.selectedId) ||
+					this.withdrawn.some((card) => card.id === this.selectedId)
+				) {
+					return;
+				}
 				this.selectedId = selectionAfterFilter(this.order, this.query);
 			},
 			ensureDiff() {

@@ -61,6 +61,8 @@
 	},
 	"listen": {
 		"on": "에이전트가 대기 중",
+		"online": "에이전트 온라인",
+		"onlineHint": "답변이 해당 세션으로 바로 전달됩니다",
 		"off": "에이전트 오프라인"
 	},
 	"unpicked": "어떤 에이전트도 가져가지 않았어요",
@@ -114,7 +116,8 @@
 		"deferred": "보류됨",
 		"updated": "업데이트됨",
 		"agentWaiting": "에이전트가 기다리고 있어요",
-		"closeCard": "카드 닫기"
+		"closeCard": "카드 닫기",
+		"withdrawn": "철회됨"
 	},
 	"card": {
 		"sessionEnded": "세션 종료됨",
@@ -144,7 +147,8 @@
 			"dismiss": "무시",
 			"chat": "채팅",
 			"cards": "카드"
-		}
+		},
+		"withdrawn": "에이전트가 철회함: {reason}"
 	},
 	"chat": {
 		"empty": "이 카드에는 아직 메시지가 없어요.",
@@ -207,5 +211,10 @@
 		"revokeQuestion": "{name}을(를) 해제할까요?",
 		"revoke": "해제",
 		"keep": "유지"
+	},
+	"priority": {
+		"urgent": "긴급",
+		"high": "높음",
+		"low": "낮음"
 	}
 }

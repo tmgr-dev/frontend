@@ -80,6 +80,12 @@
 						<span class="tag" :class="'t-' + card.kind">{{
 							kindLabel(card.kind)
 						}}</span>
+						<span
+							v-if="priorityLabel(card)"
+							class="prio"
+							:class="'p-' + card.priority"
+							>{{ priorityLabel(card) }}</span
+						>
 						<span v-if="card.state === 'deferred'" class="k">{{
 							$t('decisions.queue.deferred')
 						}}</span>
@@ -109,12 +115,39 @@
 				</button>
 			</div>
 		</template>
+		<template v-if="withdrawn.length > 0">
+			<button
+				type="button"
+				class="group wd-head"
+				:aria-expanded="withdrawnOpen"
+				data-withdrawn-toggle
+				@click="withdrawnOpen = !withdrawnOpen"
+			>
+				{{ withdrawnOpen ? '▾' : '▸' }}
+				{{ $t('decisions.queue.withdrawn') }} · {{ withdrawn.length }}
+			</button>
+			<template v-if="withdrawnOpen">
+				<button
+					v-for="card in withdrawn"
+					:key="card.id"
+					type="button"
+					class="item done wd"
+					:class="{ active: card.id === selectedId }"
+					data-withdrawn-item
+					:title="card.withdrawn?.reason"
+					@click="$emit('select', card.id)"
+				>
+					<span class="t">{{ card.title }}</span>
+					<span class="wd-reason">{{ card.withdrawn?.reason }}</span>
+				</button>
+			</template>
+		</template>
 	</nav>
 </template>
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
-	import { kindLabel } from '../format';
+	import { kindLabel, priorityLabel } from '../format';
 	import { isPending, type QueueGroup, type QueueProgress } from '../queue';
 	import type { CardView } from '../types';
 
@@ -126,10 +159,15 @@
 			progress: { type: Object as PropType<QueueProgress>, required: true },
 			query: { type: String, default: '' },
 			clearIds: { type: Array as PropType<string[]>, default: () => [] },
+			withdrawn: { type: Array as PropType<CardView[]>, default: () => [] },
 		},
 		emits: ['select', 'dismiss', 'update:query', 'clear-all', 'confirming'],
 		data() {
-			return { confirmingClear: false, pendingClear: [] as string[] };
+			return {
+				confirmingClear: false,
+				pendingClear: [] as string[],
+				withdrawnOpen: true,
+			};
 		},
 		watch: {
 			clearIds(ids: string[]) {
@@ -162,6 +200,7 @@
 				this.$emit('clear-all', ids);
 			},
 			kindLabel,
+			priorityLabel,
 			onInput(event: Event) {
 				this.$emit('update:query', (event.target as HTMLInputElement).value);
 			},

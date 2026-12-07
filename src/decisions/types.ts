@@ -12,6 +12,13 @@ export type ReplyVia = 'mcp' | 'cli' | 'hook';
 export type CardState =
 	'open' | 'deferred' | 'answered' | 'closed' | 'dismissed';
 
+export type CardPriority = 'urgent' | 'high' | 'medium' | 'low';
+
+export interface CardWithdrawn {
+	reason: string;
+	at_ms: number;
+}
+
 export type FactState = 'ok' | 'bad' | 'wait';
 
 export type CheckState = 'ok' | 'bad' | 'todo';
@@ -214,6 +221,8 @@ export interface CardView {
 	links: CardLinks;
 	reply_via: ReplyVia;
 	push?: boolean;
+	priority: CardPriority;
+	withdrawn: CardWithdrawn | null;
 	delivery?: CardDelivery | null;
 }
 

@@ -61,6 +61,8 @@
 	},
 	"listen": {
 		"on": "Agent is listening",
+		"online": "Agent online",
+		"onlineHint": "Your reply goes straight to its session",
 		"off": "Agent offline"
 	},
 	"unpicked": "Not picked up by any agent",
@@ -118,7 +120,8 @@
 		"closeCard": "Close card",
 		"clearAll": "Clear all",
 		"clearCancel": "Cancel",
-		"clearConfirm": "Clear {n} card? Agents waiting on it get 'dismissed', deferred cards included. | Clear {n} cards? Agents waiting on them get 'dismissed', deferred cards included."
+		"clearConfirm": "Clear {n} card? Agents waiting on it get 'dismissed', deferred cards included. | Clear {n} cards? Agents waiting on them get 'dismissed', deferred cards included.",
+		"withdrawn": "Withdrawn"
 	},
 	"card": {
 		"sessionEnded": "Session ended",
@@ -149,7 +152,8 @@
 			"dismiss": "dismiss",
 			"chat": "chat",
 			"cards": "cards"
-		}
+		},
+		"withdrawn": "Withdrawn by agent: {reason}"
 	},
 	"chat": {
 		"empty": "No messages on this card yet.",
@@ -256,5 +260,10 @@
 			"partial": "Created with a problem — review it",
 			"unknown": "Outcome unknown"
 		}
+	},
+	"priority": {
+		"urgent": "Urgent",
+		"high": "High",
+		"low": "Low"
 	}
 }

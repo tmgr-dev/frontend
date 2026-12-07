@@ -61,6 +61,8 @@
 	},
 	"listen": {
 		"on": "エージェントが待機中",
+		"online": "エージェントはオンライン",
+		"onlineHint": "返信はそのままセッションに届きます",
 		"off": "エージェントはオフライン"
 	},
 	"unpicked": "どのエージェントも受け取っていません",
@@ -114,7 +116,8 @@
 		"deferred": "保留",
 		"updated": "更新",
 		"agentWaiting": "エージェントが待っています",
-		"closeCard": "カードを閉じる"
+		"closeCard": "カードを閉じる",
+		"withdrawn": "取り下げ済み"
 	},
 	"card": {
 		"sessionEnded": "セッション終了",
@@ -144,7 +147,8 @@
 			"dismiss": "却下",
 			"chat": "チャット",
 			"cards": "カード"
-		}
+		},
+		"withdrawn": "エージェントが取り下げ: {reason}"
 	},
 	"chat": {
 		"empty": "このカードにはまだメッセージがありません。",
@@ -207,5 +211,10 @@
 		"revokeQuestion": "{name} を解除しますか？",
 		"revoke": "解除",
 		"keep": "残す"
+	},
+	"priority": {
+		"urgent": "緊急",
+		"high": "高",
+		"low": "低"
 	}
 }

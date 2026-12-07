@@ -303,6 +303,29 @@ kbd {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
+.wd-head {
+	width: 100%;
+	text-align: left;
+	background: none;
+	border: 0;
+	cursor: pointer;
+	font-family: inherit;
+}
+.item.wd {
+	opacity: 0.75;
+}
+.item.wd .t {
+	text-decoration: none;
+}
+.item .wd-reason {
+	display: block;
+	font-size: 11px;
+	color: var(--fg-subtle);
+	margin-top: 2px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
 .item .block {
 	margin-left: auto;
 	width: 6px;
@@ -448,6 +471,33 @@ kbd {
 }
 .tag.listen.on {
 	font-weight: 600;
+}
+.tag.listen.online {
+	background: var(--done-bg);
+	color: var(--done-fg);
+	font-weight: 600;
+}
+.tag.prio,
+.item .prio {
+	font: 600 10.5px var(--font-sans);
+	border-radius: 6px;
+	padding: 0 6px;
+}
+.tag.prio {
+	border-radius: 999px;
+	padding: 1px 7px;
+}
+.p-urgent {
+	background: var(--fix-bg);
+	color: var(--fix-fg);
+}
+.p-high {
+	background: var(--prog-bg);
+	color: var(--prog-fg);
+}
+.p-low {
+	background: var(--bg-active);
+	color: var(--fg-muted);
 }
 .card h1 {
 	font-size: 22px;

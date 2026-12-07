@@ -1,4 +1,4 @@
-import type { CardState, CardView } from './types';
+import type { CardPriority, CardState, CardView } from './types';
 
 export interface QueueGroup {
 	key: string;
@@ -37,8 +37,38 @@ export const groupLabel = (card: CardView): string => {
 	return title || agent;
 };
 
-const rank = (card: CardView): [number, number, number] => [
+export const WITHDRAWN_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+const PRIORITY_RANK: Record<CardPriority, number> = {
+	urgent: 0,
+	high: 1,
+	medium: 2,
+	low: 3,
+};
+
+export const priorityRank = (card: CardView): number =>
+	PRIORITY_RANK[card.priority] ?? PRIORITY_RANK.medium;
+
+export const isWithdrawn = (card: CardView): boolean =>
+	card.state === 'closed' && card.withdrawn != null;
+
+export const withdrawnCards = (
+	cards: CardView[],
+	now: number,
+	query: string,
+): CardView[] =>
+	filterCards(
+		cards.filter(
+			(card) =>
+				isWithdrawn(card) &&
+				now - (card.withdrawn?.at_ms ?? 0) <= WITHDRAWN_WINDOW_MS,
+		),
+		query,
+	).sort((a, b) => (b.withdrawn?.at_ms ?? 0) - (a.withdrawn?.at_ms ?? 0));
+
+const rank = (card: CardView): number[] => [
 	card.state === 'deferred' ? 1 : 0,
+	priorityRank(card),
 	card.blocking ? 0 : 1,
 	card.created_ms,
 ];

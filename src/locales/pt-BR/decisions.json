@@ -61,6 +61,8 @@
 	},
 	"listen": {
 		"on": "O agente está ouvindo",
+		"online": "Agente online",
+		"onlineHint": "Sua resposta vai direto para a sessão dele",
 		"off": "Agente offline"
 	},
 	"unpicked": "Nenhum agente pegou isto",
@@ -114,7 +116,8 @@
 		"deferred": "adiada",
 		"updated": "atualizada",
 		"agentWaiting": "Um agente está aguardando",
-		"closeCard": "Fechar card"
+		"closeCard": "Fechar card",
+		"withdrawn": "Retiradas"
 	},
 	"card": {
 		"sessionEnded": "Sessão encerrada",
@@ -144,7 +147,8 @@
 			"dismiss": "dispensar",
 			"chat": "chat",
 			"cards": "cards"
-		}
+		},
+		"withdrawn": "Retirada pelo agente: {reason}"
 	},
 	"chat": {
 		"empty": "Ainda não há mensagens neste card.",
@@ -207,5 +211,10 @@
 		"revokeQuestion": "Revogar {name}?",
 		"revoke": "Revogar",
 		"keep": "Manter"
+	},
+	"priority": {
+		"urgent": "Urgente",
+		"high": "Alta",
+		"low": "Baixa"
 	}
 }

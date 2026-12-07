@@ -61,6 +61,8 @@
 	},
 	"listen": {
 		"on": "智能体正在监听",
+		"online": "智能体在线",
+		"onlineHint": "你的回复会直接发送到它的会话",
 		"off": "智能体离线"
 	},
 	"unpicked": "没有智能体接手",
@@ -114,7 +116,8 @@
 		"deferred": "已推迟",
 		"updated": "已更新",
 		"agentWaiting": "有智能体在等待",
-		"closeCard": "关闭卡片"
+		"closeCard": "关闭卡片",
+		"withdrawn": "已撤回"
 	},
 	"card": {
 		"sessionEnded": "会话已结束",
@@ -144,7 +147,8 @@
 			"dismiss": "忽略",
 			"chat": "聊天",
 			"cards": "卡片"
-		}
+		},
+		"withdrawn": "智能体已撤回：{reason}"
 	},
 	"chat": {
 		"empty": "此卡片还没有消息。",
@@ -207,5 +211,10 @@
 		"revokeQuestion": "撤销 {name}？",
 		"revoke": "撤销",
 		"keep": "保留"
+	},
+	"priority": {
+		"urgent": "紧急",
+		"high": "高",
+		"low": "低"
 	}
 }

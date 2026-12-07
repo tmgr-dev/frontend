@@ -20,5 +20,7 @@ export const makeCard = (over: Partial<CardView> = {}): CardView => ({
 	patches: [],
 	links: {},
 	reply_via: 'mcp',
+	priority: 'medium',
+	withdrawn: null,
 	...over,
 });

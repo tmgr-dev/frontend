@@ -145,12 +145,23 @@ export const isTypedDelivered = (
 export const unpickedLabel = (card: CardView): string | null =>
 	card.unpicked ? t('decisions.unpicked') : null;
 
-export const listenLabel = (card: CardView): string | null => {
+export type ListenState = 'on' | 'online' | 'off';
+
+export const listenState = (card: CardView): ListenState | null => {
 	if (
 		(card.state !== 'open' && card.state !== 'deferred') ||
 		(card.reply_via !== 'mcp' && card.reply_via !== 'cli')
 	) {
 		return null;
 	}
-	return card.listening ? t('decisions.listen.on') : t('decisions.listen.off');
+	if (card.listening) return 'on';
+	return card.push === true && !card.session_gone ? 'online' : 'off';
 };
+
+export const listenLabel = (card: CardView): string | null => {
+	const state = listenState(card);
+	return state ? t(`decisions.listen.${state}`) : null;
+};
+
+export const listenHint = (card: CardView): string | null =>
+	listenState(card) === 'online' ? t('decisions.listen.onlineHint') : null;

@@ -4,6 +4,7 @@ import type {
 	CardLinkKind,
 	CardLinks,
 	CardOption,
+	CardPriority,
 	CardView,
 } from './types';
 
@@ -11,6 +12,15 @@ export const kindLabel = (kind: CardKind): string => {
 	const key = `decisions.kind.${kind}`;
 	return te(key) ? t(key) : kind;
 };
+
+export const priorityLabel = (card: {
+	priority?: CardPriority;
+}): string | null =>
+	card.priority === 'urgent' ||
+	card.priority === 'high' ||
+	card.priority === 'low'
+		? t(`decisions.priority.${card.priority}`)
+		: null;
 
 export const isHttpUrl = (value: string): boolean => {
 	try {

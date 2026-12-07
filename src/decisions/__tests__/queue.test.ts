@@ -1,4 +1,5 @@
 import {
+	WITHDRAWN_WINDOW_MS,
 	buildQueue,
 	filterCards,
 	flattenQueue,
@@ -6,11 +7,13 @@ import {
 	groupLabel,
 	initialCardId,
 	isPending,
+	isWithdrawn,
 	nextCardId,
 	queueProgress,
 	selectionAfterFilter,
 	stepCardId,
 	visibleCards,
+	withdrawnCards,
 } from '../queue';
 import { makeCard } from './fixtures';
 
@@ -249,5 +252,94 @@ describe('selectionAfterFilter', () => {
 
 	it('falls back to the initial card without a query', () => {
 		expect(selectionAfterFilter([deferred, open], '  ')).toBe('o');
+	});
+});
+
+describe('priority ordering', () => {
+	it('ranks urgent, high, medium, low before blocking and age', () => {
+		const cards = [
+			makeCard({ id: 'low', priority: 'low' }),
+			makeCard({ id: 'med', priority: 'medium', blocking: true }),
+			makeCard({ id: 'high', priority: 'high', created_ms: 9000 }),
+			makeCard({ id: 'urgent', priority: 'urgent', created_ms: 9500 }),
+		];
+		expect(buildQueue(cards)[0].cards.map((c) => c.id)).toEqual([
+			'urgent',
+			'high',
+			'med',
+			'low',
+		]);
+	});
+
+	it('treats a missing priority as medium', () => {
+		const old = makeCard({ id: 'old' });
+		delete (old as Partial<typeof old>).priority;
+		const low = makeCard({ id: 'low', priority: 'low' });
+		const high = makeCard({ id: 'high', priority: 'high', created_ms: 5000 });
+		expect(buildQueue([low, old, high])[0].cards.map((c) => c.id)).toEqual([
+			'high',
+			'old',
+			'low',
+		]);
+	});
+
+	it('keeps deferred cards after every priority', () => {
+		const deferred = makeCard({
+			id: 'd',
+			state: 'deferred',
+			priority: 'urgent',
+		});
+		const low = makeCard({ id: 'low', priority: 'low' });
+		expect(buildQueue([deferred, low])[0].cards.map((c) => c.id)).toEqual([
+			'low',
+			'd',
+		]);
+	});
+
+	it('orders groups by their best card', () => {
+		const calm = makeCard({ id: 'a', source: { agent: 'x', cwd: '/w/calm' } });
+		const hot = makeCard({
+			id: 'b',
+			created_ms: 9000,
+			priority: 'urgent',
+			source: { agent: 'x', cwd: '/w/hot' },
+		});
+		expect(buildQueue([calm, hot]).map((g) => g.label)).toEqual([
+			'hot',
+			'calm',
+		]);
+	});
+});
+
+describe('withdrawn cards', () => {
+	const now = 10 * WITHDRAWN_WINDOW_MS;
+	const withdrawn = (id: string, ago: number) =>
+		makeCard({
+			id,
+			state: 'closed',
+			closed_reason: 'withdrawn',
+			withdrawn: { reason: 'stale', at_ms: now - ago },
+		});
+
+	it('are not pending and never visible in the pending queue', () => {
+		const card = withdrawn('w', 1000);
+		expect(isWithdrawn(card)).toBe(true);
+		expect(isPending(card)).toBe(false);
+		expect(visibleCards([card], new Set())).toEqual([]);
+		expect(queueProgress(visibleCards([card], new Set()))).toMatchObject({
+			total: 0,
+			pending: 0,
+		});
+	});
+
+	it('lists only the last 24 hours, newest first, filtered by query', () => {
+		const cards = [
+			withdrawn('old', WITHDRAWN_WINDOW_MS + 1),
+			withdrawn('a', 5000),
+			withdrawn('b', 1000),
+			makeCard({ id: 'open' }),
+		];
+		expect(withdrawnCards(cards, now, '').map((c) => c.id)).toEqual(['b', 'a']);
+		expect(withdrawnCards(cards, now, 'zzz')).toEqual([]);
 	});
 });

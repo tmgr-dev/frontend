@@ -6,7 +6,9 @@ import {
 	deliveryLabel,
 	isEmptyAnswer,
 	isTypedQueue,
+	listenHint,
 	listenLabel,
+	listenState,
 	unpickedLabel,
 } from '../answer';
 import { makeCard } from './fixtures';
@@ -205,6 +207,48 @@ describe('listenLabel', () => {
 		expect(listenLabel(makeCard({ reply_via: 'mcp', state: 'deferred' }))).toBe(
 			'Agent offline',
 		);
+	});
+
+	it('shows online when nobody is blocked but the reply reaches the live session', () => {
+		expect(
+			listenLabel(makeCard({ reply_via: 'mcp', listening: false, push: true })),
+		).toBe('Agent online');
+		expect(
+			listenLabel(makeCard({ reply_via: 'cli', listening: false, push: true })),
+		).toBe('Agent online');
+	});
+
+	it('keeps listening over online and goes offline without a live session', () => {
+		expect(
+			listenLabel(makeCard({ reply_via: 'mcp', listening: true, push: true })),
+		).toBe('Agent is listening');
+		expect(
+			listenLabel(
+				makeCard({
+					reply_via: 'mcp',
+					listening: false,
+					push: true,
+					session_gone: true,
+				}),
+			),
+		).toBe('Agent offline');
+		expect(
+			listenLabel(
+				makeCard({ reply_via: 'mcp', listening: false, push: false }),
+			),
+		).toBe('Agent offline');
+	});
+
+	it('reports the state and the online hint', () => {
+		expect(listenState(makeCard({ listening: false, push: true }))).toBe(
+			'online',
+		);
+		expect(listenState(makeCard({ listening: true }))).toBe('on');
+		expect(listenState(makeCard({ state: 'answered' }))).toBeNull();
+		expect(listenHint(makeCard({ listening: false, push: true }))).toBe(
+			'Your reply goes straight to its session',
+		);
+		expect(listenHint(makeCard({ listening: false }))).toBeNull();
 	});
 
 	it('stays silent for hook and finished cards', () => {
