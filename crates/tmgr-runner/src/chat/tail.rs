@@ -394,11 +394,8 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn is_unbound_unsandboxed_codex(s: &SessionInfo) -> bool {
-    agent_of(s) == Some(Agent::Codex)
-        && s.no_sandbox
-        && s.agent_session_id.is_none()
-        && s.state.kind != StateKind::Exited
+fn is_unsandboxed_codex_without_id(s: &SessionInfo) -> bool {
+    agent_of(s) == Some(Agent::Codex) && s.no_sandbox && s.agent_session_id.is_none()
 }
 
 fn assign_codex_rollout(
@@ -407,18 +404,29 @@ fn assign_codex_rollout(
     sessions: &[SessionInfo],
     pinned: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> Option<Option<PathBuf>> {
-    if !is_unbound_unsandboxed_codex(s) {
+    if !is_unsandboxed_codex_without_id(s) || s.state.kind == StateKind::Exited {
         return None;
     }
-    let mut peers: Vec<&SessionInfo> = sessions
+    let mut group: Vec<&SessionInfo> = sessions
         .iter()
-        .filter(|p| is_unbound_unsandboxed_codex(p) && p.cwd == s.cwd)
+        .filter(|p| is_unsandboxed_codex_without_id(p) && p.cwd == s.cwd)
         .collect();
-    if peers.len() < 2 {
+    group.sort_by(|a, b| (a.created_ms, &a.id).cmp(&(b.created_ms, &b.id)));
+    if group
+        .iter()
+        .filter(|p| p.state.kind != StateKind::Exited)
+        .count()
+        < 2
+    {
         return None;
     }
-    peers.sort_by(|a, b| (a.created_ms, &a.id).cmp(&(b.created_ms, &b.id)));
-    let since = peers[0].created_ms.saturating_sub(PID_FILE_SLACK_MS);
+    #[cfg(target_os = "macos")]
+    if let Some(open) =
+        crate::questions::tail::locate_codex_rollout_for_pid(home, s.child_pid, &s.cwd)
+    {
+        return Some(Some(open));
+    }
+    let since = group[0].created_ms.saturating_sub(PID_FILE_SLACK_MS);
     let born_after = |p: &Path| {
         fs::metadata(p)
             .and_then(|m| m.created().or_else(|_| m.modified()))
@@ -431,8 +439,10 @@ fn assign_codex_rollout(
         .filter(|p| born_after(p))
         .collect();
     let mut bound: Vec<(&str, PathBuf)> = Vec::new();
-    for p in &peers {
-        if let Some(path) = pinned(&p.id).filter(|path| path.is_file()) {
+    for p in &group {
+        if let Some(path) = pinned(&p.id)
+            .filter(|path| path.is_file() && !bound.iter().any(|(_, b)| same_file(b, path)))
+        {
             free.retain(|f| !same_file(f, &path));
             bound.push((p.id.as_str(), path));
         }
@@ -441,8 +451,9 @@ fn assign_codex_rollout(
         return Some(Some(path.clone()));
     }
     let mut free = free.into_iter();
-    for p in peers
+    for p in group
         .iter()
+        .filter(|p| p.state.kind != StateKind::Exited)
         .filter(|p| !bound.iter().any(|(id, _)| *id == p.id))
     {
         let next = free.next();
@@ -1864,6 +1875,32 @@ mod tests {
         let pins = [("s_aaaaaaaaaa", second.as_path())];
         assert_eq!(assigned(&home, &a, &all, &pins), Some(Some(second.clone())));
         assert_eq!(assigned(&home, &b, &all, &pins), Some(Some(first)));
+    }
+
+    #[test]
+    fn two_sessions_saved_on_the_same_rollout_are_split_and_an_exited_peer_keeps_its_claim() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let first = codex_rollout(&home, R1, "/work/app", "reply of the first");
+        let second = codex_rollout(&home, R2, "/work/app", "reply of the second");
+        let a = unsandboxed_codex("s_aaaaaaaaaa", 1);
+        let b = unsandboxed_codex("s_bbbbbbbbbb", 2);
+        let all = [a.clone(), b.clone()];
+        let pins = [
+            ("s_aaaaaaaaaa", first.as_path()),
+            ("s_bbbbbbbbbb", first.as_path()),
+        ];
+        assert_eq!(assigned(&home, &a, &all, &pins), Some(Some(first.clone())));
+        assert_eq!(assigned(&home, &b, &all, &pins), Some(Some(second.clone())));
+        let mut gone = unsandboxed_codex("s_gone000000", 0);
+        gone.state.kind = StateKind::Exited;
+        let c = unsandboxed_codex("s_cccccccccc", 3);
+        let all = [gone, a, b, c.clone()];
+        let pins = [
+            ("s_gone000000", first.as_path()),
+            ("s_aaaaaaaaaa", second.as_path()),
+        ];
+        assert_eq!(assigned(&home, &c, &all, &pins), Some(None));
     }
 
     #[test]
