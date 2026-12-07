@@ -198,7 +198,7 @@ fn save_state(dir: &Path, session: &str, t: &OpenTail, done: bool) {
 
 fn exists(conn: &Connection, id: &str, cwd: &str) -> bool {
     conn.query_row(
-        "SELECT count(*) FROM session_v2 WHERE id=?1 AND directory=?2",
+        "SELECT count(*) FROM session WHERE id=?1 AND directory=?2",
         params![id, cwd],
         |r| r.get::<_, i64>(0),
     )
@@ -207,7 +207,7 @@ fn exists(conn: &Connection, id: &str, cwd: &str) -> bool {
 
 fn initial_seq_for_explicit(conn: &Connection, id: &str, since_ms: u64) -> i64 {
     conn.query_row(
-        "SELECT COALESCE(max(seq), 0) FROM session_message WHERE session_id=?1 AND time_created < ?2",
+        "SELECT COALESCE(max(rowid), 0) FROM message WHERE session_id=?1 AND time_created < ?2",
         params![id, since_ms as i64],
         |r| r.get::<_, i64>(0),
     )
@@ -240,18 +240,19 @@ fn resolve(conn: &Connection, chat: &Chat, s: &SessionInfo) -> Option<(String, i
     }
     let mut stmt = conn
         .prepare(
-            "SELECT v.id, m.seq, m.data, m.time_created FROM session_v2 v \
-             JOIN session_message m ON m.session_id=v.id \
-             WHERE v.directory=?1 AND v.time_created>=?2 AND m.type='user' AND m.time_created>=?2 \
-             ORDER BY m.seq ASC",
+            "SELECT v.id, m.id, m.rowid, m.time_created FROM session v \
+             JOIN message m ON m.session_id=v.id \
+             WHERE v.directory=?1 AND v.time_created>=?2 AND m.time_created>=?2 \
+               AND json_extract(m.data, '$.role')='user' \
+             ORDER BY m.rowid ASC",
         )
         .ok()?;
     let rows = stmt
         .query_map(params![s.cwd, since_ms as i64], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, String>(2)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
                 r.get::<_, i64>(3)?,
             ))
         })
@@ -259,20 +260,14 @@ fn resolve(conn: &Connection, chat: &Chat, s: &SessionInfo) -> Option<(String, i
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
     let mut matches: HashMap<String, i64> = HashMap::new();
-    for (id, seq, raw, created) in rows {
+    for (id, message_id, seq, created) in rows {
         if !valid_id(&id) {
             continue;
         }
         let Ok(msg_ts) = u64::try_from(created) else {
             continue;
         };
-        let Ok(data) = serde_json::from_str::<Value>(&raw) else {
-            continue;
-        };
-        let Some(text) = data.get("text").and_then(Value::as_str) else {
-            continue;
-        };
-        let norm = super::normalize(text);
+        let norm = super::normalize(&text(conn, &message_id));
         if norm.is_empty() {
             continue;
         }
@@ -309,7 +304,7 @@ pub(crate) fn load_session_for_switch(
             return None;
         }
         let mut stmt = conn
-            .prepare("SELECT id FROM session_v2 ORDER BY time_created DESC LIMIT 2")
+            .prepare("SELECT id FROM session ORDER BY time_created DESC LIMIT 2")
             .ok()?;
         let ids: Vec<String> = stmt
             .query_map([], |r| r.get::<_, String>(0))
@@ -329,12 +324,12 @@ pub(crate) fn load_session_from_conn(
 ) -> Option<tmgr_session::Session> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, type FROM session_message WHERE session_id=?1 ORDER BY seq DESC LIMIT 500",
+            "SELECT id, json_extract(data, '$.role') FROM message WHERE session_id=?1 ORDER BY rowid DESC LIMIT 500",
         )
         .ok()?;
-    let mut messages: Vec<(String, String)> = stmt
+    let mut messages: Vec<(String, Option<String>)> = stmt
         .query_map([oc_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
         })
         .ok()?
         .flatten()
@@ -345,6 +340,7 @@ pub(crate) fn load_session_from_conn(
     }
     let mut turns: Vec<tmgr_session::Turn> = Vec::new();
     for (msg_id, kind) in messages {
+        let kind = kind.as_deref().unwrap_or("");
         if kind == "user" {
             let body = text(conn, &msg_id);
             let trimmed = body.trim();
@@ -366,12 +362,13 @@ pub(crate) fn load_session_from_conn(
             }
             let current = turns.last_mut().expect("turn exists");
             if let Ok(mut pstmt) = conn.prepare(
-                "SELECT type, data FROM session_part WHERE message_id=?1 ORDER BY ordinal ASC LIMIT 200",
+                "SELECT json_extract(data, '$.type'), data FROM part WHERE message_id=?1 ORDER BY id ASC LIMIT 200",
             ) {
                 if let Ok(parts) = pstmt.query_map([&msg_id], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
                 }) {
                     for (ptype, raw) in parts.flatten() {
+                        let ptype = ptype.unwrap_or_default();
                         let Ok(v) = serde_json::from_str::<Value>(&raw) else {
                             continue;
                         };
@@ -490,16 +487,16 @@ fn turn_tools(
         Some(seq) => {
             let prev_user: i64 = conn
                 .query_row(
-                    "SELECT COALESCE(max(seq), 0) FROM session_message WHERE session_id=?1 AND type='user' AND seq < ?2",
+                    "SELECT COALESCE(max(rowid), 0) FROM message WHERE session_id=?1 AND json_extract(data, '$.role')='user' AND rowid < ?2",
                     params![id, seq],
                     |r| r.get(0),
                 )
                 .unwrap_or(0);
             if let Ok(mut stmt) = conn.prepare(
-                "SELECT p.data FROM session_part p \
-                 JOIN session_message m ON m.id = p.message_id AND m.session_id = p.session_id \
-                 WHERE p.session_id=?1 AND p.type='tool' AND m.seq > ?2 AND m.seq <= ?3 \
-                 ORDER BY m.seq DESC, p.ordinal DESC LIMIT 20",
+                "SELECT p.data FROM part p \
+                 JOIN message m ON m.id = p.message_id AND m.session_id = p.session_id \
+                 WHERE p.session_id=?1 AND json_extract(p.data, '$.type')='tool' AND m.rowid > ?2 AND m.rowid <= ?3 \
+                 ORDER BY m.rowid DESC, p.id DESC LIMIT 20",
             ) {
                 if let Ok(rows) =
                     stmt.query_map(params![id, prev_user, seq], |r| r.get::<_, String>(0))
@@ -511,16 +508,16 @@ fn turn_tools(
         None => {
             let last_user: i64 = conn
                 .query_row(
-                    "SELECT COALESCE(max(seq), 0) FROM session_message WHERE session_id=?1 AND type='user'",
+                    "SELECT COALESCE(max(rowid), 0) FROM message WHERE session_id=?1 AND json_extract(data, '$.role')='user'",
                     [id],
                     |r| r.get(0),
                 )
                 .unwrap_or(0);
             if let Ok(mut stmt) = conn.prepare(
-                "SELECT p.data FROM session_part p \
-                 JOIN session_message m ON m.id = p.message_id AND m.session_id = p.session_id \
-                 WHERE p.session_id=?1 AND p.type='tool' AND m.seq > ?2 \
-                 ORDER BY m.seq DESC, p.ordinal DESC LIMIT 20",
+                "SELECT p.data FROM part p \
+                 JOIN message m ON m.id = p.message_id AND m.session_id = p.session_id \
+                 WHERE p.session_id=?1 AND json_extract(p.data, '$.type')='tool' AND m.rowid > ?2 \
+                 ORDER BY m.rowid DESC, p.id DESC LIMIT 20",
             ) {
                 if let Ok(rows) = stmt.query_map(params![id, last_user], |r| r.get::<_, String>(0))
                 {
@@ -559,7 +556,7 @@ fn activity(conn: &Connection, id: &str, s: &SessionInfo, room: &RoomRef) -> Cha
 
 fn text(conn: &Connection, message_id: &str) -> String {
     let Ok(mut stmt) = conn.prepare(
-        "SELECT data FROM session_part WHERE message_id=?1 AND type='text' ORDER BY ordinal",
+        "SELECT data FROM part WHERE message_id=?1 AND json_extract(data, '$.type')='text' ORDER BY id",
     ) else {
         return String::new();
     };
@@ -591,8 +588,8 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
     let mut posted_finished = false;
     loop {
         let Ok(mut stmt) = conn.prepare(
-            "SELECT id, seq, type, data, time_created FROM session_message \
-             WHERE session_id=?1 AND seq>?2 ORDER BY seq LIMIT ?3",
+            "SELECT id, rowid, json_extract(data, '$.role'), data, time_created FROM message \
+             WHERE session_id=?1 AND rowid>?2 ORDER BY rowid LIMIT ?3",
         ) else {
             caught_up = false;
             break;
@@ -601,7 +598,7 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?,
-                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, i64>(4)?,
             ))
@@ -616,6 +613,7 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
         let page_len = page.len() as i64;
         let mut stopped = false;
         for (message_id, seq, kind, raw, created) in page {
+            let kind = kind.as_deref().unwrap_or("");
             if kind == "user" {
                 let body = text(conn, &message_id);
                 if !body.trim().is_empty() {
@@ -627,10 +625,14 @@ fn poll(conn: &Connection, chat: &Chat, s: &SessionInfo, t: &mut OpenTail, dir: 
                     stopped = true;
                     break;
                 };
-                let Some(finish) = data.get("finish").and_then(Value::as_str) else {
-                    caught_up = false;
-                    stopped = true;
-                    break;
+                let finish = match data.get("finish").and_then(Value::as_str) {
+                    Some(f) => f,
+                    None if data.pointer("/time/completed").is_some() => "error",
+                    None => {
+                        caught_up = false;
+                        stopped = true;
+                        break;
+                    }
                 };
                 let body = text(conn, &message_id);
                 if !body.trim().is_empty() {
@@ -860,23 +862,191 @@ mod tests {
         .unwrap()
     }
 
+    const REAL_SCHEMA: &str = "CREATE TABLE session(id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT 'p', directory TEXT NOT NULL, agent TEXT, model TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL);
+         CREATE TABLE part(id TEXT PRIMARY KEY, message_id TEXT NOT NULL, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL);
+         CREATE TABLE session_message(id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);";
+
     fn db() -> Connection {
         let c = Connection::open_in_memory().unwrap();
-        c.execute_batch(
-            "CREATE TABLE session_v2(id TEXT, directory TEXT, time_created INTEGER);
-             CREATE TABLE session_message(id TEXT, session_id TEXT, seq INTEGER, type TEXT, data TEXT, time_created INTEGER);
-             CREATE TABLE session_part(message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT, time_created INTEGER);",
+        c.execute_batch(REAL_SCHEMA).unwrap();
+        c
+    }
+
+    fn file_db(path: &Path) -> Connection {
+        let c = Connection::open(path).unwrap();
+        c.execute_batch(REAL_SCHEMA).unwrap();
+        c
+    }
+
+    fn add_session(c: &Connection, id: &str, dir: &str, created: i64) {
+        c.execute(
+            "INSERT INTO session(id, directory, time_created) VALUES(?1, ?2, ?3)",
+            params![id, dir, created],
         )
         .unwrap();
-        c
+    }
+
+    fn add_user(c: &Connection, id: &str, sid: &str, text: &str, created: i64) {
+        c.execute(
+            "INSERT INTO message(id, session_id, time_created, data) VALUES(?1, ?2, ?3, ?4)",
+            params![
+                id,
+                sid,
+                created,
+                json!({"role":"user","time":{"created":created},"agent":"build","model":{"providerID":"p","modelID":"m"}}).to_string()
+            ],
+        )
+        .unwrap();
+        add_text(c, id, sid, "0", text, created);
+    }
+
+    fn add_assistant(c: &Connection, id: &str, sid: &str, finish: Option<&str>, created: i64) {
+        let mut data = json!({"role":"assistant","agent":"build","path":{"cwd":"/work","root":"/"},"time":{"created":created}});
+        if let Some(f) = finish {
+            data["finish"] = json!(f);
+            data["time"]["completed"] = json!(created);
+        }
+        c.execute(
+            "INSERT INTO message(id, session_id, time_created, data) VALUES(?1, ?2, ?3, ?4)",
+            params![id, sid, created, data.to_string()],
+        )
+        .unwrap();
+    }
+
+    fn finish_assistant(c: &Connection, id: &str, finish: &str) {
+        c.execute(
+            "UPDATE message SET data=json_set(data, '$.finish', ?2) WHERE id=?1",
+            params![id, finish],
+        )
+        .unwrap();
+    }
+
+    fn add_part(c: &Connection, msg: &str, sid: &str, ord: &str, data: Value, created: i64) {
+        c.execute(
+            "INSERT INTO part(id, message_id, session_id, time_created, data) VALUES(?1, ?2, ?3, ?4, ?5)",
+            params![format!("prt_{msg}_{ord}"), msg, sid, created, data.to_string()],
+        )
+        .unwrap();
+    }
+
+    fn add_text(c: &Connection, msg: &str, sid: &str, ord: &str, text: &str, created: i64) {
+        add_part(
+            c,
+            msg,
+            sid,
+            ord,
+            json!({"type":"text","text":text}),
+            created,
+        );
+    }
+
+    fn add_tool(c: &Connection, msg: &str, sid: &str, ord: &str, tool: Value, created: i64) {
+        let mut data = tool;
+        data["type"] = json!("tool");
+        add_part(c, msg, sid, ord, data, created);
+    }
+
+    fn tail_at(chat: &Chat, s: &SessionInfo, id: &str, seq: i64) -> OpenTail {
+        OpenTail {
+            id: id.into(),
+            room: chat.session_room(&s.id),
+            seq,
+            sent: None,
+            drained_exit: false,
+            exit_attempts: 0,
+        }
+    }
+
+    #[test]
+    fn real_shaped_rows_bind_by_correlated_owner_text_and_mirror_the_reply() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        let now = super::super::now_ms() as i64;
+        let s = session(now as u64 - 100);
+        chat.post(
+            chat.session_room(&s.id),
+            Chat::owner(),
+            "list the files".into(),
+            None,
+            vec![],
+        )
+        .unwrap();
+        let c = db();
+        add_session(&c, "ses_real", "/work", now);
+        add_user(&c, "msg_001", "ses_real", "list the files", now);
+        add_assistant(&c, "msg_002", "ses_real", Some("tool-calls"), now + 5);
+        add_part(
+            &c,
+            "msg_002",
+            "ses_real",
+            "0",
+            json!({"type":"step-start"}),
+            now + 5,
+        );
+        add_tool(
+            &c,
+            "msg_002",
+            "ses_real",
+            "1",
+            json!({"tool":"bash","callID":"call_1","state":{"status":"completed","input":{"command":"ls"},"output":"x","metadata":{"exit":0},"title":"ls"}}),
+            now + 6,
+        );
+        add_part(
+            &c,
+            "msg_002",
+            "ses_real",
+            "2",
+            json!({"type":"step-finish","reason":"tool-calls"}),
+            now + 7,
+        );
+        add_assistant(&c, "msg_003", "ses_real", Some("stop"), now + 8);
+        add_part(
+            &c,
+            "msg_003",
+            "ses_real",
+            "0",
+            json!({"type":"step-start"}),
+            now + 8,
+        );
+        add_text(
+            &c,
+            "msg_003",
+            "ses_real",
+            "1",
+            "Here are the files",
+            now + 9,
+        );
+        add_part(
+            &c,
+            "msg_003",
+            "ses_real",
+            "2",
+            json!({"type":"step-finish","reason":"stop"}),
+            now + 10,
+        );
+
+        let (id, seq) = resolve(&c, &chat, &s).expect("bind by owner text");
+        assert_eq!(id, "ses_real");
+        assert_eq!(seq, 1);
+        let mut t = tail_at(&chat, &s, &id, seq);
+        poll(&c, &chat, &s, &mut t, tmp.path());
+        let history = chat.history(&chat.session_room(&s.id), None, None).unwrap();
+        let replies: Vec<_> = history
+            .iter()
+            .filter(|m| m.author.kind == AuthorKind::Session)
+            .map(|m| m.body_md.as_str())
+            .collect();
+        assert_eq!(replies, vec!["Here are the files"]);
+        assert_eq!(t.seq, 3);
     }
 
     #[test]
     fn matching_requires_correlated_owner_text_and_starts_after_matched_turn() {
         let tmp = tempfile::tempdir().unwrap();
         let chat = Chat::open(tmp.path());
-        let now = super::super::now_ms();
-        let s = session(now - 100);
+        let now = super::super::now_ms() as i64;
+        let s = session(now as u64 - 100);
         chat.post(
             chat.session_room(&s.id),
             Chat::owner(),
@@ -886,50 +1056,65 @@ mod tests {
         )
         .unwrap();
         let c = db();
+        add_session(&c, "ses_one", "/work", now);
+        add_session(&c, "ses_two", "/work", now);
+        add_assistant(&c, "msg_old", "ses_one", Some("stop"), now - 500);
+        add_user(&c, "msg_one", "ses_one", "unique prompt", now);
+        add_user(&c, "msg_two", "ses_two", "different prompt", now);
+        assert_eq!(resolve(&c, &chat, &s), Some(("ses_one".into(), 2)));
+
         c.execute(
-            "INSERT INTO session_v2 VALUES('ses_one','/work',?1)",
-            [now as i64],
+            "UPDATE part SET data=?1 WHERE message_id='msg_two'",
+            [json!({"type":"text","text":"unique prompt"}).to_string()],
         )
         .unwrap();
         c.execute(
-            "INSERT INTO session_v2 VALUES('ses_two','/work',?1)",
-            [now as i64],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO session_message VALUES('msg_old','ses_one',1,'assistant',?1,?2)",
-            params![json!({"finish":"stop"}).to_string(), (now - 500) as i64],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO session_message VALUES('msg_one','ses_one',2,'user',?1,?2)",
-            params![json!({"text":"unique prompt"}).to_string(), now as i64],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO session_message VALUES('msg_two','ses_two',1,'user',?1,?2)",
-            params![json!({"text":"different prompt"}).to_string(), now as i64],
+            "UPDATE message SET time_created=?1 WHERE id='msg_two'",
+            [now + 120_000],
         )
         .unwrap();
         assert_eq!(resolve(&c, &chat, &s), Some(("ses_one".into(), 2)));
 
-        // Uncorrelated timestamp (2 minutes later) must not create a match.
         c.execute(
-            "UPDATE session_message SET data=?1, time_created=?2 WHERE id='msg_two'",
-            params![
-                json!({"text":"unique prompt"}).to_string(),
-                (now + 120_000) as i64
-            ],
+            "UPDATE message SET time_created=?1 WHERE id='msg_two'",
+            [now],
         )
         .unwrap();
-        assert_eq!(resolve(&c, &chat, &s), Some(("ses_one".into(), 2)));
+        assert_eq!(resolve(&c, &chat, &s), None);
+    }
 
-        // Correlated duplicate in same directory makes binding ambiguous -> None.
-        c.execute(
-            "UPDATE session_message SET time_created=?1 WHERE id='msg_two'",
-            [now as i64],
+    #[test]
+    fn owner_text_in_another_directory_does_not_bind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        let now = super::super::now_ms() as i64;
+        let s = session(now as u64 - 100);
+        chat.post(
+            chat.session_room(&s.id),
+            Chat::owner(),
+            "unique prompt".into(),
+            None,
+            vec![],
         )
         .unwrap();
+        let c = db();
+        add_session(&c, "ses_other", "/elsewhere", now);
+        add_user(&c, "msg_one", "ses_other", "unique prompt", now);
+        assert_eq!(resolve(&c, &chat, &s), None);
+    }
+
+    #[test]
+    fn explicit_session_id_binds_without_owner_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        let now = super::super::now_ms() as i64;
+        let mut s = session(now as u64);
+        s.agent_session_id = Some("ses_exp".into());
+        let c = db();
+        add_session(&c, "ses_exp", "/work", now - 20_000);
+        add_user(&c, "msg_h", "ses_exp", "earlier", now - 10_000);
+        assert_eq!(resolve(&c, &chat, &s), Some(("ses_exp".into(), 1)));
+        s.agent_session_id = Some("ses_missing".into());
         assert_eq!(resolve(&c, &chat, &s), None);
     }
 
@@ -939,40 +1124,28 @@ mod tests {
         let chat = Chat::open(tmp.path());
         chat.set_activity_consent(true);
         let ordered = chat.subscribe_ordered();
-        let now = super::super::now_ms();
-        let s = session(now - 100);
+        let now = super::super::now_ms() as i64;
+        let s = session(now as u64 - 100);
         let c = db();
-        c.execute(
-            "INSERT INTO session_v2 VALUES('ses_one','/work',?1)",
-            [now as i64],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO session_message VALUES('msg_u1','ses_one',1,'user',?1,?2)",
-            params![json!({"text":"run check"}).to_string(), now as i64],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO session_message VALUES('msg_a1','ses_one',2,'assistant',?1,?2)",
-            params![json!({"finish":"stop"}).to_string(), (now + 10) as i64],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO session_part VALUES('msg_a1','ses_one',1,'text',?1,?2)",
-            params![
-                json!({"type":"text","text":"reply from OpenCode"}).to_string(),
-                (now + 10) as i64
-            ],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO session_part VALUES('msg_a1','ses_one',2,'tool',?1,?2)",
-            params![
-                json!({"type":"tool","tool":"bash","state":{"status":"completed","input":{"command":"API_TOKEN=SECRET_ARG cargo test"},"output":"SECRET_OUTPUT"}}).to_string(),
-                (now + 10) as i64
-            ],
-        )
-        .unwrap();
+        add_session(&c, "ses_one", "/work", now);
+        add_user(&c, "msg_u1", "ses_one", "run check", now);
+        add_assistant(&c, "msg_a1", "ses_one", Some("stop"), now + 10);
+        add_text(
+            &c,
+            "msg_a1",
+            "ses_one",
+            "1",
+            "reply from OpenCode",
+            now + 10,
+        );
+        add_tool(
+            &c,
+            "msg_a1",
+            "ses_one",
+            "2",
+            json!({"tool":"bash","state":{"status":"completed","input":{"command":"API_TOKEN=SECRET_ARG cargo test"},"output":"SECRET_OUTPUT"}}),
+            now + 10,
+        );
 
         let event = activity(&c, "ses_one", &s, &chat.session_room(&s.id));
         let encoded = serde_json::to_string(&event).unwrap();
@@ -981,14 +1154,7 @@ mod tests {
         assert_eq!(event.calls[0].summary, "API_TOKEN=… cargo test");
         assert!(!encoded.contains("SECRET_ARG") && !encoded.contains("SECRET_OUTPUT"));
 
-        let mut t = OpenTail {
-            id: "ses_one".into(),
-            room: chat.session_room(&s.id),
-            seq: 1,
-            sent: None,
-            drained_exit: false,
-            exit_attempts: 0,
-        };
+        let mut t = tail_at(&chat, &s, "ses_one", 1);
         poll(&c, &chat, &s, &mut t, tmp.path());
         poll(&c, &chat, &s, &mut t, tmp.path());
 
@@ -999,7 +1165,6 @@ mod tests {
         assert_eq!(pre_event.used, vec!["bash".to_string()]);
         assert!(ordered.try_recv().is_err());
 
-        // Crash between post and save (seq reset back to 1) must not duplicate same timestamp+body.
         t.seq = 1;
         poll(&c, &chat, &s, &mut t, tmp.path());
         let history = chat.history(&chat.session_room(&s.id), None, None).unwrap();
@@ -1016,35 +1181,13 @@ mod tests {
     fn unfinished_assistant_row_is_not_skipped_and_posts_once_finished() {
         let tmp = tempfile::tempdir().unwrap();
         let chat = Chat::open(tmp.path());
-        let now = super::super::now_ms();
-        let s = session(now - 100);
+        let now = super::super::now_ms() as i64;
+        let s = session(now as u64 - 100);
         let c = db();
-        c.execute(
-            "INSERT INTO session_v2 VALUES('ses_one','/work',?1)",
-            [now as i64],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO session_message VALUES('msg_a1','ses_one',1,'assistant',?1,?2)",
-            params![json!({}).to_string(), now as i64],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO session_part VALUES('msg_a1','ses_one',1,'text',?1,?2)",
-            params![
-                json!({"type":"text","text":"partial"}).to_string(),
-                now as i64
-            ],
-        )
-        .unwrap();
-        let mut t = OpenTail {
-            id: "ses_one".into(),
-            room: chat.session_room(&s.id),
-            seq: 0,
-            sent: None,
-            drained_exit: false,
-            exit_attempts: 0,
-        };
+        add_session(&c, "ses_one", "/work", now);
+        add_assistant(&c, "msg_a1", "ses_one", None, now);
+        add_text(&c, "msg_a1", "ses_one", "1", "partial", now);
+        let mut t = tail_at(&chat, &s, "ses_one", 0);
         poll(&c, &chat, &s, &mut t, tmp.path());
         assert_eq!(t.seq, 0);
         assert!(chat
@@ -1052,13 +1195,9 @@ mod tests {
             .unwrap()
             .is_empty());
 
+        finish_assistant(&c, "msg_a1", "stop");
         c.execute(
-            "UPDATE session_message SET data=?1 WHERE id='msg_a1'",
-            [json!({"finish":"stop"}).to_string()],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE session_part SET data=?1 WHERE message_id='msg_a1'",
+            "UPDATE part SET data=?1 WHERE message_id='msg_a1'",
             [json!({"type":"text","text":"complete reply"}).to_string()],
         )
         .unwrap();
@@ -1067,6 +1206,32 @@ mod tests {
         let history = chat.history(&chat.session_room(&s.id), None, None).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].body_md, "complete reply");
+    }
+
+    #[test]
+    fn errored_assistant_row_without_finish_does_not_block_the_tail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        let now = super::super::now_ms() as i64;
+        let s = session(now as u64 - 100);
+        let c = db();
+        add_session(&c, "ses_one", "/work", now);
+        c.execute(
+            "INSERT INTO message(id, session_id, time_created, data) VALUES('msg_e','ses_one',?1,?2)",
+            params![
+                now,
+                json!({"role":"assistant","error":{"name":"APIError"},"time":{"created":now,"completed":now + 1}}).to_string()
+            ],
+        )
+        .unwrap();
+        add_assistant(&c, "msg_ok", "ses_one", Some("stop"), now + 2);
+        add_text(&c, "msg_ok", "ses_one", "1", "after the error", now + 2);
+        let mut t = tail_at(&chat, &s, "ses_one", 0);
+        poll(&c, &chat, &s, &mut t, tmp.path());
+        assert_eq!(t.seq, 2);
+        let history = chat.history(&chat.session_room(&s.id), None, None).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].body_md, "after the error");
     }
 
     #[test]
@@ -1093,77 +1258,36 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let chat = Chat::open(tmp.path());
         chat.set_activity_consent(true);
-        let now = super::super::now_ms();
+        let now = super::super::now_ms() as i64;
         let db_file = tmp.path().join("opencode.db");
         {
-            let c = Connection::open(&db_file).unwrap();
-            c.execute_batch(
-                "CREATE TABLE session_v2(id TEXT, directory TEXT, time_created INTEGER);
-                 CREATE TABLE session_message(id TEXT, session_id TEXT, seq INTEGER, type TEXT, data TEXT, time_created INTEGER);
-                 CREATE TABLE session_part(message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT, time_created INTEGER);",
-            )
-            .unwrap();
-            c.execute(
-                "INSERT INTO session_v2 VALUES('ses_bulk','/work',?1)",
-                [now as i64],
-            )
-            .unwrap();
-            c.execute(
-                "INSERT INTO session_message VALUES('msg_u0','ses_bulk',1,'user',?1,?2)",
-                params![json!({"text":"go"}).to_string(), now as i64],
-            )
-            .unwrap();
-            c.execute(
-                "INSERT INTO session_message VALUES('msg_running','ses_bulk',2,'assistant',?1,?2)",
-                params![json!({}).to_string(), (now + 1) as i64],
-            )
-            .unwrap();
-            c.execute(
-                "INSERT INTO session_part VALUES('msg_running','ses_bulk',1,'tool',?1,?2)",
-                params![
-                    json!({"type":"tool","tool":"read","state":{"status":"running"}}).to_string(),
-                    (now + 1) as i64
-                ],
-            )
-            .unwrap();
+            let c = file_db(&db_file);
+            add_session(&c, "ses_bulk", "/work", now);
+            add_user(&c, "msg_u0", "ses_bulk", "go", now);
+            add_assistant(&c, "msg_running", "ses_bulk", None, now + 1);
+            add_tool(
+                &c,
+                "msg_running",
+                "ses_bulk",
+                "1",
+                json!({"tool":"read","state":{"status":"running"}}),
+                now + 1,
+            );
         }
-        let mut s = session(now - 100);
+        let mut s = session(now as u64 - 100);
         s.agent_session_id = Some("ses_bulk".into());
         let open_fn = |_: &SessionInfo| open_readonly(&db_file);
 
-        // Bind while working; activity is published.
         capture_with(&chat, &[s.clone()], true, &open_fn);
         assert!(lock(&chat.opencode_tails).contains_key(&s.id));
 
-        // Add 105 completed assistant messages and mark session exited.
         {
             let c = Connection::open(&db_file).unwrap();
-            c.execute(
-                "UPDATE session_message SET data=?1 WHERE id='msg_running'",
-                [json!({"finish":"stop"}).to_string()],
-            )
-            .unwrap();
+            finish_assistant(&c, "msg_running", "stop");
             for i in 3..=107i64 {
-                let mid = format!("msg_{i}");
-                c.execute(
-                    "INSERT INTO session_message VALUES(?1,'ses_bulk',?2,'assistant',?3,?4)",
-                    params![
-                        mid,
-                        i,
-                        json!({"finish":"stop"}).to_string(),
-                        (now as i64) + i
-                    ],
-                )
-                .unwrap();
-                c.execute(
-                    "INSERT INTO session_part VALUES(?1,'ses_bulk',1,'text',?2,?3)",
-                    params![
-                        mid,
-                        json!({"type":"text","text":format!("msg {i}")}).to_string(),
-                        (now as i64) + i
-                    ],
-                )
-                .unwrap();
+                let mid = format!("msg_{i:04}");
+                add_assistant(&c, &mid, "ses_bulk", Some("stop"), now + i);
+                add_text(&c, &mid, "ses_bulk", "1", &format!("msg {i}"), now + i);
             }
         }
         s.state.kind = StateKind::Exited;
@@ -1188,77 +1312,34 @@ mod tests {
         let chat = Chat::open(tmp.path());
         chat.set_activity_consent(true);
         let ordered = chat.subscribe_ordered();
-        let now = super::super::now_ms();
-        let s = session(now - 100);
+        let now = super::super::now_ms() as i64;
+        let s = session(now as u64 - 100);
         let c = db();
-        c.execute(
-            "INSERT INTO session_v2 VALUES('ses_multi','/work',?1)",
-            [now as i64],
-        )
-        .unwrap();
-        // Turn 1: bash tool + reply "Done."
-        c.execute(
-            "INSERT INTO session_message VALUES('u1','ses_multi',1,'user',?1,?2)",
-            params![json!({"text":"first"}).to_string(), now as i64],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO session_message VALUES('a1','ses_multi',2,'assistant',?1,?2)",
-            params![json!({"finish":"stop"}).to_string(), (now + 10) as i64],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO session_part VALUES('a1','ses_multi',1,'tool',?1,?2)",
-            params![
-                json!({"type":"tool","tool":"bash","state":{"status":"completed"}}).to_string(),
-                (now + 10) as i64
-            ],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO session_part VALUES('a1','ses_multi',2,'text',?1,?2)",
-            params![
-                json!({"type":"text","text":"Done."}).to_string(),
-                (now + 10) as i64
-            ],
-        )
-        .unwrap();
-        // Turn 2: read tool + identical reply "Done." at later timestamp
-        c.execute(
-            "INSERT INTO session_message VALUES('u2','ses_multi',3,'user',?1,?2)",
-            params![json!({"text":"second"}).to_string(), (now + 20) as i64],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO session_message VALUES('a2','ses_multi',4,'assistant',?1,?2)",
-            params![json!({"finish":"stop"}).to_string(), (now + 30) as i64],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO session_part VALUES('a2','ses_multi',1,'tool',?1,?2)",
-            params![
-                json!({"type":"tool","tool":"read","state":{"status":"completed"}}).to_string(),
-                (now + 30) as i64
-            ],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO session_part VALUES('a2','ses_multi',2,'text',?1,?2)",
-            params![
-                json!({"type":"text","text":"Done."}).to_string(),
-                (now + 30) as i64
-            ],
-        )
-        .unwrap();
+        add_session(&c, "ses_multi", "/work", now);
+        add_user(&c, "u1", "ses_multi", "first", now);
+        add_assistant(&c, "a1", "ses_multi", Some("stop"), now + 10);
+        add_tool(
+            &c,
+            "a1",
+            "ses_multi",
+            "1",
+            json!({"tool":"bash","state":{"status":"completed"}}),
+            now + 10,
+        );
+        add_text(&c, "a1", "ses_multi", "2", "Done.", now + 10);
+        add_user(&c, "u2", "ses_multi", "second", now + 20);
+        add_assistant(&c, "a2", "ses_multi", Some("stop"), now + 30);
+        add_tool(
+            &c,
+            "a2",
+            "ses_multi",
+            "1",
+            json!({"tool":"read","state":{"status":"completed"}}),
+            now + 30,
+        );
+        add_text(&c, "a2", "ses_multi", "2", "Done.", now + 30);
 
-        let mut t = OpenTail {
-            id: "ses_multi".into(),
-            room: chat.session_room(&s.id),
-            seq: 0,
-            sent: None,
-            drained_exit: false,
-            exit_attempts: 0,
-        };
+        let mut t = tail_at(&chat, &s, "ses_multi", 0);
         poll(&c, &chat, &s, &mut t, tmp.path());
 
         let (p1, pre1) = ordered.try_recv().unwrap();
@@ -1275,49 +1356,24 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let chat = Chat::open(tmp.path());
         chat.set_activity_consent(true);
-        let now = super::super::now_ms();
+        let now = super::super::now_ms() as i64;
         let db_file = tmp.path().join("opencode_hist.db");
         {
-            let c = Connection::open(&db_file).unwrap();
-            c.execute_batch(
-                "CREATE TABLE session_v2(id TEXT, directory TEXT, time_created INTEGER);
-                 CREATE TABLE session_message(id TEXT, session_id TEXT, seq INTEGER, type TEXT, data TEXT, time_created INTEGER);
-                 CREATE TABLE session_part(message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT, time_created INTEGER);",
-            )
-            .unwrap();
-            c.execute(
-                "INSERT INTO session_v2 VALUES('ses_hist','/work',?1)",
-                [(now - 10_000) as i64],
-            )
-            .unwrap();
-            c.execute(
-                "INSERT INTO session_message VALUES('old_a','ses_hist',1,'assistant',?1,?2)",
-                params![json!({"finish":"stop"}).to_string(), (now - 10_000) as i64],
-            )
-            .unwrap();
-            c.execute(
-                "INSERT INTO session_part VALUES('old_a','ses_hist',1,'text',?1,?2)",
-                params![
-                    json!({"type":"text","text":"historical"}).to_string(),
-                    (now - 10_000) as i64
-                ],
-            )
-            .unwrap();
-            c.execute(
-                "INSERT INTO session_message VALUES('new_a','ses_hist',2,'assistant',?1,?2)",
-                params![json!({}).to_string(), now as i64],
-            )
-            .unwrap();
-            c.execute(
-                "INSERT INTO session_part VALUES('new_a','ses_hist',1,'tool',?1,?2)",
-                params![
-                    json!({"type":"tool","tool":"grep","state":{"status":"running"}}).to_string(),
-                    now as i64
-                ],
-            )
-            .unwrap();
+            let c = file_db(&db_file);
+            add_session(&c, "ses_hist", "/work", now - 10_000);
+            add_assistant(&c, "old_a", "ses_hist", Some("stop"), now - 10_000);
+            add_text(&c, "old_a", "ses_hist", "1", "historical", now - 10_000);
+            add_assistant(&c, "new_a", "ses_hist", None, now);
+            add_tool(
+                &c,
+                "new_a",
+                "ses_hist",
+                "1",
+                json!({"tool":"grep","state":{"status":"running"}}),
+                now,
+            );
         }
-        let mut s = session(now);
+        let mut s = session(now as u64);
         s.agent_session_id = Some("ses_hist".into());
         let open_fn = |_: &SessionInfo| open_readonly(&db_file);
 
@@ -1343,56 +1399,38 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let chat = Chat::open(tmp.path());
         chat.set_activity_consent(true);
-        let now = super::super::now_ms();
+        let now = super::super::now_ms() as i64;
         let db_file = tmp.path().join("opencode_retry.db");
         {
-            let c = Connection::open(&db_file).unwrap();
-            c.execute_batch(
-                "CREATE TABLE session_v2(id TEXT, directory TEXT, time_created INTEGER);
-                 CREATE TABLE session_message(id TEXT, session_id TEXT, seq INTEGER, type TEXT, data TEXT, time_created INTEGER);
-                 CREATE TABLE session_part(message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT, time_created INTEGER);",
-            )
-            .unwrap();
-            c.execute(
-                "INSERT INTO session_v2 VALUES('ses_retry','/work',?1)",
-                [now as i64],
-            )
-            .unwrap();
+            let c = file_db(&db_file);
+            add_session(&c, "ses_retry", "/work", now);
         }
-        let mut s = session(now - 100);
+        let mut s = session(now as u64 - 100);
         s.agent_session_id = Some("ses_retry".into());
         let open_ok = |_: &SessionInfo| open_readonly(&db_file);
         let open_fail = |_: &SessionInfo| None;
 
-        // Bind while working.
         capture_with(&chat, &[s.clone()], true, &open_ok);
         assert!(lock(&chat.opencode_tails).contains_key(&s.id));
 
-        // Final reply lands and session exits, but first capture hits a transient DB open failure.
         {
             let c = Connection::open(&db_file).unwrap();
-            c.execute(
-                "INSERT INTO session_message VALUES('final_a','ses_retry',1,'assistant',?1,?2)",
-                params![json!({"finish":"stop"}).to_string(), (now + 50) as i64],
-            )
-            .unwrap();
-            c.execute(
-                "INSERT INTO session_part VALUES('final_a','ses_retry',1,'text',?1,?2)",
-                params![
-                    json!({"type":"text","text":"final reply after retry"}).to_string(),
-                    (now + 50) as i64
-                ],
-            )
-            .unwrap();
+            add_assistant(&c, "final_a", "ses_retry", Some("stop"), now + 50);
+            add_text(
+                &c,
+                "final_a",
+                "ses_retry",
+                "1",
+                "final reply after retry",
+                now + 50,
+            );
         }
         s.state.kind = StateKind::Exited;
         capture_with(&chat, &[s.clone()], true, &open_fail);
         assert!(lock(&chat.opencode_tails).contains_key(&s.id));
 
-        // Next capture succeeds, drains the final reply, tombstones state, and drops the tail.
         capture_with(&chat, &[s.clone()], true, &open_ok);
         assert!(!lock(&chat.opencode_tails).contains_key(&s.id));
-        // Subsequent capture must not reload the drained tombstoned tail.
         capture_with(&chat, &[s.clone()], true, &open_ok);
         assert!(!lock(&chat.opencode_tails).contains_key(&s.id));
         let history = chat.history(&chat.session_room(&s.id), None, None).unwrap();
@@ -1402,47 +1440,34 @@ mod tests {
 
     #[test]
     fn load_session_from_conn_extracts_turns_and_tool_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_file = dir.path().join("opencode.db");
-        let conn = Connection::open(&db_file).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, time_created INTEGER);\
-             CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, seq INTEGER, type TEXT, data TEXT, time_created INTEGER);\
-             CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT, time_created INTEGER);",
-        )
-        .unwrap();
-        conn.execute("INSERT INTO session_v2 VALUES('ses_oc_1','/repo',1000)", [])
-            .unwrap();
-        conn.execute(
-            "INSERT INTO session_message VALUES('m1','ses_oc_1',1,'user',?1,1001)",
-            params![json!({"text":"Refactor payment flow"}).to_string()],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO session_part VALUES('m1','ses_oc_1',1,'text',?1,1001)",
-            params![json!({"type":"text","text":"Refactor payment flow"}).to_string()],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO session_message VALUES('m2','ses_oc_1',2,'assistant',?1,1002)",
-            params![json!({"finish":"stop"}).to_string()],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO session_part VALUES('m2','ses_oc_1',1,'tool',?1,1002)",
-            params![json!({"tool":"edit","state":{"status":"completed","input":{"filePath":"/repo/src/pay.rs"}}}).to_string()],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO session_part VALUES('m2','ses_oc_1',2,'tool',?1,1003)",
-            params![json!({"tool":"bash","state":{"status":"completed","input":{"command":"cargo test"}}}).to_string()],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO session_part VALUES('m2','ses_oc_1',3,'text',?1,1004)",
-            params![json!({"type":"text","text":"Refactored pay.rs and tests pass."}).to_string()],
-        )
-        .unwrap();
+        let conn = db();
+        add_session(&conn, "ses_oc_1", "/repo", 1000);
+        add_user(&conn, "m1", "ses_oc_1", "Refactor payment flow", 1001);
+        add_assistant(&conn, "m2", "ses_oc_1", Some("stop"), 1002);
+        add_tool(
+            &conn,
+            "m2",
+            "ses_oc_1",
+            "1",
+            json!({"tool":"edit","state":{"status":"completed","input":{"filePath":"/repo/src/pay.rs"}}}),
+            1002,
+        );
+        add_tool(
+            &conn,
+            "m2",
+            "ses_oc_1",
+            "2",
+            json!({"tool":"bash","state":{"status":"completed","input":{"command":"cargo test"}}}),
+            1003,
+        );
+        add_text(
+            &conn,
+            "m2",
+            "ses_oc_1",
+            "3",
+            "Refactored pay.rs and tests pass.",
+            1004,
+        );
 
         let sess = load_session_from_conn(&conn, "ses_oc_1", "/repo").unwrap();
         assert_eq!(sess.agent, tmgr_session::Agent::OpenCode);
