@@ -908,14 +908,28 @@ mod tests {
 
         // Stale dialog_id is rejected and writes zero bytes to PTY.
         let err = s
-            .resolve_dialog("0000000000000000", Some(0), None, None, "desktop")
+            .resolve_dialog(
+                "0000000000000000",
+                Some(0),
+                None,
+                None,
+                DialogSender::LocalCli,
+                DesktopPolicy::Safe,
+            )
             .unwrap_err();
         assert!(matches!(err, ResolveDialogErr::Stale(_)));
         assert!(queued(&rx).is_empty());
 
         // Expired exp_ms is rejected before writing to PTY.
         let err = s
-            .resolve_dialog(&d1.dialog_id, Some(0), None, Some(1), "remote")
+            .resolve_dialog(
+                &d1.dialog_id,
+                Some(0),
+                None,
+                Some(1),
+                DialogSender::LocalCli,
+                DesktopPolicy::Safe,
+            )
             .unwrap_err();
         assert_eq!(err, ResolveDialogErr::Expired);
         assert!(queued(&rx).is_empty());
@@ -926,14 +940,22 @@ mod tests {
             Some(0),
             None,
             Some(now_ms() + 10_000),
-            "desktop",
+            DialogSender::LocalCli,
+            DesktopPolicy::Safe,
         )
         .unwrap();
         assert_eq!(queued(&rx), vec![b"1".to_vec()]);
         assert!(s.active_dialog().is_none());
 
         let dup = s
-            .resolve_dialog(&d1.dialog_id, Some(0), None, None, "desktop")
+            .resolve_dialog(
+                &d1.dialog_id,
+                Some(0),
+                None,
+                None,
+                DialogSender::LocalCli,
+                DesktopPolicy::Safe,
+            )
             .unwrap_err();
         assert!(matches!(dup, ResolveDialogErr::Stale(_)));
         assert!(queued(&rx).is_empty());
@@ -952,7 +974,14 @@ mod tests {
             l.queued_frames.store(0, Ordering::SeqCst);
         }
         let busy = s
-            .resolve_dialog(&d2.dialog_id, Some(0), None, None, "remote")
+            .resolve_dialog(
+                &d2.dialog_id,
+                Some(0),
+                None,
+                None,
+                DialogSender::LocalCli,
+                DesktopPolicy::Safe,
+            )
             .unwrap_err();
         assert!(matches!(busy, ResolveDialogErr::Busy(_)));
         assert!(queued(&rx).is_empty());
@@ -963,14 +992,161 @@ mod tests {
 
         // Delayed request with old dialog_id MUST fail!
         let old = s
-            .resolve_dialog(&d1.dialog_id, Some(0), None, None, "remote")
+            .resolve_dialog(
+                &d1.dialog_id,
+                Some(0),
+                None,
+                None,
+                DialogSender::LocalCli,
+                DesktopPolicy::Safe,
+            )
             .unwrap_err();
         assert!(matches!(old, ResolveDialogErr::Stale(_)));
         assert!(queued(&rx).is_empty());
 
         // Cancel on new dialog writes Esc (\x1b).
-        s.resolve_dialog(&d3.dialog_id, None, Some(true), None, "remote")
-            .unwrap();
+        s.resolve_dialog(
+            &d3.dialog_id,
+            None,
+            Some(true),
+            None,
+            DialogSender::LocalCli,
+            DesktopPolicy::Safe,
+        )
+        .unwrap();
         assert_eq!(queued(&rx), vec![vec![0x1b]]);
+    }
+
+    fn open_dialog(
+        fixture: &str,
+        dangerous: bool,
+    ) -> (
+        tempfile::TempDir,
+        Arc<Session>,
+        mpsc::Receiver<Frame>,
+        String,
+    ) {
+        let (t, s, rx) = lone_session_for("claude-code", 160, 40);
+        s.feed(fixture.replace('\n', "\r\n").as_bytes(), true);
+        let d = s.active_dialog().expect("dialog detected");
+        assert_eq!(d.dangerous, dangerous);
+        (t, s, rx, d.dialog_id)
+    }
+
+    const DANGEROUS: &str =
+        include_str!("../../profiles/screens/claude-bash-subagent-warning-approval.txt");
+    const SAFE: &str = include_str!("../../profiles/screens/claude-webfetch-approval.txt");
+
+    fn forbidden(r: Result<(), ResolveDialogErr>) -> bool {
+        matches!(r, Err(ResolveDialogErr::Forbidden(_)))
+    }
+
+    #[test]
+    fn dangerous_dialog_from_desktop_needs_policy_all() {
+        for sender in [DialogSender::LocalDesktop, DialogSender::RemoteDesktop] {
+            for policy in [
+                DesktopPolicy::None,
+                DesktopPolicy::Safe,
+                DesktopPolicy::Presence,
+            ] {
+                let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+                let r = s.resolve_dialog(&id, Some(0), None, None, sender, policy);
+                assert!(forbidden(r), "{sender:?} {policy:?}");
+                assert!(queued(&rx).is_empty());
+                assert!(s.active_dialog().is_some());
+            }
+            let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+            s.resolve_dialog(&id, Some(0), None, None, sender, DesktopPolicy::All)
+                .unwrap();
+            assert_eq!(queued(&rx), vec![b"1".to_vec()]);
+        }
+    }
+
+    #[test]
+    fn dangerous_dialog_from_mobile_needs_ack() {
+        let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+        let r = s.resolve_dialog(
+            &id,
+            Some(0),
+            None,
+            None,
+            DialogSender::RemoteMobile { ack: false },
+            DesktopPolicy::All,
+        );
+        assert!(forbidden(r));
+        assert!(queued(&rx).is_empty());
+        s.resolve_dialog(
+            &id,
+            Some(0),
+            None,
+            None,
+            DialogSender::RemoteMobile { ack: true },
+            DesktopPolicy::None,
+        )
+        .unwrap();
+        assert_eq!(queued(&rx), vec![b"1".to_vec()]);
+    }
+
+    #[test]
+    fn dangerous_dialog_from_local_cli_is_allowed_under_any_policy() {
+        let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+        s.resolve_dialog(
+            &id,
+            Some(0),
+            None,
+            None,
+            DialogSender::LocalCli,
+            DesktopPolicy::None,
+        )
+        .unwrap();
+        assert_eq!(queued(&rx), vec![b"1".to_vec()]);
+    }
+
+    #[test]
+    fn safe_dialog_is_allowed_for_every_sender() {
+        for sender in [
+            DialogSender::LocalCli,
+            DialogSender::LocalDesktop,
+            DialogSender::RemoteDesktop,
+            DialogSender::RemoteMobile { ack: false },
+        ] {
+            let (_t, s, rx, id) = open_dialog(SAFE, false);
+            s.resolve_dialog(&id, Some(0), None, None, sender, DesktopPolicy::None)
+                .unwrap();
+            assert_eq!(queued(&rx).len(), 1, "{sender:?}");
+        }
+    }
+
+    #[test]
+    fn stale_dialog_id_reports_stale_before_the_dangerous_check() {
+        let (_t, s, rx, _id) = open_dialog(DANGEROUS, true);
+        let err = s
+            .resolve_dialog(
+                "0000000000000000",
+                Some(0),
+                None,
+                None,
+                DialogSender::RemoteDesktop,
+                DesktopPolicy::Safe,
+            )
+            .unwrap_err();
+        assert!(matches!(err, ResolveDialogErr::Stale(_)));
+        assert!(queued(&rx).is_empty());
+    }
+
+    #[test]
+    fn remote_sender_without_a_mobile_kind_is_treated_as_desktop() {
+        assert_eq!(
+            DialogSender::remote(None, true),
+            DialogSender::RemoteDesktop
+        );
+        assert_eq!(
+            DialogSender::remote(Some(PermitSenderKind::Desktop), true),
+            DialogSender::RemoteDesktop
+        );
+        assert_eq!(
+            DialogSender::remote(Some(PermitSenderKind::Mobile), true),
+            DialogSender::RemoteMobile { ack: true }
+        );
     }
 }

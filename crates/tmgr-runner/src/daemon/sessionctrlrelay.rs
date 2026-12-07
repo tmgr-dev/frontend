@@ -130,7 +130,10 @@ impl Runner {
             self.send_session_ctrl_reply(&item.device, &item.fp, &reply);
             return;
         }
-        let reply = self.execute_session_ctrl_rpc(&req, now);
+        let kind = self
+            .permit_ids()
+            .and_then(|(auth, _)| auth.permit_sender_kind(&item.device, &item.fp));
+        let reply = self.execute_session_ctrl_rpc(&req, now, kind);
         if reply.ok {
             self.chat.wake_rooms_sync();
         }
@@ -175,7 +178,12 @@ impl Runner {
         session.is_exited()
     }
 
-    fn execute_session_ctrl_rpc(&self, req: &SessionCtrlReq, now: u64) -> SessionCtrlRes {
+    fn execute_session_ctrl_rpc(
+        &self,
+        req: &SessionCtrlReq,
+        now: u64,
+        kind: Option<PermitSenderKind>,
+    ) -> SessionCtrlRes {
         if req.room.machine != self.chat.machine() {
             return SessionCtrlRes::err(
                 &req.req_id,
@@ -365,12 +373,19 @@ impl Runner {
                         "session not found",
                     );
                 };
+                let sender = DialogSender::remote(kind, req.dangerous_ack == Some(true));
+                let policy = if sender == DialogSender::RemoteDesktop {
+                    self.desktop_policy()
+                } else {
+                    DesktopPolicy::Safe
+                };
                 match session.resolve_dialog(
                     dialog_id,
                     req.option_index,
                     req.cancel,
                     Some(req.exp_ms),
-                    super::chat_api::REMOTE_CLIENT,
+                    sender,
+                    policy,
                 ) {
                     Ok(()) => SessionCtrlRes::ok_resolve_dialog(&req.req_id),
                     Err(ResolveDialogErr::Expired) => SessionCtrlRes::err(
@@ -386,6 +401,9 @@ impl Runner {
                     }
                     Err(ResolveDialogErr::Invalid(msg)) => {
                         SessionCtrlRes::err(&req.req_id, SessionCtrlErrorCode::Invalid, msg)
+                    }
+                    Err(ResolveDialogErr::Forbidden(msg)) => {
+                        SessionCtrlRes::err(&req.req_id, SessionCtrlErrorCode::Forbidden, msg)
                     }
                 }
             }
@@ -423,6 +441,7 @@ mod tests {
             dialog_id: None,
             option_index: None,
             cancel: None,
+            dangerous_ack: None,
             name: Some(name.into()),
             exp_ms: now_ms() + 10_000,
         }
@@ -437,24 +456,32 @@ mod tests {
         let (_t, rt) = rig();
         let req = rename_req(&rt, "s_bbbbbbbbbb", "Build box");
         req.validate().unwrap();
-        let res = rt.execute_session_ctrl_rpc(&req, now_ms());
+        let res = rt.execute_session_ctrl_rpc(&req, now_ms(), Some(PermitSenderKind::Desktop));
         res.validate().unwrap();
         assert!(res.ok, "{res:?}");
         assert_eq!(name_of(&rt, "s_bbbbbbbbbb"), "Build box");
-        let again = rt.execute_session_ctrl_rpc(&req, now_ms());
+        let again = rt.execute_session_ctrl_rpc(&req, now_ms(), Some(PermitSenderKind::Desktop));
         assert!(again.ok);
     }
 
     #[test]
     fn rename_request_refuses_a_duplicate_name_and_a_missing_session() {
         let (_t, rt) = rig();
-        let res = rt.execute_session_ctrl_rpc(&rename_req(&rt, "s_bbbbbbbbbb", "beta"), now_ms());
+        let res = rt.execute_session_ctrl_rpc(
+            &rename_req(&rt, "s_bbbbbbbbbb", "beta"),
+            now_ms(),
+            Some(PermitSenderKind::Desktop),
+        );
         assert!(!res.ok);
         let e = res.error.unwrap();
         assert_eq!(e.code, SessionCtrlErrorCode::Invalid);
         assert!(e.message.contains("already named"), "{}", e.message);
         assert_eq!(name_of(&rt, "s_bbbbbbbbbb"), "alpha");
-        let res = rt.execute_session_ctrl_rpc(&rename_req(&rt, "s_zzzzzzzzzz", "x"), now_ms());
+        let res = rt.execute_session_ctrl_rpc(
+            &rename_req(&rt, "s_zzzzzzzzzz", "x"),
+            now_ms(),
+            Some(PermitSenderKind::Desktop),
+        );
         assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::NotFound);
     }
 
@@ -462,7 +489,11 @@ mod tests {
     fn rename_request_refuses_the_manager_session() {
         let (_t, rt) = rig();
         let before = name_of(&rt, "s_aaaaaaaaaa");
-        let res = rt.execute_session_ctrl_rpc(&rename_req(&rt, "s_aaaaaaaaaa", "Other"), now_ms());
+        let res = rt.execute_session_ctrl_rpc(
+            &rename_req(&rt, "s_aaaaaaaaaa", "Other"),
+            now_ms(),
+            Some(PermitSenderKind::Desktop),
+        );
         assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Forbidden);
         assert_eq!(name_of(&rt, "s_aaaaaaaaaa"), before);
     }
@@ -470,17 +501,24 @@ mod tests {
     #[test]
     fn rename_request_collides_with_the_plain_name_after_policy_cleaning() {
         let (_t, rt) = rig();
-        let res =
-            rt.execute_session_ctrl_rpc(&rename_req(&rt, "s_bbbbbbbbbb", "Manager"), now_ms());
+        let res = rt.execute_session_ctrl_rpc(
+            &rename_req(&rt, "s_bbbbbbbbbb", "Manager"),
+            now_ms(),
+            Some(PermitSenderKind::Desktop),
+        );
         assert!(res.ok);
         let res = rt.execute_session_ctrl_rpc(
             &rename_req(&rt, "s_cccccccccc", "Manager\u{e0041}"),
             now_ms(),
+            Some(PermitSenderKind::Desktop),
         );
         assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Invalid);
         assert_eq!(name_of(&rt, "s_cccccccccc"), "beta");
-        let res = rt
-            .execute_session_ctrl_rpc(&rename_req(&rt, "s_cccccccccc", "Other\u{e0041}"), now_ms());
+        let res = rt.execute_session_ctrl_rpc(
+            &rename_req(&rt, "s_cccccccccc", "Other\u{e0041}"),
+            now_ms(),
+            Some(PermitSenderKind::Desktop),
+        );
         assert!(res.ok);
         assert_eq!(name_of(&rt, "s_cccccccccc"), "Other");
     }

@@ -200,7 +200,17 @@ impl Runner {
         let Some(session) = self.session(session_id) else {
             return Err(api(ErrorCode::NotFound, "session not found"));
         };
-        match session.resolve_dialog(&q.dialog_id, q.option_index, q.cancel, None, &conn.client) {
+        let sender = if conn.client == CLIENT_CLI {
+            DialogSender::LocalCli
+        } else {
+            DialogSender::LocalDesktop
+        };
+        let policy = if sender == DialogSender::LocalDesktop {
+            self.desktop_policy()
+        } else {
+            DesktopPolicy::Safe
+        };
+        match session.resolve_dialog(&q.dialog_id, q.option_index, q.cancel, None, sender, policy) {
             Ok(()) => {
                 self.chat.wake_rooms_sync();
                 Ok(serde_json::json!({ "ok": true }))
@@ -212,6 +222,7 @@ impl Runner {
             Err(ResolveDialogErr::Stale(msg)) => Err(api(ErrorCode::Other("conflict".into()), msg)),
             Err(ResolveDialogErr::Busy(msg)) => Err(api(ErrorCode::Busy, msg)),
             Err(ResolveDialogErr::Invalid(msg)) => Err(bad(msg)),
+            Err(ResolveDialogErr::Forbidden(msg)) => Err(api(ErrorCode::Forbidden, msg)),
         }
     }
 

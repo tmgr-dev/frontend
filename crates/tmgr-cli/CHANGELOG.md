@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Runner (`TM-1264`): behaviour change. An interactive prompt that the runner marks as dangerous (for example a Claude or Codex permission screen with a warning) can no longer be answered with one tap from the desktop Manager window or a paired desktop. It needs `desktop_may_answer = "all"` in `permit.toml`, or the terminal (`tmgr attach`), or a second confirmation on the phone. Prompts that are not marked dangerous work as before. Restart the runner to apply.
+
 ## 1.0.244
 
 - Runner (`TM-1270`): text you type directly in an OpenCode terminal now shows up in its Manager chat room, on this device and on your other paired devices, like Claude Code and Codex. Messages you sent from Manager chat are not shown twice, and contents of files you mention with `@` stay out of the room. A sandboxed OpenCode session, including every session started from another machine, now mirrors its replies even when nothing was sent to it from Manager chat (for example a session driven only from its terminal or started with a prompt). Restart the runner to apply.

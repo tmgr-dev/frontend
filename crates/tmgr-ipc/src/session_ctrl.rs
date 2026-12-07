@@ -71,6 +71,8 @@ pub struct SessionCtrlReq {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dangerous_ack: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub exp_ms: u64,
 }
@@ -93,6 +95,9 @@ impl SessionCtrlReq {
             self.dialog_id.is_some() || self.option_index.is_some() || self.cancel.is_some();
         if self.op != SessionCtrlOp::Rename && self.name.is_some() {
             return Err("unexpected name field".into());
+        }
+        if self.op != SessionCtrlOp::ResolveDialog && self.dangerous_ack.is_some() {
+            return Err("unexpected dangerous_ack field".into());
         }
         match self.op {
             SessionCtrlOp::Rename => {
@@ -273,6 +278,7 @@ mod tests {
             dialog_id: None,
             option_index: None,
             cancel: None,
+            dangerous_ack: None,
             name: None,
             exp_ms: 1_800_000_015_000,
         };
@@ -309,6 +315,7 @@ mod tests {
             dialog_id: None,
             option_index: None,
             cancel: None,
+            dangerous_ack: None,
             name: None,
             exp_ms: 1_800_000_015_000,
         };
@@ -329,10 +336,25 @@ mod tests {
             dialog_id: Some("0123456789abcdef".into()),
             option_index: Some(0),
             cancel: None,
+            dangerous_ack: None,
             name: None,
             exp_ms: 1_800_000_015_000,
         };
         resolve.validate().unwrap();
+        SessionCtrlReq {
+            dangerous_ack: Some(true),
+            ..resolve.clone()
+        }
+        .validate()
+        .unwrap();
+        for req in [&stop, &dismiss] {
+            assert!(SessionCtrlReq {
+                dangerous_ack: Some(true),
+                ..req.clone()
+            }
+            .validate()
+            .is_err());
+        }
 
         let resolve_cancel = SessionCtrlReq {
             option_index: None,

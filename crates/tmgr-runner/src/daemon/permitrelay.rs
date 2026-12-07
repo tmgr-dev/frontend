@@ -192,6 +192,10 @@ impl Runner {
         lock(&self.permit_relay.desk).set_desktop(policy);
     }
 
+    pub(super) fn desktop_policy(&self) -> DesktopPolicy {
+        load_desktop_policy(&self.cfg.dir).0
+    }
+
     pub(super) fn permit_tick(&self, now: u64) {
         {
             let mut last = lock(&self.permit_relay.last_tick);

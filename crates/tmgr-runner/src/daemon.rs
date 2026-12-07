@@ -70,6 +70,7 @@ mod artifactrelay;
 mod artifactsock;
 mod autorestore;
 mod chat_api;
+use tmgr_spawn_auth::{DesktopPolicy, PermitSenderKind};
 mod checkpoints;
 mod draft;
 mod effort;
@@ -809,6 +810,48 @@ pub(super) enum ResolveDialogErr {
     Stale(String),
     Busy(String),
     Invalid(String),
+    Forbidden(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DialogSender {
+    LocalCli,
+    LocalDesktop,
+    RemoteDesktop,
+    RemoteMobile { ack: bool },
+}
+
+impl DialogSender {
+    fn remote(kind: Option<PermitSenderKind>, ack: bool) -> Self {
+        match kind {
+            Some(PermitSenderKind::Mobile) => DialogSender::RemoteMobile { ack },
+            _ => DialogSender::RemoteDesktop,
+        }
+    }
+
+    fn client(self) -> &'static str {
+        match self {
+            DialogSender::LocalCli => CLIENT_CLI,
+            DialogSender::LocalDesktop => "desktop",
+            DialogSender::RemoteDesktop | DialogSender::RemoteMobile { .. } => {
+                chat_api::REMOTE_CLIENT
+            }
+        }
+    }
+
+    fn dangerous_refusal(self, policy: DesktopPolicy) -> Option<&'static str> {
+        match self {
+            DialogSender::LocalCli | DialogSender::RemoteMobile { ack: true } => None,
+            DialogSender::RemoteMobile { ack: false } => {
+                Some("this prompt is marked dangerous; confirm it again")
+            }
+            DialogSender::LocalDesktop | DialogSender::RemoteDesktop => {
+                (policy != DesktopPolicy::All).then_some(
+                    "this prompt is marked dangerous; answer it on the phone or in the terminal, or set desktop_may_answer = \"all\"",
+                )
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1582,7 +1625,8 @@ impl Session {
         option_index: Option<u8>,
         cancel: Option<bool>,
         exp_ms: Option<u64>,
-        client: &str,
+        sender: DialogSender,
+        desktop_policy: DesktopPolicy,
     ) -> Result<(), ResolveDialogErr> {
         tmgr_ipc::chat::validate_resolve_dialog(dialog_id, option_index, cancel)
             .map_err(ResolveDialogErr::Invalid)?;
@@ -1622,6 +1666,11 @@ impl Session {
                     "the interactive prompt changed since it was shown".into(),
                 ));
             }
+            if live.dialog.dangerous {
+                if let Some(msg) = sender.dangerous_refusal(desktop_policy) {
+                    return Err(ResolveDialogErr::Forbidden(msg));
+                }
+            }
             if !self.shim_queue_idle() || i.dialog_input_pending {
                 return Err(ResolveDialogErr::Busy(
                     "terminal input is pending; wait for screen update".into(),
@@ -1654,7 +1703,7 @@ impl Session {
             i.dialog_state.mark_resolved(live.generation);
             live.generation
         };
-        self.note_input_from(client);
+        self.note_input_from(sender.client());
         self.change(|i, now, out| out.extend(i.det.on_input(now)));
         let deadline = Instant::now() + Duration::from_millis(350);
         while Instant::now() < deadline {
