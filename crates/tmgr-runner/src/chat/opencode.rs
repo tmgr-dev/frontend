@@ -754,6 +754,73 @@ fn retire_if_sent(chat: &Chat, t: &OpenTail) {
     }
 }
 
+pub(super) fn conversation_ids(
+    chat: &Chat,
+    sessions: &[SessionInfo],
+    allowed: bool,
+) -> Vec<(String, String)> {
+    conversation_ids_with(chat, sessions, allowed, &|s| {
+        db_home(s).and_then(|home| open_under(&home))
+    })
+}
+
+fn conversation_ids_with(
+    chat: &Chat,
+    sessions: &[SessionInfo],
+    allowed: bool,
+    open_db: &dyn Fn(&SessionInfo) -> Option<Connection>,
+) -> Vec<(String, String)> {
+    if !allowed {
+        return Vec::new();
+    }
+    let claimed: Vec<&str> = sessions
+        .iter()
+        .filter_map(|s| s.agent_session_id.as_deref())
+        .collect();
+    let pending: Vec<&SessionInfo> = sessions
+        .iter()
+        .filter(|s| {
+            is_opencode(s)
+                && s.no_sandbox
+                && s.agent_session_id.is_none()
+                && s.state.kind != StateKind::Exited
+        })
+        .collect();
+    let tails = lock(&chat.opencode_tails);
+    let mut found = Vec::new();
+    for s in &pending {
+        let bound = tails.get(&s.id).map(|t| t.id.as_str());
+        let id = match bound {
+            Some(id) => Some(id.to_owned()),
+            None if pending.iter().filter(|p| p.cwd == s.cwd).count() > 1 => None,
+            None => open_db(s).and_then(|conn| sole_new_session(&conn, s)),
+        };
+        if let Some(id) = id.filter(|id| valid_id(id) && !claimed.contains(&id.as_str())) {
+            found.push((s.id.clone(), id));
+        }
+    }
+    found
+}
+
+fn sole_new_session(conn: &Connection, s: &SessionInfo) -> Option<String> {
+    let since = s.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS);
+    let mut stmt = conn
+        .prepare(
+            "SELECT id FROM session WHERE directory=?1 AND parent_id IS NULL AND time_created>=?2 \
+             ORDER BY time_created ASC LIMIT 2",
+        )
+        .ok()?;
+    let ids = stmt
+        .query_map(params![s.cwd, since as i64], |r| r.get::<_, String>(0))
+        .ok()?
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    match ids.as_slice() {
+        [only] => Some(only.clone()),
+        _ => None,
+    }
+}
+
 pub(super) fn capture(chat: &Chat, sessions: &[SessionInfo], allowed: bool) {
     capture_with(chat, sessions, allowed, &|s| {
         db_home(s).and_then(|home| open_under(&home))
@@ -882,7 +949,7 @@ mod tests {
         .unwrap()
     }
 
-    const REAL_SCHEMA: &str = "CREATE TABLE session(id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT 'p', directory TEXT NOT NULL, agent TEXT, model TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL DEFAULT 0);
+    const REAL_SCHEMA: &str = "CREATE TABLE session(id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT 'p', parent_id TEXT, directory TEXT NOT NULL, agent TEXT, model TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL DEFAULT 0);
          CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL);
          CREATE TABLE part(id TEXT PRIMARY KEY, message_id TEXT NOT NULL, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL);
          CREATE TABLE session_message(id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);";
@@ -897,6 +964,69 @@ mod tests {
         let c = Connection::open(path).unwrap();
         c.execute_batch(REAL_SCHEMA).unwrap();
         c
+    }
+
+    const NEW: i64 = 5_000;
+
+    fn ids_of(chat: &Chat, list: &[SessionInfo], path: &Path) -> Vec<(String, String)> {
+        conversation_ids_with(chat, list, true, &|_| Connection::open(path).ok())
+    }
+
+    #[test]
+    fn the_conversation_id_is_the_one_new_top_level_session_of_the_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        let path = tmp.path().join("oc.db");
+        let c = file_db(&path);
+        let s = session(NEW as u64);
+        let list = [s.clone()];
+        assert!(ids_of(&chat, &list, &path).is_empty());
+        add_session(&c, "ses_old", "/work", NEW - 3_000);
+        add_session(&c, "ses_elsewhere", "/other", NEW + 1);
+        assert!(ids_of(&chat, &list, &path).is_empty());
+        add_session(&c, "ses_mine", "/work", NEW + 10);
+        assert_eq!(
+            ids_of(&chat, &list, &path),
+            [("s_abcdefghij".to_string(), "ses_mine".to_string())]
+        );
+        c.execute(
+            "INSERT INTO session(id, parent_id, directory, time_created) VALUES('ses_child', 'ses_mine', '/work', ?1)",
+            params![NEW + 20],
+        )
+        .unwrap();
+        assert_eq!(ids_of(&chat, &list, &path).len(), 1);
+        add_session(&c, "ses_second", "/work", NEW + 30);
+        assert!(ids_of(&chat, &list, &path).is_empty());
+    }
+
+    #[test]
+    fn the_conversation_id_is_never_guessed_between_siblings_or_without_consent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        let path = tmp.path().join("oc.db");
+        let c = file_db(&path);
+        add_session(&c, "ses_mine", "/work", NEW + 10);
+        let a = session_with("s_aaaaaaaaaa", NEW as u64, "working");
+        let b = session_with("s_bbbbbbbbbb", NEW as u64 + 1, "working");
+        assert!(ids_of(&chat, &[a.clone(), b.clone()], &path).is_empty());
+        let mut gone = b.clone();
+        gone.state.kind = StateKind::Exited;
+        assert_eq!(ids_of(&chat, &[a.clone(), gone], &path).len(), 1);
+        let mut claimed = b.clone();
+        claimed.agent_session_id = Some("ses_mine".into());
+        assert!(ids_of(&chat, &[a.clone(), claimed], &path).is_empty());
+        assert!(
+            conversation_ids_with(&chat, std::slice::from_ref(&a), false, &|_| {
+                Connection::open(&path).ok()
+            })
+            .is_empty()
+        );
+        let mut sandboxed = a.clone();
+        sandboxed.no_sandbox = false;
+        assert!(ids_of(&chat, &[sandboxed], &path).is_empty());
+        let mut recorded = a;
+        recorded.agent_session_id = Some("ses_x".into());
+        assert!(ids_of(&chat, &[recorded], &path).is_empty());
     }
 
     fn add_session(c: &Connection, id: &str, dir: &str, created: i64) {

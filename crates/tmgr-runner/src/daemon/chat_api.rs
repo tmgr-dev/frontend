@@ -1575,9 +1575,33 @@ impl Runner {
                 titles.retain(|(t, _)| *t != id);
                 titles.push((id, title));
             }
+            self.record_conversation_ids(&tail::conversation_ids(&self.chat, &sessions));
             if names_last.elapsed() >= CAPTURE_EVERY {
                 names_last = Instant::now();
                 self.apply_auto_names(&std::mem::take(&mut titles));
+            }
+        }
+    }
+
+    fn record_conversation_ids(&self, ids: &[(String, String)]) {
+        for (session, id) in ids {
+            let Some(s) = self.session(session) else {
+                continue;
+            };
+            let set = {
+                let mut i = lock(&s.inner);
+                let profile = i.meta.profile.clone().unwrap_or_default();
+                let fits = i.meta.no_sandbox
+                    && i.meta.agent_session_id.is_none()
+                    && s.effective(&i).kind != StateKind::Exited
+                    && crate::resume::valid_resume_id_for(&profile, id);
+                if fits {
+                    i.meta.agent_session_id = Some(id.clone());
+                }
+                fits
+            };
+            if set {
+                s.persist();
             }
         }
     }
@@ -2674,6 +2698,69 @@ mod tests {
         fs::create_dir_all(&sdir).unwrap();
         let s = rt.new_session(meta, None, &sdir);
         lock(&rt.sessions).insert(id.to_string(), s);
+    }
+
+    fn add_agent(rt: &Arc<Runner>, t: &Path, id: &str, profile: &str, no_sandbox: bool) {
+        let meta: Meta = serde_json::from_value(json!({
+            "id": id, "name": profile, "argv": [profile], "cwd": "/work/app",
+            "profile": profile, "created_ms": 1, "cols": 100, "rows": 24,
+            "shim_pid": 1, "child_pid": 2, "no_sandbox": no_sandbox,
+        }))
+        .unwrap();
+        let sdir = t.join("sessions").join(id);
+        fs::create_dir_all(&sdir).unwrap();
+        let s = rt.new_session(meta, None, &sdir);
+        lock(&rt.sessions).insert(id.to_string(), s);
+    }
+
+    fn recorded(rt: &Arc<Runner>, t: &Path, id: &str) -> (Option<String>, String) {
+        let on_disk =
+            fs::read_to_string(t.join("sessions").join(id).join("meta.json")).unwrap_or_default();
+        (rt.session(id).unwrap().info().agent_session_id, on_disk)
+    }
+
+    #[test]
+    fn a_found_conversation_id_is_recorded_once_and_persisted() {
+        let t = tempfile::Builder::new()
+            .prefix("ci")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_agent(&rt, t.path(), "s_aaaaaaaaaa", "opencode", true);
+        rt.record_conversation_ids(&[("s_aaaaaaaaaa".into(), "ses_first".into())]);
+        let (id, disk) = recorded(&rt, t.path(), "s_aaaaaaaaaa");
+        assert_eq!(id.as_deref(), Some("ses_first"));
+        assert!(disk.contains("ses_first"), "{disk}");
+        rt.record_conversation_ids(&[("s_aaaaaaaaaa".into(), "ses_second".into())]);
+        assert_eq!(
+            recorded(&rt, t.path(), "s_aaaaaaaaaa").0.as_deref(),
+            Some("ses_first")
+        );
+    }
+
+    #[test]
+    fn a_conversation_id_is_not_recorded_for_exited_sandboxed_unknown_or_malformed() {
+        let t = tempfile::Builder::new()
+            .prefix("ci")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        add_agent(&rt, t.path(), "s_exited0000", "opencode", true);
+        rt.session("s_exited0000").unwrap().on_exited(&ExitInfo {
+            code: Some(0),
+            signal: None,
+        });
+        add_agent(&rt, t.path(), "s_sandboxed0", "opencode", false);
+        add_agent(&rt, t.path(), "s_codex00000", "codex", true);
+        rt.record_conversation_ids(&[
+            ("s_exited0000".into(), "ses_x1234567".into()),
+            ("s_sandboxed0".into(), "ses_x1234567".into()),
+            ("s_codex00000".into(), "ses_x1234567".into()),
+            ("s_missing000".into(), "ses_x1234567".into()),
+        ]);
+        for id in ["s_exited0000", "s_sandboxed0", "s_codex00000"] {
+            assert_eq!(recorded(&rt, t.path(), id).0, None, "{id}");
+        }
     }
 
     fn name_of(rt: &Arc<Runner>, id: &str) -> String {

@@ -398,6 +398,60 @@ fn is_unsandboxed_codex_without_id(s: &SessionInfo) -> bool {
     agent_of(s) == Some(Agent::Codex) && s.no_sandbox && s.agent_session_id.is_none()
 }
 
+fn born_after_ms(p: &Path, since: u64) -> bool {
+    fs::metadata(p)
+        .and_then(|m| m.created().or_else(|_| m.modified()))
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .is_some_and(|d| d.as_millis() as u64 >= since)
+}
+
+fn same_cwd_codex<'a>(
+    s: &'a SessionInfo,
+    sessions: &'a [SessionInfo],
+) -> impl Iterator<Item = &'a SessionInfo> {
+    sessions.iter().filter(move |p| {
+        p.id != s.id && agent_of(p) == Some(Agent::Codex) && p.no_sandbox && p.cwd == s.cwd
+    })
+}
+
+fn claimed_codex_rollouts(home: &Path, s: &SessionInfo, sessions: &[SessionInfo]) -> Vec<PathBuf> {
+    same_cwd_codex(s, sessions)
+        .filter_map(|p| p.agent_session_id.as_deref())
+        .filter_map(|id| crate::questions::tail::locate_codex_rollout(home, Some(id), &s.cwd))
+        .collect()
+}
+
+pub(super) fn codex_conversation_id(
+    home: &Path,
+    s: &SessionInfo,
+    sessions: &[SessionInfo],
+) -> Option<String> {
+    if agent_of(s) != Some(Agent::Codex) || !s.no_sandbox || s.state.kind == StateKind::Exited {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(open) =
+        crate::questions::tail::locate_codex_rollout_for_pid(home, s.child_pid, &s.cwd)
+    {
+        return codex_rollout_id(&open);
+    }
+    if same_cwd_codex(s, sessions)
+        .any(|p| p.state.kind != StateKind::Exited && p.agent_session_id.is_none())
+    {
+        return None;
+    }
+    let claimed = claimed_codex_rollouts(home, s, sessions);
+    let since = s.created_ms.saturating_sub(PID_FILE_SLACK_MS);
+    let mut ids: Vec<String> = crate::questions::tail::locate_codex_rollouts_in_cwd(home, &s.cwd)
+        .into_iter()
+        .filter(|p| born_after_ms(p, since) && !claimed.iter().any(|c| same_file(c, p)))
+        .filter_map(|p| codex_rollout_id(&p))
+        .collect();
+    ids.dedup();
+    (ids.len() == 1).then(|| ids.remove(0))
+}
+
 fn assign_codex_rollout(
     home: &Path,
     s: &SessionInfo,
@@ -412,12 +466,12 @@ fn assign_codex_rollout(
         .filter(|p| is_unsandboxed_codex_without_id(p) && p.cwd == s.cwd)
         .collect();
     group.sort_by(|a, b| (a.created_ms, &a.id).cmp(&(b.created_ms, &b.id)));
-    if group
+    let claimed = claimed_codex_rollouts(home, s, sessions);
+    let live = group
         .iter()
         .filter(|p| p.state.kind != StateKind::Exited)
-        .count()
-        < 2
-    {
+        .count();
+    if live < 2 && (live == 0 || claimed.is_empty()) {
         return None;
     }
     #[cfg(target_os = "macos")]
@@ -427,16 +481,9 @@ fn assign_codex_rollout(
         return Some(Some(open));
     }
     let since = group[0].created_ms.saturating_sub(PID_FILE_SLACK_MS);
-    let born_after = |p: &Path| {
-        fs::metadata(p)
-            .and_then(|m| m.created().or_else(|_| m.modified()))
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .is_some_and(|d| d.as_millis() as u64 >= since)
-    };
     let mut free: Vec<PathBuf> = crate::questions::tail::locate_codex_rollouts_in_cwd(home, &s.cwd)
         .into_iter()
-        .filter(|p| born_after(p))
+        .filter(|p| born_after_ms(p, since) && !claimed.iter().any(|c| same_file(c, p)))
         .collect();
     let mut bound: Vec<(&str, PathBuf)> = Vec::new();
     for p in &group {
@@ -522,6 +569,48 @@ pub fn capture(chat: &Chat, sessions: &[SessionInfo]) -> Vec<(String, String)> {
     super::opencode::capture(chat, sessions, opencode_allowed);
     post_consent_hints(chat, sessions, &consent.unwrap_or_default());
     titles
+}
+
+pub fn conversation_ids(chat: &Chat, sessions: &[SessionInfo]) -> Vec<(String, String)> {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let consent = tmgr_usage::consent::consent_read_only(&tmgr_usage::paths::Env::from_process());
+    let codex_allowed = consent
+        .as_ref()
+        .is_some_and(|c| c.allows(tmgr_usage::Tool::Codex, false));
+    let opencode_allowed = consent.as_ref().is_some_and(|c| c.allows_opencode());
+    conversation_ids_in(chat, sessions, &home, (codex_allowed, opencode_allowed))
+}
+
+fn conversation_ids_in(
+    chat: &Chat,
+    sessions: &[SessionInfo],
+    home: &Path,
+    (codex_allowed, opencode_allowed): (bool, bool),
+) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for s in sessions.iter().filter(|s| {
+        s.no_sandbox && s.agent_session_id.is_none() && s.state.kind != StateKind::Exited
+    }) {
+        let argv0 = s.argv.first().map_or("", String::as_str);
+        let id = if super::agy::agy_named(s.profile.as_deref(), argv0) {
+            super::agy::presence_conversation_id(home, s.child_pid)
+        } else if codex_allowed {
+            codex_conversation_id(home, s, sessions)
+        } else {
+            None
+        };
+        if let Some(id) = id {
+            found.push((s.id.clone(), id));
+        }
+    }
+    found.extend(super::opencode::conversation_ids(
+        chat,
+        sessions,
+        opencode_allowed,
+    ));
+    found
 }
 
 fn post_consent_hints(chat: &Chat, sessions: &[SessionInfo], c: &tmgr_usage::consent::LogConsent) {
@@ -1913,6 +2002,145 @@ mod tests {
         b.agent_session_id = Some("01a2516d-87e2-7101-b369-8d8bdf103657".into());
         assert_eq!(assigned(&home, &a, &[a.clone(), b.clone()], &[]), None);
         assert_eq!(assigned(&home, &b, &[a, b.clone()], &[]), None);
+    }
+
+    #[test]
+    fn a_rollout_claimed_by_a_recorded_id_is_never_handed_to_a_sibling() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let first = codex_rollout(&home, R1, "/work/app", "reply of the first");
+        let mut a = unsandboxed_codex("s_aaaaaaaaaa", 1);
+        a.agent_session_id = Some("01a2516d-87e2-7101-b369-8d8bdf103657".into());
+        let b = unsandboxed_codex("s_bbbbbbbbbb", 2);
+        let all = [a.clone(), b.clone()];
+        assert_eq!(assigned(&home, &b, &all, &[]), Some(None));
+        let second = codex_rollout(&home, R2, "/work/app", "reply of the second");
+        assert_eq!(assigned(&home, &b, &all, &[]), Some(Some(second)));
+        assert_eq!(assigned(&home, &a, &all, &[]), None);
+        assert!(first.is_file());
+    }
+
+    fn live_codex(id: &str, created_ms: u64, cwd: &str) -> SessionInfo {
+        let mut s = unsandboxed_codex(id, created_ms);
+        s.cwd = cwd.into();
+        s
+    }
+
+    #[test]
+    fn a_codex_conversation_id_comes_from_the_one_new_rollout_of_the_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let a = live_codex("s_aaaaaaaaaa", 1, "/work/app");
+        assert_eq!(
+            codex_conversation_id(&home, &a, std::slice::from_ref(&a)),
+            None
+        );
+        codex_rollout(&home, R1, "/work/app", "x");
+        codex_rollout(
+            &home,
+            "rollout-2026-12-07T16-00-00-01a2516d-0000-7000-8000-000000000000.jsonl",
+            "/elsewhere",
+            "x",
+        );
+        assert_eq!(
+            codex_conversation_id(&home, &a, std::slice::from_ref(&a)).as_deref(),
+            Some("01a2516d-87e2-7101-b369-8d8bdf103657")
+        );
+        codex_rollout(&home, R2, "/work/app", "y");
+        assert_eq!(
+            codex_conversation_id(&home, &a, std::slice::from_ref(&a)),
+            None
+        );
+        let mut peer = live_codex("s_bbbbbbbbbb", 2, "/work/app");
+        peer.agent_session_id = Some("01a2516d-87e2-7101-b369-8d8bdf103657".into());
+        assert_eq!(
+            codex_conversation_id(&home, &a, &[a.clone(), peer]).as_deref(),
+            Some("01a2516d-ddb9-7f10-9ad3-bbe99b2c3f58")
+        );
+    }
+
+    #[test]
+    fn a_codex_conversation_id_is_never_guessed_between_live_siblings_or_for_old_rollouts() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        codex_rollout(&home, R1, "/work/app", "x");
+        let a = live_codex("s_aaaaaaaaaa", 1, "/work/app");
+        let b = live_codex("s_bbbbbbbbbb", 2, "/work/app");
+        assert_eq!(
+            codex_conversation_id(&home, &a, &[a.clone(), b.clone()]),
+            None
+        );
+        let mut gone = b.clone();
+        gone.state.kind = StateKind::Exited;
+        assert!(codex_conversation_id(&home, &a, &[a.clone(), gone]).is_some());
+        let late = live_codex(
+            "s_cccccccccc",
+            super::super::now_ms() + 3_600_000,
+            "/work/app",
+        );
+        assert_eq!(
+            codex_conversation_id(&home, &late, std::slice::from_ref(&late)),
+            None
+        );
+        let mut sandboxed = a.clone();
+        sandboxed.no_sandbox = false;
+        assert_eq!(
+            codex_conversation_id(&home, &sandboxed, std::slice::from_ref(&sandboxed)),
+            None
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_codex_conversation_id_follows_the_rollout_the_process_holds_open() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let held = codex_rollout(&home, R1, "/work/app", "x");
+        codex_rollout(&home, R2, "/work/app", "y");
+        let _open = fs::File::open(&held).unwrap();
+        let mut a = live_codex("s_aaaaaaaaaa", 1, "/work/app");
+        a.child_pid = std::process::id();
+        let b = live_codex("s_bbbbbbbbbb", 2, "/work/app");
+        assert_eq!(
+            codex_conversation_id(&home, &a, &[a.clone(), b.clone()]).as_deref(),
+            Some("01a2516d-87e2-7101-b369-8d8bdf103657")
+        );
+        assert_eq!(codex_conversation_id(&home, &b, &[a, b.clone()]), None);
+    }
+
+    #[test]
+    fn conversation_ids_need_consent_for_codex_but_not_for_agy() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let presence = home.join(".gemini/antigravity-cli/presence");
+        fs::create_dir_all(&presence).unwrap();
+        let _held = fs::File::create(presence.join("Ab12Cd34ef.lock")).unwrap();
+        codex_rollout(&home, R1, "/work/app", "x");
+        let mut agy = info("s_agyagyagy", "agy", "working");
+        agy.no_sandbox = true;
+        agy.child_pid = std::process::id();
+        let codex = live_codex("s_codexcodex", 1, "/work/app");
+        let chat = Chat::open(&t.path().join("run"));
+        let all = [agy.clone(), codex.clone()];
+        assert_eq!(
+            conversation_ids_in(&chat, &all, &home, (false, false)),
+            [("s_agyagyagy".to_string(), "Ab12Cd34ef".to_string())]
+        );
+        assert_eq!(
+            conversation_ids_in(&chat, &all, &home, (true, false)),
+            [
+                ("s_agyagyagy".to_string(), "Ab12Cd34ef".to_string()),
+                (
+                    "s_codexcodex".to_string(),
+                    "01a2516d-87e2-7101-b369-8d8bdf103657".to_string()
+                )
+            ]
+        );
+        let mut known = agy.clone();
+        known.agent_session_id = Some("Zz99Yy88xx".into());
+        let mut sandboxed = codex.clone();
+        sandboxed.no_sandbox = false;
+        assert!(conversation_ids_in(&chat, &[known, sandboxed], &home, (true, true)).is_empty());
     }
 
     #[test]

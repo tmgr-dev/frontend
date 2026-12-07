@@ -1338,7 +1338,7 @@ idle = ['^> $']
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let agy = set.get("agy").unwrap();
         let oc = set.get("opencode").unwrap();
-        let agy_id = "9a1b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+        let agy_id = "Ab12Cd34ef9z";
         let oc_id = "ses_dae3f7157ffewm4GNNzoVuBplk";
         assert_eq!(
             agy.resume_argv_by_id(None, &[], agy_id).unwrap().unwrap(),

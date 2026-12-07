@@ -2383,7 +2383,7 @@ fn flagged_resume_prefers_the_recorded_conversation_over_the_output_tail() {
 }
 
 const OC: &str = "ses_dae3f7157ffewm4GNNzoVuBplk";
-const AGY: &str = "9a1b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+const AGY: &str = "Ab12Cd34ef9z";
 
 #[test]
 fn flagged_resume_uses_the_recorded_opencode_and_agy_conversation() {
@@ -2399,6 +2399,32 @@ fn flagged_resume_uses_the_recorded_opencode_and_agy_conversation() {
         assert_eq!(r.session.agent_session_id.as_deref(), Some(id));
         assert_eq!(r.session.argv[2..], ["--ask", "--resume-id", id]);
         h.stop_and_remove(&r.session.id);
+    }
+}
+
+#[test]
+fn flagged_resume_without_a_recorded_id_names_what_unlocks_it() {
+    if !sessions_available() {
+        return;
+    }
+    for (agent, needles) in [
+        ("opencode", &["not recorded", "opencode-allow"][..]),
+        ("codex", &["not recorded", "usage consent allow"][..]),
+        ("agy", &["not recorded", "while the session was open"][..]),
+        ("claude-code", &["conversation id was not found"][..]),
+    ] {
+        let mut h = H::agent(agent, FLAGGED);
+        h.start();
+        let s = h.finished(Was {
+            no_sandbox: true,
+            bypass: false,
+        });
+        fs::write(h.sdir(&s.id).join("output.log"), "nothing to see\n").unwrap();
+        let e = h.resume_flags(&s.id, None, true).unwrap_err().to_string();
+        assert!(e.starts_with("not_found: "), "{agent}: {e}");
+        for n in needles {
+            assert!(e.contains(n), "{agent}: {n}: {e}");
+        }
     }
 }
 

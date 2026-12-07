@@ -418,6 +418,10 @@ fn locate_presence_lock_for_pid(_agy_root: &Path, _pid: u32) -> Option<String> {
     None
 }
 
+pub(super) fn presence_conversation_id(home: &Path, pid: u32) -> Option<String> {
+    locate_presence_lock_for_pid(&home.join(".gemini").join("antigravity-cli"), pid)
+}
+
 fn resolve_transcript(s: &SessionInfo, process_home: Option<&Path>) -> Option<PathBuf> {
     let home = if s.no_sandbox {
         process_home?.to_path_buf()
@@ -2108,6 +2112,23 @@ mod tests {
             ["All sessions idle.", "Second reply."]
         );
         assert!(bodies(&chat, SID).is_empty());
+    }
+
+    #[test]
+    fn the_conversation_id_is_the_presence_lock_the_process_holds_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let presence = tmp.path().join(".gemini/antigravity-cli/presence");
+        fs::create_dir_all(&presence).unwrap();
+        let pid = std::process::id();
+        assert_eq!(presence_conversation_id(tmp.path(), pid), None);
+        let _held = File::create(presence.join("Ab12Cd34ef.lock")).unwrap();
+        assert_eq!(
+            presence_conversation_id(tmp.path(), pid).as_deref(),
+            Some("Ab12Cd34ef")
+        );
+        assert_eq!(presence_conversation_id(tmp.path(), 0), None);
+        let _second = File::create(presence.join("Zz99Yy88xx.lock")).unwrap();
+        assert_eq!(presence_conversation_id(tmp.path(), pid), None);
     }
 
     #[test]
