@@ -278,32 +278,34 @@ fn resolve(conn: &Connection, chat: &Chat, s: &SessionInfo) -> Option<(String, C
         .ok()?
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
-    let mut matches: HashMap<String, Cursor> = HashMap::new();
+    let mut candidates: Vec<(String, String, i64, String)> = Vec::new();
     for (id, message_id, created) in rows {
-        if !valid_id(&id) {
+        if !valid_id(&id) || u64::try_from(created).is_err() {
             continue;
         }
-        let Ok(msg_ts) = u64::try_from(created) else {
-            continue;
-        };
         let norm = super::normalize(&text(conn, &message_id));
-        if norm.is_empty() {
-            continue;
+        if !norm.is_empty() {
+            candidates.push((id, message_id, created, norm));
         }
-        let correlated = owners.iter().any(|(owner_norm, owner_ts)| {
-            *owner_norm == norm
+    }
+    for (owner_norm, owner_ts) in owners.iter().rev() {
+        let mut matches: HashMap<&str, Cursor> = HashMap::new();
+        for (id, message_id, created, norm) in &candidates {
+            let msg_ts = *created as u64;
+            if norm == owner_norm
                 && msg_ts >= owner_ts.saturating_sub(OWNER_MATCH_BEFORE_MS)
                 && msg_ts <= owner_ts.saturating_add(OWNER_MATCH_AFTER_MS)
-        });
-        if correlated {
-            matches.entry(id).or_insert((created, message_id));
+            {
+                matches.entry(id).or_insert((*created, message_id.clone()));
+            }
+        }
+        match matches.len() {
+            0 => {}
+            1 => return matches.into_iter().next().map(|(id, c)| (id.to_owned(), c)),
+            _ => return None,
         }
     }
-    if matches.len() == 1 {
-        matches.into_iter().next()
-    } else {
-        None
-    }
+    None
 }
 
 pub(crate) fn load_session_for_switch(
@@ -1795,5 +1797,92 @@ mod tests {
         );
         let (_, edited) = sess.files();
         assert_eq!(edited, vec!["/repo/src/pay.rs"]);
+    }
+
+    fn owner_says(chat: &Chat, s: &SessionInfo, text: &str) {
+        owner_says_at(chat, s, text, super::super::now_ms());
+    }
+
+    fn owner_says_at(chat: &Chat, s: &SessionInfo, text: &str, ts_ms: u64) {
+        let probe = chat
+            .post(
+                chat.session_room(&s.id),
+                Chat::owner(),
+                "probe".into(),
+                None,
+                vec![],
+            )
+            .unwrap();
+        let mut m = probe.clone();
+        m.id = chat.mint_id();
+        m.ts_ms = ts_ms;
+        m.body_md = text.into();
+        chat.append(m).unwrap();
+    }
+
+    fn replies(chat: &Chat, s: &SessionInfo) -> Vec<String> {
+        chat.history(&chat.session_room(&s.id), None, None)
+            .unwrap()
+            .iter()
+            .filter(|m| m.author.kind == AuthorKind::Session)
+            .map(|m| m.body_md.clone())
+            .collect()
+    }
+
+    fn answer(c: &Connection, n: &str, sid: &str, q: &str, a: &str, at: i64) {
+        add_user(c, &format!("msg_{n}u"), sid, q, at);
+        add_assistant(c, &format!("msg_{n}a"), sid, Some("stop"), at + 3);
+        add_text(c, &format!("msg_{n}a"), sid, "0", a, at + 4);
+    }
+
+    #[test]
+    fn consent_granted_while_the_session_runs_binds_on_the_next_owner_message() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        let path = tmp.path().join("oc.db");
+        let c = file_db(&path);
+        let now = super::super::now_ms() as i64;
+        let s = session(now as u64 - 1_000);
+        let list = [s.clone()];
+        let open = |_: &SessionInfo| Connection::open(&path).ok();
+        add_session(&c, "ses_live", "/work", now - 900);
+        answer(&c, "1", "ses_live", "typed in opencode", "first", now - 800);
+        capture_with(&chat, &list, false, &open);
+        assert!(replies(&chat, &s).is_empty());
+        capture_with(&chat, &list, true, &open);
+        assert!(replies(&chat, &s).is_empty());
+        owner_says(&chat, &s, "Test");
+        let at = super::super::now_ms() as i64 + 50;
+        answer(&c, "2", "ses_live", "Test", "pong", at);
+        capture_with(&chat, &list, true, &open);
+        assert_eq!(replies(&chat, &s), vec!["pong"]);
+    }
+
+    #[test]
+    fn the_latest_owner_message_binds_when_an_older_same_text_one_matches_another_conversation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        let path = tmp.path().join("oc.db");
+        let c = file_db(&path);
+        let now = super::super::now_ms() as i64;
+        let s = session(now as u64 - 60_000);
+        let list = [s.clone()];
+        let open = |_: &SessionInfo| Connection::open(&path).ok();
+        add_session(&c, "ses_a", "/work", now - 50_000);
+        let t1 = super::super::now_ms() - 30_000;
+        owner_says_at(&chat, &s, "Test", t1);
+        answer(&c, "1", "ses_a", "Test", "one", t1 as i64 + 10);
+        add_session(&c, "ses_b", "/work", now + 5);
+        owner_says(&chat, &s, "Test");
+        answer(
+            &c,
+            "2",
+            "ses_b",
+            "Test",
+            "two",
+            super::super::now_ms() as i64 + 10,
+        );
+        capture_with(&chat, &list, true, &open);
+        assert_eq!(replies(&chat, &s), vec!["two"]);
     }
 }
