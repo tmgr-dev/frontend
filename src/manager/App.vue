@@ -227,7 +227,50 @@
 					@open-artifact="openArtifact"
 				>
 					<template #decision="{ message }">
-						<template v-if="message.poll">
+						<template v-if="dialogRefOf(message)">
+							<template v-if="liveDialogOf(message)">
+								<InteractiveDialogCard
+									:dialog="liveDialogOf(message)!.dialog"
+									:can-resolve="
+										liveDialogOf(message)!.room.local === true ||
+										liveDialogOf(message)!.room.can_resolve_dialog === true
+									"
+									:busy="!!store.dialogBusyByRoom[dialogKey(message)]"
+									:error="store.dialogErrorByRoom[dialogKey(message)] || ''"
+									@choose="
+										(idx) =>
+											store.resolveDialog(
+												liveDialogOf(message)!.room.room,
+												liveDialogOf(message)!.dialog.dialog_id,
+												idx,
+											)
+									"
+									@cancel="
+										store.resolveDialog(
+											liveDialogOf(message)!.room.room,
+											liveDialogOf(message)!.dialog.dialog_id,
+											undefined,
+											true,
+										)
+									"
+								/>
+								<button
+									type="button"
+									class="btn sm"
+									@click="openRoom(liveDialogOf(message)!.room.room)"
+								>
+									{{ $t('manager.interactiveDialog.openSession') }}
+								</button>
+							</template>
+							<p v-else class="mgr-remote-decision">
+								{{
+									$t('manager.interactiveDialog.closed', {
+										session: dialogRefOf(message)!.session,
+									})
+								}}
+							</p>
+						</template>
+						<template v-else-if="message.poll">
 							<PollCard
 								v-if="pollGroupByMessage[message.id]"
 								:poll="pollGroupByMessage[message.id].card.poll"
@@ -685,6 +728,7 @@
 		shellColumns,
 		type PanelSide,
 	} from './panelWidths';
+	import { dialogRefOf, liveDialogFor } from './dialogRefs';
 	import { permitGroups } from './permitCards';
 	import { pollGroups, pollHidden } from './pollCards';
 	import { useRemotePolicyStore } from './remotePolicyStore';
@@ -1582,6 +1626,15 @@
 			},
 			openVoiceSettings() {
 				this.onSelectTab('voice');
+			},
+			dialogRefOf,
+			liveDialogOf(message: ChatMessage) {
+				const ref = dialogRefOf(message);
+				return ref ? liveDialogFor(message, ref, this.store.rooms) : null;
+			},
+			dialogKey(message: ChatMessage): string {
+				const live = this.liveDialogOf(message);
+				return live ? roomKey(live.room.room) : '';
 			},
 			openRoom(room: RoomRef) {
 				void this.store.select(roomKey(room));

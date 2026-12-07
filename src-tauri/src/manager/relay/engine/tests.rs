@@ -642,6 +642,7 @@ fn chat_validation_rejects_bad_ids_and_rooms() {
     poll: None,
     secret_drop: None,
     artifact: None,
+    dialog_ref: None,
   };
   assert!(validate_chat(&m).is_ok());
   m.id = "m_short".into();
@@ -762,6 +763,7 @@ fn same_id_msg() -> ChatMessage {
     poll: None,
     secret_drop: None,
     artifact: None,
+    dialog_ref: None,
   }
 }
 
@@ -5094,6 +5096,7 @@ fn chat_validation_restricts_user_turn_to_session_messages() {
     poll: None,
     secret_drop: None,
     artifact: None,
+    dialog_ref: None,
   };
   assert!(validate_chat(&m).is_ok());
 
@@ -5140,6 +5143,7 @@ fn runner_user_turn_survives_relay_delivery_and_vault_restart_and_rejects_non_se
     poll: None,
     secret_drop: None,
     artifact: None,
+    dialog_ref: None,
   };
   let mut forged_mgr = valid.clone();
   forged_mgr.id = format!("m_{}", "d".repeat(32));

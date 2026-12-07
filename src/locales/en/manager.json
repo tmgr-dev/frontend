@@ -342,7 +342,10 @@
 		"badgeDanger": "Dangerous action",
 		"cancel": "Esc · Cancel",
 		"resolving": "Sending…",
-		"readOnly": "Update the remote runner to answer interactive prompts from chat."
+		"readOnly": "Update the remote runner to answer interactive prompts from chat.",
+		"dangerHint": "Dangerous prompt: answer on the phone or in the terminal unless desktop_may_answer is all.",
+		"openSession": "Open session",
+		"closed": "Prompt in {session} is no longer waiting."
 	},
 	"questionsPocket": {
 		"badgeLabel": "{count} open agent question | {count} open agent questions",

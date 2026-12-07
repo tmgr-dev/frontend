@@ -20,6 +20,9 @@
 			{{ dialog.warning }}
 		</div>
 		<div class="idialog-question">{{ dialog.question }}</div>
+		<div v-if="isDangerous && canResolve" class="idialog-warn">
+			{{ $t('manager.interactiveDialog.dangerHint') }}
+		</div>
 		<div v-if="!canResolve" class="idialog-readonly">
 			{{ $t('manager.interactiveDialog.readOnly') }}
 		</div>

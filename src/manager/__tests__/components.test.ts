@@ -866,6 +866,34 @@ describe('manager components', () => {
 		expect(html).toContain('Waiting for the session to be at its prompt');
 	});
 
+	it('MessageBubble keeps an invalid dialog_ref as a plain text message', async () => {
+		const html = await render('MessageBubble', {
+			message: msg({
+				id: 'dref-bad',
+				room: mgrRoom,
+				author: { kind: 'manager', id: 'm1' },
+				body_md: 'Prompt waiting in s1',
+				dialog_ref: { session: 's/1', dialog_id: 'nope' },
+			}),
+		});
+		expect(html).toContain('Prompt waiting in s1');
+		expect(html).not.toContain('class="dwrap"');
+	});
+
+	it('MessageBubble hands a valid dialog_ref to the decision slot', async () => {
+		const html = await render('MessageBubble', {
+			message: msg({
+				id: 'dref-ok',
+				room: mgrRoom,
+				author: { kind: 'manager', id: 'm1' },
+				body_md: 'Prompt waiting in s1',
+				dialog_ref: { session: 's1', dialog_id: '0123456789abcdef' },
+			}),
+		});
+		expect(html).toContain('class="dwrap"');
+		expect(html).not.toContain('Prompt waiting in s1');
+	});
+
 	it('MessageBubble shows a prompt typed directly in the runner as You', async () => {
 		const html = await render('MessageBubble', {
 			message: msg({

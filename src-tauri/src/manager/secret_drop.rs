@@ -859,6 +859,7 @@ mod tests {
             mention: None,
             poll: None,
             artifact: None,
+            dialog_ref: None,
             secret_drop: Some(SecretDropWire {
                 v: 1,
                 content_kind: "text".into(),

@@ -282,6 +282,7 @@
 		type OpenInScope,
 	} from '../openInApp';
 	import { openChatLink } from '../openLink';
+	import { dialogRefOf } from '../dialogRefs';
 	import { hasPollQuestions } from '../pollCards';
 	import { externalVoice } from '../tts/externalVoice';
 	import { prepareSpeech } from '../tts/prepareText';
@@ -416,7 +417,9 @@
 			},
 			isDecision(): boolean {
 				return (
-					this.message.kind === 'decision' || hasPollQuestions(this.message)
+					this.message.kind === 'decision' ||
+					hasPollQuestions(this.message) ||
+					!!dialogRefOf(this.message)
 				);
 			},
 			isManagerAuthor(): boolean {

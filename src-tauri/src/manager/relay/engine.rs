@@ -2491,6 +2491,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       option_index: args.option_index,
       cancel: args.cancel,
       name: args.name.map(str::to_owned),
+      dangerous_ack: None,
       exp_ms: now.saturating_add(15_000),
     };
     req.validate()?;
@@ -3036,6 +3037,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         poll: None,
         secret_drop: None,
         artifact: None,
+        dialog_ref: None,
       };
       validate_chat(&msg)?;
       let payload = serde_json::to_value(&msg).map_err(err)?;

@@ -459,6 +459,7 @@ mod tests {
       poll: None,
       secret_drop: None,
       artifact: None,
+      dialog_ref: None,
     }
   }
 

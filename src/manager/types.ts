@@ -210,6 +210,11 @@ export interface MentionTarget {
 	risky?: boolean;
 }
 
+export interface DialogRef {
+	session: string;
+	dialog_id: string;
+}
+
 export interface ChatMessage {
 	v: 1;
 	id: string;
@@ -225,6 +230,7 @@ export interface ChatMessage {
 	poll?: PollWire;
 	secret_drop?: SecretDropWire;
 	artifact?: ArtifactCard;
+	dialog_ref?: DialogRef;
 	user_turn?: boolean;
 	fresh?: boolean;
 }

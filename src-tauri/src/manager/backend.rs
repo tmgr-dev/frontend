@@ -117,6 +117,8 @@ pub struct ChatMessage {
   pub secret_drop: Option<SecretDropWire>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub artifact: Option<tmgr_ipc::artifacts::ArtifactCard>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub dialog_ref: Option<tmgr_ipc::chat::DialogRef>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -364,6 +366,7 @@ fn message(n: u64, room: RoomRef, who: Author, body: &str) -> ChatMessage {
     poll: None,
     secret_drop: None,
     artifact: None,
+    dialog_ref: None,
   }
 }
 
@@ -696,10 +699,13 @@ mod tests {
       poll: None,
       secret_drop: None,
       artifact: None,
+      dialog_ref: Some(tmgr_ipc::chat::DialogRef { session: "s1".into(), dialog_id: "0123456789abcdef".into() }),
     };
     let json = serde_json::to_value(&wire).unwrap();
     let decoded: ChatMessage = serde_json::from_value(json).unwrap();
     assert!(decoded.user_turn);
+    assert_eq!(decoded.dialog_ref.as_ref().map(|d| d.dialog_id.as_str()), Some("0123456789abcdef"));
+    assert_eq!(serde_json::to_value(&decoded).unwrap()["dialog_ref"]["session"], "s1");
     let reencoded = serde_json::to_value(&decoded).unwrap();
     assert_eq!(reencoded.get("user_turn"), Some(&serde_json::Value::Bool(true)));
 
