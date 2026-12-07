@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.239
+
+- Chat (`TM-1265`): when the runner cannot read an agent's logs because log reading is off, the Manager chat room is flagged and shows "<Agent> replies need permission to read its local logs" (Claude Code, Codex, Antigravity, OpenCode), including when you chose Deny. The runner log and `tmgr attach` print one line with the reason and the command to turn it on (`tmgr usage consent allow`, plus `agy-allow` or `opencode-allow` for those agents). The flag travels only inside the end-to-end encrypted room list. Restart the runner to apply.
+
 ## 1.0.237
 
 - Runner (`TM-1262`): Resume after a runner crash works for agy, Codex and OpenCode started with `--no-sandbox`. The runner now records each agent's own conversation id while the session runs (agy from its open session lock, Codex from its rollout file, OpenCode from its session table) and Resume passes it to the agent (`--conversation`, `resume`, `--session`). An id is never guessed when several sessions or conversations fit. Codex and OpenCode need log reading allowed (`tmgr usage consent allow` / `opencode-allow`); the id appears after the first message. Sessions that ended before this release have no recorded id. Restart the runner to apply.

@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.299 — 2026-12-07
+
+- Manager chat: when an agent's replies cannot be captured because reading its local logs is off, the room shows a banner "<Agent> replies need permission to read its local logs" with Allow and Not now. Allow turns on reading for that agent only on this computer (after a short confirmation when log reading was not on yet); replies sent after that appear without restarting the runner. Rooms of another computer show the command to run there instead. Needs CLI 1.0.239 for the banner.
+
 ## 0.9.298 — 2026-12-07
 
 - Manager: the chat list has a "Group by machine" switch next to the sort button. On (the default) keeps the machine sections. Off shows one list of all managers and sessions from every machine, sorted the same way, with a small machine badge on each row. The choice is remembered on this computer.
