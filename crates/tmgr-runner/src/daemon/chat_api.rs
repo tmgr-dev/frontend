@@ -1733,6 +1733,9 @@ impl Runner {
 }
 
 #[cfg(test)]
+mod pair_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
