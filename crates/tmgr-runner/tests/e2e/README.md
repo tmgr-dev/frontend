@@ -13,7 +13,7 @@ unavailable (skipped). `agy` needs a Google login and is not covered.
 
 Prerequisites: tart, the TM1103 stand (backend, logging proxy, dist server on the host bridge IP, VM with a guest agent),
 `tmgr-e2e-device` built from this repo, `claude`, `codex` and `opencode` in the VM (`~/bin` or `~/e2e1261/bin`; pass
-`E2E_CLI_<TOOL>=<host path>` to upload one), Python 3 in the VM for `fwd.py`. Tested with claude 2.1.331, codex 0.164,
+`E2E_CLI_<TOOL>=<host path>` to upload one), Python 3 in the VM for `fwd.py`. Intended for claude 2.1.331, codex 0.164 and
 opencode 1.19.6. The mock model is `mockllm.py` (Anthropic messages, OpenAI responses and chat completions); the script
 starts it on the host bridge IP.
 
@@ -23,3 +23,10 @@ required `E2E_HOST_IP` (host address of the tart bridge); optional `E2E_VM`, `E2
 Run it twice to compare binaries, for example `--binary <installed tmgr> --label before` and
 `--binary <fresh build> --label after`. Logs (`listen.jsonl`, runner `chat:` lines, screen dumps) go to
 `$E2E_STATE/chat-real-cli-out/<label>/`.
+
+Status: the full VM run has not been completed yet because the stand (Docker, MySQL, backend) was unavailable, so the
+script itself is untested end to end. The CLIs exercised so far were only at the seam level (see
+`tests/chat_capture_real_cli.rs`, which runs the real claude and codex against the mock without a VM).
+
+Notes: the test Manager device must be registered once by hand (the tool takes the token only as an argument). Each run
+creates a new runner HOME `~/e2e1261/h-<label>-<time>` in the VM and leaves it in place; remove old ones by hand.

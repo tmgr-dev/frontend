@@ -284,11 +284,13 @@ fn case(cli: Cli, set_agent_session_id: bool, manager: bool) {
     let all = agent_replies(&chat, &sid, manager);
     println!("after turn 2: {all:?}");
     assert!(
-        all.iter().any(|b| b.contains("first synthetic question")),
+        all.iter()
+            .any(|b| b.contains("echo: first synthetic question")),
         "first reply missing: {all:?}"
     );
     assert!(
-        all.iter().any(|b| b.contains("second synthetic question")),
+        all.iter()
+            .any(|b| b.contains("echo: second synthetic question")),
         "second reply missing: {all:?}"
     );
 }
@@ -298,37 +300,37 @@ fn uuid_like(seed: u64) -> String {
 }
 
 #[test]
-#[ignore = "runs the real codex against a local mock model; see the module notes"]
+#[ignore = "runs the real codex against a local mock model; needs python3 and the CLI on PATH, prints SKIP otherwise"]
 fn codex_reply_reaches_the_chat_store_with_the_agent_session_id() {
     case(Cli::Codex, true, false);
 }
 
 #[test]
-#[ignore = "runs the real codex against a local mock model; see the module notes"]
+#[ignore = "runs the real codex against a local mock model; needs python3 and the CLI on PATH, prints SKIP otherwise"]
 fn codex_reply_reaches_the_chat_store_without_the_agent_session_id() {
     case(Cli::Codex, false, false);
 }
 
 #[test]
-#[ignore = "runs the real claude against a local mock model; see the module notes"]
+#[ignore = "runs the real claude against a local mock model; needs python3 and the CLI on PATH, prints SKIP otherwise"]
 fn claude_reply_reaches_the_chat_store_with_the_agent_session_id() {
     case(Cli::Claude, true, false);
 }
 
 #[test]
-#[ignore = "runs the real claude against a local mock model; see the module notes"]
+#[ignore = "runs the real claude against a local mock model; needs python3 and the CLI on PATH, prints SKIP otherwise"]
 fn claude_reply_reaches_the_chat_store_without_the_agent_session_id() {
     case(Cli::Claude, false, false);
 }
 
 #[test]
-#[ignore = "runs the real codex against a local mock model; see the module notes"]
+#[ignore = "runs the real codex against a local mock model; needs python3 and the CLI on PATH, prints SKIP otherwise"]
 fn codex_reply_reaches_the_manager_room() {
     case(Cli::Codex, true, true);
 }
 
 #[test]
-#[ignore = "runs the real claude against a local mock model; see the module notes"]
+#[ignore = "runs the real claude against a local mock model; needs python3 and the CLI on PATH, prints SKIP otherwise"]
 fn claude_reply_reaches_the_manager_room() {
     case(Cli::Claude, true, true);
 }

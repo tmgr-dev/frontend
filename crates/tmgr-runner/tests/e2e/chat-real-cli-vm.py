@@ -67,7 +67,7 @@ def provision(vm, state, token, desk, dev, label, binary):
     rc, out, err = vm.raw(f"cd $HOME/e2e1261/bin-{label} && curl -fsS -o tmgr http://{HOST}:{DIST}/tmgr-{label} && chmod +x tmgr && codesign -s - -f tmgr >/dev/null 2>&1; ./tmgr --version")
     version = out.strip().splitlines()[-1] if out.strip() else "?"
     vm.sh("tmgr runner stop >/dev/null 2>&1; true", check=False)
-    vm.raw(f"rm -rf {shlex.quote(vm.home)} && mkdir -p {shlex.quote(vm.home)}/work")
+    vm.raw(f"mkdir -p {shlex.quote(vm.home)}/work")
     for port in (PROXY, MOCK):
         vm.raw(f"(nohup python3 $HOME/bin/fwd.py {port} {HOST} {port} >/dev/null 2>&1 &); sleep 1")
     home = vm.home
@@ -96,16 +96,25 @@ def provision(vm, state, token, desk, dev, label, binary):
         raise RuntimeError("runner login was not completed")
 
     if not os.path.exists(os.path.join(desk, "config.json")):
-        subprocess.run([dev, "--state-dir", desk, "register", "--api", f"http://127.0.0.1:{PROXY}", "--token", token, "--kind", "desktop",
-                        "--name", "chat-real-cli"], check=True, capture_output=True)
+        raise RuntimeError(f"the test Manager device is not registered: run once, with the stand user token from a mode-600 file, "
+                           f"{dev} --state-dir {desk} register --api http://127.0.0.1:{PROXY} --token <token> --kind desktop --name chat-real-cli "
+                           "(the tool only takes the token as an argument, so do it in a private shell)")
     pair = subprocess.Popen([dev, "--state-dir", desk, "pair-runner", "--expect", "runner", "--poll-ms", "1000", "--timeout-s", "300"],
                             stdout=subprocess.PIPE, text=True)
     join = None
     for line in pair.stdout:
-        d = json.loads(line)
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
         if d.get("event") == "join_code":
             join = d.get("code") or d.get("join_code")
             break
+        if d.get("event") == "error":
+            break
+    if not join or not re.fullmatch(r"[A-Za-z0-9-]+", join):
+        pair.terminate()
+        raise RuntimeError("pair-runner did not print a join code (is the test device registered and the backend up?)")
     vm.sh("tmgr chat join", stdin=join + "\n")
     pair.wait(timeout=300)
 
@@ -205,6 +214,11 @@ def main():
     ap.add_argument("--kinds", default="claude-code,codex,opencode")
     ap.add_argument("--timeout", type=int, default=300)
     a = ap.parse_args()
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", a.label):
+        ap.error("--label must match [A-Za-z0-9_-]+")
+    allowed = ("claude-code", "codex", "opencode")
+    if not a.kinds or any(k not in allowed for k in a.kinds.split(",")):
+        ap.error("--kinds must be a comma list of " + ", ".join(allowed))
     state, dev = need("E2E_STATE"), need("E2E_DEVICE_BIN")
     need("E2E_HOST_IP")
     if shutil.which(TART) is None and not os.path.exists(TART):
@@ -222,7 +236,7 @@ def main():
     mock = subprocess.Popen([sys.executable, mockpy], env=dict(os.environ, MOCKLLM_BIND=HOST, MOCKLLM_PORT=str(MOCK)), stdout=subprocess.DEVNULL)
     time.sleep(1)
     user_home = subprocess.run([TART, "exec", VM, "sh", "-c", "echo $HOME"], capture_output=True, text=True).stdout.strip()
-    vm = Vm(f"{user_home}/e2e1261/h-{a.label}", f"{user_home}/e2e1261/bin-{a.label}:{user_home}/e2e1261/bin:{user_home}/bin")
+    vm = Vm(f"{user_home}/e2e1261/h-{a.label}-{int(time.time())}", f"{user_home}/e2e1261/bin-{a.label}:{user_home}/e2e1261/bin:{user_home}/bin")
     kinds = a.kinds.split(",")
     for k, tool in (("claude-code", "claude"), ("codex", "codex"), ("opencode", "opencode")):
         if k in kinds:
