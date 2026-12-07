@@ -525,11 +525,11 @@ impl Runner {
             dir: &self.cfg.dir,
             chat: &self.chat,
         };
-        crate::manager_remote::ready(&link, machine).map_err(|e| api(ErrorCode::Busy, e))?;
+        crate::manager_remote::ready(&link, machine).map_err(bad)?;
         let client = self
             .chat
             .rpc_client()
-            .ok_or_else(|| api(ErrorCode::Busy, "relay not ready"))?;
+            .ok_or_else(|| bad("relay not ready".into()))?;
         let res = client
             .call(
                 machine,
@@ -540,6 +540,25 @@ impl Runner {
             .map_err(|e| api(ErrorCode::Busy, e))?;
         crate::manager_remote::remote_result(machine, tmgr_ipc::mgr_rpc::Op::SpawnChallenge, res)
             .map_err(|e| api(ErrorCode::Forbidden, e))
+    }
+
+    fn handle_spawn_targets(&self, conn: &Arc<Conn>) -> Result<Value, ApiErr> {
+        if conn.client != CLIENT_CLI && conn.client != CLIENT_DESKTOP {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "spawn targets require the local CLI or desktop app",
+            ));
+        }
+        let machines: Vec<Value> = crate::mgr_rpc::machines::Machines::load(&self.cfg.dir)
+            .rows()
+            .into_iter()
+            .map(|(id, label)| serde_json::json!({"id": id, "label": label}))
+            .collect();
+        Ok(serde_json::json!({
+            "machine": self.chat.machine(),
+            "relay_ready": self.chat.rpc_client().is_some(),
+            "machines": machines,
+        }))
     }
 
     fn decorate_effort(&self, rooms: &mut [tmgr_ipc::chat::RoomInfo]) {
@@ -1308,6 +1327,7 @@ impl Runner {
                 self.handle_dismiss_all_questions(conn, params(p)?)
             }
             chat_method::PROPOSE_REMOTE_SPAWN => self.handle_propose_remote_spawn(conn, p),
+            chat_method::SPAWN_TARGETS => self.handle_spawn_targets(conn),
             chat_method::ARTIFACT_LIST => {
                 let q: tmgr_ipc::artifacts::ArtifactListParams = params(p)?;
                 self.require_artifact_client(conn, &q.room)?;
@@ -1918,6 +1938,78 @@ mod tests {
             let e = call(&rt, &c, chat_method::HISTORY, history_params(room)).unwrap_err();
             assert!(e.msg.starts_with(want), "{}", e.msg);
         }
+    }
+
+    fn propose_params(machine: &str) -> Value {
+        json!({"machine": machine, "profile": "claude-code", "cwd": "/tmp"})
+    }
+
+    #[test]
+    fn propose_remote_spawn_to_an_unknown_machine_is_invalid_params() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = runner(t.path());
+        let (c, _peer) = conn(CLIENT_DESKTOP);
+        let e = call(
+            &rt,
+            &c,
+            chat_method::PROPOSE_REMOTE_SPAWN,
+            propose_params("mx_00000000000000cc"),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams);
+        assert!(e.msg.starts_with("unknown machine"), "{}", e.msg);
+    }
+
+    #[test]
+    fn propose_remote_spawn_with_the_relay_down_is_invalid_params() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = runner(t.path());
+        make_top_with_peer(&rt);
+        let (c, _peer) = conn(CLIENT_CLI);
+        let e = call(
+            &rt,
+            &c,
+            chat_method::PROPOSE_REMOTE_SPAWN,
+            propose_params(PEER),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams);
+        assert_eq!(e.msg, "relay not ready");
+    }
+
+    #[test]
+    fn spawn_targets_lists_paired_machines_and_relay_state() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = runner(t.path());
+        make_top_with_peer(&rt);
+        let (c, _peer) = conn(CLIENT_DESKTOP);
+        let v = call(&rt, &c, chat_method::SPAWN_TARGETS, json!({})).unwrap();
+        assert_eq!(
+            v,
+            json!({
+                "machine": rt.chat.machine(),
+                "relay_ready": false,
+                "machines": [{"id": PEER, "label": "laptop"}],
+            })
+        );
+    }
+
+    #[test]
+    fn spawn_targets_on_an_empty_run_dir_has_no_machines() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = runner(t.path());
+        let (c, _peer) = conn(CLIENT_CLI);
+        let v = call(&rt, &c, chat_method::SPAWN_TARGETS, Value::Null).unwrap();
+        assert_eq!(v["machines"], json!([]));
+    }
+
+    #[test]
+    fn spawn_targets_is_closed_to_other_clients() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = runner(t.path());
+        let (c, _peer) = conn("relay");
+        let e = call(&rt, &c, chat_method::SPAWN_TARGETS, json!({})).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Forbidden);
     }
 
     fn manager_rig(flags: Value) -> (tempfile::TempDir, Arc<Runner>) {

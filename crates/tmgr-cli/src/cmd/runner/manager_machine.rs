@@ -53,7 +53,7 @@ fn show(o: &Opts) -> Result<i32> {
 
 fn hint(bin: &str) -> String {
     format!(
-        "Pairing is needed on both machines. On the other machine run:\n  {bin} runner manager machine add '<the line above>' --label <name>\nOn the machine that serves requests, also put the caller's machine id in accept_from in manager-remote.toml (and list any extra ops in allow)."
+        "Pairing is needed on both machines. On the other machine run:\n  {bin} runner manager machine add '<the line above>' --label <name>\nOn the machine that serves requests, also put the caller's machine id in accept_from in manager-remote.toml (and list any extra ops in allow). Remote spawn also needs \"spawn_challenge\" and \"spawn\" in allow there, e.g. allow = [\"list\", \"read\", \"room\", \"spawn_challenge\", \"spawn\"]."
     )
 }
 
@@ -94,5 +94,6 @@ mod tests {
         assert!(h.contains("accept_from"));
         assert!(h.contains("manager-remote.toml"));
         assert!(h.contains("machine add"));
+        assert!(h.contains("\"spawn_challenge\", \"spawn\""));
     }
 }
