@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.242
+
+- Runner (`TM-1265`): OpenCode replies reach Manager chat in more cases. A session that was sent the same text before and after `/new` is no longer left unlinked, and after you run `/new` in OpenCode the next message you send from Manager chat is followed into the new conversation. It never switches to a conversation that another session already owns, that started before your message, or when another OpenCode session in the same folder was sent the same text. If a session still has no link 30 seconds after you wrote to it, `runner.log` gets one line with the reason (no OpenCode database, no conversation rows in this folder, no row matching your text, or several matching conversations). Restart the runner to apply.
+
 ## 1.0.241
 
 - Runner (`TM-1267`): starting a session on another machine that this runner is not paired with now fails with a clear "unknown machine <id>; known: ..." error instead of "busy". A paired machine that refuses because spawning is not allowed there reports the exact `manager-remote.toml` fix. New IPC method `chat.spawn_targets` tells the desktop app which machines are paired and whether the relay is up. `tmgr runner manager machine show` now explains that the serving machine needs `"spawn_challenge"` and `"spawn"` in `allow` for remote sessions. Restart the runner to apply.
