@@ -48,6 +48,30 @@ Good to know:
 - If the autopilot loop was running, the restart stops it. Start it again afterwards.
 - If a login service is installed, restart uses it.
 
+## Restore sessions after a restart {#auto-restore}
+
+When the runner starts, it brings back the sessions that were running when it went down: after a crash, a `kill -9`, or a reboot. This is automatic. Each session comes back as a new session in the same folder, with the same name, permission mode and sandbox setting. A bypass-permissions session comes back in bypass mode, and a `--no-sandbox` session comes back without the sandbox. Nothing is ever started with more rights than the session had.
+
+The agent's conversation is resumed, but a turn that was cut off does not continue by itself. The agent waits at its prompt with the old conversation loaded, and you send the next message. Messages that reached the session from Manager Chat while the runner was down are delivered to the restored session once it is ready; a message that waited longer than its time limit is not sent, and the chat shows a note instead.
+
+The session's screen and its chat room show the line `Restored after runner restart.`, and `runner.log` has one line per restored session.
+
+These sessions are not restored:
+
+- sessions you stopped, and sessions that finished or exited on their own;
+- sessions older than 7 days;
+- sessions started by the queue, a team, an agent work approval or a link, and shells and managers;
+- sessions whose agent conversation cannot be found. For Claude Code and Codex the recorded conversation id is used. For OpenCode and Antigravity (`agy`) it is used when it was recorded; otherwise only a sandboxed session continues the last conversation of its own home. `tmgr` never guesses an id, and the session stays exited with the reason in `runner.log`. You can still run `tmgr resume <session>` yourself;
+- a session that was already restored 3 times in the last 10 minutes. The chat shows `Not restored` and the reason.
+
+To turn this off, set `runner.auto_restore` to `false`:
+
+```sh
+tmgr config set runner.auto_restore false
+```
+
+The runner reads the setting when it starts. Sessions that were left down while it was off are not restored later when you turn it back on.
+
 ## Keep the runner alive after a reboot {#service}
 
 To start the runner at login, first look at what would be installed. This changes nothing:

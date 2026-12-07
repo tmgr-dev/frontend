@@ -52,6 +52,8 @@ The `attach.*` keys set up `tmgr attach`, which is experimental:
 | `attach.checkpoints_keep` | How many checkpoints a session keeps, 3 to 1000. |
 | `attach.permission_cards` | `true` lets you answer an agent's permission prompts from the sidebar. |
 
+The `runner.auto_restore` key (`true` by default) controls whether the runner brings back the sessions that were running when it went down. See [Restore sessions after a restart](/docs/cli/runner#auto-restore).
+
 ## How to name a task {#refs}
 
 ```sh

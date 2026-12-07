@@ -671,6 +671,7 @@ impl Runner {
         client: &str,
         check_switching: bool,
     ) -> chat::Delivery {
+        let room = &*self.live_room(room);
         let _switch_gate = if check_switching {
             let switching = lock(&self.switch_lock);
             if room
@@ -737,6 +738,7 @@ impl Runner {
         body: &str,
         check_switching: bool,
     ) -> chat::Delivery {
+        let room = &*self.live_room(room);
         let _switch_gate = if check_switching {
             let switching = lock(&self.switch_lock);
             if room
@@ -824,6 +826,7 @@ impl Runner {
         room: &tmgr_ipc::chat::RoomRef,
         body: &str,
     ) -> chat::Delivery {
+        let room = &*self.live_room(room);
         if effort::is_command(body) {
             return chat::Delivery::Refused("Only an owner device can change reasoning effort.");
         }

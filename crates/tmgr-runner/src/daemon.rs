@@ -68,6 +68,7 @@ use tmgr_ipc::{auth, secret, server};
 
 mod artifactrelay;
 mod artifactsock;
+mod autorestore;
 mod chat_api;
 mod checkpoints;
 mod draft;
@@ -4469,6 +4470,14 @@ impl Runner {
     }
 
     fn resume_session(self: &Arc<Self>, q: &ResumeParams) -> Result<RestoredRun, ApiErr> {
+        self.resume_session_noted(q, None)
+    }
+
+    fn resume_session_noted(
+        self: &Arc<Self>,
+        q: &ResumeParams,
+        note: Option<&str>,
+    ) -> Result<RestoredRun, ApiErr> {
         let (old, cols, rows) = (q.id.as_str(), q.cols, q.rows);
         let s = self
             .session(old)
@@ -4520,7 +4529,13 @@ impl Runner {
                 "background processes of the old session are still running; wait a moment and try again, or stop them with halt --kill",
             ));
         }
-        let prior = s.prior_text();
+        let mut prior = s.prior_text();
+        if let Some(n) = note {
+            if !prior.is_empty() {
+                prior.push('\n');
+            }
+            prior.push_str(&format!("[tmgr] {n}"));
+        }
         let (info, resumed, via) = match &meta.profile {
             Some(profile) => {
                 let resume_id =
@@ -6955,6 +6970,7 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
     });
 
     rt.wire_chat_attach();
+    rt.auto_restore_all();
     rt.start_relay_pump();
     let capturer = rt.clone();
     thread::spawn(move || capturer.chat_capture_loop());

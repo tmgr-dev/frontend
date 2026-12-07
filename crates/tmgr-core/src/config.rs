@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_SERVER: &str = "https://api.tmgr.dev";
 pub const DEFAULT_PROFILE: &str = "default";
-pub const KEYS: [&str; 27] = [
+pub const KEYS: [&str; 28] = [
     "server",
     "default_workspace",
     "web_url",
@@ -35,6 +35,7 @@ pub const KEYS: [&str; 27] = [
     "attach.checkpoints_keep",
     "attach.permission_cards",
     "attach.artifact_hint",
+    "runner.auto_restore",
 ];
 pub const SUMMARY_MODES: [&str; 3] = ["ask", "always", "never"];
 pub const MIN_SIDEBAR_WIDTH: u16 = 16;
@@ -83,6 +84,12 @@ pub struct AttachConfig {
     pub artifact_hint: Option<bool>,
 }
 
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RunnerConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_restore: Option<bool>,
+}
+
 pub fn parse_quiet_hours(value: &str) -> Option<(u16, u16)> {
     let (from, to) = value.trim().split_once('-')?;
     let minutes = |t: &str| {
@@ -123,12 +130,18 @@ pub struct Config {
     pub local_user_id: Option<i64>,
     #[serde(default, skip_serializing_if = "is_default_attach")]
     pub attach: AttachConfig,
+    #[serde(default, skip_serializing_if = "is_default_runner")]
+    pub runner: RunnerConfig,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub projects: BTreeMap<String, String>,
 }
 
 fn is_default_attach(a: &AttachConfig) -> bool {
     *a == AttachConfig::default()
+}
+
+fn is_default_runner(r: &RunnerConfig) -> bool {
+    *r == RunnerConfig::default()
 }
 
 pub fn config_dir() -> Result<PathBuf> {
@@ -205,6 +218,7 @@ impl Config {
             "attach.checkpoints_keep" => self.attach.checkpoints_keep.map(|n| n.to_string()),
             "attach.permission_cards" => Some(self.attach_permission_cards().to_string()),
             "attach.artifact_hint" => Some(self.attach_artifact_hint().to_string()),
+            "runner.auto_restore" => Some(self.runner_auto_restore().to_string()),
             _ => return Err(unknown_key(key)),
         })
     }
@@ -383,6 +397,13 @@ impl Config {
                 self.attach.worktree = Some(v);
                 Ok(v.to_string())
             }
+            "runner.auto_restore" => {
+                let v = parse_bool(value).ok_or_else(|| {
+                    Error::usage("invalid runner.auto_restore").hint("use true or false")
+                })?;
+                self.runner.auto_restore = Some(v);
+                Ok(v.to_string())
+            }
             "attach.permission_cards" => {
                 let v = parse_bool(value).ok_or_else(|| {
                     Error::usage("invalid attach.permission_cards").hint("use true or false")
@@ -433,6 +454,10 @@ impl Config {
 
     pub fn attach_copy_clean(&self) -> bool {
         self.attach.copy_clean.unwrap_or(true)
+    }
+
+    pub fn runner_auto_restore(&self) -> bool {
+        self.runner.auto_restore.unwrap_or(true)
     }
 
     pub fn attach_worktree(&self) -> bool {
@@ -721,6 +746,22 @@ mod tests {
         assert!(Config::load(tmp.path()).unwrap().upload_status());
         assert_eq!(c.set("upload_status", "0").unwrap(), "false");
         assert!(!c.upload_status());
+    }
+
+    #[test]
+    fn runner_auto_restore_is_on_by_default_and_parses_booleans() {
+        let mut c = Config::default();
+        assert!(c.runner_auto_restore());
+        assert_eq!(
+            c.get("runner.auto_restore").unwrap().as_deref(),
+            Some("true")
+        );
+        assert_eq!(c.set("runner.auto_restore", "Off").unwrap(), "false");
+        assert!(!c.runner_auto_restore());
+        assert!(c.set("runner.auto_restore", "maybe").is_err());
+        let tmp = tempfile::tempdir().unwrap();
+        c.save(tmp.path()).unwrap();
+        assert!(!Config::load(tmp.path()).unwrap().runner_auto_restore());
     }
 
     #[test]
