@@ -10,6 +10,8 @@
 		"closed": "Closed ({n})",
 		"sortDefault": "Default",
 		"sortRecent": "Recent",
+		"groupByMachine": "Group by machine",
+		"groupHint": "Show sessions under their machine, or in one list with a machine badge",
 		"sortHint": "Switch between the default order and the latest message first",
 		"noMessages": "No messages yet",
 		"you": "You: ",

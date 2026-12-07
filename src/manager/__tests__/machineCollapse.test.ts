@@ -1,8 +1,10 @@
 import {
 	hiddenCount,
 	loadCollapsed,
+	loadGroupByMachine,
 	parseCollapsed,
 	saveCollapsed,
+	saveGroupByMachine,
 	toggleCollapsed,
 	type CollapseStorage,
 } from '../machineCollapse';
@@ -68,5 +70,21 @@ describe('machineCollapse', () => {
 		expect(loadCollapsed(broken)).toEqual([]);
 		expect(() => saveCollapsed(['x'], broken)).not.toThrow();
 		expect(loadCollapsed(null)).toEqual([]);
+	});
+});
+
+describe('groupByMachine preference', () => {
+	it('defaults to grouped when nothing or garbage is stored', () => {
+		expect(loadGroupByMachine(memory())).toBe(true);
+		expect(loadGroupByMachine(memory('maybe'))).toBe(true);
+		expect(loadGroupByMachine(null)).toBe(true);
+	});
+
+	it('round-trips the flat choice', () => {
+		const storage = memory();
+		saveGroupByMachine(false, storage);
+		expect(loadGroupByMachine(storage)).toBe(false);
+		saveGroupByMachine(true, storage);
+		expect(loadGroupByMachine(storage)).toBe(true);
 	});
 });

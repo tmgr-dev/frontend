@@ -3,6 +3,7 @@ import type { RoomInfo } from './types';
 export type CollapseStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
 const STORAGE_KEY = 'tmgr.manager.collapsedMachines';
+const GROUP_KEY = 'tmgr.manager.groupByMachine';
 const CLOSED_KEY = 'tmgr.manager.expandedClosed';
 
 export const parseCollapsed = (raw: string | null | undefined): string[] => {
@@ -71,6 +72,27 @@ export const saveExpandedClosed = (
 ): void => {
 	try {
 		storage?.setItem(CLOSED_KEY, JSON.stringify(ids));
+	} catch {
+		return;
+	}
+};
+
+export const loadGroupByMachine = (
+	storage: CollapseStorage | null = defaultStorage(),
+): boolean => {
+	try {
+		return storage?.getItem(GROUP_KEY) !== 'off';
+	} catch {
+		return true;
+	}
+};
+
+export const saveGroupByMachine = (
+	grouped: boolean,
+	storage: CollapseStorage | null = defaultStorage(),
+): void => {
+	try {
+		storage?.setItem(GROUP_KEY, grouped ? 'on' : 'off');
 	} catch {
 		return;
 	}

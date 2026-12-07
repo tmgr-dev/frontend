@@ -85,6 +85,9 @@
 							><span class="ptxt">{{ preview(info) }}</span></span
 						>
 						<span class="cmeta"
+							><span v-if="flatBadges" class="proj mach">{{
+								machineBadge(info)
+							}}</span
 							><span class="lockb"
 								><Icon name="lock" />{{ $t('manager.header.encrypted') }}</span
 							></span
@@ -130,15 +133,18 @@
 				</div>
 			</template>
 			<template v-for="(list, li) in [g.sessions, g.closedRows]" :key="li">
-				<div
-					v-if="
-						li === 0 &&
-						list.length + g.closed.length > 0 &&
-						(!g.header || gi === 0)
-					"
-					class="gl glsort"
-				>
+				<div v-if="showSortRow(g, gi, li, list.length)" class="gl glsort">
 					<span>{{ $t('manager.list.sessions') }}</span>
+					<button
+						v-if="groupable"
+						type="button"
+						class="sortb"
+						:aria-pressed="groupByMachine"
+						:title="$t('manager.list.groupHint')"
+						@click="toggleGrouping"
+					>
+						{{ $t('manager.list.groupByMachine') }}
+					</button>
 					<button
 						type="button"
 						class="sortb"
@@ -194,6 +200,9 @@
 							}}</b></span
 						>
 						<span class="cp">
+							<span v-if="flatBadges" class="proj mach">{{
+								machineBadge(info)
+							}}</span>
 							<span v-if="info.project" class="proj">{{ info.project }}</span>
 							<span v-if="isNeeds(info)" class="stag">{{
 								$t(`manager.list.stateTag.${info.state}`)
@@ -230,12 +239,14 @@
 		hiddenCount,
 		loadCollapsed,
 		loadExpandedClosed,
+		loadGroupByMachine,
 		saveCollapsed,
 		saveExpandedClosed,
+		saveGroupByMachine,
 		toggleCollapsed,
 	} from '../machineCollapse';
 	import { splitClosed } from '../closedSessions';
-	import { groupRoomsByMachine } from '../machineTree';
+	import { groupRoomsByMachine, machineBadgeLabel } from '../machineTree';
 	import {
 		arrangeByKeys,
 		loadSortMode,
@@ -292,6 +303,7 @@
 			return {
 				mode: loadSortMode() as SortMode,
 				collapsedIds: loadCollapsed(),
+				groupByMachine: loadGroupByMachine(),
 				closedOpenIds: loadExpandedClosed(),
 				hover: false,
 				keys: [] as string[],
@@ -326,10 +338,22 @@
 			hasCounts(): boolean {
 				return this.countItems.length > 0;
 			},
+			groupable(): boolean {
+				return (
+					groupRoomsByMachine(
+						[...this.pinned, ...this.sessions],
+						this.machines,
+					) !== null
+				);
+			},
+			flatBadges(): boolean {
+				return this.groupable && !this.groupByMachine;
+			},
 			view(): ChatGroup[] {
 				const groups = groupRoomsByMachine(
 					[...this.pinned, ...this.sessions],
 					this.machines,
+					this.groupByMachine,
 				);
 				if (!groups) {
 					const { live, closed } = splitClosed(this.sessions);
@@ -427,6 +451,21 @@
 				this.mode = this.mode === 'recent' ? 'default' : 'recent';
 				saveSortMode(this.mode);
 				this.keys = this.target;
+			},
+			toggleGrouping() {
+				this.groupByMachine = !this.groupByMachine;
+				saveGroupByMachine(this.groupByMachine);
+			},
+			machineBadge(info: RoomInfo): string {
+				return machineBadgeLabel(
+					info.room.machine,
+					this.machines,
+					this.$t('manager.list.thisComputer'),
+				);
+			},
+			showSortRow(g: ChatGroup, gi: number, li: number, n: number): boolean {
+				if (li !== 0 || (g.header && gi !== 0)) return false;
+				return n + g.closed.length > 0 || (gi === 0 && this.groupable);
 			},
 			toggleMachine(machine: string) {
 				this.collapsedIds = toggleCollapsed(this.collapsedIds, machine);

@@ -12,8 +12,9 @@ const SHORT_ID = 12;
 export const groupRoomsByMachine = (
 	rooms: RoomInfo[],
 	machines: ManagerMachine[],
+	grouped = true,
 ): MachineGroup[] | null => {
-	if (machines.length === 0) return null;
+	if (!grouped || machines.length === 0) return null;
 	const top =
 		machines.find((m) => m.role === 'top') ?? machines.find((m) => m.local);
 	const known = new Map(machines.map((m) => [m.machine, m]));
@@ -40,6 +41,18 @@ export const groupRoomsByMachine = (
 			};
 		});
 	return groups.length > 1 ? groups : null;
+};
+
+export const machineBadgeLabel = (
+	machine: string,
+	machines: ManagerMachine[],
+	thisComputer: string,
+): string => {
+	const top =
+		machines.find((m) => m.role === 'top') ?? machines.find((m) => m.local);
+	const label = machines.find((m) => m.machine === machine)?.label || null;
+	if (machine === top?.machine) return label ?? thisComputer;
+	return label ?? machine.slice(0, SHORT_ID);
 };
 
 export const sharedWithPhone = (

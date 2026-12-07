@@ -6052,3 +6052,6 @@ html.embedded.mac-overlay .manager .side .side-titlebar {
 .manager .vs-more[open] > summary {
 	margin-bottom: 8px;
 }
+.manager .proj.mach {
+	max-width: 40%;
+}

@@ -1,4 +1,8 @@
-import { groupRoomsByMachine, sharedWithPhone } from '../machineTree';
+import {
+	groupRoomsByMachine,
+	machineBadgeLabel,
+	sharedWithPhone,
+} from '../machineTree';
 import type { ManagerMachine, RoomInfo, TrustDevice } from '../types';
 
 const mgr = (machine: string): RoomInfo => ({
@@ -113,5 +117,41 @@ describe('sharedWithPhone', () => {
 			false,
 		);
 		expect(sharedWithPhone(undefined)).toBe(false);
+	});
+});
+
+describe('flat mode and machine badge', () => {
+	it('returns null when grouping is off, keeping the room order untouched', () => {
+		const rooms = [
+			sess('mx_f1', 'y'),
+			mgr(top.machine),
+			sess(top.machine, 's1'),
+		];
+		expect(groupRoomsByMachine(rooms, [top, f1], false)).toBeNull();
+		expect(groupRoomsByMachine(rooms, [top, f1], true)).not.toBeNull();
+	});
+
+	it('labels a badge like the group header does', () => {
+		const machines = [top, f1, f2];
+		expect(machineBadgeLabel(top.machine, machines, 'This computer')).toBe(
+			'Studio',
+		);
+		expect(machineBadgeLabel('mx_f1', machines, 'This computer')).toBe(
+			'Server',
+		);
+		expect(machineBadgeLabel('mx_f2', machines, 'This computer')).toBe('mx_f2');
+		expect(
+			machineBadgeLabel('mx_unknown0123456789', machines, 'This computer'),
+		).toBe('mx_unknown01');
+	});
+
+	it('falls back to this computer for an unnamed main machine', () => {
+		const machines: ManagerMachine[] = [
+			{ machine: 't', label: null, role: 'top', local: true },
+			{ machine: 's', label: 'S', role: 'sub' },
+		];
+		expect(machineBadgeLabel('t', machines, 'This computer')).toBe(
+			'This computer',
+		);
 	});
 });
