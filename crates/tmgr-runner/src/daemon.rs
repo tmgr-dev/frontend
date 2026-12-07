@@ -4068,8 +4068,8 @@ impl Runner {
     fn signal_session(&self, s: &Session, sig: i32, reason: Option<&str>) {
         let id = s.sig_seq.fetch_add(1, Ordering::SeqCst) + 1;
         s.halt(reason);
-        s.shim_msg(&ToShim::Signal { sig, id });
         autorestore::mark_stopped(&self.sdir(&s.id));
+        s.shim_msg(&ToShim::Signal { sig, id });
         restore::forget(&self.intents(), &s.id);
     }
 

@@ -175,6 +175,13 @@ fn project_dirs(home: &Path, cwd: &str) -> Vec<PathBuf> {
     names.into_iter().map(|n| projects.join(n)).collect()
 }
 
+pub fn claude_transcript_exists(home: &Path, cwd: &str, id: &str) -> bool {
+    let file = format!("{id}.jsonl");
+    project_dirs(home, cwd)
+        .into_iter()
+        .any(|d| std::fs::symlink_metadata(d.join(&file)).is_ok_and(|m| m.is_file()))
+}
+
 pub struct Source<'a> {
     pub home: &'a Path,
     pub format: Format,

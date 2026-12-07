@@ -523,6 +523,9 @@ fn rebase_codex_rollouts(homes: &Path, home: &str, from: &str) {
     if !fs::symlink_metadata(&codex).is_ok_and(|m| m.is_dir()) {
         return;
     }
+    let Ok(codex) = fs::canonicalize(&codex) else {
+        return;
+    };
     let Ok(rd) = fs::read_dir(&codex) else { return };
     let mut prefixes = vec![homes.join(from)];
     if let Ok(canon) = fs::canonicalize(homes) {
@@ -535,7 +538,7 @@ fn rebase_codex_rollouts(homes: &Path, home: &str, from: &str) {
         if !is_state || !entry.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
-        let path = fs::canonicalize(&codex).map_or_else(|_| entry.path(), |c| c.join(&name));
+        let path = entry.path();
         if let Err(e) = state_file_is_safe(&path, &to) {
             crate::daemon::log(&format!(
                 "run home {home}: conversation paths in {name} not updated: {e}"

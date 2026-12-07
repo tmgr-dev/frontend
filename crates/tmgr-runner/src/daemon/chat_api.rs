@@ -1639,6 +1639,11 @@ impl Runner {
     }
 
     fn record_conversation_ids(&self, ids: &[(String, String)]) {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        self.record_conversation_ids_in(ids, home.as_deref());
+    }
+
+    fn record_conversation_ids_in(&self, ids: &[(String, String)], home: Option<&Path>) {
         let mut taken: Vec<String> = self
             .all()
             .iter()
@@ -1656,7 +1661,12 @@ impl Runner {
                 let profile = i.meta.profile.clone().unwrap_or_default();
                 let refresh = i.meta.profile.as_deref() == Some("claude-code")
                     && i.meta.agent_session_id.as_deref() != Some(id.as_str());
+                let transcript = profile != "claude-code"
+                    || home.is_some_and(|h| {
+                        crate::attach::title::claude_transcript_exists(h, &i.meta.cwd, id)
+                    });
                 let fits = i.meta.no_sandbox
+                    && transcript
                     && (i.meta.agent_session_id.is_none() || refresh)
                     && s.effective(&i).kind != StateKind::Exited
                     && crate::resume::valid_resume_id_for(&profile, id);
@@ -2911,8 +2921,23 @@ mod tests {
         add_agent(&rt, t.path(), "s_bbbbbbbbbb", "opencode", true);
         let first = "2f0e1c3a-5b7d-4e8f-9a1b-3c4d5e6f7a8b";
         let second = "3a0e1c3a-5b7d-4e8f-9a1b-3c4d5e6f7a8b";
-        rt.record_conversation_ids(&[("s_aaaaaaaaaa".into(), first.into())]);
-        rt.record_conversation_ids(&[("s_aaaaaaaaaa".into(), second.into())]);
+        let home = t.path().join("home");
+        let proj = home
+            .join(".claude/projects")
+            .join(crate::attach::title::encode_cwd("/work/app"));
+        fs::create_dir_all(&proj).unwrap();
+        let ids = |id: &str| [("s_aaaaaaaaaa".to_string(), id.to_string())];
+        rt.record_conversation_ids_in(&ids(first), Some(&home));
+        assert_eq!(recorded(&rt, t.path(), "s_aaaaaaaaaa").0, None);
+        fs::write(proj.join(format!("{first}.jsonl")), "").unwrap();
+        rt.record_conversation_ids_in(&ids(first), Some(&home));
+        rt.record_conversation_ids_in(&ids(second), Some(&home));
+        assert_eq!(
+            recorded(&rt, t.path(), "s_aaaaaaaaaa").0.as_deref(),
+            Some(first)
+        );
+        fs::write(proj.join(format!("{second}.jsonl")), "").unwrap();
+        rt.record_conversation_ids_in(&ids(second), Some(&home));
         assert_eq!(
             recorded(&rt, t.path(), "s_aaaaaaaaaa").0.as_deref(),
             Some(second)
