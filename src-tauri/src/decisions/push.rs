@@ -1932,7 +1932,7 @@ mod tests {
     let msg = hub.message(&id, MessageIn { text: "hello".into(), ..Default::default() }).unwrap();
     assert_eq!(new_route(&hub, &q, &FakeSocket::default(), &id, &msg), RouteOutcome::Queued);
     let err = hub.withdraw(&id, "wrong card", &["pid:1".to_owned()]).unwrap_err();
-    assert_eq!(err, "the owner wrote on this card; read it with get_answer first");
+    assert_eq!(err, "the owner wrote on this card; read it first (get_answer, or tmgr ask --replaces <id> --wait)");
     assert!(!q.is_empty());
   }
 }

@@ -344,16 +344,20 @@ impl Store {
       ..Default::default()
     };
     let json = serde_json::to_string(&event).map_err(json_err)?;
+    let changed = conn
+      .execute(
+        "UPDATE cards SET state='answered', answer=?2, card=?3, updated_ms=?4 WHERE id=?1 AND state='executing'",
+        params![card_id, json, serde_json::to_string(&card).map_err(json_err)?, now],
+      )
+      .map_err(sql_err)?;
+    if changed == 0 {
+      let last = self.events(&card_id)?.pop().unwrap_or(event);
+      return Ok((last, serde_json::from_str(&row.card).map_err(json_err)?));
+    }
     conn
       .execute(
         "INSERT INTO events(card_id, seq, json, at_ms) VALUES(?1, ?2, ?3, ?4)",
         params![card_id, seq as i64, json, now],
-      )
-      .map_err(sql_err)?;
-    conn
-      .execute(
-        "UPDATE cards SET state='answered', answer=?2, card=?3, updated_ms=?4 WHERE id=?1 AND state='executing'",
-        params![card_id, json, serde_json::to_string(&card).map_err(json_err)?, now],
       )
       .map_err(sql_err)?;
     Ok((event, card))
@@ -585,6 +589,18 @@ mod tests {
     s.conn.execute("UPDATE cards SET state='closed', closed_reason='withdrawn' WHERE id=?1", [&id]).unwrap();
     s.finish_run(&run, "done", ActionResult { ok: true, ..Default::default() }).unwrap();
     assert_eq!(s.get(&id).unwrap().unwrap().state, "closed");
+  }
+
+  #[test]
+  fn finishing_a_run_on_a_withdrawn_card_adds_no_event() {
+    let mut s = mem();
+    let id = s.create(action_card(tag())).unwrap().id;
+    s.answer(&id, approve(&tag())).unwrap();
+    let run = run_of(&s, &id);
+    s.conn.execute("UPDATE cards SET state='closed', closed_reason='withdrawn' WHERE id=?1", [&id]).unwrap();
+    let before = s.events(&id).unwrap();
+    s.finish_run(&run, "done", ActionResult { ok: true, ..Default::default() }).unwrap();
+    assert_eq!(s.events(&id).unwrap(), before);
   }
 
   #[test]

@@ -471,7 +471,8 @@ fn clean_creator(ids: Vec<String>) -> Vec<String> {
 }
 
 fn is_creator(card: &CardIn, ids: &[String], gone: bool) -> bool {
-  card.creator.iter().any(|c| !(gone && c.starts_with("pid:")) && ids.contains(c))
+  let reused = card.source.pid.filter(|_| gone).map(|p| format!("pid:{p}"));
+  card.creator.iter().any(|c| Some(c) != reused.as_ref() && ids.contains(c))
 }
 
 fn clean_reason(s: &str) -> String {
@@ -2398,7 +2399,7 @@ impl Store {
       _ => {}
     }
     if self.has_undelivered_owner_message(&id, &card.reply_via)? {
-      return Err("the owner wrote on this card; read it with get_answer first".into());
+      return Err("the owner wrote on this card; read it first (get_answer, or tmgr ask --replaces <id> --wait)".into());
     }
     let tx = self.conn.unchecked_transaction().map_err(sql_err)?;
     let seq = self.next_seq(&id)?;
@@ -2524,10 +2525,26 @@ impl Store {
   }
 
   fn has_undelivered_owner_message(&self, id: &str, reply_via: &str) -> Result<bool, String> {
-    let done: &[&str] = if reply_via == "mcp" { &["delivered"] } else { &["delivered", "sent"] };
+    let mcp = reply_via == "mcp";
+    let done: &[&str] = if mcp { &["delivered"] } else { &["delivered", "sent"] };
     Ok(self.owner_messages(id)?.into_iter().any(|(_, _, e)| {
-      !self.delivery_state(id, e).ok().flatten().is_some_and(|d| done.contains(&d.as_str()))
+      let state = self.delivery_state(id, e).ok().flatten();
+      if state.as_deref().is_some_and(|d| done.contains(&d)) {
+        return false;
+      }
+      !(!mcp && state.as_deref() == Some("undelivered") && self.comment_saved(id, e))
     }))
+  }
+
+  fn comment_saved(&self, id: &str, seq: u64) -> bool {
+    self
+      .conn
+      .query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_comments WHERE card_id=?1 AND seq=?2 AND posted_ms>0 AND skipped IS NULL)",
+        params![id, seq as i64],
+        |r| r.get(0),
+      )
+      .unwrap_or(false)
   }
 
   pub fn live_messages(&self, id: &str, reply_via: &str) -> Vec<tmgr_phone::LiveMessage> {
@@ -4609,7 +4626,7 @@ mod tests {
     let id = s.create_id(mine("Ship?"));
     let phone = phone_msg(&s, &id, "wait", 1000, Some("phone"));
     let desktop = phone_msg(&s, &id, "also this", 1001, None);
-    let want = "the owner wrote on this card; read it with get_answer first";
+    let want = "the owner wrote on this card; read it first (get_answer, or tmgr ask --replaces <id> --wait)";
     assert_eq!(s.withdraw(&id, "dup", &me()).unwrap_err(), want);
     s.record_delivery(&id, phone, "delivered", "agent", "").unwrap();
     assert_eq!(s.withdraw(&id, "dup", &me()).unwrap_err(), want);
@@ -4679,11 +4696,45 @@ mod tests {
   #[test]
   fn a_gone_session_does_not_match_a_creator_by_a_reused_pid() {
     let mut s = mem();
-    let id = s.create_id(mine("Ship?"));
+    let id = s.create_id(CardIn { source: Source { pid: Some(77), ..card("x").source }, ..mine("Ship?") });
     s.mark_gone(std::slice::from_ref(&id)).unwrap();
     assert_eq!(s.withdraw(&id, "dup", &["pid:77".into()]).unwrap_err(), "not the creator of this card");
     assert_eq!(s.set_priority(&id, "high", &["pid:77".into()]).unwrap_err(), "not the creator of this card");
     assert_eq!(s.withdraw(&id, "dup", &me()).unwrap().1, OUTCOME_WITHDRAWN);
+  }
+
+  #[test]
+  fn a_gone_card_is_still_withdrawable_by_a_live_pid_that_is_not_its_source_pid() {
+    let mut s = mem();
+    let id = s.create_id(CardIn {
+      creator: vec!["pid:11".into()],
+      source: Source { pid: Some(22), ..card("x").source },
+      ..card("Ship?")
+    });
+    s.mark_gone(std::slice::from_ref(&id)).unwrap();
+    assert_eq!(s.withdraw(&id, "dup", &["pid:22".into()]).unwrap_err(), "not the creator of this card");
+    assert_eq!(s.withdraw(&id, "dup", &["pid:11".into()]).unwrap().1, OUTCOME_WITHDRAWN);
+  }
+
+  #[test]
+  fn a_cli_message_that_is_undelivered_but_saved_on_the_task_does_not_block_a_withdraw() {
+    let mut s = mem();
+    let cli = s.create_id(CardIn { reply_via: "cli".into(), ..mine("Ship?") });
+    let seq = phone_msg(&s, &cli, "wait", 1000, None);
+    s.record_delivery(&cli, seq, "undelivered", "runner", "session closed").unwrap();
+    assert!(s.withdraw(&cli, "dup", &me()).is_err());
+    s.skip_task_comment(&cli, seq, "no task").unwrap();
+    assert!(s.withdraw(&cli, "dup", &me()).is_err());
+    let other = s.create_id(CardIn { reply_via: "cli".into(), ..mine("Ship 2?") });
+    let seq = phone_msg(&s, &other, "wait", 1000, None);
+    s.record_delivery(&other, seq, "undelivered", "runner", "session closed").unwrap();
+    s.mark_task_comment(&other, seq).unwrap();
+    assert_eq!(s.withdraw(&other, "dup", &me()).unwrap().1, OUTCOME_WITHDRAWN);
+    let mcp = s.create_id(CardIn { reply_via: "mcp".into(), ..mine("Ship 3?") });
+    let seq = phone_msg(&s, &mcp, "wait", 1000, None);
+    s.record_delivery(&mcp, seq, "undelivered", "runner", "session closed").unwrap();
+    s.mark_task_comment(&mcp, seq).unwrap();
+    assert!(s.withdraw(&mcp, "dup", &me()).is_err());
   }
 
   #[test]

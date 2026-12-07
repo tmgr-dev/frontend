@@ -108,12 +108,23 @@ pub fn reason_checked(raw: &str) -> Result<String, String> {
     if reason.is_empty() {
         return Err("reason is required: say why the card is withdrawn, the owner sees it".into());
     }
-    if reason.chars().count() > MAX_WITHDRAW_REASON {
+    let shown = reason
+        .chars()
+        .filter(|c| matches!(c, '\n' | '\r' | '\t') || !(c.is_control() || invisible(*c)))
+        .count();
+    if shown > MAX_WITHDRAW_REASON {
         return Err(format!(
             "reason must be at most {MAX_WITHDRAW_REASON} characters"
         ));
     }
     Ok(reason.to_string())
+}
+
+fn invisible(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+        | '\u{e0000}'..='\u{e007f}')
 }
 
 pub fn priority_checked(raw: &str) -> Result<String, String> {
@@ -1737,8 +1748,9 @@ mod tests {
         assert!(reason_checked("").is_err());
         assert!(reason_checked(" \n ").is_err());
         assert!(reason_checked(&"x".repeat(500)).is_ok());
-        assert!(reason_checked(&"x".repeat(501)).is_err());
         assert!(reason_checked(&"я".repeat(500)).is_ok());
+        assert!(reason_checked(&format!("{}\u{200b}\u{202e}\u{7}", "x".repeat(500))).is_ok());
+        assert!(reason_checked(&"x".repeat(501)).is_err());
         assert_eq!(priority_checked(" High ").unwrap(), "high");
         assert!(priority_checked("asap").is_err());
         assert!(priority_checked("").is_err());
