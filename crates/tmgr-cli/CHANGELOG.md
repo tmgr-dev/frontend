@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.235
+
+- Runner (`TM-1261`): OpenCode replies reach Manager chat again. The runner read tables that OpenCode 1.19 does not have; it now reads the real ones, keeps a reply whole when a message is queued while OpenCode is still answering, and does not replay an old session. Turn on the opt-in once with `tmgr usage consent opencode-allow`; a one-time note in the session room now tells you when OpenCode or agy mirroring is off. Restart the runner to apply.
+- Runner (`TM-1261`): two Codex sessions started with `--no-sandbox` in the same folder no longer share one conversation. Each is tied to its own Codex rollout file, so the replies of the second session arrive in its own chat instead of the first one's. Restart the runner to apply.
+- `tmgr usage consent` no longer tells you to run `consent allow` when reading is already allowed.
+
 ## 1.0.234
 
 - Runner (`TM-1259`): relay calls reuse one keep-alive connection instead of a new TLS handshake for every call, so a slow network delays chat delivery far less. A failed call now names the kind of failure in runner.log, for example `relay unreachable (timeout)` or `relay unreachable (connect, os error 61)`, without the address. Restart the runner to apply.
