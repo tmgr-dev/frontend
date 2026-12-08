@@ -3,13 +3,19 @@
 Manual check (not part of CI): a message sent from a test Manager client reaches a live runner session running the real
 agent CLI, and the agent's reply comes back into the same chat room.
 
-`chat-real-cli-vm.py --binary <tmgr> --label <name> [--kinds claude-code,codex,opencode] [--timeout 300]`
+`chat-real-cli-vm.py --binary <tmgr> --label <name> [--kinds claude-code,codex,opencode,opencode-sandbox] [--timeout 300]`
 
 What it does: creates a fresh runner HOME in the VM, enables log-reading consent there (never on the host), logs in and
 pairs the VM runner with a host-side `tmgr-e2e-device`, starts `tmgr run --agent <kind> --no-sandbox`, sends a unique
 token to `session:<machine>:<session>` and asserts (a) a delivery receipt and (b) an agent-authored `echo: <token>`
 message in that room. It prints one JSON line per kind and exits non-zero if any kind failed; exit 77 means the stand is
 unavailable (skipped). `agy` needs a Google login and is not covered.
+
+`opencode-sandbox` covers the case typed at the machine itself: OpenCode starts in the sandbox (its own home and a git
+worktree, with the mock provider in a copy of the built-in profile under `~/.config/tmgr/agents/`), the script types a
+token into its terminal with `tmgr send` and asserts that both the typed text and the `echo: <token>` reply reach the
+device in the session room. The runner directory is `$HOME/r` because the default one under a long test HOME is too long
+for the session sockets.
 
 Prerequisites: tart, the TM1103 stand (backend, logging proxy, dist server on the host bridge IP, VM with a guest agent),
 `tmgr-e2e-device` built from this repo, `claude`, `codex` and `opencode` in the VM (`~/bin` or `~/e2e1261/bin`; pass
@@ -24,9 +30,10 @@ Run it twice to compare binaries, for example `--binary <installed tmgr> --label
 `--binary <fresh build> --label after`. Logs (`listen.jsonl`, runner `chat:` lines, screen dumps) go to
 `$E2E_STATE/chat-real-cli-out/<label>/`.
 
-Status: the full VM run has not been completed yet because the stand (Docker, MySQL, backend) was unavailable, so the
-script itself is untested end to end. The CLIs exercised so far were only at the seam level (see
-`tests/chat_capture_real_cli.rs`, which runs the real claude and codex against the mock without a VM).
+Status: the `opencode-sandbox` kind passed end to end against tmgr 1.0.244 in a tart VM (real OpenCode 1.19.6, mock
+model, Manager device on a local backend): the typed text and the reply both reached the session room. Other kinds
+have only seam coverage in `tests/chat_capture_real_cli.rs`, which runs the real claude, codex and opencode against
+the mock without a VM.
 
 Notes: the test Manager device must be registered once by hand (the tool takes the token only as an argument). Each run
 creates a new runner HOME `~/e2e1261/h-<label>-<time>` in the VM and leaves it in place; remove old ones by hand.

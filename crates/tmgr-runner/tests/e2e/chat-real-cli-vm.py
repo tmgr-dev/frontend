@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Manager chat round trip with a REAL agent CLI inside a tart VM (manual, needs the TM1103 stand).
-usage: chat-real-cli-vm.py --binary <tmgr> --label <name> [--kinds claude-code,codex,opencode] [--timeout 300]
+usage: chat-real-cli-vm.py --binary <tmgr> --label <name> [--kinds claude-code,codex,opencode,opencode-sandbox] [--timeout 300]
 A fresh runner HOME is created in the VM, the binary under test runs the runner, a host-side tmgr-e2e-device (the test
 Manager client) sends a unique token to the session room, and the script asserts a delivery receipt and an agent-authored
-`echo: <token>` reply in the same room. One JSON line per kind is printed; exit status is non-zero if any kind failed
+`echo: <token>` reply in the same room. opencode-sandbox starts OpenCode in the sandbox (own home, git worktree), types the token
+in its terminal with `tmgr send` and asserts the typed text and the reply both reach the device. One JSON line per kind is printed; exit status is non-zero if any kind failed
 (77 when the stand is not available).
 Environment: E2E_STATE (stand state dir), E2E_DEVICE_BIN (tmgr-e2e-device), TART, TART_HOME, E2E_VM (default tm1103-a),
 E2E_HOST_IP (required), E2E_PROXY_PORT, E2E_DIST_PORT, E2E_MOCK_PORT, E2E_MOCKLLM (path to mockllm.py), E2E_CLI_<TOOL> (host path of a
@@ -19,7 +20,8 @@ DIST = int(ENVF("E2E_DIST_PORT", "8195"))
 MOCK = int(ENVF("E2E_MOCK_PORT", "8197"))
 VM = ENVF("E2E_VM", "tm1103-a")
 TART = ENVF("TART", "tart")
-RUNNER_REL = "Library/Application Support/dev.tmgr.cli/run"
+RUNNER_REL = "r"
+PROFILE = os.path.join(HERE, "..", "..", "profiles", "opencode.toml")
 
 
 def skip(msg):
@@ -37,7 +39,7 @@ def need(name):
 class Vm:
     def __init__(self, home, path_prefix):
         self.home = home
-        self.env = (f"export HOME={shlex.quote(home)} TMGR_SERVER=http://127.0.0.1:{PROXY} TMGR_CREDENTIAL_STORE=file "
+        self.env = (f"export HOME={shlex.quote(home)} TMGR_RUNNER_DIR={shlex.quote(home)}/{RUNNER_REL} TMGR_SERVER=http://127.0.0.1:{PROXY} TMGR_CREDENTIAL_STORE=file "
                     f"PATH={path_prefix}:/usr/bin:/bin:/usr/sbin:/sbin; cd $HOME 2>/dev/null; ")
 
     def raw(self, cmd, stdin=None, timeout=900):
@@ -61,6 +63,15 @@ def ensure_tool(vm, state, name, host_src):
     vm.raw(f"mkdir -p $HOME/e2e1261/bin && cd $HOME/e2e1261/bin && curl -fsS -o {name} http://{HOST}:{DIST}/{name} && chmod +x {name} && codesign -s - -f {name}")
 
 
+def opencode_profile(mock):
+    text = open(PROFILE).read()
+    line = re.search(r"^OPENCODE_CONFIG_CONTENT = '(.*)'$", text, re.M)
+    cfg = json.loads(line.group(1))
+    cfg.update(model="mock/mock", provider={"mock": {"npm": "@ai-sdk/openai-compatible", "name": "mock",
+               "options": {"baseURL": f"{mock}/v1", "apiKey": "mock"}, "models": {"mock": {"name": "mock", "limit": {"context": 100000, "output": 4000}}}}})
+    return text.replace(line.group(0), "OPENCODE_CONFIG_CONTENT = '" + json.dumps(cfg, separators=(",", ":")) + "'")
+
+
 def provision(vm, state, token, desk, dev, label, binary):
     vm.raw(f"mkdir -p $HOME/e2e1261/bin-{label}")
     shutil.copy(binary, os.path.join(state, "dist", f"tmgr-{label}"))
@@ -72,7 +83,9 @@ def provision(vm, state, token, desk, dev, label, binary):
         vm.raw(f"(nohup python3 $HOME/bin/fwd.py {port} {HOST} {port} >/dev/null 2>&1 &); sleep 1")
     home = vm.home
     mock = f"http://127.0.0.1:{MOCK}"
-    vm.sh("mkdir -p .claude .codex .config/opencode work && cd work && git init -q 2>/dev/null; true")
+    vm.sh("mkdir -p .claude .codex .config/opencode .config/tmgr/agents work && cd work && git init -q 2>/dev/null && "
+          "git -c user.name=e2e -c user.email=e2e@example.com commit -q --allow-empty -m init; true")
+    vm.sh("cat > .config/tmgr/agents/opencode.toml", stdin=opencode_profile(mock))
     vm.sh("cat > .claude/settings.json", stdin=json.dumps({"env": {"ANTHROPIC_BASE_URL": mock, "ANTHROPIC_AUTH_TOKEN": "mock",
           "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1"}, "skipDangerousModePermissionPrompt": True}))
     vm.sh("cat > .claude.json", stdin=json.dumps({"hasCompletedOnboarding": True, "theme": "dark", "bypassPermissionsModeAccepted": True,
@@ -99,7 +112,7 @@ def provision(vm, state, token, desk, dev, label, binary):
         raise RuntimeError(f"the test Manager device is not registered: run once, with the stand user token from a mode-600 file, "
                            f"{dev} --state-dir {desk} register --api http://127.0.0.1:{PROXY} --token <token> --kind desktop --name chat-real-cli "
                            "(the tool only takes the token as an argument, so do it in a private shell)")
-    pair = subprocess.Popen([dev, "--state-dir", desk, "pair-runner", "--expect", "runner", "--poll-ms", "1000", "--timeout-s", "300"],
+    pair = subprocess.Popen([dev, "--state-dir", desk, "pair-runner", "--expect", "never", "--poll-ms", "1000", "--timeout-s", "300"],
                             stdout=subprocess.PIPE, text=True)
     join = None
     for line in pair.stdout:
@@ -112,11 +125,14 @@ def provision(vm, state, token, desk, dev, label, binary):
             break
         if d.get("event") == "error":
             break
-    if not join or not re.fullmatch(r"[A-Za-z0-9-]+", join):
+    if not join or not re.fullmatch(r"[A-Za-z0-9:_-]+", join):
         pair.terminate()
         raise RuntimeError("pair-runner did not print a join code (is the test device registered and the backend up?)")
     vm.sh("tmgr chat join", stdin=join + "\n")
-    pair.wait(timeout=300)
+    approved = any("join_approved" in line for line in pair.stdout)
+    pair.terminate()
+    if not approved:
+        raise RuntimeError("the test device did not approve the runner join")
 
     vm.sh("echo " + "-".join(["sk", "ant", "oat01", "stubtokennotreal"]) + " | tmgr agents login claude-code --replace", check=False)
     vm.sh("tmgr usage consent allow >/dev/null 2>&1; tmgr usage consent opencode-allow >/dev/null 2>&1; tmgr usage consent agy-allow >/dev/null 2>&1; true", check=False)
@@ -207,16 +223,57 @@ def run_kind(vm, dev, desk, listener, machine, kind, timeout, outdir):
     return res
 
 
+def run_typed(vm, listener, timeout, outdir):
+    kind = "opencode-sandbox"
+    res = {"kind": kind, "sent": False, "typed": False, "reply": False, "latency_ms": None, "reason": None}
+    out = vm.sh(f"tmgr run --agent opencode --cwd $HOME/work --name e2e-{kind} --no-attach 2>&1", check=False, timeout=600)
+    m = re.search(r"\b(s_[a-z0-9]+)", out)
+    if not m:
+        res["reason"] = "session did not start: " + out.strip()[-200:]
+        return res
+    sid = m.group(1)
+    res["session"] = sid
+    if not wait_ready(vm, sid, 600):
+        res["reason"] = "agent TUI never became ready"
+    token = f"tm1270-typed-{int(time.time())}"
+    post_ms = int(time.time() * 1000)
+    vm.sh(f"tmgr send {sid} {token} && sleep 1 && tmgr send {sid} ''")
+    res["sent"] = True
+    end = time.time() + timeout
+    while time.time() < end and not (res["typed"] and res["reply"]):
+        for e in listener.events():
+            if e.get("event") != "message" or (e.get("room") or {}).get("session") != sid:
+                continue
+            text = e.get("text") or ""
+            if text == token:
+                res["typed"] = True
+            if f"echo: {token}" in text:
+                res["reply"] = True
+                res["latency_ms"] = e["t_ms"] - post_ms
+        time.sleep(2)
+    reason = res["reason"] or ""
+    if not res["typed"]:
+        reason += " typed text did not reach the device"
+    if not res["reply"]:
+        reason += " no agent reply with echo: <token>"
+    res["reason"] = reason.strip() or None
+    lg = vm.sh(f'grep -h "chat:" "$HOME/{RUNNER_REL}/runner.log" 2>/dev/null | tail -40', check=False)
+    open(os.path.join(outdir, f"{kind}.runner-chat.log"), "w").write(lg)
+    peek = vm.sh(f"tmgr peek {sid} 2>&1 | tail -30; tmgr kill {sid} >/dev/null 2>&1; true", check=False)
+    open(os.path.join(outdir, f"{kind}.peek.txt"), "w").write(peek)
+    return res
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", required=True)
     ap.add_argument("--label", required=True)
-    ap.add_argument("--kinds", default="claude-code,codex,opencode")
+    ap.add_argument("--kinds", default="claude-code,codex,opencode,opencode-sandbox")
     ap.add_argument("--timeout", type=int, default=300)
     a = ap.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9_-]+", a.label):
         ap.error("--label must match [A-Za-z0-9_-]+")
-    allowed = ("claude-code", "codex", "opencode")
+    allowed = ("claude-code", "codex", "opencode", "opencode-sandbox")
     if not a.kinds or any(k not in allowed for k in a.kinds.split(",")):
         ap.error("--kinds must be a comma list of " + ", ".join(allowed))
     state, dev = need("E2E_STATE"), need("E2E_DEVICE_BIN")
@@ -238,7 +295,7 @@ def main():
     user_home = subprocess.run([TART, "exec", VM, "sh", "-c", "echo $HOME"], capture_output=True, text=True).stdout.strip()
     vm = Vm(f"{user_home}/e2e1261/h-{a.label}-{int(time.time())}", f"{user_home}/e2e1261/bin-{a.label}:{user_home}/e2e1261/bin:{user_home}/bin")
     kinds = a.kinds.split(",")
-    for k, tool in (("claude-code", "claude"), ("codex", "codex"), ("opencode", "opencode")):
+    for k, tool in (("claude-code", "claude"), ("codex", "codex"), ("opencode", "opencode"), ("opencode-sandbox", "opencode")):
         if k in kinds:
             ensure_tool(vm, state, tool, ENVF("E2E_CLI_" + tool.upper()))
     desk = os.path.join(state, "chat-real-cli-desk")
@@ -248,10 +305,15 @@ def main():
         listener = Listener(dev, desk, os.path.join(outdir, "listen.jsonl"))
         try:
             for k in kinds:
-                r = run_kind(vm, dev, desk, listener, machine, k, a.timeout, outdir)
+                if k == "opencode-sandbox":
+                    r = run_typed(vm, listener, a.timeout, outdir)
+                    ok = r["typed"] and r["reply"]
+                else:
+                    r = run_kind(vm, dev, desk, listener, machine, k, a.timeout, outdir)
+                    ok = r["receipt"] and r["reply"]
                 r.update(label=a.label, tmgr=version)
                 print(json.dumps(r), flush=True)
-                fail += 0 if r["receipt"] and r["reply"] else 1
+                fail += 0 if ok else 1
         finally:
             listener.stop()
     finally:

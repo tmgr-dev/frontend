@@ -334,3 +334,120 @@ fn codex_reply_reaches_the_manager_room() {
 fn claude_reply_reaches_the_manager_room() {
     case(Cli::Claude, true, true);
 }
+
+fn opencode_config(port: u16) -> String {
+    json!({
+        "model": "mock/mock",
+        "autoupdate": false,
+        "share": "disabled",
+        "provider": {"mock": {
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "mock",
+            "options": {"baseURL": format!("http://127.0.0.1:{port}/v1"), "apiKey": "mock"},
+            "models": {"mock": {"name": "mock", "limit": {"context": 100000, "output": 4000}}},
+        }},
+    })
+    .to_string()
+}
+
+#[test]
+#[ignore = "runs the real opencode against a local mock model; needs python3 and opencode on PATH, prints SKIP otherwise"]
+fn opencode_typed_text_and_reply_reach_the_session_room_from_the_sandbox_home() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(bin) = which("opencode") else {
+        println!("SKIP: opencode not found");
+        return;
+    };
+    let Some(mock) = Mock::start() else {
+        println!("SKIP: python3 mock model server unavailable");
+        return;
+    };
+    println!("opencode version: {}", version(&bin));
+    let root = tempfile::tempdir().unwrap();
+    let homes = root.path().join("homes");
+    let runner_dir = root.path().join("run");
+    let usage = root.path().join("usage");
+    fs::create_dir_all(&homes).unwrap();
+    fs::create_dir_all(&usage).unwrap();
+    std::env::set_var("TMGR_RUNNER_HOMES", &homes);
+    std::env::set_var("TMGR_RUNNER_DIR", &runner_dir);
+    std::env::set_var("TMGR_USAGE_DIR", &usage);
+    tmgr_usage::Store::open(&usage.join("usage.db"))
+        .unwrap()
+        .grant_agent(
+            tmgr_usage::consent::ConsentAgent::Opencode,
+            chrono::Utc::now(),
+        )
+        .unwrap();
+    let sid = format!("s_{}", &uuid_like(now_ms())[..10]);
+    let home = homes.join(&sid);
+    let cwd = root.path().join("work");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+    let cwd = fs::canonicalize(&cwd).unwrap();
+    let home = fs::canonicalize(&home).unwrap();
+    if let Some(git) = which("git") {
+        let _ = Command::new(git)
+            .args(["init", "-q"])
+            .current_dir(&cwd)
+            .status();
+    }
+    let created_ms = now_ms();
+
+    let prompt = "typed-in-the-terminal";
+    let mut cmd = Command::new(&bin);
+    cmd.env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", &home)
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_CACHE_HOME", home.join(".cache"))
+        .env("TERM", "xterm-256color")
+        .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
+        .env("OPENCODE_CONFIG_CONTENT", opencode_config(mock.port))
+        .current_dir(&cwd)
+        .args(["run", "--model", "mock/mock"]);
+    let out = run_cli(cmd, prompt);
+    println!("--- opencode output ---\n{out}");
+    assert!(
+        home.join(".local/share/opencode/opencode.db").is_file(),
+        "opencode wrote no database under the sandbox home"
+    );
+
+    let s: SessionInfo = serde_json::from_value(json!({
+        "id": sid, "name": "work", "argv": ["opencode"], "cwd": cwd, "profile": "opencode",
+        "state": {"kind": "working", "since_ms": 0, "detail": null},
+        "created_ms": created_ms, "cols": 80, "rows": 24, "shim_pid": 1,
+        "child_pid": std::process::id(),
+    }))
+    .unwrap();
+    let chat = Chat::open(&runner_dir);
+    let mut bodies = Vec::new();
+    for _ in 0..20 {
+        tmgr_runner::chat::tail::capture(&chat, std::slice::from_ref(&s));
+        bodies = chat
+            .history(&chat.session_room(&sid), None, None)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.body_md)
+            .collect();
+        if bodies
+            .iter()
+            .any(|b| b.contains(&format!("echo: {prompt}")))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    println!("session room: {bodies:?}");
+    assert!(
+        bodies.iter().any(|b| b == prompt),
+        "typed text missing: {bodies:?}"
+    );
+    assert!(
+        bodies
+            .iter()
+            .any(|b| b.contains(&format!("echo: {prompt}"))),
+        "reply missing: {bodies:?}"
+    );
+}
