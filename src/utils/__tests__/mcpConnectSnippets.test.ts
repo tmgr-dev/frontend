@@ -1,4 +1,8 @@
-import { buildMcpSnippets, resolveMcpUrl } from '../mcpConnectSnippets';
+import {
+	buildAgentTokenLabel,
+	buildMcpSnippets,
+	resolveMcpUrl,
+} from '../mcpConnectSnippets';
 
 const URL_ = 'https://api.tmgr.dev/mcp';
 const TOKEN = 'tok_ABC123';
@@ -71,6 +75,43 @@ describe('buildMcpSnippets', () => {
 				'X-Smart-Device-Token'
 			],
 		).toBe(token);
+	});
+
+	it('uses Authorization: Bearer for tmgr_ personal access tokens', () => {
+		const pat = 'tmgr_test_pat_12345';
+		const s = buildMcpSnippets({ token: pat, mcpUrl: URL_ });
+		expect(s.claudeCode).toBe(
+			"claude mcp add --transport http tmgr 'https://api.tmgr.dev/mcp' \\\n  --header 'Authorization: Bearer tmgr_test_pat_12345'",
+		);
+		expect(s.codexToml).toBe(
+			[
+				'[mcp_servers.tmgr]',
+				'url = "https://api.tmgr.dev/mcp"',
+				'',
+				'[mcp_servers.tmgr.http_headers]',
+				'"Authorization" = "Bearer tmgr_test_pat_12345"',
+			].join('\n'),
+		);
+		expect(JSON.parse(s.mcpJson).mcpServers.tmgr.headers).toEqual({
+			Authorization: `Bearer ${pat}`,
+		});
+		const config = new URL(s.cursorDeeplink).searchParams.get(
+			'config',
+		) as string;
+		expect(
+			JSON.parse(Buffer.from(config, 'base64').toString('utf8')).headers,
+		).toEqual({ Authorization: `Bearer ${pat}` });
+	});
+});
+
+describe('buildAgentTokenLabel', () => {
+	it('formats client label with localized short date', () => {
+		const label = buildAgentTokenLabel(
+			'Claude Code',
+			'en',
+			new Date('2026-12-02T12:00:00Z'),
+		);
+		expect(label).toBe('Claude Code — Dec 2');
 	});
 });
 

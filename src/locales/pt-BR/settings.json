@@ -2,7 +2,7 @@
 	"page": {
 		"settings": "Configurações",
 		"profile": "Perfil",
-		"devices": "Dispositivos inteligentes",
+		"devices": "MCP & API Keys",
 		"notifications": "Notificações",
 		"theme": "Tema",
 		"experimental": "Experimental",
@@ -27,7 +27,7 @@
 		"items": {
 			"profile": "Perfil",
 			"notification": "Notificações",
-			"device": "Dispositivos inteligentes",
+			"device": "MCP & API Keys",
 			"privacy": "Privacidade",
 			"workspaces": "Geral",
 			"modules": "Módulos",
@@ -121,31 +121,17 @@
 		"unlinkBody": "Tem certeza de que quer desvincular sua conta do Telegram? Você deixará de receber notificações pelo Telegram."
 	},
 	"device": {
-		"tokenTitle": "Token de API",
-		"tokenHidden": "O token está definido (oculto). Gere um novo se você o perdeu.",
-		"tokenNeeded": "É preciso gerar um token",
 		"hide": "Ocultar",
 		"show": "Mostrar",
 		"copyNow": "Copie agora: ele não será exibido novamente.",
 		"created": "Criado em: {date}",
-		"generateNew": "Gerar novo token",
-		"generate": "Gerar token",
 		"revoke": "Revogar token",
-		"generateTitle": "Gerar novo token",
-		"regenerateBody": "Tem certeza de que quer gerar um novo token? Isso invalidará o token atual, e os dispositivos que o usam precisarão ser atualizados.",
-		"generateBody": "Gerar um novo token para seus dispositivos inteligentes?",
 		"generateFailed": "Não foi possível gerar o token",
 		"generated": "Token gerado com sucesso",
 		"revokeTitle": "Revogar token",
 		"revokeBody": "Tem certeza de que quer revogar este token? Todos os dispositivos que o usam deixarão de funcionar até serem reconfigurados com um novo token.",
 		"revokeFailed": "Não foi possível revogar o token",
 		"revoked": "Token revogado com sucesso",
-		"howTo": {
-			"title": "Como usar",
-			"step1": "1. Gere um token com o botão acima",
-			"step2": "2. Inclua o token nas requisições de API do seu dispositivo usando o cabeçalho:",
-			"secure": "Mantenha seu token seguro. Se ele for comprometido, gere um novo imediatamente."
-		},
 		"mcp": {
 			"title": "Configuração do MCP",
 			"intro": "O MCP do TMGR usa o token do dispositivo inteligente como cabeçalho personalizado. Gere o token acima e configure um cliente MCP que ofereça suporte a servidores remotos Streamable HTTP com cabeçalhos (Claude Code: {command}).",

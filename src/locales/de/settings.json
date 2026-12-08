@@ -2,7 +2,7 @@
 	"page": {
 		"settings": "Einstellungen",
 		"profile": "Profil",
-		"devices": "Smart Devices",
+		"devices": "MCP & API Keys",
 		"notifications": "Benachrichtigungen",
 		"theme": "Design",
 		"experimental": "Experimentell",
@@ -27,7 +27,7 @@
 		"items": {
 			"profile": "Profil",
 			"notification": "Benachrichtigungen",
-			"device": "Smart Devices",
+			"device": "MCP & API Keys",
 			"privacy": "Datenschutz",
 			"workspaces": "Allgemein",
 			"modules": "Module",
@@ -121,31 +121,17 @@
 		"unlinkBody": "Möchtest du dein Telegram-Konto wirklich trennen? Du erhältst dann keine Benachrichtigungen mehr über Telegram."
 	},
 	"device": {
-		"tokenTitle": "API-Token",
-		"tokenHidden": "Token ist gesetzt (verborgen). Erzeuge ein neues, falls du es verloren hast.",
-		"tokenNeeded": "Es muss ein Token erzeugt werden",
 		"hide": "Verbergen",
 		"show": "Anzeigen",
 		"copyNow": "Kopiere es jetzt — es wird nicht noch einmal angezeigt.",
 		"created": "Erstellt: {date}",
-		"generateNew": "Neues Token erzeugen",
-		"generate": "Token erzeugen",
 		"revoke": "Token widerrufen",
-		"generateTitle": "Neues Token erzeugen",
-		"regenerateBody": "Möchtest du wirklich ein neues Token erzeugen? Das bestehende Token wird ungültig, und alle Geräte, die es verwenden, müssen aktualisiert werden.",
-		"generateBody": "Ein neues Token für deine Smart Devices erzeugen?",
 		"generateFailed": "Das Token konnte nicht erzeugt werden",
 		"generated": "Token erzeugt",
 		"revokeTitle": "Token widerrufen",
 		"revokeBody": "Möchtest du dieses Token wirklich widerrufen? Alle Geräte mit diesem Token funktionieren nicht mehr, bis sie mit einem neuen Token eingerichtet werden.",
 		"revokeFailed": "Das Token konnte nicht widerrufen werden",
 		"revoked": "Token widerrufen",
-		"howTo": {
-			"title": "So verwendest du es",
-			"step1": "1. Erzeuge mit der Schaltfläche oben ein Token",
-			"step2": "2. Sende das Token in den API-Anfragen deines Geräts im Header mit:",
-			"secure": "Bewahre dein Token sicher auf. Falls es kompromittiert wurde, erzeuge sofort ein neues."
-		},
 		"mcp": {
 			"title": "MCP-Einrichtung",
 			"intro": "TMGR MCP verwendet das Smart-Device-Token als benutzerdefinierten Header. Erzeuge oben das Token und richte dann einen MCP-Client ein, der Remote-Server mit Streamable HTTP und Headern unterstützt (Claude Code: {command}).",

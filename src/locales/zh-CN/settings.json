@@ -2,7 +2,7 @@
 	"page": {
 		"settings": "设置",
 		"profile": "个人资料",
-		"devices": "智能设备",
+		"devices": "MCP & API Keys",
 		"notifications": "通知",
 		"theme": "主题",
 		"experimental": "实验性功能",
@@ -27,7 +27,7 @@
 		"items": {
 			"profile": "个人资料",
 			"notification": "通知",
-			"device": "智能设备",
+			"device": "MCP & API Keys",
 			"privacy": "隐私",
 			"workspaces": "常规",
 			"modules": "模块",
@@ -121,31 +121,17 @@
 		"unlinkBody": "确定要解除 Telegram 账号的关联吗？之后你将不再通过 Telegram 收到通知。"
 	},
 	"device": {
-		"tokenTitle": "API 令牌",
-		"tokenHidden": "令牌已设置（已隐藏）。如果丢失，请重新生成。",
-		"tokenNeeded": "需要生成令牌",
 		"hide": "隐藏",
 		"show": "显示",
 		"copyNow": "请立即复制，之后将不再显示。",
 		"created": "创建于：{date}",
-		"generateNew": "生成新令牌",
-		"generate": "生成令牌",
 		"revoke": "撤销令牌",
-		"generateTitle": "生成新令牌",
-		"regenerateBody": "确定要生成新令牌吗？现有令牌将失效，使用它的所有设备都需要更新。",
-		"generateBody": "为你的智能设备生成新令牌？",
 		"generateFailed": "生成令牌失败",
 		"generated": "令牌已生成",
 		"revokeTitle": "撤销令牌",
 		"revokeBody": "确定要撤销此令牌吗？使用此令牌的所有设备将停止工作，直到用新令牌重新配置。",
 		"revokeFailed": "撤销令牌失败",
 		"revoked": "令牌已撤销",
-		"howTo": {
-			"title": "使用方法",
-			"step1": "1. 使用上方按钮生成令牌",
-			"step2": "2. 在设备的 API 请求中通过以下请求头携带令牌：",
-			"secure": "请妥善保管令牌。如果泄露，请立即生成新令牌。"
-		},
 		"mcp": {
 			"title": "MCP 设置",
 			"intro": "TMGR MCP 将智能设备令牌用作自定义请求头。请先在上方生成令牌，然后配置支持带请求头的远程 Streamable HTTP 服务器的 MCP 客户端（Claude Code：{command}）。",
