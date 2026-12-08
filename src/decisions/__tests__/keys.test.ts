@@ -104,19 +104,19 @@ describe('isSubmitKey', () => {
 describe('move keys', () => {
 	const move = ctx({ canMove: true });
 
-	it('Shift+ArrowUp sends the card to the top and Shift+ArrowDown to the bottom', () => {
-		expect(mapKey({ key: 'ArrowUp', shiftKey: true }, move)).toEqual({
+	it('Alt+ArrowUp sends the card to the top and Alt+ArrowDown to the bottom', () => {
+		expect(mapKey({ key: 'ArrowUp', altKey: true }, move)).toEqual({
 			type: 'moveTop',
 		});
-		expect(mapKey({ key: 'ArrowDown', shiftKey: true }, move)).toEqual({
+		expect(mapKey({ key: 'ArrowDown', altKey: true }, move)).toEqual({
 			type: 'moveBottom',
 		});
 	});
 
-	it('plain arrows still step, and Shift+arrows step when the card cannot move', () => {
+	it('does nothing when the card cannot move, and never moves on plain or Shift arrows', () => {
+		expect(mapKey({ key: 'ArrowUp', altKey: true }, ctx())).toBeNull();
 		expect(mapKey({ key: 'ArrowUp' }, move)).toEqual({ type: 'prev' });
-		expect(mapKey({ key: 'ArrowDown' }, move)).toEqual({ type: 'next' });
-		expect(mapKey({ key: 'ArrowDown', shiftKey: true }, ctx())).toEqual({
+		expect(mapKey({ key: 'ArrowDown', shiftKey: true }, move)).toEqual({
 			type: 'next',
 		});
 	});
@@ -124,7 +124,7 @@ describe('move keys', () => {
 	it('is muted while typing', () => {
 		expect(
 			mapKey(
-				{ key: 'ArrowUp', shiftKey: true },
+				{ key: 'ArrowUp', altKey: true },
 				ctx({ typing: true, canMove: true }),
 			),
 		).toBeNull();

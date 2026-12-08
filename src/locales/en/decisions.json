@@ -77,6 +77,7 @@
 	"toast": {
 		"loadFailed": "Could not load decisions: {error}",
 		"answerFailed": "Could not send the answer: {error}",
+		"moveFailed": "Could not move the card: {error}",
 		"messageFailed": "Could not send the message: {error}",
 		"cleared": "Cleared {n} card | Cleared {n} cards"
 	},

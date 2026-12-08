@@ -60,6 +60,9 @@
 					class="fchip"
 					:class="{ on: filter[dim.key].includes(option.value) }"
 					:aria-pressed="filter[dim.key].includes(option.value)"
+					:title="
+						dim.key === 'groups' ? option.value.replace(/^\w+:/, '') : undefined
+					"
 					:data-filter-chip="dim.key + ':' + option.value"
 					@click="toggle(dim.key, option.value)"
 				>

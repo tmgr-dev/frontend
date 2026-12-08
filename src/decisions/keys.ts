@@ -47,6 +47,16 @@ export const mapKey = (
 			? { type: 'blur' }
 			: null;
 	}
+	if (
+		event.altKey &&
+		!event.metaKey &&
+		!event.ctrlKey &&
+		!event.shiftKey &&
+		context.canMove &&
+		(event.key === 'ArrowUp' || event.key === 'ArrowDown')
+	) {
+		return { type: event.key === 'ArrowUp' ? 'moveTop' : 'moveBottom' };
+	}
 	if (event.metaKey || event.ctrlKey || event.altKey) return null;
 	const shift = Boolean(event.shiftKey);
 	if (event.key === 'Enter') {
@@ -65,13 +75,6 @@ export const mapKey = (
 		return context.canAnswer && number <= context.optionCount
 			? { type: 'pick', index: number - 1, withNote: shift }
 			: null;
-	}
-	if (
-		shift &&
-		context.canMove &&
-		(event.key === 'ArrowUp' || event.key === 'ArrowDown')
-	) {
-		return { type: event.key === 'ArrowUp' ? 'moveTop' : 'moveBottom' };
 	}
 	switch (event.key) {
 		case 'ArrowDown':

@@ -917,9 +917,10 @@ struct Row {
   answer: Option<String>,
   closed_reason: Option<String>,
   updated_ms: Option<i64>,
+  manual_rank: Option<i64>,
 }
 
-const CARD_COLS: &str = "id, created_ms, card, state, session_gone, answer, closed_reason, updated_ms";
+const CARD_COLS: &str = "id, created_ms, card, state, session_gone, answer, closed_reason, updated_ms, manual_rank";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
   Ok(Row {
@@ -931,6 +932,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     answer: r.get(5)?,
     closed_reason: r.get(6)?,
     updated_ms: r.get(7)?,
+    manual_rank: r.get(8)?,
   })
 }
 
@@ -1458,11 +1460,7 @@ impl Store {
     let unpicked = self.unpicked(&r, &c, answer.as_ref(), now)?;
     let action = self.action_view(&r.id, &c)?;
     let withdrawn = self.withdrawn_view(&r)?;
-    let manual_rank = self
-      .conn
-      .query_row("SELECT manual_rank FROM cards WHERE id=?1", [&r.id], |m| m.get::<_, Option<i64>>(0))
-      .map_err(sql_err)?
-      .filter(|_| is_live(&r.state));
+    let manual_rank = r.manual_rank.filter(|_| is_live(&r.state));
     Ok(CardView {
       id: r.id,
       created_ms: r.created_ms,

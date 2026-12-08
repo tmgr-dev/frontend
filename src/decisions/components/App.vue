@@ -771,7 +771,7 @@
 					await decisionsMoveCard(id, position);
 				} catch (error) {
 					this.showToast(
-						t('decisions.toast.answerFailed', { error: String(error) }),
+						t('decisions.toast.moveFailed', { error: String(error) }),
 						true,
 					);
 					return;
