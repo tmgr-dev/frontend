@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.244
+
+- Runner (`TM-1270`): text you type directly in an OpenCode terminal now shows up in its Manager chat room, on this device and on your other paired devices, like Claude Code and Codex. Messages you sent from Manager chat are not shown twice, and contents of files you mention with `@` stay out of the room. A sandboxed OpenCode session, including every session started from another machine, now mirrors its replies even when nothing was sent to it from Manager chat (for example a session driven only from its terminal or started with a prompt). Restart the runner to apply.
+
 ## 1.0.243
 
 - Runner (`TM-1262`): sessions that were running when the runner went down (crash, `kill -9`, reboot, upgrade restart) now come back by themselves when the runner starts, including bypass and `--no-sandbox` sessions, with the same permission mode and sandbox flags they had and never more. Claude, Codex and OpenCode resume their own conversation; agy needs the conversation id recorded while it ran. A restored session shows "Restored after runner restart" in its room and attach screen, and `runner.log` gets one line per session. Not restored: sessions you stopped, finished or expired (older than 7 days), queue, team, spawn-card and agent-spawned runs, and sessions that already restored 3 times in 10 minutes. First start after this upgrade restores nothing. Messages sent from Manager chat while the runner was down are delivered to the restored session; ones that waited past their time limit show a note. An interrupted turn is not continued by itself: the agent comes back at its prompt with the conversation loaded. Turn it off with `tmgr config set runner.auto_restore false`. Restart the runner to apply.
