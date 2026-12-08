@@ -641,6 +641,38 @@ fn forward_sends_a_system_note_that_replies_to_an_owner_message_and_it_validates
 }
 
 #[test]
+fn forward_sends_a_user_turn_typed_in_a_session_terminal() {
+    let (tx, rx) = mpsc::sync_channel::<ChatPush>(8);
+    let mut turn = msg(AuthorKind::Session, MACHINE, None);
+    turn.room = RoomRef::session(MACHINE, "s_abcdefghij");
+    turn.author.id = "s_abcdefghij".into();
+    turn.author.machine = Some(MACHINE.into());
+    turn.user_turn = true;
+    turn.validate().unwrap();
+    tx.send(ChatPush {
+        message: turn.clone(),
+    })
+    .unwrap();
+    drop(tx);
+    let (queue_tx, queue_rx) = mpsc::sync_channel::<ChatMessage>(1);
+    let rx = Mutex::new(Some(rx));
+    let polled = AtomicUsize::new(0);
+    forward(
+        &|| {
+            rx.lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(|| mpsc::sync_channel(1).1)
+        },
+        &queue_tx,
+        &|| polled.fetch_add(1, Ordering::SeqCst) >= 2,
+    );
+    let sent = queue_rx.try_recv().unwrap();
+    assert_eq!(sent.id, turn.id);
+    assert!(sent.user_turn);
+}
+
+#[test]
 fn forward_receives_zero_activity_events() {
     let dir = tempfile::tempdir().unwrap();
     let chat = Chat::open(dir.path());

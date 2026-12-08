@@ -491,6 +491,14 @@ fn resolve(
     {
         return Some((id.to_owned(), initial_cursor(conn, id, since_ms), None));
     }
+    if !s.no_sandbox {
+        if let Some((id, _)) =
+            sole_new_session(conn, s).filter(|(id, _)| valid_id(id) && !claimed.contains(id))
+        {
+            let cursor = initial_cursor(conn, &id, since_ms);
+            return Some((id, cursor, None));
+        }
+    }
     let room = tail::room_of(chat, s);
     let owners = owner_messages(chat, &room, since_ms);
     if owners.is_empty() {
@@ -763,7 +771,9 @@ fn activity(conn: &Connection, id: &str, s: &SessionInfo, room: &RoomRef) -> Cha
 
 fn text(conn: &Connection, message_id: &str) -> String {
     let Ok(mut stmt) = conn.prepare(
-        "SELECT data FROM part WHERE message_id=?1 AND json_extract(data, '$.type')='text' ORDER BY id",
+        "SELECT data FROM part WHERE message_id=?1 AND json_extract(data, '$.type')='text' \
+         AND coalesce(json_extract(data, '$.synthetic'), 0) = 0 \
+         AND coalesce(json_extract(data, '$.ignored'), 0) = 0 ORDER BY id",
     ) else {
         return String::new();
     };
@@ -831,6 +841,11 @@ fn poll(
                 let body = text(conn, &message_id);
                 if !body.trim().is_empty() {
                     chat.record_question_user(&s.id, "opencode", &body);
+                    if !post_user_turn(chat, &room, s, hist, &mut known, &body, created) {
+                        caught_up = false;
+                        stopped = true;
+                        break;
+                    }
                 }
             } else if kind == "assistant" {
                 let Ok(data) = serde_json::from_str::<Value>(&raw) else {
@@ -945,6 +960,49 @@ fn poll(
     }
     chat.mention_pass(&room, caught_up);
     caught_up
+}
+
+fn post_user_turn(
+    chat: &Chat,
+    room: &RoomRef,
+    s: &SessionInfo,
+    hist: &[ChatMessage],
+    known: &mut HashSet<(u64, String)>,
+    body: &str,
+    created: i64,
+) -> bool {
+    let norm = super::normalize(body);
+    let Ok(ts_ms) = u64::try_from(created) else {
+        return true;
+    };
+    if known.contains(&(ts_ms, norm.clone())) {
+        return true;
+    }
+    let from_owner = hist.iter().any(|m| {
+        m.author.kind == AuthorKind::Owner
+            && super::normalize(&m.body_md) == norm
+            && ts_ms >= m.ts_ms.saturating_sub(OWNER_MATCH_BEFORE_MS)
+            && ts_ms <= m.ts_ms.saturating_add(OWNER_MATCH_AFTER_MS)
+    });
+    if from_owner {
+        chat.take_sent(&s.id, body);
+        return true;
+    }
+    let turn = Turn {
+        user: true,
+        text: body.to_owned(),
+        ts: chrono::DateTime::from_timestamp_millis(created).map(|dt| dt.to_rfc3339()),
+        end: ts_ms,
+    };
+    let meta = SessionMeta {
+        agent: s.profile.clone().or_else(|| Some("opencode".into())),
+        ..SessionMeta::default()
+    };
+    if tail::post(chat, room, s, &meta, turn).is_err() {
+        return false;
+    }
+    known.insert((ts_ms, norm));
+    true
 }
 
 fn newer_assistant(conn: &Connection, session: &str, created: i64, id: &str) -> bool {
@@ -1811,7 +1869,7 @@ mod tests {
             .history(&chat.session_room(&s.id), None, None)
             .unwrap()
             .into_iter()
-            .filter(|m| m.author.kind == AuthorKind::Session)
+            .filter(|m| m.author.kind == AuthorKind::Session && !m.user_turn)
             .map(|m| m.body_md)
             .collect();
         assert_eq!(replies, vec!["the full reply"]);
@@ -1970,7 +2028,7 @@ mod tests {
         let history = chat
             .history(&chat.session_room(&s.id), None, Some(200))
             .unwrap();
-        assert_eq!(history.len(), 105);
+        assert_eq!(history.iter().filter(|m| !m.user_turn).count(), 105);
         let retired = sub.take(Duration::ZERO);
         assert!(retired.iter().any(|e| {
             e.room == chat.session_room(&s.id)
@@ -2015,13 +2073,15 @@ mod tests {
         let mut t = tail_at(&chat, &s, "ses_multi", (0, ""));
         poll(&c, &chat, &s, &mut t, tmp.path());
 
-        let (p1, pre1) = ordered.try_recv().unwrap();
+        let mut replies =
+            std::iter::from_fn(|| ordered.try_recv().ok()).filter(|(p, _)| !p.message.user_turn);
+        let (p1, pre1) = replies.next().unwrap();
         assert_eq!(p1.message.body_md, "Done.");
         assert_eq!(pre1.unwrap().2.used, vec!["bash".to_string()]);
-        let (p2, pre2) = ordered.try_recv().unwrap();
+        let (p2, pre2) = replies.next().unwrap();
         assert_eq!(p2.message.body_md, "Done.");
         assert_eq!(pre2.unwrap().2.used, vec!["read".to_string()]);
-        assert!(ordered.try_recv().is_err());
+        assert!(replies.next().is_none());
     }
 
     #[test]
@@ -2189,7 +2249,7 @@ mod tests {
         chat.history(&chat.session_room(&s.id), None, None)
             .unwrap()
             .iter()
-            .filter(|m| m.author.kind == AuthorKind::Session)
+            .filter(|m| m.author.kind == AuthorKind::Session && !m.user_turn)
             .map(|m| m.body_md.clone())
             .collect()
     }
@@ -2735,6 +2795,117 @@ mod tests {
         assert_eq!(
             rows.iter().map(|r| r.message.as_str()).collect::<Vec<_>>(),
             vec!["msg_in"]
+        );
+    }
+
+    fn room_turns(chat: &Chat, s: &SessionInfo) -> Vec<(AuthorKind, bool, String)> {
+        chat.history(&chat.session_room(&s.id), None, None)
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.author.kind, m.user_turn, m.body_md))
+            .collect()
+    }
+
+    #[test]
+    fn text_typed_in_the_terminal_reaches_the_room_and_owner_text_is_not_repeated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        chat.set_activity_consent(true);
+        let now = super::super::now_ms() as i64;
+        let db_file = tmp.path().join("oc.db");
+        {
+            let c = file_db(&db_file);
+            add_session(&c, "ses_term", "/work", now);
+            add_user(&c, "msg_u1", "ses_term", "typed in the terminal", now + 1);
+            add_part(
+                &c,
+                "msg_u1",
+                "ses_term",
+                "1",
+                json!({"type":"text","text":"contents of a mentioned file","synthetic":true}),
+                now + 1,
+            );
+            add_part(
+                &c,
+                "msg_u1",
+                "ses_term",
+                "2",
+                json!({"type":"text","text":"ignored note","ignored":true}),
+                now + 1,
+            );
+            add_assistant(&c, "msg_a1", "ses_term", Some("stop"), now + 2);
+            add_text(&c, "msg_a1", "ses_term", "1", "first reply", now + 2);
+        }
+        let mut s = session(now as u64 - 100);
+        s.agent_session_id = Some("ses_term".into());
+        let open_fn = |_: &SessionInfo| open_readonly(&db_file);
+        capture_with(&chat, &[s.clone()], true, &open_fn);
+
+        chat.post(
+            chat.session_room(&s.id),
+            Chat::owner(),
+            "sent from manager".into(),
+            None,
+            vec![],
+        )
+        .unwrap();
+        chat.remember_sent(&s.id, "sent from manager");
+        {
+            let c = Connection::open(&db_file).unwrap();
+            add_user(&c, "msg_u2", "ses_term", "sent from manager", now + 3);
+            add_assistant(&c, "msg_a2", "ses_term", Some("stop"), now + 4);
+            add_text(&c, "msg_a2", "ses_term", "1", "second reply", now + 4);
+        }
+        capture_with(&chat, &[s.clone()], true, &open_fn);
+
+        assert_eq!(
+            room_turns(&chat, &s),
+            vec![
+                (
+                    AuthorKind::Session,
+                    true,
+                    "typed in the terminal".to_string()
+                ),
+                (AuthorKind::Session, false, "first reply".to_string()),
+                (AuthorKind::Owner, false, "sent from manager".to_string()),
+                (AuthorKind::Session, false, "second reply".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_sandboxed_session_without_owner_messages_mirrors_its_only_conversation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(tmp.path());
+        chat.set_activity_consent(true);
+        let now = super::super::now_ms() as i64;
+        let db_file = tmp.path().join("oc.db");
+        {
+            let c = file_db(&db_file);
+            add_session(&c, "ses_jail", "/work", now);
+            add_user(&c, "msg_u1", "ses_jail", "the spawn prompt", now + 1);
+            add_assistant(&c, "msg_a1", "ses_jail", Some("stop"), now + 2);
+            add_text(
+                &c,
+                "msg_a1",
+                "ses_jail",
+                "1",
+                "reply from the jail",
+                now + 2,
+            );
+        }
+        let mut s = session(now as u64 - 100);
+        s.no_sandbox = false;
+        let open_fn = |_: &SessionInfo| open_readonly(&db_file);
+        capture_with(&chat, &[s.clone()], true, &open_fn);
+
+        let bodies: Vec<String> = room_turns(&chat, &s)
+            .into_iter()
+            .map(|(_, _, b)| b)
+            .collect();
+        assert!(
+            bodies.contains(&"reply from the jail".to_string()),
+            "{bodies:?}"
         );
     }
 }
