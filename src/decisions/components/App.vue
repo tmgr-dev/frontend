@@ -26,7 +26,11 @@
 				:selected-id="selectedId"
 				:progress="progress"
 				:query="query"
+				:filter="filter"
+				:filter-options="filterChoices"
 				@update:query="query = $event"
+				@update:filter="filter = $event"
+				@move="moveCard"
 				@select="select"
 				:clear-ids="clearIds"
 				:withdrawn="withdrawn"
@@ -173,7 +177,7 @@
 	import DockBackButton from '@/components/desktop/DockBackButton.vue';
 	import { dockedScreenTitle } from '@/components/desktop/rail/railState';
 	import { isEmbedded } from '@/utils/embedded';
-	import { onLocaleChange, t } from '@/i18n';
+	import { onLocaleChange, t, te } from '@/i18n';
 	import { defineComponent } from 'vue';
 	import {
 		answerToast,
@@ -191,6 +195,7 @@
 		decisionsGet,
 		decisionsList,
 		decisionsMessage,
+		decisionsMoveCard,
 		decisionsOpenLink,
 		onDecisionsChanged,
 		onDecisionsFocus,
@@ -236,12 +241,16 @@
 		focusIdFromSearch,
 		resolveFocus,
 	} from '../focus';
-	import { isHttpUrl, recommendedOption } from '../format';
+	import { isHttpUrl, kindLabel, recommendedOption } from '../format';
 	import { burst, flyOut } from '../fx';
 	import { resolveKey } from '../keys';
 	import {
+		applyFilter,
 		buildQueue,
+		emptyFilter,
+		filterActive,
 		filterCards,
+		filterOptions,
 		flattenQueue,
 		isPending,
 		nextCardId,
@@ -260,6 +269,7 @@
 		type DecisionsTabsState,
 	} from '../titlebarTabs';
 	import type {
+		CardKind,
 		CardView,
 		DiffGroup,
 		LineComment,
@@ -305,6 +315,7 @@
 				unlistenTabSelect: null as null | (() => void),
 				embedded: isEmbedded(),
 				query: '',
+				filter: emptyFilter(),
 				tab: 'diff' as Tab,
 				loaded: false,
 				diffs: {} as Record<string, DiffSlot>,
@@ -355,10 +366,24 @@
 				return visibleCards(this.cards, new Set(this.resolvedHere));
 			},
 			groups() {
-				return buildQueue(filterCards(this.visible, this.query));
+				return buildQueue(
+					applyFilter(filterCards(this.visible, this.query), this.filter),
+				);
 			},
 			withdrawn(): CardView[] {
-				return withdrawnCards(this.cards, this.now, this.query);
+				return applyFilter(
+					withdrawnCards(this.cards, this.now, this.query),
+					this.filter,
+				);
+			},
+			filterChoices() {
+				return filterOptions(this.visible, this.filter, {
+					kind: (kind) => kindLabel(kind as CardKind),
+					priority: (priority) =>
+						te(`decisions.priority.${priority}`)
+							? t(`decisions.priority.${priority}`)
+							: priority,
+				});
 			},
 			order(): CardView[] {
 				return flattenQueue(this.groups);
@@ -570,7 +595,11 @@
 				) {
 					return;
 				}
-				this.selectedId = selectionAfterFilter(this.order, this.query);
+				this.selectedId = selectionAfterFilter(
+					this.order,
+					this.query,
+					filterActive(this.filter),
+				);
 			},
 			ensureDiff() {
 				const card = this.current;
@@ -737,6 +766,23 @@
 				await this.refresh();
 				this.ensureSelection();
 			},
+			async moveCard(id: string, position: 'top' | 'bottom' | 'auto') {
+				try {
+					await decisionsMoveCard(id, position);
+				} catch (error) {
+					this.showToast(
+						t('decisions.toast.answerFailed', { error: String(error) }),
+						true,
+					);
+					return;
+				}
+				await this.refresh();
+				void this.$nextTick(() => {
+					document
+						.querySelector(`[data-card-id="${id}"]`)
+						?.scrollIntoView({ block: 'nearest' });
+				});
+			},
 			async closeCard(id: string) {
 				const card = this.cards.find((c) => c.id === id);
 				if (!card) return;
@@ -856,6 +902,7 @@
 					hasRecommended: card ? recommendedOption(card) !== null : false,
 					canAnswer: mode === 'answer' && !card?.action,
 					canDismiss: mode !== 'final',
+					canMove: !!card && this.order.includes(card) && isPending(card),
 				});
 				if (!action) return;
 				const pane = this.$refs.cardPane as
@@ -887,6 +934,15 @@
 						break;
 					case 'chat':
 						this.openChat();
+						break;
+					case 'moveTop':
+					case 'moveBottom':
+						if (card) {
+							void this.moveCard(
+								card.id,
+								action.type === 'moveTop' ? 'top' : 'bottom',
+							);
+						}
 						break;
 					case 'next':
 					case 'prev': {

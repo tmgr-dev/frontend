@@ -235,6 +235,12 @@ pub async fn decisions_dismiss_all<R: Runtime>(app: AppHandle<R>, ids: Vec<Strin
 }
 
 #[tauri::command]
+pub async fn decisions_move_card<R: Runtime>(app: AppHandle<R>, id: String, position: String) -> Result<(), String> {
+  let hub = hub_of(&app)?;
+  blocking(move || hub.move_card(&id, &position).map(|_| ())).await
+}
+
+#[tauri::command]
 pub async fn decisions_message<R: Runtime>(
   app: AppHandle<R>,
   id: String,

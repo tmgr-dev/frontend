@@ -222,6 +222,7 @@ export interface CardView {
 	reply_via: ReplyVia;
 	push?: boolean;
 	priority: CardPriority;
+	manual_rank?: number;
 	withdrawn: CardWithdrawn | null;
 	delivery?: CardDelivery | null;
 }

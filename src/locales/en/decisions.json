@@ -121,7 +121,13 @@
 		"clearAll": "Clear all",
 		"clearCancel": "Cancel",
 		"clearConfirm": "Clear {n} card? Agents waiting on it get 'dismissed', deferred cards included. | Clear {n} cards? Agents waiting on them get 'dismissed', deferred cards included.",
-		"withdrawn": "Withdrawn"
+		"withdrawn": "Withdrawn",
+		"filterReset": "Reset filters",
+		"pinnedTop": "Moved to top",
+		"pinnedBottom": "Moved to bottom",
+		"moveTop": "Move to top",
+		"moveBottom": "Move to bottom",
+		"moveReset": "Reset position"
 	},
 	"card": {
 		"sessionEnded": "Session ended",
@@ -265,6 +271,7 @@
 	"priority": {
 		"urgent": "Urgent",
 		"high": "High",
+		"medium": "Medium",
 		"low": "Low"
 	}
 }

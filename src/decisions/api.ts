@@ -14,6 +14,11 @@ export const decisionsAnswer = (id: string, answer: Answer) =>
 export const decisionsDismissAll = (ids: string[]) =>
 	invoke<number>('decisions_dismiss_all', { ids });
 
+export const decisionsMoveCard = (
+	id: string,
+	position: 'top' | 'bottom' | 'auto',
+) => invoke<void>('decisions_move_card', { id, position });
+
 export const decisionsMessage = (id: string, message: OutgoingMessage) =>
 	invoke<void>('decisions_message', { id, message });
 

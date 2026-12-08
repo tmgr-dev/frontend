@@ -172,6 +172,8 @@ pub struct CardView {
   pub messages: Vec<MessageView>,
   pub unpicked: bool,
   pub priority: String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub manual_rank: Option<i64>,
   pub withdrawn: Option<WithdrawnView>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub action: Option<ActionView>,
@@ -1036,6 +1038,12 @@ impl Store {
     if has_skipped == 0 {
       tx.execute("ALTER TABLE task_comments ADD COLUMN skipped TEXT", []).map_err(sql_err)?;
     }
+    let has_rank: i64 = tx
+      .query_row("SELECT COUNT(*) FROM pragma_table_info('cards') WHERE name='manual_rank'", [], |r| r.get(0))
+      .map_err(sql_err)?;
+    if has_rank == 0 {
+      tx.execute("ALTER TABLE cards ADD COLUMN manual_rank INTEGER", []).map_err(sql_err)?;
+    }
     if !had_comments {
       tx
         .execute(
@@ -1450,6 +1458,11 @@ impl Store {
     let unpicked = self.unpicked(&r, &c, answer.as_ref(), now)?;
     let action = self.action_view(&r.id, &c)?;
     let withdrawn = self.withdrawn_view(&r)?;
+    let manual_rank = self
+      .conn
+      .query_row("SELECT manual_rank FROM cards WHERE id=?1", [&r.id], |m| m.get::<_, Option<i64>>(0))
+      .map_err(sql_err)?
+      .filter(|_| is_live(&r.state));
     Ok(CardView {
       id: r.id,
       created_ms: r.created_ms,
@@ -1479,6 +1492,7 @@ impl Store {
       messages,
       unpicked,
       priority: c.priority.unwrap_or_else(|| DEFAULT_PRIORITY.into()),
+      manual_rank,
       withdrawn,
       action,
       rev,
@@ -2464,6 +2478,50 @@ impl Store {
       return Err("card already answered".into());
     }
     Ok((id, OUTCOME_UPDATED))
+  }
+
+  pub fn move_card(&mut self, id: &str, position: &str) -> Result<(String, &'static str), String> {
+    let id = self.canon(id)?;
+    let row = self.raw(&id)?.ok_or_else(|| "unknown card".to_owned())?;
+    if !is_live(&row.state) {
+      return Err("the card is already closed".into());
+    }
+    let current: Option<i64> = self
+      .conn
+      .query_row("SELECT manual_rank FROM cards WHERE id=?1", [&id], |r| r.get(0))
+      .map_err(sql_err)?;
+    let wanted = match position {
+      "top" => {
+        let floor = self.other_rank(&id, "MIN")?.min(0);
+        if current.is_some_and(|c| c < floor) {
+          return Ok((id, OUTCOME_SAME));
+        }
+        Some(floor - 1)
+      }
+      "bottom" => {
+        let ceil = self.other_rank(&id, "MAX")?.max(0);
+        if current.is_some_and(|c| c > ceil) {
+          return Ok((id, OUTCOME_SAME));
+        }
+        Some(ceil + 1)
+      }
+      "auto" => {
+        if current.is_none() {
+          return Ok((id, OUTCOME_SAME));
+        }
+        None
+      }
+      other => return Err(format!("unknown position {}; use top, bottom, auto", cap(other, 40))),
+    };
+    self.conn.execute("UPDATE cards SET manual_rank=?2 WHERE id=?1", params![id, wanted]).map_err(sql_err)?;
+    Ok((id, OUTCOME_UPDATED))
+  }
+
+  fn other_rank(&self, id: &str, agg: &str) -> Result<i64, String> {
+    self
+      .conn
+      .query_row(&format!("SELECT COALESCE({agg}(manual_rank), 0) FROM cards WHERE id<>?1 AND state IN ('open','deferred')"), [id], |r| r.get(0))
+      .map_err(sql_err)
   }
 
   pub fn close_session(&mut self, agent: &str, session: &str) -> Result<u64, String> {
@@ -4770,5 +4828,76 @@ mod tests {
     assert!(s.get(&live).unwrap().unwrap().push);
     assert!(!s.get(&dead).unwrap().unwrap().push);
     assert!(!s.get(&nopid).unwrap().unwrap().push);
+  }
+
+  fn ranks(s: &Store, ids: &[&String]) -> Vec<Option<i64>> {
+    ids.iter().map(|id| s.get(id).unwrap().unwrap().manual_rank).collect()
+  }
+
+  #[test]
+  fn move_card_ranks_top_and_bottom_past_every_other_card() {
+    let mut s = mem();
+    let (a, b, c) = (s.create_id(card("A")), s.create_id(card("B")), s.create_id(card("C")));
+    assert_eq!(ranks(&s, &[&a, &b, &c]), [None, None, None]);
+    assert_eq!(s.move_card(&a, "top").unwrap().1, OUTCOME_UPDATED);
+    assert_eq!(s.move_card(&b, "top").unwrap().1, OUTCOME_UPDATED);
+    assert_eq!(s.move_card(&c, "bottom").unwrap().1, OUTCOME_UPDATED);
+    assert_eq!(ranks(&s, &[&a, &b, &c]), [Some(-1), Some(-2), Some(1)]);
+    assert_eq!(s.move_card(&a, "bottom").unwrap().1, OUTCOME_UPDATED);
+    assert_eq!(ranks(&s, &[&a, &b, &c]), [Some(2), Some(-2), Some(1)]);
+  }
+
+  #[test]
+  fn move_card_is_idempotent_and_auto_clears_the_rank() {
+    let mut s = mem();
+    let (a, b) = (s.create_id(card("A")), s.create_id(card("B")));
+    assert_eq!(s.move_card(&a, "auto").unwrap().1, OUTCOME_SAME);
+    assert_eq!(s.move_card(&a, "top").unwrap().1, OUTCOME_UPDATED);
+    assert_eq!(s.move_card(&a, "top").unwrap().1, OUTCOME_SAME);
+    assert_eq!(s.move_card(&b, "top").unwrap().1, OUTCOME_UPDATED);
+    assert_eq!(s.move_card(&a, "top").unwrap().1, OUTCOME_UPDATED);
+    assert_eq!(ranks(&s, &[&a, &b]), [Some(-3), Some(-2)]);
+    assert_eq!(s.move_card(&a, "auto").unwrap().1, OUTCOME_UPDATED);
+    assert_eq!(ranks(&s, &[&a, &b]), [None, Some(-2)]);
+  }
+
+  #[test]
+  fn move_card_refuses_finished_unknown_cards_and_bad_positions() {
+    let mut s = mem();
+    let (a, b) = (s.create_id(card("A")), s.create_id(card("B")));
+    s.answer(&a, pick_a()).unwrap();
+    assert_eq!(s.move_card(&a, "top").unwrap_err(), "the card is already closed");
+    assert_eq!(s.move_card("c_00000000000000000000000000000000", "top").unwrap_err(), "unknown card");
+    assert!(s.move_card(&b, "middle").unwrap_err().starts_with("unknown position"));
+    assert_eq!(ranks(&s, &[&b]), [None]);
+  }
+
+  #[test]
+  fn a_finished_cards_rank_is_hidden_and_does_not_push_new_ranks() {
+    let mut s = mem();
+    let (a, b) = (s.create_id(card("A")), s.create_id(card("B")));
+    s.move_card(&a, "top").unwrap();
+    s.answer(&a, pick_a()).unwrap();
+    assert_eq!(ranks(&s, &[&a]), [None]);
+    s.move_card(&b, "top").unwrap();
+    assert_eq!(ranks(&s, &[&b]), [Some(-1)]);
+  }
+
+  #[test]
+  fn manual_rank_survives_a_reopen_and_a_database_without_the_column() {
+    let dir = tempfile::Builder::new().prefix("ds").tempdir_in("/tmp").unwrap();
+    let path = dir.path().join("decisions.db");
+    let id = {
+      let mut s = Store::open(&path).unwrap();
+      let id = s.create_id(card("A"));
+      s.move_card(&id, "bottom").unwrap();
+      id
+    };
+    assert_eq!(Store::open(&path).unwrap().get(&id).unwrap().unwrap().manual_rank, Some(1));
+    Connection::open(&path).unwrap().execute("ALTER TABLE cards DROP COLUMN manual_rank", []).unwrap();
+    let mut s = Store::open(&path).unwrap();
+    assert_eq!(s.get(&id).unwrap().unwrap().manual_rank, None);
+    s.move_card(&id, "top").unwrap();
+    assert_eq!(Store::open(&path).unwrap().get(&id).unwrap().unwrap().manual_rank, Some(-1));
   }
 }

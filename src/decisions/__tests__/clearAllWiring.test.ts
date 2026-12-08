@@ -54,3 +54,22 @@ describe('Answer guard', () => {
 		);
 	});
 });
+
+describe('Move to top or bottom', () => {
+	it('wires the row buttons and the shortcut to one backend command', () => {
+		expect(template('App.vue')).toContain('@move="moveCard"');
+		expect(template('QueueList.vue')).toMatch(
+			/data-move="top"[\s\S]*?\$emit\('move', card\.id, 'top'\)[\s\S]*?data-move="bottom"[\s\S]*?\$emit\('move', card\.id, 'bottom'\)/,
+		);
+		expect(read('App.vue')).toContain('decisionsMoveCard(id, position)');
+		expect(readFileSync(join(__dirname, '..', 'api.ts'), 'utf8')).toContain(
+			"invoke<void>('decisions_move_card', { id, position })",
+		);
+	});
+
+	it('offers the reset button only for a card with a manual position', () => {
+		expect(template('QueueList.vue')).toMatch(
+			/v-if="card\.manual_rank != null"[\s\S]*?data-move="auto"/,
+		);
+	});
+});

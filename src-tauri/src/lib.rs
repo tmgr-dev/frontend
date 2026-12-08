@@ -509,6 +509,8 @@ pub fn run() {
       #[cfg(unix)]
       decisions::decisions_dismiss_all,
       #[cfg(unix)]
+      decisions::decisions_move_card,
+      #[cfg(unix)]
       decisions::decisions_diff,
       #[cfg(unix)]
       decisions::decisions_open_link,

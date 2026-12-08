@@ -100,3 +100,33 @@ describe('isSubmitKey', () => {
 		).toBe(false);
 	});
 });
+
+describe('move keys', () => {
+	const move = ctx({ canMove: true });
+
+	it('Shift+ArrowUp sends the card to the top and Shift+ArrowDown to the bottom', () => {
+		expect(mapKey({ key: 'ArrowUp', shiftKey: true }, move)).toEqual({
+			type: 'moveTop',
+		});
+		expect(mapKey({ key: 'ArrowDown', shiftKey: true }, move)).toEqual({
+			type: 'moveBottom',
+		});
+	});
+
+	it('plain arrows still step, and Shift+arrows step when the card cannot move', () => {
+		expect(mapKey({ key: 'ArrowUp' }, move)).toEqual({ type: 'prev' });
+		expect(mapKey({ key: 'ArrowDown' }, move)).toEqual({ type: 'next' });
+		expect(mapKey({ key: 'ArrowDown', shiftKey: true }, ctx())).toEqual({
+			type: 'next',
+		});
+	});
+
+	it('is muted while typing', () => {
+		expect(
+			mapKey(
+				{ key: 'ArrowUp', shiftKey: true },
+				ctx({ typing: true, canMove: true }),
+			),
+		).toBeNull();
+	});
+});

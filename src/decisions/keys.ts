@@ -7,6 +7,8 @@ export type KeyAction =
 	| { type: 'dismiss' }
 	| { type: 'prev' }
 	| { type: 'next' }
+	| { type: 'moveTop' }
+	| { type: 'moveBottom' }
 	| { type: 'blur' };
 
 export interface KeyInput {
@@ -27,6 +29,7 @@ export interface KeyContext {
 	hasRecommended: boolean;
 	canAnswer: boolean;
 	canDismiss: boolean;
+	canMove?: boolean;
 }
 
 export const isSubmitKey = (event: KeyInput): boolean =>
@@ -62,6 +65,13 @@ export const mapKey = (
 		return context.canAnswer && number <= context.optionCount
 			? { type: 'pick', index: number - 1, withNote: shift }
 			: null;
+	}
+	if (
+		shift &&
+		context.canMove &&
+		(event.key === 'ArrowUp' || event.key === 'ArrowDown')
+	) {
+		return { type: event.key === 'ArrowUp' ? 'moveTop' : 'moveBottom' };
 	}
 	switch (event.key) {
 		case 'ArrowDown':

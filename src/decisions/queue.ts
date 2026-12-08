@@ -1,11 +1,32 @@
 import { isFinal } from './answer';
 import type { CardPriority, CardState, CardView } from './types';
 
+export type PinnedSection = 'top' | 'bottom';
+
 export interface QueueGroup {
 	key: string;
 	label: string;
 	agent: string;
 	cards: CardView[];
+	pinned?: PinnedSection;
+}
+
+export interface QueueFilter {
+	kinds: string[];
+	priorities: string[];
+	groups: string[];
+}
+
+export interface FilterOption {
+	value: string;
+	label: string;
+	count: number;
+}
+
+export interface FilterOptions {
+	kinds: FilterOption[];
+	priorities: FilterOption[];
+	groups: FilterOption[];
 }
 
 export interface QueueProgress {
@@ -116,7 +137,135 @@ export const filterCards = (cards: CardView[], query: string): CardView[] => {
 	return cards.filter((card) => searchText(card).includes(needle));
 };
 
+export const emptyFilter = (): QueueFilter => ({
+	kinds: [],
+	priorities: [],
+	groups: [],
+});
+
+export const filterActive = (filter: QueueFilter): boolean =>
+	filter.kinds.length + filter.priorities.length + filter.groups.length > 0;
+
+export const applyFilter = (
+	cards: CardView[],
+	filter: QueueFilter,
+): CardView[] =>
+	filterActive(filter)
+		? cards.filter(
+				(card) =>
+					(filter.kinds.length === 0 || filter.kinds.includes(card.kind)) &&
+					(filter.priorities.length === 0 ||
+						filter.priorities.includes(card.priority)) &&
+					(filter.groups.length === 0 ||
+						filter.groups.includes(groupKey(card))),
+			)
+		: cards;
+
+const KIND_ORDER: string[] = [
+	'decision',
+	'review',
+	'release',
+	'check',
+	'question',
+	'permission',
+	'stopped',
+];
+
+const PRIORITY_ORDER: string[] = ['urgent', 'high', 'medium', 'low'];
+
+const tally = (
+	cards: CardView[],
+	selected: string[],
+	valueOf: (card: CardView) => string,
+	labelOf: (card: CardView) => string,
+	labelFor: (value: string) => string,
+): FilterOption[] => {
+	const map = new Map<string, FilterOption>();
+	for (const card of cards.filter(isPending)) {
+		const value = valueOf(card);
+		const option = map.get(value);
+		if (option) option.count += 1;
+		else map.set(value, { value, label: labelOf(card), count: 1 });
+	}
+	for (const value of selected) {
+		if (!map.has(value))
+			map.set(value, { value, label: labelFor(value), count: 0 });
+	}
+	return [...map.values()];
+};
+
+const byOrder = (order: string[]) => (a: FilterOption, b: FilterOption) =>
+	(order.indexOf(a.value) + 1 || order.length + 1) -
+	(order.indexOf(b.value) + 1 || order.length + 1);
+
+export const filterOptions = (
+	cards: CardView[],
+	filter: QueueFilter,
+	labels: { kind: (kind: string) => string; priority: (p: string) => string },
+): FilterOptions => ({
+	kinds: tally(
+		cards,
+		filter.kinds,
+		(c) => c.kind,
+		(c) => labels.kind(c.kind),
+		labels.kind,
+	).sort(byOrder(KIND_ORDER)),
+	priorities: tally(
+		cards,
+		filter.priorities,
+		(c) => c.priority,
+		(c) => labels.priority(c.priority),
+		labels.priority,
+	).sort(byOrder(PRIORITY_ORDER)),
+	groups: tally(
+		cards,
+		filter.groups,
+		groupKey,
+		groupLabel,
+		(value) =>
+			value
+				.replace(/^[a-z]+:/, '')
+				.split(/[\\/]/)
+				.filter(Boolean)
+				.pop() ?? value,
+	).sort((a, b) => a.label.localeCompare(b.label)),
+});
+
 export const buildQueue = (cards: CardView[]): QueueGroup[] => {
+	const top: CardView[] = [];
+	const bottom: CardView[] = [];
+	const rest: CardView[] = [];
+	for (const card of cards) {
+		const rank = card.manual_rank;
+		if (rank == null || !isPending(card)) rest.push(card);
+		else (rank < 0 ? top : bottom).push(card);
+	}
+	const byRank = (a: CardView, b: CardView) =>
+		(a.manual_rank ?? 0) - (b.manual_rank ?? 0);
+	const pinned = (section: PinnedSection, list: CardView[]): QueueGroup[] =>
+		list.length
+			? [
+					{
+						key: `pin:${section}`,
+						label: '',
+						agent: '',
+						cards: list.sort(byRank),
+						pinned: section,
+					},
+				]
+			: [];
+	const groups = buildGroups(rest);
+	const firstDone = groups.findIndex((g) => !g.cards.some(isPending));
+	const split = firstDone < 0 ? groups.length : firstDone;
+	return [
+		...pinned('top', top),
+		...groups.slice(0, split),
+		...pinned('bottom', bottom),
+		...groups.slice(split),
+	];
+};
+
+const buildGroups = (cards: CardView[]): QueueGroup[] => {
 	const map = new Map<string, QueueGroup>();
 	for (const card of cards) {
 		const key = groupKey(card);
@@ -185,8 +334,9 @@ export const nextCardId = (
 export const selectionAfterFilter = (
 	order: CardView[],
 	query: string,
+	filtering = false,
 ): string | null =>
-	query.trim() ? (order[0]?.id ?? null) : initialCardId(order);
+	query.trim() || filtering ? (order[0]?.id ?? null) : initialCardId(order);
 
 export const initialCardId = (order: CardView[]): string | null =>
 	(order.find((card) => card.state === 'open') ?? order.find(isPending))?.id ??

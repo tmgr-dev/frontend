@@ -417,6 +417,14 @@ impl Hub {
     Ok((id, outcome))
   }
 
+  pub fn move_card(&self, id: &str, position: &str) -> Result<(String, &'static str), String> {
+    let (id, outcome) = self.lock().move_card(id, position)?;
+    if outcome == OUTCOME_UPDATED {
+      self.changed(Change::Updated);
+    }
+    Ok((id, outcome))
+  }
+
   pub fn answer(&self, id: &str, a: AnswerIn) -> Result<(Event, CardIn), String> {
     let r = self.lock().answer(id, a)?;
     self.changed(Change::Updated);
@@ -1021,5 +1029,16 @@ mod tests {
     assert_eq!(hub.set_priority(&id, "high", &["pid:1".to_owned()]).unwrap().1, "same");
     assert_eq!(updates.load(Ordering::SeqCst), 1);
     assert_eq!(hub.get(&id).unwrap().priority, "high");
+  }
+
+  #[test]
+  fn move_card_emits_one_update_only_when_it_changes() {
+    let (hub, updates, id) = rig();
+    updates.store(0, Ordering::SeqCst);
+    assert_eq!(hub.move_card(&id, "top").unwrap().1, "updated");
+    assert_eq!(updates.load(Ordering::SeqCst), 1);
+    assert_eq!(hub.move_card(&id, "top").unwrap().1, "same");
+    assert_eq!(updates.load(Ordering::SeqCst), 1);
+    assert_eq!(hub.get(&id).unwrap().manual_rank, Some(-1));
   }
 }

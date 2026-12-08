@@ -51,6 +51,31 @@
 			@input="onInput"
 			@keydown.esc="clearQuery"
 		/>
+		<div v-if="hasFilterOptions" class="filters" data-queue-filters>
+			<template v-for="dim in dimensions" :key="dim.key">
+				<button
+					v-for="option in dim.options"
+					:key="dim.key + ':' + option.value"
+					type="button"
+					class="fchip"
+					:class="{ on: filter[dim.key].includes(option.value) }"
+					:aria-pressed="filter[dim.key].includes(option.value)"
+					:data-filter-chip="dim.key + ':' + option.value"
+					@click="toggle(dim.key, option.value)"
+				>
+					{{ option.label }}<span>{{ option.count }}</span>
+				</button>
+			</template>
+			<button
+				v-if="filtering"
+				type="button"
+				class="fchip reset"
+				data-filter-reset
+				@click="$emit('update:filter', emptyFilter())"
+			>
+				{{ $t('decisions.queue.filterReset') }}
+			</button>
+		</div>
 		<div
 			v-if="progress.total > 0 && progress.pending === 0"
 			class="doom-complete"
@@ -60,16 +85,28 @@
 		</div>
 		<div v-if="groups.length === 0" class="empty-queue">
 			{{
-				query.trim() && progress.total > 0
+				(query.trim() || filtering) && progress.total > 0
 					? $t('decisions.queue.noMatches')
 					: $t('decisions.queue.empty')
 			}}
 		</div>
 		<template v-for="group in groups" :key="group.key">
-			<div class="group" :title="group.agent">
+			<div v-if="group.pinned" class="group pin" :data-pinned="group.pinned">
+				{{
+					group.pinned === 'top'
+						? $t('decisions.queue.pinnedTop')
+						: $t('decisions.queue.pinnedBottom')
+				}}
+			</div>
+			<div v-else class="group" :title="group.agent">
 				{{ group.label }} · {{ group.agent }}
 			</div>
-			<div v-for="card in group.cards" :key="card.id" class="itemw">
+			<div
+				v-for="card in group.cards"
+				:key="card.id"
+				class="itemw"
+				:data-card-id="card.id"
+			>
 				<button
 					type="button"
 					class="item"
@@ -86,6 +123,7 @@
 							:class="'p-' + card.priority"
 							>{{ priorityLabel(card) }}</span
 						>
+						<span v-if="group.pinned" class="k">{{ groupLabel(card) }}</span>
 						<span v-if="card.state === 'deferred'" class="k">{{
 							$t('decisions.queue.deferred')
 						}}</span>
@@ -103,6 +141,36 @@
 					</div>
 					<span class="t">{{ card.title }}</span>
 				</button>
+				<span v-if="!isDone(card)" class="move">
+					<button
+						type="button"
+						data-move="top"
+						:aria-label="$t('decisions.queue.moveTop')"
+						:title="$t('decisions.queue.moveTop')"
+						@click.stop="$emit('move', card.id, 'top')"
+					>
+						⇡
+					</button>
+					<button
+						type="button"
+						data-move="bottom"
+						:aria-label="$t('decisions.queue.moveBottom')"
+						:title="$t('decisions.queue.moveBottom')"
+						@click.stop="$emit('move', card.id, 'bottom')"
+					>
+						⇣
+					</button>
+					<button
+						v-if="card.manual_rank != null"
+						type="button"
+						data-move="auto"
+						:aria-label="$t('decisions.queue.moveReset')"
+						:title="$t('decisions.queue.moveReset')"
+						@click.stop="$emit('move', card.id, 'auto')"
+					>
+						↺
+					</button>
+				</span>
 				<button
 					v-if="!isDone(card)"
 					type="button"
@@ -148,7 +216,16 @@
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
 	import { kindLabel, priorityLabel } from '../format';
-	import { isPending, type QueueGroup, type QueueProgress } from '../queue';
+	import {
+		emptyFilter,
+		filterActive,
+		groupLabel,
+		isPending,
+		type FilterOptions,
+		type QueueFilter,
+		type QueueGroup,
+		type QueueProgress,
+	} from '../queue';
 	import type { CardView } from '../types';
 
 	export default defineComponent({
@@ -160,14 +237,48 @@
 			query: { type: String, default: '' },
 			clearIds: { type: Array as PropType<string[]>, default: () => [] },
 			withdrawn: { type: Array as PropType<CardView[]>, default: () => [] },
+			filter: {
+				type: Object as PropType<QueueFilter>,
+				default: () => emptyFilter(),
+			},
+			filterOptions: {
+				type: Object as PropType<FilterOptions | null>,
+				default: null,
+			},
 		},
-		emits: ['select', 'dismiss', 'update:query', 'clear-all', 'confirming'],
+		emits: [
+			'select',
+			'dismiss',
+			'move',
+			'update:query',
+			'update:filter',
+			'clear-all',
+			'confirming',
+		],
 		data() {
 			return {
 				confirmingClear: false,
 				pendingClear: [] as string[],
 				withdrawnOpen: true,
 			};
+		},
+		computed: {
+			filtering(): boolean {
+				return filterActive(this.filter);
+			},
+			dimensions() {
+				const options = this.filterOptions;
+				return options
+					? ([
+							{ key: 'kinds', options: options.kinds },
+							{ key: 'priorities', options: options.priorities },
+							{ key: 'groups', options: options.groups },
+						] as const)
+					: [];
+			},
+			hasFilterOptions(): boolean {
+				return this.dimensions.some((dim) => dim.options.length > 0);
+			},
 		},
 		watch: {
 			clearIds(ids: string[]) {
@@ -201,6 +312,17 @@
 			},
 			kindLabel,
 			priorityLabel,
+			groupLabel,
+			emptyFilter,
+			toggle(dim: keyof QueueFilter, value: string) {
+				const current = this.filter[dim];
+				this.$emit('update:filter', {
+					...this.filter,
+					[dim]: current.includes(value)
+						? current.filter((v) => v !== value)
+						: [...current, value],
+				});
+			},
 			onInput(event: Event) {
 				this.$emit('update:query', (event.target as HTMLInputElement).value);
 			},

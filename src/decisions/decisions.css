@@ -255,6 +255,66 @@ kbd {
 .itemw .close:hover {
 	color: var(--fg);
 }
+.itemw .move {
+	position: absolute;
+	top: 5px;
+	right: 28px;
+	display: none;
+	gap: 2px;
+}
+.itemw:hover .move,
+.itemw:focus-within .move {
+	display: flex;
+}
+.itemw .move button {
+	width: 20px;
+	height: 20px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border: 0;
+	border-radius: 6px;
+	background: var(--bg-active);
+	color: var(--fg-muted);
+	font-size: 13px;
+	line-height: 1;
+	cursor: pointer;
+}
+.itemw .move button:hover {
+	color: var(--fg);
+}
+.filters {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	margin: 6px 0 4px;
+}
+.fchip {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 2px 7px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: none;
+	color: var(--fg-muted);
+	font-size: 11px;
+	cursor: pointer;
+}
+.fchip span {
+	color: var(--fg-faint);
+}
+.fchip:hover {
+	background: var(--bg-hover);
+}
+.fchip.on {
+	background: var(--bg-active);
+	color: var(--fg);
+	border-color: var(--fg-faint);
+}
+.fchip.reset {
+	border-style: dashed;
+}
 .itemw:hover .block,
 .itemw:focus-within .block {
 	visibility: hidden;

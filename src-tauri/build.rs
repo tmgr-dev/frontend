@@ -222,6 +222,7 @@ const APP_COMMANDS: &[&str] = &[
   "decisions_answer",
   "decisions_message",
   "decisions_dismiss_all",
+  "decisions_move_card",
   "decisions_diff",
   "decisions_open_link",
   "decisions_pending_task_comments",
