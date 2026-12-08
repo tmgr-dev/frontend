@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.301 — 2026-12-08
+
+- Manager chat: when an agent in a session waits on a choice (a Claude permission prompt or question, a Codex approval or menu, and the agy and OpenCode equivalents), the Manager room shows a card with the options; answer it there or open the session. This also works for sessions where you started the agent yourself from a shell. An answer goes only to the prompt that is on screen now; a tap on a card whose prompt was already answered or has changed is refused and nothing is typed. Behaviour change: a prompt marked dangerous (for example a command that deletes files) can no longer be answered from the desktop unless `desktop_may_answer = "all"` is set in the runner's `permit.toml`; answer it on the phone (it asks once more) or in the terminal. Cancelling a prompt is always allowed. Known issue: `desktop_may_answer = "none"` does not block safe prompts yet. Needs CLI 1.0.245.
+
 ## 0.9.300 — 2026-12-07
 
 - Manager chat: New session on another computer now checks pairing before Start. When this computer is not paired with the chosen one, the dialog shows the exact command to run there, a field to paste that computer's pairing line with a Pair button, and the `manager-remote.toml` lines that allow remote sessions; Start stays off until pairing is done. If the other computer refuses because spawning is not allowed, the error shows the same lines. Errors no longer start with "busy:". Needs CLI 1.0.241.
