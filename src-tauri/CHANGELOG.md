@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.302 — 2026-12-08
+
+- Decisions: move a card to the top or bottom of the queue with the arrow buttons on its row, or with Alt+Up and Alt+Down; the order is kept after a restart. Moved cards sit in "Moved to top" and "Moved to bottom" sections, and a reset button returns a card to its normal place. New cards still arrive by priority. The queue can now be filtered by kind, priority and project with chips under the search box; they combine with the search. Cards have no free-form labels, so these are the filters.
+
 ## 0.9.301 — 2026-12-08
 
 - Manager chat: when an agent in a session waits on a choice (a Claude permission prompt or question, a Codex approval or menu, and the agy and OpenCode equivalents), the Manager room shows a card with the options; answer it there or open the session. This also works for sessions where you started the agent yourself from a shell. An answer goes only to the prompt that is on screen now; a tap on a card whose prompt was already answered or has changed is refused and nothing is typed. Behaviour change: a prompt marked dangerous (for example a command that deletes files) can no longer be answered from the desktop unless `desktop_may_answer = "all"` is set in the runner's `permit.toml`; answer it on the phone (it asks once more) or in the terminal. Cancelling a prompt is always allowed. Known issue: `desktop_may_answer = "none"` does not block safe prompts yet. Needs CLI 1.0.245.
