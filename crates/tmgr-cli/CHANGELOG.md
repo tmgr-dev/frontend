@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.245
 
 - Runner (`TM-1264`): behaviour change. An interactive prompt that the runner marks as dangerous (for example a Claude or Codex permission screen with a warning) can no longer be answered with one tap from the desktop Manager window or a paired desktop. It needs `desktop_may_answer = "all"` in `permit.toml`, or the terminal (`tmgr attach`), or a second confirmation on the phone. Prompts that are not marked dangerous work as before. Restart the runner to apply.
 
