@@ -15,6 +15,8 @@ use tmgr_ipc::folders::{
 };
 use toml_edit::{Array, DocumentMut};
 
+use crate::worktree::GitEnv;
+
 const PINS_FILE: &str = "folder-pins.toml";
 const PINS_LOCK_FILE: &str = "folder-pins.toml.lock";
 const MAX_SCAN_ENTRIES: usize = 3000;
@@ -362,11 +364,9 @@ fn is_git_dirty(dir: &Path) -> bool {
     if resolve_git_dir(dir).is_none() {
         return false;
     }
-    git_cmd(dir)
-        .args(["status", "--porcelain", "--untracked-files=no"])
-        .output()
-        .ok()
-        .is_some_and(|o| o.status.success() && !o.stdout.is_empty())
+    GitEnv::open_facts(dir)
+        .and_then(|g| g.run(&["status", "--porcelain", "--untracked-files=no"]))
+        .is_ok_and(|out| !out.is_empty())
 }
 
 #[derive(Debug, Clone)]
@@ -605,14 +605,9 @@ pub fn browse_folder(
 }
 
 fn git_toplevel(repo: &Path) -> Result<PathBuf, FolderError> {
-    let out = git_cmd(repo)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .map_err(|e| FolderError::internal(format!("git rev-parse failed: {e}")))?;
-    if !out.status.success() {
-        return Err(FolderError::invalid("not a git repository"));
-    }
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let s = GitEnv::open_facts(repo)
+        .and_then(|g| g.run(&["rev-parse", "--show-toplevel"]))
+        .map_err(|_| FolderError::invalid("not a git repository"))?;
     if s.is_empty() {
         return Err(FolderError::invalid("not a git repository"));
     }
@@ -626,16 +621,11 @@ fn parse_worktrees_for_repo(
     pin_set: &HashSet<&str>,
     scopes: &Option<Vec<PathBuf>>,
 ) -> Vec<FolderWorktree> {
-    let Ok(out) = git_cmd(toplevel)
-        .args(["worktree", "list", "--porcelain"])
-        .output()
+    let Ok(text) =
+        GitEnv::open_facts(toplevel).and_then(|g| g.run(&["worktree", "list", "--porcelain"]))
     else {
         return Vec::new();
     };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
     let mut main_wt_str: Option<String> = None;
 
     let mut result = Vec::new();
@@ -1011,6 +1001,31 @@ mod tests {
             .status()
             .unwrap();
         assert!(commit.success());
+    }
+
+    #[test]
+    fn dirty_check_never_runs_programs_from_the_repo_config() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = fs::canonicalize(tmp.path()).unwrap().join("repo");
+        fs::create_dir(&repo).unwrap();
+        init_git_repo(&repo);
+        let marker = tmp.path().join("ran");
+        let hook = tmp.path().join("hook.sh");
+        fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(repo.join("README.md"), "changed\n").unwrap();
+        assert!(is_git_dirty(&repo));
+        Command::new("git")
+            .args(["config", "core.fsmonitor"])
+            .arg(&hook)
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        let _ = is_git_dirty(&repo);
+        let _ = git_toplevel(&repo);
+        let _ = parse_worktrees_for_repo(&repo, &HashMap::new(), &HashSet::new(), &None);
+        assert!(!marker.exists());
     }
 
     #[test]

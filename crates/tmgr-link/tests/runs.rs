@@ -4427,6 +4427,32 @@ fn folders_are_refused_outside_the_scope_and_when_it_has_no_repos() {
 }
 
 #[test]
+fn folders_do_not_reach_the_worktrees_sibling_or_escape_with_dot_dot() {
+    let w = world();
+    let sibling = format!("{}-worktrees", w.repo);
+    std::fs::create_dir_all(format!("{sibling}/feature")).unwrap();
+    let fake = Fake::default();
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[
+            call("folders.browse", json!({"dir": sibling})),
+            call("folders.pin", json!({"path": format!("{sibling}/feature")})),
+            call(
+                "folders.pin",
+                json!({"path": format!("{}/../../nowhere", w.repo)}),
+            ),
+            call("folders.worktrees", json!({"repo": sibling})),
+        ],
+    );
+    for rep in &r {
+        assert_eq!(rep["error"], "forbidden", "{rep}");
+    }
+}
+
+#[test]
 fn projects_list_only_scope_repos_and_the_runs_this_link_may_see() {
     let w = world();
     let mine = format!("{}/mine", w.repo);

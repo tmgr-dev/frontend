@@ -5,13 +5,13 @@ use crate::scope::{self, is_bypass_session, Scope};
 use crate::worker::{Conn, State, Step};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tmgr_core::config::ensure_private_dir;
 use tmgr_ipc::api::StateKind;
 use tmgr_ipc::folders::FolderRpcErrorCode;
 use tmgr_runner::folder_ops::{
-    browse_folder, fit_browse_budget, fit_projects_budget, fit_worktrees_budget, list_projects,
-    list_worktrees, load_pins, pin_folder, unpin_folder, FolderError, RecentInput,
+    browse_folder, expand_home, fit_browse_budget, fit_projects_budget, fit_worktrees_budget,
+    list_projects, list_worktrees, load_pins, pin_folder, unpin_folder, FolderError, RecentInput,
 };
 
 fn code_of(e: &FolderError) -> &'static str {
@@ -74,6 +74,24 @@ fn visible(conn: &Conn, st: &mut State, scope: &Scope) -> (Vec<RecentInput>, Has
     (recents, live_counts)
 }
 
+fn roots(scope: &Scope) -> Vec<PathBuf> {
+    scope
+        .repos
+        .iter()
+        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .collect()
+}
+
+fn inside(roots: &[PathBuf], raw: &str, home: &Path) -> bool {
+    expand_home(raw, home)
+        .and_then(|p| std::fs::canonicalize(p).map_err(|_| FolderError::invalid("")))
+        .is_ok_and(|c| roots.iter().any(|r| c.starts_with(r)))
+}
+
+fn outside() -> FolderError {
+    FolderError::forbidden("path is outside link scope")
+}
+
 fn val<T: serde::Serialize>(v: &T) -> Result<Value, FolderError> {
     serde_json::to_value(v).map_err(|e| FolderError::internal(e.to_string()))
 }
@@ -87,6 +105,8 @@ fn run(
 ) -> Result<Value, FolderError> {
     let home = conn.paths.home.clone();
     let repos = Some(scope.repos.as_slice());
+    let roots = roots(scope);
+    let within = |raw: &str| inside(&roots, raw, &home);
     let text = |key: &str| {
         params
             .get(key)
@@ -95,39 +115,53 @@ fn run(
     };
     match method {
         "folders.projects" => {
-            let (recents, _) = visible(conn, st, scope);
-            let res = list_projects(&pins_path(conn, false)?, &recents, &home, repos);
+            let (mut recents, _) = visible(conn, st, scope);
+            recents.retain(|r| within(&r.path));
+            let mut res = list_projects(&pins_path(conn, false)?, &recents, &home, repos);
+            res.projects.retain(|p| within(&p.path));
+            res.pins.retain(|p| within(p));
             val(&fit_projects_budget(res))
         }
         "folders.browse" => {
+            let dir = text("dir").unwrap_or("~");
+            let exists = expand_home(dir, &home)?.exists();
+            if exists && !within(dir) {
+                return Err(outside());
+            }
             let (_, live) = visible(conn, st, scope);
             let pins = load_pins(&pins_path(conn, false)?);
-            let res = browse_folder(text("dir").unwrap_or("~"), &live, &pins, &home, repos)?;
+            let mut res = browse_folder(dir, &live, &pins, &home, repos)?;
+            res.entries.retain(|e| within(&e.path));
             val(&fit_browse_budget(res))
         }
         "folders.worktrees" => {
+            if text("repo").is_some_and(|r| !within(r)) {
+                return Err(outside());
+            }
             let (recents, live) = visible(conn, st, scope);
             let pins = load_pins(&pins_path(conn, false)?);
-            let mut known = pins.clone();
+            let mut known: Vec<String> = pins.iter().filter(|p| within(p)).cloned().collect();
             for r in &recents {
-                if !known.contains(&r.path) {
+                if !known.contains(&r.path) && within(&r.path) {
                     known.push(r.path.clone());
                 }
             }
-            if let Some(repo) = text("repo") {
-                browse_folder(repo, &HashMap::new(), &[], &home, repos)?;
-            }
-            let res = list_worktrees(text("repo"), &known, &live, &pins, &home, repos)?;
+            let mut res = list_worktrees(text("repo"), &known, &live, &pins, &home, repos)?;
+            res.worktrees.retain(|w| within(&w.path));
             val(&fit_worktrees_budget(res))
         }
         "folders.pin" | "folders.unpin" => {
             let path = text("path").ok_or_else(|| FolderError::invalid("missing path"))?;
+            if method == "folders.pin" && !within(path) {
+                return Err(outside());
+            }
             let file = pins_path(conn, true)?;
-            let res = if method == "folders.pin" {
+            let mut res = if method == "folders.pin" {
                 pin_folder(&file, path, &home, repos)?
             } else {
                 unpin_folder(&file, path, &home, repos)?
             };
+            res.pins.retain(|p| within(p));
             val(&res)
         }
         _ => Err(FolderError::invalid("not a folder method")),

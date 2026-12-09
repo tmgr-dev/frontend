@@ -629,9 +629,18 @@ impl NewSession {
             RemoteFolderReply::Browse { dir, entries } => {
                 let dir = folder_pick::norm(&dir);
                 let entries = folder_pick::clean_entries(entries);
+                let asked = match req {
+                    RemoteFolderReq::Browse(a) if *a != dir => Some(a.clone()),
+                    _ => None,
+                };
+                if let Some(a) = &asked {
+                    self.cache_dir(a.clone(), entries.clone());
+                }
                 self.cache_dir(dir.clone(), entries.clone());
                 if let (Some(p), Some(d)) = (self.picker.as_mut(), self.folders.as_ref()) {
-                    if p.mode == folder_pick::Mode::Browse && p.dir == dir {
+                    if p.mode == folder_pick::Mode::Browse
+                        && (p.dir == dir || asked.as_ref() == Some(&p.dir))
+                    {
                         p.entries = entries;
                         let n = p.rows(d, now_ms()).len();
                         p.sel = p.sel.min(n.saturating_sub(1));

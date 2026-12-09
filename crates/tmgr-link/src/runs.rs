@@ -579,7 +579,7 @@ fn revive(
         scope::size_param(params, "rows", DEFAULT_SIZE.1),
     );
     let name = string_param(params, "name").map(|n| n.trim().to_string());
-    let deadline = Instant::now() + BUSY_BUDGET - BUSY_MARGIN;
+    let mut deadline = Instant::now() + BUSY_BUDGET - BUSY_MARGIN;
     if conn.record(method, args.clone(), "accepted", "").is_err() {
         return audit_down();
     }
@@ -603,9 +603,18 @@ fn revive(
         {
             return deny(conn, method, args, id, r.code, &r.reason);
         }
+        if !matches!(conn.current_gen(), Ok(Ok((fresh, _))) if fresh == *scope) {
+            let _ = conn.record(method, args.clone(), "rejected", "scope changed meanwhile");
+            return Step::Reply(proto::error(
+                id,
+                "forbidden",
+                "the scope changed, try again",
+            ));
+        }
         if let Err(e) = with_backend(conn, st, false, None, |b| stop_run(b, &run)) {
             return failed(conn, method, args, id, &e);
         }
+        deadline = Instant::now() + BUSY_BUDGET - BUSY_MARGIN;
     }
     let Ok(mut runs) = Runs::lock(conn.paths) else {
         return Step::Close(proto::error(id, "unavailable", "request refused"));

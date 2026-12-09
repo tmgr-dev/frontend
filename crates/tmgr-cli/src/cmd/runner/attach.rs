@@ -2964,6 +2964,7 @@ impl App {
             .find(|p| p.session == id)
             .map(|p| (p.inner.width, p.inner.height))
             .or_else(|| self.sent_sizes.get(id).copied())
+            .map(|(w, h)| (w.max(1), h.max(1)))
             .unwrap_or((80, 24))
     }
 
