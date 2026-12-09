@@ -91,7 +91,7 @@ Press **New session**. The dialog has these fields:
 
 Press **Start session**. The session opens in the chat.
 
-If **Machine** lists a computer that is not paired with this one yet, the dialog shows a pairing panel. On that computer, run `tmgr runner manager machine show`, paste its line into the panel and press **Pair**.
+If **Machine** lists a computer that is not paired with this one yet, the dialog shows a pairing panel. On that computer, run `tmgr manager machine show`, paste its line into the panel and press **Pair**.
 
 On this computer, to start a session without the sandbox or in bypass mode, use the terminal. The session appears in Manager Chat like any other:
 
