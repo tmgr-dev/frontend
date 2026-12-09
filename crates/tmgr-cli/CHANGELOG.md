@@ -5,6 +5,7 @@
 - `tmgr attach` (`TM-1272`): a session on a linked machine now has the same actions as a local one. Close, Resume, Restart and Fork run on that machine, and the new session shows up in the list right away. Only sessions this link started can be resumed, restarted or forked over the link; bypass and `--no-sandbox` sessions started over a link resume only on their own machine. Templates, Chat and Permissions also work on linked sessions. Still local only, with a reason shown: splits (use `tmgr shell --on <link>`), Resume past, Questions, Subagents, Summary, Export, Git, Checkpoints, Open task, Notes and Watch.
 - `tmgr attach` (`TM-1272`): New session on a linked machine has the full folder picker (Projects, Browse with Tab completion, Worktrees, pins), read from that machine and limited to the folders its link shares. Pins are kept on that machine per link.
 - Link (`TM-1272`): new link methods `runs.remove`, `runs.resume`, `runs.restart`, `runs.fork` and `folders.*`. A machine running an older tmgr answers with "update tmgr on <link> to 1.0.246 to use this". Update tmgr on both machines and restart the runner on the linked machine to apply.
+- Runner (`TM-1272`): behaviour change. Folder lists served to another machine (over a link or to a paired desktop) read git with the same hardened settings as worktree creation, so a repository whose own config could run programs (for example `core.fsmonitor`, `include.*`, `extensions.worktreeConfig`) shows no dirty mark or worktrees there. Folder lists on this machine are unchanged.
 
 ## 1.0.245
 
