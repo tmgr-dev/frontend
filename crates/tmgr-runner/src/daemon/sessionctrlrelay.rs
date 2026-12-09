@@ -1028,6 +1028,11 @@ mod tests {
                 "desktop_may_answer = \"presence\"\n",
             )
             .unwrap();
+            std::fs::set_permissions(
+                rt.cfg.dir.join("permit.toml"),
+                std::os::unix::fs::PermissionsExt::from_mode(0o600),
+            )
+            .unwrap();
             let identity =
                 crate::spawnauth::Identity::new(USER, rt.chat.machine(), &"b".repeat(64)).unwrap();
             let gate = Arc::new(Gate(
