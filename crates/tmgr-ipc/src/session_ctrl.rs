@@ -36,6 +36,7 @@ pub enum SessionCtrlOp {
     DismissAllQuestions,
     ResolveDialog,
     Rename,
+    Interrupt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +80,13 @@ pub struct SessionCtrlReq {
 
 pub const MAX_SESSION_NAME_CHARS: usize = 64;
 
+pub fn interrupt_agent(profile: &str) -> bool {
+    matches!(
+        profile,
+        "claude-code" | "codex" | "opencode" | "agy" | "aider"
+    )
+}
+
 impl SessionCtrlReq {
     pub fn validate(&self) -> Result<(), String> {
         if self.v != SESSION_CTRL_V {
@@ -121,6 +129,14 @@ impl SessionCtrlReq {
                 }
                 if self.question_id.is_some() || has_dialog_fields {
                     return Err("unexpected extra fields for stop".into());
+                }
+            }
+            SessionCtrlOp::Interrupt => {
+                if self.room.kind != RoomKind::Session {
+                    return Err("interrupt requires a session room".into());
+                }
+                if self.question_id.is_some() || has_dialog_fields {
+                    return Err("unexpected extra fields for interrupt".into());
                 }
             }
             SessionCtrlOp::DismissQuestion => {
@@ -215,6 +231,10 @@ impl SessionCtrlRes {
     }
 
     pub fn ok_rename(req_id: impl Into<String>) -> Self {
+        Self::ok_dismiss_question(req_id)
+    }
+
+    pub fn ok_interrupt(req_id: impl Into<String>) -> Self {
         Self::ok_dismiss_question(req_id)
     }
 
@@ -398,6 +418,40 @@ mod tests {
         rename.validate().unwrap();
         assert_eq!(serde_json::to_value(&rename).unwrap()["op"], "rename");
         assert_eq!(serde_json::to_value(&rename).unwrap()["name"], "Build box");
+
+        let interrupt = SessionCtrlReq {
+            op: SessionCtrlOp::Interrupt,
+            ..stop.clone()
+        };
+        interrupt.validate().unwrap();
+        assert_eq!(serde_json::to_value(&interrupt).unwrap()["op"], "interrupt");
+        assert!(SessionCtrlReq {
+            room: manager_room.clone(),
+            ..interrupt.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(SessionCtrlReq {
+            name: Some("x".into()),
+            ..interrupt.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(SessionCtrlReq {
+            dangerous_ack: Some(true),
+            ..interrupt.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(SessionCtrlReq {
+            cancel: Some(true),
+            ..interrupt.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(serde_json::from_value::<SessionCtrlOp>(serde_json::json!("future_op")).is_err());
+        assert!(interrupt_agent("claude-code"));
+        assert!(!interrupt_agent("cursor-agent"));
         let rename_with = |f: &dyn Fn(&mut SessionCtrlReq)| {
             let mut r = rename.clone();
             f(&mut r);

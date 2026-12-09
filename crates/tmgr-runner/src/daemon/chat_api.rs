@@ -226,6 +226,40 @@ impl Runner {
         }
     }
 
+    fn handle_interrupt(
+        &self,
+        conn: &Arc<Conn>,
+        q: tmgr_ipc::chat::InterruptParams,
+    ) -> Result<Value, ApiErr> {
+        if conn.client != CLIENT_CLI && conn.client != CLIENT_DESKTOP {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "interrupt requires the local CLI or desktop app",
+            ));
+        }
+        q.validate().map_err(bad)?;
+        if q.room.machine != self.chat.machine() {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "interrupt is available for local sessions only",
+            ));
+        }
+        let Some(session_id) = q.room.session.as_deref() else {
+            return Err(bad("missing session id".into()));
+        };
+        let Some(session) = self.session(session_id) else {
+            return Err(api(ErrorCode::NotFound, "session not found"));
+        };
+        if session.info().manager {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "manager session cannot be interrupted",
+            ));
+        }
+        session.interrupt_turn(&conn.client)?;
+        Ok(serde_json::json!({ "ok": true }))
+    }
+
     fn decorate_artifacts(&self, rooms: &mut [tmgr_ipc::chat::RoomInfo]) {
         for room in rooms {
             if room.room.machine != self.chat.machine() {
@@ -1338,6 +1372,7 @@ impl Runner {
             chat_method::CLEAR_DRAFT => self.handle_draft_action(conn, params(p)?, true),
             chat_method::DISMISS_QUESTION => self.handle_dismiss_question(conn, params(p)?),
             chat_method::RESOLVE_DIALOG => self.handle_resolve_dialog(conn, params(p)?),
+            chat_method::INTERRUPT => self.handle_interrupt(conn, params(p)?),
             chat_method::DISMISS_ALL_QUESTIONS => {
                 self.handle_dismiss_all_questions(conn, params(p)?)
             }
@@ -4083,6 +4118,66 @@ mod tests {
         assert_eq!(sub.unwrap_err().code, ErrorCode::Forbidden);
         let clr = rt.handle_draft_action(&worker, params, true);
         assert_eq!(clr.unwrap_err().code, ErrorCode::Forbidden);
+    }
+
+    #[test]
+    fn interrupt_is_owner_only_session_only_and_writes_the_key_locally_and_over_the_relay() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = runner(t.path());
+        let (_d, s, rx) = crate::daemon::tests::lone_session_for("claude-code", 120, 40);
+        s.feed(
+            b"\xe2\x9c\xb6 Thinking\xe2\x80\xa6 (12s \xc2\xb7 esc to interrupt)\r\n\r\n\xe2\x9d\xaf\r\n",
+            true,
+        );
+        let id = "s_aaaaaaaaaa".to_string();
+        lock(&s.inner).meta.id = id.clone();
+        lock(&rt.sessions).insert(id.clone(), s);
+        let room = rt.chat.session_room(&id);
+
+        let (worker, _p1) = conn(CLIENT_WORKER);
+        let err = rt
+            .handle_interrupt(
+                &worker,
+                tmgr_ipc::chat::InterruptParams { room: room.clone() },
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Forbidden);
+        assert!(crate::daemon::tests::queued(&rx).is_empty());
+
+        let (desktop, _p2) = conn(CLIENT_DESKTOP);
+        assert!(rt
+            .handle_interrupt(
+                &desktop,
+                tmgr_ipc::chat::InterruptParams {
+                    room: rt.chat.manager_room()
+                },
+            )
+            .is_err());
+
+        rt.handle_interrupt(&desktop, tmgr_ipc::chat::InterruptParams { room })
+            .unwrap();
+        assert_eq!(crate::daemon::tests::queued(&rx), vec![b"\x1b".to_vec()]);
+
+        let req = tmgr_ipc::session_ctrl::SessionCtrlReq {
+            v: 1,
+            req_id: tmgr_ipc::session_ctrl::new_session_ctrl_req_id(),
+            room: rt.chat.session_room(&id),
+            op: tmgr_ipc::session_ctrl::SessionCtrlOp::Interrupt,
+            question_id: None,
+            dialog_id: None,
+            option_index: None,
+            cancel: None,
+            dangerous_ack: None,
+            name: None,
+            exp_ms: now_ms() + 10_000,
+        };
+        let res = rt.execute_session_ctrl_rpc(
+            &req,
+            now_ms(),
+            Some(tmgr_spawn_auth::PermitSenderKind::Mobile),
+        );
+        assert!(res.ok, "{res:?}");
+        assert_eq!(crate::daemon::tests::queued(&rx), vec![b"\x1b".to_vec()]);
     }
 
     #[test]

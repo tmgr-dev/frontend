@@ -40,6 +40,7 @@ draft = ['^\s*❯\s+\S']
 mode = "arg"
 mid_turn_submit = "enter"
 clear_draft = ["ctrl-e", "ctrl-u"]
+interrupt = "esc"
 args = ["{prompt}"]
 
 [resume]

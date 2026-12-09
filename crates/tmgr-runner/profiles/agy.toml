@@ -16,6 +16,7 @@ tier = "t2"
 mode = "arg"
 mid_turn_submit = "alt-m"
 clear_draft = ["ctrl-e", "ctrl-u"]
+interrupt = "esc"
 args = ["--prompt-interactive", "{prompt}"]
 
 [resume]

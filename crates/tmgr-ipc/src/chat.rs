@@ -30,6 +30,7 @@ pub mod method {
     pub const DISMISS_QUESTION: &str = "chat.dismiss_question";
     pub const DISMISS_ALL_QUESTIONS: &str = "chat.dismiss_all_questions";
     pub const RESOLVE_DIALOG: &str = "chat.resolve_dialog";
+    pub const INTERRUPT: &str = "chat.interrupt";
     pub const PROPOSE_REMOTE_SPAWN: &str = "chat.propose_remote_spawn";
     pub const SPAWN_TARGETS: &str = "chat.spawn_targets";
     pub const ARTIFACT_LIST: &str = "chat.artifact.list";
@@ -879,6 +880,21 @@ impl ResolveDialogParams {
             return Err("resolve_dialog requires a session room".into());
         }
         validate_resolve_dialog(&self.dialog_id, self.option_index, self.cancel)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterruptParams {
+    pub room: RoomRef,
+}
+
+impl InterruptParams {
+    pub fn validate(&self) -> Result<(), String> {
+        self.room.validate()?;
+        if self.room.kind != RoomKind::Session {
+            return Err("interrupt requires a session room".into());
+        }
+        Ok(())
     }
 }
 

@@ -159,6 +159,22 @@ impl ClearKey {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum InterruptKey {
+    Esc,
+    CtrlC,
+}
+
+impl InterruptKey {
+    pub fn bytes(self) -> &'static [u8] {
+        match self {
+            InterruptKey::Esc => b"\x1b",
+            InterruptKey::CtrlC => b"\x03",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct PromptDecl {
     #[serde(default)]
@@ -169,6 +185,8 @@ pub struct PromptDecl {
     pub mid_turn: bool,
     #[serde(default)]
     pub clear_draft: Vec<ClearKey>,
+    #[serde(default)]
+    pub interrupt: Option<InterruptKey>,
     #[serde(default)]
     pub args: Vec<String>,
 }
@@ -184,6 +202,7 @@ impl Default for PromptDecl {
             mid_turn_submit: MidTurnSubmit::default(),
             mid_turn: true,
             clear_draft: Vec::new(),
+            interrupt: None,
             args: Vec::new(),
         }
     }
@@ -779,6 +798,7 @@ pub struct Matcher {
     mid_turn_submit: MidTurnSubmit,
     mid_turn: bool,
     clear_draft: Vec<ClearKey>,
+    interrupt: Option<InterruptKey>,
 }
 
 impl Matcher {
@@ -811,6 +831,7 @@ impl Matcher {
             mid_turn_submit: profile.prompt.mid_turn_submit,
             mid_turn: profile.prompt.mid_turn,
             clear_draft: profile.prompt.clear_draft.clone(),
+            interrupt: profile.prompt.interrupt,
         })
     }
 
@@ -828,6 +849,10 @@ impl Matcher {
             out.extend_from_slice(key.bytes());
         }
         out
+    }
+
+    pub fn interrupt_bytes(&self) -> Option<&'static [u8]> {
+        self.interrupt.map(InterruptKey::bytes)
     }
 
     pub fn has_draft(&self) -> bool {
@@ -1818,6 +1843,28 @@ idle = ['^> $']
         assert!(err.starts_with("blocked[1]:"), "{err}");
         p.status.blocked = vec![r"(\w{100}){100}".into()];
         assert!(Matcher::new(&p).is_err());
+    }
+
+    #[test]
+    fn interrupt_keys_match_the_agents_and_the_ipc_agent_list() {
+        let (set, _) = ProfileSet::load(None);
+        let expect: [(&str, Option<&[u8]>); 6] = [
+            ("claude-code", Some(b"\x1b")),
+            ("codex", Some(b"\x1b")),
+            ("opencode", Some(b"\x1b")),
+            ("agy", Some(b"\x1b")),
+            ("aider", Some(b"\x03")),
+            ("cursor-agent", None),
+        ];
+        for (id, bytes) in expect {
+            let m = Matcher::new(set.get(id).unwrap()).unwrap();
+            assert_eq!(m.interrupt_bytes(), bytes, "profile {id}");
+            assert_eq!(
+                tmgr_ipc::session_ctrl::interrupt_agent(id),
+                bytes.is_some(),
+                "profile {id}"
+            );
+        }
     }
 
     #[test]

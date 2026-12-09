@@ -1753,6 +1753,41 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn interrupt_turn(&self, client: &str) -> Result<(), ApiErr> {
+        let keys = {
+            let i = lock(&self.inner);
+            if self.effective(&i).kind == StateKind::Exited || !self.has_shim() {
+                return Err(api(
+                    ErrorCode::Other("conflict".into()),
+                    "session is no longer running",
+                ));
+            }
+            if self.effective(&i).kind != StateKind::Working {
+                return Err(api(
+                    ErrorCode::Other("conflict".into()),
+                    "the agent is not working",
+                ));
+            }
+            i.matcher
+                .as_ref()
+                .and_then(|m| m.interrupt_bytes())
+                .ok_or_else(|| {
+                    api(
+                        ErrorCode::InvalidParams,
+                        "this agent has no interrupt key; use stop",
+                    )
+                })?
+        };
+        if !self.shim_input(keys) {
+            return Err(api(
+                ErrorCode::Busy,
+                "input queue full; the agent is not reading its input",
+            ));
+        }
+        self.note_input_from(client);
+        Ok(())
+    }
+
     fn input_at_prompt(self: &Arc<Self>, bytes: &[u8], now: Instant) -> Result<(), ApiErr> {
         self.input_at_prompt_with_verify(
             bytes,
@@ -8970,6 +9005,47 @@ mod tests {
     fn a_working_codex_takes_a_send_with_enter() {
         let screen = include_bytes!("../profiles/screens/codex-working.ansi");
         assert_eq!(sent_key("codex", screen, true), Ok(b"\r".to_vec()));
+    }
+
+    #[test]
+    fn interrupt_writes_the_profile_key_to_a_working_session() {
+        let (_t, s, rx) = lone_session_for("claude-code", 120, 40);
+        s.feed(CLAUDE_WORKING, true);
+        assert_eq!(s.state().kind, StateKind::Working);
+        s.interrupt_turn("desktop").unwrap();
+        assert_eq!(queued(&rx), vec![b"\x1b".to_vec()]);
+
+        let (_t, s, rx) = lone_session_for("codex", 120, 40);
+        s.feed(
+            include_bytes!("../profiles/screens/codex-working.ansi"),
+            true,
+        );
+        s.interrupt_turn("desktop").unwrap();
+        assert_eq!(queued(&rx), vec![b"\x1b".to_vec()]);
+
+        let (_t, s, rx) = lone_session_for("aider", 120, 40);
+        s.feed(b"Thinking...\r\n", true);
+        assert_eq!(s.state().kind, StateKind::Working);
+        s.interrupt_turn("desktop").unwrap();
+        assert_eq!(queued(&rx), vec![b"\x03".to_vec()]);
+    }
+
+    #[test]
+    fn interrupt_refuses_an_idle_session_and_an_agent_without_a_key() {
+        let (_t, s, rx) = lone_session_for("claude-code", 120, 40);
+        s.feed(IDLE, true);
+        waiting_since(&s, 20_000);
+        assert_eq!(s.state().kind, StateKind::Waiting);
+        let e = s.interrupt_turn("desktop").unwrap_err();
+        assert_eq!(e.code, ErrorCode::Other("conflict".into()));
+        assert!(queued(&rx).is_empty());
+
+        let (_t, s, rx) = lone_session_for("cursor-agent", 120, 40);
+        s.feed(b"Thinking...\r\n", true);
+        assert_eq!(s.state().kind, StateKind::Working);
+        let e = s.interrupt_turn("desktop").unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidParams);
+        assert!(queued(&rx).is_empty());
     }
 
     pub(super) fn agy_screen(above: &str, prompt: &str, footer: &str) -> Vec<u8> {

@@ -3,6 +3,7 @@
 ## 1.0.248
 
 - Runner (`TM-1276`): when Claude Code finishes a plan in plan mode, its plan-approval screen ("Ready to code?") now shows up in Manager chat as an interactive card with the plan and the agent's own options, so you can approve or keep planning from the desktop or the phone. Options that auto-accept edits, bypass permissions or switch to auto mode mark the card as dangerous, so a one-tap answer from the desktop needs `desktop_may_answer = "all"` and the phone asks for a second confirmation. **No, keep planning** sends Esc, which returns to planning without feedback text; to give feedback, answer in the terminal. Restart the runner to apply.
+- Runner (`TM-1276`): Manager Chat can interrupt the agent's current turn without stopping the session, like pressing Esc in the terminal. The runner accepts `session_ctrl_req` with `op: "interrupt"` from a trusted desktop or phone and a local `chat.interrupt` call, writes the agent's interrupt key (Esc for Claude Code, Codex, opencode and agy, Ctrl-C for aider; Cursor CLI has none) to the session, and refuses a session that is not working, has exited, or is the manager session. The rooms index now carries `session_interrupt`, which tells clients that this runner understands the request. Restart the runner to apply.
 
 ## 1.0.247
 

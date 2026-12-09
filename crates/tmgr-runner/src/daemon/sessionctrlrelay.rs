@@ -178,7 +178,7 @@ impl Runner {
         session.is_exited()
     }
 
-    fn execute_session_ctrl_rpc(
+    pub(super) fn execute_session_ctrl_rpc(
         &self,
         req: &SessionCtrlReq,
         now: u64,
@@ -239,6 +239,41 @@ impl Runner {
                 self.signal_session(&session, libc::SIGTERM, None);
                 let exited = self.wait_session_exit(&session, STOP_WAIT_MS, req.exp_ms);
                 SessionCtrlRes::ok_stop(&req.req_id, exited)
+            }
+            SessionCtrlOp::Interrupt => {
+                let Some(session_id) = req.room.session.as_deref() else {
+                    return SessionCtrlRes::err(
+                        &req.req_id,
+                        SessionCtrlErrorCode::Invalid,
+                        "missing session id",
+                    );
+                };
+                let Some(session) = self.session(session_id) else {
+                    return SessionCtrlRes::err(
+                        &req.req_id,
+                        SessionCtrlErrorCode::NotFound,
+                        "session not found",
+                    );
+                };
+                if session.info().manager {
+                    return SessionCtrlRes::err(
+                        &req.req_id,
+                        SessionCtrlErrorCode::Forbidden,
+                        "manager session cannot be interrupted remotely",
+                    );
+                }
+                match session.interrupt_turn(chat_api::REMOTE_CLIENT) {
+                    Ok(()) => SessionCtrlRes::ok_interrupt(&req.req_id),
+                    Err(e) => {
+                        let code = match &e.code {
+                            ErrorCode::NotFound => SessionCtrlErrorCode::NotFound,
+                            ErrorCode::Busy => SessionCtrlErrorCode::Limit,
+                            ErrorCode::Other(c) if c == "conflict" => SessionCtrlErrorCode::Stale,
+                            _ => SessionCtrlErrorCode::Invalid,
+                        };
+                        SessionCtrlRes::err(&req.req_id, code, e.msg)
+                    }
+                }
             }
             SessionCtrlOp::Rename => {
                 let Some(session_id) = req.room.session.as_deref() else {
@@ -521,6 +556,51 @@ mod tests {
         );
         assert!(res.ok);
         assert_eq!(name_of(&rt, "s_cccccccccc"), "Other");
+    }
+
+    fn interrupt_req(rt: &Runner, session: &str) -> SessionCtrlReq {
+        SessionCtrlReq {
+            op: SessionCtrlOp::Interrupt,
+            name: None,
+            ..rename_req(rt, session, "x")
+        }
+    }
+
+    #[test]
+    fn interrupt_request_is_refused_like_stop_for_manager_missing_and_exited_sessions() {
+        let (_t, rt) = rig();
+        let kind = Some(PermitSenderKind::Mobile);
+        let res = rt.execute_session_ctrl_rpc(&interrupt_req(&rt, "s_aaaaaaaaaa"), now_ms(), kind);
+        assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Forbidden);
+        let res = rt.execute_session_ctrl_rpc(&interrupt_req(&rt, "s_zzzzzzzzzz"), now_ms(), kind);
+        assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::NotFound);
+        let res = rt.execute_session_ctrl_rpc(&interrupt_req(&rt, "s_bbbbbbbbbb"), now_ms(), kind);
+        assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Stale);
+        let mut other = interrupt_req(&rt, "s_bbbbbbbbbb");
+        other.room = RoomRef::session("mx_0123456789abcdef", "s_bbbbbbbbbb");
+        let res = rt.execute_session_ctrl_rpc(&other, now_ms(), kind);
+        assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Forbidden);
+    }
+
+    #[test]
+    fn interrupt_request_from_an_untrusted_sender_is_forbidden() {
+        let (t, rt) = rig();
+        let replies = gated(
+            &rt,
+            t.path(),
+            TrustStatus::Revoked,
+            Some(PermitSenderKind::Mobile),
+        );
+        let item = Item {
+            device: "dev_a".into(),
+            fp: "fp".into(),
+            payload: serde_json::to_value(interrupt_req(&rt, "s_bbbbbbbbbb")).unwrap(),
+        };
+        rt.process_session_ctrl_req(&item, &mut HashMap::new(), now_ms());
+        let got = lock(&replies).clone();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["ok"], false);
+        assert_eq!(got[0]["error"]["code"], "forbidden");
     }
 
     struct Gate(Mutex<TrustStatus>, Option<PermitSenderKind>);
