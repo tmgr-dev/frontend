@@ -273,6 +273,7 @@ const APP_COMMANDS: &[&str] = &[
   "manager_stop",
   "manager_remove",
   "manager_rename",
+  "manager_interrupt",
   "manager_spawn_profiles",
   "manager_spawn_session",
   "manager_spawn_targets",
