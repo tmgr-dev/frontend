@@ -1038,7 +1038,8 @@ fn constants_are_pinned() {
             "program_status.v1",
             "shell_layout.v1",
             "shell_suggest.v1",
-            "link_resume.v1"
+            "link_resume.v1",
+            "permit_policy.v1"
         ]
     );
     let methods = [
@@ -1175,7 +1176,7 @@ fn unknown_fields_are_ignored_everywhere() {
     let Handshake::Welcome(w) = serde_json::from_value(welcome).unwrap() else {
         panic!("welcome expected");
     };
-    assert_eq!(w.caps.len(), 59);
+    assert_eq!(w.caps.len(), 60);
 
     let mut push = fixture("screen_push_diff");
     push["future"] = json!(1);

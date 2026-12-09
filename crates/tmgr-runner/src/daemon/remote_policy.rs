@@ -10,7 +10,7 @@ const REFUSED_SESSION: &str = "the remote policy cannot be changed from inside a
 const REFUSED_PIN: &str =
     "turning asks on needs the follower PIN; run `tmgr chat remote allow-ask <machine> on` in a terminal";
 
-fn outside_sessions(pid: i32, roots: &HashSet<i32>, parent: impl Fn(i32) -> Option<i32>) -> bool {
+pub(super) fn outside_sessions(pid: i32, roots: &HashSet<i32>, parent: impl Fn(i32) -> Option<i32>) -> bool {
     let mut cur = pid;
     for _ in 0..MAX_DEPTH {
         if cur <= 1 {
@@ -28,7 +28,7 @@ fn outside_sessions(pid: i32, roots: &HashSet<i32>, parent: impl Fn(i32) -> Opti
 }
 
 #[cfg(target_os = "macos")]
-fn parent_of(pid: i32) -> Option<i32> {
+pub(super) fn parent_of(pid: i32) -> Option<i32> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     let n = unsafe {
@@ -44,7 +44,7 @@ fn parent_of(pid: i32) -> Option<i32> {
 }
 
 #[cfg(target_os = "linux")]
-fn parent_of(pid: i32) -> Option<i32> {
+pub(super) fn parent_of(pid: i32) -> Option<i32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     stat.get(stat.rfind(')')? + 2..)?
         .split(' ')
@@ -53,7 +53,7 @@ fn parent_of(pid: i32) -> Option<i32> {
         .ok()
 }
 
-fn is_local_control(client: &str) -> bool {
+pub(super) fn is_local_control(client: &str) -> bool {
     client == CLIENT_CLI || client == CLIENT_DESKTOP
 }
 
@@ -74,7 +74,7 @@ impl Runner {
         self.remote_policy_set_with(client, peer_pid, &self.session_roots(), parent_of, p)
     }
 
-    fn session_roots(&self) -> HashSet<i32> {
+    pub(super) fn session_roots(&self) -> HashSet<i32> {
         self.all()
             .iter()
             .map(|s| s.info())

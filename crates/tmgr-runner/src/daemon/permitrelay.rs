@@ -3,7 +3,7 @@ use super::*;
 use crate::permit::remote::{strip_bidi, Action, PermitDesk, RunnerIds};
 use crate::spawnauth::SpawnAuth;
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use tmgr_chat_relay::engine::PermitOkSink;
 use tmgr_ipc::chat::{Author, AuthorKind, ChatMessage, DecisionRef, MessageKind, CHAT_V};
 use tmgr_spawn_auth::{
@@ -69,7 +69,7 @@ fn create_permit_config(path: &Path) -> (DesktopPolicy, Option<String>) {
     }
 }
 
-fn load_desktop_policy(runner_dir: &Path) -> (DesktopPolicy, Option<String>) {
+pub(super) fn load_desktop_policy(runner_dir: &Path) -> (DesktopPolicy, Option<String>) {
     let path = runner_dir.join(PERMIT_CONFIG_FILE);
     let file = match std::fs::OpenOptions::new()
         .read(true)
@@ -102,6 +102,32 @@ fn load_desktop_policy(runner_dir: &Path) -> (DesktopPolicy, Option<String>) {
         Ok(_) => desktop_policy_from(Some(&text)),
         Err(_) => safe_with(format!("{PERMIT_CONFIG_FILE} cannot be read")),
     }
+}
+
+static PERMIT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn write_desktop_policy(runner_dir: &Path, policy: DesktopPolicy) -> io::Result<()> {
+    let seq = PERMIT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = runner_dir.join(format!(
+        ".{PERMIT_CONFIG_FILE}.{}.{seq}.tmp",
+        std::process::id()
+    ));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            f.write_all(format!("{DESKTOP_KEY} = \"{}\"\n", policy.as_str()).as_bytes())?;
+            f.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&tmp, runner_dir.join(PERMIT_CONFIG_FILE)));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 struct Posted {
@@ -189,6 +215,10 @@ impl Runner {
                 .policy_warned
                 .store(false, Ordering::Relaxed),
         }
+        lock(&self.permit_relay.desk).set_desktop(policy);
+    }
+
+    pub(super) fn permit_apply_desktop(&self, policy: DesktopPolicy) {
         lock(&self.permit_relay.desk).set_desktop(policy);
     }
 
