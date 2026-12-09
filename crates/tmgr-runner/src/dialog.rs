@@ -10,6 +10,14 @@ const WITHHELD: &str = "(value cannot be shown in full — approval withheld; on
 const FROM_PREFIX: &str = "Bash command · from the ";
 const FROM_SUFFIX: &str = " agent";
 
+const PLAN_QUESTIONS: [&str; 2] = [
+    "Claude has written up a plan and is ready to execute. Would you like to proceed?",
+    "Would you like to proceed?",
+];
+const PLAN_TITLE: &str = "Ready to code?";
+const PLAN_INTRO: &str = "Here is Claude's plan:";
+const MAX_PLAN_FOOTER_LINES: usize = 4;
+
 const AGY_CUES: [&str; 6] = [
     "do you want to proceed?",
     "allow access to this file?",
@@ -323,9 +331,9 @@ pub fn detect_dialog_screen(
     let (rows_n, cols_n) = screen.size();
     let rows: Vec<String> = screen.rows(0, cols_n).take(rows_n as usize).collect();
     match profile {
-        "claude-code" => {
-            parse_claude_approval(&rows, session_cwd).or_else(|| parse_claude_trust(&rows))
-        }
+        "claude-code" => parse_claude_approval(&rows, session_cwd)
+            .or_else(|| parse_claude_plan(&rows))
+            .or_else(|| parse_claude_trust(&rows)),
         "codex" => parse_codex_approval(&rows, session_cwd).or_else(|| parse_codex_trust(&rows)),
         "agy" => parse_ink_agent_menu("agy", &rows, session_cwd, &AGY_CUES),
         "cursor-agent" => parse_ink_agent_menu("cursor-agent", &rows, session_cwd, &CURSOR_CUES)
@@ -344,9 +352,9 @@ pub fn detect_dialog_rows(
 ) -> Option<DetectedDialog> {
     let profile = profile?;
     match profile {
-        "claude-code" => {
-            parse_claude_approval(rows, session_cwd).or_else(|| parse_claude_trust(rows))
-        }
+        "claude-code" => parse_claude_approval(rows, session_cwd)
+            .or_else(|| parse_claude_plan(rows))
+            .or_else(|| parse_claude_trust(rows)),
         "codex" => parse_codex_approval(rows, session_cwd).or_else(|| parse_codex_trust(rows)),
         "agy" => parse_ink_agent_menu("agy", rows, session_cwd, &AGY_CUES),
         "cursor-agent" => parse_ink_agent_menu("cursor-agent", rows, session_cwd, &CURSOR_CUES)
@@ -597,6 +605,113 @@ fn parse_claude_approval(rows: &[String], session_cwd: &str) -> Option<DetectedD
         has_esc_footer.then(|| vec![0x1b]),
         dangerous,
     )
+}
+
+fn parse_claude_plan(rows: &[String]) -> Option<DetectedDialog> {
+    let end = rows.iter().rposition(|r| !blank(r))?;
+    let q = rows[..=end]
+        .iter()
+        .rposition(|r| PLAN_QUESTIONS.contains(&r.trim()))?;
+    let question = rows[q].trim();
+
+    let mut i = q + 1;
+    while i <= end && blank(&rows[i]) {
+        i += 1;
+    }
+    let mut raw: Vec<NumberedRaw> = Vec::new();
+    while i <= end {
+        let row = &rows[i];
+        if let Some((n, text, selected)) = parse_numbered_row(row, '❯') {
+            if n as usize != raw.len() + 1 {
+                return None;
+            }
+            raw.push(NumberedRaw { n, text, selected });
+        } else if !raw.is_empty() && !blank(row) && indent(row) >= 4 {
+            let last = raw.last_mut()?;
+            last.text.push(' ');
+            last.text.push_str(row.trim());
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    let footer = rows[i..=end].iter().filter(|r| !blank(r)).count();
+    let lower: Vec<String> = raw.iter().map(|o| o.text.to_lowercase()).collect();
+    let valid = raw.len() >= 2
+        && raw.len() <= limits::MAX_DIALOG_OPTIONS
+        && raw.iter().filter(|o| o.selected).count() <= 1
+        && footer <= MAX_PLAN_FOOTER_LINES
+        && lower.first()?.starts_with("yes")
+        && lower.last()?.starts_with("no")
+        && lower.iter().any(|l| l.starts_with("no, keep planning"));
+    if !valid {
+        return None;
+    }
+
+    let dangerous = lower.iter().any(|l| {
+        l.starts_with("yes")
+            && ["auto-accept edits", "bypass permissions", "auto mode"]
+                .iter()
+                .any(|d| l.contains(d))
+    });
+    let options: Vec<DetectedOption> = raw
+        .into_iter()
+        .zip(&lower)
+        .enumerate()
+        .map(|(idx, (o, l))| {
+            let key = o.n.to_string();
+            let resolve_keys = if l.starts_with("no, keep planning") {
+                vec![0x1b]
+            } else {
+                key.as_bytes().to_vec()
+            };
+            DetectedOption {
+                index: idx as u8,
+                key,
+                label: o.text,
+                selected: o.selected,
+                resolve_keys,
+            }
+        })
+        .collect();
+
+    let body = plan_body(&rows[..q]);
+    build_detected(
+        "claude-code",
+        "Plan approval".into(),
+        body,
+        None,
+        question.to_string(),
+        options,
+        Some(vec![0x1b]),
+        dangerous,
+    )
+}
+
+fn plan_body(above: &[String]) -> Option<String> {
+    let start = above
+        .iter()
+        .rposition(|r| r.trim() == PLAN_INTRO)
+        .or_else(|| above.iter().rposition(|r| r.trim() == PLAN_TITLE))?;
+    let text = above[start + 1..]
+        .iter()
+        .filter(|r| !ruleish(r))
+        .map(|r| r.trim_end())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let max = limits::MAX_DIALOG_BODY - 4;
+    if text.len() <= max {
+        return Some(text.to_string());
+    }
+    let mut cut = max;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    Some(format!("{}…", &text[..cut]))
 }
 
 fn parse_claude_trust(rows: &[String]) -> Option<DetectedDialog> {
@@ -1226,6 +1341,140 @@ mod tests {
         assert_eq!(d.options[1].label, "No");
         assert!(!d.options[1].selected);
         assert_eq!(d.options[1].resolve_keys, b"2");
+    }
+
+    const PLAN_SCREEN_HEAD: &str = "\
+────────────────────────────────────────────────────────────────────────────────
+ Ready to code?
+
+ Here is Claude's plan:
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Add a retry to the fetch helper
+
+ 1. Edit src/net.rs
+ 2. Add a unit test
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Claude has written up a plan and is ready to execute. Would you like to proceed?
+";
+
+    fn plan_screen(options: &str, footer: &str) -> String {
+        format!("{PLAN_SCREEN_HEAD}\n{options}\n\n{footer}")
+    }
+
+    #[test]
+    fn detects_claude_plan_approval_variants() {
+        let footer = " ctrl-g to edit in Vim · /work/app/.claude/plans/plan.md";
+        let s = plan_screen(
+            " ❯ 1. Yes, clear context (12% used) and auto-accept edits\n   2. Yes, auto-accept edits\n   3. Yes, manually approve edits\n   4. No, keep planning",
+            footer,
+        );
+        let d = detect_dialog_rows(Some("claude-code"), &rows(&s), "/work/app").expect("plan");
+        assert_eq!(d.title, "Plan approval");
+        assert_eq!(
+            d.question,
+            "Claude has written up a plan and is ready to execute. Would you like to proceed?"
+        );
+        assert!(d.body.as_deref().unwrap().contains("Edit src/net.rs"));
+        assert!(d.dangerous);
+        assert_eq!(d.cancel_keys, Some(vec![0x1b]));
+        assert_eq!(d.options.len(), 4);
+        assert!(d.options[0].selected);
+        assert_eq!(d.options[0].resolve_keys, b"1");
+        assert_eq!(d.options[1].resolve_keys, b"2");
+        assert_eq!(d.options[2].resolve_keys, b"3");
+        assert_eq!(d.options[3].label, "No, keep planning");
+        assert_eq!(d.options[3].resolve_keys, vec![0x1b]);
+
+        let s = plan_screen(
+            " ❯ 1. Yes, and bypass permissions\n   2. Yes, and manually approve edits\n   3. No, keep planning",
+            footer,
+        );
+        let d = detect_dialog_rows(Some("claude-code"), &rows(&s), "/work/app").expect("old");
+        assert!(d.dangerous);
+        assert_eq!(d.options.len(), 3);
+        assert_eq!(d.options[1].resolve_keys, b"2");
+
+        let s = plan_screen(
+            "   1. Yes, manually approve edits\n ❯ 2. No, keep planning",
+            "",
+        );
+        let d = detect_dialog_rows(Some("claude-code"), &rows(&s), "/work/app").expect("safe");
+        assert!(!d.dangerous);
+        assert!(d.options[1].selected);
+
+        let s = plan_screen(
+            " ❯ 1. Yes, and use auto mode\n   2. No, refine with Ultraplan in a cloud session\n   3. No, keep planning",
+            footer,
+        );
+        let d = detect_dialog_rows(Some("claude-code"), &rows(&s), "/work/app").expect("ultra");
+        assert!(d.dangerous);
+        assert_eq!(d.options[1].resolve_keys, b"2");
+    }
+
+    #[test]
+    fn detects_claude_plan_approval_without_plan_body() {
+        let s = "\
+ Would you like to proceed?
+ ❯ 1. Yes, and manually approve edits
+   2. No, keep planning";
+        let d = detect_dialog_rows(Some("claude-code"), &rows(s), "/work/app").expect("plan");
+        assert!(d.body.is_none());
+        assert!(!d.dangerous);
+    }
+
+    #[test]
+    fn rejects_claude_plan_lookalikes() {
+        let prose = "\
+ Here is Claude's plan:
+ Would you like to proceed?
+ We should ask the user first.
+ ❯";
+        assert!(detect_dialog_rows(Some("claude-code"), &rows(prose), "/work/app").is_none());
+
+        let no_keep = "\
+ Would you like to proceed?
+ ❯ 1. Yes
+   2. No";
+        assert!(detect_dialog_rows(Some("claude-code"), &rows(no_keep), "/work/app").is_none());
+
+        let in_plan = "\
+ Here is Claude's plan:
+ Would you like to proceed?
+ 1. Yes, do it
+ 2. No, keep planning
+ 3. Something else
+
+ more plan text
+ and more
+ and more
+ and more
+ and more
+ and more";
+        assert!(detect_dialog_rows(Some("claude-code"), &rows(in_plan), "/work/app").is_none());
+
+        let s = plan_screen(
+            " ❯ 1. Yes, manually approve edits\n   3. No, keep planning",
+            "",
+        );
+        assert!(detect_dialog_rows(Some("claude-code"), &rows(&s), "/work/app").is_none());
+
+        let s = plan_screen(
+            " ❯ 1. Yes, manually approve edits\n   2. No, keep planning",
+            "",
+        );
+        assert!(detect_dialog_rows(Some("codex"), &rows(&s), "/work/app").is_none());
+    }
+
+    #[test]
+    fn claude_plan_body_is_capped() {
+        let long = "x".repeat(150);
+        let plan: String = (0..40).map(|_| format!(" {long}\n")).collect();
+        let s = format!(
+            " Here is Claude's plan:\n{plan}\n Would you like to proceed?\n ❯ 1. Yes, manually approve edits\n   2. No, keep planning"
+        );
+        let d = detect_dialog_rows(Some("claude-code"), &rows(&s), "/work/app").expect("plan");
+        assert!(d.body.unwrap().len() <= limits::MAX_DIALOG_BODY);
     }
 
     #[test]

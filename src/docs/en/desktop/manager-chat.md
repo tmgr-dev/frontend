@@ -111,7 +111,7 @@ If a session's replies are not captured because reading its local logs is off, t
 
 When an agent needs you, a card appears in the chat:
 
-- **Interactive agent prompt**: the agent shows a question in its own screen, for example to trust a folder or to run a command. The card has the agent's own options and **Esc · Cancel**. A risky one is marked **Dangerous action**.
+- **Interactive agent prompt**: the agent shows a question in its own screen, for example to trust a folder or to run a command. The card has the agent's own options and **Esc · Cancel**. A risky one is marked **Dangerous action**. A risky one is marked **Dangerous action**. When Claude Code finishes a plan, its plan-approval screen comes the same way, with the plan and the options to approve or keep planning.
 - **{agent} asks permission: {tool}**: in a session started with approvals, choose **Allow once** or **Deny**, and **Always allow** when the agent offers it. A card the desktop may not answer shows **Answer on your phone or in tmgr attach**: on one computer, answer it in `tmgr attach`.
 - A question with options: pick one, or **Other…**, then **Send answer**. Some questions show **Answer in the terminal**.
 - A decision card: pick a choice or **Or write an answer**, then **Send**. See [The decisions inbox](/docs/cli/the-decisions-inbox).

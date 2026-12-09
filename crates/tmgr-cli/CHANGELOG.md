@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.248
+
+- Runner (`TM-1276`): when Claude Code finishes a plan in plan mode, its plan-approval screen ("Ready to code?") now shows up in Manager chat as an interactive card with the plan and the agent's own options, so you can approve or keep planning from the desktop or the phone. Options that auto-accept edits, bypass permissions or switch to auto mode mark the card as dangerous, so a one-tap answer from the desktop needs `desktop_may_answer = "all"` and the phone asks for a second confirmation. **No, keep planning** sends Esc, which returns to planning without feedback text; to give feedback, answer in the terminal. Restart the runner to apply.
+
 ## 1.0.247
 
 - `tmgr run` and `tmgr attach` (`TM-1276`): behaviour change. Approvals (permission cards) are now on by default for Claude Code and Codex sessions, so the agent's permission requests show up as cards you can answer from `tmgr attach`, the desktop and the phone. Turn them off for one session with `tmgr run --no-permission-cards` or the Approvals toggle in the new-session menus, or for good with `tmgr config set attach.permission_cards false`. `attach.permission_cards true` still keeps them on in the menus. They are not used in bypass mode, and a runner that is older than this tmgr silently starts the session without them (asking for them explicitly with `--permission-cards` still reports the old runner).
