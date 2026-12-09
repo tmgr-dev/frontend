@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.305 — 2026-12-09
+
+- Decisions: when an agent sends an update to a card you already answered or dismissed, the card comes back to the queue marked "Updated after close", with the new content and your previous answer shown. It also pops a notification, and on a paired iPhone it returns with "Updated after close:" in its title. The agent only receives the new answer, never the old one. Resending the same content unchanged leaves the card closed. Answering the card clears the mark.
+
 ## 0.9.304 — 2026-12-09
 
 - Decisions and Manager chat are now linked both ways. On a Decisions card that came from a runner session, "Open chat" opens Manager chat on that agent's session room, opening the window if it is closed. In Manager chat, a decision card has an "Open in Decisions" link, and a room with open decisions shows an "N open decisions" button in its header that jumps to the first one. Cards from sessions started outside the runner have no chat, and the button is disabled. Limitation: cards raised by the Manager agent itself do not open a room yet.
