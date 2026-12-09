@@ -51,6 +51,14 @@
 				:error="remotePolicy.error"
 				@toggle="remotePolicy.setAsk"
 			/>
+			<PermitPolicy
+				:value="permitPolicy.desktop"
+				:warning="permitPolicy.warning"
+				:outdated="permitPolicy.outdated"
+				:busy="permitPolicy.busy"
+				:error="permitPolicy.error"
+				@change="permitPolicy.setDesktop"
+			/>
 			<ChatList
 				:rooms="store.rooms"
 				:machines="pairing.machines"
@@ -487,6 +495,7 @@
 			:busy="store.newSession.busy"
 			:error="store.newSession.error"
 			:targets="store.newSession.targets"
+			:desktop-policy="permitPolicy.desktop"
 			:local-line="store.newSession.localLine"
 			:line-state="store.newSession.lineState"
 			:pair-busy="store.newSession.pairBusy"
@@ -687,6 +696,7 @@
 	import NewSessionDialog from './components/NewSessionDialog.vue';
 	import OpenInMenu from './components/OpenInMenu.vue';
 	import PermitCard from './components/PermitCard.vue';
+	import PermitPolicy from './components/PermitPolicy.vue';
 	import PollCard from './components/PollCard.vue';
 	import QuestionsPocketPopover from './components/QuestionsPocketPopover.vue';
 	import RemotePolicy from './components/RemotePolicy.vue';
@@ -739,6 +749,7 @@
 	import { dialogRefOf, liveDialogFor } from './dialogRefs';
 	import { permitGroups } from './permitCards';
 	import { pollGroups, pollHidden } from './pollCards';
+	import { usePermitPolicyStore } from './permitPolicyStore';
 	import { useRemotePolicyStore } from './remotePolicyStore';
 	import { infoTitle } from './sessionTitle';
 	import { bindManagerResync } from './resync';
@@ -781,6 +792,7 @@
 			DetailPanel,
 			DevicesPanel,
 			ConnectFollowers,
+			PermitPolicy,
 			RemotePolicy,
 			GateBlockersBanner,
 			PairDeviceDialog,
@@ -815,6 +827,7 @@
 				trust,
 				pairing,
 				remotePolicy: useRemotePolicyStore(),
+				permitPolicy: usePermitPolicyStore(),
 				followers: useFollowersStore(async () => {
 					await pairing.refreshMachines();
 					await trust.refresh();
@@ -1143,6 +1156,7 @@
 			void this.pairing.start().then(() => this.trust.refresh());
 			void this.followers.refresh();
 			void this.remotePolicy.refresh();
+			void this.permitPolicy.refresh();
 			void loadOpenApps();
 			void externalVoice.load();
 			void sttSettings.load();

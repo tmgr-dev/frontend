@@ -7,6 +7,7 @@ pub mod local;
 pub mod machines;
 pub mod open_in_app;
 pub mod pair;
+pub mod permit_policy;
 pub mod presence;
 pub mod relay;
 pub mod remote_policy;
@@ -1487,6 +1488,24 @@ pub async fn manager_remote_policy_set<R: Runtime>(window: tauri::Webview<R>, ap
   }
   let runner = runner_of(&app)?;
   blocking(move || remote_policy::set_ask(&runner, &leader, ask)).await
+}
+
+#[tauri::command]
+pub async fn manager_permit_policy<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>) -> Result<tmgr_ipc::api::PermitPolicyInfo, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let runner = runner_of(&app)?;
+  blocking(move || permit_policy::get(&runner)).await
+}
+
+#[tauri::command]
+pub async fn manager_permit_policy_set<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, desktop: String) -> Result<tmgr_ipc::api::PermitPolicyInfo, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let runner = runner_of(&app)?;
+  blocking(move || permit_policy::set(&runner, &desktop)).await
 }
 
 #[tauri::command]

@@ -350,7 +350,7 @@ describe('manager dialogs', () => {
 		expect(html).toContain(
 			'<button type="submit" class="btn primary">Start session</button>',
 		);
-		expect(html).toContain('Requires tmgr CLI on this machine');
+		expect(html).toContain('Copy command');
 		expect(html).toContain('not available yet');
 	});
 
@@ -368,7 +368,6 @@ describe('manager dialogs', () => {
 			machines: ['mac'],
 			machineInfo: [{ machine: 'mac', local: true, label: 'Mac' }],
 		});
-		expect(stale.permissionCards).toBe(false);
 		expect(stale.noSandbox).toBe(false);
 		expect(stale.bypass).toBe(false);
 		expect(stale.checkpoints).toBe(true);
@@ -384,7 +383,7 @@ describe('manager dialogs', () => {
 				{ machine: 'studio', label: 'Studio' },
 			],
 		});
-		expect(html).not.toContain('Requires tmgr CLI on this machine');
+		expect(html).not.toContain('Copy command');
 		expect(html).toContain('Send tool approval cards to TMGR');
 		expect(html).toContain('signed approval card');
 		expect(html).not.toContain('disabled');
@@ -438,10 +437,10 @@ describe('manager dialogs', () => {
 			expect(other.html).toContain('Claude Code and Codex only');
 		});
 
-		it('stays off on a local machine', async () => {
+		it('is on by default on a local machine too', async () => {
 			const { f, vm } = await mount({ machine: 'mac' });
 			vm.onSubmit();
-			expect(f.permissionCards).toBe(false);
+			expect(f.permissionCards).toBe(true);
 		});
 
 		it('is not sent in bypass mode', async () => {
@@ -467,10 +466,167 @@ describe('manager dialogs', () => {
 			const { f, vm } = await mount({});
 			vm.pickMachine('mac');
 			await nextTick();
-			expect(f.permissionCards).toBe(false);
+			expect(f.permissionCards).toBe(true);
 			vm.pickMachine('studio');
 			await nextTick();
 			expect(f.permissionCards).toBe(true);
+		});
+	});
+
+	describe('NewSessionDialog on this Mac', () => {
+		const info = [
+			{ machine: 'mac', local: true, label: 'Mac' },
+			{ machine: 'studio', label: 'Studio' },
+		];
+		const mount = async (
+			policy: string | undefined,
+			over: Partial<SpawnRequest> = {},
+			machine = 'mac',
+		) => {
+			const f = reactive<SpawnRequest>({
+				...form,
+				agent: 'claude-code',
+				machine,
+				folder: '~/app',
+				...over,
+			});
+			const submit = jest.fn();
+			let vm: any;
+			const app = createApp({
+				render: () =>
+					require('vue').h(load('NewSessionDialog'), {
+						form: f,
+						machines: ['mac', 'studio'],
+						machineInfo: info,
+						...(policy ? { desktopPolicy: policy } : {}),
+						onSubmit: submit,
+					}),
+			}).use(i18n);
+			app.mixin({
+				created(this: any) {
+					if (this.toggleCards) vm = this;
+				},
+			});
+			const el = document.createElement('div');
+			document.body.appendChild(el);
+			app.mount(el);
+			await nextTick();
+			return { f, vm, el, submit };
+		};
+		const switches = (el: HTMLElement) =>
+			Array.from(
+				el.querySelectorAll('button[role=switch]'),
+			) as HTMLButtonElement[];
+		const find = (el: HTMLElement, label: string) =>
+			switches(el).find((b) => b.textContent?.includes(label))!;
+		const copyBtn = (el: HTMLElement) =>
+			Array.from(el.querySelectorAll('button')).find((b) =>
+				/Copy command|Copied/.test(b.textContent ?? ''),
+			);
+
+		it('enables approvals locally', async () => {
+			const { f, el } = await mount('presence');
+			expect(find(el, 'Approvals').disabled).toBe(false);
+			expect(f.permissionCards).toBe(true);
+		});
+
+		it.each(['none', 'safe', 'presence', undefined])(
+			'locks No sandbox and Bypass with a hint and a copy button under %s',
+			async (policy) => {
+				const { f, el } = await mount(policy, {
+					noSandbox: true,
+					bypass: true,
+				});
+				expect(find(el, 'No sandbox').disabled).toBe(true);
+				expect(find(el, 'Bypass permissions').disabled).toBe(true);
+				expect(el.textContent).toContain(
+					"Set 'Desktop may answer' to All in Manager chat settings, or start from a terminal",
+				);
+				expect(copyBtn(el)).toBeTruthy();
+				expect(f.noSandbox).toBe(false);
+				expect(f.bypass).toBe(false);
+				expect(el.textContent).not.toContain('elevated privileges');
+			},
+		);
+
+		it('copies the exact tmgr run command', async () => {
+			const writeText = jest.fn().mockResolvedValue(undefined);
+			Object.assign(navigator, { clipboard: { writeText } });
+			const { el } = await mount('presence', {
+				folder: "/work/it's here",
+				model: 'opus',
+				name: 'Fix bug',
+			});
+			copyBtn(el)!.click();
+			await nextTick();
+			expect(writeText).toHaveBeenCalledWith(
+				"tmgr run --agent claude-code --cwd '/work/it'\\''s here' --model opus --name 'Fix bug' --mode bypass --no-sandbox",
+			);
+		});
+
+		it('omits the bypass flag for an agent without bypass', async () => {
+			const writeText = jest.fn().mockResolvedValue(undefined);
+			Object.assign(navigator, { clipboard: { writeText } });
+			const { el } = await mount('safe', { agent: 'aider' });
+			copyBtn(el)!.click();
+			await nextTick();
+			expect(writeText).toHaveBeenCalledWith(
+				'tmgr run --agent aider --cwd ~/app --no-sandbox',
+			);
+		});
+
+		it('unlocks the switches under All, hides the copy button and asks to confirm', async () => {
+			const { f, el, vm, submit } = await mount('all');
+			expect(find(el, 'No sandbox').disabled).toBe(false);
+			expect(find(el, 'Bypass permissions').disabled).toBe(false);
+			expect(copyBtn(el)).toBeUndefined();
+			find(el, 'No sandbox').click();
+			find(el, 'Bypass permissions').click();
+			await nextTick();
+			expect(f.noSandbox).toBe(true);
+			expect(f.bypass).toBe(true);
+			expect(el.textContent).toContain('elevated privileges');
+			vm.onSubmit();
+			expect(submit).not.toHaveBeenCalled();
+			(el.querySelector('input[type=checkbox]') as HTMLInputElement).click();
+			await nextTick();
+			vm.onSubmit();
+			expect(submit).toHaveBeenCalledTimes(1);
+			expect(f.noSandbox).toBe(true);
+			expect(f.bypass).toBe(true);
+		});
+
+		it('drops the switches when the policy leaves All', async () => {
+			const f = reactive<SpawnRequest>({
+				...form,
+				agent: 'claude-code',
+				folder: '~/app',
+				noSandbox: true,
+				bypass: true,
+			});
+			const props = reactive({ desktopPolicy: 'all' });
+			const app = createApp({
+				render: () =>
+					require('vue').h(load('NewSessionDialog'), {
+						form: f,
+						machines: ['mac'],
+						machineInfo: info,
+						desktopPolicy: props.desktopPolicy,
+					}),
+			}).use(i18n);
+			app.mount(document.createElement('div'));
+			await nextTick();
+			expect(f.noSandbox).toBe(true);
+			props.desktopPolicy = 'safe';
+			await nextTick();
+			expect(f.noSandbox).toBe(false);
+			expect(f.bypass).toBe(false);
+		});
+
+		it('keeps remote machines unaffected by the policy', async () => {
+			const { el } = await mount('none', {}, 'studio');
+			expect(find(el, 'No sandbox').disabled).toBe(false);
+			expect(copyBtn(el)).toBeUndefined();
 		});
 	});
 

@@ -203,35 +203,38 @@
 				<button
 					type="button"
 					role="switch"
-					:disabled="!isRemote"
-					:aria-checked="isRemote && !!form.noSandbox"
-					:class="['safe-row', { on: isRemote && !!form.noSandbox }]"
-					@click="isRemote && toggleSafety('noSandbox')"
+					:disabled="!switchesEnabled"
+					:aria-checked="switchesEnabled && !!form.noSandbox"
+					:class="['safe-row', { on: switchesEnabled && !!form.noSandbox }]"
+					@click="switchesEnabled && toggleSafety('noSandbox')"
 				>
 					<span class="tgl" aria-hidden="true"></span>
 					<span class="safe-txt"
 						><b>{{ $t('manager.newSession.noSandbox') }}</b
 						><span>{{
-							isRemote
+							switchesEnabled
 								? $t('manager.newSession.noSandboxHint')
-								: $t('manager.newSession.cliOnlyOnLocal')
+								: $t('manager.newSession.localNeedsAll')
 						}}</span></span
 					>
 				</button>
 				<button
 					type="button"
 					role="switch"
-					:disabled="!isRemote || !canBypass"
-					:aria-checked="isRemote && canBypass && !!form.bypass"
-					:class="['safe-row', { on: isRemote && canBypass && !!form.bypass }]"
-					@click="isRemote && canBypass && toggleSafety('bypass')"
+					:disabled="!switchesEnabled || !canBypass"
+					:aria-checked="switchesEnabled && canBypass && !!form.bypass"
+					:class="[
+						'safe-row',
+						{ on: switchesEnabled && canBypass && !!form.bypass },
+					]"
+					@click="switchesEnabled && canBypass && toggleSafety('bypass')"
 				>
 					<span class="tgl" aria-hidden="true"></span>
 					<span class="safe-txt"
 						><b>{{ $t('manager.newSession.bypass') }}</b
 						><span>{{
-							!isRemote
-								? $t('manager.newSession.cliOnlyOnLocal')
+							!switchesEnabled
+								? $t('manager.newSession.localNeedsAll')
 								: canBypass
 									? $t('manager.newSession.bypassHint')
 									: $t('manager.newSession.bypassUnsupported')
@@ -239,6 +242,18 @@
 					>
 				</button>
 			</div>
+			<button
+				v-if="!switchesEnabled"
+				type="button"
+				class="btn pair-recheck"
+				@click="copy('run', runCommand)"
+			>
+				{{
+					copied === 'run'
+						? $t('manager.newSession.commandCopied')
+						: $t('manager.newSession.copyCommand')
+				}}
+			</button>
 			<label v-if="needsConfirm" class="safe-row" style="margin-top: 6px">
 				<input
 					type="checkbox"
@@ -348,6 +363,7 @@
 		applyTemplate,
 		canonicalAgentId,
 		addMachineCommand,
+		localRunCommand,
 		machineOptions,
 		pairLabel,
 		profilesForMachine,
@@ -410,6 +426,7 @@
 			pairBusy: { type: Boolean, default: false },
 			pairError: { type: String, default: '' },
 			paired: { type: Boolean, default: false },
+			desktopPolicy: { type: String, default: 'presence' },
 		},
 		emits: ['submit', 'cancel', 'need-line', 'pair', 'recheck'],
 		data: () => ({
@@ -453,13 +470,11 @@
 			},
 			cardsEligible(): boolean {
 				return (
-					this.isRemote &&
 					CARD_AGENTS.includes(this.activeAgent) &&
 					!(this.canBypass && this.form.bypass)
 				);
 			},
 			cardsHint(): string {
-				if (!this.isRemote) return this.$t('manager.newSession.cliOnlyOnLocal');
 				if (!CARD_AGENTS.includes(this.activeAgent))
 					return this.$t('manager.newSession.permissionCardsAgents');
 				if (this.cardsEligible)
@@ -507,9 +522,15 @@
 			policySnippet(): string {
 				return remotePolicySnippet(this.callerId);
 			},
+			switchesEnabled(): boolean {
+				return this.isRemote || this.desktopPolicy === 'all';
+			},
+			runCommand(): string {
+				return localRunCommand(this.form, { bypass: this.canBypass });
+			},
 			needsConfirm(): boolean {
 				return (
-					this.isRemote &&
+					this.switchesEnabled &&
 					!!(this.form.noSandbox || (this.canBypass && this.form.bypass))
 				);
 			},
@@ -543,7 +564,12 @@
 					) {
 						this.pickAgent(this.visibleProfiles[0]?.id ?? 'claude-code');
 					}
-					if (!remote) {
+				},
+			},
+			switchesEnabled: {
+				immediate: true,
+				handler(enabled: boolean) {
+					if (!enabled) {
 						this.set('noSandbox', false);
 						this.set('bypass', false);
 						this.confirmed = false;
@@ -620,7 +646,7 @@
 			},
 			onSubmit() {
 				if (!this.cardsEligible) this.set('permissionCards', false);
-				if (!this.isRemote) {
+				if (!this.switchesEnabled) {
 					this.set('noSandbox', false);
 					this.set('bypass', false);
 				}

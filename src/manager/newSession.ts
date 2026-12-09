@@ -106,6 +106,33 @@ export const addMachineCommand = (line: string, label: string): string =>
 export const remotePolicySnippet = (callerId: string): string =>
 	`accept_from = ["${callerId}"]\nallow = ["list", "read", "room", "spawn_challenge", "spawn"]`;
 
+const SHELL_SAFE = /^[A-Za-z0-9_@%+=:,./-]+$/;
+
+const shellArg = (v: string): string =>
+	SHELL_SAFE.test(v) || (v.startsWith('~/') && SHELL_SAFE.test(v.slice(1)))
+		? v
+		: shellQuote(v);
+
+export const localRunCommand = (
+	req: SpawnRequest,
+	opts: { bypass: boolean },
+): string => {
+	const parts = [
+		'tmgr run',
+		`--agent ${shellArg(canonicalAgentId(req.agent))}`,
+	];
+	const folder = req.folder.trim();
+	if (folder) parts.push(`--cwd ${shellArg(folder)}`);
+	const model = req.model?.trim();
+	if (model) parts.push(`--model ${shellArg(model)}`);
+	const name = req.name.trim();
+	if (name) parts.push(`--name ${shellArg(name)}`);
+	if (opts.bypass) parts.push('--mode bypass');
+	parts.push('--no-sandbox');
+	if (req.permissionCards && !opts.bypass) parts.push('--permission-cards');
+	return parts.join(' ');
+};
+
 export const applyTemplate = (
 	form: SpawnRequest,
 	templateId: string,

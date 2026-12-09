@@ -84,6 +84,8 @@
 		"allow-tts-stop",
 		"allow-manager-remote-policy",
 		"allow-manager-remote-policy-set",
+		"allow-manager-permit-policy",
+		"allow-manager-permit-policy-set",
 		"allow-manager-open-external-url",
 		"allow-manager-open-app-link",
 		"allow-manager-open-apps",

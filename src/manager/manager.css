@@ -3252,6 +3252,22 @@ html.dark .manager .tools ul {
 	gap: 6px;
 	margin-top: 4px;
 }
+.manager .mgr-policy fieldset {
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+.manager .mgr-policy legend {
+	padding: 0;
+	font-weight: 600;
+}
+.manager .mgr-policy label.mgr-permit-opt {
+	align-items: flex-start;
+}
+.manager .mgr-policy .mgr-permit-opt small {
+	display: block;
+	color: var(--subtle);
+}
 .manager .mgr-followers-line {
 	margin: 4px 0 0;
 	font-size: 12px;
