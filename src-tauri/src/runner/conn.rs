@@ -157,9 +157,13 @@ impl Conn {
   }
 
   pub fn call(&mut self, method: &str, params: Value) -> Result<Value, ConnError> {
+    self.call_within(method, params, self.call_deadline)
+  }
+
+  pub fn call_within(&mut self, method: &str, params: Value, deadline: Duration) -> Result<Value, ConnError> {
     let id = self.next_id;
     self.next_id += 1;
-    let end = Instant::now() + self.call_deadline;
+    let end = Instant::now() + deadline;
     write_json(&mut self.stream, &ClientMsg::Request(Request { id, method: method.to_owned(), params }))?;
     let mut unrelated = 0;
     loop {

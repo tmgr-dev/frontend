@@ -717,6 +717,45 @@ describe('manager components', () => {
 			}
 		});
 
+		it('Resume and Delete show for an exited session that can resume and close', () => {
+			const onResume = jest.fn();
+			const a = header(
+				{ ...rooms[0], state: 'exited', can_resume: true, can_close: true },
+				{ onResume },
+			);
+			expect(labels(a.el)).toEqual(['Resume', 'Delete']);
+			Array.from(a.el.querySelectorAll('button'))
+				.find((b) => b.textContent?.trim() === 'Resume')!
+				.click();
+			expect(onResume).toHaveBeenCalledTimes(1);
+			a.unmount();
+			const b = header({ ...rooms[0], state: 'working', can_resume: true });
+			expect(labels(b.el)).not.toContain('Resume');
+			b.unmount();
+		});
+
+		it('Restart and Fork live in the menu and emit', async () => {
+			const onRestart = jest.fn();
+			const onFork = jest.fn();
+			const a = header(
+				{ ...rooms[0], state: 'working', can_restart: true, can_fork: true },
+				{ onRestart, onFork },
+			);
+			await openMenu(a.el);
+			menuItem(a.el, 'Restart')!.click();
+			await nextTick();
+			await openMenu(a.el);
+			menuItem(a.el, 'Fork')!.click();
+			expect(onRestart).toHaveBeenCalledTimes(1);
+			expect(onFork).toHaveBeenCalledTimes(1);
+			a.unmount();
+			const b = header({ ...rooms[0], state: 'exited', can_restart: true });
+			await openMenu(b.el);
+			expect(menuItem(b.el, 'Restart')).toBeUndefined();
+			expect(menuItem(b.el, 'Fork')).toBeUndefined();
+			b.unmount();
+		});
+
 		it('exited local session shows only Delete', () => {
 			const { el, unmount } = header({ ...rooms[0], state: 'exited' });
 			expect(labels(el)).toEqual(['Delete']);

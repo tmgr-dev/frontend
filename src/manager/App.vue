@@ -100,6 +100,9 @@
 				@interrupt="store.interruptActive()"
 				@stop="store.stopActive()"
 				@force="store.openControl('force')"
+				@resume="store.lifecycleActive('resume')"
+				@restart="store.openControl('restart')"
+				@fork="store.lifecycleActive('fork')"
 				@delete="store.openControl('delete')"
 				@rename="store.renameActive($event)"
 			/>
@@ -504,7 +507,9 @@
 			@confirm="
 				store.control.open === 'delete'
 					? store.deleteActive()
-					: store.forceStopActive()
+					: store.control.open === 'restart'
+						? store.restartActive()
+						: store.forceStopActive()
 			"
 			@cancel="store.closeControl()"
 		/>

@@ -110,6 +110,8 @@ pub struct TrustState {
 
 pub const RENAME_TIMEOUT: &str = "The runner on that machine did not answer. It may need an update.";
 
+pub const LIFECYCLE_UNSUPPORTED: &str = "This runner does not support resuming, restarting, forking or deleting chats from here yet. Update tmgr on that machine.";
+
 pub const INTERRUPT_UNSUPPORTED: &str = "This runner does not support interrupting yet. Update tmgr on that machine.";
 
 pub const RENAME_UNSUPPORTED: &str = "This runner does not support renaming sessions yet. Update tmgr on that machine.";

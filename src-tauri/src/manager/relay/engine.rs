@@ -38,6 +38,7 @@ const JOIN_BUSY_MSG: &str = "a join is already in progress";
 const JOINING_KEY: &str = "join_with_code";
 const JOIN_TTL_MS: u64 = 10 * 60 * 1000;
 const SEEN_TTL_MS: u64 = 31 * 24 * 3600 * 1000;
+const LIFECYCLE_WAIT: Duration = Duration::from_secs(45);
 const SLOW_WRITE: Duration = Duration::from_secs(1);
 const MAX_SEEN: usize = 5000;
 const MAX_GAPS: usize = 100;
@@ -2479,6 +2480,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       machine: room.machine.clone(),
       session: room.session.clone(),
     };
+    let long_op = matches!(op, tmgr_ipc::session_ctrl::SessionCtrlOp::Resume | tmgr_ipc::session_ctrl::SessionCtrlOp::Restart | tmgr_ipc::session_ctrl::SessionCtrlOp::Fork);
     let req_id = tmgr_ipc::session_ctrl::new_session_ctrl_req_id();
     let now = self.now();
     let req = tmgr_ipc::session_ctrl::SessionCtrlReq {
@@ -2492,7 +2494,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       cancel: args.cancel,
       name: args.name.map(str::to_owned),
       dangerous_ack: None,
-      exp_ms: now.saturating_add(15_000),
+      exp_ms: now.saturating_add(if long_op { 40_000 } else { 15_000 }),
     };
     req.validate()?;
     let payload = serde_json::to_value(&req).map_err(err)?;
@@ -2540,6 +2542,9 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       if op == tmgr_ipc::session_ctrl::SessionCtrlOp::Rename && c.st.rooms.get(&room.machine).is_some_and(|stored| !stored.index.session_rename) {
         return Err(super::port::RENAME_UNSUPPORTED.into());
       }
+      if (long_op || op == tmgr_ipc::session_ctrl::SessionCtrlOp::Close) && c.st.rooms.get(&room.machine).is_some_and(|stored| !stored.index.session_lifecycle) {
+        return Err(super::port::LIFECYCLE_UNSUPPORTED.into());
+      }
       if op == tmgr_ipc::session_ctrl::SessionCtrlOp::Interrupt && c.st.rooms.get(&room.machine).is_some_and(|stored| !stored.index.session_interrupt) {
         return Err(super::port::INTERRUPT_UNSUPPORTED.into());
       }
@@ -2567,7 +2572,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     }
     posted.outcome?;
 
-    let res = rx.recv_timeout(Duration::from_secs(15)).map_err(|_| if op == tmgr_ipc::session_ctrl::SessionCtrlOp::Rename { super::port::RENAME_TIMEOUT } else { "Timed out waiting for remote runner response" }.to_owned())?;
+    let res = rx.recv_timeout(if long_op { LIFECYCLE_WAIT } else { Duration::from_secs(15) }).map_err(|_| if op == tmgr_ipc::session_ctrl::SessionCtrlOp::Rename { super::port::RENAME_TIMEOUT } else { "Timed out waiting for remote runner response" }.to_owned())?;
     if res.ok {
       Ok(res)
     } else {
@@ -2872,16 +2877,21 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         can_resolve_dialog: false,
         can_rename: false,
         can_interrupt: false,
+        can_resume: false,
+        can_restart: false,
+        can_fork: false,
+        can_close: false,
       });
     }
     let mut index_ts: Vec<(RoomRef, u64)> = Vec::new();
-    for (session_ctrl, session_rename, session_interrupt, ir) in self.live_indexes(&g).into_iter().flat_map(|r| r.index.rooms.iter().map(move |ir| (r.index.session_ctrl, r.index.session_rename, r.index.session_interrupt, ir))).filter(|(_, _, _, ir)| self.owns(&ir.room)) {
+    for (session_ctrl, session_rename, session_interrupt, session_lifecycle, ir) in self.live_indexes(&g).into_iter().flat_map(|r| r.index.rooms.iter().map(move |ir| (r.index.session_ctrl, r.index.session_rename, r.index.session_interrupt, r.index.session_lifecycle, ir))).filter(|(_, _, _, _, ir)| self.owns(&ir.room)) {
       if let Some(ts) = ir.last_ts {
         index_ts.push((ir.room.clone(), ts));
       }
       let can_stop = ir.room.kind == RoomKind::Session && session_ctrl;
       let can_resolve_dialog = ir.room.kind == RoomKind::Session && session_ctrl;
       let can_rename = ir.room.kind == RoomKind::Session && session_ctrl && session_rename;
+      let lifecycle = session_ctrl && session_lifecycle;
       let can_interrupt = ir.room.kind == RoomKind::Session && session_ctrl && session_interrupt && ir.agent.as_deref().is_some_and(tmgr_ipc::session_ctrl::interrupt_agent);
       match rooms.iter_mut().find(|r| r.room == ir.room) {
         Some(r) => {
@@ -2904,33 +2914,42 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           r.can_resolve_dialog = can_resolve_dialog;
           r.can_rename = can_rename;
           r.can_interrupt = can_interrupt;
+          r.set_lifecycle_flags(lifecycle);
         }
-        None => rooms.push(RoomInfo {
-          room: ir.room.clone(),
-          title: ir.title.clone(),
-          agent: ir.agent.clone(),
-          state: ir.state.clone(),
-          context_pct: ir.context_pct,
-          context_tokens: ir.context_tokens,
-          model: ir.model.clone(),
-          effort: ir.effort.clone(),
-          effort_options: ir.effort_options.clone(),
-          last: None,
-          local: false,
-          unrestricted: false,
-          mention: None,
-          terminal_draft: ir.terminal_draft.clone(),
-          questions: ir.questions.clone(),
-          artifact_count: ir.artifact_count,
-          active_dialog: ir.active_dialog.clone(),
-          capture_blocked: ir.capture_blocked,
-          switch_available: ir.switch_available,
-          can_stop,
-          can_dismiss_questions: session_ctrl,
-          can_resolve_dialog,
-          can_rename,
-          can_interrupt,
-        }),
+        None => {
+          let mut info = RoomInfo {
+            room: ir.room.clone(),
+            title: ir.title.clone(),
+            agent: ir.agent.clone(),
+            state: ir.state.clone(),
+            context_pct: ir.context_pct,
+            context_tokens: ir.context_tokens,
+            model: ir.model.clone(),
+            effort: ir.effort.clone(),
+            effort_options: ir.effort_options.clone(),
+            last: None,
+            local: false,
+            unrestricted: false,
+            mention: None,
+            terminal_draft: ir.terminal_draft.clone(),
+            questions: ir.questions.clone(),
+            artifact_count: ir.artifact_count,
+            active_dialog: ir.active_dialog.clone(),
+            capture_blocked: ir.capture_blocked,
+            switch_available: ir.switch_available,
+            can_stop,
+            can_dismiss_questions: session_ctrl,
+            can_resolve_dialog,
+            can_rename,
+            can_interrupt,
+            can_resume: false,
+            can_restart: false,
+            can_fork: false,
+            can_close: false,
+          };
+          info.set_lifecycle_flags(lifecycle);
+          rooms.push(info);
+        }
       }
     }
     let ts_of = |r: &RoomInfo| r.last.as_ref().map(|m| m.ts_ms).or_else(|| index_ts.iter().find(|(room, _)| *room == r.room).map(|(_, ts)| *ts));

@@ -61,6 +61,7 @@ const setup = (over: Partial<ManagerApi> = {}) => {
 		remove: jest.fn(async () => undefined),
 		rename: jest.fn(async () => undefined),
 		interrupt: jest.fn(async () => undefined),
+		lifecycle: jest.fn(async (room: RoomRef) => ({ ...room, session: 's9' })),
 		onMessage: jest.fn(async (h) => {
 			push = h;
 			return () => {};
@@ -2223,6 +2224,133 @@ describe('chat control', () => {
 			expect(t.api.stop).not.toHaveBeenCalled();
 			expect(t.api.remove).not.toHaveBeenCalled();
 		}
+	});
+});
+
+describe('session lifecycle', () => {
+	const S9: RoomRef = { ...S1, session: 's9' };
+	const exited = { ...info(S1), state: 'exited', can_resume: true };
+	const running = {
+		...info(S1),
+		state: 'working',
+		can_restart: true,
+		can_fork: true,
+	};
+	const remoteExited = { ...exited, local: false, can_close: true };
+
+	const open = async (first: RoomInfo, extra: Partial<ManagerApi> = {}) => {
+		let listed = [first, info(MGR)];
+		const t = setup({ rooms: jest.fn(async () => listed), ...extra });
+		await t.store.init();
+		await t.store.select(S1_KEY);
+		return { ...t, list: (next: RoomInfo[]) => (listed = next) };
+	};
+
+	it('resume opens the new room once it is listed', async () => {
+		const t = await open(exited);
+		(t.api.lifecycle as jest.Mock).mockImplementation(async (room: RoomRef) => {
+			t.list([{ ...info(S9), state: 'working' }, info(MGR)]);
+			return { ...room, session: 's9' };
+		});
+		expect(await t.store.lifecycleActive('resume')).toBe(true);
+		expect(t.api.lifecycle).toHaveBeenCalledWith(S1, 'resume');
+		expect(t.store.activeKey).toBe(roomKey(S9));
+		expect(t.store.control.busy).toBe(false);
+	});
+
+	it('fork keeps the old room and opens the new one', async () => {
+		const t = await open(running);
+		(t.api.lifecycle as jest.Mock).mockImplementation(async () => {
+			t.list([running, info(S9), info(MGR)]);
+			return S9;
+		});
+		expect(await t.store.lifecycleActive('fork')).toBe(true);
+		expect(t.store.activeKey).toBe(roomKey(S9));
+		expect(t.store.rooms.some((r) => roomKey(r.room) === S1_KEY)).toBe(true);
+	});
+
+	it('gives up showing a room that never appears within a short bound', async () => {
+		jest.useFakeTimers();
+		try {
+			const t = await open(exited);
+			const done = t.store.lifecycleActive('resume');
+			await jest.advanceTimersByTimeAsync(10_000);
+			expect(await done).toBe(true);
+			expect(t.store.activeKey).toBe(S1_KEY);
+			expect((t.api.rooms as jest.Mock).mock.calls.length).toBeLessThan(15);
+		} finally {
+			jest.useRealTimers();
+		}
+	});
+
+	it('is refused without the matching flag or while busy', async () => {
+		const t = await open({ ...info(S1), state: 'working' });
+		for (const op of ['resume', 'restart', 'fork'] as const)
+			expect(await t.store.lifecycleActive(op)).toBe(false);
+		expect(t.api.lifecycle).not.toHaveBeenCalled();
+		const r = await open(exited);
+		r.store.control.busy = true;
+		expect(await r.store.lifecycleActive('resume')).toBe(false);
+		expect(r.api.lifecycle).not.toHaveBeenCalled();
+	});
+
+	it('shows a runner error and stays on the room', async () => {
+		const lifecycle = jest.fn(async () => {
+			throw new Error('A bypass session cannot be resumed from chat.');
+		});
+		const t = await open(exited, { lifecycle });
+		expect(await t.store.lifecycleActive('resume')).toBe(false);
+		expect(t.store.control.error).toBe(
+			'A bypass session cannot be resumed from chat.',
+		);
+		expect(t.store.control.busy).toBe(false);
+		expect(t.store.activeKey).toBe(S1_KEY);
+	});
+
+	it('restart asks for confirmation, then restarts and opens the new room', async () => {
+		const t = await open(running);
+		(t.api.lifecycle as jest.Mock).mockImplementation(async () => {
+			t.list([info(S9), info(MGR)]);
+			return S9;
+		});
+		expect(await t.store.restartActive()).toBe(false);
+		expect(t.api.lifecycle).not.toHaveBeenCalled();
+		t.store.openControl('restart');
+		expect(t.store.control.open).toBe('restart');
+		expect(await t.store.restartActive()).toBe(true);
+		expect(t.api.lifecycle).toHaveBeenCalledWith(S1, 'restart');
+		expect(t.store.control.open).toBeNull();
+		expect(t.store.activeKey).toBe(roomKey(S9));
+	});
+
+	it('a restart error keeps the confirmation open', async () => {
+		const lifecycle = jest.fn(async () => {
+			throw new Error('stopped, not restarted: nope');
+		});
+		const t = await open(running, { lifecycle });
+		t.store.openControl('restart');
+		expect(await t.store.restartActive()).toBe(false);
+		expect(t.store.control.open).toBe('restart');
+		expect(t.store.control.error).toBe('stopped, not restarted: nope');
+	});
+
+	it('restart does not open for an exited room or one without can_restart', async () => {
+		for (const room of [exited, { ...info(S1), state: 'working' }]) {
+			const t = await open(room);
+			t.store.openControl('restart');
+			expect(t.store.control.open).toBeNull();
+		}
+	});
+
+	it('a remote exited room can be closed only when it can_close', async () => {
+		const t = await open(remoteExited);
+		t.store.openControl('delete');
+		expect(t.store.control.open).toBe('delete');
+		await t.store.deleteActive();
+		expect(t.api.remove).toHaveBeenCalledWith(S1);
+		const off = await open({ ...remoteExited, can_close: false });
+		off.store.openControl('delete');
+		expect(off.store.control.open).toBeNull();
 	});
 });
 

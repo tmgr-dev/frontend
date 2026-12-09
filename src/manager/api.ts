@@ -213,6 +213,11 @@ export const managerRemove = (room: RoomRef) =>
 export const managerInterrupt = (room: RoomRef) =>
 	invoke<void>('manager_interrupt', { room });
 
+export const managerLifecycle = (
+	room: RoomRef,
+	op: 'resume' | 'restart' | 'fork',
+) => invoke<RoomRef>('manager_lifecycle', { room, op });
+
 export const managerRename = (room: RoomRef, name: string) =>
 	invoke<void>('manager_rename', { room, name });
 

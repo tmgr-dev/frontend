@@ -29,15 +29,7 @@
 					:disabled="busy"
 					@click="$emit('confirm')"
 				>
-					{{
-						busy
-							? $t('manager.control.working')
-							: $t(
-									mode === 'delete'
-										? 'manager.control.confirmDelete'
-										: 'manager.control.confirmForce',
-								)
-					}}
+					{{ busy ? $t('manager.control.working') : $t(CONFIRM_KEYS[mode]) }}
 				</button>
 			</div>
 		</div>
@@ -47,6 +39,12 @@
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
 	import { dialogKeydown, focusInitial } from './trust/trustHelpers';
+
+	const CONFIRM_KEYS = {
+		force: 'manager.control.confirmForce',
+		delete: 'manager.control.confirmDelete',
+		restart: 'manager.control.confirmRestart',
+	} as const;
 
 	export default defineComponent({
 		name: 'ManagerControlDialog',
@@ -58,6 +56,7 @@
 		},
 		emits: ['confirm', 'cancel'],
 		data: () => ({
+			CONFIRM_KEYS,
 			waitHint: false,
 			opener: null as HTMLElement | null,
 		}),

@@ -5758,3 +5758,84 @@ fn interrupt_is_offered_only_for_session_rooms_of_agents_with_an_interrupt_key()
   let (a, _r, sess) = interrupt_pair(&fake, &clock, true, None);
   assert!(a.rooms().unwrap().iter().any(|i| i.room == sess && !i.can_interrupt));
 }
+
+fn lifecycle_pair(fake: &Fake, clock: &Clock, flag: bool, agent: Option<&str>, state: &str) -> (Engine, Engine, RoomRef) {
+  let (a, r) = runner_pair(fake, clock);
+  let machine = room().machine;
+  let mut sess = session_room(&machine, "s_abcdefghij");
+  sess["state"] = json!(state);
+  if let Some(agent) = agent {
+    sess["agent"] = json!(agent);
+  }
+  let mut index = rooms_payload(&machine, "top", json!([manager_room(&machine), sess]));
+  index["session_ctrl"] = json!(true);
+  if flag {
+    index["session_lifecycle"] = json!(true);
+  }
+  post_rooms(&r, &my_id(&a), IDX_ID, &index);
+  a.poll_once().unwrap();
+  let sess = RoomRef { kind: RoomKind::Session, machine, session: Some("s_abcdefghij".into()) };
+  (a, r, sess)
+}
+
+#[test]
+fn lifecycle_ops_are_refused_without_the_runner_flag_and_send_nothing() {
+  use tmgr_ipc::session_ctrl::SessionCtrlOp as Op;
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r, sess) = lifecycle_pair(&fake, &clock, false, Some("claude-code"), "exited");
+  let before = bodies_to(&fake, &my_id(&r)).len();
+  for op in [Op::Resume, Op::Restart, Op::Fork, Op::Close] {
+    assert_eq!(a.session_ctrl_rpc(&sess, op, None).unwrap_err(), crate::manager::relay::port::LIFECYCLE_UNSUPPORTED);
+  }
+  assert_eq!(bodies_to(&fake, &my_id(&r)).len(), before);
+  assert!(a.rooms().unwrap().iter().all(|i| !i.can_resume && !i.can_restart && !i.can_fork && !i.can_close));
+}
+
+#[test]
+fn lifecycle_flags_follow_the_room_state_and_agent() {
+  let flags = |state: &str, agent: Option<&str>, flag: bool| {
+    let (fake, clock) = (Fake::default(), Clock::new(T0));
+    let (a, _r, sess) = lifecycle_pair(&fake, &clock, flag, agent, state);
+    let rooms = a.rooms().unwrap();
+    assert!(rooms.iter().any(|i| i.room.kind == RoomKind::Manager && !i.can_resume && !i.can_restart && !i.can_fork && !i.can_close));
+    let i = rooms.into_iter().find(|i| i.room == sess).unwrap();
+    (i.can_resume, i.can_restart, i.can_fork, i.can_close)
+  };
+  assert_eq!(flags("exited", Some("claude-code"), true), (true, false, true, true));
+  assert_eq!(flags("working", Some("codex"), true), (false, true, true, false));
+  assert_eq!(flags("waiting", Some("cursor-agent"), true), (false, true, false, false));
+  assert_eq!(flags("exited", None, true), (true, false, false, true));
+  assert_eq!(flags("exited", Some("claude-code"), false), (false, false, false, false));
+}
+
+#[test]
+fn restart_waits_long_for_the_new_session_id() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r, sess) = lifecycle_pair(&fake, &clock, true, Some("claude-code"), "working");
+  let rid = my_id(&r);
+  let rfp = a.lock().st.trusted.iter().find(|d| d.id == rid).unwrap().fp.clone();
+  let before = bodies_to(&fake, &rid).len();
+  let result = std::thread::scope(|s| {
+    let call = s.spawn(|| a.session_ctrl_rpc(&sess, tmgr_ipc::session_ctrl::SessionCtrlOp::Restart, None));
+    let started = std::time::Instant::now();
+    let req = loop {
+      let found = bodies_to(&fake, &rid).into_iter().skip(before).map(|m| open_as(&r, &m)).find(|o| o.kind == "session_ctrl_req");
+      if let Some(o) = found {
+        break o;
+      }
+      assert!(started.elapsed() < Duration::from_secs(5), "no session_ctrl_req was posted");
+      std::thread::sleep(Duration::from_millis(10));
+    };
+    let parsed: tmgr_ipc::session_ctrl::SessionCtrlReq = serde_json::from_value(req.payload.clone()).unwrap();
+    parsed.validate().unwrap();
+    assert_eq!(parsed.op, tmgr_ipc::session_ctrl::SessionCtrlOp::Restart);
+    assert!(parsed.exp_ms >= T0 + 30_000 && parsed.exp_ms <= T0 + 60_000);
+    let res = tmgr_ipc::session_ctrl::SessionCtrlRes::ok_lifecycle(&parsed.req_id, "s_newsession1");
+    let opened = Opened { from: rid.clone(), from_fp: rfp.clone(), kind: "session_ctrl_res".into(), id: "d_0001".into(), sent_at: T0, seq: 1, trusted: true, payload: serde_json::to_value(res).unwrap() };
+    let mut g = a.lock();
+    assert!(a.handle(&mut g, &opened, T0).is_some());
+    drop(g);
+    call.join().unwrap()
+  });
+  assert_eq!(result.unwrap().session.as_deref(), Some("s_newsession1"));
+}

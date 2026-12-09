@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::backend::{ChatMessage, HistoryParams, ManagerBackend, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, SlashCommand, StopOutcome, MAX_HISTORY};
+use super::backend::{ChatMessage, HistoryParams, LifecycleOp, ManagerBackend, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, SlashCommand, StopOutcome, MAX_HISTORY};
 use super::local::{rename_error, LocalPort};
 use super::relay::port::RelayPort;
 
@@ -17,7 +17,6 @@ pub fn without_mention(mut m: ChatMessage) -> ChatMessage {
   m
 }
 
-const CONTROL_LOCAL_ONLY: &str = "only this machine's chats can be stopped or deleted here";
 
 enum Route {
   Local,
@@ -90,6 +89,7 @@ impl ManagerBackend for CompositeBackend {
         r.can_dismiss_questions = true;
         r.can_resolve_dialog = r.room.kind == RoomKind::Session;
         r.can_interrupt = r.room.kind == RoomKind::Session && r.agent.as_deref().is_some_and(tmgr_ipc::session_ctrl::interrupt_agent);
+        r.set_lifecycle_flags(true);
       }
     }
     let pinned = |r: &RoomInfo| r.room.kind == RoomKind::Manager && own.as_deref() == Some(r.room.machine.as_str());
@@ -183,7 +183,10 @@ impl ManagerBackend for CompositeBackend {
   fn remove(&self, room: &RoomRef) -> Result<(), String> {
     match self.route(room)? {
       Route::Local => self.local.remove(room),
-      Route::Relay => Err(CONTROL_LOCAL_ONLY.into()),
+      Route::Relay => {
+        self.relay.session_ctrl_rpc(room, tmgr_ipc::session_ctrl::SessionCtrlOp::Close, None)?;
+        Ok(())
+      }
     }
   }
 
@@ -200,6 +203,22 @@ impl ManagerBackend for CompositeBackend {
       Route::Relay => {
         self.relay.session_ctrl_rpc(room, tmgr_ipc::session_ctrl::SessionCtrlOp::Interrupt, None)?;
         Ok(())
+      }
+    }
+  }
+
+  fn lifecycle(&self, room: &RoomRef, op: LifecycleOp) -> Result<RoomRef, String> {
+    match self.route(room)? {
+      Route::Local => self.local.lifecycle(room, op),
+      Route::Relay => {
+        let wire = match op {
+          LifecycleOp::Resume => tmgr_ipc::session_ctrl::SessionCtrlOp::Resume,
+          LifecycleOp::Restart => tmgr_ipc::session_ctrl::SessionCtrlOp::Restart,
+          LifecycleOp::Fork => tmgr_ipc::session_ctrl::SessionCtrlOp::Fork,
+        };
+        let res = self.relay.session_ctrl_rpc(room, wire, None)?;
+        let session = res.session.ok_or_else(|| "malformed response from remote runner".to_owned())?;
+        Ok(RoomRef { kind: RoomKind::Session, machine: room.machine.clone(), session: Some(session) })
       }
     }
   }
@@ -451,6 +470,10 @@ mod tests {
       can_resolve_dialog: false,
       can_rename: false,
       can_interrupt: false,
+      can_resume: false,
+      can_restart: false,
+      can_fork: false,
+      can_close: false,
     }
   }
 
@@ -548,6 +571,10 @@ mod tests {
       self.note("interrupt");
       self.up()
     }
+    fn lifecycle(&self, room: &RoomRef, _: LifecycleOp) -> Result<RoomRef, String> {
+      self.note("lifecycle");
+      self.up().map(|()| RoomRef { session: Some("s_newlocal".into()), ..room.clone() })
+    }
     fn mention_inject(&self, _: &RoomRef, _: &str, _: bool) -> Result<(), String> {
       self.note("inject");
       self.up()
@@ -585,9 +612,22 @@ mod tests {
     calls: Mutex<Vec<&'static str>>,
     renamed: Mutex<Vec<String>>,
     rename_err: Option<String>,
+    ctrl_ops: Mutex<Vec<tmgr_ipc::session_ctrl::SessionCtrlOp>>,
+    ctrl_session: Option<String>,
+    ctrl_on: bool,
   }
 
   impl RelayPort for FakeRelay {
+    fn session_ctrl_rpc(&self, _: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, _: Option<&str>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
+      if !self.ctrl_on {
+        return Err("chat sync is not set up".into());
+      }
+      self.ctrl_ops.lock().unwrap().push(op);
+      Ok(match &self.ctrl_session {
+        Some(s) => tmgr_ipc::session_ctrl::SessionCtrlRes::ok_lifecycle("req", s.as_str()),
+        None => tmgr_ipc::session_ctrl::SessionCtrlRes::ok_close("req"),
+      })
+    }
     fn rename_rpc(&self, _: &RoomRef, name: &str) -> Result<(), String> {
       self.renamed.lock().unwrap().push(name.to_owned());
       self.rename_err.clone().map_or(Ok(()), Err)
@@ -821,7 +861,6 @@ mod tests {
     assert_eq!(*l.calls.lock().unwrap(), ["stop", "force", "remove"]);
     assert!(c.stop(&far_sess(), false).is_err());
     assert!(c.stop(&far_sess(), true).is_err());
-    assert!(c.remove(&far_sess()).is_err());
     let unknown = room(RoomKind::Session, "mx_none", Some("z"));
     assert_eq!(c.remove(&unknown).unwrap_err(), "unknown room");
     assert_eq!(l.calls.lock().unwrap().len(), 3);
@@ -843,6 +882,55 @@ mod tests {
     assert_eq!(*l.calls.lock().unwrap(), ["interrupt"]);
     assert!(c.interrupt(&far_sess()).is_err());
     assert_eq!(l.calls.lock().unwrap().len(), 1);
+  }
+
+  #[test]
+  fn lifecycle_routes_local_to_the_runner_and_far_rooms_over_the_relay() {
+    use tmgr_ipc::session_ctrl::SessionCtrlOp as Wire;
+    let relay = FakeRelay { ctrl_on: true, ctrl_session: Some("s_newfar".into()), ..relay_with_far() };
+    let (c, l, r) = build(FakeLocal::default(), relay);
+    let mine_sess = room(RoomKind::Session, ME, Some("s_abcdefghij"));
+    assert_eq!(c.lifecycle(&mine_sess, LifecycleOp::Restart).unwrap().session.as_deref(), Some("s_newlocal"));
+    assert_eq!(*l.calls.lock().unwrap(), ["lifecycle"]);
+    assert!(r.ctrl_ops.lock().unwrap().is_empty());
+    for (op, wire) in [(LifecycleOp::Resume, Wire::Resume), (LifecycleOp::Restart, Wire::Restart), (LifecycleOp::Fork, Wire::Fork)] {
+      let got = c.lifecycle(&far_sess(), op).unwrap();
+      assert_eq!(got, room(RoomKind::Session, FAR, Some("s_newfar")));
+      assert_eq!(r.ctrl_ops.lock().unwrap().last(), Some(&wire));
+    }
+    assert_eq!(l.calls.lock().unwrap().len(), 1);
+  }
+
+  #[test]
+  fn relay_lifecycle_without_a_session_in_the_reply_is_malformed() {
+    let (c, ..) = build(FakeLocal::default(), FakeRelay { ctrl_on: true, ..relay_with_far() });
+    assert_eq!(c.lifecycle(&far_sess(), LifecycleOp::Resume).unwrap_err(), "malformed response from remote runner");
+  }
+
+  #[test]
+  fn remove_of_a_far_room_goes_over_the_relay_as_close() {
+    let (c, l, r) = build(FakeLocal::default(), FakeRelay { ctrl_on: true, ..relay_with_far() });
+    c.remove(&far_sess()).unwrap();
+    assert_eq!(*r.ctrl_ops.lock().unwrap(), [tmgr_ipc::session_ctrl::SessionCtrlOp::Close]);
+    assert!(l.calls.lock().unwrap().is_empty());
+  }
+
+  #[test]
+  fn local_rooms_get_lifecycle_flags_from_their_state_and_agent() {
+    let flags = |r: &RoomInfo| (r.can_resume, r.can_restart, r.can_fork, r.can_close);
+    let mut running = info(room(RoomKind::Session, ME, Some("a")));
+    running.agent = Some("claude-code".into());
+    running.state = Some("working".into());
+    let mut exited = info(room(RoomKind::Session, ME, Some("b")));
+    exited.agent = Some("cursor-agent".into());
+    exited.state = Some("exited".into());
+    let local = FakeLocal { rooms: vec![info(mine()), running, exited], ..Default::default() };
+    let (c, ..) = build(local, FakeRelay::default());
+    let rooms = c.rooms().unwrap();
+    let by = |s: &str| rooms.iter().find(|r| r.room.session.as_deref() == Some(s)).unwrap();
+    assert_eq!(flags(by("a")), (false, true, true, false));
+    assert_eq!(flags(by("b")), (true, false, false, true));
+    assert_eq!(flags(rooms.iter().find(|r| r.room.kind == RoomKind::Manager).unwrap()), (false, false, false, false));
   }
 
   #[test]

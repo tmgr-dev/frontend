@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use tmgr_chat_relay::engine::blob::{parts_for, MAX_LOCAL_BYTES, PART_BYTES};
 use tmgr_ipc::chat::{method, BlobPutParams, BlobPutResult, PollAnswer, PollPick};
 
-use super::backend::{ChatMessage, HistoryParams, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, StopOutcome, MAX_HISTORY};
+use super::backend::{ChatMessage, HistoryParams, LifecycleOp, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, StopOutcome, MAX_HISTORY};
 
 pub trait LocalPort: Send + Sync {
   fn machine(&self) -> Result<String, String>;
@@ -29,6 +29,9 @@ pub trait LocalPort: Send + Sync {
   fn remove(&self, room: &RoomRef) -> Result<(), String>;
   fn rename(&self, room: &RoomRef, name: &str) -> Result<(), String>;
   fn interrupt(&self, _room: &RoomRef) -> Result<(), String> {
+    Err(NOT_RUNNING.to_owned())
+  }
+  fn lifecycle(&self, _room: &RoomRef, _op: LifecycleOp) -> Result<RoomRef, String> {
     Err(NOT_RUNNING.to_owned())
   }
   fn mention_inject(&self, room: &RoomRef, mention_id: &str, confirmed_risky: bool) -> Result<(), String>;
@@ -81,7 +84,12 @@ pub trait LocalPort: Send + Sync {
 
 pub trait ChatCall: Send + Sync {
   fn call(&self, method: &str, params: Value) -> Result<Value, String>;
+  fn call_within(&self, method: &str, params: Value, _deadline: Duration) -> Result<Value, String> {
+    self.call(method, params)
+  }
 }
+
+const LIFECYCLE_DEADLINE: Duration = Duration::from_secs(30);
 
 const NOT_RUNNING: &str = "This chat is not running.";
 
@@ -149,6 +157,14 @@ fn interrupt_error(e: String) -> String {
     "The agent is not working right now.".to_owned()
   } else if e.contains("no interrupt key") {
     "This agent cannot be interrupted from here. Use Stop.".to_owned()
+  } else {
+    control_error(e)
+  }
+}
+
+fn lifecycle_error(e: String) -> String {
+  if e.contains("unknown method") {
+    "Restart the tmgr runner to use this from here.".to_owned()
   } else {
     control_error(e)
   }
@@ -314,6 +330,13 @@ impl LocalPort for RunnerLocal {
     self.runner.call(method::INTERRUPT, serde_json::json!({ "room": room })).map(drop).map_err(interrupt_error)
   }
 
+  fn lifecycle(&self, room: &RoomRef, op: LifecycleOp) -> Result<RoomRef, String> {
+    let params = serde_json::json!({ "room": room, "op": op });
+    let reply = self.runner.call_within(method::LIFECYCLE, params, LIFECYCLE_DEADLINE).map_err(lifecycle_error)?;
+    let session = reply.get("session").and_then(Value::as_str).ok_or_else(|| "malformed response from the runner".to_owned())?;
+    Ok(RoomRef { kind: RoomKind::Session, machine: room.machine.clone(), session: Some(session.to_owned()) })
+  }
+
   fn poll_answer(&self, card_id: &str, picks: &[PollPick]) -> Result<(), String> {
     let answer = PollAnswer { v: 1, card_id: card_id.to_owned(), answers: picks.to_vec() };
     answer.validate()?;
@@ -451,6 +474,10 @@ impl LocalPort for RunnerLocal {
 impl ChatCall for crate::runner::Runner {
   fn call(&self, method: &str, params: Value) -> Result<Value, String> {
     self.chat_call(method, params)
+  }
+
+  fn call_within(&self, method: &str, params: Value, deadline: Duration) -> Result<Value, String> {
+    self.chat_call_within(method, params, deadline)
   }
 }
 
@@ -1004,6 +1031,29 @@ mod tests {
       let (l, f) = local(|method, _| if method == "chat.rooms" { Ok(rooms_reply()) } else { Ok(sess_json("working", true)) });
       assert!(l.interrupt(&sess_room()).is_err());
       assert!(!methods(&f).contains(&"chat.interrupt".to_owned()));
+    }
+
+    #[test]
+    fn lifecycle_calls_chat_lifecycle_and_returns_the_new_room() {
+      let (l, f) = local(|method, _| if method == "chat.lifecycle" { Ok(json!({ "ok": true, "session": "s_newsession1" })) } else { Ok(Value::Null) });
+      let got = l.lifecycle(&sess_room(), LifecycleOp::Fork).unwrap();
+      assert_eq!(got, RoomRef { kind: RoomKind::Session, machine: "mx_a".into(), session: Some("s_newsession1".into()) });
+      let log = f.log.lock().unwrap();
+      let last = log.last().unwrap();
+      assert_eq!(last.0, "chat.lifecycle");
+      assert_eq!((last.1["op"].as_str(), last.1["room"]["session"].as_str()), (Some("fork"), Some(SID)));
+    }
+
+    #[test]
+    fn lifecycle_errors_become_clear_messages() {
+      let reply = |raw: &'static str| {
+        let (l, _) = local(move |_, _| Err(raw.into()));
+        l.lifecycle(&sess_room(), LifecycleOp::Restart).unwrap_err()
+      };
+      assert_eq!(reply("unknown_method: unknown method chat.lifecycle"), "Restart the tmgr runner to use this from here.");
+      assert_eq!(reply("forbidden: a bypass session cannot be restarted from chat"), "forbidden: a bypass session cannot be restarted from chat");
+      let (l, _) = local(|_, _| Ok(json!({ "ok": true })));
+      assert_eq!(l.lifecycle(&sess_room(), LifecycleOp::Resume).unwrap_err(), "malformed response from the runner");
     }
 
     #[test]

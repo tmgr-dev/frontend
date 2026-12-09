@@ -97,6 +97,7 @@ export interface ManagerApi {
 	remove: typeof realApi.managerRemove;
 	rename?: typeof realApi.managerRename;
 	interrupt?: typeof realApi.managerInterrupt;
+	lifecycle?: typeof realApi.managerLifecycle;
 	caps?: typeof realApi.runnerCaps;
 	status?: typeof realApi.runnerStatus;
 	mentionInject?: typeof realApi.managerMentionInject;
@@ -157,6 +158,14 @@ const RUNNER_UNUSABLE = ['disabled', 'absent'];
 const BLOBS_NEED_UPDATE = 'Update tmgr on this machine to send files';
 const BLOBS_NO_MENTION = 'Files cannot be sent with a mention';
 const MAX_JUMP_PAGES = 20;
+const LIFECYCLE_SHOW_POLLS = 8;
+const LIFECYCLE_SHOW_WAIT_MS = 400;
+type LifecycleOp = 'resume' | 'restart' | 'fork';
+const LIFECYCLE_FLAG = {
+	resume: 'can_resume',
+	restart: 'can_restart',
+	fork: 'can_fork',
+} as const;
 const QUEUE_POLL_MS = 2000;
 const POST_SEND_POLLS = 3;
 const ACTIVITY_TTL_MS = 60_000;
@@ -735,7 +744,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			form: emptyForm(),
 		},
 		control: {
-			open: null as 'force' | 'delete' | null,
+			open: null as 'force' | 'delete' | 'restart' | null,
 			key: null as string | null,
 			busy: false,
 			error: '',
@@ -2069,18 +2078,32 @@ export const createManagerStore = (api: ManagerApi) => {
 			key: string | null,
 			allowRemoteStop = false,
 			allowRemoteRename = false,
+			allowRemoteClose = false,
 		): RoomInfo | null {
 			const info = store.rooms.find((r) => roomKey(r.room) === key);
 			if (!info || info.room.kind !== 'session') return null;
 			if (info.local !== false) return info;
 			if (allowRemoteRename && info.can_rename === true) return info;
+			if (allowRemoteClose && info.can_close === true) return info;
 			return allowRemoteStop && info.can_stop === true ? info : null;
 		},
 
-		openControl(mode: 'force' | 'delete') {
-			const info = store.controllable(store.activeKey, mode === 'force');
+		openControl(mode: 'force' | 'delete' | 'restart') {
+			const info =
+				mode === 'restart'
+					? store.lifecycleRoom(store.activeKey, 'restart')
+					: store.controllable(
+							store.activeKey,
+							mode === 'force',
+							false,
+							mode === 'delete',
+						);
 			if (!info || store.control.busy) return;
-			if ((info.state === 'exited') !== (mode === 'delete')) return;
+			if (
+				mode !== 'restart' &&
+				(info.state === 'exited') !== (mode === 'delete')
+			)
+				return;
 			store.control.key = roomKey(info.room);
 			store.control.error = '';
 			store.control.stillRunning = false;
@@ -2099,7 +2122,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			reportStill: boolean,
 			act: (room: RoomRef) => Promise<boolean>,
 		) {
-			const info = store.controllable(key, !wantExited);
+			const info = store.controllable(key, !wantExited, false, wantExited);
 			const ctl = store.control;
 			if (!key || !info || ctl.busy) return;
 			if ((info.state === 'exited') !== wantExited) return;
@@ -2150,6 +2173,56 @@ export const createManagerStore = (api: ManagerApi) => {
 				}
 				return true;
 			});
+		},
+
+		lifecycleRoom(key: string | null, op: LifecycleOp): RoomInfo | null {
+			const info = store.rooms.find((r) => roomKey(r.room) === key);
+			if (!info || info.room.kind !== 'session') return null;
+			return info[LIFECYCLE_FLAG[op]] === true ? info : null;
+		},
+
+		async lifecycleActive(
+			op: LifecycleOp,
+			key: string | null = store.activeKey,
+		): Promise<boolean> {
+			const info = store.lifecycleRoom(key, op);
+			const ctl = store.control;
+			if (!key || !info || ctl.busy || !api.lifecycle) return false;
+			ctl.key = key;
+			ctl.busy = true;
+			ctl.error = '';
+			ctl.stillRunning = false;
+			let created: RoomRef | null = null;
+			try {
+				created = await api.lifecycle(info.room, op);
+			} catch (e) {
+				ctl.error = errorText(e);
+			} finally {
+				ctl.busy = false;
+			}
+			if (!created) return false;
+			ctl.open = null;
+			await store.openCreated(created);
+			return true;
+		},
+
+		async restartActive(): Promise<boolean> {
+			if (store.control.open !== 'restart') return false;
+			return store.lifecycleActive('restart', store.control.key);
+		},
+
+		async openCreated(room: RoomRef) {
+			const key = roomKey(room);
+			for (let i = 0; i < LIFECYCLE_SHOW_POLLS; i++) {
+				await store.loadRooms().catch(() => undefined);
+				if (store.rooms.some((r) => roomKey(r.room) === key)) {
+					await store.select(key);
+					return;
+				}
+				await new Promise((resolve) =>
+					setTimeout(resolve, LIFECYCLE_SHOW_WAIT_MS),
+				);
+			}
 		},
 
 		async interruptActive(): Promise<boolean> {
@@ -2253,6 +2326,7 @@ export const useManagerStore = (): ManagerStore => {
 		remove: realApi.managerRemove,
 		rename: realApi.managerRename,
 		interrupt: realApi.managerInterrupt,
+		lifecycle: realApi.managerLifecycle,
 		caps: realApi.runnerCaps,
 		status: realApi.runnerStatus,
 		mentionInject: realApi.managerMentionInject,

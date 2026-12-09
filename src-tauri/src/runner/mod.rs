@@ -212,6 +212,11 @@ impl Runner {
     self.connect()?.0.call(method, params).map_err(err)
   }
 
+  pub fn chat_call_within(&self, method: &str, params: Value, deadline: Duration) -> Result<Value, String> {
+    self.gate()?;
+    self.connect()?.0.call_within(method, params, deadline).map_err(err)
+  }
+
   pub fn switch_plain(&self, session: &str, to: &str, model: &str) -> Result<tmgr_ipc::api::SwitchResp, String> {
     self.gate()?;
     api::check_session_id(session)?;

@@ -867,6 +867,12 @@ pub async fn manager_interrupt<R: Runtime>(app: AppHandle<R>, room: RoomRef) -> 
 }
 
 #[tauri::command]
+pub async fn manager_lifecycle<R: Runtime>(app: AppHandle<R>, room: RoomRef, op: backend::LifecycleOp) -> Result<RoomRef, String> {
+  let backend = backend_of(&app)?;
+  blocking(move || backend.lifecycle(&room, op)).await
+}
+
+#[tauri::command]
 pub async fn manager_remove<R: Runtime>(app: AppHandle<R>, room: RoomRef) -> Result<(), String> {
   let backend = backend_of(&app)?;
   blocking(move || backend.remove(&room)).await

@@ -133,6 +133,16 @@
 					<Icon name="pause" />{{ $t('manager.header.interrupt') }}
 				</button>
 				<button
+					v-if="canResume"
+					type="button"
+					class="btn sm ctl"
+					:disabled="busy"
+					:title="$t('manager.header.resumeHint')"
+					@click="$emit('resume')"
+				>
+					<Icon name="play" />{{ $t('manager.header.resume') }}
+				</button>
+				<button
 					v-if="canStop && !exited"
 					type="button"
 					class="btn sm ctl"
@@ -227,6 +237,9 @@
 			'search',
 			'switch',
 			'interrupt',
+			'resume',
+			'restart',
+			'fork',
 			'stop',
 			'force',
 			'delete',
@@ -298,7 +311,19 @@
 				);
 			},
 			canDelete(): boolean {
-				return this.info.room.kind === 'session' && this.info.local !== false;
+				return (
+					this.info.room.kind === 'session' &&
+					(this.info.local !== false || this.info.can_close === true)
+				);
+			},
+			canResume(): boolean {
+				return this.info.can_resume === true && this.exited;
+			},
+			canRestart(): boolean {
+				return this.info.can_restart === true && !this.exited;
+			},
+			canFork(): boolean {
+				return this.info.can_fork === true;
 			},
 			exited(): boolean {
 				return this.info.state === 'exited';
@@ -321,6 +346,18 @@
 					items.push({
 						id: 'switch',
 						label: this.$t('manager.header.switchAgent'),
+					});
+				if (this.canRestart)
+					items.push({
+						id: 'restart',
+						label: this.$t('manager.header.restart'),
+						disabled: this.busy,
+					});
+				if (this.canFork)
+					items.push({
+						id: 'fork',
+						label: this.$t('manager.header.fork'),
+						disabled: this.busy,
 					});
 				if (this.info.room.session)
 					items.push({
@@ -361,6 +398,8 @@
 				else if (id === 'switch') this.$emit('switch');
 				else if (id === 'copy') void copyText(this.info.room.session ?? '');
 				else if (id === 'force') this.$emit('force');
+				else if (id === 'restart') this.$emit('restart');
+				else if (id === 'fork') this.$emit('fork');
 			},
 			onRenameEnter(e: KeyboardEvent): void {
 				if (e.isComposing) return;

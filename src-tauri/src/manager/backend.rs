@@ -187,6 +187,33 @@ pub struct RoomInfo {
   pub can_rename: bool,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub can_interrupt: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub can_resume: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub can_restart: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub can_fork: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub can_close: bool,
+}
+
+impl RoomInfo {
+  pub fn set_lifecycle_flags(&mut self, allowed: bool) {
+    let session = allowed && self.room.kind == RoomKind::Session;
+    let exited = self.state.as_deref() == Some("exited");
+    self.can_resume = session && exited;
+    self.can_close = session && exited;
+    self.can_restart = session && !exited;
+    self.can_fork = session && self.agent.as_deref().is_some_and(|a| matches!(a, "claude-code" | "codex"));
+  }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LifecycleOp {
+  Resume,
+  Restart,
+  Fork,
 }
 
 fn yes() -> bool {
@@ -263,6 +290,9 @@ pub trait ManagerBackend: Send + Sync {
   fn remove(&self, room: &RoomRef) -> Result<(), String>;
   fn rename(&self, room: &RoomRef, name: &str) -> Result<(), String>;
   fn interrupt(&self, _room: &RoomRef) -> Result<(), String> {
+    Err("controlling chats needs the local runner".into())
+  }
+  fn lifecycle(&self, _room: &RoomRef, _op: LifecycleOp) -> Result<RoomRef, String> {
     Err("controlling chats needs the local runner".into())
   }
   fn mention_inject(&self, room: &RoomRef, mention_id: &str, confirmed_risky: bool) -> Result<(), String>;
@@ -441,6 +471,10 @@ impl ManagerBackend for StubBackend {
         can_resolve_dialog: false,
         can_rename: false,
         can_interrupt: false,
+        can_resume: false,
+        can_restart: false,
+        can_fork: false,
+        can_close: false,
       }];
       let mut sessions: Vec<RoomInfo> = s
         .sessions
@@ -470,6 +504,10 @@ impl ManagerBackend for StubBackend {
           can_resolve_dialog: true,
           can_rename: false,
           can_interrupt: false,
+          can_resume: false,
+          can_restart: false,
+          can_fork: false,
+          can_close: false,
         })
         .collect();
       sessions.sort_by(|a, b| b.last.as_ref().map(|m| m.ts_ms).cmp(&a.last.as_ref().map(|m| m.ts_ms)).then(a.title.cmp(&b.title)));

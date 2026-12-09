@@ -42,6 +42,7 @@
 		"allow-manager-remove",
 		"allow-manager-rename",
 		"allow-manager-interrupt",
+		"allow-manager-lifecycle",
 		"allow-manager-spawn-profiles",
 		"allow-manager-spawn-session",
 		"allow-manager-spawn-targets",
