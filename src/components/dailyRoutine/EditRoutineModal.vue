@@ -80,36 +80,100 @@
 							/>
 						</ERSection>
 
-						<!-- Category -->
+						<!-- Labels -->
 						<ERSection
-							:label="$t('dailyRoutine.editModal.fields.category')"
-							:hint="catName"
+							:label="$t('dailyRoutine.editModal.fields.labels')"
+							:hint="
+								selectedLabels.length > 1
+									? $t('dailyRoutine.labels.firstSetsColor')
+									: undefined
+							"
 						>
-							<div class="flex flex-wrap gap-1.5">
+							<div class="flex flex-wrap items-center gap-1.5">
 								<button
-									v-for="c in categories"
-									:key="c.id"
+									v-for="l in userLabels"
+									:key="l.id"
 									type="button"
+									:aria-pressed="draft.labelIds.includes(l.id)"
 									class="inline-flex items-center gap-1.5 rounded-pill border px-3 py-1.5 text-xs font-medium transition-colors"
 									:style="{
-										borderColor: draft.cat === c.id ? c.color : undefined,
-										background: draft.cat === c.id ? c.color + '22' : undefined,
+										borderColor: draft.labelIds.includes(l.id)
+											? l.color
+											: undefined,
+										background: draft.labelIds.includes(l.id)
+											? l.color + '22'
+											: undefined,
 									}"
 									:class="
-										draft.cat === c.id
+										draft.labelIds.includes(l.id)
 											? 'text-ink'
 											: 'border-line bg-surface-sunken text-ink-subtle hover:text-ink'
 									"
-									@click="draft.cat = c.id"
+									@click="toggleLabel(l.id)"
 								>
 									<span
 										class="h-1.5 w-1.5 rounded-pill"
-										:style="{ background: c.color }"
+										:style="{ background: l.color }"
 									/>
-									{{ c.name }}
+									{{ l.name }}
+								</button>
+								<button
+									v-if="!newLabelOpen"
+									type="button"
+									:aria-label="$t('dailyRoutine.labels.add')"
+									:title="$t('dailyRoutine.labels.add')"
+									class="inline-flex h-7 w-7 items-center justify-center rounded-pill border border-dashed border-line text-sm text-ink-subtle hover:text-ink"
+									data-testid="routine-label-add"
+									@click="openNewLabel"
+								>
+									+
 								</button>
 							</div>
+							<div
+								v-if="newLabelOpen"
+								class="mt-2 flex flex-col gap-2 rounded-card border border-line bg-surface-sunken p-2.5"
+								data-testid="routine-label-new"
+								@keydown.esc.stop="newLabelOpen = false"
+							>
+								<div class="flex items-center gap-2">
+									<input
+										ref="newLabelRef"
+										v-model="newLabelName"
+										type="text"
+										maxlength="32"
+										:placeholder="$t('dailyRoutine.labels.namePlaceholder')"
+										:aria-label="$t('dailyRoutine.labels.namePlaceholder')"
+										class="min-w-0 flex-1 rounded-md border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-hidden focus:border-line-strong"
+										@keydown.enter.prevent="createLabel"
+									/>
+									<button
+										type="button"
+										:disabled="!newLabelName.trim() || labelBusy"
+										class="rounded-md bg-brand px-2.5 py-1.5 text-xs font-semibold text-on-accent disabled:opacity-50"
+										@click="createLabel"
+									>
+										{{ $t('dailyRoutine.labels.create') }}
+									</button>
+								</div>
+								<LabelPalette v-model="newLabelColor" />
+							</div>
+							<div
+								v-if="labelError"
+								role="alert"
+								class="mt-1.5 text-xs text-status-fix-fg"
+							>
+								{{ labelError }}
+							</div>
+							<button
+								type="button"
+								class="mt-2 text-xs text-ink-subtle underline hover:text-ink"
+								data-testid="routine-labels-manage"
+								@click="manageOpen = true"
+							>
+								{{ $t('dailyRoutine.labels.manage') }}
+							</button>
 						</ERSection>
+						<ManageLabelsModal v-if="manageOpen" @close="manageOpen = false" />
 
 						<!-- Schedule mode (only for non-recurring) -->
 						<ERSection
@@ -433,24 +497,29 @@
 <script setup lang="ts">
 	import { currentLocale, t } from '@/i18n';
 	import { emitRoutineEditorOpened } from '@/tours/pageRoutineEvents';
-	import type { RoutineFrequency } from '@/types/dailyRoutine';
+	import type { RoutineFrequency, RoutineLabel } from '@/types/dailyRoutine';
 	import {
-		ROUTINE_CATEGORY_LIST,
-		resolveCategory,
+		LABEL_PALETTE,
+		MAX_LABELS_PER_ROUTINE,
+		NEUTRAL_COLOR,
 	} from '@/utils/dailyRoutines/categoryMap';
 	import { isSameTimestamp } from '@/utils/dailyRoutines/relativeTime';
 	import { currentTimeZone, todayIn } from '@/utils/timezone';
 	import {
 		computed,
+		nextTick,
 		onBeforeUnmount,
 		onMounted,
 		reactive,
 		ref,
 		watch,
 	} from 'vue';
+	import { useStore } from 'vuex';
 	import ConvertRoutineFields from './ConvertRoutineFields.vue';
 	import DRIcon from './DRIcon.vue';
 	import ERSection from './ERSection.vue';
+	import LabelPalette from './LabelPalette.vue';
+	import ManageLabelsModal from './ManageLabelsModal.vue';
 	import RoutineComments from './RoutineComments.vue';
 	import { routineDraftFrom, type RoutineDraft } from './routinePayload';
 
@@ -479,9 +548,15 @@
 
 	const titleRef = ref<HTMLInputElement | null>(null);
 
+	const store = useStore();
+	const userLabels = computed<RoutineLabel[]>(
+		() => store.state.routineLabels.labels,
+	);
+
 	const initial = routineDraftFrom(
 		props.routine ?? {},
 		todayIn(currentTimeZone()),
+		userLabels.value,
 	);
 
 	const draft = reactive<RoutineDraft>(initial);
@@ -542,9 +617,79 @@
 		return t('dailyRoutine.editModal.duration.m', { m });
 	});
 
-	const categories = ROUTINE_CATEGORY_LIST;
-	const catColor = computed(() => resolveCategory(draft.cat).color);
-	const catName = computed(() => resolveCategory(draft.cat).name);
+	const selectedLabels = computed(() =>
+		draft.labelIds
+			.map((id) => userLabels.value.find((l) => l.id === id))
+			.filter((l): l is RoutineLabel => !!l),
+	);
+	const catColor = computed(
+		() => selectedLabels.value[0]?.color ?? NEUTRAL_COLOR,
+	);
+
+	const labelError = ref('');
+	const manageOpen = ref(false);
+	const newLabelOpen = ref(false);
+	const newLabelName = ref('');
+	const newLabelColor = ref(LABEL_PALETTE[0]);
+	const newLabelRef = ref<HTMLInputElement | null>(null);
+	const labelBusy = ref(false);
+
+	watch(userLabels, (labels) => {
+		const ids = new Set(labels.map((l) => l.id));
+		if (draft.labelIds.some((id) => !ids.has(id)))
+			draft.labelIds = draft.labelIds.filter((id) => ids.has(id));
+	});
+
+	function toggleLabel(id: number) {
+		labelError.value = '';
+		if (draft.labelIds.includes(id)) {
+			draft.labelIds = draft.labelIds.filter((x) => x !== id);
+		} else if (draft.labelIds.length >= MAX_LABELS_PER_ROUTINE) {
+			labelError.value = t('dailyRoutine.labels.limitReached', {
+				n: MAX_LABELS_PER_ROUTINE,
+			});
+		} else {
+			draft.labelIds = [...draft.labelIds, id];
+		}
+	}
+
+	async function openNewLabel() {
+		labelError.value = '';
+		newLabelName.value = '';
+		newLabelColor.value =
+			LABEL_PALETTE[userLabels.value.length % LABEL_PALETTE.length];
+		newLabelOpen.value = true;
+		await nextTick();
+		newLabelRef.value?.focus();
+	}
+
+	async function createLabel() {
+		const name = newLabelName.value.trim();
+		if (!name || labelBusy.value) return;
+		if (draft.labelIds.length >= MAX_LABELS_PER_ROUTINE) {
+			labelError.value = t('dailyRoutine.labels.limitReached', {
+				n: MAX_LABELS_PER_ROUTINE,
+			});
+			return;
+		}
+		labelBusy.value = true;
+		labelError.value = '';
+		try {
+			const label: RoutineLabel = await store.dispatch('routineLabels/create', {
+				name,
+				color: newLabelColor.value,
+			});
+			draft.labelIds = [...draft.labelIds, label.id];
+			newLabelOpen.value = false;
+		} catch (e: any) {
+			labelError.value =
+				e?.response?.data?.errors?.name?.[0] ??
+				e?.response?.data?.message ??
+				t('dailyRoutine.labels.createError');
+		} finally {
+			labelBusy.value = false;
+		}
+	}
 	const DOW_LABEL_KEYS = [
 		'dailyRoutine.dow.mo',
 		'dailyRoutine.dow.tu',
@@ -659,7 +804,7 @@
 	}
 
 	function onKey(e: KeyboardEvent) {
-		if (e.key !== 'Escape' || props.confirmOpen) return;
+		if (e.key !== 'Escape' || props.confirmOpen || manageOpen.value) return;
 		const active = document.activeElement;
 		if (
 			active instanceof HTMLTextAreaElement &&

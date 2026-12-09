@@ -59,7 +59,7 @@
 						</button>
 						<span
 							class="h-2 w-2 shrink-0 rounded-pill"
-							:style="{ background: ev.routine_category.color }"
+							:style="{ background: colorOf(ev) }"
 						/>
 						<span
 							class="min-w-0 flex-1 truncate text-xs"
@@ -69,6 +69,7 @@
 						>
 							{{ ev.title }}
 						</span>
+						<LabelDots :labels="labelsOf(ev)" />
 						<CommentCountBadge
 							class="text-ink-subtle"
 							:count="ev.comments_count ?? 0"
@@ -93,9 +94,13 @@
 
 <script setup lang="ts">
 	import type { RoutineEntry } from '@/types/dailyRoutine';
+	import { useRoutineLabels } from '@/composable/useRoutineLabels';
 	import { computed } from 'vue';
 	import CommentCountBadge from './CommentCountBadge.vue';
 	import DRIcon from './DRIcon.vue';
+	import LabelDots from './LabelDots.vue';
+
+	const { labelsOf, colorOf } = useRoutineLabels();
 
 	const props = defineProps<{
 		open: boolean;

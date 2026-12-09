@@ -7,6 +7,13 @@ export interface RoutineCategory {
 	color: string;
 }
 
+export interface RoutineLabel {
+	id: number;
+	name: string;
+	color: string;
+	builtin_key: string | null;
+}
+
 export type RoutineFrequency =
 	'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY';
 
@@ -30,6 +37,7 @@ export interface RoutineEntry {
 	title: string;
 	description: string | null;
 	routine_category: RoutineCategory;
+	routine_labels?: RoutineLabel[];
 	date: string; // YYYY-MM-DD
 	time: string | null; // HH:mm
 	duration_min: number | null;

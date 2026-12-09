@@ -268,6 +268,12 @@
 								>
 							</template>
 						</div>
+						<LabelFilterBar
+							v-model="labelFilter"
+							v-model:group-by-label="groupByLabel"
+							:labels="userLabels"
+							:show-group="view === 'list'"
+						/>
 					</div>
 
 					<!-- Body -->
@@ -344,6 +350,7 @@
 							<ListView
 								v-if="view === 'list'"
 								:entries="todayEntries"
+								:group-by-label="groupByLabel"
 								@toggle="onToggle"
 								@edit="onEdit"
 								@delete="onDelete"
@@ -522,6 +529,7 @@
 	import RoutineRow from '@/components/dailyRoutine/RoutineRow.vue';
 	import RoutineViewSkeleton from '@/components/dailyRoutine/RoutineViewSkeleton.vue';
 	import DayView from '@/components/dailyRoutine/views/DayView.vue';
+	import LabelFilterBar from '@/components/dailyRoutine/LabelFilterBar.vue';
 	import ListView from '@/components/dailyRoutine/views/ListView.vue';
 	import MonthView from '@/components/dailyRoutine/views/MonthView.vue';
 	import WeekView from '@/components/dailyRoutine/views/WeekView.vue';
@@ -545,6 +553,7 @@
 	import { setDocumentTitle } from '@/composable/useDocumentTitle';
 	import { useFeatureToggles } from '@/composable/useFeatureToggles';
 	import { useRoutineDrag } from '@/composable/useRoutineDrag';
+	import { useRoutineLabels } from '@/composable/useRoutineLabels';
 	import type { RoutineEntry, ViewId } from '@/types/dailyRoutine';
 	import { currentLocale, t } from '@/i18n';
 	import {
@@ -559,6 +568,12 @@
 		countPeriod,
 		periodBounds,
 	} from '@/utils/dailyRoutines/periodCounts';
+	import {
+		NO_LABEL,
+		filterByLabels,
+		normalizeLabelFilter,
+		type LabelFilterKey,
+	} from '@/utils/dailyRoutines/categoryMap';
 	import { sortUnscheduledNewestFirst } from '@/utils/dailyRoutines/sortRoutines';
 	import { requestCache } from '@/utils/requestCache';
 	import { nowDateIn, todayDateIn, todayIn } from '@/utils/timezone';
@@ -657,8 +672,39 @@
 		contextMenu.value = payload;
 	}
 
-	const entries = computed<RoutineEntry[]>(
-		() => store.state.dailyRoutines.entries,
+	const { userLabels } = useRoutineLabels();
+	const LABEL_FILTER_KEY = 'tmgr.dailyRoutines.labelFilter';
+	function loadStoredLabelFilter(): LabelFilterKey[] {
+		try {
+			const raw = JSON.parse(localStorage.getItem(LABEL_FILTER_KEY) ?? '[]');
+			return Array.isArray(raw)
+				? raw.filter((k) => k === NO_LABEL || Number.isInteger(k))
+				: [];
+		} catch {
+			return [];
+		}
+	}
+	const storedLabelFilter = ref<LabelFilterKey[]>(loadStoredLabelFilter());
+	const labelFilter = computed<LabelFilterKey[]>({
+		get: () =>
+			userLabels.value.length
+				? normalizeLabelFilter(storedLabelFilter.value, userLabels.value)
+				: [],
+		set: (v) => {
+			storedLabelFilter.value = v;
+			try {
+				localStorage.setItem(LABEL_FILTER_KEY, JSON.stringify(v));
+			} catch {}
+		},
+	});
+	const groupByLabel = ref(false);
+
+	const entries = computed<RoutineEntry[]>(() =>
+		filterByLabels(
+			store.state.dailyRoutines.entries as RoutineEntry[],
+			labelFilter.value,
+			userLabels.value,
+		),
 	);
 	const yearStats = computed(() => store.state.dailyRoutines.yearStats);
 
@@ -928,6 +974,7 @@
 		setDocumentTitle(t('dailyRoutine.page.gate.title'));
 		bind(rootRef.value);
 		reload();
+		store.dispatch('routineLabels/load').catch(() => undefined);
 		window.addEventListener('keydown', onShortcutKey);
 	});
 
@@ -1131,7 +1178,11 @@
 		).padStart(2, '0')}`;
 		const isUnscheduled = draft.frequency === 'NONE' && !!draft.unscheduled;
 		if (draft.id) {
-			const original = routineDraftFrom(editingRoutine.value, todayIso.value);
+			const original = routineDraftFrom(
+				editingRoutine.value,
+				todayIso.value,
+				userLabels.value,
+			);
 			// The modal raises a shorter duration to its 15 min minimum on open.
 			original.durationMin = Math.max(15, original.durationMin);
 			const recurring = original.frequency !== 'NONE';
@@ -1163,7 +1214,7 @@
 					title: draft.title,
 					date: draftDate,
 					time: isUnscheduled ? undefined : time,
-					category: draft.cat,
+					routine_label_ids: draft.labelIds,
 				});
 				newId = quick?.id ?? quick?.task_id;
 				if (created && newId) created.value = newId;
@@ -1181,7 +1232,11 @@
 
 	async function onSaveRoutine(draft: RoutineDraft, scope?: RoutineScope) {
 		if (!scope && draft.id) {
-			const original = routineDraftFrom(editingRoutine.value, todayIso.value);
+			const original = routineDraftFrom(
+				editingRoutine.value,
+				todayIso.value,
+				userLabels.value,
+			);
 			original.durationMin = Math.max(15, original.durationMin);
 			if (needsScopeChoice(draft, original)) {
 				pendingDraft.value = draft;
@@ -1236,6 +1291,7 @@
 			const draft = routineDraftFrom(
 				await loadRoutineForEdit(entry),
 				todayIso.value,
+				userLabels.value,
 			);
 			await saveRoutine({
 				...draft,

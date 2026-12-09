@@ -103,8 +103,8 @@ export const updateDailyTask = async (
 			is_daily_routine: true,
 			is_recurring: data.is_recurring || false,
 		};
-		if ('routine_category' in data)
-			payload.routine_category = data.routine_category;
+		if ('routine_label_ids' in data)
+			payload.routine_label_ids = data.routine_label_ids;
 		if ('scheduled_date' in data) payload.scheduled_date = data.scheduled_date;
 		if ('scheduled_time' in data) payload.scheduled_time = data.scheduled_time;
 
@@ -283,7 +283,7 @@ export const quickCreateRoutine = async (payload: {
 	title: string;
 	date?: string;
 	time?: string;
-	category?: string;
+	routine_label_ids?: number[];
 }) => {
 	const { date, time, ...rest } = payload;
 	const {

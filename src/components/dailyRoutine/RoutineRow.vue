@@ -15,7 +15,7 @@
 	>
 		<span
 			class="absolute top-0 bottom-0 left-0 w-[3px]"
-			:style="{ background: entry.routine_category.color }"
+			:style="{ background: color }"
 		/>
 
 		<button
@@ -78,10 +78,11 @@
 				</span>
 				<CommentCountBadge :count="entry.comments_count ?? 0" />
 				<span
-					class="text-[10px] font-semibold tracking-wide uppercase"
-					:style="{ color: entry.routine_category.color }"
+					v-if="labels.length"
+					class="inline-flex items-center gap-1.5 text-[10px] font-semibold tracking-wide uppercase"
 				>
-					{{ entry.routine_category.name }}
+					<span :style="{ color }">{{ labels[0].name }}</span>
+					<LabelDots :labels="labels" />
 				</span>
 				<span
 					v-if="timeMeta"
@@ -117,14 +118,20 @@
 		isSameTimestamp,
 	} from '@/utils/dailyRoutines/relativeTime';
 	import { t } from '@/i18n';
+	import { useRoutineLabels } from '@/composable/useRoutineLabels';
 	import { computed } from 'vue';
 	import CommentCountBadge from './CommentCountBadge.vue';
 	import DRIcon from './DRIcon.vue';
+	import LabelDots from './LabelDots.vue';
 
 	const props = defineProps<{
 		entry: RoutineEntry;
 		selected?: boolean;
 	}>();
+
+	const { labelsOf, colorOf } = useRoutineLabels();
+	const labels = computed(() => labelsOf(props.entry));
+	const color = computed(() => colorOf(props.entry));
 
 	const nowMs = useNowMs();
 	const timeMeta = computed(() => {

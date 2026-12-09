@@ -35,7 +35,7 @@
 					<span
 						class="h-1 w-1 shrink-0 rounded-pill"
 						:style="{
-							background: (ev.source.entry || ev.source).routine_category.color,
+							background: colorOf(ev.source.entry || ev.source),
 						}"
 					/>
 					<span
@@ -75,7 +75,9 @@
 </template>
 
 <script setup lang="ts">
+	import { useRoutineLabels } from '@/composable/useRoutineLabels';
 	import type { RoutineEntry } from '@/types/dailyRoutine';
+	import { NEUTRAL_COLOR } from '@/utils/dailyRoutines/categoryMap';
 	import { fmtTime } from '@/utils/dailyRoutines/dateHelpers';
 	import type { PositionedEvent } from '@/utils/dailyRoutines/lanePacking';
 	import { computed, ref } from 'vue';
@@ -85,6 +87,8 @@
 	const HOUR_PX = 56;
 	const ROW_H = 14;
 	const HEADER_H = 18;
+
+	const { colorOf } = useRoutineLabels();
 
 	const props = defineProps<{
 		events: PositionedEvent<{ entry: RoutineEntry }>[];
@@ -110,7 +114,7 @@
 		const out: string[] = [];
 		for (const e of props.events) {
 			const entry = (e.source as any).entry || e.source;
-			const c = entry?.routine_category?.color || '#888';
+			const c = entry ? colorOf(entry) : NEUTRAL_COLOR;
 			if (!seen.has(c)) {
 				seen.add(c);
 				out.push(c);

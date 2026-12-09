@@ -76,8 +76,8 @@
 						:key="e.task_id + '-' + e.date"
 						class="dr-week-chip relative cursor-pointer truncate rounded-sm px-1.5 py-0.5 pr-5 text-2xs text-ink dark:text-white"
 						:style="{
-							background: hexAlpha(e.routine_category.color, 0.2),
-							borderLeft: `2px solid ${e.routine_category.color}`,
+							background: hexAlpha(colorOf(e), 0.2),
+							borderLeft: `2px solid ${colorOf(e)}`,
 							opacity: e.completed ? 0.55 : 1,
 							textDecoration: e.completed ? 'line-through' : 'none',
 						}"
@@ -93,6 +93,7 @@
 					>
 						{{ e.title }}
 						<CommentCountBadge :count="e.comments_count ?? 0" />
+						<LabelDots :labels="labelsOf(e)" />
 						<button
 							type="button"
 							class="dr-edit-btn absolute top-1/2 right-0.5 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded-sm bg-black/30"
@@ -196,6 +197,7 @@
 
 <script setup lang="ts">
 	import { useRoutineDrag } from '@/composable/useRoutineDrag';
+	import { useRoutineLabels } from '@/composable/useRoutineLabels';
 	import type { RoutineEntry } from '@/types/dailyRoutine';
 	import { hexAlpha } from '@/utils/dailyRoutines/categoryMap';
 	import {
@@ -212,8 +214,10 @@
 	import CommentCountBadge from '../CommentCountBadge.vue';
 	import DRIcon from '../DRIcon.vue';
 	import EventBlock from '../EventBlock.vue';
+	import LabelDots from '../LabelDots.vue';
 
 	const { active, hoverKey } = useRoutineDrag();
+	const { labelsOf, colorOf } = useRoutineLabels();
 	const dragActive = computed(() => !!active.value);
 
 	const HOUR_PX = 56;

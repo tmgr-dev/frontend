@@ -1,8 +1,9 @@
 import type {
-	RoutineCategoryId,
 	RoutineEntry,
 	RoutineFrequency,
+	RoutineLabel,
 } from '@/types/dailyRoutine';
+import { effectiveLabels } from '@/utils/dailyRoutines/categoryMap';
 import {
 	isUnscheduledDraft,
 	parseTimeStr,
@@ -12,7 +13,7 @@ export interface RoutineDraft {
 	id: number | null;
 	title: string;
 	description: string;
-	cat: RoutineCategoryId;
+	labelIds: number[];
 	timeH: number;
 	timeM: number;
 	durationMin: number;
@@ -88,6 +89,7 @@ export function routineForEdit(
 		scheduled_date: entry.date ?? full.scheduled_date ?? null,
 		durationMin: entry.duration_min ?? full.approximately_time ?? undefined,
 		routine_category: entry.routine_category ?? full.routine_category,
+		routine_labels: entry.routine_labels ?? full.routine_labels,
 		reminder_min: entry.reminder_min ?? null,
 		comments_count: entry.comments_count ?? full.comments_count,
 	};
@@ -115,17 +117,19 @@ export function routineForEdit(
 	return routine;
 }
 
-export function routineDraftFrom(r: any, today: string): RoutineDraft {
+export function routineDraftFrom(
+	r: any,
+	today: string,
+	userLabels: RoutineLabel[] = [],
+): RoutineDraft {
 	const taskTime = parseTimeStr(r.scheduled_time);
-	const category =
-		typeof r.routine_category === 'string'
-			? r.routine_category
-			: r.routine_category?.id;
 	return {
 		id: r.id ?? null,
 		title: r.title ?? '',
 		description: r.description ?? '',
-		cat: (category ?? r.cat ?? 'none') as RoutineCategoryId,
+		labelIds: effectiveLabels(r, userLabels)
+			.map((l) => l.id)
+			.filter((id) => id > 0),
 		timeH: r.time?.h ?? r.recurrence?.time?.hours ?? taskTime?.h ?? 9,
 		timeM: r.time?.m ?? r.recurrence?.time?.minutes ?? taskTime?.m ?? 0,
 		durationMin: r.recurrence?.duration_min ?? r.durationMin ?? 30,
@@ -182,7 +186,7 @@ export function buildRoutinePayload(
 	const payload: any = {
 		title: draft.title,
 		description: draft.description,
-		routine_category: draft.cat,
+		routine_label_ids: draft.labelIds,
 		is_daily_routine: true,
 		is_recurring: isRecurring,
 	};
@@ -236,7 +240,7 @@ export function versionedFieldsChanged(
 	return (
 		draft.title !== original.title ||
 		draft.description !== original.description ||
-		draft.cat !== original.cat ||
+		JSON.stringify(draft.labelIds) !== JSON.stringify(original.labelIds) ||
 		draft.timeH !== original.timeH ||
 		draft.timeM !== original.timeM ||
 		draft.durationMin !== original.durationMin ||

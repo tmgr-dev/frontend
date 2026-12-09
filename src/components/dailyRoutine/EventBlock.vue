@@ -31,6 +31,7 @@
 				{{ entry.time }}<span v-if="endTimeStr"> – {{ endTimeStr }}</span>
 			</span>
 			<CommentCountBadge :count="entry.comments_count ?? 0" />
+			<LabelDots :labels="labelsOf(entry)" />
 		</div>
 		<div
 			v-else
@@ -74,11 +75,13 @@
 
 <script setup lang="ts">
 	import type { RoutineEntry } from '@/types/dailyRoutine';
-	import { hexAlpha, resolveCategory } from '@/utils/dailyRoutines/categoryMap';
+	import { useRoutineLabels } from '@/composable/useRoutineLabels';
+	import { hexAlpha } from '@/utils/dailyRoutines/categoryMap';
 	import { fmtTime } from '@/utils/dailyRoutines/dateHelpers';
 	import { computed, ref, type CSSProperties } from 'vue';
 	import CommentCountBadge from './CommentCountBadge.vue';
 	import DRIcon from './DRIcon.vue';
+	import LabelDots from './LabelDots.vue';
 
 	const HOUR_PX = 56;
 	const SNAP_MIN = 15;
@@ -106,6 +109,7 @@
 		): void;
 	}>();
 
+	const { labelsOf, colorOf } = useRoutineLabels();
 	const { active, onPointerDown } = useRoutineDrag();
 	const isBeingDragged = computed(
 		() =>
@@ -184,11 +188,7 @@
 	const isShort = computed(() => height.value < 38);
 
 	const blockStyle = computed<CSSProperties>(() => {
-		const raw = props.entry.routine_category as unknown;
-		const cat =
-			typeof raw === 'string' || raw == null
-				? resolveCategory(raw as string | null | undefined)
-				: (raw as { color: string });
+		const color = colorOf(props.entry);
 		const padY = isShort.value ? '2px' : props.mode === 'full' ? '6px' : '4px';
 		const padX = props.mode === 'full' ? '10px' : '6px';
 		return {
@@ -196,8 +196,8 @@
 			height: `${height.value}px`,
 			left: props.mode === 'full' ? '4px' : '3px',
 			right: props.mode === 'full' ? '6px' : '3px',
-			background: hexAlpha(cat.color, 0.2),
-			borderLeft: `3px solid ${cat.color}`,
+			background: hexAlpha(color, 0.2),
+			borderLeft: `3px solid ${color}`,
 			padding: `${padY} ${padX}`,
 			paddingRight: isShort.value ? '6px' : '24px',
 			display: 'flex',

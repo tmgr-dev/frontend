@@ -30,10 +30,15 @@
 					}}
 				</button>
 			</header>
-			<div class="flex flex-col gap-1.5">
+			<div
+				v-for="g in unscheduledGroups"
+				:key="g.key"
+				class="flex flex-col gap-1.5"
+			>
+				<LabelGroupHeader v-if="groupByLabel" :group="g" />
 				<RoutineRow
-					v-for="e in unscheduled"
-					:key="`u-${e.task_id}-${e.date}`"
+					v-for="e in g.entries"
+					:key="`u-${g.key}-${e.task_id}-${e.date}`"
 					:entry="e"
 					@toggle="$emit('toggle', e)"
 					@edit="$emit('edit', e)"
@@ -59,10 +64,16 @@
 				{{ $t('dailyRoutine.today') }}
 				<span class="text-ink-subtle">{{ scheduled.length }}</span>
 			</header>
-			<div class="flex flex-col gap-1.5">
+			<div
+				v-for="g in scheduledGroups"
+				:key="g.key"
+				class="flex flex-col gap-1.5"
+				:class="groupByLabel ? 'mb-2' : ''"
+			>
+				<LabelGroupHeader v-if="groupByLabel" :group="g" />
 				<RoutineRow
-					v-for="e in scheduled"
-					:key="`t-${e.task_id}-${e.date}`"
+					v-for="e in g.entries"
+					:key="`t-${g.key}-${e.task_id}-${e.date}`"
 					:entry="e"
 					@toggle="$emit('toggle', e)"
 					@edit="$emit('edit', e)"
@@ -78,11 +89,17 @@
 
 <script setup lang="ts">
 	import { useRoutineDrag } from '@/composable/useRoutineDrag';
+	import { useRoutineLabels } from '@/composable/useRoutineLabels';
 	import type { RoutineEntry } from '@/types/dailyRoutine';
+	import {
+		groupByLabel as groupEntriesByLabel,
+		type LabelGroup,
+	} from '@/utils/dailyRoutines/categoryMap';
 	import { doneUnscheduledIds } from '@/utils/dailyRoutines/archiveDone';
 	import { sortUnscheduledNewestFirst } from '@/utils/dailyRoutines/sortRoutines';
 	import { currentTimeZone, todayIn } from '@/utils/timezone';
 	import { computed } from 'vue';
+	import LabelGroupHeader from '../LabelGroupHeader.vue';
 	import RoutineRow from '../RoutineRow.vue';
 
 	const { active, hoverKey } = useRoutineDrag();
@@ -92,7 +109,10 @@
 
 	const props = defineProps<{
 		entries: RoutineEntry[];
+		groupByLabel?: boolean;
 	}>();
+
+	const { userLabels } = useRoutineLabels();
 
 	defineEmits<{
 		(e: 'toggle', entry: RoutineEntry): void;
@@ -124,4 +144,12 @@
 				return at[0] * 60 + at[1] - (bt[0] * 60 + bt[1]);
 			}),
 	);
+
+	function groupsOf(list: RoutineEntry[]): LabelGroup<RoutineEntry>[] {
+		return props.groupByLabel
+			? groupEntriesByLabel(list, userLabels.value)
+			: [{ key: 'all', label: null, entries: list }];
+	}
+	const unscheduledGroups = computed(() => groupsOf(unscheduled.value));
+	const scheduledGroups = computed(() => groupsOf(scheduled.value));
 </script>
