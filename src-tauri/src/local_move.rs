@@ -44,13 +44,18 @@ const ENTITIES: [&str; 17] = [
 
 const SERIES_SCHEMA: u32 = 14;
 const SERIES_ENTITIES: [&str; 2] = ["routine_pattern_segments", "routine_comments"];
+const LABELS_SCHEMA: u32 = 16;
+const LABEL_ENTITIES: [&str; 2] = ["routine_labels", "routine_label_links"];
 
 fn bundle_entities(local_schema: u32) -> Vec<&'static str> {
-  let mut list = Vec::with_capacity(ENTITIES.len() + SERIES_ENTITIES.len());
+  let mut list = Vec::with_capacity(ENTITIES.len() + SERIES_ENTITIES.len() + LABEL_ENTITIES.len());
   for entity in ENTITIES {
     list.push(entity);
     if entity == "routine_instances" && local_schema >= SERIES_SCHEMA {
       list.extend(SERIES_ENTITIES);
+      if local_schema >= LABELS_SCHEMA {
+        list.extend(LABEL_ENTITIES);
+      }
     }
   }
   list
@@ -680,6 +685,7 @@ fn for_each_line(
   let (filter, order) = match entity {
     "page_versions" => ("", "page_id, version"),
     "task_persona_assignees" => ("", "task_id, persona_uuid"),
+    "routine_label_links" => ("", "routine_id, label_id"),
     "personas" => ("", "uuid"),
     "workspace_personas" => ("", "persona_uuid"),
     "meta" => ("WHERE substr(key, 1, 8) = 'feature.'", "key"),
@@ -2190,6 +2196,97 @@ mod tests {
     assert_eq!(moved["r"]["title"], "Moved");
     assert_eq!(moved["r"]["moved_from"], "2026-01-07");
     for entity in ["routine_pattern_segments", "routine_comments"] {
+      let joined = lines.iter().zip(text.lines()).filter(|(l, _)| l["t"] == entity).map(|(_, raw)| raw).collect::<Vec<_>>().join("\n");
+      assert_eq!(manifest["hashes"][entity], sha256_hex(joined.as_bytes()), "{entity}");
+    }
+  }
+
+  const LABELS_UPGRADE: &str = "
+    UPDATE meta SET value = '16' WHERE key = 'schema_version';
+    CREATE TABLE IF NOT EXISTS task_status_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      old_status_id INTEGER,
+      new_status_id INTEGER,
+      actor_kind TEXT NOT NULL DEFAULT 'user',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS task_status_history_task_idx ON task_status_history (task_id);
+    CREATE INDEX IF NOT EXISTS task_status_history_created_idx ON task_status_history (created_at);
+    CREATE TABLE IF NOT EXISTS routine_labels (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      color TEXT NOT NULL,
+      builtin_key TEXT UNIQUE,
+      position INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS routine_labels_name_idx ON routine_labels (name COLLATE NOCASE);
+    CREATE TABLE IF NOT EXISTS routine_label_links (
+      routine_id INTEGER NOT NULL REFERENCES routines(id) ON DELETE CASCADE,
+      label_id INTEGER NOT NULL REFERENCES routine_labels(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (routine_id, label_id)
+    );
+    CREATE INDEX IF NOT EXISTS routine_label_links_label_idx ON routine_label_links (label_id);
+    INSERT INTO routine_labels (name, color, builtin_key, position, created_at, updated_at) VALUES
+      ('Work', '#5b8cff', 'work', 0, '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z'),
+      ('Health', '#22c55e', 'health', 1, '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z'),
+      ('Learn', '#a78bfa', 'learn', 2, '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z'),
+      ('Home', '#f5b54a', 'home', 3, '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z'),
+      ('Social', '#ec4899', 'social', 4, '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z');
+    INSERT INTO routine_labels (name, color, builtin_key, position, created_at, updated_at) VALUES ('Errands', '#123456', NULL, 5, '2026-02-02T00:00:00Z', '2026-02-02T00:00:00Z');
+    UPDATE routine_labels SET name = 'House', updated_at = '2026-02-03T00:00:00Z' WHERE builtin_key = 'home';
+    INSERT INTO routine_label_links (routine_id, label_id, position) SELECT 7, id, 1 FROM routine_labels WHERE builtin_key = 'work';
+    INSERT INTO routine_label_links (routine_id, label_id, position) SELECT 7, id, 0 FROM routine_labels WHERE name = 'Errands';
+    INSERT INTO task_status_history (task_id, old_status_id, new_status_id, actor_kind, created_at) SELECT id, NULL, status_id, 'user', '2026-02-04T00:00:00Z' FROM tasks LIMIT 1;
+  ";
+
+  #[test]
+  fn a_v16_bundle_carries_routine_labels_and_links_but_not_status_history() {
+    let root = temp("labels");
+    let dir = workspace(&root, "Labels");
+    let conn = open_workspace(&dir);
+    conn.execute_batch(SERIES_UPGRADE).unwrap();
+    conn.execute_batch(LABELS_UPGRADE).unwrap();
+    let history: i64 = conn.query_row("SELECT COUNT(*) FROM task_status_history", [], |r| r.get(0)).unwrap();
+    assert_eq!(history, 1);
+    let live = open_workspace(&dir);
+    let snap_dir = snapshot_db(&live, &dir, 1_800_000_000).unwrap();
+    snapshot_files(&snap_dir, &dir, 1_800_000_000).unwrap();
+    let bundle = build_bundle(
+      &snap_dir,
+      &BundleInput { code: "labels", name: "Labels", profile_uuid: "11111111-2222-3333-4444-555555555555", max_file_bytes: 5, mime_allowlist: &[] },
+    )
+    .unwrap();
+    if let Ok(target) = std::env::var("WRITE_V16_FIXTURE") {
+      fs::create_dir_all(&target).unwrap();
+      fs::copy(&bundle.path, Path::new(&target).join("move-bundle-v16.ndjson.gz")).unwrap();
+    }
+    let text = gunzip(&bundle.path);
+    let manifest = &bundle.manifest;
+    assert_eq!(manifest["local_schema"], 16);
+    assert_eq!(manifest["counts"]["routine_labels"], 6);
+    assert_eq!(manifest["counts"]["routine_label_links"], 2);
+    assert_eq!(manifest["counts"].as_object().unwrap().len(), ENTITIES.len() + 4);
+    assert!(manifest["counts"].get("task_status_history").is_none());
+    let lines: Vec<Json> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert!(lines.iter().all(|l| l["t"] != "task_status_history"));
+    let tags: Vec<&str> = lines.iter().map(|l| l["t"].as_str().unwrap()).collect();
+    let last_comment = tags.iter().rposition(|t| *t == "routine_comments").unwrap();
+    let after: Vec<&str> = tags[last_comment + 1..last_comment + 9].to_vec();
+    assert_eq!(after, ["routine_labels"; 6].iter().chain(["routine_label_links"; 2].iter()).copied().collect::<Vec<_>>());
+    let labels: Vec<&Json> = lines.iter().filter(|l| l["t"] == "routine_labels").collect();
+    let names: Vec<&str> = labels.iter().map(|l| l["r"]["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Work", "Health", "Learn", "House", "Social", "Errands"]);
+    assert_eq!(labels[3]["r"]["builtin_key"], "home");
+    assert_eq!(labels[5]["r"]["builtin_key"], Json::Null);
+    assert_eq!(labels[5]["r"]["color"], "#123456");
+    let links: Vec<&Json> = lines.iter().filter(|l| l["t"] == "routine_label_links").collect();
+    assert_eq!((links[0]["r"]["routine_id"].as_i64(), links[0]["r"]["label_id"].as_i64(), links[0]["r"]["position"].as_i64()), (Some(7), Some(1), Some(1)));
+    assert_eq!((links[1]["r"]["routine_id"].as_i64(), links[1]["r"]["label_id"].as_i64(), links[1]["r"]["position"].as_i64()), (Some(7), Some(6), Some(0)));
+    for entity in ["routine_labels", "routine_label_links"] {
       let joined = lines.iter().zip(text.lines()).filter(|(l, _)| l["t"] == entity).map(|(_, raw)| raw).collect::<Vec<_>>().join("\n");
       assert_eq!(manifest["hashes"][entity], sha256_hex(joined.as_bytes()), "{entity}");
     }
