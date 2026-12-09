@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.306 — 2026-12-09
+
+- Manager chat: the Approvals toggle in New session is now on by default for linked machines running Claude Code or Codex (not in bypass mode), so the agent's tool permission requests come to TMGR as cards. Switch it off in the dialog. If the other machine's link scope lacks `--remote-control on`, it refuses approval cards; the dialog then switches Approvals off, says why, and you start the session again. Sessions on this machine still need the tmgr CLI for Approvals (`tmgr run`, where they are now on by default too).
+
 ## 0.9.305 — 2026-12-09
 
 - Decisions: when an agent sends an update to a card you already answered or dismissed, the card comes back to the queue marked "Updated after close", with the new content and your previous answer shown. It also pops a notification, and on a paired iPhone it returns with "Updated after close:" in its title. The agent only receives the new answer, never the old one. Resending the same content unchanged leaves the card closed. Answering the card clears the mark.
