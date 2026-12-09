@@ -2,7 +2,7 @@
 title: Routines in detail
 section: Web app
 order: 26
-description: Every routine view, the routine menu, converting a routine to a task, calendar files, categories, and routines from the terminal and Telegram.
+description: Every routine view, the routine menu, converting a routine to a task, calendar files, labels, and routines from the terminal and Telegram.
 ---
 
 Routines are things you repeat: every day, every week or once in a while. The basics, quick add, the routine form and ticking a routine done, are in the lesson [4. Routines](/docs/web/routines). This page covers the rest.
@@ -40,7 +40,7 @@ On the page, press `N` to open a new routine and `/` to jump to the quick add li
 Right-click a routine, or press the pencil on a row in the List view. The menu has:
 
 - **Edit** opens the routine form.
-- **Duplicate** makes a copy with the same schedule, category and reminder. Its title ends with "(copy)".
+- **Duplicate** makes a copy with the same schedule, labels and reminder. Its title ends with "(copy)".
 - **Convert to task** turns the routine into a task. See [Convert to task](#convert).
 - **Archive** hides the routine. The app has no place to see or restore archived routines, so archive only what you no longer need.
 - **Delete** removes the routine and all its occurrences. You have to confirm, and it cannot be undone.
@@ -60,11 +60,15 @@ The toolbar has **Import** ("Import .ics calendar") and **Export** ("Export .ics
 - **Import** reads an `.ics` file. It shows only while the Import module is on. Each event becomes a one-time routine on the event's date. The time of day and the repeat rule are not kept, and importing the same file twice creates the routines twice. A message tells you how many routines were imported.
 - **Export** downloads an `.ics` file with your repeating routines from all your workspaces.
 
-## Routine categories {#categories}
+## Routine labels {#labels}
 
-A routine has one of six fixed categories: Work, Health, Learn, Home, Social or General. General is the default. Pick one in the **Category** section of the routine form. The category sets the colour of the routine on the page.
+A routine can carry up to 10 labels. Pick them in the **Labels** section of the routine form. The first label sets the colour of the routine on the page, and the next ones show as up to three small dots. Routines that had one of the old categories (Work, Health, Learn, Home, Social, General) show it as a label until you pick others.
 
-You cannot add, rename or delete routine categories. They are separate from the categories of your tasks, see [Categories](/docs/app/categories).
+Press **New label** to make one: type a name of up to 32 characters, pick a colour and press **Create**. **Manage labels** opens a dialog where you rename a label, change its colour or delete it. Deleting a label asks you to confirm and only removes the label: the routines stay.
+
+Above the routines a row of label chips filters the page: press a chip to show only routines with that label, **No label** for routines without one, and **Clear** to remove the filter. In the List view, **Group by label** splits the list into one section per label.
+
+Labels are separate from the categories of your tasks, see [Categories](/docs/app/categories).
 
 ## Reminder and phone alarm {#alarm}
 

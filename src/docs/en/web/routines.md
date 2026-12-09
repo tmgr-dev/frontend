@@ -18,9 +18,9 @@ The quickest way is the quick add line on the [Daily routines](/routines) page: 
 
 ### Schedule {#t-create}
 
-The full form is behind the plus button: a title, a description, a category, the time, a daily repeat, and a reminder fifteen minutes before. Click Create routine to save it.
+The full form is behind the plus button: a title, a description, labels, the time, a daily repeat, and a reminder fifteen minutes before. Click Create routine to save it.
 
-The category sets the color on the calendar, and a routine can repeat once, daily, weekly, monthly, or yearly. Reminders work for repeating routines.
+The first label sets the color on the calendar, and a routine can repeat once, daily, weekly, monthly, or yearly. Reminders work for repeating routines.
 
 ### Done {#t-done}
 
