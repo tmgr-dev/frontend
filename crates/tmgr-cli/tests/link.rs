@@ -770,7 +770,16 @@ fn leader_talks_to_the_worker_over_a_pipe_pair() {
             "shell.list",
             "shell.create",
             "shell.attach",
-            "shell.kill"
+            "shell.kill",
+            "runs.remove",
+            "runs.resume",
+            "runs.restart",
+            "runs.fork",
+            "folders.projects",
+            "folders.browse",
+            "folders.worktrees",
+            "folders.pin",
+            "folders.unpin"
         ])
     );
 
