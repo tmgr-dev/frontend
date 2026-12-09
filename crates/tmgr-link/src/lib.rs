@@ -4,6 +4,7 @@ pub mod authkeys;
 pub mod cycle;
 pub mod enroll;
 pub mod fence;
+mod folders;
 pub mod follower;
 pub mod grammar;
 pub mod jump;

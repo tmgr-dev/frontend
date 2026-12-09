@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use tmgr_ipc::api::{
-    caps, limits, method, AttachParams, ErrorCode, IdParams, KillParams, Origin,
-    OriginRevokeParams, RenameParams, RunCreateReq, SendParams, SessionInfo, ShellCreateParams,
-    ShellRevokeParams,
+    caps, limits, method, AttachParams, ErrorCode, ForkParams, IdParams, KillParams, Origin,
+    OriginRevokeParams, RenameParams, RestoredRun, ResumeParams, RunCreateReq, SendParams,
+    SessionInfo, ShellCreateParams, ShellRevokeParams,
 };
 use tmgr_ipc::frame::{read_frame, write_frame, write_json, BinFrame, Frame, TAG_INPUT};
 use tmgr_ipc::proto::{valid_session_id, ClientMsg, Request, Resize, Scroll, ServerMsg};
@@ -109,6 +109,13 @@ fn shell_unsupported() -> BackendError {
     }
 }
 
+fn resume_unsupported() -> BackendError {
+    BackendError::Refused {
+        code: "unsupported".into(),
+        message: "the tmgr runner on this machine is older than its tmgr; restart it (tmgr runner restart) to use this".into(),
+    }
+}
+
 pub trait Backend: Send {
     fn set_deadline(&mut self, _deadline: Option<Instant>) {}
     fn reports_modes(&self) -> bool {
@@ -128,6 +135,25 @@ pub trait Backend: Send {
         bracketed: bool,
     ) -> Result<(), BackendError>;
     fn origin_revoke(&mut self, link: &str, generation: u64) -> Result<OriginKilled, BackendError>;
+    fn resume(
+        &mut self,
+        _id: &str,
+        _origin: &Origin,
+        _cols: u16,
+        _rows: u16,
+    ) -> Result<RestoredRun, BackendError> {
+        Err(resume_unsupported())
+    }
+    fn fork(
+        &mut self,
+        _id: &str,
+        _origin: &Origin,
+        _name: Option<&str>,
+        _cols: u16,
+        _rows: u16,
+    ) -> Result<RestoredRun, BackendError> {
+        Err(resume_unsupported())
+    }
     fn shell_supported(&self) -> bool {
         false
     }
@@ -170,6 +196,7 @@ pub struct RunnerClient {
     deadline: Option<Instant>,
     modes: bool,
     shell: bool,
+    resume: bool,
 }
 
 const HANDSHAKE_CAP: Duration = Duration::from_secs(5);
@@ -208,7 +235,7 @@ fn open(
     client: &str,
     required: &[&str],
     deadline: Option<Instant>,
-) -> Result<(UnixStream, bool, bool), BackendError> {
+) -> Result<(UnixStream, bool, bool, bool), BackendError> {
     dirs::check_private_dir(dir).map_err(unavailable)?;
     let secret = secret::read(&dir.join("client.secret")).map_err(unavailable)?;
     let ep = endpoint::Endpoint::load_runner(dir).map_err(unavailable)?;
@@ -245,7 +272,8 @@ fn open(
         .iter()
         .all(|cap| welcome.caps.iter().any(|c| c == cap));
     let shell = welcome.caps.iter().any(|c| c == caps::SHELL_V1);
-    Ok((stream, modes, shell))
+    let resume = welcome.caps.iter().any(|c| c == caps::LINK_RESUME_V1);
+    Ok((stream, modes, shell, resume))
 }
 
 impl RunnerClient {
@@ -262,7 +290,7 @@ impl RunnerClient {
         client: &str,
         deadline: Option<Instant>,
     ) -> Result<RunnerClient, BackendError> {
-        let (stream, modes, shell) = open(
+        let (stream, modes, shell, resume) = open(
             dir,
             client,
             &[
@@ -280,6 +308,7 @@ impl RunnerClient {
             deadline,
             modes,
             shell,
+            resume,
         })
     }
 
@@ -415,6 +444,50 @@ impl Backend for RunnerClient {
 
     fn shell_supported(&self) -> bool {
         self.shell
+    }
+
+    fn resume(
+        &mut self,
+        id: &str,
+        origin: &Origin,
+        cols: u16,
+        rows: u16,
+    ) -> Result<RestoredRun, BackendError> {
+        if !self.resume {
+            return Err(resume_unsupported());
+        }
+        let p = ResumeParams {
+            id: id.into(),
+            cols,
+            rows,
+            permission_mode: None,
+            no_sandbox: None,
+            agent_session_id: None,
+            origin: Some(origin.clone()),
+        };
+        typed(self.call(method::SESSIONS_RESUME, params(&p)?)?)
+    }
+
+    fn fork(
+        &mut self,
+        id: &str,
+        origin: &Origin,
+        name: Option<&str>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<RestoredRun, BackendError> {
+        if !self.resume {
+            return Err(resume_unsupported());
+        }
+        let p = ForkParams {
+            id: id.into(),
+            agent_id: String::new(),
+            name: name.map(str::to_string),
+            cols,
+            rows,
+            origin: Some(origin.clone()),
+        };
+        typed(self.call(method::SESSIONS_FORK, params(&p)?)?)
     }
 
     fn shell_revoke(&mut self, link: &str) -> Result<ShellRevoked, BackendError> {
@@ -592,7 +665,7 @@ impl RunnerClient {
         } else {
             &[caps::ATTACH_V1, caps::SESSIONS_V1]
         };
-        let (mut stream, _, _) = open(&self.dir, CLIENT_NAME, required, None)?;
+        let (mut stream, ..) = open(&self.dir, CLIENT_NAME, required, None)?;
         let mut next = 1u64;
         let mut p = AttachParams {
             sessions: vec![id.to_string()],

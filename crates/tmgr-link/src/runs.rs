@@ -156,7 +156,7 @@ struct Reach {
     bypass: bool,
 }
 
-fn reports_modes(st: &State) -> bool {
+pub(crate) fn reports_modes(st: &State) -> bool {
     st.backend.as_ref().is_some_and(|b| b.reports_modes())
 }
 
@@ -244,6 +244,10 @@ pub(crate) fn run_method(
         "runs.get" => get(conn, st, id, args, &run_param(&params), scope),
         "runs.halt" => halt(conn, st, id, args, &run_param(&params), scope),
         "runs.rename" => rename(conn, st, id, args, &params, scope),
+        "runs.remove" => remove(conn, st, id, args, &run_param(&params), scope),
+        "runs.resume" => revive(conn, st, id, args, &params, Revive::Resume, scope),
+        "runs.restart" => revive(conn, st, id, args, &params, Revive::Restart, scope),
+        "runs.fork" => revive(conn, st, id, args, &params, Revive::Fork, scope),
         "runs.paste_image" => paste_image(conn, st, id, args, &params, scope),
         "runs.create" => create(conn, st, id, args, &params, accepted.repo, scope),
         "runs.start" => start(conn, st, id, args, &params, accepted.repo, scope),
@@ -443,6 +447,321 @@ fn halt(
         }
         Err(e) => failed(conn, "runs.halt", args, id, &e),
     }
+}
+
+fn session_of(
+    conn: &Conn,
+    st: &mut State,
+    run: &str,
+    deadline: Option<Instant>,
+) -> Result<Option<SessionInfo>, BackendError> {
+    let listed = with_backend(conn, st, true, deadline, |b| b.list())?;
+    Ok(listed.into_iter().find(|s| s.id == run))
+}
+
+fn remove(
+    conn: &Conn,
+    st: &mut State,
+    id: Option<u64>,
+    args: Value,
+    run: &str,
+    scope: &Scope,
+) -> Step {
+    let method = "runs.remove";
+    let reach = match resolve(conn, st, id, method, &args, run, scope) {
+        Ok(r) => r,
+        Err(step) => return step,
+    };
+    if !matches!(conn.current(), Ok(Ok(s)) if reach.owned || s.controls(reach.bypass)) {
+        return deny(conn, method, args, id, "not_found", "no such run");
+    }
+    if conn.record(method, args.clone(), "accepted", "").is_err() {
+        return audit_down();
+    }
+    let live = match session_of(conn, st, run, None) {
+        Ok(Some(s)) => s.state.kind != StateKind::Exited,
+        Ok(None) => return failed(conn, method, args, id, &BackendError::NotFound),
+        Err(e) => return failed(conn, method, args, id, &e),
+    };
+    if live {
+        if let Err(e) = with_backend(conn, st, false, None, |b| stop_run(b, run)) {
+            return failed(conn, method, args, id, &e);
+        }
+    }
+    match with_backend(conn, st, false, None, |b| b.remove(run)) {
+        Ok(()) | Err(BackendError::NotFound) => {}
+        Err(e) => return failed(conn, method, args, id, &e),
+    }
+    let Ok(mut runs) = Runs::lock(conn.paths) else {
+        return Step::Close(proto::error(id, "unavailable", "request refused"));
+    };
+    let _ = runs.forget(run);
+    drop(runs);
+    let mut fact = json!({"link": conn.name, "run": run});
+    if !reach.owned {
+        fact["via"] = json!("remote_control");
+    }
+    if conn.note("worker.run_removed", fact).is_err() {
+        return audit_down();
+    }
+    Step::Reply(proto::ok(id, json!({"id": run, "removed": true})))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Revive {
+    Resume,
+    Restart,
+    Fork,
+}
+
+impl Revive {
+    fn method(self) -> &'static str {
+        match self {
+            Revive::Resume => "runs.resume",
+            Revive::Restart => "runs.restart",
+            Revive::Fork => "runs.fork",
+        }
+    }
+
+    fn event(self) -> &'static str {
+        match self {
+            Revive::Resume => "worker.run_resumed",
+            Revive::Restart => "worker.run_restarted",
+            Revive::Fork => "worker.run_forked",
+        }
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            Revive::Resume => "resumed",
+            Revive::Restart => "restarted",
+            Revive::Fork => "forked",
+        }
+    }
+}
+
+const REVIVE_BUSY_TRIES: u32 = 3;
+
+fn revive(
+    conn: &Conn,
+    st: &mut State,
+    id: Option<u64>,
+    args: Value,
+    params: &Value,
+    kind: Revive,
+    scope: &Scope,
+) -> Step {
+    let method = kind.method();
+    let run = run_param(params);
+    let reach = match resolve(conn, st, id, method, &args, &run, scope) {
+        Ok(r) => r,
+        Err(step) => return step,
+    };
+    if !reach.owned {
+        return deny(
+            conn,
+            method,
+            args,
+            id,
+            "forbidden",
+            &format!(
+                "only runs this link started can be {} over the link",
+                kind.verb()
+            ),
+        );
+    }
+    let privileged = format!(
+        "a bypass or no-sandbox run can be {} only on the machine it runs on",
+        kind.verb()
+    );
+    let size = (
+        scope::size_param(params, "cols", DEFAULT_SIZE.0),
+        scope::size_param(params, "rows", DEFAULT_SIZE.1),
+    );
+    let name = string_param(params, "name").map(|n| n.trim().to_string());
+    let deadline = Instant::now() + BUSY_BUDGET - BUSY_MARGIN;
+    if conn.record(method, args.clone(), "accepted", "").is_err() {
+        return audit_down();
+    }
+    let before = match session_of(conn, st, &run, Some(deadline)) {
+        Ok(Some(s)) if !crate::shell::is_shell(&s) => s,
+        Ok(_) => return deny(conn, method, args, id, "not_found", "no such run"),
+        Err(e) => return failed(conn, method, args, id, &e),
+    };
+    if is_bypass_session(&before) {
+        return deny(conn, method, args, id, "forbidden", &privileged);
+    }
+    if kind == Revive::Restart && before.state.kind != StateKind::Exited {
+        let known = Runs::lock(conn.paths)
+            .ok()
+            .and_then(|r| r.get(&run).cloned());
+        let Some(known) = known else {
+            return deny(conn, method, args, id, "not_found", "no such run");
+        };
+        if let Err(r) =
+            scope::check_scope(&before.cwd, &known.agent, known.model.as_deref(), scope, 0)
+        {
+            return deny(conn, method, args, id, r.code, &r.reason);
+        }
+        if let Err(e) = with_backend(conn, st, false, None, |b| stop_run(b, &run)) {
+            return failed(conn, method, args, id, &e);
+        }
+    }
+    let Ok(mut runs) = Runs::lock(conn.paths) else {
+        return Step::Close(proto::error(id, "unavailable", "request refused"));
+    };
+    let (fresh, mut generation) = match conn.current_gen() {
+        Ok(Ok(v)) => v,
+        Ok(Err(reason)) => {
+            let _ = conn.record(method, args, "rejected", reason);
+            return Step::Close(proto::error(
+                id,
+                "revoked",
+                "this link is no longer trusted",
+            ));
+        }
+        Err(_) => return Step::Close(proto::error(id, "unavailable", "request refused")),
+    };
+    if fresh != *scope {
+        let _ = conn.record(method, args.clone(), "rejected", "scope changed meanwhile");
+        return Step::Reply(proto::error(
+            id,
+            "forbidden",
+            "the scope changed, try again",
+        ));
+    }
+    let Some(rec) = runs.get(&run).cloned() else {
+        return deny(conn, method, args, id, "not_found", "no such run");
+    };
+    let listed = match with_backend(conn, st, true, Some(deadline), |b| b.list()) {
+        Ok(l) => l,
+        Err(e) => return failed(conn, method, args, id, &e),
+    };
+    let Some(current) = listed.iter().find(|s| s.id == run) else {
+        return deny(conn, method, args, id, "not_found", "no such run");
+    };
+    if is_bypass_session(current) {
+        return deny(conn, method, args, id, "forbidden", &privileged);
+    }
+    let own_slot = u32::from(kind == Revive::Restart && current.state.kind != StateKind::Exited);
+    let live = live_count(&listed, &runs, conn.name, conn.enrollment).saturating_sub(own_slot);
+    if let Err(r) = scope::check_scope(&current.cwd, &rec.agent, rec.model.as_deref(), &fresh, live)
+    {
+        return deny(conn, method, args, id, r.code, &r.reason);
+    }
+    let mut attempts = 0;
+    let restored = loop {
+        let origin = Origin {
+            link: conn.name.to_string(),
+            generation,
+        };
+        let call = |st: &mut State, origin: &Origin| {
+            with_backend(conn, st, false, Some(deadline), |b| match kind {
+                Revive::Fork => b.fork(&run, origin, name.as_deref(), size.0, size.1),
+                _ => b.resume(&run, origin, size.0, size.1),
+            })
+        };
+        let mut result = call(st, &origin);
+        if matches!(&result, Err(BackendError::Refused { message, .. }) if message.contains("link changed"))
+        {
+            if let Ok(Ok((again, newer))) = conn.current_gen() {
+                if again == fresh {
+                    generation = newer;
+                    let origin = Origin {
+                        link: conn.name.to_string(),
+                        generation,
+                    };
+                    result = call(st, &origin);
+                }
+            }
+        }
+        attempts += 1;
+        let retry = kind == Revive::Restart
+            && matches!(result, Err(BackendError::Busy))
+            && attempts < REVIVE_BUSY_TRIES
+            && deadline.saturating_duration_since(Instant::now()) >= BUSY_PAUSE;
+        if !retry {
+            break result;
+        }
+        std::thread::sleep(BUSY_PAUSE);
+    };
+    let restored = match restored {
+        Ok(r) => r,
+        Err(BackendError::Busy) => {
+            if conn
+                .record(method, args, "failed", "the run is still busy")
+                .is_err()
+            {
+                return audit_down();
+            }
+            return Step::Reply(proto::error(
+                id,
+                "busy",
+                "the run is still running or being restored; try again shortly",
+            ));
+        }
+        Err(e) => return failed(conn, method, args, id, &e),
+    };
+    let info = restored.session;
+    let kill = |st: &mut State| {
+        let _ = with_backend(conn, st, false, None, |b| b.kill(&info.id, "kill"));
+    };
+    let record = RunRecord {
+        run: info.id.clone(),
+        created: crate::now_rfc3339(),
+        generation: Some(generation),
+        ..rec
+    };
+    if runs.record(record.clone()).is_err() {
+        kill(st);
+        return Step::Close(proto::error(id, "internal", "could not record the run"));
+    }
+    if kind != Revive::Fork {
+        let _ = runs.forget(&run);
+    }
+    let inside = canonical_repo(&info.cwd)
+        .map(|c| fresh.repos.iter().any(|r| Path::new(&c).starts_with(r)))
+        .unwrap_or(false);
+    if !inside {
+        kill(st);
+        let _ = runs.forget(&info.id);
+        let _ = conn.record(
+            method,
+            args,
+            "rejected",
+            "the runner placed the run outside the scope",
+        );
+        return Step::Reply(proto::error(
+            id,
+            "forbidden",
+            "repo is outside the allowed repos",
+        ));
+    }
+    if conn
+        .audit
+        .append(
+            kind.event(),
+            json!({
+                "link": conn.name,
+                "fp": conn.fingerprint,
+                "run": info.id,
+                "from": run,
+                "agent": record.agent,
+                "task": record.task,
+            }),
+        )
+        .is_err()
+    {
+        kill(st);
+        return audit_down();
+    }
+    drop(runs);
+    let reply = if kind == Revive::Fork {
+        json!({"id": info.id, "from": run})
+    } else {
+        json!({"id": info.id, "old": run, "resumed": restored.resumed})
+    };
+    Step::Reply(proto::ok(id, reply))
 }
 
 fn input_granted(conn: &Conn, st: &State, reach: &Reach, scope: &Scope) -> bool {

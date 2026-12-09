@@ -609,9 +609,10 @@ fn handle(conn: &Conn, state: &mut State, chan: &mut dyn Channel, frame: &[u8]) 
             Step::Reply(proto::ok(id, reply))
         }
         "runs.list" | "runs.get" | "runs.create" | "runs.halt" | "attach.open" | "runs.rename"
-        | "runs.paste_image" | "runs.start" => {
-            crate::runs::run_method(conn, state, chan, &req, &scope)
-        }
+        | "runs.paste_image" | "runs.start" | "runs.remove" | "runs.resume" | "runs.restart"
+        | "runs.fork" => crate::runs::run_method(conn, state, chan, &req, &scope),
+        "folders.projects" | "folders.browse" | "folders.worktrees" | "folders.pin"
+        | "folders.unpin" => crate::folders::folder_method(conn, state, &req, &scope),
         "shell.list" | "shell.create" | "shell.attach" | "shell.kill" => {
             crate::shell::shell_method(conn, state, chan, &mut req)
         }

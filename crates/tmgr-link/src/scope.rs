@@ -215,6 +215,8 @@ const AUDIT_FIELDS: &[&str] = &[
     "persona",
     "model",
     "mode",
+    "dir",
+    "path",
 ];
 
 pub fn audit_args(params: &Value) -> Value {
@@ -295,7 +297,7 @@ pub fn validate_run_method(
     let obj = object(params)?;
     match method {
         "runs.list" => only_keys(&obj, &[]).map(|_| Accepted::default()),
-        "runs.get" | "runs.halt" => {
+        "runs.get" | "runs.halt" | "runs.remove" => {
             only_keys(&obj, &["run"])?;
             let run = required(&obj, "run")?;
             if grammar::token(run, 64) && !run.contains('/') {
@@ -305,6 +307,8 @@ pub fn validate_run_method(
             }
         }
         "runs.rename" => validate_rename(&obj),
+        "runs.resume" | "runs.restart" => validate_revive(&obj, false),
+        "runs.fork" => validate_revive(&obj, true),
         "runs.paste_image" => validate_paste(&obj),
         "runs.create" => validate_create(&obj, scope, live_runs),
         "runs.start" => validate_start(&obj, scope, live_runs),
@@ -314,6 +318,67 @@ pub fn validate_run_method(
 }
 
 pub const NAME_MAX: usize = 64;
+
+fn validate_revive(obj: &Map<String, Value>, fork: bool) -> Result<Accepted, Reject> {
+    only_keys(
+        obj,
+        if fork {
+            &["run", "name", "cols", "rows"]
+        } else {
+            &["run", "cols", "rows"]
+        },
+    )?;
+    let run = required(obj, "run")?;
+    if !grammar::token(run, 64) || run.contains('/') {
+        return Err(Reject::bad("invalid run id"));
+    }
+    if let Some(name) = string(obj, "name")? {
+        valid_name(name)?;
+    }
+    for (key, max) in [
+        ("cols", tmgr_ipc::api::limits::MAX_COLS),
+        ("rows", tmgr_ipc::api::limits::MAX_ROWS),
+    ] {
+        if let Some(v) = obj.get(key) {
+            let ok = v
+                .as_u64()
+                .is_some_and(|n| (1..=u64::from(max)).contains(&n));
+            if !ok {
+                return Err(Reject::bad(format!("{key} is out of range")));
+            }
+        }
+    }
+    Ok(Accepted::default())
+}
+
+pub fn size_param(params: &Value, key: &str, default: u16) -> u16 {
+    params
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|n| u16::try_from(n).ok())
+        .unwrap_or(default)
+}
+
+pub fn validate_folder_method(method: &str, params: &Value) -> Result<(), Reject> {
+    let obj = object(params)?;
+    let path = |key: &str, optional: bool| -> Result<(), Reject> {
+        match string(&obj, key)? {
+            Some(p) if tmgr_ipc::folders::valid_folder_path(p) => Ok(()),
+            Some(_) => Err(Reject::bad(format!("invalid {key}"))),
+            None if optional => Ok(()),
+            None => Err(Reject::bad(format!("{key} is required"))),
+        }
+    };
+    match method {
+        "folders.projects" => only_keys(&obj, &[]),
+        "folders.browse" => only_keys(&obj, &["dir"]).and_then(|_| path("dir", true)),
+        "folders.worktrees" => only_keys(&obj, &["repo"]).and_then(|_| path("repo", true)),
+        "folders.pin" | "folders.unpin" => {
+            only_keys(&obj, &["path"]).and_then(|_| path("path", false))
+        }
+        _ => Err(Reject::bad("not a folder method")),
+    }
+}
 
 fn validate_rename(obj: &Map<String, Value>) -> Result<Accepted, Reject> {
     only_keys(obj, &["run", "name"])?;
@@ -541,7 +606,7 @@ fn validate_start(obj: &Map<String, Value>, scope: &Scope, live: u32) -> Result<
 const PIN_MAX: usize = 256;
 pub const PIN_MISSING: &str = "a privileged start needs the follower PIN";
 
-fn check_scope(
+pub(crate) fn check_scope(
     repo: &str,
     agent: &str,
     model: Option<&str>,

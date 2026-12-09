@@ -4,7 +4,9 @@ use std::collections::VecDeque;
 use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tmgr_ipc::api::{Origin, RunCreateReq, SessionInfo, ShellCreateParams, State, StateKind};
+use tmgr_ipc::api::{
+    Origin, RestoredRun, RunCreateReq, SessionInfo, ShellCreateParams, State, StateKind,
+};
 use tmgr_ipc::proto::ServerMsg;
 use tmgr_link::attach::{self, Incoming, Outgoing};
 use tmgr_link::audit::Audit;
@@ -67,6 +69,9 @@ struct FakeState {
     lists_after_kill: u32,
     refuse_shell_create: Option<&'static str>,
     lose_shell_create_reply: bool,
+    resumes: Vec<(String, Origin, u16, u16)>,
+    forks: Vec<(String, Origin, Option<String>)>,
+    no_resume_cap: bool,
 }
 
 #[derive(Clone, Default)]
@@ -341,6 +346,74 @@ impl Backend for Fake {
         }
         s.sends.push((id.into(), text.into()));
         Ok(())
+    }
+
+    fn resume(
+        &mut self,
+        id: &str,
+        origin: &Origin,
+        cols: u16,
+        rows: u16,
+    ) -> Result<RestoredRun, BackendError> {
+        let mut s = self.0.lock().unwrap();
+        s.calls.push("sessions.resume".into());
+        if s.no_resume_cap {
+            return Err(BackendError::Refused {
+                code: "unsupported".into(),
+                message: "the tmgr runner on this machine is older than its tmgr; restart it (tmgr runner restart) to use this".into(),
+            });
+        }
+        s.resumes.push((id.into(), origin.clone(), cols, rows));
+        let Some(pos) = s.sessions.iter().position(|x| x.id == id) else {
+            return Err(BackendError::NotFound);
+        };
+        if s.sessions[pos].state.kind != StateKind::Exited {
+            return Err(BackendError::Busy);
+        }
+        let mut next = s.sessions.remove(pos);
+        s.next += 1;
+        next.id = format!("s_rsm{:06}", s.next);
+        next.state.kind = StateKind::Working;
+        next.origin = Some(origin.clone());
+        s.sessions.push(next.clone());
+        Ok(RestoredRun {
+            session: next,
+            resumed: true,
+            via: None,
+        })
+    }
+
+    fn fork(
+        &mut self,
+        id: &str,
+        origin: &Origin,
+        name: Option<&str>,
+        _cols: u16,
+        _rows: u16,
+    ) -> Result<RestoredRun, BackendError> {
+        let mut s = self.0.lock().unwrap();
+        s.calls.push("sessions.fork".into());
+        if s.no_resume_cap {
+            return Err(BackendError::Refused {
+                code: "unsupported".into(),
+                message: "old runner".into(),
+            });
+        }
+        s.forks
+            .push((id.into(), origin.clone(), name.map(str::to_string)));
+        let Some(mut next) = s.sessions.iter().find(|x| x.id == id).cloned() else {
+            return Err(BackendError::NotFound);
+        };
+        s.next += 1;
+        next.id = format!("s_frk{:06}", s.next);
+        next.state.kind = StateKind::Working;
+        next.origin = Some(origin.clone());
+        s.sessions.push(next.clone());
+        Ok(RestoredRun {
+            session: next,
+            resumed: false,
+            via: None,
+        })
     }
 
     fn shell_create(&mut self, req: &ShellCreateParams) -> Result<SessionInfo, BackendError> {
@@ -3910,4 +3983,600 @@ fn the_shell_methods_are_advertised_in_hello() {
     for m in ["shell.list", "shell.create", "shell.attach", "shell.kill"] {
         assert!(proto::METHODS.contains(&m));
     }
+}
+
+fn call(method: &str, params: Value) -> Value {
+    json!({"id":1,"method":method,"params":params})
+}
+
+fn owned(w: &World, name: &str, enr: &str, run: &str) -> bool {
+    tmgr_link::ownership::Runs::lock(&w.paths)
+        .unwrap()
+        .owns(name, enr, run)
+}
+
+#[test]
+fn remove_stops_a_live_owned_run_then_removes_and_forgets_it() {
+    let w = world();
+    let fake = Fake::default();
+    let made = session(&w, "laptop", E1, &fake, &[create(&w, json!({}))]);
+    let id = run_id(&made[0]);
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[call("runs.remove", json!({"run": id}))],
+    );
+    assert_eq!(r[0]["result"], json!({"id": id, "removed": true}));
+    let calls = fake.calls();
+    let kill = calls.iter().position(|c| c == "sessions.kill").unwrap();
+    let remove = calls.iter().position(|c| c == "sessions.remove").unwrap();
+    assert!(kill < remove, "{calls:?}");
+    assert!(fake.0.lock().unwrap().sessions.is_empty());
+    assert!(!owned(&w, "laptop", E1, &id));
+    assert!(w.audit().iter().any(|e| e["event"] == "worker.run_removed"));
+}
+
+#[test]
+fn remove_of_an_exited_run_does_not_kill_and_a_foreign_run_is_not_found() {
+    let w = world();
+    let fake = Fake::default();
+    let mine = session(&w, "laptop", E1, &fake, &[create(&w, json!({}))]);
+    let id = run_id(&mine[0]);
+    let theirs = session(
+        &w,
+        "phone",
+        E2,
+        &fake,
+        &[create(&w, json!({"task":"w1:8"}))],
+    );
+    let other = run_id(&theirs[0]);
+    fake.exit(&id);
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[
+            call("runs.remove", json!({"run": other})),
+            call("runs.remove", json!({"run": id})),
+        ],
+    );
+    assert_eq!(r[0]["error"], "not_found");
+    assert_eq!(r[1]["result"]["removed"], true);
+    assert_eq!(fake.called("sessions.kill"), 0);
+    assert_eq!(fake.called("sessions.remove"), 1);
+    assert!(owned(&w, "phone", E2, &other));
+}
+
+fn exited_run(w: &World, fake: &Fake) -> String {
+    let made = session(w, "laptop", E1, fake, &[create(w, json!({}))]);
+    let id = run_id(&made[0]);
+    fake.exit(&id);
+    id
+}
+
+#[test]
+fn resume_records_the_new_run_forgets_the_old_and_passes_the_link_origin() {
+    let w = world();
+    let fake = Fake::default();
+    let id = exited_run(&w, &fake);
+    let first_origin = fake.0.lock().unwrap().creates[0].origin.clone().unwrap();
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[call(
+            "runs.resume",
+            json!({"run": id, "cols": 100, "rows": 30}),
+        )],
+    );
+    let new = run_id(&r[0]);
+    assert_ne!(new, id);
+    assert_eq!(r[0]["result"]["old"], json!(id));
+    assert_eq!(r[0]["result"]["resumed"], true);
+    {
+        let s = fake.0.lock().unwrap();
+        assert_eq!(s.resumes.len(), 1);
+        assert_eq!(s.resumes[0].0, id);
+        assert_eq!(s.resumes[0].1.link, "laptop");
+        assert_eq!(s.resumes[0].1.generation, first_origin.generation);
+        assert_eq!((s.resumes[0].2, s.resumes[0].3), (100, 30));
+    }
+    assert!(owned(&w, "laptop", E1, &new));
+    assert!(!owned(&w, "laptop", E1, &id));
+    let ev = w.audit();
+    let done = ev
+        .iter()
+        .find(|e| e["event"] == "worker.run_resumed")
+        .unwrap();
+    assert_eq!(done["run"], json!(new));
+    assert_eq!(done["from"], json!(id));
+    assert!(!r[0].to_string().contains("secret-flag"));
+}
+
+#[test]
+fn resume_of_a_live_run_is_busy_and_changes_nothing() {
+    let w = world();
+    let fake = Fake::default();
+    let made = session(&w, "laptop", E1, &fake, &[create(&w, json!({}))]);
+    let id = run_id(&made[0]);
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[call("runs.resume", json!({"run": id}))],
+    );
+    assert_eq!(r[0]["error"], "busy");
+    assert!(owned(&w, "laptop", E1, &id));
+}
+
+#[test]
+fn resume_restart_and_fork_refuse_runs_this_link_did_not_start() {
+    let w = world();
+    w.set_scope("laptop", |s| {
+        s.remote_control = true;
+        s.include_bypass = true;
+    });
+    let fake = Fake::default();
+    fake.0.lock().unwrap().reports_modes = true;
+    let theirs = session(
+        &w,
+        "phone",
+        E2,
+        &fake,
+        &[create(&w, json!({"task":"w1:8"}))],
+    );
+    let other = run_id(&theirs[0]);
+    fake.exit(&other);
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[
+            call("runs.resume", json!({"run": other})),
+            call("runs.restart", json!({"run": other})),
+            call("runs.fork", json!({"run": other})),
+        ],
+    );
+    for rep in &r {
+        assert_eq!(rep["error"], "forbidden", "{rep}");
+        assert!(rep["message"]
+            .as_str()
+            .unwrap()
+            .contains("only runs this link started"));
+    }
+    assert_eq!(
+        fake.called("sessions.resume") + fake.called("sessions.fork"),
+        0
+    );
+}
+
+#[test]
+fn a_bypass_run_cannot_be_resumed_restarted_or_forked_over_the_link() {
+    let w = world();
+    let fake = Fake::default();
+    let id = exited_run(&w, &fake);
+    fake.0.lock().unwrap().sessions[0].permission_mode = Some("bypass".into());
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[
+            call("runs.resume", json!({"run": id})),
+            call("runs.restart", json!({"run": id})),
+            call("runs.fork", json!({"run": id})),
+        ],
+    );
+    for rep in &r {
+        assert_eq!(rep["error"], "forbidden", "{rep}");
+        assert!(rep["message"]
+            .as_str()
+            .unwrap()
+            .contains("bypass or no-sandbox"));
+    }
+    assert_eq!(
+        fake.called("sessions.resume") + fake.called("sessions.fork"),
+        0
+    );
+    assert_eq!(fake.called("sessions.kill"), 0);
+}
+
+#[test]
+fn a_run_whose_folder_left_the_scope_or_whose_agent_is_gone_is_not_revived() {
+    let w = world();
+    let fake = Fake::default();
+    let id = exited_run(&w, &fake);
+    w.set_scope("laptop", |s| s.repos = vec![w.outside.clone()]);
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[
+            call("runs.resume", json!({"run": id})),
+            call("runs.fork", json!({"run": id})),
+        ],
+    );
+    assert_eq!(r[0]["error"], "forbidden");
+    assert_eq!(r[1]["error"], "forbidden");
+    w.set_scope("laptop", |s| {
+        s.repos = vec![w.repo.clone()];
+        s.agents = vec!["other".into()];
+    });
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[call("runs.resume", json!({"run": id}))],
+    );
+    assert_eq!(r[0]["error"], "forbidden");
+    assert_eq!(
+        fake.called("sessions.resume") + fake.called("sessions.fork"),
+        0
+    );
+}
+
+#[test]
+fn revive_respects_the_max_of_live_runs() {
+    let w = world();
+    let fake = Fake::default();
+    let made = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[create(&w, json!({})), create(&w, json!({"task":"w1:8"}))],
+    );
+    let id = run_id(&made[0]);
+    fake.exit(&id);
+    w.set_scope("laptop", |s| s.max = 1);
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[
+            call("runs.resume", json!({"run": id})),
+            call("runs.fork", json!({"run": id})),
+        ],
+    );
+    assert_eq!(r[0]["error"], "forbidden");
+    assert!(r[0]["message"].as_str().unwrap().contains("max"));
+    assert_eq!(r[1]["error"], "forbidden");
+}
+
+#[test]
+fn restart_of_a_live_run_stops_it_then_resumes() {
+    let w = world();
+    let fake = Fake::default();
+    let made = session(&w, "laptop", E1, &fake, &[create(&w, json!({}))]);
+    let id = run_id(&made[0]);
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[call("runs.restart", json!({"run": id}))],
+    );
+    let new = run_id(&r[0]);
+    assert_eq!(r[0]["result"]["old"], json!(id));
+    let calls = fake.calls();
+    let kill = calls.iter().position(|c| c == "sessions.kill").unwrap();
+    let resume = calls.iter().position(|c| c == "sessions.resume").unwrap();
+    assert!(kill < resume, "{calls:?}");
+    assert!(owned(&w, "laptop", E1, &new) && !owned(&w, "laptop", E1, &id));
+    assert!(w
+        .audit()
+        .iter()
+        .any(|e| e["event"] == "worker.run_restarted"));
+}
+
+#[test]
+fn restart_at_the_max_still_works_because_the_run_frees_its_own_slot() {
+    let w = world();
+    let fake = Fake::default();
+    let made = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[create(&w, json!({})), create(&w, json!({"task":"w1:9"}))],
+    );
+    let id = run_id(&made[0]);
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[call("runs.restart", json!({"run": id}))],
+    );
+    assert!(r[0]["result"]["id"].is_string(), "{:?}", r[0]);
+}
+
+#[test]
+fn fork_keeps_the_old_record_and_adds_the_new_one() {
+    let w = world();
+    let fake = Fake::default();
+    let made = session(&w, "laptop", E1, &fake, &[create(&w, json!({}))]);
+    let id = run_id(&made[0]);
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[call("runs.fork", json!({"run": id, "name": " side "}))],
+    );
+    let new = run_id(&r[0]);
+    assert_eq!(r[0]["result"], json!({"id": new, "from": id}));
+    assert!(owned(&w, "laptop", E1, &id) && owned(&w, "laptop", E1, &new));
+    let s = fake.0.lock().unwrap();
+    assert_eq!(s.forks[0].0, id);
+    assert_eq!(s.forks[0].1.link, "laptop");
+    assert_eq!(s.forks[0].2.as_deref(), Some("side"));
+    drop(s);
+    assert!(w.audit().iter().any(|e| e["event"] == "worker.run_forked"));
+}
+
+#[test]
+fn an_old_runner_without_the_capability_is_relayed_as_unsupported() {
+    let w = world();
+    let fake = Fake::default();
+    let id = exited_run(&w, &fake);
+    fake.0.lock().unwrap().no_resume_cap = true;
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[
+            call("runs.resume", json!({"run": id})),
+            call("runs.fork", json!({"run": id})),
+        ],
+    );
+    for rep in &r {
+        assert_eq!(rep["error"], "unsupported", "{rep}");
+    }
+    assert!(r[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("tmgr runner restart"));
+    assert!(owned(&w, "laptop", E1, &id));
+}
+
+#[test]
+fn the_new_methods_validate_their_parameters() {
+    let w = world();
+    let fake = Fake::default();
+    let long = "n".repeat(65);
+    let cases = [
+        call("runs.remove", json!({"run": "a b"})),
+        call("runs.remove", json!({"run": "x/y"})),
+        call("runs.remove", json!({})),
+        call("runs.remove", json!({"run": "s_x", "force": true})),
+        call("runs.resume", json!({"run": "s_x", "cols": 0})),
+        call("runs.resume", json!({"run": "s_x", "rows": 9999})),
+        call("runs.resume", json!({"run": "s_x", "cols": "80"})),
+        call("runs.resume", json!({"run": "s_x", "name": "x"})),
+        call("runs.restart", json!({"run": "s_x", "mode": "bypass"})),
+        call("runs.fork", json!({"run": "s_x", "name": long})),
+        call("runs.fork", json!({"run": "s_x", "name": "a\nb"})),
+        call("runs.fork", json!({"run": "s_x", "on": "spark"})),
+        call("folders.projects", json!({"x": 1})),
+        call("folders.browse", json!({"dir": "relative"})),
+        call("folders.browse", json!({"dir": "/a\u{0007}"})),
+        call("folders.browse", json!({"dir": "/a", "x": 1})),
+        call("folders.worktrees", json!({"repo": "rel"})),
+        call("folders.pin", json!({})),
+        call("folders.unpin", json!({"path": "nope"})),
+    ];
+    let r = session(&w, "laptop", E1, &fake, &cases);
+    assert_eq!(r.len(), cases.len());
+    for (i, rep) in r.iter().enumerate() {
+        assert!(
+            ["bad_params", "forbidden"].contains(&rep["error"].as_str().unwrap_or("")),
+            "case {i}: {rep}"
+        );
+    }
+    assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+}
+
+#[test]
+fn folders_are_refused_outside_the_scope_and_when_it_has_no_repos() {
+    let w = world();
+    let fake = Fake::default();
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[
+            call("folders.browse", json!({"dir": w.outside})),
+            call("folders.browse", json!({"dir": "/"})),
+            call("folders.pin", json!({"path": w.outside})),
+            call("folders.worktrees", json!({"repo": w.outside})),
+            call("folders.browse", json!({"dir": w.repo})),
+        ],
+    );
+    for rep in &r[..4] {
+        assert_eq!(rep["error"], "forbidden", "{rep}");
+    }
+    assert_eq!(r[4]["result"]["dir"], json!(w.repo));
+    w.set_scope("laptop", |s| s.repos = vec![]);
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[
+            call("folders.projects", json!({})),
+            call("folders.browse", json!({"dir": w.outside})),
+            call("folders.browse", json!({"dir": "/"})),
+            call("folders.pin", json!({"path": w.repo})),
+        ],
+    );
+    for rep in &r {
+        assert_eq!(rep["error"], "forbidden", "{rep}");
+    }
+}
+
+#[test]
+fn projects_list_only_scope_repos_and_the_runs_this_link_may_see() {
+    let w = world();
+    let mine = format!("{}/mine", w.repo);
+    let theirs = format!("{}/theirs", w.repo);
+    std::fs::create_dir(&mine).unwrap();
+    std::fs::create_dir(&theirs).unwrap();
+    let fake = Fake::default();
+    session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[create(&w, json!({"repo": mine}))],
+    );
+    session(
+        &w,
+        "phone",
+        E2,
+        &fake,
+        &[create(&w, json!({"repo": theirs, "task":"w1:8"}))],
+    );
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[call("folders.projects", json!({}))],
+    );
+    let paths: Vec<String> = r[0]["result"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["path"].as_str().unwrap().to_string())
+        .collect();
+    assert!(paths.contains(&w.repo), "{paths:?}");
+    assert!(paths.contains(&mine), "{paths:?}");
+    assert!(!paths.contains(&theirs), "{paths:?}");
+    let live = r[0]["result"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["path"] == json!(mine))
+        .unwrap()["live"]
+        .clone();
+    assert_eq!(live, 1);
+}
+
+#[test]
+fn projects_include_other_runs_only_with_remote_control_and_never_shells() {
+    let w = world();
+    let theirs = format!("{}/theirs", w.repo);
+    std::fs::create_dir(&theirs).unwrap();
+    let fake = Fake::default();
+    fake.0.lock().unwrap().reports_modes = true;
+    session(
+        &w,
+        "phone",
+        E2,
+        &fake,
+        &[create(&w, json!({"repo": theirs, "task":"w1:8"}))],
+    );
+    fake.0
+        .lock()
+        .unwrap()
+        .sessions
+        .push(shell_info("s_shl000001", &w.repo, None));
+    let list = |w: &World| {
+        let r = session(
+            w,
+            "laptop",
+            E1,
+            &fake,
+            &[call("folders.projects", json!({}))],
+        );
+        r[0]["result"]["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (p["path"].as_str().unwrap().to_string(), p["live"].clone()))
+            .collect::<Vec<_>>()
+    };
+    let before = list(&w);
+    assert!(!before.iter().any(|(p, _)| *p == theirs));
+    assert!(before.iter().all(|(_, live)| *live == 0));
+    w.set_scope("laptop", |s| s.remote_control = true);
+    let after = list(&w);
+    assert!(after.iter().any(|(p, live)| *p == theirs && *live == 1));
+    assert!(after.iter().any(|(p, live)| *p == w.repo && *live == 0));
+}
+
+#[test]
+fn pins_live_in_a_per_link_file_and_do_not_leak_between_links() {
+    let w = world();
+    let fake = Fake::default();
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[call("folders.pin", json!({"path": w.repo}))],
+    );
+    assert_eq!(r[0]["result"]["pins"], json!([w.repo]));
+    let file = w.paths.link_dir().join("folder-pins").join("laptop.toml");
+    assert!(file.is_file());
+    assert!(!w
+        .paths
+        .link_dir()
+        .join("folder-pins")
+        .join("phone.toml")
+        .exists());
+    let r = session(
+        &w,
+        "phone",
+        E2,
+        &fake,
+        &[call("folders.projects", json!({}))],
+    );
+    assert_eq!(r[0]["result"]["pins"], json!([]));
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[
+            call("folders.projects", json!({})),
+            call("folders.unpin", json!({"path": w.repo})),
+        ],
+    );
+    assert_eq!(r[0]["result"]["pins"], json!([w.repo]));
+    assert_eq!(r[1]["result"]["pins"], json!([]));
+    assert!(w
+        .audit()
+        .iter()
+        .any(|e| e["method"] == "folders.pin" && e["decision"] == "accepted"));
+}
+
+#[test]
+fn folder_replies_fit_one_frame() {
+    let w = world();
+    for i in 0..300 {
+        std::fs::create_dir(format!("{}/{}{i}", w.repo, "d".repeat(100))).unwrap();
+    }
+    let fake = Fake::default();
+    let r = session(
+        &w,
+        "laptop",
+        E1,
+        &fake,
+        &[call("folders.browse", json!({"dir": w.repo}))],
+    );
+    assert!(r[0]["result"]["entries"].as_array().unwrap().len() <= 200);
+    assert!(r[0].to_string().len() < MAX_FRAME);
 }
