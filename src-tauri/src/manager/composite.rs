@@ -84,7 +84,7 @@ impl CompositeBackend {
     let mut waited = Duration::ZERO;
     loop {
       let next = self.dialog_challenge(route, room, dialog_id)?;
-      if next != *live {
+      if next.nonce != live.nonce || next.exp_ms != live.exp_ms {
         return Some(next);
       }
       if matches!(route, Route::Local) || waited >= self.retry_wait {

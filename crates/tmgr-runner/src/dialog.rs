@@ -80,10 +80,10 @@ pub struct DialogOccurrenceState {
     presence: Option<PresenceNonce>,
 }
 
-fn random_nonce() -> String {
+fn random_nonce() -> Option<String> {
     let mut b = [0u8; 16];
-    getrandom::fill(&mut b).expect("system random source");
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    getrandom::fill(&mut b).ok()?;
+    Some(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
 impl DialogOccurrenceState {
@@ -134,21 +134,21 @@ impl DialogOccurrenceState {
         })
     }
 
-    pub fn presence_nonce(&mut self, generation: u64, now_ms: u64) -> (String, u64) {
+    pub fn presence_nonce(&mut self, generation: u64, now_ms: u64) -> Option<(String, u64)> {
         if let Some(p) = &self.presence {
             if p.generation == generation && now_ms.saturating_add(MIN_PRESENCE_LEFT_MS) <= p.exp_ms
             {
-                return (p.nonce.clone(), p.exp_ms);
+                return Some((p.nonce.clone(), p.exp_ms));
             }
         }
         let p = PresenceNonce {
             generation,
-            nonce: random_nonce(),
+            nonce: random_nonce()?,
             exp_ms: now_ms.saturating_add(tmgr_spawn_auth::MAX_DIALOG_PRESENCE_TTL_MS),
         };
         let out = (p.nonce.clone(), p.exp_ms);
         self.presence = Some(p);
-        out
+        Some(out)
     }
 
     pub fn current_presence_nonce(&self, generation: u64) -> Option<(String, u64)> {

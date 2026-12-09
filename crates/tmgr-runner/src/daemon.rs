@@ -1686,14 +1686,15 @@ impl Session {
         let live = i.dialog_state.observe(&self.id, detected)?;
         let mut dialog = live.dialog;
         if let (true, Some(ctx)) = (dialog.dangerous, ctx) {
-            let (nonce, exp_ms) = i.dialog_state.presence_nonce(live.generation, now_ms);
-            dialog.presence = Some(tmgr_ipc::chat::DialogPresence {
-                runner_id: ctx.runner_id.clone(),
-                runner_fp: ctx.runner_fp.clone(),
-                nonce,
-                exp_ms,
-                fps: ctx.fps.clone(),
-            });
+            if let Some((nonce, exp_ms)) = i.dialog_state.presence_nonce(live.generation, now_ms) {
+                dialog.presence = Some(tmgr_ipc::chat::DialogPresence {
+                    runner_id: ctx.runner_id.clone(),
+                    runner_fp: ctx.runner_fp.clone(),
+                    nonce,
+                    exp_ms,
+                    fps: ctx.fps.clone(),
+                });
+            }
         }
         Some(dialog)
     }
