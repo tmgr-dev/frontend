@@ -3797,6 +3797,12 @@ impl Runner {
                 let desktop_cards = conn.client == CLIENT_DESKTOP
                     && !req.manager
                     && permit_policy::local_interactive(&req);
+                if req.external_resume.is_some() && !is_manual_run(&conn.client, &req) {
+                    return Err(api(
+                        ErrorCode::Forbidden,
+                        "external_resume is accepted only for a manual run from the tmgr CLI",
+                    ));
+                }
                 if req.permission_cards && !manual && !link_cards && !desktop_cards {
                     return Err(api(
                         ErrorCode::Forbidden,

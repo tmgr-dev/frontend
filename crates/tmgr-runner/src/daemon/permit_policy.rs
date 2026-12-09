@@ -7,6 +7,8 @@ use tmgr_spawn_auth::DesktopPolicy;
 const REFUSED_CLIENT: &str = "desktop answers are changed only from the tmgr CLI or the desktop";
 const REFUSED_SESSION: &str = "desktop answers cannot be changed from inside an agent session";
 
+static PERMIT_WRITE: Mutex<()> = Mutex::new(());
+
 pub(super) fn local_interactive(req: &RunCreateReq) -> bool {
     req.origin.is_none() && req.start_key.is_none() && !req.unattended && req.clones.is_empty()
 }
@@ -52,6 +54,7 @@ impl Runner {
                 "desktop must be none, safe, presence or all",
             )
         })?;
+        let _one_writer = lock(&PERMIT_WRITE);
         write_desktop_policy(&self.cfg.dir, policy).map_err(|e| {
             api(
                 ErrorCode::Internal,

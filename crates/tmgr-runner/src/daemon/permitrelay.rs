@@ -127,7 +127,8 @@ pub(super) fn write_desktop_policy(runner_dir: &Path, policy: DesktopPolicy) -> 
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    written
+    written?;
+    std::fs::File::open(runner_dir)?.sync_all()
 }
 
 struct Posted {
