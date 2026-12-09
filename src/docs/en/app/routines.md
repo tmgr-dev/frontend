@@ -68,7 +68,7 @@ Press **New label** to make one: type a name of up to 32 characters, pick a colo
 
 Above the routines a row of label chips filters the page: press a chip to show only routines with that label, **No label** for routines without one, and **Clear** to remove the filter. In the List view, **Group by label** splits the list into one section per label.
 
-In a local workspace of the desktop app labels work the same way, with a limit of 50 labels in total. When you move a local workspace to the cloud, each routine keeps its labels: a cloud label with the same name (any letter case) is reused, and a missing one is created.
+The iPhone app has the same labels: open **Manage labels** in Routines to create, rename, recolor or delete one, and filter routines by label. In a local workspace of the desktop app labels work the same way, with a limit of 50 labels in total. When you move a local workspace to the cloud, each routine keeps its labels: a cloud label with the same name (any letter case) is reused, and a missing one is created.
 
 Labels are separate from the categories of your tasks, see [Categories](/docs/app/categories).
 
