@@ -202,6 +202,26 @@ pub struct PermitPolicyInfo {
 #[serde(deny_unknown_fields)]
 pub struct PermitPolicySetReq {
     pub desktop: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence: Option<PermitPolicyPresence>,
+}
+
+/// Touch ID proof for raising `desktop_may_answer` to `all`: a presence-key signature over a `permit.policy_challenge` nonce.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PermitPolicyPresence {
+    pub device_fp: String,
+    pub nonce: String,
+    pub sig: String,
+}
+
+/// Result of `permit.policy_challenge`: what the desktop signs, see `tmgr_spawn_auth::policy_raise_signed_string`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermitPolicyChallenge {
+    pub user_id: String,
+    pub runner_id: String,
+    pub runner_fp: String,
+    pub nonce: String,
 }
 
 /// Params of `orchestrator.create` (`client: "cli"` only): the runner builds the command and the prompt itself.

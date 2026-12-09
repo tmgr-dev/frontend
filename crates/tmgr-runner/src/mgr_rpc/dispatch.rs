@@ -1044,6 +1044,7 @@ mod tests {
             "permit.policy",
             "permit.policy_set",
             "permit_policy_set",
+            "permit.policy_challenge",
             "desktop_may_answer",
             "set_ask",
             "allow_ask",

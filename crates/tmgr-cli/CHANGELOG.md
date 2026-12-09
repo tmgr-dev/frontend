@@ -2,7 +2,7 @@
 
 ## 1.0.250
 
-- Runner (`TM-1283`): the runner answers `permit.policy` and `permit.policy_set` so the desktop app can show and change "Desktop may answer" (`none`, `safe`, `presence` or `all`) in Manager chat settings, with no file editing. Only the local CLI or desktop may change it, and never from inside an agent session; the relay, a remote desktop and the server cannot. The runner rewrites `permit.toml` with mode 0600 and the new value applies at once, without a runner restart.
+- Runner (`TM-1283`): the runner answers `permit.policy` and `permit.policy_set` so the desktop app can show and change "Desktop may answer" (`none`, `safe`, `presence` or `all`) in Manager chat settings, with no file editing. Only the local CLI or desktop may change it, and never from inside an agent session; the relay, a remote desktop and the server cannot. The runner rewrites `permit.toml` with mode 0600 and the new value applies at once, without a runner restart. Raising it to All needs Touch ID on the desktop with its key approved on this runner; lowering does not. Without Touch ID set `desktop_may_answer` in `permit.toml` from a terminal.
 - Runner (`TM-1284`): a new session started from the desktop app on this Mac may use Approvals (permission cards) under every "Desktop may answer" value. No sandbox and Bypass from the desktop are accepted only while "Desktop may answer" is All and the request does not come from inside an agent session; otherwise start the session from a terminal.
 
 ## 1.0.249

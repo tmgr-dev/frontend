@@ -142,6 +142,7 @@ pub(super) struct PermitRelay {
     posted: Mutex<HashMap<String, Posted>>,
     last_tick: Mutex<Option<Instant>>,
     policy_warned: AtomicBool,
+    pub(super) policy_nonces: Mutex<Vec<(String, u64)>>,
     #[cfg(test)]
     audits: Mutex<Vec<String>>,
 }
@@ -160,7 +161,7 @@ fn relay_key(
     })
 }
 
-fn fresh_nonce() -> Option<String> {
+pub(super) fn fresh_nonce() -> Option<String> {
     let mut b = [0u8; 16];
     if getrandom::fill(&mut b).is_err() {
         log("permit relay: no random source, the action was skipped");
@@ -1503,6 +1504,103 @@ mod tests {
         }
         armed(&e);
         e
+    }
+
+    fn raise_world(approve: bool) -> Env {
+        let e = env_with(true, COMMAND);
+        let auth = e.auth.clone().unwrap();
+        auth.offer_presence_key(presence_offer(11, now_ms() - 5_000), now_ms())
+            .unwrap();
+        if approve {
+            auth.presence_keys()
+                .approve(&e.fp[..8], &spawn_fp(11)[..16], now_ms())
+                .unwrap();
+        }
+        e
+    }
+
+    fn challenge(e: &Env) -> tmgr_ipc::api::PermitPolicyChallenge {
+        let roots = HashSet::new();
+        let v =
+            e.rt.permit_policy_challenge_with(CLIENT_DESKTOP, Some(500), &roots, |_| Some(1))
+                .unwrap();
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn raise_proof(
+        e: &Env,
+        c: &tmgr_ipc::api::PermitPolicyChallenge,
+        signer: u8,
+    ) -> serde_json::Value {
+        let r = tmgr_spawn_auth::PolicyRaise {
+            user_id: &c.user_id,
+            runner_id: &c.runner_id,
+            runner_fp: &c.runner_fp,
+            nonce: &c.nonce,
+            policy: DesktopPolicy::All,
+        };
+        let m = tmgr_spawn_auth::policy_raise_signed_string(&r, &e.fp);
+        let sig: Signature = secret(signer).sign(m.as_bytes());
+        serde_json::json!({"device_fp": e.fp, "nonce": c.nonce, "sig": b64_encode(sig.to_der().as_bytes())})
+    }
+
+    fn set_policy(e: &Env, v: &str, presence: Option<serde_json::Value>) -> Result<Value, ApiErr> {
+        let mut p = serde_json::json!({ "desktop": v });
+        if let Some(pr) = presence {
+            p["presence"] = pr;
+        }
+        e.rt.permit_policy_set_with(CLIENT_DESKTOP, Some(500), &HashSet::new(), |_| Some(1), &p)
+    }
+
+    #[test]
+    fn raising_to_all_needs_a_fresh_touch_id_proof_from_an_approved_key() {
+        let e = raise_world(true);
+        let c = challenge(&e);
+        assert_eq!(c.user_id, USER);
+        for bad in [None, Some(raise_proof(&e, &c, 12))] {
+            let err = set_policy(&e, "all", bad).unwrap_err();
+            assert_eq!(err.code, ErrorCode::Forbidden, "{}", err.msg);
+            assert_eq!(e.rt.desktop_policy(), DesktopPolicy::Presence);
+        }
+        let used = raise_proof(&e, &c, 11);
+        let err = set_policy(&e, "all", Some(used.clone())).unwrap_err();
+        assert!(
+            err.msg.contains("expired or was already used"),
+            "{}",
+            err.msg
+        );
+        let c = challenge(&e);
+        let good = raise_proof(&e, &c, 11);
+        assert_eq!(
+            set_policy(&e, "all", Some(good.clone())).unwrap()["desktop"],
+            "all"
+        );
+        assert_eq!(e.rt.desktop_policy(), DesktopPolicy::All);
+        assert_eq!(set_policy(&e, "all", None).unwrap()["desktop"], "all");
+        assert_eq!(set_policy(&e, "safe", None).unwrap()["desktop"], "safe");
+        let err = set_policy(&e, "all", Some(good)).unwrap_err();
+        assert!(
+            err.msg.contains("expired or was already used"),
+            "{}",
+            err.msg
+        );
+        assert_eq!(e.rt.desktop_policy(), DesktopPolicy::Safe);
+    }
+
+    #[test]
+    fn a_touch_id_key_not_approved_on_this_runner_cannot_raise_to_all() {
+        let e = raise_world(false);
+        let c = challenge(&e);
+        let err = set_policy(&e, "all", Some(raise_proof(&e, &c, 11))).unwrap_err();
+        assert!(err.msg.contains("Touch ID"), "{}", err.msg);
+        assert_eq!(e.rt.desktop_policy(), DesktopPolicy::Presence);
+        let unlinked = env(false);
+        let roots = HashSet::new();
+        let err = unlinked
+            .rt
+            .permit_policy_challenge_with(CLIENT_DESKTOP, Some(500), &roots, |_| Some(1))
+            .unwrap_err();
+        assert!(err.msg.contains("linked"), "{}", err.msg);
     }
 
     #[test]
