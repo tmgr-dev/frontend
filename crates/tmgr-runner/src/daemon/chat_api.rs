@@ -132,6 +132,7 @@ impl Runner {
     }
 
     fn decorate_dialog(&self, rooms: &mut [tmgr_ipc::chat::RoomInfo]) {
+        let mut ctx: Option<Option<PresenceCtx>> = None;
         for room in rooms {
             if room.room.machine != self.chat.machine()
                 || room.room.kind != tmgr_ipc::chat::RoomKind::Session
@@ -145,7 +146,49 @@ impl Runner {
                 continue;
             };
             room.active_dialog = session.active_dialog();
+            let Some(dialog) = room.active_dialog.as_mut().filter(|d| d.dangerous) else {
+                continue;
+            };
+            let ctx = ctx.get_or_insert_with(|| self.dialog_presence_ctx());
+            if let Some(ctx) = ctx {
+                dialog.presence = session.dialog_presence(&dialog.dialog_id, ctx, now_ms());
+            }
         }
+    }
+
+    pub(super) fn dialog_presence_ctx(&self) -> Option<PresenceCtx> {
+        if self.desktop_policy() != DesktopPolicy::Presence {
+            return None;
+        }
+        let (auth, ids) = self.permit_ids()?;
+        let mut fps = auth.approved_presence_fps().ok()?;
+        fps.truncate(tmgr_ipc::chat::limits::MAX_DIALOG_PRESENCE_FPS);
+        (!fps.is_empty()).then_some(PresenceCtx {
+            runner_id: ids.runner_id,
+            runner_fp: ids.runner_fp,
+            fps,
+        })
+    }
+
+    pub(super) fn dialog_presence_check(
+        &self,
+        proof: Option<tmgr_ipc::chat::DialogPresenceProof>,
+        sender_fp: Option<String>,
+    ) -> Option<PresenceCheck> {
+        let proof = proof?;
+        let (auth, ids) = self.permit_ids()?;
+        let key = auth.presence_key(&proof.device_fp).ok().flatten();
+        let trust = key.as_ref().map_or(TrustStatus::Unknown, |k| {
+            auth.trust_view().status(&k.device_id, &k.device_fp)
+        });
+        Some(PresenceCheck {
+            proof,
+            key,
+            trust,
+            ids,
+            sender_fp,
+            now_ms: now_ms(),
+        })
     }
 
     fn decorate_consent(&self, rooms: &mut [tmgr_ipc::chat::RoomInfo]) {
@@ -211,7 +254,20 @@ impl Runner {
         } else {
             DesktopPolicy::Safe
         };
-        match session.resolve_dialog(&q.dialog_id, q.option_index, q.cancel, None, sender, policy) {
+        let check = if sender == DialogSender::LocalDesktop && policy == DesktopPolicy::Presence {
+            self.dialog_presence_check(q.presence.clone(), None)
+        } else {
+            None
+        };
+        match session.resolve_dialog(
+            &q.dialog_id,
+            q.option_index,
+            q.cancel,
+            None,
+            sender,
+            policy,
+            check.as_ref(),
+        ) {
             Ok(()) => {
                 self.chat.wake_rooms_sync();
                 Ok(serde_json::json!({ "ok": true }))
@@ -4201,6 +4257,7 @@ mod tests {
             &req,
             now_ms(),
             Some(tmgr_spawn_auth::PermitSenderKind::Mobile),
+            None,
         );
         assert!(res.ok, "{res:?}");
         assert_eq!(crate::daemon::tests::queued(&rx), vec![b"\x1b".to_vec()]);
@@ -4302,6 +4359,7 @@ mod tests {
                     &req,
                     now_ms(),
                     Some(tmgr_spawn_auth::PermitSenderKind::Mobile),
+                    None,
                 )
             };
             let local = |op: LifecycleOp| {

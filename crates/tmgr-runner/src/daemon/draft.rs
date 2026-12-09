@@ -964,6 +964,7 @@ mod tests {
                 None,
                 DialogSender::LocalCli,
                 DesktopPolicy::Safe,
+                None,
             )
             .unwrap_err();
         assert!(matches!(err, ResolveDialogErr::Stale(_)));
@@ -1009,6 +1010,7 @@ mod tests {
                 None,
                 DialogSender::LocalCli,
                 DesktopPolicy::Safe,
+                None,
             )
             .unwrap_err();
         assert!(matches!(err, ResolveDialogErr::Stale(_)));
@@ -1037,6 +1039,7 @@ mod tests {
                 None,
                 DialogSender::LocalCli,
                 DesktopPolicy::Safe,
+                None,
             )
             .unwrap_err();
         assert!(matches!(err, ResolveDialogErr::Stale(_)));
@@ -1051,6 +1054,7 @@ mod tests {
                 Some(1),
                 DialogSender::LocalCli,
                 DesktopPolicy::Safe,
+                None,
             )
             .unwrap_err();
         assert_eq!(err, ResolveDialogErr::Expired);
@@ -1064,6 +1068,7 @@ mod tests {
             Some(now_ms() + 10_000),
             DialogSender::LocalCli,
             DesktopPolicy::Safe,
+            None,
         )
         .unwrap();
         assert_eq!(queued(&rx), vec![b"1".to_vec()]);
@@ -1077,6 +1082,7 @@ mod tests {
                 None,
                 DialogSender::LocalCli,
                 DesktopPolicy::Safe,
+                None,
             )
             .unwrap_err();
         assert!(matches!(dup, ResolveDialogErr::Stale(_)));
@@ -1103,6 +1109,7 @@ mod tests {
                 None,
                 DialogSender::LocalCli,
                 DesktopPolicy::Safe,
+                None,
             )
             .unwrap_err();
         assert!(matches!(busy, ResolveDialogErr::Busy(_)));
@@ -1121,6 +1128,7 @@ mod tests {
                 None,
                 DialogSender::LocalCli,
                 DesktopPolicy::Safe,
+                None,
             )
             .unwrap_err();
         assert!(matches!(old, ResolveDialogErr::Stale(_)));
@@ -1134,6 +1142,7 @@ mod tests {
             None,
             DialogSender::LocalCli,
             DesktopPolicy::Safe,
+            None,
         )
         .unwrap();
         assert_eq!(queued(&rx), vec![vec![0x1b]]);
@@ -1172,13 +1181,13 @@ mod tests {
                 DesktopPolicy::Presence,
             ] {
                 let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
-                let r = s.resolve_dialog(&id, Some(0), None, None, sender, policy);
+                let r = s.resolve_dialog(&id, Some(0), None, None, sender, policy, None);
                 assert!(forbidden(r), "{sender:?} {policy:?}");
                 assert!(queued(&rx).is_empty());
                 assert!(s.active_dialog().is_some());
             }
             let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
-            s.resolve_dialog(&id, Some(0), None, None, sender, DesktopPolicy::All)
+            s.resolve_dialog(&id, Some(0), None, None, sender, DesktopPolicy::All, None)
                 .unwrap();
             assert_eq!(queued(&rx), vec![b"1".to_vec()]);
         }
@@ -1194,6 +1203,7 @@ mod tests {
             None,
             DialogSender::RemoteMobile { ack: false },
             DesktopPolicy::All,
+            None,
         );
         assert!(forbidden(r));
         assert!(queued(&rx).is_empty());
@@ -1204,6 +1214,7 @@ mod tests {
             None,
             DialogSender::RemoteMobile { ack: true },
             DesktopPolicy::None,
+            None,
         )
         .unwrap();
         assert_eq!(queued(&rx), vec![b"1".to_vec()]);
@@ -1217,8 +1228,16 @@ mod tests {
             DialogSender::RemoteMobile { ack: false },
         ] {
             let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
-            s.resolve_dialog(&id, None, Some(true), None, sender, DesktopPolicy::None)
-                .unwrap();
+            s.resolve_dialog(
+                &id,
+                None,
+                Some(true),
+                None,
+                sender,
+                DesktopPolicy::None,
+                None,
+            )
+            .unwrap();
             assert!(!queued(&rx).is_empty(), "{sender:?}");
         }
     }
@@ -1233,6 +1252,7 @@ mod tests {
             None,
             DialogSender::LocalCli,
             DesktopPolicy::None,
+            None,
         )
         .unwrap();
         assert_eq!(queued(&rx), vec![b"1".to_vec()]);
@@ -1247,7 +1267,7 @@ mod tests {
             DialogSender::RemoteMobile { ack: false },
         ] {
             let (_t, s, rx, id) = open_dialog(SAFE, false);
-            s.resolve_dialog(&id, Some(0), None, None, sender, DesktopPolicy::None)
+            s.resolve_dialog(&id, Some(0), None, None, sender, DesktopPolicy::None, None)
                 .unwrap();
             assert_eq!(queued(&rx).len(), 1, "{sender:?}");
         }
@@ -1264,6 +1284,7 @@ mod tests {
                 None,
                 DialogSender::RemoteDesktop,
                 DesktopPolicy::Safe,
+                None,
             )
             .unwrap_err();
         assert!(matches!(err, ResolveDialogErr::Stale(_)));
@@ -1284,5 +1305,250 @@ mod tests {
             DialogSender::remote(Some(PermitSenderKind::Mobile), true),
             DialogSender::RemoteMobile { ack: true }
         );
+    }
+
+    mod presence {
+        use super::*;
+        use crate::permit::remote::RunnerIds;
+        use p256::ecdsa::signature::Signer;
+        use p256::ecdsa::{Signature, SigningKey};
+        use tmgr_ipc::chat::{DialogPresence, DialogPresenceProof};
+        use tmgr_spawn_auth::{
+            b64_encode, dialog_presence_signed_string, DialogPresenceRecord, PinnedKey, TrustStatus,
+        };
+
+        const NOW: u64 = 1_700_000_000_000;
+
+        fn dfp() -> String {
+            "d".repeat(64)
+        }
+
+        fn sk(b: u8) -> SigningKey {
+            SigningKey::from_slice(&[b; 32]).unwrap()
+        }
+
+        fn ids() -> RunnerIds {
+            RunnerIds {
+                user_id: "42".into(),
+                runner_id: "mx_00aa".into(),
+                runner_fp: "f".repeat(64),
+            }
+        }
+
+        fn ctx(fps: usize) -> PresenceCtx {
+            PresenceCtx {
+                runner_id: ids().runner_id,
+                runner_fp: ids().runner_fp,
+                fps: (0..fps).map(|i| format!("{i:x}").repeat(64)).collect(),
+            }
+        }
+
+        fn challenge(s: &Session, id: &str, now: u64) -> DialogPresence {
+            s.dialog_presence(id, &ctx(1), now).expect("challenge")
+        }
+
+        fn sign(s: &Session, id: &str, option: u8, c: &DialogPresence) -> DialogPresenceProof {
+            let record = DialogPresenceRecord {
+                user_id: ids().user_id,
+                runner_id: c.runner_id.clone(),
+                runner_fp: c.runner_fp.clone(),
+                session: s.id.clone(),
+                dialog_id: id.into(),
+                option,
+                nonce: c.nonce.clone(),
+                exp_ms: c.exp_ms,
+            };
+            let msg = dialog_presence_signed_string(&record, &dfp()).unwrap();
+            let sig: Signature = sk(3).sign(msg.as_bytes());
+            DialogPresenceProof {
+                device_fp: dfp(),
+                sig: b64_encode(sig.to_der().as_bytes()),
+            }
+        }
+
+        fn check(
+            proof: DialogPresenceProof,
+            approved: bool,
+            sender_fp: Option<String>,
+            now_ms: u64,
+        ) -> PresenceCheck {
+            let key = approved.then(|| PinnedKey {
+                user_id: "42".into(),
+                device_id: "dev-1".into(),
+                device_fp: dfp(),
+                spawn_pub: sk(3)
+                    .verifying_key()
+                    .to_encoded_point(false)
+                    .as_bytes()
+                    .to_vec(),
+            });
+            PresenceCheck {
+                proof,
+                key,
+                trust: TrustStatus::Trusted,
+                ids: ids(),
+                sender_fp,
+                now_ms,
+            }
+        }
+
+        fn answer(
+            s: &Session,
+            id: &str,
+            option: u8,
+            sender: DialogSender,
+            c: Option<&PresenceCheck>,
+        ) -> Result<(), ResolveDialogErr> {
+            s.resolve_dialog(
+                id,
+                Some(option),
+                None,
+                None,
+                sender,
+                DesktopPolicy::Presence,
+                c,
+            )
+        }
+
+        #[test]
+        fn a_desktop_without_a_proof_is_refused_under_presence() {
+            for sender in [DialogSender::LocalDesktop, DialogSender::RemoteDesktop] {
+                let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+                challenge(&s, &id, NOW);
+                let err = answer(&s, &id, 0, sender, None).unwrap_err();
+                let ResolveDialogErr::Forbidden(msg) = err else {
+                    panic!("{err:?}")
+                };
+                assert!(msg.contains("Touch ID"), "{msg}");
+                assert!(!msg.contains("permit.toml"), "{msg}");
+                assert!(queued(&rx).is_empty());
+            }
+        }
+
+        #[test]
+        fn a_valid_proof_answers_a_dangerous_dialog_under_presence() {
+            for (sender, sender_fp) in [
+                (DialogSender::LocalDesktop, None),
+                (DialogSender::RemoteDesktop, Some(dfp())),
+            ] {
+                let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+                let c = challenge(&s, &id, NOW);
+                let chk = check(sign(&s, &id, 0, &c), true, sender_fp, NOW + 1_000);
+                answer(&s, &id, 0, sender, Some(&chk)).unwrap();
+                assert_eq!(queued(&rx), vec![b"1".to_vec()]);
+            }
+        }
+
+        #[test]
+        fn a_captured_proof_does_not_work_on_the_next_occurrence() {
+            let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+            let c = challenge(&s, &id, NOW);
+            let proof = sign(&s, &id, 0, &c);
+            let chk = check(proof.clone(), true, None, NOW + 1_000);
+            answer(&s, &id, 0, DialogSender::LocalDesktop, Some(&chk)).unwrap();
+            assert_eq!(queued(&rx).len(), 1);
+            let again = answer(&s, &id, 0, DialogSender::LocalDesktop, Some(&chk)).unwrap_err();
+            assert!(matches!(again, ResolveDialogErr::Stale(_)));
+
+            s.feed(b"\x1b[2J\x1b[H\xe2\x9d\xaf ", true);
+            s.feed(b"\x1b[2J\x1b[H", true);
+            s.feed(DANGEROUS.replace('\n', "\r\n").as_bytes(), true);
+            let d2 = s.active_dialog().expect("reopened dialog");
+            let c2 = challenge(&s, &d2.dialog_id, NOW + 2_000);
+            assert_ne!(c2.nonce, c.nonce);
+            let replay = check(proof, true, None, NOW + 2_500);
+            let err = answer(
+                &s,
+                &d2.dialog_id,
+                0,
+                DialogSender::LocalDesktop,
+                Some(&replay),
+            )
+            .unwrap_err();
+            assert!(matches!(err, ResolveDialogErr::Forbidden(_)), "{err:?}");
+            assert!(queued(&rx).is_empty());
+        }
+
+        #[test]
+        fn a_proof_without_an_approved_key_is_refused() {
+            let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+            let c = challenge(&s, &id, NOW);
+            let chk = check(sign(&s, &id, 0, &c), false, None, NOW + 1_000);
+            let err = answer(&s, &id, 0, DialogSender::LocalDesktop, Some(&chk)).unwrap_err();
+            assert!(matches!(err, ResolveDialogErr::Forbidden(_)), "{err:?}");
+            assert!(queued(&rx).is_empty());
+        }
+
+        #[test]
+        fn a_relay_sender_other_than_the_signer_is_refused() {
+            let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+            let c = challenge(&s, &id, NOW);
+            let chk = check(
+                sign(&s, &id, 0, &c),
+                true,
+                Some("e".repeat(64)),
+                NOW + 1_000,
+            );
+            let err = answer(&s, &id, 0, DialogSender::RemoteDesktop, Some(&chk)).unwrap_err();
+            assert!(matches!(err, ResolveDialogErr::Forbidden(_)), "{err:?}");
+            assert!(queued(&rx).is_empty());
+        }
+
+        #[test]
+        fn an_expired_nonce_is_refused() {
+            let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+            let c = challenge(&s, &id, NOW);
+            let chk = check(sign(&s, &id, 0, &c), true, None, c.exp_ms + 1);
+            let err = answer(&s, &id, 0, DialogSender::LocalDesktop, Some(&chk)).unwrap_err();
+            let ResolveDialogErr::Forbidden(msg) = err else {
+                panic!("{err:?}")
+            };
+            assert!(msg.contains("expired"), "{msg}");
+            assert!(queued(&rx).is_empty());
+            let fresh = challenge(&s, &id, c.exp_ms + 5);
+            assert_ne!(fresh.nonce, c.nonce);
+        }
+
+        #[test]
+        fn a_proof_for_another_option_or_dialog_is_refused() {
+            let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+            let c = challenge(&s, &id, NOW);
+            let other_option = check(sign(&s, &id, 1, &c), true, None, NOW + 1_000);
+            let err =
+                answer(&s, &id, 0, DialogSender::LocalDesktop, Some(&other_option)).unwrap_err();
+            assert!(matches!(err, ResolveDialogErr::Forbidden(_)), "{err:?}");
+            let other_dialog = check(sign(&s, "fedcba9876543210", 0, &c), true, None, NOW + 1_000);
+            let err =
+                answer(&s, &id, 0, DialogSender::LocalDesktop, Some(&other_dialog)).unwrap_err();
+            assert!(matches!(err, ResolveDialogErr::Forbidden(_)), "{err:?}");
+            assert!(queued(&rx).is_empty());
+        }
+
+        #[test]
+        fn an_invalid_proof_does_not_rotate_the_nonce() {
+            let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+            let c = challenge(&s, &id, NOW);
+            let bad = check(sign(&s, &id, 1, &c), true, None, NOW + 1_000);
+            assert!(answer(&s, &id, 0, DialogSender::LocalDesktop, Some(&bad)).is_err());
+            assert_eq!(challenge(&s, &id, NOW + 2_000).nonce, c.nonce);
+            let good = check(sign(&s, &id, 0, &c), true, None, NOW + 3_000);
+            answer(&s, &id, 0, DialogSender::LocalDesktop, Some(&good)).unwrap();
+            assert_eq!(queued(&rx), vec![b"1".to_vec()]);
+        }
+
+        #[test]
+        fn the_challenge_is_exposed_only_for_a_dangerous_dialog() {
+            let (_t, s, _rx, id) = open_dialog(DANGEROUS, true);
+            let c = s.dialog_presence(&id, &ctx(2), NOW).unwrap();
+            assert_eq!(c.fps.len(), 2);
+            assert_eq!(c.exp_ms, NOW + 120_000);
+            assert_eq!(c.nonce.len(), 32);
+            c.validate().unwrap();
+            assert!(s
+                .dialog_presence("fedcba9876543210", &ctx(1), NOW)
+                .is_none());
+            let (_t, s, _rx, id) = open_dialog(SAFE, false);
+            assert!(s.dialog_presence(&id, &ctx(1), NOW).is_none());
+        }
     }
 }

@@ -1517,6 +1517,15 @@ mod tests {
     }
 
     #[test]
+    fn the_dialog_challenge_context_needs_approved_presence_fps() {
+        let e = presence_world(true);
+        let ctx = e.rt.dialog_presence_ctx().expect("approved key");
+        assert_eq!(ctx.fps, vec![e.fp.clone()]);
+        let p = presence_world(false);
+        assert!(p.rt.dialog_presence_ctx().is_none());
+    }
+
+    #[test]
     fn a_confirmed_presence_answer_from_a_desktop_answers_a_danger_card() {
         let e = presence_world(true);
         let s = presence_signed(&e, PermitChoice::Yes, 1);

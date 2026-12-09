@@ -193,7 +193,7 @@ impl Runner {
         device: &str,
         fp: &str,
     ) {
-        let reply = self.execute_session_ctrl_rpc(req, now, kind);
+        let reply = self.execute_session_ctrl_rpc(req, now, kind, Some(fp));
         if reply.ok {
             self.chat.wake_rooms_sync();
         }
@@ -255,6 +255,7 @@ impl Runner {
         req: &SessionCtrlReq,
         now: u64,
         kind: Option<PermitSenderKind>,
+        sender_fp: Option<&str>,
     ) -> SessionCtrlRes {
         if req.room.machine != self.chat.machine() {
             return SessionCtrlRes::err(
@@ -503,6 +504,13 @@ impl Runner {
                 } else {
                     DesktopPolicy::Safe
                 };
+                let check = if sender == DialogSender::RemoteDesktop
+                    && policy == DesktopPolicy::Presence
+                {
+                    self.dialog_presence_check(req.presence.clone(), sender_fp.map(str::to_owned))
+                } else {
+                    None
+                };
                 match session.resolve_dialog(
                     dialog_id,
                     req.option_index,
@@ -510,6 +518,7 @@ impl Runner {
                     Some(req.exp_ms),
                     sender,
                     policy,
+                    check.as_ref(),
                 ) {
                     Ok(()) => SessionCtrlRes::ok_resolve_dialog(&req.req_id),
                     Err(ResolveDialogErr::Expired) => SessionCtrlRes::err(
@@ -581,11 +590,13 @@ mod tests {
         let (_t, rt) = rig();
         let req = rename_req(&rt, "s_bbbbbbbbbb", "Build box");
         req.validate().unwrap();
-        let res = rt.execute_session_ctrl_rpc(&req, now_ms(), Some(PermitSenderKind::Desktop));
+        let res =
+            rt.execute_session_ctrl_rpc(&req, now_ms(), Some(PermitSenderKind::Desktop), None);
         res.validate().unwrap();
         assert!(res.ok, "{res:?}");
         assert_eq!(name_of(&rt, "s_bbbbbbbbbb"), "Build box");
-        let again = rt.execute_session_ctrl_rpc(&req, now_ms(), Some(PermitSenderKind::Desktop));
+        let again =
+            rt.execute_session_ctrl_rpc(&req, now_ms(), Some(PermitSenderKind::Desktop), None);
         assert!(again.ok);
     }
 
@@ -596,6 +607,7 @@ mod tests {
             &rename_req(&rt, "s_bbbbbbbbbb", "beta"),
             now_ms(),
             Some(PermitSenderKind::Desktop),
+            None,
         );
         assert!(!res.ok);
         let e = res.error.unwrap();
@@ -606,6 +618,7 @@ mod tests {
             &rename_req(&rt, "s_zzzzzzzzzz", "x"),
             now_ms(),
             Some(PermitSenderKind::Desktop),
+            None,
         );
         assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::NotFound);
     }
@@ -618,6 +631,7 @@ mod tests {
             &rename_req(&rt, "s_aaaaaaaaaa", "Other"),
             now_ms(),
             Some(PermitSenderKind::Desktop),
+            None,
         );
         assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Forbidden);
         assert_eq!(name_of(&rt, "s_aaaaaaaaaa"), before);
@@ -630,12 +644,14 @@ mod tests {
             &rename_req(&rt, "s_bbbbbbbbbb", "Manager"),
             now_ms(),
             Some(PermitSenderKind::Desktop),
+            None,
         );
         assert!(res.ok);
         let res = rt.execute_session_ctrl_rpc(
             &rename_req(&rt, "s_cccccccccc", "Manager\u{e0041}"),
             now_ms(),
             Some(PermitSenderKind::Desktop),
+            None,
         );
         assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Invalid);
         assert_eq!(name_of(&rt, "s_cccccccccc"), "beta");
@@ -643,6 +659,7 @@ mod tests {
             &rename_req(&rt, "s_cccccccccc", "Other\u{e0041}"),
             now_ms(),
             Some(PermitSenderKind::Desktop),
+            None,
         );
         assert!(res.ok);
         assert_eq!(name_of(&rt, "s_cccccccccc"), "Other");
@@ -660,15 +677,18 @@ mod tests {
     fn interrupt_request_is_refused_like_stop_for_manager_missing_and_exited_sessions() {
         let (_t, rt) = rig();
         let kind = Some(PermitSenderKind::Mobile);
-        let res = rt.execute_session_ctrl_rpc(&interrupt_req(&rt, "s_aaaaaaaaaa"), now_ms(), kind);
+        let res =
+            rt.execute_session_ctrl_rpc(&interrupt_req(&rt, "s_aaaaaaaaaa"), now_ms(), kind, None);
         assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Forbidden);
-        let res = rt.execute_session_ctrl_rpc(&interrupt_req(&rt, "s_zzzzzzzzzz"), now_ms(), kind);
+        let res =
+            rt.execute_session_ctrl_rpc(&interrupt_req(&rt, "s_zzzzzzzzzz"), now_ms(), kind, None);
         assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::NotFound);
-        let res = rt.execute_session_ctrl_rpc(&interrupt_req(&rt, "s_bbbbbbbbbb"), now_ms(), kind);
+        let res =
+            rt.execute_session_ctrl_rpc(&interrupt_req(&rt, "s_bbbbbbbbbb"), now_ms(), kind, None);
         assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Stale);
         let mut other = interrupt_req(&rt, "s_bbbbbbbbbb");
         other.room = RoomRef::session("mx_0123456789abcdef", "s_bbbbbbbbbb");
-        let res = rt.execute_session_ctrl_rpc(&other, now_ms(), kind);
+        let res = rt.execute_session_ctrl_rpc(&other, now_ms(), kind, None);
         assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Forbidden);
     }
 
@@ -717,6 +737,7 @@ mod tests {
                 &lifecycle_req(&rt, "s_aaaaaaaaaa", op),
                 now_ms(),
                 kind,
+                None,
             );
             assert_eq!(
                 res.error.unwrap().code,
@@ -727,6 +748,7 @@ mod tests {
                 &lifecycle_req(&rt, "s_zzzzzzzzzz", op),
                 now_ms(),
                 kind,
+                None,
             );
             assert_eq!(
                 res.error.unwrap().code,
@@ -735,7 +757,7 @@ mod tests {
             );
             let mut other = lifecycle_req(&rt, "s_bbbbbbbbbb", op);
             other.room = RoomRef::session("mx_0123456789abcdef", "s_bbbbbbbbbb");
-            let res = rt.execute_session_ctrl_rpc(&other, now_ms(), kind);
+            let res = rt.execute_session_ctrl_rpc(&other, now_ms(), kind, None);
             assert_eq!(
                 res.error.unwrap().code,
                 SessionCtrlErrorCode::Forbidden,
@@ -761,7 +783,8 @@ mod tests {
         for id in ["s_ffffffffff", "s_gggggggggg", "s_hhhhhhhhhh"] {
             rt.session(id).unwrap().mark_revoked_with(None);
             for op in LIFECYCLE_OPS {
-                let res = rt.execute_session_ctrl_rpc(&lifecycle_req(&rt, id, op), now_ms(), kind);
+                let res =
+                    rt.execute_session_ctrl_rpc(&lifecycle_req(&rt, id, op), now_ms(), kind, None);
                 assert_eq!(
                     res.error.unwrap().code,
                     SessionCtrlErrorCode::Forbidden,
@@ -797,6 +820,7 @@ mod tests {
             &lifecycle_req(&rt, "s_dddddddddd", SessionCtrlOp::Close),
             now_ms(),
             kind,
+            None,
         );
         let err = res.error.unwrap();
         assert_eq!(err.code, SessionCtrlErrorCode::Forbidden);
@@ -810,6 +834,7 @@ mod tests {
             &lifecycle_req(&rt, "s_dddddddddd", SessionCtrlOp::Resume),
             now_ms(),
             kind,
+            None,
         );
         assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Stale);
 
@@ -818,6 +843,7 @@ mod tests {
             &lifecycle_req(&rt, "s_bbbbbbbbbb", SessionCtrlOp::Close),
             now_ms(),
             kind,
+            None,
         );
         res.validate().unwrap();
         assert!(res.ok, "{res:?}");
@@ -840,6 +866,7 @@ mod tests {
             &lifecycle_req(&rt, "s_eeeeeeeeee", SessionCtrlOp::Fork),
             now_ms(),
             kind,
+            None,
         );
         let err = res.error.unwrap();
         assert_eq!(err.code, SessionCtrlErrorCode::Forbidden);

@@ -70,7 +70,10 @@ mod artifactrelay;
 mod artifactsock;
 mod autorestore;
 mod chat_api;
-use tmgr_spawn_auth::{DesktopPolicy, PermitSenderKind};
+use tmgr_spawn_auth::{
+    verify_dialog_presence, DesktopPolicy, DialogPresenceRecord, PermitSenderKind, PinnedKey,
+    TrustStatus, TrustView,
+};
 mod checkpoints;
 mod dialogrelay;
 mod draft;
@@ -813,7 +816,30 @@ pub(super) enum ResolveDialogErr {
     Stale(String),
     Busy(String),
     Invalid(String),
-    Forbidden(&'static str),
+    Forbidden(String),
+}
+
+pub(super) struct PresenceCheck {
+    pub proof: tmgr_ipc::chat::DialogPresenceProof,
+    pub key: Option<PinnedKey>,
+    pub trust: TrustStatus,
+    pub ids: crate::permit::remote::RunnerIds,
+    pub sender_fp: Option<String>,
+    pub now_ms: u64,
+}
+
+struct FixedTrust(TrustStatus);
+
+impl TrustView for FixedTrust {
+    fn status(&self, _: &str, _: &str) -> TrustStatus {
+        self.0
+    }
+}
+
+pub(super) struct PresenceCtx {
+    pub runner_id: String,
+    pub runner_fp: String,
+    pub fps: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -848,11 +874,15 @@ impl DialogSender {
             DialogSender::RemoteMobile { ack: false } => {
                 Some("this prompt is marked dangerous; confirm it again")
             }
-            DialogSender::LocalDesktop | DialogSender::RemoteDesktop => {
-                (policy != DesktopPolicy::All).then_some(
+            DialogSender::LocalDesktop | DialogSender::RemoteDesktop => match policy {
+                DesktopPolicy::All => None,
+                DesktopPolicy::Presence => Some(
+                    "this prompt is marked dangerous; confirm it with Touch ID in the Manager, set up desktop approvals in Manager chat settings, or answer it on the phone or in the terminal",
+                ),
+                _ => Some(
                     "this prompt is marked dangerous; answer it on the phone or in the terminal, or set Desktop may answer to All in Manager chat settings",
-                )
-            }
+                ),
+            },
         }
     }
 }
@@ -1648,6 +1678,37 @@ impl Session {
         i.dialog_state.observe(&self.id, detected).map(|l| l.dialog)
     }
 
+    pub(super) fn dialog_presence(
+        &self,
+        dialog_id: &str,
+        ctx: &PresenceCtx,
+        now_ms: u64,
+    ) -> Option<tmgr_ipc::chat::DialogPresence> {
+        let cards = lock(&self.cards);
+        let mut i = lock(&self.inner);
+        if self.has_answerable_permit_locked(&cards, &mut i) {
+            return None;
+        }
+        let detected = crate::dialog::detect_dialog_screen(
+            self.effective_profile(&i).as_deref(),
+            i.screen.vt_screen(),
+            &i.meta.cwd,
+        );
+        let live = i.dialog_state.observe(&self.id, detected)?;
+        if live.dialog.dialog_id != dialog_id || !live.dialog.dangerous {
+            return None;
+        }
+        let (nonce, exp_ms) = i.dialog_state.presence_nonce(live.generation, now_ms);
+        Some(tmgr_ipc::chat::DialogPresence {
+            runner_id: ctx.runner_id.clone(),
+            runner_fp: ctx.runner_fp.clone(),
+            nonce,
+            exp_ms,
+            fps: ctx.fps.clone(),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve_dialog(
         &self,
         dialog_id: &str,
@@ -1656,6 +1717,7 @@ impl Session {
         exp_ms: Option<u64>,
         sender: DialogSender,
         desktop_policy: DesktopPolicy,
+        presence: Option<&PresenceCheck>,
     ) -> Result<(), ResolveDialogErr> {
         tmgr_ipc::chat::validate_resolve_dialog(dialog_id, option_index, cancel)
             .map_err(ResolveDialogErr::Invalid)?;
@@ -1700,9 +1762,50 @@ impl Session {
                     "the interactive prompt changed since it was shown".into(),
                 ));
             }
+            let mut presence_used = false;
             if live.dialog.dangerous && cancel != Some(true) {
                 if let Some(msg) = sender.dangerous_refusal(desktop_policy) {
-                    return Err(ResolveDialogErr::Forbidden(msg));
+                    let desktop = matches!(
+                        sender,
+                        DialogSender::LocalDesktop | DialogSender::RemoteDesktop
+                    );
+                    let (true, Some(check), Some(option)) = (
+                        desktop && desktop_policy == DesktopPolicy::Presence,
+                        presence,
+                        option_index,
+                    ) else {
+                        return Err(ResolveDialogErr::Forbidden(msg.into()));
+                    };
+                    let Some((nonce, exp_ms)) =
+                        i.dialog_state.current_presence_nonce(live.generation)
+                    else {
+                        return Err(ResolveDialogErr::Forbidden(msg.into()));
+                    };
+                    let record = DialogPresenceRecord {
+                        user_id: check.ids.user_id.clone(),
+                        runner_id: check.ids.runner_id.clone(),
+                        runner_fp: check.ids.runner_fp.clone(),
+                        session: self.id.clone(),
+                        dialog_id: live.dialog.dialog_id.clone(),
+                        option,
+                        nonce,
+                        exp_ms,
+                    };
+                    verify_dialog_presence(
+                        &record,
+                        &check.proof.device_fp,
+                        &check.proof.sig,
+                        check.key.as_ref(),
+                        check.sender_fp.as_deref(),
+                        &FixedTrust(check.trust),
+                        check.now_ms,
+                    )
+                    .map_err(|e| {
+                        ResolveDialogErr::Forbidden(format!(
+                            "this prompt is marked dangerous; Touch ID was not accepted: {e}"
+                        ))
+                    })?;
+                    presence_used = true;
                 }
             }
             if !self.shim_queue_idle() || i.dialog_input_pending {
@@ -1735,6 +1838,9 @@ impl Session {
             self.foreign_gen.fetch_add(1, Ordering::SeqCst);
             i.dialog_input_pending = true;
             i.dialog_state.mark_resolved(live.generation);
+            if presence_used {
+                i.dialog_state.burn_presence();
+            }
             live.generation
         };
         self.note_input_from(sender.client());
@@ -8544,7 +8650,7 @@ mod tests {
             dialog_seen: Mutex::new(HashMap::new()),
         };
         let meta: Meta = serde_json::from_value(serde_json::json!({
-            "id": "s1", "name": "n", "argv": ["claude"], "cwd": t.path(),
+            "id": "s_aaaaaaaaaa", "name": "n", "argv": ["claude"], "cwd": t.path(),
             "profile": profile, "created_ms": 0, "cols": cols, "rows": rows,
             "shim_pid": 1, "child_pid": 2,
         }))
@@ -10247,7 +10353,7 @@ mod tests {
         let line = s
             .stuck_queue_line("m1", 31_500, Some("prompt"), now_ms(), Some("/opt/h"))
             .unwrap();
-        assert!(line.starts_with("chat queue: message m1 waited 31s at the front on session s1: why=prompt, gate=input still queued, detector=Waiting quiet=1000ms"));
+        assert!(line.starts_with("chat queue: message m1 waited 31s at the front on session s_aaaaaaaaaa: why=prompt, gate=input still queued, detector=Waiting quiet=1000ms"));
         assert!(line.contains("idle rule="));
         assert!(line.contains("bottom rows: [\"running in ~/proj and ~/work\", \">\"]"));
         assert!(!line.contains("/home/u") && !line.contains("/opt/h"));
@@ -10261,7 +10367,7 @@ mod tests {
         let line = s
             .stuck_queue_line("m1", 31_000, None, now_ms(), None)
             .unwrap();
-        assert!(line.contains("on session s1") && line.contains("detector=Working"));
+        assert!(line.contains("on session s_aaaaaaaaaa") && line.contains("detector=Working"));
         lock(&s.inner).fixed = Some(State {
             kind: StateKind::Blocked,
             since_ms: now_ms(),

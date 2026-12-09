@@ -1050,7 +1050,13 @@ mod tests {
                     ],
                     cancelable: true,
                     dangerous: true,
-                    presence: None,
+                    presence: Some(tmgr_ipc::chat::DialogPresence {
+                        runner_id: "mx_0123456789abcdef".into(),
+                        runner_fp: "a".repeat(64),
+                        nonce: "b".repeat(32),
+                        exp_ms: 1_800_000_000_000,
+                        fps: (0..4).map(|f| format!("{f:x}").repeat(64)).collect(),
+                    }),
                 });
                 r.questions = (0..16)
                     .map(|q| tmgr_ipc::chat::OpenQuestion {

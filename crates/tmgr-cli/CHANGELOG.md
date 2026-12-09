@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Runner (`TM-1285`): under "Desktop may answer" = `presence` (the default), the desktop app can answer a dangerous interactive prompt in Manager chat after Touch ID. The runner puts a one-time challenge on the dangerous prompt when at least one desktop has an approved Touch ID key, and accepts the answer only with a valid signature from that key for this exact prompt, option and challenge; the challenge lasts 2 minutes and is burned once used. Without it the desktop is still refused, and the refusal now points at Touch ID and Manager chat settings instead of `permit.toml`. Restart the runner to apply.
+
 ## 1.0.250
 
 - Runner (`TM-1283`): the runner answers `permit.policy` and `permit.policy_set` so the desktop app can show and change "Desktop may answer" (`none`, `safe`, `presence` or `all`) in Manager chat settings, with no file editing. Only the local CLI or desktop may change it, and never from inside an agent session; the relay, a remote desktop and the server cannot. The runner rewrites `permit.toml` with mode 0600 and the new value applies at once, without a runner restart.

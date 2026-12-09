@@ -64,11 +64,25 @@ pub struct LiveDialog {
     pub cancel_keys: Option<Vec<u8>>,
 }
 
+#[derive(Debug, Clone)]
+struct PresenceNonce {
+    generation: u64,
+    nonce: String,
+    exp_ms: u64,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct DialogOccurrenceState {
     generation: u64,
     current_raw_hash: Option<[u8; 32]>,
     resolved_generation: Option<u64>,
+    presence: Option<PresenceNonce>,
+}
+
+fn random_nonce() -> String {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("system random source");
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 impl DialogOccurrenceState {
@@ -117,6 +131,33 @@ impl DialogOccurrenceState {
             options: d.options,
             cancel_keys: d.cancel_keys,
         })
+    }
+
+    pub fn presence_nonce(&mut self, generation: u64, now_ms: u64) -> (String, u64) {
+        if let Some(p) = &self.presence {
+            if p.generation == generation && now_ms <= p.exp_ms {
+                return (p.nonce.clone(), p.exp_ms);
+            }
+        }
+        let p = PresenceNonce {
+            generation,
+            nonce: random_nonce(),
+            exp_ms: now_ms.saturating_add(tmgr_spawn_auth::MAX_DIALOG_PRESENCE_TTL_MS),
+        };
+        let out = (p.nonce.clone(), p.exp_ms);
+        self.presence = Some(p);
+        out
+    }
+
+    pub fn current_presence_nonce(&self, generation: u64) -> Option<(String, u64)> {
+        self.presence
+            .as_ref()
+            .filter(|p| p.generation == generation)
+            .map(|p| (p.nonce.clone(), p.exp_ms))
+    }
+
+    pub fn burn_presence(&mut self) {
+        self.presence = None;
     }
 
     pub fn mark_resolved(&mut self, generation: u64) {
