@@ -20,24 +20,7 @@
 			<span class="truncate text-foreground">{{ title }}</span>
 		</div>
 
-		<button
-			v-if="runningTask"
-			type="button"
-			class="flex h-full min-w-0 items-center gap-2 rounded-md px-2 text-foreground hover:bg-muted"
-			:title="runningTask.title"
-			@click="openTask(runningTask)"
-		>
-			<span
-				class="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500"
-			/>
-			<span class="max-w-[260px] truncate">{{ runningTask.title }}</span>
-			<span class="font-mono font-semibold text-emerald-500">
-				{{ runningElapsed }}
-			</span>
-			<span v-if="tasks.length > 1" class="text-muted-foreground">
-				+{{ tasks.length - 1 }}
-			</span>
-		</button>
+		<ActiveTimers :tasks="tasks" side="top" />
 
 		<div class="flex-1" />
 
@@ -169,6 +152,7 @@
 </template>
 
 <script>
+	import ActiveTimers from '@/components/desktop/ActiveTimers.vue';
 	import ActiveCursorAgents from '@/components/cursor/ActiveCursorAgents.vue';
 	import {
 		DropdownMenu,
@@ -179,7 +163,6 @@
 	import { usePusher } from '@/composable/usePusher';
 	import { t } from '@/i18n';
 	import { pluginHost, pluginState } from '@/pluginSystem/state';
-	import router from '@/router';
 	import store from '@/store';
 	import { isDesktopApp } from '@/utils/desktop';
 	import {
@@ -188,7 +171,6 @@
 		updateState,
 	} from '@/utils/desktopUpdater';
 	import { dndClock, dndState, isDndActive, setDnd } from '@/utils/dnd';
-	import { openTaskPreferringWindow } from '@/utils/openTaskInWorkspace';
 	import { openWhatsNew } from '@/utils/whatsNewState';
 	import {
 		AlertCircle,
@@ -208,13 +190,6 @@
 		ref,
 	} from 'vue';
 
-	const formatElapsed = (seconds) => {
-		const h = Math.floor(seconds / 3600);
-		const m = Math.floor((seconds % 3600) / 60);
-		const s = seconds % 60;
-		return [h, m, s].map((n) => String(n).padStart(2, '0')).join(':');
-	};
-
 	const DND_OPTIONS = [
 		{ value: 'off', labelKey: 'desktop.statusBar.dndOptions.off' },
 		{ value: '1h', labelKey: 'desktop.statusBar.dndOptions.oneHour' },
@@ -229,6 +204,7 @@
 		name: 'StatusBar',
 		components: {
 			ActiveCursorAgents,
+			ActiveTimers,
 			DropdownMenu,
 			DropdownMenuContent,
 			DropdownMenuItem,
@@ -245,13 +221,11 @@
 		props: {
 			tasks: { type: Array, default: () => [] },
 		},
-		setup(props) {
+		setup() {
 			const isDesktop = isDesktopApp();
 			const { connectionState } = usePusher();
-			const now = ref(Math.floor(Date.now() / 1000));
 			const version = ref('');
 			const updateFeedback = ref('idle');
-			let ticker = null;
 			let updateFeedbackTimer = null;
 			let unmounted = false;
 
@@ -263,9 +237,6 @@
 			};
 
 			onMounted(async () => {
-				ticker = setInterval(() => {
-					now.value = Math.floor(Date.now() / 1000);
-				}, 1000);
 				try {
 					const { getVersion } = await import('@tauri-apps/api/app');
 					version.value = await getVersion();
@@ -275,7 +246,6 @@
 			});
 			onBeforeUnmount(() => {
 				unmounted = true;
-				clearInterval(ticker);
 				clearUpdateFeedbackTimer();
 			});
 
@@ -321,14 +291,6 @@
 				}
 			};
 
-			const runningTask = computed(() => props.tasks[0] || null);
-			const runningElapsed = computed(() => {
-				const task = runningTask.value;
-				if (!task) return '';
-				const started = task.start_time > 0 ? now.value - task.start_time : 0;
-				return formatElapsed(Math.max(0, (task.common_time || 0) + started));
-			});
-
 			const liveLabel = computed(
 				() =>
 					({
@@ -367,14 +329,6 @@
 					store.getters['featureToggles/isFeatureEnabled']('cursor'),
 				),
 				toggleAi: () => store.commit('toggleAiPanel'),
-				openTask: (task) =>
-					openTaskPreferringWindow(
-						{ taskId: task.id, workspaceId: task.workspace_id },
-						store,
-						router,
-					),
-				runningTask,
-				runningElapsed,
 				connectionState,
 				liveLabel,
 				updateLabel,

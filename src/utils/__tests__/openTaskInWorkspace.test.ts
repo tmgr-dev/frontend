@@ -1,6 +1,7 @@
 import {
 	openTaskInWorkspace,
 	openTaskPreferringWindow,
+	openTimerTask,
 } from '../openTaskInWorkspace';
 
 const workspaces = [
@@ -22,9 +23,7 @@ describe('openTaskInWorkspace', () => {
 		const store = makeStore(-2);
 		let resolvePush: () => void = () => {};
 		const router = {
-			push: jest.fn(
-				() => new Promise<void>((resolve) => (resolvePush = resolve)),
-			),
+			push: jest.fn(() => new Promise((resolve) => (resolvePush = resolve))),
 		};
 
 		const pending = openTaskInWorkspace(
@@ -188,5 +187,84 @@ describe('openTaskPreferringWindow', () => {
 		expect(focusWindow).not.toHaveBeenCalled();
 		expect(showMain).toHaveBeenCalled();
 		expect(store.commit).not.toHaveBeenCalled();
+	});
+});
+
+describe('openTimerTask', () => {
+	const task = { id: 7, title: 'T', workspace_id: 1 };
+	const setup = (currentWorkspaceId: number) => ({
+		store: makeStore(currentWorkspaceId),
+		router: { push: jest.fn() },
+		openWindow: jest.fn().mockResolvedValue(undefined),
+	});
+
+	it('uses the in-app modal on the task list of its own workspace', async () => {
+		const { store, router, openWindow } = setup(1);
+		await openTimerTask(
+			task,
+			store,
+			router,
+			{ name: 'WorkspaceTasksList', params: { workspace_code: 'cloud' } },
+			openWindow,
+		);
+		expect(store.commit).toHaveBeenCalledWith('setCurrentTaskIdForModal', 7);
+		expect(openWindow).not.toHaveBeenCalled();
+		expect(router.push).not.toHaveBeenCalled();
+	});
+
+	it('uses the in-app modal on the dashboard of its own workspace', async () => {
+		const { store, router, openWindow } = setup(1);
+		await openTimerTask(
+			task,
+			store,
+			router,
+			{ name: 'WorkspaceDashboard', params: { workspace_code: 'cloud' } },
+			openWindow,
+		);
+		expect(store.commit).toHaveBeenCalledWith('setCurrentTaskIdForModal', 7);
+		expect(openWindow).not.toHaveBeenCalled();
+	});
+
+	it('opens a task window on any other page without navigating', async () => {
+		const { store, router, openWindow } = setup(1);
+		await openTimerTask(
+			task,
+			store,
+			router,
+			{ name: 'Notifications', params: { workspace_code: 'cloud' } },
+			openWindow,
+		);
+		expect(openWindow).toHaveBeenCalledWith({
+			taskId: 7,
+			workspaceCode: 'cloud',
+			title: 'T',
+		});
+		expect(router.push).not.toHaveBeenCalled();
+		expect(store.commit).not.toHaveBeenCalled();
+	});
+
+	it('opens a task window when the list belongs to another workspace', async () => {
+		const { store, router, openWindow } = setup(-2);
+		await openTimerTask(
+			task,
+			store,
+			router,
+			{ name: 'WorkspaceTasksList', params: { workspace_code: 'local' } },
+			openWindow,
+		);
+		expect(openWindow).toHaveBeenCalledTimes(1);
+		expect(router.push).not.toHaveBeenCalled();
+	});
+
+	it('falls back to the in-app modal when no native window can open', async () => {
+		const { store, router } = setup(1);
+		await openTimerTask(
+			task,
+			store,
+			router,
+			{ name: 'Notifications', params: {} },
+			jest.fn().mockRejectedValue(new Error('no tauri')),
+		);
+		expect(store.commit).toHaveBeenCalledWith('setCurrentTaskIdForModal', 7);
 	});
 });

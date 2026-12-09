@@ -11,10 +11,7 @@ const mockGetVersion = jest.fn();
 const mockCheckForUpdateManually = jest.fn();
 const mockInstallUpdate = jest.fn();
 const mockOpenWhatsNew = jest.fn();
-const mockUpdateState = ref<{
-	status: 'idle' | 'checking' | 'ready' | 'installing';
-	version: string;
-}>({ status: 'idle', version: '' });
+const mockUpdateState = ref({ status: 'idle', version: '' });
 
 jest.mock('@/utils/desktop', () => ({
 	isDesktopApp: () => mockIsDesktop,
@@ -68,9 +65,22 @@ jest.mock('@/utils/dnd', () => ({
 	setDnd: jest.fn(),
 }));
 
-jest.mock('@/utils/openTaskInWorkspace', () => ({
-	openTaskPreferringWindow: jest.fn(),
-}));
+jest.mock('@/components/desktop/ActiveTimers.vue', () => {
+	const { h } = jest.requireActual('vue');
+	return {
+		__esModule: true,
+		default: {
+			props: ['tasks', 'side'],
+			render(this: any) {
+				return h('div', {
+					'data-testid': 'timers-stub',
+					'data-side': this.side,
+					'data-count': this.tasks.length,
+				});
+			},
+		},
+	};
+});
 
 jest.mock('@/components/cursor/ActiveCursorAgents.vue', () => ({
 	__esModule: true,
@@ -129,7 +139,7 @@ const loadStatusBar = () => {
 			},
 		}).outputText;
 	const run = (code: string) => {
-		const mod = { exports: {} as Record<string, any> };
+		const mod = { exports: {} as Record };
 		new Function('require', 'module', 'exports', transpile(code))(
 			require,
 			mod,
@@ -149,11 +159,11 @@ const flushPromises = async () => {
 	await nextTick();
 };
 
-const mountStatusBar = async () => {
+const mountStatusBar = async (tasks: unknown[] = []) => {
 	const container = document.createElement('div');
 	document.body.appendChild(container);
 	const component = loadStatusBar();
-	const app = createApp(component).use(i18n);
+	const app = createApp(component, { tasks }).use(i18n);
 	app.config.globalProperties.$store = {
 		getters: { isLocalOnly: false },
 		state: { metaTitle: '' },
@@ -172,7 +182,7 @@ const mountStatusBar = async () => {
 const deferred = <T>() => {
 	let resolve!: (value: T) => void;
 	let reject!: (reason?: unknown) => void;
-	const promise = new Promise<T>((res, rej) => {
+	const promise = new Promise((res, rej) => {
 		resolve = res;
 		reject = rej;
 	});
@@ -218,7 +228,7 @@ test('renders refresh update button next to version in Desktop and hides it in W
 });
 
 test('spins and disables during in-flight check and dedupes concurrent clicks', async () => {
-	const pending = deferred<{ kind: 'up-to-date' }>();
+	const pending = deferred();
 	mockCheckForUpdateManually.mockImplementation(() => {
 		mockUpdateState.value = { status: 'checking', version: '' };
 		return pending.promise;
@@ -363,4 +373,12 @@ test('marks refresh button busy, disabled, and spinning while update is installi
 	await nextTick();
 	expect(mockCheckForUpdateManually).not.toHaveBeenCalled();
 	unmount();
+});
+
+test('status bar passes every active task to the timers opening upward', async () => {
+	const bar = await mountStatusBar([{ id: 1 }, { id: 2 }]);
+	const stub = bar.container.querySelector('[data-testid="timers-stub"]')!;
+	expect(stub.getAttribute('data-count')).toBe('2');
+	expect(stub.getAttribute('data-side')).toBe('top');
+	bar.unmount();
 });

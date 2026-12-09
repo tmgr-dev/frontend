@@ -1,4 +1,8 @@
-import { focusTaskWindow } from './taskWindow';
+import {
+	focusTaskWindow,
+	openTaskWindow,
+	taskWindowTarget,
+} from './taskWindow';
 
 interface WorkspaceRef {
 	id: number | string;
@@ -24,7 +28,7 @@ export const openTaskInWorkspace = async (
 	{ taskId, workspaceId }: TaskRef,
 	store: WorkspaceStore,
 	router: Navigator,
-): Promise<void> => {
+): Promise => {
 	if (
 		workspaceId == null ||
 		Number(workspaceId) === Number(store.getters.currentWorkspaceId)
@@ -50,8 +54,8 @@ export const openTaskPreferringWindow = async (
 	focusWindow: (
 		taskId: number,
 		workspaceCode: string,
-	) => Promise<boolean> = focusTaskWindow,
-): Promise<void> => {
+	) => Promise = focusTaskWindow,
+): Promise => {
 	const workspaceId = ref.workspaceId ?? store.getters.currentWorkspaceId;
 	const code = store.state.workspaces?.find(
 		(w) => Number(w.id) === Number(workspaceId),
@@ -64,4 +68,54 @@ export const openTaskPreferringWindow = async (
 	}
 	await showMain?.();
 	await openTaskInWorkspace(ref, store, router);
+};
+
+interface RouteRef {
+	name?: unknown;
+	params?: Record;
+}
+
+interface TimerTask {
+	id: number | string;
+	title?: string | null;
+	workspace_id?: number | string | null;
+}
+
+const IN_APP_ROUTES = ['WorkspaceTasksList', 'WorkspaceDashboard'];
+
+export const openTimerTask = async (
+	task: TimerTask,
+	store: WorkspaceStore,
+	router: Navigator,
+	route: RouteRef | null | undefined,
+	openWindow: (target: NonNullable) => Promise = openTaskWindow,
+): Promise => {
+	const workspaceId = task.workspace_id ?? store.getters.currentWorkspaceId;
+	const workspace = store.state.workspaces?.find(
+		(w) => Number(w.id) === Number(workspaceId),
+	);
+	const inPlace =
+		workspace &&
+		typeof route?.name === 'string' &&
+		IN_APP_ROUTES.includes(route.name) &&
+		route.params?.workspace_code === workspace.code &&
+		Number(workspace.id) === Number(store.getters.currentWorkspaceId);
+	if (inPlace) {
+		await openTaskInWorkspace({ taskId: task.id, workspaceId }, store, router);
+		return;
+	}
+	const target = taskWindowTarget(
+		task,
+		store.state.workspaces,
+		workspace ?? null,
+	);
+	if (target) {
+		try {
+			await openWindow(target);
+			return;
+		} catch {
+			/* no native window available: fall back to the in-app task modal */
+		}
+	}
+	await openTaskInWorkspace({ taskId: task.id, workspaceId }, store, router);
 };
