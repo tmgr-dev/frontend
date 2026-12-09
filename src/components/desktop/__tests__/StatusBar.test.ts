@@ -139,7 +139,7 @@ const loadStatusBar = () => {
 			},
 		}).outputText;
 	const run = (code: string) => {
-		const mod = { exports: {} as Record };
+		const mod = { exports: {} as Record<string, any> };
 		new Function('require', 'module', 'exports', transpile(code))(
 			require,
 			mod,
@@ -182,7 +182,7 @@ const mountStatusBar = async (tasks: unknown[] = []) => {
 const deferred = <T>() => {
 	let resolve!: (value: T) => void;
 	let reject!: (reason?: unknown) => void;
-	const promise = new Promise((res, rej) => {
+	const promise = new Promise<T>((res, rej) => {
 		resolve = res;
 		reject = rej;
 	});

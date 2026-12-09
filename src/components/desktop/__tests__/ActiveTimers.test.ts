@@ -61,7 +61,7 @@ const load = () => {
 		compilerOptions: { bindingMetadata: script.bindings },
 	});
 	const run = (code: string) => {
-		const mod = { exports: {} as Record };
+		const mod = { exports: {} as Record<string, any> };
 		new Function(
 			'require',
 			'module',

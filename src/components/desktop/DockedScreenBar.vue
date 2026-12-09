@@ -20,6 +20,7 @@
 			class="flex items-center gap-2"
 			:class="terminalState ? 'min-w-0 flex-1 pl-2' : 'shrink-0'"
 		>
+			<ActiveTimers :tasks="tasks" side="bottom" />
 			<DockedDecisionsTabs v-if="tabsState" :state="tabsState" />
 			<DockedOutboxHeader v-if="outboxState" :state="outboxState" />
 			<DockedTerminalTabs v-if="terminalState" :state="terminalState" />
@@ -44,6 +45,7 @@
 	import { hasNativeTitleBar } from '@/utils/desktop';
 	import { ExternalLink } from 'lucide-vue-next';
 	import { computed, defineComponent, ref } from 'vue';
+	import ActiveTimers from './ActiveTimers.vue';
 	import DockedDecisionsTabs from './DockedDecisionsTabs.vue';
 	import DockedOutboxHeader from './DockedOutboxHeader.vue';
 	import DockedTerminalTabs from './DockedTerminalTabs.vue';
@@ -61,10 +63,14 @@
 	export default defineComponent({
 		name: 'DockedScreenBar',
 		components: {
+			ActiveTimers,
 			DockedDecisionsTabs,
 			DockedOutboxHeader,
 			DockedTerminalTabs,
 			ExternalLink,
+		},
+		props: {
+			tasks: { type: Array, default: () => [] },
 		},
 		setup() {
 			const title = computed(() =>

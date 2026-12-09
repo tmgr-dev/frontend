@@ -29,7 +29,10 @@
 		<div class="font-sans text-ink" :key="$store.state.appRerenderKey">
 			<div class="flex min-h-screen">
 				<DesktopRail v-if="isDesktop && $store.getters.canUseApp" />
-				<DockedScreenBar v-if="isDesktop && $store.getters.canUseApp" />
+				<DockedScreenBar
+					v-if="isDesktop && $store.getters.canUseApp"
+					:tasks="shownActiveTasks"
+				/>
 				<CustomSidebar>
 					<router-view v-slot="{ Component, route }">
 						<SettingsLayout v-if="route.meta.settingsLayout">

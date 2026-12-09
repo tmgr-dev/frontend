@@ -23,7 +23,9 @@ describe('openTaskInWorkspace', () => {
 		const store = makeStore(-2);
 		let resolvePush: () => void = () => {};
 		const router = {
-			push: jest.fn(() => new Promise((resolve) => (resolvePush = resolve))),
+			push: jest.fn(
+				() => new Promise<void>((resolve) => (resolvePush = resolve)),
+			),
 		};
 
 		const pending = openTaskInWorkspace(
@@ -95,6 +97,7 @@ describe('openTaskPreferringWindow', () => {
 				? Promise.reject(windowOpen)
 				: Promise.resolve(windowOpen),
 		),
+		openWindow: jest.fn().mockResolvedValue(undefined),
 	});
 
 	it('focuses an open task window and leaves the main window alone', async () => {
@@ -143,7 +146,32 @@ describe('openTaskPreferringWindow', () => {
 		expect(focusWindow).toHaveBeenCalledWith(7, 'local');
 	});
 
-	it('shows the main window and opens the task there when no task window is open', async () => {
+	it('opens a task window instead of navigating when none is open', async () => {
+		const { store, router, showMain, focusWindow, openWindow } = setup(
+			-2,
+			false,
+		);
+
+		await openTaskPreferringWindow(
+			{ taskId: 7, workspaceId: 1 },
+			store,
+			router,
+			showMain,
+			focusWindow,
+			openWindow,
+		);
+
+		expect(openWindow).toHaveBeenCalledWith({
+			taskId: 7,
+			workspaceCode: 'cloud',
+			title: null,
+		});
+		expect(showMain).not.toHaveBeenCalled();
+		expect(router.push).not.toHaveBeenCalled();
+		expect(store.commit).not.toHaveBeenCalled();
+	});
+
+	it('shows the main window and opens the task there when no task window can open', async () => {
 		const { store, router, showMain, focusWindow } = setup(-2, false);
 
 		await openTaskPreferringWindow(
@@ -152,6 +180,7 @@ describe('openTaskPreferringWindow', () => {
 			router,
 			showMain,
 			focusWindow,
+			jest.fn().mockRejectedValue(new Error('no window')),
 		);
 
 		expect(showMain).toHaveBeenCalled();
@@ -168,6 +197,7 @@ describe('openTaskPreferringWindow', () => {
 			router,
 			undefined,
 			focusWindow,
+			jest.fn().mockRejectedValue(new Error('no window')),
 		);
 
 		expect(store.commit).toHaveBeenCalledWith('setCurrentTaskIdForModal', 7);

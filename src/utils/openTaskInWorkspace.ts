@@ -28,7 +28,7 @@ export const openTaskInWorkspace = async (
 	{ taskId, workspaceId }: TaskRef,
 	store: WorkspaceStore,
 	router: Navigator,
-): Promise => {
+): Promise<void> => {
 	if (
 		workspaceId == null ||
 		Number(workspaceId) === Number(store.getters.currentWorkspaceId)
@@ -54,8 +54,11 @@ export const openTaskPreferringWindow = async (
 	focusWindow: (
 		taskId: number,
 		workspaceCode: string,
-	) => Promise = focusTaskWindow,
-): Promise => {
+	) => Promise<boolean> = focusTaskWindow,
+	openWindow: (
+		target: NonNullable<ReturnType<typeof taskWindowTarget>>,
+	) => Promise<void> = openTaskWindow,
+): Promise<void> => {
 	const workspaceId = ref.workspaceId ?? store.getters.currentWorkspaceId;
 	const code = store.state.workspaces?.find(
 		(w) => Number(w.id) === Number(workspaceId),
@@ -66,13 +69,27 @@ export const openTaskPreferringWindow = async (
 	) {
 		return;
 	}
+	const target = taskWindowTarget(
+		{ id: ref.taskId, workspace_id: workspaceId },
+		store.state.workspaces,
+		null,
+	);
+	if (
+		target &&
+		(await openWindow(target).then(
+			() => true,
+			() => false,
+		))
+	) {
+		return;
+	}
 	await showMain?.();
 	await openTaskInWorkspace(ref, store, router);
 };
 
 interface RouteRef {
 	name?: unknown;
-	params?: Record;
+	params?: Record<string, unknown>;
 }
 
 interface TimerTask {
@@ -88,8 +105,10 @@ export const openTimerTask = async (
 	store: WorkspaceStore,
 	router: Navigator,
 	route: RouteRef | null | undefined,
-	openWindow: (target: NonNullable) => Promise = openTaskWindow,
-): Promise => {
+	openWindow: (
+		target: NonNullable<ReturnType<typeof taskWindowTarget>>,
+	) => Promise<void> = openTaskWindow,
+): Promise<void> => {
 	const workspaceId = task.workspace_id ?? store.getters.currentWorkspaceId;
 	const workspace = store.state.workspaces?.find(
 		(w) => Number(w.id) === Number(workspaceId),
