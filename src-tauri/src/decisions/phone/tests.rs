@@ -265,6 +265,20 @@ impl Rig {
 }
 
 #[test]
+fn a_reopened_card_returns_to_the_phone_snapshot_with_the_update_marker() {
+  let r = rig();
+  let id = r.card("Ship it?");
+  r.hub.answer(&id, AnswerIn { choice: Some("a".into()), ..Default::default() }).unwrap();
+  assert!(!eligible(&r.hub.get(&id).unwrap()));
+  let again = CardIn { replaces: Some(id.clone()), title: "Ship it now?".into(), ..Default::default() };
+  assert!(r.hub.create(again).unwrap().reopened);
+  let v = r.hub.get(&id).unwrap();
+  assert!(eligible(&v));
+  let parsed: serde_json::Value = serde_json::from_str(&project(&v, "").unwrap().json).unwrap();
+  assert_eq!(parsed["title"], "Updated after close: Ship it now?");
+}
+
+#[test]
 fn applied_for_an_mcp_card() {
   let r = rig();
   let p = r.pair("mb1", "Pocket", 10);

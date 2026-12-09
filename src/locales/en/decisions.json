@@ -70,6 +70,11 @@
 		"off": "Agent offline"
 	},
 	"unpicked": "Not picked up by any agent",
+	"reopened": {
+		"badge": "Updated after close",
+		"notice": "Updated after close \u2014 check it.",
+		"previous": "Previous answer: {answer}"
+	},
 	"wait": {
 		"sessionGone": "The session ended, so no agent will see this.",
 		"notListening": "No agent is listening right now; it'll see this when it comes back.",

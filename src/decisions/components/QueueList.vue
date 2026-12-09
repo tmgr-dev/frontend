@@ -133,6 +133,9 @@
 						<span v-if="card.updated_ms" class="upd">{{
 							$t('decisions.queue.updated')
 						}}</span>
+						<span v-if="card.reopened" class="unpicked">{{
+							$t('decisions.reopened.badge')
+						}}</span>
 						<span v-if="card.unpicked" class="unpicked">{{
 							$t('decisions.unpicked')
 						}}</span>

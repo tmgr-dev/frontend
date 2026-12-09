@@ -662,17 +662,19 @@ mod tests {
   }
 
   #[test]
-  fn resend_to_an_answered_card_returns_the_answer_at_once() {
+  fn resend_to_an_answered_card_reopens_it_and_waits_for_a_new_answer() {
     let r = rig();
     let c = Client::open_in(&r.dir).unwrap();
     let a = c.create(card("first")).unwrap();
     r.hub.answer(&a, answer_a()).unwrap();
     let b = tmgr_ipc::decisions::new_card_id();
     let (canon, outcome) = c.create_outcome(CardIn { id: Some(b.clone()), ..resend("second", &a) }).unwrap();
-    assert_eq!((canon.as_str(), outcome.as_deref()), (a.as_str(), Some("final")));
+    assert_eq!((canon.as_str(), outcome.as_deref()), (a.as_str(), Some("updated")));
     assert_eq!(r.hub.list().unwrap().len(), 1);
+    assert!(c.wait(&b, 0, Duration::from_millis(50), true).unwrap().is_none());
+    r.hub.answer(&a, answer_a()).unwrap();
     let e = c.wait(&b, 0, Duration::from_millis(50), true).unwrap().unwrap();
-    assert_eq!((e.card_id.as_str(), e.choice.as_deref()), (a.as_str(), Some("a")));
+    assert_eq!((e.card_id.as_str(), e.choice.as_deref(), e.seq), (a.as_str(), Some("a"), 2));
   }
 
   fn quiet_hub(dir: &Path) -> Arc<Hub> {
