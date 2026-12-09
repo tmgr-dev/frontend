@@ -1,0 +1,10 @@
+SET FOREIGN_KEY_CHECKS=0;
+DELETE FROM persona_shared_skills;
+DELETE FROM persona_skills;
+DELETE FROM persona_tokens;
+DELETE FROM persona_memories;
+DELETE FROM workspace_persona_policies;
+DELETE FROM workspace_personas;
+DELETE FROM task_persona_assignees;
+DELETE FROM personas;
+SET FOREIGN_KEY_CHECKS=1;

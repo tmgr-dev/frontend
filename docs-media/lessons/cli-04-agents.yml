@@ -1,0 +1,37 @@
+id: tmgr-cli-04-agents
+kind: terminal
+env:
+  - export TMGR_RUNNER_DIR=~/run PS1='~/site $ '
+  - cp -R {ROOT}/fixtures/site ~/site && cp {ROOT}/fixtures/agent.sh ~/agent.sh && chmod +x ~/agent.sh && cd ~/site
+  - git init -q . && git add . && git -c user.name=Demo -c user.email=demo@example.com commit -qm init
+  - tmgr runner start >/dev/null
+teardown:
+  - tmgr runner stop
+scenes:
+  - say:
+      en: 'Lesson four: AI agents under supervision. We run an agent in a sandbox, watch what it does, and roll back its changes. To keep things predictable, the agent in the video is a simple script standing in for a real one.'
+      ru: 'Урок четвёртый: ИИ-агенты под присмотром. Мы запускаем агента в песочнице, смотрим, что он делает, и откатываем его изменения. Чтобы всё было предсказуемо, агент в видео это простой скрипт вместо настоящего.'
+  - say:
+      en: 'The run command starts an agent in a managed session. The checkpoints flag saves the folder after every turn. Here we skip the live view with no attach, so the terminal stays free.'
+      ru: 'Команда run запускает агента в управляемой сессии. Флаг checkpoints сохраняет папку после каждого хода. Здесь мы пропускаем живой экран флагом no attach, чтобы терминал остался свободным.'
+    run: tmgr run --agent-cmd ~/agent.sh --checkpoints --name site-footer --no-attach
+    wait: 3
+  - say:
+      en: 'The agents command lists every session and its state: working, waiting for input, or blocked.'
+      ru: 'Команда agents показывает все сессии и их состояние: работает, ждёт ввода или заблокирована.'
+    run: tmgr agents
+  - say:
+      en: 'Peek prints the current screen of a session as plain text. Send types a request into it.'
+      ru: 'Команда peek печатает текущий экран сессии простым текстом. Команда send вводит в неё запрос.'
+    run: tmgr send site-footer "Add a contact link" && tmgr peek site-footer
+    wait: 3
+  - say:
+      en: 'Every agent turn is a restore point. Checkpoints list shows them, and checkpoints diff shows what changed in a step.'
+      ru: 'Каждый ход агента это точка восстановления. Команда checkpoints list показывает их, а checkpoints diff показывает, что изменилось на шаге.'
+    run: tmgr checkpoints list site-footer
+    wait: 2
+  - say:
+      en: 'And halt stops the session. Next, agents can ask you questions directly: the Decisions inbox.'
+      ru: 'А halt останавливает сессию. Дальше агенты могут задавать вам вопросы напрямую: это входящие Decisions.'
+    run: tmgr halt site-footer
+    wait: 2

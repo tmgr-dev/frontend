@@ -1,0 +1,61 @@
+id: tmgr-web-03-personas
+kind: web
+start: /settings/personas
+reset: web/reset-personas.sql
+scenes:
+  - say:
+      en: 'Lesson three: personas. A persona is an AI teammate in TMGR, with its own name, role, instructions and permissions.'
+      ru: 'Урок третий: персоны. Персона это ИИ-коллега в TMGR со своим именем, ролью, инструкциями и правами.'
+  - say:
+      en: 'Create a persona in Settings, Personas. Choose who can assign it, give it a name, a description and a system prompt, the instructions its agent receives. Then click Create persona.'
+      ru: 'Создайте персону в разделе Настройки, Персоны. Выберите, кто может её назначать, задайте имя, описание и системный промпт, то есть инструкции для её агента. Затем нажмите Create persona.'
+    steps:
+      - fill: { placeholder: Reviewer, value: Release writer }
+      - fill:
+          {
+            placeholder: What this persona is for,
+            value: Drafts release notes from merged pull requests,
+          }
+      - fill:
+          {
+            placeholder: You are...,
+            value: You write short,
+            neutral release notes.,
+          }
+      - click: { role: button, name: Create persona }
+        pause: 1500
+  - say:
+      en: 'Skills are shared recipes from your library. Attach Write release notes, and any agent working as this persona gets the skill along with its instructions.'
+      ru: 'Навыки это общие рецепты из вашей библиотеки. Подключите Write release notes, и любой агент, работающий как эта персона, получит навык вместе с инструкциями.'
+    steps:
+      - click: { text: Skills }
+        pause: 800
+      - select:
+          css: 'select:has(option:has-text("Write release notes"))'
+          option: { label: Write release notes (write-release-notes) }
+        pause: 1500
+  - say:
+      en: 'For each workspace you see what the persona may do. Turn on the workspace, and untick anything it does not need. Closing tasks is off by default, so the persona hands work over to review and a person accepts it.'
+      ru: 'Для каждого рабочего пространства видно, что персоне разрешено. Включите пространство и уберите галочки с лишнего. Закрытие задач по умолчанию выключено, поэтому персона передаёт работу на проверку, а принимает её человек.'
+    steps:
+      - click: { text: Workspaces }
+        pause: 800
+      - click: { css: 'button[role=switch]', nth: 1 }
+        pause: 1500
+  - say:
+      en: "For an agent to work as the persona, it needs a token. Open Agent connections and click Connect an agent. The token works in one workspace and is limited to the persona's permissions."
+      ru: 'Чтобы агент работал как персона, ему нужен токен. Откройте Agent connections и нажмите Connect an agent. Токен работает в одном рабочем пространстве и ограничен правами персоны.'
+    steps:
+      - click: { text: Agent connections }
+        pause: 800
+      - click: { role: button, name: Connect an agent }
+        pause: 1500
+  - say:
+      en: 'Now you can assign the persona to a task, like any teammate. In the next lesson: routines, the things you repeat on a schedule.'
+      ru: 'Теперь персону можно назначить на задачу, как любого коллегу. В следующем уроке: рутины, то, что вы повторяете по расписанию.'
+    steps:
+      - goto: /demosworkspace/tasks/1
+        pause: 1200
+      - click: { css: 'button:has-text("Assignee")' }
+        pause: 2500
+    min: 8
