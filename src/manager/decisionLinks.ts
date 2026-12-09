@@ -11,6 +11,7 @@ export const localSessionRoomKey = (
 	const found = rooms.find(
 		(r) =>
 			r.room.kind === 'session' &&
+			r.local === true &&
 			r.room.machine === machine &&
 			r.room.session === session,
 	);

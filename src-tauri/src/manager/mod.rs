@@ -266,7 +266,9 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
   }
 }
 
-static PENDING_ROOM: Mutex<Option<String>> = Mutex::new(None);
+static PENDING_ROOM: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+const FOCUS_ROOM_TTL: Duration = Duration::from_secs(10);
 
 fn pending_room(session: &str) -> Result<String, String> {
   if !tmgr_ipc::proto::valid_session_id(session) {
@@ -285,20 +287,25 @@ pub async fn manager_focus_room<R: Runtime>(app: AppHandle<R>, session: String) 
   let backend = backend_of(&app)?;
   let found = blocking(move || backend.rooms().map(|rooms| local_session_room(&rooms, &session))).await?;
   if !found {
-    return Err("This chat no longer exists in the runner.".into());
+    return Err("This session has no chat room.".into());
   }
   let existed = crate::screens::find(&app, LABEL).is_some();
-  *PENDING_ROOM.lock().unwrap_or_else(|e| e.into_inner()) = Some(pending);
+  *PENDING_ROOM.lock().unwrap_or_else(|e| e.into_inner()) = Some((pending, Instant::now()));
   crate::screens::show(&app, crate::screens::Screen::Manager);
   if existed {
     let _ = app.emit_to(LABEL, "manager://focus-room", ());
   }
+  let app = app.clone();
+  std::thread::spawn(move || {
+    std::thread::sleep(Duration::from_millis(2000));
+    let _ = app.emit_to(LABEL, "manager://focus-room", ());
+  });
   Ok(())
 }
 
 #[tauri::command]
 pub fn manager_take_focus_room() -> Option<String> {
-  PENDING_ROOM.lock().unwrap_or_else(|e| e.into_inner()).take()
+  PENDING_ROOM.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(_, at)| at.elapsed() < FOCUS_ROOM_TTL).map(|(session, _)| session)
 }
 
 /// Flip once the chat-relay backend (Liquibase 230) ships and `relay_engine` has a real login token and user id.

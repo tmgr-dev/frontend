@@ -47,6 +47,9 @@ describe('decision links', () => {
 		const card = read('../components/DecisionCard.vue');
 		expect(card).toContain('data-open-in-decisions');
 		expect(card).toContain('decisionsFocusCard(this.cardId)');
+		expect(card.indexOf('data-open-in-decisions')).toBeLessThan(
+			card.indexOf('v-if="mode === \'final\'" class="dc-note dc-final"'),
+		);
 		const header = read('../components/ChatHeader.vue');
 		expect(header).toContain("$emit('open-decisions')");
 		const app = read('../App.vue');

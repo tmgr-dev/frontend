@@ -502,7 +502,9 @@ pub fn run() {
       decisions::decisions_list,
       #[cfg(unix)]
       decisions::decisions_get,
+      #[cfg(unix)]
       decisions::decisions_open_for_session,
+      #[cfg(unix)]
       decisions::decisions_focus_card,
       #[cfg(unix)]
       decisions::decisions_answer,

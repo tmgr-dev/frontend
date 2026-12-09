@@ -62,10 +62,10 @@
 					type="button"
 					class="btn sm decisions-badge"
 					data-decisions-badge
-					:title="$t('manager.decision.openCount', { count: openDecisions })"
+					:title="$t('manager.decision.openCount', openDecisions)"
 					@click="$emit('open-decisions')"
 				>
-					{{ $t('manager.decision.openCount', { count: openDecisions }) }}
+					{{ $t('manager.decision.openCount', openDecisions) }}
 				</button>
 				<button
 					v-if="questionCount > 0"

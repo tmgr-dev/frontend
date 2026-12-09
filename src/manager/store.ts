@@ -1014,7 +1014,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			);
 			await api.onReceipt?.((receipt) => store.ingestReceipt(receipt));
 			const first = store.rooms[0];
-			if (first) await store.select(roomKey(first.room));
+			if (first && !store.activeKey) await store.select(roomKey(first.room));
 		},
 
 		async loadCaps() {

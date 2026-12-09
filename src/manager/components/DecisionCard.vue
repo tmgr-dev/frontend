@@ -16,12 +16,6 @@
 			<div v-if="state.card.question" class="dc-q">
 				{{ state.card.question }}
 			</div>
-			<div v-if="mode === 'final'" class="dc-note dc-final">
-				{{ finalText }}
-			</div>
-			<p v-else-if="mode === 'action'" class="dc-note">
-				{{ $t('manager.decision.openInDecisions') }}
-			</p>
 			<button
 				v-if="mode !== 'final'"
 				type="button"
@@ -31,6 +25,12 @@
 			>
 				{{ $t('manager.decision.openCard') }}
 			</button>
+			<div v-if="mode === 'final'" class="dc-note dc-final">
+				{{ finalText }}
+			</div>
+			<p v-else-if="mode === 'action'" class="dc-note">
+				{{ $t('manager.decision.openInDecisions') }}
+			</p>
 			<template v-else>
 				<div class="dc-opts">
 					<button
