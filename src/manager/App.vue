@@ -267,6 +267,7 @@
 											true,
 										)
 									"
+									@open-settings="focusPermitPolicy"
 								/>
 								<button
 									type="button"
@@ -349,6 +350,7 @@
 							true,
 						)
 					"
+					@open-settings="focusPermitPolicy"
 				/>
 				<CaptureBlockedBanner
 					v-if="
@@ -1696,6 +1698,11 @@
 			},
 			cancelTalkStopAgent() {
 				talkMode.cancelStopAgent();
+			},
+			focusPermitPolicy() {
+				const box = document.querySelector('.mgr-policy');
+				box?.scrollIntoView({ block: 'center' });
+				box?.querySelector<HTMLInputElement>('input:checked, input')?.focus();
 			},
 			openVoiceSettings() {
 				this.onSelectTab('voice');

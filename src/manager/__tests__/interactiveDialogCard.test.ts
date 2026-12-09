@@ -77,6 +77,7 @@ const mountCard = (initialProps: {
 	});
 	const chosen: number[] = [];
 	let cancelled = 0;
+	let opened = 0;
 	const state = reactive({
 		dialog: initialProps.dialog,
 		canResolve: initialProps.canResolve ?? true,
@@ -94,6 +95,9 @@ const mountCard = (initialProps: {
 				onCancel: () => {
 					cancelled += 1;
 				},
+				onOpenSettings: () => {
+					opened += 1;
+				},
 			}),
 	});
 	app.use(i18n);
@@ -103,6 +107,7 @@ const mountCard = (initialProps: {
 		state,
 		chosen,
 		getCancelled: () => cancelled,
+		opened: () => opened,
 		unmount: () => {
 			app.unmount();
 			host.remove();
@@ -159,6 +164,46 @@ describe('InteractiveDialogCard', () => {
 		expect(host.querySelector('.idialog-readonly')?.textContent).toContain(
 			'Update the remote runner',
 		);
+		unmount();
+	});
+
+	it('shows the Touch ID hint when the dialog carries a presence challenge', () => {
+		const { host, unmount } = mountCard({
+			dialog: {
+				...sampleDialog,
+				presence: {
+					runner_id: 'mx_0a1b2c',
+					runner_fp: 'c'.repeat(64),
+					nonce: 'a'.repeat(32),
+					exp_ms: 1,
+					fps: ['d'.repeat(64)],
+				},
+			},
+		});
+		expect(host.textContent).toContain(
+			'confirm with Touch ID to answer from this Mac',
+		);
+		expect(host.querySelector('.idialog-settings')).toBeNull();
+		unmount();
+	});
+
+	it('offers the settings link instead of the Touch ID hint for a dangerous prompt without presence', async () => {
+		const { host, unmount, opened } = mountCard({ dialog: sampleDialog });
+		expect(host.textContent).not.toContain('Touch ID');
+		expect(host.textContent).not.toContain('permit.toml');
+		const link = host.querySelector<HTMLButtonElement>('.idialog-settings');
+		expect(link?.textContent).toContain('Open Manager chat settings');
+		link!.click();
+		expect(opened()).toBe(1);
+		unmount();
+	});
+
+	it('shows no hint for a prompt that is not dangerous', () => {
+		const { host, unmount } = mountCard({
+			dialog: { ...sampleDialog, dangerous: false, warning: undefined },
+		});
+		expect(host.textContent).not.toContain('Dangerous prompt');
+		expect(host.querySelector('.idialog-settings')).toBeNull();
 		unmount();
 	});
 });

@@ -258,8 +258,14 @@ impl RelayPort for SwitchRelay {
   fn session_ctrl_rpc(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, question_id: Option<&str>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     self.cur().session_ctrl_rpc(room, op, question_id)
   }
-  fn resolve_dialog_rpc(&self, room: &RoomRef, dialog_id: &str, option_index: Option<u8>, cancel: Option<bool>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
-    self.cur().resolve_dialog_rpc(room, dialog_id, option_index, cancel)
+  fn resolve_dialog_rpc(&self, room: &RoomRef, dialog_id: &str, option_index: Option<u8>, cancel: Option<bool>, presence: Option<tmgr_ipc::chat::DialogPresenceProof>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
+    self.cur().resolve_dialog_rpc(room, dialog_id, option_index, cancel, presence)
+  }
+  fn unlock_dialog_presence(&self, challenge: &tmgr_ipc::chat::DialogPresence) -> Result<bool, String> {
+    self.cur().unlock_dialog_presence(challenge)
+  }
+  fn sign_dialog_presence(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+    self.cur().sign_dialog_presence(challenge, session, dialog_id, option)
   }
   fn switch_session(&self, room: &RoomRef, to_profile: &str, to_model: &str) -> Result<String, String> {
     self.cur().switch_session(room, to_profile, to_model)

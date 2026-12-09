@@ -20,8 +20,18 @@
 			{{ dialog.warning }}
 		</div>
 		<div class="idialog-question">{{ dialog.question }}</div>
-		<div v-if="isDangerous && canResolve" class="idialog-warn">
+		<div v-if="dialog.presence && canResolve" class="idialog-warn">
+			{{ $t('manager.interactiveDialog.touchIdHint') }}
+		</div>
+		<div v-else-if="isDangerous && canResolve" class="idialog-warn">
 			{{ $t('manager.interactiveDialog.dangerHint') }}
+			<button
+				type="button"
+				class="btn sm idialog-settings"
+				@click="$emit('open-settings')"
+			>
+				{{ $t('manager.interactiveDialog.openSettings') }}
+			</button>
 		</div>
 		<div v-if="!canResolve" class="idialog-readonly">
 			{{ $t('manager.interactiveDialog.readOnly') }}
@@ -78,7 +88,7 @@
 			busy: { type: Boolean, default: false },
 			error: { type: String, default: '' },
 		},
-		emits: ['choose', 'cancel'],
+		emits: ['choose', 'cancel', 'open-settings'],
 		computed: {
 			isDangerous(): boolean {
 				return this.dialog.dangerous === true || !!this.dialog.warning;
