@@ -141,7 +141,7 @@ def main():
         if '--tape-only' in sys.argv:
             print(tp)
             return
-        env = {**os.environ, 'TERM': 'xterm-256color'}
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith('TMGR_')}, 'TERM': 'xterm-256color'}
         subprocess.run(['vhs', str(tp)], check=True, env=env, cwd=ROOT)
         os.unlink(home)
     ins, flt, mix = [], [], []
