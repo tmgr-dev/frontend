@@ -145,14 +145,8 @@ impl Runner {
             let Some(session) = self.session(id) else {
                 continue;
             };
-            room.active_dialog = session.active_dialog();
-            let Some(dialog) = room.active_dialog.as_mut().filter(|d| d.dangerous) else {
-                continue;
-            };
             let ctx = ctx.get_or_insert_with(|| self.dialog_presence_ctx());
-            if let Some(ctx) = ctx {
-                dialog.presence = session.dialog_presence(&dialog.dialog_id, ctx, now_ms());
-            }
+            room.active_dialog = session.active_dialog_with(ctx.as_ref(), now_ms());
         }
     }
 
@@ -162,6 +156,17 @@ impl Runner {
         }
         let (auth, ids) = self.permit_ids()?;
         let mut fps = auth.approved_presence_fps().ok()?;
+        if fps.len() > tmgr_ipc::chat::limits::MAX_DIALOG_PRESENCE_FPS
+            && !self
+                .permit_relay
+                .presence_fps_warned
+                .swap(true, Ordering::Relaxed)
+        {
+            log(&format!(
+                "dialog presence: more than {} approved devices, extra ones are not offered",
+                tmgr_ipc::chat::limits::MAX_DIALOG_PRESENCE_FPS
+            ));
+        }
         fps.truncate(tmgr_ipc::chat::limits::MAX_DIALOG_PRESENCE_FPS);
         (!fps.is_empty()).then_some(PresenceCtx {
             runner_id: ids.runner_id,
@@ -187,7 +192,7 @@ impl Runner {
             trust,
             ids,
             sender_fp,
-            now_ms: now_ms(),
+            now_ms: None,
         })
     }
 
@@ -279,7 +284,12 @@ impl Runner {
             Err(ResolveDialogErr::Stale(msg)) => Err(api(ErrorCode::Other("conflict".into()), msg)),
             Err(ResolveDialogErr::Busy(msg)) => Err(api(ErrorCode::Busy, msg)),
             Err(ResolveDialogErr::Invalid(msg)) => Err(bad(msg)),
-            Err(ResolveDialogErr::Forbidden(msg)) => Err(api(ErrorCode::Forbidden, msg)),
+            Err(ResolveDialogErr::Forbidden(msg)) => {
+                if check.is_some() {
+                    self.chat.wake_rooms_sync();
+                }
+                Err(api(ErrorCode::Forbidden, msg))
+            }
         }
     }
 

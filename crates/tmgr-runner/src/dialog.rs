@@ -4,6 +4,7 @@ use tmgr_ipc::chat::{limits, InteractiveDialog, InteractiveDialogOption};
 use crate::permit::{self, remote::strip_bidi, Agent, DialogBody};
 use crate::sanitize::sanitize_text;
 
+const MIN_PRESENCE_LEFT_MS: u64 = 60_000;
 const MIN_RULE: usize = 10;
 const MAX_WARNING_LINES: usize = 6;
 const WITHHELD: &str = "(value cannot be shown in full — approval withheld; one-time options only)";
@@ -135,7 +136,8 @@ impl DialogOccurrenceState {
 
     pub fn presence_nonce(&mut self, generation: u64, now_ms: u64) -> (String, u64) {
         if let Some(p) = &self.presence {
-            if p.generation == generation && now_ms <= p.exp_ms {
+            if p.generation == generation && now_ms.saturating_add(MIN_PRESENCE_LEFT_MS) <= p.exp_ms
+            {
                 return (p.nonce.clone(), p.exp_ms);
             }
         }

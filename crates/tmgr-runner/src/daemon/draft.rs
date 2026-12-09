@@ -1344,7 +1344,9 @@ mod tests {
         }
 
         fn challenge(s: &Session, id: &str, now: u64) -> DialogPresence {
-            s.dialog_presence(id, &ctx(1), now).expect("challenge")
+            let d = s.active_dialog_with(Some(&ctx(1)), now).expect("dialog");
+            assert_eq!(d.dialog_id, id);
+            d.presence.expect("challenge")
         }
 
         fn sign(s: &Session, id: &str, option: u8, c: &DialogPresence) -> DialogPresenceProof {
@@ -1388,7 +1390,7 @@ mod tests {
                 trust: TrustStatus::Trusted,
                 ids: ids(),
                 sender_fp,
-                now_ms,
+                now_ms: Some(now_ms),
             }
         }
 
@@ -1399,15 +1401,25 @@ mod tests {
             sender: DialogSender,
             c: Option<&PresenceCheck>,
         ) -> Result<(), ResolveDialogErr> {
-            s.resolve_dialog(
-                id,
-                Some(option),
-                None,
-                None,
-                sender,
-                DesktopPolicy::Presence,
-                c,
-            )
+            answer_under(s, id, option, sender, DesktopPolicy::Presence, c)
+        }
+
+        fn answer_under(
+            s: &Session,
+            id: &str,
+            option: u8,
+            sender: DialogSender,
+            policy: DesktopPolicy,
+            c: Option<&PresenceCheck>,
+        ) -> Result<(), ResolveDialogErr> {
+            s.resolve_dialog(id, Some(option), None, None, sender, policy, c)
+        }
+
+        fn reopen(s: &Session) -> tmgr_ipc::chat::InteractiveDialog {
+            s.feed(b"\x1b[2J\x1b[H\xe2\x9d\xaf ", true);
+            s.feed(b"\x1b[2J\x1b[H", true);
+            s.feed(DANGEROUS.replace('\n', "\r\n").as_bytes(), true);
+            s.active_dialog().expect("reopened dialog")
         }
 
         #[test]
@@ -1450,10 +1462,7 @@ mod tests {
             let again = answer(&s, &id, 0, DialogSender::LocalDesktop, Some(&chk)).unwrap_err();
             assert!(matches!(again, ResolveDialogErr::Stale(_)));
 
-            s.feed(b"\x1b[2J\x1b[H\xe2\x9d\xaf ", true);
-            s.feed(b"\x1b[2J\x1b[H", true);
-            s.feed(DANGEROUS.replace('\n', "\r\n").as_bytes(), true);
-            let d2 = s.active_dialog().expect("reopened dialog");
+            let d2 = reopen(&s);
             let c2 = challenge(&s, &d2.dialog_id, NOW + 2_000);
             assert_ne!(c2.nonce, c.nonce);
             let replay = check(proof, true, None, NOW + 2_500);
@@ -1538,17 +1547,110 @@ mod tests {
 
         #[test]
         fn the_challenge_is_exposed_only_for_a_dangerous_dialog() {
-            let (_t, s, _rx, id) = open_dialog(DANGEROUS, true);
-            let c = s.dialog_presence(&id, &ctx(2), NOW).unwrap();
+            let (_t, s, _rx, _id) = open_dialog(DANGEROUS, true);
+            let d = s.active_dialog_with(Some(&ctx(2)), NOW).unwrap();
+            assert!(s.active_dialog().unwrap().presence.is_none());
+            let c = d.presence.unwrap();
             assert_eq!(c.fps.len(), 2);
             assert_eq!(c.exp_ms, NOW + 120_000);
             assert_eq!(c.nonce.len(), 32);
             c.validate().unwrap();
+            let (_t, s, _rx, _id) = open_dialog(SAFE, false);
             assert!(s
-                .dialog_presence("fedcba9876543210", &ctx(1), NOW)
+                .active_dialog_with(Some(&ctx(1)), NOW)
+                .unwrap()
+                .presence
                 .is_none());
-            let (_t, s, _rx, id) = open_dialog(SAFE, false);
-            assert!(s.dialog_presence(&id, &ctx(1), NOW).is_none());
+        }
+
+        #[test]
+        fn an_old_nonce_signed_for_the_current_dialog_is_refused() {
+            let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+            let c1 = challenge(&s, &id, NOW);
+            let ok = check(sign(&s, &id, 0, &c1), true, None, NOW + 1_000);
+            answer(&s, &id, 0, DialogSender::LocalDesktop, Some(&ok)).unwrap();
+            assert_eq!(queued(&rx).len(), 1);
+
+            let d2 = reopen(&s);
+            let c2 = challenge(&s, &d2.dialog_id, NOW + 2_000);
+            assert_ne!(c2.nonce, c1.nonce);
+            let replay = check(sign(&s, &d2.dialog_id, 0, &c1), true, None, NOW + 2_500);
+            let err = answer(
+                &s,
+                &d2.dialog_id,
+                0,
+                DialogSender::LocalDesktop,
+                Some(&replay),
+            )
+            .unwrap_err();
+            assert!(matches!(err, ResolveDialogErr::Forbidden(_)), "{err:?}");
+            assert!(queued(&rx).is_empty());
+        }
+
+        #[test]
+        fn a_nonce_rotated_before_it_runs_low_is_refused() {
+            let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+            let c1 = challenge(&s, &id, NOW);
+            assert_eq!(challenge(&s, &id, NOW + 59_000).nonce, c1.nonce);
+            let c2 = challenge(&s, &id, NOW + 61_000);
+            assert_ne!(c2.nonce, c1.nonce);
+            assert!(c2.exp_ms >= NOW + 61_000 + 60_000);
+            let old = check(sign(&s, &id, 0, &c1), true, None, NOW + 62_000);
+            let err = answer(&s, &id, 0, DialogSender::LocalDesktop, Some(&old)).unwrap_err();
+            assert!(matches!(err, ResolveDialogErr::Forbidden(_)), "{err:?}");
+            assert!(queued(&rx).is_empty());
+            let new = check(sign(&s, &id, 0, &c2), true, None, NOW + 62_000);
+            answer(&s, &id, 0, DialogSender::LocalDesktop, Some(&new)).unwrap();
+        }
+
+        #[test]
+        fn a_proof_does_not_open_safe_or_none_but_all_needs_none() {
+            for policy in [DesktopPolicy::Safe, DesktopPolicy::None] {
+                let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+                let c = challenge(&s, &id, NOW);
+                let chk = check(sign(&s, &id, 0, &c), true, None, NOW + 1_000);
+                let err = answer_under(&s, &id, 0, DialogSender::LocalDesktop, policy, Some(&chk))
+                    .unwrap_err();
+                assert!(matches!(err, ResolveDialogErr::Forbidden(_)), "{err:?}");
+                assert!(queued(&rx).is_empty());
+            }
+            let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+            answer_under(
+                &s,
+                &id,
+                0,
+                DialogSender::RemoteDesktop,
+                DesktopPolicy::All,
+                None,
+            )
+            .unwrap();
+            assert_eq!(queued(&rx), vec![b"1".to_vec()]);
+        }
+
+        #[test]
+        fn a_mobile_sender_with_a_proof_keeps_the_mobile_rules() {
+            let (_t, s, rx, id) = open_dialog(DANGEROUS, true);
+            let c = challenge(&s, &id, NOW);
+            let chk = check(sign(&s, &id, 0, &c), true, None, NOW + 1_000);
+            let err = answer(
+                &s,
+                &id,
+                0,
+                DialogSender::RemoteMobile { ack: false },
+                Some(&chk),
+            )
+            .unwrap_err();
+            assert!(matches!(err, ResolveDialogErr::Forbidden(_)), "{err:?}");
+            assert!(queued(&rx).is_empty());
+            answer(
+                &s,
+                &id,
+                0,
+                DialogSender::RemoteMobile { ack: true },
+                Some(&chk),
+            )
+            .unwrap();
+            assert_eq!(queued(&rx), vec![b"1".to_vec()]);
         }
     }
 }

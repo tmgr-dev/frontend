@@ -142,6 +142,7 @@ pub(super) struct PermitRelay {
     posted: Mutex<HashMap<String, Posted>>,
     last_tick: Mutex<Option<Instant>>,
     policy_warned: AtomicBool,
+    pub(super) presence_fps_warned: AtomicBool,
     #[cfg(test)]
     audits: Mutex<Vec<String>>,
 }

@@ -536,6 +536,9 @@ impl Runner {
                         SessionCtrlRes::err(&req.req_id, SessionCtrlErrorCode::Invalid, msg)
                     }
                     Err(ResolveDialogErr::Forbidden(msg)) => {
+                        if check.is_some() {
+                            self.chat.wake_rooms_sync();
+                        }
                         SessionCtrlRes::err(&req.req_id, SessionCtrlErrorCode::Forbidden, msg)
                     }
                 }
@@ -988,5 +991,194 @@ mod tests {
         let got = lock(&replies).clone();
         assert_eq!(got[0]["error"]["code"], "forbidden", "{got:?}");
         assert_eq!(name_of(&rt, "s_bbbbbbbbbb"), "alpha");
+    }
+
+    mod presence_wiring {
+        use super::*;
+        use crate::spawnauth::testutil::{fp_of, presence_offer, secret, spawn_fp, USER};
+        use p256::ecdsa::signature::Signer;
+        use p256::ecdsa::Signature;
+        use std::os::unix::net::UnixStream;
+        use tmgr_ipc::chat::{DialogPresenceProof, ResolveDialogParams};
+        use tmgr_ipc::session_ctrl::SessionCtrlOp;
+        use tmgr_spawn_auth::{b64_encode, dialog_presence_signed_string, DialogPresenceRecord};
+
+        const SID: &str = "s_dddddddddd";
+        const DANGEROUS: &str =
+            include_str!("../../profiles/screens/claude-bash-subagent-warning-approval.txt");
+
+        struct World {
+            _t: tempfile::TempDir,
+            rt: Arc<Runner>,
+            rx: mpsc::Receiver<Frame>,
+            fp: String,
+        }
+
+        fn world() -> World {
+            let (t, rt) = rig();
+            add_meta(
+                &rt,
+                t.path(),
+                SID,
+                json!({"name": "dialog", "cols": 160, "rows": 40}),
+            );
+            std::fs::create_dir_all(&rt.cfg.dir).unwrap();
+            std::fs::write(
+                rt.cfg.dir.join("permit.toml"),
+                "desktop_may_answer = \"presence\"\n",
+            )
+            .unwrap();
+            let identity =
+                crate::spawnauth::Identity::new(USER, rt.chat.machine(), &"b".repeat(64)).unwrap();
+            let gate = Arc::new(Gate(
+                Mutex::new(TrustStatus::Trusted),
+                Some(PermitSenderKind::Desktop),
+            ));
+            let auth = Arc::new(
+                crate::spawnauth::SpawnAuth::open(&t.path().join("sa"), identity, gate).unwrap(),
+            );
+            let offer = presence_offer(11, now_ms() - 5_000);
+            let fp = fp_of(&offer);
+            auth.offer_presence_key(offer, now_ms()).unwrap();
+            auth.presence_keys()
+                .approve(&fp[..8], &spawn_fp(11)[..16], now_ms())
+                .unwrap();
+            *lock(&rt.spawn_gate.fixed) = Some(auth);
+            let s = rt.session(SID).unwrap();
+            let (tx, rx) = mpsc::sync_channel::<Frame>(SHIM_QUEUE);
+            *lock(&s.shim) = Some(ShimLink {
+                tx,
+                queued_bytes: Arc::new(AtomicUsize::new(0)),
+                queued_frames: Arc::new(AtomicUsize::new(0)),
+                credit: None,
+            });
+            s.feed(DANGEROUS.replace('\n', "\r\n").as_bytes(), true);
+            World { _t: t, rt, rx, fp }
+        }
+
+        fn queued_keys(w: &World) -> Vec<Vec<u8>> {
+            let mut out = Vec::new();
+            while let Ok(Frame::Bin(b)) = w.rx.try_recv() {
+                out.push(b.data.to_vec());
+            }
+            out
+        }
+
+        fn challenge(w: &World) -> (String, tmgr_ipc::chat::DialogPresence) {
+            let ctx = w.rt.dialog_presence_ctx().expect("approved presence key");
+            let d =
+                w.rt.session(SID)
+                    .unwrap()
+                    .active_dialog_with(Some(&ctx), now_ms())
+                    .expect("dialog");
+            (d.dialog_id, d.presence.expect("challenge"))
+        }
+
+        fn proof(w: &World, id: &str, c: &tmgr_ipc::chat::DialogPresence) -> DialogPresenceProof {
+            let record = DialogPresenceRecord {
+                user_id: USER.into(),
+                runner_id: c.runner_id.clone(),
+                runner_fp: c.runner_fp.clone(),
+                session: SID.into(),
+                dialog_id: id.into(),
+                option: 0,
+                nonce: c.nonce.clone(),
+                exp_ms: c.exp_ms,
+            };
+            let msg = dialog_presence_signed_string(&record, &w.fp).unwrap();
+            let sig: Signature = secret(11).sign(msg.as_bytes());
+            DialogPresenceProof {
+                device_fp: w.fp.clone(),
+                sig: b64_encode(sig.to_der().as_bytes()),
+            }
+        }
+
+        fn resolve_req(w: &World, id: &str, proof: Option<DialogPresenceProof>) -> SessionCtrlReq {
+            SessionCtrlReq {
+                op: SessionCtrlOp::ResolveDialog,
+                name: None,
+                dialog_id: Some(id.into()),
+                option_index: Some(0),
+                presence: proof,
+                ..rename_req(&w.rt, SID, "x")
+            }
+        }
+
+        #[test]
+        fn a_relayed_desktop_proof_answers_only_for_the_signing_sender() {
+            let w = world();
+            let (id, c) = challenge(&w);
+            let p = proof(&w, &id, &c);
+            let req = resolve_req(&w, &id, Some(p));
+            req.validate().unwrap();
+            let kind = Some(PermitSenderKind::Desktop);
+            let other = "e".repeat(64);
+            let res =
+                w.rt.execute_session_ctrl_rpc(&req, now_ms(), kind, Some(&other));
+            assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Forbidden);
+            assert!(queued_keys(&w).is_empty());
+            let res =
+                w.rt.execute_session_ctrl_rpc(&req, now_ms(), kind, Some(&w.fp));
+            assert!(res.ok, "{res:?}");
+            assert_eq!(queued_keys(&w), vec![b"1".to_vec()]);
+        }
+
+        #[test]
+        fn a_relayed_mobile_sender_ignores_the_proof() {
+            let w = world();
+            let (id, c) = challenge(&w);
+            let req = resolve_req(&w, &id, Some(proof(&w, &id, &c)));
+            let res = w.rt.execute_session_ctrl_rpc(
+                &req,
+                now_ms(),
+                Some(PermitSenderKind::Mobile),
+                Some(&w.fp),
+            );
+            assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Forbidden);
+            assert!(queued_keys(&w).is_empty());
+        }
+
+        #[test]
+        fn a_local_desktop_proof_answers_through_the_chat_api() {
+            let w = world();
+            let (id, c) = challenge(&w);
+            let (a, _b) = UnixStream::pair().unwrap();
+            let conn = Arc::new(Conn {
+                id: 1,
+                w: Mutex::new(a),
+                watched: Mutex::new(Vec::new()),
+                scroll: Mutex::new(HashMap::new()),
+                sizes: Mutex::new(HashMap::new()),
+                closed: AtomicBool::new(false),
+                attached: AtomicBool::new(false),
+                client: CLIENT_DESKTOP.into(),
+                peer_pid: None,
+                pending_rx: Mutex::new(None),
+                chat_rx: Mutex::new(None),
+                chat_subscribed: AtomicBool::new(false),
+                shell_origins: Mutex::new(HashMap::new()),
+            });
+            let call = |presence: Option<DialogPresenceProof>| {
+                let params = ResolveDialogParams {
+                    room: RoomRef::session(w.rt.chat.machine(), SID),
+                    dialog_id: id.clone(),
+                    option_index: Some(0),
+                    cancel: None,
+                    presence,
+                };
+                w.rt.dispatch(
+                    &conn,
+                    &Request {
+                        id: 1,
+                        method: tmgr_ipc::chat::method::RESOLVE_DIALOG.into(),
+                        params: serde_json::to_value(params).unwrap(),
+                    },
+                )
+            };
+            assert!(call(None).is_err());
+            assert!(queued_keys(&w).is_empty());
+            call(Some(proof(&w, &id, &c))).unwrap();
+            assert_eq!(queued_keys(&w), vec![b"1".to_vec()]);
+        }
     }
 }

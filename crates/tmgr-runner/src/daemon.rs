@@ -825,7 +825,7 @@ pub(super) struct PresenceCheck {
     pub trust: TrustStatus,
     pub ids: crate::permit::remote::RunnerIds,
     pub sender_fp: Option<String>,
-    pub now_ms: u64,
+    pub now_ms: Option<u64>,
 }
 
 struct FixedTrust(TrustStatus);
@@ -1658,6 +1658,14 @@ impl Session {
     }
 
     pub(super) fn active_dialog(&self) -> Option<tmgr_ipc::chat::InteractiveDialog> {
+        self.active_dialog_with(None, 0)
+    }
+
+    pub(super) fn active_dialog_with(
+        &self,
+        ctx: Option<&PresenceCtx>,
+        now_ms: u64,
+    ) -> Option<tmgr_ipc::chat::InteractiveDialog> {
         let cards = lock(&self.cards);
         let mut i = lock(&self.inner);
         if self.effective(&i).kind == StateKind::Exited
@@ -1675,37 +1683,19 @@ impl Session {
             i.screen.vt_screen(),
             &i.meta.cwd,
         );
-        i.dialog_state.observe(&self.id, detected).map(|l| l.dialog)
-    }
-
-    pub(super) fn dialog_presence(
-        &self,
-        dialog_id: &str,
-        ctx: &PresenceCtx,
-        now_ms: u64,
-    ) -> Option<tmgr_ipc::chat::DialogPresence> {
-        let cards = lock(&self.cards);
-        let mut i = lock(&self.inner);
-        if self.has_answerable_permit_locked(&cards, &mut i) {
-            return None;
-        }
-        let detected = crate::dialog::detect_dialog_screen(
-            self.effective_profile(&i).as_deref(),
-            i.screen.vt_screen(),
-            &i.meta.cwd,
-        );
         let live = i.dialog_state.observe(&self.id, detected)?;
-        if live.dialog.dialog_id != dialog_id || !live.dialog.dangerous {
-            return None;
+        let mut dialog = live.dialog;
+        if let (true, Some(ctx)) = (dialog.dangerous, ctx) {
+            let (nonce, exp_ms) = i.dialog_state.presence_nonce(live.generation, now_ms);
+            dialog.presence = Some(tmgr_ipc::chat::DialogPresence {
+                runner_id: ctx.runner_id.clone(),
+                runner_fp: ctx.runner_fp.clone(),
+                nonce,
+                exp_ms,
+                fps: ctx.fps.clone(),
+            });
         }
-        let (nonce, exp_ms) = i.dialog_state.presence_nonce(live.generation, now_ms);
-        Some(tmgr_ipc::chat::DialogPresence {
-            runner_id: ctx.runner_id.clone(),
-            runner_fp: ctx.runner_fp.clone(),
-            nonce,
-            exp_ms,
-            fps: ctx.fps.clone(),
-        })
+        Some(dialog)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1798,7 +1788,7 @@ impl Session {
                         check.key.as_ref(),
                         check.sender_fp.as_deref(),
                         &FixedTrust(check.trust),
-                        check.now_ms,
+                        check.now_ms.unwrap_or_else(now_ms),
                     )
                     .map_err(|e| {
                         ResolveDialogErr::Forbidden(format!(
