@@ -55,6 +55,25 @@ impl Runner {
                 "the manager session cannot be changed from chat",
             ));
         }
+        let info = s.info();
+        if info.kind == Some(SessionKind::Shell) {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "Shell sessions can't be controlled from chat.",
+            ));
+        }
+        if info.origin.is_some() {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "Link sessions can't be controlled from chat.",
+            ));
+        }
+        if info.profile.is_none() {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "Only agent sessions can be resumed, restarted, forked or closed from chat.",
+            ));
+        }
         match op {
             Lifecycle::Close => {
                 if !s.is_exited() {

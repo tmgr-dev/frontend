@@ -49,7 +49,10 @@
 	export default defineComponent({
 		name: 'ManagerControlDialog',
 		props: {
-			mode: { type: String as PropType<'force' | 'delete'>, required: true },
+			mode: {
+				type: String as PropType<'force' | 'delete' | 'restart'>,
+				required: true,
+			},
 			title: { type: String, default: '' },
 			busy: { type: Boolean, default: false },
 			error: { type: String, default: '' },

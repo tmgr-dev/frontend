@@ -2277,7 +2277,7 @@ describe('session lifecycle', () => {
 			await jest.advanceTimersByTimeAsync(10_000);
 			expect(await done).toBe(true);
 			expect(t.store.activeKey).toBe(S1_KEY);
-			expect((t.api.rooms as jest.Mock).mock.calls.length).toBeLessThan(15);
+			expect((t.api.rooms as jest.Mock).mock.calls.length).toBeLessThan(30);
 		} finally {
 			jest.useRealTimers();
 		}

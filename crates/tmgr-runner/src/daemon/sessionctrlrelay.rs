@@ -13,8 +13,25 @@ use tmgr_spawn_auth::{PermitSenderKind, TrustStatus, TrustView};
 const INBOX_MAX: usize = 32;
 const RATE_LIMIT_PER_MIN: usize = 30;
 const RATE_WINDOW_MS: u64 = 60_000;
+const MAX_LIFECYCLE_WORKERS: usize = 4;
 const STOP_WAIT_MS: u64 = 2_000;
 const STOP_POLL_MS: u64 = 50;
+
+struct WorkerSlot(Arc<AtomicUsize>);
+
+impl WorkerSlot {
+    fn take(count: &Arc<AtomicUsize>) -> Option<Self> {
+        let taken = count.fetch_add(1, Ordering::AcqRel) < MAX_LIFECYCLE_WORKERS;
+        let slot = Self(count.clone());
+        taken.then_some(slot)
+    }
+}
+
+impl Drop for WorkerSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 struct Item {
     device: String,
@@ -140,9 +157,21 @@ impl Runner {
         ) {
             let rt = self.clone();
             let (device, fp, req_id) = (item.device.clone(), item.fp.clone(), req.req_id.clone());
+            let Some(slot) = WorkerSlot::take(&self.lifecycle_workers) else {
+                let reply = SessionCtrlRes::err(
+                    &req_id,
+                    SessionCtrlErrorCode::Limit,
+                    "too many session control requests in progress; try again shortly",
+                );
+                self.send_session_ctrl_reply(&item.device, &item.fp, &reply);
+                return;
+            };
             let spawned = thread::Builder::new()
                 .name("session-ctrl-lifecycle".into())
-                .spawn(move || rt.reply_session_ctrl(&req, now, kind, &device, &fp));
+                .spawn(move || {
+                    let _slot = slot;
+                    rt.reply_session_ctrl(&req, now, kind, &device, &fp)
+                });
             if spawned.is_err() {
                 let reply = SessionCtrlRes::err(
                     &req_id,
@@ -327,7 +356,7 @@ impl Runner {
                         let code = match &e.code {
                             ErrorCode::NotFound => SessionCtrlErrorCode::NotFound,
                             ErrorCode::Forbidden => SessionCtrlErrorCode::Forbidden,
-                            ErrorCode::Busy => SessionCtrlErrorCode::Limit,
+                            ErrorCode::Busy => SessionCtrlErrorCode::Stale,
                             ErrorCode::Other(c) if c == "conflict" => SessionCtrlErrorCode::Stale,
                             _ => SessionCtrlErrorCode::Invalid,
                         };
@@ -717,6 +746,45 @@ mod tests {
     }
 
     #[test]
+    fn lifecycle_is_refused_for_shell_link_and_profileless_sessions() {
+        let (t, rt) = rig();
+        add_meta(&rt, t.path(), "s_ffffffffff", json!({"kind": "shell"}));
+        add_meta(
+            &rt,
+            t.path(),
+            "s_gggggggggg",
+            json!({"origin": {"link": "l", "generation": 1}}),
+        );
+        add_meta(&rt, t.path(), "s_hhhhhhhhhh", json!({"profile": null}));
+        let kind = Some(PermitSenderKind::Mobile);
+        for id in ["s_ffffffffff", "s_gggggggggg", "s_hhhhhhhhhh"] {
+            rt.session(id).unwrap().mark_revoked_with(None);
+            for op in LIFECYCLE_OPS {
+                let res = rt.execute_session_ctrl_rpc(&lifecycle_req(&rt, id, op), now_ms(), kind);
+                assert_eq!(
+                    res.error.unwrap().code,
+                    SessionCtrlErrorCode::Forbidden,
+                    "{id} {op:?}"
+                );
+                assert!(rt.session(id).is_some(), "{id} {op:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn worker_slots_are_capped_and_released_on_drop() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let held: Vec<_> = (0..MAX_LIFECYCLE_WORKERS)
+            .map(|_| WorkerSlot::take(&count).unwrap())
+            .collect();
+        assert!(WorkerSlot::take(&count).is_none());
+        drop(held);
+        assert_eq!(count.load(Ordering::Acquire), 0);
+        assert!(WorkerSlot::take(&count).is_some());
+        assert_eq!(count.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
     fn close_removes_an_exited_session_and_refuses_a_running_one() {
         let (_t, rt) = rig();
         let kind = Some(PermitSenderKind::Mobile);
@@ -742,7 +810,7 @@ mod tests {
             now_ms(),
             kind,
         );
-        assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Limit);
+        assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Stale);
 
         rt.session("s_bbbbbbbbbb").unwrap().mark_revoked_with(None);
         let res = rt.execute_session_ctrl_rpc(

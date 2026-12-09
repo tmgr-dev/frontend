@@ -1886,6 +1886,7 @@ mod tests {
             stop: AtomicBool::new(false),
             conns: Arc::new(AtomicUsize::new(0)),
             pending: Arc::new(AtomicUsize::new(0)),
+            lifecycle_workers: Arc::new(AtomicUsize::new(0)),
             rejects: Mutex::new(Rejects::default()),
             client_config_dirs: Mutex::new(Vec::new()),
             config_dir_warned: AtomicBool::new(false),

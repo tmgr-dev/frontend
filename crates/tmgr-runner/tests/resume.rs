@@ -2605,6 +2605,30 @@ fn chat_lifecycle_is_cli_and_desktop_only_local_only_session_only_and_claude_or_
 }
 
 #[test]
+fn chat_lifecycle_refuses_shell_sessions() {
+    if !sessions_available() {
+        return;
+    }
+    let mut h = H::full();
+    h.start();
+    let v = h
+        .client()
+        .call(
+            "shell.create",
+            serde_json::json!({"cwd": h.work, "cols": 80, "rows": 24, "name": "sh"}),
+        )
+        .unwrap();
+    let id = v["id"].as_str().unwrap().to_string();
+    for op in ["resume", "restart", "fork"] {
+        let e = lifecycle(&h, CLIENT_DESKTOP, &id, op)
+            .unwrap_err()
+            .to_string();
+        assert!(e.starts_with("forbidden: ") && e.contains("Shell"), "{e}");
+    }
+    assert_ne!(h.state_of(&id).unwrap().kind, StateKind::Exited);
+}
+
+#[test]
 fn chat_lifecycle_forks_a_live_session_by_the_id_it_picked_itself() {
     if !sessions_available() {
         return;

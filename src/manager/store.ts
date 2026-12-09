@@ -158,7 +158,7 @@ const RUNNER_UNUSABLE = ['disabled', 'absent'];
 const BLOBS_NEED_UPDATE = 'Update tmgr on this machine to send files';
 const BLOBS_NO_MENTION = 'Files cannot be sent with a mention';
 const MAX_JUMP_PAGES = 20;
-const LIFECYCLE_SHOW_POLLS = 8;
+const LIFECYCLE_SHOW_POLLS = 25;
 const LIFECYCLE_SHOW_WAIT_MS = 400;
 type LifecycleOp = 'resume' | 'restart' | 'fork';
 const LIFECYCLE_FLAG = {
@@ -2183,8 +2183,9 @@ export const createManagerStore = (api: ManagerApi) => {
 
 		async lifecycleActive(
 			op: LifecycleOp,
-			key: string | null = store.activeKey,
+			target?: string | null,
 		): Promise<boolean> {
+			const key = target === undefined ? store.activeKey : target;
 			const info = store.lifecycleRoom(key, op);
 			const ctl = store.control;
 			if (!key || !info || ctl.busy || !api.lifecycle) return false;
