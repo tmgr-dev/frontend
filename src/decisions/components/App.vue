@@ -709,7 +709,10 @@
 				this.restorePlace = null;
 				if (!this.cards.some((card) => card.id === place.id)) return;
 				this.selectedId = place.id;
-				this.tab = place.tab;
+				this.ensureSelection();
+				if (this.selectedId !== place.id) return;
+				const hasChecks = (this.current?.checks.length ?? 0) > 0;
+				this.tab = place.tab === 'checks' && !hasChecks ? 'diff' : place.tab;
 			},
 			applyFocus() {
 				const id = resolveFocus(this.cards, this.focusId);
