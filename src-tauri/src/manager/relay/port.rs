@@ -170,6 +170,9 @@ pub trait RelayPort: Send + Sync {
   fn publish_presence(&self) -> Result<usize, String> {
     Err("chat sync is not set up".into())
   }
+  fn sign_policy_raise(&self, _challenge: &tmgr_ipc::api::PermitPolicyChallenge) -> Result<tmgr_ipc::api::PermitPolicyPresence, String> {
+    Err("chat sync is not set up".into())
+  }
   fn poll_once(&self) -> Result<Vec<ChatMessage>, String>;
   fn take_receipts(&self) -> Vec<Receipt> {
     vec![]

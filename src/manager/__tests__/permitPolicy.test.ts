@@ -115,7 +115,7 @@ describe('PermitPolicy control', () => {
 		const { el, unmount } = mount({ value: 'presence', onChange });
 		pick(el, 'all');
 		expect(confirm).toHaveBeenCalledWith(
-			'The desktop will answer dangerous prompts with one tap, and new sessions started from the desktop on this Mac may run without the sandbox or in bypass mode.',
+			'The desktop will answer dangerous prompts with one tap, and new sessions started from the desktop on this Mac may run without the sandbox or in bypass mode. Touch ID confirms the change.',
 		);
 		expect(onChange).not.toHaveBeenCalled();
 		expect(radios(el).map((r) => r.checked)).toEqual([

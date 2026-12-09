@@ -21,9 +21,9 @@ use tmgr_chat_relay::trust::{
 use tmgr_chat_relay::wire::{open_message_checked, random_msg_id, seal_message, Opened, Peer, SealParams};
 use tmgr_ipc::chat::{ActivityState, ChatActivity, PollPick};
 use tmgr_phone::{b64, b64_decode, h, hex, Error};
-use tmgr_spawn_auth::PermitKey;
+use tmgr_spawn_auth::{policy_raise_signed_string, DesktopPolicy, PermitKey, PolicyRaise};
 
-use super::super::presence::{Presence, ANSWER_REASON, NOT_SET_UP, SETUP_REASON};
+use super::super::presence::{Presence, ANSWER_REASON, NOT_SET_UP, RAISE_REASON, SETUP_REASON};
 use super::permit::{needs_presence, sign_answer, PermitAnswer, PermitBook, StoredPermit};
 use super::poll::{build_answer, PollBook};
 use super::port::{DeviceState, PendingJoin, PendingRevoke, Receipt, ReceiptState, RelayPort, SeqGap, TrustAlert, TrustDevice, TrustState};
@@ -2104,6 +2104,24 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     self.presence.clone().map(Some).ok_or_else(|| NOT_SET_UP.to_owned())
   }
 
+  /// Always prompts: raising "Desktop may answer" to All never rides an open approval window.
+  pub fn sign_policy_raise(&self, c: &tmgr_ipc::api::PermitPolicyChallenge) -> Result<tmgr_ipc::api::PermitPolicyPresence, String> {
+    let p = self.presence.clone().ok_or_else(|| NOT_SET_UP.to_owned())?;
+    if c.user_id != self.cfg.user_id.to_string() {
+      return Err("the runner belongs to another account".into());
+    }
+    let device_fp = {
+      let g = self.lock();
+      let (_, keys) = Self::own(&g)?;
+      keys.fingerprint()
+    };
+    let raise = PolicyRaise { user_id: &c.user_id, runner_id: &c.runner_id, runner_fp: &c.runner_fp, nonce: &c.nonce, policy: DesktopPolicy::All };
+    p.lock_now();
+    p.unlock(RAISE_REASON)?;
+    let sig = p.sign_unlocked(&policy_raise_signed_string(&raise, &device_fp))?;
+    Ok(tmgr_ipc::api::PermitPolicyPresence { device_fp, nonce: c.nonce.clone(), sig })
+  }
+
   /// Sends this desktop's Touch ID key to every trusted runner; each owner approves it there once.
   pub fn publish_presence(&self) -> Result<usize, String> {
     let p = self.presence.clone().ok_or_else(|| NOT_SET_UP.to_owned())?;
@@ -2839,6 +2857,9 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
   }
   fn publish_presence(&self) -> Result<usize, String> {
     RelayEngine::publish_presence(self)
+  }
+  fn sign_policy_raise(&self, challenge: &tmgr_ipc::api::PermitPolicyChallenge) -> Result<tmgr_ipc::api::PermitPolicyPresence, String> {
+    RelayEngine::sign_policy_raise(self, challenge)
   }
   fn rooms(&self) -> Result<Vec<RoomInfo>, String> {
     let g = self.lock();
