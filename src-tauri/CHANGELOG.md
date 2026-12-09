@@ -3,6 +3,12 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.313 — 2026-12-09
+
+- Manager: chat settings get a **Desktop may answer** setting (`TM-1283`): None, Safe, Presence (default) or All. It changes what this Mac's runner lets the desktop answer, with no file editing, and applies at once. Choosing All asks first. Needs tmgr 1.0.250; an older runner says "Update the tmgr runner to change this here."
+- Manager: a new session started on This Mac can use Approvals under every "Desktop may answer" value (`TM-1284`). No sandbox and Bypass are available only while "Desktop may answer" is All; otherwise the dialog explains why and offers **Copy command** to start the session from a terminal. Approvals stay on this Mac.
+- Decisions: sort the queue by priority, date created, date updated or title, with a direction toggle (`TM-1281`).
+
 ## 0.9.312 — 2026-12-09
 
 - Routines: your own routine labels replace the five fixed categories (`TM-1279`). Create, rename, recolor and delete labels in **Manage labels**; a routine can carry up to 10 labels. The first label colors the block and the others show as dots; the label filter shows routines with any chosen label, or with no label. Existing routines keep their category as a label. Works in local-only workspaces too: the local database moves to schema 16, and moving a workspace to the cloud carries the labels over.
