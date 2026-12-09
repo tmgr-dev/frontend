@@ -95,7 +95,7 @@ tmgr agents sync codex
 
 Если в **Machine** есть компьютер, который ещё не сопряжён с этим, окно показывает панель сопряжения. На том компьютере выполните `tmgr manager machine show`, вставьте его строку в панель и нажмите **Pair**.
 
-Настройка **Desktop may answer** в настройках Manager chat решает, на какие запросы разрешений отвечает этот Mac: **None**, **Safe only**, **Safe + Touch ID for dangerous** (по умолчанию) или **All**. Выберите **All** и подтвердите, чтобы новые сессии на этом Mac могли использовать **No sandbox** и **Bypass permissions**. Иначе, чтобы запустить сессию без песочницы или в режиме bypass, используйте терминал. Сессия появляется в Manager Chat, как любая другая:
+Настройка **Desktop may answer** в настройках Manager chat решает, на какие запросы разрешений отвечает этот Mac: **None**, **Safe only**, **Safe + Touch ID for dangerous** (по умолчанию) или **All**. Изменение применяется сразу, без правки файлов, и требует tmgr 1.0.250 или новее: старый раннер показывает «Update the tmgr runner to change this here.» Approvals в **New session** работают при любом значении. Выберите **All** и подтвердите, чтобы новые сессии на этом Mac могли использовать **No sandbox** и **Bypass permissions**. Иначе, чтобы запустить сессию без песочницы или в режиме bypass, используйте терминал. Сессия появляется в Manager Chat, как любая другая:
 
 ```sh
 tmgr run --agent claude-code --cwd ~/acme-site --no-sandbox
