@@ -37,6 +37,10 @@ pub enum SessionCtrlOp {
     ResolveDialog,
     Rename,
     Interrupt,
+    Resume,
+    Restart,
+    Fork,
+    Close,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +143,17 @@ impl SessionCtrlReq {
                     return Err("unexpected extra fields for interrupt".into());
                 }
             }
+            SessionCtrlOp::Resume
+            | SessionCtrlOp::Restart
+            | SessionCtrlOp::Fork
+            | SessionCtrlOp::Close => {
+                if self.room.kind != RoomKind::Session {
+                    return Err("session lifecycle requires a session room".into());
+                }
+                if self.question_id.is_some() || has_dialog_fields {
+                    return Err("unexpected extra fields for session lifecycle".into());
+                }
+            }
             SessionCtrlOp::DismissQuestion => {
                 if has_dialog_fields {
                     return Err("unexpected dialog fields for dismiss_question".into());
@@ -182,6 +197,8 @@ pub struct SessionCtrlRes {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismissed: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<SessionCtrlError>,
 }
 
@@ -193,6 +210,7 @@ impl SessionCtrlRes {
             ok: true,
             exited: Some(exited),
             dismissed: None,
+            session: None,
             error: None,
         }
     }
@@ -204,6 +222,7 @@ impl SessionCtrlRes {
             ok: true,
             exited: None,
             dismissed: None,
+            session: None,
             error: None,
         }
     }
@@ -215,6 +234,7 @@ impl SessionCtrlRes {
             ok: true,
             exited: None,
             dismissed: Some(dismissed),
+            session: None,
             error: None,
         }
     }
@@ -226,6 +246,7 @@ impl SessionCtrlRes {
             ok: true,
             exited: None,
             dismissed: None,
+            session: None,
             error: None,
         }
     }
@@ -236,6 +257,17 @@ impl SessionCtrlRes {
 
     pub fn ok_interrupt(req_id: impl Into<String>) -> Self {
         Self::ok_dismiss_question(req_id)
+    }
+
+    pub fn ok_close(req_id: impl Into<String>) -> Self {
+        Self::ok_dismiss_question(req_id)
+    }
+
+    pub fn ok_lifecycle(req_id: impl Into<String>, session: impl Into<String>) -> Self {
+        Self {
+            session: Some(session.into()),
+            ..Self::ok_dismiss_question(req_id)
+        }
     }
 
     pub fn err(
@@ -249,6 +281,7 @@ impl SessionCtrlRes {
             ok: false,
             exited: None,
             dismissed: None,
+            session: None,
             error: Some(SessionCtrlError {
                 code,
                 message: message.into(),
@@ -267,10 +300,17 @@ impl SessionCtrlRes {
             if self.error.is_some() {
                 return Err("ok response must not carry error".into());
             }
+            if self.session.is_some() && (self.exited.is_some() || self.dismissed.is_some()) {
+                return Err("ok response must not carry session with exited or dismissed".into());
+            }
             if self.exited.is_some() && self.dismissed.is_some() {
                 return Err("ok response must not carry both exited and dismissed".into());
             }
-        } else if self.error.is_none() || self.exited.is_some() || self.dismissed.is_some() {
+        } else if self.error.is_none()
+            || self.exited.is_some()
+            || self.dismissed.is_some()
+            || self.session.is_some()
+        {
             return Err("error response must carry error only".into());
         }
         Ok(())
@@ -450,6 +490,72 @@ mod tests {
         .validate()
         .is_err());
         assert!(serde_json::from_value::<SessionCtrlOp>(serde_json::json!("future_op")).is_err());
+        for (op, wire) in [
+            (SessionCtrlOp::Resume, "resume"),
+            (SessionCtrlOp::Restart, "restart"),
+            (SessionCtrlOp::Fork, "fork"),
+            (SessionCtrlOp::Close, "close"),
+        ] {
+            let lifecycle = SessionCtrlReq { op, ..stop.clone() };
+            lifecycle.validate().unwrap();
+            assert_eq!(serde_json::to_value(&lifecycle).unwrap()["op"], wire);
+            assert!(SessionCtrlReq {
+                room: manager_room.clone(),
+                ..lifecycle.clone()
+            }
+            .validate()
+            .is_err());
+            assert!(SessionCtrlReq {
+                question_id: Some("q_aaaaaaaaaaaa".into()),
+                ..lifecycle.clone()
+            }
+            .validate()
+            .is_err());
+            assert!(SessionCtrlReq {
+                cancel: Some(true),
+                ..lifecycle.clone()
+            }
+            .validate()
+            .is_err());
+            assert!(SessionCtrlReq {
+                name: Some("x".into()),
+                ..lifecycle.clone()
+            }
+            .validate()
+            .is_err());
+            assert!(SessionCtrlReq {
+                dangerous_ack: Some(true),
+                ..lifecycle.clone()
+            }
+            .validate()
+            .is_err());
+        }
+        let started = SessionCtrlRes::ok_lifecycle(&req_id, "s_newsession");
+        started.validate().unwrap();
+        assert_eq!(
+            serde_json::to_value(&started).unwrap()["session"],
+            "s_newsession"
+        );
+        assert!(serde_json::to_value(SessionCtrlRes::ok_close(&req_id))
+            .unwrap()
+            .get("session")
+            .is_none());
+        assert!(SessionCtrlRes {
+            exited: Some(true),
+            ..started.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(SessionCtrlRes {
+            ok: false,
+            error: Some(SessionCtrlError {
+                code: SessionCtrlErrorCode::Stale,
+                message: "x".into()
+            }),
+            ..started
+        }
+        .validate()
+        .is_err());
         assert!(interrupt_agent("claude-code"));
         assert!(!interrupt_agent("cursor-agent"));
         let rename_with = |f: &dyn Fn(&mut SessionCtrlReq)| {

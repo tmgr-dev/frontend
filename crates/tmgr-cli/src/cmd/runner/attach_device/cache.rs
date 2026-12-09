@@ -345,6 +345,7 @@ mod tests {
             session_ctrl: false,
             session_rename: false,
             session_interrupt: false,
+            session_lifecycle: false,
             folders: false,
             switch_models: Default::default(),
         }

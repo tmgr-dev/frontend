@@ -173,6 +173,7 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
         session_ctrl: true,
         session_rename: true,
         session_interrupt: true,
+        session_lifecycle: true,
         folders: true,
         switch_models: s
             .switch_models

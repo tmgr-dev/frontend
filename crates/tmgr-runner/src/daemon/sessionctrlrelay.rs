@@ -1,3 +1,4 @@
+use super::lifecycle::Lifecycle;
 use super::*;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
@@ -74,7 +75,7 @@ impl Runner {
     }
 
     fn process_session_ctrl_req(
-        &self,
+        self: &Arc<Self>,
         item: &Item,
         rates: &mut HashMap<String, VecDeque<u64>>,
         now: u64,
@@ -133,11 +134,41 @@ impl Runner {
         let kind = self
             .permit_ids()
             .and_then(|(auth, _)| auth.permit_sender_kind(&item.device, &item.fp));
-        let reply = self.execute_session_ctrl_rpc(&req, now, kind);
+        if matches!(
+            req.op,
+            SessionCtrlOp::Resume | SessionCtrlOp::Restart | SessionCtrlOp::Fork
+        ) {
+            let rt = self.clone();
+            let (device, fp, req_id) = (item.device.clone(), item.fp.clone(), req.req_id.clone());
+            let spawned = thread::Builder::new()
+                .name("session-ctrl-lifecycle".into())
+                .spawn(move || rt.reply_session_ctrl(&req, now, kind, &device, &fp));
+            if spawned.is_err() {
+                let reply = SessionCtrlRes::err(
+                    &req_id,
+                    SessionCtrlErrorCode::Internal,
+                    "could not start the session control worker",
+                );
+                self.send_session_ctrl_reply(&item.device, &item.fp, &reply);
+            }
+            return;
+        }
+        self.reply_session_ctrl(&req, now, kind, &item.device, &item.fp);
+    }
+
+    fn reply_session_ctrl(
+        self: &Arc<Self>,
+        req: &SessionCtrlReq,
+        now: u64,
+        kind: Option<PermitSenderKind>,
+        device: &str,
+        fp: &str,
+    ) {
+        let reply = self.execute_session_ctrl_rpc(req, now, kind);
         if reply.ok {
             self.chat.wake_rooms_sync();
         }
-        self.send_session_ctrl_reply(&item.device, &item.fp, &reply);
+        self.send_session_ctrl_reply(device, fp, &reply);
     }
 
     fn send_session_ctrl_reply(&self, device: &str, fp: &str, reply: &SessionCtrlRes) {
@@ -164,7 +195,7 @@ impl Runner {
         }
     }
 
-    fn wait_session_exit(&self, session: &Session, max_ms: u64, exp_ms: u64) -> bool {
+    pub(super) fn wait_session_exit(&self, session: &Session, max_ms: u64, exp_ms: u64) -> bool {
         let deadline = Instant::now() + Duration::from_millis(max_ms);
         while !self.stop.load(Ordering::SeqCst) {
             if session.is_exited() {
@@ -178,8 +209,20 @@ impl Runner {
         session.is_exited()
     }
 
+    pub(super) fn stop_ladder(&self, session: &Session, exp_ms: u64) -> bool {
+        self.signal_session(session, libc::SIGINT, None);
+        if self.wait_session_exit(session, STOP_WAIT_MS, exp_ms) {
+            return true;
+        }
+        if now_ms() > exp_ms {
+            return session.is_exited();
+        }
+        self.signal_session(session, libc::SIGTERM, None);
+        self.wait_session_exit(session, STOP_WAIT_MS, exp_ms)
+    }
+
     pub(super) fn execute_session_ctrl_rpc(
-        &self,
+        self: &Arc<Self>,
         req: &SessionCtrlReq,
         now: u64,
         kind: Option<PermitSenderKind>,
@@ -229,15 +272,7 @@ impl Runner {
                     let exited = self.wait_session_exit(&session, STOP_WAIT_MS, req.exp_ms);
                     return SessionCtrlRes::ok_stop(&req.req_id, exited);
                 }
-                self.signal_session(&session, libc::SIGINT, None);
-                if self.wait_session_exit(&session, STOP_WAIT_MS, req.exp_ms) {
-                    return SessionCtrlRes::ok_stop(&req.req_id, true);
-                }
-                if now_ms() > req.exp_ms {
-                    return SessionCtrlRes::ok_stop(&req.req_id, session.is_exited());
-                }
-                self.signal_session(&session, libc::SIGTERM, None);
-                let exited = self.wait_session_exit(&session, STOP_WAIT_MS, req.exp_ms);
+                let exited = self.stop_ladder(&session, req.exp_ms);
                 SessionCtrlRes::ok_stop(&req.req_id, exited)
             }
             SessionCtrlOp::Interrupt => {
@@ -267,6 +302,31 @@ impl Runner {
                     Err(e) => {
                         let code = match &e.code {
                             ErrorCode::NotFound => SessionCtrlErrorCode::NotFound,
+                            ErrorCode::Busy => SessionCtrlErrorCode::Limit,
+                            ErrorCode::Other(c) if c == "conflict" => SessionCtrlErrorCode::Stale,
+                            _ => SessionCtrlErrorCode::Invalid,
+                        };
+                        SessionCtrlRes::err(&req.req_id, code, e.msg)
+                    }
+                }
+            }
+            SessionCtrlOp::Resume
+            | SessionCtrlOp::Restart
+            | SessionCtrlOp::Fork
+            | SessionCtrlOp::Close => {
+                let op = match req.op {
+                    SessionCtrlOp::Resume => Lifecycle::Resume,
+                    SessionCtrlOp::Restart => Lifecycle::Restart,
+                    SessionCtrlOp::Fork => Lifecycle::Fork,
+                    _ => Lifecycle::Close,
+                };
+                match self.run_lifecycle(&req.room, op, req.exp_ms) {
+                    Ok(Some(session)) => SessionCtrlRes::ok_lifecycle(&req.req_id, session),
+                    Ok(None) => SessionCtrlRes::ok_close(&req.req_id),
+                    Err(e) => {
+                        let code = match &e.code {
+                            ErrorCode::NotFound => SessionCtrlErrorCode::NotFound,
+                            ErrorCode::Forbidden => SessionCtrlErrorCode::Forbidden,
                             ErrorCode::Busy => SessionCtrlErrorCode::Limit,
                             ErrorCode::Other(c) if c == "conflict" => SessionCtrlErrorCode::Stale,
                             _ => SessionCtrlErrorCode::Invalid,
@@ -603,6 +663,141 @@ mod tests {
         assert_eq!(got[0]["error"]["code"], "forbidden");
     }
 
+    fn lifecycle_req(rt: &Runner, session: &str, op: SessionCtrlOp) -> SessionCtrlReq {
+        SessionCtrlReq {
+            op,
+            name: None,
+            ..rename_req(rt, session, "x")
+        }
+    }
+
+    const LIFECYCLE_OPS: [SessionCtrlOp; 4] = [
+        SessionCtrlOp::Resume,
+        SessionCtrlOp::Restart,
+        SessionCtrlOp::Fork,
+        SessionCtrlOp::Close,
+    ];
+
+    #[test]
+    fn lifecycle_requests_are_refused_for_the_manager_a_missing_session_and_another_machine() {
+        let (_t, rt) = rig();
+        let kind = Some(PermitSenderKind::Mobile);
+        for op in LIFECYCLE_OPS {
+            let res = rt.execute_session_ctrl_rpc(
+                &lifecycle_req(&rt, "s_aaaaaaaaaa", op),
+                now_ms(),
+                kind,
+            );
+            assert_eq!(
+                res.error.unwrap().code,
+                SessionCtrlErrorCode::Forbidden,
+                "{op:?}"
+            );
+            let res = rt.execute_session_ctrl_rpc(
+                &lifecycle_req(&rt, "s_zzzzzzzzzz", op),
+                now_ms(),
+                kind,
+            );
+            assert_eq!(
+                res.error.unwrap().code,
+                SessionCtrlErrorCode::NotFound,
+                "{op:?}"
+            );
+            let mut other = lifecycle_req(&rt, "s_bbbbbbbbbb", op);
+            other.room = RoomRef::session("mx_0123456789abcdef", "s_bbbbbbbbbb");
+            let res = rt.execute_session_ctrl_rpc(&other, now_ms(), kind);
+            assert_eq!(
+                res.error.unwrap().code,
+                SessionCtrlErrorCode::Forbidden,
+                "{op:?}"
+            );
+        }
+        assert!(rt.session("s_aaaaaaaaaa").is_some());
+        assert!(rt.session("s_bbbbbbbbbb").is_some());
+    }
+
+    #[test]
+    fn close_removes_an_exited_session_and_refuses_a_running_one() {
+        let (_t, rt) = rig();
+        let kind = Some(PermitSenderKind::Mobile);
+        let (_d, live, _rx) = crate::daemon::tests::lone_session_for("claude-code", 120, 40);
+        lock(&live.inner).meta.id = "s_dddddddddd".into();
+        lock(&rt.sessions).insert("s_dddddddddd".into(), live);
+
+        let res = rt.execute_session_ctrl_rpc(
+            &lifecycle_req(&rt, "s_dddddddddd", SessionCtrlOp::Close),
+            now_ms(),
+            kind,
+        );
+        let err = res.error.unwrap();
+        assert_eq!(err.code, SessionCtrlErrorCode::Forbidden);
+        assert!(
+            err.message.contains("Stop the chat first"),
+            "{}",
+            err.message
+        );
+        assert!(rt.session("s_dddddddddd").is_some());
+        let res = rt.execute_session_ctrl_rpc(
+            &lifecycle_req(&rt, "s_dddddddddd", SessionCtrlOp::Resume),
+            now_ms(),
+            kind,
+        );
+        assert_eq!(res.error.unwrap().code, SessionCtrlErrorCode::Limit);
+
+        rt.session("s_bbbbbbbbbb").unwrap().mark_revoked_with(None);
+        let res = rt.execute_session_ctrl_rpc(
+            &lifecycle_req(&rt, "s_bbbbbbbbbb", SessionCtrlOp::Close),
+            now_ms(),
+            kind,
+        );
+        res.validate().unwrap();
+        assert!(res.ok, "{res:?}");
+        assert!(res.session.is_none());
+        assert!(rt.session("s_bbbbbbbbbb").is_none());
+        assert!(rt.session("s_cccccccccc").is_some());
+    }
+
+    #[test]
+    fn fork_is_refused_for_other_agents_and_unknown_conversations_and_answers_from_a_worker() {
+        let (t, rt) = rig();
+        add_meta(
+            &rt,
+            t.path(),
+            "s_eeeeeeeeee",
+            json!({"profile": "opencode"}),
+        );
+        let kind = Some(PermitSenderKind::Mobile);
+        let res = rt.execute_session_ctrl_rpc(
+            &lifecycle_req(&rt, "s_eeeeeeeeee", SessionCtrlOp::Fork),
+            now_ms(),
+            kind,
+        );
+        let err = res.error.unwrap();
+        assert_eq!(err.code, SessionCtrlErrorCode::Forbidden);
+        assert!(
+            err.message.contains("Claude Code or Codex"),
+            "{}",
+            err.message
+        );
+
+        let replies = gated(&rt, t.path(), TrustStatus::Trusted, kind);
+        let item = Item {
+            device: "dev_a".into(),
+            fp: "fp".into(),
+            payload: serde_json::to_value(lifecycle_req(&rt, "s_bbbbbbbbbb", SessionCtrlOp::Fork))
+                .unwrap(),
+        };
+        rt.process_session_ctrl_req(&item, &mut HashMap::new(), now_ms());
+        let end = Instant::now() + Duration::from_secs(10);
+        while lock(&replies).is_empty() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let got = lock(&replies).clone();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0]["ok"], false);
+        assert_eq!(got[0]["error"]["code"], "not_found");
+    }
+
     struct Gate(Mutex<TrustStatus>, Option<PermitSenderKind>);
 
     impl crate::spawnauth::TrustSource for Gate {
@@ -643,7 +838,7 @@ mod tests {
         replies
     }
 
-    fn send(rt: &Runner, name: &str, session: &str) {
+    fn send(rt: &Arc<Runner>, name: &str, session: &str) {
         let item = Item {
             device: "dev_a".into(),
             fp: "fp".into(),

@@ -102,6 +102,8 @@ pub struct RoomsIndex {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub session_interrupt: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_lifecycle: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub folders: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub switch_models: BTreeMap<String, Vec<String>>,
@@ -450,6 +452,17 @@ mod tests {
         let on = with(|v| v["session_interrupt"] = json!(true));
         let idx = RoomsIndex::parse(on.clone()).unwrap();
         assert!(idx.session_interrupt);
+        assert_eq!(serde_json::to_value(&idx).unwrap(), on);
+    }
+
+    #[test]
+    fn the_session_lifecycle_flag_defaults_to_false_and_round_trips_when_set() {
+        let idx = RoomsIndex::parse(fixture()).unwrap();
+        assert!(!idx.session_lifecycle);
+        assert!(fixture().get("session_lifecycle").is_none());
+        let on = with(|v| v["session_lifecycle"] = json!(true));
+        let idx = RoomsIndex::parse(on.clone()).unwrap();
+        assert!(idx.session_lifecycle);
         assert_eq!(serde_json::to_value(&idx).unwrap(), on);
     }
 

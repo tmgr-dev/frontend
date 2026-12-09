@@ -31,6 +31,7 @@ pub mod method {
     pub const DISMISS_ALL_QUESTIONS: &str = "chat.dismiss_all_questions";
     pub const RESOLVE_DIALOG: &str = "chat.resolve_dialog";
     pub const INTERRUPT: &str = "chat.interrupt";
+    pub const LIFECYCLE: &str = "chat.lifecycle";
     pub const PROPOSE_REMOTE_SPAWN: &str = "chat.propose_remote_spawn";
     pub const SPAWN_TARGETS: &str = "chat.spawn_targets";
     pub const ARTIFACT_LIST: &str = "chat.artifact.list";
@@ -898,6 +899,30 @@ impl InterruptParams {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LifecycleOp {
+    Resume,
+    Restart,
+    Fork,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LifecycleParams {
+    pub room: RoomRef,
+    pub op: LifecycleOp,
+}
+
+impl LifecycleParams {
+    pub fn validate(&self) -> Result<(), String> {
+        self.room.validate()?;
+        if self.room.kind != RoomKind::Session {
+            return Err("lifecycle requires a session room".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomInfo {
     pub room: RoomRef,
@@ -1254,6 +1279,27 @@ mod tests {
     use serde_json::{json, Value};
 
     const SCHEMA: &str = include_str!("../schema/chat-message.v1.json");
+
+    #[test]
+    fn lifecycle_params_need_a_session_room_and_a_known_op() {
+        let ok: LifecycleParams = serde_json::from_value(json!({
+            "room": {"kind": "session", "machine": "mx_7f3a", "session": "s_abcdefghij"},
+            "op": "restart"
+        }))
+        .unwrap();
+        assert_eq!(ok.op, LifecycleOp::Restart);
+        ok.validate().unwrap();
+        let manager = LifecycleParams {
+            room: RoomRef::manager("mx_7f3a"),
+            ..ok.clone()
+        };
+        assert!(manager.validate().is_err());
+        assert!(serde_json::from_value::<LifecycleParams>(json!({
+            "room": {"kind": "session", "machine": "mx_7f3a", "session": "s_abcdefghij"},
+            "op": "close"
+        }))
+        .is_err());
+    }
 
     fn examples() -> Vec<Value> {
         vec![

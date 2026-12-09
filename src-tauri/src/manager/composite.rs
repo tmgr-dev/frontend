@@ -969,6 +969,7 @@ mod tests {
         session_ctrl: true,
         session_rename: false,
         session_interrupt: false,
+        session_lifecycle: false,
         switch_models: Default::default(),
         folders: true,
       },

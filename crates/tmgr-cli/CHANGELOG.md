@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.249
+
+- Runner (`TM-1276`): Manager Chat can resume, restart and fork an agent session and delete a stopped one. The runner accepts `session_ctrl_req` with `op: "resume"`, `"restart"`, `"fork"` or `"close"` from a trusted desktop or phone, and a local `chat.lifecycle` call with `op` `resume`, `restart` or `fork` from the CLI or desktop. The reply carries the new session id. A session in bypass mode or without the sandbox, a link session and a queue run recorded without an approved executable are refused, because chat never passes a mode override. A restart checks first that the resume is allowed, so a refused restart leaves the session running; if the resume fails after the stop, the error says "stopped, not restarted". Only an exited session can be resumed or deleted. The rooms index now carries `session_lifecycle`, which tells clients that this runner understands the requests. Restart the runner to apply.
+
 ## 1.0.248
 
 - Runner (`TM-1276`): when Claude Code finishes a plan in plan mode, its plan-approval screen ("Ready to code?") now shows up in Manager chat as an interactive card with the plan and the agent's own options, so you can approve or keep planning from the desktop or the phone. Options that auto-accept edits, bypass permissions or switch to auto mode mark the card as dangerous, so a one-tap answer from the desktop needs `desktop_may_answer = "all"` and the phone asks for a second confirmation. **No, keep planning** sends Esc, which returns to planning without feedback text; to give feedback, answer in the terminal. Restart the runner to apply.

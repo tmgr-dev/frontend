@@ -77,6 +77,7 @@ mod draft;
 mod effort;
 mod folderrelay;
 mod handoff;
+mod lifecycle;
 mod manager;
 mod mention;
 mod permitrelay;
@@ -4761,6 +4762,21 @@ impl Runner {
         }
     }
 
+    fn pick_fork_id(&self, meta: &Meta, profile: &str) -> Result<String, ApiErr> {
+        resume::pick_resume_id(
+            profile,
+            meta.agent_session_id.clone(),
+            || resume::id_from_log(&self.sdir(&meta.id).join("output.log"), profile),
+            false,
+        )
+        .ok_or_else(|| {
+            api(
+                ErrorCode::NotFound,
+                "the conversation id of this session is unknown",
+            )
+        })
+    }
+
     fn fork_session(self: &Arc<Self>, mut q: ForkParams) -> Result<RestoredRun, ApiErr> {
         if !valid_session_id(&q.id) {
             return Err(api(ErrorCode::InvalidParams, "invalid session id"));
@@ -4788,31 +4804,11 @@ impl Runner {
             ));
         }
         let meta = lock(&s.inner).meta.clone();
-        let (profile, codex) = match meta.profile.as_deref() {
-            Some(p @ "claude-code") => (p.to_string(), false),
-            Some(p @ "codex") => (p.to_string(), true),
-            _ => {
-                return Err(api(
-                    ErrorCode::Forbidden,
-                    "only a Claude Code or Codex session can be forked",
-                ))
-            }
-        };
+        let (profile, codex) = fork_profile(&meta)?;
         fork_consent(codex)?;
         if q.origin.is_some() {
             if q.agent_id.is_empty() {
-                q.agent_id = resume::pick_resume_id(
-                    &profile,
-                    meta.agent_session_id.clone(),
-                    || resume::id_from_log(&self.sdir(&q.id).join("output.log"), &profile),
-                    false,
-                )
-                .ok_or_else(|| {
-                    api(
-                        ErrorCode::NotFound,
-                        "the conversation id of this session is unknown",
-                    )
-                })?;
+                q.agent_id = self.pick_fork_id(&meta, &profile)?;
             }
             if !resume::valid_resume_id_for(&profile, &q.agent_id) {
                 return Err(api(ErrorCode::InvalidParams, "invalid agent session id"));
@@ -4907,16 +4903,21 @@ impl Runner {
         })
     }
 
-    fn resume_agent(
-        self: &Arc<Self>,
-        (meta, profile): (&Meta, &str),
-        (cols, rows): (u16, u16),
+    fn check_resume_allowed(
+        &self,
+        meta: &Meta,
+        profile: &str,
         interrupted: bool,
-        mut id: Option<String>,
-        prior: String,
         flags: &ResumeParams,
-    ) -> Result<(SessionInfo, bool, &'static str), ApiErr> {
-        let (old, name) = (meta.id.as_str(), meta.name.clone());
+    ) -> Result<
+        (
+            restore::Intent,
+            Option<tmgr_ipc::api::RunBundle>,
+            restore::Status,
+        ),
+        ApiErr,
+    > {
+        let old = meta.id.as_str();
         let (mut intent, bundle) = self.load_launch(meta, profile)?;
         let CwdPin { dev, ino } = intent.cwd_pin;
         same_folder(&intent.cwd, Some((dev, ino)))?;
@@ -4951,12 +4952,6 @@ impl Runner {
             },
             _ => {}
         }
-        let mut req = restore::request(&intent, bundle);
-        req.origin = flags.origin.clone();
-        req.cols = cols;
-        req.rows = rows;
-        req.name = Some(name);
-        let mut manual = false;
         if relaxed {
             if intent.needs_queue_pin()
                 || intent.agent_work
@@ -4966,7 +4961,7 @@ impl Runner {
                 || meta.clone_of.is_some()
                 || meta.multi
                 || meta.team.is_some()
-                || req.bundle.is_some()
+                || bundle.is_some()
             {
                 return Err(api(
                     ErrorCode::Forbidden,
@@ -4992,14 +4987,40 @@ impl Runner {
             if old_bypass && !want_bypass {
                 return Err(needs_bypass_flag());
             }
-            if let Some(m) = &flags.permission_mode {
-                req.permission_mode = Some(m.clone());
-            }
             if status == restore::Status::Expired && !self.cfg.homes.join(old).is_dir() {
                 return Err(api(
                     ErrorCode::NotFound,
                     "the run home of this expired session is gone, so its conversation cannot be resumed; start it again with tmgr run",
                 ));
+            }
+        }
+        Ok((intent, bundle, status))
+    }
+
+    fn resume_agent(
+        self: &Arc<Self>,
+        (meta, profile): (&Meta, &str),
+        (cols, rows): (u16, u16),
+        interrupted: bool,
+        mut id: Option<String>,
+        prior: String,
+        flags: &ResumeParams,
+    ) -> Result<(SessionInfo, bool, &'static str), ApiErr> {
+        let (old, name) = (meta.id.as_str(), meta.name.clone());
+        let (intent, bundle, status) =
+            self.check_resume_allowed(meta, profile, interrupted, flags)?;
+        let relaxed = flags.permission_mode.is_some()
+            || flags.no_sandbox.is_some()
+            || status == restore::Status::Expired;
+        let mut req = restore::request(&intent, bundle);
+        req.origin = flags.origin.clone();
+        req.cols = cols;
+        req.rows = rows;
+        req.name = Some(name);
+        let mut manual = false;
+        if relaxed {
+            if let Some(m) = &flags.permission_mode {
+                req.permission_mode = Some(m.clone());
             }
             manual = true;
             if let Some(ns) = &flags.no_sandbox {
@@ -7277,6 +7298,17 @@ fn test_passthrough(_: &str) -> bool {
 
 fn same_path(a: &str, b: &str) -> bool {
     a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+fn fork_profile(meta: &Meta) -> Result<(String, bool), ApiErr> {
+    match meta.profile.as_deref() {
+        Some(p @ "claude-code") => Ok((p.to_string(), false)),
+        Some(p @ "codex") => Ok((p.to_string(), true)),
+        _ => Err(api(
+            ErrorCode::Forbidden,
+            "only a Claude Code or Codex session can be forked",
+        )),
+    }
 }
 
 fn fork_consent(codex: bool) -> Result<(), ApiErr> {

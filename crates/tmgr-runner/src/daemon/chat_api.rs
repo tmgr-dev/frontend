@@ -1,3 +1,4 @@
+use super::lifecycle::Lifecycle;
 use super::manager::ManagerHost;
 use super::*;
 use crate::chat::blobs::{PutOutcome, Source};
@@ -258,6 +259,28 @@ impl Runner {
         }
         session.interrupt_turn(&conn.client)?;
         Ok(serde_json::json!({ "ok": true }))
+    }
+
+    fn handle_lifecycle(
+        self: &Arc<Self>,
+        conn: &Arc<Conn>,
+        q: tmgr_ipc::chat::LifecycleParams,
+    ) -> Result<Value, ApiErr> {
+        if conn.client != CLIENT_CLI && conn.client != CLIENT_DESKTOP {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "lifecycle requires the local CLI or desktop app",
+            ));
+        }
+        q.validate().map_err(bad)?;
+        let op = match q.op {
+            tmgr_ipc::chat::LifecycleOp::Resume => Lifecycle::Resume,
+            tmgr_ipc::chat::LifecycleOp::Restart => Lifecycle::Restart,
+            tmgr_ipc::chat::LifecycleOp::Fork => Lifecycle::Fork,
+        };
+        let session =
+            self.run_lifecycle(&q.room, op, now_ms() + tmgr_ipc::session_ctrl::MAX_TTL_MS)?;
+        Ok(serde_json::json!({ "ok": true, "session": session }))
     }
 
     fn decorate_artifacts(&self, rooms: &mut [tmgr_ipc::chat::RoomInfo]) {
@@ -1115,7 +1138,7 @@ impl Runner {
     }
 
     pub(super) fn chat_dispatch(
-        &self,
+        self: &Arc<Self>,
         conn: &Arc<Conn>,
         method: &str,
         p: &Value,
@@ -1373,6 +1396,7 @@ impl Runner {
             chat_method::DISMISS_QUESTION => self.handle_dismiss_question(conn, params(p)?),
             chat_method::RESOLVE_DIALOG => self.handle_resolve_dialog(conn, params(p)?),
             chat_method::INTERRUPT => self.handle_interrupt(conn, params(p)?),
+            chat_method::LIFECYCLE => self.handle_lifecycle(conn, params(p)?),
             chat_method::DISMISS_ALL_QUESTIONS => {
                 self.handle_dismiss_all_questions(conn, params(p)?)
             }
@@ -4178,6 +4202,154 @@ mod tests {
         );
         assert!(res.ok, "{res:?}");
         assert_eq!(crate::daemon::tests::queued(&rx), vec![b"\x1b".to_vec()]);
+    }
+
+    #[test]
+    fn lifecycle_is_owner_only_local_only_session_only_and_never_touches_the_manager() {
+        use tmgr_ipc::chat::{LifecycleOp, LifecycleParams};
+        let t = tempfile::tempdir().unwrap();
+        let rt = runner(t.path());
+        let (_d, s, _rx) = crate::daemon::tests::lone_session_for("claude-code", 120, 40);
+        let id = "s_aaaaaaaaaa".to_string();
+        lock(&s.inner).meta.id = id.clone();
+        lock(&rt.sessions).insert(id.clone(), s);
+        let room = rt.chat.session_room(&id);
+        let q = |room: &RoomRef, op| LifecycleParams {
+            room: room.clone(),
+            op,
+        };
+
+        let (worker, _p1) = conn(CLIENT_WORKER);
+        let err = rt
+            .handle_lifecycle(&worker, q(&room, LifecycleOp::Resume))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Forbidden);
+
+        let (desktop, _p2) = conn(CLIENT_DESKTOP);
+        assert!(rt
+            .handle_lifecycle(&desktop, q(&rt.chat.manager_room(), LifecycleOp::Resume))
+            .is_err());
+        let other = RoomRef::session("mx_0123456789abcdef", &id);
+        let err = rt
+            .handle_lifecycle(&desktop, q(&other, LifecycleOp::Restart))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Forbidden);
+        let gone = rt.chat.session_room("s_zzzzzzzzzz");
+        let err = rt
+            .handle_lifecycle(&desktop, q(&gone, LifecycleOp::Fork))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+        let err = rt
+            .handle_lifecycle(&desktop, q(&room, LifecycleOp::Resume))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Busy);
+        assert!(rt.session(&id).is_some());
+    }
+
+    #[test]
+    fn lifecycle_refuses_bypass_no_sandbox_and_link_sessions_and_a_refused_restart_does_not_stop_them(
+    ) {
+        use crate::daemon::manager::tests::add_meta;
+        use std::os::unix::fs::MetadataExt;
+        use tmgr_ipc::chat::{LifecycleOp, LifecycleParams};
+        use tmgr_ipc::session_ctrl::{SessionCtrlErrorCode, SessionCtrlOp, SessionCtrlReq};
+        let t = tempfile::tempdir().unwrap();
+        let rt = runner(t.path());
+        let md = fs::metadata(t.path()).unwrap();
+        let (desktop, _p) = conn(CLIENT_DESKTOP);
+        let cases = [
+            (
+                "s_aaaaaaaaaa",
+                "bypass",
+                serde_json::json!({"permission_mode": "bypass"}),
+            ),
+            (
+                "s_bbbbbbbbbb",
+                "no_sandbox",
+                serde_json::json!({"no_sandbox": true}),
+            ),
+            (
+                "s_cccccccccc",
+                "link",
+                serde_json::json!({"origin": {"link": "laptop", "generation": 1}}),
+            ),
+        ];
+        for (id, what, mut extra) in cases {
+            extra["cwd_id"] = serde_json::json!([md.dev(), md.ino()]);
+            extra["shim_pid"] = serde_json::json!(0);
+            extra["child_pid"] = serde_json::json!(0);
+            add_meta(&rt, t.path(), id, extra);
+            let s = rt.session(id).unwrap();
+            let room = rt.chat.session_room(id);
+            let relay = |op: SessionCtrlOp| {
+                let req = SessionCtrlReq {
+                    v: 1,
+                    req_id: tmgr_ipc::session_ctrl::new_session_ctrl_req_id(),
+                    room: room.clone(),
+                    op,
+                    question_id: None,
+                    dialog_id: None,
+                    option_index: None,
+                    cancel: None,
+                    dangerous_ack: None,
+                    name: None,
+                    exp_ms: now_ms() + 10_000,
+                };
+                rt.execute_session_ctrl_rpc(
+                    &req,
+                    now_ms(),
+                    Some(tmgr_spawn_auth::PermitSenderKind::Mobile),
+                )
+            };
+            let local = |op: LifecycleOp| {
+                rt.handle_lifecycle(
+                    &desktop,
+                    LifecycleParams {
+                        room: room.clone(),
+                        op,
+                    },
+                )
+            };
+
+            assert!(!s.is_exited(), "{what}");
+            let e = local(LifecycleOp::Restart).unwrap_err();
+            assert_eq!(e.code, ErrorCode::Forbidden, "{what}: {}", e.msg);
+            assert!(
+                !e.msg.contains("stopped, not restarted"),
+                "{what}: {}",
+                e.msg
+            );
+            let res = relay(SessionCtrlOp::Restart);
+            assert_eq!(
+                res.error.unwrap().code,
+                SessionCtrlErrorCode::Forbidden,
+                "{what}"
+            );
+            assert_eq!(s.sig_seq.load(Ordering::SeqCst), 0, "{what}: signalled");
+            assert!(!s.is_exited(), "{what}: stopped by a refused restart");
+
+            s.mark_revoked_with(None);
+            for op in [LifecycleOp::Resume, LifecycleOp::Restart] {
+                let e = local(op).unwrap_err();
+                assert_eq!(e.code, ErrorCode::Forbidden, "{what} {op:?}: {}", e.msg);
+                assert!(
+                    !e.msg.contains("stopped, not restarted"),
+                    "{what}: {}",
+                    e.msg
+                );
+            }
+            for op in [SessionCtrlOp::Resume, SessionCtrlOp::Restart] {
+                let res = relay(op);
+                let e = res.error.unwrap();
+                assert_eq!(
+                    e.code,
+                    SessionCtrlErrorCode::Forbidden,
+                    "{what} {op:?}: {}",
+                    e.message
+                );
+            }
+            assert!(rt.session(id).is_some(), "{what}: session lost");
+        }
     }
 
     #[test]

@@ -2478,3 +2478,159 @@ fn a_raw_session_cannot_be_resumed_with_flags() {
     }
     assert!(h.state_of(&first.id).is_some());
 }
+
+fn lifecycle(h: &H, who: &str, session: &str, op: &str) -> std::io::Result<serde_json::Value> {
+    lifecycle_in(h, who, "session", None, session, op)
+}
+
+fn lifecycle_in(
+    h: &H,
+    who: &str,
+    kind: &str,
+    machine: Option<&str>,
+    session: &str,
+    op: &str,
+) -> std::io::Result<serde_json::Value> {
+    let mut c = Client::connect_as(&h.run, CLIENT_CLI).unwrap();
+    c.set_timeouts(Duration::from_secs(60)).unwrap();
+    let rooms = c.call("chat.rooms", serde_json::Value::Null).unwrap();
+    let own = rooms[0]["room"]["machine"].as_str().unwrap().to_string();
+    let mut c = Client::connect_as(&h.run, who).unwrap();
+    c.set_timeouts(Duration::from_secs(60)).unwrap();
+    let mut room = serde_json::json!({"kind": kind, "machine": machine.unwrap_or(&own)});
+    if kind == "session" {
+        room["session"] = session.into();
+    }
+    c.call(
+        "chat.lifecycle",
+        serde_json::json!({"room": room, "op": op}),
+    )
+}
+
+fn new_session(r: &serde_json::Value) -> String {
+    assert_eq!(r["ok"], true, "{r}");
+    r["session"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn chat_lifecycle_resumes_an_exited_session_and_refuses_a_running_one() {
+    if !sessions_available() {
+        return;
+    }
+    let mut h = H::full();
+    h.start();
+    let s = h.started();
+    let e = lifecycle(&h, CLIENT_DESKTOP, &s.id, "resume")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.starts_with("busy: ") && e.contains("still running"),
+        "{e}"
+    );
+    h.stop(&s.id);
+    let new = new_session(&lifecycle(&h, CLIENT_DESKTOP, &s.id, "resume").unwrap());
+    assert_ne!(new, s.id);
+    assert!(h.state_of(&s.id).is_none());
+    assert!(h.state_of(&new).is_some());
+    h.wait_log("home:kept", 1);
+    let again = new_session(&lifecycle(&h, CLIENT_CLI, &new, "restart").unwrap());
+    assert_ne!(again, new);
+    assert!(h.state_of(&new).is_none());
+    assert!(h.state_of(&again).is_some());
+}
+
+#[test]
+fn chat_lifecycle_restart_stops_a_running_session_and_resumes_it() {
+    if !sessions_available() {
+        return;
+    }
+    let mut h = H::full();
+    h.start();
+    let s = h.started();
+    let new = new_session(&lifecycle(&h, CLIENT_DESKTOP, &s.id, "restart").unwrap());
+    assert_ne!(new, s.id);
+    assert!(h.state_of(&s.id).is_none());
+    assert_ne!(h.state_of(&new).unwrap().kind, StateKind::Exited);
+    h.wait_log("home:kept", 1);
+    assert_eq!(h.client().list().unwrap().len(), 1);
+}
+
+#[test]
+fn chat_lifecycle_is_cli_and_desktop_only_local_only_session_only_and_claude_or_codex_only() {
+    if !sessions_available() {
+        return;
+    }
+    let mut h = H::full();
+    h.start();
+    let s = h.started();
+    let e = lifecycle(&h, CLIENT_WORKER, &s.id, "restart")
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("forbidden: "), "{e}");
+    let e = lifecycle_in(
+        &h,
+        CLIENT_DESKTOP,
+        "session",
+        Some("mx_0123456789abcdef"),
+        &s.id,
+        "restart",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.starts_with("forbidden: "), "{e}");
+    let e = lifecycle_in(&h, CLIENT_DESKTOP, "manager", None, "", "restart")
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("invalid_params: "), "{e}");
+    let e = lifecycle(&h, CLIENT_DESKTOP, "s_zzzzzzzzzz", "resume")
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("not_found: "), "{e}");
+    let e = lifecycle(&h, CLIENT_DESKTOP, &s.id, "close")
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("invalid_params: "), "{e}");
+    assert_ne!(h.state_of(&s.id).unwrap().kind, StateKind::Exited);
+
+    let mut o = H::agent(
+        "unknown-agent",
+        "[resume]\nargs = [\"--resumed\"]\nby_id = [\"--resume-id\", \"{resume_id}\"]\n",
+    );
+    o.start();
+    let s = o.started();
+    let e = lifecycle(&o, CLIENT_DESKTOP, &s.id, "fork")
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("forbidden: "), "{e}");
+}
+
+#[test]
+fn chat_lifecycle_forks_a_live_session_by_the_id_it_picked_itself() {
+    if !sessions_available() {
+        return;
+    }
+    let mut h = H::full();
+    h.allow_forks();
+    h.start();
+    h.announce(&claude_exit(U1));
+    let s = h.started();
+    h.wait_line(&s.id, &format!("claude --resume {U1}"));
+    let e = lifecycle(&h, CLIENT_DESKTOP, &s.id, "fork")
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("not_found: "), "{e}");
+    let proj = h.homes.join(&s.id).join(".claude/projects/-w");
+    fs::create_dir_all(&proj).unwrap();
+    fs::write(proj.join(format!("{U1}.jsonl")), b"{\"type\":\"user\"}\n").unwrap();
+    let new = new_session(&lifecycle(&h, CLIENT_DESKTOP, &s.id, "fork").unwrap());
+    assert_ne!(new, s.id);
+    h.wait_log("home:new", 2);
+    assert!(
+        h.log()
+            .contains(&format!("args:--resume-id {U1} --fork-session\n")),
+        "{}",
+        h.log()
+    );
+    assert_ne!(h.state_of(&s.id).unwrap().kind, StateKind::Exited);
+    assert_eq!(h.client().list().unwrap().len(), 2);
+}
