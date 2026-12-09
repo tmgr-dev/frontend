@@ -4194,6 +4194,7 @@ mod tests {
             cancel: None,
             dangerous_ack: None,
             name: None,
+            presence: None,
             exp_ms: now_ms() + 10_000,
         };
         let res = rt.execute_session_ctrl_rpc(
@@ -4294,6 +4295,7 @@ mod tests {
                     cancel: None,
                     dangerous_ack: None,
                     name: None,
+                    presence: None,
                     exp_ms: now_ms() + 10_000,
                 };
                 rt.execute_session_ctrl_rpc(

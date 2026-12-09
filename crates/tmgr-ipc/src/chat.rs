@@ -70,6 +70,8 @@ pub mod limits {
     pub const MAX_DIALOG_OPTIONS: usize = 8;
     pub const MAX_DIALOG_OPTION_KEY: usize = 16;
     pub const MAX_DIALOG_OPTION_LABEL: usize = 200;
+    pub const MAX_DIALOG_PRESENCE_FPS: usize = 16;
+    pub const MAX_DIALOG_PRESENCE_SIG: usize = 256;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -779,6 +781,64 @@ pub struct InteractiveDialog {
     pub cancelable: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dangerous: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence: Option<DialogPresence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DialogPresence {
+    pub runner_id: String,
+    pub runner_fp: String,
+    pub nonce: String,
+    pub exp_ms: u64,
+    pub fps: Vec<String>,
+}
+
+impl DialogPresence {
+    pub fn validate(&self) -> Result<(), String> {
+        let ok = tmgr_spawn_auth::is_target_id(&self.runner_id)
+            && tmgr_spawn_auth::is_hex_lower(&self.runner_fp, 64)
+            && tmgr_spawn_auth::is_dialog_nonce(&self.nonce)
+            && self.exp_ms > 0
+            && self.exp_ms < 1 << 53
+            && (1..=limits::MAX_DIALOG_PRESENCE_FPS).contains(&self.fps.len())
+            && self
+                .fps
+                .iter()
+                .all(|f| tmgr_spawn_auth::is_hex_lower(f, 64));
+        ok.then_some(())
+            .ok_or_else(|| "invalid interactive dialog presence challenge".into())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DialogPresenceProof {
+    pub device_fp: String,
+    pub sig: String,
+}
+
+impl DialogPresenceProof {
+    pub fn validate(&self) -> Result<(), String> {
+        let ok = tmgr_spawn_auth::is_hex_lower(&self.device_fp, 64)
+            && (1..=limits::MAX_DIALOG_PRESENCE_SIG).contains(&self.sig.len())
+            && self
+                .sig
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
+        ok.then_some(())
+            .ok_or_else(|| "invalid dialog presence proof".into())
+    }
+}
+
+pub fn validate_dialog_presence_proof(
+    presence: Option<&DialogPresenceProof>,
+    option_index: Option<u8>,
+) -> Result<(), String> {
+    match presence {
+        None => Ok(()),
+        Some(_) if option_index.is_none() => Err("a presence proof needs an option_index".into()),
+        Some(p) => p.validate(),
+    }
 }
 
 pub fn valid_dialog_id(id: &str) -> bool {
@@ -860,6 +920,12 @@ impl InteractiveDialog {
         if selected_count > 1 {
             return Err("interactive dialog cannot have multiple selected options".into());
         }
+        if let Some(p) = &self.presence {
+            if !self.dangerous {
+                return Err("interactive dialog presence needs a dangerous prompt".into());
+            }
+            p.validate()?;
+        }
         Ok(())
     }
 }
@@ -872,6 +938,8 @@ pub struct ResolveDialogParams {
     pub option_index: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence: Option<DialogPresenceProof>,
 }
 
 impl ResolveDialogParams {
@@ -880,7 +948,8 @@ impl ResolveDialogParams {
         if self.room.kind != RoomKind::Session {
             return Err("resolve_dialog requires a session room".into());
         }
-        validate_resolve_dialog(&self.dialog_id, self.option_index, self.cancel)
+        validate_resolve_dialog(&self.dialog_id, self.option_index, self.cancel)?;
+        validate_dialog_presence_proof(self.presence.as_ref(), self.option_index)
     }
 }
 
@@ -2170,6 +2239,7 @@ mod tests {
             ],
             cancelable: true,
             dangerous: true,
+            presence: None,
         };
         valid.validate().unwrap();
 
@@ -2221,6 +2291,69 @@ mod tests {
         bad.options[0].label = String::new();
         assert!(bad.validate().is_err());
 
+        let challenge = DialogPresence {
+            runner_id: "mx_0123456789abcdef".into(),
+            runner_fp: "a".repeat(64),
+            nonce: "b".repeat(32),
+            exp_ms: 1_800_000_000_000,
+            fps: vec!["c".repeat(64)],
+        };
+        let mut with_presence = valid.clone();
+        with_presence.presence = Some(challenge.clone());
+        with_presence.validate().unwrap();
+        let wire = serde_json::to_value(&with_presence).unwrap();
+        assert_eq!(wire["presence"]["nonce"], "b".repeat(32));
+        assert!(serde_json::to_value(&valid)
+            .unwrap()
+            .get("presence")
+            .is_none());
+
+        let mut bad = with_presence.clone();
+        bad.dangerous = false;
+        assert!(bad.validate().is_err());
+        for broken in [
+            DialogPresence {
+                runner_fp: "A".repeat(64),
+                ..challenge.clone()
+            },
+            DialogPresence {
+                nonce: "b".repeat(31),
+                ..challenge.clone()
+            },
+            DialogPresence {
+                nonce: "g".repeat(32),
+                ..challenge.clone()
+            },
+            DialogPresence {
+                runner_id: "r:0123".into(),
+                ..challenge.clone()
+            },
+            DialogPresence {
+                exp_ms: 0,
+                ..challenge.clone()
+            },
+            DialogPresence {
+                exp_ms: 1 << 53,
+                ..challenge.clone()
+            },
+            DialogPresence {
+                fps: vec![],
+                ..challenge.clone()
+            },
+            DialogPresence {
+                fps: vec!["c".repeat(63)],
+                ..challenge.clone()
+            },
+            DialogPresence {
+                fps: vec!["c".repeat(64); limits::MAX_DIALOG_PRESENCE_FPS + 1],
+                ..challenge.clone()
+            },
+        ] {
+            let mut bad = valid.clone();
+            bad.presence = Some(broken.clone());
+            assert!(bad.validate().is_err(), "{broken:?}");
+        }
+
         let session_room = RoomRef::session("mx_0123456789abcdef", "s_abcdefghij");
         let manager_room = RoomRef::manager("mx_0123456789abcdef");
 
@@ -2229,6 +2362,7 @@ mod tests {
             dialog_id: "0123456789abcdef".into(),
             option_index: Some(0),
             cancel: None,
+            presence: None,
         }
         .validate()
         .unwrap();
@@ -2238,6 +2372,7 @@ mod tests {
             dialog_id: "0123456789abcdef".into(),
             option_index: None,
             cancel: Some(true),
+            presence: None,
         }
         .validate()
         .unwrap();
@@ -2247,6 +2382,7 @@ mod tests {
             dialog_id: "0123456789abcdef".into(),
             option_index: Some(0),
             cancel: None,
+            presence: None,
         }
         .validate()
         .is_err());
@@ -2256,15 +2392,76 @@ mod tests {
             dialog_id: "0123456789abcdef".into(),
             option_index: Some(0),
             cancel: Some(false),
+            presence: None,
         }
         .validate()
         .is_err());
+
+        let proof = DialogPresenceProof {
+            device_fp: "d".repeat(64),
+            sig: "MEUCIQ+/abc=".into(),
+        };
+        ResolveDialogParams {
+            room: session_room.clone(),
+            dialog_id: "0123456789abcdef".into(),
+            option_index: Some(1),
+            cancel: None,
+            presence: Some(proof.clone()),
+        }
+        .validate()
+        .unwrap();
+        for (option_index, cancel, presence) in [
+            (None, Some(true), proof.clone()),
+            (
+                Some(1),
+                None,
+                DialogPresenceProof {
+                    device_fp: "D".repeat(64),
+                    ..proof.clone()
+                },
+            ),
+            (
+                Some(1),
+                None,
+                DialogPresenceProof {
+                    sig: String::new(),
+                    ..proof.clone()
+                },
+            ),
+            (
+                Some(1),
+                None,
+                DialogPresenceProof {
+                    sig: "a:b".into(),
+                    ..proof.clone()
+                },
+            ),
+            (
+                Some(1),
+                None,
+                DialogPresenceProof {
+                    sig: "a".repeat(limits::MAX_DIALOG_PRESENCE_SIG + 1),
+                    ..proof.clone()
+                },
+            ),
+        ] {
+            assert!(ResolveDialogParams {
+                room: session_room.clone(),
+                dialog_id: "0123456789abcdef".into(),
+                option_index,
+                cancel,
+                presence: Some(presence),
+            }
+            .validate()
+            .is_err());
+        }
 
         assert!(ResolveDialogParams {
             room: session_room.clone(),
             dialog_id: "0123456789abcdef".into(),
             option_index: None,
             cancel: Some(false),
+            presence: None,
         }
         .validate()
         .is_err());
@@ -2274,6 +2471,7 @@ mod tests {
             dialog_id: "0123456789abcdef".into(),
             option_index: Some(limits::MAX_DIALOG_OPTIONS as u8),
             cancel: None,
+            presence: None,
         }
         .validate()
         .is_err());

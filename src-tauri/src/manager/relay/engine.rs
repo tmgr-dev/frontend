@@ -2493,6 +2493,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       option_index: args.option_index,
       cancel: args.cancel,
       name: args.name.map(str::to_owned),
+      presence: None,
       dangerous_ack: None,
       exp_ms: now.saturating_add(if long_op { 40_000 } else { 15_000 }),
     };

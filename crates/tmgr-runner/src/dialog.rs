@@ -108,6 +108,7 @@ impl DialogOccurrenceState {
             options: options_wire,
             cancelable: d.cancel_keys.is_some(),
             dangerous: d.dangerous,
+            presence: None,
         };
         dialog.validate().ok()?;
         Some(LiveDialog {

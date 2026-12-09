@@ -1023,6 +1023,7 @@ mod tests {
       }],
       cancelable: true,
       dangerous: true,
+      presence: None,
     };
     let stored = crate::manager::relay::rooms::StoredRooms {
       from: "runner-1".into(),

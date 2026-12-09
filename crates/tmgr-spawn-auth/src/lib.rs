@@ -1,6 +1,7 @@
 //! Pure verifier; the caller burns a challenge by its nonce (one winner per card), never by signature bytes, because ECDSA signatures are malleable.
 //! `req_sha256` is always hashed from `SpawnProposal::canonical_bytes`; never hash a re-serialized `serde_json::Value`.
 
+mod dialog_presence;
 mod error;
 mod key_statement;
 mod keystore;
@@ -11,6 +12,11 @@ mod tokens;
 mod verify;
 mod wire;
 
+pub use dialog_presence::{
+    dialog_presence_signed_string, is_dialog_id, is_dialog_nonce, verify_dialog_presence,
+    DialogPresenceRecord, DialogPresenceRefusal, DIALOG_PRESENCE_DOMAIN,
+    MAX_DIALOG_PRESENCE_TTL_MS,
+};
 pub use error::Refusal;
 pub use key_statement::{
     build_presence_key_statement, build_spawn_key_statement, device_fp, supersedes,

@@ -1050,6 +1050,7 @@ mod tests {
                     ],
                     cancelable: true,
                     dangerous: true,
+                    presence: None,
                 });
                 r.questions = (0..16)
                     .map(|q| tmgr_ipc::chat::OpenQuestion {

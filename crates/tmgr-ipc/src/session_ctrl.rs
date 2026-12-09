@@ -3,7 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::chat::{valid_question_id, validate_resolve_dialog, RoomKind, RoomRef};
+use crate::chat::{
+    valid_question_id, validate_dialog_presence_proof, validate_resolve_dialog,
+    DialogPresenceProof, RoomKind, RoomRef,
+};
 
 pub const SESSION_CTRL_V: u8 = 1;
 pub const RELAY_REQ_KIND: &str = "session_ctrl_req";
@@ -79,6 +82,8 @@ pub struct SessionCtrlReq {
     pub dangerous_ack: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence: Option<DialogPresenceProof>,
     pub exp_ms: u64,
 }
 
@@ -110,6 +115,9 @@ impl SessionCtrlReq {
         }
         if self.op != SessionCtrlOp::ResolveDialog && self.dangerous_ack.is_some() {
             return Err("unexpected dangerous_ack field".into());
+        }
+        if self.op != SessionCtrlOp::ResolveDialog && self.presence.is_some() {
+            return Err("unexpected presence field".into());
         }
         match self.op {
             SessionCtrlOp::Rename => {
@@ -181,6 +189,7 @@ impl SessionCtrlReq {
                     return Err("resolve_dialog requires dialog_id".into());
                 };
                 validate_resolve_dialog(did, self.option_index, self.cancel)?;
+                validate_dialog_presence_proof(self.presence.as_ref(), self.option_index)?;
             }
         }
         Ok(())
@@ -340,6 +349,7 @@ mod tests {
             cancel: None,
             dangerous_ack: None,
             name: None,
+            presence: None,
             exp_ms: 1_800_000_015_000,
         };
         stop.validate().unwrap();
@@ -377,6 +387,7 @@ mod tests {
             cancel: None,
             dangerous_ack: None,
             name: None,
+            presence: None,
             exp_ms: 1_800_000_015_000,
         };
         dismiss.validate().unwrap();
@@ -398,6 +409,7 @@ mod tests {
             cancel: None,
             dangerous_ack: None,
             name: None,
+            presence: None,
             exp_ms: 1_800_000_015_000,
         };
         resolve.validate().unwrap();
@@ -422,6 +434,36 @@ mod tests {
             ..resolve.clone()
         };
         resolve_cancel.validate().unwrap();
+
+        let proof = DialogPresenceProof {
+            device_fp: "d".repeat(64),
+            sig: "MEUCIQabc=".into(),
+        };
+        let with_proof = SessionCtrlReq {
+            presence: Some(proof.clone()),
+            ..resolve.clone()
+        };
+        with_proof.validate().unwrap();
+        let wire = serde_json::to_value(&with_proof).unwrap();
+        assert_eq!(wire["presence"]["device_fp"], "d".repeat(64));
+        assert!(serde_json::to_value(&resolve)
+            .unwrap()
+            .get("presence")
+            .is_none());
+        assert!(SessionCtrlReq {
+            presence: Some(proof.clone()),
+            ..resolve_cancel.clone()
+        }
+        .validate()
+        .is_err());
+        for req in [&stop, &dismiss] {
+            assert!(SessionCtrlReq {
+                presence: Some(proof.clone()),
+                ..req.clone()
+            }
+            .validate()
+            .is_err());
+        }
 
         assert!(SessionCtrlReq {
             room: manager_room.clone(),

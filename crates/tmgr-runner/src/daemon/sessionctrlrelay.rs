@@ -567,6 +567,7 @@ mod tests {
             cancel: None,
             dangerous_ack: None,
             name: Some(name.into()),
+            presence: None,
             exp_ms: now_ms() + 10_000,
         }
     }
