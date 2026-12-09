@@ -454,6 +454,10 @@ kbd {
 	color: inherit;
 	font: inherit;
 	font-size: 12px;
+	color-scheme: light;
+}
+html.dark .sort-select {
+	color-scheme: dark;
 }
 .sort-dir {
 	padding: 4px 8px;
