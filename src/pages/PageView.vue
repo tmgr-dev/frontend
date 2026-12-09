@@ -311,6 +311,10 @@
 		updatePage,
 		uploadPageFile,
 	} from '@/actions/tmgr/pages';
+	import {
+		forgetPlace,
+		restoredPath,
+	} from '@/components/desktop/rail/sectionPlace';
 	import PageContainer from '@/components/layouts/PageContainer.vue';
 	import PageHeader from '@/components/layouts/PageHeader.vue';
 	import PageActionLines from '@/components/pages/PageActionLines.vue';
@@ -859,6 +863,14 @@
 								? 'forbidden'
 								: 'error';
 					page.value = null;
+					if (
+						(status === 404 || status === 403) &&
+						restoredPath.value === route.fullPath
+					) {
+						restoredPath.value = null;
+						forgetPlace('pages');
+						void router.replace(`/${workspaceCode.value}/pages`);
+					}
 				} finally {
 					if (seq === loadSeq) loading.value = false;
 				}

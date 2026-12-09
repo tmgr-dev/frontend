@@ -196,6 +196,7 @@
 	import { isEmbedded } from '@/utils/embedded';
 	import { onLocaleChange, t, te } from '@/i18n';
 	import { defineComponent } from 'vue';
+	import { readPlace, writePlace } from '@/utils/placeMemory';
 	import {
 		answerToast,
 		buildAnswer,
@@ -292,6 +293,7 @@
 	} from '../layout';
 	import { pruneStoredScroll } from '../scroll';
 	import { createTabsSync } from '../tabsSync';
+	import { DECISIONS_PLACE_KEY, parseLastPlace } from '../lastPlace';
 	import {
 		parseDecisionsTabAction,
 		type DecisionsTab,
@@ -320,6 +322,10 @@
 	}
 
 	type Tab = DecisionsTab;
+
+	const readLastPlace = () => readPlace(DECISIONS_PLACE_KEY, parseLastPlace);
+	const writeLastPlace = (place: { id: string; tab: Tab } | null) =>
+		writePlace(DECISIONS_PLACE_KEY, place);
 
 	const tabsSync = createTabsSync();
 
@@ -357,6 +363,7 @@
 				query: '',
 				filter: emptyFilter(),
 				tab: 'diff' as Tab,
+				restorePlace: readLastPlace(),
 				loaded: false,
 				diffs: {} as Record<string, DiffSlot>,
 				diffSeqs: {} as RequestSeqs,
@@ -515,6 +522,9 @@
 			order() {
 				this.ensureSelection();
 			},
+			tab() {
+				this.persistPlace();
+			},
 			'progress.pending'(pending: number) {
 				if (pending === 0 && this.zeroCheck) {
 					this.zeroCheck = false;
@@ -522,6 +532,7 @@
 				}
 			},
 			selectedId() {
+				this.persistPlace();
 				this.openedAt = Date.now();
 				this.ensureDiff();
 			},
@@ -664,7 +675,10 @@
 					this.loaded = true;
 					this.refreshing = false;
 				}
+				const focused = this.focusId !== null;
 				this.applyFocus();
+				if (focused) this.restorePlace = null;
+				else this.restoreLastPlace();
 				if (!this.awaitsShown && doomAwaits(this.progress.pending)) {
 					this.awaitsShown = true;
 					this.doomNotify(t('decisions.doom.awaits'));
@@ -682,6 +696,20 @@
 				} catch {
 					await this.refresh();
 				}
+			},
+			persistPlace() {
+				if (!this.loaded || this.restorePlace) return;
+				writeLastPlace(
+					this.selectedId ? { id: this.selectedId, tab: this.tab } : null,
+				);
+			},
+			restoreLastPlace() {
+				const place = this.restorePlace;
+				if (!place) return;
+				this.restorePlace = null;
+				if (!this.cards.some((card) => card.id === place.id)) return;
+				this.selectedId = place.id;
+				this.tab = place.tab;
 			},
 			applyFocus() {
 				const id = resolveFocus(this.cards, this.focusId);

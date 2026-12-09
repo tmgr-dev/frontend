@@ -139,6 +139,13 @@
 	} from './rail/activeScreen';
 	import { railBottomEl, railCollapsed } from './rail/railHost';
 	import { showScreen } from './rail/screenCommands';
+	import {
+		placeSectionOf,
+		rememberPlace,
+		restoredPath,
+		savedPlace,
+		type PlaceSection,
+	} from './rail/sectionPlace';
 	import { suspendDocked } from './rail/suspendDocked';
 
 	const ICONS = {
@@ -226,11 +233,59 @@
 				t(collapsed.value ? 'desktop.rail.expand' : 'desktop.rail.collapse'),
 			);
 
+			const sectionOfPath = (path: string): PlaceSection | null => {
+				const resolved = router.resolve(path);
+				return resolved.matched.length
+					? placeSectionOf(resolved.name as string | undefined)
+					: null;
+			};
+			const stopRemember = router.afterEach((to, _from, failure) => {
+				if (failure) return;
+				rememberPlace(
+					to.name as string | undefined,
+					to.fullPath,
+					workspaceCode.value,
+				);
+			});
+
+			rememberPlace(
+				route.name as string | undefined,
+				route.fullPath,
+				workspaceCode.value,
+			);
+
+			let landingDone = false;
+			watch(
+				[() => route.name, workspaceCode],
+				([name, code]) => {
+					if (landingDone) return;
+					if (name === 'WorkspaceDashboard' && code) {
+						landingDone = true;
+						const landing = savedPlace('tasks', code, sectionOfPath);
+						if (landing) void router.replace(landing).catch(() => {});
+					} else if (name && name !== 'Dashboard') {
+						landingDone = true;
+					}
+				},
+				{ immediate: true },
+			);
+
 			let activation = 0;
 			const activate = (key: RailKey) => {
 				if (!railKeys.includes(key)) return;
 				activation += 1;
-				const path = railRoute(key, workspaceCode.value);
+				let path = railRoute(key, workspaceCode.value);
+				if (path && (key === 'tasks' || key === 'pages')) {
+					const onThisSection =
+						!activeScreen.value && placeSectionOf(route.name as string) === key;
+					const saved = onThisSection
+						? null
+						: savedPlace(key, workspaceCode.value, sectionOfPath);
+					if (saved) {
+						path = saved;
+						restoredPath.value = saved;
+					}
+				}
 				if (path) {
 					const seq = activation;
 					void router
@@ -421,6 +476,7 @@
 
 			onBeforeUnmount(() => {
 				disposed = true;
+				stopRemember();
 				railBottomEl.value = null;
 				window.removeEventListener('keydown', onKeydown, true);
 				window.removeEventListener('keyup', onKeyup, true);

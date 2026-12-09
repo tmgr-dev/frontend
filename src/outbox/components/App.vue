@@ -465,6 +465,8 @@
 	import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import { defineComponent } from 'vue';
+	import { readPlace, writePlace } from '@/utils/placeMemory';
+	import { fallbackTab, OUTBOX_PLACE_KEY, parseLastPlace } from '../lastPlace';
 	import {
 		copyAndOpenOutboxDraft,
 		onOutboxChanged,
@@ -495,6 +497,7 @@
 	} from '../titlebarHeader';
 
 	const headerSync = createHeaderSync();
+	const lastPlace = readPlace(OUTBOX_PLACE_KEY, parseLastPlace);
 
 	export default defineComponent({
 		name: 'OutboxApp',
@@ -503,8 +506,8 @@
 			return {
 				embedded: isEmbedded(),
 				items: [] as OutboxItem[],
-				tab: 'pending' as OutboxState,
-				selectedId: null as string | null,
+				tab: (lastPlace?.tab ?? 'pending') as OutboxState,
+				selectedId: (lastPlace?.id ?? null) as string | null,
 				draftBuffer: '',
 				dirtyById: {} as Record<string, string>,
 				draftRevById: {} as Record<string, number>,
@@ -605,6 +608,9 @@
 			},
 		},
 		watch: {
+			tab() {
+				this.persistPlace();
+			},
 			headerState(next: OutboxHeaderState, prev: OutboxHeaderState) {
 				if (this.embedded) headerSync.push(next, next.focus !== prev.focus);
 			},
@@ -612,6 +618,7 @@
 				immediate: true,
 				handler(nextId: string | null) {
 					this.snoozeMenuOpen = false;
+					this.persistPlace();
 					if (!nextId) {
 						this.draftBuffer = '';
 						return;
@@ -703,6 +710,13 @@
 					// Ignore in non-Tauri test environments
 				}
 			await this.refresh();
+			const tab = fallbackTab(lastPlace, (tab) =>
+				this.items.some((item) => item.state === tab),
+			);
+			if (this.items.length && tab !== this.tab) {
+				this.tab = tab;
+				this.selectedId = nextSelectedId(this.items, tab, null);
+			}
 			await this.refreshDecisionsCount();
 		},
 		unmounted() {
@@ -777,6 +791,9 @@
 				} catch {
 					// Ignore if target window unavailable
 				}
+			},
+			persistPlace() {
+				writePlace(OUTBOX_PLACE_KEY, { tab: this.tab, id: this.selectedId });
 			},
 			switchTab(nextTab: OutboxState) {
 				if (this.isClosing) return;

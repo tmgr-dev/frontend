@@ -1,3 +1,4 @@
+import { readPlace, writePlace } from '@/utils/placeMemory';
 import { computed, reactive } from 'vue';
 import * as realApi from './api';
 import {
@@ -149,6 +150,7 @@ const PAGE = 50;
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
 export const MAX_REMOTE_FILE_BYTES = 6 * 1024 * 1024;
 const BLOB_CAP = 'chat.blob.v1';
+const MANAGER_PLACE_KEY = 'tmgr.manager.lastRoom.v1';
 const BLOBS_NEED_RUNNER =
 	'Sending files needs the agent runner: turn it on in Settings → Agent runner and make sure it is running';
 const RUNNER_UNUSABLE = ['disabled', 'absent'];
@@ -1017,7 +1019,11 @@ export const createManagerStore = (api: ManagerApi) => {
 			);
 			await api.onReceipt?.((receipt) => store.ingestReceipt(receipt));
 			const first = store.rooms[0];
-			if (first && !store.activeKey) await store.select(roomKey(first.room));
+			const last = readPlace(MANAGER_PLACE_KEY, (v) =>
+				typeof v === 'string' ? v : null,
+			);
+			const start = store.rooms.find((r) => roomKey(r.room) === last) ?? first;
+			if (start && !store.activeKey) await store.select(roomKey(start.room));
 		},
 
 		async loadCaps() {
@@ -1062,6 +1068,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			const room = store.roomRef(key);
 			if (!room) return;
 			store.activeKey = key;
+			writePlace(MANAGER_PLACE_KEY, key);
 			store.slash.picked = null;
 			store.mention.picked = null;
 			store.closeMention();
