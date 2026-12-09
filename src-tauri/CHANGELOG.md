@@ -3,9 +3,9 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
-## Unreleased
+## 0.9.314 — 2026-12-10
 
-- Manager: a dangerous interactive prompt (for example a risky Bash command) can be answered from this Mac after Touch ID when "Desktop may answer" is Presence, from a local or a remote runner (`TM-1285`). The card says so; one Touch ID window covers the next answers. Cancel never asks. Needs a runner with dialog presence support.
+- Manager: a dangerous interactive prompt (for example a risky Bash command) can be answered from this Mac after Touch ID when "Desktop may answer" is Presence, from a local or a remote runner (`TM-1285`). The card says so; one Touch ID window covers the next answers. Cancel never asks. Needs tmgr 1.0.252.
 - Manager: when a dangerous prompt cannot be answered from the desktop, the card now has an **Open Manager chat settings** button instead of text about editing a file (`TM-1285`).
 
 ## 0.9.313 — 2026-12-09
