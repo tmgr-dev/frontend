@@ -106,6 +106,10 @@ describe('layout wiring', () => {
 		);
 	});
 
+	it('imports the handle component', () => {
+		expect(app).toContain("import ResizeHandle from './ResizeHandle.vue'");
+	});
+
 	it('persists every change', () => {
 		expect(app).toMatch(/saveStoredLayout\(next\)/);
 		expect(app).toContain('loadStoredLayout()');

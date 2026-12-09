@@ -310,6 +310,7 @@
 	import DecisionTabs from './DecisionTabs.vue';
 	import DiffPane from './DiffPane.vue';
 	import QueueList from './QueueList.vue';
+	import ResizeHandle from './ResizeHandle.vue';
 
 	interface DiffSlot {
 		status: 'loading' | 'ready' | 'error';
