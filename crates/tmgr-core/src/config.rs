@@ -469,7 +469,7 @@ impl Config {
     }
 
     pub fn attach_permission_cards(&self) -> bool {
-        self.attach.permission_cards.unwrap_or(false)
+        self.attach.permission_cards.unwrap_or(true)
     }
 
     pub fn branch_template(&self) -> &str {
@@ -796,18 +796,25 @@ mod tests {
     }
 
     #[test]
-    fn attach_permission_cards_is_off_by_default_and_parses_booleans() {
+    fn attach_permission_cards_is_on_by_default_and_parses_booleans() {
         let tmp = tempfile::tempdir().unwrap();
         let mut c = Config::load(tmp.path()).unwrap();
-        assert!(!c.attach_permission_cards());
+        assert!(c.attach_permission_cards());
+        assert_eq!(c.attach.permission_cards, None);
         assert_eq!(
             c.get("attach.permission_cards").unwrap().as_deref(),
-            Some("false")
+            Some("true")
         );
-        assert_eq!(c.set("attach.permission_cards", "On").unwrap(), "true");
+        assert_eq!(c.set("attach.permission_cards", "off").unwrap(), "false");
         assert!(c.set("attach.permission_cards", "maybe").is_err());
         c.save(tmp.path()).unwrap();
-        assert!(Config::load(tmp.path()).unwrap().attach_permission_cards());
+        let back = Config::load(tmp.path()).unwrap();
+        assert!(!back.attach_permission_cards());
+        assert_eq!(back.attach.permission_cards, Some(false));
+        assert_eq!(
+            back.get("attach.permission_cards").unwrap().as_deref(),
+            Some("false")
+        );
     }
 
     #[test]

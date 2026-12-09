@@ -93,13 +93,13 @@ tmgr agents sync codex
 
 Нажмите **Start session**. Сессия откроется в чате.
 
-Чтобы запустить сессию с карточками разрешений, без песочницы или в режиме bypass, используйте терминал. Сессия появляется в Manager Chat, как любая другая:
+Чтобы запустить сессию без песочницы или в режиме bypass, используйте терминал. Сессия появляется в Manager Chat, как любая другая:
 
 ```sh
-tmgr run --agent claude-code --cwd ~/acme-site --permission-cards
+tmgr run --agent claude-code --cwd ~/acme-site --no-sandbox
 ```
 
-`--permission-cards` работает для Claude Code и Codex. `--no-sandbox` и `--mode bypass` работают так же и просят ввести подтверждение. См. [Сессии агентов](/docs/ru/cli/sessions).
+`--no-sandbox` и `--mode bypass` просят ввести подтверждение. Карточки разрешений по умолчанию включены для сессий Claude Code и Codex, запущенных через `tmgr run` или `tmgr attach`, кроме режима bypass; кнопка Start session выше их не использует. Добавьте `--no-permission-cards`, чтобы запустить сессию без них, или выполните `tmgr config set attach.permission_cards false`, чтобы выключить их по умолчанию. `--permission-cards` включает их явно. См. [Сессии агентов](/docs/ru/cli/sessions).
 
 ## Переписка с агентом {#chat}
 

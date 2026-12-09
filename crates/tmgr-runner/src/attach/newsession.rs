@@ -1247,7 +1247,12 @@ impl NewSession {
         let no_sandbox = self.no_sandbox && self.lock_of(NewField::NoSandbox).is_none();
         let permission_cards = self.permission_cards
             && task.is_none()
-            && self.lock_of(NewField::PermissionCards).is_none();
+            && !bypass
+            && self.lock_of(NewField::PermissionCards).is_none()
+            && self
+                .scopes
+                .get(link)
+                .is_some_and(|s| s.supports_permission_cards);
         let checkpoints = self
             .lock_of(NewField::Checkpoints)
             .is_none()
@@ -1346,7 +1351,7 @@ impl NewSession {
             name: (!name.is_empty()).then(|| name.to_string()),
             place: self.place,
             worktree: self.worktree && self.is_agent() && task.is_none(),
-            permission_cards: self.permission_cards && self.is_agent() && task.is_none(),
+            permission_cards: self.permission_cards && self.is_agent() && task.is_none() && !bypass,
             bypass,
             no_sandbox,
             task,
@@ -1582,7 +1587,7 @@ fn option_labels(ns: &NewSession, field: NewField) -> (Vec<String>, usize) {
         ),
         NewField::PermissionCards => (
             vec!["Off".to_string(), "On".to_string()],
-            usize::from(ns.permission_cards),
+            usize::from(ns.permission_cards && ns.lock_of(NewField::PermissionCards).is_none()),
         ),
         NewField::Bypass => (
             vec!["Off".to_string(), "On".to_string()],
@@ -3041,6 +3046,19 @@ mod tests {
             panic!("expected submit");
         };
         assert!(!req.permission_cards);
+    }
+
+    #[test]
+    fn a_bypass_request_never_carries_permission_cards() {
+        let h = tmp();
+        let mut v = ViewState::new(Vec::new(), "r");
+        v.priv_gate = Some(test_gate);
+        v.permission_cards_default = true;
+        v.open_new_session("/".into(), kinds(), h.path().to_path_buf());
+        assert!(ns(&mut v).validate().unwrap().permission_cards);
+        ns(&mut v).bypass = true;
+        let req = ns(&mut v).validate().unwrap();
+        assert!(req.bypass && !req.permission_cards);
     }
 
     #[test]

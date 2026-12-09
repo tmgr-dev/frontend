@@ -91,13 +91,13 @@ Press **New session**. The dialog has these fields:
 
 Press **Start session**. The session opens in the chat.
 
-To start a session with approvals, without the sandbox or in bypass mode, use the terminal. The session appears in Manager Chat like any other:
+To start a session without the sandbox or in bypass mode, use the terminal. The session appears in Manager Chat like any other:
 
 ```sh
-tmgr run --agent claude-code --cwd ~/acme-site --permission-cards
+tmgr run --agent claude-code --cwd ~/acme-site --no-sandbox
 ```
 
-`--permission-cards` works for Claude Code and Codex. `--no-sandbox` and `--mode bypass` work the same way and ask you to type a confirmation. See [Agent sessions](/docs/cli/sessions).
+`--no-sandbox` and `--mode bypass` ask you to type a confirmation. Approvals (permission cards) are on by default for Claude Code and Codex sessions started with `tmgr run` or `tmgr attach`, except in bypass mode; the Start session button above does not use them. Add `--no-permission-cards` to start a session without them, or run `tmgr config set attach.permission_cards false` to turn them off by default. `--permission-cards` asks for them explicitly. See [Agent sessions](/docs/cli/sessions).
 
 ## Talk to an agent {#chat}
 

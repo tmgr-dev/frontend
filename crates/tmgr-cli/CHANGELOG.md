@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.247
+
+- `tmgr run` and `tmgr attach` (`TM-1276`): behaviour change. Approvals (permission cards) are now on by default for Claude Code and Codex sessions, so the agent's permission requests show up as cards you can answer from `tmgr attach`, the desktop and the phone. Turn them off for one session with `tmgr run --no-permission-cards` or the Approvals toggle in the new-session menus, or for good with `tmgr config set attach.permission_cards false`. `attach.permission_cards true` still keeps them on in the menus. They are not used in bypass mode, and a runner that is older than this tmgr silently starts the session without them (asking for them explicitly with `--permission-cards` still reports the old runner).
 ## 1.0.246
 
 - `tmgr attach` (`TM-1272`): a session on a linked machine now has the same actions as a local one. Close, Resume, Restart and Fork run on that machine, and the new session shows up in the list right away. Only sessions this link started can be resumed, restarted or forked over the link; bypass and `--no-sandbox` sessions started over a link resume only on their own machine. Templates, Chat and Permissions also work on linked sessions. Still local only, with a reason shown: splits (use `tmgr shell --on <link>`), Resume past, Questions, Subagents, Summary, Export, Git, Checkpoints, Open task, Notes and Watch.

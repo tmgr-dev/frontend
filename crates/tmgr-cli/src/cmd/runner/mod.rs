@@ -375,13 +375,20 @@ pub struct RunArgs {
     /// Do not save checkpoints for this session even if `attach.checkpoints` is on
     #[arg(long, conflicts_with_all = ["on", "fetch", "publish", "review"])]
     pub no_checkpoints: bool,
-    /// Record the agent's permission requests so attach can show them as cards (default: config attach.permission_cards); only for claude-code and codex
+    /// Record the agent's permission requests so attach can show them as cards (on by default for claude-code and codex outside bypass; config attach.permission_cards)
+    #[arg(
+        long,
+        requires = "agent",
+        conflicts_with_all = ["no_permission_cards", "on", "agent_cmd", "task"]
+    )]
+    pub permission_cards: bool,
+    /// Do not record permission requests as cards for this session even if they are on by default or in config
     #[arg(
         long,
         requires = "agent",
         conflicts_with_all = ["on", "agent_cmd", "task"]
     )]
-    pub permission_cards: bool,
+    pub no_permission_cards: bool,
     /// Branch or commit the task's clone starts from (default: the repository's current branch)
     #[arg(long, value_name = "BASE", requires = "task", conflicts_with = "on")]
     pub base: Option<String>,

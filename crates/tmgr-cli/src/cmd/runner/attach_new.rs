@@ -435,6 +435,13 @@ pub(super) struct TaskReview {
     pub size: (u16, u16),
 }
 
+fn cards_forced_by_config() -> bool {
+    tmgr_core::config::config_dir()
+        .ok()
+        .and_then(|d| tmgr_core::config::Config::load(&d).ok())
+        .is_some_and(|c| c.attach.permission_cards == Some(true))
+}
+
 pub(super) fn in_agent() -> bool {
     tmgr_link::privileged::RUN_ENV
         .iter()
@@ -735,6 +742,12 @@ pub(super) fn start_session(
     match plan {
         Plan::Create(r) => client.create(r),
         Plan::CreateRun(mut r) => {
+            if r.permission_cards
+                && !super::privilege::has_cards_cap(&client.welcome().caps)
+                && !cards_forced_by_config()
+            {
+                r.permission_cards = false;
+            }
             super::privilege::check_cards_cap(&client.welcome().caps, r.permission_cards)
                 .map_err(|e| fail(&e.message))?;
             let mut made = None;

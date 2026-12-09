@@ -610,7 +610,7 @@ fn save_dialog_memory(
             bypass: req.bypass,
             no_sandbox: req.no_sandbox,
             worktree: Some(req.worktree),
-            permission_cards: Some(req.permission_cards),
+            permission_cards: Some(dialog.permission_cards),
             checkpoints: req.checkpoints,
         },
     );
@@ -5275,7 +5275,7 @@ pub fn run_with(cfg: &RunnerConfig, initial: &str, mouse: bool, links: bool) -> 
         .unwrap_or_default();
     view.sidebar_default = attach_cfg.sidebar_width.unwrap_or(view.sidebar_default);
     view.worktree_default = attach_cfg.worktree.unwrap_or(true);
-    view.permission_cards_default = attach_cfg.permission_cards.unwrap_or(false);
+    view.permission_cards_default = attach_cfg.permission_cards.unwrap_or(true);
     view.priv_gate = Some(super::attach_new::privileged_ask);
     view.privileged_lock = super::attach_new::in_agent().then(|| "agent session".to_string());
     let layouts_dir = attach_layouts::dir();
@@ -6892,7 +6892,8 @@ mod tests {
     fn a_started_dialog_agent_is_saved() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("attach-new.toml");
-        let v = dialog_view(Some(&path));
+        let mut v = dialog_view(Some(&path));
+        v.new_session.as_mut().unwrap().permission_cards = true;
         save_dialog_memory(
             Some(&path),
             v.new_session.as_ref(),
@@ -6910,6 +6911,18 @@ mod tests {
                 checkpoints: Some(true),
             }
         );
+    }
+
+    #[test]
+    fn a_start_that_dropped_the_cards_keeps_the_dialog_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("attach-new.toml");
+        let mut v = dialog_view(Some(&path));
+        v.new_session.as_mut().unwrap().permission_cards = true;
+        let mut req = started(claude(), None);
+        req.permission_cards = false;
+        save_dialog_memory(Some(&path), v.new_session.as_ref(), true, &req);
+        assert_eq!(load_dialog(&path).permission_cards, Some(true));
     }
 
     #[test]
@@ -6939,6 +6952,7 @@ mod tests {
             let ns = v.new_session.as_ref().unwrap();
             assert!(!ns.bypass && !ns.worktree && !ns.permission_cards);
         }
+        v.new_session.as_mut().unwrap().permission_cards = true;
         save_dialog_memory(
             Some(&path),
             v.new_session.as_ref(),

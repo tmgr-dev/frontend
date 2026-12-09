@@ -3,7 +3,7 @@
 │                                                                                                  │
 │  Folder: /work/app                                                                               │
 │  Model: (default)                                                                                │
-│  [ ] Approvals (permission cards)                                                                │
+│  [x] Approvals (permission cards)                                                                │
 │  [ ] Rewind (checkpoints)                                                                        │
 │▸ [x] Bypass permissions                                                                          │
 │  [ ] No sandbox                                                                                  │

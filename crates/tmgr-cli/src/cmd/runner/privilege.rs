@@ -86,8 +86,12 @@ pub fn check_caps(have: &[String], bypass: bool, no_sandbox: bool) -> Result<()>
     Ok(())
 }
 
+pub fn has_cards_cap(have: &[String]) -> bool {
+    have.iter().any(|h| h == caps::PERMISSION_CARDS_V1)
+}
+
 pub fn check_cards_cap(have: &[String], permission_cards: bool) -> Result<()> {
-    if permission_cards && !have.iter().any(|h| h == caps::PERMISSION_CARDS_V1) {
+    if permission_cards && !has_cards_cap(have) {
         return Err(Error::new(
             Kind::Conflict,
             "the running runner is older than this tmgr and cannot start a run with permission cards",
@@ -299,6 +303,33 @@ mod tests {
             assert!(
                 parse(&["run", "TM-1", "--agent", "x", "--on", "l", "--mode", "bypass"]).is_ok()
             );
+        }
+
+        #[test]
+        fn no_permission_cards_needs_an_agent_and_conflicts_with_the_on_flag() {
+            assert!(
+                parse(&["run", "--agent", "x", "--no-permission-cards"])
+                    .unwrap()
+                    .no_permission_cards
+            );
+            assert!(parse(&["run", "--no-permission-cards"]).is_err());
+            assert!(parse(&[
+                "run",
+                "--agent",
+                "x",
+                "--permission-cards",
+                "--no-permission-cards"
+            ])
+            .is_err());
+            assert!(parse(&["run", "--agent-cmd", "ls", "--no-permission-cards"]).is_err());
+        }
+
+        #[test]
+        fn a_missing_cards_cap_is_an_error_only_when_cards_are_wanted() {
+            let old: Vec<String> = Vec::new();
+            assert!(super::super::check_cards_cap(&old, false).is_ok());
+            assert!(super::super::check_cards_cap(&old, true).is_err());
+            assert!(!super::super::has_cards_cap(&old));
         }
 
         #[test]

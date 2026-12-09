@@ -674,7 +674,7 @@ fn memory_round_trips_with_private_mode_and_no_stray_files() {
         kind: Kind::Resume,
         bypass: true,
         no_sandbox: false,
-        permission_cards: true,
+        permission_cards: Some(true),
         checkpoints: Some(true),
     };
     memory::save(&path, &m).unwrap();
@@ -1808,11 +1808,11 @@ fn new_session_model_permission_cards_and_checkpoints_wire_into_argv_and_parse()
     };
     assert_eq!(
         words(&argv),
-        "tmgr run --agent claude-code --model claude-sonnet-4-5 --cwd /work/app --permission-cards --checkpoints"
+        "tmgr run --agent claude-code --model claude-sonnet-4-5 --cwd /work/app --no-permission-cards --checkpoints"
     );
     assert!(crate::cli::Cli::try_parse_from(&argv).is_ok());
     let mem = s.memory();
-    assert!(mem.permission_cards);
+    assert_eq!(mem.permission_cards, Some(false));
     assert_eq!(mem.checkpoints, Some(true));
 }
 
@@ -1837,7 +1837,7 @@ fn permission_cards_bypass_and_model_are_gated_per_profile() {
         },
     ];
     let mem = Memory {
-        permission_cards: true,
+        permission_cards: Some(true),
         bypass: true,
         ..Memory::default()
     };
@@ -1846,7 +1846,7 @@ fn permission_cards_bypass_and_model_are_gated_per_profile() {
         "/work/app".into(),
         &mem,
         RunDefaults {
-            permission_cards: true,
+            permission_cards: Some(true),
             checkpoints: false,
         },
         Box::new(fake(vec![])),
@@ -1888,7 +1888,7 @@ fn config_defaults_lock_permission_cards_on_and_emit_no_checkpoints_when_disable
         "/work/app".into(),
         &Memory::default(),
         RunDefaults {
-            permission_cards: true,
+            permission_cards: Some(true),
             checkpoints: true,
         },
         Box::new(fake(vec![])),
@@ -1902,7 +1902,7 @@ fn config_defaults_lock_permission_cards_on_and_emit_no_checkpoints_when_disable
     assert!(s.checkpoints());
     assert_eq!(
         words(&s.argv()),
-        "tmgr run --agent claude-code --cwd /work/app --permission-cards --checkpoints"
+        "tmgr run --agent claude-code --cwd /work/app --checkpoints"
     );
 
     // Turning checkpoints off emits --no-checkpoints to override config default.
@@ -1912,10 +1912,78 @@ fn config_defaults_lock_permission_cards_on_and_emit_no_checkpoints_when_disable
     let argv = s.argv();
     assert_eq!(
         words(&argv),
-        "tmgr run --agent claude-code --cwd /work/app --permission-cards --no-checkpoints"
+        "tmgr run --agent claude-code --cwd /work/app --no-checkpoints"
     );
     assert!(crate::cli::Cli::try_parse_from(&argv).is_ok());
     assert_eq!(s.memory().checkpoints, Some(false));
+}
+
+fn cards_state(cfg: Option<bool>, mem: Option<bool>, bypass: bool) -> State {
+    let mut s = State::with_defaults(
+        agents([true, true]),
+        "/work/app".into(),
+        &Memory {
+            permission_cards: mem,
+            bypass,
+            ..Memory::default()
+        },
+        RunDefaults {
+            permission_cards: cfg,
+            checkpoints: false,
+        },
+        Box::new(fake(vec![])),
+    );
+    press(&mut s, &[Key::Enter, Key::Enter]);
+    s
+}
+
+#[test]
+fn unset_config_turns_permission_cards_on_unlocked_and_sends_no_flag() {
+    use clap::Parser;
+    let mut s = cards_state(None, None, false);
+    assert_eq!(s.permission_cards_lock(), None);
+    assert!(s.permission_cards());
+    assert_eq!(
+        words(&s.argv()),
+        "tmgr run --agent claude-code --cwd /work/app"
+    );
+    focus_field(&mut s, Field::PermissionCards);
+    s.on_key(Key::Char(' '));
+    assert!(!s.permission_cards());
+    let argv = s.argv();
+    assert_eq!(
+        words(&argv),
+        "tmgr run --agent claude-code --cwd /work/app --no-permission-cards"
+    );
+    assert!(crate::cli::Cli::try_parse_from(&argv).is_ok());
+    assert_eq!(s.memory().permission_cards, Some(false));
+}
+
+#[test]
+fn explicit_false_config_is_off_but_can_be_switched_on_and_a_stored_pref_wins() {
+    let mut s = cards_state(Some(false), None, false);
+    assert_eq!(s.permission_cards_lock(), None);
+    assert!(!s.permission_cards());
+    assert_eq!(
+        words(&s.argv()),
+        "tmgr run --agent claude-code --cwd /work/app"
+    );
+    focus_field(&mut s, Field::PermissionCards);
+    s.on_key(Key::Char(' '));
+    assert!(s.permission_cards());
+    assert_eq!(
+        words(&s.argv()),
+        "tmgr run --agent claude-code --cwd /work/app --permission-cards"
+    );
+    assert!(!cards_state(None, Some(false), false).permission_cards());
+    assert!(cards_state(Some(false), Some(true), false).permission_cards());
+}
+
+#[test]
+fn bypass_sends_no_permission_cards_flag() {
+    let s = cards_state(None, None, true);
+    assert!(s.bypass());
+    assert!(!words(&s.argv()).contains("permission-cards"));
 }
 
 #[test]

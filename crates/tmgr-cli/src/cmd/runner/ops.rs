@@ -335,6 +335,28 @@ pub(super) fn elevated(
     req
 }
 
+fn cards_choice(
+    on: bool,
+    off: bool,
+    config: Option<bool>,
+    agent: &str,
+    bypass: bool,
+) -> (bool, bool) {
+    if off {
+        return (false, false);
+    }
+    if on {
+        return (true, true);
+    }
+    match config {
+        Some(v) => (v && !bypass, v && !bypass),
+        None => (
+            tmgr_runner::permit_hook::supported_profile(agent) && !bypass,
+            false,
+        ),
+    }
+}
+
 fn run(o: &Opts, a: &RunArgs) -> Result<i32> {
     if a.trust && !(crate::interact::is_interactive() && std::io::stdout().is_terminal()) {
         return Err(Error::usage("--trust needs an interactive terminal")
@@ -420,11 +442,24 @@ fn run(o: &Opts, a: &RunArgs) -> Result<i32> {
                 }
                 made = Some(sc);
             }
-            req.permission_cards = a.permission_cards
-                || config::config_dir()
-                    .ok()
-                    .and_then(|d| Config::load(&d).ok())
-                    .is_some_and(|c| c.attach_permission_cards());
+            let cfg_cards = config::config_dir()
+                .ok()
+                .and_then(|d| Config::load(&d).ok())
+                .and_then(|c| c.attach.permission_cards);
+            let (cards, explicit) = cards_choice(
+                a.permission_cards,
+                a.no_permission_cards,
+                cfg_cards,
+                a.agent.as_deref().unwrap_or_default(),
+                bypass,
+            );
+            req.permission_cards = cards;
+            if cards && !explicit && !super::privilege::has_cards_cap(&client.welcome().caps) {
+                req.permission_cards = false;
+                if !o.json && !o.quiet {
+                    eprintln!("approvals are off: the running runner is older than this tmgr");
+                }
+            }
             super::privilege::check_cards_cap(&client.welcome().caps, req.permission_cards)?;
             let started = client.create_run(elevated(req, a.mode, a.no_sandbox));
             if let (Err(_), Some(sc)) = (&started, &made) {
@@ -1283,6 +1318,50 @@ fn resume(o: &Opts, a: &ResumeArgs) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cards_default_on_for_supported_agents_outside_bypass() {
+        assert_eq!(
+            cards_choice(false, false, None, "claude-code", false),
+            (true, false)
+        );
+        assert_eq!(
+            cards_choice(false, false, None, "codex", false),
+            (true, false)
+        );
+        assert_eq!(
+            cards_choice(false, false, None, "opencode", false),
+            (false, false)
+        );
+        assert_eq!(
+            cards_choice(false, false, None, "claude-code", true),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn cards_explicit_config_and_flags_win_over_the_default() {
+        assert_eq!(
+            cards_choice(false, false, Some(false), "claude-code", false),
+            (false, false)
+        );
+        assert_eq!(
+            cards_choice(false, false, Some(true), "claude-code", true),
+            (false, false)
+        );
+        assert_eq!(
+            cards_choice(true, false, None, "opencode", true),
+            (true, true)
+        );
+        assert_eq!(
+            cards_choice(false, true, Some(true), "claude-code", false),
+            (false, false)
+        );
+        assert_eq!(
+            cards_choice(true, false, Some(false), "claude-code", false),
+            (true, true)
+        );
+    }
 
     fn restored(via: Option<&str>, resumed: bool) -> RestoredRun {
         serde_json::from_value(json!({

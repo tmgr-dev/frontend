@@ -126,7 +126,7 @@ pub struct AgentOpt {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RunDefaults {
-    pub permission_cards: bool,
+    pub permission_cards: Option<bool>,
     pub checkpoints: bool,
 }
 
@@ -198,9 +198,9 @@ pub struct State {
     pub model: String,
     pref_bypass: bool,
     pref_no_sandbox: bool,
-    pref_permission_cards: bool,
+    pref_permission_cards: Option<bool>,
     pref_checkpoints: Option<bool>,
-    config_permission_cards: bool,
+    config_permission_cards: Option<bool>,
     config_checkpoints: bool,
     pref_kind: Kind,
     pub flag_cursor: usize,
@@ -444,17 +444,23 @@ impl State {
         if !self.agent().permission_cards {
             return Some((false, PERMISSION_CARDS_UNAVAILABLE));
         }
-        if self.config_permission_cards {
+        if self.config_permission_cards == Some(true) {
             return Some((true, PERMISSION_CARDS_CONFIG_ON));
         }
         None
+    }
+
+    fn permission_cards_wanted(&self) -> bool {
+        self.pref_permission_cards
+            .or(self.config_permission_cards)
+            .unwrap_or(true)
     }
 
     pub fn permission_cards(&self) -> bool {
         self.fields().contains(&Field::PermissionCards)
             && self
                 .permission_cards_lock()
-                .map_or(self.pref_permission_cards, |(on, _)| on)
+                .map_or(self.permission_cards_wanted(), |(on, _)| on)
     }
 
     pub fn checkpoints(&self) -> bool {
@@ -558,8 +564,18 @@ impl State {
                 if !self.folder.is_empty() {
                     v.extend(["--cwd".into(), self.folder.clone()]);
                 }
-                if self.permission_cards() {
-                    v.push("--permission-cards".into());
+                if !self.bypass() && self.agent().permission_cards {
+                    let on = self.permission_cards();
+                    if on != self.config_permission_cards.unwrap_or(true) {
+                        v.push(
+                            if on {
+                                "--permission-cards"
+                            } else {
+                                "--no-permission-cards"
+                            }
+                            .into(),
+                        );
+                    }
                 }
                 if self.checkpoints() {
                     v.push("--checkpoints".into());
@@ -967,7 +983,7 @@ impl State {
                 Some(Field::PermissionCards)
                     if c == ' ' && self.permission_cards_lock().is_none() =>
                 {
-                    self.pref_permission_cards = !self.pref_permission_cards;
+                    self.pref_permission_cards = Some(!self.permission_cards());
                 }
                 Some(Field::Checkpoints) if c == ' ' => {
                     self.pref_checkpoints = Some(!self.checkpoints());

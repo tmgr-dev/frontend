@@ -496,7 +496,7 @@ fn run_defaults() -> RunDefaults {
         .ok()
         .and_then(|d| tmgr_core::config::Config::load(&d).ok());
     RunDefaults {
-        permission_cards: cfg.as_ref().is_some_and(|c| c.attach_permission_cards()),
+        permission_cards: cfg.as_ref().and_then(|c| c.attach.permission_cards),
         checkpoints: cfg.and_then(|c| c.attach.checkpoints).unwrap_or(false),
     }
 }
