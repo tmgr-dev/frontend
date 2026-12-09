@@ -12,7 +12,7 @@ use tmgr_ipc::proto::valid_session_id;
 use tmgr_link::store::Paths;
 use tmgr_runner::attach::{
     prefs_without_ids, AgentTitle, Cmd, Control, HostScope, LayoutPrefs, Machine, MachineState,
-    ScrollText, SessionRow, ViewState,
+    RemoteFolderReply, RemoteFolderReq, ScrollText, SessionRow, ViewState,
 };
 use tmgr_runner::client::ScreenCache;
 use tmgr_runner::sanitize::sanitize_text;
@@ -25,6 +25,29 @@ pub(super) struct Applied {
     pub dirty: bool,
     pub notice: Option<String>,
     pub changed: Option<String>,
+    pub moved: Option<Moved>,
+    pub folders: Option<Folders>,
+}
+
+pub(super) struct Moved {
+    pub old: String,
+    pub new: Option<String>,
+    pub fork: bool,
+}
+
+pub(super) struct Folders {
+    pub link: String,
+    pub req: RemoteFolderReq,
+    pub result: Result<RemoteFolderReply, String>,
+}
+
+fn said(link: &str, text: &str) -> String {
+    let text = sanitize_text(text);
+    if text.starts_with(link) {
+        text.into_owned()
+    } else {
+        format!("{link}: {text}")
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -114,7 +137,37 @@ fn allows(cmd: Cmd) -> bool {
             | Cmd::Search
             | Cmd::CopyMode
             | Cmd::Rename
+            | Cmd::Remove
+            | Cmd::Restart
+            | Cmd::Fork
+            | Cmd::Resume
+            | Cmd::Templates
+            | Cmd::Chat
+            | Cmd::Permissions
     )
+}
+
+fn refused_why(cmd: Cmd, link: &str) -> String {
+    match cmd {
+        Cmd::SplitRight | Cmd::SplitDown => {
+            format!(
+                "a split opens a shell on this machine, not on {link}; use tmgr shell --on {link}"
+            )
+        }
+        Cmd::ResumePast => {
+            format!("past conversations are listed from this machine only, not {link}")
+        }
+        Cmd::Questions => format!("questions are read from local transcripts, not {link}"),
+        Cmd::Subagents => format!("subagents are read from local transcripts, not {link}"),
+        Cmd::OpenTask => format!("task links are not available for {link} sessions"),
+        Cmd::Git => format!("git status reads this machine's folders, not {link}"),
+        Cmd::Checkpoints => format!("checkpoints are read from this machine, not {link}"),
+        Cmd::Summary => format!("summaries are read from local transcripts, not {link}"),
+        Cmd::Export => format!("export reads local transcripts, not {link}"),
+        Cmd::Notes => format!("notes are not kept for {link} sessions yet"),
+        Cmd::Watch => format!("watch runs a command on this machine, not on {link}"),
+        _ => format!("not available for {link} sessions"),
+    }
 }
 
 pub(super) fn scroll_text(session: &str, snap: &Snapshot, prev: Option<&ScrollText>) -> ScrollText {
@@ -159,14 +212,6 @@ pub(super) fn scroll_text(session: &str, snap: &Snapshot, prev: Option<&ScrollTe
 
 fn link_of(id: &str) -> &str {
     id.split_once('/').map_or("linked", |(l, _)| l)
-}
-
-fn refusal(link: &str, resume: bool) -> String {
-    if resume {
-        format!("resume works only on {link}; start it again with: tmgr run --on {link}")
-    } else {
-        format!("not available for {link} sessions")
-    }
 }
 
 impl Remote {
@@ -407,6 +452,50 @@ impl Remote {
                     Err(e) => format!("{link}: {}", sanitize_text(&e)),
                 });
             }
+            LinkMsg::Removed { id, result } => {
+                let link = link_of(&id).to_string();
+                fx.notice = Some(match result {
+                    Ok(()) => format!("removed from {link}"),
+                    Err(e) => said(&link, &e),
+                });
+            }
+            LinkMsg::Resumed {
+                id,
+                restart,
+                result,
+            } => {
+                let link = link_of(&id).to_string();
+                let name = view
+                    .sessions
+                    .iter()
+                    .find(|r| r.id == id)
+                    .map_or_else(|| id.clone(), |r| sanitize_text(&r.name).into_owned());
+                let verb = if restart { "restarted" } else { "resumed" };
+                fx.notice = Some(match &result {
+                    Ok(_) => format!("{verb} {name} on {link}"),
+                    Err(e) => said(&link, e),
+                });
+                fx.moved = Some(Moved {
+                    old: id,
+                    new: result.ok(),
+                    fork: false,
+                });
+            }
+            LinkMsg::Forked { id, result } => {
+                let link = link_of(&id).to_string();
+                fx.notice = Some(match &result {
+                    Ok(_) => format!("forked on {link}"),
+                    Err(e) => said(&link, e),
+                });
+                fx.moved = Some(Moved {
+                    old: id,
+                    new: result.ok(),
+                    fork: true,
+                });
+            }
+            LinkMsg::Folders { link, req, result } => {
+                fx.folders = Some(Folders { link, req, result });
+            }
             LinkMsg::Halted { id, result } => {
                 let link = link_of(&id).to_string();
                 let name = view
@@ -487,6 +576,57 @@ impl Remote {
                     .map(|e| format!("{link}: {e}")),
             ),
             Target::Unknown => Some(Some("that session is no longer available".into())),
+        }
+    }
+
+    pub(super) fn remove(&self, id: &str) -> Option<Option<String>> {
+        match self.route(id) {
+            Target::Local(_) => None,
+            Target::Remote { link, run } => Some(
+                self.hub
+                    .as_ref()
+                    .and_then(|h| h.remove(&link, &run).err())
+                    .map(|e| format!("{link}: {e}")),
+            ),
+            Target::Unknown => Some(Some("that session is no longer available".into())),
+        }
+    }
+
+    pub(super) fn resume(
+        &self,
+        id: &str,
+        restart: bool,
+        size: (u16, u16),
+    ) -> Option<Option<String>> {
+        match self.route(id) {
+            Target::Local(_) => None,
+            Target::Remote { link, run } => Some(
+                self.hub
+                    .as_ref()
+                    .and_then(|h| h.resume(&link, &run, restart, size).err())
+                    .map(|e| format!("{link}: {e}")),
+            ),
+            Target::Unknown => Some(Some("that session is no longer available".into())),
+        }
+    }
+
+    pub(super) fn fork(&self, id: &str) -> Option<Option<String>> {
+        match self.route(id) {
+            Target::Local(_) => None,
+            Target::Remote { link, run } => Some(
+                self.hub
+                    .as_ref()
+                    .and_then(|h| h.fork(&link, &run).err())
+                    .map(|e| format!("{link}: {e}")),
+            ),
+            Target::Unknown => Some(Some("that session is no longer available".into())),
+        }
+    }
+
+    pub(super) fn folders(&self, link: &str, req: RemoteFolderReq) -> Option<String> {
+        match &self.hub {
+            Some(hub) => hub.folders(link, req).err().map(|e| format!("{link}: {e}")),
+            None => Some("no linked machines (tmgr link)".into()),
         }
     }
 
@@ -607,10 +747,13 @@ impl Remote {
     pub(super) fn control_gate(&self, id: &str, ctl: Control) -> Option<String> {
         match self.route(id) {
             Target::Local(_) => None,
-            Target::Remote { link, .. } => match ctl {
-                Control::Stop | Control::Interrupt => None,
-                Control::Resume => Some(refusal(&link, true)),
-                Control::Close | Control::Restart | Control::Fork => Some(refusal(&link, false)),
+            Target::Remote { .. } => match ctl {
+                Control::Stop
+                | Control::Interrupt
+                | Control::Resume
+                | Control::Close
+                | Control::Restart
+                | Control::Fork => None,
             },
             Target::Unknown => Some("that session is no longer available".into()),
         }
@@ -627,7 +770,7 @@ impl Remote {
         if allows(cmd) {
             None
         } else {
-            Some(refusal(&link, cmd == Cmd::Resume))
+            Some(refused_why(cmd, &link))
         }
     }
 
@@ -681,7 +824,9 @@ impl Remote {
 
 #[cfg(test)]
 mod tests {
-    use super::super::attach_links::tests::{fast, push, state, Fake, FakeDialer, A, B, C, LOCAL};
+    use super::super::attach_links::tests::{
+        fast, hello_with, push, state, Fake, FakeDialer, A, B, C, LOCAL, NEW, PARITY_METHODS,
+    };
     use super::super::attach_links::REFUSED_AUDIT;
     use super::super::attach_links::{DialErr, Permit};
     use super::*;
@@ -722,6 +867,8 @@ mod tests {
         cache: ScreenCache,
         notes: Vec<String>,
         panes: Vec<Sized>,
+        moved: Vec<Moved>,
+        folders: Vec<Folders>,
     }
 
     fn rig(links: &[&str], setup: impl FnOnce(&Fake)) -> Rig {
@@ -745,6 +892,8 @@ mod tests {
             cache: ScreenCache::new(),
             notes: Vec::new(),
             panes: Vec::new(),
+            moved: Vec::new(),
+            folders: Vec::new(),
         }
     }
 
@@ -754,6 +903,8 @@ mod tests {
                 .remote
                 .on_link(msg, &mut self.view, &mut self.cache, AREA);
             self.notes.extend(fx.notice);
+            self.moved.extend(fx.moved);
+            self.folders.extend(fx.folders);
         }
 
         fn until(&mut self, what: &str, mut ok: impl FnMut(&mut Rig) -> bool) {
@@ -1390,13 +1541,11 @@ mod tests {
     }
 
     #[test]
-    fn the_command_gate_refuses_local_only_actions_on_a_remote_session() {
+    fn the_command_gate_lets_session_actions_through_and_refuses_local_only_ones_with_a_reason() {
         let mut r = rig(&["spark"], |f| f.set_runs("spark", &[A]));
         r.rows(2);
         let remote = format!("spark/{A}");
         for cmd in [
-            Cmd::Remove,
-            Cmd::Resume,
             Cmd::Export,
             Cmd::Notes,
             Cmd::Summary,
@@ -1406,7 +1555,8 @@ mod tests {
             Cmd::Subagents,
             Cmd::SplitRight,
             Cmd::SplitDown,
-            Cmd::Templates,
+            Cmd::ResumePast,
+            Cmd::Checkpoints,
             Cmd::Watch,
         ] {
             assert!(
@@ -1435,24 +1585,35 @@ mod tests {
             Cmd::Search,
             Cmd::CopyMode,
             Cmd::Rename,
+            Cmd::Remove,
+            Cmd::Resume,
+            Cmd::Restart,
+            Cmd::Fork,
+            Cmd::Templates,
+            Cmd::Chat,
+            Cmd::Permissions,
         ] {
             assert_eq!(r.remote.cmd_gate(cmd, Some(&remote)), None, "{cmd:?}");
         }
-        assert_eq!(
-            r.remote.cmd_gate(Cmd::Resume, Some(&remote)).unwrap(),
-            "resume works only on spark; start it again with: tmgr run --on spark"
-        );
-        assert!(r.remote.cmd_gate(Cmd::Remove, Some("ghost/s_x")).is_some());
+        assert!(r
+            .remote
+            .cmd_gate(Cmd::SplitRight, Some(&remote))
+            .unwrap()
+            .contains("shell on this machine"));
+        assert!(r.remote.cmd_gate(Cmd::Export, Some("ghost/s_x")).is_some());
         assert_eq!(r.remote.control_gate(&remote, Control::Stop), None);
         assert_eq!(r.remote.control_gate(&remote, Control::Interrupt), None);
-        assert!(r.remote.control_gate(&remote, Control::Close).is_some());
-        assert!(r.remote.control_gate(&remote, Control::Resume).is_some());
-        assert!(r.remote.control_gate(&remote, Control::Restart).is_some());
-        assert!(r.remote.control_gate(&remote, Control::Fork).is_some());
+        for ctl in [
+            Control::Close,
+            Control::Resume,
+            Control::Restart,
+            Control::Fork,
+        ] {
+            assert_eq!(r.remote.control_gate(&remote, ctl), None, "{ctl:?}");
+            assert!(r.remote.control_gate("spark/s_nope", ctl).is_some());
+        }
         assert_eq!(r.remote.control_gate(LOCAL, Control::Restart), None);
         assert_eq!(r.remote.control_gate(LOCAL, Control::Fork), None);
-        assert!(r.remote.cmd_gate(Cmd::Restart, Some(&remote)).is_some());
-        assert!(r.remote.cmd_gate(Cmd::Fork, Some(&remote)).is_some());
         assert_eq!(r.remote.control_gate(LOCAL, Control::Close), None);
     }
 
@@ -1748,5 +1909,176 @@ mod tests {
             state: LinkState::Offline,
         });
         assert!(r.view.confirm.is_some());
+    }
+
+    fn parity(f: &Fake) {
+        f.set_runs("lab", &[A]);
+        f.with("lab", |l| {
+            l.input = true;
+            l.hello = Some(hello_with(&PARITY_METHODS));
+        });
+    }
+
+    fn wait_moved(r: &mut Rig) {
+        r.until("reply", |r| !r.moved.is_empty());
+    }
+
+    #[test]
+    fn closing_a_remote_session_calls_runs_remove_on_the_follower() {
+        let mut r = rig(&["lab"], parity);
+        r.rows(2);
+        assert_eq!(r.remote.remove(&format!("lab/{A}")), Some(None));
+        r.until("removed", |r| {
+            r.notes.iter().any(|n| n.contains("removed from lab"))
+        });
+        assert_eq!(r.fake.calls("lab", "runs.remove").len(), 1);
+        r.rows(1);
+    }
+
+    #[test]
+    fn resume_and_restart_of_a_remote_run_move_focus_to_the_new_id() {
+        for restart in [false, true] {
+            let mut r = rig(&["lab"], parity);
+            r.rows(2);
+            let old = format!("lab/{A}");
+            assert_eq!(r.remote.resume(&old, restart, (100, 30)), Some(None));
+            wait_moved(&mut r);
+            let method = if restart {
+                "runs.restart"
+            } else {
+                "runs.resume"
+            };
+            let calls = r.fake.calls("lab", method);
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0]["run"], A);
+            assert_eq!(calls[0]["cols"], 100);
+            assert_eq!(calls[0]["rows"], 30);
+            let m = &r.moved[0];
+            assert_eq!(m.old, old);
+            assert_eq!(m.new.as_deref(), Some(format!("lab/{NEW}").as_str()));
+            assert!(r.view.sessions.iter().any(|s| s.id == format!("lab/{NEW}")));
+        }
+    }
+
+    #[test]
+    fn fork_of_a_remote_run_adds_a_new_row() {
+        let mut r = rig(&["lab"], parity);
+        r.rows(2);
+        assert_eq!(r.remote.fork(&format!("lab/{A}")), Some(None));
+        wait_moved(&mut r);
+        assert_eq!(r.fake.calls("lab", "runs.fork").len(), 1);
+        assert!(r.moved[0].fork);
+        r.rows(3);
+    }
+
+    #[test]
+    fn an_old_follower_gets_an_update_hint_and_no_call() {
+        let mut r = rig(&["lab"], |f| {
+            f.set_runs("lab", &[A]);
+            f.with("lab", |l| {
+                l.hello = Some(hello_with(&["runs.list", "runs.halt"]))
+            });
+        });
+        r.rows(2);
+        let id = format!("lab/{A}");
+        assert_eq!(r.remote.resume(&id, false, (80, 24)), Some(None));
+        wait_moved(&mut r);
+        assert!(r.moved[0].new.is_none());
+        assert!(
+            r.notes
+                .iter()
+                .any(|n| n.contains("update tmgr on lab to 1.0.246")),
+            "{:?}",
+            r.notes
+        );
+        assert_eq!(r.remote.folders("lab", RemoteFolderReq::Projects), None);
+        r.until("folders", |r| !r.folders.is_empty());
+        assert!(r.folders[0]
+            .result
+            .as_ref()
+            .unwrap_err()
+            .contains("update tmgr on lab to 1.0.246"));
+        for m in ["runs.resume", "runs.remove", "folders.projects"] {
+            assert!(r.fake.calls("lab", m).is_empty(), "{m}");
+        }
+    }
+
+    #[test]
+    fn an_offline_link_answers_resume_with_a_refusal_instead_of_hanging() {
+        let mut r = rig(&["lab"], |f| {
+            f.set_runs("lab", &[A]);
+            f.with("lab", |l| {
+                l.hello = Some(hello_with(&PARITY_METHODS));
+                l.dial.push_back(Ok(()));
+            });
+        });
+        r.rows(2);
+        r.fake.with("lab", |l| {
+            for _ in 0..50 {
+                l.dial.push_back(Err(DialErr::Offline("down".into())));
+            }
+            l.list_err = Some(Kind::Link);
+        });
+        r.until("offline", |r| {
+            matches!(mstate(&r.view, "lab"), Some(MachineState::Offline))
+        });
+        assert_eq!(
+            r.remote.resume(&format!("lab/{A}"), false, (80, 24)),
+            Some(None)
+        );
+        wait_moved(&mut r);
+        assert!(r.moved[0].new.is_none());
+        assert!(r.fake.calls("lab", "runs.resume").is_empty());
+    }
+
+    #[test]
+    fn folder_requests_map_the_follower_replies_and_need_no_listed_run() {
+        let mut r = rig(&["lab"], |f| {
+            f.with("lab", |l| l.hello = Some(hello_with(&PARITY_METHODS)));
+        });
+        r.until("online", |r| {
+            matches!(mstate(&r.view, "lab"), Some(MachineState::Online { .. }))
+        });
+        let reqs = [
+            RemoteFolderReq::Projects,
+            RemoteFolderReq::Browse("/work/app".into()),
+            RemoteFolderReq::Worktrees,
+            RemoteFolderReq::Pin("/work/x".into()),
+            RemoteFolderReq::Unpin("/work/x".into()),
+        ];
+        for req in &reqs {
+            assert_eq!(r.remote.folders("lab", req.clone()), None);
+        }
+        r.until("replies", |r| r.folders.len() == reqs.len());
+        let got = |n: usize| r.folders[n].result.clone().unwrap();
+        match got(0) {
+            RemoteFolderReply::Projects(d) => {
+                assert_eq!(d.pins, vec!["/work/pinned".to_string()]);
+                assert_eq!(d.recents.len(), 1);
+                assert_eq!(d.recents[0].path, "/work/app");
+                assert!(d.recents[0].live);
+                assert_eq!(d.recents[0].last_ms, 7);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            got(1),
+            RemoteFolderReply::Browse {
+                dir: "/work/app".into(),
+                entries: vec!["src".into()]
+            }
+        );
+        match got(2) {
+            RemoteFolderReply::Worktrees(w) => {
+                assert_eq!(w[0].path, "/work/app-wt");
+                assert_eq!(w[0].parent, "app");
+                assert_eq!(w[0].branch, "feat");
+                assert!(w[0].dirty);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(got(3), RemoteFolderReply::Pins(vec!["/work/x".into()]));
+        assert_eq!(r.fake.calls("lab", "folders.browse")[0]["dir"], "/work/app");
+        assert_eq!(r.fake.calls("lab", "folders.projects").len(), 1);
     }
 }

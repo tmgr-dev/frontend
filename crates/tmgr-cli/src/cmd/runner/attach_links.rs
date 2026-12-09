@@ -18,7 +18,9 @@ use tmgr_ipc::proto::valid_session_id;
 use tmgr_link::attach::{read_incoming, write_outgoing, Incoming, Outgoing};
 use tmgr_link::leader::{self, Client, KeyFile};
 use tmgr_link::store::{Paths, Store};
-use tmgr_runner::attach::{AgentTitle, SessionRow};
+use tmgr_runner::attach::{
+    AgentTitle, FolderData, RecentDir, RemoteFolderReply, RemoteFolderReq, SessionRow, WorktreeDir,
+};
 use tmgr_runner::sanitize::sanitize_text;
 
 const MAX_RUNS_PER_LINK: usize = 200;
@@ -36,6 +38,7 @@ pub(super) struct Timing {
     pub call: Duration,
     pub open: Duration,
     pub halt: Duration,
+    pub restart: Duration,
     pub start: Duration,
     pub paste: Duration,
     pub backoff_min: Duration,
@@ -58,6 +61,7 @@ impl Default for Timing {
             call: Duration::from_secs(10),
             open: Duration::from_secs(20),
             halt: Duration::from_secs(20),
+            restart: Duration::from_secs(60),
             start: Duration::from_secs(30),
             paste: Duration::from_secs(30),
             backoff_min: Duration::from_secs(1),
@@ -76,6 +80,8 @@ impl Default for Timing {
 }
 
 const MAX_SCOPE_ITEMS: usize = 50;
+const MAX_METHODS: usize = 200;
+const UPDATE_TO: &str = "1.0.246";
 const MAX_SCOPE_PATH: usize = 512;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -139,6 +145,20 @@ pub(super) fn parse_scope(hello: &Value) -> Option<LinkScope> {
         supports_permission_cards: has_feature("permission_cards"),
         supports_checkpoints: has_feature("checkpoints"),
     })
+}
+
+fn hello_methods(hello: &Value) -> Vec<String> {
+    hello
+        .get("methods")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .take(MAX_METHODS)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub(super) const REFUSED_AUDIT: &str = "audit log unavailable";
@@ -567,6 +587,24 @@ pub(super) enum LinkMsg {
         id: String,
         result: std::result::Result<(), String>,
     },
+    Removed {
+        id: String,
+        result: std::result::Result<(), String>,
+    },
+    Resumed {
+        id: String,
+        restart: bool,
+        result: std::result::Result<String, String>,
+    },
+    Forked {
+        id: String,
+        result: std::result::Result<String, String>,
+    },
+    Folders {
+        link: String,
+        req: RemoteFolderReq,
+        result: std::result::Result<RemoteFolderReply, String>,
+    },
 }
 
 fn cap(s: &str, max: usize) -> String {
@@ -657,6 +695,16 @@ impl RemoteState {
             entry.runs.push(run);
         }
         Some(entry.runs.clone())
+    }
+
+    fn run(&self, link: &str, id: &str) -> Option<RunView> {
+        self.links
+            .get(link)
+            .filter(|e| !e.removed)?
+            .runs
+            .iter()
+            .find(|r| r.id == id)
+            .cloned()
     }
 
     pub(super) fn ingest_runs(&mut self, link: &str, runs: Vec<RunView>) -> Vec<RunView> {
@@ -940,6 +988,19 @@ enum Job {
         image: Arc<Vec<u8>>,
         bracketed: bool,
     },
+    Remove {
+        run: String,
+    },
+    Resume {
+        run: String,
+        restart: bool,
+        cols: u16,
+        rows: u16,
+    },
+    Fork {
+        run: String,
+    },
+    Folders(RemoteFolderReq),
 }
 
 pub(super) type StartReply = std::result::Result<RunView, String>;
@@ -978,6 +1039,7 @@ struct Inner {
     cooldown: Mutex<HashMap<String, Instant>>,
     bound: Mutex<HashMap<String, Binding>>,
     scopes: Mutex<HashMap<String, LinkScope>>,
+    methods: Mutex<HashMap<String, Vec<String>>>,
     key_notice: AtomicBool,
     pasting: AtomicBool,
 }
@@ -1127,6 +1189,7 @@ impl Hub {
             cooldown: Mutex::new(HashMap::new()),
             bound: Mutex::new(HashMap::new()),
             scopes: Mutex::new(HashMap::new()),
+            methods: Mutex::new(HashMap::new()),
             key_notice: AtomicBool::new(false),
             pasting: AtomicBool::new(false),
         });
@@ -1233,6 +1296,68 @@ impl Hub {
                 stamp,
             )
         })
+    }
+
+    fn queue_link(
+        &self,
+        link: &str,
+        make: impl FnOnce(Option<Binding>) -> Cmd,
+    ) -> std::result::Result<(), &'static str> {
+        self.ctl
+            .get(link)
+            .ok_or("unknown machine")?
+            .send(make(lock(&self.inner.bound).get(link).cloned()))
+            .map_err(|_| "the link is shutting down")
+    }
+
+    pub(super) fn remove(&self, link: &str, run: &str) -> std::result::Result<(), &'static str> {
+        self.queue(link, run, |stamp| {
+            Cmd::Act(
+                Job::Remove {
+                    run: run.to_string(),
+                },
+                stamp,
+            )
+        })
+    }
+
+    pub(super) fn resume(
+        &self,
+        link: &str,
+        run: &str,
+        restart: bool,
+        size: (u16, u16),
+    ) -> std::result::Result<(), &'static str> {
+        self.queue(link, run, |stamp| {
+            Cmd::Act(
+                Job::Resume {
+                    run: run.to_string(),
+                    restart,
+                    cols: size.0,
+                    rows: size.1,
+                },
+                stamp,
+            )
+        })
+    }
+
+    pub(super) fn fork(&self, link: &str, run: &str) -> std::result::Result<(), &'static str> {
+        self.queue(link, run, |stamp| {
+            Cmd::Act(
+                Job::Fork {
+                    run: run.to_string(),
+                },
+                stamp,
+            )
+        })
+    }
+
+    pub(super) fn folders(
+        &self,
+        link: &str,
+        req: RemoteFolderReq,
+    ) -> std::result::Result<(), &'static str> {
+        self.queue_link(link, |stamp| Cmd::Act(Job::Folders(req), stamp))
     }
 
     pub(super) fn paste_image(
@@ -1423,7 +1548,7 @@ fn halt_refused(inner: &Inner, link: &str, run: &str, why: &str) {
 }
 
 fn job_refused(inner: &Inner, link: &str, job: &Job, why: &str) {
-    let result = Err(why.to_string());
+    let result: std::result::Result<(), String> = Err(why.to_string());
     inner.emit(match job {
         Job::Rename { run, name } => LinkMsg::Renamed {
             id: view_id(link, run),
@@ -1433,6 +1558,24 @@ fn job_refused(inner: &Inner, link: &str, job: &Job, why: &str) {
         Job::Paste { run, .. } => {
             return pasted(inner, view_id(link, run), result);
         }
+        Job::Remove { run } => LinkMsg::Removed {
+            id: view_id(link, run),
+            result,
+        },
+        Job::Resume { run, restart, .. } => LinkMsg::Resumed {
+            id: view_id(link, run),
+            restart: *restart,
+            result: result.map(|()| String::new()),
+        },
+        Job::Fork { run } => LinkMsg::Forked {
+            id: view_id(link, run),
+            result: result.map(|()| String::new()),
+        },
+        Job::Folders(req) => LinkMsg::Folders {
+            link: link.to_string(),
+            req: req.clone(),
+            result: result.map(|()| RemoteFolderReply::Pins(Vec::new())),
+        },
     });
 }
 
@@ -1547,7 +1690,12 @@ fn control(inner: &Inner, link: &str, cmds: &Receiver<Cmd>) {
             }
         };
         lock(&inner.bound).insert(link.to_string(), bound.clone());
-        match conn.hello().as_ref().and_then(parse_scope) {
+        let hello = conn.hello();
+        match hello.as_ref().map(hello_methods) {
+            Some(m) => lock(&inner.methods).insert(link.to_string(), m),
+            None => lock(&inner.methods).remove(link),
+        };
+        match hello.as_ref().and_then(parse_scope) {
             Some(scope) => lock(&inner.scopes).insert(link.to_string(), scope),
             None => lock(&inner.scopes).remove(link),
         };
@@ -1847,9 +1995,150 @@ fn start_why(link: &str, e: &Error) -> String {
 
 fn remote_why(link: &str, e: &Error) -> String {
     if e.message.to_ascii_lowercase().contains("unknown method") {
-        return format!("{link} runs an older tmgr, update it to use this");
+        return format!(
+            "{link} runs an older tmgr, update tmgr on {link} to {UPDATE_TO} to use this"
+        );
     }
     cap(&e.message, MAX_WHY)
+}
+
+fn supports(inner: &Inner, link: &str, method: &str) -> bool {
+    lock(&inner.methods)
+        .get(link)
+        .is_some_and(|m| m.iter().any(|x| x == method))
+}
+
+fn needs_update(link: &str) -> String {
+    format!("update tmgr on {link} to {UPDATE_TO} to use this")
+}
+
+fn act_why(link: &str, e: &Error) -> String {
+    let text = remote_why(link, e);
+    if e.message.to_ascii_lowercase().contains("unsupported") {
+        return format!("{link}: {text}");
+    }
+    if e.kind == Kind::Link {
+        return format!("{link} did not answer in time; check the sidebar");
+    }
+    text
+}
+
+fn call_act(
+    inner: &Inner,
+    link: &str,
+    conn: &mut dyn LinkConn,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> std::result::Result<Value, String> {
+    if !supports(inner, link, method) {
+        return Err(needs_update(link));
+    }
+    conn.call(method, params, timeout)
+        .map_err(|e| act_why(link, &e))
+}
+
+fn new_run(reply: &Value) -> std::result::Result<String, String> {
+    reply
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| valid_session_id(id))
+        .map(str::to_string)
+        .ok_or_else(|| "the machine sent an unexpected reply; check the sidebar".to_string())
+}
+
+fn adopt(inner: &Inner, link: &str, from: &str, new: &str) {
+    let runs = {
+        let mut state = lock(&inner.state);
+        let Some(mut view) = state.run(link, from) else {
+            return;
+        };
+        view.id = new.to_string();
+        view.state = tmgr_ipc::api::State {
+            kind: tmgr_ipc::api::StateKind::Working,
+            since_ms: now_ms(),
+            detail: None,
+            exit_code: None,
+        };
+        state.add_run(link, view)
+    };
+    if let Some(runs) = runs {
+        inner.emit(LinkMsg::Runs {
+            link: link.to_string(),
+            runs,
+        });
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn folder_call(
+    inner: &Inner,
+    link: &str,
+    conn: &mut dyn LinkConn,
+    req: &RemoteFolderReq,
+) -> std::result::Result<RemoteFolderReply, String> {
+    use tmgr_ipc::folders::{
+        FolderBrowseResult, FolderPinResult, FolderProjectsResult, FolderWorktreesResult,
+    };
+    let (method, params) = match req {
+        RemoteFolderReq::Projects => ("folders.projects", json!({})),
+        RemoteFolderReq::Browse(dir) => ("folders.browse", json!({"dir": dir})),
+        RemoteFolderReq::Worktrees => ("folders.worktrees", json!({})),
+        RemoteFolderReq::Pin(path) => ("folders.pin", json!({"path": path})),
+        RemoteFolderReq::Unpin(path) => ("folders.unpin", json!({"path": path})),
+    };
+    let v = call_act(inner, link, conn, method, params, inner.timing.call)?;
+    let bad = |_| format!("{link} sent an unexpected folder reply");
+    Ok(match req {
+        RemoteFolderReq::Projects => {
+            let r: FolderProjectsResult = serde_json::from_value(v).map_err(bad)?;
+            RemoteFolderReply::Projects(FolderData {
+                recents: r
+                    .projects
+                    .into_iter()
+                    .map(|p| RecentDir {
+                        path: p.path,
+                        last_ms: p.last_ms,
+                        count: 0,
+                        live: p.live > 0,
+                    })
+                    .collect(),
+                pins: r.pins,
+                worktrees: Vec::new(),
+            })
+        }
+        RemoteFolderReq::Browse(_) => {
+            let r: FolderBrowseResult = serde_json::from_value(v).map_err(bad)?;
+            RemoteFolderReply::Browse {
+                dir: r.dir,
+                entries: r.entries.into_iter().map(|e| e.name).collect(),
+            }
+        }
+        RemoteFolderReq::Worktrees => {
+            let r: FolderWorktreesResult = serde_json::from_value(v).map_err(bad)?;
+            RemoteFolderReply::Worktrees(
+                r.worktrees
+                    .into_iter()
+                    .map(|w| WorktreeDir {
+                        path: w.path,
+                        parent: w.parent,
+                        branch: w.branch,
+                        dirty: w.dirty,
+                        live: w.live,
+                    })
+                    .collect(),
+            )
+        }
+        RemoteFolderReq::Pin(_) | RemoteFolderReq::Unpin(_) => {
+            let r: FolderPinResult = serde_json::from_value(v).map_err(bad)?;
+            RemoteFolderReply::Pins(r.pins)
+        }
+    })
 }
 
 fn listed(inner: &Inner, link: &str, run: &str) -> bool {
@@ -1860,7 +2149,9 @@ fn listed(inner: &Inner, link: &str, run: &str) -> bool {
 }
 
 fn job_done(inner: &Inner, link: &str, job: &Job, conn: &mut dyn LinkConn) {
-    let gone = || Err("that run is not listed on this machine".to_string());
+    fn gone<T>() -> std::result::Result<T, String> {
+        Err("that run is not listed on this machine".to_string())
+    }
     match job {
         Job::Rename { run, name } => {
             let result = if listed(inner, link, run) {
@@ -1891,6 +2182,90 @@ fn job_done(inner: &Inner, link: &str, job: &Job, conn: &mut dyn LinkConn) {
                 gone()
             };
             pasted(inner, view_id(link, run), result);
+        }
+        Job::Remove { run } => {
+            let result = if listed(inner, link, run) {
+                call_act(
+                    inner,
+                    link,
+                    conn,
+                    "runs.remove",
+                    json!({"run": run}),
+                    inner.timing.restart,
+                )
+                .map(|_| ())
+            } else {
+                gone()
+            };
+            inner.emit(LinkMsg::Removed {
+                id: view_id(link, run),
+                result,
+            });
+        }
+        Job::Resume {
+            run,
+            restart,
+            cols,
+            rows,
+        } => {
+            let (method, wait) = if *restart {
+                ("runs.restart", inner.timing.restart)
+            } else {
+                ("runs.resume", inner.timing.start)
+            };
+            let result = if listed(inner, link, run) {
+                call_act(
+                    inner,
+                    link,
+                    conn,
+                    method,
+                    json!({"run": run, "cols": cols, "rows": rows}),
+                    wait,
+                )
+                .and_then(|v| new_run(&v))
+                .map(|new| {
+                    adopt(inner, link, run, &new);
+                    view_id(link, &new)
+                })
+            } else {
+                gone()
+            };
+            inner.emit(LinkMsg::Resumed {
+                id: view_id(link, run),
+                restart: *restart,
+                result,
+            });
+        }
+        Job::Fork { run } => {
+            let result = if listed(inner, link, run) {
+                call_act(
+                    inner,
+                    link,
+                    conn,
+                    "runs.fork",
+                    json!({"run": run}),
+                    inner.timing.start,
+                )
+                .and_then(|v| new_run(&v))
+                .map(|new| {
+                    adopt(inner, link, run, &new);
+                    view_id(link, &new)
+                })
+            } else {
+                gone()
+            };
+            inner.emit(LinkMsg::Forked {
+                id: view_id(link, run),
+                result,
+            });
+        }
+        Job::Folders(req) => {
+            let result = folder_call(inner, link, conn, req);
+            inner.emit(LinkMsg::Folders {
+                link: link.to_string(),
+                req: req.clone(),
+                result,
+            });
         }
     }
 }
@@ -2209,6 +2584,23 @@ pub(super) mod tests {
     pub(crate) const B: &str = "s_bbbbbbbbbb";
     pub(crate) const C: &str = "s_cccccccccc";
     pub(crate) const LOCAL: &str = "s_localsess2";
+    pub(crate) const NEW: &str = "s_nnnnnnnnnn";
+
+    pub(crate) const PARITY_METHODS: [&str; 9] = [
+        "runs.remove",
+        "runs.resume",
+        "runs.restart",
+        "runs.fork",
+        "folders.projects",
+        "folders.browse",
+        "folders.worktrees",
+        "folders.pin",
+        "folders.unpin",
+    ];
+
+    pub(crate) fn hello_with(methods: &[&str]) -> Value {
+        json!({"methods": methods, "scope": {"repos": ["/work"]}})
+    }
 
     pub(crate) fn state(kind: StateKind) -> State {
         State {
@@ -2459,6 +2851,38 @@ pub(super) mod tests {
                         Some(Err((k, m))) => Plan::Failed(k, m),
                         None => Plan::Failed(Kind::Usage, "unknown method".into()),
                     },
+                    "runs.remove" => {
+                        let run = params["run"].as_str().unwrap_or_default().to_string();
+                        l.runs.retain(|r| r["id"] != run.as_str());
+                        Plan::Ok(json!({"id": run, "removed": true}))
+                    }
+                    "runs.resume" | "runs.restart" => {
+                        let run = params["run"].as_str().unwrap_or_default().to_string();
+                        l.runs.retain(|r| r["id"] != run.as_str());
+                        l.runs.push(run_json(NEW));
+                        Plan::Ok(json!({"id": NEW, "old": run, "resumed": true}))
+                    }
+                    "runs.fork" => {
+                        let run = params["run"].as_str().unwrap_or_default().to_string();
+                        l.runs.push(run_json(NEW));
+                        Plan::Ok(json!({"id": NEW, "from": run}))
+                    }
+                    "folders.projects" => Plan::Ok(json!({
+                        "home": "/home/x",
+                        "pins": ["/work/pinned"],
+                        "projects": [{"path": "/work/app", "name": "app", "pinned": false, "live": 2, "last_ms": 7}],
+                    })),
+                    "folders.browse" => Plan::Ok(json!({
+                        "dir": params["dir"],
+                        "exists": true,
+                        "entries": [{"name": "src", "path": "/work/app/src"}],
+                    })),
+                    "folders.worktrees" => Plan::Ok(json!({
+                        "worktrees": [{"path": "/work/app-wt", "name": "wt", "parent": "app", "parent_path": "/work/app", "branch": "feat", "dirty": true, "live": 1}],
+                    })),
+                    "folders.pin" | "folders.unpin" => {
+                        Plan::Ok(json!({"pins": [params["path"]]}))
+                    }
                     "runs.rename" | "runs.paste_image" => match l.act_err {
                         Some(k) => Plan::Fail(k),
                         None => Plan::Ok(json!({})),
@@ -2530,6 +2954,7 @@ pub(super) mod tests {
             call: Duration::from_millis(100),
             open: Duration::from_millis(500),
             halt: Duration::from_millis(500),
+            restart: Duration::from_millis(1500),
             start: Duration::from_millis(500),
             paste: Duration::from_millis(500),
             backoff_min: Duration::from_millis(30),

@@ -59,6 +59,7 @@ pub use export::{
 pub use filter::{Filter, FilterEdit};
 pub use find::{CopyState, ScrollText, SearchEdit, SearchState};
 pub use folder_pick::{FolderData, FolderMark, RecentDir, WorktreeDir};
+pub use folder_pick::{RemoteFolderReply, RemoteFolderReq};
 pub use git::{
     parse_numstat, parse_pr, parse_status, valid_pr_url, GitAction, GitInfo, Pr, PrLookup,
     StatusInfo,

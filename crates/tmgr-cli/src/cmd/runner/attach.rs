@@ -22,7 +22,7 @@ use super::attach_prompts;
 use super::attach_push;
 use super::attach_questions::{claude_binary, question_real_home, questioner, QuestionJob};
 use super::attach_remote::{
-    attention_session, local_rows, prefs_for_runner, scroll_text, split_sizes, Remote, Sent,
+    attention_session, local_rows, prefs_for_runner, scroll_text, split_sizes, Moved, Remote, Sent,
 };
 use super::attach_restart::{fork_step, restart_step, ForkStep, Launch, RestartStep};
 use super::attach_shell::{
@@ -1045,9 +1045,69 @@ impl App {
         if fx.changed.is_some() && fx.changed.as_deref() == self.view.focused_session() {
             self.text_dirty = true;
         }
+        if let Some(moved) = fx.moved {
+            self.on_remote_moved(moved);
+        }
+        if let Some(f) = fx.folders {
+            self.view.apply_remote_folders(&f.link, &f.req, f.result);
+            self.dirty = true;
+        }
         if let Some(note) = fx.notice {
             self.notify(&note);
         }
+    }
+
+    fn on_remote_moved(&mut self, moved: Moved) {
+        self.resuming.remove(&moved.old);
+        self.dirty = true;
+        let Some(new) = moved
+            .new
+            .filter(|n| self.view.sessions.iter().any(|r| r.id == *n))
+        else {
+            return;
+        };
+        if moved.fork {
+            return self.show_past(&new);
+        }
+        let was_pane = self.view.panes().contains(&moved.old);
+        self.view.replace_session(&moved.old, &new);
+        self.cache.remove(&moved.old);
+        if !was_pane {
+            self.show_past(&new);
+        }
+    }
+
+    fn send_remote_folders(&mut self) {
+        for (link, req) in self.view.take_remote_folder_reqs() {
+            if let Some(note) = self.remote.folders(&link, req.clone()) {
+                self.view.apply_remote_folders(&link, &req, Err(note));
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn remote_resume(&mut self, id: &str, restart: bool) {
+        if self.resuming.contains_key(id) {
+            return;
+        }
+        let row = self.view.sessions.iter().find(|r| r.id == id);
+        let exited = row.is_some_and(SessionRow::exited);
+        if !restart {
+            if let ResumeStep::Notice(text) = resume_step(row, &self.resuming) {
+                return self.notify(text);
+            }
+        }
+        let restart = restart && !exited;
+        let size = self.session_size(id);
+        if let Some(note) = self.remote.resume(id, restart, size).flatten() {
+            return self.notify(&note);
+        }
+        self.resuming.insert(id.to_string(), Instant::now());
+        self.notify(if restart {
+            "restarting…"
+        } else {
+            "resuming…"
+        });
     }
 
     fn probe_places(&mut self) {
@@ -2872,6 +2932,9 @@ impl App {
     }
 
     fn request_resume(&mut self, id: &str) {
+        if self.remote.is_remote(id) {
+            return self.remote_resume(id, false);
+        }
         if !valid_session_id(id) {
             return self.notify("not available for linked sessions");
         }
@@ -2905,6 +2968,9 @@ impl App {
     }
 
     fn request_restart(&mut self, id: &str) {
+        if self.remote.is_remote(id) {
+            return self.remote_resume(id, true);
+        }
         if !valid_session_id(id) {
             return self.notify("not available for linked sessions");
         }
@@ -2961,6 +3027,14 @@ impl App {
     }
 
     fn fork_session(&mut self, id: &str) {
+        if self.remote.is_remote(id) {
+            if let Some(note) = self.remote.fork(id).flatten() {
+                self.notify(&note);
+            } else {
+                self.notify("forking…");
+            }
+            return;
+        }
         if !valid_session_id(id) {
             return self.notify("not available for linked sessions");
         }
@@ -3546,6 +3620,12 @@ impl App {
             if c.restart {
                 return self.restart_session(&c.session);
             }
+            if c.remove && self.remote.is_remote(&c.session) {
+                if let Some(note) = self.remote.remove(&c.session).flatten() {
+                    return self.notify(&note);
+                }
+                return self.notify(&format!("removing {}", c.name));
+            }
             match self.remote.stop(&c.session) {
                 None => self.stop_session(&c.session, c.remove),
                 Some(Some(note)) => return self.notify(&note),
@@ -3669,7 +3749,13 @@ impl App {
         }
     }
 
-    fn remove_session(&self, id: &str) {
+    fn remove_session(&mut self, id: &str) {
+        if let Some(note) = self.remote.remove(id) {
+            if let Some(note) = note {
+                self.notify(&note);
+            }
+            return;
+        }
         if !valid_session_id(id) {
             return;
         }
@@ -4766,6 +4852,7 @@ impl App {
             self.dirty = true;
         }
         self.reap_shells();
+        self.send_remote_folders();
         self.probe_places();
         self.probe_titles();
         self.probe_chips();
