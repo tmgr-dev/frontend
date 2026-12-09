@@ -1784,4 +1784,18 @@ mod tests {
         assert_ne!(live1.dialog.dialog_id, live2.dialog.dialog_id);
         assert_eq!(live2.generation, live1.generation + 1);
     }
+
+    #[test]
+    fn a_burned_presence_nonce_is_gone_and_never_comes_back() {
+        let mut state = DialogOccurrenceState::default();
+        let (nonce, _) = state.presence_nonce(1, 1_000).unwrap();
+        assert_eq!(
+            state.current_presence_nonce(1).map(|p| p.0),
+            Some(nonce.clone())
+        );
+        state.burn_presence();
+        assert_eq!(state.current_presence_nonce(1), None);
+        let (next, _) = state.presence_nonce(1, 1_000).unwrap();
+        assert_ne!(next, nonce);
+    }
 }
