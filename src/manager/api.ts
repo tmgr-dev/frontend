@@ -24,6 +24,7 @@ import type {
 	ModelChoice,
 	PairResult,
 	PermitChoice,
+	PermitPolicyInfo,
 	PollPick,
 	PresenceStatus,
 	RemotePolicyInfo,
@@ -465,6 +466,12 @@ export const managerRemotePolicy =
 
 export const managerRemotePolicySet = (leader: string, ask: boolean) =>
 	invoke<RemotePolicyInfo>('manager_remote_policy_set', { leader, ask });
+
+export const managerPermitPolicy = () =>
+	invoke<PermitPolicyInfo>('manager_permit_policy');
+
+export const managerPermitPolicySet = (desktop: string) =>
+	invoke<PermitPolicyInfo>('manager_permit_policy_set', { desktop });
 
 export const managerOpenExternalUrl = (url: string) =>
 	invoke<void>('manager_open_external_url', { url });

@@ -507,6 +507,13 @@ export interface RemotePolicyInfo {
 	legacy: boolean;
 }
 
+export type DesktopPermitPolicy = 'none' | 'safe' | 'presence' | 'all';
+
+export interface PermitPolicyInfo {
+	desktop: DesktopPermitPolicy;
+	warning?: string | null;
+}
+
 export interface FollowerResult {
 	follower: string;
 	state: FollowerState;

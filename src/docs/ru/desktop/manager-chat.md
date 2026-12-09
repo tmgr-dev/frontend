@@ -84,8 +84,8 @@ tmgr agents sync codex
 - **Machine** — выберите **This Mac**.
 - **Agent** — Claude Code, Codex, opencode, Antigravity CLI, Cursor CLI или Aider.
 - **Model (optional)** — оставьте **Default** или выберите модель агента.
-- **Session options** — **Rewind** сохраняет папку после каждого хода, чтобы потом можно было откатить изменения агента; работает в git-репозиториях (см. [Откат изменений по чекпоинтам](#checkpoints)). **Approvals** для этого компьютера неактивен и подписан **Requires tmgr CLI on this machine**. Для связанного компьютера **Approvals** включён по умолчанию для Claude Code и Codex (кроме режима bypass); выключите его здесь, если карточки согласования не нужны.
-- **Safety** — **No sandbox** и **Bypass permissions** для этого компьютера неактивны так же.
+- **Session options** — **Rewind** сохраняет папку после каждого хода, чтобы потом можно было откатить изменения агента; работает в git-репозиториях (см. [Откат изменений по чекпоинтам](#checkpoints)). **Approvals** включён по умолчанию для Claude Code и Codex (кроме режима bypass); выключите его здесь, если карточки согласования не нужны.
+- **Safety** — **No sandbox** и **Bypass permissions** на **This Mac** неактивны, пока в настройках Manager chat для **Desktop may answer** не выбрано **All**; кнопка **Copy command** даёт подходящую команду `tmgr run` для терминала. Связанных компьютеров это не касается.
 - **Folder on the machine** — проект, в котором работает агент. У выбора папки есть вкладки **Проекты**, **Обзор** и **Worktrees**. Введите путь, начинающийся с `/` или `~`, чтобы сразу перейти к нему. **+ Папка** создаёт папку, **+ Worktree** — git worktree выбранного репозитория.
 - **Task (optional)** и **Name**.
 - **Template** — **Blank**, **Fix a bug**, **Feature from task**, **Review a PR** или **Release notes**. Шаблон заполняет первый промпт.
@@ -95,13 +95,13 @@ tmgr agents sync codex
 
 Если в **Machine** есть компьютер, который ещё не сопряжён с этим, окно показывает панель сопряжения. На том компьютере выполните `tmgr manager machine show`, вставьте его строку в панель и нажмите **Pair**.
 
-На этом компьютере, чтобы запустить сессию без песочницы или в режиме bypass, используйте терминал. Сессия появляется в Manager Chat, как любая другая:
+Настройка **Desktop may answer** в настройках Manager chat решает, на какие запросы разрешений отвечает этот Mac: **None**, **Safe only**, **Safe + Touch ID for dangerous** (по умолчанию) или **All**. Выберите **All** и подтвердите, чтобы новые сессии на этом Mac могли использовать **No sandbox** и **Bypass permissions**. Иначе, чтобы запустить сессию без песочницы или в режиме bypass, используйте терминал. Сессия появляется в Manager Chat, как любая другая:
 
 ```sh
 tmgr run --agent claude-code --cwd ~/acme-site --no-sandbox
 ```
 
-`--no-sandbox` и `--mode bypass` просят ввести подтверждение. Карточки разрешений по умолчанию включены для сессий Claude Code и Codex, запущенных через `tmgr run` или `tmgr attach`, кроме режима bypass. Диалог **New session** включает их и для связанного компьютера. Добавьте `--no-permission-cards`, чтобы запустить сессию без них, или выполните `tmgr config set attach.permission_cards false`, чтобы выключить их по умолчанию. `--permission-cards` включает их явно. См. [Сессии агентов](/docs/ru/cli/sessions).
+`--no-sandbox` и `--mode bypass` просят ввести подтверждение. Карточки разрешений по умолчанию включены для сессий Claude Code и Codex, запущенных через `tmgr run` или `tmgr attach`, кроме режима bypass. Диалог **New session** тоже включает их. Добавьте `--no-permission-cards`, чтобы запустить сессию без них, или выполните `tmgr config set attach.permission_cards false`, чтобы выключить их по умолчанию. `--permission-cards` включает их явно. См. [Сессии агентов](/docs/ru/cli/sessions).
 
 ## Переписка с агентом {#chat}
 
@@ -212,4 +212,4 @@ tmgr manager start
 | Карточка спрашивает, доверять ли папке | Ответьте в чате или один раз доверьте папку командой `tmgr runner trust <папка>`. |
 | **Automatic setup of the local runner failed** | Сессии на этом компьютере всё равно работают. Проверьте, что `tmgr` установлен и раннер запущен, затем откройте окно заново. |
 | Сообщение Менеджеру помечено **Not delivered** | Запустите агента-менеджера: `tmgr manager start`. |
-| **Approvals**, **No sandbox** или **Bypass permissions** неактивны | Запустите такую сессию через `tmgr run` в терминале (см. [Запустить сессию](#new-session)). |
+| **No sandbox** или **Bypass permissions** на **This Mac** неактивны | Выберите **All** в **Desktop may answer** в настройках Manager chat или запустите такую сессию через `tmgr run` в терминале; **Copy command** соберёт команду (см. [Запустить сессию](#new-session)). |

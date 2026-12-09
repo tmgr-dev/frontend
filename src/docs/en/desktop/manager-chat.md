@@ -82,8 +82,8 @@ Press **New session**. The dialog has these fields:
 - **Machine**: pick **This Mac**.
 - **Agent**: Claude Code, Codex, opencode, Antigravity CLI, Cursor CLI or Aider.
 - **Model (optional)**: leave **Default**, or pick a model of the agent.
-- **Session options**: **Rewind** saves the folder after each turn, so you can undo the agent's changes later; it works in git repositories (see [Undo changes with checkpoints](#checkpoints)). **Approvals** is greyed out for this computer, with the note **Requires tmgr CLI on this machine**. For a linked machine, **Approvals** is on by default for Claude Code and Codex (not in bypass mode); switch it off here if you do not want approval cards.
-- **Safety**: **No sandbox** and **Bypass permissions** are greyed out for this computer in the same way.
+- **Session options**: **Rewind** saves the folder after each turn, so you can undo the agent's changes later; it works in git repositories (see [Undo changes with checkpoints](#checkpoints)). **Approvals** is on by default for Claude Code and Codex (not in bypass mode); switch it off here if you do not want approval cards.
+- **Safety**: **No sandbox** and **Bypass permissions** on **This Mac** are greyed out until you set **Desktop may answer** to **All** in the Manager chat settings; **Copy command** gives the matching `tmgr run` command for a terminal. Linked machines are not affected.
 - **Folder on the machine**: the project the agent works in. The picker has the tabs **Projects**, **Browse** and **Worktrees**. Type a path that starts with `/` or `~` to go straight to it. **+ Folder** creates a folder, and **+ Worktree** creates a git worktree of the selected repository.
 - **Task (optional)** and **Name**.
 - **Template**: **Blank**, **Fix a bug**, **Feature from task**, **Review a PR** or **Release notes**. A template fills the first prompt.
@@ -93,13 +93,13 @@ Press **Start session**. The session opens in the chat.
 
 If **Machine** lists a computer that is not paired with this one yet, the dialog shows a pairing panel. On that computer, run `tmgr manager machine show`, paste its line into the panel and press **Pair**.
 
-On this computer, to start a session without the sandbox or in bypass mode, use the terminal. The session appears in Manager Chat like any other:
+The **Desktop may answer** setting in the Manager chat settings decides which permission prompts this Mac answers: **None**, **Safe only**, **Safe + Touch ID for dangerous** (the default) or **All**. Choose **All** and confirm to allow new sessions on this Mac to use **No sandbox** and **Bypass permissions**. Otherwise, to start a session without the sandbox or in bypass mode, use the terminal. The session appears in Manager Chat like any other:
 
 ```sh
 tmgr run --agent claude-code --cwd ~/acme-site --no-sandbox
 ```
 
-`--no-sandbox` and `--mode bypass` ask you to type a confirmation. Approvals (permission cards) are on by default for Claude Code and Codex sessions started with `tmgr run` or `tmgr attach`, except in bypass mode. The **New session** dialog turns them on for a linked machine too. Add `--no-permission-cards` to start a session without them, or run `tmgr config set attach.permission_cards false` to turn them off by default. `--permission-cards` asks for them explicitly. See [Agent sessions](/docs/cli/sessions).
+`--no-sandbox` and `--mode bypass` ask you to type a confirmation. Approvals (permission cards) are on by default for Claude Code and Codex sessions started with `tmgr run` or `tmgr attach`, except in bypass mode. The **New session** dialog turns them on too. Add `--no-permission-cards` to start a session without them, or run `tmgr config set attach.permission_cards false` to turn them off by default. `--permission-cards` asks for them explicitly. See [Agent sessions](/docs/cli/sessions).
 
 ## Talk to an agent {#chat}
 
@@ -210,4 +210,4 @@ It runs Claude Code by default; `--agent codex` runs Codex. Without it, your mes
 | A card asks whether to trust the folder | Answer it in the chat, or trust the folder once with `tmgr runner trust <folder>`. |
 | **Automatic setup of the local runner failed** | Sessions on this computer still work. Check that `tmgr` is installed and the runner is running, then open the window again. |
 | A message to the Manager shows **Not delivered** | Start the manager agent: `tmgr manager start`. |
-| **Approvals**, **No sandbox** or **Bypass permissions** are greyed out | Start that session with `tmgr run` in a terminal (see [Start a session](#new-session)). |
+| **No sandbox** or **Bypass permissions** are greyed out on **This Mac** | Set **Desktop may answer** to **All** in the Manager chat settings, or start that session with `tmgr run` in a terminal; **Copy command** builds it (see [Start a session](#new-session)). |

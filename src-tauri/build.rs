@@ -308,6 +308,8 @@ const APP_COMMANDS: &[&str] = &[
   "manager_followers",
   "manager_remote_policy",
   "manager_remote_policy_set",
+  "manager_permit_policy",
+  "manager_permit_policy_set",
   "manager_open_external_url",
   "manager_open_app_link",
   "manager_open_apps",
