@@ -410,15 +410,23 @@ fn non_agent_profiles_ignore_the_flag() {
 }
 
 #[test]
-fn only_a_manual_cli_run_may_ask_for_cards() {
+fn only_a_manual_cli_or_desktop_run_may_ask_for_cards() {
     if !sessions_available() {
         return;
     }
     let mut fx = Fx::new();
     fx.start();
-    let mut desktop = Client::connect_as(&fx.run, "desktop").unwrap();
-    let e = desktop
+    let mut worker = Client::connect_as(&fx.run, "worker").unwrap();
+    let e = worker
         .create_run(fx.req("claude-code", true))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("forbidden"), "{e}");
+    let mut keyed_desktop = fx.req("claude-code", true);
+    keyed_desktop.start_key = Some("k0".into());
+    let e = Client::connect_as(&fx.run, "desktop")
+        .unwrap()
+        .create_run(keyed_desktop)
         .unwrap_err()
         .to_string();
     assert!(e.contains("forbidden"), "{e}");
