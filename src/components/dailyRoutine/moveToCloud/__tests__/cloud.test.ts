@@ -5,14 +5,16 @@ const http = () => {
 	const calls: any[] = [];
 	return {
 		calls,
-		get: jest.fn(async (url: string, config?: any) => {
+		get: jest.fn(async (url: string, config?: any): Promise<any> => {
 			calls.push({ method: 'GET', url, config });
 			return { data: { data: [] } };
 		}),
-		post: jest.fn(async (url: string, body?: any, config?: any) => {
-			calls.push({ method: 'POST', url, body, config });
-			return { data: { data: { id: 42 } } };
-		}),
+		post: jest.fn(
+			async (url: string, body?: any, config?: any): Promise<any> => {
+				calls.push({ method: 'POST', url, body, config });
+				return { data: { data: { id: 42 } } };
+			},
+		),
 	};
 };
 
