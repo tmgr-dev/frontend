@@ -439,6 +439,34 @@ kbd {
 	outline: none;
 	border-color: var(--brand);
 }
+.sort-row {
+	display: flex;
+	gap: 4px;
+	margin: 0 0 4px;
+}
+.sort-select {
+	flex: 1;
+	min-width: 0;
+	padding: 4px 6px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-size: 12px;
+}
+.sort-dir {
+	padding: 4px 8px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: none;
+	color: var(--fg-muted);
+	font-size: 12px;
+	cursor: pointer;
+}
+.sort-dir:hover {
+	background: var(--bg-hover);
+}
 .empty-queue {
 	padding: 16px 8px;
 	color: var(--fg-subtle);

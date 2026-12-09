@@ -137,7 +137,33 @@
 		"pinnedBottom": "Moved to bottom",
 		"moveTop": "Move to top",
 		"moveBottom": "Move to bottom",
-		"moveReset": "Reset position"
+		"moveReset": "Reset position",
+		"sort": {
+			"label": "Sort queue",
+			"default": "Default order",
+			"priority": "Priority",
+			"created": "Date created",
+			"updated": "Date updated",
+			"title": "Alphabetical",
+			"dir": {
+				"priority": {
+					"asc": "Urgent first",
+					"desc": "Low first"
+				},
+				"created": {
+					"asc": "Oldest first",
+					"desc": "Newest first"
+				},
+				"updated": {
+					"asc": "Oldest first",
+					"desc": "Newest first"
+				},
+				"title": {
+					"asc": "A-Z",
+					"desc": "Z-A"
+				}
+			}
+		}
 	},
 	"card": {
 		"sessionEnded": "Session ended",

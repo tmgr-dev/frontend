@@ -27,6 +27,8 @@
 				:progress="progress"
 				:query="query"
 				:filter="filter"
+				:sort="sort"
+				@update:sort="setSort"
 				:filter-options="filterChoices"
 				@update:query="query = $event"
 				@update:filter="filter = $event"
@@ -294,6 +296,7 @@
 	import { pruneStoredScroll } from '../scroll';
 	import { createTabsSync } from '../tabsSync';
 	import { DECISIONS_PLACE_KEY, parseLastPlace } from '../lastPlace';
+	import { DEFAULT_SORT, SORT_STORE, parseSort, type QueueSort } from '../sort';
 	import {
 		parseDecisionsTabAction,
 		type DecisionsTab,
@@ -362,6 +365,7 @@
 				embedded: isEmbedded(),
 				query: '',
 				filter: emptyFilter(),
+				sort: readPlace(SORT_STORE, parseSort) ?? DEFAULT_SORT,
 				tab: 'diff' as Tab,
 				restorePlace: readLastPlace(),
 				loaded: false,
@@ -425,6 +429,7 @@
 			groups() {
 				return buildQueue(
 					applyFilter(filterCards(this.visible, this.query), this.filter),
+					this.sort,
 				);
 			},
 			withdrawn(): CardView[] {
@@ -601,6 +606,10 @@
 			this.stopLocale?.();
 		},
 		methods: {
+			setSort(sort: QueueSort) {
+				this.sort = sort;
+				writePlace(SORT_STORE, sort);
+			},
 			measure() {
 				const shell = this.$refs.shell as HTMLElement | undefined;
 				const canvas = this.$refs.canvas as HTMLElement | undefined;

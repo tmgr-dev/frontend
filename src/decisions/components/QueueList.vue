@@ -51,6 +51,27 @@
 			@input="onInput"
 			@keydown.esc="clearQuery"
 		/>
+		<div class="sort-row" data-queue-sort>
+			<select
+				class="sort-select"
+				:value="sort.key"
+				:aria-label="$t('decisions.queue.sort.label')"
+				@change="onSortKey"
+			>
+				<option v-for="key in sortKeys" :key="key" :value="key">
+					{{ $t('decisions.queue.sort.' + key) }}
+				</option>
+			</select>
+			<button
+				v-if="sort.key !== 'default'"
+				type="button"
+				class="sort-dir"
+				data-sort-dir
+				@click="toggleSortDir"
+			>
+				{{ $t('decisions.queue.sort.dir.' + sort.key + '.' + sort.dir) }}
+			</button>
+		</div>
 		<div v-if="hasFilterOptions" class="filters" data-queue-filters>
 			<template v-for="dim in dimensions" :key="dim.key">
 				<button
@@ -101,7 +122,7 @@
 						: $t('decisions.queue.pinnedBottom')
 				}}
 			</div>
-			<div v-else class="group" :title="group.agent">
+			<div v-else-if="!group.flat" class="group" :title="group.agent">
 				{{ group.label }} · {{ group.agent }}
 			</div>
 			<div
@@ -126,7 +147,9 @@
 							:class="'p-' + card.priority"
 							>{{ priorityLabel(card) }}</span
 						>
-						<span v-if="group.pinned" class="k">{{ groupLabel(card) }}</span>
+						<span v-if="group.pinned || group.flat" class="k">{{
+							groupLabel(card)
+						}}</span>
 						<span v-if="card.state === 'deferred'" class="k">{{
 							$t('decisions.queue.deferred')
 						}}</span>
@@ -232,6 +255,13 @@
 		type QueueGroup,
 		type QueueProgress,
 	} from '../queue';
+	import {
+		DEFAULT_SORT,
+		SORT_KEYS,
+		naturalDir,
+		type QueueSort,
+		type SortKey,
+	} from '../sort';
 	import type { CardView } from '../types';
 
 	export default defineComponent({
@@ -247,6 +277,10 @@
 				type: Object as PropType<QueueFilter>,
 				default: () => emptyFilter(),
 			},
+			sort: {
+				type: Object as PropType<QueueSort>,
+				default: () => DEFAULT_SORT,
+			},
 			filterOptions: {
 				type: Object as PropType<FilterOptions | null>,
 				default: null,
@@ -258,6 +292,7 @@
 			'move',
 			'update:query',
 			'update:filter',
+			'update:sort',
 			'clear-all',
 			'confirming',
 		],
@@ -266,6 +301,7 @@
 				confirmingClear: false,
 				pendingClear: [] as string[],
 				withdrawnOpen: true,
+				sortKeys: SORT_KEYS,
 			};
 		},
 		computed: {
@@ -327,6 +363,16 @@
 					[dim]: current.includes(value)
 						? current.filter((v) => v !== value)
 						: [...current, value],
+				});
+			},
+			onSortKey(event: Event) {
+				const key = (event.target as HTMLSelectElement).value as SortKey;
+				this.$emit('update:sort', { key, dir: naturalDir(key) });
+			},
+			toggleSortDir() {
+				this.$emit('update:sort', {
+					key: this.sort.key,
+					dir: this.sort.dir === 'asc' ? 'desc' : 'asc',
 				});
 			},
 			onInput(event: Event) {

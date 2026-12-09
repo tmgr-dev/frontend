@@ -1,4 +1,5 @@
 import { isFinal } from './answer';
+import { DEFAULT_SORT, type QueueSort } from './sort';
 import type { CardPriority, CardState, CardView } from './types';
 
 export type PinnedSection = 'top' | 'bottom';
@@ -9,6 +10,7 @@ export interface QueueGroup {
 	agent: string;
 	cards: CardView[];
 	pinned?: PinnedSection;
+	flat?: boolean;
 }
 
 export interface QueueFilter {
@@ -103,6 +105,36 @@ export const compareCards = (a: CardView, b: CardView): number => {
 	}
 	return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 };
+
+const sortValue = (card: CardView, sort: QueueSort): number | string => {
+	switch (sort.key) {
+		case 'priority':
+			return priorityRank(card);
+		case 'created':
+			return card.created_ms;
+		case 'updated':
+			return card.updated_ms ?? card.created_ms;
+		default:
+			return card.title;
+	}
+};
+
+export const compareBySort =
+	(sort: QueueSort) =>
+	(a: CardView, b: CardView): number => {
+		if (sort.key === 'default') return compareCards(a, b);
+		const va = sortValue(a, sort);
+		const vb = sortValue(b, sort);
+		const order =
+			typeof va === 'string'
+				? va.localeCompare(vb as string, undefined, {
+						sensitivity: 'base',
+						numeric: true,
+					})
+				: va - (vb as number);
+		const sign = sort.dir === 'asc' ? 1 : -1;
+		return order * sign || compareCards(a, b);
+	};
 
 export const visibleCards = (
 	cards: CardView[],
@@ -231,7 +263,10 @@ export const filterOptions = (
 	).sort((a, b) => a.label.localeCompare(b.label)),
 });
 
-export const buildQueue = (cards: CardView[]): QueueGroup[] => {
+export const buildQueue = (
+	cards: CardView[],
+	sort: QueueSort = DEFAULT_SORT,
+): QueueGroup[] => {
 	const top: CardView[] = [];
 	const bottom: CardView[] = [];
 	const rest: CardView[] = [];
@@ -254,6 +289,22 @@ export const buildQueue = (cards: CardView[]): QueueGroup[] => {
 					},
 				]
 			: [];
+	if (sort.key !== 'default') {
+		const compare = compareBySort(sort);
+		const flat = (key: string, list: CardView[]): QueueGroup[] =>
+			list.length
+				? [{ key, label: '', agent: '', cards: list.sort(compare), flat: true }]
+				: [];
+		return [
+			...pinned('top', top),
+			...flat('sorted:pending', rest.filter(isPending)),
+			...pinned('bottom', bottom),
+			...flat(
+				'sorted:done',
+				rest.filter((card) => !isPending(card)),
+			),
+		];
+	}
 	const groups = buildGroups(rest);
 	const firstDone = groups.findIndex((g) => !g.cards.some(isPending));
 	const split = firstDone < 0 ? groups.length : firstDone;
