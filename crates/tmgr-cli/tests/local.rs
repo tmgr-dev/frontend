@@ -357,7 +357,7 @@ fn notes_become_pages_that_sync_as_markdown() {
 #[test]
 fn a_newer_schema_is_refused_and_auth_stays_with_the_cloud() {
     let local = Local::new();
-    local.workspace("future", "Future", 16);
+    local.workspace("future", "Future", tmgr_local::SCHEMA_VERSION + 1);
     let out = local
         .cmd()
         .args(["--ws", "local:future", "task", "list"])
