@@ -8,6 +8,7 @@ export const QUEUE_DEFAULT = 272;
 export const QUEUE_MIN = 200;
 export const CONTENT_MIN = 360;
 export const RIGHT_MIN = 320;
+export const CANVAS_MARGIN = 8;
 
 export const clampWidth = (value: number, min: number, max: number): number =>
 	Math.round(
@@ -18,7 +19,7 @@ export const clampWidth = (value: number, min: number, max: number): number =>
 	);
 
 export const queueMax = (shellWidth: number, rightWidth: number): number =>
-	shellWidth - CONTENT_MIN - rightWidth;
+	shellWidth - CANVAS_MARGIN - CONTENT_MIN - rightWidth;
 
 export const rightMax = (canvasWidth: number): number =>
 	canvasWidth - CONTENT_MIN;

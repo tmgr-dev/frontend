@@ -1,6 +1,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
+	CANVAS_MARGIN,
 	CONTENT_MIN,
 	LAYOUT_KEY,
 	clampWidth,
@@ -37,7 +38,7 @@ describe('layout widths', () => {
 	});
 
 	it('keeps the content column at its minimum', () => {
-		expect(queueMax(1200, 400)).toBe(1200 - CONTENT_MIN - 400);
+		expect(queueMax(1200, 400)).toBe(1200 - CANVAS_MARGIN - CONTENT_MIN - 400);
 		expect(rightMax(900)).toBe(900 - CONTENT_MIN);
 	});
 
@@ -92,6 +93,17 @@ describe('layout wiring', () => {
 	it('applies widths through css variables with a clamp', () => {
 		expect(css).toContain('var(--queue-w, 272px)');
 		expect(css).toMatch(/clamp\(320px, var\(--right-w, 40%\)/);
+	});
+
+	it('pins card and right pane to their own grid cells', () => {
+		expect(css).toMatch(/\.canvas > \.card \{\s*grid-area: 1 \/ 1;/);
+		expect(css).toMatch(/\.canvas > \.right \{\s*grid-area: 1 \/ 2;/);
+	});
+
+	it('re-measures when the selected card changes', () => {
+		expect(app).toMatch(
+			/'current\.id'\(\) \{\s*this\.\$nextTick\(this\.measure\)/,
+		);
 	});
 
 	it('persists every change', () => {

@@ -527,6 +527,9 @@
 			currentHasChanges() {
 				this.ensureDiff();
 			},
+			'current.id'() {
+				this.$nextTick(this.measure);
+			},
 			'current.updated_ms'() {
 				this.ensureDiff();
 			},
@@ -601,7 +604,7 @@
 						QUEUE_MIN,
 						Math.min(
 							queueMax(shell.clientWidth, rightWidth),
-							shell.clientWidth / 2,
+							Math.floor(shell.clientWidth / 2),
 						),
 					),
 					rightMax: Math.max(RIGHT_MIN, rightMax(canvas.clientWidth)),
