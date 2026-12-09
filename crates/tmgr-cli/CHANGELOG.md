@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.252
 
 - Runner (`TM-1285`): under "Desktop may answer" = `presence` (the default), the desktop app can answer a dangerous interactive prompt in Manager chat after Touch ID. The runner puts a one-time challenge on the dangerous prompt when at least one desktop has an approved Touch ID key, and accepts the answer only with a valid signature from that key for this exact prompt, option and challenge; the challenge lasts 2 minutes and is burned once used. Without it the desktop is still refused, and the refusal now points at Touch ID and Manager chat settings instead of `permit.toml`. Restart the runner to apply.
 
