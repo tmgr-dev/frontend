@@ -1,0 +1,22 @@
+id: tmgr-cli-01-install
+kind: terminal
+env:
+  - export PS1='~ $ '
+scenes:
+  - say:
+      en: 'tmgr is the command line for the TMGR task manager. In this lesson you install it and look around.'
+      ru: 'tmgr это командная строка для менеджера задач TMGR. В этом уроке вы установите её и осмотритесь.'
+  - say:
+      en: 'One command installs tmgr on macOS or Linux. The script downloads the signed release, checks it and puts the program in your home folder. You do not need sudo.'
+      ru: 'Одна команда ставит tmgr на macOS или Linux. Скрипт скачивает подписанный релиз, проверяет его и кладёт программу в вашу домашнюю папку. Права администратора не нужны.'
+    run: curl -fsSL https://tmgr.dev/install.sh | sh
+    wait: 30
+  - say:
+      en: 'Check that it works. The command prints the installed version.'
+      ru: 'Проверим, что всё работает. Команда печатает установленную версию.'
+    run: tmgr --version
+  - say:
+      en: 'Run tmgr with the help flag to see every command. To sign in you will use tmgr login: it prints an address and a one time code, so you never type a password in the terminal.'
+      ru: 'Запустите tmgr с флагом help, чтобы увидеть все команды. Чтобы войти, используйте tmgr login: он печатает адрес и одноразовый код, поэтому пароль в терминале вводить не нужно.'
+    run: tmgr --help | head -n 14
+    wait: 2

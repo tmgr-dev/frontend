@@ -1,0 +1,14 @@
+{
+	"voices": { "en": "en-US-AndrewNeural", "ru": "ru-RU-DmitryNeural" },
+	"clock": "2026-01-15T10:00:00Z",
+	"video": { "width": 1920, "height": 1080, "fps": 30 },
+	"terminal": {
+		"fontSize": 30,
+		"typingMs": 45,
+		"theme": "Catppuccin Mocha",
+		"margin": 60,
+		"marginFill": "#6366F1",
+		"borderRadius": 14,
+		"homeLink": "/Users/Shared/demo"
+	}
+}
