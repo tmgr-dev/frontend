@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.307 — 2026-12-09
+
+- Manager chat: new Interrupt button in the chat header cancels the agent's current turn without stopping the session, like pressing Esc in the terminal. It is shown while the agent is working, for Claude Code, Codex, opencode, agy and aider, and needs the 1.0.248 runner.
+- Manager chat: when Claude Code finishes a plan in plan mode, its plan-approval screen comes to the chat as a card with the plan and Claude's own options (needs the 1.0.248 runner). Options that auto-accept edits mark the card as dangerous, so it follows the same one-tap rules as other dangerous prompts. **No, keep planning** returns Claude to planning; to type feedback, use the terminal.
+
 ## 0.9.306 — 2026-12-09
 
 - Manager chat: the Approvals toggle in New session is now on by default for linked machines running Claude Code or Codex (not in bypass mode), so the agent's tool permission requests come to TMGR as cards. Switch it off in the dialog. If the other machine's link scope lacks `--remote-control on`, it refuses approval cards; the dialog then switches Approvals off, says why, and you start the session again. Sessions on this machine still need the tmgr CLI for Approvals (`tmgr run`, where they are now on by default too).
