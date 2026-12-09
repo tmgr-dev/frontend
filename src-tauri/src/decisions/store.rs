@@ -237,6 +237,7 @@ pub struct Routing {
   pub state: String,
   pub gone: bool,
   pub latest_seq: u64,
+  pub reopened_seq: u64,
   pub targets: Vec<Target>,
   pub target: Option<String>,
 }
@@ -813,6 +814,15 @@ fn message_comment_body(c: &CardIn, text: &str, quote: Option<&str>, card_id: &s
   format!("{}\n\n{tail}", cap(&head, room))
 }
 
+fn same_content(new: &CardIn, old: &CardIn) -> bool {
+  let mut probe = new.clone();
+  probe.source = old.source.clone();
+  probe.replaces = old.replaces.clone();
+  probe.force_new = old.force_new;
+  probe.supersede = old.supersede;
+  matches!((serde_json::to_string(&probe), serde_json::to_string(old)), (Ok(a), Ok(b)) if a == b)
+}
+
 fn is_live(state: &str) -> bool {
   state == "open" || state == "deferred"
 }
@@ -1173,7 +1183,11 @@ impl Store {
       .collect::<Result<Vec<_>, _>>()
       .map_err(sql_err)?;
     let target = self.delivery_target(&id)?;
-    Ok(Some(Routing { id, card, state: r.state, gone: r.session_gone, latest_seq: latest_seq as u64, targets, target }))
+    let floor: i64 = self
+      .conn
+      .query_row("SELECT COALESCE(reopened_seq,0) FROM cards WHERE id=?1", [&id], |r| r.get(0))
+      .map_err(sql_err)?;
+    Ok(Some(Routing { id, card, state: r.state, gone: r.session_gone, latest_seq: latest_seq as u64, reopened_seq: floor as u64, targets, target }))
   }
 
   pub fn delivery_target(&self, id: &str) -> Result<Option<String>, String> {
@@ -1213,12 +1227,16 @@ impl Store {
       tx.execute("INSERT INTO aliases(alias, card_id) VALUES(?1, ?2)", params![id, target.id]).map_err(sql_err)?;
       let reopened = !is_live(&target.state);
       card.id = Some(target.id.clone());
-      card.key = card.key.take().or(old.key);
+      card.key = card.key.take().or(old.key.clone());
       if !priority_stated {
-        card.priority = old.priority;
+        card.priority = old.priority.clone();
       }
       if !old.creator.is_empty() {
-        card.creator = old.creator;
+        card.creator = old.creator.clone();
+      }
+      if reopened && patches.is_empty() && same_content(&card, &old) {
+        tx.commit().map_err(sql_err)?;
+        return Ok(Created { id: target.id, fresh: false, changed: false, outcome: OUTCOME_FINAL, reopened: false, card, similar: Vec::new() });
       }
       tx.execute(
         "UPDATE cards SET card=?2, session_gone=0, updated_ms=?3 WHERE id=?1",
@@ -2687,6 +2705,7 @@ impl Store {
     if final_only {
       return Ok(None);
     }
+    let since = since.max(floor as u64);
     Ok(events.into_iter().find(|e| e.seq > since))
   }
 
@@ -3374,6 +3393,27 @@ mod tests {
       assert_eq!(redo.outcome, "final");
     }
     assert_eq!(s.list().unwrap().len(), 2);
+  }
+
+  #[test]
+  fn resending_identical_content_to_an_answered_card_stays_final() {
+    let mut s = mem();
+    let a = s.create_id(keyed("a", "k"));
+    s.answer(&a, pick_a()).unwrap();
+    let again = s.create(keyed("a", "k")).unwrap();
+    assert_eq!((again.id.as_str(), again.outcome, again.reopened, again.changed), (a.as_str(), "final", false, false));
+    assert_eq!(s.get(&a).unwrap().unwrap().state, "answered");
+    assert_eq!(s.wait_event(&a, 0, false).unwrap().unwrap().seq, 1);
+  }
+
+  #[test]
+  fn an_any_event_wait_on_a_reopened_card_skips_the_old_answer() {
+    let mut s = mem();
+    let a = s.create_id(keyed("a", "k"));
+    s.answer(&a, pick_a()).unwrap();
+    s.create(keyed("a2", "k")).unwrap();
+    assert!(s.wait_event(&a, 0, false).unwrap().is_none());
+    assert_eq!(s.routing(&a).unwrap().unwrap().reopened_seq, 1);
   }
 
   #[test]

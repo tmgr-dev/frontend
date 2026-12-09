@@ -203,7 +203,7 @@ impl Queue {
         self.finish(&card, seq);
         continue;
       }
-      if r.latest_seq != seq || hub.listening(&card) || hub.is_delivered(&card, seq) {
+      if r.latest_seq != seq || seq <= r.reopened_seq || hub.listening(&card) || hub.is_delivered(&card, seq) {
         self.finish(&card, seq);
         continue;
       }
@@ -245,6 +245,9 @@ pub fn route_with(
     return RouteOutcome::Skipped;
   }
   let Ok(Some(r)) = hub.routing(card_id) else { return RouteOutcome::Skipped };
+  if event.seq <= r.reopened_seq {
+    return RouteOutcome::Skipped;
+  }
   let card = &r.card;
   if !(matches!(card.reply_via.as_str(), "mcp" | "cli") || types_into_terminal(card)) {
     return RouteOutcome::Skipped;
