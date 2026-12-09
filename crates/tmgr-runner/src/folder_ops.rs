@@ -360,13 +360,26 @@ fn git_cmd(dir: &Path) -> Command {
     cmd
 }
 
-fn is_git_dirty(dir: &Path) -> bool {
+fn git_read(dir: &Path, strict: bool, args: &[&str]) -> Option<String> {
+    if strict {
+        return GitEnv::open_facts(dir).and_then(|g| g.run(args)).ok();
+    }
+    let out = git_cmd(dir).args(args).output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+fn is_git_dirty(dir: &Path, strict: bool) -> bool {
     if resolve_git_dir(dir).is_none() {
         return false;
     }
-    GitEnv::open_facts(dir)
-        .and_then(|g| g.run(&["status", "--porcelain", "--untracked-files=no"]))
-        .is_ok_and(|out| !out.is_empty())
+    git_read(
+        dir,
+        strict,
+        &["status", "--porcelain", "--untracked-files=no"],
+    )
+    .is_some_and(|out| !out.is_empty())
 }
 
 #[derive(Debug, Clone)]
@@ -457,7 +470,7 @@ pub fn list_projects(
         let pb = PathBuf::from(&path);
         let (branch, dirty) = if idx < MAX_GIT_ENRICH {
             let br = read_git_branch(&pb);
-            let d = br.is_some() && is_git_dirty(&pb);
+            let d = br.is_some() && is_git_dirty(&pb, scopes.is_some());
             (br, d)
         } else {
             (None, false)
@@ -575,7 +588,7 @@ pub fn browse_folder(
         let (is_git, branch, dirty) = if idx < MAX_GIT_ENRICH {
             let br = read_git_branch(&child_path);
             let is_g = br.is_some() || resolve_git_dir(&child_path).is_some();
-            let d = is_g && is_git_dirty(&child_path);
+            let d = is_g && is_git_dirty(&child_path, scopes.is_some());
             (is_g, br, d)
         } else {
             (resolve_git_dir(&child_path).is_some(), None, false)
@@ -604,10 +617,9 @@ pub fn browse_folder(
     })
 }
 
-fn git_toplevel(repo: &Path) -> Result<PathBuf, FolderError> {
-    let s = GitEnv::open_facts(repo)
-        .and_then(|g| g.run(&["rev-parse", "--show-toplevel"]))
-        .map_err(|_| FolderError::invalid("not a git repository"))?;
+fn git_toplevel(repo: &Path, strict: bool) -> Result<PathBuf, FolderError> {
+    let s = git_read(repo, strict, &["rev-parse", "--show-toplevel"])
+        .ok_or_else(|| FolderError::invalid("not a git repository"))?;
     if s.is_empty() {
         return Err(FolderError::invalid("not a git repository"));
     }
@@ -621,9 +633,11 @@ fn parse_worktrees_for_repo(
     pin_set: &HashSet<&str>,
     scopes: &Option<Vec<PathBuf>>,
 ) -> Vec<FolderWorktree> {
-    let Ok(text) =
-        GitEnv::open_facts(toplevel).and_then(|g| g.run(&["worktree", "list", "--porcelain"]))
-    else {
+    let Some(text) = git_read(
+        toplevel,
+        scopes.is_some(),
+        &["worktree", "list", "--porcelain"],
+    ) else {
         return Vec::new();
     };
     let mut main_wt_str: Option<String> = None;
@@ -657,7 +671,7 @@ fn parse_worktrees_for_repo(
         if norm == primary || !canon.is_dir() || !within_scopes(&canon, scopes, true) {
             return;
         }
-        let dirty = is_git_dirty(&canon);
+        let dirty = is_git_dirty(&canon, scopes.is_some());
         let live = live_counts.get(&norm).copied().unwrap_or(0);
         let pinned = pin_set.contains(norm.as_str());
         result.push(FolderWorktree {
@@ -703,7 +717,7 @@ pub fn list_worktrees(
 
     if let Some(raw_repo) = repo {
         let expanded = expand_home(raw_repo, home)?;
-        let top = git_toplevel(&expanded)?;
+        let top = git_toplevel(&expanded, scopes.is_some())?;
         if !within_scopes(&top, &scopes, true) {
             return Err(FolderError::forbidden("repo is outside link scope"));
         }
@@ -717,7 +731,7 @@ pub fn list_worktrees(
             if resolve_git_dir(p).is_none() {
                 continue;
             }
-            if let Ok(top) = git_toplevel(p) {
+            if let Ok(top) = git_toplevel(p, scopes.is_some()) {
                 if within_scopes(&top, &scopes, true) && seen_tops.insert(top.clone()) {
                     toplevels.push(top);
                 }
@@ -805,8 +819,8 @@ pub fn create_worktree(
         .ok_or_else(|| FolderError::invalid("cannot derive worktree directory name"))?;
 
     let expanded = expand_home(raw_repo, home)?;
-    let toplevel = git_toplevel(&expanded)?;
     let scopes = canonical_scopes(scope_repos);
+    let toplevel = git_toplevel(&expanded, scopes.is_some())?;
     if !within_scopes(&toplevel, &scopes, true) {
         return Err(FolderError::forbidden("repository is outside link scope"));
     }
@@ -1004,7 +1018,7 @@ mod tests {
     }
 
     #[test]
-    fn dirty_check_never_runs_programs_from_the_repo_config() {
+    fn scoped_git_reads_never_run_programs_from_the_repo_config() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let repo = fs::canonicalize(tmp.path()).unwrap().join("repo");
@@ -1015,16 +1029,18 @@ mod tests {
         fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(repo.join("README.md"), "changed\n").unwrap();
-        assert!(is_git_dirty(&repo));
+        assert!(is_git_dirty(&repo, true));
+        assert!(is_git_dirty(&repo, false));
         Command::new("git")
             .args(["config", "core.fsmonitor"])
             .arg(&hook)
             .current_dir(&repo)
             .status()
             .unwrap();
-        let _ = is_git_dirty(&repo);
-        let _ = git_toplevel(&repo);
-        let _ = parse_worktrees_for_repo(&repo, &HashMap::new(), &HashSet::new(), &None);
+        let scoped = Some(vec![repo.clone()]);
+        let _ = is_git_dirty(&repo, true);
+        let _ = git_toplevel(&repo, true);
+        let _ = parse_worktrees_for_repo(&repo, &HashMap::new(), &HashSet::new(), &scoped);
         assert!(!marker.exists());
     }
 
