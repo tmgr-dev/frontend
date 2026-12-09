@@ -10,10 +10,17 @@ const REFUSED_SESSION: &str = "the remote policy cannot be changed from inside a
 const REFUSED_PIN: &str =
     "turning asks on needs the follower PIN; run `tmgr chat remote allow-ask <machine> on` in a terminal";
 
-pub(super) fn outside_sessions(pid: i32, roots: &HashSet<i32>, parent: impl Fn(i32) -> Option<i32>) -> bool {
+pub(super) fn outside_sessions(
+    pid: i32,
+    roots: &HashSet<i32>,
+    parent: impl Fn(i32) -> Option<i32>,
+) -> bool {
     let mut cur = pid;
     for _ in 0..MAX_DEPTH {
-        if cur <= 1 {
+        if cur <= 0 {
+            return false;
+        }
+        if cur == 1 {
             return true;
         }
         if roots.contains(&cur) {
@@ -231,6 +238,9 @@ mod tests {
         assert!(!outside_sessions(5, &roots, tree(&[(5, 6), (6, 5)])));
         let chain: Vec<(i32, i32)> = (100..300).map(|p| (p, p + 1)).collect();
         assert!(!outside_sessions(100, &roots, tree(&chain)));
+        assert!(!outside_sessions(0, &roots, tree(&[])));
+        assert!(!outside_sessions(-1, &roots, tree(&[])));
+        assert!(!outside_sessions(7, &roots, tree(&[(7, 0)])));
     }
 
     #[test]

@@ -1174,6 +1174,23 @@ fn the_local_desktop_gets_approvals_under_every_policy() {
 }
 
 #[test]
+fn external_resume_stays_cli_only_even_when_desktop_may_answer_is_all() {
+    let mut fx = Fx::new();
+    fx.start();
+    set_desktop_policy(&mut desktop(&fx), "all").unwrap();
+    let mut req = fx.unsandboxed(fx.req("claude-code", false));
+    req.external_resume = Some(tmgr_ipc::api::ExternalResume {
+        id: "0f3c2a4e-6b1d-4c8e-9a7f-2d5e8b1c4a90".into(),
+        fork: false,
+    });
+    let e = desktop(&fx).create_run(req).unwrap_err().to_string();
+    assert!(
+        e.starts_with("forbidden: ") && e.contains("external_resume is accepted only"),
+        "{e}"
+    );
+}
+
+#[test]
 fn only_desktop_may_answer_all_lets_the_local_desktop_drop_the_sandbox_or_bypass() {
     if !sessions_available() {
         return;
