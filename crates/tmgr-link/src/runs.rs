@@ -603,13 +603,25 @@ fn revive(
         {
             return deny(conn, method, args, id, r.code, &r.reason);
         }
-        if !matches!(conn.current_gen(), Ok(Ok((fresh, _))) if fresh == *scope) {
-            let _ = conn.record(method, args.clone(), "rejected", "scope changed meanwhile");
-            return Step::Reply(proto::error(
-                id,
-                "forbidden",
-                "the scope changed, try again",
-            ));
+        match conn.current_gen() {
+            Ok(Ok((fresh, _))) if fresh == *scope => {}
+            Ok(Ok(_)) => {
+                let _ = conn.record(method, args.clone(), "rejected", "scope changed meanwhile");
+                return Step::Reply(proto::error(
+                    id,
+                    "forbidden",
+                    "the scope changed, try again",
+                ));
+            }
+            Ok(Err(reason)) => {
+                let _ = conn.record(method, args, "rejected", reason);
+                return Step::Close(proto::error(
+                    id,
+                    "revoked",
+                    "this link is no longer trusted",
+                ));
+            }
+            Err(_) => return Step::Close(proto::error(id, "unavailable", "request refused")),
         }
         if let Err(e) = with_backend(conn, st, false, None, |b| stop_run(b, &run)) {
             return failed(conn, method, args, id, &e);

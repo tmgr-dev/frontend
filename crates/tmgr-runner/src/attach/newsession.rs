@@ -630,7 +630,9 @@ impl NewSession {
                 let dir = folder_pick::norm(&dir);
                 let entries = folder_pick::clean_entries(entries);
                 let asked = match req {
-                    RemoteFolderReq::Browse(a) if *a != dir => Some(a.clone()),
+                    RemoteFolderReq::Browse(a) if folder_pick::norm(a) != dir => {
+                        Some(folder_pick::norm(a))
+                    }
                     _ => None,
                 };
                 if let Some(a) = &asked {

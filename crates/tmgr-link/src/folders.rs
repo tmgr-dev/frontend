@@ -124,8 +124,12 @@ fn run(
         }
         "folders.browse" => {
             let dir = text("dir").unwrap_or("~");
-            let exists = expand_home(dir, &home)?.exists();
-            if exists && !within(dir) {
+            let expanded = expand_home(dir, &home)?;
+            let probe = expanded
+                .ancestors()
+                .find(|p| p.exists())
+                .unwrap_or(&expanded);
+            if !within(&probe.to_string_lossy()) {
                 return Err(outside());
             }
             let (_, live) = visible(conn, st, scope);

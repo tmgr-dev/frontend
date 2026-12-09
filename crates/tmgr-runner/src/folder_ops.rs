@@ -374,12 +374,11 @@ fn is_git_dirty(dir: &Path, strict: bool) -> bool {
     if resolve_git_dir(dir).is_none() {
         return false;
     }
-    git_read(
-        dir,
-        strict,
-        &["status", "--porcelain", "--untracked-files=no"],
-    )
-    .is_some_and(|out| !out.is_empty())
+    let mut args = vec!["status", "--porcelain", "--untracked-files=no"];
+    if strict {
+        args.push("--ignore-submodules=all");
+    }
+    git_read(dir, strict, &args).is_some_and(|out| !out.is_empty())
 }
 
 #[derive(Debug, Clone)]
@@ -1017,31 +1016,58 @@ mod tests {
         assert!(commit.success());
     }
 
-    #[test]
-    fn scoped_git_reads_never_run_programs_from_the_repo_config() {
+    fn marker_hook(tmp: &Path, name: &str) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let repo = fs::canonicalize(tmp.path()).unwrap().join("repo");
-        fs::create_dir(&repo).unwrap();
-        init_git_repo(&repo);
-        let marker = tmp.path().join("ran");
-        let hook = tmp.path().join("hook.sh");
-        fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        let marker = tmp.join(format!("{name}.ran"));
+        let hook = tmp.join(format!("{name}.sh"));
+        fs::write(
+            &hook,
+            format!("#!/bin/sh\ntouch '{}'\ncat\n", marker.display()),
+        )
+        .unwrap();
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(repo.join("README.md"), "changed\n").unwrap();
-        assert!(is_git_dirty(&repo, true));
-        assert!(is_git_dirty(&repo, false));
+        (hook, marker)
+    }
+
+    fn git_config(repo: &Path, key: &str, value: &str) {
         Command::new("git")
-            .args(["config", "core.fsmonitor"])
-            .arg(&hook)
-            .current_dir(&repo)
+            .args(["config", key, value])
+            .current_dir(repo)
             .status()
             .unwrap();
+    }
+
+    #[test]
+    fn scoped_git_reads_never_run_programs_from_the_repo_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let repo = root.join("repo");
+        fs::create_dir(&repo).unwrap();
+        init_git_repo(&repo);
+        let (hook, marker) = marker_hook(&root, "fsmonitor");
+        git_config(&repo, "core.fsmonitor", &hook.to_string_lossy());
+        fs::write(repo.join("README.md"), "changed\n").unwrap();
+        let _ = is_git_dirty(&repo, false);
+        assert!(marker.exists(), "plain git runs the fsmonitor hook");
+        fs::remove_file(&marker).unwrap();
         let scoped = Some(vec![repo.clone()]);
         let _ = is_git_dirty(&repo, true);
         let _ = git_toplevel(&repo, true);
         let _ = parse_worktrees_for_repo(&repo, &HashMap::new(), &HashSet::new(), &scoped);
         assert!(!marker.exists());
+
+        let other = root.join("filtered");
+        fs::create_dir(&other).unwrap();
+        init_git_repo(&other);
+        let (clean, ran) = marker_hook(&root, "clean");
+        fs::write(other.join(".gitattributes"), "README.md filter=x\n").unwrap();
+        git_config(&other, "filter.x.clean", &clean.to_string_lossy());
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        fs::write(other.join("README.md"), "hellO\n").unwrap();
+        assert!(is_git_dirty(&other, true));
+        assert!(!ran.exists());
+        let _ = is_git_dirty(&other, false);
+        assert!(ran.exists(), "plain git runs the clean filter");
     }
 
     #[test]

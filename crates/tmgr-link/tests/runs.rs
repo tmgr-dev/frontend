@@ -4445,6 +4445,10 @@ fn folders_do_not_reach_the_worktrees_sibling_or_escape_with_dot_dot() {
                 json!({"path": format!("{}/../../nowhere", w.repo)}),
             ),
             call("folders.worktrees", json!({"repo": sibling})),
+            call(
+                "folders.browse",
+                json!({"dir": format!("{sibling}/missing")}),
+            ),
         ],
     );
     for rep in &r {
