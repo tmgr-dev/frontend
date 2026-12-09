@@ -1,4 +1,7 @@
-use super::folder_pick::{self, Act, DrawCtx, Env, FolderData, FolderMark, PKey, Picker, PICK_H};
+use super::folder_pick::{
+    self, Act, DrawCtx, Env, FolderData, FolderMark, PKey, Picker, RemoteFolderReply,
+    RemoteFolderReq, PICK_H,
+};
 use super::mouse::MouseEvent;
 use super::palette::{esc_key, next_char, query_tail, Key};
 use super::render::{dim, put};
@@ -10,8 +13,8 @@ use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -356,16 +359,31 @@ pub struct NewSession {
     picker: Option<Picker>,
     marks: HashMap<String, Option<FolderMark>>,
     mark_reqs: Vec<String>,
+    remote_reqs: Vec<(String, RemoteFolderReq)>,
+    remote_pending: Vec<RemoteFolderReq>,
+    remote_dirs: HashMap<String, Vec<String>>,
+    remote_order: VecDeque<String>,
+}
+
+const MAX_REMOTE_DIRS: usize = 64;
+
+thread_local! {
+    static REMOTE_DIRS: RefCell<HashMap<String, Vec<String>>> = RefCell::new(HashMap::new());
+}
+
+fn remote_list(path: &Path) -> Vec<String> {
+    REMOTE_DIRS.with(|c| {
+        c.borrow()
+            .get(path.to_string_lossy().as_ref())
+            .cloned()
+            .unwrap_or_default()
+    })
 }
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
-}
-
-fn no_dirs(_: &Path) -> Vec<String> {
-    Vec::new()
 }
 
 fn strip_control(s: &str) -> String {
@@ -504,19 +522,129 @@ impl NewSession {
     }
 
     fn remote_folders(&self, link: &str) -> Option<FolderData> {
-        let scope = self.scopes.get(link).filter(|s| !s.repos.is_empty())?;
-        Some(FolderData {
-            recents: scope
-                .repos
-                .iter()
-                .map(|p| folder_pick::RecentDir {
+        self.with_scope_repos(link, None)
+    }
+
+    fn with_scope_repos(&self, link: &str, data: Option<FolderData>) -> Option<FolderData> {
+        let repos = self.scopes.get(link).map_or(&[][..], |s| &s.repos[..]);
+        if repos.is_empty() && data.is_none() {
+            return None;
+        }
+        let mut data = data.unwrap_or_default();
+        for p in repos {
+            if !data.recents.iter().any(|r| &r.path == p) {
+                data.recents.push(folder_pick::RecentDir {
                     path: p.clone(),
                     ..Default::default()
-                })
-                .collect(),
-            pins: Vec::new(),
-            worktrees: Vec::new(),
-        })
+                });
+            }
+        }
+        Some(data)
+    }
+
+    fn eff_home(&self) -> PathBuf {
+        match self.remote() {
+            Some(link) => self
+                .scopes
+                .get(link)
+                .and_then(|s| s.repos.first())
+                .map_or_else(|| PathBuf::from("/"), PathBuf::from),
+            None => self.home.clone(),
+        }
+    }
+
+    fn queue_remote(&mut self, req: RemoteFolderReq) {
+        let Some(link) = self.remote().map(str::to_string) else {
+            return;
+        };
+        if !self.remote_pending.contains(&req) {
+            self.remote_pending.push(req.clone());
+            self.remote_reqs.push((link, req));
+        }
+    }
+
+    fn queue_remote_lists(&mut self) {
+        self.queue_remote(RemoteFolderReq::Projects);
+        self.queue_remote(RemoteFolderReq::Worktrees);
+    }
+
+    fn reset_remote(&mut self) {
+        self.remote_reqs.clear();
+        self.remote_pending.clear();
+        self.remote_dirs.clear();
+        self.remote_order.clear();
+    }
+
+    fn cache_dir(&mut self, dir: String, entries: Vec<String>) {
+        if self.remote_dirs.insert(dir.clone(), entries).is_none() {
+            self.remote_order.push_back(dir);
+            while self.remote_order.len() > MAX_REMOTE_DIRS {
+                if let Some(old) = self.remote_order.pop_front() {
+                    self.remote_dirs.remove(&old);
+                }
+            }
+        }
+    }
+
+    fn apply_remote(
+        &mut self,
+        link: &str,
+        req: &RemoteFolderReq,
+        reply: Result<RemoteFolderReply, String>,
+    ) {
+        if self.remote() != Some(link) {
+            return;
+        }
+        self.remote_pending.retain(|r| r != req);
+        let reply = match reply {
+            Ok(r) => r,
+            Err(e) => {
+                self.error = Some(strip_control(&sanitize_text(&e)));
+                self.error_hint = None;
+                return;
+            }
+        };
+        let waiting = self.folders.is_none();
+        match reply {
+            RemoteFolderReply::Projects(d) => {
+                let mut d = d.cleaned();
+                if let Some(old) = self.folders.as_ref().filter(|o| !o.worktrees.is_empty()) {
+                    d.worktrees = old.worktrees.clone();
+                }
+                self.folders = self.with_scope_repos(link, Some(d));
+            }
+            RemoteFolderReply::Worktrees(w) => {
+                if w.is_empty() && self.folders.is_none() {
+                    return;
+                }
+                let mut d = self.folders.take().unwrap_or_default();
+                d.worktrees = w;
+                self.folders = Some(d.cleaned());
+            }
+            RemoteFolderReply::Pins(p) => {
+                let mut d = self.folders.take().unwrap_or_default();
+                d.pins = p;
+                self.folders = Some(d.cleaned());
+            }
+            RemoteFolderReply::Browse { dir, entries } => {
+                let dir = folder_pick::norm(&dir);
+                let entries = folder_pick::clean_entries(entries);
+                self.cache_dir(dir.clone(), entries.clone());
+                if let (Some(p), Some(d)) = (self.picker.as_mut(), self.folders.as_ref()) {
+                    if p.mode == folder_pick::Mode::Browse && p.dir == dir {
+                        p.entries = entries;
+                        let n = p.rows(d, now_ms()).len();
+                        p.sel = p.sel.min(n.saturating_sub(1));
+                    }
+                }
+                return;
+            }
+        }
+        if let (true, Some(p)) = (waiting, self.picker.as_mut()) {
+            if p.mode == folder_pick::Mode::Path && p.saved.is_empty() && self.folder.is_empty() {
+                p.mode = folder_pick::Mode::Recent;
+            }
+        }
     }
 
     fn apply_host(&mut self) {
@@ -536,8 +664,8 @@ impl NewSession {
                     .and_then(|s| s.repos.first().cloned())
                     .unwrap_or_default();
                 self.folders = self.remote_folders(link);
-                self.browse_dir = no_dirs;
-                self.list_dir = no_dirs;
+                self.browse_dir = remote_list;
+                self.list_dir = remote_list;
             }
             None => {
                 self.kinds = self.all_kinds.clone();
@@ -556,6 +684,10 @@ impl NewSession {
         self.picker = None;
         self.marks.clear();
         self.mark_reqs.clear();
+        self.reset_remote();
+        if now.is_some() {
+            self.queue_remote_lists();
+        }
         self.clear_privileges();
         self.clear_error();
         if !self.fields().contains(&self.focus) {
@@ -580,7 +712,8 @@ impl NewSession {
         self.kind = selected
             .and_then(|id| self.kinds.iter().position(|k| k.id == id))
             .unwrap_or(0);
-        self.folders = self.remote_folders(&link);
+        let old = self.folders.take();
+        self.folders = self.with_scope_repos(&link, old);
         if self.folder.is_empty() {
             self.folder = self
                 .scopes
@@ -767,6 +900,9 @@ impl NewSession {
         }
         self.focus = NewField::Folder;
         self.picker = Some(p);
+        if self.remote().is_some() {
+            self.queue_remote_lists();
+        }
     }
 
     fn close_picker(&mut self) {
@@ -800,7 +936,13 @@ impl NewSession {
         let (Some(mut p), Some(mut data)) = (self.picker.take(), self.folders.take()) else {
             return Act::Done;
         };
-        let home = self.home.clone();
+        let home = self.eff_home();
+        let remote = self.remote().is_some();
+        let old_pins = data.pins.clone();
+        if remote {
+            let dirs = std::mem::take(&mut self.remote_dirs);
+            REMOTE_DIRS.with(|c| *c.borrow_mut() = dirs);
+        }
         let act = p.key(
             k,
             &mut Env {
@@ -811,6 +953,24 @@ impl NewSession {
                 now: now_ms(),
             },
         );
+        if remote {
+            self.remote_dirs = REMOTE_DIRS.with(|c| std::mem::take(&mut *c.borrow_mut()));
+            p.want_marks.clear();
+            if p.mode == folder_pick::Mode::Browse && !self.remote_dirs.contains_key(&p.dir) {
+                self.queue_remote(RemoteFolderReq::Browse(p.dir.clone()));
+            }
+            if let Act::Pins(new) = &act {
+                let link = self.remote().map(str::to_string).unwrap_or_default();
+                for n in new.iter().filter(|n| !old_pins.contains(n)) {
+                    self.remote_reqs
+                        .push((link.clone(), RemoteFolderReq::Pin(n.clone())));
+                }
+                for o in old_pins.iter().filter(|o| !new.contains(o)) {
+                    self.remote_reqs
+                        .push((link.clone(), RemoteFolderReq::Unpin(o.clone())));
+                }
+            }
+        }
         for path in std::mem::take(&mut p.want_marks) {
             if !self.marks.contains_key(&path) {
                 self.marks.insert(path.clone(), None);
@@ -936,19 +1096,32 @@ impl NewSession {
     }
 
     fn complete_folder(&mut self) -> bool {
-        let Some(slash) = self.folder.rfind('/') else {
-            if self.folder == "~" {
+        let folder = self.folder.clone();
+        let Some(slash) = folder.rfind('/') else {
+            if folder == "~" {
                 self.folder.push('/');
                 return true;
             }
             return false;
         };
-        let (dir_part, prefix) = self.folder.split_at(slash + 1);
-        let dir = expand_home(dir_part, &self.home);
+        let (dir_part, prefix) = folder.split_at(slash + 1);
+        let dir = expand_home(dir_part, &self.eff_home());
         if !dir.is_absolute() {
             return false;
         }
-        let names: Vec<String> = (self.list_dir)(&dir)
+        let listed = if self.remote().is_some() {
+            let key = folder_pick::norm(&dir.to_string_lossy());
+            match self.remote_dirs.get(&key) {
+                Some(v) => v.clone(),
+                None => {
+                    self.queue_remote(RemoteFolderReq::Browse(key));
+                    return false;
+                }
+            }
+        } else {
+            (self.list_dir)(&dir)
+        };
+        let names: Vec<String> = listed
             .iter()
             .map(|n| strip_control(n))
             .filter(|n| !n.is_empty() && n.starts_with(prefix))
@@ -1737,7 +1910,7 @@ fn draw_modal(buf: &mut Buffer, area: Rect, ns: &NewSession) {
             &DrawCtx {
                 data,
                 marks: &ns.marks,
-                home: &ns.home,
+                home: &ns.eff_home(),
                 now: now_ms(),
             },
         );
@@ -1950,6 +2123,10 @@ impl ViewState {
             picker: None,
             marks: HashMap::new(),
             mark_reqs: Vec::new(),
+            remote_reqs: Vec::new(),
+            remote_pending: Vec::new(),
+            remote_dirs: HashMap::new(),
+            remote_order: VecDeque::new(),
         });
         if let Some(ns) = self.new_session.as_mut().filter(|n| n.folder.is_empty()) {
             ns.open_picker();
@@ -2085,15 +2262,21 @@ impl ViewState {
     }
 
     pub fn take_remote_folder_reqs(&mut self) -> Vec<(String, folder_pick::RemoteFolderReq)> {
-        Vec::new()
+        self.new_session
+            .as_mut()
+            .map(|ns| std::mem::take(&mut ns.remote_reqs))
+            .unwrap_or_default()
     }
 
     pub fn apply_remote_folders(
         &mut self,
-        _link: &str,
-        _req: &folder_pick::RemoteFolderReq,
-        _reply: Result<folder_pick::RemoteFolderReply, String>,
+        link: &str,
+        req: &folder_pick::RemoteFolderReq,
+        reply: Result<folder_pick::RemoteFolderReply, String>,
     ) {
+        if let Some(ns) = self.new_session.as_mut() {
+            ns.apply_remote(link, req, reply);
+        }
     }
 
     pub fn set_new_folders(&mut self, data: FolderData) {
@@ -5046,6 +5229,229 @@ mod tests {
             assert_eq!(n.folder, "/home/x");
             assert!(n.folders.is_none());
             assert_eq!(n.kinds.len(), 4);
+        }
+
+        fn remote_form() -> (ViewState, tempfile::TempDir) {
+            let (mut v, h) = open_with(
+                &["spark", "mini"],
+                &[("spark", scope(&["/srv/app", "/srv/lib"], &["codex"]))],
+            );
+            ns(&mut v).set_host(1);
+            (v, h)
+        }
+
+        fn browse_reply(dir: &str, names: &[&str]) -> folder_pick::RemoteFolderReply {
+            folder_pick::RemoteFolderReply::Browse {
+                dir: dir.into(),
+                entries: names.iter().map(|s| s.to_string()).collect(),
+            }
+        }
+
+        fn reqs(v: &mut ViewState) -> Vec<(String, folder_pick::RemoteFolderReq)> {
+            v.take_remote_folder_reqs()
+        }
+
+        #[test]
+        fn switching_to_a_remote_host_queues_projects_and_worktrees_once() {
+            let (mut v, _h) = remote_form();
+            ns(&mut v).open_picker();
+            assert_eq!(
+                reqs(&mut v),
+                [
+                    ("spark".to_string(), folder_pick::RemoteFolderReq::Projects),
+                    ("spark".to_string(), folder_pick::RemoteFolderReq::Worktrees),
+                ]
+            );
+            assert!(reqs(&mut v).is_empty());
+            assert!((ns(&mut v).browse_dir)(Path::new("/")).is_empty());
+            ns(&mut v).set_host(0);
+            assert!(reqs(&mut v).is_empty());
+        }
+
+        #[test]
+        fn browse_on_a_remote_host_queues_the_dir_and_the_reply_fills_it() {
+            let (mut v, _h) = remote_form();
+            reqs(&mut v);
+            ns(&mut v).open_picker();
+            v.edit_new_session(b"\t");
+            assert_eq!(
+                reqs(&mut v),
+                [(
+                    "spark".to_string(),
+                    folder_pick::RemoteFolderReq::Browse("/srv/app".into())
+                )]
+            );
+            assert!(ns(&mut v).picker.as_ref().unwrap().entries.is_empty());
+            assert!(ns(&mut v).mark_reqs.is_empty());
+            v.apply_remote_folders(
+                "spark",
+                &folder_pick::RemoteFolderReq::Browse("/srv/app".into()),
+                Ok(browse_reply("/srv/app", &["src", ".git", "docs"])),
+            );
+            assert_eq!(
+                ns(&mut v).picker.as_ref().unwrap().entries,
+                [".git", "docs", "src"]
+            );
+            v.edit_new_session(b"\x1b[B");
+            v.edit_new_session(b"\x1b[C");
+            assert_eq!(
+                reqs(&mut v),
+                [(
+                    "spark".to_string(),
+                    folder_pick::RemoteFolderReq::Browse("/srv/app/docs".into())
+                )]
+            );
+            v.edit_new_session(b"\x1b[D");
+            assert_eq!(ns(&mut v).picker.as_ref().unwrap().dir, "/srv/app");
+            assert_eq!(ns(&mut v).picker.as_ref().unwrap().entries.len(), 3);
+            assert!(reqs(&mut v).is_empty());
+        }
+
+        #[test]
+        fn path_completion_on_a_remote_host_uses_the_cache_or_asks() {
+            let (mut v, _h) = remote_form();
+            reqs(&mut v);
+            path_modal(&mut v, "/srv/app/s");
+            assert_eq!(ns(&mut v).folder, "/srv/app/s");
+            assert_eq!(
+                reqs(&mut v),
+                [(
+                    "spark".to_string(),
+                    folder_pick::RemoteFolderReq::Browse("/srv/app".into())
+                )]
+            );
+            v.apply_remote_folders(
+                "spark",
+                &folder_pick::RemoteFolderReq::Browse("/srv/app".into()),
+                Ok(browse_reply("/srv/app", &["src", "docs"])),
+            );
+            v.edit_new_session(b"\t");
+            assert_eq!(ns(&mut v).folder, "/srv/app/src/");
+            assert!(reqs(&mut v).is_empty());
+        }
+
+        #[test]
+        fn remote_tilde_completes_from_the_first_scope_repo() {
+            let (mut v, _h) = remote_form();
+            reqs(&mut v);
+            path_modal(&mut v, "~/");
+            assert_eq!(
+                reqs(&mut v),
+                [(
+                    "spark".to_string(),
+                    folder_pick::RemoteFolderReq::Browse("/srv/app".into())
+                )]
+            );
+        }
+
+        #[test]
+        fn remote_pins_are_queued_and_never_returned_for_local_saving() {
+            let (mut v, _h) = remote_form();
+            reqs(&mut v);
+            ns(&mut v).open_picker();
+            reqs(&mut v);
+            assert_eq!(v.edit_new_session(b"\x10"), NewEdit::Editing);
+            assert_eq!(
+                reqs(&mut v),
+                [(
+                    "spark".to_string(),
+                    folder_pick::RemoteFolderReq::Pin("/srv/app".into())
+                )]
+            );
+            assert_eq!(ns(&mut v).folders.as_ref().unwrap().pins, ["/srv/app"]);
+            assert!(v.new_folders.is_none());
+            assert_eq!(v.edit_new_session(b"\x10"), NewEdit::Editing);
+            assert_eq!(
+                reqs(&mut v),
+                [(
+                    "spark".to_string(),
+                    folder_pick::RemoteFolderReq::Unpin("/srv/app".into())
+                )]
+            );
+            v.apply_remote_folders(
+                "spark",
+                &folder_pick::RemoteFolderReq::Pin("/srv/lib".into()),
+                Ok(folder_pick::RemoteFolderReply::Pins(
+                    vec!["/srv/lib".into()],
+                )),
+            );
+            assert_eq!(ns(&mut v).folders.as_ref().unwrap().pins, ["/srv/lib"]);
+        }
+
+        #[test]
+        fn project_and_worktree_replies_populate_the_picker_rows() {
+            let (mut v, _h) = remote_form();
+            reqs(&mut v);
+            ns(&mut v).open_picker();
+            v.apply_remote_folders(
+                "spark",
+                &folder_pick::RemoteFolderReq::Worktrees,
+                Ok(folder_pick::RemoteFolderReply::Worktrees(vec![
+                    folder_pick::WorktreeDir {
+                        path: "/srv/app-wt/x".into(),
+                        parent: "/srv/app".into(),
+                        branch: "x".into(),
+                        ..Default::default()
+                    },
+                ])),
+            );
+            v.apply_remote_folders(
+                "spark",
+                &folder_pick::RemoteFolderReq::Projects,
+                Ok(folder_pick::RemoteFolderReply::Projects(FolderData {
+                    recents: vec![
+                        folder_pick::RecentDir {
+                            path: "/srv/other".into(),
+                            ..Default::default()
+                        },
+                        folder_pick::RecentDir {
+                            path: "/srv/lib".into(),
+                            ..Default::default()
+                        },
+                    ],
+                    pins: vec!["/srv/other".into()],
+                    worktrees: Vec::new(),
+                })),
+            );
+            let d = ns(&mut v).folders.clone().unwrap();
+            let paths: Vec<&str> = d.recents.iter().map(|r| r.path.as_str()).collect();
+            assert_eq!(paths, ["/srv/other", "/srv/lib", "/srv/app"]);
+            assert_eq!(d.pins, ["/srv/other"]);
+            assert_eq!(d.worktrees.len(), 1);
+            assert_eq!(picker_rows(&v)[0].path, "/srv/other");
+        }
+
+        #[test]
+        fn stale_replies_are_ignored_and_errors_reach_the_form() {
+            let (mut v, _h) = remote_form();
+            reqs(&mut v);
+            v.apply_remote_folders(
+                "mini",
+                &folder_pick::RemoteFolderReq::Projects,
+                Ok(folder_pick::RemoteFolderReply::Pins(vec!["/x".into()])),
+            );
+            assert!(ns(&mut v).folders.as_ref().unwrap().pins.is_empty());
+            v.apply_remote_folders(
+                "mini",
+                &folder_pick::RemoteFolderReq::Projects,
+                Err("nope".into()),
+            );
+            assert_eq!(ns(&mut v).error, None);
+            v.apply_remote_folders(
+                "spark",
+                &folder_pick::RemoteFolderReq::Projects,
+                Err("link lost".into()),
+            );
+            assert_eq!(ns(&mut v).error.as_deref(), Some("link lost"));
+            assert_eq!(ns(&mut v).folders.as_ref().unwrap().recents.len(), 2);
+            ns(&mut v).set_host(0);
+            v.apply_remote_folders(
+                "spark",
+                &folder_pick::RemoteFolderReq::Projects,
+                Ok(folder_pick::RemoteFolderReply::Pins(vec!["/x".into()])),
+            );
+            assert!(ns(&mut v).folders.is_none());
+            assert!(reqs(&mut v).is_empty());
         }
 
         #[test]

@@ -228,6 +228,16 @@ pub fn browse_dirs(path: &Path) -> Vec<String> {
     names
 }
 
+pub fn clean_entries(entries: Vec<String>) -> Vec<String> {
+    let mut names: Vec<String> = entries
+        .into_iter()
+        .filter(|n| !n.is_empty() && !n.contains('/') && !n.chars().any(odd_char))
+        .take(MAX_SCAN)
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names
+}
+
 fn join(dir: &str, name: &str) -> String {
     if dir == "/" {
         format!("/{name}")
@@ -243,7 +253,7 @@ fn parent_of(dir: &str) -> String {
     }
 }
 
-fn norm(dir: &str) -> String {
+pub fn norm(dir: &str) -> String {
     let mut d = dir.to_string();
     while d.len() > 1 && d.ends_with('/') {
         d.pop();
