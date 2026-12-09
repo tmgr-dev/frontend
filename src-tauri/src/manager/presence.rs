@@ -18,6 +18,7 @@ pub const NOT_SET_UP: &str = "Set up desktop approvals first";
 pub const SETUP_AGAIN: &str = "Set up desktop approvals again";
 pub const EXPIRED: &str = "The Touch ID approval has ended; answer again";
 pub const ANSWER_REASON: &str = "approve a dangerous command from the Manager";
+pub const DIALOG_REASON: &str = "answer a dangerous prompt from the Manager";
 pub const SETUP_REASON: &str = "set up desktop approvals for dangerous commands";
 #[cfg(target_os = "macos")]
 pub const SECRET_REASON: &str = "open a one-time secret in the Manager";

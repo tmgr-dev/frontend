@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 use tmgr_ipc::chat::PermitCardMsg;
-use tmgr_spawn_auth::{is_hex_lower, is_token, permit_signed_string, PermitChoice, PermitKey, PermitRecord, PermitScreen, PinnedKey, SignedPermit};
+use tmgr_spawn_auth::{dialog_presence_signed_string, is_hex_lower, DialogPresenceRecord, is_token, permit_signed_string, PermitChoice, PermitKey, PermitRecord, PermitScreen, PinnedKey, SignedPermit};
 
 use super::super::backend::RoomRef;
 
@@ -93,6 +93,23 @@ impl PermitBook {
   pub fn len(&self) -> usize {
     self.cards.len()
   }
+}
+
+pub fn dialog_presence_message(user_id: &str, own_fp: &str, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<String>, String> {
+  if !challenge.fps.iter().any(|fp| fp == own_fp) {
+    return Ok(None);
+  }
+  let record = DialogPresenceRecord {
+    user_id: user_id.to_owned(),
+    runner_id: challenge.runner_id.clone(),
+    runner_fp: challenge.runner_fp.clone(),
+    session: session.to_owned(),
+    dialog_id: dialog_id.to_owned(),
+    option,
+    nonce: challenge.nonce.clone(),
+    exp_ms: challenge.exp_ms,
+  };
+  dialog_presence_signed_string(&record, own_fp).map(Some).ok_or_else(|| "This prompt cannot be confirmed with Touch ID".to_owned())
 }
 
 pub fn needs_presence(card: &PermitCardMsg, own_fp: &str) -> bool {

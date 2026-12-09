@@ -51,7 +51,7 @@ pub trait LocalPort: Send + Sync {
   fn dismiss_all_questions(&self, _room: &RoomRef) -> Result<usize, String> {
     Err(NOT_RUNNING.to_owned())
   }
-  fn resolve_dialog(&self, _room: &RoomRef, _dialog_id: &str, _option_index: Option<u8>, _cancel: Option<bool>) -> Result<(), String> {
+  fn resolve_dialog(&self, _room: &RoomRef, _dialog_id: &str, _option_index: Option<u8>, _cancel: Option<bool>, _presence: Option<tmgr_ipc::chat::DialogPresenceProof>) -> Result<(), String> {
     Err(NOT_RUNNING.to_owned())
   }
   fn artifact_list(&self, _room: &RoomRef) -> Result<Vec<tmgr_ipc::artifacts::ArtifactSummary>, String> {
@@ -370,13 +370,16 @@ impl LocalPort for RunnerLocal {
     Ok(val.get("dismissed").and_then(Value::as_u64).unwrap_or(0) as usize)
   }
 
-  fn resolve_dialog(&self, room: &RoomRef, dialog_id: &str, option_index: Option<u8>, cancel: Option<bool>) -> Result<(), String> {
+  fn resolve_dialog(&self, room: &RoomRef, dialog_id: &str, option_index: Option<u8>, cancel: Option<bool>, presence: Option<tmgr_ipc::chat::DialogPresenceProof>) -> Result<(), String> {
     let mut params = serde_json::json!({ "room": room, "dialog_id": dialog_id });
     if let Some(idx) = option_index {
       params["option_index"] = serde_json::json!(idx);
     }
     if let Some(c) = cancel {
       params["cancel"] = serde_json::json!(c);
+    }
+    if let Some(p) = presence {
+      params["presence"] = serde_json::json!(p);
     }
     self.runner.call(method::RESOLVE_DIALOG, params).map(drop)
   }

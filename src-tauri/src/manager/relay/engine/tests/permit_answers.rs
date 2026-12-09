@@ -569,3 +569,47 @@ fn publishing_without_setup_or_a_runner_is_refused() {
   assert_eq!(touch(false).rig.a.publish_presence().unwrap_err(), crate::manager::presence::NOT_SET_UP);
   assert_eq!(rig().a.publish_presence().unwrap_err(), crate::manager::presence::NOT_SET_UP);
 }
+
+fn dialog_challenge(fps: Vec<String>) -> tmgr_ipc::chat::DialogPresence {
+  tmgr_ipc::chat::DialogPresence { runner_id: "mx_0a1b2c".into(), runner_fp: "c".repeat(64), nonce: "a".repeat(32), exp_ms: T0 + 60_000, fps }
+}
+
+#[test]
+fn a_dialog_proof_signs_exactly_the_runner_string_with_the_touch_id_key() {
+  let t = touch(true);
+  let challenge = dialog_challenge(vec!["e".repeat(64), own_fp(&t.rig)]);
+  let proof = t.rig.a.sign_dialog_presence(&challenge, "s_abcdef2345", "0123456789abcdef", 1).unwrap().unwrap();
+  assert_eq!(proof.device_fp, own_fp(&t.rig));
+  let record = tmgr_spawn_auth::DialogPresenceRecord {
+    user_id: USER.to_string(),
+    runner_id: challenge.runner_id.clone(),
+    runner_fp: challenge.runner_fp.clone(),
+    session: "s_abcdef2345".into(),
+    dialog_id: "0123456789abcdef".into(),
+    option: 1,
+    nonce: challenge.nonce.clone(),
+    exp_ms: challenge.exp_ms,
+  };
+  let signed = tmgr_spawn_auth::dialog_presence_signed_string(&record, &proof.device_fp).unwrap();
+  tmgr_phone::verify(&t.p.public_key().unwrap().unwrap(), &signed, &proof.sig).unwrap();
+  let swapped = tmgr_spawn_auth::DialogPresenceRecord { option: 0, ..record };
+  let other = tmgr_spawn_auth::dialog_presence_signed_string(&swapped, &proof.device_fp).unwrap();
+  assert!(tmgr_phone::verify(&t.p.public_key().unwrap().unwrap(), &other, &proof.sig).is_err());
+  assert_eq!(t.e.prompts(), 1);
+}
+
+#[test]
+fn a_dialog_challenge_that_does_not_list_this_desktop_is_skipped_without_a_prompt() {
+  let t = touch(true);
+  let challenge = dialog_challenge(vec!["e".repeat(64)]);
+  assert_eq!(t.rig.a.sign_dialog_presence(&challenge, "s_abcdef2345", "0123456789abcdef", 0).unwrap(), None);
+  assert!(!t.rig.a.unlock_dialog_presence(&challenge).unwrap());
+  assert_eq!(t.e.prompts(), 0);
+}
+
+#[test]
+fn a_dialog_proof_without_setup_asks_for_setup() {
+  let t = touch(false);
+  let challenge = dialog_challenge(vec![own_fp(&t.rig)]);
+  assert_eq!(t.rig.a.sign_dialog_presence(&challenge, "s_abcdef2345", "0123456789abcdef", 0).unwrap_err(), crate::manager::presence::NOT_SET_UP);
+}

@@ -170,6 +170,12 @@ pub trait RelayPort: Send + Sync {
   fn publish_presence(&self) -> Result<usize, String> {
     Err("chat sync is not set up".into())
   }
+  fn unlock_dialog_presence(&self, _challenge: &tmgr_ipc::chat::DialogPresence) -> Result<bool, String> {
+    Ok(false)
+  }
+  fn sign_dialog_presence(&self, _challenge: &tmgr_ipc::chat::DialogPresence, _session: &str, _dialog_id: &str, _option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+    Ok(None)
+  }
   fn poll_once(&self) -> Result<Vec<ChatMessage>, String>;
   fn take_receipts(&self) -> Vec<Receipt> {
     vec![]
@@ -193,7 +199,7 @@ pub trait RelayPort: Send + Sync {
   fn session_ctrl_rpc(&self, _room: &RoomRef, _op: tmgr_ipc::session_ctrl::SessionCtrlOp, _question_id: Option<&str>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     Err("chat sync is not set up".into())
   }
-  fn resolve_dialog_rpc(&self, _room: &RoomRef, _dialog_id: &str, _option_index: Option<u8>, _cancel: Option<bool>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
+  fn resolve_dialog_rpc(&self, _room: &RoomRef, _dialog_id: &str, _option_index: Option<u8>, _cancel: Option<bool>, _presence: Option<tmgr_ipc::chat::DialogPresenceProof>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     Err("chat sync is not set up".into())
   }
   fn switch_session(&self, _room: &RoomRef, _to_profile: &str, _to_model: &str) -> Result<String, String> {

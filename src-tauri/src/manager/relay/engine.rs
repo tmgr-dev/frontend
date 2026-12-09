@@ -23,8 +23,8 @@ use tmgr_ipc::chat::{ActivityState, ChatActivity, PollPick};
 use tmgr_phone::{b64, b64_decode, h, hex, Error};
 use tmgr_spawn_auth::PermitKey;
 
-use super::super::presence::{Presence, ANSWER_REASON, NOT_SET_UP, SETUP_REASON};
-use super::permit::{needs_presence, sign_answer, PermitAnswer, PermitBook, StoredPermit};
+use super::super::presence::{Presence, ANSWER_REASON, DIALOG_REASON, NOT_SET_UP, SETUP_REASON};
+use super::permit::{dialog_presence_message, needs_presence, sign_answer, PermitAnswer, PermitBook, StoredPermit};
 use super::poll::{build_answer, PollBook};
 use super::port::{DeviceState, PendingJoin, PendingRevoke, Receipt, ReceiptState, RelayPort, SeqGap, TrustAlert, TrustDevice, TrustState};
 use super::ports::{KeyStore, LogCap, Slot, Transport};
@@ -405,6 +405,7 @@ struct CtrlArgs<'a> {
   option_index: Option<u8>,
   cancel: Option<bool>,
   name: Option<&'a str>,
+  presence: Option<tmgr_ipc::chat::DialogPresenceProof>,
 }
 
 struct PendingSessionCtrlReq {
@@ -2104,6 +2105,35 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     self.presence.clone().map(Some).ok_or_else(|| NOT_SET_UP.to_owned())
   }
 
+  fn dialog_presence_string(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<(String, String)>, String> {
+    let g = self.lock();
+    let (_, keys) = Self::own(&g)?;
+    let own_fp = keys.fingerprint();
+    Ok(dialog_presence_message(&self.cfg.user_id.to_string(), &own_fp, challenge, session, dialog_id, option)?.map(|m| (own_fp, m)))
+  }
+
+  pub fn unlock_dialog_presence(&self, challenge: &tmgr_ipc::chat::DialogPresence) -> Result<bool, String> {
+    let Ok(own_fp) = Self::own(&self.lock()).map(|(_, keys)| keys.fingerprint()) else {
+      return Ok(false);
+    };
+    if !challenge.fps.contains(&own_fp) {
+      return Ok(false);
+    }
+    let p = self.presence.clone().ok_or_else(|| NOT_SET_UP.to_owned())?;
+    p.unlock(DIALOG_REASON)?;
+    Ok(true)
+  }
+
+  pub fn sign_dialog_presence(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+    let Some((device_fp, message)) = self.dialog_presence_string(challenge, session, dialog_id, option)? else {
+      return Ok(None);
+    };
+    let p = self.presence.clone().ok_or_else(|| NOT_SET_UP.to_owned())?;
+    p.unlock(DIALOG_REASON)?;
+    let sig = p.sign_unlocked(&message)?;
+    Ok(Some(tmgr_ipc::chat::DialogPresenceProof { device_fp, sig }))
+  }
+
   /// Sends this desktop's Touch ID key to every trusted runner; each owner approves it there once.
   pub fn publish_presence(&self) -> Result<usize, String> {
     let p = self.presence.clone().ok_or_else(|| NOT_SET_UP.to_owned())?;
@@ -2467,8 +2497,8 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     self.session_ctrl_rpc_full(room, tmgr_ipc::session_ctrl::SessionCtrlOp::Rename, CtrlArgs { name: Some(name), ..Default::default() }).map(drop)
   }
 
-  pub fn resolve_dialog_rpc(&self, room: &RoomRef, dialog_id: &str, option_index: Option<u8>, cancel: Option<bool>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
-    self.session_ctrl_rpc_full(room, tmgr_ipc::session_ctrl::SessionCtrlOp::ResolveDialog, CtrlArgs { dialog_id: Some(dialog_id), option_index, cancel, ..Default::default() })
+  pub fn resolve_dialog_rpc(&self, room: &RoomRef, dialog_id: &str, option_index: Option<u8>, cancel: Option<bool>, presence: Option<tmgr_ipc::chat::DialogPresenceProof>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
+    self.session_ctrl_rpc_full(room, tmgr_ipc::session_ctrl::SessionCtrlOp::ResolveDialog, CtrlArgs { dialog_id: Some(dialog_id), option_index, cancel, presence, ..Default::default() })
   }
 
   fn session_ctrl_rpc_full(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, args: CtrlArgs<'_>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
@@ -2493,7 +2523,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       option_index: args.option_index,
       cancel: args.cancel,
       name: args.name.map(str::to_owned),
-      presence: None,
+      presence: args.presence,
       dangerous_ack: None,
       exp_ms: now.saturating_add(if long_op { 40_000 } else { 15_000 }),
     };
@@ -2811,8 +2841,14 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
     RelayEngine::session_ctrl_rpc(self, room, op, question_id)
   }
 
-  fn resolve_dialog_rpc(&self, room: &RoomRef, dialog_id: &str, option_index: Option<u8>, cancel: Option<bool>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
-    RelayEngine::resolve_dialog_rpc(self, room, dialog_id, option_index, cancel)
+  fn resolve_dialog_rpc(&self, room: &RoomRef, dialog_id: &str, option_index: Option<u8>, cancel: Option<bool>, presence: Option<tmgr_ipc::chat::DialogPresenceProof>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
+    RelayEngine::resolve_dialog_rpc(self, room, dialog_id, option_index, cancel, presence)
+  }
+  fn unlock_dialog_presence(&self, challenge: &tmgr_ipc::chat::DialogPresence) -> Result<bool, String> {
+    RelayEngine::unlock_dialog_presence(self, challenge)
+  }
+  fn sign_dialog_presence(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+    RelayEngine::sign_dialog_presence(self, challenge, session, dialog_id, option)
   }
   fn switch_session(&self, room: &RoomRef, to_profile: &str, to_model: &str) -> Result<String, String> {
     RelayEngine::switch_session(self, room, to_profile, to_model)

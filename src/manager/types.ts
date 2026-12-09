@@ -265,6 +265,15 @@ export interface InteractiveDialog {
 	options: InteractiveDialogOption[];
 	cancelable?: boolean;
 	dangerous?: boolean;
+	presence?: DialogPresence;
+}
+
+export interface DialogPresence {
+	runner_id: string;
+	runner_fp: string;
+	nonce: string;
+	exp_ms: number;
+	fps: string[];
 }
 
 export interface CaptureBlocked {
