@@ -466,3 +466,26 @@ async fn plain_login_requests_both_skills_scopes() {
     assert!(scopes.contains(&json!("skills:read")));
     assert!(scopes.contains(&json!("skills:write")));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_default_login_requests_workspaces_create() {
+    let env = Env::new().await;
+    mock_device_code(&env, 0).await;
+    Mock::given(method("POST"))
+        .and(path("/api/auth/device/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {
+            "access_token": ACCESS, "refresh_token": REFRESH, "expires_in": 3600, "scopes": ["tasks:read"]
+        }})))
+        .mount(&env.server)
+        .await;
+    mock_current(&env, ACCESS).await;
+    let out = env.cmd().args(["login", "--no-browser"]).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let body: serde_json::Value =
+        serde_json::from_slice(&env.requests_to("/api/auth/device/code").await[0].body).unwrap();
+    assert!(body["scopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s == "workspaces:create"));
+}

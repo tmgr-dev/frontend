@@ -1013,6 +1013,7 @@
 		},
 		"deviceScope": {
 			"workspacesRead": "Zobacz swoje przestrzenie robocze, statusy i projekty",
+			"workspacesCreate": "Twórz przestrzenie robocze",
 			"tasksRead": "Czytaj zadania i ich komentarze",
 			"tasksWrite": "Zmieniaj status i pola zadań",
 			"tasksCreate": "Twórz zadania",

@@ -1013,6 +1013,7 @@
 		},
 		"deviceScope": {
 			"workspacesRead": "Voir vos espaces de travail, statuts et projets",
+			"workspacesCreate": "Créer des espaces de travail",
 			"tasksRead": "Lire les tâches et leurs commentaires",
 			"tasksWrite": "Modifier le statut et les champs des tâches",
 			"tasksCreate": "Créer des tâches",

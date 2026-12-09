@@ -1013,6 +1013,7 @@
 		},
 		"deviceScope": {
 			"workspacesRead": "ワークスペース、ステータス、プロジェクトを表示",
+			"workspacesCreate": "ワークスペースを作成",
 			"tasksRead": "タスクとそのコメントを読み取り",
 			"tasksWrite": "タスクのステータスとフィールドを変更",
 			"tasksCreate": "タスクを作成",

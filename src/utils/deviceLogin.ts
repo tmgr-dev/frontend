@@ -2,6 +2,7 @@ import { t } from '@/i18n';
 
 export const SCOPE_KEYS: Record<string, string> = {
 	'workspaces:read': 'settingsPages.helpers.deviceScope.workspacesRead',
+	'workspaces:create': 'settingsPages.helpers.deviceScope.workspacesCreate',
 	'tasks:read': 'settingsPages.helpers.deviceScope.tasksRead',
 	'tasks:write': 'settingsPages.helpers.deviceScope.tasksWrite',
 	'tasks:create': 'settingsPages.helpers.deviceScope.tasksCreate',

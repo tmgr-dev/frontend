@@ -1081,6 +1081,7 @@
 		},
 		"deviceScope": {
 			"workspacesRead": "See your workspaces, statuses and projects",
+			"workspacesCreate": "Create workspaces",
 			"tasksRead": "Read tasks and their comments",
 			"tasksWrite": "Change task status and fields",
 			"tasksCreate": "Create tasks",

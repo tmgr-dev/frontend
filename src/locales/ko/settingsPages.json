@@ -1013,6 +1013,7 @@
 		},
 		"deviceScope": {
 			"workspacesRead": "워크스페이스, 상태, 프로젝트 보기",
+			"workspacesCreate": "워크스페이스 만들기",
 			"tasksRead": "작업과 댓글 읽기",
 			"tasksWrite": "작업 상태와 필드 변경",
 			"tasksCreate": "작업 만들기",

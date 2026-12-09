@@ -320,6 +320,14 @@ pub enum WsCommand {
         /// Workspace code (asked for in a terminal when omitted)
         code: Option<String>,
     },
+    /// Create a cloud workspace
+    Create {
+        /// Workspace name (1 to 255 characters)
+        name: String,
+        /// Workspace code (letters, digits, - and _); the server picks one when omitted
+        #[arg(long)]
+        code: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]

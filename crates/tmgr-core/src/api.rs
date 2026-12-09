@@ -13,8 +13,9 @@ use std::cell::{Cell, RefCell};
 use std::io::Read;
 use std::time::Duration;
 
-pub const DEFAULT_SCOPES: [&str; 9] = [
+pub const DEFAULT_SCOPES: [&str; 10] = [
     "workspaces:read",
+    "workspaces:create",
     "tasks:read",
     "tasks:write",
     "tasks:create",
@@ -532,6 +533,20 @@ impl Client {
         items(self.request(Method::GET, "/api/workspaces", &[], None, "workspaces:read")?)
     }
 
+    pub fn create_workspace(&self, name: &str, code: Option<&str>) -> Result<Workspace> {
+        let mut body = json!({ "name": name });
+        if let Some(code) = code {
+            body["code"] = json!(code);
+        }
+        parse(unwrap_data(self.request(
+            Method::POST,
+            "/api/workspaces",
+            &[],
+            Some(&body),
+            "workspaces:create",
+        )?))
+    }
+
     pub fn statuses(&self, workspace_id: i64) -> Result<Vec<Status>> {
         items(self.request(
             Method::GET,
@@ -834,7 +849,7 @@ mod tests {
         assert!(e.message.contains("tasks:create"));
         assert_eq!(
             e.hint.as_deref(),
-            Some("tmgr login --scopes workspaces:read,tasks:read,tasks:write,tasks:create,comments:create,time:read,time:write,skills:read,skills:write")
+            Some("tmgr login --scopes workspaces:read,workspaces:create,tasks:read,tasks:write,tasks:create,comments:create,time:read,time:write,skills:read,skills:write")
         );
         let e = map_error(403, &json!({"error": "insufficient_scope"}), "pages:read");
         assert!(e.hint.unwrap().ends_with(",pages:read"));

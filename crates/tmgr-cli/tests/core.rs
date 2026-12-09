@@ -246,3 +246,113 @@ async fn concurrent_processes_refresh_once_and_share_the_rotated_tokens() {
     );
     assert_eq!(env.requests_to("/api/auth/refresh").await.len(), 1);
 }
+
+async fn mock_workspace_list(env: &Env) {
+    env.mock_json(
+        "/api/workspaces",
+        json!({"data": [{"id": 1, "name": "Personal", "code": "personal", "is_default": true}]}),
+    )
+    .await;
+}
+
+async fn mock_workspace_create(env: &Env, response: ResponseTemplate) {
+    Mock::given(method("POST"))
+        .and(path("/api/workspaces"))
+        .and(header("authorization", format!("Bearer {ACCESS}").as_str()))
+        .respond_with(response)
+        .mount(&env.server)
+        .await;
+}
+
+fn posts(reqs: Vec<wiremock::Request>) -> Vec<wiremock::Request> {
+    reqs.into_iter()
+        .filter(|r| r.method == wiremock::http::Method::POST)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ws_create_prints_the_new_workspace() {
+    let env = Env::new().await;
+    env.login_seed();
+    mock_workspace_list(&env).await;
+    mock_workspace_create(
+        &env,
+        ResponseTemplate::new(201)
+            .set_body_json(json!({"data": {"id": 7, "code": "docs", "name": "Docs"}})),
+    )
+    .await;
+    let out = env
+        .cmd()
+        .args(["ws", "create", "  Docs ", "--code", "docs"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("created workspace docs (#7)"),
+        "{}",
+        text(&out.stdout)
+    );
+    let sent = posts(env.requests_to("/api/workspaces").await);
+    assert_eq!(sent.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&sent[0].body).unwrap();
+    assert_eq!(body, json!({"name": "Docs", "code": "docs"}));
+
+    let out = env
+        .cmd()
+        .args(["ws", "create", "Docs", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let v = stdout_json(&out);
+    assert_eq!(
+        v["data"]["workspace"],
+        json!({"id": 7, "code": "docs", "name": "Docs"})
+    );
+    let sent = posts(env.requests_to("/api/workspaces").await);
+    let body: serde_json::Value = serde_json::from_slice(&sent[1].body).unwrap();
+    assert_eq!(body, json!({"name": "Docs"}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ws_create_without_the_scope_exits_5_with_a_hint() {
+    let env = Env::new().await;
+    env.login_seed();
+    mock_workspace_create(
+        &env,
+        ResponseTemplate::new(403).set_body_json(json!({"error": "insufficient_scope"})),
+    )
+    .await;
+    let out = env.cmd().args(["ws", "create", "Docs"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(5));
+    let err = text(&out.stderr);
+    assert!(err.contains("needs scope workspaces:create"), "{err}");
+    assert!(err.contains("workspaces:create"), "{err}");
+    assert!(err.contains("hint: tmgr login --scopes"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ws_create_refuses_bad_input_without_creating_anything() {
+    let env = Env::new().await;
+    env.login_seed();
+    mock_workspace_list(&env).await;
+    mock_workspace_create(
+        &env,
+        ResponseTemplate::new(201)
+            .set_body_json(json!({"data": {"id": 7, "code": "docs", "name": "Docs"}})),
+    )
+    .await;
+    for args in [
+        vec!["ws", "create", "Docs", "--code", "a/b"],
+        vec!["ws", "create", "Docs", "--code", "PERSONAL"],
+        vec!["ws", "create", "   "],
+    ] {
+        let out = env.cmd().args(&args).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+    }
+    assert!(posts(env.requests_to("/api/workspaces").await).is_empty());
+}

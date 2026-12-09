@@ -40,7 +40,7 @@ describe('isCompleteUserCode', () => {
 
 describe('scope descriptions', () => {
 	it('describes all fourteen scopes', () => {
-		expect(Object.keys(SCOPE_KEYS)).toHaveLength(17);
+		expect(Object.keys(SCOPE_KEYS)).toHaveLength(18);
 		expect(describeScope('agent-status:write')).toBe(
 			'Share your local AI agent status (working, waiting, done) with your workspace',
 		);

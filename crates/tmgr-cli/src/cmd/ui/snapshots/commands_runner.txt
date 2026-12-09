@@ -96,6 +96,7 @@ auth status | Account | -
 ws | Account | -
 ws list | Account | -
 ws use | Account | code
+ws create | Account | name, code
 status | Tasks | -
 task show | Tasks | reference, comments, max_desc
 task confirm | Tasks | reference

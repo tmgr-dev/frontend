@@ -1013,6 +1013,7 @@
 		},
 		"deviceScope": {
 			"workspacesRead": "查看你的工作区、状态和项目",
+			"workspacesCreate": "创建工作区",
 			"tasksRead": "读取任务及其评论",
 			"tasksWrite": "更改任务状态和字段",
 			"tasksCreate": "创建任务",

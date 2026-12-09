@@ -1013,6 +1013,7 @@
 		},
 		"deviceScope": {
 			"workspacesRead": "Deine Arbeitsbereiche, Status und Projekte sehen",
+			"workspacesCreate": "Arbeitsbereiche erstellen",
 			"tasksRead": "Aufgaben und ihre Kommentare lesen",
 			"tasksWrite": "Status und Felder von Aufgaben ändern",
 			"tasksCreate": "Aufgaben erstellen",
