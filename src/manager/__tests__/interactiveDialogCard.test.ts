@@ -65,6 +65,7 @@ const sampleDialog: InteractiveDialog = {
 const mountCard = (initialProps: {
 	dialog: InteractiveDialog;
 	canResolve?: boolean;
+	local?: boolean;
 	busy?: boolean;
 	error?: string;
 }) => {
@@ -81,6 +82,7 @@ const mountCard = (initialProps: {
 	const state = reactive({
 		dialog: initialProps.dialog,
 		canResolve: initialProps.canResolve ?? true,
+		local: initialProps.local ?? true,
 		busy: initialProps.busy ?? false,
 		error: initialProps.error ?? '',
 	});
@@ -89,6 +91,7 @@ const mountCard = (initialProps: {
 			h(InteractiveDialogCard, {
 				dialog: state.dialog,
 				canResolve: state.canResolve,
+				local: state.local,
 				busy: state.busy,
 				error: state.error,
 				onChoose: (idx: number) => chosen.push(idx),
@@ -205,5 +208,37 @@ describe('InteractiveDialogCard', () => {
 		expect(host.textContent).not.toContain('Dangerous prompt');
 		expect(host.querySelector('.idialog-settings')).toBeNull();
 		unmount();
+	});
+
+	it('hides the settings button and the Desktop may answer hint for a remote runner', () => {
+		const { host, unmount } = mountCard({ dialog: sampleDialog, local: false });
+		expect(host.querySelector('.idialog-settings')).toBeNull();
+		expect(host.textContent).toContain(
+			'answer it on the phone or in the terminal',
+		);
+		expect(host.textContent).not.toContain('Desktop may answer');
+		unmount();
+	});
+
+	it('shows the dangerous text, not the Touch ID hint, once the backend strips the challenge for this Mac', () => {
+		const { host, unmount } = mountCard({
+			dialog: { ...sampleDialog, presence: undefined },
+		});
+		expect(host.textContent).not.toContain('Touch ID');
+		expect(host.querySelector('.idialog-settings')).not.toBeNull();
+		unmount();
+	});
+
+	it('focuses the Desktop may answer control, not the remote policy', () => {
+		const read = (f: string) => readFileSync(join(dir, '..', f), 'utf8');
+		expect(read('components/PermitPolicy.vue')).toMatch(
+			/<div class="mgr-policy mgr-permit-policy">/,
+		);
+		expect(read('components/RemotePolicy.vue')).not.toContain(
+			'mgr-permit-policy',
+		);
+		expect(read('App.vue')).toContain(
+			"document.querySelector('.mgr-permit-policy')",
+		);
 	});
 });

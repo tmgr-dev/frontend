@@ -24,8 +24,13 @@
 			{{ $t('manager.interactiveDialog.touchIdHint') }}
 		</div>
 		<div v-else-if="isDangerous && canResolve" class="idialog-warn">
-			{{ $t('manager.interactiveDialog.dangerHint') }}
+			{{
+				local
+					? $t('manager.interactiveDialog.dangerHintLocal')
+					: $t('manager.interactiveDialog.dangerHint')
+			}}
 			<button
+				v-if="local"
 				type="button"
 				class="btn sm idialog-settings"
 				@click="$emit('open-settings')"
@@ -85,6 +90,7 @@
 				required: true,
 			},
 			canResolve: { type: Boolean, default: true },
+			local: { type: Boolean, default: true },
 			busy: { type: Boolean, default: false },
 			error: { type: String, default: '' },
 		},

@@ -249,6 +249,7 @@
 										liveDialogOf(message)!.room.local === true ||
 										liveDialogOf(message)!.room.can_resolve_dialog === true
 									"
+									:local="liveDialogOf(message)!.room.local === true"
 									:busy="!!store.dialogBusyByRoom[dialogKey(message)]"
 									:error="store.dialogErrorByRoom[dialogKey(message)] || ''"
 									@choose="
@@ -330,6 +331,7 @@
 					:can-resolve="
 						activeInfo.local === true || activeInfo.can_resolve_dialog === true
 					"
+					:local="activeInfo.local === true"
 					:busy="!!(store.activeKey && store.dialogBusyByRoom[store.activeKey])"
 					:error="
 						(store.activeKey && store.dialogErrorByRoom[store.activeKey]) || ''
@@ -1700,7 +1702,7 @@
 				talkMode.cancelStopAgent();
 			},
 			focusPermitPolicy() {
-				const box = document.querySelector('.mgr-policy');
+				const box = document.querySelector('.mgr-permit-policy');
 				box?.scrollIntoView({ block: 'center' });
 				box?.querySelector<HTMLInputElement>('input:checked, input')?.focus();
 			},

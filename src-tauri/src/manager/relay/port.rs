@@ -173,6 +173,12 @@ pub trait RelayPort: Send + Sync {
   fn unlock_dialog_presence(&self, _challenge: &tmgr_ipc::chat::DialogPresence) -> Result<bool, String> {
     Ok(false)
   }
+  fn can_confirm_dialog(&self, _challenge: &tmgr_ipc::chat::DialogPresence) -> bool {
+    false
+  }
+  fn sign_dialog_presence_unlocked(&self, _challenge: &tmgr_ipc::chat::DialogPresence, _session: &str, _dialog_id: &str, _option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+    Ok(None)
+  }
   fn sign_dialog_presence(&self, _challenge: &tmgr_ipc::chat::DialogPresence, _session: &str, _dialog_id: &str, _option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
     Ok(None)
   }
