@@ -302,14 +302,14 @@ mod tests {
 
     #[test]
     fn a_confirmation_for_another_option_dialog_nonce_session_or_runner_is_refused() {
-        let edits: Vec<Box<dyn Fn(&mut DialogPresenceRecord)>> = vec![
-            Box::new(|r| r.option = 1),
-            Box::new(|r| r.dialog_id = "fedcba9876543210".into()),
-            Box::new(|r| r.nonce = "cd".repeat(16)),
-            Box::new(|r| r.session = "s_zzzzzzzzzz".into()),
-            Box::new(|r| r.runner_id = "mx_00bb".into()),
-            Box::new(|r| r.runner_fp = "e".repeat(64)),
-            Box::new(|r| r.exp_ms -= 1),
+        let edits: [fn(&mut DialogPresenceRecord); _] = [
+            |r| r.option = 1,
+            |r| r.dialog_id = "fedcba9876543210".into(),
+            |r| r.nonce = "cd".repeat(16),
+            |r| r.session = "s_zzzzzzzzzz".into(),
+            |r| r.runner_id = "mx_00bb".into(),
+            |r| r.runner_fp = "e".repeat(64),
+            |r| r.exp_ms -= 1,
         ];
         for edit in edits {
             let mut live = record();
@@ -320,13 +320,13 @@ mod tests {
 
     #[test]
     fn a_field_with_a_colon_or_bad_format_never_builds_a_string() {
-        let edits: Vec<Box<dyn Fn(&mut DialogPresenceRecord)>> = vec![
-            Box::new(|r| r.user_id = "4:2".into()),
-            Box::new(|r| r.runner_id = "mx_00aa:x".into()),
-            Box::new(|r| r.session = "s_abc:efghij".into()),
-            Box::new(|r| r.dialog_id = "0123456789abcde:".into()),
-            Box::new(|r| r.nonce = "AB".repeat(16)),
-            Box::new(|r| r.exp_ms = MAX_SAFE_INT + 1),
+        let edits: [fn(&mut DialogPresenceRecord); _] = [
+            |r| r.user_id = "4:2".into(),
+            |r| r.runner_id = "mx_00aa:x".into(),
+            |r| r.session = "s_abc:efghij".into(),
+            |r| r.dialog_id = "0123456789abcde:".into(),
+            |r| r.nonce = "AB".repeat(16),
+            |r| r.exp_ms = MAX_SAFE_INT + 1,
         ];
         for edit in edits {
             let mut r = record();
