@@ -145,6 +145,15 @@ export const isTypedDelivered = (
 export const unpickedLabel = (card: CardView): string | null =>
 	card.unpicked ? t('decisions.unpicked') : null;
 
+export const reopenedNotice = (card: CardView): string | null => {
+	if (!card.reopened) return null;
+	const { previous } = card.reopened;
+	const head = t('decisions.reopened.notice');
+	return previous
+		? `${head} ${t('decisions.reopened.previous', { answer: answerSummary(card, previous) })}`
+		: head;
+};
+
 export type ListenState = 'on' | 'online' | 'off';
 
 export const listenState = (card: CardView): ListenState | null => {

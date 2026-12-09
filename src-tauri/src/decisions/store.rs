@@ -171,6 +171,7 @@ pub struct CardView {
   pub answer: Option<Event>,
   pub messages: Vec<MessageView>,
   pub unpicked: bool,
+  pub reopened: Option<ReopenedView>,
   pub priority: String,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub manual_rank: Option<i64>,
@@ -183,6 +184,12 @@ pub struct CardView {
   pub code: Option<CodeIn>,
   #[serde(skip)]
   pub first_patch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReopenedView {
+  pub at_ms: i64,
+  pub previous: Option<Event>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -245,6 +252,7 @@ pub struct Created {
   pub fresh: bool,
   pub changed: bool,
   pub outcome: &'static str,
+  pub reopened: bool,
   pub card: CardIn,
   pub similar: Vec<Found>,
 }
@@ -1046,6 +1054,14 @@ impl Store {
     if has_rank == 0 {
       tx.execute("ALTER TABLE cards ADD COLUMN manual_rank INTEGER", []).map_err(sql_err)?;
     }
+    for col in ["reopened_ms", "reopened_seq"] {
+      let has: i64 = tx
+        .query_row("SELECT COUNT(*) FROM pragma_table_info('cards') WHERE name=?1", [col], |r| r.get(0))
+        .map_err(sql_err)?;
+      if has == 0 {
+        tx.execute(&format!("ALTER TABLE cards ADD COLUMN {col} INTEGER"), []).map_err(sql_err)?;
+      }
+    }
     if !had_comments {
       tx
         .execute(
@@ -1179,7 +1195,7 @@ impl Store {
         OUTCOME_FINAL
       };
       let card = serde_json::from_str(&existing.card).map_err(json_err)?;
-      return Ok(Created { id: canon, fresh: false, changed: false, outcome, card, similar: Vec::new() });
+      return Ok(Created { id: canon, fresh: false, changed: false, outcome, reopened: false, card, similar: Vec::new() });
     }
     if let Some(ActionIn::Pr(p)) = &card.action {
       let spec = card
@@ -1195,10 +1211,7 @@ impl Store {
     if let Some((target, old)) = target {
       let tx = self.conn.transaction().map_err(sql_err)?;
       tx.execute("INSERT INTO aliases(alias, card_id) VALUES(?1, ?2)", params![id, target.id]).map_err(sql_err)?;
-      if !is_live(&target.state) {
-        tx.commit().map_err(sql_err)?;
-        return Ok(Created { id: target.id, fresh: false, changed: false, outcome: OUTCOME_FINAL, card, similar: Vec::new() });
-      }
+      let reopened = !is_live(&target.state);
       card.id = Some(target.id.clone());
       card.key = card.key.take().or(old.key);
       if !priority_stated {
@@ -1212,14 +1225,22 @@ impl Store {
         params![target.id, serde_json::to_string(&card).map_err(json_err)?, now_ms()],
       )
       .map_err(sql_err)?;
+      if reopened {
+        tx.execute(
+          "UPDATE cards SET state='open', answer=NULL, reopened_ms=?2,
+             reopened_seq=(SELECT COALESCE(MAX(seq),0) FROM events WHERE card_id=?1) WHERE id=?1",
+          params![target.id, now_ms()],
+        )
+        .map_err(sql_err)?;
+      }
       tx.execute("DELETE FROM patches WHERE card_id=?1", [&target.id]).map_err(sql_err)?;
       insert_patches(&tx, &target.id, &patches)?;
       tx.commit().map_err(sql_err)?;
-      return Ok(Created { id: target.id, fresh: false, changed: true, outcome: OUTCOME_UPDATED, card, similar: Vec::new() });
+      return Ok(Created { id: target.id, fresh: false, changed: true, outcome: OUTCOME_UPDATED, reopened, card, similar: Vec::new() });
     }
     let similar = self.similar(&card, !patches.is_empty())?;
     if let Some(best) = similar.first().map(|f| f.card_id.clone()) {
-      return Ok(Created { id: best, fresh: false, changed: false, outcome: OUTCOME_SIMILAR, card, similar });
+      return Ok(Created { id: best, fresh: false, changed: false, outcome: OUTCOME_SIMILAR, reopened: false, card, similar });
     }
     let tx = self.conn.transaction().map_err(sql_err)?;
     if card.supersede && card.reply_via == "hook" {
@@ -1247,7 +1268,7 @@ impl Store {
     .map_err(sql_err)?;
     insert_patches(&tx, &id, &patches)?;
     tx.commit().map_err(sql_err)?;
-    Ok(Created { id, fresh: true, changed: true, outcome: OUTCOME_CREATED, card, similar: Vec::new() })
+    Ok(Created { id, fresh: true, changed: true, outcome: OUTCOME_CREATED, reopened: false, card, similar: Vec::new() })
   }
 
   fn resolve(&self, id: &str) -> Result<Option<String>, String> {
@@ -1415,6 +1436,23 @@ impl Store {
     Ok(age > UNPICKED_MS && age <= UNPICKED_WINDOW_MS)
   }
 
+  fn reopened_view(&self, r: &Row) -> Result<Option<ReopenedView>, String> {
+    if !is_live(&r.state) {
+      return Ok(None);
+    }
+    let marks: (Option<i64>, Option<i64>) = self
+      .conn
+      .query_row("SELECT reopened_ms, reopened_seq FROM cards WHERE id=?1", [&r.id], |m| Ok((m.get(0)?, m.get(1)?)))
+      .map_err(sql_err)?;
+    let (Some(at_ms), Some(seq)) = marks else { return Ok(None) };
+    let previous = self
+      .events(&r.id)?
+      .into_iter()
+      .rev()
+      .find(|e| e.seq <= seq as u64 && e.kind == "answer" && !e.deferred);
+    Ok(Some(ReopenedView { at_ms, previous }))
+  }
+
   fn view(&self, r: Row, now: i64) -> Result<CardView, String> {
     let c: CardIn = serde_json::from_str(&r.card).map_err(json_err)?;
     let answer = r.answer.as_deref().map(serde_json::from_str::<Event>).transpose().map_err(json_err)?;
@@ -1460,6 +1498,7 @@ impl Store {
     let unpicked = self.unpicked(&r, &c, answer.as_ref(), now)?;
     let action = self.action_view(&r.id, &c)?;
     let withdrawn = self.withdrawn_view(&r)?;
+    let reopened = self.reopened_view(&r)?;
     let manual_rank = r.manual_rank.filter(|_| is_live(&r.state));
     Ok(CardView {
       id: r.id,
@@ -1489,6 +1528,7 @@ impl Store {
       answer,
       messages,
       unpicked,
+      reopened,
       priority: c.priority.unwrap_or_else(|| DEFAULT_PRIORITY.into()),
       manual_rank,
       withdrawn,
@@ -2041,7 +2081,7 @@ impl Store {
     conn
       .execute("INSERT INTO events(card_id, seq, json, at_ms) VALUES(?1, ?2, ?3, ?4)", params![id, seq as i64, json, now_ms()])
       .map_err(sql_err)?;
-    conn.execute("UPDATE cards SET state=?2, answer=?3, session_gone=CASE WHEN ?2='deferred' THEN session_gone ELSE 0 END WHERE id=?1", params![id, state, json])
+    conn.execute("UPDATE cards SET state=?2, answer=?3, reopened_ms=NULL, session_gone=CASE WHEN ?2='deferred' THEN session_gone ELSE 0 END WHERE id=?1", params![id, state, json])
       .map_err(sql_err)?;
     Ok((event, card))
   }
@@ -2637,7 +2677,11 @@ impl Store {
 
   pub fn wait_event(&self, id: &str, since: u64, final_only: bool) -> Result<Option<Event>, String> {
     let events = self.events(id)?;
-    if let Some(e) = events.iter().rev().find(|e| e.is_final()) {
+    let floor: i64 = self
+      .conn
+      .query_row("SELECT COALESCE(reopened_seq,0) FROM cards WHERE id=?1", [self.canon(id)?], |r| r.get(0))
+      .map_err(sql_err)?;
+    if let Some(e) = events.iter().rev().find(|e| e.is_final() && e.seq as i64 > floor) {
       return Ok(Some(e.clone()));
     }
     if final_only {
@@ -3305,22 +3349,47 @@ mod tests {
   }
 
   #[test]
-  fn answered_and_dismissed_targets_are_never_reopened() {
+  fn answered_and_dismissed_targets_reopen_with_the_previous_answer_kept() {
     let mut s = mem();
     for dismissed in [false, true] {
       let a = s.create_id(card("a"));
       s.answer(&a, AnswerIn { choice: Some("a".into()), dismissed, ..Default::default() }).unwrap();
       let b = new_card_id();
       let r = s.create(CardIn { id: Some(b.clone()), patches: vec![patch("p", "x")], ..replacing("again", &a) }).unwrap();
-      assert_eq!((r.id.as_str(), r.fresh, r.changed, r.outcome), (a.as_str(), false, false, "final"));
+      assert_eq!((r.id.as_str(), r.fresh, r.changed, r.outcome, r.reopened), (a.as_str(), false, true, "updated", true));
       let v = s.get(&b).unwrap().unwrap();
-      assert_eq!((v.id.as_str(), v.title.as_str()), (a.as_str(), "a"));
-      assert!(v.patches.is_empty() && v.updated_ms.is_none());
-      assert_eq!(s.wait_event(&b, 0, true).unwrap().unwrap().dismissed, dismissed);
+      assert_eq!((v.id.as_str(), v.title.as_str(), v.state.as_str()), (a.as_str(), "again", "open"));
+      assert!(v.answer.is_none() && v.updated_ms.is_some());
+      let re = v.reopened.unwrap();
+      assert_eq!(re.previous.unwrap().dismissed, dismissed);
+      assert_eq!(s.events(&a).unwrap().len(), 1);
+      assert!(s.wait_event(&a, 0, true).unwrap().is_none());
+      assert!(s.wait_event(&b, 0, true).unwrap().is_none());
+      let (e, _) = s.answer(&a, AnswerIn { choice: Some("b".into()), ..Default::default() }).unwrap();
+      assert_eq!(e.seq, 2);
+      assert_eq!(s.wait_event(&a, 0, true).unwrap().unwrap().seq, 2);
+      assert!(s.get(&a).unwrap().unwrap().reopened.is_none());
+      assert_eq!(s.events(&a).unwrap().len(), 2);
       let redo = s.create(CardIn { id: Some(b), ..replacing("again", &a) }).unwrap();
       assert_eq!(redo.outcome, "final");
     }
     assert_eq!(s.list().unwrap().len(), 2);
+  }
+
+  #[test]
+  fn a_reopened_card_is_listed_open_and_the_badge_survives_until_answered() {
+    let mut s = mem();
+    let a = s.create_id(keyed("a", "k"));
+    s.answer(&a, pick_a()).unwrap();
+    assert!(s.get(&a).unwrap().unwrap().reopened.is_none());
+    let r = s.create(keyed("a2", "k")).unwrap();
+    assert!(r.reopened && r.id == a);
+    assert!(s.get(&a).unwrap().unwrap().reopened.is_some());
+    let again = s.create(keyed("a3", "k")).unwrap();
+    assert!(!again.reopened && again.outcome == "updated");
+    assert!(s.get(&a).unwrap().unwrap().reopened.is_some());
+    s.answer(&a, AnswerIn { deferred: true, ..Default::default() }).unwrap();
+    assert!(s.get(&a).unwrap().unwrap().reopened.is_none());
   }
 
   #[test]
@@ -3387,12 +3456,12 @@ mod tests {
   }
 
   #[test]
-  fn key_targets_the_newest_card_and_a_final_answer_stays_final() {
+  fn key_targets_the_newest_card_and_reopens_it_after_a_final_answer() {
     let mut s = mem();
     let a = s.create_id(keyed("a", "k"));
     s.answer(&a, pick_a()).unwrap();
     let again = s.create(keyed("a2", "k")).unwrap();
-    assert_eq!((again.id.as_str(), again.outcome), (a.as_str(), "final"));
+    assert_eq!((again.id.as_str(), again.outcome), (a.as_str(), "updated"));
     assert_eq!(s.list().unwrap().len(), 1);
   }
 
@@ -3793,15 +3862,15 @@ mod tests {
   }
 
   #[test]
-  fn similar_and_final_outcomes_register_no_target() {
+  fn similar_outcomes_register_no_target_and_a_reopen_registers_one() {
     let mut s = mem();
     let done = finished(&mut s, asked("Ship v2 release", "Which one?", Some("TM-1")));
     let sim = s.create_with(asked("Ship v2 release", "Which one?", Some("TM-1")), Some(inbox_for("/tmp/cc-socks/9.sock"))).unwrap();
     assert_eq!(sim.outcome, OUTCOME_SIMILAR);
     assert!(targets(&s, &done).is_empty());
-    let fin = s.create_with(replacing("again", &done), Some(inbox_for("/tmp/cc-socks/9.sock"))).unwrap();
-    assert_eq!(fin.outcome, OUTCOME_FINAL);
-    assert!(targets(&s, &done).is_empty());
+    let reopened = s.create_with(replacing("again", &done), Some(inbox_for("/tmp/cc-socks/9.sock"))).unwrap();
+    assert_eq!(reopened.outcome, OUTCOME_UPDATED);
+    assert_eq!(targets(&s, &done), ["/tmp/cc-socks/9.sock"]);
   }
 
   #[test]
@@ -4826,6 +4895,23 @@ mod tests {
     assert!(s.get(&live).unwrap().unwrap().push);
     assert!(!s.get(&dead).unwrap().unwrap().push);
     assert!(!s.get(&nopid).unwrap().unwrap().push);
+  }
+
+  #[test]
+  fn an_older_db_without_the_reopen_columns_is_migrated() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("decisions.db");
+    let mut s = Store::open(&path).unwrap();
+    let a = s.create_id(card("A"));
+    s.answer(&a, pick_a()).unwrap();
+    drop(s);
+    let c = Connection::open(&path).unwrap();
+    c.execute("ALTER TABLE cards DROP COLUMN reopened_ms", []).unwrap();
+    c.execute("ALTER TABLE cards DROP COLUMN reopened_seq", []).unwrap();
+    drop(c);
+    let mut s = Store::open(&path).unwrap();
+    assert!(s.create(replacing("A2", &a)).unwrap().reopened);
+    assert!(s.get(&a).unwrap().unwrap().reopened.is_some());
   }
 
   fn ranks(s: &Store, ids: &[&String]) -> Vec<Option<i64>> {

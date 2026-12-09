@@ -104,6 +104,9 @@
 
 		<div v-if="delivery" class="notice">{{ delivery }}</div>
 		<div v-if="unpicked" class="notice unpicked">{{ unpicked }}</div>
+		<div v-if="reopened" class="notice reopened" data-reopened>
+			{{ reopened }}
+		</div>
 
 		<div v-if="mode === 'final'" class="notice final">
 			<div class="what">{{ finalTitle }}</div>
@@ -243,6 +246,7 @@
 		listenLabel,
 		listenState,
 		unpickedLabel,
+		reopenedNotice,
 		type CardMode,
 		type ListenState,
 	} from '../answer';
@@ -320,6 +324,9 @@
 			},
 			unpicked(): string | null {
 				return unpickedLabel(this.card);
+			},
+			reopened(): string | null {
+				return reopenedNotice(this.card);
 			},
 			hasRecommended(): boolean {
 				return recommendedOption(this.card) !== null;

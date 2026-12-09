@@ -231,7 +231,10 @@ fn build(view: &CardView, session: &str, context_max: usize, skip: usize, light:
     agent: view.source.agent.clone(),
     source_title: view.source.title.clone(),
     session: session.to_owned(),
-    title: view.title.clone(),
+    title: match &view.reopened {
+      Some(_) => format!("Updated after close: {}", view.title),
+      None => view.title.clone(),
+    },
     question: view.question.clone(),
     context,
     context_cut,
