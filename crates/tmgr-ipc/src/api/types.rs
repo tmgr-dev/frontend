@@ -324,11 +324,14 @@ pub struct ResumeParams {
     pub no_sandbox: Option<NoSandbox>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForkParams {
     pub id: String,
+    #[serde(default)]
     pub agent_id: String,
     #[serde(default)]
     pub name: Option<String>,
@@ -336,6 +339,8 @@ pub struct ForkParams {
     pub cols: u16,
     #[serde(default = "default_rows")]
     pub rows: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
 /// The agent executable a human approved: canonical path and the SHA-256 of its contents.

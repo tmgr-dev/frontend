@@ -40,6 +40,23 @@ pub struct FolderData {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemoteFolderReq {
+    Projects,
+    Browse(String),
+    Worktrees,
+    Pin(String),
+    Unpin(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemoteFolderReply {
+    Projects(FolderData),
+    Browse { dir: String, entries: Vec<String> },
+    Worktrees(Vec<WorktreeDir>),
+    Pins(Vec<String>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderMark {
     pub branch: String,
     pub dirty: bool,

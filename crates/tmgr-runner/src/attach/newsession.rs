@@ -2084,6 +2084,18 @@ impl ViewState {
         self.new_session = Some(ns);
     }
 
+    pub fn take_remote_folder_reqs(&mut self) -> Vec<(String, folder_pick::RemoteFolderReq)> {
+        Vec::new()
+    }
+
+    pub fn apply_remote_folders(
+        &mut self,
+        _link: &str,
+        _req: &folder_pick::RemoteFolderReq,
+        _reply: Result<folder_pick::RemoteFolderReply, String>,
+    ) {
+    }
+
     pub fn set_new_folders(&mut self, data: FolderData) {
         let mut data = data.cleaned();
         if let Some(old) = &self.new_folders {

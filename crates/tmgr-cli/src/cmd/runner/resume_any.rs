@@ -525,6 +525,7 @@ pub(super) fn resume_flagged(
         permission_mode: mode.map(|m| m.as_str().to_string()),
         no_sandbox: super::privilege::request(no_sandbox),
         agent_session_id: known.map(str::to_string),
+        origin: None,
     })
     .map_err(rerr)
 }

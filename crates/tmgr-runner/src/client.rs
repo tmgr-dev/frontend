@@ -282,6 +282,7 @@ impl Client {
             permission_mode: None,
             no_sandbox: None,
             agent_session_id: None,
+            origin: None,
         })
     }
 
@@ -302,6 +303,7 @@ impl Client {
             name: name.map(str::to_string),
             cols,
             rows,
+            origin: None,
         };
         from_value(self.call(method::SESSIONS_FORK, to_params(&params)?)?)
     }

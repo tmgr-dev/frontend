@@ -413,6 +413,7 @@ impl Runner {
             permission_mode: intent.bypass.then(|| "bypass".to_string()),
             no_sandbox: intent.no_sandbox.then(Default::default),
             agent_session_id: None,
+            origin: None,
         };
         match self.resume_session_noted(&params, Some(NOTE)) {
             Ok(run) => {

@@ -1969,6 +1969,7 @@ impl H {
                 permission_mode: mode.map(str::to_string),
                 no_sandbox: no_sandbox.then(NoSandbox::default),
                 agent_session_id: agent_id.map(str::to_string),
+                origin: None,
             });
             match r {
                 Err(e) if e.to_string() == OLD_GROUP_BUSY && Instant::now() < deadline => {
