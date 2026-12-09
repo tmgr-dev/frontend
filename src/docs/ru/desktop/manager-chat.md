@@ -84,7 +84,7 @@ tmgr agents sync codex
 - **Machine** — выберите **This Mac**.
 - **Agent** — Claude Code, Codex, opencode, Antigravity CLI, Cursor CLI или Aider.
 - **Model (optional)** — оставьте **Default** или выберите модель агента.
-- **Session options** — **Rewind** сохраняет папку после каждого хода, чтобы потом можно было откатить изменения агента; работает в git-репозиториях (см. [Откат изменений по чекпоинтам](#checkpoints)). **Approvals** для этого компьютера неактивен и подписан **Requires tmgr CLI on this machine**.
+- **Session options** — **Rewind** сохраняет папку после каждого хода, чтобы потом можно было откатить изменения агента; работает в git-репозиториях (см. [Откат изменений по чекпоинтам](#checkpoints)). **Approvals** для этого компьютера неактивен и подписан **Requires tmgr CLI on this machine**. Для связанного компьютера **Approvals** включён по умолчанию для Claude Code и Codex (кроме режима bypass); выключите его здесь, если карточки согласования не нужны.
 - **Safety** — **No sandbox** и **Bypass permissions** для этого компьютера неактивны так же.
 - **Folder on the machine** — проект, в котором работает агент. У выбора папки есть вкладки **Проекты**, **Обзор** и **Worktrees**. Введите путь, начинающийся с `/` или `~`, чтобы сразу перейти к нему. **+ Папка** создаёт папку, **+ Worktree** — git worktree выбранного репозитория.
 - **Task (optional)** и **Name**.

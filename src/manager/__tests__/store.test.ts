@@ -1109,6 +1109,24 @@ describe('detail panel and dialogs', () => {
 		expect(store.newSession.open).toBe(false);
 	});
 
+	it('switches approvals off and explains when a link refuses permission cards', async () => {
+		const { store } = setup({
+			spawn: jest.fn(async () => {
+				throw new Error(
+					'forbidden: permission cards from a link need `tmgr link scope <leader> --remote-control on` on this machine',
+				);
+			}),
+		});
+		await store.init();
+		store.openNewSession();
+		store.newSession.form.folder = '~/app';
+		store.newSession.form.permissionCards = true;
+		await store.submitNewSession();
+		expect(store.newSession.open).toBe(true);
+		expect(store.newSession.form.permissionCards).toBe(false);
+		expect(store.newSession.error).toContain('Approvals were switched off');
+	});
+
 	it('switch dialog opens only for session rooms and preselects the agent', async () => {
 		const { store } = setup({
 			rooms: jest.fn(async () => [{ ...info(S1), agent: 'codex' }, info(MGR)]),

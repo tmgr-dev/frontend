@@ -211,6 +211,8 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const spawnErrorText = (e: unknown) =>
 	errorText(e).replace(/^[a-z][a-z_]*:\s+/, '');
 
+const CARDS_REFUSED = /permission cards from a link need/;
+
 const remoteFilesRefusal = (
 	files: { name: string; size: number }[],
 ): string | null => {
@@ -1950,6 +1952,11 @@ export const createManagerStore = (api: ManagerApi) => {
 				}
 			} catch (e) {
 				form.error = spawnErrorText(e);
+				if (form.form.permissionCards && CARDS_REFUSED.test(form.error)) {
+					form.form.permissionCards = false;
+					form.error +=
+						' Approvals were switched off; start the session again to continue without them.';
+				}
 			} finally {
 				form.busy = false;
 			}

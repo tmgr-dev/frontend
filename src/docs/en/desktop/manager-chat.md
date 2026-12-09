@@ -82,7 +82,7 @@ Press **New session**. The dialog has these fields:
 - **Machine**: pick **This Mac**.
 - **Agent**: Claude Code, Codex, opencode, Antigravity CLI, Cursor CLI or Aider.
 - **Model (optional)**: leave **Default**, or pick a model of the agent.
-- **Session options**: **Rewind** saves the folder after each turn, so you can undo the agent's changes later; it works in git repositories (see [Undo changes with checkpoints](#checkpoints)). **Approvals** is greyed out for this computer, with the note **Requires tmgr CLI on this machine**.
+- **Session options**: **Rewind** saves the folder after each turn, so you can undo the agent's changes later; it works in git repositories (see [Undo changes with checkpoints](#checkpoints)). **Approvals** is greyed out for this computer, with the note **Requires tmgr CLI on this machine**. For a linked machine, **Approvals** is on by default for Claude Code and Codex (not in bypass mode); switch it off here if you do not want approval cards.
 - **Safety**: **No sandbox** and **Bypass permissions** are greyed out for this computer in the same way.
 - **Folder on the machine**: the project the agent works in. The picker has the tabs **Projects**, **Browse** and **Worktrees**. Type a path that starts with `/` or `~` to go straight to it. **+ Folder** creates a folder, and **+ Worktree** creates a git worktree of the selected repository.
 - **Task (optional)** and **Name**.

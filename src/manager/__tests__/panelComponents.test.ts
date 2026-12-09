@@ -1,8 +1,15 @@
+/** @jest-environment jsdom */
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import ts from 'typescript';
-import { createSSRApp, type Component } from 'vue';
+import {
+	createApp,
+	createSSRApp,
+	nextTick,
+	reactive,
+	type Component,
+} from 'vue';
 import { createI18n } from 'vue-i18n';
 import { renderToString } from 'vue/server-renderer';
 import manager from '../../locales/en/manager.json';
@@ -381,6 +388,90 @@ describe('manager dialogs', () => {
 		expect(html).toContain('Send tool approval cards to TMGR');
 		expect(html).toContain('signed approval card');
 		expect(html).not.toContain('disabled');
+	});
+
+	describe('NewSessionDialog approvals default', () => {
+		const info = [
+			{ machine: 'mac', local: true, label: 'Mac' },
+			{ machine: 'studio', label: 'Studio' },
+		];
+		const mount = async (over: Partial<SpawnRequest>) => {
+			const f = reactive<SpawnRequest>({
+				...form,
+				agent: 'claude-code',
+				machine: 'studio',
+				folder: '/srv/app',
+				...over,
+			});
+			let vm: any;
+			const app = createApp({
+				render: () =>
+					require('vue').h(load('NewSessionDialog'), {
+						form: f,
+						machines: ['mac', 'studio'],
+						machineInfo: info,
+					}),
+			}).use(i18n);
+			app.mixin({
+				created(this: any) {
+					if (this.toggleCards) vm = this;
+				},
+			});
+			const el = document.createElement('div');
+			document.body.appendChild(el);
+			app.mount(el);
+			await nextTick();
+			const html = el.innerHTML;
+			return { f, vm, html };
+		};
+
+		it('is on by default for a remote machine with Claude Code', async () => {
+			const { f, html } = await mount({});
+			expect(f.permissionCards).toBe(true);
+			expect(html).toContain('aria-checked="true"');
+		});
+
+		it('is on by default for Codex and off for other agents', async () => {
+			expect((await mount({ agent: 'codex' })).f.permissionCards).toBe(true);
+			const other = await mount({ agent: 'opencode' });
+			expect(other.f.permissionCards).toBe(false);
+			expect(other.html).toContain('Claude Code and Codex only');
+		});
+
+		it('stays off on a local machine', async () => {
+			const { f, vm } = await mount({ machine: 'mac' });
+			vm.onSubmit();
+			expect(f.permissionCards).toBe(false);
+		});
+
+		it('is not sent in bypass mode', async () => {
+			const { f, vm } = await mount({ bypass: true });
+			vm.onSubmit();
+			expect(f.permissionCards).toBe(false);
+		});
+
+		it('keeps an explicit off across machine and agent switches', async () => {
+			const { f, vm } = await mount({});
+			vm.toggleCards();
+			expect(f.permissionCards).toBe(false);
+			vm.pickMachine('mac');
+			await nextTick();
+			vm.pickMachine('studio');
+			await nextTick();
+			expect(f.permissionCards).toBe(false);
+			vm.toggleCards();
+			expect(f.permissionCards).toBe(true);
+		});
+
+		it('restores the default when switching local to remote', async () => {
+			const { f, vm } = await mount({});
+			vm.pickMachine('mac');
+			await nextTick();
+			expect(f.permissionCards).toBe(false);
+			vm.pickMachine('studio');
+			await nextTick();
+			expect(f.permissionCards).toBe(true);
+		});
 	});
 
 	describe('NewSessionDialog pairing', () => {

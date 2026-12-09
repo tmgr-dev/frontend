@@ -173,19 +173,15 @@
 				<button
 					type="button"
 					role="switch"
-					:disabled="!isRemote"
-					:aria-checked="isRemote && !!form.permissionCards"
-					:class="['safe-row', { on: isRemote && !!form.permissionCards }]"
-					@click="isRemote && set('permissionCards', !form.permissionCards)"
+					:disabled="!cardsEligible"
+					:aria-checked="cardsEligible && !!form.permissionCards"
+					:class="['safe-row', { on: cardsEligible && !!form.permissionCards }]"
+					@click="toggleCards"
 				>
 					<span class="tgl" aria-hidden="true"></span>
 					<span class="safe-txt"
 						><b>{{ $t('manager.newSession.permissionCards') }}</b
-						><span>{{
-							isRemote
-								? $t('manager.newSession.permissionCardsHint')
-								: $t('manager.newSession.cliOnlyOnLocal')
-						}}</span></span
+						><span>{{ cardsHint }}</span></span
 					>
 				</button>
 				<button
@@ -368,6 +364,8 @@
 	import { dialogKeydown, focusInitial } from './trust/trustHelpers';
 	import FolderPicker from './FolderPicker.vue';
 
+	const CARD_AGENTS = ['claude-code', 'codex'];
+
 	const modelQueryAgent = (profileId: string): string | null => {
 		switch (canonicalAgentId(profileId)) {
 			case 'claude-code':
@@ -423,6 +421,7 @@
 			pairLine: '',
 			pairName: '',
 			copied: '',
+			cardsOff: false,
 		}),
 		computed: {
 			options() {
@@ -451,6 +450,21 @@
 			},
 			canBypass(): boolean {
 				return supportsBypass(this.visibleProfiles, this.activeAgent);
+			},
+			cardsEligible(): boolean {
+				return (
+					this.isRemote &&
+					CARD_AGENTS.includes(this.activeAgent) &&
+					!(this.canBypass && this.form.bypass)
+				);
+			},
+			cardsHint(): string {
+				if (!this.isRemote) return this.$t('manager.newSession.cliOnlyOnLocal');
+				if (!CARD_AGENTS.includes(this.activeAgent))
+					return this.$t('manager.newSession.permissionCardsAgents');
+				if (this.cardsEligible)
+					return this.$t('manager.newSession.permissionCardsHint');
+				return this.$t('manager.newSession.permissionCardsBypass');
 			},
 			unpaired(): boolean {
 				const t = this.targets;
@@ -514,6 +528,12 @@
 					this.pairName = pairLabel(this.activeMachineLabel);
 				},
 			},
+			cardsEligible: {
+				immediate: true,
+				handler() {
+					this.syncCards();
+				},
+			},
 			isRemote: {
 				immediate: true,
 				handler(remote: boolean) {
@@ -524,7 +544,6 @@
 						this.pickAgent(this.visibleProfiles[0]?.id ?? 'claude-code');
 					}
 					if (!remote) {
-						this.set('permissionCards', false);
 						this.set('noSandbox', false);
 						this.set('bypass', false);
 						this.confirmed = false;
@@ -552,6 +571,14 @@
 				}
 				this.confirmed = false;
 				void this.refreshModels();
+			},
+			syncCards() {
+				this.set('permissionCards', this.cardsEligible && !this.cardsOff);
+			},
+			toggleCards() {
+				if (!this.cardsEligible) return;
+				this.cardsOff = !!this.form.permissionCards;
+				this.syncCards();
 			},
 			toggleSafety(key: 'noSandbox' | 'bypass') {
 				this.set(key, !this.form[key]);
@@ -592,8 +619,8 @@
 				this.$emit('pair', line, label);
 			},
 			onSubmit() {
+				if (!this.cardsEligible) this.set('permissionCards', false);
 				if (!this.isRemote) {
-					this.set('permissionCards', false);
 					this.set('noSandbox', false);
 					this.set('bypass', false);
 				}
