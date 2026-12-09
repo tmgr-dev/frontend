@@ -2704,6 +2704,226 @@ fn a_run_for_a_link_cannot_carry_a_team_label() {
     assert!(fx.worker().create_run(fx.req("laptop", 3)).is_ok());
 }
 
+fn laptop(generation: u64) -> Origin {
+    Origin {
+        link: "laptop".into(),
+        generation,
+    }
+}
+
+fn resume_as(
+    c: &mut Client,
+    id: &str,
+    origin: Option<Origin>,
+) -> std::io::Result<tmgr_ipc::api::RestoredRun> {
+    c.resume_with(tmgr_ipc::api::ResumeParams {
+        id: id.into(),
+        cols: 80,
+        rows: 24,
+        permission_mode: None,
+        no_sandbox: None,
+        agent_session_id: None,
+        origin,
+    })
+}
+
+fn finished_link_run(fx: &LinkFx) -> SessionInfo {
+    let info = fx.worker().create_run(fx.req("laptop", 3)).unwrap();
+    let mut cli = fx.h.client();
+    let _ = cli.kill(&info.id, "kill");
+    wait_exited(&mut cli, &info.id);
+    info
+}
+
+fn edit_relaunch(fx: &LinkFx, id: &str, edit: impl Fn(&mut tmgr_runner::restore::Intent)) {
+    let sdir = fx.h.run.join("sessions").join(id);
+    let (mut intent, _) = tmgr_runner::restore::load_relaunch(&sdir, id).unwrap();
+    edit(&mut intent);
+    tmgr_runner::restore::save_relaunch(&sdir, &intent, None).unwrap();
+}
+
+#[test]
+fn the_link_worker_resumes_its_own_link_run_and_the_new_run_stays_link_owned() {
+    if !sessions_available() {
+        return;
+    }
+    let mut fx = link_fx();
+    fx.trust_one(3, &["fake"], &[], 2);
+    fx.h.start(5000);
+    let old = finished_link_run(&fx);
+    let r = resume_as(&mut fx.worker(), &old.id, Some(laptop(3))).unwrap();
+    assert_ne!(r.session.id, old.id);
+    assert_eq!(r.session.origin, Some(laptop(3)));
+    let listed = fx.h.client().list().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].origin, Some(laptop(3)));
+    let _ = fx.h.client().kill(&r.session.id, "kill");
+}
+
+#[test]
+fn a_link_resume_is_refused_for_another_link_a_missing_origin_and_other_clients() {
+    if !sessions_available() {
+        return;
+    }
+    let mut fx = link_fx();
+    fx.trust_one(3, &["fake"], &[], 2);
+    fx.h.start(5000);
+    let old = finished_link_run(&fx);
+    let other = Origin {
+        link: "other".into(),
+        generation: 3,
+    };
+    let e = err_text(resume_as(&mut fx.worker(), &old.id, Some(other)));
+    assert!(
+        e.starts_with("forbidden: ") && e.contains("not started over this link"),
+        "{e}"
+    );
+    let e = err_text(resume_as(&mut fx.worker(), &old.id, None));
+    assert!(e.starts_with("forbidden: "), "{e}");
+    let mut cli = fx.h.client();
+    let e = err_text(resume_as(&mut cli, &old.id, Some(laptop(3))));
+    assert!(
+        e.starts_with("invalid_params: ") && e.contains("link worker"),
+        "{e}"
+    );
+    let mut desktop = Client::connect_as(&fx.h.run, "desktop").unwrap();
+    let e = err_text(resume_as(&mut desktop, &old.id, Some(laptop(3))));
+    assert!(e.starts_with("forbidden: "), "{e}");
+    let e = err_text(cli.resume(&old.id, 80, 24));
+    assert!(
+        e.starts_with("forbidden: ") && e.contains("started over a link"),
+        "{e}"
+    );
+    assert_eq!(cli.list().unwrap().len(), 1);
+}
+
+#[test]
+fn a_link_resume_cannot_carry_overrides_or_resume_a_local_session() {
+    if !sessions_available() {
+        return;
+    }
+    let mut fx = link_fx();
+    fx.trust_one(3, &["fake"], &[], 2);
+    fx.h.start(5000);
+    let old = finished_link_run(&fx);
+    for edit in [
+        |q: &mut tmgr_ipc::api::ResumeParams| q.permission_mode = Some("bypass".into()),
+        |q: &mut tmgr_ipc::api::ResumeParams| q.no_sandbox = Some(Default::default()),
+        |q: &mut tmgr_ipc::api::ResumeParams| {
+            q.agent_session_id = Some("2f0e1c3a-5b7d-4e8f-9a1b-3c4d5e6f7a8b".into())
+        },
+    ] {
+        let mut q = tmgr_ipc::api::ResumeParams {
+            id: old.id.clone(),
+            cols: 80,
+            rows: 24,
+            permission_mode: None,
+            no_sandbox: None,
+            agent_session_id: None,
+            origin: Some(laptop(3)),
+        };
+        edit(&mut q);
+        let e = err_text(fx.worker().resume_with(q));
+        assert!(e.starts_with("forbidden: "), "{e}");
+    }
+    let mut cli = fx.h.client();
+    let local = cli.create_run(fx.h.run_req("fake")).unwrap();
+    let _ = cli.kill(&local.id, "kill");
+    wait_exited(&mut cli, &local.id);
+    let e = err_text(resume_as(&mut fx.worker(), &local.id, Some(laptop(3))));
+    assert!(
+        e.starts_with("forbidden: ") && e.contains("not started over this link"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_link_resume_refuses_bypass_no_sandbox_and_expired_records() {
+    if !sessions_available() {
+        return;
+    }
+    let mut fx = link_fx();
+    fx.trust_one(3, &["fake"], &[], 2);
+    fx.h.start(5000);
+    type Edit = Box<dyn Fn(&mut tmgr_runner::restore::Intent)>;
+    let cases: [(&str, Edit); 3] = [
+        ("only on this machine", Box::new(|i| i.bypass = true)),
+        ("only on this machine", Box::new(|i| i.no_sandbox = true)),
+        ("expired", Box::new(|i| i.created_ms = 1)),
+    ];
+    for (needle, edit) in cases {
+        let old = finished_link_run(&fx);
+        edit_relaunch(&fx, &old.id, edit);
+        let e = err_text(resume_as(&mut fx.worker(), &old.id, Some(laptop(3))));
+        assert!(
+            e.starts_with("forbidden: ") && e.contains(needle),
+            "{needle}: {e}"
+        );
+        assert_eq!(fx.h.client().list().unwrap().len(), 1, "{needle}");
+        fx.h.client().remove(&old.id).unwrap();
+    }
+}
+
+#[test]
+fn a_link_resume_runs_under_the_link_trust_fence() {
+    if !sessions_available() {
+        return;
+    }
+    let mut fx = link_fx();
+    fx.trust_one(3, &["fake"], &[], 2);
+    fx.h.start(5000);
+    let old = finished_link_run(&fx);
+    fx.trust_one(3, &["other"], &[], 2);
+    let e = err_text(resume_as(&mut fx.worker(), &old.id, Some(laptop(3))));
+    assert!(
+        e.starts_with("forbidden: ") && e.contains("agent profile"),
+        "{e}"
+    );
+    fx.h.trust("");
+    let e = err_text(resume_as(&mut fx.worker(), &old.id, Some(laptop(3))));
+    assert!(e.starts_with("forbidden: "), "{e}");
+    assert_eq!(fx.h.client().list().unwrap().len(), 1);
+}
+
+#[test]
+fn a_link_fork_needs_a_link_origin_a_matching_link_and_a_known_conversation() {
+    if !sessions_available() {
+        return;
+    }
+    let mut fx = link_fx();
+    fx.trust_one(3, &["fake"], &[], 2);
+    fx.h.start(5000);
+    let old = finished_link_run(&fx);
+    let fork = |origin: Option<Origin>, agent_id: &str| tmgr_ipc::api::ForkParams {
+        id: old.id.clone(),
+        agent_id: agent_id.into(),
+        name: None,
+        cols: 80,
+        rows: 24,
+        origin,
+    };
+    let call = |c: &mut Client, q: tmgr_ipc::api::ForkParams| {
+        c.call(tmgr_ipc::api::method::SESSIONS_FORK, json!(q))
+    };
+    let mut w = fx.worker();
+    let e = err_text(call(&mut w, fork(None, "")));
+    assert!(e.starts_with("forbidden: "), "{e}");
+    let other = Origin {
+        link: "other".into(),
+        generation: 3,
+    };
+    let e = err_text(call(&mut w, fork(Some(other), "")));
+    assert!(
+        e.starts_with("forbidden: ") && e.contains("not started over this link"),
+        "{e}"
+    );
+    let mut cli = fx.h.client();
+    let e = err_text(call(&mut cli, fork(Some(laptop(3)), "")));
+    assert!(e.starts_with("invalid_params: "), "{e}");
+    let e = err_text(call(&mut cli, fork(None, "")));
+    assert!(e.starts_with("invalid_params: "), "{e}");
+}
+
 #[test]
 fn stale_generation_unknown_link_and_a_dropped_link_are_forbidden() {
     if !sessions_available() {

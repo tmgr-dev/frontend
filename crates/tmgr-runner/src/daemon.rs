@@ -3169,6 +3169,51 @@ struct ModePlan {
     note: Option<String>,
 }
 
+fn not_this_link() -> ApiErr {
+    api(
+        ErrorCode::Forbidden,
+        "this session was not started over this link",
+    )
+}
+
+fn check_link_caller(client: &str, origin: Option<&Origin>, method: &str) -> Result<(), ApiErr> {
+    match (client, origin) {
+        (CLIENT_CLI, None) | (CLIENT_WORKER, Some(_)) => Ok(()),
+        (CLIENT_CLI, Some(_)) => Err(api(
+            ErrorCode::InvalidParams,
+            "origin is set by the link worker only",
+        )),
+        _ => Err(api(
+            ErrorCode::Forbidden,
+            format!("{method} is accepted only from the tmgr CLI"),
+        )),
+    }
+}
+
+fn check_link_session(owner: Option<&Origin>, want: &Origin) -> Result<(), ApiErr> {
+    match owner {
+        Some(o) if o.link == want.link => Ok(()),
+        _ => Err(not_this_link()),
+    }
+}
+
+fn link_restore_gate(intent: &restore::Intent, want: &Origin, now_ms: u64) -> Result<(), ApiErr> {
+    check_link_session(intent.origin.as_ref(), want)?;
+    if intent.bypass || intent.no_sandbox || intent.permission_mode.as_deref() == Some("bypass") {
+        return Err(api(
+            ErrorCode::Forbidden,
+            "a bypass or no-sandbox session started over a link can be resumed only on this machine",
+        ));
+    }
+    if now_ms.saturating_sub(intent.created_ms) > restore::TTL_MS {
+        return Err(api(
+            ErrorCode::Forbidden,
+            "this session expired; start it again",
+        ));
+    }
+    Ok(())
+}
+
 fn cloud_verdict(req: &RunCreateReq) -> Option<Result<(), String>> {
     match req.task {
         Some(t) if req.agent_work && req.origin.is_none() && t.workspace_id >= 0 => {
@@ -3840,26 +3885,16 @@ impl Runner {
                 self.restore_run(&session_id_param(p)?).map(|r| to_json(&r))
             }
             method::SESSIONS_RESUME => {
-                if conn.client != CLIENT_CLI {
-                    return Err(api(
-                        ErrorCode::Forbidden,
-                        "sessions.resume is accepted only from the tmgr CLI",
-                    ));
-                }
                 let q: ResumeParams = params(p)?;
+                check_link_caller(&conn.client, q.origin.as_ref(), "sessions.resume")?;
                 if !valid_session_id(&q.id) {
                     return Err(api(ErrorCode::InvalidParams, "invalid session id"));
                 }
                 self.resume_session(&q).map(|r| to_json(&r))
             }
             method::SESSIONS_FORK => {
-                if conn.client != CLIENT_CLI {
-                    return Err(api(
-                        ErrorCode::Forbidden,
-                        "sessions.fork is accepted only from the tmgr CLI",
-                    ));
-                }
                 let q: ForkParams = params(p)?;
+                check_link_caller(&conn.client, q.origin.as_ref(), "sessions.fork")?;
                 self.fork_session(q).map(|r| to_json(&r))
             }
             method::ORIGIN_REVOKE => {
@@ -4560,6 +4595,19 @@ impl Runner {
         let (old, cols, rows) = (q.id.as_str(), q.cols, q.rows);
         let s = self.session(old).ok_or_else(|| self.no_such_session(old))?;
         let profile_of_old = lock(&s.inner).meta.profile.clone();
+        if let Some(o) = &q.origin {
+            if q.permission_mode.is_some()
+                || q.no_sandbox.is_some()
+                || q.agent_session_id.is_some()
+                || profile_of_old.is_none()
+            {
+                return Err(api(
+                    ErrorCode::Forbidden,
+                    "a link may resume only an agent session, without a mode, no-sandbox or conversation id override",
+                ));
+            }
+            check_link_session(s.info().origin.as_ref(), o)?;
+        }
         if q.agent_session_id.as_deref().is_some_and(|i| {
             !resume::valid_resume_id_for(profile_of_old.as_deref().unwrap_or_default(), i)
         }) {
@@ -4678,16 +4726,19 @@ impl Runner {
         }
     }
 
-    fn fork_session(self: &Arc<Self>, q: ForkParams) -> Result<RestoredRun, ApiErr> {
+    fn fork_session(self: &Arc<Self>, mut q: ForkParams) -> Result<RestoredRun, ApiErr> {
         if !valid_session_id(&q.id) {
             return Err(api(ErrorCode::InvalidParams, "invalid session id"));
         }
-        if !resume::valid_resume_id(&q.agent_id) {
+        if q.origin.is_none() && !resume::valid_resume_id(&q.agent_id) {
             return Err(api(ErrorCode::InvalidParams, "invalid agent session id"));
         }
         let s = self
             .session(&q.id)
             .ok_or_else(|| api(ErrorCode::NotFound, "no such session"))?;
+        if let Some(o) = &q.origin {
+            check_link_session(s.info().origin.as_ref(), o)?;
+        }
         if s.resuming.swap(true, Ordering::SeqCst) {
             return Err(api(
                 ErrorCode::Busy,
@@ -4713,6 +4764,25 @@ impl Runner {
             }
         };
         fork_consent(codex)?;
+        if q.origin.is_some() {
+            if q.agent_id.is_empty() {
+                q.agent_id = resume::pick_resume_id(
+                    &profile,
+                    meta.agent_session_id.clone(),
+                    || resume::id_from_log(&self.sdir(&q.id).join("output.log"), &profile),
+                    false,
+                )
+                .ok_or_else(|| {
+                    api(
+                        ErrorCode::NotFound,
+                        "the conversation id of this session is unknown",
+                    )
+                })?;
+            }
+            if !resume::valid_resume_id_for(&profile, &q.agent_id) {
+                return Err(api(ErrorCode::InvalidParams, "invalid agent session id"));
+            }
+        }
         let from_home = self.cfg.homes.join(&q.id);
         let found = if codex {
             let (path, cwd) =
@@ -4750,9 +4820,11 @@ impl Runner {
                 "the launch record is for another agent",
             ));
         }
-        match restore::status(&intent, now_ms(), false) {
-            restore::Status::Restorable => {}
-            st => return Err(api(ErrorCode::Forbidden, st.reason())),
+        match (&q.origin, restore::status(&intent, now_ms(), false)) {
+            (None, restore::Status::Restorable) => {}
+            (None, st) => return Err(api(ErrorCode::Forbidden, st.reason())),
+            (Some(o), restore::Status::Link) => link_restore_gate(&intent, o, now_ms())?,
+            (Some(_), _) => return Err(not_this_link()),
         }
         if intent.needs_queue_pin() {
             return Err(api(
@@ -4761,6 +4833,7 @@ impl Runner {
             ));
         }
         let mut req = restore::request(&intent, bundle);
+        req.origin = q.origin.clone();
         let (cols, rows) = clamp_size(q.cols, q.rows);
         req.cols = cols;
         req.rows = rows;
@@ -4818,6 +4891,14 @@ impl Runner {
         let status = restore::status(&intent, now_ms(), false);
         let flagged = flags.permission_mode.is_some() || flags.no_sandbox.is_some();
         let relaxed = flagged || status == restore::Status::Expired;
+        if flags.origin.is_some()
+            && !matches!(
+                status,
+                restore::Status::Link | restore::Status::Running | restore::Status::Restoring
+            )
+        {
+            return Err(not_this_link());
+        }
         match status {
             restore::Status::Restorable if intent.needs_queue_pin() => return Err(api(
                 ErrorCode::Forbidden,
@@ -4829,10 +4910,14 @@ impl Runner {
             }
             restore::Status::NoSandbox if !relaxed => return Err(needs_no_sandbox()),
             restore::Status::Bypass if !relaxed => return Err(needs_bypass_flag()),
-            restore::Status::Link => return Err(api(ErrorCode::Forbidden, status.reason())),
+            restore::Status::Link => match &flags.origin {
+                Some(o) => link_restore_gate(&intent, o, now_ms())?,
+                None => return Err(api(ErrorCode::Forbidden, status.reason())),
+            },
             _ => {}
         }
         let mut req = restore::request(&intent, bundle);
+        req.origin = flags.origin.clone();
         req.cols = cols;
         req.rows = rows;
         req.name = Some(name);
@@ -10587,6 +10672,109 @@ mod tests {
         no_sandbox: true,
         permission_cards: false,
     };
+
+    fn link_intent() -> restore::Intent {
+        restore::Intent {
+            v: 1,
+            session: "s_aaaaaaaaaa".into(),
+            profile: "fake".into(),
+            model: None,
+            name: "n".into(),
+            cwd: "/w".into(),
+            cwd_pin: CwdPin { dev: 1, ino: 2 },
+            task: None,
+            bundle_sha256: None,
+            origin: Some(Origin {
+                link: "laptop".into(),
+                generation: 1,
+            }),
+            permission_mode: None,
+            clone_of: None,
+            agent_work: false,
+            keyed: None,
+            exe_pin: None,
+            argv_sha256: None,
+            resume_decl: None,
+            bypass: false,
+            no_sandbox: false,
+            permission_cards: false,
+            boot: None,
+            pids: Vec::new(),
+            created_ms: 1_000,
+            cols: 80,
+            rows: 24,
+        }
+    }
+
+    fn laptop(generation: u64) -> Origin {
+        Origin {
+            link: "laptop".into(),
+            generation,
+        }
+    }
+
+    #[test]
+    fn only_the_cli_without_an_origin_and_the_worker_with_one_may_resume_or_fork() {
+        assert!(check_link_caller(CLIENT_CLI, None, "m").is_ok());
+        assert!(check_link_caller(CLIENT_WORKER, Some(&laptop(1)), "m").is_ok());
+        let e = check_link_caller(CLIENT_CLI, Some(&laptop(1)), "m").unwrap_err();
+        assert!(matches!(e.code, ErrorCode::InvalidParams));
+        for (client, origin) in [
+            (CLIENT_WORKER, None),
+            (CLIENT_DESKTOP, None),
+            (CLIENT_DESKTOP, Some(laptop(1))),
+        ] {
+            let e = check_link_caller(client, origin.as_ref(), "sessions.fork").unwrap_err();
+            assert!(matches!(e.code, ErrorCode::Forbidden), "{client}");
+            assert_eq!(e.msg, "sessions.fork is accepted only from the tmgr CLI");
+        }
+    }
+
+    #[test]
+    fn a_link_may_touch_only_a_session_it_started() {
+        assert!(check_link_session(Some(&laptop(9)), &laptop(1)).is_ok());
+        let other = Origin {
+            link: "other".into(),
+            generation: 1,
+        };
+        for owner in [None, Some(&other)] {
+            let e = check_link_session(owner, &laptop(1)).unwrap_err();
+            assert!(matches!(e.code, ErrorCode::Forbidden));
+            assert_eq!(e.msg, "this session was not started over this link");
+        }
+    }
+
+    #[test]
+    fn a_link_restore_gate_refuses_bypass_no_sandbox_expired_and_foreign_records() {
+        let now = 2_000;
+        assert!(link_restore_gate(&link_intent(), &laptop(1), now).is_ok());
+        let mut i = link_intent();
+        i.bypass = true;
+        let mut j = link_intent();
+        j.no_sandbox = true;
+        let mut k = link_intent();
+        k.permission_mode = Some("bypass".into());
+        for i in [i, j, k] {
+            let e = link_restore_gate(&i, &laptop(1), now).unwrap_err();
+            assert!(matches!(e.code, ErrorCode::Forbidden));
+            assert_eq!(
+                e.msg,
+                "a bypass or no-sandbox session started over a link can be resumed only on this machine"
+            );
+        }
+        let e =
+            link_restore_gate(&link_intent(), &laptop(1), 1_000 + restore::TTL_MS + 1).unwrap_err();
+        assert_eq!(e.msg, "this session expired; start it again");
+        assert!(link_restore_gate(&link_intent(), &laptop(1), 1_000 + restore::TTL_MS).is_ok());
+        let mut local = link_intent();
+        local.origin = None;
+        assert!(link_restore_gate(&local, &laptop(1), now).is_err());
+        let foreign = Origin {
+            link: "other".into(),
+            generation: 1,
+        };
+        assert!(link_restore_gate(&link_intent(), &foreign, now).is_err());
+    }
 
     #[test]
     fn a_link_bypass_needs_remote_control_and_the_bypass_opt_in() {
