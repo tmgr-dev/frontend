@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.310 — 2026-12-09
+
+- Manager: a session room can now be resumed, restarted, forked or deleted from the chat (`TM-1276`). A stopped session shows **Resume**; **Restart** and **Fork** are in the room's "…" menu, and **Delete** now also works for stopped sessions on other machines. Restart and Delete ask first. The new session opens when it starts. Shell sessions, link sessions and agent sessions in bypass mode or without the sandbox are refused with the reason. Needs tmgr 1.0.249 on the machine that runs the session; an older runner answers "Restart the tmgr runner" (this machine) or "Update tmgr on that machine" (other machines).
+
 ## 0.9.309 — 2026-12-09
 
 - The rail remembers where you were in each section. Switching back to Tasks or Pages returns to the board, list or page you left (clicking the active section again goes to its start). Manager reopens the room you were in, Decisions the card and tab, Outbox the tab and item. This also holds after a restart, and falls back to the section's start when the saved place is gone.
