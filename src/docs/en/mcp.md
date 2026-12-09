@@ -146,6 +146,7 @@ How to use them: [The agent work workflow](#agent-work).
 - `list_members`: the members of a workspace.
 - `whoami`: who the token acts as. With a persona token, also the persona, its workspace, permissions and skills.
 - `update_workspace`: renames a workspace. Only the workspace owner may do it; everyone else, admins included, gets 403, and persona tokens are refused. The name is trimmed and must be 1-255 characters.
+- `create_workspace`: creates a workspace you own. The name is trimmed and must be 1-255 characters. The code, the key used in links, is optional and made from the name when you leave it out; if you give one it must be 1-64 letters, digits, `-` or `_`, and not reserved, otherwise the answer is 422. Persona tokens are refused. It returns the workspace with its id and code.
 
 ### Other {#tools-other}
 

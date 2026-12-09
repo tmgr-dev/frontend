@@ -27,6 +27,8 @@ tmgr ask --title "Which database for the blog?" \
 
 Cards collect in the Decisions window of the desktop app, on macOS and Linux. You see the context, the options, the agent's recommendation, and any changes to review. Answer with a number, with Enter, or in your own words.
 
+The sort row under the search box orders the queue: **Default order**, **Priority**, **Date created**, **Date updated** or **Alphabetical**. A button next to it flips the direction, for example **Urgent first** or **Low first** for priority, **Newest first** or **Oldest first** for dates. The default order groups cards by folder. Any other sort shows one flat list of pending cards, then answered ones, and cards you moved to the top or the bottom stay there. The choice is remembered. Sorting comes with desktop 0.9.313.
+
 ### Answer {#t-answer}
 
 The answer lands in the terminal right away, and the agent carries on.
