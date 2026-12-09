@@ -50,7 +50,8 @@ The `attach.*` keys set up `tmgr attach`, which is experimental:
 | `attach.worktree` | `false` starts agent sessions in place instead of in their own copy of the repository. |
 | `attach.checkpoints` | `true` saves the session folder after every turn, for new sessions. |
 | `attach.checkpoints_keep` | How many checkpoints a session keeps, 3 to 1000. |
-| `attach.permission_cards` | On by default for Claude Code and Codex: you can answer an agent's permission prompts from the sidebar. `false` turns it off by default; `true` also keeps it on in the session menu. Not used in bypass mode. |
+| `attach.permission_cards` | On by default for Claude Code and Codex: you can answer an agent's permission prompts from the sidebar. `false` turns it off by default; `true` also keeps it on in the session menu, where it cannot be turned off. Not used in bypass mode. |
+| `attach.artifact_hint` | `true` (default) tells Claude Code and Codex to save plans, reports and drafts as artifacts that you can read and edit in the desktop app. `false` turns that hint off. |
 
 The `runner.auto_restore` key (`true` by default) controls whether the runner brings back the sessions that were running when it went down. See [Restore sessions after a restart](/docs/cli/runner#auto-restore).
 

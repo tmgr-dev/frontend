@@ -24,7 +24,7 @@ To upload and update skills from the terminal, see [CLI lesson 8. Personas and s
 
 ### Access {#t-access}
 
-For each workspace, you see what the persona may do: read and change tasks, comments, pages, and work reports. Untick anything it does not need. Closing tasks (`tasks:complete`: a completed or archived status) is off in a new grant, so the persona hands work over to review and a person accepts it; tick it to let the persona close tasks itself.
+For each workspace, you see what the persona may do: read and change tasks, comments, pages, work reports, memory and chats. Untick anything it does not need. Closing tasks (`tasks:complete`: a completed or archived status) is off in a new grant, so the persona hands work over to review and a person accepts it; tick it to let the persona close tasks itself. Memory is on by default and chats are off until you tick them. The memory the persona saved in a workspace is on the **Persona memory** page (`/<workspace code>/persona-memory`).
 
 ### Connect {#t-connect}
 

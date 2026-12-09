@@ -41,6 +41,8 @@ This list tells you what each tool does.
 - `delete_task`: deletes a task.
 - `search_tasks`: searches the tasks of a workspace by text.
 - `list_tasks_by_status`: tasks with one status type (backlog, active, completed, hidden, archived) or one status.
+- `link_tasks` and `unlink_tasks`: add or remove a relation between two tasks of the same workspace, such as blocks or relates to. The relation type is a name or an id from `list_relation_types`.
+- `list_relation_types`: the relation types of the workspace.
 
 ### Statuses {#tools-statuses}
 
@@ -48,6 +50,7 @@ This list tells you what each tool does.
 - `create_status`: creates a status with a color and a type: `default` (backlog, one per workspace), `active`, `completed`, `hidden` or `archived`.
 - `update_status`: changes a status's name, color or type. Making a status the default turns the previous default `active`.
 - `reorder_statuses`: sets the board order of the statuses, left to right.
+- `update_status_board`: sets a column's WIP limit and whether it counts as in progress on this board.
 
 ### Categories {#tools-categories}
 
@@ -114,6 +117,18 @@ How to use them: [The agent work workflow](#agent-work).
 - `get_persona_skill`: one skill of the persona.
 - `get_persona_skill_file`: one extra file of a skill shared from your library.
 
+### Memory {#tools-memory}
+
+- `memory_recall`, `memory_remember`, `memory_forget`: the durable project notes a persona keeps for later sessions. Search them, save one fact or forget one by id.
+- `memory_propose`: suggests one fact for the workspace memory, under people, agreements, decisions or limitations. It is only a suggestion until a person with edit rights accepts it in Workspace memory. At most 5 suggestions can wait at a time.
+
+### Chats {#tools-chats}
+
+- `chat_list`: the chats you can read in a workspace, with their unread counts.
+- `chat_read`: the messages of a chat, oldest first, or the replies of a thread.
+- `chat_post`: posts a message in a chat, or a reply in a thread.
+- `chat_mentions`: with a persona token, the open chat messages that mention the persona.
+
 ### Files {#tools-files}
 
 - `list_task_files`: the files attached to a task.
@@ -176,7 +191,9 @@ A persona token can use only the tools that a persona needs, and each of them on
 | `pages:read` | `workspace_context`, `pages_for_task`, `pages_search`, `pages_tree`, `pages_get` |
 | `pages:write` | `pages_create`, `pages_update`, `pages_append`, `pages_set_section` |
 | `memory:read` | `memory_recall` |
-| `memory:write` | `memory_remember`, `memory_forget` |
+| `memory:write` | `memory_remember`, `memory_forget`, `memory_propose` |
+| `chats:read` | `chat_list`, `chat_read`, `chat_mentions` |
+| `chats:write` | `chat_post` |
 
 `whoami`, `list_workspaces`, `get_persona`, `get_persona_skill`, `get_persona_skill_file`, `plugin_authoring_guide` and `tmgr_request` need no permission. `tmgr_request` checks each API call on its own.
 
@@ -225,6 +242,8 @@ Its tools:
 - `alarm`: for urgent cases only. A push alarm, then a phone call if you do not acknowledge it.
 - `alarm_status`: checks an alarm that `alarm` raised.
 - `tmgr_cli`: short help on the `tmgr` commands.
+- `propose_reply`: queues a draft reply in the TMGR desktop Outbox. You review it, edit it if needed, and send it yourself in the target app.
+- `propose_action`: proposes a comment, task, pull request or tag for you to approve in the Decisions inbox. The `propose_reply` and `propose_action` tools are available on macOS and Linux.
 - `ask_owner`, `find_answers`, `get_answer`, `reply_owner`: questions to you in the Decisions inbox of the desktop app, on macOS and Linux. `withdraw_card` lets an agent close a card it created, with a required reason that you see on the card; `set_card_priority` changes its priority (urgent, high, medium, low), and your list is sorted by it. See [The Decisions inbox](/docs/cli/the-decisions-inbox).
 
 It does not work with your tasks. For that, connect the task MCP server too. More in the [command line guide](/docs/cli#agents).

@@ -19,7 +19,7 @@ The **Categories** section of the sidebar shows your categories as a tree. To ad
 
 The new category opens on its **Settings** tab.
 
-TMGR makes the code from the name: a category named "Mobile app" gets `MOBILE-APP`, or `MOBILE-APP-1` if that code is taken. What you type in **Code** is not used, and the code stays the same after that. If you change it and save, you see "The server kept the old code".
+Type the code in **Code** when you create the category: Latin letters A–Z and digits, up to 10 characters, starting with a letter. Leave it empty and TMGR makes it from the name. A code that another category in the workspace already uses is refused, for example "Code ABC is already used in this workspace". After the category is created, the code can't be changed.
 
 The search button in the section (**Filter categories**) filters the tree by name.
 

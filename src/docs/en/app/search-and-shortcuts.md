@@ -95,7 +95,7 @@ On the [Daily routines](/routines) page:
 
 ### Dashboard {#dashboard}
 
-On the dashboard, ⌘R or Ctrl+R reloads the dashboard data instead of the whole page.
+On the dashboard, ⌘R or Ctrl+R reloads the dashboard data instead of the whole page. ⌘1 to ⌘4 (Ctrl+1 to Ctrl+4) jump to the Workspace Statistics, Activity Heatmap, Recent Activity and team activity sections instead of switching workspaces.
 
 ### These docs {#docs}
 

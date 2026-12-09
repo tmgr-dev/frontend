@@ -7,7 +7,7 @@ description: Check, pause, turn on and off the agent queue, manage its rules, an
 
 The agent queue starts agents on your machine for tasks that a rule allows and that you approved. The first setup, from the web app to the first pull request, is in the lesson [The agent queue](/docs/cli/the-agent-queue). This guide is about running the queue day to day.
 
-`tmgr queue` is experimental and does not appear in the built-in help. `tmgr queue autopilot` is the same as `tmgr autopilot`; see [Autopilot](/docs/cli/autopilot).
+`tmgr queue` is experimental and is listed in `tmgr --help`. `tmgr queue autopilot` is the same as `tmgr autopilot`; see [Autopilot](/docs/cli/autopilot).
 
 ## Check the queue {#status}
 

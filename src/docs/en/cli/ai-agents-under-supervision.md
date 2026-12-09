@@ -36,6 +36,8 @@ tmgr agents
 tmgr peek site-footer
 ```
 
+The agent's permission requests show up as cards in `attach`; answer them there. `--no-permission-cards` on `tmgr run` turns the cards off for one session.
+
 ### Roll back {#t-restore}
 
 Every agent turn is a restore point. `checkpoints list` shows them.

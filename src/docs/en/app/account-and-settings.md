@@ -14,11 +14,11 @@ Settings have four groups:
 | Group | Items |
 |---|---|
 | **Account** | **Profile**, **Notifications**, **Smart Devices**, **Privacy** |
-| **Workspace** | **General**, **Modules**, **Personas** |
+| **Workspace** | **General**, **Modules**, **Personas**, **Slack**, **GitHub PR Watcher**, **Telegram groups** |
 | **Agents** | **Agent work**, **Agent alerts**, **Plugins** |
 | **App** | **Theme**, **Desktop**, **Local data**, **Experimental**, **About** |
 
-Some items show only when they apply. **Personas** needs the Personas module, and **Agent alerts** needs the Agent alerts & alarms module. **Plugins**, **Desktop** and **Local data** are in the desktop app only.
+Some items show only when they apply. **Personas** needs the Personas module, and **Agent alerts** needs the Agent alerts & alarms module. **Slack**, **GitHub PR Watcher** and **Telegram groups** show when their feature is on. **Plugins**, **Desktop** and **Local data** are in the desktop app only.
 
 ## Your profile {#profile}
 

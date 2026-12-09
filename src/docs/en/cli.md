@@ -52,6 +52,8 @@ Agents run inside a sandbox. Start one with `--worktree` and it works in its own
 tmgr run --agent claude-code --worktree --checkpoints
 ```
 
+Permission requests from Claude Code and Codex show as cards in `tmgr attach`, where you answer them. Cards are on by default outside bypass mode. Pass `--no-permission-cards` to turn them off for one run, or `--permission-cards` to ask for them explicitly. The default comes from `attach.permission_cards`.
+
 Also:
 
 ```sh

@@ -29,6 +29,10 @@ tmgr autopilot start --max-teams 2 --max-hours 4
 
 To read the full text of every task before you sign it, add `--review`. To choose tasks, use `--tasks`, `--only`, `--skip` and `--order` with task keys separated by commas.
 
+## Team shape {#team}
+
+Each team has a lead and workers. `--team-size N` sets the agents per team, from 1 to 5. `--team-mode` sets how a team is built: `eco`, `heavy`, or `orchestrator`, where the orchestrator chooses per task. `--profile NAME` picks the agent profile for the teams, such as `claude-code` or `codex`; without it, the rule's profile is used. `--with-persona` takes only the tasks that carry the rule's persona.
+
 ## Try it first with --dry-run {#dry-run}
 
 A dry run lets the orchestrator, the agent that plans, sort the tasks, and shows the plan in the status. No task starts, no status or comment changes, no code is written, and the queue stays off. The approvals of the chosen tasks are still signed, so the orchestrator can read the signed texts.

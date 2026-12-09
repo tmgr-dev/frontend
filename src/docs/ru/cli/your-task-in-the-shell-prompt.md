@@ -14,7 +14,7 @@ video: https://tmgr.dev/l/video/ru/tmgr-cli-06-prompt.mp4
 
 ### Сниппет {#t-snippet}
 
-Команда `init` печатает сниппет для вашего шелла: bash, zsh или fish.
+Команда `init` печатает сниппет для вашего шелла или промпта: bash, zsh, fish или starship.
 
 ```sh
 tmgr init bash

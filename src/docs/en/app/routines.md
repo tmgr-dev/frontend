@@ -66,6 +66,14 @@ A routine has one of six fixed categories: Work, Health, Learn, Home, Social or 
 
 You cannot add, rename or delete routine categories. They are separate from the categories of your tasks, see [Categories](/docs/app/categories).
 
+## Reminder and phone alarm {#alarm}
+
+A repeating routine with a reminder can also ring your phone. The **Alarm on phone** switch in the form's **Reminder** section is on by default; turn it off for a plain notification.
+
+## Comments {#comments}
+
+A saved routine has a **Comments** section in its form. The comments are shared by all occurrences of the routine, and their count shows as a badge on the routine in the views.
+
 ## From the terminal {#cli}
 
 `tmgr routine list` lists the routines due today: a tick for done ones and a circle for the rest. Add `--date` for another day:

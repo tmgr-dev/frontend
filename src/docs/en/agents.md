@@ -85,4 +85,4 @@ The `alarm` tool rings in the iOS app first, then calls your phone if it is not 
 
 ## Build a plugin with your agent {#plugins}
 
-Ask your agent to make a TMGR desktop plugin. Point it at [the plugin guide](/docs/plugins.md) or `/llms.txt`: it covers the manifest, permissions and the whole write, test and try loop.
+Ask your agent to make a TMGR desktop plugin. Point it at `/llms.txt`: it covers the manifest, permissions and the whole write, test and try loop.

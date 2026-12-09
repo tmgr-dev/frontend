@@ -33,7 +33,8 @@ Global shortcuts work from any app, even when TMGR is hidden. The defaults:
 | **Screenshot to task** | ⌥⇧S | not available |
 | **Selected text to task** | ⌥⇧C | not available |
 | **Open Manager** | ⌥⇧M | Alt+Shift+M |
-| **Open Decisions** | ⌥⇧D | not available |
+| **Open Decisions** | ⌥⇧D | Alt+Shift+D on Linux; not available on Windows |
+| **Open Terminal** | ⌥⇧X (off by default) | Alt+Shift+X (off by default) |
 
 **Start / stop timer** stops the running timers. If none is running, it starts the timer of your last task again.
 

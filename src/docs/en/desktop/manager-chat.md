@@ -91,17 +91,21 @@ Press **New session**. The dialog has these fields:
 
 Press **Start session**. The session opens in the chat.
 
-To start a session without the sandbox or in bypass mode, use the terminal. The session appears in Manager Chat like any other:
+If **Machine** lists a computer that is not paired with this one yet, the dialog shows a pairing panel. On that computer, run `tmgr runner manager machine show`, paste its line into the panel and press **Pair**.
+
+On this computer, to start a session without the sandbox or in bypass mode, use the terminal. The session appears in Manager Chat like any other:
 
 ```sh
 tmgr run --agent claude-code --cwd ~/acme-site --no-sandbox
 ```
 
-`--no-sandbox` and `--mode bypass` ask you to type a confirmation. Approvals (permission cards) are on by default for Claude Code and Codex sessions started with `tmgr run` or `tmgr attach`, except in bypass mode; the Start session button above does not use them. Add `--no-permission-cards` to start a session without them, or run `tmgr config set attach.permission_cards false` to turn them off by default. `--permission-cards` asks for them explicitly. See [Agent sessions](/docs/cli/sessions).
+`--no-sandbox` and `--mode bypass` ask you to type a confirmation. Approvals (permission cards) are on by default for Claude Code and Codex sessions started with `tmgr run` or `tmgr attach`, except in bypass mode. The **New session** dialog turns them on for a linked machine too. Add `--no-permission-cards` to start a session without them, or run `tmgr config set attach.permission_cards false` to turn them off by default. `--permission-cards` asks for them explicitly. See [Agent sessions](/docs/cli/sessions).
 
 ## Talk to an agent {#chat}
 
-Pick a session in the sidebar. Its state shows next to it: **Working**, **Waiting for you**, **Needs permission**, **Asked a question**, **Failed**, **Idle** or **Done**. Sessions that need permission, asked a question or failed are grouped under **Needs you**.
+Pick a session in the sidebar. Its state shows next to it: **Working**, **Waiting for you**, **Needs permission**, **Asked a question**, **Failed**, **Idle** or **Done**. Sessions that need permission, asked a question or failed are grouped under **Needs you**. **Group by machine** in the sidebar puts sessions under the computer they run on.
+
+In the chat header, **Rename** in **More actions** changes the chat name. The agent settings in the header have **Reasoning effort**, which you can change while the session waits or is idle.
 
 Type in the box at the bottom and press **Send**. The agent acts on what you write. Type `/` to see the agent's commands. **Attach a file** sends a file with the message. Each message has **Reply**, **Copy** and **Copy link**; select text in a message to quote it.
 
@@ -111,10 +115,10 @@ If a session's replies are not captured because reading its local logs is off, t
 
 When an agent needs you, a card appears in the chat:
 
-- **Interactive agent prompt**: the agent shows a question in its own screen, for example to trust a folder or to run a command. The card has the agent's own options and **Esc · Cancel**. A risky one is marked **Dangerous action**. A risky one is marked **Dangerous action**. When Claude Code finishes a plan, its plan-approval screen comes the same way, with the plan and the options to approve or keep planning.
+- **Interactive agent prompt**: the agent shows a question in its own screen, for example to trust a folder or to run a command. The card has the agent's own options and **Esc · Cancel**. A risky one is marked **Dangerous action**. When Claude Code finishes a plan, its plan-approval screen comes the same way, with the plan and the options to approve or keep planning.
 - **{agent} asks permission: {tool}**: in a session started with approvals, choose **Allow once** or **Deny**, and **Always allow** when the agent offers it. A card the desktop may not answer shows **Answer on your phone or in tmgr attach**: on one computer, answer it in `tmgr attach`.
 - A question with options: pick one, or **Other…**, then **Send answer**. Some questions show **Answer in the terminal**.
-- A decision card: pick a choice or **Or write an answer**, then **Send**. See [The decisions inbox](/docs/cli/the-decisions-inbox).
+- A decision card: pick a choice or **Or write an answer**, then **Send**. **Open in Decisions** shows the card in the Decisions window. See [The decisions inbox](/docs/cli/the-decisions-inbox).
 
 ## Questions agents asked {#questions}
 
@@ -160,9 +164,11 @@ tmgr checkpoints restore <session> 3
 
 ## Stop and resume {#stop}
 
-While a session runs, the chat header has **Stop** and **Force stop**. After it exits, the header has **Delete**. **Force stop** and **Delete** ask you to confirm. While the agent is working, **Interrupt** cancels its current turn like pressing Esc in the terminal, and the session keeps running; it shows for Claude Code, Codex, opencode, agy and aider.
+While a session runs, the chat header has **Stop**, and **Force stop** is in **More actions**. After it exits, the header has **Delete**. **Interrupt**, **Stop**, **Restart**, **Fork**, **Force stop** and **Delete** ask you to confirm first; **Resume** starts the session at once. While the agent is working, **Interrupt** cancels its current turn like pressing Esc in the terminal, and the session keeps running; it shows for Claude Code, Codex, opencode, agy and aider.
 
-To start an exited session again, use the terminal:
+**Restart** starts a new agent process with the same settings. The conversation is kept, but the current turn is lost. **Fork** starts a second session that continues from this conversation, and this one keeps running. Fork is offered for agents that support it.
+
+To start an exited session again, press **Resume** in the header. In the terminal, use:
 
 ```sh
 tmgr resume <session>

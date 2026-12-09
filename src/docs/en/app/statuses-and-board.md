@@ -40,12 +40,12 @@ To delete a status, open **Edit status** and press **Delete**. TMGR asks "Are yo
 
 ## The board {#board}
 
-Each status is a column, except archived ones. The board is a kanban: drag a card by its handle to another column to change its status, or up and down inside a column to change the order. A card's menu also has **Move to top** and **Move to bottom**.
+Each status is a column, except archived ones. The board is a kanban: drag a card by its handle to another column to change its status, or up and down inside a column to change the order. A card's menu also has **Move to top**, **Move to bottom** and **Move to status**, which picks the status without dragging.
 
 The controls at the top narrow the board:
 
 - The magnifier button (**Search**) opens a box that searches tasks by text.
-- **Filters** filters by category, user, persona and priority. The category, user and persona filters need the Projects, Assignees and Personas modules.
+- **Filters** filters by category, user, persona, priority and blocked tasks. The category, user and persona filters need the Projects, Assignees and Personas modules. **My work** shows only your tasks, **My personas' queue** is an option of the persona filter, and **Only blocked tasks** shows blocked tasks only (see [Blocked](/docs/app/tasks#blocked)). In the **Filters** panel, **Saved views** keeps the current filters under a name: press **Save view**, then pick a view to apply it. **Rename** and **Delete** manage the views.
 - **Sort by priority**, under **Filters**, puts the highest priority on top of each column. While it is on, you cannot change the order inside a column by hand, and **Move to top** and **Move to bottom** do nothing.
 - **Clear filters** (the cross) resets all filters.
 
@@ -63,6 +63,14 @@ Each column also has an **Add task** row where you type a title and add it right
 On a wide screen, open the ⋮ menu next to **Filters** and turn on **Reorder statuses**. Drag handles appear on the column headers. Drag a column to its new place.
 
 On a narrow screen, press **Filters** and choose **Reorder statuses**. Drag the rows in the **Reorder Statuses** window, then press **Save Order**.
+
+## WIP limit {#wip}
+
+The status form (**Create status** and **Edit status**) has a **WIP limit**: how many tasks the column should hold, from 1 to 999. Leave it empty for **No limit**. The limit is only a warning; moving a task into a full column is never blocked. For an active status, turn off **Counts as in progress** on a queue such as Ready or Review: its tasks then leave the in-progress count, and a timer started in the backlog no longer offers that column.
+
+## Closing note {#closing-note}
+
+When you move a card from an open status into a completed or archived one, TMGR asks for a closing note. The dialog offers the outcomes **Done**, **Won’t do**, **Duplicate** and **Moved elsewhere**, which fill the note. Edit the note if you want, then press **Post comment** to add it to the task. **Skip** closes the dialog without a comment. To stop the question, turn off **Ask for an outcome when closing a card** in **Settings → Profile**, in the Kanban Board section.
 
 ## The archive {#archive}
 

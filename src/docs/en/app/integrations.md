@@ -5,7 +5,7 @@ order: 35
 description: Use the Telegram bot, link GitHub repositories, run Cursor agents from tasks, and sign in with GitHub, Google, Apple or Telegram.
 ---
 
-TMGR works with Telegram, GitHub and Cursor. Each of them is a module, and all three are off by default: Telegram bot, GitHub and Cursor agents. The owner turns them on in [Settings → Modules](/settings/modules), in the Integrations and AI agents groups. See [Modules reference](/docs/app/modules).
+TMGR works with Telegram, GitHub, Slack and Cursor. Telegram, GitHub and Cursor are modules, all three off by default: Telegram bot, GitHub and Cursor agents. The owner turns them on in [Settings → Modules](/settings/modules), in the Integrations and AI agents groups. See [Modules reference](/docs/app/modules). Slack is not a module: its page, Settings → Slack, shows only when Slack is enabled for your account.
 
 ## Telegram bot {#telegram}
 
@@ -61,6 +61,10 @@ Open [Settings → Notifications](/settings?tab=notification) and find **Telegra
 
 In the **Agents** section of the same page, the **Telegram** switch sends you the notifications that AI agents send with a notify token. See [Notifications and agent alerts](/docs/app/notifications).
 
+## Telegram groups {#telegram-groups}
+
+A workspace owner or admin links a team group to a workspace in [Settings → Telegram groups](/settings/integrations/telegram). It needs the Telegram bot module. Press **Create a link code**, then open the link, pick the group and let Telegram add the bot with the code. Or send the command the page shows in a group where the bot already is. The code works once. After that, `/task` in the group creates tasks in the workspace. In a forum topic, send `/topic` to the bot to post the task feed there. The feed is off until you press **Turn on the feed**. Once it is on, everyone in the group sees the titles of subscribed tasks and their comments, never private comments.
+
 ## GitHub {#github}
 
 The GitHub App links a repository to a category. Commits, branches and pull requests that mention a task key then show up on that task. This needs the GitHub module.
@@ -91,6 +95,10 @@ Put the task key, for example TM-24, in one of these:
 TMGR takes the first key of the category in that text. The key is the one in front of the task title, or the task's ticket number.
 
 In the task, the **Git activity** row shows how many events there are. Click it to open **Git Activity** with **Branches**, **Commits** and **Pull Requests**. A pull request shows whether it is open, merged or closed, and its branches. If the category has no repository, the task says "No GitHub repository linked" and offers **Open category settings**.
+
+## GitHub PR Watcher {#pr-watcher}
+
+The workspace owner turns on the PR Watcher in [Settings → GitHub PR Watcher](/settings/integrations/github-pr-watcher). It is shown when GitHub is turned on. It sends pull request and failed CI check events to an AI persona's queue and, optionally, to a workspace chat. **Repository scope** chooses all connected workspace repositories or an allowlist. Under **Filters** you can skip draft pull requests, include or skip bot pull requests, require labels and notify on failed CI check suites. Only the workspace owner can change these settings.
 
 ## Cursor agents {#cursor}
 
@@ -125,6 +133,10 @@ While an agent runs, you can add instructions:
 - or write a comment and press **Send to Cursor Agent** in the comment box.
 
 The text is also saved as your comment on the task. It can be up to 5000 characters.
+
+## Slack {#slack}
+
+Connect a Slack workspace in [Settings → Slack](/settings/integrations/slack). A workspace admin presses **Connect Slack** and installs the TMGR app. Then each person presses **Link my Slack account**. Under **Channels**, invite the bot first with `/invite @TMGR`, then add the channel by its ID. Under **Subscriptions** choose which events are posted: **Task created**, **Status changed**, **Task assigned** or **Comment added**. Narrow them by workspace scope or priority.
 
 ## Sign-in methods {#sign-in}
 

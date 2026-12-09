@@ -41,6 +41,8 @@ description: Что умеет MCP-сервер задач TMGR, какой то
 - `delete_task`: удаляет задачу.
 - `search_tasks`: ищет задачи рабочего пространства по тексту.
 - `list_tasks_by_status`: задачи с одним типом статуса (бэклог, активные, завершённые, скрытые, в архиве) или с одним статусом.
+- `link_tasks` и `unlink_tasks`: добавляют или убирают связь между двумя задачами одного рабочего пространства, например blocks или relates to. Тип связи задаётся именем или id из `list_relation_types`.
+- `list_relation_types`: типы связей рабочего пространства.
 
 ### Статусы {#tools-statuses}
 
@@ -48,6 +50,7 @@ description: Что умеет MCP-сервер задач TMGR, какой то
 - `create_status`: создаёт статус с цветом и типом: `default` (бэклог, один на рабочее пространство), `active`, `completed`, `hidden` или `archived`.
 - `update_status`: меняет название, цвет или тип статуса. Если сделать статус основным (`default`), прежний основной станет `active`.
 - `reorder_statuses`: задаёт порядок статусов на доске слева направо.
+- `update_status_board`: задаёт лимит WIP колонки и то, учитывается ли она как «в работе» на этой доске.
 
 ### Проекты {#tools-categories}
 
@@ -114,6 +117,18 @@ description: Что умеет MCP-сервер задач TMGR, какой то
 - `get_persona_skill`: один навык персоны.
 - `get_persona_skill_file`: один дополнительный файл навыка из вашей библиотеки.
 
+### Память {#tools-memory}
+
+- `memory_recall`, `memory_remember`, `memory_forget`: долговременные заметки о проекте, которые персона сохраняет для следующих сессий. Ищут по ним, сохраняют один факт или забывают его по id.
+- `memory_propose`: предлагает один факт для памяти рабочего пространства по темам people, agreements, decisions или limitations. Это только предложение, пока человек с правом редактирования не примет его в Workspace memory. Одновременно могут ждать до 5 предложений.
+
+### Чаты {#tools-chats}
+
+- `chat_list`: чаты рабочего пространства, которые вы можете читать, с количеством непрочитанных.
+- `chat_read`: сообщения чата от старых к новым или ответы в ветке.
+- `chat_post`: отправляет сообщение в чат или ответ в ветке.
+- `chat_mentions`: с токеном персоны — открытые сообщения в чатах, где персону упомянули.
+
 ### Файлы {#tools-files}
 
 - `list_task_files`: файлы, прикреплённые к задаче.
@@ -176,7 +191,9 @@ description: Что умеет MCP-сервер задач TMGR, какой то
 | `pages:read` | `workspace_context`, `pages_for_task`, `pages_search`, `pages_tree`, `pages_get` |
 | `pages:write` | `pages_create`, `pages_update`, `pages_append`, `pages_set_section` |
 | `memory:read` | `memory_recall` |
-| `memory:write` | `memory_remember`, `memory_forget` |
+| `memory:write` | `memory_remember`, `memory_forget`, `memory_propose` |
+| `chats:read` | `chat_list`, `chat_read`, `chat_mentions` |
+| `chats:write` | `chat_post` |
 
 `whoami`, `list_workspaces`, `get_persona`, `get_persona_skill`, `get_persona_skill_file`, `plugin_authoring_guide` и `tmgr_request` прав не требуют. `tmgr_request` проверяет каждый вызов API отдельно.
 
@@ -225,6 +242,8 @@ description: Что умеет MCP-сервер задач TMGR, какой то
 - `alarm`: только для срочных случаев. Будильник через пуш, а если вы его не подтвердили, звонок на телефон.
 - `alarm_status`: проверяет будильник, который поднял `alarm`.
 - `tmgr_cli`: краткая справка по командам `tmgr`.
+- `propose_reply`: ставит черновик ответа в Outbox десктопного приложения TMGR. Вы проверяете его, при необходимости правите и отправляете сами в целевом приложении.
+- `propose_action`: предлагает комментарий, задачу, pull request или тег на одобрение в Decisions inbox. Инструменты `propose_reply` и `propose_action` доступны на macOS и Linux.
 - `ask_owner`, `find_answers`, `get_answer`, `reply_owner`: вопросы вам во входящих решениях (Decisions) десктопного приложения, на macOS и Linux. `withdraw_card` позволяет агенту закрыть созданную им карточку с обязательной причиной, которую вы видите на карточке; `set_card_priority` меняет её приоритет (urgent, high, medium, low), по нему сортируется ваш список. См. [Входящие решения](/docs/ru/cli/the-decisions-inbox).
 
 С задачами он не работает. Для этого подключите ещё и MCP-сервер задач. Подробнее — в [руководстве по командной строке](/docs/ru/cli#agents).

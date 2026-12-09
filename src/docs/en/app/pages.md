@@ -57,6 +57,14 @@ Under the title, a page shows its type, its **Author**, and who changed it last 
 
 **Aliases** on a Person page list the person's accounts in other places. Press **Add alias**, choose a source (Telegram, Rocket.Chat, Slack, GitHub, Email or Other), then fill in **Identifier** and **Display name**. **Remove alias** deletes one.
 
+## Sections with an owner {#sections}
+
+Some sections belong to someone else, and the section shows its owner:
+
+- **System** sections, like **Promises** on a Person page, are read-only.
+- **Persona** sections, like **Insights** on a Person page, belong to the analyst persona when the workspace has one.
+- **Agents** sections, like **Agent notes** on a Workspace context page, can be rewritten by agents, and they can replace your edits. To edit one, press **Edit agent notes**; TMGR asks you to confirm first.
+
 ## Action items {#action-items}
 
 On a Meeting page, every list item under the Action items heading also appears in the side panel under **Action items**. Press **→ task** next to an item to turn it into a task. The **Make a task** dialog opens; choose a category and, if you want, a status. The item on the page becomes a link to the new task. Items that are only a task link already are not listed.

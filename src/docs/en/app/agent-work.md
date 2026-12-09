@@ -83,6 +83,7 @@ Your personas are in [Settings → Personas](/settings/personas). The page needs
 - **Notify me about this persona's activity**: choose **All**, **Only when it asks for me** or **Never**.
 - **Workspaces**: choose where the persona may work and with which permissions. Here you also see if a workspace owner blocked it.
 - **Skills**: the persona's own skills, up to 20. **Convert to shared** moves a skill to your [skills library](/docs/app/skills-library) and attaches it to the persona. Agents keep the same instructions.
+- **Memory**: **About me** is a note only you write, and the persona reads it. **Memory by workspace** shows what the persona saved in each workspace. **Open memory** opens the **Persona memory** page for that workspace.
 - **Agent connections**: the tokens agents use to work as this persona. **Connect an agent** issues a new one for one workspace. It expires after 30, 90, 180 or 365 days; 90 is the default. **Revoke** stops one token, **Revoke all** stops every token of this persona.
 - **Archive** hides the persona. It also revokes all its tokens and removes it from the tasks it was assigned to. **Show archived** lists archived personas, and **Restore** brings one back. You can have up to 50 active personas. Tokens are not restored, so connect the agents again.
 
@@ -97,3 +98,7 @@ Open [Settings → Agent work](/settings?tab=agent-work) and turn on **Agent usa
 - Uploads start only from the CLI, after you turn them on there. Run `tmgr usage sync` by hand, or turn on automatic uploads after each agent run. See [Usage](/docs/cli/usage).
 
 **Your uploads** lists what your account has uploaded, newest first. **Delete all** deletes the uploads and keeps sync on. Turning sync off deletes everything already uploaded.
+
+## AI usage across machines {#ai-usage-machines}
+
+The **AI usage** page of the desktop app shows what your AI tools use and cost. See [Desktop app](/docs/desktop/app#ai-usage). Its all-machines view, `/ai-usage/machines`, also opens in the web app. It shows the usage every synced computer uploaded, with **Limits** cards and a **Daily usage** chart by machine or by agent. The cost is API-equivalent (list prices), not your subscription bill.

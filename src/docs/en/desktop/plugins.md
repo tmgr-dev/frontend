@@ -61,4 +61,4 @@ Plugins loaded from a folder in developer mode cannot be turned on in a cloud wo
 
 **Developer mode** loads unsigned plugins from `~/.tmgr.dev/plugins`. They start switched off.
 
-To write a plugin, read [the plugin guide](/docs/plugins.md) or [build one with your agent](/docs/agents#plugins).
+To write a plugin, [build one with your agent](/docs/agents#plugins).

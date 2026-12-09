@@ -52,6 +52,8 @@ tmgr init zsh
 tmgr run --agent claude-code --worktree --checkpoints
 ```
 
+Запросы на разрешение от Claude Code и Codex показываются в `tmgr attach` карточками, и отвечать на них можно там же. По умолчанию карточки включены, кроме режима bypass. Флаг `--no-permission-cards` выключает их для одного запуска, `--permission-cards` включает явно. Значение по умолчанию задаёт `attach.permission_cards`.
+
 Ещё:
 
 ```sh

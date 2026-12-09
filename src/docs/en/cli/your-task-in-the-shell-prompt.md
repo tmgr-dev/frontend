@@ -14,7 +14,7 @@ Lesson six: `tmgr` in your shell prompt, in tmux, and in the Claude Code status 
 
 ### Snippet {#t-snippet}
 
-`init` prints a snippet for your shell: bash, zsh or fish.
+`init` prints a snippet for your shell or prompt: bash, zsh, fish or starship.
 
 ```sh
 tmgr init bash

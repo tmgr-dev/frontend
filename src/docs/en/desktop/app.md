@@ -40,6 +40,8 @@ If you already use the app without an account, it may offer the demo once: **Wan
 
 The app checks for updates shortly after it starts and then every 6 hours. It downloads a new version in the background. When the update is ready, the status bar at the bottom of the window shows **Update to v…**. Press it to install the update and restart.
 
+With **Auto-update Desktop** on, the app checks about every hour and installs a ready update after a short countdown, which you can postpone. The switch is in [Settings → Desktop](/settings?tab=desktop), under **Updates**.
+
 To check right now:
 
 - On macOS, choose File → "Check for Updates…" in the menu bar.
@@ -59,6 +61,7 @@ Click the icon to open the menu:
 - "Switch to" and your recent tasks. Click one to move the timer to it.
 - "Open TMGR" shows the main window.
 - "Decisions (N)" opens the Decisions window, on macOS and Linux. See [The Decisions inbox](/docs/cli/the-decisions-inbox).
+- "Terminal" opens the Terminal window.
 - "Do Not Disturb", see below.
 - "Shortcuts…" opens the shortcut settings.
 - "Launch at Login" starts TMGR when you log in to your computer.

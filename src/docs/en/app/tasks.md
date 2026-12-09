@@ -19,6 +19,10 @@ The status picker is at the top left. Pick a status to move the task. How status
 
 If the Workflow module is off, you get a **Done** checkbox instead of the picker. In that mode the ⋮ menu (**Task actions**) shows **Archive**, or **Restore** on an archived task.
 
+## Blocked {#blocked}
+
+Tick **Blocked** in the task form to mark the task as blocked, and add an optional reason. A blocked task shows a **Blocked** badge; hover it to see the date and the reason. Untick the box to clear the flag. On the board, the **Only blocked tasks** filter shows just these tasks.
+
 ## Priority {#priority}
 
 Priority has four levels: **Urgent**, **High**, **Medium** and **Low**. New tasks start at **Medium**. The list and the board show a badge for every level except **Medium**, and you can filter and sort by priority on the list and on the board.
@@ -100,7 +104,7 @@ With the Attachments & files module on, an **Attachments** section lets you add 
 
 ## Comments {#comments}
 
-Type in the box at the bottom (or in the right column on a full page) and press Enter to send; Shift+Enter adds a new line. You can paste or drop files into a comment. Under **Activity**, filter comments by **All**, **People**, **Personas** and **Plugins**. You can add a reaction to a comment or delete your own.
+Type in the box at the bottom (or in the right column on a full page) and press Enter to send; Shift+Enter adds a new line. You can paste or drop files into a comment. Type `@` at the start of a word to mention a member: pick a name from the list and it is inserted as `@Name`. Mentions are not offered in a local workspace or while **AI reply** is on. Under **Activity**, filter comments by **All**, **People**, **Personas** and **Plugins**. You can add a reaction to a comment or delete your own.
 
 ### AI reply {#ai-reply}
 

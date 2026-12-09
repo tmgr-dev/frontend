@@ -103,10 +103,16 @@ Facts are grouped by topic:
 
 Each fact shows the date it was added and where it came from. A fact marked **stale** has passed the date by which it should be checked again.
 
+A fact that someone proposed shows **Proposed by** with the proposer's name and **Needs your approval** until a person with edit rights accepts it.
+
 - To add a fact, pick a **Topic**, type in "Add a fact" and press **Add**.
 - To remove one, press **Delete**. The message that follows has **Undo**.
 
 In write mode the assistant can also propose a fact for memory. It goes through a confirmation card like any other change.
+
+### Summarize workspace {#summarize}
+
+**Summarize workspace** in the Workspace memory page reads the sources you pick and proposes facts for memory. Set the **Period** (a number of days or **Custom** dates) and, if needed, **Categories**. The sources are **Tasks**, **Comments** and **My AI chats**. Only your own messages in AI chats are read, never replies. The proposed facts come back as drafts: press **Apply** or **Skip** on each, or **Discard all**. There is a daily limit, and a summary that is already running blocks a new one.
 
 ## AI on a task {#on-a-task}
 
