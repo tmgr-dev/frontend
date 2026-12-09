@@ -1,5 +1,5 @@
 <template>
-	<div class="mgr-policy">
+	<div class="mgr-policy mgr-permit-policy">
 		<fieldset :disabled="busy || outdated">
 			<legend>{{ $t('manager.permitPolicy.title') }}</legend>
 			<label

@@ -2124,12 +2124,26 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     Ok(true)
   }
 
+  pub fn can_confirm_dialog(&self, challenge: &tmgr_ipc::chat::DialogPresence) -> bool {
+    self.presence.is_some() && Self::own(&self.lock()).is_ok_and(|(_, keys)| challenge.fps.contains(&keys.fingerprint()))
+  }
+
   pub fn sign_dialog_presence(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+    self.sign_dialog(challenge, session, dialog_id, option, true)
+  }
+
+  pub fn sign_dialog_presence_unlocked(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+    self.sign_dialog(challenge, session, dialog_id, option, false)
+  }
+
+  fn sign_dialog(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8, may_prompt: bool) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
     let Some((device_fp, message)) = self.dialog_presence_string(challenge, session, dialog_id, option)? else {
       return Ok(None);
     };
     let p = self.presence.clone().ok_or_else(|| NOT_SET_UP.to_owned())?;
-    p.unlock(DIALOG_REASON)?;
+    if may_prompt {
+      p.unlock(DIALOG_REASON)?;
+    }
     let sig = p.sign_unlocked(&message)?;
     Ok(Some(tmgr_ipc::chat::DialogPresenceProof { device_fp, sig }))
   }
@@ -2846,6 +2860,12 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
   }
   fn unlock_dialog_presence(&self, challenge: &tmgr_ipc::chat::DialogPresence) -> Result<bool, String> {
     RelayEngine::unlock_dialog_presence(self, challenge)
+  }
+  fn can_confirm_dialog(&self, challenge: &tmgr_ipc::chat::DialogPresence) -> bool {
+    RelayEngine::can_confirm_dialog(self, challenge)
+  }
+  fn sign_dialog_presence_unlocked(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+    RelayEngine::sign_dialog_presence_unlocked(self, challenge, session, dialog_id, option)
   }
   fn sign_dialog_presence(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
     RelayEngine::sign_dialog_presence(self, challenge, session, dialog_id, option)

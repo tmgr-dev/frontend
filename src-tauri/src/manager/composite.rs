@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::backend::{ChatMessage, HistoryParams, LifecycleOp, ManagerBackend, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, SlashCommand, StopOutcome, MAX_HISTORY};
 use super::local::{rename_error, LocalPort};
@@ -8,6 +9,8 @@ use super::relay::port::RelayPort;
 pub struct CompositeBackend {
   local: Arc<dyn LocalPort>,
   relay: Arc<dyn RelayPort>,
+  retry_wait: Duration,
+  retry_step: Duration,
 }
 
 const MENTION_LOCAL_ONLY: &str = "mentions work only between chats on this machine";
@@ -26,7 +29,7 @@ enum Route {
 
 impl CompositeBackend {
   pub fn new(local: Arc<dyn LocalPort>, relay: Arc<dyn RelayPort>) -> Self {
-    Self { local, relay }
+    Self { local, relay, retry_wait: Duration::from_secs(6), retry_step: Duration::from_millis(250) }
   }
 
   fn route(&self, room: &RoomRef) -> Result<Route, String> {
@@ -71,9 +74,24 @@ impl CompositeBackend {
       Err(e) if e.contains("Touch ID") => e,
       done => return done,
     };
-    match self.dialog_challenge(route, room, dialog_id) {
-      Some(next) if next != live => send(self.relay.sign_dialog_presence(&next, session, dialog_id, option)?),
-      _ => Err(err),
+    match self.rotated_challenge(route, room, dialog_id, &live) {
+      Some(next) => send(self.relay.sign_dialog_presence_unlocked(&next, session, dialog_id, option)?),
+      None => Err(err),
+    }
+  }
+
+  fn rotated_challenge(&self, route: Route, room: &RoomRef, dialog_id: &str, live: &tmgr_ipc::chat::DialogPresence) -> Option<tmgr_ipc::chat::DialogPresence> {
+    let mut waited = Duration::ZERO;
+    loop {
+      let next = self.dialog_challenge(route, room, dialog_id)?;
+      if next != *live {
+        return Some(next);
+      }
+      if matches!(route, Route::Local) || waited >= self.retry_wait {
+        return None;
+      }
+      std::thread::sleep(self.retry_step);
+      waited += self.retry_step;
     }
   }
 
@@ -142,6 +160,11 @@ impl ManagerBackend for CompositeBackend {
       }
       fresh
     });
+    for d in rooms.iter_mut().filter_map(|r| r.active_dialog.as_mut()) {
+      if d.presence.as_ref().is_some_and(|p| !self.relay.can_confirm_dialog(p)) {
+        d.presence = None;
+      }
+    }
     Ok(rooms)
   }
 
@@ -656,6 +679,9 @@ mod tests {
     rotate_after_refusal: Mutex<Option<Vec<RoomInfo>>>,
     rotated: Mutex<Option<Vec<RoomInfo>>>,
     signed_nonces: Mutex<Vec<String>>,
+    unlocked_signs: Mutex<usize>,
+    rotate_delay: usize,
+    delay_left: Mutex<usize>,
   }
 
   impl RelayPort for FakeRelay {
@@ -674,12 +700,18 @@ mod tests {
       self.rename_err.clone().map_or(Ok(()), Err)
     }
     fn rooms(&self) -> Result<Vec<RoomInfo>, String> {
+      let mut delay = self.delay_left.lock().unwrap();
+      if *delay > 0 {
+        *delay -= 1;
+        return Ok(self.rooms.clone());
+      }
       Ok(self.rotated.lock().unwrap().clone().unwrap_or_else(|| self.rooms.clone()))
     }
     fn resolve_dialog_rpc(&self, _: &RoomRef, _: &str, _: Option<u8>, _: Option<bool>, presence: Option<tmgr_ipc::chat::DialogPresenceProof>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
       self.dialog_sent.lock().unwrap().push(presence.map(|p| p.sig));
       if let Some(next) = self.rotate_after_refusal.lock().unwrap().take() {
         *self.rotated.lock().unwrap() = Some(next);
+        *self.delay_left.lock().unwrap() = self.rotate_delay;
         return Err("the Touch ID confirmation expired; answer again".into());
       }
       Ok(tmgr_ipc::session_ctrl::SessionCtrlRes::ok_close("req"))
@@ -689,6 +721,15 @@ mod tests {
       Ok(c.fps.iter().any(|f| f == "d"))
     }
     fn sign_dialog_presence(&self, c: &tmgr_ipc::chat::DialogPresence, _: &str, _: &str, _: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+      self.calls.lock().unwrap().push("sign");
+      self.signed_nonces.lock().unwrap().push(c.nonce.clone());
+      Ok(Some(tmgr_ipc::chat::DialogPresenceProof { device_fp: "d".repeat(64), sig: c.nonce.clone() }))
+    }
+    fn can_confirm_dialog(&self, c: &tmgr_ipc::chat::DialogPresence) -> bool {
+      c.fps.iter().any(|f| f == "d")
+    }
+    fn sign_dialog_presence_unlocked(&self, c: &tmgr_ipc::chat::DialogPresence, _: &str, _: &str, _: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+      *self.unlocked_signs.lock().unwrap() += 1;
       self.signed_nonces.lock().unwrap().push(c.nonce.clone());
       Ok(Some(tmgr_ipc::chat::DialogPresenceProof { device_fp: "d".repeat(64), sig: c.nonce.clone() }))
     }
@@ -1089,7 +1130,7 @@ mod tests {
     c.resolve_dialog(&far_sess(), DID, Some(0), None).unwrap();
     c.resolve_dialog(&far_sess(), DID, None, Some(true)).unwrap();
     assert_eq!(*r.dialog_sent.lock().unwrap(), vec![Some("n1".to_owned()), None]);
-    assert_eq!(*r.calls.lock().unwrap(), ["unlock"]);
+    assert_eq!(*r.calls.lock().unwrap(), ["unlock", "sign"]);
   }
 
   #[test]
@@ -1111,13 +1152,43 @@ mod tests {
     let (c, _, r) = build(FakeLocal::default(), relay);
     c.resolve_dialog(&far_sess(), DID, Some(0), None).unwrap();
     assert_eq!(*r.dialog_sent.lock().unwrap(), vec![Some("n1".to_owned()), Some("n2".to_owned())]);
-    assert_eq!(*r.calls.lock().unwrap(), ["unlock"]);
+    assert_eq!(*r.calls.lock().unwrap(), ["unlock", "sign"]);
+    assert_eq!(*r.unlocked_signs.lock().unwrap(), 1);
+  }
+
+  #[test]
+  fn a_retry_waits_for_the_relay_to_deliver_the_rotated_challenge() {
+    let relay = FakeRelay {
+      rooms: vec![info(far_mgr()), dialog_room("n1", &["d"])],
+      rotate_after_refusal: Mutex::new(Some(vec![info(far_mgr()), dialog_room("n2", &["d"])])),
+      rotate_delay: 3,
+      ..Default::default()
+    };
+    let (mut c, _, r) = build(FakeLocal::default(), relay);
+    c.retry_step = Duration::from_millis(5);
+    c.retry_wait = Duration::from_millis(500);
+    c.resolve_dialog(&far_sess(), DID, Some(0), None).unwrap();
+    assert_eq!(*r.dialog_sent.lock().unwrap(), vec![Some("n1".to_owned()), Some("n2".to_owned())]);
+    assert_eq!(*r.unlocked_signs.lock().unwrap(), 1);
+  }
+
+  #[test]
+  fn rooms_keep_the_challenge_only_when_this_desktop_can_confirm() {
+    let relay = FakeRelay { rooms: vec![info(far_mgr()), dialog_room("n1", &["d"])], ..Default::default() };
+    let (c, _, _) = build(FakeLocal::default(), relay);
+    assert!(c.rooms().unwrap().iter().find_map(|r| r.active_dialog.as_ref()).unwrap().presence.is_some());
+    let relay = FakeRelay { rooms: vec![info(far_mgr()), dialog_room("n1", &["e"])], ..Default::default() };
+    let (c, _, r) = build(FakeLocal::default(), relay);
+    assert!(c.rooms().unwrap().iter().find_map(|r| r.active_dialog.as_ref()).unwrap().presence.is_none());
+    assert!(r.rooms().unwrap().iter().find_map(|r| r.active_dialog.as_ref()).unwrap().presence.is_some());
   }
 
   #[test]
   fn a_presence_refusal_with_an_unchanged_challenge_is_returned() {
     let relay = FakeRelay { rooms: vec![info(far_mgr()), dialog_room("n1", &["d"])], rotate_after_refusal: Mutex::new(Some(vec![info(far_mgr()), dialog_room("n1", &["d"])])), ..Default::default() };
-    let (c, _, r) = build(FakeLocal::default(), relay);
+    let (mut c, _, r) = build(FakeLocal::default(), relay);
+    c.retry_wait = Duration::from_millis(30);
+    c.retry_step = Duration::from_millis(5);
     assert!(c.resolve_dialog(&far_sess(), DID, Some(0), None).unwrap_err().contains("Touch ID"));
     assert_eq!(r.dialog_sent.lock().unwrap().len(), 1);
   }
