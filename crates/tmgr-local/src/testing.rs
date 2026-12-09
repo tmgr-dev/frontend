@@ -9,6 +9,11 @@ const SCHEMA_GOLDEN: &str = include_str!("../tests/parity/golden/schema.json");
 
 /// The current schema and default statuses from the parity schema golden.
 pub(crate) fn schema() -> String {
+    build_schema(16)
+}
+
+/// The schema before routine labels: the v16 tables are absent.
+pub(crate) fn schema15() -> String {
     build_schema(15)
 }
 
@@ -31,6 +36,12 @@ fn build_schema(version: u32) -> String {
     let golden: Value = serde_json::from_str(SCHEMA_GOLDEN).unwrap();
     let mut sql = String::new();
     for object in golden["sqlite_master"].as_array().unwrap() {
+        if version < 16
+            && (object["tbl_name"] == "routine_labels"
+                || object["tbl_name"] == "routine_label_links")
+        {
+            continue;
+        }
         if version < 15 && object["tbl_name"] == "task_status_history" {
             continue;
         }
@@ -51,6 +62,14 @@ fn build_schema(version: u32) -> String {
             s["id"], quote(&s["name"]), quote(&s["type"]), quote(&s["color"]), s["sort_order"]
         ));
     }
+    if version >= 16 {
+        for l in golden["routine_labels"].as_array().unwrap() {
+            sql.push_str(&format!(
+                "INSERT INTO routine_labels (id, name, color, builtin_key, position, created_at, updated_at) VALUES ({}, {}, {}, {}, {}, 'x', 'x');\n",
+                l["id"], quote(&l["name"]), quote(&l["color"]), quote(&l["builtin_key"]), l["position"]
+            ));
+        }
+    }
     sql
 }
 
@@ -69,6 +88,14 @@ pub(crate) fn db12(seed: &str) -> Connection {
 pub(crate) fn db13(seed: &str) -> Connection {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(&schema13()).unwrap();
+    conn.execute_batch(seed).unwrap();
+    conn.execute_batch("PRAGMA query_only = ON").unwrap();
+    conn
+}
+
+pub(crate) fn db15(seed: &str) -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(&schema15()).unwrap();
     conn.execute_batch(seed).unwrap();
     conn.execute_batch("PRAGMA query_only = ON").unwrap();
     conn

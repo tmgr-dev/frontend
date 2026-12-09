@@ -19,6 +19,7 @@
 					"project_category_id": null,
 					"recurring": false,
 					"routine_category": null,
+					"routine_labels": [],
 					"scheduled_date": null,
 					"scheduled_time": null,
 					"settings": [],
@@ -84,6 +85,7 @@
 					},
 					"recurring": false,
 					"routine_category": null,
+					"routine_labels": [],
 					"scheduled_date": null,
 					"scheduled_time": null,
 					"series_version": 1,
@@ -121,6 +123,7 @@
 							"id": "none",
 							"name": "General"
 						},
+						"routine_labels": [],
 						"scheduled_for": "2026-10-11T00:00:00Z",
 						"status": "completed",
 						"task_id": 1000000001,
@@ -144,6 +147,7 @@
 							"id": "none",
 							"name": "General"
 						},
+						"routine_labels": [],
 						"scheduled_for": "2026-10-12T09:00:00Z",
 						"status": "pending",
 						"task_id": 1000000001,

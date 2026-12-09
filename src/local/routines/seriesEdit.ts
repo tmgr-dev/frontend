@@ -5,6 +5,7 @@ import {
 	type LocalContext,
 	type SqlValue,
 } from '../types';
+import { labelStatements, planLabels } from './labels';
 import { addDays, localDate } from './recurrence';
 import { routineJson } from './serialize';
 import {
@@ -44,7 +45,6 @@ interface RecurrenceReq {
 interface Req {
 	title?: string;
 	description?: string;
-	routineCategory?: string;
 	isRecurring?: boolean;
 	recurrence?: RecurrenceReq;
 	scheduledDate?: string;
@@ -88,7 +88,6 @@ const parseRecurrence = (raw: any): RecurrenceReq | undefined => {
 const parseReq = (body: any): Req => ({
 	title: str(body?.title),
 	description: str(body?.description),
-	routineCategory: str(body?.routine_category),
 	isRecurring:
 		typeof body?.is_recurring === 'boolean' ? body.is_recurring : undefined,
 	recurrence: parseRecurrence(body?.recurrence),
@@ -115,9 +114,6 @@ const t8 = (t: string | null | undefined): string | null =>
 	t == null ? null : t.length === 5 ? `${t}:00` : t;
 
 const normText = (v: string | null | undefined): string => v ?? '';
-
-const normCat = (v: string | null | undefined): string =>
-	v == null || v === '' ? 'none' : v;
 
 const timeOf = (scheduledFor: string): string => scheduledFor.slice(11, 19);
 
@@ -209,9 +205,7 @@ const detect = (
 		description:
 			req.description != null &&
 			normText(req.description) !== normText(base.description),
-		other:
-			req.routineCategory != null &&
-			normCat(req.routineCategory) !== normCat(base.routineCategory),
+		other: false,
 		end: false,
 		duration:
 			req.approximatelyTime != null &&
@@ -450,7 +444,6 @@ const overlaySegments = (
 	for (const s of overlay) {
 		if (req.title != null) s.title = req.title;
 		if (req.description != null) s.description = req.description;
-		if (req.routineCategory != null) s.routine_category = req.routineCategory;
 		if (duration != null) s.duration_min = duration;
 		if (time != null) s.scheduled_time = time;
 		if (r?.reminderMin != null) s.reminder_min = r.reminderMin;
@@ -525,8 +518,6 @@ const taskFieldStatements = (
 	if (versioned) {
 		if (req.title != null) add('title', req.title);
 		if (req.description != null) add('description', req.description);
-		if (req.routineCategory != null)
-			add('routine_category', req.routineCategory);
 		if (req.approximatelyTime != null)
 			add('approximately_time', req.approximatelyTime);
 	}
@@ -669,6 +660,11 @@ export const updateRoutineScoped = async (
 		[row.id],
 	);
 	if (!isRecurringPattern(pattern)) return updateRoutine(ctx, row, body);
+	const labels = await labelStatements(
+		ctx,
+		Number(row.id),
+		await planLabels(ctx, body, Number(row.id)),
+	);
 	if (await opSeen(ctx, row.id, req.opId)) return loadRoutineRow(ctx, row.id);
 
 	const sc = await loadSeries(ctx, row, pattern);
@@ -699,6 +695,7 @@ export const updateRoutineScoped = async (
 			[
 				...taskFieldStatements(sc, req, false, now),
 				...scheduleStatements(sc, req, !single, now),
+				...labels,
 			],
 			sc.version,
 			false,
@@ -727,6 +724,7 @@ export const updateRoutineScoped = async (
 	} else {
 		statements.push(...followingStatements(sc, req, d, det, now));
 	}
+	statements.push(...labels);
 	await run(ctx, statements, sc.version, true, id, req.opId);
 	return loadRoutineRow(ctx, id);
 };
@@ -973,7 +971,8 @@ export const routineView = async (
 		if (v && v.segmentId != null) {
 			view.title = v.title;
 			view.description = v.description;
-			view.routine_category = v.routineCategory;
+			if (!(row.routine_labels ?? []).length)
+				view.routine_category = v.routineCategory;
 			view.approximately_time = v.durationMin;
 			view.recurrence = v.recurring
 				? {

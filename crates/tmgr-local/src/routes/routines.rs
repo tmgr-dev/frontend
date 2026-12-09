@@ -43,6 +43,12 @@ const PLAIN_SQL: &str = "
 		AND NOT EXISTS (SELECT 1 FROM routine_instances ri2 WHERE ri2.routine_id = r.id)";
 
 const SERIES_SCHEMA: u32 = 14;
+const LABELS_SCHEMA: u32 = 16;
+
+const LABEL_LINKS_SQL: &str = "
+	SELECT k.routine_id, l.id, l.name, l.color, l.builtin_key
+	FROM routine_label_links k JOIN routine_labels l ON l.id = k.label_id
+	ORDER BY k.routine_id, k.position, l.id";
 
 const NAN_DAY: &str = "NaN-NaN-NaN";
 
@@ -480,6 +486,8 @@ pub(super) fn expand(req: &Request<'_>) -> Handled {
         results.push(Value::Object(e));
     }
 
+    attach_labels(req, &mut results)?;
+
     if series {
         let mut ids: Vec<i64> = Vec::new();
         for r in &results {
@@ -504,6 +512,39 @@ pub(super) fn expand(req: &Request<'_>) -> Handled {
         key(a).cmp(&key(b))
     });
     Ok(Value::Array(results))
+}
+
+/// Labels are routine-wide: every entry lists them, and a routine with labels takes its category from the first.
+fn attach_labels(req: &Request<'_>, results: &mut [Value]) -> Result<(), Outcome> {
+    let mut by_routine: HashMap<i64, Vec<Value>> = HashMap::new();
+    if sql(schema_version(req.conn))? >= LABELS_SCHEMA {
+        for row in sql(select(req.conn, LABEL_LINKS_SQL, &[]))? {
+            by_routine
+                .entry(col(&row, "routine_id").as_i64().unwrap_or(0))
+                .or_default()
+                .push(json!({
+                    "id": col(&row, "id"),
+                    "name": col(&row, "name"),
+                    "color": col(&row, "color"),
+                    "builtin_key": col(&row, "builtin_key"),
+                }));
+        }
+    }
+    for r in results {
+        let own = r["task_id"]
+            .as_i64()
+            .and_then(|id| by_routine.get(&id))
+            .cloned()
+            .unwrap_or_default();
+        if let Some(first) = own.first() {
+            r["routine_category"] = match first["builtin_key"].as_str() {
+                Some(key) => json!({ "id": key, "name": first["name"], "color": first["color"] }),
+                None => category(&Value::Null),
+            };
+        }
+        r["routine_labels"] = Value::Array(own);
+    }
+    Ok(())
 }
 
 fn require_active(req: &Request<'_>, id: i64) -> Result<Row, Outcome> {
@@ -735,7 +776,7 @@ pub(super) fn skip_instance(req: &Request<'_>) -> Handled {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{ctx, db, db13, get};
+    use crate::testing::{ctx, db, db13, db15, get};
 
     #[test]
     fn dates_overflow_like_javascript() {
@@ -878,6 +919,65 @@ mod tests {
         assert!(entries
             .iter()
             .all(|e| e["title"] == "Run" && e.get("comments_count").is_none()));
+    }
+
+    #[test]
+    fn entries_carry_the_routine_labels_and_take_the_category_from_the_first() {
+        let conn = db("
+            INSERT INTO routines (id, title, routine_category, created_at, updated_at)
+            VALUES (1, 'Run', 'health', 'c', 'u'), (2, 'Plain', NULL, 'c', 'u'), (3, 'Custom', NULL, 'c', 'u');
+            UPDATE routines SET scheduled_date = '2026-10-02';
+            INSERT INTO routine_labels (id, name, color, builtin_key, position, created_at, updated_at)
+            VALUES (6, 'Garden', '#14b8a6', NULL, 5, 'c', 'u');
+            UPDATE routine_labels SET name = 'Fitness', color = '#123456' WHERE builtin_key = 'health';
+            INSERT INTO routine_label_links (routine_id, label_id, position) VALUES (1, 6, 1), (1, 2, 0), (3, 6, 0);
+        ");
+        let c = ctx("2026-10-13T12:00:00.000Z");
+        let (_, body) = get(
+            &conn,
+            &c,
+            "daily-routines/expand?from=2026-10-02&to=2026-10-02",
+        );
+        let by_title = |t: &str| -> Value {
+            body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["title"] == t)
+                .unwrap()
+                .clone()
+        };
+        let run = by_title("Run");
+        assert_eq!(
+            run["routine_category"],
+            json!({ "id": "health", "name": "Fitness", "color": "#123456" })
+        );
+        assert_eq!(
+            run["routine_labels"],
+            json!([
+                { "id": 2, "name": "Fitness", "color": "#123456", "builtin_key": "health" },
+                { "id": 6, "name": "Garden", "color": "#14b8a6", "builtin_key": null }
+            ])
+        );
+        assert_eq!(by_title("Plain")["routine_labels"], json!([]));
+        assert_eq!(by_title("Plain")["routine_category"]["id"], "none");
+        assert_eq!(by_title("Custom")["routine_category"]["id"], "none");
+    }
+
+    #[test]
+    fn a_schema_15_database_has_no_labels() {
+        let conn = db15(
+            "INSERT INTO routines (id, title, routine_category, scheduled_date, created_at, updated_at)
+             VALUES (1, 'Run', 'work', '2026-10-02', 'c', 'u');",
+        );
+        let c = ctx("2026-10-13T12:00:00.000Z");
+        let (_, body) = get(
+            &conn,
+            &c,
+            "daily-routines/expand?from=2026-10-02&to=2026-10-02",
+        );
+        assert_eq!(body["data"][0]["routine_labels"], json!([]));
+        assert_eq!(body["data"][0]["routine_category"]["id"], "work");
     }
 
     #[test]

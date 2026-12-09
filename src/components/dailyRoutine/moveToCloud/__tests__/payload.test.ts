@@ -40,6 +40,15 @@ describe('buildRoutineRequest', () => {
 		expect(body).not.toHaveProperty('id');
 	});
 
+	it('sends routine_label_ids only when there are labels, and never routine_category', () => {
+		expect(buildRoutineRequest(routine(), 7, []).body).not.toHaveProperty(
+			'routine_label_ids',
+		);
+		const { body } = buildRoutineRequest(routine(), 7, [4, 9]);
+		expect(body.routine_label_ids).toEqual([4, 9]);
+		expect(body).not.toHaveProperty('routine_category');
+	});
+
 	it('sends a dated one-off to the recurring endpoint without a pattern, because the plain one drops the date', () => {
 		const { path, body } = buildRoutineRequest(
 			routine({ scheduledDate: '2026-11-03', scheduledTime: '09:30:00' }),

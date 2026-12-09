@@ -52,6 +52,7 @@
 						"project_category_id": null,
 						"recurring": false,
 						"routine_category": "work",
+						"routine_labels": [],
 						"scheduled_date": "2026-09-21",
 						"scheduled_time": "18:00",
 						"settings": [],
@@ -84,6 +85,7 @@
 						"project_category_id": null,
 						"recurring": false,
 						"routine_category": "health",
+						"routine_labels": [],
 						"scheduled_date": "2026-09-20",
 						"scheduled_time": "07:30",
 						"settings": [],
@@ -136,6 +138,7 @@
 					},
 					"recurring": false,
 					"routine_category": "health",
+					"routine_labels": [],
 					"scheduled_date": "2026-09-20",
 					"scheduled_time": "07:30",
 					"series_version": 0,
@@ -190,6 +193,7 @@
 					},
 					"recurring": false,
 					"routine_category": "work",
+					"routine_labels": [],
 					"scheduled_date": "2026-09-21",
 					"scheduled_time": "18:00",
 					"series_version": 0,
@@ -365,6 +369,7 @@
 							"id": "health",
 							"name": "Health"
 						},
+						"routine_labels": [],
 						"scheduled_for": "2026-09-24T07:30Z",
 						"status": "pending",
 						"task_id": 1,
@@ -388,6 +393,7 @@
 							"id": "health",
 							"name": "Health"
 						},
+						"routine_labels": [],
 						"scheduled_for": "2026-09-25T07:30Z",
 						"status": "skipped",
 						"task_id": 1,
@@ -411,6 +417,7 @@
 							"id": "health",
 							"name": "Health"
 						},
+						"routine_labels": [],
 						"scheduled_for": "2026-09-26T07:30Z",
 						"status": "pending",
 						"task_id": 1,
@@ -434,6 +441,7 @@
 							"id": "health",
 							"name": "Health"
 						},
+						"routine_labels": [],
 						"scheduled_for": "2026-09-27T07:30Z",
 						"status": "pending",
 						"task_id": 1,
@@ -457,6 +465,7 @@
 							"id": "health",
 							"name": "Health"
 						},
+						"routine_labels": [],
 						"scheduled_for": "2026-09-28T07:30Z",
 						"status": "pending",
 						"task_id": 1,
@@ -480,6 +489,7 @@
 							"id": "health",
 							"name": "Health"
 						},
+						"routine_labels": [],
 						"scheduled_for": "2026-09-29T07:30Z",
 						"status": "pending",
 						"task_id": 1,
@@ -503,6 +513,7 @@
 							"id": "health",
 							"name": "Health"
 						},
+						"routine_labels": [],
 						"scheduled_for": "2026-09-30T07:30Z",
 						"status": "pending",
 						"task_id": 1,

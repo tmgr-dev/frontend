@@ -1,7 +1,7 @@
 import { createLocalApi } from '../api';
 import { dispatchLocal } from '../dispatch';
 import { materializeDueInstances, ROUTINE_ID_BASE } from '../routines/service';
-import { migrate } from '../schema';
+import { LATEST_SCHEMA, migrate, MIGRATIONS } from '../schema';
 import type { LocalContext } from '../types';
 import { memoryDb, nodeSqliteAvailable } from './nodeDb';
 
@@ -848,5 +848,471 @@ describeSqlite('local daily-routines API on SQLite', () => {
 
 		const again = await materializeDueInstances(ctx);
 		expect(again).toBe(0);
+	});
+
+	describe('routine labels', () => {
+		const labels = () => data('GET', 'daily-routines/labels');
+		const byName = async (name: string) =>
+			(await labels()).find((l: any) => l.name === name);
+		const create = async (body: unknown) =>
+			call('POST', 'daily-routines/labels', body);
+		const routineCount = async () =>
+			Number((await data('GET', 'daily-routines/tasks/count')).count);
+
+		it('starts with the five built-ins in order', async () => {
+			expect(await labels()).toEqual([
+				{
+					id: 1,
+					name: 'Work',
+					color: '#5b8cff',
+					builtin_key: 'work',
+					position: 0,
+				},
+				{
+					id: 2,
+					name: 'Health',
+					color: '#22c55e',
+					builtin_key: 'health',
+					position: 1,
+				},
+				{
+					id: 3,
+					name: 'Learn',
+					color: '#a78bfa',
+					builtin_key: 'learn',
+					position: 2,
+				},
+				{
+					id: 4,
+					name: 'Home',
+					color: '#f5b54a',
+					builtin_key: 'home',
+					position: 3,
+				},
+				{
+					id: 5,
+					name: 'Social',
+					color: '#ec4899',
+					builtin_key: 'social',
+					position: 4,
+				},
+			]);
+		});
+
+		it('creates, renames, recolors and deletes labels with the backend rules', async () => {
+			const made = await create({ name: '  Garden ', color: '#14B8A6' });
+			expect(made.status).toBe(201);
+			expect(made.data.data).toMatchObject({
+				name: 'Garden',
+				color: '#14b8a6',
+				builtin_key: null,
+				position: 5,
+			});
+			const id = made.data.data.id;
+			expect((await create({ name: 'garden', color: '#14b8a6' })).status).toBe(
+				422,
+			);
+			expect((await create({ name: 'work', color: '#14b8a6' })).status).toBe(
+				422,
+			);
+			expect((await create({ name: 'No color' })).status).toBe(422);
+			expect((await create({ name: 'Bad', color: 'red' })).status).toBe(422);
+			expect((await create({ name: '   ', color: '#14b8a6' })).status).toBe(
+				422,
+			);
+			expect(
+				(await create({ name: 'x'.repeat(33), color: '#14b8a6' })).status,
+			).toBe(422);
+			expect(
+				(await create({ name: 'x'.repeat(32), color: '#14b8a6' })).status,
+			).toBe(201);
+
+			const patched = await call('PATCH', `daily-routines/labels/${id}`, {
+				name: 'Yard',
+				color: '#F97316',
+				position: 9,
+			});
+			expect(patched.data.data).toMatchObject({
+				id,
+				name: 'Yard',
+				color: '#f97316',
+				position: 9,
+			});
+			expect(
+				(await call('PATCH', `daily-routines/labels/${id}`, { name: 'HEALTH' }))
+					.status,
+			).toBe(422);
+			expect(
+				(await call('PATCH', `daily-routines/labels/${id}`, { name: 'YARD' }))
+					.status,
+			).toBe(200);
+			expect(
+				(await call('PATCH', 'daily-routines/labels/999', { name: 'A' }))
+					.status,
+			).toBe(404);
+
+			expect((await call('DELETE', `daily-routines/labels/${id}`)).status).toBe(
+				204,
+			);
+			expect((await call('DELETE', `daily-routines/labels/${id}`)).status).toBe(
+				404,
+			);
+			expect((await labels()).some((l: any) => l.id === id)).toBe(false);
+		});
+
+		it('refuses a 51st label', async () => {
+			for (let i = 0; i < 45; i++)
+				expect((await create({ name: `L${i}`, color: '#14b8a6' })).status).toBe(
+					201,
+				);
+			expect((await labels()).length).toBe(50);
+			const over = await create({ name: 'One more', color: '#14b8a6' });
+			expect(over.status).toBe(422);
+			expect(over.data.message).toBe('At most 50 labels');
+		});
+
+		it('round-trips routine_label_ids in order and derives the legacy category', async () => {
+			const garden = (await create({ name: 'Garden', color: '#14b8a6' })).data
+				.data;
+			const health = await byName('Health');
+			const routine = await data('POST', 'daily-routines/tasks', {
+				title: 'Mix',
+				routine_label_ids: [garden.id, health.id, garden.id],
+			});
+			expect(routine.routine_labels).toEqual([
+				{ id: garden.id, name: 'Garden', color: '#14b8a6', builtin_key: null },
+				{
+					id: health.id,
+					name: 'Health',
+					color: '#22c55e',
+					builtin_key: 'health',
+				},
+			]);
+			expect(routine.routine_category).toBe('none');
+
+			const swapped = await data('PUT', `daily-routines/tasks/${routine.id}`, {
+				routine_label_ids: [health.id, garden.id],
+			});
+			expect(swapped.routine_labels.map((l: any) => l.id)).toEqual([
+				health.id,
+				garden.id,
+			]);
+			expect(swapped.routine_category).toBe('health');
+
+			const untouched = await data(
+				'PUT',
+				`daily-routines/tasks/${routine.id}`,
+				{
+					title: 'Mix 2',
+					routine_label_ids: null,
+				},
+			);
+			expect(untouched.routine_labels.length).toBe(2);
+			const absent = await data('PUT', `daily-routines/tasks/${routine.id}`, {
+				title: 'Mix 3',
+			});
+			expect(absent.routine_labels.length).toBe(2);
+			expect(
+				(await data('GET', `daily-routines/tasks/${routine.id}`)).routine_labels
+					.length,
+			).toBe(2);
+			expect(
+				(await data('GET', 'daily-routines/tasks'))[0].routine_labels.map(
+					(l: any) => l.id,
+				),
+			).toEqual([health.id, garden.id]);
+
+			const cleared = await data('PUT', `daily-routines/tasks/${routine.id}`, {
+				routine_label_ids: [],
+			});
+			expect(cleared.routine_labels).toEqual([]);
+			expect(cleared.routine_category).toBe('none');
+		});
+
+		it('rejects bad label ids without writing anything', async () => {
+			const before = await routineCount();
+			const post = (ids: unknown) =>
+				call('POST', 'daily-routines/tasks', {
+					title: 'Nope',
+					routine_label_ids: ids,
+				});
+			expect((await post([999])).status).toBe(422);
+			expect((await post([1, null])).status).toBe(422);
+			expect((await post('1')).status).toBe(422);
+			const many: number[] = [];
+			for (let i = 0; i < 6; i++)
+				many.push(
+					(await create({ name: `M${i}`, color: '#14b8a6' })).data.data.id,
+				);
+			const ids = [1, 2, 3, 4, 5, ...many];
+			const tooMany = await post(ids);
+			expect(tooMany.status).toBe(422);
+			expect(tooMany.data.message).toBe('At most 10 labels per routine');
+			expect((await post([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2])).status).toBe(
+				201,
+			);
+			expect(await routineCount()).toBe(before + 1);
+
+			const routine = await data('POST', 'daily-routines/tasks', {
+				title: 'Keep',
+				routine_label_ids: [1],
+			});
+			const failed = await call('PUT', `daily-routines/tasks/${routine.id}`, {
+				title: 'Changed',
+				routine_label_ids: [999],
+			});
+			expect(failed.status).toBe(422);
+			expect(failed.data.message).toBe(
+				'routine_label_ids contains an unknown label',
+			);
+			const reread = await data('GET', `daily-routines/tasks/${routine.id}`);
+			expect(reread.title).toBe('Keep');
+			expect(reread.routine_labels.length).toBe(1);
+		});
+
+		it('maps an old client routine_category onto the labels', async () => {
+			const garden = (await create({ name: 'Garden', color: '#14b8a6' })).data
+				.data;
+			const work = await byName('Work');
+			const health = await byName('Health');
+			const routine = await data('POST', 'daily-routines/tasks', {
+				title: 'Old client',
+				routine_category: 'work',
+			});
+			expect(routine.routine_labels.map((l: any) => l.id)).toEqual([work.id]);
+			expect(routine.routine_category).toBe('work');
+
+			await data('PUT', `daily-routines/tasks/${routine.id}`, {
+				routine_label_ids: [work.id, garden.id],
+			});
+			const same = await data('PUT', `daily-routines/tasks/${routine.id}`, {
+				routine_category: 'work',
+			});
+			expect(same.routine_labels.map((l: any) => l.id)).toEqual([
+				work.id,
+				garden.id,
+			]);
+
+			const moved = await data('PUT', `daily-routines/tasks/${routine.id}`, {
+				routine_category: 'health',
+			});
+			expect(moved.routine_labels.map((l: any) => l.id)).toEqual([
+				health.id,
+				garden.id,
+			]);
+			expect(moved.routine_category).toBe('health');
+
+			const none = await data('PUT', `daily-routines/tasks/${routine.id}`, {
+				routine_category: 'none',
+			});
+			expect(none.routine_labels.map((l: any) => l.id)).toEqual([garden.id]);
+			expect(none.routine_category).toBe('none');
+
+			expect(
+				(
+					await call('PUT', `daily-routines/tasks/${routine.id}`, {
+						routine_category: 'bogus',
+					})
+				).status,
+			).toBe(422);
+			const winner = await data('PUT', `daily-routines/tasks/${routine.id}`, {
+				routine_category: 'work',
+				routine_label_ids: [garden.id],
+			});
+			expect(winner.routine_labels.map((l: any) => l.id)).toEqual([garden.id]);
+		});
+
+		it('recomputes the category when a label is deleted and keeps the routine', async () => {
+			const garden = (await create({ name: 'Garden', color: '#14b8a6' })).data
+				.data;
+			const health = await byName('Health');
+			const routine = await data('POST', 'daily-routines/tasks', {
+				title: 'Both',
+				routine_label_ids: [health.id, garden.id],
+			});
+			expect(routine.routine_category).toBe('health');
+			await call('DELETE', `daily-routines/labels/${health.id}`);
+			const after = await data('GET', `daily-routines/tasks/${routine.id}`);
+			expect(after.routine_labels.map((l: any) => l.id)).toEqual([garden.id]);
+			expect(after.routine_category).toBe('none');
+			await call('DELETE', `daily-routines/labels/${garden.id}`);
+			expect(
+				(await data('GET', `daily-routines/tasks/${routine.id}`))
+					.routine_labels,
+			).toEqual([]);
+		});
+
+		it('shows routine-wide labels on every expanded entry and lets a rename flow through', async () => {
+			const health = await byName('Health');
+			const routine = await data('POST', 'daily-routines/tasks/recurring', {
+				title: 'Run',
+				routine_label_ids: [health.id],
+				recurrence: {
+					frequency: 'DAILY',
+					interval: 1,
+					time: { hours: 7, minutes: 0 },
+				},
+			});
+			await call('PATCH', `daily-routines/labels/${health.id}`, {
+				name: 'Fitness',
+				color: '#123456',
+			});
+			const entries = await data(
+				'GET',
+				'daily-routines/expand?from=2026-09-26&to=2026-09-28',
+			);
+			expect(entries.length).toBe(3);
+			for (const entry of entries) {
+				expect(entry.task_id).toBe(routine.id);
+				expect(entry.routine_labels).toEqual([
+					{
+						id: health.id,
+						name: 'Fitness',
+						color: '#123456',
+						builtin_key: 'health',
+					},
+				]);
+				expect(entry.routine_category).toEqual({
+					id: 'health',
+					name: 'Fitness',
+					color: '#123456',
+				});
+			}
+			const plain = await data('POST', 'daily-routines/tasks', {
+				title: 'Plain',
+				scheduled_date: '2026-09-26',
+			});
+			await data('PUT', `daily-routines/tasks/${plain.id}`, {
+				scheduled_date: '2026-09-26',
+			});
+			const all = await data(
+				'GET',
+				'daily-routines/expand?from=2026-09-26&to=2026-09-26',
+			);
+			expect(
+				all.find((e: any) => e.task_id === plain.id).routine_labels,
+			).toEqual([]);
+		});
+
+		it('does not split a series when only the labels change', async () => {
+			const health = await byName('Health');
+			const routine = await data('POST', 'daily-routines/tasks/recurring', {
+				title: 'Series',
+				recurrence: {
+					frequency: 'DAILY',
+					interval: 1,
+					time: { hours: 7, minutes: 0 },
+				},
+			});
+			const segments = async () =>
+				Number(
+					(
+						await ctx.db.select<any>(
+							'SELECT COUNT(*) AS n FROM routine_pattern_segments',
+						)
+					)[0].n,
+				);
+			const version = async () =>
+				Number(
+					(
+						await ctx.db.select<any>(
+							'SELECT series_version AS v FROM routine_patterns',
+						)
+					)[0].v,
+				);
+			const before = { segments: await segments(), version: await version() };
+			for (const scope of ['following', 'all', 'single']) {
+				const res = await call('PUT', `daily-routines/tasks/${routine.id}`, {
+					routine_label_ids: [health.id],
+					scope,
+					occurrence_date: '2026-09-28',
+				});
+				expect(res.status).toBe(200);
+				expect(res.data.data.routine_labels.map((l: any) => l.id)).toEqual([
+					health.id,
+				]);
+				await call('PUT', `daily-routines/tasks/${routine.id}`, {
+					routine_label_ids: [],
+					scope,
+					occurrence_date: '2026-09-28',
+				});
+			}
+			expect({ segments: await segments(), version: await version() }).toEqual(
+				before,
+			);
+
+			await call('PUT', `daily-routines/tasks/${routine.id}`, {
+				routine_category: 'health',
+				scope: 'following',
+				occurrence_date: '2026-09-28',
+			});
+			expect({ segments: await segments(), version: await version() }).toEqual(
+				before,
+			);
+			const entries = await data(
+				'GET',
+				'daily-routines/expand?from=2026-09-26&to=2026-09-30',
+			);
+			expect(entries.every((e: any) => e.routine_labels.length === 1)).toBe(
+				true,
+			);
+		});
+
+		it('seeds the built-ins on a fresh database and backfills routines when upgrading from v15', async () => {
+			const old = memoryDb();
+			for (const migration of MIGRATIONS.filter((m) => m.version <= 15))
+				for (const statement of migration.statements)
+					await old.execute(statement);
+			await old.execute(
+				`INSERT INTO meta (key, value) VALUES ('schema_version', '15')`,
+			);
+			const insert = (id: number, category: string | null) =>
+				old.execute(
+					`INSERT INTO routines (id, title, routine_category, settings, created_at, updated_at) VALUES (?, ?, ?, '[]', 'x', 'x')`,
+					[id, `R${id}`, category],
+				);
+			await insert(1, 'work');
+			await insert(2, 'social');
+			await insert(3, 'none');
+			await insert(4, null);
+			await insert(5, 'bogus');
+			expect(await migrate(old, '2026-12-01T00:00:00Z')).toBe(LATEST_SCHEMA);
+			const seeded = await old.select<any>(
+				`SELECT name, color, builtin_key, position, created_at FROM routine_labels ORDER BY position`,
+			);
+			expect(seeded.map((l: any) => [l.builtin_key, l.name, l.color])).toEqual([
+				['work', 'Work', '#5b8cff'],
+				['health', 'Health', '#22c55e'],
+				['learn', 'Learn', '#a78bfa'],
+				['home', 'Home', '#f5b54a'],
+				['social', 'Social', '#ec4899'],
+			]);
+			expect(
+				seeded.every((l: any) => l.created_at === '2026-12-01T00:00:00Z'),
+			).toBe(true);
+			const links = await old.select<any>(
+				`SELECT k.routine_id, l.builtin_key, k.position FROM routine_label_links k JOIN routine_labels l ON l.id = k.label_id ORDER BY k.routine_id`,
+			);
+			expect(links).toEqual([
+				{ routine_id: 1, builtin_key: 'work', position: 0 },
+				{ routine_id: 2, builtin_key: 'social', position: 0 },
+			]);
+			await old.execute(
+				`UPDATE meta SET value = '15' WHERE key = 'schema_version'`,
+			);
+			await old.execute(
+				`DELETE FROM routine_labels WHERE builtin_key = 'learn'`,
+			);
+			await migrate(old, '2026-12-02T00:00:00Z');
+			expect(
+				(await old.select<any>(`SELECT COUNT(*) AS n FROM routine_labels`))[0]
+					.n,
+			).toBe(5);
+			expect(
+				(
+					await old.select<any>(`SELECT COUNT(*) AS n FROM routine_label_links`)
+				)[0].n,
+			).toBe(2);
+		});
 	});
 });

@@ -941,7 +941,7 @@
 		"meta": [
 			{
 				"key": "schema_version",
-				"value": "15"
+				"value": "16"
 			},
 			{
 				"key": "onboarding:board_move:9",

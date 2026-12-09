@@ -191,7 +191,7 @@ describeSqlite('task_status_history', () => {
 			await db.execute(statement);
 		await migrate(db, clock.toISOString());
 
-		expect(await readSchemaVersion(db)).toBe(15);
+		expect(await readSchemaVersion(db)).toBe(LATEST_SCHEMA);
 		expect(await db.select(`SELECT id, title, status_id FROM tasks`)).toEqual([
 			{ id: 1, title: 'Kept', status_id: 1 },
 		]);

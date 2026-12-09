@@ -1,6 +1,13 @@
 import type { LocalRouter } from '../router';
 import { TASK_SELECT, taskJson } from '../serialize';
 import { LocalHttpError, type LocalContext } from '../types';
+import {
+	attachLabels,
+	createLabel,
+	deleteLabel,
+	listLabels,
+	updateLabel,
+} from './labels';
 import { localDate, normalizeRecurrence } from './recurrence';
 import { instanceJson, patternJson, routineJson } from './serialize';
 import {
@@ -59,6 +66,26 @@ export const addRoutineRoutes = (router: LocalRouter): LocalRouter =>
 			);
 			return { count: Number(n) };
 		})
+		// ── labels ───────────────────────────────────────────────────────────
+		.add('GET', 'daily-routines/labels', ({ ctx }) => listLabels(ctx))
+		.add(
+			'POST',
+			'daily-routines/labels',
+			({ ctx, body }) => createLabel(ctx, body ?? {}),
+			201,
+		)
+		.add('PATCH', 'daily-routines/labels/:id(\\d+)', ({ ctx, params, body }) =>
+			updateLabel(ctx, Number(params.id), body ?? {}),
+		)
+		.add(
+			'DELETE',
+			'daily-routines/labels/:id(\\d+)',
+			async ({ ctx, params }) => {
+				await deleteLabel(ctx, Number(params.id));
+				return null;
+			},
+			204,
+		)
 		// ── task CRUD ────────────────────────────────────────────────────────
 		.add(
 			'POST',
@@ -96,6 +123,7 @@ export const addRoutineRoutes = (router: LocalRouter): LocalRouter =>
 			const rows = await ctx.db.select<any>(
 				`SELECT * FROM routines WHERE deleted_at IS NULL AND archived_at IS NULL ORDER BY id DESC`,
 			);
+			await attachLabels(ctx, rows);
 			return rows.map((row) => routineJson(row, ctx));
 		})
 		.add(

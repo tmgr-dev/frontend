@@ -2,6 +2,14 @@ import { journaledCreate, type JournalEntry } from '../journal';
 import { parseJson, toJson } from '../serialize';
 import { LocalHttpError, type LocalContext } from '../types';
 import {
+	applyLabels,
+	attachLabels,
+	labelEntries,
+	loadLinks,
+	planLabels,
+	type RoutineLabelView,
+} from './labels';
+import {
 	addDays,
 	localDate,
 	localDateTime,
@@ -35,6 +43,7 @@ export interface RoutineEntryJson {
 	title: string;
 	description: string | null;
 	routine_category: { id: string; name: string; color: string };
+	routine_labels?: RoutineLabelView[];
 	date: string;
 	time: string | null;
 	scheduled_for: string | null;
@@ -93,6 +102,7 @@ export const loadRoutineRow = async (ctx: LocalContext, id: number) => {
 		`SELECT * FROM routines WHERE id = ? AND deleted_at IS NULL`,
 		[id],
 	);
+	await attachLabels(ctx, rows);
 	return rows[0] ?? null;
 };
 
@@ -102,6 +112,7 @@ export const loadActiveRoutine = async (ctx: LocalContext, id: number) => {
 		`SELECT * FROM routines WHERE id = ? AND deleted_at IS NULL AND archived_at IS NULL`,
 		[id],
 	);
+	await attachLabels(ctx, rows);
 	return rows[0] ?? null;
 };
 
@@ -209,30 +220,30 @@ const insertRoutineRow = async (
 export const createRoutine = async (ctx: LocalContext, body: any) => {
 	const title = String(body?.title ?? '').trim();
 	if (!title) throw new LocalHttpError(422, 'title is required');
+	const labels = await planLabels(ctx, body, null);
 	const routineId = await insertRoutineRow(ctx, {
 		title,
 		description: body?.description ?? null,
-		routine_category:
-			'routine_category' in (body ?? {}) ? body.routine_category : null,
 		priority: body?.priority || 'medium',
 		approximately_time: numberOrNull(body?.approximately_time),
 		settings: settingsOf(body),
 	});
+	await applyLabels(ctx, routineId, labels);
 	return loadRoutineRow(ctx, routineId);
 };
 
 export const createRecurringRoutine = async (ctx: LocalContext, body: any) => {
 	const title = String(body?.title ?? '').trim();
 	if (!title) throw new LocalHttpError(422, 'title is required');
+	const labels = await planLabels(ctx, body, null);
 	const routineId = await insertRoutineRow(ctx, {
 		title,
 		description: body?.description ?? null,
-		routine_category:
-			'routine_category' in (body ?? {}) ? body.routine_category : null,
 		priority: body?.priority || 'medium',
 		approximately_time: numberOrNull(body?.approximately_time),
 		settings: settingsOf(body),
 	});
+	await applyLabels(ctx, routineId, labels);
 	const pattern = normalizeRecurrence(body?.recurrence);
 	if (pattern) await savePattern(ctx, routineId, pattern);
 	if (body?.scheduled_date) {
@@ -252,11 +263,13 @@ export const createRecurringRoutine = async (ctx: LocalContext, body: any) => {
 export const quickCreateRoutine = async (ctx: LocalContext, body: any) => {
 	const title = String(body?.title ?? '').trim();
 	if (!title) throw new LocalHttpError(422, 'title is required');
+	const labels = await planLabels(ctx, body, null);
 	const routineId = await insertRoutineRow(ctx, {
 		title,
 		priority: 'medium',
 		settings: '[]',
 	});
+	await applyLabels(ctx, routineId, labels);
 	const today = localDate(ctx.now(), ctx.timeZone?.());
 	const requestedDate = normalizeDateField(body?.scheduled_date ?? body?.date);
 	const date = requestedDate ?? today;
@@ -274,11 +287,10 @@ export const quickCreateRoutine = async (ctx: LocalContext, body: any) => {
 
 export const updateRoutine = async (ctx: LocalContext, row: any, body: any) => {
 	const now = iso(ctx);
+	const labels = await planLabels(ctx, body, row.id);
 	const fields: Record<string, any> = {};
 	if ('title' in body && body.title != null) fields.title = String(body.title);
 	if ('description' in body) fields.description = body.description ?? null;
-	if ('routine_category' in body)
-		fields.routine_category = body.routine_category ?? null;
 	if (body?.priority) fields.priority = String(body.priority);
 	if ('approximately_time' in body)
 		fields.approximately_time = numberOrNull(body.approximately_time);
@@ -293,6 +305,7 @@ export const updateRoutine = async (ctx: LocalContext, row: any, body: any) => {
 			[...Object.values(fields), now, row.id],
 		);
 	}
+	await applyLabels(ctx, row.id, labels);
 	if (body?.is_recurring === false) {
 		await ctx.db.execute(`DELETE FROM routine_patterns WHERE routine_id = ?`, [
 			row.id,
@@ -929,6 +942,7 @@ export const expandRange = async (
 			results.push(buildPlainEntry(row, day2, resolveCategory));
 	}
 
+	labelEntries(results, await loadLinks(ctx));
 	const counts = await commentCounts(ctx, [
 		...new Set(results.map((e) => e.task_id)),
 	]);

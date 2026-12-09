@@ -61,6 +61,27 @@ describe('createCloudApi', () => {
 		expect(await api.createTask({ workspace_id: 7 }, 'k')).toEqual({ id: 5 });
 	});
 
+	it('reads and creates routine labels with the workspace header', async () => {
+		const h = http();
+		h.get.mockResolvedValueOnce({
+			data: { data: [{ id: 1, name: 'Work' }] },
+		});
+		const api = createCloudApi(h);
+		expect(await api.labels(7)).toEqual([{ id: 1, name: 'Work' }]);
+		expect(h.get).toHaveBeenCalledWith('daily-routines/labels', {
+			headers: { 'X-Workspace-Id': '7' },
+		});
+		h.post.mockResolvedValueOnce({ data: { data: { id: 5, name: 'Garden' } } });
+		expect(
+			await api.createLabel(7, { name: 'Garden', color: '#14b8a6' }),
+		).toEqual({ id: 5, name: 'Garden' });
+		expect(h.post).toHaveBeenCalledWith(
+			'daily-routines/labels',
+			{ name: 'Garden', color: '#14b8a6' },
+			{ headers: { 'X-Workspace-Id': '7' } },
+		);
+	});
+
 	it('posts a task with the idempotency key', async () => {
 		const h = http();
 		await createCloudApi(h).createTask(
@@ -168,6 +189,11 @@ describe('createMoveDeps', () => {
 		hasHistory: false,
 	};
 	const api = () => ({
+		labels: jest.fn(async () => [] as { id: number; name: string }[]),
+		createLabel: jest.fn(async (_ws: number, label: { name: string }) => ({
+			id: 900,
+			name: label.name,
+		})),
 		statuses: jest.fn(),
 		categories: jest.fn(),
 		createRoutine: jest.fn(async () => ({ id: 1 })),
@@ -189,6 +215,67 @@ describe('createMoveDeps', () => {
 			workspace_id: 7,
 		});
 		expect(a.createTask).not.toHaveBeenCalled();
+	});
+
+	it('maps local labels to cloud labels by name, creating the missing ones once', async () => {
+		const a = api();
+		a.labels.mockResolvedValue([{ id: 31, name: 'work' }]);
+		const deps = createMoveDeps(a, async () => {});
+		const target = { workspaceId: 7, categoryId: null, statusId: null };
+		await deps.create(
+			{
+				...routine,
+				labels: [
+					{ name: 'Garden', color: '#14b8a6' },
+					{ name: 'Work', color: '#5b8cff' },
+					{ name: 'WORK', color: '#5b8cff' },
+				],
+			},
+			'routines',
+			target,
+			'k',
+		);
+		expect(a.createLabel).toHaveBeenCalledTimes(1);
+		expect(a.createLabel).toHaveBeenCalledWith(7, {
+			name: 'Garden',
+			color: '#14b8a6',
+		});
+		expect(a.createRoutine).toHaveBeenLastCalledWith('daily-routines/tasks', {
+			title: 'Water plants',
+			workspace_id: 7,
+			routine_label_ids: [900, 31],
+		});
+		await deps.create(
+			{ ...routine, labels: [{ name: 'garden', color: '#000000' }] },
+			'routines',
+			target,
+			'k2',
+		);
+		expect(a.labels).toHaveBeenCalledTimes(1);
+		expect(a.createLabel).toHaveBeenCalledTimes(1);
+		expect(a.createRoutine).toHaveBeenLastCalledWith('daily-routines/tasks', {
+			title: 'Water plants',
+			workspace_id: 7,
+			routine_label_ids: [900],
+		});
+	});
+
+	it('does not touch cloud labels for a routine without labels or for a task', async () => {
+		const a = api();
+		const deps = createMoveDeps(a, async () => {});
+		await deps.create(
+			{ ...routine, labels: [{ name: 'Garden', color: '#14b8a6' }] },
+			'tasks',
+			{ workspaceId: 7, categoryId: 12, statusId: 3 },
+			'k',
+		);
+		await deps.create(
+			routine,
+			'routines',
+			{ workspaceId: 7, categoryId: null, statusId: null },
+			'k',
+		);
+		expect(a.labels).not.toHaveBeenCalled();
 	});
 
 	it('converts to a cloud task with the status and key', async () => {

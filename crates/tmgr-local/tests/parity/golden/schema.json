@@ -2,10 +2,57 @@
 	"meta": [
 		{
 			"key": "schema_version",
-			"value": "15"
+			"value": "16"
 		}
 	],
-	"schema_version": 15,
+	"routine_labels": [
+		{
+			"builtin_key": "work",
+			"color": "#5b8cff",
+			"created_at": "2026-09-26T10:00:00Z",
+			"id": 1,
+			"name": "Work",
+			"position": 0,
+			"updated_at": "2026-09-26T10:00:00Z"
+		},
+		{
+			"builtin_key": "health",
+			"color": "#22c55e",
+			"created_at": "2026-09-26T10:00:00Z",
+			"id": 2,
+			"name": "Health",
+			"position": 1,
+			"updated_at": "2026-09-26T10:00:00Z"
+		},
+		{
+			"builtin_key": "learn",
+			"color": "#a78bfa",
+			"created_at": "2026-09-26T10:00:00Z",
+			"id": 3,
+			"name": "Learn",
+			"position": 2,
+			"updated_at": "2026-09-26T10:00:00Z"
+		},
+		{
+			"builtin_key": "home",
+			"color": "#f5b54a",
+			"created_at": "2026-09-26T10:00:00Z",
+			"id": 4,
+			"name": "Home",
+			"position": 3,
+			"updated_at": "2026-09-26T10:00:00Z"
+		},
+		{
+			"builtin_key": "social",
+			"color": "#ec4899",
+			"created_at": "2026-09-26T10:00:00Z",
+			"id": 5,
+			"name": "Social",
+			"position": 4,
+			"updated_at": "2026-09-26T10:00:00Z"
+		}
+	],
+	"schema_version": 16,
 	"sqlite_master": [
 		{
 			"name": "meta",
@@ -335,6 +382,30 @@
 			"name": "task_status_history_created_idx",
 			"sql": "CREATE INDEX task_status_history_created_idx ON task_status_history (created_at)",
 			"tbl_name": "task_status_history",
+			"type": "index"
+		},
+		{
+			"name": "routine_labels",
+			"sql": "CREATE TABLE routine_labels (\n\t\t\t\tid INTEGER PRIMARY KEY AUTOINCREMENT,\n\t\t\t\tname TEXT NOT NULL,\n\t\t\t\tcolor TEXT NOT NULL,\n\t\t\t\tbuiltin_key TEXT UNIQUE,\n\t\t\t\tposition INTEGER NOT NULL DEFAULT 0,\n\t\t\t\tcreated_at TEXT NOT NULL,\n\t\t\t\tupdated_at TEXT NOT NULL\n\t\t\t)",
+			"tbl_name": "routine_labels",
+			"type": "table"
+		},
+		{
+			"name": "routine_labels_name_idx",
+			"sql": "CREATE UNIQUE INDEX routine_labels_name_idx ON routine_labels (name COLLATE NOCASE)",
+			"tbl_name": "routine_labels",
+			"type": "index"
+		},
+		{
+			"name": "routine_label_links",
+			"sql": "CREATE TABLE routine_label_links (\n\t\t\t\troutine_id INTEGER NOT NULL REFERENCES routines(id) ON DELETE CASCADE,\n\t\t\t\tlabel_id INTEGER NOT NULL REFERENCES routine_labels(id) ON DELETE CASCADE,\n\t\t\t\tposition INTEGER NOT NULL DEFAULT 0,\n\t\t\t\tPRIMARY KEY (routine_id, label_id)\n\t\t\t)",
+			"tbl_name": "routine_label_links",
+			"type": "table"
+		},
+		{
+			"name": "routine_label_links_label_idx",
+			"sql": "CREATE INDEX routine_label_links_label_idx ON routine_label_links (label_id)",
+			"tbl_name": "routine_label_links",
 			"type": "index"
 		}
 	],

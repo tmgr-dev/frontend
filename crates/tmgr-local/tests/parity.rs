@@ -63,6 +63,12 @@ fn migrated(schema: &Value, now: &str) -> Connection {
     for row in schema["task_relation_types"].as_array().unwrap() {
         insert(&conn, "task_relation_types", row);
     }
+    for row in schema["routine_labels"].as_array().unwrap() {
+        let mut row = row.clone();
+        row["created_at"] = json!(now);
+        row["updated_at"] = json!(now);
+        insert(&conn, "routine_labels", &row);
+    }
     conn
 }
 
