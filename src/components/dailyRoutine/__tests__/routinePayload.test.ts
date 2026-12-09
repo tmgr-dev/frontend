@@ -161,6 +161,20 @@ describe('label payload', () => {
 		).toEqual([]);
 	});
 
+	it('leaves the labels alone on an edit that did not change them', () => {
+		const original = draft({ labelIds: [] });
+		const payload = buildRoutinePayload(
+			draft({ labelIds: [], title: 'Renamed' }),
+			TODAY,
+			original,
+		);
+		expect(payload).not.toHaveProperty('routine_label_ids');
+		expect(
+			buildRoutinePayload(draft({ labelIds: [4] }), TODAY, original)
+				.routine_label_ids,
+		).toEqual([4]);
+	});
+
 	it('asks for a scope when only the labels changed, including their order', () => {
 		const original = draft({ labelIds: [1, 2] });
 		expect(needsScopeChoice(draft({ labelIds: [2, 1] }), original)).toBe(true);

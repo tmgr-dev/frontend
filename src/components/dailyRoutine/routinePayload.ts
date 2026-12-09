@@ -186,10 +186,14 @@ export function buildRoutinePayload(
 	const payload: any = {
 		title: draft.title,
 		description: draft.description,
-		routine_label_ids: draft.labelIds,
 		is_daily_routine: true,
 		is_recurring: isRecurring,
 	};
+	if (
+		!original ||
+		JSON.stringify(draft.labelIds) !== JSON.stringify(original.labelIds)
+	)
+		payload.routine_label_ids = draft.labelIds;
 	if (isRecurring) {
 		const recurrence = recurrenceOf(draft);
 		if (scope === 'single') {
