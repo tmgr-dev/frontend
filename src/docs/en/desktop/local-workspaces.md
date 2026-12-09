@@ -48,7 +48,7 @@ You can copy a local workspace into a new workspace of your TMGR account. You ne
 
 The dialog **Move to your cloud account** shows what happens:
 
-- **Moves**: tasks with time and checkpoints, comments, files, pages with history, routines, agent runs, statuses, categories and relations, and the skills from this computer.
+- **Moves**: tasks with time and checkpoints, comments, files, pages with history, routines with their labels, agent runs, statuses, categories and relations, and the skills from this computer.
 - **Stays on this computer**: persona tokens, plugin data, and files that cannot be uploaded. The dialog lists those files and why.
 - **Cloud workspace name:** the name of the new workspace.
 - **Personas**: for each local persona choose **Create in my account**, **Use my existing persona …** or **Attribute to me**.
