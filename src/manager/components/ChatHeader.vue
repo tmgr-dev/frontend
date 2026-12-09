@@ -123,6 +123,16 @@
 					<Icon name="wave" />
 				</button>
 				<button
+					v-if="canInterrupt"
+					type="button"
+					class="btn sm ctl"
+					:disabled="busy"
+					:title="$t('manager.header.interruptHint')"
+					@click="$emit('interrupt')"
+				>
+					<Icon name="pause" />{{ $t('manager.header.interrupt') }}
+				</button>
+				<button
 					v-if="canStop && !exited"
 					type="button"
 					class="btn sm ctl"
@@ -216,6 +226,7 @@
 		emits: [
 			'search',
 			'switch',
+			'interrupt',
 			'stop',
 			'force',
 			'delete',
@@ -277,6 +288,13 @@
 				return (
 					this.info.room.kind === 'session' &&
 					(this.info.local !== false || this.info.can_stop === true)
+				);
+			},
+			canInterrupt(): boolean {
+				return (
+					this.info.room.kind === 'session' &&
+					this.info.can_interrupt === true &&
+					this.info.state === 'working'
 				);
 			},
 			canDelete(): boolean {

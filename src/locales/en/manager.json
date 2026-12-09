@@ -72,6 +72,8 @@
 		"switchAgent": "Switch agent",
 		"unrestricted": "Unrestricted",
 		"unrestrictedHint": "No sandbox, bypass mode: this manager can run any command as you and type into bypass sessions.",
+		"interrupt": "Interrupt",
+		"interruptHint": "Interrupt the current turn, like pressing Esc in the terminal. The session keeps running.",
 		"stop": "Stop",
 		"forceStop": "Force stop",
 		"delete": "Delete",

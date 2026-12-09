@@ -214,6 +214,7 @@ export const ICONS: Record<
 	stop: {
 		body: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
 	},
+	pause: { body: '<path d="M8 5v14M16 5v14"/>' },
 	search: { body: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>' },
 	term: {
 		body: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 10l3 2-3 2M12 15h5"/>',

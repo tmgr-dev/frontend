@@ -210,6 +210,9 @@ export const managerStop = (room: RoomRef, force: boolean) =>
 export const managerRemove = (room: RoomRef) =>
 	invoke<void>('manager_remove', { room });
 
+export const managerInterrupt = (room: RoomRef) =>
+	invoke<void>('manager_interrupt', { room });
+
 export const managerRename = (room: RoomRef, name: string) =>
 	invoke<void>('manager_rename', { room, name });
 

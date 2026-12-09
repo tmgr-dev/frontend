@@ -160,7 +160,7 @@ tmgr checkpoints restore <session> 3
 
 ## Stop and resume {#stop}
 
-While a session runs, the chat header has **Stop** and **Force stop**. After it exits, the header has **Delete**. **Force stop** and **Delete** ask you to confirm.
+While a session runs, the chat header has **Stop** and **Force stop**. After it exits, the header has **Delete**. **Force stop** and **Delete** ask you to confirm. While the agent is working, **Interrupt** cancels its current turn like pressing Esc in the terminal, and the session keeps running; it shows for Claude Code, Codex, opencode, agy and aider.
 
 To start an exited session again, use the terminal:
 

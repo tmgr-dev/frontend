@@ -692,6 +692,31 @@ describe('manager components', () => {
 			unmount();
 		});
 
+		it('Interrupt shows only for a working session that can be interrupted and emits', () => {
+			const onInterrupt = jest.fn();
+			const a = header(
+				{ ...rooms[0], state: 'working', can_interrupt: true },
+				{ onInterrupt },
+			);
+			expect(labels(a.el)).toEqual(['Interrupt', 'Stop']);
+			const button = Array.from(a.el.querySelectorAll('button')).find(
+				(b) => b.textContent?.trim() === 'Interrupt',
+			)!;
+			button.click();
+			expect(onInterrupt).toHaveBeenCalledTimes(1);
+			a.unmount();
+			for (const info of [
+				{ ...rooms[0], state: 'working' },
+				{ ...rooms[0], state: 'waiting', can_interrupt: true },
+				{ ...rooms[0], state: 'exited', can_interrupt: true },
+				{ ...rooms[1], state: 'working', can_interrupt: true },
+			]) {
+				const b = header(info as RoomInfo);
+				expect(labels(b.el)).not.toContain('Interrupt');
+				b.unmount();
+			}
+		});
+
 		it('exited local session shows only Delete', () => {
 			const { el, unmount } = header({ ...rooms[0], state: 'exited' });
 			expect(labels(el)).toEqual(['Delete']);

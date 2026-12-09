@@ -294,6 +294,7 @@ export interface RoomInfo {
 	switch_available?: boolean;
 	can_stop?: boolean;
 	can_rename?: boolean;
+	can_interrupt?: boolean;
 	can_dismiss_questions?: boolean;
 	can_resolve_dialog?: boolean;
 	task?: string;

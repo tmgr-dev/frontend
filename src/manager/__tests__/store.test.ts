@@ -60,6 +60,7 @@ const setup = (over: Partial<ManagerApi> = {}) => {
 		stop: jest.fn(async () => ({ exited: true })),
 		remove: jest.fn(async () => undefined),
 		rename: jest.fn(async () => undefined),
+		interrupt: jest.fn(async () => undefined),
 		onMessage: jest.fn(async (h) => {
 			push = h;
 			return () => {};
@@ -1927,6 +1928,46 @@ describe('chat control', () => {
 		expect(await store.renameActive('  new name  ')).toBe(true);
 		expect(api.rename).toHaveBeenCalledWith(S1, 'new name');
 		expect((api.rooms as jest.Mock).mock.calls.length).toBe(before + 1);
+		expect(store.control.busy).toBe(false);
+	});
+
+	it('interruptActive calls the api for a working room that can be interrupted and refreshes the rooms', async () => {
+		const room = { ...running, state: 'working', can_interrupt: true };
+		const { api, store } = withRooms(room);
+		await store.init();
+		await store.select(S1_KEY);
+		const before = (api.rooms as jest.Mock).mock.calls.length;
+		expect(await store.interruptActive()).toBe(true);
+		expect(api.interrupt).toHaveBeenCalledWith(S1);
+		expect(api.stop).not.toHaveBeenCalled();
+		expect((api.rooms as jest.Mock).mock.calls.length).toBe(before + 1);
+		expect(store.control.busy).toBe(false);
+	});
+
+	it('interruptActive does nothing when the room cannot be interrupted or is not working', async () => {
+		for (const room of [
+			{ ...running, state: 'working' },
+			{ ...running, state: 'waiting', can_interrupt: true },
+			{ ...running, state: 'exited', can_interrupt: true },
+		]) {
+			const { api, store } = withRooms(room as RoomInfo);
+			await store.init();
+			await store.select(S1_KEY);
+			expect(await store.interruptActive()).toBe(false);
+			expect(api.interrupt).not.toHaveBeenCalled();
+		}
+	});
+
+	it('interruptActive surfaces a backend error', async () => {
+		const interrupt = jest.fn(async () => {
+			throw new Error('The agent is not working right now.');
+		});
+		const room = { ...running, state: 'working', can_interrupt: true };
+		const { store } = withRooms(room, { interrupt });
+		await store.init();
+		await store.select(S1_KEY);
+		expect(await store.interruptActive()).toBe(false);
+		expect(store.control.error).toBe('The agent is not working right now.');
 		expect(store.control.busy).toBe(false);
 	});
 

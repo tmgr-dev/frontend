@@ -95,6 +95,7 @@ export interface ManagerApi {
 	stop: typeof realApi.managerStop;
 	remove: typeof realApi.managerRemove;
 	rename?: typeof realApi.managerRename;
+	interrupt?: typeof realApi.managerInterrupt;
 	caps?: typeof realApi.runnerCaps;
 	status?: typeof realApi.runnerStatus;
 	mentionInject?: typeof realApi.managerMentionInject;
@@ -2144,6 +2145,33 @@ export const createManagerStore = (api: ManagerApi) => {
 			});
 		},
 
+		async interruptActive(): Promise<boolean> {
+			const info = store.rooms.find((r) => roomKey(r.room) === store.activeKey);
+			const ctl = store.control;
+			if (
+				!info ||
+				info.room.kind !== 'session' ||
+				info.can_interrupt !== true ||
+				info.state !== 'working' ||
+				ctl.busy ||
+				!api.interrupt
+			)
+				return false;
+			ctl.busy = true;
+			ctl.error = '';
+			let done = false;
+			try {
+				await api.interrupt(info.room);
+				done = true;
+			} catch (e) {
+				ctl.error = errorText(e);
+			} finally {
+				ctl.busy = false;
+			}
+			if (done) await store.loadRooms().catch(() => undefined);
+			return done;
+		},
+
 		async renameActive(name: string): Promise<boolean> {
 			const info = store.controllable(store.activeKey, false, true);
 			const ctl = store.control;
@@ -2217,6 +2245,7 @@ export const useManagerStore = (): ManagerStore => {
 		stop: realApi.managerStop,
 		remove: realApi.managerRemove,
 		rename: realApi.managerRename,
+		interrupt: realApi.managerInterrupt,
 		caps: realApi.runnerCaps,
 		status: realApi.runnerStatus,
 		mentionInject: realApi.managerMentionInject,

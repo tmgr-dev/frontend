@@ -97,6 +97,7 @@
 				@ptt-end="endPushToTalk"
 				@switch="store.openSwitch()"
 				@effort="store.setEffort($event)"
+				@interrupt="store.interruptActive()"
 				@stop="store.stopActive()"
 				@force="store.openControl('force')"
 				@delete="store.openControl('delete')"
