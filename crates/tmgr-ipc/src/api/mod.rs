@@ -178,6 +178,7 @@ pub mod method {
     pub const MANAGER_REMOTE_POLICY_SET: &str = "manager.remote_policy_set";
     pub const PERMIT_POLICY: &str = "permit.policy";
     pub const PERMIT_POLICY_SET: &str = "permit.policy_set";
+    pub const PERMIT_POLICY_CHALLENGE: &str = "permit.policy_challenge";
     pub const LAYOUT_GET: &str = "layout.get";
     pub const LAYOUT_SET: &str = "layout.set";
     pub const ATTACH_OPEN: &str = "attach.open";

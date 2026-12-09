@@ -1151,6 +1151,17 @@ fn set_desktop_policy(c: &mut Client, value: &str) -> std::io::Result<serde_json
     )
 }
 
+fn raise_to_all(fx: &Fx) {
+    let file = fx.run.join("permit.toml");
+    let _ = fs::remove_file(&file);
+    fs::write(&file, "desktop_may_answer = \"all\"\n").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let got = desktop(fx)
+        .call(tmgr_ipc::api::method::PERMIT_POLICY, serde_json::json!({}))
+        .unwrap();
+    assert_eq!(got["desktop"], "all");
+}
+
 fn bypass(mut r: RunCreateReq) -> RunCreateReq {
     r.permission_mode = Some("bypass".into());
     r
@@ -1164,7 +1175,11 @@ fn the_local_desktop_gets_approvals_under_every_policy() {
     let mut fx = Fx::new();
     fx.start();
     for policy in ["none", "safe", "presence", "all"] {
-        set_desktop_policy(&mut desktop(&fx), policy).unwrap();
+        if policy == "all" {
+            raise_to_all(&fx);
+        } else {
+            set_desktop_policy(&mut desktop(&fx), policy).unwrap();
+        }
         let info = desktop(&fx)
             .create_run(fx.req("claude-code", true))
             .unwrap();
@@ -1185,7 +1200,7 @@ fn the_local_desktop_gets_approvals_under_every_policy() {
 fn external_resume_stays_cli_only_even_when_desktop_may_answer_is_all() {
     let mut fx = Fx::new();
     fx.start();
-    set_desktop_policy(&mut desktop(&fx), "all").unwrap();
+    raise_to_all(&fx);
     let mut req = fx.unsandboxed(fx.req("claude-code", false));
     req.external_resume = Some(tmgr_ipc::api::ExternalResume {
         id: "0f3c2a4e-6b1d-4c8e-9a7f-2d5e8b1c4a90".into(),
@@ -1218,7 +1233,7 @@ fn only_desktop_may_answer_all_lets_the_local_desktop_drop_the_sandbox_or_bypass
             );
         }
     }
-    set_desktop_policy(&mut desktop(&fx), "all").unwrap();
+    raise_to_all(&fx);
     let info = desktop(&fx)
         .create_run(fx.unsandboxed(fx.req("claude-code", true)))
         .unwrap();
@@ -1275,19 +1290,28 @@ fn the_desktop_policy_is_read_and_written_only_locally() {
     fs::write(&decoy, "keep\n").unwrap();
     fs::remove_file(&file).unwrap();
     std::os::unix::fs::symlink(&decoy, &file).unwrap();
-    let got = set_desktop_policy(&mut fx.client(), "all").unwrap();
-    assert_eq!(got["desktop"], "all");
+    let got = set_desktop_policy(&mut fx.client(), "none").unwrap();
+    assert_eq!(got["desktop"], "none");
     assert_eq!(fs::read_to_string(&decoy).unwrap(), "keep\n");
     let meta = fs::symlink_metadata(&file).unwrap();
     assert!(meta.file_type().is_file());
     assert_eq!(meta.permissions().mode() & 0o777, 0o600);
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
-        "desktop_may_answer = \"all\"\n"
+        "desktop_may_answer = \"none\"\n"
     );
+    for c in [desktop(&fx), fx.client()] {
+        let mut c = c;
+        let e = set_desktop_policy(&mut c, "all").unwrap_err().to_string();
+        assert!(
+            e.starts_with("forbidden: ") && e.contains("Touch ID"),
+            "{e}"
+        );
+    }
+    assert!(fs::read_to_string(&file).unwrap().contains("none"));
 
     fs::set_permissions(&file, fs::Permissions::from_mode(0o666)).unwrap();
-    set_desktop_policy(&mut desktop(&fx), "none").unwrap();
+    set_desktop_policy(&mut desktop(&fx), "presence").unwrap();
     assert_eq!(
         fs::metadata(&file).unwrap().permissions().mode() & 0o777,
         0o600

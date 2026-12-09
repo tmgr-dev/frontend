@@ -1,13 +1,36 @@
-use super::permitrelay::{load_desktop_policy, write_desktop_policy};
+use super::permitrelay::{fresh_nonce, load_desktop_policy, write_desktop_policy};
 use super::remote_policy::{is_local_control, outside_sessions, parent_of};
 use super::*;
-use tmgr_ipc::api::{PermitPolicyInfo, PermitPolicySetReq};
-use tmgr_spawn_auth::DesktopPolicy;
+use tmgr_ipc::api::{
+    PermitPolicyChallenge, PermitPolicyInfo, PermitPolicyPresence, PermitPolicySetReq,
+};
+use tmgr_spawn_auth::{verify_policy_raise, DesktopPolicy, PolicyRaise};
 
 const REFUSED_CLIENT: &str = "desktop answers are changed only from the tmgr CLI or the desktop";
 const REFUSED_SESSION: &str = "desktop answers cannot be changed from inside an agent session";
 
+const REFUSED_UNLINKED: &str =
+    "raising Desktop may answer to All needs this runner linked to your account";
+const RAISE_HINT: &str = "raising Desktop may answer to All needs Touch ID on this desktop: set up Desktop approvals with Touch ID and approve its key on this runner, or set desktop_may_answer in permit.toml from a terminal";
+const CHALLENGE_TTL_MS: u64 = 120_000;
+const CHALLENGES_MAX: usize = 8;
+
 static PERMIT_WRITE: Mutex<()> = Mutex::new(());
+
+fn local_outside(
+    client: &str,
+    peer_pid: Option<i32>,
+    roots: &HashSet<i32>,
+    parent: impl Fn(i32) -> Option<i32>,
+) -> Result<(), ApiErr> {
+    if !is_local_control(client) {
+        return Err(api(ErrorCode::Forbidden, REFUSED_CLIENT));
+    }
+    match peer_pid {
+        Some(pid) if outside_sessions(pid, roots, parent) => Ok(()),
+        _ => Err(api(ErrorCode::Forbidden, REFUSED_SESSION)),
+    }
+}
 
 pub(super) fn local_interactive(req: &RunCreateReq) -> bool {
     req.origin.is_none() && req.start_key.is_none() && !req.unattended && req.clones.is_empty()
@@ -30,7 +53,74 @@ impl Runner {
         self.permit_policy_set_with(client, peer_pid, &self.session_roots(), parent_of, p)
     }
 
-    fn permit_policy_set_with(
+    pub(super) fn permit_policy_challenge(
+        &self,
+        client: &str,
+        peer_pid: Option<i32>,
+    ) -> Result<Value, ApiErr> {
+        self.permit_policy_challenge_with(client, peer_pid, &self.session_roots(), parent_of)
+    }
+
+    pub(super) fn permit_policy_challenge_with(
+        &self,
+        client: &str,
+        peer_pid: Option<i32>,
+        roots: &HashSet<i32>,
+        parent: impl Fn(i32) -> Option<i32>,
+    ) -> Result<Value, ApiErr> {
+        local_outside(client, peer_pid, roots, parent)?;
+        let Some((_, ids)) = self.permit_ids() else {
+            return Err(api(ErrorCode::Forbidden, REFUSED_UNLINKED));
+        };
+        let nonce = fresh_nonce().ok_or_else(|| api(ErrorCode::Internal, "no random source"))?;
+        let now = now_ms();
+        let mut held = lock(&self.permit_relay.policy_nonces);
+        held.retain(|(_, exp)| *exp > now);
+        if held.len() >= CHALLENGES_MAX {
+            held.remove(0);
+        }
+        held.push((nonce.clone(), now + CHALLENGE_TTL_MS));
+        Ok(to_json(&PermitPolicyChallenge {
+            user_id: ids.user_id,
+            runner_id: ids.runner_id,
+            runner_fp: ids.runner_fp,
+            nonce,
+        }))
+    }
+
+    fn check_raise(&self, proof: Option<&PermitPolicyPresence>) -> Result<(), ApiErr> {
+        let refuse = |m: String| api(ErrorCode::Forbidden, m);
+        let proof = proof.ok_or_else(|| refuse(RAISE_HINT.into()))?;
+        let fresh = {
+            let mut held = lock(&self.permit_relay.policy_nonces);
+            let hit = held.iter().position(|(n, _)| *n == proof.nonce);
+            hit.is_some_and(|i| held.remove(i).1 > now_ms())
+        };
+        if !fresh {
+            return Err(refuse(
+                "the Touch ID request expired or was already used; try again".into(),
+            ));
+        }
+        let (auth, ids) = self
+            .permit_ids()
+            .ok_or_else(|| refuse(REFUSED_UNLINKED.into()))?;
+        let key = auth
+            .presence_key(&proof.device_fp)
+            .ok()
+            .flatten()
+            .ok_or_else(|| refuse(RAISE_HINT.into()))?;
+        let raise = PolicyRaise {
+            user_id: &ids.user_id,
+            runner_id: &ids.runner_id,
+            runner_fp: &ids.runner_fp,
+            nonce: &proof.nonce,
+            policy: DesktopPolicy::All,
+        };
+        verify_policy_raise(&raise, &key, &auth.trust_view(), &proof.sig)
+            .map_err(|e| refuse(format!("the Touch ID proof was refused ({})", e.code())))
+    }
+
+    pub(super) fn permit_policy_set_with(
         &self,
         client: &str,
         peer_pid: Option<i32>,
@@ -38,16 +128,8 @@ impl Runner {
         parent: impl Fn(i32) -> Option<i32>,
         p: &Value,
     ) -> Result<Value, ApiErr> {
-        if !is_local_control(client) {
-            return Err(api(ErrorCode::Forbidden, REFUSED_CLIENT));
-        }
-        let Some(pid) = peer_pid else {
-            return Err(api(ErrorCode::Forbidden, REFUSED_SESSION));
-        };
-        if !outside_sessions(pid, roots, parent) {
-            return Err(api(ErrorCode::Forbidden, REFUSED_SESSION));
-        }
-        let PermitPolicySetReq { desktop } = params(p)?;
+        local_outside(client, peer_pid, roots, parent)?;
+        let PermitPolicySetReq { desktop, presence } = params(p)?;
         let policy: DesktopPolicy = desktop.parse().map_err(|_| {
             api(
                 ErrorCode::InvalidParams,
@@ -55,6 +137,9 @@ impl Runner {
             )
         })?;
         let _one_writer = lock(&PERMIT_WRITE);
+        if policy == DesktopPolicy::All && self.desktop_policy() != DesktopPolicy::All {
+            self.check_raise(presence.as_ref())?;
+        }
         write_desktop_policy(&self.cfg.dir, policy).map_err(|e| {
             api(
                 ErrorCode::Internal,
@@ -137,6 +222,11 @@ mod tests {
         rt.permit_policy_set_with(client, pid, &roots, tree(), &json!({ "desktop": v }))
     }
 
+    fn raise_by_file(rt: &Runner) {
+        write_desktop_policy(&rt.cfg.dir, DesktopPolicy::All).unwrap();
+        rt.permit_apply_desktop(DesktopPolicy::All);
+    }
+
     fn privileged(
         rt: &Runner,
         client: &str,
@@ -175,6 +265,13 @@ mod tests {
         );
         let e = set(&rt, CLIENT_DESKTOP, Some(500), &[], "All the things").unwrap_err();
         assert_eq!(e.code, ErrorCode::InvalidParams);
+        for client in [CLIENT_DESKTOP, CLIENT_CLI] {
+            let e = set(&rt, client, Some(500), &[], "all").unwrap_err();
+            assert_eq!(e.code, ErrorCode::Forbidden, "{client}");
+            assert!(e.msg.contains("Touch ID"), "{}", e.msg);
+            assert_eq!(rt.desktop_policy(), DesktopPolicy::Presence);
+        }
+        raise_by_file(&rt);
         for (client, v) in [
             (CLIENT_DESKTOP, "all"),
             (CLIENT_CLI, "none"),
@@ -197,7 +294,7 @@ mod tests {
                 "{v}"
             );
         }
-        set(&rt, CLIENT_CLI, Some(500), &[], "all").unwrap();
+        raise_by_file(&rt);
         assert!(privileged(&rt, CLIENT_DESKTOP, Some(500), &[], &plain));
         assert!(!privileged(&rt, CLIENT_DESKTOP, Some(500), &[400], &plain));
         assert!(!privileged(&rt, CLIENT_DESKTOP, None, &[], &plain));

@@ -21,9 +21,10 @@ pub use keystore::{
     ApproveError, DeviceFp, KeyBook, KeyState, KeyView, OfferOutcome, RevokeError, RevokedKey,
 };
 pub use permit::{
-    permit_signed_string, verify_permit, DesktopPolicy, PermitChoice, PermitKey, PermitOutcome,
-    PermitRecord, PermitRefusal, PermitScreen, PermitSender, PermitSenderKind, PermittedAnswer,
-    SignedPermit, MAX_PERMIT_TTL_MS,
+    permit_signed_string, policy_raise_signed_string, verify_permit, verify_policy_raise,
+    DesktopPolicy, PermitChoice, PermitKey, PermitOutcome, PermitRecord, PermitRefusal,
+    PermitScreen, PermitSender, PermitSenderKind, PermittedAnswer, PolicyRaise, SignedPermit,
+    MAX_PERMIT_TTL_MS,
 };
 pub use proposal::{sha256_hex, ProposalKind, SpawnMode, SpawnProposal};
 pub use switch::{

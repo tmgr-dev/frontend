@@ -569,3 +569,33 @@ fn publishing_without_setup_or_a_runner_is_refused() {
   assert_eq!(touch(false).rig.a.publish_presence().unwrap_err(), crate::manager::presence::NOT_SET_UP);
   assert_eq!(rig().a.publish_presence().unwrap_err(), crate::manager::presence::NOT_SET_UP);
 }
+
+fn policy_challenge(user: u64) -> tmgr_ipc::api::PermitPolicyChallenge {
+  tmgr_ipc::api::PermitPolicyChallenge { user_id: user.to_string(), runner_id: "mx_00aa".into(), runner_fp: "f".repeat(64), nonce: "ab".repeat(16) }
+}
+
+#[test]
+fn a_policy_raise_is_signed_with_fresh_touch_id_and_passes_the_runner_verifier() {
+  use tmgr_spawn_auth::{verify_policy_raise, PolicyRaise};
+  let t = touch(true);
+  post_card(&t.rig, 2, presence_card(&t.rig));
+  answer(&t.rig, PermitAnswer::Deny, false).unwrap();
+  let c = policy_challenge(USER);
+  let proof = t.rig.a.sign_policy_raise(&c).unwrap();
+  assert_eq!(t.e.prompts(), 2);
+  assert_eq!((proof.device_fp.clone(), proof.nonce.clone()), (own_fp(&t.rig), c.nonce.clone()));
+  let dev_id = t.rig.a.lock().identity.as_ref().unwrap().device_id.clone();
+  let key = PinnedKey { user_id: USER.to_string(), device_id: dev_id, device_fp: proof.device_fp.clone(), spawn_pub: t.p.public_key().unwrap().unwrap() };
+  let raise = |policy| PolicyRaise { user_id: &c.user_id, runner_id: &c.runner_id, runner_fp: &c.runner_fp, nonce: &c.nonce, policy };
+  verify_policy_raise(&raise(DesktopPolicy::All), &key, &Trusting, &proof.sig).unwrap();
+  assert!(verify_policy_raise(&raise(DesktopPolicy::Safe), &key, &Trusting, &proof.sig).is_err());
+}
+
+#[test]
+fn a_policy_raise_for_another_account_or_without_touch_id_is_refused_before_any_prompt() {
+  let t = touch(true);
+  assert_eq!(t.rig.a.sign_policy_raise(&policy_challenge(USER + 1)).unwrap_err(), "the runner belongs to another account");
+  assert_eq!(t.e.prompts(), 0);
+  assert_eq!(touch(false).rig.a.sign_policy_raise(&policy_challenge(USER)).unwrap_err(), crate::manager::presence::NOT_SET_UP);
+  assert_eq!(rig().a.sign_policy_raise(&policy_challenge(USER)).unwrap_err(), crate::manager::presence::NOT_SET_UP);
+}

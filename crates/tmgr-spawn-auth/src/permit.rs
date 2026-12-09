@@ -354,6 +354,52 @@ impl std::str::FromStr for DesktopPolicy {
     }
 }
 
+/// What a desktop signs with its Touch ID key to raise `desktop_may_answer` on one runner.
+pub struct PolicyRaise<'a> {
+    pub user_id: &'a str,
+    pub runner_id: &'a str,
+    pub runner_fp: &'a str,
+    pub nonce: &'a str,
+    pub policy: DesktopPolicy,
+}
+
+pub fn policy_raise_signed_string(r: &PolicyRaise<'_>, device_fp: &str) -> String {
+    format!(
+        "tmgr-permit-policy:v1:{}:{device_fp}:{}:{}:{}:{}",
+        r.user_id,
+        r.runner_id,
+        r.runner_fp,
+        r.nonce,
+        r.policy.as_str()
+    )
+}
+
+/// `key` is the sender's approved presence key; the caller burns `r.nonce` before calling.
+pub fn verify_policy_raise(
+    r: &PolicyRaise<'_>,
+    key: &PinnedKey,
+    trust: &dyn TrustView,
+    sig_b64: &str,
+) -> Result<(), PermitRefusal> {
+    if key.user_id != r.user_id {
+        return Err(PermitRefusal::SenderMismatch);
+    }
+    let tokens_ok = is_token(r.user_id)
+        && is_target_id(r.runner_id)
+        && is_hex_lower(r.runner_fp, 64)
+        && is_hex_lower(&key.device_fp, 64)
+        && is_hex_lower(r.nonce, 32);
+    if !tokens_ok {
+        return Err(PermitRefusal::BadToken);
+    }
+    if trust.status(&key.device_id, &key.device_fp) != TrustStatus::Trusted {
+        return Err(PermitRefusal::NotTrusted);
+    }
+    let verifying = parse_p256_key(&key.spawn_pub).ok_or(PermitRefusal::UnknownKey)?;
+    let message = policy_raise_signed_string(r, &key.device_fp);
+    verify_der_b64(&verifying, &message, sig_b64).map_err(|_| PermitRefusal::BadSig)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct PermitSender<'a> {
     pub device_fp: &'a str,
@@ -1517,5 +1563,92 @@ mod tests {
         assert!(DesktopPolicy::Presence.wants_presence(&danger));
         assert!(DesktopPolicy::Presence.allows(PermitSenderKind::Desktop, &safe));
         assert!(!DesktopPolicy::Presence.allows(PermitSenderKind::Desktop, &danger));
+    }
+
+    fn raise<'a>(nonce: &'a str, policy: DesktopPolicy) -> PolicyRaise<'a> {
+        PolicyRaise {
+            user_id: "42",
+            runner_id: "mx_0a1b",
+            runner_fp: "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+            nonce,
+            policy,
+        }
+    }
+
+    fn raise_sig(r: &PolicyRaise<'_>, signer: &SigningKey) -> String {
+        let sig: Signature = signer.sign(policy_raise_signed_string(r, &"d".repeat(64)).as_bytes());
+        b64_encode(sig.to_der().as_bytes())
+    }
+
+    #[test]
+    fn a_policy_raise_needs_the_presence_signature_over_this_runner_nonce_and_policy() {
+        let n = "a".repeat(32);
+        let r = raise(&n, DesktopPolicy::All);
+        let pk = presence_key();
+        assert_eq!(
+            verify_policy_raise(&r, &pk, &T, &raise_sig(&r, &sk(5))),
+            Ok(())
+        );
+        assert_eq!(
+            verify_policy_raise(&r, &pk, &T, &raise_sig(&r, &sk(3))),
+            Err(PermitRefusal::BadSig)
+        );
+        let other = "b".repeat(32);
+        let stale = raise(&other, DesktopPolicy::All);
+        assert_eq!(
+            verify_policy_raise(&stale, &pk, &T, &raise_sig(&r, &sk(5))),
+            Err(PermitRefusal::BadSig)
+        );
+        let lower = raise(&n, DesktopPolicy::Safe);
+        assert_eq!(
+            verify_policy_raise(&lower, &pk, &T, &raise_sig(&r, &sk(5))),
+            Err(PermitRefusal::BadSig)
+        );
+        let elsewhere = PolicyRaise {
+            runner_fp: &"f".repeat(64),
+            ..raise(&n, DesktopPolicy::All)
+        };
+        assert_eq!(
+            verify_policy_raise(&elsewhere, &pk, &T, &raise_sig(&r, &sk(5))),
+            Err(PermitRefusal::BadSig)
+        );
+        let chat_domain = {
+            let m = policy_raise_signed_string(&r, &"d".repeat(64)).replacen(
+                "tmgr-permit-policy:v1:",
+                "tmgr-permit-presence:v1:",
+                1,
+            );
+            let sig: Signature = sk(5).sign(m.as_bytes());
+            b64_encode(sig.to_der().as_bytes())
+        };
+        assert_eq!(
+            verify_policy_raise(&r, &pk, &T, &chat_domain),
+            Err(PermitRefusal::BadSig)
+        );
+    }
+
+    #[test]
+    fn a_policy_raise_from_an_untrusted_or_foreign_key_or_with_a_bad_nonce_is_refused() {
+        let n = "a".repeat(32);
+        let r = raise(&n, DesktopPolicy::All);
+        let sig = raise_sig(&r, &sk(5));
+        let pk = presence_key();
+        assert_eq!(
+            verify_policy_raise(&r, &pk, &Trust(TrustStatus::Revoked), &sig),
+            Err(PermitRefusal::NotTrusted)
+        );
+        let foreign = PinnedKey {
+            user_id: "43".into(),
+            ..presence_key()
+        };
+        assert_eq!(
+            verify_policy_raise(&r, &foreign, &T, &sig),
+            Err(PermitRefusal::SenderMismatch)
+        );
+        let short = "a".repeat(31);
+        assert_eq!(
+            verify_policy_raise(&raise(&short, DesktopPolicy::All), &pk, &T, &sig),
+            Err(PermitRefusal::BadToken)
+        );
     }
 }

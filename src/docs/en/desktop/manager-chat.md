@@ -93,7 +93,7 @@ Press **Start session**. The session opens in the chat.
 
 If **Machine** lists a computer that is not paired with this one yet, the dialog shows a pairing panel. On that computer, run `tmgr manager machine show`, paste its line into the panel and press **Pair**.
 
-The **Desktop may answer** setting in the Manager chat settings decides which permission prompts this Mac answers: **None**, **Safe only**, **Safe + Touch ID for dangerous** (the default) or **All**. Choose **All** and confirm to allow new sessions on this Mac to use **No sandbox** and **Bypass permissions**. Otherwise, to start a session without the sandbox or in bypass mode, use the terminal. The session appears in Manager Chat like any other:
+The **Desktop may answer** setting in the Manager chat settings decides which permission prompts this Mac answers: **None**, **Safe only**, **Safe + Touch ID for dangerous** (the default) or **All**. Choose **All**, confirm, and confirm with Touch ID to allow new sessions on this Mac to use **No sandbox** and **Bypass permissions**. Touch ID needs desktop approvals set up, with this Mac's key approved on the runner. Without them, set `desktop_may_answer = "all"` in the runner's `permit.toml` from a terminal. Choosing a lower value needs no Touch ID. Otherwise, to start a session without the sandbox or in bypass mode, use the terminal. The session appears in Manager Chat like any other:
 
 ```sh
 tmgr run --agent claude-code --cwd ~/acme-site --no-sandbox

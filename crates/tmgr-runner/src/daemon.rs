@@ -3817,6 +3817,9 @@ impl Runner {
             method::MANAGER_REMOTE_POLICY => self.remote_policy(&conn.client),
             method::PERMIT_POLICY => self.permit_policy(&conn.client),
             method::PERMIT_POLICY_SET => self.permit_policy_set(&conn.client, conn.peer_pid, p),
+            method::PERMIT_POLICY_CHALLENGE => {
+                self.permit_policy_challenge(&conn.client, conn.peer_pid)
+            }
             method::MANAGER_REMOTE_POLICY_SET => {
                 self.remote_policy_set(&conn.client, conn.peer_pid, p)
             }

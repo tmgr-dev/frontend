@@ -231,6 +231,9 @@ impl RelayPort for SwitchRelay {
   fn publish_presence(&self) -> Result<usize, String> {
     self.cur().publish_presence()
   }
+  fn sign_policy_raise(&self, challenge: &tmgr_ipc::api::PermitPolicyChallenge) -> Result<tmgr_ipc::api::PermitPolicyPresence, String> {
+    self.cur().sign_policy_raise(challenge)
+  }
   fn poll_once(&self) -> Result<Vec<ChatMessage>, String> {
     self.cur().poll_once()
   }

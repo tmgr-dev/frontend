@@ -76,7 +76,7 @@
 		"presenceHint": "Dangerous permission cards need Touch ID on this Mac",
 		"all": "All",
 		"allHint": "The desktop answers every prompt, and new sessions on this Mac may use No sandbox and Bypass",
-		"confirmAll": "The desktop will answer dangerous prompts with one tap, and new sessions started from the desktop on this Mac may run without the sandbox or in bypass mode.",
+		"confirmAll": "The desktop will answer dangerous prompts with one tap, and new sessions started from the desktop on this Mac may run without the sandbox or in bypass mode. Touch ID confirms the change.",
 		"outdated": "Update the tmgr runner to change this here.",
 		"failed": "Could not change the setting: {message}"
 	},
