@@ -120,7 +120,8 @@ kbd {
 	display: flex;
 }
 .sidebar {
-	width: 272px;
+	width: var(--queue-w, 272px);
+	max-width: 50%;
 	flex-shrink: 0;
 	display: flex;
 	flex-direction: column;
@@ -453,8 +454,11 @@ kbd {
 	background-image: radial-gradient(var(--dots) 1px, transparent 1px);
 	background-size: 20px 20px;
 	box-shadow: 0 0 0 1px var(--line-strong);
+	position: relative;
 	display: grid;
-	grid-template-columns: minmax(360px, 3fr) minmax(320px, 2fr);
+	grid-template-columns:
+		minmax(360px, 1fr)
+		clamp(320px, var(--right-w, 40%), calc(100% - 360px));
 	overflow: hidden;
 }
 .card {
@@ -1918,4 +1922,39 @@ html.embedded .titlebar {
 }
 html.embedded #root {
 	--titlebar-h: 0px;
+}
+
+.resize-handle {
+	position: relative;
+	z-index: 5;
+	flex: 0 0 8px;
+	width: 8px;
+	margin: 0 -4px;
+	cursor: col-resize;
+	touch-action: none;
+}
+.resize-handle::after {
+	content: '';
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	left: 3px;
+	width: 2px;
+	border-radius: 1px;
+	background: transparent;
+	transition: background 0.12s;
+}
+.resize-handle:hover::after,
+.resize-handle:focus-visible::after,
+.resize-handle.dragging::after {
+	background: var(--brand);
+}
+.resize-handle:focus {
+	outline: none;
+}
+.canvas > .resize-handle {
+	grid-column: 2;
+	grid-row: 1;
+	justify-self: start;
+	margin: 0 0 0 -4px;
 }

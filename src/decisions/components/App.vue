@@ -20,7 +20,7 @@
 				<DockBackButton screen="decisions" />
 			</div>
 		</div>
-		<div class="shell">
+		<div ref="shell" class="shell" :style="shellStyle">
 			<QueueList
 				:groups="groups"
 				:selected-id="selectedId"
@@ -38,8 +38,25 @@
 				@clear-all="clearAll"
 				@confirming="confirmingClear = $event"
 			/>
-			<main class="canvas">
+			<ResizeHandle
+				:value="widths.queue"
+				:min="queueMin"
+				:max="widths.queueMax"
+				:label="$t('decisions.layout.resizeQueue')"
+				@resize="resizeQueue"
+				@reset="resetColumn('queue')"
+			/>
+			<main ref="canvas" class="canvas">
 				<template v-if="current">
+					<ResizeHandle
+						:value="widths.right"
+						:min="rightMin"
+						:max="widths.rightMax"
+						:label="$t('decisions.layout.resizeRight')"
+						invert
+						@resize="resizeRight"
+						@reset="resetColumn('right')"
+					/>
 					<CardPane
 						ref="cardPane"
 						:key="current.id"
@@ -261,6 +278,18 @@
 		visibleCards,
 		withdrawnCards,
 	} from '../queue';
+	import {
+		QUEUE_DEFAULT,
+		QUEUE_MIN,
+		RIGHT_MIN,
+		clampWidth,
+		loadStoredLayout,
+		queueMax,
+		rightMax,
+		saveStoredLayout,
+		type ColumnId,
+		type Layout,
+	} from '../layout';
 	import { pruneStoredScroll } from '../scroll';
 	import { createTabsSync } from '../tabsSync';
 	import {
@@ -303,9 +332,19 @@
 			DiffPane,
 			DockBackButton,
 			QueueList,
+			ResizeHandle,
 		},
 		data() {
 			return {
+				layout: loadStoredLayout() as Layout,
+				queueMin: QUEUE_MIN,
+				rightMin: RIGHT_MIN,
+				widths: {
+					queue: QUEUE_DEFAULT,
+					right: 0,
+					queueMax: 480,
+					rightMax: 800,
+				},
 				cards: [] as CardView[],
 				resolvedHere: [] as string[],
 				confirmingClear: false,
@@ -348,6 +387,16 @@
 			};
 		},
 		computed: {
+			shellStyle(): Record<string, string> {
+				const style: Record<string, string> = {};
+				if (this.layout.queue) {
+					style['--queue-w'] = `${this.layout.queue}px`;
+				}
+				if (this.layout.right) {
+					style['--right-w'] = `${this.layout.right}px`;
+				}
+				return style;
+			},
 			windowTitle(): string {
 				return dockedScreenTitle('decisions', t('decisions.window.titlebar'), {
 					decisions: this.progress.pending,
@@ -484,6 +533,8 @@
 		},
 		async mounted() {
 			window.addEventListener('keydown', this.onKeydown);
+			window.addEventListener('resize', this.measure);
+			this.measure();
 			document.title = t('decisions.window.title');
 			this.stopLocale = onLocaleChange(() => {
 				document.title = t('decisions.window.title');
@@ -523,6 +574,7 @@
 		},
 		beforeUnmount() {
 			window.removeEventListener('keydown', this.onKeydown);
+			window.removeEventListener('resize', this.measure);
 			window.clearTimeout(this.toastTimer);
 			window.clearTimeout(this.doomTimer);
 			window.clearTimeout(this.doomModeTimer);
@@ -534,6 +586,52 @@
 			this.stopLocale?.();
 		},
 		methods: {
+			measure() {
+				const shell = this.$refs.shell as HTMLElement | undefined;
+				const canvas = this.$refs.canvas as HTMLElement | undefined;
+				if (!shell || !canvas) return;
+				const side = shell.querySelector<HTMLElement>('.sidebar');
+				const right = canvas.querySelector<HTMLElement>('.right');
+				const queue = side?.offsetWidth ?? QUEUE_DEFAULT;
+				const rightWidth = right?.offsetWidth ?? RIGHT_MIN;
+				this.widths = {
+					queue,
+					right: rightWidth,
+					queueMax: Math.max(
+						QUEUE_MIN,
+						Math.min(
+							queueMax(shell.clientWidth, rightWidth),
+							shell.clientWidth / 2,
+						),
+					),
+					rightMax: Math.max(RIGHT_MIN, rightMax(canvas.clientWidth)),
+				};
+			},
+			setColumn(id: ColumnId, value: number | null) {
+				const next = { ...this.layout };
+				if (value === null) delete next[id];
+				else next[id] = value;
+				this.layout = next;
+				saveStoredLayout(next);
+				this.$nextTick(this.measure);
+			},
+			resizeQueue(value: number) {
+				this.measure();
+				this.setColumn(
+					'queue',
+					clampWidth(value, QUEUE_MIN, this.widths.queueMax),
+				);
+			},
+			resizeRight(value: number) {
+				this.measure();
+				this.setColumn(
+					'right',
+					clampWidth(value, RIGHT_MIN, this.widths.rightMax),
+				);
+			},
+			resetColumn(id: ColumnId) {
+				this.setColumn(id, null);
+			},
 			isFinal,
 			isTypedDelivered,
 			isTypedQueue,

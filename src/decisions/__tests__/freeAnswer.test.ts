@@ -56,8 +56,8 @@ describe('decisions layout', () => {
 	});
 
 	it('gives the card column more width than the right pane', () => {
-		expect(rule('.canvas')).toContain(
-			'grid-template-columns: minmax(360px, 3fr) minmax(320px, 2fr);',
+		expect(rule('.canvas')).toMatch(
+			/grid-template-columns:\s*minmax\(360px, 1fr\)\s*clamp\(320px, var\(--right-w, 40%\), calc\(100% - 360px\)\);/,
 		);
 	});
 });

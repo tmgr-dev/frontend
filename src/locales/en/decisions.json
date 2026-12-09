@@ -3,6 +3,10 @@
 		"title": "Decisions · Doom Solving",
 		"titlebar": "tmgr · Decisions · Doom Solving"
 	},
+	"layout": {
+		"resizeQueue": "Resize queue",
+		"resizeRight": "Resize side panel"
+	},
 	"kind": {
 		"decision": "Decision",
 		"review": "Review",
