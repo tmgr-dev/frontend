@@ -308,6 +308,18 @@ export const onManagerReceipt = async (
 export const onManagerResync = (handler: () => void): Promise<UnlistenFn> =>
 	listen('manager://resync', () => handler());
 
+export const decisionsOpenForSession = (session: string) =>
+	invoke<string[]>('decisions_open_for_session', { session });
+
+export const decisionsFocusCard = (id: string) =>
+	invoke<void>('decisions_focus_card', { id });
+
+export const managerTakeFocusRoom = () =>
+	invoke<string | null>('manager_take_focus_room');
+
+export const onManagerFocusRoom = (handler: () => void): Promise<UnlistenFn> =>
+	listen('manager://focus-room', () => handler());
+
 export const managerTrustState = () =>
 	invoke<TrustState>('manager_trust_state');
 

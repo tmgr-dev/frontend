@@ -112,6 +112,8 @@ describe('manager wiring', () => {
 			[
 				'freePlaceholder',
 				'loading',
+				'openCard',
+				'openCount',
 				'openInDecisions',
 				'otherMachine',
 				'send',

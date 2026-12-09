@@ -502,6 +502,8 @@ pub fn run() {
       decisions::decisions_list,
       #[cfg(unix)]
       decisions::decisions_get,
+      decisions::decisions_open_for_session,
+      decisions::decisions_focus_card,
       #[cfg(unix)]
       decisions::decisions_answer,
       #[cfg(unix)]
@@ -559,6 +561,8 @@ pub fn run() {
       #[cfg(unix)]
       outbox::outbox_open_link,
       manager::manager_rooms,
+      manager::manager_focus_room,
+      manager::manager_take_focus_room,
       manager::manager_activity_snapshot,
       manager::manager_history,
       manager::manager_send,

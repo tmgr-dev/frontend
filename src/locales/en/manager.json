@@ -100,6 +100,8 @@
 		"otherMachine": "Decision on another machine",
 		"loading": "Loading the card…",
 		"openInDecisions": "This card needs the Decisions window.",
+		"openCard": "Open in Decisions",
+		"openCount": "{count} open decisions",
 		"freePlaceholder": "Or write an answer",
 		"send": "Send"
 	},

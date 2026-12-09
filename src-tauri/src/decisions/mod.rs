@@ -201,6 +201,26 @@ pub async fn decisions_list<R: Runtime>(app: AppHandle<R>) -> Result<Vec<CardVie
 }
 
 #[tauri::command]
+pub async fn decisions_open_for_session<R: Runtime>(app: AppHandle<R>, session: String) -> Result<Vec<String>, String> {
+  let hub = hub_of(&app)?;
+  blocking(move || Ok(open_ids_for_session(hub.list()?.iter().map(|c| (c.id.as_str(), c.state.as_str(), c.source.runner_session.as_deref())), &session)))
+    .await
+}
+
+fn open_ids_for_session<'a>(cards: impl Iterator<Item = (&'a str, &'a str, Option<&'a str>)>, session: &str) -> Vec<String> {
+  cards.filter(|(_, state, runner)| *state == "open" && *runner == Some(session)).map(|(id, ..)| id.to_owned()).collect()
+}
+
+#[tauri::command]
+pub fn decisions_focus_card<R: Runtime>(app: AppHandle<R>, id: String) -> Result<(), String> {
+  if !tmgr_ipc::decisions::valid_card_id(&id) {
+    return Err("invalid card id".into());
+  }
+  focus_card(&app, &id);
+  Ok(())
+}
+
+#[tauri::command]
 pub async fn decisions_get<R: Runtime>(app: AppHandle<R>, id: String) -> Result<CardView, String> {
   let hub = hub_of(&app)?;
   blocking(move || hub.get(&id)).await
@@ -361,5 +381,16 @@ mod window_path_tests {
     assert_eq!(window_path(Some(&id)), format!("decisions.html?card={id}"));
     assert_eq!(window_path(Some("../x?y")), "decisions.html");
     assert_eq!(window_path(None), "decisions.html");
+  }
+}
+
+#[cfg(test)]
+mod session_cards_tests {
+  use super::open_ids_for_session;
+
+  #[test]
+  fn only_open_cards_of_that_runner_session_are_listed_in_order() {
+    let cards = [("c1", "open", Some("s_a")), ("c2", "answered", Some("s_a")), ("c3", "open", Some("s_b")), ("c4", "open", None), ("c5", "open", Some("s_a"))];
+    assert_eq!(open_ids_for_session(cards.into_iter(), "s_a"), vec!["c1", "c5"]);
   }
 }

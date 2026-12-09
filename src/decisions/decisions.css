@@ -1964,3 +1964,14 @@ html.embedded #root {
 	justify-self: start;
 	margin: 0 0 0 -4px;
 }
+.tag.chat-link {
+	border: 0;
+	cursor: pointer;
+	background: var(--bg-active);
+	color: var(--fg);
+	font-family: inherit;
+}
+.tag.chat-link:disabled {
+	cursor: default;
+	opacity: 0.5;
+}

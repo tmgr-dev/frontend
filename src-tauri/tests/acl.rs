@@ -34,8 +34,12 @@ probes!(
   local_access_event,
   decisions_list,
   decisions_get,
+  decisions_open_for_session,
+  decisions_focus_card,
   decisions_open_link,
   manager_rooms,
+  manager_focus_room,
+  manager_take_focus_room,
   manager_activity_snapshot,
   manager_switch_agent,
   manager_trust_state,
@@ -453,6 +457,22 @@ fn child_call(child: &str, cmd: &str) -> Result<(), String> {
 
 fn denied(child: &str, cmd: &str) -> bool {
   child_call(child, cmd).is_err_and(|e| e.contains("not allowed"))
+}
+
+#[test]
+fn chat_and_card_links_are_reachable_from_exactly_one_side() {
+  for cmd in ["decisions_open_for_session", "decisions_focus_card", "manager_take_focus_room"] {
+    assert!(call("manager", cmd).is_ok(), "{cmd}");
+    assert!(child_call("manager", cmd).is_ok(), "{cmd}");
+    for label in ["main", "decisions"] {
+      assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} {label}");
+    }
+  }
+  assert!(call("decisions", "manager_focus_room").is_ok());
+  assert!(child_call("decisions", "manager_focus_room").is_ok());
+  for label in ["main", "manager"] {
+    assert!(call(label, "manager_focus_room").unwrap_err().contains("not allowed on window"), "{label}");
+  }
 }
 
 #[test]

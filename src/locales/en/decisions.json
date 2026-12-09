@@ -136,6 +136,8 @@
 	},
 	"card": {
 		"sessionEnded": "Session ended",
+		"openChat": "Open chat",
+		"noChat": "This card did not come from a runner session, so it has no chat.",
 		"agentWaiting": "Agent is waiting",
 		"updatedAt": "updated {time}",
 		"selectionCleared": "The option you had selected is no longer available. The card was updated, so choose again.",

@@ -266,6 +266,41 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
   }
 }
 
+static PENDING_ROOM: Mutex<Option<String>> = Mutex::new(None);
+
+fn pending_room(session: &str) -> Result<String, String> {
+  if !tmgr_ipc::proto::valid_session_id(session) {
+    return Err("invalid session id".into());
+  }
+  Ok(session.to_owned())
+}
+
+fn local_session_room(rooms: &[RoomInfo], session: &str) -> bool {
+  rooms.iter().any(|r| r.room.session.as_deref() == Some(session) && local_switch_room(rooms, &r.room))
+}
+
+#[tauri::command]
+pub async fn manager_focus_room<R: Runtime>(app: AppHandle<R>, session: String) -> Result<(), String> {
+  let pending = pending_room(&session)?;
+  let backend = backend_of(&app)?;
+  let found = blocking(move || backend.rooms().map(|rooms| local_session_room(&rooms, &session))).await?;
+  if !found {
+    return Err("This chat no longer exists in the runner.".into());
+  }
+  let existed = crate::screens::find(&app, LABEL).is_some();
+  *PENDING_ROOM.lock().unwrap_or_else(|e| e.into_inner()) = Some(pending);
+  crate::screens::show(&app, crate::screens::Screen::Manager);
+  if existed {
+    let _ = app.emit_to(LABEL, "manager://focus-room", ());
+  }
+  Ok(())
+}
+
+#[tauri::command]
+pub fn manager_take_focus_room() -> Option<String> {
+  PENDING_ROOM.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
 /// Flip once the chat-relay backend (Liquibase 230) ships and `relay_engine` has a real login token and user id.
 const RELAY_ENABLED: bool = true;
 
@@ -1460,7 +1495,7 @@ pub async fn manager_spawn_decide<R: Runtime>(
 
 #[cfg(test)]
 mod tests {
-  use super::{decide_params, local_switch_room, outdated, request_sha256, valid_card_id, RoomInfo, RoomRef, SpawnEdit};
+  use super::{decide_params, local_session_room, local_switch_room, outdated, pending_room, request_sha256, valid_card_id, RoomInfo, RoomRef, SpawnEdit};
 
   const CARD: &str = "card_0123456789abcdef0123456789abcdef";
 
@@ -1476,6 +1511,26 @@ mod tests {
     let remote: RoomRef = serde_json::from_value(serde_json::json!({"kind":"session","machine":"mx_remote","session":"s_klmnopqrst"})).unwrap();
     assert!(local_switch_room(&rooms, &local));
     assert!(!local_switch_room(&rooms, &remote));
+  }
+
+  #[test]
+  fn a_session_room_is_found_by_its_runner_session_id_on_the_local_machine_only() {
+    let rooms: Vec<RoomInfo> = serde_json::from_value(serde_json::json!([
+      {"room":{"kind":"manager","machine":"mx_local"},"title":"Manager","local":true},
+      {"room":{"kind":"session","machine":"mx_local","session":"s_abcdefghij"},"title":"Local","local":true},
+      {"room":{"kind":"session","machine":"mx_remote","session":"s_klmnopqrst"},"title":"Remote","local":true}
+    ]))
+    .unwrap();
+    assert!(local_session_room(&rooms, "s_abcdefghij"));
+    assert!(!local_session_room(&rooms, "s_klmnopqrst"));
+    assert!(!local_session_room(&rooms, "s_zzzzzzzzzz"));
+  }
+
+  #[test]
+  fn focus_request_accepts_only_a_runner_session_id() {
+    assert_eq!(pending_room("s_abcdefghij").unwrap(), "s_abcdefghij");
+    assert!(pending_room("../x").is_err());
+    assert!(pending_room("r9|claude:evil").is_err());
   }
 
   fn edit() -> SpawnEdit {

@@ -58,6 +58,16 @@
 			</div>
 			<div class="mh2-acts">
 				<button
+					v-if="openDecisions > 0"
+					type="button"
+					class="btn sm decisions-badge"
+					data-decisions-badge
+					:title="$t('manager.decision.openCount', { count: openDecisions })"
+					@click="$emit('open-decisions')"
+				>
+					{{ $t('manager.decision.openCount', { count: openDecisions }) }}
+				</button>
+				<button
 					v-if="questionCount > 0"
 					ref="questionsTrigger"
 					type="button"
@@ -198,6 +208,7 @@
 			busy: { type: Boolean, default: false },
 			effortBusy: { type: Boolean, default: false },
 			questionsOpen: { type: Boolean, default: false },
+			openDecisions: { type: Number, default: 0 },
 			talkActive: { type: Boolean, default: false },
 			pttActive: { type: Boolean, default: false },
 			pttHotkey: { type: String, default: 'Alt+Space' },
@@ -211,6 +222,7 @@
 			'rename',
 			'effort',
 			'toggle-questions',
+			'open-decisions',
 			'toggle-talk',
 			'ptt-start',
 			'ptt-end',

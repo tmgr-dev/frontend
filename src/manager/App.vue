@@ -81,6 +81,7 @@
 				:info="activeInfo"
 				:sub="subtitle"
 				:questions-open="questionsOpen"
+				:open-decisions="roomCardIds.length"
 				:talk-active="talk.active"
 				:ptt-active="talk.pttActive"
 				:ptt-hotkey="sttSettings.settings.pttHotkey"
@@ -90,6 +91,7 @@
 					!!(store.activeKey && store.effortPendingByRoom[store.activeKey])
 				"
 				@toggle-questions="toggleQuestions"
+				@open-decisions="openRoomDecision"
 				@toggle-talk="toggleTalkMode"
 				@ptt-start="startPushToTalk"
 				@ptt-end="endPushToTalk"
@@ -652,12 +654,18 @@
 	import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
 	import { defineComponent } from 'vue';
 	import {
+		decisionsFocusCard,
+		decisionsOpenForSession,
 		managerArtifactList,
 		managerOpenExternalUrl,
 		managerOpenPath,
 		managerOpenUrlIn,
+		managerTakeFocusRoom,
+		onManagerFocusRoom,
 		onManagerResync,
 	} from './api';
+	import { onDecisionsChanged } from '../decisions/api';
+	import { localSessionOf, localSessionRoomKey } from './decisionLinks';
 	import { attachFilesToStore } from './clipboard';
 	import ArtifactDialog from './components/ArtifactDialog.vue';
 	import ChatHeader from './components/ChatHeader.vue';
@@ -999,6 +1007,12 @@
 				wantRight: loadWidth('right'),
 				viewport: window.innerWidth,
 				unlistenResync: null as (() => void) | null,
+				unlistenFocusRoom: null as (() => void) | null,
+				unlistenDecisions: null as (() => void) | null,
+				focusSession: null as string | null,
+				roomCardIds: [] as string[],
+				roomCardsReq: 0,
+				gone: false,
 				stopWatch: null as (() => void) | null,
 				stopMachines: null as (() => void) | null,
 				resetSeen: loadResetSeen(),
@@ -1031,7 +1045,11 @@
 			};
 		},
 		watch: {
+			'store.rooms'() {
+				this.applyFocusSession();
+			},
 			'store.activeKey'() {
+				void this.refreshRoomCards();
 				talkMode.onRoomChanged();
 				closeOpenInMenu();
 				this.expandedMessageId = null;
@@ -1108,6 +1126,19 @@
 				void this.pairing.refreshMachines();
 			});
 			void this.store.init();
+			void this.takeFocusSession();
+			void onManagerFocusRoom(() => void this.takeFocusSession())
+				.then((off) => {
+					if (this.gone) off();
+					else this.unlistenFocusRoom = off;
+				})
+				.catch(() => undefined);
+			void onDecisionsChanged(() => void this.refreshRoomCards())
+				.then((off) => {
+					if (this.gone) off();
+					else this.unlistenDecisions = off;
+				})
+				.catch(() => undefined);
 			void this.trust.init();
 			void this.pairing.start().then(() => this.trust.refresh());
 			void this.followers.refresh();
@@ -1131,6 +1162,9 @@
 			this.stopWatch = this.store.watchRooms(5000);
 		},
 		beforeUnmount() {
+			this.gone = true;
+			this.unlistenFocusRoom?.();
+			this.unlistenDecisions?.();
 			talkMode.stop();
 			window.removeEventListener('keydown', this.onGlobalKey);
 			window.removeEventListener('focus', this.syncTalkWindowFocus);
@@ -1154,6 +1188,31 @@
 			this.trust.dispose();
 		},
 		methods: {
+			async takeFocusSession() {
+				const session = await managerTakeFocusRoom().catch(() => null);
+				if (!session) return;
+				this.focusSession = session;
+				this.applyFocusSession();
+			},
+			applyFocusSession() {
+				if (!this.focusSession) return;
+				const key = localSessionRoomKey(this.store.rooms, this.focusSession);
+				if (!key) return;
+				this.focusSession = null;
+				void this.store.select(key);
+			},
+			async refreshRoomCards() {
+				const session = localSessionOf(this.activeInfo);
+				const req = ++this.roomCardsReq;
+				const ids = session
+					? await decisionsOpenForSession(session).catch(() => [])
+					: [];
+				if (req === this.roomCardsReq) this.roomCardIds = ids;
+			},
+			openRoomDecision() {
+				const id = this.roomCardIds[0];
+				if (id) void decisionsFocusCard(id).catch(() => undefined);
+			},
 			dismissHistoryReset() {
 				this.resetSeen = this.historyResetAt;
 				saveResetSeen(this.resetSeen);

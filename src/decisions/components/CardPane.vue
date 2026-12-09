@@ -12,6 +12,19 @@
 				data-priority
 				>{{ priority }}</span
 			>
+			<button
+				type="button"
+				class="tag chat-link"
+				data-open-chat
+				:disabled="!card.source.runner_session"
+				:title="card.source.runner_session ? '' : $t('decisions.card.noChat')"
+				@click="openChat"
+			>
+				{{ $t('decisions.card.openChat') }}
+			</button>
+			<span v-if="chatError" class="tag gone" role="alert">{{
+				chatError
+			}}</span>
 			<span v-if="card.session_gone" class="tag gone">{{
 				$t('decisions.card.sessionEnded')
 			}}</span>
@@ -246,6 +259,7 @@
 	import { isSubmitKey } from '../keys';
 	import { copyClick, renderWithCopy } from '../copy';
 	import { clickedHttpLink } from '../markdown';
+	import { managerFocusRoom } from '../api';
 	import CopyButton from './CopyButton.vue';
 	import { reconcileSelection } from '../selection';
 	import ActionPanel from './ActionPanel.vue';
@@ -270,6 +284,7 @@
 		data() {
 			const recommended = recommendedOption(this.card);
 			return {
+				chatError: '',
 				FACT_GLYPH: { ok: '✓', bad: '✗', wait: '◷' },
 				selected: (this.noteForDraft || recommended?.id || null) as
 					string | null,
@@ -338,6 +353,9 @@
 			},
 		},
 		watch: {
+			'card.id'() {
+				this.chatError = '';
+			},
 			'card.options'(next: CardOption[], previous: CardOption[]) {
 				const result = reconcileSelection(previous, next, {
 					selected: this.selected,
@@ -375,6 +393,14 @@
 			window.clearTimeout(this.pickTimer);
 		},
 		methods: {
+			openChat() {
+				const session = this.card.source.runner_session;
+				if (!session) return;
+				this.chatError = '';
+				managerFocusRoom(session).catch((e) => {
+					this.chatError = String(e);
+				});
+			},
 			kindLabel,
 			sourceLabel,
 			linkLabel,

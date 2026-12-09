@@ -22,6 +22,15 @@
 			<p v-else-if="mode === 'action'" class="dc-note">
 				{{ $t('manager.decision.openInDecisions') }}
 			</p>
+			<button
+				v-if="mode !== 'final'"
+				type="button"
+				class="dc-open"
+				data-open-in-decisions
+				@click="openInDecisions"
+			>
+				{{ $t('manager.decision.openCard') }}
+			</button>
 			<template v-else>
 				<div class="dc-opts">
 					<button
@@ -63,6 +72,7 @@
 		decisionsGet,
 		onDecisionsChanged,
 	} from '../../decisions/api';
+	import { decisionsFocusCard } from '../api';
 	import {
 		answerState,
 		choiceAnswer,
@@ -113,6 +123,11 @@
 			this.unlisten?.();
 		},
 		methods: {
+			openInDecisions() {
+				decisionsFocusCard(this.cardId).catch((e) => {
+					this.state.error = String(e);
+				});
+			},
 			pick(id: string) {
 				if (this.state.card)
 					void this.submit(choiceAnswer(this.state.card, id));

@@ -1606,6 +1606,16 @@ html.dark .manager .qt {
 .manager .qpocket-trigger.active {
 	background: color-mix(in srgb, var(--warn, #d97706) 14%, var(--sunken));
 }
+.manager .dc-open {
+	align-self: flex-start;
+	border: 0;
+	background: none;
+	padding: 0;
+	font-size: 12px;
+	color: var(--muted);
+	text-decoration: underline;
+	cursor: pointer;
+}
 .manager .qpocket {
 	margin: 8px 16px 4px;
 	padding: 10px 12px;

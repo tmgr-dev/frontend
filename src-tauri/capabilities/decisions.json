@@ -10,6 +10,7 @@
 		"core:event:allow-unlisten",
 		"allow-decisions-list",
 		"allow-decisions-get",
+		"allow-manager-focus-room",
 		"allow-decisions-answer",
 		"allow-decisions-message",
 		"allow-decisions-dismiss-all",

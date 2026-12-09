@@ -25,6 +25,9 @@ export const decisionsMessage = (id: string, message: OutgoingMessage) =>
 export const decisionsDiff = (id: string) =>
 	invoke<DiffGroups>('decisions_diff', { id });
 
+export const managerFocusRoom = (session: string) =>
+	invoke<void>('manager_focus_room', { session });
+
 export const decisionsOpenLink = (url: string) =>
 	invoke<void>('decisions_open_link', { url });
 
