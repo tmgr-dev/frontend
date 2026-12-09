@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.309 — 2026-12-09
+
+- The rail remembers where you were in each section. Switching back to Tasks or Pages returns to the board, list or page you left (clicking the active section again goes to its start). Manager reopens the room you were in, Decisions the card and tab, Outbox the tab and item. This also holds after a restart, and falls back to the section's start when the saved place is gone.
+
 ## 0.9.308 — 2026-12-09
 
 - Active timers: every running task is always shown in the status bar and at the top right: one task shows its title and time, several show how many are active and their total time. Click the counter for a list of the tasks (title, time, stop); in the status bar it opens upward.
