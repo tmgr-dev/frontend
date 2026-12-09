@@ -10,6 +10,7 @@ import {
 	listenHint,
 	listenLabel,
 	listenState,
+	reopenedNotice,
 	unpickedLabel,
 } from '../answer';
 import { makeCard } from './fixtures';
@@ -194,6 +195,30 @@ describe('unpickedLabel', () => {
 			'Not picked up by any agent',
 		);
 		expect(unpickedLabel(makeCard({ unpicked: false }))).toBeNull();
+	});
+});
+
+describe('reopenedNotice', () => {
+	it('is empty for cards that were not reopened', () => {
+		expect(reopenedNotice(makeCard())).toBeNull();
+		expect(reopenedNotice(makeCard({ reopened: null }))).toBeNull();
+	});
+
+	it('says the card was updated after close and shows the previous answer', () => {
+		const card = makeCard({
+			reopened: {
+				at_ms: 1,
+				previous: {
+					free_text: 'ship it',
+					line_comments: [],
+					deferred: false,
+					dismissed: false,
+				},
+			},
+		});
+		expect(reopenedNotice(card)).toBe(
+			'Updated after close \u2014 check it. Previous answer: ship it',
+		);
 	});
 });
 

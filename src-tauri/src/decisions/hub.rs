@@ -190,7 +190,7 @@ impl Hub {
 
   pub fn create_with(&self, card: CardIn, inbox: Option<Inbox>) -> Result<Created, String> {
     let created = self.lock().create_with(card, inbox)?;
-    if created.fresh {
+    if created.fresh || created.reopened {
       let source = &created.card.source;
       let meta = match (source.agent.as_str(), source.title.as_deref()) {
         ("", title) => title.map(str::to_owned),
@@ -702,6 +702,25 @@ mod tests {
     assert!(listening(&hub, &new_id));
     assert!(listening(&hub, &canon));
     assert!(listening(&hub, &id));
+  }
+
+  #[test]
+  fn a_reopen_notifies_like_a_new_card() {
+    let created = Arc::new(AtomicUsize::new(0));
+    let seen = created.clone();
+    let sink: Sink = Box::new(move |c, _| {
+      if matches!(c, Change::Created { .. }) {
+        seen.fetch_add(1, Ordering::SeqCst);
+      }
+    });
+    let hub = Hub::new(Store::open(Path::new(":memory:")).unwrap(), sink);
+    let id = hub.create(CardIn { title: "Q".into(), ..Default::default() }).unwrap().id;
+    hub.answer(&id, AnswerIn { dismissed: true, ..Default::default() }).unwrap();
+    assert_eq!(created.load(Ordering::SeqCst), 1);
+    hub.create(CardIn { title: "Q2".into(), replaces: Some(id.clone()), ..Default::default() }).unwrap();
+    assert_eq!(created.load(Ordering::SeqCst), 2);
+    hub.create(CardIn { title: "Q3".into(), replaces: Some(id), ..Default::default() }).unwrap();
+    assert_eq!(created.load(Ordering::SeqCst), 2);
   }
 
   #[test]

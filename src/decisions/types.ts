@@ -193,6 +193,11 @@ export interface CardAction {
 	approved?: { payload: ActionPayload; sha256: string; edited: boolean } | null;
 }
 
+export interface CardReopened {
+	at_ms: number;
+	previous?: Answer | null;
+}
+
 export interface CardView {
 	action?: CardAction | null;
 	id: string;
@@ -203,6 +208,7 @@ export interface CardView {
 	can_reply: boolean;
 	listening: boolean;
 	unpicked: boolean;
+	reopened?: CardReopened | null;
 	answer?: Answer;
 	messages: CardMessage[];
 	source: CardSource;
