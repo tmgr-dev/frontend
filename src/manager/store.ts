@@ -161,6 +161,8 @@ const MAX_JUMP_PAGES = 20;
 const LIFECYCLE_SHOW_POLLS = 25;
 const LIFECYCLE_SHOW_WAIT_MS = 400;
 type LifecycleOp = 'resume' | 'restart' | 'fork';
+type ControlMode =
+	'force' | 'delete' | 'restart' | 'interrupt' | 'stop' | 'fork';
 const LIFECYCLE_FLAG = {
 	resume: 'can_resume',
 	restart: 'can_restart',
@@ -744,7 +746,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			form: emptyForm(),
 		},
 		control: {
-			open: null as 'force' | 'delete' | 'restart' | null,
+			open: null as ControlMode | null,
 			key: null as string | null,
 			busy: false,
 			error: '',
@@ -2088,19 +2090,28 @@ export const createManagerStore = (api: ManagerApi) => {
 			return allowRemoteStop && info.can_stop === true ? info : null;
 		},
 
-		openControl(mode: 'force' | 'delete' | 'restart') {
-			const info =
-				mode === 'restart'
-					? store.lifecycleRoom(store.activeKey, 'restart')
-					: store.controllable(
-							store.activeKey,
-							mode === 'force',
-							false,
-							mode === 'delete',
-						);
+		openControl(mode: ControlMode) {
+			const room = store.rooms.find((r) => roomKey(r.room) === store.activeKey);
+			let info: RoomInfo | null;
+			if (mode === 'interrupt')
+				info =
+					room?.room.kind === 'session' &&
+					room.can_interrupt === true &&
+					room.state === 'working'
+						? room
+						: null;
+			else if (mode === 'restart' || mode === 'fork')
+				info = store.lifecycleRoom(store.activeKey, mode);
+			else
+				info = store.controllable(
+					store.activeKey,
+					mode === 'force' || mode === 'stop',
+					false,
+					mode === 'delete',
+				);
 			if (!info || store.control.busy) return;
 			if (
-				mode !== 'restart' &&
+				(mode === 'force' || mode === 'stop' || mode === 'delete') &&
 				(info.state === 'exited') !== (mode === 'delete')
 			)
 				return;
@@ -2108,6 +2119,22 @@ export const createManagerStore = (api: ManagerApi) => {
 			store.control.error = '';
 			store.control.stillRunning = false;
 			store.control.open = mode;
+		},
+
+		async confirmControl() {
+			const mode = store.control.open;
+			if (mode === 'delete') await store.deleteActive();
+			else if (mode === 'force') await store.forceStopActive();
+			else if (mode === 'restart') await store.restartActive();
+			else if (mode === 'stop') await store.stopActive();
+			else if (mode === 'interrupt' || mode === 'fork') {
+				const ok =
+					mode === 'interrupt'
+						? await store.interruptActive()
+						: await store.lifecycleActive('fork', store.control.key);
+				if (!ok && !store.control.error && !store.control.busy)
+					store.control.open = null;
+			}
 		},
 
 		closeControl() {
@@ -2149,6 +2176,8 @@ export const createManagerStore = (api: ManagerApi) => {
 			await store.runControl(store.activeKey, false, true, async (room) => {
 				return (await api.stop(room, false)).exited;
 			});
+			if (store.control.open === 'stop' && !store.control.error)
+				store.control.open = null;
 		},
 
 		async forceStopActive() {
@@ -2249,6 +2278,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			} finally {
 				ctl.busy = false;
 			}
+			if (done && ctl.open === 'interrupt') ctl.open = null;
 			if (done) await store.loadRooms().catch(() => undefined);
 			return done;
 		},
@@ -2269,6 +2299,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			} finally {
 				ctl.busy = false;
 			}
+			if (done && ctl.open === 'interrupt') ctl.open = null;
 			if (done) await store.loadRooms().catch(() => undefined);
 			return done;
 		},

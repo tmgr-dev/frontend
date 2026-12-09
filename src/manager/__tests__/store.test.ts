@@ -2666,3 +2666,77 @@ describe('delivery', () => {
 		expect(t.store.unreadByRoom[S1_KEY] ?? 0).toBe(0);
 	});
 });
+
+describe('control confirmations', () => {
+	const S9: RoomRef = { ...S1, session: 's9' };
+	const running = {
+		...info(S1),
+		state: 'working',
+		can_interrupt: true,
+		can_restart: true,
+		can_fork: true,
+	};
+	const exited = { ...info(S1), state: 'exited' };
+	const mount = async (first: RoomInfo) => {
+		let listed = [first, info(MGR)];
+		const t = setup({
+			rooms: jest.fn(async () => listed),
+			lifecycle: jest.fn(async () => {
+				listed = [first, info(S9), info(MGR)];
+				return S9;
+			}),
+		});
+		await t.store.init();
+		await t.store.select(S1_KEY);
+		return t;
+	};
+	const cases = [
+		['interrupt', running, 'interrupt'],
+		['stop', running, 'stop'],
+		['fork', running, 'lifecycle'],
+		['restart', running, 'lifecycle'],
+		['force', running, 'stop'],
+		['delete', exited, 'remove'],
+	] as const;
+
+	it.each(cases)(
+		'%s opens the dialog without acting, then acts once on confirm',
+		async (mode, room, call) => {
+			const t = await mount(room as RoomInfo);
+			const fn = t.api[call] as jest.Mock;
+			t.store.openControl(mode);
+			expect(t.store.control.open).toBe(mode);
+			expect(fn).not.toHaveBeenCalled();
+			t.store.closeControl();
+			expect(t.store.control.open).toBeNull();
+			expect(fn).not.toHaveBeenCalled();
+			t.store.openControl(mode);
+			const first = t.store.confirmControl();
+			await t.store.confirmControl();
+			await first;
+			expect(fn).toHaveBeenCalledTimes(1);
+		},
+	);
+
+	it('interrupt does not open for a room that is not working', async () => {
+		const t = await mount({ ...running, state: 'waiting' } as RoomInfo);
+		t.store.openControl('interrupt');
+		expect(t.store.control.open).toBeNull();
+	});
+
+	it('a failed interrupt keeps the dialog open with the error', async () => {
+		const interrupt = jest.fn(async () => {
+			throw new Error('nope');
+		});
+		const t = setup({
+			rooms: jest.fn(async () => [running, info(MGR)]),
+			interrupt,
+		});
+		await t.store.init();
+		await t.store.select(S1_KEY);
+		t.store.openControl('interrupt');
+		await t.store.confirmControl();
+		expect(t.store.control.open).toBe('interrupt');
+		expect(t.store.control.error).toBe('nope');
+	});
+});

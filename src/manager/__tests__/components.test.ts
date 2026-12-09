@@ -818,6 +818,39 @@ describe('manager components', () => {
 			expect(html).toContain('data-autofocus');
 		});
 
+		it.each([
+			['interrupt', 'Interrupt this turn?', 'Interrupt', false],
+			['stop', 'Stop this session?', 'Stop', true],
+			['fork', 'Fork this session?', 'Fork', false],
+			['restart', 'Restart this session?', 'Restart', false],
+			['force', 'Force stop this chat?', 'Force stop', true],
+			['delete', 'Delete this chat?', 'Delete', true],
+		])(
+			'%s dialog: title, focused Cancel, confirm style',
+			(mode, title, label, danger) => {
+				const onConfirm = jest.fn();
+				const onCancel = jest.fn();
+				const a = mountDom('ControlDialog', {
+					mode,
+					title: 'x',
+					onConfirm,
+					onCancel,
+				});
+				expect(a.el.querySelector('h2')!.textContent).toBe(title);
+				const buttons = a.el.querySelectorAll('button');
+				expect(buttons[0].hasAttribute('data-autofocus')).toBe(true);
+				expect(buttons[1].textContent!.trim()).toBe(label);
+				expect(buttons[1].classList.contains('danger')).toBe(danger);
+				expect(buttons[1].classList.contains('primary')).toBe(!danger);
+				buttons[0].click();
+				expect(onCancel).toHaveBeenCalledTimes(1);
+				expect(onConfirm).not.toHaveBeenCalled();
+				buttons[1].click();
+				expect(onConfirm).toHaveBeenCalledTimes(1);
+				a.unmount();
+			},
+		);
+
 		it('dialog is described by its body and exposes busy state', () => {
 			const a = mountDom('ControlDialog', { mode: 'delete', title: 'x' });
 			const dlg = a.el.querySelector('[role="dialog"]')!;

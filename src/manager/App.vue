@@ -97,12 +97,12 @@
 				@ptt-end="endPushToTalk"
 				@switch="store.openSwitch()"
 				@effort="store.setEffort($event)"
-				@interrupt="store.interruptActive()"
-				@stop="store.stopActive()"
+				@interrupt="store.openControl('interrupt')"
+				@stop="store.openControl('stop')"
 				@force="store.openControl('force')"
 				@resume="store.lifecycleActive('resume')"
 				@restart="store.openControl('restart')"
-				@fork="store.lifecycleActive('fork')"
+				@fork="store.openControl('fork')"
 				@delete="store.openControl('delete')"
 				@rename="store.renameActive($event)"
 			/>
@@ -504,13 +504,7 @@
 			:title="activeTitle"
 			:busy="store.control.busy"
 			:error="store.control.error"
-			@confirm="
-				store.control.open === 'delete'
-					? store.deleteActive()
-					: store.control.open === 'restart'
-						? store.restartActive()
-						: store.forceStopActive()
-			"
+			@confirm="store.confirmControl()"
 			@cancel="store.closeControl()"
 		/>
 		<MentionConfirmDialog

@@ -25,7 +25,7 @@
 				</button>
 				<button
 					type="button"
-					class="btn danger"
+					:class="['btn', DANGER_MODES.includes(mode) ? 'danger' : 'primary']"
 					:disabled="busy"
 					@click="$emit('confirm')"
 				>
@@ -44,13 +44,17 @@
 		force: 'manager.control.confirmForce',
 		delete: 'manager.control.confirmDelete',
 		restart: 'manager.control.confirmRestart',
+		interrupt: 'manager.control.confirmInterrupt',
+		stop: 'manager.control.confirmStop',
+		fork: 'manager.control.confirmFork',
 	} as const;
+	const DANGER_MODES: string[] = ['stop', 'force', 'delete'];
 
 	export default defineComponent({
 		name: 'ManagerControlDialog',
 		props: {
 			mode: {
-				type: String as PropType<'force' | 'delete' | 'restart'>,
+				type: String as PropType<keyof typeof CONFIRM_KEYS>,
 				required: true,
 			},
 			title: { type: String, default: '' },
@@ -60,6 +64,7 @@
 		emits: ['confirm', 'cancel'],
 		data: () => ({
 			CONFIRM_KEYS,
+			DANGER_MODES,
 			waitHint: false,
 			opener: null as HTMLElement | null,
 		}),
