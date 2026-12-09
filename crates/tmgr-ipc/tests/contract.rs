@@ -1037,7 +1037,8 @@ fn constants_are_pinned() {
             "shell.v1",
             "program_status.v1",
             "shell_layout.v1",
-            "shell_suggest.v1"
+            "shell_suggest.v1",
+            "link_resume.v1"
         ]
     );
     let methods = [
