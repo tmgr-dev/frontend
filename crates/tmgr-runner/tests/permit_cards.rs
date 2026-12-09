@@ -1129,3 +1129,150 @@ fn artifact_hint_is_added_for_claude_and_codex_only_and_can_be_turned_off() {
         assert!(!argv.contains("tmgr artifact"), "{profile}: {argv}");
     }
 }
+
+fn desktop(fx: &Fx) -> Client {
+    let c = Client::connect_as(&fx.run, "desktop").unwrap();
+    c.set_timeouts(Duration::from_secs(60)).unwrap();
+    c
+}
+
+fn set_desktop_policy(c: &mut Client, value: &str) -> std::io::Result<serde_json::Value> {
+    c.call(
+        tmgr_ipc::api::method::PERMIT_POLICY_SET,
+        serde_json::json!({ "desktop": value }),
+    )
+}
+
+fn bypass(mut r: RunCreateReq) -> RunCreateReq {
+    r.permission_mode = Some("bypass".into());
+    r
+}
+
+#[test]
+fn the_local_desktop_gets_approvals_under_every_policy() {
+    if !sessions_available() {
+        return;
+    }
+    let mut fx = Fx::new();
+    fx.start();
+    for policy in ["none", "safe", "presence", "all"] {
+        set_desktop_policy(&mut desktop(&fx), policy).unwrap();
+        let info = desktop(&fx)
+            .create_run(fx.req("claude-code", true))
+            .unwrap();
+        assert!(info.permission_cards, "{policy}");
+        assert!(
+            argv_of(&fx.run_home(&info.id)).contains("--settings"),
+            "{policy}"
+        );
+        let _ = fx.client().kill(&info.id, "kill");
+    }
+    let mut managed = fx.req("claude-code", true);
+    managed.unattended = true;
+    let e = desktop(&fx).create_run(managed).unwrap_err().to_string();
+    assert!(e.starts_with("forbidden: "), "{e}");
+}
+
+#[test]
+fn only_desktop_may_answer_all_lets_the_local_desktop_drop_the_sandbox_or_bypass() {
+    if !sessions_available() {
+        return;
+    }
+    let mut fx = Fx::new();
+    fx.start();
+    for policy in ["none", "safe", "presence"] {
+        set_desktop_policy(&mut desktop(&fx), policy).unwrap();
+        for req in [
+            fx.unsandboxed(fx.req("claude-code", false)),
+            bypass(fx.req("claude-code", false)),
+        ] {
+            let e = desktop(&fx).create_run(req).unwrap_err().to_string();
+            assert!(
+                e.starts_with("forbidden: ") && e.contains("Desktop may answer is All"),
+                "{policy}: {e}"
+            );
+        }
+    }
+    set_desktop_policy(&mut desktop(&fx), "all").unwrap();
+    let info = desktop(&fx)
+        .create_run(fx.unsandboxed(fx.req("claude-code", true)))
+        .unwrap();
+    assert!(info.no_sandbox && info.permission_cards);
+    let _ = fx.client().kill(&info.id, "kill");
+    let info = desktop(&fx)
+        .create_run(bypass(fx.req("claude-code", false)))
+        .unwrap();
+    assert_eq!(info.permission_mode.as_deref(), Some("bypass"));
+    let _ = fx.client().kill(&info.id, "kill");
+    let mut worker = Client::connect_as(&fx.run, "worker").unwrap();
+    let e = worker
+        .create_run(fx.unsandboxed(fx.req("claude-code", false)))
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("forbidden: "), "{e}");
+
+    set_desktop_policy(&mut desktop(&fx), "safe").unwrap();
+    let e = desktop(&fx)
+        .create_run(fx.unsandboxed(fx.req("claude-code", false)))
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("forbidden: "), "{e}");
+}
+
+#[test]
+fn the_desktop_policy_is_read_and_written_only_locally() {
+    let mut fx = Fx::new();
+    fx.start();
+    let file = fx.run.join("permit.toml");
+    let got = desktop(&fx)
+        .call(tmgr_ipc::api::method::PERMIT_POLICY, serde_json::json!({}))
+        .unwrap();
+    assert_eq!(got["desktop"], "presence");
+
+    {
+        let client = "worker";
+        let mut c = Client::connect_as(&fx.run, client).unwrap();
+        for r in [
+            c.call(tmgr_ipc::api::method::PERMIT_POLICY, serde_json::json!({})),
+            set_desktop_policy(&mut c, "all"),
+        ] {
+            let e = r.unwrap_err().to_string();
+            assert!(e.starts_with("forbidden: "), "{client}: {e}");
+        }
+    }
+    let e = set_desktop_policy(&mut desktop(&fx), "everything")
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("invalid_params: "), "{e}");
+    assert!(fs::read_to_string(&file).unwrap().contains("presence"));
+
+    let decoy = fx.work.join("decoy.toml");
+    fs::write(&decoy, "keep\n").unwrap();
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&decoy, &file).unwrap();
+    let got = set_desktop_policy(&mut fx.client(), "all").unwrap();
+    assert_eq!(got["desktop"], "all");
+    assert_eq!(fs::read_to_string(&decoy).unwrap(), "keep\n");
+    let meta = fs::symlink_metadata(&file).unwrap();
+    assert!(meta.file_type().is_file());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "desktop_may_answer = \"all\"\n"
+    );
+
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o666)).unwrap();
+    set_desktop_policy(&mut desktop(&fx), "none").unwrap();
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    fs::remove_file(&file).unwrap();
+    let got = set_desktop_policy(&mut desktop(&fx), "safe").unwrap();
+    assert_eq!(got["desktop"], "safe");
+    assert!(fs::read_dir(&fx.run).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .ends_with(".tmp")));
+}

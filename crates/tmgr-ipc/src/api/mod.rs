@@ -94,8 +94,9 @@ pub mod caps {
     pub const SHELL_LAYOUT_V1: &str = "shell_layout.v1";
     pub const SHELL_SUGGEST_V1: &str = "shell_suggest.v1";
     pub const LINK_RESUME_V1: &str = "link_resume.v1";
+    pub const PERMIT_POLICY_V1: &str = "permit_policy.v1";
 
-    pub const ALL: [&str; 59] = [
+    pub const ALL: [&str; 60] = [
         SESSIONS_V1,
         ATTACH_V1,
         RUNS_CREATE_V1,
@@ -155,6 +156,7 @@ pub mod caps {
         SHELL_LAYOUT_V1,
         SHELL_SUGGEST_V1,
         LINK_RESUME_V1,
+        PERMIT_POLICY_V1,
     ];
 }
 
@@ -174,6 +176,8 @@ pub mod method {
     pub const MANAGER_UNRESTRICTED: &str = "manager.unrestricted";
     pub const MANAGER_REMOTE_POLICY: &str = "manager.remote_policy";
     pub const MANAGER_REMOTE_POLICY_SET: &str = "manager.remote_policy_set";
+    pub const PERMIT_POLICY: &str = "permit.policy";
+    pub const PERMIT_POLICY_SET: &str = "permit.policy_set";
     pub const LAYOUT_GET: &str = "layout.get";
     pub const LAYOUT_SET: &str = "layout.set";
     pub const ATTACH_OPEN: &str = "attach.open";

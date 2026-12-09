@@ -190,6 +190,20 @@ pub struct RemotePolicyInfo {
     pub legacy: bool,
 }
 
+/// Result of `permit.policy`: the runner's `desktop_may_answer` (`none`, `safe`, `presence` or `all`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermitPolicyInfo {
+    pub desktop: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PermitPolicySetReq {
+    pub desktop: String,
+}
+
 /// Params of `orchestrator.create` (`client: "cli"` only): the runner builds the command and the prompt itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

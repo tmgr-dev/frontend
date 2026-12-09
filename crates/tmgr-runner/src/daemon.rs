@@ -80,6 +80,7 @@ mod handoff;
 mod lifecycle;
 mod manager;
 mod mention;
+mod permit_policy;
 mod permitrelay;
 mod pollrelay;
 mod remote_policy;
@@ -595,7 +596,7 @@ fn check_no_sandbox_admission(req: &RunCreateReq, manual: bool) -> Result<(), Ap
     }
     Err(api(
         ErrorCode::Forbidden,
-        "no_sandbox is accepted only for a manual run from the tmgr CLI",
+        "no_sandbox is accepted only for a manual run from the tmgr CLI, or from the desktop app when Desktop may answer is All",
     ))
 }
 
@@ -849,7 +850,7 @@ impl DialogSender {
             }
             DialogSender::LocalDesktop | DialogSender::RemoteDesktop => {
                 (policy != DesktopPolicy::All).then_some(
-                    "this prompt is marked dangerous; answer it on the phone or in the terminal, or set desktop_may_answer = \"all\"",
+                    "this prompt is marked dangerous; answer it on the phone or in the terminal, or set Desktop may answer to All in Manager chat settings",
                 )
             }
         }
@@ -3288,7 +3289,7 @@ fn plan_mode(
     match cloud {
         None if !manual => return Err(api(
             ErrorCode::Forbidden,
-            "bypass without a cloud approval is accepted only for a manual run from the tmgr CLI",
+            "bypass without a cloud approval is accepted only for a manual run from the tmgr CLI, or from the desktop app when Desktop may answer is All",
         )),
         Some(Err(m)) => return Err(api(ErrorCode::Forbidden, m.clone())),
         None | Some(Ok(())) => {}
@@ -3361,11 +3362,7 @@ fn needs_bypass_flag() -> ApiErr {
 }
 
 fn is_manual_run(client: &str, req: &RunCreateReq) -> bool {
-    client == CLIENT_CLI
-        && req.origin.is_none()
-        && req.start_key.is_none()
-        && !req.unattended
-        && req.clones.is_empty()
+    client == CLIENT_CLI && permit_policy::local_interactive(req)
 }
 
 fn check_external_resume(
@@ -3794,12 +3791,16 @@ impl Runner {
                     }
                 }
                 self.check_manager_create(&conn.client, &req)?;
-                let manual = is_manual_run(&conn.client, &req);
+                let manual = is_manual_run(&conn.client, &req)
+                    || self.desktop_privileged_run(&conn.client, conn.peer_pid, &req);
                 let link_cards = conn.client == CLIENT_WORKER && req.origin.is_some();
-                if req.permission_cards && !manual && !link_cards {
+                let desktop_cards = conn.client == CLIENT_DESKTOP
+                    && !req.manager
+                    && permit_policy::local_interactive(&req);
+                if req.permission_cards && !manual && !link_cards && !desktop_cards {
                     return Err(api(
                         ErrorCode::Forbidden,
-                        "permission_cards is accepted only for a manual run from the tmgr CLI",
+                        "permission_cards is accepted only for a manual run from the tmgr CLI or the desktop app",
                     ));
                 }
                 self.create_run(req, manual).map(|i| to_json(&i))
@@ -3808,6 +3809,8 @@ impl Runner {
                 .manager_unrestricted(&conn.client, p)
                 .map(|i| to_json(&i)),
             method::MANAGER_REMOTE_POLICY => self.remote_policy(&conn.client),
+            method::PERMIT_POLICY => self.permit_policy(&conn.client),
+            method::PERMIT_POLICY_SET => self.permit_policy_set(&conn.client, conn.peer_pid, p),
             method::MANAGER_REMOTE_POLICY_SET => {
                 self.remote_policy_set(&conn.client, conn.peer_pid, p)
             }

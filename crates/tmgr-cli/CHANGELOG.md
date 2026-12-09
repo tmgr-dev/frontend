@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.250
+
+- Runner (`TM-1283`): the runner answers `permit.policy` and `permit.policy_set` so the desktop app can show and change "Desktop may answer" (`none`, `safe`, `presence` or `all`) in Manager chat settings, with no file editing. Only the local CLI or desktop may change it, and never from inside an agent session; the relay, a remote desktop and the server cannot. The runner rewrites `permit.toml` with mode 0600 and the new value applies at once, without a runner restart.
+- Runner (`TM-1284`): a new session started from the desktop app on this Mac may use Approvals (permission cards) under every "Desktop may answer" value. No sandbox and Bypass from the desktop are accepted only while "Desktop may answer" is All and the request does not come from inside an agent session; otherwise start the session from a terminal.
+
 ## 1.0.249
 
 - Runner (`TM-1276`): Manager Chat can resume, restart and fork an agent session and delete a stopped one. The runner accepts `session_ctrl_req` with `op: "resume"`, `"restart"`, `"fork"` or `"close"` from a trusted desktop or phone, and a local `chat.lifecycle` call with `op` `resume`, `restart` or `fork` from the CLI or desktop. The reply carries the new session id. Shell sessions, sessions without an agent profile and link sessions are never controlled from chat. A session in bypass mode or without the sandbox and a queue run recorded without an approved executable are refused, because chat never passes a mode override. A restart checks first that the resume is allowed, so a refused restart leaves the session running; if the resume fails after the stop, the error says "stopped, not restarted". Only an exited session can be resumed or deleted. The rooms index now carries `session_lifecycle`, which tells clients that this runner understands the requests. Restart the runner to apply.
