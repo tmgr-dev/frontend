@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.312 — 2026-12-09
+
+- Routines: your own routine labels replace the five fixed categories (`TM-1279`). Create, rename, recolor and delete labels in **Manage labels**; a routine can carry up to 10 labels. The first label colors the block and the others show as dots; the label filter shows routines with any chosen label, or with no label. Existing routines keep their category as a label. Works in local-only workspaces too: the local database moves to schema 16, and moving a workspace to the cloud carries the labels over.
+
 ## 0.9.311 — 2026-12-09
 
 - Manager: Interrupt, Stop, Restart, Fork and Delete in a session chat now ask first and say what happens next (`TM-1276`). Cancel is focused by default; Stop, Force stop and Delete are shown as destructive. Resume runs right away, and the spoken "stop" in Talk mode still acts immediately.
