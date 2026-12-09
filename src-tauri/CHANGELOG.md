@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.308 — 2026-12-09
+
+- Active timers: every running task is always shown in the status bar and at the top right: one task shows its title and time, several show how many are active and their total time. Click the counter for a list of the tasks (title, time, stop); in the status bar it opens upward.
+- Clicking a running task opens it in its own window unless you are on the task list or dashboard of that task's workspace, so it no longer takes you to the dashboard or another workspace's list. The tray and notifications do the same when the task has no window yet.
+
 ## 0.9.307 — 2026-12-09
 
 - Manager chat: new Interrupt button in the chat header cancels the agent's current turn without stopping the session, like pressing Esc in the terminal. It is shown while the agent is working, for Claude Code, Codex, opencode, agy and aider, and needs the 1.0.248 runner.
