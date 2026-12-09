@@ -1,4 +1,9 @@
-import type { RoutineEntry, ViewId, YearStats } from '@/types/dailyRoutine';
+import type {
+	RoutineEntry,
+	RoutineLabel,
+	ViewId,
+	YearStats,
+} from '@/types/dailyRoutine';
 import type { TaskPriority } from '@/types/dashboard';
 import type { LocalProfile } from '@/utils/localProfile';
 import { Store } from 'vuex';
@@ -77,6 +82,12 @@ export interface RootState {
 export interface StoreState extends RootState {
 	filter: BoardFilterState;
 	dailyRoutines: DailyRoutinesState;
+	routineLabels: RoutineLabelsState;
+}
+
+export interface RoutineLabelsState {
+	labels: RoutineLabel[];
+	loaded: boolean;
 }
 
 export interface BoardFilterState {

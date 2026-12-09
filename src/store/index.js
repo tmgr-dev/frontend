@@ -5,6 +5,7 @@ import filterModule from '@/store/modules/boardFilters';
 import dailyRoutinesModule from '@/store/modules/dailyRoutines';
 import featureTogglesModule from '@/store/modules/featureToggles';
 import pusherModule from '@/store/modules/pusher';
+import routineLabelsModule from '@/store/modules/routineLabels';
 import { applyThemeToDocument, isDarkTheme } from '@/theme/applyTheme';
 import { isDesktopApp } from '@/utils/desktop';
 import { DESKTOP_BAR_DISMISS_KEY } from '@/utils/openDesktopLink';
@@ -81,6 +82,8 @@ const forgetCloudUser = (state, { bump = true } = {}) => {
 	requestCache.clear();
 	if (state.dailyRoutines)
 		dailyRoutinesModule.mutations.reset(state.dailyRoutines);
+	if (state.routineLabels)
+		routineLabelsModule.mutations.reset(state.routineLabels);
 };
 
 const state = {
@@ -306,6 +309,8 @@ const mutations = {
 			requestCache.clear();
 			if (state.dailyRoutines)
 				dailyRoutinesModule.mutations.reset(state.dailyRoutines);
+			if (state.routineLabels)
+				routineLabelsModule.mutations.reset(state.routineLabels);
 			// A cross-tab token swap skips the logout action.
 			state.defaultWorkspaceId = null;
 			state.clientWorkspaceId = null;
@@ -562,6 +567,7 @@ const actions = {
 		commit('setPusherBeamsUserId', null);
 		commit('setToken', null);
 		commit('dailyRoutines/reset');
+		commit('routineLabels/reset');
 		commit('setAiPanelOpen', false);
 		localStorage.removeItem('newTaskWithCheckpoints');
 		Object.keys(localStorage)
@@ -671,6 +677,7 @@ const modules = {
 	filter: filterModule,
 	featureToggles: featureTogglesModule,
 	dailyRoutines: dailyRoutinesModule,
+	routineLabels: routineLabelsModule,
 };
 
 export default createStore({

@@ -209,8 +209,6 @@ const dailyRoutinesModule = {
 					user_id: rootState?.user?.id,
 					is_daily_routine: true,
 					is_recurring: false,
-					routine_category:
-						entry.routine_category?.id ?? entry.routine_category ?? 'none',
 				};
 				if (allDay && unscheduled) {
 					payload.unscheduled = true;
@@ -283,8 +281,6 @@ const dailyRoutinesModule = {
 					user_id: rootState?.user?.id,
 					is_daily_routine: true,
 					is_recurring: true,
-					routine_category:
-						entry.routine_category?.id ?? entry.routine_category ?? 'none',
 					approximately_time: durationMin,
 					scheduled_time: {
 						hours: Math.floor(startMin / 60),

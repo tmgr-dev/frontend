@@ -105,7 +105,8 @@
 			"reminderOnlyRepeating": "Only for repeating routines",
 			"alarmOnPhone": "Alarm on phone",
 			"alarmOnPhoneHint": "Rings your phone at reminder time. Turn off for a plain notification.",
-			"moveToWorkspace": "Move to a workspace as a regular task…"
+			"moveToWorkspace": "Move to a workspace as a regular task…",
+			"labels": "Labels"
 		},
 		"created": "Created {when}",
 		"updated": "Updated {when}",
@@ -269,5 +270,27 @@
 		"following": "This and following events",
 		"all": "All events",
 		"singleDisabled": "Not available when the repeat schedule changed."
+	},
+	"labels": {
+		"noLabel": "No label",
+		"clearFilter": "Clear",
+		"groupBy": "Group by label",
+		"firstSetsColor": "The first label sets the color",
+		"add": "New label",
+		"namePlaceholder": "Label name",
+		"create": "Create",
+		"cancel": "Cancel",
+		"limitReached": "A routine can have up to {n} labels",
+		"createError": "Could not create the label",
+		"saveError": "Could not save the label",
+		"manage": "Manage labels",
+		"manageTitle": "Manage labels",
+		"close": "Close",
+		"rename": "Rename label",
+		"recolor": "Change color",
+		"delete": "Delete label",
+		"deleteConfirm": "Delete \"{name}\"? It is on {n} routine. The routine stays, only the label is removed. | Delete \"{name}\"? It is on {n} routines. The routines stay, only the label is removed.",
+		"deleteYes": "Delete",
+		"empty": "No labels yet"
 	}
 }

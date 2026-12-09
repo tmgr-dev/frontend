@@ -65,8 +65,8 @@
 					:key="e.task_id + '-' + e.date"
 					class="flex cursor-pointer items-center gap-1 truncate rounded-sm px-1.5 py-0.5 text-[10px] text-ink dark:text-white"
 					:style="{
-						background: hexAlpha(e.routine_category.color, 0.2),
-						borderLeft: `2px solid ${e.routine_category.color}`,
+						background: hexAlpha(colorOf(e), 0.2),
+						borderLeft: `2px solid ${colorOf(e)}`,
 						opacity: e.completed ? 0.55 : 1,
 						textDecoration: e.completed ? 'line-through' : 'none',
 					}"
@@ -83,6 +83,7 @@
 					>
 					<span class="truncate">{{ e.title }}</span>
 					<CommentCountBadge :count="e.comments_count ?? 0" />
+					<LabelDots :labels="labelsOf(e)" />
 				</div>
 				<div
 					v-if="byDay[i].length > maxChips"
@@ -97,7 +98,9 @@
 
 <script setup lang="ts">
 	import CommentCountBadge from '../CommentCountBadge.vue';
+	import LabelDots from '../LabelDots.vue';
 	import { useRoutineDrag } from '@/composable/useRoutineDrag';
+	import { useRoutineLabels } from '@/composable/useRoutineLabels';
 	import type { RoutineEntry } from '@/types/dailyRoutine';
 	import { hexAlpha } from '@/utils/dailyRoutines/categoryMap';
 	import {
@@ -112,6 +115,7 @@
 	import { computed } from 'vue';
 
 	const { hoverKey } = useRoutineDrag();
+	const { labelsOf, colorOf } = useRoutineLabels();
 
 	const today = computed(() => todayDateIn(currentTimeZone()));
 

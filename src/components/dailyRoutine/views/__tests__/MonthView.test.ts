@@ -28,7 +28,7 @@ const entry = (over: Record<string, unknown>) => ({
 const render = async (entries: unknown[]) => {
 	const app = createSSRApp({
 		template: templateOf('../MonthView.vue'),
-		components: { CommentCountBadge: badge },
+		components: { CommentCountBadge: badge, LabelDots: { template: '<i />' } },
 		setup: () => ({
 			dowLabels: ['M'],
 			days: [new Date(2026, 9, 12)],
@@ -39,6 +39,8 @@ const render = async (entries: unknown[]) => {
 			fmtIso: () => '2026-10-12',
 			isSameDay: () => false,
 			hexAlpha: () => '#fff',
+			colorOf: () => '#ff0000',
+			labelsOf: () => [],
 			cellStyle: () => ({}),
 			dayLabelStyle: () => ({}),
 			onCellClick: () => undefined,

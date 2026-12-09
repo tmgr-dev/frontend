@@ -18,7 +18,7 @@ const draft = (over: Partial<RoutineDraft> = {}): RoutineDraft => ({
 	id: 7,
 	title: 'Stretch',
 	description: 'Neck too',
-	cat: 'health',
+	labelIds: [2],
 	timeH: 8,
 	timeM: 15,
 	durationMin: 20,
@@ -39,6 +39,9 @@ const entry = (over: Partial<RoutineEntry> = {}): RoutineEntry => ({
 	title: 'Stretch',
 	description: null,
 	routine_category: { id: 'health', name: 'Health', color: '#22c55e' },
+	routine_labels: [
+		{ id: 2, name: 'Health', color: '#22c55e', builtin_key: 'health' },
+	],
 	date: '2026-10-14',
 	time: '08:15',
 	duration_min: 20,
@@ -145,6 +148,26 @@ describe('buildRoutinePayload', () => {
 	});
 });
 
+describe('label payload', () => {
+	it('sends the ordered label ids and no legacy category', () => {
+		const payload = buildRoutinePayload(draft({ labelIds: [5, 2, 9] }), TODAY);
+		expect(payload.routine_label_ids).toEqual([5, 2, 9]);
+		expect(payload).not.toHaveProperty('routine_category');
+	});
+
+	it('sends an empty list to clear the labels', () => {
+		expect(
+			buildRoutinePayload(draft({ labelIds: [] }), TODAY).routine_label_ids,
+		).toEqual([]);
+	});
+
+	it('asks for a scope when only the labels changed, including their order', () => {
+		const original = draft({ labelIds: [1, 2] });
+		expect(needsScopeChoice(draft({ labelIds: [2, 1] }), original)).toBe(true);
+		expect(needsScopeChoice(draft({ labelIds: [1, 2] }), original)).toBe(false);
+	});
+});
+
 describe('routineForEdit + routineDraftFrom (reopening Edit)', () => {
 	const reopen = (e: RoutineEntry, week: RoutineEntry[] = []) =>
 		routineDraftFrom(routineForEdit(fullTask, e, week), TODAY);
@@ -153,7 +176,7 @@ describe('routineForEdit + routineDraftFrom (reopening Edit)', () => {
 		const d = reopen(entry());
 		expect(d.frequency).toBe('DAILY');
 		expect(d.reminderMin).toBe(15);
-		expect(d.cat).toBe('health');
+		expect(d.labelIds).toEqual([2]);
 		expect([d.timeH, d.timeM, d.durationMin]).toEqual([8, 15, 20]);
 	});
 
@@ -167,6 +190,9 @@ describe('routineForEdit + routineDraftFrom (reopening Edit)', () => {
 				task_id: 9934,
 				title: 'Sales',
 				routine_category: { id: 'work', name: 'Work', color: '#5b8cff' },
+				routine_labels: [
+					{ id: 1, name: 'Work', color: '#5b8cff', builtin_key: 'work' },
+				],
 				date,
 				time: '13:30',
 				duration_min: 30,
@@ -178,6 +204,7 @@ describe('routineForEdit + routineDraftFrom (reopening Edit)', () => {
 			id: 9934,
 			title: 'Sales',
 			routine_category: 'work',
+			routine_labels: undefined,
 		};
 		const d = routineDraftFrom(
 			routineForEdit(bare, sales('2026-10-14'), [
@@ -186,7 +213,7 @@ describe('routineForEdit + routineDraftFrom (reopening Edit)', () => {
 			]),
 			TODAY,
 		);
-		expect(d.cat).toBe('work');
+		expect(d.labelIds).toEqual([1]);
 		expect(d.frequency).toBe('WEEKLY');
 		expect(d.daysOfWeek).toEqual([2]);
 		expect(d.reminderMin).toBe(5);
@@ -217,8 +244,25 @@ describe('routineForEdit + routineDraftFrom (reopening Edit)', () => {
 		expect(d.reminderMin).toBeNull();
 	});
 
-	it('reads the string category of the bare GET task', () => {
-		expect(routineDraftFrom(fullTask, TODAY).cat).toBe('health');
+	it('maps the string category of the bare GET task to the built-in label', () => {
+		const labels = [
+			{ id: 2, name: 'Health', color: '#22c55e', builtin_key: 'health' },
+		];
+		expect(routineDraftFrom(fullTask, TODAY, labels).labelIds).toEqual([2]);
+		expect(routineDraftFrom(fullTask, TODAY).labelIds).toEqual([]);
+	});
+
+	it('keeps the order of the labels on the routine', () => {
+		const d = routineDraftFrom(
+			{
+				routine_labels: [
+					{ id: 9, name: 'B', color: '#000000', builtin_key: null },
+					{ id: 3, name: 'A', color: '#ffffff', builtin_key: null },
+				],
+			},
+			TODAY,
+		);
+		expect(d.labelIds).toEqual([9, 3]);
 	});
 
 	it('reopens a routine with the phone alarm on unless the server says off', () => {
@@ -243,7 +287,7 @@ describe('routineForEdit + routineDraftFrom (reopening Edit)', () => {
 	it('round-trips the reminder through save', () => {
 		const payload = buildRoutinePayload(reopen(entry()), TODAY);
 		expect(payload.recurrence.reminder_min).toBe(15);
-		expect(payload.routine_category).toBe('health');
+		expect(payload.routine_label_ids).toEqual([2]);
 	});
 });
 
