@@ -89,6 +89,7 @@ impl ManagerBackend for CompositeBackend {
         r.can_stop = r.room.kind == RoomKind::Session;
         r.can_dismiss_questions = true;
         r.can_resolve_dialog = r.room.kind == RoomKind::Session;
+        r.can_interrupt = r.room.kind == RoomKind::Session && r.agent.as_deref().is_some_and(tmgr_ipc::session_ctrl::interrupt_agent);
       }
     }
     let pinned = |r: &RoomInfo| r.room.kind == RoomKind::Manager && own.as_deref() == Some(r.room.machine.as_str());
@@ -190,6 +191,16 @@ impl ManagerBackend for CompositeBackend {
     match self.route(room)? {
       Route::Local => self.local.rename(room, name),
       Route::Relay => self.relay.rename_rpc(room, name).map_err(rename_error),
+    }
+  }
+
+  fn interrupt(&self, room: &RoomRef) -> Result<(), String> {
+    match self.route(room)? {
+      Route::Local => self.local.interrupt(room),
+      Route::Relay => {
+        self.relay.session_ctrl_rpc(room, tmgr_ipc::session_ctrl::SessionCtrlOp::Interrupt, None)?;
+        Ok(())
+      }
     }
   }
 
@@ -439,6 +450,7 @@ mod tests {
       can_dismiss_questions: false,
       can_resolve_dialog: false,
       can_rename: false,
+      can_interrupt: false,
     }
   }
 
@@ -530,6 +542,10 @@ mod tests {
     }
     fn rename(&self, _: &RoomRef, _: &str) -> Result<(), String> {
       self.note("rename");
+      self.up()
+    }
+    fn interrupt(&self, _: &RoomRef) -> Result<(), String> {
+      self.note("interrupt");
       self.up()
     }
     fn mention_inject(&self, _: &RoomRef, _: &str, _: bool) -> Result<(), String> {
@@ -821,6 +837,15 @@ mod tests {
   }
 
   #[test]
+  fn interrupt_routes_local_to_the_runner_and_far_rooms_over_the_relay() {
+    let (c, l, _) = build(FakeLocal::default(), relay_with_far());
+    c.interrupt(&room(RoomKind::Session, ME, Some("s_abcdefghij"))).unwrap();
+    assert_eq!(*l.calls.lock().unwrap(), ["interrupt"]);
+    assert!(c.interrupt(&far_sess()).is_err());
+    assert_eq!(l.calls.lock().unwrap().len(), 1);
+  }
+
+  #[test]
   fn relay_rename_errors_become_readable() {
     let relay = FakeRelay { rename_err: Some("a session is already named \"x\"".into()), ..relay_with_far() };
     let (c, ..) = build(FakeLocal::default(), relay);
@@ -943,6 +968,7 @@ mod tests {
         artifacts: true,
         session_ctrl: true,
         session_rename: false,
+        session_interrupt: false,
         switch_models: Default::default(),
         folders: true,
       },

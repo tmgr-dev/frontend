@@ -5714,3 +5714,47 @@ fn rename_sends_a_rename_request_and_surfaces_the_runner_error() {
   });
   assert_eq!(result.unwrap_err(), "a session is already named \"Build box\"");
 }
+
+fn interrupt_pair(fake: &Fake, clock: &Clock, flag: bool, agent: Option<&str>) -> (Engine, Engine, RoomRef) {
+  let (a, r) = runner_pair(fake, clock);
+  let machine = room().machine;
+  let mut sess = session_room(&machine, "s_abcdefghij");
+  if let Some(agent) = agent {
+    sess["agent"] = json!(agent);
+  }
+  let mut index = rooms_payload(&machine, "top", json!([manager_room(&machine), sess]));
+  index["session_ctrl"] = json!(true);
+  if flag {
+    index["session_interrupt"] = json!(true);
+  }
+  post_rooms(&r, &my_id(&a), IDX_ID, &index);
+  a.poll_once().unwrap();
+  let sess = RoomRef { kind: RoomKind::Session, machine, session: Some("s_abcdefghij".into()) };
+  (a, r, sess)
+}
+
+#[test]
+fn interrupt_is_refused_without_the_runner_flag_and_sends_nothing() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r, sess) = interrupt_pair(&fake, &clock, false, Some("claude-code"));
+  let before = bodies_to(&fake, &my_id(&r)).len();
+  let err = a.session_ctrl_rpc(&sess, tmgr_ipc::session_ctrl::SessionCtrlOp::Interrupt, None).unwrap_err();
+  assert_eq!(err, crate::manager::relay::port::INTERRUPT_UNSUPPORTED);
+  assert_eq!(bodies_to(&fake, &my_id(&r)).len(), before);
+  assert!(a.rooms().unwrap().iter().all(|i| !i.can_interrupt));
+}
+
+#[test]
+fn interrupt_is_offered_only_for_session_rooms_of_agents_with_an_interrupt_key() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, _r, sess) = interrupt_pair(&fake, &clock, true, Some("claude-code"));
+  let rooms = a.rooms().unwrap();
+  assert!(rooms.iter().any(|i| i.room == sess && i.can_interrupt));
+  assert!(rooms.iter().any(|i| i.room.kind == RoomKind::Manager && !i.can_interrupt));
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, _r, sess) = interrupt_pair(&fake, &clock, true, Some("cursor-agent"));
+  assert!(a.rooms().unwrap().iter().any(|i| i.room == sess && !i.can_interrupt && i.can_stop));
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, _r, sess) = interrupt_pair(&fake, &clock, true, None);
+  assert!(a.rooms().unwrap().iter().any(|i| i.room == sess && !i.can_interrupt));
+}

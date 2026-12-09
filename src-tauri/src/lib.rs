@@ -646,6 +646,7 @@ pub fn run() {
       manager::manager_stop,
       manager::manager_remove,
       manager::manager_rename,
+      manager::manager_interrupt,
       manager::manager_spawn_profiles,
       manager::manager_spawn_session,
       manager::spawn_pairing::manager_spawn_targets,

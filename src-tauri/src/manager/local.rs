@@ -28,6 +28,9 @@ pub trait LocalPort: Send + Sync {
   fn stop(&self, room: &RoomRef, force: bool) -> Result<StopOutcome, String>;
   fn remove(&self, room: &RoomRef) -> Result<(), String>;
   fn rename(&self, room: &RoomRef, name: &str) -> Result<(), String>;
+  fn interrupt(&self, _room: &RoomRef) -> Result<(), String> {
+    Err(NOT_RUNNING.to_owned())
+  }
   fn mention_inject(&self, room: &RoomRef, mention_id: &str, confirmed_risky: bool) -> Result<(), String>;
   fn blob_put(&self, sha256: &str, bytes: &[u8]) -> Result<(), String>;
   fn poll_answer(&self, _card_id: &str, _picks: &[PollPick]) -> Result<(), String> {
@@ -136,6 +139,18 @@ fn control_error(e: String) -> String {
     NOT_RUNNING.to_owned()
   } else {
     e
+  }
+}
+
+fn interrupt_error(e: String) -> String {
+  if e.contains("unknown method") {
+    "Restart the tmgr runner to interrupt from here.".to_owned()
+  } else if e.contains("not working") {
+    "The agent is not working right now.".to_owned()
+  } else if e.contains("no interrupt key") {
+    "This agent cannot be interrupted from here. Use Stop.".to_owned()
+  } else {
+    control_error(e)
   }
 }
 
@@ -292,6 +307,11 @@ impl LocalPort for RunnerLocal {
   fn rename(&self, room: &RoomRef, name: &str) -> Result<(), String> {
     let id = self.target(room)?.id;
     self.runner.call("sessions.rename", serde_json::json!({ "id": id, "name": name })).map(drop).map_err(rename_error)
+  }
+
+  fn interrupt(&self, room: &RoomRef) -> Result<(), String> {
+    self.running(room)?;
+    self.runner.call(method::INTERRUPT, serde_json::json!({ "room": room })).map(drop).map_err(interrupt_error)
   }
 
   fn poll_answer(&self, card_id: &str, picks: &[PollPick]) -> Result<(), String> {
@@ -961,6 +981,44 @@ mod tests {
         let log = f.log.lock().unwrap();
         let last = log.last().unwrap();
         assert_eq!((last.0.as_str(), last.1["id"].as_str(), last.1["name"].as_str()), ("sessions.rename", Some(SID), Some("new name")));
+      }
+    }
+
+    #[test]
+    fn interrupt_calls_chat_interrupt_for_a_running_session_only() {
+      let (l, f) = local(|method, _| match method {
+        "chat.rooms" => Ok(rooms_reply()),
+        "sessions.list" => Ok(sess_json("working", false)),
+        _ => Ok(Value::Null),
+      });
+      l.interrupt(&sess_room()).unwrap();
+      let log = f.log.lock().unwrap();
+      let last = log.last().unwrap();
+      assert_eq!((last.0.as_str(), last.1["room"]["session"].as_str()), ("chat.interrupt", Some(SID)));
+      drop(log);
+
+      let (l, f) = local(|method, _| if method == "chat.rooms" { Ok(rooms_reply()) } else { Ok(sess_json("exited", false)) });
+      assert!(l.interrupt(&sess_room()).is_err());
+      assert!(!methods(&f).contains(&"chat.interrupt".to_owned()));
+
+      let (l, f) = local(|method, _| if method == "chat.rooms" { Ok(rooms_reply()) } else { Ok(sess_json("working", true)) });
+      assert!(l.interrupt(&sess_room()).is_err());
+      assert!(!methods(&f).contains(&"chat.interrupt".to_owned()));
+    }
+
+    #[test]
+    fn interrupt_errors_become_clear_messages() {
+      for (raw, want) in [
+        ("unknown_method: unknown method chat.interrupt", "Restart the tmgr runner to interrupt from here."),
+        ("conflict: the agent is not working", "The agent is not working right now."),
+        ("invalid_params: this agent has no interrupt key; use stop", "This agent cannot be interrupted from here. Use Stop."),
+      ] {
+        let (l, _) = local(move |method, _| match method {
+          "chat.rooms" => Ok(rooms_reply()),
+          "sessions.list" => Ok(sess_json("working", false)),
+          _ => Err(raw.into()),
+        });
+        assert_eq!(l.interrupt(&sess_room()).unwrap_err(), want);
       }
     }
 

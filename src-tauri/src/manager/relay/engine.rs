@@ -2540,6 +2540,9 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       if op == tmgr_ipc::session_ctrl::SessionCtrlOp::Rename && c.st.rooms.get(&room.machine).is_some_and(|stored| !stored.index.session_rename) {
         return Err(super::port::RENAME_UNSUPPORTED.into());
       }
+      if op == tmgr_ipc::session_ctrl::SessionCtrlOp::Interrupt && c.st.rooms.get(&room.machine).is_some_and(|stored| !stored.index.session_interrupt) {
+        return Err(super::port::INTERRUPT_UNSUPPORTED.into());
+      }
       let msg_id = random_msg_id(tmgr_ipc::session_ctrl::RELAY_REQ_KIND).map_err(err)?;
       let sealed = self.seal_items(c, tmgr_ipc::session_ctrl::RELAY_REQ_KIND, &msg_id, &payload, std::slice::from_ref(&runner))?;
       let token = Self::token_of(c)?;
@@ -2868,16 +2871,18 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         can_dismiss_questions: false,
         can_resolve_dialog: false,
         can_rename: false,
+        can_interrupt: false,
       });
     }
     let mut index_ts: Vec<(RoomRef, u64)> = Vec::new();
-    for (session_ctrl, session_rename, ir) in self.live_indexes(&g).into_iter().flat_map(|r| r.index.rooms.iter().map(move |ir| (r.index.session_ctrl, r.index.session_rename, ir))).filter(|(_, _, ir)| self.owns(&ir.room)) {
+    for (session_ctrl, session_rename, session_interrupt, ir) in self.live_indexes(&g).into_iter().flat_map(|r| r.index.rooms.iter().map(move |ir| (r.index.session_ctrl, r.index.session_rename, r.index.session_interrupt, ir))).filter(|(_, _, _, ir)| self.owns(&ir.room)) {
       if let Some(ts) = ir.last_ts {
         index_ts.push((ir.room.clone(), ts));
       }
       let can_stop = ir.room.kind == RoomKind::Session && session_ctrl;
       let can_resolve_dialog = ir.room.kind == RoomKind::Session && session_ctrl;
       let can_rename = ir.room.kind == RoomKind::Session && session_ctrl && session_rename;
+      let can_interrupt = ir.room.kind == RoomKind::Session && session_ctrl && session_interrupt && ir.agent.as_deref().is_some_and(tmgr_ipc::session_ctrl::interrupt_agent);
       match rooms.iter_mut().find(|r| r.room == ir.room) {
         Some(r) => {
           r.title = ir.title.clone();
@@ -2898,6 +2903,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           r.can_dismiss_questions = session_ctrl;
           r.can_resolve_dialog = can_resolve_dialog;
           r.can_rename = can_rename;
+          r.can_interrupt = can_interrupt;
         }
         None => rooms.push(RoomInfo {
           room: ir.room.clone(),
@@ -2923,6 +2929,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           can_dismiss_questions: session_ctrl,
           can_resolve_dialog,
           can_rename,
+          can_interrupt,
         }),
       }
     }

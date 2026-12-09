@@ -861,6 +861,12 @@ pub async fn manager_stop<R: Runtime>(app: AppHandle<R>, room: RoomRef, force: b
 }
 
 #[tauri::command]
+pub async fn manager_interrupt<R: Runtime>(app: AppHandle<R>, room: RoomRef) -> Result<(), String> {
+  let backend = backend_of(&app)?;
+  blocking(move || backend.interrupt(&room)).await
+}
+
+#[tauri::command]
 pub async fn manager_remove<R: Runtime>(app: AppHandle<R>, room: RoomRef) -> Result<(), String> {
   let backend = backend_of(&app)?;
   blocking(move || backend.remove(&room)).await
