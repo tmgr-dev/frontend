@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.303 — 2026-12-09
+
+- Decisions: drag the handles between the queue, the card and the side panel to set their widths. Double-click a handle to reset it, or focus it and use the Left and Right arrow keys (hold Shift for bigger steps). The widths are kept after a restart.
+
 ## 0.9.302 — 2026-12-08
 
 - Decisions: move a card to the top or bottom of the queue with the arrow buttons on its row, or with Alt+Up and Alt+Down; the order is kept after a restart. Moved cards sit in "Moved to top" and "Moved to bottom" sections, and a reset button returns a card to its normal place. New cards still arrive by priority. The queue can now be filtered by kind, priority and project with chips under the search box; they combine with the search. Cards have no free-form labels, so these are the filters.
