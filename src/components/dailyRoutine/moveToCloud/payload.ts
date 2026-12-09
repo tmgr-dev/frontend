@@ -12,11 +12,17 @@ export interface LocalPattern {
 	reminder_min: number | null;
 }
 
+export interface LocalLabel {
+	name: string;
+	color: string;
+}
+
 export interface LocalRoutine {
 	id: number;
 	title: string;
 	description: string | null;
 	category: string | null;
+	labels?: LocalLabel[];
 	approximatelyTime: number | null;
 	pattern: LocalPattern | null;
 	scheduledDate: string | null;
@@ -68,6 +74,7 @@ const recurrenceOf = (pattern: LocalPattern) =>
 export const buildRoutineRequest = (
 	routine: LocalRoutine,
 	workspaceId: number,
+	labelIds: number[] = [],
 ): RoutineRequest => {
 	const time =
 		timeOf(routine.scheduledTime) ?? timeOf(routine.pattern?.scheduled_time);
@@ -82,6 +89,7 @@ export const buildRoutineRequest = (
 			scheduled_date: routine.scheduledDate,
 			scheduled_time: routine.scheduledDate || routine.pattern ? time : null,
 			recurrence: routine.pattern ? recurrenceOf(routine.pattern) : null,
+			routine_label_ids: labelIds.length ? labelIds : null,
 		}),
 	};
 };

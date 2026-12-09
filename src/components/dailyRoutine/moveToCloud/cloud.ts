@@ -19,7 +19,17 @@ export interface CloudCategory {
 	title: string;
 }
 
+export interface CloudLabel {
+	id: number;
+	name: string;
+}
+
 export interface CloudApi {
+	labels(workspaceId: number): Promise<CloudLabel[]>;
+	createLabel(
+		workspaceId: number,
+		label: { name: string; color: string },
+	): Promise<CloudLabel>;
 	statuses(workspaceId: number): Promise<CloudStatus[]>;
 	categories(workspaceId: number): Promise<CloudCategory[]>;
 	createRoutine(
@@ -104,6 +114,21 @@ export const createCloudApi = (
 		return { id };
 	};
 	return {
+		labels: (workspaceId) =>
+			send(
+				async () =>
+					(await http.get('daily-routines/labels', headers(workspaceId))).data
+						?.data ?? [],
+			),
+		createLabel: (workspaceId, label) =>
+			send(async () => {
+				const response = await http.post(
+					'daily-routines/labels',
+					label,
+					headers(workspaceId),
+				);
+				return response.data?.data ?? response.data;
+			}),
 		statuses: (workspaceId) =>
 			send(
 				async () =>

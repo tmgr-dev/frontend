@@ -160,6 +160,9 @@ describeSqlite('tmgr-local parity goldens', () => {
 				),
 				meta: await db.select(`SELECT key, value FROM meta ORDER BY key`),
 				statuses: await db.select(`SELECT * FROM statuses ORDER BY id`),
+				routine_labels: await db.select(
+					`SELECT * FROM routine_labels ORDER BY id`,
+				),
 				task_relation_types: await db.select(
 					`SELECT * FROM task_relation_types ORDER BY id`,
 				),

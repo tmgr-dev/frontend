@@ -1,5 +1,5 @@
 import { activeLocalWorkspace, localContext } from '@/local/runtime';
-import type { LocalPattern, LocalRoutine } from './payload';
+import type { LocalLabel, LocalPattern, LocalRoutine } from './payload';
 
 const parseDays = (value: unknown): string[] => {
 	try {
@@ -14,7 +14,7 @@ export const readLocalRoutines = async (): Promise<LocalRoutine[]> => {
 	const workspace = activeLocalWorkspace();
 	if (!workspace) return [];
 	const { db } = await localContext(workspace, { id: 0, name: '', email: '' });
-	const [routines, patterns, instances, comments] = await Promise.all([
+	const [routines, patterns, instances, comments, links] = await Promise.all([
 		db.select<any>(
 			`SELECT id, title, description, routine_category, approximately_time FROM routines
 			 WHERE deleted_at IS NULL AND archived_at IS NULL ORDER BY id DESC`,
@@ -27,7 +27,18 @@ export const readLocalRoutines = async (): Promise<LocalRoutine[]> => {
 			`SELECT id, routine_id, message FROM routine_comments
 			 WHERE deleted_at IS NULL ORDER BY created_at ASC, id ASC`,
 		),
+		db.select<any>(
+			`SELECT k.routine_id, l.name, l.color
+			 FROM routine_label_links k JOIN routine_labels l ON l.id = k.label_id
+			 ORDER BY k.routine_id, k.position, l.id`,
+		),
 	]);
+	const labelsOf = new Map<number, LocalLabel[]>();
+	for (const row of links) {
+		const list = labelsOf.get(Number(row.routine_id)) ?? [];
+		list.push({ name: String(row.name), color: String(row.color) });
+		labelsOf.set(Number(row.routine_id), list);
+	}
 	const commentsOf = new Map<number, { id: number; message: string }[]>();
 	for (const row of comments) {
 		const list = commentsOf.get(Number(row.routine_id)) ?? [];
@@ -69,6 +80,7 @@ export const readLocalRoutines = async (): Promise<LocalRoutine[]> => {
 			title: String(row.title),
 			description: row.description ?? null,
 			category: row.routine_category ?? null,
+			labels: labelsOf.get(id) ?? [],
 			approximatelyTime: row.approximately_time ?? null,
 			pattern: patternOf.get(id) ?? null,
 			scheduledDate: date || null,

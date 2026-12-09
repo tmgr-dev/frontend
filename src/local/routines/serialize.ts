@@ -10,6 +10,7 @@ export const routineJson = (row: any, ctx: LocalContext) => ({
 	title: row.title,
 	description: row.description,
 	routine_category: row.routine_category ?? null,
+	routine_labels: row.routine_labels ?? [],
 	priority: row.priority ?? 'medium',
 	approximately_time: row.approximately_time ?? null,
 	scheduled_date: row.scheduled_date ?? null,

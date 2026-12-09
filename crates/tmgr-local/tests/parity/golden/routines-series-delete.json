@@ -19,6 +19,7 @@
 					"project_category_id": null,
 					"recurring": false,
 					"routine_category": null,
+					"routine_labels": [],
 					"scheduled_date": null,
 					"scheduled_time": null,
 					"settings": [],
@@ -70,6 +71,7 @@
 					},
 					"recurring": false,
 					"routine_category": null,
+					"routine_labels": [],
 					"scheduled_date": null,
 					"scheduled_time": null,
 					"series_version": 1,
@@ -137,6 +139,7 @@
 							"id": "none",
 							"name": "General"
 						},
+						"routine_labels": [],
 						"scheduled_for": "2026-10-03T09:00:00Z",
 						"status": "pending",
 						"task_id": 1000000001,
@@ -160,6 +163,7 @@
 							"id": "none",
 							"name": "General"
 						},
+						"routine_labels": [],
 						"scheduled_for": "2026-10-04T09:00:00Z",
 						"status": "pending",
 						"task_id": 1000000001,
@@ -183,6 +187,7 @@
 							"id": "none",
 							"name": "General"
 						},
+						"routine_labels": [],
 						"scheduled_for": "2026-10-09T00:00:00Z",
 						"status": "skipped",
 						"task_id": 1000000001,
@@ -214,6 +219,7 @@
 					"project_category_id": null,
 					"recurring": false,
 					"routine_category": null,
+					"routine_labels": [],
 					"scheduled_date": null,
 					"scheduled_time": null,
 					"settings": [],

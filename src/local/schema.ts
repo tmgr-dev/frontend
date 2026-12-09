@@ -3,6 +3,8 @@ import type { LocalDb } from './types';
 export interface Migration {
 	version: number;
 	statements: string[];
+	/** Statements that need the migration clock; they run after `statements`, in the same batch. */
+	timed?: (now: string) => { sql: string; params?: (string | number)[] }[];
 	/** The statements and the schema_version update land in one transaction, so no one sees the version without the tables. */
 	atomic?: boolean;
 }
@@ -19,6 +21,14 @@ const renameManagedHeadings = (target: string): string =>
 			`replace(${expr}, '" -->\n## ${from}\n', '" -->\n## ${to}\n')`,
 		target,
 	);
+
+export const BUILTIN_LABELS: [string, string, string][] = [
+	['work', 'Work', '#5b8cff'],
+	['health', 'Health', '#22c55e'],
+	['learn', 'Learn', '#a78bfa'],
+	['home', 'Home', '#f5b54a'],
+	['social', 'Social', '#ec4899'],
+];
 
 export const MIGRATIONS: Migration[] = [
 	{
@@ -486,6 +496,40 @@ export const MIGRATIONS: Migration[] = [
 			`CREATE INDEX IF NOT EXISTS task_status_history_created_idx ON task_status_history (created_at)`,
 		],
 	},
+	{
+		version: 16,
+		atomic: true,
+		statements: [
+			`CREATE TABLE IF NOT EXISTS routine_labels (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				name TEXT NOT NULL,
+				color TEXT NOT NULL,
+				builtin_key TEXT UNIQUE,
+				position INTEGER NOT NULL DEFAULT 0,
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL
+			)`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS routine_labels_name_idx ON routine_labels (name COLLATE NOCASE)`,
+			`CREATE TABLE IF NOT EXISTS routine_label_links (
+				routine_id INTEGER NOT NULL REFERENCES routines(id) ON DELETE CASCADE,
+				label_id INTEGER NOT NULL REFERENCES routine_labels(id) ON DELETE CASCADE,
+				position INTEGER NOT NULL DEFAULT 0,
+				PRIMARY KEY (routine_id, label_id)
+			)`,
+			`CREATE INDEX IF NOT EXISTS routine_label_links_label_idx ON routine_label_links (label_id)`,
+		],
+		timed: (now) => [
+			...BUILTIN_LABELS.map(([key, name, color], position) => ({
+				sql: `INSERT OR IGNORE INTO routine_labels (name, color, builtin_key, position, created_at, updated_at)
+					VALUES (?, ?, ?, ?, ?, ?)`,
+				params: [name, color, key, position, now, now],
+			})),
+			{
+				sql: `INSERT OR IGNORE INTO routine_label_links (routine_id, label_id, position)
+					SELECT r.id, l.id, 0 FROM routines r JOIN routine_labels l ON l.builtin_key = r.routine_category`,
+			},
+		],
+	},
 ];
 
 export const LATEST_SCHEMA = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -529,6 +573,7 @@ export const migrate = async (
 		if (migration.atomic) {
 			await db.batch([
 				...migration.statements.map((sql) => ({ sql })),
+				...(migration.timed?.(now) ?? []),
 				{
 					sql: `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
 			 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
