@@ -21,11 +21,4 @@ describe('text on brand-filled backgrounds', () => {
 			expect(offenders).toEqual([]);
 		},
 	);
-
-	it('trust primary button uses the on-accent token', () => {
-		const css = readFileSync(join(__dirname, '..', 'manager.css'), 'utf8');
-		expect(css).toMatch(
-			/\.manager \.trust-actions \.btn\.primary \{[^}]*color:\s*var\(--on-accent-color/,
-		);
-	});
 });

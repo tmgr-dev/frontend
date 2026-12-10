@@ -365,9 +365,6 @@
 	.mob .trust-actions {
 		flex-wrap: wrap;
 	}
-	.mob .trust-actions .btn.primary {
-		color: #fff;
-	}
 	@media (max-width: 520px) {
 		.mob-row {
 			grid-template-columns: 1fr;
