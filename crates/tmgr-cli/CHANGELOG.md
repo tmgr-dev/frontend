@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.258
+
+- Runner (`#11714`): Automatically skips blocking interactive feedback survey prompts in managed `agy` (`How's the CLI experience so far? Help us improve:` / `[0] Skip`) and `claude-code` (`How is Claude doing this session?` / `0: Dismiss`) sessions by sending `0` once per appearance, and sets `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1` in the `claude-code` profile. Guards against false triggers on assistant output, code blocks, multiline drafts, replay, non-agent foregrounds, and manual answers. Restart the runner to apply.
+
 ## 1.0.257
 
 - Runner (`#11710`): Approvals (permission cards) now work for remote signed spawns (from Desktop or phone) and linked-machine runs (`tmgr link` with `--remote-control on`), removing the local-only restriction from TM-1276. Remote spawns require server-verified remote caller provenance and a signed approval card (not in bypass mode); local Manager spawns (approved or unapproved) remain without Approvals, and TM-1283 Touch ID before raising "Desktop may answer" to All is unchanged. Restart the runner to apply.
