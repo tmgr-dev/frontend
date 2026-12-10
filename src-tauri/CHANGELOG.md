@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.321 — 2026-12-10
+
+- Manager: Approvals (permission cards) can now be turned on only for a plain session started by hand on this Mac (`TM-1276`). Remote machines and non-manual runs (Manager, queue, team, link, clone, handoff, bypass) start without Approvals. Needs tmgr 1.0.254.
+- Manager: switching "Desktop may answer" to **All** on macOS now asks for Touch ID first before saving (`TM-1283`).
+
 ## 0.9.320 — 2026-12-10
 
 - Manager: the primary "Add device" button in the Devices panel (and other primary buttons in the trust dialogs) now has readable white text on the brand fill in dark theme (`TM-1298`).
