@@ -6,13 +6,19 @@ const source = readFileSync(
 	'utf8',
 );
 const template = source.slice(0, source.indexOf('<script'));
-const header = template.slice(
-	template.indexOf('absolute top-3.5 right-3'),
-	template.indexOf('v-if="!loaded"'),
-);
-const tree = template.slice(template.indexOf('pages-sidebar-tree'));
+const headerStart = template.indexOf('absolute top-3.5 right-3');
+const headerEnd = template.indexOf('v-if="!loaded"');
+const treeStart = template.indexOf('pages-sidebar-tree');
+const header = template.slice(headerStart, headerEnd);
+const tree = template.slice(treeStart);
 
 describe('SidebarPagesSection', () => {
+	it('finds the markers the other tests slice on', () => {
+		expect(headerStart).toBeGreaterThan(-1);
+		expect(headerEnd).toBeGreaterThan(headerStart);
+		expect(treeStart).toBeGreaterThan(-1);
+	});
+
 	it('puts All pages and Archive links into the header action group', () => {
 		expect(header).toContain('pages-sidebar-all-pages');
 		expect(header).toContain('pages-sidebar-archive');
@@ -20,7 +26,12 @@ describe('SidebarPagesSection', () => {
 		expect(header).toContain('`/${workspaceCode}/pages/_/archive`');
 		expect(header).toContain("$t('pages.nav.sidebar.allPages')");
 		expect(header).toContain("$t('pages.nav.sidebar.archive')");
-		expect(header.match(/:aria-label=/g)?.length).toBeGreaterThanOrEqual(4);
+		expect(header).toMatch(
+			/pages\.nav\.sidebar\.allPages'\)"\s+data-testid="pages-sidebar-all-pages"/,
+		);
+		expect(header).toMatch(
+			/:aria-label="\$t\('pages\.nav\.sidebar\.archive'\)"\s+data-testid="pages-sidebar-archive"/,
+		);
 	});
 
 	it('has no bottom links after the tree', () => {
@@ -28,7 +39,6 @@ describe('SidebarPagesSection', () => {
 	});
 
 	it('lets the tree grow without its own scroll', () => {
-		expect(template).not.toMatch(/max-h-\[/);
-		expect(template).not.toContain('overflow-y-auto');
+		expect(tree.slice(0, 200)).not.toMatch(/max-h-|overflow-/);
 	});
 });

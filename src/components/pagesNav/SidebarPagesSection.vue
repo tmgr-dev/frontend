@@ -7,7 +7,9 @@
 		data-tour="pages.tree"
 		v-on="zone.handlers"
 	>
-		<SidebarGroupLabel>{{ $t('pages.nav.sidebar.title') }}</SidebarGroupLabel>
+		<SidebarGroupLabel class="pr-24">{{
+			$t('pages.nav.sidebar.title')
+		}}</SidebarGroupLabel>
 		<div class="absolute top-3.5 right-3 flex items-center gap-0.5">
 			<router-link
 				:to="`/${workspaceCode}/pages`"
