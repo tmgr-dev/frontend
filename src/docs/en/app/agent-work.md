@@ -101,4 +101,4 @@ Open [Settings → Agent work](/settings?tab=agent-work) and turn on **Agent usa
 
 ## AI usage across machines {#ai-usage-machines}
 
-The **AI usage** page of the desktop app shows what your AI tools use and cost. See [Desktop app](/docs/desktop/app#ai-usage). Its all-machines view, `/ai-usage/machines`, also opens in the web app. It shows the usage every synced computer uploaded, with **Limits** cards and a **Daily usage** chart by machine or by agent. The cost is API-equivalent (list prices), not your subscription bill.
+The **AI usage** page of the desktop app shows what your AI tools use and cost. See [Desktop app](/docs/desktop/app#ai-usage). Its all-machines view, `/ai-usage/machines`, also opens in the web app. It shows the usage every synced computer uploaded, with **Limits** cards and a **Daily usage** chart by machine or by agent. The cost is API-equivalent (list prices), not your subscription bill. The full guide: [AI usage across all machines](/docs/app/ai-usage).

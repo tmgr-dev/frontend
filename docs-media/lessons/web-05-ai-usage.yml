@@ -1,0 +1,31 @@
+id: tmgr-web-05-ai-usage
+kind: web
+start: /ai-usage/machines
+seed: three synced machines (Work laptop, Home Mac, Build box) with limits and 30 days of usage uploaded through PUT /api/ai-usage/machines/<id>; web/seed-usage.mjs is still to be written
+scenes:
+  - say:
+      en: 'This is the AI usage page. It adds up what Claude Code and Codex use on all your computers, in one place.'
+      ru: 'Это страница AI usage. Она складывает то, что Claude Code и Codex используют на всех ваших компьютерах, в одном месте.'
+  - say:
+      en: 'Every computer has a card with its limits: the five-hour window, the weekly window, how much is used and when it resets.'
+      ru: 'У каждого компьютера есть карточка с лимитами: пятичасовое окно, недельное окно, сколько израсходовано и когда сброс.'
+    steps:
+      - hover: { css: '[data-testid=machine-cards] > *', nth: 0 }
+        pause: 2000
+  - say:
+      en: 'Pick a period, and filter by machine, agent, model or task. The tiles show cost, tokens and sessions. Cost is API-equivalent, not your subscription bill.'
+      ru: 'Выберите период и отфильтруйте по машине, агенту, модели или задаче. Плитки показывают стоимость, токены и сессии. Стоимость по тарифам API, а не счёт за подписку.'
+    steps:
+      - click: { css: '[data-period=d7]' }
+        pause: 1500
+      - select: { css: '[data-filter=machineId]', option: { index: 1 } }
+        pause: 1500
+  - say:
+      en: 'The daily chart can be stacked by machine or by agent, in cost or in tokens.'
+      ru: 'Дневной график можно сгруппировать по машинам или по агентам, в стоимости или в токенах.'
+    steps:
+      - click: { role: button, name: By agent }
+        pause: 1500
+  - say:
+      en: 'To add a computer, run tmgr usage machine sync on it. Only numbers are sent, never prompts or replies. Details at tmgr.dev/docs.'
+      ru: 'Чтобы добавить компьютер, выполните на нём tmgr usage machine sync. Отправляются только цифры, никогда промпты и ответы. Подробности на tmgr.dev/docs.'

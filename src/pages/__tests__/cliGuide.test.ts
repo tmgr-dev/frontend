@@ -78,6 +78,7 @@ const POSITIONAL = new Set([
 	'init',
 	'ws use',
 	'ws create',
+	'usage machine label',
 	'peek',
 	'halt',
 	'runner allow',

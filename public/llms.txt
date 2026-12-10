@@ -44,6 +44,7 @@ User docs as plain HTML pages. Every page exists in English and Russian.
 - [Notifications and agent alerts](https://tmgr.dev/docs/app/notifications): read your notifications, set up agent alerts and an alarm phone so an agent can reach you
 - [AI assistant and memory](https://tmgr.dev/docs/app/ai-assistant): ask the AI about your workspace, let it propose changes that you confirm, keep shared facts in memory and use AI on tasks and comments
 - [Agent work in the web app](https://tmgr.dev/docs/app/agent-work): see what AI agents did on a task, confirm tasks for agent runs, decide which personas may work in a workspace and manage your personas
+- [AI usage across all machines](https://tmgr.dev/docs/app/ai-usage): see what your AI coding tools cost and how close you are to their limits, on every computer you use, in one page of the web app
 - [Skills library](https://tmgr.dev/docs/app/skills-library): keep shared skills in one place, track their versions and attach them to your personas
 - [Modules reference](https://tmgr.dev/docs/app/modules): every module in Settings → Modules, what it adds, what it needs, who can turn it on and how presets work
 - [Integrations](https://tmgr.dev/docs/app/integrations): use the Telegram bot, link GitHub repositories, run Cursor agents from tasks, and sign in with GitHub, Google, Apple or Telegram
@@ -91,6 +92,7 @@ User docs as plain HTML pages. Every page exists in English and Russian.
 - [Уведомления и оповещения от агентов](https://tmgr.dev/docs/ru/app/notifications): читайте уведомления, настройте оповещения от агентов и телефон для будильника, чтобы агент мог до вас дозвониться
 - [ИИ-ассистент и память](https://tmgr.dev/docs/ru/app/ai-assistant): спрашивайте ИИ о рабочем пространстве, подтверждайте изменения, которые он предлагает, храните общие факты в памяти и используйте ИИ в задачах и комментариях
 - [Работа агентов в веб-приложении](https://tmgr.dev/docs/ru/app/agent-work): смотрите, что ИИ-агенты сделали в задаче, подтверждайте задачи для запусков агентов, решайте, каким персонам можно работать в рабочем пространстве, и управляйте своими персонами
+- [Использование ИИ на всех компьютерах](https://tmgr.dev/docs/ru/app/ai-usage): смотрите, сколько стоят ваши ИИ-инструменты для кода и насколько вы близки к их лимитам, на всех компьютерах сразу, на одной странице веб-приложения
 - [Библиотека навыков](https://tmgr.dev/docs/ru/app/skills-library): храните общие навыки в одном месте, следите за их версиями и подключайте к своим персонам
 - [Справочник модулей](https://tmgr.dev/docs/ru/app/modules): все модули из раздела «Настройки → Модули»: что каждый добавляет, что ему нужно, кто может его включить и как работают наборы
 - [Интеграции](https://tmgr.dev/docs/ru/app/integrations): Telegram-бот, репозитории GitHub, агенты Cursor из задач и вход через GitHub, Google, Apple или Telegram
