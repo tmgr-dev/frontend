@@ -98,6 +98,7 @@
 		type PropType,
 	} from 'vue';
 	import {
+		cancelTerminalAiGenerate,
 		loadAiBackend,
 		providerDisplayName,
 		saveAiBackend,
@@ -109,6 +110,10 @@
 	export default defineComponent({
 		name: 'AiCommandBar',
 		props: {
+			handle: {
+				type: String as PropType<string | null>,
+				default: null,
+			},
 			initialPrompt: { type: String, default: '' },
 			autoRun: { type: Boolean, default: false },
 			cwd: { type: String, default: '' },
@@ -152,6 +157,7 @@
 				result.value = null;
 				try {
 					const res = await terminalAiGenerate({
+						handle: props.handle,
 						prompt: text,
 						cwd: props.cwd || undefined,
 						recent: props.recent.slice(-5),
@@ -183,6 +189,9 @@
 
 			const cancel = () => {
 				reqSeq += 1;
+				if (busy.value) {
+					void cancelTerminalAiGenerate(props.handle).catch(() => {});
+				}
 				busy.value = false;
 				emit('close');
 			};
@@ -213,6 +222,9 @@
 
 			onBeforeUnmount(() => {
 				reqSeq += 1;
+				if (busy.value) {
+					void cancelTerminalAiGenerate(props.handle).catch(() => {});
+				}
 			});
 
 			return {

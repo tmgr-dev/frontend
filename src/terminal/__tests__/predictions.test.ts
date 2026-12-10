@@ -177,6 +177,24 @@ describe('createPredictions', () => {
 		});
 	});
 
+	it('enters shell-authoritative mode after mid-line cursor movement (Left + Backspace)', () => {
+		const mirror = createPromptMirror();
+		mirror.onShell(shell({ inputLine: 'abc' }));
+		expect(mirror.value()).toBe('abc');
+
+		// Left arrow is an untracked control -> switches to shell-authoritative mode
+		mirror.onTyped('\x1b[D');
+		// Subsequent Backspace must NOT establish a wrong optimistic 'ab' expectation
+		mirror.onTyped('\x7f');
+		// Authoritative shell frame 'ac' must be accepted cleanly
+		mirror.onShell(shell({ inputLine: 'ac' }));
+		expect(mirror.value()).toBe('ac');
+
+		// Further edits remain shell-authoritative until prompt finishes or is replaced
+		mirror.onShell(shell({ inputLine: 'axc' }));
+		expect(mirror.value()).toBe('axc');
+	});
+
 	it('does not open popup on empty line or # AI prompt', () => {
 		const p = createPredictions();
 		p.update(shell({ inputLine: '' }));

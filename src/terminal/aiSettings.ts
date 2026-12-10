@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 export type AiBackend = 'auto' | 'llm' | 'claude' | 'codex';
 
 export interface AiGenerateRequest {
+	handle?: string | null;
 	prompt: string;
 	cwd?: string;
 	recent: string[];
@@ -51,12 +52,27 @@ export const terminalAiGenerate = (
 	req: AiGenerateRequest,
 ): Promise<AiGenerateResult> =>
 	invoke<AiGenerateResult>('terminal_ai_generate', {
+		handle: req.handle ?? null,
 		prompt: req.prompt,
 		cwd: req.cwd ?? null,
 		recent: req.recent,
 		lastExit: req.lastExit,
 		backend: req.backend ?? loadAiBackend(),
+		cancelOnly: false,
 	});
+
+export const cancelTerminalAiGenerate = (
+	handle?: string | null,
+): Promise<void> =>
+	invoke<AiGenerateResult>('terminal_ai_generate', {
+		handle: handle ?? null,
+		prompt: '',
+		cwd: null,
+		recent: [],
+		lastExit: null,
+		backend: null,
+		cancelOnly: true,
+	}).then(() => undefined);
 
 interface SttLlmSettingsView {
 	llm?: {

@@ -77,6 +77,7 @@
 		/>
 		<AiCommandBar
 			v-if="aiBar"
+			:handle="leafId"
 			:initial-prompt="aiBar.prompt"
 			:auto-run="aiBar.autoRun"
 			:cwd="currentCwd"

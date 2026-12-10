@@ -165,6 +165,7 @@ fn codex_cli_args(prompt: &str) -> Vec<String> {
 
 enum CliError {
   NotFound(String),
+  Cancelled,
   Failed(String),
 }
 
@@ -172,11 +173,17 @@ impl CliError {
   fn into_message(self) -> String {
     match self {
       CliError::NotFound(m) | CliError::Failed(m) => m,
+      CliError::Cancelled => "Command generation cancelled".into(),
     }
   }
 }
 
-async fn run_cli_generate(program: &str, args: &[String], timeout: Duration) -> Result<String, CliError> {
+async fn run_cli_generate(
+  program: &str,
+  args: &[String],
+  timeout: Duration,
+  cancel_rx: &mut tokio::sync::oneshot::Receiver<()>,
+) -> Result<String, CliError> {
   // Isolate the CLI inside an empty temporary directory with a minimal env allowlist
   // so it cannot inspect workspace files or inherit unrelated shell secrets.
   let sandbox_dir = tempfile::tempdir().map_err(|err| CliError::Failed(format!("Failed to prepare isolated workspace: {err}")))?;
@@ -194,28 +201,73 @@ async fn run_cli_generate(program: &str, args: &[String], timeout: Duration) -> 
       cmd.env(key, val);
     }
   }
-  let output = match tokio::time::timeout(timeout, cmd.output()).await {
-    Ok(Ok(out)) => out,
-    Ok(Err(err)) if err.kind() == ErrorKind::NotFound => {
+  let mut child = match cmd.spawn() {
+    Ok(child) => child,
+    Err(err) if err.kind() == ErrorKind::NotFound => {
       return Err(CliError::NotFound(format!("{program} CLI is not installed or not in PATH")));
     }
-    Ok(Err(err)) => {
+    Err(err) => {
       return Err(CliError::Failed(format!("Failed to launch {program} CLI: {err}")));
     }
-    Err(_) => {
-      return Err(CliError::Failed(format!("{program} CLI timed out after {}s", timeout.as_secs())));
+  };
+  let mut stdout_pipe = child.stdout.take();
+  let mut stderr_pipe = child.stderr.take();
+  let stdout_task = tokio::spawn(async move {
+    let mut buf = Vec::new();
+    if let Some(ref mut out) = stdout_pipe {
+      let _ = tokio::io::AsyncReadExt::read_to_end(out, &mut buf).await;
+    }
+    buf
+  });
+  let stderr_task = tokio::spawn(async move {
+    let mut buf = Vec::new();
+    if let Some(ref mut err) = stderr_pipe {
+      let _ = tokio::io::AsyncReadExt::read_to_end(err, &mut buf).await;
+    }
+    buf
+  });
+
+  let status = tokio::select! {
+    _ = &mut *cancel_rx => {
+      let _ = child.start_kill();
+      let _ = child.wait().await;
+      stdout_task.abort();
+      stderr_task.abort();
+      return Err(CliError::Cancelled);
+    }
+    res = tokio::time::timeout(timeout, child.wait()) => {
+      match res {
+        Ok(Ok(status)) => status,
+        Ok(Err(err)) => {
+          let _ = child.start_kill();
+          let _ = child.wait().await;
+          stdout_task.abort();
+          stderr_task.abort();
+          return Err(CliError::Failed(format!("Failed waiting for {program} CLI: {err}")));
+        }
+        Err(_) => {
+          let _ = child.start_kill();
+          let _ = child.wait().await;
+          stdout_task.abort();
+          stderr_task.abort();
+          return Err(CliError::Failed(format!("{program} CLI timed out after {}s", timeout.as_secs())));
+        }
+      }
     }
   };
-  if !output.status.success() {
-    let stderr = String::from_utf8_lossy(&output.stderr);
+
+  let stdout_bytes = stdout_task.await.unwrap_or_default();
+  let stderr_bytes = stderr_task.await.unwrap_or_default();
+  if !status.success() {
+    let stderr = String::from_utf8_lossy(&stderr_bytes);
     let snippet: String = stderr.trim().chars().take(200).collect();
     return Err(CliError::Failed(if snippet.is_empty() {
-      format!("{program} CLI exited with status {}", output.status)
+      format!("{program} CLI exited with status {status}")
     } else {
       format!("{program} CLI failed: {snippet}")
     }));
   }
-  let stdout = String::from_utf8_lossy(&output.stdout);
+  let stdout = String::from_utf8_lossy(&stdout_bytes);
   parse_reply(&stdout).ok_or_else(|| CliError::Failed(format!("{program} CLI returned an empty or unsafe command")))
 }
 
@@ -226,11 +278,28 @@ struct GateInner {
   inflight: HashSet<String>,
   last: HashMap<String, Instant>,
   cache: VecDeque<(CacheKey, Option<String>)>,
+  ai_seq: u64,
+  ai_active: HashMap<String, (u64, tokio::sync::oneshot::Sender<()>)>,
 }
 
 #[derive(Default)]
 pub struct SuggestGate {
   inner: Mutex<GateInner>,
+}
+
+pub struct AiFlight<'a> {
+  gate: &'a SuggestGate,
+  key: String,
+  seq: u64,
+}
+
+impl Drop for AiFlight<'_> {
+  fn drop(&mut self) {
+    let mut g = lock(&self.gate.inner);
+    if g.ai_active.get(&self.key).is_some_and(|(s, _)| *s == self.seq) {
+      g.ai_active.remove(&self.key);
+    }
+  }
 }
 
 pub struct Flight<'a> {
@@ -286,6 +355,28 @@ impl SuggestGate {
       g.last.retain(|_, t| now.saturating_duration_since(*t) < MIN_GAP);
     }
     Some(Flight { gate: self, handle: handle.to_owned() })
+  }
+
+  pub fn begin_ai(&self, key: &str) -> (AiFlight<'_>, tokio::sync::oneshot::Receiver<()>) {
+    let mut g = lock(&self.inner);
+    if let Some((_, prev_tx)) = g.ai_active.remove(key) {
+      let _ = prev_tx.send(());
+    }
+    g.ai_seq = g.ai_seq.wrapping_add(1);
+    let seq = g.ai_seq;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    g.ai_active.insert(key.to_owned(), (seq, tx));
+    (AiFlight { gate: self, key: key.to_owned(), seq }, rx)
+  }
+
+  pub fn cancel_ai(&self, key: &str) -> bool {
+    let mut g = lock(&self.inner);
+    if let Some((_, tx)) = g.ai_active.remove(key) {
+      let _ = tx.send(());
+      true
+    } else {
+      false
+    }
   }
 }
 
@@ -357,19 +448,28 @@ pub async fn terminal_llm_suggest<R: Runtime>(
 pub async fn terminal_ai_generate<R: Runtime>(
   webview: Webview<R>,
   app: AppHandle<R>,
+  gate: State<'_, SuggestGate>,
+  handle: Option<String>,
   prompt: String,
   cwd: Option<String>,
   recent: Vec<String>,
   last_exit: Option<i32>,
   backend: Option<AiGenerateBackend>,
+  cancel_only: Option<bool>,
 ) -> Result<AiGenerateResult, String> {
   require_label(webview.label(), LABEL)?;
+  let slot_key = handle.as_deref().filter(|s| !s.is_empty()).unwrap_or("default");
+  if cancel_only == Some(true) {
+    gate.cancel_ai(slot_key);
+    return Ok(AiGenerateResult { command: String::new(), provider: "cancelled".into() });
+  }
   let hash_line = normalize_ai_prompt(&prompt)?;
   let home = home_dir();
   let input = SuggestInput { line: &hash_line, cwd: cwd.as_deref(), recent: &recent, last_exit, home: home.as_deref() };
   let context = prepare_context(input.line, input.cwd, input.recent, input.last_exit, input.home)
     .map_err(|_| "Prompt appears to contain a secret and was not sent".to_string())?;
   let mode = backend.unwrap_or_default();
+  let (_flight, mut cancel_rx) = gate.begin_ai(slot_key);
 
   let settings = tauri::async_runtime::spawn_blocking({
     let app = app.clone();
@@ -378,6 +478,7 @@ pub async fn terminal_ai_generate<R: Runtime>(
   .await
   .map_err(|e| e.to_string())??;
 
+  let mut auto_errors: Vec<String> = Vec::new();
   let try_llm = matches!(mode, AiGenerateBackend::Auto | AiGenerateBackend::Llm);
   if try_llm {
     let llm_ready = consented(&settings.llm);
@@ -391,19 +492,49 @@ pub async fn terminal_ai_generate<R: Runtime>(
         })
       } else {
         let base = settings.llm.base_url.clone();
-        let key = tauri::async_runtime::spawn_blocking(move || cloud::get_llm_api_key_for_base(&base))
-          .await
-          .map_err(|e| e.to_string())??;
-        Some((settings.llm.clone(), key, "openai-compat".to_owned()))
+        match tauri::async_runtime::spawn_blocking(move || cloud::get_llm_api_key_for_base(&base)).await {
+          Ok(Ok(key)) => Some((settings.llm.clone(), key, "openai-compat".to_owned())),
+          Ok(Err(err)) => {
+            if mode == AiGenerateBackend::Llm {
+              return Err(err);
+            }
+            auto_errors.push(format!("LLM: {err}"));
+            None
+          }
+          Err(err) => {
+            if mode == AiGenerateBackend::Llm {
+              return Err(err.to_string());
+            }
+            auto_errors.push(format!("LLM: {err}"));
+            None
+          }
+        }
       };
       if let Some((llm, api_key, provider)) = resolved {
-        let cmd = suggest_with_budget(&llm, api_key, &input, EXPLICIT_TIMEOUT_MS, EXPLICIT_MAX_TOKENS)
-          .await?
-          .ok_or_else(|| "Model returned an empty or unsafe command".to_string())?;
-        return Ok(AiGenerateResult { command: cmd, provider });
-      }
-      if mode == AiGenerateBackend::Llm {
+        let llm_out = tokio::select! {
+          _ = &mut cancel_rx => return Err("Command generation cancelled".into()),
+          res = suggest_with_budget(&llm, api_key, &input, EXPLICIT_TIMEOUT_MS, EXPLICIT_MAX_TOKENS) => res,
+        };
+        match llm_out {
+          Ok(Some(cmd)) => return Ok(AiGenerateResult { command: cmd, provider }),
+          Ok(None) => {
+            let msg = "Model returned an empty or unsafe command".to_string();
+            if mode == AiGenerateBackend::Llm {
+              return Err(msg);
+            }
+            auto_errors.push(format!("LLM: {msg}"));
+          }
+          Err(err) => {
+            if mode == AiGenerateBackend::Llm {
+              return Err(err);
+            }
+            auto_errors.push(format!("LLM: {err}"));
+          }
+        }
+      } else if mode == AiGenerateBackend::Llm {
         return Err("Built-in LLM server is not running. Start it in Manager Settings.".into());
+      } else if auto_errors.is_empty() {
+        auto_errors.push("LLM: built-in server not running".into());
       }
     } else if mode == AiGenerateBackend::Llm {
       return Err("Terminal LLM predictions are not enabled. Configure a local or OpenAI-compatible LLM in Manager Settings.".into());
@@ -413,28 +544,35 @@ pub async fn terminal_ai_generate<R: Runtime>(
   let full_prompt = cli_prompt(&context);
   match mode {
     AiGenerateBackend::Claude => {
-      let command = run_cli_generate("claude", &claude_cli_args(&full_prompt), CLI_TIMEOUT)
+      let command = run_cli_generate("claude", &claude_cli_args(&full_prompt), CLI_TIMEOUT, &mut cancel_rx)
         .await
         .map_err(CliError::into_message)?;
       Ok(AiGenerateResult { command, provider: "claude-haiku".into() })
     }
     AiGenerateBackend::Codex => {
-      let command = run_cli_generate("codex", &codex_cli_args(&full_prompt), CLI_TIMEOUT)
+      let command = run_cli_generate("codex", &codex_cli_args(&full_prompt), CLI_TIMEOUT, &mut cancel_rx)
         .await
         .map_err(CliError::into_message)?;
       Ok(AiGenerateResult { command, provider: "codex".into() })
     }
-    AiGenerateBackend::Auto => match run_cli_generate("claude", &claude_cli_args(&full_prompt), CLI_TIMEOUT).await {
-      Ok(command) => Ok(AiGenerateResult { command, provider: "claude-haiku".into() }),
-      Err(CliError::NotFound(_)) => match run_cli_generate("codex", &codex_cli_args(&full_prompt), CLI_TIMEOUT).await {
+    AiGenerateBackend::Auto => {
+      match run_cli_generate("claude", &claude_cli_args(&full_prompt), CLI_TIMEOUT, &mut cancel_rx).await {
+        Ok(command) => return Ok(AiGenerateResult { command, provider: "claude-haiku".into() }),
+        Err(CliError::Cancelled) => return Err("Command generation cancelled".into()),
+        Err(err) => auto_errors.push(format!("Claude: {}", err.into_message())),
+      }
+      match run_cli_generate("codex", &codex_cli_args(&full_prompt), CLI_TIMEOUT, &mut cancel_rx).await {
         Ok(command) => Ok(AiGenerateResult { command, provider: "codex".into() }),
-        Err(CliError::NotFound(_)) => Err(
-          "No LLM configured and neither claude nor codex CLI was found. Configure a local/OpenAI-compatible LLM in Manager Settings.".into(),
-        ),
-        Err(err) => Err(err.into_message()),
-      },
-      Err(err) => Err(err.into_message()),
-    },
+        Err(CliError::Cancelled) => Err("Command generation cancelled".into()),
+        Err(err) => {
+          auto_errors.push(format!("Codex: {}", err.into_message()));
+          Err(format!(
+            "All AI backends failed ({}). Configure a local/OpenAI-compatible LLM in Manager Settings.",
+            auto_errors.join("; ")
+          ))
+        }
+      }
+    }
     AiGenerateBackend::Llm => unreachable!(),
   }
 }
@@ -730,7 +868,24 @@ mod tests {
 
   #[tokio::test]
   async fn cli_runner_reports_not_found_for_missing_binary() {
-    let err = run_cli_generate("tmgr-nonexistent-cli-xyz-9999", &[], Duration::from_secs(2)).await;
+    let (_tx, mut rx) = tokio::sync::oneshot::channel();
+    let err = run_cli_generate("tmgr-nonexistent-cli-xyz-9999", &[], Duration::from_secs(2), &mut rx).await;
     assert!(matches!(err, Err(CliError::NotFound(_))));
+  }
+
+  #[tokio::test]
+  async fn ai_gate_enforces_single_flight_and_explicit_cancellation() {
+    let gate = SuggestGate::default();
+    let (f1, mut rx1) = gate.begin_ai("pane-1");
+    // Starting a second request on the same handle cancels the first immediately
+    let (f2, mut rx2) = gate.begin_ai("pane-1");
+    assert!(rx1.try_recv().is_ok());
+    assert!(rx2.try_recv().is_err());
+    // Explicit cancel triggers the active receiver and removes the slot
+    assert!(gate.cancel_ai("pane-1"));
+    assert!(rx2.try_recv().is_ok());
+    assert!(!gate.cancel_ai("pane-1"));
+    drop(f1);
+    drop(f2);
   }
 }

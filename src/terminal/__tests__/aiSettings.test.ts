@@ -39,11 +39,13 @@ describe('aiSettings', () => {
 		});
 		expect(res).toEqual({ command: 'find . -size +50M', provider: 'codex' });
 		expect(mockInvoke).toHaveBeenCalledWith('terminal_ai_generate', {
+			handle: null,
 			prompt: 'find files over 50MB',
 			cwd: '/work',
 			recent: ['ls'],
 			lastExit: 0,
 			backend: 'codex',
+			cancelOnly: false,
 		});
 	});
 

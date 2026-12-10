@@ -87,15 +87,27 @@ export const applyLocalPromptEdit = (
 export const createPromptMirror = () => {
 	let line = '';
 	let pendingExpected: string | null = null;
+	let shellAuthoritative = false;
 
 	return {
 		value: (): string => line,
 		onTyped(data: string): string {
+			if (data === '\x03' || data === '\x15' || data === '\x05\x15') {
+				line = '';
+				pendingExpected = '';
+				shellAuthoritative = false;
+				return line;
+			}
+			if (shellAuthoritative) {
+				pendingExpected = null;
+				return line;
+			}
 			const res = applyLocalPromptEdit(line, data);
 			if (res.tracked) {
 				line = res.line;
 				pendingExpected = res.line;
 			} else {
+				shellAuthoritative = true;
 				pendingExpected = null;
 			}
 			return line;
@@ -103,9 +115,14 @@ export const createPromptMirror = () => {
 		onReplace(next: string): string {
 			line = next;
 			pendingExpected = next;
+			shellAuthoritative = false;
 			return line;
 		},
 		onAppend(suffix: string): string {
+			if (shellAuthoritative) {
+				pendingExpected = null;
+				return line;
+			}
 			line = line + suffix;
 			pendingExpected = line;
 			return line;
@@ -114,9 +131,14 @@ export const createPromptMirror = () => {
 			if (!state.atPrompt) {
 				line = '';
 				pendingExpected = null;
+				shellAuthoritative = false;
 				return line;
 			}
 			const next = state.inputLine ?? '';
+			if (shellAuthoritative) {
+				line = next;
+				return line;
+			}
 			if (pendingExpected !== null) {
 				if (next === pendingExpected) {
 					pendingExpected = null;
@@ -130,6 +152,7 @@ export const createPromptMirror = () => {
 		reset(): void {
 			line = '';
 			pendingExpected = null;
+			shellAuthoritative = false;
 		},
 	};
 };
