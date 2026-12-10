@@ -130,14 +130,16 @@ fn desktop_cards_run_with(
         && peer_pid.is_some_and(|pid| outside_sessions(pid, roots, parent))
 }
 
-pub(super) fn admit_cards(req: &mut RunCreateReq, cli: bool, desktop: bool) -> Result<(), ApiErr> {
-    if req.origin.is_some() {
-        req.permission_cards = false;
-    }
-    if req.permission_cards && !cli && !desktop {
+pub(super) fn admit_cards(
+    req: &RunCreateReq,
+    cli: bool,
+    link: bool,
+    desktop: bool,
+) -> Result<(), ApiErr> {
+    if req.permission_cards && !cli && !link && !desktop {
         return Err(api(
             ErrorCode::Forbidden,
-            "permission_cards is accepted only for a manual run from the tmgr CLI or the desktop app",
+            "permission_cards is accepted only for a manual run from the tmgr CLI, the desktop app, or a linked machine",
         ));
     }
     Ok(())
@@ -197,24 +199,30 @@ mod tests {
     }
 
     #[test]
-    fn link_runs_never_get_approval_cards_and_other_unadmitted_runs_are_refused() {
+    fn admit_cards_accepts_cli_link_and_desktop_and_refuses_others() {
         let mut link = req();
         link.permission_cards = true;
         link.origin = Some(tmgr_ipc::api::Origin {
             link: "laptop".into(),
             generation: 3,
         });
-        admit_cards(&mut link, false, false).unwrap();
-        assert!(!link.permission_cards);
+        admit_cards(&link, false, true, false).unwrap();
+        assert!(link.permission_cards);
+        let e = admit_cards(&link, false, false, false).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Forbidden);
 
         let mut plain = req();
         plain.permission_cards = true;
-        let e = admit_cards(&mut plain, false, false).unwrap_err();
+        let e = admit_cards(&plain, false, false, false).unwrap_err();
         assert_eq!(e.code, ErrorCode::Forbidden);
-        for (cli, desktop) in [(true, false), (false, true)] {
+        for (cli, link_ok, desktop) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
             let mut ok = req();
             ok.permission_cards = true;
-            admit_cards(&mut ok, cli, desktop).unwrap();
+            admit_cards(&ok, cli, link_ok, desktop).unwrap();
             assert!(ok.permission_cards);
         }
     }

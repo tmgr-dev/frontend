@@ -1065,6 +1065,7 @@ pub struct SpawnSpec {
     pub checkpoints: bool,
     pub parent: Option<String>,
     pub card: Option<String>,
+    pub remote_spawn: bool,
     pub pin: Option<CwdPin>,
 }
 
@@ -1655,6 +1656,7 @@ fn spawn(host: &dyn Host, st: &State, a: &Value) -> Result<Value, String> {
         checkpoints: args.checkpoints,
         parent: (!remote && host.me() != "-").then(|| host.me().to_string()),
         card: approval.as_ref().map(|s| s.card_id().to_owned()),
+        remote_spawn: remote && approval.is_some(),
         pin: Some(args.dir.pin),
     };
     host.precheck_spawn(&spec)?;
@@ -2250,6 +2252,7 @@ mod tests {
         unrestricted: bool,
         audits: Mutex<Vec<String>>,
         send_fails: bool,
+        remote_spawns: Mutex<Vec<bool>>,
     }
 
     fn info(id: &str) -> SessionInfo {
@@ -2311,6 +2314,7 @@ mod tests {
                 unrestricted: false,
                 audits: Mutex::default(),
                 send_fails: false,
+                remote_spawns: Mutex::default(),
             }
         }
 
@@ -2372,6 +2376,7 @@ mod tests {
                 spec.parent.as_deref().unwrap_or("none")
             ));
             self.no_sandbox_spawns.lock().unwrap().push(spec.no_sandbox);
+            self.remote_spawns.lock().unwrap().push(spec.remote_spawn);
             self.pins.lock().unwrap().push(spec.pin);
             let mut i = info("s_ffffffffff");
             i.permission_mode = Some(if self.downgrade {
@@ -4075,5 +4080,40 @@ mod tests {
             (true, ())
         });
         assert_eq!(plain, "next message");
+    }
+
+    #[test]
+    fn remote_spawn_provenance_is_set_only_for_approved_remote_callers() {
+        let signed: SignedSpawn = serde_json::from_value(json!({
+            "v": 1, "user_id": "7", "device_fp": "d", "target_id": "mx_1", "target_fp": "f",
+            "card_id": "card_9", "nonce": "n", "ts_ms": 1, "exp_ms": 2, "req_sha256": "r",
+            "alg": "es256", "sig": "s"
+        }))
+        .unwrap();
+        let args = json!({
+            "profile": "claude-code",
+            "cwd": "/tmp/ok",
+            "permission_cards": true,
+            "card_id": "card_9"
+        });
+
+        let local = Fake::new();
+        local
+            .approved
+            .lock()
+            .unwrap()
+            .insert("card_9".into(), signed.clone());
+        let st = State::default();
+        call(&local, &st, tool::SPAWN_SESSION, args.clone()).unwrap();
+        assert_eq!(*local.remote_spawns.lock().unwrap(), vec![false]);
+
+        let remote = Fake::remote("laptop");
+        remote
+            .approved
+            .lock()
+            .unwrap()
+            .insert("card_9".into(), signed);
+        call(&remote, &st, tool::SPAWN_SESSION, args).unwrap();
+        assert_eq!(*remote.remote_spawns.lock().unwrap(), vec![true]);
     }
 }

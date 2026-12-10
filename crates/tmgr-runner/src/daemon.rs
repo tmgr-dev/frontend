@@ -3824,7 +3824,7 @@ impl Runner {
                 self.create(params(p)?).map(|i| to_json(&i))
             }
             method::RUNS_CREATE => {
-                let mut req: RunCreateReq = params(p)?;
+                let req: RunCreateReq = params(p)?;
                 if req.spawn_card.is_some() {
                     return Err(api(
                         ErrorCode::InvalidParams,
@@ -3890,6 +3890,9 @@ impl Runner {
                 self.check_manager_create(&conn.client, &req)?;
                 let manual = is_manual_run(&conn.client, &req)
                     || self.desktop_privileged_run(&conn.client, conn.peer_pid, &req);
+                let link_cards = conn.client == CLIENT_WORKER
+                    && req.origin.is_some()
+                    && req.permission_mode.as_deref() != Some("bypass");
                 let desktop_cards = self.desktop_cards_run(&conn.client, conn.peer_pid, &req);
                 if req.external_resume.is_some() && !is_manual_run(&conn.client, &req) {
                     return Err(api(
@@ -3898,7 +3901,7 @@ impl Runner {
                     ));
                 }
                 let cli_cards = is_manual_run(&conn.client, &req);
-                permit_policy::admit_cards(&mut req, cli_cards, desktop_cards)?;
+                permit_policy::admit_cards(&req, cli_cards, link_cards, desktop_cards)?;
                 self.create_run(req, manual).map(|i| to_json(&i))
             }
             method::MANAGER_UNRESTRICTED => self

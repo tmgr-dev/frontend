@@ -374,7 +374,7 @@ describe('manager dialogs', () => {
 		expect(html).not.toContain('elevated privileges');
 	});
 
-	it('NewSessionDialog locks approvals on remote machines', async () => {
+	it('NewSessionDialog enables approvals and safety switches on remote machines', async () => {
 		const html = await render('NewSessionDialog', {
 			form: { ...form, machine: 'studio', folder: '/srv/app' },
 			machines: ['mac', 'studio'],
@@ -384,7 +384,8 @@ describe('manager dialogs', () => {
 			],
 		});
 		expect(html).not.toContain('Copy command');
-		expect(html).toContain('Only for sessions on this Mac');
+		expect(html).toContain('Send tool approval cards to TMGR');
+		expect(html).not.toContain('Only for sessions on this Mac');
 		expect(html).toContain('signed approval card');
 	});
 
@@ -427,20 +428,21 @@ describe('manager dialogs', () => {
 			return { f, vm, html };
 		};
 
-		it('is off and locked for a remote machine', async () => {
+		it('is on by default for a remote machine with Claude Code', async () => {
 			const { f, vm, html } = await mount({});
-			expect(f.permissionCards).toBe(false);
-			expect(html).toContain('Only for sessions on this Mac');
-			vm.toggleCards();
+			expect(f.permissionCards).toBe(true);
+			expect(html).toContain('aria-checked="true"');
+			expect(html).toContain('Send tool approval cards to TMGR');
 			vm.onSubmit();
-			expect(f.permissionCards).toBe(false);
+			expect(f.permissionCards).toBe(true);
 		});
 
 		it('is on by default for Codex and off for other agents', async () => {
+			expect((await mount({ agent: 'codex' })).f.permissionCards).toBe(true);
 			expect(
 				(await mount({ agent: 'codex', machine: 'mac' })).f.permissionCards,
 			).toBe(true);
-			const other = await mount({ agent: 'opencode', machine: 'mac' });
+			const other = await mount({ agent: 'opencode' });
 			expect(other.f.permissionCards).toBe(false);
 			expect(other.html).toContain('Claude Code and Codex only');
 		});
@@ -452,30 +454,33 @@ describe('manager dialogs', () => {
 		});
 
 		it('is not sent in bypass mode', async () => {
-			const { f, vm } = await mount({ bypass: true, machine: 'mac' }, 'all');
-			vm.onSubmit();
-			expect(f.permissionCards).toBe(false);
+			const remote = await mount({ bypass: true });
+			remote.vm.onSubmit();
+			expect(remote.f.permissionCards).toBe(false);
+			const local = await mount({ bypass: true, machine: 'mac' }, 'all');
+			local.vm.onSubmit();
+			expect(local.f.permissionCards).toBe(false);
 		});
 
 		it('keeps an explicit off across machine and agent switches', async () => {
-			const { f, vm } = await mount({ machine: 'mac' });
+			const { f, vm } = await mount({});
 			vm.toggleCards();
 			expect(f.permissionCards).toBe(false);
-			vm.pickMachine('studio');
-			await nextTick();
 			vm.pickMachine('mac');
+			await nextTick();
+			vm.pickMachine('studio');
 			await nextTick();
 			expect(f.permissionCards).toBe(false);
 			vm.toggleCards();
 			expect(f.permissionCards).toBe(true);
 		});
 
-		it('turns off on a remote machine and back on locally', async () => {
+		it('stays on when switching between local and remote machines', async () => {
 			const { f, vm } = await mount({ machine: 'mac' });
 			expect(f.permissionCards).toBe(true);
 			vm.pickMachine('studio');
 			await nextTick();
-			expect(f.permissionCards).toBe(false);
+			expect(f.permissionCards).toBe(true);
 			vm.pickMachine('mac');
 			await nextTick();
 			expect(f.permissionCards).toBe(true);

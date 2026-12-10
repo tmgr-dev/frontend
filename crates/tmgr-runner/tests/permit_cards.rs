@@ -1341,3 +1341,55 @@ fn the_desktop_policy_is_read_and_written_only_locally() {
         .to_string_lossy()
         .ends_with(".tmp")));
 }
+
+#[test]
+fn linked_machine_gets_approvals_when_remote_control_is_enabled() {
+    use std::os::unix::fs::PermissionsExt;
+    if !sessions_available() {
+        return;
+    }
+    let mut fx = Fx::new();
+    let cfg_dir = fx.cfg.join("tmgr");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    let links = cfg_dir.join("links.toml");
+    let work_canon = fs::canonicalize(&fx.work).unwrap();
+    let write_links = |rc: bool| {
+        fs::write(
+            &links,
+            format!(
+                "[generations]\nlaptop = 1\n[leaders.laptop.scope]\nrepos = [{:?}]\nagents = [\"claude-code\"]\nmax = 4\nremote_control = {rc}\n",
+                work_canon.display().to_string()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&links, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    write_links(true);
+    fx.start();
+
+    let origin = || {
+        Some(tmgr_ipc::api::Origin {
+            link: "laptop".into(),
+            generation: 1,
+        })
+    };
+    let mut worker = Client::connect_as(&fx.run, "worker").unwrap();
+    worker.set_timeouts(Duration::from_secs(60)).unwrap();
+    let mut req = fx.req("claude-code", true);
+    req.origin = origin();
+    let info = worker.create_run(req).unwrap();
+    assert!(info.permission_cards);
+    assert!(argv_of(&fx.run_home(&info.id)).contains("--settings"));
+    let _ = fx.client().kill(&info.id, "kill");
+
+    let mut bp = bypass(fx.req("claude-code", true));
+    bp.origin = origin();
+    let e = worker.create_run(bp).unwrap_err().to_string();
+    assert!(e.contains("permission_cards is accepted only"), "{e}");
+
+    write_links(false);
+    let mut blocked = fx.req("claude-code", true);
+    blocked.origin = origin();
+    let e = worker.create_run(blocked).unwrap_err().to_string();
+    assert!(e.contains("remote-control"), "{e}");
+}

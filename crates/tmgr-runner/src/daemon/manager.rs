@@ -190,7 +190,10 @@ fn spawn_req(spec: &core::SpawnSpec) -> Result<RunCreateReq, String> {
         "name": spec.name,
         "model": spec.model,
         "permission_mode": spec.mode,
-        "permission_cards": false,
+        "permission_cards": spec.permission_cards
+            && spec.remote_spawn
+            && spec.card.is_some()
+            && spec.mode != "bypass",
         "checkpoints": spec.checkpoints,
         "parent_session": spec.parent,
         "spawn_card": spec.card,
@@ -783,6 +786,7 @@ pub(super) mod tests {
             checkpoints: false,
             parent: Some(MGR.into()),
             card: None,
+            remote_spawn: false,
             pin: Some(pin),
         };
         let moved = t.path().join("proj-moved");
@@ -805,6 +809,7 @@ pub(super) mod tests {
             checkpoints: false,
             parent: None,
             card: Some("card_1".into()),
+            remote_spawn: true,
             pin: None,
         };
         assert!(spawn_req(&spec(false)).unwrap().no_sandbox.is_none());
@@ -814,23 +819,61 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn manager_spawned_sessions_never_get_approval_cards() {
-        for (parent, card) in [(Some(MGR), None), (None, Some("card_1"))] {
-            let spec = core::SpawnSpec {
-                profile: "claude-code".into(),
-                cwd: "/w".into(),
-                name: None,
-                model: None,
-                mode: "ask".into(),
-                no_sandbox: false,
-                permission_cards: true,
-                checkpoints: false,
-                parent: parent.map(String::from),
-                card: card.map(String::from),
-                pin: None,
-            };
-            assert!(!spawn_req(&spec).unwrap().permission_cards);
-        }
+    fn remote_signed_spawns_carry_approval_cards_except_in_bypass_and_local_manager_spawns_do_not()
+    {
+        let make = |parent: Option<&str>,
+                    card: Option<&str>,
+                    remote_spawn: bool,
+                    mode: &str,
+                    permission_cards| core::SpawnSpec {
+            profile: "claude-code".into(),
+            cwd: "/w".into(),
+            name: None,
+            model: None,
+            mode: mode.into(),
+            no_sandbox: false,
+            permission_cards,
+            checkpoints: false,
+            parent: parent.map(String::from),
+            card: card.map(String::from),
+            remote_spawn,
+            pin: None,
+        };
+        assert!(
+            spawn_req(&make(None, Some("card_1"), true, "ask", true))
+                .unwrap()
+                .permission_cards
+        );
+        assert!(
+            !spawn_req(&make(None, Some("card_1"), true, "bypass", true))
+                .unwrap()
+                .permission_cards
+        );
+        assert!(
+            !spawn_req(&make(None, Some("card_1"), true, "ask", false))
+                .unwrap()
+                .permission_cards
+        );
+        assert!(
+            !spawn_req(&make(None, None, true, "ask", true))
+                .unwrap()
+                .permission_cards
+        );
+        assert!(
+            !spawn_req(&make(Some(MGR), Some("card_1"), false, "ask", true))
+                .unwrap()
+                .permission_cards
+        );
+        assert!(
+            !spawn_req(&make(None, Some("card_1"), false, "ask", true))
+                .unwrap()
+                .permission_cards
+        );
+        assert!(
+            !spawn_req(&make(Some(MGR), None, false, "ask", true))
+                .unwrap()
+                .permission_cards
+        );
     }
 
     #[test]
@@ -852,6 +895,7 @@ pub(super) mod tests {
             checkpoints: false,
             parent: Some(MGR.into()),
             card: card.map(String::from),
+            remote_spawn: false,
             pin: None,
         };
         host.precheck_spawn(&spec("claude-code", "bypass", Some("card_1")))
