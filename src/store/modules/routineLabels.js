@@ -6,6 +6,7 @@ import {
 } from '@/actions/tmgr/routine-labels';
 
 let loadSeq = 0;
+let committedSeq = 0;
 const byPosition = (a, b) => (a.position ?? 0) - (b.position ?? 0);
 
 const routineLabelsModule = {

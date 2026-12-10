@@ -32,6 +32,9 @@ test('labels event reloads labels then the view, scope disposal unsubscribes', a
 	expect(onChanged).toHaveBeenCalledTimes(1);
 	subscribeToUser.mock.calls[0][1].onReconnect();
 	await flush();
+	expect(onChanged).toHaveBeenCalledTimes(1);
+	subscribeToUser.mock.calls[0][1].onReconnect();
+	await flush();
 	expect(onChanged).toHaveBeenCalledTimes(2);
 	scope.stop();
 	expect(unsubscribeHandler).toHaveBeenCalledWith('App.User.7', 'sub-1');
@@ -42,5 +45,27 @@ test('no subscription without a user', () => {
 	const scope = effectScope();
 	scope.run(() => useRoutineLabelsLive(onChanged));
 	expect(subscribeToUser).not.toHaveBeenCalled();
+	scope.stop();
+});
+
+test('event after disposal does not reload the view', async () => {
+	const scope = effectScope();
+	scope.run(() => useRoutineLabelsLive(onChanged));
+	const handler = subscribeToUser.mock.calls[0][1].onRoutineLabelsChanged;
+	handler();
+	scope.stop();
+	await flush();
+	expect(onChanged).not.toHaveBeenCalled();
+});
+
+test('burst of events is coalesced into one extra refresh', async () => {
+	const scope = effectScope();
+	scope.run(() => useRoutineLabelsLive(onChanged));
+	const handler = subscribeToUser.mock.calls[0][1].onRoutineLabelsChanged;
+	handler();
+	handler();
+	handler();
+	await flush();
+	expect(dispatch).toHaveBeenCalledTimes(2);
 	scope.stop();
 });

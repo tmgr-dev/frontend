@@ -8,6 +8,11 @@ export function useRoutineLabelsLive(onChanged: () => unknown): void {
 	let channel: string | null = null;
 	let subscriptionId: string | null = null;
 
+	let disposed = false;
+	let running = false;
+	let queued = false;
+	let connectedOnce = false;
+
 	const stop = () => {
 		if (channel && subscriptionId)
 			pusher.unsubscribeHandler(channel, subscriptionId);
@@ -16,20 +21,38 @@ export function useRoutineLabelsLive(onChanged: () => unknown): void {
 	};
 
 	const refresh = () => {
+		if (running) {
+			queued = true;
+			return;
+		}
+		running = true;
 		void Promise.resolve()
 			.then(() => store.dispatch('routineLabels/load'))
-			.then(onChanged)
-			.catch(() => undefined);
+			.then(() => (disposed ? undefined : onChanged()))
+			.catch(() => undefined)
+			.finally(() => {
+				running = false;
+				if (queued && !disposed) {
+					queued = false;
+					refresh();
+				}
+			});
+	};
+
+	const onReconnect = () => {
+		if (connectedOnce) refresh();
+		connectedOnce = true;
 	};
 
 	watch(
 		() => store.state.user?.id as number | undefined,
 		(userId) => {
 			stop();
+			connectedOnce = false;
 			if (!userId) return;
 			const id = pusher.subscribeToUser(userId, {
 				onRoutineLabelsChanged: refresh,
-				onReconnect: refresh,
+				onReconnect,
 			});
 			if (id) {
 				channel = `App.User.${userId}`;
@@ -39,5 +62,9 @@ export function useRoutineLabelsLive(onChanged: () => unknown): void {
 		{ immediate: true },
 	);
 
-	if (getCurrentScope()) onScopeDispose(stop);
+	if (getCurrentScope())
+		onScopeDispose(() => {
+			disposed = true;
+			stop();
+		});
 }
