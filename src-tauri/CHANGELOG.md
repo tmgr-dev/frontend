@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.319 — 2026-12-10
+
+- Meetings: turning on the Meeting recorder switch now shows the recorder controls (consent, privacy note, Record, Self-test); before, nothing appeared below the switch (`TM-1297`).
+
 ## 0.9.318 — 2026-12-10
 
 - Manager: the "Desktop may answer" setting is asked once in the sidebar, then lives behind the gear; the "open settings" links on dangerous-prompt cards open it there (`TM-1293`). 0.9.317 was skipped: the tag was pushed without a release commit.
