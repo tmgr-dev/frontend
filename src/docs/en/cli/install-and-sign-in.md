@@ -58,6 +58,14 @@ A `*` marks the current workspace. Switch to another one by its code:
 tmgr ws use <workspace>
 ```
 
+To make a new cloud workspace, give it a name of 1 to 255 characters. The code, the key used in links, is optional: the server makes one from the name unless you pass `--code` with letters, digits, `-` or `_`. A code that is already one of your workspaces is refused before anything is sent. Add `--json` to get the id, code and name as JSON.
+
+```sh
+tmgr ws create "Side project" --code side
+```
+
+It always creates the workspace in the cloud, whichever workspace is selected, and does not switch to it. It needs the `workspaces:create` permission, which `tmgr login` asks for since tmgr 1.0.253. If you signed in earlier, the command ends with exit code 5 and a hint: run `tmgr login` again.
+
 To run a single command in another workspace without switching, add `--ws <workspace>` to it.
 
 This shows the active task and the time you tracked today:

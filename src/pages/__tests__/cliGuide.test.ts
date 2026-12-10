@@ -77,6 +77,7 @@ const POSITIONAL = new Set([
 	'hook install',
 	'init',
 	'ws use',
+	'ws create',
 	'peek',
 	'halt',
 	'runner allow',
