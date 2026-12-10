@@ -5,9 +5,9 @@
 		<div class="flex items-center gap-3">
 			<Switch
 				id="meeting-recorder-toggle"
-				:model-value="enabled"
+				:checked="enabled"
 				:disabled="toggleLocked"
-				@update:model-value="setEnabled"
+				@update:checked="setEnabled"
 			/>
 			<Label for="meeting-recorder-toggle">{{
 				$t('meetings.recorder.toggle')
