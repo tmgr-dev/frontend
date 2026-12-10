@@ -4,6 +4,7 @@ export type AiBackend = 'auto' | 'llm' | 'claude' | 'codex';
 
 export interface AiGenerateRequest {
 	handle?: string | null;
+	requestId?: string | null;
 	prompt: string;
 	cwd?: string;
 	recent: string[];
@@ -53,6 +54,7 @@ export const terminalAiGenerate = (
 ): Promise<AiGenerateResult> =>
 	invoke<AiGenerateResult>('terminal_ai_generate', {
 		handle: req.handle ?? null,
+		requestId: req.requestId ?? null,
 		prompt: req.prompt,
 		cwd: req.cwd ?? null,
 		recent: req.recent,
@@ -63,9 +65,11 @@ export const terminalAiGenerate = (
 
 export const cancelTerminalAiGenerate = (
 	handle?: string | null,
+	requestId?: string | null,
 ): Promise<void> =>
 	invoke<AiGenerateResult>('terminal_ai_generate', {
 		handle: handle ?? null,
+		requestId: requestId ?? null,
 		prompt: '',
 		cwd: null,
 		recent: [],

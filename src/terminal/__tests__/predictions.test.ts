@@ -195,6 +195,26 @@ describe('createPredictions', () => {
 		expect(mirror.value()).toBe('axc');
 	});
 
+	it('reconciles atomic prompt replacement in predictions without sticking stale', () => {
+		const p = createPredictions();
+		p.update(shell({ inputLine: '# list pods' }));
+		expect(p.state(env()).visible).toBe(false);
+
+		p.replaced('kubectl get ');
+		expect(p.state(env()).visible).toBe(false);
+
+		// Delayed old frame must stay ignored
+		p.update(shell({ inputLine: '# list pods' }));
+		expect(p.state(env()).visible).toBe(false);
+
+		// Authoritative replaced frame re-enables predictions immediately
+		p.update(shell({ inputLine: 'kubectl get ' }));
+		expect(p.state(env()).visible).toBe(true);
+		expect(p.state(env()).items.some((i) => i.displayText === 'pods')).toBe(
+			true,
+		);
+	});
+
 	it('does not open popup on empty line or # AI prompt', () => {
 		const p = createPredictions();
 		p.update(shell({ inputLine: '' }));

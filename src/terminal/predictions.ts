@@ -360,6 +360,16 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 			}
 		},
 
+		replaced(nextLine: string): void {
+			if (!stale) staleLine = lastLine;
+			expectedLine = nextLine;
+			stale = true;
+			llmOffer = null;
+			items = [];
+			selectedIndex = 0;
+			userNavigated = false;
+		},
+
 		state(env: AutocompleteEnv): PopupState {
 			const visible = isShown(env);
 			return {

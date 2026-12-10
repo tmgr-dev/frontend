@@ -139,6 +139,8 @@
 			const error = ref<string | null>(null);
 			const result = ref<AiGenerateResult | null>(null);
 			let reqSeq = 0;
+			let activeRequestId: string | null = null;
+			const instanceTag = Math.random().toString(36).slice(2, 10);
 
 			const providerLabel = computed(() =>
 				result.value ? providerDisplayName(result.value.provider) : '',
@@ -152,12 +154,15 @@
 				const text = prompt.value.trim();
 				if (!text || busy.value) return;
 				const mine = ++reqSeq;
+				const requestId = `${instanceTag}-${mine}`;
+				activeRequestId = requestId;
 				busy.value = true;
 				error.value = null;
 				result.value = null;
 				try {
 					const res = await terminalAiGenerate({
 						handle: props.handle,
+						requestId,
 						prompt: text,
 						cwd: props.cwd || undefined,
 						recent: props.recent.slice(-5),
@@ -170,7 +175,10 @@
 					if (mine !== reqSeq) return;
 					error.value = String(err);
 				} finally {
-					if (mine === reqSeq) busy.value = false;
+					if (mine === reqSeq) {
+						busy.value = false;
+						activeRequestId = null;
+					}
 				}
 			};
 
@@ -187,12 +195,18 @@
 				} catch {}
 			};
 
-			const cancel = () => {
-				reqSeq += 1;
-				if (busy.value) {
-					void cancelTerminalAiGenerate(props.handle).catch(() => {});
+			const cancelActive = () => {
+				const id = activeRequestId;
+				activeRequestId = null;
+				if (busy.value && id) {
+					void cancelTerminalAiGenerate(props.handle, id).catch(() => {});
 				}
 				busy.value = false;
+			};
+
+			const cancel = () => {
+				reqSeq += 1;
+				cancelActive();
 				emit('close');
 			};
 
@@ -222,9 +236,7 @@
 
 			onBeforeUnmount(() => {
 				reqSeq += 1;
-				if (busy.value) {
-					void cancelTerminalAiGenerate(props.handle).catch(() => {});
-				}
+				cancelActive();
 			});
 
 			return {

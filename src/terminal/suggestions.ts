@@ -177,6 +177,13 @@ export const createSuggestions = (deps: {
 			refresh(false);
 			llm.onTyped();
 		},
+		onReplaced(nextLine: string) {
+			ac.hide();
+			predictions.replaced(nextLine);
+			render(null);
+			emitPopup();
+			llm.onTyped();
+		},
 		accept(event: AcceptKey): Accepted | null {
 			const hit = ac.accept(event, env());
 			if (hit) {

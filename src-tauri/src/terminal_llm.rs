@@ -279,7 +279,7 @@ struct GateInner {
   last: HashMap<String, Instant>,
   cache: VecDeque<(CacheKey, Option<String>)>,
   ai_seq: u64,
-  ai_active: HashMap<String, (u64, tokio::sync::oneshot::Sender<()>)>,
+  ai_active: HashMap<String, (u64, Option<String>, tokio::sync::oneshot::Sender<()>)>,
 }
 
 #[derive(Default)]
@@ -296,7 +296,7 @@ pub struct AiFlight<'a> {
 impl Drop for AiFlight<'_> {
   fn drop(&mut self) {
     let mut g = lock(&self.gate.inner);
-    if g.ai_active.get(&self.key).is_some_and(|(s, _)| *s == self.seq) {
+    if g.ai_active.get(&self.key).is_some_and(|(s, _, _)| *s == self.seq) {
       g.ai_active.remove(&self.key);
     }
   }
@@ -357,21 +357,29 @@ impl SuggestGate {
     Some(Flight { gate: self, handle: handle.to_owned() })
   }
 
-  pub fn begin_ai(&self, key: &str) -> (AiFlight<'_>, tokio::sync::oneshot::Receiver<()>) {
+  pub fn begin_ai(&self, key: &str, request_id: Option<String>) -> (AiFlight<'_>, tokio::sync::oneshot::Receiver<()>) {
     let mut g = lock(&self.inner);
-    if let Some((_, prev_tx)) = g.ai_active.remove(key) {
+    if let Some((_, _, prev_tx)) = g.ai_active.remove(key) {
       let _ = prev_tx.send(());
     }
     g.ai_seq = g.ai_seq.wrapping_add(1);
     let seq = g.ai_seq;
     let (tx, rx) = tokio::sync::oneshot::channel();
-    g.ai_active.insert(key.to_owned(), (seq, tx));
+    g.ai_active.insert(key.to_owned(), (seq, request_id, tx));
     (AiFlight { gate: self, key: key.to_owned(), seq }, rx)
   }
 
-  pub fn cancel_ai(&self, key: &str) -> bool {
+  pub fn cancel_ai(&self, key: &str, request_id: Option<&str>) -> bool {
     let mut g = lock(&self.inner);
-    if let Some((_, tx)) = g.ai_active.remove(key) {
+    let matches = match (g.ai_active.get(key), request_id) {
+      (Some((_, active_id, _)), Some(req_id)) => active_id.as_deref() == Some(req_id),
+      (Some(_), None) => true,
+      (None, _) => false,
+    };
+    if !matches {
+      return false;
+    }
+    if let Some((_, _, tx)) = g.ai_active.remove(key) {
       let _ = tx.send(());
       true
     } else {
@@ -450,6 +458,7 @@ pub async fn terminal_ai_generate<R: Runtime>(
   app: AppHandle<R>,
   gate: State<'_, SuggestGate>,
   handle: Option<String>,
+  request_id: Option<String>,
   prompt: String,
   cwd: Option<String>,
   recent: Vec<String>,
@@ -459,8 +468,9 @@ pub async fn terminal_ai_generate<R: Runtime>(
 ) -> Result<AiGenerateResult, String> {
   require_label(webview.label(), LABEL)?;
   let slot_key = handle.as_deref().filter(|s| !s.is_empty()).unwrap_or("default");
+  let req_id = request_id.filter(|s| !s.is_empty());
   if cancel_only == Some(true) {
-    gate.cancel_ai(slot_key);
+    gate.cancel_ai(slot_key, req_id.as_deref());
     return Ok(AiGenerateResult { command: String::new(), provider: "cancelled".into() });
   }
   let hash_line = normalize_ai_prompt(&prompt)?;
@@ -469,7 +479,7 @@ pub async fn terminal_ai_generate<R: Runtime>(
   let context = prepare_context(input.line, input.cwd, input.recent, input.last_exit, input.home)
     .map_err(|_| "Prompt appears to contain a secret and was not sent".to_string())?;
   let mode = backend.unwrap_or_default();
-  let (_flight, mut cancel_rx) = gate.begin_ai(slot_key);
+  let (_flight, mut cancel_rx) = gate.begin_ai(slot_key, req_id);
 
   let settings = tauri::async_runtime::spawn_blocking({
     let app = app.clone();
@@ -874,17 +884,20 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn ai_gate_enforces_single_flight_and_explicit_cancellation() {
+  async fn ai_gate_enforces_single_flight_and_request_scoped_cancellation() {
     let gate = SuggestGate::default();
-    let (f1, mut rx1) = gate.begin_ai("pane-1");
+    let (f1, mut rx1) = gate.begin_ai("pane-1", Some("req-1".into()));
     // Starting a second request on the same handle cancels the first immediately
-    let (f2, mut rx2) = gate.begin_ai("pane-1");
+    let (f2, mut rx2) = gate.begin_ai("pane-1", Some("req-2".into()));
     assert!(rx1.try_recv().is_ok());
     assert!(rx2.try_recv().is_err());
-    // Explicit cancel triggers the active receiver and removes the slot
-    assert!(gate.cancel_ai("pane-1"));
+    // A delayed cancel for the old request ID must NOT cancel the newer active request
+    assert!(!gate.cancel_ai("pane-1", Some("req-1")));
+    assert!(rx2.try_recv().is_err());
+    // Matching request ID cancels the active receiver and removes the slot
+    assert!(gate.cancel_ai("pane-1", Some("req-2")));
     assert!(rx2.try_recv().is_ok());
-    assert!(!gate.cancel_ai("pane-1"));
+    assert!(!gate.cancel_ai("pane-1", Some("req-2")));
     drop(f1);
     drop(f2);
   }

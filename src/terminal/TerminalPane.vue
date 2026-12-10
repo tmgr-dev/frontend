@@ -308,6 +308,7 @@
 
 			const replacePromptLine = (text: string) => {
 				currentInputLine.value = promptMirror.onReplace(text);
+				suggestions?.onReplaced(text);
 				ignoreNextPasteMirror = true;
 				controller.onInput(CLEAR_LINE);
 				xterm?.term.paste(text);
@@ -755,7 +756,8 @@
 					onChange: syncBlocks,
 				});
 				xterm.term.onData((data) => {
-					if (canPromptEdit() && !ignoreNextPasteMirror) {
+					if (ignoreNextPasteMirror) return;
+					if (canPromptEdit()) {
 						currentInputLine.value = promptMirror.onTyped(data);
 					}
 					suggestions?.onTyped(data);
