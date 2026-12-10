@@ -554,6 +554,7 @@
 	import { useFeatureToggles } from '@/composable/useFeatureToggles';
 	import { useRoutineDrag } from '@/composable/useRoutineDrag';
 	import { useRoutineLabels } from '@/composable/useRoutineLabels';
+	import { useRoutineLabelsLive } from '@/composable/useRoutineLabelsLive';
 	import type { RoutineEntry, ViewId } from '@/types/dailyRoutine';
 	import { currentLocale, t } from '@/i18n';
 	import {
@@ -596,6 +597,7 @@
 	import { useStore } from 'vuex';
 
 	const store = useStore();
+	useRoutineLabelsLive();
 	const { toast } = useToast();
 	const rootRef = ref<HTMLElement | null>(null);
 	const fileRef = ref<HTMLInputElement | null>(null);

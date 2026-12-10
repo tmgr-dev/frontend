@@ -643,6 +643,13 @@ export function usePusher(): UsePusherReturn {
 				});
 			});
 
+			channel.listen('.routine-labels.changed', () => {
+				const sub = subscriptions.get(channelName);
+				if (sub) {
+					sub.handlers.forEach((h) => h.onRoutineLabelsChanged?.());
+				}
+			});
+
 			channel.listen('.agent.step', (data: AgentStepEvent) => {
 				const sub = routed(channelName, data);
 				if (sub) {

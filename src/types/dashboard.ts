@@ -840,6 +840,7 @@ export interface EventHandlers {
 	onTaskAssignmentChanged?: (event: TaskAssignmentEvent) => void;
 	onMemberStatusChanged?: (member: TeamMemberStatus) => void;
 	onNotificationCreated?: (data: any) => void;
+	onRoutineLabelsChanged?: () => void;
 	onCommentAdded?: (comment: any) => void;
 	onCommentUpdated?: (comment: any) => void;
 	onCommentDeleted?: (comment: any) => void;

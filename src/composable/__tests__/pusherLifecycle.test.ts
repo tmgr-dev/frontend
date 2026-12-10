@@ -745,3 +745,13 @@ describe('workspace events on the member channel', () => {
 		expect(joined(instances)).toEqual([]);
 	});
 });
+
+test('routine-labels.changed on the user channel reaches the handler', () => {
+	const { api, instances } = loadPusher();
+	api.setRealtimeUser(3);
+	const handler = jest.fn();
+	api.usePusher().subscribeToUser(3, { onRoutineLabelsChanged: handler });
+	const channel = instances[0].channels.get('App.User.3');
+	channel.callbacks['.routine-labels.changed']({});
+	expect(handler).toHaveBeenCalledTimes(1);
+});
