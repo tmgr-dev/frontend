@@ -57,6 +57,18 @@ const SOURCE_DESC: Record<ShellSuggest['source'], string> = {
 	make: 'Make target',
 };
 
+export const applyLocalPromptEdit = (current: string, data: string): string => {
+	if (!data) return current;
+	if (data === '\x03' || data === '\x15') return '';
+	if (data === '\x7f' || data === '\x08') {
+		const chars = Array.from(current);
+		chars.pop();
+		return chars.join('');
+	}
+	if (/[\u0000-\u001f\u007f]/.test(data)) return current;
+	return current + data;
+};
+
 export const createPredictions = (deps?: { history?: HistoryStore }) => {
 	let blocked = true;
 	let shell: ShellStateView | null = null;
@@ -64,6 +76,7 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 	let lastLine = '';
 	let dismissed = false;
 	let stale = false;
+	let staleLine: string | null = null;
 	let selectedIndex = 0;
 	let userNavigated = false;
 	let items: PredictionItem[] = [];
@@ -198,8 +211,19 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 			blocked =
 				!next || !next.integration || !next.atPrompt || !!next.nativeSuggest;
 			shell = blocked ? null : next;
-			stale = false;
 			const nextLine = shell?.inputLine ?? '';
+			if (blocked) {
+				stale = false;
+				staleLine = null;
+			} else if (stale) {
+				// Ignore delayed pre-keystroke shell frames reporting the old input line
+				if (nextLine === staleLine) {
+					items = [];
+					return;
+				}
+				stale = false;
+				staleLine = null;
+			}
 			if (nextLine !== lastLine) {
 				lastLine = nextLine;
 				dismissed = false;
@@ -221,7 +245,8 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 		},
 
 		typed(data: string): void {
-			// Invalidate all predictions on any input until onShell supplies fresh matching state
+			// Invalidate all predictions on any input until onShell supplies a new matching line
+			if (!stale) staleLine = lastLine;
 			stale = true;
 			llmOffer = null;
 			items = [];
@@ -310,6 +335,7 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 			lastLine = '';
 			dismissed = false;
 			stale = false;
+			staleLine = null;
 			selectedIndex = 0;
 			userNavigated = false;
 			items = [];

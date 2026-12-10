@@ -109,11 +109,29 @@ fn cli_prompt(context: &str) -> String {
 }
 
 fn claude_cli_args(prompt: &str) -> Vec<String> {
-  vec!["-p".into(), "--model".into(), "haiku".into(), prompt.to_owned()]
+  vec![
+    "-p".into(),
+    "--model".into(),
+    "haiku".into(),
+    "--tools".into(),
+    String::new(),
+    "--strict-mcp-config".into(),
+    "--no-session-persistence".into(),
+    prompt.to_owned(),
+  ]
 }
 
 fn codex_cli_args(prompt: &str) -> Vec<String> {
-  vec!["exec".into(), "--sandbox".into(), "read-only".into(), "--skip-git-repo-check".into(), prompt.to_owned()]
+  vec![
+    "exec".into(),
+    "--sandbox".into(),
+    "read-only".into(),
+    "--skip-git-repo-check".into(),
+    "--ephemeral".into(),
+    "-c".into(),
+    "mcp_servers={}".into(),
+    prompt.to_owned(),
+  ]
 }
 
 enum CliError {
@@ -130,8 +148,16 @@ impl CliError {
 }
 
 async fn run_cli_generate(program: &str, args: &[String], timeout: Duration) -> Result<String, CliError> {
+  // Isolate the CLI inside an empty temporary directory so it cannot inspect workspace files.
+  let sandbox_dir = tempfile::tempdir().map_err(|err| CliError::Failed(format!("Failed to prepare isolated workspace: {err}")))?;
   let mut cmd = Command::new(program);
-  cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+  cmd
+    .args(args)
+    .current_dir(sandbox_dir.path())
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
   let output = match tokio::time::timeout(timeout, cmd.output()).await {
     Ok(Ok(out)) => out,
     Ok(Err(err)) if err.kind() == ErrorKind::NotFound => {
@@ -622,8 +648,14 @@ mod tests {
 
   #[test]
   fn cli_args_use_official_claude_haiku_and_codex_exec() {
-    assert_eq!(claude_cli_args("hello"), vec!["-p", "--model", "haiku", "hello"]);
-    assert_eq!(codex_cli_args("hello"), vec!["exec", "--sandbox", "read-only", "--skip-git-repo-check", "hello"]);
+    assert_eq!(
+      claude_cli_args("hello"),
+      vec!["-p", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "hello"]
+    );
+    assert_eq!(
+      codex_cli_args("hello"),
+      vec!["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "-c", "mcp_servers={}", "hello"]
+    );
   }
 
   #[test]

@@ -1,6 +1,6 @@
 import type { AutocompleteEnv } from '../autocomplete';
 import { createHistoryStore } from '../historyStore';
-import { createPredictions } from '../predictions';
+import { applyLocalPromptEdit, createPredictions } from '../predictions';
 import type { ShellStateView } from '../types';
 
 const env = (patch: Partial<AutocompleteEnv> = {}): AutocompleteEnv => ({
@@ -121,7 +121,7 @@ describe('createPredictions', () => {
 		expect(p.state(env()).visible).toBe(false);
 	});
 
-	it('invalidates predictions on typed() until the next onShell() arrives', () => {
+	it('invalidates predictions on typed() and ignores delayed pre-keystroke shell frames', () => {
 		const p = createPredictions();
 		p.update(shell({ inputLine: 'git st' }));
 		expect(p.state(env()).visible).toBe(true);
@@ -131,10 +131,26 @@ describe('createPredictions', () => {
 		expect(p.state(env()).visible).toBe(false);
 		expect(p.handleKey({ key: 'Tab' }, env())).toBeNull();
 
-		// Fresh shell state re-enables with updated suffix
+		// A delayed shell frame still reporting the old line must NOT reopen stale predictions
+		p.update(shell({ inputLine: 'git st' }));
+		expect(p.state(env()).visible).toBe(false);
+		expect(p.handleKey({ key: 'Tab' }, env())).toBeNull();
+
+		// Fresh shell state with the new line re-enables with updated suffix
 		p.update(shell({ inputLine: 'git sta' }));
 		expect(p.state(env()).visible).toBe(true);
 		expect(p.state(env()).items[0].insertText).not.toBe('atus ');
+	});
+
+	it('mirrors local prompt edits synchronously for fast # ... + Enter', () => {
+		let line = '';
+		line = applyLocalPromptEdit(line, '# find big');
+		line = applyLocalPromptEdit(line, ' files');
+		expect(line).toBe('# find big files');
+		line = applyLocalPromptEdit(line, '\x7f');
+		expect(line).toBe('# find big file');
+		line = applyLocalPromptEdit(line, '\x15');
+		expect(line).toBe('');
 	});
 
 	it('does not open popup on empty line or # AI prompt', () => {

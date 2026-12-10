@@ -130,7 +130,7 @@
 	import { LOCAL_ID } from './machines';
 	import ManagerChatPicker from './ManagerChatPicker.vue';
 	import { registerPane } from './paneRegistry';
-	import type { PopupState } from './predictions';
+	import { applyLocalPromptEdit, type PopupState } from './predictions';
 	import { createSuggestions } from './suggestions';
 	import type { ProgramRecord, ShellStateView } from './types';
 
@@ -742,7 +742,15 @@
 					term: xterm.term,
 					onChange: syncBlocks,
 				});
-				xterm.term.onData((data) => suggestions?.onTyped(data));
+				xterm.term.onData((data) => {
+					if (canPromptEdit()) {
+						currentInputLine.value = applyLocalPromptEdit(
+							currentInputLine.value,
+							data,
+						);
+					}
+					suggestions?.onTyped(data);
+				});
 				xterm.term.onWriteParsed(() => {
 					suggestions?.onWritten();
 					blockTracker?.onWritten();
