@@ -759,6 +759,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			key: null as string | null,
 			agent: 'claude' as SpawnAgent,
 			model: AGENT_MODELS.claude[0],
+			keepBypass: false,
 			choices: {} as Partial<Record<SpawnAgent, ModelChoice[]>>,
 		},
 
@@ -1993,6 +1994,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			store.switcher.key = roomKey(info.room);
 			store.switcher.agent = agent;
 			store.switcher.model = store.switchModels[0];
+			store.switcher.keepBypass = !!info.switch_bypass;
 			store.switcher.error = '';
 			store.switcher.open = true;
 			modelTouched = false;
@@ -2011,10 +2013,15 @@ export const createManagerStore = (api: ManagerApi) => {
 			modelTouched = true;
 		},
 
+		setSwitchKeepBypass(keep: boolean) {
+			store.switcher.keepBypass = keep;
+		},
+
 		closeSwitch() {
 			store.switcher.open = false;
 			store.switcher.error = '';
 			store.switcher.key = null;
+			store.switcher.keepBypass = false;
 		},
 
 		async submitSwitch() {
@@ -2035,7 +2042,9 @@ export const createManagerStore = (api: ManagerApi) => {
 			sw.busy = true;
 			sw.error = '';
 			try {
-				const result = await api.switchAgent(info.room, sw.agent, sw.model);
+				const result = sw.keepBypass
+					? await api.switchAgent(info.room, sw.agent, sw.model, true)
+					: await api.switchAgent(info.room, sw.agent, sw.model);
 				const nextId = result?.new_session?.id;
 				if (
 					typeof nextId !== 'string' ||

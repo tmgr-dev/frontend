@@ -799,4 +799,27 @@ describe('manager dialogs', () => {
 			expect(html).toContain(label);
 		expect(html).toContain('Switch to claude · fable');
 	});
+
+	it('SwitchAgentDialog warns when sourceBypass is active and shows keep-bypass checkbox', async () => {
+		const html = await render('SwitchAgentDialog', {
+			agent: 'codex',
+			model: 'default',
+			models: ['default'],
+			current: 'claude',
+			sourceBypass: true,
+			keepBypass: true,
+		});
+		expect(html).toContain('Bypass / unrestricted mode active');
+		expect(html).toContain('Preserve bypass / unrestricted mode on the new session');
+	});
+
+	it('RateLimitBanner renders limit text and Switch agent CTA when switchable', async () => {
+		const html = await render('RateLimitBanner', {
+			limit: { line: '5-hour limit reached · resets 3pm', at_ms: 1700000000000 },
+			canSwitch: true,
+		});
+		expect(html).toContain('Usage limit reached');
+		expect(html).toContain('5-hour limit reached · resets 3pm');
+		expect(html).toContain('Switch agent');
+	});
 });

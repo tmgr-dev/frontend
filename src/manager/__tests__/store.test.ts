@@ -1371,6 +1371,35 @@ describe('detail panel and dialogs', () => {
 		expect(store.switcher.open).toBe(false);
 	});
 
+	it('preserves keepBypass by default when switching a remote bypass session', async () => {
+		const next: RoomRef = { kind: 'session', machine: 'mac', session: 's2' };
+		const rooms = jest
+			.fn()
+			.mockResolvedValueOnce([
+				{
+					...info(S1),
+					local: false,
+					switch_available: true,
+					switch_bypass: true,
+				},
+				info(MGR),
+			])
+			.mockResolvedValue([
+				{ ...info(next), local: false },
+				{ ...info(S1), local: false },
+				info(MGR),
+			]);
+		const switchAgent = jest.fn(async () => ({ new_session: { id: 's2' } }));
+		const { store } = setup({ rooms, switchAgent });
+		await store.init();
+		await store.select(S1_KEY);
+		store.openSwitch();
+		expect(store.switcher.keepBypass).toBe(true);
+		await store.submitSwitch();
+		expect(switchAgent).toHaveBeenCalledWith(S1, 'claude', 'default', true);
+		expect(store.activeKey).toBe(roomKey(next));
+	});
+
 	it('keeps a recovery message naming the successor if room refresh cannot find it', async () => {
 		const rooms = jest
 			.fn()

@@ -214,7 +214,7 @@ pub trait RelayPort: Send + Sync {
   fn resolve_dialog_rpc(&self, _room: &RoomRef, _dialog_id: &str, _option_index: Option<u8>, _cancel: Option<bool>, _presence: Option<tmgr_ipc::chat::DialogPresenceProof>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     Err("chat sync is not set up".into())
   }
-  fn switch_session(&self, _room: &RoomRef, _to_profile: &str, _to_model: &str) -> Result<String, String> {
+  fn switch_session(&self, _room: &RoomRef, _to_profile: &str, _to_model: &str, _keep_bypass: bool) -> Result<String, String> {
     Err("chat sync is not set up".into())
   }
   fn switch_models_for(&self, _machine: &str, _profile: &str) -> Vec<String> {

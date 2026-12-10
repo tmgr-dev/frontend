@@ -2631,7 +2631,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     self.live_indexes(&g).into_iter().find(|stored| stored.index.machine == machine).and_then(|stored| stored.index.switch_models.get(profile).cloned()).unwrap_or_default()
   }
 
-  pub fn switch_session(&self, room: &RoomRef, to_profile: &str, to_model: &str) -> Result<String, String> {
+  pub fn switch_session(&self, room: &RoomRef, to_profile: &str, to_model: &str, keep_bypass: bool) -> Result<String, String> {
     if room.kind != RoomKind::Session {
       return Err("select an agent session".into());
     }
@@ -2708,6 +2708,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         from_model,
         to_profile: to_profile.to_owned(),
         to_model: to_model.to_owned(),
+        keep_bypass,
         nonce,
         ts_ms: now,
         exp_ms: now.saturating_add(tmgr_spawn_auth::MAX_SWITCH_TTL_MS),
@@ -2870,8 +2871,8 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
   fn sign_dialog_presence(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
     RelayEngine::sign_dialog_presence(self, challenge, session, dialog_id, option)
   }
-  fn switch_session(&self, room: &RoomRef, to_profile: &str, to_model: &str) -> Result<String, String> {
-    RelayEngine::switch_session(self, room, to_profile, to_model)
+  fn switch_session(&self, room: &RoomRef, to_profile: &str, to_model: &str, keep_bypass: bool) -> Result<String, String> {
+    RelayEngine::switch_session(self, room, to_profile, to_model, keep_bypass)
   }
   fn switch_models_for(&self, machine: &str, profile: &str) -> Vec<String> {
     RelayEngine::switch_models_for(self, machine, profile)
@@ -2928,6 +2929,8 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         artifact_count: None,
         active_dialog: None,
         capture_blocked: None,
+        limit_hit: None,
+        switch_bypass: false,
         switch_available: false,
         can_stop: false,
         can_dismiss_questions: false,
@@ -2965,6 +2968,8 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           r.artifact_count = ir.artifact_count;
           r.active_dialog = ir.active_dialog.clone();
           r.capture_blocked = ir.capture_blocked;
+          r.limit_hit = ir.limit_hit.clone();
+          r.switch_bypass = ir.switch_bypass;
           r.switch_available = ir.switch_available;
           r.can_stop = can_stop;
           r.can_dismiss_questions = session_ctrl;
@@ -2993,6 +2998,8 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
             artifact_count: ir.artifact_count,
             active_dialog: ir.active_dialog.clone(),
             capture_blocked: ir.capture_blocked,
+            limit_hit: ir.limit_hit.clone(),
+            switch_bypass: ir.switch_bypass,
             switch_available: ir.switch_available,
             can_stop,
             can_dismiss_questions: session_ctrl,

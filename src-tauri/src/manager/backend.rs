@@ -175,6 +175,10 @@ pub struct RoomInfo {
   pub active_dialog: Option<tmgr_ipc::chat::InteractiveDialog>,
   #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_capture_blocked")]
   pub capture_blocked: Option<tmgr_ipc::chat::CaptureBlocked>,
+  #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_limit_hit")]
+  pub limit_hit: Option<tmgr_ipc::api::LimitHit>,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub switch_bypass: bool,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub switch_available: bool,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -225,6 +229,13 @@ where
   D: serde::Deserializer<'de>,
 {
   Ok(Option::<serde_json::Value>::deserialize(d)?.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+pub(crate) fn lenient_limit_hit<'de, D>(d: D) -> Result<Option<tmgr_ipc::api::LimitHit>, D::Error>
+where
+  D: serde::Deserializer<'de>,
+{
+  Ok(Option::<serde_json::Value>::deserialize(d)?.and_then(|v| serde_json::from_value::<tmgr_ipc::api::LimitHit>(v).ok()).filter(tmgr_chat_relay::rooms::valid_limit_hit))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -465,6 +476,8 @@ impl ManagerBackend for StubBackend {
         artifact_count: None,
         active_dialog: None,
         capture_blocked: None,
+        limit_hit: None,
+        switch_bypass: false,
         switch_available: false,
         can_stop: false,
         can_dismiss_questions: true,
@@ -498,6 +511,8 @@ impl ManagerBackend for StubBackend {
           artifact_count: None,
           active_dialog: None,
           capture_blocked: None,
+          limit_hit: None,
+          switch_bypass: false,
           switch_available: true,
           can_stop: true,
           can_dismiss_questions: true,

@@ -831,7 +831,14 @@ pub async fn manager_folder_create_worktree<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn manager_switch_agent<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef, agent: String, model: String) -> Result<serde_json::Value, String> {
+pub async fn manager_switch_agent<R: Runtime>(
+  window: tauri::Webview<R>,
+  app: AppHandle<R>,
+  room: RoomRef,
+  agent: String,
+  model: String,
+  keep_bypass: Option<bool>,
+) -> Result<serde_json::Value, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
   }
@@ -840,17 +847,18 @@ pub async fn manager_switch_agent<R: Runtime>(window: tauri::Webview<R>, app: Ap
   }
   let session = room.session.clone().ok_or("missing session id")?;
   let target = agent_to_profile(&agent).ok_or_else(|| "unknown agent".to_owned())?;
+  let keep_bypass = keep_bypass.unwrap_or(false);
   let backend = backend_of(&app)?;
   let room_for_check = room.clone();
   let local = blocking(move || Ok(local_switch_room(&backend.rooms()?, &room_for_check))).await?;
   if !local {
     let relay = relay_of(&app)?;
-    let next_id = blocking(move || relay.switch_session(&room, target, &model)).await?;
+    let next_id = blocking(move || relay.switch_session(&room, target, &model, keep_bypass)).await?;
     let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
     return Ok(serde_json::json!({ "new_session": { "id": next_id } }));
   }
   let runner = app.try_state::<crate::runner::Runner>().ok_or("the runner is not available")?.inner().clone();
-  let result = blocking(move || runner.switch_plain(&session, target, &model)).await?;
+  let result = blocking(move || runner.switch_plain(&session, target, &model, keep_bypass)).await?;
   let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
   serde_json::to_value(result).map_err(|e| e.to_string())
 }

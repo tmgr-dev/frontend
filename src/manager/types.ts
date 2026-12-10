@@ -281,6 +281,11 @@ export interface CaptureBlocked {
 	state: 'unset' | 'denied' | 'granted';
 }
 
+export interface LimitHit {
+	line: string;
+	at_ms: number;
+}
+
 export interface RoomInfo {
 	room: RoomRef;
 	title: string;
@@ -300,6 +305,8 @@ export interface RoomInfo {
 	artifact_count?: number;
 	active_dialog?: InteractiveDialog;
 	capture_blocked?: CaptureBlocked;
+	limit_hit?: LimitHit;
+	switch_bypass?: boolean;
 	switch_available?: boolean;
 	can_stop?: boolean;
 	can_rename?: boolean;

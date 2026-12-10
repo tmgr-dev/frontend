@@ -404,11 +404,13 @@ export const managerSwitchAgent = (
 	room: RoomRef,
 	agent: string,
 	model: string,
+	keepBypass?: boolean,
 ): Promise<{ new_session: { id: string } }> =>
 	invoke<{ new_session: { id: string } }>('manager_switch_agent', {
 		room,
 		agent,
 		model,
+		...(keepBypass ? { keepBypass: true } : {}),
 	});
 
 const commandMissing = (e: unknown) =>

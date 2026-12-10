@@ -279,8 +279,8 @@ impl RelayPort for SwitchRelay {
   fn sign_dialog_presence(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
     self.cur().sign_dialog_presence(challenge, session, dialog_id, option)
   }
-  fn switch_session(&self, room: &RoomRef, to_profile: &str, to_model: &str) -> Result<String, String> {
-    self.cur().switch_session(room, to_profile, to_model)
+  fn switch_session(&self, room: &RoomRef, to_profile: &str, to_model: &str, keep_bypass: bool) -> Result<String, String> {
+    self.cur().switch_session(room, to_profile, to_model, keep_bypass)
   }
   fn switch_models_for(&self, machine: &str, profile: &str) -> Vec<String> {
     self.cur().switch_models_for(machine, profile)

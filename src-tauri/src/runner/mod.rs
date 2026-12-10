@@ -217,14 +217,14 @@ impl Runner {
     self.connect()?.0.call_within(method, params, deadline).map_err(err)
   }
 
-  pub fn switch_plain(&self, session: &str, to: &str, model: &str) -> Result<tmgr_ipc::api::SwitchResp, String> {
+  pub fn switch_plain(&self, session: &str, to: &str, model: &str, keep_bypass: bool) -> Result<tmgr_ipc::api::SwitchResp, String> {
     self.gate()?;
     api::check_session_id(session)?;
     let (mut conn, welcome) = self.connect()?;
     if !welcome.has(caps::SWITCH_V1) || !welcome.has(caps::SWITCH_MODEL_V1) {
       return Err("Update the tmgr runner to switch an agent with a model".to_owned());
     }
-    let req = tmgr_ipc::api::SwitchReq { session: session.to_owned(), to: to.to_owned(), model: Some(model.to_owned()) };
+    let req = tmgr_ipc::api::SwitchReq { session: session.to_owned(), to: to.to_owned(), model: Some(model.to_owned()), keep_bypass };
     let value = serde_json::to_value(req).map_err(|e| e.to_string())?;
     let reply = conn.call(method::SESSIONS_SWITCH, value).map_err(err)?;
     let out: tmgr_ipc::api::SwitchResp = serde_json::from_value(reply).map_err(|e| format!("invalid switch reply: {e}"))?;
@@ -701,9 +701,9 @@ mod tests {
   #[test]
   fn switch_plain_sends_the_selected_model_to_the_runner() {
     let (runner, _, servers, _dir) = mock_runner(true);
-    let out = runner.switch_plain(SID, "codex", "gpt-6.2-astra").unwrap();
+    let out = runner.switch_plain(SID, "codex", "gpt-6.2-astra", false).unwrap();
     assert_eq!(out.new_session.handoff_from.as_deref(), Some(SID));
-    let out_default = runner.switch_plain(SID, "opencode", "default").unwrap();
+    let out_default = runner.switch_plain(SID, "opencode", "default", false).unwrap();
     assert_eq!(out_default.new_session.profile.as_deref(), Some("opencode"));
     let logs: Vec<_> = servers.lock().unwrap().drain(..).map(|h| h.join().unwrap()).collect();
     let call = logs.iter().flat_map(|l| &l.requests).find(|r| r["method"] == method::SESSIONS_SWITCH).unwrap();
@@ -725,7 +725,7 @@ mod tests {
       });
       let runner = Runner::new(dir.path().join("runner.json"), connector);
       runner.set_enabled(true).unwrap();
-      let e = runner.switch_plain(SID, "codex", "gpt-6.2-astra").unwrap_err();
+      let e = runner.switch_plain(SID, "codex", "gpt-6.2-astra", false).unwrap_err();
       assert!(e.contains("Update the tmgr runner"), "{missing}: {e}");
       let log = server.lock().unwrap().take().unwrap().join().unwrap();
       assert!(log.requests.is_empty(), "{missing}");
@@ -765,7 +765,7 @@ mod tests {
       });
       let runner = Runner::new(dir.path().join("runner.json"), connector);
       runner.set_enabled(true).unwrap();
-      let e = runner.switch_plain(SID, "codex", model).unwrap_err();
+      let e = runner.switch_plain(SID, "codex", model, false).unwrap_err();
       assert!(e.contains("did not confirm"), "{label}: {e}");
       let _ = server.lock().unwrap().take().unwrap().join().unwrap();
     }

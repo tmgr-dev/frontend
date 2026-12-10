@@ -210,6 +210,12 @@
 							<span v-if="info.unrestricted" class="bypass">{{
 								$t('manager.list.bypass')
 							}}</span>
+							<span
+								v-if="info.limit_hit"
+								class="rlimit"
+								:title="info.limit_hit.line"
+								>{{ $t('manager.list.rateLimit') }}</span
+							>
 							<span v-if="info.stuck" class="stuck">{{ info.stuck }}</span>
 							<span class="ptxt">{{ preview(info) }}</span>
 						</span>

@@ -355,6 +355,15 @@
 					"
 					@open-settings="focusPermitPolicy"
 				/>
+				<RateLimitBanner
+					v-if="activeInfo?.limit_hit && activeInfo.room.kind === 'session'"
+					:limit="activeInfo.limit_hit"
+					:can-switch="
+						activeInfo.local === true || activeInfo.switch_available === true
+					"
+					:busy="store.switcher.busy"
+					@switch="store.openSwitch()"
+				/>
 				<CaptureBlockedBanner
 					v-if="
 						activeInfo?.capture_blocked && activeInfo.room.kind === 'session'
@@ -535,10 +544,13 @@
 			:labels="store.switchLabels"
 			:current="activeInfo?.agent"
 			:current-model="activeInfo?.model"
+			:source-bypass="activeInfo?.switch_bypass === true"
+			:keep-bypass="store.switcher.keepBypass"
 			:busy="store.switcher.busy"
 			:error="store.switcher.error"
 			@pick="store.pickSwitchAgent"
 			@update:model="store.pickSwitchModel"
+			@update:keep-bypass="store.setSwitchKeepBypass"
 			@submit="store.submitSwitch()"
 			@cancel="store.closeSwitch()"
 		/>
@@ -715,6 +727,7 @@
 	import PermitPolicy from './components/PermitPolicy.vue';
 	import PollCard from './components/PollCard.vue';
 	import QuestionsPocketPopover from './components/QuestionsPocketPopover.vue';
+	import RateLimitBanner from './components/RateLimitBanner.vue';
 	import RemotePolicy from './components/RemotePolicy.vue';
 	import RunnerAddedNotice from './components/RunnerAddedNotice.vue';
 	import SearchPanel from './components/SearchPanel.vue';
@@ -821,6 +834,7 @@
 			OpenInMenu,
 			MiniOutboxDialog,
 			NewSessionDialog,
+			RateLimitBanner,
 			ResetIdentityDialog,
 			RunnerAddedNotice,
 			RevokeConfirmDialog,

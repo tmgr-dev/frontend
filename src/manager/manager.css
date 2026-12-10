@@ -3362,6 +3362,7 @@ html.dark .manager .tools ul {
 	text-overflow: ellipsis;
 }
 .manager .bypass,
+.manager .rlimit,
 .manager .stuck {
 	padding: 2px 8px;
 	border-radius: 999px;
@@ -3374,10 +3375,62 @@ html.dark .manager .tools ul {
 	background: var(--fix-bg);
 	color: var(--fix-fg);
 }
+.manager .rlimit {
+	background: var(--fix-bg);
+	color: var(--fix-fg);
+	text-transform: none;
+}
 .manager .stuck {
 	background: var(--progress-bg);
 	color: var(--progress-fg);
 	text-transform: none;
+}
+.manager .rlimit-banner {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 10px 14px;
+	margin: 0 12px 8px;
+	border-radius: var(--r-panel);
+	background: var(--fix-bg);
+	border: 1px solid var(--fix-fg);
+	color: var(--fix-fg);
+}
+.manager .rlimit-body {
+	flex: 1;
+	min-width: 0;
+}
+.manager .rlimit-title {
+	font-weight: 700;
+	font-size: 13px;
+}
+.manager .rlimit-line {
+	font-size: 12px;
+	margin-top: 2px;
+	opacity: 0.9;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.manager .swb-bypass-warn {
+	margin: 12px 0;
+	padding: 10px 12px;
+	border-radius: var(--r-panel);
+	background: var(--fix-bg);
+	border: 1px solid var(--fix-fg);
+	color: var(--fix-fg);
+	font-size: 12px;
+}
+.manager .swb-bypass-warn p {
+	margin: 4px 0 8px;
+}
+.manager .swb-bypass-check {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-weight: 600;
+	cursor: pointer;
 }
 
 .manager .dcard.spawn {

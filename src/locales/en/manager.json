@@ -18,6 +18,7 @@
 		"newSession": "New session",
 		"newSessionOn": "New agent session on {label}",
 		"noSessions": "No sessions yet. Press New session to start one. Sessions started with the tmgr runner on this machine appear here too.",
+		"rateLimit": "Rate limit",
 		"mainMachine": "Main · {label}",
 		"subMachine": "{label} · Sub-manager",
 		"thisComputer": "This computer",
@@ -662,7 +663,14 @@
 		"historyStays": "Chat history stays. It lives in TMGR, not in the agent.",
 		"handoff": "The new agent gets a handoff packet with the goal and a summary of the last messages.",
 		"stopped": "The current session is stopped.",
+		"bypassWarningTitle": "Bypass / unrestricted mode active",
+		"bypassWarningBody": "This session runs with unrestricted permissions. Keeping bypass mode grants the new agent the same unrestricted access.",
+		"keepBypassLabel": "Preserve bypass / unrestricted mode on the new session",
 		"submit": "Switch to {agent} · {model}"
+	},
+	"rateLimit": {
+		"label": "Session rate limit reached",
+		"title": "Usage limit reached"
 	},
 	"activity": {
 		"working": "Working…",

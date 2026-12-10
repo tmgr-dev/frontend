@@ -59,6 +59,10 @@ pub struct IndexRoom {
   pub active_dialog: Option<tmgr_ipc::chat::InteractiveDialog>,
   #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::manager::backend::lenient_capture_blocked")]
   pub capture_blocked: Option<tmgr_ipc::chat::CaptureBlocked>,
+  #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::manager::backend::lenient_limit_hit")]
+  pub limit_hit: Option<tmgr_ipc::api::LimitHit>,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub switch_bypass: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -159,7 +163,7 @@ impl RoomsIndex {
           RoomKind::Session => r.room.session.is_some(),
         };
         let agent_ok = r.agent.as_ref().is_none_or(|a| (1..=MAX_AGENT).contains(&a.chars().count()) && !a.chars().any(char::is_control));
-        let model_ok = r.model.as_ref().is_none_or(|m| !m.is_empty() && m.len() <= 128 && m.bytes().all(|b| b.is_ascii_graphic()));
+        let model_ok = r.model.as_deref().is_none_or(tmgr_chat_relay::rooms::valid_room_model);
         let effort_ok = r.effort.as_deref().is_none_or(|e| matches!(e, "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"));
         let options_ok =
           r.effort_options.as_ref().is_none_or(|levels| levels.len() <= 8 && levels.iter().all(|e| matches!(e.as_str(), "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra")));
@@ -169,7 +173,7 @@ impl RoomsIndex {
         let switch_ok = !r.switch_available
           || (r.room.kind == RoomKind::Session
             && matches!(r.agent.as_deref(), Some("claude-code" | "codex" | "opencode" | "agy"))
-            && r.model.as_deref().is_some_and(tmgr_chat_relay::rooms::valid_switch_model));
+            && r.model.as_deref().is_some_and(tmgr_chat_relay::rooms::valid_switch_source_model));
         shape && r.room.machine == self.machine && r.title.len() <= MAX_TITLE && agent_ok && model_ok && effort_ok && options_ok && draft_ok && dialog_ok && questions_ok && switch_ok
       })
       && self.switch_models.len() <= 4

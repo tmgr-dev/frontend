@@ -39,6 +39,24 @@
 					{{ labels[m] ?? modelLabel(agent, m) }}
 				</button>
 			</div>
+			<div v-if="sourceBypass" class="swb-bypass-warn" role="alert">
+				<b>{{ $t('manager.switchAgent.bypassWarningTitle') }}</b>
+				<p>{{ $t('manager.switchAgent.bypassWarningBody') }}</p>
+				<label class="swb-bypass-check">
+					<input
+						type="checkbox"
+						:checked="keepBypass"
+						:disabled="busy"
+						@change="
+							$emit(
+								'update:keep-bypass',
+								($event.target as HTMLInputElement).checked,
+							)
+						"
+					/>
+					<span>{{ $t('manager.switchAgent.keepBypassLabel') }}</span>
+				</label>
+			</div>
 			<div class="hoff">
 				<b>{{ $t('manager.switchAgent.whatHappens') }}</b>
 				<ul>
@@ -91,10 +109,12 @@
 			},
 			current: { type: String, default: '' },
 			currentModel: { type: String, default: '' },
+			sourceBypass: { type: Boolean, default: false },
+			keepBypass: { type: Boolean, default: false },
 			busy: { type: Boolean, default: false },
 			error: { type: String, default: '' },
 		},
-		emits: ['pick', 'update:model', 'submit', 'cancel'],
+		emits: ['pick', 'update:model', 'update:keep-bypass', 'submit', 'cancel'],
 		data: () => ({ agents: SPAWN_AGENTS }),
 		mounted() {
 			focusInitial(this.$refs.dialog as HTMLElement);

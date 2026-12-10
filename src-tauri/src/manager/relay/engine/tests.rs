@@ -5655,6 +5655,7 @@ fn desktop_signed_switch_passes_tmgr_spawn_auth_verify_switch() {
       from_model: "default".into(),
       to_profile: "codex".into(),
       to_model: "default".into(),
+      keep_bypass: false,
       nonce: "c".repeat(32),
       ts_ms: T0,
       exp_ms: T0 + tmgr_spawn_auth::MAX_SWITCH_TTL_MS,
