@@ -850,6 +850,7 @@
 				onHistoryInsert,
 				closeAiBar,
 				onAiInsert,
+				showToast,
 				getBlockOutput,
 				onSelectBlock,
 				onSelectAllBlocks,
