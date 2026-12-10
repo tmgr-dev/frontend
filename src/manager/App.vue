@@ -1058,6 +1058,8 @@
 				unlistenDecisions: null as (() => void) | null,
 				focusSession: null as string | null,
 				pendingStagedDrafts: [] as StagedDraft[],
+				drainingStagedDrafts: false,
+				drainStagedDraftsAgain: false,
 				applyingStagedDraft: false,
 				roomCardIds: [] as string[],
 				roomCardsReq: 0,
@@ -1261,10 +1263,22 @@
 				void this.store.select(key);
 			},
 			async takeStagedDraft() {
-				while (true) {
-					const draft = await managerTakeStagedDraft().catch(() => null);
-					if (!draft) break;
-					this.pendingStagedDrafts.push(draft);
+				if (this.drainingStagedDrafts) {
+					this.drainStagedDraftsAgain = true;
+					return;
+				}
+				this.drainingStagedDrafts = true;
+				try {
+					do {
+						this.drainStagedDraftsAgain = false;
+						while (true) {
+							const draft = await managerTakeStagedDraft().catch(() => null);
+							if (!draft) break;
+							this.pendingStagedDrafts.push(draft);
+						}
+					} while (this.drainStagedDraftsAgain);
+				} finally {
+					this.drainingStagedDrafts = false;
 				}
 				if (this.pendingStagedDrafts.length > 0) {
 					await this.applyStagedDraft();
@@ -1274,23 +1288,35 @@
 				if (this.applyingStagedDraft) return;
 				this.applyingStagedDraft = true;
 				try {
-					while (this.pendingStagedDrafts.length > 0) {
-						const draft = this.pendingStagedDrafts[0];
-						const key = roomKey(draft.room);
-						if (!this.store.rooms.some((r) => roomKey(r.room) === key)) break;
+					const failedRooms = new Set<string>();
+					while (true) {
+						const entry = this.pendingStagedDrafts.find((d) => {
+							const k = roomKey(d.room);
+							return (
+								!failedRooms.has(k) &&
+								this.store.rooms.some((r) => roomKey(r.room) === k)
+							);
+						});
+						if (!entry) break;
+						const key = roomKey(entry.room);
 						try {
 							await this.store.select(key);
 						} catch {
-							break;
+							failedRooms.add(key);
+							continue;
 						}
-						if (this.store.activeKey !== key) break;
-						this.pendingStagedDrafts.shift();
+						if (this.store.activeKey !== key) {
+							failedRooms.add(key);
+							continue;
+						}
+						const idx = this.pendingStagedDrafts.indexOf(entry);
+						if (idx !== -1) this.pendingStagedDrafts.splice(idx, 1);
 						const cur = this.store.draft.text;
 						const sep =
 							cur === '' || cur.endsWith('\n') || cur.endsWith(' ')
 								? ''
 								: '\n\n';
-						this.store.draft.text = cur + sep + draft.text;
+						this.store.draft.text = cur + sep + entry.text;
 					}
 				} finally {
 					this.applyingStagedDraft = false;
