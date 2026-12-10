@@ -26,7 +26,7 @@ use tmgr_spawn_auth::PermitKey;
 use super::super::presence::{Presence, ANSWER_REASON, DIALOG_REASON, NOT_SET_UP, SETUP_REASON};
 use super::permit::{dialog_presence_message, needs_presence, sign_answer, PermitAnswer, PermitBook, StoredPermit};
 use super::poll::{build_answer, PollBook};
-use super::port::{DeviceState, PendingJoin, PendingRevoke, Receipt, ReceiptState, RelayPort, SeqGap, TrustAlert, TrustDevice, TrustState};
+use super::port::{verify_dialog_runner, DeviceState, DialogRunner, PendingJoin, PendingRevoke, Receipt, ReceiptState, RelayPort, SeqGap, TrustAlert, TrustDevice, TrustState};
 use super::ports::{KeyStore, LogCap, Slot, Transport};
 use super::rooms::{serialize_persisted_rooms, valid_index_msg_id, valid_machine, MachineIndex, RoomsIndex, StoredRooms};
 use crate::manager::backend::{valid_attachment, Attachment, ChatMessage, HistoryParams, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, MAX_ATTACHMENTS, MAX_BODY, MAX_HISTORY, MAX_QUERY};
@@ -292,6 +292,46 @@ impl State {
     let prefix = kind_key(id, "");
     let own = kind_key(id, fp);
     self.kinds.keys().any(|k| k.starts_with(&prefix) && *k != own)
+  }
+
+  fn is_trusted_runner_entry(&self, device: &str, fp: &str) -> bool {
+    self.trusted.iter().any(|d| d.id == device && d.fp == fp && !self.revoked.contains(&d.fp) && !self.pending_revokes.iter().any(|p| p.target_fp == d.fp) && self.kind_of(&d.id, &d.fp) == Some("runner"))
+  }
+
+  fn bound_runner_fp(&self, machine: &str) -> Option<String> {
+    let device = self.bindings.get(machine)?;
+    if let Some(stored) = self.rooms.get(machine).filter(|r| self.valid_live_room(machine, r)) {
+      let fp = stored.from_fp.as_deref()?;
+      return self.is_trusted_runner_entry(device, fp).then(|| fp.to_owned());
+    }
+    let mut matches = self
+      .trusted
+      .iter()
+      .filter(|d| &d.id == device && !self.revoked.contains(&d.fp) && !self.pending_revokes.iter().any(|p| p.target_fp == d.fp) && self.kind_of(&d.id, &d.fp) == Some("runner"));
+    let first = matches.next()?;
+    matches.all(|d| d.fp == first.fp).then(|| first.fp.clone())
+  }
+
+  fn is_local_runner(&self, machine: &str, device: &str, fp: &str) -> bool {
+    self.is_trusted_runner_entry(device, fp)
+      && self.bindings.get(machine).is_none_or(|bound| bound == device)
+      && !self.bindings.iter().any(|(m, d)| d == device && m != machine)
+      && self.rooms.get(machine).filter(|r| self.valid_live_room(machine, r)).is_none_or(|r| r.from_fp.as_deref() == Some(fp))
+  }
+
+  fn expected_dialog_runner_fp(&self, runner: DialogRunner<'_>) -> Option<String> {
+    match runner {
+      DialogRunner::Relay { machine } => self.bound_runner_fp(machine),
+      DialogRunner::Local { machine, self_info } => {
+        let me = self_info?;
+        (me.id == machine && self.is_local_runner(machine, &me.device_id, &me.fp)).then(|| me.fp.clone())
+      }
+    }
+  }
+
+  fn check_dialog_runner(&self, runner: DialogRunner<'_>, challenge: &tmgr_ipc::chat::DialogPresence) -> Result<(), String> {
+    let fp = self.expected_dialog_runner_fp(runner);
+    verify_dialog_runner(fp.as_deref(), runner.machine(), challenge)
   }
 }
 
@@ -2105,42 +2145,50 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     self.presence.clone().map(Some).ok_or_else(|| NOT_SET_UP.to_owned())
   }
 
-  fn dialog_presence_string(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<(String, String)>, String> {
-    let g = self.lock();
-    let (_, keys) = Self::own(&g)?;
-    let own_fp = keys.fingerprint();
-    Ok(dialog_presence_message(&self.cfg.user_id.to_string(), &own_fp, challenge, session, dialog_id, option)?.map(|m| (own_fp, m)))
-  }
-
-  pub fn unlock_dialog_presence(&self, challenge: &tmgr_ipc::chat::DialogPresence) -> Result<bool, String> {
-    let Ok(own_fp) = Self::own(&self.lock()).map(|(_, keys)| keys.fingerprint()) else {
-      return Ok(false);
+  pub fn unlock_dialog_presence(&self, runner: DialogRunner<'_>, challenge: &tmgr_ipc::chat::DialogPresence) -> Result<bool, String> {
+    let p = {
+      let g = self.lock();
+      let Ok(own_fp) = Self::own(&g).map(|(_, keys)| keys.fingerprint()) else {
+        return Ok(false);
+      };
+      if !challenge.fps.contains(&own_fp) {
+        return Ok(false);
+      }
+      g.st.check_dialog_runner(runner, challenge)?;
+      self.presence.clone().ok_or_else(|| NOT_SET_UP.to_owned())?
     };
-    if !challenge.fps.contains(&own_fp) {
-      return Ok(false);
-    }
-    let p = self.presence.clone().ok_or_else(|| NOT_SET_UP.to_owned())?;
     p.unlock(DIALOG_REASON)?;
     Ok(true)
   }
 
-  pub fn can_confirm_dialog(&self, challenge: &tmgr_ipc::chat::DialogPresence) -> bool {
-    self.presence.is_some() && Self::own(&self.lock()).is_ok_and(|(_, keys)| challenge.fps.contains(&keys.fingerprint()))
+  pub fn can_confirm_dialog(&self, runner: DialogRunner<'_>, challenge: &tmgr_ipc::chat::DialogPresence) -> bool {
+    if self.presence.is_none() {
+      return false;
+    }
+    let g = self.lock();
+    Self::own(&g).is_ok_and(|(_, keys)| challenge.fps.contains(&keys.fingerprint())) && g.st.check_dialog_runner(runner, challenge).is_ok()
   }
 
-  pub fn sign_dialog_presence(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
-    self.sign_dialog(challenge, session, dialog_id, option, true)
+  pub fn sign_dialog_presence(&self, runner: DialogRunner<'_>, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+    self.sign_dialog(runner, challenge, session, dialog_id, option, true)
   }
 
-  pub fn sign_dialog_presence_unlocked(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
-    self.sign_dialog(challenge, session, dialog_id, option, false)
+  pub fn sign_dialog_presence_unlocked(&self, runner: DialogRunner<'_>, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+    self.sign_dialog(runner, challenge, session, dialog_id, option, false)
   }
 
-  fn sign_dialog(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8, may_prompt: bool) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
-    let Some((device_fp, message)) = self.dialog_presence_string(challenge, session, dialog_id, option)? else {
-      return Ok(None);
+  fn sign_dialog(&self, runner: DialogRunner<'_>, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8, may_prompt: bool) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+    let (device_fp, message, p) = {
+      let g = self.lock();
+      let (_, keys) = Self::own(&g)?;
+      let own_fp = keys.fingerprint();
+      let Some(message) = dialog_presence_message(&self.cfg.user_id.to_string(), &own_fp, challenge, session, dialog_id, option)? else {
+        return Ok(None);
+      };
+      g.st.check_dialog_runner(runner, challenge)?;
+      let p = self.presence.clone().ok_or_else(|| NOT_SET_UP.to_owned())?;
+      (own_fp, message, p)
     };
-    let p = self.presence.clone().ok_or_else(|| NOT_SET_UP.to_owned())?;
     if may_prompt {
       p.unlock(DIALOG_REASON)?;
     }
@@ -2859,17 +2907,17 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
   fn resolve_dialog_rpc(&self, room: &RoomRef, dialog_id: &str, option_index: Option<u8>, cancel: Option<bool>, presence: Option<tmgr_ipc::chat::DialogPresenceProof>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     RelayEngine::resolve_dialog_rpc(self, room, dialog_id, option_index, cancel, presence)
   }
-  fn unlock_dialog_presence(&self, challenge: &tmgr_ipc::chat::DialogPresence) -> Result<bool, String> {
-    RelayEngine::unlock_dialog_presence(self, challenge)
+  fn unlock_dialog_presence(&self, runner: DialogRunner<'_>, challenge: &tmgr_ipc::chat::DialogPresence) -> Result<bool, String> {
+    RelayEngine::unlock_dialog_presence(self, runner, challenge)
   }
-  fn can_confirm_dialog(&self, challenge: &tmgr_ipc::chat::DialogPresence) -> bool {
-    RelayEngine::can_confirm_dialog(self, challenge)
+  fn can_confirm_dialog(&self, runner: DialogRunner<'_>, challenge: &tmgr_ipc::chat::DialogPresence) -> bool {
+    RelayEngine::can_confirm_dialog(self, runner, challenge)
   }
-  fn sign_dialog_presence_unlocked(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
-    RelayEngine::sign_dialog_presence_unlocked(self, challenge, session, dialog_id, option)
+  fn sign_dialog_presence_unlocked(&self, runner: DialogRunner<'_>, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+    RelayEngine::sign_dialog_presence_unlocked(self, runner, challenge, session, dialog_id, option)
   }
-  fn sign_dialog_presence(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
-    RelayEngine::sign_dialog_presence(self, challenge, session, dialog_id, option)
+  fn sign_dialog_presence(&self, runner: DialogRunner<'_>, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+    RelayEngine::sign_dialog_presence(self, runner, challenge, session, dialog_id, option)
   }
   fn switch_session(&self, room: &RoomRef, to_profile: &str, to_model: &str, keep_bypass: bool) -> Result<String, String> {
     RelayEngine::switch_session(self, room, to_profile, to_model, keep_bypass)
@@ -3179,18 +3227,11 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
   }
 
   fn bound_runner_fp(&self, machine: &str) -> Option<String> {
-    let g = self.lock();
-    let device = g.st.bindings.get(machine)?;
-    g.st
-      .trusted
-      .iter()
-      .find(|d| &d.id == device && !g.st.revoked.contains(&d.fp) && !g.st.pending_revokes.iter().any(|p| p.target_fp == d.fp) && g.st.kind_of(&d.id, &d.fp) == Some("runner"))
-      .map(|d| d.fp.clone())
+    self.lock().st.bound_runner_fp(machine)
   }
 
   fn is_trusted_runner(&self, device: &str, fp: &str) -> bool {
-    let g = self.lock();
-    g.st.trusted.iter().any(|d| d.id == device && d.fp == fp && !g.st.revoked.contains(&d.fp) && !g.st.pending_revokes.iter().any(|p| p.target_fp == d.fp) && g.st.kind_of(&d.id, &d.fp) == Some("runner"))
+    self.lock().st.is_trusted_runner_entry(device, fp)
   }
 
   fn set_local_machine(&self, machine: &str) {

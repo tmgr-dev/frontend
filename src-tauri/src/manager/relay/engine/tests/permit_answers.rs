@@ -570,15 +570,23 @@ fn publishing_without_setup_or_a_runner_is_refused() {
   assert_eq!(rig().a.publish_presence().unwrap_err(), crate::manager::presence::NOT_SET_UP);
 }
 
-fn dialog_challenge(fps: Vec<String>) -> tmgr_ipc::chat::DialogPresence {
-  tmgr_ipc::chat::DialogPresence { runner_id: "mx_0a1b2c".into(), runner_fp: "c".repeat(64), nonce: "a".repeat(32), exp_ms: T0 + 60_000, fps }
+fn dialog_challenge(machine: &str, runner_fp: &str, fps: Vec<String>) -> tmgr_ipc::chat::DialogPresence {
+  tmgr_ipc::chat::DialogPresence { runner_id: machine.into(), runner_fp: runner_fp.into(), nonce: "a".repeat(32), exp_ms: T0 + 60_000, fps }
+}
+
+const DIALOG_MACHINE: &str = "mx_0a1b2c";
+
+fn bind_dialog_machine(a: &Engine, r: &Engine, machine: &str) {
+  a.lock().st.bindings.insert(machine.into(), my_id(r));
 }
 
 #[test]
 fn a_dialog_proof_signs_exactly_the_runner_string_with_the_touch_id_key() {
   let t = touch(true);
-  let challenge = dialog_challenge(vec!["e".repeat(64), own_fp(&t.rig)]);
-  let proof = t.rig.a.sign_dialog_presence(&challenge, "s_abcdef2345", "0123456789abcdef", 1).unwrap().unwrap();
+  bind_dialog_machine(&t.rig.a, &t.rig.r, DIALOG_MACHINE);
+  let challenge = dialog_challenge(DIALOG_MACHINE, &fp_of(&t.rig.r), vec!["e".repeat(64), own_fp(&t.rig)]);
+  let runner = crate::manager::relay::port::DialogRunner::Relay { machine: DIALOG_MACHINE };
+  let proof = t.rig.a.sign_dialog_presence(runner, &challenge, "s_abcdef2345", "0123456789abcdef", 1).unwrap().unwrap();
   assert_eq!(proof.device_fp, own_fp(&t.rig));
   let record = tmgr_spawn_auth::DialogPresenceRecord {
     user_id: USER.to_string(),
@@ -601,15 +609,70 @@ fn a_dialog_proof_signs_exactly_the_runner_string_with_the_touch_id_key() {
 #[test]
 fn a_dialog_challenge_that_does_not_list_this_desktop_is_skipped_without_a_prompt() {
   let t = touch(true);
-  let challenge = dialog_challenge(vec!["e".repeat(64)]);
-  assert_eq!(t.rig.a.sign_dialog_presence(&challenge, "s_abcdef2345", "0123456789abcdef", 0).unwrap(), None);
-  assert!(!t.rig.a.unlock_dialog_presence(&challenge).unwrap());
+  let challenge = dialog_challenge(DIALOG_MACHINE, &fp_of(&t.rig.r), vec!["e".repeat(64)]);
+  let runner = crate::manager::relay::port::DialogRunner::Relay { machine: DIALOG_MACHINE };
+  // Even without a runner binding, omitting this desktop falls back to unsigned (Ok(None) / Ok(false)).
+  assert_eq!(t.rig.a.sign_dialog_presence(runner, &challenge, "s_abcdef2345", "0123456789abcdef", 0).unwrap(), None);
+  assert_eq!(t.rig.a.sign_dialog_presence_unlocked(runner, &challenge, "s_abcdef2345", "0123456789abcdef", 0).unwrap(), None);
+  assert!(!t.rig.a.unlock_dialog_presence(runner, &challenge).unwrap());
   assert_eq!(t.e.prompts(), 0);
 }
 
 #[test]
 fn a_dialog_proof_without_setup_asks_for_setup() {
   let t = touch(false);
-  let challenge = dialog_challenge(vec![own_fp(&t.rig)]);
-  assert_eq!(t.rig.a.sign_dialog_presence(&challenge, "s_abcdef2345", "0123456789abcdef", 0).unwrap_err(), crate::manager::presence::NOT_SET_UP);
+  bind_dialog_machine(&t.rig.a, &t.rig.r, DIALOG_MACHINE);
+  let challenge = dialog_challenge(DIALOG_MACHINE, &fp_of(&t.rig.r), vec![own_fp(&t.rig)]);
+  let runner = crate::manager::relay::port::DialogRunner::Relay { machine: DIALOG_MACHINE };
+  assert_eq!(t.rig.a.sign_dialog_presence(runner, &challenge, "s_abcdef2345", "0123456789abcdef", 0).unwrap_err(), crate::manager::presence::NOT_SET_UP);
+}
+
+#[test]
+fn dialog_unlock_and_can_confirm_check_runner_atomically_without_prompting() {
+  let t = touch(true);
+  bind_dialog_machine(&t.rig.a, &t.rig.r, DIALOG_MACHINE);
+  let runner = crate::manager::relay::port::DialogRunner::Relay { machine: DIALOG_MACHINE };
+  let valid = dialog_challenge(DIALOG_MACHINE, &fp_of(&t.rig.r), vec![own_fp(&t.rig)]);
+  let foreign_id = dialog_challenge("mx_999999", &fp_of(&t.rig.r), vec![own_fp(&t.rig)]);
+  let foreign_fp = dialog_challenge(DIALOG_MACHINE, &"f".repeat(64), vec![own_fp(&t.rig)]);
+
+  assert!(t.rig.a.can_confirm_dialog(runner, &valid));
+  assert!(!t.rig.a.can_confirm_dialog(runner, &foreign_id));
+  assert!(!t.rig.a.can_confirm_dialog(runner, &foreign_fp));
+
+  assert!(t.rig.a.unlock_dialog_presence(runner, &foreign_id).unwrap_err().contains("runner"));
+  assert!(t.rig.a.unlock_dialog_presence(runner, &foreign_fp).unwrap_err().contains("runner"));
+  assert!(t.rig.a.sign_dialog_presence(runner, &foreign_fp, "s_abcdef2345", "0123456789abcdef", 0).unwrap_err().contains("runner"));
+  assert_eq!(t.e.prompts(), 0);
+
+  assert!(t.rig.a.unlock_dialog_presence(runner, &valid).unwrap());
+  assert_eq!(t.e.prompts(), 1);
+}
+
+#[test]
+fn local_dialog_route_requires_matching_room_binding_when_one_exists() {
+  let t = touch(true);
+  let r2 = join_as(&t.rig.fake, &t.rig.clock, &t.rig.a, "Runner 2", "runner");
+  let r_self = tmgr_ipc::chat::RelaySelf { id: DIALOG_MACHINE.into(), device_id: my_id(&t.rig.r), fp: fp_of(&t.rig.r) };
+  let r2_self = tmgr_ipc::chat::RelaySelf { id: DIALOG_MACHINE.into(), device_id: my_id(&r2), fp: fp_of(&r2) };
+  let challenge_r = dialog_challenge(DIALOG_MACHINE, &fp_of(&t.rig.r), vec![own_fp(&t.rig)]);
+  let challenge_r2 = dialog_challenge(DIALOG_MACHINE, &fp_of(&r2), vec![own_fp(&t.rig)]);
+
+  let local_r = crate::manager::relay::port::DialogRunner::Local { machine: DIALOG_MACHINE, self_info: Some(&r_self) };
+  assert!(t.rig.a.can_confirm_dialog(local_r, &challenge_r));
+
+  bind_dialog_machine(&t.rig.a, &t.rig.r, DIALOG_MACHINE);
+  assert!(t.rig.a.can_confirm_dialog(local_r, &challenge_r));
+  let local_r2 = crate::manager::relay::port::DialogRunner::Local { machine: DIALOG_MACHINE, self_info: Some(&r2_self) };
+  assert!(!t.rig.a.can_confirm_dialog(local_r2, &challenge_r2));
+  assert!(t.rig.a.unlock_dialog_presence(local_r2, &challenge_r2).unwrap_err().contains("runner"));
+  assert_eq!(t.e.prompts(), 0);
+
+  let other_machine = "mx_0123456789abcdef";
+  let r_as_other = tmgr_ipc::chat::RelaySelf { id: other_machine.into(), device_id: my_id(&t.rig.r), fp: fp_of(&t.rig.r) };
+  let challenge_other = dialog_challenge(other_machine, &fp_of(&t.rig.r), vec![own_fp(&t.rig)]);
+  let local_other = crate::manager::relay::port::DialogRunner::Local { machine: other_machine, self_info: Some(&r_as_other) };
+  assert!(!t.rig.a.can_confirm_dialog(local_other, &challenge_other));
+  assert!(t.rig.a.unlock_dialog_presence(local_other, &challenge_other).unwrap_err().contains("runner"));
+  assert_eq!(t.e.prompts(), 0);
 }

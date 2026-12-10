@@ -7,7 +7,7 @@ use super::super::presence::Presence;
 use super::auth::{AuthCell, BoundLogin, RelayAuth};
 use super::engine::{retry_after_secs, EngineConfig, RelayEngine};
 use super::http::{HttpTransport, LoginToken};
-use super::port::{NoRelay, Receipt, RelayPort, TrustState};
+use super::port::{DialogRunner, NoRelay, Receipt, RelayPort, TrustState};
 use super::ports::{KeyStore, KeychainStore};
 use super::vault::FileVault;
 use crate::manager::backend::{ChatMessage, HistoryParams, RoomInfo, RoomRef, SearchParams, SendParams};
@@ -267,17 +267,17 @@ impl RelayPort for SwitchRelay {
   fn resolve_dialog_rpc(&self, room: &RoomRef, dialog_id: &str, option_index: Option<u8>, cancel: Option<bool>, presence: Option<tmgr_ipc::chat::DialogPresenceProof>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     self.cur().resolve_dialog_rpc(room, dialog_id, option_index, cancel, presence)
   }
-  fn unlock_dialog_presence(&self, challenge: &tmgr_ipc::chat::DialogPresence) -> Result<bool, String> {
-    self.cur().unlock_dialog_presence(challenge)
+  fn unlock_dialog_presence(&self, runner: DialogRunner<'_>, challenge: &tmgr_ipc::chat::DialogPresence) -> Result<bool, String> {
+    self.cur().unlock_dialog_presence(runner, challenge)
   }
-  fn can_confirm_dialog(&self, challenge: &tmgr_ipc::chat::DialogPresence) -> bool {
-    self.cur().can_confirm_dialog(challenge)
+  fn can_confirm_dialog(&self, runner: DialogRunner<'_>, challenge: &tmgr_ipc::chat::DialogPresence) -> bool {
+    self.cur().can_confirm_dialog(runner, challenge)
   }
-  fn sign_dialog_presence_unlocked(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
-    self.cur().sign_dialog_presence_unlocked(challenge, session, dialog_id, option)
+  fn sign_dialog_presence_unlocked(&self, runner: DialogRunner<'_>, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+    self.cur().sign_dialog_presence_unlocked(runner, challenge, session, dialog_id, option)
   }
-  fn sign_dialog_presence(&self, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
-    self.cur().sign_dialog_presence(challenge, session, dialog_id, option)
+  fn sign_dialog_presence(&self, runner: DialogRunner<'_>, challenge: &tmgr_ipc::chat::DialogPresence, session: &str, dialog_id: &str, option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+    self.cur().sign_dialog_presence(runner, challenge, session, dialog_id, option)
   }
   fn switch_session(&self, room: &RoomRef, to_profile: &str, to_model: &str, keep_bypass: bool) -> Result<String, String> {
     self.cur().switch_session(room, to_profile, to_model, keep_bypass)

@@ -2171,6 +2171,54 @@ fn only_the_trusted_runner_bound_to_a_machine_gives_its_fingerprint() {
 }
 
 #[test]
+fn bound_runner_fp_handles_duplicate_device_ids_consistently_with_valid_live_room() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let a = engine_with(&fake, &clock, "Desktop A");
+  let r = join_as(&fake, &clock, &a, "Runner", "runner");
+  let rid = my_id(&r);
+  let aid = my_id(&a);
+  let machine = "mx_1111111111111111";
+  let fp2 = "9".repeat(64);
+
+  post_rooms(&r, &aid, IDX_ID, &rooms_payload(machine, "top", json!([manager_room(machine)])));
+  a.poll_once().unwrap();
+
+  {
+    let mut g = a.lock();
+    let mut dup = g.st.trusted.iter().find(|d| d.id == rid).unwrap().clone();
+    dup.fp = fp2.clone();
+    g.st.trusted.push(dup);
+    g.st.kinds.insert(kind_key(&rid, &fp2), "runner".into());
+    g.st.rooms.get_mut(machine).unwrap().from_fp = Some(fp2.clone());
+    assert!(g.st.valid_live_room(machine, g.st.rooms.get(machine).unwrap()));
+  }
+  assert_eq!(a.bound_runner_fp(machine), Some(fp2.clone()));
+
+  let afp = fp_of(&a);
+  {
+    let mut g = a.lock();
+    g.st.pending_revokes.push(PendingRevoke {
+      statement_id: "rev_1".into(),
+      revoker_label: "Desktop A".into(),
+      revoker_fp: afp,
+      target_id: rid.clone(),
+      target_label: "Runner".into(),
+      target_fp: fp2.clone(),
+      received_at_ms: T0,
+      issued_at_ms: T0,
+    });
+  }
+  assert_eq!(a.bound_runner_fp(machine), None);
+
+  {
+    let mut g = a.lock();
+    g.st.pending_revokes.clear();
+    g.st.rooms.remove(machine);
+  }
+  assert_eq!(a.bound_runner_fp(machine), None);
+}
+
+#[test]
 fn a_full_target_runner_fails_the_send() {
   let (fake, clock) = (Fake::default(), Clock::new(T0));
   let (a, r) = runner_pair(&fake, &clock);

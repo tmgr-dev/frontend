@@ -116,6 +116,33 @@ pub const INTERRUPT_UNSUPPORTED: &str = "This runner does not support interrupti
 
 pub const RENAME_UNSUPPORTED: &str = "This runner does not support renaming sessions yet. Update tmgr on that machine.";
 
+pub const FOREIGN_RUNNER: &str = "This prompt did not come from the runner of this chat, so it was not confirmed with Touch ID.";
+
+pub const UNVERIFIED_RUNNER: &str = "Could not verify the runner of this chat, so the prompt was not confirmed with Touch ID. Check that the runner is connected to the chat relay.";
+
+#[derive(Clone, Copy)]
+pub enum DialogRunner<'a> {
+  Relay { machine: &'a str },
+  Local { machine: &'a str, self_info: Option<&'a tmgr_ipc::chat::RelaySelf> },
+}
+
+impl<'a> DialogRunner<'a> {
+  pub fn machine(self) -> &'a str {
+    match self {
+      Self::Relay { machine } | Self::Local { machine, .. } => machine,
+    }
+  }
+}
+
+pub fn verify_dialog_runner(expected_fp: Option<&str>, machine: &str, c: &tmgr_ipc::chat::DialogPresence) -> Result<(), String> {
+  let fp = expected_fp.ok_or_else(|| UNVERIFIED_RUNNER.to_owned())?;
+  if c.runner_id == machine && c.runner_fp == fp {
+    Ok(())
+  } else {
+    Err(FOREIGN_RUNNER.to_owned())
+  }
+}
+
 #[allow(dead_code)]
 pub trait RelayPort: Send + Sync {
   fn rooms(&self) -> Result<Vec<RoomInfo>, String>;
@@ -176,16 +203,16 @@ pub trait RelayPort: Send + Sync {
   fn publish_presence(&self) -> Result<usize, String> {
     Err("chat sync is not set up".into())
   }
-  fn unlock_dialog_presence(&self, _challenge: &tmgr_ipc::chat::DialogPresence) -> Result<bool, String> {
+  fn unlock_dialog_presence(&self, _runner: DialogRunner<'_>, _challenge: &tmgr_ipc::chat::DialogPresence) -> Result<bool, String> {
     Ok(false)
   }
-  fn can_confirm_dialog(&self, _challenge: &tmgr_ipc::chat::DialogPresence) -> bool {
+  fn can_confirm_dialog(&self, _runner: DialogRunner<'_>, _challenge: &tmgr_ipc::chat::DialogPresence) -> bool {
     false
   }
-  fn sign_dialog_presence_unlocked(&self, _challenge: &tmgr_ipc::chat::DialogPresence, _session: &str, _dialog_id: &str, _option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+  fn sign_dialog_presence_unlocked(&self, _runner: DialogRunner<'_>, _challenge: &tmgr_ipc::chat::DialogPresence, _session: &str, _dialog_id: &str, _option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
     Ok(None)
   }
-  fn sign_dialog_presence(&self, _challenge: &tmgr_ipc::chat::DialogPresence, _session: &str, _dialog_id: &str, _option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
+  fn sign_dialog_presence(&self, _runner: DialogRunner<'_>, _challenge: &tmgr_ipc::chat::DialogPresence, _session: &str, _dialog_id: &str, _option: u8) -> Result<Option<tmgr_ipc::chat::DialogPresenceProof>, String> {
     Ok(None)
   }
   fn poll_once(&self) -> Result<Vec<ChatMessage>, String>;
