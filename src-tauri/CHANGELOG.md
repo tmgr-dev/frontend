@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.318 — 2026-12-10
+
+- Manager: the "Desktop may answer" setting is asked once in the sidebar, then lives behind the gear; the "open settings" links on dangerous-prompt cards open it there (`TM-1293`). 0.9.317 was skipped: the tag was pushed without a release commit.
+
 ## 0.9.316 — 2026-12-10
 
 - Manager: the desktop confirms a dangerous prompt with Touch ID only when the prompt comes from the runner of that chat (`TM-1291`). A prompt from another runner is refused with a clear error and no Touch ID window.
