@@ -470,11 +470,14 @@
 			},
 			cardsEligible(): boolean {
 				return (
+					!this.isRemote &&
 					CARD_AGENTS.includes(this.activeAgent) &&
 					!(this.canBypass && this.form.bypass)
 				);
 			},
 			cardsHint(): string {
+				if (this.isRemote)
+					return this.$t('manager.newSession.permissionCardsRemote');
 				if (!CARD_AGENTS.includes(this.activeAgent))
 					return this.$t('manager.newSession.permissionCardsAgents');
 				if (this.cardsEligible)

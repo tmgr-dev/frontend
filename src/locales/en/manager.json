@@ -602,6 +602,7 @@
 		"bypassHint": "No confirmation before edits or commands",
 		"bypassUnsupported": "This agent has no bypass mode",
 		"permissionCardsAgents": "Claude Code and Codex only",
+		"permissionCardsRemote": "Only for sessions on this Mac",
 		"permissionCardsBypass": "Not used in bypass mode",
 		"localNeedsAll": "Set 'Desktop may answer' to All in Manager chat settings, or start from a terminal",
 		"copyCommand": "Copy command",
