@@ -170,6 +170,8 @@ fn info(room: RoomRef, title: &str) -> RoomInfo {
         artifact_count: None,
         active_dialog: None,
         capture_blocked: None,
+        limit_hit: None,
+        switch_bypass: false,
     }
 }
 

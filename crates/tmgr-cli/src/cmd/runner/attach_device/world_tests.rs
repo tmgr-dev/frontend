@@ -1249,6 +1249,8 @@ fn a_removed_terminal_stops_routing_and_hides_its_rooms_without_more_calls() {
         artifact_count: None,
         active_dialog: None,
         capture_blocked: None,
+        limit_hit: None,
+        switch_bypass: false,
     }];
     assert_eq!(dev.merge(kept.clone()), kept);
     let mark = w.net.mark();
