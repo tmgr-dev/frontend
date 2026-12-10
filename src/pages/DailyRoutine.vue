@@ -597,7 +597,6 @@
 	import { useStore } from 'vuex';
 
 	const store = useStore();
-	useRoutineLabelsLive();
 	const { toast } = useToast();
 	const rootRef = ref<HTMLElement | null>(null);
 	const fileRef = ref<HTMLInputElement | null>(null);
@@ -926,6 +925,7 @@
 		store.commit('setMetaTitle', title);
 		setDocumentTitle(title);
 	});
+	useRoutineLabelsLive(() => reload());
 	async function reload() {
 		const request = ++viewRequest;
 		const snapshotKey = routinesSnapshotKey();

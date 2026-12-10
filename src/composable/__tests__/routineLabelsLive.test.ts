@@ -8,6 +8,7 @@ const unsubscribeHandler = jest.fn();
 jest.mock('../usePusher', () => ({
 	usePusher: () => ({ subscribeToUser, unsubscribeHandler }),
 }));
+const onChanged = jest.fn();
 const dispatch = jest.fn().mockResolvedValue(undefined);
 const state = reactive<{ user: { id: number } | null }>({ user: { id: 7 } });
 jest.mock('vuex', () => ({ useStore: () => ({ state, dispatch }) }));
@@ -21,16 +22,17 @@ const flush = async () => {
 	for (let i = 0; i < 10; i++) await Promise.resolve();
 };
 
-test('labels event reloads labels and entries, scope disposal unsubscribes', async () => {
+test('labels event reloads labels then the view, scope disposal unsubscribes', async () => {
 	const scope = effectScope();
-	scope.run(() => useRoutineLabelsLive());
+	scope.run(() => useRoutineLabelsLive(onChanged));
 	expect(subscribeToUser).toHaveBeenCalledWith(7, expect.any(Object));
 	subscribeToUser.mock.calls[0][1].onRoutineLabelsChanged();
 	await flush();
-	expect(dispatch.mock.calls.map((c) => c[0])).toEqual([
-		'routineLabels/load',
-		'routineLabels/refreshEntries',
-	]);
+	expect(dispatch.mock.calls.map((c) => c[0])).toEqual(['routineLabels/load']);
+	expect(onChanged).toHaveBeenCalledTimes(1);
+	subscribeToUser.mock.calls[0][1].onReconnect();
+	await flush();
+	expect(onChanged).toHaveBeenCalledTimes(2);
 	scope.stop();
 	expect(unsubscribeHandler).toHaveBeenCalledWith('App.User.7', 'sub-1');
 });
@@ -38,7 +40,7 @@ test('labels event reloads labels and entries, scope disposal unsubscribes', asy
 test('no subscription without a user', () => {
 	state.user = null;
 	const scope = effectScope();
-	scope.run(() => useRoutineLabelsLive());
+	scope.run(() => useRoutineLabelsLive(onChanged));
 	expect(subscribeToUser).not.toHaveBeenCalled();
 	scope.stop();
 });

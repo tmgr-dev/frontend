@@ -5,6 +5,7 @@ import {
 	updateRoutineLabel,
 } from '@/actions/tmgr/routine-labels';
 
+let loadSeq = 0;
 const byPosition = (a, b) => (a.position ?? 0) - (b.position ?? 0);
 
 const routineLabelsModule = {
@@ -34,8 +35,10 @@ const routineLabelsModule = {
 	actions: {
 		async load({ commit, rootState }) {
 			const generation = rootState?.sessionGeneration;
+			const seq = ++loadSeq;
 			const labels = await getRoutineLabels();
-			if (rootState?.sessionGeneration !== generation) return;
+			if (rootState?.sessionGeneration !== generation || seq !== loadSeq)
+				return;
 			commit('setLabels', labels);
 		},
 		async create({ commit }, payload) {

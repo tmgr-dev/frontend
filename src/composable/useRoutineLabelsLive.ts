@@ -2,7 +2,7 @@ import { usePusher } from '@/composable/usePusher';
 import { getCurrentScope, onScopeDispose, watch } from 'vue';
 import { useStore } from 'vuex';
 
-export function useRoutineLabelsLive(): void {
+export function useRoutineLabelsLive(onChanged: () => unknown): void {
 	const store = useStore();
 	const pusher = usePusher();
 	let channel: string | null = null;
@@ -15,9 +15,11 @@ export function useRoutineLabelsLive(): void {
 		subscriptionId = null;
 	};
 
-	const refresh = async () => {
-		await store.dispatch('routineLabels/load');
-		await store.dispatch('routineLabels/refreshEntries');
+	const refresh = () => {
+		void Promise.resolve()
+			.then(() => store.dispatch('routineLabels/load'))
+			.then(onChanged)
+			.catch(() => undefined);
 	};
 
 	watch(
@@ -26,9 +28,8 @@ export function useRoutineLabelsLive(): void {
 			stop();
 			if (!userId) return;
 			const id = pusher.subscribeToUser(userId, {
-				onRoutineLabelsChanged: () => {
-					void refresh().catch(() => undefined);
-				},
+				onRoutineLabelsChanged: refresh,
+				onReconnect: refresh,
 			});
 			if (id) {
 				channel = `App.User.${userId}`;
