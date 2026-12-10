@@ -2431,7 +2431,7 @@ body:has(.manager.app-shell) {
 }
 .manager .trust-actions .btn.primary {
 	background: var(--brand);
-	color: var(--brand-fg);
+	color: var(--on-accent-color, #fff);
 }
 .manager .trust-actions .btn.danger {
 	background: var(--fix-bg);
