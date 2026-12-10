@@ -251,6 +251,9 @@
 			const syncWarp = (next: WarpInputDecision) => {
 				const prevActive = warpDecision.value.active;
 				warpDecision.value = next;
+				if (xterm) {
+					xterm.term.options.disableStdin = next.active;
+				}
 				if (prevActive === next.active) return;
 				editorHistoryNav.reset();
 				if (!next.active) {
@@ -970,6 +973,7 @@
 				const el = host.value;
 				if (!el) return;
 				xterm = createXterm((uri) => controller.openLink(uri));
+				xterm.term.options.disableStdin = warpDecision.value.active;
 				wireTerminal(xterm.term, el, controller);
 				suggestions = createSuggestions({
 					term: xterm.term,
