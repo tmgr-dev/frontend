@@ -19,6 +19,8 @@ const BUILTIN_ORIGIN: &str = "builtin";
 const TIMEOUT_MS: u64 = 4000;
 const EXPLICIT_TIMEOUT_MS: u64 = 15_000;
 const CLI_TIMEOUT: Duration = Duration::from_secs(25);
+const CLI_MAX_OUTPUT_BYTES: u64 = 64 * 1024;
+const CLI_DRAIN_GRACE: Duration = Duration::from_millis(500);
 const MAX_TOKENS: u32 = 64;
 const EXPLICIT_MAX_TOKENS: u32 = 128;
 const MIN_GAP: Duration = Duration::from_millis(350);
@@ -178,6 +180,31 @@ impl CliError {
   }
 }
 
+fn kill_process_group(pid: Option<u32>) {
+  #[cfg(unix)]
+  if let Some(pid) = pid {
+    if let Ok(pgid) = i32::try_from(pid) {
+      if pgid > 0 {
+        // Negative pid signals the entire process group created via process_group(0).
+        unsafe {
+          let _ = libc::kill(-pgid, libc::SIGKILL);
+        }
+      }
+    }
+  }
+  #[cfg(not(unix))]
+  let _ = pid;
+}
+
+async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(reader: Option<R>, limit: u64) -> Vec<u8> {
+  let mut buf = Vec::new();
+  if let Some(r) = reader {
+    let mut limited = tokio::io::AsyncReadExt::take(r, limit);
+    let _ = tokio::io::AsyncReadExt::read_to_end(&mut limited, &mut buf).await;
+  }
+  buf
+}
+
 async fn run_cli_generate(
   program: &str,
   args: &[String],
@@ -189,7 +216,7 @@ async fn run_cli_generate(
     return Err(CliError::Cancelled);
   }
   // Isolate the CLI inside an empty temporary directory with a backend-specific env allowlist
-  // so it cannot inspect workspace files or inherit unrelated credentials.
+  // and its own process group so cancellation/timeout terminates all descendants.
   let sandbox_dir = tempfile::tempdir().map_err(|err| CliError::Failed(format!("Failed to prepare isolated workspace: {err}")))?;
   let mut cmd = Command::new(program);
   cmd
@@ -200,6 +227,8 @@ async fn run_cli_generate(
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
     .kill_on_drop(true);
+  #[cfg(unix)]
+  cmd.process_group(0);
   for key in CLI_BASE_ENV.iter().chain(extra_env.iter()) {
     if let Ok(val) = std::env::var(key) {
       cmd.env(key, val);
@@ -214,54 +243,70 @@ async fn run_cli_generate(
       return Err(CliError::Failed(format!("Failed to launch {program} CLI: {err}")));
     }
   };
-  let mut stdout_pipe = child.stdout.take();
-  let mut stderr_pipe = child.stderr.take();
-  let stdout_task = tokio::spawn(async move {
-    let mut buf = Vec::new();
-    if let Some(ref mut out) = stdout_pipe {
-      let _ = tokio::io::AsyncReadExt::read_to_end(out, &mut buf).await;
-    }
-    buf
-  });
-  let stderr_task = tokio::spawn(async move {
-    let mut buf = Vec::new();
-    if let Some(ref mut err) = stderr_pipe {
-      let _ = tokio::io::AsyncReadExt::read_to_end(err, &mut buf).await;
-    }
-    buf
-  });
+  let child_pid = child.id();
+  let stdout_pipe = child.stdout.take();
+  let stderr_pipe = child.stderr.take();
+  let mut stdout_task = tokio::spawn(read_bounded(stdout_pipe, CLI_MAX_OUTPUT_BYTES));
+  let mut stderr_task = tokio::spawn(read_bounded(stderr_pipe, CLI_MAX_OUTPUT_BYTES));
 
+  let cleanup = |child: &mut tokio::process::Child,
+                 stdout_task: &tokio::task::JoinHandle<Vec<u8>>,
+                 stderr_task: &tokio::task::JoinHandle<Vec<u8>>| {
+    kill_process_group(child_pid);
+    let _ = child.start_kill();
+    stdout_task.abort();
+    stderr_task.abort();
+  };
+
+  let deadline = tokio::time::Instant::now() + timeout;
   let status = tokio::select! {
     _ = &mut *cancel_rx => {
-      let _ = child.start_kill();
+      cleanup(&mut child, &stdout_task, &stderr_task);
       let _ = child.wait().await;
-      stdout_task.abort();
-      stderr_task.abort();
       return Err(CliError::Cancelled);
     }
-    res = tokio::time::timeout(timeout, child.wait()) => {
+    res = tokio::time::timeout_at(deadline, child.wait()) => {
       match res {
         Ok(Ok(status)) => status,
         Ok(Err(err)) => {
-          let _ = child.start_kill();
+          cleanup(&mut child, &stdout_task, &stderr_task);
           let _ = child.wait().await;
-          stdout_task.abort();
-          stderr_task.abort();
           return Err(CliError::Failed(format!("Failed waiting for {program} CLI: {err}")));
         }
         Err(_) => {
-          let _ = child.start_kill();
+          cleanup(&mut child, &stdout_task, &stderr_task);
           let _ = child.wait().await;
-          stdout_task.abort();
-          stderr_task.abort();
           return Err(CliError::Failed(format!("{program} CLI timed out after {}s", timeout.as_secs())));
         }
       }
     }
   };
 
-  let stdout_bytes = stdout_task.await.unwrap_or_default();
-  let stderr_bytes = stderr_task.await.unwrap_or_default();
+  // Terminate any lingering descendants that might still hold stdout/stderr open, then drain bounded.
+  kill_process_group(child_pid);
+  let drain_deadline = std::cmp::min(deadline, tokio::time::Instant::now() + CLI_DRAIN_GRACE);
+  let (stdout_bytes, stderr_bytes) = tokio::select! {
+    _ = &mut *cancel_rx => {
+      stdout_task.abort();
+      stderr_task.abort();
+      return Err(CliError::Cancelled);
+    }
+    res = tokio::time::timeout_at(drain_deadline, async {
+      let out = (&mut stdout_task).await.unwrap_or_default();
+      let err = (&mut stderr_task).await.unwrap_or_default();
+      (out, err)
+    }) => {
+      match res {
+        Ok(pair) => pair,
+        Err(_) => {
+          stdout_task.abort();
+          stderr_task.abort();
+          return Err(CliError::Failed(format!("{program} CLI output drain timed out")));
+        }
+      }
+    }
+  };
+
   if !status.success() {
     let stderr = String::from_utf8_lossy(&stderr_bytes);
     let snippet: String = stderr.trim().chars().take(200).collect();
@@ -897,6 +942,13 @@ mod tests {
     // Missing binary would return NotFound if spawn ran; Cancelled proves spawn was skipped.
     let err = run_cli_generate("tmgr-nonexistent-cli-xyz-9999", &[], &[], Duration::from_secs(2), &mut rx).await;
     assert!(matches!(err, Err(CliError::Cancelled)));
+  }
+
+  #[tokio::test]
+  async fn read_bounded_caps_output_size() {
+    let big = vec![b'a'; 1024];
+    let out = read_bounded(Some(std::io::Cursor::new(big)), 128).await;
+    assert_eq!(out.len(), 128);
   }
 
   #[test]
