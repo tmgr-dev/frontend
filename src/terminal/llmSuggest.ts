@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { LlmOffer } from './autocomplete';
 import type { ShellCommand, ShellStateView } from './types';
 
-export const LLM_DEBOUNCE_MS = 700;
+export const LLM_DEBOUNCE_MS = 300;
 const FLAG_TTL_MS = 30_000;
 const RECENT_MAX = 5;
 

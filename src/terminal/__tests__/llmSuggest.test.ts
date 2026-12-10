@@ -72,11 +72,11 @@ describe('llm suggest scheduling', () => {
 	it('restarts the pause on every keystroke', async () => {
 		const u = unit();
 		u.llm.onShell(prompt({ inputLine: 'g' }));
-		await jest.advanceTimersByTimeAsync(500);
+		await jest.advanceTimersByTimeAsync(LLM_DEBOUNCE_MS - 100);
 		u.llm.onTyped();
-		await jest.advanceTimersByTimeAsync(500);
+		await jest.advanceTimersByTimeAsync(LLM_DEBOUNCE_MS - 100);
 		expect(u.ask).not.toHaveBeenCalled();
-		await elapse(200);
+		await elapse(100);
 		expect(u.ask).toHaveBeenCalledTimes(1);
 	});
 

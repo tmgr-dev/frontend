@@ -8,6 +8,7 @@ import {
 	type AutocompleteEnv,
 	type Ghost,
 } from './autocomplete';
+import type { HistoryStore } from './historyStore';
 import {
 	createLlmSuggest,
 	defaultAsk,
@@ -15,6 +16,11 @@ import {
 	type LlmCursor,
 	type LlmRequest,
 } from './llmSuggest';
+import {
+	createPredictions,
+	type PopupKeyResult,
+	type PopupState,
+} from './predictions';
 import type { ShellStateView } from './types';
 
 export type SuggestTerm = Pick<
@@ -35,6 +41,8 @@ export const createSuggestions = (deps: {
 	isEnabled?: () => boolean;
 	handle?: () => string | null;
 	local?: () => boolean;
+	history?: HistoryStore;
+	onPopup?: (state: PopupState) => void;
 	llm?: {
 		ask?: (request: LlmRequest) => Promise<string | null>;
 		loadFlag?: () => Promise<boolean>;
@@ -43,6 +51,7 @@ export const createSuggestions = (deps: {
 	const { term } = deps;
 	const isEnabled = deps.isEnabled ?? loadAutocompleteFlag;
 	const ac = createAutocomplete();
+	const predictions = createPredictions({ history: deps.history });
 	let marker: IMarker | null = null;
 	let decoration: IDecoration | null = null;
 	let shown: Ghost | null = null;
@@ -58,6 +67,11 @@ export const createSuggestions = (deps: {
 			scrolled: deps.isScrolled(),
 			enabled: isEnabled(),
 		};
+	};
+
+	const emitPopup = () => {
+		if (disposed || !deps.onPopup) return;
+		deps.onPopup(predictions.state(env()));
 	};
 
 	const cursor = (): LlmCursor => {
@@ -124,7 +138,10 @@ export const createSuggestions = (deps: {
 		});
 	};
 
-	const refresh = (settled = true) => render(ac.visible(env(), settled));
+	const refresh = (settled = true) => {
+		render(ac.visible(env(), settled));
+		emitPopup();
+	};
 
 	const llm = createLlmSuggest({
 		ask: deps.llm?.ask ?? defaultAsk,
@@ -134,6 +151,7 @@ export const createSuggestions = (deps: {
 		cursor,
 		offer: (offer) => {
 			ac.offer(offer);
+			predictions.offerLlm(offer);
 			refresh();
 		},
 	});
@@ -144,7 +162,9 @@ export const createSuggestions = (deps: {
 	return {
 		onShell(state: ShellStateView) {
 			ac.update(state);
+			predictions.update(state);
 			render(null);
+			emitPopup();
 			llm.onShell(state);
 			term.write('', () => refresh());
 		},
@@ -153,23 +173,60 @@ export const createSuggestions = (deps: {
 		},
 		onTyped(data: string) {
 			ac.typed(data);
+			predictions.typed(data);
 			refresh(false);
 			llm.onTyped();
 		},
 		accept(event: AcceptKey): Accepted | null {
 			const hit = ac.accept(event, env());
-			if (hit) render(null);
-			else refresh();
+			if (hit) {
+				predictions.hide();
+				render(null);
+				emitPopup();
+			} else {
+				refresh();
+			}
 			return hit;
+		},
+		handlePopupKey(event: AcceptKey): PopupKeyResult | null {
+			const res = predictions.handleKey(event, env());
+			if (res) {
+				if (res.kind === 'accept') {
+					ac.hide();
+					render(null);
+				}
+				emitPopup();
+			}
+			return res;
+		},
+		selectPopupIndex(index: number) {
+			predictions.setSelected(index);
+			emitPopup();
+		},
+		acceptPopupIndex(index: number): Accepted | null {
+			const hit = predictions.acceptIndex(index, env());
+			if (hit) {
+				ac.hide();
+				render(null);
+				emitPopup();
+			}
+			return hit;
+		},
+		popupState(): PopupState {
+			return predictions.state(env());
 		},
 		hide() {
 			ac.hide();
+			predictions.hide();
 			render(null);
+			emitPopup();
 		},
 		reset() {
 			llm.reset();
 			ac.hide();
+			predictions.reset();
 			render(null);
+			emitPopup();
 		},
 		dispose() {
 			globalThis.removeEventListener?.(AUTOCOMPLETE_EVENT, onToggle);
