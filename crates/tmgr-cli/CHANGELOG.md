@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.257
+
+- Runner (`#11710`): Approvals (permission cards) now work for remote signed spawns (from Desktop or phone) and linked-machine runs (`tmgr link` with `--remote-control on`), removing the local-only restriction from TM-1276. Remote spawns require server-verified remote caller provenance and a signed approval card (not in bypass mode); local Manager spawns (approved or unapproved) remain without Approvals, and TM-1283 Touch ID before raising "Desktop may answer" to All is unchanged. Restart the runner to apply.
+
 ## 1.0.256
 
 - Runner & Relay (`#11708`): Remote Switch Agent over relay now works for bypass, no-sandbox, task-bound sessions, and sessions reporting display model labels with spaces or parentheses (such as `Gemini 4 Neon (Medium)`), while keeping target-model validation strictly CLI-safe. Signed switch requests can cryptographically bind `keep_bypass` to preserve bypass and no-sandbox settings on owner-initiated switches (autonomous manager switches still refuse bypass/no-sandbox). Handoff packets now include a UID- and shim-parent-verified snapshot of active background work, fallback transcript lookup instructions, and a mandatory independent live-state verification rule. Session usage/rate-limit hits (`claude-code`, `codex`, `agy`, `opencode`) now propagate through `RoomInfo` and `RoomsIndex` for Desktop and Mobile indicators. Restart the runner to apply.
