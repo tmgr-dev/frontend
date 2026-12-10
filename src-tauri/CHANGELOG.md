@@ -3,6 +3,12 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.323 — 2026-12-10
+
+- Manager: Approvals (permission cards) can now be turned on when starting sessions on remote and linked machines, not only on this Mac (`#11710`). Remote signed spawns and linked runs with `--remote-control on` deliver tool approval cards while keeping Touch ID confirmation for "Desktop may answer = All" (`TM-1283`) and local Manager restrictions intact. Needs tmgr 1.0.257.
+- Terminal: added Warp-style command blocks with OSC 133 tracking, automatic secret redaction, and a multi-select picker to send selected command blocks directly to Manager Chat or ask an agent (`#11711`).
+- Manager: hardened desktop dialog runner validation across room routing, unlock, and local relay handling (`TM-1294`, `TM-1295`).
+
 ## 0.9.322 — 2026-12-10
 
 - Manager: Remote Switch Agent now works over relay for bypass, no-sandbox, task-bound sessions, and sessions reporting display model names with spaces or parentheses (`#11708`). Switching a bypass/unrestricted session shows a clear warning and checkbox to preserve bypass mode, and handoff packets now include an active background work snapshot, fallback transcript lookup instructions, and an independent live-state verification rule. Needs tmgr 1.0.256.
