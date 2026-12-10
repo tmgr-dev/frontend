@@ -194,6 +194,22 @@ fn kill_process_group(pid: Option<u32>) {
 }
 
 #[cfg(unix)]
+fn wait_leader_unreaped(pid: u32) -> std::io::Result<()> {
+  loop {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) };
+    if rc == 0 {
+      return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if err.kind() == ErrorKind::Interrupted {
+      continue;
+    }
+    return Err(err);
+  }
+}
+
+#[cfg(unix)]
 struct ProcessGroupGuard {
   pid: Option<u32>,
 }
@@ -204,10 +220,6 @@ impl ProcessGroupGuard {
     if let Some(pid) = self.pid.take() {
       kill_process_group(Some(pid));
     }
-  }
-
-  fn disarm(&mut self) {
-    self.pid = None;
   }
 }
 
@@ -310,34 +322,46 @@ async fn run_cli_generate(
   };
 
   let deadline = tokio::time::Instant::now() + timeout;
-  let status = tokio::select! {
+  let leader_pid = pg_guard.pid.ok_or_else(|| CliError::Failed(format!("Missing PID for {program} CLI")))?;
+  let mut wait_task = tokio::task::spawn_blocking(move || wait_leader_unreaped(leader_pid));
+  tokio::select! {
     _ = &mut *cancel_rx => {
       cleanup(&mut pg_guard, &mut child, &stdin_task, &stdout_task, &stderr_task);
+      let _ = wait_task.await;
       let _ = child.wait().await;
       return Err(CliError::Cancelled);
     }
-    res = tokio::time::timeout_at(deadline, child.wait()) => {
+    res = tokio::time::timeout_at(deadline, &mut wait_task) => {
       match res {
-        Ok(Ok(status)) => {
-          // Leader has been reaped by child.wait(); disarm immediately to avoid PID-reuse races.
-          pg_guard.disarm();
-          status
+        Ok(Ok(Ok(()))) => {
+          // Leader exited and is still unreaped (PID reserved); kill any surviving descendants first.
+          stdin_task.abort();
+          pg_guard.terminate_now();
         }
-        Ok(Err(err)) => {
+        Ok(Ok(Err(err))) => {
           cleanup(&mut pg_guard, &mut child, &stdin_task, &stdout_task, &stderr_task);
           let _ = child.wait().await;
           return Err(CliError::Failed(format!("Failed waiting for {program} CLI: {err}")));
         }
+        Ok(Err(err)) => {
+          cleanup(&mut pg_guard, &mut child, &stdin_task, &stdout_task, &stderr_task);
+          let _ = child.wait().await;
+          return Err(CliError::Failed(format!("CLI wait task failed: {err}")));
+        }
         Err(_) => {
           cleanup(&mut pg_guard, &mut child, &stdin_task, &stdout_task, &stderr_task);
+          let _ = wait_task.await;
           let _ = child.wait().await;
           return Err(CliError::Failed(format!("{program} CLI timed out after {}s", timeout.as_secs())));
         }
       }
     }
-  };
+  }
 
-  stdin_task.abort();
+  let status = child
+    .wait()
+    .await
+    .map_err(|err| CliError::Failed(format!("Failed reaping {program} CLI: {err}")))?;
   let drain_deadline = std::cmp::min(deadline, tokio::time::Instant::now() + CLI_DRAIN_GRACE);
   let (stdout_bytes, stderr_bytes) = tokio::select! {
     _ = &mut *cancel_rx => {
