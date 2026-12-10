@@ -213,6 +213,8 @@
 		formatBlocksForChat,
 		type CommandBlock,
 	} from './blocks';
+	import { LOCAL_ID } from './machines';
+	import { redactSecrets } from './redact';
 
 	export default defineComponent({
 		name: 'ManagerChatPicker',
@@ -220,6 +222,10 @@
 			blocks: {
 				type: Array as PropType<CommandBlock[]>,
 				required: true,
+			},
+			machine: {
+				type: String as PropType<string | undefined>,
+				default: undefined,
 			},
 			askWhatsWrong: {
 				type: Boolean,
@@ -295,17 +301,21 @@
 			);
 
 			const spawnMachine = computed(() => {
+				if (props.machine && props.machine !== LOCAL_ID) {
+					return props.machine;
+				}
 				const local = rooms.value.find((r) => r.local);
-				return local?.room.machine ?? rooms.value[0]?.room.machine ?? '';
+				return local?.room.machine ?? LOCAL_ID;
 			});
 
-			const formatted = computed(() =>
+			const buildPayload = () =>
 				formatBlocksForChat(props.blocks, {
 					askWhatsWrong: props.askWhatsWrong,
 					prompt: promptText.value,
 					getOutput: props.getOutput,
-				}),
-			);
+				});
+
+			const formatted = computed(() => buildPayload());
 
 			const insertIntoComposer = async () => {
 				const target = pickedRoom.value;
@@ -313,7 +323,8 @@
 				busy.value = true;
 				error.value = null;
 				try {
-					await managerStageDraft(target.room, formatted.value.markdown);
+					const payload = buildPayload();
+					await managerStageDraft(target.room, payload.markdown);
 					emit(
 						'sent',
 						`Inserted into ${target.title || 'Manager Chat'} composer`,
@@ -331,9 +342,10 @@
 				busy.value = true;
 				error.value = null;
 				try {
+					const payload = buildPayload();
 					await managerSend({
 						room: target.room,
-						body_md: formatted.value.markdown,
+						body_md: payload.markdown,
 					});
 					emit('sent', `Sent to ${target.title || 'Manager Chat'}`);
 				} catch (err) {
@@ -349,15 +361,18 @@
 				busy.value = true;
 				error.value = null;
 				try {
-					const firstCmd = props.blocks[0]?.command ?? 'terminal';
-					const name = `Debug: ${firstCmd.slice(0, 32)}`;
+					const payload = buildPayload();
+					const safeCmd = redactSecrets(
+						props.blocks[0]?.command ?? 'terminal',
+					).text;
+					const name = `Debug: ${safeCmd.slice(0, 32)}`;
 					const res = await managerSpawnSession({
 						agent: spawnAgent.value,
 						machine: spawnMachine.value,
 						folder: spawnFolder.value.trim(),
 						name,
 						task: '',
-						prompt: formatted.value.markdown,
+						prompt: payload.markdown,
 					});
 					if (res.session_id) {
 						void managerFocusRoom(res.session_id).catch(() => undefined);

@@ -496,6 +496,22 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 				const cmdLine = buf.getLine(pendingCommandMarker.line);
 				if (cmdLine) command = cmdLine.translateToString(true).trim();
 			}
+			const existing = findBlock(activeBlockId);
+			if (
+				existing &&
+				existing.status === 'running' &&
+				!existing.outputStartMarker
+			) {
+				if (command && !existing.command) existing.command = command;
+				existing.promptMarker = pendingPromptMarker;
+				existing.commandMarker = pendingCommandMarker;
+				existing.outputStartMarker = safeMarker();
+				existing.outputStartCol = term.buffer.active.cursorX ?? 0;
+				pendingPromptMarker = null;
+				pendingCommandMarker = null;
+				notify();
+				return true;
+			}
 			openBlock(command, currentCwd, now(), true);
 			return true;
 		}

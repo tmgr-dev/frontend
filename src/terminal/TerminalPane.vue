@@ -48,7 +48,8 @@
 		</button>
 		<ManagerChatPicker
 			v-if="picker"
-			:blocks="picker.blocks"
+			:blocks="pickerBlocks"
+			:machine="machine"
 			:ask-whats-wrong="picker.askWhatsWrong"
 			:get-output="getBlockOutput"
 			@close="picker = null"
@@ -62,6 +63,7 @@
 	import { createXterm, wireTerminal } from '@/runner-terminal/xterm';
 	import { desktopPlatform, isMacLike } from '@/utils/desktop';
 	import {
+		computed,
 		defineComponent,
 		nextTick,
 		onBeforeUnmount,
@@ -133,9 +135,12 @@
 			const selectionAnchor = ref<string | null>(null);
 			const blockToast = ref<string | null>(null);
 			const picker = ref<{
-				blocks: CommandBlock[];
+				blockIds: string[];
 				askWhatsWrong: boolean;
 			} | null>(null);
+			const pickerBlocks = computed(() =>
+				picker.value ? selectedBlocksInOrder(picker.value.blockIds) : [],
+			);
 
 			let toastTimer: ReturnType<typeof setTimeout> | null = null;
 			let xterm: ReturnType<typeof createXterm> | null = null;
@@ -268,7 +273,10 @@
 			const openPicker = (ids: string[], askWhatsWrong: boolean) => {
 				const list = selectedBlocksInOrder(ids);
 				if (list.length === 0) return;
-				picker.value = { blocks: list, askWhatsWrong };
+				picker.value = {
+					blockIds: list.map((b) => b.id),
+					askWhatsWrong,
+				};
 			};
 
 			const onPickerSent = (message: string) => {
@@ -514,6 +522,7 @@
 				selectedIds,
 				blockToast,
 				picker,
+				pickerBlocks,
 				getBlockOutput,
 				onSelectBlock,
 				onSelectAllBlocks,

@@ -226,6 +226,39 @@ describe('createBlockTracker (direct OSC 133 + markers)', () => {
 		tracker.dispose();
 	});
 
+	it('upgrades an active ShellState block in-place when OSC 133 C arrives after onShell(running)', () => {
+		const fake = makeFakeTerm(10);
+		const tracker = createBlockTracker({ term: fake.term, now: () => 2000 });
+
+		fake.setLines(['$ echo ordered', ''], 1, 0, 0);
+		tracker.onShell({
+			integration: true,
+			atPrompt: false,
+			cwd: '/repo',
+			running: { command: 'echo ordered', cwd: '/repo', startedMs: 1995 },
+		});
+		fake.emitOsc133('C;cmdline_url=echo%20ordered');
+
+		fake.setLines(['$ echo ordered', 'ordered', '$ '], 2, 0, 0);
+		fake.emitOsc133('D;0');
+		tracker.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/repo',
+			last: {
+				command: 'echo ordered',
+				cwd: '/repo',
+				exit: 0,
+				startedMs: 1995,
+				durationMs: 10,
+			},
+		});
+
+		expect(tracker.blocks()).toHaveLength(1);
+		expect(tracker.getOutput(tracker.blocks()[0].id)).toBe('ordered');
+		tracker.dispose();
+	});
+
 	it('joins wrapped lines in viewport capture without inserting false newlines', () => {
 		const fake = makeFakeTerm(6);
 		const tracker = createBlockTracker({ term: fake.term });

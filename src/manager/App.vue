@@ -1057,7 +1057,7 @@
 				unlistenStageDraft: null as (() => void) | null,
 				unlistenDecisions: null as (() => void) | null,
 				focusSession: null as string | null,
-				pendingStagedDraft: null as StagedDraft | null,
+				pendingStagedDrafts: [] as StagedDraft[],
 				applyingStagedDraft: false,
 				roomCardIds: [] as string[],
 				roomCardsReq: 0,
@@ -1261,30 +1261,39 @@
 				void this.store.select(key);
 			},
 			async takeStagedDraft() {
-				const draft = await managerTakeStagedDraft().catch(() => null);
-				if (!draft) return;
-				this.pendingStagedDraft = draft;
-				await this.applyStagedDraft();
+				while (true) {
+					const draft = await managerTakeStagedDraft().catch(() => null);
+					if (!draft) break;
+					this.pendingStagedDrafts.push(draft);
+				}
+				if (this.pendingStagedDrafts.length > 0) {
+					await this.applyStagedDraft();
+				}
 			},
 			async applyStagedDraft() {
 				if (this.applyingStagedDraft) return;
-				const draft = this.pendingStagedDraft;
-				if (!draft) return;
-				const key = roomKey(draft.room);
-				if (!this.store.rooms.some((r) => roomKey(r.room) === key)) return;
 				this.applyingStagedDraft = true;
 				try {
-					await this.store.select(key);
-					if (this.store.activeKey !== key) return;
-					if (this.pendingStagedDraft !== draft) return;
-					this.pendingStagedDraft = null;
-					const cur = this.store.draft.text;
-					const sep =
-						cur === '' || cur.endsWith('\n') || cur.endsWith(' ') ? '' : '\n\n';
-					this.store.draft.text = cur + sep + draft.text;
+					while (this.pendingStagedDrafts.length > 0) {
+						const draft = this.pendingStagedDrafts[0];
+						const key = roomKey(draft.room);
+						if (!this.store.rooms.some((r) => roomKey(r.room) === key)) break;
+						try {
+							await this.store.select(key);
+						} catch {
+							break;
+						}
+						if (this.store.activeKey !== key) break;
+						this.pendingStagedDrafts.shift();
+						const cur = this.store.draft.text;
+						const sep =
+							cur === '' || cur.endsWith('\n') || cur.endsWith(' ')
+								? ''
+								: '\n\n';
+						this.store.draft.text = cur + sep + draft.text;
+					}
 				} finally {
 					this.applyingStagedDraft = false;
-					if (this.pendingStagedDraft) void this.applyStagedDraft();
 				}
 			},
 			async refreshRoomCards() {
