@@ -180,8 +180,8 @@ impl CliError {
   }
 }
 
+#[cfg(unix)]
 fn kill_process_group(pid: Option<u32>) {
-  #[cfg(unix)]
   if let Some(pid) = pid {
     if let Ok(pgid) = i32::try_from(pid) {
       if pgid > 0 {
@@ -192,8 +192,6 @@ fn kill_process_group(pid: Option<u32>) {
       }
     }
   }
-  #[cfg(not(unix))]
-  let _ = pid;
 }
 
 async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(reader: Option<R>, limit: u64) -> Vec<u8> {
@@ -205,6 +203,23 @@ async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(reader: Option<R>, limit:
   buf
 }
 
+#[cfg(not(unix))]
+async fn run_cli_generate(
+  program: &str,
+  _args: &[String],
+  _extra_env: &[&str],
+  _timeout: Duration,
+  cancel_rx: &mut tokio::sync::oneshot::Receiver<()>,
+) -> Result<String, CliError> {
+  if cancel_rx.try_recv().is_ok() {
+    return Err(CliError::Cancelled);
+  }
+  Err(CliError::Failed(format!(
+    "{program} CLI fallback requires Unix process-group isolation; configure a local or OpenAI-compatible LLM in Manager Settings"
+  )))
+}
+
+#[cfg(unix)]
 async fn run_cli_generate(
   program: &str,
   args: &[String],
@@ -226,9 +241,8 @@ async fn run_cli_generate(
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
-    .kill_on_drop(true);
-  #[cfg(unix)]
-  cmd.process_group(0);
+    .kill_on_drop(true)
+    .process_group(0);
   for key in CLI_BASE_ENV.iter().chain(extra_env.iter()) {
     if let Ok(val) = std::env::var(key) {
       cmd.env(key, val);
@@ -928,6 +942,7 @@ mod tests {
     assert_eq!(serde_json::from_str::<AiGenerateBackend>("\"codex\"").unwrap(), AiGenerateBackend::Codex);
   }
 
+  #[cfg(unix)]
   #[tokio::test]
   async fn cli_runner_reports_not_found_for_missing_binary() {
     let (_tx, mut rx) = tokio::sync::oneshot::channel();
