@@ -14,8 +14,7 @@ use tmgr_link::privileged;
 use tmgr_link::store::Paths;
 use tmgr_runner::daemon;
 use tmgr_runner::manager::{
-    first_prompt, prompt_bytes, submit, submit_in_spool, CALL_WAIT, FIRST_PROMPT, SPAWN_WAIT,
-    TOP_PROMPT,
+    first_prompt, prompt_bytes, submit, submit_in_spool, CALL_WAIT, SPAWN_WAIT,
 };
 use tmgr_runner::mgr_rpc::top::{apply_top, is_top};
 
@@ -847,6 +846,7 @@ mod tests {
 
     #[test]
     fn the_first_prompt_for_a_sub_is_unchanged_and_the_top_one_adds_the_remote_rules() {
+        use tmgr_runner::manager::FIRST_PROMPT;
         let sub = first_prompt(false);
         assert_eq!(sub, FIRST_PROMPT);
         assert!(!sub.contains("list_machines"));
