@@ -15,6 +15,7 @@ pub struct CompositeBackend {
 
 const MENTION_LOCAL_ONLY: &str = "mentions work only between chats on this machine";
 const FOREIGN_RUNNER: &str = "This prompt did not come from the runner of this chat, so it was not confirmed with Touch ID.";
+const UNVERIFIED_RUNNER: &str = "Could not verify the runner of this chat, so the prompt was not confirmed with Touch ID. Check that the runner is connected to the chat relay.";
 
 pub fn without_mention(mut m: ChatMessage) -> ChatMessage {
   m.mention = None;
@@ -63,7 +64,7 @@ impl CompositeBackend {
   }
 
   fn check_runner(&self, route: Route, room: &RoomRef, c: &tmgr_ipc::chat::DialogPresence) -> Result<(), String> {
-    let fp = self.expected_runner_fp(route, room).ok_or_else(|| FOREIGN_RUNNER.to_owned())?;
+    let fp = self.expected_runner_fp(route, room).ok_or_else(|| UNVERIFIED_RUNNER.to_owned())?;
     if c.runner_id == room.machine && c.runner_fp == fp {
       Ok(())
     } else {
@@ -1276,6 +1277,16 @@ mod tests {
     assert!(c.resolve_dialog(&far_sess(), DID, Some(0), None).unwrap_err().contains("runner"));
     assert_eq!(*r.dialog_sent.lock().unwrap(), vec![Some("n1".to_owned())]);
     assert_eq!(*r.unlocked_signs.lock().unwrap(), 0);
+  }
+
+  #[test]
+  fn a_relay_challenge_that_turns_foreign_after_touch_id_is_not_signed() {
+    let foreign = vec![info(far_mgr()), dialog_room_on(far_sess(), "mx_0a", &runner_fp(), "n1", &["d"])];
+    let relay = FakeRelay { rooms: vec![info(far_mgr()), dialog_room("n1", &["d"])], rotated: Mutex::new(Some(foreign)), delay_left: Mutex::new(1), ..far_bound() };
+    let (c, _, r) = build(FakeLocal::default(), relay);
+    assert!(c.resolve_dialog(&far_sess(), DID, Some(0), None).unwrap_err().contains("runner"));
+    assert_eq!(*r.calls.lock().unwrap(), ["unlock"]);
+    assert!(r.dialog_sent.lock().unwrap().is_empty());
   }
 
   fn my_sess() -> RoomRef {
