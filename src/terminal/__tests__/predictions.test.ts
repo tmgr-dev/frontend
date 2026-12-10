@@ -1,6 +1,10 @@
 import type { AutocompleteEnv } from '../autocomplete';
 import { createHistoryStore } from '../historyStore';
-import { applyLocalPromptEdit, createPredictions } from '../predictions';
+import {
+	applyLocalPromptEdit,
+	createPredictions,
+	createPromptMirror,
+} from '../predictions';
 import type { ShellStateView } from '../types';
 
 const env = (patch: Partial<AutocompleteEnv> = {}): AutocompleteEnv => ({
@@ -121,36 +125,56 @@ describe('createPredictions', () => {
 		expect(p.state(env()).visible).toBe(false);
 	});
 
-	it('invalidates predictions on typed() and ignores delayed pre-keystroke shell frames', () => {
+	it('stays stale across intermediate shell frames when multiple keystrokes are queued', () => {
 		const p = createPredictions();
-		p.update(shell({ inputLine: 'git st' }));
+		p.update(shell({ inputLine: 'git s' }));
 		expect(p.state(env()).visible).toBe(true);
 
-		// Typing a char before shell echoes must invalidate stale suffixes immediately
+		// Type 't' then 'a' before shell catches up
+		p.typed('t');
 		p.typed('a');
 		expect(p.state(env()).visible).toBe(false);
-		expect(p.handleKey({ key: 'Tab' }, env())).toBeNull();
 
-		// A delayed shell frame still reporting the old line must NOT reopen stale predictions
+		// Delayed pre-keystroke frame and intermediate 'git st' frame must stay stale
+		p.update(shell({ inputLine: 'git s' }));
+		expect(p.state(env()).visible).toBe(false);
 		p.update(shell({ inputLine: 'git st' }));
 		expect(p.state(env()).visible).toBe(false);
 		expect(p.handleKey({ key: 'Tab' }, env())).toBeNull();
 
-		// Fresh shell state with the new line re-enables with updated suffix
+		// Authoritative 'git sta' frame re-enables with fresh suffix
 		p.update(shell({ inputLine: 'git sta' }));
 		expect(p.state(env()).visible).toBe(true);
 		expect(p.state(env()).items[0].insertText).not.toBe('atus ');
 	});
 
-	it('mirrors local prompt edits synchronously for fast # ... + Enter', () => {
-		let line = '';
-		line = applyLocalPromptEdit(line, '# find big');
-		line = applyLocalPromptEdit(line, ' files');
-		expect(line).toBe('# find big files');
-		line = applyLocalPromptEdit(line, '\x7f');
-		expect(line).toBe('# find big file');
-		line = applyLocalPromptEdit(line, '\x15');
-		expect(line).toBe('');
+	it('mirrors local prompt edits, bracketed paste, and atomic replacements against delayed frames', () => {
+		const mirror = createPromptMirror();
+		mirror.onTyped('# find');
+		mirror.onTyped('\x1b[200~ big files\x1b[201~');
+		expect(mirror.value()).toBe('# find big files');
+
+		// Delayed intermediate frame must not overwrite the local mirror
+		mirror.onShell(shell({ inputLine: '# find' }));
+		expect(mirror.value()).toBe('# find big files');
+
+		// Atomic replacement updates mirror immediately and ignores stale '#' frame
+		mirror.onReplace('find . -size +50M');
+		mirror.onShell(shell({ inputLine: '# find big files' }));
+		expect(mirror.value()).toBe('find . -size +50M');
+
+		// Acknowledged shell frame reconciles cleanly
+		mirror.onShell(shell({ inputLine: 'find . -size +50M' }));
+		expect(mirror.value()).toBe('find . -size +50M');
+
+		expect(applyLocalPromptEdit('abc', '\x7f')).toEqual({
+			line: 'ab',
+			tracked: true,
+		});
+		expect(applyLocalPromptEdit('abc', '\x05\x15')).toEqual({
+			line: '',
+			tracked: true,
+		});
 	});
 
 	it('does not open popup on empty line or # AI prompt', () => {

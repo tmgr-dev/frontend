@@ -57,16 +57,81 @@ const SOURCE_DESC: Record<ShellSuggest['source'], string> = {
 	make: 'Make target',
 };
 
-export const applyLocalPromptEdit = (current: string, data: string): string => {
-	if (!data) return current;
-	if (data === '\x03' || data === '\x15') return '';
-	if (data === '\x7f' || data === '\x08') {
+const stripBracketedPaste = (data: string): string => {
+	if (data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~')) {
+		return data.slice(6, -6);
+	}
+	return data;
+};
+
+export const applyLocalPromptEdit = (
+	current: string,
+	rawData: string,
+): { line: string; tracked: boolean } => {
+	if (!rawData) return { line: current, tracked: true };
+	if (rawData === '\x03' || rawData === '\x15' || rawData === '\x05\x15') {
+		return { line: '', tracked: true };
+	}
+	if (rawData === '\x7f' || rawData === '\x08') {
 		const chars = Array.from(current);
 		chars.pop();
-		return chars.join('');
+		return { line: chars.join(''), tracked: true };
 	}
-	if (/[\u0000-\u001f\u007f]/.test(data)) return current;
-	return current + data;
+	const data = stripBracketedPaste(rawData);
+	if (/[\u0000-\u001f\u007f]/.test(data)) {
+		return { line: current, tracked: false };
+	}
+	return { line: current + data, tracked: true };
+};
+
+export const createPromptMirror = () => {
+	let line = '';
+	let pendingExpected: string | null = null;
+
+	return {
+		value: (): string => line,
+		onTyped(data: string): string {
+			const res = applyLocalPromptEdit(line, data);
+			if (res.tracked) {
+				line = res.line;
+				pendingExpected = res.line;
+			} else {
+				pendingExpected = null;
+			}
+			return line;
+		},
+		onReplace(next: string): string {
+			line = next;
+			pendingExpected = next;
+			return line;
+		},
+		onAppend(suffix: string): string {
+			line = line + suffix;
+			pendingExpected = line;
+			return line;
+		},
+		onShell(state: ShellStateView): string {
+			if (!state.atPrompt) {
+				line = '';
+				pendingExpected = null;
+				return line;
+			}
+			const next = state.inputLine ?? '';
+			if (pendingExpected !== null) {
+				if (next === pendingExpected) {
+					pendingExpected = null;
+					line = next;
+				}
+				return line;
+			}
+			line = next;
+			return line;
+		},
+		reset(): void {
+			line = '';
+			pendingExpected = null;
+		},
+	};
 };
 
 export const createPredictions = (deps?: { history?: HistoryStore }) => {
@@ -77,6 +142,7 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 	let dismissed = false;
 	let stale = false;
 	let staleLine: string | null = null;
+	let expectedLine: string | null = null;
 	let selectedIndex = 0;
 	let userNavigated = false;
 	let items: PredictionItem[] = [];
@@ -215,14 +281,21 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 			if (blocked) {
 				stale = false;
 				staleLine = null;
+				expectedLine = null;
 			} else if (stale) {
-				// Ignore delayed pre-keystroke shell frames reporting the old input line
-				if (nextLine === staleLine) {
+				if (expectedLine !== null) {
+					// Stay stale across intermediate frames until the authoritative optimistic line arrives
+					if (nextLine !== expectedLine) {
+						items = [];
+						return;
+					}
+				} else if (nextLine === staleLine) {
 					items = [];
 					return;
 				}
 				stale = false;
 				staleLine = null;
+				expectedLine = null;
 			}
 			if (nextLine !== lastLine) {
 				lastLine = nextLine;
@@ -245,8 +318,15 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 		},
 
 		typed(data: string): void {
-			// Invalidate all predictions on any input until onShell supplies a new matching line
+			// Invalidate all predictions and track the latest optimistic line until onShell acknowledges it
+			const base = stale ? expectedLine : lastLine;
 			if (!stale) staleLine = lastLine;
+			if (base !== null) {
+				const edited = applyLocalPromptEdit(base, data);
+				expectedLine = edited.tracked ? edited.line : null;
+			} else {
+				expectedLine = null;
+			}
 			stale = true;
 			llmOffer = null;
 			items = [];
@@ -336,6 +416,7 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 			dismissed = false;
 			stale = false;
 			staleLine = null;
+			expectedLine = null;
 			selectedIndex = 0;
 			userNavigated = false;
 			items = [];

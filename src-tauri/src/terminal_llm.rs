@@ -108,6 +108,27 @@ fn cli_prompt(context: &str) -> String {
   format!("{SYSTEM_PROMPT}\n\n{context}\n\nReply with ONLY the single-line shell command.")
 }
 
+const CLI_SAFE_ENV: &[&str] = &[
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "LANG",
+  "LC_ALL",
+  "TERM",
+  "TMPDIR",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+  "CODEX_HOME",
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "USERPROFILE",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "SYSTEMROOT",
+];
+
 fn claude_cli_args(prompt: &str) -> Vec<String> {
   vec![
     "-p".into(),
@@ -116,6 +137,8 @@ fn claude_cli_args(prompt: &str) -> Vec<String> {
     "--tools".into(),
     String::new(),
     "--strict-mcp-config".into(),
+    "--setting-sources".into(),
+    String::new(),
     "--no-session-persistence".into(),
     prompt.to_owned(),
   ]
@@ -128,8 +151,14 @@ fn codex_cli_args(prompt: &str) -> Vec<String> {
     "read-only".into(),
     "--skip-git-repo-check".into(),
     "--ephemeral".into(),
+    "--disable".into(),
+    "shell_tool".into(),
+    "--disable".into(),
+    "unified_exec".into(),
     "-c".into(),
     "mcp_servers={}".into(),
+    "-c".into(),
+    "shell_environment_policy.inherit=none".into(),
     prompt.to_owned(),
   ]
 }
@@ -148,16 +177,23 @@ impl CliError {
 }
 
 async fn run_cli_generate(program: &str, args: &[String], timeout: Duration) -> Result<String, CliError> {
-  // Isolate the CLI inside an empty temporary directory so it cannot inspect workspace files.
+  // Isolate the CLI inside an empty temporary directory with a minimal env allowlist
+  // so it cannot inspect workspace files or inherit unrelated shell secrets.
   let sandbox_dir = tempfile::tempdir().map_err(|err| CliError::Failed(format!("Failed to prepare isolated workspace: {err}")))?;
   let mut cmd = Command::new(program);
   cmd
     .args(args)
     .current_dir(sandbox_dir.path())
+    .env_clear()
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
     .kill_on_drop(true);
+  for key in CLI_SAFE_ENV {
+    if let Ok(val) = std::env::var(key) {
+      cmd.env(key, val);
+    }
+  }
   let output = match tokio::time::timeout(timeout, cmd.output()).await {
     Ok(Ok(out)) => out,
     Ok(Err(err)) if err.kind() == ErrorKind::NotFound => {
@@ -650,11 +686,37 @@ mod tests {
   fn cli_args_use_official_claude_haiku_and_codex_exec() {
     assert_eq!(
       claude_cli_args("hello"),
-      vec!["-p", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "hello"]
+      vec![
+        "-p",
+        "--model",
+        "haiku",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "",
+        "--no-session-persistence",
+        "hello"
+      ]
     );
     assert_eq!(
       codex_cli_args("hello"),
-      vec!["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "-c", "mcp_servers={}", "hello"]
+      vec![
+        "exec",
+        "--sandbox",
+        "read-only",
+        "--skip-git-repo-check",
+        "--ephemeral",
+        "--disable",
+        "shell_tool",
+        "--disable",
+        "unified_exec",
+        "-c",
+        "mcp_servers={}",
+        "-c",
+        "shell_environment_policy.inherit=none",
+        "hello"
+      ]
     );
   }
 

@@ -130,7 +130,7 @@
 	import { LOCAL_ID } from './machines';
 	import ManagerChatPicker from './ManagerChatPicker.vue';
 	import { registerPane } from './paneRegistry';
-	import { applyLocalPromptEdit, type PopupState } from './predictions';
+	import { createPromptMirror, type PopupState } from './predictions';
 	import { createSuggestions } from './suggestions';
 	import type { ProgramRecord, ShellStateView } from './types';
 
@@ -189,6 +189,8 @@
 			const shellIntegration = ref(false);
 			const currentCwd = ref('');
 			const currentInputLine = ref('');
+			const promptMirror = createPromptMirror();
+			let ignoreNextPasteMirror = false;
 			const recentCommands = ref<string[]>([]);
 			const lastExitCode = ref<number | null>(null);
 			let lastRecordedShellKey = '';
@@ -206,6 +208,8 @@
 				atPrompt.value = false;
 				currentCwd.value = '';
 				currentInputLine.value = '';
+				promptMirror.reset();
+				ignoreNextPasteMirror = false;
 				recentCommands.value = [];
 				lastExitCode.value = null;
 				lastRecordedShellKey = '';
@@ -301,12 +305,20 @@
 				};
 			};
 
+			const replacePromptLine = (text: string) => {
+				currentInputLine.value = promptMirror.onReplace(text);
+				ignoreNextPasteMirror = true;
+				controller.onInput(CLEAR_LINE);
+				xterm?.term.paste(text);
+				ignoreNextPasteMirror = false;
+			};
+
 			const applyAccepted = (accepted: Accepted) => {
 				if (!isSafeCompletion(accepted.text)) return;
 				if (accepted.mode === 'replace') {
-					controller.onInput(CLEAR_LINE);
-					xterm?.term.paste(accepted.text);
+					replacePromptLine(accepted.text);
 				} else {
+					currentInputLine.value = promptMirror.onAppend(accepted.text);
 					controller.onInput(accepted.text);
 				}
 			};
@@ -334,12 +346,12 @@
 				}
 				const safe = command.trim();
 				if (run) {
+					currentInputLine.value = promptMirror.onReplace('');
 					void shellInput(handle, `${CLEAR_LINE}${safe}\r`).catch((err) => {
 						notice.value = String(err);
 					});
 				} else {
-					controller.onInput(CLEAR_LINE);
-					xterm?.term.paste(safe);
+					replacePromptLine(safe);
 				}
 				xterm?.term.focus();
 			};
@@ -364,8 +376,7 @@
 					return;
 				}
 				const safe = command.trim();
-				controller.onInput(CLEAR_LINE);
-				xterm?.term.paste(safe);
+				replacePromptLine(safe);
 				xterm?.term.focus();
 			};
 
@@ -373,7 +384,7 @@
 				shellIntegration.value = !!state.integration;
 				atPrompt.value = !!state.atPrompt;
 				if (state.cwd) currentCwd.value = state.cwd;
-				currentInputLine.value = state.atPrompt ? (state.inputLine ?? '') : '';
+				currentInputLine.value = promptMirror.onShell(state);
 				if (state.last?.command) {
 					lastExitCode.value = state.last.exit ?? null;
 					const key = `${state.last.startedMs}:${state.last.command}`;
@@ -743,11 +754,8 @@
 					onChange: syncBlocks,
 				});
 				xterm.term.onData((data) => {
-					if (canPromptEdit()) {
-						currentInputLine.value = applyLocalPromptEdit(
-							currentInputLine.value,
-							data,
-						);
+					if (canPromptEdit() && !ignoreNextPasteMirror) {
+						currentInputLine.value = promptMirror.onTyped(data);
 					}
 					suggestions?.onTyped(data);
 				});
