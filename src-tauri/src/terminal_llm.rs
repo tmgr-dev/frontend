@@ -205,6 +205,10 @@ impl ProcessGroupGuard {
       kill_process_group(Some(pid));
     }
   }
+
+  fn disarm(&mut self) {
+    self.pid = None;
+  }
 }
 
 #[cfg(unix)]
@@ -314,7 +318,11 @@ async fn run_cli_generate(
     }
     res = tokio::time::timeout_at(deadline, child.wait()) => {
       match res {
-        Ok(Ok(status)) => status,
+        Ok(Ok(status)) => {
+          // Leader has been reaped by child.wait(); disarm immediately to avoid PID-reuse races.
+          pg_guard.disarm();
+          status
+        }
         Ok(Err(err)) => {
           cleanup(&mut pg_guard, &mut child, &stdin_task, &stdout_task, &stderr_task);
           let _ = child.wait().await;
@@ -330,8 +338,6 @@ async fn run_cli_generate(
   };
 
   stdin_task.abort();
-  // Terminate any lingering descendants that might still hold stdout/stderr open, then drain bounded.
-  pg_guard.terminate_now();
   let drain_deadline = std::cmp::min(deadline, tokio::time::Instant::now() + CLI_DRAIN_GRACE);
   let (stdout_bytes, stderr_bytes) = tokio::select! {
     _ = &mut *cancel_rx => {
