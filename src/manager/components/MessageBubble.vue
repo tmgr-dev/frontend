@@ -1,11 +1,12 @@
 <template>
-	<div v-if="isSystem" class="sys">
+	<div v-if="isSystem" class="sys" :data-ts="message.ts_ms">
 		<span>{{ message.body_md }}</span>
 	</div>
 	<div
 		v-else
 		:class="['mw', { flash: message.fresh, 'has-selection': !!selectedText }]"
 		:data-mid="message.id"
+		:data-ts="message.ts_ms"
 		tabindex="0"
 	>
 		<div v-if="isOwner" class="msg owner">

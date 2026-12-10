@@ -81,6 +81,15 @@
 				/>
 			</div>
 		</div>
+		<Transition name="date-pill-fade">
+			<div
+				v-if="floatingDateVisible && floatingDateLabel"
+				class="floating-date-pill"
+				aria-hidden="true"
+			>
+				{{ floatingDateLabel }}
+			</div>
+		</Transition>
 		<Transition name="jump-fade">
 			<button
 				v-if="!pinned && (far || newBelow > 0)"
@@ -116,6 +125,11 @@
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
 	import type { Delivery } from '../delivery';
+	import {
+		FLOATING_DATE_HIDE_MS,
+		findTopVisibleMessageTsInDom,
+		formatFloatingDate,
+	} from '../floatingDate';
 	import { latestMentions, mentionRole } from '../mentions';
 	import { buildRows, type MessageRow } from '../messageRows';
 	import {
@@ -275,6 +289,10 @@
 				autoScrollRaf: 0,
 				autoScrollLastTs: 0,
 				autoScrollCarry: 0,
+				floatingDateLabel: null as string | null,
+				floatingDateVisible: false,
+				floatingDateTimer: 0,
+				lastProgrammaticScrollTop: null as number | null,
 			};
 		},
 		watch: {
@@ -318,6 +336,7 @@
 			document.removeEventListener('selectionchange', this.onSelectionChange);
 			this.observer?.disconnect();
 			clearTimeout(this.jumpTimer);
+			clearTimeout(this.floatingDateTimer);
 			syncCustomHighlight(`${REPLY_HIGHLIGHT_NAME}-msg`, []);
 		},
 		methods: {
@@ -564,12 +583,16 @@
 					scroller.scrollTop = saved.pinned
 						? scroller.scrollHeight
 						: saved.scrollTop;
+					this.lastProgrammaticScrollTop = scroller.scrollTop;
 					this.pinned = isNearBottom(scroller);
 					this.syncFar();
 				});
 			},
 			enterRoom(list: ChatMessage[]) {
 				this.endJump();
+				this.hideFloatingDate();
+				this.floatingDateLabel = null;
+				this.lastProgrammaticScrollTop = null;
 				this.trackedKey = this.roomKey;
 				this.gen += 1;
 				this.olderDone = false;
@@ -590,7 +613,10 @@
 				this.far = false;
 				this.$nextTick(() => {
 					const el = this.$refs.scroll as HTMLElement | undefined;
-					if (el) el.scrollTop = el.scrollHeight;
+					if (el) {
+						el.scrollTop = el.scrollHeight;
+						this.lastProgrammaticScrollTop = el.scrollTop;
+					}
 				});
 			},
 			anchorOlder(before: number) {
@@ -606,6 +632,7 @@
 			},
 			jumpToEnd() {
 				this.stopAutoScroll();
+				this.hideFloatingDate();
 				const el = this.$refs.scroll as HTMLElement | undefined;
 				if (!el) return;
 				this.jumping = true;
@@ -712,6 +739,31 @@
 				this.jumping = false;
 				clearTimeout(this.jumpTimer);
 			},
+			hideFloatingDate() {
+				clearTimeout(this.floatingDateTimer);
+				this.floatingDateTimer = 0;
+				this.floatingDateVisible = false;
+			},
+			updateFloatingDate(el: HTMLElement) {
+				const topTs = findTopVisibleMessageTsInDom(el);
+				const label =
+					topTs !== null
+						? formatFloatingDate(topTs, this.now, {
+								yesterday: this.$t('manager.messages.yesterday'),
+							})
+						: null;
+				if (!label) {
+					this.hideFloatingDate();
+					return;
+				}
+				this.floatingDateLabel = label;
+				this.floatingDateVisible = true;
+				clearTimeout(this.floatingDateTimer);
+				this.floatingDateTimer = window.setTimeout(() => {
+					this.floatingDateVisible = false;
+					this.floatingDateTimer = 0;
+				}, FLOATING_DATE_HIDE_MS);
+			},
 			onScroll(e: Event) {
 				const el = e.target as HTMLElement;
 				const near = isNearBottom(el);
@@ -722,6 +774,15 @@
 				this.pinned = near;
 				if (near) this.newBelow = 0;
 				this.syncFar();
+				if (
+					this.lastProgrammaticScrollTop !== null &&
+					Math.abs(el.scrollTop - this.lastProgrammaticScrollTop) <= 1
+				) {
+					this.lastProgrammaticScrollTop = null;
+				} else {
+					this.lastProgrammaticScrollTop = null;
+					this.updateFloatingDate(el);
+				}
 				if (
 					this.loadOlder &&
 					shouldLoadOlder(el.scrollTop, this.olderBusy, this.olderDone)
