@@ -1,4 +1,4 @@
-import { createHistoryStore } from '../historyStore';
+import { createHistoryStore, isSafeHistoryCommand } from '../historyStore';
 
 const makeStore = () => {
 	let backing: string | null = null;
@@ -111,6 +111,12 @@ describe('historyStore', () => {
 		store.record({ command: 'cmd\r\nevil', cwd: '/repo' });
 		store.record({ command: 'cmd\u200bhidden', cwd: '/repo' });
 		expect(store.all().map((e) => e.command)).toEqual(['echo safe']);
+
+		// Trailing CR/LF on untrimmed strings must also be rejected (prevents accidental execute on paste)
+		expect(isSafeHistoryCommand('echo safe\n')).toBe(false);
+		expect(isSafeHistoryCommand('echo safe\r')).toBe(false);
+		expect(isSafeHistoryCommand('\necho safe')).toBe(false);
+		expect(isSafeHistoryCommand('echo safe')).toBe(true);
 	});
 
 	it('returns prefix matches boosted by current cwd', () => {

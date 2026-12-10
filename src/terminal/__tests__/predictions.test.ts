@@ -121,6 +121,22 @@ describe('createPredictions', () => {
 		expect(p.state(env()).visible).toBe(false);
 	});
 
+	it('invalidates predictions on typed() until the next onShell() arrives', () => {
+		const p = createPredictions();
+		p.update(shell({ inputLine: 'git st' }));
+		expect(p.state(env()).visible).toBe(true);
+
+		// Typing a char before shell echoes must invalidate stale suffixes immediately
+		p.typed('a');
+		expect(p.state(env()).visible).toBe(false);
+		expect(p.handleKey({ key: 'Tab' }, env())).toBeNull();
+
+		// Fresh shell state re-enables with updated suffix
+		p.update(shell({ inputLine: 'git sta' }));
+		expect(p.state(env()).visible).toBe(true);
+		expect(p.state(env()).items[0].insertText).not.toBe('atus ');
+	});
+
 	it('does not open popup on empty line or # AI prompt', () => {
 		const p = createPredictions();
 		p.update(shell({ inputLine: '' }));

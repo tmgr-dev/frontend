@@ -63,6 +63,7 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 	let llmOffer: LlmOffer | null = null;
 	let lastLine = '';
 	let dismissed = false;
+	let stale = false;
 	let selectedIndex = 0;
 	let userNavigated = false;
 	let items: PredictionItem[] = [];
@@ -185,6 +186,7 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 
 	const isShown = (env: AutocompleteEnv): boolean =>
 		!blocked &&
+		!stale &&
 		env.enabled &&
 		!env.altScreen &&
 		!env.scrolled &&
@@ -196,6 +198,7 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 			blocked =
 				!next || !next.integration || !next.atPrompt || !!next.nativeSuggest;
 			shell = blocked ? null : next;
+			stale = false;
 			const nextLine = shell?.inputLine ?? '';
 			if (nextLine !== lastLine) {
 				lastLine = nextLine;
@@ -210,7 +213,7 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 		},
 
 		offerLlm(offer: LlmOffer): void {
-			if (blocked || !shell) return;
+			if (blocked || stale || !shell) return;
 			if (!isSafeCompletion(offer.text)) return;
 			if (offer.line !== (shell.inputLine ?? '')) return;
 			llmOffer = offer;
@@ -218,7 +221,12 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 		},
 
 		typed(data: string): void {
-			// Clear stale LLM offer on typing; shell update will rebuild specs
+			// Invalidate all predictions on any input until onShell supplies fresh matching state
+			stale = true;
+			llmOffer = null;
+			items = [];
+			selectedIndex = 0;
+			userNavigated = false;
 			if (data === '\x1b') {
 				dismissed = true;
 			}
@@ -301,6 +309,7 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 			llmOffer = null;
 			lastLine = '';
 			dismissed = false;
+			stale = false;
 			selectedIndex = 0;
 			userNavigated = false;
 			items = [];

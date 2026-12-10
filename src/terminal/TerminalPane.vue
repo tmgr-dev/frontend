@@ -135,6 +135,8 @@
 	import type { ProgramRecord, ShellStateView } from './types';
 
 	const TOAST_MS = 2500;
+	// Ctrl+E moves cursor to end-of-line so Ctrl+U clears both sides of a mid-line cursor
+	const CLEAR_LINE = '\x05\x15';
 	const EMPTY_POPUP: PopupState = {
 		visible: false,
 		items: [],
@@ -302,7 +304,7 @@
 			const applyAccepted = (accepted: Accepted) => {
 				if (!isSafeCompletion(accepted.text)) return;
 				if (accepted.mode === 'replace') {
-					controller.onInput('\x15');
+					controller.onInput(CLEAR_LINE);
 					xterm?.term.paste(accepted.text);
 				} else {
 					controller.onInput(accepted.text);
@@ -330,13 +332,14 @@
 					xterm?.term.focus();
 					return;
 				}
+				const safe = command.trim();
 				if (run) {
-					void shellInput(handle, `\x15${command}\r`).catch((err) => {
+					void shellInput(handle, `${CLEAR_LINE}${safe}\r`).catch((err) => {
 						notice.value = String(err);
 					});
 				} else {
-					controller.onInput('\x15');
-					xterm?.term.paste(command);
+					controller.onInput(CLEAR_LINE);
+					xterm?.term.paste(safe);
 				}
 				xterm?.term.focus();
 			};
@@ -360,8 +363,9 @@
 					xterm?.term.focus();
 					return;
 				}
-				controller.onInput('\x15');
-				xterm?.term.paste(command);
+				const safe = command.trim();
+				controller.onInput(CLEAR_LINE);
+				xterm?.term.paste(safe);
 				xterm?.term.focus();
 			};
 

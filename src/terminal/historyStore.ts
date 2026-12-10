@@ -25,12 +25,9 @@ const UNSAFE_CTRL =
 
 export const isSafeHistoryCommand = (command: unknown): command is string => {
 	if (typeof command !== 'string') return false;
+	if (UNSAFE_CTRL.test(command)) return false;
 	const trimmed = command.trim();
-	return (
-		trimmed.length > 0 &&
-		trimmed.length <= MAX_CMD_LEN &&
-		!UNSAFE_CTRL.test(trimmed)
-	);
+	return trimmed.length > 0 && trimmed.length <= MAX_CMD_LEN;
 };
 
 const isSecretCommand = (command: string): boolean => {
