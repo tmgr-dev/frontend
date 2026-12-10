@@ -126,7 +126,7 @@
 	import CommandBlocksBar from './CommandBlocksBar.vue';
 	import { pasteDictation } from './dictation';
 	import HistorySearchPopup from './HistorySearchPopup.vue';
-	import { getSharedHistoryStore } from './historyStore';
+	import { getSharedHistoryStore, isSafeHistoryCommand } from './historyStore';
 	import { LOCAL_ID } from './machines';
 	import ManagerChatPicker from './ManagerChatPicker.vue';
 	import { registerPane } from './paneRegistry';
@@ -184,12 +184,34 @@
 			const popupAnchor = ref({ x: 12, y: 36, flipAbove: false });
 			const historyOpen = ref(false);
 			const aiBar = ref<{ prompt: string; autoRun: boolean } | null>(null);
+			const shellIntegration = ref(false);
 			const currentCwd = ref('');
 			const currentInputLine = ref('');
 			const recentCommands = ref<string[]>([]);
 			const lastExitCode = ref<number | null>(null);
 			let lastRecordedShellKey = '';
 			const recordedBlockIds = new Set<string>();
+
+			const canPromptEdit = (): boolean =>
+				!!props.sessionId &&
+				!!handle &&
+				shellIntegration.value &&
+				atPrompt.value &&
+				xterm?.term.buffer.active.type !== 'alternate';
+
+			const resetSessionContext = () => {
+				shellIntegration.value = false;
+				atPrompt.value = false;
+				currentCwd.value = '';
+				currentInputLine.value = '';
+				recentCommands.value = [];
+				lastExitCode.value = null;
+				lastRecordedShellKey = '';
+				recordedBlockIds.clear();
+				historyOpen.value = false;
+				aiBar.value = null;
+				popup.value = { ...EMPTY_POPUP };
+			};
 
 			const blocks = ref<CommandBlock[]>([]);
 			const atPrompt = ref(false);
@@ -304,7 +326,7 @@
 
 			const onHistoryInsert = (command: string, run: boolean) => {
 				historyOpen.value = false;
-				if (!command || !handle) {
+				if (!isSafeHistoryCommand(command) || !canPromptEdit() || !handle) {
 					xterm?.term.focus();
 					return;
 				}
@@ -320,7 +342,7 @@
 			};
 
 			const openAiBar = (initialPrompt = '', autoRun = false): boolean => {
-				if (!props.sessionId) return false;
+				if (!canPromptEdit()) return false;
 				suggestions?.hide();
 				historyOpen.value = false;
 				aiBar.value = { prompt: initialPrompt, autoRun };
@@ -334,7 +356,7 @@
 
 			const onAiInsert = (command: string) => {
 				aiBar.value = null;
-				if (!command) {
+				if (!isSafeHistoryCommand(command) || !canPromptEdit()) {
 					xterm?.term.focus();
 					return;
 				}
@@ -344,6 +366,8 @@
 			};
 
 			const noteShellState = (state: ShellStateView) => {
+				shellIntegration.value = !!state.integration;
+				atPrompt.value = !!state.atPrompt;
 				if (state.cwd) currentCwd.value = state.cwd;
 				currentInputLine.value = state.atPrompt ? (state.inputLine ?? '') : '';
 				if (state.last?.command) {
@@ -484,15 +508,15 @@
 			const onPaneKeyDown = (event: KeyboardEvent) => {
 				if (picker.value || historyOpen.value || aiBar.value) return;
 
-				// Fuzzy Ctrl+R history search (normal screen only; let alt-screen apps like vim handle Ctrl+R)
+				// Fuzzy Ctrl+R history search (requires shell prompt in normal screen so REPLs/vim keep Ctrl+R)
 				if (
 					event.ctrlKey &&
 					!event.metaKey &&
 					!event.altKey &&
 					!event.shiftKey &&
+					!event.isComposing &&
 					event.key.toLowerCase() === 'r' &&
-					props.sessionId &&
-					xterm?.term.buffer.active.type !== 'alternate'
+					canPromptEdit()
 				) {
 					event.preventDefault();
 					event.stopPropagation();
@@ -509,7 +533,7 @@
 					!event.metaKey &&
 					!event.altKey &&
 					!event.isComposing &&
-					atPrompt.value &&
+					canPromptEdit() &&
 					currentInputLine.value.trimStart().startsWith('#') &&
 					currentInputLine.value.replace(/^#\s*/, '').trim().length > 0
 				) {
@@ -608,10 +632,7 @@
 				suggestions?.reset();
 				blockTracker?.reset();
 				picker.value = null;
-				historyOpen.value = false;
-				aiBar.value = null;
-				popup.value = { ...EMPTY_POPUP };
-				currentInputLine.value = '';
+				resetSessionContext();
 				selectedIds.value = [];
 				selectionAnchor.value = null;
 				activeBlockId.value = null;
@@ -629,6 +650,7 @@
 				controller.reopened();
 				suggestions?.reset();
 				blockTracker?.reset();
+				resetSessionContext();
 				term.reset();
 				let settle!: {
 					resolve: (h: string) => void;

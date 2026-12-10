@@ -188,6 +188,7 @@
 			};
 
 			const onKeyDown = (event: KeyboardEvent) => {
+				if (event.isComposing) return;
 				if (event.key === 'Escape') {
 					event.preventDefault();
 					cancel();

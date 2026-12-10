@@ -20,6 +20,19 @@ export interface HistorySearchResult {
 	indices: number[];
 }
 
+const UNSAFE_CTRL =
+	/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\ufff9-\ufffb\u115f\u1160\uffa0\u{e0000}-\u{e007f}]/u;
+
+export const isSafeHistoryCommand = (command: unknown): command is string => {
+	if (typeof command !== 'string') return false;
+	const trimmed = command.trim();
+	return (
+		trimmed.length > 0 &&
+		trimmed.length <= MAX_CMD_LEN &&
+		!UNSAFE_CTRL.test(trimmed)
+	);
+};
+
 const isSecretCommand = (command: string): boolean => {
 	// Leading whitespace is the standard shell opt-out for history
 	if (/^\s/.test(command)) return true;
@@ -33,10 +46,9 @@ const sanitizeEntry = (raw: unknown): HistoryEntry | null => {
 	if (!raw || typeof raw !== 'object') return null;
 	const r = raw as Record<string, unknown>;
 	if (typeof r.command !== 'string') return null;
+	if (/^\s/.test(r.command)) return null;
 	const command = r.command.trim();
-	if (!command || command.length > MAX_CMD_LEN || /[\r\n]/.test(command)) {
-		return null;
-	}
+	if (!isSafeHistoryCommand(command)) return null;
 	if (isSecretCommand(command)) return null;
 	return {
 		command,
@@ -116,9 +128,7 @@ export const createHistoryStore = (deps?: {
 		record(input) {
 			if (!input.command || /^\s/.test(input.command)) return;
 			const command = input.command.trim();
-			if (!command || command.length > MAX_CMD_LEN || /[\r\n]/.test(command)) {
-				return;
-			}
+			if (!isSafeHistoryCommand(command)) return;
 			if (isSecretCommand(command)) return;
 			const cwd = normalizeCwd(input.cwd);
 			const now = input.timestampMs ?? Date.now();

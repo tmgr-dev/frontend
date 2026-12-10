@@ -89,6 +89,30 @@ describe('historyStore', () => {
 		]);
 	});
 
+	it('rejects control characters, ESC sequences, NUL, and BiDi overrides on record and hydration', () => {
+		const poisoned = JSON.stringify([
+			{ command: 'echo \u001b[31mred', cwd: '/repo', lastUsedMs: 1 },
+			{ command: 'ls\u0000foo', cwd: '/repo', lastUsedMs: 2 },
+			{ command: 'git\u202estatus', cwd: '/repo', lastUsedMs: 3 },
+			{ command: '   leading-space', cwd: '/repo', lastUsedMs: 4 },
+			{ command: 'echo safe', cwd: '/repo', lastUsedMs: 5 },
+		]);
+		let backing: string | null = poisoned;
+		const store = createHistoryStore({
+			load: () => backing,
+			save: (json) => {
+				backing = json;
+			},
+		});
+		expect(store.all().map((e) => e.command)).toEqual(['echo safe']);
+
+		store.record({ command: 'echo \u001b[2J', cwd: '/repo' });
+		store.record({ command: 'cmd\u0000arg', cwd: '/repo' });
+		store.record({ command: 'cmd\r\nevil', cwd: '/repo' });
+		store.record({ command: 'cmd\u200bhidden', cwd: '/repo' });
+		expect(store.all().map((e) => e.command)).toEqual(['echo safe']);
+	});
+
 	it('returns prefix matches boosted by current cwd', () => {
 		const { store } = makeStore();
 		store.record({
