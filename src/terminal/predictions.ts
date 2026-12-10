@@ -10,13 +10,7 @@ import type { HistoryStore } from './historyStore';
 import type { ShellStateView, ShellSuggest } from './types';
 
 export type PredictionSource =
-	| 'history'
-	| 'path'
-	| 'git'
-	| 'npm'
-	| 'make'
-	| 'spec'
-	| 'llm';
+	'history' | 'path' | 'git' | 'npm' | 'make' | 'spec' | 'llm';
 
 export interface PredictionItem {
 	id: string;
@@ -265,12 +259,7 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 
 		handleKey(event: AcceptKey, env: AutocompleteEnv): PopupKeyResult | null {
 			if (!isShown(env)) return null;
-			if (
-				event.ctrlKey ||
-				event.metaKey ||
-				event.altKey ||
-				event.isComposing
-			) {
+			if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) {
 				return null;
 			}
 			if (event.key === 'ArrowDown' && !event.shiftKey) {

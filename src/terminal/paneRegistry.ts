@@ -1,6 +1,7 @@
 export interface PaneHandle {
 	pasteText(text: string): boolean;
 	focus(): void;
+	openAiCommand?: () => boolean;
 }
 
 const panes = new Map<string, PaneHandle>();
@@ -20,3 +21,6 @@ export const focusPane = (leafId: string): boolean => {
 	pane?.focus();
 	return !!pane;
 };
+
+export const openAiCommandInPane = (leafId: string): boolean =>
+	panes.get(leafId)?.openAiCommand?.() ?? false;

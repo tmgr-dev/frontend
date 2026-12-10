@@ -16,7 +16,10 @@ const isBoundary = (text: string, index: number): boolean => {
 	);
 };
 
-export const fuzzyMatch = (query: string, target: string): FuzzyMatch | null => {
+export const fuzzyMatch = (
+	query: string,
+	target: string,
+): FuzzyMatch | null => {
 	const q = query.trim().toLowerCase();
 	if (!q) return { score: 0, indices: [] };
 	const t = target.toLowerCase();

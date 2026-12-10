@@ -46,11 +46,22 @@
 					class="ts-ib ts-polish ts-ac"
 					:class="{ on: autocomplete }"
 					:aria-pressed="autocomplete"
-					title="Show command suggestions while typing; press Right Arrow to accept"
+					title="Show command predictions while typing; press Tab or Right Arrow to accept"
 					data-testid="autocomplete-toggle"
 					@click="toggleAutocomplete"
 				>
 					Autocomplete
+				</button>
+				<button
+					type="button"
+					class="ts-ib ts-polish ts-ai-cfg"
+					:class="{ on: predSettingsOpen }"
+					:aria-expanded="predSettingsOpen"
+					title="Configure terminal predictions, LLM provider, and # / Cmd+K AI"
+					data-testid="predictions-settings-toggle"
+					@click="togglePredSettings"
+				>
+					AI
 				</button>
 				<button
 					type="button"
@@ -245,6 +256,85 @@
 			</div>
 		</div>
 
+		<div
+			v-if="predSettingsOpen"
+			class="modal"
+			data-testid="predictions-settings-modal"
+			@mousedown.self="predSettingsOpen = false"
+		>
+			<div class="dlg ts-pred-dlg" role="dialog" aria-modal="true">
+				<h3>Terminal Predictions &amp; AI</h3>
+				<div class="ts-pred-row">
+					<label class="ts-pred-check">
+						<input
+							type="checkbox"
+							:checked="autocomplete"
+							@change="toggleAutocomplete"
+						/>
+						<span>Offline CLI specs &amp; autocomplete popup (0–5 ms)</span>
+					</label>
+					<div class="hint">
+						Instant completions for git, docker, kubectl, gh, npm, pnpm, yarn,
+						cargo, tmgr, ssh, systemctl, brew, and shell history.
+					</div>
+				</div>
+				<div class="ts-pred-row">
+					<div class="ts-pred-label">Pause LLM Predictions (300 ms)</div>
+					<div class="ts-pred-status">
+						<span
+							class="ts-pred-dot"
+							:class="{ ok: llmSummary?.configured }"
+						></span>
+						<span>{{ llmSummary?.label || 'Checking…' }}</span>
+					</div>
+					<div class="hint">
+						{{
+							llmSummary?.detail ||
+							'Configure built-in llama-server, Ollama, LM Studio, or an OpenAI-compatible API in Manager → Voice & LLM settings.'
+						}}
+					</div>
+				</div>
+				<div class="ts-pred-row">
+					<label for="ts-ai-backend" class="ts-pred-label">
+						Explicit # / {{ modKey }}K Command Generation
+					</label>
+					<select
+						id="ts-ai-backend"
+						v-model="aiBackend"
+						@change="onAiBackendChange"
+					>
+						<option value="auto">Auto (LLM → Claude haiku → Codex)</option>
+						<option value="llm">Local / OpenAI-compatible LLM only</option>
+						<option value="claude">Claude CLI (claude -p --model haiku)</option>
+						<option value="codex">Codex CLI (codex exec)</option>
+					</select>
+					<div class="hint">
+						CLI fallback runs only on explicit # ... + Enter or {{ modKey }}K,
+						never on keystrokes. Generated commands are inserted for review.
+					</div>
+				</div>
+				<div class="ts-pred-keys">
+					<span><kbd>Tab</kbd> accept popup</span>
+					<span><kbd>Ctrl+R</kbd> fuzzy history</span>
+					<span
+						><kbd>{{ modKey }}K</kbd> AI command</span
+					>
+					<span
+						><kbd>{{ modKey }}⇧K</kbd> switch terminal</span
+					>
+				</div>
+				<div class="row">
+					<button
+						type="button"
+						class="primary"
+						@click="predSettingsOpen = false"
+					>
+						Done
+					</button>
+				</div>
+			</div>
+		</div>
+
 		<div v-if="switcher" class="modal top" @mousedown.self="switcher = null">
 			<div class="dlg qs" role="dialog" aria-modal="true">
 				<input
@@ -290,6 +380,13 @@
 		ref,
 		watch,
 	} from 'vue';
+	import {
+		loadAiBackend,
+		loadLlmProviderSummary,
+		saveAiBackend,
+		type AiBackend,
+		type LlmProviderSummary,
+	} from './aiSettings';
 	import { loadAutocompleteFlag, saveAutocompleteFlag } from './autocomplete';
 	import { createTitleSync, sendTerminalTitle } from './titleSync';
 	import {
@@ -332,7 +429,11 @@
 		remoteMachine,
 		submitNewTerminal,
 	} from './machines';
-	import { focusPane, pasteIntoPane } from './paneRegistry';
+	import {
+		focusPane,
+		openAiCommandInPane,
+		pasteIntoPane,
+	} from './paneRegistry';
 	import { sessionDot, tabDot } from './status';
 	import {
 		buildItems,
@@ -732,6 +833,24 @@
 				saveAutocompleteFlag(autocomplete.value);
 			};
 
+			const predSettingsOpen = ref(false);
+			const aiBackend = ref<AiBackend>(loadAiBackend());
+			const llmSummary = ref<LlmProviderSummary | null>(null);
+
+			const togglePredSettings = () => {
+				predSettingsOpen.value = !predSettingsOpen.value;
+				if (predSettingsOpen.value) {
+					aiBackend.value = loadAiBackend();
+					void loadLlmProviderSummary().then((summary) => {
+						llmSummary.value = summary;
+					});
+				}
+			};
+
+			const onAiBackendChange = () => {
+				saveAiBackend(aiBackend.value);
+			};
+
 			const togglePolish = () => {
 				polish.value = !polish.value;
 				savePolishFlag(polish.value);
@@ -797,18 +916,30 @@
 			};
 
 			const onKey = (event: KeyboardEvent) => {
-				if (event.key === 'Escape' && (dialog.value || confirmKill.value)) {
+				if (
+					event.key === 'Escape' &&
+					(dialog.value || confirmKill.value || predSettingsOpen.value)
+				) {
 					dialog.value = null;
 					confirmKill.value = null;
+					predSettingsOpen.value = false;
 					event.stopPropagation();
 					return;
 				}
-				const overlay = dialog.value || confirmKill.value || switcher.value;
+				const overlay =
+					dialog.value ||
+					confirmKill.value ||
+					switcher.value ||
+					predSettingsOpen.value;
 				if (!isMod(event) || !caps.value?.shell || overlay) return;
 				const key = event.key.toLowerCase();
 				let handled = true;
 				if (key === 't' && !event.shiftKey) openDialog();
-				else if (key === 'k' && !event.shiftKey) openSwitcher();
+				else if (key === 'k' && !event.shiftKey) {
+					const tab = activeTab.value;
+					const opened = tab ? openAiCommandInPane(tab.layout.focus) : false;
+					if (!opened) openSwitcher();
+				} else if (key === 'k' && event.shiftKey) openSwitcher();
 				else if (key === 'd') void split(event.shiftKey ? 'col' : 'row');
 				else if (key === 'w' && !event.shiftKey) {
 					const tab = activeTab.value;
@@ -919,6 +1050,12 @@
 				polish,
 				autocomplete,
 				toggleAutocomplete,
+				predSettingsOpen,
+				aiBackend,
+				llmSummary,
+				togglePredSettings,
+				onAiBackendChange,
+				modKey: mac ? '⌘' : 'Ctrl+Alt+',
 				llmReady,
 				togglePolish,
 				dialog,

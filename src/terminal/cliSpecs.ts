@@ -98,9 +98,13 @@ export const CLI_SPECS: readonly CliCommandSpec[] = [
 			}),
 			sub('commit', 'Record changes to the repository', {
 				options: [
-					opt(['-m', '--message'], 'Use the given message as the commit message', {
-						takesValue: true,
-					}),
+					opt(
+						['-m', '--message'],
+						'Use the given message as the commit message',
+						{
+							takesValue: true,
+						},
+					),
 					opt(['--amend'], 'Amend the previous commit'),
 					opt(['--no-edit'], 'Use the selected commit message without editor'),
 					opt(['-a', '--all'], 'Automatically stage modified tracked files'),
@@ -112,7 +116,9 @@ export const CLI_SPECS: readonly CliCommandSpec[] = [
 			}),
 			sub('checkout', 'Switch branches or restore working tree files', {
 				options: [
-					opt(['-b'], 'Create and switch to a new branch', { takesValue: true }),
+					opt(['-b'], 'Create and switch to a new branch', {
+						takesValue: true,
+					}),
 					opt(['-B'], 'Create or reset and switch to a branch', {
 						takesValue: true,
 					}),
@@ -124,9 +130,13 @@ export const CLI_SPECS: readonly CliCommandSpec[] = [
 					opt(['-c', '--create'], 'Create and switch to a new branch', {
 						takesValue: true,
 					}),
-					opt(['-C', '--force-create'], 'Create or reset and switch to branch', {
-						takesValue: true,
-					}),
+					opt(
+						['-C', '--force-create'],
+						'Create or reset and switch to branch',
+						{
+							takesValue: true,
+						},
+					),
 					opt(['-d', '--detach'], 'Switch to a commit in detached HEAD state'),
 				],
 			}),
@@ -134,7 +144,9 @@ export const CLI_SPECS: readonly CliCommandSpec[] = [
 				options: [
 					opt(['-a', '--all'], 'List both remote-tracking and local branches'),
 					opt(['-r', '--remotes'], 'List remote-tracking branches'),
-					opt(['-d', '--delete'], 'Delete a merged branch', { takesValue: true }),
+					opt(['-d', '--delete'], 'Delete a merged branch', {
+						takesValue: true,
+					}),
 					opt(['-D'], 'Force delete a branch', { takesValue: true }),
 					opt(['-m', '--move'], 'Rename a branch', { takesValue: true }),
 					opt(['-vv'], 'Show SHA-1, commit subject, and upstream'),
@@ -171,10 +183,18 @@ export const CLI_SPECS: readonly CliCommandSpec[] = [
 			sub('push', 'Update remote refs along with associated objects', {
 				options: [
 					opt(['-u', '--set-upstream'], 'Set upstream tracking for the branch'),
-					opt(['--force-with-lease'], 'Force push only if remote matches expected'),
+					opt(
+						['--force-with-lease'],
+						'Force push only if remote matches expected',
+					),
 					opt(['--tags'], 'Push all tags to remote'),
-					opt(['--delete'], 'Delete remote branch or tag', { takesValue: true }),
-					opt(['-n', '--dry-run'], 'Do everything except actually send updates'),
+					opt(['--delete'], 'Delete remote branch or tag', {
+						takesValue: true,
+					}),
+					opt(
+						['-n', '--dry-run'],
+						'Do everything except actually send updates',
+					),
 				],
 			}),
 			sub('fetch', 'Download objects and refs from another repository', {
@@ -190,7 +210,9 @@ export const CLI_SPECS: readonly CliCommandSpec[] = [
 					opt(['--continue'], 'Continue rebase after resolving conflicts'),
 					opt(['--abort'], 'Abort rebase and restore original branch'),
 					opt(['--skip'], 'Skip current patch and continue'),
-					opt(['--onto'], 'Starting point for new commits', { takesValue: true }),
+					opt(['--onto'], 'Starting point for new commits', {
+						takesValue: true,
+					}),
 				],
 			}),
 			sub('merge', 'Join two or more development histories together', {
@@ -349,7 +371,10 @@ export const CLI_SPECS: readonly CliCommandSpec[] = [
 						options: [
 							opt(['-d', '--detach'], 'Detached mode: run in background'),
 							opt(['--build'], 'Build images before starting containers'),
-							opt(['--force-recreate'], 'Recreate containers even if unchanged'),
+							opt(
+								['--force-recreate'],
+								'Recreate containers even if unchanged',
+							),
 						],
 					}),
 					sub('down', 'Stop and remove containers and networks', {
@@ -669,8 +694,14 @@ export const CLI_SPECS: readonly CliCommandSpec[] = [
 			sub('build', 'Compile the current package', {
 				aliases: ['b'],
 				options: [
-					opt(['--release'], 'Build artifacts in release mode with optimizations'),
-					opt(['--all-targets'], 'Build all targets (lib, bins, tests, benches)'),
+					opt(
+						['--release'],
+						'Build artifacts in release mode with optimizations',
+					),
+					opt(
+						['--all-targets'],
+						'Build all targets (lib, bins, tests, benches)',
+					),
 					opt(['-p', '--package'], 'Package to build', { takesValue: true }),
 					opt(['--features'], 'Space or comma separated list of features', {
 						takesValue: true,
@@ -711,7 +742,9 @@ export const CLI_SPECS: readonly CliCommandSpec[] = [
 				],
 			}),
 			sub('fmt', 'Format all bin and lib files with rustfmt', {
-				options: [opt(['--check'], 'Run in check mode without modifying files')],
+				options: [
+					opt(['--check'], 'Run in check mode without modifying files'),
+				],
 			}),
 			sub('add', 'Add dependencies to Cargo.toml'),
 			sub('remove', 'Remove dependencies from Cargo.toml'),
@@ -895,14 +928,17 @@ const findSubcommand = (
 const findOption = (
 	list: readonly CliOptionSpec[],
 	token: string,
-): CliOptionSpec | undefined =>
-	list.find((o) => o.names.includes(token));
+): CliOptionSpec | undefined => list.find((o) => o.names.includes(token));
 
 export const getSpecCandidates = (
 	inputLine: string,
 	limit = 8,
 ): SpecCandidate[] => {
-	if (!inputLine || /^\s/.test(inputLine) || inputLine.trimStart().startsWith('#')) {
+	if (
+		!inputLine ||
+		/^\s/.test(inputLine) ||
+		inputLine.trimStart().startsWith('#')
+	) {
 		return [];
 	}
 
@@ -1020,9 +1056,7 @@ export const getSpecCandidates = (
 			if (score === null) continue;
 			seenNames.add(matchingName);
 			const display =
-				option.names.length > 1
-					? `${option.names.join(', ')}`
-					: matchingName;
+				option.names.length > 1 ? `${option.names.join(', ')}` : matchingName;
 			out.push({
 				insertText: makeInsert(matchingName, true),
 				displayText: display,

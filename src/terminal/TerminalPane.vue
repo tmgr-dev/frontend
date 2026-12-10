@@ -1,5 +1,6 @@
 <template>
 	<div
+		ref="paneEl"
 		class="tp"
 		:class="{ focused }"
 		@mousedown="$emit('focus', leafId)"
@@ -55,6 +56,36 @@
 			@close="picker = null"
 			@sent="onPickerSent"
 		/>
+		<AutocompletePopup
+			:visible="popup.visible && !historyOpen && !aiBar && !picker"
+			:items="popup.items"
+			:selected-index="popup.selectedIndex"
+			:user-navigated="popup.userNavigated"
+			:anchor-x="popupAnchor.x"
+			:anchor-y="popupAnchor.y"
+			:flip-above="popupAnchor.flipAbove"
+			@select="onPopupSelect"
+			@accept="onPopupAccept"
+		/>
+		<HistorySearchPopup
+			v-if="historyOpen"
+			:store="historyStore"
+			:cwd="currentCwd"
+			:initial-query="currentInputLine"
+			@close="closeHistorySearch"
+			@insert="onHistoryInsert"
+		/>
+		<AiCommandBar
+			v-if="aiBar"
+			:initial-prompt="aiBar.prompt"
+			:auto-run="aiBar.autoRun"
+			:cwd="currentCwd"
+			:recent="recentCommands"
+			:last-exit="lastExitCode"
+			@close="closeAiBar"
+			@insert="onAiInsert"
+			@copied="showToast('Copied generated command')"
+		/>
 	</div>
 </template>
 
@@ -81,6 +112,9 @@
 		shellResize,
 		shellScroll,
 	} from './api';
+	import AiCommandBar from './AiCommandBar.vue';
+	import AutocompletePopup from './AutocompletePopup.vue';
+	import { isSafeCompletion, type Accepted } from './autocomplete';
 	import {
 		createBlockTracker,
 		isBlockNavKey,
@@ -91,17 +125,34 @@
 	} from './blocks';
 	import CommandBlocksBar from './CommandBlocksBar.vue';
 	import { pasteDictation } from './dictation';
+	import HistorySearchPopup from './HistorySearchPopup.vue';
+	import { getSharedHistoryStore } from './historyStore';
 	import { LOCAL_ID } from './machines';
 	import ManagerChatPicker from './ManagerChatPicker.vue';
 	import { registerPane } from './paneRegistry';
+	import type { PopupState } from './predictions';
 	import { createSuggestions } from './suggestions';
-	import type { ProgramRecord } from './types';
+	import type { ProgramRecord, ShellStateView } from './types';
 
 	const TOAST_MS = 2500;
+	const EMPTY_POPUP: PopupState = {
+		visible: false,
+		items: [],
+		selectedIndex: 0,
+		userNavigated: false,
+		cursorRow: 0,
+		cursorCol: 0,
+	};
 
 	export default defineComponent({
 		name: 'TerminalPane',
-		components: { CommandBlocksBar, ManagerChatPicker },
+		components: {
+			AiCommandBar,
+			AutocompletePopup,
+			CommandBlocksBar,
+			HistorySearchPopup,
+			ManagerChatPicker,
+		},
 		props: {
 			leafId: { type: String, required: true },
 			sessionId: { type: String as PropType<string | null>, default: null },
@@ -120,12 +171,25 @@
 		},
 		setup(props, { emit }) {
 			const mac = isMacLike(desktopPlatform());
+			const paneEl = ref<HTMLElement | null>(null);
 			const host = ref<HTMLElement | null>(null);
 			const ended = ref<string | null>(null);
 			const notice = ref<string | null>(null);
 			const scrollText = ref<string | null>(null);
 			const modKey = mac ? '⌘' : 'Ctrl+Alt+';
 			const navHint = mac ? '⌘↑/↓' : 'Ctrl+Alt+↑/↓';
+
+			const historyStore = getSharedHistoryStore();
+			const popup = ref<PopupState>({ ...EMPTY_POPUP });
+			const popupAnchor = ref({ x: 12, y: 36, flipAbove: false });
+			const historyOpen = ref(false);
+			const aiBar = ref<{ prompt: string; autoRun: boolean } | null>(null);
+			const currentCwd = ref('');
+			const currentInputLine = ref('');
+			const recentCommands = ref<string[]>([]);
+			const lastExitCode = ref<number | null>(null);
+			let lastRecordedShellKey = '';
+			const recordedBlockIds = new Set<string>();
 
 			const blocks = ref<CommandBlock[]>([]);
 			const atPrompt = ref(false);
@@ -165,6 +229,18 @@
 				const next = blockTracker.blocks().map((b) => ({ ...b }));
 				blocks.value = next;
 				atPrompt.value = blockTracker.atPrompt();
+				for (const b of next) {
+					if (b.status === 'done' && b.command && !recordedBlockIds.has(b.id)) {
+						recordedBlockIds.add(b.id);
+						historyStore.record({
+							command: b.command,
+							cwd: b.cwd,
+							exitCode: b.exitCode,
+							timestampMs: b.finishedAt ?? b.startedAt,
+							durationMs: b.durationMs,
+						});
+					}
+				}
 				const liveIds = new Set(next.map((b) => b.id));
 				if (activeBlockId.value && !liveIds.has(activeBlockId.value)) {
 					activeBlockId.value = null;
@@ -174,6 +250,126 @@
 				}
 				if (selectionAnchor.value && !liveIds.has(selectionAnchor.value)) {
 					selectionAnchor.value = null;
+				}
+			};
+
+			const computePopupAnchor = (row: number, col: number) => {
+				const pane = paneEl.value;
+				const hostNode = host.value;
+				const term = xterm?.term;
+				if (!pane || !hostNode || !term) return;
+				const screen = hostNode.querySelector('.xterm-screen') ?? hostNode;
+				const paneRect = pane.getBoundingClientRect();
+				const screenRect = screen.getBoundingClientRect();
+				if (screenRect.width <= 0 || screenRect.height <= 0) return;
+				const cellW = screenRect.width / Math.max(1, term.cols);
+				const cellH = screenRect.height / Math.max(1, term.rows);
+				const rawX = screenRect.left - paneRect.left + col * cellW;
+				const rawY = screenRect.top - paneRect.top + (row + 1) * cellH + 4;
+				const maxX = Math.max(8, paneRect.width - 360);
+				const flipAbove = rawY + 240 > paneRect.height && row > 4;
+				popupAnchor.value = {
+					x: Math.max(8, Math.min(rawX, maxX)),
+					y: flipAbove
+						? Math.max(8, screenRect.top - paneRect.top + row * cellH - 4)
+						: rawY,
+					flipAbove,
+				};
+			};
+
+			const applyAccepted = (accepted: Accepted) => {
+				if (!isSafeCompletion(accepted.text)) return;
+				if (accepted.mode === 'replace') {
+					controller.onInput('\x15');
+					xterm?.term.paste(accepted.text);
+				} else {
+					controller.onInput(accepted.text);
+				}
+			};
+
+			const onPopupSelect = (idx: number) => {
+				suggestions?.selectPopupIndex(idx);
+			};
+
+			const onPopupAccept = (idx: number) => {
+				const hit = suggestions?.acceptPopupIndex(idx);
+				if (hit) applyAccepted(hit);
+				xterm?.term.focus();
+			};
+
+			const closeHistorySearch = () => {
+				historyOpen.value = false;
+				xterm?.term.focus();
+			};
+
+			const onHistoryInsert = (command: string, run: boolean) => {
+				historyOpen.value = false;
+				if (!command || !handle) {
+					xterm?.term.focus();
+					return;
+				}
+				if (run) {
+					void shellInput(handle, `\x15${command}\r`).catch((err) => {
+						notice.value = String(err);
+					});
+				} else {
+					controller.onInput('\x15');
+					xterm?.term.paste(command);
+				}
+				xterm?.term.focus();
+			};
+
+			const openAiBar = (initialPrompt = '', autoRun = false): boolean => {
+				if (!props.sessionId) return false;
+				suggestions?.hide();
+				historyOpen.value = false;
+				aiBar.value = { prompt: initialPrompt, autoRun };
+				return true;
+			};
+
+			const closeAiBar = () => {
+				aiBar.value = null;
+				xterm?.term.focus();
+			};
+
+			const onAiInsert = (command: string) => {
+				aiBar.value = null;
+				if (!command) {
+					xterm?.term.focus();
+					return;
+				}
+				controller.onInput('\x15');
+				xterm?.term.paste(command);
+				xterm?.term.focus();
+			};
+
+			const noteShellState = (state: ShellStateView) => {
+				if (state.cwd) currentCwd.value = state.cwd;
+				currentInputLine.value = state.atPrompt ? (state.inputLine ?? '') : '';
+				if (state.last?.command) {
+					lastExitCode.value = state.last.exit ?? null;
+					const key = `${state.last.startedMs}:${state.last.command}`;
+					if (key !== lastRecordedShellKey) {
+						lastRecordedShellKey = key;
+						if (!/^\s/.test(state.last.command)) {
+							if (
+								recentCommands.value[recentCommands.value.length - 1] !==
+								state.last.command
+							) {
+								recentCommands.value = [
+									...recentCommands.value.slice(-4),
+									state.last.command,
+								];
+							}
+						}
+						historyStore.record({
+							command: state.last.command,
+							cwd: state.last.cwd || state.cwd,
+							exitCode: state.last.exit ?? null,
+							timestampMs: state.last.startedMs,
+							durationMs: state.last.durationMs ?? null,
+						});
+					}
 				}
 			};
 
@@ -286,7 +482,54 @@
 			};
 
 			const onPaneKeyDown = (event: KeyboardEvent) => {
-				if (picker.value) return;
+				if (picker.value || historyOpen.value || aiBar.value) return;
+
+				// Fuzzy Ctrl+R history search (normal screen only; let alt-screen apps like vim handle Ctrl+R)
+				if (
+					event.ctrlKey &&
+					!event.metaKey &&
+					!event.altKey &&
+					!event.shiftKey &&
+					event.key.toLowerCase() === 'r' &&
+					props.sessionId &&
+					xterm?.term.buffer.active.type !== 'alternate'
+				) {
+					event.preventDefault();
+					event.stopPropagation();
+					suggestions?.hide();
+					historyOpen.value = true;
+					return;
+				}
+
+				// Explicit # ... + Enter AI command generation at prompt (never auto-executes)
+				if (
+					event.key === 'Enter' &&
+					!event.shiftKey &&
+					!event.ctrlKey &&
+					!event.metaKey &&
+					!event.altKey &&
+					!event.isComposing &&
+					atPrompt.value &&
+					currentInputLine.value.trimStart().startsWith('#') &&
+					currentInputLine.value.replace(/^#\s*/, '').trim().length > 0
+				) {
+					event.preventDefault();
+					event.stopPropagation();
+					openAiBar(currentInputLine.value, true);
+					return;
+				}
+
+				// Autocomplete popup keyboard handling (Tab / Up / Down / Enter when navigated / Esc)
+				const popRes = suggestions?.handlePopupKey(event);
+				if (popRes) {
+					event.preventDefault();
+					event.stopPropagation();
+					if (popRes.kind === 'accept') {
+						applyAccepted(popRes.accepted);
+					}
+					return;
+				}
+
 				if (blocks.value.length === 0) return;
 
 				const nav = isBlockNavKey(event, mac);
@@ -365,6 +608,10 @@
 				suggestions?.reset();
 				blockTracker?.reset();
 				picker.value = null;
+				historyOpen.value = false;
+				aiBar.value = null;
+				popup.value = { ...EMPTY_POPUP };
+				currentInputLine.value = '';
 				selectedIds.value = [];
 				selectionAnchor.value = null;
 				activeBlockId.value = null;
@@ -406,6 +653,7 @@
 								return;
 							}
 							if (frame.type === 'shell') {
+								noteShellState(frame.state);
 								suggestions?.onShell(frame.state);
 								blockTracker?.onShell(frame.state);
 								return;
@@ -422,6 +670,7 @@
 					handle = info.handle;
 					settle.resolve(info.handle);
 					if (info.session.shell) {
+						noteShellState(info.session.shell);
 						blockTracker?.onShell(info.session.shell);
 					}
 					if (term.cols !== cols || term.rows !== rows) {
@@ -436,6 +685,13 @@
 			const unregister = registerPane(props.leafId, {
 				pasteText: (text) => (xterm ? pasteDictation(xterm.term, text) : false),
 				focus: () => xterm?.term.focus(),
+				openAiCommand: () =>
+					openAiBar(
+						currentInputLine.value.trimStart().startsWith('#')
+							? currentInputLine.value
+							: '',
+						false,
+					),
 			});
 
 			onMounted(() => {
@@ -448,6 +704,13 @@
 					isScrolled: () => scrollText.value !== null,
 					handle: () => handle,
 					local: () => !props.machine || props.machine === LOCAL_ID,
+					history: historyStore,
+					onPopup: (next) => {
+						popup.value = next;
+						if (next.visible) {
+							computePopupAnchor(next.cursorRow, next.cursorCol);
+						}
+					},
 				});
 				blockTracker = createBlockTracker({
 					term: xterm.term,
@@ -509,6 +772,7 @@
 			});
 
 			return {
+				paneEl,
 				host,
 				ended,
 				notice,
@@ -523,6 +787,21 @@
 				blockToast,
 				picker,
 				pickerBlocks,
+				historyStore,
+				popup,
+				popupAnchor,
+				historyOpen,
+				aiBar,
+				currentCwd,
+				currentInputLine,
+				recentCommands,
+				lastExitCode,
+				onPopupSelect,
+				onPopupAccept,
+				closeHistorySearch,
+				onHistoryInsert,
+				closeAiBar,
+				onAiInsert,
 				getBlockOutput,
 				onSelectBlock,
 				onSelectAllBlocks,
