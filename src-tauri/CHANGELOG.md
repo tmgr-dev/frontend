@@ -3,6 +3,12 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.322 — 2026-12-10
+
+- Manager: Remote Switch Agent now works over relay for bypass, no-sandbox, task-bound sessions, and sessions reporting display model names with spaces or parentheses (`#11708`). Switching a bypass/unrestricted session shows a clear warning and checkbox to preserve bypass mode, and handoff packets now include an active background work snapshot, fallback transcript lookup instructions, and an independent live-state verification rule. Needs tmgr 1.0.256.
+- Manager: session chats now display a "Rate limit" badge in the sessions list and a "Usage limit reached" banner with a quick "Switch agent" action inside the chat when an agent hits its provider quota (`#11708`).
+- Manager: scrolling through earlier days in Manager chat now shows a compact floating date pill near the top of the message list that fades out smoothly after scrolling stops (`#11709`).
+
 ## 0.9.321 — 2026-12-10
 
 - Manager: Approvals (permission cards) can now be turned on only for a plain session started by hand on this Mac (`TM-1276`). Remote machines and non-manual runs (Manager, queue, team, link, clone, handoff, bypass) start without Approvals. Needs tmgr 1.0.254.
