@@ -698,8 +698,11 @@
 		managerOpenPath,
 		managerOpenUrlIn,
 		managerTakeFocusRoom,
+		managerTakeStagedDraft,
 		onManagerFocusRoom,
 		onManagerResync,
+		onManagerStageDraft,
+		type StagedDraft,
 	} from './api';
 	import { onDecisionsChanged } from '../decisions/api';
 	import { localSessionOf, localSessionRoomKey } from './decisionLinks';
@@ -1051,8 +1054,10 @@
 				viewport: window.innerWidth,
 				unlistenResync: null as (() => void) | null,
 				unlistenFocusRoom: null as (() => void) | null,
+				unlistenStageDraft: null as (() => void) | null,
 				unlistenDecisions: null as (() => void) | null,
 				focusSession: null as string | null,
+				pendingStagedDraft: null as StagedDraft | null,
 				roomCardIds: [] as string[],
 				roomCardsReq: 0,
 				gone: false,
@@ -1090,6 +1095,7 @@
 		watch: {
 			'store.rooms'() {
 				this.applyFocusSession();
+				this.applyStagedDraft();
 			},
 			'store.activeKey'() {
 				void this.refreshRoomCards();
@@ -1170,10 +1176,17 @@
 			});
 			void this.store.init();
 			void this.takeFocusSession();
+			void this.takeStagedDraft();
 			void onManagerFocusRoom(() => void this.takeFocusSession())
 				.then((off) => {
 					if (this.gone) off();
 					else this.unlistenFocusRoom = off;
+				})
+				.catch(() => undefined);
+			void onManagerStageDraft(() => void this.takeStagedDraft())
+				.then((off) => {
+					if (this.gone) off();
+					else this.unlistenStageDraft = off;
 				})
 				.catch(() => undefined);
 			void onDecisionsChanged(() => void this.refreshRoomCards())
@@ -1208,6 +1221,7 @@
 		beforeUnmount() {
 			this.gone = true;
 			this.unlistenFocusRoom?.();
+			this.unlistenStageDraft?.();
 			this.unlistenDecisions?.();
 			talkMode.stop();
 			window.removeEventListener('keydown', this.onGlobalKey);
@@ -1244,6 +1258,24 @@
 				if (!key) return;
 				this.focusSession = null;
 				void this.store.select(key);
+			},
+			async takeStagedDraft() {
+				const draft = await managerTakeStagedDraft().catch(() => null);
+				if (!draft) return;
+				this.pendingStagedDraft = draft;
+				this.applyStagedDraft();
+			},
+			applyStagedDraft() {
+				const draft = this.pendingStagedDraft;
+				if (!draft) return;
+				const key = roomKey(draft.room);
+				if (!this.store.rooms.some((r) => roomKey(r.room) === key)) return;
+				this.pendingStagedDraft = null;
+				void this.store.select(key);
+				const cur = this.store.draft.text;
+				const sep =
+					cur === '' || cur.endsWith('\n') || cur.endsWith(' ') ? '' : '\n\n';
+				this.store.draft.text = cur + sep + draft.text;
 			},
 			async refreshRoomCards() {
 				const session = localSessionOf(this.activeInfo);

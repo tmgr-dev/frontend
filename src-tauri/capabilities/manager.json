@@ -117,6 +117,7 @@
 		"allow-decisions-open-for-session",
 		"allow-decisions-focus-card",
 		"allow-manager-take-focus-room",
+		"allow-manager-take-staged-draft",
 		"allow-decisions-answer",
 		"allow-outbox-create",
 		"allow-outbox-mark-done",

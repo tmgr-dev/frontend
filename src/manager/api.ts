@@ -329,6 +329,23 @@ export const managerTakeFocusRoom = () =>
 export const onManagerFocusRoom = (handler: () => void): Promise<UnlistenFn> =>
 	listen('manager://focus-room', () => handler());
 
+export interface StagedDraft {
+	room: RoomRef;
+	text: string;
+}
+
+export const managerFocusRoom = (session: string) =>
+	invoke<void>('manager_focus_room', { session });
+
+export const managerStageDraft = (room: RoomRef, text: string) =>
+	invoke<void>('manager_stage_draft', { room, text });
+
+export const managerTakeStagedDraft = () =>
+	invoke<StagedDraft | null>('manager_take_staged_draft');
+
+export const onManagerStageDraft = (handler: () => void): Promise<UnlistenFn> =>
+	listen('manager://stage-draft', () => handler());
+
 export const managerTrustState = () =>
 	invoke<TrustState>('manager_trust_state');
 

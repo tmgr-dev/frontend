@@ -38,8 +38,13 @@ probes!(
   decisions_focus_card,
   decisions_open_link,
   manager_rooms,
+  manager_send,
   manager_focus_room,
   manager_take_focus_room,
+  manager_stage_draft,
+  manager_take_staged_draft,
+  manager_spawn_profiles,
+  manager_spawn_session,
   manager_activity_snapshot,
   manager_switch_agent,
   manager_trust_state,
@@ -737,7 +742,7 @@ fn docked_terminal_child_is_denied_everything_else() {
     "screen_show",
     "screens_layout",
     "screens_active",
-    "manager_rooms",
+    "manager_take_staged_draft",
     "manager_switch_agent",
     "manager_reset_identity",
     "manager_stt_models",
@@ -755,6 +760,27 @@ fn docked_terminal_child_is_denied_everything_else() {
   .chain(WINDOW_CHROME)
   {
     assert!(denied("terminal", cmd), "{cmd}");
+  }
+}
+
+#[test]
+fn terminal_manager_chat_bridge_is_scoped_correctly() {
+  for cmd in [
+    "manager_rooms",
+    "manager_send",
+    "manager_stage_draft",
+    "manager_spawn_profiles",
+    "manager_spawn_session",
+    "manager_focus_room",
+  ] {
+    assert!(call("terminal", cmd).is_ok(), "standalone {cmd}");
+    assert!(child_call("terminal", cmd).is_ok(), "docked {cmd}");
+  }
+  assert!(call("manager", "manager_take_staged_draft").is_ok());
+  assert!(child_call("manager", "manager_take_staged_draft").is_ok());
+  for label in ["main", "decisions", "outbox"] {
+    assert!(denied(label, "manager_stage_draft"), "stage_draft on {label}");
+    assert!(denied(label, "manager_take_staged_draft"), "take_staged_draft on {label}");
   }
 }
 

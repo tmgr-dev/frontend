@@ -242,6 +242,8 @@ const APP_COMMANDS: &[&str] = &[
   "manager_rooms",
   "manager_focus_room",
   "manager_take_focus_room",
+  "manager_stage_draft",
+  "manager_take_staged_draft",
   "manager_activity_snapshot",
   "manager_history",
   "manager_send",

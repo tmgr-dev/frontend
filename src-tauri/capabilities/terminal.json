@@ -25,6 +25,12 @@
 		"allow-manager-stt-transcribe",
 		"allow-manager-stt-llm-chat",
 		"allow-terminal-llm-suggest",
-		"allow-terminal-header-state"
+		"allow-terminal-header-state",
+		"allow-manager-rooms",
+		"allow-manager-send",
+		"allow-manager-stage-draft",
+		"allow-manager-spawn-profiles",
+		"allow-manager-spawn-session",
+		"allow-manager-focus-room"
 	]
 }

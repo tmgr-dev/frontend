@@ -565,6 +565,8 @@ pub fn run() {
       manager::manager_rooms,
       manager::manager_focus_room,
       manager::manager_take_focus_room,
+      manager::manager_stage_draft,
+      manager::manager_take_staged_draft,
       manager::manager_activity_snapshot,
       manager::manager_history,
       manager::manager_send,

@@ -309,6 +309,63 @@ pub fn manager_take_focus_room() -> Option<String> {
   PENDING_ROOM.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(_, at)| at.elapsed() < FOCUS_ROOM_TTL).map(|(session, _)| session)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StagedDraft {
+  pub room: RoomRef,
+  pub text: String,
+}
+
+static PENDING_DRAFT: Mutex<Option<(StagedDraft, Instant)>> = Mutex::new(None);
+const STAGED_DRAFT_TTL: Duration = Duration::from_secs(15);
+const MAX_STAGED_DRAFT_BYTES: usize = 65_536;
+
+fn validate_staged_draft(room: RoomRef, text: String) -> Result<StagedDraft, String> {
+  if room.machine.trim().is_empty() {
+    return Err("invalid machine id".into());
+  }
+  if let Some(session) = room.session.as_deref() {
+    if !tmgr_ipc::proto::valid_session_id(session) {
+      return Err("invalid session id".into());
+    }
+  }
+  if text.trim().is_empty() {
+    return Err("draft text is empty".into());
+  }
+  if text.len() > MAX_STAGED_DRAFT_BYTES {
+    return Err("draft text is too large".into());
+  }
+  Ok(StagedDraft { room, text })
+}
+
+#[tauri::command]
+pub async fn manager_stage_draft<R: Runtime>(webview: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef, text: String) -> Result<(), String> {
+  let label = webview.label();
+  if label != LABEL && label != crate::terminal::LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let draft = validate_staged_draft(room, text)?;
+  let existed = crate::screens::find(&app, LABEL).is_some();
+  *PENDING_DRAFT.lock().unwrap_or_else(|e| e.into_inner()) = Some((draft, Instant::now()));
+  crate::screens::show(&app, crate::screens::Screen::Manager);
+  if existed {
+    let _ = app.emit_to(LABEL, "manager://stage-draft", ());
+  }
+  let app = app.clone();
+  std::thread::spawn(move || {
+    std::thread::sleep(Duration::from_millis(1500));
+    let _ = app.emit_to(LABEL, "manager://stage-draft", ());
+  });
+  Ok(())
+}
+
+#[tauri::command]
+pub fn manager_take_staged_draft<R: Runtime>(webview: tauri::Webview<R>) -> Result<Option<StagedDraft>, String> {
+  if webview.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  Ok(PENDING_DRAFT.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(_, at)| at.elapsed() < STAGED_DRAFT_TTL).map(|(draft, _)| draft))
+}
+
 /// Flip once the chat-relay backend (Liquibase 230) ships and `relay_engine` has a real login token and user id.
 const RELAY_ENABLED: bool = true;
 
@@ -1394,7 +1451,8 @@ pub async fn manager_spawn_profiles<R: Runtime>(app: AppHandle<R>) -> Result<Vec
 
 #[tauri::command]
 pub async fn manager_spawn_session<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, req: ManagerSpawnReq) -> Result<ManagerSpawnRes, String> {
-  if window.label() != LABEL {
+  let label = window.label();
+  if label != LABEL && label != crate::terminal::LABEL {
     return Err("not allowed from this window".to_owned());
   }
   let runner = runner_of(&app)?;
@@ -1858,5 +1916,19 @@ mod tests {
     ]));
     let manager: RoomRef = serde_json::from_value(serde_json::json!({"kind":"manager","machine":"mx_local"})).unwrap();
     assert!(super::capture_target(&rooms, &manager).is_err());
+  }
+
+  #[test]
+  fn validate_staged_draft_accepts_valid_room_and_rejects_invalid_inputs() {
+    let valid: RoomRef = serde_json::from_value(serde_json::json!({"kind":"session","machine":"mx_local","session":"s_abcdefghij"})).unwrap();
+    assert!(super::validate_staged_draft(valid.clone(), "hello".into()).is_ok());
+    assert!(super::validate_staged_draft(valid.clone(), "   ".into()).is_err());
+    assert!(super::validate_staged_draft(valid, "x".repeat(super::MAX_STAGED_DRAFT_BYTES + 1)).is_err());
+
+    let bad_machine: RoomRef = serde_json::from_value(serde_json::json!({"kind":"manager","machine":"  "})).unwrap();
+    assert!(super::validate_staged_draft(bad_machine, "hello".into()).is_err());
+
+    let bad_session: RoomRef = serde_json::from_value(serde_json::json!({"kind":"session","machine":"mx_local","session":"../bad"})).unwrap();
+    assert!(super::validate_staged_draft(bad_session, "hello".into()).is_err());
   }
 }
