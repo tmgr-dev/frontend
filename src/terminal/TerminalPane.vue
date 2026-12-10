@@ -28,6 +28,23 @@
 			@toggle-collapse="onToggleCollapse"
 		/>
 		<div v-show="sessionId" ref="host" class="tp-host"></div>
+		<WarpInputEditor
+			v-if="warpInputActive"
+			ref="warpEditorRef"
+			:cwd="currentCwd"
+			:last-exit="lastExitCode"
+			:toggle-hint="warpToggleHint"
+			:ai-hint="`${modKey}K`"
+			:history-nav-prev="historyNavPrev"
+			:history-nav-next="historyNavNext"
+			@submit="onWarpSubmit"
+			@change="onWarpEditorChange"
+			@toggle-mode="onToggleWarpMode"
+			@open-ai="openAiBar('', false)"
+			@open-history="openHistorySearch"
+			@focus-pane="$emit('focus', leafId)"
+			@interrupt="onWarpInterrupt"
+		/>
 		<div v-if="!sessionId" class="tp-empty">
 			Pick a session on the left, or press {{ modKey }}T to open a new terminal.
 		</div>
@@ -134,6 +151,19 @@
 	import { createPromptMirror, type PopupState } from './predictions';
 	import { createSuggestions } from './suggestions';
 	import type { ProgramRecord, ShellStateView } from './types';
+	import WarpInputEditor, {
+		type WarpEditorChange,
+	} from './WarpInputEditor.vue';
+	import {
+		createEditorHistoryNav,
+		createWarpInputMachine,
+		formatCommandForPty,
+		isAiPromptTrigger,
+		isWarpInputToggleKey,
+		loadWarpInputFlag,
+		WARP_INPUT_EVENT,
+		type WarpInputDecision,
+	} from './warpInput';
 
 	const TOAST_MS = 2500;
 	// Ctrl+E moves cursor to end-of-line so Ctrl+U clears both sides of a mid-line cursor
@@ -155,6 +185,7 @@
 			CommandBlocksBar,
 			HistorySearchPopup,
 			ManagerChatPicker,
+			WarpInputEditor,
 		},
 		props: {
 			leafId: { type: String, required: true },
@@ -181,8 +212,15 @@
 			const scrollText = ref<string | null>(null);
 			const modKey = mac ? '⌘' : 'Ctrl+Alt+';
 			const navHint = mac ? '⌘↑/↓' : 'Ctrl+Alt+↑/↓';
+			const warpToggleHint = mac ? '⌘⇧I' : 'Ctrl+Alt+Shift+I';
 
 			const historyStore = getSharedHistoryStore();
+			const warpEditorRef = ref<InstanceType<typeof WarpInputEditor> | null>(
+				null,
+			);
+			const warpMachine = createWarpInputMachine(loadWarpInputFlag());
+			const warpDecision = ref<WarpInputDecision>(warpMachine.decision());
+			const warpInputActive = computed(() => warpDecision.value.active);
 			const popup = ref<PopupState>({ ...EMPTY_POPUP });
 			const popupAnchor = ref({ x: 12, y: 36, flipAbove: false });
 			const historyOpen = ref(false);
@@ -191,11 +229,53 @@
 			const currentCwd = ref('');
 			const currentInputLine = ref('');
 			const promptMirror = createPromptMirror();
+			const editorHistoryNav = createEditorHistoryNav({
+				history: historyStore,
+				cwd: () => currentCwd.value,
+			});
 			let ignoreNextPasteMirror = false;
 			const recentCommands = ref<string[]>([]);
 			const lastExitCode = ref<number | null>(null);
 			let lastRecordedShellKey = '';
 			const recordedBlockIds = new Set<string>();
+
+			const focusActiveInput = () => {
+				if (warpInputActive.value) {
+					warpEditorRef.value?.focus();
+				} else {
+					xterm?.term.focus();
+				}
+			};
+
+			const syncWarp = (next: WarpInputDecision) => {
+				const prevActive = warpDecision.value.active;
+				warpDecision.value = next;
+				if (prevActive === next.active) return;
+				editorHistoryNav.reset();
+				if (!next.active) {
+					suggestions?.clearEditorInput();
+					if (
+						props.focused &&
+						!picker.value &&
+						!historyOpen.value &&
+						!aiBar.value
+					) {
+						xterm?.term.focus();
+					}
+				} else {
+					void nextTick(() => {
+						if (
+							warpDecision.value.active &&
+							props.focused &&
+							!picker.value &&
+							!historyOpen.value &&
+							!aiBar.value
+						) {
+							warpEditorRef.value?.focus();
+						}
+					});
+				}
+			};
 
 			const canPromptEdit = (): boolean =>
 				!!props.sessionId &&
@@ -210,6 +290,7 @@
 				currentCwd.value = '';
 				currentInputLine.value = '';
 				promptMirror.reset();
+				editorHistoryNav.reset();
 				ignoreNextPasteMirror = false;
 				recentCommands.value = [];
 				lastExitCode.value = null;
@@ -218,6 +299,7 @@
 				historyOpen.value = false;
 				aiBar.value = null;
 				popup.value = { ...EMPTY_POPUP };
+				syncWarp(warpMachine.resetSession());
 			};
 
 			const blocks = ref<CommandBlock[]>([]);
@@ -306,7 +388,87 @@
 				};
 			};
 
+			const computeEditorPopupAnchor = (
+				coords: { left: number; top: number } | null,
+			) => {
+				const pane = paneEl.value;
+				if (!pane) return;
+				const paneRect = pane.getBoundingClientRect();
+				const maxX = Math.max(8, paneRect.width - 360);
+				if (coords) {
+					popupAnchor.value = {
+						x: Math.max(8, Math.min(coords.left - paneRect.left, maxX)),
+						y: Math.max(8, coords.top - paneRect.top - 8),
+						flipAbove: true,
+					};
+				} else {
+					popupAnchor.value = {
+						x: 12,
+						y: Math.max(8, paneRect.height - 96),
+						flipAbove: true,
+					};
+				}
+			};
+
+			const onWarpEditorChange = (payload: WarpEditorChange) => {
+				currentInputLine.value = payload.text;
+				suggestions?.onEditorInput(
+					payload.text,
+					payload.atEnd,
+					currentCwd.value,
+				);
+				computeEditorPopupAnchor(payload.cursorCoords);
+			};
+
+			const onWarpSubmit = (command: string) => {
+				if (isAiPromptTrigger(command)) {
+					openAiBar(command, true);
+					return;
+				}
+				if (!handle) return;
+				const bracketedPaste = !!xterm?.term.modes.bracketedPasteMode;
+				const payload = formatCommandForPty(command, { bracketedPaste });
+				warpEditorRef.value?.clear();
+				currentInputLine.value = '';
+				editorHistoryNav.reset();
+				suggestions?.hide();
+				syncWarp(warpMachine.onSubmitCommand(command));
+				controller.onInput(payload);
+			};
+
+			const onWarpInterrupt = () => {
+				controller.onInput('\x03');
+			};
+
+			const onToggleWarpMode = () => {
+				const next = warpMachine.togglePane();
+				syncWarp(next);
+				showToast(
+					next.enabled
+						? `Warp Input enabled (${warpToggleHint})`
+						: `Classic PTY mode (${warpToggleHint})`,
+				);
+			};
+
+			const openHistorySearch = () => {
+				if (!canPromptEdit()) return;
+				suggestions?.hide();
+				historyOpen.value = true;
+			};
+
+			const historyNavPrev = (current: string) =>
+				editorHistoryNav.prev(current);
+
+			const historyNavNext = () => editorHistoryNav.next();
+
 			const replacePromptLine = (text: string) => {
+				if (warpInputActive.value && warpEditorRef.value) {
+					warpEditorRef.value.setValue(text, true);
+					currentInputLine.value = text;
+					suggestions?.onEditorInput(text, true, currentCwd.value);
+					computeEditorPopupAnchor(warpEditorRef.value.cursorCoords());
+					return;
+				}
 				currentInputLine.value = promptMirror.onReplace(text);
 				suggestions?.onReplaced(text);
 				ignoreNextPasteMirror = true;
@@ -317,6 +479,18 @@
 
 			const applyAccepted = (accepted: Accepted) => {
 				if (!isSafeCompletion(accepted.text)) return;
+				if (warpInputActive.value && warpEditorRef.value) {
+					if (accepted.mode === 'replace') {
+						warpEditorRef.value.setValue(accepted.text, true);
+					} else {
+						warpEditorRef.value.appendText(accepted.text);
+					}
+					const next = warpEditorRef.value.getValue();
+					currentInputLine.value = next;
+					suggestions?.hide();
+					warpEditorRef.value.focus();
+					return;
+				}
 				if (accepted.mode === 'replace') {
 					replacePromptLine(accepted.text);
 				} else {
@@ -334,22 +508,26 @@
 			const onPopupAccept = (idx: number) => {
 				const hit = suggestions?.acceptPopupIndex(idx);
 				if (hit) applyAccepted(hit);
-				xterm?.term.focus();
+				focusActiveInput();
 			};
 
 			const closeHistorySearch = () => {
 				historyOpen.value = false;
-				xterm?.term.focus();
+				focusActiveInput();
 			};
 
 			const onHistoryInsert = (command: string, run: boolean) => {
 				historyOpen.value = false;
 				if (!isSafeHistoryCommand(command) || !canPromptEdit() || !handle) {
-					xterm?.term.focus();
+					focusActiveInput();
 					return;
 				}
 				const safe = command.trim();
 				if (run) {
+					if (warpInputActive.value) {
+						onWarpSubmit(safe);
+						return;
+					}
 					currentInputLine.value = promptMirror.onReplace('');
 					suggestions?.onReplaced('');
 					void shellInput(handle, `${CLEAR_LINE}${safe}\r`).catch((err) => {
@@ -358,7 +536,7 @@
 				} else {
 					replacePromptLine(safe);
 				}
-				xterm?.term.focus();
+				focusActiveInput();
 			};
 
 			const openAiBar = (initialPrompt = '', autoRun = false): boolean => {
@@ -371,25 +549,29 @@
 
 			const closeAiBar = () => {
 				aiBar.value = null;
-				xterm?.term.focus();
+				focusActiveInput();
 			};
 
 			const onAiInsert = (command: string) => {
 				aiBar.value = null;
 				if (!isSafeHistoryCommand(command) || !canPromptEdit()) {
-					xterm?.term.focus();
+					focusActiveInput();
 					return;
 				}
 				const safe = command.trim();
 				replacePromptLine(safe);
-				xterm?.term.focus();
+				focusActiveInput();
 			};
 
 			const noteShellState = (state: ShellStateView) => {
 				shellIntegration.value = !!state.integration;
 				atPrompt.value = !!state.atPrompt;
 				if (state.cwd) currentCwd.value = state.cwd;
-				currentInputLine.value = promptMirror.onShell(state);
+				const mirrored = promptMirror.onShell(state);
+				if (!warpInputActive.value) {
+					currentInputLine.value = mirrored;
+				}
+				syncWarp(warpMachine.onShell(state));
 				if (state.last?.command) {
 					lastExitCode.value = state.last.exit ?? null;
 					const key = `${state.last.startedMs}:${state.last.command}`;
@@ -457,7 +639,7 @@
 				selectedIds.value = [];
 				selectionAnchor.value = null;
 				activeBlockId.value = null;
-				xterm?.term.focus();
+				focusActiveInput();
 			};
 
 			const onCopyBlockOutput = (id: string) => {
@@ -500,6 +682,10 @@
 			const onRerunBlock = (id: string) => {
 				const block = blocks.value.find((b) => b.id === id);
 				if (!block || !block.command || !atPrompt.value || !handle) return;
+				if (warpInputActive.value) {
+					onWarpSubmit(block.command);
+					return;
+				}
 				void shellInput(handle, `${block.command}\r`).catch((err) => {
 					notice.value = String(err);
 				});
@@ -528,6 +714,14 @@
 			const onPaneKeyDown = (event: KeyboardEvent) => {
 				if (picker.value || historyOpen.value || aiBar.value) return;
 
+				// Instant escape hatch: toggle Warp Input / Classic PTY
+				if (props.sessionId && isWarpInputToggleKey(event, mac)) {
+					event.preventDefault();
+					event.stopPropagation();
+					onToggleWarpMode();
+					return;
+				}
+
 				// Fuzzy Ctrl+R history search (requires shell prompt in normal screen so REPLs/vim keep Ctrl+R)
 				if (
 					event.ctrlKey &&
@@ -540,8 +734,7 @@
 				) {
 					event.preventDefault();
 					event.stopPropagation();
-					suggestions?.hide();
-					historyOpen.value = true;
+					openHistorySearch();
 					return;
 				}
 
@@ -554,8 +747,7 @@
 					!event.altKey &&
 					!event.isComposing &&
 					canPromptEdit() &&
-					currentInputLine.value.trimStart().startsWith('#') &&
-					currentInputLine.value.replace(/^#\s*/, '').trim().length > 0
+					isAiPromptTrigger(currentInputLine.value)
 				) {
 					event.preventDefault();
 					event.stopPropagation();
@@ -640,8 +832,14 @@
 					setHeader: () => undefined,
 					setScrollText: (text) => (scrollText.value = text),
 					setNotice: (text) => (notice.value = text),
-					showClosed: (reason) => (ended.value = reason),
-					hideClosed: () => (ended.value = null),
+					showClosed: (reason) => {
+						ended.value = reason;
+						syncWarp(warpMachine.setEnded(true));
+					},
+					hideClosed: () => {
+						ended.value = null;
+						syncWarp(warpMachine.setEnded(false));
+					},
 					closeWindow: () => undefined,
 				},
 			});
@@ -653,6 +851,7 @@
 				blockTracker?.reset();
 				picker.value = null;
 				resetSessionContext();
+				syncWarp(warpMachine.setSession(false));
 				selectedIds.value = [];
 				selectionAnchor.value = null;
 				activeBlockId.value = null;
@@ -691,6 +890,7 @@
 						(frame) => {
 							if (mine !== token) return;
 							if (frame.type === 'program') {
+								syncWarp(warpMachine.onProgram(frame.records));
 								emit('program', sessionId, frame.records);
 								return;
 							}
@@ -700,7 +900,10 @@
 								blockTracker?.onShell(frame.state);
 								return;
 							}
-							if (frame.type === 'closed') emit('ended', sessionId);
+							if (frame.type === 'closed') {
+								syncWarp(warpMachine.setEnded(true));
+								emit('ended', sessionId);
+							}
 							controller.handleFrame(frame);
 						},
 					);
@@ -711,8 +914,13 @@
 					}
 					handle = info.handle;
 					settle.resolve(info.handle);
+					syncWarp(warpMachine.setSession(true));
+					if (info.session.program?.length) {
+						syncWarp(warpMachine.onProgram(info.session.program));
+					}
 					if (info.session.shell) {
 						noteShellState(info.session.shell);
+						suggestions?.onShell(info.session.shell);
 						blockTracker?.onShell(info.session.shell);
 					}
 					if (term.cols !== cols || term.rows !== rows) {
@@ -720,13 +928,23 @@
 					}
 				} catch (error) {
 					settle.reject(error);
-					if (mine === token) ended.value = String(error);
+					if (mine === token) {
+						ended.value = String(error);
+						syncWarp(warpMachine.setEnded(true));
+					}
 				}
 			};
 
 			const unregister = registerPane(props.leafId, {
-				pasteText: (text) => (xterm ? pasteDictation(xterm.term, text) : false),
-				focus: () => xterm?.term.focus(),
+				pasteText: (text) => {
+					if (warpInputActive.value && warpEditorRef.value) {
+						warpEditorRef.value.insertText(text);
+						warpEditorRef.value.focus();
+						return true;
+					}
+					return xterm ? pasteDictation(xterm.term, text) : false;
+				},
+				focus: () => focusActiveInput(),
 				openAiCommand: () =>
 					openAiBar(
 						currentInputLine.value.trimStart().startsWith('#')
@@ -736,7 +954,12 @@
 					),
 			});
 
+			const onWarpFlagEvent = () => {
+				syncWarp(warpMachine.setGlobalEnabled(loadWarpInputFlag()));
+			};
+
 			onMounted(() => {
+				globalThis.addEventListener?.(WARP_INPUT_EVENT, onWarpFlagEvent);
 				const el = host.value;
 				if (!el) return;
 				xterm = createXterm((uri) => controller.openLink(uri));
@@ -750,7 +973,13 @@
 					onPopup: (next) => {
 						popup.value = next;
 						if (next.visible) {
-							computePopupAnchor(next.cursorRow, next.cursorCol);
+							if (warpInputActive.value) {
+								computeEditorPopupAnchor(
+									warpEditorRef.value?.cursorCoords() ?? null,
+								);
+							} else {
+								computePopupAnchor(next.cursorRow, next.cursorCol);
+							}
 						}
 					},
 				});
@@ -758,14 +987,26 @@
 					term: xterm.term,
 					onChange: syncBlocks,
 				});
+				xterm.term.buffer.onBufferChange((buf) => {
+					syncWarp(warpMachine.onAltScreen(buf.type === 'alternate'));
+				});
 				xterm.term.onData((data) => {
+					if (data === '\x03') {
+						syncWarp(warpMachine.onRawPtyInterrupt());
+					}
 					if (ignoreNextPasteMirror) return;
-					if (canPromptEdit()) {
+					if (canPromptEdit() && !warpInputActive.value) {
 						currentInputLine.value = promptMirror.onTyped(data);
 					}
-					suggestions?.onTyped(data);
+					if (!warpInputActive.value) {
+						suggestions?.onTyped(data);
+					}
 				});
 				xterm.term.onWriteParsed(() => {
+					const isAlt = xterm?.term.buffer.active.type === 'alternate';
+					if (isAlt !== warpMachine.snapshot().altScreen) {
+						syncWarp(warpMachine.onAltScreen(isAlt));
+					}
 					suggestions?.onWritten();
 					blockTracker?.onWritten();
 				});
@@ -802,11 +1043,12 @@
 			watch(
 				() => props.focused,
 				(focused) => {
-					if (focused && props.sessionId) xterm?.term.focus();
+					if (focused && props.sessionId) focusActiveInput();
 				},
 			);
 
 			onBeforeUnmount(() => {
+				globalThis.removeEventListener?.(WARP_INPUT_EVENT, onWarpFlagEvent);
 				if (toastTimer) clearTimeout(toastTimer);
 				unregister();
 				detach();
@@ -822,6 +1064,9 @@
 			return {
 				paneEl,
 				host,
+				warpEditorRef,
+				warpInputActive,
+				warpToggleHint,
 				ended,
 				notice,
 				scrollText,
@@ -848,8 +1093,16 @@
 				onPopupAccept,
 				closeHistorySearch,
 				onHistoryInsert,
+				openAiBar,
 				closeAiBar,
 				onAiInsert,
+				openHistorySearch,
+				onWarpEditorChange,
+				onWarpSubmit,
+				onWarpInterrupt,
+				onToggleWarpMode,
+				historyNavPrev,
+				historyNavNext,
 				showToast,
 				getBlockOutput,
 				onSelectBlock,

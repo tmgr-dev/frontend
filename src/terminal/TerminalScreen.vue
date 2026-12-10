@@ -44,6 +44,17 @@
 				<button
 					type="button"
 					class="ts-ib ts-polish ts-ac"
+					:class="{ on: warpInput }"
+					:aria-pressed="warpInput"
+					:title="`Pinned Warp Input editor at prompt (${modKey}⇧I to toggle Classic PTY)`"
+					data-testid="warp-input-toggle"
+					@click="toggleWarpInput"
+				>
+					Warp Input
+				</button>
+				<button
+					type="button"
+					class="ts-ib ts-polish ts-ac"
 					:class="{ on: autocomplete }"
 					:aria-pressed="autocomplete"
 					title="Show command predictions while typing; press Tab or Right Arrow to accept"
@@ -268,6 +279,23 @@
 					<label class="ts-pred-check">
 						<input
 							type="checkbox"
+							:checked="warpInput"
+							@change="toggleWarpInput"
+						/>
+						<span
+							>Pinned Warp Input editor (with automatic raw-PTY fallback)</span
+						>
+					</label>
+					<div class="hint">
+						Modern multi-line editing at shell prompts. Automatically switches
+						to raw PTY for TUIs, password prompts, SSH, and interactive
+						programs. Press {{ modKey }}⇧I anytime to toggle.
+					</div>
+				</div>
+				<div class="ts-pred-row">
+					<label class="ts-pred-check">
+						<input
+							type="checkbox"
 							:checked="autocomplete"
 							@change="toggleAutocomplete"
 						/>
@@ -318,6 +346,9 @@
 					<span><kbd>Ctrl+R</kbd> fuzzy history</span>
 					<span
 						><kbd>{{ modKey }}K</kbd> AI command</span
+					>
+					<span
+						><kbd>{{ modKey }}⇧I</kbd> Warp / Classic PTY</span
 					>
 					<span
 						><kbd>{{ modKey }}⇧K</kbd> switch terminal</span
@@ -388,6 +419,7 @@
 		type LlmProviderSummary,
 	} from './aiSettings';
 	import { loadAutocompleteFlag, saveAutocompleteFlag } from './autocomplete';
+	import { loadWarpInputFlag, saveWarpInputFlag } from './warpInput';
 	import { createTitleSync, sendTerminalTitle } from './titleSync';
 	import {
 		createDictation,
@@ -491,6 +523,7 @@
 			const voice = ref<DictationState>('idle');
 			const polish = ref(loadPolishFlag());
 			const autocomplete = ref(loadAutocompleteFlag());
+			const warpInput = ref(loadWarpInputFlag());
 			const llmReady = ref(false);
 			let restored = false;
 			let flashTimer: ReturnType<typeof setTimeout> | null = null;
@@ -833,6 +866,11 @@
 				saveAutocompleteFlag(autocomplete.value);
 			};
 
+			const toggleWarpInput = () => {
+				warpInput.value = !warpInput.value;
+				saveWarpInputFlag(warpInput.value);
+			};
+
 			const predSettingsOpen = ref(false);
 			const aiBackend = ref<AiBackend>(loadAiBackend());
 			const llmSummary = ref<LlmProviderSummary | null>(null);
@@ -1050,6 +1088,8 @@
 				polish,
 				autocomplete,
 				toggleAutocomplete,
+				warpInput,
+				toggleWarpInput,
 				predSettingsOpen,
 				aiBackend,
 				llmSummary,
