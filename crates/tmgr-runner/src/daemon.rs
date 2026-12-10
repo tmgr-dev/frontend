@@ -692,6 +692,8 @@ struct Inner {
     hidden_since: Option<Instant>,
     dialog_state: crate::dialog::DialogOccurrenceState,
     dialog_input_pending: bool,
+    feedback_survey_state: crate::dialog::FeedbackSurveyState,
+    last_live_output: Option<Instant>,
     prog: osc::ProgramStatus,
     shell: Option<ShellRt>,
 }
@@ -1335,6 +1337,9 @@ impl Session {
                 i.hidden_since = Some(Instant::now());
             }
             if live {
+                if !bytes.is_empty() {
+                    i.last_live_output = Some(Instant::now());
+                }
                 replies = r.replies;
                 if !Self::is_mid_frame(i, Instant::now()) {
                     i.dialog_input_pending = false;
@@ -1350,6 +1355,8 @@ impl Session {
                     out.extend(i.det.on_bell(now));
                 }
             } else if !bytes.is_empty() {
+                i.last_live_output = None;
+                i.feedback_survey_state.mark_replayed();
                 out.extend(i.det.on_output(now));
             }
             if let Some(m) = &i.matcher {
@@ -1393,12 +1400,145 @@ impl Session {
         }
         if live {
             self.watch_limit(None);
+            self.maybe_auto_skip_feedback_survey();
         }
         for reply in replies {
             if self.reply_allowed() {
                 let _ = self.shim_input(&reply);
             }
         }
+    }
+
+    fn shim_input_if_idle(&self, bytes: &[u8]) -> bool {
+        if bytes.is_empty() {
+            return true;
+        }
+        let g = lock(&self.shim);
+        let Some(link) = g.as_ref() else {
+            return false;
+        };
+        let mut book = link.credit.as_ref().map(|c| lock(&c.0));
+        let idle = match &book {
+            Some(b) if !b.link_silent() => b.outstanding().1 == 0,
+            _ => link.queued_frames.load(Ordering::SeqCst) == 0,
+        };
+        if !idle
+            || !input_room(
+                &link.queued_bytes,
+                &link.queued_frames,
+                book.as_deref(),
+                bytes.len(),
+            )
+        {
+            return false;
+        }
+        link.queued_bytes.fetch_add(bytes.len(), Ordering::SeqCst);
+        link.queued_frames.fetch_add(1, Ordering::SeqCst);
+        let frame = Frame::Bin(BinFrame {
+            tag: TAG_INPUT,
+            session: self.id.clone(),
+            data: bytes.to_vec(),
+        });
+        if link.tx.try_send(frame).is_err() {
+            link.queued_bytes.fetch_sub(bytes.len(), Ordering::SeqCst);
+            link.queued_frames.fetch_sub(1, Ordering::SeqCst);
+            return false;
+        }
+        if let Some(b) = &mut book {
+            b.sent_bytes += bytes.len() as u64;
+            b.sent_frames += 1;
+        }
+        true
+    }
+
+    fn maybe_auto_skip_feedback_survey(&self) {
+        let now = Instant::now();
+        let cards = lock(&self.cards);
+        let mut i = lock(&self.inner);
+        let state_kind = self.effective(&i).kind;
+        if state_kind == StateKind::Exited || !self.has_shim() {
+            return;
+        }
+        if Self::is_mid_frame(&i, now) {
+            i.feedback_survey_state.cancel_absence();
+            return;
+        }
+        let Some(last_live_output) = i.last_live_output else {
+            return;
+        };
+        // Hold fg across profile resolution, detection, and enqueue so foreground cannot switch
+        // between inspecting the screen and sending '0' (lock order: cards -> inner -> fg -> shim).
+        let fg_guard = lock(&self.fg);
+        let Some((pg, at)) = *fg_guard else {
+            return;
+        };
+        if at.elapsed() > STAT_FRESH {
+            return;
+        }
+        let profile: String = if let Some(p) = &i.meta.profile {
+            if !u32::try_from(pg).is_ok_and(|pid| pid == i.meta.child_pid) {
+                return;
+            }
+            p.clone()
+        } else {
+            let Some(p) = self.leader.profile(pg) else {
+                return;
+            };
+            p.to_string()
+        };
+        let detected =
+            crate::dialog::detect_feedback_survey_screen(Some(&profile), i.screen.vt_screen());
+        let Some(survey) = detected else {
+            let normal_prompt = state_kind == StateKind::Waiting
+                && crate::dialog::screen_shows_normal_prompt(Some(&profile), i.screen.vt_screen());
+            i.feedback_survey_state.observe_absent(normal_prompt, now);
+            return;
+        };
+        i.feedback_survey_state.cancel_absence();
+        let (_, _, _, history_lines, _) = i.screen.text_lines(Some(usize::MAX));
+        if crate::dialog::has_disqualifying_history_before_survey(&history_lines) {
+            i.feedback_survey_state.observe_absent(false, now);
+            return;
+        }
+        let visible_rows = usize::from(i.meta.rows).max(10);
+        let has_draft = i
+            .matcher
+            .as_ref()
+            .is_some_and(|m| m.draft_in(&i.screen.bottom_text_without_ghosts(visible_rows)));
+        if !matches!(state_kind, StateKind::Waiting | StateKind::Blocked)
+            || has_draft
+            || self.has_answerable_permit_locked(&cards, &mut i)
+            || i.submit_pending.is_some()
+            || i.dialog_input_pending
+            || i.dialog_state.has_open_dialog()
+            || crate::dialog::detect_dialog_screen(
+                Some(&profile),
+                i.screen.vt_screen(),
+                &i.meta.cwd,
+            )
+            .is_some()
+        {
+            return;
+        }
+        let input_gen = self.foreign_gen.load(Ordering::SeqCst);
+        if !i
+            .feedback_survey_state
+            .ready_to_skip(&survey, last_live_output, input_gen, now)
+        {
+            return;
+        }
+        if !self.reply_allowed() {
+            return;
+        }
+        if self.shim_input_if_idle(survey.skip_keys) {
+            self.foreign_gen.fetch_add(1, Ordering::SeqCst);
+            i.feedback_survey_state.mark_sent(survey.kind, now);
+            log(&format!(
+                "session {}: auto-skipped {} feedback survey",
+                self.id, survey.kind
+            ));
+        }
+        drop(fg_guard);
     }
 
     fn type_start_command(&self, cmd: &str) {
@@ -2289,6 +2429,18 @@ impl Session {
             let ok = self.shim_input(bytes);
             if ok && !bytes.is_empty() {
                 self.foreign_gen.fetch_add(1, Ordering::SeqCst);
+                let profile = self.effective_profile(&i);
+                let at_stable_prompt = self.effective(&i).kind == StateKind::Waiting
+                    && !Self::is_mid_frame(&i, Instant::now())
+                    && crate::dialog::screen_shows_normal_prompt(
+                        profile.as_deref(),
+                        i.screen.vt_screen(),
+                    );
+                if !at_stable_prompt {
+                    i.feedback_survey_state.mark_user_input_tainted();
+                } else {
+                    i.feedback_survey_state.on_user_input();
+                }
                 if i.dialog_state.has_open_dialog() {
                     i.dialog_input_pending = true;
                 }
@@ -2424,6 +2576,7 @@ impl Session {
         }
         if !self.is_exited() {
             self.watch_limit(None);
+            self.maybe_auto_skip_feedback_survey();
         }
         self.cp_tick();
         self.agent_work();
@@ -6516,6 +6669,8 @@ impl Runner {
                 hidden_since: None,
                 dialog_state: crate::dialog::DialogOccurrenceState::default(),
                 dialog_input_pending: false,
+                feedback_survey_state: crate::dialog::FeedbackSurveyState::default(),
+                last_live_output: None,
                 prog: osc::ProgramStatus::default(),
                 shell,
             }),
@@ -12512,5 +12667,246 @@ mod tests {
                 ErrorCode::Forbidden
             );
         }
+    }
+
+    fn drain_shim_inputs(rx: &mpsc::Receiver<Frame>) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let Frame::Bin(b) = frame {
+                if b.tag == TAG_INPUT {
+                    out.push(b.data);
+                }
+            }
+        }
+        out
+    }
+
+    fn mark_agent_foreground(s: &Session) {
+        let pid = lock(&s.inner).meta.child_pid as i32;
+        *lock(&s.fg) = Some((pid, Instant::now()));
+    }
+
+    #[test]
+    fn agy_feedback_survey_settles_auto_skips_once_and_debounces_redraws() {
+        let (_t, s, rx) = lone_session_for("agy", 80, 24);
+        mark_agent_foreground(&s);
+        let survey = b"Done.\r\n\r\nHow's the CLI experience so far? Help us improve:\r\n[1] Good  [2] Fine  [3] Bad  [0] Skip\r\n  ? for shortcuts";
+
+        // While Working (before quiet_ms = 1000ms elapses), must not inject even after 520ms.
+        s.feed(survey, true);
+        assert!(drain_shim_inputs(&rx).is_empty());
+        thread::sleep(Duration::from_millis(520));
+        s.tick();
+        assert!(drain_shim_inputs(&rx).is_empty());
+
+        // Once quiet_ms elapses, Detector transitions to Waiting, first tick arms settle,
+        // and once settled, tick() sends '0' once.
+        thread::sleep(Duration::from_millis(550));
+        mark_agent_foreground(&s);
+        s.tick();
+        assert!(drain_shim_inputs(&rx).is_empty());
+        thread::sleep(Duration::from_millis(520));
+        mark_agent_foreground(&s);
+        s.tick();
+        assert_eq!(drain_shim_inputs(&rx), vec![b"0".to_vec()]);
+
+        // Blank-screen clear + redraw of the same survey never sends a second '0'.
+        s.feed(b"\x1b[2J\x1b[H", true);
+        s.feed(survey, true);
+        thread::sleep(Duration::from_millis(1100));
+        mark_agent_foreground(&s);
+        s.tick();
+        assert!(drain_shim_inputs(&rx).is_empty());
+    }
+
+    #[test]
+    fn agy_feedback_survey_split_feed_followed_by_prose_or_prompt_never_injects() {
+        let (_t, s, rx) = lone_session_for("agy", 80, 24);
+        mark_agent_foreground(&s);
+
+        // Chunk 1 ends right after the survey + footer; even after >500ms while Working, must not inject.
+        s.feed(
+            b"How's the CLI experience so far? Help us improve:\r\n[1] Good  [2] Fine  [3] Bad  [0] Skip\r\n  ? for shortcuts",
+            true,
+        );
+        thread::sleep(Duration::from_millis(550));
+        mark_agent_foreground(&s);
+        s.tick();
+        assert!(drain_shim_inputs(&rx).is_empty());
+
+        // Chunk 2 arrives with the rest of the reply and the idle prompt.
+        s.feed(b"\r\nThat prompt appears occasionally.\r\n> ", true);
+        thread::sleep(Duration::from_millis(1100));
+        mark_agent_foreground(&s);
+        s.tick();
+        assert!(drain_shim_inputs(&rx).is_empty());
+    }
+
+    #[test]
+    fn agy_feedback_survey_skips_after_hidden_cursor_settles_on_tick() {
+        let (_t, s, rx) = lone_session_for("agy", 80, 24);
+        mark_agent_foreground(&s);
+        // Hide cursor while drawing survey (mid-frame).
+        s.feed(
+            b"\x1b[?25lHow's the CLI experience so far? Help us improve:\r\n[1] Good  [2] Fine  [3] Bad  [0] Skip\r\n  ? for shortcuts",
+            true,
+        );
+        assert!(drain_shim_inputs(&rx).is_empty());
+
+        // Once hidden cursor ages out and Detector transitions to Waiting, first tick arms settle timer.
+        thread::sleep(Duration::from_millis(1050));
+        mark_agent_foreground(&s);
+        s.tick();
+        assert!(drain_shim_inputs(&rx).is_empty());
+
+        // After settle window elapses, tick() auto-skips once.
+        thread::sleep(Duration::from_millis(520));
+        mark_agent_foreground(&s);
+        s.tick();
+        assert_eq!(drain_shim_inputs(&rx), vec![b"0".to_vec()]);
+
+        // Further ticks do not re-send.
+        mark_agent_foreground(&s);
+        s.tick();
+        assert!(drain_shim_inputs(&rx).is_empty());
+    }
+
+    #[test]
+    fn agy_feedback_survey_fails_closed_when_foreground_unknown_or_non_agent() {
+        let (_t, s, rx) = lone_session_for("agy", 80, 24);
+        let survey = b"How's the CLI experience so far? Help us improve:\r\n[1] Good  [2] Fine  [3] Bad  [0] Skip\r\n  ? for shortcuts";
+
+        // Unknown foreground (fg = None) must not send '0'.
+        s.feed(survey, true);
+        thread::sleep(Duration::from_millis(1050));
+        s.tick();
+        thread::sleep(Duration::from_millis(520));
+        s.tick();
+        assert!(drain_shim_inputs(&rx).is_empty());
+
+        // Non-agent foreground process must not send '0'.
+        let other_pid = lock(&s.inner).meta.child_pid as i32 + 999;
+        *lock(&s.fg) = Some((other_pid, Instant::now()));
+        s.tick();
+        assert!(drain_shim_inputs(&rx).is_empty());
+    }
+
+    #[test]
+    fn agy_feedback_survey_never_triggers_on_replay_scrolled_fence_non_agy_or_pending_submit() {
+        let survey = b"How's the CLI experience so far? Help us improve:\r\n[1] Good  [2] Fine  [3] Bad  [0] Skip\r\n  ? for shortcuts";
+
+        // Non-live replay must never inject input, even if followed by a live control sequence
+        // and delayed ticks.
+        let (_t1, s_replay, rx_replay) = lone_session_for("agy", 80, 24);
+        mark_agent_foreground(&s_replay);
+        s_replay.feed(survey, false);
+        s_replay.feed(b"\x1b[?25h", true);
+        thread::sleep(Duration::from_millis(1050));
+        mark_agent_foreground(&s_replay);
+        s_replay.tick();
+        thread::sleep(Duration::from_millis(520));
+        mark_agent_foreground(&s_replay);
+        s_replay.tick();
+        assert!(drain_shim_inputs(&rx_replay).is_empty());
+
+        // Long fenced code block whose opening ``` scrolled far off-screen (>260 lines) must not trigger.
+        let (_t2, s_code, rx_code) = lone_session_for("agy", 80, 24);
+        mark_agent_foreground(&s_code);
+        let mut long_fence = String::from("```text\r\n");
+        for idx in 0..270 {
+            long_fence.push_str(&format!("line {idx}\r\n"));
+        }
+        long_fence.push_str(
+            "How's the CLI experience so far? Help us improve:\r\n[1] Good  [2] Fine  [3] Bad  [0] Skip\r\n  ? for shortcuts",
+        );
+        s_code.feed(long_fence.as_bytes(), true);
+        thread::sleep(Duration::from_millis(1050));
+        mark_agent_foreground(&s_code);
+        s_code.tick();
+        thread::sleep(Duration::from_millis(520));
+        mark_agent_foreground(&s_code);
+        s_code.tick();
+        assert!(drain_shim_inputs(&rx_code).is_empty());
+
+        // Non-agy profile (codex) must not trigger on agy survey text.
+        let (_t3, s_codex, rx_codex) = lone_session_for("codex", 80, 24);
+        mark_agent_foreground(&s_codex);
+        s_codex.feed(survey, true);
+        thread::sleep(Duration::from_millis(1050));
+        mark_agent_foreground(&s_codex);
+        s_codex.tick();
+        thread::sleep(Duration::from_millis(520));
+        mark_agent_foreground(&s_codex);
+        s_codex.tick();
+        assert!(drain_shim_inputs(&rx_codex).is_empty());
+
+        // Pending chat submission must suppress auto-skip.
+        let (_t4, s_busy, rx_busy) = lone_session_for("agy", 80, 24);
+        mark_agent_foreground(&s_busy);
+        lock(&s_busy.inner).submit_pending = Some(Instant::now());
+        s_busy.feed(survey, true);
+        thread::sleep(Duration::from_millis(1050));
+        mark_agent_foreground(&s_busy);
+        s_busy.tick();
+        thread::sleep(Duration::from_millis(520));
+        mark_agent_foreground(&s_busy);
+        s_busy.tick();
+        assert!(drain_shim_inputs(&rx_busy).is_empty());
+
+        // Manual user input answering the survey—even while still Working before settling arms—
+        // must permanently suppress auto-skip for that occurrence even before screen redraw.
+        let (_t5, s_user, rx_user) = lone_session_for("agy", 80, 24);
+        mark_agent_foreground(&s_user);
+        s_user.feed(survey, true);
+        assert!(s_user.input(b"1"));
+        assert_eq!(drain_shim_inputs(&rx_user), vec![b"1".to_vec()]);
+        thread::sleep(Duration::from_millis(1050));
+        mark_agent_foreground(&s_user);
+        s_user.tick();
+        thread::sleep(Duration::from_millis(520));
+        mark_agent_foreground(&s_user);
+        s_user.tick();
+        assert!(drain_shim_inputs(&rx_user).is_empty());
+
+        // Manual user input during a split survey render (question arrived, user pressed '1',
+        // then options/footer arrived) must suppress auto-skip for that occurrence.
+        let (_t5b, s_split_user, rx_split_user) = lone_session_for("agy", 80, 24);
+        mark_agent_foreground(&s_split_user);
+        s_split_user.feed(
+            b"How's the CLI experience so far? Help us improve:\r\n",
+            true,
+        );
+        assert!(s_split_user.input(b"1"));
+        assert_eq!(drain_shim_inputs(&rx_split_user), vec![b"1".to_vec()]);
+        s_split_user.feed(
+            b"[1] Good  [2] Fine  [3] Bad  [0] Skip\r\n  ? for shortcuts",
+            true,
+        );
+        thread::sleep(Duration::from_millis(1050));
+        mark_agent_foreground(&s_split_user);
+        s_split_user.tick();
+        thread::sleep(Duration::from_millis(520));
+        mark_agent_foreground(&s_split_user);
+        s_split_user.tick();
+        assert!(drain_shim_inputs(&rx_split_user).is_empty());
+
+        // Scrolled-off multiline composer draft (>24 rows above a pasted boxed survey) must not trigger.
+        let (_t6, s_draft, rx_draft) = lone_session_for("agy", 80, 24);
+        mark_agent_foreground(&s_draft);
+        let mut long_draft = String::from("> multiline draft start\r\n");
+        for idx in 0..30 {
+            long_draft.push_str(&format!("draft body line {idx}\r\n"));
+        }
+        long_draft.push_str(
+            "╭────────────────────────────────────────────────────╮\r\n│ How's the CLI experience so far? Help us improve:  │\r\n│ [1] Good  [2] Fine  [3] Bad  [0] Skip              │\r\n╰────────────────────────────────────────────────────╯\r\n  ? for shortcuts",
+        );
+        s_draft.feed(long_draft.as_bytes(), true);
+        thread::sleep(Duration::from_millis(1050));
+        mark_agent_foreground(&s_draft);
+        s_draft.tick();
+        thread::sleep(Duration::from_millis(520));
+        mark_agent_foreground(&s_draft);
+        s_draft.tick();
+        assert!(drain_shim_inputs(&rx_draft).is_empty());
     }
 }
