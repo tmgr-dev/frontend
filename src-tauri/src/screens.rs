@@ -575,6 +575,9 @@ fn pop_out<R: Runtime>(app: &AppHandle<R>, screen: Screen) -> Result<(), String>
       }
       if screen == Screen::Manager {
         crate::walk::on_manager_destroyed(app);
+        if let Some(runner) = app.try_state::<crate::runner::Runner>() {
+          runner.manager_window_destroyed();
+        }
       }
       if active_screen(app) == Some(screen) {
         set_active(app, None);

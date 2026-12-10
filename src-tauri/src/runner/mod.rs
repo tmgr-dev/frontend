@@ -62,6 +62,22 @@ pub struct TermInfo {
   pub state: RunnerState,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagerTermInfo {
+  pub attach_id: u64,
+  pub session: String,
+  pub name: String,
+  pub task: Option<TaskRef>,
+  pub state: RunnerState,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ManagerAttachTicket {
+  attach_id: u64,
+  manager_gen: u64,
+}
+
 struct WatchHandle {
   stop: Arc<AtomicBool>,
   sock: Sock,
@@ -73,11 +89,18 @@ pub(crate) struct TermHandle {
   sock: Sock,
 }
 
+struct ManagerTerms {
+  next_attach_id: u64,
+  gen: u64,
+  handles: HashMap<u64, (String, Arc<TermHandle>)>,
+}
+
 struct Inner {
   flag: Flag,
   connector: Connector,
   watchers: Mutex<HashMap<u64, WatchHandle>>,
   terms: Mutex<HashMap<String, Arc<TermHandle>>>,
+  manager_terms: Mutex<ManagerTerms>,
   shells: Mutex<HashMap<String, shell::ShellEntry>>,
   kinds: Mutex<HashMap<String, bool>>,
   shell_ids: Mutex<HashMap<String, String>>,
@@ -157,6 +180,7 @@ impl Runner {
       connector,
       watchers: Mutex::new(HashMap::new()),
       terms: Mutex::new(HashMap::new()),
+      manager_terms: Mutex::new(ManagerTerms { next_attach_id: 0, gen: 0, handles: HashMap::new() }),
       shells: Mutex::new(HashMap::new()),
       kinds: Mutex::new(HashMap::new()),
       shell_ids: Mutex::new(HashMap::new()),
@@ -591,6 +615,135 @@ impl Runner {
     }
   }
 
+  fn manager_term(&self, attach_id: u64) -> Result<(String, Arc<TermHandle>), String> {
+    self.gate()?;
+    lock(&self.0.manager_terms).handles.get(&attach_id).cloned().ok_or_else(|| "not attached".to_owned())
+  }
+
+  pub fn begin_manager_attach(&self) -> ManagerAttachTicket {
+    let mut m = lock(&self.0.manager_terms);
+    m.next_attach_id += 1;
+    ManagerAttachTicket { attach_id: m.next_attach_id, manager_gen: m.gen }
+  }
+
+  fn check_manager_ticket_locked(m: &ManagerTerms, ticket: ManagerAttachTicket) -> Result<(), String> {
+    if m.gen != ticket.manager_gen {
+      return Err("closed".to_owned());
+    }
+    if m.next_attach_id != ticket.attach_id {
+      return Err("superseded".to_owned());
+    }
+    Ok(())
+  }
+
+  #[cfg(test)]
+  pub fn manager_term_attach(
+    &self,
+    sid: &str,
+    cols: u32,
+    rows: u32,
+    sink: impl Fn(TermFrame) -> bool + Send + Sync + 'static,
+  ) -> Result<ManagerTermInfo, String> {
+    let ticket = self.begin_manager_attach();
+    self.manager_term_attach_with_ticket(ticket, sid, cols, rows, sink)
+  }
+
+  pub fn manager_term_attach_with_ticket(
+    &self,
+    ticket: ManagerAttachTicket,
+    sid: &str,
+    cols: u32,
+    rows: u32,
+    sink: impl Fn(TermFrame) -> bool + Send + Sync + 'static,
+  ) -> Result<ManagerTermInfo, String> {
+    self.gate()?;
+    api::check_session_id(sid)?;
+    let disable_gen = self.0.disable_gen.load(Ordering::SeqCst);
+    Self::check_manager_ticket_locked(&lock(&self.0.manager_terms), ticket)?;
+    let found = find_session(&mut self.connect()?.0, sid).map_err(err)?.ok_or_else(|| "session not found".to_owned())?;
+    let session = session_from_value(&found).ok_or_else(|| "session not found".to_owned())?;
+    let state = state_from_value(&found["state"], Detail::Text).unwrap_or(session.state.clone());
+
+    let (handle, mut reader) = self.open_attach(sid, cols, rows, sink)?;
+    let old_handles: Vec<Arc<TermHandle>> = {
+      let mut m = lock(&self.0.manager_terms);
+      if !self.enabled() || self.0.disable_gen.load(Ordering::SeqCst) != disable_gen {
+        drop(m);
+        Self::close_term(&handle);
+        return Err("disabled".to_owned());
+      }
+      if let Err(e) = Self::check_manager_ticket_locked(&m, ticket) {
+        drop(m);
+        Self::close_term(&handle);
+        return Err(e);
+      }
+      let prev: Vec<Arc<TermHandle>> = m.handles.drain().map(|(_, (_, h))| h).collect();
+      m.handles.insert(ticket.attach_id, (sid.to_owned(), handle.clone()));
+      prev
+    };
+    for old in old_handles {
+      Self::close_term(&old);
+    }
+
+    let (me, h, sid_owned, aid) = (self.clone(), handle.clone(), sid.to_owned(), ticket.attach_id);
+    let spawned = std::thread::Builder::new().name("manager-pty".into()).spawn(move || {
+      run_attach(&mut reader, &sid_owned, &h.shared);
+      let mut m = lock(&me.0.manager_terms);
+      if m.handles.get(&aid).is_some_and(|(_, cur)| Arc::ptr_eq(cur, &h)) {
+        m.handles.remove(&aid);
+      }
+    });
+    if spawned.is_err() {
+      self.manager_term_detach(ticket.attach_id);
+      return Err("could not start terminal".to_owned());
+    }
+    Ok(ManagerTermInfo { attach_id: ticket.attach_id, session: session.id, name: session.name, task: session.task, state })
+  }
+
+  pub fn manager_term_ack(&self, attach_id: u64, seq: u64) -> Result<(), String> {
+    let (_, t) = self.manager_term(attach_id)?;
+    t.shared.ack(seq);
+    Ok(())
+  }
+
+  pub fn manager_term_input(&self, attach_id: u64, data: &str, binary: bool) -> Result<(), String> {
+    if data.len() > MAX_INPUT {
+      return Err("input too large".to_owned());
+    }
+    let (sid, t) = self.manager_term(attach_id)?;
+    Self::write_input(&t, &sid, &input_bytes(data, binary)?)
+  }
+
+  pub fn manager_term_resize(&self, attach_id: u64, cols: u32, rows: u32) -> Result<(), String> {
+    let (sid, t) = self.manager_term(attach_id)?;
+    let (cols, rows) = clamp_size(cols, rows);
+    t.shared.set_viewport(cols, rows);
+    Self::send(&t, &ClientMsg::Resize(Resize { session: sid, cols, rows }))
+  }
+
+  pub fn manager_term_scroll(&self, attach_id: u64, offset: u32) -> Result<(), String> {
+    let (sid, t) = self.manager_term(attach_id)?;
+    Self::send(&t, &ClientMsg::Scroll(Scroll { session: sid, offset }))
+  }
+
+  pub fn manager_term_detach(&self, attach_id: u64) {
+    let removed = lock(&self.0.manager_terms).handles.remove(&attach_id);
+    if let Some((_, handle)) = removed {
+      Self::close_term(&handle);
+    }
+  }
+
+  pub fn manager_window_destroyed(&self) {
+    let entries: Vec<Arc<TermHandle>> = {
+      let mut m = lock(&self.0.manager_terms);
+      m.gen += 1;
+      m.handles.drain().map(|(_, (_, h))| h).collect()
+    };
+    for handle in entries {
+      Self::close_term(&handle);
+    }
+  }
+
   pub fn window_destroyed(&self, label: &str) {
     if let Ok(sid) = api::session_from_label(label) {
       self.term_detach(&sid);
@@ -602,6 +755,11 @@ impl Runner {
     for (_, w) in watchers {
       w.stop.store(true, Ordering::SeqCst);
       let _ = w.sock.shutdown(std::net::Shutdown::Both);
+    }
+    let mterms: Vec<_> = lock(&self.0.manager_terms).handles.drain().collect();
+    for (_, (_, t)) in mterms {
+      t.shared.emit(TermFrame::Closed { reason: "disabled".to_owned() });
+      Self::close_term(&t);
     }
     let terms: Vec<_> = lock(&self.0.terms).drain().collect();
     for (_, t) in terms {
@@ -1125,6 +1283,68 @@ mod tests {
     delay.store(0, Ordering::SeqCst);
     r.term_attach(SID, 80, 24, |_| true).unwrap();
     assert_eq!(lock(&r.0.terms).len(), 1);
+  }
+
+  #[test]
+  fn manager_pty_stale_attach_id_cannot_detach_or_write_newer_handle() {
+    let (r, _calls, _servers, _d) = mock_runner(true);
+    let first = r.manager_term_attach(SID, 80, 24, |_| true).unwrap();
+    let second = r.manager_term_attach(SID, 80, 24, |_| true).unwrap();
+    assert_ne!(first.attach_id, second.attach_id);
+
+    assert_eq!(r.manager_term_input(first.attach_id, "x", false).unwrap_err(), "not attached");
+    assert_eq!(r.manager_term_ack(first.attach_id, 1).unwrap_err(), "not attached");
+    r.manager_term_detach(first.attach_id);
+    assert!(r.manager_term_ack(second.attach_id, 2).is_ok());
+
+    // Standalone runner-* attach and Manager PTY are completely isolated.
+    r.term_attach(SID, 80, 24, |_| true).unwrap();
+    r.term_detach(SID);
+    assert!(r.manager_term_ack(second.attach_id, 3).is_ok());
+
+    r.term_attach(SID, 80, 24, |_| true).unwrap();
+    r.manager_term_detach(second.attach_id);
+    assert!(r.term_ack(SID, 4).is_ok());
+    assert_eq!(r.manager_term_input(second.attach_id, "y", false).unwrap_err(), "not attached");
+  }
+
+  #[test]
+  fn destroying_manager_during_delayed_attach_leaves_no_handle() {
+    let (r, delay, _d) = slow_runner();
+    delay.store(300, Ordering::SeqCst);
+    let me = r.clone();
+    let attach = std::thread::spawn(move || me.manager_term_attach(SID, 80, 24, |_| true));
+    std::thread::sleep(Duration::from_millis(100));
+    r.manager_window_destroyed();
+    assert_eq!(attach.join().unwrap().unwrap_err(), "closed");
+    assert!(lock(&r.0.terms).is_empty());
+    assert!(lock(&r.0.manager_terms).handles.is_empty());
+  }
+
+  #[test]
+  fn stale_manager_attach_ticket_cannot_overwrite_newer_attach() {
+    let (r, _calls, _servers, _d) = mock_runner(true);
+    let ticket_a = r.begin_manager_attach();
+    let ticket_b = r.begin_manager_attach();
+    let info_b = r.manager_term_attach_with_ticket(ticket_b, SID, 80, 24, |_| true).unwrap();
+    assert_eq!(
+      r.manager_term_attach_with_ticket(ticket_a, SID, 80, 24, |_| true).unwrap_err(),
+      "superseded"
+    );
+    assert!(r.manager_term_ack(info_b.attach_id, 5).is_ok());
+  }
+
+  #[test]
+  fn manager_attach_ticket_invalidated_before_worker_starts() {
+    let (r, _calls, _servers, _d) = mock_runner(true);
+    let ticket = r.begin_manager_attach();
+    r.manager_window_destroyed();
+    assert_eq!(
+      r.manager_term_attach_with_ticket(ticket, SID, 80, 24, |_| true).unwrap_err(),
+      "closed"
+    );
+    assert!(lock(&r.0.terms).is_empty());
+    assert!(lock(&r.0.manager_terms).handles.is_empty());
   }
 
   #[test]

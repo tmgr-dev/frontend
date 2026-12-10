@@ -94,6 +94,10 @@
 				:talk-active="talk.active"
 				:ptt-active="talk.pttActive"
 				:ptt-hotkey="sttSettings.settings.pttHotkey"
+				:view-mode="viewMode"
+				:can-pty="canPty"
+				:pty-shortcut="ptyShortcut"
+				@update:view-mode="setViewMode"
 				@search="store.openSearch(store.activeKey ?? undefined)"
 				:busy="store.control.busy"
 				:effort-busy="
@@ -200,228 +204,242 @@
 				@close="store.closeSearch()"
 			/>
 			<template v-else-if="activeInfo">
-				<MessageList
-					ref="list"
-					:messages="shownMessages"
-					:body-html="bodyHtml"
-					:room-local="activeInfo?.local === true"
-					:empty-hint="
-						activeInfo?.room.kind === 'session'
-							? $t('manager.messages.emptySession')
-							: undefined
-					"
-					:queued-ids="store.queuedIds"
-					:queued-why="store.queuedWhy"
-					:delivery-by-id="store.delivery"
-					:delivery-who="deliveryWho"
-					:delivery-machine="deliveryMachine"
-					@retry="store.retry"
-					:tools-by-message="store.toolsByMessage"
-					:calls-by-message="store.callsByMessage"
-					:activity="
-						store.activeKey ? store.activityByRoom[store.activeKey] : null
-					"
-					@reply="store.setReply"
-					@copy="copy"
-					@expand="openReader"
-					@to-outbox="openMiniOutbox"
-					@quote-selection="store.quoteSelection"
-					@add-pending-reply="store.addPendingReply"
-					@send-immediate-reply="onSendImmediateReply"
-					:pending-replies="activePendingReplies"
-					:room-key="store.activeKey ?? ''"
-					:shown-rooms="store.shownRooms"
-					:load-older="store.loadOlder"
-					@cancel-queued="store.cancelQueued"
-					:origin="activeInfo"
-					:mention-supported="store.mention.supported"
-					:mention-busy="store.mention.injecting"
-					:mention-done="store.mention.injected"
-					@open-room="openRoom"
-					@inject="store.requestInject"
-					@open-artifact="openArtifact"
-				>
-					<template #decision="{ message }">
-						<template v-if="dialogRefOf(message)">
-							<template v-if="liveDialogOf(message)">
-								<InteractiveDialogCard
-									:dialog="liveDialogOf(message)!.dialog"
-									:can-resolve="
-										liveDialogOf(message)!.room.local === true ||
-										liveDialogOf(message)!.room.can_resolve_dialog === true
-									"
-									:local="liveDialogOf(message)!.room.local === true"
-									:busy="!!store.dialogBusyByRoom[dialogKey(message)]"
-									:error="store.dialogErrorByRoom[dialogKey(message)] || ''"
-									@choose="
-										(idx) =>
+				<ManagerPtyView
+					v-if="showPty"
+					:key="store.activeKey ?? activeSessionId"
+					:session-id="activeSessionId"
+					:shortcut="ptyShortcut"
+					@back="setViewMode('chat')"
+				/>
+				<template v-else>
+					<MessageList
+						ref="list"
+						:messages="shownMessages"
+						:body-html="bodyHtml"
+						:room-local="activeInfo?.local === true"
+						:empty-hint="
+							activeInfo?.room.kind === 'session'
+								? $t('manager.messages.emptySession')
+								: undefined
+						"
+						:queued-ids="store.queuedIds"
+						:queued-why="store.queuedWhy"
+						:delivery-by-id="store.delivery"
+						:delivery-who="deliveryWho"
+						:delivery-machine="deliveryMachine"
+						@retry="store.retry"
+						:tools-by-message="store.toolsByMessage"
+						:calls-by-message="store.callsByMessage"
+						:activity="
+							store.activeKey ? store.activityByRoom[store.activeKey] : null
+						"
+						@reply="store.setReply"
+						@copy="copy"
+						@expand="openReader"
+						@to-outbox="openMiniOutbox"
+						@quote-selection="store.quoteSelection"
+						@add-pending-reply="store.addPendingReply"
+						@send-immediate-reply="onSendImmediateReply"
+						:pending-replies="activePendingReplies"
+						:room-key="store.activeKey ?? ''"
+						:shown-rooms="store.shownRooms"
+						:load-older="store.loadOlder"
+						@cancel-queued="store.cancelQueued"
+						:origin="activeInfo"
+						:mention-supported="store.mention.supported"
+						:mention-busy="store.mention.injecting"
+						:mention-done="store.mention.injected"
+						@open-room="openRoom"
+						@inject="store.requestInject"
+						@open-artifact="openArtifact"
+					>
+						<template #decision="{ message }">
+							<template v-if="dialogRefOf(message)">
+								<template v-if="liveDialogOf(message)">
+									<InteractiveDialogCard
+										:dialog="liveDialogOf(message)!.dialog"
+										:can-resolve="
+											liveDialogOf(message)!.room.local === true ||
+											liveDialogOf(message)!.room.can_resolve_dialog === true
+										"
+										:local="liveDialogOf(message)!.room.local === true"
+										:busy="!!store.dialogBusyByRoom[dialogKey(message)]"
+										:error="store.dialogErrorByRoom[dialogKey(message)] || ''"
+										@choose="
+											(idx) =>
+												store.resolveDialog(
+													liveDialogOf(message)!.room.room,
+													liveDialogOf(message)!.dialog.dialog_id,
+													idx,
+												)
+										"
+										@cancel="
 											store.resolveDialog(
 												liveDialogOf(message)!.room.room,
 												liveDialogOf(message)!.dialog.dialog_id,
-												idx,
+												undefined,
+												true,
 											)
-									"
-									@cancel="
-										store.resolveDialog(
-											liveDialogOf(message)!.room.room,
-											liveDialogOf(message)!.dialog.dialog_id,
-											undefined,
-											true,
-										)
-									"
-									@open-settings="focusPermitPolicy"
-								/>
-								<button
-									type="button"
-									class="btn sm"
-									@click="openRoom(liveDialogOf(message)!.room.room)"
-								>
-									{{ $t('manager.interactiveDialog.openSession') }}
-								</button>
-							</template>
-							<p v-else class="mgr-remote-decision">
-								{{
-									$t('manager.interactiveDialog.closed', {
-										session: dialogRefOf(message)!.session,
-									})
-								}}
-							</p>
-						</template>
-						<template v-else-if="message.poll">
-							<PollCard
-								v-if="pollGroupByMessage[message.id]"
-								:poll="pollGroupByMessage[message.id].card.poll"
-								:closed="pollGroupByMessage[message.id].closed"
-								:room="message.room"
-							/>
-						</template>
-						<template v-else-if="message.decision?.card_id">
-							<template v-if="message.decision.permit">
-								<PermitCard
-									v-if="permitGroupByMessage[message.id]"
-									:card-id="message.decision.card_id"
-									:permit="permitGroupByMessage[message.id].decision.permit"
-									:closed="permitGroupByMessage[message.id].closed"
-									:answerable="activeInfo?.local === false"
-									:live="
-										permitGroupByMessage[message.id].decision.live === true
-									"
-									:self-fp="trust.trust?.self_fp ?? ''"
-								/>
-							</template>
-							<template v-else-if="message.decision.closed"></template>
-							<template v-else>
-								<template v-if="activeInfo?.local !== false">
-									<SpawnApprovalCard
-										v-if="message.decision.spawn"
-										:card-id="message.decision.card_id"
-										:spawn="message.decision.spawn"
+										"
+										@open-settings="focusPermitPolicy"
 									/>
-									<DecisionCard v-else :card-id="message.decision.card_id" />
+									<button
+										type="button"
+										class="btn sm"
+										@click="openRoom(liveDialogOf(message)!.room.room)"
+									>
+										{{ $t('manager.interactiveDialog.openSession') }}
+									</button>
 								</template>
 								<p v-else class="mgr-remote-decision">
-									{{ $t('manager.decision.otherMachine') }}
+									{{
+										$t('manager.interactiveDialog.closed', {
+											session: dialogRefOf(message)!.session,
+										})
+									}}
 								</p>
 							</template>
+							<template v-else-if="message.poll">
+								<PollCard
+									v-if="pollGroupByMessage[message.id]"
+									:poll="pollGroupByMessage[message.id].card.poll"
+									:closed="pollGroupByMessage[message.id].closed"
+									:room="message.room"
+								/>
+							</template>
+							<template v-else-if="message.decision?.card_id">
+								<template v-if="message.decision.permit">
+									<PermitCard
+										v-if="permitGroupByMessage[message.id]"
+										:card-id="message.decision.card_id"
+										:permit="permitGroupByMessage[message.id].decision.permit"
+										:closed="permitGroupByMessage[message.id].closed"
+										:answerable="activeInfo?.local === false"
+										:live="
+											permitGroupByMessage[message.id].decision.live === true
+										"
+										:self-fp="trust.trust?.self_fp ?? ''"
+									/>
+								</template>
+								<template v-else-if="message.decision.closed"></template>
+								<template v-else>
+									<template v-if="activeInfo?.local !== false">
+										<SpawnApprovalCard
+											v-if="message.decision.spawn"
+											:card-id="message.decision.card_id"
+											:spawn="message.decision.spawn"
+										/>
+										<DecisionCard v-else :card-id="message.decision.card_id" />
+									</template>
+									<p v-else class="mgr-remote-decision">
+										{{ $t('manager.decision.otherMachine') }}
+									</p>
+								</template>
+							</template>
 						</template>
-					</template>
-				</MessageList>
-				<InteractiveDialogCard
-					v-if="activeInfo?.active_dialog"
-					:dialog="activeInfo.active_dialog"
-					:can-resolve="
-						activeInfo.local === true || activeInfo.can_resolve_dialog === true
-					"
-					:local="activeInfo.local === true"
-					:busy="!!(store.activeKey && store.dialogBusyByRoom[store.activeKey])"
-					:error="
-						(store.activeKey && store.dialogErrorByRoom[store.activeKey]) || ''
-					"
-					@choose="
-						(idx) =>
+					</MessageList>
+					<InteractiveDialogCard
+						v-if="activeInfo?.active_dialog"
+						:dialog="activeInfo.active_dialog"
+						:can-resolve="
+							activeInfo.local === true ||
+							activeInfo.can_resolve_dialog === true
+						"
+						:local="activeInfo.local === true"
+						:busy="
+							!!(store.activeKey && store.dialogBusyByRoom[store.activeKey])
+						"
+						:error="
+							(store.activeKey && store.dialogErrorByRoom[store.activeKey]) ||
+							''
+						"
+						@choose="
+							(idx) =>
+								store.resolveDialog(
+									activeInfo!.room,
+									activeInfo!.active_dialog!.dialog_id,
+									idx,
+								)
+						"
+						@cancel="
 							store.resolveDialog(
 								activeInfo!.room,
 								activeInfo!.active_dialog!.dialog_id,
-								idx,
+								undefined,
+								true,
 							)
-					"
-					@cancel="
-						store.resolveDialog(
-							activeInfo!.room,
-							activeInfo!.active_dialog!.dialog_id,
-							undefined,
-							true,
-						)
-					"
-					@open-settings="focusPermitPolicy"
-				/>
-				<RateLimitBanner
-					v-if="activeInfo?.limit_hit && activeInfo.room.kind === 'session'"
-					:limit="activeInfo.limit_hit"
-					:can-switch="
-						activeInfo.local === true || activeInfo.switch_available === true
-					"
-					:busy="store.switcher.busy"
-					@switch="store.openSwitch()"
-				/>
-				<CaptureBlockedBanner
-					v-if="
-						activeInfo?.capture_blocked && activeInfo.room.kind === 'session'
-					"
-					:key="`${activeInfo.room.machine}/${activeInfo.room.session ?? ''}`"
-					:room="activeInfo.room"
-					:blocked="activeInfo.capture_blocked"
-					:local="activeInfo.local === true"
-				/>
-				<TerminalDraftBanner
-					v-if="activeInfo?.terminal_draft"
-					:draft="activeInfo.terminal_draft"
-					:state="activeInfo.state ?? ''"
-					:local="activeInfo.local === true"
-					:busy="
-						!!(
-							store.activeKey && store.terminalDraftBusyByRoom[store.activeKey]
-						)
-					"
-					@submit="store.submitTerminalDraft(activeInfo.room)"
-					@pull="store.pullTerminalDraft(activeInfo.room)"
-				/>
-				<Composer
-					v-model="store.draft.text"
-					:reply-to="store.replyTo ?? undefined"
-					:quotes="store.selectedQuotes"
-					:pending-replies="activePendingReplies"
-					:attachments="store.draft.attachments"
-					:previews="store.attachmentPreviews"
-					:placeholder="composerVoicePlaceholder"
-					:voice-state="composerVoiceState"
-					:voice-level="talk.level"
-					:hint="hint"
-					@update:model-value="onDraftInput"
-					@send="store.send"
-					@clear-reply="store.setReply(null)"
-					@remove-quote="store.removeQuote"
-					@update-pending-reply="onUpdatePendingReply"
-					@remove-pending-reply="store.removePendingReply"
-					@remove-attachment="store.removeAttachment"
-					@attach="pick"
-					@drop="addFiles"
-					@paste="onPasteFiles"
-					@keydown="onKey"
-				>
-					<template #popover
-						><SlashMenu
-							v-if="store.slash.open"
-							:commands="store.slash.items"
-							:active-index="store.slash.index"
-							@select="store.pickSlash" /><MentionMenu
-							v-if="store.mention.open"
-							:items="store.mention.items"
-							:active-index="store.mention.index"
-							@hover="store.mention.index = $event"
-							@select="store.pickMention"
-					/></template>
-				</Composer>
+						"
+						@open-settings="focusPermitPolicy"
+					/>
+					<RateLimitBanner
+						v-if="activeInfo?.limit_hit && activeInfo.room.kind === 'session'"
+						:limit="activeInfo.limit_hit"
+						:can-switch="
+							activeInfo.local === true || activeInfo.switch_available === true
+						"
+						:busy="store.switcher.busy"
+						@switch="store.openSwitch()"
+					/>
+					<CaptureBlockedBanner
+						v-if="
+							activeInfo?.capture_blocked && activeInfo.room.kind === 'session'
+						"
+						:key="`${activeInfo.room.machine}/${activeInfo.room.session ?? ''}`"
+						:room="activeInfo.room"
+						:blocked="activeInfo.capture_blocked"
+						:local="activeInfo.local === true"
+					/>
+					<TerminalDraftBanner
+						v-if="activeInfo?.terminal_draft"
+						:draft="activeInfo.terminal_draft"
+						:state="activeInfo.state ?? ''"
+						:local="activeInfo.local === true"
+						:busy="
+							!!(
+								store.activeKey &&
+								store.terminalDraftBusyByRoom[store.activeKey]
+							)
+						"
+						@submit="store.submitTerminalDraft(activeInfo.room)"
+						@pull="store.pullTerminalDraft(activeInfo.room)"
+					/>
+					<Composer
+						v-model="store.draft.text"
+						:reply-to="store.replyTo ?? undefined"
+						:quotes="store.selectedQuotes"
+						:pending-replies="activePendingReplies"
+						:attachments="store.draft.attachments"
+						:previews="store.attachmentPreviews"
+						:placeholder="composerVoicePlaceholder"
+						:voice-state="composerVoiceState"
+						:voice-level="talk.level"
+						:hint="hint"
+						@update:model-value="onDraftInput"
+						@send="store.send"
+						@clear-reply="store.setReply(null)"
+						@remove-quote="store.removeQuote"
+						@update-pending-reply="onUpdatePendingReply"
+						@remove-pending-reply="store.removePendingReply"
+						@remove-attachment="store.removeAttachment"
+						@attach="pick"
+						@drop="addFiles"
+						@paste="onPasteFiles"
+						@keydown="onKey"
+					>
+						<template #popover
+							><SlashMenu
+								v-if="store.slash.open"
+								:commands="store.slash.items"
+								:active-index="store.slash.index"
+								@select="store.pickSlash" /><MentionMenu
+								v-if="store.mention.open"
+								:items="store.mention.items"
+								:active-index="store.mention.index"
+								@hover="store.mention.index = $event"
+								@select="store.pickMention"
+						/></template>
+					</Composer>
+				</template>
 			</template>
 			<WelcomeState
 				v-else
@@ -719,6 +737,7 @@
 	import Icon from './components/Icon.vue';
 	import InteractiveDialogCard from './components/InteractiveDialogCard.vue';
 	import CaptureBlockedBanner from './components/CaptureBlockedBanner.vue';
+	import ManagerPtyView from './components/ManagerPtyView.vue';
 	import MentionConfirmDialog from './components/MentionConfirmDialog.vue';
 	import MentionMenu from './components/MentionMenu.vue';
 	import MessageList from './components/MessageList.vue';
@@ -782,6 +801,12 @@
 	import { permitGroups } from './permitCards';
 	import { pollGroups, pollHidden } from './pollCards';
 	import { usePermitPolicyStore } from './permitPolicyStore';
+	import {
+		canShowLocalPty,
+		isPtyToggleShortcut,
+		ptyShortcutLabel,
+		type RoomViewMode,
+	} from './ptyView';
 	import { useRemotePolicyStore } from './remotePolicyStore';
 	import { infoTitle } from './sessionTitle';
 	import { bindManagerResync } from './resync';
@@ -817,6 +842,7 @@
 			PermitCard,
 			InteractiveDialogCard,
 			CaptureBlockedBanner,
+			ManagerPtyView,
 			PollCard,
 			QuestionsPocketPopover,
 			SpawnApprovalCard,
@@ -934,6 +960,18 @@
 				return this.store.rooms.find(
 					(r) => roomKey(r.room) === this.store.activeKey,
 				);
+			},
+			canPty(): boolean {
+				return canShowLocalPty(this.activeInfo);
+			},
+			activeSessionId(): string {
+				return this.activeInfo?.room.session ?? '';
+			},
+			ptyShortcut(): string {
+				return ptyShortcutLabel();
+			},
+			showPty(): boolean {
+				return this.viewMode === 'pty' && this.canPty;
 			},
 			deliveryWho(): string {
 				const info = this.activeInfo;
@@ -1072,6 +1110,7 @@
 				miniOutboxDraft: '',
 				miniOutboxWhere: 'Manager Chat',
 				questionsOpen: false,
+				viewMode: 'chat' as RoomViewMode,
 				artifacts: [] as import('./types').ArtifactSummary[],
 				artifactsLoading: false,
 				artifactsError: '',
@@ -1106,6 +1145,7 @@
 				closeOpenInMenu();
 				this.expandedMessageId = null;
 				this.questionsOpen = false;
+				this.viewMode = 'chat';
 				this.artifactDialog = null;
 				this.inlineArtifact = {
 					name: '',
@@ -1126,6 +1166,11 @@
 			'activeInfo.questions'(next?: OpenQuestion[]) {
 				if (!next?.length) {
 					this.questionsOpen = false;
+				}
+			},
+			canPty(next: boolean) {
+				if (!next && this.viewMode === 'pty') {
+					this.viewMode = 'chat';
 				}
 			},
 			messages(next: ChatMessage[], prev: ChatMessage[]) {
@@ -1412,6 +1457,16 @@
 			},
 			onGlobalKey(e: KeyboardEvent) {
 				if (e.isComposing) return;
+				if (!e.repeat && isPtyToggleShortcut(e)) {
+					if (this.viewMode === 'pty' || this.canPty) {
+						e.preventDefault();
+						if (this.store.search.open && this.viewMode === 'chat') {
+							this.store.closeSearch();
+						}
+						this.setViewMode(this.viewMode === 'pty' ? 'chat' : 'pty');
+						return;
+					}
+				}
 				if (!this.isEditableTarget(e.target) && this.matchesPttHotkey(e)) {
 					e.preventDefault();
 					if (!e.repeat) void talkMode.startPtt();
@@ -1895,6 +1950,13 @@
 			},
 			toggleQuestions() {
 				this.questionsOpen = !this.questionsOpen;
+			},
+			setViewMode(mode: RoomViewMode) {
+				if (mode === 'pty' && !this.canPty) {
+					this.viewMode = 'chat';
+					return;
+				}
+				this.viewMode = mode;
 			},
 			closeQuestions(restoreFocus = false) {
 				this.questionsOpen = false;

@@ -57,6 +57,34 @@
 				>
 			</div>
 			<div class="mh2-acts">
+				<div
+					v-if="canPty"
+					class="view-seg"
+					role="group"
+					:aria-label="$t('manager.header.viewMode')"
+					:title="$t('manager.header.ptyToggleHint', { shortcut: ptyShortcut })"
+				>
+					<button
+						type="button"
+						class="view-seg-btn"
+						:class="{ active: viewMode === 'chat' }"
+						:aria-pressed="viewMode === 'chat' ? 'true' : 'false'"
+						data-view-mode="chat"
+						@click="$emit('update:view-mode', 'chat')"
+					>
+						{{ $t('manager.header.viewChat') }}
+					</button>
+					<button
+						type="button"
+						class="view-seg-btn"
+						:class="{ active: viewMode === 'pty' }"
+						:aria-pressed="viewMode === 'pty' ? 'true' : 'false'"
+						data-view-mode="pty"
+						@click="$emit('update:view-mode', 'pty')"
+					>
+						{{ $t('manager.header.viewPty') }}
+					</button>
+				</div>
 				<button
 					v-if="openDecisions > 0"
 					type="button"
@@ -204,6 +232,7 @@
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
 	import { copyText } from '../format';
+	import type { RoomViewMode } from '../ptyView';
 	import type { RoomInfo } from '../types';
 	import { infoTitle, isRawSessionId } from '../sessionTitle';
 	import AgentConfigPopover from './AgentConfigPopover.vue';
@@ -232,6 +261,9 @@
 			talkActive: { type: Boolean, default: false },
 			pttActive: { type: Boolean, default: false },
 			pttHotkey: { type: String, default: 'Alt+Space' },
+			viewMode: { type: String as PropType<RoomViewMode>, default: 'chat' },
+			canPty: { type: Boolean, default: false },
+			ptyShortcut: { type: String, default: 'Cmd+Shift+T' },
 		},
 		emits: [
 			'search',
@@ -250,6 +282,7 @@
 			'toggle-talk',
 			'ptt-start',
 			'ptt-end',
+			'update:view-mode',
 		],
 		data() {
 			return { renaming: false, draft: '' };

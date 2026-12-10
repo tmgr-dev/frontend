@@ -13,7 +13,7 @@ use super::api::{self, build_start, confirm_run_message, require_caps, session_f
 use super::folder;
 use super::task_lookup::lookup_in;
 use super::pump::{TermFrame, WatchEvent};
-use super::{Runner, RunnerStatus, TermInfo};
+use super::{ManagerTermInfo, Runner, RunnerStatus, TermInfo};
 
 const MAX_LINK: usize = 2048;
 
@@ -27,10 +27,17 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
 }
 
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
-  if matches!(event, WindowEvent::Destroyed) && window.label().starts_with("runner-") {
-    if let Some(runner) = window.try_state::<Runner>() {
-      runner.window_destroyed(window.label());
-    }
+  if !matches!(event, WindowEvent::Destroyed) {
+    return;
+  }
+  let Some(runner) = window.try_state::<Runner>() else {
+    return;
+  };
+  let label = window.label();
+  if label.starts_with("runner-") {
+    runner.window_destroyed(label);
+  } else if label == "manager" || label == "main" {
+    runner.manager_window_destroyed();
   }
 }
 
@@ -497,6 +504,89 @@ pub async fn runner_term_scroll<R: Runtime>(window: WebviewWindow<R>, runner: St
 pub async fn runner_term_detach<R: Runtime>(window: WebviewWindow<R>, runner: State<'_, Runner>) -> Result<(), String> {
   runner.term_detach(&term_session(&window)?);
   let _ = window.close();
+  Ok(())
+}
+
+fn require_manager_webview<R: Runtime>(webview: &tauri::Webview<R>) -> Result<(), String> {
+  if webview.label() != "manager" {
+    return Err("not allowed from this window".to_owned());
+  }
+  Ok(())
+}
+
+#[tauri::command]
+pub async fn manager_pty_attach<R: Runtime>(
+  webview: tauri::Webview<R>,
+  runner: State<'_, Runner>,
+  on_frame: Channel<TermFrame>,
+  session: String,
+  cols: u32,
+  rows: u32,
+) -> Result<ManagerTermInfo, String> {
+  require_manager_webview(&webview)?;
+  api::check_session_id(&session)?;
+  let ticket = runner.begin_manager_attach();
+  let runner = runner.inner().clone();
+  blocking(move || runner.manager_term_attach_with_ticket(ticket, &session, cols, rows, move |f| on_frame.send(f).is_ok())).await
+}
+
+#[tauri::command]
+pub async fn manager_pty_ack<R: Runtime>(
+  webview: tauri::Webview<R>,
+  runner: State<'_, Runner>,
+  attach_id: u64,
+  seq: u64,
+) -> Result<(), String> {
+  require_manager_webview(&webview)?;
+  runner.manager_term_ack(attach_id, seq)
+}
+
+#[tauri::command]
+pub async fn manager_pty_input<R: Runtime>(
+  webview: tauri::Webview<R>,
+  runner: State<'_, Runner>,
+  attach_id: u64,
+  data: String,
+  binary: Option<bool>,
+) -> Result<(), String> {
+  require_manager_webview(&webview)?;
+  let runner = runner.inner().clone();
+  blocking(move || runner.manager_term_input(attach_id, &data, binary.unwrap_or(false))).await
+}
+
+#[tauri::command]
+pub async fn manager_pty_resize<R: Runtime>(
+  webview: tauri::Webview<R>,
+  runner: State<'_, Runner>,
+  attach_id: u64,
+  cols: u32,
+  rows: u32,
+) -> Result<(), String> {
+  require_manager_webview(&webview)?;
+  let runner = runner.inner().clone();
+  blocking(move || runner.manager_term_resize(attach_id, cols, rows)).await
+}
+
+#[tauri::command]
+pub async fn manager_pty_scroll<R: Runtime>(
+  webview: tauri::Webview<R>,
+  runner: State<'_, Runner>,
+  attach_id: u64,
+  offset: u32,
+) -> Result<(), String> {
+  require_manager_webview(&webview)?;
+  let runner = runner.inner().clone();
+  blocking(move || runner.manager_term_scroll(attach_id, offset)).await
+}
+
+#[tauri::command]
+pub async fn manager_pty_detach<R: Runtime>(
+  webview: tauri::Webview<R>,
+  runner: State<'_, Runner>,
+  attach_id: u64,
+) -> Result<(), String> {
+  require_manager_webview(&webview)?;
+  runner.manager_term_detach(attach_id);
   Ok(())
 }
 

@@ -1,4 +1,5 @@
-import { invoke } from '@tauri-apps/api/core';
+import type { TermAttachResult, TermFrame } from '@/runner/api';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { Receipt } from './delivery';
 import { DEFAULT_SPAWN_PROFILES } from './newSession';
@@ -519,3 +520,51 @@ export interface ManagerOpenPathArgs {
 
 export const managerOpenPath = (args: ManagerOpenPathArgs) =>
 	invoke<void>('manager_open_path', { ...args });
+
+export interface ManagerPtyAttachResult extends TermAttachResult {
+	attachId: number;
+}
+
+export const managerPtyAttach = (
+	session: string,
+	handler: (frame: TermFrame) => void,
+	cols: number,
+	rows: number,
+): Promise<ManagerPtyAttachResult> => {
+	const onFrame = new Channel<TermFrame>();
+	onFrame.onmessage = handler;
+	return invoke<ManagerPtyAttachResult>('manager_pty_attach', {
+		onFrame,
+		session,
+		cols,
+		rows,
+	});
+};
+
+export const managerPtyAck = (attachId: number, seq: number): Promise<void> =>
+	invoke<void>('manager_pty_ack', { attachId, seq });
+
+export const managerPtyInput = (
+	attachId: number,
+	data: string,
+	binary?: boolean,
+): Promise<void> =>
+	invoke<void>(
+		'manager_pty_input',
+		binary ? { attachId, data, binary } : { attachId, data },
+	);
+
+export const managerPtyResize = (
+	attachId: number,
+	cols: number,
+	rows: number,
+): Promise<void> =>
+	invoke<void>('manager_pty_resize', { attachId, cols, rows });
+
+export const managerPtyScroll = (
+	attachId: number,
+	offset: number,
+): Promise<void> => invoke<void>('manager_pty_scroll', { attachId, offset });
+
+export const managerPtyDetach = (attachId: number): Promise<void> =>
+	invoke<void>('manager_pty_detach', { attachId });

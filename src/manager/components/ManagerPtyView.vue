@@ -1,0 +1,288 @@
+<template>
+	<div class="mgr-pty" data-manager-pty>
+		<div class="mgr-pty-bar">
+			<span class="mgr-pty-dot" aria-hidden="true"></span>
+			<span class="mgr-pty-label">{{
+				$t('manager.pty.notice', { shortcut })
+			}}</span>
+			<span v-if="scrollText" class="mgr-pty-scroll">{{ scrollText }}</span>
+			<span v-if="noticeText" class="mgr-pty-notice" role="alert">{{
+				noticeText
+			}}</span>
+			<button type="button" class="btn sm mgr-pty-back" @click="$emit('back')">
+				{{ $t('manager.pty.backToChat') }}
+			</button>
+		</div>
+		<div ref="host" class="mgr-pty-host"></div>
+		<div v-if="closedReason !== null" class="mgr-pty-overlay">
+			<p class="mgr-pty-closed">
+				{{ $t('manager.pty.closed', { reason: closedReason }) }}
+			</p>
+			<div class="mgr-pty-overlay-acts">
+				<button type="button" class="btn sm pri" @click="reconnect">
+					{{ $t('manager.pty.reconnect') }}
+				</button>
+				<button type="button" class="btn sm" @click="$emit('back')">
+					{{ $t('manager.pty.backToChat') }}
+				</button>
+			</div>
+		</div>
+	</div>
+</template>
+
+<script lang="ts">
+	import { defineComponent } from 'vue';
+	import type { TermFrame } from '@/runner/api';
+	import {
+		createController,
+		type KeyEventLike,
+	} from '@/runner-terminal/controller';
+	import { createXterm, wireTerminal } from '@/runner-terminal/xterm';
+	import {
+		managerOpenExternalUrl,
+		managerPtyAck,
+		managerPtyAttach,
+		managerPtyDetach,
+		managerPtyInput,
+		managerPtyResize,
+		managerPtyScroll,
+	} from '../api';
+	import { isPtyToggleShortcut } from '../ptyView';
+
+	type XtermHandle = ReturnType<typeof createXterm>;
+	type PtyController = ReturnType<typeof createController>;
+
+	export default defineComponent({
+		name: 'ManagerPtyView',
+		props: {
+			sessionId: { type: String, required: true },
+			shortcut: { type: String, default: 'Cmd+Shift+T' },
+		},
+		emits: ['back'],
+		data() {
+			return {
+				scrollText: null as string | null,
+				noticeText: null as string | null,
+				closedReason: null as string | null,
+				xterm: null as XtermHandle | null,
+				controller: null as PtyController | null,
+				observer: null as ResizeObserver | null,
+				resizeDisposable: null as { dispose(): void } | null,
+				disposed: false,
+				attachId: null as number | null,
+				attachGen: 0,
+			};
+		},
+		watch: {
+			sessionId(next: string, prev: string) {
+				if (next === prev || this.disposed) return;
+				this.detachCurrent();
+				this.resetUiState();
+				this.xterm?.term.reset();
+				if (next) void this.attach(next);
+			},
+		},
+		mounted() {
+			const host = this.$refs.host as HTMLElement | undefined;
+			if (!host) return;
+
+			const xterm = createXterm((uri) => {
+				if (!this.disposed) void managerOpenExternalUrl(uri).catch(() => {});
+			});
+			this.xterm = xterm;
+
+			wireTerminal(xterm.term, host, {
+				handleKey: (event: KeyEventLike) => {
+					if (isPtyToggleShortcut(event)) return true;
+					return this.controller?.handleKey(event) ?? false;
+				},
+				wheel: (deltaY: number) => {
+					this.controller?.wheel(deltaY);
+				},
+				onInput: (data: string) => {
+					this.controller?.onInput(data);
+				},
+				onBinary: (data: string) => {
+					this.controller?.onBinary(data);
+				},
+				mouseTracking: () => this.controller?.mouseTracking() ?? false,
+			});
+
+			this.resizeDisposable = xterm.term.onResize(({ cols, rows }) => {
+				const id = this.attachId;
+				if (id !== null && !this.disposed) {
+					void managerPtyResize(id, cols, rows).catch(() => {});
+				}
+			});
+
+			xterm.term.open(host);
+			if (host.clientWidth > 0 && host.clientHeight > 0) {
+				xterm.fit.fit();
+			}
+			if (typeof ResizeObserver !== 'undefined') {
+				this.observer = new ResizeObserver(() => {
+					if (!this.disposed && host.clientWidth > 0 && host.clientHeight > 0) {
+						xterm.fit.fit();
+					}
+				});
+				this.observer.observe(host);
+			}
+			xterm.term.focus();
+			window.addEventListener('beforeunload', this.onBeforeUnload);
+
+			if (this.sessionId) {
+				void this.attach(this.sessionId);
+			}
+		},
+		beforeUnmount() {
+			this.teardown();
+		},
+		methods: {
+			onBeforeUnload() {
+				this.detachCurrent();
+			},
+			resetUiState() {
+				this.closedReason = null;
+				this.scrollText = null;
+				this.noticeText = null;
+			},
+			createBoundController(boundAttachId: number, gen: number): PtyController {
+				const xterm = this.xterm!;
+				const isCurrent = () =>
+					!this.disposed &&
+					gen === this.attachGen &&
+					this.attachId === boundAttachId;
+				return createController({
+					term: xterm.term,
+					api: {
+						ack: (seq) => {
+							if (!isCurrent()) return;
+							return managerPtyAck(boundAttachId, seq).catch(() => {});
+						},
+						input: (data, binary) => {
+							if (!isCurrent()) return;
+							return managerPtyInput(boundAttachId, data, binary);
+						},
+						scroll: (offset) => {
+							if (!isCurrent()) return;
+							return managerPtyScroll(boundAttachId, offset).catch(() => {});
+						},
+						detach: () => {
+							if (this.attachId === boundAttachId) {
+								this.attachId = null;
+								this.controller = null;
+							}
+							return managerPtyDetach(boundAttachId).catch(() => {});
+						},
+						openLink: (url) => managerOpenExternalUrl(url).catch(() => {}),
+					},
+					view: {
+						setHeader() {},
+						setScrollText: (text) => {
+							if (isCurrent()) this.scrollText = text;
+						},
+						setNotice: (text) => {
+							if (isCurrent()) this.noticeText = text;
+						},
+						showClosed: (reason) => {
+							if (isCurrent()) {
+								this.attachId = null;
+								this.controller = null;
+								this.closedReason = reason;
+							}
+						},
+						hideClosed: () => {
+							if (isCurrent()) this.closedReason = null;
+						},
+						closeWindow: () => {
+							this.$emit('back');
+						},
+					},
+				});
+			},
+			detachCurrent() {
+				const id = this.attachId;
+				this.attachGen += 1;
+				this.attachId = null;
+				this.controller = null;
+				if (id !== null) {
+					void managerPtyDetach(id).catch(() => {});
+				}
+			},
+			async attach(sid: string) {
+				const xterm = this.xterm;
+				if (!xterm || this.disposed || !sid) return;
+				const gen = ++this.attachGen;
+				this.attachId = null;
+				this.controller = null;
+				const pendingFrames: TermFrame[] = [];
+				let boundController: PtyController | null = null;
+				const attachCols = xterm.term.cols;
+				const attachRows = xterm.term.rows;
+				try {
+					const info = await managerPtyAttach(
+						sid,
+						(frame) => {
+							if (this.disposed || gen !== this.attachGen) return;
+							if (!boundController) {
+								pendingFrames.push(frame);
+								return;
+							}
+							boundController.handleFrame(frame);
+						},
+						attachCols,
+						attachRows,
+					);
+					if (this.disposed || gen !== this.attachGen) {
+						void managerPtyDetach(info.attachId).catch(() => {});
+						return;
+					}
+					this.attachId = info.attachId;
+					boundController = this.createBoundController(info.attachId, gen);
+					this.controller = boundController;
+					for (const frame of pendingFrames) {
+						if (this.disposed || gen !== this.attachGen) return;
+						boundController.handleFrame(frame);
+					}
+					if (
+						this.attachId === info.attachId &&
+						(xterm.term.cols !== attachCols || xterm.term.rows !== attachRows)
+					) {
+						void managerPtyResize(
+							info.attachId,
+							xterm.term.cols,
+							xterm.term.rows,
+						).catch(() => {});
+					}
+					xterm.term.focus();
+				} catch (error) {
+					if (this.disposed || gen !== this.attachGen) return;
+					this.attachId = null;
+					this.controller = null;
+					this.closedReason =
+						error instanceof Error ? error.message : String(error);
+				}
+			},
+			reconnect() {
+				if (!this.sessionId || this.disposed) return;
+				this.detachCurrent();
+				this.resetUiState();
+				this.xterm?.term.reset();
+				void this.attach(this.sessionId);
+			},
+			teardown() {
+				if (this.disposed) return;
+				this.disposed = true;
+				window.removeEventListener('beforeunload', this.onBeforeUnload);
+				this.detachCurrent();
+				this.observer?.disconnect();
+				this.observer = null;
+				this.resizeDisposable?.dispose();
+				this.resizeDisposable = null;
+				this.xterm?.dispose();
+				this.xterm = null;
+				this.controller = null;
+			},
+		},
+	});
+</script>

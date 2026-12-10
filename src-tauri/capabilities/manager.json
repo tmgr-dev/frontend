@@ -126,6 +126,12 @@
 		"allow-hotkey-open",
 		"allow-walk-mode-indicator",
 		"allow-walk-mode-heartbeat",
-		"allow-walk-take-toggle"
+		"allow-walk-take-toggle",
+		"allow-manager-pty-attach",
+		"allow-manager-pty-ack",
+		"allow-manager-pty-input",
+		"allow-manager-pty-resize",
+		"allow-manager-pty-scroll",
+		"allow-manager-pty-detach"
 	]
 }

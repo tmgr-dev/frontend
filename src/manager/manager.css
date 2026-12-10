@@ -552,6 +552,114 @@ html.dark .manager mark {
 	gap: 4px;
 	flex: none;
 }
+.manager .view-seg {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px;
+	border-radius: 7px;
+	border: 1px solid var(--line);
+	background: var(--sunken);
+	gap: 2px;
+}
+.manager .view-seg-btn {
+	border: 0;
+	border-radius: 5px;
+	background: transparent;
+	color: var(--muted);
+	font: inherit;
+	font-size: 11px;
+	font-weight: 600;
+	line-height: 1;
+	padding: 4px 8px;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.manager .view-seg-btn:hover {
+	color: var(--ink);
+}
+.manager .view-seg-btn.active {
+	background: var(--raised);
+	color: var(--ink);
+	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.manager .mgr-pty {
+	position: relative;
+	flex: 1 1 0;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	background: var(--bg);
+}
+.manager .mgr-pty-bar {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 32px;
+	padding: 4px 12px 4px 16px;
+	background: var(--sunken);
+	border-bottom: 1px solid var(--line);
+	font-size: 12px;
+	color: var(--muted);
+}
+.manager .mgr-pty-dot {
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--ok, #16a34a);
+	flex: none;
+}
+.manager .mgr-pty-label {
+	font-weight: 600;
+	color: var(--ink);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.manager .mgr-pty-scroll {
+	color: var(--brand);
+	font-weight: 500;
+	white-space: nowrap;
+}
+.manager .mgr-pty-notice {
+	color: var(--danger, #dc2626);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+.manager .mgr-pty-back {
+	margin-left: auto;
+	flex: none;
+}
+.manager .mgr-pty-host {
+	flex: 1 1 0;
+	min-height: 0;
+	padding: 6px 0 0 8px;
+	overflow: hidden;
+}
+.manager .mgr-pty-overlay {
+	position: absolute;
+	inset: 32px 0 0 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 12px;
+	background: color-mix(in srgb, var(--bg) 88%, transparent);
+	padding: 16px;
+	text-align: center;
+}
+.manager .mgr-pty-closed {
+	margin: 0;
+	font-size: 13px;
+	color: var(--ink);
+}
+.manager .mgr-pty-overlay-acts {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
 @container mh2 (max-width: 799px) {
 	.manager .mh2 .talk-label {
 		display: none;

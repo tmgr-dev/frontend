@@ -106,7 +106,17 @@
 		"moreActions": "More actions",
 		"copySessionId": "Copy session id",
 		"reasoningEffort": "Reasoning effort",
-		"effortNote": "Can be changed while the session is waiting or idle."
+		"effortNote": "Can be changed while the session is waiting or idle.",
+		"viewMode": "View mode",
+		"viewChat": "Chat",
+		"viewPty": "PTY",
+		"ptyToggleHint": "Switch between Chat and Live PTY ({shortcut})"
+	},
+	"pty": {
+		"notice": "Live PTY · {shortcut} back to Chat",
+		"backToChat": "Back to Chat",
+		"closed": "PTY disconnected: {reason}",
+		"reconnect": "Reconnect"
 	},
 	"state": {
 		"working": "Working",
