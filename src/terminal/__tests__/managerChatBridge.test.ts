@@ -22,6 +22,7 @@ describe('Terminal -> Manager Chat bridge wiring', () => {
 		expect(app).toContain('managerTakeStagedDraft()');
 		expect(app).toContain('onManagerStageDraft(');
 		expect(app).toContain('applyStagedDraft()');
+		expect(app).toContain('await this.store.select(key)');
 	});
 
 	it('wires CommandBlocksBar and ManagerChatPicker into TerminalPane.vue', () => {

@@ -19,6 +19,7 @@ const makeFakeTerm = (rows = 10) => {
 	let lines: { text: string; isWrapped?: boolean }[] = [];
 	let baseY = 0;
 	let cursorY = 0;
+	let cursorX = 0;
 	let bufType: 'normal' | 'alternate' = 'normal';
 	let oscHandler: ((data: string) => boolean | Promise<boolean>) | null = null;
 	let nextMarkerId = 1;
@@ -37,6 +38,9 @@ const makeFakeTerm = (rows = 10) => {
 				},
 				get cursorY() {
 					return cursorY;
+				},
+				get cursorX() {
+					return cursorX;
 				},
 				get length() {
 					return lines.length;
@@ -89,10 +93,12 @@ const makeFakeTerm = (rows = 10) => {
 			next: (string | { text: string; isWrapped?: boolean })[],
 			cy?: number,
 			by = 0,
+			cx = 0,
 		) {
 			lines = next.map((x) => (typeof x === 'string' ? { text: x } : x));
 			baseY = by;
 			cursorY = cy ?? Math.max(0, lines.length - 1 - by);
+			cursorX = cx;
 		},
 		setAlt(alt: boolean) {
 			bufType = alt ? 'alternate' : 'normal';
@@ -169,6 +175,92 @@ describe('createBlockTracker (direct OSC 133 + markers)', () => {
 
 		expect(tracker.scrollToBlock(blocks[0].id)).toBe(0);
 		expect(fake.scrolledTo).toEqual([0]);
+		tracker.dispose();
+	});
+
+	it('extracts unterminated output when C and D occur on the same row', () => {
+		const fake = makeFakeTerm(10);
+		const tracker = createBlockTracker({ term: fake.term });
+
+		fake.setLines(['$ printf foo', ''], 1, 0, 0);
+		fake.emitOsc133('C;cmdline_url=printf%20foo');
+
+		fake.setLines(['$ printf foo', 'foo'], 1, 0, 3);
+		fake.emitOsc133('D;0');
+
+		expect(tracker.blocks()).toHaveLength(1);
+		expect(tracker.getOutput(tracker.blocks()[0].id)).toBe('foo');
+		tracker.dispose();
+	});
+
+	it('does not create duplicate blocks when both OSC 133 and ShellState report the same command', () => {
+		const fake = makeFakeTerm(10);
+		const tracker = createBlockTracker({ term: fake.term, now: () => 2000 });
+
+		fake.setLines(['$ echo hi', ''], 1, 0, 0);
+		fake.emitOsc133('C;cmdline_url=echo%20hi');
+		tracker.onShell({
+			integration: true,
+			atPrompt: false,
+			cwd: '/repo',
+			running: { command: 'echo hi', cwd: '/repo', startedMs: 1995 },
+		});
+
+		fake.setLines(['$ echo hi', 'hi', '$ '], 2, 0, 0);
+		fake.emitOsc133('D;0');
+		tracker.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/repo',
+			last: {
+				command: 'echo hi',
+				cwd: '/repo',
+				exit: 0,
+				startedMs: 1995,
+				durationMs: 10,
+			},
+		});
+
+		expect(tracker.blocks()).toHaveLength(1);
+		expect(tracker.atPrompt()).toBe(true);
+		tracker.dispose();
+	});
+
+	it('joins wrapped lines in viewport capture without inserting false newlines', () => {
+		const fake = makeFakeTerm(6);
+		const tracker = createBlockTracker({ term: fake.term });
+
+		fake.setLines(['$ echo long', ''], 0);
+		tracker.onShell({
+			integration: true,
+			atPrompt: false,
+			cwd: '/repo',
+			running: { command: 'echo long', cwd: '/repo', startedMs: 10 },
+		});
+
+		fake.setLines(
+			[
+				'$ echo long',
+				{ text: 'hello ', isWrapped: false },
+				{ text: 'world', isWrapped: true },
+				'$ ',
+			],
+			3,
+		);
+		tracker.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/repo',
+			last: {
+				command: 'echo long',
+				cwd: '/repo',
+				exit: 0,
+				startedMs: 10,
+				durationMs: 5,
+			},
+		});
+
+		expect(tracker.blocks()[0].output).toBe('hello world');
 		tracker.dispose();
 	});
 
@@ -312,6 +404,39 @@ describe('formatBlocksForChat', () => {
 		expect(res.markdown).toContain('cwd: `/repo`');
 		expect(res.markdown).toContain('exit: `22`');
 		expect(res.markdown).toContain('duration: 1.4s');
+	});
+
+	it('redacts secrets in user-editable prompt and cwd and enforces total UTF-8 byte budget', () => {
+		const tok = ['ghp', '1234567890abcdefghij1234567890'].join('_');
+		const many = Array.from({ length: 100 }, (_, i) => ({
+			id: `blk-${i}`,
+			command: `cmd-${i}`,
+			cwd: `/tmp/${tok}/proj`,
+			cwdChanged: i === 0,
+			startedAt: 1000 + i,
+			finishedAt: 1010 + i,
+			durationMs: 10,
+			exitCode: 0,
+			status: 'done' as const,
+			output: '🔥'.repeat(400),
+			lineCount: 1,
+			collapsed: false,
+			promptMarker: null,
+			commandMarker: null,
+			outputStartMarker: null,
+			outputEndMarker: null,
+		}));
+
+		const res = formatBlocksForChat(many, {
+			prompt: `Check why ${tok} failed`,
+			maxPayloadBytes: 8_000,
+		});
+		expect(res.markdown).not.toContain(tok);
+		expect(res.redactedCount).toBeGreaterThanOrEqual(101);
+		expect(res.truncated).toBe(true);
+		expect(new TextEncoder().encode(res.markdown).length).toBeLessThanOrEqual(
+			8_000,
+		);
 	});
 });
 

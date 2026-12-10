@@ -25,6 +25,8 @@ export interface CommandBlock {
 	commandMarker: IMarker | null;
 	outputStartMarker: IMarker | null;
 	outputEndMarker: IMarker | null;
+	outputStartCol?: number;
+	outputEndCol?: number;
 }
 
 export type Osc133Event =
@@ -45,6 +47,7 @@ export interface BlockTerm {
 			type?: string;
 			baseY: number;
 			cursorY: number;
+			cursorX?: number;
 			length: number;
 			getLine(y: number): BlockBufferLine | IBufferLine | undefined;
 		};
@@ -143,25 +146,45 @@ export const extractMarkerOutput = (
 	term: BlockTerm,
 	startMarker: IMarker | null,
 	endMarker: IMarker | null,
+	startCol = 0,
+	endCol = 0,
 ): string | null => {
 	if (!startMarker || !endMarker) return null;
 	if (startMarker.isDisposed || endMarker.isDisposed) return null;
 	if (startMarker.line < 0 || endMarker.line < startMarker.line) return null;
-	const lines = trimTrailingBlankLines(
-		readLogicalLines(term, startMarker.line, endMarker.line),
-	);
-	return lines.join('\n');
+
+	const buf = term.buffer.active;
+	if (startMarker.line === endMarker.line) {
+		if (endCol <= startCol) return '';
+		const row = buf.getLine(startMarker.line)?.translateToString(false) ?? '';
+		return row.slice(startCol, endCol).trimEnd();
+	}
+
+	const lines = readLogicalLines(term, startMarker.line, endMarker.line);
+	if (lines.length > 0 && startCol > 0) {
+		lines[0] = lines[0].slice(startCol);
+	}
+	if (endCol > 0 && endMarker.line < buf.length) {
+		const endRow = buf.getLine(endMarker.line);
+		if (endRow) {
+			const tail = endRow.translateToString(false).slice(0, endCol).trimEnd();
+			if (tail.length > 0) {
+				if (endRow.isWrapped && lines.length > 0) {
+					lines[lines.length - 1] += tail;
+				} else {
+					lines.push(tail);
+				}
+			}
+		}
+	}
+	return trimTrailingBlankLines(lines).join('\n');
 };
 
 const readViewportLines = (term: BlockTerm): string[] => {
 	const buf = term.buffer.active;
 	const start = buf.baseY;
 	const end = Math.min(buf.length, start + Math.max(1, term.rows));
-	const lines: string[] = [];
-	for (let y = start; y < end; y += 1) {
-		lines.push(buf.getLine(y)?.translateToString(true) ?? '');
-	}
-	return lines;
+	return readLogicalLines(term, start, end);
 };
 
 const trimTrailingEmpty = (lines: string[]): string[] => {
@@ -282,6 +305,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 
 	let list: CommandBlock[] = [];
 	let integration = false;
+	let sawDirectOsc = false;
 	let atPromptState = false;
 	let currentCwd = '';
 	let lastBlockCwd = '';
@@ -356,6 +380,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			commandMarker: fromOsc ? pendingCommandMarker : null,
 			outputStartMarker: fromOsc ? safeMarker() : null,
 			outputEndMarker: null,
+			outputStartCol: fromOsc ? (term.buffer.active.cursorX ?? 0) : 0,
+			outputEndCol: 0,
 		};
 		pendingPromptMarker = null;
 		pendingCommandMarker = null;
@@ -390,6 +416,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 
 		if (fromOsc && !block.outputEndMarker) {
 			block.outputEndMarker = safeMarker();
+			block.outputEndCol = term.buffer.active.cursorX ?? 0;
 		}
 
 		// Do one final viewport delta capture if we don't have OSC markers
@@ -397,6 +424,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			term,
 			block.outputStartMarker,
 			block.outputEndMarker,
+			block.outputStartCol ?? 0,
+			block.outputEndCol ?? 0,
 		);
 		if (markerText !== null) {
 			block.output = markerText;
@@ -455,6 +484,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			return true;
 		}
 		if (ev.kind === 'C') {
+			sawDirectOsc = true;
 			atPromptState = false;
 			let command = ev.command ?? '';
 			if (
@@ -470,6 +500,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			return true;
 		}
 		if (ev.kind === 'D') {
+			sawDirectOsc = true;
 			atPromptState = false;
 			finishBlock(ev.exitCode, now(), null, true);
 			return true;
@@ -486,7 +517,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			atPromptState = state.atPrompt;
 			if (state.cwd) currentCwd = state.cwd;
 
-			if (!integration) {
+			if (!integration || sawDirectOsc) {
 				notify();
 				return;
 			}
@@ -569,6 +600,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 				term,
 				block.outputStartMarker,
 				block.outputEndMarker,
+				block.outputStartCol ?? 0,
+				block.outputEndCol ?? 0,
 			);
 			return fromMarkers !== null ? fromMarkers : block.output;
 		},
@@ -600,6 +633,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			pendingCommandMarker = null;
 			list = [];
 			integration = false;
+			sawDirectOsc = false;
 			atPromptState = false;
 			currentCwd = '';
 			lastBlockCwd = '';
@@ -634,10 +668,36 @@ export const formatDuration = (ms: number | null | undefined): string => {
 	return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
 };
 
+export const MAX_CHAT_PAYLOAD_BYTES = 60_000;
+
+const utf8ByteLength = (text: string): number =>
+	new TextEncoder().encode(text).length;
+
+const clampUtf8Bytes = (
+	text: string,
+	maxBytes: number,
+): { text: string; truncated: boolean } => {
+	if (utf8ByteLength(text) <= maxBytes) return { text, truncated: false };
+	const suffix = '\n\n… [payload truncated to fit limit]';
+	const suffixBytes = utf8ByteLength(suffix);
+	const budget = Math.max(0, maxBytes - suffixBytes);
+	const enc = new TextEncoder();
+	let used = 0;
+	let out = '';
+	for (const ch of text) {
+		const len = enc.encode(ch).length;
+		if (used + len > budget) break;
+		out += ch;
+		used += len;
+	}
+	return { text: out.trimEnd() + suffix, truncated: true };
+};
+
 export interface FormatBlocksOptions {
 	askWhatsWrong?: boolean;
 	prompt?: string;
 	maxOutputChars?: number;
+	maxPayloadBytes?: number;
 	getOutput?: (block: CommandBlock) => string;
 }
 
@@ -656,21 +716,29 @@ export const formatBlocksForChat = (
 	}
 
 	const maxTotal = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
+	const maxBytes = options.maxPayloadBytes ?? MAX_CHAT_PAYLOAD_BYTES;
 	const perBlockBudget = Math.max(
-		500,
+		64,
 		Math.floor(maxTotal / Math.max(1, blocks.length)),
 	);
 	let totalRedacted = 0;
 	let anyTruncated = false;
 
 	const sections: string[] = [];
-	const lead =
+	const rawLead =
 		options.prompt?.trim() || (options.askWhatsWrong ? DEFAULT_ASK_PROMPT : '');
-	if (lead) sections.push(lead);
+	if (rawLead) {
+		const leadRedacted = redactSecrets(rawLead);
+		totalRedacted += leadRedacted.redactedCount;
+		sections.push(leadRedacted.text);
+	}
 
 	for (const block of blocks) {
 		const cmdRedacted = redactSecrets(block.command);
 		totalRedacted += cmdRedacted.redactedCount;
+
+		const cwdRedacted = redactSecrets(block.cwd);
+		totalRedacted += cwdRedacted.redactedCount;
 
 		const rawOutput = options.getOutput
 			? options.getOutput(block)
@@ -682,7 +750,7 @@ export const formatBlocksForChat = (
 		if (trunc.truncated) anyTruncated = true;
 
 		const meta: string[] = [];
-		if (block.cwd) meta.push(`cwd: \`${block.cwd}\``);
+		if (cwdRedacted.text) meta.push(`cwd: \`${cwdRedacted.text}\``);
 		if (block.exitCode !== null) {
 			meta.push(`exit: \`${block.exitCode}\``);
 		} else if (block.status === 'running') {
@@ -704,10 +772,11 @@ export const formatBlocksForChat = (
 		sections.push(lines.join('\n'));
 	}
 
+	const clamped = clampUtf8Bytes(sections.join('\n\n'), maxBytes);
 	return {
-		markdown: sections.join('\n\n'),
+		markdown: clamped.text,
 		redactedCount: totalRedacted,
-		truncated: anyTruncated,
+		truncated: anyTruncated || clamped.truncated,
 	};
 };
 

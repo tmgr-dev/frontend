@@ -1058,6 +1058,7 @@
 				unlistenDecisions: null as (() => void) | null,
 				focusSession: null as string | null,
 				pendingStagedDraft: null as StagedDraft | null,
+				applyingStagedDraft: false,
 				roomCardIds: [] as string[],
 				roomCardsReq: 0,
 				gone: false,
@@ -1095,7 +1096,7 @@
 		watch: {
 			'store.rooms'() {
 				this.applyFocusSession();
-				this.applyStagedDraft();
+				void this.applyStagedDraft();
 			},
 			'store.activeKey'() {
 				void this.refreshRoomCards();
@@ -1263,19 +1264,28 @@
 				const draft = await managerTakeStagedDraft().catch(() => null);
 				if (!draft) return;
 				this.pendingStagedDraft = draft;
-				this.applyStagedDraft();
+				await this.applyStagedDraft();
 			},
-			applyStagedDraft() {
+			async applyStagedDraft() {
+				if (this.applyingStagedDraft) return;
 				const draft = this.pendingStagedDraft;
 				if (!draft) return;
 				const key = roomKey(draft.room);
 				if (!this.store.rooms.some((r) => roomKey(r.room) === key)) return;
-				this.pendingStagedDraft = null;
-				void this.store.select(key);
-				const cur = this.store.draft.text;
-				const sep =
-					cur === '' || cur.endsWith('\n') || cur.endsWith(' ') ? '' : '\n\n';
-				this.store.draft.text = cur + sep + draft.text;
+				this.applyingStagedDraft = true;
+				try {
+					await this.store.select(key);
+					if (this.store.activeKey !== key) return;
+					if (this.pendingStagedDraft !== draft) return;
+					this.pendingStagedDraft = null;
+					const cur = this.store.draft.text;
+					const sep =
+						cur === '' || cur.endsWith('\n') || cur.endsWith(' ') ? '' : '\n\n';
+					this.store.draft.text = cur + sep + draft.text;
+				} finally {
+					this.applyingStagedDraft = false;
+					if (this.pendingStagedDraft) void this.applyStagedDraft();
+				}
 			},
 			async refreshRoomCards() {
 				const session = localSessionOf(this.activeInfo);
