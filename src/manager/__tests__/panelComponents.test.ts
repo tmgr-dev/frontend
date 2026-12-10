@@ -374,7 +374,7 @@ describe('manager dialogs', () => {
 		expect(html).not.toContain('elevated privileges');
 	});
 
-	it('NewSessionDialog locks approvals and keeps safety switches on remote machines', async () => {
+	it('NewSessionDialog locks approvals on remote machines', async () => {
 		const html = await render('NewSessionDialog', {
 			form: { ...form, machine: 'studio', folder: '/srv/app' },
 			machines: ['mac', 'studio'],
