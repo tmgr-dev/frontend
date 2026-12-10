@@ -82,7 +82,7 @@ Press **New session**. The dialog has these fields:
 - **Machine**: pick **This Mac**.
 - **Agent**: Claude Code, Codex, opencode, Antigravity CLI, Cursor CLI or Aider.
 - **Model (optional)**: leave **Default**, or pick a model of the agent.
-- **Session options**: **Rewind** saves the folder after each turn, so you can undo the agent's changes later; it works in git repositories (see [Undo changes with checkpoints](#checkpoints)). **Approvals** is on by default for Claude Code and Codex (not in bypass mode); switch it off here if you do not want approval cards.
+- **Session options**: **Rewind** saves the folder after each turn, so you can undo the agent's changes later; it works in git repositories (see [Undo changes with checkpoints](#checkpoints)). **Approvals** is on by default for Claude Code and Codex sessions started by hand on **This Mac** or on remote and linked machines (not in bypass mode); switch it off here if you do not want approval cards.
 - **Safety**: **No sandbox** and **Bypass permissions** on **This Mac** are greyed out until you set **Desktop may answer** to **All** in the Manager chat settings; **Copy command** gives the matching `tmgr run` command for a terminal. Linked machines are not affected.
 - **Folder on the machine**: the project the agent works in. The picker has the tabs **Projects**, **Browse** and **Worktrees**. Type a path that starts with `/` or `~` to go straight to it. **+ Folder** creates a folder, and **+ Worktree** creates a git worktree of the selected repository.
 - **Task (optional)** and **Name**.
@@ -93,17 +93,17 @@ Press **Start session**. The session opens in the chat.
 
 If **Machine** lists a computer that is not paired with this one yet, the dialog shows a pairing panel. On that computer, run `tmgr manager machine show`, paste its line into the panel and press **Pair**.
 
-The **Desktop may answer** setting in the Manager chat settings decides which permission prompts this Mac answers: **None**, **Safe only**, **Safe + Touch ID for dangerous** (the default) or **All**. The change applies at once, with no file editing, and needs tmgr 1.0.250 or newer: an older runner shows "Update the tmgr runner to change this here." Approvals work in **New session** under every value. Choose **All** and confirm to allow new sessions on this Mac to use **No sandbox** and **Bypass permissions**. Otherwise, to start a session without the sandbox or in bypass mode, use the terminal. The session appears in Manager Chat like any other:
+The **Desktop may answer** setting in the Manager chat settings decides which permission prompts this Mac answers: **None**, **Safe only**, **Safe + Touch ID for dangerous** (the default) or **All**. The change applies at once, with no file editing, and needs tmgr 1.0.250 or newer: an older runner shows "Update the tmgr runner to change this here." Approvals in **New session** work under every value. Choose **All** and confirm with Touch ID on macOS to allow new sessions on this Mac to use **No sandbox** and **Bypass permissions**. Otherwise, to start a session without the sandbox or in bypass mode, use the terminal. The session appears in Manager Chat like any other:
 
 ```sh
 tmgr run --agent claude-code --cwd ~/acme-site --no-sandbox
 ```
 
-`--no-sandbox` and `--mode bypass` ask you to type a confirmation. Approvals (permission cards) are on by default for Claude Code and Codex sessions started with `tmgr run` or `tmgr attach`, except in bypass mode. The **New session** dialog turns them on too. Add `--no-permission-cards` to start a session without them, or run `tmgr config set attach.permission_cards false` to turn them off by default. `--permission-cards` asks for them explicitly. See [Agent sessions](/docs/cli/sessions).
+`--no-sandbox` and `--mode bypass` ask you to type a confirmation. Approvals (permission cards) are on by default for Claude Code and Codex sessions started with `tmgr run` or `tmgr attach`, except in bypass mode. From the desktop app (tmgr 1.0.257+, restart the runner to apply), Approvals work for plain hand-started sessions on **This Mac** as well as remote signed spawns and linked-machine runs (`tmgr link` with `--remote-control on`); local Manager spawns and bypass, autopilot, queue, task, team, clone, fork or handoff runs start without approval cards. Add `--no-permission-cards` to start a CLI session without them, or run `tmgr config set attach.permission_cards false` to turn them off by default. `--permission-cards` asks for them explicitly. See [Agent sessions](/docs/cli/sessions).
 
 ## Talk to an agent {#chat}
 
-Pick a session in the sidebar. Its state shows next to it: **Working**, **Waiting for you**, **Needs permission**, **Asked a question**, **Failed**, **Idle** or **Done**. Sessions that need permission, asked a question or failed are grouped under **Needs you**. **Group by machine** in the sidebar puts sessions under the computer they run on.
+Pick a session in the sidebar. Its state shows next to it: **Working**, **Waiting for you**, **Needs permission**, **Asked a question**, **Failed**, **Idle** or **Done**. When an agent hits its provider quota, the sidebar shows a **Rate limit** badge and the chat displays a **Usage limit reached** banner with a quick **Switch agent** button. Sessions that need permission, asked a question or failed are grouped under **Needs you**. **Group by machine** in the sidebar puts sessions under the computer they run on. Scrolling through earlier days in a chat shows a floating date pill near the top that fades out when scrolling stops.
 
 In the chat header, **Rename** in **More actions** changes the chat name. The agent settings in the header have **Reasoning effort**, which you can change while the session waits or is idle.
 
@@ -140,7 +140,9 @@ tmgr artifact rollback plan.md 2 --session <session-id>
 
 ## Switch the agent {#switch-agent}
 
-**Switch agent** in the chat header continues the work in another agent or model. The chat history stays, the new agent gets a handoff note with the goal and a summary of the last messages, and the current session stops. Press **Switch to {agent} · {model}** to confirm.
+**Switch agent** in the chat header continues the work in another agent or model, on this Mac or over relay on a remote machine (needs tmgr 1.0.256+). The chat history stays, the new agent gets a handoff note with the goal, active background work and a summary of the last messages, and the current session stops. Switching a bypass or unrestricted session shows a warning with an optional checkbox to keep bypass mode. Press **Switch to {agent} · {model}** to confirm.
+
+In built-in terminal tabs, Warp-style command blocks (tracked via OSC 133) frame each command with its exit status and duration, actions to copy the command or output, re-run or collapse, automatic secret redaction, and a multi-select picker to send selected blocks straight to Manager Chat or ask **"What's wrong?"**.
 
 When the context of a session gets large, the **Session** tab suggests **Hand off to a fresh session**.
 
