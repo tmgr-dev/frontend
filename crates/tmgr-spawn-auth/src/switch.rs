@@ -33,6 +33,8 @@ pub struct SignedSwitch {
     pub from_model: String,
     pub to_profile: String,
     pub to_model: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_bypass: bool,
     pub nonce: String,
     #[serde(deserialize_with = "safe_int")]
     pub ts_ms: u64,
@@ -69,6 +71,15 @@ impl SwitchRefusal {
     }
 }
 
+fn source_model_token(model: &str) -> bool {
+    (1..=128).contains(&model.len())
+        && model.trim() == model
+        && !model.starts_with('-')
+        && model.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b' ' | b'(' | b')')
+        })
+}
+
 fn model_token(model: &str) -> bool {
     (1..=64).contains(&model.len())
         && !model.starts_with('-')
@@ -78,7 +89,7 @@ fn model_token(model: &str) -> bool {
 }
 
 pub fn switch_signed_string(s: &SignedSwitch) -> String {
-    format!(
+    let base = format!(
         "tmgr-switch:v1:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
         s.user_id,
         s.device_fp,
@@ -93,7 +104,12 @@ pub fn switch_signed_string(s: &SignedSwitch) -> String {
         s.nonce,
         s.ts_ms,
         s.exp_ms
-    )
+    );
+    if s.keep_bypass {
+        format!("{base}:keep_bypass")
+    } else {
+        base
+    }
 }
 
 /// The caller must additionally compare the live session profile/model under its
@@ -196,7 +212,7 @@ fn verify_switch_inner(
             s.to_profile.as_str(),
             "claude-code" | "codex" | "opencode" | "agy"
         )
-        || !model_token(&s.from_model)
+        || !source_model_token(&s.from_model)
         || !model_token(&s.to_model)
     {
         return Err(SwitchRefusal::Token);
@@ -252,6 +268,7 @@ mod tests {
             from_model: "default".into(),
             to_profile: "claude-code".into(),
             to_model: "sonnet".into(),
+            keep_bypass: false,
             nonce: "d".repeat(32),
             ts_ms: 1_000_000,
             exp_ms: 1_060_000,
@@ -397,5 +414,44 @@ mod tests {
             resign(&mut s, &signing);
             assert_eq!(check(&s, &key), Err(SwitchRefusal::Token), "model={bad}");
         }
+    }
+
+    #[test]
+    fn from_model_accepts_display_labels_with_spaces_and_parens() {
+        let (mut s, key, signing) = fixture();
+        s.from_model = "Gemini 4 Neon (Medium)".into();
+        resign(&mut s, &signing);
+        assert_eq!(check(&s, &key), Ok(()));
+        for bad in [
+            "bad:model",
+            " leading",
+            "trailing ",
+            "-leading-dash",
+            &"x".repeat(129),
+        ] {
+            s.from_model = bad.into();
+            resign(&mut s, &signing);
+            assert_eq!(check(&s, &key), Err(SwitchRefusal::Token), "from={bad}");
+        }
+    }
+
+    #[test]
+    fn keep_bypass_is_cryptographically_bound_and_omitted_when_false() {
+        let (mut s, key, signing) = fixture();
+        assert!(serde_json::to_value(&s)
+            .unwrap()
+            .get("keep_bypass")
+            .is_none());
+        let mut flipped = s.clone();
+        flipped.keep_bypass = true;
+        assert_eq!(check(&flipped, &key), Err(SwitchRefusal::Signature));
+
+        s.keep_bypass = true;
+        resign(&mut s, &signing);
+        assert_eq!(check(&s, &key), Ok(()));
+        assert!(switch_signed_string(&s).ends_with(":keep_bypass"));
+        let mut stripped = s.clone();
+        stripped.keep_bypass = false;
+        assert_eq!(check(&stripped, &key), Err(SwitchRefusal::Signature));
     }
 }

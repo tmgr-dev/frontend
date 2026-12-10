@@ -29,10 +29,28 @@ fn codex() -> &'static Regex {
     })
 }
 
+fn generic_provider() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)^\W{0,4}(?:",
+            r"you(?:'|’)ve hit your (?:usage |rate )?limit",
+            r"|you exceeded your current quota",
+            r"|usage limit reached",
+            r"|quota (?:exceeded|exhausted|limit reached)",
+            r"|rate limit (?:exceeded|reached)(?:\.|\s|$)",
+            r"|resource_exhausted",
+            r")",
+        ))
+        .expect("generic limit")
+    })
+}
+
 pub fn detect(profile: &str, lines: &[String]) -> Option<String> {
     let re = match profile {
         "claude-code" => claude(),
         "codex" => codex(),
+        "agy" | "opencode" => generic_provider(),
         _ => return None,
     };
     lines
@@ -86,6 +104,24 @@ mod tests {
         ] {
             assert!(detect("claude-code", &screen(&[line])).is_none(), "{line}");
             assert!(detect("codex", &screen(&[line])).is_none(), "{line}");
+        }
+    }
+
+    #[test]
+    fn agy_and_opencode_limit_messages() {
+        for profile in ["agy", "opencode"] {
+            for line in [
+                "Quota exceeded for model. Please try again later.",
+                "RESOURCE_EXHAUSTED: quota limit reached",
+                "Rate limit exceeded. Try again later.",
+                "Usage limit reached for this session.",
+            ] {
+                assert!(
+                    detect(profile, &screen(&[line])).is_some(),
+                    "{profile}: {line}"
+                );
+            }
+            assert!(detect(profile, &screen(&["rate limit reached, retrying in 2s"])).is_none());
         }
     }
 

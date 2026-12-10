@@ -20,6 +20,27 @@ pub fn valid_switch_model(model: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'))
 }
 
+pub fn valid_switch_source_model(model: &str) -> bool {
+    (1..=128).contains(&model.len())
+        && model.trim() == model
+        && !model.starts_with('-')
+        && model.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b' ' | b'(' | b')')
+        })
+}
+
+pub fn valid_room_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= 128
+        && model.trim() == model
+        && model.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+}
+
+pub fn valid_limit_hit(hit: &tmgr_ipc::api::LimitHit) -> bool {
+    let chars = hit.line.chars().count();
+    (1..=200).contains(&chars) && !hit.line.chars().any(char::is_control)
+}
+
 pub fn valid_agent(agent: &str) -> bool {
     (1..=MAX_AGENT_CHARS).contains(&agent.chars().count()) && !agent.chars().any(char::is_control)
 }
@@ -69,6 +90,14 @@ pub struct RoomEntry {
         deserialize_with = "lenient_capture_blocked"
     )]
     pub capture_blocked: Option<CaptureBlocked>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_limit_hit"
+    )]
+    pub limit_hit: Option<tmgr_ipc::api::LimitHit>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub switch_bypass: bool,
 }
 
 fn lenient_capture_blocked<'de, D>(d: D) -> Result<Option<CaptureBlocked>, D::Error>
@@ -76,6 +105,15 @@ where
     D: serde::Deserializer<'de>,
 {
     Ok(Option::<serde_json::Value>::deserialize(d)?.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+fn lenient_limit_hit<'de, D>(d: D) -> Result<Option<tmgr_ipc::api::LimitHit>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<serde_json::Value>::deserialize(d)?
+        .and_then(|v| serde_json::from_value::<tmgr_ipc::api::LimitHit>(v).ok())
+        .filter(valid_limit_hit))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,9 +188,7 @@ impl RoomsIndex {
             if r.agent.as_deref().is_some_and(|a| !valid_agent(a)) {
                 return Err("invalid agent".into());
             }
-            if r.model.as_deref().is_some_and(|m| {
-                m.is_empty() || m.len() > 128 || !m.bytes().all(|b| b.is_ascii_graphic())
-            }) {
+            if r.model.as_deref().is_some_and(|m| !valid_room_model(m)) {
                 return Err("invalid model".into());
             }
             if r.effort.as_deref().is_some_and(|e| {
@@ -187,7 +223,7 @@ impl RoomsIndex {
                         r.agent.as_deref(),
                         Some("claude-code" | "codex" | "opencode" | "agy")
                     )
-                    || !r.model.as_deref().is_some_and(valid_switch_model))
+                    || !r.model.as_deref().is_some_and(valid_switch_source_model))
             {
                 return Err("invalid switch capability".into());
             }
@@ -207,6 +243,9 @@ impl RoomsIndex {
             }
             if let Some(dialog) = &r.active_dialog {
                 dialog.validate()?;
+            }
+            if r.limit_hit.as_ref().is_some_and(|h| !valid_limit_hit(h)) {
+                return Err("invalid limit hit".into());
             }
         }
         if self.switch_models.len() > 4
@@ -585,5 +624,54 @@ mod tests {
             });
         });
         assert!(RoomsIndex::parse(bad).is_err());
+    }
+
+    #[test]
+    fn switch_model_allows_display_labels_with_spaces_and_parens() {
+        let valid = with(|v| {
+            v["rooms"][1]["agent"] = json!("agy");
+            v["rooms"][1]["model"] = json!("Gemini 4 Neon (Medium)");
+            v["rooms"][1]["switch_available"] = json!(true);
+            v["rooms"][1]["switch_bypass"] = json!(true);
+            v["switch_models"] = json!({"codex":["default","gpt-6.2"]});
+        });
+        let idx = RoomsIndex::parse(valid.clone()).unwrap();
+        assert!(idx.rooms[1].switch_available);
+        assert!(idx.rooms[1].switch_bypass);
+        assert_eq!(
+            idx.rooms[1].model.as_deref(),
+            Some("Gemini 4 Neon (Medium)")
+        );
+        assert_eq!(serde_json::to_value(&idx).unwrap(), valid);
+
+        let spaced_target = with(|v| {
+            v["switch_models"] = json!({"codex":["Gemini 4 Neon (Medium)"]});
+        });
+        assert!(RoomsIndex::parse(spaced_target).is_err());
+    }
+
+    #[test]
+    fn limit_hit_round_trips_and_malformed_is_dropped() {
+        let valid = with(|v| {
+            v["rooms"][1]["limit_hit"] = json!({
+                "line": "5-hour limit reached · resets 3pm",
+                "at_ms": 1700000000000u64
+            });
+        });
+        let idx = RoomsIndex::parse(valid.clone()).unwrap();
+        assert_eq!(
+            idx.rooms[1].limit_hit.as_ref().map(|h| h.line.as_str()),
+            Some("5-hour limit reached · resets 3pm")
+        );
+        assert_eq!(serde_json::to_value(&idx).unwrap(), valid);
+
+        let bad = with(|v| {
+            v["rooms"][1]["limit_hit"] = json!({
+                "line": "bad\ncontrol",
+                "at_ms": 1700000000000u64
+            });
+        });
+        let idx = RoomsIndex::parse(bad).unwrap();
+        assert_eq!(idx.rooms[1].limit_hit, None);
     }
 }

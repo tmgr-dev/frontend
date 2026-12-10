@@ -27,16 +27,22 @@ struct Plan {
     session: Arc<Session>,
     target: Target,
     carry: Carry,
+    keep_bypass: bool,
     model: Option<String>,
 }
 
 fn switched_run_req(old: &SessionInfo, plan: &Plan, prompt: &str) -> Result<RunCreateReq, ApiErr> {
     let permission_mode =
         has_permission_modes(plan.target.profile()).then_some(plan.carry.mode.as_str());
+    let no_sandbox = (plan.keep_bypass && old.no_sandbox).then(|| tmgr_ipc::api::NoSandbox {
+        env: std::collections::BTreeMap::new(),
+    });
     serde_json::from_value(serde_json::json!({
         "profile": plan.target.profile(),
         "cwd": old.cwd,
+        "task": old.task,
         "permission_mode": permission_mode,
+        "no_sandbox": no_sandbox,
         "model": plan.model.as_deref().filter(|model| *model != "default"),
         "parent_session": old.id,
         "prompt": prompt,
@@ -122,10 +128,8 @@ impl Runner {
                 "sessions.switch is accepted only from the tmgr CLI or the desktop app",
             ));
         }
-        if p.get("permission_mode").and_then(Value::as_str) == Some("bypass")
-            || p.get("keep_bypass").and_then(Value::as_bool) == Some(true)
-        {
-            return Err(refuse("bypass is never carried by a switch"));
+        if p.get("permission_mode").and_then(Value::as_str) == Some("bypass") {
+            return Err(refuse("use keep_bypass to carry bypass mode on switch"));
         }
         let req: SwitchReq = params(p)?;
         let to = Target::of_profile(Some(&req.to)).ok_or_else(|| {
@@ -135,8 +139,8 @@ impl Runner {
             &req.session,
             to,
             SwitchOpts {
-                keep_bypass: false,
-                manual: false,
+                keep_bypass: req.keep_bypass,
+                manual: true,
                 allow_automation_blocked: true,
                 model: req.model,
             },
@@ -183,6 +187,8 @@ impl Runner {
             self.chat.cancel(&source_room, &queued_id);
         }
         let pre_old = plan.session.info();
+        let pre_sessions: Vec<SessionInfo> = self.all().iter().map(|x| x.info()).collect();
+        let background = sw::snapshot_background_work(&pre_old, &pre_sessions);
         let screen = plan.session.text(Some(SCREEN_LINES)).lines;
         let pinned_source = self.pin_source_transcript(&pre_old);
         let ran = self.stop_and_wait(&plan.session, plan.target, INT_WAIT, TERM_WAIT)?;
@@ -206,6 +212,7 @@ impl Runner {
             &inputs,
             plan.target,
             &plan.carry,
+            &background,
             now_ms(),
             random,
         )
@@ -318,23 +325,14 @@ impl Runner {
         if old.manager {
             return Err(refuse("the manager session cannot be switched"));
         }
-        if old.task.is_some() {
+        let target = switch_target(&old, to, opts.model.as_deref())?;
+        if (old.permission_mode.as_deref() == Some("bypass") || old.no_sandbox) && !opts.manual {
             return Err(refuse(
-                "a session linked to a task cannot be switched here; switch from the CLI",
+                "sessions in bypass or no-sandbox mode cannot be switched automatically; the owner must initiate the switch",
             ));
         }
-        let target = switch_target(&old, to, opts.model.as_deref())?;
-        if old.permission_mode.as_deref() == Some("bypass") || old.no_sandbox {
-            let how = if opts.manual && opts.keep_bypass {
-                "bypass is never carried by the daemon"
-            } else {
-                "sessions in bypass or no-sandbox mode cannot be switched here"
-            };
-            return Err(refuse(format!(
-                "{how}; the owner switches those from the CLI or the app"
-            )));
-        }
-        let carry = sw::carry(&old, target, false, supports).map_err(switch_err)?;
+        let keep_bypass = opts.manual && opts.keep_bypass;
+        let carry = sw::carry(&old, target, keep_bypass, supports).map_err(switch_err)?;
         if session.is_exited() {
             self.require_packet(&old, target)?;
         }
@@ -382,6 +380,7 @@ impl Runner {
             session,
             target,
             carry,
+            keep_bypass,
             model: opts.model,
         })
     }
@@ -461,8 +460,16 @@ impl Runner {
         let req = switched_run_req(old, plan, prompt)?;
         self.check_parent(&old.id, None)?;
         prompt_verdict(&req, true).map_err(|m| api(ErrorCode::InvalidParams, m))?;
-        self.create_run_staged(req, false, None, None, None, None, Some(staged))
-            .map(|(info, ..)| info)
+        self.create_run_staged(
+            req,
+            plan.keep_bypass && old.no_sandbox,
+            None,
+            None,
+            None,
+            None,
+            Some(staged),
+        )
+        .map(|(info, ..)| info)
     }
 }
 
@@ -616,6 +623,7 @@ mod tests {
                 fell_back: false,
                 bypass_dropped: false,
             },
+            keep_bypass: false,
             model: Some("gpt-6.2-astra".into()),
         };
         let req = switched_run_req(&old.info(), &plan, "handoff").unwrap();
@@ -746,23 +754,12 @@ mod tests {
     }
 
     #[test]
-    fn sessions_switch_refuses_bypass_params_and_bypass_sessions() {
+    fn sessions_switch_refuses_raw_bypass_permission_mode_and_allows_keep_bypass() {
         let (_t, rt) = kit("opencode", serde_json::json!({"permission_mode": "bypass"}));
-        let p = serde_json::json!({"session": OLD, "to": "codex"});
-        let e = call(&rt, CLIENT_CLI, p).unwrap_err();
+        let p = serde_json::json!({"session": OLD, "to": "codex", "permission_mode": "bypass"});
+        let e = call(&rt, CLIENT_DESKTOP, p).unwrap_err();
         assert_eq!(e.code, ErrorCode::InvalidParams);
-        assert!(e.msg.contains("bypass"), "{}", e.msg);
-        for extra in [
-            serde_json::json!({"keep_bypass": true}),
-            serde_json::json!({"permission_mode": "bypass"}),
-        ] {
-            let mut p = serde_json::json!({"session": OLD, "to": "codex"});
-            p.as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            let e = call(&rt, CLIENT_DESKTOP, p).unwrap_err();
-            assert!(e.msg.contains("never carried"), "{}", e.msg);
-        }
+        assert!(e.msg.contains("keep_bypass"), "{}", e.msg);
     }
 
     #[test]
@@ -787,36 +784,69 @@ mod tests {
     }
 
     #[test]
-    fn task_linked_sessions_are_refused() {
-        refused(
-            serde_json::json!({"task": {"workspace_id": -1, "task_id": 7}}),
-            "switch from the CLI",
+    fn switched_run_req_preserves_task_and_no_sandbox_when_keep_bypass() {
+        let (_t, rt) = kit(
+            "opencode",
+            serde_json::json!({
+                "task": {"workspace_id": -1, "task_id": 7},
+                "permission_mode": "bypass",
+                "no_sandbox": true
+            }),
         );
+        let session = rt.session(OLD).unwrap();
+        let old = session.info();
+        let plan = Plan {
+            session,
+            target: Target::Codex,
+            carry: Carry {
+                mode: "bypass".into(),
+                fell_back: false,
+                bypass_dropped: false,
+            },
+            keep_bypass: true,
+            model: None,
+        };
+        let req = switched_run_req(&old, &plan, "continue").unwrap();
+        assert_eq!(req.task, old.task);
+        assert_eq!(req.permission_mode.as_deref(), Some("bypass"));
+        assert!(req.no_sandbox.is_some());
+
+        let dropped_plan = Plan {
+            keep_bypass: false,
+            carry: Carry {
+                mode: "ask".into(),
+                fell_back: false,
+                bypass_dropped: true,
+            },
+            ..plan
+        };
+        let dropped = switched_run_req(&old, &dropped_plan, "continue").unwrap();
+        assert_eq!(dropped.task, old.task);
+        assert_eq!(dropped.permission_mode.as_deref(), Some("ask"));
+        assert!(dropped.no_sandbox.is_none());
     }
 
     #[test]
-    fn bypass_and_no_sandbox_are_refused() {
+    fn bypass_and_no_sandbox_are_refused_for_automatic_switches() {
         refused(serde_json::json!({"permission_mode": "bypass"}), "bypass");
         refused(serde_json::json!({"no_sandbox": true}), "bypass");
     }
 
     #[test]
-    fn bypass_is_never_carried_even_with_keep_bypass() {
-        for manual in [false, true] {
-            let (_t, rt) = kit("opencode", serde_json::json!({"permission_mode": "bypass"}));
-            let e = err(
-                &rt,
-                SwitchOpts {
-                    keep_bypass: true,
-                    manual,
-                    allow_automation_blocked: false,
-                    model: None,
-                },
-            );
-            assert_eq!(e.code, ErrorCode::InvalidParams);
-            assert!(e.msg.contains("bypass"), "{}", e.msg);
-            assert!(rt.all().len() == 1, "no session was started");
-        }
+    fn bypass_is_never_carried_automatically_even_with_keep_bypass() {
+        let (_t, rt) = kit("opencode", serde_json::json!({"permission_mode": "bypass"}));
+        let e = err(
+            &rt,
+            SwitchOpts {
+                keep_bypass: true,
+                manual: false,
+                allow_automation_blocked: false,
+                model: None,
+            },
+        );
+        assert_eq!(e.code, ErrorCode::InvalidParams);
+        assert!(e.msg.contains("bypass"), "{}", e.msg);
+        assert!(rt.all().len() == 1, "no session was started");
     }
 
     #[test]
@@ -1027,6 +1057,7 @@ mod tests {
                 session: old.clone(),
                 target,
                 carry,
+                keep_bypass: false,
                 model: None,
             };
             let big_prompt = "Handoff context ".repeat(500);

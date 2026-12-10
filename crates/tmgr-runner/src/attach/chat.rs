@@ -398,6 +398,8 @@ impl ChatState {
                     artifact_count: None,
                     active_dialog: None,
                     capture_blocked: None,
+                    limit_hit: None,
+                    switch_bypass: false,
                     room: room.clone(),
                 },
                 unread: false,

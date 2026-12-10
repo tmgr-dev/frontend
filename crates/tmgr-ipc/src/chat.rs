@@ -1030,6 +1030,10 @@ pub struct RoomInfo {
         deserialize_with = "lenient_capture_blocked"
     )]
     pub capture_blocked: Option<CaptureBlocked>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_hit: Option<crate::api::LimitHit>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub switch_bypass: bool,
 }
 
 fn lenient_capture_blocked<'de, D>(d: D) -> Result<Option<CaptureBlocked>, D::Error>

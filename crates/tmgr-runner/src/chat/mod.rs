@@ -1267,6 +1267,8 @@ impl Chat {
             artifact_count: None,
             active_dialog: None,
             capture_blocked: None,
+            limit_hit: None,
+            switch_bypass: false,
         }];
         let live_id = live.map(|s| s.id.as_str());
         let mut sessions: Vec<&SessionInfo> = sessions
@@ -1308,6 +1310,20 @@ impl Chat {
                 artifact_count: None,
                 active_dialog: None,
                 capture_blocked: None,
+                limit_hit: s.limit.as_ref().and_then(|hit| {
+                    let line: String = hit
+                        .line
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(200)
+                        .collect();
+                    let line = line.trim().to_owned();
+                    (!line.is_empty()).then_some(tmgr_ipc::api::LimitHit {
+                        line,
+                        at_ms: hit.at_ms,
+                    })
+                }),
+                switch_bypass: s.permission_mode.as_deref() == Some("bypass") || s.no_sandbox,
             });
         }
         out

@@ -6,7 +6,8 @@ use std::path::Path;
 use serde_json::Value;
 use tmgr_chat_relay::engine::{ChatSink, KeyStore, RelayEngine, Transport};
 use tmgr_chat_relay::rooms::{
-    valid_agent, valid_switch_model, Role, RoomEntry, RoomsIndex, MAX_ROOMS, ROOMS_V,
+    valid_agent, valid_limit_hit, valid_room_model, valid_switch_model, valid_switch_source_model,
+    Role, RoomEntry, RoomsIndex, MAX_ROOMS, ROOMS_V,
 };
 use tmgr_chat_relay::wire::random_msg_id;
 use tmgr_ipc::chat::{AuthorKind, ChatMessage, RoomInfo, RoomRef};
@@ -105,7 +106,7 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
                     r.agent.as_deref(),
                     Some("claude-code" | "codex" | "opencode" | "agy")
                 )
-                && r.model.as_deref().is_none_or(valid_switch_model);
+                && r.model.as_deref().is_none_or(valid_switch_source_model);
             RoomEntry {
                 room: r.room.clone(),
                 title: truncate_utf8_bytes(&r.title, MAX_TITLE_BYTES),
@@ -118,9 +119,7 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
                 model: r
                     .model
                     .clone()
-                    .filter(|m| {
-                        !m.is_empty() && m.len() <= 128 && m.bytes().all(|b| b.is_ascii_graphic())
-                    })
+                    .filter(|m| valid_room_model(m))
                     .or_else(|| switch_available.then(|| "default".into())),
                 effort: r.effort.clone().filter(|e| {
                     matches!(
@@ -156,6 +155,8 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
                 artifact_count: r.artifact_count,
                 active_dialog: r.active_dialog.clone().filter(|d| d.validate().is_ok()),
                 capture_blocked: r.capture_blocked,
+                limit_hit: r.limit_hit.clone().filter(valid_limit_hit),
+                switch_bypass: r.switch_bypass,
             }
         })
         .collect();
@@ -184,7 +185,14 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
                     "claude-code" | "codex" | "opencode" | "agy"
                 )
             })
-            .map(|(profile, models)| (profile.clone(), models.clone()))
+            .filter_map(|(profile, models)| {
+                let valid: Vec<String> = models
+                    .iter()
+                    .filter(|m| valid_switch_model(m))
+                    .cloned()
+                    .collect();
+                (!valid.is_empty()).then(|| (profile.clone(), valid))
+            })
             .collect(),
     };
     if serde_json::to_vec(&index).is_ok_and(|v| v.len() > MAX_ROOMS_INDEX_JSON_BYTES) {
@@ -513,6 +521,8 @@ mod tests {
             artifact_count: None,
             active_dialog: None,
             capture_blocked: None,
+            limit_hit: None,
+            switch_bypass: false,
         }
     }
 
@@ -542,6 +552,39 @@ mod tests {
         index.validate().unwrap();
         s.rooms[1].model = None;
         assert_eq!(build_index(&s).rooms[1].model.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn display_source_models_keep_switch_available_while_non_cli_targets_are_filtered() {
+        let mut s = snap(vec![
+            info(RoomRef::manager(MACHINE), "Manager", None),
+            info(RoomRef::session(MACHINE, "s_aaaaaaaaaa"), "coding", None),
+        ]);
+        s.rooms[1].agent = Some("agy".into());
+        s.rooms[1].model = Some("Gemini 4 Neon (Medium)".into());
+        s.rooms[1].switch_bypass = true;
+        s.rooms[1].limit_hit = Some(tmgr_ipc::api::LimitHit {
+            line: "Quota exceeded".into(),
+            at_ms: 1700000000000,
+        });
+        s.switchable.insert("s_aaaaaaaaaa".into());
+        s.switch_models.insert(
+            "codex".into(),
+            vec!["default".into(), "Gemini 4 Neon (Medium)".into()],
+        );
+        let index = build_index(&s);
+        index.validate().unwrap();
+        assert!(index.rooms[1].switch_available);
+        assert!(index.rooms[1].switch_bypass);
+        assert_eq!(
+            index.rooms[1].model.as_deref(),
+            Some("Gemini 4 Neon (Medium)")
+        );
+        assert_eq!(
+            index.rooms[1].limit_hit.as_ref().map(|h| h.line.as_str()),
+            Some("Quota exceeded")
+        );
+        assert_eq!(index.switch_models["codex"], vec!["default"]);
     }
 
     #[test]

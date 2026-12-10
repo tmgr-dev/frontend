@@ -1852,6 +1852,7 @@ fn switch_method_cap_and_shapes() {
         session: "s_aaaaaaaaaa".into(),
         to: "codex".into(),
         model: None,
+        keep_bypass: false,
     };
     assert_eq!(
         serde_json::to_value(&req).unwrap(),

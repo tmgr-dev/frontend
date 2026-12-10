@@ -171,9 +171,6 @@ impl Runner {
                 let eligible = !session.is_exited()
                     && !s.manager
                     && Target::of_profile(Some(profile)).is_some()
-                    && s.task.is_none()
-                    && !s.no_sandbox
-                    && s.permission_mode.as_deref() != Some("bypass")
                     && sw::refusal(&s).is_none()
                     && models
                         .keys()
@@ -369,8 +366,8 @@ impl Runner {
             &signed.session,
             target,
             switch::SwitchOpts {
-                keep_bypass: false,
-                manual: false,
+                keep_bypass: signed.keep_bypass,
+                manual: true,
                 allow_automation_blocked: true,
                 model: Some(signed.to_model.clone()),
             },
