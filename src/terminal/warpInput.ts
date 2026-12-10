@@ -203,10 +203,9 @@ export const createWarpInputMachine = (initialGlobalEnabled = true) => {
 			}
 			return decision();
 		},
-		onRawPtyInterrupt(): WarpInputDecision {
-			if (snap.atPrompt) {
-				snap.submittedPending = false;
-			}
+		onPromptOsc133A(): WarpInputDecision {
+			snap.atPrompt = true;
+			snap.submittedPending = false;
 			return decision();
 		},
 		resetSession(): WarpInputDecision {
@@ -240,8 +239,8 @@ export const formatCommandForPty = (
 	options?: { bracketedPaste?: boolean; clearLine?: boolean },
 ): string => {
 	const clean = sanitizeCommandText(rawCommand);
-	if (clean.length === 0) return '\r';
 	const prefix = options?.clearLine === false ? '' : CLEAR_LINE;
+	if (clean.length === 0) return `${prefix}\r`;
 	if (!clean.includes('\n')) {
 		return `${prefix}${clean}\r`;
 	}

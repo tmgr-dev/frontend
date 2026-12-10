@@ -136,6 +136,7 @@
 	import {
 		createBlockTracker,
 		isBlockNavKey,
+		parseOsc133,
 		selectBlocks,
 		type BlockTracker,
 		type CommandBlock,
@@ -319,6 +320,7 @@
 
 			let toastTimer: ReturnType<typeof setTimeout> | null = null;
 			let xterm: ReturnType<typeof createXterm> | null = null;
+			let warpOscDisposable: { dispose(): void } | null = null;
 			let suggestions: ReturnType<typeof createSuggestions> | null = null;
 			let blockTracker: BlockTracker | null = null;
 			let observer: ResizeObserver | null = null;
@@ -441,6 +443,10 @@
 			};
 
 			const onToggleWarpMode = () => {
+				historyOpen.value = false;
+				aiBar.value = null;
+				picker.value = null;
+				suggestions?.hide();
 				const next = warpMachine.togglePane();
 				syncWarp(next);
 				showToast(
@@ -448,6 +454,7 @@
 						? `Warp Input enabled (${warpToggleHint})`
 						: `Classic PTY mode (${warpToggleHint})`,
 				);
+				void nextTick(() => focusActiveInput());
 			};
 
 			const openHistorySearch = () => {
@@ -712,15 +719,15 @@
 			};
 
 			const onPaneKeyDown = (event: KeyboardEvent) => {
-				if (picker.value || historyOpen.value || aiBar.value) return;
-
-				// Instant escape hatch: toggle Warp Input / Classic PTY
+				// Instant escape hatch: toggle Warp Input / Classic PTY even when overlays are open
 				if (props.sessionId && isWarpInputToggleKey(event, mac)) {
 					event.preventDefault();
 					event.stopPropagation();
 					onToggleWarpMode();
 					return;
 				}
+
+				if (picker.value || historyOpen.value || aiBar.value) return;
 
 				// Fuzzy Ctrl+R history search (requires shell prompt in normal screen so REPLs/vim keep Ctrl+R)
 				if (
@@ -987,13 +994,19 @@
 					term: xterm.term,
 					onChange: syncBlocks,
 				});
+				warpOscDisposable = xterm.term.parser.registerOscHandler(
+					133,
+					(data) => {
+						if (parseOsc133(data)?.kind === 'A') {
+							syncWarp(warpMachine.onPromptOsc133A());
+						}
+						return false;
+					},
+				);
 				xterm.term.buffer.onBufferChange((buf) => {
 					syncWarp(warpMachine.onAltScreen(buf.type === 'alternate'));
 				});
 				xterm.term.onData((data) => {
-					if (data === '\x03') {
-						syncWarp(warpMachine.onRawPtyInterrupt());
-					}
 					if (ignoreNextPasteMirror) return;
 					if (canPromptEdit() && !warpInputActive.value) {
 						currentInputLine.value = promptMirror.onTyped(data);
@@ -1055,6 +1068,8 @@
 				observer?.disconnect();
 				suggestions?.dispose();
 				suggestions = null;
+				warpOscDisposable?.dispose();
+				warpOscDisposable = null;
 				blockTracker?.dispose();
 				blockTracker = null;
 				xterm?.dispose();

@@ -231,13 +231,16 @@ describe('evaluateWarpInputMode & createWarpInputMachine', () => {
 		expect(m.snapshot().paneOverride).toBeNull();
 	});
 
-	it('recovers submittedPending on raw PTY Ctrl+C interrupt when at prompt', () => {
+	it('holds submittedPending until a fresh OSC 133;A prompt arrives', () => {
 		const m = createWarpInputMachine(true);
 		m.setSession(true);
 		m.onShell(promptShell());
-		m.onSubmitCommand('some-cmd');
+		m.onSubmitCommand('trap-sigint-cmd');
 		expect(m.decision().reason).toBe('submitted_pending');
-		expect(m.onRawPtyInterrupt().active).toBe(true);
+		// Stale shell frame with unchanged state.last must not reactivate Warp Input
+		expect(m.onShell(promptShell()).reason).toBe('submitted_pending');
+		// Fresh OSC 133;A confirms shell returned to prompt
+		expect(m.onPromptOsc133A().active).toBe(true);
 	});
 
 	it('deactivates when session ends or resets', () => {
@@ -344,8 +347,9 @@ describe('keyboard shortcut and persisted flag', () => {
 });
 
 describe('formatCommandForPty & sanitizeCommandText', () => {
-	it('sends CR for empty command', () => {
-		expect(formatCommandForPty('')).toBe('\r');
+	it('clears any leftover raw PTY line before sending CR on empty command', () => {
+		expect(formatCommandForPty('')).toBe('\x05\x15\r');
+		expect(formatCommandForPty('', { clearLine: false })).toBe('\r');
 	});
 
 	it('frames single-line commands with CLEAR_LINE and preserves leading space', () => {
