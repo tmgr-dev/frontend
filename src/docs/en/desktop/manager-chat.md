@@ -185,7 +185,7 @@ tmgr resume <session>
 - **Hierarchy**: which Manager controls which machine.
 - **Audit log**: what the Manager did on this computer.
 - **Encryption**: how the chat is encrypted and what the server and the AI provider can see.
-- **Voice**: text-to-speech and speech-to-text settings for **Talk** and hands-free mode.
+- **Voice**: text-to-speech and speech-to-text settings for **Talk** and hands-free mode. See [Talk to the Manager by voice](/docs/desktop/manager-voice).
 
 ## The Manager {#manager}
 

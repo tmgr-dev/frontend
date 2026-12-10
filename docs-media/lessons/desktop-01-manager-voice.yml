@@ -1,0 +1,33 @@
+id: tmgr-desktop-01-manager-voice
+kind: desktop
+platform: TMGR Desktop on macOS, screen capture on the local Mac
+seed: a demo workspace with two Manager chats named Release and Support, Whisper model installed, Voice LLM on, on-device voice installed
+scenes:
+  - say:
+      en: 'Manager Chat can listen to you and read replies aloud. In this lesson: dictation, voice commands and Walk Mode.'
+      ru: 'Manager Chat умеет слушать вас и читать ответы вслух. В этом уроке: диктовка, голосовые команды и режим разговора.'
+    show: Manager Chat window, the chat Release selected
+  - say:
+      en: 'Open the right panel and choose Voice. Here you pick the speech engine, the push-to-talk key, the microphone and the voice for reading aloud.'
+      ru: 'Откройте правую панель и выберите Voice. Здесь выбираются движок речи, клавиша push-to-talk, микрофон и голос для чтения вслух.'
+    show: right panel, Voice, sections Speech-to-text, Talk mode, Read aloud, Commands
+  - say:
+      en: 'Hold the push-to-talk key and speak. Your words appear in the message box. Say send, and the message goes out. Say cancel to drop it.'
+      ru: 'Удерживайте клавишу push-to-talk и говорите. Слова появляются в поле сообщения. Скажите отправь, и сообщение уйдёт. Скажите отмена, чтобы убрать его.'
+    show: dictate one short message, say send
+  - say:
+      en: 'Press Talk to keep the microphone on. Voice commands move you around: open Support, next unread, scroll down. Say sleep to pause, and TMGR to wake.'
+      ru: 'Нажмите Голос, чтобы микрофон слушал постоянно. Голосовые команды двигают вас по чатам: открой Support, где непрочитанные, вниз. Скажите усни, чтобы поставить на паузу, и ТМГР, чтобы вернуть.'
+    show: Talk on, badge Listening, then Standby and wake; open the Voice Commands list
+  - say:
+      en: 'Walk Mode is for when you leave the screen. Say walk mode. The tray icon gets a red dot, and the window can go to the background.'
+      ru: 'Режим разговора нужен, когда вы уходите от экрана. Скажите режим разговора. У значка в трее появится красная точка, а окно можно убрать в фон.'
+    show: say walk mode, badge Walk Mode, tray icon with the red dot, switch to another app
+  - say:
+      en: 'Ask what is new in Release, and the Manager reads you a summary. Ask it to write to Support. It reads the message back, and only your yes sends exactly that text.'
+      ru: 'Спросите, что нового в Release, и Менеджер зачитает пересказ. Попросите написать в Support. Он зачитает сообщение, и только ваше да отправит именно этот текст.'
+    show: spoken dialog, read-back of the message, say yes, switch back to the window and show the sent message
+  - say:
+      en: 'Say stop walk mode to end it. It also ends by itself after silence, when the computer sleeps or locks, or when the microphone is lost. Details at tmgr.dev/docs.'
+      ru: 'Скажите стоп разговор, чтобы выключить. Он выключится и сам после тишины, при сне или блокировке компьютера и при потере микрофона. Подробности на tmgr.dev/docs.'
+    show: say stop walk mode, red dot gone
