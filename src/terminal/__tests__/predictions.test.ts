@@ -222,6 +222,21 @@ describe('createPredictions', () => {
 		expect(p.state(env()).visible).toBe(true);
 	});
 
+	it('stays blocked after mid-line cursor movement until prompt resets or full replacement occurs', () => {
+		const p = createPredictions();
+		p.update(shell({ inputLine: 'git t' }));
+		p.typed('\x1b[D'); // Left arrow
+		p.typed('s'); // Mid-line insert -> shell produces 'git st' with cursor before 't'
+		p.update(shell({ inputLine: 'git st' }));
+		expect(p.state(env()).visible).toBe(false);
+		expect(p.handleKey({ key: 'Tab' }, env())).toBeNull();
+
+		// Prompt cycle reset (atPrompt -> false then true) re-enables predictions cleanly
+		p.update(shell({ atPrompt: false, inputLine: '' }));
+		p.update(shell({ atPrompt: true, inputLine: 'git st' }));
+		expect(p.state(env()).visible).toBe(true);
+	});
+
 	it('does not open popup on empty line or # AI prompt', () => {
 		const p = createPredictions();
 		p.update(shell({ inputLine: '' }));

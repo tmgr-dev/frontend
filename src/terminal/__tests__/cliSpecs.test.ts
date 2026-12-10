@@ -21,7 +21,7 @@ describe('cliSpecs', () => {
 		}
 	});
 
-	it('completes top-level commands with descriptions', () => {
+	it('completes top-level commands with descriptions and never emits non-prefix append suffixes', () => {
 		const res = getSpecCandidates('kub');
 		expect(res[0]).toMatchObject({
 			displayText: 'kubectl',
@@ -29,6 +29,9 @@ describe('cliSpecs', () => {
 			kind: 'command',
 		});
 		expect(res[0].description.length).toBeGreaterThan(0);
+
+		// Non-prefix fuzzy input like 'gt' must not emit 'git ' as an append suffix
+		expect(getSpecCandidates('gt')).toEqual([]);
 	});
 
 	it('completes subcommands after space and filters by prefix', () => {

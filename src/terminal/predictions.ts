@@ -164,6 +164,7 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 	let lastLine = '';
 	let dismissed = false;
 	let stale = false;
+	let cursorUnknown = false;
 	let staleLine: string | null = null;
 	let expectedLine: string | null = null;
 	let selectedIndex = 0;
@@ -289,6 +290,7 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 	const isShown = (env: AutocompleteEnv): boolean =>
 		!blocked &&
 		!stale &&
+		!cursorUnknown &&
 		env.enabled &&
 		!env.altScreen &&
 		!env.scrolled &&
@@ -303,8 +305,13 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 			const nextLine = shell?.inputLine ?? '';
 			if (blocked) {
 				stale = false;
+				cursorUnknown = false;
 				staleLine = null;
 				expectedLine = null;
+			} else if (cursorUnknown) {
+				items = [];
+				lastLine = nextLine;
+				return;
 			} else if (stale) {
 				if (expectedLine !== null) {
 					// Stay stale across intermediate frames until the authoritative optimistic line arrives
@@ -333,7 +340,7 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 		},
 
 		offerLlm(offer: LlmOffer): void {
-			if (blocked || stale || !shell) return;
+			if (blocked || stale || cursorUnknown || !shell) return;
 			if (!isSafeCompletion(offer.text)) return;
 			if (offer.line !== (shell.inputLine ?? '')) return;
 			llmOffer = offer;
@@ -342,12 +349,30 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 
 		typed(data: string): void {
 			// Invalidate all predictions and track the latest optimistic line until onShell acknowledges it
+			if (data === '\x03' || data === '\x15' || data === '\x05\x15') {
+				cursorUnknown = false;
+				staleLine = lastLine;
+				expectedLine = '';
+				stale = true;
+				llmOffer = null;
+				items = [];
+				selectedIndex = 0;
+				userNavigated = false;
+				return;
+			}
 			const base = stale ? expectedLine : lastLine;
 			if (!stale) staleLine = lastLine;
-			if (base !== null) {
+			if (!cursorUnknown && base !== null) {
 				const edited = applyLocalPromptEdit(base, data);
-				expectedLine = edited.tracked ? edited.line : null;
+				if (edited.tracked) {
+					expectedLine = edited.line;
+				} else {
+					// Untracked cursor/control edit (e.g. Left arrow): stay blocked until prompt resets or full replace
+					cursorUnknown = true;
+					expectedLine = null;
+				}
 			} else {
+				cursorUnknown = true;
 				expectedLine = null;
 			}
 			stale = true;
@@ -362,6 +387,7 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 
 		replaced(nextLine: string): void {
 			if (!stale) staleLine = lastLine;
+			cursorUnknown = false;
 			expectedLine = nextLine;
 			stale = true;
 			llmOffer = null;
@@ -448,6 +474,7 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 			lastLine = '';
 			dismissed = false;
 			stale = false;
+			cursorUnknown = false;
 			staleLine = null;
 			expectedLine = null;
 			selectedIndex = 0;

@@ -950,13 +950,11 @@ export const getSpecCandidates = (
 		const prefix = tokens[0];
 		const out: SpecCandidate[] = [];
 		for (const spec of CLI_SPECS) {
+			if (!spec.name.toLowerCase().startsWith(prefix.toLowerCase())) continue;
 			const score = matchScore(prefix, spec.name);
 			if (score === null) continue;
-			const suffix = spec.name.toLowerCase().startsWith(prefix.toLowerCase())
-				? spec.name.slice(prefix.length)
-				: spec.name;
 			out.push({
-				insertText: suffix + ' ',
+				insertText: spec.name.slice(prefix.length) + ' ',
 				displayText: spec.name,
 				description: spec.description,
 				kind: 'command',
