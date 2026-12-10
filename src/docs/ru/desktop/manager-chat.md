@@ -213,3 +213,5 @@ tmgr manager start
 | **Automatic setup of the local runner failed** | Сессии на этом компьютере всё равно работают. Проверьте, что `tmgr` установлен и раннер запущен, затем откройте окно заново. |
 | Сообщение Менеджеру помечено **Not delivered** | Запустите агента-менеджера: `tmgr manager start`. |
 | **No sandbox** или **Bypass permissions** на **This Mac** неактивны | Выберите **All** в **Desktop may answer** в настройках Manager chat или запустите такую сессию через `tmgr run` в терминале; **Copy command** соберёт команду (см. [Запустить сессию](#new-session)). |
+| «This prompt did not come from the runner of this chat, so it was not confirmed with Touch ID.» | Опасный запрос пришёл от другого раннера, не от того, которому принадлежит этот чат. Ответьте на него в телефоне или в `tmgr attach` на компьютере, где он работает. |
+| «Could not verify the runner of this chat, so the prompt was not confirmed with Touch ID. Check that the runner is connected to the chat relay.» | Проверьте, что раннер этого чата запущен и подключён, и повторите. |

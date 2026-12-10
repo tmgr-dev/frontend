@@ -211,3 +211,5 @@ It runs Claude Code by default; `--agent codex` runs Codex. Without it, your mes
 | **Automatic setup of the local runner failed** | Sessions on this computer still work. Check that `tmgr` is installed and the runner is running, then open the window again. |
 | A message to the Manager shows **Not delivered** | Start the manager agent: `tmgr manager start`. |
 | **No sandbox** or **Bypass permissions** are greyed out on **This Mac** | Set **Desktop may answer** to **All** in the Manager chat settings, or start that session with `tmgr run` in a terminal; **Copy command** builds it (see [Start a session](#new-session)). |
+| "This prompt did not come from the runner of this chat, so it was not confirmed with Touch ID." | The dangerous prompt was sent by a different runner than the one this chat belongs to. Answer it on your phone or in `tmgr attach` on the computer that runs it. |
+| "Could not verify the runner of this chat, so the prompt was not confirmed with Touch ID. Check that the runner is connected to the chat relay." | Check that the runner of this chat is running and connected, then try again. |
