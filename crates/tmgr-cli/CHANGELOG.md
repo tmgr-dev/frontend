@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.259
+
+- Runner & Chat Relay (`#11718`): Expose backward-compatible `manager_running` on `RoomInfo`, `RoomEntry`, and `RoomsIndex` so Desktop and Mobile know whether a machine's `Manager` room has a live manager agent. Add local IPC `chat.start_manager` to start a sandboxed manager session (`claude-code`, `codex`, or `agy`, with optional `--top` update) atomically under the manager-creation lock, waiting for the initial manager prompt to be accepted before returning (and cleaning up on timeout). Restart the runner to apply.
+
 ## 1.0.258
 
 - Runner (`#11714`): Automatically skips blocking interactive feedback survey prompts in managed `agy` (`How's the CLI experience so far? Help us improve:` / `[0] Skip`) and `claude-code` (`How is Claude doing this session?` / `0: Dismiss`) sessions by sending `0` once per appearance, and sets `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1` in the `claude-code` profile. Guards against false triggers on assistant output, code blocks, multiline drafts, replay, non-agent foregrounds, and manual answers. Restart the runner to apply.
