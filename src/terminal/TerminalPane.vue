@@ -320,7 +320,9 @@
 				if (accepted.mode === 'replace') {
 					replacePromptLine(accepted.text);
 				} else {
-					currentInputLine.value = promptMirror.onAppend(accepted.text);
+					const next = promptMirror.onAppend(accepted.text);
+					currentInputLine.value = next;
+					suggestions?.onReplaced(next);
 					controller.onInput(accepted.text);
 				}
 			};
@@ -349,6 +351,7 @@
 				const safe = command.trim();
 				if (run) {
 					currentInputLine.value = promptMirror.onReplace('');
+					suggestions?.onReplaced('');
 					void shellInput(handle, `${CLEAR_LINE}${safe}\r`).catch((err) => {
 						notice.value = String(err);
 					});

@@ -108,7 +108,7 @@ fn cli_prompt(context: &str) -> String {
   format!("{SYSTEM_PROMPT}\n\n{context}\n\nReply with ONLY the single-line shell command.")
 }
 
-const CLI_SAFE_ENV: &[&str] = &[
+const CLI_BASE_ENV: &[&str] = &[
   "PATH",
   "HOME",
   "USER",
@@ -120,14 +120,14 @@ const CLI_SAFE_ENV: &[&str] = &[
   "XDG_CONFIG_HOME",
   "XDG_CACHE_HOME",
   "XDG_DATA_HOME",
-  "CODEX_HOME",
-  "OPENAI_API_KEY",
-  "ANTHROPIC_API_KEY",
   "USERPROFILE",
   "APPDATA",
   "LOCALAPPDATA",
   "SYSTEMROOT",
 ];
+
+const CLAUDE_EXTRA_ENV: &[&str] = &["ANTHROPIC_API_KEY"];
+const CODEX_EXTRA_ENV: &[&str] = &["OPENAI_API_KEY", "CODEX_HOME"];
 
 fn claude_cli_args(prompt: &str) -> Vec<String> {
   vec![
@@ -181,11 +181,15 @@ impl CliError {
 async fn run_cli_generate(
   program: &str,
   args: &[String],
+  extra_env: &[&str],
   timeout: Duration,
   cancel_rx: &mut tokio::sync::oneshot::Receiver<()>,
 ) -> Result<String, CliError> {
-  // Isolate the CLI inside an empty temporary directory with a minimal env allowlist
-  // so it cannot inspect workspace files or inherit unrelated shell secrets.
+  if cancel_rx.try_recv().is_ok() {
+    return Err(CliError::Cancelled);
+  }
+  // Isolate the CLI inside an empty temporary directory with a backend-specific env allowlist
+  // so it cannot inspect workspace files or inherit unrelated credentials.
   let sandbox_dir = tempfile::tempdir().map_err(|err| CliError::Failed(format!("Failed to prepare isolated workspace: {err}")))?;
   let mut cmd = Command::new(program);
   cmd
@@ -196,7 +200,7 @@ async fn run_cli_generate(
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
     .kill_on_drop(true);
-  for key in CLI_SAFE_ENV {
+  for key in CLI_BASE_ENV.iter().chain(extra_env.iter()) {
     if let Ok(val) = std::env::var(key) {
       cmd.env(key, val);
     }
@@ -487,6 +491,9 @@ pub async fn terminal_ai_generate<R: Runtime>(
   })
   .await
   .map_err(|e| e.to_string())??;
+  if cancel_rx.try_recv().is_ok() {
+    return Err("Command generation cancelled".into());
+  }
 
   let mut auto_errors: Vec<String> = Vec::new();
   let try_llm = matches!(mode, AiGenerateBackend::Auto | AiGenerateBackend::Llm);
@@ -554,24 +561,24 @@ pub async fn terminal_ai_generate<R: Runtime>(
   let full_prompt = cli_prompt(&context);
   match mode {
     AiGenerateBackend::Claude => {
-      let command = run_cli_generate("claude", &claude_cli_args(&full_prompt), CLI_TIMEOUT, &mut cancel_rx)
+      let command = run_cli_generate("claude", &claude_cli_args(&full_prompt), CLAUDE_EXTRA_ENV, CLI_TIMEOUT, &mut cancel_rx)
         .await
         .map_err(CliError::into_message)?;
       Ok(AiGenerateResult { command, provider: "claude-haiku".into() })
     }
     AiGenerateBackend::Codex => {
-      let command = run_cli_generate("codex", &codex_cli_args(&full_prompt), CLI_TIMEOUT, &mut cancel_rx)
+      let command = run_cli_generate("codex", &codex_cli_args(&full_prompt), CODEX_EXTRA_ENV, CLI_TIMEOUT, &mut cancel_rx)
         .await
         .map_err(CliError::into_message)?;
       Ok(AiGenerateResult { command, provider: "codex".into() })
     }
     AiGenerateBackend::Auto => {
-      match run_cli_generate("claude", &claude_cli_args(&full_prompt), CLI_TIMEOUT, &mut cancel_rx).await {
+      match run_cli_generate("claude", &claude_cli_args(&full_prompt), CLAUDE_EXTRA_ENV, CLI_TIMEOUT, &mut cancel_rx).await {
         Ok(command) => return Ok(AiGenerateResult { command, provider: "claude-haiku".into() }),
         Err(CliError::Cancelled) => return Err("Command generation cancelled".into()),
         Err(err) => auto_errors.push(format!("Claude: {}", err.into_message())),
       }
-      match run_cli_generate("codex", &codex_cli_args(&full_prompt), CLI_TIMEOUT, &mut cancel_rx).await {
+      match run_cli_generate("codex", &codex_cli_args(&full_prompt), CODEX_EXTRA_ENV, CLI_TIMEOUT, &mut cancel_rx).await {
         Ok(command) => Ok(AiGenerateResult { command, provider: "codex".into() }),
         Err(CliError::Cancelled) => Err("Command generation cancelled".into()),
         Err(err) => {
@@ -879,8 +886,27 @@ mod tests {
   #[tokio::test]
   async fn cli_runner_reports_not_found_for_missing_binary() {
     let (_tx, mut rx) = tokio::sync::oneshot::channel();
-    let err = run_cli_generate("tmgr-nonexistent-cli-xyz-9999", &[], Duration::from_secs(2), &mut rx).await;
+    let err = run_cli_generate("tmgr-nonexistent-cli-xyz-9999", &[], &[], Duration::from_secs(2), &mut rx).await;
     assert!(matches!(err, Err(CliError::NotFound(_))));
+  }
+
+  #[tokio::test]
+  async fn cli_runner_never_spawns_when_pre_cancelled() {
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(());
+    // Missing binary would return NotFound if spawn ran; Cancelled proves spawn was skipped.
+    let err = run_cli_generate("tmgr-nonexistent-cli-xyz-9999", &[], &[], Duration::from_secs(2), &mut rx).await;
+    assert!(matches!(err, Err(CliError::Cancelled)));
+  }
+
+  #[test]
+  fn cli_env_allowlists_isolate_backend_credentials() {
+    assert!(!CLI_BASE_ENV.contains(&"OPENAI_API_KEY"));
+    assert!(!CLI_BASE_ENV.contains(&"ANTHROPIC_API_KEY"));
+    assert!(CLAUDE_EXTRA_ENV.contains(&"ANTHROPIC_API_KEY"));
+    assert!(!CLAUDE_EXTRA_ENV.contains(&"OPENAI_API_KEY"));
+    assert!(CODEX_EXTRA_ENV.contains(&"OPENAI_API_KEY"));
+    assert!(!CODEX_EXTRA_ENV.contains(&"ANTHROPIC_API_KEY"));
   }
 
   #[tokio::test]

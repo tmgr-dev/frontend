@@ -213,6 +213,13 @@ describe('createPredictions', () => {
 		expect(p.state(env()).items.some((i) => i.displayText === 'pods')).toBe(
 			true,
 		);
+
+		// Programmatic append marks expected full line so partial echo frames stay stale
+		p.replaced('kubectl get pods ');
+		p.update(shell({ inputLine: 'kubectl get po' }));
+		expect(p.state(env()).visible).toBe(false);
+		p.update(shell({ inputLine: 'kubectl get pods ' }));
+		expect(p.state(env()).visible).toBe(true);
 	});
 
 	it('does not open popup on empty line or # AI prompt', () => {
