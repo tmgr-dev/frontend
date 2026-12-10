@@ -810,12 +810,17 @@ describe('manager dialogs', () => {
 			keepBypass: true,
 		});
 		expect(html).toContain('Bypass / unrestricted mode active');
-		expect(html).toContain('Preserve bypass / unrestricted mode on the new session');
+		expect(html).toContain(
+			'Preserve bypass / unrestricted mode on the new session',
+		);
 	});
 
 	it('RateLimitBanner renders limit text and Switch agent CTA when switchable', async () => {
 		const html = await render('RateLimitBanner', {
-			limit: { line: '5-hour limit reached · resets 3pm', at_ms: 1700000000000 },
+			limit: {
+				line: '5-hour limit reached · resets 3pm',
+				at_ms: 1700000000000,
+			},
 			canSwitch: true,
 		});
 		expect(html).toContain('Usage limit reached');
