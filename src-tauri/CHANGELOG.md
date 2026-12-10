@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.315 — 2026-12-10
+
+- Move to cloud: routine labels and the labels on each routine now go to the cloud with a local workspace (`TM-1287`). Moving a workspace that has routine labels needs this version; an older desktop is told to update TMGR.
+
 ## 0.9.314 — 2026-12-10
 
 - Manager: a dangerous interactive prompt (for example a risky Bash command) can be answered from this Mac after Touch ID when "Desktop may answer" is Presence, from a local or a remote runner (`TM-1285`). The card says so; one Touch ID window covers the next answers. Cancel never asks. Needs tmgr 1.0.252.
