@@ -582,9 +582,7 @@ impl Runner {
         }
         let req: tmgr_ipc::chat::StartManagerReq = params(p)?;
         if !crate::manager::MANAGER_PROFILES.contains(&req.agent.as_str()) {
-            return Err(bad(
-                "agent must be claude-code, codex or agy".into(),
-            ));
+            return Err(bad("agent must be claude-code, codex or agy".into()));
         }
         let cwd = tmgr_ipc::dirs::manager_dir(&self.cfg.dir);
         tmgr_ipc::dirs::ensure_private_leaf(&cwd).map_err(|e| {

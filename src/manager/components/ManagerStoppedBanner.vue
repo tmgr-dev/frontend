@@ -17,10 +17,7 @@
 			</div>
 		</div>
 		<div class="mgr-stopped-controls">
-			<div
-				v-if="local && !agentsLoaded"
-				class="mgr-stopped-empty"
-			>
+			<div v-if="local && !agentsLoaded" class="mgr-stopped-empty">
 				{{ $t('manager.startManager.checkingAgents') }}
 			</div>
 			<div
@@ -51,10 +48,7 @@
 					:checked="top"
 					:disabled="busy"
 					@change="
-						$emit(
-							'update:top',
-							($event.target as HTMLInputElement).checked,
-						)
+						$emit('update:top', ($event.target as HTMLInputElement).checked)
 					"
 				/>
 				<span>{{ $t('manager.startManager.topToggle') }}</span>

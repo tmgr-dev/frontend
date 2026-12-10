@@ -903,7 +903,10 @@ export const createManagerStore = (api: ManagerApi) => {
 			}
 		},
 
-		async startManager(agent?: ManagerAgentId, top?: boolean): Promise<boolean> {
+		async startManager(
+			agent?: ManagerAgentId,
+			top?: boolean,
+		): Promise<boolean> {
 			if (!api.startManager || store.managerStart.busy) return false;
 			const picked = agent ?? store.managerStart.agent;
 			const useTop = top ?? store.managerStart.top;

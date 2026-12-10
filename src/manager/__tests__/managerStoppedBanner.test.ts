@@ -4,18 +4,18 @@
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { TextEncoder } from 'util';
 import ts from 'typescript';
-
-if (typeof globalThis.TextEncoder === 'undefined') {
-	globalThis.TextEncoder = TextEncoder as typeof globalThis.TextEncoder;
-}
+import { TextEncoder } from 'util';
 import { createApp, h, nextTick, type Component } from 'vue';
 import { createI18n } from 'vue-i18n';
 import manager from '../../locales/en/manager.json';
 import { buildManagerStartCommand, isNoManagerError } from '../delivery';
 import { createManagerStore, type ManagerApi } from '../store';
 import type { ManagerAgentId, ManagerAgentOption, RoomInfo } from '../types';
+
+if (typeof globalThis.TextEncoder === 'undefined') {
+	globalThis.TextEncoder = TextEncoder as typeof globalThis.TextEncoder;
+}
 
 const dir = join(__dirname, '..', 'components');
 
@@ -192,8 +192,11 @@ describe('ManagerStoppedBanner', () => {
 		});
 		expect(loading.host.textContent).toContain('Checking installed agents');
 		expect(
-			(loading.host.querySelector('.mgr-stopped-actions button') as HTMLButtonElement)
-				.disabled,
+			(
+				loading.host.querySelector(
+					'.mgr-stopped-actions button',
+				) as HTMLButtonElement
+			).disabled,
 		).toBe(true);
 		loading.unmount();
 

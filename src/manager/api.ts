@@ -23,7 +23,6 @@ import type {
 	MachineLine,
 	ManagerAgentOption,
 	ManagerMachine,
-	StartManagerResult,
 	ModelChoice,
 	PairResult,
 	PermitChoice,
@@ -43,6 +42,7 @@ import type {
 	SpawnRequest,
 	SpawnSessionResult,
 	SpawnTargets,
+	StartManagerResult,
 	TrustState,
 } from './types';
 
