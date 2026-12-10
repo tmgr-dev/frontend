@@ -1,0 +1,784 @@
+import type { IBufferLine, IDisposable, IMarker, Terminal } from '@xterm/xterm';
+import {
+	DEFAULT_MAX_OUTPUT_CHARS,
+	redactSecrets,
+	truncateOutput,
+} from './redact';
+import type { ShellStateView } from './types';
+
+export type BlockStatus = 'running' | 'done';
+
+export interface CommandBlock {
+	id: string;
+	command: string;
+	cwd: string;
+	cwdChanged: boolean;
+	startedAt: number;
+	finishedAt: number | null;
+	durationMs: number | null;
+	exitCode: number | null;
+	status: BlockStatus;
+	output: string;
+	lineCount: number;
+	collapsed: boolean;
+	promptMarker: IMarker | null;
+	commandMarker: IMarker | null;
+	outputStartMarker: IMarker | null;
+	outputEndMarker: IMarker | null;
+}
+
+export type Osc133Event =
+	| { kind: 'A'; cwd?: string }
+	| { kind: 'B' }
+	| { kind: 'C'; command?: string }
+	| { kind: 'D'; exitCode: number | null };
+
+export interface BlockBufferLine {
+	isWrapped?: boolean;
+	translateToString(trimRight?: boolean): string;
+}
+
+export interface BlockTerm {
+	rows: number;
+	buffer: {
+		active: {
+			type?: string;
+			baseY: number;
+			cursorY: number;
+			length: number;
+			getLine(y: number): BlockBufferLine | IBufferLine | undefined;
+		};
+	};
+	registerMarker(cursorYOffset?: number): IMarker | undefined;
+	scrollToLine?(line: number): void;
+	parser?: {
+		registerOscHandler(
+			ident: number,
+			callback: (data: string) => boolean | Promise<boolean>,
+		): IDisposable;
+	};
+}
+
+export const AUTO_COLLAPSE_LINES = 10;
+export const DEFAULT_MAX_BLOCKS = 100;
+export const DEFAULT_MAX_OUTPUT_LINES = 2000;
+export const DEFAULT_ASK_PROMPT = 'Explain what went wrong and how to fix it.';
+
+const safePercentDecode = (raw: string): string => {
+	try {
+		return decodeURIComponent(raw);
+	} catch {
+		return raw;
+	}
+};
+
+export const parseOsc133 = (data: string): Osc133Event | null => {
+	if (!data) return null;
+	const parts = data.split(';');
+	const kind = parts[0];
+	if (kind === 'A') {
+		let cwd: string | undefined;
+		for (const p of parts.slice(1)) {
+			if (p.startsWith('cwd=')) {
+				const decoded = safePercentDecode(p.slice(4));
+				if (decoded) cwd = decoded;
+			}
+		}
+		return { kind: 'A', cwd };
+	}
+	if (kind === 'B') return { kind: 'B' };
+	if (kind === 'C') {
+		let command: string | undefined;
+		for (const p of parts.slice(1)) {
+			if (p.startsWith('cmdline_url=')) {
+				command = safePercentDecode(p.slice(12));
+			}
+		}
+		return { kind: 'C', command };
+	}
+	if (kind === 'D') {
+		let exitCode: number | null = null;
+		for (const p of parts.slice(1)) {
+			if (!p.includes('=') && /^-?\d+$/.test(p)) {
+				const parsed = Number.parseInt(p, 10);
+				if (Number.isFinite(parsed)) exitCode = parsed;
+				break;
+			}
+		}
+		return { kind: 'D', exitCode };
+	}
+	return null;
+};
+
+const readLogicalLines = (
+	term: BlockTerm,
+	fromLine: number,
+	toLineExclusive: number,
+): string[] => {
+	const buf = term.buffer.active;
+	const end = Math.min(toLineExclusive, buf.length);
+	const out: string[] = [];
+	for (let y = Math.max(0, fromLine); y < end; y += 1) {
+		const line = buf.getLine(y);
+		if (!line) continue;
+		const nextLine = y + 1 < end ? buf.getLine(y + 1) : undefined;
+		const continues = Boolean(nextLine?.isWrapped);
+		const text = line.translateToString(!continues);
+		if (line.isWrapped && out.length > 0) {
+			out[out.length - 1] += text;
+		} else {
+			out.push(text);
+		}
+	}
+	return out;
+};
+
+const trimTrailingBlankLines = (lines: string[]): string[] => {
+	let end = lines.length;
+	while (end > 0 && lines[end - 1].trim() === '') end -= 1;
+	return lines.slice(0, end);
+};
+
+export const extractMarkerOutput = (
+	term: BlockTerm,
+	startMarker: IMarker | null,
+	endMarker: IMarker | null,
+): string | null => {
+	if (!startMarker || !endMarker) return null;
+	if (startMarker.isDisposed || endMarker.isDisposed) return null;
+	if (startMarker.line < 0 || endMarker.line < startMarker.line) return null;
+	const lines = trimTrailingBlankLines(
+		readLogicalLines(term, startMarker.line, endMarker.line),
+	);
+	return lines.join('\n');
+};
+
+const readViewportLines = (term: BlockTerm): string[] => {
+	const buf = term.buffer.active;
+	const start = buf.baseY;
+	const end = Math.min(buf.length, start + Math.max(1, term.rows));
+	const lines: string[] = [];
+	for (let y = start; y < end; y += 1) {
+		lines.push(buf.getLine(y)?.translateToString(true) ?? '');
+	}
+	return lines;
+};
+
+const trimTrailingEmpty = (lines: string[]): string[] => {
+	let end = lines.length;
+	while (end > 0 && lines[end - 1] === '') end -= 1;
+	return lines.slice(0, end);
+};
+
+export const mergeViewportDelta = (
+	accumulated: string[],
+	prevViewport: string[],
+	nextViewport: string[],
+	maxLines = DEFAULT_MAX_OUTPUT_LINES,
+): string[] => {
+	const prev = trimTrailingEmpty(prevViewport);
+	const next = trimTrailingEmpty(nextViewport);
+	if (next.length === 0) return accumulated;
+	if (prev.length === 0) {
+		const combined = [...accumulated, ...next];
+		return combined.length > maxLines ? combined.slice(-maxLines) : combined;
+	}
+
+	// Find longest suffix of prev that matches a prefix of next (scrolled viewport)
+	let overlap = 0;
+	const maxOverlap = Math.min(prev.length, next.length);
+	for (let len = maxOverlap; len >= 1; len -= 1) {
+		let ok = true;
+		for (let i = 0; i < len; i += 1) {
+			if (prev[prev.length - len + i] !== next[i]) {
+				ok = false;
+				break;
+			}
+		}
+		if (ok) {
+			overlap = len;
+			break;
+		}
+	}
+
+	let appended: string[];
+	if (overlap > 0) {
+		appended = next.slice(overlap);
+	} else {
+		// Check common prefix (in-place growth without scrolling)
+		let common = 0;
+		while (
+			common < prev.length &&
+			common < next.length &&
+			prev[common] === next[common]
+		) {
+			common += 1;
+		}
+		if (common > 0) {
+			appended = next.slice(common);
+		} else {
+			appended = next;
+		}
+	}
+
+	if (appended.length === 0) return accumulated;
+	const combined = [...accumulated, ...appended];
+	return combined.length > maxLines ? combined.slice(-maxLines) : combined;
+};
+
+const stripBoundaryCommandAndPrompt = (
+	lines: string[],
+	command: string,
+	trailingPromptLine: string | null,
+): string[] => {
+	let result = [...lines];
+	const cmdTrimmed = command.trim();
+	if (result.length > 0 && cmdTrimmed) {
+		const first = result[0].trim();
+		if (first === cmdTrimmed || first.endsWith(cmdTrimmed)) {
+			result = result.slice(1);
+		}
+	}
+	result = trimTrailingBlankLines(result);
+	if (
+		result.length > 0 &&
+		trailingPromptLine &&
+		trailingPromptLine.trim() !== '' &&
+		result[result.length - 1] === trailingPromptLine
+	) {
+		result = result.slice(0, -1);
+	}
+	return trimTrailingBlankLines(result);
+};
+
+const countLines = (text: string): number =>
+	text === '' ? 0 : text.split('\n').length;
+
+const disposeBlockMarkers = (b: CommandBlock) => {
+	b.promptMarker?.dispose();
+	b.commandMarker?.dispose();
+	b.outputStartMarker?.dispose();
+	b.outputEndMarker?.dispose();
+	b.promptMarker = null;
+	b.commandMarker = null;
+	b.outputStartMarker = null;
+	b.outputEndMarker = null;
+};
+
+export interface BlockTrackerOptions {
+	term: BlockTerm;
+	maxBlocks?: number;
+	maxOutputLines?: number;
+	now?: () => number;
+	onChange?: () => void;
+}
+
+export const createBlockTracker = (options: BlockTrackerOptions) => {
+	const { term } = options;
+	const maxBlocks = options.maxBlocks ?? DEFAULT_MAX_BLOCKS;
+	const maxOutputLines = options.maxOutputLines ?? DEFAULT_MAX_OUTPUT_LINES;
+	const now = options.now ?? (() => Date.now());
+	const notify = () => options.onChange?.();
+
+	let list: CommandBlock[] = [];
+	let integration = false;
+	let atPromptState = false;
+	let currentCwd = '';
+	let lastBlockCwd = '';
+	let nextSeq = 1;
+
+	// Pending OSC 133 markers for direct xterm stream
+	let pendingPromptMarker: IMarker | null = null;
+	let pendingCommandMarker: IMarker | null = null;
+
+	// Viewport capture state for tmgr-runner (scrollback: 0)
+	let activeBlockId: string | null = null;
+	let activeStartedMs: number | null = null;
+	let lastViewport: string[] = [];
+	let capturedLines: string[] = [];
+	let lastFinishedKey: string | null = null;
+
+	const findBlock = (id: string | null): CommandBlock | undefined =>
+		id ? list.find((b) => b.id === id) : undefined;
+
+	const trimOldBlocks = () => {
+		while (list.length > maxBlocks) {
+			const removed = list.shift();
+			if (removed) disposeBlockMarkers(removed);
+		}
+	};
+
+	const safeMarker = (): IMarker | null => {
+		try {
+			return term.registerMarker(0) ?? null;
+		} catch {
+			return null;
+		}
+	};
+
+	const openBlock = (
+		command: string,
+		cwd: string,
+		startedAt: number,
+		fromOsc: boolean,
+	): CommandBlock => {
+		const effectiveCwd = cwd || currentCwd;
+		const cwdChanged =
+			effectiveCwd !== '' &&
+			(lastBlockCwd === '' || effectiveCwd !== lastBlockCwd);
+		if (effectiveCwd) {
+			currentCwd = effectiveCwd;
+			lastBlockCwd = effectiveCwd;
+		}
+
+		// Close any previously running block gracefully if a new one starts
+		const prevActive = findBlock(activeBlockId);
+		if (prevActive && prevActive.status === 'running') {
+			prevActive.status = 'done';
+			prevActive.finishedAt = startedAt;
+			prevActive.durationMs = Math.max(0, startedAt - prevActive.startedAt);
+		}
+
+		const block: CommandBlock = {
+			id: `blk-${nextSeq++}`,
+			command,
+			cwd: effectiveCwd,
+			cwdChanged,
+			startedAt,
+			finishedAt: null,
+			durationMs: null,
+			exitCode: null,
+			status: 'running',
+			output: '',
+			lineCount: 0,
+			collapsed: false,
+			promptMarker: fromOsc ? pendingPromptMarker : null,
+			commandMarker: fromOsc ? pendingCommandMarker : null,
+			outputStartMarker: fromOsc ? safeMarker() : null,
+			outputEndMarker: null,
+		};
+		pendingPromptMarker = null;
+		pendingCommandMarker = null;
+
+		list.push(block);
+		trimOldBlocks();
+		activeBlockId = block.id;
+		activeStartedMs = startedAt;
+		capturedLines = [];
+		lastViewport = readViewportLines(term);
+		notify();
+		return block;
+	};
+
+	const finishBlock = (
+		exitCode: number | null,
+		finishedAt: number,
+		durationMs: number | null,
+		fromOsc: boolean,
+		fallback?: { command: string; cwd: string; startedAt: number },
+	) => {
+		let block = findBlock(activeBlockId);
+		if (!block && fallback) {
+			block = openBlock(
+				fallback.command,
+				fallback.cwd,
+				fallback.startedAt,
+				false,
+			);
+		}
+		if (!block) return;
+
+		if (fromOsc && !block.outputEndMarker) {
+			block.outputEndMarker = safeMarker();
+		}
+
+		// Do one final viewport delta capture if we don't have OSC markers
+		const markerText = extractMarkerOutput(
+			term,
+			block.outputStartMarker,
+			block.outputEndMarker,
+		);
+		if (markerText !== null) {
+			block.output = markerText;
+		} else {
+			const nextVp = readViewportLines(term);
+			capturedLines = mergeViewportDelta(
+				capturedLines,
+				lastViewport,
+				nextVp,
+				maxOutputLines,
+			);
+			lastViewport = nextVp;
+			const buf = term.buffer.active;
+			const promptLine =
+				buf.getLine(buf.baseY + buf.cursorY)?.translateToString(true) ?? null;
+			const cleaned = stripBoundaryCommandAndPrompt(
+				capturedLines,
+				block.command,
+				promptLine,
+			);
+			block.output = cleaned.join('\n');
+		}
+
+		block.lineCount = countLines(block.output);
+		block.exitCode = exitCode;
+		block.finishedAt = finishedAt;
+		block.durationMs = durationMs ?? Math.max(0, finishedAt - block.startedAt);
+		block.status = 'done';
+		if (block.lineCount > AUTO_COLLAPSE_LINES) {
+			block.collapsed = true;
+		}
+
+		activeBlockId = null;
+		activeStartedMs = null;
+		capturedLines = [];
+		notify();
+	};
+
+	const handleOsc133 = (data: string): boolean => {
+		const ev = parseOsc133(data);
+		if (!ev) return false;
+		integration = true;
+		if (ev.kind === 'A') {
+			atPromptState = false;
+			if (ev.cwd) currentCwd = ev.cwd;
+			pendingPromptMarker?.dispose();
+			pendingPromptMarker = safeMarker();
+			notify();
+			return true;
+		}
+		if (ev.kind === 'B') {
+			atPromptState = true;
+			pendingCommandMarker?.dispose();
+			pendingCommandMarker = safeMarker();
+			notify();
+			return true;
+		}
+		if (ev.kind === 'C') {
+			atPromptState = false;
+			let command = ev.command ?? '';
+			if (
+				!command &&
+				pendingCommandMarker &&
+				!pendingCommandMarker.isDisposed
+			) {
+				const buf = term.buffer.active;
+				const cmdLine = buf.getLine(pendingCommandMarker.line);
+				if (cmdLine) command = cmdLine.translateToString(true).trim();
+			}
+			openBlock(command, currentCwd, now(), true);
+			return true;
+		}
+		if (ev.kind === 'D') {
+			atPromptState = false;
+			finishBlock(ev.exitCode, now(), null, true);
+			return true;
+		}
+		return false;
+	};
+
+	const oscDisposable =
+		term.parser?.registerOscHandler(133, handleOsc133) ?? null;
+
+	return {
+		onShell(state: ShellStateView) {
+			if (state.integration) integration = true;
+			atPromptState = state.atPrompt;
+			if (state.cwd) currentCwd = state.cwd;
+
+			if (!integration) {
+				notify();
+				return;
+			}
+
+			if (state.running) {
+				const { command, cwd, startedMs } = state.running;
+				const current = findBlock(activeBlockId);
+				if (
+					!current ||
+					current.status !== 'running' ||
+					activeStartedMs !== startedMs
+				) {
+					openBlock(command, cwd || currentCwd, startedMs, false);
+				} else if (command && !current.command) {
+					current.command = command;
+					notify();
+				}
+			} else if (state.last) {
+				const { command, cwd, exit, startedMs, durationMs } = state.last;
+				const key = `${startedMs}:${command}:${exit ?? ''}:${durationMs ?? ''}`;
+				if (key !== lastFinishedKey) {
+					lastFinishedKey = key;
+					const finishedAt =
+						durationMs !== undefined ? startedMs + durationMs : now();
+					finishBlock(exit ?? 0, finishedAt, durationMs ?? null, false, {
+						command,
+						cwd: cwd || currentCwd,
+						startedAt: startedMs,
+					});
+				} else {
+					notify();
+				}
+			} else {
+				notify();
+			}
+		},
+
+		onWritten() {
+			const current = findBlock(activeBlockId);
+			if (!current || current.status !== 'running') return;
+			// Skip capturing if alternate screen (vim, less, htop) is active
+			if (term.buffer.active.type === 'alternate') return;
+			const nextVp = readViewportLines(term);
+			capturedLines = mergeViewportDelta(
+				capturedLines,
+				lastViewport,
+				nextVp,
+				maxOutputLines,
+			);
+			lastViewport = nextVp;
+			const cleaned = stripBoundaryCommandAndPrompt(
+				capturedLines,
+				current.command,
+				null,
+			);
+			const nextOut = cleaned.join('\n');
+			if (nextOut !== current.output) {
+				current.output = nextOut;
+				current.lineCount = countLines(nextOut);
+				notify();
+			}
+		},
+
+		blocks(): readonly CommandBlock[] {
+			return list;
+		},
+
+		hasIntegration(): boolean {
+			return integration;
+		},
+
+		atPrompt(): boolean {
+			return atPromptState;
+		},
+
+		getOutput(id: string): string {
+			const block = findBlock(id);
+			if (!block) return '';
+			const fromMarkers = extractMarkerOutput(
+				term,
+				block.outputStartMarker,
+				block.outputEndMarker,
+			);
+			return fromMarkers !== null ? fromMarkers : block.output;
+		},
+
+		toggleCollapse(id: string) {
+			const block = findBlock(id);
+			if (!block) return;
+			block.collapsed = !block.collapsed;
+			notify();
+		},
+
+		scrollToBlock(id: string): number | null {
+			const block = findBlock(id);
+			if (!block) return null;
+			const marker =
+				block.promptMarker ?? block.commandMarker ?? block.outputStartMarker;
+			if (marker && !marker.isDisposed && marker.line >= 0) {
+				term.scrollToLine?.(marker.line);
+				return marker.line;
+			}
+			return null;
+		},
+
+		reset() {
+			for (const b of list) disposeBlockMarkers(b);
+			pendingPromptMarker?.dispose();
+			pendingCommandMarker?.dispose();
+			pendingPromptMarker = null;
+			pendingCommandMarker = null;
+			list = [];
+			integration = false;
+			atPromptState = false;
+			currentCwd = '';
+			lastBlockCwd = '';
+			activeBlockId = null;
+			activeStartedMs = null;
+			lastViewport = [];
+			capturedLines = [];
+			lastFinishedKey = null;
+			notify();
+		},
+
+		dispose() {
+			oscDisposable?.dispose();
+			for (const b of list) disposeBlockMarkers(b);
+			pendingPromptMarker?.dispose();
+			pendingCommandMarker?.dispose();
+			pendingPromptMarker = null;
+			pendingCommandMarker = null;
+			list = [];
+		},
+	};
+};
+
+export const formatDuration = (ms: number | null | undefined): string => {
+	if (ms === null || ms === undefined || ms < 0) return '';
+	if (ms < 1) return '<1ms';
+	if (ms < 1000) return `${Math.round(ms)}ms`;
+	const secs = ms / 1000;
+	if (secs < 60) return `${secs.toFixed(1)}s`;
+	const mins = Math.floor(secs / 60);
+	const rem = Math.round(secs % 60);
+	return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+};
+
+export interface FormatBlocksOptions {
+	askWhatsWrong?: boolean;
+	prompt?: string;
+	maxOutputChars?: number;
+	getOutput?: (block: CommandBlock) => string;
+}
+
+export interface FormattedBlocksResult {
+	markdown: string;
+	redactedCount: number;
+	truncated: boolean;
+}
+
+export const formatBlocksForChat = (
+	blocks: CommandBlock[],
+	options: FormatBlocksOptions = {},
+): FormattedBlocksResult => {
+	if (blocks.length === 0) {
+		return { markdown: '', redactedCount: 0, truncated: false };
+	}
+
+	const maxTotal = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
+	const perBlockBudget = Math.max(
+		500,
+		Math.floor(maxTotal / Math.max(1, blocks.length)),
+	);
+	let totalRedacted = 0;
+	let anyTruncated = false;
+
+	const sections: string[] = [];
+	const lead =
+		options.prompt?.trim() || (options.askWhatsWrong ? DEFAULT_ASK_PROMPT : '');
+	if (lead) sections.push(lead);
+
+	for (const block of blocks) {
+		const cmdRedacted = redactSecrets(block.command);
+		totalRedacted += cmdRedacted.redactedCount;
+
+		const rawOutput = options.getOutput
+			? options.getOutput(block)
+			: block.output;
+		const outRedacted = redactSecrets(rawOutput);
+		totalRedacted += outRedacted.redactedCount;
+
+		const trunc = truncateOutput(outRedacted.text, perBlockBudget);
+		if (trunc.truncated) anyTruncated = true;
+
+		const meta: string[] = [];
+		if (block.cwd) meta.push(`cwd: \`${block.cwd}\``);
+		if (block.exitCode !== null) {
+			meta.push(`exit: \`${block.exitCode}\``);
+		} else if (block.status === 'running') {
+			meta.push('status: `running`');
+		}
+		const dur = formatDuration(block.durationMs);
+		if (dur) meta.push(`duration: ${dur}`);
+
+		const lines: string[] = [];
+		lines.push(`**Command:** \`${cmdRedacted.text || '(unknown)'}\``);
+		if (meta.length > 0) lines.push(meta.join(' · '));
+		if (trunc.text.trim() !== '') {
+			lines.push('```');
+			lines.push(trunc.text);
+			lines.push('```');
+		} else {
+			lines.push('_(no output)_');
+		}
+		sections.push(lines.join('\n'));
+	}
+
+	return {
+		markdown: sections.join('\n\n'),
+		redactedCount: totalRedacted,
+		truncated: anyTruncated,
+	};
+};
+
+export interface SelectModifiers {
+	meta?: boolean;
+	ctrl?: boolean;
+	shift?: boolean;
+	checkbox?: boolean;
+}
+
+export const selectBlocks = (
+	current: string[],
+	orderedIds: string[],
+	clickedId: string,
+	modifiers: SelectModifiers,
+	anchorId: string | null,
+): { selected: string[]; anchor: string | null } => {
+	if (!orderedIds.includes(clickedId)) {
+		return { selected: current, anchor: anchorId };
+	}
+
+	if (modifiers.shift && anchorId && orderedIds.includes(anchorId)) {
+		const a = orderedIds.indexOf(anchorId);
+		const b = orderedIds.indexOf(clickedId);
+		const [lo, hi] = a <= b ? [a, b] : [b, a];
+		const range = orderedIds.slice(lo, hi + 1);
+		if (modifiers.meta || modifiers.ctrl) {
+			const merged = new Set([...current, ...range]);
+			return {
+				selected: orderedIds.filter((id) => merged.has(id)),
+				anchor: anchorId,
+			};
+		}
+		return { selected: range, anchor: anchorId };
+	}
+
+	if (modifiers.meta || modifiers.ctrl || modifiers.checkbox) {
+		const set = new Set(current);
+		if (set.has(clickedId)) set.delete(clickedId);
+		else set.add(clickedId);
+		return {
+			selected: orderedIds.filter((id) => set.has(id)),
+			anchor: clickedId,
+		};
+	}
+
+	if (current.length === 1 && current[0] === clickedId) {
+		return { selected: [], anchor: null };
+	}
+	return { selected: [clickedId], anchor: clickedId };
+};
+
+export const isBlockNavKey = (
+	event: {
+		key: string;
+		metaKey?: boolean;
+		ctrlKey?: boolean;
+		altKey?: boolean;
+		shiftKey?: boolean;
+	},
+	mac: boolean,
+): 'up' | 'down' | null => {
+	if (event.shiftKey) return null;
+	const mod = mac
+		? !!event.metaKey && !event.ctrlKey && !event.altKey
+		: !!event.ctrlKey && !!event.altKey && !event.metaKey;
+	if (!mod) return null;
+	if (event.key === 'ArrowUp') return 'up';
+	if (event.key === 'ArrowDown') return 'down';
+	return null;
+};
+
+export type BlockTracker = ReturnType<typeof createBlockTracker>;
+export type { Terminal };
