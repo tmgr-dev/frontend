@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.316 — 2026-12-10
+
+- Manager: the desktop confirms a dangerous prompt with Touch ID only when the prompt comes from the runner of that chat (`TM-1291`). A prompt from another runner is refused with a clear error and no Touch ID window.
+
 ## 0.9.315 — 2026-12-10
 
 - Move to cloud: routine labels and the labels on each routine now go to the cloud with a local workspace (`TM-1287`). Moving a workspace that has routine labels needs this version; an older desktop is told to update TMGR.
