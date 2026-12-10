@@ -67,12 +67,15 @@ jobs:
 
       - name: Send build failure notification
         if: failure()
+        env:
+          COMMITS: ${{ env.COMMITS }}
+          TAG_NAME: ${{ env.TAG_NAME }}
         run: |
-          COMMITS_ESCAPED=$(echo "${{ env.COMMITS }}" | sed 's/"/\\"/g')
+          COMMITS_ESCAPED=$(echo "$COMMITS" | sed 's/"/\\"/g')
           curl -X POST https://notifications.aow.space/ \
             -H "Content-Type: application/json" \
             -d '{
-              "message": "❌ tmgr-ui build failed!\n🔖 Version: ${{ env.TAG_NAME }}\n🕐 Time: '"$(date)"'\n📝 Commit: ${{ github.sha }}\n👤 Author: ${{ github.actor }}\n📋 Commits:\n'"$COMMITS_ESCAPED"'\n🔗 Check logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
+              "message": "❌ tmgr-ui build failed!\n🔖 Version: '"$TAG_NAME"'\n🕐 Time: '"$(date)"'\n📝 Commit: ${{ github.sha }}\n👤 Author: ${{ github.actor }}\n📋 Commits:\n'"$COMMITS_ESCAPED"'\n🔗 Check logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
               "receivers": [-1001837078387]
             }'
 
@@ -142,22 +145,28 @@ jobs:
 
       - name: Send success notification
         if: success()
+        env:
+          COMMITS: ${{ env.COMMITS }}
+          TAG_NAME: ${{ env.TAG_NAME }}
         run: |
-          COMMITS_ESCAPED=$(echo "${{ env.COMMITS }}" | sed 's/"/\\"/g')
+          COMMITS_ESCAPED=$(echo "$COMMITS" | sed 's/"/\\"/g')
           curl -X POST https://notifications.aow.space/ \
             -H "Content-Type: application/json" \
             -d '{
-              "message": "✅ tmgr-ui deployment successful!\n🔖 Version: ${{ env.TAG_NAME }}\n🕐 Time: '"$(date)"'\n📝 Commit: ${{ github.sha }}\n👤 Author: ${{ github.actor }}\n\n📋 Commits:\n'"$COMMITS_ESCAPED"'",
+              "message": "✅ tmgr-ui deployment successful!\n🔖 Version: '"$TAG_NAME"'\n🕐 Time: '"$(date)"'\n📝 Commit: ${{ github.sha }}\n👤 Author: ${{ github.actor }}\n\n📋 Commits:\n'"$COMMITS_ESCAPED"'",
               "receivers": [-1001837078387]
             }'
 
       - name: Send failure notification
         if: failure()
+        env:
+          COMMITS: ${{ env.COMMITS }}
+          TAG_NAME: ${{ env.TAG_NAME }}
         run: |
-          COMMITS_ESCAPED=$(echo "${{ env.COMMITS }}" | sed 's/"/\\"/g')
+          COMMITS_ESCAPED=$(echo "$COMMITS" | sed 's/"/\\"/g')
           curl -X POST https://notifications.aow.space/ \
             -H "Content-Type: application/json" \
             -d '{
-              "message": "❌ tmgr-ui deployment failed!\n🔖 Version: ${{ env.TAG_NAME }}\n🕐 Time: '"$(date)"'\n📝 Commit: ${{ github.sha }}\n👤 Author: ${{ github.actor }}\n📋 Commits:\n'"$COMMITS_ESCAPED"'\n🔗 Check logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
+              "message": "❌ tmgr-ui deployment failed!\n🔖 Version: '"$TAG_NAME"'\n🕐 Time: '"$(date)"'\n📝 Commit: ${{ github.sha }}\n👤 Author: ${{ github.actor }}\n📋 Commits:\n'"$COMMITS_ESCAPED"'\n🔗 Check logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
               "receivers": [-1001837078387]
             }'
