@@ -2,7 +2,7 @@
 
 ## 1.0.254
 
-- Runner (`TM-1276`): Approvals (permission cards) from the desktop app now go only to a plain session started by hand on this Mac. The runner refuses them when the request comes from inside an agent session, and for Manager, autopilot, queue, task, team, link, clone, fork-from-session (`clone_of`), handoff (`parent_session`) and bypass runs, under every "Desktop may answer" value, All included. The CLI rules do not change. Restart the runner to apply.
+- Runner (`TM-1276`): Approvals (permission cards) from the desktop app now go only to a plain session started by hand on this Mac. The runner refuses them when the request comes from inside an agent session, and for Manager, autopilot, queue, task, team, link, clone, fork-from-session (`clone_of`), handoff (`parent_session`) and bypass runs, under every "Desktop may answer" value, All included. Sessions the Manager spawns (local Manager, phone or remote desktop) never get Approvals, even when the spawn asks for them. The CLI rules do not change. Restart the runner to apply.
 
 ## 1.0.253
 

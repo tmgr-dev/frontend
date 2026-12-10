@@ -190,7 +190,7 @@ fn spawn_req(spec: &core::SpawnSpec) -> Result<RunCreateReq, String> {
         "name": spec.name,
         "model": spec.model,
         "permission_mode": spec.mode,
-        "permission_cards": spec.permission_cards,
+        "permission_cards": false,
         "checkpoints": spec.checkpoints,
         "parent_session": spec.parent,
         "spawn_card": spec.card,
@@ -811,6 +811,26 @@ pub(super) mod tests {
         let req = spawn_req(&spec(true)).unwrap();
         assert_eq!(req.no_sandbox, Some(Default::default()));
         assert_eq!(req.spawn_card.as_deref(), Some("card_1"));
+    }
+
+    #[test]
+    fn manager_spawned_sessions_never_get_approval_cards() {
+        for (parent, card) in [(Some(MGR), None), (None, Some("card_1"))] {
+            let spec = core::SpawnSpec {
+                profile: "claude-code".into(),
+                cwd: "/w".into(),
+                name: None,
+                model: None,
+                mode: "ask".into(),
+                no_sandbox: false,
+                permission_cards: true,
+                checkpoints: false,
+                parent: parent.map(String::from),
+                card: card.map(String::from),
+                pin: None,
+            };
+            assert!(!spawn_req(&spec).unwrap().permission_cards);
+        }
     }
 
     #[test]
