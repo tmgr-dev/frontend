@@ -56,6 +56,9 @@ export const createSuggestions = (deps: {
 	let decoration: IDecoration | null = null;
 	let shown: Ghost | null = null;
 	let disposed = false;
+	let editorActive = false;
+	let editorAtEnd = true;
+	let lastShell: ShellStateView | null = null;
 
 	const env = (): AutocompleteEnv => {
 		const buf = term.buffer.active;
@@ -75,6 +78,14 @@ export const createSuggestions = (deps: {
 	};
 
 	const cursor = (): LlmCursor => {
+		if (editorActive) {
+			return {
+				row: 0,
+				col: 0,
+				cols: term.cols,
+				atEnd: editorAtEnd,
+			};
+		}
 		const buf = term.buffer.active;
 		const line =
 			buf.getLine(buf.baseY + buf.cursorY)?.translateToString(false) ?? '';
@@ -139,7 +150,7 @@ export const createSuggestions = (deps: {
 	};
 
 	const refresh = (settled = true) => {
-		render(ac.visible(env(), settled));
+		render(editorActive ? null : ac.visible(env(), settled));
 		emitPopup();
 	};
 
@@ -161,12 +172,47 @@ export const createSuggestions = (deps: {
 
 	return {
 		onShell(state: ShellStateView) {
+			lastShell = state;
 			ac.update(state);
 			predictions.update(state);
 			render(null);
 			emitPopup();
-			llm.onShell(state);
+			if (!editorActive) {
+				llm.onShell(state);
+			}
 			term.write('', () => refresh());
+		},
+		onEditorInput(line: string, atEnd: boolean, cwd?: string) {
+			editorActive = true;
+			editorAtEnd = atEnd;
+			ac.hide();
+			render(null);
+			predictions.setEditorInput(line, atEnd, cwd);
+			emitPopup();
+			if (
+				lastShell &&
+				lastShell.integration &&
+				lastShell.atPrompt &&
+				atEnd &&
+				!line.includes('\n')
+			) {
+				llm.onShell({
+					...lastShell,
+					cwd: cwd || lastShell.cwd,
+					inputLine: line,
+					suggest: undefined,
+					nativeSuggest: false,
+				});
+			} else {
+				llm.onTyped();
+			}
+		},
+		clearEditorInput() {
+			if (!editorActive) return;
+			editorActive = false;
+			editorAtEnd = true;
+			predictions.clearEditorInput();
+			emitPopup();
 		},
 		onWritten() {
 			refresh(false);
@@ -229,6 +275,9 @@ export const createSuggestions = (deps: {
 			emitPopup();
 		},
 		reset() {
+			editorActive = false;
+			editorAtEnd = true;
+			lastShell = null;
 			llm.reset();
 			ac.hide();
 			predictions.reset();

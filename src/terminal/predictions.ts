@@ -170,15 +170,27 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 	let selectedIndex = 0;
 	let userNavigated = false;
 	let items: PredictionItem[] = [];
+	let editorMode = false;
+	let editorLine = '';
+	let editorAtEnd = true;
+	let editorCwd = '';
 
 	const rebuild = () => {
-		if (blocked || !shell) {
+		if (editorMode) {
+			if (!editorAtEnd || editorLine.includes('\n')) {
+				items = [];
+				selectedIndex = 0;
+				userNavigated = false;
+				return;
+			}
+		} else if (blocked || !shell) {
 			items = [];
 			selectedIndex = 0;
 			userNavigated = false;
 			return;
 		}
-		const line = shell.inputLine ?? '';
+		const line = editorMode ? editorLine : (shell?.inputLine ?? '');
+		const cwd = editorMode ? editorCwd || shell?.cwd || '' : (shell?.cwd ?? '');
 		if (!line || /^\s/.test(line) || line.trimStart().startsWith('#')) {
 			items = [];
 			selectedIndex = 0;
@@ -228,7 +240,7 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 		}
 
 		// 2. shell_suggest.v1 candidate
-		if (validShellSuggest(shell, shell.suggest)) {
+		if (!editorMode && shell && validShellSuggest(shell, shell.suggest)) {
 			const s = shell.suggest;
 			addCandidate({
 				id: `shell:${s.source}:${s.completion}`,
@@ -244,14 +256,14 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 		// 3. Local history store prefix matches
 		if (deps?.history) {
 			const hist = deps.history.prefixMatches(line, {
-				cwd: shell.cwd,
+				cwd,
 				limit: 4,
 			});
 			for (let i = 0; i < hist.length; i++) {
 				const h = hist[i];
 				const suffix = h.command.slice(line.length);
 				if (!suffix) continue;
-				const sameCwd = !!shell.cwd && h.cwd === shell.cwd.replace(/\/+$/, '');
+				const sameCwd = !!cwd && h.cwd === cwd.replace(/\/+$/, '');
 				addCandidate({
 					id: `hist:${h.command}`,
 					displayText: h.command,
@@ -287,15 +299,28 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 		}
 	};
 
-	const isShown = (env: AutocompleteEnv): boolean =>
-		!blocked &&
-		!stale &&
-		!cursorUnknown &&
-		env.enabled &&
-		!env.altScreen &&
-		!env.scrolled &&
-		!dismissed &&
-		items.length > 0;
+	const isShown = (env: AutocompleteEnv): boolean => {
+		if (editorMode) {
+			return (
+				editorAtEnd &&
+				env.enabled &&
+				!env.altScreen &&
+				!env.scrolled &&
+				!dismissed &&
+				items.length > 0
+			);
+		}
+		return (
+			!blocked &&
+			!stale &&
+			!cursorUnknown &&
+			env.enabled &&
+			!env.altScreen &&
+			!env.scrolled &&
+			!dismissed &&
+			items.length > 0
+		);
+	};
 
 	return {
 		update(next: ShellStateView | null): void {
@@ -340,10 +365,43 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 		},
 
 		offerLlm(offer: LlmOffer): void {
-			if (blocked || stale || cursorUnknown || !shell) return;
 			if (!isSafeCompletion(offer.text)) return;
+			if (editorMode) {
+				if (!editorAtEnd || offer.line !== editorLine) return;
+				llmOffer = offer;
+				rebuild();
+				return;
+			}
+			if (blocked || stale || cursorUnknown || !shell) return;
 			if (offer.line !== (shell.inputLine ?? '')) return;
 			llmOffer = offer;
+			rebuild();
+		},
+
+		setEditorInput(line: string, atEnd: boolean, cwd?: string): void {
+			editorMode = true;
+			editorAtEnd = atEnd;
+			if (cwd !== undefined) editorCwd = cwd;
+			if (line !== editorLine) {
+				editorLine = line;
+				dismissed = false;
+				selectedIndex = 0;
+				userNavigated = false;
+				if (llmOffer && llmOffer.line !== line) {
+					llmOffer = null;
+				}
+			}
+			stale = false;
+			cursorUnknown = false;
+			rebuild();
+		},
+
+		clearEditorInput(): void {
+			if (!editorMode) return;
+			editorMode = false;
+			editorLine = '';
+			editorAtEnd = true;
+			editorCwd = '';
 			rebuild();
 		},
 
@@ -480,6 +538,10 @@ export const createPredictions = (deps?: { history?: HistoryStore }) => {
 			selectedIndex = 0;
 			userNavigated = false;
 			items = [];
+			editorMode = false;
+			editorLine = '';
+			editorAtEnd = true;
+			editorCwd = '';
 		},
 	};
 };
