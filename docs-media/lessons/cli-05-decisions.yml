@@ -1,0 +1,32 @@
+id: tmgr-cli-05-decisions
+kind: terminal
+platform: terminal + Decisions window on macOS/Linux desktop (composite cut for scene 2)
+env:
+  - export PS1='~ $ '
+scenes:
+  - say:
+      en: 'Lesson five: the Decisions inbox. An agent asks a question, you answer in one place, and the answer goes back to the agent.'
+      ru: 'Урок пятый: входящие решения. Агент задаёт вопрос, вы отвечаете в одном месте, и ответ возвращается агенту.'
+  - say:
+      en: 'Ask sends a question card: a title, context, options, and the recommended option. The wait flag blocks until you answer, and the key flag names the question so resending updates the same card.'
+      ru: 'Команда ask отправляет карточку с вопросом: заголовок, контекст, варианты и рекомендованный вариант. Флаг wait ждёт ответа, а флаг key задаёт имя вопроса, чтобы повторная отправка обновила ту же карточку.'
+    run: 'tmgr ask --title "Which database for the blog?" --context "Full-text search, about 10k posts" --option SQLite --option Postgres --recommended 2 --key blog-db --wait'
+    wait: 6
+  - say:
+      en: 'Cards collect in the Decisions window of the desktop app. You can sort by default order, priority, date or name, and answer with a number, with Enter, or in your own words.'
+      ru: 'Карточки собираются в окне Решения десктопного приложения. Их можно сортировать по умолчанию, приоритету, дате или алфавиту и отвечать цифрой, Enter или своим текстом.'
+    show: Decisions window on desktop showing card "Which database for the blog?", sort row under search, choosing option 2 (Postgres)
+  - say:
+      en: 'The answer lands in the terminal right away, and the agent carries on.'
+      ru: 'Ответ сразу приходит в терминал, и агент продолжает работу.'
+    wait: 2
+  - say:
+      en: 'Decisions answers finds answers you have already given, so an agent can check whether you decided this before. The key flag matches cards whose key starts with the prefix.'
+      ru: 'Команда decisions answers находит уже данные ответы, так что агент может проверить, не решали ли вы это раньше. Флаг key отбирает карточки по префиксу ключа.'
+    run: tmgr decisions answers --key blog-
+    wait: 2
+  - say:
+      en: 'And for the agents themselves, there is an MCP server: tmgr mcp gives them tools to ask you a question, look up past answers, and send you a notification. Next: your task in the shell prompt.'
+      ru: 'А для самих агентов есть MCP-сервер: команда tmgr mcp даёт им инструменты, чтобы задать вопрос, найти прошлые ответы и прислать уведомление. Дальше: задача в приглашении шелла.'
+    run: tmgr mcp --help
+    wait: 2

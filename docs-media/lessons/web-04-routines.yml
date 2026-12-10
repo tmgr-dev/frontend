@@ -1,0 +1,53 @@
+id: tmgr-web-04-routines
+kind: web
+start: /routines
+reset: web/reset-routines.sql
+scenes:
+  - say:
+      en: 'Lesson four: routines, the things you repeat every day, every week, or once a year.'
+      ru: 'Урок четвёртый: рутины. Это повторяющиеся дела: каждый день, каждую неделю или раз в год.'
+  - say:
+      en: 'The quickest way is the quick add line on the Daily routines page: type, and press Enter. The routine lands in the unscheduled list.'
+      ru: 'Быстрее всего работает строка быстрого добавления на странице Ежедневные рутины: пишем и жмём Enter. Такая рутина попадает в список Без даты.'
+    steps:
+      - fill:
+          css: '[data-tour="routines.quick-add"]'
+          value: Water the plants
+      - press: Enter
+        pause: 1200
+  - say:
+      en: 'The full form is behind the plus button: a title, a description, labels, the time, a daily repeat, and a reminder fifteen minutes before. Click Create routine to save it.'
+      ru: 'Полная форма открывается кнопкой с плюсом: название, описание, метки, время, повтор Ежедневно и напоминание за пятнадцать минут. Сохраняем кнопкой Создать рутину.'
+    steps:
+      - click: { css: '[data-tour="routines.add"]' }
+        pause: 800
+      - fill: { placeholder: "What's the routine?", value: Morning standup }
+      - fill:
+          {
+            placeholder: 'Notes, context, links, checklist…',
+            value: Review open PRs and today priorities,
+          }
+      - click: { role: button, name: Daily }
+        pause: 500
+      - click: { role: button, name: 15m }
+        pause: 500
+      - click: { role: button, name: Create routine }
+        pause: 1500
+  - say:
+      en: 'Done? Tick the circle. The done counter goes up, and tomorrow the routine comes back.'
+      ru: 'Сделали, отмечаем кружком. Счётчик выполненных растёт, а завтра рутина появится снова.'
+    steps:
+      - click: { css: '[data-tour="routines.instance"]', nth: 0 }
+        pause: 1500
+  - say:
+      en: 'Week and month views put your routines on a calendar. From the terminal, tmgr routine list shows them too.'
+      ru: 'Неделя и Месяц показывают рутины в календаре. А из терминала их видно командой tmgr routine list.'
+    steps:
+      - click: { role: button, name: Week }
+        pause: 1800
+      - click: { role: button, name: Month }
+        pause: 1800
+  - say:
+      en: 'That is the last lesson in the web series. The CLI series starts with lesson one: install and sign in.'
+      ru: 'Это последний урок серии по веб-версии. Серия по командной строке начинается с урока один: установка и вход.'
+    min: 5

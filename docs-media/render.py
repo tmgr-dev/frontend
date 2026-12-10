@@ -6,7 +6,7 @@ Narration: edge-tts, one mp3 per line, cached in cache/voice by text+voice hash.
 Picture: VHS (terminal) in an isolated HOME. Scene starts follow the narration.
 Output: out/<lesson id>-<lang>.mp4 (never overwrites published files).
 """
-import hashlib, json, os, subprocess, sys, tempfile, time
+import hashlib, json, os, shutil, subprocess, sys, time
 from pathlib import Path
 
 import yaml
@@ -32,15 +32,16 @@ def narrate(text, lang):
     if not mp3.exists():
         CACHE.mkdir(parents=True, exist_ok=True)
         part = mp3.with_suffix('.part')
-        for attempt in range(4):
+        for attempt in range(10):
             r = subprocess.run([str(ROOT / '.venv' / 'bin' / 'edge-tts'), '-v', voice, '-t', text, '--write-media', str(part)],
                                capture_output=True, text=True)
             if r.returncode == 0 and part.exists() and part.stat().st_size > 2048:
                 part.replace(mp3)
+                time.sleep(3.0)
                 break
-            if attempt == 3:
+            if attempt == 9:
                 sys.exit(f'edge-tts failed: {r.stderr[-300:]}')
-            time.sleep(2 * (attempt + 1))
+            time.sleep(min(15, 3 * (attempt + 1)))
     return mp3, duration(mp3)
 
 
@@ -131,19 +132,30 @@ def main():
     OUT.mkdir(exist_ok=True)
     name = f'{lesson["id"]}-{lang}'
     silent = OUT / f'{name}-silent.mp4'
-    with tempfile.TemporaryDirectory() as real_home:
-        home = CFG['terminal']['homeLink']
-        if os.path.islink(home):
-            os.unlink(home)
-        os.symlink(real_home, home)
+    home = Path(CFG['terminal']['homeLink'])
+    if home.is_symlink():
+        home.unlink()
+    elif home.exists():
+        shutil.rmtree(home)
+    home.mkdir(parents=True)
+    try:
+        tmgr_bin = shutil.which('tmgr')
+        if tmgr_bin:
+            local_bin = home / '.local' / 'bin'
+            local_bin.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(tmgr_bin, local_bin / 'tmgr')
         tp = OUT / f'{name}.tape'
-        tp.write_text(tape(lesson, rows, home, silent))
+        tp.write_text(tape(lesson, rows, str(home), silent))
         if '--tape-only' in sys.argv:
             print(tp)
             return
         env = {**{k: v for k, v in os.environ.items() if not k.startswith('TMGR_')}, 'TERM': 'xterm-256color'}
         subprocess.run(['vhs', str(tp)], check=True, env=env, cwd=ROOT)
-        os.unlink(home)
+    finally:
+        if home.is_symlink():
+            home.unlink()
+        elif home.exists():
+            shutil.rmtree(home, ignore_errors=True)
     ins, flt, mix = [], [], []
     for i, r in enumerate(rows):
         ins += ['-i', str(r['audio'])]

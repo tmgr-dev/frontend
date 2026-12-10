@@ -1,0 +1,48 @@
+id: tmgr-cli-10-queue
+kind: terminal
+platform: web UI (scene 2) + isolated terminal with local runner & demo agent script (scenes 3-8)
+env:
+  - export TMGR_RUNNER_DIR=~/run PS1='~ $ '
+  - cp -R {ROOT}/fixtures/site ~/acme-site && cp {ROOT}/fixtures/agent.sh ~/agent.sh && chmod +x ~/agent.sh
+  - git -C ~/acme-site init -q . && git -C ~/acme-site add . && git -C ~/acme-site -c user.name=Demo -c user.email=demo@example.com commit -qm init
+  - tmgr runner start >/dev/null
+teardown:
+  - tmgr queue disable >/dev/null 2>&1 || true
+  - tmgr runner stop
+scenes:
+  - say:
+      en: 'Lesson ten: the agent queue. Tasks assigned to a persona and approved by you start on your own machine by themselves, and the result arrives as a pull request. The agent in this demo is a simple script standing in for a real agent.'
+      ru: 'Урок десятый: очередь агентов. Задачи, назначенные на персону и одобренные вами, сами запускаются на вашей машине, а результат приходит пулл-реквестом. Агент в демо — простой скрипт, который играет роль настоящего агента.'
+  - say:
+      en: 'It all starts on the web. In workspace modules turn on Agent runs, assign the task to a persona, and use Confirm for agent runs. The confirmation signs the exact text of the task.'
+      ru: 'Всё начинается в вебе. В модулях воркспейса включаем запуски агентов, назначаем задачу на персону и подтверждаем её для запуска агентом. Подтверждение подписывает точный текст задачи.'
+    show: Web UI — Workspace modules (Agent runs on), task assigned to Builder persona, Confirm for agent runs clicked
+  - say:
+      en: 'On your machine, allow the workspace. tmgr shows the keys that sign your approvals and pins them, so a task signed by anyone else never starts.'
+      ru: 'На своей машине разрешаем воркспейс. tmgr показывает ключи, которыми подписаны одобрения, и закрепляет их, так что задача с чужой подписью не запустится.'
+    run: tmgr runner allow demo
+    wait: 3
+  - say:
+      en: 'Runner bind links the project to your local clone of the repository.'
+      ru: 'Команда runner bind связывает проект с вашей локальной копией репозитория.'
+    run: tmgr runner bind demo:SITE ~/acme-site
+    wait: 3
+  - say:
+      en: 'A queue rule sets what may start: workspace, project, persona, agent profile, folder, and how many agents at once. Adding the rule asks you to type I AGREE.'
+      ru: 'Правило очереди задаёт, что можно запускать: воркспейс, проект, персону, профиль агента, папку и сколько агентов одновременно. При добавлении правила нужно ввести I AGREE.'
+    run: tmgr queue rules add my-site --workspace demo --persona Builder --profile claude-code --repo ~/acme-site --project SITE --auto --max-concurrent 2
+    wait: 4
+  - say:
+      en: 'Queue enable turns the queue on in the background. Here we run one pickup pass right away with run-once, then check the session with tmgr agents.'
+      ru: 'Команда queue enable включает очередь в фоне. Здесь мы сразу запускаем один проход командой run-once и смотрим сессию через tmgr agents.'
+    run: tmgr queue enable && tmgr queue run-once && tmgr agents
+    wait: 5
+  - say:
+      en: 'Peek shows what the agent did. When the agent finishes, the queue pushes the branch and opens a pull request. Queue disable turns the queue off.'
+      ru: 'Команда peek показывает, что сделал агент. Когда агент закончил, очередь пушит ветку и открывает пулл-реквест. Команда queue disable выключает очередь.'
+    run: tmgr peek site-footer && tmgr queue disable
+    wait: 3
+  - say:
+      en: 'And tmgr autopilot builds whole agent teams on top of this queue. That is the last lesson in the series. Full documentation is at tmgr.dev/docs/cli.'
+      ru: 'А команда tmgr autopilot строит на этой очереди целые команды агентов. Это последний урок серии. Подробная документация на tmgr.dev/docs/cli.'
+    min: 5

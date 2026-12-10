@@ -1,0 +1,39 @@
+id: tmgr-cli-07-usage
+kind: terminal
+env:
+  - export PS1='~ $ '
+  - python3 {ROOT}/fixtures/seed-usage.py
+scenes:
+  - say:
+      en: 'Lesson seven: what your AI agents cost. tmgr reads the local logs of Claude Code and Codex, and counts tokens, cost and limits. The logs in this demo are generated.'
+      ru: 'Урок седьмой: сколько стоят ИИ-агенты. tmgr читает локальные логи Claude Code и Codex и считает токены, стоимость и лимиты. В демо используются сгенерированные логи.'
+  - say:
+      en: 'First, permission: logs are read only with your consent. tmgr keeps token counts, models, times and branches, never the text of prompts or replies.'
+      ru: 'Сначала разрешение: логи читаются только с вашего согласия. Хранятся счётчики токенов, модели, время и ветки, но никогда не текст запросов и ответов.'
+    run: tmgr usage consent allow
+    wait: 2
+  - say:
+      en: 'Usage for the week: cost by model, input and output tokens, and cache reads and writes. This is the API list-price equivalent, not your subscription bill.'
+      ru: 'Использование за неделю: стоимость по моделям, токены на вход и выход, чтение и запись кэша. Это эквивалент цены API по прайс-листу, а не ваш счёт по подписке.'
+    run: tmgr usage --week
+    wait: 2
+  - say:
+      en: 'The by flag groups usage by day, project, branch or task.'
+      ru: 'Флаг by группирует использование по дням, проектам, веткам или задачам.'
+    run: tmgr usage --week --by day
+    wait: 2
+  - say:
+      en: 'Grouped by branch, you can see right away which feature cost the most.'
+      ru: 'По веткам сразу видно, какая фича обошлась дороже всего.'
+    run: tmgr usage --week --by branch
+    wait: 2
+  - say:
+      en: 'Usage limits shows your rate-limit windows, the percentage used, and the time until reset.'
+      ru: 'Команда usage limits показывает окна лимитов, процент использования и время до сброса.'
+    run: tmgr usage limits
+    wait: 2
+  - say:
+      en: 'For Claude Code, the data comes from the status line hook. Run usage statusline install to preview the change, and add the install flag to apply it. Next: personas and a shared skills library.'
+      ru: 'Для Claude Code данные даёт хук статус-лайна. Запустите usage statusline install, чтобы увидеть изменение, и добавьте флаг install, чтобы применить его. Дальше: персоны и общая библиотека скиллов.'
+    run: tmgr usage statusline install
+    wait: 2

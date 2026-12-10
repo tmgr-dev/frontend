@@ -1,0 +1,25 @@
+id: tmgr-desktop-02-meetings
+kind: desktop
+platform: TMGR Desktop on macOS 14.2+, screen capture on the local Mac
+seed: a demo workspace with local Whisper model (large-v3-turbo) and local AI model configured, plus one short sample call recording and transcript
+scenes:
+  - say:
+      en: 'TMGR Desktop can record calls on your Mac, transcribe them locally, and turn action items into tasks with timecodes.'
+      ru: 'TMGR Desktop умеет записывать звонки на Mac, расшифровывать их локально и превращать пункты действий в задачи с таймкодами.'
+    show: Meeting transcripts page with Meeting recorder (beta) toggle on
+  - say:
+      en: 'Before recording, run the self-test to check your microphone and system audio. Confirm that participants were told, add an optional title, and click Record.'
+      ru: 'Перед записью запустите проверку, чтобы убедиться, что работают микрофон и системный звук. Подтвердите, что предупредили участников, введите название и нажмите Record.'
+    show: Run self-test showing Microphone OK and System audio OK, tick participants informed, click Record
+  - say:
+      en: 'Live meters track your voice and the call audio. You can mute the TMGR recording without muting your call, or drop a quick note at any moment. Click Stop when the call ends.'
+      ru: 'Индикаторы показывают ваш голос и звук звонка. Можно заглушить запись в TMGR, не выключая микрофон в звонке, или добавить быструю заметку. Когда звонок закончен, нажмите Stop.'
+    show: live You/Others meters, add a quick note, click Stop, local transcription progress
+  - say:
+      en: 'Open the finished recording to read or export the transcript, or run Process locally to get a summary, decisions and action items from your local AI model.'
+      ru: 'Откройте готовую запись, чтобы прочитать или экспортировать расшифровку, либо нажмите Process locally, чтобы локальная модель собрала саммари, решения и пункты действий.'
+    show: Recordings -> View -> Transcript and Insights (Summary, Decisions, Action items)
+  - say:
+      en: 'Send the transcript to Meeting transcripts, or import any text, Markdown, SRT or VTT file. Review the action items, edit titles, optionally save the transcript as a Meeting page, and create the tasks.'
+      ru: 'Отправьте расшифровку в Meeting transcripts или импортируйте файл txt, Markdown, SRT или VTT. Проверьте пункты действий, поправьте названия, при желании сохраните страницу встречи и создайте задачи.'
+    show: Review action items with Quote and Why, toggle Also save the transcript as a page, click Create tasks -> Done summary

@@ -74,6 +74,8 @@ async function run(step) {
     await el.selectOption(step.select.option);
   } else if (step.hover) {
     await move(step.hover);
+  } else if (step.press) {
+    await p.keyboard.press(step.press);
   } else if (step.scroll) {
     await p.mouse.wheel(0, step.scroll);
   }

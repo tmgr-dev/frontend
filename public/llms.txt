@@ -55,6 +55,7 @@ User docs as plain HTML pages. Every page exists in English and Russian.
 - [Plugins](https://tmgr.dev/docs/desktop/plugins): install plugins from GitHub, turn them on per workspace, and stay in control with signatures, permissions and safe mode
 - [AI agents in Manager Chat](https://tmgr.dev/docs/desktop/manager-chat): set up the tmgr runner on your computer, start AI agent sessions from the desktop Manager Chat, and answer their permission prompts, questions and cards in one window
 - [Talk to the Manager by voice](https://tmgr.dev/docs/desktop/manager-voice): dictate to Manager Chat, run it hands-free with Talk mode and voice commands, and use Walk Mode to list chats, hear a thread and send a message while the window is in the background
+- [Meeting recorder and transcripts](https://tmgr.dev/docs/desktop/meetings): record calls on your Mac, transcribe locally, extract local AI insights, or import a transcript and turn action items into tasks with timecodes
 - [1. Install and sign in](https://tmgr.dev/docs/cli/install-and-sign-in): install tmgr, sign in with a device code, pick a workspace and open the menu
 - [2. Tasks from the terminal](https://tmgr.dev/docs/cli/tasks-from-the-terminal): create, list and open tasks, move them on the board and script tmgr with JSON
 - [3. The start → done cycle](https://tmgr.dev/docs/cli/the-start-done-cycle): start a task, track time, link commits and finish with one command
@@ -103,6 +104,7 @@ User docs as plain HTML pages. Every page exists in English and Russian.
 - [Плагины](https://tmgr.dev/docs/ru/desktop/plugins): как устанавливать плагины из GitHub, включать их для рабочих пространств и сохранять контроль с помощью подписей, разрешений и безопасного режима
 - [AI-агенты в Manager Chat](https://tmgr.dev/docs/ru/desktop/manager-chat): как настроить раннер tmgr на своём компьютере, запускать сессии AI-агентов из Manager Chat в десктопном приложении и отвечать на их запросы разрешений, вопросы и карточки в одном окне
 - [Голосовое управление Менеджером](https://tmgr.dev/docs/ru/desktop/manager-voice): диктуйте в Manager Chat, управляйте им без рук в режиме Talk с голосовыми командами и используйте режим разговора, чтобы слушать чаты и отправлять сообщения, пока окно в фоне
+- [Запись встреч и расшифровки](https://tmgr.dev/docs/ru/desktop/meetings): записывайте звонки на Mac, расшифровывайте локально, получайте саммари от локальной модели или импортируйте расшифровку и превращайте пункты в задачи с таймкодами
 - [1. Установка и вход](https://tmgr.dev/docs/ru/cli/install-and-sign-in): установка tmgr, вход по коду устройства, выбор воркспейса и интерактивное меню
 - [2. Задачи из терминала](https://tmgr.dev/docs/ru/cli/tasks-from-the-terminal): создаём и смотрим задачи, двигаем их по доске и используем JSON в скриптах
 - [3. Рабочий цикл start → done](https://tmgr.dev/docs/ru/cli/the-start-done-cycle): старт задачи, таймер, связь коммитов с задачей и завершение одной командой

@@ -1,0 +1,52 @@
+id: tmgr-web-01-first-task
+kind: web
+start: /demosworkspace/list
+reset: web/reset-tasks.sql
+scenes:
+  - say:
+      en: 'TMGR in the browser, lesson one: your first task. Create it, track your time, and close it on the board.'
+      ru: 'TMGR в браузере, урок первый: первая задача. Создаём её, считаем время и закрываем на доске.'
+  - say:
+      en: 'New task is the button in the header. Type a title, set the priority and project, add a description, and click Create.'
+      ru: 'Новая задача открывается кнопкой в шапке. Пишем название, ставим приоритет и проект, добавляем описание и нажимаем Создать.'
+    steps:
+      - click: { css: '[data-sidebar="trigger"]', nth: 1 }
+        pause: 800
+      - fill: { placeholder: Task name, value: Update onboarding screenshots }
+      - fill:
+          {
+            css: '.cm-content',
+            value: Refresh the hero and board screenshots for the release notes.,
+          }
+      - click: { role: button, name: Create }
+        pause: 1500
+  - say:
+      en: 'The timer button tracks your time. The task is still in the backlog, so TMGR offers to move it to In progress. Accept, and the status changes while the timer runs.'
+      ru: 'Кнопка таймера считает ваше время. Задача ещё в бэклоге, поэтому TMGR предлагает перевести её в работу. Соглашаемся: статус меняется, таймер идёт.'
+    steps:
+      - click: { css: '[data-tour="task-form.timer"] button' }
+        pause: 1000
+      - click: { role: button, name: Ok }
+        pause: 2500
+      - click: { css: '[data-tour="task-form.timer"] button' }
+        pause: 1200
+  - say:
+      en: 'Comments record what is done. Your teammates see them, and so do the AI agents working on this task.'
+      ru: 'В комментариях отмечаем, что сделано. Их видят коллеги и ИИ-агенты, которые работают с этой задачей.'
+    steps:
+      - fill:
+          {
+            placeholder: 'Write a comment…',
+            value: Captured dark-mode screenshots and attached them to the PR.,
+          }
+      - press: Enter
+        pause: 1500
+  - say:
+      en: 'On the board, every column is a status. Drag the card to Completed, and the task is done. In the next lesson: workspace modules.'
+      ru: 'На доске каждая колонка это статус. Перетаскиваем карточку в колонку завершённых, и задача закрыта. В следующем уроке: модули воркспейса.'
+    steps:
+      - press: Escape
+        pause: 600
+      - click: { role: link, name: Board }
+        pause: 2000
+    min: 6
