@@ -17,7 +17,7 @@ If Pages is off, the Pages section shows a preview and a short description of th
 
 ## Create and nest pages {#create}
 
-Open Pages in the menu. Press **Create page** to add a page. The sidebar has **New page**, where you can also choose a page type: Plain page, Context, Person or Meeting.
+Open Pages in the menu. Press **Create page** to add a page. The sidebar has **New page**, where you can also choose a page type: Plain page, Context, Person or Meeting. The Pages section of the sidebar grows with the tree, so the whole sidebar scrolls. Two icon buttons next to the plus in its header open **All pages**, the whole tree, and the **Archive**.
 
 Type a title, then write in the editor:
 
@@ -96,7 +96,7 @@ If someone saves the page while you are editing, you see "Page changed elsewhere
 
 ## Archive {#archive}
 
-An archived page waits in the Archive. Open it with the **Archive** button in the Pages header. Each entry has **Restore** and **Delete permanently**. **Delete all** empties the Archive, and you have to type a word to confirm. Permanent deletion cannot be undone.
+An archived page waits in the Archive. Open it with the **Archive** icon in the Pages section of the sidebar, or the **Archive** button in the Pages header. Each entry has **Restore** and **Delete permanently**. **Delete all** empties the Archive, and you have to type a word to confirm. Permanent deletion cannot be undone.
 
 Archiving, restoring and deleting take the whole branch: the page and its subpages. A member can do it only if they are the author of every page in the branch. Otherwise only the workspace owner can. **Delete all** removes only the pages you are allowed to delete; the rest stay in the Archive, and you see "Some pages were kept".
 
