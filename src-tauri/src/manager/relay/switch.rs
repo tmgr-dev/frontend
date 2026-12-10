@@ -154,6 +154,12 @@ impl RelayPort for SwitchRelay {
   fn is_bound_runner(&self, machine: &str, device: &str, fp: &str) -> bool {
     self.cur().is_bound_runner(machine, device, fp)
   }
+  fn bound_runner_fp(&self, machine: &str) -> Option<String> {
+    self.cur().bound_runner_fp(machine)
+  }
+  fn is_trusted_runner(&self, device: &str, fp: &str) -> bool {
+    self.cur().is_trusted_runner(device, fp)
+  }
   fn rooms(&self) -> Result<Vec<RoomInfo>, String> {
     self.cur().rooms()
   }

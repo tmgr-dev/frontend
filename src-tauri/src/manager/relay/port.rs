@@ -129,6 +129,12 @@ pub trait RelayPort: Send + Sync {
   fn is_bound_runner(&self, _machine: &str, _device: &str, _fp: &str) -> bool {
     false
   }
+  fn bound_runner_fp(&self, _machine: &str) -> Option<String> {
+    None
+  }
+  fn is_trusted_runner(&self, _device: &str, _fp: &str) -> bool {
+    false
+  }
   fn trust_state(&self) -> Result<TrustState, String>;
   fn decide_join(&self, device_id: &str, accept: bool) -> Result<(), String>;
   fn revoke(&self, device_id: &str) -> Result<(), String>;

@@ -54,6 +54,9 @@ pub trait LocalPort: Send + Sync {
   fn resolve_dialog(&self, _room: &RoomRef, _dialog_id: &str, _option_index: Option<u8>, _cancel: Option<bool>, _presence: Option<tmgr_ipc::chat::DialogPresenceProof>) -> Result<(), String> {
     Err(NOT_RUNNING.to_owned())
   }
+  fn relay_self(&self) -> Result<tmgr_ipc::chat::RelaySelf, String> {
+    Err(NOT_RUNNING.to_owned())
+  }
   fn artifact_list(&self, _room: &RoomRef) -> Result<Vec<tmgr_ipc::artifacts::ArtifactSummary>, String> {
     Err(NOT_RUNNING.to_owned())
   }
@@ -368,6 +371,11 @@ impl LocalPort for RunnerLocal {
     let params = serde_json::json!({ "room": room });
     let val = self.runner.call(method::DISMISS_ALL_QUESTIONS, params)?;
     Ok(val.get("dismissed").and_then(Value::as_u64).unwrap_or(0) as usize)
+  }
+
+  fn relay_self(&self) -> Result<tmgr_ipc::chat::RelaySelf, String> {
+    let reply = self.runner.call(method::RELAY_SELF, Value::Null)?;
+    serde_json::from_value(reply).map_err(|e| format!("bad reply from the runner: {e}"))
   }
 
   fn resolve_dialog(&self, room: &RoomRef, dialog_id: &str, option_index: Option<u8>, cancel: Option<bool>, presence: Option<tmgr_ipc::chat::DialogPresenceProof>) -> Result<(), String> {

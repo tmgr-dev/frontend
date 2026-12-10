@@ -3171,6 +3171,21 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
       && g.st.trusted.iter().any(|d| d.id == device && d.fp == fp && !g.st.revoked.contains(&d.fp) && g.st.kind_of(&d.id, &d.fp) == Some("runner"))
   }
 
+  fn bound_runner_fp(&self, machine: &str) -> Option<String> {
+    let g = self.lock();
+    let device = g.st.bindings.get(machine)?;
+    g.st
+      .trusted
+      .iter()
+      .find(|d| &d.id == device && !g.st.revoked.contains(&d.fp) && !g.st.pending_revokes.iter().any(|p| p.target_fp == d.fp) && g.st.kind_of(&d.id, &d.fp) == Some("runner"))
+      .map(|d| d.fp.clone())
+  }
+
+  fn is_trusted_runner(&self, device: &str, fp: &str) -> bool {
+    let g = self.lock();
+    g.st.trusted.iter().any(|d| d.id == device && d.fp == fp && !g.st.revoked.contains(&d.fp) && !g.st.pending_revokes.iter().any(|p| p.target_fp == d.fp) && g.st.kind_of(&d.id, &d.fp) == Some("runner"))
+  }
+
   fn set_local_machine(&self, machine: &str) {
     if !machine.is_empty() {
       *self.local_machine.write().unwrap_or_else(|p| p.into_inner()) = machine.to_owned();

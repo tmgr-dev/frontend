@@ -2156,6 +2156,21 @@ fn a_send_skips_a_full_mobile_and_still_reaches_the_other_devices() {
 }
 
 #[test]
+fn only_the_trusted_runner_bound_to_a_machine_gives_its_fingerprint() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r) = runner_pair(&fake, &clock);
+  let m = join_as(&fake, &clock, &a, "Phone", "mobile");
+  assert_eq!(a.bound_runner_fp(&room().machine), Some(fp_of(&r)));
+  assert_eq!(a.bound_runner_fp("mx_0123456789abcdef"), None);
+  assert!(a.is_trusted_runner(&my_id(&r), &fp_of(&r)));
+  assert!(!a.is_trusted_runner(&my_id(&r), &fp_of(&m)));
+  assert!(!a.is_trusted_runner(&my_id(&m), &fp_of(&m)));
+  a.revoke(&my_id(&r)).unwrap();
+  assert_eq!(a.bound_runner_fp(&room().machine), None);
+  assert!(!a.is_trusted_runner(&my_id(&r), &fp_of(&r)));
+}
+
+#[test]
 fn a_full_target_runner_fails_the_send() {
   let (fake, clock) = (Fake::default(), Clock::new(T0));
   let (a, r) = runner_pair(&fake, &clock);
