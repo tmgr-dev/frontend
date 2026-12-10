@@ -9,6 +9,24 @@
 	>
 		<SidebarGroupLabel>{{ $t('pages.nav.sidebar.title') }}</SidebarGroupLabel>
 		<div class="absolute top-3.5 right-3 flex items-center gap-0.5">
+			<router-link
+				:to="`/${workspaceCode}/pages`"
+				:class="headerButtonClass"
+				:title="$t('pages.nav.sidebar.allPages')"
+				:aria-label="$t('pages.nav.sidebar.allPages')"
+				data-testid="pages-sidebar-all-pages"
+			>
+				<ListTree class="h-3.5 w-3.5" />
+			</router-link>
+			<router-link
+				:to="`/${workspaceCode}/pages/_/archive`"
+				:class="headerButtonClass"
+				:title="$t('pages.nav.sidebar.archive')"
+				:aria-label="$t('pages.nav.sidebar.archive')"
+				data-testid="pages-sidebar-archive"
+			>
+				<Archive class="h-3.5 w-3.5" />
+			</router-link>
 			<button
 				type="button"
 				class="flex h-5 w-5 items-center justify-center rounded text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
@@ -80,10 +98,7 @@
 			</template>
 			<template v-if="pages.length">
 				<div :class="subLabelClass">{{ $t('pages.nav.sidebar.tree') }}</div>
-				<div
-					class="max-h-[45vh] overflow-y-auto"
-					data-testid="pages-sidebar-tree"
-				>
+				<div data-testid="pages-sidebar-tree">
 					<Draggable
 						:model-value="visibleRoots"
 						group="pages"
@@ -115,20 +130,6 @@
 			</template>
 		</template>
 
-		<router-link
-			:to="`/${workspaceCode}/pages`"
-			class="mt-1 block rounded-md px-2 py-1 text-xs text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-		>
-			{{ $t('pages.nav.sidebar.allPages') }}
-		</router-link>
-		<router-link
-			:to="`/${workspaceCode}/pages/_/archive`"
-			class="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-		>
-			<Archive class="h-3 w-3" />
-			{{ $t('pages.nav.sidebar.archive') }}
-		</router-link>
-
 		<PagesTreeDialogs />
 	</SidebarGroup>
 </template>
@@ -152,7 +153,13 @@
 		sidebarPages,
 		visibleRootCount,
 	} from '@/utils/pagesTree';
-	import { Archive, ChevronDown, Plus, Upload } from 'lucide-vue-next';
+	import {
+		Archive,
+		ChevronDown,
+		ListTree,
+		Plus,
+		Upload,
+	} from 'lucide-vue-next';
 	import { computed, defineComponent, ref, toRef, watch } from 'vue';
 	import { useRoute } from 'vue-router';
 	import Draggable from 'vuedraggable';
@@ -171,6 +178,7 @@
 			Draggable,
 			PagesTreeDialogs,
 			PagesTreeNode,
+			ListTree,
 			Plus,
 			SidebarGroup,
 			SidebarGroupLabel,
@@ -191,6 +199,8 @@
 				);
 			const zone = useFileDrop((files) => io.openImport(null, files));
 			// Not a static class: see PagesTreeNode actionsClass.
+			const headerButtonClass =
+				'flex h-5 w-5 items-center justify-center rounded text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground';
 			const typePickerClass =
 				'flex h-5 w-4 items-center justify-center rounded text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground';
 
@@ -256,6 +266,7 @@
 				zone,
 				createRoot,
 				typePickerClass,
+				headerButtonClass,
 				createOptions: PAGE_CREATE_OPTIONS,
 			};
 		},
