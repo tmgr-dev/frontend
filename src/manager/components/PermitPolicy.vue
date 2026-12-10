@@ -52,13 +52,25 @@
 		data: () => ({
 			options: ['none', 'safe', 'presence', 'all'] as DesktopPermitPolicy[],
 		}),
+		watch: {
+			busy(now: boolean) {
+				if (!now) this.syncChecked();
+			},
+		},
 		methods: {
+			syncChecked() {
+				for (const input of this.$el.querySelectorAll(
+					'input[type=radio]',
+				) as NodeListOf<HTMLInputElement>) {
+					input.checked = input.value === this.value;
+				}
+			},
 			confirmAll(): boolean {
 				return window.confirm(this.$t('manager.permitPolicy.confirmAll'));
 			},
 			onPick(next: DesktopPermitPolicy, ev: Event) {
 				if (next === this.value) {
-					this.$emit('change', next);
+					if (next !== 'all') this.$emit('change', next);
 					return;
 				}
 				if (next === 'all' && !this.confirmAll()) {

@@ -100,6 +100,34 @@ impl Runner {
             && self.desktop_policy() == DesktopPolicy::All
             && peer_pid.is_some_and(|pid| outside_sessions(pid, roots, parent))
     }
+
+    pub(super) fn desktop_cards_run(
+        &self,
+        client: &str,
+        peer_pid: Option<i32>,
+        req: &RunCreateReq,
+    ) -> bool {
+        desktop_cards_run_with(client, peer_pid, req, &self.session_roots(), parent_of)
+    }
+}
+
+fn desktop_cards_run_with(
+    client: &str,
+    peer_pid: Option<i32>,
+    req: &RunCreateReq,
+    roots: &HashSet<i32>,
+    parent: impl Fn(i32) -> Option<i32>,
+) -> bool {
+    client == CLIENT_DESKTOP
+        && !req.manager
+        && local_interactive(req)
+        && req.clone_of.is_none()
+        && req.task.is_none()
+        && req.team.is_none()
+        && req.parent_session.is_none()
+        && !req.agent_work
+        && req.permission_mode.as_deref() != Some("bypass")
+        && peer_pid.is_some_and(|pid| outside_sessions(pid, roots, parent))
 }
 
 #[cfg(test)]
@@ -221,6 +249,72 @@ mod tests {
                 !privileged(&rt, CLIENT_DESKTOP, Some(500), &[], &r),
                 "{r:?}"
             );
+        }
+    }
+
+    type Change = fn(&mut RunCreateReq);
+
+    fn cards(client: &str, pid: Option<i32>, roots: &[i32], req: &RunCreateReq) -> bool {
+        let roots: HashSet<i32> = roots.iter().copied().collect();
+        desktop_cards_run_with(client, pid, req, &roots, tree())
+    }
+
+    #[test]
+    fn approvals_go_only_to_a_plain_desktop_run_started_outside_sessions() {
+        let plain = req();
+        assert!(cards(CLIENT_DESKTOP, Some(500), &[], &plain));
+        assert!(!cards(CLIENT_DESKTOP, Some(500), &[400], &plain));
+        assert!(!cards(CLIENT_DESKTOP, Some(500), &[500], &plain));
+        assert!(!cards(CLIENT_DESKTOP, None, &[], &plain));
+        assert!(!cards(CLIENT_DESKTOP, Some(999), &[], &plain));
+        for client in [CLIENT_WORKER, CLIENT_CLI, "mobile", "relay"] {
+            assert!(!cards(client, Some(500), &[], &plain), "{client}");
+        }
+    }
+
+    #[test]
+    fn approvals_are_refused_for_every_excluded_desktop_origin() {
+        let variants: [(&str, Change); 12] = [
+            ("manager", |r| r.manager = true),
+            ("autopilot", |r| r.unattended = true),
+            ("queue", |r| r.start_key = Some("k".into())),
+            ("link", |r| {
+                r.origin = Some(tmgr_ipc::api::Origin {
+                    link: "l_1".into(),
+                    generation: 1,
+                })
+            }),
+            ("clones", |r| {
+                r.clones = vec![tmgr_ipc::api::CloneSpec {
+                    name: "b".into(),
+                    clone_of: "s".into(),
+                }]
+            }),
+            ("clone_of", |r| r.clone_of = Some("s_parent".into())),
+            ("task", |r| {
+                r.task = Some(TaskRef {
+                    workspace_id: 1,
+                    task_id: 7,
+                })
+            }),
+            ("team", |r| {
+                r.team = Some(TeamLink {
+                    role: TeamRole::Lead,
+                    of: "t1".into(),
+                })
+            }),
+            ("handoff", |r| r.parent_session = Some("s_parent".into())),
+            ("agent_work", |r| r.agent_work = true),
+            ("bypass", |r| r.permission_mode = Some("bypass".into())),
+            ("bypass+no_sandbox", |r| {
+                r.permission_mode = Some("bypass".into());
+                r.no_sandbox = Some(tmgr_ipc::api::NoSandbox::default());
+            }),
+        ];
+        for (name, change) in variants {
+            let mut r = req();
+            change(&mut r);
+            assert!(!cards(CLIENT_DESKTOP, Some(500), &[], &r), "{name}: {r:?}");
         }
     }
 }

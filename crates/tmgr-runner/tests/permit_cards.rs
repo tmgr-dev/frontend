@@ -1181,6 +1181,46 @@ fn the_local_desktop_gets_approvals_under_every_policy() {
     assert!(e.starts_with("forbidden: "), "{e}");
 }
 
+type Change = fn(&mut RunCreateReq);
+
+#[test]
+fn desktop_approvals_stay_off_for_task_team_clone_and_bypass_runs_under_every_policy() {
+    if !sessions_available() {
+        return;
+    }
+    let mut fx = Fx::new();
+    fx.start();
+    let variants: [(&str, Change); 4] = [
+        ("task", |r| {
+            r.task = Some(tmgr_ipc::api::TaskRef {
+                workspace_id: 1,
+                task_id: 7,
+            })
+        }),
+        ("team", |r| {
+            r.team = Some(tmgr_ipc::api::TeamLink {
+                role: tmgr_ipc::api::TeamRole::Lead,
+                of: "t1".into(),
+            })
+        }),
+        ("clone_of", |r| r.clone_of = Some("s_missing".into())),
+        ("bypass", |r| r.permission_mode = Some("bypass".into())),
+    ];
+    for policy in ["presence", "all"] {
+        set_desktop_policy(&mut desktop(&fx), policy).unwrap();
+        for (name, change) in variants {
+            let mut r = fx.req("claude-code", true);
+            change(&mut r);
+            let e = desktop(&fx).create_run(r).unwrap_err().to_string();
+            assert!(
+                e.contains("permission_cards is accepted only"),
+                "{policy} {name}: {e}"
+            );
+        }
+    }
+    assert!(fx.client().list().unwrap().is_empty());
+}
+
 #[test]
 fn external_resume_stays_cli_only_even_when_desktop_may_answer_is_all() {
     let mut fx = Fx::new();

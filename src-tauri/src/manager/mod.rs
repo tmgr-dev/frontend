@@ -1505,7 +1505,7 @@ pub async fn manager_permit_policy_set<R: Runtime>(window: tauri::Webview<R>, ap
     return Err("not allowed from this window".to_owned());
   }
   let runner = runner_of(&app)?;
-  blocking(move || permit_policy::set(&runner, &desktop)).await
+  blocking(move || permit_policy::set(&runner, &desktop, &presence::confirm_desktop_all)).await
 }
 
 #[tauri::command]

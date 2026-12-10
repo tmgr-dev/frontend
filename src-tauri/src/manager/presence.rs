@@ -39,6 +39,24 @@ pub fn confirm_secret_reveal() -> Result<(), String> {
 pub fn confirm_secret_reveal() -> Result<(), String> {
   Err("Secure desktop reveal is not available on this platform".into())
 }
+
+pub const ALL_REASON: &str = "let the desktop answer every Manager prompt";
+
+#[cfg(target_os = "macos")]
+pub fn confirm_desktop_all() -> Result<(), String> {
+  let enclave = macos::SecureEnclave;
+  if !enclave.available() {
+    return Err("Touch ID is not available".into());
+  }
+  let ctx = enclave.authenticate(ALL_REASON)?;
+  enclave.release(ctx);
+  Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn confirm_desktop_all() -> Result<(), String> {
+  Err("Touch ID is not available on this platform".into())
+}
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const KEY_FILE: &str = "presence.key";
 

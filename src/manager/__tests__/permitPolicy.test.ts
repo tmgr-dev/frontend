@@ -5,7 +5,7 @@ import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import ts from 'typescript';
-import { createApp, h, nextTick, type Component } from 'vue';
+import { createApp, h, nextTick, reactive, type Component } from 'vue';
 import { createI18n } from 'vue-i18n';
 import manager from '../../locales/en/manager.json';
 import {
@@ -57,7 +57,8 @@ const i18n = createI18n({
 const mount = (props: Record<string, unknown>) => {
 	const el = document.createElement('div');
 	document.body.appendChild(el);
-	const app = createApp({ render: () => h(loadComponent(), props) }).use(i18n);
+	const comp = loadComponent();
+	const app = createApp({ render: () => h(comp, { ...props }) }).use(i18n);
 	app.mount(el);
 	return { el, unmount: () => (app.unmount(), el.remove()) };
 };
@@ -143,6 +144,46 @@ describe('PermitPolicy control', () => {
 		const { el, unmount } = mount({ value: 'presence', onChange });
 		pick(el, 'all');
 		expect(onChange).toHaveBeenCalledWith('all');
+		unmount();
+	});
+
+	it('does not ask again when All is clicked while already set', () => {
+		const confirm = jest.spyOn(window, 'confirm');
+		const onChange = jest.fn();
+		const { el, unmount } = mount({ value: 'all', onChange });
+		radios(el)
+			.find((r) => r.value === 'all')!
+			.click();
+		expect(confirm).not.toHaveBeenCalled();
+		expect(onChange).not.toHaveBeenCalled();
+		unmount();
+	});
+
+	it('shows the old value again when raising to All fails Touch ID', async () => {
+		jest.spyOn(window, 'confirm').mockReturnValue(true);
+		const props = reactive({
+			value: 'safe',
+			busy: false,
+			error: '',
+			onChange: jest.fn(),
+		});
+		const { el, unmount } = mount(props);
+		pick(el, 'all');
+		expect(props.onChange).toHaveBeenCalledWith('all');
+		props.busy = true;
+		await nextTick();
+		props.error = 'Touch ID was not confirmed';
+		props.busy = false;
+		await nextTick();
+		expect(radios(el).map((r) => r.checked)).toEqual([
+			false,
+			true,
+			false,
+			false,
+		]);
+		expect(el.querySelector('[role=alert]')!.textContent).toContain(
+			'Touch ID was not confirmed',
+		);
 		unmount();
 	});
 

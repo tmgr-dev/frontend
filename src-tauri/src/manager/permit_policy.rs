@@ -14,9 +14,12 @@ pub fn get(call: &dyn ChatCall) -> Result<PermitPolicyInfo, String> {
   read(call.call(method::PERMIT_POLICY, json!({})).map_err(outdated)?)
 }
 
-pub fn set(call: &dyn ChatCall, desktop: &str) -> Result<PermitPolicyInfo, String> {
+pub fn set(call: &dyn ChatCall, desktop: &str, confirm: &dyn Fn() -> Result<(), String>) -> Result<PermitPolicyInfo, String> {
   if !VALUES.contains(&desktop) {
     return Err("invalid policy value".to_owned());
+  }
+  if desktop == "all" {
+    confirm().map_err(|e| format!("Touch ID was not confirmed, so Desktop may answer was not changed to All ({e})"))?;
   }
   read(call.call(method::PERMIT_POLICY_SET, json!({ "desktop": desktop })).map_err(outdated)?)
 }
@@ -42,6 +45,10 @@ mod tests {
     Fake { log: Mutex::new(Vec::new()), reply }
   }
 
+  fn yes() -> Result<(), String> {
+    Ok(())
+  }
+
   fn info() -> Value {
     json!({ "desktop": "presence", "warning": "careful" })
   }
@@ -59,7 +66,7 @@ mod tests {
   fn set_sends_the_value_to_the_set_method() {
     for v in VALUES {
       let f = fake(Ok(info()));
-      set(&f, v).unwrap();
+      set(&f, v, &yes).unwrap();
       let log = f.log.lock().unwrap();
       assert_eq!(log[0].0, "permit.policy_set");
       assert_eq!(log[0].1, json!({ "desktop": v }));
@@ -70,7 +77,7 @@ mod tests {
   fn a_bad_value_never_reaches_the_runner() {
     let f = fake(Ok(info()));
     for v in ["", "ALL", "everything", "all "] {
-      assert_eq!(set(&f, v).unwrap_err(), "invalid policy value");
+      assert_eq!(set(&f, v, &yes).unwrap_err(), "invalid policy value");
     }
     assert!(f.log.lock().unwrap().is_empty());
   }
@@ -78,8 +85,35 @@ mod tests {
   #[test]
   fn an_old_runner_is_reported_as_outdated_and_refusals_pass_through() {
     assert_eq!(get(&fake(Err("unknown method: permit.policy".into()))).unwrap_err(), "runner_outdated");
-    assert_eq!(set(&fake(Err("unknown method: permit.policy_set".into())), "all").unwrap_err(), "runner_outdated");
-    let e = set(&fake(Err("forbidden: inside a session".into())), "none").unwrap_err();
+    assert_eq!(set(&fake(Err("unknown method: permit.policy_set".into())), "all", &yes).unwrap_err(), "runner_outdated");
+    let e = set(&fake(Err("forbidden: inside a session".into())), "none", &yes).unwrap_err();
     assert_eq!(e, "forbidden: inside a session");
+  }
+
+  #[test]
+  fn raising_to_all_needs_a_confirmed_touch_id_and_a_refusal_never_reaches_the_runner() {
+    let f = fake(Ok(info()));
+    for why in ["Canceled by user", "Touch ID is not available"] {
+      let e = set(&f, "all", &|| Err(why.to_owned())).unwrap_err();
+      assert!(e.starts_with("Touch ID was not confirmed") && e.contains(why), "{e}");
+    }
+    assert!(f.log.lock().unwrap().is_empty());
+    let asked = Mutex::new(0);
+    set(&f, "all", &|| {
+      *asked.lock().unwrap() += 1;
+      Ok(())
+    })
+    .unwrap();
+    assert_eq!(*asked.lock().unwrap(), 1);
+    assert_eq!(f.log.lock().unwrap()[0].1, json!({ "desktop": "all" }));
+  }
+
+  #[test]
+  fn lowering_or_any_value_below_all_never_asks_for_touch_id() {
+    for v in ["none", "safe", "presence"] {
+      let f = fake(Ok(info()));
+      set(&f, v, &|| panic!("Touch ID asked for {v}")).unwrap();
+      assert_eq!(f.log.lock().unwrap()[0].1, json!({ "desktop": v }));
+    }
   }
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.254
+
+- Runner (`TM-1276`): Approvals (permission cards) from the desktop app now go only to a plain session started by hand on this Mac. The runner refuses them when the request comes from inside an agent session, and for Manager, autopilot, queue, task, team, link, clone, fork-from-session (`clone_of`), handoff (`parent_session`) and bypass runs, under every "Desktop may answer" value, All included. The CLI rules do not change. Restart the runner to apply.
+
 ## 1.0.253
 
 - CLI (`TM-1282`): `tmgr ws create <name> [--code CODE]` creates a cloud workspace (always the cloud, whatever workspace is selected). It needs the new scope `workspaces:create`, which plain `tmgr login` now requests; a login from before this version ends in exit 5 with a hint, so run `tmgr login` again. A code that is already one of your workspaces is refused before any request.
