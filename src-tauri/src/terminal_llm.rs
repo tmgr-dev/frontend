@@ -131,7 +131,7 @@ const CLI_BASE_ENV: &[&str] = &[
 const CLAUDE_EXTRA_ENV: &[&str] = &["ANTHROPIC_API_KEY"];
 const CODEX_EXTRA_ENV: &[&str] = &["OPENAI_API_KEY", "CODEX_HOME"];
 
-fn claude_cli_args(prompt: &str) -> Vec<String> {
+fn claude_cli_args() -> Vec<String> {
   vec![
     "-p".into(),
     "--model".into(),
@@ -142,11 +142,10 @@ fn claude_cli_args(prompt: &str) -> Vec<String> {
     "--setting-sources".into(),
     String::new(),
     "--no-session-persistence".into(),
-    prompt.to_owned(),
   ]
 }
 
-fn codex_cli_args(prompt: &str) -> Vec<String> {
+fn codex_cli_args() -> Vec<String> {
   vec![
     "exec".into(),
     "--sandbox".into(),
@@ -161,7 +160,7 @@ fn codex_cli_args(prompt: &str) -> Vec<String> {
     "mcp_servers={}".into(),
     "-c".into(),
     "shell_environment_policy.inherit=none".into(),
-    prompt.to_owned(),
+    "-".into(),
   ]
 }
 
@@ -194,6 +193,27 @@ fn kill_process_group(pid: Option<u32>) {
   }
 }
 
+#[cfg(unix)]
+struct ProcessGroupGuard {
+  pid: Option<u32>,
+}
+
+#[cfg(unix)]
+impl ProcessGroupGuard {
+  fn terminate_now(&mut self) {
+    if let Some(pid) = self.pid.take() {
+      kill_process_group(Some(pid));
+    }
+  }
+}
+
+#[cfg(unix)]
+impl Drop for ProcessGroupGuard {
+  fn drop(&mut self) {
+    self.terminate_now();
+  }
+}
+
 async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(reader: Option<R>, limit: u64) -> Vec<u8> {
   let mut buf = Vec::new();
   if let Some(r) = reader {
@@ -207,6 +227,7 @@ async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(reader: Option<R>, limit:
 async fn run_cli_generate(
   program: &str,
   _args: &[String],
+  _prompt: &str,
   _extra_env: &[&str],
   _timeout: Duration,
   cancel_rx: &mut tokio::sync::oneshot::Receiver<()>,
@@ -223,6 +244,7 @@ async fn run_cli_generate(
 async fn run_cli_generate(
   program: &str,
   args: &[String],
+  prompt: &str,
   extra_env: &[&str],
   timeout: Duration,
   cancel_rx: &mut tokio::sync::oneshot::Receiver<()>,
@@ -231,14 +253,14 @@ async fn run_cli_generate(
     return Err(CliError::Cancelled);
   }
   // Isolate the CLI inside an empty temporary directory with a backend-specific env allowlist
-  // and its own process group so cancellation/timeout terminates all descendants.
+  // and its own process group; pass prompt via piped stdin so it never appears in process argv.
   let sandbox_dir = tempfile::tempdir().map_err(|err| CliError::Failed(format!("Failed to prepare isolated workspace: {err}")))?;
   let mut cmd = Command::new(program);
   cmd
     .args(args)
     .current_dir(sandbox_dir.path())
     .env_clear()
-    .stdin(Stdio::null())
+    .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
     .kill_on_drop(true)
@@ -257,16 +279,27 @@ async fn run_cli_generate(
       return Err(CliError::Failed(format!("Failed to launch {program} CLI: {err}")));
     }
   };
-  let child_pid = child.id();
+  let mut pg_guard = ProcessGroupGuard { pid: child.id() };
+  let stdin_pipe = child.stdin.take();
   let stdout_pipe = child.stdout.take();
   let stderr_pipe = child.stderr.take();
   let mut stdout_task = tokio::spawn(read_bounded(stdout_pipe, CLI_MAX_OUTPUT_BYTES));
   let mut stderr_task = tokio::spawn(read_bounded(stderr_pipe, CLI_MAX_OUTPUT_BYTES));
+  let prompt_bytes = prompt.as_bytes().to_vec();
+  let stdin_task = tokio::spawn(async move {
+    if let Some(mut pipe) = stdin_pipe {
+      let _ = tokio::io::AsyncWriteExt::write_all(&mut pipe, &prompt_bytes).await;
+      let _ = tokio::io::AsyncWriteExt::shutdown(&mut pipe).await;
+    }
+  });
 
-  let cleanup = |child: &mut tokio::process::Child,
+  let cleanup = |pg_guard: &mut ProcessGroupGuard,
+                 child: &mut tokio::process::Child,
+                 stdin_task: &tokio::task::JoinHandle<()>,
                  stdout_task: &tokio::task::JoinHandle<Vec<u8>>,
                  stderr_task: &tokio::task::JoinHandle<Vec<u8>>| {
-    kill_process_group(child_pid);
+    stdin_task.abort();
+    pg_guard.terminate_now();
     let _ = child.start_kill();
     stdout_task.abort();
     stderr_task.abort();
@@ -275,7 +308,7 @@ async fn run_cli_generate(
   let deadline = tokio::time::Instant::now() + timeout;
   let status = tokio::select! {
     _ = &mut *cancel_rx => {
-      cleanup(&mut child, &stdout_task, &stderr_task);
+      cleanup(&mut pg_guard, &mut child, &stdin_task, &stdout_task, &stderr_task);
       let _ = child.wait().await;
       return Err(CliError::Cancelled);
     }
@@ -283,12 +316,12 @@ async fn run_cli_generate(
       match res {
         Ok(Ok(status)) => status,
         Ok(Err(err)) => {
-          cleanup(&mut child, &stdout_task, &stderr_task);
+          cleanup(&mut pg_guard, &mut child, &stdin_task, &stdout_task, &stderr_task);
           let _ = child.wait().await;
           return Err(CliError::Failed(format!("Failed waiting for {program} CLI: {err}")));
         }
         Err(_) => {
-          cleanup(&mut child, &stdout_task, &stderr_task);
+          cleanup(&mut pg_guard, &mut child, &stdin_task, &stdout_task, &stderr_task);
           let _ = child.wait().await;
           return Err(CliError::Failed(format!("{program} CLI timed out after {}s", timeout.as_secs())));
         }
@@ -296,8 +329,9 @@ async fn run_cli_generate(
     }
   };
 
+  stdin_task.abort();
   // Terminate any lingering descendants that might still hold stdout/stderr open, then drain bounded.
-  kill_process_group(child_pid);
+  pg_guard.terminate_now();
   let drain_deadline = std::cmp::min(deadline, tokio::time::Instant::now() + CLI_DRAIN_GRACE);
   let (stdout_bytes, stderr_bytes) = tokio::select! {
     _ = &mut *cancel_rx => {
@@ -620,24 +654,24 @@ pub async fn terminal_ai_generate<R: Runtime>(
   let full_prompt = cli_prompt(&context);
   match mode {
     AiGenerateBackend::Claude => {
-      let command = run_cli_generate("claude", &claude_cli_args(&full_prompt), CLAUDE_EXTRA_ENV, CLI_TIMEOUT, &mut cancel_rx)
+      let command = run_cli_generate("claude", &claude_cli_args(), &full_prompt, CLAUDE_EXTRA_ENV, CLI_TIMEOUT, &mut cancel_rx)
         .await
         .map_err(CliError::into_message)?;
       Ok(AiGenerateResult { command, provider: "claude-haiku".into() })
     }
     AiGenerateBackend::Codex => {
-      let command = run_cli_generate("codex", &codex_cli_args(&full_prompt), CODEX_EXTRA_ENV, CLI_TIMEOUT, &mut cancel_rx)
+      let command = run_cli_generate("codex", &codex_cli_args(), &full_prompt, CODEX_EXTRA_ENV, CLI_TIMEOUT, &mut cancel_rx)
         .await
         .map_err(CliError::into_message)?;
       Ok(AiGenerateResult { command, provider: "codex".into() })
     }
     AiGenerateBackend::Auto => {
-      match run_cli_generate("claude", &claude_cli_args(&full_prompt), CLAUDE_EXTRA_ENV, CLI_TIMEOUT, &mut cancel_rx).await {
+      match run_cli_generate("claude", &claude_cli_args(), &full_prompt, CLAUDE_EXTRA_ENV, CLI_TIMEOUT, &mut cancel_rx).await {
         Ok(command) => return Ok(AiGenerateResult { command, provider: "claude-haiku".into() }),
         Err(CliError::Cancelled) => return Err("Command generation cancelled".into()),
         Err(err) => auto_errors.push(format!("Claude: {}", err.into_message())),
       }
-      match run_cli_generate("codex", &codex_cli_args(&full_prompt), CODEX_EXTRA_ENV, CLI_TIMEOUT, &mut cancel_rx).await {
+      match run_cli_generate("codex", &codex_cli_args(), &full_prompt, CODEX_EXTRA_ENV, CLI_TIMEOUT, &mut cancel_rx).await {
         Ok(command) => Ok(AiGenerateResult { command, provider: "codex".into() }),
         Err(CliError::Cancelled) => Err("Command generation cancelled".into()),
         Err(err) => {
@@ -897,24 +931,13 @@ mod tests {
   }
 
   #[test]
-  fn cli_args_use_official_claude_haiku_and_codex_exec() {
+  fn cli_args_use_official_claude_haiku_and_codex_exec_via_stdin() {
     assert_eq!(
-      claude_cli_args("hello"),
-      vec![
-        "-p",
-        "--model",
-        "haiku",
-        "--tools",
-        "",
-        "--strict-mcp-config",
-        "--setting-sources",
-        "",
-        "--no-session-persistence",
-        "hello"
-      ]
+      claude_cli_args(),
+      vec!["-p", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"]
     );
     assert_eq!(
-      codex_cli_args("hello"),
+      codex_cli_args(),
       vec![
         "exec",
         "--sandbox",
@@ -929,7 +952,7 @@ mod tests {
         "mcp_servers={}",
         "-c",
         "shell_environment_policy.inherit=none",
-        "hello"
+        "-"
       ]
     );
   }
@@ -946,7 +969,7 @@ mod tests {
   #[tokio::test]
   async fn cli_runner_reports_not_found_for_missing_binary() {
     let (_tx, mut rx) = tokio::sync::oneshot::channel();
-    let err = run_cli_generate("tmgr-nonexistent-cli-xyz-9999", &[], &[], Duration::from_secs(2), &mut rx).await;
+    let err = run_cli_generate("tmgr-nonexistent-cli-xyz-9999", &[], "hello", &[], Duration::from_secs(2), &mut rx).await;
     assert!(matches!(err, Err(CliError::NotFound(_))));
   }
 
@@ -955,7 +978,7 @@ mod tests {
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     let _ = tx.send(());
     // Missing binary would return NotFound if spawn ran; Cancelled proves spawn was skipped.
-    let err = run_cli_generate("tmgr-nonexistent-cli-xyz-9999", &[], &[], Duration::from_secs(2), &mut rx).await;
+    let err = run_cli_generate("tmgr-nonexistent-cli-xyz-9999", &[], "hello", &[], Duration::from_secs(2), &mut rx).await;
     assert!(matches!(err, Err(CliError::Cancelled)));
   }
 
