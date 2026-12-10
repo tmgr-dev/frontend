@@ -130,6 +130,19 @@ fn desktop_cards_run_with(
         && peer_pid.is_some_and(|pid| outside_sessions(pid, roots, parent))
 }
 
+pub(super) fn admit_cards(req: &mut RunCreateReq, cli: bool, desktop: bool) -> Result<(), ApiErr> {
+    if req.origin.is_some() {
+        req.permission_cards = false;
+    }
+    if req.permission_cards && !cli && !desktop {
+        return Err(api(
+            ErrorCode::Forbidden,
+            "permission_cards is accepted only for a manual run from the tmgr CLI or the desktop app",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::manager::tests::runner_with;
@@ -181,6 +194,29 @@ mod tests {
             json!({"profile": "claude-code", "cwd": "/w", "cols": 80, "rows": 24}),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn link_runs_never_get_approval_cards_and_other_unadmitted_runs_are_refused() {
+        let mut link = req();
+        link.permission_cards = true;
+        link.origin = Some(tmgr_ipc::api::Origin {
+            link: "laptop".into(),
+            generation: 3,
+        });
+        admit_cards(&mut link, false, false).unwrap();
+        assert!(!link.permission_cards);
+
+        let mut plain = req();
+        plain.permission_cards = true;
+        let e = admit_cards(&mut plain, false, false).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Forbidden);
+        for (cli, desktop) in [(true, false), (false, true)] {
+            let mut ok = req();
+            ok.permission_cards = true;
+            admit_cards(&mut ok, cli, desktop).unwrap();
+            assert!(ok.permission_cards);
+        }
     }
 
     #[test]
