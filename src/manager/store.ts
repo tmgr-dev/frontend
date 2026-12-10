@@ -52,6 +52,8 @@ import {
 	type Attachment,
 	type AuditEntry,
 	type ChatMessage,
+	type ManagerAgentId,
+	type ManagerAgentOption,
 	type MentionReq,
 	type ModelChoice,
 	type OpenQuestion,
@@ -90,6 +92,8 @@ export interface ManagerApi {
 	spawn: (req: SpawnRequest) => Promise<SpawnSessionResult | void>;
 	spawnProfiles?: typeof realApi.managerSpawnProfiles;
 	spawnTargets?: typeof realApi.managerSpawnTargets;
+	availableAgents?: typeof realApi.managerAvailableAgents;
+	startManager?: typeof realApi.managerStart;
 	machineShow?: typeof realApi.managerMachineShow;
 	machineAdd?: typeof realApi.managerMachineAdd;
 	switchAgent: typeof realApi.managerSwitchAgent;
@@ -683,6 +687,14 @@ export const createManagerStore = (api: ManagerApi) => {
 		terminalDraftBusyByRoom: {} as Record<string, boolean>,
 		dialogBusyByRoom: {} as Record<string, boolean>,
 		dialogErrorByRoom: {} as Record<string, string>,
+		managerStart: {
+			agents: [] as ManagerAgentOption[],
+			loaded: false,
+			agent: 'claude-code' as ManagerAgentId,
+			top: false,
+			busy: false,
+			error: '',
+		},
 		questionsBusyByRoom: {} as Record<string, boolean>,
 		pendingAnswerQuestionsByRoom: {} as Record<
 			string,
@@ -867,6 +879,65 @@ export const createManagerStore = (api: ManagerApi) => {
 				});
 				return;
 			}
+		},
+
+		async loadManagerAgents() {
+			if (!api.availableAgents) {
+				store.managerStart.loaded = true;
+				return;
+			}
+			try {
+				const list = await api.availableAgents();
+				store.managerStart.agents = list;
+				const installed = list.filter((a) => a.installed);
+				if (
+					installed.length > 0 &&
+					!installed.some((a) => a.id === store.managerStart.agent)
+				) {
+					store.managerStart.agent = installed[0].id;
+				}
+			} catch {
+				store.managerStart.agents = [];
+			} finally {
+				store.managerStart.loaded = true;
+			}
+		},
+
+		async startManager(agent?: ManagerAgentId, top?: boolean): Promise<boolean> {
+			if (!api.startManager || store.managerStart.busy) return false;
+			const picked = agent ?? store.managerStart.agent;
+			const useTop = top ?? store.managerStart.top;
+			store.managerStart.agent = picked;
+			store.managerStart.top = useTop;
+			store.managerStart.busy = true;
+			store.managerStart.error = '';
+			try {
+				await api.startManager(picked, useTop);
+				await store.loadRooms();
+				return true;
+			} catch (e) {
+				store.managerStart.error = spawnErrorText(e);
+				return false;
+			} finally {
+				store.managerStart.busy = false;
+			}
+		},
+
+		async startManagerAndResend(id: string): Promise<boolean> {
+			for (const [key, list] of Object.entries(store.messagesByRoom)) {
+				const m = list.find((x) => x.id === id);
+				if (!m) continue;
+				const info = store.rooms.find((r) => roomKey(r.room) === key);
+				if (info?.manager_running === true) {
+					await store.retry(id);
+					return true;
+				}
+				break;
+			}
+			const ok = await store.startManager();
+			if (!ok) return false;
+			await store.retry(id);
+			return true;
 		},
 
 		ingestActivity(event: ActivityEvent) {
@@ -2360,6 +2431,8 @@ export const useManagerStore = (): ManagerStore => {
 		spawn: realApi.managerSpawnSession,
 		spawnProfiles: realApi.managerSpawnProfiles,
 		spawnTargets: realApi.managerSpawnTargets,
+		availableAgents: realApi.managerAvailableAgents,
+		startManager: realApi.managerStart,
 		machineShow: realApi.managerMachineShow,
 		machineAdd: realApi.managerMachineAdd,
 		switchAgent: realApi.managerSwitchAgent,

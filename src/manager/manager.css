@@ -3513,6 +3513,85 @@ html.dark .manager .tools ul {
 	font-weight: 700;
 	font-size: 13px;
 }
+.manager .mgr-stopped-banner {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 12px 14px;
+	margin: 0 12px 8px;
+	border-radius: var(--r-panel);
+	background: var(--surface-2, var(--bg-2));
+	border: 1px solid var(--line);
+	color: var(--ink);
+}
+.manager .mgr-stopped-title {
+	font-weight: 700;
+	font-size: 13px;
+}
+.manager .mgr-stopped-hint {
+	font-size: 12px;
+	color: var(--ink-2);
+	margin-top: 2px;
+}
+.manager .mgr-stopped-controls {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 10px;
+}
+.manager .mgr-stopped-agents {
+	display: inline-flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.manager .mgr-stopped-chip {
+	appearance: none;
+	border: 1px solid var(--line);
+	background: var(--bg);
+	color: var(--ink-2);
+	border-radius: 999px;
+	padding: 4px 10px;
+	font-size: 12px;
+	font-weight: 600;
+	cursor: pointer;
+}
+.manager .mgr-stopped-chip.on {
+	background: var(--pri-soft, var(--accent-soft, rgba(59, 130, 246, 0.15)));
+	border-color: var(--pri, var(--accent, #3b82f6));
+	color: var(--pri, var(--accent, #3b82f6));
+}
+.manager .mgr-stopped-top {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	color: var(--ink-2);
+	cursor: pointer;
+}
+.manager .mgr-stopped-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	margin-left: auto;
+	flex-wrap: wrap;
+}
+.manager .mgr-stopped-cmd {
+	font-family: var(--mono, monospace);
+	font-size: 12px;
+	padding: 4px 8px;
+	border-radius: 6px;
+	background: var(--bg);
+	border: 1px solid var(--line);
+	color: var(--ink);
+}
+.manager .mgr-stopped-empty {
+	font-size: 12px;
+	color: var(--ink-2);
+}
+.manager .mgr-stopped-error {
+	font-size: 12px;
+	color: var(--fix-fg, #ef4444);
+}
 .manager .rlimit-line {
 	font-size: 12px;
 	margin-top: 2px;

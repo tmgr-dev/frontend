@@ -47,6 +47,7 @@ pub fn rooms(link: &dyn Link) -> Vec<RoomInfo> {
             capture_blocked: None,
             limit_hit: None,
             switch_bypass: false,
+            manager_running: None,
         })
         .collect()
 }

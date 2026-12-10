@@ -157,6 +157,7 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
                 capture_blocked: r.capture_blocked,
                 limit_hit: r.limit_hit.clone().filter(valid_limit_hit),
                 switch_bypass: r.switch_bypass,
+                manager_running: r.manager_running,
             }
         })
         .collect();
@@ -523,6 +524,7 @@ mod tests {
             capture_blocked: None,
             limit_hit: None,
             switch_bypass: false,
+            manager_running: None,
         }
     }
 

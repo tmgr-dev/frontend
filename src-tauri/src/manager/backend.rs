@@ -179,6 +179,8 @@ pub struct RoomInfo {
   pub limit_hit: Option<tmgr_ipc::api::LimitHit>,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub switch_bypass: bool,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub manager_running: Option<bool>,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub switch_available: bool,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -478,6 +480,7 @@ impl ManagerBackend for StubBackend {
         capture_blocked: None,
         limit_hit: None,
         switch_bypass: false,
+        manager_running: Some(true),
         switch_available: false,
         can_stop: false,
         can_dismiss_questions: true,
@@ -513,6 +516,7 @@ impl ManagerBackend for StubBackend {
           capture_blocked: None,
           limit_hit: None,
           switch_bypass: false,
+          manager_running: None,
           switch_available: true,
           can_stop: true,
           can_dismiss_questions: true,

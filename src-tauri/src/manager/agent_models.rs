@@ -17,6 +17,33 @@ pub struct ModelChoice {
   pub label: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ManagerAgentOption {
+  pub id: String,
+  pub label: String,
+  pub installed: bool,
+}
+
+pub fn available_manager_agents(home: Option<&Path>) -> Vec<ManagerAgentOption> {
+  let dirs = cli_dirs(home);
+  available_manager_agents_in(&dirs)
+}
+
+pub(crate) fn available_manager_agents_in(dirs: &[PathBuf]) -> Vec<ManagerAgentOption> {
+  [
+    ("claude-code", "Claude Code", "claude"),
+    ("codex", "Codex", "codex"),
+    ("agy", "Antigravity", "agy"),
+  ]
+  .into_iter()
+  .map(|(id, label, bin)| ManagerAgentOption {
+    id: id.to_owned(),
+    label: label.to_owned(),
+    installed: find_cli(bin, dirs).is_some(),
+  })
+  .collect()
+}
+
 fn valid_value(value: &str) -> bool {
   (1..=MAX_VALUE_LEN).contains(&value.len())
     && value.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'/' | b'#' | b'-' | b'@'))
@@ -425,6 +452,19 @@ mod tests {
     fn missing_command_is_an_error() {
       let dir = tempfile::tempdir().unwrap();
       assert!(run_models_at(&dir.path().join("nope"), &["models"], dir.path(), SHORT, 1024).is_err());
+    }
+
+    #[test]
+    fn available_manager_agents_detects_installed_binaries() {
+      let dir = tempfile::tempdir().unwrap();
+      let claude = dir.path().join("claude");
+      std::fs::write(&claude, "#!/bin/sh\nexit 0\n").unwrap();
+      std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+      let list = available_manager_agents_in(&[dir.path().to_path_buf()]);
+      assert_eq!(list.len(), 3);
+      assert!(list.iter().find(|a| a.id == "claude-code").unwrap().installed);
+      assert!(!list.iter().find(|a| a.id == "codex").unwrap().installed);
+      assert!(!list.iter().find(|a| a.id == "agy").unwrap().installed);
     }
   }
 }

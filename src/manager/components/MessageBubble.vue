@@ -49,7 +49,28 @@
 					>{{ deliveryText }}</span
 				>
 				<button
-					v-if="showRetry"
+					v-if="showStartAndResend"
+					type="button"
+					class="qcancel pri"
+					:disabled="managerStartBusy"
+					@click="$emit('start-and-resend', message.id)"
+				>
+					{{
+						managerStartBusy
+							? $t('manager.startManager.starting')
+							: $t('manager.startManager.startAndResend')
+					}}
+				</button>
+				<button
+					v-else-if="showCopyStartCommand"
+					type="button"
+					class="qcancel"
+					@click="$emit('copy-start-command')"
+				>
+					{{ $t('manager.startManager.copyCommand') }}
+				</button>
+				<button
+					v-if="showRetry && !showStartAndResend"
 					type="button"
 					class="qcancel"
 					:title="
@@ -261,6 +282,7 @@
 	import { defineComponent, type PropType } from 'vue';
 	import {
 		canRetry,
+		isNoManagerError,
 		isQueuedWhy,
 		REVOKE_PENDING_REASON,
 		SEND_TIMEOUT_REASON,
@@ -327,6 +349,8 @@
 			delivery: { type: Object as PropType<Delivery>, default: undefined },
 			deliveryWho: { type: String, default: '' },
 			deliveryMachine: { type: String, default: '' },
+			managerRunning: { type: Boolean, default: false },
+			managerStartBusy: { type: Boolean, default: false },
 		},
 		emits: [
 			'reply',
@@ -337,6 +361,8 @@
 			'quote-selection',
 			'cancel-queued',
 			'retry',
+			'start-and-resend',
+			'copy-start-command',
 			'open-artifact',
 		],
 		data() {
@@ -355,6 +381,21 @@
 			},
 			showRetry(): boolean {
 				return canRetry(this.delivery) && !this.message.mention;
+			},
+			isNoManagerFailure(): boolean {
+				return (
+					this.showRetry &&
+					!this.managerRunning &&
+					this.message.room.kind === 'manager' &&
+					this.delivery?.state === 'failed' &&
+					isNoManagerError(this.delivery.reason)
+				);
+			},
+			showStartAndResend(): boolean {
+				return this.isNoManagerFailure && this.roomLocal;
+			},
+			showCopyStartCommand(): boolean {
+				return this.isNoManagerFailure && !this.roomLocal;
 			},
 			queuedText(): string {
 				return isQueuedWhy(this.queuedWhy)

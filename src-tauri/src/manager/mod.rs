@@ -1462,6 +1462,46 @@ pub(crate) fn build_remote_spawn_params(req: &ManagerSpawnReq) -> Result<serde_j
 }
 
 #[tauri::command]
+pub async fn manager_available_agents<R: Runtime>(app: AppHandle<R>) -> Result<Vec<agent_models::ManagerAgentOption>, String> {
+  let home = app.path().home_dir().ok();
+  blocking(move || Ok(agent_models::available_manager_agents(home.as_deref()))).await
+}
+
+#[tauri::command]
+pub async fn manager_start<R: Runtime>(
+  window: tauri::Webview<R>,
+  app: AppHandle<R>,
+  agent: String,
+  top: Option<bool>,
+) -> Result<tmgr_ipc::chat::StartManagerRes, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  if !matches!(agent.as_str(), "claude-code" | "codex" | "agy") {
+    return Err("agent must be claude-code, codex or agy".to_owned());
+  }
+  let runner = runner_of(&app)?;
+  let req = tmgr_ipc::chat::StartManagerReq { agent, top };
+  let params = serde_json::to_value(&req).map_err(|e| e.to_string())?;
+  let res = blocking(move || {
+    let reply = runner
+      .chat_call_within(
+        tmgr_ipc::chat::method::START_MANAGER,
+        params,
+        std::time::Duration::from_secs(95),
+      )
+      .map_err(outdated)?;
+    serde_json::from_value::<tmgr_ipc::chat::StartManagerRes>(reply)
+      .map_err(|e| format!("unexpected runner reply: {e}"))
+  })
+  .await;
+  if res.is_ok() {
+    let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  }
+  res
+}
+
+#[tauri::command]
 pub async fn manager_spawn_profiles<R: Runtime>(app: AppHandle<R>) -> Result<Vec<SpawnProfile>, String> {
   let home = app.path().home_dir().ok();
   blocking(move || Ok(load_spawn_profiles(user_agents_dir(home.as_deref()).as_deref()))).await

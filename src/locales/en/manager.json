@@ -681,6 +681,21 @@
 		"label": "Session rate limit reached",
 		"title": "Usage limit reached"
 	},
+	"startManager": {
+		"label": "Manager is not running",
+		"title": "Manager isn't running on {machine}",
+		"localHint": "Start a manager agent on this machine to send messages and coordinate sessions.",
+		"remoteHint": "Run this command on that machine to start its manager agent.",
+		"agentLabel": "Manager agent",
+		"checkingAgents": "Checking installed agents…",
+		"noAgentsInstalled": "Install Claude Code, Codex, or Antigravity CLI to start a manager on this machine.",
+		"topToggle": "Top manager (reach other machines)",
+		"startButton": "Start Manager",
+		"starting": "Starting…",
+		"startAndResend": "Start Manager & resend",
+		"copyCommand": "Copy command",
+		"copied": "Copied"
+	},
 	"activity": {
 		"working": "Working…",
 		"toolsUsed": "Tools used ({count})"

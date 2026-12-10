@@ -400,6 +400,7 @@ impl ChatState {
                     capture_blocked: None,
                     limit_hit: None,
                     switch_bypass: false,
+                    manager_running: None,
                     room: room.clone(),
                 },
                 unread: false,

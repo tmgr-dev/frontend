@@ -569,6 +569,109 @@ impl Runner {
         Ok(serde_json::json!({ "dismissed": dismissed }))
     }
 
+    fn handle_start_manager(
+        self: &Arc<Self>,
+        conn: &Arc<Conn>,
+        p: &Value,
+    ) -> Result<Value, ApiErr> {
+        if conn.client != CLIENT_CLI && conn.client != CLIENT_DESKTOP {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "starting the manager requires the local CLI or desktop app",
+            ));
+        }
+        let req: tmgr_ipc::chat::StartManagerReq = params(p)?;
+        if !crate::manager::MANAGER_PROFILES.contains(&req.agent.as_str()) {
+            return Err(bad(
+                "agent must be claude-code, codex or agy".into(),
+            ));
+        }
+        let cwd = tmgr_ipc::dirs::manager_dir(&self.cfg.dir);
+        tmgr_ipc::dirs::ensure_private_leaf(&cwd).map_err(|e| {
+            api(
+                ErrorCode::Internal,
+                format!("cannot prepare the manager folder: {e}"),
+            )
+        })?;
+        let run_req = RunCreateReq {
+            manager: true,
+            team: None,
+            finish_marker: false,
+            parent_session: None,
+            spawn_card: None,
+            prompt: None,
+            clones: Vec::new(),
+            profile: req.agent.clone(),
+            task: None,
+            cwd: cwd.display().to_string(),
+            name: Some("manager".into()),
+            model: None,
+            cols: 120,
+            rows: 40,
+            bundle: None,
+            bundle_sha256: None,
+            cwd_pin: None,
+            origin: None,
+            permission_mode: None,
+            start_key: None,
+            clone_of: None,
+            trust_cwd: None,
+            trust_via_repo: None,
+            agent_work: false,
+            cloud: None,
+            unattended: false,
+            exe_pin: None,
+            argv_sha256: None,
+            no_sandbox: None,
+            external_resume: None,
+            permission_cards: false,
+            checkpoints: false,
+        };
+        let info = self.create_manager_run(run_req, req.top)?;
+        self.chat.wake_rooms_sync();
+        let owner_only = crate::manager::session_automation_blocked(&info).is_some();
+        if !owner_only {
+            let top = crate::mgr_rpc::top::is_top(&self.cfg.dir);
+            let bytes = crate::manager::prompt_bytes(&crate::manager::first_prompt(top));
+            let deadline = Instant::now() + Duration::from_secs(90);
+            let mut delivered = false;
+            while Instant::now() < deadline {
+                let Some(session) = self.session(&info.id) else {
+                    break;
+                };
+                if session.is_exited() {
+                    return Err(api(
+                        ErrorCode::Internal,
+                        "manager session exited before reaching its prompt",
+                    ));
+                }
+                if session.input_at_prompt(&bytes, Instant::now()).is_ok() {
+                    delivered = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            if !delivered {
+                if let Some(session) = self.session(&info.id) {
+                    if !session.is_exited() {
+                        super::terminate(&session);
+                    }
+                }
+                self.chat.wake_rooms_sync();
+                return Err(api(
+                    ErrorCode::Internal,
+                    "the manager agent did not reach its prompt in time",
+                ));
+            }
+        }
+        Ok(to_json(&tmgr_ipc::chat::StartManagerRes {
+            session_id: info.id,
+            name: info.name,
+            agent: req.agent,
+            owner_message_only: owner_only,
+        }))
+    }
+
     fn handle_propose_remote_spawn(&self, conn: &Arc<Conn>, p: &Value) -> Result<Value, ApiErr> {
         if conn.client != CLIENT_CLI && conn.client != CLIENT_DESKTOP {
             return Err(api(
@@ -1468,6 +1571,7 @@ impl Runner {
             }
             chat_method::PROPOSE_REMOTE_SPAWN => self.handle_propose_remote_spawn(conn, p),
             chat_method::SPAWN_TARGETS => self.handle_spawn_targets(conn),
+            chat_method::START_MANAGER => self.handle_start_manager(conn, p),
             chat_method::ARTIFACT_LIST => {
                 let q: tmgr_ipc::artifacts::ArtifactListParams = params(p)?;
                 self.require_artifact_client(conn, &q.room)?;

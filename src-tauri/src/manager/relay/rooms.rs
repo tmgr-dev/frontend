@@ -63,6 +63,8 @@ pub struct IndexRoom {
   pub limit_hit: Option<tmgr_ipc::api::LimitHit>,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub switch_bypass: bool,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub manager_running: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -220,5 +222,31 @@ mod tests {
     .unwrap();
     assert!(index.is_valid());
     assert_eq!(index.rooms[0].capture_blocked, None);
+  }
+
+  #[test]
+  fn index_room_deserializes_manager_running_leniently() {
+    let omitted: IndexRoom = serde_json::from_value(json!({
+      "room": { "kind": "manager", "machine": "mx_local" },
+      "title": "Manager"
+    }))
+    .unwrap();
+    assert_eq!(omitted.manager_running, None);
+
+    let stopped: IndexRoom = serde_json::from_value(json!({
+      "room": { "kind": "manager", "machine": "mx_local" },
+      "title": "Manager",
+      "manager_running": false
+    }))
+    .unwrap();
+    assert_eq!(stopped.manager_running, Some(false));
+
+    let running: IndexRoom = serde_json::from_value(json!({
+      "room": { "kind": "manager", "machine": "mx_local" },
+      "title": "Manager",
+      "manager_running": true
+    }))
+    .unwrap();
+    assert_eq!(running.manager_running, Some(true));
   }
 }

@@ -21,7 +21,9 @@ import type {
 	FollowerResult,
 	HistoryParams,
 	MachineLine,
+	ManagerAgentOption,
 	ManagerMachine,
+	StartManagerResult,
 	ModelChoice,
 	PairResult,
 	PermitChoice,
@@ -387,6 +389,27 @@ export const onManagerTrust = (handler: () => void): Promise<UnlistenFn> =>
 
 // STUB: no backend for the manager audit log yet
 export const managerAudit = async (): Promise<AuditEntry[]> => [];
+
+export const managerAvailableAgents = async (): Promise<
+	ManagerAgentOption[]
+> => {
+	try {
+		const list = await invoke<ManagerAgentOption[]>('manager_available_agents');
+		return Array.isArray(list) ? list : [];
+	} catch (e) {
+		if (commandMissing(e)) return [];
+		throw e;
+	}
+};
+
+export const managerStart = (
+	agent: string,
+	top?: boolean,
+): Promise<StartManagerResult> =>
+	invoke<StartManagerResult>('manager_start', {
+		agent,
+		...(top !== undefined ? { top } : {}),
+	});
 
 export const managerSpawnProfiles = async (): Promise<SpawnProfile[]> => {
 	try {

@@ -307,6 +307,7 @@ export interface RoomInfo {
 	capture_blocked?: CaptureBlocked;
 	limit_hit?: LimitHit;
 	switch_bypass?: boolean;
+	manager_running?: boolean;
 	switch_available?: boolean;
 	can_stop?: boolean;
 	can_rename?: boolean;
@@ -400,6 +401,21 @@ export interface SpawnProfile {
 	label: string;
 	bypass: boolean;
 	builtin: boolean;
+}
+
+export type ManagerAgentId = 'claude-code' | 'codex' | 'agy';
+
+export interface ManagerAgentOption {
+	id: ManagerAgentId;
+	label: string;
+	installed: boolean;
+}
+
+export interface StartManagerResult {
+	session_id: string;
+	name: string;
+	agent: string;
+	owner_message_only?: boolean;
 }
 
 export interface SpawnRequest {

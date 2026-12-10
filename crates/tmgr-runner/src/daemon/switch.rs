@@ -468,6 +468,7 @@ impl Runner {
             None,
             None,
             Some(staged),
+            None,
         )
         .map(|(info, ..)| info)
     }

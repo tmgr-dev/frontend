@@ -43,6 +43,8 @@ probes!(
   manager_take_focus_room,
   manager_stage_draft,
   manager_take_staged_draft,
+  manager_available_agents,
+  manager_start,
   manager_spawn_profiles,
   manager_spawn_session,
   manager_activity_snapshot,
@@ -794,6 +796,13 @@ fn terminal_manager_chat_bridge_is_scoped_correctly() {
   for label in ["main", "decisions", "outbox"] {
     assert!(denied(label, "manager_stage_draft"), "stage_draft on {label}");
     assert!(denied(label, "manager_take_staged_draft"), "take_staged_draft on {label}");
+  }
+  for cmd in ["manager_available_agents", "manager_start"] {
+    assert!(call("manager", cmd).is_ok(), "manager {cmd}");
+    assert!(child_call("manager", cmd).is_ok(), "docked manager {cmd}");
+    for label in ["main", "decisions", "outbox", "terminal"] {
+      assert!(denied(label, cmd), "{cmd} denied on {label}");
+    }
   }
 }
 

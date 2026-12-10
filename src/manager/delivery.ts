@@ -205,6 +205,23 @@ export const failureReason = (body: string): string => {
 export const isFailureNote = (body: string): boolean =>
 	body.startsWith('Not delivered');
 
+export const isNoManagerError = (reason?: string): boolean =>
+	typeof reason === 'string' &&
+	reason.toLowerCase().includes('no manager is running');
+
+export const buildManagerStartCommand = (
+	agent: string,
+	top = false,
+): string => {
+	const safeAgent =
+		agent === 'claude-code' || agent === 'codex' || agent === 'agy'
+			? agent
+			: 'claude-code';
+	return top
+		? `tmgr manager start --agent ${safeAgent} --top`
+		: `tmgr manager start --agent ${safeAgent}`;
+};
+
 export const newMessageId = (): string => {
 	const bytes = new Uint8Array(16);
 	crypto.getRandomValues(bytes);

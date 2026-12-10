@@ -227,7 +227,11 @@
 						:delivery-by-id="store.delivery"
 						:delivery-who="deliveryWho"
 						:delivery-machine="deliveryMachine"
+						:manager-running="activeInfo?.manager_running === true"
+						:manager-start-busy="store.managerStart.busy"
 						@retry="store.retry"
+						@start-and-resend="store.startManagerAndResend"
+						@copy-start-command="copyManagerStartCommand"
 						:tools-by-message="store.toolsByMessage"
 						:calls-by-message="store.callsByMessage"
 						:activity="
@@ -370,6 +374,25 @@
 							)
 						"
 						@open-settings="focusPermitPolicy"
+					/>
+					<ManagerStoppedBanner
+						v-if="
+							activeInfo?.room.kind === 'manager' &&
+							activeInfo.manager_running === false
+						"
+						:machine-label="deliveryMachine"
+						:local="activeInfo.local === true"
+						:agents="store.managerStart.agents"
+						:agents-loaded="store.managerStart.loaded"
+						:agent="store.managerStart.agent"
+						:top="store.managerStart.top"
+						:busy="store.managerStart.busy"
+						:error="store.managerStart.error"
+						:copied="managerCmdCopied"
+						@update:agent="store.managerStart.agent = $event"
+						@update:top="store.managerStart.top = $event"
+						@start="onStartManager"
+						@copy-command="copyManagerStartCommand"
 					/>
 					<RateLimitBanner
 						v-if="activeInfo?.limit_hit && activeInfo.room.kind === 'session'"
@@ -750,6 +773,8 @@
 	import PollCard from './components/PollCard.vue';
 	import QuestionsPocketPopover from './components/QuestionsPocketPopover.vue';
 	import RateLimitBanner from './components/RateLimitBanner.vue';
+	import ManagerStoppedBanner from './components/ManagerStoppedBanner.vue';
+	import { buildManagerStartCommand } from './delivery';
 	import RemotePolicy from './components/RemotePolicy.vue';
 	import RunnerAddedNotice from './components/RunnerAddedNotice.vue';
 	import SearchPanel from './components/SearchPanel.vue';
@@ -864,6 +889,7 @@
 			MiniOutboxDialog,
 			NewSessionDialog,
 			RateLimitBanner,
+			ManagerStoppedBanner,
 			ResetIdentityDialog,
 			RunnerAddedNotice,
 			RevokeConfirmDialog,
@@ -1122,6 +1148,8 @@
 					viewMode: 'viewer' as 'viewer' | 'list' | 'create',
 				},
 				inlineArtifactRefreshToken: 0,
+				managerCmdCopied: false,
+				managerCmdCopiedTimer: null as ReturnType<typeof setTimeout> | null,
 				inlineArtifactBusy: false,
 				artifactDialog: null as {
 					name: string;
@@ -1223,6 +1251,7 @@
 				void this.pairing.refreshMachines();
 			});
 			void this.store.init();
+			void this.store.loadManagerAgents();
 			void this.takeFocusSession();
 			void this.takeStagedDraft();
 			void onManagerFocusRoom(() => void this.takeFocusSession())
@@ -1291,6 +1320,10 @@
 			window.removeEventListener('focus', this.onWindowFocus);
 			window.removeEventListener('resize', this.onWindowResize);
 			document.removeEventListener('visibilitychange', this.onVisibilityChange);
+			if (this.managerCmdCopiedTimer) {
+				clearTimeout(this.managerCmdCopiedTimer);
+				this.managerCmdCopiedTimer = null;
+			}
 			this.trust.dispose();
 		},
 		methods: {
@@ -1929,6 +1962,30 @@
 			},
 			copy(text: string) {
 				void copyText(text);
+			},
+			onStartManager(payload: {
+				agent: import('./types').ManagerAgentId;
+				top: boolean;
+			}) {
+				void this.store.startManager(payload.agent, payload.top);
+			},
+			copyManagerStartCommand(cmd?: string) {
+				const text =
+					typeof cmd === 'string' && cmd.length > 0
+						? cmd
+						: buildManagerStartCommand(
+								this.store.managerStart.agent,
+								this.store.managerStart.top,
+							);
+				void copyText(text);
+				this.managerCmdCopied = true;
+				if (this.managerCmdCopiedTimer) {
+					clearTimeout(this.managerCmdCopiedTimer);
+				}
+				this.managerCmdCopiedTimer = setTimeout(() => {
+					this.managerCmdCopied = false;
+					this.managerCmdCopiedTimer = null;
+				}, 2000);
 			},
 			openReader(message: ChatMessage) {
 				this.expandedMessageId = message.id;

@@ -36,6 +36,8 @@
 						:delivery-who="deliveryWho"
 						:delivery-machine="deliveryMachine"
 						:room-local="roomLocal"
+						:manager-running="managerRunning"
+						:manager-start-busy="managerStartBusy"
 						:selected-text="
 							selected?.messageId === row.message.id &&
 							selected?.roomKey === roomKey
@@ -50,6 +52,8 @@
 						@copy-selection="copySelected(row.message)"
 						@cancel-queued="$emit('cancel-queued', $event)"
 						@retry="$emit('retry', $event)"
+						@start-and-resend="$emit('start-and-resend', $event)"
+						@copy-start-command="$emit('copy-start-command')"
 						@open-artifact="$emit('open-artifact', $event)"
 					>
 						<template #decision="slotProps">
@@ -218,6 +222,8 @@
 			},
 			deliveryWho: { type: String, default: '' },
 			deliveryMachine: { type: String, default: '' },
+			managerRunning: { type: Boolean, default: false },
+			managerStartBusy: { type: Boolean, default: false },
 			activity: {
 				type: Object as PropType<ActivityView | null>,
 				default: null,
@@ -256,6 +262,8 @@
 			'send-immediate-reply',
 			'cancel-queued',
 			'retry',
+			'start-and-resend',
+			'copy-start-command',
 			'open-room',
 			'inject',
 			'open-artifact',

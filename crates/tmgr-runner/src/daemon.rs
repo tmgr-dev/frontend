@@ -5355,6 +5355,15 @@ impl Runner {
             .map(|(info, _, _, _)| info)
     }
 
+    pub(super) fn create_manager_run(
+        self: &Arc<Self>,
+        req: RunCreateReq,
+        top: Option<bool>,
+    ) -> Result<SessionInfo, ApiErr> {
+        self.create_run_staged(req, true, None, None, None, None, None, top)
+            .map(|(info, _, _, _)| info)
+    }
+
     fn create_orchestrator(
         self: &Arc<Self>,
         req: OrchestratorCreateReq,
@@ -5469,6 +5478,7 @@ impl Runner {
             resume_ctx,
             grant,
             None,
+            None,
         )
     }
 
@@ -5482,6 +5492,7 @@ impl Runner {
         resume_ctx: Option<ResumeCtx>,
         grant: Option<&unrestricted::PinGrant>,
         staged_handoff: Option<StagedHandoff>,
+        manager_top: Option<bool>,
     ) -> Result<(SessionInfo, bool, bool, &'static str), ApiErr> {
         check_external_resume(&req, manual, restore_from, resume_ctx.as_ref())?;
         if grant.is_some() && !req.manager {
@@ -5499,6 +5510,14 @@ impl Runner {
                 grant.is_some(),
             )
             .map_err(|(c, m)| api(c, m))?;
+            if let Some(top) = manager_top {
+                crate::mgr_rpc::top::apply_top(&self.cfg.dir, Some(top)).map_err(|e| {
+                    api(
+                        ErrorCode::Internal,
+                        format!("cannot update the top manager flag: {e}"),
+                    )
+                })?;
+            }
         }
         check_no_sandbox_admission(&req, manual)?;
         let external = req.external_resume.clone();

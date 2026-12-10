@@ -34,6 +34,7 @@ pub mod method {
     pub const LIFECYCLE: &str = "chat.lifecycle";
     pub const PROPOSE_REMOTE_SPAWN: &str = "chat.propose_remote_spawn";
     pub const SPAWN_TARGETS: &str = "chat.spawn_targets";
+    pub const START_MANAGER: &str = "chat.start_manager";
     pub const ARTIFACT_LIST: &str = "chat.artifact.list";
     pub const ARTIFACT_READ: &str = "chat.artifact.read";
     pub const ARTIFACT_WRITE: &str = "chat.artifact.write";
@@ -1034,6 +1035,24 @@ pub struct RoomInfo {
     pub limit_hit: Option<crate::api::LimitHit>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub switch_bypass: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager_running: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartManagerReq {
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartManagerRes {
+    pub session_id: String,
+    pub name: String,
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_message_only: bool,
 }
 
 fn lenient_capture_blocked<'de, D>(d: D) -> Result<Option<CaptureBlocked>, D::Error>

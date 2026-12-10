@@ -1269,6 +1269,7 @@ impl Chat {
             capture_blocked: None,
             limit_hit: None,
             switch_bypass: false,
+            manager_running: Some(live.is_some()),
         }];
         let live_id = live.map(|s| s.id.as_str());
         let mut sessions: Vec<&SessionInfo> = sessions
@@ -1324,6 +1325,7 @@ impl Chat {
                     })
                 }),
                 switch_bypass: s.permission_mode.as_deref() == Some("bypass") || s.no_sandbox,
+                manager_running: None,
             });
         }
         out
@@ -3008,5 +3010,25 @@ mod tests {
         let r = ingest_busy(&c, &room, 1).unwrap();
         assert!(!r.delivered);
         assert_eq!(c.queued_ids(&room), restart_ids(&room, 1..=1));
+    }
+
+    #[test]
+    fn rooms_reports_manager_running_state() {
+        let t = tempfile::tempdir().unwrap();
+        let c = Chat::open(t.path());
+        let rooms = c.rooms(&[], None);
+        assert_eq!(rooms[0].room.kind, tmgr_ipc::chat::RoomKind::Manager);
+        assert_eq!(rooms[0].manager_running, Some(false));
+
+        let mut mgr = session_info("s_aaaaaaaaaa");
+        mgr.manager = true;
+        let sess = session_info("s_bbbbbbbbbb");
+        let rooms = c.rooms(&[mgr.clone(), sess.clone()], None);
+        assert_eq!(rooms[0].manager_running, Some(true));
+        assert_eq!(rooms[1].manager_running, None);
+
+        mgr.state.kind = StateKind::Exited;
+        let rooms = c.rooms(&[mgr, sess], None);
+        assert_eq!(rooms[0].manager_running, Some(false));
     }
 }
