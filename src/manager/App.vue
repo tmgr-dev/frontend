@@ -52,6 +52,7 @@
 				@toggle="remotePolicy.setAsk"
 			/>
 			<PermitPolicy
+				v-if="permitPolicy.showInline && !trust.panelOpen"
 				:value="permitPolicy.desktop"
 				:warning="permitPolicy.warning"
 				:outdated="permitPolicy.outdated"
@@ -623,7 +624,18 @@
 			@add-device="trust.openAddDevice()"
 			@enter-code="trust.openEnterCode()"
 			@close="trust.closePanel()"
-		/>
+		>
+			<template #settings>
+				<PermitPolicy
+					:value="permitPolicy.desktop"
+					:warning="permitPolicy.warning"
+					:outdated="permitPolicy.outdated"
+					:busy="permitPolicy.busy"
+					:error="permitPolicy.error"
+					@change="permitPolicy.setDesktop"
+				/>
+			</template>
+		</DevicesPanel>
 		<MessageReaderDialog
 			v-else-if="expandedMessage"
 			:message="expandedMessage"
@@ -1701,10 +1713,15 @@
 			cancelTalkStopAgent() {
 				talkMode.cancelStopAgent();
 			},
-			focusPermitPolicy() {
+			async focusPermitPolicy() {
+				this.trust.openPanel();
+				await this.$nextTick();
 				const box = document.querySelector('.mgr-permit-policy');
 				box?.scrollIntoView({ block: 'center' });
-				box?.querySelector<HTMLInputElement>('input:checked, input')?.focus();
+				(
+					box?.querySelector<HTMLInputElement>('input:checked') ??
+					box?.querySelector<HTMLInputElement>('input')
+				)?.focus();
 			},
 			openVoiceSettings() {
 				this.onSelectTab('voice');

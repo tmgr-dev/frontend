@@ -99,6 +99,16 @@ describe('PermitPolicy control', () => {
 		unmount();
 	});
 
+	it('emits when the already selected option is clicked', () => {
+		const onChange = jest.fn();
+		const { el, unmount } = mount({ value: 'presence', onChange });
+		radios(el)
+			.find((r) => r.value === 'presence')!
+			.click();
+		expect(onChange).toHaveBeenCalledWith('presence');
+		unmount();
+	});
+
 	it('emits a safer choice without asking', () => {
 		const confirm = jest.spyOn(window, 'confirm');
 		const onChange = jest.fn();
@@ -160,8 +170,19 @@ describe('PermitPolicy control', () => {
 	});
 });
 
+const memory = (seed: Record<string, string> = {}) => {
+	const data = { ...seed };
+	return {
+		data,
+		getItem: (k: string) => data[k] ?? null,
+		setItem: (k: string, v: string) => {
+			data[k] = v;
+		},
+	};
+};
+
 describe('permit policy store', () => {
-	const setup = (over: Partial<PermitPolicyApi> = {}) => {
+	const setup = (over: Partial<PermitPolicyApi> = {}, storage = memory()) => {
 		const api: PermitPolicyApi = {
 			policy: jest.fn(async () => ({ desktop: 'safe' as const })),
 			set: jest.fn(async (d: string) => ({
@@ -170,7 +191,7 @@ describe('permit policy store', () => {
 			})),
 			...over,
 		};
-		return { api, store: createPermitPolicyStore(api) };
+		return { api, storage, store: createPermitPolicyStore(api, storage) };
 	};
 
 	it('defaults to presence and loads the runner value', async () => {
@@ -210,5 +231,69 @@ describe('permit policy store', () => {
 		await store.refresh();
 		expect(store.outdated).toBe(true);
 		expect(store.error).toBe('');
+	});
+});
+
+describe('permit policy inline visibility', () => {
+	const api = (desktop: 'presence' | 'all' = 'presence') => ({
+		policy: jest.fn(async () => ({ desktop })),
+		set: jest.fn(async (d: string) => ({ desktop: d as 'all' })),
+	});
+
+	it('asks once: shown on first run, hidden after a pick, even after restart', async () => {
+		const storage = memory();
+		const first = createPermitPolicyStore(api(), storage);
+		await first.refresh();
+		expect(first.showInline).toBe(true);
+		await first.setDesktop('presence');
+		expect(first.showInline).toBe(false);
+		const restarted = createPermitPolicyStore(api(), storage);
+		await restarted.refresh();
+		expect(restarted.showInline).toBe(false);
+	});
+
+	it('stays hidden when a non-default value is already set', async () => {
+		const store = createPermitPolicyStore(api('all'), memory());
+		await store.refresh();
+		expect(store.showInline).toBe(false);
+	});
+
+	it('does not mark a failed save as chosen', async () => {
+		const storage = memory();
+		const failing = {
+			...api(),
+			set: jest.fn(async () => {
+				throw new Error('boom');
+			}),
+		};
+		const store = createPermitPolicyStore(failing, storage);
+		await store.refresh();
+		await store.setDesktop('none');
+		expect(storage.data).toEqual({});
+		expect(store.showInline).toBe(true);
+	});
+
+	it('keeps warnings, errors and outdated runner visible after a choice', async () => {
+		const storage = memory({ 'manager.permitPolicy.chosen': '1' });
+		const warned = createPermitPolicyStore(
+			{
+				policy: async () => ({ desktop: 'presence', warning: 'careful' }),
+				set: async () => ({ desktop: 'presence' }),
+			},
+			storage,
+		);
+		await warned.refresh();
+		expect(warned.showInline).toBe(true);
+		const old = createPermitPolicyStore(
+			{
+				policy: async () => {
+					throw new Error('runner_outdated');
+				},
+				set: async () => ({ desktop: 'presence' }),
+			},
+			storage,
+		);
+		await old.refresh();
+		expect(old.showInline).toBe(true);
 	});
 });

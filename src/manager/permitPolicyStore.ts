@@ -8,20 +8,71 @@ export interface PermitPolicyApi {
 }
 
 const OUTDATED = 'runner_outdated';
+const CHOSEN_KEY = 'manager.permitPolicy.chosen';
+
+export interface ChosenStorage {
+	getItem(key: string): string | null;
+	setItem(key: string, value: string): void;
+}
+
+const defaultStorage = (): ChosenStorage | null => {
+	try {
+		return localStorage;
+	} catch {
+		return null;
+	}
+};
+
+const readChosen = (storage: ChosenStorage | null): boolean => {
+	try {
+		return storage?.getItem(CHOSEN_KEY) === '1';
+	} catch {
+		return false;
+	}
+};
+
+const writeChosen = (storage: ChosenStorage | null) => {
+	try {
+		storage?.setItem(CHOSEN_KEY, '1');
+	} catch {
+		return;
+	}
+};
 
 const message = (e: unknown): string =>
 	e instanceof Error ? e.message : String(e);
 
-export const createPermitPolicyStore = (api: PermitPolicyApi) => {
+export const createPermitPolicyStore = (
+	api: PermitPolicyApi,
+	storage: ChosenStorage | null = defaultStorage(),
+) => {
 	const store = reactive({
 		desktop: 'presence' as DesktopPermitPolicy,
 		warning: '',
 		outdated: false,
 		busy: false,
 		error: '',
+		chosen: readChosen(storage),
+
+		get needsAnswer(): boolean {
+			return !store.chosen && store.desktop === 'presence';
+		},
+
+		get showInline(): boolean {
+			return (
+				store.needsAnswer ||
+				store.outdated ||
+				store.warning !== '' ||
+				store.error !== ''
+			);
+		},
 
 		apply(info: PermitPolicyInfo) {
 			store.desktop = info.desktop;
+			if (info.desktop !== 'presence' && !store.chosen) {
+				store.chosen = true;
+				writeChosen(storage);
+			}
 			store.warning = info.warning ?? '';
 			store.outdated = false;
 		},
@@ -40,6 +91,8 @@ export const createPermitPolicyStore = (api: PermitPolicyApi) => {
 			store.error = '';
 			try {
 				store.apply(await api.set(desktop));
+				store.chosen = true;
+				writeChosen(storage);
 			} catch (e) {
 				const text = message(e);
 				if (text === OUTDATED) store.outdated = true;

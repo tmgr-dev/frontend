@@ -14,6 +14,7 @@
 					:value="o"
 					:checked="value === o"
 					@change="onPick(o, $event)"
+					@click="o === value && onPick(o, $event)"
 				/>
 				<span
 					>{{ $t(`manager.permitPolicy.${o}`)
@@ -56,7 +57,10 @@
 				return window.confirm(this.$t('manager.permitPolicy.confirmAll'));
 			},
 			onPick(next: DesktopPermitPolicy, ev: Event) {
-				if (next === this.value) return;
+				if (next === this.value) {
+					this.$emit('change', next);
+					return;
+				}
 				if (next === 'all' && !this.confirmAll()) {
 					(ev.target as HTMLInputElement).checked = false;
 					const prev = this.$el.querySelector(

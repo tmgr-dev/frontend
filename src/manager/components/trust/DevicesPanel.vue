@@ -10,6 +10,7 @@
 		>
 			<h2 id="trust-devices-title">{{ $t('manager.trust.devices.title') }}</h2>
 			<p>{{ $t('manager.trust.devices.hint') }}</p>
+			<slot name="settings" />
 			<p v-if="keyMismatch.length > 0" class="mgr-error" role="alert">
 				{{ $t('manager.trust.devices.keyMismatch') }}
 			</p>

@@ -161,6 +161,20 @@ describe('trust components', () => {
 		expect(html).toContain('Reset chat identity');
 	});
 
+	it('DevicesPanel renders the settings slot', async () => {
+		const html = await render(
+			'DevicesPanel',
+			{ devices },
+			{
+				settings: () => require('vue').h('div', { class: 'mgr-permit-policy' }),
+			},
+		);
+		expect(html).toContain('mgr-permit-policy');
+		expect(await render('DevicesPanel', { devices })).not.toContain(
+			'mgr-permit-policy',
+		);
+	});
+
 	it('DevicesPanel offers a kind confirmation only on rows that allow it', async () => {
 		const rows: TrustDevice[] = [
 			devices[0],
