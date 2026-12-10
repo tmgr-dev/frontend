@@ -496,6 +496,7 @@ pub fn run() {
       terminal::shell_kill,
       terminal::shell_open_link,
       terminal_llm::terminal_llm_suggest,
+      terminal_llm::terminal_ai_generate,
       #[cfg(unix)]
       decisions::decisions_open_count,
       #[cfg(unix)]

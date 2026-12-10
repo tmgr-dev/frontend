@@ -339,6 +339,7 @@ const APP_COMMANDS: &[&str] = &[
   "manager_stt_settings_set",
   "manager_stt_llm_chat",
   "terminal_llm_suggest",
+  "terminal_ai_generate",
   "manager_stt_transcribe",
   "manager_llm_catalog",
   "manager_llm_download",

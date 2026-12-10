@@ -1,9 +1,13 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::ErrorKind;
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Runtime, State, Webview};
 use tmgr_redact::{looks_secret, parse_reply, prepare_context};
+use tokio::process::Command;
 use zeroize::Zeroizing;
 
 use crate::manager::stt::cloud::{self, VoiceLlmSettings};
@@ -13,9 +17,29 @@ use crate::terminal::{require_label, LABEL};
 
 const BUILTIN_ORIGIN: &str = "builtin";
 const TIMEOUT_MS: u64 = 4000;
+const EXPLICIT_TIMEOUT_MS: u64 = 15_000;
+const CLI_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_TOKENS: u32 = 64;
-const MIN_GAP: Duration = Duration::from_secs(1);
+const EXPLICIT_MAX_TOKENS: u32 = 128;
+const MIN_GAP: Duration = Duration::from_millis(350);
 const CACHE_SIZE: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AiGenerateBackend {
+  #[default]
+  Auto,
+  Llm,
+  Claude,
+  Codex,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiGenerateResult {
+  pub command: String,
+  pub provider: String,
+}
 
 pub const SYSTEM_PROMPT: &str = "You complete shell commands for a terminal user. \
 Reply with exactly one single-line shell command and nothing else: no markdown, no code fences, no explanation, no comments. \
@@ -54,11 +78,83 @@ pub fn build_request(model: &str, input: &SuggestInput) -> Option<Vec<u8>> {
 }
 
 pub async fn suggest(llm: &VoiceLlmSettings, key: Option<Zeroizing<String>>, input: &SuggestInput<'_>) -> Result<Option<String>, String> {
+  suggest_with_budget(llm, key, input, TIMEOUT_MS, MAX_TOKENS).await
+}
+
+async fn suggest_with_budget(
+  llm: &VoiceLlmSettings,
+  key: Option<Zeroizing<String>>,
+  input: &SuggestInput<'_>,
+  timeout_ms: u64,
+  max_tokens: u32,
+) -> Result<Option<String>, String> {
   let Ok(prompt) = prepare_context(input.line, input.cwd, input.recent, input.last_exit, input.home) else {
     return Ok(None);
   };
-  let reply = cloud::llm_chat_with(llm, key, SYSTEM_PROMPT, &prompt, TIMEOUT_MS, MAX_TOKENS).await?;
+  let reply = cloud::llm_chat_with(llm, key, SYSTEM_PROMPT, &prompt, timeout_ms, max_tokens).await?;
   Ok(parse_reply(&reply))
+}
+
+fn normalize_ai_prompt(raw: &str) -> Result<String, String> {
+  let trimmed = raw.trim();
+  let stripped = trimmed.strip_prefix('#').unwrap_or(trimmed).trim();
+  if stripped.is_empty() {
+    return Err("Enter a description of the command to generate".into());
+  }
+  Ok(format!("# {stripped}"))
+}
+
+fn cli_prompt(context: &str) -> String {
+  format!("{SYSTEM_PROMPT}\n\n{context}\n\nReply with ONLY the single-line shell command.")
+}
+
+fn claude_cli_args(prompt: &str) -> Vec<String> {
+  vec!["-p".into(), "--model".into(), "haiku".into(), prompt.to_owned()]
+}
+
+fn codex_cli_args(prompt: &str) -> Vec<String> {
+  vec!["exec".into(), "--sandbox".into(), "read-only".into(), "--skip-git-repo-check".into(), prompt.to_owned()]
+}
+
+enum CliError {
+  NotFound(String),
+  Failed(String),
+}
+
+impl CliError {
+  fn into_message(self) -> String {
+    match self {
+      CliError::NotFound(m) | CliError::Failed(m) => m,
+    }
+  }
+}
+
+async fn run_cli_generate(program: &str, args: &[String], timeout: Duration) -> Result<String, CliError> {
+  let mut cmd = Command::new(program);
+  cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+  let output = match tokio::time::timeout(timeout, cmd.output()).await {
+    Ok(Ok(out)) => out,
+    Ok(Err(err)) if err.kind() == ErrorKind::NotFound => {
+      return Err(CliError::NotFound(format!("{program} CLI is not installed or not in PATH")));
+    }
+    Ok(Err(err)) => {
+      return Err(CliError::Failed(format!("Failed to launch {program} CLI: {err}")));
+    }
+    Err(_) => {
+      return Err(CliError::Failed(format!("{program} CLI timed out after {}s", timeout.as_secs())));
+    }
+  };
+  if !output.status.success() {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let snippet: String = stderr.trim().chars().take(200).collect();
+    return Err(CliError::Failed(if snippet.is_empty() {
+      format!("{program} CLI exited with status {}", output.status)
+    } else {
+      format!("{program} CLI failed: {snippet}")
+    }));
+  }
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  parse_reply(&stdout).ok_or_else(|| CliError::Failed(format!("{program} CLI returned an empty or unsafe command")))
 }
 
 type CacheKey = (String, String, String, String, String);
@@ -194,6 +290,93 @@ pub async fn terminal_llm_suggest<R: Runtime>(
   Ok(result)
 }
 
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn terminal_ai_generate<R: Runtime>(
+  webview: Webview<R>,
+  app: AppHandle<R>,
+  prompt: String,
+  cwd: Option<String>,
+  recent: Vec<String>,
+  last_exit: Option<i32>,
+  backend: Option<AiGenerateBackend>,
+) -> Result<AiGenerateResult, String> {
+  require_label(webview.label(), LABEL)?;
+  let hash_line = normalize_ai_prompt(&prompt)?;
+  let home = home_dir();
+  let input = SuggestInput { line: &hash_line, cwd: cwd.as_deref(), recent: &recent, last_exit, home: home.as_deref() };
+  let context = prepare_context(input.line, input.cwd, input.recent, input.last_exit, input.home)
+    .map_err(|_| "Prompt appears to contain a secret and was not sent".to_string())?;
+  let mode = backend.unwrap_or_default();
+
+  let settings = tauri::async_runtime::spawn_blocking({
+    let app = app.clone();
+    move || cloud::load_settings(&app)
+  })
+  .await
+  .map_err(|e| e.to_string())??;
+
+  let try_llm = matches!(mode, AiGenerateBackend::Auto | AiGenerateBackend::Llm);
+  if try_llm {
+    let llm_ready = consented(&settings.llm);
+    if llm_ready {
+      let resolved = if !settings.llm.builtin_model.is_empty() {
+        llm_runtime::running_credentials(&app, &settings.llm.builtin_model).map(|(base_url, key)| {
+          let mut llm = settings.llm.clone();
+          llm.base_url = base_url;
+          llm.allow_remote = false;
+          (llm, Some(key), "builtin-llm".to_owned())
+        })
+      } else {
+        let base = settings.llm.base_url.clone();
+        let key = tauri::async_runtime::spawn_blocking(move || cloud::get_llm_api_key_for_base(&base))
+          .await
+          .map_err(|e| e.to_string())??;
+        Some((settings.llm.clone(), key, "openai-compat".to_owned()))
+      };
+      if let Some((llm, api_key, provider)) = resolved {
+        let cmd = suggest_with_budget(&llm, api_key, &input, EXPLICIT_TIMEOUT_MS, EXPLICIT_MAX_TOKENS)
+          .await?
+          .ok_or_else(|| "Model returned an empty or unsafe command".to_string())?;
+        return Ok(AiGenerateResult { command: cmd, provider });
+      }
+      if mode == AiGenerateBackend::Llm {
+        return Err("Built-in LLM server is not running. Start it in Manager Settings.".into());
+      }
+    } else if mode == AiGenerateBackend::Llm {
+      return Err("Terminal LLM predictions are not enabled. Configure a local or OpenAI-compatible LLM in Manager Settings.".into());
+    }
+  }
+
+  let full_prompt = cli_prompt(&context);
+  match mode {
+    AiGenerateBackend::Claude => {
+      let command = run_cli_generate("claude", &claude_cli_args(&full_prompt), CLI_TIMEOUT)
+        .await
+        .map_err(CliError::into_message)?;
+      Ok(AiGenerateResult { command, provider: "claude-haiku".into() })
+    }
+    AiGenerateBackend::Codex => {
+      let command = run_cli_generate("codex", &codex_cli_args(&full_prompt), CLI_TIMEOUT)
+        .await
+        .map_err(CliError::into_message)?;
+      Ok(AiGenerateResult { command, provider: "codex".into() })
+    }
+    AiGenerateBackend::Auto => match run_cli_generate("claude", &claude_cli_args(&full_prompt), CLI_TIMEOUT).await {
+      Ok(command) => Ok(AiGenerateResult { command, provider: "claude-haiku".into() }),
+      Err(CliError::NotFound(_)) => match run_cli_generate("codex", &codex_cli_args(&full_prompt), CLI_TIMEOUT).await {
+        Ok(command) => Ok(AiGenerateResult { command, provider: "codex".into() }),
+        Err(CliError::NotFound(_)) => Err(
+          "No LLM configured and neither claude nor codex CLI was found. Configure a local/OpenAI-compatible LLM in Manager Settings.".into(),
+        ),
+        Err(err) => Err(err.into_message()),
+      },
+      Err(err) => Err(err.into_message()),
+    },
+    AiGenerateBackend::Llm => unreachable!(),
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -301,8 +484,8 @@ mod tests {
     assert!(gate.begin("a", t0 + Duration::from_secs(5)).is_none());
     assert!(gate.begin("b", t0).is_some());
     drop(f);
-    assert!(gate.begin("a", t0 + Duration::from_millis(500)).is_none());
-    assert!(gate.begin("a", t0 + Duration::from_millis(1100)).is_some());
+    assert!(gate.begin("a", t0 + Duration::from_millis(200)).is_none());
+    assert!(gate.begin("a", t0 + Duration::from_millis(400)).is_some());
   }
 
   #[test]
@@ -427,5 +610,33 @@ mod tests {
     let (base, _rx) = mock_llm("echo $(whoami)");
     let input = SuggestInput { line: "ec", cwd: None, recent: &[], last_exit: None, home: None };
     assert_eq!(suggest(&llm(&base), None, &input).await.unwrap(), None);
+  }
+
+  #[test]
+  fn normalize_ai_prompt_strips_hash_and_rejects_empty() {
+    assert_eq!(normalize_ai_prompt("# find big files").unwrap(), "# find big files");
+    assert_eq!(normalize_ai_prompt("  find big files ").unwrap(), "# find big files");
+    assert!(normalize_ai_prompt("   ").is_err());
+    assert!(normalize_ai_prompt("#   ").is_err());
+  }
+
+  #[test]
+  fn cli_args_use_official_claude_haiku_and_codex_exec() {
+    assert_eq!(claude_cli_args("hello"), vec!["-p", "--model", "haiku", "hello"]);
+    assert_eq!(codex_cli_args("hello"), vec!["exec", "--sandbox", "read-only", "--skip-git-repo-check", "hello"]);
+  }
+
+  #[test]
+  fn backend_deserializes_all_modes() {
+    assert_eq!(serde_json::from_str::<AiGenerateBackend>("\"auto\"").unwrap(), AiGenerateBackend::Auto);
+    assert_eq!(serde_json::from_str::<AiGenerateBackend>("\"llm\"").unwrap(), AiGenerateBackend::Llm);
+    assert_eq!(serde_json::from_str::<AiGenerateBackend>("\"claude\"").unwrap(), AiGenerateBackend::Claude);
+    assert_eq!(serde_json::from_str::<AiGenerateBackend>("\"codex\"").unwrap(), AiGenerateBackend::Codex);
+  }
+
+  #[tokio::test]
+  async fn cli_runner_reports_not_found_for_missing_binary() {
+    let err = run_cli_generate("tmgr-nonexistent-cli-xyz-9999", &[], Duration::from_secs(2)).await;
+    assert!(matches!(err, Err(CliError::NotFound(_))));
   }
 }

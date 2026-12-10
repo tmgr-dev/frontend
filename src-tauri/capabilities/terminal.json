@@ -25,6 +25,7 @@
 		"allow-manager-stt-transcribe",
 		"allow-manager-stt-llm-chat",
 		"allow-terminal-llm-suggest",
+		"allow-terminal-ai-generate",
 		"allow-terminal-header-state",
 		"allow-manager-rooms",
 		"allow-manager-send",

@@ -105,6 +105,7 @@ probes!(
   manager_stt_transcribe,
   manager_stt_llm_chat,
   terminal_llm_suggest,
+  terminal_ai_generate,
   manager_stt_models,
   screen_show,
   screens_layout,
@@ -731,7 +732,13 @@ const RUNNER_TERM: [&str; 7] = [
 
 #[test]
 fn docked_terminal_child_reaches_shell_and_voice_commands() {
-  for cmd in SHELL.into_iter().chain(["manager_stt_settings_get", "manager_stt_transcribe", "manager_stt_llm_chat", "terminal_llm_suggest"]) {
+  for cmd in SHELL.into_iter().chain([
+    "manager_stt_settings_get",
+    "manager_stt_transcribe",
+    "manager_stt_llm_chat",
+    "terminal_llm_suggest",
+    "terminal_ai_generate",
+  ]) {
     assert!(child_call("terminal", cmd).is_ok(), "{cmd}");
   }
 }
@@ -977,6 +984,16 @@ fn terminal_llm_suggest_is_reachable_from_the_terminal_only() {
   assert!(call("main", "terminal_llm_suggest").unwrap_err().contains("not allowed on window"));
   for child in ["main", "manager", "decisions", "outbox"] {
     assert!(denied(child, "terminal_llm_suggest"), "{child}");
+  }
+}
+
+#[test]
+fn terminal_ai_generate_is_reachable_from_the_terminal_only() {
+  assert!(call("terminal", "terminal_ai_generate").is_ok());
+  assert!(child_call("terminal", "terminal_ai_generate").is_ok());
+  assert!(call("main", "terminal_ai_generate").unwrap_err().contains("not allowed on window"));
+  for child in ["main", "manager", "decisions", "outbox"] {
+    assert!(denied(child, "terminal_ai_generate"), "{child}");
   }
 }
 
