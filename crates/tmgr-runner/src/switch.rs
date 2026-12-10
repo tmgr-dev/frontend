@@ -6,7 +6,8 @@ use tmgr_ipc::api::limits::MAX_RUN_PROMPT;
 use tmgr_ipc::api::{SessionInfo, StateKind};
 use tmgr_ipc::chat::{valid_message_id, AuthorKind, MessageKind};
 use tmgr_session::packet::{
-    render_prompt_limited, ChatKind, ChatMessage, HandoffPacket, Limits, PacketSource, PacketTo,
+    render_prompt_limited, BackgroundItem, ChatKind, ChatMessage, HandoffPacket, Limits,
+    PacketSource, PacketTo,
 };
 pub use tmgr_session::switch::*;
 
@@ -98,6 +99,141 @@ fn log_names(inputs: &Inputs) -> Vec<String> {
         .collect()
 }
 
+pub fn snapshot_background_work(
+    old: &SessionInfo,
+    all_sessions: &[SessionInfo],
+) -> Vec<BackgroundItem> {
+    let mut out = Vec::new();
+    for s in all_sessions {
+        if s.id == old.id || s.manager || s.state.kind == StateKind::Exited {
+            continue;
+        }
+        let related = s.cwd == old.cwd
+            || s.handoff_from.as_deref() == Some(old.id.as_str())
+            || (old.team.is_some()
+                && s.team.as_ref().map(|t| &t.of) == old.team.as_ref().map(|t| &t.of));
+        if !related {
+            continue;
+        }
+        let kind = if s.team.is_some() {
+            "subagent"
+        } else if s.shell.is_some() {
+            "shell"
+        } else {
+            "session"
+        };
+        let profile = s.profile.as_deref().unwrap_or("session");
+        let state = format!("{:?}", s.state.kind).to_lowercase();
+        out.push(BackgroundItem {
+            kind: kind.into(),
+            id: Some(s.id.clone()),
+            detail: format!("{} ({state}, {profile})", s.name),
+        });
+        if out.len() >= 10 {
+            break;
+        }
+    }
+    if old.child_pid > 1 && old.shim_pid > 1 && old.state.kind != StateKind::Exited {
+        for (pid, comm) in descendant_processes(old.shim_pid, old.child_pid) {
+            out.push(BackgroundItem {
+                kind: "process".into(),
+                id: Some(format!("pid:{pid}")),
+                detail: comm,
+            });
+            if out.len() >= 20 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(unix)]
+fn descendant_processes(shim_pid: u32, root_pid: u32) -> Vec<(u32, String)> {
+    let my_uid = unsafe { libc::geteuid() };
+    let Ok(output) = std::process::Command::new("ps")
+        .args(["-eo", "pid=,ppid=,uid=,comm="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    parse_descendant_processes(
+        &String::from_utf8_lossy(&output.stdout),
+        my_uid,
+        shim_pid,
+        root_pid,
+    )
+}
+
+#[cfg(unix)]
+fn parse_descendant_processes(
+    ps_out: &str,
+    my_uid: u32,
+    shim_pid: u32,
+    root_pid: u32,
+) -> Vec<(u32, String)> {
+    let mut root_verified = false;
+    let mut children: std::collections::HashMap<u32, Vec<(u32, String)>> =
+        std::collections::HashMap::new();
+    for line in ps_out.lines() {
+        let trimmed = line.trim_start();
+        let mut parts = trimmed.split_whitespace();
+        let (Some(pid_s), Some(ppid_s), Some(uid_s), Some(comm_s)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let (Ok(pid), Ok(ppid), Ok(uid)) = (
+            pid_s.parse::<u32>(),
+            ppid_s.parse::<u32>(),
+            uid_s.parse::<u32>(),
+        ) else {
+            continue;
+        };
+        if uid != my_uid {
+            continue;
+        }
+        if pid == root_pid && ppid == shim_pid {
+            root_verified = true;
+        }
+        let name = comm_s.rsplit('/').next().unwrap_or(comm_s).trim();
+        if !name.is_empty() {
+            children
+                .entry(ppid)
+                .or_default()
+                .push((pid, name.to_string()));
+        }
+    }
+    if !root_verified {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut queue = std::collections::VecDeque::from([root_pid]);
+    let mut seen = std::collections::HashSet::from([root_pid]);
+    while let Some(parent) = queue.pop_front() {
+        if let Some(kids) = children.get(&parent) {
+            for (pid, comm) in kids {
+                if seen.insert(*pid) {
+                    out.push((*pid, comm.clone()));
+                    queue.push_back(*pid);
+                    if out.len() >= 10 {
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(unix))]
+fn descendant_processes(_shim_pid: u32, _root_pid: u32) -> Vec<(u32, String)> {
+    Vec::new()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_handoff(
     store: &HandoffStore,
@@ -106,6 +242,7 @@ pub fn build_handoff(
     inputs: &Inputs,
     target: Target,
     carry: &Carry,
+    background: &[BackgroundItem],
     now_ms: u64,
     random: [u8; 10],
 ) -> Result<Handoff, SwitchError> {
@@ -140,6 +277,8 @@ pub fn build_handoff(
         bypass_dropped: carry.bypass_dropped,
         logs: log_names(inputs),
         summary_override: None,
+        background: background.to_vec(),
+        limit_hit: old.limit.as_ref().map(|l| l.line.clone()),
         created_ms: now_ms,
         random,
         limits: Limits::default(),
@@ -423,6 +562,7 @@ mod tests {
             &i,
             Target::Codex,
             &carry_of("ask"),
+            &[],
             1000,
             [1; 10],
         )
@@ -434,6 +574,7 @@ mod tests {
             &i,
             Target::Codex,
             &carry_of("ask"),
+            &[],
             2000,
             [2; 10],
         )
@@ -456,6 +597,7 @@ mod tests {
                 &i,
                 Target::Codex,
                 &carry_of("ask"),
+                &[],
                 ms,
                 [r; 10],
             )
@@ -488,6 +630,7 @@ mod tests {
                 i,
                 Target::Codex,
                 &carry_of(mode),
+                &[],
                 ms,
                 [r; 10],
             )
@@ -515,6 +658,7 @@ mod tests {
             &i,
             Target::Codex,
             &carry_of("ask"),
+            &[],
             1000,
             [1; 10],
         )
@@ -527,6 +671,7 @@ mod tests {
             &i,
             Target::Codex,
             &carry_of("ask"),
+            &[],
             3000,
             [2; 10],
         )
@@ -539,6 +684,7 @@ mod tests {
             &i,
             Target::ClaudeCode,
             &carry_of("ask"),
+            &[],
             3000,
             [3; 10],
         )
@@ -570,6 +716,7 @@ mod tests {
             &inputs(vec![]),
             Target::Codex,
             &c,
+            &[],
             1000,
             [1; 10],
         )
@@ -604,6 +751,7 @@ mod tests {
             &inputs(vec![]),
             Target::Codex,
             &carry_of("ask"),
+            &[],
             1000,
             [1; 10],
         )
@@ -647,6 +795,7 @@ mod tests {
             &inputs(screen),
             Target::Codex,
             &carry_of("ask"),
+            &[],
             1000,
             [1; 10],
         )
@@ -669,6 +818,7 @@ mod tests {
             &i,
             Target::Codex,
             &carry_of("ask"),
+            &[],
             1000,
             [1; 10],
         )
@@ -713,5 +863,25 @@ mod tests {
         assert_eq!(message_ids(id).unwrap(), (a, b));
         assert_eq!(message_ids("h_zz"), None);
         assert_eq!(message_ids("x_0123456789ab0123456789abcdef0123"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn descendant_processes_verifies_uid_and_shim_parent_and_uses_comm_basename() {
+        let ps = "\
+  100   1 501 /usr/local/bin/tmgr-shim
+  200 100 501 /usr/local/bin/claude
+  300 200 501 /usr/bin/cargo
+  400 300 501 /usr/bin/rustc
+  500 200 502 /usr/bin/other-user-proc
+";
+        assert_eq!(
+            parse_descendant_processes(ps, 501, 100, 200),
+            vec![(300, "cargo".into()), (400, "rustc".into())]
+        );
+        // Mismatched shim parent (PID reuse) must return empty.
+        assert!(parse_descendant_processes(ps, 501, 999, 200).is_empty());
+        // Mismatched UID must return empty.
+        assert!(parse_descendant_processes(ps, 502, 100, 200).is_empty());
     }
 }

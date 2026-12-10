@@ -787,6 +787,8 @@ mod tests {
             bypass_dropped: false,
             logs: vec![],
             summary_override: None,
+            background: vec![],
+            limit_hit: None,
             created_ms: 5,
             random: [7; 10],
             limits: crate::packet::Limits::default(),

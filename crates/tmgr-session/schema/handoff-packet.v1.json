@@ -88,6 +88,20 @@
         "logs": { "type": "array", "maxItems": 200, "items": { "type": "string" } }
       }
     },
-    "prior": { "type": "array", "items": { "type": "string" } }
+    "prior": { "type": "array", "items": { "type": "string" } },
+    "background": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "required": ["kind", "detail"],
+        "properties": {
+          "kind": { "type": "string" },
+          "id": { "type": "string" },
+          "detail": { "type": "string" }
+        }
+      }
+    },
+    "limit_hit": { "type": "string" }
   }
 }

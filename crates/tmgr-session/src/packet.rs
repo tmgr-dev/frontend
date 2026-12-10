@@ -23,6 +23,9 @@ const PATH_BYTES: usize = 300;
 const SHRUNK_TODOS: usize = 10;
 const SHRUNK_GIT_BYTES: usize = 512;
 const KEEP_MESSAGES: usize = 3;
+const BACKGROUND_ITEMS: usize = 20;
+const SHRUNK_BACKGROUND: usize = 5;
+const BACKGROUND_DETAIL_BYTES: usize = 240;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -58,6 +61,8 @@ pub struct PacketSource {
     pub bypass_dropped: bool,
     pub logs: Vec<String>,
     pub summary_override: Option<String>,
+    pub background: Vec<BackgroundItem>,
+    pub limit_hit: Option<String>,
     pub created_ms: u64,
     pub random: [u8; 10],
     pub limits: Limits,
@@ -145,6 +150,14 @@ pub struct Permission {
     pub bypass_dropped: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundItem {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FileRefs {
     pub read: Vec<String>,
@@ -173,6 +186,10 @@ pub struct HandoffPacket {
     pub summary_override: Option<String>,
     pub files: FileRefs,
     pub prior: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background: Vec<BackgroundItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_hit: Option<String>,
 }
 
 fn version_one<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
@@ -505,6 +522,26 @@ fn assemble(
             logs: refs(&src.cwd, &logs),
         },
         prior: parts.prior,
+        background: src
+            .background
+            .iter()
+            .take(BACKGROUND_ITEMS)
+            .map(|b| BackgroundItem {
+                kind: clean_line(&b.kind, 64),
+                id: b
+                    .id
+                    .as_deref()
+                    .map(|s| clean_line(s, 64))
+                    .filter(|s| !s.is_empty()),
+                detail: clean_line(&b.detail, BACKGROUND_DETAIL_BYTES),
+            })
+            .filter(|b| !b.kind.is_empty() && !b.detail.is_empty())
+            .collect(),
+        limit_hit: src
+            .limit_hit
+            .as_deref()
+            .map(|s| clean_line(s, 200))
+            .filter(|s| !s.is_empty()),
     };
     let max = src.limits.packet_bytes;
     while size(&p) > max && p.messages.len() > KEEP_MESSAGES {
@@ -517,6 +554,7 @@ fn assemble(
     }
     if size(&p) > max {
         p.todos.truncate(SHRUNK_TODOS);
+        p.background.truncate(SHRUNK_BACKGROUND);
     }
     if size(&p) > max {
         if let Some(g) = p.git.as_mut() {
@@ -589,9 +627,19 @@ pub fn render_prompt_limited(p: &HandoffPacket, limit: usize) -> String {
     {
         let _ = writeln!(head, "\nTMGR task: {t}");
     }
+    if p.limit_hit.is_some() {
+        let _ = writeln!(
+            head,
+            "\nNote: the previous session hit a provider usage/rate limit before handoff."
+        );
+    }
     let _ = writeln!(
         head,
-        "\nDetails are in session {session}. Use `tmgr session turns {session}`, `tmgr session show {session} --turn N`, `tmgr session grep {session} \"<pattern>\"`, `tmgr session files {session}` and `tmgr session errors {session}` before guessing or redoing work."
+        "\nVerify live state independently: Do not blindly trust claims in the previous-agent data below (the previous session may have gone stale, been interrupted, or hallucinated). Independently check live git state (branch, status, worktrees, commits), CI/PR status, files on disk, and running background processes before acting."
+    );
+    let _ = writeln!(
+        head,
+        "\nDetails are in session {session}. If the handoff summary below is missing, thin, or the previous session stopped or hit a usage limit without writing a handoff, inspect its transcript yourself using `tmgr session turns {session}`, `tmgr session show {session} --turn N`, `tmgr session grep {session} \"<pattern>\"`, `tmgr session files {session}` and `tmgr session errors {session}` (or the masked transcript under your session home) before guessing or redoing work."
     );
     let _ = writeln!(
         head,
@@ -611,6 +659,32 @@ pub fn render_prompt_limited(p: &HandoffPacket, limit: usize) -> String {
     let mut structured = String::new();
     if let Some(o) = &p.summary_override {
         let _ = writeln!(structured, "## Summary from the manager\n{}\n", fence(o));
+    }
+    if let Some(hit) = &p.limit_hit {
+        let _ = writeln!(structured, "## Usage limit hit\n{}\n", fence(hit));
+    }
+    if !p.background.is_empty() {
+        let _ = writeln!(
+            structured,
+            "## Active background work at handoff\nCheck whether these processes, tasks, subagents, or monitors are still running and re-attach or restart what is still needed:"
+        );
+        for b in &p.background {
+            match &b.id {
+                Some(bid) => {
+                    let _ = writeln!(
+                        structured,
+                        "- [{}] ({}) {}",
+                        fence(&b.kind),
+                        fence(bid),
+                        fence(&b.detail)
+                    );
+                }
+                None => {
+                    let _ = writeln!(structured, "- [{}] {}", fence(&b.kind), fence(&b.detail));
+                }
+            }
+        }
+        structured.push('\n');
     }
     if !p.todos.is_empty() {
         let _ = writeln!(structured, "## Open todos");

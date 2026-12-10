@@ -51,6 +51,8 @@ fn source(agent: Agent, session: &str) -> PacketSource {
             "/home/someone/.claude/x.jsonl".into(),
         ],
         summary_override: None,
+        background: vec![],
+        limit_hit: None,
         created_ms: 1_800_000_000_000,
         random: [0xab; 10],
         limits: Limits::default(),
@@ -795,4 +797,36 @@ fn render_prompt_limited_does_not_starve_todos_messages_or_files_under_long_summ
     assert!(rendered.contains("## File references"));
     assert!(rendered.contains("src/auth.rs"));
     assert!(rendered.contains("<<<END PREVIOUS-AGENT DATA"));
+}
+
+#[test]
+fn handoff_prompt_includes_independent_verification_fallback_background_work_and_limit_hit() {
+    let mut src = source(Agent::Claude, "s_old1234567");
+    src.limit_hit = Some(format!("5-hour limit reached {SECRET}"));
+    src.background = vec![
+        tmgr_session::packet::BackgroundItem {
+            kind: "process".into(),
+            id: Some("pid:4242".into()),
+            detail: format!("cargo test --token {SECRET}"),
+        },
+        tmgr_session::packet::BackgroundItem {
+            kind: "session".into(),
+            id: Some("s_subagent1".into()),
+            detail: "monitor (working) codex".into(),
+        },
+    ];
+    let p =
+        build_packet_screen(&src, &screen(), &[], &to(Agent::Codex), &opts(Agent::Codex)).unwrap();
+    let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+    check(&schema, &serde_json::to_value(&p).unwrap(), "$");
+    let rendered = render_prompt(&p);
+    assert!(rendered.contains("Verify live state independently"));
+    assert!(rendered.contains("tmgr session turns s_old1234567"));
+    assert!(rendered.contains("provider usage/rate limit"));
+    assert!(rendered.contains("## Usage limit hit"));
+    assert!(rendered.contains("## Active background work at handoff"));
+    assert!(rendered.contains("[process] (pid:4242) cargo test"));
+    assert!(rendered.contains("[session] (s_subagent1) monitor (working) codex"));
+    assert!(!rendered.contains(SECRET));
+    assert!(!serde_json::to_string(&p).unwrap().contains(SECRET));
 }

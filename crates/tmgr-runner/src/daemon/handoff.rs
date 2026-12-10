@@ -159,6 +159,7 @@ impl Runner {
             .map_err(|e| api(ErrorCode::Internal, e.to_string()))?;
         let mut random = [0u8; 10];
         getrandom::fill(&mut random).map_err(|e| api(ErrorCode::Internal, e.to_string()))?;
+        let background = sw::snapshot_background_work(&old, &sessions);
         let h = sw::build_handoff(
             &store,
             &self.chat,
@@ -166,6 +167,7 @@ impl Runner {
             &inputs,
             target,
             &carried,
+            &background,
             now_ms(),
             random,
         )
