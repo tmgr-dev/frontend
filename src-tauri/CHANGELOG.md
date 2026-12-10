@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.320 — 2026-12-10
+
+- Manager: the primary "Add device" button in the Devices panel (and other primary buttons in the trust dialogs) now has readable white text on the brand fill in dark theme (`TM-1298`).
+
 ## 0.9.319 — 2026-12-10
 
 - Meetings: turning on the Meeting recorder switch now shows the recorder controls (consent, privacy note, Record, Self-test); before, nothing appeared below the switch (`TM-1297`).

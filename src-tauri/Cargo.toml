@@ -1,6 +1,6 @@
 [package]
 name = "tmgr"
-version = "0.9.319"
+version = "0.9.320"
 description = "TMGR desktop app"
 authors = ["TMGR"]
 license = ""
