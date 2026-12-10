@@ -40,6 +40,7 @@ pub fn confirm_secret_reveal() -> Result<(), String> {
   Err("Secure desktop reveal is not available on this platform".into())
 }
 
+#[cfg(target_os = "macos")]
 pub const ALL_REASON: &str = "let the desktop answer every Manager prompt";
 
 #[cfg(target_os = "macos")]
