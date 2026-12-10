@@ -180,9 +180,23 @@ impl Fx {
         }
         let agents = fx.tmp.path().join("agents");
         std::fs::create_dir_all(&agents).unwrap();
+        let local_bin = fx.tmp.path().join(".local/bin");
+        std::fs::create_dir_all(&local_bin).unwrap();
+        let sh_script = std::fs::canonicalize(&local_bin)
+            .unwrap()
+            .join("sh-agent.sh");
+        std::fs::write(&sh_script, "#!/bin/sh\nprintf '%s\\n' \"$@\" > args.txt\n").unwrap();
+        std::fs::set_permissions(
+            &sh_script,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
         std::fs::write(
             agents.join("sh-agent.toml"),
-            "id = \"sh-agent\"\nname = \"Shell\"\ncommand = [\"/bin/sh\", \"-c\", \"printf '%s\\\\n' \\\"$@\\\" > args.txt\", \"agent\"]\n[permission_modes]\nask = [\"--ask\"]\n",
+            format!(
+                "id = \"sh-agent\"\nname = \"Shell\"\ncommand = [\"/bin/sh\", {:?}]\n[permission_modes]\nask = [\"--ask\"]\n",
+                sh_script.to_string_lossy()
+            ),
         )
         .unwrap();
         std::fs::create_dir_all(fx.root().join("personal")).unwrap();
@@ -1976,9 +1990,15 @@ while IFS= read -r line; do
 done
 "#;
 
-fn team_profile() -> String {
+fn team_profile(fx: &Fx) -> String {
+    let script = std::fs::canonicalize(fx.tmp.path().join(".local/bin"))
+        .unwrap()
+        .join("team-agent.sh");
+    std::fs::write(&script, format!("#!/bin/sh\n{TEAM_AGENT}")).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     format!(
-        "id = \"claude-code\"\nname = \"Claude\"\ncommand = [\"/bin/sh\", \"-c\", \'\'\'{TEAM_AGENT}\'\'\', \"agent\"]\n[permission_modes]\nask = [\"--ask\"]\n[status]\nidle = [\'^\\s*READY>\\s*$\']\n"
+        "id = \"claude-code\"\nname = \"Claude\"\ncommand = [\"/bin/sh\", {:?}]\n[permission_modes]\nask = [\"--ask\"]\n[status]\nidle = [\'^\\s*READY>\\s*$\']\n",
+        script.to_string_lossy()
     )
 }
 
@@ -1997,7 +2017,7 @@ fn git_out(dir: &std::path::Path, args: &[&str]) -> String {
 fn a_team_plans_works_integrates_and_ends_with_every_member_exited() {
     let fx = Fx::new();
     fx.task(1, "Write the report", "Summarise the quarter");
-    fx.claude_rule_with("1", &team_profile());
+    fx.claude_rule_with("1", &team_profile(&fx));
     let (code, screen) = fx.confirmed(
         &[
             "--ws",

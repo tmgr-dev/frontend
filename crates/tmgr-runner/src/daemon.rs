@@ -9298,7 +9298,7 @@ mod tests {
         let (_t, s, rx) = lone_session();
         s.feed(IDLE, true);
         let mut seen = Vec::new();
-        let mut pull = |s: &Session| {
+        let mut pull = |s: &Session| -> usize {
             let g = lock(&s.shim);
             let link = g.as_ref().unwrap();
             while let Ok(Frame::Bin(b)) = rx.try_recv() {
@@ -9310,6 +9310,7 @@ mod tests {
                 );
                 seen.push(b.data.to_vec());
             }
+            seen.len()
         };
         s.input_at_prompt_after(b"one\r", Instant::now(), Duration::from_millis(300))
             .unwrap();
@@ -9318,11 +9319,23 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::Busy);
         assert_eq!(s.busy_code(), Some("settling"));
-        thread::sleep(Duration::from_millis(600));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if pull(&s) >= 2 && lock(&s.inner).submit_pending.is_none() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
         pull(&s);
         s.input_at_prompt_after(b"two\r", Instant::now(), Duration::from_millis(20))
             .unwrap();
-        thread::sleep(Duration::from_millis(200));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if pull(&s) >= 4 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
         pull(&s);
         assert_eq!(
             seen,
