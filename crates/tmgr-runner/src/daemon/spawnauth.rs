@@ -147,7 +147,11 @@ fn card_summary(p: &SpawnProposal) -> String {
             if p.sandbox.is_some() {
                 parts.push("sandbox off".to_string());
             }
-            let mut line = format!("Resume session {session} in {} ({})", p.cwd, parts.join(", "));
+            let mut line = format!(
+                "Resume session {session} in {} ({})",
+                p.cwd,
+                parts.join(", ")
+            );
             if let Some(name) = p.name.as_deref() {
                 line.push_str(&format!(" - {name}"));
             }
@@ -807,7 +811,11 @@ impl Runner {
                 return;
             }
         }
-        let is_desktop = auth.presence_key(&signed.device_fp).ok().flatten().is_some();
+        let is_desktop = auth
+            .presence_key(&signed.device_fp)
+            .ok()
+            .flatten()
+            .is_some();
         {
             let mut cards = lock(&self.spawn_gate.cards);
             let entry = cards.entry(card.to_owned()).or_insert_with(|| CardRt {
@@ -1199,19 +1207,16 @@ impl Runner {
             Ok(Verdict::Existing(_)) => return,
             Err(e) => return fail(&e),
         }
-        let session = match self.carry_out(card, &proposal, proposer.as_deref(), prompt.as_deref(), now)
-        {
-            Ok(done) => done,
-            Err(e) => return fail(&e),
-        };
+        let session =
+            match self.carry_out(card, &proposal, proposer.as_deref(), prompt.as_deref(), now) {
+                Ok(done) => done,
+                Err(e) => return fail(&e),
+            };
         if matches!(
             proposal.kind,
             ProposalKind::Spawn | ProposalKind::Resume | ProposalKind::Switch
         ) {
-            if let Some(by) = proposer
-                .as_deref()
-                .filter(|p| p.starts_with(REMOTE_PREFIX))
-            {
+            if let Some(by) = proposer.as_deref().filter(|p| p.starts_with(REMOTE_PREFIX)) {
                 self.set_spawned_by(&session.id, by);
             }
             if let Some(c) = lock(&self.spawn_gate.cards).get_mut(card) {
@@ -3066,10 +3071,7 @@ mod tests {
         let msg = approve_on_phone(&e, &card);
         assert_eq!(
             replies(&e, &msg.id),
-            vec![
-                "Approved on your phone.",
-                "Not done: agent did not start"
-            ]
+            vec!["Approved on your phone.", "Not done: agent did not start"]
         );
         assert!(run(&h, &e, "spawn_session", card_args(&e, &card)).is_err());
     }
@@ -4395,7 +4397,13 @@ mod tests {
             detail: None,
             exit_code: Some(0),
         });
-        let res = run(&h, &e, "propose_resume", serde_json::json!({"session": exited})).unwrap();
+        let res = run(
+            &h,
+            &e,
+            "propose_resume",
+            serde_json::json!({"session": exited}),
+        )
+        .unwrap();
         let rcard = res["card_id"].as_str().unwrap().to_owned();
         let rmsg = card_msg(&e, &rcard);
         let rsp = rmsg.decision.unwrap().spawn.unwrap();
@@ -4434,7 +4442,9 @@ mod tests {
         let scard = sw["card_id"].as_str().unwrap().to_owned();
         let smsg = card_msg(&e, &scard);
         let ssp = smsg.decision.unwrap().spawn.unwrap();
-        assert!(ssp.summary.contains("Switch session s_llllllllll to claude-code"));
+        assert!(ssp
+            .summary
+            .contains("Switch session s_llllllllll to claude-code"));
         assert!(ssp.summary.contains("keep bypass"));
         let sprop: SpawnProposal = serde_json::from_str(&ssp.request).unwrap();
         assert_eq!(sprop.kind, ProposalKind::Switch);
@@ -4618,11 +4628,10 @@ mod tests {
             target_id: e.rt.chat.machine().into(),
             ..Default::default()
         };
-        let card = e
-            .rt
-            .propose_spawn_by(&p, Some(&format!("remote:{PEER}")), None)
-            .unwrap()
-            .card_id;
+        let card =
+            e.rt.propose_spawn_by(&p, Some(&format!("remote:{PEER}")), None)
+                .unwrap()
+                .card_id;
         // Simulate runner restart or CARD_RT_CAP eviction clearing in-memory proposer binding.
         lock(&e.rt.spawn_gate.cards).remove(&card);
         let msg = card_msg(&e, &card);
@@ -4649,7 +4658,11 @@ mod tests {
             .is_err());
         assert!(e
             .rt
-            .verify_spawn(&Approval::Signed(signed), &p, Some(&format!("remote:{PEER}")))
+            .verify_spawn(
+                &Approval::Signed(signed),
+                &p,
+                Some(&format!("remote:{PEER}"))
+            )
             .is_err());
     }
 
@@ -4698,7 +4711,10 @@ mod tests {
                 None
             }
         }
-        let t = tempfile::Builder::new().prefix("nk").tempdir_in("/tmp").unwrap();
+        let t = tempfile::Builder::new()
+            .prefix("nk")
+            .tempdir_in("/tmp")
+            .unwrap();
         let id = Identity::new(USER, "mx_0123456789abcdef", &"a".repeat(64)).unwrap();
         let auth = SpawnAuth::open(t.path(), id, Arc::new(NoKind)).unwrap();
         let off = offer(9, 100);

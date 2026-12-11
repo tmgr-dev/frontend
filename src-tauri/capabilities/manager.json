@@ -52,6 +52,7 @@
 		"allow-manager-machine-add",
 		"allow-manager-spawn-card",
 		"allow-manager-spawn-decide",
+		"allow-manager-spawn-sign",
 		"allow-manager-permit-answer",
 		"allow-manager-poll-answer",
 		"allow-manager-secret-drop-status",

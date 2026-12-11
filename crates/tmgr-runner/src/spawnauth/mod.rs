@@ -186,7 +186,9 @@ impl SpawnAuth {
             .with_pinned(&wire.device_fp, |key| match key {
                 None => Ok(None),
                 Some(key) => {
-                    if self.trust.permit_sender_kind(&key.device_id, &key.device_fp)
+                    if self
+                        .trust
+                        .permit_sender_kind(&key.device_id, &key.device_fp)
                         != Some(PermitSenderKind::Mobile)
                     {
                         return Ok(Some(ClaimOutcome::Rejected(Refusal::NotTrusted)));
@@ -204,7 +206,9 @@ impl SpawnAuth {
             .with_pinned(&wire.device_fp, |key| match key {
                 None => Ok(ClaimOutcome::Rejected(Refusal::UnknownKey)),
                 Some(key) => {
-                    if self.trust.permit_sender_kind(&key.device_id, &key.device_fp)
+                    if self
+                        .trust
+                        .permit_sender_kind(&key.device_id, &key.device_fp)
                         != Some(PermitSenderKind::Desktop)
                     {
                         return Ok(ClaimOutcome::Rejected(Refusal::NotTrusted));
@@ -237,7 +241,9 @@ impl SpawnAuth {
             .with_pinned(&wire.device_fp, |key| match key {
                 None => Ok(None),
                 Some(key) => {
-                    if self.trust.permit_sender_kind(&key.device_id, &key.device_fp)
+                    if self
+                        .trust
+                        .permit_sender_kind(&key.device_id, &key.device_fp)
                         != Some(PermitSenderKind::Mobile)
                     {
                         return Ok(Some(CheckOutcome::Rejected(Refusal::NotTrusted)));
@@ -255,7 +261,9 @@ impl SpawnAuth {
             .with_pinned(&wire.device_fp, |key| match key {
                 None => Ok(CheckOutcome::Rejected(Refusal::UnknownKey)),
                 Some(key) => {
-                    if self.trust.permit_sender_kind(&key.device_id, &key.device_fp)
+                    if self
+                        .trust
+                        .permit_sender_kind(&key.device_id, &key.device_fp)
                         != Some(PermitSenderKind::Desktop)
                     {
                         return Ok(CheckOutcome::Rejected(Refusal::NotTrusted));

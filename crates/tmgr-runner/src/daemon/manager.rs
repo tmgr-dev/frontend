@@ -147,14 +147,12 @@ fn goes_off_thread(host: &ManagerHost, req: &SpoolReq) -> bool {
     use core::Host;
     match req.tool.as_str() {
         tool::SWITCH_AGENT => true,
-        tool::SPAWN_SESSION
-        | tool::PROPOSE_SPAWN
-        | tool::PROPOSE_RESUME
-        | tool::PROPOSE_SWITCH => req
-            .args
-            .get("machine")
-            .and_then(Value::as_str)
-            .is_some_and(|m| m != host.machine()),
+        tool::SPAWN_SESSION | tool::PROPOSE_SPAWN | tool::PROPOSE_RESUME | tool::PROPOSE_SWITCH => {
+            req.args
+                .get("machine")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m != host.machine())
+        }
         _ => false,
     }
 }

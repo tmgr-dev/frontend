@@ -203,7 +203,10 @@ impl SpawnProposal {
             && match self.kind {
                 ProposalKind::Spawn => self.spawn_ok(),
                 ProposalKind::Stop => {
-                    self.stop_ok() && !self.keep_bypass && self.from.is_none() && self.text.is_none()
+                    self.stop_ok()
+                        && !self.keep_bypass
+                        && self.from.is_none()
+                        && self.text.is_none()
                 }
                 ProposalKind::Send => self.stop_ok() && !self.keep_bypass && self.send_ok(),
                 ProposalKind::Resume => self.resume_ok(),
