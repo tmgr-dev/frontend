@@ -241,6 +241,7 @@
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
+	import { visibleRooms } from '../handoff';
 	import {
 		hiddenCount,
 		loadCollapsed,
@@ -317,15 +318,18 @@
 			};
 		},
 		computed: {
+			visible(): RoomInfo[] {
+				return visibleRooms(this.rooms);
+			},
 			pinned(): RoomInfo[] {
-				return this.rooms.filter((r) => r.room.kind === 'manager');
+				return this.visible.filter((r) => r.room.kind === 'manager');
 			},
 			target(): string[] {
-				const all = this.rooms.filter((r) => r.room.kind !== 'manager');
+				const all = this.visible.filter((r) => r.room.kind !== 'manager');
 				return sortRooms(all, this.mode).map((r) => roomKey(r.room));
 			},
 			sessions(): RoomInfo[] {
-				const all = this.rooms.filter((r) => r.room.kind !== 'manager');
+				const all = this.visible.filter((r) => r.room.kind !== 'manager');
 				return arrangeByKeys(all, this.keys);
 			},
 			activeMachine(): string | null {
@@ -333,10 +337,10 @@
 				return hit?.room.machine ?? null;
 			},
 			needs() {
-				return needsYou(this.rooms, this.machineLabelOf, this.translate);
+				return needsYou(this.visible, this.machineLabelOf, this.translate);
 			},
 			countItems() {
-				const c = stateCounts(this.rooms);
+				const c = stateCounts(this.visible);
 				return (['working', 'waiting', 'failed'] as const)
 					.filter((state) => c[state] > 0)
 					.map((state) => ({ state, n: c[state] }));

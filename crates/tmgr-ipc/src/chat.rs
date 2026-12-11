@@ -1037,6 +1037,12 @@ pub struct RoomInfo {
     pub switch_bypass: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager_running: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_handoff_from"
+    )]
+    pub handoff_from: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1060,6 +1066,15 @@ where
     D: serde::Deserializer<'de>,
 {
     Ok(Option::<serde_json::Value>::deserialize(d)?.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+fn lenient_handoff_from<'de, D>(d: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<serde_json::Value>::deserialize(d)?
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .filter(|s| valid_token(s)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1222,7 +1237,7 @@ pub fn valid_message_id(s: &str) -> bool {
         .is_some_and(|r| r.len() == 32 && r.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
 }
 
-fn valid_token(s: &str) -> bool {
+pub fn valid_token(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= limits::MAX_ID
         && s.bytes()

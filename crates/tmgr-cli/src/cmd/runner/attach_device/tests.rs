@@ -173,6 +173,7 @@ fn info(room: RoomRef, title: &str) -> RoomInfo {
         limit_hit: None,
         switch_bypass: false,
         manager_running: None,
+        handoff_from: None,
     }
 }
 

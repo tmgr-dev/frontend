@@ -12,6 +12,12 @@ import {
 	type Receipt,
 } from './delivery';
 import {
+	foldedPredecessorKeys,
+	handoffChain,
+	resolveLatestSuccessorKey,
+	stitchHandoffTimeline,
+} from './handoff';
+import {
 	firstEnabled,
 	injectGate,
 	isMentionStateRow,
@@ -295,10 +301,16 @@ export const createManagerStore = (api: ManagerApi) => {
 		}
 	};
 
+	const localHandoffFrom = new Map<string, string>();
+	const predHistoryLoaded = new Set<string>();
+
 	const forgetRoom = (key: string) => {
 		lastUsed.delete(key);
 		lastAssistantMsg.delete(key);
 		activityRoomGen.delete(key);
+		localHandoffFrom.delete(key);
+		delete store.olderExhaustedByRoom[key];
+		predHistoryLoaded.delete(key);
 		dropActivity(key);
 		for (const [id, room] of [...toolRoom]) {
 			if (room !== key) continue;
@@ -636,7 +648,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			}
 			const source =
 				input.source ??
-				store.messagesByRoom[targetKey]?.find((m) => m.id === input.messageId);
+				store.timelineMessages(targetKey).find((m) => m.id === input.messageId);
 			if (!source) return null;
 			const item = buildPendingReply(`pr_${++pendingReplySeq}`, {
 				...input,
@@ -664,6 +676,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		rooms: [] as RoomInfo[],
 		activeKey: null as string | null,
 		messagesByRoom: {} as Record<string, ChatMessage[]>,
+		olderExhaustedByRoom: {} as Record<string, boolean>,
 		shownRooms: new Set<string>(),
 		unreadByRoom: unread,
 		unreadTotal: computed(() =>
@@ -837,12 +850,14 @@ export const createManagerStore = (api: ManagerApi) => {
 			if (info && (!info.last || byTime(info.last, message) <= 0)) {
 				info.last = message;
 			}
+			const unreadKey = resolveLatestSuccessorKey(store.rooms, key);
 			if (
-				key !== store.activeKey &&
+				unreadKey !== store.activeKey &&
 				!isOwnerTurn(message) &&
 				!isMentionStateRow(message)
 			) {
-				store.unreadByRoom[key] = (store.unreadByRoom[key] ?? 0) + 1;
+				store.unreadByRoom[unreadKey] =
+					(store.unreadByRoom[unreadKey] ?? 0) + 1;
 			}
 			if (key === store.activeKey) void store.refreshQueued();
 			if (!info) void store.loadRooms();
@@ -1035,10 +1050,27 @@ export const createManagerStore = (api: ManagerApi) => {
 			])) {
 				if (!live.has(key)) forgetRoom(key);
 			}
-			store.rooms = [...rooms].sort(
+			const normalized = rooms.map((r) => {
+				if (r.handoff_from || r.room.kind !== 'session') return r;
+				const fallback = localHandoffFrom.get(roomKey(r.room));
+				return fallback && fallback !== r.room.session
+					? { ...r, handoff_from: fallback }
+					: r;
+			});
+			store.rooms = [...normalized].sort(
 				(a, b) =>
 					Number(b.room.kind === 'manager') - Number(a.room.kind === 'manager'),
 			);
+			for (const predKey of foldedPredecessorKeys(store.rooms)) {
+				const count = store.unreadByRoom[predKey] ?? 0;
+				if (count > 0) {
+					const head = resolveLatestSuccessorKey(store.rooms, predKey);
+					if (head !== predKey && head !== store.activeKey) {
+						store.unreadByRoom[head] = (store.unreadByRoom[head] ?? 0) + count;
+					}
+				}
+				delete store.unreadByRoom[predKey];
+			}
 			const openByRoom = new Map<string, Set<string>>();
 			for (const r of store.rooms) {
 				openByRoom.set(
@@ -1059,6 +1091,12 @@ export const createManagerStore = (api: ManagerApi) => {
 					store.pendingAnswerQuestionsByRoom[key] = kept;
 				} else {
 					delete store.pendingAnswerQuestionsByRoom[key];
+				}
+			}
+			if (store.activeKey && !store.switcher.busy) {
+				const head = resolveLatestSuccessorKey(store.rooms, store.activeKey);
+				if (head !== store.activeKey && store.roomRef(head)) {
+					void store.rebindActiveRoom(store.activeKey, head);
 				}
 			}
 		},
@@ -1141,6 +1179,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			if (!key || !room) return;
 			try {
 				const page = await api.history({ room, limit: PAGE });
+				predHistoryLoaded.add(key);
 				store.messagesByRoom[key] = merge(
 					store.messagesByRoom[key] ?? [],
 					page,
@@ -1150,7 +1189,85 @@ export const createManagerStore = (api: ManagerApi) => {
 			}
 		},
 
-		async select(key: string) {
+		timelineMessages(key: string | null): ChatMessage[] {
+			return stitchHandoffTimeline(
+				store.rooms,
+				store.messagesByRoom,
+				key,
+				store.olderExhaustedByRoom,
+			);
+		},
+
+		async loadPredecessorHistory(key: string) {
+			const chain = handoffChain(store.rooms, key);
+			if (chain.length <= 1) return;
+			for (let i = chain.length - 1; i > 0; i--) {
+				const curKey = roomKey(chain[i].room);
+				if (!store.olderExhaustedByRoom[curKey]) break;
+				const pred = chain[i - 1];
+				const pk = roomKey(pred.room);
+				if (predHistoryLoaded.has(pk)) continue;
+				try {
+					const page = await api.history({ room: pred.room, limit: PAGE });
+					predHistoryLoaded.add(pk);
+					store.messagesByRoom[pk] = merge(
+						store.messagesByRoom[pk] ?? [],
+						page,
+					);
+					if (page.length < PAGE) store.olderExhaustedByRoom[pk] = true;
+				} catch {
+					break;
+				}
+			}
+		},
+
+		async rebindActiveRoom(oldKey: string, nextKey: string) {
+			if (store.activeKey !== oldKey || oldKey === nextKey) return;
+			const room = store.roomRef(nextKey);
+			if (!room) return;
+			store.activeKey = nextKey;
+			writePlace(MANAGER_PLACE_KEY, nextKey);
+			for (const item of store.pendingReplies) {
+				if (item.roomKey === oldKey) item.roomKey = nextKey;
+			}
+			for (const q of store.selectedQuotes) {
+				if (q.roomKey === oldKey) q.roomKey = nextKey;
+			}
+			if (store.control.key !== nextKey) {
+				store.control.open = null;
+				store.control.error = '';
+				store.control.stillRunning = false;
+			}
+			store.queuedIds = [];
+			store.queuedWhy = {};
+			postSendPolls = 0;
+			stopQueuePoll();
+			void store.refreshQueued();
+			for (const seg of handoffChain(store.rooms, nextKey)) {
+				delete store.unreadByRoom[roomKey(seg.room)];
+			}
+			store.unreadByRoom[nextKey] = 0;
+			try {
+				const page = await api.history({ room, limit: PAGE });
+				predHistoryLoaded.add(nextKey);
+				store.messagesByRoom[nextKey] = merge(
+					store.messagesByRoom[nextKey] ?? [],
+					page,
+				);
+				if (page.length < PAGE && handoffChain(store.rooms, nextKey).length > 1)
+					store.olderExhaustedByRoom[nextKey] = true;
+				await store.loadPredecessorHistory(nextKey);
+				for (const seg of handoffChain(store.rooms, nextKey)) {
+					delete store.unreadByRoom[roomKey(seg.room)];
+				}
+				store.unreadByRoom[nextKey] = 0;
+			} catch (e) {
+				store.error = errorText(e);
+			}
+		},
+
+		async select(rawKey: string) {
+			const key = resolveLatestSuccessorKey(store.rooms, rawKey);
 			const room = store.roomRef(key);
 			if (!room) return;
 			store.activeKey = key;
@@ -1174,13 +1291,23 @@ export const createManagerStore = (api: ManagerApi) => {
 			pruneUnusedHeldFiles();
 			revokeUnusedPreviews();
 			store.closeSlash();
+			for (const seg of handoffChain(store.rooms, key)) {
+				delete store.unreadByRoom[roomKey(seg.room)];
+			}
 			store.unreadByRoom[key] = 0;
 			try {
 				const page = await api.history({ room, limit: PAGE });
+				predHistoryLoaded.add(key);
 				store.messagesByRoom[key] = merge(
 					store.messagesByRoom[key] ?? [],
 					page,
 				);
+				if (page.length < PAGE && handoffChain(store.rooms, key).length > 1)
+					store.olderExhaustedByRoom[key] = true;
+				await store.loadPredecessorHistory(key);
+				for (const seg of handoffChain(store.rooms, key)) {
+					delete store.unreadByRoom[roomKey(seg.room)];
+				}
 				store.unreadByRoom[key] = 0;
 			} catch (e) {
 				store.error = errorText(e);
@@ -1190,22 +1317,49 @@ export const createManagerStore = (api: ManagerApi) => {
 		async loadOlder(): Promise<boolean | null> {
 			const key = store.activeKey;
 			const room = key && store.roomRef(key);
-			const first = key && store.messagesByRoom[key]?.[0];
-			if (!key || !room || !first) return false;
-			try {
-				const page = await api.history({
-					room,
-					before: first.id,
-					limit: PAGE,
-				});
-				const next = merge(store.messagesByRoom[key] ?? [], page);
-				const grew = next.length > (store.messagesByRoom[key]?.length ?? 0);
-				store.messagesByRoom[key] = next;
-				return grew;
-			} catch (e) {
-				store.error = errorText(e);
-				return null;
+			if (!key || !room) return false;
+			const chain = handoffChain(store.rooms, key);
+			const segments =
+				chain.length > 0
+					? chain.map((info) => ({
+							segKey: roomKey(info.room),
+							segRoom: info.room,
+						}))
+					: [{ segKey: key, segRoom: room }];
+			for (let i = segments.length - 1; i >= 0; i--) {
+				const { segKey, segRoom } = segments[i];
+				if (i > 0 && store.olderExhaustedByRoom[segKey]) continue;
+				const list = store.messagesByRoom[segKey] ?? [];
+				const first = list[0];
+				const needsInitialPage =
+					segments.length > 1 && !predHistoryLoaded.has(segKey);
+				if (i === 0 && !first && !needsInitialPage) return false;
+				try {
+					const page =
+						!needsInitialPage && first
+							? await api.history({
+									room: segRoom,
+									before: first.id,
+									limit: PAGE,
+								})
+							: await api.history({ room: segRoom, limit: PAGE });
+					if (needsInitialPage) predHistoryLoaded.add(segKey);
+					const current = store.messagesByRoom[segKey] ?? [];
+					const next = merge(current, page);
+					const grew = next.length > current.length;
+					store.messagesByRoom[segKey] = next;
+					if (i > 0 && (page.length < PAGE || !grew)) {
+						store.olderExhaustedByRoom[segKey] = true;
+						await store.loadPredecessorHistory(key);
+						return true;
+					}
+					return grew;
+				} catch (e) {
+					store.error = errorText(e);
+					return null;
+				}
 			}
+			return false;
 		},
 
 		setReply(message: ChatMessage | null) {
@@ -1228,9 +1382,9 @@ export const createManagerStore = (api: ManagerApi) => {
 				!canQuoteMessageId(selection.messageId)
 			)
 				return;
-			const source = store.messagesByRoom[key]?.find(
-				(m) => m.id === selection.messageId,
-			);
+			const source = store
+				.timelineMessages(key)
+				.find((m) => m.id === selection.messageId);
 			if (!source || source.kind !== 'text') return;
 			const block = quoteBlock(selection.text, source.id);
 			if (!block) return;
@@ -2135,6 +2289,9 @@ export const createManagerStore = (api: ManagerApi) => {
 					machine: info.room.machine,
 					session: nextId,
 				});
+				if (info.room.session) {
+					localHandoffFrom.set(nextKey, info.room.session);
+				}
 				let lastErr: unknown = null;
 				for (let attempt = 0; attempt < 3; attempt++) {
 					try {
@@ -2147,7 +2304,8 @@ export const createManagerStore = (api: ManagerApi) => {
 				}
 				if (store.roomRef(nextKey)) {
 					store.closeSwitch();
-					if (store.activeKey === key) await store.select(nextKey);
+					if (store.activeKey === key)
+						await store.rebindActiveRoom(key, nextKey);
 				} else {
 					const detail = lastErr ? ` (${errorText(lastErr)})` : '';
 					sw.error = `Switched to session ${nextId}, but it did not appear in the room list yet${detail}. Refresh rooms and open ${nextId}.`;

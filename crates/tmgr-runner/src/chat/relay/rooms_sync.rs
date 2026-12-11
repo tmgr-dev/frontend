@@ -158,6 +158,9 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
                 limit_hit: r.limit_hit.clone().filter(valid_limit_hit),
                 switch_bypass: r.switch_bypass,
                 manager_running: r.manager_running,
+                handoff_from: r.handoff_from.clone().filter(|p| {
+                    tmgr_ipc::chat::valid_token(p) && r.room.session.as_deref() != Some(p.as_str())
+                }),
             }
         })
         .collect();
@@ -525,6 +528,7 @@ mod tests {
             limit_hit: None,
             switch_bypass: false,
             manager_running: None,
+            handoff_from: None,
         }
     }
 
@@ -587,6 +591,24 @@ mod tests {
             Some("Quota exceeded")
         );
         assert_eq!(index.switch_models["codex"], vec!["default"]);
+    }
+
+    #[test]
+    fn handoff_from_propagates_and_filters_self_or_invalid() {
+        let mut s = snap(vec![
+            info(RoomRef::manager(MACHINE), "Manager", None),
+            info(RoomRef::session(MACHINE, "s_bbbbbbbbbb"), "coding", None),
+            info(RoomRef::session(MACHINE, "s_cccccccccc"), "self", None),
+            info(RoomRef::session(MACHINE, "s_dddddddddd"), "bad", None),
+        ]);
+        s.rooms[1].handoff_from = Some("s_aaaaaaaaaa".into());
+        s.rooms[2].handoff_from = Some("s_cccccccccc".into());
+        s.rooms[3].handoff_from = Some("bad id".into());
+        let index = build_index(&s);
+        index.validate().unwrap();
+        assert_eq!(index.rooms[1].handoff_from.as_deref(), Some("s_aaaaaaaaaa"));
+        assert_eq!(index.rooms[2].handoff_from, None);
+        assert_eq!(index.rooms[3].handoff_from, None);
     }
 
     #[test]

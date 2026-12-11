@@ -401,6 +401,7 @@ impl ChatState {
                     limit_hit: None,
                     switch_bypass: false,
                     manager_running: None,
+                    handoff_from: None,
                     room: room.clone(),
                 },
                 unread: false,

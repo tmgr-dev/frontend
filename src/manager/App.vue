@@ -246,6 +246,7 @@
 						@send-immediate-reply="onSendImmediateReply"
 						:pending-replies="activePendingReplies"
 						:room-key="store.activeKey ?? ''"
+						:handoff-predecessor-keys="activeHandoffPredecessorKeys"
 						:shown-rooms="store.shownRooms"
 						:load-older="store.loadOlder"
 						@cancel-queued="store.cancelQueued"
@@ -750,6 +751,7 @@
 	import { attachFilesToStore } from './clipboard';
 	import ArtifactDialog from './components/ArtifactDialog.vue';
 	import ChatHeader from './components/ChatHeader.vue';
+	import { handoffChain } from './handoff';
 	import ChatList from './components/ChatList.vue';
 	import Composer from './components/Composer.vue';
 	import ConnectFollowers from './components/ConnectFollowers.vue';
@@ -1050,10 +1052,13 @@
 				const key = this.store.activeKey;
 				return !!key && this.store.activityByRoom[key]?.state === 'working';
 			},
+			activeHandoffPredecessorKeys(): string[] {
+				if (!this.store.activeKey) return [];
+				const chain = handoffChain(this.store.rooms, this.store.activeKey);
+				return chain.slice(0, -1).map((r) => roomKey(r.room));
+			},
 			messages() {
-				return this.store.activeKey
-					? (this.store.messagesByRoom[this.store.activeKey] ?? [])
-					: [];
+				return this.store.timelineMessages(this.store.activeKey);
 			},
 			permitGroupByMessage() {
 				return permitGroups(this.messages);

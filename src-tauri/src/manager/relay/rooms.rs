@@ -65,6 +65,8 @@ pub struct IndexRoom {
   pub switch_bypass: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub manager_running: Option<bool>,
+  #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::manager::backend::lenient_handoff_from")]
+  pub handoff_from: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

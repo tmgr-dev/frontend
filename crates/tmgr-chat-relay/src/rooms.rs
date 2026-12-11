@@ -100,6 +100,12 @@ pub struct RoomEntry {
     pub switch_bypass: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager_running: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_handoff_from"
+    )]
+    pub handoff_from: Option<String>,
 }
 
 fn lenient_capture_blocked<'de, D>(d: D) -> Result<Option<CaptureBlocked>, D::Error>
@@ -116,6 +122,15 @@ where
     Ok(Option::<serde_json::Value>::deserialize(d)?
         .and_then(|v| serde_json::from_value::<tmgr_ipc::api::LimitHit>(v).ok())
         .filter(valid_limit_hit))
+}
+
+fn lenient_handoff_from<'de, D>(d: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<serde_json::Value>::deserialize(d)?
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .filter(|s| tmgr_ipc::chat::valid_token(s)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -675,5 +690,23 @@ mod tests {
         });
         let idx = RoomsIndex::parse(bad).unwrap();
         assert_eq!(idx.rooms[1].limit_hit, None);
+    }
+
+    #[test]
+    fn handoff_from_round_trips_and_malformed_is_dropped() {
+        let valid = with(|v| {
+            v["rooms"][1]["handoff_from"] = json!("s_prev12345");
+        });
+        let idx = RoomsIndex::parse(valid.clone()).unwrap();
+        assert_eq!(idx.rooms[1].handoff_from.as_deref(), Some("s_prev12345"));
+        assert_eq!(serde_json::to_value(&idx).unwrap(), valid);
+
+        for bad_val in [json!("bad id with spaces"), json!(12345), json!("")] {
+            let bad = with(|v| {
+                v["rooms"][1]["handoff_from"] = bad_val;
+            });
+            let idx = RoomsIndex::parse(bad).unwrap();
+            assert_eq!(idx.rooms[1].handoff_from, None);
+        }
     }
 }

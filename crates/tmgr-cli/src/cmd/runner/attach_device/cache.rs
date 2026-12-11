@@ -206,6 +206,7 @@ impl RoomCache {
             limit_hit: None,
             switch_bypass: false,
             manager_running: None,
+            handoff_from: None,
         };
         let mut rooms: Vec<RoomInfo> = Vec::new();
         for e in d
@@ -342,6 +343,7 @@ mod tests {
                     limit_hit: None,
                     switch_bypass: false,
                     manager_running: None,
+                    handoff_from: None,
                 })
                 .collect(),
             activity: false,

@@ -2980,6 +2980,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         limit_hit: None,
         switch_bypass: false,
         manager_running: None,
+        handoff_from: None,
         switch_available: false,
         can_stop: false,
         can_dismiss_questions: false,
@@ -3020,6 +3021,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           r.limit_hit = ir.limit_hit.clone();
           r.switch_bypass = ir.switch_bypass;
           r.manager_running = ir.manager_running;
+          r.handoff_from = ir.handoff_from.clone();
           r.switch_available = ir.switch_available;
           r.can_stop = can_stop;
           r.can_dismiss_questions = session_ctrl;
@@ -3051,6 +3053,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
             limit_hit: ir.limit_hit.clone(),
             switch_bypass: ir.switch_bypass,
             manager_running: ir.manager_running,
+            handoff_from: ir.handoff_from.clone(),
             switch_available: ir.switch_available,
             can_stop,
             can_dismiss_questions: session_ctrl,

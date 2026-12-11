@@ -308,6 +308,7 @@ export interface RoomInfo {
 	limit_hit?: LimitHit;
 	switch_bypass?: boolean;
 	manager_running?: boolean;
+	handoff_from?: string;
 	switch_available?: boolean;
 	can_stop?: boolean;
 	can_rename?: boolean;

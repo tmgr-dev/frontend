@@ -1270,6 +1270,7 @@ impl Chat {
             limit_hit: None,
             switch_bypass: false,
             manager_running: Some(live.is_some()),
+            handoff_from: None,
         }];
         let live_id = live.map(|s| s.id.as_str());
         let mut sessions: Vec<&SessionInfo> = sessions
@@ -1326,6 +1327,10 @@ impl Chat {
                 }),
                 switch_bypass: s.permission_mode.as_deref() == Some("bypass") || s.no_sandbox,
                 manager_running: None,
+                handoff_from: s
+                    .handoff_from
+                    .clone()
+                    .filter(|p| tmgr_ipc::chat::valid_token(p) && p != &s.id),
             });
         }
         out

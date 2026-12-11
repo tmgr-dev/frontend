@@ -229,6 +229,10 @@
 				default: null,
 			},
 			roomKey: { type: String, default: '' },
+			handoffPredecessorKeys: {
+				type: Array as PropType<string[]>,
+				default: () => [],
+			},
 			shownRooms: {
 				type: Object as PropType<Set<string>>,
 				default: () => new Set<string>(),
@@ -548,7 +552,23 @@
 			},
 			sync() {
 				const list = this.messages;
-				if (this.roomKey !== this.trackedKey) this.switchRoom(list);
+				if (this.roomKey !== this.trackedKey) {
+					if (
+						this.trackedKey &&
+						this.handoffPredecessorKeys.includes(this.trackedKey)
+					) {
+						const prevKey = this.trackedKey;
+						const prevView = this.views.get(prevKey);
+						if (prevView) this.views.set(this.roomKey, prevView);
+						this.trackedKey = this.roomKey;
+						this.shownRooms.add(this.roomKey);
+						if (this.selected?.roomKey === prevKey) {
+							this.selected = { ...this.selected, roomKey: this.roomKey };
+						}
+					} else {
+						this.switchRoom(list);
+					}
+				}
 				const tail = arrivalsAfter(this.lastId, list);
 				const prepended =
 					this.firstId !== undefined && list[0]?.id !== this.firstId;

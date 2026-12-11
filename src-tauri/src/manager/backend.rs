@@ -181,6 +181,8 @@ pub struct RoomInfo {
   pub switch_bypass: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub manager_running: Option<bool>,
+  #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_handoff_from")]
+  pub handoff_from: Option<String>,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub switch_available: bool,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -238,6 +240,13 @@ where
   D: serde::Deserializer<'de>,
 {
   Ok(Option::<serde_json::Value>::deserialize(d)?.and_then(|v| serde_json::from_value::<tmgr_ipc::api::LimitHit>(v).ok()).filter(tmgr_chat_relay::rooms::valid_limit_hit))
+}
+
+pub(crate) fn lenient_handoff_from<'de, D>(d: D) -> Result<Option<String>, D::Error>
+where
+  D: serde::Deserializer<'de>,
+{
+  Ok(Option::<serde_json::Value>::deserialize(d)?.and_then(|v| v.as_str().map(str::to_owned)).filter(|s| tmgr_ipc::chat::valid_token(s)))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -481,6 +490,7 @@ impl ManagerBackend for StubBackend {
         limit_hit: None,
         switch_bypass: false,
         manager_running: Some(true),
+        handoff_from: None,
         switch_available: false,
         can_stop: false,
         can_dismiss_questions: true,
@@ -517,6 +527,7 @@ impl ManagerBackend for StubBackend {
           limit_hit: None,
           switch_bypass: false,
           manager_running: None,
+          handoff_from: None,
           switch_available: true,
           can_stop: true,
           can_dismiss_questions: true,

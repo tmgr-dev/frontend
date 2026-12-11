@@ -56,6 +56,7 @@ fn info(r: RoomRef, title: &str, agent: &str, m: Option<MentionTarget>) -> RoomI
         limit_hit: None,
         switch_bypass: false,
         manager_running: None,
+        handoff_from: None,
     }
 }
 
