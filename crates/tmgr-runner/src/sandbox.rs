@@ -3459,4 +3459,38 @@ mod tests {
         assert!(cp_sbpl.find(&allow_sock).unwrap() > cp_sbpl.find(&deny_fb_sock).unwrap());
         assert!(cp_sbpl.contains(&allow_tok));
     }
+
+    #[test]
+    fn macos_default_manager_dir_passes_sandbox_plan() {
+        let mut f = fx();
+        let cli_dir = f
+            .spec
+            .real_home
+            .join("Library/Application Support/dev.tmgr.cli");
+        let run = cli_dir.join("run");
+        let homes = cli_dir.join("homes");
+        fs::create_dir_all(&run).unwrap();
+        fs::create_dir_all(&homes).unwrap();
+
+        let mgr_dir = tmgr_ipc::dirs::manager_dir(&run);
+        tmgr_ipc::dirs::ensure_private_leaf(&mgr_dir).unwrap();
+
+        f.spec.runner_dir = run;
+        f.spec.home = homes.join(&f.spec.session_id);
+        f.spec.cwd = mgr_dir.clone();
+
+        let p = plan(&f.spec).expect("macOS default manager_dir must pass sandbox::plan");
+        assert_eq!(p.cwd, mgr_dir.canonicalize().unwrap());
+        assert!(!overlaps(&p.cwd, &cli_dir));
+        assert!(p.paths.deny.iter().any(|d| d == &cli_dir));
+        assert!(seatbelt_profile(&p.paths).is_ok());
+
+        let custom_run = cli_dir.join("dev-run");
+        fs::create_dir_all(&custom_run).unwrap();
+        let custom_mgr = tmgr_ipc::dirs::manager_dir(&custom_run);
+        tmgr_ipc::dirs::ensure_private_leaf(&custom_mgr).unwrap();
+        f.spec.runner_dir = custom_run;
+        f.spec.cwd = custom_mgr;
+        assert!(plan(&f.spec).is_ok());
+    }
 }

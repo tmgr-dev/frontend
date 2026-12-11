@@ -136,8 +136,17 @@ pub fn clear_questions(runner_dir: &Path, wait: Duration) -> io::Result<bool> {
     Ok(true)
 }
 
-/// A folder for the manager session: next to the runner dir, because the runner
-/// refuses sessions inside its own folders.
+fn macos_cli_app_support_ancestor(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|a| {
+        a.file_name() == Some(std::ffi::OsStr::new("dev.tmgr.cli"))
+            && a.parent().and_then(Path::file_name)
+                == Some(std::ffi::OsStr::new("Application Support"))
+            && a.parent().and_then(Path::parent).and_then(Path::file_name)
+                == Some(std::ffi::OsStr::new("Library"))
+    })
+}
+
+/// A folder for the manager session outside the runner's protected folders.
 pub fn manager_dir(runner_dir: &Path) -> PathBuf {
     #[cfg(not(target_os = "macos"))]
     if let Some(rt) = env_path("XDG_RUNTIME_DIR") {
@@ -146,6 +155,22 @@ pub fn manager_dir(runner_dir: &Path) -> PathBuf {
                 return state.join("tmgr").join("manager");
             }
         }
+    }
+    if let Some(cli_dir) = macos_cli_app_support_ancestor(runner_dir) {
+        let name = runner_dir
+            .strip_prefix(cli_dir)
+            .ok()
+            .and_then(|rel| {
+                let mut it = rel.components();
+                match (it.next(), it.next()) {
+                    (Some(Component::Normal(leaf)), None) if leaf != "run" => {
+                        Some(format!("dev.tmgr.manager-{}", leaf.to_string_lossy()))
+                    }
+                    _ => None,
+                }
+            })
+            .unwrap_or_else(|| "dev.tmgr.manager".to_string());
+        return cli_dir.with_file_name(name);
     }
     let leaf = runner_dir
         .file_name()
@@ -557,5 +582,26 @@ mod tests {
         assert!(!dir.starts_with(&run) && !run.starts_with(&dir));
         ensure_private_leaf(&dir).unwrap();
         assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+    }
+
+    #[test]
+    fn macos_app_support_runner_places_manager_dir_outside_protected_cli_dir() {
+        let t = private_tmp();
+        let app_support = t.path().join("Library/Application Support");
+        let cli_dir = app_support.join("dev.tmgr.cli");
+
+        let default_dir = manager_dir(&cli_dir.join("run"));
+        assert_eq!(default_dir, app_support.join("dev.tmgr.manager"));
+        assert!(!default_dir.starts_with(&cli_dir) && !cli_dir.starts_with(&default_dir));
+        ensure_private_leaf(&default_dir).unwrap();
+        assert_eq!(fs::metadata(&default_dir).unwrap().mode() & 0o777, 0o700);
+
+        let custom_dir = manager_dir(&cli_dir.join("alt"));
+        assert_eq!(custom_dir, app_support.join("dev.tmgr.manager-alt"));
+        assert!(!custom_dir.starts_with(&cli_dir) && !cli_dir.starts_with(&custom_dir));
+
+        let nested_dir = manager_dir(&cli_dir.join("nested/run"));
+        assert_eq!(nested_dir, app_support.join("dev.tmgr.manager"));
+        assert!(!nested_dir.starts_with(&cli_dir));
     }
 }
