@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.261
+
+- Runner & Chat Relay (`#11716`): Add E2E encrypted remote agent PTY streaming over the chat relay (`pty_req` / `pty_res`) with strict paired owner Desktop/Mobile trust checks (`PermitSenderKind::Desktop | PermitSenderKind::Mobile` only), single-owner per-session stream arbitration, loss-safe ACK-windowed screen batching, 90s idle timeout, and `can_pty` capability advertisement on `RoomsIndex`. Refuses manager, shell, link, non-agent, and exited sessions. Restart the runner to apply.
+
 ## 1.0.260
 
 - Runner & Chat Relay (`#11720`): Propagate backward-compatible, leniently deserialized `handoff_from` on `RoomInfo`, `RoomEntry`, and `RoomsIndex` (filtering self-loops and malformed tokens) so Desktop and Mobile can fold replaced predecessor sessions out of the sidebar and stitch seamless in-place handoff timelines across single-hop and multi-hop chains. Restart the runner to apply.
