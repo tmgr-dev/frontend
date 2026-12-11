@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.262
+
+- Runner, CLI & Chat Relay (`#11719`): Support paired Desktop Touch ID (`presence-keys`) signing for Manager approval cards alongside Mobile Face ID with fail-closed `mobile | desktop` sender-kind verification. Add `propose_resume` and `propose_switch` Manager tools (local and remote) with full target, trusted-folder, and unrestricted checks. Execute approved `Spawn`, `Resume`, and `Switch` cards immediately on valid signature (preserving `spawn_session(card_id)` idempotency and fail-closed proposer provenance) and post confirmation with a direct `tmgr://room/{machine}/{session}` room link. Restart the runner to apply.
+
 ## 1.0.261
 
 - Runner & Chat Relay (`#11716`): Add E2E encrypted remote agent PTY streaming over the chat relay (`pty_req` / `pty_res`) with strict paired owner Desktop/Mobile trust checks (`PermitSenderKind::Desktop | PermitSenderKind::Mobile` only), single-owner per-session stream arbitration, loss-safe ACK-windowed screen batching, 90s idle timeout, and `can_pty` capability advertisement on `RoomsIndex`. Refuses manager, shell, link, non-agent, and exited sessions. Restart the runner to apply.
