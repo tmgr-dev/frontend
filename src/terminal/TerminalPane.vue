@@ -3,20 +3,17 @@
 		ref="paneEl"
 		class="tp"
 		:class="{ focused }"
+		tabindex="-1"
 		@mousedown="$emit('focus', leafId)"
 		@keydown.capture="onPaneKeyDown"
 	>
 		<CommandBlocksBar
-			v-if="sessionId && blocks.length > 0"
+			v-if="showBlocksSurface"
 			:blocks="blocks"
-			:expanded="blocksExpanded"
 			:at-prompt="atPrompt"
 			:active-block-id="activeBlockId"
 			:selected-ids="selectedIds"
-			:nav-hint="navHint"
-			@toggle-open="blocksExpanded = !blocksExpanded"
 			@select="onSelectBlock"
-			@select-all="onSelectAllBlocks"
 			@clear-selection="clearBlockSelection"
 			@copy-output="onCopyBlockOutput"
 			@copy-command="onCopyBlockCommand"
@@ -26,8 +23,18 @@
 			@ask-wrong="openPicker($event, true)"
 			@send-chat="openPicker($event, false)"
 			@toggle-collapse="onToggleCollapse"
+			@focus-terminal="focusActiveInput"
+			@switch-raw-pty="onToggleWarpMode"
 		/>
-		<div v-show="sessionId" ref="host" class="tp-host"></div>
+		<div
+			v-show="sessionId"
+			ref="host"
+			class="tp-host"
+			:class="{ 'tp-host-bg': showBlocksSurface }"
+			:inert="showBlocksSurface"
+			:aria-hidden="showBlocksSurface ? 'true' : undefined"
+			data-testid="xterm-host"
+		></div>
 		<WarpInputEditor
 			v-if="warpInputActive"
 			ref="warpEditorRef"
@@ -50,7 +57,14 @@
 		</div>
 		<div v-if="scrollText" class="tp-scroll">{{ scrollText }}</div>
 		<div v-if="notice" class="tp-notice" role="alert">{{ notice }}</div>
-		<div v-if="blockToast" class="tp-toast" role="status">{{ blockToast }}</div>
+		<div
+			v-if="blockToast"
+			class="tp-toast"
+			:class="{ 'above-input': warpInputActive }"
+			role="status"
+		>
+			{{ blockToast }}
+		</div>
 		<div v-if="ended !== null" class="tp-overlay">
 			<div>Session ended: {{ ended }}</div>
 		</div>
@@ -109,7 +123,12 @@
 
 <script lang="ts">
 	import { createController } from '@/runner-terminal/controller';
-	import { createXterm, wireTerminal } from '@/runner-terminal/xterm';
+	import {
+		createXterm,
+		isAlternateScreen,
+		watchAlternateScreen,
+		wireTerminal,
+	} from '@/runner-terminal/xterm';
 	import { desktopPlatform, isMacLike } from '@/utils/desktop';
 	import {
 		computed,
@@ -158,12 +177,15 @@
 	import {
 		createEditorHistoryNav,
 		createWarpInputMachine,
+		evaluateTerminalSurface,
 		formatCommandForPty,
 		isAiPromptTrigger,
 		isWarpInputToggleKey,
 		loadWarpInputFlag,
 		WARP_INPUT_EVENT,
+		type TerminalSurfaceMode,
 		type WarpInputDecision,
+		type WarpInputSnapshot,
 	} from './warpInput';
 
 	const TOAST_MS = 2500;
@@ -212,7 +234,6 @@
 			const notice = ref<string | null>(null);
 			const scrollText = ref<string | null>(null);
 			const modKey = mac ? '⌘' : 'Ctrl+Alt+';
-			const navHint = mac ? '⌘↑/↓' : 'Ctrl+Alt+↑/↓';
 			const warpToggleHint = mac ? '⌘⇧I' : 'Ctrl+Alt+Shift+I';
 
 			const historyStore = getSharedHistoryStore();
@@ -221,6 +242,7 @@
 			);
 			const warpMachine = createWarpInputMachine(loadWarpInputFlag());
 			const warpDecision = ref<WarpInputDecision>(warpMachine.decision());
+			const warpSnapshot = ref<WarpInputSnapshot>(warpMachine.snapshot());
 			const warpInputActive = computed(() => warpDecision.value.active);
 			const popup = ref<PopupState>({ ...EMPTY_POPUP });
 			const popupAnchor = ref({ x: 12, y: 36, flipAbove: false });
@@ -243,6 +265,8 @@
 			const focusActiveInput = () => {
 				if (warpInputActive.value) {
 					warpEditorRef.value?.focus();
+				} else if (showBlocksSurface.value) {
+					paneEl.value?.focus({ preventScroll: true });
 				} else {
 					xterm?.term.focus();
 				}
@@ -251,6 +275,7 @@
 			const syncWarp = (next: WarpInputDecision) => {
 				const prevActive = warpDecision.value.active;
 				warpDecision.value = next;
+				warpSnapshot.value = warpMachine.snapshot();
 				if (xterm) {
 					xterm.term.options.disableStdin = next.active;
 				}
@@ -264,7 +289,14 @@
 						!historyOpen.value &&
 						!aiBar.value
 					) {
-						xterm?.term.focus();
+						void nextTick(() => {
+							if (warpDecision.value.active) return;
+							if (showBlocksSurface.value) {
+								paneEl.value?.focus({ preventScroll: true });
+							} else {
+								xterm?.term.focus();
+							}
+						});
 					}
 				} else {
 					void nextTick(() => {
@@ -308,7 +340,12 @@
 
 			const blocks = ref<CommandBlock[]>([]);
 			const atPrompt = ref(false);
-			const blocksExpanded = ref(true);
+			const surfaceMode = computed<TerminalSurfaceMode>(() =>
+				evaluateTerminalSurface(warpSnapshot.value, blocks.value.length),
+			);
+			const showBlocksSurface = computed(
+				() => Boolean(props.sessionId) && surfaceMode.value === 'warp-blocks',
+			);
 			const activeBlockId = ref<string | null>(null);
 			const selectedIds = ref<string[]>([]);
 			const selectionAnchor = ref<string | null>(null);
@@ -324,6 +361,7 @@
 			let toastTimer: ReturnType<typeof setTimeout> | null = null;
 			let xterm: ReturnType<typeof createXterm> | null = null;
 			let warpOscDisposable: { dispose(): void } | null = null;
+			let altScreenDisposable: { dispose(): void } | null = null;
 			let suggestions: ReturnType<typeof createSuggestions> | null = null;
 			let blockTracker: BlockTracker | null = null;
 			let observer: ResizeObserver | null = null;
@@ -331,6 +369,37 @@
 			let ready: Promise<string> = Promise.reject(new Error('detached'));
 			ready.catch(() => undefined);
 			let token = 0;
+
+			const fitAndResize = () => {
+				const el = host.value;
+				if (!xterm || !el) return;
+				if (el.clientWidth <= 0 || el.clientHeight <= 0) return;
+				xterm.fit.fit();
+				if (handle) {
+					void shellResize(handle, xterm.term.cols, xterm.term.rows).catch(
+						() => {},
+					);
+				}
+			};
+
+			const scheduleFitAndResize = () => {
+				void nextTick(() => {
+					requestAnimationFrame(fitAndResize);
+				});
+			};
+
+			const handleAltScreen = (active: boolean) => {
+				blockTracker?.onAltScreen(active);
+				if (active) {
+					selectedIds.value = [];
+					selectionAnchor.value = null;
+					activeBlockId.value = null;
+				}
+				if (active !== warpMachine.snapshot().altScreen) {
+					syncWarp(warpMachine.onAltScreen(active));
+					scheduleFitAndResize();
+				}
+			};
 
 			const showToast = (msg: string) => {
 				blockToast.value = msg;
@@ -639,12 +708,6 @@
 				blockTracker?.scrollToBlock(id);
 			};
 
-			const onSelectAllBlocks = () => {
-				const ids = orderedBlockIds();
-				selectedIds.value = ids;
-				selectionAnchor.value = ids[0] ?? null;
-			};
-
 			const clearBlockSelection = () => {
 				selectedIds.value = [];
 				selectionAnchor.value = null;
@@ -656,12 +719,14 @@
 				const block = blocks.value.find((b) => b.id === id);
 				if (!block) return;
 				void copyText(getBlockOutput(block), 'Copied clean output');
+				focusActiveInput();
 			};
 
 			const onCopyBlockCommand = (id: string) => {
 				const block = blocks.value.find((b) => b.id === id);
 				if (!block) return;
 				void copyText(block.command, 'Copied command');
+				focusActiveInput();
 			};
 
 			const selectedBlocksInOrder = (ids: string[]) => {
@@ -704,6 +769,7 @@
 
 			const onToggleCollapse = (id: string) => {
 				blockTracker?.toggleCollapse(id);
+				focusActiveInput();
 			};
 
 			const openPicker = (ids: string[], askWhatsWrong: boolean) => {
@@ -731,6 +797,26 @@
 				}
 
 				if (picker.value || historyOpen.value || aiBar.value) return;
+
+				// Allow Ctrl+C to interrupt a running foreground command while on the blocks surface
+				if (
+					showBlocksSurface.value &&
+					!warpInputActive.value &&
+					event.ctrlKey &&
+					!event.metaKey &&
+					!event.altKey &&
+					!event.shiftKey &&
+					!event.isComposing &&
+					event.key.toLowerCase() === 'c'
+				) {
+					const selectedText = window.getSelection?.()?.toString();
+					if (!selectedText) {
+						event.preventDefault();
+						event.stopPropagation();
+						onWarpInterrupt();
+						return;
+					}
+				}
 
 				// Fuzzy Ctrl+R history search (requires shell prompt in normal screen so REPLs/vim keep Ctrl+R)
 				if (
@@ -776,13 +862,12 @@
 					return;
 				}
 
-				if (blocks.value.length === 0) return;
+				if (!showBlocksSurface.value || blocks.value.length === 0) return;
 
 				const nav = isBlockNavKey(event, mac);
 				if (nav) {
 					event.preventDefault();
 					event.stopPropagation();
-					blocksExpanded.value = true;
 					const list = blocks.value;
 					const curIdx = activeBlockId.value
 						? list.findIndex((b) => b.id === activeBlockId.value)
@@ -1007,9 +1092,7 @@
 						return false;
 					},
 				);
-				xterm.term.buffer.onBufferChange((buf) => {
-					syncWarp(warpMachine.onAltScreen(buf.type === 'alternate'));
-				});
+				altScreenDisposable = watchAlternateScreen(xterm.term, handleAltScreen);
 				xterm.term.onData((data) => {
 					if (ignoreNextPasteMirror) return;
 					if (canPromptEdit() && !warpInputActive.value) {
@@ -1020,9 +1103,9 @@
 					}
 				});
 				xterm.term.onWriteParsed(() => {
-					const isAlt = xterm?.term.buffer.active.type === 'alternate';
+					const isAlt = xterm ? isAlternateScreen(xterm.term) : false;
 					if (isAlt !== warpMachine.snapshot().altScreen) {
-						syncWarp(warpMachine.onAltScreen(isAlt));
+						handleAltScreen(isAlt);
 					}
 					suggestions?.onWritten();
 					blockTracker?.onWritten();
@@ -1064,6 +1147,27 @@
 				},
 			);
 
+			watch([surfaceMode, warpInputActive], ([mode, inputActive]) => {
+				scheduleFitAndResize();
+				if (
+					!inputActive &&
+					props.focused &&
+					props.sessionId &&
+					!picker.value &&
+					!historyOpen.value &&
+					!aiBar.value
+				) {
+					void nextTick(() => {
+						if (warpDecision.value.active) return;
+						if (mode === 'warp-blocks' && showBlocksSurface.value) {
+							paneEl.value?.focus({ preventScroll: true });
+						} else if (mode === 'raw-pty' && !showBlocksSurface.value) {
+							xterm?.term.focus();
+						}
+					});
+				}
+			});
+
 			onBeforeUnmount(() => {
 				globalThis.removeEventListener?.(WARP_INPUT_EVENT, onWarpFlagEvent);
 				if (toastTimer) clearTimeout(toastTimer);
@@ -1074,6 +1178,8 @@
 				suggestions = null;
 				warpOscDisposable?.dispose();
 				warpOscDisposable = null;
+				altScreenDisposable?.dispose();
+				altScreenDisposable = null;
 				blockTracker?.dispose();
 				blockTracker = null;
 				xterm?.dispose();
@@ -1090,10 +1196,9 @@
 				notice,
 				scrollText,
 				modKey,
-				navHint,
 				blocks,
 				atPrompt,
-				blocksExpanded,
+				showBlocksSurface,
 				activeBlockId,
 				selectedIds,
 				blockToast,
@@ -1125,7 +1230,6 @@
 				showToast,
 				getBlockOutput,
 				onSelectBlock,
-				onSelectAllBlocks,
 				clearBlockSelection,
 				onCopyBlockOutput,
 				onCopyBlockCommand,
@@ -1133,6 +1237,7 @@
 				onCopySelectedCommands,
 				onRerunBlock,
 				onToggleCollapse,
+				focusActiveInput,
 				openPicker,
 				onPickerSent,
 				onPaneKeyDown,

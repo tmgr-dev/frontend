@@ -21,6 +21,7 @@ export interface CommandBlock {
 	output: string;
 	lineCount: number;
 	collapsed: boolean;
+	interactive?: boolean;
 	promptMarker: IMarker | null;
 	commandMarker: IMarker | null;
 	outputStartMarker: IMarker | null;
@@ -62,7 +63,7 @@ export interface BlockTerm {
 	};
 }
 
-export const AUTO_COLLAPSE_LINES = 10;
+export const AUTO_COLLAPSE_LINES = 40;
 export const DEFAULT_MAX_BLOCKS = 100;
 export const DEFAULT_MAX_OUTPUT_LINES = 2000;
 export const DEFAULT_ASK_PROMPT = 'Explain what went wrong and how to fix it.';
@@ -321,6 +322,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 	let lastViewport: string[] = [];
 	let capturedLines: string[] = [];
 	let lastFinishedKey: string | null = null;
+	let altScreenActive = term.buffer.active.type === 'alternate';
 
 	const findBlock = (id: string | null): CommandBlock | undefined =>
 		id ? list.find((b) => b.id === id) : undefined;
@@ -363,6 +365,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			prevActive.durationMs = Math.max(0, startedAt - prevActive.startedAt);
 		}
 
+		const isAlt = altScreenActive || term.buffer.active.type === 'alternate';
 		const block: CommandBlock = {
 			id: `blk-${nextSeq++}`,
 			command,
@@ -376,9 +379,10 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			output: '',
 			lineCount: 0,
 			collapsed: false,
+			interactive: isAlt,
 			promptMarker: fromOsc ? pendingPromptMarker : null,
 			commandMarker: fromOsc ? pendingCommandMarker : null,
-			outputStartMarker: fromOsc ? safeMarker() : null,
+			outputStartMarker: fromOsc && !isAlt ? safeMarker() : null,
 			outputEndMarker: null,
 			outputStartCol: fromOsc ? (term.buffer.active.cursorX ?? 0) : 0,
 			outputEndCol: 0,
@@ -391,7 +395,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		activeBlockId = block.id;
 		activeStartedMs = startedAt;
 		capturedLines = [];
-		lastViewport = readViewportLines(term);
+		lastViewport = isAlt ? [] : readViewportLines(term);
 		notify();
 		return block;
 	};
@@ -414,49 +418,66 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		}
 		if (!block) return;
 
-		if (fromOsc && !block.outputEndMarker) {
-			block.outputEndMarker = safeMarker();
-			block.outputEndCol = term.buffer.active.cursorX ?? 0;
-		}
-
-		// Do one final viewport delta capture if we don't have OSC markers
-		const markerText = extractMarkerOutput(
-			term,
-			block.outputStartMarker,
-			block.outputEndMarker,
-			block.outputStartCol ?? 0,
-			block.outputEndCol ?? 0,
+		const wasInteractive = Boolean(
+			block.interactive ||
+			altScreenActive ||
+			term.buffer.active.type === 'alternate',
 		);
-		if (markerText !== null) {
-			block.output = markerText;
+		if (wasInteractive) {
+			block.interactive = true;
+			block.output = '';
+			block.lineCount = 0;
+			block.collapsed = false;
+			block.outputStartMarker?.dispose();
+			block.outputEndMarker?.dispose();
+			block.outputStartMarker = null;
+			block.outputEndMarker = null;
 		} else {
-			const nextVp = readViewportLines(term);
-			capturedLines = mergeViewportDelta(
-				capturedLines,
-				lastViewport,
-				nextVp,
-				maxOutputLines,
+			if (fromOsc && !block.outputEndMarker) {
+				block.outputEndMarker = safeMarker();
+				block.outputEndCol = term.buffer.active.cursorX ?? 0;
+			}
+
+			// Do one final viewport delta capture if we don't have OSC markers
+			const markerText = extractMarkerOutput(
+				term,
+				block.outputStartMarker,
+				block.outputEndMarker,
+				block.outputStartCol ?? 0,
+				block.outputEndCol ?? 0,
 			);
-			lastViewport = nextVp;
-			const buf = term.buffer.active;
-			const promptLine =
-				buf.getLine(buf.baseY + buf.cursorY)?.translateToString(true) ?? null;
-			const cleaned = stripBoundaryCommandAndPrompt(
-				capturedLines,
-				block.command,
-				promptLine,
-			);
-			block.output = cleaned.join('\n');
+			if (markerText !== null) {
+				block.output = markerText;
+			} else {
+				const nextVp = readViewportLines(term);
+				capturedLines = mergeViewportDelta(
+					capturedLines,
+					lastViewport,
+					nextVp,
+					maxOutputLines,
+				);
+				lastViewport = nextVp;
+				const buf = term.buffer.active;
+				const promptLine =
+					buf.getLine(buf.baseY + buf.cursorY)?.translateToString(true) ?? null;
+				const cleaned = stripBoundaryCommandAndPrompt(
+					capturedLines,
+					block.command,
+					promptLine,
+				);
+				block.output = cleaned.join('\n');
+			}
+
+			block.lineCount = countLines(block.output);
+			if (block.lineCount > AUTO_COLLAPSE_LINES) {
+				block.collapsed = true;
+			}
 		}
 
-		block.lineCount = countLines(block.output);
 		block.exitCode = exitCode;
 		block.finishedAt = finishedAt;
 		block.durationMs = durationMs ?? Math.max(0, finishedAt - block.startedAt);
 		block.status = 'done';
-		if (block.lineCount > AUTO_COLLAPSE_LINES) {
-			block.collapsed = true;
-		}
 
 		activeBlockId = null;
 		activeStartedMs = null;
@@ -500,7 +521,10 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			if (
 				existing &&
 				existing.status === 'running' &&
-				!existing.outputStartMarker
+				!existing.outputStartMarker &&
+				!existing.interactive &&
+				!altScreenActive &&
+				term.buffer.active.type !== 'alternate'
 			) {
 				if (command && !existing.command) existing.command = command;
 				existing.promptMarker = pendingPromptMarker;
@@ -571,11 +595,50 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			}
 		},
 
+		onAltScreen(active: boolean) {
+			altScreenActive = active;
+			if (active) {
+				capturedLines = [];
+				lastViewport = [];
+				const current = findBlock(activeBlockId);
+				if (current && current.status === 'running') {
+					const changed =
+						!current.interactive ||
+						current.output !== '' ||
+						current.lineCount !== 0;
+					current.interactive = true;
+					current.output = '';
+					current.lineCount = 0;
+					current.collapsed = false;
+					current.outputStartMarker?.dispose();
+					current.outputEndMarker?.dispose();
+					current.outputStartMarker = null;
+					current.outputEndMarker = null;
+					if (changed) notify();
+				}
+			} else {
+				lastViewport = readViewportLines(term);
+			}
+		},
+
 		onWritten() {
 			const current = findBlock(activeBlockId);
 			if (!current || current.status !== 'running') return;
-			// Skip capturing if alternate screen (vim, less, htop) is active
-			if (term.buffer.active.type === 'alternate') return;
+			// Skip capturing if alternate screen (vim, less, htop, tmgr attach) is active
+			if (altScreenActive || term.buffer.active.type === 'alternate') {
+				const changed =
+					!current.interactive ||
+					current.output !== '' ||
+					current.lineCount !== 0;
+				current.interactive = true;
+				current.output = '';
+				current.lineCount = 0;
+				current.collapsed = false;
+				capturedLines = [];
+				if (changed) notify();
+				return;
+			}
+			if (current.interactive) return;
 			const nextVp = readViewportLines(term);
 			capturedLines = mergeViewportDelta(
 				capturedLines,
@@ -611,7 +674,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 
 		getOutput(id: string): string {
 			const block = findBlock(id);
-			if (!block) return '';
+			if (!block || block.interactive) return '';
 			const fromMarkers = extractMarkerOutput(
 				term,
 				block.outputStartMarker,
@@ -658,6 +721,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			lastViewport = [];
 			capturedLines = [];
 			lastFinishedKey = null;
+			altScreenActive = term.buffer.active.type === 'alternate';
 			notify();
 		},
 
@@ -782,6 +846,8 @@ export const formatBlocksForChat = (
 			lines.push('```');
 			lines.push(trunc.text);
 			lines.push('```');
+		} else if (block.interactive) {
+			lines.push('_(interactive TUI session)_');
 		} else {
 			lines.push('_(no output)_');
 		}

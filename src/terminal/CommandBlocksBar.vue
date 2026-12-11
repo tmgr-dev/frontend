@@ -1,43 +1,23 @@
 <template>
 	<section
 		v-if="blocks.length > 0"
-		class="tb-tray"
-		:class="{ open: expanded }"
+		class="tb-surface"
 		aria-label="Command blocks"
-		data-testid="command-blocks-tray"
+		data-testid="warp-blocks-surface"
 	>
-		<div class="tb-bar">
-			<button
-				type="button"
-				class="tb-toggle"
-				:aria-expanded="expanded"
-				data-testid="blocks-toggle"
-				@click="$emit('toggle-open')"
-			>
-				<span class="chev">{{ expanded ? '▾' : '▸' }}</span>
-				<span>Blocks</span>
-				<span class="cnt">{{ blocks.length }}</span>
-			</button>
-			<span class="tb-hint">{{ navHint }} navigate</span>
-			<button
-				v-if="expanded && selectedIds.length < blocks.length"
-				type="button"
-				class="tb-mini"
-				@click="$emit('select-all')"
-			>
-				Select all
-			</button>
-			<button
-				v-if="selectedIds.length > 0"
-				type="button"
-				class="tb-mini"
-				@click="$emit('clear-selection')"
-			>
-				Clear ({{ selectedIds.length }})
-			</button>
-		</div>
-
-		<div v-if="expanded" ref="listEl" class="tb-list" role="list">
+		<div
+			ref="listEl"
+			class="tb-list"
+			:class="{ 'has-selection': selectedIds.length > 0 }"
+			role="list"
+			@scroll="onListScroll"
+			@click.self="$emit('focus-terminal')"
+		>
+			<div
+				class="tb-spacer"
+				aria-hidden="true"
+				@click="$emit('focus-terminal')"
+			></div>
 			<article
 				v-for="block in blocks"
 				:key="block.id"
@@ -51,6 +31,7 @@
 						block.status === 'done' &&
 						block.exitCode !== null &&
 						block.exitCode !== 0,
+					interactive: Boolean(block.interactive),
 					active: block.id === activeBlockId,
 					selected: selectedSet.has(block.id),
 				}"
@@ -71,6 +52,18 @@
 							})
 						"
 					/>
+					<span
+						class="tb-dot"
+						:class="{
+							running: block.status === 'running',
+							ok: block.status === 'done' && block.exitCode === 0,
+							fail:
+								block.status === 'done' &&
+								block.exitCode !== null &&
+								block.exitCode !== 0,
+						}"
+						aria-hidden="true"
+					></span>
 					<code class="tb-cmd" :title="block.command">
 						$ {{ block.command || '(command)' }}
 					</code>
@@ -81,18 +74,28 @@
 					>
 						{{ shortCwd(block.cwd) }}
 					</span>
+					<span
+						v-if="block.interactive"
+						class="tb-chip tb-tui"
+						title="Interactive full-screen TUI session"
+					>
+						TUI
+					</span>
 					<span v-if="block.status === 'running'" class="tb-chip tb-running">
 						running
 					</span>
-					<span
-						v-else-if="block.exitCode === 0"
-						class="tb-chip tb-ok"
-						title="Exit code 0"
+					<button
+						v-if="block.status === 'running'"
+						type="button"
+						class="tb-chip tb-pty-btn"
+						title="Switch to interactive Classic PTY for stdin prompts or REPLs"
+						data-testid="running-raw-pty"
+						@click.stop="$emit('switch-raw-pty')"
 					>
-						0
-					</span>
+						Raw PTY
+					</button>
 					<span
-						v-else-if="block.exitCode !== null"
+						v-else-if="block.exitCode !== null && block.exitCode !== 0"
 						class="tb-chip tb-fail"
 						:title="`Exit code ${block.exitCode}`"
 					>
@@ -103,8 +106,14 @@
 					</span>
 				</div>
 
-				<div class="tb-actions" @click.stop>
+				<div
+					v-if="block.status !== 'running'"
+					class="tb-actions"
+					data-testid="block-hover-actions"
+					@click.stop
+				>
 					<button
+						v-if="!block.interactive"
 						type="button"
 						class="tb-act"
 						title="Copy clean output (without prompt or command)"
@@ -154,7 +163,7 @@
 						Send to Manager Chat
 					</button>
 					<button
-						v-if="block.lineCount > 0"
+						v-if="!block.interactive && block.lineCount > 0"
 						type="button"
 						class="tb-act"
 						@click="$emit('toggle-collapse', block.id)"
@@ -164,12 +173,12 @@
 				</div>
 
 				<pre
-					v-if="block.output && !block.collapsed"
+					v-if="!block.interactive && block.output && !block.collapsed"
 					class="tb-out"
 					data-testid="block-output"
 					>{{ block.output }}</pre>
 				<button
-					v-else-if="block.output && block.collapsed"
+					v-else-if="!block.interactive && block.output && block.collapsed"
 					type="button"
 					class="tb-collapsed-hint"
 					@click.stop="$emit('toggle-collapse', block.id)"
@@ -236,6 +245,7 @@
 		computed,
 		defineComponent,
 		nextTick,
+		onMounted,
 		ref,
 		watch,
 		type PropType,
@@ -247,16 +257,14 @@
 	} from './blocks';
 	import { cwdTail } from './switcher';
 
+	const BOTTOM_PIN_THRESHOLD_PX = 40;
+
 	export default defineComponent({
 		name: 'CommandBlocksBar',
 		props: {
 			blocks: {
 				type: Array as PropType<CommandBlock[]>,
 				required: true,
-			},
-			expanded: {
-				type: Boolean,
-				default: true,
 			},
 			atPrompt: {
 				type: Boolean,
@@ -270,15 +278,9 @@
 				type: Array as PropType<string[]>,
 				default: () => [],
 			},
-			navHint: {
-				type: String,
-				default: '⌘↑/↓',
-			},
 		},
 		emits: {
-			'toggle-open': () => true,
 			select: (_id: string, _mods: SelectModifiers) => true,
-			'select-all': () => true,
 			'clear-selection': () => true,
 			'copy-output': (_id: string) => true,
 			'copy-command': (_id: string) => true,
@@ -288,12 +290,34 @@
 			'ask-wrong': (_ids: string[]) => true,
 			'send-chat': (_ids: string[]) => true,
 			'toggle-collapse': (_id: string) => true,
+			'focus-terminal': () => true,
+			'switch-raw-pty': () => true,
 		},
 		setup(props, { emit }) {
 			const listEl = ref<HTMLElement | null>(null);
 			const selectedSet = computed(() => new Set(props.selectedIds));
+			let pinnedToBottom = true;
+
+			const scrollToBottom = () => {
+				void nextTick(() => {
+					const el = listEl.value;
+					if (el) {
+						el.scrollTop = el.scrollHeight;
+					}
+				});
+			};
+
+			const onListScroll = () => {
+				const el = listEl.value;
+				if (!el) return;
+				const distanceFromBottom =
+					el.scrollHeight - el.scrollTop - el.clientHeight;
+				pinnedToBottom = distanceFromBottom <= BOTTOM_PIN_THRESHOLD_PX;
+			};
 
 			const onCardClick = (id: string, event: MouseEvent) => {
+				const selectedText = window.getSelection?.()?.toString();
+				if (selectedText && selectedText.length > 0) return;
 				emit('select', id, {
 					meta: event.metaKey,
 					ctrl: event.ctrlKey,
@@ -301,10 +325,20 @@
 				});
 			};
 
+			const latestSignature = computed(() => {
+				const last = props.blocks[props.blocks.length - 1];
+				if (!last) return '';
+				return `${last.id}:${last.status}:${last.output.length}:${last.collapsed}`;
+			});
+
+			onMounted(() => {
+				scrollToBottom();
+			});
+
 			watch(
 				() => props.activeBlockId,
 				(id) => {
-					if (!id || !props.expanded) return;
+					if (!id) return;
 					void nextTick(() => {
 						const el = listEl.value?.querySelector<HTMLElement>(
 							`[data-block-id="${id}"]`,
@@ -316,19 +350,24 @@
 
 			watch(
 				() => props.blocks.length,
-				() => {
-					if (!props.expanded || props.activeBlockId) return;
-					void nextTick(() => {
-						if (listEl.value) {
-							listEl.value.scrollTop = listEl.value.scrollHeight;
-						}
-					});
+				(nextLen, prevLen) => {
+					if (props.activeBlockId) return;
+					if (nextLen > prevLen || pinnedToBottom) {
+						pinnedToBottom = true;
+						scrollToBottom();
+					}
 				},
 			);
+
+			watch(latestSignature, () => {
+				if (props.activeBlockId || !pinnedToBottom) return;
+				scrollToBottom();
+			});
 
 			return {
 				listEl,
 				selectedSet,
+				onListScroll,
 				onCardClick,
 				shortCwd: cwdTail,
 				formatDur: formatDuration,

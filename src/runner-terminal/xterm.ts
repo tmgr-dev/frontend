@@ -49,6 +49,12 @@ export const createXterm = (onLink: (uri: string) => void) => {
 	};
 };
 
+export {
+	isAlternateScreen,
+	watchAlternateScreen,
+	type AltScreenTermLike,
+} from './altScreen';
+
 export const wireTerminal = (
 	term: Terminal,
 	host: HTMLElement,

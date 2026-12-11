@@ -4,6 +4,7 @@ import type { ProgramRecord, ShellStateView } from '../types';
 import {
 	createEditorHistoryNav,
 	createWarpInputMachine,
+	evaluateTerminalSurface,
 	evaluateWarpInputMode,
 	formatCommandForPty,
 	formatPromptCwd,
@@ -270,6 +271,58 @@ describe('evaluateWarpInputMode & createWarpInputMachine', () => {
 				submittedPending: false,
 			}),
 		).toEqual({ active: true, enabled: true, reason: null });
+	});
+
+	it('evaluateTerminalSurface switches to 100% raw-pty on altScreen, Classic PTY, no integration, or blocking program', () => {
+		const base = {
+			hasSession: true,
+			ended: false,
+			globalEnabled: true,
+			paneOverride: null as boolean | null,
+			shellIntegration: true,
+			atPrompt: true,
+			altScreen: false,
+			programRecords: [] as ProgramRecord[],
+			submittedPending: false,
+		};
+
+		expect(evaluateTerminalSurface(base, 0)).toBe('warp-empty');
+		expect(evaluateTerminalSurface(base, 3)).toBe('warp-blocks');
+		// Streaming normal command stays on seamless warp-blocks surface
+		expect(
+			evaluateTerminalSurface(
+				{ ...base, atPrompt: false, submittedPending: true },
+				3,
+			),
+		).toBe('warp-blocks');
+		// Fullscreen TUI (tmgr attach, vim, htop) -> 100% raw-pty immediately
+		expect(evaluateTerminalSurface({ ...base, altScreen: true }, 3)).toBe(
+			'raw-pty',
+		);
+		// Active blocking program (claude/codex) -> 100% raw-pty
+		expect(
+			evaluateTerminalSurface(
+				{
+					...base,
+					programRecords: [
+						{ id: '1', state: 'working', app: 'claude', updatedMs: 1 },
+					],
+				},
+				3,
+			),
+		).toBe('raw-pty');
+		// Classic PTY toggle -> 100% raw-pty
+		expect(evaluateTerminalSurface({ ...base, paneOverride: false }, 3)).toBe(
+			'raw-pty',
+		);
+		// No OSC 133 integration -> 100% raw-pty
+		expect(
+			evaluateTerminalSurface({ ...base, shellIntegration: false }, 3),
+		).toBe('raw-pty');
+		// No session -> raw-pty
+		expect(evaluateTerminalSurface({ ...base, hasSession: false }, 3)).toBe(
+			'raw-pty',
+		);
 	});
 });
 

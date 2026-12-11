@@ -384,6 +384,48 @@ describe('createBlockTracker (tmgr-runner ShellState + viewport scrollback:0)', 
 		]);
 		tracker.dispose();
 	});
+
+	it('marks alternate-screen TUI commands as interactive and never captures TUI frames', () => {
+		const fake = makeFakeTerm(8);
+		const tracker = createBlockTracker({ term: fake.term, now: () => 5000 });
+
+		fake.setLines(['$ tmgr attach', ''], 1, 0, 0);
+		fake.emitOsc133('C;cmdline_url=tmgr%20attach');
+
+		// TUI enters alternate screen and draws full-screen frames
+		fake.setAlt(true);
+		tracker.onAltScreen(true);
+		fake.setLines(['╭─ TMGR TUI ─╮', '│ status ok  │', '╰────────────╯'], 2);
+		tracker.onWritten();
+
+		// TUI exits alternate screen before OSC 133;D
+		fake.setAlt(false);
+		tracker.onAltScreen(false);
+		fake.setLines(['$ tmgr attach', 'leftover normal line', '$ '], 2, 0, 0);
+		fake.emitOsc133('D;0');
+
+		const blocks = tracker.blocks();
+		expect(blocks).toHaveLength(1);
+		expect(blocks[0].command).toBe('tmgr attach');
+		expect(blocks[0].interactive).toBe(true);
+		expect(blocks[0].output).toBe('');
+		expect(blocks[0].lineCount).toBe(0);
+		expect(tracker.getOutput(blocks[0].id)).toBe('');
+
+		const formatted = formatBlocksForChat([blocks[0]]);
+		expect(formatted.markdown).toContain('_(interactive TUI session)_');
+
+		// Subsequent normal command still captures clean output
+		fake.setLines(['$ echo after', ''], 1, 0, 0);
+		fake.emitOsc133('C;cmdline_url=echo%20after');
+		fake.setLines(['$ echo after', 'after', '$ '], 2, 0, 0);
+		fake.emitOsc133('D;0');
+
+		const after = tracker.blocks()[1];
+		expect(after.interactive).toBe(false);
+		expect(tracker.getOutput(after.id)).toBe('after');
+		tracker.dispose();
+	});
 });
 
 describe('mergeViewportDelta', () => {

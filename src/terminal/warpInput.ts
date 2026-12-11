@@ -80,6 +80,25 @@ export const hasBlockingProgram = (
 ): boolean =>
 	records.some((r) => r.state === 'working' || r.state === 'blocked');
 
+export type TerminalSurfaceMode = 'warp-blocks' | 'warp-empty' | 'raw-pty';
+
+export const evaluateTerminalSurface = (
+	snap: WarpInputSnapshot,
+	blocksCount: number,
+): TerminalSurfaceMode => {
+	const enabled = snap.paneOverride ?? snap.globalEnabled;
+	if (
+		!snap.hasSession ||
+		!enabled ||
+		!snap.shellIntegration ||
+		snap.altScreen ||
+		hasBlockingProgram(snap.programRecords)
+	) {
+		return 'raw-pty';
+	}
+	return blocksCount > 0 ? 'warp-blocks' : 'warp-empty';
+};
+
 export const evaluateWarpInputMode = (
 	snap: WarpInputSnapshot,
 ): WarpInputDecision => {
