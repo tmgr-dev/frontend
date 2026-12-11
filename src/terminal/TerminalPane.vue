@@ -31,8 +31,8 @@
 			ref="host"
 			class="tp-host"
 			:class="{ 'tp-host-bg': showBlocksSurface }"
-			:inert="showBlocksSurface"
-			:aria-hidden="showBlocksSurface ? 'true' : undefined"
+			:inert="showBlocksSurface && warpInputActive"
+			:aria-hidden="showBlocksSurface && warpInputActive ? 'true' : undefined"
 			data-testid="xterm-host"
 		></div>
 		<WarpInputEditor
@@ -344,7 +344,10 @@
 				evaluateTerminalSurface(warpSnapshot.value, blocks.value.length),
 			);
 			const showBlocksSurface = computed(
-				() => Boolean(props.sessionId) && surfaceMode.value === 'warp-blocks',
+				() =>
+					Boolean(props.sessionId) &&
+					warpInputActive.value &&
+					surfaceMode.value === 'warp-blocks',
 			);
 			const activeBlockId = ref<string | null>(null);
 			const selectedIds = ref<string[]>([]);
@@ -906,6 +909,9 @@
 					write: (data, done) => xterm?.term.write(data, done),
 					get modes() {
 						return xterm?.term.modes;
+					},
+					get buffer() {
+						return xterm?.term.buffer;
 					},
 					get rows() {
 						return xterm?.term.rows ?? 24;

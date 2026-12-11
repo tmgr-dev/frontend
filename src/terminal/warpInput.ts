@@ -49,9 +49,9 @@ export interface WarpToggleKeyLike {
 
 export const loadWarpInputFlag = (): boolean => {
 	try {
-		return globalThis.localStorage?.getItem(WARP_INPUT_STORAGE_KEY) !== '0';
+		return globalThis.localStorage?.getItem(WARP_INPUT_STORAGE_KEY) === '1';
 	} catch {
-		return true;
+		return false;
 	}
 };
 
@@ -86,14 +86,7 @@ export const evaluateTerminalSurface = (
 	snap: WarpInputSnapshot,
 	blocksCount: number,
 ): TerminalSurfaceMode => {
-	const enabled = snap.paneOverride ?? snap.globalEnabled;
-	if (
-		!snap.hasSession ||
-		!enabled ||
-		!snap.shellIntegration ||
-		snap.altScreen ||
-		hasBlockingProgram(snap.programRecords)
-	) {
+	if (!evaluateWarpInputMode(snap).active) {
 		return 'raw-pty';
 	}
 	return blocksCount > 0 ? 'warp-blocks' : 'warp-empty';
@@ -135,7 +128,7 @@ const shellLastKey = (state: ShellStateView | null | undefined): string => {
 	return `${state.last.startedMs}:${state.last.command}`;
 };
 
-export const createWarpInputMachine = (initialGlobalEnabled = true) => {
+export const createWarpInputMachine = (initialGlobalEnabled = false) => {
 	const snap: WarpInputSnapshot = {
 		hasSession: false,
 		ended: false,

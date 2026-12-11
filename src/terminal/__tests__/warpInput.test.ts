@@ -273,7 +273,19 @@ describe('evaluateWarpInputMode & createWarpInputMachine', () => {
 		).toEqual({ active: true, enabled: true, reason: null });
 	});
 
-	it('evaluateTerminalSurface switches to 100% raw-pty on altScreen, Classic PTY, no integration, or blocking program', () => {
+	it('defaults createWarpInputMachine to Classic PTY (disabled) unless opted in', () => {
+		const m = createWarpInputMachine();
+		m.setSession(true);
+		m.onShell(promptShell());
+		expect(m.decision()).toEqual({
+			active: false,
+			enabled: false,
+			reason: 'disabled',
+		});
+		expect(evaluateTerminalSurface(m.snapshot(), 3)).toBe('raw-pty');
+	});
+
+	it('evaluateTerminalSurface switches to 100% raw-pty whenever not actively at prompt in Warp mode', () => {
 		const base = {
 			hasSession: true,
 			ended: false,
@@ -288,13 +300,23 @@ describe('evaluateWarpInputMode & createWarpInputMachine', () => {
 
 		expect(evaluateTerminalSurface(base, 0)).toBe('warp-empty');
 		expect(evaluateTerminalSurface(base, 3)).toBe('warp-blocks');
-		// Streaming normal command stays on seamless warp-blocks surface
+		// Any running foreground command (!atPrompt or submittedPending) -> 100% raw-pty so xterm keeps input
+		expect(evaluateTerminalSurface({ ...base, atPrompt: false }, 3)).toBe(
+			'raw-pty',
+		);
+		expect(
+			evaluateTerminalSurface({ ...base, submittedPending: true }, 3),
+		).toBe('raw-pty');
 		expect(
 			evaluateTerminalSurface(
 				{ ...base, atPrompt: false, submittedPending: true },
 				3,
 			),
-		).toBe('warp-blocks');
+		).toBe('raw-pty');
+		// Ended session -> raw-pty
+		expect(evaluateTerminalSurface({ ...base, ended: true }, 3)).toBe(
+			'raw-pty',
+		);
 		// Fullscreen TUI (tmgr attach, vim, htop) -> 100% raw-pty immediately
 		expect(evaluateTerminalSurface({ ...base, altScreen: true }, 3)).toBe(
 			'raw-pty',
@@ -311,8 +333,11 @@ describe('evaluateWarpInputMode & createWarpInputMachine', () => {
 				3,
 			),
 		).toBe('raw-pty');
-		// Classic PTY toggle -> 100% raw-pty
+		// Classic PTY toggle or default disabled -> 100% raw-pty
 		expect(evaluateTerminalSurface({ ...base, paneOverride: false }, 3)).toBe(
+			'raw-pty',
+		);
+		expect(evaluateTerminalSurface({ ...base, globalEnabled: false }, 3)).toBe(
 			'raw-pty',
 		);
 		// No OSC 133 integration -> 100% raw-pty
@@ -379,12 +404,13 @@ describe('keyboard shortcut and persisted flag', () => {
 			},
 		});
 		try {
+			expect(loadWarpInputFlag()).toBe(false);
+			saveWarpInputFlag(true);
+			expect(map.get(WARP_INPUT_STORAGE_KEY)).toBe('1');
 			expect(loadWarpInputFlag()).toBe(true);
 			saveWarpInputFlag(false);
 			expect(map.get(WARP_INPUT_STORAGE_KEY)).toBe('0');
 			expect(loadWarpInputFlag()).toBe(false);
-			saveWarpInputFlag(true);
-			expect(loadWarpInputFlag()).toBe(true);
 			expect(dispatched).toEqual([WARP_INPUT_EVENT, WARP_INPUT_EVENT]);
 		} finally {
 			Object.defineProperty(globalThis, 'localStorage', {

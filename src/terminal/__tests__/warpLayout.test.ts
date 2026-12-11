@@ -98,9 +98,13 @@ describe('Single-surface Warp layout & hover-only block chrome invariants', () =
 		expect(pane).toContain('v-if="showBlocksSurface"');
 		expect(pane).toContain("'tp-host-bg': showBlocksSurface");
 		expect(pane).toContain('tabindex="-1"');
-		expect(pane).toContain(':inert="showBlocksSurface"');
+		expect(pane).toContain(':inert="showBlocksSurface && warpInputActive"');
 		expect(pane).toContain(
-			':aria-hidden="showBlocksSurface ? \'true\' : undefined"',
+			':aria-hidden="showBlocksSurface && warpInputActive ? \'true\' : undefined"',
+		);
+		expect(pane).toContain('xterm.term.options.disableStdin = next.active;');
+		expect(pane).toContain(
+			'xterm.term.options.disableStdin = warpDecision.value.active;',
 		);
 		expect(pane).toContain('paneEl.value?.focus({ preventScroll: true })');
 		expect(pane).toContain('@focus-terminal="focusActiveInput"');

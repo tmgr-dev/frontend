@@ -226,4 +226,21 @@ describe('terminal controller', () => {
 		};
 		expect(controller.mouseTracking()).toBe(true);
 	});
+
+	it('does not scroll back via wheel or Shift+PageUp while in alternate screen', () => {
+		const { controller, api, term } = setup();
+		controller.handleFrame({ type: 'scroll', offset: 0, max: 100 });
+		(term as { buffer?: { active: { type?: string } } }).buffer = {
+			active: { type: 'alternate' },
+		};
+		controller.wheel(-100);
+		expect(api.scroll).not.toHaveBeenCalled();
+		expect(controller.handleKey({ key: 'PageUp', shiftKey: true })).toBe(true);
+		expect(api.scroll).not.toHaveBeenCalled();
+
+		// End still returns to bottom if already scrolled before entering alt screen
+		controller.handleFrame({ type: 'scroll', offset: 10, max: 100 });
+		expect(controller.handleKey({ key: 'End', shiftKey: false })).toBe(true);
+		expect(api.scroll).toHaveBeenLastCalledWith(0);
+	});
 });

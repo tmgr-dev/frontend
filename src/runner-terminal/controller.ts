@@ -6,7 +6,8 @@ import { describeState, sanitizeState, type StateView } from '@/runner/states';
 export interface TermLike {
 	write(data: string, done?: () => void): void;
 	rows: number;
-	modes?: { mouseTrackingMode: string };
+	modes?: { mouseTrackingMode: string; alternateScreen?: boolean };
+	buffer?: { active: { type?: string } };
 }
 
 export interface TermHostApi {
@@ -88,7 +89,12 @@ export const createController = (deps: {
 			});
 	};
 
+	const isAltScreen = () =>
+		term.buffer?.active.type === 'alternate' ||
+		Boolean(term.modes?.alternateScreen);
+
 	const scrollTo = (target: number) => {
+		if (isAltScreen() && target > 0) return;
 		const next = Math.max(0, Math.min(max, target));
 		if (next === offset) return;
 		void api.scroll(next);
