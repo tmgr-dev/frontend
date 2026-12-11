@@ -75,22 +75,57 @@ describe('xterm alternate-screen detection helpers', () => {
 
 describe('Single-surface Warp layout & hover-only block chrome invariants', () => {
 	const bar = read('src/terminal/CommandBlocksBar.vue');
+	const editor = read('src/terminal/WarpInputEditor.vue');
 	const pane = read('src/terminal/TerminalPane.vue');
+	const settingsComp = read(
+		'src/components/desktop/DesktopTerminalSettings.vue',
+	);
+	const settingsPage = read('src/pages/Settings.vue');
 	const css = read('src/terminal/terminal.css');
 
-	it('removes the separate top Blocks drawer header from CommandBlocksBar.vue', () => {
+	it('implements Warp Classic x TMGR Agentic blocks chrome in CommandBlocksBar.vue', () => {
 		expect(bar).not.toContain('data-testid="command-blocks-tray"');
 		expect(bar).not.toContain('data-testid="blocks-toggle"');
 		expect(bar).not.toContain('class="tb-bar"');
 		expect(bar).toContain('data-testid="warp-blocks-surface"');
 		expect(bar).toContain('class="tb-spacer"');
+		expect(bar).toContain('class="tb-gutter"');
 		expect(bar).toContain('data-testid="block-hover-actions"');
+		expect(bar).toContain('data-testid="block-ask-wrong-cta"');
+		expect(bar).toContain("✦ Ask agent what's wrong →");
 		expect(bar).toContain('data-testid="blocks-selection-bar"');
+		expect(bar).toContain('class="tb-sel-bar"');
 		expect(bar).toContain('data-testid="running-raw-pty"');
 		expect(bar).toMatch(
 			/v-if="block\.status !== 'running'"[\s\S]*?data-testid="block-hover-actions"/,
 		);
 		expect(bar).toContain("$emit('focus-terminal')");
+	});
+
+	it('implements seamless Warp Classic bottom dock with $ Shell | # AI toggle and no red focus border', () => {
+		expect(editor).toContain('data-testid="warp-input-mode-seg"');
+		expect(editor).toContain('data-testid="warp-mode-shell"');
+		expect(editor).toContain('data-testid="warp-mode-ai"');
+		expect(editor).toContain('$ Shell');
+		expect(editor).toContain('# AI');
+		expect(editor).toContain("emit('submit-ai'");
+		expect(css).toMatch(/\.wi-row\s*\{[\s\S]*?border:\s*0;/);
+		expect(css).toMatch(
+			/\.wi-wrap:focus-within\s*\{[\s\S]*?border-top-color:\s*var\(--tm-warp-accent-border\);/,
+		);
+		expect(css).not.toMatch(/\.wi-row:focus-within/);
+	});
+
+	it('wires Settings toggle and Cmd+Shift+I through the same shared Warp Mode preference', () => {
+		expect(settingsPage).toContain('DesktopTerminalSettings');
+		expect(settingsComp).toContain(
+			'data-testid="desktop-warp-terminal-switch"',
+		);
+		expect(settingsComp).toContain('loadWarpInputFlag');
+		expect(settingsComp).toContain('saveWarpInputFlag');
+		expect(settingsComp).toContain('subscribeWarpInputFlag');
+		expect(pane).toContain('saveWarpInputFlag(nextEnabled)');
+		expect(pane).toContain('subscribeWarpInputFlag');
 	});
 
 	it('wires single-surface Warp mode and fullscreen alt-screen fit/resize in TerminalPane.vue', () => {

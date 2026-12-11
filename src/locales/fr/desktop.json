@@ -789,5 +789,9 @@
 		"addFailed": "Impossible d'ajouter l'entrée de temps : {message}",
 		"toastTitle": "{n} suggestion de temps à partir de l'activité | {n} suggestions de temps à partir de l'activité",
 		"toastReview": "Examiner"
+	},
+	"terminal": {
+		"warpModeLabel": "Warp Mode (Blocks & Editor)",
+		"warpModeDescription": "Use Warp-style command blocks and borderless input editor at shell prompts. Turn off for Classic xterm, or press {shortcut} anytime to switch."
 	}
 }

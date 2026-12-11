@@ -68,6 +68,9 @@
 							<SettingsSection :title="$t('settings.desktop.updates')">
 								<DesktopAutoUpdateSettings />
 							</SettingsSection>
+							<SettingsSection :title="$t('settings.desktop.terminal')">
+								<DesktopTerminalSettings />
+							</SettingsSection>
 							<DesktopCliInstallSettings />
 							<SettingsSection :title="$t('settings.desktop.gitTracking')">
 								<DesktopGitTrackSettings />
@@ -424,6 +427,7 @@
 	import DesktopAutoUpdateSettings from '@/components/desktop/DesktopAutoUpdateSettings.vue';
 	import DesktopGitTrackSettings from '@/components/desktop/DesktopGitTrackSettings.vue';
 	import DesktopShortcutsSettings from '@/components/desktop/DesktopShortcutsSettings.vue';
+	import DesktopTerminalSettings from '@/components/desktop/DesktopTerminalSettings.vue';
 	import LocalAccountSection from '@/components/desktop/LocalAccountSection.vue';
 	import LocalDataSettings from '@/components/desktop/LocalDataSettings.vue';
 	import LocalProfileSettings from '@/components/desktop/LocalProfileSettings.vue';
@@ -485,6 +489,7 @@
 			DesktopCliInstallSettings,
 			DesktopGitTrackSettings,
 			DesktopShortcutsSettings,
+			DesktopTerminalSettings,
 			RunnerExperimentalSettings,
 			LocalAccountSection,
 			LocalDataSettings,

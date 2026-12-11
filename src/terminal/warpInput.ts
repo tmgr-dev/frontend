@@ -49,9 +49,11 @@ export interface WarpToggleKeyLike {
 
 export const loadWarpInputFlag = (): boolean => {
 	try {
-		return globalThis.localStorage?.getItem(WARP_INPUT_STORAGE_KEY) === '1';
+		const stored = globalThis.localStorage?.getItem(WARP_INPUT_STORAGE_KEY);
+		if (stored === '0') return false;
+		return true;
 	} catch {
-		return false;
+		return true;
 	}
 };
 
@@ -62,6 +64,24 @@ export const saveWarpInputFlag = (on: boolean): void => {
 	try {
 		globalThis.dispatchEvent?.(new Event(WARP_INPUT_EVENT));
 	} catch {}
+};
+
+export const subscribeWarpInputFlag = (
+	listener: (enabled: boolean) => void,
+): (() => void) => {
+	const onCustom = () => listener(loadWarpInputFlag());
+	const onStorage = (event: Event) => {
+		const key = (event as StorageEvent).key;
+		if (key === null || key === WARP_INPUT_STORAGE_KEY) {
+			listener(loadWarpInputFlag());
+		}
+	};
+	globalThis.addEventListener?.(WARP_INPUT_EVENT, onCustom);
+	globalThis.addEventListener?.('storage', onStorage);
+	return () => {
+		globalThis.removeEventListener?.(WARP_INPUT_EVENT, onCustom);
+		globalThis.removeEventListener?.('storage', onStorage);
+	};
 };
 
 export const isWarpInputToggleKey = (
@@ -128,7 +148,7 @@ const shellLastKey = (state: ShellStateView | null | undefined): string => {
 	return `${state.last.startedMs}:${state.last.command}`;
 };
 
-export const createWarpInputMachine = (initialGlobalEnabled = false) => {
+export const createWarpInputMachine = (initialGlobalEnabled = true) => {
 	const snap: WarpInputSnapshot = {
 		hasSession: false,
 		ended: false,

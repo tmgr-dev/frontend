@@ -41,10 +41,12 @@
 			:cwd="currentCwd"
 			:last-exit="lastExitCode"
 			:toggle-hint="warpToggleHint"
+			:history-hint="warpHistoryHint"
 			:ai-hint="`${modKey}K`"
 			:history-nav-prev="historyNavPrev"
 			:history-nav-next="historyNavNext"
 			@submit="onWarpSubmit"
+			@submit-ai="onWarpSubmitAi"
 			@change="onWarpEditorChange"
 			@toggle-mode="onToggleWarpMode"
 			@open-ai="openAiBar('', false)"
@@ -182,7 +184,8 @@
 		isAiPromptTrigger,
 		isWarpInputToggleKey,
 		loadWarpInputFlag,
-		WARP_INPUT_EVENT,
+		saveWarpInputFlag,
+		subscribeWarpInputFlag,
 		type TerminalSurfaceMode,
 		type WarpInputDecision,
 		type WarpInputSnapshot,
@@ -235,6 +238,7 @@
 			const scrollText = ref<string | null>(null);
 			const modKey = mac ? '⌘' : 'Ctrl+Alt+';
 			const warpToggleHint = mac ? '⌘⇧I' : 'Ctrl+Alt+Shift+I';
+			const warpHistoryHint = mac ? '⌘R' : '^R';
 
 			const historyStore = getSharedHistoryStore();
 			const warpEditorRef = ref<InstanceType<typeof WarpInputEditor> | null>(
@@ -513,6 +517,19 @@
 				controller.onInput(payload);
 			};
 
+			const onWarpSubmitAi = (prompt: string) => {
+				const trimmed = prompt.trim();
+				if (!trimmed) {
+					openAiBar('', false);
+					return;
+				}
+				warpEditorRef.value?.clear();
+				warpEditorRef.value?.setMode('shell');
+				currentInputLine.value = '';
+				suggestions?.hide();
+				openAiBar(trimmed.startsWith('#') ? trimmed : `# ${trimmed}`, true);
+			};
+
 			const onWarpInterrupt = () => {
 				controller.onInput('\x03');
 			};
@@ -522,12 +539,14 @@
 				aiBar.value = null;
 				picker.value = null;
 				suggestions?.hide();
-				const next = warpMachine.togglePane();
+				const nextEnabled = !warpDecision.value.enabled;
+				const next = warpMachine.setGlobalEnabled(nextEnabled);
 				syncWarp(next);
+				saveWarpInputFlag(nextEnabled);
 				showToast(
 					next.enabled
-						? `Warp Input enabled (${warpToggleHint})`
-						: `Classic PTY mode (${warpToggleHint})`,
+						? `Warp Mode enabled (${warpToggleHint})`
+						: `Classic xterm mode (${warpToggleHint})`,
 				);
 				void nextTick(() => focusActiveInput());
 			};
@@ -1055,12 +1074,12 @@
 					),
 			});
 
-			const onWarpFlagEvent = () => {
-				syncWarp(warpMachine.setGlobalEnabled(loadWarpInputFlag()));
-			};
+			let unsubscribeWarpFlag: (() => void) | null = null;
 
 			onMounted(() => {
-				globalThis.addEventListener?.(WARP_INPUT_EVENT, onWarpFlagEvent);
+				unsubscribeWarpFlag = subscribeWarpInputFlag((enabled) => {
+					syncWarp(warpMachine.setGlobalEnabled(enabled));
+				});
 				const el = host.value;
 				if (!el) return;
 				xterm = createXterm((uri) => controller.openLink(uri));
@@ -1175,7 +1194,8 @@
 			});
 
 			onBeforeUnmount(() => {
-				globalThis.removeEventListener?.(WARP_INPUT_EVENT, onWarpFlagEvent);
+				unsubscribeWarpFlag?.();
+				unsubscribeWarpFlag = null;
 				if (toastTimer) clearTimeout(toastTimer);
 				unregister();
 				detach();
@@ -1198,6 +1218,7 @@
 				warpEditorRef,
 				warpInputActive,
 				warpToggleHint,
+				warpHistoryHint,
 				ended,
 				notice,
 				scrollText,
@@ -1229,6 +1250,7 @@
 				openHistorySearch,
 				onWarpEditorChange,
 				onWarpSubmit,
+				onWarpSubmitAi,
 				onWarpInterrupt,
 				onToggleWarpMode,
 				historyNavPrev,

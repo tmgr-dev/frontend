@@ -62,7 +62,8 @@
 	"desktop": {
 		"gitTracking": "Suivi automatique avec Git",
 		"shortcuts": "Raccourcis clavier",
-		"activity": "Indices d'activité"
+		"activity": "Indices d'activité",
+		"terminal": "Terminal"
 	},
 	"about": {
 		"version": "Version {version}",

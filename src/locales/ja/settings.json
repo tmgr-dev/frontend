@@ -62,7 +62,8 @@
 	"desktop": {
 		"gitTracking": "Git 自動トラッキング",
 		"shortcuts": "キーボードショートカット",
-		"activity": "アクティビティのヒント"
+		"activity": "アクティビティのヒント",
+		"terminal": "ターミナル"
 	},
 	"about": {
 		"version": "バージョン {version}",

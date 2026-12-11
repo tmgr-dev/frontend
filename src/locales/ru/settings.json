@@ -63,7 +63,8 @@
 		"updates": "Обновления",
 		"gitTracking": "Автоучёт по Git",
 		"shortcuts": "Горячие клавиши",
-		"activity": "Подсказки активности"
+		"activity": "Подсказки активности",
+		"terminal": "Терминал"
 	},
 	"about": {
 		"version": "Версия {version}",

@@ -63,7 +63,8 @@
 		"updates": "Updates",
 		"gitTracking": "Git auto-tracking",
 		"shortcuts": "Keyboard shortcuts",
-		"activity": "Activity hints"
+		"activity": "Activity hints",
+		"terminal": "Terminal"
 	},
 	"about": {
 		"version": "Version {version}",

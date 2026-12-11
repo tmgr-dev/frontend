@@ -14,6 +14,7 @@ import {
 	loadWarpInputFlag,
 	sanitizeCommandText,
 	saveWarpInputFlag,
+	subscribeWarpInputFlag,
 	WARP_INPUT_EVENT,
 	WARP_INPUT_STORAGE_KEY,
 } from '../warpInput';
@@ -273,16 +274,26 @@ describe('evaluateWarpInputMode & createWarpInputMachine', () => {
 		).toEqual({ active: true, enabled: true, reason: null });
 	});
 
-	it('defaults createWarpInputMachine to Classic PTY (disabled) unless opted in', () => {
+	it('defaults createWarpInputMachine to Warp Mode ON unless explicitly opted out', () => {
 		const m = createWarpInputMachine();
 		m.setSession(true);
 		m.onShell(promptShell());
 		expect(m.decision()).toEqual({
+			active: true,
+			enabled: true,
+			reason: null,
+		});
+		expect(evaluateTerminalSurface(m.snapshot(), 3)).toBe('warp-blocks');
+
+		const classic = createWarpInputMachine(false);
+		classic.setSession(true);
+		classic.onShell(promptShell());
+		expect(classic.decision()).toEqual({
 			active: false,
 			enabled: false,
 			reason: 'disabled',
 		});
-		expect(evaluateTerminalSurface(m.snapshot(), 3)).toBe('raw-pty');
+		expect(evaluateTerminalSurface(classic.snapshot(), 3)).toBe('raw-pty');
 	});
 
 	it('evaluateTerminalSurface switches to 100% raw-pty whenever not actively at prompt in Warp mode', () => {
@@ -404,18 +415,86 @@ describe('keyboard shortcut and persisted flag', () => {
 			},
 		});
 		try {
-			expect(loadWarpInputFlag()).toBe(false);
-			saveWarpInputFlag(true);
-			expect(map.get(WARP_INPUT_STORAGE_KEY)).toBe('1');
 			expect(loadWarpInputFlag()).toBe(true);
 			saveWarpInputFlag(false);
 			expect(map.get(WARP_INPUT_STORAGE_KEY)).toBe('0');
 			expect(loadWarpInputFlag()).toBe(false);
+			saveWarpInputFlag(true);
+			expect(map.get(WARP_INPUT_STORAGE_KEY)).toBe('1');
+			expect(loadWarpInputFlag()).toBe(true);
 			expect(dispatched).toEqual([WARP_INPUT_EVENT, WARP_INPUT_EVENT]);
 		} finally {
 			Object.defineProperty(globalThis, 'localStorage', {
 				configurable: true,
 				value: origStorage,
+			});
+			Object.defineProperty(globalThis, 'dispatchEvent', {
+				configurable: true,
+				value: origDispatch,
+			});
+		}
+	});
+
+	it('subscribeWarpInputFlag syncs across custom events and storage events', () => {
+		const map = new Map<string, string>();
+		const origStorage = globalThis.localStorage;
+		const listeners = new Map<string, Set<(e: Event) => void>>();
+		const origAdd = globalThis.addEventListener;
+		const origRemove = globalThis.removeEventListener;
+		const origDispatch = globalThis.dispatchEvent;
+		Object.defineProperty(globalThis, 'localStorage', {
+			configurable: true,
+			value: {
+				getItem: (k: string) => map.get(k) ?? null,
+				setItem: (k: string, v: string) => map.set(k, v),
+			},
+		});
+		Object.defineProperty(globalThis, 'addEventListener', {
+			configurable: true,
+			value: (type: string, fn: (e: Event) => void) => {
+				if (!listeners.has(type)) listeners.set(type, new Set());
+				listeners.get(type)!.add(fn);
+			},
+		});
+		Object.defineProperty(globalThis, 'removeEventListener', {
+			configurable: true,
+			value: (type: string, fn: (e: Event) => void) => {
+				listeners.get(type)?.delete(fn);
+			},
+		});
+		Object.defineProperty(globalThis, 'dispatchEvent', {
+			configurable: true,
+			value: (ev: Event) => {
+				listeners.get(ev.type)?.forEach((fn) => fn(ev));
+				return true;
+			},
+		});
+		try {
+			const seen: boolean[] = [];
+			const unsub = subscribeWarpInputFlag((on) => seen.push(on));
+			saveWarpInputFlag(false);
+			saveWarpInputFlag(true);
+			map.set(WARP_INPUT_STORAGE_KEY, '0');
+			const storageEv = new Event('storage');
+			Object.defineProperty(storageEv, 'key', {
+				value: WARP_INPUT_STORAGE_KEY,
+			});
+			listeners.get('storage')?.forEach((fn) => fn(storageEv));
+			unsub();
+			saveWarpInputFlag(true);
+			expect(seen).toEqual([false, true, false]);
+		} finally {
+			Object.defineProperty(globalThis, 'localStorage', {
+				configurable: true,
+				value: origStorage,
+			});
+			Object.defineProperty(globalThis, 'addEventListener', {
+				configurable: true,
+				value: origAdd,
+			});
+			Object.defineProperty(globalThis, 'removeEventListener', {
+				configurable: true,
+				value: origRemove,
 			});
 			Object.defineProperty(globalThis, 'dispatchEvent', {
 				configurable: true,

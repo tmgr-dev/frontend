@@ -1,17 +1,48 @@
 <template>
 	<div
 		class="wi-wrap"
+		:class="{ 'ai-mode': inputMode === 'ai' }"
 		data-testid="warp-input-editor"
 		@mousedown.stop="$emit('focus-pane')"
 	>
 		<div class="wi-ctx">
+			<div
+				class="wi-seg"
+				role="group"
+				aria-label="Input mode"
+				data-testid="warp-input-mode-seg"
+			>
+				<button
+					type="button"
+					class="wi-seg-btn"
+					:class="{ on: inputMode === 'shell' }"
+					:aria-pressed="inputMode === 'shell'"
+					data-testid="warp-mode-shell"
+					@mousedown.prevent
+					@click="setInputMode('shell')"
+				>
+					$ Shell
+				</button>
+				<button
+					type="button"
+					class="wi-seg-btn ai-btn"
+					:class="{ on: inputMode === 'ai' }"
+					:aria-pressed="inputMode === 'ai'"
+					:title="`Natural-language AI command mode (${aiHint} or # prompt)`"
+					data-testid="warp-mode-ai"
+					@mousedown.prevent
+					@click="setInputMode('ai')"
+				>
+					# AI
+				</button>
+			</div>
 			<span class="wi-cwd" :title="cwd || '~'">{{ displayCwd }}</span>
 			<span
 				v-if="gitBranch"
 				class="wi-branch"
 				:title="`Git branch: ${gitBranch}`"
 			>
-				{{ gitBranch }}
+				git:({{ gitBranch }})
 			</span>
 			<span
 				v-if="lastExit !== null"
@@ -25,44 +56,33 @@
 			<button
 				type="button"
 				class="wi-chip"
-				:title="`AI command generator (${aiHint} or # prompt)`"
+				title="Fuzzy command history (Ctrl+R)"
+				data-testid="warp-history-chip"
 				@mousedown.prevent
-				@click="$emit('open-ai')"
+				@click="$emit('open-history')"
 			>
-				# AI
+				{{ historyHint }}
 			</button>
 			<button
 				type="button"
 				class="wi-chip"
-				title="Fuzzy command history (Ctrl+R)"
-				@mousedown.prevent
-				@click="$emit('open-history')"
-			>
-				History
-			</button>
-			<button
-				type="button"
-				class="wi-chip wi-mode"
-				:title="`Switch to Classic PTY (${toggleHint})`"
+				:title="`Switch to Classic xterm (${toggleHint})`"
 				data-testid="warp-mode-toggle"
 				@mousedown.prevent
 				@click="$emit('toggle-mode')"
 			>
-				Warp Input
+				{{ toggleHint }}
 			</button>
 		</div>
 		<div class="wi-row">
-			<span class="wi-prompt" aria-hidden="true">❯</span>
-			<div ref="editorHost" class="wi-cm"></div>
-			<button
-				type="button"
-				class="wi-run"
-				title="Run command (Enter; Shift+Enter for newline)"
-				@mousedown.prevent
-				@click="submitCurrent"
+			<span
+				class="wi-prompt"
+				:class="inputMode === 'ai' ? 'ai' : 'shell'"
+				aria-hidden="true"
 			>
-				↵
-			</button>
+				{{ inputMode === 'ai' ? '#' : '❯' }}
+			</span>
+			<div ref="editorHost" class="wi-cm"></div>
 		</div>
 	</div>
 </template>
@@ -104,10 +124,16 @@
 		cursorCoords: { left: number; top: number } | null;
 	}
 
+	export type WarpEditorInputMode = 'shell' | 'ai';
+
+	const SHELL_PLACEHOLDER =
+		'Type a command (Tab for specs, Shift+Enter newline)...';
+	const AI_PLACEHOLDER = 'Describe what you want to do in plain language...';
+
 	const shellHighlight = HighlightStyle.define([
 		{
 			tag: [tags.keyword, tags.controlKeyword],
-			color: 'var(--tm-blue)',
+			color: 'var(--tm-warp-accent)',
 			fontWeight: '600',
 		},
 		{ tag: [tags.string, tags.special(tags.string)], color: 'var(--tm-green)' },
@@ -121,11 +147,13 @@
 	const editorTheme = EditorView.theme({
 		'&': {
 			backgroundColor: 'transparent',
-			color: 'var(--tm-ink)',
+			color: 'var(--tm-warp-cmd)',
 			fontSize: '13px',
 			fontFamily: 'Menlo, Monaco, "JetBrains Mono", "Courier New", monospace',
 			maxHeight: '140px',
 			width: '100%',
+			border: 'none',
+			outline: 'none',
 		},
 		'&.cm-focused': {
 			outline: 'none',
@@ -136,21 +164,22 @@
 			lineHeight: '1.45',
 		},
 		'.cm-content': {
-			padding: '2px 0',
-			caretColor: 'var(--tm-ink)',
+			padding: '1px 0',
+			caretColor: 'var(--tm-warp-cmd)',
 		},
 		'.cm-line': {
-			padding: '0 2px',
+			padding: '0',
 		},
 		'.cm-placeholder': {
-			color: 'var(--tm-muted)',
+			color: 'var(--tm-warp-muted)',
 		},
 		'.cm-cursor, .cm-dropCursor': {
-			borderLeftColor: 'var(--tm-ink)',
+			borderLeftColor: 'var(--tm-warp-cmd)',
 		},
 		'&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection':
 			{
-				backgroundColor: 'color-mix(in srgb, var(--tm-blue) 28%, transparent)',
+				backgroundColor:
+					'color-mix(in srgb, var(--tm-warp-accent) 28%, transparent)',
 			},
 	});
 
@@ -164,6 +193,7 @@
 				default: null,
 			},
 			toggleHint: { type: String, default: '⌘⇧I' },
+			historyHint: { type: String, default: '⌘R' },
 			aiHint: { type: String, default: '⌘K' },
 			historyNavPrev: {
 				type: Function as PropType<(current: string) => string | null>,
@@ -176,6 +206,7 @@
 		},
 		emits: {
 			submit: (_command: string) => true,
+			'submit-ai': (_prompt: string) => true,
 			change: (_payload: WarpEditorChange) => true,
 			'toggle-mode': () => true,
 			'open-ai': () => true,
@@ -185,11 +216,27 @@
 		},
 		setup(props, { emit, expose }) {
 			const editorHost = ref<HTMLElement | null>(null);
+			const inputMode = ref<WarpEditorInputMode>('shell');
 			const languageCompartment = new Compartment();
+			const placeholderCompartment = new Compartment();
 			let view: EditorView | null = null;
 			let disposed = false;
 
 			const displayCwd = computed(() => formatPromptCwd(props.cwd));
+
+			const setInputMode = (mode: WarpEditorInputMode) => {
+				if (inputMode.value !== mode) {
+					inputMode.value = mode;
+					if (view) {
+						view.dispatch({
+							effects: placeholderCompartment.reconfigure(
+								placeholder(mode === 'ai' ? AI_PLACEHOLDER : SHELL_PLACEHOLDER),
+							),
+						});
+					}
+				}
+				view?.focus();
+			};
 
 			const readCursorCoords = (
 				ed: EditorView,
@@ -226,10 +273,22 @@
 				});
 			};
 
+			const submitText = (text: string) => {
+				if (inputMode.value === 'ai') {
+					const trimmed = text.trim();
+					if (!trimmed) {
+						emit('open-ai');
+						return;
+					}
+					emit('submit-ai', trimmed);
+					return;
+				}
+				emit('submit', text);
+			};
+
 			const submitCurrent = () => {
 				if (!view) return;
-				const text = view.state.doc.toString();
-				emit('submit', text);
+				submitText(view.state.doc.toString());
 			};
 
 			onMounted(() => {
@@ -241,7 +300,7 @@
 						{
 							key: 'Enter',
 							run: (ed) => {
-								emit('submit', ed.state.doc.toString());
+								submitText(ed.state.doc.toString());
 								return true;
 							},
 						},
@@ -254,8 +313,19 @@
 							run: () => true,
 						},
 						{
+							key: 'Escape',
+							run: (ed) => {
+								if (inputMode.value === 'ai' && ed.state.doc.length === 0) {
+									setInputMode('shell');
+									return true;
+								}
+								return false;
+							},
+						},
+						{
 							key: 'ArrowUp',
 							run: (ed) => {
+								if (inputMode.value === 'ai') return false;
 								if (!props.historyNavPrev) return false;
 								const sel = ed.state.selection.main;
 								if (!sel.empty) return false;
@@ -270,6 +340,7 @@
 						{
 							key: 'ArrowDown',
 							run: (ed) => {
+								if (inputMode.value === 'ai') return false;
 								if (!props.historyNavNext) return false;
 								const sel = ed.state.selection.main;
 								if (!sel.empty) return false;
@@ -288,6 +359,8 @@
 								if (!sel.empty) return false;
 								if (ed.state.doc.length > 0) {
 									replaceDoc('', true);
+								} else if (inputMode.value === 'ai') {
+									setInputMode('shell');
 								} else {
 									emit('interrupt');
 								}
@@ -314,9 +387,7 @@
 						editorTheme,
 						syntaxHighlighting(shellHighlight),
 						languageCompartment.of([]),
-						placeholder(
-							'Type a command… (Shift+Enter for newline, # for AI, Ctrl+R for history)',
-						),
+						placeholderCompartment.of(placeholder(SHELL_PLACEHOLDER)),
 						updateListener,
 					],
 				});
@@ -354,6 +425,9 @@
 				setValue: (text: string, placeAtEnd = true) => {
 					replaceDoc(text, placeAtEnd);
 				},
+				setMode: (mode: WarpEditorInputMode) => {
+					setInputMode(mode);
+				},
 				insertText: (text: string) => {
 					if (!view) return;
 					const sel = view.state.selection.main;
@@ -383,7 +457,9 @@
 
 			return {
 				editorHost,
+				inputMode,
 				displayCwd,
+				setInputMode,
 				submitCurrent,
 				...api,
 			};

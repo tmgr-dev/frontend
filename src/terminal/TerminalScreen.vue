@@ -419,7 +419,11 @@
 		type LlmProviderSummary,
 	} from './aiSettings';
 	import { loadAutocompleteFlag, saveAutocompleteFlag } from './autocomplete';
-	import { loadWarpInputFlag, saveWarpInputFlag } from './warpInput';
+	import {
+		loadWarpInputFlag,
+		saveWarpInputFlag,
+		subscribeWarpInputFlag,
+	} from './warpInput';
 	import { createTitleSync, sendTerminalTitle } from './titleSync';
 	import {
 		createDictation,
@@ -934,6 +938,7 @@
 			};
 			let unlistenActive: (() => void) | null = null;
 			let unlistenHeader: (() => void) | null = null;
+			let unsubscribeWarpFlag: (() => void) | null = null;
 			const onHeaderAction = (payload: unknown) => {
 				const msg = parseTerminalHeaderAction(payload);
 				if (!msg) return;
@@ -994,6 +999,9 @@
 			};
 
 			onMounted(async () => {
+				unsubscribeWarpFlag = subscribeWarpInputFlag((on) => {
+					warpInput.value = on;
+				});
 				document.addEventListener('visibilitychange', poll);
 				document.addEventListener('keydown', onKey, true);
 				document.addEventListener('keydown', onVoiceKey, true);
@@ -1050,6 +1058,8 @@
 
 			onBeforeUnmount(() => {
 				disposed = true;
+				unsubscribeWarpFlag?.();
+				unsubscribeWarpFlag = null;
 				document.removeEventListener('visibilitychange', poll);
 				document.removeEventListener('keydown', onKey, true);
 				document.removeEventListener('keydown', onVoiceKey, true);

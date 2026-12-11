@@ -789,5 +789,9 @@
 		"addFailed": "Zeiteintrag konnte nicht hinzugefügt werden: {message}",
 		"toastTitle": "{n} Zeitvorschlag aus Aktivität | {n} Zeitvorschläge aus Aktivität",
 		"toastReview": "Prüfen"
+	},
+	"terminal": {
+		"warpModeLabel": "Warp Mode (Blocks & Editor)",
+		"warpModeDescription": "Use Warp-style command blocks and borderless input editor at shell prompts. Turn off for Classic xterm, or press {shortcut} anytime to switch."
 	}
 }

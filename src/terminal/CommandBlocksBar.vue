@@ -27,85 +27,13 @@
 				:class="{
 					running: block.status === 'running',
 					ok: block.status === 'done' && block.exitCode === 0,
-					fail:
-						block.status === 'done' &&
-						block.exitCode !== null &&
-						block.exitCode !== 0,
+					fail: isFailed(block),
 					interactive: Boolean(block.interactive),
 					active: block.id === activeBlockId,
 					selected: selectedSet.has(block.id),
 				}"
 				@click="onCardClick(block.id, $event)"
 			>
-				<div class="tb-head">
-					<input
-						type="checkbox"
-						class="tb-check"
-						:checked="selectedSet.has(block.id)"
-						:aria-label="`Select command ${block.command}`"
-						@click.stop="
-							$emit('select', block.id, {
-								meta: false,
-								ctrl: false,
-								shift: $event.shiftKey,
-								checkbox: true,
-							})
-						"
-					/>
-					<span
-						class="tb-dot"
-						:class="{
-							running: block.status === 'running',
-							ok: block.status === 'done' && block.exitCode === 0,
-							fail:
-								block.status === 'done' &&
-								block.exitCode !== null &&
-								block.exitCode !== 0,
-						}"
-						aria-hidden="true"
-					></span>
-					<code class="tb-cmd" :title="block.command">
-						$ {{ block.command || '(command)' }}
-					</code>
-					<span
-						v-if="block.cwdChanged && block.cwd"
-						class="tb-chip tb-cwd"
-						:title="block.cwd"
-					>
-						{{ shortCwd(block.cwd) }}
-					</span>
-					<span
-						v-if="block.interactive"
-						class="tb-chip tb-tui"
-						title="Interactive full-screen TUI session"
-					>
-						TUI
-					</span>
-					<span v-if="block.status === 'running'" class="tb-chip tb-running">
-						running
-					</span>
-					<button
-						v-if="block.status === 'running'"
-						type="button"
-						class="tb-chip tb-pty-btn"
-						title="Switch to interactive Classic PTY for stdin prompts or REPLs"
-						data-testid="running-raw-pty"
-						@click.stop="$emit('switch-raw-pty')"
-					>
-						Raw PTY
-					</button>
-					<span
-						v-else-if="block.exitCode !== null && block.exitCode !== 0"
-						class="tb-chip tb-fail"
-						:title="`Exit code ${block.exitCode}`"
-					>
-						exit {{ block.exitCode }}
-					</span>
-					<span v-if="block.durationMs !== null" class="tb-dur">
-						{{ formatDur(block.durationMs) }}
-					</span>
-				</div>
-
 				<div
 					v-if="block.status !== 'running'"
 					class="tb-actions"
@@ -144,23 +72,11 @@
 					</button>
 					<button
 						type="button"
-						class="tb-act"
-						:class="{
-							'tb-act-ask-fail':
-								block.exitCode !== null && block.exitCode !== 0,
-						}"
-						title="Ask an agent what went wrong and how to fix it"
-						@click="$emit('ask-wrong', [block.id])"
-					>
-						Ask "What's wrong?"
-					</button>
-					<button
-						type="button"
-						class="tb-act"
+						class="tb-act tb-act-ai"
 						title="Send this block to Manager Chat"
 						@click="$emit('send-chat', [block.id])"
 					>
-						Send to Manager Chat
+						Send to Manager
 					</button>
 					<button
 						v-if="!block.interactive && block.lineCount > 0"
@@ -172,66 +88,129 @@
 					</button>
 				</div>
 
-				<pre
-					v-if="!block.interactive && block.output && !block.collapsed"
-					class="tb-out"
-					data-testid="block-output"
-				><template v-if="block.outputLines && block.outputLines.length > 0"><template v-for="(line, li) in block.outputLines" :key="li"><span v-for="(span, si) in line.spans" :key="si" :class="spanClasses(span)" :style="spanStyle(span)">{{ span.text }}</span><template v-if="li < block.outputLines.length - 1">{{ '\n' }}</template></template></template><template v-else>{{ block.output }}</template></pre>
-				<button
-					v-else-if="!block.interactive && block.output && block.collapsed"
-					type="button"
-					class="tb-collapsed-hint"
-					@click.stop="$emit('toggle-collapse', block.id)"
-				>
-					{{ block.lineCount }} lines hidden — click to expand
-				</button>
+				<div class="tb-gutter">
+					<button
+						type="button"
+						role="checkbox"
+						class="tb-check"
+						:aria-checked="selectedSet.has(block.id)"
+						:aria-label="`Select command ${block.command}`"
+						@click.stop="
+							$emit('select', block.id, {
+								meta: false,
+								ctrl: false,
+								shift: $event.shiftKey,
+								checkbox: true,
+							})
+						"
+					>
+						<span v-if="selectedSet.has(block.id)" aria-hidden="true">✓</span>
+					</button>
+				</div>
+
+				<div class="tb-body">
+					<div class="tb-top">
+						<span
+							v-if="isFailed(block)"
+							class="tb-exit-err"
+							:title="`Exit code ${block.exitCode}`"
+						>
+							● exit {{ block.exitCode }}
+						</span>
+						<span v-else-if="block.status === 'running'" class="tb-running-dot">
+							● running
+						</span>
+						<button
+							v-if="block.status === 'running'"
+							type="button"
+							class="tb-chip tb-pty-btn"
+							title="Switch to interactive Classic PTY for stdin prompts or REPLs"
+							data-testid="running-raw-pty"
+							@click.stop="$emit('switch-raw-pty')"
+						>
+							Raw PTY
+						</button>
+						<span v-if="block.cwd" class="tb-cwd" :title="block.cwd">
+							{{ formatCwd(block.cwd) }}
+						</span>
+						<span v-if="block.gitBranch" class="tb-git">
+							git:({{ block.gitBranch }})
+						</span>
+						<span
+							v-if="block.interactive"
+							class="tb-chip tb-tui"
+							title="Interactive full-screen TUI session"
+						>
+							TUI
+						</span>
+						<span v-if="block.durationMs !== null" class="tb-dur">
+							· {{ formatDur(block.durationMs) }}
+						</span>
+					</div>
+
+					<div class="tb-cmd" :title="block.command">
+						{{ block.command || '(command)' }}
+					</div>
+
+					<pre
+						v-if="!block.interactive && block.output && !block.collapsed"
+						class="tb-out"
+						data-testid="block-output"
+					><template v-if="block.outputLines && block.outputLines.length > 0"><template v-for="(line, li) in block.outputLines" :key="li"><span v-for="(span, si) in line.spans" :key="si" :class="spanClasses(span)" :style="spanStyle(span)">{{ span.text }}</span><template v-if="li < block.outputLines.length - 1">{{ '\n' }}</template></template></template><template v-else>{{ block.output }}</template></pre>
+					<button
+						v-else-if="!block.interactive && block.output && block.collapsed"
+						type="button"
+						class="tb-collapsed-hint"
+						@click.stop="$emit('toggle-collapse', block.id)"
+					>
+						{{ block.lineCount }} lines hidden — click to expand
+					</button>
+
+					<button
+						v-if="isFailed(block)"
+						type="button"
+						class="tb-err-cta"
+						data-testid="block-ask-wrong-cta"
+						title="Ask an agent what went wrong and how to fix it"
+						@click.stop="$emit('ask-wrong', [block.id])"
+					>
+						✦ Ask agent what's wrong →
+					</button>
+				</div>
 			</article>
 		</div>
 
 		<div
 			v-if="selectedIds.length > 0"
-			class="tb-float"
+			class="tb-sel-bar"
 			role="region"
 			aria-label="Selected command blocks actions"
 			data-testid="blocks-selection-bar"
 		>
-			<span class="tb-float-count">
+			<span class="tb-sel-count">
 				{{ selectedIds.length }}
 				{{ selectedIds.length === 1 ? 'block' : 'blocks' }} selected
 			</span>
 			<button
 				type="button"
-				class="tb-float-btn primary"
+				class="tb-act tb-act-ai"
 				data-testid="selection-send-chat"
 				@click="$emit('send-chat', selectedIds)"
 			>
-				Send to Manager Chat
+				Send to Manager Chat ▾
 			</button>
 			<button
 				type="button"
-				class="tb-float-btn tb-float-ask"
-				data-testid="selection-ask-wrong"
-				@click="$emit('ask-wrong', selectedIds)"
-			>
-				Ask "What's wrong?"
-			</button>
-			<button
-				type="button"
-				class="tb-float-btn"
+				class="tb-act"
+				data-testid="selection-copy-outputs"
 				@click="$emit('copy-selected-outputs')"
 			>
 				Copy outputs
 			</button>
 			<button
 				type="button"
-				class="tb-float-btn"
-				@click="$emit('copy-selected-commands')"
-			>
-				Copy commands
-			</button>
-			<button
-				type="button"
-				class="tb-float-btn"
+				class="tb-act tb-sel-clear"
+				data-testid="selection-clear"
 				@click="$emit('clear-selection')"
 			>
 				Clear
@@ -256,15 +235,17 @@
 		type SelectModifiers,
 		type StyledSpan,
 	} from './blocks';
-	import { cwdTail } from './switcher';
+	import { formatPromptCwd } from './warpInput';
 
 	const BOTTOM_PIN_THRESHOLD_PX = 40;
+
+	type DisplayBlock = CommandBlock & { gitBranch?: string };
 
 	export default defineComponent({
 		name: 'CommandBlocksBar',
 		props: {
 			blocks: {
-				type: Array as PropType<CommandBlock[]>,
+				type: Array as PropType<DisplayBlock[]>,
 				required: true,
 			},
 			atPrompt: {
@@ -298,6 +279,11 @@
 			const listEl = ref<HTMLElement | null>(null);
 			const selectedSet = computed(() => new Set(props.selectedIds));
 			let pinnedToBottom = true;
+
+			const isFailed = (block: DisplayBlock): boolean =>
+				block.status === 'done' &&
+				block.exitCode !== null &&
+				block.exitCode !== 0;
 
 			const scrollToBottom = () => {
 				void nextTick(() => {
@@ -386,11 +372,12 @@
 			return {
 				listEl,
 				selectedSet,
+				isFailed,
 				onListScroll,
 				onCardClick,
 				spanClasses,
 				spanStyle,
-				shortCwd: cwdTail,
+				formatCwd: formatPromptCwd,
 				formatDur: formatDuration,
 			};
 		},

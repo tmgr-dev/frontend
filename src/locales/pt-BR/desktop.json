@@ -789,5 +789,9 @@
 		"addFailed": "Não foi possível adicionar o lançamento de tempo: {message}",
 		"toastTitle": "{n} sugestão de tempo a partir da atividade | {n} sugestões de tempo a partir da atividade",
 		"toastReview": "Revisar"
+	},
+	"terminal": {
+		"warpModeLabel": "Warp Mode (Blocks & Editor)",
+		"warpModeDescription": "Use Warp-style command blocks and borderless input editor at shell prompts. Turn off for Classic xterm, or press {shortcut} anytime to switch."
 	}
 }
