@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.327 — 2026-12-11
+
+- Manager: paired Desktop apps can now sign remote Manager approval cards with macOS Touch ID (`presence-keys` + `LAContext`) just like Mobile Face ID. Approval cards now support `propose_resume` and `propose_switch` alongside `propose_spawn`, render a clean structured config preview (`Agent`, `Model`, `Folder`, `Mode`, `Prompt`, `Keep Bypass`) above Approve/Decline, execute immediately on valid signature, and post a confirmation with a direct clickable link to open the session room (`#11719`). Needs tmgr 1.0.262.
+
 ## 0.9.326 — 2026-12-11
 
 - Manager: `Chat | PTY` live terminal view switch (`Cmd+Shift+T` / `Ctrl+Alt+Shift+T`) now works for remote agent sessions over the E2E encrypted chat relay on paired Desktop and Mobile devices, with per-stream FIFO input ordering, contiguous frame sync, keepalive timeout detection, and clean detach on mode switch, room change, session exit, or window close (`#11716`). Needs tmgr 1.0.261.
