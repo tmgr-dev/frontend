@@ -1,7 +1,7 @@
 {
 	"$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
 	"productName": "TMGR",
-	"version": "0.9.323",
+	"version": "0.9.324",
 	"identifier": "dev.tmgr.desktop",
 	"build": {
 		"frontendDist": "../dist",

@@ -3,6 +3,14 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.324 — 2026-12-11
+
+- Manager: opening a `Manager` room while its manager agent is stopped now shows an inline "Manager isn't running on <machine>" banner with an installed-agent picker (`Claude Code`, `Codex`, `Antigravity`), an optional `Top manager` toggle, a one-click **Start Manager** button on this Mac (or copyable `tmgr manager start` command on remote machines), and a one-click **Start Manager & resend** action on failed `"no manager is running."` messages (`#11718`). Needs tmgr 1.0.259.
+- Manager: added a `Chat | PTY` toggle on local session rooms so you can switch directly between structured Manager Chat and the live interactive terminal view (`#11715`).
+- Terminal: added Warp-style popup command predictions, fuzzy `Ctrl+R` history search, and `#` / `Cmd+K` AI command generation (`#11712`).
+- Terminal: added a pinned CodeMirror 6 Input Editor with safe xterm stdin gating while editing commands (`#11713`).
+- Runner: automatically skips blocking interactive feedback survey prompts in managed `agy` and `claude-code` sessions (`#11714`). Needs tmgr 1.0.258+.
+
 ## 0.9.323 — 2026-12-10
 
 - Manager: Approvals (permission cards) can now be turned on when starting sessions on remote and linked machines, not only on this Mac (`#11710`). Remote signed spawns and linked runs with `--remote-control on` deliver tool approval cards while keeping Touch ID confirmation for "Desktop may answer = All" (`TM-1283`) and local Manager restrictions intact. Needs tmgr 1.0.257.
