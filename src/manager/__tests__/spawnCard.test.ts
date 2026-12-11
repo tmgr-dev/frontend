@@ -35,11 +35,12 @@ describe('spawn card view', () => {
 		expect(view.profile).toBe('claude');
 		expect(view.bypass).toBe(false);
 		expect(view.lines.map((l) => l.key)).toEqual([
-			'target',
+			'agent',
 			'cwd',
 			'mode',
-			'task',
 			'name',
+			'task',
+			'target',
 			'effect',
 			'undo',
 		]);

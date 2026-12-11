@@ -21,6 +21,8 @@
             "ask",
             "room",
             "spawn_challenge",
+            "resume_challenge",
+            "switch_challenge",
             "spawn",
             "switch"
           ]

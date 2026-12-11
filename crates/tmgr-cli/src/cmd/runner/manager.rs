@@ -403,16 +403,32 @@ fn tool_defs(top: bool) -> Value {
             "to": {"type": "string", "enum": ["claude-code", "codex", "opencode"]}
          }), json!(["session", "to"]))},
         {"name": tool::PROPOSE_SPAWN,
-         "description": "Ask the owner to approve a spawn that needs it (permission mode bypass). Local machine only. Returns a card id; the session is not started by this call.",
+         "description": "Ask the owner to approve starting a new session. Once approved with Face ID or Touch ID, the runner starts the session immediately. Returns a card id.",
          "inputSchema": obj(json!({
             "profile": {"type": "string", "enum": ["claude-code", "codex", "opencode", "cursor-agent", "aider"]},
             "cwd": {"type": "string", "description": "Absolute path of a trusted folder"},
             "permission_mode": {"type": "string", "enum": ["ask", "accept-edits", "bypass"], "description": "Default ask"},
+            "model": {"type": "string", "maxLength": 128, "description": "Optional model override"},
             "prompt": {"type": "string", "maxLength": 65536, "description": "First message for the new agent"},
             "name": {"type": "string", "maxLength": 64},
             "task": {"type": "string", "maxLength": 128},
             "machine": {"type": "string", "description": "Only this machine for now"}
-         }), json!(["profile", "cwd"]))}
+         }), json!(["profile", "cwd"]))},
+        {"name": tool::PROPOSE_RESUME,
+         "description": "Ask the owner to approve resuming an exited session. Once approved with Face ID or Touch ID, the runner resumes the session immediately. Returns a card id.",
+         "inputSchema": obj(json!({
+            "session": {"type": "string", "description": "Exited session id"},
+            "permission_mode": {"type": "string", "enum": ["ask", "accept-edits", "bypass"], "description": "Optional permission mode override"},
+            "no_sandbox": {"type": "boolean", "description": "Whether to run without sandbox"}
+         }), json!(["session"]))},
+        {"name": tool::PROPOSE_SWITCH,
+         "description": "Ask the owner to approve switching/handing off a running session to another agent or model. Once approved with Face ID or Touch ID, the runner switches the session immediately. Returns a card id.",
+         "inputSchema": obj(json!({
+            "session": {"type": "string", "description": "Running session id"},
+            "to": {"type": "string", "enum": ["claude-code", "codex", "opencode", "cursor-agent", "aider"], "description": "Target agent"},
+            "model": {"type": "string", "maxLength": 128, "description": "Optional target model"},
+            "keep_bypass": {"type": "boolean", "description": "Carry bypass mode if the source session had it"}
+         }), json!(["session", "to"]))}
     ]);
     if top {
         add_top_tools(&mut tools, &obj);

@@ -666,6 +666,7 @@ pub fn run() {
       manager::spawn_pairing::manager_machine_add,
       manager::manager_spawn_card,
       manager::manager_spawn_decide,
+      manager::manager_spawn_sign,
       manager::manager_trust_state,
       manager::manager_permit_answer,
       manager::manager_permit_refresh,

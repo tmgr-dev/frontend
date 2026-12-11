@@ -55,6 +55,7 @@
 						@start-and-resend="$emit('start-and-resend', $event)"
 						@copy-start-command="$emit('copy-start-command')"
 						@open-artifact="$emit('open-artifact', $event)"
+						@open-room="$emit('open-room', $event)"
 					>
 						<template #decision="slotProps">
 							<slot name="decision" :message="slotProps.message"></slot>

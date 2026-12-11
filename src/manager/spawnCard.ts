@@ -1,12 +1,14 @@
 import type { SpawnCardStatus, SpawnCardWire, SpawnEdit } from './types';
 
-export type SpawnKind = 'spawn' | 'stop' | 'send';
+export type SpawnKind = 'spawn' | 'stop' | 'send' | 'resume' | 'switch';
 
 export interface SpawnProposal {
 	kind: SpawnKind;
 	profile: string;
 	cwd: string;
 	mode: string;
+	model?: string;
+	keep_bypass?: boolean;
 	name?: string;
 	task?: string;
 	target_id: string;
@@ -18,9 +20,13 @@ export interface SpawnProposal {
 }
 
 export type SpawnRowKey =
-	| 'target'
+	| 'agent'
+	| 'model'
 	| 'cwd'
 	| 'mode'
+	| 'prompt'
+	| 'keepBypass'
+	| 'target'
 	| 'sandbox'
 	| 'task'
 	| 'name'
@@ -111,6 +117,38 @@ export const parseSpawnRequest = (request: string): SpawnProposal | null => {
 			text,
 		};
 	}
+	if (kind === 'resume') {
+		const session = str(o.session);
+		const cwd = str(o.cwd);
+		const mode = str(o.mode);
+		if (!session || !cwd || !mode) return null;
+		return {
+			...base,
+			kind,
+			profile: str(o.profile) ?? '',
+			cwd,
+			mode,
+			model: str(o.model),
+			name: str(o.name),
+			session,
+		};
+	}
+	if (kind === 'switch') {
+		const session = str(o.session);
+		const profile = str(o.profile);
+		if (!session || !profile) return null;
+		return {
+			...base,
+			kind,
+			profile,
+			cwd: '',
+			mode: '',
+			model: str(o.model),
+			keep_bypass: o.keep_bypass === true,
+			name: str(o.name),
+			session,
+		};
+	}
 	if (kind !== 'spawn') return null;
 	const profile = str(o.profile);
 	const cwd = str(o.cwd);
@@ -122,6 +160,7 @@ export const parseSpawnRequest = (request: string): SpawnProposal | null => {
 		profile,
 		cwd,
 		mode,
+		model: str(o.model),
 		name: str(o.name),
 		task: str(o.task),
 	};
@@ -197,6 +236,66 @@ const buildView = (spawn: SpawnCardWire): SpawnView => {
 			bypass: false,
 		};
 	}
+	if (p.kind === 'resume') {
+		const bypass = p.mode === 'bypass';
+		const noSandbox = p.sandbox === 'off';
+		const chips: SpawnChip[] = [];
+		if (bypass) chips.push({ key: 'bypass', tone: 'warn' });
+		if (noSandbox) chips.push({ key: 'noSandbox', tone: 'danger' });
+		return {
+			...base,
+			kind: 'resume',
+			profile: p.profile || null,
+			title: {
+				key: 'manager.spawn.titleResume',
+				params: { session: p.session ?? '' },
+			},
+			chips,
+			proposer: { key: 'manager' },
+			target: { label: p.name ?? p.session ?? '', machine },
+			lines: [
+				...row('session', p.session),
+				...row('name', p.name),
+				...row('agent', p.profile || undefined),
+				...row('model', p.model),
+				...row('cwd', p.cwd),
+				...row('mode', p.mode, bypass),
+				...row('sandbox', p.sandbox, noSandbox),
+				...row('target', machine),
+				{ key: 'effect', i18n: 'manager.spawn.effectResume' },
+				{ key: 'undo', i18n: 'manager.spawn.undoResume' },
+			],
+			bypass,
+		};
+	}
+	if (p.kind === 'switch') {
+		const bypass = p.keep_bypass === true;
+		const chips: SpawnChip[] = [];
+		if (bypass) chips.push({ key: 'bypass', tone: 'warn' });
+		return {
+			...base,
+			kind: 'switch',
+			profile: p.profile,
+			title: {
+				key: 'manager.spawn.titleSwitch',
+				params: { session: p.session ?? '', profile: p.profile },
+			},
+			chips,
+			proposer: { key: 'manager' },
+			target: { label: p.name ?? p.session ?? '', machine },
+			lines: [
+				...row('session', p.session),
+				...row('name', p.name),
+				...row('agent', p.profile),
+				...row('model', p.model),
+				...row('keepBypass', bypass ? 'Yes' : 'No', bypass),
+				...row('target', machine),
+				{ key: 'effect', i18n: 'manager.spawn.effectSwitch' },
+				{ key: 'undo', i18n: 'manager.spawn.undoSwitch' },
+			],
+			bypass,
+		};
+	}
 	const bypass = p.mode === 'bypass';
 	const noSandbox = p.sandbox === 'off';
 	const chips: SpawnChip[] = [];
@@ -211,12 +310,15 @@ const buildView = (spawn: SpawnCardWire): SpawnView => {
 		proposer: { key: 'manager' },
 		target: { label: p.name ?? p.profile, machine },
 		lines: [
-			...row('target', machine),
+			...row('agent', p.profile),
+			...row('model', p.model),
 			...row('cwd', p.cwd),
 			...row('mode', p.mode, bypass),
 			...row('sandbox', p.sandbox, noSandbox),
-			...row('task', p.task),
+			...row('prompt', spawn.prompt),
 			...row('name', p.name),
+			...row('task', p.task),
+			...row('target', machine),
 			{ key: 'effect', i18n: 'manager.spawn.effectSpawn' },
 			{ key: 'undo', i18n: 'manager.spawn.undoSpawn' },
 		],

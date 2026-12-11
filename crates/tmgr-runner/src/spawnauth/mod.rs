@@ -168,16 +168,47 @@ impl SpawnAuth {
             let known = self
                 .keys
                 .state(&wire.device_fp)
-                .map_err(|_| CardError::Io)?;
-            return Ok(match known {
-                Some(_) => outcome,
-                None => ClaimOutcome::Rejected(Refusal::UnknownKey),
+                .map_err(|_| CardError::Io)?
+                .is_some()
+                || self
+                    .presence
+                    .state(&wire.device_fp)
+                    .map_err(|_| CardError::Io)?
+                    .is_some();
+            return Ok(if known {
+                outcome
+            } else {
+                ClaimOutcome::Rejected(Refusal::UnknownKey)
             });
         }
-        self.keys
+        let spawn_hit = self
+            .keys
+            .with_pinned(&wire.device_fp, |key| match key {
+                None => Ok(None),
+                Some(key) => {
+                    if self.trust.permit_sender_kind(&key.device_id, &key.device_fp)
+                        != Some(PermitSenderKind::Mobile)
+                    {
+                        return Ok(Some(ClaimOutcome::Rejected(Refusal::NotTrusted)));
+                    }
+                    self.cards
+                        .claim(card_id, wire, &key, &TrustAdapter(&*self.trust), now_ms)
+                        .map(Some)
+                }
+            })
+            .map_err(|_| CardError::Io)??;
+        if let Some(out) = spawn_hit {
+            return Ok(out);
+        }
+        self.presence
             .with_pinned(&wire.device_fp, |key| match key {
                 None => Ok(ClaimOutcome::Rejected(Refusal::UnknownKey)),
                 Some(key) => {
+                    if self.trust.permit_sender_kind(&key.device_id, &key.device_fp)
+                        != Some(PermitSenderKind::Desktop)
+                    {
+                        return Ok(ClaimOutcome::Rejected(Refusal::NotTrusted));
+                    }
                     self.cards
                         .claim(card_id, wire, &key, &TrustAdapter(&*self.trust), now_ms)
                 }
@@ -201,10 +232,34 @@ impl SpawnAuth {
         wire: &SignedSpawn,
         now_ms: u64,
     ) -> Result<CheckOutcome, CardError> {
-        self.keys
+        let spawn_hit = self
+            .keys
+            .with_pinned(&wire.device_fp, |key| match key {
+                None => Ok(None),
+                Some(key) => {
+                    if self.trust.permit_sender_kind(&key.device_id, &key.device_fp)
+                        != Some(PermitSenderKind::Mobile)
+                    {
+                        return Ok(Some(CheckOutcome::Rejected(Refusal::NotTrusted)));
+                    }
+                    self.cards
+                        .check(card_id, wire, &key, &TrustAdapter(&*self.trust), now_ms)
+                        .map(Some)
+                }
+            })
+            .map_err(|_| CardError::Io)??;
+        if let Some(out) = spawn_hit {
+            return Ok(out);
+        }
+        self.presence
             .with_pinned(&wire.device_fp, |key| match key {
                 None => Ok(CheckOutcome::Rejected(Refusal::UnknownKey)),
                 Some(key) => {
+                    if self.trust.permit_sender_kind(&key.device_id, &key.device_fp)
+                        != Some(PermitSenderKind::Desktop)
+                    {
+                        return Ok(CheckOutcome::Rejected(Refusal::NotTrusted));
+                    }
                     self.cards
                         .check(card_id, wire, &key, &TrustAdapter(&*self.trust), now_ms)
                 }
@@ -369,6 +424,10 @@ mod tests {
     impl TrustSource for Source {
         fn status(&self, _: &str, _: &str) -> TrustStatus {
             *self.0.lock().unwrap()
+        }
+
+        fn permit_sender_kind(&self, _: &str, _: &str) -> Option<PermitSenderKind> {
+            (*self.0.lock().unwrap() == TrustStatus::Trusted).then_some(PermitSenderKind::Mobile)
         }
     }
 
@@ -660,5 +719,47 @@ mod tests {
             OfferOutcome::Added
         );
         assert_eq!(auth.list_keys().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn approved_desktop_presence_key_signs_a_spawn_card_end_to_end() {
+        struct DesktopSource;
+        impl TrustSource for DesktopSource {
+            fn status(&self, _: &str, _: &str) -> TrustStatus {
+                TrustStatus::Trusted
+            }
+            fn permit_sender_kind(&self, _: &str, _: &str) -> Option<PermitSenderKind> {
+                Some(PermitSenderKind::Desktop)
+            }
+        }
+        let t = tempfile::tempdir().unwrap();
+        let id = Identity::new(USER, TARGET_ID, &"b".repeat(64)).unwrap();
+        let auth = SpawnAuth::open_with_rng(t.path(), id, Arc::new(DesktopSource), rng()).unwrap();
+        let o = presence_offer(3, T0);
+        let fp = fp_of(&o);
+        assert_eq!(
+            auth.offer_presence_key(o, NOW).unwrap(),
+            OfferOutcome::Added
+        );
+        let c = challenge(&auth, "card-desk-1");
+        let wire = signed(&c, "card-desk-1", &fp);
+        assert_eq!(
+            auth.check("card-desk-1", &wire, NOW).unwrap(),
+            CheckOutcome::Rejected(Refusal::UnknownKey)
+        );
+        auth.presence_keys()
+            .approve(&fp[..8], &spawn_fp(3)[..16], NOW)
+            .unwrap();
+        assert_eq!(
+            auth.check("card-desk-1", &wire, NOW).unwrap(),
+            CheckOutcome::Valid
+        );
+        let out = auth.claim("card-desk-1", &wire, NOW).unwrap();
+        assert!(matches!(out, ClaimOutcome::Verified(_)), "{out:?}");
+        let again = auth.claim("card-desk-1", &wire, NOW).unwrap();
+        assert!(
+            matches!(again, ClaimOutcome::AlreadyClaimed(_)),
+            "{again:?}"
+        );
     }
 }

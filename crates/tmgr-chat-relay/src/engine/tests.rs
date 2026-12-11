@@ -4453,10 +4453,21 @@ fn switch_result_is_sent_only_to_the_original_device_fingerprint() {
 }
 
 #[test]
-fn spawnok_from_a_device_pinned_as_desktop_is_dropped() {
+fn spawnok_from_a_device_pinned_as_desktop_reaches_the_sink() {
     let (_f, _c, a, r, sink) = spawnok_world_from("desktop");
     assert_eq!(kind_pin(&r, &my_id(&a)).as_deref(), Some("desktop"));
     post_spawnok(&a, &r, &spawnok_payload(&fp_of(&a)));
+    assert_eq!(sink.n(), 1);
+}
+
+#[test]
+fn spawnok_from_a_device_pinned_as_runner_is_dropped() {
+    let (fake, clock, a, r, sink) = spawnok_world();
+    let r2 = join_as(&fake, &clock, &a, "Runner2", "runner");
+    r2.poll_once().unwrap();
+    r.poll_once().unwrap();
+    assert_eq!(kind_pin(&r, &my_id(&r2)).as_deref(), Some("runner"));
+    post_spawnok(&r2, &r, &spawnok_payload(&fp_of(&r2)));
     assert_eq!(sink.n(), 0);
 }
 

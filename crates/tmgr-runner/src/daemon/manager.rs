@@ -147,7 +147,10 @@ fn goes_off_thread(host: &ManagerHost, req: &SpoolReq) -> bool {
     use core::Host;
     match req.tool.as_str() {
         tool::SWITCH_AGENT => true,
-        tool::SPAWN_SESSION | tool::PROPOSE_SPAWN => req
+        tool::SPAWN_SESSION
+        | tool::PROPOSE_SPAWN
+        | tool::PROPOSE_RESUME
+        | tool::PROPOSE_SWITCH => req
             .args
             .get("machine")
             .and_then(Value::as_str)
@@ -183,7 +186,7 @@ fn builtin<'a>(set: &'a ProfileSet, id: &str) -> Result<&'a Profile, String> {
         .ok_or_else(|| "profile must be a built-in agent".into())
 }
 
-fn spawn_req(spec: &core::SpawnSpec) -> Result<RunCreateReq, String> {
+pub(super) fn spawn_req(spec: &core::SpawnSpec) -> Result<RunCreateReq, String> {
     let mut req = serde_json::json!({
         "profile": spec.profile,
         "cwd": spec.cwd.display().to_string(),

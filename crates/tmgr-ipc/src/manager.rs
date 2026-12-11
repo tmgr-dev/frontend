@@ -113,21 +113,25 @@ pub mod tool {
     pub const READ_ROOM: &str = "read_room";
     pub const SWITCH_AGENT: &str = "switch_agent";
     pub const PROPOSE_SPAWN: &str = "propose_spawn";
+    pub const PROPOSE_RESUME: &str = "propose_resume";
+    pub const PROPOSE_SWITCH: &str = "propose_switch";
     pub const LIST_MACHINES: &str = "list_machines";
     pub const ASK_SUBMANAGER: &str = "ask_submanager";
     pub const READ_SUBMANAGER: &str = "read_submanager";
     pub const CAPS: &str = "__caps";
     pub const TOP_ONLY: [&str; 3] = [LIST_MACHINES, ASK_SUBMANAGER, READ_SUBMANAGER];
-    pub const MACHINE_SCOPED: [&str; 6] = [
+    pub const MACHINE_SCOPED: [&str; 8] = [
         LIST_SESSIONS,
         READ_SESSION,
         SEND_TO_SESSION,
         PROPOSE_SPAWN,
+        PROPOSE_RESUME,
+        PROPOSE_SWITCH,
         SPAWN_SESSION,
         SWITCH_AGENT,
     ];
     pub const READ_ONLY: [&str; 3] = [LIST_SESSIONS, READ_SESSION, READ_ROOM];
-    pub const ALL: [&str; 9] = [
+    pub const ALL: [&str; 11] = [
         LIST_SESSIONS,
         READ_SESSION,
         SEND_TO_SESSION,
@@ -137,6 +141,8 @@ pub mod tool {
         READ_ROOM,
         SWITCH_AGENT,
         PROPOSE_SPAWN,
+        PROPOSE_RESUME,
+        PROPOSE_SWITCH,
     ];
 }
 
@@ -223,6 +229,8 @@ mod tests {
                 tool::READ_SESSION,
                 tool::SEND_TO_SESSION,
                 tool::PROPOSE_SPAWN,
+                tool::PROPOSE_RESUME,
+                tool::PROPOSE_SWITCH,
                 tool::SPAWN_SESSION,
                 tool::SWITCH_AGENT
             ]

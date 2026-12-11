@@ -38,6 +38,9 @@ const SUMMARY_MAX: usize = 1024;
 const REMOTE_PREFIX: &str = "remote:";
 const WRONG_PROPOSER: &str = "this card was proposed by someone else; ask again with a new card";
 
+#[cfg(test)]
+type SpawnExecHook = Arc<dyn Fn(&SpawnProposal, &str) -> Result<SessionInfo, String> + Send + Sync>;
+
 #[derive(Default)]
 pub(super) struct SpawnGate {
     slot: Mutex<Option<(Identity, Arc<SpawnAuth>)>>,
@@ -46,6 +49,8 @@ pub(super) struct SpawnGate {
     cards: Mutex<HashMap<String, CardRt>>,
     #[cfg(test)]
     pub(super) fixed: Mutex<Option<Arc<SpawnAuth>>>,
+    #[cfg(test)]
+    pub(super) spawn_exec: Mutex<Option<SpawnExecHook>>,
 }
 
 struct Offline;
@@ -73,6 +78,8 @@ impl ChatSink for Discard {
 struct CardRt {
     msg_id: Option<String>,
     proposer: Option<String>,
+    proposer_known: bool,
+    prompt: Option<String>,
     approval: Option<Approval>,
     exp_ms: u64,
     started_noted: bool,
@@ -113,6 +120,14 @@ fn clip(mut s: String, max: usize) -> String {
     s
 }
 
+fn mode_str(m: tmgr_spawn_auth::SpawnMode) -> &'static str {
+    match m {
+        tmgr_spawn_auth::SpawnMode::Ask => "ask",
+        tmgr_spawn_auth::SpawnMode::AcceptEdits => "accept-edits",
+        tmgr_spawn_auth::SpawnMode::Bypass => "bypass",
+    }
+}
+
 fn card_summary(p: &SpawnProposal) -> String {
     let session = p.session.as_deref().unwrap_or_default();
     match p.kind {
@@ -124,13 +139,42 @@ fn card_summary(p: &SpawnProposal) -> String {
                 SUMMARY_MAX,
             );
         }
+        ProposalKind::Resume => {
+            let mut parts = vec![mode_str(p.mode).to_string()];
+            if !p.profile.is_empty() {
+                parts.insert(0, p.profile.clone());
+            }
+            if p.sandbox.is_some() {
+                parts.push("sandbox off".to_string());
+            }
+            let mut line = format!("Resume session {session} in {} ({})", p.cwd, parts.join(", "));
+            if let Some(name) = p.name.as_deref() {
+                line.push_str(&format!(" - {name}"));
+            }
+            return clip(line, SUMMARY_MAX);
+        }
+        ProposalKind::Switch => {
+            let mut parts = Vec::new();
+            if let Some(m) = p.model.as_deref() {
+                parts.push(format!("model {m}"));
+            }
+            if p.keep_bypass {
+                parts.push("keep bypass".to_string());
+            }
+            let suffix = if parts.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", parts.join(", "))
+            };
+            let mut line = format!("Switch session {session} to {}{suffix}", p.profile);
+            if let Some(name) = p.name.as_deref() {
+                line.push_str(&format!(" - {name}"));
+            }
+            return clip(line, SUMMARY_MAX);
+        }
         ProposalKind::Spawn => {}
     }
-    let mode = match p.mode {
-        tmgr_spawn_auth::SpawnMode::Ask => "ask",
-        tmgr_spawn_auth::SpawnMode::AcceptEdits => "accept-edits",
-        tmgr_spawn_auth::SpawnMode::Bypass => "bypass",
-    };
+    let mode = mode_str(p.mode);
     let mut parts = vec![mode.to_string()];
     if let Some(m) = p.model.as_deref() {
         parts.push(format!("model {m}"));
@@ -406,6 +450,18 @@ impl Runner {
         let now = now_ms();
         let mismatch = || Refusal::Mismatch.to_string();
         let stored = auth.cards().state(card).map_err(card_error)?;
+        if matches!(
+            stored,
+            Some(CardState::Issued {
+                budget: CardBudget::Manager,
+                ..
+            })
+        ) && !lock(&self.spawn_gate.cards)
+            .get(card)
+            .is_some_and(|c| c.proposer_known)
+        {
+            return Err(WRONG_PROPOSER.into());
+        }
         if let Some(stored) = stored.as_ref().and_then(CardState::req_sha256) {
             if stored != proposal.req_sha256() {
                 return Err(mismatch());
@@ -574,7 +630,10 @@ impl Runner {
                     proposed_by: remote.map(|from| {
                         clip(format!("top manager on {}", self.proposer_name(from)), 256)
                     }),
-                    prompt: remote.and(prompt).map(String::from),
+                    prompt: (proposal.kind != ProposalKind::Send)
+                        .then_some(prompt)
+                        .flatten()
+                        .map(String::from),
                 }),
                 permit: None,
                 closed: None,
@@ -607,6 +666,8 @@ impl Runner {
             CardRt {
                 msg_id,
                 proposer: proposer.map(String::from),
+                proposer_known: true,
+                prompt: prompt.map(String::from),
                 exp_ms: c.exp_ms,
                 not_spawn: proposal.kind != ProposalKind::Spawn,
                 ..CardRt::default()
@@ -676,7 +737,7 @@ impl Runner {
         let (approval, exp_ms) = {
             let cards = lock(&self.spawn_gate.cards);
             let card = cards.get(card_id).ok_or(CardMiss::Gone)?;
-            if !card_belongs_to(card.proposer.as_deref(), proposer) {
+            if !card.proposer_known || !card_belongs_to(card.proposer.as_deref(), proposer) {
                 return Err(CardMiss::Gone);
             }
             if card.not_spawn {
@@ -717,7 +778,7 @@ impl Runner {
         })
     }
 
-    pub(super) fn accept_spawnok(&self, signed: &SignedSpawn, now: u64) {
+    pub(super) fn accept_spawnok(self: &Arc<Self>, signed: &SignedSpawn, now: u64) {
         let card = signed.card_id.as_str();
         let Ok(auth) = self.spawn_gate.auth(self) else {
             log("spawn approval: an answer was dropped, no account is linked");
@@ -735,7 +796,7 @@ impl Runner {
                 return;
             }
         };
-        let Some(kind) = manager_card else {
+        let Some(_kind) = manager_card else {
             log("spawn approval: an answer was dropped, the card is unknown or not waiting");
             return;
         };
@@ -746,7 +807,8 @@ impl Runner {
                 return;
             }
         }
-        let proposer = {
+        let is_desktop = auth.presence_key(&signed.device_fp).ok().flatten().is_some();
+        {
             let mut cards = lock(&self.spawn_gate.cards);
             let entry = cards.entry(card.to_owned()).or_insert_with(|| CardRt {
                 exp_ms: signed.exp_ms,
@@ -762,35 +824,14 @@ impl Runner {
                 return;
             }
             entry.approval = Some(Approval::Signed(signed.clone()));
-            entry.proposer.clone()
+        }
+        let approved_msg = if is_desktop {
+            "Approved with Touch ID on desktop."
+        } else {
+            "Approved on your phone."
         };
-        if kind != ProposalKind::Spawn {
-            self.card_reply(card, "Approved on your phone.");
-            self.execute_card(card, now);
-            return;
-        }
-        match proposer.as_deref() {
-            Some(p) if p.starts_with(REMOTE_PREFIX) => {
-                self.card_reply(
-                    card,
-                    "Approved on your phone. The top manager can start it now.",
-                );
-            }
-            Some(session) if tmgr_ipc::proto::valid_session_id(session) => {
-                self.prompt_manager(
-                    Some(session),
-                    &format!(
-                        "Spawn card {card} was approved. Call spawn_session with card_id \"{card}\" and the same arguments."
-                    ),
-                    now,
-                );
-                self.card_reply(card, "Approved on your phone. Starting the session.");
-            }
-            _ => self.card_reply(
-                card,
-                "Approved on your phone. The manager can start it now.",
-            ),
-        }
+        self.card_reply(card, approved_msg);
+        self.execute_card(card, now);
     }
 
     pub(super) fn card_tick(&self, now: u64) {
@@ -941,6 +982,8 @@ fn kind_word(kind: ProposalKind) -> &'static str {
         ProposalKind::Spawn => "Spawn",
         ProposalKind::Stop => "Stop",
         ProposalKind::Send => "Send",
+        ProposalKind::Resume => "Resume",
+        ProposalKind::Switch => "Switch",
     }
 }
 
@@ -953,7 +996,11 @@ impl Runner {
         now_ms().saturating_sub(self.started.elapsed().as_millis() as u64)
     }
 
-    pub(super) fn spawn_decide_call(&self, conn: &Conn, p: &Value) -> Result<Value, ApiErr> {
+    pub(super) fn spawn_decide_call(
+        self: &Arc<Self>,
+        conn: &Conn,
+        p: &Value,
+    ) -> Result<Value, ApiErr> {
         if conn.client != CLIENT_DESKTOP {
             return Err(api(
                 ErrorCode::Forbidden,
@@ -967,7 +1014,7 @@ impl Runner {
             .map_err(|m| api(ErrorCode::Forbidden, m))?;
         let now = now_ms();
         let card = q.card_id.as_str();
-        let (proposal, proposer) = {
+        let (proposal, proposer, old_prompt) = {
             let mut cards = lock(&self.spawn_gate.cards);
             let state = auth
                 .cards()
@@ -1000,6 +1047,7 @@ impl Runner {
                 return Err(decide_refusal("this card was already approved"));
             }
             let proposer = entry.proposer.clone();
+            let old_prompt = entry.prompt.clone();
             match q.decision {
                 SpawnDecision::Approve => {
                     entry.approval = Some(Approval::Local {
@@ -1024,27 +1072,12 @@ impl Runner {
                     }
                 }
             }
-            (*proposal, proposer)
+            (*proposal, proposer, old_prompt)
         };
         match q.decision {
             SpawnDecision::Approve => {
                 self.card_reply(card, "Approved on the desktop.");
-                if proposal.kind != ProposalKind::Spawn {
-                    self.execute_card(card, now);
-                    return Ok(to_json(&SpawnDecideResult {
-                        state: "approved".into(),
-                        card_id: None,
-                        exp_ms: None,
-                    }));
-                }
-                self.prompt_manager(
-                    proposer.as_deref(),
-                    &format!(
-                        "Spawn card {card} was approved. Call spawn_session with {}.",
-                        spawn_call_args(card, &proposal)
-                    ),
-                    now,
-                );
+                self.execute_card(card, now);
                 Ok(to_json(&SpawnDecideResult {
                     state: "approved".into(),
                     card_id: None,
@@ -1072,7 +1105,7 @@ impl Runner {
                 let edited = self.edited_proposal(&proposal, q.edit.as_ref())?;
                 self.close_card(&auth, card, "edited", now)?;
                 self.card_reply(card, "Edited on the desktop; replaced by a new card.");
-                match self.propose_spawn_by(&edited, proposer.as_deref(), None) {
+                match self.propose_spawn_by(&edited, proposer.as_deref(), old_prompt.as_deref()) {
                     Ok(new) => {
                         self.prompt_manager(
                             proposer.as_deref(),
@@ -1105,17 +1138,28 @@ impl Runner {
         }
     }
 
-    fn execute_card(&self, card: &str, now: u64) {
+    fn execute_card(self: &Arc<Self>, card: &str, now: u64) {
         let Ok(auth) = self.spawn_gate.auth(self) else {
             return;
         };
-        let (approval, proposer) = {
+        let (approval, proposer, proposer_known, prompt) = {
             let cards = lock(&self.spawn_gate.cards);
             match cards.get(card) {
-                Some(c) => (c.approval.clone(), c.proposer.clone()),
+                Some(c) => (
+                    c.approval.clone(),
+                    c.proposer.clone(),
+                    c.proposer_known,
+                    c.prompt.clone(),
+                ),
                 None => return,
             }
         };
+        if !proposer_known {
+            log(&format!(
+                "spawn approval: card {card} has no live proposer binding; skipping automatic execution"
+            ));
+            return;
+        }
         let Some(approval) = approval else {
             return;
         };
@@ -1123,8 +1167,25 @@ impl Runner {
             Ok(Some(CardState::Issued { proposal, .. })) => *proposal,
             _ => return,
         };
+        if proposal.kind == ProposalKind::Spawn
+            && proposal.prompt_sha256.is_some()
+            && prompt.is_none()
+        {
+            self.prompt_manager(
+                proposer.as_deref(),
+                &format!(
+                    "Spawn card {card} was approved. Call spawn_session with {}.",
+                    spawn_call_args(card, &proposal)
+                ),
+                now,
+            );
+            return;
+        }
         let word = kind_word(proposal.kind);
         let fail = |why: &str| {
+            if let Some(c) = lock(&self.spawn_gate.cards).get_mut(card) {
+                c.failed = true;
+            }
             let why = clip(why.trim_end_matches('.').to_owned(), 200);
             self.card_reply(card, &format!("Not done: {why}"));
             self.prompt_manager(
@@ -1138,10 +1199,25 @@ impl Runner {
             Ok(Verdict::Existing(_)) => return,
             Err(e) => return fail(&e),
         }
-        let session = match self.carry_out(&proposal, proposer.as_deref(), now) {
+        let session = match self.carry_out(card, &proposal, proposer.as_deref(), prompt.as_deref(), now)
+        {
             Ok(done) => done,
             Err(e) => return fail(&e),
         };
+        if matches!(
+            proposal.kind,
+            ProposalKind::Spawn | ProposalKind::Resume | ProposalKind::Switch
+        ) {
+            if let Some(by) = proposer
+                .as_deref()
+                .filter(|p| p.starts_with(REMOTE_PREFIX))
+            {
+                self.set_spawned_by(&session.id, by);
+            }
+            if let Some(c) = lock(&self.spawn_gate.cards).get_mut(card) {
+                c.started_noted = true;
+            }
+        }
         if auth
             .cards()
             .mark_spawned(card, &session.id, now_ms())
@@ -1160,27 +1236,181 @@ impl Runner {
     }
 
     fn carry_out(
-        &self,
+        self: &Arc<Self>,
+        card: &str,
         p: &SpawnProposal,
         proposer: Option<&str>,
+        prompt: Option<&str>,
         now: u64,
     ) -> Result<Carried, String> {
+        let machine = self.chat.machine().to_owned();
+        if p.kind == ProposalKind::Spawn {
+            match (p.prompt_sha256.as_deref(), prompt) {
+                (None, None) => {}
+                (Some(h), Some(text)) if tmgr_spawn_auth::sha256_hex(text.as_bytes()) == h => {}
+                _ => return Err("the approved prompt is unavailable or does not match".into()),
+            }
+            if crate::manager::is_automation_blocked_profile(&p.profile) {
+                return Err(crate::manager::automation_blocked_error(&p.profile));
+            }
+            let (set, _) = ProfileSet::load(profile::user_dir().as_deref());
+            let prof = set
+                .get(&p.profile)
+                .filter(|pr| pr.source == profile::Source::Builtin)
+                .ok_or_else(|| "profile must be a built-in agent".to_string())?;
+            let argv = prof.argv(p.model.as_deref())?;
+            if let Some(blocked) = crate::manager::argv_automation_blocked(&argv) {
+                return Err(crate::manager::automation_blocked_error(blocked));
+            }
+            let dir = self.trusted_dir_of(&p.cwd)?;
+            let remote = proposer.is_some_and(|pr| pr.starts_with(REMOTE_PREFIX));
+            let parent = proposer
+                .filter(|pr| !remote && tmgr_ipc::proto::valid_session_id(pr))
+                .map(String::from);
+            let spec = crate::manager::SpawnSpec {
+                profile: p.profile.clone(),
+                cwd: dir.path.clone(),
+                name: p.name.clone(),
+                model: p.model.clone(),
+                mode: mode_str(p.mode).to_string(),
+                no_sandbox: p.sandbox.is_some(),
+                permission_cards: p.permission_cards,
+                checkpoints: p.checkpoints,
+                parent,
+                card: Some(card.to_owned()),
+                remote_spawn: remote,
+                pin: Some(dir.pin),
+            };
+            let req = super::manager::spawn_req(&spec)?;
+            #[cfg(test)]
+            let info = if let Some(hook) = lock(&self.spawn_gate.spawn_exec).clone() {
+                hook(p, card)?
+            } else {
+                self.create_run_as(req, false, None, None, None, None)
+                    .map_err(|e| e.msg)?
+                    .0
+            };
+            #[cfg(not(test))]
+            let (info, ..) = self
+                .create_run_as(req, false, None, None, None, None)
+                .map_err(|e| e.msg)?;
+            if let Some(text) = prompt {
+                match proposer.and_then(|pr| pr.strip_prefix(REMOTE_PREFIX)) {
+                    Some(from) => self.mgr.queue_prompt(
+                        &info.id,
+                        &tmgr_ipc::manager::wrap_untrusted(
+                            crate::manager::REMOTE_MANAGER_SOURCE,
+                            from,
+                            text,
+                        ),
+                        now,
+                    ),
+                    None => self.mgr.queue_prompt(&info.id, text, now),
+                }
+            }
+            return Ok(Carried {
+                reply: format!(
+                    "Started session {} — [Open session](tmgr://room/{machine}/{})",
+                    info.id, info.id
+                ),
+                note: format!("started session {}", info.id),
+                id: info.id,
+            });
+        }
         let id = p.session.as_deref().ok_or("the card has no session")?;
         if proposer == Some(id) {
             return Err("a manager cannot act on itself".into());
         }
         let target = self.session(id).ok_or("no such session")?;
         let info = target.info();
-        if info.state.kind == StateKind::Exited {
-            return Err("the session has exited".into());
-        }
         if info.origin.is_some() {
             return Err("sessions started by a link cannot be changed".into());
         }
         if info.team.is_some() || info.managed {
             return Err("worker sessions of a team or queue cannot be changed".into());
         }
+        if p.kind == ProposalKind::Resume {
+            if info.manager {
+                return Err("manager sessions cannot be resumed".into());
+            }
+            if info.state.kind != StateKind::Exited {
+                return Err("the session is still running".into());
+            }
+            if let Some(profile) = crate::manager::session_automation_blocked(&info) {
+                return Err(crate::manager::automation_blocked_error(profile));
+            }
+            let trusted = self.trusted_dir_of(&info.cwd)?;
+            let canonical =
+                fs::canonicalize(&info.cwd).map_err(|_| "cwd is not a trusted folder")?;
+            if canonical != trusted.path || canonical.to_string_lossy() != p.cwd {
+                return Err("cwd is not a trusted folder".into());
+            }
+            if info.profile.as_deref().unwrap_or_default() != p.profile {
+                return Err("the session profile does not match the approved card".into());
+            }
+            let restored = self
+                .resume_session(&tmgr_ipc::api::ResumeParams {
+                    id: id.into(),
+                    cols: 100,
+                    rows: 30,
+                    permission_mode: Some(mode_str(p.mode).into()),
+                    no_sandbox: p.sandbox.is_some().then(Default::default),
+                    agent_session_id: None,
+                    origin: None,
+                })
+                .map_err(|e| e.msg)?;
+            let sid = restored.session.id;
+            return Ok(Carried {
+                reply: format!(
+                    "Resumed session {sid} — [Open session](tmgr://room/{machine}/{sid})"
+                ),
+                note: format!("resumed session {sid}"),
+                id: sid,
+            });
+        }
+        if info.state.kind == StateKind::Exited {
+            return Err("the session has exited".into());
+        }
         match p.kind {
+            ProposalKind::Switch => {
+                if info.manager {
+                    return Err("manager sessions cannot be switched".into());
+                }
+                if crate::manager::is_automation_blocked_profile(&p.profile) {
+                    return Err(crate::manager::automation_blocked_error(&p.profile));
+                }
+                let to = crate::switch::Target::of_profile(Some(&p.profile))
+                    .ok_or("target agent must be a built-in agent")?;
+                let trusted = self.trusted_dir_of(&info.cwd)?;
+                if fs::canonicalize(&info.cwd).ok().as_deref() != Some(trusted.path.as_path()) {
+                    return Err("cwd is not a trusted folder".into());
+                }
+                let prev_by = lock(&target.inner).meta.spawned_by.clone();
+                let out = self
+                    .switch_session(
+                        id,
+                        to,
+                        super::switch::SwitchOpts {
+                            keep_bypass: p.keep_bypass,
+                            manual: false,
+                            allow_automation_blocked: false,
+                            model: p.model.clone(),
+                        },
+                    )
+                    .map_err(|e| e.msg)?;
+                if let Some(by) = prev_by {
+                    self.set_spawned_by(&out.new_session.id, &by);
+                }
+                let sid = out.new_session.id;
+                Ok(Carried {
+                    reply: format!(
+                        "Switched session {id} to {} ({sid}) — [Open session](tmgr://room/{machine}/{sid})",
+                        p.profile
+                    ),
+                    note: format!("switched session {id} to {} ({sid})", p.profile),
+                    id: sid,
+                })
+            }
             ProposalKind::Stop => {
                 let s = self.live(id).map_err(|e| e.msg)?;
                 self.signal_session(
@@ -1243,7 +1473,7 @@ impl Runner {
                     }
                 }
             }
-            ProposalKind::Spawn => Err("this is a spawn card".into()),
+            ProposalKind::Spawn | ProposalKind::Resume => Err("unexpected proposal kind".into()),
         }
     }
 
@@ -1504,6 +1734,17 @@ mod tests {
         fn status(&self, _: &str, _: &str) -> TrustStatus {
             *lock(&self.0)
         }
+
+        fn permit_sender_kind(&self, device_id: &str, _: &str) -> Option<PermitSenderKind> {
+            if *lock(&self.0) != TrustStatus::Trusted {
+                return None;
+            }
+            if device_id.starts_with("desk") {
+                Some(PermitSenderKind::Desktop)
+            } else {
+                Some(PermitSenderKind::Mobile)
+            }
+        }
     }
 
     struct Env {
@@ -1548,11 +1789,13 @@ mod tests {
         AfterCreate,
     }
 
+    type SpawnedLog = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
     struct TestHost<'a> {
         inner: super::manager::ManagerHost<'a>,
         work: PathBuf,
-        spawned: Mutex<Vec<(String, Option<String>)>>,
-        fail: AtomicU8,
+        spawned: SpawnedLog,
+        fail: Arc<AtomicU8>,
     }
 
     impl<'a> TestHost<'a> {
@@ -1561,6 +1804,35 @@ mod tests {
         }
 
         fn with_me(e: &'a Env, me: &'a str) -> Self {
+            let spawned: SpawnedLog = Arc::default();
+            let fail: Arc<AtomicU8> = Arc::default();
+            let rt = Arc::clone(&e.rt);
+            let work = e.work.clone();
+            let sp = Arc::clone(&spawned);
+            let fl = Arc::clone(&fail);
+            *lock(&e.rt.spawn_gate.spawn_exec) = Some(Arc::new(move |p, card| {
+                let f = fl.load(Ordering::SeqCst);
+                if f == Fail::BeforeCreate as u8 {
+                    return Err("agent did not start".into());
+                }
+                let id = new_session_id();
+                let meta: Meta = serde_json::from_value(serde_json::json!({
+                    "id": id, "name": p.name.as_deref().unwrap_or(&id), "argv": ["claude"],
+                    "cwd": p.cwd, "profile": p.profile, "created_ms": 0, "cols": 100, "rows": 24,
+                    "shim_pid": 1, "child_pid": 2, "spawn_card": Some(card),
+                    "permission_mode": mode_str(p.mode),
+                }))
+                .unwrap();
+                let sdir = work.join("sessions").join(&id);
+                fs::create_dir_all(&sdir).unwrap();
+                let s = rt.new_session(meta, None, &sdir);
+                lock(&rt.sessions).insert(id.clone(), s);
+                sp.lock().unwrap().push((id.clone(), Some(card.to_owned())));
+                if f == Fail::AfterCreate as u8 {
+                    return Err("lost the answer".into());
+                }
+                Ok(rt.session(&id).unwrap().info())
+            }));
             TestHost {
                 inner: super::manager::ManagerHost {
                     rt: &e.rt,
@@ -1568,8 +1840,8 @@ mod tests {
                     unrestricted: false,
                 },
                 work: e.work.clone(),
-                spawned: Mutex::default(),
-                fail: AtomicU8::new(0),
+                spawned,
+                fail,
             }
         }
 
@@ -1751,6 +2023,7 @@ mod tests {
     fn with_dirs(e: &Env) {
         for d in ["a", "b"] {
             fs::create_dir_all(e.work.join(d)).unwrap();
+            trust(e, d);
         }
     }
 
@@ -2287,41 +2560,39 @@ mod tests {
         let inbox = e.rt.start_spawnok_intake();
         inbox.deliver_spawnok("phone", &e.fp, &signed);
         wait_for("the approval", || {
-            e.rt.approved_spawn(&card, Some(MGR)).is_ok() && !replies(&e, &msg.id).is_empty()
+            card_state(&e, CLIENT_CLI, &card).is_ok_and(|s| s.state == "spawned")
+                && replies(&e, &msg.id).len() >= 2
         });
-        assert_eq!(
-            replies(&e, &msg.id),
-            vec!["Approved on your phone. Starting the session."]
-        );
-        let notes = manager_prompts(&e);
-        assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].0, MGR);
-        assert!(notes[0].1.contains(&card) && notes[0].1.contains("spawn_session"));
-        let got = card_state(&e, CLIENT_DESKTOP, &card).unwrap();
-        assert_eq!((got.state.as_str(), got.exp_ms), ("approved", Some(exp_ms)));
-
-        inbox.deliver_spawnok("phone", &e.fp, &signed);
-        e.rt.accept_spawnok(&signed, now_ms());
-        assert_eq!(replies(&e, &msg.id).len(), 1);
-        assert!(manager_prompts(&e).is_empty());
-
-        let first = run(&h, &e, "spawn_session", card_args(&e, &card)).unwrap();
         assert_eq!(h.spawned.lock().unwrap().len(), 1);
-        let session = first["id"].as_str().unwrap().to_owned();
+        let session = h.spawned.lock().unwrap()[0].0.clone();
         assert!(session.starts_with("s_"));
         assert_eq!(
             replies(&e, &msg.id),
             vec![
-                "Approved on your phone. Starting the session.".to_string(),
-                format!("Started session {session}")
+                "Approved on your phone.".to_string(),
+                format!(
+                    "Started session {session} — [Open session](tmgr://room/{}/{session})",
+                    e.rt.chat.machine()
+                ),
             ]
         );
-        let done = card_state(&e, CLIENT_CLI, &card).unwrap();
+        let notes: Vec<_> = manager_prompts(&e)
+            .into_iter()
+            .filter(|(s, _)| s == MGR)
+            .collect();
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].1.contains(&card) && notes[0].1.contains(&session));
+        let done = card_state(&e, CLIENT_DESKTOP, &card).unwrap();
         assert_eq!(done.state, "spawned");
         assert_eq!(done.session.as_deref(), Some(session.as_str()));
 
-        let again = run(&h, &e, "spawn_session", card_args(&e, &card)).unwrap();
-        assert_eq!(again["id"], first["id"]);
+        inbox.deliver_spawnok("phone", &e.fp, &signed);
+        e.rt.accept_spawnok(&signed, now_ms());
+        assert_eq!(replies(&e, &msg.id).len(), 2);
+        assert!(manager_prompts(&e).is_empty());
+
+        let first = run(&h, &e, "spawn_session", card_args(&e, &card)).unwrap();
+        assert_eq!(first["id"], session);
         assert_eq!(h.spawned.lock().unwrap().len(), 1);
         assert_eq!(replies(&e, &msg.id).len(), 2);
         e.rt.stop.store(true, Ordering::SeqCst);
@@ -2468,7 +2739,10 @@ mod tests {
             .body_md
             .starts_with("Start claude-code in "));
         let local_spawn = card_msg(&e, &local).decision.unwrap().spawn.unwrap();
-        assert_eq!((local_spawn.proposed_by, local_spawn.prompt), (None, None));
+        assert_eq!(
+            (local_spawn.proposed_by, local_spawn.prompt),
+            (None, Some("go".to_string()))
+        );
 
         let machines = serde_json::json!({"machines": [{
             "id": PEER, "label": "Workstation",
@@ -2518,11 +2792,11 @@ mod tests {
         let remote = As::remote(&h);
         let card = propose_as(&remote, &e, "go");
         let msg = approve_on_phone(&e, &card);
-        assert_eq!(
-            replies(&e, &msg.id),
-            vec!["Approved on your phone. The top manager can start it now."]
-        );
-        assert!(manager_prompts(&e).is_empty());
+        let rs = replies(&e, &msg.id);
+        assert_eq!(rs.len(), 2);
+        assert_eq!(rs[0], "Approved on your phone.");
+        assert!(rs[1].starts_with("Started session s_") && rs[1].contains("tmgr://room/"));
+        assert!(!manager_prompts(&e).iter().any(|(s, _)| s == MGR));
 
         let orphan = As {
             inner: &h,
@@ -2531,19 +2805,19 @@ mod tests {
         };
         let card = propose_as(&orphan, &e, "go");
         let msg = approve_on_phone(&e, &card);
-        assert_eq!(
-            replies(&e, &msg.id),
-            vec!["Approved on your phone. The manager can start it now."]
-        );
-        assert!(manager_prompts(&e).is_empty());
+        let rs = replies(&e, &msg.id);
+        assert_eq!(rs.len(), 2);
+        assert_eq!(rs[0], "Approved on your phone.");
+        assert!(rs[1].starts_with("Started session s_") && rs[1].contains("tmgr://room/"));
+        assert!(!manager_prompts(&e).iter().any(|(s, _)| s == MGR));
         let args = card_args(&e, &card);
         assert_eq!(
             run_as(&As::remote(&h), &e, "spawn_session", args.clone()).unwrap_err(),
             GONE
         );
-        assert!(h.spawned.lock().unwrap().is_empty());
+        assert_eq!(h.spawned.lock().unwrap().len(), 2);
         run(&h, &e, "spawn_session", args).unwrap();
-        assert_eq!(h.spawned.lock().unwrap().len(), 1);
+        assert_eq!(h.spawned.lock().unwrap().len(), 2);
     }
 
     #[test]
@@ -2553,6 +2827,7 @@ mod tests {
         let h = TestHost::new(&e);
         let remote = As::remote(&h);
         let remote_card = propose_as(&remote, &e, "go");
+        let inline = spawn_args(&e, "bypass", "a", &remote_card);
         approve_on_phone(&e, &remote_card);
         let remote_by = format!("remote:{PEER}");
         assert!(e.rt.approved_spawn(&remote_card, Some(&remote_by)).is_ok());
@@ -2568,22 +2843,17 @@ mod tests {
                 "{other:?}"
             );
         }
-        let inline = spawn_args(&e, "bypass", "a", &remote_card);
         assert!(run(&h, &e, "spawn_session", inline)
             .unwrap_err()
             .contains("proposed by someone else"));
-        assert!(h.spawned.lock().unwrap().is_empty());
-        assert!(matches!(
-            e.auth.cards().state(&remote_card).unwrap(),
-            Some(CardState::Issued { .. })
-        ));
+        assert_eq!(h.spawned.lock().unwrap().len(), 1);
 
         let local_card = propose(&h, &e, "bypass", "a");
+        let wire: SignedSpawn = serde_json::from_value(approval(&e, &local_card)).unwrap();
         approve_on_phone(&e, &local_card);
         let err = run_as(&remote, &e, "spawn_session", card_args(&e, &local_card)).unwrap_err();
         assert_eq!(err, GONE);
-        assert!(h.spawned.lock().unwrap().is_empty());
-        let wire: SignedSpawn = serde_json::from_value(approval(&e, &local_card)).unwrap();
+        assert_eq!(h.spawned.lock().unwrap().len(), 2);
         let proposal = SpawnProposal {
             v: 1,
             profile: "claude-code".into(),
@@ -2616,10 +2886,10 @@ mod tests {
         let remote = As::remote(&h);
         let card = propose_as(&remote, &e, "go");
         approve_on_phone(&e, &card);
+        assert_eq!(h.spawned.lock().unwrap().len(), 1);
         let mut changed = card_args(&e, &card);
         changed["cwd"] = serde_json::json!(e.work.join("b"));
         assert!(run_as(&remote, &e, "spawn_session", changed).is_err());
-        assert!(h.spawned.lock().unwrap().is_empty());
         let first = run_as(&remote, &e, "spawn_session", card_args(&e, &card)).unwrap();
         let session = first["id"].as_str().unwrap();
         assert_eq!(h.spawned.lock().unwrap().len(), 1);
@@ -2670,8 +2940,25 @@ mod tests {
         let e = env();
         with_dirs(&e);
         let h = TestHost::new(&e);
-        let card = propose(&h, &e, "bypass", "a");
+        let card = run(
+            &h,
+            &e,
+            "propose_spawn",
+            serde_json::json!({
+                "profile": "claude-code",
+                "cwd": e.work.join("a"),
+                "permission_mode": "bypass",
+                "prompt": "do the work",
+            }),
+        )
+        .unwrap()["card_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let msg = card_msg(&e, &card);
+        // Clear the cached prompt so automatic execution defers to manual spawn_session while
+        // preserving live proposer provenance.
+        lock(&e.rt.spawn_gate.cards).get_mut(&card).unwrap().prompt = None;
         e.rt.accept_spawnok(&phone_answer(&e, &msg), now_ms());
         assert!(e.rt.approved_spawn(&card, Some(MGR)).is_ok());
         let exp = msg
@@ -2724,12 +3011,13 @@ mod tests {
         let b = TestHost::with_me(&e, other_id);
         let card = propose(&a, &e, "bypass", "a");
         let msg = approve_on_phone(&e, &card);
-        assert_eq!(
-            replies(&e, &msg.id),
-            vec!["Approved on your phone. Starting the session."]
-        );
-        run(&b, &e, "spawn_session", card_args(&e, &card)).unwrap();
+        let rs = replies(&e, &msg.id);
+        assert_eq!(rs.len(), 2);
+        assert_eq!(rs[0], "Approved on your phone.");
+        assert!(rs[1].starts_with("Started session s_"));
+        let existing = run(&b, &e, "spawn_session", card_args(&e, &card)).unwrap();
         assert_eq!(b.spawned.lock().unwrap().len(), 1);
+        assert_eq!(existing["id"], b.spawned.lock().unwrap()[0].0);
 
         let remote = As::remote(&a);
         let remote_card = propose_as(&remote, &e, "go");
@@ -2738,12 +3026,12 @@ mod tests {
             let err = run(local, &e, "spawn_session", card_args(&e, &remote_card)).unwrap_err();
             assert_eq!(err, GONE);
         }
-        assert!(a.spawned.lock().unwrap().is_empty());
         run_as(&remote, &e, "spawn_session", card_args(&e, &remote_card)).unwrap();
+        assert_eq!(b.spawned.lock().unwrap().len(), 2);
     }
 
     #[test]
-    fn a_card_that_lost_its_runner_state_is_still_usable_locally_and_never_remotely() {
+    fn a_card_that_lost_its_runner_state_fails_closed_locally_and_remotely() {
         let e = env();
         with_dirs(&e);
         let h = TestHost::new(&e);
@@ -2753,14 +3041,17 @@ mod tests {
         approve_on_phone(&e, &local_card);
         assert_eq!(
             room_msgs(&e).last().unwrap().body_md,
-            "Approved on your phone. The manager can start it now."
+            "Approved on your phone."
         );
         assert!(manager_prompts(&e).is_empty());
-        run(&h, &e, "spawn_session", card_args(&e, &local_card)).unwrap();
+        let err = run(&h, &e, "spawn_session", card_args(&e, &local_card)).unwrap_err();
+        assert_eq!(err, GONE);
 
         let remote_card = propose_as(&remote, &e, "go");
         lock(&e.rt.spawn_gate.cards).remove(&remote_card);
         approve_on_phone(&e, &remote_card);
+        let err = run(&h, &e, "spawn_session", card_args(&e, &remote_card)).unwrap_err();
+        assert_eq!(err, GONE);
         let err = run_as(&remote, &e, "spawn_session", card_args(&e, &remote_card)).unwrap_err();
         assert_eq!(err, GONE);
     }
@@ -2771,19 +3062,16 @@ mod tests {
         with_dirs(&e);
         let h = TestHost::new(&e);
         let card = propose(&h, &e, "bypass", "a");
-        let msg = approve_on_phone(&e, &card);
         h.fail(Fail::BeforeCreate);
-        assert_eq!(
-            run(&h, &e, "spawn_session", card_args(&e, &card)).unwrap_err(),
-            "agent did not start"
-        );
+        let msg = approve_on_phone(&e, &card);
         assert_eq!(
             replies(&e, &msg.id),
             vec![
-                "Approved on your phone. Starting the session.",
-                "The session did not start: agent did not start. Ask for a new card."
+                "Approved on your phone.",
+                "Not done: agent did not start"
             ]
         );
+        assert!(run(&h, &e, "spawn_session", card_args(&e, &card)).is_err());
     }
 
     #[test]
@@ -3333,29 +3621,31 @@ mod tests {
         let msg = card_msg(&e, &card);
         let out = decide(&e, &card, "approve").unwrap();
         assert_eq!(out["state"], "approved");
-        assert_eq!(replies(&e, &msg.id), vec!["Approved on the desktop."]);
-        let notes = manager_prompts(&e);
-        assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].0, MGR);
-        assert!(notes[0].1.contains(&card) && notes[0].1.contains("spawn_session"));
-        assert!(notes[0].1.contains(&e.work.join("a").display().to_string()));
-        assert!(notes[0].1.contains("\"permission_mode\":\"bypass\""));
-        assert_eq!(
-            card_state(&e, CLIENT_DESKTOP, &card).unwrap().state,
-            "approved"
-        );
-        assert!(decide(&e, &card, "approve").is_err());
-        assert!(decide(&e, &card, "reject").is_err());
-
-        let first = run(&h, &e, "spawn_session", card_args(&e, &card)).unwrap();
         assert_eq!(h.spawned.lock().unwrap().len(), 1);
+        let sid = h.spawned.lock().unwrap()[0].0.clone();
         assert_eq!(
             h.spawned.lock().unwrap()[0].1.as_deref(),
             Some(card.as_str())
         );
+        let rs = replies(&e, &msg.id);
+        assert_eq!(rs.len(), 2);
+        assert_eq!(rs[0], "Approved on the desktop.");
+        assert!(rs[1].contains(&sid) && rs[1].contains("tmgr://room/"));
+        let notes: Vec<_> = manager_prompts(&e)
+            .into_iter()
+            .filter(|(s, _)| s == MGR)
+            .collect();
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].1.contains(&card) && notes[0].1.contains(&sid));
         let done = card_state(&e, CLIENT_DESKTOP, &card).unwrap();
         assert_eq!(done.state, "spawned");
-        assert_eq!(done.session, first["id"].as_str().map(String::from));
+        assert_eq!(done.session.as_deref(), Some(sid.as_str()));
+        assert!(decide(&e, &card, "approve").is_err());
+        assert!(decide(&e, &card, "reject").is_err());
+
+        let first = run(&h, &e, "spawn_session", card_args(&e, &card)).unwrap();
+        assert_eq!(first["id"], sid);
+        assert_eq!(h.spawned.lock().unwrap().len(), 1);
         let again = run(&h, &e, "spawn_session", card_args(&e, &card)).unwrap();
         assert_eq!(again["id"], first["id"]);
         assert_eq!(h.spawned.lock().unwrap().len(), 1);
@@ -3369,6 +3659,7 @@ mod tests {
         let h = TestHost::new(&e);
         let card = propose(&h, &e, "bypass", "a");
         decide(&e, &card, "approve").unwrap();
+        assert_eq!(h.spawned.lock().unwrap().len(), 1);
         for (key, other) in [
             ("permission_mode", serde_json::json!("accept-edits")),
             ("cwd", serde_json::json!(e.work.join("b"))),
@@ -3379,8 +3670,6 @@ mod tests {
             let err = run(&h, &e, "spawn_session", changed).unwrap_err();
             assert_eq!(err, Refusal::Mismatch.to_string(), "{key}");
         }
-        assert!(h.spawned.lock().unwrap().is_empty());
-        assert!(is_issued(&e, &card));
         run(&h, &e, "spawn_session", card_args(&e, &card)).unwrap();
         assert_eq!(h.spawned.lock().unwrap().len(), 1);
     }
@@ -3393,9 +3682,10 @@ mod tests {
         let first = propose(&h, &e, "bypass", "a");
         let second = propose(&h, &e, "bypass", "a");
         decide(&e, &first, "approve").unwrap();
+        assert_eq!(h.spawned.lock().unwrap().len(), 1);
         let err = run(&h, &e, "spawn_session", card_args(&e, &second)).unwrap_err();
         assert_eq!(err, "this card is not approved yet");
-        assert!(h.spawned.lock().unwrap().is_empty());
+        assert_eq!(h.spawned.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -3482,10 +3772,10 @@ mod tests {
         assert_eq!(err, "this card is not approved yet");
         assert!(decide(&e, &card, "approve").is_err());
         decide(&e, &new, "approve").unwrap();
+        assert_eq!(h.spawned.lock().unwrap().len(), 1);
         let mut stale = new_args.clone();
         stale["cwd"] = serde_json::json!(e.work.join("a"));
         assert!(run(&h, &e, "spawn_session", stale).is_err());
-        assert!(h.spawned.lock().unwrap().is_empty());
         run(&h, &e, "spawn_session", new_args).unwrap();
         assert_eq!(h.spawned.lock().unwrap().len(), 1);
         assert_eq!(
@@ -3576,7 +3866,7 @@ mod tests {
         )
         .unwrap();
         let before = manager_prompts(&e).len();
-        assert_eq!(before, 3);
+        assert!(before >= 3);
         for signed in &phone {
             e.rt.accept_spawnok(signed, now_ms());
         }
@@ -3588,7 +3878,10 @@ mod tests {
         assert!(e.rt.approved_spawn(&rejected, Some(MGR)).is_err());
         assert!(e.rt.approved_spawn(&edited, Some(MGR)).is_err());
         let msg = card_msg(&e, &approved);
-        assert_eq!(replies(&e, &msg.id), vec!["Approved on the desktop."]);
+        let rs = replies(&e, &msg.id);
+        assert_eq!(rs.len(), 2);
+        assert_eq!(rs[0], "Approved on the desktop.");
+        assert!(rs[1].starts_with("Started session s_"));
     }
 
     #[test]
@@ -3603,7 +3896,7 @@ mod tests {
             e.rt.approved_spawn(&card, Some(MGR)),
             Ok(Approval::Signed(_))
         ));
-        assert_eq!(manager_prompts(&e).len(), 1);
+        assert!(!manager_prompts(&e).is_empty());
         for call in [
             decide(&e, &card, "approve"),
             decide(&e, &card, "reject"),
@@ -3615,7 +3908,6 @@ mod tests {
         ] {
             assert_eq!(call.unwrap_err().code, ErrorCode::InvalidParams);
         }
-        assert!(is_issued(&e, &card));
         assert!(manager_prompts(&e).is_empty());
         run(&h, &e, "spawn_session", card_args(&e, &card)).unwrap();
         assert_eq!(h.spawned.lock().unwrap().len(), 1);
@@ -3628,9 +3920,8 @@ mod tests {
         let h = TestHost::new(&e);
 
         let failed = propose(&h, &e, "bypass", "a");
-        decide(&e, &failed, "approve").unwrap();
         h.fail(Fail::BeforeCreate);
-        assert!(run(&h, &e, "spawn_session", card_args(&e, &failed)).is_err());
+        decide(&e, &failed, "approve").unwrap();
         h.fail(Fail::No);
         let got = card_state(&e, CLIENT_DESKTOP, &failed).unwrap();
         assert_eq!(
@@ -3640,7 +3931,6 @@ mod tests {
 
         let in_flight = propose(&h, &e, "bypass", "a");
         let sha = card_hash(&e, &in_flight);
-        decide(&e, &in_flight, "approve").unwrap();
         e.auth
             .cards()
             .claim_local(&in_flight, &sha, now_ms())
@@ -4019,6 +4309,142 @@ mod tests {
     }
 
     #[test]
+    fn desktop_touch_id_presence_key_approves_and_executes_spawn_card_immediately() {
+        let e = env();
+        with_dirs(&e);
+        let h = TestHost::new(&e);
+        let mut desk = crate::spawnauth::testutil::offer_with(
+            &crate::spawnauth::testutil::kex_key(Some(7)),
+            "desk-1",
+            &secret(19),
+            now_ms() - 10_000,
+        );
+        let desk_fp = fp_of(&desk);
+        let dev_sk = secret(5);
+        desk.statement = tmgr_spawn_auth::build_presence_key_statement(
+            USER,
+            &desk_fp,
+            "desk-1",
+            &crate::spawnauth::testutil::pub_b64(&secret(19)),
+            now_ms() - 10_000,
+        );
+        desk.sig = sign(&dev_sk, &desk.statement);
+        desk.spawn_sig = sign(&secret(19), &desk.statement);
+        e.auth.offer_presence_key(desk, now_ms()).unwrap();
+        e.auth
+            .presence_keys()
+            .approve(&desk_fp[..8], &spawn_fp(19)[..16], now_ms())
+            .unwrap();
+        let card = propose(&h, &e, "bypass", "a");
+        let msg = card_msg(&e, &card);
+        let sp = msg.decision.as_ref().unwrap().spawn.as_ref().unwrap();
+        let req_sha256 = tmgr_spawn_auth::sha256_hex(sp.request.as_bytes());
+        let ts_ms = now_ms();
+        let to_sign = format!(
+            "tmgr-spawn:v1:{USER}:{desk_fp}:{}:{}:{card}:{}:{ts_ms}:{}:{req_sha256}",
+            sp.target_id, sp.target_fp, sp.nonce, sp.exp_ms
+        );
+        let wire = SignedSpawn {
+            v: 1,
+            user_id: USER.into(),
+            device_fp: desk_fp,
+            target_id: sp.target_id.clone(),
+            target_fp: sp.target_fp.clone(),
+            card_id: card.clone(),
+            nonce: sp.nonce.clone(),
+            ts_ms,
+            exp_ms: sp.exp_ms,
+            req_sha256,
+            alg: "es256".into(),
+            sig: sign(&secret(19), &to_sign),
+        };
+        e.rt.accept_spawnok(&wire, now_ms());
+        assert_eq!(h.spawned.lock().unwrap().len(), 1);
+        let sid = h.spawned.lock().unwrap()[0].0.clone();
+        let rs = replies(&e, &msg.id);
+        assert_eq!(rs.len(), 2);
+        assert_eq!(rs[0], "Approved with Touch ID on desktop.");
+        assert!(rs[1].contains(&sid) && rs[1].contains("tmgr://room/"));
+        let done = card_state(&e, CLIENT_DESKTOP, &card).unwrap();
+        assert_eq!(done.state, "spawned");
+        assert_eq!(done.session.as_deref(), Some(sid.as_str()));
+    }
+
+    #[test]
+    fn propose_resume_and_propose_switch_issue_validated_cards_with_full_config() {
+        use crate::daemon::manager::tests::add_meta;
+        let e = env();
+        with_dirs(&e);
+        let h = TestHost::new(&e);
+        let exited = "s_eeeeeeeeee";
+        add_meta(
+            &e.rt,
+            &e.work.join("a"),
+            exited,
+            serde_json::json!({
+                "name": "auth fix",
+                "profile": "claude-code",
+                "cwd": e.work.join("a"),
+                "permission_mode": "accept-edits",
+                "exit_code": 0,
+            }),
+        );
+        lock(&e.rt.session(exited).unwrap().inner).fixed = Some(State {
+            kind: StateKind::Exited,
+            since_ms: 1,
+            detail: None,
+            exit_code: Some(0),
+        });
+        let res = run(&h, &e, "propose_resume", serde_json::json!({"session": exited})).unwrap();
+        let rcard = res["card_id"].as_str().unwrap().to_owned();
+        let rmsg = card_msg(&e, &rcard);
+        let rsp = rmsg.decision.unwrap().spawn.unwrap();
+        assert!(rsp.summary.contains("Resume session s_eeeeeeeeee"));
+        assert!(rsp.summary.contains("auth fix"));
+        let rprop: SpawnProposal = serde_json::from_str(&rsp.request).unwrap();
+        assert_eq!(rprop.kind, ProposalKind::Resume);
+        assert_eq!(rprop.session.as_deref(), Some(exited));
+        assert_eq!(rprop.profile, "claude-code");
+        assert_eq!(rprop.mode, tmgr_spawn_auth::SpawnMode::AcceptEdits);
+
+        let live = "s_llllllllll";
+        add_meta(
+            &e.rt,
+            &e.work.join("a"),
+            live,
+            serde_json::json!({
+                "name": "api refactor",
+                "profile": "codex",
+                "cwd": e.work.join("a"),
+                "permission_mode": "bypass",
+            }),
+        );
+        let sw = run(
+            &h,
+            &e,
+            "propose_switch",
+            serde_json::json!({
+                "session": live,
+                "to": "claude-code",
+                "model": "claude-opus-4-6",
+                "keep_bypass": true,
+            }),
+        )
+        .unwrap();
+        let scard = sw["card_id"].as_str().unwrap().to_owned();
+        let smsg = card_msg(&e, &scard);
+        let ssp = smsg.decision.unwrap().spawn.unwrap();
+        assert!(ssp.summary.contains("Switch session s_llllllllll to claude-code"));
+        assert!(ssp.summary.contains("keep bypass"));
+        let sprop: SpawnProposal = serde_json::from_str(&ssp.request).unwrap();
+        assert_eq!(sprop.kind, ProposalKind::Switch);
+        assert_eq!(sprop.session.as_deref(), Some(live));
+        assert_eq!(sprop.profile, "claude-code");
+        assert_eq!(sprop.model.as_deref(), Some("claude-opus-4-6"));
+        assert!(sprop.keep_bypass);
+    }
+
+    #[test]
     fn spawn_challenge_refuses_stop_and_send_proposals() {
         let e = env();
         for (kind, extra) in [
@@ -4173,5 +4599,149 @@ mod tests {
             crate::manager::Delivery::Done
         });
         assert_eq!(queued, 0);
+    }
+
+    #[test]
+    fn evicted_card_runtime_does_not_auto_execute_after_signature() {
+        let e = env();
+        let started = Arc::new(Mutex::new(0usize));
+        let log = started.clone();
+        *lock(&e.rt.spawn_gate.spawn_exec) = Some(Arc::new(move |_, _| {
+            *lock(&log) += 1;
+            Err("should not execute".into())
+        }));
+        let p = SpawnProposal {
+            v: 1,
+            profile: "claude-code".into(),
+            cwd: e.work.display().to_string(),
+            mode: tmgr_spawn_auth::SpawnMode::Ask,
+            target_id: e.rt.chat.machine().into(),
+            ..Default::default()
+        };
+        let card = e
+            .rt
+            .propose_spawn_by(&p, Some(&format!("remote:{PEER}")), None)
+            .unwrap()
+            .card_id;
+        // Simulate runner restart or CARD_RT_CAP eviction clearing in-memory proposer binding.
+        lock(&e.rt.spawn_gate.cards).remove(&card);
+        let msg = card_msg(&e, &card);
+        let signed = phone_answer(&e, &msg);
+        e.rt.accept_spawnok(&signed, now_ms());
+        assert_eq!(*lock(&started), 0);
+        // Card remains issued (unburned) and cannot be claimed manually by any proposer
+        // once live proposer provenance has been lost.
+        assert!(matches!(
+            e.auth.cards().state(&card).unwrap(),
+            Some(CardState::Issued { .. })
+        ));
+        assert!(matches!(
+            e.rt.approved_spawn(&card, Some(MGR)),
+            Err(CardMiss::Gone)
+        ));
+        assert!(matches!(
+            e.rt.approved_spawn(&card, Some(&format!("remote:{PEER}"))),
+            Err(CardMiss::Gone)
+        ));
+        assert!(e
+            .rt
+            .verify_spawn(&Approval::Signed(signed.clone()), &p, Some(MGR))
+            .is_err());
+        assert!(e
+            .rt
+            .verify_spawn(&Approval::Signed(signed), &p, Some(&format!("remote:{PEER}")))
+            .is_err());
+    }
+
+    #[test]
+    fn resume_card_rejects_manager_or_profile_drift_at_execution() {
+        let e = env();
+        let (s, _rx) = add_live(
+            &e,
+            TARGET,
+            serde_json::json!({"profile": "claude-code", "cwd": e.work.display().to_string()}),
+        );
+        lock(&s.inner).fixed = Some(State {
+            kind: StateKind::Exited,
+            since_ms: 1,
+            detail: None,
+            exit_code: Some(0),
+        });
+        let p = SpawnProposal {
+            v: 1,
+            kind: ProposalKind::Resume,
+            profile: "claude-code".into(),
+            cwd: e.work.display().to_string(),
+            mode: tmgr_spawn_auth::SpawnMode::Ask,
+            target_id: e.rt.chat.machine().into(),
+            session: Some(TARGET.into()),
+            ..Default::default()
+        };
+        let card = e.rt.propose_spawn_by(&p, Some(MGR), None).unwrap().card_id;
+        // Drift: target becomes a manager before approval.
+        lock(&s.inner).meta.manager = true;
+        decide(&e, &card, "approve").unwrap();
+        let msg = card_msg(&e, &card);
+        assert!(replies(&e, &msg.id)
+            .iter()
+            .any(|r| r.contains("manager sessions cannot be resumed")));
+    }
+
+    #[test]
+    fn spawnauth_rejects_unverified_none_sender_kind() {
+        struct NoKind;
+        impl TrustSource for NoKind {
+            fn status(&self, _: &str, _: &str) -> TrustStatus {
+                TrustStatus::Trusted
+            }
+            fn permit_sender_kind(&self, _: &str, _: &str) -> Option<PermitSenderKind> {
+                None
+            }
+        }
+        let t = tempfile::Builder::new().prefix("nk").tempdir_in("/tmp").unwrap();
+        let id = Identity::new(USER, "mx_0123456789abcdef", &"a".repeat(64)).unwrap();
+        let auth = SpawnAuth::open(t.path(), id, Arc::new(NoKind)).unwrap();
+        let off = offer(9, 100);
+        let fp = fp_of(&off);
+        auth.offer_key(off, 100).unwrap();
+        auth.approve_key(&fp[..8], &spawn_fp(9)[..16], 101).unwrap();
+        let prop = SpawnProposal {
+            v: 1,
+            profile: "claude".into(),
+            cwd: "/work/app".into(),
+            mode: tmgr_spawn_auth::SpawnMode::Ask,
+            target_id: "mx_0123456789abcdef".into(),
+            ..Default::default()
+        };
+        let IssueOutcome::Challenge(c) = auth.issue("c_nk", &prop, 102).unwrap() else {
+            panic!("expected challenge");
+        };
+        let ts = 103;
+        let msg = format!(
+            "tmgr-spawn:v1:{USER}:{fp}:{}:{}:c_nk:{}:{ts}:{}:{}",
+            c.target_id, c.target_fp, c.nonce, c.exp_ms, c.req_sha256
+        );
+        let wire = SignedSpawn {
+            v: 1,
+            user_id: USER.into(),
+            device_fp: fp,
+            target_id: c.target_id,
+            target_fp: c.target_fp,
+            card_id: "c_nk".into(),
+            nonce: c.nonce,
+            ts_ms: ts,
+            exp_ms: c.exp_ms,
+            req_sha256: c.req_sha256,
+            alg: "es256".into(),
+            sig: sign(&secret(9), &msg),
+        };
+        assert!(matches!(
+            auth.check("c_nk", &wire, 103).unwrap(),
+            CheckOutcome::Rejected(Refusal::NotTrusted)
+        ));
+        assert!(matches!(
+            auth.claim("c_nk", &wire, 103).unwrap(),
+            ClaimOutcome::Rejected(Refusal::NotTrusted)
+        ));
     }
 }

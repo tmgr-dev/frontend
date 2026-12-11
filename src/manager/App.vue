@@ -329,17 +329,22 @@
 								</template>
 								<template v-else-if="message.decision.closed"></template>
 								<template v-else>
-									<template v-if="activeInfo?.local !== false">
-										<SpawnApprovalCard
-											v-if="message.decision.spawn"
+									<SpawnApprovalCard
+										v-if="message.decision.spawn"
+										:card-id="message.decision.card_id"
+										:spawn="message.decision.spawn"
+										:remote="activeInfo?.local === false"
+										:live="message.decision.live === true"
+									/>
+									<template v-else>
+										<DecisionCard
+											v-if="activeInfo?.local !== false"
 											:card-id="message.decision.card_id"
-											:spawn="message.decision.spawn"
 										/>
-										<DecisionCard v-else :card-id="message.decision.card_id" />
+										<p v-else class="mgr-remote-decision">
+											{{ $t('manager.decision.otherMachine') }}
+										</p>
 									</template>
-									<p v-else class="mgr-remote-decision">
-										{{ $t('manager.decision.otherMachine') }}
-									</p>
 								</template>
 							</template>
 						</template>

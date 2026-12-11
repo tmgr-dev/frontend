@@ -3,11 +3,15 @@
 
 use serde::Deserialize;
 use tmgr_ipc::chat::PermitCardMsg;
-use tmgr_spawn_auth::{dialog_presence_signed_string, is_hex_lower, DialogPresenceRecord, is_token, permit_signed_string, PermitChoice, PermitKey, PermitRecord, PermitScreen, PinnedKey, SignedPermit};
+use tmgr_spawn_auth::{
+  dialog_presence_signed_string, is_hex_lower, is_target_id, is_token, permit_signed_string, sha256_hex, signed_string, ChallengeRecord, DialogPresenceRecord, PermitChoice, PermitKey,
+  PermitRecord, PermitScreen, PinnedKey, SignedPermit, SignedSpawn, SpawnProposal,
+};
 
-use super::super::backend::RoomRef;
+use super::super::backend::{RoomRef, SpawnCardWire};
 
 pub const MAX_PERMITS: usize = 64;
+pub const MAX_SPAWNS: usize = 64;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -175,4 +179,169 @@ pub fn sign_answer(stored: &StoredPermit, answer: PermitAnswer, confirmed: bool,
   let message = permit_signed_string(&record, &key, &signed);
   signed.sig = sign(&message)?;
   Ok(signed)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredSpawn {
+  pub card_id: String,
+  pub from: String,
+  pub room: RoomRef,
+  pub card: SpawnCardWire,
+}
+
+#[derive(Default)]
+pub struct SpawnBook {
+  cards: Vec<StoredSpawn>,
+}
+
+fn prompt_matches(proposal: &SpawnProposal, prompt: Option<&str>) -> bool {
+  if proposal.kind == tmgr_spawn_auth::ProposalKind::Send {
+    return match prompt {
+      None => true,
+      Some(p) => proposal.text.as_deref() == Some(p),
+    };
+  }
+  match (proposal.prompt_sha256.as_deref(), prompt) {
+    (None, None) => true,
+    (Some(h), Some(p)) => sha256_hex(p.as_bytes()) == h,
+    (Some(_), None) => true,
+    (None, Some(_)) => false,
+  }
+}
+
+fn spawn_well_formed(card_id: &str, machine: &str, runner_fp: &str, card: &SpawnCardWire) -> bool {
+  if !is_token(card_id)
+    || !is_hex_lower(&card.nonce, 32)
+    || !is_hex_lower(&card.target_fp, 64)
+    || !is_target_id(&card.target_id)
+    || card.target_id != machine
+    || card.target_fp != runner_fp
+  {
+    return false;
+  }
+  let Ok(proposal) = serde_json::from_str::<SpawnProposal>(&card.request) else {
+    return false;
+  };
+  proposal.validate().is_ok()
+    && proposal.target_id == card.target_id
+    && proposal.req_sha256() == sha256_hex(card.request.as_bytes())
+    && prompt_matches(&proposal, card.prompt.as_deref())
+}
+
+impl SpawnBook {
+  pub fn accept(&mut self, card_id: &str, from: &str, runner_fp: &str, room: &RoomRef, card: &SpawnCardWire, now: u64) -> bool {
+    if !spawn_well_formed(card_id, &room.machine, runner_fp, card) {
+      return false;
+    }
+    let stored = StoredSpawn { card_id: card_id.to_owned(), from: from.to_owned(), room: room.clone(), card: card.clone() };
+    if let Some(existing) = self.cards.iter().find(|c| c.card_id == card_id) {
+      return *existing == stored;
+    }
+    if self.cards.len() >= MAX_SPAWNS {
+      let victim = self.cards.iter().position(|c| c.card.exp_ms < now).or_else(|| self.cards.iter().enumerate().min_by_key(|(_, c)| c.card.exp_ms).map(|(i, _)| i));
+      if let Some(i) = victim {
+        self.cards.remove(i);
+      }
+    }
+    self.cards.push(stored);
+    true
+  }
+
+  pub fn get(&self, card_id: &str) -> Option<&StoredSpawn> {
+    self.cards.iter().find(|c| c.card_id == card_id)
+  }
+
+  pub fn remove(&mut self, card_id: &str) {
+    self.cards.retain(|c| c.card_id != card_id);
+  }
+}
+
+pub fn sign_spawn_card(stored: &StoredSpawn, user_id: &str, own_fp: &str, now: u64, sign: impl FnOnce(&str) -> Result<String, String>) -> Result<SignedSpawn, String> {
+  let card = &stored.card;
+  if now > card.exp_ms {
+    return Err("This approval card has expired".into());
+  }
+  let proposal: SpawnProposal = serde_json::from_str(&card.request).map_err(|_| "This approval card is malformed".to_owned())?;
+  proposal.validate().map_err(|_| "This approval card is malformed".to_owned())?;
+  let req_sha256 = proposal.req_sha256();
+  if req_sha256 != sha256_hex(card.request.as_bytes()) || !prompt_matches(&proposal, card.prompt.as_deref()) {
+    return Err("This approval card is malformed".into());
+  }
+  let record = ChallengeRecord {
+    user_id: user_id.to_owned(),
+    target_id: card.target_id.clone(),
+    target_fp: card.target_fp.clone(),
+    card_id: stored.card_id.clone(),
+    nonce: card.nonce.clone(),
+    issued_ms: 0,
+    exp_ms: card.exp_ms,
+    proposal,
+  };
+  let key = PinnedKey { user_id: user_id.to_owned(), device_id: String::new(), device_fp: own_fp.to_owned(), spawn_pub: Vec::new() };
+  let message = signed_string(&record, &key, now);
+  let sig = sign(&message)?;
+  Ok(SignedSpawn {
+    v: 1,
+    user_id: user_id.to_owned(),
+    device_fp: own_fp.to_owned(),
+    target_id: card.target_id.clone(),
+    target_fp: card.target_fp.clone(),
+    card_id: stored.card_id.clone(),
+    nonce: card.nonce.clone(),
+    ts_ms: now,
+    exp_ms: card.exp_ms,
+    req_sha256,
+    alg: "es256".into(),
+    sig,
+  })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use tmgr_spawn_auth::SpawnMode;
+
+  fn spawn_card(proposal: &SpawnProposal, prompt: Option<&str>) -> SpawnCardWire {
+    let request = String::from_utf8(proposal.canonical_bytes()).unwrap();
+    SpawnCardWire {
+      summary: "Start claude".into(),
+      request,
+      nonce: "a".repeat(32),
+      exp_ms: 2_000,
+      target_id: proposal.target_id.clone(),
+      target_fp: "b".repeat(64),
+      proposed_by: None,
+      prompt: prompt.map(String::from),
+    }
+  }
+
+  #[test]
+  fn spawn_book_rejects_mismatched_prompt_and_is_immutable_per_card_id() {
+    let mut book = SpawnBook::default();
+    let room = RoomRef { kind: crate::manager::backend::RoomKind::Manager, machine: "mx_0123456789abcdef".into(), session: None };
+    let fp = "b".repeat(64);
+    let no_hash = SpawnProposal {
+      v: 1,
+      profile: "claude".into(),
+      cwd: "/work/app".into(),
+      mode: SpawnMode::Ask,
+      target_id: room.machine.clone(),
+      ..Default::default()
+    };
+    assert!(!book.accept("card_1", "runner", &fp, &room, &spawn_card(&no_hash, Some("spoofed")), 1_000));
+
+    let with_hash = SpawnProposal {
+      prompt_sha256: Some(sha256_hex(b"real prompt")),
+      ..no_hash.clone()
+    };
+    assert!(!book.accept("card_1", "runner", &fp, &room, &spawn_card(&with_hash, Some("tampered")), 1_000));
+
+    let good = spawn_card(&with_hash, Some("real prompt"));
+    assert!(book.accept("card_1", "runner", &fp, &room, &good, 1_000));
+    assert!(book.accept("card_1", "runner", &fp, &room, &good, 1_000));
+
+    let mutated = spawn_card(&SpawnProposal { mode: SpawnMode::Bypass, ..no_hash }, None);
+    assert!(!book.accept("card_1", "runner", &fp, &room, &mutated, 1_000));
+    assert_eq!(book.get("card_1").unwrap().card, good);
+  }
 }

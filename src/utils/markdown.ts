@@ -49,7 +49,10 @@ const linkRenderer = {
 	link({ href, title, tokens }: Tokens.Link): string {
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		const text = unwrapTaskKeys((this as any).parser.parseInline(tokens));
-		if (parseTmgrUrl(href)) {
+		if (
+			parseTmgrUrl(href) ||
+			/^tmgr:\/\/room\/mx_[0-9a-f]{1,61}\/s_[a-z0-9]{10}$/.test(href.trim())
+		) {
 			return `<a href="#" class="tmgr-chip" data-tmgr="${escapeAttribute(
 				href.trim(),
 			)}">${text}</a>`;

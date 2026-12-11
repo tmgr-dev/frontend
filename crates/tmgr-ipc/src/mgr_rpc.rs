@@ -27,18 +27,22 @@ pub enum Op {
     Ask,
     Room,
     SpawnChallenge,
+    ResumeChallenge,
+    SwitchChallenge,
     Spawn,
     Switch,
 }
 
 impl Op {
-    pub const ALL: [Op; 8] = [
+    pub const ALL: [Op; 10] = [
         Op::List,
         Op::Read,
         Op::Send,
         Op::Ask,
         Op::Room,
         Op::SpawnChallenge,
+        Op::ResumeChallenge,
+        Op::SwitchChallenge,
         Op::Spawn,
         Op::Switch,
     ];
@@ -51,6 +55,8 @@ impl Op {
             Op::Ask => "ask",
             Op::Room => "room",
             Op::SpawnChallenge => "spawn_challenge",
+            Op::ResumeChallenge => "resume_challenge",
+            Op::SwitchChallenge => "switch_challenge",
             Op::Spawn => "spawn",
             Op::Switch => "switch",
         }

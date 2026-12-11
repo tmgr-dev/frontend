@@ -2437,13 +2437,11 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
                 if Some(dev.id.as_str()) == own
                     || dev.fp != opened.from_fp
                     || c.st.revoked.contains(&dev.fp)
+                    || c.st.pending_revokes.iter().any(|p| p.target_fp == dev.fp)
                 {
                     return None;
                 }
-                if c.st
-                    .kind_of(&dev.id, &dev.fp)
-                    .is_some_and(|k| k != "mobile")
-                {
+                if !matches!(c.st.kind_of(&dev.id, &dev.fp), Some("mobile" | "desktop")) {
                     return None;
                 }
                 let signed: tmgr_spawn_auth::SignedSpawn =

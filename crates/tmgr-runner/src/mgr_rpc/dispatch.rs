@@ -112,6 +112,8 @@ enum Args {
         limit: Option<u32>,
     },
     SpawnChallenge(Value),
+    ResumeChallenge(Value),
+    SwitchChallenge(Value),
     Spawn(Value),
     Switch {
         session: String,
@@ -276,7 +278,7 @@ impl Dispatcher {
             match self.exec(host, from, rpc, args, policy.asks(from)) {
                 Ok(data) => {
                     match req.op {
-                        Op::SpawnChallenge => {
+                        Op::SpawnChallenge | Op::ResumeChallenge | Op::SwitchChallenge => {
                             meta.card_id = data["card_id"].as_str().map(String::from);
                         }
                         Op::Spawn => meta.session = data["id"].as_str().map(String::from),
@@ -434,9 +436,13 @@ impl Dispatcher {
             proposer: format!("remote:{from}"),
         };
         match args {
-            Args::SpawnChallenge(_) if host.local_manager_unrestricted() => Err(refused(
-                "an unrestricted manager takes input only from this machine's keyboard",
-            )),
+            Args::SpawnChallenge(_) | Args::ResumeChallenge(_) | Args::SwitchChallenge(_)
+                if host.local_manager_unrestricted() =>
+            {
+                Err(refused(
+                    "an unrestricted manager takes input only from this machine's keyboard",
+                ))
+            }
             Args::SpawnChallenge(a) => {
                 if let Some(p) = a
                     .get("profile")
@@ -446,6 +452,17 @@ impl Dispatcher {
                     return Err(refused(crate::manager::automation_blocked_error(p)));
                 }
                 run(&remote, tool::PROPOSE_SPAWN, a)
+            }
+            Args::ResumeChallenge(a) => run(&remote, tool::PROPOSE_RESUME, a),
+            Args::SwitchChallenge(a) => {
+                if let Some(p) = a
+                    .get("to")
+                    .and_then(Value::as_str)
+                    .filter(|p| crate::manager::is_automation_blocked_profile(p))
+                {
+                    return Err(refused(crate::manager::automation_blocked_error(p)));
+                }
+                run(&remote, tool::PROPOSE_SWITCH, a)
             }
             Args::Spawn(a) => {
                 if let Some(p) = a
@@ -609,7 +626,13 @@ impl Dispatcher {
 fn durable(op: Op) -> bool {
     matches!(
         op,
-        Op::Send | Op::Ask | Op::SpawnChallenge | Op::Spawn | Op::Switch
+        Op::Send
+            | Op::Ask
+            | Op::SpawnChallenge
+            | Op::ResumeChallenge
+            | Op::SwitchChallenge
+            | Op::Spawn
+            | Op::Switch
     )
 }
 
@@ -880,6 +903,29 @@ fn parse_args(op: Op, a: &Value, from: &str) -> Option<Args> {
             },
         }),
         Op::SpawnChallenge if only(&SPAWN_KEYS) => Some(Args::SpawnChallenge(spawn_object(m)?)),
+        Op::ResumeChallenge if only(&["session", "permission_mode", "no_sandbox"]) => {
+            let mut out = serde_json::Map::new();
+            out.insert("session".into(), Value::String(session()?));
+            if let Some(v) = m.get("permission_mode") {
+                out.insert("permission_mode".into(), Value::String(text_in(v, 32)?));
+            }
+            if let Some(v) = m.get("no_sandbox") {
+                out.insert("no_sandbox".into(), Value::Bool(v.as_bool()?));
+            }
+            Some(Args::ResumeChallenge(Value::Object(out)))
+        }
+        Op::SwitchChallenge if only(&["session", "to", "model", "keep_bypass"]) => {
+            let mut out = serde_json::Map::new();
+            out.insert("session".into(), Value::String(session()?));
+            out.insert("to".into(), Value::String(text_in(m.get("to")?, 64)?));
+            if let Some(v) = m.get("model") {
+                out.insert("model".into(), Value::String(text_in(v, 128)?));
+            }
+            if let Some(v) = m.get("keep_bypass") {
+                out.insert("keep_bypass".into(), Value::Bool(v.as_bool()?));
+            }
+            Some(Args::SwitchChallenge(Value::Object(out)))
+        }
         Op::Spawn if only(&SPAWN_KEYS_WITH_CARD) => {
             m.get("card_id")?;
             Some(Args::Spawn(spawn_object(m)?))

@@ -241,6 +241,9 @@ export const spawnDecide = (
 		edit,
 	});
 
+export const spawnSign = (cardId: string) =>
+	invoke<void>('manager_spawn_sign', { cardId });
+
 export const permitRefresh = (cardId: string) =>
 	invoke<void>('manager_permit_refresh', { cardId });
 

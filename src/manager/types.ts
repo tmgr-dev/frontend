@@ -35,6 +35,8 @@ export interface SpawnCardWire {
 	exp_ms: number;
 	target_id: string;
 	target_fp: string;
+	proposed_by?: string;
+	prompt?: string;
 }
 
 export interface PermitCardWire {

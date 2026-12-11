@@ -25,6 +25,8 @@ pub enum ProposalKind {
     Spawn,
     Stop,
     Send,
+    Resume,
+    Switch,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -42,6 +44,7 @@ pub struct SpawnProposal {
     pub model: Option<String>,
     pub permission_cards: bool,
     pub checkpoints: bool,
+    pub keep_bypass: bool,
     pub target_id: String,
     pub session: Option<String>,
     pub from: Option<String>,
@@ -74,6 +77,8 @@ struct WireProposal {
     permission_cards: bool,
     #[serde(default)]
     checkpoints: bool,
+    #[serde(default)]
+    keep_bypass: bool,
     target_id: String,
     #[serde(default)]
     session: Option<String>,
@@ -87,7 +92,7 @@ impl TryFrom<WireProposal> for SpawnProposal {
     type Error = &'static str;
 
     fn try_from(w: WireProposal) -> Result<Self, Self::Error> {
-        if w.kind == ProposalKind::Spawn && w.mode.is_none() {
+        if matches!(w.kind, ProposalKind::Spawn | ProposalKind::Resume) && w.mode.is_none() {
             return Err("missing field `mode`");
         }
         Ok(Self {
@@ -103,6 +108,7 @@ impl TryFrom<WireProposal> for SpawnProposal {
             model: w.model,
             permission_cards: w.permission_cards,
             checkpoints: w.checkpoints,
+            keep_bypass: w.keep_bypass,
             target_id: w.target_id,
             session: w.session,
             from: w.from,
@@ -114,36 +120,67 @@ impl TryFrom<WireProposal> for SpawnProposal {
 impl Serialize for SpawnProposal {
     fn serialize<S: Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
         let spawn = self.kind == ProposalKind::Spawn;
-        let mut st = ser.serialize_struct("SpawnProposal", 15)?;
+        let mut st = ser.serialize_struct("SpawnProposal", 16)?;
         st.serialize_field("v", &self.v)?;
         if !spawn {
             st.serialize_field("kind", &self.kind)?;
         }
-        if spawn {
-            st.serialize_field("profile", &self.profile)?;
-            st.serialize_field("cwd", &self.cwd)?;
-            st.serialize_field("mode", &self.mode)?;
-            if let Some(v) = &self.sandbox {
-                st.serialize_field("sandbox", v)?;
+        match self.kind {
+            ProposalKind::Spawn => {
+                st.serialize_field("profile", &self.profile)?;
+                st.serialize_field("cwd", &self.cwd)?;
+                st.serialize_field("mode", &self.mode)?;
+                if let Some(v) = &self.sandbox {
+                    st.serialize_field("sandbox", v)?;
+                }
+                if let Some(h) = &self.prompt_sha256 {
+                    st.serialize_field("prompt_sha256", h)?;
+                }
+                if let Some(n) = &self.name {
+                    st.serialize_field("name", n)?;
+                }
+                if let Some(t) = &self.task {
+                    st.serialize_field("task", t)?;
+                }
+                if let Some(m) = &self.model {
+                    st.serialize_field("model", m)?;
+                }
+                if self.permission_cards {
+                    st.serialize_field("permission_cards", &true)?;
+                }
+                if self.checkpoints {
+                    st.serialize_field("checkpoints", &true)?;
+                }
             }
-            if let Some(h) = &self.prompt_sha256 {
-                st.serialize_field("prompt_sha256", h)?;
+            ProposalKind::Resume => {
+                if !self.profile.is_empty() {
+                    st.serialize_field("profile", &self.profile)?;
+                }
+                st.serialize_field("cwd", &self.cwd)?;
+                st.serialize_field("mode", &self.mode)?;
+                if let Some(v) = &self.sandbox {
+                    st.serialize_field("sandbox", v)?;
+                }
+                if let Some(n) = &self.name {
+                    st.serialize_field("name", n)?;
+                }
+                if let Some(m) = &self.model {
+                    st.serialize_field("model", m)?;
+                }
             }
-            if let Some(n) = &self.name {
-                st.serialize_field("name", n)?;
+            ProposalKind::Switch => {
+                st.serialize_field("profile", &self.profile)?;
+                if let Some(n) = &self.name {
+                    st.serialize_field("name", n)?;
+                }
+                if let Some(m) = &self.model {
+                    st.serialize_field("model", m)?;
+                }
+                if self.keep_bypass {
+                    st.serialize_field("keep_bypass", &true)?;
+                }
             }
-            if let Some(t) = &self.task {
-                st.serialize_field("task", t)?;
-            }
-            if let Some(m) = &self.model {
-                st.serialize_field("model", m)?;
-            }
-            if self.permission_cards {
-                st.serialize_field("permission_cards", &true)?;
-            }
-            if self.checkpoints {
-                st.serialize_field("checkpoints", &true)?;
-            }
+            ProposalKind::Stop | ProposalKind::Send => {}
         }
         st.serialize_field("target_id", &self.target_id)?;
         if let Some(s) = &self.session {
@@ -165,8 +202,12 @@ impl SpawnProposal {
             && is_target_id(&self.target_id)
             && match self.kind {
                 ProposalKind::Spawn => self.spawn_ok(),
-                ProposalKind::Stop => self.stop_ok() && self.from.is_none() && self.text.is_none(),
-                ProposalKind::Send => self.stop_ok() && self.send_ok(),
+                ProposalKind::Stop => {
+                    self.stop_ok() && !self.keep_bypass && self.from.is_none() && self.text.is_none()
+                }
+                ProposalKind::Send => self.stop_ok() && !self.keep_bypass && self.send_ok(),
+                ProposalKind::Resume => self.resume_ok(),
+                ProposalKind::Switch => self.switch_ok(),
             };
         ok.then_some(()).ok_or(Refusal::BadToken)
     }
@@ -191,7 +232,52 @@ impl SpawnProposal {
                 .prompt_sha256
                 .as_deref()
                 .is_none_or(|h| is_hex_lower(h, 64))
+            && !self.keep_bypass
             && self.session.is_none()
+            && self.from.is_none()
+            && self.text.is_none()
+    }
+
+    fn resume_ok(&self) -> bool {
+        self.session.as_deref().is_some_and(is_session_id)
+            && (self.profile.is_empty() || is_token(&self.profile))
+            && is_text(&self.cwd, MAX_CWD_BYTES)
+            && self.sandbox.as_deref().is_none_or(|v| v == "off")
+            && self
+                .name
+                .as_deref()
+                .is_none_or(|s| is_text(s, MAX_LABEL_BYTES))
+            && self
+                .model
+                .as_deref()
+                .is_none_or(|s| is_text(s, MAX_LABEL_BYTES))
+            && self.prompt_sha256.is_none()
+            && self.task.is_none()
+            && !self.permission_cards
+            && !self.checkpoints
+            && !self.keep_bypass
+            && self.from.is_none()
+            && self.text.is_none()
+    }
+
+    fn switch_ok(&self) -> bool {
+        self.session.as_deref().is_some_and(is_session_id)
+            && is_token(&self.profile)
+            && self.cwd.is_empty()
+            && self.mode == SpawnMode::default()
+            && self.sandbox.is_none()
+            && self.prompt_sha256.is_none()
+            && self
+                .name
+                .as_deref()
+                .is_none_or(|s| is_text(s, MAX_LABEL_BYTES))
+            && self.task.is_none()
+            && self
+                .model
+                .as_deref()
+                .is_none_or(|s| is_text(s, MAX_LABEL_BYTES))
+            && !self.permission_cards
+            && !self.checkpoints
             && self.from.is_none()
             && self.text.is_none()
     }
@@ -606,5 +692,78 @@ mod tests {
         other.kind = ProposalKind::Send;
         assert_ne!(stop().req_sha256(), other.req_sha256());
         assert_ne!(stop().req_sha256(), send().req_sha256());
+    }
+
+    fn resume() -> SpawnProposal {
+        SpawnProposal {
+            v: 1,
+            kind: ProposalKind::Resume,
+            profile: "claude-code".into(),
+            cwd: "/work/app".into(),
+            mode: SpawnMode::AcceptEdits,
+            name: Some("fix login".into()),
+            target_id: "mx_0123456789abcdef".into(),
+            session: Some("s_abcdefghij".into()),
+            ..Default::default()
+        }
+    }
+
+    fn switch() -> SpawnProposal {
+        SpawnProposal {
+            v: 1,
+            kind: ProposalKind::Switch,
+            profile: "claude-code".into(),
+            name: Some("fix login".into()),
+            model: Some("opus".into()),
+            keep_bypass: true,
+            target_id: "mx_0123456789abcdef".into(),
+            session: Some("s_abcdefghij".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn resume_and_switch_golden_bytes_and_round_trip() {
+        assert_eq!(
+            String::from_utf8(resume().canonical_bytes()).unwrap(),
+            r#"{"v":1,"kind":"resume","profile":"claude-code","cwd":"/work/app","mode":"accept-edits","name":"fix login","target_id":"mx_0123456789abcdef","session":"s_abcdefghij"}"#
+        );
+        assert_eq!(
+            String::from_utf8(switch().canonical_bytes()).unwrap(),
+            r#"{"v":1,"kind":"switch","profile":"claude-code","name":"fix login","model":"opus","keep_bypass":true,"target_id":"mx_0123456789abcdef","session":"s_abcdefghij"}"#
+        );
+        for p in [resume(), switch()] {
+            assert_eq!(p.validate(), Ok(()));
+            let back: SpawnProposal = serde_json::from_slice(&p.canonical_bytes()).unwrap();
+            assert_eq!(back, p);
+        }
+        let no_mode = r#"{"v":1,"kind":"resume","cwd":"/work/app","target_id":"mx_0123456789abcdef","session":"s_abcdefghij"}"#;
+        assert!(serde_json::from_str::<SpawnProposal>(no_mode).is_err());
+    }
+
+    #[test]
+    fn resume_and_switch_validation_rejects_foreign_fields() {
+        let mut r = resume();
+        r.keep_bypass = true;
+        assert_eq!(r.validate(), Err(Refusal::BadToken));
+        let mut r = resume();
+        r.session = None;
+        assert_eq!(r.validate(), Err(Refusal::BadToken));
+        let mut r = resume();
+        r.cwd = String::new();
+        assert_eq!(r.validate(), Err(Refusal::BadToken));
+
+        let mut sw = switch();
+        sw.cwd = "/work".into();
+        assert_eq!(sw.validate(), Err(Refusal::BadToken));
+        let mut sw = switch();
+        sw.profile = String::new();
+        assert_eq!(sw.validate(), Err(Refusal::BadToken));
+        let mut sw = switch();
+        sw.session = None;
+        assert_eq!(sw.validate(), Err(Refusal::BadToken));
+        let mut sp = sample();
+        sp.keep_bypass = true;
+        assert_eq!(sp.validate(), Err(Refusal::BadToken));
     }
 }

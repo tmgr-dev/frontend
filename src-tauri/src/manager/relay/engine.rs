@@ -23,8 +23,8 @@ use tmgr_ipc::chat::{ActivityState, ChatActivity, PollPick};
 use tmgr_phone::{b64, b64_decode, h, hex, Error};
 use tmgr_spawn_auth::PermitKey;
 
-use super::super::presence::{Presence, ANSWER_REASON, DIALOG_REASON, NOT_SET_UP, SETUP_REASON};
-use super::permit::{dialog_presence_message, needs_presence, sign_answer, PermitAnswer, PermitBook, StoredPermit};
+use super::super::presence::{Presence, ANSWER_REASON, DIALOG_REASON, NOT_SET_UP, SETUP_REASON, SPAWN_REASON};
+use super::permit::{dialog_presence_message, needs_presence, sign_answer, sign_spawn_card, PermitAnswer, PermitBook, SpawnBook, StoredPermit};
 use super::poll::{build_answer, PollBook};
 use super::port::{verify_dialog_runner, DeviceState, DialogRunner, PendingJoin, PendingRevoke, Receipt, ReceiptState, RelayPort, SeqGap, TrustAlert, TrustDevice, TrustState};
 use super::ports::{KeyStore, LogCap, Slot, Transport};
@@ -415,6 +415,7 @@ struct Core {
   written_rooms_rev: u64,
   held_receipts: Vec<HeldReceipt>,
   permits: PermitBook,
+  spawns: SpawnBook,
   polls: PollBook,
   history_reset: bool,
   pending_secret_caps: Vec<(String, SecretCapWire, String, String)>,
@@ -2162,6 +2163,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
 }
 
 const UNKNOWN_PERMIT_MSG: &str = "Unknown or closed permission card";
+const UNKNOWN_SPAWN_MSG: &str = "Unknown or expired approval card";
 const UNKNOWN_POLL_MSG: &str = "Unknown or closed question";
 
 impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
@@ -2280,13 +2282,40 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     self.send_permitok(card_id, false, |_, stored| Ok(serde_json::json!({"v": 1, "refresh": stored.card_id, "nonce": stored.card.nonce})))
   }
 
+  pub fn sign_spawn_card(&self, card_id: &str) -> Result<(), String> {
+    let user_id = self.cfg.user_id.to_string();
+    let (snapshot, p) = {
+      let g = self.lock();
+      let snapshot = g.spawns.get(card_id).cloned().ok_or_else(|| UNKNOWN_SPAWN_MSG.to_owned())?;
+      let p = self.presence.clone().ok_or_else(|| NOT_SET_UP.to_owned())?;
+      (snapshot, p)
+    };
+    p.unlock(SPAWN_REASON)?;
+    let now = self.now();
+    let target = |c: &mut Core| {
+      let stored = c.spawns.get(card_id).cloned().ok_or_else(|| UNKNOWN_SPAWN_MSG.to_owned())?;
+      if stored != snapshot {
+        return Err("This approval card changed while authenticating; review it again".into());
+      }
+      let (_, keys) = Self::own(c)?;
+      let signed = sign_spawn_card(&stored, &user_id, &keys.fingerprint(), now, |m| p.sign_unlocked(m))?;
+      let payload = serde_json::to_value(&signed).map_err(err)?;
+      Ok((stored.from, stored.room.machine, payload))
+    };
+    self.send_to_poster("spawnok", format!("spawn:{card_id}"), UNKNOWN_SPAWN_MSG, target, |c| {
+      if c.spawns.get(card_id) == Some(&snapshot) {
+        c.spawns.remove(card_id);
+      }
+    })
+  }
+
   fn send_permitok(&self, card_id: &str, consume: bool, build: impl FnOnce(&mut Core, &StoredPermit) -> Result<serde_json::Value, String>) -> Result<(), String> {
     let target = |c: &mut Core| {
       let stored = c.permits.get(card_id).cloned().ok_or_else(|| UNKNOWN_PERMIT_MSG.to_owned())?;
       let payload = build(c, &stored)?;
       Ok((stored.from, stored.room.machine, payload))
     };
-    self.send_to_poster(format!("permit:{card_id}"), UNKNOWN_PERMIT_MSG, target, |c| {
+    self.send_to_poster("permitok", format!("permit:{card_id}"), UNKNOWN_PERMIT_MSG, target, |c| {
       if consume {
         c.permits.remove(card_id);
       }
@@ -2398,11 +2427,12 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       let payload = serde_json::to_value(&answer).map_err(err)?;
       Ok((stored.from.clone(), stored.room.machine.clone(), payload))
     };
-    self.send_to_poster(format!("poll:{card_id}"), UNKNOWN_POLL_MSG, target, |_| {})
+    self.send_to_poster("permitok", format!("poll:{card_id}"), UNKNOWN_POLL_MSG, target, |_| {})
   }
 
   fn send_to_poster(
     &self,
+    kind: &str,
     guard_key: String,
     unknown: &str,
     target: impl FnOnce(&mut Core) -> Result<(String, String, serde_json::Value), String>,
@@ -2420,12 +2450,12 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         .find(|d| d.id == from && !c.st.revoked.contains(&d.fp) && c.st.kind_of(&d.id, &d.fp) == Some("runner") && c.st.bindings.get(&machine) == Some(&d.id))
         .cloned()
         .ok_or_else(|| unknown.to_owned())?;
-      let msg_id = random_msg_id("permitok").map_err(err)?;
+      let msg_id = random_msg_id(kind).map_err(err)?;
       if c.sending.contains_key(&guard_key) {
         return Err("This card is already being answered".into());
       }
       c.sending.insert(guard_key.clone(), machine.clone());
-      match self.seal_items(c, "permitok", &msg_id, &payload, std::slice::from_ref(&runner)) {
+      match self.seal_items(c, kind, &msg_id, &payload, std::slice::from_ref(&runner)) {
         Ok(sealed) => (msg_id, Self::token_of(c)?, sealed),
         Err(e) => {
           c.sending.remove(&guard_key);
@@ -2451,7 +2481,8 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       return;
     };
     d.poster = Some(from.to_owned());
-    d.live = d.permit.as_ref().is_some_and(|p| c.permits.get(&d.card_id).is_some_and(|s| s.from == from && s.card.nonce == p.nonce));
+    d.live = d.permit.as_ref().is_some_and(|p| c.permits.get(&d.card_id).is_some_and(|s| s.from == from && s.card.nonce == p.nonce))
+      || d.spawn.as_ref().is_some_and(|sp| c.spawns.get(&d.card_id).is_some_and(|s| s.from == from && s.card.nonce == sp.nonce));
   }
 
   fn stamped(c: &Core, e: &LogEntry) -> ChatMessage {
@@ -2487,6 +2518,11 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       }
       (None, Some(_)) => c.permits.close(&d.card_id, from),
       _ => {}
+    }
+    if let Some(sp) = &d.spawn {
+      if let Some(runner_fp) = c.st.trusted.iter().find(|d| d.id == from && !c.st.revoked.contains(&d.fp)).map(|d| d.fp.clone()) {
+        c.spawns.accept(&d.card_id, from, &runner_fp, &msg.room, sp, now);
+      }
     }
   }
 
@@ -3188,6 +3224,9 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
   }
   fn answer_permit(&self, card_id: &str, answer: PermitAnswer, confirmed: bool) -> Result<(), String> {
     RelayEngine::answer_permit(self, card_id, answer, confirmed)
+  }
+  fn sign_spawn_card(&self, card_id: &str) -> Result<(), String> {
+    RelayEngine::sign_spawn_card(self, card_id)
   }
   fn refresh_permit(&self, card_id: &str) -> Result<(), String> {
     RelayEngine::refresh_permit(self, card_id)

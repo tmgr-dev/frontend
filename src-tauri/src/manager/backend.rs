@@ -48,6 +48,10 @@ pub struct SpawnCardWire {
   pub exp_ms: u64,
   pub target_id: String,
   pub target_fp: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub proposed_by: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub prompt: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

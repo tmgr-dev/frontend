@@ -292,6 +292,7 @@ const APP_COMMANDS: &[&str] = &[
   "manager_machine_add",
   "manager_spawn_card",
   "manager_spawn_decide",
+  "manager_spawn_sign",
   "manager_permit_answer",
   "manager_permit_refresh",
   "manager_poll_answer",

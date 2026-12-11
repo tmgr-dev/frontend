@@ -1633,6 +1633,15 @@ pub async fn manager_permit_policy_set<R: Runtime>(window: tauri::Webview<R>, ap
 }
 
 #[tauri::command]
+pub async fn manager_spawn_sign<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, card_id: String) -> Result<(), String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let relay = relay_of(&app)?;
+  blocking(move || relay.sign_spawn_card(&card_id)).await
+}
+
+#[tauri::command]
 pub async fn manager_spawn_decide<R: Runtime>(
   window: tauri::Webview<R>,
   app: AppHandle<R>,

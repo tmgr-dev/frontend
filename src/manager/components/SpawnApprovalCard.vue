@@ -77,6 +77,16 @@
 					</button>
 				</div>
 			</form>
+			<div v-else-if="remote" class="sp-row">
+				<button
+					type="button"
+					class="sp-btn primary"
+					:disabled="busy || signedRemote"
+					@click="signRemote"
+				>
+					{{ $t('manager.spawn.approveTouchId') }}
+				</button>
+			</div>
 			<div v-else class="sp-row">
 				<button
 					type="button"
@@ -114,7 +124,10 @@
 		<div v-else-if="replaced" class="dc-note sp-status">
 			{{ $t('manager.spawn.replacedNote') }}
 		</div>
-		<div v-if="failed" class="dc-note dc-err" role="alert">
+		<div v-if="signedRemote" class="dc-note sp-status">
+			{{ $t('manager.spawn.signedTouchId') }}
+		</div>
+		<div v-else-if="failed" class="dc-note dc-err" role="alert">
 			{{ $t('manager.spawn.unavailable') }}
 		</div>
 		<div v-else-if="current" class="dc-note sp-status">
@@ -125,7 +138,7 @@
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
-	import { runnerCaps, spawnCard, spawnDecide } from '../api';
+	import { runnerCaps, spawnCard, spawnDecide, spawnSign } from '../api';
 	import {
 		SPAWN_MODES,
 		buildEdit,
@@ -148,11 +161,14 @@
 		props: {
 			cardId: { type: String, required: true },
 			spawn: { type: Object as PropType<SpawnCardWire>, required: true },
+			remote: { type: Boolean, default: false },
+			live: { type: Boolean, default: false },
 		},
 		data() {
 			return {
 				current: null as SpawnCardStatus | null,
 				failed: false,
+				signedRemote: false,
 				now: Date.now(),
 				poll: 0 as unknown as ReturnType<typeof setInterval>,
 				tick: 0 as unknown as ReturnType<typeof setInterval>,
@@ -207,6 +223,13 @@
 				return this.statusText.outcome === 'approved' ? 'check' : 'x';
 			},
 			showActions(): boolean {
+				if (this.remote) {
+					return (
+						this.live &&
+						!this.signedRemote &&
+						this.now < this.spawn.exp_ms
+					);
+				}
 				return (
 					!this.failed &&
 					!!this.current &&
@@ -227,14 +250,16 @@
 			},
 		},
 		mounted() {
-			void this.refresh();
-			runnerCaps().then(
-				(caps) => {
-					if (!this.gone) this.caps = caps;
-				},
-				() => undefined,
-			);
-			this.poll = setInterval(() => void this.refresh(), POLL_MS);
+			if (!this.remote) {
+				void this.refresh();
+				runnerCaps().then(
+					(caps) => {
+						if (!this.gone) this.caps = caps;
+					},
+					() => undefined,
+				);
+				this.poll = setInterval(() => void this.refresh(), POLL_MS);
+			}
 			this.tick = setInterval(() => (this.now = Date.now()), TICK_MS);
 		},
 		beforeUnmount() {
@@ -262,6 +287,20 @@
 			submitEdit() {
 				const edit = buildEdit(this.form);
 				if (edit) void this.decide('edit', edit);
+			},
+			async signRemote() {
+				if (this.busy || this.signedRemote) return;
+				this.busy = true;
+				this.decideError = '';
+				try {
+					await spawnSign(this.cardId);
+					if (!this.gone) this.signedRemote = true;
+				} catch (e) {
+					if (!this.gone)
+						this.decideError = String(e instanceof Error ? e.message : e);
+				} finally {
+					if (!this.gone) this.busy = false;
+				}
 			},
 			async decide(decision: 'approve' | 'reject' | 'edit', edit?: SpawnEdit) {
 				if (this.busy) return;

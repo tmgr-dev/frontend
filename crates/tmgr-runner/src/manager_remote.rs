@@ -213,9 +213,51 @@ fn map_call(host: &dyn Host, tool: &str, a: Map<String, Value>) -> Result<(Op, V
             Ok((Op::Switch, out))
         }
         tool::PROPOSE_SPAWN => Ok((Op::SpawnChallenge, spawn_args(host, &a, false)?)),
+        tool::PROPOSE_RESUME => Ok((Op::ResumeChallenge, resume_args(host, &a)?)),
+        tool::PROPOSE_SWITCH => Ok((Op::SwitchChallenge, switch_proposal_args(&a)?)),
         tool::SPAWN_SESSION => Ok((Op::Spawn, spawn_args(host, &a, true)?)),
         _ => Err(NOT_AVAILABLE.into()),
     }
+}
+
+fn resume_args(host: &dyn Host, a: &Map<String, Value>) -> Result<Value, String> {
+    only(a, &["session", "permission_mode", "no_sandbox"])?;
+    let mut out = json!({"session": session(a)?});
+    if a.contains_key("permission_mode") {
+        out["permission_mode"] = json!(text(a, "permission_mode", 32)?);
+    }
+    if let Some(v) = a.get("no_sandbox") {
+        match v {
+            Value::Bool(true) => {
+                if !host.unrestricted() {
+                    return Err(NO_SANDBOX_REFUSED.into());
+                }
+                out["no_sandbox"] = json!(true);
+            }
+            Value::Bool(false) => {}
+            _ => return Err("no_sandbox must be true or false".into()),
+        }
+    }
+    Ok(out)
+}
+
+fn switch_proposal_args(a: &Map<String, Value>) -> Result<Value, String> {
+    only(a, &["session", "to", "model", "keep_bypass"])?;
+    let to = text(a, "to", 32)?;
+    if crate::manager::is_automation_blocked_profile(&to) {
+        return Err(crate::manager::automation_blocked_error(&to));
+    }
+    let mut out = json!({"session": session(a)?, "to": to});
+    if a.contains_key("model") {
+        out["model"] = json!(text(a, "model", 128)?);
+    }
+    if let Some(v) = a.get("keep_bypass") {
+        match v {
+            Value::Bool(b) => out["keep_bypass"] = json!(*b),
+            _ => return Err("keep_bypass must be true or false".into()),
+        }
+    }
+    Ok(out)
 }
 
 fn spawn_args(host: &dyn Host, a: &Map<String, Value>, claim: bool) -> Result<Value, String> {

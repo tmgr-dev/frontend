@@ -1381,6 +1381,8 @@ pub fn execute(host: &dyn Host, st: &State, req: &SpoolReq) -> Result<Value, Str
         tool::SPAWN_SESSION => spawn(host, st, a),
         tool::SWITCH_AGENT => switch(host, st, a),
         tool::PROPOSE_SPAWN => propose_spawn(host, a),
+        tool::PROPOSE_RESUME => propose_resume(host, a),
+        tool::PROPOSE_SWITCH => propose_switch(host, a),
         tool::POST_MESSAGE => {
             let body = need(a, "body_md", 1, chat::limits::MAX_BODY)?;
             let reply_to = text_arg(a, "reply_to", 1, 64)?;
@@ -1576,6 +1578,7 @@ fn spawn_args<'a>(host: &dyn Host, a: &'a Value, signed: bool) -> Result<SpawnAr
         model: model.map(String::from),
         permission_cards,
         checkpoints,
+        keep_bypass: false,
         target_id: host.machine(),
         kind: tmgr_spawn_auth::ProposalKind::Spawn,
         session: None,
@@ -1605,6 +1608,137 @@ fn propose_spawn(host: &dyn Host, a: &Value) -> Result<Value, String> {
     let proposer = host.proposer();
     let p = host.propose_spawn(&args.proposal, proposer.as_deref(), args.prompt)?;
     Ok(json!({"card_id": p.card_id, "exp_ms": p.exp_ms, "req_sha256": p.req_sha256}))
+}
+
+fn propose_resume(host: &dyn Host, a: &Value) -> Result<Value, String> {
+    if text_arg(a, "machine", 1, 64)?.is_some_and(|m| m != host.machine()) {
+        return Err("machine is not this machine".into());
+    }
+    let id = session_id(a)?;
+    if id == host.me() {
+        return Err("a manager cannot resume itself".into());
+    }
+    let s = find(host, id)?;
+    if s.manager {
+        return Err("manager sessions cannot be resumed".into());
+    }
+    if s.origin.is_some() {
+        return Err("sessions started by a link cannot be resumed".into());
+    }
+    if s.team.is_some() || s.managed {
+        return Err("worker sessions of a team or queue cannot be resumed".into());
+    }
+    if s.state.kind != StateKind::Exited {
+        return Err("the session is still running".into());
+    }
+    if let Some(profile) = session_automation_blocked(&s) {
+        return Err(automation_blocked_error(profile));
+    }
+    let remote = host.remote_caller().is_some();
+    let dir = host
+        .trusted_dir(&s.cwd)
+        .map_err(|e| if remote { REMOTE_CWD.to_string() } else { e })?;
+    let mode_str = text_arg(a, "permission_mode", 1, 32)?
+        .or(s.permission_mode.as_deref())
+        .unwrap_or("ask");
+    let mode = match mode_str {
+        "ask" => SpawnMode::Ask,
+        "accept-edits" => SpawnMode::AcceptEdits,
+        "bypass" => SpawnMode::Bypass,
+        _ => return Err("permission_mode must be ask, accept-edits or bypass".into()),
+    };
+    let no_sandbox = match a.get("no_sandbox") {
+        None | Some(Value::Null) => s.no_sandbox,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("no_sandbox must be true or false".into()),
+    };
+    if no_sandbox && !host.unrestricted() {
+        return Err(NO_SANDBOX_NEEDS_UNRESTRICTED.into());
+    }
+    let proposal = SpawnProposal {
+        v: 1,
+        kind: tmgr_spawn_auth::ProposalKind::Resume,
+        profile: s.profile.clone().unwrap_or_default(),
+        cwd: dir.path.display().to_string(),
+        mode,
+        sandbox: no_sandbox.then(|| "off".to_string()),
+        name: (!s.name.is_empty()).then(|| s.name.clone()),
+        target_id: host.machine(),
+        session: Some(id.into()),
+        ..Default::default()
+    };
+    proposal.validate().map_err(|r| r.to_string())?;
+    let proposer = host.proposer();
+    let p = host.propose_spawn(&proposal, proposer.as_deref(), None)?;
+    Ok(json!({
+        "card_id": p.card_id,
+        "exp_ms": p.exp_ms,
+        "req_sha256": p.req_sha256,
+        "pending": true,
+        "note": "Waiting for the owner to approve. The runner resumes the session immediately after approval; do not call again."
+    }))
+}
+
+fn propose_switch(host: &dyn Host, a: &Value) -> Result<Value, String> {
+    if text_arg(a, "machine", 1, 64)?.is_some_and(|m| m != host.machine()) {
+        return Err("machine is not this machine".into());
+    }
+    let id = session_id(a)?;
+    let to = need(a, "to", 1, 64)?;
+    if is_automation_blocked_profile(to) {
+        return Err(automation_blocked_error(to));
+    }
+    if !SPAWN_PROFILES.contains(&to) {
+        return Err(
+            "to must be a built-in claude-code, codex, opencode, cursor-agent or aider".into(),
+        );
+    }
+    if id == host.me() {
+        return Err("a manager cannot switch itself".into());
+    }
+    let s = find(host, id)?;
+    if s.manager {
+        return Err("manager sessions cannot be switched".into());
+    }
+    if s.origin.is_some() {
+        return Err("sessions started by a link cannot be switched".into());
+    }
+    if s.team.is_some() || s.managed {
+        return Err("worker sessions of a team or queue cannot be switched".into());
+    }
+    if s.state.kind == StateKind::Exited {
+        return Err("the session has exited".into());
+    }
+    let remote = host.remote_caller().is_some();
+    host.trusted_dir(&s.cwd)
+        .map_err(|e| if remote { REMOTE_CWD.to_string() } else { e })?;
+    let model = text_arg(a, "model", 1, 128)?.filter(|m| *m != "default");
+    let keep_bypass = match a.get("keep_bypass") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => return Err("keep_bypass must be true or false".into()),
+    };
+    let proposal = SpawnProposal {
+        v: 1,
+        kind: tmgr_spawn_auth::ProposalKind::Switch,
+        profile: to.into(),
+        name: (!s.name.is_empty()).then(|| s.name.clone()),
+        model: model.map(String::from),
+        keep_bypass,
+        target_id: host.machine(),
+        session: Some(id.into()),
+        ..Default::default()
+    };
+    proposal.validate().map_err(|r| r.to_string())?;
+    let proposer = host.proposer();
+    let p = host.propose_spawn(&proposal, proposer.as_deref(), None)?;
+    Ok(json!({
+        "card_id": p.card_id,
+        "exp_ms": p.exp_ms,
+        "req_sha256": p.req_sha256,
+        "pending": true,
+        "note": "Waiting for the owner to approve. The runner switches the session immediately after approval; do not call again."
+    }))
 }
 
 fn spawn(host: &dyn Host, st: &State, a: &Value) -> Result<Value, String> {
