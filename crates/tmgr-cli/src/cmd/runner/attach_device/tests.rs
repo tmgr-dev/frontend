@@ -395,6 +395,7 @@ fn note(cache: &RoomCache, device: &str, machine: &str, capable: bool) {
         session_interrupt: false,
         session_lifecycle: false,
         folders: false,
+        can_pty: false,
         switch_models: Default::default(),
     };
     cache.note_runner(device, &index).unwrap();
