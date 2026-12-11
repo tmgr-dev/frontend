@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.326 — 2026-12-11
+
+- Manager: `Chat | PTY` live terminal view switch (`Cmd+Shift+T` / `Ctrl+Alt+Shift+T`) now works for remote agent sessions over the E2E encrypted chat relay on paired Desktop and Mobile devices, with per-stream FIFO input ordering, contiguous frame sync, keepalive timeout detection, and clean detach on mode switch, room change, session exit, or window close (`#11716`). Needs tmgr 1.0.261.
+
 ## 0.9.325 — 2026-12-11
 
 - Manager: agent handoff now happens seamlessly in place — switching agents keeps you in the same continuous conversation with prior messages stitched above a `"Handed off from <old> → <new>"` divider, preserves your draft and scroll position, and folds replaced predecessor sessions out of the sidebar across single-hop and multi-hop chains (`#11720`). Needs tmgr 1.0.260.
