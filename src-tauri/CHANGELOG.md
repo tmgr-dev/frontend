@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.329 — 2026-12-11
+
+- Terminal: restored Classic PTY (`xterm`) as the default mode out of the box (Warp Mode remains opt-in via the toggle or `Cmd+Shift+I`).
+- Terminal: fixed keyboard input being blocked when running foreground commands or fullscreen TUI apps (`tmgr attach`, `top`, `vim`) in Warp Mode, and prevented mouse-wheel scrolling from scrolling alternate-screen apps off into blank rows.
+
 ## 0.9.328 — 2026-12-11
 
 - Terminal: replaced the separate top `Blocks` drawer with a seamless single-surface Warp blocks layout growing right above the pinned bottom input editor, with hover-only floating block actions, a 1-click `Raw PTY` switch on running commands, and automatic 100% fullscreen `xterm` mode whenever alternate-screen TUI apps (`tmgr attach`, `vim`, `htop`, `claude`, `codex`) run (`#11723`).
