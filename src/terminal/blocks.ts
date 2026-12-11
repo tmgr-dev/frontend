@@ -1654,7 +1654,11 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 						if (!isFreshBarePrompt) {
 							unclaimedLines = applyViewportDelta(
 								unclaimedLines,
-								{ lines: [...prevTentative, ...chunk], replaceLast: false },
+								{
+									lines: [...prevTentative, ...chunk],
+									replaceLast: false,
+									replacedText: null,
+								},
 								maxOutputLines,
 							);
 						}
@@ -1826,9 +1830,17 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 	};
 
 	const markPromptTypedDelta = (
-		delta: ViewportDelta<StyledLine>,
+		delta: {
+			lines: StyledLine[];
+			replaceLast: boolean;
+			replacedText: string | null;
+		},
 		existing: StyledLine[],
-	): ViewportDelta<StyledLine> => {
+	): {
+		lines: StyledLine[];
+		replaceLast: boolean;
+		replacedText: string | null;
+	} => {
 		if (!delta.replaceLast || delta.lines.length === 0) return delta;
 		const replacedText = delta.replacedText?.trimEnd() ?? '';
 		const prevLast =
