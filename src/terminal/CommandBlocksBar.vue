@@ -176,7 +176,7 @@
 					v-if="!block.interactive && block.output && !block.collapsed"
 					class="tb-out"
 					data-testid="block-output"
-					>{{ block.output }}</pre>
+				><template v-if="block.outputLines && block.outputLines.length > 0"><template v-for="(line, li) in block.outputLines" :key="li"><span v-for="(span, si) in line.spans" :key="si" :class="spanClasses(span)" :style="spanStyle(span)">{{ span.text }}</span><template v-if="li < block.outputLines.length - 1">{{ '\n' }}</template></template></template><template v-else>{{ block.output }}</template></pre>
 				<button
 					v-else-if="!block.interactive && block.output && block.collapsed"
 					type="button"
@@ -254,6 +254,7 @@
 		formatDuration,
 		type CommandBlock,
 		type SelectModifiers,
+		type StyledSpan,
 	} from './blocks';
 	import { cwdTail } from './switcher';
 
@@ -364,11 +365,31 @@
 				scrollToBottom();
 			});
 
+			const spanClasses = (span: StyledSpan) => ({
+				'tb-s-bold': Boolean(span.bold),
+				'tb-s-dim': Boolean(span.dim),
+				'tb-s-italic': Boolean(span.italic),
+				'tb-s-under': Boolean(span.underline),
+				'tb-s-strike': Boolean(span.strikethrough),
+			});
+
+			const spanStyle = (
+				span: StyledSpan,
+			): Record<string, string> | undefined => {
+				if (!span.fg && !span.bg) return undefined;
+				const style: Record<string, string> = {};
+				if (span.fg) style.color = span.fg;
+				if (span.bg) style.backgroundColor = span.bg;
+				return style;
+			};
+
 			return {
 				listEl,
 				selectedSet,
 				onListScroll,
 				onCardClick,
+				spanClasses,
+				spanStyle,
 				shortCwd: cwdTail,
 				formatDur: formatDuration,
 			};
