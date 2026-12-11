@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.325 — 2026-12-11
+
+- Manager: agent handoff now happens seamlessly in place — switching agents keeps you in the same continuous conversation with prior messages stitched above a `"Handed off from <old> → <new>"` divider, preserves your draft and scroll position, and folds replaced predecessor sessions out of the sidebar across single-hop and multi-hop chains (`#11720`). Needs tmgr 1.0.260.
+
 ## 0.9.324 — 2026-12-11
 
 - Manager: opening a `Manager` room while its manager agent is stopped now shows an inline "Manager isn't running on <machine>" banner with an installed-agent picker (`Claude Code`, `Codex`, `Antigravity`), an optional `Top manager` toggle, a one-click **Start Manager** button on this Mac (or copyable `tmgr manager start` command on remote machines), and a one-click **Start Manager & resend** action on failed `"no manager is running."` messages (`#11718`). Needs tmgr 1.0.259.
