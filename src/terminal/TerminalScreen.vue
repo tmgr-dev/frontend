@@ -17,7 +17,7 @@
 					class="ts-tab"
 					:class="{ on: tab.id === activeId }"
 					role="tab"
-					@click="activeId = tab.id"
+					@click="selectTab(tab.id)"
 				>
 					<span class="dot" :class="`dot-${tabStatus(tab)}`"></span>
 					<span class="ts-tab-name">{{ tabTitle(tab) }}</span>
@@ -446,11 +446,11 @@
 		type TerminalHeaderState,
 	} from './titlebarHeader';
 	import {
-		clearSession,
 		closeLeaf,
 		focusLeaf,
 		focusedLeaf,
 		leaves,
+		removeSession,
 		setSession,
 		splitFocused,
 		type Layout,
@@ -727,6 +727,7 @@
 				const machine = remoteMachine(byId.value.get(id)?.machine);
 				if (!tab) {
 					tabState.value = newTab(tabState.value, id, machine);
+					void nextTick(focusActivePane);
 					return;
 				}
 				const shown = leaves(tab.layout.root).find((l) => l.session === id);
@@ -735,6 +736,7 @@
 						? focusLeaf(layout, shown.id)
 						: setSession(layout, layout.focus, id, machine),
 				);
+				void nextTick(focusActivePane);
 			};
 
 			const submitDialog = async () => {
@@ -757,6 +759,7 @@
 					created.id,
 					remoteMachine(created.machine),
 				);
+				void nextTick(focusActivePane);
 				void refresh();
 			};
 
@@ -784,6 +787,7 @@
 						{ ...created, machine: 'local' },
 					];
 					updateLayout(tab.id, (l) => setSession(l, leafId, created.id));
+					void nextTick(focusActivePane);
 					void refresh();
 				} catch (error) {
 					updateLayout(tab.id, (l) => closeLeaf(l, leafId));
@@ -796,6 +800,10 @@
 				if (tab) updateLayout(tab.id, (l) => closeLeaf(l, leafId));
 			};
 			const closeTab = (id: string) => updateLayout(id, () => null);
+			const selectTab = (id: string) => {
+				activeId.value = id;
+				void nextTick(focusActivePane);
+			};
 			const onFocus = (leafId: string) => {
 				const tab = activeTab.value;
 				if (tab && tab.layout.focus !== leafId) {
@@ -819,8 +827,9 @@
 					say(String(error));
 				}
 				for (const tab of [...tabState.value.tabs]) {
-					updateLayout(tab.id, (l) => clearSession(l, target.id));
+					updateLayout(tab.id, (l) => removeSession(l, target.id));
 				}
+				void nextTick(focusActivePane);
 				await refresh();
 			};
 
@@ -1123,6 +1132,7 @@
 				submitDialog,
 				closePane,
 				closeTab,
+				selectTab,
 				onFocus,
 				onProgram,
 				refresh,

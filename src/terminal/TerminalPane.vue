@@ -513,6 +513,7 @@
 				currentInputLine.value = '';
 				editorHistoryNav.reset();
 				suggestions?.hide();
+				blockTracker?.onSubmittedCommand(command);
 				syncWarp(warpMachine.onSubmitCommand(command));
 				controller.onInput(payload);
 			};
@@ -1046,6 +1047,14 @@
 					if (term.cols !== cols || term.rows !== rows) {
 						void shellResize(info.handle, term.cols, term.rows).catch(() => {});
 					}
+					if (
+						props.focused &&
+						!picker.value &&
+						!historyOpen.value &&
+						!aiBar.value
+					) {
+						void nextTick(() => focusActiveInput());
+					}
 				} catch (error) {
 					settle.reject(error);
 					if (mine === token) {
@@ -1146,7 +1155,7 @@
 				observer.observe(el);
 				requestAnimationFrame(() => xterm?.fit.fit());
 				if (props.sessionId) void attach(props.sessionId);
-				if (props.focused) xterm.term.focus();
+				if (props.focused) focusActiveInput();
 			});
 
 			watch(
@@ -1168,9 +1177,23 @@
 			watch(
 				() => props.focused,
 				(focused) => {
-					if (focused && props.sessionId) focusActiveInput();
+					if (focused && props.sessionId) {
+						void nextTick(() => focusActiveInput());
+					}
 				},
 			);
+
+			watch(warpEditorRef, (editor) => {
+				if (
+					editor &&
+					props.focused &&
+					!picker.value &&
+					!historyOpen.value &&
+					!aiBar.value
+				) {
+					editor.focus();
+				}
+			});
 
 			watch([surfaceMode, warpInputActive], ([mode, inputActive]) => {
 				scheduleFitAndResize();

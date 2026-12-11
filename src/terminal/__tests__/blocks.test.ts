@@ -3789,6 +3789,296 @@ describe('createBlockTracker (tmgr-runner ShellState + viewport scrollback:0)', 
 		expect(tracker51.blocks()[0].output).toBe('PS1=value');
 		tracker51.dispose();
 	});
+
+	it('captures scrolled-off fast command output (>1 viewport) across event orderings and identical consecutive runs', () => {
+		const scrolledViewport = [
+			...Array.from({ length: 23 }, (_, i) => `file-${i + 38}`),
+			'admin@mac ~ % ',
+		];
+		const expectedOutput = Array.from(
+			{ length: 23 },
+			(_, i) => `file-${i + 38}`,
+		).join('\n');
+
+		// 1. Fast 8ms command with 60 lines: onWritten arrives BEFORE onShell(last), then same command TWICE in a row
+		const fake1 = makeFakeTerm(24);
+		const tracker1 = createBlockTracker({ term: fake1.term });
+		fake1.setLines(['admin@mac ~ % '], 0, 0, 14);
+		tracker1.onWritten();
+		tracker1.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/admin',
+		});
+
+		tracker1.onSubmittedCommand('ls -la');
+		fake1.setLines(scrolledViewport, 23, 0, 14);
+		tracker1.onWritten();
+		tracker1.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/admin',
+			last: {
+				command: 'ls -la',
+				cwd: '/Users/admin',
+				exit: 0,
+				startedMs: 50000,
+				durationMs: 8,
+			},
+		});
+
+		expect(tracker1.blocks()).toHaveLength(1);
+		expect(tracker1.blocks()[0].output).toBe(expectedOutput);
+
+		// Second identical `ls -la` run produces the exact same 24-row viewport
+		tracker1.onSubmittedCommand('ls -la');
+		fake1.setLines(scrolledViewport, 23, 0, 14);
+		tracker1.onWritten();
+		tracker1.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/admin',
+			last: {
+				command: 'ls -la',
+				cwd: '/Users/admin',
+				exit: 0,
+				startedMs: 51000,
+				durationMs: 8,
+			},
+		});
+
+		expect(tracker1.blocks()).toHaveLength(2);
+		expect(tracker1.blocks()[0].output).toBe(expectedOutput);
+		expect(tracker1.blocks()[1].output).toBe(expectedOutput);
+		tracker1.dispose();
+
+		// 2. Identical consecutive runs via onShell(running) -> onWritten -> onShell(last)
+		const fake2 = makeFakeTerm(24);
+		const tracker2 = createBlockTracker({ term: fake2.term });
+		fake2.setLines(['admin@mac ~ % '], 0, 0, 14);
+		tracker2.onWritten();
+		tracker2.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/admin',
+		});
+
+		for (const [idx, startedMs] of [
+			[0, 60000],
+			[1, 61000],
+		] as const) {
+			tracker2.onShell({
+				integration: true,
+				atPrompt: false,
+				cwd: '/Users/admin',
+				running: { command: 'seq 1 60', cwd: '/Users/admin', startedMs },
+			});
+			fake2.setLines(scrolledViewport, 23, 0, 14);
+			tracker2.onWritten();
+			tracker2.onShell({
+				integration: true,
+				atPrompt: true,
+				cwd: '/Users/admin',
+				last: {
+					command: 'seq 1 60',
+					cwd: '/Users/admin',
+					exit: 0,
+					startedMs,
+					durationMs: 12,
+				},
+			});
+			expect(tracker2.blocks()[idx].output).toBe(expectedOutput);
+		}
+		tracker2.dispose();
+
+		// 3. Identical consecutive runs when onShell(last) arrives BEFORE onWritten
+		const fake3 = makeFakeTerm(24);
+		const tracker3 = createBlockTracker({ term: fake3.term });
+		fake3.setLines(['admin@mac ~ % '], 0, 0, 14);
+		tracker3.onWritten();
+		tracker3.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/admin',
+		});
+
+		for (const [idx, startedMs] of [
+			[0, 70000],
+			[1, 71000],
+		] as const) {
+			tracker3.onSubmittedCommand('ls -la');
+			tracker3.onShell({
+				integration: true,
+				atPrompt: true,
+				cwd: '/Users/admin',
+				last: {
+					command: 'ls -la',
+					cwd: '/Users/admin',
+					exit: 0,
+					startedMs,
+					durationMs: 8,
+				},
+			});
+			fake3.setLines(scrolledViewport, 23, 0, 14);
+			tracker3.onWritten();
+			expect(tracker3.blocks()[idx].output).toBe(expectedOutput);
+		}
+		tracker3.dispose();
+
+		// 4. First command submitted via Warp Input with no prior baselineViewport
+		const fake4 = makeFakeTerm(24);
+		const tracker4 = createBlockTracker({ term: fake4.term });
+		tracker4.onSubmittedCommand('ls -la');
+		fake4.setLines(scrolledViewport, 23, 0, 14);
+		tracker4.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/admin',
+			last: {
+				command: 'ls -la',
+				cwd: '/Users/admin',
+				exit: 0,
+				startedMs: 80000,
+				durationMs: 8,
+			},
+		});
+		expect(tracker4.blocks()).toHaveLength(1);
+		expect(tracker4.blocks()[0].output).toBe(expectedOutput);
+		tracker4.dispose();
+
+		// 5. Reattach with pre-existing scrolled viewport & NO onSubmittedCommand must NOT blindly claim
+		const fake5 = makeFakeTerm(24);
+		const tracker5 = createBlockTracker({ term: fake5.term });
+		fake5.setLines(scrolledViewport, 23, 0, 14);
+		tracker5.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/admin',
+			last: {
+				command: 'old-cmd',
+				cwd: '/Users/admin',
+				exit: 0,
+				startedMs: 81000,
+				durationMs: 8,
+			},
+		});
+		expect(tracker5.blocks()).toHaveLength(1);
+		expect(tracker5.blocks()[0].output).toBe('');
+		tracker5.dispose();
+
+		// 6. Zero-output command (`true`) after a long command must NOT inherit previous viewport on unchanged onWritten
+		const fake6 = makeFakeTerm(24);
+		const tracker6 = createBlockTracker({ term: fake6.term });
+		fake6.setLines(['admin@mac ~ % '], 0, 0, 14);
+		tracker6.onWritten();
+		tracker6.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/admin',
+		});
+		tracker6.onSubmittedCommand('ls -la');
+		fake6.setLines(scrolledViewport, 23, 0, 14);
+		tracker6.onWritten();
+		tracker6.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/admin',
+			last: {
+				command: 'ls -la',
+				cwd: '/Users/admin',
+				exit: 0,
+				startedMs: 90000,
+				durationMs: 8,
+			},
+		});
+		expect(tracker6.blocks()[0].output).toBe(expectedOutput);
+
+		// Now `true` runs and an unchanged onWritten fires before true's screen update
+		tracker6.onShell({
+			integration: true,
+			atPrompt: false,
+			cwd: '/Users/admin',
+			running: { command: 'true', cwd: '/Users/admin', startedMs: 91000 },
+		});
+		tracker6.onWritten();
+		tracker6.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/admin',
+			last: {
+				command: 'true',
+				cwd: '/Users/admin',
+				exit: 0,
+				startedMs: 91000,
+				durationMs: 1,
+			},
+		});
+		expect(tracker6.blocks()).toHaveLength(2);
+		expect(tracker6.blocks()[1].output).toBe('');
+		tracker6.dispose();
+
+		// 7. Same command (`cat /tmp/x`) prints full viewport, file is emptied, queued unchanged
+		// onWritten arrives before real ScreenPush, then real ScreenPush replaces tentative fallback with ''
+		const fake7 = makeFakeTerm(24);
+		const tracker7 = createBlockTracker({ term: fake7.term });
+		fake7.setLines(['admin@mac ~ % '], 0, 0, 14);
+		tracker7.onWritten();
+		tracker7.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/admin',
+		});
+		tracker7.onSubmittedCommand('cat /tmp/x');
+		fake7.setLines(scrolledViewport, 23, 0, 14);
+		tracker7.onWritten();
+		tracker7.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/admin',
+			last: {
+				command: 'cat /tmp/x',
+				cwd: '/Users/admin',
+				exit: 0,
+				startedMs: 95000,
+				durationMs: 5,
+			},
+		});
+		expect(tracker7.blocks()[0].output).toBe(expectedOutput);
+
+		// Now /tmp/x is emptied; cat /tmp/x runs again; queued unchanged onWritten arrives before real ScreenPush
+		tracker7.onSubmittedCommand('cat /tmp/x');
+		fake7.setLines(scrolledViewport, 23, 0, 14);
+		tracker7.onWritten();
+		tracker7.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/admin',
+			last: {
+				command: 'cat /tmp/x',
+				cwd: '/Users/admin',
+				exit: 0,
+				startedMs: 96000,
+				durationMs: 2,
+			},
+		});
+		// User submits a 3rd command BEFORE the delayed real ScreenPush for emptied cat /tmp/x arrives
+		tracker7.onSubmittedCommand('pwd');
+		// Real ScreenPush for emptied cat /tmp/x arrives (scrolled by 1 line with echo + new prompt)
+		fake7.setLines(
+			[
+				...Array.from({ length: 22 }, (_, i) => `file-${i + 39}`),
+				'admin@mac ~ % cat /tmp/x',
+				'admin@mac ~ % ',
+			],
+			23,
+			0,
+			14,
+		);
+		tracker7.onWritten();
+		expect(tracker7.blocks()).toHaveLength(2);
+		expect(tracker7.blocks()[1].output).toBe('');
+		tracker7.dispose();
+	});
 });
 
 describe('mergeViewportDelta', () => {

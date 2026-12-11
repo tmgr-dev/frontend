@@ -151,6 +151,14 @@ describe('Single-surface Warp layout & hover-only block chrome invariants', () =
 		expect(pane).toContain(
 			'if (!showBlocksSurface.value || blocks.value.length === 0) return;',
 		);
+		expect(bar).not.toContain('v-if="blocks.length > 0"');
+		expect(pane).toContain('if (props.focused) focusActiveInput();');
+		expect(pane).toContain('watch(warpEditorRef');
+		expect(pane).toContain('blockTracker?.onSubmittedCommand(command)');
+		const screen = read('src/terminal/TerminalScreen.vue');
+		expect(screen).toContain('removeSession(l, target.id)');
+		expect(screen).not.toContain('clearSession(l, target.id)');
+		expect(screen).toContain('@click="selectTab(tab.id)"');
 	});
 
 	it('styles blocks surface as full-height flex-1 and hides block actions until hover/selection', () => {

@@ -1,6 +1,5 @@
 <template>
 	<section
-		v-if="blocks.length > 0"
 		class="tb-surface"
 		aria-label="Command blocks"
 		data-testid="warp-blocks-surface"

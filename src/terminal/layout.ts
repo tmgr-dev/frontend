@@ -95,6 +95,19 @@ export const clearSession = (layout: Layout, session: string): Layout => ({
 	),
 });
 
+export const removeSession = (
+	layout: Layout,
+	session: string,
+): Layout | null => {
+	let rest: Layout | null = layout;
+	for (const leaf of leaves(layout.root)) {
+		if (rest && leaf.session === session) {
+			rest = closeLeaf(rest, leaf.id);
+		}
+	}
+	return rest;
+};
+
 export const retainSessions = (layout: Layout, live: Set<string>): Layout => ({
 	...layout,
 	root: mapLeaves(layout.root, (leaf) =>

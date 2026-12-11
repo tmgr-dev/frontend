@@ -104,12 +104,12 @@ export type TerminalSurfaceMode = 'warp-blocks' | 'warp-empty' | 'raw-pty';
 
 export const evaluateTerminalSurface = (
 	snap: WarpInputSnapshot,
-	blocksCount: number,
+	_blocksCount?: number,
 ): TerminalSurfaceMode => {
 	if (!evaluateWarpInputMode(snap).active) {
 		return 'raw-pty';
 	}
-	return blocksCount > 0 ? 'warp-blocks' : 'warp-empty';
+	return 'warp-blocks';
 };
 
 export const evaluateWarpInputMode = (

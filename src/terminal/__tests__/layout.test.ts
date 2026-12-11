@@ -6,6 +6,7 @@ import {
 	focusLeaf,
 	focusedLeaf,
 	leaves,
+	removeSession,
 	retainSessions,
 	serializeLayout,
 	sessionIds,
@@ -77,6 +78,16 @@ describe('terminal layout', () => {
 		expect(sessionIds(layout)).toEqual(['s1', 's2']);
 		expect(sessionIds(clearSession(layout, 's1'))).toEqual(['s2']);
 		expect(sessionIds(retainSessions(layout, new Set(['s2'])))).toEqual(['s2']);
+	});
+
+	it('removes leaves for a killed session and closes the tab when none remain', () => {
+		expect(removeSession(createLayout('s1'), 's1')).toBeNull();
+		let split = splitFocused(createLayout('s1'), 'row');
+		split = setSession(split, split.focus, 's2');
+		const afterKill = removeSession(split, 's2');
+		expect(afterKill?.root).toEqual({ kind: 'leaf', id: 'p1', session: 's1' });
+		expect(afterKill?.focus).toBe('p1');
+		expect(removeSession(split, 'other')).toBe(split);
 	});
 
 	it('round-trips through JSON', () => {

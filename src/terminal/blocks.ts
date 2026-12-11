@@ -1367,12 +1367,14 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		captured: StyledLine[];
 		promptCandidate?: string | null;
 		tentativeTyped?: StyledLine[] | null;
+		fromIdenticalFallback?: boolean;
 	}
 	let activeBlockId: string | null = null;
 	let activeStartedMs: number | null = null;
 	let baselineViewport: StyledLine[] = [];
 	let lastViewport: StyledLine[] = [];
 	let capturedLines: StyledLine[] = [];
+	let capturedFromIdenticalFallback = false;
 	let pendingTails: PendingTail[] = [];
 	let unclaimedLines: StyledLine[] = [];
 	let lastSettledBlockId: string | null = null;
@@ -1385,6 +1387,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 	let sawAltScreenSinceLastBlock = false;
 	let lastFinishedKey: string | null = null;
 	let altScreenActive = term.buffer.active.type === 'alternate';
+	let pendingSubmittedCommand: string | null = null;
+	let identicalViewportCandidate: StyledLine[] = [];
 
 	const setLastPrompt = (rawOrTrimmed: string, fromRaw = false) => {
 		const trimmed = rawOrTrimmed.trimEnd();
@@ -1561,6 +1565,31 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 				);
 				splitIdx = boundary.idx;
 				splitCol = boundary.col;
+			}
+
+			if (entry.fromIdenticalFallback) {
+				if (splitIdx === 0) {
+					entry.fromIdenticalFallback = false;
+					lastSettledBlockId = tailBlock.id;
+					continue;
+				}
+				entry.captured = [];
+				entry.promptCandidate = null;
+				entry.tentativeTyped = null;
+				entry.fromIdenticalFallback = false;
+			}
+
+			if (
+				splitIdx < 0 &&
+				nextCmd !== null &&
+				entry.promptCandidate &&
+				entry.captured.length > 0 &&
+				!delta.replaceLast &&
+				cursor === 0 &&
+				workingLines.length >= 2
+			) {
+				lastSettledBlockId = tailBlock.id;
+				continue;
 			}
 
 			const sliceEnd = splitIdx >= 0 ? splitIdx : workingLines.length;
@@ -1876,6 +1905,69 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		return delta;
 	};
 
+	const canClaimIdenticalViewport = (
+		command: string,
+		vp: StyledLine[],
+		excludeBlockId?: string,
+	): boolean => {
+		const trimmedCmd = command.trim();
+		if (!trimmedCmd) return false;
+		const trimmedVp = trimTrailingEmptyStyled(vp);
+		if (trimmedVp.length < Math.max(2, term.rows - 1)) return false;
+		const prevIdx =
+			list.length >= 2 && list[list.length - 1].id === excludeBlockId
+				? list.length - 2
+				: list.length - 1;
+		const prev = prevIdx >= 0 ? list[prevIdx] : undefined;
+		if (
+			!prev ||
+			prev.id === excludeBlockId ||
+			prev.status !== 'done' ||
+			prev.interactive ||
+			prev.command.trim() !== trimmedCmd ||
+			!prev.outputLines ||
+			prev.outputLines.length === 0
+		) {
+			return false;
+		}
+		return true;
+	};
+
+	const claimScrolledEpoch = (
+		lines: StyledLine[],
+		command: string,
+	): StyledLine[] => {
+		if (lines.length === 0) return [];
+		const lpTrim = lastPromptText.trimEnd();
+		let epochStart = 0;
+		for (let i = lines.length - 2; i >= 0; i -= 1) {
+			if (
+				isPositivelyPromptLine(lines[i].text, true, lastPromptText, command)
+			) {
+				epochStart = i + 1;
+				break;
+			}
+		}
+		const epoch = lines.slice(epochStart);
+		const hasAmbiguousPromptInput = epoch.slice(0, -1).some((l) => {
+			if (l.promptTyped) return true;
+			const t = l.text.trimEnd();
+			if (/\^C\s*$/.test(t)) return true;
+			if (lpTrim !== '' && t.startsWith(lpTrim)) return true;
+			return false;
+		});
+		const singleIsPrompt =
+			epoch.length === 1 &&
+			(Boolean(epoch[0].promptTyped) ||
+				isPositivelyPromptLine(epoch[0].text, true, lastPromptText, command) ||
+				/\^C\s*$/.test(epoch[0].text) ||
+				(lpTrim !== '' && epoch[0].text.trimEnd().startsWith(lpTrim)));
+		if (!hasAmbiguousPromptInput && epoch.length > 0 && !singleIsPrompt) {
+			return epoch;
+		}
+		return [];
+	};
+
 	const claimUnclaimedLines = (
 		command: string,
 		cwdChanged = false,
@@ -2018,43 +2110,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		} else {
 			// Segment by verified bare-prompt epochs before the final line so an
 			// earlier canceled prompt (e.g. "$ secret^C" -> "$ ") is never included.
-			let epochStart = 0;
-			for (let i = unclaimedLines.length - 2; i >= 0; i -= 1) {
-				if (
-					isPositivelyPromptLine(
-						unclaimedLines[i].text,
-						true,
-						lastPromptText,
-						command,
-					)
-				) {
-					epochStart = i + 1;
-					break;
-				}
-			}
-			const epoch = unclaimedLines.slice(epochStart);
-			const hasAmbiguousPromptInput = epoch.slice(0, -1).some((l) => {
-				if (l.promptTyped) return true;
-				const t = l.text.trimEnd();
-				if (/\^C\s*$/.test(t)) return true;
-				if (lpTrim !== '' && t.startsWith(lpTrim)) return true;
-				return false;
-			});
-			const singleIsPrompt =
-				epoch.length === 1 &&
-				(Boolean(epoch[0].promptTyped) ||
-					isPositivelyPromptLine(
-						epoch[0].text,
-						true,
-						lastPromptText,
-						command,
-					) ||
-					/\^C\s*$/.test(epoch[0].text) ||
-					(lpTrim !== '' && epoch[0].text.trimEnd().startsWith(lpTrim)));
-			if (!hasAmbiguousPromptInput && epoch.length > 0 && !singleIsPrompt) {
-				// Command echo already scrolled out of the viewport; claim only this clean epoch.
-				claimed = epoch;
-			}
+			claimed = claimScrolledEpoch(unclaimedLines, command);
 		}
 		unclaimedLines = remaining;
 		return claimed;
@@ -2247,6 +2303,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 	const claimFromInitialViewport = (
 		vp: StyledLine[],
 		command: string,
+		allowScrolledFallback = false,
 	): StyledLine[] => {
 		const trimmedVp = trimTrailingEmptyStyled(vp);
 		if (trimmedVp.length === 0 || !command.trim()) return [];
@@ -2259,7 +2316,11 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		if (match.idx < 0 && lastPromptText !== '') {
 			match = findBestPromptCommandBoundary(trimmedVp, 0, command, '');
 		}
-		if (match.idx < 0) return [];
+		if (match.idx < 0) {
+			return allowScrolledFallback
+				? claimScrolledEpoch(trimmedVp, command)
+				: [];
+		}
 		const claimed = trimmedVp.slice(match.idx);
 		if (match.col > 0) {
 			claimed[0] = sliceStyledLineSuffix(claimed[0], match.col);
@@ -2361,6 +2422,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		activeBlockId = block.id;
 		activeStartedMs = startedAt;
 		capturedLines = [];
+		capturedFromIdenticalFallback = false;
 		seededAlreadySettled = false;
 		if (isAlt) {
 			lastSettledBlockId = null;
@@ -2420,9 +2482,18 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 						baselineViewport = lastViewport;
 					} else if (list.length === 1) {
 						const curVp = readStyledViewportLines(term);
-						const initialClaim = claimFromInitialViewport(curVp, command);
+						const initialClaim = claimFromInitialViewport(
+							curVp,
+							command,
+							baselineViewport.length === 0 &&
+								pendingSubmittedCommand !== null &&
+								pendingSubmittedCommand === command.trim(),
+						);
 						if (initialClaim.length > 0) {
 							capturedLines = initialClaim;
+							lastViewport = curVp;
+							baselineViewport = curVp;
+						} else if (baselineViewport.length === 0) {
 							lastViewport = curVp;
 							baselineViewport = curVp;
 						} else {
@@ -2466,6 +2537,23 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			lastViewport = curVp;
 			baselineViewport = curVp;
 		}
+		if (
+			!isAlt &&
+			capturedLines.length === 0 &&
+			identicalViewportCandidate.length > 0 &&
+			canClaimIdenticalViewport(command, identicalViewportCandidate, block.id)
+		) {
+			const epoch = claimScrolledEpoch(
+				trimTrailingEmptyStyled(identicalViewportCandidate),
+				command,
+			);
+			if (epoch.length > 0) {
+				capturedLines = epoch;
+				capturedFromIdenticalFallback = true;
+			}
+		}
+		identicalViewportCandidate = [];
+		pendingSubmittedCommand = null;
 		notify();
 		return block;
 	};
@@ -2551,6 +2639,24 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 							maxOutputLines,
 						);
 					}
+				} else if (
+					capturedLines.length === 0 &&
+					identicalViewportCandidate.length > 0 &&
+					canClaimIdenticalViewport(
+						block.command,
+						identicalViewportCandidate,
+						block.id,
+					)
+				) {
+					const epoch = claimScrolledEpoch(
+						trimTrailingEmptyStyled(identicalViewportCandidate),
+						block.command,
+					);
+					if (epoch.length > 0) {
+						capturedLines = epoch;
+						capturedFromIdenticalFallback = true;
+					}
+					identicalViewportCandidate = [];
 				}
 				const promptLine = resolveTrailingPrompt(block);
 				const {
@@ -2598,11 +2704,13 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 								? lastPromptText || null
 								: null,
 						tentativeTyped: quarantinedTail,
+						fromIdenticalFallback: capturedFromIdenticalFallback || undefined,
 					});
 				} else if (strippedPrompt || seededAlreadySettled) {
 					lastSettledBlockId = block.id;
 				}
 				seededAlreadySettled = false;
+				capturedFromIdenticalFallback = false;
 			}
 		}
 
@@ -2795,7 +2903,64 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 					: undefined;
 
 			if (activeNonInteractive || pendingTails.length > 0) {
-				if (viewportsEqual(lastViewport, nextVp)) return;
+				if (viewportsEqual(lastViewport, nextVp)) {
+					if (activeNonInteractive) {
+						if (capturedLines.length === 0 && nextVp.length > 0) {
+							identicalViewportCandidate = nextVp;
+						}
+					} else if (pendingTails.length > 0) {
+						const lastEntry = pendingTails[pendingTails.length - 1];
+						if (lastEntry.captured.length === 0 && !lastEntry.promptCandidate) {
+							const tailBlock = findBlock(lastEntry.blockId);
+							if (
+								tailBlock &&
+								!tailBlock.interactive &&
+								canClaimIdenticalViewport(
+									tailBlock.command,
+									nextVp,
+									tailBlock.id,
+								)
+							) {
+								const epoch = claimScrolledEpoch(
+									trimTrailingEmptyStyled(nextVp),
+									tailBlock.command,
+								);
+								if (epoch.length > 0) {
+									lastEntry.captured = epoch;
+									const promptLine = resolveTrailingPrompt(tailBlock);
+									const {
+										lines: cleaned,
+										strippedPrompt,
+										extractedPrompt,
+									} = stripBoundaryCommandAndPrompt(
+										lastEntry.captured,
+										tailBlock.command,
+										promptLine,
+										lastPromptText,
+										tailBlock.cwdChanged,
+										tailBlock.cwd,
+										lastPromptCwd,
+										atPromptState,
+										lastRpromptText,
+									);
+									applyStyledOutput(tailBlock, cleaned);
+									if (strippedPrompt && extractedPrompt) {
+										setLastPrompt(extractedPrompt);
+										if (tailBlock.cwd) lastPromptCwd = tailBlock.cwd;
+										awaitingPromptCapture = false;
+									}
+									lastEntry.promptCandidate = strippedPrompt
+										? (extractedPrompt ?? promptLine)
+										: null;
+									lastEntry.fromIdenticalFallback = true;
+									notify();
+								}
+							}
+						}
+					}
+					return;
+				}
+				identicalViewportCandidate = [];
 				const prevVp = lastViewport;
 				lastViewport = nextVp;
 				baselineViewport = nextVp;
@@ -2866,6 +3031,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 
 			const prevIdleVp = baselineViewport;
 			if (prevIdleVp.length > 0 && !viewportsEqual(prevIdleVp, nextVp)) {
+				identicalViewportCandidate = [];
 				unclaimedLines = refreshStyledSuffix(unclaimedLines, nextVp);
 				const idleDelta = markPromptTypedDelta(
 					computeViewportDelta(prevIdleVp, nextVp),
@@ -2908,6 +3074,13 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 						maxOutputLines,
 					);
 				}
+			} else if (
+				prevIdleVp.length > 0 &&
+				pendingSubmittedCommand !== null &&
+				unclaimedLines.length === 0 &&
+				nextVp.length > 0
+			) {
+				identicalViewportCandidate = nextVp;
 			}
 			lastViewport = nextVp;
 			baselineViewport = nextVp;
@@ -2919,6 +3092,32 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 					awaitingPromptCapture = false;
 				}
 			}
+		},
+
+		onSubmittedCommand(command: string) {
+			const trimmed = command.trim();
+			if (!trimmed) return;
+			if (baselineViewport.length === 0) {
+				const vp = readStyledViewportLines(term);
+				if (vp.length > 0) {
+					baselineViewport = vp;
+					lastViewport = vp;
+				}
+			}
+			if (pendingTails.length > 0) {
+				const remaining: PendingTail[] = [];
+				for (const entry of pendingTails) {
+					if (entry.promptCandidate && !entry.fromIdenticalFallback) {
+						lastSettledBlockId = entry.blockId;
+					} else {
+						remaining.push(entry);
+					}
+				}
+				pendingTails = remaining;
+			}
+			unclaimedLines = [];
+			pendingSubmittedCommand = trimmed;
+			identicalViewportCandidate = [];
 		},
 
 		blocks(): readonly CommandBlock[] {
@@ -2982,6 +3181,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			baselineViewport = [];
 			lastViewport = [];
 			capturedLines = [];
+			capturedFromIdenticalFallback = false;
 			pendingTails = [];
 			unclaimedLines = [];
 			lastSettledBlockId = null;
@@ -2994,6 +3194,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			sawAltScreenSinceLastBlock = false;
 			lastFinishedKey = null;
 			altScreenActive = term.buffer.active.type === 'alternate';
+			pendingSubmittedCommand = null;
+			identicalViewportCandidate = [];
 			notify();
 		},
 

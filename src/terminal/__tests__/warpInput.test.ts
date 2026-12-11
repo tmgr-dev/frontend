@@ -309,7 +309,7 @@ describe('evaluateWarpInputMode & createWarpInputMachine', () => {
 			submittedPending: false,
 		};
 
-		expect(evaluateTerminalSurface(base, 0)).toBe('warp-empty');
+		expect(evaluateTerminalSurface(base, 0)).toBe('warp-blocks');
 		expect(evaluateTerminalSurface(base, 3)).toBe('warp-blocks');
 		// Any running foreground command (!atPrompt or submittedPending) -> 100% raw-pty so xterm keeps input
 		expect(evaluateTerminalSurface({ ...base, atPrompt: false }, 3)).toBe(
