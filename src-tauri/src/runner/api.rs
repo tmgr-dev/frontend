@@ -348,6 +348,10 @@ pub fn kill_shell(conn: &mut Conn, id: &str, force: bool) -> Result<(), ConnErro
   conn.call(method::SESSIONS_KILL, serde_json::json!({"id": id, "signal": signal})).map(drop)
 }
 
+pub fn remove_session(conn: &mut Conn, id: &str) -> Result<(), ConnError> {
+  conn.call(method::SESSIONS_REMOVE, serde_json::json!({"id": id})).map(drop)
+}
+
 pub fn autopilot_status(conn: &mut Conn) -> Result<AutopilotStatus, ConnError> {
   let value = conn.call(method::AUTOPILOT_STATUS, Value::Null).map_err(autopilot_error)?;
   serde_json::from_value(value).map_err(|_| ConnError::Failed("Agent runner sent an unreadable autopilot status".to_owned()))

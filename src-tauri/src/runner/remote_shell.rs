@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use tmgr_ipc::api::{limits, ServerMsg, ShellState, State};
 use zeroize::Zeroizing;
 
-use super::api::{state_from_ipc, Detail};
+use super::api::{state_from_ipc, Detail, StateKind};
 use super::conn::{valid_session_id, MAX_INPUT};
 use super::pump::{run_attach_with, Shared, TermFrame};
 use super::sanitize;
@@ -799,7 +799,12 @@ impl RemoteShells {
     link.send(&json!({"op": "list"}))?;
     let result = link.reply(OP_TIMEOUT)?;
     let shells = result.get("shells").and_then(Value::as_array).ok_or_else(|| NO_ANSWER.to_owned())?;
-    let parsed: Vec<(String, ShellSession)> = shells.iter().take(limits::MAX_SHELLS).filter_map(session_from_view).collect();
+    let parsed: Vec<(String, ShellSession)> = shells
+      .iter()
+      .take(limits::MAX_SHELLS)
+      .filter_map(session_from_view)
+      .filter(|(_, s)| s.state.kind != StateKind::Exited)
+      .collect();
     lock(&self.inner.tokens).retain(|_, t| t.machine != machine || parsed.iter().any(|(sid, _)| *sid == t.sid));
     let mut out = Vec::new();
     for (sid, session) in parsed {
@@ -826,7 +831,11 @@ impl RemoteShells {
     let (sid, _) = self.resolve(machine, token)?;
     let link = self.op_link(&name)?;
     link.send(&json!({"op": "kill", "session": sid, "force": force}))?;
-    link.reply(OP_TIMEOUT).map(drop)
+    match link.reply(OP_TIMEOUT) {
+      Ok(_) => Ok(()),
+      Err(e) if e.contains("not_running") || e.contains("session is not running") => Ok(()),
+      Err(e) => Err(e),
+    }
   }
 
   pub fn attach(&self, label: &str, machine: &str, token: &str, cols: u32, rows: u32, sink: impl Fn(TermFrame) -> bool + Send + Sync + 'static) -> Result<ShellAttach, String> {

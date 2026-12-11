@@ -165,7 +165,7 @@
 						:multi="isMulti"
 						@focus="onFocus"
 						@close="closePane"
-						@ended="refresh()"
+						@ended="onSessionEnded"
 						@program="onProgram"
 					/>
 					<div v-else class="ts-empty">
@@ -460,6 +460,8 @@
 	import {
 		groupMachines,
 		createListGuard,
+		isAlreadyGoneError,
+		isLiveShell,
 		loadMachines,
 		LOCAL_MACHINE,
 		remoteMachine,
@@ -659,8 +661,8 @@
 			const indexOfActive = () =>
 				tabState.value.tabs.findIndex((t) => t.id === tabState.value.active);
 
-			const listMachine = async (m: ShellMachine) => {
-				const token = listGuard.begin(m.id, !m.local);
+			const listMachine = async (m: ShellMachine, force = false) => {
+				const token = listGuard.begin(m.id, !m.local && !force);
 				if (token === null) return false;
 				try {
 					const list = await shellList(m.local ? undefined : m.id);
@@ -673,7 +675,7 @@
 					}
 					sessions.value = [
 						...sessions.value.filter((s) => (s.machine ?? 'local') !== m.id),
-						...list.map((s) => ({ ...s, machine: m.id })),
+						...list.filter(isLiveShell).map((s) => ({ ...s, machine: m.id })),
 					];
 					return true;
 				} catch (error) {
@@ -816,6 +818,21 @@
 				);
 			};
 
+			const onSessionEnded = async (sessionId: string) => {
+				const machineId = byId.value.get(sessionId)?.machine ?? 'local';
+				const machine = machines.value.find((m) => m.id === machineId);
+				if (machine && (machine.local || machine.enabled)) {
+					await listMachine(machine, true);
+				} else {
+					await refresh();
+				}
+				if (disposed || byId.value.has(sessionId)) return;
+				for (const tab of [...tabState.value.tabs]) {
+					updateLayout(tab.id, (l) => removeSession(l, sessionId));
+				}
+				void nextTick(focusActivePane);
+			};
+
 			const killConfirmed = async () => {
 				const target = confirmKill.value;
 				confirmKill.value = null;
@@ -824,7 +841,11 @@
 					await shellKill(remoteMachine(target.machine), target.id);
 					sessions.value = sessions.value.filter((s) => s.id !== target.id);
 				} catch (error) {
-					say(String(error));
+					if (isAlreadyGoneError(error)) {
+						sessions.value = sessions.value.filter((s) => s.id !== target.id);
+					} else {
+						say(String(error));
+					}
 				}
 				for (const tab of [...tabState.value.tabs]) {
 					updateLayout(tab.id, (l) => removeSession(l, target.id));
@@ -1135,6 +1156,7 @@
 				selectTab,
 				onFocus,
 				onProgram,
+				onSessionEnded,
 				refresh,
 				killConfirmed,
 				pick,

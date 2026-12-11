@@ -69,13 +69,21 @@ export interface MachineGroup {
 	hint: string | null;
 }
 
+export const isLiveShell = (session: ShellSession): boolean =>
+	session.state.kind !== 'exited';
+
+export const isAlreadyGoneError = (error: unknown): boolean =>
+	/not_running|session is not running|session not found/i.test(String(error));
+
 export const groupMachines = (
 	machines: ShellMachine[],
 	sessions: ShellSession[],
 ): MachineGroup[] =>
 	machines.map((machine) => ({
 		machine,
-		sessions: sessions.filter((s) => (s.machine ?? LOCAL_ID) === machine.id),
+		sessions: sessions.filter(
+			(s) => (s.machine ?? LOCAL_ID) === machine.id && isLiveShell(s),
+		),
 		plusTitle: machine.enabled
 			? `New terminal on ${machine.name}`
 			: (machine.reason ?? `${machine.name} is unavailable`),

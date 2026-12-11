@@ -2,6 +2,8 @@ import { createLayout, deserializeLayout, setSession } from '../layout';
 import {
 	createListGuard,
 	groupMachines,
+	isAlreadyGoneError,
+	isLiveShell,
 	loadMachines,
 	LOCAL_MACHINE,
 	submitNewTerminal,
@@ -33,12 +35,16 @@ const old: ShellMachine = {
 		'Update tmgr on this Mac to use remote shells (needs 1.0.225 or newer).',
 };
 
-const session = (id: string, machine?: string): ShellSession => ({
+const session = (
+	id: string,
+	machine?: string,
+	kind: ShellSession['state']['kind'] = 'working',
+): ShellSession => ({
 	id,
 	machine,
 	name: `n-${id}`,
 	cwd: '/work/x',
-	state: { kind: 'working', sinceMs: 0, detail: null },
+	state: { kind, sinceMs: 0, detail: null },
 	createdMs: 0,
 	program: [],
 	shell: null,
@@ -64,6 +70,31 @@ describe('machines', () => {
 		expect(groups.map((g) => g.machine.name)).toEqual(['This Mac', 'studio']);
 		expect(groups[0].sessions.map((s) => s.id)).toEqual(['a', 'b']);
 		expect(groups[1].sessions.map((s) => s.id)).toEqual(['c']);
+	});
+
+	it('excludes exited shells from sidebar groups', () => {
+		const groups = groupMachines(
+			[LOCAL_MACHINE, studio],
+			[
+				session('live-local', 'local', 'working'),
+				session('dead-local', 'local', 'exited'),
+				session('live-remote', studio.id, 'waiting'),
+				session('dead-remote', studio.id, 'exited'),
+			],
+		);
+		expect(groups[0].sessions.map((s) => s.id)).toEqual(['live-local']);
+		expect(groups[1].sessions.map((s) => s.id)).toEqual(['live-remote']);
+		expect(isLiveShell(session('x', 'local', 'working'))).toBe(true);
+		expect(isLiveShell(session('x', 'local', 'exited'))).toBe(false);
+	});
+
+	it('recognizes already-gone kill errors without masking real errors', () => {
+		expect(isAlreadyGoneError('not_running: session is not running')).toBe(
+			true,
+		);
+		expect(isAlreadyGoneError(new Error('session not found'))).toBe(true);
+		expect(isAlreadyGoneError('The tmgr runner is not running')).toBe(false);
+		expect(isAlreadyGoneError('permission denied')).toBe(false);
 	});
 
 	it('disabled machine shows its reason as title and hint', () => {

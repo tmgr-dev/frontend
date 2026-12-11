@@ -1,11 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tmgr_ipc::api::{caps, limits, method, BlockKind, ClientMsg, ProgramRecord, ProgramState, Resize, Scroll, SessionInfo, SessionKind, ShellCommand, ShellCreateParams, ShellState, ShellSuggest, SuggestSource};
 
-use super::api::{self, state_from_ipc, Detail, RunnerState};
+use super::api::{self, state_from_ipc, Detail, RunnerState, StateKind};
 use super::conn::{valid_session_id, ConnError, MAX_INPUT};
 use super::pump::{run_attach, TermFrame};
 use super::sanitize;
@@ -20,6 +21,13 @@ pub const UPDATE_SHELL: &str = "Update the tmgr runner to open terminals";
 pub const NOT_RUNNING: &str = "The tmgr runner is not running";
 pub const TURNED_OFF: &str = "Agent runner is turned off";
 pub const TERMINAL_CLOSED: &str = "terminal closed";
+
+const REMOVE_WAIT: Duration = Duration::from_millis(1500);
+const REMOVE_POLL: Duration = Duration::from_millis(50);
+
+fn is_code(e: &ConnError, code: &str) -> bool {
+  matches!(e, ConnError::Failed(m) if m == code || m.strip_prefix(code).is_some_and(|r| r.starts_with(':')))
+}
 
 fn clean(s: &Option<String>, max: usize) -> Option<String> {
   s.as_deref().map(|s| sanitize::text(s, max)).filter(|s| !s.is_empty())
@@ -282,10 +290,30 @@ impl Runner {
 
   pub fn shell_list(&self) -> Result<Vec<ShellSession>, String> {
     self.gate()?;
-    let mut ids = lock(&self.0.shell_ids);
-    let infos = api::list_infos(&mut self.connect()?.0).map_err(err)?;
+    let mut conn = self.connect()?.0;
+    let infos = api::list_infos(&mut conn).map_err(err)?;
     self.note_kinds(&infos);
-    let mut out: Vec<ShellSession> = infos.into_iter().filter_map(ShellSession::from_info).collect();
+    let mut out = Vec::new();
+    let mut exited = Vec::new();
+    for info in infos {
+      let Some(session) = ShellSession::from_info(info) else {
+        continue;
+      };
+      if session.state.kind == StateKind::Exited {
+        exited.push(session.id);
+      } else {
+        out.push(session);
+      }
+    }
+    if !exited.is_empty() {
+      let attached: HashSet<String> = lock(&self.0.shells).values().map(|e| e.sid.clone()).collect();
+      for sid in exited {
+        if !attached.contains(&sid) {
+          let _ = api::remove_session(&mut conn, &sid);
+        }
+      }
+    }
+    let mut ids = lock(&self.0.shell_ids);
     ids.retain(|_, sid| out.iter().any(|s| s.id == *sid));
     for s in &mut out {
       s.id = Self::token_for(&mut ids, &s.id)?;
@@ -424,7 +452,29 @@ impl Runner {
     if info.kind != Some(SessionKind::Shell) {
       return Err("not a terminal session".to_owned());
     }
-    api::kill_shell(&mut conn, sid, force).map_err(err)
+    if info.state.kind == StateKind::Exited {
+      return match api::remove_session(&mut conn, sid) {
+        Ok(()) => Ok(()),
+        Err(ref e) if is_code(e, "not_found") => Ok(()),
+        Err(e) => Err(err(e)),
+      };
+    }
+    match api::kill_shell(&mut conn, sid, force) {
+      Ok(()) => {}
+      Err(ref e) if is_code(e, "not_running") => {}
+      Err(e) => return Err(err(e)),
+    }
+    let deadline = Instant::now() + REMOVE_WAIT;
+    loop {
+      match api::remove_session(&mut conn, sid) {
+        Ok(()) => return Ok(()),
+        Err(ref e) if is_code(e, "not_found") => return Ok(()),
+        Err(ref e) if is_code(e, "busy") && Instant::now() < deadline => {
+          std::thread::sleep(REMOVE_POLL);
+        }
+        Err(_) => return Ok(()),
+      }
+    }
   }
 
   pub(super) fn drain_shells(&self) -> Vec<ShellEntry> {
@@ -707,8 +757,45 @@ mod tests {
     r.shell_kill(&id, false).unwrap();
     r.shell_kill(&id, true).unwrap();
     drop(r);
-    let signals: Vec<Value> = requests(&servers).into_iter().filter(|q| q["method"] == "sessions.kill").map(|q| q["params"].clone()).collect();
+    let reqs = requests(&servers);
+    let signals: Vec<Value> = reqs.iter().filter(|q| q["method"] == "sessions.kill").map(|q| q["params"].clone()).collect();
     assert_eq!(signals, [json!({"id": SHELL, "signal": "hup"}), json!({"id": SHELL, "signal": "kill"})]);
+    let removes: Vec<Value> = reqs.iter().filter(|q| q["method"] == "sessions.remove").map(|q| q["params"].clone()).collect();
+    assert_eq!(removes, [json!({"id": SHELL}), json!({"id": SHELL})]);
+  }
+
+  #[test]
+  fn kill_on_exited_shell_removes_without_sending_kill() {
+    const EXITED: &str = "s_exitedshll";
+    let (r, servers, _d) = shell_runner(|m| {
+      let mut s = shell_session(EXITED, 40);
+      s["state"] = json!({"kind": "exited", "since_ms": 2, "detail": "done", "exit_code": 0});
+      m.sessions.push(s);
+    });
+    let tok = "a".repeat(32);
+    lock(&r.0.shell_ids).insert(tok.clone(), EXITED.to_owned());
+    r.shell_kill(&tok, false).unwrap();
+    drop(r);
+    let reqs = requests(&servers);
+    assert!(!reqs.iter().any(|q| q["method"] == "sessions.kill"), "should not call sessions.kill on exited shell");
+    let removes: Vec<Value> = reqs.iter().filter(|q| q["method"] == "sessions.remove").map(|q| q["params"].clone()).collect();
+    assert_eq!(removes, [json!({"id": EXITED})]);
+  }
+
+  #[test]
+  fn shell_list_excludes_and_reaps_exited_shells() {
+    const EXITED: &str = "s_exitedshll";
+    let (r, servers, _d) = shell_runner(|m| {
+      let mut s = shell_session(EXITED, 40);
+      s["state"] = json!({"kind": "exited", "since_ms": 2, "detail": "done", "exit_code": 0});
+      m.sessions.push(s);
+    });
+    let listed = r.shell_list().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().all(|s| s.state.kind != StateKind::Exited));
+    drop(r);
+    let removes: Vec<Value> = requests(&servers).into_iter().filter(|q| q["method"] == "sessions.remove").map(|q| q["params"].clone()).collect();
+    assert_eq!(removes, [json!({"id": EXITED})]);
   }
 
   #[test]

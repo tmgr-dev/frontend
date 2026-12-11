@@ -140,10 +140,20 @@ fn handle(mock: &Mock, method: &str, params: &Value) -> Result<Value, ErrorBody>
       None => Err(err(ErrorCode::InvalidParams, "profile is required")),
     },
     "sessions.kill" => match params["signal"].as_str() {
-      Some("term" | "kill" | "int" | "hup") => Ok(Value::Null),
+      Some("term" | "kill" | "int" | "hup") => {
+        let exited = params["id"].as_str().is_some_and(|id| {
+          mock.sessions.iter().any(|s| s["id"].as_str() == Some(id) && s["state"]["kind"].as_str() == Some("exited"))
+        });
+        if exited {
+          Err(err(ErrorCode::NotRunning, "session is not running"))
+        } else {
+          Ok(Value::Null)
+        }
+      }
       _ => Err(err(ErrorCode::InvalidParams, "bad signal")),
     },
     "sessions.send" | "sessions.remove" if mock.busy => Err(err(ErrorCode::Busy, "input queue is full")),
+    "sessions.remove" => Ok(Value::Null),
     "autopilot.status" => Ok(json!({"running": true, "pid": 4242, "status": {"rule": "all", "mode": "pr", "runs": [{"task": "TM-1"}]}})),
     "autopilot.control" => match params["command"].as_str() {
       Some("pause" | "resume" | "stop" | "suspend") => Ok(json!({"seq": 7})),
