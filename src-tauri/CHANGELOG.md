@@ -3,6 +3,12 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.331 — 2026-12-11
+
+- Terminal (Warp Mode): fixed fast commands whose output exceeds one viewport (such as `ls -la ~` or `seq 1 60`, including identical consecutive runs) rendering empty blocks instead of their captured output.
+- Terminal (Warp Mode): brand-new terminals now open with a clean dark canvas above the Warp Input dock (no duplicate raw shell prompt at the top) and immediately focus the Warp Input editor on creation or tab/session switch.
+- Terminal: killing a terminal session now immediately closes its pane/tab instead of leaving an empty tab in the tab bar.
+
 ## 0.9.330 — 2026-12-11
 
 - Terminal: redesigned Warp Mode in the **Warp Classic × TMGR Agentic** hybrid aesthetic — seamless dark surface with hairline dividers, hover-only left-gutter selection checkboxes and floating block actions, expanded ANSI-colored command output by default, 1-click `✦ Ask agent what's wrong →` pill on failed commands, docked multi-select bar (`Send to Manager Chat ▾`), and a borderless bottom dock with a `$ Shell | # AI` mode switcher.
