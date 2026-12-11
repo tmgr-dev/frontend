@@ -208,6 +208,7 @@
 					v-if="showPty"
 					:key="store.activeKey ?? activeSessionId"
 					:session-id="activeSessionId"
+					:machine="activePtyMachine"
 					:shortcut="ptyShortcut"
 					@back="setViewMode('chat')"
 				/>
@@ -732,6 +733,7 @@
 	import DockBackButton from '@/components/desktop/DockBackButton.vue';
 	import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
 	import { defineComponent } from 'vue';
+	import { onDecisionsChanged } from '../decisions/api';
 	import {
 		decisionsFocusCard,
 		decisionsOpenForSession,
@@ -746,10 +748,9 @@
 		onManagerStageDraft,
 		type StagedDraft,
 	} from './api';
-	import { onDecisionsChanged } from '../decisions/api';
-	import { localSessionOf, localSessionRoomKey } from './decisionLinks';
 	import { attachFilesToStore } from './clipboard';
 	import ArtifactDialog from './components/ArtifactDialog.vue';
+	import CaptureBlockedBanner from './components/CaptureBlockedBanner.vue';
 	import ChatHeader from './components/ChatHeader.vue';
 	import { handoffChain } from './handoff';
 	import ChatList from './components/ChatList.vue';
@@ -761,7 +762,6 @@
 	import GateBlockersBanner from './components/GateBlockersBanner.vue';
 	import Icon from './components/Icon.vue';
 	import InteractiveDialogCard from './components/InteractiveDialogCard.vue';
-	import CaptureBlockedBanner from './components/CaptureBlockedBanner.vue';
 	import ManagerPtyView from './components/ManagerPtyView.vue';
 	import MentionConfirmDialog from './components/MentionConfirmDialog.vue';
 	import MentionMenu from './components/MentionMenu.vue';
@@ -800,19 +800,22 @@
 		roomAgent,
 		slashHint,
 	} from './components/viewHelpers';
+	import { localSessionOf, localSessionRoomKey } from './decisionLinks';
+	import { dialogRefOf, liveDialogFor } from './dialogRefs';
 	import { useFollowersStore } from './followersStore';
 	import { copyText, renderBody } from './format';
 	import { loadResetSeen, saveResetSeen, unseenResetAt } from './historyReset';
 	import { sharedWithPhone } from './machineTree';
+	import { createNumbersController } from './numbersMode';
 	import {
-		type OpenInAppApp,
-		type OpenInAppCommand,
-		type OpenMessage,
-		type ResolvedOpenTarget,
 		closeOpenInMenu,
 		loadOpenApps,
 		openApps,
 		resolveOpenTarget,
+		type OpenInAppApp,
+		type OpenInAppCommand,
+		type OpenMessage,
+		type ResolvedOpenTarget,
 	} from './openInApp';
 	import { usePairingStore } from './pairingStore';
 	import {
@@ -824,24 +827,22 @@
 		shellColumns,
 		type PanelSide,
 	} from './panelWidths';
-	import { dialogRefOf, liveDialogFor } from './dialogRefs';
 	import { permitGroups } from './permitCards';
-	import { pollGroups, pollHidden } from './pollCards';
 	import { usePermitPolicyStore } from './permitPolicyStore';
+	import { pollGroups, pollHidden } from './pollCards';
 	import {
-		canShowLocalPty,
+		canShowPty,
 		isPtyToggleShortcut,
 		ptyShortcutLabel,
 		type RoomViewMode,
 	} from './ptyView';
 	import { useRemotePolicyStore } from './remotePolicyStore';
-	import { infoTitle } from './sessionTitle';
 	import { bindManagerResync } from './resync';
+	import { createVoiceRoutine, readStoredToken } from './routinesClient';
+	import { infoTitle } from './sessionTitle';
 	import { useManagerStore } from './store';
 	import { findMessageByFragment } from './stt/copyTargets';
 	import { isPttRelease, matchesPttHotkey } from './stt/pttHotkey';
-	import { createNumbersController } from './numbersMode';
-	import { createVoiceRoutine, readStoredToken } from './routinesClient';
 	import { sttModels, sttSettings, talkMode } from './stt/talkMode';
 	import { useTrustStore } from './trustStore';
 	import { externalVoice } from './tts/externalVoice';
@@ -990,10 +991,14 @@
 				);
 			},
 			canPty(): boolean {
-				return canShowLocalPty(this.activeInfo);
+				return canShowPty(this.activeInfo);
 			},
 			activeSessionId(): string {
 				return this.activeInfo?.room.session ?? '';
+			},
+			activePtyMachine(): string {
+				if (!this.activeInfo || this.activeInfo.local === true) return '';
+				return this.activeInfo.room.machine;
 			},
 			ptyShortcut(): string {
 				return ptyShortcutLabel();
@@ -1713,7 +1718,9 @@
 								.slice(-5)
 								.map(
 									(m) =>
-										`${isOwnerMessage(m) ? 'You' : 'They'}: ${m.body_md.trim().slice(0, 600)}`,
+										`${isOwnerMessage(m) ? 'You' : 'They'}: ${m.body_md
+											.trim()
+											.slice(0, 600)}`,
 								)
 								.join('\n'),
 						sendToRoom: (key: string, text: string) =>

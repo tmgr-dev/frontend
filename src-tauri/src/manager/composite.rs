@@ -162,6 +162,7 @@ impl ManagerBackend for CompositeBackend {
         r.can_dismiss_questions = true;
         r.can_resolve_dialog = r.room.kind == RoomKind::Session;
         r.can_interrupt = r.room.kind == RoomKind::Session && r.agent.as_deref().is_some_and(tmgr_ipc::session_ctrl::interrupt_agent);
+        r.can_pty = r.room.kind == RoomKind::Session;
         r.set_lifecycle_flags(true);
       }
     }
@@ -566,6 +567,7 @@ mod tests {
       can_restart: false,
       can_fork: false,
       can_close: false,
+      can_pty: false,
     }
   }
 
@@ -1462,6 +1464,7 @@ mod tests {
         session_lifecycle: false,
         switch_models: Default::default(),
         folders: true,
+        can_pty: false,
       },
     };
     assert!(stored.index.is_valid());

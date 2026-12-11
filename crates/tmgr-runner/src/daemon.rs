@@ -86,6 +86,7 @@ mod mention;
 mod permit_policy;
 mod permitrelay;
 mod pollrelay;
+mod ptyrelay;
 mod remote_policy;
 mod sessionctrlrelay;
 mod shell;

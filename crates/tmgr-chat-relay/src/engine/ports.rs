@@ -266,3 +266,29 @@ pub trait FolderResSink: Send + Sync {
         payload: serde_json::Value,
     );
 }
+
+/// Runs under the engine lock: implementations must only enqueue (try_send) and never call back into the engine.
+/// Only a runner engine calls this. The sender is a trusted, joined, non-revoked owner device
+/// pinned as exactly `desktop` or `mobile` (`kind`) — never `terminal`, `runner`, or unpinned.
+pub trait PtyReqSink: Send + Sync {
+    fn deliver_pty_req(
+        &self,
+        from_device: &str,
+        from_fp: &str,
+        kind: PermitSenderKind,
+        msg_id: &str,
+        payload: serde_json::Value,
+    );
+}
+
+/// Runs under the engine lock: implementations must only enqueue (try_send) and never call back into the engine.
+/// Only desktop/mobile engines call this. The sender is a trusted, joined, non-revoked `runner`.
+pub trait PtyResSink: Send + Sync {
+    fn deliver_pty_res(
+        &self,
+        from_device: &str,
+        from_fp: &str,
+        msg_id: &str,
+        payload: serde_json::Value,
+    );
+}

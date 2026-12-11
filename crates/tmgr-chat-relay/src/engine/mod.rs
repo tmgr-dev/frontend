@@ -29,8 +29,8 @@ use tmgr_phone::Error;
 
 pub use ports::{
     ActivitySubSink, ArtifactReqSink, ArtifactResSink, ChatSink, FolderReqSink, FolderResSink,
-    KeyStore, MemKeyStore, PermitOkSink, PollSink, ReceiptSink, RoomsSink, RpcSink,
-    SessionCtrlReqSink, SessionCtrlResSink, Slot, SpawnKeySink, SpawnOkSink, SwitchOkSink,
+    KeyStore, MemKeyStore, PermitOkSink, PollSink, PtyReqSink, PtyResSink, ReceiptSink, RoomsSink,
+    RpcSink, SessionCtrlReqSink, SessionCtrlResSink, Slot, SpawnKeySink, SpawnOkSink, SwitchOkSink,
     Transport,
 };
 pub use trust_state::{
@@ -954,6 +954,8 @@ pub struct RelayEngine<T: Transport, K: KeyStore, S: ChatSink> {
     session_ctrl_res: Option<Arc<dyn SessionCtrlResSink>>,
     folder_req: Option<Arc<dyn FolderReqSink>>,
     folder_res: Option<Arc<dyn FolderResSink>>,
+    pty_req: Option<Arc<dyn PtyReqSink>>,
+    pty_res: Option<Arc<dyn PtyResSink>>,
     core: Mutex<Core>,
 }
 
@@ -1007,6 +1009,8 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             session_ctrl_res: None,
             folder_req: None,
             folder_res: None,
+            pty_req: None,
+            pty_res: None,
             core: Mutex::new(core),
         })
     }
@@ -1097,6 +1101,16 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
 
     pub fn with_folder_res_sink(mut self, sink: Arc<dyn FolderResSink>) -> Self {
         self.folder_res = Some(sink);
+        self
+    }
+
+    pub fn with_pty_req_sink(mut self, sink: Arc<dyn PtyReqSink>) -> Self {
+        self.pty_req = Some(sink);
+        self
+    }
+
+    pub fn with_pty_res_sink(mut self, sink: Arc<dyn PtyResSink>) -> Self {
+        self.pty_res = Some(sink);
         self
     }
 
@@ -1908,6 +1922,134 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
                     &opened.id,
                     opened.payload,
                 );
+            }
+            c.unsaved = true;
+            c.st.seen.push(Seen {
+                from: opened.from,
+                id: opened.id,
+                at: opened.sent_at,
+            });
+            c.st.seen
+                .retain(|s| s.at.saturating_add(SEEN_TTL_MS) >= now);
+            trim_seen(&mut c.st.seen, MAX_SEEN, &mut c.st.seen_floor);
+            return Ok(None);
+        }
+        if opened.kind == tmgr_ipc::pty_relay::RELAY_REQ_KIND {
+            let own = c.identity.as_ref().map(|i| i.device_id.as_str());
+            let kind = match sender_kind(c, &opened.from, &opened.from_fp) {
+                Some("desktop") => Some(tmgr_spawn_auth::PermitSenderKind::Desktop),
+                Some("mobile") => Some(tmgr_spawn_auth::PermitSenderKind::Mobile),
+                _ => None,
+            };
+            if !opened.trusted
+                || !c.st.joined
+                || self.kind != "runner"
+                || Some(opened.from.as_str()) == own
+                || !c
+                    .st
+                    .trusted
+                    .iter()
+                    .any(|d| d.id == opened.from && d.fp == opened.from_fp)
+                || c.st.revoked.contains(&opened.from_fp)
+                || c.st
+                    .pending_revokes
+                    .iter()
+                    .any(|p| p.target_fp == opened.from_fp)
+                || kind.is_none()
+                || !opened.id.starts_with("pq_")
+            {
+                c.drop_reason = Some("pty request from an unauthorized sender");
+                return Ok(None);
+            }
+            if opened.sent_at.saturating_add(SEEN_TTL_MS) < now
+                || c.st
+                    .seen_floor
+                    .get(&opened.from)
+                    .is_some_and(|f| opened.sent_at <= *f)
+            {
+                c.drop_reason = Some("replayed or too old");
+                return Ok(None);
+            }
+            if c.st
+                .seen
+                .iter()
+                .any(|s| s.from == opened.from && s.id == opened.id)
+            {
+                return Ok(None);
+            }
+            let payload_len = serde_json::to_vec(&opened.payload).map_or(usize::MAX, |v| v.len());
+            if payload_len > tmgr_ipc::pty_relay::MAX_REQ_PAYLOAD_BYTES
+                || opened.payload.get("v").and_then(Value::as_u64) != Some(1)
+            {
+                c.drop_reason = Some("malformed or oversized pty request");
+                return Ok(None);
+            }
+            if let (Some(sink), Some(sender_kind)) = (&self.pty_req, kind) {
+                sink.deliver_pty_req(
+                    &opened.from,
+                    &opened.from_fp,
+                    sender_kind,
+                    &opened.id,
+                    opened.payload,
+                );
+            }
+            c.unsaved = true;
+            c.st.seen.push(Seen {
+                from: opened.from,
+                id: opened.id,
+                at: opened.sent_at,
+            });
+            c.st.seen
+                .retain(|s| s.at.saturating_add(SEEN_TTL_MS) >= now);
+            trim_seen(&mut c.st.seen, MAX_SEEN, &mut c.st.seen_floor);
+            return Ok(None);
+        }
+        if opened.kind == tmgr_ipc::pty_relay::RELAY_RES_KIND {
+            let sender_kind_ok = sender_kind(c, &opened.from, &opened.from_fp) == Some("runner");
+            if !opened.trusted
+                || !c.st.joined
+                || !matches!(self.kind.as_str(), "desktop" | "mobile")
+                || !c
+                    .st
+                    .trusted
+                    .iter()
+                    .any(|d| d.id == opened.from && d.fp == opened.from_fp)
+                || c.st.revoked.contains(&opened.from_fp)
+                || c.st
+                    .pending_revokes
+                    .iter()
+                    .any(|p| p.target_fp == opened.from_fp)
+                || !sender_kind_ok
+                || !opened.id.starts_with("ps_")
+            {
+                c.drop_reason = Some("pty response from an unauthorized sender");
+                return Ok(None);
+            }
+            if opened.sent_at.saturating_add(SEEN_TTL_MS) < now
+                || c.st
+                    .seen_floor
+                    .get(&opened.from)
+                    .is_some_and(|f| opened.sent_at <= *f)
+            {
+                c.drop_reason = Some("replayed or too old");
+                return Ok(None);
+            }
+            if c.st
+                .seen
+                .iter()
+                .any(|s| s.from == opened.from && s.id == opened.id)
+            {
+                return Ok(None);
+            }
+            let payload_len = serde_json::to_vec(&opened.payload).map_or(usize::MAX, |v| v.len());
+            if payload_len > tmgr_ipc::pty_relay::MAX_RES_PAYLOAD_BYTES
+                || opened.payload.get("v").and_then(Value::as_u64) != Some(1)
+            {
+                c.drop_reason = Some("malformed or oversized pty response");
+                return Ok(None);
+            }
+            if let Some(sink) = &self.pty_res {
+                sink.deliver_pty_res(&opened.from, &opened.from_fp, &opened.id, opened.payload);
             }
             c.unsaved = true;
             c.st.seen.push(Seen {
@@ -3022,6 +3164,96 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
         self.seal_and_post(
             c,
             tmgr_ipc::session_ctrl::RELAY_RES_KIND,
+            &msg_id,
+            payload,
+            &targets,
+            false,
+        )?;
+        self.save_now(c)
+    }
+
+    /// Send an E2E remote agent PTY request from a paired Desktop or Mobile device to a pinned runner `(device, fp)`.
+    pub fn send_pty_req(
+        &self,
+        runner_device: &str,
+        runner_fp: &str,
+        payload: &Value,
+    ) -> Result<(), String> {
+        if !matches!(self.kind.as_str(), "desktop" | "mobile") {
+            return Err("only desktop or mobile devices can send pty requests".into());
+        }
+        if serde_json::to_vec(payload).map_err(err)?.len()
+            > tmgr_ipc::pty_relay::MAX_REQ_PAYLOAD_BYTES
+        {
+            return Err("pty request exceeds relay size limit".into());
+        }
+        let msg_id = random_msg_id(tmgr_ipc::pty_relay::RELAY_REQ_KIND).map_err(err)?;
+        let mut g = self.lock();
+        let c = &mut *g;
+        self.ensure_registered(c)?;
+        let (id, _) = Self::own(c)?;
+        if !c.st.joined || !c.st.trusted.iter().any(|d| d.id == id.device_id) {
+            return Err("this device is not a trusted member of the chat yet".into());
+        }
+        let targets: Vec<Dev> =
+            c.st.trusted
+                .iter()
+                .filter(|d| {
+                    d.id == runner_device
+                        && d.fp == runner_fp
+                        && d.id != id.device_id
+                        && !c.st.revoked.contains(&d.fp)
+                        && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp)
+                        && c.st.kind_of(&d.id, &d.fp) == Some("runner")
+                })
+                .cloned()
+                .collect();
+        if targets.len() != 1 {
+            return Err("the target runner device is not trusted".into());
+        }
+        self.seal_and_post(
+            c,
+            tmgr_ipc::pty_relay::RELAY_REQ_KIND,
+            &msg_id,
+            payload,
+            &targets,
+            false,
+        )?;
+        self.save_now(c)
+    }
+
+    /// Send an E2E remote agent PTY response from a runner back to the exact requesting Desktop/Mobile `(device, fp)`.
+    pub fn send_pty_res(&self, device: &str, fp: &str, payload: &Value) -> Result<(), String> {
+        if self.kind != "runner" {
+            return Err("only a runner can send pty responses".into());
+        }
+        if serde_json::to_vec(payload).map_err(err)?.len()
+            > tmgr_ipc::pty_relay::MAX_RES_PAYLOAD_BYTES
+        {
+            return Err("pty response exceeds relay size limit".into());
+        }
+        let msg_id = random_msg_id(tmgr_ipc::pty_relay::RELAY_RES_KIND).map_err(err)?;
+        let mut g = self.lock();
+        let c = &mut *g;
+        self.ensure_registered(c)?;
+        let (id, _) = Self::own(c)?;
+        if !c.st.joined || !c.st.trusted.iter().any(|d| d.id == id.device_id) {
+            return Err("this device is not a trusted member of the chat yet".into());
+        }
+        let targets: Vec<Dev> = Self::owner_targets(c, &id.device_id, Some(&[device.to_owned()]))
+            .into_iter()
+            .filter(|d| {
+                d.fp == fp
+                    && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp)
+                    && matches!(c.st.kind_of(&d.id, &d.fp), Some("desktop" | "mobile"))
+            })
+            .collect();
+        if targets.len() != 1 {
+            return Err("the requesting owner device is not trusted".into());
+        }
+        self.seal_and_post(
+            c,
+            tmgr_ipc::pty_relay::RELAY_RES_KIND,
             &msg_id,
             payload,
             &targets,

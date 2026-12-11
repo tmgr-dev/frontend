@@ -89,10 +89,23 @@ pub(crate) struct TermHandle {
   sock: Sock,
 }
 
+struct RemotePtyHandle {
+  shared: Arc<Shared>,
+  stream_id: String,
+  relay: Arc<dyn crate::manager::relay::port::RelayPort>,
+  last_remote_seq: AtomicU64,
+}
+
+#[derive(Clone)]
+enum ManagerTerm {
+  Local { sid: String, handle: Arc<TermHandle> },
+  Remote(Arc<RemotePtyHandle>),
+}
+
 struct ManagerTerms {
   next_attach_id: u64,
   gen: u64,
-  handles: HashMap<u64, (String, Arc<TermHandle>)>,
+  handles: HashMap<u64, ManagerTerm>,
 }
 
 struct Inner {
@@ -615,9 +628,34 @@ impl Runner {
     }
   }
 
-  fn manager_term(&self, attach_id: u64) -> Result<(String, Arc<TermHandle>), String> {
-    self.gate()?;
-    lock(&self.0.manager_terms).handles.get(&attach_id).cloned().ok_or_else(|| "not attached".to_owned())
+  fn close_manager_term(t: &ManagerTerm) {
+    match t {
+      ManagerTerm::Local { handle, .. } => Self::close_term(handle),
+      ManagerTerm::Remote(r) => {
+        r.shared.stopped.store(true, Ordering::SeqCst);
+        r.relay.pty_close(&r.stream_id);
+      }
+    }
+  }
+
+  fn runner_state_from_str(s: &str) -> RunnerState {
+    let kind = match s {
+      "starting" => tmgr_ipc::api::StateKind::Starting,
+      "working" => tmgr_ipc::api::StateKind::Working,
+      "waiting" => tmgr_ipc::api::StateKind::Waiting,
+      "blocked" => tmgr_ipc::api::StateKind::Blocked,
+      "exited" => tmgr_ipc::api::StateKind::Exited,
+      _ => tmgr_ipc::api::StateKind::Waiting,
+    };
+    RunnerState { kind, since_ms: 0, detail: None, exit_code: None }
+  }
+
+  fn manager_term(&self, attach_id: u64) -> Result<ManagerTerm, String> {
+    let entry = lock(&self.0.manager_terms).handles.get(&attach_id).cloned().ok_or_else(|| "not attached".to_owned())?;
+    if matches!(entry, ManagerTerm::Local { .. }) {
+      self.gate()?;
+    }
+    Ok(entry)
   }
 
   pub fn begin_manager_attach(&self) -> ManagerAttachTicket {
@@ -665,7 +703,7 @@ impl Runner {
     let state = state_from_value(&found["state"], Detail::Text).unwrap_or(session.state.clone());
 
     let (handle, mut reader) = self.open_attach(sid, cols, rows, sink)?;
-    let old_handles: Vec<Arc<TermHandle>> = {
+    let old_handles: Vec<ManagerTerm> = {
       let mut m = lock(&self.0.manager_terms);
       if !self.enabled() || self.0.disable_gen.load(Ordering::SeqCst) != disable_gen {
         drop(m);
@@ -677,19 +715,19 @@ impl Runner {
         Self::close_term(&handle);
         return Err(e);
       }
-      let prev: Vec<Arc<TermHandle>> = m.handles.drain().map(|(_, (_, h))| h).collect();
-      m.handles.insert(ticket.attach_id, (sid.to_owned(), handle.clone()));
+      let prev: Vec<ManagerTerm> = m.handles.drain().map(|(_, t)| t).collect();
+      m.handles.insert(ticket.attach_id, ManagerTerm::Local { sid: sid.to_owned(), handle: handle.clone() });
       prev
     };
     for old in old_handles {
-      Self::close_term(&old);
+      Self::close_manager_term(&old);
     }
 
     let (me, h, sid_owned, aid) = (self.clone(), handle.clone(), sid.to_owned(), ticket.attach_id);
     let spawned = std::thread::Builder::new().name("manager-pty".into()).spawn(move || {
       run_attach(&mut reader, &sid_owned, &h.shared);
       let mut m = lock(&me.0.manager_terms);
-      if m.handles.get(&aid).is_some_and(|(_, cur)| Arc::ptr_eq(cur, &h)) {
+      if matches!(m.handles.get(&aid), Some(ManagerTerm::Local { handle: cur, .. }) if Arc::ptr_eq(cur, &h)) {
         m.handles.remove(&aid);
       }
     });
@@ -700,47 +738,197 @@ impl Runner {
     Ok(ManagerTermInfo { attach_id: ticket.attach_id, session: session.id, name: session.name, task: session.task, state })
   }
 
+  pub fn manager_term_attach_remote_with_ticket(
+    &self,
+    ticket: ManagerAttachTicket,
+    relay: Arc<dyn crate::manager::relay::port::RelayPort>,
+    room: crate::manager::backend::RoomRef,
+    cols: u32,
+    rows: u32,
+    sink: impl Fn(TermFrame) -> bool + Send + Sync + 'static,
+  ) -> Result<ManagerTermInfo, String> {
+    Self::check_manager_ticket_locked(&lock(&self.0.manager_terms), ticket)?;
+    let (cols, rows) = clamp_size(cols, rows);
+    let stream = relay.pty_open(&room, cols, rows)?;
+    let shared = Arc::new(Shared::new_with_viewport(sink, cols, rows));
+    let handle = Arc::new(RemotePtyHandle {
+      shared,
+      stream_id: stream.stream_id.clone(),
+      relay: relay.clone(),
+      last_remote_seq: AtomicU64::new(0),
+    });
+
+    let old_handles: Vec<ManagerTerm> = {
+      let mut m = lock(&self.0.manager_terms);
+      if let Err(e) = Self::check_manager_ticket_locked(&m, ticket) {
+        drop(m);
+        relay.pty_close(&handle.stream_id);
+        return Err(e);
+      }
+      let prev: Vec<ManagerTerm> = m.handles.drain().map(|(_, t)| t).collect();
+      m.handles.insert(ticket.attach_id, ManagerTerm::Remote(handle.clone()));
+      prev
+    };
+    for old in old_handles {
+      Self::close_manager_term(&old);
+    }
+
+    let info = ManagerTermInfo {
+      attach_id: ticket.attach_id,
+      session: stream.session,
+      name: stream.name,
+      task: stream.task.map(TaskRef::from),
+      state: Self::runner_state_from_str(&stream.state),
+    };
+    let rx = stream.rx;
+    let (me, h, aid) = (self.clone(), handle.clone(), ticket.attach_id);
+    let spawned = std::thread::Builder::new().name("manager-remote-pty".into()).spawn(move || {
+      let mut expected_seq: u64 = 1;
+      let mut missed_keepalives: u32 = 0;
+      loop {
+        if h.shared.stopped.load(Ordering::SeqCst) {
+          break;
+        }
+        match rx.recv_timeout(Duration::from_secs(30)) {
+          Ok(tmgr_ipc::pty_relay::PtyRelayRes::Screen { seq, push, .. }) => {
+            missed_keepalives = 0;
+            if seq < expected_seq {
+              continue;
+            }
+            let Ok(screen_push) = serde_json::from_value::<render::ScreenPush>(push) else {
+              h.shared.finish("malformed terminal frame".to_owned());
+              break;
+            };
+            if seq > expected_seq && !screen_push.full {
+              h.shared.finish("stream out of sync".to_owned());
+              break;
+            }
+            expected_seq = seq + 1;
+            h.last_remote_seq.store(seq, Ordering::Relaxed);
+            h.shared.push(&screen_push);
+          }
+          Ok(tmgr_ipc::pty_relay::PtyRelayRes::State { state, .. }) => {
+            missed_keepalives = 0;
+            h.shared.state(Self::runner_state_from_str(&state));
+          }
+          Ok(tmgr_ipc::pty_relay::PtyRelayRes::Closed { reason, .. }) => {
+            let clean = sanitize::text(&reason, 200);
+            h.shared.finish(if clean.is_empty() { "closed".to_owned() } else { clean });
+            break;
+          }
+          Ok(tmgr_ipc::pty_relay::PtyRelayRes::Error { error, .. }) => {
+            let clean = sanitize::text(&error.message, 200);
+            h.shared.finish(if clean.is_empty() { "closed".to_owned() } else { clean });
+            break;
+          }
+          Ok(tmgr_ipc::pty_relay::PtyRelayRes::Attached { .. }) => {}
+          Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            if !h.shared.stopped.load(Ordering::SeqCst) {
+              missed_keepalives += 1;
+              if missed_keepalives > 3 {
+                h.shared.finish("remote runner timed out".to_owned());
+                break;
+              }
+              let ack = tmgr_ipc::pty_relay::PtyRelayReq::ack(&h.stream_id, h.last_remote_seq.load(Ordering::Relaxed));
+              if h.relay.pty_send(&h.stream_id, &ack).is_err() {
+                h.shared.finish("disconnected".to_owned());
+                break;
+              }
+            }
+          }
+          Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            if !h.shared.stopped.load(Ordering::SeqCst) {
+              h.shared.finish("disconnected".to_owned());
+            }
+            break;
+          }
+        }
+      }
+      {
+        let mut m = lock(&me.0.manager_terms);
+        if matches!(m.handles.get(&aid), Some(ManagerTerm::Remote(cur)) if Arc::ptr_eq(cur, &h)) {
+          m.handles.remove(&aid);
+        }
+      }
+      h.relay.pty_close(&h.stream_id);
+    });
+    if spawned.is_err() {
+      self.manager_term_detach(ticket.attach_id);
+      return Err("could not start terminal".to_owned());
+    }
+    Ok(info)
+  }
+
   pub fn manager_term_ack(&self, attach_id: u64, seq: u64) -> Result<(), String> {
-    let (_, t) = self.manager_term(attach_id)?;
-    t.shared.ack(seq);
-    Ok(())
+    match self.manager_term(attach_id)? {
+      ManagerTerm::Local { handle, .. } => {
+        handle.shared.ack(seq);
+        Ok(())
+      }
+      ManagerTerm::Remote(r) => {
+        r.shared.ack(seq);
+        let remote_seq = r.last_remote_seq.load(Ordering::Relaxed);
+        let req = tmgr_ipc::pty_relay::PtyRelayReq::ack(&r.stream_id, remote_seq);
+        r.relay.pty_send(&r.stream_id, &req)
+      }
+    }
   }
 
   pub fn manager_term_input(&self, attach_id: u64, data: &str, binary: bool) -> Result<(), String> {
     if data.len() > MAX_INPUT {
       return Err("input too large".to_owned());
     }
-    let (sid, t) = self.manager_term(attach_id)?;
-    Self::write_input(&t, &sid, &input_bytes(data, binary)?)
+    match self.manager_term(attach_id)? {
+      ManagerTerm::Local { sid, handle } => Self::write_input(&handle, &sid, &input_bytes(data, binary)?),
+      ManagerTerm::Remote(r) => {
+        let bytes = input_bytes(data, binary)?;
+        let encoded = tmgr_ipc::pty_relay::encode_input(&bytes)?;
+        let req = tmgr_ipc::pty_relay::PtyRelayReq::input(&r.stream_id, encoded);
+        r.relay.pty_send(&r.stream_id, &req)
+      }
+    }
   }
 
   pub fn manager_term_resize(&self, attach_id: u64, cols: u32, rows: u32) -> Result<(), String> {
-    let (sid, t) = self.manager_term(attach_id)?;
     let (cols, rows) = clamp_size(cols, rows);
-    t.shared.set_viewport(cols, rows);
-    Self::send(&t, &ClientMsg::Resize(Resize { session: sid, cols, rows }))
+    match self.manager_term(attach_id)? {
+      ManagerTerm::Local { sid, handle } => {
+        handle.shared.set_viewport(cols, rows);
+        Self::send(&handle, &ClientMsg::Resize(Resize { session: sid, cols, rows }))
+      }
+      ManagerTerm::Remote(r) => {
+        r.shared.set_viewport(cols, rows);
+        let req = tmgr_ipc::pty_relay::PtyRelayReq::resize(&r.stream_id, cols, rows);
+        r.relay.pty_send(&r.stream_id, &req)
+      }
+    }
   }
 
   pub fn manager_term_scroll(&self, attach_id: u64, offset: u32) -> Result<(), String> {
-    let (sid, t) = self.manager_term(attach_id)?;
-    Self::send(&t, &ClientMsg::Scroll(Scroll { session: sid, offset }))
+    match self.manager_term(attach_id)? {
+      ManagerTerm::Local { sid, handle } => Self::send(&handle, &ClientMsg::Scroll(Scroll { session: sid, offset })),
+      ManagerTerm::Remote(r) => {
+        let req = tmgr_ipc::pty_relay::PtyRelayReq::scroll(&r.stream_id, offset);
+        r.relay.pty_send(&r.stream_id, &req)
+      }
+    }
   }
 
   pub fn manager_term_detach(&self, attach_id: u64) {
     let removed = lock(&self.0.manager_terms).handles.remove(&attach_id);
-    if let Some((_, handle)) = removed {
-      Self::close_term(&handle);
+    if let Some(handle) = removed {
+      Self::close_manager_term(&handle);
     }
   }
 
   pub fn manager_window_destroyed(&self) {
-    let entries: Vec<Arc<TermHandle>> = {
+    let entries: Vec<ManagerTerm> = {
       let mut m = lock(&self.0.manager_terms);
       m.gen += 1;
-      m.handles.drain().map(|(_, (_, h))| h).collect()
+      m.handles.drain().map(|(_, h)| h).collect()
     };
     for handle in entries {
-      Self::close_term(&handle);
+      Self::close_manager_term(&handle);
     }
   }
 
@@ -756,8 +944,19 @@ impl Runner {
       w.stop.store(true, Ordering::SeqCst);
       let _ = w.sock.shutdown(std::net::Shutdown::Both);
     }
-    let mterms: Vec<_> = lock(&self.0.manager_terms).handles.drain().collect();
-    for (_, (_, t)) in mterms {
+    let local_mterms: Vec<Arc<TermHandle>> = {
+      let mut m = lock(&self.0.manager_terms);
+      let mut local = Vec::new();
+      m.handles.retain(|_, term| match term {
+        ManagerTerm::Local { handle, .. } => {
+          local.push(handle.clone());
+          false
+        }
+        ManagerTerm::Remote(_) => true,
+      });
+      local
+    };
+    for t in local_mterms {
       t.shared.emit(TermFrame::Closed { reason: "disabled".to_owned() });
       Self::close_term(&t);
     }
@@ -1345,6 +1544,74 @@ mod tests {
     );
     assert!(lock(&r.0.terms).is_empty());
     assert!(lock(&r.0.manager_terms).handles.is_empty());
+  }
+
+  #[test]
+  fn remote_pty_closes_on_delta_sequence_gap() {
+    use crate::manager::backend::{ChatMessage, HistoryParams, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams};
+    use crate::manager::relay::port::{RelayPort, RemotePtyStream, TrustState};
+
+    struct GapRelay {
+      rx: Mutex<Option<std::sync::mpsc::Receiver<tmgr_ipc::pty_relay::PtyRelayRes>>>,
+      closed: Arc<AtomicBool>,
+    }
+    impl RelayPort for GapRelay {
+      fn rooms(&self) -> Result<Vec<RoomInfo>, String> { Ok(vec![]) }
+      fn history(&self, _: &HistoryParams) -> Result<Vec<ChatMessage>, String> { Ok(vec![]) }
+      fn search(&self, _: &SearchParams) -> Result<Vec<ChatMessage>, String> { Ok(vec![]) }
+      fn send(&self, _: SendParams) -> Result<ChatMessage, String> { Err("no".into()) }
+      fn owns(&self, _: &RoomRef) -> bool { true }
+      fn trust_state(&self) -> Result<TrustState, String> { Ok(TrustState::default()) }
+      fn decide_join(&self, _: &str, _: bool) -> Result<(), String> { Ok(()) }
+      fn revoke(&self, _: &str) -> Result<(), String> { Ok(()) }
+      fn reset_identity(&self) -> Result<(), String> { Ok(()) }
+      fn poll_once(&self) -> Result<Vec<ChatMessage>, String> { Ok(vec![]) }
+      fn pty_open(&self, _: &RoomRef, _: u16, _: u16) -> Result<RemotePtyStream, String> {
+        Ok(RemotePtyStream {
+          stream_id: "pt_00000000000000000000000000000009".into(),
+          session: SID.into(),
+          name: "AGY".into(),
+          state: "working".into(),
+          task: None,
+          rx: self.rx.lock().unwrap().take().unwrap(),
+        })
+      }
+      fn pty_send(&self, _: &str, _: &tmgr_ipc::pty_relay::PtyRelayReq) -> Result<(), String> { Ok(()) }
+      fn pty_close(&self, _: &str) {
+        self.closed.store(true, Ordering::SeqCst);
+      }
+    }
+
+    let (r, _calls, _servers, _d) = mock_runner(true);
+    let (tx, rx) = std::sync::mpsc::sync_channel(8);
+    let closed_flag = Arc::new(AtomicBool::new(false));
+    let relay: Arc<dyn RelayPort> = Arc::new(GapRelay { rx: Mutex::new(Some(rx)), closed: closed_flag.clone() });
+    let frames = Arc::new(Mutex::new(Vec::<TermFrame>::new()));
+    let frames_sink = frames.clone();
+    let room = RoomRef { kind: RoomKind::Session, machine: "mx_remote".into(), session: Some(SID.into()) };
+    let ticket = r.begin_manager_attach();
+    let _info = r
+      .manager_term_attach_remote_with_ticket(ticket, relay, room, 80, 24, move |f| {
+        lock(&frames_sink).push(f);
+        true
+      })
+      .unwrap();
+
+    // Send a delta with seq=2 (missing seq=1) -> must close as "stream out of sync".
+    tx.send(tmgr_ipc::pty_relay::PtyRelayRes::Screen {
+      v: 1,
+      stream_id: "pt_00000000000000000000000000000009".into(),
+      seq: 2,
+      push: json!({"session": SID, "full": false, "lines": [], "cursor": null, "scroll_offset": 0, "scroll_max": 0}),
+    })
+    .unwrap();
+
+    let started = std::time::Instant::now();
+    while !closed_flag.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(2) {
+      std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(closed_flag.load(Ordering::SeqCst));
+    assert!(lock(&frames).iter().any(|f| matches!(f, TermFrame::Closed { reason } if reason == "stream out of sync")));
   }
 
   #[test]

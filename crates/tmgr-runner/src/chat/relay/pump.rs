@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -10,8 +11,8 @@ use tmgr_chat_relay::api::Request;
 use tmgr_chat_relay::engine::blob::BlobPart;
 use tmgr_chat_relay::engine::{
     retry_after_secs, ArtifactReqSink, ChatSink, EngineConfig, FolderReqSink, KeyStore,
-    PermitOkSink, PollSink, RelayEngine, RoomScope, SessionCtrlReqSink, Slot, SpawnKeySink,
-    SpawnOkSink, SwitchOkSink, Transport,
+    PermitOkSink, PollSink, PtyReqSink, RelayEngine, RoomScope, SessionCtrlReqSink, Slot,
+    SpawnKeySink, SpawnOkSink, SwitchOkSink, Transport,
 };
 use tmgr_ipc::chat::{
     AuthorKind, ChatMessage, ChatPush, MessageKind, RoomInfo, RoomRef, SecretCap,
@@ -28,6 +29,7 @@ use crate::chat::{ActivityRx, Incoming, IngestError, Ingested, Receipt, ReceiptF
 const LABEL: &str = "Runner";
 const CADENCE: Duration = Duration::from_secs(5);
 const CADENCE_LIVE: Duration = Duration::from_secs(1);
+const CADENCE_PTY: Duration = Duration::from_millis(200);
 const LIVE_GRACE: Duration = Duration::from_secs(120);
 const BACKOFF_START: Duration = Duration::from_secs(5);
 const BACKOFF_CAP: Duration = Duration::from_secs(300);
@@ -520,6 +522,8 @@ pub struct Setup {
     pub artifact_req: Option<Arc<dyn ArtifactReqSink>>,
     pub session_ctrl_req: Option<Arc<dyn SessionCtrlReqSink>>,
     pub folder_req: Option<Arc<dyn FolderReqSink>>,
+    pub pty_req: Option<Arc<dyn PtyReqSink>>,
+    pub pty_active: Option<Arc<AtomicBool>>,
     pub serve_rpc: Arc<dyn Fn(RpcSend) -> Option<JoinHandle<()>> + Send + Sync>,
     pub on_device: OnDevice,
     pub on_owners: Arc<dyn Fn(crate::chat::OwnersFn) + Send + Sync>,
@@ -529,6 +533,7 @@ pub struct Setup {
     pub on_artifact_res: Arc<dyn Fn(Option<crate::chat::ArtifactResFn>) + Send + Sync>,
     pub on_session_ctrl_res: Arc<dyn Fn(Option<crate::chat::SessionCtrlResFn>) + Send + Sync>,
     pub on_folder_res: Arc<dyn Fn(Option<crate::chat::FolderResFn>) + Send + Sync>,
+    pub on_pty_res: Arc<dyn Fn(Option<crate::chat::PtyResFn>) + Send + Sync>,
     pub rooms: Arc<dyn Fn() -> Vec<RoomInfo> + Send + Sync>,
     pub rooms_wake: Arc<RoomsWake>,
     pub switch_capabilities: SwitchCapabilitiesFn,
@@ -594,8 +599,12 @@ fn build(setup: &Setup, leases: &Arc<Leases>) -> Result<Option<Engine>, String> 
             Some(sink) => e.with_session_ctrl_req_sink(sink.clone()),
             None => e,
         };
-        Some(match &setup.folder_req {
+        let e = match &setup.folder_req {
             Some(sink) => e.with_folder_req_sink(sink.clone()),
+            None => e,
+        };
+        Some(match &setup.pty_req {
+            Some(sink) => e.with_pty_req_sink(sink.clone()),
             None => e,
         })
     })
@@ -665,6 +674,14 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
             weak.upgrade()
                 .ok_or_else(|| "chat relay is unavailable".to_owned())?
                 .send_folder_res(device, fp, payload)
+        })
+    }));
+    (setup.on_pty_res)(Some({
+        let weak = Arc::downgrade(&engine);
+        Arc::new(move |device, fp, payload| {
+            weak.upgrade()
+                .ok_or_else(|| "chat relay is unavailable".to_owned())?
+                .send_pty_res(device, fp, payload)
         })
     }));
     let weak_secret = Arc::downgrade(&engine);
@@ -747,11 +764,31 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
     }));
     let rpc_server = (setup.serve_rpc)(rpc_send);
     crate::daemon::log("chat relay: pump started");
-    run_poll(&*engine, &*stop, &*setup.live, &sleeper(stop.clone()));
+    let poll_stop = stop.clone();
+    let pty_active = setup.pty_active.clone();
+    let poll_sleep = move |d: Duration| {
+        let fast = pty_active
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed));
+        let mut left = if fast { d.min(CADENCE_PTY) } else { d };
+        while !left.is_zero() && !poll_stop() {
+            if pty_active
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Relaxed))
+            {
+                left = left.min(CADENCE_PTY);
+            }
+            let step = left.min(SLEEP_TICK);
+            thread::sleep(step);
+            left = left.saturating_sub(step);
+        }
+    };
+    run_poll(&*engine, &*stop, &*setup.live, &poll_sleep);
     (setup.on_switch_result)(None);
     (setup.on_artifact_res)(None);
     (setup.on_session_ctrl_res)(None);
     (setup.on_folder_res)(None);
+    (setup.on_pty_res)(None);
     for h in [
         forwarder.ok(),
         sender.ok(),

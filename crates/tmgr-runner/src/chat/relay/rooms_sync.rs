@@ -180,6 +180,7 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
         session_interrupt: true,
         session_lifecycle: true,
         folders: true,
+        can_pty: true,
         switch_models: s
             .switch_models
             .iter()

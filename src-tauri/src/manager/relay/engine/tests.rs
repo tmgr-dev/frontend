@@ -5903,3 +5903,83 @@ fn restart_waits_long_for_the_new_session_id() {
   });
   assert_eq!(result.unwrap().session.as_deref(), Some("s_newsession1"));
 }
+
+#[test]
+fn can_pty_flag_and_pty_open_close_work_over_relay() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let a = engine_with(&fake, &clock, "Mac");
+  let r = join_as(&fake, &clock, &a, "Studio", "runner");
+  let machine = "mx_0123456789abcdef".to_owned();
+  let mut index = json!({
+    "v": 1,
+    "machine": machine,
+    "machine_label": "Studio",
+    "role": "top",
+    "can_pty": false,
+    "rooms": [
+      {"room": {"kind": "manager", "machine": machine}, "title": "Manager"},
+      {"room": {"kind": "session", "machine": machine, "session": "s_remotepty1"}, "title": "AGY", "agent": "agy", "state": "working"}
+    ]
+  });
+  let sess = RoomRef { kind: RoomKind::Session, machine: machine.clone(), session: Some("s_remotepty1".into()) };
+  post_rooms(&r, &my_id(&a), "i_00000000000000000000000000000021", &index);
+  a.poll_once().unwrap();
+  // Without can_pty, rooms report can_pty = false and pty_open is refused before posting.
+  assert!(a.rooms().unwrap().iter().all(|i| !i.can_pty));
+  assert_eq!(a.pty_open(&sess, 80, 24).unwrap_err(), crate::manager::relay::port::PTY_UNSUPPORTED);
+
+  // With can_pty = true, session room reports can_pty = true while manager room stays false.
+  index["can_pty"] = json!(true);
+  post_rooms(&r, &my_id(&a), "i_00000000000000000000000000000022", &index);
+  a.poll_once().unwrap();
+  let rooms = a.rooms().unwrap();
+  assert!(rooms.iter().any(|i| i.room == sess && i.can_pty));
+  assert!(rooms.iter().any(|i| i.room.kind == RoomKind::Manager && !i.can_pty));
+
+  let rid = my_id(&r);
+  let rfp = a.lock().st.trusted.iter().find(|d| d.id == rid).unwrap().fp.clone();
+  let before = bodies_to(&fake, &rid).len();
+  let stream = std::thread::scope(|s| {
+    let call = s.spawn(|| a.pty_open(&sess, 100, 30));
+    let started = std::time::Instant::now();
+    let req = loop {
+      let found = bodies_to(&fake, &rid).into_iter().skip(before).map(|m| open_as(&r, &m)).find(|o| o.kind == "pty_req");
+      if let Some(o) = found {
+        break o;
+      }
+      assert!(started.elapsed() < Duration::from_secs(5), "no pty_req was posted");
+      std::thread::sleep(Duration::from_millis(10));
+    };
+    let parsed: tmgr_ipc::pty_relay::PtyRelayReq = serde_json::from_value(req.payload.clone()).unwrap();
+    parsed.validate().unwrap();
+    assert_eq!(parsed.op, tmgr_ipc::pty_relay::PtyRelayOp::Attach);
+    let attached = tmgr_ipc::pty_relay::PtyRelayRes::Attached {
+      v: 1,
+      stream_id: parsed.stream_id.clone(),
+      session: "s_remotepty1".into(),
+      name: "AGY".into(),
+      state: "working".into(),
+      task: None,
+    };
+    let opened = Opened {
+      from: rid.clone(),
+      from_fp: rfp.clone(),
+      kind: "pty_res".into(),
+      id: "ps_0001".into(),
+      sent_at: T0,
+      seq: 1,
+      trusted: true,
+      payload: serde_json::to_value(attached).unwrap(),
+    };
+    let mut g = a.lock();
+    assert!(a.handle(&mut g, &opened, T0).is_some());
+    drop(g);
+    call.join().unwrap()
+  })
+  .unwrap();
+
+  assert_eq!(stream.session, "s_remotepty1");
+  assert!(a.has_pending_artifact_reqs());
+  a.pty_close(&stream.stream_id);
+  assert!(!a.has_pending_artifact_reqs());
+}

@@ -422,6 +422,14 @@ struct Core {
   pending_session_ctrl_reqs: std::collections::HashMap<String, PendingSessionCtrlReq>,
   pending_switch_reqs: std::collections::HashMap<String, PendingSwitchReq>,
   pending_folder_reqs: std::collections::HashMap<String, PendingFolderReq>,
+  active_pty_streams: std::collections::HashMap<String, ActivePtyStream>,
+}
+
+struct ActivePtyStream {
+  runner_id: String,
+  runner_fp: String,
+  send_lock: Arc<Mutex<()>>,
+  tx: std::sync::mpsc::SyncSender<tmgr_ipc::pty_relay::PtyRelayRes>,
 }
 
 struct PendingFolderReq {
@@ -1769,6 +1777,47 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
           }
         }
       }
+      "pty_res"
+        if opened.trusted
+          && c.st.trusted.iter().any(|d| d.id == opened.from && d.fp == opened.from_fp)
+          && !c.st.revoked.contains(&opened.from_fp)
+          && !c.st.pending_revokes.iter().any(|p| p.target_fp == opened.from_fp)
+          && c.st.joined =>
+      {
+        if opened.sent_at.saturating_add(SEEN_TTL_MS) < now || c.st.seen_floor.get(&opened.from).is_some_and(|f| opened.sent_at <= *f) {
+          c.drop_reason = Some("replayed or too old");
+          return None;
+        }
+        let payload_len = serde_json::to_vec(&opened.payload).map_or(usize::MAX, |v| v.len());
+        if c.st.kind_of(&opened.from, &opened.from_fp) != Some("runner") || !opened.id.starts_with("ps_") || payload_len > tmgr_ipc::pty_relay::MAX_RES_PAYLOAD_BYTES {
+          c.drop_reason = Some("invalid pty response");
+          return None;
+        }
+        let Ok(res) = serde_json::from_value::<tmgr_ipc::pty_relay::PtyRelayRes>(opened.payload.clone()) else {
+          c.drop_reason = Some("malformed pty response");
+          return None;
+        };
+        if res.validate().is_err() {
+          c.drop_reason = Some("invalid pty response");
+          return None;
+        }
+        let sid = res.stream_id().to_owned();
+        if let Some(active) = c.active_pty_streams.get(&sid) {
+          if active.runner_id == opened.from && active.runner_fp == opened.from_fp {
+            let is_terminal = matches!(res, tmgr_ipc::pty_relay::PtyRelayRes::Closed { .. } | tmgr_ipc::pty_relay::PtyRelayRes::Error { .. });
+            let _ = active.tx.try_send(res);
+            if is_terminal {
+              c.active_pty_streams.remove(&sid);
+              let (lock, _) = &*self.poll_wake;
+              let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+              *count = count.saturating_sub(1);
+            }
+          } else {
+            c.drop_reason = Some("pty response from unexpected runner");
+            return None;
+          }
+        }
+      }
       "switch_result"
         if opened.trusted
           && c.st.trusted.iter().any(|d| d.id == opened.from && d.fp == opened.from_fp)
@@ -2888,6 +2937,197 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       Err(format!("{prefix}{}", e.message))
     }
   }
+
+  fn drop_pty_stream(&self, stream_id: &str) -> Option<ActivePtyStream> {
+    let removed = self.lock().active_pty_streams.remove(stream_id);
+    if removed.is_some() {
+      let (lock, _) = &*self.poll_wake;
+      let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+      *count = count.saturating_sub(1);
+    }
+    removed
+  }
+
+  pub fn pty_open(&self, room: &RoomRef, cols: u16, rows: u16) -> Result<super::port::RemotePtyStream, String> {
+    if room.kind != RoomKind::Session {
+      return Err("live terminal view is only available for agent sessions".into());
+    }
+    let ipc_room = tmgr_ipc::chat::RoomRef {
+      kind: tmgr_ipc::chat::RoomKind::Session,
+      machine: room.machine.clone(),
+      session: room.session.clone(),
+    };
+    ipc_room.validate()?;
+    let stream_id = tmgr_ipc::pty_relay::new_stream_id();
+    let req = tmgr_ipc::pty_relay::PtyRelayReq::attach(&stream_id, ipc_room, cols, rows, self.now().saturating_add(15_000));
+    req.validate()?;
+    let payload = serde_json::to_value(&req).map_err(err)?;
+    if serde_json::to_vec(&payload).map_err(err)?.len() > tmgr_ipc::pty_relay::MAX_REQ_PAYLOAD_BYTES {
+      return Err("pty attach request exceeds relay size limit".into());
+    }
+
+    let (tx, rx) = std::sync::mpsc::sync_channel::<tmgr_ipc::pty_relay::PtyRelayRes>(64);
+    let deadline = Instant::now() + self.send_budget;
+
+    let (msg_id, token, sealed) = {
+      let mut g = self.lock();
+      let c = &mut *g;
+      if !c.st.joined {
+        return Err("this device is not a trusted member of the chat yet".into());
+      }
+      if c.active_pty_streams.len() >= 8 {
+        return Err("too many active remote terminals".into());
+      }
+      let runner_id = c.st.bindings.get(&room.machine).cloned().ok_or_else(|| "remote runner is not connected".to_owned())?;
+      let runner = c
+        .st
+        .trusted
+        .iter()
+        .find(|d| d.id == runner_id && !c.st.revoked.contains(&d.fp) && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp) && c.st.kind_of(&d.id, &d.fp) == Some("runner"))
+        .cloned()
+        .ok_or_else(|| "remote runner is not trusted".to_owned())?;
+      let supported = c.st.rooms.get(&room.machine).is_some_and(|stored| stored.from == runner.id && stored.index.can_pty);
+      if !supported {
+        return Err(super::port::PTY_UNSUPPORTED.into());
+      }
+      let msg_id = random_msg_id(tmgr_ipc::pty_relay::RELAY_REQ_KIND).map_err(err)?;
+      let sealed = self.seal_items(c, tmgr_ipc::pty_relay::RELAY_REQ_KIND, &msg_id, &payload, std::slice::from_ref(&runner))?;
+      let token = Self::token_of(c)?;
+      c.active_pty_streams.insert(
+        stream_id.clone(),
+        ActivePtyStream { runner_id: runner.id, runner_fp: runner.fp, send_lock: Arc::new(Mutex::new(())), tx },
+      );
+      {
+        let (lock, cv) = &*self.poll_wake;
+        let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *count += 1;
+        cv.notify_all();
+      }
+      (msg_id, token, sealed)
+    };
+
+    let posted = self.post_phase(Some(&token), &msg_id, false, &sealed, Some(deadline));
+    {
+      let mut g = self.lock();
+      let c = &mut *g;
+      if !Self::is_identity(c, &token) {
+        drop(g);
+        self.drop_pty_stream(&stream_id);
+        return Err("the chat identity changed while sending".into());
+      }
+      Self::settle(c, &sealed.items, &posted.done);
+    }
+    if let Err(e) = posted.outcome {
+      self.drop_pty_stream(&stream_id);
+      return Err(e);
+    }
+
+    match rx.recv_timeout(Duration::from_secs(15)) {
+      Ok(tmgr_ipc::pty_relay::PtyRelayRes::Attached { session, name, state, task, .. }) => Ok(super::port::RemotePtyStream { stream_id, session, name, state, task, rx }),
+      Ok(tmgr_ipc::pty_relay::PtyRelayRes::Error { error, .. }) => {
+        self.drop_pty_stream(&stream_id);
+        Err(error.message)
+      }
+      Ok(tmgr_ipc::pty_relay::PtyRelayRes::Closed { reason, .. }) => {
+        self.drop_pty_stream(&stream_id);
+        Err(reason)
+      }
+      Ok(_) => {
+        self.pty_close(&stream_id);
+        Err("unexpected remote terminal response".into())
+      }
+      Err(_) => {
+        self.pty_close(&stream_id);
+        Err("Timed out waiting for remote terminal".into())
+      }
+    }
+  }
+
+  pub fn pty_send(&self, stream_id: &str, req: &tmgr_ipc::pty_relay::PtyRelayReq) -> Result<(), String> {
+    if req.stream_id != stream_id {
+      return Err("stream id mismatch".into());
+    }
+    req.validate()?;
+    let payload = serde_json::to_value(req).map_err(err)?;
+    if serde_json::to_vec(&payload).map_err(err)?.len() > tmgr_ipc::pty_relay::MAX_REQ_PAYLOAD_BYTES {
+      return Err("pty request exceeds relay size limit".into());
+    }
+    let send_lock = {
+      let g = self.lock();
+      g.active_pty_streams.get(stream_id).map(|a| a.send_lock.clone()).ok_or_else(|| "not attached".to_owned())?
+    };
+    let _serial = send_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let deadline = Instant::now() + self.send_budget;
+    let (msg_id, token, sealed) = {
+      let mut g = self.lock();
+      let c = &mut *g;
+      if !c.st.joined {
+        return Err("this device is not a trusted member of the chat yet".into());
+      }
+      let active = c.active_pty_streams.get(stream_id).ok_or_else(|| "not attached".to_owned())?;
+      let runner = c
+        .st
+        .trusted
+        .iter()
+        .find(|d| d.id == active.runner_id && d.fp == active.runner_fp && !c.st.revoked.contains(&d.fp) && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp) && c.st.kind_of(&d.id, &d.fp) == Some("runner"))
+        .cloned()
+        .ok_or_else(|| "remote runner is no longer trusted".to_owned())?;
+      let msg_id = random_msg_id(tmgr_ipc::pty_relay::RELAY_REQ_KIND).map_err(err)?;
+      let sealed = self.seal_items(c, tmgr_ipc::pty_relay::RELAY_REQ_KIND, &msg_id, &payload, std::slice::from_ref(&runner))?;
+      let token = Self::token_of(c)?;
+      (msg_id, token, sealed)
+    };
+    let posted = self.post_phase(Some(&token), &msg_id, false, &sealed, Some(deadline));
+    {
+      let mut g = self.lock();
+      let c = &mut *g;
+      if !Self::is_identity(c, &token) {
+        return Err("the chat identity changed while sending".into());
+      }
+      Self::settle(c, &sealed.items, &posted.done);
+    }
+    posted.outcome
+  }
+
+  pub fn pty_close(&self, stream_id: &str) {
+    let Some(active) = self.drop_pty_stream(stream_id) else {
+      return;
+    };
+    let _serial = active.send_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let req = tmgr_ipc::pty_relay::PtyRelayReq::detach(stream_id);
+    let Ok(payload) = serde_json::to_value(&req) else {
+      return;
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let prepared = {
+      let mut g = self.lock();
+      let c = &mut *g;
+      if !c.st.joined {
+        None
+      } else {
+        let runner = c
+          .st
+          .trusted
+          .iter()
+          .find(|d| d.id == active.runner_id && d.fp == active.runner_fp && !c.st.revoked.contains(&d.fp) && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp) && c.st.kind_of(&d.id, &d.fp) == Some("runner"))
+          .cloned();
+        runner.and_then(|r| {
+          let msg_id = random_msg_id(tmgr_ipc::pty_relay::RELAY_REQ_KIND).ok()?;
+          let sealed = self.seal_items(c, tmgr_ipc::pty_relay::RELAY_REQ_KIND, &msg_id, &payload, std::slice::from_ref(&r)).ok()?;
+          let token = Self::token_of(c).ok()?;
+          Some((msg_id, token, sealed))
+        })
+      }
+    };
+    if let Some((msg_id, token, sealed)) = prepared {
+      let posted = self.post_phase(Some(&token), &msg_id, false, &sealed, Some(deadline));
+      let mut g = self.lock();
+      let c = &mut *g;
+      if Self::is_identity(c, &token) {
+        Self::settle(c, &sealed.items, &posted.done);
+      }
+    }
+  }
 }
 
 impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
@@ -2896,6 +3136,15 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
   }
   fn folder_rpc(&self, machine: &str, op: tmgr_ipc::folders::FolderRpcOp, args: serde_json::Value) -> Result<serde_json::Value, String> {
     RelayEngine::folder_rpc(self, machine, op, args)
+  }
+  fn pty_open(&self, room: &RoomRef, cols: u16, rows: u16) -> Result<super::port::RemotePtyStream, String> {
+    RelayEngine::pty_open(self, room, cols, rows)
+  }
+  fn pty_send(&self, stream_id: &str, req: &tmgr_ipc::pty_relay::PtyRelayReq) -> Result<(), String> {
+    RelayEngine::pty_send(self, stream_id, req)
+  }
+  fn pty_close(&self, stream_id: &str) {
+    RelayEngine::pty_close(self, stream_id)
   }
   fn rename_rpc(&self, room: &RoomRef, name: &str) -> Result<(), String> {
     RelayEngine::rename_rpc(self, room, name)
@@ -2991,10 +3240,16 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         can_restart: false,
         can_fork: false,
         can_close: false,
+        can_pty: false,
       });
     }
     let mut index_ts: Vec<(RoomRef, u64)> = Vec::new();
-    for (session_ctrl, session_rename, session_interrupt, session_lifecycle, ir) in self.live_indexes(&g).into_iter().flat_map(|r| r.index.rooms.iter().map(move |ir| (r.index.session_ctrl, r.index.session_rename, r.index.session_interrupt, r.index.session_lifecycle, ir))).filter(|(_, _, _, _, ir)| self.owns(&ir.room)) {
+    for (session_ctrl, session_rename, session_interrupt, session_lifecycle, pty_supported, ir) in self
+      .live_indexes(&g)
+      .into_iter()
+      .flat_map(|r| r.index.rooms.iter().map(move |ir| (r.index.session_ctrl, r.index.session_rename, r.index.session_interrupt, r.index.session_lifecycle, r.index.can_pty, ir)))
+      .filter(|(_, _, _, _, _, ir)| self.owns(&ir.room))
+    {
       if let Some(ts) = ir.last_ts {
         index_ts.push((ir.room.clone(), ts));
       }
@@ -3003,6 +3258,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
       let can_rename = ir.room.kind == RoomKind::Session && session_ctrl && session_rename;
       let lifecycle = session_ctrl && session_lifecycle;
       let can_interrupt = ir.room.kind == RoomKind::Session && session_ctrl && session_interrupt && ir.agent.as_deref().is_some_and(tmgr_ipc::session_ctrl::interrupt_agent);
+      let can_pty = ir.room.kind == RoomKind::Session && pty_supported;
       match rooms.iter_mut().find(|r| r.room == ir.room) {
         Some(r) => {
           r.title = ir.title.clone();
@@ -3028,6 +3284,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           r.can_resolve_dialog = can_resolve_dialog;
           r.can_rename = can_rename;
           r.can_interrupt = can_interrupt;
+          r.can_pty = can_pty;
           r.set_lifecycle_flags(lifecycle);
         }
         None => {
@@ -3064,6 +3321,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
             can_restart: false,
             can_fork: false,
             can_close: false,
+            can_pty,
           };
           info.set_lifecycle_flags(lifecycle);
           rooms.push(info);
@@ -3423,7 +3681,16 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         let _ = self.t.call(&req, Some(token));
       }
     }
-    *self.lock() = Core::default();
+    {
+      let mut core = self.lock();
+      let dropped = core.active_pty_streams.len();
+      *core = Core::default();
+      if dropped > 0 {
+        let (lock, _) = &*self.poll_wake;
+        let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *count = count.saturating_sub(dropped);
+      }
+    }
     {
       let mut written = self.writer();
       self.k.clear()?;

@@ -31,13 +31,13 @@
 </template>
 
 <script lang="ts">
-	import { defineComponent } from 'vue';
-	import type { TermFrame } from '@/runner/api';
 	import {
 		createController,
 		type KeyEventLike,
 	} from '@/runner-terminal/controller';
 	import { createXterm, wireTerminal } from '@/runner-terminal/xterm';
+	import type { TermFrame } from '@/runner/api';
+	import { defineComponent } from 'vue';
 	import {
 		managerOpenExternalUrl,
 		managerPtyAck,
@@ -56,6 +56,7 @@
 		name: 'ManagerPtyView',
 		props: {
 			sessionId: { type: String, required: true },
+			machine: { type: String, default: '' },
 			shortcut: { type: String, default: 'Cmd+Shift+T' },
 		},
 		emits: ['back'],
@@ -73,13 +74,18 @@
 				attachGen: 0,
 			};
 		},
+		computed: {
+			attachTarget(): string {
+				return `${this.machine}\0${this.sessionId}`;
+			},
+		},
 		watch: {
-			sessionId(next: string, prev: string) {
+			attachTarget(next: string, prev: string) {
 				if (next === prev || this.disposed) return;
 				this.detachCurrent();
 				this.resetUiState();
 				this.xterm?.term.reset();
-				if (next) void this.attach(next);
+				if (this.sessionId) void this.attach(this.sessionId, this.machine);
 			},
 		},
 		mounted() {
@@ -131,7 +137,7 @@
 			window.addEventListener('beforeunload', this.onBeforeUnload);
 
 			if (this.sessionId) {
-				void this.attach(this.sessionId);
+				void this.attach(this.sessionId, this.machine);
 			}
 		},
 		beforeUnmount() {
@@ -209,7 +215,7 @@
 					void managerPtyDetach(id).catch(() => {});
 				}
 			},
-			async attach(sid: string) {
+			async attach(sid: string, machine = '') {
 				const xterm = this.xterm;
 				if (!xterm || this.disposed || !sid) return;
 				const gen = ++this.attachGen;
@@ -220,19 +226,17 @@
 				const attachCols = xterm.term.cols;
 				const attachRows = xterm.term.rows;
 				try {
-					const info = await managerPtyAttach(
-						sid,
-						(frame) => {
-							if (this.disposed || gen !== this.attachGen) return;
-							if (!boundController) {
-								pendingFrames.push(frame);
-								return;
-							}
-							boundController.handleFrame(frame);
-						},
-						attachCols,
-						attachRows,
-					);
+					const onFrame = (frame: TermFrame) => {
+						if (this.disposed || gen !== this.attachGen) return;
+						if (!boundController) {
+							pendingFrames.push(frame);
+							return;
+						}
+						boundController.handleFrame(frame);
+					};
+					const info = await (machine
+						? managerPtyAttach(sid, onFrame, attachCols, attachRows, machine)
+						: managerPtyAttach(sid, onFrame, attachCols, attachRows));
 					if (this.disposed || gen !== this.attachGen) {
 						void managerPtyDetach(info.attachId).catch(() => {});
 						return;
@@ -268,7 +272,7 @@
 				this.detachCurrent();
 				this.resetUiState();
 				this.xterm?.term.reset();
-				void this.attach(this.sessionId);
+				void this.attach(this.sessionId, this.machine);
 			},
 			teardown() {
 				if (this.disposed) return;

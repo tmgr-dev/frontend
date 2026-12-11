@@ -522,11 +522,27 @@ pub async fn manager_pty_attach<R: Runtime>(
   session: String,
   cols: u32,
   rows: u32,
+  machine: Option<String>,
 ) -> Result<ManagerTermInfo, String> {
   require_manager_webview(&webview)?;
   api::check_session_id(&session)?;
   let ticket = runner.begin_manager_attach();
   let runner = runner.inner().clone();
+  if let Some(m) = machine.filter(|s| !s.is_empty()) {
+    if !crate::manager::relay::rooms::valid_machine(&m) {
+      return Err("invalid machine id".to_owned());
+    }
+    let relay = crate::manager::relay_of(webview.app_handle())?;
+    let room = crate::manager::backend::RoomRef {
+      kind: crate::manager::backend::RoomKind::Session,
+      machine: m,
+      session: Some(session),
+    };
+    if !relay.owns(&room) {
+      return Err("remote room is not available".to_owned());
+    }
+    return blocking(move || runner.manager_term_attach_remote_with_ticket(ticket, relay, room, cols, rows, move |f| on_frame.send(f).is_ok())).await;
+  }
   blocking(move || runner.manager_term_attach_with_ticket(ticket, &session, cols, rows, move |f| on_frame.send(f).is_ok())).await
 }
 
@@ -538,7 +554,8 @@ pub async fn manager_pty_ack<R: Runtime>(
   seq: u64,
 ) -> Result<(), String> {
   require_manager_webview(&webview)?;
-  runner.manager_term_ack(attach_id, seq)
+  let runner = runner.inner().clone();
+  blocking(move || runner.manager_term_ack(attach_id, seq)).await
 }
 
 #[tauri::command]
@@ -586,8 +603,12 @@ pub async fn manager_pty_detach<R: Runtime>(
   attach_id: u64,
 ) -> Result<(), String> {
   require_manager_webview(&webview)?;
-  runner.manager_term_detach(attach_id);
-  Ok(())
+  let runner = runner.inner().clone();
+  blocking(move || {
+    runner.manager_term_detach(attach_id);
+    Ok(())
+  })
+  .await
 }
 
 pub fn is_terminal_url(url: &url::Url, dev: Option<&url::Url>) -> bool {

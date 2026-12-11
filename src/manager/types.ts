@@ -317,6 +317,7 @@ export interface RoomInfo {
 	can_restart?: boolean;
 	can_fork?: boolean;
 	can_close?: boolean;
+	can_pty?: boolean;
 	can_dismiss_questions?: boolean;
 	can_resolve_dialog?: boolean;
 	task?: string;

@@ -1140,6 +1140,7 @@ impl Runner {
         let (rooms_rt, history_rt, owners_rt) = (self.clone(), self.clone(), self.clone());
         let (receipts_rt, give_up_rt, live_rt) = (self.clone(), self.clone(), self.clone());
         let secret_rt = self.clone();
+        let (pty_req_inbox, pty_active) = self.start_pty_relay_intake();
         let setup = chat::relay::pump::Setup {
             dir: self.cfg.dir.clone(),
             machine: self.chat.machine().to_owned(),
@@ -1197,6 +1198,8 @@ impl Runner {
             artifact_req: Some(self.start_artifact_intake()),
             session_ctrl_req: Some(self.start_session_ctrl_intake()),
             folder_req: Some(self.start_folder_intake()),
+            pty_req: Some(pty_req_inbox),
+            pty_active: Some(pty_active),
             serve_rpc: Arc::new(move |send| serve_rt.spawn_rpc_server(serve_inbox.clone(), send)),
             on_device: Arc::new(move |d| device_rt.chat.set_relay_device(d)),
             on_owners: Arc::new(move |f| owners_rt.chat.set_relay_owners(Some(f))),
@@ -1217,6 +1220,10 @@ impl Runner {
             on_folder_res: {
                 let rt = self.clone();
                 Arc::new(move |f| rt.chat.set_folder_res_sink(f))
+            },
+            on_pty_res: {
+                let rt = self.clone();
+                Arc::new(move |f| rt.chat.set_pty_res_sink(f))
             },
             rooms: Arc::new(move || {
                 let sessions: Vec<SessionInfo> = rooms_rt.all().iter().map(|s| s.info()).collect();

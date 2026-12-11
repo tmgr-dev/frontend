@@ -116,6 +116,18 @@ pub const INTERRUPT_UNSUPPORTED: &str = "This runner does not support interrupti
 
 pub const RENAME_UNSUPPORTED: &str = "This runner does not support renaming sessions yet. Update tmgr on that machine.";
 
+pub const PTY_UNSUPPORTED: &str = "This runner does not support live terminal view yet. Update tmgr on that machine.";
+
+#[derive(Debug)]
+pub struct RemotePtyStream {
+  pub stream_id: String,
+  pub session: String,
+  pub name: String,
+  pub state: String,
+  pub task: Option<tmgr_ipc::api::TaskRef>,
+  pub rx: std::sync::mpsc::Receiver<tmgr_ipc::pty_relay::PtyRelayRes>,
+}
+
 pub const FOREIGN_RUNNER: &str = "This prompt did not come from the runner of this chat, so it was not confirmed with Touch ID.";
 
 pub const UNVERIFIED_RUNNER: &str = "Could not verify the runner of this chat, so the prompt was not confirmed with Touch ID. Check that the runner is connected to the chat relay.";
@@ -250,6 +262,13 @@ pub trait RelayPort: Send + Sync {
   fn folder_rpc(&self, _machine: &str, _op: tmgr_ipc::folders::FolderRpcOp, _args: serde_json::Value) -> Result<serde_json::Value, String> {
     Err("chat sync is not set up".into())
   }
+  fn pty_open(&self, _room: &RoomRef, _cols: u16, _rows: u16) -> Result<RemotePtyStream, String> {
+    Err("chat sync is not set up".into())
+  }
+  fn pty_send(&self, _stream_id: &str, _req: &tmgr_ipc::pty_relay::PtyRelayReq) -> Result<(), String> {
+    Err("chat sync is not set up".into())
+  }
+  fn pty_close(&self, _stream_id: &str) {}
   fn has_pending_artifact_reqs(&self) -> bool {
     false
   }

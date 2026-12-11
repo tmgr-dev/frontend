@@ -160,6 +160,8 @@ pub struct RoomsIndex {
     pub session_lifecycle: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub folders: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_pty: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub switch_models: BTreeMap<String, Vec<String>>,
 }

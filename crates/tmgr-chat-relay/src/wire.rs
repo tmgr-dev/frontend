@@ -135,6 +135,8 @@ pub fn msg_id_from(kind: &str, random: &[u8; 16]) -> Result<String> {
         "session_ctrl_res" => "d",
         "folder_req" => "f",
         "folder_res" => "e",
+        "pty_req" => "pq",
+        "pty_res" => "ps",
         _ => return Err(Error::UnexpectedKind),
     };
     Ok(format!("{prefix}_{}", hex(random)))

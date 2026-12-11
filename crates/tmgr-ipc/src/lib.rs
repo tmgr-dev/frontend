@@ -8,6 +8,7 @@ pub mod mgr_rpc;
 #[cfg(unix)]
 pub mod outbox;
 pub mod proto;
+pub mod pty_relay;
 pub mod session_ctrl;
 
 #[cfg(unix)]

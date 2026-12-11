@@ -1,0 +1,1316 @@
+use super::*;
+use serde_json::Value;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Condvar;
+use tmgr_chat_relay::engine::PtyReqSink;
+use tmgr_ipc::chat::{RoomKind, RoomRef};
+use tmgr_ipc::pty_relay::{
+    clamp_size as clamp_pty_size, decode_input, PtyRelayErrorCode, PtyRelayOp, PtyRelayReq,
+    PtyRelayRes, MAX_RES_PAYLOAD_BYTES, MAX_TTL_MS, MAX_UNACKED, PTY_RELAY_V,
+};
+use tmgr_spawn_auth::{PermitSenderKind, TrustStatus, TrustView};
+
+const INBOX_MAX: usize = 64;
+const MAX_PTY_STREAMS: usize = 4;
+const MAX_STREAMS_PER_DEVICE: usize = 2;
+const ATTACH_RATE_LIMIT_PER_MIN: usize = 20;
+const RATE_WINDOW_MS: u64 = 60_000;
+const PUSH_TICK: Duration = Duration::from_millis(100);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct StreamKey {
+    device: String,
+    fp: String,
+    stream_id: String,
+}
+
+struct PtyStream {
+    kind: PermitSenderKind,
+    session_id: String,
+    owner_id: u64,
+    ready: bool,
+    size: (u16, u16),
+    scroll_offset: usize,
+    sent_seq: u64,
+    published_seq: u64,
+    acked_seq: u64,
+    last_version: u64,
+    last_offset: usize,
+    last_snap: Option<Snapshot>,
+    last_state: StateKind,
+    last_push: Option<Instant>,
+    last_activity: Instant,
+}
+
+#[derive(Default)]
+struct PtyStreamTable {
+    streams: HashMap<StreamKey, PtyStream>,
+    overflow_closed: Vec<StreamKey>,
+}
+
+struct PtyRelayState {
+    table: Mutex<PtyStreamTable>,
+    wake: Condvar,
+    active: Arc<AtomicBool>,
+}
+
+impl PtyRelayState {
+    fn new() -> Self {
+        Self {
+            table: Mutex::new(PtyStreamTable::default()),
+            wake: Condvar::new(),
+            active: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn sync_active(&self, tbl: &PtyStreamTable) {
+        self.active
+            .store(!tbl.streams.is_empty(), Ordering::Relaxed);
+    }
+
+    fn notify(&self) {
+        self.wake.notify_all();
+    }
+}
+
+struct Item {
+    device: String,
+    fp: String,
+    kind: PermitSenderKind,
+    payload: Value,
+}
+
+pub(super) struct PtyReqInbox {
+    tx: SyncSender<Item>,
+    state: Arc<PtyRelayState>,
+}
+
+impl PtyReqSink for PtyReqInbox {
+    fn deliver_pty_req(
+        &self,
+        from_device: &str,
+        from_fp: &str,
+        kind: PermitSenderKind,
+        _msg_id: &str,
+        payload: Value,
+    ) {
+        let sid = payload
+            .get("stream_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if self
+            .tx
+            .try_send(Item {
+                device: from_device.to_owned(),
+                fp: from_fp.to_owned(),
+                kind,
+                payload,
+            })
+            .is_err()
+        {
+            if let Some(stream_id) = sid {
+                let key = StreamKey {
+                    device: from_device.to_owned(),
+                    fp: from_fp.to_owned(),
+                    stream_id,
+                };
+                let mut tbl = lock(&self.state.table);
+                if tbl.streams.remove(&key).is_some() {
+                    tbl.overflow_closed.push(key);
+                    self.state.sync_active(&tbl);
+                }
+                drop(tbl);
+                self.state.notify();
+            }
+        }
+    }
+}
+
+fn state_kind_str(kind: StateKind) -> &'static str {
+    match kind {
+        StateKind::Starting => "starting",
+        StateKind::Working => "working",
+        StateKind::Waiting => "waiting",
+        StateKind::Blocked => "blocked",
+        StateKind::Exited => "exited",
+    }
+}
+
+impl Runner {
+    pub(super) fn start_pty_relay_intake(self: &Arc<Self>) -> (Arc<PtyReqInbox>, Arc<AtomicBool>) {
+        let (tx, rx) = mpsc::sync_channel::<Item>(INBOX_MAX);
+        let state = Arc::new(PtyRelayState::new());
+        let active = state.active.clone();
+
+        let rt_intake = self.clone();
+        let state_intake = state.clone();
+        let _ = thread::Builder::new()
+            .name("pty-relay-intake".into())
+            .spawn(move || {
+                let mut attach_rates: HashMap<String, VecDeque<u64>> = HashMap::new();
+                while !rt_intake.stop.load(Ordering::SeqCst) {
+                    match rx.recv_timeout(Duration::from_millis(250)) {
+                        Ok(item) => rt_intake.process_pty_relay_req(
+                            &state_intake,
+                            &item,
+                            &mut attach_rates,
+                            now_ms(),
+                        ),
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                state_intake.notify();
+            });
+
+        let rt_push = self.clone();
+        let state_push = state.clone();
+        let _ = thread::Builder::new()
+            .name("pty-relay-pusher".into())
+            .spawn(move || {
+                rt_push.run_pty_relay_pusher(&state_push);
+            });
+
+        (Arc::new(PtyReqInbox { tx, state }), active)
+    }
+
+    /// Strict trust boundary: remote agent PTY is allowed ONLY for a paired, trusted,
+    /// non-revoked owner Desktop or Mobile device (never terminal, runner, or unpinned).
+    fn authorize_pty_sender(&self, device: &str, fp: &str, kind: PermitSenderKind) -> bool {
+        if !matches!(kind, PermitSenderKind::Desktop | PermitSenderKind::Mobile) {
+            return false;
+        }
+        let Some((auth, _)) = self.permit_ids() else {
+            return false;
+        };
+        if auth.trust_view().status(device, fp) != TrustStatus::Trusted {
+            return false;
+        }
+        auth.permit_sender_kind(device, fp) == Some(kind)
+    }
+
+    fn eligible_pty_session(
+        &self,
+        room: &RoomRef,
+    ) -> Result<Arc<Session>, (PtyRelayErrorCode, &'static str)> {
+        if room.kind != RoomKind::Session {
+            return Err((
+                PtyRelayErrorCode::Forbidden,
+                "only agent sessions can be attached remotely",
+            ));
+        }
+        if room.machine != self.chat.machine() {
+            return Err((
+                PtyRelayErrorCode::Forbidden,
+                "room belongs to another machine",
+            ));
+        }
+        let Some(session_id) = room.session.as_deref() else {
+            return Err((PtyRelayErrorCode::Invalid, "missing session id"));
+        };
+        let Some(session) = self.session(session_id) else {
+            return Err((PtyRelayErrorCode::NotFound, "session not found"));
+        };
+        let info = session.info();
+        if info.manager {
+            return Err((
+                PtyRelayErrorCode::Forbidden,
+                "manager session cannot be attached remotely",
+            ));
+        }
+        if info.kind == Some(SessionKind::Shell) {
+            return Err((
+                PtyRelayErrorCode::Forbidden,
+                "shell sessions cannot be attached over agent PTY relay",
+            ));
+        }
+        if info.origin.is_some() {
+            return Err((
+                PtyRelayErrorCode::Forbidden,
+                "link sessions cannot be attached remotely",
+            ));
+        }
+        if info.profile.is_none() {
+            return Err((
+                PtyRelayErrorCode::Forbidden,
+                "only agent sessions can be attached remotely",
+            ));
+        }
+        if session.is_exited() {
+            return Err((PtyRelayErrorCode::Forbidden, "session has exited"));
+        }
+        Ok(session)
+    }
+
+    fn send_pty_reply(&self, device: &str, fp: &str, reply: &PtyRelayRes) -> bool {
+        let Ok(val) = serde_json::to_value(reply) else {
+            return false;
+        };
+        if serde_json::to_vec(&val).map_or(true, |v| v.len() > MAX_RES_PAYLOAD_BYTES) {
+            return false;
+        }
+        if let Err(e) = self.chat.send_pty_res(device, fp, &val) {
+            log(&format!("pty relay: response delivery failed: {e}"));
+            return false;
+        }
+        true
+    }
+
+    fn process_pty_relay_req(
+        self: &Arc<Self>,
+        state: &PtyRelayState,
+        item: &Item,
+        attach_rates: &mut HashMap<String, VecDeque<u64>>,
+        now: u64,
+    ) {
+        let Ok(req) = serde_json::from_value::<PtyRelayReq>(item.payload.clone()) else {
+            return;
+        };
+        if req.validate().is_err() {
+            return;
+        }
+
+        let key = StreamKey {
+            device: item.device.clone(),
+            fp: item.fp.clone(),
+            stream_id: req.stream_id.clone(),
+        };
+
+        if req.op == PtyRelayOp::Detach {
+            let mut tbl = lock(&state.table);
+            tbl.streams.remove(&key);
+            state.sync_active(&tbl);
+            return;
+        }
+
+        if !self.authorize_pty_sender(&item.device, &item.fp, item.kind) {
+            let mut tbl = lock(&state.table);
+            tbl.streams.remove(&key);
+            state.sync_active(&tbl);
+            drop(tbl);
+            let reply = PtyRelayRes::err(
+                &req.stream_id,
+                PtyRelayErrorCode::Forbidden,
+                "sender is not an authorized owner desktop or mobile device",
+            );
+            self.send_pty_reply(&item.device, &item.fp, &reply);
+            return;
+        }
+
+        match req.op {
+            PtyRelayOp::Attach => {
+                let exp_ms = req.exp_ms.unwrap_or(0);
+                if now > exp_ms || exp_ms > now.saturating_add(MAX_TTL_MS) {
+                    let reply = PtyRelayRes::err(
+                        &req.stream_id,
+                        PtyRelayErrorCode::Expired,
+                        "pty attach request expired or exceeds max ttl",
+                    );
+                    self.send_pty_reply(&item.device, &item.fp, &reply);
+                    return;
+                }
+                let bucket = attach_rates.entry(item.device.clone()).or_default();
+                while bucket
+                    .front()
+                    .is_some_and(|t| now.saturating_sub(*t) >= RATE_WINDOW_MS)
+                {
+                    bucket.pop_front();
+                }
+                if bucket.len() >= ATTACH_RATE_LIMIT_PER_MIN {
+                    let reply = PtyRelayRes::err(
+                        &req.stream_id,
+                        PtyRelayErrorCode::Limit,
+                        "too many pty attach requests; try again shortly",
+                    );
+                    self.send_pty_reply(&item.device, &item.fp, &reply);
+                    return;
+                }
+                bucket.push_back(now);
+
+                let Some(room) = req.room.as_ref() else {
+                    return;
+                };
+                let session = match self.eligible_pty_session(room) {
+                    Ok(s) => s,
+                    Err((code, msg)) => {
+                        let reply = PtyRelayRes::err(&req.stream_id, code, msg);
+                        self.send_pty_reply(&item.device, &item.fp, &reply);
+                        return;
+                    }
+                };
+                let info = session.info();
+                let (cols, rows) = clamp_pty_size(req.cols.unwrap_or(80), req.rows.unwrap_or(24));
+                let owner_id = self.next_conn.fetch_add(1, Ordering::SeqCst);
+
+                let replaced_keys: Vec<StreamKey>;
+                {
+                    let mut tbl = lock(&state.table);
+                    replaced_keys = tbl
+                        .streams
+                        .iter()
+                        .filter(|(_, v)| v.session_id == info.id)
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    let prospective_total = tbl.streams.len().saturating_sub(replaced_keys.len());
+                    let prospective_per_device = tbl
+                        .streams
+                        .keys()
+                        .filter(|k| {
+                            k.device == item.device && k.fp == item.fp && !replaced_keys.contains(k)
+                        })
+                        .count();
+                    if prospective_total >= MAX_PTY_STREAMS
+                        || prospective_per_device >= MAX_STREAMS_PER_DEVICE
+                    {
+                        drop(tbl);
+                        let reply = PtyRelayRes::err(
+                            &req.stream_id,
+                            PtyRelayErrorCode::Limit,
+                            "too many active remote PTY sessions",
+                        );
+                        self.send_pty_reply(&item.device, &item.fp, &reply);
+                        return;
+                    }
+                    for old_key in &replaced_keys {
+                        tbl.streams.remove(old_key);
+                    }
+                    tbl.streams.insert(
+                        key.clone(),
+                        PtyStream {
+                            kind: item.kind,
+                            session_id: info.id.clone(),
+                            owner_id,
+                            ready: false,
+                            size: (cols, rows),
+                            scroll_offset: 0,
+                            sent_seq: 0,
+                            published_seq: 0,
+                            acked_seq: 0,
+                            last_version: 0,
+                            last_offset: 0,
+                            last_snap: None,
+                            last_state: info.state.kind,
+                            last_push: None,
+                            last_activity: Instant::now(),
+                        },
+                    );
+                    state.sync_active(&tbl);
+                }
+
+                for old_key in replaced_keys {
+                    let closed = PtyRelayRes::Closed {
+                        v: PTY_RELAY_V,
+                        stream_id: old_key.stream_id,
+                        reason: "replaced".into(),
+                    };
+                    self.send_pty_reply(&old_key.device, &old_key.fp, &closed);
+                }
+
+                session.resize(cols, rows, Some(owner_id));
+                let attached = PtyRelayRes::Attached {
+                    v: PTY_RELAY_V,
+                    stream_id: req.stream_id.clone(),
+                    session: info.id,
+                    name: info.name,
+                    state: state_kind_str(info.state.kind).into(),
+                    task: info.task,
+                };
+                if self.send_pty_reply(&item.device, &item.fp, &attached) {
+                    let mut tbl = lock(&state.table);
+                    if let Some(stream) = tbl.streams.get_mut(&key) {
+                        if stream.owner_id == owner_id {
+                            stream.ready = true;
+                        }
+                    }
+                    drop(tbl);
+                    state.notify();
+                } else {
+                    let mut tbl = lock(&state.table);
+                    if tbl
+                        .streams
+                        .get(&key)
+                        .is_some_and(|s| s.owner_id == owner_id)
+                    {
+                        tbl.streams.remove(&key);
+                        state.sync_active(&tbl);
+                    }
+                }
+            }
+            PtyRelayOp::Input => {
+                let Ok(bytes) = req
+                    .data_b64
+                    .as_deref()
+                    .ok_or_else(|| "missing input".to_owned())
+                    .and_then(decode_input)
+                else {
+                    return;
+                };
+                let (session_id, owner_id, size) = {
+                    let mut tbl = lock(&state.table);
+                    let Some(stream) = tbl.streams.get_mut(&key) else {
+                        drop(tbl);
+                        let reply = PtyRelayRes::err(
+                            &req.stream_id,
+                            PtyRelayErrorCode::NotAttached,
+                            "pty stream is not attached",
+                        );
+                        self.send_pty_reply(&item.device, &item.fp, &reply);
+                        return;
+                    };
+                    stream.last_activity = Instant::now();
+                    (stream.session_id.clone(), stream.owner_id, stream.size)
+                };
+                let Some(session) = self.session(&session_id) else {
+                    let mut tbl = lock(&state.table);
+                    tbl.streams.remove(&key);
+                    state.sync_active(&tbl);
+                    drop(tbl);
+                    self.send_pty_reply(
+                        &item.device,
+                        &item.fp,
+                        &PtyRelayRes::Closed {
+                            v: PTY_RELAY_V,
+                            stream_id: req.stream_id,
+                            reason: "session not found".into(),
+                        },
+                    );
+                    return;
+                };
+                if session.is_exited() {
+                    let mut tbl = lock(&state.table);
+                    tbl.streams.remove(&key);
+                    state.sync_active(&tbl);
+                    drop(tbl);
+                    self.send_pty_reply(
+                        &item.device,
+                        &item.fp,
+                        &PtyRelayRes::Closed {
+                            v: PTY_RELAY_V,
+                            stream_id: req.stream_id,
+                            reason: "session exited".into(),
+                        },
+                    );
+                    return;
+                }
+                if lock(&session.inner).size_owner != Some(owner_id) {
+                    session.resize(size.0, size.1, Some(owner_id));
+                }
+                session.note_input_from(chat_api::REMOTE_CLIENT);
+                session.wait_input_room(bytes.len());
+                let _ = session.input(&bytes);
+                state.notify();
+            }
+            PtyRelayOp::Resize => {
+                let (cols, rows) = clamp_pty_size(req.cols.unwrap_or(80), req.rows.unwrap_or(24));
+                let (session_id, owner_id) = {
+                    let mut tbl = lock(&state.table);
+                    let Some(stream) = tbl.streams.get_mut(&key) else {
+                        drop(tbl);
+                        let reply = PtyRelayRes::err(
+                            &req.stream_id,
+                            PtyRelayErrorCode::NotAttached,
+                            "pty stream is not attached",
+                        );
+                        self.send_pty_reply(&item.device, &item.fp, &reply);
+                        return;
+                    };
+                    stream.last_activity = Instant::now();
+                    stream.size = (cols, rows);
+                    stream.last_snap = None;
+                    (stream.session_id.clone(), stream.owner_id)
+                };
+                if let Some(session) = self.session(&session_id) {
+                    session.resize(cols, rows, Some(owner_id));
+                }
+                state.notify();
+            }
+            PtyRelayOp::Scroll => {
+                let offset = req.offset.unwrap_or(0) as usize;
+                let found = {
+                    let mut tbl = lock(&state.table);
+                    if let Some(stream) = tbl.streams.get_mut(&key) {
+                        stream.last_activity = Instant::now();
+                        stream.scroll_offset = offset;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !found {
+                    let reply = PtyRelayRes::err(
+                        &req.stream_id,
+                        PtyRelayErrorCode::NotAttached,
+                        "pty stream is not attached",
+                    );
+                    self.send_pty_reply(&item.device, &item.fp, &reply);
+                    return;
+                }
+                state.notify();
+            }
+            PtyRelayOp::Ack => {
+                let seq = req.seq.unwrap_or(0);
+                let keepalive_state: Option<StateKind> = {
+                    let mut tbl = lock(&state.table);
+                    let Some(stream) = tbl.streams.get_mut(&key) else {
+                        drop(tbl);
+                        let reply = PtyRelayRes::err(
+                            &req.stream_id,
+                            PtyRelayErrorCode::NotAttached,
+                            "pty stream is not attached",
+                        );
+                        self.send_pty_reply(&item.device, &item.fp, &reply);
+                        return;
+                    };
+                    stream.last_activity = Instant::now();
+                    stream.acked_seq = stream.acked_seq.max(seq.min(stream.published_seq));
+                    let idle_pong = stream
+                        .last_push
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(20));
+                    if idle_pong {
+                        stream.last_push = Some(Instant::now());
+                        Some(
+                            self.session(&stream.session_id)
+                                .map_or(stream.last_state, |s| s.state().kind),
+                        )
+                    } else {
+                        None
+                    }
+                };
+                if let Some(st) = keepalive_state {
+                    self.send_pty_reply(
+                        &item.device,
+                        &item.fp,
+                        &PtyRelayRes::State {
+                            v: PTY_RELAY_V,
+                            stream_id: req.stream_id,
+                            state: state_kind_str(st).into(),
+                        },
+                    );
+                }
+                state.notify();
+            }
+            PtyRelayOp::Detach => unreachable!("handled above"),
+        }
+    }
+
+    fn run_pty_relay_pusher(self: &Arc<Self>, state: &PtyRelayState) {
+        while !self.stop.load(Ordering::SeqCst) {
+            let empty = {
+                let mut tbl = lock(&state.table);
+                while tbl.streams.is_empty()
+                    && tbl.overflow_closed.is_empty()
+                    && !self.stop.load(Ordering::SeqCst)
+                {
+                    let (next, _) = state
+                        .wake
+                        .wait_timeout(tbl, Duration::from_secs(1))
+                        .unwrap_or_else(|p| p.into_inner());
+                    tbl = next;
+                }
+                tbl.streams.is_empty() && tbl.overflow_closed.is_empty()
+            };
+            if self.stop.load(Ordering::SeqCst) {
+                break;
+            }
+            if empty {
+                continue;
+            }
+            self.pump_pty_streams_once(state);
+            let tbl = lock(&state.table);
+            if !tbl.streams.is_empty() && !self.stop.load(Ordering::SeqCst) {
+                let _ = state
+                    .wake
+                    .wait_timeout(tbl, PUSH_TICK)
+                    .unwrap_or_else(|p| p.into_inner());
+            }
+        }
+        let closing: Vec<StreamKey> = {
+            let mut tbl = lock(&state.table);
+            let keys: Vec<StreamKey> = tbl.streams.keys().cloned().collect();
+            tbl.streams.clear();
+            state.sync_active(&tbl);
+            keys
+        };
+        for key in closing {
+            let _ = self.send_pty_reply(
+                &key.device,
+                &key.fp,
+                &PtyRelayRes::Closed {
+                    v: PTY_RELAY_V,
+                    stream_id: key.stream_id,
+                    reason: "runner stopping".into(),
+                },
+            );
+        }
+    }
+
+    fn pump_pty_streams_once(&self, state: &PtyRelayState) {
+        struct PendingBatch {
+            key: StreamKey,
+            owner_id: u64,
+            snap_version: u64,
+            offset: usize,
+            snap: Snapshot,
+            frames: Vec<(u64, PtyRelayRes)>,
+        }
+        let mut outbound: Vec<(String, String, PtyRelayRes)> = Vec::new();
+        let mut batches: Vec<PendingBatch> = Vec::new();
+        {
+            let mut tbl = lock(&state.table);
+            for key in tbl.overflow_closed.drain(..) {
+                outbound.push((
+                    key.device,
+                    key.fp,
+                    PtyRelayRes::Closed {
+                        v: PTY_RELAY_V,
+                        stream_id: key.stream_id,
+                        reason: "input buffer overflow".into(),
+                    },
+                ));
+            }
+            let keys: Vec<StreamKey> = tbl.streams.keys().cloned().collect();
+            for key in keys {
+                let Some(stream) = tbl.streams.get_mut(&key) else {
+                    continue;
+                };
+                if !stream.ready {
+                    continue;
+                }
+                if !self.authorize_pty_sender(&key.device, &key.fp, stream.kind) {
+                    tbl.streams.remove(&key);
+                    outbound.push((
+                        key.device,
+                        key.fp,
+                        PtyRelayRes::Closed {
+                            v: PTY_RELAY_V,
+                            stream_id: key.stream_id,
+                            reason: "forbidden".into(),
+                        },
+                    ));
+                    continue;
+                }
+                if stream.last_activity.elapsed() > IDLE_TIMEOUT {
+                    tbl.streams.remove(&key);
+                    outbound.push((
+                        key.device,
+                        key.fp,
+                        PtyRelayRes::Closed {
+                            v: PTY_RELAY_V,
+                            stream_id: key.stream_id,
+                            reason: "idle timeout".into(),
+                        },
+                    ));
+                    continue;
+                }
+                let Some(session) = self.session(&stream.session_id) else {
+                    tbl.streams.remove(&key);
+                    outbound.push((
+                        key.device,
+                        key.fp,
+                        PtyRelayRes::Closed {
+                            v: PTY_RELAY_V,
+                            stream_id: key.stream_id,
+                            reason: "session not found".into(),
+                        },
+                    ));
+                    continue;
+                };
+                let cur_state = session.state().kind;
+                if cur_state != stream.last_state {
+                    stream.last_state = cur_state;
+                    outbound.push((
+                        key.device.clone(),
+                        key.fp.clone(),
+                        PtyRelayRes::State {
+                            v: PTY_RELAY_V,
+                            stream_id: key.stream_id.clone(),
+                            state: state_kind_str(cur_state).into(),
+                        },
+                    ));
+                }
+                if session.is_exited() {
+                    tbl.streams.remove(&key);
+                    outbound.push((
+                        key.device,
+                        key.fp,
+                        PtyRelayRes::Closed {
+                            v: PTY_RELAY_V,
+                            stream_id: key.stream_id,
+                            reason: "session exited".into(),
+                        },
+                    ));
+                    continue;
+                }
+                let remaining =
+                    MAX_UNACKED.saturating_sub(stream.sent_seq.saturating_sub(stream.acked_seq));
+                if remaining == 0 {
+                    continue;
+                }
+                let offset = stream.scroll_offset;
+                let version = session.version.load(Ordering::SeqCst);
+                let need_push = stream.last_snap.is_none()
+                    || ((version != stream.last_version || offset != stream.last_offset)
+                        && stream.last_push.is_none_or(|t| t.elapsed() >= PUSH_TICK));
+                if !need_push {
+                    continue;
+                }
+                let Some((snap_version, snap)) = session.snapshot_if_ready(offset, Instant::now())
+                else {
+                    continue;
+                };
+                let pushes = screen_pushes(&stream.session_id, stream.last_snap.as_ref(), &snap);
+                if pushes.is_empty() {
+                    continue;
+                }
+                if (pushes.len() as u64) > MAX_UNACKED {
+                    tbl.streams.remove(&key);
+                    outbound.push((
+                        key.device,
+                        key.fp,
+                        PtyRelayRes::Closed {
+                            v: PTY_RELAY_V,
+                            stream_id: key.stream_id,
+                            reason: "terminal frame too large".into(),
+                        },
+                    ));
+                    continue;
+                }
+                if (pushes.len() as u64) > remaining {
+                    continue;
+                }
+                let mut frames = Vec::with_capacity(pushes.len());
+                let mut seq_cursor = stream.sent_seq;
+                let mut oversized = false;
+                for push in pushes {
+                    seq_cursor += 1;
+                    let msg = PtyRelayRes::Screen {
+                        v: PTY_RELAY_V,
+                        stream_id: key.stream_id.clone(),
+                        seq: seq_cursor,
+                        push: to_json(&push),
+                    };
+                    if serde_json::to_vec(&msg).map_or(true, |v| v.len() > MAX_RES_PAYLOAD_BYTES) {
+                        oversized = true;
+                        break;
+                    }
+                    frames.push((seq_cursor, msg));
+                }
+                if oversized {
+                    tbl.streams.remove(&key);
+                    outbound.push((
+                        key.device,
+                        key.fp,
+                        PtyRelayRes::Closed {
+                            v: PTY_RELAY_V,
+                            stream_id: key.stream_id,
+                            reason: "terminal frame too large".into(),
+                        },
+                    ));
+                    continue;
+                }
+                if frames.is_empty() {
+                    continue;
+                }
+                stream.published_seq = seq_cursor;
+                batches.push(PendingBatch {
+                    key,
+                    owner_id: stream.owner_id,
+                    snap_version,
+                    offset,
+                    snap,
+                    frames,
+                });
+            }
+            state.sync_active(&tbl);
+        }
+
+        for (device, fp, reply) in outbound {
+            self.send_pty_reply(&device, &fp, &reply);
+        }
+
+        for batch in batches {
+            let mut last_sent_seq = None;
+            let mut all_ok = true;
+            for (seq, msg) in batch.frames {
+                if self.send_pty_reply(&batch.key.device, &batch.key.fp, &msg) {
+                    last_sent_seq = Some(seq);
+                } else {
+                    all_ok = false;
+                    break;
+                }
+            }
+            let mut tbl = lock(&state.table);
+            if let Some(stream) = tbl.streams.get_mut(&batch.key) {
+                if stream.owner_id == batch.owner_id {
+                    if let Some(seq) = last_sent_seq {
+                        stream.sent_seq = seq;
+                    }
+                    stream.published_seq = stream.sent_seq;
+                    stream.acked_seq = stream.acked_seq.min(stream.sent_seq);
+                    if all_ok {
+                        stream.last_version = batch.snap_version;
+                        stream.last_offset = batch.offset;
+                        stream.last_snap = Some(batch.snap);
+                        stream.last_push = Some(Instant::now());
+                    } else if last_sent_seq.is_some() {
+                        // Partial batch sent; force a full resync snapshot on next tick.
+                        stream.last_snap = None;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::manager::tests::{add_meta, runner};
+    use serde_json::json;
+    use tmgr_ipc::pty_relay::{encode_input, new_stream_id};
+
+    struct Gate(Mutex<TrustStatus>, Option<PermitSenderKind>);
+
+    impl crate::spawnauth::TrustSource for Gate {
+        fn status(&self, _: &str, _: &str) -> TrustStatus {
+            *lock(&self.0)
+        }
+
+        fn permit_sender_kind(&self, _: &str, _: &str) -> Option<PermitSenderKind> {
+            (*lock(&self.0) == TrustStatus::Trusted)
+                .then_some(self.1)
+                .flatten()
+        }
+    }
+
+    fn setup_runner_with_auth(
+        status: TrustStatus,
+        kind: Option<PermitSenderKind>,
+    ) -> (tempfile::TempDir, Arc<Runner>, Arc<Mutex<Vec<Value>>>) {
+        let dir = tempfile::Builder::new()
+            .prefix("ptyr")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(dir.path());
+        let identity = crate::spawnauth::Identity::new(
+            "00000000-0000-4000-8000-0000000000aa",
+            rt.chat.machine(),
+            &"b".repeat(64),
+        )
+        .unwrap();
+        let gate = Arc::new(Gate(Mutex::new(status), kind));
+        let auth = Arc::new(
+            crate::spawnauth::SpawnAuth::open(&dir.path().join("sa"), identity, gate).unwrap(),
+        );
+        *lock(&rt.spawn_gate.fixed) = Some(auth);
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let sent_sink = sent.clone();
+        rt.chat.set_pty_res_sink(Some(Arc::new(move |_d, _fp, v| {
+            lock(&sent_sink).push(v.clone());
+            Ok(())
+        })));
+        (dir, rt, sent)
+    }
+
+    #[test]
+    fn unauthorized_or_untrusted_sender_is_rejected() {
+        let (_d, rt, sent) =
+            setup_runner_with_auth(TrustStatus::Revoked, Some(PermitSenderKind::Desktop));
+        let state = PtyRelayState::new();
+        let sid = new_stream_id();
+        let room = RoomRef {
+            kind: RoomKind::Session,
+            machine: rt.chat.machine().to_owned(),
+            session: Some("sess-1".into()),
+        };
+        let req = PtyRelayReq::attach(&sid, room, 80, 24, now_ms() + 10_000);
+        let item = Item {
+            device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            fp: "a".repeat(64),
+            kind: PermitSenderKind::Desktop,
+            payload: serde_json::to_value(&req).unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item, &mut HashMap::new(), now_ms());
+        let replies = lock(&sent);
+        assert_eq!(replies.len(), 1);
+        let res: PtyRelayRes = serde_json::from_value(replies[0].clone()).unwrap();
+        assert!(matches!(
+            res,
+            PtyRelayRes::Error {
+                error: tmgr_ipc::pty_relay::PtyRelayError {
+                    code: PtyRelayErrorCode::Forbidden,
+                    ..
+                },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn mismatched_sender_kind_is_rejected() {
+        let (_d, rt, sent) =
+            setup_runner_with_auth(TrustStatus::Trusted, Some(PermitSenderKind::Mobile));
+        let state = PtyRelayState::new();
+        let sid = new_stream_id();
+        let room = RoomRef {
+            kind: RoomKind::Session,
+            machine: rt.chat.machine().to_owned(),
+            session: Some("sess-1".into()),
+        };
+        let req = PtyRelayReq::attach(&sid, room, 80, 24, now_ms() + 10_000);
+        let item = Item {
+            device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            fp: "a".repeat(64),
+            kind: PermitSenderKind::Desktop,
+            payload: serde_json::to_value(&req).unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item, &mut HashMap::new(), now_ms());
+        let replies = lock(&sent);
+        assert_eq!(replies.len(), 1);
+        let res: PtyRelayRes = serde_json::from_value(replies[0].clone()).unwrap();
+        assert!(matches!(
+            res,
+            PtyRelayRes::Error {
+                error: tmgr_ipc::pty_relay::PtyRelayError {
+                    code: PtyRelayErrorCode::Forbidden,
+                    ..
+                },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn missing_session_returns_not_found() {
+        let (_d, rt, sent) =
+            setup_runner_with_auth(TrustStatus::Trusted, Some(PermitSenderKind::Desktop));
+        let state = PtyRelayState::new();
+        let sid = new_stream_id();
+        let room = RoomRef {
+            kind: RoomKind::Session,
+            machine: rt.chat.machine().to_owned(),
+            session: Some("does-not-exist".into()),
+        };
+        let req = PtyRelayReq::attach(&sid, room, 80, 24, now_ms() + 10_000);
+        let item = Item {
+            device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            fp: "a".repeat(64),
+            kind: PermitSenderKind::Desktop,
+            payload: serde_json::to_value(&req).unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item, &mut HashMap::new(), now_ms());
+        let replies = lock(&sent);
+        assert_eq!(replies.len(), 1);
+        let res: PtyRelayRes = serde_json::from_value(replies[0].clone()).unwrap();
+        assert!(matches!(
+            res,
+            PtyRelayRes::Error {
+                error: tmgr_ipc::pty_relay::PtyRelayError {
+                    code: PtyRelayErrorCode::NotFound,
+                    ..
+                },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn manager_shell_link_and_exited_sessions_are_refused() {
+        let (d, rt, sent) =
+            setup_runner_with_auth(TrustStatus::Trusted, Some(PermitSenderKind::Desktop));
+        add_meta(
+            &rt,
+            d.path(),
+            "s_mgr",
+            json!({"manager": true, "profile": "claude-code"}),
+        );
+        add_meta(
+            &rt,
+            d.path(),
+            "s_shell",
+            json!({"kind": "shell", "profile": "claude-code"}),
+        );
+        add_meta(
+            &rt,
+            d.path(),
+            "s_link",
+            json!({"origin": {"link": "mac1", "generation": 1}, "profile": "claude-code"}),
+        );
+        add_meta(
+            &rt,
+            d.path(),
+            "s_plain",
+            json!({"name": "no-profile", "profile": null}),
+        );
+        add_meta(
+            &rt,
+            d.path(),
+            "s_exited",
+            json!({"name": "old", "profile": "claude-code"}),
+        );
+        lock(&rt.session("s_exited").unwrap().inner).fixed = Some(State {
+            kind: StateKind::Exited,
+            since_ms: 0,
+            detail: None,
+            exit_code: Some(0),
+        });
+        let state = PtyRelayState::new();
+        for sid_name in ["s_mgr", "s_shell", "s_link", "s_plain", "s_exited"] {
+            let stream_id = new_stream_id();
+            let room = RoomRef::session(rt.chat.machine(), sid_name);
+            let req = PtyRelayReq::attach(&stream_id, room, 80, 24, now_ms() + 10_000);
+            let item = Item {
+                device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+                fp: "a".repeat(64),
+                kind: PermitSenderKind::Desktop,
+                payload: serde_json::to_value(&req).unwrap(),
+            };
+            rt.process_pty_relay_req(&state, &item, &mut HashMap::new(), now_ms());
+            let replies = lock(&sent);
+            let res: PtyRelayRes = serde_json::from_value(replies.last().unwrap().clone()).unwrap();
+            assert!(
+                matches!(
+                    res,
+                    PtyRelayRes::Error {
+                        error: tmgr_ipc::pty_relay::PtyRelayError {
+                            code: PtyRelayErrorCode::Forbidden,
+                            ..
+                        },
+                        ..
+                    }
+                ),
+                "expected Forbidden for {sid_name}, got {res:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn expired_attach_is_rejected() {
+        let (_d, rt, sent) =
+            setup_runner_with_auth(TrustStatus::Trusted, Some(PermitSenderKind::Mobile));
+        let state = PtyRelayState::new();
+        let sid = new_stream_id();
+        let room = RoomRef {
+            kind: RoomKind::Session,
+            machine: rt.chat.machine().to_owned(),
+            session: Some("sess-1".into()),
+        };
+        let now = now_ms();
+        let req = PtyRelayReq::attach(&sid, room, 80, 24, now.saturating_sub(1));
+        let item = Item {
+            device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            fp: "a".repeat(64),
+            kind: PermitSenderKind::Mobile,
+            payload: serde_json::to_value(&req).unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item, &mut HashMap::new(), now);
+        let replies = lock(&sent);
+        assert_eq!(replies.len(), 1);
+        let res: PtyRelayRes = serde_json::from_value(replies[0].clone()).unwrap();
+        assert!(matches!(
+            res,
+            PtyRelayRes::Error {
+                error: tmgr_ipc::pty_relay::PtyRelayError {
+                    code: PtyRelayErrorCode::Expired,
+                    ..
+                },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn input_without_attach_returns_not_attached() {
+        let (_d, rt, sent) =
+            setup_runner_with_auth(TrustStatus::Trusted, Some(PermitSenderKind::Desktop));
+        let state = PtyRelayState::new();
+        let sid = new_stream_id();
+        let req = PtyRelayReq::input(&sid, encode_input(b"hi").unwrap());
+        let item = Item {
+            device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            fp: "a".repeat(64),
+            kind: PermitSenderKind::Desktop,
+            payload: serde_json::to_value(&req).unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item, &mut HashMap::new(), now_ms());
+        let replies = lock(&sent);
+        assert_eq!(replies.len(), 1);
+        let res: PtyRelayRes = serde_json::from_value(replies[0].clone()).unwrap();
+        assert!(matches!(
+            res,
+            PtyRelayRes::Error {
+                error: tmgr_ipc::pty_relay::PtyRelayError {
+                    code: PtyRelayErrorCode::NotAttached,
+                    ..
+                },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn unknown_ack_resize_scroll_return_not_attached() {
+        let (_d, rt, sent) =
+            setup_runner_with_auth(TrustStatus::Trusted, Some(PermitSenderKind::Desktop));
+        let state = PtyRelayState::new();
+        let sid = new_stream_id();
+        for req in [
+            PtyRelayReq::ack(&sid, 1),
+            PtyRelayReq::resize(&sid, 100, 30),
+            PtyRelayReq::scroll(&sid, 5),
+        ] {
+            let item = Item {
+                device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+                fp: "a".repeat(64),
+                kind: PermitSenderKind::Desktop,
+                payload: serde_json::to_value(&req).unwrap(),
+            };
+            rt.process_pty_relay_req(&state, &item, &mut HashMap::new(), now_ms());
+        }
+        let replies = lock(&sent);
+        assert_eq!(replies.len(), 3);
+        for raw in replies.iter() {
+            let res: PtyRelayRes = serde_json::from_value(raw.clone()).unwrap();
+            assert!(matches!(
+                res,
+                PtyRelayRes::Error {
+                    error: tmgr_ipc::pty_relay::PtyRelayError {
+                        code: PtyRelayErrorCode::NotAttached,
+                        ..
+                    },
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn failed_screen_delivery_does_not_advance_seq_or_snapshot() {
+        let (d, rt, _sent) =
+            setup_runner_with_auth(TrustStatus::Trusted, Some(PermitSenderKind::Desktop));
+        add_meta(
+            &rt,
+            d.path(),
+            "s_live",
+            json!({"name": "AGY", "profile": "claude-code"}),
+        );
+        // Attach succeeds first.
+        let state = PtyRelayState::new();
+        let sid = new_stream_id();
+        let room = RoomRef::session(rt.chat.machine(), "s_live");
+        let req = PtyRelayReq::attach(&sid, room, 80, 24, now_ms() + 10_000);
+        let item = Item {
+            device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            fp: "a".repeat(64),
+            kind: PermitSenderKind::Desktop,
+            payload: serde_json::to_value(&req).unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item, &mut HashMap::new(), now_ms());
+
+        // Now fail all outbound screen deliveries.
+        rt.chat
+            .set_pty_res_sink(Some(Arc::new(|_d, _fp, _v| Err("network down".into()))));
+        rt.pump_pty_streams_once(&state);
+        let tbl = lock(&state.table);
+        let stream = tbl
+            .streams
+            .get(&StreamKey {
+                device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+                fp: "a".repeat(64),
+                stream_id: sid,
+            })
+            .unwrap();
+        assert_eq!(stream.sent_seq, 0);
+        assert!(stream.last_snap.is_none());
+    }
+
+    #[test]
+    fn failed_attached_delivery_cleans_up_stream_immediately() {
+        let (d, rt, _sent) =
+            setup_runner_with_auth(TrustStatus::Trusted, Some(PermitSenderKind::Desktop));
+        add_meta(
+            &rt,
+            d.path(),
+            "s_fail_attach",
+            json!({"name": "AGY", "profile": "claude-code"}),
+        );
+        rt.chat
+            .set_pty_res_sink(Some(Arc::new(|_d, _fp, _v| Err("relay down".into()))));
+        let state = PtyRelayState::new();
+        let sid = new_stream_id();
+        let room = RoomRef::session(rt.chat.machine(), "s_fail_attach");
+        let req = PtyRelayReq::attach(&sid, room, 80, 24, now_ms() + 10_000);
+        let item = Item {
+            device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            fp: "a".repeat(64),
+            kind: PermitSenderKind::Desktop,
+            payload: serde_json::to_value(&req).unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item, &mut HashMap::new(), now_ms());
+        assert!(lock(&state.table).streams.is_empty());
+        assert!(!state.active.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn attaching_from_another_device_replaces_existing_session_stream() {
+        let (d, rt, sent) =
+            setup_runner_with_auth(TrustStatus::Trusted, Some(PermitSenderKind::Desktop));
+        add_meta(
+            &rt,
+            d.path(),
+            "s_shared",
+            json!({"name": "AGY", "profile": "claude-code"}),
+        );
+        let state = PtyRelayState::new();
+        let room = RoomRef::session(rt.chat.machine(), "s_shared");
+        let sid1 = new_stream_id();
+        let item1 = Item {
+            device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            fp: "a".repeat(64),
+            kind: PermitSenderKind::Desktop,
+            payload: serde_json::to_value(PtyRelayReq::attach(
+                &sid1,
+                room.clone(),
+                80,
+                24,
+                now_ms() + 10_000,
+            ))
+            .unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item1, &mut HashMap::new(), now_ms());
+
+        let sid2 = new_stream_id();
+        let item2 = Item {
+            device: "bbbbbbbb-0000-4000-8000-000000000002".into(),
+            fp: "b".repeat(64),
+            kind: PermitSenderKind::Desktop,
+            payload: serde_json::to_value(PtyRelayReq::attach(
+                &sid2,
+                room,
+                100,
+                30,
+                now_ms() + 10_000,
+            ))
+            .unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item2, &mut HashMap::new(), now_ms());
+
+        let tbl = lock(&state.table);
+        assert_eq!(tbl.streams.len(), 1);
+        assert!(tbl.streams.contains_key(&StreamKey {
+            device: "bbbbbbbb-0000-4000-8000-000000000002".into(),
+            fp: "b".repeat(64),
+            stream_id: sid2,
+        }));
+        let replies = lock(&sent);
+        assert!(replies.iter().any(|v| {
+            serde_json::from_value::<PtyRelayRes>(v.clone()).ok()
+                == Some(PtyRelayRes::Closed {
+                    v: PTY_RELAY_V,
+                    stream_id: sid1.clone(),
+                    reason: "replaced".into(),
+                })
+        }));
+    }
+}

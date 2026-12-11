@@ -96,6 +96,8 @@ pub struct RoomsIndex {
   pub switch_models: BTreeMap<String, Vec<String>>,
   #[serde(default)]
   pub folders: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub can_pty: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

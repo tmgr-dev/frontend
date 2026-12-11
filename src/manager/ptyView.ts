@@ -21,6 +21,15 @@ export const canShowLocalPty = (info: RoomInfo | undefined): boolean =>
 		info.room.session,
 	);
 
+export const canShowPty = (info: RoomInfo | undefined): boolean =>
+	Boolean(
+		info &&
+		info.room.kind === 'session' &&
+		info.state !== 'exited' &&
+		info.room.session &&
+		(info.local === true || info.can_pty === true),
+	);
+
 export const isMacPlatform = (
 	platform: DesktopPlatform | null = desktopPlatform(),
 ): boolean => platform === 'macos';

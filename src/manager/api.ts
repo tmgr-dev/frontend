@@ -553,15 +553,16 @@ export const managerPtyAttach = (
 	handler: (frame: TermFrame) => void,
 	cols: number,
 	rows: number,
+	machine?: string,
 ): Promise<ManagerPtyAttachResult> => {
 	const onFrame = new Channel<TermFrame>();
 	onFrame.onmessage = handler;
-	return invoke<ManagerPtyAttachResult>('manager_pty_attach', {
-		onFrame,
-		session,
-		cols,
-		rows,
-	});
+	return invoke<ManagerPtyAttachResult>(
+		'manager_pty_attach',
+		machine
+			? { onFrame, session, cols, rows, machine }
+			: { onFrame, session, cols, rows },
+	);
 };
 
 export const managerPtyAck = (attachId: number, seq: number): Promise<void> =>

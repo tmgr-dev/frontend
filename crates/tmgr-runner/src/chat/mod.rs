@@ -259,6 +259,7 @@ pub struct Chat {
     artifact_res_sink: Mutex<Option<ArtifactResFn>>,
     session_ctrl_res_sink: Mutex<Option<SessionCtrlResFn>>,
     folder_res_sink: Mutex<Option<FolderResFn>>,
+    pty_res_sink: Mutex<Option<PtyResFn>>,
     rooms_wake: Arc<relay::pump::RoomsWake>,
     consent: Mutex<Option<(tmgr_usage::consent::LogConsent, Instant)>>,
     capture_warned: Mutex<HashSet<String>>,
@@ -293,6 +294,8 @@ pub type SessionCtrlResFn =
     Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
 pub type FolderResFn =
     Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
+
+pub type PtyResFn = Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
 
 const RECEIPTS_REMEMBERED: usize = 512;
 const NOT_DELIVERED: &str = "Not delivered: ";
@@ -337,6 +340,7 @@ impl Chat {
             artifact_res_sink: Mutex::new(None),
             session_ctrl_res_sink: Mutex::new(None),
             folder_res_sink: Mutex::new(None),
+            pty_res_sink: Mutex::new(None),
             rooms_wake: Arc::new(relay::pump::RoomsWake::new()),
             consent: Mutex::new(None),
             capture_warned: Mutex::default(),
@@ -581,6 +585,22 @@ impl Chat {
         payload: &serde_json::Value,
     ) -> Result<(), String> {
         let sink = lock(&self.folder_res_sink)
+            .clone()
+            .ok_or("chat relay is unavailable")?;
+        sink(device, fp, payload)
+    }
+
+    pub fn set_pty_res_sink(&self, sink: Option<PtyResFn>) {
+        *lock(&self.pty_res_sink) = sink;
+    }
+
+    pub fn send_pty_res(
+        &self,
+        device: &str,
+        fp: &str,
+        payload: &serde_json::Value,
+    ) -> Result<(), String> {
+        let sink = lock(&self.pty_res_sink)
             .clone()
             .ok_or("chat relay is unavailable")?;
         sink(device, fp, payload)

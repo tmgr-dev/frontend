@@ -10,6 +10,7 @@ import { createI18n } from 'vue-i18n';
 import manager from '../../locales/en/manager.json';
 import {
 	canShowLocalPty,
+	canShowPty,
 	isMacPlatform,
 	isPtyToggleShortcut,
 	ptyShortcutLabel,
@@ -191,6 +192,56 @@ describe('ptyView helpers', () => {
 			),
 		).toBe(false);
 		expect(canShowLocalPty(undefined)).toBe(false);
+	});
+
+	test('canShowPty allows active local sessions and remote sessions with can_pty', () => {
+		expect(canShowPty(makeInfo())).toBe(true);
+		expect(
+			canShowPty(
+				makeInfo({
+					local: false,
+					can_pty: true,
+					room: { kind: 'session', machine: 'mx_remote', session: 's_remote' },
+				}),
+			),
+		).toBe(true);
+		expect(
+			canShowPty(
+				makeInfo({
+					local: false,
+					can_pty: false,
+					room: { kind: 'session', machine: 'mx_remote', session: 's_remote' },
+				}),
+			),
+		).toBe(false);
+		expect(
+			canShowPty(
+				makeInfo({
+					local: false,
+					can_pty: undefined,
+					room: { kind: 'session', machine: 'mx_remote', session: 's_remote' },
+				}),
+			),
+		).toBe(false);
+		expect(
+			canShowPty(
+				makeInfo({
+					local: false,
+					can_pty: true,
+					state: 'exited',
+					room: { kind: 'session', machine: 'mx_remote', session: 's_remote' },
+				}),
+			),
+		).toBe(false);
+		expect(
+			canShowPty(
+				makeInfo({
+					local: false,
+					can_pty: true,
+					room: { kind: 'manager', machine: 'mx_remote' },
+				}),
+			),
+		).toBe(false);
 	});
 
 	test('isPtyToggleShortcut matches Cmd+Shift+T on Mac and Ctrl+Alt+Shift+T elsewhere', () => {
@@ -579,6 +630,55 @@ describe('ManagerPtyView lifecycle hygiene', () => {
 		).toBe(true);
 
 		app.unmount();
+		host.remove();
+	});
+
+	test('passes remote machine to managerPtyAttach and detaches when machine changes', async () => {
+		mockAttach
+			.mockResolvedValueOnce({
+				attachId: 101,
+				session: 's_remote_1',
+				name: 'TMGR-AGY',
+				task: null,
+				state: { kind: 'working', sinceMs: 1, detail: null },
+			})
+			.mockResolvedValueOnce({
+				attachId: 102,
+				session: 's_remote_1',
+				name: 'TMGR-AGY',
+				task: null,
+				state: { kind: 'working', sinceMs: 2, detail: null },
+			});
+
+		const state = reactive({ machine: 'mx_remote_a', sessionId: 's_remote_1' });
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		const app = createApp({
+			render: () =>
+				h(load('ManagerPtyView'), {
+					sessionId: state.sessionId,
+					machine: state.machine,
+					shortcut: 'Cmd+Shift+T',
+				}),
+		}).use(i18n);
+		app.mount(host);
+		await nextTick();
+		await Promise.resolve();
+
+		expect(mockAttach).toHaveBeenCalledTimes(1);
+		expect(mockAttach.mock.calls[0][0]).toBe('s_remote_1');
+		expect(mockAttach.mock.calls[0][4]).toBe('mx_remote_a');
+
+		state.machine = 'mx_remote_b';
+		await nextTick();
+		await Promise.resolve();
+
+		expect(mockDetach).toHaveBeenCalledWith(101);
+		expect(mockAttach).toHaveBeenCalledTimes(2);
+		expect(mockAttach.mock.calls[1][4]).toBe('mx_remote_b');
+
+		app.unmount();
+		expect(mockDetach).toHaveBeenCalledWith(102);
 		host.remove();
 	});
 });

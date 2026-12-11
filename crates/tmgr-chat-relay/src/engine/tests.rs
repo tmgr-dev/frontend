@@ -6787,3 +6787,99 @@ fn folder_req_and_res_enforce_pinning_replay_and_never_enter_chat_history() {
     assert!(a.s.got.lock().unwrap().is_empty());
     assert!(r.s.got.lock().unwrap().is_empty());
 }
+
+#[test]
+fn pty_relay_allows_desktop_and_mobile_only_and_blocks_terminal() {
+    #[derive(Default)]
+    struct PtyReqCap(Mutex<Vec<(String, String, tmgr_spawn_auth::PermitSenderKind, Value)>>);
+    impl PtyReqSink for PtyReqCap {
+        fn deliver_pty_req(
+            &self,
+            from_device: &str,
+            from_fp: &str,
+            kind: tmgr_spawn_auth::PermitSenderKind,
+            _msg_id: &str,
+            payload: Value,
+        ) {
+            self.0.lock().unwrap().push((
+                from_device.to_owned(),
+                from_fp.to_owned(),
+                kind,
+                payload,
+            ));
+        }
+    }
+    #[derive(Default)]
+    struct PtyResCap(Mutex<Vec<(String, String, Value)>>);
+    impl PtyResSink for PtyResCap {
+        fn deliver_pty_res(&self, from_device: &str, from_fp: &str, _msg_id: &str, payload: Value) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((from_device.to_owned(), from_fp.to_owned(), payload));
+        }
+    }
+
+    let (fake, clock) = (Fake::default(), Clock::new(T0));
+    let req_sink = Arc::new(PtyReqCap::default());
+    let desk_res = Arc::new(PtyResCap::default());
+    let mob_res = Arc::new(PtyResCap::default());
+
+    let desk = engine_with(&fake, &clock, "Mac")
+        .with_kind("desktop")
+        .with_pty_res_sink(desk_res.clone());
+    let mob = join_as(&fake, &clock, &desk, "Phone", "mobile").with_pty_res_sink(mob_res.clone());
+    let term = join_as(&fake, &clock, &desk, "CLI", "terminal");
+    let r = engine_with(&fake, &clock, "Runner")
+        .with_kind("runner")
+        .with_pty_req_sink(req_sink.clone());
+    let code = desk.open_join_code().unwrap();
+    r.join_with_code(&code).unwrap();
+    desk.poll_once().unwrap();
+    desk.decide_join(&my_id(&r), true).unwrap();
+    r.poll_once().unwrap();
+    mob.poll_once().unwrap();
+    term.poll_once().unwrap();
+
+    let sid_desk = tmgr_ipc::pty_relay::new_stream_id();
+    let req_desk =
+        serde_json::to_value(tmgr_ipc::pty_relay::PtyRelayReq::detach(&sid_desk)).unwrap();
+    // Terminal cannot send pty_req at all.
+    assert!(term
+        .send_pty_req(&my_id(&r), &fp_of(&r), &req_desk)
+        .is_err());
+    // Wrong runner fp is refused.
+    assert!(desk
+        .send_pty_req(&my_id(&r), &"a".repeat(64), &req_desk)
+        .is_err());
+
+    // Desktop and Mobile both deliver with their exact PermitSenderKind.
+    desk.send_pty_req(&my_id(&r), &fp_of(&r), &req_desk)
+        .unwrap();
+    let sid_mob = tmgr_ipc::pty_relay::new_stream_id();
+    let req_mob = serde_json::to_value(tmgr_ipc::pty_relay::PtyRelayReq::detach(&sid_mob)).unwrap();
+    mob.send_pty_req(&my_id(&r), &fp_of(&r), &req_mob).unwrap();
+    r.poll_once().unwrap();
+
+    let got_req = req_sink.0.lock().unwrap().clone();
+    assert_eq!(got_req.len(), 2);
+    assert_eq!(got_req[0].0, my_id(&desk));
+    assert_eq!(got_req[0].2, tmgr_spawn_auth::PermitSenderKind::Desktop);
+    assert_eq!(got_req[1].0, my_id(&mob));
+    assert_eq!(got_req[1].2, tmgr_spawn_auth::PermitSenderKind::Mobile);
+
+    // Runner sends pty_res to Desktop/Mobile, refuses terminal.
+    let res = serde_json::to_value(tmgr_ipc::pty_relay::PtyRelayRes::Closed {
+        v: 1,
+        stream_id: sid_desk,
+        reason: "detached".into(),
+    })
+    .unwrap();
+    assert!(r.send_pty_res(&my_id(&term), &fp_of(&term), &res).is_err());
+    r.send_pty_res(&my_id(&desk), &fp_of(&desk), &res).unwrap();
+    desk.poll_once().unwrap();
+    let got_res = desk_res.0.lock().unwrap().clone();
+    assert_eq!(got_res.len(), 1);
+    assert_eq!(got_res[0].0, my_id(&r));
+    assert_eq!(got_res[0].2, res);
+}

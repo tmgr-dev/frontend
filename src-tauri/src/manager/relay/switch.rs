@@ -54,10 +54,17 @@ struct Slot {
   machine_known: bool,
 }
 
+#[derive(Default)]
+struct PtyStreams {
+  gen: u64,
+  map: std::collections::HashMap<String, Arc<dyn RelayPort>>,
+}
+
 pub struct SwitchRelay {
   enabled: bool,
   auth: Arc<AuthCell>,
   slot: RwLock<Slot>,
+  pty_streams: Mutex<PtyStreams>,
   gate: Mutex<bool>,
   build: Builder,
   machine: MachineSource,
@@ -65,7 +72,15 @@ pub struct SwitchRelay {
 
 impl SwitchRelay {
   pub fn new(enabled: bool, build: Builder, machine: MachineSource) -> Self {
-    Self { enabled, auth: Arc::new(AuthCell::default()), slot: RwLock::new(Slot { relay: Arc::new(NoRelay), built_for: None, machine_known: false }), gate: Mutex::new(false), build, machine }
+    Self {
+      enabled,
+      auth: Arc::new(AuthCell::default()),
+      slot: RwLock::new(Slot { relay: Arc::new(NoRelay), built_for: None, machine_known: false }),
+      pty_streams: Mutex::new(PtyStreams::default()),
+      gate: Mutex::new(false),
+      build,
+      machine,
+    }
   }
 
   pub fn enabled(&self) -> bool {
@@ -78,6 +93,14 @@ impl SwitchRelay {
 
   fn put(&self, relay: Arc<dyn RelayPort>, built_for: Option<(u64, String)>, machine_known: bool) {
     *self.slot.write().unwrap_or_else(|p| p.into_inner()) = Slot { relay, built_for, machine_known };
+    let old: Vec<(String, Arc<dyn RelayPort>)> = {
+      let mut pty = self.pty_streams.lock().unwrap_or_else(|p| p.into_inner());
+      pty.gen += 1;
+      pty.map.drain().collect()
+    };
+    for (sid, target) in old {
+      target.pty_close(&sid);
+    }
   }
 
   #[cfg(test)]
@@ -287,6 +310,38 @@ impl RelayPort for SwitchRelay {
   }
   fn folder_rpc(&self, machine: &str, op: tmgr_ipc::folders::FolderRpcOp, args: serde_json::Value) -> Result<serde_json::Value, String> {
     self.cur().folder_rpc(machine, op, args)
+  }
+  fn pty_open(&self, room: &RoomRef, cols: u16, rows: u16) -> Result<super::port::RemotePtyStream, String> {
+    let (target, gen) = {
+      let slot = self.slot.read().unwrap_or_else(|p| p.into_inner());
+      let pty = self.pty_streams.lock().unwrap_or_else(|p| p.into_inner());
+      (slot.relay.clone(), pty.gen)
+    };
+    let stream = target.pty_open(room, cols, rows)?;
+    let stale = {
+      let mut pty = self.pty_streams.lock().unwrap_or_else(|p| p.into_inner());
+      if pty.gen != gen {
+        true
+      } else {
+        pty.map.insert(stream.stream_id.clone(), target.clone());
+        false
+      }
+    };
+    if stale {
+      target.pty_close(&stream.stream_id);
+      return Err("chat sync was reset while attaching".into());
+    }
+    Ok(stream)
+  }
+  fn pty_send(&self, stream_id: &str, req: &tmgr_ipc::pty_relay::PtyRelayReq) -> Result<(), String> {
+    let target = self.pty_streams.lock().unwrap_or_else(|p| p.into_inner()).map.get(stream_id).cloned().ok_or_else(|| "not attached".to_owned())?;
+    target.pty_send(stream_id, req)
+  }
+  fn pty_close(&self, stream_id: &str) {
+    let target = self.pty_streams.lock().unwrap_or_else(|p| p.into_inner()).map.remove(stream_id);
+    if let Some(target) = target {
+      target.pty_close(stream_id);
+    }
   }
   fn has_pending_artifact_reqs(&self) -> bool {
     self.cur().has_pending_artifact_reqs()
@@ -1050,5 +1105,52 @@ mod tests {
     drop(s);
     assert!(!weak.alive());
     run_poll(&weak, &|_| panic!("no emit"), &|_| panic!("no receipt"), &|_| panic!("no activity"), &|| false, &|_| panic!("no sleep"));
+  }
+
+  #[test]
+  fn switch_pins_pty_streams_and_drains_them_on_swap() {
+    struct MockPtyRelay(Arc<Mutex<Vec<String>>>);
+    impl RelayPort for MockPtyRelay {
+      fn rooms(&self) -> Result<Vec<RoomInfo>, String> { Ok(vec![]) }
+      fn history(&self, _: &HistoryParams) -> Result<Vec<ChatMessage>, String> { Ok(vec![]) }
+      fn search(&self, _: &SearchParams) -> Result<Vec<ChatMessage>, String> { Ok(vec![]) }
+      fn send(&self, _: SendParams) -> Result<ChatMessage, String> { Err("no".into()) }
+      fn owns(&self, _: &RoomRef) -> bool { true }
+      fn trust_state(&self) -> Result<TrustState, String> { Ok(TrustState::default()) }
+      fn decide_join(&self, _: &str, _: bool) -> Result<(), String> { Ok(()) }
+      fn revoke(&self, _: &str) -> Result<(), String> { Ok(()) }
+      fn reset_identity(&self) -> Result<(), String> { Ok(()) }
+      fn poll_once(&self) -> Result<Vec<ChatMessage>, String> { Ok(vec![]) }
+      fn pty_open(&self, _: &RoomRef, _: u16, _: u16) -> Result<super::super::port::RemotePtyStream, String> {
+        let (_tx, rx) = std::sync::mpsc::sync_channel(1);
+        Ok(super::super::port::RemotePtyStream {
+          stream_id: "pt_00000000000000000000000000000001".into(),
+          session: "s_1".into(),
+          name: "AGY".into(),
+          state: "working".into(),
+          task: None,
+          rx,
+        })
+      }
+      fn pty_send(&self, _: &str, _: &tmgr_ipc::pty_relay::PtyRelayReq) -> Result<(), String> { Ok(()) }
+      fn pty_close(&self, stream_id: &str) {
+        self.0.lock().unwrap().push(stream_id.to_owned());
+      }
+    }
+
+    let closed = Arc::new(Mutex::new(Vec::new()));
+    let closed_sink = closed.clone();
+    let build: Builder = Box::new(move |_| Ok(Arc::new(MockPtyRelay(closed_sink.clone()))));
+    let s = SwitchRelay::new(true, build, machine_ok());
+    s.set_auth(auth(7));
+    let room = RoomRef { kind: RoomKind::Session, machine: "mx_b".into(), session: Some("s_1".into()) };
+    let stream = s.pty_open(&room, 80, 24).unwrap();
+    let ack = tmgr_ipc::pty_relay::PtyRelayReq::ack(&stream.stream_id, 1);
+    assert!(s.pty_send(&stream.stream_id, &ack).is_ok());
+
+    // Swapping/clearing backend must close the pinned stream on the old engine and reject further sends.
+    s.clear();
+    assert_eq!(*closed.lock().unwrap(), vec![stream.stream_id.clone()]);
+    assert_eq!(s.pty_send(&stream.stream_id, &ack).unwrap_err(), "not attached");
   }
 }
