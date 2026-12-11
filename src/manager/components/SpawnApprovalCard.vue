@@ -225,9 +225,7 @@
 			showActions(): boolean {
 				if (this.remote) {
 					return (
-						this.live &&
-						!this.signedRemote &&
-						this.now < this.spawn.exp_ms
+						this.live && !this.signedRemote && this.now < this.spawn.exp_ms
 					);
 				}
 				return (

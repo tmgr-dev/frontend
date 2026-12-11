@@ -587,9 +587,10 @@
 				}
 				const tmgrChip = target.closest<HTMLElement>('a[data-tmgr]');
 				const tmgrHref = tmgrChip?.getAttribute('data-tmgr')?.trim() ?? '';
-				const roomMatch = /^tmgr:\/\/room\/(mx_[0-9a-f]{1,61})\/(s_[a-z0-9]{10})$/.exec(
-					tmgrHref,
-				);
+				const roomMatch =
+					/^tmgr:\/\/room\/(mx_[0-9a-f]{1,61})\/(s_[a-z0-9]{10})$/.exec(
+						tmgrHref,
+					);
 				if (roomMatch) {
 					e.preventDefault();
 					this.$emit('open-room', {
