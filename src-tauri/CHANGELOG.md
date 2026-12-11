@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.330 — 2026-12-11
+
+- Terminal: redesigned Warp Mode in the **Warp Classic × TMGR Agentic** hybrid aesthetic — seamless dark surface with hairline dividers, hover-only left-gutter selection checkboxes and floating block actions, expanded ANSI-colored command output by default, 1-click `✦ Ask agent what's wrong →` pill on failed commands, docked multi-select bar (`Send to Manager Chat ▾`), and a borderless bottom dock with a `$ Shell | # AI` mode switcher.
+- Terminal: enabled Warp Mode by default out of the box, with instant Classic `xterm` switching via `Cmd+Shift+I` (`Ctrl+Alt+Shift+I`) and a synced **Settings → Desktop → Terminal → Warp Mode (Blocks & Editor)** toggle.
+
 ## 0.9.329 — 2026-12-11
 
 - Terminal: restored Classic PTY (`xterm`) as the default mode out of the box (Warp Mode remains opt-in via the toggle or `Cmd+Shift+I`).
