@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.260
+
+- Runner & Chat Relay (`#11720`): Propagate backward-compatible, leniently deserialized `handoff_from` on `RoomInfo`, `RoomEntry`, and `RoomsIndex` (filtering self-loops and malformed tokens) so Desktop and Mobile can fold replaced predecessor sessions out of the sidebar and stitch seamless in-place handoff timelines across single-hop and multi-hop chains. Restart the runner to apply.
+
 ## 1.0.259
 
 - Runner & Chat Relay (`#11718`): Expose backward-compatible `manager_running` on `RoomInfo`, `RoomEntry`, and `RoomsIndex` so Desktop and Mobile know whether a machine's `Manager` room has a live manager agent. Add local IPC `chat.start_manager` to start a sandboxed manager session (`claude-code`, `codex`, or `agy`, with optional `--top` update) atomically under the manager-creation lock, waiting for the initial manager prompt to be accepted before returning (and cleaning up on timeout). Restart the runner to apply.
