@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.263
+
+- Runner & CLI: Fix default macOS manager folder (`Start Manager` / `tmgr manager start` without `--cwd`) failing sandbox validation because `run-manager` overlapped the protected `Library/Application Support/dev.tmgr.cli` path; now placed at `Library/Application Support/dev.tmgr.manager` while keeping `dev.tmgr.cli` protected. Restart the runner to apply.
+
 ## 1.0.262
 
 - Runner, CLI & Chat Relay (`#11719`): Support paired Desktop Touch ID (`presence-keys`) signing for Manager approval cards alongside Mobile Face ID with fail-closed `mobile | desktop` sender-kind verification. Add `propose_resume` and `propose_switch` Manager tools (local and remote) with full target, trusted-folder, and unrestricted checks. Execute approved `Spawn`, `Resume`, and `Switch` cards immediately on valid signature (preserving `spawn_session(card_id)` idempotency and fail-closed proposer provenance) and post confirmation with a direct `tmgr://room/{machine}/{session}` room link. Restart the runner to apply.
