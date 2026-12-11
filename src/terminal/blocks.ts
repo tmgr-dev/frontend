@@ -8,6 +8,23 @@ import type { ShellStateView } from './types';
 
 export type BlockStatus = 'running' | 'done';
 
+export interface StyledSpan {
+	text: string;
+	fg?: string;
+	bg?: string;
+	bold?: boolean;
+	dim?: boolean;
+	italic?: boolean;
+	underline?: boolean;
+	strikethrough?: boolean;
+}
+
+export interface StyledLine {
+	text: string;
+	spans: StyledSpan[];
+	promptTyped?: boolean;
+}
+
 export interface CommandBlock {
 	id: string;
 	command: string;
@@ -19,6 +36,7 @@ export interface CommandBlock {
 	exitCode: number | null;
 	status: BlockStatus;
 	output: string;
+	outputLines?: StyledLine[];
 	lineCount: number;
 	collapsed: boolean;
 	interactive?: boolean;
@@ -36,9 +54,34 @@ export type Osc133Event =
 	| { kind: 'C'; command?: string }
 	| { kind: 'D'; exitCode: number | null };
 
+export interface BlockBufferCell {
+	getWidth(): number;
+	getChars(): string;
+	getFgColor(): number;
+	getBgColor(): number;
+	isFgRGB(): boolean;
+	isBgRGB(): boolean;
+	isFgPalette(): boolean;
+	isBgPalette(): boolean;
+	isFgDefault(): boolean;
+	isBgDefault(): boolean;
+	isBold(): number;
+	isDim(): number;
+	isItalic(): number;
+	isUnderline(): number;
+	isInverse(): number;
+	isStrikethrough?(): number;
+}
+
 export interface BlockBufferLine {
 	isWrapped?: boolean;
-	translateToString(trimRight?: boolean): string;
+	length?: number;
+	translateToString(
+		trimRight?: boolean,
+		startColumn?: number,
+		endColumn?: number,
+	): string;
+	getCell?(x: number): BlockBufferCell | undefined;
 }
 
 export interface BlockTerm {
@@ -114,33 +157,213 @@ export const parseOsc133 = (data: string): Osc133Event | null => {
 	return null;
 };
 
-const readLogicalLines = (
+const hexByte = (n: number): string =>
+	Math.max(0, Math.min(255, n)).toString(16).padStart(2, '0');
+
+const rgbHex = (rgb: number): string =>
+	`#${(rgb & 0xffffff).toString(16).padStart(6, '0')}`;
+
+export const ansiPaletteToCss = (idx: number): string | undefined => {
+	if (!Number.isInteger(idx) || idx < 0 || idx > 255) return undefined;
+	if (idx < 16) return `var(--tm-ansi-${idx})`;
+	if (idx < 232) {
+		const n = idx - 16;
+		const r = Math.floor(n / 36);
+		const g = Math.floor((n % 36) / 6);
+		const b = n % 6;
+		const chan = (v: number) => (v === 0 ? 0 : 55 + v * 40);
+		return `#${hexByte(chan(r))}${hexByte(chan(g))}${hexByte(chan(b))}`;
+	}
+	const gray = 8 + (idx - 232) * 10;
+	return `#${hexByte(gray)}${hexByte(gray)}${hexByte(gray)}`;
+};
+
+const sameSpanStyle = (a: StyledSpan, b: StyledSpan): boolean =>
+	a.fg === b.fg &&
+	a.bg === b.bg &&
+	a.bold === b.bold &&
+	a.dim === b.dim &&
+	a.italic === b.italic &&
+	a.underline === b.underline &&
+	a.strikethrough === b.strikethrough;
+
+const pushSpan = (target: StyledSpan[], span: StyledSpan) => {
+	if (!span.text) return;
+	const prev = target[target.length - 1];
+	if (prev && sameSpanStyle(prev, span)) {
+		prev.text += span.text;
+	} else {
+		target.push({ ...span });
+	}
+};
+
+const readStyledRow = (
+	line: BlockBufferLine | IBufferLine,
+	trimRight: boolean,
+	startCol = 0,
+	endCol?: number,
+): StyledLine => {
+	if (typeof line.getCell !== 'function' || typeof line.length !== 'number') {
+		const raw = line.translateToString(trimRight);
+		const sliced =
+			startCol > 0 || endCol !== undefined
+				? trimRight
+					? line.translateToString(false).slice(startCol, endCol).trimEnd()
+					: line.translateToString(false).slice(startCol, endCol)
+				: raw;
+		return {
+			text: sliced,
+			spans: sliced ? [{ text: sliced }] : [],
+		};
+	}
+
+	const maxCol = Math.min(endCol ?? line.length, line.length);
+	const spans: StyledSpan[] = [];
+	for (let x = Math.max(0, startCol); x < maxCol; x += 1) {
+		const cell = line.getCell(x);
+		if (!cell) break;
+		if (cell.getWidth() === 0) continue;
+		const ch = cell.getChars() || ' ';
+		let fg = cell.isFgDefault()
+			? undefined
+			: cell.isFgRGB()
+				? rgbHex(cell.getFgColor())
+				: cell.isFgPalette()
+					? ansiPaletteToCss(cell.getFgColor())
+					: undefined;
+		let bg = cell.isBgDefault()
+			? undefined
+			: cell.isBgRGB()
+				? rgbHex(cell.getBgColor())
+				: cell.isBgPalette()
+					? ansiPaletteToCss(cell.getBgColor())
+					: undefined;
+		if (cell.isInverse()) {
+			const nextFg = bg ?? 'var(--tm-bg)';
+			const nextBg = fg ?? 'var(--tm-ink)';
+			fg = nextFg;
+			bg = nextBg;
+		}
+		const span: StyledSpan = { text: ch };
+		if (fg) span.fg = fg;
+		if (bg) span.bg = bg;
+		if (cell.isBold()) span.bold = true;
+		if (cell.isDim()) span.dim = true;
+		if (cell.isItalic()) span.italic = true;
+		if (cell.isUnderline()) span.underline = true;
+		if (cell.isStrikethrough?.()) span.strikethrough = true;
+		pushSpan(spans, span);
+	}
+
+	if (trimRight) {
+		while (spans.length > 0) {
+			const last = spans[spans.length - 1];
+			if (last.bg || last.underline || last.strikethrough) break;
+			const trimmed = last.text.replace(/ +$/, '');
+			if (trimmed.length === 0) {
+				spans.pop();
+			} else {
+				last.text = trimmed;
+				break;
+			}
+		}
+	}
+
+	const text = spans.map((s) => s.text).join('');
+	return { text, spans };
+};
+
+const readStyledLogicalLines = (
 	term: BlockTerm,
 	fromLine: number,
 	toLineExclusive: number,
-): string[] => {
+): StyledLine[] => {
 	const buf = term.buffer.active;
 	const end = Math.min(toLineExclusive, buf.length);
-	const out: string[] = [];
+	const out: StyledLine[] = [];
 	for (let y = Math.max(0, fromLine); y < end; y += 1) {
 		const line = buf.getLine(y);
 		if (!line) continue;
 		const nextLine = y + 1 < end ? buf.getLine(y + 1) : undefined;
 		const continues = Boolean(nextLine?.isWrapped);
-		const text = line.translateToString(!continues);
+		const row = readStyledRow(line, !continues);
 		if (line.isWrapped && out.length > 0) {
-			out[out.length - 1] += text;
+			const prev = out[out.length - 1];
+			prev.text += row.text;
+			for (const span of row.spans) pushSpan(prev.spans, span);
 		} else {
-			out.push(text);
+			out.push(row);
 		}
 	}
 	return out;
 };
 
-const trimTrailingBlankLines = (lines: string[]): string[] => {
+const trimTrailingBlankStyledLines = (lines: StyledLine[]): StyledLine[] => {
 	let end = lines.length;
-	while (end > 0 && lines[end - 1].trim() === '') end -= 1;
+	while (end > 0 && lines[end - 1].text.trim() === '') end -= 1;
 	return lines.slice(0, end);
+};
+
+const extractStyledMarkerOutput = (
+	term: BlockTerm,
+	startMarker: IMarker | null,
+	endMarker: IMarker | null,
+	startCol = 0,
+	endCol = 0,
+): { text: string; lines: StyledLine[] } | null => {
+	if (!startMarker || !endMarker) return null;
+	if (startMarker.isDisposed || endMarker.isDisposed) return null;
+	if (startMarker.line < 0 || endMarker.line < startMarker.line) return null;
+
+	const buf = term.buffer.active;
+	if (startMarker.line === endMarker.line) {
+		if (endCol <= startCol) return { text: '', lines: [] };
+		const line = buf.getLine(startMarker.line);
+		if (!line) return { text: '', lines: [] };
+		const row = readStyledRow(line, true, startCol, endCol);
+		return { text: row.text, lines: row.text ? [row] : [] };
+	}
+
+	const lines = readStyledLogicalLines(term, startMarker.line, endMarker.line);
+	if (lines.length > 0 && startCol > 0) {
+		const firstLine = buf.getLine(startMarker.line);
+		if (firstLine) {
+			const nextLine =
+				startMarker.line + 1 < endMarker.line
+					? buf.getLine(startMarker.line + 1)
+					: undefined;
+			const continues = Boolean(nextLine?.isWrapped);
+			if (!continues) {
+				lines[0] = readStyledRow(firstLine, true, startCol);
+			} else {
+				const slicedText = lines[0].text.slice(startCol);
+				lines[0] = {
+					text: slicedText,
+					spans: slicedText ? [{ text: slicedText }] : [],
+				};
+			}
+		}
+	}
+	if (endCol > 0 && endMarker.line < buf.length) {
+		const endRow = buf.getLine(endMarker.line);
+		if (endRow) {
+			const tail = readStyledRow(endRow, true, 0, endCol);
+			if (tail.text.length > 0) {
+				if (endRow.isWrapped && lines.length > 0) {
+					const prev = lines[lines.length - 1];
+					prev.text += tail.text;
+					for (const span of tail.spans) pushSpan(prev.spans, span);
+				} else {
+					lines.push(tail);
+				}
+			}
+		}
+	}
+	const trimmed = trimTrailingBlankStyledLines(lines);
+	return {
+		text: trimmed.map((l) => l.text).join('\n'),
+		lines: trimmed,
+	};
 };
 
 export const extractMarkerOutput = (
@@ -150,129 +373,951 @@ export const extractMarkerOutput = (
 	startCol = 0,
 	endCol = 0,
 ): string | null => {
-	if (!startMarker || !endMarker) return null;
-	if (startMarker.isDisposed || endMarker.isDisposed) return null;
-	if (startMarker.line < 0 || endMarker.line < startMarker.line) return null;
-
-	const buf = term.buffer.active;
-	if (startMarker.line === endMarker.line) {
-		if (endCol <= startCol) return '';
-		const row = buf.getLine(startMarker.line)?.translateToString(false) ?? '';
-		return row.slice(startCol, endCol).trimEnd();
-	}
-
-	const lines = readLogicalLines(term, startMarker.line, endMarker.line);
-	if (lines.length > 0 && startCol > 0) {
-		lines[0] = lines[0].slice(startCol);
-	}
-	if (endCol > 0 && endMarker.line < buf.length) {
-		const endRow = buf.getLine(endMarker.line);
-		if (endRow) {
-			const tail = endRow.translateToString(false).slice(0, endCol).trimEnd();
-			if (tail.length > 0) {
-				if (endRow.isWrapped && lines.length > 0) {
-					lines[lines.length - 1] += tail;
-				} else {
-					lines.push(tail);
-				}
-			}
-		}
-	}
-	return trimTrailingBlankLines(lines).join('\n');
+	const res = extractStyledMarkerOutput(
+		term,
+		startMarker,
+		endMarker,
+		startCol,
+		endCol,
+	);
+	return res !== null ? res.text : null;
 };
 
-const readViewportLines = (term: BlockTerm): string[] => {
+const readStyledViewportLines = (term: BlockTerm): StyledLine[] => {
 	const buf = term.buffer.active;
 	const start = buf.baseY;
 	const end = Math.min(buf.length, start + Math.max(1, term.rows));
-	return readLogicalLines(term, start, end);
+	return readStyledLogicalLines(term, start, end);
 };
 
-const trimTrailingEmpty = (lines: string[]): string[] => {
+const trimTrailingEmptyStyled = <T extends { text: string }>(
+	lines: T[],
+): T[] => {
 	let end = lines.length;
-	while (end > 0 && lines[end - 1] === '') end -= 1;
+	while (end > 0 && lines[end - 1].text === '') end -= 1;
 	return lines.slice(0, end);
 };
+
+const spansEqual = (a: StyledSpan[], b: StyledSpan[]): boolean => {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i += 1) {
+		if (a[i].text !== b[i].text || !sameSpanStyle(a[i], b[i])) return false;
+	}
+	return true;
+};
+
+const styledLinesEqual = (a: StyledLine[], b: StyledLine[]): boolean => {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i += 1) {
+		if (a[i].text !== b[i].text || !spansEqual(a[i].spans, b[i].spans)) {
+			return false;
+		}
+	}
+	return true;
+};
+
+const viewportsEqual = (a: StyledLine[], b: StyledLine[]): boolean =>
+	styledLinesEqual(trimTrailingEmptyStyled(a), trimTrailingEmptyStyled(b));
+
+const findSuffixPrefixOverlap = <T extends { text: string }>(
+	prev: T[],
+	next: T[],
+): number => {
+	const maxOverlap = Math.min(prev.length, next.length);
+	for (let len = maxOverlap; len >= 1; len -= 1) {
+		let ok = true;
+		for (let i = 0; i < len; i += 1) {
+			if (prev[prev.length - len + i].text !== next[i].text) {
+				ok = false;
+				break;
+			}
+		}
+		if (ok) return len;
+	}
+	return 0;
+};
+
+const computeViewportDelta = <T extends { text: string }>(
+	prevViewport: T[],
+	nextViewport: T[],
+): { lines: T[]; replaceLast: boolean; replacedText: string | null } => {
+	const prev = trimTrailingEmptyStyled(prevViewport);
+	const next = trimTrailingEmptyStyled(nextViewport);
+	if (next.length === 0) {
+		return { lines: [], replaceLast: false, replacedText: null };
+	}
+	if (prev.length === 0) {
+		return { lines: next, replaceLast: false, replacedText: null };
+	}
+
+	let overlap = findSuffixPrefixOverlap(prev, next);
+	if (overlap === 0 && prev.length >= 2 && prev[0].text !== next[0].text) {
+		// When the viewport scrolled, prev's last line (the bare prompt) was mutated
+		// into "prompt + command", so match against prev without its trailing line.
+		overlap = findSuffixPrefixOverlap(prev.slice(0, -1), next);
+	}
+
+	if (overlap > 0) {
+		return {
+			lines: next.slice(overlap),
+			replaceLast: false,
+			replacedText: null,
+		};
+	}
+
+	let common = 0;
+	while (
+		common < prev.length &&
+		common < next.length &&
+		prev[common].text === next[common].text
+	) {
+		common += 1;
+	}
+	if (common === prev.length - 1 && common < next.length) {
+		return {
+			lines: next.slice(common),
+			replaceLast: true,
+			replacedText: prev[common].text,
+		};
+	}
+	if (common > 0) {
+		return {
+			lines: next.slice(common),
+			replaceLast: false,
+			replacedText: null,
+		};
+	}
+	return { lines: next, replaceLast: false, replacedText: null };
+};
+
+const applyViewportDelta = <T extends { text: string }>(
+	accumulated: T[],
+	delta: { lines: T[]; replaceLast: boolean; replacedText: string | null },
+	maxLines = DEFAULT_MAX_OUTPUT_LINES,
+): T[] => {
+	if (delta.lines.length === 0) return accumulated;
+	const base =
+		delta.replaceLast &&
+		accumulated.length > 0 &&
+		accumulated[accumulated.length - 1].text === delta.replacedText
+			? accumulated.slice(0, -1)
+			: accumulated;
+	const combined = [...base, ...delta.lines];
+	return combined.length > maxLines ? combined.slice(-maxLines) : combined;
+};
+
+const mergeStyledViewportDelta = <T extends { text: string }>(
+	accumulated: T[],
+	prevViewport: T[],
+	nextViewport: T[],
+	maxLines = DEFAULT_MAX_OUTPUT_LINES,
+): T[] =>
+	applyViewportDelta(
+		accumulated,
+		computeViewportDelta(prevViewport, nextViewport),
+		maxLines,
+	);
 
 export const mergeViewportDelta = (
 	accumulated: string[],
 	prevViewport: string[],
 	nextViewport: string[],
 	maxLines = DEFAULT_MAX_OUTPUT_LINES,
-): string[] => {
-	const prev = trimTrailingEmpty(prevViewport);
-	const next = trimTrailingEmpty(nextViewport);
-	if (next.length === 0) return accumulated;
-	if (prev.length === 0) {
-		const combined = [...accumulated, ...next];
-		return combined.length > maxLines ? combined.slice(-maxLines) : combined;
-	}
+): string[] =>
+	mergeStyledViewportDelta(
+		accumulated.map((text) => ({ text })),
+		prevViewport.map((text) => ({ text })),
+		nextViewport.map((text) => ({ text })),
+		maxLines,
+	).map((l) => l.text);
 
-	// Find longest suffix of prev that matches a prefix of next (scrolled viewport)
-	let overlap = 0;
-	const maxOverlap = Math.min(prev.length, next.length);
-	for (let len = maxOverlap; len >= 1; len -= 1) {
+const PROMPT_SIGIL_BOUNDARY_RE = /(?:^|\s)[%$#❯➜>]$/;
+
+const promptSigil = (prompt: string): string | null => {
+	const t = prompt.trimEnd();
+	const spaced = /(?:^|\s)([%$#❯➜>])$/.exec(t);
+	if (spaced) return spaced[1];
+	// Standard POSIX/Bash prompts attach the sigil directly to cwd (e.g. "user@host:~$ " or "~/repo$ ")
+	const attached = /([%$#❯➜>])$/.exec(t);
+	if (attached && t.length > 1) return attached[1];
+	return null;
+};
+
+const promptTerminator = (prompt: string): string | null => {
+	const sigil = promptSigil(prompt);
+	if (sigil) return sigil;
+	const t = prompt.trimEnd();
+	if (t === '') return null;
+	const tokens = t.split(/\s+/);
+	const lastTok = tokens[tokens.length - 1];
+	if (lastTok && lastTok.length <= 4 && !/^[a-zA-Z0-9_/.-]+$/.test(lastTok)) {
+		return lastTok;
+	}
+	return null;
+};
+
+const isVerifiedPromptPrefix = (
+	prefix: string,
+	lastPromptText: string,
+	strictKnown = false,
+): boolean => {
+	const trimmed = prefix.trimEnd();
+	if (strictKnown) {
+		if (trimmed === '') return false;
+		if (lastPromptText !== '') {
+			const known = lastPromptText.trimEnd();
+			if (trimmed === known) return true;
+			const prevSigil = promptTerminator(known);
+			const curSigil = promptTerminator(trimmed);
+			const anchor = known.split(/\s+/, 1)[0];
+			if (
+				prevSigil &&
+				curSigil === prevSigil &&
+				anchor &&
+				trimmed.startsWith(anchor)
+			) {
+				return true;
+			}
+			return false;
+		}
+		return PROMPT_SIGIL_BOUNDARY_RE.test(trimmed);
+	}
+	if (trimmed === '') return true;
+	if (lastPromptText !== '' && trimmed === lastPromptText.trimEnd()) {
+		return true;
+	}
+	return PROMPT_SIGIL_BOUNDARY_RE.test(trimmed);
+};
+
+const refreshStyledSuffix = (
+	accumulated: StyledLine[],
+	nextViewport: StyledLine[],
+): StyledLine[] => {
+	const next = trimTrailingEmptyStyled(nextViewport);
+	if (accumulated.length === 0 || next.length === 0) return accumulated;
+	const maxLen = Math.min(accumulated.length, next.length);
+	for (let len = maxLen; len >= 1; len -= 1) {
 		let ok = true;
 		for (let i = 0; i < len; i += 1) {
-			if (prev[prev.length - len + i] !== next[i]) {
+			if (accumulated[accumulated.length - len + i].text !== next[i].text) {
 				ok = false;
 				break;
 			}
 		}
 		if (ok) {
-			overlap = len;
+			let anyDiff = false;
+			for (let i = 0; i < len; i += 1) {
+				if (
+					!spansEqual(
+						accumulated[accumulated.length - len + i].spans,
+						next[i].spans,
+					)
+				) {
+					anyDiff = true;
+					break;
+				}
+			}
+			if (!anyDiff) return accumulated;
+			const updated = [...accumulated];
+			for (let i = 0; i < len; i += 1) {
+				const prev = updated[updated.length - len + i];
+				updated[updated.length - len + i] = prev.promptTyped
+					? { ...next[i], promptTyped: true }
+					: next[i];
+			}
+			return updated;
+		}
+	}
+	return accumulated;
+};
+
+const DYNAMIC_PROMPT_TOKEN_RE =
+	/^(?:\d{1,2}:\d{2}(?::\d{2})?|\([^)]+\)|\[[^\]]+\]|\d+)$/;
+
+const CWD_PLACEHOLDER = '__TMGR_CWD__';
+
+const escapeRegex = (s: string): string =>
+	s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const normalizeCwdSegment = (prompt: string, cwd: string): string => {
+	const clean = cwd.replace(/\/+$/, '');
+	if (!clean) return prompt;
+	const base = clean.split('/').filter(Boolean).pop() ?? '';
+	const candidates = [clean, base].filter((s) => s.length >= 2);
+	for (const seg of candidates) {
+		const re = new RegExp(
+			`(^|[\\s:])${escapeRegex(seg)}(?=$|[\\s%$#❯➜>])`,
+			'g',
+		);
+		if (re.test(prompt)) {
+			return prompt.replace(re, `$1${CWD_PLACEHOLDER}`);
+		}
+	}
+	return prompt;
+};
+
+const tokenReflectsCwd = (token: string, cwd: string): boolean => {
+	if (token.includes(CWD_PLACEHOLDER)) return true;
+	const clean = cwd.replace(/\/+$/, '');
+	if (!clean) return token.includes('/') || token.includes('~');
+	const base = clean.split('/').filter(Boolean).pop() ?? '';
+	if (base && token.includes(base)) return true;
+	if (token.includes(clean)) return true;
+	if (token.includes('~')) return true;
+	return false;
+};
+
+const isPlausibleDynamicPrompt = (
+	known: string,
+	candidate: string,
+	cwdChanged: boolean,
+	cwd = '',
+	prevCwd = '',
+	allowBoundedDynamicToken = false,
+): boolean => {
+	const normalizedKnown =
+		cwdChanged && prevCwd ? normalizeCwdSegment(known, prevCwd) : known;
+	const kTokens = normalizedKnown.split(/\s+/);
+	const normalizedCandidate =
+		cwdChanged && cwd ? normalizeCwdSegment(candidate, cwd) : candidate;
+	const cTokens = normalizedCandidate.split(/\s+/);
+	const tokensEquivalent = (kTok: string, cTok: string): boolean => {
+		if (kTok === cTok) return true;
+		if (
+			DYNAMIC_PROMPT_TOKEN_RE.test(kTok) &&
+			DYNAMIC_PROMPT_TOKEN_RE.test(cTok)
+		) {
+			return true;
+		}
+		if (cwdChanged && tokenReflectsCwd(cTok, cwd)) return true;
+		return false;
+	};
+	if (kTokens.length !== cTokens.length) {
+		const kFinal = kTokens[kTokens.length - 1];
+		const cFinal = cTokens[cTokens.length - 1];
+		const kFinalTerm = promptTerminator(kFinal);
+		const finalTokensCompatible =
+			kFinalTerm !== null &&
+			kFinalTerm === promptTerminator(cFinal) &&
+			(kFinal === cFinal || kFinal.length > kFinalTerm.length);
+		if (
+			!allowBoundedDynamicToken ||
+			Math.abs(kTokens.length - cTokens.length) !== 1 ||
+			Math.min(kTokens.length, cTokens.length) < 1 ||
+			!finalTokensCompatible
+		) {
+			return false;
+		}
+		const kLonger = kTokens.length > cTokens.length;
+		const longerLen = kLonger ? kTokens.length : cTokens.length;
+		const shorterLen = kLonger ? cTokens.length : kTokens.length;
+		for (let skipIdx = 0; skipIdx < longerLen - 1; skipIdx += 1) {
+			if (
+				shorterLen === 1 &&
+				!kLonger &&
+				kFinal === kFinalTerm &&
+				!DYNAMIC_PROMPT_TOKEN_RE.test(cTokens[skipIdx])
+			) {
+				continue;
+			}
+			let allMatch = true;
+			let subs = 0;
+			for (let i = 0; i < shorterLen; i += 1) {
+				const li = i >= skipIdx ? i + 1 : i;
+				const kTok = kLonger ? kTokens[li] : kTokens[i];
+				const cTok = kLonger ? cTokens[i] : cTokens[li];
+				if (tokensEquivalent(kTok, cTok)) continue;
+				if (subs === 0) {
+					subs += 1;
+					continue;
+				}
+				allMatch = false;
+				break;
+			}
+			if (allMatch) return true;
+		}
+		return false;
+	}
+	let diffs = 0;
+	let arbitraryDiffs = 0;
+	for (let i = 0; i < kTokens.length; i += 1) {
+		if (kTokens[i] === cTokens[i]) continue;
+		diffs += 1;
+		const bothDynamic =
+			DYNAMIC_PROMPT_TOKEN_RE.test(kTokens[i]) &&
+			DYNAMIC_PROMPT_TOKEN_RE.test(cTokens[i]);
+		if (bothDynamic) continue;
+		if (cwdChanged && tokenReflectsCwd(cTokens[i], cwd)) continue;
+		const isFinalToken = i === kTokens.length - 1;
+		const kTerm = isFinalToken ? promptTerminator(kTokens[i]) : null;
+		if (
+			allowBoundedDynamicToken &&
+			arbitraryDiffs === 0 &&
+			(!isFinalToken ||
+				(kTerm !== null &&
+					kTokens[i].length > kTerm.length &&
+					kTerm === promptTerminator(cTokens[i])))
+		) {
+			arbitraryDiffs += 1;
+			continue;
+		}
+		return false;
+	}
+	return (
+		diffs > 0 || normalizedKnown !== known || normalizedCandidate !== candidate
+	);
+};
+
+const findVerifiedPromptSuffixStart = (
+	lineText: string,
+	lastPromptText: string,
+	cwdChanged = false,
+	cwd = '',
+	prevCwd = '',
+): number => {
+	const trimmed = lineText.trimEnd();
+	if (trimmed === '') return -1;
+	if (lastPromptText !== '') {
+		const known = lastPromptText.trimEnd();
+		if (trimmed === known) return 0;
+		if (known.length >= 1 && trimmed.endsWith(known)) {
+			return trimmed.length - known.length;
+		}
+		const prevSigil = promptTerminator(known);
+		const curSigil = promptTerminator(trimmed);
+		if (prevSigil && curSigil === prevSigil) {
+			const tokens = known.split(/\s+/).filter((t) => t.length >= 2);
+			const colonIdx = known.indexOf(':');
+			if (colonIdx >= 2) {
+				tokens.unshift(known.slice(0, colonIdx + 1));
+			}
+			// Try exact anchor tokens from the known prompt (excluding the bare sigil)
+			for (const tok of tokens) {
+				if (tok === prevSigil) continue;
+				const idx = trimmed.lastIndexOf(tok);
+				if (idx < 0) continue;
+				// If a non-leading token matched (e.g. ~/repo after leading 12:01),
+				// derive candidateStart from the anchor's offset in the known prompt so
+				// same-line output like "hello12:01 ~/repo % " keeps "hello".
+				if (idx > 0 && tok !== tokens[0]) {
+					const knownOffset = known.indexOf(tok);
+					if (knownOffset > 0 && idx >= knownOffset) {
+						const candidateStart = idx - knownOffset;
+						const candidate = trimmed.slice(candidateStart);
+						if (
+							promptTerminator(candidate) === prevSigil &&
+							isPlausibleDynamicPrompt(
+								known,
+								candidate,
+								cwdChanged,
+								cwd,
+								prevCwd,
+								true,
+							)
+						) {
+							return candidateStart;
+						}
+					}
+				}
+				const candidate = trimmed.slice(idx);
+				if (
+					promptTerminator(candidate) === prevSigil &&
+					isPlausibleDynamicPrompt(
+						known,
+						candidate,
+						cwdChanged,
+						cwd,
+						prevCwd,
+						idx > 0,
+					)
+				) {
+					return idx;
+				}
+			}
+			// Handle single-token prompts whose entire body changed with cwd/time (e.g. "~/repo$ " -> "~/tmp$ ")
+			if (isPlausibleDynamicPrompt(known, trimmed, cwdChanged, cwd, prevCwd)) {
+				return 0;
+			}
+		}
+		return -1;
+	}
+	return PROMPT_SIGIL_BOUNDARY_RE.test(trimmed) ? 0 : -1;
+};
+
+const isPositivelyPromptLine = (
+	cursorLine: string | null,
+	atPrompt: boolean,
+	lastPromptText: string,
+	command: string,
+	cwdChanged = false,
+	cwd = '',
+	prevCwd = '',
+): boolean => {
+	if (!atPrompt || !cursorLine) return false;
+	const trimmed = cursorLine.trimEnd();
+	if (trimmed === '') return false;
+	const cmdTrimmed = command.trim();
+	if (cmdTrimmed && (trimmed === cmdTrimmed || trimmed.endsWith(cmdTrimmed))) {
+		return false;
+	}
+	return (
+		findVerifiedPromptSuffixStart(
+			trimmed,
+			lastPromptText,
+			cwdChanged,
+			cwd,
+			prevCwd,
+		) >= 0
+	);
+};
+
+const sliceStyledLinePrefix = (
+	line: StyledLine,
+	keepChars: number,
+): StyledLine => {
+	if (keepChars <= 0) return { text: '', spans: [] };
+	if (keepChars >= line.text.length) return line;
+	const spans: StyledSpan[] = [];
+	let remaining = keepChars;
+	for (const span of line.spans) {
+		if (remaining <= 0) break;
+		if (span.text.length <= remaining) {
+			spans.push({ ...span });
+			remaining -= span.text.length;
+		} else {
+			spans.push({ ...span, text: span.text.slice(0, remaining) });
+			remaining = 0;
+		}
+	}
+	const text = spans.map((s) => s.text).join('');
+	return { text, spans };
+};
+
+const rpromptMatchesObserved = (
+	candidate: string,
+	observed: string,
+): boolean => {
+	const c = candidate.trim();
+	const o = observed.trim();
+	if (c === '' || o === '') return false;
+	if (c === o) return true;
+	const cTokens = c.split(/\s+/);
+	const oTokens = o.split(/\s+/);
+	if (cTokens.length !== oTokens.length) return false;
+	for (let i = 0; i < oTokens.length; i += 1) {
+		if (cTokens[i] === oTokens[i]) continue;
+		if (
+			DYNAMIC_PROMPT_TOKEN_RE.test(oTokens[i]) &&
+			DYNAMIC_PROMPT_TOKEN_RE.test(cTokens[i])
+		) {
+			continue;
+		}
+		const oColon = oTokens[i].indexOf(':');
+		if (oColon > 0 && cTokens[i].startsWith(oTokens[i].slice(0, oColon + 1))) {
+			continue;
+		}
+		return false;
+	}
+	return true;
+};
+
+const stripRetainedRprompt = (
+	lineText: string,
+	observedRprompt: string,
+): string => {
+	const trimmed = lineText.trimEnd();
+	if (observedRprompt === '') return trimmed;
+	const re = /\s{2,}(?=\S)/g;
+	let lastMatch: RegExpExecArray | null = null;
+	let m: RegExpExecArray | null = re.exec(trimmed);
+	while (m !== null) {
+		lastMatch = m;
+		m = re.exec(trimmed);
+	}
+	if (!lastMatch || lastMatch.index <= 0) return trimmed;
+	const rhs = trimmed.slice(lastMatch.index + lastMatch[0].length);
+	return rpromptMatchesObserved(rhs, observedRprompt)
+		? trimmed.slice(0, lastMatch.index).trimEnd()
+		: trimmed;
+};
+
+const lineMatchesCommand = (
+	lineText: string,
+	command: string,
+	lastPromptText = '',
+	requirePromptPrefix = false,
+	observedRprompt = '',
+): boolean => {
+	const cmdTrimmed = command.trim();
+	const cmdFirstLine = cmdTrimmed.split(/\r?\n/, 1)[0].trim();
+	if (!cmdFirstLine) return false;
+	const checkCandidate = (cand: string): boolean => {
+		const t = cand.trim();
+		if (!requirePromptPrefix && (t === cmdTrimmed || t === cmdFirstLine)) {
+			return true;
+		}
+		const checkSuffix = (suffix: string): boolean => {
+			if (!t.endsWith(suffix)) return false;
+			const prefix = t.slice(0, t.length - suffix.length);
+			return isVerifiedPromptPrefix(
+				prefix,
+				lastPromptText,
+				requirePromptPrefix,
+			);
+		};
+		return checkSuffix(cmdTrimmed) || checkSuffix(cmdFirstLine);
+	};
+	if (checkCandidate(lineText)) return true;
+	if (observedRprompt !== '') {
+		const withoutRprompt = stripRetainedRprompt(lineText, observedRprompt);
+		if (withoutRprompt !== lineText.trimEnd()) {
+			return checkCandidate(withoutRprompt);
+		}
+	}
+	return false;
+};
+
+const sliceStyledLineSuffix = (
+	line: StyledLine,
+	startChar: number,
+): StyledLine => {
+	if (startChar <= 0) return line;
+	if (startChar >= line.text.length) return { text: '', spans: [] };
+	const spans: StyledSpan[] = [];
+	let skip = startChar;
+	for (const span of line.spans) {
+		if (skip >= span.text.length) {
+			skip -= span.text.length;
+			continue;
+		}
+		if (skip > 0) {
+			spans.push({ ...span, text: span.text.slice(skip) });
+			skip = 0;
+		} else {
+			spans.push({ ...span });
+		}
+	}
+	const text = spans.map((s) => s.text).join('');
+	return { text, spans };
+};
+
+const findPromptCommandStart = (
+	lineText: string,
+	command: string,
+	lastPromptText: string,
+	cwdChanged = false,
+	cwd = '',
+	prevCwd = '',
+	observedRprompt = '',
+): number => {
+	const cmdTrimmed = command.trim();
+	const cmdFirstLine = cmdTrimmed.split(/\r?\n/, 1)[0].trim();
+	if (!cmdFirstLine) return -1;
+	const candidates = [lineText.trimEnd()];
+	if (observedRprompt !== '') {
+		const stripped = stripRetainedRprompt(lineText, observedRprompt);
+		if (stripped !== candidates[0]) candidates.push(stripped);
+	}
+	for (const trimmed of candidates) {
+		for (const suffix of [cmdTrimmed, cmdFirstLine]) {
+			if (!trimmed.endsWith(suffix)) continue;
+			const prefix = trimmed.slice(0, trimmed.length - suffix.length);
+			if (prefix.trimEnd() === '') continue;
+			const start = findVerifiedPromptSuffixStart(
+				prefix,
+				lastPromptText,
+				cwdChanged,
+				cwd,
+				prevCwd,
+			);
+			if (start >= 0) return start;
+		}
+	}
+	return -1;
+};
+
+const findBestPromptCommandBoundary = (
+	lines: StyledLine[],
+	startIdx: number,
+	command: string,
+	lastPromptText: string,
+	cwdChanged = false,
+	cwd = '',
+	prevCwd = '',
+	observedRprompt = '',
+): { idx: number; col: number } => {
+	let embeddedIdx = -1;
+	let embeddedCol = 0;
+	for (let k = startIdx; k < lines.length; k += 1) {
+		const col = findPromptCommandStart(
+			lines[k].text,
+			command,
+			lastPromptText,
+			cwdChanged,
+			cwd,
+			prevCwd,
+			observedRprompt,
+		);
+		if (col === 0) {
+			return { idx: k, col: 0 };
+		}
+		if (col > 0 && embeddedIdx < 0) {
+			embeddedIdx = k;
+			embeddedCol = col;
+		}
+	}
+	return { idx: embeddedIdx, col: embeddedCol };
+};
+
+const isPromptPrefixedTypedLine = (
+	lineText: string,
+	lastPromptText: string,
+	cwdChanged = false,
+	cwd = '',
+	prevCwd = '',
+): boolean => {
+	const lpTrim = lastPromptText.trimEnd();
+	if (lpTrim === '') return false;
+	const hasTrailingSpace = lastPromptText.length > lpTrim.length;
+	const t = lineText.trimEnd();
+	if (t.startsWith(lpTrim) && t.length > lpTrim.length) {
+		if (!hasTrailingSpace || /\s/.test(t[lpTrim.length])) {
+			return true;
+		}
+	}
+	const prevSigil = promptTerminator(lpTrim);
+	if (prevSigil) {
+		let idx = t.indexOf(prevSigil);
+		while (idx >= 0 && idx + prevSigil.length < t.length) {
+			const afterIdx = idx + prevSigil.length;
+			const afterChar = t[afterIdx];
+			if (!hasTrailingSpace || /\s/.test(afterChar)) {
+				const prefix = t.slice(0, afterIdx);
+				if (
+					isPlausibleDynamicPrompt(
+						lpTrim,
+						prefix,
+						cwdChanged,
+						cwd,
+						prevCwd,
+						true,
+					)
+				) {
+					return true;
+				}
+			}
+			idx = t.indexOf(prevSigil, afterIdx);
+		}
+	}
+	return false;
+};
+
+const PS2_CONTINUATION_RE = /^[^>]*>(?:\s|$)/;
+
+const hasUnclosedShellContinuation = (lineText: string): boolean => {
+	const t = lineText.trimEnd();
+	if (t.endsWith('\\')) return true;
+	let inSingle = false;
+	let inDouble = false;
+	for (let i = 0; i < t.length; i += 1) {
+		const ch = t[i];
+		if (ch === '\\' && !inSingle) {
+			i += 1;
+			continue;
+		}
+		if (ch === "'" && !inDouble) inSingle = !inSingle;
+		else if (ch === '"' && !inSingle) inDouble = !inDouble;
+	}
+	return inSingle || inDouble;
+};
+
+const PROMPT_ASSIGNMENT_RE = /(?:^|[;&|]\s*)(?:export\s+)?(?:PS1|PROMPT)=/;
+
+const stripBoundaryCommandAndPrompt = (
+	lines: StyledLine[],
+	command: string,
+	trailingPromptLine: string | null,
+	lastPromptText = '',
+	cwdChanged = false,
+	cwd = '',
+	prevCwd = '',
+	quarantineTrailingTyped = false,
+	observedRprompt = '',
+): {
+	lines: StyledLine[];
+	strippedCommand: boolean;
+	strippedPrompt: boolean;
+	strippedCoalescedEpoch: boolean;
+	extractedPrompt: string | null;
+	quarantinedTail: StyledLine[] | null;
+} => {
+	let result = [...lines];
+	let strippedCommand = false;
+	let strippedPrompt = false;
+	let strippedCoalescedEpoch = false;
+	let quarantinedTail: StyledLine[] | null = null;
+	if (
+		result.length > 0 &&
+		lineMatchesCommand(
+			result[0].text,
+			command,
+			lastPromptText,
+			false,
+			observedRprompt,
+		)
+	) {
+		result = result.slice(1);
+		strippedCommand = true;
+		const cmdLines = command.trim().split(/\r?\n/);
+		for (let ci = 1; ci < cmdLines.length && result.length > 0; ci += 1) {
+			const expected = cmdLines[ci].trim();
+			const rowTrim = result[0].text.trim();
+			if (expected === '') {
+				if (rowTrim === '' || PS2_CONTINUATION_RE.test(rowTrim)) {
+					result = result.slice(1);
+				} else {
+					break;
+				}
+			} else if (rowTrim === expected || rowTrim.endsWith(expected)) {
+				const prefix = rowTrim.slice(0, rowTrim.length - expected.length);
+				if (
+					prefix === '' ||
+					/\s$/.test(prefix) ||
+					/[>:]$/.test(prefix.trimEnd())
+				) {
+					result = result.slice(1);
+				} else {
+					break;
+				}
+			} else {
+				break;
+			}
+		}
+	}
+	const lpTrim = lastPromptText.trimEnd();
+	let extractedPrompt: string | null = null;
+	for (let i = 0; i < result.length; i += 1) {
+		const line = result[i];
+		const t = line.text.trimEnd();
+		const isTypedPrefix = isPromptPrefixedTypedLine(
+			line.text,
+			lastPromptText,
+			cwdChanged,
+			cwd,
+			prevCwd,
+		);
+		const isCanceledPrompt =
+			lpTrim !== '' && t.startsWith(lpTrim) && /\^C\s*$/.test(t);
+		const hasTrailingBarePrompt =
+			i + 1 < result.length &&
+			isPositivelyPromptLine(
+				result[result.length - 1].text,
+				true,
+				lastPromptText,
+				command,
+				cwdChanged,
+				cwd,
+				prevCwd,
+			);
+		const isCoalescedPromptEpoch =
+			isTypedPrefix &&
+			hasTrailingBarePrompt &&
+			!command.includes(t) &&
+			(i === result.length - 2 ||
+				(i < result.length - 2 && hasUnclosedShellContinuation(line.text)));
+		const isPromptChangeTrailing =
+			i === result.length - 1 &&
+			quarantineTrailingTyped &&
+			(PROMPT_ASSIGNMENT_RE.test(command) ||
+				/^.{1,40}[%$#❯➜>λ»→]\s+\S/.test(t));
+		const isTrailingTypedPrompt =
+			(isTypedPrefix ||
+				(i === result.length - 1 &&
+					quarantineTrailingTyped &&
+					lpTrim !== '' &&
+					t.startsWith(lpTrim) &&
+					t.length > lpTrim.length &&
+					!/^\d/.test(t.slice(lpTrim.length))) ||
+				isPromptChangeTrailing) &&
+			(trailingPromptLine !== null || quarantineTrailingTyped) &&
+			(i === result.length - 1 ||
+				hasUnclosedShellContinuation(line.text) ||
+				PS2_CONTINUATION_RE.test(result[i + 1]?.text ?? '')) &&
+			findVerifiedPromptSuffixStart(
+				t,
+				lastPromptText,
+				cwdChanged,
+				cwd,
+				prevCwd,
+			) < 0;
+		if (
+			line.promptTyped ||
+			isCanceledPrompt ||
+			isCoalescedPromptEpoch ||
+			isTrailingTypedPrompt
+		) {
+			if (isCanceledPrompt || isCoalescedPromptEpoch) {
+				strippedPrompt = true;
+				strippedCoalescedEpoch = true;
+				if (isCoalescedPromptEpoch) {
+					extractedPrompt = result[result.length - 1].text.trimEnd();
+				}
+			} else if (isTrailingTypedPrompt) {
+				quarantinedTail = result.slice(i);
+			}
+			result = result.slice(0, i);
 			break;
 		}
 	}
-
-	let appended: string[];
-	if (overlap > 0) {
-		appended = next.slice(overlap);
-	} else {
-		// Check common prefix (in-place growth without scrolling)
-		let common = 0;
-		while (
-			common < prev.length &&
-			common < next.length &&
-			prev[common] === next[common]
-		) {
-			common += 1;
-		}
-		if (common > 0) {
-			appended = next.slice(common);
-		} else {
-			appended = next;
-		}
-	}
-
-	if (appended.length === 0) return accumulated;
-	const combined = [...accumulated, ...appended];
-	return combined.length > maxLines ? combined.slice(-maxLines) : combined;
-};
-
-const stripBoundaryCommandAndPrompt = (
-	lines: string[],
-	command: string,
-	trailingPromptLine: string | null,
-): string[] => {
-	let result = [...lines];
-	const cmdTrimmed = command.trim();
-	if (result.length > 0 && cmdTrimmed) {
-		const first = result[0].trim();
-		if (first === cmdTrimmed || first.endsWith(cmdTrimmed)) {
-			result = result.slice(1);
-		}
-	}
-	result = trimTrailingBlankLines(result);
+	result = trimTrailingBlankStyledLines(result);
 	if (
+		!strippedPrompt &&
 		result.length > 0 &&
 		trailingPromptLine &&
-		trailingPromptLine.trim() !== '' &&
-		result[result.length - 1] === trailingPromptLine
+		trailingPromptLine.trim() !== ''
 	) {
-		result = result.slice(0, -1);
+		const lastLine = result[result.length - 1];
+		const lastTrimmed = lastLine.text.trimEnd();
+		const promptTrimmed = trailingPromptLine.trimEnd();
+		if (lastTrimmed === promptTrimmed) {
+			const suffixStart = findVerifiedPromptSuffixStart(
+				lastTrimmed,
+				lastPromptText,
+				cwdChanged,
+				cwd,
+				prevCwd,
+			);
+			if (suffixStart > 0) {
+				extractedPrompt = lastTrimmed.slice(suffixStart);
+				result[result.length - 1] = sliceStyledLinePrefix(
+					lastLine,
+					suffixStart,
+				);
+				strippedPrompt = true;
+			} else if (suffixStart === 0) {
+				extractedPrompt = lastTrimmed;
+				result = result.slice(0, -1);
+				strippedPrompt = true;
+			} else if (
+				lpTrim !== '' &&
+				lastTrimmed.startsWith(lpTrim) &&
+				/^\s{2,}\S/.test(lastTrimmed.slice(lpTrim.length))
+			) {
+				// Prompt row with right-aligned RPROMPT (e.g. "$               12:00")
+				extractedPrompt = lpTrim;
+				result = result.slice(0, -1);
+				strippedPrompt = true;
+			}
+		}
 	}
-	return trimTrailingBlankLines(result);
+	return {
+		lines: trimTrailingBlankStyledLines(result),
+		strippedCommand,
+		strippedPrompt,
+		strippedCoalescedEpoch,
+		extractedPrompt,
+		quarantinedTail,
+	};
 };
 
 const countLines = (text: string): number =>
@@ -317,12 +1362,444 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 	let pendingCommandMarker: IMarker | null = null;
 
 	// Viewport capture state for tmgr-runner (scrollback: 0)
+	interface PendingTail {
+		blockId: string;
+		captured: StyledLine[];
+		promptCandidate?: string | null;
+		tentativeTyped?: StyledLine[] | null;
+	}
 	let activeBlockId: string | null = null;
 	let activeStartedMs: number | null = null;
-	let lastViewport: string[] = [];
-	let capturedLines: string[] = [];
+	let baselineViewport: StyledLine[] = [];
+	let lastViewport: StyledLine[] = [];
+	let capturedLines: StyledLine[] = [];
+	let pendingTails: PendingTail[] = [];
+	let unclaimedLines: StyledLine[] = [];
+	let lastSettledBlockId: string | null = null;
+	let seededAlreadySettled = false;
+	let lastPromptText = '';
+	let lastPromptHasSpace = false;
+	let lastRpromptText = '';
+	let lastPromptCwd = '';
+	let awaitingPromptCapture = true;
+	let sawAltScreenSinceLastBlock = false;
 	let lastFinishedKey: string | null = null;
 	let altScreenActive = term.buffer.active.type === 'alternate';
+
+	const setLastPrompt = (rawOrTrimmed: string, fromRaw = false) => {
+		const trimmed = rawOrTrimmed.trimEnd();
+		if (trimmed === '') return;
+		if (fromRaw) {
+			lastPromptHasSpace = rawOrTrimmed.length > trimmed.length;
+			lastPromptText = rawOrTrimmed;
+		} else {
+			lastPromptText = lastPromptHasSpace ? `${trimmed} ` : trimmed;
+		}
+	};
+
+	const currentCursorLineText = (): string | null => {
+		const buf = term.buffer.active;
+		return (
+			buf.getLine(buf.baseY + buf.cursorY)?.translateToString(true) ?? null
+		);
+	};
+
+	const currentCursorPromptInfo = (): {
+		prefix: string | null;
+		rprompt: string;
+	} => {
+		const buf = term.buffer.active;
+		const line = buf.getLine(buf.baseY + buf.cursorY);
+		if (!line) return { prefix: null, rprompt: '' };
+		const full = line.translateToString(true);
+		const cx = buf.cursorX;
+		if (typeof cx === 'number' && cx > 0) {
+			const left = line.translateToString(false, 0, cx);
+			if (left.trim() !== '') {
+				const rMatch =
+					left.length < full.length
+						? /^\s{2,}(\S[\s\S]*)$/.exec(full.slice(left.trimEnd().length))
+						: null;
+				return { prefix: left, rprompt: rMatch ? rMatch[1].trim() : '' };
+			}
+		}
+		const raw = line.translateToString(false);
+		const trimmed = raw.trimEnd();
+		return {
+			prefix: raw.length > trimmed.length ? `${trimmed} ` : trimmed,
+			rprompt: '',
+		};
+	};
+
+	const currentCursorPromptPrefix = (): string | null =>
+		currentCursorPromptInfo().prefix;
+
+	const resolveTrailingPrompt = (block: CommandBlock): string | null => {
+		const cursorLine = currentCursorLineText();
+		if (
+			isPositivelyPromptLine(
+				cursorLine,
+				atPromptState,
+				lastPromptText,
+				block.command,
+				block.cwdChanged,
+				block.cwd,
+				lastPromptCwd,
+			)
+		) {
+			lastRpromptText = '';
+			return cursorLine;
+		}
+		const buf = term.buffer.active;
+		const cx = buf.cursorX;
+		if (atPromptState && cursorLine && typeof cx === 'number' && cx > 0) {
+			const { prefix: left, rprompt } = currentCursorPromptInfo();
+			if (
+				left &&
+				rprompt !== '' &&
+				isPositivelyPromptLine(
+					left,
+					atPromptState,
+					lastPromptText,
+					block.command,
+					block.cwdChanged,
+					block.cwd,
+					lastPromptCwd,
+				)
+			) {
+				lastRpromptText = rprompt;
+				return cursorLine;
+			}
+		}
+		return null;
+	};
+
+	const reconcilePendingWithDelta = (
+		delta: {
+			lines: StyledLine[];
+			replaceLast: boolean;
+			replacedText: string | null;
+		},
+		activeBlock: CommandBlock | undefined,
+		allowFinalPromptSettle: boolean,
+	): {
+		remainingForActive: {
+			lines: StyledLine[];
+			replaceLast: boolean;
+			replacedText: string | null;
+		};
+		changed: boolean;
+	} => {
+		let changed = false;
+		let cursor = 0;
+		const workingLines = [...delta.lines];
+
+		const nextPending: PendingTail[] = [];
+		for (let i = 0; i < pendingTails.length; i += 1) {
+			const entry = pendingTails[i];
+			const tailBlock = findBlock(entry.blockId);
+			if (!tailBlock || tailBlock.interactive) continue;
+
+			// Include interactive successor blocks in boundary discovery so A never
+			// consumes B's command echo before B enters the alternate screen.
+			let nextCmd: string | null = null;
+			for (let j = i + 1; j < pendingTails.length; j += 1) {
+				const nb = findBlock(pendingTails[j].blockId);
+				if (nb && nb.command) {
+					nextCmd = nb.command;
+					break;
+				}
+			}
+			if (nextCmd === null) {
+				// Also check any newer interactive block already recorded in list
+				const tailIdxInList = list.findIndex((b) => b.id === tailBlock.id);
+				if (tailIdxInList >= 0) {
+					for (let j = tailIdxInList + 1; j < list.length; j += 1) {
+						if (list[j].command) {
+							nextCmd = list[j].command;
+							break;
+						}
+					}
+				}
+			}
+			if (nextCmd === null && activeBlock && activeBlock.command) {
+				nextCmd = activeBlock.command;
+			}
+
+			let splitIdx = -1;
+			let splitCol = 0;
+			if (nextCmd !== null) {
+				let searchStart = cursor;
+				if (entry.captured.length === 0 && tailBlock.command.trim() !== '') {
+					let firstNonEmpty = cursor;
+					while (
+						firstNonEmpty < workingLines.length &&
+						workingLines[firstNonEmpty].text.trim() === ''
+					) {
+						firstNonEmpty += 1;
+					}
+					if (
+						firstNonEmpty < workingLines.length &&
+						lineMatchesCommand(
+							workingLines[firstNonEmpty].text,
+							tailBlock.command,
+							lastPromptText,
+						)
+					) {
+						searchStart = firstNonEmpty + 1;
+					}
+				}
+				const boundary = findBestPromptCommandBoundary(
+					workingLines,
+					searchStart,
+					nextCmd,
+					lastPromptText,
+					tailBlock.cwdChanged,
+					tailBlock.cwd,
+					lastPromptCwd,
+					lastRpromptText,
+				);
+				splitIdx = boundary.idx;
+				splitCol = boundary.col;
+			}
+
+			const sliceEnd = splitIdx >= 0 ? splitIdx : workingLines.length;
+			const chunk = workingLines.slice(cursor, sliceEnd);
+			if (splitIdx >= 0 && splitCol > 0) {
+				const fullLine = workingLines[splitIdx];
+				chunk.push(sliceStyledLinePrefix(fullLine, splitCol));
+				workingLines[splitIdx] = sliceStyledLineSuffix(fullLine, splitCol);
+			}
+			const isFirstChunk = cursor === 0;
+			cursor = sliceEnd;
+
+			const isLastConsumer = nextCmd === null;
+
+			// If this tail already observed a prompt candidate and the new delta extends
+			// that row in-place (e.g. "$ " -> "$ foo"), hold it in tentativeTyped rather
+			// than leaking it to output OR prematurely settling:
+			// - If user keeps typing or next command starts, tailBlock stays clean.
+			// - If a later write appends a real prompt (proving "$ foo" was stdout),
+			//   tentativeTyped is promoted back into entry.captured.
+			const appendedPromptCol =
+				!entry.tentativeTyped && entry.promptCandidate && chunk.length === 1
+					? findVerifiedPromptSuffixStart(
+							chunk[0].text,
+							lastPromptText,
+							tailBlock.cwdChanged,
+							tailBlock.cwd,
+							lastPromptCwd,
+						)
+					: -1;
+			const replacedTrim = delta.replacedText?.trimEnd() ?? '';
+			const promptTrim = entry.promptCandidate?.trimEnd() ?? '';
+			const isSameRowAppendedPrompt =
+				appendedPromptCol > 0 &&
+				appendedPromptCol >= Math.max(promptTrim.length, replacedTrim.length);
+
+			const lastTentative =
+				entry.tentativeTyped && entry.tentativeTyped.length > 0
+					? entry.tentativeTyped[entry.tentativeTyped.length - 1]
+					: null;
+			const replacedMatchesCandidate =
+				promptTrim !== '' &&
+				(replacedTrim === promptTrim || replacedTrim.endsWith(promptTrim));
+			if (
+				!isSameRowAppendedPrompt &&
+				isLastConsumer &&
+				allowFinalPromptSettle &&
+				entry.promptCandidate &&
+				isFirstChunk &&
+				delta.replaceLast &&
+				chunk.length === 1 &&
+				(replacedMatchesCandidate ||
+					(lastTentative && replacedTrim === lastTentative.text.trimEnd())) &&
+				(chunk[0].text.startsWith(replacedTrim) ||
+					(lastTentative !== null && PS2_CONTINUATION_RE.test(chunk[0].text)))
+			) {
+				if (entry.tentativeTyped && /\^C\s*$/.test(chunk[0].text)) {
+					entry.tentativeTyped = null;
+					lastSettledBlockId = tailBlock.id;
+					continue;
+				}
+				entry.tentativeTyped = entry.tentativeTyped
+					? [...entry.tentativeTyped.slice(0, -1), chunk[0]]
+					: [chunk[0]];
+				nextPending.push(entry);
+				continue;
+			}
+
+			if (entry.tentativeTyped && entry.tentativeTyped.length > 0) {
+				// Fail closed on ambiguous tentative prompt input (including Ctrl-C with
+				// stty -echoctl where no literal "^C" is drawn): never leak unexecuted
+				// typed input into the preceding block's output.
+				const prevTentative = entry.tentativeTyped;
+				const tentativeIsNextCmd =
+					nextCmd !== null &&
+					findPromptCommandStart(
+						prevTentative[0].text,
+						nextCmd,
+						lastPromptText,
+						tailBlock.cwdChanged,
+						tailBlock.cwd,
+						lastPromptCwd,
+						lastRpromptText,
+					) >= 0;
+				entry.tentativeTyped = null;
+				if (!tentativeIsNextCmd && splitIdx < 0) {
+					if (isLastConsumer && chunk.length > 0) {
+						const isFreshBarePrompt =
+							chunk.length === 1 &&
+							isPositivelyPromptLine(chunk[0].text, true, lastPromptText, '');
+						if (!isFreshBarePrompt) {
+							unclaimedLines = applyViewportDelta(
+								unclaimedLines,
+								{ lines: [...prevTentative, ...chunk], replaceLast: false },
+								maxOutputLines,
+							);
+						}
+					}
+					lastSettledBlockId = tailBlock.id;
+					continue;
+				}
+			}
+
+			if (chunk.length > 0) {
+				entry.captured = applyViewportDelta(
+					entry.captured,
+					{
+						lines: chunk,
+						replaceLast: isFirstChunk && delta.replaceLast,
+						replacedText: delta.replacedText,
+					},
+					maxOutputLines,
+				);
+			} else if (
+				isFirstChunk &&
+				delta.replaceLast &&
+				entry.captured.length > 0
+			) {
+				entry.captured = entry.captured.slice(0, -1);
+			}
+
+			const promptLine =
+				splitIdx >= 0
+					? null
+					: isLastConsumer && allowFinalPromptSettle
+						? resolveTrailingPrompt(tailBlock)
+						: (() => {
+								const lastLine =
+									entry.captured[entry.captured.length - 1]?.text ?? null;
+								return lastLine &&
+									isPositivelyPromptLine(
+										lastLine,
+										true,
+										lastPromptText,
+										tailBlock.command,
+									)
+									? lastLine
+									: lastPromptText || null;
+							})();
+
+			const prevLines = tailBlock.outputLines ?? [];
+			const {
+				lines: cleaned,
+				strippedPrompt,
+				strippedCoalescedEpoch,
+				extractedPrompt,
+				quarantinedTail,
+			} = stripBoundaryCommandAndPrompt(
+				entry.captured,
+				tailBlock.command,
+				promptLine,
+				lastPromptText,
+				tailBlock.cwdChanged,
+				tailBlock.cwd,
+				lastPromptCwd,
+				isLastConsumer && allowFinalPromptSettle && atPromptState,
+				lastRpromptText,
+			);
+			applyStyledOutput(tailBlock, cleaned);
+			if (quarantinedTail && quarantinedTail.length > 0) {
+				entry.captured = entry.captured.slice(
+					0,
+					Math.max(0, entry.captured.length - quarantinedTail.length),
+				);
+				entry.promptCandidate =
+					entry.promptCandidate ?? (lastPromptText || null);
+				entry.tentativeTyped = quarantinedTail;
+			}
+			if (strippedPrompt && extractedPrompt) {
+				const rawCursor = atPromptState ? currentCursorPromptPrefix() : null;
+				if (rawCursor && rawCursor.trimEnd() === extractedPrompt.trimEnd()) {
+					setLastPrompt(rawCursor, true);
+				} else {
+					setLastPrompt(extractedPrompt);
+				}
+				if (tailBlock.cwd) lastPromptCwd = tailBlock.cwd;
+				awaitingPromptCapture = false;
+			} else if (splitIdx >= 0 && nextCmd !== null) {
+				const boundaryText = lastRpromptText
+					? stripRetainedRprompt(workingLines[splitIdx].text, lastRpromptText)
+					: workingLines[splitIdx].text.trimEnd();
+				const nextFirst = nextCmd.trim().split(/\r?\n/, 1)[0].trim();
+				const suffixLen = boundaryText.endsWith(nextCmd.trim())
+					? nextCmd.trim().length
+					: boundaryText.endsWith(nextFirst)
+						? nextFirst.length
+						: 0;
+				if (suffixLen > 0) {
+					const rawPrefix = boundaryText.slice(
+						0,
+						boundaryText.length - suffixLen,
+					);
+					if (rawPrefix.trimEnd() !== '') {
+						setLastPrompt(rawPrefix, true);
+						if (tailBlock.cwd) lastPromptCwd = tailBlock.cwd;
+						awaitingPromptCapture = false;
+					}
+				}
+			}
+			if (!styledLinesEqual(prevLines, cleaned)) {
+				changed = true;
+			}
+
+			const confirmedPrompt =
+				isLastConsumer &&
+				allowFinalPromptSettle &&
+				atPromptState &&
+				strippedPrompt &&
+				strippedCoalescedEpoch &&
+				chunk.length > 0;
+			if (
+				isLastConsumer &&
+				allowFinalPromptSettle &&
+				atPromptState &&
+				strippedPrompt
+			) {
+				entry.promptCandidate = extractedPrompt ?? promptLine;
+			}
+
+			const settled = splitIdx >= 0 || confirmedPrompt;
+			if (settled) {
+				if (confirmedPrompt) {
+					lastSettledBlockId = tailBlock.id;
+				}
+			} else {
+				nextPending.push(entry);
+			}
+		}
+
+		pendingTails = nextPending;
+		return {
+			remainingForActive: {
+				lines: workingLines.slice(cursor),
+				replaceLast: cursor === 0 && delta.replaceLast,
+				replacedText: delta.replacedText,
+			},
+			changed,
+		};
+	};
 
 	const findBlock = (id: string | null): CommandBlock | undefined =>
 		id ? list.find((b) => b.id === id) : undefined;
@@ -342,11 +1819,463 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		}
 	};
 
+	const applyStyledOutput = (block: CommandBlock, lines: StyledLine[]) => {
+		block.outputLines = lines;
+		block.output = lines.map((l) => l.text).join('\n');
+		block.lineCount = countLines(block.output);
+	};
+
+	const markPromptTypedDelta = (
+		delta: ViewportDelta<StyledLine>,
+		existing: StyledLine[],
+	): ViewportDelta<StyledLine> => {
+		if (!delta.replaceLast || delta.lines.length === 0) return delta;
+		const replacedText = delta.replacedText?.trimEnd() ?? '';
+		const prevLast =
+			existing.length > 0 ? existing[existing.length - 1] : undefined;
+		const wasBarePrompt =
+			replacedText !== '' &&
+			isPositivelyPromptLine(replacedText, true, lastPromptText, '');
+		const wasPromptTyped = Boolean(prevLast?.promptTyped);
+		if (!wasBarePrompt && !wasPromptTyped) return delta;
+		const firstLine = delta.lines[0];
+		if (
+			wasBarePrompt &&
+			isPromptPrefixedTypedLine(firstLine.text, lastPromptText)
+		) {
+			const appendedPromptCol = findVerifiedPromptSuffixStart(
+				firstLine.text,
+				lastPromptText,
+			);
+			const isSameRowAppendedPrompt =
+				appendedPromptCol > 0 && appendedPromptCol >= replacedText.length;
+			if (!isSameRowAppendedPrompt) {
+				return {
+					...delta,
+					lines: [{ ...firstLine, promptTyped: true }, ...delta.lines.slice(1)],
+				};
+			}
+		} else if (wasPromptTyped) {
+			return {
+				...delta,
+				lines: [{ ...firstLine, promptTyped: true }, ...delta.lines.slice(1)],
+			};
+		}
+		return delta;
+	};
+
+	const claimUnclaimedLines = (
+		command: string,
+		cwdChanged = false,
+		cwd = '',
+		prevCwd = '',
+	): StyledLine[] => {
+		if (unclaimedLines.length === 0) return [];
+		const promptCwdChanged =
+			cwdChanged || (cwd !== '' && prevCwd !== '' && cwd !== prevCwd);
+		const cmdBoundary = findBestPromptCommandBoundary(
+			unclaimedLines,
+			0,
+			command,
+			lastPromptText,
+			promptCwdChanged,
+			cwd,
+			prevCwd,
+			lastRpromptText,
+		);
+		let claimed: StyledLine[] = [];
+		let remaining: StyledLine[] = [];
+		const lpTrim = lastPromptText.trimEnd();
+		if (cmdBoundary.idx >= 0) {
+			let endIdx = unclaimedLines.length;
+			for (let j = cmdBoundary.idx + 1; j < unclaimedLines.length; j += 1) {
+				const line = unclaimedLines[j];
+				const t = line.text.trimEnd();
+				const isTypedPrefix = isPromptPrefixedTypedLine(
+					line.text,
+					lastPromptText,
+					cwdChanged,
+					cwd,
+					prevCwd,
+				);
+				const isCanceledPrompt =
+					(isTypedPrefix || (lpTrim !== '' && t.startsWith(lpTrim))) &&
+					/\^C\s*$/.test(t);
+				let nextBarePromptIdx = -1;
+				for (let k = j + 1; k < unclaimedLines.length; k += 1) {
+					if (
+						isPositivelyPromptLine(
+							unclaimedLines[k].text,
+							true,
+							lastPromptText,
+							'',
+							cwdChanged,
+							cwd,
+							prevCwd,
+						)
+					) {
+						nextBarePromptIdx = k;
+						break;
+					}
+				}
+				const followedByBarePrompt = nextBarePromptIdx >= 0;
+				const isTrailingNoSpaceTyped =
+					j === unclaimedLines.length - 1 &&
+					((lpTrim !== '' &&
+						t.startsWith(lpTrim) &&
+						t.length > lpTrim.length &&
+						!/^\d/.test(t.slice(lpTrim.length))) ||
+						PROMPT_ASSIGNMENT_RE.test(command) ||
+						/^.{1,40}[%$#❯➜>λ»→]\s+\S/.test(t));
+				const isTypedBoundary =
+					isTypedPrefix &&
+					(j === unclaimedLines.length - 1 ||
+						nextBarePromptIdx === j + 1 ||
+						hasUnclosedShellContinuation(line.text) ||
+						PS2_CONTINUATION_RE.test(unclaimedLines[j + 1]?.text ?? '') ||
+						(followedByBarePrompt &&
+							nextBarePromptIdx > j + 1 &&
+							findPromptCommandStart(
+								line.text,
+								unclaimedLines[j].text.slice(
+									Math.max(0, line.text.indexOf(' ') + 1),
+								),
+								lastPromptText,
+								promptCwdChanged,
+								cwd,
+								prevCwd,
+								lastRpromptText,
+							) >= 0));
+				if (
+					line.promptTyped ||
+					isCanceledPrompt ||
+					isTypedBoundary ||
+					isTrailingNoSpaceTyped
+				) {
+					endIdx = j;
+					if (PROMPT_ASSIGNMENT_RE.test(command)) {
+						awaitingPromptCapture = true;
+						if (
+							followedByBarePrompt &&
+							nextBarePromptIdx + 1 < unclaimedLines.length
+						) {
+							remaining = unclaimedLines.slice(nextBarePromptIdx + 1);
+						}
+					} else if (isCanceledPrompt) {
+						if (followedByBarePrompt) {
+							if (nextBarePromptIdx + 1 < unclaimedLines.length) {
+								remaining = unclaimedLines.slice(nextBarePromptIdx + 1);
+							}
+						} else if (j + 1 < unclaimedLines.length) {
+							remaining = unclaimedLines.slice(j + 1);
+						}
+					} else if (nextBarePromptIdx === j + 1) {
+						if (j + 2 < unclaimedLines.length) {
+							remaining = unclaimedLines.slice(j + 2);
+						}
+					} else {
+						remaining = unclaimedLines.slice(j);
+					}
+					break;
+				}
+			}
+			claimed = unclaimedLines.slice(cmdBoundary.idx, endIdx);
+			if (cmdBoundary.col > 0 && claimed.length > 0) {
+				claimed[0] = sliceStyledLineSuffix(claimed[0], cmdBoundary.col);
+			}
+			if (claimed.length > 0) {
+				const seedText = lastRpromptText
+					? stripRetainedRprompt(claimed[0].text, lastRpromptText)
+					: claimed[0].text.trimEnd();
+				const cmdTrim = command.trim();
+				const cmdFirst = cmdTrim.split(/\r?\n/, 1)[0].trim();
+				const suffixLen = seedText.endsWith(cmdTrim)
+					? cmdTrim.length
+					: seedText.endsWith(cmdFirst)
+						? cmdFirst.length
+						: 0;
+				if (suffixLen > 0) {
+					const rawPrefix = seedText.slice(0, seedText.length - suffixLen);
+					if (rawPrefix.trimEnd() !== '') {
+						setLastPrompt(rawPrefix, true);
+						if (cwd) lastPromptCwd = cwd;
+						awaitingPromptCapture = false;
+					}
+				}
+			}
+		} else {
+			// Segment by verified bare-prompt epochs before the final line so an
+			// earlier canceled prompt (e.g. "$ secret^C" -> "$ ") is never included.
+			let epochStart = 0;
+			for (let i = unclaimedLines.length - 2; i >= 0; i -= 1) {
+				if (
+					isPositivelyPromptLine(
+						unclaimedLines[i].text,
+						true,
+						lastPromptText,
+						command,
+					)
+				) {
+					epochStart = i + 1;
+					break;
+				}
+			}
+			const epoch = unclaimedLines.slice(epochStart);
+			const hasAmbiguousPromptInput = epoch.slice(0, -1).some((l) => {
+				if (l.promptTyped) return true;
+				const t = l.text.trimEnd();
+				if (/\^C\s*$/.test(t)) return true;
+				if (lpTrim !== '' && t.startsWith(lpTrim)) return true;
+				return false;
+			});
+			const singleIsPrompt =
+				epoch.length === 1 &&
+				(Boolean(epoch[0].promptTyped) ||
+					isPositivelyPromptLine(
+						epoch[0].text,
+						true,
+						lastPromptText,
+						command,
+					) ||
+					/\^C\s*$/.test(epoch[0].text) ||
+					(lpTrim !== '' && epoch[0].text.trimEnd().startsWith(lpTrim)));
+			if (!hasAmbiguousPromptInput && epoch.length > 0 && !singleIsPrompt) {
+				// Command echo already scrolled out of the viewport; claim only this clean epoch.
+				claimed = epoch;
+			}
+		}
+		unclaimedLines = remaining;
+		return claimed;
+	};
+
+	const repartitionPreviousFor = (
+		command: string,
+		excludeBlockId?: string,
+	): { seed: StyledLine[]; alreadySettled: boolean } => {
+		if (!command.trim()) return { seed: [], alreadySettled: false };
+		if (pendingTails.length > 0) {
+			const lastEntry = pendingTails[pendingTails.length - 1];
+			const tailBlock = findBlock(lastEntry.blockId);
+			if (tailBlock && !tailBlock.interactive) {
+				if (
+					lastEntry.tentativeTyped &&
+					lastEntry.tentativeTyped.length > 0 &&
+					findPromptCommandStart(
+						lastEntry.tentativeTyped[0].text,
+						command,
+						lastPromptText,
+						tailBlock.cwdChanged,
+						tailBlock.cwd,
+						lastPromptCwd,
+						lastRpromptText,
+					) >= 0
+				) {
+					const seed = lastEntry.tentativeTyped;
+					lastEntry.tentativeTyped = null;
+					const seedText = lastRpromptText
+						? stripRetainedRprompt(seed[0].text, lastRpromptText)
+						: seed[0].text.trimEnd();
+					const cmdFirst = command.trim().split(/\r?\n/, 1)[0].trim();
+					const suffixLen = seedText.endsWith(command.trim())
+						? command.trim().length
+						: seedText.endsWith(cmdFirst)
+							? cmdFirst.length
+							: 0;
+					if (suffixLen > 0) {
+						const rawPrefix = seedText.slice(0, seedText.length - suffixLen);
+						if (rawPrefix.trimEnd() !== '') {
+							setLastPrompt(rawPrefix, true);
+							if (tailBlock.cwd) lastPromptCwd = tailBlock.cwd;
+							awaitingPromptCapture = false;
+						}
+					}
+					lastSettledBlockId = tailBlock.id;
+					pendingTails.pop();
+					return { seed, alreadySettled: false };
+				}
+				let pendingSearchStart = 0;
+				if (tailBlock.command.trim() !== '') {
+					let firstNonEmpty = 0;
+					while (
+						firstNonEmpty < lastEntry.captured.length &&
+						lastEntry.captured[firstNonEmpty].text.trim() === ''
+					) {
+						firstNonEmpty += 1;
+					}
+					if (
+						firstNonEmpty < lastEntry.captured.length &&
+						lineMatchesCommand(
+							lastEntry.captured[firstNonEmpty].text,
+							tailBlock.command,
+							lastPromptText,
+						)
+					) {
+						pendingSearchStart = firstNonEmpty + 1;
+					}
+				}
+				const pendingBoundary = findBestPromptCommandBoundary(
+					lastEntry.captured,
+					pendingSearchStart,
+					command,
+					lastPromptText,
+					tailBlock.cwdChanged,
+					tailBlock.cwd,
+					lastPromptCwd,
+					lastRpromptText,
+				);
+				if (pendingBoundary.idx >= 0) {
+					const k = pendingBoundary.idx;
+					const col = pendingBoundary.col;
+					const kept = lastEntry.captured.slice(0, k);
+					const seed = lastEntry.captured.slice(k);
+					if (col > 0) {
+						const full = lastEntry.captured[k];
+						kept.push(sliceStyledLinePrefix(full, col));
+						seed[0] = sliceStyledLineSuffix(full, col);
+					}
+					const { lines: cleaned } = stripBoundaryCommandAndPrompt(
+						kept,
+						tailBlock.command,
+						null,
+						lastPromptText,
+						tailBlock.cwdChanged,
+						tailBlock.cwd,
+						lastPromptCwd,
+						false,
+						lastRpromptText,
+					);
+					applyStyledOutput(tailBlock, cleaned);
+					const seedText = lastRpromptText
+						? stripRetainedRprompt(seed[0].text, lastRpromptText)
+						: seed[0].text.trimEnd();
+					const cmdFirst = command.trim().split(/\r?\n/, 1)[0].trim();
+					const suffixLen = seedText.endsWith(command.trim())
+						? command.trim().length
+						: seedText.endsWith(cmdFirst)
+							? cmdFirst.length
+							: 0;
+					if (suffixLen > 0) {
+						const rawPrefix = seedText.slice(0, seedText.length - suffixLen);
+						if (rawPrefix.trimEnd() !== '') {
+							setLastPrompt(rawPrefix, true);
+							if (tailBlock.cwd) lastPromptCwd = tailBlock.cwd;
+							awaitingPromptCapture = false;
+						}
+					}
+					pendingTails.pop();
+					return { seed, alreadySettled: false };
+				}
+			}
+			return { seed: [], alreadySettled: false };
+		}
+
+		// Restrict settled-block repartitioning strictly to the immediately preceding
+		// block when it was just settled from the current viewport (never past intervening blocks).
+		const prevIdx =
+			list.length >= 2 && list[list.length - 1].id === excludeBlockId
+				? list.length - 2
+				: list.length - 1;
+		const prevBlock = prevIdx >= 0 ? list[prevIdx] : undefined;
+		if (
+			!prevBlock ||
+			prevBlock.id === excludeBlockId ||
+			prevBlock.id !== lastSettledBlockId ||
+			prevBlock.status !== 'done' ||
+			prevBlock.interactive ||
+			!prevBlock.outputLines ||
+			prevBlock.outputLines.length === 0
+		) {
+			return { seed: [], alreadySettled: false };
+		}
+		const lines = prevBlock.outputLines;
+		const settledBoundary = findBestPromptCommandBoundary(
+			lines,
+			0,
+			command,
+			lastPromptText,
+			prevBlock.cwdChanged,
+			prevBlock.cwd,
+			lastPromptCwd,
+			lastRpromptText,
+		);
+		if (settledBoundary.idx >= 0) {
+			const k = settledBoundary.idx;
+			const col = settledBoundary.col;
+			const kept = lines.slice(0, k);
+			const seed = lines.slice(k);
+			if (col > 0) {
+				const full = lines[k];
+				kept.push(sliceStyledLinePrefix(full, col));
+				seed[0] = sliceStyledLineSuffix(full, col);
+			}
+			applyStyledOutput(prevBlock, trimTrailingBlankStyledLines(kept));
+			const seedText = lastRpromptText
+				? stripRetainedRprompt(seed[0].text, lastRpromptText)
+				: seed[0].text.trimEnd();
+			const cmdFirst = command.trim().split(/\r?\n/, 1)[0].trim();
+			const suffixLen = seedText.endsWith(command.trim())
+				? command.trim().length
+				: seedText.endsWith(cmdFirst)
+					? cmdFirst.length
+					: 0;
+			if (suffixLen > 0) {
+				const rawPrefix = seedText.slice(0, seedText.length - suffixLen);
+				if (rawPrefix.trimEnd() !== '') {
+					setLastPrompt(rawPrefix, true);
+					if (prevBlock.cwd) lastPromptCwd = prevBlock.cwd;
+					awaitingPromptCapture = false;
+				}
+			}
+			lastSettledBlockId = null;
+			return { seed, alreadySettled: true };
+		}
+		return { seed: [], alreadySettled: false };
+	};
+
+	const claimFromInitialViewport = (
+		vp: StyledLine[],
+		command: string,
+	): StyledLine[] => {
+		const trimmedVp = trimTrailingEmptyStyled(vp);
+		if (trimmedVp.length === 0 || !command.trim()) return [];
+		let match = findBestPromptCommandBoundary(
+			trimmedVp,
+			0,
+			command,
+			lastPromptText,
+		);
+		if (match.idx < 0 && lastPromptText !== '') {
+			match = findBestPromptCommandBoundary(trimmedVp, 0, command, '');
+		}
+		if (match.idx < 0) return [];
+		const claimed = trimmedVp.slice(match.idx);
+		if (match.col > 0) {
+			claimed[0] = sliceStyledLineSuffix(claimed[0], match.col);
+		}
+		const seedText = claimed[0].text.trimEnd();
+		const cmdTrim = command.trim();
+		const cmdFirst = cmdTrim.split(/\r?\n/, 1)[0].trim();
+		const suffixLen = seedText.endsWith(cmdTrim)
+			? cmdTrim.length
+			: seedText.endsWith(cmdFirst)
+				? cmdFirst.length
+				: 0;
+		if (suffixLen > 0) {
+			const rawPrefix = seedText.slice(0, seedText.length - suffixLen);
+			if (rawPrefix.trimEnd() !== '') {
+				setLastPrompt(rawPrefix, true);
+				awaitingPromptCapture = false;
+			}
+		}
+		return claimed;
+	};
+
 	const openBlock = (
 		command: string,
 		cwd: string,
 		startedAt: number,
 		fromOsc: boolean,
+		preserveBaseline = false,
 	): CommandBlock => {
 		const effectiveCwd = cwd || currentCwd;
 		const cwdChanged =
@@ -365,7 +2294,11 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			prevActive.durationMs = Math.max(0, startedAt - prevActive.startedAt);
 		}
 
-		const isAlt = altScreenActive || term.buffer.active.type === 'alternate';
+		const isAlt =
+			altScreenActive ||
+			sawAltScreenSinceLastBlock ||
+			term.buffer.active.type === 'alternate';
+		sawAltScreenSinceLastBlock = false;
 		const block: CommandBlock = {
 			id: `blk-${nextSeq++}`,
 			command,
@@ -377,6 +2310,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			exitCode: null,
 			status: 'running',
 			output: '',
+			outputLines: [],
 			lineCount: 0,
 			collapsed: false,
 			interactive: isAlt,
@@ -392,10 +2326,134 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 
 		list.push(block);
 		trimOldBlocks();
+		if (lastPromptText !== '' && command.trim() !== '') {
+			const cmdTrim = command.trim();
+			const cmdFirst = cmdTrim.split(/\r?\n/, 1)[0].trim();
+			const lpTrim = lastPromptText.trimEnd();
+			const matchedSuffix = lpTrim.endsWith(cmdTrim)
+				? cmdTrim
+				: lpTrim.endsWith(cmdFirst)
+					? cmdFirst
+					: '';
+			if (matchedSuffix && lpTrim.length > matchedSuffix.length) {
+				const rawInferred = lpTrim.slice(
+					0,
+					lpTrim.length - matchedSuffix.length,
+				);
+				if (rawInferred.trimEnd() !== '') {
+					setLastPrompt(rawInferred, true);
+				}
+			}
+		}
+
 		activeBlockId = block.id;
 		activeStartedMs = startedAt;
 		capturedLines = [];
-		lastViewport = isAlt ? [] : readViewportLines(term);
+		seededAlreadySettled = false;
+		if (isAlt) {
+			lastSettledBlockId = null;
+			// Preserve pendingTails and lastViewport so earlier primary-buffer blocks
+			// still reconcile when primary returns.
+		} else if (preserveBaseline) {
+			if (pendingTails.length > 0) {
+				const curVp = readStyledViewportLines(term);
+				if (!viewportsEqual(lastViewport, curVp)) {
+					const delta = computeViewportDelta(lastViewport, curVp);
+					lastViewport = curVp;
+					baselineViewport = curVp;
+					const { remainingForActive } = reconcilePendingWithDelta(
+						delta,
+						block,
+						false,
+					);
+					capturedLines = applyViewportDelta(
+						[],
+						remainingForActive,
+						maxOutputLines,
+					);
+				} else {
+					const rep = repartitionPreviousFor(command, block.id);
+					if (rep.seed.length > 0) {
+						capturedLines = rep.seed;
+						seededAlreadySettled = rep.alreadySettled;
+					} else if (unclaimedLines.length > 0) {
+						capturedLines = claimUnclaimedLines(
+							command,
+							cwdChanged,
+							effectiveCwd,
+							lastPromptCwd,
+						);
+						if (capturedLines.length > 0) {
+							pendingTails = [];
+						}
+					}
+				}
+			} else {
+				const claimed = claimUnclaimedLines(
+					command,
+					cwdChanged,
+					effectiveCwd,
+					lastPromptCwd,
+				);
+				if (claimed.length > 0) {
+					capturedLines = claimed;
+					lastViewport = readStyledViewportLines(term);
+					baselineViewport = lastViewport;
+				} else {
+					const rep = repartitionPreviousFor(command, block.id);
+					if (rep.seed.length > 0) {
+						capturedLines = rep.seed;
+						seededAlreadySettled = rep.alreadySettled;
+						lastViewport = readStyledViewportLines(term);
+						baselineViewport = lastViewport;
+					} else if (list.length === 1) {
+						const curVp = readStyledViewportLines(term);
+						const initialClaim = claimFromInitialViewport(curVp, command);
+						if (initialClaim.length > 0) {
+							capturedLines = initialClaim;
+							lastViewport = curVp;
+							baselineViewport = curVp;
+						} else {
+							lastViewport = baselineViewport;
+						}
+					} else {
+						lastViewport = baselineViewport;
+					}
+				}
+			}
+		} else if (pendingTails.length > 0) {
+			const rep = repartitionPreviousFor(command, block.id);
+			capturedLines = rep.seed;
+			seededAlreadySettled = rep.alreadySettled;
+		} else {
+			lastSettledBlockId = null;
+			const claimed = claimUnclaimedLines(
+				command,
+				cwdChanged,
+				effectiveCwd,
+				lastPromptCwd,
+			);
+			const curVp = readStyledViewportLines(term);
+			if (claimed.length > 0) {
+				capturedLines = claimed;
+			}
+			if (
+				baselineViewport.length > 0 &&
+				!viewportsEqual(baselineViewport, curVp)
+			) {
+				capturedLines = refreshStyledSuffix(capturedLines, curVp);
+				capturedLines = mergeStyledViewportDelta(
+					capturedLines,
+					baselineViewport,
+					curVp,
+					maxOutputLines,
+				);
+			} else if (capturedLines.length === 0 && list.length === 1) {
+				capturedLines = claimFromInitialViewport(curVp, command);
+			}
+			lastViewport = curVp;
+			baselineViewport = curVp;
+		}
 		notify();
 		return block;
 	};
@@ -414,6 +2472,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 				fallback.cwd,
 				fallback.startedAt,
 				false,
+				true,
 			);
 		}
 		if (!block) return;
@@ -426,6 +2485,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		if (wasInteractive) {
 			block.interactive = true;
 			block.output = '';
+			block.outputLines = [];
 			block.lineCount = 0;
 			block.collapsed = false;
 			block.outputStartMarker?.dispose();
@@ -438,39 +2498,99 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 				block.outputEndCol = term.buffer.active.cursorX ?? 0;
 			}
 
-			// Do one final viewport delta capture if we don't have OSC markers
-			const markerText = extractMarkerOutput(
+			const markerStyled = extractStyledMarkerOutput(
 				term,
 				block.outputStartMarker,
 				block.outputEndMarker,
 				block.outputStartCol ?? 0,
 				block.outputEndCol ?? 0,
 			);
-			if (markerText !== null) {
-				block.output = markerText;
+			if (markerStyled !== null) {
+				block.output = markerStyled.text;
+				block.outputLines = markerStyled.lines;
+				block.lineCount = countLines(block.output);
 			} else {
-				const nextVp = readViewportLines(term);
-				capturedLines = mergeViewportDelta(
-					capturedLines,
-					lastViewport,
-					nextVp,
-					maxOutputLines,
-				);
-				lastViewport = nextVp;
-				const buf = term.buffer.active;
-				const promptLine =
-					buf.getLine(buf.baseY + buf.cursorY)?.translateToString(true) ?? null;
-				const cleaned = stripBoundaryCommandAndPrompt(
+				const prevVp = lastViewport;
+				const nextVp = readStyledViewportLines(term);
+				const viewportChanged = !viewportsEqual(prevVp, nextVp);
+				if (viewportChanged) {
+					lastViewport = nextVp;
+					baselineViewport = nextVp;
+					const delta = computeViewportDelta(prevVp, nextVp);
+					if (pendingTails.length > 0) {
+						for (const entry of pendingTails) {
+							entry.captured = refreshStyledSuffix(entry.captured, nextVp);
+						}
+						const { remainingForActive } = reconcilePendingWithDelta(
+							delta,
+							block,
+							false,
+						);
+						capturedLines = applyViewportDelta(
+							capturedLines,
+							remainingForActive,
+							maxOutputLines,
+						);
+					} else {
+						capturedLines = refreshStyledSuffix(capturedLines, nextVp);
+						capturedLines = applyViewportDelta(
+							capturedLines,
+							delta,
+							maxOutputLines,
+						);
+					}
+				}
+				const promptLine = resolveTrailingPrompt(block);
+				const {
+					lines: cleaned,
+					strippedPrompt,
+					extractedPrompt,
+					quarantinedTail,
+				} = stripBoundaryCommandAndPrompt(
 					capturedLines,
 					block.command,
 					promptLine,
+					lastPromptText,
+					block.cwdChanged,
+					block.cwd,
+					lastPromptCwd,
+					atPromptState,
+					lastRpromptText,
 				);
-				block.output = cleaned.join('\n');
-			}
+				applyStyledOutput(block, cleaned);
+				if (strippedPrompt && extractedPrompt) {
+					const rawCursor = atPromptState ? currentCursorPromptPrefix() : null;
+					if (rawCursor && rawCursor.trimEnd() === extractedPrompt.trimEnd()) {
+						setLastPrompt(rawCursor, true);
+					} else {
+						setLastPrompt(extractedPrompt);
+					}
+					if (block.cwd) lastPromptCwd = block.cwd;
+					awaitingPromptCapture = false;
+				}
 
-			block.lineCount = countLines(block.output);
-			if (block.lineCount > AUTO_COLLAPSE_LINES) {
-				block.collapsed = true;
+				const waitingForScreenPush = !sawDirectOsc && !seededAlreadySettled;
+				if (waitingForScreenPush) {
+					pendingTails.push({
+						blockId: block.id,
+						captured:
+							quarantinedTail && quarantinedTail.length > 0
+								? capturedLines.slice(
+										0,
+										Math.max(0, capturedLines.length - quarantinedTail.length),
+									)
+								: capturedLines,
+						promptCandidate: strippedPrompt
+							? (extractedPrompt ?? promptLine)
+							: quarantinedTail
+								? lastPromptText || null
+								: null,
+						tentativeTyped: quarantinedTail,
+					});
+				} else if (strippedPrompt || seededAlreadySettled) {
+					lastSettledBlockId = block.id;
+				}
+				seededAlreadySettled = false;
 			}
 		}
 
@@ -479,9 +2599,13 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		block.durationMs = durationMs ?? Math.max(0, finishedAt - block.startedAt);
 		block.status = 'done';
 
+		if (PROMPT_ASSIGNMENT_RE.test(block.command)) {
+			awaitingPromptCapture = true;
+		}
 		activeBlockId = null;
 		activeStartedMs = null;
 		capturedLines = [];
+		sawAltScreenSinceLastBlock = false;
 		notify();
 	};
 
@@ -553,8 +2677,12 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 
 	return {
 		onShell(state: ShellStateView) {
+			const prevAtPrompt = atPromptState;
 			if (state.integration) integration = true;
 			atPromptState = state.atPrompt;
+			if (state.atPrompt && !prevAtPrompt) {
+				awaitingPromptCapture = true;
+			}
 			if (state.cwd) currentCwd = state.cwd;
 
 			if (!integration || sawDirectOsc) {
@@ -599,7 +2727,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			altScreenActive = active;
 			if (active) {
 				capturedLines = [];
-				lastViewport = [];
+				lastSettledBlockId = null;
 				const current = findBlock(activeBlockId);
 				if (current && current.status === 'running') {
 					const changed =
@@ -608,6 +2736,7 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 						current.lineCount !== 0;
 					current.interactive = true;
 					current.output = '';
+					current.outputLines = [];
 					current.lineCount = 0;
 					current.collapsed = false;
 					current.outputStartMarker?.dispose();
@@ -615,48 +2744,168 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 					current.outputStartMarker = null;
 					current.outputEndMarker = null;
 					if (changed) notify();
+				} else {
+					sawAltScreenSinceLastBlock = true;
 				}
-			} else {
-				lastViewport = readViewportLines(term);
+			} else if (pendingTails.length === 0) {
+				const vp = readStyledViewportLines(term);
+				lastViewport = vp;
+				baselineViewport = vp;
 			}
 		},
 
 		onWritten() {
-			const current = findBlock(activeBlockId);
-			if (!current || current.status !== 'running') return;
-			// Skip capturing if alternate screen (vim, less, htop, tmgr attach) is active
 			if (altScreenActive || term.buffer.active.type === 'alternate') {
-				const changed =
-					!current.interactive ||
-					current.output !== '' ||
-					current.lineCount !== 0;
-				current.interactive = true;
-				current.output = '';
-				current.lineCount = 0;
-				current.collapsed = false;
-				capturedLines = [];
+				const current = findBlock(activeBlockId);
+				if (current && current.status === 'running') {
+					const changed =
+						!current.interactive ||
+						current.output !== '' ||
+						current.lineCount !== 0;
+					current.interactive = true;
+					current.output = '';
+					current.outputLines = [];
+					current.lineCount = 0;
+					current.collapsed = false;
+					capturedLines = [];
+					if (changed) notify();
+				} else {
+					sawAltScreenSinceLastBlock = true;
+				}
+				return;
+			}
+
+			const nextVp = readStyledViewportLines(term);
+			const current = findBlock(activeBlockId);
+			const activeNonInteractive =
+				current && current.status === 'running' && !current.interactive
+					? current
+					: undefined;
+
+			if (activeNonInteractive || pendingTails.length > 0) {
+				if (viewportsEqual(lastViewport, nextVp)) return;
+				const prevVp = lastViewport;
+				lastViewport = nextVp;
+				baselineViewport = nextVp;
+				const delta = computeViewportDelta(prevVp, nextVp);
+
+				let changed = false;
+				if (pendingTails.length > 0) {
+					for (const entry of pendingTails) {
+						entry.captured = refreshStyledSuffix(entry.captured, nextVp);
+					}
+					const res = reconcilePendingWithDelta(
+						delta,
+						current && current.status === 'running' ? current : undefined,
+						!activeNonInteractive,
+					);
+					if (res.changed) changed = true;
+					if (activeNonInteractive) {
+						capturedLines = refreshStyledSuffix(capturedLines, nextVp);
+						capturedLines = applyViewportDelta(
+							capturedLines,
+							markPromptTypedDelta(res.remainingForActive, capturedLines),
+							maxOutputLines,
+						);
+					}
+				} else if (activeNonInteractive) {
+					capturedLines = refreshStyledSuffix(capturedLines, nextVp);
+					capturedLines = applyViewportDelta(
+						capturedLines,
+						markPromptTypedDelta(delta, capturedLines),
+						maxOutputLines,
+					);
+				}
+
+				if (activeNonInteractive) {
+					const prevLines = activeNonInteractive.outputLines ?? [];
+					const { lines: cleaned } = stripBoundaryCommandAndPrompt(
+						capturedLines,
+						activeNonInteractive.command,
+						null,
+						lastPromptText,
+						activeNonInteractive.cwdChanged,
+						activeNonInteractive.cwd,
+						lastPromptCwd,
+						true,
+						lastRpromptText,
+					);
+					if (!styledLinesEqual(prevLines, cleaned)) {
+						applyStyledOutput(activeNonInteractive, cleaned);
+						changed = true;
+					}
+				}
+				if (
+					!activeNonInteractive &&
+					pendingTails.length === 0 &&
+					awaitingPromptCapture &&
+					atPromptState
+				) {
+					const { prefix: cursorLine, rprompt } = currentCursorPromptInfo();
+					if (cursorLine && cursorLine.trim() !== '') {
+						setLastPrompt(cursorLine, true);
+						lastRpromptText = rprompt;
+						awaitingPromptCapture = false;
+					}
+				}
 				if (changed) notify();
 				return;
 			}
-			if (current.interactive) return;
-			const nextVp = readViewportLines(term);
-			capturedLines = mergeViewportDelta(
-				capturedLines,
-				lastViewport,
-				nextVp,
-				maxOutputLines,
-			);
+
+			const prevIdleVp = baselineViewport;
+			if (prevIdleVp.length > 0 && !viewportsEqual(prevIdleVp, nextVp)) {
+				unclaimedLines = refreshStyledSuffix(unclaimedLines, nextVp);
+				const idleDelta = markPromptTypedDelta(
+					computeViewportDelta(prevIdleVp, nextVp),
+					unclaimedLines,
+				);
+				if (
+					!idleDelta.replaceLast &&
+					idleDelta.lines.length === 1 &&
+					isPositivelyPromptLine(
+						idleDelta.lines[0].text,
+						true,
+						lastPromptText,
+						'',
+					)
+				) {
+					// Fresh bare prompt while idle: discard the immediately preceding
+					// unexecuted/canceled prompt-typed row while preserving any earlier
+					// completed command output whose delayed onShell(last) hasn't arrived yet.
+					const lastUnclaimed = unclaimedLines[unclaimedLines.length - 1];
+					const lpTrim = lastPromptText.trimEnd();
+					const lastIsCanceled =
+						lastUnclaimed &&
+						(Boolean(lastUnclaimed.promptTyped) ||
+							/\^C\s*$/.test(lastUnclaimed.text) ||
+							(lpTrim !== '' &&
+								lastUnclaimed.text.trimEnd().startsWith(lpTrim)));
+					if (lastIsCanceled) {
+						unclaimedLines = unclaimedLines.slice(0, -1);
+					} else {
+						unclaimedLines = applyViewportDelta(
+							unclaimedLines,
+							idleDelta,
+							maxOutputLines,
+						);
+					}
+				} else {
+					unclaimedLines = applyViewportDelta(
+						unclaimedLines,
+						idleDelta,
+						maxOutputLines,
+					);
+				}
+			}
 			lastViewport = nextVp;
-			const cleaned = stripBoundaryCommandAndPrompt(
-				capturedLines,
-				current.command,
-				null,
-			);
-			const nextOut = cleaned.join('\n');
-			if (nextOut !== current.output) {
-				current.output = nextOut;
-				current.lineCount = countLines(nextOut);
-				notify();
+			baselineViewport = nextVp;
+			if (awaitingPromptCapture && (atPromptState || list.length === 0)) {
+				const { prefix: cursorLine, rprompt } = currentCursorPromptInfo();
+				if (cursorLine && cursorLine.trim() !== '') {
+					setLastPrompt(cursorLine, true);
+					lastRpromptText = rprompt;
+					awaitingPromptCapture = false;
+				}
 			}
 		},
 
@@ -718,8 +2967,19 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			lastBlockCwd = '';
 			activeBlockId = null;
 			activeStartedMs = null;
+			baselineViewport = [];
 			lastViewport = [];
 			capturedLines = [];
+			pendingTails = [];
+			unclaimedLines = [];
+			lastSettledBlockId = null;
+			seededAlreadySettled = false;
+			lastPromptText = '';
+			lastPromptHasSpace = false;
+			lastRpromptText = '';
+			lastPromptCwd = '';
+			awaitingPromptCapture = true;
+			sawAltScreenSinceLastBlock = false;
 			lastFinishedKey = null;
 			altScreenActive = term.buffer.active.type === 'alternate';
 			notify();
