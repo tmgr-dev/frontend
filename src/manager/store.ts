@@ -1,5 +1,5 @@
 import { readPlace, writePlace } from '@/utils/placeMemory';
-import { computed, reactive } from 'vue';
+import { computed, reactive, ref } from 'vue';
 import * as realApi from './api';
 import {
 	createDeliveryTracker,
@@ -312,6 +312,13 @@ export const createManagerStore = (api: ManagerApi) => {
 		delete store.olderExhaustedByRoom[key];
 		predHistoryLoaded.delete(key);
 		dropActivity(key);
+		if (store.draftsByRoom[key]) {
+			delete store.draftsByRoom[key];
+			savedDraftRevByRoom.delete(key);
+			pruneUnusedHeldFiles();
+			revokeUnusedPreviews();
+		}
+		draftRevByRoom.delete(key);
 		for (const [id, room] of [...toolRoom]) {
 			if (room !== key) continue;
 			dropTools(id);
@@ -418,8 +425,73 @@ export const createManagerStore = (api: ManagerApi) => {
 		}
 	};
 
+	let draftRevSeq = 0;
+	const draftText = ref('');
+	const draftRevByRoom = new Map<string, number>();
+	const savedDraftRevByRoom = new Map<string, number>();
+
+	const bumpActiveDraftRev = () => {
+		if (store.activeKey) {
+			draftRevByRoom.set(store.activeKey, ++draftRevSeq);
+		}
+	};
+
+	const mergeDraftText = (base: string, incoming: string) =>
+		base && incoming ? `${base}\n${incoming}` : base || incoming;
+
+	const mergeAttachments = (base: Attachment[], incoming: Attachment[]) => {
+		const out = [...base];
+		const seen = new Set(out.map((a) => a.sha256));
+		for (const att of incoming) {
+			if (seen.has(att.sha256)) continue;
+			seen.add(att.sha256);
+			out.push(att);
+		}
+		return out;
+	};
+
+	const saveRoomDraft = (key: string | null) => {
+		if (!key) return;
+		if (draftText.value.length > 0 || store.draft.attachments.length > 0) {
+			const existing = store.draftsByRoom[key];
+			if (existing) {
+				store.draftsByRoom[key] = {
+					text: mergeDraftText(existing.text, draftText.value),
+					attachments: mergeAttachments(
+						existing.attachments,
+						store.draft.attachments,
+					),
+				};
+				savedDraftRevByRoom.set(key, ++draftRevSeq);
+			} else {
+				store.draftsByRoom[key] = {
+					text: draftText.value,
+					attachments: [...store.draft.attachments],
+				};
+				savedDraftRevByRoom.set(key, draftRevByRoom.get(key) ?? 0);
+			}
+		} else if (!store.draftsByRoom[key]) {
+			delete store.draftsByRoom[key];
+			savedDraftRevByRoom.delete(key);
+		}
+	};
+
+	const restoreRoomDraft = (key: string) => {
+		const saved = store.draftsByRoom[key];
+		delete store.draftsByRoom[key];
+		savedDraftRevByRoom.delete(key);
+		draftRevByRoom.set(key, ++draftRevSeq);
+		draftText.value = saved ? saved.text : '';
+		store.draft.attachments = saved ? [...saved.attachments] : [];
+		trackedDraft = draftText.value;
+	};
+
 	const isShaActive = (sha: string) =>
 		store.draft.attachments.some((a) => a.sha256 === sha) ||
+		Object.entries(store.draftsByRoom).some(
+			([k, d]) =>
+				k !== store.activeKey && d.attachments.some((a) => a.sha256 === sha),
+		) ||
 		(inFlightShas.get(sha) ?? 0) > 0;
 
 	const isShaRetainedByUnsent = (sha: string) => {
@@ -482,71 +554,104 @@ export const createManagerStore = (api: ManagerApi) => {
 	}): Promise<boolean> => {
 		const { key, room, text, body, mention } = job;
 		const fromDraft = job.fromDraft !== false;
+		const startEpoch = store.draftEpoch;
+		const startRev = draftRevByRoom.get(key) ?? 0;
+		const sameAttachments = (a: Attachment[], b: Attachment[]) =>
+			a.length === b.length &&
+			a.every(
+				(item, i) =>
+					item.sha256 === b[i]?.sha256 &&
+					item.name === b[i]?.name &&
+					item.size === b[i]?.size,
+			);
 		if (new TextEncoder().encode(body).length > MAX_BODY_BYTES) {
 			store.error = 'Message is larger than 64 KiB';
 			return false;
 		}
-		const files = job.attachments.filter((a) => heldFiles.has(a.sha256));
-		if (files.length) {
-			await store.loadCaps();
-			await store.loadRooms().catch(() => undefined);
-			const local = store.originLocal(key);
-			const refusal = mention
-				? BLOBS_NO_MENTION
-				: local
-					? RUNNER_UNUSABLE.includes(store.runnerState ?? '')
-						? BLOBS_NEED_RUNNER
-						: store.blobSupported
-							? null
-							: BLOBS_NEED_UPDATE
-					: remoteFilesRefusal(job.attachments);
-			if (refusal) {
-				store.error = refusal;
-				return false;
-			}
-		}
-		const id = job.reuseId && job.retryOf ? job.retryOf : newMessageId();
-		const draftAttachments = [...job.attachments];
-		const draftReply = store.replyTo;
-		const draftQuotes = store.selectedQuotes.map((q) => ({ ...q }));
+		const draftReply = store.activeKey === key ? store.replyTo : null;
+		const draftQuotes =
+			store.activeKey === key
+				? store.selectedQuotes.map((q) => ({ ...q }))
+				: [];
+		const strippedText = draftQuotes.length
+			? removeAllAutoQuotes(text, draftQuotes)
+			: text;
 		const draftPendingReplies = store.pendingReplies
 			.filter((r) => r.roomKey === key)
 			.map((r) => ({ ...r }));
-		const optimistic: ChatMessage = {
-			v: 1,
-			id,
-			room,
-			author: { kind: 'owner', id: 'owner' },
-			ts_ms: job.tsMs ?? Date.now(),
-			kind: 'text',
-			body_md: body,
-			...(job.attachments.length ? { attachments: job.attachments } : {}),
-			...(job.replyTo ? { reply_to: job.replyTo } : {}),
-		};
-		store.messagesByRoom[key] = merge(store.messagesByRoom[key] ?? [], [
-			optimistic,
-		]);
-		tracker.begin(id, !store.originLocal(key));
-		if (job.retryOf && !job.reuseId) tracker.retried(job.retryOf);
-		const cleared =
-			fromDraft && store.activeKey === key && store.draft.text === text;
-		if (cleared) {
-			store.draftEpoch += 1;
-			store.draft.text = '';
-			trackedDraft = '';
-			store.draft.attachments = [];
-			store.replyTo = null;
-			store.selectedQuotes = [];
-			const sentIds = new Set(draftPendingReplies.map((r) => r.id));
-			store.pendingReplies = store.pendingReplies.filter(
-				(r) => !sentIds.has(r.id),
-			);
-			store.closeSlash();
-			store.mention.picked = null;
-			store.closeMention();
-		}
+		const sentPendingReplyIds = new Set(draftPendingReplies.map((r) => r.id));
+		const files = job.attachments.filter((a) => heldFiles.has(a.sha256));
 		holdInFlightShas(job.attachments);
+		let id = '';
+		let cleared = false;
+		let clearedEpoch = -1;
+		let clearedRev = -1;
+		const draftAttachments = [...job.attachments];
 		try {
+			if (files.length) {
+				await store.loadCaps();
+				await store.loadRooms().catch(() => undefined);
+				const local = store.originLocal(key);
+				const refusal = mention
+					? BLOBS_NO_MENTION
+					: local
+						? RUNNER_UNUSABLE.includes(store.runnerState ?? '')
+							? BLOBS_NEED_RUNNER
+							: store.blobSupported
+								? null
+								: BLOBS_NEED_UPDATE
+						: remoteFilesRefusal(job.attachments);
+				if (refusal) {
+					store.error = refusal;
+					return false;
+				}
+			}
+			id = job.reuseId && job.retryOf ? job.retryOf : newMessageId();
+			const optimistic: ChatMessage = {
+				v: 1,
+				id,
+				room,
+				author: { kind: 'owner', id: 'owner' },
+				ts_ms: job.tsMs ?? Date.now(),
+				kind: 'text',
+				body_md: body,
+				...(job.attachments.length ? { attachments: job.attachments } : {}),
+				...(job.replyTo ? { reply_to: job.replyTo } : {}),
+			};
+			store.messagesByRoom[key] = merge(store.messagesByRoom[key] ?? [], [
+				optimistic,
+			]);
+			tracker.begin(id, !store.originLocal(key));
+			if (job.retryOf && !job.reuseId) tracker.retried(job.retryOf);
+			const clearActiveComposer = (targetKey: string) => {
+				store.draftEpoch += 1;
+				draftRevByRoom.set(targetKey, ++draftRevSeq);
+				draftText.value = '';
+				trackedDraft = '';
+				store.draft.attachments = [];
+				delete store.draftsByRoom[targetKey];
+				savedDraftRevByRoom.delete(targetKey);
+				store.replyTo = null;
+				store.selectedQuotes = [];
+				store.pendingReplies = store.pendingReplies.filter(
+					(r) => !sentPendingReplyIds.has(r.id),
+				);
+				store.closeSlash();
+				store.mention.picked = null;
+				store.closeMention();
+			};
+			cleared =
+				fromDraft &&
+				store.activeKey === key &&
+				store.draftEpoch === startEpoch &&
+				(draftRevByRoom.get(key) ?? 0) === startRev &&
+				store.draft.text === text &&
+				sameAttachments(store.draft.attachments, job.attachments);
+			if (cleared) {
+				clearActiveComposer(key);
+				clearedEpoch = store.draftEpoch;
+				clearedRev = draftRevByRoom.get(key) ?? 0;
+			}
 			for (const sha of new Set(files.map((a) => a.sha256))) {
 				const blob = heldFiles.get(sha);
 				if (!blob) continue;
@@ -564,6 +669,41 @@ export const createManagerStore = (api: ManagerApi) => {
 			});
 			store.error = null;
 			store.slash.picked = null;
+			if (fromDraft && !cleared) {
+				const targetKey = resolveLatestSuccessorKey(store.rooms, key);
+				const candidates = targetKey !== key ? [targetKey, key] : [key];
+				for (const candidateKey of candidates) {
+					if (
+						store.activeKey === candidateKey &&
+						(draftRevByRoom.get(candidateKey) ?? 0) === startRev &&
+						(store.draft.text === text || store.draft.text === strippedText) &&
+						sameAttachments(store.draft.attachments, job.attachments)
+					) {
+						clearActiveComposer(candidateKey);
+						break;
+					}
+					if (
+						store.activeKey !== candidateKey &&
+						savedDraftRevByRoom.get(candidateKey) === startRev
+					) {
+						const saved = store.draftsByRoom[candidateKey];
+						if (
+							saved &&
+							(saved.text === text || saved.text === strippedText) &&
+							sameAttachments(saved.attachments, job.attachments)
+						) {
+							delete store.draftsByRoom[candidateKey];
+							savedDraftRevByRoom.delete(candidateKey);
+							if (sentPendingReplyIds.size > 0) {
+								store.pendingReplies = store.pendingReplies.filter(
+									(r) => !sentPendingReplyIds.has(r.id),
+								);
+							}
+							break;
+						}
+					}
+				}
+			}
 			unsent.delete(id);
 			if (sent.id !== id) tracker.rename(id, sent.id);
 			replaceRow(key, id, sent);
@@ -594,25 +734,29 @@ export const createManagerStore = (api: ManagerApi) => {
 			const timedOut = e instanceof SendTimeout;
 			const reason = timedOut ? SEND_TIMEOUT_REASON : errorText(e);
 			store.error = timedOut ? SEND_TIMEOUT_TEXT : reason;
-			unsent.add(id);
-			tracker.rejected(id, reason);
-			if (cleared && draftPendingReplies.length > 0) {
-				const existingIds = new Set(store.pendingReplies.map((r) => r.id));
-				const toRestore = draftPendingReplies.filter(
-					(r) => !existingIds.has(r.id),
-				);
-				if (toRestore.length > 0) {
-					store.pendingReplies = [...store.pendingReplies, ...toRestore];
-				}
+			if (id) {
+				unsent.add(id);
+				tracker.rejected(id, reason);
 			}
 			if (
 				cleared &&
 				store.activeKey === key &&
+				store.draftEpoch === clearedEpoch &&
+				(draftRevByRoom.get(key) ?? 0) === clearedRev &&
 				!store.draft.text &&
 				!store.draft.attachments.length &&
 				!store.replyTo &&
 				!store.selectedQuotes.length
 			) {
+				if (draftPendingReplies.length > 0) {
+					const existingIds = new Set(store.pendingReplies.map((r) => r.id));
+					const toRestore = draftPendingReplies.filter(
+						(r) => !existingIds.has(r.id),
+					);
+					if (toRestore.length > 0) {
+						store.pendingReplies = [...store.pendingReplies, ...toRestore];
+					}
+				}
 				store.draft.text = text;
 				trackedDraft = text;
 				store.draft.attachments = draftAttachments;
@@ -658,6 +802,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			if (targetKey === store.activeKey) {
 				store.error = null;
 				if (!store.replyTo) store.replyTo = source;
+				bumpActiveDraftRev();
 			}
 			store.pendingReplies.push(item);
 			return item;
@@ -667,6 +812,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		if (!item.excerpt && !item.comment) return null;
 		if (targetKey === store.activeKey) {
 			store.error = null;
+			bumpActiveDraftRev();
 		}
 		store.pendingReplies.push(item);
 		return item;
@@ -694,7 +840,21 @@ export const createManagerStore = (api: ManagerApi) => {
 		replyTo: null as ChatMessage | null,
 		selectedQuotes: [] as SelectedQuote[],
 		pendingReplies: [] as PendingReply[],
-		draft: { text: '', attachments: [] as Attachment[] },
+		draft: {
+			get text(): string {
+				return draftText.value;
+			},
+			set text(value: string) {
+				if (value === draftText.value) return;
+				draftText.value = value;
+				bumpActiveDraftRev();
+			},
+			attachments: [] as Attachment[],
+		},
+		draftsByRoom: {} as Record<
+			string,
+			{ text: string; attachments: Attachment[] }
+		>,
 		attachmentPreviews: {} as Record<string, string>,
 		draftEpoch: 0,
 		terminalDraftBusyByRoom: {} as Record<string, boolean>,
@@ -1046,14 +1206,8 @@ export const createManagerStore = (api: ManagerApi) => {
 			const gen = ++roomsGen;
 			const rooms = await api.rooms();
 			if (gen !== roomsGen) return;
+			const prevRoomKeys = store.rooms.map((r) => roomKey(r.room));
 			const live = new Set(rooms.map((r) => roomKey(r.room)));
-			for (const key of new Set([
-				...store.rooms.map((r) => roomKey(r.room)),
-				...toolRoom.values(),
-				...Object.keys(store.activityByRoom),
-			])) {
-				if (!live.has(key)) forgetRoom(key);
-			}
 			const normalized = rooms.map((r) => {
 				if (r.handoff_from || r.room.kind !== 'session') return r;
 				const fallback = localHandoffFrom.get(roomKey(r.room));
@@ -1065,15 +1219,88 @@ export const createManagerStore = (api: ManagerApi) => {
 				(a, b) =>
 					Number(b.room.kind === 'manager') - Number(a.room.kind === 'manager'),
 			);
-			for (const predKey of foldedPredecessorKeys(store.rooms)) {
+			const predecessorKeys = new Set<string>(
+				foldedPredecessorKeys(store.rooms),
+			);
+			for (const r of store.rooms) {
+				if (r.room.kind === 'session' && r.handoff_from) {
+					predecessorKeys.add(
+						roomKey({
+							kind: 'session',
+							machine: r.room.machine,
+							session: r.handoff_from,
+						}),
+					);
+				}
+			}
+			let prunedMergedDrafts = false;
+			for (const predKey of predecessorKeys) {
 				const count = store.unreadByRoom[predKey] ?? 0;
+				const head = resolveLatestSuccessorKey(store.rooms, predKey);
 				if (count > 0) {
-					const head = resolveLatestSuccessorKey(store.rooms, predKey);
 					if (head !== predKey && head !== store.activeKey) {
 						store.unreadByRoom[head] = (store.unreadByRoom[head] ?? 0) + count;
 					}
 				}
 				delete store.unreadByRoom[predKey];
+				if (head === predKey) continue;
+				for (const item of store.pendingReplies) {
+					if (item.roomKey === predKey) item.roomKey = head;
+				}
+				const predDraft = store.draftsByRoom[predKey];
+				if (!predDraft) continue;
+				const predRev = savedDraftRevByRoom.get(predKey);
+				delete store.draftsByRoom[predKey];
+				savedDraftRevByRoom.delete(predKey);
+				if (head === store.activeKey) {
+					const pristine =
+						!store.draft.text &&
+						!store.draft.attachments.length &&
+						!store.replyTo &&
+						!store.selectedQuotes.length &&
+						!store.pendingReplies.some((r) => r.roomKey === head);
+					if (pristine) {
+						draftText.value = predDraft.text;
+						store.draft.attachments = [...predDraft.attachments];
+						trackedDraft = draftText.value;
+						if (predRev !== undefined) draftRevByRoom.set(head, predRev);
+					} else {
+						draftText.value = mergeDraftText(draftText.value, predDraft.text);
+						trackedDraft = draftText.value;
+						store.draft.attachments = mergeAttachments(
+							store.draft.attachments,
+							predDraft.attachments,
+						);
+						draftRevByRoom.set(head, ++draftRevSeq);
+						prunedMergedDrafts = true;
+					}
+				} else if (!store.draftsByRoom[head]) {
+					store.draftsByRoom[head] = predDraft;
+					if (predRev !== undefined) savedDraftRevByRoom.set(head, predRev);
+				} else {
+					const existing = store.draftsByRoom[head];
+					store.draftsByRoom[head] = {
+						text: mergeDraftText(existing.text, predDraft.text),
+						attachments: mergeAttachments(
+							existing.attachments,
+							predDraft.attachments,
+						),
+					};
+					savedDraftRevByRoom.set(head, ++draftRevSeq);
+					prunedMergedDrafts = true;
+				}
+			}
+			if (prunedMergedDrafts) {
+				pruneUnusedHeldFiles();
+				revokeUnusedPreviews();
+			}
+			for (const key of new Set([
+				...prevRoomKeys,
+				...toolRoom.values(),
+				...Object.keys(store.activityByRoom),
+				...Object.keys(store.draftsByRoom),
+			])) {
+				if (!live.has(key) && key !== store.activeKey) forgetRoom(key);
 			}
 			const openByRoom = new Map<string, Set<string>>();
 			for (const r of store.rooms) {
@@ -1231,6 +1458,35 @@ export const createManagerStore = (api: ManagerApi) => {
 			if (!room) return;
 			store.activeKey = nextKey;
 			writePlace(MANAGER_PLACE_KEY, nextKey);
+			const oldRev = draftRevByRoom.get(oldKey);
+			if (oldRev !== undefined) draftRevByRoom.set(nextKey, oldRev);
+			draftRevByRoom.delete(oldKey);
+			delete store.draftsByRoom[oldKey];
+			savedDraftRevByRoom.delete(oldKey);
+			if (store.draftsByRoom[nextKey]) {
+				const pristine =
+					!store.draft.text &&
+					!store.draft.attachments.length &&
+					!store.replyTo &&
+					!store.selectedQuotes.length &&
+					!store.pendingReplies.some((r) => r.roomKey === oldKey);
+				if (pristine) {
+					restoreRoomDraft(nextKey);
+				} else {
+					const savedNext = store.draftsByRoom[nextKey];
+					delete store.draftsByRoom[nextKey];
+					savedDraftRevByRoom.delete(nextKey);
+					draftText.value = mergeDraftText(draftText.value, savedNext.text);
+					trackedDraft = draftText.value;
+					store.draft.attachments = mergeAttachments(
+						store.draft.attachments,
+						savedNext.attachments,
+					);
+					draftRevByRoom.set(nextKey, ++draftRevSeq);
+					pruneUnusedHeldFiles();
+					revokeUnusedPreviews();
+				}
+			}
 			for (const item of store.pendingReplies) {
 				if (item.roomKey === oldKey) item.roomKey = nextKey;
 			}
@@ -1274,11 +1530,71 @@ export const createManagerStore = (api: ManagerApi) => {
 			const key = resolveLatestSuccessorKey(store.rooms, rawKey);
 			const room = store.roomRef(key);
 			if (!room) return;
+			const prevKey = store.activeKey;
+			const switching = prevKey !== key;
+			if (switching) {
+				if (store.selectedQuotes.length) {
+					draftText.value = removeAllAutoQuotes(
+						draftText.value,
+						store.selectedQuotes,
+					);
+					trackedDraft = draftText.value;
+					store.selectedQuotes = [];
+				}
+				store.replyTo = null;
+				const saveKey = prevKey
+					? resolveLatestSuccessorKey(store.rooms, prevKey)
+					: null;
+				if (saveKey && store.roomRef(saveKey)) {
+					if (prevKey && saveKey !== prevKey) {
+						for (const item of store.pendingReplies) {
+							if (item.roomKey === prevKey) item.roomKey = saveKey;
+						}
+						const prevRev = draftRevByRoom.get(prevKey);
+						if (prevRev !== undefined && !draftRevByRoom.has(saveKey)) {
+							draftRevByRoom.set(saveKey, prevRev);
+						}
+						draftRevByRoom.delete(prevKey);
+					}
+					saveRoomDraft(saveKey);
+				} else if (prevKey) {
+					draftRevByRoom.delete(prevKey);
+					delete store.draftsByRoom[prevKey];
+					savedDraftRevByRoom.delete(prevKey);
+				}
+			}
 			store.activeKey = key;
 			writePlace(MANAGER_PLACE_KEY, key);
-			store.slash.picked = null;
-			store.mention.picked = null;
-			store.closeMention();
+			if (switching) {
+				if (rawKey !== key && store.draftsByRoom[rawKey]) {
+					const rawDraft = store.draftsByRoom[rawKey];
+					const rawRev = savedDraftRevByRoom.get(rawKey);
+					delete store.draftsByRoom[rawKey];
+					savedDraftRevByRoom.delete(rawKey);
+					if (!store.draftsByRoom[key]) {
+						store.draftsByRoom[key] = rawDraft;
+						if (rawRev !== undefined) savedDraftRevByRoom.set(key, rawRev);
+					} else {
+						const existing = store.draftsByRoom[key];
+						store.draftsByRoom[key] = {
+							text: mergeDraftText(existing.text, rawDraft.text),
+							attachments: mergeAttachments(
+								existing.attachments,
+								rawDraft.attachments,
+							),
+						};
+						savedDraftRevByRoom.set(key, ++draftRevSeq);
+					}
+				}
+				restoreRoomDraft(key);
+				store.draftEpoch += 1;
+				store.slash.picked = null;
+				store.mention.picked = null;
+				store.closeMention();
+				store.closeSlash();
+				pruneUnusedHeldFiles();
+				revokeUnusedPreviews();
+			}
 			if (store.control.key !== key) {
 				store.control.open = null;
 				store.control.error = '';
@@ -1289,12 +1605,6 @@ export const createManagerStore = (api: ManagerApi) => {
 			postSendPolls = 0;
 			stopQueuePoll();
 			void store.refreshQueued();
-			store.setReply(null);
-			store.draftEpoch += 1;
-			store.draft.attachments = [];
-			pruneUnusedHeldFiles();
-			revokeUnusedPreviews();
-			store.closeSlash();
 			for (const seg of handoffChain(store.rooms, key)) {
 				delete store.unreadByRoom[roomKey(seg.room)];
 			}
@@ -1367,13 +1677,17 @@ export const createManagerStore = (api: ManagerApi) => {
 		},
 
 		setReply(message: ChatMessage | null) {
-			if (store.selectedQuotes.length) {
-				store.draft.text = removeAllAutoQuotes(
-					store.draft.text,
+			const hadQuotes = store.selectedQuotes.length > 0;
+			if (hadQuotes) {
+				draftText.value = removeAllAutoQuotes(
+					draftText.value,
 					store.selectedQuotes,
 				);
-				trackedDraft = store.draft.text;
+				trackedDraft = draftText.value;
 				store.selectedQuotes = [];
+			}
+			if (hadQuotes || store.replyTo !== message) {
+				bumpActiveDraftRev();
 			}
 			store.replyTo = message;
 		},
@@ -1443,12 +1757,14 @@ export const createManagerStore = (api: ManagerApi) => {
 			const target = store.pendingReplies.find((r) => r.id === id);
 			if (!target) return;
 			target.comment = comment.trim();
+			if (target.roomKey === store.activeKey) bumpActiveDraftRev();
 		},
 
 		removePendingReply(id: string) {
 			const index = store.pendingReplies.findIndex((r) => r.id === id);
 			if (index === -1) return;
 			const [removed] = store.pendingReplies.splice(index, 1);
+			if (removed?.roomKey === store.activeKey) bumpActiveDraftRev();
 			if (
 				removed?.kind === 'message' &&
 				store.replyTo?.id === removed.messageId &&
@@ -1471,7 +1787,13 @@ export const createManagerStore = (api: ManagerApi) => {
 		},
 
 		clearPendingReplies() {
-			store.pendingReplies = [];
+			const key = store.activeKey;
+			if (!key) return;
+			const next = store.pendingReplies.filter((r) => r.roomKey !== key);
+			if (next.length !== store.pendingReplies.length) {
+				store.pendingReplies = next;
+				bumpActiveDraftRev();
+			}
 			if (store.selectedQuotes.length === 0) {
 				store.replyTo = null;
 			}
@@ -1565,10 +1887,12 @@ export const createManagerStore = (api: ManagerApi) => {
 				size: file.size,
 				sha256: file.sha256,
 			});
+			bumpActiveDraftRev();
 		},
 
 		removeAttachment(index: number) {
 			store.draft.attachments.splice(index, 1);
+			bumpActiveDraftRev();
 			pruneUnusedHeldFiles();
 			revokeUnusedPreviews();
 		},
@@ -2468,11 +2792,24 @@ export const createManagerStore = (api: ManagerApi) => {
 				await api.remove(room);
 				store.rooms = store.rooms.filter((r) => roomKey(r.room) !== key);
 				delete store.messagesByRoom[key];
+				delete store.draftsByRoom[key];
+				savedDraftRevByRoom.delete(key);
+				draftRevByRoom.delete(key);
 				store.shownRooms.delete(key);
 				if (store.activeKey === key) {
 					const first = store.rooms[0];
+					store.setReply(null);
+					store.draftEpoch += 1;
+					store.draft.text = '';
+					trackedDraft = '';
+					store.draft.attachments = [];
 					store.activeKey = null;
+					pruneUnusedHeldFiles();
+					revokeUnusedPreviews();
 					if (first) await store.select(roomKey(first.room));
+				} else {
+					pruneUnusedHeldFiles();
+					revokeUnusedPreviews();
 				}
 				return true;
 			});
