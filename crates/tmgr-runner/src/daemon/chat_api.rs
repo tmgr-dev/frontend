@@ -1,4 +1,4 @@
-use super::lifecycle::Lifecycle;
+use super::lifecycle::{Lifecycle, LifecycleOpts};
 use super::manager::ManagerHost;
 use super::*;
 use crate::chat::blobs::{PutOutcome, Source};
@@ -344,8 +344,16 @@ impl Runner {
             tmgr_ipc::chat::LifecycleOp::Restart => Lifecycle::Restart,
             tmgr_ipc::chat::LifecycleOp::Fork => Lifecycle::Fork,
         };
-        let session =
-            self.run_lifecycle(&q.room, op, now_ms() + tmgr_ipc::session_ctrl::MAX_TTL_MS)?;
+        let opts = LifecycleOpts {
+            no_sandbox: q.no_sandbox.unwrap_or(false),
+            bypass: q.bypass.unwrap_or(false),
+        };
+        let session = self.run_lifecycle(
+            &q.room,
+            op,
+            opts,
+            now_ms() + tmgr_ipc::session_ctrl::MAX_TTL_MS,
+        )?;
         Ok(serde_json::json!({ "ok": true, "session": session }))
     }
 
@@ -4370,6 +4378,8 @@ mod tests {
             dangerous_ack: None,
             name: None,
             presence: None,
+            no_sandbox: None,
+            bypass: None,
             exp_ms: now_ms() + 10_000,
         };
         let res = rt.execute_session_ctrl_rpc(
@@ -4395,6 +4405,8 @@ mod tests {
         let q = |room: &RoomRef, op| LifecycleParams {
             room: room.clone(),
             op,
+            no_sandbox: None,
+            bypass: None,
         };
 
         let (worker, _p1) = conn(CLIENT_WORKER);
@@ -4472,6 +4484,8 @@ mod tests {
                     dangerous_ack: None,
                     name: None,
                     presence: None,
+                    no_sandbox: None,
+                    bypass: None,
                     exp_ms: now_ms() + 10_000,
                 };
                 rt.execute_session_ctrl_rpc(
@@ -4487,6 +4501,8 @@ mod tests {
                     LifecycleParams {
                         room: room.clone(),
                         op,
+                        no_sandbox: None,
+                        bypass: None,
                     },
                 )
             };

@@ -981,6 +981,10 @@ pub enum LifecycleOp {
 pub struct LifecycleParams {
     pub room: RoomRef,
     pub op: LifecycleOp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_sandbox: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bypass: Option<bool>,
 }
 
 impl LifecycleParams {
@@ -988,6 +992,9 @@ impl LifecycleParams {
         self.room.validate()?;
         if self.room.kind != RoomKind::Session {
             return Err("lifecycle requires a session room".into());
+        }
+        if self.op == LifecycleOp::Fork && (self.no_sandbox.is_some() || self.bypass.is_some()) {
+            return Err("unexpected no_sandbox or bypass field for fork".into());
         }
         Ok(())
     }
@@ -1035,6 +1042,10 @@ pub struct RoomInfo {
     pub limit_hit: Option<crate::api::LimitHit>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub switch_bypass: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_sandbox: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bypass: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager_running: Option<bool>,
     #[serde(

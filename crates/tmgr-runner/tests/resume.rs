@@ -2658,3 +2658,124 @@ fn chat_lifecycle_forks_a_live_session_by_the_id_it_picked_itself() {
     assert_ne!(h.state_of(&s.id).unwrap().kind, StateKind::Exited);
     assert_eq!(h.client().list().unwrap().len(), 2);
 }
+
+fn lifecycle_opts(
+    h: &H,
+    who: &str,
+    id: &str,
+    op: &str,
+    no_sandbox: Option<bool>,
+    bypass: Option<bool>,
+) -> std::io::Result<serde_json::Value> {
+    let mut c = Client::connect_as(&h.run, CLIENT_CLI).unwrap();
+    c.set_timeouts(Duration::from_secs(60)).unwrap();
+    let rooms = c.call("chat.rooms", serde_json::Value::Null).unwrap();
+    let own = rooms[0]["room"]["machine"].as_str().unwrap().to_string();
+    let mut c = Client::connect_as(&h.run, who).unwrap();
+    c.set_timeouts(Duration::from_secs(60)).unwrap();
+    let mut params = serde_json::json!({
+        "room": { "kind": "session", "machine": own, "session": id },
+        "op": op,
+    });
+    if let Some(v) = no_sandbox {
+        params["no_sandbox"] = serde_json::json!(v);
+    }
+    if let Some(v) = bypass {
+        params["bypass"] = serde_json::json!(v);
+    }
+    c.call("chat.lifecycle", params)
+}
+
+#[test]
+fn chat_lifecycle_resumes_and_restarts_no_sandbox_and_bypass_when_confirmed() {
+    if !sessions_available() {
+        return;
+    }
+    let mut h = H::new(FLAGGED);
+    h.start();
+    let s = h.finished(Was {
+        no_sandbox: true,
+        bypass: true,
+    });
+
+    let mut c = Client::connect_as(&h.run, CLIENT_DESKTOP).unwrap();
+    c.set_timeouts(Duration::from_secs(60)).unwrap();
+    let rooms = c.call("chat.rooms", serde_json::Value::Null).unwrap();
+    let room = rooms
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["room"]["session"].as_str() == Some(s.id.as_str()))
+        .expect("session room present");
+    assert_eq!(room["no_sandbox"], true);
+    assert_eq!(room["bypass"], true);
+
+    let e = lifecycle_opts(&h, CLIENT_DESKTOP, &s.id, "resume", None, None)
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("forbidden: "), "{e}");
+
+    let e = lifecycle_opts(&h, CLIENT_DESKTOP, &s.id, "resume", Some(true), None)
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("forbidden: "), "{e}");
+
+    let resumed = new_session(
+        &lifecycle_opts(&h, CLIENT_DESKTOP, &s.id, "resume", Some(true), Some(true)).unwrap(),
+    );
+    assert_ne!(resumed, s.id);
+    let list = h.client().list().unwrap();
+    let info = list.iter().find(|x| x.id == resumed).unwrap();
+    assert!(info.no_sandbox);
+    assert_eq!(info.permission_mode.as_deref(), Some("bypass"));
+    assert_eq!(info.argv[2..], ["--yolo", "--resume-id", U1]);
+
+    let _ = h.client().kill(&resumed, "term");
+    h.wait_exited(&resumed);
+    fs::write(h.sdir(&resumed).join("output.log"), claude_exit(U1)).unwrap();
+    let e = lifecycle_opts(&h, CLIENT_DESKTOP, &resumed, "restart", None, None)
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("forbidden: "), "{e}");
+
+    let restarted = new_session(
+        &lifecycle_opts(
+            &h,
+            CLIENT_DESKTOP,
+            &resumed,
+            "restart",
+            Some(true),
+            Some(true),
+        )
+        .unwrap(),
+    );
+    assert_ne!(restarted, resumed);
+    let list = h.client().list().unwrap();
+    let info = list.iter().find(|x| x.id == restarted).unwrap();
+    assert!(info.no_sandbox);
+    assert_eq!(info.permission_mode.as_deref(), Some("bypass"));
+    assert_eq!(info.argv[2..], ["--yolo", "--resume-id", U1]);
+}
+
+#[test]
+fn chat_lifecycle_refuses_escalating_plain_session_to_no_sandbox_or_bypass() {
+    if !sessions_available() {
+        return;
+    }
+    let mut h = H::new(FLAGGED);
+    h.start();
+    let s = h.finished(Was {
+        no_sandbox: false,
+        bypass: false,
+    });
+
+    let e = lifecycle_opts(&h, CLIENT_DESKTOP, &s.id, "resume", Some(true), None)
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("forbidden: "), "{e}");
+
+    let e = lifecycle_opts(&h, CLIENT_DESKTOP, &s.id, "resume", None, Some(true))
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("forbidden: "), "{e}");
+}

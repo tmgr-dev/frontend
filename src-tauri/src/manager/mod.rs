@@ -951,9 +951,16 @@ pub async fn manager_interrupt<R: Runtime>(app: AppHandle<R>, room: RoomRef) -> 
 }
 
 #[tauri::command]
-pub async fn manager_lifecycle<R: Runtime>(app: AppHandle<R>, room: RoomRef, op: backend::LifecycleOp) -> Result<RoomRef, String> {
+pub async fn manager_lifecycle<R: Runtime>(
+  app: AppHandle<R>,
+  room: RoomRef,
+  op: backend::LifecycleOp,
+  no_sandbox: Option<bool>,
+  bypass: Option<bool>,
+) -> Result<RoomRef, String> {
   let backend = backend_of(&app)?;
-  blocking(move || backend.lifecycle(&room, op)).await
+  let opts = backend::LifecycleOpts { no_sandbox: no_sandbox.unwrap_or(false), bypass: bypass.unwrap_or(false) };
+  blocking(move || backend.lifecycle(&room, op, opts)).await
 }
 
 #[tauri::command]

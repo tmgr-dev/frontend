@@ -1289,6 +1289,8 @@ impl Chat {
             capture_blocked: None,
             limit_hit: None,
             switch_bypass: false,
+            no_sandbox: false,
+            bypass: false,
             manager_running: Some(live.is_some()),
             handoff_from: None,
         }];
@@ -1346,6 +1348,8 @@ impl Chat {
                     })
                 }),
                 switch_bypass: s.permission_mode.as_deref() == Some("bypass") || s.no_sandbox,
+                no_sandbox: s.no_sandbox,
+                bypass: s.permission_mode.as_deref() == Some("bypass"),
                 manager_running: None,
                 handoff_from: s
                     .handoff_from

@@ -205,6 +205,8 @@ impl RoomCache {
             capture_blocked: None,
             limit_hit: None,
             switch_bypass: false,
+            no_sandbox: false,
+            bypass: false,
             manager_running: None,
             handoff_from: None,
         };
@@ -342,6 +344,8 @@ mod tests {
                     capture_blocked: None,
                     limit_hit: None,
                     switch_bypass: false,
+            no_sandbox: false,
+            bypass: false,
                     manager_running: None,
                     handoff_from: None,
                 })

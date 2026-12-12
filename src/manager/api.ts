@@ -217,10 +217,22 @@ export const managerRemove = (room: RoomRef) =>
 export const managerInterrupt = (room: RoomRef) =>
 	invoke<void>('manager_interrupt', { room });
 
+export interface LifecycleOpts {
+	no_sandbox?: boolean;
+	bypass?: boolean;
+}
+
 export const managerLifecycle = (
 	room: RoomRef,
 	op: 'resume' | 'restart' | 'fork',
-) => invoke<RoomRef>('manager_lifecycle', { room, op });
+	opts?: LifecycleOpts,
+) =>
+	invoke<RoomRef>('manager_lifecycle', {
+		room,
+		op,
+		...(opts?.no_sandbox ? { noSandbox: true } : {}),
+		...(opts?.bypass ? { bypass: true } : {}),
+	});
 
 export const managerRename = (room: RoomRef, name: string) =>
 	invoke<void>('manager_rename', { room, name });

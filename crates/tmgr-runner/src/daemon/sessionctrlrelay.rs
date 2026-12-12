@@ -1,4 +1,4 @@
-use super::lifecycle::Lifecycle;
+use super::lifecycle::{Lifecycle, LifecycleOpts};
 use super::*;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
@@ -350,7 +350,11 @@ impl Runner {
                     SessionCtrlOp::Fork => Lifecycle::Fork,
                     _ => Lifecycle::Close,
                 };
-                match self.run_lifecycle(&req.room, op, req.exp_ms) {
+                let opts = LifecycleOpts {
+                    no_sandbox: req.no_sandbox.unwrap_or(false),
+                    bypass: req.bypass.unwrap_or(false),
+                };
+                match self.run_lifecycle(&req.room, op, opts, req.exp_ms) {
                     Ok(Some(session)) => SessionCtrlRes::ok_lifecycle(&req.req_id, session),
                     Ok(None) => SessionCtrlRes::ok_close(&req.req_id),
                     Err(e) => {
@@ -580,6 +584,8 @@ mod tests {
             dangerous_ack: None,
             name: Some(name.into()),
             presence: None,
+            no_sandbox: None,
+            bypass: None,
             exp_ms: now_ms() + 10_000,
         }
     }

@@ -5905,6 +5905,39 @@ fn restart_waits_long_for_the_new_session_id() {
 }
 
 #[test]
+fn lifecycle_rpc_propagates_no_sandbox_and_bypass_over_relay() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let (a, r, sess) = lifecycle_pair(&fake, &clock, true, Some("claude-code"), "exited");
+  let rid = my_id(&r);
+  let rfp = a.lock().st.trusted.iter().find(|d| d.id == rid).unwrap().fp.clone();
+  let before = bodies_to(&fake, &rid).len();
+  let result = std::thread::scope(|s| {
+    let call = s.spawn(|| a.lifecycle_rpc(&sess, tmgr_ipc::session_ctrl::SessionCtrlOp::Resume, Some(true), Some(true)));
+    let started = std::time::Instant::now();
+    let req = loop {
+      let found = bodies_to(&fake, &rid).into_iter().skip(before).map(|m| open_as(&r, &m)).find(|o| o.kind == "session_ctrl_req");
+      if let Some(o) = found {
+        break o;
+      }
+      assert!(started.elapsed() < Duration::from_secs(5), "no session_ctrl_req was posted");
+      std::thread::sleep(Duration::from_millis(10));
+    };
+    let parsed: tmgr_ipc::session_ctrl::SessionCtrlReq = serde_json::from_value(req.payload.clone()).unwrap();
+    parsed.validate().unwrap();
+    assert_eq!(parsed.op, tmgr_ipc::session_ctrl::SessionCtrlOp::Resume);
+    assert_eq!(parsed.no_sandbox, Some(true));
+    assert_eq!(parsed.bypass, Some(true));
+    let res = tmgr_ipc::session_ctrl::SessionCtrlRes::ok_lifecycle(&parsed.req_id, "s_resumed99");
+    let opened = Opened { from: rid.clone(), from_fp: rfp.clone(), kind: "session_ctrl_res".into(), id: "d_0002".into(), sent_at: T0, seq: 1, trusted: true, payload: serde_json::to_value(res).unwrap() };
+    let mut g = a.lock();
+    assert!(a.handle(&mut g, &opened, T0).is_some());
+    drop(g);
+    call.join().unwrap()
+  });
+  assert_eq!(result.unwrap().session.as_deref(), Some("s_resumed99"));
+}
+
+#[test]
 fn can_pty_flag_and_pty_open_close_work_over_relay() {
   let (fake, clock) = (Fake::default(), Clock::new(T0));
   let a = engine_with(&fake, &clock, "Mac");
