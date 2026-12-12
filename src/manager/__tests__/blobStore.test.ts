@@ -496,17 +496,15 @@ describe('attachment preview lifecycle', () => {
 		expect(t.store.attachmentPreviews).toEqual({});
 	});
 
-	it('prunes unsent draft blobs on room switch while retaining blobs for retryable failed sends', async () => {
+	it('prunes removed draft blobs while retaining blobs for retryable failed sends', async () => {
 		let fail = true;
 		const putBlob = jest.fn(async () => {
 			if (fail) throw new Error('disk full');
 		});
 		const t = setup(BLOB_CAPS, { putBlob });
 		await ready(t);
-		// Attach a draft-only file and switch rooms without sending: its held bytes must be pruned.
 		t.store.addAttachment(file('discarded.txt'));
-		await t.store.select(roomKey(FAR));
-		await t.store.select(roomKey(MGR));
+		t.store.removeAttachment(0);
 		const { blob: _discardedBlob, ...bareDiscarded } = file('discarded.txt');
 		t.store.draft.text = 'meta only';
 		t.store.addAttachment(bareDiscarded);

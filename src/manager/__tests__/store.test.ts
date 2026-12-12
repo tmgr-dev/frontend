@@ -269,9 +269,10 @@ describe('inline selected quote', () => {
 			text: 'selected',
 		});
 		await store.select(S1_KEY);
-		expect(store.draft.text).toBe('keep');
+		expect(store.draft.text).toBe('');
 		expect(store.selectedQuotes).toEqual([]);
 		await store.select(MGR_KEY);
+		expect(store.draft.text).toBe('keep');
 		store.messagesByRoom[MGR_KEY] = [source];
 		store.quoteSelection({
 			messageId: source.id,
@@ -283,6 +284,8 @@ describe('inline selected quote', () => {
 		expect(store.selectedQuotes).toEqual([]);
 		expect(store.replyTo).toBeNull();
 		await store.select(S1_KEY);
+		expect(store.draft.text).toBe('');
+		await store.select(MGR_KEY);
 		expect(store.draft.text).toBe(edited);
 	});
 
@@ -473,7 +476,7 @@ describe('init and select', () => {
 		expect(api.onMessage).toHaveBeenCalled();
 	});
 
-	it('clears reply and attachments on select, keeps text', async () => {
+	it('clears reply and isolates draft per room on select', async () => {
 		const { store } = setup();
 		await store.init();
 		store.setReply(msg(1));
@@ -482,7 +485,10 @@ describe('init and select', () => {
 		await store.select(S1_KEY);
 		expect(store.replyTo).toBeNull();
 		expect(store.draft.attachments).toEqual([]);
+		expect(store.draft.text).toBe('');
+		await store.select(MGR_KEY);
 		expect(store.draft.text).toBe('keep');
+		expect(store.draft.attachments).toHaveLength(1);
 	});
 
 	it('ignores unknown room keys', async () => {
