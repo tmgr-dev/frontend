@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.264
+
+- Runner & CLI: Inherit `no_sandbox` and permission bypass settings on session resume/restart with explicit confirmation, and format `attach_device` cache `RoomInfo` fields cleanly. Restart the runner to apply.
+
 ## 1.0.263
 
 - Runner & CLI: Fix default macOS manager folder (`Start Manager` / `tmgr manager start` without `--cwd`) failing sandbox validation because `run-manager` overlapped the protected `Library/Application Support/dev.tmgr.cli` path; now placed at `Library/Application Support/dev.tmgr.manager` while keeping `dev.tmgr.cli` protected. Restart the runner to apply.
