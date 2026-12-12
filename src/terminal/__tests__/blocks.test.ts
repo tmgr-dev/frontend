@@ -4079,6 +4079,196 @@ describe('createBlockTracker (tmgr-runner ShellState + viewport scrollback:0)', 
 		expect(tracker7.blocks()[1].output).toBe('');
 		tracker7.dispose();
 	});
+
+	it('clears all previous blocks when clear or reset runs and preserves integration for subsequent commands', () => {
+		const fake = makeFakeTerm(10);
+		const tracker = createBlockTracker({ term: fake.term });
+
+		fake.setLines(['user@macbook ~ % '], 0);
+		tracker.onWritten();
+
+		tracker.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/dev',
+			last: {
+				command: 'echo hello',
+				cwd: '/Users/dev',
+				exit: 0,
+				startedMs: 21000,
+				durationMs: 2,
+			},
+		});
+		fake.setLines(
+			['user@macbook ~ % echo hello', 'hello', 'user@macbook ~ % '],
+			2,
+		);
+		tracker.onWritten();
+		expect(tracker.blocks()).toHaveLength(1);
+		expect(tracker.blocks()[0].output).toBe('hello');
+
+		// Running `clear` via Warp Input + shell lifecycle clears all blocks and does not add a `clear` block
+		tracker.onSubmittedCommand('clear');
+		expect(tracker.blocks()).toHaveLength(0);
+		expect(tracker.hasIntegration()).toBe(true);
+
+		tracker.onShell({
+			integration: true,
+			atPrompt: false,
+			cwd: '/Users/dev',
+			running: {
+				command: 'clear',
+				cwd: '/Users/dev',
+				startedMs: 21100,
+			},
+		});
+		expect(tracker.blocks()).toHaveLength(0);
+
+		fake.setLines(['user@macbook ~ % '], 0);
+		tracker.onWritten();
+
+		tracker.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/dev',
+			last: {
+				command: 'clear',
+				cwd: '/Users/dev',
+				exit: 0,
+				startedMs: 21100,
+				durationMs: 1,
+			},
+		});
+		expect(tracker.blocks()).toHaveLength(0);
+
+		// Subsequent command still captures cleanly with no stale lines
+		tracker.onSubmittedCommand('echo after-clear');
+		tracker.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/dev',
+			last: {
+				command: 'echo after-clear',
+				cwd: '/Users/dev',
+				exit: 0,
+				startedMs: 21200,
+				durationMs: 1,
+			},
+		});
+		fake.setLines(
+			['user@macbook ~ % echo after-clear', 'after-clear', 'user@macbook ~ % '],
+			2,
+		);
+		tracker.onWritten();
+		expect(tracker.blocks()).toHaveLength(1);
+		expect(tracker.blocks()[0].command).toBe('echo after-clear');
+		expect(tracker.blocks()[0].output).toBe('after-clear');
+
+		// Explicit clearBlocks() (Cmd+K / Ctrl+L) also wipes all blocks cleanly
+		tracker.clearBlocks();
+		expect(tracker.blocks()).toHaveLength(0);
+		expect(tracker.hasIntegration()).toBe(true);
+		expect(tracker.atPrompt()).toBe(true);
+		tracker.dispose();
+	});
+
+	it('never leaks a bare shell prompt into output for fast zero-output commands even when lastPromptText is unseeded', () => {
+		const fake = makeFakeTerm(10);
+		const tracker = createBlockTracker({ term: fake.term });
+
+		// Simulate unseeded lastPromptText where viewport already has only the prompt line
+		fake.setLines(['user@macbook ~ % true'], 0);
+		tracker.onShell({
+			integration: true,
+			atPrompt: false,
+			cwd: '/Users/dev',
+			running: {
+				command: 'true',
+				cwd: '/Users/dev',
+				startedMs: 22000,
+			},
+		});
+		fake.setLines(['user@macbook ~ % true', 'user@macbook ~ % '], 0);
+		tracker.onWritten();
+		tracker.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/dev',
+			last: {
+				command: 'true',
+				cwd: '/Users/dev',
+				exit: 0,
+				startedMs: 22000,
+				durationMs: 0,
+			},
+		});
+		expect(tracker.blocks()).toHaveLength(1);
+		expect(tracker.blocks()[0].output).toBe('');
+
+		// Also test when onSubmittedCommand seeds lastPromptText before a fast zero-output command
+		fake.setLines(['user@macbook ~ % '], 0);
+		tracker.onSubmittedCommand('touch /tmp/a');
+		fake.setLines(['user@macbook ~ % touch /tmp/a', 'user@macbook ~ % '], 0);
+		tracker.onWritten();
+		tracker.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/dev',
+			last: {
+				command: 'touch /tmp/a',
+				cwd: '/Users/dev',
+				exit: 0,
+				startedMs: 22100,
+				durationMs: 0,
+			},
+		});
+		expect(tracker.blocks()).toHaveLength(2);
+		expect(tracker.blocks()[1].output).toBe('');
+		tracker.dispose();
+	});
+
+	it('does not strip legitimate stdout like "admin@Mac status %" when lastPromptText is unseeded and no prompt boundary arrived', () => {
+		const fake = makeFakeTerm(10);
+		const tracker = createBlockTracker({ term: fake.term });
+
+		fake.setLines(['admin@Mac ~ % ./status'], 0);
+		tracker.onShell({
+			integration: true,
+			atPrompt: false,
+			cwd: '/Users/dev',
+			running: {
+				command: './status',
+				cwd: '/Users/dev',
+				startedMs: 23000,
+			},
+		});
+		// Output arrives while command is still running (atPrompt: false, lastPromptText unseeded)
+		fake.setLines(['admin@Mac ~ % ./status', 'admin@Mac status %'], 1);
+		tracker.onWritten();
+		expect(tracker.blocks()).toHaveLength(1);
+		expect(tracker.blocks()[0].output).toBe('admin@Mac status %');
+
+		// Real prompt arrives and command finishes
+		fake.setLines(
+			['admin@Mac ~ % ./status', 'admin@Mac status %', 'admin@Mac ~ % '],
+			2,
+		);
+		tracker.onShell({
+			integration: true,
+			atPrompt: true,
+			cwd: '/Users/dev',
+			last: {
+				command: './status',
+				cwd: '/Users/dev',
+				exit: 0,
+				startedMs: 23000,
+				durationMs: 5,
+			},
+		});
+		tracker.onWritten();
+		expect(tracker.blocks()[0].output).toBe('admin@Mac status %');
+		tracker.dispose();
+	});
 });
 
 describe('mergeViewportDelta', () => {

@@ -10,6 +10,9 @@ import {
 	formatPromptCwd,
 	hasBlockingProgram,
 	isAiPromptTrigger,
+	isInteractiveCommand,
+	isWarpClearKey,
+	isWarpClearLineKey,
 	isWarpInputToggleKey,
 	loadWarpInputFlag,
 	sanitizeCommandText,
@@ -296,7 +299,7 @@ describe('evaluateWarpInputMode & createWarpInputMachine', () => {
 		expect(evaluateTerminalSurface(classic.snapshot(), 3)).toBe('raw-pty');
 	});
 
-	it('evaluateTerminalSurface switches to 100% raw-pty whenever not actively at prompt in Warp mode', () => {
+	it('evaluateTerminalSurface stays in warp-blocks during normal foreground commands and drops to raw-pty only for TUI/program/disabled/ended', () => {
 		const base = {
 			hasSession: true,
 			ended: false,
@@ -311,27 +314,30 @@ describe('evaluateWarpInputMode & createWarpInputMachine', () => {
 
 		expect(evaluateTerminalSurface(base, 0)).toBe('warp-blocks');
 		expect(evaluateTerminalSurface(base, 3)).toBe('warp-blocks');
-		// Any running foreground command (!atPrompt or submittedPending) -> 100% raw-pty so xterm keeps input
+		// Running normal foreground commands (!atPrompt / submittedPending) keep Warp surface mounted (zero flicker)
 		expect(evaluateTerminalSurface({ ...base, atPrompt: false }, 3)).toBe(
-			'raw-pty',
+			'warp-blocks',
 		);
 		expect(
 			evaluateTerminalSurface({ ...base, submittedPending: true }, 3),
-		).toBe('raw-pty');
+		).toBe('warp-blocks');
 		expect(
 			evaluateTerminalSurface(
 				{ ...base, atPrompt: false, submittedPending: true },
 				3,
 			),
-		).toBe('raw-pty');
+		).toBe('warp-blocks');
 		// Ended session -> raw-pty
 		expect(evaluateTerminalSurface({ ...base, ended: true }, 3)).toBe(
 			'raw-pty',
 		);
-		// Fullscreen TUI (tmgr attach, vim, htop) -> 100% raw-pty immediately
+		// Fullscreen TUI (tmgr attach, vim, top, htop) -> 100% raw-pty immediately
 		expect(evaluateTerminalSurface({ ...base, altScreen: true }, 3)).toBe(
 			'raw-pty',
 		);
+		expect(
+			evaluateTerminalSurface({ ...base, interactiveCommand: true }, 3),
+		).toBe('raw-pty');
 		// Active blocking program (claude/codex) -> 100% raw-pty
 		expect(
 			evaluateTerminalSurface(
@@ -393,6 +399,53 @@ describe('keyboard shortcut and persisted flag', () => {
 				true,
 			),
 		).toBe(false);
+	});
+
+	it('matches Cmd+K (macOS), Ctrl+Shift+K (non-Mac), and Ctrl+L clear shortcuts', () => {
+		expect(isWarpClearKey({ key: 'k', metaKey: true }, true)).toBe(true);
+		expect(
+			isWarpClearKey({ key: 'K', metaKey: true, shiftKey: true }, true),
+		).toBe(false);
+		expect(
+			isWarpClearKey({ key: 'K', ctrlKey: true, shiftKey: true }, false),
+		).toBe(true);
+		expect(isWarpClearKey({ key: 'k', ctrlKey: true }, false)).toBe(false);
+		expect(
+			isWarpClearKey({ key: 'k', metaKey: true, isComposing: true }, true),
+		).toBe(false);
+
+		expect(isWarpClearLineKey({ key: 'l', ctrlKey: true })).toBe(true);
+		expect(
+			isWarpClearLineKey({ key: 'L', ctrlKey: true, shiftKey: true }),
+		).toBe(false);
+		expect(isWarpClearLineKey({ key: 'l', metaKey: true })).toBe(false);
+	});
+
+	it('detects interactive TUI/REPL/stdin commands without false positives on normal commands', () => {
+		expect(isInteractiveCommand('top')).toBe(true);
+		expect(isInteractiveCommand('vim file.ts')).toBe(true);
+		expect(isInteractiveCommand('cat README.md | less')).toBe(true);
+		expect(isInteractiveCommand('tmgr attach sess-1')).toBe(true);
+		expect(isInteractiveCommand('sudo apt update')).toBe(true);
+		expect(isInteractiveCommand('python3')).toBe(true);
+		expect(isInteractiveCommand('docker exec -it app sh')).toBe(true);
+		expect(isInteractiveCommand('git rebase -i HEAD~3')).toBe(true);
+		expect(isInteractiveCommand('FOO=1 env top')).toBe(true);
+
+		expect(isInteractiveCommand('ls -la')).toBe(false);
+		expect(isInteractiveCommand('sleep 1 && echo DONE')).toBe(false);
+		expect(isInteractiveCommand('python3 script.py')).toBe(false);
+		expect(isInteractiveCommand('git status')).toBe(false);
+		expect(isInteractiveCommand('npm test')).toBe(false);
+		expect(isInteractiveCommand('psql -c "SELECT 1"')).toBe(false);
+
+		const m = createWarpInputMachine(true);
+		m.setSession(true);
+		m.onShell(promptShell());
+		m.onSubmitCommand('top');
+		expect(evaluateTerminalSurface(m.snapshot())).toBe('raw-pty');
+		m.onPromptOsc133A();
+		expect(evaluateTerminalSurface(m.snapshot())).toBe('warp-blocks');
 	});
 
 	it('persists flag in localStorage and dispatches sync event', () => {

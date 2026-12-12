@@ -31,18 +31,19 @@
 			ref="host"
 			class="tp-host"
 			:class="{ 'tp-host-bg': showBlocksSurface }"
-			:inert="showBlocksSurface && warpInputActive"
-			:aria-hidden="showBlocksSurface && warpInputActive ? 'true' : undefined"
+			:inert="showBlocksSurface"
+			:aria-hidden="showBlocksSurface ? 'true' : undefined"
 			data-testid="xterm-host"
 		></div>
 		<WarpInputEditor
-			v-if="warpInputActive"
+			v-if="showBlocksSurface"
 			ref="warpEditorRef"
 			:cwd="currentCwd"
 			:last-exit="lastExitCode"
+			:running="!warpInputActive"
 			:toggle-hint="warpToggleHint"
 			:history-hint="warpHistoryHint"
-			:ai-hint="`${modKey}K`"
+			:ai-hint="warpAiHint"
 			:history-nav-prev="historyNavPrev"
 			:history-nav-next="historyNavNext"
 			@submit="onWarpSubmit"
@@ -62,7 +63,7 @@
 		<div
 			v-if="blockToast"
 			class="tp-toast"
-			:class="{ 'above-input': warpInputActive }"
+			:class="{ 'above-input': showBlocksSurface }"
 			role="status"
 		>
 			{{ blockToast }}
@@ -182,6 +183,8 @@
 		evaluateTerminalSurface,
 		formatCommandForPty,
 		isAiPromptTrigger,
+		isWarpClearKey,
+		isWarpClearLineKey,
 		isWarpInputToggleKey,
 		loadWarpInputFlag,
 		saveWarpInputFlag,
@@ -239,6 +242,7 @@
 			const modKey = mac ? '⌘' : 'Ctrl+Alt+';
 			const warpToggleHint = mac ? '⌘⇧I' : 'Ctrl+Alt+Shift+I';
 			const warpHistoryHint = mac ? '⌘R' : '^R';
+			const warpAiHint = mac ? '# prompt' : `${modKey}K`;
 
 			const historyStore = getSharedHistoryStore();
 			const warpEditorRef = ref<InstanceType<typeof WarpInputEditor> | null>(
@@ -267,25 +271,31 @@
 			const recordedBlockIds = new Set<string>();
 
 			const focusActiveInput = () => {
-				if (warpInputActive.value) {
-					warpEditorRef.value?.focus();
-				} else if (showBlocksSurface.value) {
-					paneEl.value?.focus({ preventScroll: true });
+				if (showBlocksSurface.value) {
+					if (warpEditorRef.value) {
+						warpEditorRef.value.focus();
+					} else {
+						paneEl.value?.focus({ preventScroll: true });
+					}
 				} else {
 					xterm?.term.focus();
 				}
 			};
 
 			const syncWarp = (next: WarpInputDecision) => {
-				const prevActive = warpDecision.value.active;
+				const prevBlocksSurface =
+					evaluateTerminalSurface(warpSnapshot.value) === 'warp-blocks';
 				warpDecision.value = next;
-				warpSnapshot.value = warpMachine.snapshot();
+				const nextSnap = warpMachine.snapshot();
+				warpSnapshot.value = nextSnap;
+				const nextBlocksSurface =
+					evaluateTerminalSurface(nextSnap) === 'warp-blocks';
 				if (xterm) {
-					xterm.term.options.disableStdin = next.active;
+					xterm.term.options.disableStdin = nextBlocksSurface;
 				}
-				if (prevActive === next.active) return;
+				if (prevBlocksSurface === nextBlocksSurface) return;
 				editorHistoryNav.reset();
-				if (!next.active) {
+				if (!nextBlocksSurface) {
 					suggestions?.clearEditorInput();
 					if (
 						props.focused &&
@@ -294,18 +304,14 @@
 						!aiBar.value
 					) {
 						void nextTick(() => {
-							if (warpDecision.value.active) return;
-							if (showBlocksSurface.value) {
-								paneEl.value?.focus({ preventScroll: true });
-							} else {
-								xterm?.term.focus();
-							}
+							if (showBlocksSurface.value) return;
+							xterm?.term.focus();
 						});
 					}
 				} else {
 					void nextTick(() => {
 						if (
-							warpDecision.value.active &&
+							showBlocksSurface.value &&
 							props.focused &&
 							!picker.value &&
 							!historyOpen.value &&
@@ -348,10 +354,7 @@
 				evaluateTerminalSurface(warpSnapshot.value, blocks.value.length),
 			);
 			const showBlocksSurface = computed(
-				() =>
-					Boolean(props.sessionId) &&
-					warpInputActive.value &&
-					surfaceMode.value === 'warp-blocks',
+				() => Boolean(props.sessionId) && surfaceMode.value === 'warp-blocks',
 			);
 			const activeBlockId = ref<string | null>(null);
 			const selectedIds = ref<string[]>([]);
@@ -502,13 +505,17 @@
 			};
 
 			const onWarpSubmit = (command: string) => {
+				if (!warpInputActive.value) return;
 				if (isAiPromptTrigger(command)) {
 					openAiBar(command, true);
 					return;
 				}
 				if (!handle) return;
 				const bracketedPaste = !!xterm?.term.modes.bracketedPasteMode;
-				const payload = formatCommandForPty(command, { bracketedPaste });
+				const payload = formatCommandForPty(command, {
+					bracketedPaste,
+					clearLine: true,
+				});
 				warpEditorRef.value?.clear();
 				currentInputLine.value = '';
 				editorHistoryNav.reset();
@@ -533,6 +540,19 @@
 
 			const onWarpInterrupt = () => {
 				controller.onInput('\x03');
+			};
+
+			const clearTerminal = (): boolean => {
+				if (!props.sessionId) return false;
+				blockTracker?.clearBlocks();
+				selectedIds.value = [];
+				selectionAnchor.value = null;
+				activeBlockId.value = null;
+				xterm?.term.clear();
+				if (handle && canPromptEdit()) {
+					controller.onInput('\x0c');
+				}
+				return true;
 			};
 
 			const onToggleWarpMode = () => {
@@ -564,7 +584,7 @@
 			const historyNavNext = () => editorHistoryNav.next();
 
 			const replacePromptLine = (text: string) => {
-				if (warpInputActive.value && warpEditorRef.value) {
+				if (showBlocksSurface.value && warpEditorRef.value) {
 					warpEditorRef.value.setValue(text, true);
 					currentInputLine.value = text;
 					suggestions?.onEditorInput(text, true, currentCwd.value);
@@ -581,7 +601,7 @@
 
 			const applyAccepted = (accepted: Accepted) => {
 				if (!isSafeCompletion(accepted.text)) return;
-				if (warpInputActive.value && warpEditorRef.value) {
+				if (showBlocksSurface.value && warpEditorRef.value) {
 					if (accepted.mode === 'replace') {
 						warpEditorRef.value.setValue(accepted.text, true);
 					} else {
@@ -626,7 +646,7 @@
 				}
 				const safe = command.trim();
 				if (run) {
-					if (warpInputActive.value) {
+					if (showBlocksSurface.value) {
 						onWarpSubmit(safe);
 						return;
 					}
@@ -670,7 +690,7 @@
 				atPrompt.value = !!state.atPrompt;
 				if (state.cwd) currentCwd.value = state.cwd;
 				const mirrored = promptMirror.onShell(state);
-				if (!warpInputActive.value) {
+				if (!showBlocksSurface.value) {
 					currentInputLine.value = mirrored;
 				}
 				syncWarp(warpMachine.onShell(state));
@@ -780,7 +800,7 @@
 			const onRerunBlock = (id: string) => {
 				const block = blocks.value.find((b) => b.id === id);
 				if (!block || !block.command || !atPrompt.value || !handle) return;
-				if (warpInputActive.value) {
+				if (showBlocksSurface.value) {
 					onWarpSubmit(block.command);
 					return;
 				}
@@ -821,8 +841,27 @@
 
 				if (picker.value || historyOpen.value || aiBar.value) return;
 
+				if (props.sessionId && isWarpClearKey(event, mac)) {
+					event.preventDefault();
+					event.stopPropagation();
+					clearTerminal();
+					return;
+				}
+
+				if (
+					showBlocksSurface.value &&
+					canPromptEdit() &&
+					isWarpClearLineKey(event)
+				) {
+					event.preventDefault();
+					event.stopPropagation();
+					clearTerminal();
+					return;
+				}
+
 				// Allow Ctrl+C to interrupt a running foreground command while on the blocks surface
 				if (
+					!event.defaultPrevented &&
 					showBlocksSurface.value &&
 					!warpInputActive.value &&
 					event.ctrlKey &&
@@ -832,8 +871,13 @@
 					!event.isComposing &&
 					event.key.toLowerCase() === 'c'
 				) {
-					const selectedText = window.getSelection?.()?.toString();
-					if (!selectedText) {
+					const selectedText = !mac ? window.getSelection?.()?.toString() : '';
+					const editorEl = warpEditorRef.value?.$el as HTMLElement | undefined;
+					const inEditor =
+						!!editorEl &&
+						event.target instanceof Node &&
+						editorEl.contains(event.target);
+					if (inEditor || !selectedText) {
 						event.preventDefault();
 						event.stopPropagation();
 						onWarpInterrupt();
@@ -1066,7 +1110,7 @@
 
 			const unregister = registerPane(props.leafId, {
 				pasteText: (text) => {
-					if (warpInputActive.value && warpEditorRef.value) {
+					if (showBlocksSurface.value && warpEditorRef.value) {
 						warpEditorRef.value.insertText(text);
 						warpEditorRef.value.focus();
 						return true;
@@ -1081,6 +1125,7 @@
 							: '',
 						false,
 					),
+				clearTerminal: () => clearTerminal(),
 			});
 
 			let unsubscribeWarpFlag: (() => void) | null = null;
@@ -1092,7 +1137,7 @@
 				const el = host.value;
 				if (!el) return;
 				xterm = createXterm((uri) => controller.openLink(uri));
-				xterm.term.options.disableStdin = warpDecision.value.active;
+				xterm.term.options.disableStdin = showBlocksSurface.value;
 				wireTerminal(xterm.term, el, controller);
 				suggestions = createSuggestions({
 					term: xterm.term,
@@ -1103,7 +1148,7 @@
 					onPopup: (next) => {
 						popup.value = next;
 						if (next.visible) {
-							if (warpInputActive.value) {
+							if (showBlocksSurface.value) {
 								computeEditorPopupAnchor(
 									warpEditorRef.value?.cursorCoords() ?? null,
 								);
@@ -1129,10 +1174,10 @@
 				altScreenDisposable = watchAlternateScreen(xterm.term, handleAltScreen);
 				xterm.term.onData((data) => {
 					if (ignoreNextPasteMirror) return;
-					if (canPromptEdit() && !warpInputActive.value) {
+					if (canPromptEdit() && !showBlocksSurface.value) {
 						currentInputLine.value = promptMirror.onTyped(data);
 					}
-					if (!warpInputActive.value) {
+					if (!showBlocksSurface.value) {
 						suggestions?.onTyped(data);
 					}
 				});
@@ -1195,10 +1240,11 @@
 				}
 			});
 
-			watch([surfaceMode, warpInputActive], ([mode, inputActive]) => {
+			watch(surfaceMode, (mode) => {
 				scheduleFitAndResize();
 				if (
-					!inputActive &&
+					mode === 'raw-pty' &&
+					!showBlocksSurface.value &&
 					props.focused &&
 					props.sessionId &&
 					!picker.value &&
@@ -1206,10 +1252,7 @@
 					!aiBar.value
 				) {
 					void nextTick(() => {
-						if (warpDecision.value.active) return;
-						if (mode === 'warp-blocks' && showBlocksSurface.value) {
-							paneEl.value?.focus({ preventScroll: true });
-						} else if (mode === 'raw-pty' && !showBlocksSurface.value) {
+						if (!showBlocksSurface.value) {
 							xterm?.term.focus();
 						}
 					});
@@ -1242,6 +1285,7 @@
 				warpInputActive,
 				warpToggleHint,
 				warpHistoryHint,
+				warpAiHint,
 				ended,
 				notice,
 				scrollText,

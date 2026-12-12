@@ -420,6 +420,7 @@
 	} from './aiSettings';
 	import { loadAutocompleteFlag, saveAutocompleteFlag } from './autocomplete';
 	import {
+		isWarpClearKey,
 		loadWarpInputFlag,
 		saveWarpInputFlag,
 		subscribeWarpInputFlag,
@@ -468,6 +469,7 @@
 		submitNewTerminal,
 	} from './machines';
 	import {
+		clearTerminalInPane,
 		focusPane,
 		openAiCommandInPane,
 		pasteIntoPane,
@@ -1004,7 +1006,16 @@
 					confirmKill.value ||
 					switcher.value ||
 					predSettingsOpen.value;
-				if (!isMod(event) || !caps.value?.shell || overlay) return;
+				if (!caps.value?.shell || overlay) return;
+				if (isWarpClearKey(event, mac)) {
+					const tab = activeTab.value;
+					if (tab && clearTerminalInPane(tab.layout.focus)) {
+						event.preventDefault();
+						event.stopPropagation();
+						return;
+					}
+				}
+				if (!isMod(event)) return;
 				const key = event.key.toLowerCase();
 				let handled = true;
 				if (key === 't' && !event.shiftKey) openDialog();

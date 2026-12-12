@@ -28,6 +28,7 @@ export interface WarpInputSnapshot {
 	shellIntegration: boolean;
 	atPrompt: boolean;
 	altScreen: boolean;
+	interactiveCommand?: boolean;
 	programRecords: readonly ProgramRecord[];
 	submittedPending: boolean;
 }
@@ -95,6 +96,25 @@ export const isWarpInputToggleKey = (
 		: !!event.ctrlKey && !!event.altKey && !event.metaKey;
 };
 
+export const isWarpClearKey = (
+	event: WarpToggleKeyLike,
+	mac: boolean,
+): boolean => {
+	if (event.isComposing) return false;
+	if (event.key.toLowerCase() !== 'k') return false;
+	return mac
+		? !!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+		: !!event.ctrlKey && !!event.shiftKey && !event.metaKey && !event.altKey;
+};
+
+export const isWarpClearLineKey = (event: WarpToggleKeyLike): boolean =>
+	!event.isComposing &&
+	!!event.ctrlKey &&
+	!event.metaKey &&
+	!event.altKey &&
+	!event.shiftKey &&
+	event.key.toLowerCase() === 'l';
+
 export const hasBlockingProgram = (
 	records: readonly ProgramRecord[],
 ): boolean =>
@@ -102,11 +122,182 @@ export const hasBlockingProgram = (
 
 export type TerminalSurfaceMode = 'warp-blocks' | 'warp-empty' | 'raw-pty';
 
+const ALWAYS_INTERACTIVE_BINS = new Set([
+	'top',
+	'htop',
+	'btop',
+	'atop',
+	'glances',
+	'vim',
+	'nvim',
+	'vi',
+	'view',
+	'vimdiff',
+	'nano',
+	'pico',
+	'micro',
+	'helix',
+	'hx',
+	'emacs',
+	'kak',
+	'less',
+	'more',
+	'most',
+	'man',
+	'info',
+	'tmux',
+	'screen',
+	'byobu',
+	'zellij',
+	'ssh',
+	'mosh',
+	'telnet',
+	'sftp',
+	'ftp',
+	'fzf',
+	'sk',
+	'lazygit',
+	'lazydocker',
+	'k9s',
+	'tig',
+	'ranger',
+	'mc',
+	'lf',
+	'nnn',
+	'yazi',
+	'vifm',
+	'watch',
+	'ncdu',
+	'gdb',
+	'lldb',
+	'cgdb',
+	'claude',
+	'codex',
+	'opencode',
+	'agy',
+	'aider',
+	'sudo',
+	'su',
+	'passwd',
+	'read',
+	'vared',
+]);
+
+const BARE_REPL_BINS = new Set([
+	'python',
+	'python3',
+	'ipython',
+	'node',
+	'irb',
+	'pry',
+	'ghci',
+	'iex',
+	'lua',
+	'julia',
+	'bash',
+	'zsh',
+	'sh',
+	'fish',
+]);
+
+const DB_CLI_BINS = new Set([
+	'psql',
+	'mysql',
+	'mariadb',
+	'sqlite3',
+	'redis-cli',
+	'mongosh',
+]);
+
+const WRAPPER_BINS = new Set(['env', 'command', 'exec', 'nohup', 'time']);
+
+const isInteractiveSegment = (segment: string): boolean => {
+	const tokens = segment.trim().split(/\s+/).filter(Boolean);
+	let i = 0;
+	while (i < tokens.length) {
+		const tok = tokens[i];
+		if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+			i += 1;
+			continue;
+		}
+		const base = tok.split('/').pop() ?? tok;
+		if (WRAPPER_BINS.has(base)) {
+			i += 1;
+			continue;
+		}
+		break;
+	}
+	if (i >= tokens.length) return false;
+	const bin = (tokens[i].split('/').pop() ?? tokens[i]).toLowerCase();
+	const args = tokens.slice(i + 1);
+
+	if (ALWAYS_INTERACTIVE_BINS.has(bin)) return true;
+	if (BARE_REPL_BINS.has(bin) && args.length === 0) return true;
+	if (
+		DB_CLI_BINS.has(bin) &&
+		!args.some((a) => a === '-c' || a === '-e' || a.startsWith('--execute'))
+	) {
+		return true;
+	}
+	if (bin === 'tmgr' && args.includes('attach')) return true;
+	if (
+		(bin === 'docker' || bin === 'podman' || bin === 'kubectl') &&
+		(args[0] === 'edit' ||
+			((args[0] === 'exec' || args[0] === 'run' || args[0] === 'attach') &&
+				args.some(
+					(a) =>
+						a === '-it' ||
+						a === '-ti' ||
+						a === '-t' ||
+						a === '--tty' ||
+						a === '-i' ||
+						a === '--interactive',
+				)))
+	) {
+		return true;
+	}
+	if (bin === 'git') {
+		const sub = args[0];
+		if (
+			sub === 'rebase' &&
+			args.some((a) => a === '-i' || a === '--interactive')
+		) {
+			return true;
+		}
+		if (
+			sub === 'add' &&
+			args.some(
+				(a) =>
+					a === '-p' || a === '--patch' || a === '-i' || a === '--interactive',
+			)
+		) {
+			return true;
+		}
+	}
+	return false;
+};
+
+export const isInteractiveCommand = (command: string): boolean => {
+	const trimmed = command.trim();
+	if (!trimmed) return false;
+	const segments = trimmed.split(/(?:\|\||&&|[|;])/);
+	return segments.some((seg) => isInteractiveSegment(seg));
+};
+
 export const evaluateTerminalSurface = (
 	snap: WarpInputSnapshot,
 	_blocksCount?: number,
 ): TerminalSurfaceMode => {
-	if (!evaluateWarpInputMode(snap).active) {
+	const enabled = snap.paneOverride ?? snap.globalEnabled;
+	if (
+		!snap.hasSession ||
+		snap.ended ||
+		!enabled ||
+		!snap.shellIntegration ||
+		snap.altScreen ||
+		snap.interactiveCommand ||
+		hasBlockingProgram(snap.programRecords)
+	) {
 		return 'raw-pty';
 	}
 	return 'warp-blocks';
@@ -157,6 +348,7 @@ export const createWarpInputMachine = (initialGlobalEnabled = true) => {
 		shellIntegration: false,
 		atPrompt: false,
 		altScreen: false,
+		interactiveCommand: false,
 		programRecords: [],
 		submittedPending: false,
 	};
@@ -178,6 +370,7 @@ export const createWarpInputMachine = (initialGlobalEnabled = true) => {
 				snap.shellIntegration = false;
 				snap.atPrompt = false;
 				snap.altScreen = false;
+				snap.interactiveCommand = false;
 				snap.programRecords = [];
 				snap.submittedPending = false;
 				lastSeenKey = '';
@@ -187,7 +380,10 @@ export const createWarpInputMachine = (initialGlobalEnabled = true) => {
 		},
 		setEnded(ended: boolean): WarpInputDecision {
 			snap.ended = ended;
-			if (ended) snap.submittedPending = false;
+			if (ended) {
+				snap.submittedPending = false;
+				snap.interactiveCommand = false;
+			}
 			return decision();
 		},
 		setGlobalEnabled(enabled: boolean): WarpInputDecision {
@@ -210,8 +406,17 @@ export const createWarpInputMachine = (initialGlobalEnabled = true) => {
 			const key = shellLastKey(state);
 			if (!snap.atPrompt) {
 				snap.submittedPending = false;
+				if (
+					state.running?.command &&
+					isInteractiveCommand(state.running.command)
+				) {
+					snap.interactiveCommand = true;
+				}
 			} else if (snap.submittedPending && key && key !== submittedAtKey) {
 				snap.submittedPending = false;
+				snap.interactiveCommand = false;
+			} else if (!snap.submittedPending) {
+				snap.interactiveCommand = false;
 			}
 			if (key) lastSeenKey = key;
 			return decision();
@@ -231,6 +436,7 @@ export const createWarpInputMachine = (initialGlobalEnabled = true) => {
 		onSubmitCommand(command: string): WarpInputDecision {
 			if (command.trim().length > 0) {
 				snap.submittedPending = true;
+				snap.interactiveCommand = isInteractiveCommand(command);
 				submittedAtKey = lastSeenKey;
 			}
 			return decision();
@@ -238,6 +444,7 @@ export const createWarpInputMachine = (initialGlobalEnabled = true) => {
 		onPromptOsc133A(): WarpInputDecision {
 			snap.atPrompt = true;
 			snap.submittedPending = false;
+			snap.interactiveCommand = false;
 			return decision();
 		},
 		resetSession(): WarpInputDecision {
@@ -245,6 +452,7 @@ export const createWarpInputMachine = (initialGlobalEnabled = true) => {
 			snap.shellIntegration = false;
 			snap.atPrompt = false;
 			snap.altScreen = false;
+			snap.interactiveCommand = false;
 			snap.programRecords = [];
 			snap.submittedPending = false;
 			lastSeenKey = '';

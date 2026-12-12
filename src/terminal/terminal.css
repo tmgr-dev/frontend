@@ -1855,6 +1855,12 @@ button:disabled {
 	color: var(--tm-warp-err);
 }
 
+.wi-running {
+	font-weight: 600;
+	color: var(--tm-warp-accent);
+	white-space: nowrap;
+}
+
 .wi-spacer {
 	flex: 1;
 }
