@@ -3,6 +3,12 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.332 — 2026-12-12
+
+- Terminal (Warp Mode): eliminated UI flicker and layout jumps on normal foreground commands — the blocks surface and bottom Warp Input dock stay rock-solid while commands run (with a subtle running indicator, `Ctrl+C` interrupt, and `Raw PTY` escape hatch), while fullscreen TUIs and interactive commands (`top`, `vim`, `less`, `tmgr attach`, `sudo`, REPLs) still drop instantly to 100% fullscreen xterm and return cleanly on exit.
+- Terminal (Warp Mode): `clear`, `reset`, `Cmd+K` (`Ctrl+Shift+K` on non-Mac), and `Ctrl+L` at the prompt now cleanly clear all Warp blocks instead of adding a `clear` block, and bare shell prompts (`user@host ~ %`) no longer leak into zero-output command blocks.
+- Terminal & Manager: exiting a shell session cleanly removes it without `not_running` kill errors, Manager composer drafts are now isolated and persisted per room, and resuming/restarting sessions confirms inherited `no_sandbox` and permission bypass flags.
+
 ## 0.9.331 — 2026-12-11
 
 - Terminal (Warp Mode): fixed fast commands whose output exceeds one viewport (such as `ls -la ~` or `seq 1 60`, including identical consecutive runs) rendering empty blocks instead of their captured output.
