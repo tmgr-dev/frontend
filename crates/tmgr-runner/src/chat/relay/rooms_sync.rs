@@ -157,6 +157,8 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
                 capture_blocked: r.capture_blocked,
                 limit_hit: r.limit_hit.clone().filter(valid_limit_hit),
                 switch_bypass: r.switch_bypass,
+                no_sandbox: r.no_sandbox,
+                bypass: r.bypass,
                 manager_running: r.manager_running,
                 handoff_from: r.handoff_from.clone().filter(|p| {
                     tmgr_ipc::chat::valid_token(p) && r.room.session.as_deref() != Some(p.as_str())
@@ -528,6 +530,8 @@ mod tests {
             capture_blocked: None,
             limit_hit: None,
             switch_bypass: false,
+            no_sandbox: false,
+            bypass: false,
             manager_running: None,
             handoff_from: None,
         }

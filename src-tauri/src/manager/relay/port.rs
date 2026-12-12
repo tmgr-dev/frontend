@@ -253,6 +253,9 @@ pub trait RelayPort: Send + Sync {
   fn session_ctrl_rpc(&self, _room: &RoomRef, _op: tmgr_ipc::session_ctrl::SessionCtrlOp, _question_id: Option<&str>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     Err("chat sync is not set up".into())
   }
+  fn lifecycle_rpc(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, _no_sandbox: Option<bool>, _bypass: Option<bool>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
+    self.session_ctrl_rpc(room, op, None)
+  }
   fn resolve_dialog_rpc(&self, _room: &RoomRef, _dialog_id: &str, _option_index: Option<u8>, _cancel: Option<bool>, _presence: Option<tmgr_ipc::chat::DialogPresenceProof>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     Err("chat sync is not set up".into())
   }

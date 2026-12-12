@@ -939,6 +939,46 @@ describe('manager components', () => {
 			);
 			b.unmount();
 		});
+
+		it('resume and restart show pre-checked no_sandbox and bypass checkboxes when inherited', () => {
+			const onNoSandbox = jest.fn();
+			const onBypass = jest.fn();
+			const a = mountDom('ControlDialog', {
+				mode: 'resume',
+				title: 'SYNKLIT-CODEX',
+				showNoSandbox: true,
+				showBypass: true,
+				noSandbox: true,
+				bypass: true,
+				'onUpdate:no-sandbox': onNoSandbox,
+				'onUpdate:bypass': onBypass,
+			});
+			const ns = a.el.querySelector<HTMLInputElement>(
+				'input[data-control-no-sandbox]',
+			);
+			const bp = a.el.querySelector<HTMLInputElement>(
+				'input[data-control-bypass]',
+			);
+			expect(ns?.checked).toBe(true);
+			expect(bp?.checked).toBe(true);
+			ns!.click();
+			expect(onNoSandbox).toHaveBeenCalledWith(false);
+			bp!.click();
+			expect(onBypass).toHaveBeenCalledWith(false);
+			a.unmount();
+
+			const plain = mountDom('ControlDialog', {
+				mode: 'restart',
+				title: 'plain',
+				showNoSandbox: false,
+				showBypass: false,
+			});
+			expect(
+				plain.el.querySelector('input[data-control-no-sandbox]'),
+			).toBeNull();
+			expect(plain.el.querySelector('input[data-control-bypass]')).toBeNull();
+			plain.unmount();
+		});
 	});
 
 	it('ChatHeader bar and title are window drag regions, buttons are not', async () => {

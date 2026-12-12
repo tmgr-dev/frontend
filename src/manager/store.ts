@@ -172,7 +172,7 @@ const LIFECYCLE_SHOW_POLLS = 25;
 const LIFECYCLE_SHOW_WAIT_MS = 400;
 type LifecycleOp = 'resume' | 'restart' | 'fork';
 type ControlMode =
-	'force' | 'delete' | 'restart' | 'interrupt' | 'stop' | 'fork';
+	'force' | 'delete' | 'resume' | 'restart' | 'interrupt' | 'stop' | 'fork';
 const LIFECYCLE_FLAG = {
 	resume: 'can_resume',
 	restart: 'can_restart',
@@ -776,6 +776,10 @@ export const createManagerStore = (api: ManagerApi) => {
 			busy: false,
 			error: '',
 			stillRunning: false,
+			showNoSandbox: false,
+			showBypass: false,
+			noSandbox: false,
+			bypass: false,
 		},
 		switcher: {
 			open: false,
@@ -2341,7 +2345,7 @@ export const createManagerStore = (api: ManagerApi) => {
 					room.state === 'working'
 						? room
 						: null;
-			else if (mode === 'restart' || mode === 'fork')
+			else if (mode === 'resume' || mode === 'restart' || mode === 'fork')
 				info = store.lifecycleRoom(store.activeKey, mode);
 			else
 				info = store.controllable(
@@ -2356,16 +2360,41 @@ export const createManagerStore = (api: ManagerApi) => {
 				(info.state === 'exited') !== (mode === 'delete')
 			)
 				return;
+			if (mode === 'resume' && info.state !== 'exited') return;
+			const inheritOpts = mode === 'resume' || mode === 'restart';
 			store.control.key = roomKey(info.room);
 			store.control.error = '';
 			store.control.stillRunning = false;
+			store.control.showNoSandbox = inheritOpts && info.no_sandbox === true;
+			store.control.showBypass = inheritOpts && info.bypass === true;
+			store.control.noSandbox = inheritOpts && info.no_sandbox === true;
+			store.control.bypass = inheritOpts && info.bypass === true;
 			store.control.open = mode;
+		},
+
+		setControlNoSandbox(value: boolean) {
+			store.control.noSandbox = value;
+		},
+
+		setControlBypass(value: boolean) {
+			store.control.bypass = value;
+		},
+
+		async requestResume(): Promise<boolean> {
+			const info = store.lifecycleRoom(store.activeKey, 'resume');
+			if (!info || store.control.busy) return false;
+			if (info.no_sandbox === true || info.bypass === true) {
+				store.openControl('resume');
+				return true;
+			}
+			return store.lifecycleActive('resume');
 		},
 
 		async confirmControl() {
 			const mode = store.control.open;
 			if (mode === 'delete') await store.deleteActive();
 			else if (mode === 'force') await store.forceStopActive();
+			else if (mode === 'resume') await store.resumeConfirmed();
 			else if (mode === 'restart') await store.restartActive();
 			else if (mode === 'stop') await store.stopActive();
 			else if (mode === 'interrupt' || mode === 'fork') {
@@ -2382,6 +2411,10 @@ export const createManagerStore = (api: ManagerApi) => {
 			if (store.control.busy) return;
 			store.control.open = null;
 			store.control.error = '';
+			store.control.showNoSandbox = false;
+			store.control.showBypass = false;
+			store.control.noSandbox = false;
+			store.control.bypass = false;
 		},
 
 		async runControl(
@@ -2454,6 +2487,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		async lifecycleActive(
 			op: LifecycleOp,
 			target?: string | null,
+			opts?: realApi.LifecycleOpts,
 		): Promise<boolean> {
 			const key = target === undefined ? store.activeKey : target;
 			const info = store.lifecycleRoom(key, op);
@@ -2465,7 +2499,10 @@ export const createManagerStore = (api: ManagerApi) => {
 			ctl.stillRunning = false;
 			let created: RoomRef | null = null;
 			try {
-				created = await api.lifecycle(info.room, op);
+				created =
+					opts?.no_sandbox || opts?.bypass
+						? await api.lifecycle(info.room, op, opts)
+						: await api.lifecycle(info.room, op);
 			} catch (e) {
 				ctl.error = errorText(e);
 			} finally {
@@ -2473,13 +2510,30 @@ export const createManagerStore = (api: ManagerApi) => {
 			}
 			if (!created) return false;
 			ctl.open = null;
+			ctl.showNoSandbox = false;
+			ctl.showBypass = false;
+			ctl.noSandbox = false;
+			ctl.bypass = false;
 			await store.openCreated(created);
 			return true;
 		},
 
+		async resumeConfirmed(): Promise<boolean> {
+			if (store.control.open !== 'resume') return false;
+			const opts: realApi.LifecycleOpts = {
+				no_sandbox: store.control.noSandbox || undefined,
+				bypass: store.control.bypass || undefined,
+			};
+			return store.lifecycleActive('resume', store.control.key, opts);
+		},
+
 		async restartActive(): Promise<boolean> {
 			if (store.control.open !== 'restart') return false;
-			return store.lifecycleActive('restart', store.control.key);
+			const opts: realApi.LifecycleOpts = {
+				no_sandbox: store.control.noSandbox || undefined,
+				bypass: store.control.bypass || undefined,
+			};
+			return store.lifecycleActive('restart', store.control.key, opts);
 		},
 
 		async openCreated(room: RoomRef) {

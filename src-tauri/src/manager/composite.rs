@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::backend::{ChatMessage, HistoryParams, LifecycleOp, ManagerBackend, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, SlashCommand, StopOutcome, MAX_HISTORY};
+use super::backend::{ChatMessage, HistoryParams, LifecycleOp, LifecycleOpts, ManagerBackend, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, SlashCommand, StopOutcome, MAX_HISTORY};
 use super::local::{rename_error, LocalPort};
 use super::relay::port::{DialogRunner, RelayPort};
 
@@ -298,16 +298,16 @@ impl ManagerBackend for CompositeBackend {
     }
   }
 
-  fn lifecycle(&self, room: &RoomRef, op: LifecycleOp) -> Result<RoomRef, String> {
+  fn lifecycle(&self, room: &RoomRef, op: LifecycleOp, opts: LifecycleOpts) -> Result<RoomRef, String> {
     match self.route(room)? {
-      Route::Local => self.local.lifecycle(room, op),
+      Route::Local => self.local.lifecycle(room, op, opts),
       Route::Relay => {
         let wire = match op {
           LifecycleOp::Resume => tmgr_ipc::session_ctrl::SessionCtrlOp::Resume,
           LifecycleOp::Restart => tmgr_ipc::session_ctrl::SessionCtrlOp::Restart,
           LifecycleOp::Fork => tmgr_ipc::session_ctrl::SessionCtrlOp::Fork,
         };
-        let res = self.relay.session_ctrl_rpc(room, wire, None)?;
+        let res = self.relay.lifecycle_rpc(room, wire, opts.no_sandbox.then_some(true), opts.bypass.then_some(true))?;
         let session = res.session.ok_or_else(|| "malformed response from remote runner".to_owned())?;
         Ok(RoomRef { kind: RoomKind::Session, machine: room.machine.clone(), session: Some(session) })
       }
@@ -555,6 +555,8 @@ mod tests {
       capture_blocked: None,
       limit_hit: None,
       switch_bypass: false,
+      no_sandbox: false,
+      bypass: false,
       manager_running: None,
       handoff_from: None,
       switch_available: false,
@@ -667,7 +669,7 @@ mod tests {
       self.note("interrupt");
       self.up()
     }
-    fn lifecycle(&self, room: &RoomRef, _: LifecycleOp) -> Result<RoomRef, String> {
+    fn lifecycle(&self, room: &RoomRef, _: LifecycleOp, _: LifecycleOpts) -> Result<RoomRef, String> {
       self.note("lifecycle");
       self.up().map(|()| RoomRef { session: Some("s_newlocal".into()), ..room.clone() })
     }
@@ -1068,11 +1070,11 @@ mod tests {
     let relay = FakeRelay { ctrl_on: true, ctrl_session: Some("s_newfar".into()), ..relay_with_far() };
     let (c, l, r) = build(FakeLocal::default(), relay);
     let mine_sess = room(RoomKind::Session, ME, Some("s_abcdefghij"));
-    assert_eq!(c.lifecycle(&mine_sess, LifecycleOp::Restart).unwrap().session.as_deref(), Some("s_newlocal"));
+    assert_eq!(c.lifecycle(&mine_sess, LifecycleOp::Restart, LifecycleOpts::default()).unwrap().session.as_deref(), Some("s_newlocal"));
     assert_eq!(*l.calls.lock().unwrap(), ["lifecycle"]);
     assert!(r.ctrl_ops.lock().unwrap().is_empty());
     for (op, wire) in [(LifecycleOp::Resume, Wire::Resume), (LifecycleOp::Restart, Wire::Restart), (LifecycleOp::Fork, Wire::Fork)] {
-      let got = c.lifecycle(&far_sess(), op).unwrap();
+      let got = c.lifecycle(&far_sess(), op, LifecycleOpts::default()).unwrap();
       assert_eq!(got, room(RoomKind::Session, FAR, Some("s_newfar")));
       assert_eq!(r.ctrl_ops.lock().unwrap().last(), Some(&wire));
     }
@@ -1082,7 +1084,7 @@ mod tests {
   #[test]
   fn relay_lifecycle_without_a_session_in_the_reply_is_malformed() {
     let (c, ..) = build(FakeLocal::default(), FakeRelay { ctrl_on: true, ..relay_with_far() });
-    assert_eq!(c.lifecycle(&far_sess(), LifecycleOp::Resume).unwrap_err(), "malformed response from remote runner");
+    assert_eq!(c.lifecycle(&far_sess(), LifecycleOp::Resume, LifecycleOpts::default()).unwrap_err(), "malformed response from remote runner");
   }
 
   #[test]
@@ -1452,6 +1454,8 @@ mod tests {
           capture_blocked: None,
           limit_hit: None,
           switch_bypass: false,
+      no_sandbox: false,
+      bypass: false,
           manager_running: None,
           handoff_from: None,
         }],

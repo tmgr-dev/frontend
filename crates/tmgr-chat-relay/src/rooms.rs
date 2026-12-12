@@ -98,6 +98,10 @@ pub struct RoomEntry {
     pub limit_hit: Option<tmgr_ipc::api::LimitHit>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub switch_bypass: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_sandbox: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bypass: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager_running: Option<bool>,
     #[serde(

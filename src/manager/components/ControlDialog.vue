@@ -15,6 +15,47 @@
 			<p v-if="mode === 'delete'">
 				<b>{{ $t('manager.control.deleteTarget', { title }) }}</b>
 			</p>
+			<div
+				v-if="
+					(mode === 'resume' || mode === 'restart') &&
+					(showNoSandbox || showBypass)
+				"
+				class="swb-bypass-warn"
+				role="alert"
+			>
+				<b>{{ $t('manager.control.elevatedTitle') }}</b>
+				<p>{{ $t('manager.control.elevatedBody') }}</p>
+				<label v-if="showNoSandbox" class="swb-bypass-check">
+					<input
+						type="checkbox"
+						data-control-no-sandbox
+						:checked="noSandbox"
+						:disabled="busy"
+						@change="
+							$emit(
+								'update:no-sandbox',
+								($event.target as HTMLInputElement).checked,
+							)
+						"
+					/>
+					<span>{{ $t('manager.control.noSandboxLabel') }}</span>
+				</label>
+				<label v-if="showBypass" class="swb-bypass-check">
+					<input
+						type="checkbox"
+						data-control-bypass
+						:checked="bypass"
+						:disabled="busy"
+						@change="
+							$emit(
+								'update:bypass',
+								($event.target as HTMLInputElement).checked,
+							)
+						"
+					/>
+					<span>{{ $t('manager.control.bypassLabel') }}</span>
+				</label>
+			</div>
 			<p v-if="error" class="mgr-error" role="alert">{{ error }}</p>
 			<p v-if="busy && waitHint" class="hint" role="status">
 				{{ $t('manager.control.busyHint') }}
@@ -43,6 +84,7 @@
 	const CONFIRM_KEYS = {
 		force: 'manager.control.confirmForce',
 		delete: 'manager.control.confirmDelete',
+		resume: 'manager.control.confirmResume',
 		restart: 'manager.control.confirmRestart',
 		interrupt: 'manager.control.confirmInterrupt',
 		stop: 'manager.control.confirmStop',
@@ -58,10 +100,14 @@
 				required: true,
 			},
 			title: { type: String, default: '' },
+			showNoSandbox: { type: Boolean, default: false },
+			showBypass: { type: Boolean, default: false },
+			noSandbox: { type: Boolean, default: false },
+			bypass: { type: Boolean, default: false },
 			busy: { type: Boolean, default: false },
 			error: { type: String, default: '' },
 		},
-		emits: ['confirm', 'cancel'],
+		emits: ['confirm', 'cancel', 'update:no-sandbox', 'update:bypass'],
 		data: () => ({
 			CONFIRM_KEYS,
 			DANGER_MODES,

@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use tmgr_chat_relay::engine::blob::{parts_for, MAX_LOCAL_BYTES, PART_BYTES};
 use tmgr_ipc::chat::{method, BlobPutParams, BlobPutResult, PollAnswer, PollPick};
 
-use super::backend::{ChatMessage, HistoryParams, LifecycleOp, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, StopOutcome, MAX_HISTORY};
+use super::backend::{ChatMessage, HistoryParams, LifecycleOp, LifecycleOpts, RoomInfo, RoomKind, RoomRef, SearchParams, SendParams, StopOutcome, MAX_HISTORY};
 
 pub trait LocalPort: Send + Sync {
   fn machine(&self) -> Result<String, String>;
@@ -31,7 +31,7 @@ pub trait LocalPort: Send + Sync {
   fn interrupt(&self, _room: &RoomRef) -> Result<(), String> {
     Err(NOT_RUNNING.to_owned())
   }
-  fn lifecycle(&self, _room: &RoomRef, _op: LifecycleOp) -> Result<RoomRef, String> {
+  fn lifecycle(&self, _room: &RoomRef, _op: LifecycleOp, _opts: LifecycleOpts) -> Result<RoomRef, String> {
     Err(NOT_RUNNING.to_owned())
   }
   fn mention_inject(&self, room: &RoomRef, mention_id: &str, confirmed_risky: bool) -> Result<(), String>;
@@ -333,8 +333,14 @@ impl LocalPort for RunnerLocal {
     self.runner.call(method::INTERRUPT, serde_json::json!({ "room": room })).map(drop).map_err(interrupt_error)
   }
 
-  fn lifecycle(&self, room: &RoomRef, op: LifecycleOp) -> Result<RoomRef, String> {
-    let params = serde_json::json!({ "room": room, "op": op });
+  fn lifecycle(&self, room: &RoomRef, op: LifecycleOp, opts: LifecycleOpts) -> Result<RoomRef, String> {
+    let mut params = serde_json::json!({ "room": room, "op": op });
+    if opts.no_sandbox {
+      params["no_sandbox"] = serde_json::json!(true);
+    }
+    if opts.bypass {
+      params["bypass"] = serde_json::json!(true);
+    }
     let reply = self.runner.call_within(method::LIFECYCLE, params, LIFECYCLE_DEADLINE).map_err(lifecycle_error)?;
     let session = reply.get("session").and_then(Value::as_str).ok_or_else(|| "malformed response from the runner".to_owned())?;
     Ok(RoomRef { kind: RoomKind::Session, machine: room.machine.clone(), session: Some(session.to_owned()) })
@@ -1047,24 +1053,31 @@ mod tests {
     #[test]
     fn lifecycle_calls_chat_lifecycle_and_returns_the_new_room() {
       let (l, f) = local(|method, _| if method == "chat.lifecycle" { Ok(json!({ "ok": true, "session": "s_newsession1" })) } else { Ok(Value::Null) });
-      let got = l.lifecycle(&sess_room(), LifecycleOp::Fork).unwrap();
+      let got = l.lifecycle(&sess_room(), LifecycleOp::Fork, LifecycleOpts::default()).unwrap();
       assert_eq!(got, RoomRef { kind: RoomKind::Session, machine: "mx_a".into(), session: Some("s_newsession1".into()) });
       let log = f.log.lock().unwrap();
       let last = log.last().unwrap();
       assert_eq!(last.0, "chat.lifecycle");
       assert_eq!((last.1["op"].as_str(), last.1["room"]["session"].as_str()), (Some("fork"), Some(SID)));
+      assert!(last.1.get("no_sandbox").is_none());
+      assert!(last.1.get("bypass").is_none());
+      drop(log);
+      l.lifecycle(&sess_room(), LifecycleOp::Resume, LifecycleOpts { no_sandbox: true, bypass: true }).unwrap();
+      let log = f.log.lock().unwrap();
+      let last = log.last().unwrap();
+      assert_eq!((last.1["op"].as_str(), last.1["no_sandbox"].as_bool(), last.1["bypass"].as_bool()), (Some("resume"), Some(true), Some(true)));
     }
 
     #[test]
     fn lifecycle_errors_become_clear_messages() {
       let reply = |raw: &'static str| {
         let (l, _) = local(move |_, _| Err(raw.into()));
-        l.lifecycle(&sess_room(), LifecycleOp::Restart).unwrap_err()
+        l.lifecycle(&sess_room(), LifecycleOp::Restart, LifecycleOpts::default()).unwrap_err()
       };
       assert_eq!(reply("unknown_method: unknown method chat.lifecycle"), "Restart the tmgr runner to use this from here.");
       assert_eq!(reply("forbidden: a bypass session cannot be restarted from chat"), "forbidden: a bypass session cannot be restarted from chat");
       let (l, _) = local(|_, _| Ok(json!({ "ok": true })));
-      assert_eq!(l.lifecycle(&sess_room(), LifecycleOp::Resume).unwrap_err(), "malformed response from the runner");
+      assert_eq!(l.lifecycle(&sess_room(), LifecycleOp::Resume, LifecycleOpts::default()).unwrap_err(), "malformed response from the runner");
     }
 
     #[test]

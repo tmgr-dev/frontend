@@ -183,6 +183,10 @@ pub struct RoomInfo {
   pub limit_hit: Option<tmgr_ipc::api::LimitHit>,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub switch_bypass: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub no_sandbox: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub bypass: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub manager_running: Option<bool>,
   #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_handoff_from")]
@@ -298,6 +302,14 @@ pub const MAX_ATTACHMENTS: usize = 16;
 pub const MAX_HISTORY: u32 = 500;
 pub const MAX_QUERY: usize = 256;
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LifecycleOpts {
+  #[serde(default)]
+  pub no_sandbox: bool,
+  #[serde(default)]
+  pub bypass: bool,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub struct StopOutcome {
   pub exited: bool,
@@ -320,7 +332,7 @@ pub trait ManagerBackend: Send + Sync {
   fn interrupt(&self, _room: &RoomRef) -> Result<(), String> {
     Err("controlling chats needs the local runner".into())
   }
-  fn lifecycle(&self, _room: &RoomRef, _op: LifecycleOp) -> Result<RoomRef, String> {
+  fn lifecycle(&self, _room: &RoomRef, _op: LifecycleOp, _opts: LifecycleOpts) -> Result<RoomRef, String> {
     Err("controlling chats needs the local runner".into())
   }
   fn mention_inject(&self, room: &RoomRef, mention_id: &str, confirmed_risky: bool) -> Result<(), String>;
@@ -495,6 +507,8 @@ impl ManagerBackend for StubBackend {
         capture_blocked: None,
         limit_hit: None,
         switch_bypass: false,
+        no_sandbox: false,
+        bypass: false,
         manager_running: Some(true),
         handoff_from: None,
         switch_available: false,
@@ -533,6 +547,8 @@ impl ManagerBackend for StubBackend {
           capture_blocked: None,
           limit_hit: None,
           switch_bypass: false,
+          no_sandbox: false,
+          bypass: false,
           manager_running: None,
           handoff_from: None,
           switch_available: true,

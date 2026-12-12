@@ -455,6 +455,8 @@ struct CtrlArgs<'a> {
   cancel: Option<bool>,
   name: Option<&'a str>,
   presence: Option<tmgr_ipc::chat::DialogPresenceProof>,
+  no_sandbox: Option<bool>,
+  bypass: Option<bool>,
 }
 
 struct PendingSessionCtrlReq {
@@ -2640,6 +2642,10 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     self.session_ctrl_rpc_full(room, op, CtrlArgs { question_id, ..Default::default() })
   }
 
+  pub fn lifecycle_rpc(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, no_sandbox: Option<bool>, bypass: Option<bool>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
+    self.session_ctrl_rpc_full(room, op, CtrlArgs { no_sandbox, bypass, ..Default::default() })
+  }
+
   pub fn rename_rpc(&self, room: &RoomRef, name: &str) -> Result<(), String> {
     self.session_ctrl_rpc_full(room, tmgr_ipc::session_ctrl::SessionCtrlOp::Rename, CtrlArgs { name: Some(name), ..Default::default() }).map(drop)
   }
@@ -2671,6 +2677,8 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       cancel: args.cancel,
       name: args.name.map(str::to_owned),
       presence: args.presence,
+      no_sandbox: args.no_sandbox,
+      bypass: args.bypass,
       dangerous_ack: None,
       exp_ms: now.saturating_add(if long_op { 40_000 } else { 15_000 }),
     };
@@ -3188,6 +3196,9 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
   fn session_ctrl_rpc(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, question_id: Option<&str>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     RelayEngine::session_ctrl_rpc(self, room, op, question_id)
   }
+  fn lifecycle_rpc(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, no_sandbox: Option<bool>, bypass: Option<bool>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
+    RelayEngine::lifecycle_rpc(self, room, op, no_sandbox, bypass)
+  }
 
   fn resolve_dialog_rpc(&self, room: &RoomRef, dialog_id: &str, option_index: Option<u8>, cancel: Option<bool>, presence: Option<tmgr_ipc::chat::DialogPresenceProof>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     RelayEngine::resolve_dialog_rpc(self, room, dialog_id, option_index, cancel, presence)
@@ -3267,6 +3278,8 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         capture_blocked: None,
         limit_hit: None,
         switch_bypass: false,
+        no_sandbox: false,
+        bypass: false,
         manager_running: None,
         handoff_from: None,
         switch_available: false,
@@ -3315,6 +3328,8 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           r.capture_blocked = ir.capture_blocked;
           r.limit_hit = ir.limit_hit.clone();
           r.switch_bypass = ir.switch_bypass;
+          r.no_sandbox = ir.no_sandbox;
+          r.bypass = ir.bypass;
           r.manager_running = ir.manager_running;
           r.handoff_from = ir.handoff_from.clone();
           r.switch_available = ir.switch_available;
@@ -3348,6 +3363,8 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
             capture_blocked: ir.capture_blocked,
             limit_hit: ir.limit_hit.clone(),
             switch_bypass: ir.switch_bypass,
+            no_sandbox: ir.no_sandbox,
+            bypass: ir.bypass,
             manager_running: ir.manager_running,
             handoff_from: ir.handoff_from.clone(),
             switch_available: ir.switch_available,

@@ -309,6 +309,8 @@ export interface RoomInfo {
 	capture_blocked?: CaptureBlocked;
 	limit_hit?: LimitHit;
 	switch_bypass?: boolean;
+	no_sandbox?: boolean;
+	bypass?: boolean;
 	manager_running?: boolean;
 	handoff_from?: string;
 	switch_available?: boolean;

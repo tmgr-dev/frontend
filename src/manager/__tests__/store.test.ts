@@ -2287,6 +2287,59 @@ describe('session lifecycle', () => {
 		expect(t.store.control.busy).toBe(false);
 	});
 
+	it('requestResume opens confirmation with pre-checked no_sandbox and bypass and forwards them on confirm', async () => {
+		const elevated: RoomInfo = { ...exited, no_sandbox: true, bypass: true };
+		const t = await open(elevated);
+		(t.api.lifecycle as jest.Mock).mockImplementation(async (room: RoomRef) => {
+			t.list([{ ...info(S9), state: 'working' }, info(MGR)]);
+			return { ...room, session: 's9' };
+		});
+		expect(await t.store.requestResume()).toBe(true);
+		expect(t.api.lifecycle).not.toHaveBeenCalled();
+		expect(t.store.control.open).toBe('resume');
+		expect(t.store.control.showNoSandbox).toBe(true);
+		expect(t.store.control.showBypass).toBe(true);
+		expect(t.store.control.noSandbox).toBe(true);
+		expect(t.store.control.bypass).toBe(true);
+
+		await t.store.confirmControl();
+		expect(t.api.lifecycle).toHaveBeenCalledWith(S1, 'resume', {
+			no_sandbox: true,
+			bypass: true,
+		});
+		expect(t.store.activeKey).toBe(roomKey(S9));
+	});
+
+	it('requestResume resumes plain sessions directly without opening dialog', async () => {
+		const t = await open(exited);
+		(t.api.lifecycle as jest.Mock).mockImplementation(async (room: RoomRef) => {
+			t.list([{ ...info(S9), state: 'working' }, info(MGR)]);
+			return { ...room, session: 's9' };
+		});
+		expect(await t.store.requestResume()).toBe(true);
+		expect(t.store.control.open).toBeNull();
+		expect(t.api.lifecycle).toHaveBeenCalledWith(S1, 'resume');
+	});
+
+	it('restart pre-checks inherited no_sandbox and bypass and respects checkbox toggles', async () => {
+		const elevated: RoomInfo = { ...running, no_sandbox: true, bypass: true };
+		const t = await open(elevated);
+		(t.api.lifecycle as jest.Mock).mockImplementation(async () => {
+			t.list([info(S9), info(MGR)]);
+			return S9;
+		});
+		t.store.openControl('restart');
+		expect(t.store.control.open).toBe('restart');
+		expect(t.store.control.noSandbox).toBe(true);
+		expect(t.store.control.bypass).toBe(true);
+		t.store.setControlBypass(false);
+		await t.store.confirmControl();
+		expect(t.api.lifecycle).toHaveBeenCalledWith(S1, 'restart', {
+			no_sandbox: true,
+			bypass: undefined,
+		});
+	});
+
 	it('fork keeps the old room and opens the new one', async () => {
 		const t = await open(running);
 		(t.api.lifecycle as jest.Mock).mockImplementation(async () => {

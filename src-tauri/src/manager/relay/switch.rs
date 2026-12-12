@@ -290,6 +290,9 @@ impl RelayPort for SwitchRelay {
   fn session_ctrl_rpc(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, question_id: Option<&str>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     self.cur().session_ctrl_rpc(room, op, question_id)
   }
+  fn lifecycle_rpc(&self, room: &RoomRef, op: tmgr_ipc::session_ctrl::SessionCtrlOp, no_sandbox: Option<bool>, bypass: Option<bool>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
+    self.cur().lifecycle_rpc(room, op, no_sandbox, bypass)
+  }
   fn resolve_dialog_rpc(&self, room: &RoomRef, dialog_id: &str, option_index: Option<u8>, cancel: Option<bool>, presence: Option<tmgr_ipc::chat::DialogPresenceProof>) -> Result<tmgr_ipc::session_ctrl::SessionCtrlRes, String> {
     self.cur().resolve_dialog_rpc(room, dialog_id, option_index, cancel, presence)
   }

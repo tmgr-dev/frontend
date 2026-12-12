@@ -3619,6 +3619,9 @@ html.dark .manager .tools ul {
 	font-weight: 600;
 	cursor: pointer;
 }
+.manager .swb-bypass-check + .swb-bypass-check {
+	margin-top: 6px;
+}
 
 .manager .dcard.spawn {
 	border-radius: var(--r-panel);

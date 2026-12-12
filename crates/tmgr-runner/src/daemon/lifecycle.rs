@@ -12,16 +12,47 @@ pub(super) enum Lifecycle {
     Close,
 }
 
-fn plain_resume(meta: &Meta) -> ResumeParams {
-    ResumeParams {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct LifecycleOpts {
+    pub no_sandbox: bool,
+    pub bypass: bool,
+}
+
+fn resume_params(meta: &Meta, opts: LifecycleOpts) -> Result<ResumeParams, ApiErr> {
+    if meta.no_sandbox && !opts.no_sandbox {
+        return Err(api(
+            ErrorCode::Forbidden,
+            "this session ran without the sandbox, so its conversation is in the real home; resume it with --no-sandbox",
+        ));
+    }
+    if opts.no_sandbox && !meta.no_sandbox {
+        return Err(api(
+            ErrorCode::Forbidden,
+            "this session was recorded inside the sandbox home and cannot be moved out; start from it with fork or a new session",
+        ));
+    }
+    let was_bypass = meta.permission_mode.as_deref() == Some("bypass");
+    if was_bypass && !opts.bypass {
+        return Err(api(
+            ErrorCode::Forbidden,
+            "this session ran in bypass mode; repeat with --mode bypass",
+        ));
+    }
+    if opts.bypass && !was_bypass {
+        return Err(api(
+            ErrorCode::Forbidden,
+            "cannot escalate a non-bypass session to bypass mode via resume or restart",
+        ));
+    }
+    Ok(ResumeParams {
         id: meta.id.clone(),
         cols: meta.cols,
         rows: meta.rows,
-        permission_mode: None,
-        no_sandbox: None,
+        permission_mode: opts.bypass.then(|| "bypass".to_owned()),
+        no_sandbox: opts.no_sandbox.then(tmgr_ipc::api::NoSandbox::default),
         agent_session_id: None,
         origin: None,
-    }
+    })
 }
 
 impl Runner {
@@ -29,6 +60,7 @@ impl Runner {
         self: &Arc<Self>,
         room: &RoomRef,
         op: Lifecycle,
+        opts: LifecycleOpts,
         exp_ms: u64,
     ) -> Result<Option<String>, ApiErr> {
         if room.kind != RoomKind::Session {
@@ -86,27 +118,37 @@ impl Runner {
                 restore::forget(&self.intents(), id);
                 Ok(None)
             }
-            Lifecycle::Resume => self.lifecycle_resume(&s).map(Some),
-            Lifecycle::Restart => self.lifecycle_restart(&s, exp_ms).map(Some),
+            Lifecycle::Resume => self.lifecycle_resume(&s, opts).map(Some),
+            Lifecycle::Restart => self.lifecycle_restart(&s, opts, exp_ms).map(Some),
             Lifecycle::Fork => self.lifecycle_fork(&s).map(Some),
         }
     }
 
-    fn lifecycle_resume(self: &Arc<Self>, s: &Session) -> Result<String, ApiErr> {
+    fn lifecycle_resume(
+        self: &Arc<Self>,
+        s: &Session,
+        opts: LifecycleOpts,
+    ) -> Result<String, ApiErr> {
         if !s.is_exited() {
             return Err(api(ErrorCode::Busy, "the session is still running"));
         }
-        let q = plain_resume(&lock(&s.inner).meta);
+        let q = resume_params(&lock(&s.inner).meta, opts)?;
         self.resume_session(&q).map(|r| r.session.id)
     }
 
-    fn lifecycle_restart(self: &Arc<Self>, s: &Session, exp_ms: u64) -> Result<String, ApiErr> {
+    fn lifecycle_restart(
+        self: &Arc<Self>,
+        s: &Session,
+        opts: LifecycleOpts,
+        exp_ms: u64,
+    ) -> Result<String, ApiErr> {
         if s.is_exited() {
-            return self.lifecycle_resume(s);
+            return self.lifecycle_resume(s, opts);
         }
         let meta = lock(&s.inner).meta.clone();
+        let q = resume_params(&meta, opts)?;
         if let Some(profile) = meta.profile.as_deref() {
-            self.check_resume_allowed(&meta, profile, false, &plain_resume(&meta))?;
+            self.check_resume_allowed(&meta, profile, false, &q)?;
         }
         if !self.stop_ladder(s, exp_ms) && !self.wait_session_exit(s, RESTART_RETRY_MS, exp_ms) {
             return Err(api(
@@ -116,7 +158,7 @@ impl Runner {
         }
         let end = Instant::now() + Duration::from_millis(RESTART_RETRY_MS);
         loop {
-            match self.lifecycle_resume(s) {
+            match self.lifecycle_resume(s, opts) {
                 Err(e)
                     if e.code == ErrorCode::Busy && Instant::now() < end && now_ms() < exp_ms =>
                 {
@@ -143,5 +185,65 @@ impl Runner {
             origin: None,
         })
         .map(|r| r.session.id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lifecycle_restart_validates_flags_before_stopping_even_without_profile() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = crate::daemon::manager::tests::runner(t.path());
+        let (_d, s, _rx) = crate::daemon::tests::lone_session_for("claude-code", 120, 40);
+        {
+            let mut g = lock(&s.inner);
+            g.meta.id = "s_noprofile1".into();
+            g.meta.profile = None;
+            g.meta.no_sandbox = false;
+            g.meta.permission_mode = None;
+        }
+        assert!(!s.is_exited());
+        for opts in [
+            LifecycleOpts {
+                no_sandbox: true,
+                bypass: false,
+            },
+            LifecycleOpts {
+                no_sandbox: false,
+                bypass: true,
+            },
+        ] {
+            let e = rt
+                .lifecycle_restart(&s, opts, now_ms() + 10_000)
+                .unwrap_err();
+            assert_eq!(e.code, ErrorCode::Forbidden);
+            assert_eq!(s.sig_seq.load(Ordering::SeqCst), 0);
+            assert!(!s.is_exited());
+        }
+        {
+            let mut g = lock(&s.inner);
+            g.meta.no_sandbox = true;
+            g.meta.permission_mode = Some("bypass".into());
+        }
+        for opts in [
+            LifecycleOpts::default(),
+            LifecycleOpts {
+                no_sandbox: true,
+                bypass: false,
+            },
+            LifecycleOpts {
+                no_sandbox: false,
+                bypass: true,
+            },
+        ] {
+            let e = rt
+                .lifecycle_restart(&s, opts, now_ms() + 10_000)
+                .unwrap_err();
+            assert_eq!(e.code, ErrorCode::Forbidden);
+            assert_eq!(s.sig_seq.load(Ordering::SeqCst), 0);
+            assert!(!s.is_exited());
+        }
     }
 }

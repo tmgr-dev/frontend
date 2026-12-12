@@ -84,6 +84,10 @@ pub struct SessionCtrlReq {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presence: Option<DialogPresenceProof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_sandbox: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bypass: Option<bool>,
     pub exp_ms: u64,
 }
 
@@ -118,6 +122,11 @@ impl SessionCtrlReq {
         }
         if self.op != SessionCtrlOp::ResolveDialog && self.presence.is_some() {
             return Err("unexpected presence field".into());
+        }
+        if !matches!(self.op, SessionCtrlOp::Resume | SessionCtrlOp::Restart)
+            && (self.no_sandbox.is_some() || self.bypass.is_some())
+        {
+            return Err("unexpected no_sandbox or bypass field".into());
         }
         match self.op {
             SessionCtrlOp::Rename => {
@@ -350,6 +359,8 @@ mod tests {
             dangerous_ack: None,
             name: None,
             presence: None,
+            no_sandbox: None,
+            bypass: None,
             exp_ms: 1_800_000_015_000,
         };
         stop.validate().unwrap();
@@ -388,6 +399,8 @@ mod tests {
             dangerous_ack: None,
             name: None,
             presence: None,
+            no_sandbox: None,
+            bypass: None,
             exp_ms: 1_800_000_015_000,
         };
         dismiss.validate().unwrap();
@@ -410,6 +423,8 @@ mod tests {
             dangerous_ack: None,
             name: None,
             presence: None,
+            no_sandbox: None,
+            bypass: None,
             exp_ms: 1_800_000_015_000,
         };
         resolve.validate().unwrap();
@@ -571,6 +586,19 @@ mod tests {
             }
             .validate()
             .is_err());
+            let with_flags = SessionCtrlReq {
+                no_sandbox: Some(true),
+                bypass: Some(true),
+                ..lifecycle.clone()
+            };
+            if matches!(op, SessionCtrlOp::Resume | SessionCtrlOp::Restart) {
+                with_flags.validate().unwrap();
+                let wire = serde_json::to_value(&with_flags).unwrap();
+                assert_eq!(wire["no_sandbox"], true);
+                assert_eq!(wire["bypass"], true);
+            } else {
+                assert!(with_flags.validate().is_err());
+            }
         }
         let started = SessionCtrlRes::ok_lifecycle(&req_id, "s_newsession");
         started.validate().unwrap();

@@ -41,6 +41,8 @@ fn info(room: RoomRef, title: &str, agent: Option<&str>, pct: Option<u8>) -> Roo
         capture_blocked: None,
         limit_hit: None,
         switch_bypass: false,
+        no_sandbox: false,
+        bypass: false,
         manager_running: None,
         handoff_from: None,
     }
