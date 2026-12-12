@@ -133,13 +133,16 @@ describe('Single-surface Warp layout & hover-only block chrome invariants', () =
 		expect(pane).toContain('v-if="showBlocksSurface"');
 		expect(pane).toContain("'tp-host-bg': showBlocksSurface");
 		expect(pane).toContain('tabindex="-1"');
-		expect(pane).toContain(':inert="showBlocksSurface && warpInputActive"');
+		expect(pane).toContain(':inert="showBlocksSurface"');
 		expect(pane).toContain(
-			':aria-hidden="showBlocksSurface && warpInputActive ? \'true\' : undefined"',
+			':aria-hidden="showBlocksSurface ? \'true\' : undefined"',
 		);
-		expect(pane).toContain('xterm.term.options.disableStdin = next.active;');
+		expect(pane).toContain(':running="!warpInputActive"');
 		expect(pane).toContain(
-			'xterm.term.options.disableStdin = warpDecision.value.active;',
+			'xterm.term.options.disableStdin = nextBlocksSurface;',
+		);
+		expect(pane).toContain(
+			'xterm.term.options.disableStdin = showBlocksSurface.value;',
 		);
 		expect(pane).toContain('paneEl.value?.focus({ preventScroll: true })');
 		expect(pane).toContain('@focus-terminal="focusActiveInput"');
@@ -148,6 +151,14 @@ describe('Single-surface Warp layout & hover-only block chrome invariants', () =
 		expect(pane).toContain('isAlternateScreen(xterm.term)');
 		expect(pane).toContain('blockTracker?.onAltScreen(active)');
 		expect(pane).toContain('scheduleFitAndResize()');
+		expect(pane).toContain('isWarpClearKey(event, mac)');
+		expect(pane).toContain('isWarpClearLineKey(event)');
+		expect(pane).toContain('blockTracker?.clearBlocks()');
+		expect(pane).toContain('if (!warpInputActive.value) return;');
+		expect(editor).toContain('if (props.running) return;');
+		expect(editor).toMatch(
+			/key:\s*'Ctrl-c'[\s\S]*?if\s*\(props\.running\)\s*\{[\s\S]*?emit\('interrupt'\);[\s\S]*?const sel = ed\.state\.selection\.main;/,
+		);
 		expect(pane).toContain(
 			'if (!showBlocksSurface.value || blocks.value.length === 0) return;',
 		);
@@ -159,6 +170,7 @@ describe('Single-surface Warp layout & hover-only block chrome invariants', () =
 		expect(screen).toContain('removeSession(l, target.id)');
 		expect(screen).not.toContain('clearSession(l, target.id)');
 		expect(screen).toContain('@click="selectTab(tab.id)"');
+		expect(screen).toContain('clearTerminalInPane');
 	});
 
 	it('styles blocks surface as full-height flex-1 and hides block actions until hover/selection', () => {

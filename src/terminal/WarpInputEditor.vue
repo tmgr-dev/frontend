@@ -45,7 +45,26 @@
 				git:({{ gitBranch }})
 			</span>
 			<span
-				v-if="lastExit !== null"
+				v-if="running"
+				class="wi-running"
+				data-testid="warp-running-hint"
+				title="Command running — press Ctrl+C to interrupt, or switch to Raw PTY for stdin prompts"
+			>
+				● running · ^C
+			</span>
+			<button
+				v-if="running"
+				type="button"
+				class="wi-chip"
+				title="Switch to interactive Raw PTY for stdin prompts or REPLs"
+				data-testid="warp-running-raw-pty"
+				@mousedown.prevent
+				@click="$emit('toggle-mode')"
+			>
+				Raw PTY
+			</button>
+			<span
+				v-else-if="lastExit !== null"
 				class="wi-exit"
 				:class="lastExit === 0 ? 'ok' : 'err'"
 				:title="`Last exit code: ${lastExit}`"
@@ -192,9 +211,10 @@
 				type: Number as PropType<number | null>,
 				default: null,
 			},
+			running: { type: Boolean, default: false },
 			toggleHint: { type: String, default: '⌘⇧I' },
 			historyHint: { type: String, default: '⌘R' },
-			aiHint: { type: String, default: '⌘K' },
+			aiHint: { type: String, default: '# prompt' },
 			historyNavPrev: {
 				type: Function as PropType<(current: string) => string | null>,
 				default: undefined,
@@ -274,6 +294,7 @@
 			};
 
 			const submitText = (text: string) => {
+				if (props.running) return;
 				if (inputMode.value === 'ai') {
 					const trimmed = text.trim();
 					if (!trimmed) {
@@ -355,6 +376,10 @@
 						{
 							key: 'Ctrl-c',
 							run: (ed) => {
+								if (props.running) {
+									emit('interrupt');
+									return true;
+								}
 								const sel = ed.state.selection.main;
 								if (!sel.empty) return false;
 								if (ed.state.doc.length > 0) {

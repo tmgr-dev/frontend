@@ -5,6 +5,7 @@ import {
 	truncateOutput,
 } from './redact';
 import type { ShellStateView } from './types';
+import { isInteractiveCommand } from './warpInput';
 
 export type BlockStatus = 'running' | 'done';
 
@@ -531,7 +532,14 @@ export const mergeViewportDelta = (
 		maxLines,
 	).map((l) => l.text);
 
+const CLEAR_COMMAND_RE = /^\s*(?:clear|reset)\s*$/;
+
+export const isClearCommand = (command: string): boolean =>
+	CLEAR_COMMAND_RE.test(command);
+
 const PROMPT_SIGIL_BOUNDARY_RE = /(?:^|\s)[%$#❯➜>]$/;
+const BARE_USER_HOST_PROMPT_RE =
+	/^(?:\([^)]+\)\s+)?[A-Za-z0-9._-]+@[A-Za-z0-9._-]+(?:\s+\S+|:\S*)\s*[%$#❯➜]$/;
 
 const promptSigil = (prompt: string): string | null => {
 	const t = prompt.trimEnd();
@@ -841,7 +849,10 @@ const findVerifiedPromptSuffixStart = (
 		}
 		return -1;
 	}
-	return PROMPT_SIGIL_BOUNDARY_RE.test(trimmed) ? 0 : -1;
+	return PROMPT_SIGIL_BOUNDARY_RE.test(trimmed) ||
+		BARE_USER_HOST_PROMPT_RE.test(trimmed)
+		? 0
+		: -1;
 };
 
 const isPositivelyPromptLine = (
@@ -1307,6 +1318,45 @@ const stripBoundaryCommandAndPrompt = (
 				extractedPrompt = lpTrim;
 				result = result.slice(0, -1);
 				strippedPrompt = true;
+			}
+		}
+	}
+	if (!strippedPrompt && result.length > 0) {
+		const allowGeneralPromptStrip =
+			trailingPromptLine !== null || quarantineTrailingTyped;
+		if (allowGeneralPromptStrip) {
+			const lastLine = result[result.length - 1];
+			const lastTrimmed = lastLine.text.trimEnd();
+			if (
+				isPositivelyPromptLine(
+					lastTrimmed,
+					true,
+					lastPromptText,
+					command,
+					cwdChanged,
+					cwd,
+					prevCwd,
+				)
+			) {
+				const suffixStart = findVerifiedPromptSuffixStart(
+					lastTrimmed,
+					lastPromptText,
+					cwdChanged,
+					cwd,
+					prevCwd,
+				);
+				if (suffixStart > 0) {
+					extractedPrompt = lastTrimmed.slice(suffixStart);
+					result[result.length - 1] = sliceStyledLinePrefix(
+						lastLine,
+						suffixStart,
+					);
+					strippedPrompt = true;
+				} else if (suffixStart === 0) {
+					extractedPrompt = lastTrimmed;
+					result = result.slice(0, -1);
+					strippedPrompt = true;
+				}
 			}
 		}
 	}
@@ -2370,7 +2420,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		const isAlt =
 			altScreenActive ||
 			sawAltScreenSinceLastBlock ||
-			term.buffer.active.type === 'alternate';
+			term.buffer.active.type === 'alternate' ||
+			isInteractiveCommand(command);
 		sawAltScreenSinceLastBlock = false;
 		const block: CommandBlock = {
 			id: `blk-${nextSeq++}`,
@@ -2558,6 +2609,29 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		return block;
 	};
 
+	const clearBlocks = () => {
+		for (const b of list) disposeBlockMarkers(b);
+		pendingPromptMarker?.dispose();
+		pendingCommandMarker?.dispose();
+		pendingPromptMarker = null;
+		pendingCommandMarker = null;
+		list = [];
+		activeBlockId = null;
+		activeStartedMs = null;
+		const vp = readStyledViewportLines(term);
+		baselineViewport = vp;
+		lastViewport = vp;
+		capturedLines = [];
+		capturedFromIdenticalFallback = false;
+		pendingTails = [];
+		unclaimedLines = [];
+		lastSettledBlockId = null;
+		seededAlreadySettled = false;
+		pendingSubmittedCommand = null;
+		identicalViewportCandidate = [];
+		notify();
+	};
+
 	const finishBlock = (
 		exitCode: number | null,
 		finishedAt: number,
@@ -2566,6 +2640,13 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		fallback?: { command: string; cwd: string; startedAt: number },
 	) => {
 		let block = findBlock(activeBlockId);
+		if (
+			(block && isClearCommand(block.command)) ||
+			(fallback && isClearCommand(fallback.command))
+		) {
+			clearBlocks();
+			return;
+		}
 		if (!block && fallback) {
 			block = openBlock(
 				fallback.command,
@@ -2580,7 +2661,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		const wasInteractive = Boolean(
 			block.interactive ||
 			altScreenActive ||
-			term.buffer.active.type === 'alternate',
+			term.buffer.active.type === 'alternate' ||
+			isInteractiveCommand(block.command),
 		);
 		if (wasInteractive) {
 			block.interactive = true;
@@ -2780,6 +2862,10 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 				notify();
 				return true;
 			}
+			if (isClearCommand(command)) {
+				clearBlocks();
+				return true;
+			}
 			openBlock(command, currentCwd, now(), true);
 			return true;
 		}
@@ -2812,6 +2898,10 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 
 			if (state.running) {
 				const { command, cwd, startedMs } = state.running;
+				if (isClearCommand(command)) {
+					clearBlocks();
+					return;
+				}
 				const current = findBlock(activeBlockId);
 				if (
 					!current ||
@@ -2828,6 +2918,10 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 				const key = `${startedMs}:${command}:${exit ?? ''}:${durationMs ?? ''}`;
 				if (key !== lastFinishedKey) {
 					lastFinishedKey = key;
+					if (isClearCommand(command)) {
+						clearBlocks();
+						return;
+					}
 					const finishedAt =
 						durationMs !== undefined ? startedMs + durationMs : now();
 					finishBlock(exit ?? 0, finishedAt, durationMs ?? null, false, {
@@ -3097,6 +3191,18 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 		onSubmittedCommand(command: string) {
 			const trimmed = command.trim();
 			if (!trimmed) return;
+			if (lastPromptText === '') {
+				const { prefix: cursorLine, rprompt } = currentCursorPromptInfo();
+				if (cursorLine && cursorLine.trim() !== '') {
+					setLastPrompt(cursorLine, true);
+					lastRpromptText = rprompt;
+					awaitingPromptCapture = false;
+				}
+			}
+			if (isClearCommand(trimmed)) {
+				clearBlocks();
+				return;
+			}
 			if (baselineViewport.length === 0) {
 				const vp = readStyledViewportLines(term);
 				if (vp.length > 0) {
@@ -3163,6 +3269,8 @@ export const createBlockTracker = (options: BlockTrackerOptions) => {
 			}
 			return null;
 		},
+
+		clearBlocks,
 
 		reset() {
 			for (const b of list) disposeBlockMarkers(b);
