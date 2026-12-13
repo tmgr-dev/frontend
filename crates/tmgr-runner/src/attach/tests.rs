@@ -290,9 +290,14 @@ fn toggles() {
     assert!(v.help);
     v.apply(Cmd::Sidebar);
     assert_eq!(v.sidebar, Some(false));
-    v.width = 80;
+    v.width = 90;
     v.sidebar = None;
     v.apply(Cmd::Sidebar);
+    assert_eq!(v.sidebar, Some(true));
+    v.apply(Cmd::Zoom);
+    v.width = 80;
+    v.apply(Cmd::Sidebar);
+    assert!(v.sidebar_shown());
     assert_eq!(v.sidebar, Some(true));
     v.apply(Cmd::ScrollMode);
     assert!(v.scroll.is_some());
@@ -4805,13 +4810,18 @@ fn sidebar_keys_resize_within_bounds() {
 fn sidebar_never_squeezes_panes_below_the_minimum_on_a_narrow_terminal() {
     let mut v = wide_view();
     v.sidebar_w = Some(MAX_SIDEBAR_WIDTH);
-    let area = Rect::new(0, 0, 70, 20);
+    let area = Rect::new(0, 0, 90, 20);
+    v.width = 90;
+    v.sidebar = Some(true);
     let lay = layout(area, &v);
     assert_eq!(lay.sidebar.unwrap().width, 60);
     assert!(lay.panes[0].outer.width >= 10);
-    let area = Rect::new(0, 0, 40, 20);
-    let lay = layout(area, &v);
-    assert!(lay.panes[0].outer.width >= 10);
+    let narrow = Rect::new(0, 0, 50, 20);
+    v.width = 50;
+    v.apply(Cmd::Sidebar);
+    let lay = layout(narrow, &v);
+    assert_eq!(lay.sidebar.unwrap().width, 50);
+    assert!(lay.panes.is_empty());
 }
 
 #[test]
@@ -4908,9 +4918,9 @@ fn a_lost_release_does_not_leave_the_drag_stuck() {
 #[test]
 fn dragged_width_is_capped_to_what_the_terminal_can_show() {
     let mut v = wide_view();
-    v.width = 50;
+    v.width = 90;
     v.sidebar = Some(true);
-    let area = Rect::new(0, 0, 50, 20);
+    let area = Rect::new(0, 0, 90, 20);
     let edge = layout(area, &v).sidebar.unwrap().right();
     v.on_mouse(
         area,
@@ -4919,12 +4929,12 @@ fn dragged_width_is_capped_to_what_the_terminal_can_show() {
     );
     v.on_mouse(
         area,
-        ev(32, 49, 5, false),
+        ev(32, 89, 5, false),
         &mouse_info(MouseMode::default(), 0),
     );
-    assert_eq!(v.sidebar_width(), 40);
+    assert_eq!(v.sidebar_width(), MAX_SIDEBAR_WIDTH);
     v.apply(Cmd::SidebarNarrower);
-    assert_eq!(v.sidebar_width(), 38);
+    assert_eq!(v.sidebar_width(), MAX_SIDEBAR_WIDTH - 2);
 }
 
 fn fg_of(term: &Terminal<TestBackend>, glyph: &str) -> Option<ratatui::style::Color> {

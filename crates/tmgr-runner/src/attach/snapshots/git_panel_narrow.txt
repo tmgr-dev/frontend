@@ -11,4 +11,4 @@
 │ read-only: nothing is committed, pushed or checked out   │
 ╰──────────────────────────────────────────────────────────╯
 ╰──────────────────────────────────────────────────────────╯
- dev-server · waiting · Ctrl-] ?
+ dev-server                                        ^]b list

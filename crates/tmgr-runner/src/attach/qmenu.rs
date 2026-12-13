@@ -3,7 +3,7 @@ use super::palette::{esc_key, Key};
 use super::render::{button_style, dim, put};
 use super::theme::colors;
 use super::title::clip;
-use super::view::{contains, header_button, Control, MouseOut, ViewState};
+use super::view::{contains, header_button, modal_width, Control, MouseOut, ViewState};
 use crate::questions::{context_lines, short_age, Entry, Status};
 use crate::sanitize::sanitize_text;
 use ratatui::buffer::Buffer;
@@ -562,7 +562,7 @@ pub(crate) fn qgeom(area: Rect, st: &ViewState) -> Option<QGeom> {
     let menu = st.qmenu.as_ref()?;
     let rows = st.qmenu_rows(menu);
     let n = rows.len();
-    let w = MAX_WIDTH.min(area.width);
+    let w = modal_width(area.width, MAX_WIDTH);
     if w < 24 || area.height < 8 {
         return None;
     }

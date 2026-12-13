@@ -109,6 +109,6 @@ pub use view::{
     header_button, layout, sidebar_button, slot_control, template_slot, Confirm, Control, Hit,
     Layout, LayoutPrefs, Machine, MachineState, MouseOut, PaneInfo, PaneRect, Rename, RenameEdit,
     ScrollState, SessionRow, SidebarEdit, SidebarItem, SidebarLayout, SidebarLine, TabItem,
-    TabPrefs, ViewState, LOCAL_SECTION,
+    TabPrefs, ViewState, LOCAL_SECTION, NARROW_COLS,
 };
 pub use watch::{duration_label, WatchState, WatchStatus};
