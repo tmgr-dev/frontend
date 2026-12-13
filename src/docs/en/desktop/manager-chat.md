@@ -103,7 +103,7 @@ tmgr run --agent claude-code --cwd ~/acme-site --no-sandbox
 
 ## Talk to an agent {#chat}
 
-Pick a session in the sidebar. Its state shows next to it: **Working**, **Waiting for you**, **Needs permission**, **Asked a question**, **Failed**, **Idle** or **Done**. When an agent hits its provider quota, the sidebar shows a **Rate limit** badge and the chat displays a **Usage limit reached** banner with a quick **Switch agent** button. Sessions that need permission, asked a question or failed are grouped under **Needs you**. **Group by machine** in the sidebar puts sessions under the computer they run on. Scrolling through earlier days in a chat shows a floating date pill near the top that fades out when scrolling stops.
+Pick a session in the sidebar. Its state shows next to it: **Working**, **Waiting for you**, **Needs permission**, **Asked a question**, **Failed**, **Idle** or **Done**. When an agent hits its provider quota, the sidebar shows a **Rate limit** badge and the chat displays a **Usage limit reached** banner with a quick **Switch agent** button. Sessions that need permission, asked a question or failed are grouped under **Needs you**, and a collapsed **Closed (N)** section shows an unread badge if any closed session has unread messages. **Group by machine** in the sidebar puts sessions under the computer they run on. Scrolling through earlier days in a chat shows a floating date pill near the top that fades out when scrolling stops.
 
 In the chat header, **Rename** in **More actions** changes the chat name, and a **Chat | PTY** toggle (`Cmd+Shift+T` / `Ctrl+Alt+Shift+T`) switches directly between structured Manager Chat and the live interactive terminal view — for local sessions and for remote agent sessions over the E2E encrypted relay on paired Desktop and Mobile devices (with an iOS special-keys keyboard bar on mobile; remote PTY needs tmgr 1.0.261+). The agent settings in the header have **Reasoning effort**, which you can change while the session waits or is idle.
 
@@ -198,9 +198,11 @@ The pinned chat at the top of the sidebar, under **Pinned**, is the Manager. It 
 
 ```sh
 tmgr manager start
+tmgr manager stop
+tmgr manager restart --agent codex
 ```
 
-It runs Claude Code by default; `--agent codex` runs Codex. Without it, your messages to the Manager show **Not delivered**. Sessions you start with **New session** do not need the Manager.
+It runs Claude Code by default; `--agent codex` runs Codex. `stop` and `restart` also accept `--kill` to force-stop the manager, and `restart` accepts `--top` or `--no-top` (needs tmgr 1.0.265+). Without it, your messages to the Manager show **Not delivered**. Sessions you start with **New session** do not need the Manager.
 
 ## The terminal view {#attach}
 

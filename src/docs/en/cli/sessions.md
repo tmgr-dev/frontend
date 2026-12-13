@@ -43,6 +43,8 @@ To open the live full-screen view, with no session it picks the newest running o
 tmgr attach
 ```
 
+On narrow terminals (`< 90` columns, such as mobile SSH apps), `tmgr attach` switches to a full-width active pane by default with a compact status bar; press `Ctrl-] b` to toggle the full-width sessions list and `Enter` to return to the active pane (tmgr 1.0.265+).
+
 ## Rename a session {#rename}
 
 The id stays the same. The new name must be unique among your sessions.
