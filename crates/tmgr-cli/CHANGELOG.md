@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.265
+
+- `tmgr attach`: Mobile-shell friendly narrow layout (`< 90` cols) — starts with a 100%-width active session pane, toggles a 100%-width `SESSIONS` list via `Ctrl-] b` (auto-closing back to the full-width pane on `Enter`/`Esc`/click), keeps a compact single-line-safe footer and clamped modals without touching saved desktop sidebar preferences, and routes `Ctrl-] r` on exited `bypass`/`no_sandbox` sessions through the confirmation prompt.
+- Runner & CLI: Widen `session_ctrl` TTL, mark dropped rooms exited, and improve manager stop/restart ergonomics. Restart the runner to apply.
+
 ## 1.0.264
 
 - Runner & CLI: Inherit `no_sandbox` and permission bypass settings on session resume/restart with explicit confirmation, and format `attach_device` cache `RoomInfo` fields cleanly. Restart the runner to apply.
