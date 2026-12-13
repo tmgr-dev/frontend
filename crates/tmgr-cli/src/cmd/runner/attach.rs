@@ -7014,9 +7014,6 @@ mod tests {
         fn snapshot(&self, _: &str) -> Option<&tmgr_ipc::api::Snapshot> {
             None
         }
-        fn dropped(&self, _: &str) -> u64 {
-            0
-        }
     }
 
     fn render_lines(v: &ViewState, cols: u16, rows: u16) -> Vec<String> {
@@ -7025,11 +7022,7 @@ mod tests {
         term.draw(|f| render(f, v, &EmptyScreens)).unwrap();
         let buf = term.backend().buffer();
         (0..rows)
-            .map(|y| {
-                (0..cols)
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect::<String>()
-            })
+            .map(|y| (0..cols).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect()
     }
 
@@ -7040,6 +7033,8 @@ mod tests {
             state: State {
                 kind: StateKind::Working,
                 since_ms: 0,
+                detail: None,
+                exit_code: None,
             },
             age: "1m".into(),
             you: None,
@@ -7103,17 +7098,19 @@ mod tests {
         v.width = 50;
         v.set_initial("s1");
         v.questions.push(tmgr_runner::questions::Entry {
-            id: "q1".into(),
-            session_id: "s1".into(),
-            session_name: "very-long-mobile-session-name-alpha".into(),
-            kind: tmgr_runner::questions::Kind::Question,
-            text: "Ship it?".into(),
+            q: tmgr_runner::questions::Question {
+                id: "q1".into(),
+                session: "s1".into(),
+                text: "Ship it?".into(),
+                asked_s: 0,
+                origin: tmgr_runner::questions::Origin::Rule,
+                user: String::new(),
+                reply: String::new(),
+                item: String::new(),
+                pos: 0,
+                turn: 0,
+            },
             status: tmgr_runner::questions::Status::Open,
-            created_ms: 0,
-            updated_ms: 0,
-            context_id: None,
-            context_line: None,
-            context: Vec::new(),
         });
 
         let lines = render_lines(&v, 50, 20);
@@ -7135,24 +7132,22 @@ mod tests {
             v.width = cols;
             v.set_initial("s1");
 
+            let assert_clamped = |lines: &[String], title: &str| {
+                let line = lines.iter().find(|l| l.contains(title)).unwrap();
+                let chars: Vec<char> = line.chars().collect();
+                assert_eq!(chars.len(), usize::from(cols), "{line:?}");
+                assert_eq!(chars[1], '╭', "{line:?}");
+                assert_eq!(chars[chars.len() - 2], '╮', "{line:?}");
+            };
+
             v.help = true;
             let lines = render_lines(&v, cols, 24);
-            assert!(lines.iter().any(|l| l.contains("Keys")));
-            assert!(lines
-                .iter()
-                .find(|l| l.contains("Keys"))
-                .unwrap()
-                .starts_with(' '));
+            assert_clamped(&lines, "Keys");
             v.help = false;
 
             v.open_templates();
             let lines = render_lines(&v, cols, 24);
-            assert!(lines.iter().any(|l| l.contains("Templates")));
-            assert!(lines
-                .iter()
-                .find(|l| l.contains("Templates"))
-                .unwrap()
-                .starts_with(' '));
+            assert_clamped(&lines, "Session templates");
             v.palette = None;
 
             let dir = tempfile::tempdir().unwrap();
@@ -7160,30 +7155,18 @@ mod tests {
             let mut nv = dialog_view(Some(&path));
             nv.width = cols;
             let lines = render_lines(&nv, cols, 28);
-            assert!(lines.iter().any(|l| l.contains("New session")));
-            assert!(lines
-                .iter()
-                .find(|l| l.contains("New session"))
-                .unwrap()
-                .starts_with(' '));
+            assert_clamped(&lines, "New session");
 
             v.open_past_prompt(TypedPrompt::new(
                 vec!["Resume session with --no-sandbox".into()],
                 tmgr_runner::attach::PrivAsk {
-                    warnings: vec!["warning: no sandbox enabled".into()],
+                    warnings: vec!["warning: no sandbox enabled"],
                     prompt: "Type no-sandbox to continue:".into(),
-                    expect: "no-sandbox".into(),
-                    mask: false,
-                    cooldown: false,
+                    word: "no-sandbox",
                 },
             ));
             let lines = render_lines(&v, cols, 24);
-            assert!(lines.iter().any(|l| l.contains("Confirm")));
-            assert!(lines
-                .iter()
-                .find(|l| l.contains("Confirm"))
-                .unwrap()
-                .starts_with(' '));
+            assert_clamped(&lines, "Confirm");
         }
     }
 
@@ -7223,7 +7206,10 @@ mod tests {
             assert!(layout(narrow, &v).sidebar.is_none());
             v.apply(Cmd::Sidebar);
             assert!(v.enter_sidebar(narrow));
-            assert_eq!(v.edit_sidebar(narrow, b"j\r"), SidebarEdit::Select("s2".into()));
+            assert_eq!(
+                v.edit_sidebar(narrow, b"j\r"),
+                SidebarEdit::Select("s2".into())
+            );
             assert!(layout(narrow, &v).sidebar.is_none());
 
             assert_eq!(v.prefs().sidebar, saved);
