@@ -38,6 +38,10 @@ const PROMPT_WAIT: Duration = Duration::from_secs(90);
 pub enum ManagerCmd {
     /// [experimental] Start the manager agent in a sandboxed session (one per machine)
     Start(ManagerStartArgs),
+    /// [experimental] Stop the running manager session, if any
+    Stop(ManagerStopArgs),
+    /// [experimental] Restart the manager session (stops the current one if running, then starts it)
+    Restart(ManagerRestartArgs),
     /// [experimental] Show the running manager session, if any
     Status,
     /// [experimental] Pair machines for the cross-machine manager RPC
@@ -77,6 +81,35 @@ pub struct ManagerStartArgs {
     /// Run the manager without the sandbox and in bypass mode, after the follower PIN (terminal only)
     #[arg(long)]
     pub unrestricted: bool,
+}
+
+#[derive(Args)]
+pub struct ManagerStopArgs {
+    /// Send SIGKILL instead of SIGINT/SIGTERM
+    #[arg(long)]
+    pub kill: bool,
+}
+
+#[derive(Args)]
+pub struct ManagerRestartArgs {
+    /// Agent to run as the manager (defaults to the running manager's agent, or claude-code)
+    #[arg(long, value_enum)]
+    pub agent: Option<ManagerAgent>,
+    /// Folder to start in (defaults to the running manager's folder, or the private manager folder)
+    #[arg(long, value_name = "DIR")]
+    pub cwd: Option<PathBuf>,
+    /// Session name (defaults to the running manager's name, or "manager")
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Make this manager the top manager that can reach managers on other machines
+    #[arg(long, conflicts_with = "no_top")]
+    pub top: bool,
+    /// Stop being the top manager (default: leave the setting as it is)
+    #[arg(long)]
+    pub no_top: bool,
+    /// Send SIGKILL instead of SIGINT/SIGTERM when stopping the current manager
+    #[arg(long)]
+    pub kill: bool,
 }
 
 const UNRESTRICTED_WORD: &str = "unrestricted";
@@ -194,7 +227,7 @@ impl ManagerStartArgs {
     }
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum ManagerAgent {
     #[value(name = "claude-code")]
     ClaudeCode,
@@ -210,11 +243,22 @@ impl ManagerAgent {
             ManagerAgent::Agy => "agy",
         }
     }
+
+    fn from_profile(profile: Option<&str>) -> Option<Self> {
+        match profile {
+            Some("claude-code") => Some(ManagerAgent::ClaudeCode),
+            Some("codex") => Some(ManagerAgent::Codex),
+            Some("agy") => Some(ManagerAgent::Agy),
+            _ => None,
+        }
+    }
 }
 
 pub(super) fn run(o: &Opts, cmd: &ManagerCmd) -> Result<i32> {
     match cmd {
         ManagerCmd::Start(a) => start(o, a),
+        ManagerCmd::Stop(a) => stop(o, a),
+        ManagerCmd::Restart(a) => restart(o, a),
         ManagerCmd::Status => status(o),
         ManagerCmd::Machine { cmd } => super::manager_machine::run(o, cmd),
         ManagerCmd::SpawnKeys { cmd } => super::manager_spawn_keys::run(o, cmd),
@@ -315,14 +359,129 @@ fn finish_start(
     Ok(emit(o, data, text))
 }
 
+fn find_live_manager(c: &mut tmgr_runner::client::Client) -> Result<Option<SessionInfo>> {
+    Ok(c.list()
+        .map_err(rerr)?
+        .into_iter()
+        .find(|s| s.manager && s.state.kind != StateKind::Exited))
+}
+
+fn wait_manager_exit(c: &mut tmgr_runner::client::Client, id: &str, max: Duration) -> Result<bool> {
+    let end = Instant::now() + max;
+    loop {
+        if c.list()
+            .map_err(rerr)?
+            .into_iter()
+            .find(|s| s.id == id)
+            .is_none_or(|s| s.state.kind == StateKind::Exited)
+        {
+            return Ok(true);
+        }
+        if Instant::now() >= end {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn stop_manager_session(
+    c: &mut tmgr_runner::client::Client,
+    s: &SessionInfo,
+    kill: bool,
+) -> Result<&'static str> {
+    let mut signal = if kill { "kill" } else { "int" };
+    c.kill(&s.id, signal).map_err(rerr)?;
+    let mut exited = wait_manager_exit(c, &s.id, Duration::from_secs(10))?;
+    if !exited && !kill {
+        signal = "term";
+        c.kill(&s.id, signal).map_err(rerr)?;
+        exited = wait_manager_exit(c, &s.id, Duration::from_secs(5))?;
+    }
+    if !exited {
+        return Err(
+            Error::conflict(format!("manager {} is still running", s.id))
+                .hint(format!("{} manager stop --kill", super::bin())),
+        );
+    }
+    Ok(signal)
+}
+
+fn resolve_restart_args(a: &ManagerRestartArgs, prev: Option<&SessionInfo>) -> ManagerStartArgs {
+    let agent = a
+        .agent
+        .or_else(|| prev.and_then(|s| ManagerAgent::from_profile(s.profile.as_deref())))
+        .unwrap_or(ManagerAgent::ClaudeCode);
+    let cwd = a.cwd.clone().or_else(|| {
+        prev.filter(|s| !s.cwd.is_empty())
+            .map(|s| PathBuf::from(&s.cwd))
+    });
+    let name = a
+        .name
+        .clone()
+        .or_else(|| prev.filter(|s| !s.name.is_empty()).map(|s| s.name.clone()))
+        .unwrap_or_else(|| "manager".to_string());
+    ManagerStartArgs {
+        agent,
+        cwd,
+        name,
+        top: a.top,
+        no_top: a.no_top,
+        unrestricted: false,
+    }
+}
+
+fn connect_if_running(dir: &Path) -> Result<Option<tmgr_runner::client::Client>> {
+    match tmgr_runner::client::Client::connect(dir) {
+        Ok(c) => Ok(Some(c)),
+        Err(e) if super::is_down(&e) => Ok(None),
+        Err(e) => Err(rerr(e)),
+    }
+}
+
+fn stop(o: &Opts, a: &ManagerStopArgs) -> Result<i32> {
+    let cfg = runner_config()?;
+    let Some(mut c) = connect_if_running(&cfg.dir)? else {
+        return Ok(emit(
+            o,
+            json!({"stopped": false, "running": false}),
+            "no manager is running",
+        ));
+    };
+    let Some(s) = find_live_manager(&mut c)? else {
+        return Ok(emit(
+            o,
+            json!({"stopped": false, "running": false}),
+            "no manager is running",
+        ));
+    };
+    let signal = stop_manager_session(&mut c, &s, a.kill)?;
+    Ok(emit(
+        o,
+        json!({"stopped": true, "id": s.id, "name": s.name, "signal": signal}),
+        format!("manager {} stopped", s.id),
+    ))
+}
+
+fn restart(o: &Opts, a: &ManagerRestartArgs) -> Result<i32> {
+    let cfg = runner_config()?;
+    let prev = match connect_if_running(&cfg.dir)? {
+        Some(mut c) => {
+            let live = find_live_manager(&mut c)?;
+            if let Some(ref s) = live {
+                stop_manager_session(&mut c, s, a.kill)?;
+            }
+            live
+        }
+        None => None,
+    };
+    let start_args = resolve_restart_args(a, prev.as_ref());
+    start(o, &start_args)
+}
+
 fn status(o: &Opts) -> Result<i32> {
     let cfg = runner_config()?;
     let mut c = connect(&cfg)?;
-    let live = c
-        .list()
-        .map_err(rerr)?
-        .into_iter()
-        .find(|s| s.manager && s.state.kind != StateKind::Exited);
+    let live = find_live_manager(&mut c)?;
     Ok(match live {
         Some(s) => {
             let unrestricted = is_unrestricted(&s);
@@ -757,6 +916,97 @@ mod tests {
         assert_eq!(start_args(&["--top"]).unwrap().top_choice(), Some(true));
         assert_eq!(start_args(&["--no-top"]).unwrap().top_choice(), Some(false));
         assert!(start_args(&["--top", "--no-top"]).is_err());
+    }
+
+    fn manager_cmd(extra: &[&str]) -> std::result::Result<ManagerCmd, clap::Error> {
+        #[derive(clap::Parser)]
+        struct W {
+            #[command(subcommand)]
+            cmd: ManagerCmd,
+        }
+        use clap::Parser;
+        W::try_parse_from(std::iter::once("manager").chain(extra.iter().copied())).map(|w| w.cmd)
+    }
+
+    #[test]
+    fn stop_and_restart_subcommands_parse_cleanly() {
+        match manager_cmd(&["stop"]).unwrap() {
+            ManagerCmd::Stop(a) => assert!(!a.kill),
+            _ => panic!("expected Stop"),
+        }
+        match manager_cmd(&["stop", "--kill"]).unwrap() {
+            ManagerCmd::Stop(a) => assert!(a.kill),
+            _ => panic!("expected Stop"),
+        }
+        match manager_cmd(&["restart"]).unwrap() {
+            ManagerCmd::Restart(a) => {
+                assert_eq!(a.agent, None);
+                assert!(!a.top);
+                assert!(!a.no_top);
+                assert!(!a.kill);
+            }
+            _ => panic!("expected Restart"),
+        }
+        match manager_cmd(&["restart", "--agent", "codex", "--top"]).unwrap() {
+            ManagerCmd::Restart(a) => {
+                assert_eq!(a.agent, Some(ManagerAgent::Codex));
+                assert!(a.top);
+                assert!(!a.no_top);
+            }
+            _ => panic!("expected Restart"),
+        }
+        match manager_cmd(&["restart", "--agent", "agy", "--no-top", "--kill"]).unwrap() {
+            ManagerCmd::Restart(a) => {
+                assert_eq!(a.agent, Some(ManagerAgent::Agy));
+                assert!(!a.top);
+                assert!(a.no_top);
+                assert!(a.kill);
+            }
+            _ => panic!("expected Restart"),
+        }
+        assert!(manager_cmd(&["restart", "--top", "--no-top"]).is_err());
+    }
+
+    #[test]
+    fn restart_preserves_running_manager_agent_and_top_unless_overridden() {
+        let prev: SessionInfo = serde_json::from_value(json!({
+            "id": "s_mmmmmmmmmm", "name": "boss", "argv": ["/bin/sh"], "cwd": "/srv/mgr",
+            "profile": "codex", "state": {"kind": "working", "since_ms": 1},
+            "created_ms": 1, "cols": 80, "rows": 24, "shim_pid": 1, "child_pid": 2,
+            "manager": true,
+        }))
+        .unwrap();
+
+        let bare = match manager_cmd(&["restart"]).unwrap() {
+            ManagerCmd::Restart(a) => a,
+            _ => unreachable!(),
+        };
+        let preserved = resolve_restart_args(&bare, Some(&prev));
+        assert_eq!(preserved.agent, ManagerAgent::Codex);
+        assert_eq!(preserved.cwd, Some(PathBuf::from("/srv/mgr")));
+        assert_eq!(preserved.name, "boss");
+        assert_eq!(preserved.top_choice(), None);
+        assert!(!preserved.unrestricted);
+
+        let fallback = resolve_restart_args(&bare, None);
+        assert_eq!(fallback.agent, ManagerAgent::ClaudeCode);
+        assert_eq!(fallback.cwd, None);
+        assert_eq!(fallback.name, "manager");
+        assert_eq!(fallback.top_choice(), None);
+
+        let switch = match manager_cmd(&["restart", "--agent", "agy", "--top"]).unwrap() {
+            ManagerCmd::Restart(a) => a,
+            _ => unreachable!(),
+        };
+        let overridden = resolve_restart_args(&switch, Some(&prev));
+        assert_eq!(overridden.agent, ManagerAgent::Agy);
+        assert_eq!(overridden.top_choice(), Some(true));
+    }
+
+    #[test]
+    fn connect_if_running_returns_none_when_runner_socket_is_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(connect_if_running(dir.path()).unwrap().is_none());
     }
 
     fn listed(top: Option<bool>) -> Vec<Value> {

@@ -12,7 +12,7 @@ pub const SESSION_CTRL_V: u8 = 1;
 pub const RELAY_REQ_KIND: &str = "session_ctrl_req";
 pub const RELAY_RES_KIND: &str = "session_ctrl_res";
 pub const MAX_RELAY_PAYLOAD_BYTES: usize = 8192;
-pub const MAX_TTL_MS: u64 = 60_000;
+pub const MAX_TTL_MS: u64 = 300_000;
 
 pub fn valid_session_ctrl_req_id(s: &str) -> bool {
     s.strip_prefix("sc_")

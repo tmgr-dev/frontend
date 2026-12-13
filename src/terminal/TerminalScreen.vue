@@ -46,11 +46,11 @@
 					class="ts-ib ts-polish ts-ac"
 					:class="{ on: warpInput }"
 					:aria-pressed="warpInput"
-					:title="`Pinned Warp Input editor at prompt (${modKey}⇧I to toggle Classic PTY)`"
+					:title="`Pinned Command Blocks editor at prompt (${modKey}⇧I to toggle Classic PTY)`"
 					data-testid="warp-input-toggle"
 					@click="toggleWarpInput"
 				>
-					Warp Input
+					Blocks Mode
 				</button>
 				<button
 					type="button"
@@ -283,7 +283,8 @@
 							@change="toggleWarpInput"
 						/>
 						<span
-							>Pinned Warp Input editor (with automatic raw-PTY fallback)</span
+							>Pinned Command Blocks editor (with automatic raw-PTY
+							fallback)</span
 						>
 					</label>
 					<div class="hint">
@@ -348,7 +349,7 @@
 						><kbd>{{ modKey }}K</kbd> AI command</span
 					>
 					<span
-						><kbd>{{ modKey }}⇧I</kbd> Warp / Classic PTY</span
+						><kbd>{{ modKey }}⇧I</kbd> Blocks / Classic PTY</span
 					>
 					<span
 						><kbd>{{ modKey }}⇧K</kbd> switch terminal</span

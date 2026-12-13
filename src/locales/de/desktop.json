@@ -791,7 +791,7 @@
 		"toastReview": "Prüfen"
 	},
 	"terminal": {
-		"warpModeLabel": "Warp Mode (Blocks & Editor)",
-		"warpModeDescription": "Use Warp-style command blocks and borderless input editor at shell prompts. Turn off for Classic xterm, or press {shortcut} anytime to switch."
+		"warpModeLabel": "Blocks Mode (Command Blocks & Editor)",
+		"warpModeDescription": "Use command blocks and a borderless input editor at shell prompts. Turn off for Classic xterm, or press {shortcut} anytime to switch."
 	}
 }
