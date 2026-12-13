@@ -15,8 +15,9 @@ use super::title::{age_label, clip};
 use super::tree::Nav;
 use super::usage::{Part, Tone};
 use super::view::{
-    header_button, layout, sidebar_button, slot_control, Control, Layout, MachineState, PaneRect,
-    SessionRow, SidebarItem, SidebarLine, ViewState, HEADER_MIN_WIDTH, LOCAL_SECTION, WIDE_COLS,
+    header_button, layout, modal_width, sidebar_button, slot_control, Control, Layout,
+    MachineState, PaneRect, SessionRow, SidebarItem, SidebarLine, ViewState, HEADER_MIN_WIDTH,
+    LOCAL_SECTION, NARROW_COLS, WIDE_COLS,
 };
 use crate::sanitize::sanitize_text;
 use ratatui::buffer::Buffer;
@@ -1230,9 +1231,11 @@ fn draw_status(buf: &mut Buffer, area: Rect, st: &ViewState) {
             }
             format!("layout {}: {}? y/n", o.name, parts.join(", "))
         }),
-        _ if st.sidebar_focus.is_some() => {
-            Some("sidebar: Up/Down move, Enter opens, Esc/Right back".into())
-        }
+        _ if st.sidebar_focus.is_some() => Some(if area.width < NARROW_COLS {
+            "j/k move · Enter open · Esc back".into()
+        } else {
+            "sidebar: Up/Down move, Enter opens, Esc/Right back".into()
+        }),
         _ => st.notice.clone(),
     };
     let focused = match st.focused_row() {
@@ -1243,6 +1246,59 @@ fn draw_status(buf: &mut Buffer, area: Rect, st: &ViewState) {
         None => "no sessions".to_string(),
     };
     let sep = || text(" · ", dim());
+    if area.width < NARROW_COLS {
+        let hint = if st.sidebar_shown_for(area.width) {
+            "^]b back"
+        } else {
+            "^]b list"
+        };
+        let mut right = Vec::new();
+        if st.open_total() > 0 {
+            right.push(text(
+                &badge_text(st.open_total()),
+                Style::new().fg(colors().warn),
+            ));
+            right.push(sep());
+        }
+        right.push(text(hint, dim()));
+        let right_w: usize = right.iter().map(|s| s.content.width()).sum();
+        let left_text = match &note {
+            Some(n) => n.clone(),
+            None => match st.focused_row() {
+                Some(r) => r.shown_name(),
+                None => "no sessions".to_string(),
+            },
+        };
+        let left_style = if note.is_some() {
+            Style::new().fg(colors().warn)
+        } else {
+            Style::new()
+        };
+        let total = usize::from(area.width);
+        if total > right_w + 2 {
+            let left_room = total.saturating_sub(right_w + 3);
+            if left_room > 0 {
+                let shown = clip(&left_text, left_room);
+                buf.set_line(
+                    area.x,
+                    area.y,
+                    &Line::from(vec![text(" ", Style::new()), text(&shown, left_style)]),
+                    (left_room + 1) as u16,
+                );
+            }
+            let rx = area.right().saturating_sub(right_w as u16 + 1);
+            buf.set_line(area.x.max(rx), area.y, &Line::from(right), right_w as u16);
+        } else {
+            let shown = clip(&left_text, total.saturating_sub(1));
+            buf.set_line(
+                area.x,
+                area.y,
+                &Line::from(vec![text(" ", Style::new()), text(&shown, left_style)]),
+                area.width,
+            );
+        }
+        return;
+    }
     let mut spans = vec![text(" ", Style::new())];
     if area.width < WIDE_COLS {
         match &note {
@@ -1446,7 +1502,7 @@ fn help_key(key: &HelpKey) -> String {
 }
 
 fn draw_peek(buf: &mut Buffer, area: Rect, peek: &Peek) {
-    let w = area.width.min(100);
+    let w = modal_width(area.width, 100);
     let h = area.height.saturating_sub(2).min(30);
     let r = Rect::new(
         area.x + (area.width - w) / 2,
@@ -1508,7 +1564,7 @@ fn draw_peek(buf: &mut Buffer, area: Rect, peek: &Peek) {
 }
 
 fn draw_help(buf: &mut Buffer, area: Rect) {
-    let w = 64.min(area.width);
+    let w = modal_width(area.width, 64);
     let h = ((HELP.len() + MOUSE.len()) as u16 + 9).min(area.height);
     let r = Rect::new(
         area.x + (area.width - w) / 2,
@@ -1546,6 +1602,7 @@ fn draw_help(buf: &mut Buffer, area: Rect) {
                 .filter(|_| mouse_fits)
                 .map(|(k, what)| (((*k).to_string(), *what), true)),
         );
+    let key_col = 14u16.min(inner.width / 2);
     for (i, ((key, what), mouse)) in rows.enumerate() {
         let y = inner.y + 2 + i as u16 + u16::from(mouse);
         if y >= inner.bottom() {
@@ -1557,9 +1614,9 @@ fn draw_help(buf: &mut Buffer, area: Rect) {
             y,
             &key,
             Style::new().add_modifier(Modifier::BOLD),
-            inner.width,
+            key_col.saturating_sub(1).max(1).min(inner.width),
         );
-        let x = inner.x + 14;
+        let x = inner.x + key_col;
         if x < inner.right() {
             put(buf, x, y, what, Style::new(), inner.right() - x);
         }
@@ -1574,16 +1631,12 @@ fn draw_help(buf: &mut Buffer, area: Rect) {
             legend_y,
             key,
             Style::new().add_modifier(Modifier::BOLD),
-            inner.width,
+            key_col.saturating_sub(1).max(1).min(inner.width),
         );
-        put(
-            buf,
-            inner.x + 14,
-            legend_y,
-            what,
-            Style::new(),
-            inner.width - 14,
-        );
+        let x = inner.x + key_col;
+        if x < inner.right() {
+            put(buf, x, legend_y, what, Style::new(), inner.right() - x);
+        }
         shown += 1;
     }
     let y = inner.y + 3 + shown as u16;

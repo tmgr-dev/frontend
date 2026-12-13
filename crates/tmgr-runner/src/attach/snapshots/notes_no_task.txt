@@ -1,16 +1,16 @@
- SESSIONS      Ctrl-] b ╭ 1  claude · working ──────────╮╭ 2  dev-server · waiting ──────╮
- ◆ codex     blocked 3m │● Reading src/c╭ Notes · claude · no task ──────────────────────╮
- ▾ claude           (2) │I will add an A│a scratch line                                  │
-   ● claude working 18m │✓ Tests 14 pass│                                                │
-   ◌ dev-server wa… 12m │>              │                                                │
- ✓ tests     exited 52m │               │                                                │
-                        │               │                                                │
-                        │               │                                                │
-                        │               │                                                │
-                        │               │                                                │
-                        │               │                                                │
-                        │               │                                                │
-                        │               │ [ ^T To task ] [ Esc Close ]                   │
-                        │               │ autosaved here; never sent to the agent        │
- + New session     tmpl ╰───────────────╰────────────────────────────────────────────────╯
+╭ 1  claude · working ─────────── ⎇ ↻ ⏸ ■ ✕ ╮╭ 2  dev-server · waiting ─────── ⎇ ↻ ⏸ ■ ✕ ╮
+│● Reading src/checkout/Form.vue        ╭ Notes · claude · no task ──────────────────────╮
+│I will add an Apple Pay button next to │a scratch line                                  │
+│✓ Tests 14 passed                      │                                                │
+│>                                      │                                                │
+│                                       │                                                │
+│                                       │                                                │
+│                                       │                                                │
+│                                       │                                                │
+│                                       │                                                │
+│                                       │                                                │
+│                                       │                                                │
+│                                       │ [ ^T To task ] [ Esc Close ]                   │
+│                                       │ autosaved here; never sent to the agent        │
+╰───────────────────────────────────────╰────────────────────────────────────────────────╯
  dev-server · waiting · Ctrl-] ?

@@ -11,4 +11,4 @@
 │                                                          │
 │                                                          │
 ╰ only here ───────────────────────────────────────────────╯
- broadcast on for 2 panes, Ctrl-] m picks panes, Ctrl-] B st
+ broadcast on for 2 panes, Ctrl-] m picks panes, … ^]b list

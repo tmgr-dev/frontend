@@ -6,7 +6,7 @@ use super::mouse::MouseEvent;
 use super::palette::{esc_key, next_char, query_tail, Key};
 use super::render::{dim, put};
 use super::theme::colors;
-use super::view::{contains, MouseOut, ViewState};
+use super::view::{contains, modal_width, MouseOut, ViewState};
 use crate::sanitize::sanitize_text;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Margin, Rect};
@@ -1436,7 +1436,7 @@ fn footer(ns: &NewSession) -> &'static str {
 }
 
 fn notes(ns: &NewSession, area_width: u16) -> Notes {
-    let width = usize::from(MAX_WIDTH.min(area_width))
+    let width = usize::from(modal_width(area_width, MAX_WIDTH))
         .saturating_sub(4)
         .max(1);
     let clean = |s: &Option<String>, max| {
@@ -1463,12 +1463,12 @@ fn notes(ns: &NewSession, area_width: u16) -> Notes {
             },
             3,
         ),
-        help: wrap(footer(ns), width, 3),
+        help: wrap(footer(ns), width, 4),
     }
 }
 
 fn prompt_lines(p: &TypedPrompt, area_width: u16) -> Vec<String> {
-    let width = usize::from(MAX_WIDTH.min(area_width))
+    let width = usize::from(modal_width(area_width, MAX_WIDTH))
         .saturating_sub(4)
         .max(1);
     let mut out: Vec<String> = p
@@ -1488,7 +1488,9 @@ fn prompt_lines(p: &TypedPrompt, area_width: u16) -> Vec<String> {
 }
 
 fn review_wrapped(lines: &[String], width: u16) -> Vec<String> {
-    let width = usize::from(MAX_WIDTH.min(width)).saturating_sub(4).max(1);
+    let width = usize::from(modal_width(width, MAX_WIDTH))
+        .saturating_sub(4)
+        .max(1);
     lines
         .iter()
         .flat_map(|l| wrap(&strip_control(&sanitize_text(l)), width, 3))
@@ -1508,7 +1510,7 @@ pub(crate) fn new_session_rect(area: Rect, ns: &NewSession) -> Rect {
 }
 
 fn dialog_rect(area: Rect, body: usize) -> Rect {
-    let w = MAX_WIDTH.min(area.width);
+    let w = modal_width(area.width, MAX_WIDTH);
     let h = u16::try_from(body).unwrap_or(u16::MAX).min(area.height);
     Rect::new(
         area.x + (area.width - w) / 2,
@@ -4599,7 +4601,8 @@ mod tests {
         assert!(draw(&v, 120, 40).contains("Tab/Shift+Tab next/prev field"));
         let narrow = draw(&v, 40, 40);
         assert!(narrow.contains("Tab/Shift+Tab"), "{narrow}");
-        assert!(narrow.contains("prev field"), "{narrow}");
+        assert!(narrow.contains("next/prev"), "{narrow}");
+        assert!(narrow.contains("field"), "{narrow}");
     }
 
     #[test]
@@ -4611,7 +4614,7 @@ mod tests {
         let wide = height(100);
         assert!(draw(&v, 100, 40).contains("Ctrl+R resumes a past session, Esc cancels"));
         assert_eq!(height(50), wide + 1);
-        assert_eq!(height(40), wide + 1);
+        assert_eq!(height(40), wide + 2);
         for w in [50, 40] {
             let shown = draw(&v, w, 40);
             assert!(shown.contains("Enter starts,"), "{w}\n{shown}");

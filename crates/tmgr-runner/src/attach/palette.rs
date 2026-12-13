@@ -3,7 +3,7 @@ use super::keys::Cmd;
 use super::mouse::{Kind, MouseEvent};
 use super::prompts::{clean, Prompt, PromptForm, MAX_NAME, MAX_TEXT};
 use super::render::state_label;
-use super::view::{contains, MouseOut, ViewState};
+use super::view::{contains, modal_width, MouseOut, ViewState};
 use ratatui::layout::{Margin, Rect};
 use std::ops::Not;
 use unicode_width::UnicodeWidthStr;
@@ -103,7 +103,7 @@ fn aliases(cmd: Cmd) -> &'static str {
 }
 
 pub(crate) fn palette_rect(area: Rect, rows: usize) -> Rect {
-    let w = MAX_WIDTH.min(area.width);
+    let w = modal_width(area.width, MAX_WIDTH);
     let h = u16::try_from(rows.saturating_add(4))
         .unwrap_or(u16::MAX)
         .min(area.height);

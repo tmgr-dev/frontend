@@ -30,6 +30,7 @@ pub const SIDEBAR_WIDTH: u16 = 24;
 pub const MIN_SIDEBAR_WIDTH: u16 = 16;
 pub const MAX_SIDEBAR_WIDTH: u16 = 60;
 const SIDEBAR_STEP: u16 = 2;
+pub const NARROW_COLS: u16 = 90;
 pub const WIDE_COLS: u16 = 100;
 const MIN_PANE_COLS: u16 = 10;
 const MAX_GROUP_KEYS: usize = 64;
@@ -135,6 +136,7 @@ pub struct ViewState {
     pub shells: Vec<String>,
     pub zoom: bool,
     pub sidebar: Option<bool>,
+    narrow_sidebar: bool,
     pub sidebar_w: Option<u16>,
     pub sidebar_default: u16,
     pub theme: ThemeKind,
@@ -431,6 +433,7 @@ impl ViewState {
             shells: Vec::new(),
             zoom: false,
             sidebar: None,
+            narrow_sidebar: false,
             sidebar_w: None,
             sidebar_default: SIDEBAR_WIDTH,
             theme: ThemeKind::default(),
@@ -1327,6 +1330,7 @@ impl ViewState {
         }
         if !data.is_empty() && data.iter().all(|&b| b == 0x1b) {
             self.sidebar_focus = None;
+            self.close_narrow_sidebar(area);
             return SidebarEdit::Leave;
         }
         let mut i = 0;
@@ -1336,6 +1340,7 @@ impl ViewState {
                     let rest = &data[i..];
                     if rest.starts_with(b"\x1b[C") || rest.starts_with(b"\x1bOC") {
                         self.sidebar_focus = None;
+                        self.close_narrow_sidebar(area);
                         return SidebarEdit::Leave;
                     }
                     let (key, used) = esc_key(rest);
@@ -1375,16 +1380,21 @@ impl ViewState {
                             if self.sessions.iter().any(|s| s.id == id) =>
                         {
                             self.open(&id);
+                            self.close_narrow_sidebar(area);
                             SidebarEdit::Select(id)
                         }
                         Some(SidebarItem::Tab(t)) => {
                             self.switch_tab(&TabItem::Tab(t), None);
+                            self.close_narrow_sidebar(area);
                             match self.focused_session() {
                                 Some(f) => SidebarEdit::Select(f.to_string()),
                                 None => SidebarEdit::Leave,
                             }
                         }
-                        Some(SidebarItem::New) if self.allow_new => SidebarEdit::New,
+                        Some(SidebarItem::New) if self.allow_new => {
+                            self.close_narrow_sidebar(area);
+                            SidebarEdit::New
+                        }
                         _ => SidebarEdit::Leave,
                     };
                 }
@@ -1461,8 +1471,42 @@ impl ViewState {
         self.sessions.iter().find(|s| s.id == id)
     }
 
+    pub fn is_narrow(&self) -> bool {
+        self.width < NARROW_COLS
+    }
+
+    pub fn set_width(&mut self, cols: u16) {
+        let was_narrow = self.width < NARROW_COLS;
+        let is_narrow = cols < NARROW_COLS;
+        self.width = cols;
+        if was_narrow != is_narrow {
+            self.narrow_sidebar = false;
+        }
+        if !self.sidebar_shown() {
+            self.sidebar_focus = None;
+        }
+    }
+
+    fn close_narrow_sidebar(&mut self, area: Rect) {
+        if area.width < NARROW_COLS {
+            self.narrow_sidebar = false;
+            self.sidebar_focus = None;
+        }
+    }
+
     pub fn sidebar_shown(&self) -> bool {
-        !self.zoom && self.sidebar.unwrap_or(self.width >= WIDE_COLS)
+        self.sidebar_shown_for(self.width)
+    }
+
+    pub(crate) fn sidebar_shown_for(&self, cols: u16) -> bool {
+        if self.zoom {
+            return false;
+        }
+        if cols < NARROW_COLS {
+            self.narrow_sidebar
+        } else {
+            self.sidebar.unwrap_or(cols >= WIDE_COLS)
+        }
     }
 
     pub fn apply(&mut self, cmd: Cmd) {
@@ -1482,8 +1526,12 @@ impl ViewState {
             Cmd::Zoom => self.zoom = !self.zoom,
             Cmd::Group => self.grouped = !self.grouped,
             Cmd::Sidebar => {
-                let shown = self.sidebar.unwrap_or(self.width >= WIDE_COLS);
-                self.sidebar = Some(!shown);
+                if self.width < NARROW_COLS {
+                    self.narrow_sidebar = !self.narrow_sidebar;
+                } else {
+                    let shown = self.sidebar.unwrap_or(self.width >= WIDE_COLS);
+                    self.sidebar = Some(!shown);
+                }
             }
             Cmd::SidebarNarrower => self.resize_sidebar(false),
             Cmd::SidebarWider => self.resize_sidebar(true),
@@ -1728,6 +1776,9 @@ impl ViewState {
     }
 
     fn on_sidebar_border(&self, area: Rect, col: u16, row: u16) -> bool {
+        if area.width < NARROW_COLS {
+            return false;
+        }
         let Some(sb) = layout(area, self).sidebar else {
             return false;
         };
@@ -2102,6 +2153,7 @@ impl ViewState {
             Hit::Session(id) => {
                 if ev.is_left_press() {
                     self.open(&id);
+                    self.close_narrow_sidebar(area);
                     out.redraw = true;
                 }
             }
@@ -2146,6 +2198,7 @@ impl ViewState {
             Hit::Tab(t) => {
                 if ev.is_left_press() {
                     self.switch_tab(&TabItem::Tab(t), None);
+                    self.close_narrow_sidebar(area);
                     out.redraw = true;
                 }
             }
@@ -2230,6 +2283,7 @@ impl ViewState {
             }
             Hit::NewSession => {
                 if ev.is_left_press() {
+                    self.close_narrow_sidebar(area);
                     out.new_session = true;
                 }
             }
@@ -2241,6 +2295,7 @@ impl ViewState {
             }
             Hit::Templates => {
                 if ev.is_left_press() {
+                    self.close_narrow_sidebar(area);
                     out.templates = true;
                 }
             }
@@ -2560,6 +2615,7 @@ impl ViewState {
         self.shells = shells;
         self.zoom = prefs.zoom;
         self.sidebar = prefs.sidebar;
+        self.narrow_sidebar = false;
         if prefs.sidebar_width.is_some() {
             self.sidebar_w = prefs.sidebar_width;
         }
@@ -2721,9 +2777,21 @@ fn pane(session: &str, outer: Rect) -> PaneRect {
     }
 }
 
+pub(crate) fn modal_width(area_width: u16, preferred: u16) -> u16 {
+    let cap = if area_width < NARROW_COLS {
+        area_width.saturating_sub(2)
+    } else {
+        area_width
+    };
+    preferred.min(cap)
+}
+
 fn body_rect(area: Rect, st: &ViewState) -> Rect {
     let mut body = Rect::new(area.x, area.y, area.width, area.height.saturating_sub(1));
-    if st.sidebar_shown() {
+    if st.sidebar_shown_for(area.width) {
+        if area.width < NARROW_COLS {
+            return Rect::new(body.x, body.y, 0, body.height);
+        }
         let w = st
             .sidebar_width()
             .min(body.width.saturating_sub(MIN_PANE_COLS));
@@ -2742,11 +2810,13 @@ pub fn layout(area: Rect, st: &ViewState) -> Layout {
         area.height.min(1),
     );
     let body = body_rect(area, st);
-    let sidebar = (area.width > body.width)
+    let sidebar = (area.width > body.width && body.height > 0)
         .then(|| Rect::new(area.x, area.y, area.width - body.width, body.height));
     let focused = st.focused_session();
     let full = || focused.map(|id| vec![pane(id, body)]).unwrap_or_default();
-    let panes = if st.zoom {
+    let panes = if body.is_empty() {
+        vec![]
+    } else if st.zoom {
         full()
     } else {
         match &st.tree {

@@ -6,19 +6,19 @@
 │                                                          │
 │                                                          │
 │                                                          │
-╭ Questions · claude ──────────────────────────────────────╮
-│ Open (2)  Ignored (1)                         [Drop all] │
-│ ▸ Should I also gate it behind the feature flag?    12m  │
-│   Which currency should the button default to?       2h  │
+│╭ Questions · claude ────────────────────────────────────╮│
+││ Open (2)  Ignored (1)                       [Drop all] ││
+╰│ ▸ Should I also gate it behind the feature flag?  12m  │╯
+╭│   Which currency should the button default to?     2h  │╮
+││                                                        ││
+││ a answer · g go to · f fork · c context · i ignore     ││
+│╰────────────────────────────────────────────────────────╯│
 │                                                          │
-│ a answer · g go to · f fork · c context · i ignore       │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
 ╰──────────────────────────────────────────────────────────╯
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-╰──────────────────────────────────────────────────────────╯
- dev-server · waiting · ?3 · Ctrl-] ?
+ dev-server                                   ?3 · ^]b list

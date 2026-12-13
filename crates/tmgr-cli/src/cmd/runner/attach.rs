@@ -2943,6 +2943,9 @@ impl App {
             ResumeStep::Ignore => {}
             ResumeStep::Notice(text) => self.notify(text),
             ResumeStep::Start => {
+                if self.launches.get(id).is_some_and(Launch::flagged) {
+                    return self.request_restart(id);
+                }
                 let (cols, rows) = self.session_size(id);
                 let old = id.to_string();
                 self.resuming.insert(old.clone(), Instant::now());
@@ -4770,6 +4773,13 @@ impl App {
                         Cmd::Watch => self.begin_watch(),
                         Cmd::Search => self.begin_search(),
                         Cmd::CopyMode => self.begin_copy(),
+                        Cmd::Sidebar => {
+                            self.view.apply(Cmd::Sidebar);
+                            if self.view.is_narrow() && self.view.sidebar_shown() {
+                                let area = self.area();
+                                self.view.enter_sidebar(area);
+                            }
+                        }
                         _ => self.view.apply(cmd),
                     }
                     if let Some(id) = removing {
@@ -4837,10 +4847,7 @@ impl App {
                 self.send_to(&id, b"\r")?;
             }
         }
-        self.view.width = self.size.0;
-        if !self.view.sidebar_shown() {
-            self.view.sidebar_focus = None;
-        }
+        self.view.set_width(self.size.0);
         let stale = self.splitter.flush_stale(Instant::now());
         if !stale.is_empty() {
             if let Some(exit) = self.handle(stale)? {
@@ -5266,7 +5273,7 @@ pub fn run_with(cfg: &RunnerConfig, initial: &str, mouse: bool, links: bool) -> 
     let list = ctl.list().map_err(rerr)?;
     let mut view = ViewState::new(rows(&list), &format!("pid {}", status.pid));
     if let Ok((cols, _)) = ratatui::crossterm::terminal::size() {
-        view.width = cols;
+        view.set_width(cols);
     }
     let attach_cfg = tmgr_core::config::config_dir()
         .ok()
@@ -6999,5 +7006,256 @@ mod tests {
         assert!(v.new_session.as_ref().unwrap().error_hint.is_none());
         let v = dialog_view(None);
         assert!(v.new_session.as_ref().unwrap().error_hint.is_none());
+    }
+
+    struct EmptyScreens;
+
+    impl tmgr_runner::attach::ScreenSource for EmptyScreens {
+        fn snapshot(&self, _: &str) -> Option<&tmgr_ipc::api::Snapshot> {
+            None
+        }
+        fn dropped(&self, _: &str) -> u64 {
+            0
+        }
+    }
+
+    fn render_lines(v: &ViewState, cols: u16, rows: u16) -> Vec<String> {
+        let mut term =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(cols, rows)).unwrap();
+        term.draw(|f| render(f, v, &EmptyScreens)).unwrap();
+        let buf = term.backend().buffer();
+        (0..rows)
+            .map(|y| {
+                (0..cols)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    fn sample_rows() -> Vec<SessionRow> {
+        let row = |id: &str, name: &str| SessionRow {
+            id: id.into(),
+            name: name.into(),
+            state: State {
+                kind: StateKind::Working,
+                since_ms: 0,
+            },
+            age: "1m".into(),
+            you: None,
+            esc: false,
+            resumed_from: None,
+        };
+        vec![
+            row("s1", "very-long-mobile-session-name-alpha"),
+            row("s2", "backend-api"),
+        ]
+    }
+
+    #[test]
+    fn narrow_viewport_starts_full_width_and_toggles_fullscreen_sessions_list() {
+        let area = Rect::new(0, 0, 50, 24);
+        let mut v = ViewState::new(sample_rows(), "local");
+        v.width = 50;
+        v.apply_prefs(&LayoutPrefs {
+            sidebar: Some(true),
+            sidebar_width: Some(40),
+            ..LayoutPrefs::default()
+        });
+        v.set_initial("s1");
+
+        let lay = layout(area, &v);
+        assert!(lay.sidebar.is_none());
+        assert_eq!(lay.panes.len(), 1);
+        assert_eq!(lay.panes[0].outer.width, 50);
+
+        v.apply(Cmd::Sidebar);
+        assert!(v.enter_sidebar(area));
+        let lay = layout(area, &v);
+        assert_eq!(lay.sidebar.map(|r| r.width), Some(50));
+        assert!(lay.panes.is_empty());
+
+        let edit = v.edit_sidebar(area, b"j\r");
+        assert_eq!(edit, SidebarEdit::Select("s2".into()));
+        assert!(v.sidebar_focus.is_none());
+        let lay = layout(area, &v);
+        assert!(lay.sidebar.is_none());
+        assert_eq!(lay.panes.len(), 1);
+        assert_eq!(lay.panes[0].outer.width, 50);
+        assert_eq!(v.focused_session(), Some("s2"));
+
+        v.apply(Cmd::Sidebar);
+        assert!(v.enter_sidebar(area));
+        assert_eq!(v.edit_sidebar(area, b"\x1b"), SidebarEdit::Leave);
+        assert!(v.sidebar_focus.is_none());
+        assert!(layout(area, &v).sidebar.is_none());
+
+        v.apply(Cmd::Sidebar);
+        assert!(v.enter_sidebar(area));
+        v.apply(Cmd::Sidebar);
+        assert!(v.sidebar_focus.is_none());
+        assert!(layout(area, &v).sidebar.is_none());
+    }
+
+    #[test]
+    fn narrow_footer_stays_compact_and_single_line_safe_at_50_cols() {
+        let mut v = ViewState::new(sample_rows(), "local");
+        v.width = 50;
+        v.set_initial("s1");
+        v.questions.push(tmgr_runner::questions::Entry {
+            id: "q1".into(),
+            session_id: "s1".into(),
+            session_name: "very-long-mobile-session-name-alpha".into(),
+            kind: tmgr_runner::questions::Kind::Question,
+            text: "Ship it?".into(),
+            status: tmgr_runner::questions::Status::Open,
+            created_ms: 0,
+            updated_ms: 0,
+            context_id: None,
+            context_line: None,
+            context: Vec::new(),
+        });
+
+        let lines = render_lines(&v, 50, 20);
+        let footer = lines.last().unwrap();
+        assert_eq!(footer.chars().count(), 50);
+        assert!(footer.contains("?1"), "footer: {footer:?}");
+        assert!(footer.contains("^]b list"), "footer: {footer:?}");
+
+        v.apply(Cmd::Sidebar);
+        let lines = render_lines(&v, 50, 20);
+        let footer = lines.last().unwrap();
+        assert!(footer.contains("^]b back"), "footer: {footer:?}");
+    }
+
+    #[test]
+    fn narrow_modals_clamp_cleanly_at_45_and_50_cols_without_panicking() {
+        for cols in [40u16, 45, 50] {
+            let mut v = ViewState::new(sample_rows(), "local");
+            v.width = cols;
+            v.set_initial("s1");
+
+            v.help = true;
+            let lines = render_lines(&v, cols, 24);
+            assert!(lines.iter().any(|l| l.contains("Keys")));
+            assert!(lines
+                .iter()
+                .find(|l| l.contains("Keys"))
+                .unwrap()
+                .starts_with(' '));
+            v.help = false;
+
+            v.open_templates();
+            let lines = render_lines(&v, cols, 24);
+            assert!(lines.iter().any(|l| l.contains("Templates")));
+            assert!(lines
+                .iter()
+                .find(|l| l.contains("Templates"))
+                .unwrap()
+                .starts_with(' '));
+            v.palette = None;
+
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("attach-new.toml");
+            let mut nv = dialog_view(Some(&path));
+            nv.width = cols;
+            let lines = render_lines(&nv, cols, 28);
+            assert!(lines.iter().any(|l| l.contains("New session")));
+            assert!(lines
+                .iter()
+                .find(|l| l.contains("New session"))
+                .unwrap()
+                .starts_with(' '));
+
+            v.open_past_prompt(TypedPrompt::new(
+                vec!["Resume session with --no-sandbox".into()],
+                tmgr_runner::attach::PrivAsk {
+                    warnings: vec!["warning: no sandbox enabled".into()],
+                    prompt: "Type no-sandbox to continue:".into(),
+                    expect: "no-sandbox".into(),
+                    mask: false,
+                    cooldown: false,
+                },
+            ));
+            let lines = render_lines(&v, cols, 24);
+            assert!(lines.iter().any(|l| l.contains("Confirm")));
+            assert!(lines
+                .iter()
+                .find(|l| l.contains("Confirm"))
+                .unwrap()
+                .starts_with(' '));
+        }
+    }
+
+    #[test]
+    fn desktop_120_col_layout_remains_side_by_side_unchanged() {
+        let area = Rect::new(0, 0, 120, 30);
+        let mut v = ViewState::new(sample_rows(), "local");
+        v.width = 120;
+        v.set_initial("s1");
+
+        let lay = layout(area, &v);
+        let sb = lay.sidebar.expect("desktop sidebar should be shown");
+        assert_eq!(lay.panes.len(), 1);
+        assert_eq!(sb.width + lay.panes[0].outer.width, 120);
+
+        assert!(v.enter_sidebar(area));
+        let edit = v.edit_sidebar(area, b"j\r");
+        assert_eq!(edit, SidebarEdit::Select("s2".into()));
+        assert!(layout(area, &v).sidebar.is_some());
+        assert_eq!(v.focused_session(), Some("s2"));
+    }
+
+    #[test]
+    fn narrow_navigation_preserves_saved_desktop_sidebar_preference() {
+        for saved in [Some(false), Some(true)] {
+            let narrow = Rect::new(0, 0, 50, 24);
+            let wide = Rect::new(0, 0, 120, 30);
+            let mut v = ViewState::new(sample_rows(), "local");
+            v.width = 50;
+            v.apply_prefs(&LayoutPrefs {
+                sidebar: saved,
+                sidebar_width: Some(40),
+                ..LayoutPrefs::default()
+            });
+            v.set_initial("s1");
+
+            assert!(layout(narrow, &v).sidebar.is_none());
+            v.apply(Cmd::Sidebar);
+            assert!(v.enter_sidebar(narrow));
+            assert_eq!(v.edit_sidebar(narrow, b"j\r"), SidebarEdit::Select("s2".into()));
+            assert!(layout(narrow, &v).sidebar.is_none());
+
+            assert_eq!(v.prefs().sidebar, saved);
+            v.set_width(120);
+            assert_eq!(layout(wide, &v).sidebar.is_some(), saved.unwrap());
+        }
+    }
+
+    #[test]
+    fn resizing_across_narrow_breakpoint_reconciles_sidebar_and_focus() {
+        let wide = Rect::new(0, 0, 120, 30);
+        let narrow = Rect::new(0, 0, 50, 24);
+        let mut v = ViewState::new(sample_rows(), "local");
+        v.set_width(120);
+        v.set_initial("s1");
+
+        assert!(v.enter_sidebar(wide));
+        assert!(v.sidebar_focus.is_some());
+        v.set_width(50);
+        assert!(!v.sidebar_shown());
+        assert!(v.sidebar_focus.is_none());
+        assert!(layout(narrow, &v).sidebar.is_none());
+
+        v.apply(Cmd::Sidebar);
+        assert!(v.enter_sidebar(narrow));
+        assert!(v.sidebar_shown());
+        v.sidebar = Some(false);
+        v.set_width(120);
+        assert!(!v.sidebar_shown());
+        assert!(v.sidebar_focus.is_none());
+        v.set_width(50);
+        assert!(!v.sidebar_shown());
+        assert!(layout(narrow, &v).sidebar.is_none());
     }
 }
