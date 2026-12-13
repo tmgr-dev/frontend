@@ -8,6 +8,7 @@
 		"pinned": "Pinned",
 		"sessions": "Sessions",
 		"closed": "Closed ({n})",
+		"closedUnread": "{n} unread",
 		"sortDefault": "Default",
 		"sortRecent": "Recent",
 		"groupByMachine": "Group by machine",

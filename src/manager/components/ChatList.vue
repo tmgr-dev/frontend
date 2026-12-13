@@ -173,6 +173,15 @@
 						<span class="ght">{{
 							$t('manager.list.closed', { n: g.closed.length })
 						}}</span>
+						<span
+							v-if="!g.closedOpen && g.closedUnread > 0"
+							class="ub"
+							:title="$t('manager.list.closedUnread', { n: g.closedUnread })"
+							:aria-label="
+								$t('manager.list.closedUnread', { n: g.closedUnread })
+							"
+							>{{ g.closedUnread }}</span
+						>
 					</button>
 				</div>
 				<button
@@ -285,10 +294,14 @@
 		sessions: RoomInfo[];
 		closed: RoomInfo[];
 		closedOpen: boolean;
+		closedUnread: number;
 		closedRows: RoomInfo[];
 	}
 
-	type GroupBase = Omit<ChatGroup, 'closedOpen' | 'closedRows'>;
+	type GroupBase = Omit<
+		ChatGroup,
+		'closedOpen' | 'closedUnread' | 'closedRows'
+	>;
 
 	export default defineComponent({
 		name: 'ManagerChatList',
@@ -484,7 +497,16 @@
 			closedState(g: GroupBase): ChatGroup {
 				const forced = g.closed.some((r) => this.keyOf(r) === this.activeKey);
 				const closedOpen = forced || this.closedOpenIds.includes(g.key);
-				return { ...g, closedOpen, closedRows: closedOpen ? g.closed : [] };
+				const closedUnread = g.closed.reduce(
+					(sum, r) => sum + this.badge(r),
+					0,
+				);
+				return {
+					...g,
+					closedOpen,
+					closedUnread,
+					closedRows: closedOpen ? g.closed : [],
+				};
 			},
 			toggleClosed(g: ChatGroup) {
 				if (g.closed.some((r) => this.keyOf(r) === this.activeKey)) return;

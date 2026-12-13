@@ -5875,6 +5875,10 @@ html.embedded.mac-overlay .manager .side .side-titlebar {
 .manager .gl.gh.cg .ghb {
 	padding-left: 20px;
 }
+.manager .gl.gh .ub {
+	letter-spacing: 0;
+	text-transform: none;
+}
 .manager .gl.gh .gplus {
 	padding: 1px 6px;
 	border: 0;

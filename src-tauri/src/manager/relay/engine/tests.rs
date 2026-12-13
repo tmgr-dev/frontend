@@ -3285,6 +3285,28 @@ fn a_rooms_index_keeps_the_last_message_of_a_room_and_replaces_the_previous_inde
 }
 
 #[test]
+fn a_session_with_history_dropped_from_its_machine_rooms_index_is_marked_exited() {
+  let (fake, clock) = (Fake::default(), Clock::new(T0));
+  let a = engine_with(&fake, &clock, "Desktop A");
+  let r = join_as(&fake, &clock, &a, "Runner", "runner");
+  let aid = my_id(&a);
+  let mx = "mx_0123456789abcdef";
+  let dropped_room = RoomRef { kind: RoomKind::Session, machine: mx.into(), session: Some("s_gone".into()) };
+  let mut m = msg_n(2, "session");
+  m.room = dropped_room.clone();
+  post_chat(&r, &aid, &m);
+  post_rooms(&r, &aid, IDX_ID, &rooms_payload(mx, "top", json!([manager_room(mx), session_room(mx, "s_gone")])));
+  a.poll_once().unwrap();
+  let before = a.rooms().unwrap();
+  assert_eq!(before.iter().find(|x| x.room == dropped_room).unwrap().state.as_deref(), Some("running"));
+  post_rooms(&r, &aid, "i_fedcba9876543210fedcba9876543210", &rooms_payload(mx, "top", json!([manager_room(mx)])));
+  a.poll_once().unwrap();
+  let after = a.rooms().unwrap();
+  let gone = after.iter().find(|x| x.room == dropped_room).unwrap();
+  assert_eq!(gone.state.as_deref(), Some("exited"));
+}
+
+#[test]
 fn a_rooms_index_of_the_local_machine_adds_no_rooms_but_is_listed_as_a_machine() {
   let (fake, clock) = (Fake::default(), Clock::new(T0));
   let a = engine_with(&fake, &clock, "Desktop A");

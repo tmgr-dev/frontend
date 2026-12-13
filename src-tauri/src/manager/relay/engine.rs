@@ -3296,12 +3296,15 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
       });
     }
     let mut index_ts: Vec<(RoomRef, u64)> = Vec::new();
-    for (session_ctrl, session_rename, session_interrupt, session_lifecycle, pty_supported, ir) in self
-      .live_indexes(&g)
-      .into_iter()
+    let live_indexes = self.live_indexes(&g);
+    let indexed_machines: BTreeSet<&str> = live_indexes.iter().map(|r| r.index.machine.as_str()).collect();
+    let mut indexed_rooms: Vec<&RoomRef> = Vec::new();
+    for (session_ctrl, session_rename, session_interrupt, session_lifecycle, pty_supported, ir) in live_indexes
+      .iter()
       .flat_map(|r| r.index.rooms.iter().map(move |ir| (r.index.session_ctrl, r.index.session_rename, r.index.session_interrupt, r.index.session_lifecycle, r.index.can_pty, ir)))
       .filter(|(_, _, _, _, _, ir)| self.owns(&ir.room))
     {
+      indexed_rooms.push(&ir.room);
       if let Some(ts) = ir.last_ts {
         index_ts.push((ir.room.clone(), ts));
       }
@@ -3382,6 +3385,11 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
           info.set_lifecycle_flags(lifecycle);
           rooms.push(info);
         }
+      }
+    }
+    for r in &mut rooms {
+      if r.room.kind == RoomKind::Session && indexed_machines.contains(r.room.machine.as_str()) && !indexed_rooms.contains(&&r.room) {
+        r.state = Some("exited".to_owned());
       }
     }
     let ts_of = |r: &RoomInfo| r.last.as_ref().map(|m| m.ts_ms).or_else(|| index_ts.iter().find(|(room, _)| *room == r.room).map(|(_, ts)| *ts));

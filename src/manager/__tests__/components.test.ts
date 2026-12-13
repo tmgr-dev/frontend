@@ -436,6 +436,33 @@ describe('manager components', () => {
 			expect(rowTitles(el).join('|')).not.toContain('old chat');
 			unmount();
 		});
+
+		it('shows summed unread badge on collapsed Closed header and hides it when expanded', async () => {
+			const unread = {
+				[roomKey(deadRoom)]: 2,
+				[roomKey(dead2Room)]: 1,
+			};
+			const { el, unmount } = mountDom('ChatList', {
+				rooms: all,
+				machines,
+				unread,
+			});
+			expect(closedBtn(el)?.querySelector('.ub')?.textContent).toBe('3');
+			closedBtn(el)!.click();
+			await nextTick();
+			expect(closedBtn(el)?.querySelector('.ub')).toBeNull();
+			unmount();
+		});
+
+		it('omits unread badge on collapsed Closed header when no closed session has unread messages', () => {
+			const { el, unmount } = mountDom('ChatList', {
+				rooms: all,
+				machines,
+				unread: { [roomKey(liveRoom)]: 4 },
+			});
+			expect(closedBtn(el)?.querySelector('.ub')).toBeNull();
+			unmount();
+		});
 	});
 
 	it('ChatList hides the no-sessions hint once a session exists', async () => {
