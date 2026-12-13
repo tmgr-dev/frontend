@@ -13,9 +13,57 @@ use tmgr_spawn_auth::{PermitSenderKind, TrustStatus, TrustView};
 const INBOX_MAX: usize = 32;
 const RATE_LIMIT_PER_MIN: usize = 30;
 const RATE_WINDOW_MS: u64 = 60_000;
+const CLOCK_SKEW_GRACE_MS: u64 = 60_000;
+const SEEN_REQ_MAX: usize = 2048;
 const MAX_LIFECYCLE_WORKERS: usize = 4;
 const STOP_WAIT_MS: u64 = 2_000;
 const STOP_POLL_MS: u64 = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeenInsert {
+    Inserted,
+    Duplicate,
+    Full,
+}
+
+#[derive(Default)]
+struct SeenReqs {
+    order: VecDeque<((String, String), u64)>,
+    set: std::collections::HashSet<(String, String)>,
+}
+
+impl SeenReqs {
+    fn prune(&mut self, now: u64) {
+        let retention = MAX_TTL_MS.saturating_add(CLOCK_SKEW_GRACE_MS);
+        while self
+            .order
+            .front()
+            .is_some_and(|(_, seen_at)| now.saturating_sub(*seen_at) > retention)
+        {
+            if let Some((key, _)) = self.order.pop_front() {
+                self.set.remove(&key);
+            }
+        }
+    }
+
+    fn contains(&self, device: &str, req_id: &str) -> bool {
+        self.set.contains(&(device.to_owned(), req_id.to_owned()))
+    }
+
+    fn try_insert(&mut self, device: &str, req_id: &str, now: u64) -> SeenInsert {
+        self.prune(now);
+        let key = (device.to_owned(), req_id.to_owned());
+        if self.set.contains(&key) {
+            return SeenInsert::Duplicate;
+        }
+        if self.set.len() >= SEEN_REQ_MAX {
+            return SeenInsert::Full;
+        }
+        self.set.insert(key.clone());
+        self.order.push_back((key, now));
+        SeenInsert::Inserted
+    }
+}
 
 struct WorkerSlot(Arc<AtomicUsize>);
 
@@ -67,9 +115,12 @@ impl Runner {
             .name("session-ctrl-intake".into())
             .spawn(move || {
                 let mut rates: HashMap<String, VecDeque<u64>> = HashMap::new();
+                let mut seen_reqs = SeenReqs::default();
                 while !rt.stop.load(Ordering::SeqCst) {
                     match rx.recv_timeout(Duration::from_secs(1)) {
-                        Ok(item) => rt.process_session_ctrl_req(&item, &mut rates, now_ms()),
+                        Ok(item) => {
+                            rt.process_session_ctrl_req(&item, &mut rates, &mut seen_reqs, now_ms())
+                        }
                         Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
@@ -95,6 +146,7 @@ impl Runner {
         self: &Arc<Self>,
         item: &Item,
         rates: &mut HashMap<String, VecDeque<u64>>,
+        seen_reqs: &mut SeenReqs,
         now: u64,
     ) {
         let Ok(req) = serde_json::from_value::<SessionCtrlReq>(item.payload.clone()) else {
@@ -112,11 +164,23 @@ impl Runner {
             self.send_session_ctrl_reply(&item.device, &item.fp, &reply);
             return;
         }
-        if now > req.exp_ms || req.exp_ms > now.saturating_add(MAX_TTL_MS) {
+        if now.saturating_sub(CLOCK_SKEW_GRACE_MS) > req.exp_ms
+            || req.exp_ms > now.saturating_add(MAX_TTL_MS)
+        {
             let reply = SessionCtrlRes::err(
                 &req.req_id,
                 SessionCtrlErrorCode::Expired,
                 "session control request expired or exceeds max ttl",
+            );
+            self.send_session_ctrl_reply(&item.device, &item.fp, &reply);
+            return;
+        }
+        seen_reqs.prune(now);
+        if seen_reqs.contains(&item.device, &req.req_id) {
+            let reply = SessionCtrlRes::err(
+                &req.req_id,
+                SessionCtrlErrorCode::Stale,
+                "duplicate session control request",
             );
             self.send_session_ctrl_reply(&item.device, &item.fp, &reply);
             return;
@@ -137,8 +201,6 @@ impl Runner {
             self.send_session_ctrl_reply(&item.device, &item.fp, &reply);
             return;
         }
-        sender_bucket.push_back(now);
-
         if !self.authorize_session_ctrl_sender(&item.device, &item.fp) {
             let reply = SessionCtrlRes::err(
                 &req.req_id,
@@ -148,6 +210,28 @@ impl Runner {
             self.send_session_ctrl_reply(&item.device, &item.fp, &reply);
             return;
         }
+        match seen_reqs.try_insert(&item.device, &req.req_id, now) {
+            SeenInsert::Inserted => {}
+            SeenInsert::Duplicate => {
+                let reply = SessionCtrlRes::err(
+                    &req.req_id,
+                    SessionCtrlErrorCode::Stale,
+                    "duplicate session control request",
+                );
+                self.send_session_ctrl_reply(&item.device, &item.fp, &reply);
+                return;
+            }
+            SeenInsert::Full => {
+                let reply = SessionCtrlRes::err(
+                    &req.req_id,
+                    SessionCtrlErrorCode::Limit,
+                    "too many session control requests; try again shortly",
+                );
+                self.send_session_ctrl_reply(&item.device, &item.fp, &reply);
+                return;
+            }
+        }
+        sender_bucket.push_back(now);
         let kind = self
             .permit_ids()
             .and_then(|(auth, _)| auth.permit_sender_kind(&item.device, &item.fp));
@@ -264,6 +348,7 @@ impl Runner {
                 "room belongs to another machine",
             );
         }
+        let effective_exp_ms = req.exp_ms.saturating_add(CLOCK_SKEW_GRACE_MS);
         match req.op {
             SessionCtrlOp::Stop | SessionCtrlOp::ForceStop => {
                 if req.room.kind != RoomKind::Session {
@@ -299,10 +384,10 @@ impl Runner {
                 }
                 if req.op == SessionCtrlOp::ForceStop {
                     self.signal_session(&session, libc::SIGKILL, None);
-                    let exited = self.wait_session_exit(&session, STOP_WAIT_MS, req.exp_ms);
+                    let exited = self.wait_session_exit(&session, STOP_WAIT_MS, effective_exp_ms);
                     return SessionCtrlRes::ok_stop(&req.req_id, exited);
                 }
-                let exited = self.stop_ladder(&session, req.exp_ms);
+                let exited = self.stop_ladder(&session, effective_exp_ms);
                 SessionCtrlRes::ok_stop(&req.req_id, exited)
             }
             SessionCtrlOp::Interrupt => {
@@ -354,7 +439,7 @@ impl Runner {
                     no_sandbox: req.no_sandbox.unwrap_or(false),
                     bypass: req.bypass.unwrap_or(false),
                 };
-                match self.run_lifecycle(&req.room, op, opts, req.exp_ms) {
+                match self.run_lifecycle(&req.room, op, opts, effective_exp_ms) {
                     Ok(Some(session)) => SessionCtrlRes::ok_lifecycle(&req.req_id, session),
                     Ok(None) => SessionCtrlRes::ok_close(&req.req_id),
                     Err(e) => {
@@ -519,7 +604,7 @@ impl Runner {
                     dialog_id,
                     req.option_index,
                     req.cancel,
-                    Some(req.exp_ms),
+                    Some(effective_exp_ms),
                     sender,
                     policy,
                     check.as_ref(),
@@ -715,7 +800,12 @@ mod tests {
             fp: "fp".into(),
             payload: serde_json::to_value(interrupt_req(&rt, "s_bbbbbbbbbb")).unwrap(),
         };
-        rt.process_session_ctrl_req(&item, &mut HashMap::new(), now_ms());
+        rt.process_session_ctrl_req(
+            &item,
+            &mut HashMap::new(),
+            &mut SeenReqs::default(),
+            now_ms(),
+        );
         let got = lock(&replies).clone();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0]["ok"], false);
@@ -892,7 +982,12 @@ mod tests {
             payload: serde_json::to_value(lifecycle_req(&rt, "s_bbbbbbbbbb", SessionCtrlOp::Fork))
                 .unwrap(),
         };
-        rt.process_session_ctrl_req(&item, &mut HashMap::new(), now_ms());
+        rt.process_session_ctrl_req(
+            &item,
+            &mut HashMap::new(),
+            &mut SeenReqs::default(),
+            now_ms(),
+        );
         let end = Instant::now() + Duration::from_secs(10);
         while lock(&replies).is_empty() && Instant::now() < end {
             thread::sleep(Duration::from_millis(20));
@@ -949,7 +1044,12 @@ mod tests {
             fp: "fp".into(),
             payload: serde_json::to_value(rename_req(rt, session, name)).unwrap(),
         };
-        rt.process_session_ctrl_req(&item, &mut HashMap::new(), now_ms());
+        rt.process_session_ctrl_req(
+            &item,
+            &mut HashMap::new(),
+            &mut SeenReqs::default(),
+            now_ms(),
+        );
     }
 
     #[test]
@@ -997,6 +1097,110 @@ mod tests {
         let got = lock(&replies).clone();
         assert_eq!(got[0]["error"]["code"], "forbidden", "{got:?}");
         assert_eq!(name_of(&rt, "s_bbbbbbbbbb"), "alpha");
+    }
+
+    #[test]
+    fn clock_skew_within_tolerance_succeeds_while_expired_and_replayed_requests_are_rejected() {
+        let (t, rt) = rig();
+        let replies = gated(
+            &rt,
+            t.path(),
+            TrustStatus::Trusted,
+            Some(PermitSenderKind::Mobile),
+        );
+        let mut rates = HashMap::new();
+        let mut seen = SeenReqs::default();
+        let now = now_ms();
+
+        let mut send_req = |req: &SessionCtrlReq| {
+            let item = Item {
+                device: "dev_mobile".into(),
+                fp: "fp".into(),
+                payload: serde_json::to_value(req).unwrap(),
+            };
+            rt.process_session_ctrl_req(&item, &mut rates, &mut seen, now);
+        };
+
+        let mut ahead = rename_req(&rt, "s_bbbbbbbbbb", "Ahead box");
+        ahead.exp_ms = now + 75_000;
+        send_req(&ahead);
+        assert_eq!(lock(&replies).last().unwrap()["ok"], true);
+        assert_eq!(name_of(&rt, "s_bbbbbbbbbb"), "Ahead box");
+
+        let mut behind = rename_req(&rt, "s_bbbbbbbbbb", "Behind box");
+        behind.exp_ms = now.saturating_sub(30_000);
+        send_req(&behind);
+        assert_eq!(lock(&replies).last().unwrap()["ok"], true);
+        assert_eq!(name_of(&rt, "s_bbbbbbbbbb"), "Behind box");
+
+        let mut replay = ahead.clone();
+        replay.name = Some("Replayed box".into());
+        send_req(&replay);
+        assert_eq!(lock(&replies).last().unwrap()["ok"], false);
+        assert_eq!(lock(&replies).last().unwrap()["error"]["code"], "stale");
+        assert_eq!(name_of(&rt, "s_bbbbbbbbbb"), "Behind box");
+
+        let mut expired_past = rename_req(&rt, "s_bbbbbbbbbb", "Old box");
+        expired_past.exp_ms = now.saturating_sub(CLOCK_SKEW_GRACE_MS + 1_000);
+        send_req(&expired_past);
+        assert_eq!(lock(&replies).last().unwrap()["ok"], false);
+        assert_eq!(lock(&replies).last().unwrap()["error"]["code"], "expired");
+
+        let mut too_far = rename_req(&rt, "s_bbbbbbbbbb", "Future box");
+        too_far.exp_ms = now + MAX_TTL_MS + 1_000;
+        send_req(&too_far);
+        assert_eq!(lock(&replies).last().unwrap()["ok"], false);
+        assert_eq!(lock(&replies).last().unwrap()["error"]["code"], "expired");
+        assert_eq!(name_of(&rt, "s_bbbbbbbbbb"), "Behind box");
+    }
+
+    #[test]
+    fn seen_reqs_never_evicts_unexpired_ids_and_untrusted_sender_cannot_poison() {
+        let mut seen = SeenReqs::default();
+        let t0 = 1_800_000_000_000;
+        for i in 0..SEEN_REQ_MAX {
+            assert_eq!(
+                seen.try_insert("dev_a", &format!("sc_{i:032x}"), t0),
+                SeenInsert::Inserted
+            );
+        }
+        assert_eq!(
+            seen.try_insert("dev_a", "sc_ffffffffffffffffffffffffffffffff", t0 + 1_000),
+            SeenInsert::Full
+        );
+        assert_eq!(
+            seen.try_insert("dev_a", &format!("sc_{:032x}", 0), t0 + 1_000),
+            SeenInsert::Duplicate
+        );
+        let after_window = t0 + MAX_TTL_MS + CLOCK_SKEW_GRACE_MS + 1;
+        assert_eq!(
+            seen.try_insert("dev_a", "sc_ffffffffffffffffffffffffffffffff", after_window),
+            SeenInsert::Inserted
+        );
+        assert_eq!(
+            seen.try_insert("dev_b", "sc_ffffffffffffffffffffffffffffffff", after_window),
+            SeenInsert::Inserted
+        );
+
+        let (t, rt) = rig();
+        let replies = gated(
+            &rt,
+            t.path(),
+            TrustStatus::Revoked,
+            Some(PermitSenderKind::Mobile),
+        );
+        let mut rates = HashMap::new();
+        let mut req_seen = SeenReqs::default();
+        let req = rename_req(&rt, "s_bbbbbbbbbb", "Legit box");
+        let item = Item {
+            device: "dev_mobile".into(),
+            fp: "fp".into(),
+            payload: serde_json::to_value(&req).unwrap(),
+        };
+        let now = now_ms();
+        rt.process_session_ctrl_req(&item, &mut rates, &mut req_seen, now);
+        assert_eq!(lock(&replies).last().unwrap()["error"]["code"], "forbidden");
+        assert!(!req_seen.contains("dev_mobile", &req.req_id));
     }
 
     mod presence_wiring {

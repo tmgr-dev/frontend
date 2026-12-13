@@ -185,31 +185,34 @@ impl RoomCache {
                 .max_by(|a, b| (a.ts_ms, &a.id).cmp(&(b.ts_ms, &b.id)))
                 .cloned()
         };
-        let info = |room: RoomRef, title: String, state, context_pct| RoomInfo {
-            last: last(&room),
-            room,
-            title,
-            agent: None,
-            state,
-            context_pct,
-            context_tokens: None,
-            model: None,
-            effort: None,
-            effort_options: None,
-            unrestricted: false,
-            mention: None,
-            terminal_draft: None,
-            questions: Vec::new(),
-            artifact_count: None,
-            active_dialog: None,
-            capture_blocked: None,
-            limit_hit: None,
-            switch_bypass: false,
-            no_sandbox: false,
-            bypass: false,
-            manager_running: None,
-            handoff_from: None,
-        };
+        let info =
+            |room: RoomRef, title: String, state, context_pct, no_sandbox: bool, bypass: bool| {
+                RoomInfo {
+                    last: last(&room),
+                    room,
+                    title,
+                    agent: None,
+                    state,
+                    context_pct,
+                    context_tokens: None,
+                    model: None,
+                    effort: None,
+                    effort_options: None,
+                    unrestricted: false,
+                    mention: None,
+                    terminal_draft: None,
+                    questions: Vec::new(),
+                    artifact_count: None,
+                    active_dialog: None,
+                    capture_blocked: None,
+                    limit_hit: None,
+                    switch_bypass: false,
+                    no_sandbox,
+                    bypass,
+                    manager_running: None,
+                    handoff_from: None,
+                }
+            };
         let mut rooms: Vec<RoomInfo> = Vec::new();
         for e in d
             .indexes
@@ -223,13 +226,15 @@ impl RoomCache {
                     e.title.clone(),
                     e.state.clone(),
                     e.context_pct,
+                    e.no_sandbox,
+                    e.bypass,
                 ));
             }
         }
         for m in d.messages.iter().filter(|m| m.room.machine != local) {
             if !rooms.iter().any(|r| r.room == m.room) {
                 let title = m.room.session.clone().unwrap_or_default();
-                rooms.push(info(m.room.clone(), title, None, None));
+                rooms.push(info(m.room.clone(), title, None, None, false, false));
             }
         }
         rooms.sort_by(|a, b| {
@@ -505,5 +510,19 @@ mod tests {
         assert!(c.runner("none").is_none());
         c.wipe().unwrap();
         assert!(c.runner("new").is_none());
+    }
+
+    #[test]
+    fn remote_room_preserves_no_sandbox_and_bypass_from_index() {
+        let c = RoomCache::memory();
+        let s1 = RoomRef::session(PEER, "s_1");
+        let mut idx = index(PEER, vec![s1.clone()]);
+        idx.rooms[0].no_sandbox = true;
+        idx.rooms[0].bypass = true;
+        c.set_index(idx).unwrap();
+        let rooms = c.rooms(LOCAL);
+        assert_eq!(rooms.len(), 1);
+        assert!(rooms[0].no_sandbox);
+        assert!(rooms[0].bypass);
     }
 }

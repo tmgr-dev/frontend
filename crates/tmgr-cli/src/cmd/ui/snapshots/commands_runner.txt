@@ -49,6 +49,8 @@ session files | Other | id, full
 session errors | Other | id, full
 session handoff | Other | id, to, task, previous, output
 manager start | Other | agent, cwd, name, top, no_top, unrestricted
+manager stop | Other | kill
+manager restart | Other | agent, cwd, name, top, no_top, kill
 manager status | Other | -
 manager machine show | Other | -
 manager machine add | Other | line, label

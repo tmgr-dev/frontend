@@ -566,7 +566,7 @@
 				saveWarpInputFlag(nextEnabled);
 				showToast(
 					next.enabled
-						? `Warp Mode enabled (${warpToggleHint})`
+						? `Blocks Mode enabled (${warpToggleHint})`
 						: `Classic xterm mode (${warpToggleHint})`,
 				);
 				void nextTick(() => focusActiveInput());
