@@ -3,6 +3,12 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.333 — 2026-12-13
+
+- Terminal (Blocks Mode): renamed Warp Mode to Blocks Mode across the UI and docs, widened `session_ctrl` TTL for reliable cross-machine restarts, and improved Manager stop/restart controls.
+- Manager: collapsed closed/exited sessions now surface an unread badge when new activity arrives, and dropped session rooms are cleanly marked as exited.
+- CLI & Runner (`tmgr attach`): mobile-shell friendly narrow layout (`< 90` cols) starts with a 100%-width active pane and toggles a full-width `SESSIONS` list via `Ctrl-] b`, plus `Ctrl-] r` on exited `bypass`/`no_sandbox` sessions now opens the confirmation prompt.
+
 ## 0.9.332 — 2026-12-12
 
 - Terminal (Warp Mode): eliminated UI flicker and layout jumps on normal foreground commands — the blocks surface and bottom Warp Input dock stay rock-solid while commands run (with a subtle running indicator, `Ctrl+C` interrupt, and `Raw PTY` escape hatch), while fullscreen TUIs and interactive commands (`top`, `vim`, `less`, `tmgr attach`, `sudo`, REPLs) still drop instantly to 100% fullscreen xterm and return cleanly on exit.
