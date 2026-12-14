@@ -15,7 +15,7 @@ const MAX_PTY_STREAMS: usize = 4;
 const MAX_STREAMS_PER_DEVICE: usize = 2;
 const ATTACH_RATE_LIMIT_PER_MIN: usize = 20;
 const RATE_WINDOW_MS: u64 = 60_000;
-const PUSH_TICK: Duration = Duration::from_millis(100);
+const PUSH_TICK: Duration = Duration::from_millis(25);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -40,6 +40,7 @@ struct PtyStream {
     last_snap: Option<Snapshot>,
     last_state: StateKind,
     last_push: Option<Instant>,
+    push_soon: bool,
     last_activity: Instant,
 }
 
@@ -392,6 +393,7 @@ impl Runner {
                             last_snap: None,
                             last_state: info.state.kind,
                             last_push: None,
+                            push_soon: false,
                             last_activity: Instant::now(),
                         },
                     );
@@ -459,6 +461,7 @@ impl Runner {
                         return;
                     };
                     stream.last_activity = Instant::now();
+                    stream.push_soon = true;
                     (stream.session_id.clone(), stream.owner_id, stream.size)
                 };
                 let Some(session) = self.session(&session_id) else {
@@ -751,7 +754,8 @@ impl Runner {
                 let version = session.version.load(Ordering::SeqCst);
                 let need_push = stream.last_snap.is_none()
                     || ((version != stream.last_version || offset != stream.last_offset)
-                        && stream.last_push.is_none_or(|t| t.elapsed() >= PUSH_TICK));
+                        && (stream.push_soon
+                            || stream.last_push.is_none_or(|t| t.elapsed() >= PUSH_TICK)));
                 if !need_push {
                     continue;
                 }
@@ -853,6 +857,7 @@ impl Runner {
                         stream.last_offset = batch.offset;
                         stream.last_snap = Some(batch.snap);
                         stream.last_push = Some(Instant::now());
+                        stream.push_soon = false;
                     } else if last_sent_seq.is_some() {
                         // Partial batch sent; force a full resync snapshot on next tick.
                         stream.last_snap = None;

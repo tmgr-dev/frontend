@@ -55,6 +55,7 @@ const MAX_GAPS: usize = 100;
 const MAX_HELD: usize = 200;
 const HOLD_MS: u64 = 15_000;
 const WRITE_EVERY_MS: u64 = 30_000;
+const DIR_SYNC_EVERY_MS: u64 = 30_000;
 const MAX_INTROS: usize = 200;
 const MAX_REVOKES_PER_DEVICE: usize = 50;
 const MAX_ALERTS: usize = 50;
@@ -436,6 +437,7 @@ struct Core {
     st: State,
     unsaved: bool,
     dir: Option<Directory>,
+    last_dir_sync: u64,
     joined_now: bool,
     written_state: String,
     written_trust: String,
@@ -1237,6 +1239,7 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
 
     fn sync_dir(&self, c: &mut Core) -> Result<(), String> {
         let dir = self.fetch_dir(c)?;
+        c.last_dir_sync = self.now();
         if !c.st.joined {
             return Ok(());
         }
@@ -3931,16 +3934,86 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             .map(|e| format!("the device was removed, but the other devices were not told: {e}")))
     }
 
+    pub fn push_connected(&self) -> bool {
+        self.t.push_connected()
+    }
+
+    pub fn wait_push(&self, timeout: std::time::Duration, stop: &dyn Fn() -> bool) -> Option<bool> {
+        self.t.wait_push(timeout, stop)
+    }
+
     pub fn poll_once(&self) -> Result<Vec<ChatMessage>, String> {
         let mut g = self.lock();
         let c = &mut *g;
         self.ensure_registered(c)?;
-        self.sync_dir(c)?;
+        if let Some(tok) = c.identity.as_ref().map(|i| i.token.as_str()) {
+            self.t.ensure_push(tok);
+        }
         let now = self.now();
-        c.st.stamp_pending_revokes(now);
+        let needs_drain = self.t.take_needs_drain();
+        let mut pushed = Vec::new();
+        while let Some(inbox) = self.t.take_pushed_inbox() {
+            pushed.push(inbox);
+        }
+        let dir_fresh =
+            c.dir.is_some() && now.saturating_sub(c.last_dir_sync) < DIR_SYNC_EVERY_MS;
+        if pushed.is_empty() && !needs_drain && self.t.push_connected() && dir_fresh {
+            self.ack_if_stored(c)?;
+            return Ok(Vec::new());
+        }
+        let fast_path = !pushed.is_empty() && !needs_drain && dir_fresh;
         let mut out = Vec::new();
         let mut hold = Hold::default();
         let mut after = c.st.cursor;
+        if fast_path {
+            let need_dir = pushed.iter().any(|inbox| {
+                inbox.messages.iter().any(|m| {
+                    serde_json::from_str::<Value>(&m.body)
+                        .ok()
+                        .and_then(|v| v.get("kind")?.as_str().map(|k| k == "join"))
+                        .unwrap_or(false)
+                        && c.dir
+                            .as_ref()
+                            .is_none_or(|d| !d.devices.iter().any(|x| x.device_id == m.from))
+                })
+            });
+            if need_dir {
+                self.sync_dir(c)?;
+            }
+            c.st.stamp_pending_revokes(now);
+            let mut any_more = false;
+            for inbox in pushed {
+                any_more |= inbox.more;
+                if let Some(last) = inbox.messages.iter().map(|m| m.cursor as u64).max() {
+                    self.process_page(c, &inbox.messages, now, &mut hold, &mut out)?;
+                    after = after.max(last);
+                    c.st.cursor =
+                        c.st.cursor
+                            .max(hold.stuck.map_or(last, |s| s.saturating_sub(1)));
+                    let passed = c.st.cursor;
+                    hold.drops.retain(|&(cursor, reason)| {
+                        let past = cursor <= passed;
+                        if past {
+                            self.s.dropped(reason);
+                        }
+                        !past
+                    });
+                    self.ack_if_stored(c)?;
+                }
+            }
+            if !any_more {
+                c.hold_since.retain(|k, _| hold.blocked.contains(k));
+                self.ack_if_stored(c)?;
+                self.answer_probes(c);
+                return match hold.sink_err {
+                    Some(e) => Err(e),
+                    None => Ok(out),
+                };
+            }
+        } else {
+            self.sync_dir(c)?;
+            c.st.stamp_pending_revokes(now);
+        }
         loop {
             let inbox =
                 api::parse_inbox(&self.call(c, api::get_messages(after, 100).map_err(err)?)?)

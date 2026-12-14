@@ -43,7 +43,7 @@ shell-words = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 tmgr-local = { path = "../tmgr-local", optional = true }
 rusqlite = { workspace = true, optional = true }
-tmgr-chat-relay = { workspace = true, optional = true }
+tmgr-chat-relay = { workspace = true, optional = true, features = ["ws"] }
 tmgr-onetime = { path = "../tmgr-onetime", optional = true }
 reqwest = { workspace = true, optional = true }
 keyring.workspace = true

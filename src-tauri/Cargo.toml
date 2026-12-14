@@ -64,7 +64,7 @@ tmgr-redact = { path = "../crates/tmgr-redact" }
 tmgr-usage = { path = "../crates/tmgr-usage" }
 tmgr-session = { path = "../crates/tmgr-session" }
 tmgr-phone = { path = "../crates/tmgr-phone" }
-tmgr-chat-relay = { path = "../crates/tmgr-chat-relay" }
+tmgr-chat-relay = { path = "../crates/tmgr-chat-relay", features = ["ws"] }
 tmgr-spawn-auth = { path = "../crates/tmgr-spawn-auth" }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 trash = "5"

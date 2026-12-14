@@ -12,6 +12,7 @@ publish = false
 default = []
 http = []
 e2e-blob = []
+ws = ["dep:tokio", "dep:tokio-tungstenite", "dep:futures-util", "dep:rustls", "dep:url"]
 
 [dependencies]
 tmgr-phone.workspace = true
@@ -25,3 +26,8 @@ getrandom.workspace = true
 base64.workspace = true
 subtle.workspace = true
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "ecdh", "sha256", "std"] }
+tokio = { workspace = true, optional = true, features = ["rt", "net", "time", "sync"] }
+tokio-tungstenite = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+url = { workspace = true, optional = true }

@@ -12,6 +12,24 @@ pub trait Transport: Send + Sync {
   fn call_within(&self, req: &Request, device_token: Option<&str>, _timeout: Duration) -> Result<String, String> {
     self.call(req, device_token)
   }
+
+  fn ensure_push(&self, _device_token: &str) {}
+
+  fn push_connected(&self) -> bool {
+    false
+  }
+
+  fn take_pushed_inbox(&self) -> Option<tmgr_chat_relay::api::Inbox> {
+    None
+  }
+
+  fn take_needs_drain(&self) -> bool {
+    false
+  }
+
+  fn wait_push(&self, _timeout: Duration, _stop: &dyn Fn() -> bool) -> Option<bool> {
+    None
+  }
 }
 
 // STUB: backend chat-relay (Liquibase 230) is not shipped yet

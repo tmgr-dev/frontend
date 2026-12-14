@@ -11,6 +11,24 @@ use tmgr_spawn_auth::{PermitSenderKind, SignedPermit, SignedSpawn, SignedSwitch}
 
 pub trait Transport: Send + Sync {
     fn call(&self, req: &Request, device_token: Option<&str>) -> Result<String, String>;
+
+    fn ensure_push(&self, _device_token: &str) {}
+
+    fn push_connected(&self) -> bool {
+        false
+    }
+
+    fn take_pushed_inbox(&self) -> Option<crate::api::Inbox> {
+        None
+    }
+
+    fn take_needs_drain(&self) -> bool {
+        false
+    }
+
+    fn wait_push(&self, _timeout: std::time::Duration, _stop: &dyn Fn() -> bool) -> Option<bool> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

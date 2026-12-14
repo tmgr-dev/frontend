@@ -30,6 +30,7 @@ const LABEL: &str = "Runner";
 const CADENCE: Duration = Duration::from_secs(5);
 const CADENCE_LIVE: Duration = Duration::from_secs(1);
 const CADENCE_PTY: Duration = Duration::from_millis(200);
+const CADENCE_WS_SYNC: Duration = Duration::from_secs(30);
 const LIVE_GRACE: Duration = Duration::from_secs(120);
 const BACKOFF_START: Duration = Duration::from_secs(5);
 const BACKOFF_CAP: Duration = Duration::from_secs(300);
@@ -288,6 +289,26 @@ struct DynTransport(Box<dyn Transport>);
 impl Transport for DynTransport {
     fn call(&self, req: &Request, device_token: Option<&str>) -> Result<String, String> {
         self.0.call(req, device_token)
+    }
+
+    fn ensure_push(&self, device_token: &str) {
+        self.0.ensure_push(device_token);
+    }
+
+    fn push_connected(&self) -> bool {
+        self.0.push_connected()
+    }
+
+    fn take_pushed_inbox(&self) -> Option<tmgr_chat_relay::api::Inbox> {
+        self.0.take_pushed_inbox()
+    }
+
+    fn take_needs_drain(&self) -> bool {
+        self.0.take_needs_drain()
+    }
+
+    fn wait_push(&self, timeout: Duration, stop: &dyn Fn() -> bool) -> Option<bool> {
+        self.0.wait_push(timeout, stop)
     }
 }
 
@@ -766,12 +787,24 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
     crate::daemon::log("chat relay: pump started");
     let poll_stop = stop.clone();
     let pty_active = setup.pty_active.clone();
+    let poll_engine = engine.clone();
     let poll_sleep = move |d: Duration| {
         let fast = pty_active
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Relaxed));
         let mut left = if fast { d.min(CADENCE_PTY) } else { d };
+        if poll_engine.push_connected() {
+            if poll_engine
+                .wait_push(left.min(CADENCE_WS_SYNC), &*poll_stop)
+                .is_some()
+            {
+                return;
+            }
+        }
         while !left.is_zero() && !poll_stop() {
+            if poll_engine.push_connected() {
+                return;
+            }
             if pty_active
                 .as_ref()
                 .is_some_and(|flag| flag.load(Ordering::Relaxed))
@@ -779,7 +812,11 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
                 left = left.min(CADENCE_PTY);
             }
             let step = left.min(SLEEP_TICK);
-            thread::sleep(step);
+            match poll_engine.wait_push(step, &*poll_stop) {
+                Some(true) => return,
+                Some(false) => {}
+                None => thread::sleep(step),
+            }
             left = left.saturating_sub(step);
         }
     };

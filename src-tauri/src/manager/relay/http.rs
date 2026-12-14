@@ -106,6 +106,7 @@ pub struct HttpTransport {
   base_url: String,
   login: Arc<dyn LoginToken>,
   client: Arc<dyn HttpClient>,
+  ws: Option<Arc<tmgr_chat_relay::ws::WsClient>>,
 }
 
 fn is_loopback(host: &str) -> bool {
@@ -128,11 +129,13 @@ pub(crate) fn checked_origin(base: &str) -> Result<String, String> {
 
 impl HttpTransport {
   pub fn new(base_url: &str, login: Arc<dyn LoginToken>) -> Result<Self, String> {
-    Self::with_client(base_url, login, Arc::new(ReqwestClient::default()))
+    let origin = checked_origin(base_url)?;
+    let ws = tmgr_chat_relay::ws::WsClient::new(&origin).ok().map(Arc::new);
+    Ok(Self { base_url: origin, login, client: Arc::new(ReqwestClient::default()), ws })
   }
 
   pub fn with_client(base_url: &str, login: Arc<dyn LoginToken>, client: Arc<dyn HttpClient>) -> Result<Self, String> {
-    Ok(Self { base_url: checked_origin(base_url)?, login, client })
+    Ok(Self { base_url: checked_origin(base_url)?, login, client, ws: None })
   }
 
   fn bearer(&self, auth: Auth, device_token: Option<&str>) -> Result<String, String> {
@@ -167,6 +170,12 @@ fn failure(resp: HttpResponse) -> String {
 
 impl HttpTransport {
   fn exchange(&self, req: &Request, device_token: Option<&str>, timeout: Option<Duration>) -> Result<String, String> {
+    if let Some(ws) = &self.ws {
+      let ws_timeout = timeout.unwrap_or(tmgr_chat_relay::ws::WS_REQ_TIMEOUT);
+      if let Some(res) = ws.intercept_request_within(req, device_token, ws_timeout) {
+        return res;
+      }
+    }
     let bearer = self.bearer(req.auth, device_token)?;
     let url = format!("{}{}", self.base_url, req.path);
     let mut headers = vec![("Authorization", format!("Bearer {bearer}"))];
@@ -192,6 +201,28 @@ impl Transport for HttpTransport {
 
   fn call_within(&self, req: &Request, device_token: Option<&str>, timeout: Duration) -> Result<String, String> {
     self.exchange(req, device_token, Some(timeout))
+  }
+
+  fn ensure_push(&self, device_token: &str) {
+    if let Some(ws) = &self.ws {
+      ws.ensure_started(device_token);
+    }
+  }
+
+  fn push_connected(&self) -> bool {
+    self.ws.as_ref().is_some_and(|ws| ws.is_connected())
+  }
+
+  fn take_pushed_inbox(&self) -> Option<tmgr_chat_relay::api::Inbox> {
+    self.ws.as_ref().and_then(|ws| ws.take_pushed_inbox())
+  }
+
+  fn take_needs_drain(&self) -> bool {
+    self.ws.as_ref().is_some_and(|ws| ws.take_needs_drain())
+  }
+
+  fn wait_push(&self, timeout: Duration, stop: &dyn Fn() -> bool) -> Option<bool> {
+    self.ws.as_ref().map(|ws| ws.wait_wake(timeout, stop))
   }
 }
 

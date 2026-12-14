@@ -394,6 +394,7 @@ struct Core {
   inflight: BTreeSet<String>,
   dir: Option<Directory>,
   dir_gen: u64,
+  last_dir_sync: u64,
   joined_now: bool,
   written_state: String,
   written_trust: String,
@@ -2533,11 +2534,21 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
   }
 
   pub fn wait_for_poll_wakeup(&self, dur: Duration) {
+    if self.t.push_connected() {
+      let capped = dur.min(Duration::from_secs(30));
+      let has_local = || self.has_pending_artifact_reqs();
+      if self.t.wait_push(capped, &has_local).is_some() {
+        return;
+      }
+    }
     let (lock, cv) = &*self.poll_wake;
     let g = lock.lock().unwrap_or_else(|e| e.into_inner());
     if *g > 0 {
       drop(g);
-      std::thread::sleep(dur.min(Duration::from_millis(250)));
+      let wait = dur.min(Duration::from_millis(250));
+      if self.t.wait_push(wait, &|| false).is_none() {
+        std::thread::sleep(wait);
+      }
       return;
     }
     let _ = cv.wait_timeout(g, dur);
@@ -3816,10 +3827,91 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       let g = self.registered(self.lock())?;
       (Self::token_of(&g)?, g.dir_gen)
     };
+    self.t.ensure_push(&token);
+    let mut out = Vec::new();
+    let needs_drain = self.t.take_needs_drain();
+    let mut pushed = Vec::new();
+    while let Some(inbox) = self.t.take_pushed_inbox() {
+      pushed.push(inbox);
+    }
+    if pushed.is_empty() && !needs_drain && self.t.push_connected() {
+      let now = self.now();
+      let g = self.lock();
+      if !Self::is_identity(&g, &token) {
+        return Ok(out);
+      }
+      if g.dir.is_some() && now.saturating_sub(g.last_dir_sync) < 30_000 {
+        let g = self.flush_secret_caps(g, &token)?;
+        drop(self.ack_stored(g, &token)?);
+        return Ok(out);
+      }
+    }
+    if !pushed.is_empty() && !needs_drain {
+      let now = self.now();
+      let mut g = self.lock();
+      if !Self::is_identity(&g, &token) {
+        return Ok(vec![]);
+      }
+      let need_dir = pushed.iter().any(|inbox| {
+        inbox.messages.iter().any(|m| {
+          serde_json::from_str::<Value>(&m.body)
+            .ok()
+            .and_then(|v| v.get("kind")?.as_str().map(|k| k == "join"))
+            .unwrap_or(false)
+            && g.dir.as_ref().is_none_or(|d| !d.devices.iter().any(|x| x.device_id == m.from))
+        })
+      });
+      let can_fast_path = !need_dir && g.dir.is_some() && now.saturating_sub(g.last_dir_sync) < 30_000;
+      if can_fast_path {
+        g = self.flush_secret_caps(g, &token)?;
+        g.st.stamp_pending_revokes(now);
+        let mut hold = Hold::default();
+        let mut any_more = false;
+        let mut need_dir_refresh = false;
+        for inbox in pushed {
+          any_more |= inbox.more;
+          if let Some(last) = inbox.messages.iter().map(|m| m.cursor as u64).max() {
+            let cut = self.process_page(&mut g, &inbox.messages, now, &mut hold, &mut out);
+            g = self.flush_secret_caps(g, &token)?;
+            if let Some(emit) = on_receipt.filter(|_| !g.receipts.is_empty()) {
+              let fresh = std::mem::take(&mut g.receipts);
+              drop(g);
+              fresh.into_iter().for_each(emit);
+              g = self.lock();
+              if !Self::is_identity(&g, &token) {
+                return Ok(out);
+              }
+            }
+            let through = cut.unwrap_or(last);
+            g.st.cursor = g.st.cursor.max(hold.stuck.map_or(through, |s| through.min(s.saturating_sub(1))));
+            self.release_drops(&mut hold, g.st.cursor);
+            g = self.ack_stored(g, &token)?;
+            if cut.is_some() {
+              g.st.self_intro = false;
+              need_dir_refresh = true;
+              break;
+            }
+          }
+        }
+        if !any_more && !need_dir_refresh {
+          g.hold_since.retain(|k, _| hold.blocked.contains(k));
+          let mut g = self.ack_stored(g, &token)?;
+          let auto = self.pick_auto(&mut g, now);
+          drop(g);
+          if let Some(device_id) = auto {
+            self.run_auto(&device_id, now);
+          }
+          return Ok(out);
+        }
+        drop(g);
+      } else {
+        drop(g);
+      }
+    }
     let raw_dir = self.t.call(&api::list_devices(), Some(&token))?;
     let mut g = self.lock();
     if !Self::is_identity(&g, &token) {
-      return Ok(vec![]);
+      return Ok(out);
     }
     // A previous Keychain failure left caps in memory and the relay cursor
     // unacked. Retry the vault before replaying that page to avoid duplicates.
@@ -3827,14 +3919,14 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     let dir = if g.dir_gen == dir_gen { Some(Self::take_dir(&mut g, &raw_dir)?) } else { g.dir.clone() };
     if let Some(dir) = dir {
       self.sync_with(&mut g, dir)?;
+      g.last_dir_sync = self.now();
     }
     g = self.republish_unlocked(g, &token)?;
     if !Self::is_identity(&g, &token) {
-      return Ok(vec![]);
+      return Ok(out);
     }
     let now = self.now();
     g.st.stamp_pending_revokes(now);
-    let mut out = Vec::new();
     let mut hold = Hold::default();
     let mut after = g.st.cursor;
     let mut expected_cursor = after;

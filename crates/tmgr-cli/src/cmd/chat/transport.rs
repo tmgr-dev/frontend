@@ -16,12 +16,60 @@ pub struct HttpRelayTransport {
     pub login_token: Option<String>,
 }
 
+pub struct WsRelayTransport {
+    http: HttpRelayTransport,
+    ws: std::sync::Arc<tmgr_chat_relay::ws::WsClient>,
+}
+
+impl WsRelayTransport {
+    pub fn new(base_url: &str) -> Result<Self, String> {
+        let ws = std::sync::Arc::new(tmgr_chat_relay::ws::WsClient::new(base_url)?);
+        Ok(Self {
+            http: HttpRelayTransport {
+                base_url: base_url.to_owned(),
+                login_token: None,
+            },
+            ws,
+        })
+    }
+}
+
+impl Transport for WsRelayTransport {
+    fn call(&self, req: &Request, device_token: Option<&str>) -> Result<String, String> {
+        if let Some(res) = self.ws.intercept_request(req, device_token) {
+            return res;
+        }
+        self.http.call(req, device_token)
+    }
+
+    fn ensure_push(&self, device_token: &str) {
+        self.ws.ensure_started(device_token);
+    }
+
+    fn push_connected(&self) -> bool {
+        self.ws.is_connected()
+    }
+
+    fn take_pushed_inbox(&self) -> Option<tmgr_chat_relay::api::Inbox> {
+        self.ws.take_pushed_inbox()
+    }
+
+    fn take_needs_drain(&self) -> bool {
+        self.ws.take_needs_drain()
+    }
+
+    fn wait_push(&self, timeout: Duration, stop: &dyn Fn() -> bool) -> Option<bool> {
+        Some(self.ws.wait_wake(timeout, stop))
+    }
+}
+
 pub fn factory() -> tmgr_runner::chat::relay::pump::TransportFactory {
-    std::sync::Arc::new(|server| {
-        Ok(Box::new(HttpRelayTransport {
+    std::sync::Arc::new(|server| match WsRelayTransport::new(server) {
+        Ok(ws) => Ok(Box::new(ws)),
+        Err(_) => Ok(Box::new(HttpRelayTransport {
             base_url: server.to_owned(),
             login_token: None,
-        }))
+        })),
     })
 }
 
@@ -489,5 +537,50 @@ mod tests {
         assert!(origin("https://tmgr.dev/").is_ok());
         assert!(origin("http://localhost:8080").is_ok());
         assert!(origin("http://127.0.0.1.evil.com").is_err());
+    }
+
+    #[test]
+    fn ws_relay_transport_falls_back_to_http_when_ws_upgrade_fails() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((mut s, _)) = listener.accept() else {
+                    break;
+                };
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut head = String::new();
+                let mut len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                    head.push_str(&line);
+                }
+                let mut body = vec![0u8; len];
+                let _ = r.read_exact(&mut body);
+                if head.starts_with("GET /api/chat-relay/ws") {
+                    let _ = s.write_all(reply("404 Not Found", "", "").as_bytes());
+                } else {
+                    let _ = tx.send(head);
+                    let _ = s.write_all(
+                        reply("200 OK", "", r#"{"stored":1,"duplicates":0}"#).as_bytes(),
+                    );
+                    break;
+                }
+            }
+        });
+        let ws = WsRelayTransport::new(&base).unwrap();
+        let d2 = "00000000-0000-4000-8000-000000000002";
+        let req = tmgr_chat_relay::api::post_messages("m_1", false, &[(d2, "b")]).unwrap();
+        let out = ws.call(&req, Some("DEVICE")).unwrap();
+        assert_eq!(out, r#"{"stored":1,"duplicates":0}"#);
+        let sent = rx.recv().unwrap();
+        assert!(sent.starts_with("POST /api/chat-relay/messages HTTP/1.1"));
     }
 }
