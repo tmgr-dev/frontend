@@ -793,13 +793,12 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Relaxed));
         let mut left = if fast { d.min(CADENCE_PTY) } else { d };
-        if poll_engine.push_connected() {
-            if poll_engine
+        if poll_engine.push_connected()
+            && poll_engine
                 .wait_push(left.min(CADENCE_WS_SYNC), &*poll_stop)
                 .is_some()
-            {
-                return;
-            }
+        {
+            return;
         }
         while !left.is_zero() && !poll_stop() {
             if poll_engine.push_connected() {

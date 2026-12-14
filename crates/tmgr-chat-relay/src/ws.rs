@@ -915,6 +915,7 @@ mod tests {
                 addr_tx.send(addr).unwrap();
                 let (stream, _) = listener.accept().await.unwrap();
                 let auth_tx_cb = auth_tx.clone();
+                #[allow(clippy::result_large_err)]
                 let ws = tokio_tungstenite::accept_hdr_async(
                     stream,
                     move |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
@@ -1280,6 +1281,7 @@ mod tests {
                     };
                     let seen = Arc::new(Mutex::new(String::new()));
                     let seen_cb = seen.clone();
+                    #[allow(clippy::result_large_err)]
                     let mut ws = tokio_tungstenite::accept_hdr_async(
                         stream,
                         move |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
