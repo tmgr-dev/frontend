@@ -15,18 +15,18 @@ export interface PtyKeyEventLike {
 export const canShowLocalPty = (info: RoomInfo | undefined): boolean =>
 	Boolean(
 		info &&
-		info.room.kind === 'session' &&
 		info.local === true &&
 		info.state !== 'exited' &&
-		info.room.session,
+		((info.room.kind === 'session' && Boolean(info.room.session)) ||
+			(info.room.kind === 'manager' && info.manager_running === true)),
 	);
 
 export const canShowPty = (info: RoomInfo | undefined): boolean =>
 	Boolean(
 		info &&
-		info.room.kind === 'session' &&
 		info.state !== 'exited' &&
-		info.room.session &&
+		((info.room.kind === 'session' && Boolean(info.room.session)) ||
+			(info.room.kind === 'manager' && info.manager_running === true)) &&
 		(info.local === true || info.can_pty === true),
 	);
 

@@ -195,31 +195,47 @@ impl Runner {
         &self,
         room: &RoomRef,
     ) -> Result<Arc<Session>, (PtyRelayErrorCode, &'static str)> {
-        if room.kind != RoomKind::Session {
-            return Err((
-                PtyRelayErrorCode::Forbidden,
-                "only agent sessions can be attached remotely",
-            ));
-        }
         if room.machine != self.chat.machine() {
             return Err((
                 PtyRelayErrorCode::Forbidden,
                 "room belongs to another machine",
             ));
         }
-        let Some(session_id) = room.session.as_deref() else {
-            return Err((PtyRelayErrorCode::Invalid, "missing session id"));
-        };
-        let Some(session) = self.session(session_id) else {
-            return Err((PtyRelayErrorCode::NotFound, "session not found"));
+        let session = match room.kind {
+            RoomKind::Manager => {
+                let Some(session) = self.live_manager() else {
+                    return Err((
+                        PtyRelayErrorCode::NotFound,
+                        "No running manager session on this machine.",
+                    ));
+                };
+                if let Some(requested_id) = room.session.as_deref() {
+                    if requested_id != session.id {
+                        return Err((
+                            PtyRelayErrorCode::NotFound,
+                            "No running manager session on this machine.",
+                        ));
+                    }
+                }
+                session
+            }
+            RoomKind::Session => {
+                let Some(session_id) = room.session.as_deref() else {
+                    return Err((PtyRelayErrorCode::Invalid, "missing session id"));
+                };
+                let Some(session) = self.session(session_id) else {
+                    return Err((PtyRelayErrorCode::NotFound, "session not found"));
+                };
+                if session.info().manager {
+                    return Err((
+                        PtyRelayErrorCode::Forbidden,
+                        "manager session cannot be attached remotely",
+                    ));
+                }
+                session
+            }
         };
         let info = session.info();
-        if info.manager {
-            return Err((
-                PtyRelayErrorCode::Forbidden,
-                "manager session cannot be attached remotely",
-            ));
-        }
         if info.kind == Some(SessionKind::Shell) {
             return Err((
                 PtyRelayErrorCode::Forbidden,
@@ -1317,5 +1333,200 @@ mod tests {
                     reason: "replaced".into(),
                 })
         }));
+    }
+
+    #[test]
+    fn manager_room_attach_succeeds_when_running_and_blocked() {
+        let (d, rt, sent) =
+            setup_runner_with_auth(TrustStatus::Trusted, Some(PermitSenderKind::Mobile));
+        add_meta(
+            &rt,
+            d.path(),
+            "s_mgr_live",
+            json!({"name": "manager", "manager": true, "profile": "claude-code"}),
+        );
+        let state = PtyRelayState::new();
+        let sid1 = new_stream_id();
+        let req1 = PtyRelayReq::attach(
+            &sid1,
+            RoomRef::manager(rt.chat.machine()),
+            80,
+            24,
+            now_ms() + 10_000,
+        );
+        let item1 = Item {
+            device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            fp: "a".repeat(64),
+            kind: PermitSenderKind::Mobile,
+            payload: serde_json::to_value(&req1).unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item1, &mut HashMap::new(), now_ms());
+        {
+            let replies = lock(&sent);
+            assert_eq!(replies.len(), 1);
+            let res: PtyRelayRes = serde_json::from_value(replies[0].clone()).unwrap();
+            assert!(
+                matches!(
+                    res,
+                    PtyRelayRes::Attached {
+                        ref session,
+                        ref name,
+                        ..
+                    } if session == "s_mgr_live" && name == "manager"
+                ),
+                "expected Attached for running manager, got {res:?}"
+            );
+        }
+
+        lock(&rt.session("s_mgr_live").unwrap().inner).fixed = Some(State {
+            kind: StateKind::Blocked,
+            since_ms: 0,
+            detail: Some("approval needed".into()),
+            exit_code: None,
+        });
+        let sid2 = new_stream_id();
+        let req2 = PtyRelayReq::attach(
+            &sid2,
+            RoomRef {
+                kind: RoomKind::Manager,
+                machine: rt.chat.machine().to_owned(),
+                session: Some("s_mgr_live".into()),
+            },
+            100,
+            30,
+            now_ms() + 10_000,
+        );
+        let item2 = Item {
+            device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            fp: "a".repeat(64),
+            kind: PermitSenderKind::Mobile,
+            payload: serde_json::to_value(&req2).unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item2, &mut HashMap::new(), now_ms());
+        let replies = lock(&sent);
+        let last: PtyRelayRes = serde_json::from_value(replies.last().unwrap().clone()).unwrap();
+        assert!(
+            matches!(
+                last,
+                PtyRelayRes::Attached {
+                    ref session,
+                    ref state,
+                    ..
+                } if session == "s_mgr_live" && state == "blocked"
+            ),
+            "expected Attached for blocked manager, got {last:?}"
+        );
+    }
+
+    #[test]
+    fn manager_room_attach_returns_not_found_when_no_manager_or_exited() {
+        let (d, rt, sent) =
+            setup_runner_with_auth(TrustStatus::Trusted, Some(PermitSenderKind::Desktop));
+        let state = PtyRelayState::new();
+        let sid1 = new_stream_id();
+        let req1 = PtyRelayReq::attach(
+            &sid1,
+            RoomRef::manager(rt.chat.machine()),
+            80,
+            24,
+            now_ms() + 10_000,
+        );
+        let item1 = Item {
+            device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            fp: "a".repeat(64),
+            kind: PermitSenderKind::Desktop,
+            payload: serde_json::to_value(&req1).unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item1, &mut HashMap::new(), now_ms());
+        {
+            let replies = lock(&sent);
+            let res: PtyRelayRes = serde_json::from_value(replies[0].clone()).unwrap();
+            assert_eq!(
+                res,
+                PtyRelayRes::err(
+                    &sid1,
+                    PtyRelayErrorCode::NotFound,
+                    "No running manager session on this machine."
+                )
+            );
+        }
+
+        add_meta(
+            &rt,
+            d.path(),
+            "s_mgr_exited",
+            json!({"name": "manager", "manager": true, "profile": "claude-code"}),
+        );
+        lock(&rt.session("s_mgr_exited").unwrap().inner).fixed = Some(State {
+            kind: StateKind::Exited,
+            since_ms: 0,
+            detail: None,
+            exit_code: Some(0),
+        });
+        let sid2 = new_stream_id();
+        let req2 = PtyRelayReq::attach(
+            &sid2,
+            RoomRef::manager(rt.chat.machine()),
+            80,
+            24,
+            now_ms() + 10_000,
+        );
+        let item2 = Item {
+            device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            fp: "a".repeat(64),
+            kind: PermitSenderKind::Desktop,
+            payload: serde_json::to_value(&req2).unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item2, &mut HashMap::new(), now_ms());
+        let replies = lock(&sent);
+        let res: PtyRelayRes = serde_json::from_value(replies.last().unwrap().clone()).unwrap();
+        assert_eq!(
+            res,
+            PtyRelayRes::err(
+                &sid2,
+                PtyRelayErrorCode::NotFound,
+                "No running manager session on this machine."
+            )
+        );
+    }
+
+    #[test]
+    fn manager_room_attach_refuses_unauthorized_sender() {
+        let (d, rt, sent) =
+            setup_runner_with_auth(TrustStatus::Revoked, Some(PermitSenderKind::Desktop));
+        add_meta(
+            &rt,
+            d.path(),
+            "s_mgr_live",
+            json!({"name": "manager", "manager": true, "profile": "claude-code"}),
+        );
+        let state = PtyRelayState::new();
+        let sid = new_stream_id();
+        let req = PtyRelayReq::attach(
+            &sid,
+            RoomRef::manager(rt.chat.machine()),
+            80,
+            24,
+            now_ms() + 10_000,
+        );
+        let item = Item {
+            device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            fp: "a".repeat(64),
+            kind: PermitSenderKind::Desktop,
+            payload: serde_json::to_value(&req).unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item, &mut HashMap::new(), now_ms());
+        let replies = lock(&sent);
+        let res: PtyRelayRes = serde_json::from_value(replies[0].clone()).unwrap();
+        assert!(matches!(
+            res,
+            PtyRelayRes::Error {
+                error: tmgr_ipc::pty_relay::PtyRelayError {
+                    code: PtyRelayErrorCode::Forbidden,
+                    ..
+                },
+                ..
+            }
+        ));
     }
 }

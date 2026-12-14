@@ -3004,13 +3004,17 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
   }
 
   pub fn pty_open(&self, room: &RoomRef, cols: u16, rows: u16) -> Result<super::port::RemotePtyStream, String> {
-    if room.kind != RoomKind::Session {
-      return Err("live terminal view is only available for agent sessions".into());
-    }
-    let ipc_room = tmgr_ipc::chat::RoomRef {
-      kind: tmgr_ipc::chat::RoomKind::Session,
-      machine: room.machine.clone(),
-      session: room.session.clone(),
+    let ipc_room = match room.kind {
+      RoomKind::Session => tmgr_ipc::chat::RoomRef {
+        kind: tmgr_ipc::chat::RoomKind::Session,
+        machine: room.machine.clone(),
+        session: room.session.clone(),
+      },
+      RoomKind::Manager => tmgr_ipc::chat::RoomRef {
+        kind: tmgr_ipc::chat::RoomKind::Manager,
+        machine: room.machine.clone(),
+        session: None,
+      },
     };
     ipc_room.validate()?;
     let stream_id = tmgr_ipc::pty_relay::new_stream_id();
@@ -3041,7 +3045,11 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         .find(|d| d.id == runner_id && !c.st.revoked.contains(&d.fp) && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp) && c.st.kind_of(&d.id, &d.fp) == Some("runner"))
         .cloned()
         .ok_or_else(|| "remote runner is not trusted".to_owned())?;
-      let supported = c.st.rooms.get(&room.machine).is_some_and(|stored| stored.from == runner.id && stored.index.can_pty);
+      let supported = c.st.rooms.get(&room.machine).is_some_and(|stored| {
+        stored.from == runner.id
+          && stored.index.can_pty
+          && (room.kind != RoomKind::Manager || stored.index.manager_pty)
+      });
       if !supported {
         return Err(super::port::PTY_UNSUPPORTED.into());
       }
@@ -3310,10 +3318,10 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
     let live_indexes = self.live_indexes(&g);
     let indexed_machines: BTreeSet<&str> = live_indexes.iter().map(|r| r.index.machine.as_str()).collect();
     let mut indexed_rooms: Vec<&RoomRef> = Vec::new();
-    for (session_ctrl, session_rename, session_interrupt, session_lifecycle, pty_supported, ir) in live_indexes
+    for (session_ctrl, session_rename, session_interrupt, session_lifecycle, pty_supported, manager_pty_supported, ir) in live_indexes
       .iter()
-      .flat_map(|r| r.index.rooms.iter().map(move |ir| (r.index.session_ctrl, r.index.session_rename, r.index.session_interrupt, r.index.session_lifecycle, r.index.can_pty, ir)))
-      .filter(|(_, _, _, _, _, ir)| self.owns(&ir.room))
+      .flat_map(|r| r.index.rooms.iter().map(move |ir| (r.index.session_ctrl, r.index.session_rename, r.index.session_interrupt, r.index.session_lifecycle, r.index.can_pty, r.index.manager_pty, ir)))
+      .filter(|(_, _, _, _, _, _, ir)| self.owns(&ir.room))
     {
       indexed_rooms.push(&ir.room);
       if let Some(ts) = ir.last_ts {
@@ -3324,7 +3332,11 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
       let can_rename = ir.room.kind == RoomKind::Session && session_ctrl && session_rename;
       let lifecycle = session_ctrl && session_lifecycle;
       let can_interrupt = ir.room.kind == RoomKind::Session && session_ctrl && session_interrupt && ir.agent.as_deref().is_some_and(tmgr_ipc::session_ctrl::interrupt_agent);
-      let can_pty = ir.room.kind == RoomKind::Session && pty_supported;
+      let can_pty = pty_supported
+        && match ir.room.kind {
+          RoomKind::Session => true,
+          RoomKind::Manager => manager_pty_supported && ir.manager_running == Some(true) && ir.state.as_deref() != Some("exited"),
+        };
       match rooms.iter_mut().find(|r| r.room == ir.room) {
         Some(r) => {
           r.title = ir.title.clone();

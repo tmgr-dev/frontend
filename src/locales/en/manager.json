@@ -705,6 +705,8 @@
 		"topToggle": "Top manager (reach other machines)",
 		"startButton": "Start Manager",
 		"starting": "Starting…",
+		"restartButton": "Restart Manager",
+		"restarting": "Restarting…",
 		"startAndResend": "Start Manager & resend",
 		"copyCommand": "Copy command",
 		"copied": "Copied"

@@ -1061,6 +1061,8 @@ pub struct StartManagerReq {
     pub agent: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restart: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

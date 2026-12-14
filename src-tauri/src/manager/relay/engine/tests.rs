@@ -6037,4 +6037,64 @@ fn can_pty_flag_and_pty_open_close_work_over_relay() {
   assert!(a.has_pending_artifact_reqs());
   a.pty_close(&stream.stream_id);
   assert!(!a.has_pending_artifact_reqs());
+
+  // Without manager_pty (older runner advertising only can_pty), manager room stays can_pty = false and pty_open is refused.
+  index["rooms"][0]["manager_running"] = json!(true);
+  index["rooms"][0]["state"] = json!("blocked");
+  post_rooms(&r, &my_id(&a), "i_00000000000000000000000000000023", &index);
+  a.poll_once().unwrap();
+  let mgr_room = RoomRef { kind: RoomKind::Manager, machine: machine.clone(), session: None };
+  assert!(a.rooms().unwrap().iter().any(|i| i.room == mgr_room && !i.can_pty));
+  assert_eq!(a.pty_open(&mgr_room, 120, 40).unwrap_err(), crate::manager::relay::port::PTY_UNSUPPORTED);
+
+  // With manager_pty = true and manager_running = true, manager room reports can_pty = true and pty_open attaches to RoomKind::Manager.
+  index["manager_pty"] = json!(true);
+  post_rooms(&r, &my_id(&a), "i_00000000000000000000000000000024", &index);
+  a.poll_once().unwrap();
+  let rooms = a.rooms().unwrap();
+  assert!(rooms.iter().any(|i| i.room == mgr_room && i.can_pty));
+
+  let before_mgr = bodies_to(&fake, &rid).len();
+  let mgr_stream = std::thread::scope(|s| {
+    let call = s.spawn(|| a.pty_open(&mgr_room, 120, 40));
+    let started = std::time::Instant::now();
+    let req = loop {
+      let found = bodies_to(&fake, &rid).into_iter().skip(before_mgr).map(|m| open_as(&r, &m)).find(|o| o.kind == "pty_req");
+      if let Some(o) = found {
+        break o;
+      }
+      assert!(started.elapsed() < Duration::from_secs(5), "no manager pty_req was posted");
+      std::thread::sleep(Duration::from_millis(10));
+    };
+    let parsed: tmgr_ipc::pty_relay::PtyRelayReq = serde_json::from_value(req.payload.clone()).unwrap();
+    parsed.validate().unwrap();
+    assert_eq!(parsed.op, tmgr_ipc::pty_relay::PtyRelayOp::Attach);
+    assert_eq!(parsed.room.as_ref().map(|rm| rm.kind), Some(tmgr_ipc::chat::RoomKind::Manager));
+    let attached = tmgr_ipc::pty_relay::PtyRelayRes::Attached {
+      v: 1,
+      stream_id: parsed.stream_id.clone(),
+      session: "s_mgr_remote".into(),
+      name: "manager".into(),
+      state: "blocked".into(),
+      task: None,
+    };
+    let opened = Opened {
+      from: rid.clone(),
+      from_fp: rfp.clone(),
+      kind: "pty_res".into(),
+      id: "ps_0002".into(),
+      sent_at: T0,
+      seq: 2,
+      trusted: true,
+      payload: serde_json::to_value(attached).unwrap(),
+    };
+    let mut g = a.lock();
+    assert!(a.handle(&mut g, &opened, T0).is_some());
+    drop(g);
+    call.join().unwrap()
+  })
+  .unwrap();
+  assert_eq!(mgr_stream.session, "s_mgr_remote");
+  assert_eq!(mgr_stream.state, "blocked");
+  a.pty_close(&mgr_stream.stream_id);
 }
