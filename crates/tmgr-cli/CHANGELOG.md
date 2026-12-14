@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.266
+
+- Runner & Chat Relay: Add WebSocket fast-path (`/api/chat-relay/ws`) with automatic exponential-backoff reconnect and seamless HTTP polling fallback, lower remote PTY screen push tick (`100ms` → `25ms`) with immediate wakeup on input, and raise `MAX_UNACKED` (`4` → `16`) for low-latency remote PTY streaming. Restart the runner to apply.
+
 ## 1.0.265
 
 - `tmgr attach`: Mobile-shell friendly narrow layout (`< 90` cols) — starts with a 100%-width active session pane, toggles a 100%-width `SESSIONS` list via `Ctrl-] b` (auto-closing back to the full-width pane on `Enter`/`Esc`/click), keeps a compact single-line-safe footer and clamped modals without touching saved desktop sidebar preferences, and routes `Ctrl-] r` on exited `bypass`/`no_sandbox` sessions through the confirmation prompt.
