@@ -1087,16 +1087,21 @@ export const createManagerStore = (api: ManagerApi) => {
 		async startManager(
 			agent?: ManagerAgentId,
 			top?: boolean,
+			restart?: boolean,
 		): Promise<boolean> {
 			if (!api.startManager || store.managerStart.busy) return false;
 			const picked = agent ?? store.managerStart.agent;
-			const useTop = top ?? store.managerStart.top;
-			store.managerStart.agent = picked;
-			store.managerStart.top = useTop;
+			const useTop = restart ? top : (top ?? store.managerStart.top);
+			if (!restart) {
+				store.managerStart.agent = picked;
+				store.managerStart.top = Boolean(useTop);
+			}
 			store.managerStart.busy = true;
 			store.managerStart.error = '';
 			try {
-				await api.startManager(picked, useTop);
+				await (restart
+					? api.startManager(picked, useTop, true)
+					: api.startManager(picked, useTop));
 				await store.loadRooms();
 				return true;
 			} catch (e) {

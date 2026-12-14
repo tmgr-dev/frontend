@@ -183,6 +183,41 @@ describe('ptyView helpers', () => {
 		expect(canShowLocalPty(makeInfo({ local: undefined }))).toBe(false);
 		expect(
 			canShowLocalPty(
+				makeInfo({
+					room: { kind: 'manager', machine: 'mac-1' },
+					manager_running: true,
+					state: 'working',
+				}),
+			),
+		).toBe(true);
+		expect(
+			canShowLocalPty(
+				makeInfo({
+					room: { kind: 'manager', machine: 'mac-1' },
+					manager_running: true,
+					state: 'blocked',
+				}),
+			),
+		).toBe(true);
+		expect(
+			canShowLocalPty(
+				makeInfo({
+					room: { kind: 'manager', machine: 'mac-1' },
+					manager_running: false,
+				}),
+			),
+		).toBe(false);
+		expect(
+			canShowLocalPty(
+				makeInfo({
+					room: { kind: 'manager', machine: 'mac-1' },
+					manager_running: true,
+					state: 'exited',
+				}),
+			),
+		).toBe(false);
+		expect(
+			canShowLocalPty(
 				makeInfo({ room: { kind: 'manager', machine: 'mac-1' } }),
 			),
 		).toBe(false);
@@ -230,6 +265,37 @@ describe('ptyView helpers', () => {
 					can_pty: true,
 					state: 'exited',
 					room: { kind: 'session', machine: 'mx_remote', session: 's_remote' },
+				}),
+			),
+		).toBe(false);
+		expect(
+			canShowPty(
+				makeInfo({
+					local: false,
+					can_pty: true,
+					manager_running: true,
+					state: 'blocked',
+					room: { kind: 'manager', machine: 'mx_remote' },
+				}),
+			),
+		).toBe(true);
+		expect(
+			canShowPty(
+				makeInfo({
+					local: false,
+					can_pty: false,
+					manager_running: true,
+					room: { kind: 'manager', machine: 'mx_remote' },
+				}),
+			),
+		).toBe(false);
+		expect(
+			canShowPty(
+				makeInfo({
+					local: false,
+					can_pty: true,
+					manager_running: false,
+					room: { kind: 'manager', machine: 'mx_remote' },
 				}),
 			),
 		).toBe(false);
@@ -334,6 +400,60 @@ describe('ChatHeader Chat | PTY segmented toggle', () => {
 		state.canPty = false;
 		await nextTick();
 		expect(host.querySelector('[data-view-mode="pty"]')).toBeNull();
+
+		app.unmount();
+		host.remove();
+	});
+
+	test('renders Start Manager when local manager is stopped and Restart Manager when blocked', async () => {
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		const events: string[] = [];
+		const state = reactive({
+			info: makeInfo({
+				room: { kind: 'manager', machine: 'mac-1' },
+				title: 'Manager',
+				local: true,
+				manager_running: false,
+				state: undefined,
+			}),
+		});
+		const app = createApp({
+			render: () =>
+				h(load('ChatHeader'), {
+					info: state.info,
+					canPty: false,
+					viewMode: 'chat',
+					'onStart-manager': () => events.push('start'),
+					'onRestart-manager': () => events.push('restart'),
+				}),
+		}).use(i18n);
+		app.mount(host);
+		await nextTick();
+
+		const startBtn = host.querySelector<HTMLButtonElement>(
+			'[data-act="start-manager"]',
+		);
+		expect(startBtn).not.toBeNull();
+		expect(host.querySelector('[data-act="restart-manager"]')).toBeNull();
+		startBtn!.click();
+		expect(events).toEqual(['start']);
+
+		state.info = makeInfo({
+			room: { kind: 'manager', machine: 'mac-1' },
+			title: 'Manager',
+			local: true,
+			manager_running: true,
+			state: 'blocked',
+		});
+		await nextTick();
+		expect(host.querySelector('[data-act="start-manager"]')).toBeNull();
+		const restartBtn = host.querySelector<HTMLButtonElement>(
+			'[data-act="restart-manager"]',
+		);
+		expect(restartBtn).not.toBeNull();
+		restartBtn!.click();
+		expect(events).toEqual(['start', 'restart']);
 
 		app.unmount();
 		host.remove();
@@ -679,6 +799,59 @@ describe('ManagerPtyView lifecycle hygiene', () => {
 
 		app.unmount();
 		expect(mockDetach).toHaveBeenCalledWith(102);
+		host.remove();
+	});
+
+	test('attaches manager room PTY with empty sessionId for local and remote machines', async () => {
+		mockAttach
+			.mockResolvedValueOnce({
+				attachId: 601,
+				session: 's_mgr_local',
+				name: 'manager',
+				task: null,
+				state: { kind: 'blocked', sinceMs: 1, detail: null },
+			})
+			.mockResolvedValueOnce({
+				attachId: 602,
+				session: 's_mgr_remote',
+				name: 'manager',
+				task: null,
+				state: { kind: 'working', sinceMs: 2, detail: null },
+			});
+
+		const state = reactive({ machine: '', roomKind: 'manager' as const });
+		const host = document.createElement('div');
+		document.body.appendChild(host);
+		const app = createApp({
+			render: () =>
+				h(load('ManagerPtyView'), {
+					sessionId: '',
+					roomKind: state.roomKind,
+					machine: state.machine,
+					shortcut: 'Cmd+Shift+T',
+				}),
+		}).use(i18n);
+		app.mount(host);
+		await nextTick();
+		await Promise.resolve();
+
+		expect(mockAttach).toHaveBeenCalledTimes(1);
+		expect(mockAttach.mock.calls[0][0]).toBe('');
+		expect(mockAttach.mock.calls[0][4]).toBeUndefined();
+		expect(mockAttach.mock.calls[0][5]).toBe('manager');
+
+		state.machine = 'mx_remote_mgr';
+		await nextTick();
+		await Promise.resolve();
+
+		expect(mockDetach).toHaveBeenCalledWith(601);
+		expect(mockAttach).toHaveBeenCalledTimes(2);
+		expect(mockAttach.mock.calls[1][0]).toBe('');
+		expect(mockAttach.mock.calls[1][4]).toBe('mx_remote_mgr');
+		expect(mockAttach.mock.calls[1][5]).toBe('manager');
+
+		app.unmount();
+		expect(mockDetach).toHaveBeenCalledWith(602);
 		host.remove();
 	});
 });

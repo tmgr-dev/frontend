@@ -164,6 +164,34 @@
 					<Icon name="wave" />
 				</button>
 				<button
+					v-if="canStartManager"
+					type="button"
+					class="btn sm pri ctl"
+					data-act="start-manager"
+					:disabled="managerStartBusy"
+					@click="$emit('start-manager')"
+				>
+					<Icon name="play" />{{
+						managerStartBusy
+							? $t('manager.startManager.starting')
+							: $t('manager.startManager.startButton')
+					}}
+				</button>
+				<button
+					v-else-if="showRestartManagerButton"
+					type="button"
+					class="btn sm ctl"
+					data-act="restart-manager"
+					:disabled="managerStartBusy"
+					@click="$emit('restart-manager')"
+				>
+					<Icon name="play" />{{
+						managerStartBusy
+							? $t('manager.startManager.restarting')
+							: $t('manager.startManager.restartButton')
+					}}
+				</button>
+				<button
 					v-if="canInterrupt"
 					type="button"
 					class="btn sm ctl"
@@ -278,6 +306,7 @@
 			viewMode: { type: String as PropType<RoomViewMode>, default: 'chat' },
 			canPty: { type: Boolean, default: false },
 			ptyShortcut: { type: String, default: 'Cmd+Shift+T' },
+			managerStartBusy: { type: Boolean, default: false },
 		},
 		emits: [
 			'search',
@@ -298,6 +327,8 @@
 			'ptt-start',
 			'ptt-end',
 			'update:view-mode',
+			'start-manager',
+			'restart-manager',
 		],
 		data() {
 			return { renaming: false, draft: '' };
@@ -386,6 +417,24 @@
 			isManager(): boolean {
 				return this.info.room.kind === 'manager';
 			},
+			canStartManager(): boolean {
+				return (
+					this.isManager &&
+					this.info.local === true &&
+					(this.info.manager_running === false || this.exited)
+				);
+			},
+			canRestartManager(): boolean {
+				return (
+					this.isManager &&
+					this.info.local === true &&
+					this.info.manager_running === true &&
+					!this.exited
+				);
+			},
+			showRestartManagerButton(): boolean {
+				return this.canRestartManager && this.info.state === 'blocked';
+			},
 			modelText(): string {
 				return modelPillText(this.info);
 			},
@@ -401,6 +450,12 @@
 					items.push({
 						id: 'switch',
 						label: this.$t('manager.header.switchAgent'),
+					});
+				if (this.canRestartManager)
+					items.push({
+						id: 'restart-manager',
+						label: this.$t('manager.startManager.restartButton'),
+						disabled: this.managerStartBusy,
 					});
 				if (this.canRestart)
 					items.push({
@@ -454,6 +509,7 @@
 				else if (id === 'copy') void copyText(this.info.room.session ?? '');
 				else if (id === 'force') this.$emit('force');
 				else if (id === 'restart') this.$emit('restart');
+				else if (id === 'restart-manager') this.$emit('restart-manager');
 				else if (id === 'fork') this.$emit('fork');
 			},
 			onRenameEnter(e: KeyboardEvent): void {

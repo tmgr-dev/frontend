@@ -211,9 +211,20 @@ impl PtyRelayReq {
                 let Some(room) = &self.room else {
                     return Err("attach requires room".into());
                 };
-                room.validate()?;
-                if room.kind != RoomKind::Session {
-                    return Err("attach requires a session room".into());
+                match room.kind {
+                    RoomKind::Session => room.validate()?,
+                    RoomKind::Manager => {
+                        if !crate::chat::valid_token(&room.machine) {
+                            return Err(
+                                "room.machine must be 1 to 64 characters of A-Za-z0-9._-".into()
+                            );
+                        }
+                        if let Some(session) = room.session.as_deref() {
+                            if !crate::chat::valid_token(session) {
+                                return Err("invalid manager session id".into());
+                            }
+                        }
+                    }
                 }
                 let Some(cols) = self.cols else {
                     return Err("attach requires cols".into());
@@ -491,13 +502,45 @@ mod tests {
         let attach = PtyRelayReq::attach(&sid, sample_room(), 120, 40, 1_800_000_000_000);
         assert!(attach.validate().is_ok());
 
-        let mut bad_room = attach.clone();
-        bad_room.room = Some(RoomRef {
+        let mut mgr_room = attach.clone();
+        mgr_room.room = Some(RoomRef {
             kind: RoomKind::Manager,
             machine: "aaaaaaaa-0000-4000-8000-000000000001".into(),
             session: None,
         });
-        assert!(bad_room.validate().is_err());
+        assert!(mgr_room.validate().is_ok());
+
+        let mut mgr_with_sid = attach.clone();
+        mgr_with_sid.room = Some(RoomRef {
+            kind: RoomKind::Manager,
+            machine: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            session: Some("s_mgr123".into()),
+        });
+        assert!(mgr_with_sid.validate().is_ok());
+
+        let mut bad_mgr_sid = attach.clone();
+        bad_mgr_sid.room = Some(RoomRef {
+            kind: RoomKind::Manager,
+            machine: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            session: Some("bad session!".into()),
+        });
+        assert!(bad_mgr_sid.validate().is_err());
+
+        let mut bad_mgr_machine = attach.clone();
+        bad_mgr_machine.room = Some(RoomRef {
+            kind: RoomKind::Manager,
+            machine: "".into(),
+            session: None,
+        });
+        assert!(bad_mgr_machine.validate().is_err());
+
+        let mut bad_session_room = attach.clone();
+        bad_session_room.room = Some(RoomRef {
+            kind: RoomKind::Session,
+            machine: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            session: None,
+        });
+        assert!(bad_session_room.validate().is_err());
 
         let input = PtyRelayReq::input(&sid, encode_input(b"hello\r").unwrap());
         assert!(input.validate().is_ok());

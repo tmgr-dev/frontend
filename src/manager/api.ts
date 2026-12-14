@@ -420,10 +420,12 @@ export const managerAvailableAgents = async (): Promise<
 export const managerStart = (
 	agent: string,
 	top?: boolean,
+	restart?: boolean,
 ): Promise<StartManagerResult> =>
 	invoke<StartManagerResult>('manager_start', {
 		agent,
 		...(top !== undefined ? { top } : {}),
+		...(restart ? { restart: true } : {}),
 	});
 
 export const managerSpawnProfiles = async (): Promise<SpawnProfile[]> => {
@@ -569,15 +571,14 @@ export const managerPtyAttach = (
 	cols: number,
 	rows: number,
 	machine?: string,
+	roomKind?: 'session' | 'manager',
 ): Promise<ManagerPtyAttachResult> => {
 	const onFrame = new Channel<TermFrame>();
 	onFrame.onmessage = handler;
-	return invoke<ManagerPtyAttachResult>(
-		'manager_pty_attach',
-		machine
-			? { onFrame, session, cols, rows, machine }
-			: { onFrame, session, cols, rows },
-	);
+	const payload: Record<string, unknown> = { onFrame, session, cols, rows };
+	if (machine) payload.machine = machine;
+	if (roomKind) payload.roomKind = roomKind;
+	return invoke<ManagerPtyAttachResult>('manager_pty_attach', payload);
 };
 
 export const managerPtyAck = (attachId: number, seq: number): Promise<void> =>

@@ -98,7 +98,10 @@
 				:view-mode="viewMode"
 				:can-pty="canPty"
 				:pty-shortcut="ptyShortcut"
+				:manager-start-busy="store.managerStart.busy"
 				@update:view-mode="setViewMode"
+				@start-manager="onHeaderStartManager"
+				@restart-manager="onRestartManager"
 				@search="store.openSearch(store.activeKey ?? undefined)"
 				:busy="store.control.busy"
 				:effort-busy="
@@ -234,6 +237,7 @@
 					v-if="showPty"
 					:key="store.activeKey ?? activeSessionId"
 					:session-id="activeSessionId"
+					:room-kind="activeInfo.room.kind"
 					:machine="activePtyMachine"
 					:shortcut="ptyShortcut"
 					@back="setViewMode('chat')"
@@ -411,7 +415,8 @@
 					<ManagerStoppedBanner
 						v-if="
 							activeInfo?.room.kind === 'manager' &&
-							activeInfo.manager_running === false
+							(activeInfo.manager_running === false ||
+								activeInfo.state === 'exited')
 						"
 						:machine-label="deliveryMachine"
 						:local="activeInfo.local === true"
@@ -2091,6 +2096,12 @@
 				top: boolean;
 			}) {
 				void this.store.startManager(payload.agent, payload.top);
+			},
+			onHeaderStartManager() {
+				void this.store.startManager();
+			},
+			onRestartManager() {
+				void this.store.startManager(undefined, undefined, true);
 			},
 			copyManagerStartCommand(cmd?: string) {
 				const text =

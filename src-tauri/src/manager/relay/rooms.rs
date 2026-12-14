@@ -102,6 +102,8 @@ pub struct RoomsIndex {
   pub folders: bool,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub can_pty: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub manager_pty: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

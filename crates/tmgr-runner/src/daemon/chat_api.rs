@@ -633,7 +633,32 @@ impl Runner {
             permission_cards: false,
             checkpoints: false,
         };
-        let info = self.create_manager_run(run_req, req.top)?;
+        let mut effective_agent = req.agent.clone();
+        let mut effective_top = req.top;
+        if req.restart {
+            if let Some(existing) = self.live_manager() {
+                if let Some(prev_profile) = existing
+                    .info()
+                    .profile
+                    .filter(|p| crate::manager::MANAGER_PROFILES.contains(&p.as_str()))
+                {
+                    effective_agent = prev_profile;
+                }
+                if effective_top.is_none() {
+                    effective_top = Some(crate::mgr_rpc::top::is_top(&self.cfg.dir));
+                }
+                if !super::terminate(&existing) && !existing.is_exited() {
+                    return Err(api(
+                        ErrorCode::Busy,
+                        "existing manager session did not stop in time",
+                    ));
+                }
+                self.chat.wake_rooms_sync();
+            }
+        }
+        let mut run_req = run_req;
+        run_req.profile = effective_agent.clone();
+        let info = self.create_manager_run(run_req, effective_top)?;
         self.chat.wake_rooms_sync();
         let owner_only = crate::manager::session_automation_blocked(&info).is_some();
         if !owner_only {
@@ -673,7 +698,7 @@ impl Runner {
         Ok(to_json(&tmgr_ipc::chat::StartManagerRes {
             session_id: info.id,
             name: info.name,
-            agent: req.agent,
+            agent: effective_agent,
             owner_message_only: owner_only,
         }))
     }

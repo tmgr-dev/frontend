@@ -1483,6 +1483,7 @@ pub async fn manager_start<R: Runtime>(
   app: AppHandle<R>,
   agent: String,
   top: Option<bool>,
+  restart: Option<bool>,
 ) -> Result<tmgr_ipc::chat::StartManagerRes, String> {
   if window.label() != LABEL {
     return Err("not allowed from this window".to_owned());
@@ -1491,7 +1492,7 @@ pub async fn manager_start<R: Runtime>(
     return Err("agent must be claude-code, codex or agy".to_owned());
   }
   let runner = runner_of(&app)?;
-  let req = tmgr_ipc::chat::StartManagerReq { agent, top };
+  let req = tmgr_ipc::chat::StartManagerReq { agent, top, restart: restart.unwrap_or(false) };
   let params = serde_json::to_value(&req).map_err(|e| e.to_string())?;
   let res = blocking(move || {
     let reply = runner

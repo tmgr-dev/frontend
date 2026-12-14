@@ -183,6 +183,7 @@ pub fn build_index(s: &Snapshot) -> RoomsIndex {
         session_lifecycle: true,
         folders: true,
         can_pty: true,
+        manager_pty: true,
         switch_models: s
             .switch_models
             .iter()
@@ -1153,5 +1154,23 @@ mod tests {
             .rooms
             .iter()
             .any(|r| r.room.session.as_deref() == Some("s_0000000199")));
+    }
+
+    #[test]
+    fn index_advertises_can_pty_and_manager_running_state() {
+        let mut rooms = two_rooms();
+        rooms[0].manager_running = Some(true);
+        let running = build_index(&snap(rooms.clone()));
+        assert!(running.can_pty);
+        assert!(running.manager_pty);
+        assert_eq!(running.rooms[0].manager_running, Some(true));
+        running.validate().unwrap();
+
+        rooms[0].manager_running = Some(false);
+        let stopped = build_index(&snap(rooms));
+        assert!(stopped.can_pty);
+        assert!(stopped.manager_pty);
+        assert_eq!(stopped.rooms[0].manager_running, Some(false));
+        stopped.validate().unwrap();
     }
 }

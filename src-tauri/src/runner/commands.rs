@@ -515,17 +515,31 @@ fn require_manager_webview<R: Runtime>(webview: &tauri::Webview<R>) -> Result<()
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn manager_pty_attach<R: Runtime>(
   webview: tauri::Webview<R>,
   runner: State<'_, Runner>,
   on_frame: Channel<TermFrame>,
-  session: String,
+  session: Option<String>,
   cols: u32,
   rows: u32,
   machine: Option<String>,
+  room_kind: Option<String>,
 ) -> Result<ManagerTermInfo, String> {
   require_manager_webview(&webview)?;
-  api::check_session_id(&session)?;
+  let kind = match room_kind.as_deref() {
+    None | Some("session") => crate::manager::backend::RoomKind::Session,
+    Some("manager") => crate::manager::backend::RoomKind::Manager,
+    Some(_) => return Err("invalid room kind".to_owned()),
+  };
+  let session = match kind {
+    crate::manager::backend::RoomKind::Session => {
+      let sid = session.filter(|s| !s.is_empty()).ok_or_else(|| "missing session id".to_owned())?;
+      api::check_session_id(&sid)?;
+      Some(sid)
+    }
+    crate::manager::backend::RoomKind::Manager => None,
+  };
   let ticket = runner.begin_manager_attach();
   let runner = runner.inner().clone();
   if let Some(m) = machine.filter(|s| !s.is_empty()) {
@@ -534,16 +548,19 @@ pub async fn manager_pty_attach<R: Runtime>(
     }
     let relay = crate::manager::relay_of(webview.app_handle())?;
     let room = crate::manager::backend::RoomRef {
-      kind: crate::manager::backend::RoomKind::Session,
+      kind,
       machine: m,
-      session: Some(session),
+      session,
     };
     if !relay.owns(&room) {
       return Err("remote room is not available".to_owned());
     }
     return blocking(move || runner.manager_term_attach_remote_with_ticket(ticket, relay, room, cols, rows, move |f| on_frame.send(f).is_ok())).await;
   }
-  blocking(move || runner.manager_term_attach_with_ticket(ticket, &session, cols, rows, move |f| on_frame.send(f).is_ok())).await
+  match session {
+    Some(sid) => blocking(move || runner.manager_term_attach_with_ticket(ticket, &sid, cols, rows, move |f| on_frame.send(f).is_ok())).await,
+    None => blocking(move || runner.manager_term_attach_manager_with_ticket(ticket, cols, rows, move |f| on_frame.send(f).is_ok())).await,
+  }
 }
 
 #[tauri::command]

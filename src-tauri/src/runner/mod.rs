@@ -738,6 +738,23 @@ impl Runner {
     Ok(ManagerTermInfo { attach_id: ticket.attach_id, session: session.id, name: session.name, task: session.task, state })
   }
 
+  pub fn manager_term_attach_manager_with_ticket(
+    &self,
+    ticket: ManagerAttachTicket,
+    cols: u32,
+    rows: u32,
+    sink: impl Fn(TermFrame) -> bool + Send + Sync + 'static,
+  ) -> Result<ManagerTermInfo, String> {
+    self.gate()?;
+    Self::check_manager_ticket_locked(&lock(&self.0.manager_terms), ticket)?;
+    let infos = api::list_infos(&mut self.connect()?.0).map_err(err)?;
+    let mgr = infos
+      .into_iter()
+      .find(|s| s.manager && s.state.kind != api::StateKind::Exited)
+      .ok_or_else(|| "No running manager session on this machine.".to_owned())?;
+    self.manager_term_attach_with_ticket(ticket, &mgr.id, cols, rows, sink)
+  }
+
   pub fn manager_term_attach_remote_with_ticket(
     &self,
     ticket: ManagerAttachTicket,
