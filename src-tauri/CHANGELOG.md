@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.334 — 2026-12-14
+
+- Manager Chat & Remote PTY: added WebSocket fast-path (`/api/chat-relay/ws`) across Desktop and Runner with automatic reconnect and seamless HTTP polling fallback, lowered remote PTY screen push tick (`100ms` → `25ms`) with immediate input wakeup, and raised `MAX_UNACKED` (`4` → `16`) for low-latency cross-device PTY streaming.
+
 ## 0.9.333 — 2026-12-13
 
 - Terminal (Blocks Mode): renamed Warp Mode to Blocks Mode across the UI and docs, widened `session_ctrl` TTL for reliable cross-machine restarts, and improved Manager stop/restart controls.
