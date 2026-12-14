@@ -3955,8 +3955,7 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
         while let Some(inbox) = self.t.take_pushed_inbox() {
             pushed.push(inbox);
         }
-        let dir_fresh =
-            c.dir.is_some() && now.saturating_sub(c.last_dir_sync) < DIR_SYNC_EVERY_MS;
+        let dir_fresh = c.dir.is_some() && now.saturating_sub(c.last_dir_sync) < DIR_SYNC_EVERY_MS;
         if pushed.is_empty() && !needs_drain && self.t.push_connected() && dir_fresh {
             self.ack_if_stored(c)?;
             return Ok(Vec::new());

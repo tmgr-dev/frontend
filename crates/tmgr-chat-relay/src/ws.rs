@@ -214,11 +214,7 @@ impl WsClient {
             return gen;
         }
         let (tx, rx) = tokio_mpsc::channel(OUT_CHANNEL_CAP);
-        *self
-            .shared
-            .cmd_tx
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(tx);
+        *self.shared.cmd_tx.lock().unwrap_or_else(|p| p.into_inner()) = Some(tx);
         let shared = self.shared.clone();
         let ctrl_rx = self.shared.ctrl_tx.subscribe();
         if let Ok(handle) = thread::Builder::new()
@@ -227,11 +223,7 @@ impl WsClient {
         {
             *worker = Some(handle);
         } else {
-            *self
-                .shared
-                .cmd_tx
-                .lock()
-                .unwrap_or_else(|p| p.into_inner()) = None;
+            *self.shared.cmd_tx.lock().unwrap_or_else(|p| p.into_inner()) = None;
         }
         gen
     }
@@ -272,7 +264,9 @@ impl WsClient {
             if now >= deadline {
                 return false;
             }
-            let wait = deadline.saturating_duration_since(now).min(WAKE_CHECK_SLICE);
+            let wait = deadline
+                .saturating_duration_since(now)
+                .min(WAKE_CHECK_SLICE);
             let (next, _) = self
                 .shared
                 .wake_cv
