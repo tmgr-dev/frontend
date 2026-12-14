@@ -124,6 +124,19 @@
 				</button>
 				<button
 					type="button"
+					class="btn sm vcall-toggle-btn"
+					:class="{ active: voiceCallActive }"
+					:aria-pressed="voiceCallActive ? 'true' : 'false'"
+					:aria-label="voiceCallLabel"
+					:title="voiceCallLabel"
+					data-act="toggle-voice-call"
+					@click="$emit('toggle-voice-call')"
+				>
+					<Icon :name="voiceCallActive ? 'phoneOff' : 'phone'" />
+					<span class="vcall-toggle-label">{{ voiceCallLabel }}</span>
+				</button>
+				<button
+					type="button"
 					class="btn sm talk-toggle-btn"
 					:class="{ active: talkActive }"
 					:aria-pressed="talkActive ? 'true' : 'false'"
@@ -258,6 +271,7 @@
 			effortBusy: { type: Boolean, default: false },
 			questionsOpen: { type: Boolean, default: false },
 			openDecisions: { type: Number, default: 0 },
+			voiceCallActive: { type: Boolean, default: false },
 			talkActive: { type: Boolean, default: false },
 			pttActive: { type: Boolean, default: false },
 			pttHotkey: { type: String, default: 'Alt+Space' },
@@ -279,6 +293,7 @@
 			'effort',
 			'toggle-questions',
 			'open-decisions',
+			'toggle-voice-call',
 			'toggle-talk',
 			'ptt-start',
 			'ptt-end',
@@ -300,6 +315,13 @@
 			displayTitle(): string {
 				return infoTitle(this.info, undefined, (k, p) => this.$t(k, p ?? {}))
 					.text;
+			},
+			voiceCallLabel(): string {
+				return this.$t(
+					this.voiceCallActive
+						? 'manager.voiceCall.endCall'
+						: 'manager.voiceCall.startCall',
+				);
 			},
 			talkLabel(): string {
 				return this.$t(

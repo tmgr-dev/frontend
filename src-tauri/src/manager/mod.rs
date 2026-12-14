@@ -15,6 +15,7 @@ pub mod secret_drop;
 pub mod spawn_pairing;
 pub mod stt;
 pub mod tts;
+pub mod voice_call;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -92,6 +93,7 @@ pub struct ManagerState {
   switch: Arc<relay::switch::SwitchRelay>,
   presence: Option<Arc<presence::Presence>>,
   activity: Arc<ActivityCache>,
+  voice_call: Arc<voice_call::VoiceCallManager>,
 }
 
 fn backend_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<dyn ManagerBackend>, String> {
@@ -456,7 +458,8 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
       move || manager_window_visible(&visible_handle),
     );
   }
-  app.manage(ManagerState { backend, relay, switch, presence, activity });
+  let voice_call = Arc::new(voice_call::VoiceCallManager::new());
+  app.manage(ManagerState { backend, relay, switch, presence, activity, voice_call });
 }
 
 #[cfg(target_os = "macos")]

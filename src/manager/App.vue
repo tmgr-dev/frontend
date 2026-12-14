@@ -91,6 +91,7 @@
 				:sub="subtitle"
 				:questions-open="questionsOpen"
 				:open-decisions="roomCardIds.length"
+				:voice-call-active="voiceCallLive"
 				:talk-active="talk.active"
 				:ptt-active="talk.pttActive"
 				:ptt-hotkey="sttSettings.settings.pttHotkey"
@@ -105,6 +106,7 @@
 				"
 				@toggle-questions="toggleQuestions"
 				@open-decisions="openRoomDecision"
+				@toggle-voice-call="toggleVoiceCall"
 				@toggle-talk="toggleTalkMode"
 				@ptt-start="startPushToTalk"
 				@ptt-end="endPushToTalk"
@@ -118,6 +120,30 @@
 				@fork="store.openControl('fork')"
 				@delete="store.openControl('delete')"
 				@rename="store.renameActive($event)"
+			/>
+			<VoiceCallPanel
+				v-if="voiceCall.state.phase !== 'idle' || voiceCall.state.error"
+				:phase="voiceCall.state.phase"
+				:agent-state="voiceCall.state.agentState"
+				:muted="voiceCall.state.muted"
+				:input-level="voiceCall.state.inputLevel"
+				:duration-sec="voiceCall.state.durationSec"
+				:error="voiceCall.state.error"
+				:transcript="voiceCall.state.transcript"
+				:actions="voiceCall.state.actions"
+				:pending-confirm="voiceCall.state.pendingConfirm"
+				:input-devices="voiceCall.state.inputDevices"
+				:output-devices="voiceCall.state.outputDevices"
+				:selected-input-id="voiceCall.state.selectedInputId"
+				:selected-output-id="voiceCall.state.selectedOutputId"
+				@toggle-mute="voiceCall.toggleMute()"
+				@hangup="voiceCall.endCall()"
+				@confirm="voiceCall.respondConfirm($event)"
+				@open-ref="openVoiceActionRef"
+				@refresh-devices="voiceCall.refreshDevices()"
+				@select-input="voiceCall.setInputDevice($event)"
+				@select-output="voiceCall.setOutputDevice($event)"
+				@dismiss-error="voiceCall.clearError()"
 			/>
 			<TalkModeHud
 				v-if="talk.active || talk.pttActive || talk.error"
@@ -749,6 +775,7 @@
 		decisionsFocusCard,
 		decisionsOpenForSession,
 		managerArtifactList,
+		managerOpenAppLink,
 		managerOpenExternalUrl,
 		managerOpenPath,
 		managerOpenUrlIn,
@@ -797,7 +824,11 @@
 	import SwitchAgentDialog from './components/SwitchAgentDialog.vue';
 	import TalkModeHud from './components/TalkModeHud.vue';
 	import TerminalDraftBanner from './components/TerminalDraftBanner.vue';
+	import VoiceCallPanel from './components/VoiceCallPanel.vue';
 	import WelcomeState from './components/WelcomeState.vue';
+	import { createVoiceCallController } from './voice/useVoiceCall';
+	import type { VoiceActionRef } from './voice/types';
+	import { toAppLink } from '@/utils/appLinks';
 	import ConfirmKindDialog from './components/trust/ConfirmKindDialog.vue';
 	import DevicesPanel from './components/trust/DevicesPanel.vue';
 	import JoinConfirmDialog from './components/trust/JoinConfirmDialog.vue';
@@ -913,13 +944,31 @@
 			SwitchAgentDialog,
 			TalkModeHud,
 			TerminalDraftBanner,
+			VoiceCallPanel,
 			WelcomeState,
 		},
 		setup() {
 			const trust = useTrustStore();
 			const pairing = usePairingStore();
+			const store = useManagerStore();
+			const voiceCall = createVoiceCallController({
+				apiBase: import.meta.env.VITE_API_BASE_URL ?? '',
+				getRooms: () => store.rooms,
+				onSummary: (summary, md, originRoom) => {
+					const targetRoom =
+						originRoom ??
+						store.rooms.find((r) => roomKey(r.room) === store.activeKey)
+							?.room ??
+						store.rooms.find((r) => r.room.kind === 'manager')?.room ??
+						store.rooms[0]?.room;
+					if (targetRoom) {
+						store.appendVoiceSummary(targetRoom, summary.call_id, md);
+					}
+				},
+			});
 			return {
-				store: useManagerStore(),
+				store,
+				voiceCall,
 				talk: talkMode.state,
 				sttSettings,
 				RIGHT_PANEL_HIDE_AT,
@@ -938,6 +987,15 @@
 				const key = this.store.activeKey;
 				if (!key) return [];
 				return this.store.pendingReplies.filter((r) => r.roomKey === key);
+			},
+			voiceCallLive(): boolean {
+				const p = this.voiceCall.state.phase;
+				return (
+					p === 'connecting' ||
+					p === 'connected' ||
+					p === 'reconnecting' ||
+					p === 'ending'
+				);
 			},
 			historyResetAt(): number {
 				return unseenResetAt(this.trust.trust?.alerts ?? [], this.resetSeen);
@@ -1187,6 +1245,7 @@
 			'store.rooms'() {
 				this.applyFocusSession();
 				void this.applyStagedDraft();
+				this.voiceCall.syncRooms(this.store.rooms);
 			},
 			'store.activeKey'() {
 				void this.refreshRoomCards();
@@ -1322,6 +1381,7 @@
 			this.unlistenStageDraft?.();
 			this.unlistenDecisions?.();
 			talkMode.stop();
+			void this.voiceCall.dispose();
 			window.removeEventListener('keydown', this.onGlobalKey);
 			window.removeEventListener('focus', this.syncTalkWindowFocus);
 			window.removeEventListener('blur', this.syncTalkWindowFocus);
@@ -1864,11 +1924,51 @@
 					return false;
 				}
 			},
+			toggleVoiceCall() {
+				if (this.voiceCallLive) {
+					void this.voiceCall.endCall();
+					return;
+				}
+				if (this.talk.active || this.talk.pttActive) {
+					talkMode.stop();
+				}
+				const info = this.activeInfo;
+				void this.voiceCall.startCall({
+					originRoom: info?.room ?? null,
+					roomId: info ? roomKey(info.room) : undefined,
+					machine: info?.room.machine,
+					language:
+						(typeof navigator !== 'undefined' && navigator.language
+							? navigator.language.slice(0, 2)
+							: 'en'),
+				});
+			},
+			openVoiceActionRef(ref: VoiceActionRef) {
+				if (ref.kind === 'session' && ref.id) {
+					const match = this.store.rooms.find(
+						(r) => r.room.kind === 'session' && r.room.session === ref.id,
+					);
+					if (match) {
+						void this.store.select(roomKey(match.room));
+						return;
+					}
+				}
+				if (ref.url) {
+					if (toAppLink(ref.url) !== null) {
+						void managerOpenAppLink(ref.url).catch(() =>
+							managerOpenExternalUrl(ref.url!).catch(() => undefined),
+						);
+					} else {
+						void managerOpenExternalUrl(ref.url).catch(() => undefined);
+					}
+				}
+			},
 			toggleTalkMode() {
 				void talkMode.toggleHandsFree();
 			},
 			stopTalkMode() {
 				talkMode.stop();
+			void this.voiceCall.dispose();
 			},
 			toggleTalkMute() {
 				talkMode.toggleMute();

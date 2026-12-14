@@ -6396,3 +6396,247 @@ html.embedded.mac-overlay .manager .side .side-titlebar {
 	letter-spacing: 0.02em;
 	white-space: nowrap;
 }
+
+.manager .vcall-toggle-btn.active {
+	background: var(--fix-bg);
+	color: var(--fix-fg);
+	border-color: var(--fix-fg);
+}
+
+.manager .vcall-panel {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 14px;
+	border-bottom: 1px solid var(--border);
+	background: var(--bg-soft, var(--panel));
+	color: var(--fg);
+	font-size: 12px;
+}
+
+.manager .vcall-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	flex-wrap: wrap;
+}
+
+.manager .vcall-left,
+.manager .vcall-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.manager .vcall-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--done-fg, #22c55e);
+	animation: vcall-pulse 1.5s ease-in-out infinite;
+}
+
+.manager .vcall-panel.is-connecting .vcall-dot,
+.manager .vcall-panel.is-reconnecting .vcall-dot {
+	background: var(--progress-fg, #f59e0b);
+}
+
+.manager .vcall-panel.is-error .vcall-dot,
+.manager .vcall-panel.is-muted .vcall-dot {
+	background: var(--fix-fg, #ef4444);
+	animation: none;
+}
+
+@keyframes vcall-pulse {
+	0%,
+	100% {
+		opacity: 1;
+		transform: scale(1);
+	}
+	50% {
+		opacity: 0.45;
+		transform: scale(0.85);
+	}
+}
+
+.manager .vcall-state {
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: var(--chip-bg, rgba(128, 128, 128, 0.14));
+	font-weight: 500;
+}
+
+.manager .vcall-timer {
+	font-variant-numeric: tabular-nums;
+	opacity: 0.75;
+}
+
+.manager .vcall-meter {
+	display: inline-flex;
+	align-items: flex-end;
+	gap: 2px;
+	height: 14px;
+}
+
+.manager .vcall-meter-bar {
+	width: 3px;
+	border-radius: 2px;
+	background: var(--done-fg, #22c55e);
+	transition: height 80ms linear;
+}
+
+.manager .vcall-hangup {
+	background: var(--fix-bg, rgba(239, 68, 68, 0.14));
+	color: var(--fix-fg, #ef4444);
+	border-color: var(--fix-fg, #ef4444);
+}
+
+.manager .vcall-dev-wrap {
+	position: relative;
+}
+
+.manager .vcall-dev-pop {
+	position: absolute;
+	right: 0;
+	top: calc(100% + 6px);
+	z-index: 40;
+	min-width: 240px;
+	padding: 10px;
+	border-radius: 8px;
+	border: 1px solid var(--border);
+	background: var(--bg, #fff);
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.manager .vcall-dev-field {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	font-size: 11px;
+}
+
+.manager .vcall-dev-field select {
+	padding: 4px 6px;
+	border-radius: 6px;
+	border: 1px solid var(--border);
+	background: var(--bg-soft, transparent);
+	color: inherit;
+	font-size: 12px;
+}
+
+.manager .vcall-error {
+	margin: 0;
+	padding: 6px 8px;
+	border-radius: 6px;
+	background: var(--fix-bg, rgba(239, 68, 68, 0.12));
+	color: var(--fix-fg, #ef4444);
+}
+
+.manager .vcall-confirm {
+	padding: 8px 10px;
+	border-radius: 8px;
+	border: 1px solid var(--progress-fg, #f59e0b);
+	background: var(--progress-bg, rgba(245, 158, 11, 0.1));
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.manager .vcall-confirm-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.manager .vcall-confirm-tool {
+	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+	opacity: 0.8;
+}
+
+.manager .vcall-confirm-body {
+	margin: 0;
+}
+
+.manager .vcall-confirm-acts {
+	display: flex;
+	gap: 6px;
+}
+
+.manager .vcall-cards {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.manager .vcall-card {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 8px;
+	border-radius: 6px;
+	border: 1px solid var(--border);
+	background: var(--bg, transparent);
+}
+
+.manager .vcall-card-pill {
+	font-size: 10px;
+	text-transform: uppercase;
+	padding: 1px 5px;
+	border-radius: 4px;
+	background: var(--chip-bg, rgba(128, 128, 128, 0.15));
+}
+
+.manager .vcall-card.status-done .vcall-card-pill {
+	background: var(--done-bg);
+	color: var(--done-fg);
+}
+
+.manager .vcall-card.status-error .vcall-card-pill,
+.manager .vcall-card.status-denied .vcall-card-pill {
+	background: var(--fix-bg);
+	color: var(--fix-fg);
+}
+
+.manager .vcall-card-detail {
+	opacity: 0.75;
+}
+
+.manager .vcall-card-link {
+	border: 0;
+	background: transparent;
+	color: var(--accent, #3b82f6);
+	cursor: pointer;
+	padding: 0 2px;
+	font-weight: 600;
+}
+
+.manager .vcall-captions {
+	max-height: 110px;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 6px 8px;
+	border-radius: 6px;
+	background: var(--bg, rgba(0, 0, 0, 0.04));
+	border: 1px solid var(--border);
+}
+
+.manager .vcall-caption {
+	display: flex;
+	gap: 6px;
+	line-height: 1.35;
+}
+
+.manager .vcall-caption:not(.is-final) {
+	opacity: 0.75;
+}
+
+.manager .vcall-caption-who {
+	font-weight: 600;
+	white-space: nowrap;
+}

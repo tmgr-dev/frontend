@@ -50,6 +50,8 @@ url = "2"
 tauri-plugin-dialog = "2"
 base64 = "0.22"
 tokio = { version = "1", features = ["sync", "time", "net", "rt", "io-util", "macros", "fs", "process"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

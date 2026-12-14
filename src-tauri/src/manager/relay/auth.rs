@@ -89,6 +89,22 @@ impl AuthCell {
   pub fn key(&self) -> Option<(u64, String)> {
     self.lock().as_ref().map(RelayAuth::key)
   }
+
+  pub fn credentials(&self) -> Option<(String, String)> {
+    self.lock().as_ref().map(|a| (a.api_base.clone(), a.token.clone()))
+  }
+}
+
+pub(crate) fn validate_trusted_origin(api_base: &str) -> Result<String, String> {
+  let url = url::Url::parse(api_base).map_err(|_| "the API address is not valid".to_owned())?;
+  if url.query().is_some() || url.fragment().is_some() {
+    return Err("the API address is not one this app trusts".to_owned());
+  }
+  let origin = checked_origin(api_base)?;
+  if !pinned(&origin) {
+    return Err("the API address is not one this app trusts".to_owned());
+  }
+  Ok(origin)
 }
 
 impl LoginToken for AuthCell {

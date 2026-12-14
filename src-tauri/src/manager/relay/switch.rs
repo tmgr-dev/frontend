@@ -125,6 +125,10 @@ impl SwitchRelay {
     self.ensure_locked(&mut gate)
   }
 
+  pub fn auth_credentials(&self) -> Option<(String, String)> {
+    self.auth.credentials()
+  }
+
   fn local_machine(&self) -> Result<String, String> {
     (self.machine)().and_then(|m| if m.is_empty() { Err("the runner has no machine id".to_owned()) } else { Ok(m) })
   }

@@ -1,0 +1,397 @@
+//! Authenticated WebSocket bridge for Manager Voice Call (`/api/voice-call/ws`).
+//! Keeps the Bearer JWT in the HTTP upgrade header and out of URL query strings.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::Message;
+
+use super::relay::auth::validate_trusted_origin;
+use super::{ManagerState, LABEL};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const TOKEN_LIMIT: usize = 8 << 10;
+const OUTBOUND_QUEUE_CAPACITY: usize = 256;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VoiceCallMessageEvent {
+  pub conn_id: String,
+  pub payload: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VoiceCallCloseEvent {
+  pub conn_id: String,
+  pub code: Option<u16>,
+  pub reason: Option<String>,
+  pub error: Option<String>,
+}
+
+enum Outbound {
+  Text(String),
+  Close,
+}
+
+struct ActiveCall {
+  conn_id: String,
+  tx: mpsc::Sender<Outbound>,
+  task: JoinHandle<()>,
+}
+
+#[derive(Default)]
+pub struct VoiceCallManager {
+  seq: AtomicU64,
+  latest_gen: AtomicU64,
+  active: Mutex<Option<ActiveCall>>,
+}
+
+impl VoiceCallManager {
+  pub fn new() -> Self {
+    Self::default()
+  }
+
+  fn reserve_gen(&self) -> u64 {
+    self.latest_gen.fetch_add(1, Ordering::SeqCst) + 1
+  }
+
+  fn is_current_gen(&self, gen: u64) -> bool {
+    self.latest_gen.load(Ordering::SeqCst) == gen
+  }
+
+  fn next_id(&self) -> String {
+    let n = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+    format!("vc_conn_{n}")
+  }
+
+  fn install_if_current(&self, gen: u64, next: ActiveCall) -> Result<(), ActiveCall> {
+    let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+    if !self.is_current_gen(gen) {
+      return Err(next);
+    }
+    let prev = guard.replace(next);
+    drop(guard);
+    if let Some(old) = prev {
+      let _ = old.tx.try_send(Outbound::Close);
+      old.task.abort();
+    }
+    Ok(())
+  }
+
+  fn clear_if(&self, conn_id: &str) {
+    let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_ref().is_some_and(|a| a.conn_id == conn_id) {
+      *guard = None;
+    }
+  }
+
+  pub fn send(&self, conn_id: &str, payload: String) -> Result<(), String> {
+    let tx = {
+      let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+      match guard.as_ref() {
+        Some(active) if active.conn_id == conn_id => active.tx.clone(),
+        _ => return Err("voice call connection is not active".to_owned()),
+      }
+    };
+    tx.try_send(Outbound::Text(payload)).map_err(|_| "voice call send queue is full or closed".to_owned())
+  }
+
+  pub fn close(&self, conn_id: Option<&str>) {
+    let prev = {
+      let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+      let matches = match (guard.as_ref(), conn_id) {
+        (Some(_), None) => true,
+        (Some(active), Some(id)) => active.conn_id == id,
+        (None, _) => false,
+      };
+      if matches { guard.take() } else { None }
+    };
+    if let Some(old) = prev {
+      let _ = old.tx.try_send(Outbound::Close);
+      old.task.abort();
+    }
+  }
+}
+
+pub(crate) fn build_ws_url(api_base: &str) -> Result<String, String> {
+  let origin = validate_trusted_origin(api_base)?;
+  let ws_origin = if let Some(rest) = origin.strip_prefix("https://") {
+    format!("wss://{rest}")
+  } else if let Some(rest) = origin.strip_prefix("http://") {
+    format!("ws://{rest}")
+  } else {
+    return Err("unsupported API scheme for voice call".to_owned());
+  };
+  Ok(format!("{ws_origin}/api/voice-call/ws"))
+}
+
+pub(crate) fn build_ws_request(
+  ws_url: &str,
+  token: &str,
+) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, String> {
+  let trimmed = token.trim();
+  if trimmed.is_empty() || trimmed.len() > TOKEN_LIMIT {
+    return Err("missing or invalid login token".to_owned());
+  }
+  let auth_val = HeaderValue::from_str(&format!("Bearer {trimmed}"))
+    .map_err(|_| "login token contains invalid header characters".to_owned())?;
+  let mut req = ws_url.into_client_request().map_err(|_| "invalid voice call WebSocket URL".to_owned())?;
+  req.headers_mut().insert("Authorization", auth_val);
+  Ok(req)
+}
+
+fn voice_call_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<VoiceCallManager>, String> {
+  app.try_state::<ManagerState>()
+    .map(|m| m.voice_call.clone())
+    .ok_or_else(|| "the manager chat is not running".to_owned())
+}
+
+fn resolve_credentials<R: Runtime>(
+  app: &AppHandle<R>,
+  api_base: Option<String>,
+  token: Option<String>,
+) -> Result<(String, String), String> {
+  if let Some(state) = app.try_state::<ManagerState>() {
+    if let Some((stored_base, stored_token)) = state.switch.auth_credentials() {
+      return Ok((stored_base, stored_token));
+    }
+  }
+  match (api_base, token) {
+    (Some(base), Some(tok)) => Ok((base, tok)),
+    _ => Err("sign in to TMGR to start a voice call".to_owned()),
+  }
+}
+
+#[tauri::command]
+pub async fn manager_voice_call_connect<R: Runtime>(
+  window: tauri::Webview<R>,
+  app: AppHandle<R>,
+  api_base: Option<String>,
+  token: Option<String>,
+) -> Result<String, String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  let manager = voice_call_of(&app)?;
+  let gen = manager.reserve_gen();
+  let (resolved_base, resolved_token) = resolve_credentials(&app, api_base, token)?;
+  let ws_url = build_ws_url(&resolved_base)?;
+  let request = build_ws_request(&ws_url, &resolved_token)?;
+
+  let (ws_stream, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request))
+    .await
+    .map_err(|_| "voice call connection timed out".to_owned())?
+    .map_err(|e| match e {
+      tokio_tungstenite::tungstenite::Error::Http(resp) => {
+        format!("voice call handshake rejected (HTTP {})", resp.status().as_u16())
+      }
+      _ => "could not connect to voice call service".to_owned(),
+    })?;
+
+  if !manager.is_current_gen(gen) {
+    let (mut write, _) = ws_stream.split();
+    let _ = write.send(Message::Close(None)).await;
+    return Err("voice call connection superseded".to_owned());
+  }
+
+  let conn_id = manager.next_id();
+  let (tx, mut rx) = mpsc::channel::<Outbound>(OUTBOUND_QUEUE_CAPACITY);
+  let (mut write, mut read) = ws_stream.split();
+
+  let emit_app = app.clone();
+  let emit_id = conn_id.clone();
+  let cleanup_mgr = manager.clone();
+
+  let task = tokio::spawn(async move {
+    let mut close_code: Option<u16> = None;
+    let mut close_reason: Option<String> = None;
+    let mut close_error: Option<String> = None;
+
+    loop {
+      tokio::select! {
+        outbound = rx.recv() => {
+          match outbound {
+            Some(Outbound::Text(text)) => {
+              if write.send(Message::Text(text.into())).await.is_err() {
+                close_error = Some("voice call send failed".to_owned());
+                break;
+              }
+            }
+            Some(Outbound::Close) | None => {
+              let _ = write.send(Message::Close(None)).await;
+              break;
+            }
+          }
+        }
+        incoming = read.next() => {
+          match incoming {
+            Some(Ok(Message::Text(text))) => {
+              let _ = emit_app.emit_to(
+                LABEL,
+                "manager://voice-call-message",
+                VoiceCallMessageEvent { conn_id: emit_id.clone(), payload: text.to_string() },
+              );
+            }
+            Some(Ok(Message::Ping(data))) => {
+              let _ = write.send(Message::Pong(data)).await;
+            }
+            Some(Ok(Message::Close(frame))) => {
+              if let Some(f) = frame {
+                close_code = Some(u16::from(f.code));
+                if !f.reason.is_empty() {
+                  close_reason = Some(f.reason.to_string());
+                }
+              }
+              break;
+            }
+            Some(Ok(_)) => {}
+            Some(Err(_)) => {
+              close_error = Some("voice call connection dropped".to_owned());
+              break;
+            }
+            None => break,
+          }
+        }
+      }
+    }
+
+    cleanup_mgr.clear_if(&emit_id);
+    let _ = emit_app.emit_to(
+      LABEL,
+      "manager://voice-call-close",
+      VoiceCallCloseEvent {
+        conn_id: emit_id,
+        code: close_code,
+        reason: close_reason,
+        error: close_error,
+      },
+    );
+  });
+
+  if let Err(stale) = manager.install_if_current(gen, ActiveCall { conn_id: conn_id.clone(), tx, task }) {
+    let _ = stale.tx.try_send(Outbound::Close);
+    stale.task.abort();
+    return Err("voice call connection superseded".to_owned());
+  }
+  Ok(conn_id)
+}
+
+#[tauri::command]
+pub async fn manager_voice_call_send<R: Runtime>(
+  window: tauri::Webview<R>,
+  app: AppHandle<R>,
+  conn_id: String,
+  payload: String,
+) -> Result<(), String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  voice_call_of(&app)?.send(&conn_id, payload)
+}
+
+#[tauri::command]
+pub async fn manager_voice_call_close<R: Runtime>(
+  window: tauri::Webview<R>,
+  app: AppHandle<R>,
+  conn_id: Option<String>,
+) -> Result<(), String> {
+  if window.label() != LABEL {
+    return Err("not allowed from this window".to_owned());
+  }
+  voice_call_of(&app)?.close(conn_id.as_deref());
+  Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use tokio::net::TcpListener;
+
+  #[test]
+  fn builds_wss_url_for_trusted_origin() {
+    assert_eq!(
+      build_ws_url("https://api.tmgr.dev/api/").unwrap(),
+      "wss://api.tmgr.dev/api/voice-call/ws"
+    );
+    assert_eq!(
+      build_ws_url("https://api.tmgr.dev").unwrap(),
+      "wss://api.tmgr.dev/api/voice-call/ws"
+    );
+  }
+
+  #[test]
+  fn rejects_untrusted_origins() {
+    for bad in [
+      "https://evil.example.com",
+      "http://api.tmgr.dev",
+      "https://api.tmgr.dev/?token=secret",
+      "not-a-url",
+    ] {
+      assert!(build_ws_url(bad).is_err(), "{bad}");
+    }
+  }
+
+  #[test]
+  fn request_sets_bearer_header_and_never_leaks_token_in_error() {
+    let req = build_ws_request("wss://api.tmgr.dev/api/voice-call/ws", "tok_abc_123").unwrap();
+    assert_eq!(req.headers().get("Authorization").unwrap(), "Bearer tok_abc_123");
+    assert!(!req.uri().to_string().contains("tok_abc_123"));
+
+    let bad_tok = "tok_secret\r\nEvil: 1";
+    let err = build_ws_request("wss://api.tmgr.dev/api/voice-call/ws", bad_tok).unwrap_err();
+    assert!(!err.contains("tok_secret"));
+    assert!(build_ws_request("wss://api.tmgr.dev/api/voice-call/ws", "   ").is_err());
+  }
+
+  #[tokio::test]
+  #[allow(clippy::result_large_err)]
+  async fn connects_with_authorization_header_over_loopback() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let ws_url = build_ws_url(&format!("http://127.0.0.1:{}/api/", addr.port())).unwrap();
+    assert_eq!(ws_url, format!("ws://127.0.0.1:{}/api/voice-call/ws", addr.port()));
+
+    let server = tokio::spawn(async move {
+      let (stream, _) = listener.accept().await.unwrap();
+      let seen_auth = Arc::new(Mutex::new(None::<String>));
+      let seen_clone = seen_auth.clone();
+      let mut ws = tokio_tungstenite::accept_hdr_async(
+        stream,
+        move |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+              resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+          let auth = req
+            .headers()
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .map(ToOwned::to_owned);
+          *seen_clone.lock().unwrap() = auth;
+          Ok(resp)
+        },
+      )
+      .await
+      .unwrap();
+      let msg = ws.next().await.unwrap().unwrap();
+      ws.send(msg).await.unwrap();
+      let _ = ws.close(None).await;
+      let captured = seen_auth.lock().unwrap().clone();
+      captured
+    });
+
+    let req = build_ws_request(&ws_url, "jwt_test_token").unwrap();
+    let (mut client, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    client.send(Message::Text(r#"{"type":"call.start"}"#.into())).await.unwrap();
+    let echoed = client.next().await.unwrap().unwrap();
+    assert_eq!(echoed.into_text().unwrap(), r#"{"type":"call.start"}"#);
+    let _ = client.close(None).await;
+
+    let auth_header = server.await.unwrap();
+    assert_eq!(auth_header.as_deref(), Some("Bearer jwt_test_token"));
+  }
+}

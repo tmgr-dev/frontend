@@ -393,6 +393,8 @@ export const createManagerStore = (api: ManagerApi) => {
 	};
 
 	const unsent = new Set<string>();
+	const persistedVoiceSummaries = new Set<string>();
+	const inFlightVoiceSummaries = new Set<string>();
 
 	const sendWithin = (ms: number, params: Parameters<ManagerApi['send']>[0]) =>
 		new Promise<ChatMessage>((resolve, reject) => {
@@ -2948,6 +2950,62 @@ export const createManagerStore = (api: ManagerApi) => {
 				if (!(await store.loadOlder())) break;
 			}
 			return false;
+		},
+
+		appendVoiceSummary(
+			room: RoomRef,
+			callId: string,
+			bodyMd: string,
+		): ChatMessage {
+			const key = roomKey(room);
+			const id = `vc-summary-${callId}`;
+			const existing = (store.messagesByRoom[key] ?? []).find(
+				(m) => m.id === id,
+			);
+			if (
+				existing &&
+				(persistedVoiceSummaries.has(id) || inFlightVoiceSummaries.has(id))
+			) {
+				return existing;
+			}
+			const tsMs = existing?.ts_ms ?? Date.now();
+			const msg: ChatMessage = existing ?? {
+				v: 1,
+				id,
+				room,
+				author: { kind: 'manager', id: 'voice-call' },
+				ts_ms: tsMs,
+				kind: 'text',
+				body_md: bodyMd,
+			};
+			if (!existing) {
+				store.messagesByRoom[key] = merge(store.messagesByRoom[key] ?? [], [
+					msg,
+				]);
+			}
+			const retryDelays = [1500, 4000, 10000];
+			const persist = (attempt: number) => {
+				inFlightVoiceSummaries.add(id);
+				void api
+					.send({ id, ts_ms: tsMs, room, body_md: bodyMd })
+					.then((saved) => {
+						persistedVoiceSummaries.add(id);
+						inFlightVoiceSummaries.delete(id);
+						replaceRow(key, id, saved);
+					})
+					.catch((e) => {
+						inFlightVoiceSummaries.delete(id);
+						if (attempt < retryDelays.length) {
+							setTimeout(() => persist(attempt + 1), retryDelays[attempt]);
+						} else {
+							store.error = `Failed to save voice call summary: ${
+								e instanceof Error ? e.message : String(e)
+							}`;
+						}
+					});
+			};
+			persist(0);
+			return msg;
 		},
 	});
 
