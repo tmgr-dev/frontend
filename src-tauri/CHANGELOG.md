@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.335 — 2026-12-15
+
+- Manager Voice Call (Stage 1): added full-duplex voice orchestrator in Manager Chat with WebAudio PCM16 24kHz streaming, instant barge-in, macOS input/output device picker, immediate mic release on hangup, E2EE-safe session tool bridge (`list_sessions`, `read_session_status`, `spawn_session`, `send_to_session`), inline Approve/Deny confirmation cards, live session event announcements, and automatic call summary persistence in Manager Chat.
+
 ## 0.9.334 — 2026-12-14
 
 - Manager Chat & Remote PTY: added WebSocket fast-path (`/api/chat-relay/ws`) across Desktop and Runner with automatic reconnect and seamless HTTP polling fallback, lowered remote PTY screen push tick (`100ms` → `25ms`) with immediate input wakeup, and raised `MAX_UNACKED` (`4` → `16`) for low-latency cross-device PTY streaming.
