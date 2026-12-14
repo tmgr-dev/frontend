@@ -299,9 +299,7 @@ export function detectSessionTransitions(
 					session_id: sessionId,
 					name: cur.name,
 					event: 'needs_answer',
-					summary:
-						cur.lastPreview ||
-						`Session "${cur.name}" needs your input.`,
+					summary: cur.lastPreview || `Session "${cur.name}" needs your input.`,
 				});
 			}
 		}

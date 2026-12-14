@@ -88,7 +88,10 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 	let callGen = 0;
 	let originRoom: RoomRef | null = null;
 
-	const stableArgsKey = (tool: string, args: Record<string, unknown>): string => {
+	const stableArgsKey = (
+		tool: string,
+		args: Record<string, unknown>,
+	): string => {
 		const sorted: Record<string, unknown> = {};
 		for (const k of Object.keys(args).sort()) {
 			sorted[k] = args[k];
@@ -210,7 +213,8 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 					) {
 						pending = Promise.resolve({
 							ok: false,
-							error: 'Explicit user confirmation required before executing destructive tool',
+							error:
+								'Explicit user confirmation required before executing destructive tool',
 						});
 					} else {
 						pending = executeVoiceTool(msg.name, msg.args, options.toolDeps);
@@ -218,12 +222,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 					toolResultCache.set(msg.tool_call_id, pending);
 				}
 				void pending.then((res) => {
-					client.sendToolResult(
-						msg.tool_call_id,
-						res.ok,
-						res.data,
-						res.error,
-					);
+					client.sendToolResult(msg.tool_call_id, res.ok, res.data, res.error);
 				});
 				break;
 			}

@@ -39,7 +39,9 @@ export function createTauriVoiceTransport(options?: {
 	const readStoredToken = (): string | null => {
 		if (options?.getToken) return options.getToken();
 		try {
-			return parseStoredToken(localStorage.getItem(TOKEN_STORAGE_KEY))?.token ?? null;
+			return (
+				parseStoredToken(localStorage.getItem(TOKEN_STORAGE_KEY))?.token ?? null
+			);
 		} catch {
 			return null;
 		}
@@ -292,7 +294,12 @@ export class VoiceCallClient {
 	}
 
 	send(msg: ClientWireMessage): void {
-		if (!this.transport || (this.phase !== 'connected' && this.phase !== 'connecting' && this.phase !== 'ending')) {
+		if (
+			!this.transport ||
+			(this.phase !== 'connected' &&
+				this.phase !== 'connecting' &&
+				this.phase !== 'ending')
+		) {
 			return;
 		}
 		void this.transport.send(JSON.stringify(msg)).catch(() => undefined);
@@ -356,7 +363,12 @@ export class VoiceCallClient {
 		this.intentionalClose = true;
 		this.pendingReliable = [];
 
-		if (!this.transport || this.phase === 'idle' || this.phase === 'connecting' || this.phase === 'reconnecting') {
+		if (
+			!this.transport ||
+			this.phase === 'idle' ||
+			this.phase === 'connecting' ||
+			this.phase === 'reconnecting'
+		) {
 			this.connGen += 1;
 			await this.closeTransport();
 			this.setPhase('idle');
@@ -454,7 +466,11 @@ export class VoiceCallClient {
 		} catch {
 			return;
 		}
-		if (!parsed || typeof parsed !== 'object' || typeof parsed.type !== 'string') {
+		if (
+			!parsed ||
+			typeof parsed !== 'object' ||
+			typeof parsed.type !== 'string'
+		) {
 			return;
 		}
 
@@ -489,12 +505,19 @@ export class VoiceCallClient {
 	}): void {
 		this.transport = null;
 
-		if (this.intentionalClose || this.phase === 'ending' || this.phase === 'idle') {
+		if (
+			this.intentionalClose ||
+			this.phase === 'ending' ||
+			this.phase === 'idle'
+		) {
 			this.resolveHangup(null);
 			return;
 		}
 
-		if (this.reconnectAttempt < this.reconnectDelays.length && this.startParams) {
+		if (
+			this.reconnectAttempt < this.reconnectDelays.length &&
+			this.startParams
+		) {
 			const delay = this.reconnectDelays[this.reconnectAttempt];
 			this.reconnectAttempt += 1;
 			this.setPhase('reconnecting');

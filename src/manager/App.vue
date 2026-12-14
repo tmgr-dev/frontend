@@ -1938,9 +1938,9 @@
 					roomId: info ? roomKey(info.room) : undefined,
 					machine: info?.room.machine,
 					language:
-						(typeof navigator !== 'undefined' && navigator.language
+						typeof navigator !== 'undefined' && navigator.language
 							? navigator.language.slice(0, 2)
-							: 'en'),
+							: 'en',
 				});
 			},
 			openVoiceActionRef(ref: VoiceActionRef) {
@@ -1968,7 +1968,7 @@
 			},
 			stopTalkMode() {
 				talkMode.stop();
-			void this.voiceCall.dispose();
+				void this.voiceCall.dispose();
 			},
 			toggleTalkMute() {
 				talkMode.toggleMute();

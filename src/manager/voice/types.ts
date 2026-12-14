@@ -1,22 +1,11 @@
 export type VoiceCallPhase =
-	| 'idle'
-	| 'connecting'
-	| 'connected'
-	| 'reconnecting'
-	| 'ending'
-	| 'error';
+	'idle' | 'connecting' | 'connected' | 'reconnecting' | 'ending' | 'error';
 
 export type VoiceAgentState =
-	| 'listening'
-	| 'thinking'
-	| 'speaking'
-	| 'tool_call';
+	'listening' | 'thinking' | 'speaking' | 'tool_call';
 
 export type VoiceToolName =
-	| 'list_sessions'
-	| 'read_session_status'
-	| 'spawn_session'
-	| 'send_to_session';
+	'list_sessions' | 'read_session_status' | 'spawn_session' | 'send_to_session';
 
 export type SessionEventKind = 'completed' | 'error' | 'needs_answer';
 
@@ -27,11 +16,7 @@ export interface VoiceActionRef {
 }
 
 export type VoiceActionStatus =
-	| 'pending_confirm'
-	| 'running'
-	| 'done'
-	| 'denied'
-	| 'error';
+	'pending_confirm' | 'running' | 'done' | 'denied' | 'error';
 
 export interface VoiceActionCard {
 	action_id: string;

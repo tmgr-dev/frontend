@@ -108,13 +108,17 @@ export interface AudioEngineCallbacks {
 	onInputLevel?: (level: number) => void;
 }
 
+export interface AudioPreprocessor {
+	process(pcm16: Int16Array, sampleRate: number): Int16Array;
+	reset?(): void;
+}
+
 export interface AudioEngineEnv {
-	getUserMedia?: (
-		constraints: MediaStreamConstraints,
-	) => Promise<MediaStream>;
+	getUserMedia?: (constraints: MediaStreamConstraints) => Promise<MediaStream>;
 	enumerateDevices?: () => Promise<MediaDeviceInfo[]>;
 	createAudioContext?: (opts?: AudioContextOptions) => AudioContext;
 	now?: () => number;
+	preprocessor?: AudioPreprocessor;
 }
 
 type SinkCapableContext = AudioContext & {
@@ -222,8 +226,7 @@ export class VoiceAudioEngine {
 		this.outputDeviceId = options?.outputDeviceId ?? this.outputDeviceId;
 
 		const getUserMedia =
-			this.env.getUserMedia ??
-			((c) => navigator.mediaDevices.getUserMedia(c));
+			this.env.getUserMedia ?? ((c) => navigator.mediaDevices.getUserMedia(c));
 		const createCtx =
 			this.env.createAudioContext ??
 			((opts) => {
@@ -551,7 +554,10 @@ export class VoiceAudioEngine {
 			const chunkFloats = new Float32Array(
 				this.pcmRemainder.splice(0, CHUNK_SAMPLES_20MS),
 			);
-			const pcm16 = float32ToPcm16(chunkFloats);
+			const rawPcm16 = float32ToPcm16(chunkFloats);
+			const pcm16 = this.env.preprocessor
+				? this.env.preprocessor.process(rawPcm16, TARGET_SAMPLE_RATE)
+				: rawPcm16;
 			this.callbacks.onAudioChunk(pcm16ToBase64(pcm16));
 		}
 	}

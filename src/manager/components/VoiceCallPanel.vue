@@ -1,11 +1,7 @@
 <template>
 	<div
 		class="vcall-panel"
-		:class="[
-			`is-${phase}`,
-			`state-${agentState}`,
-			{ 'is-muted': muted },
-		]"
+		:class="[`is-${phase}`, `state-${agentState}`, { 'is-muted': muted }]"
 		role="region"
 		:aria-label="$t('manager.voiceCall.panelTitle')"
 	>
@@ -64,10 +60,7 @@
 					<div v-if="devicesOpen" class="vcall-dev-pop" role="dialog">
 						<label class="vcall-dev-field">
 							<span>{{ $t('manager.voiceCall.inputDevice') }}</span>
-							<select
-								:value="selectedInputId"
-								@change="onInputChange"
-							>
+							<select :value="selectedInputId" @change="onInputChange">
 								<option value="">
 									{{ $t('manager.voiceCall.systemDefault') }}
 								</option>
@@ -82,10 +75,7 @@
 						</label>
 						<label class="vcall-dev-field">
 							<span>{{ $t('manager.voiceCall.outputDevice') }}</span>
-							<select
-								:value="selectedOutputId"
-								@change="onOutputChange"
-							>
+							<select :value="selectedOutputId" @change="onOutputChange">
 								<option value="">
 									{{ $t('manager.voiceCall.systemDefault') }}
 								</option>
@@ -284,8 +274,7 @@
 					return this.$t('manager.voiceCall.connecting');
 				if (this.phase === 'reconnecting')
 					return this.$t('manager.voiceCall.reconnecting');
-				if (this.phase === 'ending')
-					return this.$t('manager.voiceCall.ending');
+				if (this.phase === 'ending') return this.$t('manager.voiceCall.ending');
 				if (this.phase === 'error')
 					return this.$t('manager.voiceCall.errorState');
 				if (this.muted) return this.$t('manager.voiceCall.mutedState');

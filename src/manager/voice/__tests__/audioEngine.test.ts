@@ -54,11 +54,13 @@ function createFakeAudioEnv(sampleRate = 48_000) {
 		createMediaStreamSource: jest.fn().mockReturnValue(sourceNode),
 		createGain: jest.fn().mockReturnValue(gainNode),
 		createScriptProcessor: jest.fn().mockReturnValue(processor),
-		createBuffer: jest.fn().mockImplementation((_ch: number, len: number, rate: number) => ({
-			duration: len / rate,
-			copyToChannel: jest.fn(),
-			getChannelData: () => new Float32Array(len),
-		})),
+		createBuffer: jest
+			.fn()
+			.mockImplementation((_ch: number, len: number, rate: number) => ({
+				duration: len / rate,
+				copyToChannel: jest.fn(),
+				getChannelData: () => new Float32Array(len),
+			})),
 		createBufferSource: jest.fn().mockImplementation(() => {
 			const src = {
 				buffer: null as unknown,
