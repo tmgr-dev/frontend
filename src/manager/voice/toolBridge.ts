@@ -4,6 +4,7 @@ import {
 	managerSend,
 	managerSpawnSession,
 } from '../api';
+import { isOwnerMessage } from '../components/viewHelpers';
 import type {
 	ChatMessage,
 	RoomInfo,
@@ -11,7 +12,14 @@ import type {
 	SpawnRequest,
 	SpawnSessionResult,
 } from '../types';
-import type { SessionEventKind, VoiceCallSummary } from './types';
+import type {
+	SessionEventKind,
+	VoiceActionRef,
+	VoiceCallContext,
+	VoiceCallContextMessage,
+	VoiceCallContextSession,
+	VoiceCallSummary,
+} from './types';
 
 export interface VoiceToolBridgeDeps {
 	listRooms: () => Promise<RoomInfo[]>;
@@ -21,6 +29,10 @@ export interface VoiceToolBridgeDeps {
 	}) => Promise<ChatMessage[]>;
 	spawnSession: (req: SpawnRequest) => Promise<SpawnSessionResult>;
 	sendMessage: (params: SendParams) => Promise<ChatMessage>;
+	postToChat?: (note: {
+		markdown: string;
+		title?: string;
+	}) => Promise<void> | void;
 	defaultMachine?: () => string;
 }
 
@@ -61,8 +73,9 @@ const findSessionRoom = (
 export async function executeVoiceTool(
 	name: string,
 	args: Record<string, unknown>,
-	deps: VoiceToolBridgeDeps = defaultDeps(),
+	depsOverride?: Partial<VoiceToolBridgeDeps>,
 ): Promise<ToolExecutionResult> {
+	const deps: VoiceToolBridgeDeps = { ...defaultDeps(), ...depsOverride };
 	try {
 		switch (name) {
 			case 'list_sessions': {
@@ -187,6 +200,26 @@ export async function executeVoiceTool(
 				};
 			}
 
+			case 'post_to_chat': {
+				const markdown = str(args.markdown) || str(args.text) || str(args.body);
+				const title = str(args.title);
+				if (!markdown) {
+					return { ok: false, error: 'markdown is required' };
+				}
+				if (!deps.postToChat) {
+					return {
+						ok: false,
+						error: 'post_to_chat is not available in this session',
+					};
+				}
+				const formatted = title ? `**${title}**\n\n${markdown}` : markdown;
+				await deps.postToChat({
+					markdown: formatted,
+					...(title ? { title } : {}),
+				});
+				return { ok: true, data: { posted: true } };
+			}
+
 			default:
 				return { ok: false, error: `Unsupported client tool: ${name}` };
 		}
@@ -308,6 +341,89 @@ export function detectSessionTransitions(
 	return events;
 }
 
+const MAX_CONTEXT_MESSAGES = 20;
+const MAX_CONTEXT_MESSAGE_CHARS = 600;
+const MAX_CONTEXT_SESSIONS = 25;
+
+export function buildVoiceCallContext(params: {
+	activeRoom?: RoomInfo | null;
+	messages?: ChatMessage[];
+	rooms?: RoomInfo[];
+}): VoiceCallContext | undefined {
+	const { activeRoom, messages = [], rooms = [] } = params;
+	const ctx: VoiceCallContext = {};
+
+	if (activeRoom) {
+		const roomName = activeRoom.title?.trim();
+		if (roomName) ctx.room_name = roomName;
+		if (activeRoom.room?.kind) ctx.room_kind = activeRoom.room.kind;
+		if (activeRoom.agent) ctx.agent = activeRoom.agent;
+		if (activeRoom.state) ctx.status = activeRoom.state;
+	}
+
+	const recentMessages: VoiceCallContextMessage[] = [];
+	for (const m of messages) {
+		if (m.author.kind === 'system') continue;
+		const text = m.body_md?.trim();
+		if (!text) continue;
+		recentMessages.push({
+			role: isOwnerMessage(m) ? 'user' : 'assistant',
+			text: text.slice(0, MAX_CONTEXT_MESSAGE_CHARS),
+		});
+	}
+	if (recentMessages.length > 0) {
+		ctx.recent_messages = recentMessages.slice(-MAX_CONTEXT_MESSAGES);
+	}
+
+	const sessionRooms = rooms.filter(
+		(r) => r.room.kind === 'session' && !!r.room.session?.trim(),
+	);
+	const activeFirst = [
+		...sessionRooms.filter((r) => r.state !== 'exited'),
+		...sessionRooms.filter((r) => r.state === 'exited'),
+	];
+	const sessions: VoiceCallContextSession[] = activeFirst
+		.slice(0, MAX_CONTEXT_SESSIONS)
+		.map((r) => ({
+			id: r.room.session!.trim(),
+			name: r.title?.trim() || r.room.session!.trim(),
+			machine: r.room.machine,
+			agent: r.agent ?? '',
+			status: r.state ?? 'unknown',
+		}));
+	if (sessions.length > 0) {
+		ctx.sessions = sessions;
+	}
+
+	return Object.keys(ctx).length > 0 ? ctx : undefined;
+}
+
+const formatActionRefSuffix = (ref?: VoiceActionRef): string => {
+	if (!ref) return '';
+	return ref.url
+		? ` — [${ref.kind}:${ref.id}](${ref.url})`
+		: ` — \`${ref.kind}:${ref.id}\``;
+};
+
+export const LIVE_ACTION_TOOLS = new Set([
+	'spawn_session',
+	'send_to_session',
+	'create_task',
+	'create_promise',
+]);
+
+export function formatLiveActionNote(params: {
+	tool: string;
+	title: string;
+	detail?: string;
+	ref?: VoiceActionRef;
+}): string {
+	const detail = params.detail?.trim();
+	const suffix = formatActionRefSuffix(params.ref);
+	const detailPart = detail ? ` · ${detail.slice(0, 140)}` : '';
+	return `• **${params.title.trim()}**${detailPart}${suffix}`;
+}
+
 export function formatCallSummaryMarkdown(summary: VoiceCallSummary): string {
 	if (summary.summary_md?.trim()) {
 		return summary.summary_md.trim();
@@ -315,25 +431,47 @@ export function formatCallSummaryMarkdown(summary: VoiceCallSummary): string {
 	const mins = Math.floor(summary.duration_sec / 60);
 	const secs = Math.max(0, Math.round(summary.duration_sec % 60));
 	const dur = mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
-	const lines: string[] = [`**Voice Call Summary** (${dur})`];
+	const lines: string[] = [`**Voice Call Summary** · ${dur}`];
+
+	if (summary.headline?.trim()) {
+		lines.push('', summary.headline.trim());
+	}
+
+	if (summary.bullets && summary.bullets.length > 0) {
+		lines.push('');
+		for (const bullet of summary.bullets) {
+			const clean = bullet.trim();
+			if (clean) lines.push(`• ${clean}`);
+		}
+	}
 
 	if (summary.actions.length > 0) {
 		lines.push('', '**Actions**');
 		for (const action of summary.actions) {
-			const link = action.ref?.url
-				? ` — [${action.ref.kind}:${action.ref.id}](${action.ref.url})`
-				: action.ref
-					? ` — \`${action.ref.kind}:${action.ref.id}\``
-					: '';
-			lines.push(`- **${action.title}** (${action.status})${link}`);
+			const glyph =
+				action.status === 'done'
+					? '✓'
+					: action.status === 'error' || action.status === 'denied'
+						? '✕'
+						: '•';
+			const link = formatActionRefSuffix(action.ref);
+			lines.push(`${glyph} **${action.title}** (${action.status})${link}`);
+		}
+	}
+
+	if (summary.next_steps && summary.next_steps.length > 0) {
+		lines.push('', '**Next steps**');
+		for (const step of summary.next_steps) {
+			const clean = step.trim();
+			if (clean) lines.push(`• ${clean}`);
 		}
 	}
 
 	if (summary.transcript.length > 0) {
-		lines.push('', '**Transcript**');
+		lines.push('', '**Highlights**');
 		for (const entry of summary.transcript) {
 			const who = entry.role === 'user' ? 'You' : 'Assistant';
-			lines.push(`- **${who}:** ${entry.text}`);
+			lines.push(`• **${who}:** ${entry.text}`);
 		}
 	}
 

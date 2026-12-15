@@ -5,6 +5,7 @@ import type {
 	ClientWireMessage,
 	ServerWireMessage,
 	SessionEventKind,
+	VoiceCallContext,
 	VoiceCallPhase,
 	VoiceCallSummary,
 } from './types';
@@ -145,6 +146,7 @@ export interface VoiceCallStartParams {
 	machine?: string;
 	language?: string;
 	voice?: string;
+	context?: VoiceCallContext;
 }
 
 export interface VoiceCallClientCallbacks {
@@ -455,6 +457,7 @@ export class VoiceCallClient {
 				...(p.machine ? { machine: p.machine } : {}),
 				...(p.language ? { language: p.language } : {}),
 				...(p.voice ? { voice: p.voice } : {}),
+				...(p.context ? { context: p.context } : {}),
 			} satisfies ClientWireMessage),
 		);
 	}

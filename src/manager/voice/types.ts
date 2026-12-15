@@ -5,7 +5,11 @@ export type VoiceAgentState =
 	'listening' | 'thinking' | 'speaking' | 'tool_call';
 
 export type VoiceToolName =
-	'list_sessions' | 'read_session_status' | 'spawn_session' | 'send_to_session';
+	| 'list_sessions'
+	| 'read_session_status'
+	| 'spawn_session'
+	| 'send_to_session'
+	| 'post_to_chat';
 
 export type SessionEventKind = 'completed' | 'error' | 'needs_answer';
 
@@ -48,6 +52,31 @@ export interface VoiceCallSummary {
 	transcript: Array<{ role: string; text: string }>;
 	actions: VoiceActionCard[];
 	summary_md: string;
+	headline?: string;
+	bullets?: string[];
+	next_steps?: string[];
+}
+
+export interface VoiceCallContextMessage {
+	role: 'user' | 'assistant';
+	text: string;
+}
+
+export interface VoiceCallContextSession {
+	id: string;
+	name: string;
+	machine: string;
+	agent: string;
+	status: string;
+}
+
+export interface VoiceCallContext {
+	room_name?: string;
+	room_kind?: string;
+	agent?: string;
+	status?: string;
+	recent_messages?: VoiceCallContextMessage[];
+	sessions?: VoiceCallContextSession[];
 }
 
 export interface AudioDeviceOption {
@@ -65,6 +94,7 @@ export type ClientWireMessage =
 			machine?: string;
 			language?: string;
 			voice?: string;
+			context?: VoiceCallContext;
 	  }
 	| { type: 'audio.append'; pcm16_b64: string }
 	| { type: 'audio.commit' }

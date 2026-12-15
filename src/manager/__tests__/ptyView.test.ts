@@ -431,6 +431,8 @@ describe('ChatHeader Chat | PTY segmented toggle', () => {
 		app.mount(host);
 		await nextTick();
 
+		host.querySelector<HTMLButtonElement>('[data-act="more-actions"]')!.click();
+		await nextTick();
 		const startBtn = host.querySelector<HTMLButtonElement>(
 			'[data-act="start-manager"]',
 		);
@@ -446,6 +448,8 @@ describe('ChatHeader Chat | PTY segmented toggle', () => {
 			manager_running: true,
 			state: 'blocked',
 		});
+		await nextTick();
+		host.querySelector<HTMLButtonElement>('[data-act="more-actions"]')!.click();
 		await nextTick();
 		expect(host.querySelector('[data-act="start-manager"]')).toBeNull();
 		const restartBtn = host.querySelector<HTMLButtonElement>(

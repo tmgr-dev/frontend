@@ -255,15 +255,18 @@ describe('QuestionsPocketPopover', () => {
 
 describe('ChatHeader ?N badge', () => {
 	const stub: Component = { render: () => h('span') };
+	const Popover = loadComponent('ChatHeaderPopover', {
+		'./Icon.vue': stub,
+	});
 	const Header = loadComponent('ChatHeader', {
 		'./Avatar.vue': stub,
 		'./Icon.vue': stub,
 		'./StatePill.vue': stub,
-		'./HeaderMenu.vue': stub,
+		'./ChatHeaderPopover.vue': Popover,
 		'./AgentConfigPopover.vue': stub,
 	});
 
-	it('shows ?N trigger when questions exist, hides when empty, and emits toggle-questions', () => {
+	it('shows attention count on more button and ?N trigger inside popover, hides when empty, and emits toggle-questions', async () => {
 		const onToggleQuestions = jest.fn();
 		const { host, unmount } = mountComponent(Header, {
 			info: makeRoom(),
@@ -271,13 +274,17 @@ describe('ChatHeader ?N badge', () => {
 			onToggleQuestions,
 		});
 		try {
+			const badge = host.querySelector('[data-attention-badge]');
+			expect(badge?.textContent?.trim()).toBe('2');
+			(
+				host.querySelector('[data-act="more-actions"]') as HTMLButtonElement
+			).click();
+			await nextTick();
 			const trigger = host.querySelector(
 				'.qpocket-trigger',
 			) as HTMLButtonElement;
 			expect(trigger).not.toBeNull();
-			expect(trigger.textContent?.trim()).toBe('?2');
-			expect(trigger.getAttribute('aria-expanded')).toBe('true');
-			expect(trigger.getAttribute('aria-haspopup')).toBe('dialog');
+			expect(trigger.textContent).toContain('?2');
 			trigger.click();
 			expect(onToggleQuestions).toHaveBeenCalledTimes(1);
 		} finally {
@@ -288,6 +295,13 @@ describe('ChatHeader ?N badge', () => {
 			info: makeRoom({ questions: [] }),
 		});
 		try {
+			expect(empty.host.querySelector('[data-attention-badge]')).toBeNull();
+			(
+				empty.host.querySelector(
+					'[data-act="more-actions"]',
+				) as HTMLButtonElement
+			).click();
+			await nextTick();
 			expect(empty.host.querySelector('.qpocket-trigger')).toBeNull();
 		} finally {
 			empty.unmount();

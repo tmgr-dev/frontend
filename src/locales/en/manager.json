@@ -111,7 +111,16 @@
 		"viewMode": "View mode",
 		"viewChat": "Chat",
 		"viewPty": "PTY",
-		"ptyToggleHint": "Switch between Chat and Live PTY ({shortcut})"
+		"ptyToggleHint": "Switch between Chat and Live PTY ({shortcut})",
+		"quickActions": "Quick actions",
+		"sessionControls": "Session controls",
+		"decisions": "Decisions",
+		"questions": "Questions",
+		"artifacts": "Artifacts",
+		"voiceDictation": "Voice Dictation",
+		"voiceDictationOn": "Talk active",
+		"context": "Context",
+		"callLive": "In call"
 	},
 	"pty": {
 		"notice": "Live PTY · {shortcut} back to Chat",

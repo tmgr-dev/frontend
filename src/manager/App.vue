@@ -91,6 +91,7 @@
 				:sub="subtitle"
 				:questions-open="questionsOpen"
 				:open-decisions="roomCardIds.length"
+				:artifact-count="artifacts.length"
 				:voice-call-active="voiceCallLive"
 				:talk-active="talk.active"
 				:ptt-active="talk.pttActive"
@@ -109,6 +110,7 @@
 				"
 				@toggle-questions="toggleQuestions"
 				@open-decisions="openRoomDecision"
+				@open-artifacts="openArtifactsPanel"
 				@toggle-voice-call="toggleVoiceCall"
 				@toggle-talk="toggleTalkMode"
 				@ptt-start="startPushToTalk"
@@ -901,6 +903,7 @@
 		type RoomInfo,
 		type RoomRef,
 	} from './types';
+	import { buildVoiceCallContext } from './voice/toolBridge';
 
 	const numbersController = createNumbersController();
 
@@ -956,18 +959,27 @@
 			const trust = useTrustStore();
 			const pairing = usePairingStore();
 			const store = useManagerStore();
+			const resolveVoiceRoom = (
+				originRoom: RoomRef | null,
+			): RoomRef | undefined =>
+				originRoom ??
+				store.rooms.find((r) => roomKey(r.room) === store.activeKey)?.room ??
+				store.rooms.find((r) => r.room.kind === 'manager')?.room ??
+				store.rooms[0]?.room;
+
 			const voiceCall = createVoiceCallController({
 				apiBase: import.meta.env.VITE_API_BASE_URL ?? '',
 				getRooms: () => store.rooms,
 				onSummary: (summary, md, originRoom) => {
-					const targetRoom =
-						originRoom ??
-						store.rooms.find((r) => roomKey(r.room) === store.activeKey)
-							?.room ??
-						store.rooms.find((r) => r.room.kind === 'manager')?.room ??
-						store.rooms[0]?.room;
+					const targetRoom = resolveVoiceRoom(originRoom);
 					if (targetRoom) {
 						store.appendVoiceSummary(targetRoom, summary.call_id, md);
+					}
+				},
+				onPostNote: ({ id, markdown, originRoom }) => {
+					const targetRoom = resolveVoiceRoom(originRoom);
+					if (targetRoom) {
+						store.appendLocalMessage(targetRoom, id, markdown);
 					}
 				},
 			});
@@ -1938,14 +1950,23 @@
 					talkMode.stop();
 				}
 				const info = this.activeInfo;
+				const activeKey = info ? roomKey(info.room) : undefined;
+				const context = buildVoiceCallContext({
+					activeRoom: info,
+					messages: activeKey
+						? (this.store.messagesByRoom[activeKey] ?? [])
+						: [],
+					rooms: this.store.rooms,
+				});
 				void this.voiceCall.startCall({
 					originRoom: info?.room ?? null,
-					roomId: info ? roomKey(info.room) : undefined,
+					roomId: activeKey,
 					machine: info?.room.machine,
 					language:
 						typeof navigator !== 'undefined' && navigator.language
 							? navigator.language.slice(0, 2)
 							: 'en',
+					context,
 				});
 			},
 			openVoiceActionRef(ref: VoiceActionRef) {
@@ -2032,6 +2053,10 @@
 			},
 			openVoiceSettings() {
 				this.onSelectTab('voice');
+			},
+			openArtifactsPanel() {
+				if (!this.wantRight) this.wantRight = DEFAULT_WIDTH.right;
+				this.onSelectTab('artifacts');
 			},
 			dialogRefOf,
 			liveDialogOf(message: ChatMessage) {

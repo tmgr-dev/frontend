@@ -1,6 +1,7 @@
 import type { ChatMessage, RoomInfo } from '../../types';
 import type { VoiceAudioEngine } from '../audioEngine';
 import {
+	buildVoiceCallContext,
 	detectSessionTransitions,
 	executeVoiceTool,
 	formatCallSummaryMarkdown,
@@ -115,6 +116,95 @@ describe('executeVoiceTool', () => {
 		const res = await executeVoiceTool('drop_database', {}, deps);
 		expect(res.ok).toBe(false);
 		expect(res.error).toContain('Unsupported');
+	});
+
+	it('executes post_to_chat with formatted title and markdown', async () => {
+		const postToChat = jest.fn();
+		const deps = { ...makeDeps([makeRoom()]), postToChat };
+
+		const res = await executeVoiceTool(
+			'post_to_chat',
+			{ title: 'Release checklist', markdown: '- Run smoke tests' },
+			deps,
+		);
+		expect(res).toEqual({ ok: true, data: { posted: true } });
+		expect(postToChat).toHaveBeenCalledWith({
+			title: 'Release checklist',
+			markdown: '**Release checklist**\n\n- Run smoke tests',
+		});
+
+		const emptyRes = await executeVoiceTool('post_to_chat', {}, deps);
+		expect(emptyRes.ok).toBe(false);
+		expect(emptyRes.error).toContain('markdown');
+	});
+});
+
+describe('buildVoiceCallContext', () => {
+	it('builds room metadata, last 20 decrypted messages truncated to 600 chars, and up to 25 active-first sessions', () => {
+		const active = makeRoom({ title: 'API Refactor', state: 'working' });
+		const longText = 'x'.repeat(750);
+		const messages: ChatMessage[] = [
+			{
+				v: 1,
+				id: 'sys',
+				room: active.room,
+				author: { kind: 'system', id: 'sys' },
+				ts_ms: 1,
+				kind: 'text',
+				body_md: 'System event',
+			},
+			...Array.from({ length: 24 }, (_, idx) => ({
+				v: 1 as const,
+				id: `m-${idx}`,
+				room: active.room,
+				author:
+					idx % 2 === 0
+						? ({ kind: 'owner', id: 'owner' } as const)
+						: ({ kind: 'session', id: 'sess-1' } as const),
+				ts_ms: idx + 10,
+				kind: 'text' as const,
+				body_md: idx === 23 ? longText : `msg-${idx}`,
+			})),
+		];
+
+		const exitedRooms = Array.from({ length: 10 }, (_, idx) =>
+			makeRoom({
+				room: { kind: 'session', machine: 'mac', session: `old-${idx}` },
+				title: `Old ${idx}`,
+				state: 'exited',
+			}),
+		);
+		const liveRooms = Array.from({ length: 20 }, (_, idx) =>
+			makeRoom({
+				room: { kind: 'session', machine: 'mac', session: `live-${idx}` },
+				title: `Live ${idx}`,
+				state: 'working',
+			}),
+		);
+
+		const managerRoom = makeRoom({
+			room: { kind: 'manager', machine: 'mac' },
+			title: 'Manager',
+			state: 'working',
+		});
+		const ctx = buildVoiceCallContext({
+			activeRoom: active,
+			messages,
+			rooms: [managerRoom, ...exitedRooms, ...liveRooms],
+		});
+
+		expect(ctx?.room_name).toBe('API Refactor');
+		expect(ctx?.room_kind).toBe('session');
+		expect(ctx?.agent).toBe('claude-code');
+		expect(ctx?.status).toBe('working');
+		expect(ctx?.recent_messages).toHaveLength(20);
+		expect(ctx?.recent_messages?.[0]).toEqual({ role: 'user', text: 'msg-4' });
+		expect(ctx?.recent_messages?.[19].role).toBe('assistant');
+		expect(ctx?.recent_messages?.[19].text).toHaveLength(600);
+		expect(ctx?.sessions).toHaveLength(25);
+		expect(ctx?.sessions?.some((s) => s.name === 'Manager')).toBe(false);
+		expect(ctx?.sessions?.[0].id).toBe('live-0');
+		expect(ctx?.sessions?.[20].id).toBe('old-0');
 	});
 });
 
@@ -367,17 +457,409 @@ describe('createVoiceCallController', () => {
 		resolveAudioStart();
 		await startPromise;
 		expect(ctrl.state.phase).toBe('idle');
+		expect(fakeAudio.stop).toHaveBeenCalledTimes(2);
 	});
 
-	it('formats fallback markdown when summary_md is empty', () => {
+	it('formats Dot-style call summary with headline, bullets, actions, next_steps, and highlights', () => {
 		const md = formatCallSummaryMarkdown({
 			call_id: 'vc_1',
 			duration_sec: 75,
+			headline: 'Aligned on release rollout.',
+			bullets: ['Checked CI status', 'Spawned frontend polish worker'],
+			actions: [
+				{
+					action_id: 'a1',
+					tool: 'create_task',
+					status: 'done',
+					title: 'Created task #88',
+					ref: { kind: 'task', id: '88', url: 'https://tmgr.dev/t/88' },
+				},
+			],
+			next_steps: ['Review PR after Codex Gate 2'],
 			transcript: [{ role: 'assistant', text: 'Done!' }],
-			actions: [],
 			summary_md: '',
 		});
-		expect(md).toContain('1m 15s');
-		expect(md).toContain('Done!');
+		expect(md).toContain('**Voice Call Summary** · 1m 15s');
+		expect(md).toContain('Aligned on release rollout.');
+		expect(md).toContain('• Checked CI status');
+		expect(md).toContain('✓ **Created task #88** (done)');
+		expect(md).toContain('**Next steps**');
+		expect(md).toContain('• Review PR after Codex Gate 2');
+		expect(md).toContain('• **Assistant:** Done!');
+	});
+
+	it('handles post_to_chat and deduplicated live action notes during a call', async () => {
+		let handlers: VoiceTransportHandlers | null = null;
+		const sent: Array<Record<string, unknown>> = [];
+		const transport: VoiceCallTransport = {
+			connect: async (h) => {
+				handlers = h;
+			},
+			send: async (raw) => {
+				sent.push(JSON.parse(raw));
+			},
+			close: async () => undefined,
+		};
+
+		const fakeAudio = {
+			start: jest.fn().mockResolvedValue(undefined),
+			stop: jest.fn().mockResolvedValue(undefined),
+			setMuted: jest.fn(),
+			setAssistantSpeaking: jest.fn(),
+			enqueuePlayback: jest.fn(),
+			clearPlayback: jest.fn(),
+			listDevices: jest.fn().mockResolvedValue({ inputs: [], outputs: [] }),
+			setInputDevice: jest.fn().mockResolvedValue(undefined),
+			setOutputDevice: jest.fn().mockResolvedValue(undefined),
+		} as unknown as VoiceAudioEngine;
+
+		const rooms = [makeRoom({ state: 'working' })];
+		const postedNotes: Array<{ id: string; markdown: string }> = [];
+		const ctrl = createVoiceCallController({
+			createTransport: () => transport,
+			audioEngine: fakeAudio,
+			getRooms: () => rooms,
+			toolDeps: {
+				listRooms: jest.fn().mockResolvedValue(rooms),
+				readHistory: jest.fn().mockResolvedValue([]),
+				spawnSession: jest
+					.fn()
+					.mockResolvedValue({ state: 'started', session_id: 's_live_1' }),
+				sendMessage: jest.fn().mockResolvedValue({
+					v: 1,
+					id: 'm1',
+					room: rooms[0].room,
+					author: { kind: 'owner', id: 'owner' },
+					ts_ms: 1,
+					kind: 'text',
+					body_md: 'Run tests',
+				}),
+			},
+			onPostNote: ({ id, markdown }) => postedNotes.push({ id, markdown }),
+		});
+
+		const emit = (msg: ServerWireMessage) =>
+			handlers!.onMessage(JSON.stringify(msg));
+
+		await ctrl.startCall({ callId: 'vc_live', originRoom: rooms[0].room });
+		emit({
+			type: 'call.ready',
+			call_id: 'vc_live',
+			provider: 'openai',
+			sample_rate: 24000,
+			server_time_ms: 1,
+		});
+
+		// post_to_chat client tool
+		emit({
+			type: 'tool.request',
+			tool_call_id: 'tc_post',
+			name: 'post_to_chat',
+			args: { title: 'Key decision', markdown: 'Ship v2 today.' },
+		});
+		// spawn_session client tool -> live note
+		emit({
+			type: 'tool.request',
+			tool_call_id: 'tc_spawn',
+			name: 'spawn_session',
+			args: {
+				workspace: '/repo/ui',
+				name: 'UI Polish',
+				prompt: 'Clean header',
+			},
+		});
+		// send_to_session client tool -> live note
+		emit({
+			type: 'tool.request',
+			tool_call_id: 'tc_send',
+			name: 'send_to_session',
+			args: { session_id: 'sess-1', message: 'Run tests' },
+		});
+		await new Promise((r) => setTimeout(r, 0));
+
+		// Server echoes action.card for the same spawned session -> deduplicated
+		emit({
+			type: 'action.card',
+			action_id: 'ac_spawn_dup',
+			tool: 'spawn_session',
+			status: 'done',
+			title: 'Spawned UI Polish',
+			ref: { kind: 'session', id: 's_live_1' },
+		});
+		// Server-side create_task and create_promise -> live notes
+		emit({
+			type: 'action.card',
+			action_id: 'ac_task',
+			tool: 'create_task',
+			status: 'done',
+			title: 'Created task #99',
+			ref: { kind: 'task', id: '99' },
+		});
+		emit({
+			type: 'action.card',
+			action_id: 'ac_promise',
+			tool: 'create_promise',
+			status: 'done',
+			title: 'Promised Alex logs by 5pm',
+			ref: { kind: 'promise', id: 'p_1' },
+		});
+
+		expect(sent).toContainEqual({
+			type: 'tool.result',
+			tool_call_id: 'tc_post',
+			ok: true,
+			data: { posted: true },
+		});
+		expect(postedNotes).toHaveLength(5);
+		expect(postedNotes[0].markdown).toBe('**Key decision**\n\nShip v2 today.');
+		expect(postedNotes[1].markdown).toContain('Spawned UI Polish');
+		expect(postedNotes[1].markdown).toContain('session:s_live_1');
+		expect(postedNotes[2].markdown).toContain('Sent message to sess-1');
+		expect(postedNotes[3].markdown).toContain('Created task #99');
+		expect(postedNotes[4].markdown).toContain('Promised Alex logs by 5pm');
+
+		await ctrl.dispose();
+	});
+
+	it('deduplicates when server action.card arrives before client tool resolves and ignores stale call messages', async () => {
+		const transportHandlers: VoiceTransportHandlers[] = [];
+		const makeTransport = (): VoiceCallTransport => ({
+			connect: async (h) => {
+				transportHandlers.push(h);
+			},
+			send: async () => undefined,
+			close: async () => undefined,
+		});
+
+		const fakeAudio = {
+			start: jest.fn().mockResolvedValue(undefined),
+			stop: jest.fn().mockResolvedValue(undefined),
+			setMuted: jest.fn(),
+			setAssistantSpeaking: jest.fn(),
+			enqueuePlayback: jest.fn(),
+			clearPlayback: jest.fn(),
+			listDevices: jest.fn().mockResolvedValue({ inputs: [], outputs: [] }),
+			setInputDevice: jest.fn().mockResolvedValue(undefined),
+			setOutputDevice: jest.fn().mockResolvedValue(undefined),
+		} as unknown as VoiceAudioEngine;
+
+		let resolveSpawn!: (v: { state: 'started'; session_id: string }) => void;
+		const spawnSession = jest.fn(
+			() =>
+				new Promise<{ state: 'started'; session_id: string }>((resolve) => {
+					resolveSpawn = resolve;
+				}),
+		);
+		const rooms = [makeRoom({ state: 'working' })];
+		const postedNotes: Array<{ id: string; markdown: string }> = [];
+		const ctrl = createVoiceCallController({
+			createTransport: makeTransport,
+			audioEngine: fakeAudio,
+			getRooms: () => rooms,
+			toolDeps: {
+				listRooms: jest.fn().mockResolvedValue(rooms),
+				readHistory: jest.fn().mockResolvedValue([]),
+				spawnSession,
+				sendMessage: jest.fn(),
+			},
+			onPostNote: ({ id, markdown }) => postedNotes.push({ id, markdown }),
+		});
+
+		await ctrl.startCall({ callId: 'vc_order', originRoom: rooms[0].room });
+		const emitCall1 = (msg: ServerWireMessage) =>
+			transportHandlers[0].onMessage(JSON.stringify(msg));
+		emitCall1({
+			type: 'call.ready',
+			call_id: 'vc_order',
+			provider: 'openai',
+			sample_rate: 24000,
+			server_time_ms: 1,
+		});
+
+		// Client tool starts, server action.card arrives FIRST, then client tool resolves
+		emitCall1({
+			type: 'tool.request',
+			tool_call_id: 'tc_spawn_race',
+			name: 'spawn_session',
+			args: { workspace: '/repo/ui', name: 'Race Worker', machine: 'mac' },
+		});
+		await Promise.resolve();
+		emitCall1({
+			type: 'action.card',
+			action_id: 'ac_race',
+			tool: 'spawn_session',
+			status: 'done',
+			title: 'Spawned Race Worker',
+			ref: { kind: 'session', id: 's_race_1' },
+		});
+		resolveSpawn({ state: 'started', session_id: 's_race_1' });
+		await new Promise((r) => setTimeout(r, 0));
+
+		expect(postedNotes).toHaveLength(1);
+		expect(postedNotes[0].markdown).toContain('Spawned Race Worker');
+
+		// End call -> delayed action.card on old transport is ignored
+		await ctrl.dispose();
+		emitCall1({
+			type: 'action.card',
+			action_id: 'ac_stale',
+			tool: 'create_task',
+			status: 'done',
+			title: 'Stale task',
+			ref: { kind: 'task', id: '777' },
+		});
+		expect(postedNotes).toHaveLength(1);
+	});
+
+	it('posts separate live notes for two send_to_session calls to the same session and guards delayed connect cancellation and A->B transport isolation', async () => {
+		const transports: Array<{
+			handlers: VoiceTransportHandlers | null;
+			sent: string[];
+			closed: boolean;
+			resolveConnect: () => void;
+		}> = [];
+		const makeDelayedTransport = (): VoiceCallTransport => {
+			const record = {
+				handlers: null as VoiceTransportHandlers | null,
+				sent: [] as string[],
+				closed: false,
+				resolveConnect: (() => undefined) as () => void,
+			};
+			transports.push(record);
+			return {
+				connect: (h) =>
+					new Promise<void>((resolve) => {
+						record.handlers = h;
+						record.resolveConnect = resolve;
+					}),
+				send: async (raw) => {
+					record.sent.push(raw);
+				},
+				close: async () => {
+					record.closed = true;
+				},
+			};
+		};
+
+		const fakeAudio = {
+			start: jest.fn().mockResolvedValue(undefined),
+			stop: jest.fn().mockResolvedValue(undefined),
+			setMuted: jest.fn(),
+			setAssistantSpeaking: jest.fn(),
+			enqueuePlayback: jest.fn(),
+			clearPlayback: jest.fn(),
+			listDevices: jest.fn().mockResolvedValue({ inputs: [], outputs: [] }),
+			setInputDevice: jest.fn().mockResolvedValue(undefined),
+			setOutputDevice: jest.fn().mockResolvedValue(undefined),
+		} as unknown as VoiceAudioEngine;
+
+		const rooms = [makeRoom({ state: 'working' })];
+		const postedNotes: Array<{ id: string; markdown: string }> = [];
+		const ctrl = createVoiceCallController({
+			createTransport: makeDelayedTransport,
+			audioEngine: fakeAudio,
+			getRooms: () => rooms,
+			toolDeps: {
+				listRooms: jest.fn().mockResolvedValue(rooms),
+				readHistory: jest.fn().mockResolvedValue([]),
+				spawnSession: jest.fn(),
+				sendMessage: jest.fn().mockResolvedValue({
+					v: 1,
+					id: 'm1',
+					room: rooms[0].room,
+					author: { kind: 'owner', id: 'owner' },
+					ts_ms: 1,
+					kind: 'text',
+					body_md: 'ok',
+				}),
+			},
+			onPostNote: ({ id, markdown }) => postedNotes.push({ id, markdown }),
+		});
+
+		// Cancel call A while transport.connect() is still pending, start & connect call B FIRST,
+		// then resolve call A's delayed connect -> call B must remain completely untouched
+		const cancelledStart = ctrl.startCall({ callId: 'vc_cancelled' });
+		await new Promise((r) => setTimeout(r, 0));
+		await ctrl.endCall();
+		expect(ctrl.state.phase).toBe('idle');
+
+		const liveStart = ctrl.startCall({
+			callId: 'vc_two_sends',
+			originRoom: rooms[0].room,
+		});
+		await new Promise((r) => setTimeout(r, 0));
+		transports[1].resolveConnect();
+		await liveStart;
+
+		// Now resolve stale call A's delayed connect while call B is live
+		transports[0].resolveConnect();
+		await cancelledStart;
+		expect(ctrl.state.callId).toBe('vc_two_sends');
+		expect(transports[0].closed).toBe(true);
+		expect(transports[0].sent).toHaveLength(0);
+		expect(transports[1].closed).toBe(false);
+		expect(transports[1].sent).toHaveLength(1);
+
+		transports[0].handlers!.onMessage(
+			JSON.stringify({
+				type: 'action.card',
+				action_id: 'ac_from_call_a',
+				tool: 'create_task',
+				status: 'done',
+				title: 'Stale from A',
+				ref: { kind: 'task', id: '999' },
+			} satisfies ServerWireMessage),
+		);
+		expect(postedNotes).toHaveLength(0);
+		expect(ctrl.state.actions).toHaveLength(0);
+
+		transports[1].handlers!.onMessage(
+			JSON.stringify({
+				type: 'call.ready',
+				call_id: 'vc_two_sends',
+				provider: 'openai',
+				sample_rate: 24000,
+				server_time_ms: 1,
+			} satisfies ServerWireMessage),
+		);
+		transports[1].handlers!.onMessage(
+			JSON.stringify({
+				type: 'tool.request',
+				tool_call_id: 'tc_send_1',
+				name: 'send_to_session',
+				args: { session_id: 'sess-1', message: 'First instruction' },
+			} satisfies ServerWireMessage),
+		);
+		transports[1].handlers!.onMessage(
+			JSON.stringify({
+				type: 'tool.request',
+				tool_call_id: 'tc_send_2',
+				name: 'send_to_session',
+				args: { session_id: 'sess-1', message: 'Second instruction' },
+			} satisfies ServerWireMessage),
+		);
+		await new Promise((r) => setTimeout(r, 0));
+
+		expect(postedNotes).toHaveLength(2);
+		expect(postedNotes[0].markdown).toContain('First instruction');
+		expect(postedNotes[1].markdown).toContain('Second instruction');
+
+		// Re-entrant double endCall() is single-flight and still delivers hangup summary
+		const p1 = ctrl.endCall();
+		const p2 = ctrl.endCall();
+		expect(p2).toBe(p1);
+		await Promise.resolve();
+		transports[1].handlers!.onMessage(
+			JSON.stringify({
+				type: 'call.summary',
+				call_id: 'vc_two_sends',
+				duration_sec: 12,
+				transcript: [],
+				actions: [],
+				summary_md: '**Done**',
+			} satisfies ServerWireMessage),
+		);
+		await Promise.all([p1, p2]);
+		expect(ctrl.state.phase).toBe('idle');
 	});
 });

@@ -498,15 +498,22 @@ describe('manager components', () => {
 		expect(html).not.toContain('You: ');
 	});
 
-	it('ChatHeader shows title, sub, status and full context', async () => {
-		const html = await render('ChatHeader', {
+	it('ChatHeader renders one sleek row and shows sub, context and search inside the popover', async () => {
+		const a = mountDom('ChatHeader', {
 			info: rooms[0],
 			sub: 'TM-1021 · Cursor pagination',
+			openDecisions: 3,
+			artifactCount: 2,
 		});
-		expect(html).toContain('claude · TM-1021');
-		expect(html).toContain('TM-1021 · Cursor pagination');
-		expect(html).toContain('142k / 200k · 71%');
-		expect(html).toContain('aria-label="Search in chat"');
+		expect(a.el.querySelector('.mh2-bar')).toBeNull();
+		expect(a.el.textContent).toContain('claude · TM-1021');
+		expect(a.el.querySelector('[data-attention-badge]')?.textContent).toBe('3');
+		a.el.querySelector<HTMLButtonElement>('[data-act="more-actions"]')!.click();
+		await nextTick();
+		expect(a.el.textContent).toContain('TM-1021 · Cursor pagination');
+		expect(a.el.textContent).toContain('142k / 200k · 71%');
+		expect(a.el.querySelector('[aria-label="Search in chat"]')).not.toBeNull();
+		a.unmount();
 	});
 
 	it('ChatHeader shows the agent and model pill only for sessions with a model', async () => {
@@ -616,25 +623,26 @@ describe('manager components', () => {
 	});
 
 	describe('ChatHeader control buttons', () => {
+		const openMenu = async (el: HTMLElement) => {
+			el.querySelector<HTMLButtonElement>('[data-act="more-actions"]')!.click();
+			await nextTick();
+		};
 		const labels = (el: HTMLElement) =>
-			Array.from(el.querySelectorAll<HTMLButtonElement>('button.ctl')).map(
+			Array.from(el.querySelectorAll<HTMLButtonElement>('.mh2-pop-ctl')).map(
 				(b) => b.textContent?.trim(),
 			);
 		const header = (info: RoomInfo, extra: Record<string, unknown> = {}) =>
 			mountDom('ChatHeader', { info, ...extra });
 
-		const renameButton = (el: HTMLElement) =>
-			el.querySelector<HTMLButtonElement>('button.pen');
-		const openMenu = async (el: HTMLElement) => {
-			el.querySelector<HTMLButtonElement>('.mh2-menu > button')!.click();
-			await nextTick();
-		};
 		const menuItem = (el: HTMLElement, label: string) =>
 			Array.from(
-				el.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+				el.querySelectorAll<HTMLButtonElement>(
+					'.mh2-popover button.mh2-pop-tile, .mh2-popover button.mh2-pop-ctl',
+				),
 			).find((b) => b.textContent?.trim() === label);
 		const typeName = async (el: HTMLElement, value: string) => {
-			renameButton(el)!.click();
+			await openMenu(el);
+			el.querySelector<HTMLButtonElement>('[data-act="rename"]')!.click();
 			await nextTick();
 			const input = el.querySelector<HTMLInputElement>('input.rename-input')!;
 			input.value = value;
@@ -653,7 +661,8 @@ describe('manager components', () => {
 			a.unmount();
 			for (const info of [rooms[1], { ...rooms[0], local: false }]) {
 				const b = header(info);
-				expect(renameButton(b.el)).toBeNull();
+				await openMenu(b.el);
+				expect(b.el.querySelector('[data-act="rename"]')).toBeNull();
 				b.unmount();
 			}
 		});
@@ -668,7 +677,7 @@ describe('manager components', () => {
 			a.unmount();
 		});
 
-		it('overflow menu Rename starts renaming the chat', async () => {
+		it('popover Rename starts renaming the chat', async () => {
 			const a = header(rooms[0]);
 			await openMenu(a.el);
 			menuItem(a.el, 'Rename')!.click();
@@ -689,10 +698,12 @@ describe('manager components', () => {
 			expect(onRename).toHaveBeenCalledWith('far box');
 			a.unmount();
 			const b = header({ ...rooms[0], local: false, can_stop: true });
-			expect(renameButton(b.el)).toBeNull();
+			await openMenu(b.el);
+			expect(b.el.querySelector('[data-act="rename"]')).toBeNull();
 			b.unmount();
 			const c = header({ ...rooms[1], local: false, can_rename: true });
-			expect(renameButton(c.el)).toBeNull();
+			await openMenu(c.el);
+			expect(c.el.querySelector('[data-act="rename"]')).toBeNull();
 			c.unmount();
 		});
 
@@ -711,25 +722,23 @@ describe('manager components', () => {
 			a.unmount();
 		});
 
-		it('running local session shows Stop and keeps Force stop in the menu', async () => {
+		it('running local session shows Stop and Force stop in the popover', async () => {
 			const { el, unmount } = header(rooms[0]);
-			expect(labels(el)).toEqual(['Stop']);
 			await openMenu(el);
+			expect(labels(el)).toEqual(['Stop', 'Force stop']);
 			expect(menuItem(el, 'Force stop')).toBeDefined();
 			unmount();
 		});
 
-		it('Interrupt shows only for a working session that can be interrupted and emits', () => {
+		it('Interrupt shows only for a working session that can be interrupted and emits', async () => {
 			const onInterrupt = jest.fn();
 			const a = header(
 				{ ...rooms[0], state: 'working', can_interrupt: true },
 				{ onInterrupt },
 			);
-			expect(labels(a.el)).toEqual(['Interrupt', 'Stop']);
-			const button = Array.from(a.el.querySelectorAll('button')).find(
-				(b) => b.textContent?.trim() === 'Interrupt',
-			)!;
-			button.click();
+			await openMenu(a.el);
+			expect(labels(a.el)).toEqual(['Interrupt', 'Stop', 'Force stop']);
+			menuItem(a.el, 'Interrupt')!.click();
 			expect(onInterrupt).toHaveBeenCalledTimes(1);
 			a.unmount();
 			for (const info of [
@@ -739,29 +748,30 @@ describe('manager components', () => {
 				{ ...rooms[1], state: 'working', can_interrupt: true },
 			]) {
 				const b = header(info as RoomInfo);
+				await openMenu(b.el);
 				expect(labels(b.el)).not.toContain('Interrupt');
 				b.unmount();
 			}
 		});
 
-		it('Resume and Delete show for an exited session that can resume and close', () => {
+		it('Resume and Delete show for an exited session that can resume and close', async () => {
 			const onResume = jest.fn();
 			const a = header(
 				{ ...rooms[0], state: 'exited', can_resume: true, can_close: true },
 				{ onResume },
 			);
+			await openMenu(a.el);
 			expect(labels(a.el)).toEqual(['Resume', 'Delete']);
-			Array.from(a.el.querySelectorAll('button'))
-				.find((b) => b.textContent?.trim() === 'Resume')!
-				.click();
+			menuItem(a.el, 'Resume')!.click();
 			expect(onResume).toHaveBeenCalledTimes(1);
 			a.unmount();
 			const b = header({ ...rooms[0], state: 'working', can_resume: true });
+			await openMenu(b.el);
 			expect(labels(b.el)).not.toContain('Resume');
 			b.unmount();
 		});
 
-		it('Restart and Fork live in the menu and emit', async () => {
+		it('Restart and Fork live in the popover and emit', async () => {
 			const onRestart = jest.fn();
 			const onFork = jest.fn();
 			const a = header(
@@ -783,25 +793,28 @@ describe('manager components', () => {
 			b.unmount();
 		});
 
-		it('exited local session shows only Delete', () => {
+		it('exited local session shows only Delete', async () => {
 			const { el, unmount } = header({ ...rooms[0], state: 'exited' });
+			await openMenu(el);
 			expect(labels(el)).toEqual(['Delete']);
 			unmount();
 		});
 
-		it('a session without a state yet can be stopped', () => {
+		it('a session without a state yet can be stopped', async () => {
 			const { el, unmount } = header({ ...rooms[0], state: undefined });
-			expect(labels(el)).toEqual(['Stop']);
+			await openMenu(el);
+			expect(labels(el)).toEqual(['Stop', 'Force stop']);
 			unmount();
 		});
 
-		it('manager room and remote rooms show no controls', () => {
+		it('manager room without manager_running and remote rooms show no controls', async () => {
 			for (const info of [
 				rooms[1],
 				{ ...rooms[0], local: false },
 				{ ...rooms[0], state: 'exited', local: false },
 			]) {
 				const { el, unmount } = header(info);
+				await openMenu(el);
 				expect(labels(el)).toEqual([]);
 				unmount();
 			}
@@ -812,22 +825,118 @@ describe('manager components', () => {
 			const onForce = jest.fn();
 			const onDelete = jest.fn();
 			const a = header(rooms[0], { onStop, onForce });
-			a.el.querySelector<HTMLButtonElement>('button.ctl')!.click();
+			await openMenu(a.el);
+			menuItem(a.el, 'Stop')!.click();
+			await nextTick();
 			await openMenu(a.el);
 			menuItem(a.el, 'Force stop')!.click();
 			expect(onStop).toHaveBeenCalledTimes(1);
 			expect(onForce).toHaveBeenCalledTimes(1);
 			a.unmount();
 			const b = header({ ...rooms[0], state: 'exited' }, { onDelete });
-			b.el.querySelector<HTMLButtonElement>('button.ctl')!.click();
+			await openMenu(b.el);
+			menuItem(b.el, 'Delete')!.click();
 			expect(onDelete).toHaveBeenCalledTimes(1);
 			b.unmount();
 			const c = header(rooms[0], { busy: true });
-			for (const btn of c.el.querySelectorAll<HTMLButtonElement>('button.ctl'))
-				expect(btn.disabled).toBe(true);
 			await openMenu(c.el);
-			expect(menuItem(c.el, 'Force stop')!.disabled).toBe(true);
+			for (const btn of c.el.querySelectorAll<HTMLButtonElement>(
+				'.mh2-pop-ctl',
+			))
+				expect(btn.disabled).toBe(true);
 			c.unmount();
+		});
+
+		it('popover closes on Escape and outside click, and emits quick actions', async () => {
+			const onSwitch = jest.fn();
+			const onOpenDecisions = jest.fn();
+			const onOpenArtifacts = jest.fn();
+			const onSearch = jest.fn();
+			const onToggleTalk = jest.fn();
+			const onPttStart = jest.fn();
+			const onPttEnd = jest.fn();
+			const a = header(
+				{ ...rooms[0], local: true },
+				{
+					openDecisions: 2,
+					artifactCount: 4,
+					onSwitch,
+					onOpenDecisions,
+					onOpenArtifacts,
+					onSearch,
+					onToggleTalk,
+					onPttStart,
+					onPttEnd,
+				},
+			);
+
+			// Escape closes popover
+			await openMenu(a.el);
+			expect(a.el.querySelector('.mh2-popover')).not.toBeNull();
+			document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+			await nextTick();
+			expect(a.el.querySelector('.mh2-popover')).toBeNull();
+
+			// Outside pointerdown closes popover
+			await openMenu(a.el);
+			expect(a.el.querySelector('.mh2-popover')).not.toBeNull();
+			document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+			await nextTick();
+			expect(a.el.querySelector('.mh2-popover')).toBeNull();
+
+			// Quick actions emit and close
+			await openMenu(a.el);
+			a.el.querySelector<HTMLButtonElement>('[data-act="switch"]')!.click();
+			await nextTick();
+			expect(onSwitch).toHaveBeenCalledTimes(1);
+			expect(a.el.querySelector('.mh2-popover')).toBeNull();
+
+			await openMenu(a.el);
+			a.el
+				.querySelector<HTMLButtonElement>('[data-act="open-decisions"]')!
+				.click();
+			await nextTick();
+			expect(onOpenDecisions).toHaveBeenCalledTimes(1);
+
+			await openMenu(a.el);
+			a.el
+				.querySelector<HTMLButtonElement>('[data-act="open-artifacts"]')!
+				.click();
+			await nextTick();
+			expect(onOpenArtifacts).toHaveBeenCalledTimes(1);
+
+			await openMenu(a.el);
+			a.el.querySelector<HTMLButtonElement>('[data-act="search"]')!.click();
+			await nextTick();
+			expect(onSearch).toHaveBeenCalledTimes(1);
+
+			await openMenu(a.el);
+			a.el
+				.querySelector<HTMLButtonElement>('[data-act="toggle-talk"]')!
+				.click();
+			await nextTick();
+			expect(onToggleTalk).toHaveBeenCalledTimes(1);
+
+			await openMenu(a.el);
+			const pttBtn = a.el.querySelector<HTMLButtonElement>('[data-act="ptt"]')!;
+			pttBtn.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+			pttBtn.dispatchEvent(new Event('pointerup', { bubbles: true }));
+			expect(onPttStart).toHaveBeenCalledTimes(1);
+			expect(onPttEnd).toHaveBeenCalledTimes(1);
+
+			// Escape while holding PTT releases it cleanly
+			pttBtn.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+			document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+			await nextTick();
+			expect(onPttStart).toHaveBeenCalledTimes(2);
+			expect(onPttEnd).toHaveBeenCalledTimes(2);
+			a.unmount();
+
+			// Artifact dot shows when artifactCount > 0 and no decisions/questions
+			const b = header(rooms[0], { openDecisions: 0, artifactCount: 2 });
+			expect(b.el.querySelector('[data-attention-badge]')).toBeNull();
+			expect(b.el.querySelector('[data-artifact-dot]')).not.toBeNull();
+			b.unmount();
 		});
 	});
 

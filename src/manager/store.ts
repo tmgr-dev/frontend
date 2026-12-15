@@ -2957,13 +2957,8 @@ export const createManagerStore = (api: ManagerApi) => {
 			return false;
 		},
 
-		appendVoiceSummary(
-			room: RoomRef,
-			callId: string,
-			bodyMd: string,
-		): ChatMessage {
+		appendLocalMessage(room: RoomRef, id: string, bodyMd: string): ChatMessage {
 			const key = roomKey(room);
-			const id = `vc-summary-${callId}`;
 			const existing = (store.messagesByRoom[key] ?? []).find(
 				(m) => m.id === id,
 			);
@@ -3003,7 +2998,7 @@ export const createManagerStore = (api: ManagerApi) => {
 						if (attempt < retryDelays.length) {
 							setTimeout(() => persist(attempt + 1), retryDelays[attempt]);
 						} else {
-							store.error = `Failed to save voice call summary: ${
+							store.error = `Failed to save voice call note: ${
 								e instanceof Error ? e.message : String(e)
 							}`;
 						}
@@ -3011,6 +3006,14 @@ export const createManagerStore = (api: ManagerApi) => {
 			};
 			persist(0);
 			return msg;
+		},
+
+		appendVoiceSummary(
+			room: RoomRef,
+			callId: string,
+			bodyMd: string,
+		): ChatMessage {
+			return store.appendLocalMessage(room, `vc-summary-${callId}`, bodyMd);
 		},
 	});
 

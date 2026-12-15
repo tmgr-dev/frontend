@@ -60,6 +60,20 @@ describe('VoiceCallClient', () => {
 			roomId: 'manager:mac',
 			machine: 'mac',
 			language: 'en',
+			context: {
+				room_name: 'Manager',
+				room_kind: 'manager',
+				recent_messages: [{ role: 'user', text: 'hello' }],
+				sessions: [
+					{
+						id: 's1',
+						name: 'API',
+						machine: 'mac',
+						agent: 'codex',
+						status: 'working',
+					},
+				],
+			},
 		});
 		expect(callId).toBe('vc_test_1');
 		expect(JSON.parse(transports[0].sent[0])).toEqual({
@@ -68,6 +82,20 @@ describe('VoiceCallClient', () => {
 			room_id: 'manager:mac',
 			machine: 'mac',
 			language: 'en',
+			context: {
+				room_name: 'Manager',
+				room_kind: 'manager',
+				recent_messages: [{ role: 'user', text: 'hello' }],
+				sessions: [
+					{
+						id: 's1',
+						name: 'API',
+						machine: 'mac',
+						agent: 'codex',
+						status: 'working',
+					},
+				],
+			},
 		});
 
 		transports[0].emitServer({

@@ -1,0 +1,484 @@
+<template>
+	<div class="mh2-more" @keydown.esc.stop="close">
+		<button
+			ref="trigger"
+			type="button"
+			class="ibd mh2-more-btn"
+			:class="{ active: open }"
+			aria-haspopup="dialog"
+			:aria-expanded="open ? 'true' : 'false'"
+			:aria-label="$t('manager.header.moreActions')"
+			:title="$t('manager.header.moreActions')"
+			data-act="more-actions"
+			@click="toggle"
+		>
+			<Icon name="more" />
+			<span
+				v-if="attentionCount > 0"
+				class="mh2-more-badge"
+				data-attention-badge
+				>{{ attentionCount > 99 ? '99+' : attentionCount }}</span
+			>
+			<span
+				v-else-if="artifactCount > 0"
+				class="mh2-more-dot"
+				data-artifact-dot
+				aria-hidden="true"
+			></span>
+		</button>
+
+		<div
+			v-if="open"
+			class="mh2-popover"
+			role="dialog"
+			:aria-label="$t('manager.header.moreActions')"
+		>
+			<div class="mh2-pop-head">
+				<div class="mh2-pop-title-row">
+					<b class="mh2-pop-title">{{ title }}</b>
+					<button
+						v-if="info.room.session"
+						type="button"
+						class="mh2-pop-copy"
+						:title="$t('manager.header.copySessionId')"
+						:aria-label="$t('manager.header.copySessionId')"
+						data-act="copy-session-id"
+						@click="act('copy-session-id')"
+					>
+						<Icon name="copy" />
+					</button>
+				</div>
+				<div v-if="metaLine" class="mh2-pop-meta">{{ metaLine }}</div>
+				<div v-if="hasContext" :class="['mh2-pop-ctx', ctxLevel]">
+					<div class="mh2-pop-ctx-row">
+						<span>{{ $t('manager.header.context') }}</span>
+						<em>{{ ctxText }}</em>
+					</div>
+					<span class="mh2-pop-ctx-bar"
+						><i :style="{ width: `${ctxPctClamped}%` }"></i
+					></span>
+				</div>
+			</div>
+
+			<div class="mh2-pop-sec">
+				<span class="mh2-pop-sec-h">{{
+					$t('manager.header.quickActions')
+				}}</span>
+				<div class="mh2-pop-grid">
+					<button
+						v-if="canSwitch"
+						type="button"
+						class="mh2-pop-tile"
+						:disabled="busy"
+						data-act="switch"
+						@click="act('switch')"
+					>
+						<Icon name="swap" />
+						<span>{{ $t('manager.header.switchAgent') }}</span>
+					</button>
+					<button
+						type="button"
+						class="mh2-pop-tile"
+						:class="{ hasbadge: openDecisions > 0 }"
+						data-decisions-badge
+						data-act="open-decisions"
+						:title="
+							openDecisions > 0
+								? $t('manager.decision.openCount', openDecisions)
+								: $t('manager.header.decisions')
+						"
+						@click="act('open-decisions')"
+					>
+						<Icon name="shield" />
+						<span>{{ $t('manager.header.decisions') }}</span>
+						<span v-if="openDecisions > 0" class="mh2-tile-badge">{{
+							openDecisions
+						}}</span>
+					</button>
+					<button
+						v-if="questionCount > 0"
+						type="button"
+						class="mh2-pop-tile hasbadge qpocket-trigger"
+						:class="{ active: questionsOpen }"
+						data-act="toggle-questions"
+						:aria-label="
+							$t('manager.questionsPocket.badgeLabel', { count: questionCount })
+						"
+						@click="act('toggle-questions')"
+					>
+						<Icon name="help" />
+						<span>{{ $t('manager.header.questions') }}</span>
+						<span class="mh2-tile-badge">?{{ questionCount }}</span>
+					</button>
+					<button
+						type="button"
+						class="mh2-pop-tile"
+						:class="{ hasbadge: artifactCount > 0 }"
+						data-act="open-artifacts"
+						@click="act('open-artifacts')"
+					>
+						<Icon name="file" />
+						<span>{{ $t('manager.header.artifacts') }}</span>
+						<span v-if="artifactCount > 0" class="mh2-tile-badge">{{
+							artifactCount
+						}}</span>
+					</button>
+					<button
+						type="button"
+						class="mh2-pop-tile"
+						:aria-label="$t('manager.header.search')"
+						:title="$t('manager.header.search')"
+						data-act="search"
+						@click="act('search')"
+					>
+						<Icon name="search" />
+						<span>{{ $t('manager.header.search') }}</span>
+					</button>
+					<button
+						type="button"
+						class="mh2-pop-tile"
+						:class="{ active: talkActive }"
+						:aria-pressed="talkActive ? 'true' : 'false'"
+						:title="
+							$t(talkActive ? 'manager.talk.turnOff' : 'manager.talk.turnOn')
+						"
+						data-act="toggle-talk"
+						@click="act('toggle-talk')"
+					>
+						<Icon name="mic" />
+						<span>{{
+							$t(
+								talkActive
+									? 'manager.header.voiceDictationOn'
+									: 'manager.header.voiceDictation',
+							)
+						}}</span>
+					</button>
+					<button
+						type="button"
+						class="mh2-pop-tile talk-ptt-btn"
+						:class="{ active: pttActive }"
+						:aria-pressed="pttActive ? 'true' : 'false'"
+						:aria-label="$t('manager.header.pushToTalk', { hotkey: pttHotkey })"
+						:title="$t('manager.header.pushToTalk', { hotkey: pttHotkey })"
+						data-act="ptt"
+						@pointerdown.prevent="onPttStart"
+						@pointerup="onPttEnd"
+						@pointercancel="onPttEnd"
+						@pointerleave="onPttEnd"
+					>
+						<Icon name="wave" />
+						<span>{{ pttHotkey }}</span>
+					</button>
+					<button
+						v-if="canRename"
+						type="button"
+						class="mh2-pop-tile"
+						:disabled="busy"
+						data-act="rename"
+						@click="act('rename-start')"
+					>
+						<Icon name="edit" />
+						<span>{{ $t('manager.header.rename') }}</span>
+					</button>
+				</div>
+			</div>
+
+			<div v-if="hasSessionControls" class="mh2-pop-sec mh2-pop-controls">
+				<span class="mh2-pop-sec-h">{{
+					$t('manager.header.sessionControls')
+				}}</span>
+				<div class="mh2-pop-ctl-list">
+					<button
+						v-if="canStartManager"
+						type="button"
+						class="mh2-pop-ctl pri"
+						data-act="start-manager"
+						:disabled="managerStartBusy"
+						@click="act('start-manager')"
+					>
+						<Icon name="play" />
+						<span>{{
+							managerStartBusy
+								? $t('manager.startManager.starting')
+								: $t('manager.startManager.startButton')
+						}}</span>
+					</button>
+					<button
+						v-else-if="canRestartManager"
+						type="button"
+						class="mh2-pop-ctl"
+						data-act="restart-manager"
+						:disabled="managerStartBusy"
+						@click="act('restart-manager')"
+					>
+						<Icon name="refresh" />
+						<span>{{
+							managerStartBusy
+								? $t('manager.startManager.restarting')
+								: $t('manager.startManager.restartButton')
+						}}</span>
+					</button>
+					<button
+						v-if="canInterrupt"
+						type="button"
+						class="mh2-pop-ctl"
+						data-act="interrupt"
+						:disabled="busy"
+						:title="$t('manager.header.interruptHint')"
+						@click="act('interrupt')"
+					>
+						<Icon name="pause" />
+						<span>{{ $t('manager.header.interrupt') }}</span>
+					</button>
+					<button
+						v-if="canResume"
+						type="button"
+						class="mh2-pop-ctl"
+						data-act="resume"
+						:disabled="busy"
+						:title="$t('manager.header.resumeHint')"
+						@click="act('resume')"
+					>
+						<Icon name="play" />
+						<span>{{ $t('manager.header.resume') }}</span>
+					</button>
+					<button
+						v-if="canRestart"
+						type="button"
+						class="mh2-pop-ctl"
+						data-act="restart"
+						:disabled="busy"
+						@click="act('restart')"
+					>
+						<Icon name="refresh" />
+						<span>{{ $t('manager.header.restart') }}</span>
+					</button>
+					<button
+						v-if="canFork"
+						type="button"
+						class="mh2-pop-ctl"
+						data-act="fork"
+						:disabled="busy"
+						@click="act('fork')"
+					>
+						<Icon name="fork" />
+						<span>{{ $t('manager.header.fork') }}</span>
+					</button>
+					<button
+						v-if="canStop && !exited"
+						type="button"
+						class="mh2-pop-ctl danger"
+						data-act="stop"
+						:disabled="busy"
+						@click="act('stop')"
+					>
+						<Icon name="stop" />
+						<span>{{ $t('manager.header.stop') }}</span>
+					</button>
+					<button
+						v-if="canStop && !exited"
+						type="button"
+						class="mh2-pop-ctl danger"
+						data-act="force"
+						:disabled="busy"
+						@click="act('force')"
+					>
+						<Icon name="x" />
+						<span>{{ $t('manager.header.forceStop') }}</span>
+					</button>
+					<button
+						v-else-if="canDelete && exited"
+						type="button"
+						class="mh2-pop-ctl danger"
+						data-act="delete"
+						:disabled="busy"
+						@click="act('delete')"
+					>
+						<Icon name="trash" />
+						<span>{{ $t('manager.header.delete') }}</span>
+					</button>
+				</div>
+			</div>
+		</div>
+	</div>
+</template>
+
+<script lang="ts">
+	import { defineComponent, type PropType } from 'vue';
+	import type { RoomInfo } from '../types';
+	import Icon from './Icon.vue';
+	import { contextFull, contextLevel } from './viewHelpers';
+
+	export default defineComponent({
+		name: 'ManagerChatHeaderPopover',
+		components: { Icon },
+		props: {
+			info: { type: Object as PropType<RoomInfo>, required: true },
+			title: { type: String, required: true },
+			sub: { type: String, default: '' },
+			busy: { type: Boolean, default: false },
+			managerStartBusy: { type: Boolean, default: false },
+			openDecisions: { type: Number, default: 0 },
+			questionCount: { type: Number, default: 0 },
+			questionsOpen: { type: Boolean, default: false },
+			artifactCount: { type: Number, default: 0 },
+			talkActive: { type: Boolean, default: false },
+			pttActive: { type: Boolean, default: false },
+			pttHotkey: { type: String, default: 'Alt+Space' },
+			canSwitch: { type: Boolean, default: false },
+			canRename: { type: Boolean, default: false },
+			canStartManager: { type: Boolean, default: false },
+			canRestartManager: { type: Boolean, default: false },
+			canInterrupt: { type: Boolean, default: false },
+			canResume: { type: Boolean, default: false },
+			canRestart: { type: Boolean, default: false },
+			canFork: { type: Boolean, default: false },
+			canStop: { type: Boolean, default: false },
+			canDelete: { type: Boolean, default: false },
+			exited: { type: Boolean, default: false },
+		},
+		emits: [
+			'switch',
+			'open-decisions',
+			'toggle-questions',
+			'open-artifacts',
+			'search',
+			'toggle-talk',
+			'ptt-start',
+			'ptt-end',
+			'rename-start',
+			'copy-session-id',
+			'start-manager',
+			'restart-manager',
+			'interrupt',
+			'resume',
+			'restart',
+			'fork',
+			'stop',
+			'force',
+			'delete',
+		],
+		data() {
+			return { open: false, pttHolding: false };
+		},
+		computed: {
+			roomKey(): string {
+				const r = this.info.room;
+				return `${r.kind}/${r.machine}/${r.session ?? ''}`;
+			},
+			attentionCount(): number {
+				return this.openDecisions + this.questionCount;
+			},
+			metaLine(): string {
+				const parts = [this.info.project, this.info.branch, this.sub].filter(
+					(v): v is string => !!v && v.trim().length > 0,
+				);
+				return parts.join(' · ');
+			},
+			hasContext(): boolean {
+				return (
+					this.info.context_tokens !== undefined ||
+					this.info.context_pct !== undefined
+				);
+			},
+			ctxPctClamped(): number {
+				const pct = this.info.context_pct ?? 0;
+				return Math.max(0, Math.min(100, pct));
+			},
+			ctxLevel(): string {
+				return contextLevel(this.info.context_pct);
+			},
+			ctxText(): string {
+				return contextFull(this.info.context_tokens, this.info.context_pct);
+			},
+			hasSessionControls(): boolean {
+				return (
+					this.canStartManager ||
+					this.canRestartManager ||
+					this.canInterrupt ||
+					this.canResume ||
+					this.canRestart ||
+					this.canFork ||
+					(this.canStop && !this.exited) ||
+					(this.canDelete && this.exited)
+				);
+			},
+		},
+		watch: {
+			roomKey(): void {
+				this.releasePtt();
+				this.open = false;
+			},
+		},
+		mounted() {
+			document.addEventListener('pointerdown', this.onDocumentPointer);
+			document.addEventListener('keydown', this.onDocumentKey);
+		},
+		beforeUnmount() {
+			this.releasePtt();
+			document.removeEventListener('pointerdown', this.onDocumentPointer);
+			document.removeEventListener('keydown', this.onDocumentKey);
+		},
+		methods: {
+			toggle(): void {
+				if (this.open) this.releasePtt();
+				this.open = !this.open;
+			},
+			onPttStart(): void {
+				this.pttHolding = true;
+				this.$emit('ptt-start');
+			},
+			onPttEnd(): void {
+				this.releasePtt();
+			},
+			releasePtt(): void {
+				if (!this.pttHolding) return;
+				this.pttHolding = false;
+				this.$emit('ptt-end');
+			},
+			close(): void {
+				this.releasePtt();
+				if (!this.open) return;
+				this.open = false;
+				(this.$refs.trigger as HTMLButtonElement | undefined)?.focus();
+			},
+			focusTrigger(): void {
+				(this.$refs.trigger as HTMLButtonElement | undefined)?.focus?.();
+			},
+			onDocumentKey(event: KeyboardEvent): void {
+				if (this.open && event.key === 'Escape') this.close();
+			},
+			onDocumentPointer(event: Event): void {
+				if (this.open && !this.$el.contains(event.target as Node)) {
+					this.releasePtt();
+					this.open = false;
+				}
+			},
+			act(
+				name:
+					| 'switch'
+					| 'open-decisions'
+					| 'toggle-questions'
+					| 'open-artifacts'
+					| 'search'
+					| 'toggle-talk'
+					| 'rename-start'
+					| 'copy-session-id'
+					| 'start-manager'
+					| 'restart-manager'
+					| 'interrupt'
+					| 'resume'
+					| 'restart'
+					| 'fork'
+					| 'stop'
+					| 'force'
+					| 'delete',
+			): void {
+				this.releasePtt();
+				this.open = false;
+				this.$emit(name);
+			},
+		},
+	});
+</script>

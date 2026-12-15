@@ -147,7 +147,16 @@
 		"effortNote": "Меняется, пока сессия ждёт или простаивает.",
 		"talkOn": "Hands-Free ВКЛ",
 		"talkOff": "Голос",
-		"pushToTalk": "Push-to-Talk (удерживайте или нажмите {hotkey})"
+		"pushToTalk": "Push-to-Talk (удерживайте или нажмите {hotkey})",
+		"quickActions": "Быстрые действия",
+		"sessionControls": "Управление сессией",
+		"decisions": "Решения",
+		"questions": "Вопросы",
+		"artifacts": "Артефакты",
+		"voiceDictation": "Диктовка (Talk)",
+		"voiceDictationOn": "Диктовка вкл.",
+		"context": "Контекст",
+		"callLive": "Звонок"
 	},
 	"voice": {
 		"silero": "Как запустить Silero локально",

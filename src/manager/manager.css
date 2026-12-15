@@ -837,6 +837,317 @@ html.dark .manager mark {
 	opacity: 0.45;
 	cursor: not-allowed;
 }
+.manager .mh2-status-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+	flex: 0 1 auto;
+	padding: 2px 6px;
+	border-radius: 6px;
+	background: var(--sunken);
+	border: 1px solid var(--line);
+	font-size: 11px;
+	color: var(--muted);
+}
+.manager .mh2-status-pill .pill {
+	height: 18px;
+	padding: 0 4px 0 2px;
+	background: transparent;
+	border: 0;
+	font-size: 11px;
+}
+.manager .mh2-dot-sep {
+	color: var(--subtle);
+	font-size: 11px;
+	line-height: 1;
+	flex: none;
+}
+.manager .mh2-status-pill .mh2-chip {
+	height: 18px;
+	padding: 0 4px;
+	background: transparent;
+	font-size: 11px;
+	max-width: 190px;
+}
+.manager .mh2-lock-compact {
+	padding: 0 4px;
+}
+.manager .vcall-icon-btn {
+	color: var(--muted);
+}
+.manager .vcall-icon-btn:hover {
+	color: var(--ink);
+}
+.manager .vcall-live-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 28px;
+	padding: 0 10px;
+	border-radius: 999px;
+	border: 1px solid color-mix(in srgb, var(--danger, #dc2626) 45%, var(--line));
+	background: color-mix(in srgb, var(--danger, #dc2626) 14%, var(--raised));
+	color: var(--danger, #dc2626);
+	font-size: 12px;
+	font-weight: 600;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.manager .vcall-live-dot {
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--danger, #dc2626);
+	flex: none;
+}
+.manager .mh2-more {
+	position: relative;
+	flex: none;
+}
+.manager .mh2-more-btn {
+	position: relative;
+}
+.manager .mh2-more-btn.active {
+	background: var(--active);
+	color: var(--ink);
+}
+.manager .mh2-more-badge {
+	position: absolute;
+	top: -3px;
+	right: -4px;
+	min-width: 16px;
+	height: 16px;
+	padding: 0 4px;
+	box-sizing: border-box;
+	border-radius: 999px;
+	background: var(--brand);
+	color: #fff;
+	font-size: 10px;
+	font-weight: 700;
+	line-height: 16px;
+	text-align: center;
+	pointer-events: none;
+}
+.manager .mh2-more-dot {
+	position: absolute;
+	top: 4px;
+	right: 4px;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--brand);
+	pointer-events: none;
+}
+.manager .mh2-popover {
+	position: absolute;
+	top: calc(100% + 6px);
+	right: 0;
+	z-index: 40;
+	width: 316px;
+	max-width: calc(100vw - 24px);
+	box-sizing: border-box;
+	padding: 12px;
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	background: var(--raised);
+	color: var(--ink);
+	box-shadow: var(--shadow-sm);
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.manager .mh2-pop-head {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding-bottom: 10px;
+	border-bottom: 1px solid var(--line);
+}
+.manager .mh2-pop-title-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+.manager .mh2-pop-title {
+	font-size: 13px;
+	font-weight: 700;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.manager .mh2-pop-copy {
+	display: grid;
+	place-items: center;
+	width: 24px;
+	height: 24px;
+	flex: none;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--muted);
+	cursor: pointer;
+}
+.manager .mh2-pop-copy:hover {
+	background: var(--hover);
+	color: var(--ink);
+}
+.manager .mh2-pop-meta {
+	font-size: 11px;
+	color: var(--subtle);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.manager .mh2-pop-ctx {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin-top: 2px;
+}
+.manager .mh2-pop-ctx-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	font-size: 11px;
+	color: var(--subtle);
+}
+.manager .mh2-pop-ctx-row em {
+	font-style: normal;
+	font-weight: 600;
+	color: var(--muted);
+}
+.manager .mh2-pop-ctx-bar {
+	display: block;
+	height: 5px;
+	border-radius: 999px;
+	background: var(--sunken);
+	overflow: hidden;
+}
+.manager .mh2-pop-ctx-bar > i {
+	display: block;
+	height: 100%;
+	border-radius: 999px;
+	background: var(--brand);
+}
+.manager .mh2-pop-ctx.warn .mh2-pop-ctx-bar > i {
+	background: var(--warn, #d97706);
+}
+.manager .mh2-pop-ctx.crit .mh2-pop-ctx-bar > i {
+	background: var(--danger, #dc2626);
+}
+.manager .mh2-pop-sec {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.manager .mh2-pop-sec-h {
+	font-size: 10px;
+	font-weight: 700;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--subtle);
+}
+.manager .mh2-pop-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 6px;
+}
+.manager .mh2-pop-tile {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	min-width: 0;
+	padding: 8px 10px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--sunken);
+	color: var(--ink);
+	font: inherit;
+	font-size: 12px;
+	font-weight: 500;
+	text-align: left;
+	cursor: pointer;
+}
+.manager .mh2-pop-tile > svg {
+	flex: none;
+	font-size: 14px;
+	color: var(--muted);
+}
+.manager .mh2-pop-tile > span:first-of-type {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.manager .mh2-pop-tile:hover:not(:disabled) {
+	background: var(--hover);
+	border-color: color-mix(in srgb, var(--brand) 35%, var(--line));
+}
+.manager .mh2-pop-tile.active {
+	border-color: var(--brand);
+	background: color-mix(in srgb, var(--brand) 12%, var(--sunken));
+}
+.manager .mh2-pop-tile:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+.manager .mh2-tile-badge {
+	margin-left: auto;
+	flex: none;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background: var(--brand);
+	color: #fff;
+	font-size: 10px;
+	font-weight: 700;
+	line-height: 1.4;
+}
+.manager .mh2-pop-controls {
+	padding-top: 10px;
+	border-top: 1px solid var(--line);
+}
+.manager .mh2-pop-ctl-list {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.manager .mh2-pop-ctl {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 6px 10px;
+	border: 1px solid var(--line);
+	border-radius: 7px;
+	background: var(--sunken);
+	color: var(--ink);
+	font: inherit;
+	font-size: 12px;
+	font-weight: 500;
+	cursor: pointer;
+}
+.manager .mh2-pop-ctl:hover:not(:disabled) {
+	background: var(--hover);
+}
+.manager .mh2-pop-ctl.pri {
+	background: var(--brand);
+	border-color: var(--brand);
+	color: #fff;
+}
+.manager .mh2-pop-ctl.danger {
+	color: var(--danger, #dc2626);
+	border-color: color-mix(in srgb, var(--danger, #dc2626) 35%, var(--line));
+}
+.manager .mh2-pop-ctl.danger:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--danger, #dc2626) 12%, var(--sunken));
+}
+.manager .mh2-pop-ctl:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
 .manager .ibd {
 	display: grid;
 	place-items: center;
