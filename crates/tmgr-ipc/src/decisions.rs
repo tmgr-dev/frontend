@@ -1195,10 +1195,7 @@ impl Client {
         })
     }
 
-    pub fn withdraw_bulk(
-        &self,
-        req: &BulkWithdrawRequest<'_>,
-    ) -> io::Result<BulkWithdrawResult> {
+    pub fn withdraw_bulk(&self, req: &BulkWithdrawRequest<'_>) -> io::Result<BulkWithdrawResult> {
         let r = self.call(Op::BulkWithdraw {
             ids: req.ids.to_vec(),
             key_prefix: req.key_prefix.map(str::to_owned),

@@ -1356,10 +1356,8 @@ fn withdraw(args: &WithdrawArgs) -> CoreResult<Output> {
         }
     }
     let scope = args.workspace.then_some(SCOPE_WORKSPACE);
-    let is_bulk = args.dry_run
-        || args.key_prefix.is_some()
-        || args.pr.is_some()
-        || args.card_ids.len() != 1;
+    let is_bulk =
+        args.dry_run || args.key_prefix.is_some() || args.pr.is_some() || args.card_ids.len() != 1;
     if !is_bulk {
         let card_id = &args.card_ids[0];
         let outcome = send_withdraw_with(

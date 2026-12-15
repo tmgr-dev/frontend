@@ -814,7 +814,10 @@ mod tests {
         assert_eq!(err.kind, Kind::Forbidden);
         assert!(err.message.contains("sandboxed"), "{}", err.message);
         assert!(
-            err.hint.as_deref().unwrap_or_default().contains("list_agents"),
+            err.hint
+                .as_deref()
+                .unwrap_or_default()
+                .contains("list_agents"),
             "{:?}",
             err.hint
         );

@@ -94,7 +94,9 @@ async fn handshake_lists_the_tools_and_negotiates_the_version() {
             "reply_owner",
             "propose_action",
             "withdraw_card",
-            "set_card_priority"
+            "withdraw_cards",
+            "set_card_priority",
+            "list_agents"
         ]
     );
     assert_eq!(by_id(&all, 3)["result"], json!({}));

@@ -548,9 +548,7 @@ fn ask_owner(
         Err(m) => return arg_err(&m),
     };
     match send_card_full_meta(card, meta_session) {
-        Ok(SentFull::Live(r))
-            if r.outcome.as_deref() == Some(OUTCOME_DUPLICATE) =>
-        {
+        Ok(SentFull::Live(r)) if r.outcome.as_deref() == Some(OUTCOME_DUPLICATE) => {
             let existing_id = r.card_id.unwrap_or_default();
             text_result(
                 json!({
@@ -625,7 +623,9 @@ fn withdraw_cards(a: &Value) -> Value {
         let dry_run = bool_arg(a, "dry_run")?.unwrap_or(false);
         let raw_ids = items(a, "card_ids")?;
         if raw_ids.len() > MAX_BULK_WITHDRAW {
-            return Err(format!("card_ids must have at most {MAX_BULK_WITHDRAW} items"));
+            return Err(format!(
+                "card_ids must have at most {MAX_BULK_WITHDRAW} items"
+            ));
         }
         let mut ids = Vec::with_capacity(raw_ids.len());
         for v in raw_ids {

@@ -2838,8 +2838,16 @@ fn mcp_withdraw_cards_workspace_scope_and_list_agents_work() {
             Op::BulkWithdraw { dry_run, .. } => Response {
                 ok: true,
                 bulk_withdraw: Some(tmgr_ipc::decisions::BulkWithdrawResult {
-                    matched: if *dry_run { vec![CARD_A.into()] } else { Vec::new() },
-                    withdrawn: if *dry_run { Vec::new() } else { vec![CARD_A.into()] },
+                    matched: if *dry_run {
+                        vec![CARD_A.into()]
+                    } else {
+                        Vec::new()
+                    },
+                    withdrawn: if *dry_run {
+                        Vec::new()
+                    } else {
+                        vec![CARD_A.into()]
+                    },
                     dry_run: *dry_run,
                     ..Default::default()
                 }),
@@ -2927,7 +2935,11 @@ fn cli_decisions_withdraw_supports_workspace_bulk_and_dry_run_flags() {
             Op::BulkWithdraw { dry_run, .. } => Response {
                 ok: true,
                 bulk_withdraw: Some(tmgr_ipc::decisions::BulkWithdrawResult {
-                    matched: if *dry_run { vec![CARD_A.into()] } else { Vec::new() },
+                    matched: if *dry_run {
+                        vec![CARD_A.into()]
+                    } else {
+                        Vec::new()
+                    },
                     dry_run: *dry_run,
                     ..Default::default()
                 }),
