@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.268
+
+- Decisions & MCP: Added workspace-delegated card management (`--workspace` / `scope: "workspace"` on `tmgr decisions withdraw`, `tmgr decisions priority`, `withdraw_card`, and `set_card_priority`), legacy card withdrawal, bulk withdrawal (`tmgr decisions withdraw --key-prefix/--pr/--dry-run [ID...]` and MCP `withdraw_cards`), cross-agent PR + head SHA dedup & `superseded_by` linkage, read-only `list_agents` MCP tool, and actionable `EPERM` sandbox diagnostics in `tmgr agents`. Needs Desktop 0.9.339 for server-side Decisions support.
+
 ## 1.0.267
 
 - Runner & Chat Relay: Enable live remote PTY (`chat.pty_relay.v1`) for Manager rooms (`RoomKind::Manager`) with dedicated `manager_pty` capability advertisement and `StartManagerReq.restart` preserving the active manager's profile and `--top` state. Restart the runner to apply.
