@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.339 — 2026-12-15
+
+- Decisions Inbox: added workspace-delegated card withdrawal & priority updates (including linked Git worktrees and legacy cards without creator identity) with full actor/superseded_by audit trail, bulk withdrawal (`ids`, `key_prefix`, `pr`, `dry_run`), cross-agent PR + head SHA deduplication with automatic `Superseded by` linkage, and date + time display on non-today card timestamps. Pairs with CLI 1.0.268.
+
 ## 0.9.338 — 2026-12-15
 
 - Manager Voice Call: fixed `Failed to save voice call note: invalid_params: invalid message id` by always allocating valid `m_<32 hex>` wire IDs for persisted voice notes and summaries while preserving logical deduplication.
