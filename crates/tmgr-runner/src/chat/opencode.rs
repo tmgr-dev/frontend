@@ -1,6 +1,7 @@
 //! Read OpenCode's local SQLite transcript read-only for session and Manager chat.
-//! Binds strictly by explicit OpenCode session id or a unique timestamp-correlated
-//! owner message in the same directory; exposes masked one-line tool summaries (never tool output).
+//! Binds by explicit OpenCode session id, a unique timestamp-correlated owner message,
+//! or a unique unclaimed active root conversation in the same directory when no live
+//! sibling shares it; exposes masked one-line tool summaries (never tool output).
 use super::{lock, tail, Chat};
 use crate::attach::redact;
 use crate::attach::status::event_label;
@@ -260,7 +261,8 @@ fn user_rows(
         .prepare(
             "SELECT v.id, m.id, m.time_created, v.time_created FROM session v \
              JOIN message m ON m.session_id=v.id \
-             WHERE v.directory=?1 AND v.parent_id IS NULL AND v.time_created>=?2 \
+             WHERE v.directory=?1 AND v.parent_id IS NULL \
+               AND (v.time_updated>=?2 OR v.time_created>=?2) \
                AND m.time_created BETWEEN ?3 AND ?4 AND json_extract(m.data, '$.role')='user' \
              ORDER BY m.time_created ASC, m.id ASC",
         )
@@ -477,11 +479,43 @@ fn follow(
     true
 }
 
+fn sole_active_session(
+    conn: &Connection,
+    s: &SessionInfo,
+    since_ms: u64,
+    claimed: &HashSet<String>,
+) -> Option<String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT v.id FROM session v \
+             WHERE v.directory=?1 AND v.parent_id IS NULL \
+               AND (v.time_updated>=?2 OR v.time_created>=?2) \
+               AND EXISTS (SELECT 1 FROM message m WHERE m.session_id=v.id AND m.time_created>=?2)",
+        )
+        .ok()?;
+    let rows = stmt
+        .query_map(params![s.cwd, since_ms as i64], |r| r.get::<_, String>(0))
+        .ok()?;
+    let mut found: Option<String> = None;
+    for id in rows {
+        let id = id.ok()?;
+        if !valid_id(&id) || claimed.contains(&id) {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(id);
+    }
+    found
+}
+
 fn resolve(
     conn: &Connection,
     chat: &Chat,
     s: &SessionInfo,
     claimed: &HashSet<String>,
+    allow_auto_bind: bool,
 ) -> Option<(String, Cursor, Option<u64>)> {
     let since_ms = s.created_ms.saturating_sub(SESSION_CREATED_SLACK_MS);
     if let Some(id) = s
@@ -501,21 +535,26 @@ fn resolve(
     }
     let room = tail::room_of(chat, s);
     let owners = owner_messages(chat, &room, since_ms);
-    if owners.is_empty() {
-        return None;
-    }
-    let candidates = user_rows(conn, s, since_ms, owner_window(&owners), claimed)?;
-    for (owner_norm, owner_ts) in owners.iter().rev() {
-        let matches = matching(&candidates, owner_norm, *owner_ts);
-        match matches.len() {
-            0 => {}
-            1 => {
-                return matches
-                    .into_iter()
-                    .next()
-                    .map(|(id, c)| (id.to_owned(), c, Some(*owner_ts)))
+    if !owners.is_empty() {
+        let candidates = user_rows(conn, s, since_ms, owner_window(&owners), claimed)?;
+        for (owner_norm, owner_ts) in owners.iter().rev() {
+            let matches = matching(&candidates, owner_norm, *owner_ts);
+            match matches.len() {
+                0 => {}
+                1 => {
+                    return matches
+                        .into_iter()
+                        .next()
+                        .map(|(id, c)| (id.to_owned(), c, Some(*owner_ts)))
+                }
+                _ => return None,
             }
-            _ => return None,
+        }
+    }
+    if s.agent_session_id.is_none() && allow_auto_bind {
+        if let Some(id) = sole_active_session(conn, s, since_ms, claimed) {
+            let cursor = initial_cursor(conn, &id, since_ms);
+            return Some((id, cursor, None));
         }
     }
     None
@@ -531,7 +570,7 @@ pub(crate) fn load_session_for_switch(
     let room = tail::room_of(chat, s);
     let oc_id = match load(chat_dir, &s.id, &room) {
         LoadState::Loaded(t) => Some(t.id),
-        _ => resolve(&conn, chat, s, &HashSet::new()).map(|(id, ..)| id),
+        _ => resolve(&conn, chat, s, &HashSet::new(), false).map(|(id, ..)| id),
     }
     .or_else(|| {
         if s.no_sandbox {
@@ -1252,7 +1291,7 @@ fn capture_with(
             };
             let Some(t) = loaded.or_else(|| {
                 (!exited)
-                    .then(|| resolve(&conn, chat, s, &claimed))
+                    .then(|| resolve(&conn, chat, s, &claimed, siblings.is_empty()))
                     .flatten()
                     .map(|(id, (ts, after), matched)| OpenTail {
                         id,
@@ -1591,7 +1630,8 @@ mod tests {
             now + 10,
         );
 
-        let (id, cur, _) = resolve(&c, &chat, &s, &HashSet::new()).expect("bind by owner text");
+        let (id, cur, _) =
+            resolve(&c, &chat, &s, &HashSet::new(), true).expect("bind by owner text");
         assert_eq!(id, "ses_real");
         assert_eq!(cur, (now, "msg_001".to_string()));
         let mut t = tail_at(&chat, &s, &id, (cur.0, &cur.1));
@@ -1627,7 +1667,7 @@ mod tests {
         add_user(&c, "msg_one", "ses_one", "unique prompt", now);
         add_user(&c, "msg_two", "ses_two", "different prompt", now);
         assert_eq!(
-            resolve(&c, &chat, &s, &HashSet::new()).map(|(id, c, _)| (id, c)),
+            resolve(&c, &chat, &s, &HashSet::new(), true).map(|(id, c, _)| (id, c)),
             Some(("ses_one".into(), (now, "msg_one".to_string())))
         );
 
@@ -1642,7 +1682,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            resolve(&c, &chat, &s, &HashSet::new()).map(|(id, c, _)| (id, c)),
+            resolve(&c, &chat, &s, &HashSet::new(), true).map(|(id, c, _)| (id, c)),
             Some(("ses_one".into(), (now, "msg_one".to_string())))
         );
 
@@ -1651,7 +1691,7 @@ mod tests {
             [now],
         )
         .unwrap();
-        assert_eq!(resolve(&c, &chat, &s, &HashSet::new()), None);
+        assert_eq!(resolve(&c, &chat, &s, &HashSet::new(), true), None);
     }
 
     #[test]
@@ -1671,7 +1711,7 @@ mod tests {
         let c = db();
         add_session(&c, "ses_other", "/elsewhere", now);
         add_user(&c, "msg_one", "ses_other", "unique prompt", now);
-        assert_eq!(resolve(&c, &chat, &s, &HashSet::new()), None);
+        assert_eq!(resolve(&c, &chat, &s, &HashSet::new(), true), None);
     }
 
     #[test]
@@ -1685,11 +1725,11 @@ mod tests {
         add_session(&c, "ses_exp", "/work", now - 20_000);
         add_user(&c, "msg_h", "ses_exp", "earlier", now - 10_000);
         assert_eq!(
-            resolve(&c, &chat, &s, &HashSet::new()).map(|(id, c, _)| (id, c)),
+            resolve(&c, &chat, &s, &HashSet::new(), true).map(|(id, c, _)| (id, c)),
             Some(("ses_exp".into(), (now - 10_000, "msg_h".to_string())))
         );
         s.agent_session_id = Some("ses_missing".into());
-        assert_eq!(resolve(&c, &chat, &s, &HashSet::new()), None);
+        assert_eq!(resolve(&c, &chat, &s, &HashSet::new(), true), None);
     }
 
     #[test]
@@ -2276,12 +2316,12 @@ mod tests {
         capture_with(&chat, &list, false, &open);
         assert!(replies(&chat, &s).is_empty());
         capture_with(&chat, &list, true, &open);
-        assert!(replies(&chat, &s).is_empty());
+        assert_eq!(replies(&chat, &s), vec!["first"]);
         owner_says(&chat, &s, "Test");
         let at = super::super::now_ms() as i64 + 50;
         answer(&c, "2", "ses_live", "Test", "pong", at);
         capture_with(&chat, &list, true, &open);
-        assert_eq!(replies(&chat, &s), vec!["pong"]);
+        assert_eq!(replies(&chat, &s), vec!["first", "pong"]);
     }
 
     #[test]
@@ -2683,16 +2723,16 @@ mod tests {
         add_user(&st.c, "msg_1", "ses_a", "x", t1 as i64 + 10);
         add_user(&st.c, "msg_2", "ses_a", "y", t2 as i64 + 10);
         add_user(&st.c, "msg_3", "ses_b", "y", t2 as i64 + 20);
-        assert_eq!(resolve(&st.c, &st.chat, &s, &HashSet::new()), None);
+        assert_eq!(resolve(&st.c, &st.chat, &s, &HashSet::new(), true), None);
         let claimed: HashSet<String> = ["ses_b".to_owned()].into();
         assert_eq!(
-            resolve(&st.c, &st.chat, &s, &claimed).map(|(id, ..)| id),
+            resolve(&st.c, &st.chat, &s, &claimed, true).map(|(id, ..)| id),
             Some("ses_a".into())
         );
         st.c.execute("UPDATE session SET parent_id='ses_a' WHERE id='ses_b'", [])
             .unwrap();
         assert_eq!(
-            resolve(&st.c, &st.chat, &s, &HashSet::new()).map(|(id, ..)| id),
+            resolve(&st.c, &st.chat, &s, &HashSet::new(), true).map(|(id, ..)| id),
             Some("ses_a".into())
         );
     }
@@ -2908,5 +2948,147 @@ mod tests {
             bodies.contains(&"reply from the jail".to_string()),
             "{bodies:?}"
         );
+    }
+
+    fn add_session_updated(c: &Connection, id: &str, dir: &str, created: i64, updated: i64) {
+        c.execute(
+            "INSERT INTO session(id, directory, time_created, time_updated) VALUES(?1, ?2, ?3, ?4)",
+            params![id, dir, created, updated],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn resumed_older_session_binds_by_owner_message_and_streams_only_new_replies() {
+        let st = stand();
+        let old = st.now - 4 * 86_400_000;
+        let s = session(st.now as u64 - 1_000);
+        let list = [s.clone()];
+        let open = |_: &SessionInfo| Connection::open(&st.path).ok();
+
+        add_session_updated(&st.c, "ses_resumed", "/work", old, st.now + 20);
+        answer(&st.c, "old", "ses_resumed", "old prompt", "old reply", old);
+        owner_says_at(&st.chat, &s, "continue work", st.now as u64);
+        answer(
+            &st.c,
+            "new",
+            "ses_resumed",
+            "continue work",
+            "new reply",
+            st.now + 10,
+        );
+
+        capture_with(&st.chat, &list, true, &open);
+        assert_eq!(tail_state(&st.chat, &s).0, "ses_resumed");
+        assert_eq!(replies(&st.chat, &s), vec!["new reply"]);
+        let turns = room_turns(&st.chat, &s);
+        assert!(turns.iter().all(|(_, _, b)| !b.contains("old")));
+    }
+
+    #[test]
+    fn terminal_driven_session_without_owner_messages_auto_binds_unique_active_conversation() {
+        let st = stand();
+        let old = st.now - 4 * 86_400_000;
+        let s = session(st.now as u64 - 1_000);
+        let list = [s.clone()];
+        let open = |_: &SessionInfo| Connection::open(&st.path).ok();
+
+        add_session_updated(&st.c, "ses_stale", "/work", old, old + 50);
+        answer(&st.c, "stale", "ses_stale", "ancient", "stale reply", old);
+
+        add_session_updated(&st.c, "ses_resumed", "/work", old, st.now + 20);
+        answer(&st.c, "old", "ses_resumed", "old prompt", "old reply", old);
+        answer(
+            &st.c,
+            "term1",
+            "ses_resumed",
+            "typed in attach",
+            "reply from attach",
+            st.now + 10,
+        );
+
+        capture_with(&st.chat, &list, true, &open);
+        assert_eq!(tail_state(&st.chat, &s).0, "ses_resumed");
+        let saved = load(
+            st.chat.store.as_ref().unwrap().dir(),
+            &s.id,
+            &st.chat.session_room(&s.id),
+        );
+        assert!(matches!(saved, LoadState::Loaded(t) if t.id == "ses_resumed"));
+        assert_eq!(
+            room_turns(&st.chat, &s),
+            vec![
+                (AuthorKind::Session, true, "typed in attach".to_string()),
+                (AuthorKind::Session, false, "reply from attach".to_string()),
+            ]
+        );
+
+        answer(
+            &st.c,
+            "term2",
+            "ses_resumed",
+            "second attach prompt",
+            "second reply",
+            st.now + 50,
+        );
+        capture_with(&st.chat, &list, true, &open);
+        assert_eq!(
+            replies(&st.chat, &s),
+            vec!["reply from attach", "second reply"]
+        );
+    }
+
+    #[test]
+    fn auto_bind_refuses_when_ambiguous_or_when_live_sibling_shares_cwd() {
+        let st = stand();
+        let s = session(st.now as u64 - 1_000);
+        let open = |_: &SessionInfo| Connection::open(&st.path).ok();
+
+        add_session_updated(&st.c, "ses_one", "/work", st.now - 500, st.now + 10);
+        answer(&st.c, "1", "ses_one", "first", "one", st.now + 10);
+        add_session_updated(&st.c, "ses_two", "/work", st.now - 400, st.now + 20);
+        answer(&st.c, "2", "ses_two", "second", "two", st.now + 20);
+
+        capture_with(&st.chat, std::slice::from_ref(&s), true, &open);
+        assert!(!lock(&st.chat.opencode_tails).contains_key(&s.id));
+        assert!(replies(&st.chat, &s).is_empty());
+
+        let st2 = stand();
+        let s1 = session_with("s_first00001", st2.now as u64 - 1_000, "working");
+        let s2 = session_with("s_second0002", st2.now as u64 - 900, "working");
+        let open2 = |_: &SessionInfo| Connection::open(&st2.path).ok();
+
+        add_session_updated(&st2.c, "ses_only", "/work", st2.now - 500, st2.now + 10);
+        answer(&st2.c, "1", "ses_only", "hello", "reply", st2.now + 10);
+
+        capture_with(&st2.chat, &[s1.clone(), s2.clone()], true, &open2);
+        assert!(!lock(&st2.chat.opencode_tails).contains_key(&s1.id));
+        assert!(!lock(&st2.chat.opencode_tails).contains_key(&s2.id));
+        assert!(replies(&st2.chat, &s1).is_empty());
+        assert!(replies(&st2.chat, &s2).is_empty());
+    }
+
+    #[test]
+    fn auto_bind_never_steals_a_claimed_session() {
+        let st = stand();
+        let s = session_with("s_mine000001", st.now as u64 - 1_000, "working");
+        let mut other = session_with("s_other00002", st.now as u64 - 2_000, "exited");
+        other.agent_session_id = Some("ses_claimed".into());
+        let list = [s.clone(), other];
+        let open = |_: &SessionInfo| Connection::open(&st.path).ok();
+
+        add_session_updated(&st.c, "ses_claimed", "/work", st.now - 500, st.now + 10);
+        answer(&st.c, "1", "ses_claimed", "not mine", "stolen", st.now + 10);
+
+        capture_with(&st.chat, &list, true, &open);
+        assert!(!lock(&st.chat.opencode_tails).contains_key(&s.id));
+        assert!(replies(&st.chat, &s).is_empty());
+
+        add_session_updated(&st.c, "ses_mine", "/work", st.now - 400, st.now + 20);
+        answer(&st.c, "2", "ses_mine", "my prompt", "my reply", st.now + 20);
+
+        capture_with(&st.chat, &list, true, &open);
+        assert_eq!(tail_state(&st.chat, &s).0, "ses_mine");
+        assert_eq!(replies(&st.chat, &s), vec!["my reply"]);
     }
 }
