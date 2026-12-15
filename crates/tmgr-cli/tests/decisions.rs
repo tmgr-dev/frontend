@@ -2434,6 +2434,7 @@ fn drain_validates_flags_and_handles_old_desktop() {
 }
 
 const CARD_A: &str = "c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const CARD_B: &str = "c_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 fn card_changes() -> Handler {
     Box::new(|req| match &req.op {
@@ -2538,6 +2539,7 @@ fn withdraw_card_sends_the_trimmed_reason_and_the_creator() {
         card_id,
         reason,
         creator,
+        ..
     }] = ops.as_slice()
     else {
         panic!("{ops:?}")
@@ -2685,6 +2687,7 @@ fn set_card_priority_validates_the_level_and_sends_the_creator() {
         card_id,
         priority,
         creator,
+        ..
     }] = ops.as_slice()
     else {
         panic!("{ops:?}")
@@ -2819,4 +2822,152 @@ fn a_withdraw_reason_with_terminal_escapes_is_printed_without_them() {
         !shown.contains('\u{1b}') && !shown.contains('\u{202e}') && !shown.contains('\u{200b}')
     );
     assert!(shown.contains("withdrawn by the agent: bad"), "{shown}");
+}
+
+#[test]
+fn mcp_withdraw_cards_workspace_scope_and_list_agents_work() {
+    let st = stand();
+    let fake = serve(
+        &st,
+        Box::new(|req| match &req.op {
+            Op::Withdraw { .. } => Response {
+                ok: true,
+                outcome: Some("withdrawn".into()),
+                ..Response::default()
+            },
+            Op::BulkWithdraw { dry_run, .. } => Response {
+                ok: true,
+                bulk_withdraw: Some(tmgr_ipc::decisions::BulkWithdrawResult {
+                    matched: if *dry_run { vec![CARD_A.into()] } else { Vec::new() },
+                    withdrawn: if *dry_run { Vec::new() } else { vec![CARD_A.into()] },
+                    dry_run: *dry_run,
+                    ..Default::default()
+                }),
+                ..Response::default()
+            },
+            _ => Response::ok(),
+        }),
+    );
+    let r = mcp(
+        &st,
+        "3000",
+        "claude-code",
+        &[
+            (
+                "withdraw_card",
+                json!({
+                    "card_id": CARD_A,
+                    "reason": "superseded",
+                    "scope": "workspace",
+                    "superseded_by": CARD_B
+                }),
+            ),
+            (
+                "withdraw_cards",
+                json!({
+                    "key_prefix": "review:",
+                    "pr": "#42",
+                    "reason": "bulk cleanup",
+                    "scope": "workspace",
+                    "dry_run": true
+                }),
+            ),
+            ("list_agents", json!({})),
+        ],
+    );
+    assert!(!is_error(&r[0]), "{r:?}");
+    assert_eq!(payload(&r[0])["status"], "withdrawn");
+    assert!(!is_error(&r[1]), "{r:?}");
+    assert_eq!(payload(&r[1])["dry_run"], true);
+    assert_eq!(payload(&r[1])["matched"], json!([CARD_A]));
+    assert!(!is_error(&r[2]), "{r:?}");
+    let agents = payload(&r[2]);
+    assert!(agents["sessions"].is_array(), "{agents:?}");
+    assert!(agents["summary"].is_object(), "{agents:?}");
+
+    let ops: Vec<Op> = fake
+        .ops()
+        .into_iter()
+        .filter(|op| matches!(op, Op::Withdraw { .. } | Op::BulkWithdraw { .. }))
+        .collect();
+    assert_eq!(ops.len(), 2);
+    assert!(
+        ops.iter().any(|op| matches!(
+            op,
+            Op::Withdraw {
+                card_id,
+                scope: Some(s),
+                superseded_by: Some(sup),
+                ..
+            } if card_id == CARD_A && s == "workspace" && sup == CARD_B
+        )),
+        "missing Withdraw op: {ops:?}"
+    );
+    assert!(
+        ops.iter().any(|op| matches!(
+            op,
+            Op::BulkWithdraw {
+                key_prefix: Some(kp),
+                pr: Some(p),
+                scope: Some(s),
+                dry_run: true,
+                ..
+            } if kp == "review:" && p == "#42" && s == "workspace"
+        )),
+        "missing BulkWithdraw op: {ops:?}"
+    );
+}
+
+#[test]
+fn cli_decisions_withdraw_supports_workspace_bulk_and_dry_run_flags() {
+    let st = stand();
+    let fake = serve(
+        &st,
+        Box::new(|req| match &req.op {
+            Op::BulkWithdraw { dry_run, .. } => Response {
+                ok: true,
+                bulk_withdraw: Some(tmgr_ipc::decisions::BulkWithdrawResult {
+                    matched: if *dry_run { vec![CARD_A.into()] } else { Vec::new() },
+                    dry_run: *dry_run,
+                    ..Default::default()
+                }),
+                ..Response::default()
+            },
+            _ => Response::ok(),
+        }),
+    );
+    let out = base(
+        &st,
+        &[
+            "decisions",
+            "withdraw",
+            "--workspace",
+            "--pr",
+            "#42",
+            "--dry-run",
+            "--reason",
+            "stale",
+            "--json",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["data"]["dry_run"], true);
+    assert_eq!(v["data"]["matched"], json!([CARD_A]));
+    let ops: Vec<Op> = fake
+        .ops()
+        .into_iter()
+        .filter(|op| matches!(op, Op::BulkWithdraw { .. }))
+        .collect();
+    assert!(matches!(
+        ops.as_slice(),
+        [Op::BulkWithdraw {
+            pr: Some(p),
+            scope: Some(s),
+            dry_run: true,
+            ..
+        }] if p == "#42" && s == "workspace"
+    ));
 }

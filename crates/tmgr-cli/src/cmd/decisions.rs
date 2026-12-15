@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 use tmgr_core::error::{Error, Result as CoreResult};
 use tmgr_core::text::sanitize_line;
 use tmgr_ipc::decisions::{
-    self, Cancel, CardIn, Check, ChoiceOut, Client, CodeIn, DiffSpec, DrainedDelivery, Event, Fact,
-    Found, Inbox, LinkItem, Links, Opt, PatchIn, PendingDelivery, Response, Secret, Source,
-    WaitCard, MAX_DIFFS, MAX_LINE, MAX_LINKS, MAX_PATCHES, MAX_PATCH_BYTES, MAX_WITHDRAW_REASON,
-    PRIORITIES,
+    self, BulkWithdrawRequest, BulkWithdrawResult, Cancel, CardIn, Check, ChoiceOut, Client,
+    CodeIn, DiffSpec, DrainedDelivery, Event, Fact, Found, Inbox, LinkItem, Links, Opt, PatchIn,
+    PendingDelivery, Response, Secret, Source, WaitCard, WithdrawOpts, MAX_DIFFS, MAX_LINE,
+    MAX_LINKS, MAX_PATCHES, MAX_PATCH_BYTES, MAX_WITHDRAW_REASON, PRIORITIES, SCOPE_CREATOR,
+    SCOPE_WORKSPACE,
 };
 use tmgr_ipc::loopback::{self, HttpErr};
 
@@ -136,14 +137,100 @@ pub fn priority_checked(raw: &str) -> Result<String, String> {
     }
 }
 
-pub fn send_withdraw(card_id: &str, reason: &str, mcp: bool) -> io::Result<String> {
-    let creator = creator_ids(mcp.then(parent_pid));
-    Client::open_in(&decisions::decisions_dir()?)?.withdraw(card_id, reason, &creator)
+pub fn scope_checked(raw: &str) -> Result<String, String> {
+    let s = raw.trim().to_ascii_lowercase();
+    match s.as_str() {
+        SCOPE_CREATOR | SCOPE_WORKSPACE => Ok(s),
+        _ => Err(format!(
+            "scope must be {SCOPE_CREATOR} or {SCOPE_WORKSPACE}"
+        )),
+    }
 }
 
-pub fn send_priority(card_id: &str, priority: &str, mcp: bool) -> io::Result<String> {
+pub fn cli_agent_name() -> &'static str {
+    if std::env::var_os("CLAUDECODE").is_some() {
+        "claude-code"
+    } else if std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("CODEX_SANDBOX")) {
+        "codex"
+    } else {
+        "cli"
+    }
+}
+
+pub fn current_caller_dir() -> Option<String> {
+    std::env::current_dir()
+        .ok()
+        .map(|p| p.display().to_string())
+}
+
+pub fn send_withdraw_with(
+    card_id: &str,
+    reason: &str,
+    mcp: bool,
+    scope: Option<&str>,
+    caller_agent: Option<&str>,
+    superseded_by: Option<&str>,
+) -> io::Result<String> {
     let creator = creator_ids(mcp.then(parent_pid));
-    Client::open_in(&decisions::decisions_dir()?)?.set_priority(card_id, priority, &creator)
+    let caller_dir = current_caller_dir();
+    let default_agent = if mcp { "mcp" } else { cli_agent_name() };
+    let opts = WithdrawOpts {
+        scope,
+        caller_dir: caller_dir.as_deref(),
+        caller_agent: caller_agent.or(Some(default_agent)),
+        superseded_by,
+    };
+    Client::open_in(&decisions::decisions_dir()?)?.withdraw_with(card_id, reason, &creator, &opts)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn send_withdraw_bulk(
+    ids: &[String],
+    key_prefix: Option<&str>,
+    pr: Option<&str>,
+    reason: &str,
+    mcp: bool,
+    scope: Option<&str>,
+    caller_agent: Option<&str>,
+    superseded_by: Option<&str>,
+    dry_run: bool,
+) -> io::Result<BulkWithdrawResult> {
+    let creator = creator_ids(mcp.then(parent_pid));
+    let caller_dir = current_caller_dir();
+    let default_agent = if mcp { "mcp" } else { cli_agent_name() };
+    let req = BulkWithdrawRequest {
+        ids,
+        key_prefix,
+        pr,
+        reason,
+        creator: &creator,
+        scope,
+        caller_dir: caller_dir.as_deref(),
+        caller_agent: caller_agent.or(Some(default_agent)),
+        superseded_by,
+        dry_run,
+    };
+    Client::open_in(&decisions::decisions_dir()?)?.withdraw_bulk(&req)
+}
+
+pub fn send_priority_with(
+    card_id: &str,
+    priority: &str,
+    mcp: bool,
+    scope: Option<&str>,
+    caller_agent: Option<&str>,
+) -> io::Result<String> {
+    let creator = creator_ids(mcp.then(parent_pid));
+    let caller_dir = current_caller_dir();
+    let default_agent = if mcp { "mcp" } else { cli_agent_name() };
+    Client::open_in(&decisions::decisions_dir()?)?.set_priority_with(
+        card_id,
+        priority,
+        &creator,
+        scope,
+        caller_dir.as_deref(),
+        caller_agent.or(Some(default_agent)),
+    )
 }
 
 pub fn source(agent: &str, pid: Option<u32>) -> Source {
@@ -601,6 +688,7 @@ pub struct Spec {
     pub replaces: Option<String>,
     pub key: Option<String>,
     pub force_new: Option<bool>,
+    pub supersede: bool,
     pub priority: Option<String>,
 }
 
@@ -1127,7 +1215,7 @@ impl Spec {
                 items,
             },
             reply_via: reply_via.to_string(),
-            supersede: false,
+            supersede: self.supersede,
             action: None,
             creator: Vec::new(),
         };
@@ -1155,12 +1243,27 @@ pub enum DecisionsCommand {
 
 #[derive(Args)]
 pub struct WithdrawArgs {
-    /// The card to withdraw
+    /// Card id(s) to withdraw (omit when using --key-prefix or --pr)
     #[arg(value_name = "CARD_ID")]
-    pub card_id: String,
+    pub card_ids: Vec<String>,
     /// Why (1 to 500 characters); the owner sees it
     #[arg(long, value_name = "TEXT", required = true)]
     pub reason: String,
+    /// Allow withdrawing cards from other sessions in the same workspace/repo
+    #[arg(long)]
+    pub workspace: bool,
+    /// Preview which cards would be withdrawn without modifying anything
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Withdraw open/deferred cards whose key starts with this prefix
+    #[arg(long, value_name = "PREFIX")]
+    pub key_prefix: Option<String>,
+    /// Withdraw open/deferred cards linked to this PR/MR
+    #[arg(long, value_name = "REF")]
+    pub pr: Option<String>,
+    /// Optional card id that supersedes the withdrawn card(s)
+    #[arg(long, value_name = "CARD_ID")]
+    pub superseded_by: Option<String>,
 }
 
 #[derive(Args)]
@@ -1171,6 +1274,9 @@ pub struct PriorityArgs {
     /// urgent, high, medium or low
     #[arg(value_parser = ["urgent", "high", "medium", "low"], value_name = "LEVEL")]
     pub level: String,
+    /// Allow changing priority on cards from other sessions in the same workspace/repo
+    #[arg(long)]
+    pub workspace: bool,
 }
 
 #[derive(Args)]
@@ -1239,14 +1345,70 @@ fn card_command_error(e: io::Error) -> Error {
 
 fn withdraw(args: &WithdrawArgs) -> CoreResult<Output> {
     let reason = reason_checked(&args.reason).map_err(Error::usage)?;
-    if !decisions::valid_card_id(&args.card_id) {
-        return Err(Error::usage("card_id is not a card id"));
+    for id in &args.card_ids {
+        if !decisions::valid_card_id(id) {
+            return Err(Error::usage(format!("not a card id: {id}")));
+        }
     }
-    let outcome = send_withdraw(&args.card_id, &reason, false).map_err(card_command_error)?;
-    Ok(Output::new(
-        json!({"card_id": args.card_id, "status": outcome}),
-        format!("{outcome}: {}", args.card_id),
-    ))
+    if let Some(sup) = args.superseded_by.as_deref() {
+        if !decisions::valid_card_id(sup) {
+            return Err(Error::usage("superseded_by must be a card id"));
+        }
+    }
+    let scope = args.workspace.then_some(SCOPE_WORKSPACE);
+    let is_bulk = args.dry_run
+        || args.key_prefix.is_some()
+        || args.pr.is_some()
+        || args.card_ids.len() != 1;
+    if !is_bulk {
+        let card_id = &args.card_ids[0];
+        let outcome = send_withdraw_with(
+            card_id,
+            &reason,
+            false,
+            scope,
+            None,
+            args.superseded_by.as_deref(),
+        )
+        .map_err(card_command_error)?;
+        return Ok(Output::new(
+            json!({"card_id": card_id, "status": outcome}),
+            format!("{outcome}: {card_id}"),
+        ));
+    }
+    if args.card_ids.is_empty() && args.key_prefix.is_none() && args.pr.is_none() {
+        return Err(Error::usage(
+            "provide at least one CARD_ID, --key-prefix, or --pr",
+        ));
+    }
+    let res = send_withdraw_bulk(
+        &args.card_ids,
+        args.key_prefix.as_deref(),
+        args.pr.as_deref(),
+        &reason,
+        false,
+        scope,
+        None,
+        args.superseded_by.as_deref(),
+        args.dry_run,
+    )
+    .map_err(card_command_error)?;
+    let human = if res.dry_run {
+        format!(
+            "dry-run: {} matched, {} already withdrawn, {} skipped",
+            res.matched.len(),
+            res.already_withdrawn.len(),
+            res.skipped.len()
+        )
+    } else {
+        format!(
+            "withdrawn: {}, already withdrawn: {}, skipped: {}",
+            res.withdrawn.len(),
+            res.already_withdrawn.len(),
+            res.skipped.len()
+        )
+    };
+    Ok(Output::new(json!(res), human))
 }
 
 fn priority(args: &PriorityArgs) -> CoreResult<Output> {
@@ -1254,7 +1416,9 @@ fn priority(args: &PriorityArgs) -> CoreResult<Output> {
     if !decisions::valid_card_id(&args.card_id) {
         return Err(Error::usage("card_id is not a card id"));
     }
-    let outcome = send_priority(&args.card_id, &level, false).map_err(card_command_error)?;
+    let scope = args.workspace.then_some(SCOPE_WORKSPACE);
+    let outcome = send_priority_with(&args.card_id, &level, false, scope, None)
+        .map_err(card_command_error)?;
     Ok(Output::new(
         json!({"card_id": args.card_id, "status": outcome, "priority": level}),
         format!("{outcome}: {} is {level}", args.card_id),

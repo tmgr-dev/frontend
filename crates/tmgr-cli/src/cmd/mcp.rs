@@ -99,6 +99,11 @@ fn tool_defs() -> Value {
     if let Some(list) = tools.as_array_mut() {
         list.push(crate::cmd::outbox::mcp_def());
         list.extend(crate::cmd::decisions_mcp::defs());
+        list.push(json!({
+            "name": "list_agents",
+            "description": "Read-only list of active and exited TMGR runner agent sessions and a state summary (working, waiting, blocked, exited). Safe to call from sandboxed agents that cannot reach the runner socket directly.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        }));
     }
     tools
 }
@@ -293,6 +298,27 @@ pub fn call_tool(
         return crate::cmd::propose::mcp_call(env, args, meta_session);
     }
     #[cfg(unix)]
+    if name == "list_agents" {
+        #[cfg(feature = "runner")]
+        {
+            return match crate::cmd::runner::list_agents_json() {
+                Ok(v) => text_result(v.to_string(), false),
+                Err(e) => text_result(format!("error: {}", e.message), true),
+            };
+        }
+        #[cfg(not(feature = "runner"))]
+        {
+            return text_result(
+                json!({
+                    "sessions": [],
+                    "summary": {"working": 0, "waiting": 0, "blocked": 0, "exited": 0}
+                })
+                .to_string(),
+                false,
+            );
+        }
+    }
+    #[cfg(unix)]
     if crate::cmd::decisions_mcp::is_decisions_tool(name) {
         let empty = json!({});
         let args = if args.is_object() { args } else { &empty };
@@ -353,7 +379,7 @@ pub fn handle_inline(msg: &Value) -> Option<Value> {
                     "protocolVersion": negotiate(params.get("protocolVersion").and_then(Value::as_str)),
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "tmgr", "version": VERSION},
-                    "instructions": "Phone notifications for the user (notify_user, alarm, alarm_status), questions to the owner (find_answers, ask_owner, get_answer, reply_owner, withdraw_card, set_card_priority) and short tmgr CLI help (tmgr_cli)."
+                    "instructions": "Phone notifications for the user (notify_user, alarm, alarm_status), questions to the owner (find_answers, ask_owner, get_answer, reply_owner, withdraw_card, withdraw_cards, set_card_priority), read-only runner session list (list_agents) and short tmgr CLI help (tmgr_cli)."
                 }),
             )
         }
@@ -551,7 +577,9 @@ mod tests {
                 "reply_owner",
                 "propose_action",
                 "withdraw_card",
+                "withdraw_cards",
                 "set_card_priority",
+                "list_agents",
             ]);
         }
         assert_eq!(names, expected);

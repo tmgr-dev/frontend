@@ -17,6 +17,8 @@ export type CardPriority = 'urgent' | 'high' | 'medium' | 'low';
 export interface CardWithdrawn {
 	reason: string;
 	at_ms: number;
+	actor?: string;
+	superseded_by?: string;
 }
 
 export type FactState = 'ok' | 'bad' | 'wait';

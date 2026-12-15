@@ -1,8 +1,8 @@
 use crate::cmd::decisions::{
     self, agent_name, check_checked, default_wait, event_text, fact_checked, parent_pid,
-    parse_check, parse_fact, pending_json, priority_checked, reason_checked, send_card_full_meta,
-    send_priority, send_withdraw, source, wait_cards, SentFull, Spec, Waited, KINDS,
-    MAX_CODE_BYTES, MAX_CONTEXT, MAX_TITLE,
+    parse_check, parse_fact, pending_json, priority_checked, reason_checked, scope_checked,
+    send_card_full_meta, send_priority_with, send_withdraw_bulk, send_withdraw_with, source,
+    wait_cards, SentFull, Spec, Waited, KINDS, MAX_CODE_BYTES, MAX_CONTEXT, MAX_TITLE,
 };
 use crate::cmd::mcp::{arg_err, bool_arg, int_arg, str_arg, text_result};
 use serde_json::{json, Value};
@@ -11,7 +11,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tmgr_ipc::decisions::{
     Cancel, CardPatch, Client, CodeIn, DiffSpec, Found, LineComment, PatchIn, Source, WaitCard,
-    MAX_PATCH_BYTES, MAX_WAIT_CARDS, MAX_WITHDRAW_REASON, OUTCOME_SIMILAR, PRIORITIES,
+    MAX_BULK_WITHDRAW, MAX_PATCH_BYTES, MAX_WAIT_CARDS, MAX_WITHDRAW_REASON, OUTCOME_DUPLICATE,
+    OUTCOME_SIMILAR, PRIORITIES, SCOPE_CREATOR, SCOPE_WORKSPACE,
 };
 use tmgr_ipc::decisions::{MAX_DIFFS, MAX_PATCHES};
 
@@ -65,6 +66,7 @@ pub fn is_decisions_tool(name: &str) -> bool {
             | "reply_owner"
             | "find_answers"
             | "withdraw_card"
+            | "withdraw_cards"
             | "set_card_priority"
     )
 }
@@ -138,6 +140,7 @@ pub fn defs() -> Vec<Value> {
                     "replaces": {"type": "string", "description": "card_id of an earlier card to update in place (wins over key). Needed to resend from another worktree. If that card is already answered or dismissed the existing answer is returned."},
                     "key": {"type": "string", "maxLength": 200, "description": "Names one question for good. The same key from the same agent and working directory updates the open card instead of creating another; a new round needs a new key, and with force_new:true. Scope is (agent, working directory, key)."},
                     "force_new": {"type": "boolean", "description": "Set true for a deliberate new round of a question that earlier cards on the same task already asked. Without it, ask_owner returns the similar earlier card (status similar_answered) instead of creating a new one. Pass it with a new key."},
+                    "supersede": {"type": "boolean", "description": "When true and an open/deferred card already exists for the same PR and head commit, automatically withdraw the older duplicate card(s) linked to this new card instead of returning a duplicate."},
                     "waitSeconds": wait
                 },
                 "required": ["title"],
@@ -236,25 +239,51 @@ pub fn defs() -> Vec<Value> {
         }),
         json!({
             "name": "withdraw_card",
-            "description": "Withdraw a card YOU created (ask_owner or propose_action) because it is wrong, a duplicate or no longer relevant, so the owner stops seeing it as pending. The reason is REQUIRED (1 to 500 characters) and is shown to the owner; say plainly why. Only the session that created the card can withdraw it. An answered or dismissed card cannot be withdrawn: the answer wins, get_answer returns it. If the owner wrote on the card and you have not read it yet, withdraw is refused: read it with get_answer first. Calling it again on a withdrawn card is safe (status already_withdrawn). Anything waiting on the card (get_answer) returns a final event with withdrawn=true and the reason in note.",
+            "description": "Withdraw an open or deferred card because it is wrong, a duplicate or no longer relevant, so the owner stops seeing it as pending. The reason is REQUIRED (1 to 500 characters) and is shown to the owner; say plainly why. By default (scope: \"creator\") only the creating session can withdraw it; pass scope: \"workspace\" to withdraw cards from other or stopped sessions in the same workspace/repo (or legacy cards without creator identity). An answered or dismissed card cannot be withdrawn: the answer wins, get_answer returns it. If the owner wrote on the card and you have not read it yet, withdraw is refused: read it with get_answer first. Calling it again on a withdrawn card is safe (status already_withdrawn).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "card_id": {"type": "string", "description": "card_id of the card to withdraw"},
-                    "reason": {"type": "string", "minLength": 1, "maxLength": MAX_WITHDRAW_REASON, "description": "Why the card is withdrawn; shown to the owner (required)"}
+                    "reason": {"type": "string", "minLength": 1, "maxLength": MAX_WITHDRAW_REASON, "description": "Why the card is withdrawn; shown to the owner (required)"},
+                    "scope": {"type": "string", "enum": [SCOPE_CREATOR, SCOPE_WORKSPACE], "description": "Authorization scope: \"creator\" (default) or \"workspace\" (same workspace/repo or legacy cards)"},
+                    "superseded_by": {"type": "string", "description": "Optional card_id that supersedes this card (recorded in the audit trail)"}
                 },
                 "required": ["card_id", "reason"],
                 "additionalProperties": false
             }
         }),
         json!({
+            "name": "withdraw_cards",
+            "description": "Bulk-withdraw open or deferred cards by card_ids, key_prefix, or PR/MR reference. Returns per-card results (withdrawn, already_withdrawn, skipped, or matched when dry_run=true). Pass scope: \"workspace\" to maintain cards created by other or stopped sessions in the same workspace/repo.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "card_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "maxItems": MAX_BULK_WITHDRAW,
+                        "description": "Explicit card_ids to withdraw (optional if key_prefix or pr is given)"
+                    },
+                    "key_prefix": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Withdraw open/deferred cards whose key starts with this prefix"},
+                    "pr": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "Withdraw open/deferred cards linked to this PR/MR (URL, owner/repo#N, or !N/#N)"},
+                    "reason": {"type": "string", "minLength": 1, "maxLength": MAX_WITHDRAW_REASON, "description": "Why the cards are withdrawn; shown to the owner (required)"},
+                    "scope": {"type": "string", "enum": [SCOPE_CREATOR, SCOPE_WORKSPACE], "description": "Authorization scope: \"creator\" (default) or \"workspace\""},
+                    "superseded_by": {"type": "string", "description": "Optional card_id that supersedes the withdrawn cards (never withdrawn itself)"},
+                    "dry_run": {"type": "boolean", "description": "When true, preview matched/already_withdrawn/skipped cards without modifying anything"}
+                },
+                "required": ["reason"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "set_card_priority",
-            "description": "Change the priority of a card YOU created while it is still open or deferred. The owner's list is sorted by priority (urgent, high, medium, low). Only the session that created the card can change it.",
+            "description": "Change the priority of an open or deferred card. The owner's list is sorted by priority (urgent, high, medium, low). By default (scope: \"creator\") only the creating session can change it; pass scope: \"workspace\" for cards in the same workspace/repo.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "card_id": {"type": "string", "description": "card_id of the card"},
-                    "priority": {"type": "string", "enum": PRIORITIES}
+                    "priority": {"type": "string", "enum": PRIORITIES},
+                    "scope": {"type": "string", "enum": [SCOPE_CREATOR, SCOPE_WORKSPACE], "description": "Authorization scope: \"creator\" (default) or \"workspace\""}
                 },
                 "required": ["card_id", "priority"],
                 "additionalProperties": false
@@ -287,6 +316,7 @@ fn parse_spec(a: &Value) -> Result<Spec, String> {
         blocking: bool_arg(a, "blocking")?.unwrap_or(true),
         recommended: int_arg(a, "recommended", 1, 9)?.map(|n| n as usize),
         force_new: Some(bool_arg(a, "force_new")?.unwrap_or(false)),
+        supersede: bool_arg(a, "supersede")?.unwrap_or(false),
         priority: str_arg(a, "priority", 1, 10)?.map(str::to_string),
         repo: str_arg(a, "repo", 1, 4096)?.map(str::to_string),
         base: str_arg(a, "base", 1, 300)?.map(str::to_string),
@@ -519,6 +549,22 @@ fn ask_owner(
     };
     match send_card_full_meta(card, meta_session) {
         Ok(SentFull::Live(r))
+            if r.outcome.as_deref() == Some(OUTCOME_DUPLICATE) =>
+        {
+            let existing_id = r.card_id.unwrap_or_default();
+            text_result(
+                json!({
+                    "status": "duplicate",
+                    "card_id": existing_id,
+                    "existing_card_id": existing_id,
+                    "existing": r.similar,
+                    "hint": "An open card already exists for this PR and head commit. Wait on it with get_answer, pass supersede:true to replace it, or force_new:true to create another."
+                })
+                .to_string(),
+                false,
+            )
+        }
+        Ok(SentFull::Live(r))
             if r.outcome.as_deref() == Some(OUTCOME_SIMILAR) && !r.similar.is_empty() =>
         {
             text_result(similar_answer(&r.similar).to_string(), false)
@@ -537,17 +583,79 @@ fn card_change_error(e: &std::io::Error) -> Value {
     }
 }
 
+fn optional_card_id(a: &Value, key: &str) -> Result<Option<String>, String> {
+    match str_arg(a, key, 1, 64)? {
+        None => Ok(None),
+        Some(id) if tmgr_ipc::decisions::valid_card_id(id) => Ok(Some(id.to_string())),
+        Some(_) => Err(format!("{key} must be a valid card_id")),
+    }
+}
+
 fn withdraw_card(a: &Value) -> Value {
     let parsed = card_id_arg(a).and_then(|id| {
         let reason = reason_checked(str_arg(a, "reason", 0, 100_000)?.unwrap_or_default())?;
-        Ok((id, reason))
+        let scope = str_arg(a, "scope", 1, 20)?.map(scope_checked).transpose()?;
+        let superseded_by = optional_card_id(a, "superseded_by")?;
+        Ok((id, reason, scope, superseded_by))
     });
-    let (id, reason) = match parsed {
+    let (id, reason, scope, superseded_by) = match parsed {
         Ok(p) => p,
         Err(m) => return arg_err(&m),
     };
-    match send_withdraw(&id, &reason, true) {
+    match send_withdraw_with(
+        &id,
+        &reason,
+        true,
+        scope.as_deref(),
+        Some(client_agent()),
+        superseded_by.as_deref(),
+    ) {
         Ok(status) => text_result(json!({"status": status, "card_id": id}).to_string(), false),
+        Err(e) => card_change_error(&e),
+    }
+}
+
+fn withdraw_cards(a: &Value) -> Value {
+    let parsed = (|| -> Result<_, String> {
+        let reason = reason_checked(str_arg(a, "reason", 0, 100_000)?.unwrap_or_default())?;
+        let scope = str_arg(a, "scope", 1, 20)?.map(scope_checked).transpose()?;
+        let superseded_by = optional_card_id(a, "superseded_by")?;
+        let key_prefix = str_arg(a, "key_prefix", 1, 200)?.map(str::to_string);
+        let pr = str_arg(a, "pr", 1, 2000)?.map(str::to_string);
+        let dry_run = bool_arg(a, "dry_run")?.unwrap_or(false);
+        let raw_ids = items(a, "card_ids")?;
+        if raw_ids.len() > MAX_BULK_WITHDRAW {
+            return Err(format!("card_ids must have at most {MAX_BULK_WITHDRAW} items"));
+        }
+        let mut ids = Vec::with_capacity(raw_ids.len());
+        for v in raw_ids {
+            let s = v.as_str().ok_or("card_ids entries must be strings")?;
+            if !tmgr_ipc::decisions::valid_card_id(s) {
+                return Err(format!("invalid card_id: {s}"));
+            }
+            ids.push(s.to_string());
+        }
+        if ids.is_empty() && key_prefix.is_none() && pr.is_none() {
+            return Err("provide at least one of card_ids, key_prefix, or pr".into());
+        }
+        Ok((ids, key_prefix, pr, reason, scope, superseded_by, dry_run))
+    })();
+    let (ids, key_prefix, pr, reason, scope, superseded_by, dry_run) = match parsed {
+        Ok(p) => p,
+        Err(m) => return arg_err(&m),
+    };
+    match send_withdraw_bulk(
+        &ids,
+        key_prefix.as_deref(),
+        pr.as_deref(),
+        &reason,
+        true,
+        scope.as_deref(),
+        Some(client_agent()),
+        superseded_by.as_deref(),
+        dry_run,
+    ) {
+        Ok(res) => text_result(json!(res).to_string(), false),
         Err(e) => card_change_error(&e),
     }
 }
@@ -556,13 +664,14 @@ fn set_card_priority(a: &Value) -> Value {
     let parsed = card_id_arg(a).and_then(|id| {
         let level =
             priority_checked(str_arg(a, "priority", 1, 20)?.ok_or("priority is required")?)?;
-        Ok((id, level))
+        let scope = str_arg(a, "scope", 1, 20)?.map(scope_checked).transpose()?;
+        Ok((id, level, scope))
     });
-    let (id, level) = match parsed {
+    let (id, level, scope) = match parsed {
         Ok(p) => p,
         Err(m) => return arg_err(&m),
     };
-    match send_priority(&id, &level, true) {
+    match send_priority_with(&id, &level, true, scope.as_deref(), Some(client_agent())) {
         Ok(status) => text_result(
             json!({"status": status, "card_id": id, "priority": level}).to_string(),
             false,
@@ -757,6 +866,7 @@ pub fn call(
         "ask_owner" => ask_owner(args, cancel, meta_session, progress),
         "get_answer" => get_answer(args, cancel, progress),
         "withdraw_card" => withdraw_card(args),
+        "withdraw_cards" => withdraw_cards(args),
         "set_card_priority" => set_card_priority(args),
         _ => reply_owner(args, cancel, progress),
     }

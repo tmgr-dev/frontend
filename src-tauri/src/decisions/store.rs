@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::phone;
@@ -11,9 +11,10 @@ use tmgr_phone::AckResult;
 use tmgr_ipc::actions::{ActionDecision, ActionIn, OPT_APPROVE, OPT_REJECT};
 use tmgr_ipc::loopback;
 use tmgr_ipc::decisions::{
-  new_card_id, valid_card_id, CardIn, CardPatch, Check, ChoiceOut, CodeIn, DiffSpec, DrainedDelivery, Event, Fact, Found, Inbox, LineComment,
-  LinkItem, Links, Opt, PatchIn, PendingDelivery, Secret, Source, ThreadRef, MAX_DIFFS, MAX_LINKS, MAX_PATCHES, MAX_PATCH_BYTES,
-  MAX_WITHDRAW_REASON, OUTCOME_CREATED, OUTCOME_FINAL, OUTCOME_SIMILAR, OUTCOME_UPDATED, PRIORITIES,
+  new_card_id, valid_card_id, BulkWithdrawResult, CardIn, CardPatch, Check, ChoiceOut, CodeIn, DiffSpec, DrainedDelivery, Event, Fact, Found,
+  Inbox, LineComment, LinkItem, Links, Opt, PatchIn, PendingDelivery, Secret, SkippedCard, Source, ThreadRef, MAX_BULK_WITHDRAW, MAX_DIFFS,
+  MAX_LINKS, MAX_PATCHES, MAX_PATCH_BYTES, MAX_WITHDRAW_REASON, OUTCOME_CREATED, OUTCOME_DUPLICATE, OUTCOME_FINAL, OUTCOME_SIMILAR,
+  OUTCOME_UPDATED, PRIORITIES, SCOPE_CREATOR, SCOPE_WORKSPACE,
 };
 
 mod action_runs;
@@ -196,6 +197,18 @@ pub struct ReopenedView {
 pub struct WithdrawnView {
   pub reason: String,
   pub at_ms: i64,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub actor: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub superseded_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MutationAuth<'a> {
+  pub creator: &'a [String],
+  pub scope: Option<&'a str>,
+  pub caller_dir: Option<&'a str>,
+  pub caller_agent: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -484,6 +497,271 @@ fn clean_creator(ids: Vec<String>) -> Vec<String> {
 fn is_creator(card: &CardIn, ids: &[String], gone: bool) -> bool {
   let reused = card.source.pid.filter(|_| gone).map(|p| format!("pid:{p}"));
   card.creator.iter().any(|c| Some(c) != reused.as_ref() && ids.contains(c))
+}
+
+fn normalize_path(raw: &str) -> PathBuf {
+  let trimmed = raw.trim();
+  let p = Path::new(trimmed);
+  if let Ok(canon) = std::fs::canonicalize(p) {
+    return canon;
+  }
+  let mut out = PathBuf::new();
+  for comp in p.components() {
+    match comp {
+      Component::CurDir => {}
+      Component::ParentDir => {
+        out.pop();
+      }
+      other => out.push(other.as_os_str()),
+    }
+  }
+  out
+}
+
+fn git_common_root(path: &Path) -> Option<PathBuf> {
+  let start = if path.is_file() { path.parent()? } else { path };
+  for dir in start.ancestors() {
+    let dot_git = dir.join(".git");
+    let Ok(meta) = std::fs::metadata(&dot_git) else { continue };
+    if meta.is_dir() {
+      return Some(std::fs::canonicalize(&dot_git).unwrap_or(dot_git));
+    }
+    if meta.is_file() {
+      let Ok(content) = std::fs::read_to_string(&dot_git) else { continue };
+      let Some(rest) = content.lines().next().and_then(|l| l.trim().strip_prefix("gitdir:")) else { continue };
+      let raw_gitdir = Path::new(rest.trim());
+      let gitdir = if raw_gitdir.is_absolute() { raw_gitdir.to_path_buf() } else { dir.join(raw_gitdir) };
+      let commondir_file = gitdir.join("commondir");
+      if let Ok(cd) = std::fs::read_to_string(&commondir_file) {
+        let cd_path = Path::new(cd.trim());
+        let resolved = if cd_path.is_absolute() { cd_path.to_path_buf() } else { gitdir.join(cd_path) };
+        return Some(std::fs::canonicalize(&resolved).unwrap_or(resolved));
+      }
+      return Some(std::fs::canonicalize(&gitdir).unwrap_or(gitdir));
+    }
+  }
+  None
+}
+
+fn is_too_broad_dir(p: &Path) -> bool {
+  if p.components().count() < 2 {
+    return true;
+  }
+  if matches!(p.to_str(), Some("/" | "/tmp" | "/private/tmp" | "/Users" | "/home" | "/var")) {
+    return true;
+  }
+  if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+    let home_norm = normalize_path(&home.to_string_lossy());
+    if p == home_norm {
+      return true;
+    }
+  }
+  false
+}
+
+fn same_workspace(caller_dir: &str, card_dir: &str) -> bool {
+  let (caller_dir, card_dir) = (caller_dir.trim(), card_dir.trim());
+  if caller_dir.is_empty() || card_dir.is_empty() {
+    return false;
+  }
+  let a = normalize_path(caller_dir);
+  let b = normalize_path(card_dir);
+  if is_too_broad_dir(&a) || is_too_broad_dir(&b) {
+    return false;
+  }
+  match (git_common_root(&a), git_common_root(&b)) {
+    (Some(ra), Some(rb)) => ra == rb,
+    _ => a == b,
+  }
+}
+
+fn card_workspace_dir(card: &CardIn) -> Option<&str> {
+  card
+    .source
+    .cwd
+    .as_deref()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .or_else(|| card.diff.as_ref().map(|d| d.repo.trim()).filter(|s| !s.is_empty()))
+    .or_else(|| card.diffs.first().map(|d| d.repo.trim()).filter(|s| !s.is_empty()))
+}
+
+fn clean_scope(scope: Option<&str>) -> Result<bool, String> {
+  match scope.map(str::trim).filter(|s| !s.is_empty()) {
+    None | Some(SCOPE_CREATOR) => Ok(false),
+    Some(SCOPE_WORKSPACE) => Ok(true),
+    Some(other) => Err(format!("unknown scope {}; use {} or {}", cap(other, 40), SCOPE_CREATOR, SCOPE_WORKSPACE)),
+  }
+}
+
+fn format_actor(auth: &MutationAuth<'_>, delegated: bool) -> String {
+  let agent = auth.caller_agent.map(str::trim).filter(|s| !s.is_empty());
+  let session_tag = auth.creator.iter().find(|id| !id.starts_with("pid:")).map(String::as_str);
+  let base = match (agent, session_tag) {
+    (Some(a), Some(s)) if s.starts_with(a) => s.to_owned(),
+    (Some(a), Some(s)) => format!("{a} ({s})"),
+    (Some(a), None) => a.to_owned(),
+    (None, Some(s)) => s.to_owned(),
+    (None, None) => "agent".to_owned(),
+  };
+  let full = if delegated { format!("{base} [workspace]") } else { base };
+  cap(&full, 200)
+}
+
+fn normalize_pr_ref(raw: &str) -> Option<String> {
+  let s = raw.trim();
+  if s.is_empty() {
+    return None;
+  }
+  let lower = s.to_ascii_lowercase();
+  if let Some(rest) = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")) {
+    let no_frag = rest.split('#').next().unwrap_or(rest);
+    let no_query = no_frag.split('?').next().unwrap_or(no_frag).trim_end_matches('/');
+    let parts: Vec<&str> = no_query.split('/').filter(|p| !p.is_empty()).collect();
+    if let Some(pos) = parts.iter().position(|&p| p == "pull" || p == "pulls") {
+      if pos >= 3 {
+        if let Some(num) = parts.get(pos + 1).filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+          return Some(format!("{}#{num}", parts[..pos].join("/")));
+        }
+      }
+    }
+    if let Some(pos) = parts.iter().position(|&p| p == "merge_requests") {
+      let end = if pos >= 2 && parts[pos - 1] == "-" { pos - 1 } else { pos };
+      if end >= 2 {
+        if let Some(num) = parts.get(pos + 1).filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+          return Some(format!("{}!{num}", parts[..end].join("/")));
+        }
+      }
+    }
+    return (!no_query.is_empty()).then(|| no_query.to_owned());
+  }
+  if lower.bytes().all(|b| b.is_ascii_digit()) {
+    return Some(format!("#{lower}"));
+  }
+  Some(lower)
+}
+
+fn card_pr_refs(card: &CardIn) -> Vec<String> {
+  let mut out = Vec::new();
+  let mut push = |raw: &str| {
+    if let Some(norm) = normalize_pr_ref(raw) {
+      if !out.contains(&norm) {
+        out.push(norm);
+      }
+    }
+  };
+  if let Some(pr) = &card.links.pr {
+    push(pr);
+  }
+  for item in &card.links.items {
+    if item.kind == "pr" {
+      push(&item.url);
+      if let Some(label) = &item.label {
+        if label.contains('#') || label.contains('!') {
+          push(label);
+        }
+      }
+    }
+  }
+  out
+}
+
+fn pr_ref_matches_filter(card_ref: &str, filter: &str) -> bool {
+  let Some(norm) = normalize_pr_ref(filter) else { return false };
+  if card_ref == norm {
+    return true;
+  }
+  if let Some(num) = norm.strip_prefix('#').or_else(|| norm.strip_prefix('!')) {
+    if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
+      return card_ref.ends_with(&format!("#{num}")) || card_ref.ends_with(&format!("!{num}"));
+    }
+  }
+  card_ref.ends_with(&format!("/{norm}"))
+}
+
+fn extract_commit_sha_from_str(s: &str) -> Option<String> {
+  let trimmed = s.trim();
+  if trimmed.is_empty() {
+    return None;
+  }
+  let lower = trimmed.to_ascii_lowercase();
+  if lower.starts_with("http://") || lower.starts_with("https://") {
+    let clean = lower.split(['?', '#']).next().unwrap_or(&lower).trim_end_matches('/');
+    let parts: Vec<&str> = clean.split('/').collect();
+    if let Some(pos) = parts.iter().position(|&p| p == "commit" || p == "commits") {
+      if let Some(sha) = parts.get(pos + 1).filter(|s| s.len() >= 7 && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Some((*sha).to_owned());
+      }
+    }
+    return None;
+  }
+  let token = lower.split_whitespace().next().unwrap_or("");
+  if token.len() >= 7 && token.len() <= 40 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+    return Some(token.to_owned());
+  }
+  None
+}
+
+fn extract_head_sha(card: &CardIn) -> Option<String> {
+  if let Some(head) = card
+    .diffs
+    .first()
+    .and_then(|d| d.head.as_deref())
+    .or_else(|| card.diff.as_ref().and_then(|d| d.head.as_deref()))
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+  {
+    return Some(head.to_ascii_lowercase());
+  }
+  for item in &card.links.items {
+    if item.kind == "commit" {
+      if let Some(sha) = extract_commit_sha_from_str(&item.url)
+        .or_else(|| item.label.as_deref().and_then(extract_commit_sha_from_str))
+      {
+        return Some(sha);
+      }
+    }
+  }
+  None
+}
+
+fn is_hex_sha(s: &str) -> bool {
+  (7..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn same_head(a: &str, b: &str) -> bool {
+  is_hex_sha(a) && is_hex_sha(b) && (a.starts_with(b) || b.starts_with(a))
+}
+
+fn is_repo_qualified_pr(norm_pr: &str) -> bool {
+  norm_pr.contains('/')
+}
+
+fn pr_refs_match(pa: &str, pb: &str, shared_ws: bool) -> bool {
+  if pa == pb {
+    return is_repo_qualified_pr(pa) || shared_ws;
+  }
+  if shared_ws {
+    return pr_ref_matches_filter(pa, pb) || pr_ref_matches_filter(pb, pa);
+  }
+  if is_repo_qualified_pr(pa) && is_repo_qualified_pr(pb) {
+    return pa.ends_with(&format!("/{pb}")) || pb.ends_with(&format!("/{pa}"));
+  }
+  false
+}
+
+fn cards_match_pr_head(a: &CardIn, b: &CardIn) -> bool {
+  let (Some(ha), Some(hb)) = (extract_head_sha(a), extract_head_sha(b)) else { return false };
+  if !same_head(&ha, &hb) {
+    return false;
+  }
+  let prs_a = card_pr_refs(a);
+  if prs_a.is_empty() {
+    return false;
+  }
+  let prs_b = card_pr_refs(b);
+  let shared_ws = card_workspace_dir(a).zip(card_workspace_dir(b)).is_some_and(|(da, db)| same_workspace(da, db));
+  prs_a.iter().any(|pa| prs_b.iter().any(|pb| pr_refs_match(pa, pb, shared_ws)))
 }
 
 fn clean_reason(s: &str) -> String {
@@ -1256,9 +1534,36 @@ impl Store {
       tx.commit().map_err(sql_err)?;
       return Ok(Created { id: target.id, fresh: false, changed: true, outcome: OUTCOME_UPDATED, reopened, card, similar: Vec::new() });
     }
-    let similar = self.similar(&card, !patches.is_empty())?;
-    if let Some(best) = similar.first().map(|f| f.card_id.clone()) {
-      return Ok(Created { id: best, fresh: false, changed: false, outcome: OUTCOME_SIMILAR, reopened: false, card, similar });
+    let mut pr_head_to_supersede: Vec<(String, u64)> = Vec::new();
+    if card.reply_via != "hook" && card.action.is_none() && card.force_new != Some(true) {
+      let dups = self.pr_head_duplicates(&card)?;
+      if !dups.is_empty() {
+        if !card.supersede {
+          let (dup_row, dup_card) = &dups[0];
+          let dup_found = vec![found(dup_row, dup_card, None)];
+          return Ok(Created {
+            id: dup_row.id.clone(),
+            fresh: false,
+            changed: false,
+            outcome: OUTCOME_DUPLICATE,
+            reopened: false,
+            card: dup_card.clone(),
+            similar: dup_found,
+          });
+        }
+        for (dup_row, dup_card) in dups {
+          if !self.has_undelivered_owner_message(&dup_row.id, &dup_card.reply_via)? {
+            let seq = self.next_seq(&dup_row.id)?;
+            pr_head_to_supersede.push((dup_row.id, seq));
+          }
+        }
+      }
+    }
+    if pr_head_to_supersede.is_empty() {
+      let similar = self.similar(&card, !patches.is_empty())?;
+      if let Some(best) = similar.first().map(|f| f.card_id.clone()) {
+        return Ok(Created { id: best, fresh: false, changed: false, outcome: OUTCOME_SIMILAR, reopened: false, card, similar });
+      }
     }
     let tx = self.conn.transaction().map_err(sql_err)?;
     if card.supersede && card.reply_via == "hook" {
@@ -1279,14 +1584,83 @@ impl Store {
         .map_err(sql_err)?;
       }
     }
+    let created_now = now_ms();
     tx.execute(
       "INSERT INTO cards(id, created_ms, card, state) VALUES(?1, ?2, ?3, 'open')",
-      params![id, now_ms(), serde_json::to_string(&card).map_err(json_err)?],
+      params![id, created_now, serde_json::to_string(&card).map_err(json_err)?],
     )
     .map_err(sql_err)?;
     insert_patches(&tx, &id, &patches)?;
+    if !pr_head_to_supersede.is_empty() {
+      let actor = format_actor(
+        &MutationAuth {
+          creator: &card.creator,
+          scope: None,
+          caller_dir: card.source.cwd.as_deref(),
+          caller_agent: (!card.source.agent.is_empty()).then_some(card.source.agent.as_str()),
+        },
+        true,
+      );
+      let reason = format!("Superseded by card {id}");
+      for (old_id, seq) in pr_head_to_supersede {
+        let event = Event {
+          card_id: old_id.clone(),
+          kind: "answer".into(),
+          seq,
+          dismissed: true,
+          withdrawn: true,
+          note: Some(reason.clone()),
+          via: Some("agent".into()),
+          actor: Some(actor.clone()),
+          superseded_by: Some(id.clone()),
+          ..Default::default()
+        };
+        tx.execute(
+          "INSERT INTO events(card_id, seq, json, at_ms) VALUES(?1, ?2, ?3, ?4)",
+          params![old_id, seq as i64, serde_json::to_string(&event).map_err(json_err)?, created_now],
+        )
+        .map_err(sql_err)?;
+        tx.execute(
+          "UPDATE cards SET state='closed', closed_reason=?2, updated_ms=?3 WHERE id=?1 AND state IN ('open','deferred')",
+          params![old_id, CLOSED_WITHDRAWN, created_now],
+        )
+        .map_err(sql_err)?;
+        tx.execute(
+          "INSERT OR REPLACE INTO deliveries(card_id, seq, state, via, detail, at_ms) VALUES(?1, ?2, 'delivered', 'agent', '', ?3)",
+          params![old_id, seq as i64, created_now],
+        )
+        .map_err(sql_err)?;
+        tx.execute("DELETE FROM push_targets WHERE card_id=?1", [&old_id]).map_err(sql_err)?;
+      }
+    }
     tx.commit().map_err(sql_err)?;
     Ok(Created { id, fresh: true, changed: true, outcome: OUTCOME_CREATED, reopened: false, card, similar: Vec::new() })
+  }
+
+  fn pr_head_duplicates(&self, card: &CardIn) -> Result<Vec<(Row, CardIn)>, String> {
+    if extract_head_sha(card).is_none() || card_pr_refs(card).is_empty() {
+      return Ok(Vec::new());
+    }
+    let mut stmt = self
+      .conn
+      .prepare(&format!(
+        "SELECT {CARD_COLS} FROM cards WHERE state IN ('open','deferred')
+           AND COALESCE(json_extract(card,'$.reply_via'),'')!='hook'
+         ORDER BY created_ms DESC, rowid DESC"
+      ))
+      .map_err(sql_err)?;
+    let rows = stmt.query_map([], row).map_err(sql_err)?.collect::<Result<Vec<_>, _>>().map_err(sql_err)?;
+    let mut out = Vec::new();
+    for r in rows {
+      let old: CardIn = serde_json::from_str(&r.card).map_err(json_err)?;
+      if old.action.is_some() {
+        continue;
+      }
+      if cards_match_pr_head(card, &old) {
+        out.push((r, old));
+      }
+    }
+    Ok(out)
   }
 
   fn resolve(&self, id: &str) -> Result<Option<String>, String> {
@@ -1582,7 +1956,12 @@ impl Store {
       .map_err(sql_err)?;
     let Some((json, at)) = found else { return Ok(None) };
     let event: Event = serde_json::from_str(&json).map_err(json_err)?;
-    Ok(Some(WithdrawnView { reason: event.note.unwrap_or_default(), at_ms: at.or(r.updated_ms).unwrap_or(r.created_ms) }))
+    Ok(Some(WithdrawnView {
+      reason: event.note.unwrap_or_default(),
+      at_ms: at.or(r.updated_ms).unwrap_or(r.created_ms),
+      actor: event.actor,
+      superseded_by: event.superseded_by,
+    }))
   }
 
   fn revision(&self, r: &Row, messages: &[MessageView]) -> Result<String, String> {
@@ -2438,20 +2817,45 @@ impl Store {
     }
   }
 
-  fn creator_card(&self, id: &str, creator: &[String]) -> Result<(String, Row, CardIn), String> {
+  fn authorize_card(&self, id: &str, auth: &MutationAuth<'_>) -> Result<(String, Row, CardIn, bool), String> {
+    let workspace_scope = clean_scope(auth.scope)?;
     let id = self.canon(id)?;
     let row = self.raw(&id)?.ok_or_else(|| "unknown card".to_owned())?;
     let card: CardIn = serde_json::from_str(&row.card).map_err(json_err)?;
+    if !card.creator.is_empty() && is_creator(&card, auth.creator, row.session_gone) {
+      return Ok((id, row, card, false));
+    }
+    let card_dir = card_workspace_dir(&card);
+    if workspace_scope {
+      if card.creator.is_empty() && card_dir.is_none() {
+        return Ok((id, row, card, true));
+      }
+      let caller_dir = auth.caller_dir.map(str::trim).filter(|s| !s.is_empty());
+      match (caller_dir, card_dir) {
+        (Some(cd), Some(kd)) if same_workspace(cd, kd) => return Ok((id, row, card, true)),
+        (Some(_), Some(_)) => return Err("not in the same workspace as this card".into()),
+        (None, _) => return Err("caller_dir is required for workspace scope".into()),
+        (Some(_), None) => return Err("this card has no workspace directory".into()),
+      }
+    }
     if card.creator.is_empty() {
       return Err("this card has no creator identity".into());
     }
-    if !is_creator(&card, creator, row.session_gone) {
-      return Err("not the creator of this card".into());
-    }
-    Ok((id, row, card))
+    Err("not the creator of this card".into())
   }
 
+  #[cfg(test)]
   pub fn withdraw(&mut self, id: &str, reason: &str, creator: &[String]) -> Result<(String, &'static str), String> {
+    self.withdraw_with(id, reason, &MutationAuth { creator, ..Default::default() }, None)
+  }
+
+  pub fn withdraw_with(
+    &mut self,
+    id: &str,
+    reason: &str,
+    auth: &MutationAuth<'_>,
+    superseded_by: Option<&str>,
+  ) -> Result<(String, &'static str), String> {
     let reason = clean_reason(reason);
     let reason = reason.as_str();
     if reason.is_empty() {
@@ -2460,7 +2864,15 @@ impl Store {
     if reason.chars().count() > MAX_WITHDRAW_REASON {
       return Err(format!("reason too long (max {MAX_WITHDRAW_REASON})"));
     }
-    let (id, row, card) = self.creator_card(id, creator)?;
+    let superseded_by = match superseded_by.map(str::trim).filter(|s| !s.is_empty()) {
+      Some(s) if valid_card_id(s) => Some(self.resolve(s)?.unwrap_or_else(|| s.to_owned())),
+      Some(_) => return Err("superseded_by must be a valid card id".into()),
+      None => None,
+    };
+    let (id, row, card, delegated) = self.authorize_card(id, auth)?;
+    if superseded_by.as_deref() == Some(id.as_str()) {
+      return Err("a card cannot be superseded by itself".into());
+    }
     match row.state.as_str() {
       "answered" | "dismissed" => return Err("card already answered".into()),
       "closed" if row.closed_reason.as_deref() == Some(CLOSED_WITHDRAWN) => return Ok((id, OUTCOME_ALREADY_WITHDRAWN)),
@@ -2471,6 +2883,7 @@ impl Store {
     if self.has_undelivered_owner_message(&id, &card.reply_via)? {
       return Err("the owner wrote on this card; read it first (get_answer, or tmgr ask --replaces <id> --wait)".into());
     }
+    let actor = format_actor(auth, delegated);
     let tx = self.conn.unchecked_transaction().map_err(sql_err)?;
     let seq = self.next_seq(&id)?;
     let event = Event {
@@ -2481,6 +2894,8 @@ impl Store {
       withdrawn: true,
       note: Some(reason.to_owned()),
       via: Some("agent".into()),
+      actor: Some(actor),
+      superseded_by,
       ..Default::default()
     };
     let now = now_ms();
@@ -2510,9 +2925,143 @@ impl Store {
     Ok((id, OUTCOME_WITHDRAWN))
   }
 
+  #[allow(clippy::too_many_arguments)]
+  pub fn withdraw_bulk(
+    &mut self,
+    ids: &[String],
+    key_prefix: Option<&str>,
+    pr: Option<&str>,
+    reason: &str,
+    auth: &MutationAuth<'_>,
+    superseded_by: Option<&str>,
+    dry_run: bool,
+  ) -> Result<BulkWithdrawResult, String> {
+    let clean_r = clean_reason(reason);
+    if clean_r.is_empty() {
+      return Err("reason required".into());
+    }
+    if clean_r.chars().count() > MAX_WITHDRAW_REASON {
+      return Err(format!("reason too long (max {MAX_WITHDRAW_REASON})"));
+    }
+    let _ = clean_scope(auth.scope)?;
+    let key_prefix = key_prefix.map(str::trim).filter(|s| !s.is_empty());
+    let pr_filter = pr.map(str::trim).filter(|s| !s.is_empty());
+    let superseded_by = match superseded_by.map(str::trim).filter(|s| !s.is_empty()) {
+      Some(s) if valid_card_id(s) => Some(self.resolve(s)?.unwrap_or_else(|| s.to_owned())),
+      Some(_) => return Err("superseded_by must be a valid card id".into()),
+      None => None,
+    };
+    if ids.is_empty() && key_prefix.is_none() && pr_filter.is_none() {
+      return Err("provide at least one card id, key_prefix, or pr filter".into());
+    }
+    if ids.len() > MAX_BULK_WITHDRAW {
+      return Err(format!("too many cards (max {MAX_BULK_WITHDRAW})"));
+    }
+    let matches_filters = |card: &CardIn| -> bool {
+      if let Some(prefix) = key_prefix {
+        if !card.key.as_deref().is_some_and(|k| k.starts_with(prefix)) {
+          return false;
+        }
+      }
+      if let Some(pr_f) = pr_filter {
+        let Some(norm_f) = normalize_pr_ref(pr_f) else {
+          return false;
+        };
+        let same_ws = auth
+          .caller_dir
+          .and_then(|cd| card_workspace_dir(card).map(|kd| same_workspace(cd, kd)))
+          .unwrap_or(false);
+        let refs = card_pr_refs(card);
+        if !refs.iter().any(|r| pr_refs_match(r, &norm_f, same_ws)) {
+          return false;
+        }
+      }
+      true
+    };
+    let mut candidates: Vec<String> = Vec::new();
+    if !ids.is_empty() {
+      let mut seen = BTreeSet::new();
+      for raw_id in ids {
+        if !seen.insert(raw_id.clone()) {
+          continue;
+        }
+        if key_prefix.is_some() || pr_filter.is_some() {
+          if let Ok(canon) = self.canon(raw_id) {
+            if let Ok(Some(r)) = self.raw(&canon) {
+              if let Ok(c) = serde_json::from_str::<CardIn>(&r.card) {
+                if !matches_filters(&c) {
+                  continue;
+                }
+              }
+            }
+          }
+        }
+        candidates.push(raw_id.clone());
+      }
+    } else {
+      let mut stmt = self
+        .conn
+        .prepare(&format!(
+          "SELECT {CARD_COLS} FROM cards WHERE state IN ('open','deferred') ORDER BY created_ms ASC, rowid ASC"
+        ))
+        .map_err(sql_err)?;
+      let rows = stmt.query_map([], row).map_err(sql_err)?.collect::<Result<Vec<_>, _>>().map_err(sql_err)?;
+      for r in rows {
+        if superseded_by.as_deref() == Some(r.id.as_str()) {
+          continue;
+        }
+        let card: CardIn = serde_json::from_str(&r.card).map_err(json_err)?;
+        if matches_filters(&card) && self.authorize_card(&r.id, auth).is_ok() {
+          if candidates.len() >= MAX_BULK_WITHDRAW {
+            return Err(format!("matched more than {MAX_BULK_WITHDRAW} cards; narrow the filter or pass explicit card_ids"));
+          }
+          candidates.push(r.id);
+        }
+      }
+    }
+    let mut result = BulkWithdrawResult { dry_run, ..Default::default() };
+    for cid in candidates {
+      if dry_run {
+        match self.authorize_card(&cid, auth) {
+          Err(e) => result.skipped.push(SkippedCard { id: cid, reason: e }),
+          Ok((canon, _, _, _)) if superseded_by.as_deref() == Some(canon.as_str()) => {
+            result.skipped.push(SkippedCard { id: canon, reason: "a card cannot be superseded by itself".into() });
+          }
+          Ok((canon, row, card, _)) => match row.state.as_str() {
+            "answered" | "dismissed" => result.skipped.push(SkippedCard { id: canon, reason: "card already answered".into() }),
+            "closed" if row.closed_reason.as_deref() == Some(CLOSED_WITHDRAWN) => result.already_withdrawn.push(canon),
+            "closed" => result.skipped.push(SkippedCard { id: canon, reason: "card is closed".into() }),
+            state if !is_live(state) => result.skipped.push(SkippedCard { id: canon, reason: "card already answered".into() }),
+            _ => match self.has_undelivered_owner_message(&canon, &card.reply_via) {
+              Ok(true) => result.skipped.push(SkippedCard {
+                id: canon,
+                reason: "the owner wrote on this card; read it first (get_answer, or tmgr ask --replaces <id> --wait)".into(),
+              }),
+              Ok(false) => result.matched.push(canon),
+              Err(e) => result.skipped.push(SkippedCard { id: canon, reason: e }),
+            },
+          },
+        }
+      } else {
+        match self.withdraw_with(&cid, &clean_r, auth, superseded_by.as_deref()) {
+          Ok((canon, OUTCOME_WITHDRAWN)) => result.withdrawn.push(canon),
+          Ok((canon, OUTCOME_ALREADY_WITHDRAWN)) => result.already_withdrawn.push(canon),
+          Ok((canon, _)) => result.withdrawn.push(canon),
+          Err(e) => result.skipped.push(SkippedCard { id: cid, reason: e }),
+        }
+      }
+    }
+    Ok(result)
+  }
+
+  #[cfg(test)]
   pub fn set_priority(&mut self, id: &str, priority: &str, creator: &[String]) -> Result<(String, &'static str), String> {
+    self.set_priority_with(id, priority, &MutationAuth { creator, ..Default::default() })
+  }
+
+  pub fn set_priority_with(&mut self, id: &str, priority: &str, auth: &MutationAuth<'_>) -> Result<(String, &'static str), String> {
     let wanted = clean_priority(Some(priority.to_owned()))?;
-    let (id, row, mut card) = self.creator_card(id, creator)?;
+    let (id, row, mut card, _) = self.authorize_card(id, auth)?;
     match row.state.as_str() {
       "answered" | "dismissed" => return Err("card already answered".into()),
       "closed" => return Err("card is closed".into()),
@@ -5023,5 +5572,297 @@ mod tests {
     assert_eq!(s.get(&id).unwrap().unwrap().manual_rank, None);
     s.move_card(&id, "top").unwrap();
     assert_eq!(Store::open(&path).unwrap().get(&id).unwrap().unwrap().manual_rank, Some(-1));
+  }
+
+  #[test]
+  fn workspace_scope_allows_other_runner_in_same_workspace_and_refuses_other_workspace() {
+    let mut s = mem();
+    let mut c = card("Codex review");
+    c.creator = vec!["codex:s1".into()];
+    c.source.agent = "codex".into();
+    c.source.cwd = Some("/work/project-a".into());
+    let id = s.create_id(c);
+
+    let other_ws = MutationAuth {
+      creator: &["claude:s2".into()],
+      scope: Some(SCOPE_WORKSPACE),
+      caller_dir: Some("/work/project-b"),
+      caller_agent: Some("claude"),
+    };
+    assert_eq!(s.set_priority_with(&id, "high", &other_ws).unwrap_err(), "not in the same workspace as this card");
+    assert_eq!(s.withdraw_with(&id, "stale", &other_ws, None).unwrap_err(), "not in the same workspace as this card");
+
+    let same_ws = MutationAuth {
+      creator: &["claude:s2".into()],
+      scope: Some(SCOPE_WORKSPACE),
+      caller_dir: Some("/work/project-a"),
+      caller_agent: Some("claude"),
+    };
+    assert_eq!(s.set_priority_with(&id, "urgent", &same_ws).unwrap().1, OUTCOME_UPDATED);
+    assert_eq!(s.get(&id).unwrap().unwrap().priority, "urgent");
+    let sup = new_card_id();
+    assert_eq!(s.withdraw_with(&id, "replaced by new pass", &same_ws, Some(&sup)).unwrap().1, OUTCOME_WITHDRAWN);
+    let view = s.get(&id).unwrap().unwrap();
+    let w = view.withdrawn.unwrap();
+    assert_eq!(w.reason, "replaced by new pass");
+    assert_eq!(w.actor.as_deref(), Some("claude:s2 [workspace]"));
+    assert_eq!(w.superseded_by.as_deref(), Some(sup.as_str()));
+  }
+
+  #[test]
+  fn workspace_scope_matches_linked_git_worktrees_of_same_repo() {
+    let tmp = tempfile::Builder::new().prefix("wt").tempdir_in("/tmp").unwrap();
+    let repo = tmp.path().join("repo");
+    let wt = tmp.path().join("wt-feature");
+    std::fs::create_dir(&repo).unwrap();
+    let run_git = |dir: &Path, args: &[&str]| {
+      let out = std::process::Command::new("git").current_dir(dir).args(args).output().unwrap();
+      assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    run_git(&repo, &["init"]);
+    run_git(&repo, &["config", "user.email", "test@example.com"]);
+    run_git(&repo, &["config", "user.name", "Test"]);
+    std::fs::write(repo.join("a.txt"), "hi").unwrap();
+    run_git(&repo, &["add", "a.txt"]);
+    run_git(&repo, &["commit", "-m", "init"]);
+    run_git(&repo, &["worktree", "add", "-b", "feat", wt.to_str().unwrap()]);
+
+    let mut s = mem();
+    let mut c = card("Worktree card");
+    c.creator = vec!["codex:s1".into()];
+    c.source.cwd = Some(wt.to_string_lossy().into_owned());
+    let id = s.create_id(c);
+
+    let auth = MutationAuth {
+      creator: &["claude:orch".into()],
+      scope: Some(SCOPE_WORKSPACE),
+      caller_dir: Some(repo.to_str().unwrap()),
+      caller_agent: Some("claude"),
+    };
+    assert_eq!(s.withdraw_with(&id, "merged", &auth, None).unwrap().1, OUTCOME_WITHDRAWN);
+  }
+
+  #[test]
+  fn workspace_scope_rejects_broad_directories_and_parent_ancestors() {
+    let mut s = mem();
+    let mut tmp_card = card("Tmp card");
+    tmp_card.creator = vec!["codex:s1".into()];
+    tmp_card.source.cwd = Some("/tmp".into());
+    let id_tmp = s.create_id(tmp_card);
+    let tmp_auth = MutationAuth {
+      creator: &["claude:s2".into()],
+      scope: Some(SCOPE_WORKSPACE),
+      caller_dir: Some("/tmp"),
+      caller_agent: Some("claude"),
+    };
+    assert_eq!(s.withdraw_with(&id_tmp, "stale", &tmp_auth, None).unwrap_err(), "not in the same workspace as this card");
+
+    let mut sub_card = card("Sub card");
+    sub_card.creator = vec!["codex:s1".into()];
+    sub_card.source.cwd = Some("/work/project-a".into());
+    let id_sub = s.create_id(sub_card);
+    let parent_auth = MutationAuth {
+      creator: &["claude:s2".into()],
+      scope: Some(SCOPE_WORKSPACE),
+      caller_dir: Some("/work"),
+      caller_agent: Some("claude"),
+    };
+    assert_eq!(s.withdraw_with(&id_sub, "stale", &parent_auth, None).unwrap_err(), "not in the same workspace as this card");
+  }
+
+  #[test]
+  fn legacy_card_without_creator_requires_workspace_scope() {
+    let mut s = mem();
+    let bare = s.create_id(card("Legacy no cwd"));
+    let creator_only = MutationAuth { creator: &["claude:s1".into()], ..Default::default() };
+    assert_eq!(s.withdraw_with(&bare, "old", &creator_only, None).unwrap_err(), "this card has no creator identity");
+    let ws = MutationAuth {
+      creator: &["claude:s1".into()],
+      scope: Some(SCOPE_WORKSPACE),
+      caller_dir: Some("/work/any"),
+      caller_agent: Some("claude"),
+    };
+    assert_eq!(s.withdraw_with(&bare, "legacy cleanup", &ws, None).unwrap().1, OUTCOME_WITHDRAWN);
+
+    let mut legacy_with_cwd = card("Legacy with cwd");
+    legacy_with_cwd.source.cwd = Some("/work/repo".into());
+    let id2 = s.create_id(legacy_with_cwd);
+    let default_same_dir = MutationAuth { creator: &["claude:s1".into()], caller_dir: Some("/work/repo"), ..Default::default() };
+    assert_eq!(s.withdraw_with(&id2, "old", &default_same_dir, None).unwrap_err(), "this card has no creator identity");
+    assert_eq!(s.set_priority_with(&id2, "high", &default_same_dir).unwrap_err(), "this card has no creator identity");
+    let ws_wrong_dir = MutationAuth {
+      creator: &["claude:s1".into()],
+      scope: Some(SCOPE_WORKSPACE),
+      caller_dir: Some("/work/other"),
+      caller_agent: Some("claude"),
+    };
+    assert_eq!(s.withdraw_with(&id2, "old", &ws_wrong_dir, None).unwrap_err(), "not in the same workspace as this card");
+    let ws_same_dir = MutationAuth {
+      creator: &["claude:s1".into()],
+      scope: Some(SCOPE_WORKSPACE),
+      caller_dir: Some("/work/repo"),
+      caller_agent: Some("claude"),
+    };
+    assert_eq!(s.withdraw_with(&id2, "old", &ws_same_dir, None).unwrap().1, OUTCOME_WITHDRAWN);
+  }
+
+  #[test]
+  fn self_superseded_card_is_refused_in_single_and_bulk_withdraw() {
+    let mut s = mem();
+    let mut c1 = card("Old");
+    c1.creator = vec!["claude:s1".into()];
+    c1.source.cwd = Some("/work/repo".into());
+    let old_id = s.create_id(c1);
+    let mut c2 = card("New");
+    c2.creator = vec!["claude:s1".into()];
+    c2.source.cwd = Some("/work/repo".into());
+    let new_id = s.create_id(c2);
+
+    let auth = MutationAuth {
+      creator: &["claude:s1".into()],
+      scope: Some(SCOPE_WORKSPACE),
+      caller_dir: Some("/work/repo"),
+      caller_agent: Some("claude"),
+    };
+    assert_eq!(
+      s.withdraw_with(&new_id, "self", &auth, Some(&new_id)).unwrap_err(),
+      "a card cannot be superseded by itself"
+    );
+    let dry = s.withdraw_bulk(&[old_id.clone(), new_id.clone()], None, None, "superseded", &auth, Some(&new_id), true).unwrap();
+    assert_eq!(dry.matched, vec![old_id.clone()]);
+    assert_eq!(dry.skipped.len(), 1);
+    assert_eq!(dry.skipped[0].id, new_id);
+
+    let live = s.withdraw_bulk(&[old_id.clone(), new_id.clone()], None, None, "superseded", &auth, Some(&new_id), false).unwrap();
+    assert_eq!(live.withdrawn, vec![old_id]);
+    assert_eq!(live.skipped.len(), 1);
+    assert_eq!(live.skipped[0].id, new_id);
+    assert_eq!(s.get(&new_id).unwrap().unwrap().state, "open");
+  }
+
+  #[test]
+  fn bare_pr_ref_does_not_dedup_across_unrelated_workspaces() {
+    let mut s = mem();
+    let make = |cwd: &str, supersede: bool| CardIn {
+      kind: "review".into(),
+      source: Source { agent: "claude".into(), cwd: Some(cwd.into()), ..Default::default() },
+      links: Links { pr: Some("#77".into()), ..Default::default() },
+      diffs: vec![DiffSpec { repo: cwd.into(), base: Some("main".into()), head: Some("abcdef1234567".into()) }],
+      supersede,
+      force_new: Some(false),
+      ..card("Review #77")
+    };
+    let a = s.create(make("/work/repo-a", false)).unwrap();
+    assert_eq!(a.outcome, OUTCOME_CREATED);
+    let b = s.create(make("/work/repo-b", true)).unwrap();
+    assert_eq!(b.outcome, OUTCOME_CREATED);
+    assert_ne!(a.id, b.id);
+    assert_eq!(s.get(&a.id).unwrap().unwrap().state, "open");
+
+    let moving_ref = |head: &str| CardIn {
+      kind: "review".into(),
+      source: Source { agent: "claude".into(), cwd: Some("/work/repo-a".into()), ..Default::default() },
+      links: Links { pr: Some("https://github.com/org/repo/pull/88".into()), ..Default::default() },
+      diffs: vec![DiffSpec { repo: "/work/repo-a".into(), base: Some("main".into()), head: Some(head.into()) }],
+      supersede: true,
+      force_new: Some(false),
+      ..card("Moving ref")
+    };
+    let m1 = s.create(moving_ref("HEAD")).unwrap();
+    let m2 = s.create(moving_ref("HEAD")).unwrap();
+    assert_eq!(m2.outcome, OUTCOME_CREATED);
+    assert_ne!(m1.id, m2.id);
+    assert_eq!(s.get(&m1.id).unwrap().unwrap().state, "open");
+  }
+
+  #[test]
+  fn withdraw_bulk_supports_ids_key_prefix_pr_dry_run_and_safety_invariants() {
+    let mut s = mem();
+    let make = |title: &str, key: &str, pr: &str, cwd: &str| CardIn {
+      key: Some(key.into()),
+      creator: vec!["codex:s1".into()],
+      source: Source { agent: "codex".into(), cwd: Some(cwd.into()), ..Default::default() },
+      links: Links { pr: Some(pr.into()), ..Default::default() },
+      ..card(title)
+    };
+    let a = s.create_id(make("PR 42 rev 1", "review:pr-42:1", "https://github.com/org/repo/pull/42", "/work/repo"));
+    let b = s.create_id(make("PR 42 rev 2", "review:pr-42:2", "https://github.com/org/repo/pull/42", "/work/repo"));
+    let answered = s.create_id(make("PR 42 answered", "review:pr-42:ans", "https://github.com/org/repo/pull/42", "/work/repo"));
+    s.answer(&answered, pick_a()).unwrap();
+    let with_msg = s.create_id(make("PR 42 msg", "review:pr-42:msg", "https://github.com/org/repo/pull/42", "/work/repo"));
+    s.owner_message(&with_msg, MessageIn { text: "please check line 5".into(), ..Default::default() }).unwrap();
+    let other_ws = s.create_id(make("PR 42 other ws", "review:pr-42:other", "https://github.com/org/repo/pull/42", "/work/other"));
+
+    let auth = MutationAuth {
+      creator: &["claude:orch".into()],
+      scope: Some(SCOPE_WORKSPACE),
+      caller_dir: Some("/work/repo"),
+      caller_agent: Some("claude"),
+    };
+
+    let dry = s.withdraw_bulk(&[], Some("review:pr-42:"), Some("#42"), "cleanup", &auth, Some(&b), true).unwrap();
+    assert!(dry.dry_run);
+    assert_eq!(dry.matched, vec![a.clone()]);
+    assert!(dry.withdrawn.is_empty());
+    assert_eq!(dry.skipped.len(), 1);
+    assert_eq!(s.get(&a).unwrap().unwrap().state, "open");
+
+    let live = s.withdraw_bulk(&[], None, Some("https://github.com/org/repo/pull/42"), "superseded", &auth, Some(&b), false).unwrap();
+    assert!(!live.dry_run);
+    assert_eq!(live.withdrawn, vec![a.clone()]);
+    assert_eq!(s.get(&a).unwrap().unwrap().state, "closed");
+    assert_eq!(s.get(&b).unwrap().unwrap().state, "open");
+    assert_eq!(s.get(&answered).unwrap().unwrap().state, "answered");
+    assert_eq!(s.get(&with_msg).unwrap().unwrap().state, "open");
+    assert_eq!(s.get(&other_ws).unwrap().unwrap().state, "open");
+
+    let by_ids = s.withdraw_bulk(&[a.clone(), b.clone(), answered.clone()], None, None, "done", &auth, None, false).unwrap();
+    assert_eq!(by_ids.already_withdrawn, vec![a]);
+    assert_eq!(by_ids.withdrawn, vec![b]);
+    assert_eq!(by_ids.skipped.len(), 1);
+    assert_eq!(by_ids.skipped[0].id, answered);
+  }
+
+  #[test]
+  fn pr_head_dedup_prevents_duplicates_across_agents_and_supersede_links_old_cards() {
+    let mut s = mem();
+    let review = |agent: &str, cwd: &str, pr: &str, head: &str, supersede: bool, force_new: Option<bool>| CardIn {
+      kind: "review".into(),
+      title: format!("Review by {agent}"),
+      creator: vec![format!("{agent}:s1")],
+      source: Source { agent: agent.into(), cwd: Some(cwd.into()), ..Default::default() },
+      links: Links { pr: Some(pr.into()), ..Default::default() },
+      diffs: vec![DiffSpec { repo: cwd.into(), base: Some("main".into()), head: Some(head.into()) }],
+      supersede,
+      force_new,
+      ..card("Review")
+    };
+
+    let first = s.create(review("codex", "/work/wt1", "https://github.com/org/repo/pull/77", "abcdef1234567890", false, Some(false))).unwrap();
+    assert_eq!(first.outcome, OUTCOME_CREATED);
+
+    let dup = s.create(review("claude", "/work/wt2", "https://github.com/org/repo/pull/77/files", "abcdef1", false, Some(false))).unwrap();
+    assert_eq!(dup.outcome, OUTCOME_DUPLICATE);
+    assert_eq!(dup.id, first.id);
+    assert!(!dup.fresh);
+    assert_eq!(dup.similar.len(), 1);
+
+    let forced = s.create(review("claude", "/work/wt2", "https://github.com/org/repo/pull/77", "abcdef1", false, Some(true))).unwrap();
+    assert_eq!(forced.outcome, OUTCOME_CREATED);
+    assert_ne!(forced.id, first.id);
+
+    let sup = s.create(review("claude", "/work/wt2", "https://github.com/org/repo/pull/77", "abcdef1234567890", true, Some(false))).unwrap();
+    assert_eq!(sup.outcome, OUTCOME_CREATED);
+    let old_first = s.get(&first.id).unwrap().unwrap();
+    assert_eq!(old_first.state, "closed");
+    let w = old_first.withdrawn.unwrap();
+    assert_eq!(w.reason, format!("Superseded by card {}", sup.id));
+    assert_eq!(w.superseded_by.as_deref(), Some(sup.id.as_str()));
+    assert_eq!(s.get(&forced.id).unwrap().unwrap().state, "closed");
+
+    s.owner_message(&sup.id, MessageIn { text: "owner question".into(), ..Default::default() }).unwrap();
+    let sup2 = s.create(review("codex", "/work/wt1", "https://github.com/org/repo/pull/77", "abcdef1", true, Some(false))).unwrap();
+    assert_eq!(sup2.outcome, OUTCOME_CREATED);
+    assert_eq!(s.get(&sup.id).unwrap().unwrap().state, "open");
   }
 }

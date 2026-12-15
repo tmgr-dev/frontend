@@ -491,6 +491,43 @@ pub(super) fn list_or_empty(cfg: &RunnerConfig) -> Result<Vec<SessionInfo>> {
     }
 }
 
+pub(super) fn list_agents_json() -> Result<serde_json::Value> {
+    let cfg = runner_config()?;
+    let sessions = list_or_empty(&cfg)?;
+    let origins = tmgr_link::store::Paths::from_env()
+        .map(|p| tmgr_link::ownership::origin_labels(&p))
+        .unwrap_or_default();
+    let count = |k: &[StateKind]| {
+        sessions
+            .iter()
+            .filter(|s| k.contains(&s.state.kind))
+            .count()
+    };
+    let summary = json!({
+        "working": count(&[StateKind::Working, StateKind::Starting]),
+        "waiting": count(&[StateKind::Waiting]),
+        "blocked": count(&[StateKind::Blocked]),
+        "exited": count(&[StateKind::Exited]),
+    });
+    let tagged: Vec<serde_json::Value> = sessions
+        .iter()
+        .map(|s| {
+            let mut v = serde_json::to_value(s).unwrap_or_default();
+            if let (Some(origin), Some(m)) = (origins.get(&s.id), v.as_object_mut()) {
+                m.insert("origin".into(), json!(origin));
+            }
+            if let Some(m) = v.as_object_mut() {
+                m.insert(
+                    "unrestricted".into(),
+                    json!(super::manager::is_unrestricted(s)),
+                );
+            }
+            v
+        })
+        .collect();
+    Ok(json!({"sessions": tagged, "summary": summary}))
+}
+
 pub fn span(secs: u64) -> String {
     let (d, h, m) = (secs / 86400, secs % 86400 / 3600, secs % 3600 / 60);
     match (d, h, m) {
