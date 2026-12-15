@@ -401,16 +401,55 @@ impl Hub {
     Ok(n)
   }
 
+  #[cfg(test)]
   pub fn withdraw(&self, id: &str, reason: &str, creator: &[String]) -> Result<(String, &'static str), String> {
-    let (id, outcome) = self.lock().withdraw(id, reason, creator)?;
+    self.withdraw_with(id, reason, &super::store::MutationAuth { creator, ..Default::default() }, None)
+  }
+
+  pub fn withdraw_with(
+    &self,
+    id: &str,
+    reason: &str,
+    auth: &super::store::MutationAuth<'_>,
+    superseded_by: Option<&str>,
+  ) -> Result<(String, &'static str), String> {
+    let (id, outcome) = self.lock().withdraw_with(id, reason, auth, superseded_by)?;
     if outcome == OUTCOME_WITHDRAWN {
       self.changed(Change::Updated);
     }
     Ok((id, outcome))
   }
 
+  #[allow(clippy::too_many_arguments)]
+  pub fn withdraw_bulk(
+    &self,
+    ids: &[String],
+    key_prefix: Option<&str>,
+    pr: Option<&str>,
+    reason: &str,
+    auth: &super::store::MutationAuth<'_>,
+    superseded_by: Option<&str>,
+    dry_run: bool,
+  ) -> Result<tmgr_ipc::decisions::BulkWithdrawResult, String> {
+    let res = self.lock().withdraw_bulk(ids, key_prefix, pr, reason, auth, superseded_by, dry_run)?;
+    if !res.withdrawn.is_empty() {
+      self.changed(Change::Updated);
+    }
+    Ok(res)
+  }
+
+  #[cfg(test)]
   pub fn set_priority(&self, id: &str, priority: &str, creator: &[String]) -> Result<(String, &'static str), String> {
-    let (id, outcome) = self.lock().set_priority(id, priority, creator)?;
+    self.set_priority_with(id, priority, &super::store::MutationAuth { creator, ..Default::default() })
+  }
+
+  pub fn set_priority_with(
+    &self,
+    id: &str,
+    priority: &str,
+    auth: &super::store::MutationAuth<'_>,
+  ) -> Result<(String, &'static str), String> {
+    let (id, outcome) = self.lock().set_priority_with(id, priority, auth)?;
     if outcome == OUTCOME_UPDATED {
       self.changed(Change::Updated);
     }

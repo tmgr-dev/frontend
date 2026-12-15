@@ -86,11 +86,8 @@ export const linkSections = (links: CardLinks): LinkSection[] => {
 	});
 };
 
-export const updatedLabel = (ms: number): string =>
-	new Date(ms).toLocaleTimeString(currentLocale(), {
-		hour: '2-digit',
-		minute: '2-digit',
-	});
+export const updatedLabel = (ms: number, now: number = Date.now()): string =>
+	messageTimeLabel(ms, now);
 
 const SNIPPET_MAX = 120;
 

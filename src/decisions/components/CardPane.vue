@@ -41,9 +41,22 @@
 				data-listen
 				>{{ listen }}</span
 			>
-			<span v-if="card.updated_ms" class="upd">{{
-				$t('decisions.card.updatedAt', { time: updatedLabel(card.updated_ms) })
-			}}</span>
+			<span
+				v-if="card.updated_ms"
+				class="upd"
+				:title="messageFullLabel(card.updated_ms)"
+				>{{
+					$t('decisions.card.updatedAt', {
+						time: updatedLabel(card.updated_ms),
+					})
+				}}</span
+			>
+			<span
+				v-else-if="card.created_ms"
+				class="upd"
+				:title="messageFullLabel(card.created_ms)"
+				>{{ updatedLabel(card.created_ms) }}</span
+			>
 			<span v-if="position > 0">{{
 				$t('decisions.card.position', { position, total })
 			}}</span>
@@ -256,6 +269,7 @@
 		priorityLabel,
 		linkLabel,
 		linkSections,
+		messageFullLabel,
 		recommendedOption,
 		sourceLabel,
 		updatedLabel,
@@ -412,6 +426,7 @@
 			sourceLabel,
 			linkLabel,
 			isHttpUrl,
+			messageFullLabel,
 			updatedLabel,
 			openLink(url: string) {
 				this.$emit('open-link', url);

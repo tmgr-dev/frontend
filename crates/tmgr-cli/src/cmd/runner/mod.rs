@@ -723,10 +723,21 @@ pub fn is_down(e: &io::Error) -> bool {
     )
 }
 
+pub fn list_agents_json() -> Result<serde_json::Value> {
+    ops::list_agents_json()
+}
+
 pub fn rerr(e: io::Error) -> Error {
     if is_down(&e) {
         return Error::new(Kind::Offline, "the runner is not running")
             .hint(format!("{} runner start", bin()));
+    }
+    if e.kind() == io::ErrorKind::PermissionDenied {
+        return Error::new(
+            Kind::Forbidden,
+            "permission denied accessing the TMGR runner socket (sandboxed environment)",
+        )
+        .hint("use the TMGR MCP tool `list_agents` for read-only session visibility, or run outside the sandbox");
     }
     if matches!(
         e.kind(),
@@ -788,4 +799,27 @@ pub fn bin() -> String {
                     .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
         })
         .unwrap_or_else(|| "tmgr".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rerr_maps_permission_denied_to_forbidden_with_list_agents_hint() {
+        let err = rerr(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Operation not permitted (os error 1)",
+        ));
+        assert_eq!(err.kind, Kind::Forbidden);
+        assert!(err.message.contains("sandboxed"), "{}", err.message);
+        assert!(
+            err.hint
+                .as_deref()
+                .unwrap_or_default()
+                .contains("list_agents"),
+            "{:?}",
+            err.hint
+        );
+    }
 }

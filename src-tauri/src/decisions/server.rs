@@ -176,14 +176,41 @@ fn dispatch(hub: &Arc<Hub>, op: Op, stream: &UnixStream) -> Response {
         .reassign_pending(&card_id, runner_session.as_deref(), reason.as_deref())
         .map(|(card_id, event)| Response { ok: true, card_id: Some(card_id), event: Some(event), ..Default::default() }),
     ),
-    Op::Withdraw { card_id, reason, creator } => done(hub.withdraw(&card_id, &reason, &creator).map(|(card_id, outcome)| Response {
-      ok: true,
-      card_id: Some(card_id),
-      outcome: Some(outcome.to_owned()),
-      ..Default::default()
-    })),
-    Op::SetPriority { card_id, priority, creator } => {
-      done(hub.set_priority(&card_id, &priority, &creator).map(|(card_id, outcome)| Response {
+    Op::Withdraw { card_id, reason, creator, scope, caller_dir, caller_agent, superseded_by } => {
+      let auth = super::store::MutationAuth {
+        creator: &creator,
+        scope: scope.as_deref(),
+        caller_dir: caller_dir.as_deref(),
+        caller_agent: caller_agent.as_deref(),
+      };
+      done(hub.withdraw_with(&card_id, &reason, &auth, superseded_by.as_deref()).map(|(card_id, outcome)| Response {
+        ok: true,
+        card_id: Some(card_id),
+        outcome: Some(outcome.to_owned()),
+        ..Default::default()
+      }))
+    }
+    Op::BulkWithdraw { ids, key_prefix, pr, reason, creator, scope, caller_dir, caller_agent, superseded_by, dry_run } => {
+      let auth = super::store::MutationAuth {
+        creator: &creator,
+        scope: scope.as_deref(),
+        caller_dir: caller_dir.as_deref(),
+        caller_agent: caller_agent.as_deref(),
+      };
+      done(
+        hub
+          .withdraw_bulk(&ids, key_prefix.as_deref(), pr.as_deref(), &reason, &auth, superseded_by.as_deref(), dry_run)
+          .map(|bulk_withdraw| Response { ok: true, bulk_withdraw: Some(bulk_withdraw), ..Default::default() }),
+      )
+    }
+    Op::SetPriority { card_id, priority, creator, scope, caller_dir, caller_agent } => {
+      let auth = super::store::MutationAuth {
+        creator: &creator,
+        scope: scope.as_deref(),
+        caller_dir: caller_dir.as_deref(),
+        caller_agent: caller_agent.as_deref(),
+      };
+      done(hub.set_priority_with(&card_id, &priority, &auth).map(|(card_id, outcome)| Response {
         ok: true,
         card_id: Some(card_id),
         outcome: Some(outcome.to_owned()),
@@ -1041,5 +1068,65 @@ mod tests {
     let token = std::fs::read_to_string(r.dir.join(TOKEN)).unwrap();
     let resp = raw(&r.dir, &format!(r#"{{"v":1,"token":"{}","op":"from_the_future"}}"#, token.trim()));
     assert!(resp.contains("bad request"), "{resp}");
+  }
+
+  #[test]
+  fn workspace_withdraw_priority_and_bulk_withdraw_work_over_the_socket() {
+    let r = rig();
+    let c = Client::open_in(&r.dir).unwrap();
+    let mut a = card("Codex PR 9");
+    a.creator = vec!["codex:s1".into()];
+    a.source.cwd = Some("/work/repo".into());
+    a.key = Some("review:9:a".into());
+    a.links.pr = Some("https://github.com/org/repo/pull/9".into());
+    let id_a = c.create(a).unwrap();
+
+    let mut b = card("Codex PR 9 b");
+    b.creator = vec!["codex:s1".into()];
+    b.source.cwd = Some("/work/repo".into());
+    b.key = Some("review:9:b".into());
+    b.links.pr = Some("https://github.com/org/repo/pull/9".into());
+    let id_b = c.create(b).unwrap();
+
+    let orch = vec!["claude:orch".to_owned()];
+    assert_eq!(
+      c.set_priority_with(&id_a, "high", &orch, Some("workspace"), Some("/work/repo"), Some("claude")).unwrap(),
+      "updated"
+    );
+    let dry = c
+      .withdraw_bulk(&tmgr_ipc::decisions::BulkWithdrawRequest {
+        ids: &[],
+        key_prefix: Some("review:9:"),
+        pr: Some("#9"),
+        reason: "cleanup",
+        creator: &orch,
+        scope: Some("workspace"),
+        caller_dir: Some("/work/repo"),
+        caller_agent: Some("claude"),
+        superseded_by: Some(&id_b),
+        dry_run: true,
+      })
+      .unwrap();
+    assert!(dry.dry_run);
+    assert_eq!(dry.matched, vec![id_a.clone()]);
+
+    let live = c
+      .withdraw_bulk(&tmgr_ipc::decisions::BulkWithdrawRequest {
+        ids: &[],
+        key_prefix: Some("review:9:"),
+        pr: Some("#9"),
+        reason: "cleanup",
+        creator: &orch,
+        scope: Some("workspace"),
+        caller_dir: Some("/work/repo"),
+        caller_agent: Some("claude"),
+        superseded_by: Some(&id_b),
+        dry_run: false,
+      })
+      .unwrap();
+    assert_eq!(live.withdrawn, vec![id_a.clone()]);
+    let w = r.hub.get(&id_a).unwrap().withdrawn.unwrap();
+    assert_eq!(w.superseded_by.as_deref(), Some(id_b.as_str()));
+    assert_eq!(r.hub.get(&id_b).unwrap().state, "open");
   }
 }

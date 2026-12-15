@@ -26,6 +26,10 @@ pub const OUTCOME_CREATED: &str = "created";
 pub const OUTCOME_UPDATED: &str = "updated";
 pub const OUTCOME_FINAL: &str = "final";
 pub const OUTCOME_SIMILAR: &str = "similar";
+pub const OUTCOME_DUPLICATE: &str = "duplicate";
+pub const SCOPE_CREATOR: &str = "creator";
+pub const SCOPE_WORKSPACE: &str = "workspace";
+pub const MAX_BULK_WITHDRAW: usize = 100;
 pub const UNAUTHORIZED: &str = "unauthorized";
 pub const BAD_REQUEST: &str = "bad request";
 pub const MAX_WAIT_MS: u64 = 3_600_000;
@@ -377,6 +381,10 @@ pub struct Event {
     pub approved: Option<crate::actions::Approved>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<crate::actions::ActionResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
 }
 
 impl Event {
@@ -453,18 +461,54 @@ pub enum Op {
         agent: String,
         session: String,
     },
-    /// The creating session closes its own open card; `reason` is required and shown to the owner.
+    /// Close an open/deferred card; `reason` is required and shown to the owner.
     Withdraw {
         card_id: String,
         reason: String,
         #[serde(default)]
         creator: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller_dir: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller_agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        superseded_by: Option<String>,
+    },
+    /// Withdraw several open/deferred cards by ids, key_prefix, or pr ref.
+    BulkWithdraw {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_prefix: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pr: Option<String>,
+        reason: String,
+        #[serde(default)]
+        creator: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller_dir: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller_agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        superseded_by: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
     },
     SetPriority {
         card_id: String,
         priority: String,
         #[serde(default)]
         creator: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller_dir: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller_agent: Option<String>,
     },
     /// Like `Wait`, over several cards at once: the first card with an event wins.
     WaitAny {
@@ -530,6 +574,48 @@ pub struct DrainedDelivery {
     pub seq: u64,
     pub title: String,
     pub via: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkippedCard {
+    pub id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BulkWithdrawResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawn: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub already_withdrawn: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedCard>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matched: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WithdrawOpts<'a> {
+    pub scope: Option<&'a str>,
+    pub caller_dir: Option<&'a str>,
+    pub caller_agent: Option<&'a str>,
+    pub superseded_by: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BulkWithdrawRequest<'a> {
+    pub ids: &'a [String],
+    pub key_prefix: Option<&'a str>,
+    pub pr: Option<&'a str>,
+    pub reason: &'a str,
+    pub creator: &'a [String],
+    pub scope: Option<&'a str>,
+    pub caller_dir: Option<&'a str>,
+    pub caller_agent: Option<&'a str>,
+    pub superseded_by: Option<&'a str>,
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -653,6 +739,8 @@ pub struct Response {
     pub patch: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bulk_withdraw: Option<BulkWithdrawResult>,
 }
 
 impl Response {
@@ -1086,11 +1174,48 @@ impl Client {
     }
 
     pub fn withdraw(&self, card_id: &str, reason: &str, creator: &[String]) -> io::Result<String> {
+        self.withdraw_with(card_id, reason, creator, &WithdrawOpts::default())
+    }
+
+    pub fn withdraw_with(
+        &self,
+        card_id: &str,
+        reason: &str,
+        creator: &[String],
+        opts: &WithdrawOpts<'_>,
+    ) -> io::Result<String> {
         self.outcome_of(Op::Withdraw {
             card_id: card_id.to_string(),
             reason: reason.to_string(),
             creator: creator.to_vec(),
+            scope: opts.scope.map(str::to_owned),
+            caller_dir: opts.caller_dir.map(str::to_owned),
+            caller_agent: opts.caller_agent.map(str::to_owned),
+            superseded_by: opts.superseded_by.map(str::to_owned),
         })
+    }
+
+    pub fn withdraw_bulk(&self, req: &BulkWithdrawRequest<'_>) -> io::Result<BulkWithdrawResult> {
+        let r = self.call(Op::BulkWithdraw {
+            ids: req.ids.to_vec(),
+            key_prefix: req.key_prefix.map(str::to_owned),
+            pr: req.pr.map(str::to_owned),
+            reason: req.reason.to_string(),
+            creator: req.creator.to_vec(),
+            scope: req.scope.map(str::to_owned),
+            caller_dir: req.caller_dir.map(str::to_owned),
+            caller_agent: req.caller_agent.map(str::to_owned),
+            superseded_by: req.superseded_by.map(str::to_owned),
+            dry_run: req.dry_run,
+        })?;
+        if r.ok {
+            return Ok(r.bulk_withdraw.unwrap_or_default());
+        }
+        let msg = r.error.unwrap_or_else(|| "refused".into());
+        if msg == BAD_REQUEST {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, UPDATE_DESKTOP));
+        }
+        Err(io::Error::other(msg))
     }
 
     pub fn set_priority(
@@ -1099,10 +1224,25 @@ impl Client {
         priority: &str,
         creator: &[String],
     ) -> io::Result<String> {
+        self.set_priority_with(card_id, priority, creator, None, None, None)
+    }
+
+    pub fn set_priority_with(
+        &self,
+        card_id: &str,
+        priority: &str,
+        creator: &[String],
+        scope: Option<&str>,
+        caller_dir: Option<&str>,
+        caller_agent: Option<&str>,
+    ) -> io::Result<String> {
         self.outcome_of(Op::SetPriority {
             card_id: card_id.to_string(),
             priority: priority.to_string(),
             creator: creator.to_vec(),
+            scope: scope.map(str::to_owned),
+            caller_dir: caller_dir.map(str::to_owned),
+            caller_agent: caller_agent.map(str::to_owned),
         })
     }
 
@@ -1831,12 +1971,17 @@ mod tests {
                 card_id: "c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
                 reason: "duplicate".into(),
                 creator: creator.clone(),
+                scope: None,
+                caller_dir: None,
+                caller_agent: None,
+                superseded_by: None,
             },
         };
         let v = serde_json::to_value(&w).unwrap();
         assert_eq!(v["op"], "withdraw");
         assert_eq!(v["reason"], "duplicate");
         assert_eq!(v["creator"], serde_json::json!(["claude:s1", "pid:42"]));
+        assert!(v.get("scope").is_none());
         assert_eq!(serde_json::from_value::<Request>(v).unwrap(), w);
         let p = Request {
             v: PROTO,
@@ -1844,13 +1989,37 @@ mod tests {
             op: Op::SetPriority {
                 card_id: "c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
                 priority: "high".into(),
-                creator,
+                creator: creator.clone(),
+                scope: Some(SCOPE_WORKSPACE.into()),
+                caller_dir: Some("/work/repo".into()),
+                caller_agent: Some("claude".into()),
             },
         };
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["op"], "set_priority");
         assert_eq!(v["priority"], "high");
+        assert_eq!(v["scope"], "workspace");
         assert_eq!(serde_json::from_value::<Request>(v).unwrap(), p);
+        let b = Request {
+            v: PROTO,
+            token: "t".into(),
+            op: Op::BulkWithdraw {
+                ids: vec!["c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()],
+                key_prefix: Some("pr:".into()),
+                pr: Some("#42".into()),
+                reason: "superseded".into(),
+                creator,
+                scope: Some(SCOPE_WORKSPACE.into()),
+                caller_dir: Some("/work/repo".into()),
+                caller_agent: Some("codex".into()),
+                superseded_by: Some("c_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
+                dry_run: true,
+            },
+        };
+        let v = serde_json::to_value(&b).unwrap();
+        assert_eq!(v["op"], "bulk_withdraw");
+        assert_eq!(v["dry_run"], true);
+        assert_eq!(serde_json::from_value::<Request>(v).unwrap(), b);
     }
 
     #[test]

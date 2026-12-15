@@ -66,6 +66,7 @@ fn spec_of(args: &AskArgs) -> std::result::Result<crate::cmd::decisions::Spec, S
         replaces: args.replaces.clone(),
         key: args.key.clone(),
         force_new: None,
+        supersede: false,
         priority: args.priority.clone(),
     })
 }
@@ -83,7 +84,7 @@ pub fn run(ctx: &Ctx, args: &AskArgs) -> Result<Output> {
     };
     use serde_json::json;
     use std::time::{Duration, Instant};
-    use tmgr_ipc::decisions::{OUTCOME_FINAL, OUTCOME_UPDATED};
+    use tmgr_ipc::decisions::{OUTCOME_DUPLICATE, OUTCOME_FINAL, OUTCOME_UPDATED};
 
     let agent = if std::env::var_os("CLAUDECODE").is_some() {
         "claude-code"
@@ -126,6 +127,7 @@ pub fn run(ctx: &Ctx, args: &AskArgs) -> Result<Output> {
         let status = match outcome.as_deref() {
             Some(OUTCOME_UPDATED) => "updated",
             Some(OUTCOME_FINAL) => "already_answered",
+            Some(OUTCOME_DUPLICATE) => "duplicate",
             _ => "created",
         };
         return Ok(Output::new(
