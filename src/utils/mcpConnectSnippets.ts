@@ -13,8 +13,29 @@ export interface McpSnippets {
 }
 
 export const MCP_TOKEN_HEADER = 'X-Smart-Device-Token';
+export const MCP_BEARER_HEADER = 'Authorization';
+export const MCP_PAT_PREFIX = 'tmgr_';
 export const MCP_SERVER_NAME = 'tmgr';
 const DEFAULT_MCP_URL = 'https://api.tmgr.dev/mcp';
+
+export function mcpAuthHeader(token: string): { name: string; value: string } {
+	if (token.startsWith(MCP_PAT_PREFIX)) {
+		return { name: MCP_BEARER_HEADER, value: `Bearer ${token}` };
+	}
+	return { name: MCP_TOKEN_HEADER, value: token };
+}
+
+export function buildAgentTokenLabel(
+	clientLabel: string,
+	locale = 'en',
+	now = new Date(),
+): string {
+	const formattedDate = new Intl.DateTimeFormat(locale, {
+		month: 'short',
+		day: 'numeric',
+	}).format(now);
+	return `${clientLabel} — ${formattedDate}`;
+}
 
 export function resolveMcpUrl(
 	apiBase: string | undefined,
@@ -45,9 +66,11 @@ export function buildMcpSnippets({
 	token,
 	mcpUrl,
 }: McpSnippetInput): McpSnippets {
+	const header = mcpAuthHeader(token);
+
 	const claudeCode = [
 		`claude mcp add --transport http ${MCP_SERVER_NAME} ${shellQuote(mcpUrl)}`,
-		`--header ${shellQuote(`${MCP_TOKEN_HEADER}: ${token}`)}`,
+		`--header ${shellQuote(`${header.name}: ${header.value}`)}`,
 	].join(' \\\n  ');
 
 	const codexToml = [
@@ -55,10 +78,10 @@ export function buildMcpSnippets({
 		`url = ${tomlString(mcpUrl)}`,
 		'',
 		`[mcp_servers.${MCP_SERVER_NAME}.http_headers]`,
-		`${tomlString(MCP_TOKEN_HEADER)} = ${tomlString(token)}`,
+		`${tomlString(header.name)} = ${tomlString(header.value)}`,
 	].join('\n');
 
-	const server = { url: mcpUrl, headers: { [MCP_TOKEN_HEADER]: token } };
+	const server = { url: mcpUrl, headers: { [header.name]: header.value } };
 	const cursorDeeplink = `cursor://anysphere.cursor-deeplink/mcp/install?name=${MCP_SERVER_NAME}&config=${encodeURIComponent(
 		toBase64(JSON.stringify(server)),
 	)}`;
@@ -69,7 +92,7 @@ export function buildMcpSnippets({
 				[MCP_SERVER_NAME]: {
 					type: 'http',
 					url: mcpUrl,
-					headers: { [MCP_TOKEN_HEADER]: token },
+					headers: { [header.name]: header.value },
 				},
 			},
 		},

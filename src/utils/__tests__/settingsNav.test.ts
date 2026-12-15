@@ -38,7 +38,7 @@ const item = (key: string): SettingsNavItem =>
 describe('settingsNavGroups', () => {
 	it('shows every group and item when all flags are on', () => {
 		expect(shape(ALL_ON)).toEqual({
-			Account: ['Profile', 'Notifications', 'Smart Devices', 'Privacy'],
+			Account: ['Profile', 'Notifications', 'MCP & API Keys', 'Privacy'],
 			Workspace: [
 				'General',
 				'Modules',
@@ -54,7 +54,7 @@ describe('settingsNavGroups', () => {
 
 	it('cloud web user with every optional flag off keeps the cloud items', () => {
 		expect(shape(ALL_OFF)).toEqual({
-			Account: ['Profile', 'Notifications', 'Smart Devices', 'Privacy'],
+			Account: ['Profile', 'Notifications', 'MCP & API Keys', 'Privacy'],
 			Workspace: ['General', 'Modules'],
 			Agents: ['Agent work'],
 			App: ['Theme', 'About'],

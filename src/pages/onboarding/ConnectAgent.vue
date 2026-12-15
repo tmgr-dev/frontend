@@ -378,13 +378,16 @@
 </template>
 
 <script lang="ts">
-	import { generateSmartDeviceToken } from '@/actions/tmgr/smart-devices';
+	import {
+		createPersonalAccessToken,
+		listPersonalAccessTokens,
+	} from '@/actions/tmgr/personal-access-tokens';
 	import { getUser } from '@/actions/tmgr/user';
 	import ConnectStatus from '@/components/onboarding/ConnectStatus.vue';
 	import CopyCommand from '@/components/onboarding/CopyCommand.vue';
 	import StarterPrompt from '@/components/onboarding/StarterPrompt.vue';
 	import StillWaiting from '@/components/onboarding/StillWaiting.vue';
-	import { t } from '@/i18n';
+	import { currentLocale, t } from '@/i18n';
 	import { planConnect } from '@/onboarding/connectPlan';
 	import { steps } from '@/onboarding/flow';
 	import type { FactsPoller } from '@/onboarding/poller';
@@ -393,7 +396,11 @@
 	import { onboardingApi } from '@/tours/api';
 	import { tourBus } from '@/tours/events';
 	import { useTours } from '@/tours/useTours';
-	import { buildMcpSnippets, resolveMcpUrl } from '@/utils/mcpConnectSnippets';
+	import {
+		buildAgentTokenLabel,
+		buildMcpSnippets,
+		resolveMcpUrl,
+	} from '@/utils/mcpConnectSnippets';
 	import { Check } from 'lucide-vue-next';
 	import { computed, defineComponent, onBeforeUnmount, ref, watch } from 'vue';
 	import { useRouter } from 'vue-router';
@@ -456,6 +463,7 @@
 			let unmounted = false;
 			let connectPoller: FactsPoller | null = null;
 			let runsPoller: FactsPoller | null = null;
+			let mintedPatId: number | string | null = null;
 
 			const localOnly = computed(() => !!store.getters.isLocalOnly);
 			const modulesKnown = computed(
@@ -563,6 +571,14 @@
 				if (connectPoller) return;
 				connectPoller = createFactsPoller({
 					...pollerDeps,
+					fetchFacts: async () => {
+						if (mintedPatId == null) return { mcp_first_call_at: null };
+						const items = await listPersonalAccessTokens();
+						const used = items.find(
+							(item) => item.id === mintedPatId && item.last_used_at,
+						);
+						return { mcp_first_call_at: used?.last_used_at ?? null };
+					},
 					keys: ['mcp_first_call_at'],
 					onFacts: (facts) => {
 						if (!facts.mcp_first_call_at || connected.value) return;
@@ -585,10 +601,15 @@
 			const mint = async () => {
 				tokenMode.value = 'loading';
 				try {
-					const response = await generateSmartDeviceToken();
+					const label = buildAgentTokenLabel(
+						clientLabel.value,
+						currentLocale(),
+					);
+					const response = await createPersonalAccessToken({ label });
 					if (unmounted) return;
-					const value = response?.data?.token;
+					const value = response?.token;
 					if (!value) throw new Error('empty token');
+					mintedPatId = response?.item?.id ?? null;
 					token.value = value;
 					fresh.value = true;
 					tokenMode.value = 'ready';
@@ -654,20 +675,16 @@
 					return;
 				planning = true;
 				tokenMode.value = 'checking';
-				const plan = await planConnect({ getUser, fetchFacts });
+				const plan = await planConnect({ getUser });
 				planning = false;
 				if (unmounted) return;
 				if (plan === 'user-error') {
 					tokenMode.value = 'user-error';
 					return;
 				}
-				if (plan === 'reconnect') {
-					tokenMode.value = 'reconnect';
-					return;
-				}
+				await mint();
+				if (unmounted) return;
 				startConnectPoller();
-				if (plan === 'choose') tokenMode.value = 'choose';
-				else await mint();
 			};
 
 			const retryPlan = () => void begin();

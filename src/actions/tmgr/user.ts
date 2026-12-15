@@ -24,6 +24,9 @@ export interface User {
 	email_verified?: boolean;
 	email_verified_at?: string | null;
 	desktop_app_seen_at?: string | null;
+	has_smart_device_token?: boolean | null;
+	smart_device_token_created_at?: string | null;
+	smart_device_token?: string | null;
 	settings: FormSetting[];
 }
 
