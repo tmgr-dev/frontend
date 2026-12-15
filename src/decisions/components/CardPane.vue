@@ -258,30 +258,30 @@
 		listenHint,
 		listenLabel,
 		listenState,
-		reopenedNotice,
 		unpickedLabel,
+		reopenedNotice,
 		type CardMode,
 		type ListenState,
 	} from '../answer';
-	import { managerFocusRoom } from '../api';
-	import { copyClick, renderWithCopy } from '../copy';
 	import {
 		isHttpUrl,
 		kindLabel,
+		priorityLabel,
 		linkLabel,
 		linkSections,
 		messageFullLabel,
-		priorityLabel,
 		recommendedOption,
 		sourceLabel,
 		updatedLabel,
 	} from '../format';
 	import { isSubmitKey } from '../keys';
+	import { copyClick, renderWithCopy } from '../copy';
 	import { clickedHttpLink } from '../markdown';
-	import { reconcileSelection } from '../selection';
-	import type { AnswerChoice, CardOption, CardView } from '../types';
-	import ActionPanel from './ActionPanel.vue';
+	import { managerFocusRoom } from '../api';
 	import CopyButton from './CopyButton.vue';
+	import { reconcileSelection } from '../selection';
+	import ActionPanel from './ActionPanel.vue';
+	import type { AnswerChoice, CardOption, CardView } from '../types';
 
 	const PICK_DELAY_MS = 180;
 	const FREE_MAX_HEIGHT = 240;
@@ -305,8 +305,7 @@
 				chatError: '',
 				FACT_GLYPH: { ok: '✓', bad: '✗', wait: '◷' },
 				selected: (this.noteForDraft || recommended?.id || null) as
-					| string
-					| null,
+					string | null,
 				noteFor: (this.noteForDraft || null) as string | null,
 				note: this.noteDraft,
 				freeText: this.freeDraft,
@@ -370,7 +369,7 @@
 			},
 			finalDetail(): string {
 				const { state, closed_reason: reason, withdrawn } = this.card;
-				if (state === 'closed') return withdrawn ? '' : reason ?? '';
+				if (state === 'closed') return withdrawn ? '' : (reason ?? '');
 				return answerDetail(this.card);
 			},
 		},
