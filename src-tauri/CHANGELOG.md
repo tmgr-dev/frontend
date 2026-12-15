@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.338 — 2026-12-15
+
+- Manager Voice Call: fixed `Failed to save voice call note: invalid_params: invalid message id` by always allocating valid `m_<32 hex>` wire IDs for persisted voice notes and summaries while preserving logical deduplication.
+- Manager Voice Call: added `"current"` session routing in `send_to_session`, path and manager-status guards in `spawn_session`, and full active-room agent reply relay (up to 1,450 chars) back into live voice calls.
+
 ## 0.9.337 — 2026-12-15
 
 - Manager Chat Header: collapsed the chat header into a clean single-row bar (`Chat | PTY`, `Call`, and `⋯` popover with room telemetry, quick actions, and session controls).
