@@ -3,6 +3,11 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.337 — 2026-12-15
+
+- Manager Chat Header: collapsed the chat header into a clean single-row bar (`Chat | PTY`, `Call`, and `⋯` popover with room telemetry, quick actions, and session controls).
+- Manager Voice Call: added live room context on `call.start` (room metadata, recent decrypted messages, and active sessions), `post_to_chat` notes, deduplicated live action logs in Manager Chat, and rich structured end-of-call summaries.
+
 ## 0.9.336 — 2026-12-15
 
 - Manager Chat: enabled live local and remote PTY (`Chat | PTY`) on Manager rooms when the manager session is running or blocked, and added Start Manager / Restart Manager controls directly in the Manager header and menu.
