@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.267
+
+- Runner & Chat Relay: Enable live remote PTY (`chat.pty_relay.v1`) for Manager rooms (`RoomKind::Manager`) with dedicated `manager_pty` capability advertisement and `StartManagerReq.restart` preserving the active manager's profile and `--top` state. Restart the runner to apply.
+
 ## 1.0.266
 
 - Runner & Chat Relay: Add WebSocket fast-path (`/api/chat-relay/ws`) with automatic exponential-backoff reconnect and seamless HTTP polling fallback, lower remote PTY screen push tick (`100ms` → `25ms`) with immediate wakeup on input, and raise `MAX_UNACKED` (`4` → `16`) for low-latency remote PTY streaming. Restart the runner to apply.
