@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.269
+
+- Runner & OpenCode Chat Tail: Discover resumed/continued older OpenCode sessions by `time_updated >= since_ms` (without re-dumping older history) and automatically bind a unique active terminal-driven (`tmgr attach`) OpenCode session in the same working directory so replies stream into Manager Chat immediately. Restart the runner to apply.
+
 ## 1.0.268
 
 - Decisions & MCP: Added workspace-delegated card management (`--workspace` / `scope: "workspace"` on `tmgr decisions withdraw`, `tmgr decisions priority`, `withdraw_card`, and `set_card_priority`), legacy card withdrawal, bulk withdrawal (`tmgr decisions withdraw --key-prefix/--pr/--dry-run [ID...]` and MCP `withdraw_cards`), cross-agent PR + head SHA dedup & `superseded_by` linkage, read-only `list_agents` MCP tool, and actionable `EPERM` sandbox diagnostics in `tmgr agents`. Needs Desktop 0.9.339 for server-side Decisions support.
