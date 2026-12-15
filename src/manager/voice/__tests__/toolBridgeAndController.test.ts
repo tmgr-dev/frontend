@@ -1,3 +1,4 @@
+import { reactive } from 'vue';
 import type { ChatMessage, RoomInfo } from '../../types';
 import type { VoiceAudioEngine } from '../audioEngine';
 import {
@@ -90,6 +91,14 @@ describe('executeVoiceTool', () => {
 			deps,
 		);
 		expect(spawnRes.ok).toBe(true);
+		expect(spawnRes.data).toEqual(
+			expect.objectContaining({
+				state: 'started',
+				session_id: 'sess-new',
+				proposal_sent: true,
+				note: expect.any(String),
+			}),
+		);
 		expect(deps.spawnSession).toHaveBeenCalledWith(
 			expect.objectContaining({
 				folder: '/repo/app',
@@ -136,6 +145,168 @@ describe('executeVoiceTool', () => {
 		const emptyRes = await executeVoiceTool('post_to_chat', {}, deps);
 		expect(emptyRes.ok).toBe(false);
 		expect(emptyRes.error).toContain('markdown');
+	});
+
+	it('spawn_session rejects existing session names/IDs, non-paths, and stopped Managers', async () => {
+		const sessionRoom = makeRoom({
+			room: { kind: 'session', machine: 'mac', session: 'sess-1' },
+			title: 'API Refactor',
+		});
+		const stoppedManager = makeRoom({
+			room: { kind: 'manager', machine: 'mac' },
+			title: 'Manager',
+			manager_running: false,
+			state: 'stopped',
+		});
+		const expiredManager = makeRoom({
+			room: { kind: 'manager', machine: 'box2' },
+			title: 'Manager box2',
+			state: 'expired',
+		});
+		const runningManager = makeRoom({
+			room: { kind: 'manager', machine: 'box3' },
+			title: 'Manager box3',
+			manager_running: true,
+			state: 'working',
+		});
+
+		const deps = makeDeps([
+			sessionRoom,
+			stoppedManager,
+			expiredManager,
+			runningManager,
+		]);
+
+		// Matches existing session title
+		const byTitle = await executeVoiceTool(
+			'spawn_session',
+			{ workspace: 'API Refactor', prompt: 'do work' },
+			deps,
+		);
+		expect(byTitle.ok).toBe(false);
+		expect(byTitle.error).toContain('send_to_session(session_id="sess-1"');
+		expect(deps.spawnSession).not.toHaveBeenCalled();
+
+		// Matches existing session id
+		const byId = await executeVoiceTool(
+			'spawn_session',
+			{ workspace: 'sess-1', prompt: 'do work' },
+			deps,
+		);
+		expect(byId.ok).toBe(false);
+		expect(byId.error).toContain('send_to_session(session_id="sess-1"');
+		expect(deps.spawnSession).not.toHaveBeenCalled();
+
+		// Non-path workspace
+		const nonPath = await executeVoiceTool(
+			'spawn_session',
+			{ workspace: 'my-project', prompt: 'do work' },
+			deps,
+		);
+		expect(nonPath.ok).toBe(false);
+		expect(nonPath.error).toContain('filesystem path');
+		expect(deps.spawnSession).not.toHaveBeenCalled();
+
+		// Stopped target Manager (mac via defaultMachine)
+		const stoppedRes = await executeVoiceTool(
+			'spawn_session',
+			{ workspace: '~/projects/app', prompt: 'do work' },
+			deps,
+		);
+		expect(stoppedRes.ok).toBe(false);
+		expect(stoppedRes.error).toContain('stopped');
+		expect(deps.spawnSession).not.toHaveBeenCalled();
+
+		// Expired target Manager (explicit machine)
+		const expiredRes = await executeVoiceTool(
+			'spawn_session',
+			{ workspace: 'C:\\repo\\app', machine: 'box2', prompt: 'do work' },
+			deps,
+		);
+		expect(expiredRes.ok).toBe(false);
+		expect(expiredRes.error).toContain('expired');
+		expect(deps.spawnSession).not.toHaveBeenCalled();
+
+		// Running target Manager with proposed result returns proposal_sent + honest note
+		(deps.spawnSession as jest.Mock).mockResolvedValueOnce({
+			state: 'proposed',
+			card_id: 'card-1',
+		});
+		const proposedRes = await executeVoiceTool(
+			'spawn_session',
+			{ workspace: '~\\repo\\app', machine: 'box3', prompt: 'do work' },
+			deps,
+		);
+		expect(proposedRes.ok).toBe(true);
+		expect(proposedRes.data).toEqual(
+			expect.objectContaining({
+				state: 'proposed',
+				card_id: 'card-1',
+				proposal_sent: true,
+				note: expect.stringContaining('not running yet'),
+			}),
+		);
+	});
+
+	it('send_to_session resolves empty, "current", "this", and "here" to active session room only', async () => {
+		const sessionRoom = makeRoom({
+			room: { kind: 'session', machine: 'mac', session: 'sess-1' },
+		});
+		const managerRoom = makeRoom({
+			room: { kind: 'manager', machine: 'mac' },
+			title: 'Manager',
+		});
+		const deps = {
+			...makeDeps([sessionRoom, managerRoom]),
+			activeRoom: () => sessionRoom.room,
+		};
+
+		for (const alias of ['', 'current', 'this', 'here', 'CURRENT']) {
+			const res = await executeVoiceTool(
+				'send_to_session',
+				{ session_id: alias, message: `ping ${alias}` },
+				deps,
+			);
+			expect(res.ok).toBe(true);
+			expect(res.data).toEqual(
+				expect.objectContaining({ sent: true, session_id: 'sess-1' }),
+			);
+		}
+		expect(deps.sendMessage).toHaveBeenCalledTimes(5);
+
+		// Manager active room must NOT resolve "current"
+		const mgrDeps = {
+			...makeDeps([sessionRoom, managerRoom]),
+			activeRoom: () => managerRoom.room,
+		};
+		const mgrRes = await executeVoiceTool(
+			'send_to_session',
+			{ session_id: 'current', message: 'hello' },
+			mgrDeps,
+		);
+		expect(mgrRes.ok).toBe(false);
+		expect(mgrRes.error).toContain('session_id');
+		expect(mgrDeps.sendMessage).not.toHaveBeenCalled();
+
+		// Must NOT fall back to a same-session-id room on a different machine
+		const otherMachineRoom = makeRoom({
+			room: { kind: 'session', machine: 'other-box', session: 'sess-1' },
+			title: 'Other Box Session',
+		});
+		const crossMachineDeps = {
+			...makeDeps([otherMachineRoom]),
+			activeRoom: () => sessionRoom.room,
+		};
+		const crossRes = await executeVoiceTool(
+			'send_to_session',
+			{ session_id: 'current', message: 'stay on mac' },
+			crossMachineDeps,
+		);
+		expect(crossRes.ok).toBe(true);
+		expect(crossMachineDeps.sendMessage).toHaveBeenCalledWith({
+			room: { kind: 'session', machine: 'mac', session: 'sess-1' },
+			body_md: 'stay on mac',
+		});
 	});
 });
 
@@ -861,5 +1032,285 @@ describe('createVoiceCallController', () => {
 		);
 		await Promise.all([p1, p2]);
 		expect(ctrl.state.phase).toBe('idle');
+	});
+
+	it('relays new non-owner / non-voice-call replies in the active call room up to 1450 chars, deduplicated by message id', async () => {
+		let handlers: VoiceTransportHandlers | null = null;
+		const sent: Array<Record<string, unknown>> = [];
+		const transport: VoiceCallTransport = {
+			connect: async (h) => {
+				handlers = h;
+			},
+			send: async (raw) => {
+				sent.push(JSON.parse(raw));
+			},
+			close: async () => undefined,
+		};
+
+		const fakeAudio = {
+			start: jest.fn().mockResolvedValue(undefined),
+			stop: jest.fn().mockResolvedValue(undefined),
+			setMuted: jest.fn(),
+			setAssistantSpeaking: jest.fn(),
+			enqueuePlayback: jest.fn(),
+			clearPlayback: jest.fn(),
+			listDevices: jest.fn().mockResolvedValue({ inputs: [], outputs: [] }),
+			setInputDevice: jest.fn().mockResolvedValue(undefined),
+			setOutputDevice: jest.fn().mockResolvedValue(undefined),
+		} as unknown as VoiceAudioEngine;
+
+		const room = makeRoom({
+			room: { kind: 'session', machine: 'mac', session: 'sess-1' },
+			title: 'API Refactor',
+			state: 'working',
+		});
+		const otherRoom = makeRoom({
+			room: { kind: 'session', machine: 'mac', session: 'sess-2' },
+			title: 'Other',
+			state: 'working',
+		});
+
+		const messagesByRoom = reactive<Record<string, ChatMessage[]>>({
+			'session:mac:sess-1': [
+				{
+					v: 1,
+					id: 'm_pre_call',
+					room: room.room,
+					author: { kind: 'session', id: 'sess-1' },
+					ts_ms: 1000,
+					kind: 'text',
+					body_md: 'Pre-call message should not be relayed',
+				},
+			],
+		});
+
+		const ctrl = createVoiceCallController({
+			createTransport: () => transport,
+			audioEngine: fakeAudio,
+			getRooms: () => [room, otherRoom],
+			getRoomMessages: (r) =>
+				messagesByRoom[
+					r.kind === 'manager'
+						? `manager:${r.machine}`
+						: `session:${r.machine}:${r.session ?? ''}`
+				] ?? [],
+		});
+
+		await ctrl.startCall({ callId: 'vc_relay', originRoom: room.room });
+
+		// Reply arriving while still connecting (before call.ready) must be flushed on connect
+		messagesByRoom['session:mac:sess-1'].push({
+			v: 1,
+			id: 'm_during_connecting',
+			room: room.room,
+			author: { kind: 'session', id: 'sess-1' },
+			ts_ms: 1500,
+			kind: 'text',
+			body_md: 'Arrived while connecting',
+		});
+
+		handlers!.onMessage(
+			JSON.stringify({
+				type: 'call.ready',
+				call_id: 'vc_relay',
+				provider: 'openai',
+				sample_rate: 24000,
+				server_time_ms: 1,
+			} satisfies ServerWireMessage),
+		);
+
+		const longReply = 'A'.repeat(1600);
+		// Reactive update with: equal-timestamp pre-call history prepended before baseline,
+		// owner message, voice-call note, system message, and valid agent reply
+		messagesByRoom['session:mac:sess-1'] = [
+			{
+				v: 1,
+				id: 'm_older_same_ms',
+				room: room.room,
+				author: { kind: 'session', id: 'sess-1' },
+				ts_ms: 1000,
+				kind: 'text',
+				body_md: 'Equal-timestamp pre-call history from loadOlder',
+			},
+			...messagesByRoom['session:mac:sess-1'],
+			{
+				v: 1,
+				id: 'm_owner',
+				room: room.room,
+				author: { kind: 'owner', id: 'owner' },
+				ts_ms: 2000,
+				kind: 'text',
+				body_md: 'Owner prompt',
+			},
+			{
+				v: 1,
+				id: 'm_voice_note',
+				room: room.room,
+				author: { kind: 'manager', id: 'voice-call' },
+				ts_ms: 2100,
+				kind: 'text',
+				body_md: '**Voice Call Summary**',
+			},
+			{
+				v: 1,
+				id: 'm_sys',
+				room: room.room,
+				author: { kind: 'system', id: 'sys' },
+				ts_ms: 2150,
+				kind: 'text',
+				body_md: 'System notice',
+			},
+			{
+				v: 1,
+				id: 'm_agent_reply',
+				room: room.room,
+				author: { kind: 'session', id: 'sess-1' },
+				ts_ms: 2200,
+				kind: 'text',
+				body_md: longReply,
+			},
+		];
+
+		// In-place push (without replacing array reference) also triggers relay, even with clock skew
+		messagesByRoom['session:mac:sess-1'].push({
+			v: 1,
+			id: 'm_pushed_reply',
+			room: room.room,
+			author: { kind: 'session', id: 'sess-1' },
+			ts_ms: 950,
+			kind: 'text',
+			body_md: 'In-place pushed reply',
+		});
+
+		// Re-syncing the same reply via syncRoomMessages and syncRooms must not duplicate
+		ctrl.syncRoomMessages(room.room, messagesByRoom['session:mac:sess-1']);
+		ctrl.syncRooms([
+			{
+				...room,
+				last: messagesByRoom['session:mac:sess-1'][
+					messagesByRoom['session:mac:sess-1'].length - 1
+				],
+			},
+		]);
+
+		// Message in another room must not be relayed
+		ctrl.syncRoomMessages(otherRoom.room, [
+			{
+				v: 1,
+				id: 'm_other_room',
+				room: otherRoom.room,
+				author: { kind: 'session', id: 'sess-2' },
+				ts_ms: 2300,
+				kind: 'text',
+				body_md: 'Other room reply',
+			},
+		]);
+
+		await new Promise((r) => setTimeout(r, 0));
+
+		const sessionEvents = sent.filter((m) => m.type === 'session.event');
+		expect(sessionEvents).toHaveLength(3);
+		expect(sessionEvents[0]).toEqual({
+			type: 'session.event',
+			session_id: 'sess-1',
+			name: 'API Refactor',
+			event: 'completed',
+			summary: 'Arrived while connecting',
+		});
+		expect(sessionEvents[1]).toEqual({
+			type: 'session.event',
+			session_id: 'sess-1',
+			name: 'API Refactor',
+			event: 'completed',
+			summary: 'A'.repeat(1450),
+		});
+		expect(sessionEvents[2]).toEqual({
+			type: 'session.event',
+			session_id: 'sess-1',
+			name: 'API Refactor',
+			event: 'completed',
+			summary: 'In-place pushed reply',
+		});
+
+		await ctrl.dispose();
+	});
+
+	it('send_to_session "current" inside controller always resolves to active call originRoom, ignoring injected toolDeps.activeRoom', async () => {
+		let handlers: VoiceTransportHandlers | null = null;
+		const transport: VoiceCallTransport = {
+			connect: async (h) => {
+				handlers = h;
+			},
+			send: async () => undefined,
+			close: async () => undefined,
+		};
+		const fakeAudio = {
+			start: jest.fn().mockResolvedValue(undefined),
+			stop: jest.fn().mockResolvedValue(undefined),
+			setMuted: jest.fn(),
+			setAssistantSpeaking: jest.fn(),
+			enqueuePlayback: jest.fn(),
+			clearPlayback: jest.fn(),
+			listDevices: jest.fn().mockResolvedValue({ inputs: [], outputs: [] }),
+			setInputDevice: jest.fn().mockResolvedValue(undefined),
+			setOutputDevice: jest.fn().mockResolvedValue(undefined),
+		} as unknown as VoiceAudioEngine;
+
+		const callRoom = makeRoom({
+			room: { kind: 'session', machine: 'mac', session: 'sess-call' },
+			title: 'Call Room',
+		});
+		const uiRoom = makeRoom({
+			room: { kind: 'session', machine: 'mac', session: 'sess-ui' },
+			title: 'UI Room',
+		});
+		const sendMessage = jest.fn().mockResolvedValue({
+			v: 1,
+			id: 'm_1',
+			room: callRoom.room,
+			author: { kind: 'owner', id: 'owner' },
+			ts_ms: 1,
+			kind: 'text',
+			body_md: 'hi',
+		});
+
+		const ctrl = createVoiceCallController({
+			createTransport: () => transport,
+			audioEngine: fakeAudio,
+			getRooms: () => [callRoom, uiRoom],
+			toolDeps: {
+				listRooms: jest.fn().mockResolvedValue([callRoom, uiRoom]),
+				readHistory: jest.fn().mockResolvedValue([]),
+				spawnSession: jest.fn(),
+				sendMessage,
+				activeRoom: () => uiRoom.room,
+			},
+		});
+
+		await ctrl.startCall({ callId: 'vc_origin', originRoom: callRoom.room });
+		handlers!.onMessage(
+			JSON.stringify({
+				type: 'call.ready',
+				call_id: 'vc_origin',
+				provider: 'openai',
+				sample_rate: 24000,
+				server_time_ms: 1,
+			} satisfies ServerWireMessage),
+		);
+		handlers!.onMessage(
+			JSON.stringify({
+				type: 'tool.request',
+				tool_call_id: 'tc_cur',
+				name: 'send_to_session',
+				args: { session_id: 'current', message: 'Check status' },
+			} satisfies ServerWireMessage),
+		);
+		await new Promise((r) => setTimeout(r, 0));
+
+		expect(sendMessage).toHaveBeenCalledWith({
+			room: callRoom.room,
+			body_md: 'Check status',
+		});
+		await ctrl.dispose();
 	});
 });

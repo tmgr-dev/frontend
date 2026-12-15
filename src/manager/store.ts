@@ -393,8 +393,10 @@ export const createManagerStore = (api: ManagerApi) => {
 	};
 
 	const unsent = new Set<string>();
+	const VALID_WIRE_MSG_ID = /^m_[0-9a-f]{32}$/;
 	const persistedVoiceSummaries = new Set<string>();
 	const inFlightVoiceSummaries = new Set<string>();
+	const voiceWireIds = new Map<string, string>();
 
 	const sendWithin = (ms: number, params: Parameters<ManagerApi['send']>[0]) =>
 		new Promise<ChatMessage>((resolve, reject) => {
@@ -2959,19 +2961,35 @@ export const createManagerStore = (api: ManagerApi) => {
 
 		appendLocalMessage(room: RoomRef, id: string, bodyMd: string): ChatMessage {
 			const key = roomKey(room);
+			const dedupKey = id;
+			let wireId = VALID_WIRE_MSG_ID.test(id) ? id : voiceWireIds.get(dedupKey);
+			if (!wireId) {
+				wireId = newMessageId();
+				voiceWireIds.set(dedupKey, wireId);
+			}
 			const existing = (store.messagesByRoom[key] ?? []).find(
-				(m) => m.id === id,
+				(m) => m.id === wireId,
 			);
 			if (
-				existing &&
-				(persistedVoiceSummaries.has(id) || inFlightVoiceSummaries.has(id))
+				persistedVoiceSummaries.has(dedupKey) ||
+				inFlightVoiceSummaries.has(dedupKey)
 			) {
-				return existing;
+				return (
+					existing ?? {
+						v: 1,
+						id: wireId,
+						room,
+						author: { kind: 'manager', id: 'voice-call' },
+						ts_ms: Date.now(),
+						kind: 'text',
+						body_md: bodyMd,
+					}
+				);
 			}
 			const tsMs = existing?.ts_ms ?? Date.now();
 			const msg: ChatMessage = existing ?? {
 				v: 1,
-				id,
+				id: wireId,
 				room,
 				author: { kind: 'manager', id: 'voice-call' },
 				ts_ms: tsMs,
@@ -2985,19 +3003,19 @@ export const createManagerStore = (api: ManagerApi) => {
 			}
 			const retryDelays = [1500, 4000, 10000];
 			const persist = (attempt: number) => {
-				inFlightVoiceSummaries.add(id);
+				inFlightVoiceSummaries.add(dedupKey);
 				void api
-					.send({ id, ts_ms: tsMs, room, body_md: bodyMd })
+					.send({ id: wireId, ts_ms: tsMs, room, body_md: bodyMd })
 					.then((saved) => {
-						persistedVoiceSummaries.add(id);
-						inFlightVoiceSummaries.delete(id);
-						replaceRow(key, id, saved);
+						persistedVoiceSummaries.add(dedupKey);
+						inFlightVoiceSummaries.delete(dedupKey);
+						replaceRow(key, wireId, saved);
 					})
 					.catch((e) => {
-						inFlightVoiceSummaries.delete(id);
 						if (attempt < retryDelays.length) {
 							setTimeout(() => persist(attempt + 1), retryDelays[attempt]);
 						} else {
+							inFlightVoiceSummaries.delete(dedupKey);
 							store.error = `Failed to save voice call note: ${
 								e instanceof Error ? e.message : String(e)
 							}`;

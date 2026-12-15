@@ -2828,3 +2828,121 @@ describe('control confirmations', () => {
 		expect(t.store.control.error).toBe('nope');
 	});
 });
+
+describe('appendLocalMessage and appendVoiceSummary wire message IDs', () => {
+	const WIRE_ID_RE = /^m_[0-9a-f]{32}$/;
+
+	it('allocates a valid m_<32 hex> wire ID for logical keys and deduplicates repeat calls', async () => {
+		let resolveSend!: (m: ChatMessage) => void;
+		const send = jest.fn(
+			({ id, ts_ms, room, body_md }) =>
+				new Promise<ChatMessage>((resolve) => {
+					resolveSend = resolve;
+					void id;
+					void ts_ms;
+					void room;
+					void body_md;
+				}),
+		);
+		const t = setup({ send });
+		await t.store.init();
+
+		const first = t.store.appendVoiceSummary(S1, 'call-42', '**Summary**');
+		expect(first.id).toMatch(WIRE_ID_RE);
+		expect(send).toHaveBeenCalledTimes(1);
+		expect(send.mock.calls[0][0].id).toBe(first.id);
+		expect(send.mock.calls[0][0].id).toMatch(WIRE_ID_RE);
+
+		// Repeat while in-flight -> deduplicated, same wire ID
+		const during = t.store.appendVoiceSummary(S1, 'call-42', '**Summary**');
+		expect(during.id).toBe(first.id);
+		expect(send).toHaveBeenCalledTimes(1);
+
+		resolveSend({
+			v: 1,
+			id: first.id,
+			room: S1,
+			author: { kind: 'owner', id: 'owner' },
+			ts_ms: first.ts_ms,
+			kind: 'text',
+			body_md: '**Summary**',
+		});
+		await Promise.resolve();
+		await Promise.resolve();
+
+		// Repeat after persisted -> still deduplicated
+		const after = t.store.appendVoiceSummary(S1, 'call-42', '**Summary**');
+		expect(after.id).toBe(first.id);
+		expect(send).toHaveBeenCalledTimes(1);
+		expect(
+			(t.store.messagesByRoom[S1_KEY] ?? []).filter((m) => m.id === first.id),
+		).toHaveLength(1);
+	});
+
+	it('preserves an already-valid wire ID passed to appendLocalMessage', async () => {
+		const validId = 'm_0123456789abcdef0123456789abcdef';
+		const send = jest.fn(async ({ id, ts_ms, room, body_md }) => ({
+			v: 1 as const,
+			id: id!,
+			room,
+			author: { kind: 'owner' as const, id: 'owner' },
+			ts_ms: ts_ms ?? 1,
+			kind: 'text' as const,
+			body_md,
+		}));
+		const t = setup({ send });
+		await t.store.init();
+
+		const row = t.store.appendLocalMessage(S1, validId, 'Voice note');
+		expect(row.id).toBe(validId);
+		expect(send).toHaveBeenCalledWith(
+			expect.objectContaining({ id: validId, body_md: 'Voice note' }),
+		);
+	});
+
+	it('converts vc-note-* logical keys to valid wire IDs and retries with the same wire ID', async () => {
+		jest.useFakeTimers();
+		try {
+			const send = jest
+				.fn()
+				.mockRejectedValueOnce(new Error('transient'))
+				.mockImplementationOnce(async ({ id, ts_ms, room, body_md }) => ({
+					v: 1 as const,
+					id: id!,
+					room,
+					author: { kind: 'owner' as const, id: 'owner' },
+					ts_ms: ts_ms ?? 1,
+					kind: 'text' as const,
+					body_md,
+				}));
+			const t = setup({ send });
+			await t.store.init();
+
+			const row = t.store.appendLocalMessage(
+				S1,
+				'vc-note-call1-tc9',
+				'Action note',
+			);
+			expect(row.id).toMatch(WIRE_ID_RE);
+			expect(send).toHaveBeenCalledTimes(1);
+
+			// Flush rejection microtasks so retry timer is scheduled
+			await Promise.resolve();
+			await Promise.resolve();
+			const dup = t.store.appendLocalMessage(
+				S1,
+				'vc-note-call1-tc9',
+				'Action note',
+			);
+			expect(dup.id).toBe(row.id);
+			expect(send).toHaveBeenCalledTimes(1);
+
+			await jest.advanceTimersByTimeAsync(1500);
+			expect(send).toHaveBeenCalledTimes(2);
+			expect(send.mock.calls[1][0].id).toBe(row.id);
+			expect(t.store.error).toBeNull();
+		} finally {
+			jest.useRealTimers();
+		}
+	});
+});

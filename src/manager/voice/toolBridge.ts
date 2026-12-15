@@ -8,6 +8,7 @@ import { isOwnerMessage } from '../components/viewHelpers';
 import type {
 	ChatMessage,
 	RoomInfo,
+	RoomRef,
 	SendParams,
 	SpawnRequest,
 	SpawnSessionResult,
@@ -34,6 +35,7 @@ export interface VoiceToolBridgeDeps {
 		title?: string;
 	}) => Promise<void> | void;
 	defaultMachine?: () => string;
+	activeRoom?: () => RoomRef | null | undefined;
 }
 
 export interface ToolExecutionResult {
@@ -51,6 +53,25 @@ const defaultDeps = (): VoiceToolBridgeDeps => ({
 
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 const bool = (v: unknown): boolean => v === true;
+
+const isFilesystemPath = (value: string): boolean =>
+	/^(?:\/|~[\\/]|[A-Za-z]:[\\/])/.test(value);
+
+const DEAD_MANAGER_STATES = new Set([
+	'stopped',
+	'dead',
+	'expired',
+	'exited',
+	'offline',
+]);
+
+const isManagerStopped = (room: RoomInfo): boolean => {
+	if (room.manager_running === false) return true;
+	const state = (room.state ?? '').trim().toLowerCase();
+	return DEAD_MANAGER_STATES.has(state);
+};
+
+const CURRENT_SESSION_ALIASES = new Set(['', 'current', 'this', 'here']);
 
 const findSessionRoom = (
 	rooms: RoomInfo[],
@@ -146,14 +167,47 @@ export async function executeVoiceTool(
 				if (!folder) {
 					return { ok: false, error: 'workspace folder is required' };
 				}
+				const rooms = await deps.listRooms();
+				const folderLower = folder.toLowerCase();
+				const matchedSession = rooms.find(
+					(r) =>
+						r.room.kind === 'session' &&
+						(r.room.session?.trim().toLowerCase() === folderLower ||
+							r.title.trim().toLowerCase() === folderLower),
+				);
+				if (matchedSession) {
+					const sid = matchedSession.room.session ?? matchedSession.title;
+					return {
+						ok: false,
+						error: `"${folder}" matches existing session "${matchedSession.title}" (${sid}), not a filesystem path. Use send_to_session(session_id="${sid}", message="/tm ...") instead.`,
+					};
+				}
+				if (!isFilesystemPath(folder)) {
+					return {
+						ok: false,
+						error: `workspace must be an absolute filesystem path starting with "/", "~/", "~\\", or a drive letter (e.g. "C:\\"), got "${folder}".`,
+					};
+				}
+				const managerRooms = rooms.filter((r) => r.room.kind === 'manager');
 				let machine = str(args.machine) || deps.defaultMachine?.() || '';
 				if (!machine) {
-					const rooms = await deps.listRooms();
 					machine =
-						rooms.find((r) => r.room.kind === 'manager' && r.local)?.room
+						managerRooms.find((r) => r.local && !isManagerStopped(r))?.room
 							.machine ??
+						managerRooms.find((r) => !isManagerStopped(r))?.room.machine ??
+						managerRooms.find((r) => r.local)?.room.machine ??
 						rooms[0]?.room.machine ??
 						'';
+				}
+				const targetManager = managerRooms.find(
+					(r) => r.room.machine === machine,
+				);
+				if (targetManager && isManagerStopped(targetManager)) {
+					const reason = (targetManager.state ?? '').trim() || 'stopped';
+					return {
+						ok: false,
+						error: `Manager on "${machine}" is ${reason} and cannot spawn sessions. Start the Manager first.`,
+					};
 				}
 				const req: SpawnRequest = {
 					agent: harness,
@@ -169,32 +223,68 @@ export async function executeVoiceTool(
 					checkpoints: bool(args.checkpoints),
 				};
 				const res = await deps.spawnSession(req);
-				return { ok: true, data: res };
+				const note =
+					res.state === 'started' && res.session_id
+						? `Spawn request sent and session ${res.session_id} started on ${machine || 'local machine'}.`
+						: `Spawn proposal sent to Manager on ${machine || 'local machine'}; the session is not running yet until approved and started.`;
+				return {
+					ok: true,
+					data: {
+						...res,
+						proposal_sent: true,
+						note,
+					},
+				};
 			}
 
 			case 'send_to_session': {
-				const target = str(args.session_id) || str(args.name);
+				const rawTarget = str(args.session_id) || str(args.name);
 				const message = str(args.message) || str(args.text);
-				if (!target) {
-					return { ok: false, error: 'session_id is required' };
-				}
 				if (!message) {
 					return { ok: false, error: 'message is required' };
 				}
-				const rooms = await deps.listRooms();
-				const room = findSessionRoom(rooms, target);
-				if (!room) {
-					return { ok: false, error: `Session not found: ${target}` };
+				const wantsCurrent = CURRENT_SESSION_ALIASES.has(
+					rawTarget.toLowerCase(),
+				);
+				let targetRoom: RoomRef | undefined;
+				if (wantsCurrent) {
+					const current = deps.activeRoom?.();
+					if (
+						!current ||
+						current.kind !== 'session' ||
+						!current.session?.trim()
+					) {
+						return {
+							ok: false,
+							error:
+								'session_id is required when the current call room is not a session',
+						};
+					}
+					const rooms = await deps.listRooms();
+					const matched = rooms.find(
+						(r) =>
+							r.room.kind === 'session' &&
+							r.room.session === current.session &&
+							r.room.machine === current.machine,
+					);
+					targetRoom = matched?.room ?? current;
+				} else {
+					const rooms = await deps.listRooms();
+					const room = findSessionRoom(rooms, rawTarget);
+					if (!room) {
+						return { ok: false, error: `Session not found: ${rawTarget}` };
+					}
+					targetRoom = room.room;
 				}
 				const sent = await deps.sendMessage({
-					room: room.room,
+					room: targetRoom,
 					body_md: message,
 				});
 				return {
 					ok: true,
 					data: {
 						sent: true,
-						session_id: room.room.session ?? target,
+						session_id: targetRoom.session ?? rawTarget,
 						message_id: sent.id,
 					},
 				};

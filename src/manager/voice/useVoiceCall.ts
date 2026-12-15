@@ -1,5 +1,11 @@
-import { reactive, type Ref } from 'vue';
-import type { RoomInfo, RoomRef } from '../types';
+import { reactive, ref, watch, type Ref } from 'vue';
+import { isOwnerMessage } from '../components/viewHelpers';
+import {
+	roomKey,
+	type ChatMessage,
+	type RoomInfo,
+	type RoomRef,
+} from '../types';
 import { VoiceAudioEngine } from './audioEngine';
 import {
 	detectSessionTransitions,
@@ -64,6 +70,7 @@ export interface UseVoiceCallOptions {
 	}) => void;
 	roomsRef?: Ref<RoomInfo[]>;
 	getRooms?: () => RoomInfo[];
+	getRoomMessages?: (room: RoomRef) => ChatMessage[];
 }
 
 export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
@@ -89,6 +96,8 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 	let startedAtMs = 0;
 	let lastSessionSnapshot = new Map<string, SessionSnapshot>();
 	const emittedEvents = new Set<string>();
+	const seenReplyIds = new Set<string>();
+	let baselineTailId: string | null = null;
 	const postedLiveActions = new Set<string>();
 	const pendingClientActionRefs = new Map<string, number>();
 	const pendingServerActionRefs = new Map<string, number>();
@@ -99,7 +108,8 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 	let endingCallGen = 0;
 	let endingPromise: Promise<void> | null = null;
 	let inFlightAudioStart: Promise<void> | null = null;
-	let originRoom: RoomRef | null = null;
+	const originRoomRef = ref<RoomRef | null>(null);
+	const MAX_RELAY_REPLY_CHARS = 1450;
 
 	const consumeRefCounter = (
 		map: Map<string, number>,
@@ -120,7 +130,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		options.onPostNote?.({
 			id,
 			markdown,
-			originRoom,
+			originRoom: originRoomRef.value,
 		});
 	};
 
@@ -278,6 +288,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 				state.provider = msg.provider;
 				state.error = '';
 				startDurationTimer();
+				flushOriginRoomReplies();
 				break;
 
 			case 'state':
@@ -349,6 +360,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 							: undefined;
 						const effectiveDeps: Partial<VoiceToolBridgeDeps> = {
 							...options.toolDeps,
+							activeRoom: () => originRoomRef.value,
 							...(postToChat ? { postToChat } : {}),
 						};
 						pending = executeVoiceTool(msg.name, msg.args, effectiveDeps);
@@ -435,7 +447,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 				if (!summaryHandled) {
 					summaryHandled = true;
 					const md = formatCallSummaryMarkdown(msg);
-					options.onSummary?.(msg, md, originRoom);
+					options.onSummary?.(msg, md, originRoomRef.value);
 				}
 				break;
 
@@ -482,6 +494,9 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 			onPhaseChange: (phase) => {
 				if (!isTransportGenActive(gen)) return;
 				state.phase = phase;
+				if (phase === 'connected') {
+					flushOriginRoomReplies();
+				}
 				if (phase === 'idle' || phase === 'error') {
 					stopDurationTimer();
 					audio.setAssistantSpeaking(false);
@@ -524,14 +539,36 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		state.muted = false;
 		state.agentState = 'listening';
 		summaryHandled = false;
-		originRoom = params.originRoom ?? null;
+		originRoomRef.value = params.originRoom ?? null;
 		emittedEvents.clear();
+		seenReplyIds.clear();
+		baselineTailId = null;
 		postedLiveActions.clear();
 		pendingClientActionRefs.clear();
 		pendingServerActionRefs.clear();
 		toolResultCache.clear();
 		approvedConfirmations.clear();
-		lastSessionSnapshot = snapshotSessions(currentRooms());
+		const initialRooms = currentRooms();
+		lastSessionSnapshot = snapshotSessions(initialRooms);
+		if (originRoomRef.value) {
+			const originKey = roomKey(originRoomRef.value);
+			const baselineMsgs = options.getRoomMessages?.(originRoomRef.value) ?? [];
+			for (const m of baselineMsgs) {
+				if (m.id) {
+					seenReplyIds.add(m.id);
+					baselineTailId = m.id;
+				}
+			}
+			const originInfo = initialRooms.find(
+				(r) => roomKey(r.room) === originKey,
+			);
+			if (originInfo?.last?.id) {
+				seenReplyIds.add(originInfo.last.id);
+				if (!baselineTailId) {
+					baselineTailId = originInfo.last.id;
+				}
+			}
+		}
 
 		try {
 			if (inFlightAudioStart) {
@@ -612,7 +649,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 				options.onSummary?.(
 					summary,
 					formatCallSummaryMarkdown(summary),
-					originRoom,
+					originRoomRef.value,
 				);
 			}
 		})();
@@ -648,6 +685,101 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		await audio.setOutputDevice(deviceId);
 	};
 
+	const relayActiveRoomReplies = (
+		room: RoomRef,
+		messages: ChatMessage[],
+		roomsHint?: RoomInfo[],
+	) => {
+		if (state.phase !== 'connected' && state.phase !== 'reconnecting') return;
+		const activeOrigin = originRoomRef.value;
+		if (!activeOrigin) return;
+		const originKey = roomKey(activeOrigin);
+		if (roomKey(room) !== originKey) return;
+
+		const rooms = roomsHint ?? currentRooms();
+		const roomInfo = rooms.find((r) => roomKey(r.room) === originKey);
+		const sessionId =
+			activeOrigin.kind === 'session' && activeOrigin.session?.trim()
+				? activeOrigin.session.trim()
+				: originKey;
+		const roomName =
+			roomInfo?.title?.trim() ||
+			(activeOrigin.kind === 'session' && activeOrigin.session?.trim()
+				? activeOrigin.session.trim()
+				: `Manager (${activeOrigin.machine})`);
+
+		let startIndex = 0;
+		if (baselineTailId) {
+			const tailIdx = messages.findIndex((m) => m.id === baselineTailId);
+			if (tailIdx >= 0) {
+				for (let i = 0; i <= tailIdx; i++) {
+					if (messages[i].id) seenReplyIds.add(messages[i].id);
+				}
+				startIndex = tailIdx + 1;
+			}
+		}
+
+		for (let i = startIndex; i < messages.length; i++) {
+			const m = messages[i];
+			if (!m.id || seenReplyIds.has(m.id)) continue;
+			if (
+				m.kind !== 'text' ||
+				m.author.kind === 'system' ||
+				m.author.id === 'voice-call' ||
+				isOwnerMessage(m)
+			) {
+				continue;
+			}
+			const body = m.body_md?.trim();
+			if (!body) continue;
+			seenReplyIds.add(m.id);
+			activeClient.sendSessionEvent(
+				sessionId,
+				roomName,
+				'completed',
+				body.slice(0, MAX_RELAY_REPLY_CHARS),
+			);
+		}
+	};
+
+	const flushOriginRoomReplies = () => {
+		const room = originRoomRef.value;
+		if (!room) return;
+		const msgs = options.getRoomMessages?.(room);
+		if (msgs) {
+			relayActiveRoomReplies(room, msgs);
+		}
+		const originKey = roomKey(room);
+		const originInfo = currentRooms().find(
+			(r) => roomKey(r.room) === originKey,
+		);
+		if (originInfo?.last) {
+			relayActiveRoomReplies(originInfo.room, [originInfo.last]);
+		}
+	};
+
+	const syncRoomMessages = (room: RoomRef, messages: ChatMessage[]) => {
+		relayActiveRoomReplies(room, messages);
+	};
+
+	const stopMessagesWatch = options.getRoomMessages
+		? watch(
+				() => {
+					const room = originRoomRef.value;
+					const list = room ? options.getRoomMessages?.(room) : undefined;
+					return list ? list.map((m) => m.id) : undefined;
+				},
+				() => {
+					const room = originRoomRef.value;
+					const list = room ? options.getRoomMessages?.(room) : undefined;
+					if (room && list) {
+						relayActiveRoomReplies(room, list);
+					}
+				},
+				{ flush: 'sync' },
+			)
+		: null;
+
 	const syncRooms = (rooms: RoomInfo[]) => {
 		const nextSnap = snapshotSessions(rooms);
 		if (state.phase === 'connected' || state.phase === 'reconnecting') {
@@ -664,6 +796,14 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 					ev.summary,
 				);
 			}
+			const activeOrigin = originRoomRef.value;
+			if (activeOrigin) {
+				const originKey = roomKey(activeOrigin);
+				const originInfo = rooms.find((r) => roomKey(r.room) === originKey);
+				if (originInfo?.last) {
+					relayActiveRoomReplies(originInfo.room, [originInfo.last], rooms);
+				}
+			}
 		}
 		lastSessionSnapshot = nextSnap;
 	};
@@ -676,6 +816,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 	};
 
 	const dispose = async () => {
+		stopMessagesWatch?.();
 		endingCallGen = 0;
 		callGen += 1;
 		stopDurationTimer();
@@ -698,6 +839,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		setInputDevice,
 		setOutputDevice,
 		syncRooms,
+		syncRoomMessages,
 		clearError,
 		dispose,
 	};

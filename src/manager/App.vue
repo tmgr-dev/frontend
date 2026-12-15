@@ -970,6 +970,7 @@
 			const voiceCall = createVoiceCallController({
 				apiBase: import.meta.env.VITE_API_BASE_URL ?? '',
 				getRooms: () => store.rooms,
+				getRoomMessages: (room) => store.messagesByRoom[roomKey(room)] ?? [],
 				onSummary: (summary, md, originRoom) => {
 					const targetRoom = resolveVoiceRoom(originRoom);
 					if (targetRoom) {
