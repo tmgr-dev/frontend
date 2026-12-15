@@ -3,6 +3,10 @@
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
 workflow copies that section into the GitHub release and the in-app update notes, and fails without it.
 
+## 0.9.336 — 2026-12-15
+
+- Manager Chat: enabled live local and remote PTY (`Chat | PTY`) on Manager rooms when the manager session is running or blocked, and added Start Manager / Restart Manager controls directly in the Manager header and menu.
+
 ## 0.9.335 — 2026-12-15
 
 - Manager Voice Call (Stage 1): added full-duplex voice orchestrator in Manager Chat with WebAudio PCM16 24kHz streaming, instant barge-in, macOS input/output device picker, immediate mic release on hangup, E2EE-safe session tool bridge (`list_sessions`, `read_session_status`, `spawn_session`, `send_to_session`), inline Approve/Deny confirmation cards, live session event announcements, and automatic call summary persistence in Manager Chat.
