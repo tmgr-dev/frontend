@@ -6894,3 +6894,212 @@ fn pty_relay_allows_desktop_and_mobile_only_and_blocks_terminal() {
     assert_eq!(got_res[0].0, my_id(&r));
     assert_eq!(got_res[0].2, res);
 }
+
+#[test]
+fn pty_relay_ephemeral_fast_path_and_durable_fallback() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[derive(Clone)]
+    struct EphemeralTransport {
+        inner: Fake,
+        enabled: Arc<AtomicBool>,
+        send_ok: Arc<AtomicBool>,
+        outbox: Arc<Mutex<Vec<(String, String)>>>,
+        inbox: Arc<Mutex<std::collections::VecDeque<crate::api::EphemeralFrame>>>,
+        durable_posts: Arc<AtomicUsize>,
+    }
+
+    impl Transport for EphemeralTransport {
+        fn call(&self, req: &Request, tok: Option<&str>) -> Result<String, String> {
+            if req.path == "/api/chat-relay/messages" && req.method == crate::api::Method::Post {
+                self.durable_posts.fetch_add(1, Ordering::SeqCst);
+            }
+            self.inner.call(req, tok)
+        }
+
+        fn push_connected(&self) -> bool {
+            self.enabled.load(Ordering::Acquire)
+        }
+
+        fn supports_ephemeral(&self) -> bool {
+            self.enabled.load(Ordering::Acquire)
+        }
+
+        fn try_send_ephemeral(&self, to: &str, body: &str) -> bool {
+            if !self.enabled.load(Ordering::Acquire) || !self.send_ok.load(Ordering::Acquire) {
+                return false;
+            }
+            self.outbox
+                .lock()
+                .unwrap()
+                .push((to.to_owned(), body.to_owned()));
+            true
+        }
+
+        fn take_ephemeral(&self) -> Option<crate::api::EphemeralFrame> {
+            self.inbox.lock().unwrap().pop_front()
+        }
+    }
+
+    #[derive(Default)]
+    struct PtyReqCap(Mutex<Vec<(String, Value)>>);
+    impl PtyReqSink for PtyReqCap {
+        fn deliver_pty_req(
+            &self,
+            from_device: &str,
+            _from_fp: &str,
+            _kind: tmgr_spawn_auth::PermitSenderKind,
+            _msg_id: &str,
+            payload: Value,
+        ) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((from_device.to_owned(), payload));
+        }
+    }
+
+    #[derive(Default)]
+    struct PtyResCap(Mutex<Vec<(String, Value)>>);
+    impl PtyResSink for PtyResCap {
+        fn deliver_pty_res(
+            &self,
+            from_device: &str,
+            _from_fp: &str,
+            _msg_id: &str,
+            payload: Value,
+        ) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((from_device.to_owned(), payload));
+        }
+    }
+
+    let (fake, clock) = (Fake::default(), Clock::new(T0));
+    let desk_t = EphemeralTransport {
+        inner: fake.clone(),
+        enabled: Arc::new(AtomicBool::new(false)),
+        send_ok: Arc::new(AtomicBool::new(true)),
+        outbox: Arc::new(Mutex::new(Vec::new())),
+        inbox: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+        durable_posts: Arc::new(AtomicUsize::new(0)),
+    };
+    let runner_t = EphemeralTransport {
+        inner: fake.clone(),
+        enabled: Arc::new(AtomicBool::new(false)),
+        send_ok: Arc::new(AtomicBool::new(true)),
+        outbox: Arc::new(Mutex::new(Vec::new())),
+        inbox: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+        durable_posts: Arc::new(AtomicUsize::new(0)),
+    };
+
+    let req_sink = Arc::new(PtyReqCap::default());
+    let res_sink = Arc::new(PtyResCap::default());
+    let c1 = clock.0.clone();
+    let desk = RelayEngine::new(
+        desk_t.clone(),
+        Arc::new(MemKeyStore::default()),
+        Rec::default(),
+        EngineConfig {
+            user_id: USER,
+            label: "Mac".into(),
+            local_machine: "mx_local".into(),
+        },
+    )
+    .unwrap()
+    .with_clock(move || c1.load(Ordering::SeqCst))
+    .with_kind("desktop")
+    .with_pty_res_sink(res_sink.clone());
+    let c2 = clock.0.clone();
+    let r = RelayEngine::new(
+        runner_t.clone(),
+        Arc::new(MemKeyStore::default()),
+        Rec::default(),
+        EngineConfig {
+            user_id: USER,
+            label: "Runner".into(),
+            local_machine: "mx_local".into(),
+        },
+    )
+    .unwrap()
+    .with_clock(move || c2.load(Ordering::SeqCst))
+    .with_kind("runner")
+    .with_pty_req_sink(req_sink.clone());
+
+    let code = desk.open_join_code().unwrap();
+    r.join_with_code(&code).unwrap();
+    let desk_id = desk.lock().identity.as_ref().unwrap().device_id.clone();
+    let desk_fp = desk.lock().keys.as_ref().unwrap().fingerprint();
+    let r_id = r.lock().identity.as_ref().unwrap().device_id.clone();
+    let r_fp = r.lock().keys.as_ref().unwrap().fingerprint();
+    desk.poll_once().unwrap();
+    desk.decide_join(&r_id, true).unwrap();
+    r.poll_once().unwrap();
+    desk.poll_once().unwrap();
+
+    // Enable ephemeral WS on both sides.
+    desk_t.enabled.store(true, Ordering::Release);
+    runner_t.enabled.store(true, Ordering::Release);
+    let posts_before_desk = desk_t.durable_posts.load(Ordering::SeqCst);
+    let posts_before_runner = runner_t.durable_posts.load(Ordering::SeqCst);
+
+    let sid = tmgr_ipc::pty_relay::new_stream_id();
+    let req = serde_json::to_value(tmgr_ipc::pty_relay::PtyRelayReq::ack(&sid, 5)).unwrap();
+    desk.send_pty_req(&r_id, &r_fp, &req).unwrap();
+    assert_eq!(
+        desk_t.durable_posts.load(Ordering::SeqCst),
+        posts_before_desk
+    );
+    let (to_r, body_req) = desk_t.outbox.lock().unwrap().pop().expect("ephemeral req");
+    assert_eq!(to_r, r_id);
+
+    runner_t
+        .inbox
+        .lock()
+        .unwrap()
+        .push_back(crate::api::EphemeralFrame {
+            from: desk_id.clone(),
+            body: body_req,
+        });
+    r.poll_once().unwrap();
+    assert_eq!(req_sink.0.lock().unwrap().len(), 1);
+
+    let res = serde_json::to_value(tmgr_ipc::pty_relay::PtyRelayRes::State {
+        v: 1,
+        stream_id: sid.clone(),
+        state: "working".into(),
+    })
+    .unwrap();
+    r.send_pty_res(&desk_id, &desk_fp, &res).unwrap();
+    assert_eq!(
+        runner_t.durable_posts.load(Ordering::SeqCst),
+        posts_before_runner
+    );
+    let (to_d, body_res) = runner_t
+        .outbox
+        .lock()
+        .unwrap()
+        .pop()
+        .expect("ephemeral res");
+    assert_eq!(to_d, desk_id);
+
+    desk_t
+        .inbox
+        .lock()
+        .unwrap()
+        .push_back(crate::api::EphemeralFrame {
+            from: r_id.clone(),
+            body: body_res,
+        });
+    desk.poll_once().unwrap();
+    assert_eq!(res_sink.0.lock().unwrap().len(), 1);
+
+    // When ephemeral send returns false (e.g. channel full / disconnected), fall back transparently to durable POST.
+    runner_t.send_ok.store(false, Ordering::Release);
+    r.send_pty_res(&desk_id, &desk_fp, &res).unwrap();
+    assert_eq!(
+        runner_t.durable_posts.load(Ordering::SeqCst),
+        posts_before_runner + 1
+    );
+}

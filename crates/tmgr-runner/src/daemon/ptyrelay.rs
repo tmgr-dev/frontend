@@ -15,7 +15,8 @@ const MAX_PTY_STREAMS: usize = 4;
 const MAX_STREAMS_PER_DEVICE: usize = 2;
 const ATTACH_RATE_LIMIT_PER_MIN: usize = 20;
 const RATE_WINDOW_MS: u64 = 60_000;
-const PUSH_TICK: Duration = Duration::from_millis(25);
+const PUSH_TICK: Duration = Duration::from_millis(16);
+const STALL_RESYNC_AFTER: Duration = Duration::from_millis(500);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -763,7 +764,11 @@ impl Runner {
                 }
                 let remaining =
                     MAX_UNACKED.saturating_sub(stream.sent_seq.saturating_sub(stream.acked_seq));
-                if remaining == 0 {
+                let stall_resync = remaining == 0
+                    && stream
+                        .last_push
+                        .is_some_and(|t| t.elapsed() >= STALL_RESYNC_AFTER);
+                if remaining == 0 && !stall_resync {
                     continue;
                 }
                 let offset = stream.scroll_offset;
@@ -771,6 +776,7 @@ impl Runner {
                 let need_push = stream.last_snap.is_none()
                     || ((version != stream.last_version || offset != stream.last_offset)
                         && (stream.push_soon
+                            || stall_resync
                             || stream.last_push.is_none_or(|t| t.elapsed() >= PUSH_TICK)));
                 if !need_push {
                     continue;
@@ -779,7 +785,12 @@ impl Runner {
                 else {
                     continue;
                 };
-                let pushes = screen_pushes(&stream.session_id, stream.last_snap.as_ref(), &snap);
+                let prev_snap = if stall_resync {
+                    None
+                } else {
+                    stream.last_snap.as_ref()
+                };
+                let pushes = screen_pushes(&stream.session_id, prev_snap, &snap);
                 if pushes.is_empty() {
                     continue;
                 }
@@ -796,7 +807,7 @@ impl Runner {
                     ));
                     continue;
                 }
-                if (pushes.len() as u64) > remaining {
+                if !stall_resync && (pushes.len() as u64) > remaining {
                     continue;
                 }
                 let mut frames = Vec::with_capacity(pushes.len());

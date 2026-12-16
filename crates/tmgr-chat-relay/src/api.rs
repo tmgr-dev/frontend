@@ -283,6 +283,12 @@ pub struct Inbox {
     pub more: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EphemeralFrame {
+    pub from: String,
+    pub body: String,
+}
+
 #[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Acked {
     pub deleted: u64,

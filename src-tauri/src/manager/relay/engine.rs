@@ -899,6 +899,7 @@ pub struct RelayEngine<T: Transport, K: KeyStore> {
   log_rev: AtomicU64,
   stored_log_rev: AtomicU64,
   next_gen: AtomicU64,
+  ephemeral_seq: AtomicU64,
   send_budget: Duration,
   presence: Option<Arc<Presence>>,
   poll_wake: Arc<(Mutex<usize>, std::sync::Condvar)>,
@@ -968,6 +969,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       log_rev: AtomicU64::new(0),
       stored_log_rev: AtomicU64::new(0),
       next_gen: AtomicU64::new(0),
+      ephemeral_seq: AtomicU64::new(0),
       send_budget: SEND_BUDGET,
       presence: None,
       poll_wake: Arc::new((Mutex::new(0), std::sync::Condvar::new())),
@@ -1235,6 +1237,30 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     if !delivered && seq < Self::seq_top(c, to) {
       c.seq_holes.entry(to.to_owned()).or_default().insert(seq);
     }
+  }
+
+  fn seal_ephemeral_and_try_send(&self, c: &Core, kind: &str, msg_id: &str, payload: &Value, target: &Dev) -> Result<bool, String> {
+    if !self.t.supports_ephemeral() {
+      return Ok(false);
+    }
+    let (id, keys) = Self::own(c)?;
+    check_device_id(&target.id).map_err(|_| "invalid recipient device id".to_owned())?;
+    let seq = self.ephemeral_seq.fetch_add(1, Ordering::Relaxed) + 1;
+    let body = seal_message(
+      keys,
+      &SealParams {
+        user_id: self.cfg.user_id,
+        from_device_id: &id.device_id,
+        to: Peer { device_id: &target.id, sign_pub_b64: &target.sign_pub, kex_pub_b64: &target.kex_pub },
+        kind,
+        msg_id,
+        sent_at_ms: self.now(),
+        seq,
+        payload: payload.clone(),
+      },
+    )
+    .map_err(err)?;
+    Ok(self.t.try_send_ephemeral(&target.id, &body))
   }
 
   /// Under the core lock: seals one body per target and reserves its seq so a concurrent send cannot reuse it.
@@ -1788,38 +1814,8 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
           && !c.st.pending_revokes.iter().any(|p| p.target_fp == opened.from_fp)
           && c.st.joined =>
       {
-        if opened.sent_at.saturating_add(SEEN_TTL_MS) < now || c.st.seen_floor.get(&opened.from).is_some_and(|f| opened.sent_at <= *f) {
-          c.drop_reason = Some("replayed or too old");
+        if !self.dispatch_pty_res_opened(c, opened, now) {
           return None;
-        }
-        let payload_len = serde_json::to_vec(&opened.payload).map_or(usize::MAX, |v| v.len());
-        if c.st.kind_of(&opened.from, &opened.from_fp) != Some("runner") || !opened.id.starts_with("ps_") || payload_len > tmgr_ipc::pty_relay::MAX_RES_PAYLOAD_BYTES {
-          c.drop_reason = Some("invalid pty response");
-          return None;
-        }
-        let Ok(res) = serde_json::from_value::<tmgr_ipc::pty_relay::PtyRelayRes>(opened.payload.clone()) else {
-          c.drop_reason = Some("malformed pty response");
-          return None;
-        };
-        if res.validate().is_err() {
-          c.drop_reason = Some("invalid pty response");
-          return None;
-        }
-        let sid = res.stream_id().to_owned();
-        if let Some(active) = c.active_pty_streams.get(&sid) {
-          if active.runner_id == opened.from && active.runner_fp == opened.from_fp {
-            let is_terminal = matches!(res, tmgr_ipc::pty_relay::PtyRelayRes::Closed { .. } | tmgr_ipc::pty_relay::PtyRelayRes::Error { .. });
-            let _ = active.tx.try_send(res);
-            if is_terminal {
-              c.active_pty_streams.remove(&sid);
-              let (lock, _) = &*self.poll_wake;
-              let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
-              *count = count.saturating_sub(1);
-            }
-          } else {
-            c.drop_reason = Some("pty response from unexpected runner");
-            return None;
-          }
         }
       }
       "switch_result"
@@ -2083,6 +2079,76 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       _ => return None,
     }
     Some(stored)
+  }
+
+  fn dispatch_pty_res_opened(&self, c: &mut Core, opened: &Opened, now: u64) -> bool {
+    if !opened.trusted
+      || !c.st.joined
+      || !c.st.trusted.iter().any(|d| d.id == opened.from && d.fp == opened.from_fp)
+      || c.st.revoked.contains(&opened.from_fp)
+      || c.st.pending_revokes.iter().any(|p| p.target_fp == opened.from_fp)
+    {
+      c.drop_reason = Some("pty response from an unauthorized sender");
+      return false;
+    }
+    if opened.sent_at.saturating_add(SEEN_TTL_MS) < now || c.st.seen_floor.get(&opened.from).is_some_and(|f| opened.sent_at <= *f) {
+      c.drop_reason = Some("replayed or too old");
+      return false;
+    }
+    let payload_len = serde_json::to_vec(&opened.payload).map_or(usize::MAX, |v| v.len());
+    if c.st.kind_of(&opened.from, &opened.from_fp) != Some("runner") || !opened.id.starts_with("ps_") || payload_len > tmgr_ipc::pty_relay::MAX_RES_PAYLOAD_BYTES {
+      c.drop_reason = Some("invalid pty response");
+      return false;
+    }
+    let Ok(res) = serde_json::from_value::<tmgr_ipc::pty_relay::PtyRelayRes>(opened.payload.clone()) else {
+      c.drop_reason = Some("malformed pty response");
+      return false;
+    };
+    if res.validate().is_err() {
+      c.drop_reason = Some("invalid pty response");
+      return false;
+    }
+    let sid = res.stream_id().to_owned();
+    if let Some(active) = c.active_pty_streams.get(&sid) {
+      if active.runner_id == opened.from && active.runner_fp == opened.from_fp {
+        let is_terminal = matches!(res, tmgr_ipc::pty_relay::PtyRelayRes::Closed { .. } | tmgr_ipc::pty_relay::PtyRelayRes::Error { .. });
+        let _ = active.tx.try_send(res);
+        if is_terminal {
+          c.active_pty_streams.remove(&sid);
+          let (lock, _) = &*self.poll_wake;
+          let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+          *count = count.saturating_sub(1);
+        }
+      } else {
+        c.drop_reason = Some("pty response from unexpected runner");
+        return false;
+      }
+    }
+    true
+  }
+
+  fn process_ephemeral(&self, c: &mut Core, frames: Vec<tmgr_chat_relay::api::EphemeralFrame>, now: u64) {
+    stamp_pins(c, now);
+    c.st.stamp_pending_revokes(now);
+    for frame in frames {
+      let Some(msg_id) = serde_json::from_str::<Value>(&frame.body)
+        .ok()
+        .and_then(|v| v.get("id")?.as_str().map(str::to_owned))
+      else {
+        continue;
+      };
+      let msg = Msg { cursor: 0, msg_id, from: frame.from, body: frame.body, created_at: Value::Null };
+      if let Ok(Inbound::Opened(opened)) = self.open_one(c, &msg, now) {
+        if opened.kind == tmgr_ipc::pty_relay::RELAY_RES_KIND {
+          if opened.trusted {
+            let s = c.st.last_sent.entry(opened.from.clone()).or_default();
+            *s = (*s).max(opened.sent_at);
+            c.st.last_seen.insert(opened.from.clone(), now);
+          }
+          self.dispatch_pty_res_opened(c, &opened, now);
+        }
+      }
+    }
   }
 
   /// Per sender, messages are applied in `seq` order; a missing predecessor holds the rest for HOLD_MS, then a gap is recorded.
@@ -3136,6 +3202,9 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         .cloned()
         .ok_or_else(|| "remote runner is no longer trusted".to_owned())?;
       let msg_id = random_msg_id(tmgr_ipc::pty_relay::RELAY_REQ_KIND).map_err(err)?;
+      if self.seal_ephemeral_and_try_send(c, tmgr_ipc::pty_relay::RELAY_REQ_KIND, &msg_id, &payload, &runner)? {
+        return Ok(());
+      }
       let sealed = self.seal_items(c, tmgr_ipc::pty_relay::RELAY_REQ_KIND, &msg_id, &payload, std::slice::from_ref(&runner))?;
       let token = Self::token_of(c)?;
       (msg_id, token, sealed)
@@ -3841,6 +3910,18 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     };
     self.t.ensure_push(&token);
     let mut out = Vec::new();
+    let mut ephemeral = Vec::new();
+    while let Some(frame) = self.t.take_ephemeral() {
+      ephemeral.push(frame);
+    }
+    if !ephemeral.is_empty() {
+      let now = self.now();
+      let mut g = self.lock();
+      if !Self::is_identity(&g, &token) {
+        return Ok(out);
+      }
+      self.process_ephemeral(&mut g, ephemeral, now);
+    }
     let needs_drain = self.t.take_needs_drain();
     let mut pushed = Vec::new();
     while let Some(inbox) = self.t.take_pushed_inbox() {

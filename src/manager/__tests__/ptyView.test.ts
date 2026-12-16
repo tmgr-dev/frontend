@@ -13,6 +13,7 @@ import {
 	canShowPty,
 	isMacPlatform,
 	isPtyToggleShortcut,
+	isTransientPtyCloseReason,
 	ptyShortcutLabel,
 } from '../ptyView';
 import type { RoomInfo } from '../types';
@@ -857,5 +858,120 @@ describe('ManagerPtyView lifecycle hygiene', () => {
 		app.unmount();
 		expect(mockDetach).toHaveBeenCalledWith(602);
 		host.remove();
+	});
+
+	test('batches remote PTY acks every 150ms instead of sending one per frame', async () => {
+		jest.useFakeTimers();
+		try {
+			let frameCb: ((frame: unknown) => void) | null = null;
+			mockAttach.mockImplementation((_sid: string, cb: (f: unknown) => void) => {
+				frameCb = cb;
+				return Promise.resolve({
+					attachId: 701,
+					session: 's_remote_ack',
+					name: 'Claude',
+					task: null,
+					state: { kind: 'working', sinceMs: 1, detail: null },
+				});
+			});
+
+			const host = document.createElement('div');
+			document.body.appendChild(host);
+			const app = createApp({
+				render: () =>
+					h(load('ManagerPtyView'), {
+						sessionId: 's_remote_ack',
+						machine: 'mx_remote_a',
+						shortcut: 'Cmd+Shift+T',
+					}),
+			}).use(i18n);
+			app.mount(host);
+			await nextTick();
+			await Promise.resolve();
+
+			frameCb!({ type: 'data', seq: 1, data: 'a' });
+			expect(mockAck).toHaveBeenCalledTimes(1);
+			expect(mockAck).toHaveBeenLastCalledWith(701, 1);
+
+			frameCb!({ type: 'data', seq: 2, data: 'b' });
+			frameCb!({ type: 'data', seq: 3, data: 'c' });
+			frameCb!({ type: 'data', seq: 4, data: 'd' });
+			expect(mockAck).toHaveBeenCalledTimes(1);
+
+			jest.advanceTimersByTime(150);
+			expect(mockAck).toHaveBeenCalledTimes(2);
+			expect(mockAck).toHaveBeenLastCalledWith(701, 4);
+
+			app.unmount();
+			host.remove();
+		} finally {
+			jest.useRealTimers();
+		}
+	});
+
+	test('quietly auto-reattaches on transient idle timeout without showing closed overlay', async () => {
+		jest.useFakeTimers();
+		try {
+			expect(isTransientPtyCloseReason('idle timeout')).toBe(true);
+			expect(isTransientPtyCloseReason('session exited')).toBe(false);
+
+			let frameCb: ((frame: unknown) => void) | null = null;
+			mockAttach
+				.mockImplementationOnce((_sid: string, cb: (f: unknown) => void) => {
+					frameCb = cb;
+					return Promise.resolve({
+						attachId: 801,
+						session: 's_remote_idle',
+						name: 'Claude',
+						task: null,
+						state: { kind: 'working', sinceMs: 1, detail: null },
+					});
+				})
+				.mockImplementationOnce((_sid: string, cb: (f: unknown) => void) => {
+					frameCb = cb;
+					return Promise.resolve({
+						attachId: 802,
+						session: 's_remote_idle',
+						name: 'Claude',
+						task: null,
+						state: { kind: 'working', sinceMs: 2, detail: null },
+					});
+				});
+
+			const host = document.createElement('div');
+			document.body.appendChild(host);
+			const app = createApp({
+				render: () =>
+					h(load('ManagerPtyView'), {
+						sessionId: 's_remote_idle',
+						machine: 'mx_remote_a',
+						shortcut: 'Cmd+Shift+T',
+					}),
+			}).use(i18n);
+			app.mount(host);
+			await nextTick();
+			await Promise.resolve();
+
+			frameCb!({ type: 'closed', reason: 'idle timeout' });
+			await nextTick();
+			expect(host.querySelector('.mgr-pty-overlay')).toBeNull();
+			expect(mockAttach).toHaveBeenCalledTimes(1);
+
+			jest.advanceTimersByTime(500);
+			await nextTick();
+			await Promise.resolve();
+			expect(mockAttach).toHaveBeenCalledTimes(2);
+			expect(host.querySelector('.mgr-pty-overlay')).toBeNull();
+
+			// Terminal close reason still shows overlay immediately.
+			frameCb!({ type: 'closed', reason: 'session exited' });
+			await nextTick();
+			expect(host.querySelector('.mgr-pty-overlay')).not.toBeNull();
+
+			app.unmount();
+			host.remove();
+		} finally {
+			jest.useRealTimers();
+		}
 	});
 });

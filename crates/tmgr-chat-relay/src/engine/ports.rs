@@ -29,6 +29,18 @@ pub trait Transport: Send + Sync {
     fn wait_push(&self, _timeout: std::time::Duration, _stop: &dyn Fn() -> bool) -> Option<bool> {
         None
     }
+
+    fn supports_ephemeral(&self) -> bool {
+        false
+    }
+
+    fn try_send_ephemeral(&self, _to: &str, _body: &str) -> bool {
+        false
+    }
+
+    fn take_ephemeral(&self) -> Option<crate::api::EphemeralFrame> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

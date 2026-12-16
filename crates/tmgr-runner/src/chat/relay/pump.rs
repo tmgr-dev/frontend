@@ -310,6 +310,18 @@ impl Transport for DynTransport {
     fn wait_push(&self, timeout: Duration, stop: &dyn Fn() -> bool) -> Option<bool> {
         self.0.wait_push(timeout, stop)
     }
+
+    fn supports_ephemeral(&self) -> bool {
+        self.0.supports_ephemeral()
+    }
+
+    fn try_send_ephemeral(&self, to: &str, body: &str) -> bool {
+        self.0.try_send_ephemeral(to, body)
+    }
+
+    fn take_ephemeral(&self) -> Option<tmgr_chat_relay::api::EphemeralFrame> {
+        self.0.take_ephemeral()
+    }
 }
 
 fn retry_hint(e: &str) -> Option<u64> {

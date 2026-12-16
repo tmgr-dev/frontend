@@ -50,3 +50,16 @@ export const isPtyToggleShortcut = (
 	}
 	return Boolean(e.ctrlKey) && Boolean(e.altKey) && !e.metaKey;
 };
+
+export const isTransientPtyCloseReason = (reason: string): boolean => {
+	const lower = reason.trim().toLowerCase();
+	if (!lower) return false;
+	return (
+		lower.includes('idle timeout') ||
+		lower.includes('disconnect') ||
+		lower.includes('connection') ||
+		lower.includes('timed out') ||
+		lower.includes('timeout') ||
+		lower.includes('unreachable')
+	);
+};

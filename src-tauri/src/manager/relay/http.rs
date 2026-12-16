@@ -224,6 +224,18 @@ impl Transport for HttpTransport {
   fn wait_push(&self, timeout: Duration, stop: &dyn Fn() -> bool) -> Option<bool> {
     self.ws.as_ref().map(|ws| ws.wait_wake(timeout, stop))
   }
+
+  fn supports_ephemeral(&self) -> bool {
+    self.ws.as_ref().is_some_and(|ws| ws.supports_ephemeral())
+  }
+
+  fn try_send_ephemeral(&self, to: &str, body: &str) -> bool {
+    self.ws.as_ref().is_some_and(|ws| ws.try_send_ephemeral(to, body))
+  }
+
+  fn take_ephemeral(&self) -> Option<tmgr_chat_relay::api::EphemeralFrame> {
+    self.ws.as_ref().and_then(|ws| ws.take_ephemeral())
+  }
 }
 
 #[cfg(test)]

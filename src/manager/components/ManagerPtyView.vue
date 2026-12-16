@@ -47,7 +47,11 @@
 		managerPtyResize,
 		managerPtyScroll,
 	} from '../api';
-	import { isPtyToggleShortcut } from '../ptyView';
+	import { isPtyToggleShortcut, isTransientPtyCloseReason } from '../ptyView';
+
+	const ACK_BATCH_MS = 150;
+	const MAX_AUTO_REATTACH = 3;
+	const AUTO_REATTACH_BASE_MS = 500;
 
 	type XtermHandle = ReturnType<typeof createXterm>;
 	type PtyController = ReturnType<typeof createController>;
@@ -76,6 +80,11 @@
 				disposed: false,
 				attachId: null as number | null,
 				attachGen: 0,
+				ackTimer: null as ReturnType<typeof setTimeout> | null,
+				pendingAckSeq: 0,
+				lastAckSentAt: 0,
+				reattachTimer: null as ReturnType<typeof setTimeout> | null,
+				autoReattachAttempts: 0,
 			};
 		},
 		computed: {
@@ -156,23 +165,86 @@
 			onBeforeUnload() {
 				this.detachCurrent();
 			},
+			clearTimers() {
+				if (this.ackTimer !== null) {
+					clearTimeout(this.ackTimer);
+					this.ackTimer = null;
+				}
+				this.pendingAckSeq = 0;
+				this.lastAckSentAt = 0;
+				if (this.reattachTimer !== null) {
+					clearTimeout(this.reattachTimer);
+					this.reattachTimer = null;
+				}
+			},
 			resetUiState() {
 				this.closedReason = null;
 				this.scrollText = null;
 				this.noticeText = null;
+				this.autoReattachAttempts = 0;
 			},
-			createBoundController(boundAttachId: number, gen: number): PtyController {
+			scheduleQuietReattach(reason: string): boolean {
+				if (
+					this.disposed ||
+					!this.hasAttachTarget ||
+					!isTransientPtyCloseReason(reason) ||
+					this.autoReattachAttempts >= MAX_AUTO_REATTACH
+				) {
+					return false;
+				}
+				const attempt = this.autoReattachAttempts;
+				this.autoReattachAttempts += 1;
+				const delay = AUTO_REATTACH_BASE_MS * Math.pow(2, attempt);
+				if (this.reattachTimer !== null) {
+					clearTimeout(this.reattachTimer);
+				}
+				this.reattachTimer = setTimeout(() => {
+					this.reattachTimer = null;
+					if (this.disposed || !this.hasAttachTarget) return;
+					void this.attach(this.sessionId, this.machine, this.roomKind);
+				}, delay);
+				return true;
+			},
+			createBoundController(
+				boundAttachId: number,
+				gen: number,
+				isRemote: boolean,
+			): PtyController {
 				const xterm = this.xterm!;
 				const isCurrent = () =>
 					!this.disposed &&
 					gen === this.attachGen &&
 					this.attachId === boundAttachId;
+				const flushAck = () => {
+					this.ackTimer = null;
+					if (!isCurrent() || this.pendingAckSeq === 0) return;
+					const seq = this.pendingAckSeq;
+					this.pendingAckSeq = 0;
+					this.lastAckSentAt = Date.now();
+					void managerPtyAck(boundAttachId, seq).catch(() => {});
+				};
 				return createController({
 					term: xterm.term,
 					api: {
 						ack: (seq) => {
 							if (!isCurrent()) return;
-							return managerPtyAck(boundAttachId, seq).catch(() => {});
+							if (!isRemote) {
+								return managerPtyAck(boundAttachId, seq).catch(() => {});
+							}
+							if (seq > this.pendingAckSeq) {
+								this.pendingAckSeq = seq;
+							}
+							const elapsed = Date.now() - this.lastAckSentAt;
+							if (this.ackTimer === null && elapsed >= ACK_BATCH_MS) {
+								flushAck();
+								return;
+							}
+							if (this.ackTimer === null) {
+								this.ackTimer = setTimeout(
+									flushAck,
+									Math.max(0, ACK_BATCH_MS - elapsed),
+								);
+							}
 						},
 						input: (data, binary) => {
 							if (!isCurrent()) return;
@@ -184,6 +256,7 @@
 						},
 						detach: () => {
 							if (this.attachId === boundAttachId) {
+								this.clearTimers();
 								this.attachId = null;
 								this.controller = null;
 							}
@@ -201,9 +274,12 @@
 						},
 						showClosed: (reason) => {
 							if (isCurrent()) {
+								this.clearTimers();
 								this.attachId = null;
 								this.controller = null;
-								this.closedReason = reason;
+								if (!this.scheduleQuietReattach(reason)) {
+									this.closedReason = reason;
+								}
 							}
 						},
 						hideClosed: () => {
@@ -217,6 +293,7 @@
 			},
 			detachCurrent() {
 				const id = this.attachId;
+				this.clearTimers();
 				this.attachGen += 1;
 				this.attachId = null;
 				this.controller = null;
@@ -264,7 +341,13 @@
 						return;
 					}
 					this.attachId = info.attachId;
-					boundController = this.createBoundController(info.attachId, gen);
+					this.closedReason = null;
+					this.autoReattachAttempts = 0;
+					boundController = this.createBoundController(
+						info.attachId,
+						gen,
+						Boolean(machine),
+					);
 					this.controller = boundController;
 					for (const frame of pendingFrames) {
 						if (this.disposed || gen !== this.attachGen) return;
@@ -283,10 +366,14 @@
 					xterm.term.focus();
 				} catch (error) {
 					if (this.disposed || gen !== this.attachGen) return;
+					this.clearTimers();
 					this.attachId = null;
 					this.controller = null;
-					this.closedReason =
+					const reason =
 						error instanceof Error ? error.message : String(error);
+					if (!this.scheduleQuietReattach(reason)) {
+						this.closedReason = reason;
+					}
 				}
 			},
 			reconnect() {

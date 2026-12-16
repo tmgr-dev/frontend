@@ -61,6 +61,18 @@ impl Transport for WsRelayTransport {
     fn wait_push(&self, timeout: Duration, stop: &dyn Fn() -> bool) -> Option<bool> {
         Some(self.ws.wait_wake(timeout, stop))
     }
+
+    fn supports_ephemeral(&self) -> bool {
+        self.ws.supports_ephemeral()
+    }
+
+    fn try_send_ephemeral(&self, to: &str, body: &str) -> bool {
+        self.ws.try_send_ephemeral(to, body)
+    }
+
+    fn take_ephemeral(&self) -> Option<tmgr_chat_relay::api::EphemeralFrame> {
+        self.ws.take_ephemeral()
+    }
 }
 
 pub fn factory() -> tmgr_runner::chat::relay::pump::TransportFactory {

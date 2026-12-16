@@ -13,7 +13,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 
-use crate::api::{self, Auth, Inbox, Method, Request};
+use crate::api::{self, Auth, EphemeralFrame, Inbox, Method, Request};
 
 pub const WS_REQ_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -22,8 +22,9 @@ const BACKOFF_MAX: Duration = Duration::from_secs(30);
 const IDLE_PING_AFTER: Duration = Duration::from_secs(45);
 const IDLE_DEAD_AFTER: Duration = Duration::from_secs(60);
 const MAX_PUSHED_INBOXES: usize = 64;
+const MAX_EPHEMERAL_INBOXES: usize = 256;
 const MAX_PENDING_REQS: usize = 128;
-const OUT_CHANNEL_CAP: usize = 128;
+const OUT_CHANNEL_CAP: usize = 256;
 const WAKE_CHECK_SLICE: Duration = Duration::from_millis(100);
 const CLOSE_REVOKED: u16 = 4401;
 const CLOSE_SLOW_CONSUMER: u16 = 1008;
@@ -79,9 +80,15 @@ struct OutReq {
     reply: std_mpsc::SyncSender<WsCallOutcome>,
 }
 
+enum OutCmd {
+    Req(OutReq),
+    Ephemeral { token_gen: u64, frame: String },
+}
+
 #[derive(Default)]
 struct WakeState {
     pushed: VecDeque<(u64, Inbox)>,
+    ephemeral: VecDeque<(u64, EphemeralFrame)>,
     needs_drain: bool,
     wake_seq: u64,
 }
@@ -89,6 +96,7 @@ struct WakeState {
 struct Shared {
     ws_url: String,
     connected: AtomicBool,
+    supports_ephemeral: AtomicBool,
     revoked: AtomicBool,
     shutdown: AtomicBool,
     token_gen: AtomicU64,
@@ -96,7 +104,7 @@ struct Shared {
     token: Mutex<Option<String>>,
     wake: Mutex<WakeState>,
     wake_cv: Condvar,
-    cmd_tx: Mutex<Option<tokio_mpsc::Sender<OutReq>>>,
+    cmd_tx: Mutex<Option<tokio_mpsc::Sender<OutCmd>>>,
     ctrl_tx: watch::Sender<u64>,
 }
 
@@ -117,7 +125,24 @@ impl Shared {
     fn clear_pushed(&self) {
         let mut g = self.wake.lock().unwrap_or_else(|p| p.into_inner());
         g.pushed.clear();
+        g.ephemeral.clear();
         g.needs_drain = false;
+        g.wake_seq = g.wake_seq.wrapping_add(1);
+        self.wake_cv.notify_all();
+    }
+
+    fn push_ephemeral(&self, gen: u64, frame: EphemeralFrame) {
+        if self.shutdown.load(Ordering::Acquire) || self.token_gen.load(Ordering::Acquire) != gen {
+            return;
+        }
+        let mut g = self.wake.lock().unwrap_or_else(|p| p.into_inner());
+        if self.token_gen.load(Ordering::Acquire) != gen {
+            return;
+        }
+        if g.ephemeral.len() >= MAX_EPHEMERAL_INBOXES {
+            g.ephemeral.pop_front();
+        }
+        g.ephemeral.push_back((gen, frame));
         g.wake_seq = g.wake_seq.wrapping_add(1);
         self.wake_cv.notify_all();
     }
@@ -174,6 +199,7 @@ impl WsClient {
             shared: Arc::new(Shared {
                 ws_url,
                 connected: AtomicBool::new(false),
+                supports_ephemeral: AtomicBool::new(false),
                 revoked: AtomicBool::new(false),
                 shutdown: AtomicBool::new(false),
                 token_gen: AtomicU64::new(0),
@@ -200,6 +226,9 @@ impl WsClient {
                 *g = Some(device_token.to_owned());
                 let next = self.shared.token_gen.fetch_add(1, Ordering::AcqRel) + 1;
                 self.shared.connected.store(false, Ordering::Release);
+                self.shared
+                    .supports_ephemeral
+                    .store(false, Ordering::Release);
                 self.shared.revoked.store(false, Ordering::Release);
                 (true, next)
             }
@@ -232,6 +261,10 @@ impl WsClient {
         self.shared.connected.load(Ordering::Acquire)
     }
 
+    pub fn supports_ephemeral(&self) -> bool {
+        self.is_connected() && self.shared.supports_ephemeral.load(Ordering::Acquire)
+    }
+
     pub fn is_revoked(&self) -> bool {
         self.shared.revoked.load(Ordering::Acquire)
     }
@@ -247,6 +280,40 @@ impl WsClient {
         None
     }
 
+    pub fn take_ephemeral(&self) -> Option<EphemeralFrame> {
+        let cur_gen = self.shared.token_gen.load(Ordering::Acquire);
+        let mut g = self.shared.wake.lock().unwrap_or_else(|p| p.into_inner());
+        while let Some((gen, frame)) = g.ephemeral.pop_front() {
+            if gen == cur_gen {
+                return Some(frame);
+            }
+        }
+        None
+    }
+
+    pub fn try_send_ephemeral(&self, to: &str, body: &str) -> bool {
+        let token_gen = self.shared.token_gen.load(Ordering::Acquire);
+        if token_gen == 0 || !self.supports_ephemeral() || to.is_empty() || body.is_empty() {
+            return false;
+        }
+        let tx = self
+            .shared
+            .cmd_tx
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let Some(tx) = tx else {
+            return false;
+        };
+        let frame = json!({
+            "type": "ephemeral",
+            "to": to,
+            "body": body,
+        })
+        .to_string();
+        tx.try_send(OutCmd::Ephemeral { token_gen, frame }).is_ok()
+    }
+
     pub fn take_needs_drain(&self) -> bool {
         let mut g = self.shared.wake.lock().unwrap_or_else(|p| p.into_inner());
         std::mem::take(&mut g.needs_drain)
@@ -257,7 +324,11 @@ impl WsClient {
         let mut g = self.shared.wake.lock().unwrap_or_else(|p| p.into_inner());
         let start_seq = g.wake_seq;
         while !stop() && !self.shared.shutdown.load(Ordering::Relaxed) {
-            if !g.pushed.is_empty() || g.needs_drain || g.wake_seq != start_seq {
+            if !g.pushed.is_empty()
+                || !g.ephemeral.is_empty()
+                || g.needs_drain
+                || g.wake_seq != start_seq
+            {
                 return true;
             }
             let now = Instant::now();
@@ -390,12 +461,12 @@ impl WsClient {
         };
         let (reply_tx, reply_rx) = std_mpsc::sync_channel(1);
         if tx
-            .try_send(OutReq {
+            .try_send(OutCmd::Req(OutReq {
                 token_gen,
                 req_id,
                 frame,
                 reply: reply_tx,
-            })
+            }))
             .is_err()
         {
             return WsCallResult::Fallback;
@@ -412,6 +483,9 @@ impl WsClient {
             return;
         }
         self.shared.connected.store(false, Ordering::Release);
+        self.shared
+            .supports_ephemeral
+            .store(false, Ordering::Release);
         let _ = self
             .shared
             .cmd_tx
@@ -476,7 +550,7 @@ fn fail_all(pending: &mut HashMap<String, std_mpsc::SyncSender<WsCallOutcome>>) 
 
 fn run_worker(
     shared: Arc<Shared>,
-    mut cmd_rx: tokio_mpsc::Receiver<OutReq>,
+    mut cmd_rx: tokio_mpsc::Receiver<OutCmd>,
     mut ctrl_rx: watch::Receiver<u64>,
 ) {
     ensure_tls_provider();
@@ -500,9 +574,10 @@ fn run_worker(
                         continue;
                     }
                     req = cmd_rx.recv() => match req {
-                        Some(OutReq { reply, .. }) => {
+                        Some(OutCmd::Req(OutReq { reply, .. })) => {
                             let _ = reply.try_send(WsCallOutcome::Disconnected);
                         }
+                        Some(OutCmd::Ephemeral { .. }) => {}
                         None => break,
                     },
                 }
@@ -517,9 +592,10 @@ fn run_worker(
                         }
                     }
                     req = cmd_rx.recv() => match req {
-                        Some(OutReq { reply, .. }) => {
+                        Some(OutCmd::Req(OutReq { reply, .. })) => {
                             let _ = reply.try_send(WsCallOutcome::Disconnected);
                         }
+                        Some(OutCmd::Ephemeral { .. }) => {}
                         None => break,
                     },
                 }
@@ -545,10 +621,11 @@ fn run_worker(
                 }
                 res = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(req)) => res,
                 req = cmd_rx.recv() => match req {
-                    Some(OutReq { reply, .. }) => {
+                    Some(OutCmd::Req(OutReq { reply, .. })) => {
                         let _ = reply.try_send(WsCallOutcome::Disconnected);
                         continue;
                     }
+                    Some(OutCmd::Ephemeral { .. }) => continue,
                     None => break,
                 },
             };
@@ -604,6 +681,7 @@ fn run_worker(
                             fail_all(&mut pending);
                             let _ = ws_tx.send(Message::Close(None)).await;
                             shared.connected.store(false, Ordering::Release);
+                            shared.supports_ephemeral.store(false, Ordering::Release);
                             return;
                         }
                         if shared.token_gen.load(Ordering::Acquire) != attempt_gen {
@@ -616,9 +694,10 @@ fn run_worker(
                             fail_all(&mut pending);
                             let _ = ws_tx.send(Message::Close(None)).await;
                             shared.connected.store(false, Ordering::Release);
+                            shared.supports_ephemeral.store(false, Ordering::Release);
                             return;
                         }
-                        Some(OutReq { token_gen, req_id, frame, reply }) => {
+                        Some(OutCmd::Req(OutReq { token_gen, req_id, frame, reply })) => {
                             if token_gen != attempt_gen
                                 || !shared.connected.load(Ordering::Acquire)
                                 || shared.token_gen.load(Ordering::Acquire) != attempt_gen
@@ -635,12 +714,25 @@ fn run_worker(
                                 break;
                             }
                         }
+                        Some(OutCmd::Ephemeral { token_gen, frame }) => {
+                            if token_gen != attempt_gen
+                                || !shared.connected.load(Ordering::Acquire)
+                                || !shared.supports_ephemeral.load(Ordering::Acquire)
+                                || shared.token_gen.load(Ordering::Acquire) != attempt_gen
+                            {
+                                continue;
+                            }
+                            if ws_tx.send(Message::Text(frame.into())).await.is_err() {
+                                break;
+                            }
+                        }
                     },
                     msg = ws_rx.next() => {
                         if shared.shutdown.load(Ordering::Acquire) {
                             fail_all(&mut pending);
                             let _ = ws_tx.send(Message::Close(None)).await;
                             shared.connected.store(false, Ordering::Release);
+                            shared.supports_ephemeral.store(false, Ordering::Release);
                             return;
                         }
                         if shared.token_gen.load(Ordering::Acquire) != attempt_gen {
@@ -659,6 +751,15 @@ fn run_worker(
                                                 break;
                                             }
                                             backoff = BACKOFF_MIN;
+                                            let has_ephemeral = v
+                                                .get("capabilities")
+                                                .and_then(Value::as_array)
+                                                .is_some_and(|caps| {
+                                                    caps.iter().any(|c| c.as_str() == Some("ephemeral"))
+                                                });
+                                            shared
+                                                .supports_ephemeral
+                                                .store(has_ephemeral, Ordering::Release);
                                             shared.connected.store(true, Ordering::Release);
                                             shared.notify_wake(false);
                                             let pull = json!({
@@ -668,6 +769,22 @@ fn run_worker(
                                             .to_string();
                                             if ws_tx.send(Message::Text(pull.into())).await.is_err() {
                                                 break;
+                                            }
+                                        }
+                                        Some("ephemeral") => {
+                                            if let (Some(from), Some(body)) = (
+                                                v.get("from").and_then(Value::as_str),
+                                                v.get("body").and_then(Value::as_str),
+                                            ) {
+                                                if !from.is_empty() && !body.is_empty() {
+                                                    shared.push_ephemeral(
+                                                        attempt_gen,
+                                                        EphemeralFrame {
+                                                            from: from.to_owned(),
+                                                            body: body.to_owned(),
+                                                        },
+                                                    );
+                                                }
                                             }
                                         }
                                         Some("deliver") => {
@@ -762,6 +879,7 @@ fn run_worker(
             }
 
             let was_connected = shared.connected.swap(false, Ordering::AcqRel);
+            shared.supports_ephemeral.store(false, Ordering::Release);
             fail_all(&mut pending);
             let same_token = shared.token_gen.load(Ordering::Acquire) == attempt_gen;
             if revoked_close && same_token {
@@ -787,7 +905,7 @@ fn run_worker(
 
 async fn sleep_or_cmd(
     shared: &Shared,
-    cmd_rx: &mut tokio_mpsc::Receiver<OutReq>,
+    cmd_rx: &mut tokio_mpsc::Receiver<OutCmd>,
     ctrl_rx: &mut watch::Receiver<u64>,
     dur: Duration,
 ) {
@@ -807,9 +925,10 @@ async fn sleep_or_cmd(
             }
             _ = tokio::time::sleep_until(deadline) => return,
             req = cmd_rx.recv() => match req {
-                Some(OutReq { reply, .. }) => {
+                Some(OutCmd::Req(OutReq { reply, .. })) => {
                     let _ = reply.try_send(WsCallOutcome::Disconnected);
                 }
+                Some(OutCmd::Ephemeral { .. }) => {}
                 None => {
                     shared.shutdown.store(true, Ordering::SeqCst);
                     return;
@@ -1333,6 +1452,121 @@ mod tests {
         assert!(!client.is_revoked());
         assert!(wait_connected(&client, Duration::from_secs(3)));
         assert!(!client.is_revoked());
+        client.shutdown();
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn ephemeral_capability_send_receive_and_disconnect_reset() {
+        let (addr_tx, addr_rx) = std_mpsc::channel();
+        let (got_tx, got_rx) = std_mpsc::channel::<Value>();
+        let srv = thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                addr_tx.send(listener.local_addr().unwrap()).unwrap();
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                ws.send(Message::Text(
+                    json!({
+                        "type": "hello",
+                        "device_id": "dev-1",
+                        "capabilities": ["ephemeral"],
+                        "server_time_ms": 1_700_000_000_000u64
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+                ws.send(Message::Text(
+                    json!({
+                        "type": "ephemeral",
+                        "from": "peer-9",
+                        "body": "{\"sealed\":\"in\"}"
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let v: Value = serde_json::from_str(text.as_str()).unwrap();
+                    if v.get("type").and_then(Value::as_str) == Some("ephemeral") {
+                        let _ = got_tx.send(v);
+                        break;
+                    }
+                }
+                let _ = ws.send(Message::Close(None)).await;
+            });
+        });
+
+        let addr = addr_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let client = WsClient::new(&format!("http://{addr}")).unwrap();
+        assert!(!client.supports_ephemeral());
+        assert!(!client.try_send_ephemeral("peer-9", "body"));
+
+        client.ensure_started("tok_eph");
+        assert!(wait_connected(&client, Duration::from_secs(3)));
+        assert!(client.supports_ephemeral());
+
+        assert!(client.wait_wake(Duration::from_secs(2), &|| false));
+        let incoming = client.take_ephemeral().expect("ephemeral frame");
+        assert_eq!(incoming.from, "peer-9");
+        assert_eq!(incoming.body, "{\"sealed\":\"in\"}");
+
+        assert!(client.try_send_ephemeral("peer-9", "{\"sealed\":\"out\"}"));
+        let sent = got_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(sent["type"], "ephemeral");
+        assert_eq!(sent["to"], "peer-9");
+        assert_eq!(sent["body"], "{\"sealed\":\"out\"}");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && client.supports_ephemeral() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!client.supports_ephemeral());
+        client.shutdown();
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn hello_without_ephemeral_capability_disables_ephemeral_send() {
+        let (addr_tx, addr_rx) = std_mpsc::channel();
+        let srv = thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                addr_tx.send(listener.local_addr().unwrap()).unwrap();
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                ws.send(Message::Text(
+                    json!({
+                        "type": "hello",
+                        "device_id": "dev-old",
+                        "server_time_ms": 1_700_000_000_000u64
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            });
+        });
+
+        let addr = addr_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let client = WsClient::new(&format!("http://{addr}")).unwrap();
+        client.ensure_started("tok_old");
+        assert!(wait_connected(&client, Duration::from_secs(3)));
+        assert!(!client.supports_ephemeral());
+        assert!(!client.try_send_ephemeral("peer-1", "body"));
         client.shutdown();
         let _ = srv.join();
     }

@@ -30,6 +30,18 @@ pub trait Transport: Send + Sync {
   fn wait_push(&self, _timeout: Duration, _stop: &dyn Fn() -> bool) -> Option<bool> {
     None
   }
+
+  fn supports_ephemeral(&self) -> bool {
+    false
+  }
+
+  fn try_send_ephemeral(&self, _to: &str, _body: &str) -> bool {
+    false
+  }
+
+  fn take_ephemeral(&self) -> Option<tmgr_chat_relay::api::EphemeralFrame> {
+    None
+  }
 }
 
 // STUB: backend chat-relay (Liquibase 230) is not shipped yet
