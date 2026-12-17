@@ -7012,9 +7012,10 @@ fn pty_relay_ephemeral_fast_path_and_durable_fallback() {
     .with_kind("desktop")
     .with_pty_res_sink(res_sink.clone());
     let c2 = clock.0.clone();
+    let runner_store = Arc::new(MemKeyStore::default());
     let r = RelayEngine::new(
         runner_t.clone(),
-        Arc::new(MemKeyStore::default()),
+        runner_store.clone(),
         Rec::default(),
         EngineConfig {
             user_id: USER,
@@ -7060,9 +7061,47 @@ fn pty_relay_ephemeral_fast_path_and_durable_fallback() {
         .unwrap()
         .push_back(crate::api::EphemeralFrame {
             from: desk_id.clone(),
-            body: body_req,
+            body: body_req.clone(),
         });
     r.poll_once().unwrap();
+    assert_eq!(req_sink.0.lock().unwrap().len(), 1);
+
+    // Replaying the same signed ephemeral pty_req is rejected immediately and even after restart.
+    runner_t
+        .inbox
+        .lock()
+        .unwrap()
+        .push_back(crate::api::EphemeralFrame {
+            from: desk_id.clone(),
+            body: body_req.clone(),
+        });
+    r.poll_once().unwrap();
+    assert_eq!(req_sink.0.lock().unwrap().len(), 1);
+
+    let c3 = clock.0.clone();
+    let r_restarted = RelayEngine::new(
+        runner_t.clone(),
+        runner_store.clone(),
+        Rec::default(),
+        EngineConfig {
+            user_id: USER,
+            label: "Runner".into(),
+            local_machine: "mx_local".into(),
+        },
+    )
+    .unwrap()
+    .with_clock(move || c3.load(Ordering::SeqCst))
+    .with_kind("runner")
+    .with_pty_req_sink(req_sink.clone());
+    runner_t
+        .inbox
+        .lock()
+        .unwrap()
+        .push_back(crate::api::EphemeralFrame {
+            from: desk_id.clone(),
+            body: body_req,
+        });
+    r_restarted.poll_once().unwrap();
     assert_eq!(req_sink.0.lock().unwrap().len(), 1);
 
     let res = serde_json::to_value(tmgr_ipc::pty_relay::PtyRelayRes::State {

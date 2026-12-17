@@ -1814,7 +1814,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
           && !c.st.pending_revokes.iter().any(|p| p.target_fp == opened.from_fp)
           && c.st.joined =>
       {
-        if !self.dispatch_pty_res_opened(c, opened, now) {
+        if !self.dispatch_pty_res_opened(c, opened, now, false) {
           return None;
         }
       }
@@ -2081,7 +2081,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     Some(stored)
   }
 
-  fn dispatch_pty_res_opened(&self, c: &mut Core, opened: &Opened, now: u64) -> bool {
+  fn dispatch_pty_res_opened(&self, c: &mut Core, opened: &Opened, now: u64, record_seen: bool) -> bool {
     if !opened.trusted
       || !c.st.joined
       || !c.st.trusted.iter().any(|d| d.id == opened.from && d.fp == opened.from_fp)
@@ -2093,6 +2093,9 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     }
     if opened.sent_at.saturating_add(SEEN_TTL_MS) < now || c.st.seen_floor.get(&opened.from).is_some_and(|f| opened.sent_at <= *f) {
       c.drop_reason = Some("replayed or too old");
+      return false;
+    }
+    if c.st.seen.iter().any(|s| s.from == opened.from && s.id == opened.id) {
       return false;
     }
     let payload_len = serde_json::to_vec(&opened.payload).map_or(usize::MAX, |v| v.len());
@@ -2124,6 +2127,11 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         return false;
       }
     }
+    if record_seen {
+      c.st.seen.push(Seen { from: opened.from.clone(), id: opened.id.clone(), at: opened.sent_at });
+      c.st.seen.retain(|s| s.at.saturating_add(SEEN_TTL_MS) >= now);
+      trim_seen(&mut c.st);
+    }
     true
   }
 
@@ -2145,7 +2153,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
             *s = (*s).max(opened.sent_at);
             c.st.last_seen.insert(opened.from.clone(), now);
           }
-          self.dispatch_pty_res_opened(c, &opened, now);
+          self.dispatch_pty_res_opened(c, &opened, now, true);
         }
       }
     }

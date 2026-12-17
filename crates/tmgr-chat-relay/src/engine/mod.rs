@@ -2627,7 +2627,7 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
                         *s = (*s).max(opened.sent_at);
                         c.st.last_seen.insert(opened.from.clone(), now);
                     }
-                    self.dispatch_pty_opened(c, opened, now, false);
+                    self.dispatch_pty_opened(c, opened, now, true);
                 }
             }
         }

@@ -52,6 +52,7 @@
 	const ACK_BATCH_MS = 150;
 	const MAX_AUTO_REATTACH = 3;
 	const AUTO_REATTACH_BASE_MS = 500;
+	const AUTO_REATTACH_STABLE_MS = 10_000;
 
 	type XtermHandle = ReturnType<typeof createXterm>;
 	type PtyController = ReturnType<typeof createController>;
@@ -84,6 +85,7 @@
 				pendingAckSeq: 0,
 				lastAckSentAt: 0,
 				reattachTimer: null as ReturnType<typeof setTimeout> | null,
+				stableTimer: null as ReturnType<typeof setTimeout> | null,
 				autoReattachAttempts: 0,
 			};
 		},
@@ -175,6 +177,10 @@
 				if (this.reattachTimer !== null) {
 					clearTimeout(this.reattachTimer);
 					this.reattachTimer = null;
+				}
+				if (this.stableTimer !== null) {
+					clearTimeout(this.stableTimer);
+					this.stableTimer = null;
 				}
 			},
 			resetUiState() {
@@ -342,7 +348,20 @@
 					}
 					this.attachId = info.attachId;
 					this.closedReason = null;
-					this.autoReattachAttempts = 0;
+					if (this.stableTimer !== null) {
+						clearTimeout(this.stableTimer);
+					}
+					const attachedId = info.attachId;
+					this.stableTimer = setTimeout(() => {
+						this.stableTimer = null;
+						if (
+							!this.disposed &&
+							gen === this.attachGen &&
+							this.attachId === attachedId
+						) {
+							this.autoReattachAttempts = 0;
+						}
+					}, AUTO_REATTACH_STABLE_MS);
 					boundController = this.createBoundController(
 						info.attachId,
 						gen,

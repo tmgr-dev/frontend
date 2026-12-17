@@ -914,29 +914,27 @@ describe('ManagerPtyView lifecycle hygiene', () => {
 		try {
 			expect(isTransientPtyCloseReason('idle timeout')).toBe(true);
 			expect(isTransientPtyCloseReason('session exited')).toBe(false);
+			expect(isTransientPtyCloseReason('connection forbidden')).toBe(false);
+			expect(isTransientPtyCloseReason('session exited on timeout')).toBe(
+				false,
+			);
+			expect(
+				isTransientPtyCloseReason('replaced by another connection'),
+			).toBe(false);
 
 			let frameCb: ((frame: unknown) => void) | null = null;
-			mockAttach
-				.mockImplementationOnce((_sid: string, cb: (f: unknown) => void) => {
-					frameCb = cb;
-					return Promise.resolve({
-						attachId: 801,
-						session: 's_remote_idle',
-						name: 'Claude',
-						task: null,
-						state: { kind: 'working', sinceMs: 1, detail: null },
-					});
-				})
-				.mockImplementationOnce((_sid: string, cb: (f: unknown) => void) => {
-					frameCb = cb;
-					return Promise.resolve({
-						attachId: 802,
-						session: 's_remote_idle',
-						name: 'Claude',
-						task: null,
-						state: { kind: 'working', sinceMs: 2, detail: null },
-					});
+			let nextAttachId = 801;
+			mockAttach.mockImplementation((_sid: string, cb: (f: unknown) => void) => {
+				frameCb = cb;
+				const attachId = nextAttachId++;
+				return Promise.resolve({
+					attachId,
+					session: 's_remote_idle',
+					name: 'Claude',
+					task: null,
+					state: { kind: 'working', sinceMs: attachId, detail: null },
 				});
+			});
 
 			const host = document.createElement('div');
 			document.body.appendChild(host);
@@ -952,19 +950,31 @@ describe('ManagerPtyView lifecycle hygiene', () => {
 			await nextTick();
 			await Promise.resolve();
 
+			// Flapping closes exhaust MAX_AUTO_REATTACH (3) because stability timer (10s) never fires.
 			frameCb!({ type: 'closed', reason: 'idle timeout' });
 			await nextTick();
 			expect(host.querySelector('.mgr-pty-overlay')).toBeNull();
-			expect(mockAttach).toHaveBeenCalledTimes(1);
-
 			jest.advanceTimersByTime(500);
 			await nextTick();
 			await Promise.resolve();
 			expect(mockAttach).toHaveBeenCalledTimes(2);
-			expect(host.querySelector('.mgr-pty-overlay')).toBeNull();
 
-			// Terminal close reason still shows overlay immediately.
-			frameCb!({ type: 'closed', reason: 'session exited' });
+			frameCb!({ type: 'closed', reason: 'idle timeout' });
+			await nextTick();
+			jest.advanceTimersByTime(1000);
+			await nextTick();
+			await Promise.resolve();
+			expect(mockAttach).toHaveBeenCalledTimes(3);
+
+			frameCb!({ type: 'closed', reason: 'idle timeout' });
+			await nextTick();
+			jest.advanceTimersByTime(2000);
+			await nextTick();
+			await Promise.resolve();
+			expect(mockAttach).toHaveBeenCalledTimes(4);
+
+			// 4th immediate close exceeds retry cap and surfaces the closed overlay.
+			frameCb!({ type: 'closed', reason: 'idle timeout' });
 			await nextTick();
 			expect(host.querySelector('.mgr-pty-overlay')).not.toBeNull();
 

@@ -51,9 +51,24 @@ export const isPtyToggleShortcut = (
 	return Boolean(e.ctrlKey) && Boolean(e.altKey) && !e.metaKey;
 };
 
+const PERMANENT_PTY_CLOSE_REASONS = [
+	'exited',
+	'forbidden',
+	'replaced',
+	'not_found',
+	'not found',
+	'unsupported',
+	'revoked',
+	'limit',
+	'invalid',
+] as const;
+
 export const isTransientPtyCloseReason = (reason: string): boolean => {
 	const lower = reason.trim().toLowerCase();
 	if (!lower) return false;
+	if (PERMANENT_PTY_CLOSE_REASONS.some((word) => lower.includes(word))) {
+		return false;
+	}
 	return (
 		lower.includes('idle timeout') ||
 		lower.includes('disconnect') ||

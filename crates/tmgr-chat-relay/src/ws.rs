@@ -23,6 +23,9 @@ const IDLE_PING_AFTER: Duration = Duration::from_secs(45);
 const IDLE_DEAD_AFTER: Duration = Duration::from_secs(60);
 const MAX_PUSHED_INBOXES: usize = 64;
 const MAX_EPHEMERAL_INBOXES: usize = 256;
+const MAX_EPHEMERAL_BODY_BYTES: usize = 256 * 1024;
+const MAX_EPHEMERAL_QUEUE_BYTES: usize = 4 * 1024 * 1024;
+const EPHEMERAL_WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_PENDING_REQS: usize = 128;
 const OUT_CHANNEL_CAP: usize = 256;
 const WAKE_CHECK_SLICE: Duration = Duration::from_millis(100);
@@ -82,13 +85,18 @@ struct OutReq {
 
 enum OutCmd {
     Req(OutReq),
-    Ephemeral { token_gen: u64, frame: String },
+    Ephemeral {
+        token_gen: u64,
+        frame: String,
+        reply: std_mpsc::SyncSender<bool>,
+    },
 }
 
 #[derive(Default)]
 struct WakeState {
     pushed: VecDeque<(u64, Inbox)>,
     ephemeral: VecDeque<(u64, EphemeralFrame)>,
+    ephemeral_bytes: usize,
     needs_drain: bool,
     wake_seq: u64,
 }
@@ -126,25 +134,37 @@ impl Shared {
         let mut g = self.wake.lock().unwrap_or_else(|p| p.into_inner());
         g.pushed.clear();
         g.ephemeral.clear();
+        g.ephemeral_bytes = 0;
         g.needs_drain = false;
         g.wake_seq = g.wake_seq.wrapping_add(1);
         self.wake_cv.notify_all();
     }
 
-    fn push_ephemeral(&self, gen: u64, frame: EphemeralFrame) {
+    fn push_ephemeral(&self, gen: u64, frame: EphemeralFrame) -> bool {
+        if frame.body.len() > MAX_EPHEMERAL_BODY_BYTES {
+            return true;
+        }
         if self.shutdown.load(Ordering::Acquire) || self.token_gen.load(Ordering::Acquire) != gen {
-            return;
+            return true;
         }
         let mut g = self.wake.lock().unwrap_or_else(|p| p.into_inner());
         if self.token_gen.load(Ordering::Acquire) != gen {
-            return;
+            return true;
         }
-        if g.ephemeral.len() >= MAX_EPHEMERAL_INBOXES {
-            g.ephemeral.pop_front();
+        let frame_bytes = frame.from.len().saturating_add(frame.body.len());
+        if g.ephemeral.len() >= MAX_EPHEMERAL_INBOXES
+            || g.ephemeral_bytes.saturating_add(frame_bytes) > MAX_EPHEMERAL_QUEUE_BYTES
+        {
+            g.needs_drain = true;
+            g.wake_seq = g.wake_seq.wrapping_add(1);
+            self.wake_cv.notify_all();
+            return false;
         }
+        g.ephemeral_bytes = g.ephemeral_bytes.saturating_add(frame_bytes);
         g.ephemeral.push_back((gen, frame));
         g.wake_seq = g.wake_seq.wrapping_add(1);
         self.wake_cv.notify_all();
+        true
     }
 
     fn push_inbox(&self, gen: u64, inbox: Inbox) {
@@ -284,6 +304,8 @@ impl WsClient {
         let cur_gen = self.shared.token_gen.load(Ordering::Acquire);
         let mut g = self.shared.wake.lock().unwrap_or_else(|p| p.into_inner());
         while let Some((gen, frame)) = g.ephemeral.pop_front() {
+            let frame_bytes = frame.from.len().saturating_add(frame.body.len());
+            g.ephemeral_bytes = g.ephemeral_bytes.saturating_sub(frame_bytes);
             if gen == cur_gen {
                 return Some(frame);
             }
@@ -311,7 +333,18 @@ impl WsClient {
             "body": body,
         })
         .to_string();
-        tx.try_send(OutCmd::Ephemeral { token_gen, frame }).is_ok()
+        let (reply_tx, reply_rx) = std_mpsc::sync_channel(1);
+        if tx
+            .try_send(OutCmd::Ephemeral {
+                token_gen,
+                frame,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        matches!(reply_rx.recv_timeout(EPHEMERAL_WRITE_TIMEOUT), Ok(true))
     }
 
     pub fn take_needs_drain(&self) -> bool {
@@ -577,7 +610,9 @@ fn run_worker(
                         Some(OutCmd::Req(OutReq { reply, .. })) => {
                             let _ = reply.try_send(WsCallOutcome::Disconnected);
                         }
-                        Some(OutCmd::Ephemeral { .. }) => {}
+                        Some(OutCmd::Ephemeral { reply, .. }) => {
+                            let _ = reply.try_send(false);
+                        }
                         None => break,
                     },
                 }
@@ -595,7 +630,9 @@ fn run_worker(
                         Some(OutCmd::Req(OutReq { reply, .. })) => {
                             let _ = reply.try_send(WsCallOutcome::Disconnected);
                         }
-                        Some(OutCmd::Ephemeral { .. }) => {}
+                        Some(OutCmd::Ephemeral { reply, .. }) => {
+                            let _ = reply.try_send(false);
+                        }
                         None => break,
                     },
                 }
@@ -625,7 +662,10 @@ fn run_worker(
                         let _ = reply.try_send(WsCallOutcome::Disconnected);
                         continue;
                     }
-                    Some(OutCmd::Ephemeral { .. }) => continue,
+                    Some(OutCmd::Ephemeral { reply, .. }) => {
+                        let _ = reply.try_send(false);
+                        continue;
+                    }
                     None => break,
                 },
             };
@@ -714,15 +754,19 @@ fn run_worker(
                                 break;
                             }
                         }
-                        Some(OutCmd::Ephemeral { token_gen, frame }) => {
+                        Some(OutCmd::Ephemeral { token_gen, frame, reply }) => {
                             if token_gen != attempt_gen
                                 || !shared.connected.load(Ordering::Acquire)
                                 || !shared.supports_ephemeral.load(Ordering::Acquire)
                                 || shared.token_gen.load(Ordering::Acquire) != attempt_gen
                             {
+                                let _ = reply.try_send(false);
                                 continue;
                             }
-                            if ws_tx.send(Message::Text(frame.into())).await.is_err() {
+                            if ws_tx.send(Message::Text(frame.into())).await.is_ok() {
+                                let _ = reply.try_send(true);
+                            } else {
+                                let _ = reply.try_send(false);
                                 break;
                             }
                         }
@@ -776,14 +820,19 @@ fn run_worker(
                                                 v.get("from").and_then(Value::as_str),
                                                 v.get("body").and_then(Value::as_str),
                                             ) {
-                                                if !from.is_empty() && !body.is_empty() {
-                                                    shared.push_ephemeral(
+                                                if !from.is_empty()
+                                                    && !body.is_empty()
+                                                    && !shared.push_ephemeral(
                                                         attempt_gen,
                                                         EphemeralFrame {
                                                             from: from.to_owned(),
                                                             body: body.to_owned(),
                                                         },
-                                                    );
+                                                    )
+                                                {
+                                                    slow_close = true;
+                                                    let _ = ws_tx.send(Message::Close(None)).await;
+                                                    break;
                                                 }
                                             }
                                         }
@@ -928,7 +977,9 @@ async fn sleep_or_cmd(
                 Some(OutCmd::Req(OutReq { reply, .. })) => {
                     let _ = reply.try_send(WsCallOutcome::Disconnected);
                 }
-                Some(OutCmd::Ephemeral { .. }) => {}
+                Some(OutCmd::Ephemeral { reply, .. }) => {
+                    let _ = reply.try_send(false);
+                }
                 None => {
                     shared.shutdown.store(true, Ordering::SeqCst);
                     return;
@@ -1567,6 +1618,99 @@ mod tests {
         assert!(wait_connected(&client, Duration::from_secs(3)));
         assert!(!client.supports_ephemeral());
         assert!(!client.try_send_ephemeral("peer-1", "body"));
+        client.shutdown();
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn ephemeral_oversized_body_dropped_and_overflow_triggers_slow_close_drain() {
+        let (addr_tx, addr_rx) = std_mpsc::channel();
+        let srv = thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                addr_tx.send(listener.local_addr().unwrap()).unwrap();
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                ws.send(Message::Text(
+                    json!({
+                        "type": "hello",
+                        "device_id": "dev-cap",
+                        "capabilities": ["ephemeral"],
+                        "server_time_ms": 1_700_000_000_000u64
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+                // Oversized body (> 256 KiB) must be dropped without enqueuing or closing.
+                let oversized = "x".repeat(MAX_EPHEMERAL_BODY_BYTES + 1);
+                ws.send(Message::Text(
+                    json!({
+                        "type": "ephemeral",
+                        "from": "peer-1",
+                        "body": oversized
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+                // Valid frame arrives right after.
+                ws.send(Message::Text(
+                    json!({
+                        "type": "ephemeral",
+                        "from": "peer-1",
+                        "body": "ok-1"
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+                // Flood past MAX_EPHEMERAL_INBOXES to trigger slow-close + needs_drain.
+                for i in 0..=(MAX_EPHEMERAL_INBOXES + 2) {
+                    if ws
+                        .send(Message::Text(
+                            json!({
+                                "type": "ephemeral",
+                                "from": "peer-1",
+                                "body": format!("m-{i}")
+                            })
+                            .to_string()
+                            .into(),
+                        ))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            });
+        });
+
+        let addr = addr_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let client = WsClient::new(&format!("http://{addr}")).unwrap();
+        client.ensure_started("tok_ovf");
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut drained = false;
+        while Instant::now() < deadline {
+            if client.take_needs_drain() {
+                drained = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(drained, "overflow should trigger needs_drain");
+        // First queued frame must still be "ok-1" (not silently evicted, oversized skipped).
+        let first = client.take_ephemeral().expect("first frame preserved");
+        assert_eq!(first.body, "ok-1");
         client.shutdown();
         let _ = srv.join();
     }
