@@ -142,6 +142,27 @@ impl ScreenAssistState {
         }
     }
 
+    fn clear_cached_capture(&self) {
+        self.last_elements
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.last_luma
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        *self.last_capture.write().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn set_mode_and_reset(&self, mode: ScreenShareMode) -> ScreenAssistStatus {
+        let prev = self.guard.mode();
+        self.guard.set_mode(mode);
+        if prev != mode {
+            self.clear_cached_capture();
+        }
+        self.status()
+    }
+
     fn ensure_kill_monitor<R: Runtime>(&self, app: &AppHandle<R>) {
         if self
             .kill_monitor_started
@@ -270,13 +291,13 @@ pub fn screen_assist_set_mode<R: Runtime>(
     mode: ScreenShareMode,
 ) -> Result<ScreenAssistStatus, String> {
     let state = state_of(&app)?;
-    state.guard.set_mode(mode);
+    let status = state.set_mode_and_reset(mode);
     if mode == ScreenShareMode::Off {
         hide_overlay(&app);
     } else {
         state.ensure_kill_monitor(&app);
     }
-    Ok(state.status())
+    Ok(status)
 }
 
 #[tauri::command]
@@ -284,10 +305,13 @@ pub async fn screen_assist_capture_frame<R: Runtime>(
     app: AppHandle<R>,
     trigger: String,
 ) -> Result<CapturedFrame, String> {
-    let (mode, policy, last_elements, last_luma, last_capture) = {
+    let (guard, mode, capture_rev, policy, last_elements, last_luma, last_capture) = {
         let state = state_of(&app)?;
+        let (mode, capture_rev, _) = state.guard.snapshot();
         (
-            state.guard.mode(),
+            state.guard.clone(),
+            mode,
+            capture_rev,
             state
                 .policy
                 .read()
@@ -302,14 +326,17 @@ pub async fn screen_assist_capture_frame<R: Runtime>(
         return Err("screen_share_off".to_owned());
     }
     log::debug!("[screen_assist] capture trigger={trigger}");
-    let (frame, meta) =
+    let (frame, mut meta) =
         tauri::async_runtime::spawn_blocking(move || platform::capture_frontmost_frame(&policy))
             .await
             .map_err(|e| format!("capture_join_error:{e}"))??;
 
-    *last_elements.write().unwrap_or_else(|e| e.into_inner()) = frame.ax_elements.clone();
-    *last_luma.write().unwrap_or_else(|e| e.into_inner()) = frame.luma_thumb.clone();
-    *last_capture.write().unwrap_or_else(|e| e.into_inner()) = Some(meta);
+    if guard.current_revision() == capture_rev && guard.mode() != ScreenShareMode::Off {
+        meta.revision = capture_rev;
+        *last_elements.write().unwrap_or_else(|e| e.into_inner()) = frame.ax_elements.clone();
+        *last_luma.write().unwrap_or_else(|e| e.into_inner()) = frame.luma_thumb.clone();
+        *last_capture.write().unwrap_or_else(|e| e.into_inner()) = Some(meta);
+    }
     Ok(frame)
 }
 
@@ -544,6 +571,34 @@ mod tests {
         assert_eq!(status.mode, ScreenShareMode::Off);
         assert!(!status.killed);
         assert_eq!(status.revision, 1);
+    }
+
+    #[test]
+    fn mode_change_clears_stale_capture_and_increments_do_revision() {
+        let st = ScreenAssistState::default();
+        let s1 = st.set_mode_and_reset(ScreenShareMode::ShowMe);
+        *st.last_elements.write().unwrap() = vec![AxElement {
+            id: "e1".into(),
+            role: "AXButton".into(),
+            label: "Save".into(),
+            x: 10.0,
+            y: 10.0,
+            w: 50.0,
+            h: 20.0,
+        }];
+        *st.last_capture.write().unwrap() = Some(CaptureMetadata {
+            revision: s1.revision,
+            target_pid: 123,
+            display_width: 1440.0,
+            display_height: 900.0,
+            image_width: 1280,
+            image_height: 800,
+        });
+
+        let s2 = st.set_mode_and_reset(ScreenShareMode::Do);
+        assert!(s2.revision > s1.revision);
+        assert!(st.last_elements.read().unwrap().is_empty());
+        assert!(st.last_capture.read().unwrap().is_none());
     }
 
     #[test]

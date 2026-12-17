@@ -489,4 +489,60 @@ describe('Voice Call Stage 2 — Screen Assist', () => {
 
 		await ctrl.dispose();
 	});
+
+	test('serializes concurrent screen captures without overlap', async () => {
+		const transport = new MockTransport();
+		let activeCaptures = 0;
+		let maxConcurrent = 0;
+		const resolvers: Array<() => void> = [];
+		const base = createMockScreenAssist();
+		const serializedBridge: ScreenAssistBridge = {
+			...base.bridge,
+			async captureFrame(trigger) {
+				activeCaptures += 1;
+				maxConcurrent = Math.max(maxConcurrent, activeCaptures);
+				await new Promise<void>((resolve) => {
+					resolvers.push(resolve);
+				});
+				activeCaptures -= 1;
+				return base.bridge.captureFrame(trigger);
+			},
+		};
+
+		const ctrl = createVoiceCallController({
+			createTransport: () => transport,
+			audioEngine: createFakeAudio(),
+			screenAssist: serializedBridge,
+		});
+
+		await ctrl.startCall({});
+		transport.emit({
+			type: 'call.ready',
+			call_id: 'vc_6',
+			provider: 'openai',
+			sample_rate: 24000,
+			server_time_ms: Date.now(),
+		});
+		await flush();
+
+		await ctrl.toggleScreenShare();
+		expect(activeCaptures).toBe(1);
+		ctrl.onSpeechStart();
+		const secondPromise = ctrl.refreshScreenFrame();
+		expect(maxConcurrent).toBe(1);
+
+		resolvers.shift()?.();
+		await flush();
+		expect(maxConcurrent).toBe(1);
+		expect(activeCaptures).toBe(1);
+
+		resolvers.shift()?.();
+		await secondPromise;
+		await flush();
+		expect(activeCaptures).toBe(0);
+		expect(maxConcurrent).toBe(1);
+		expect(base.captureCalls).toEqual(['manual', 'manual']);
+
+		await ctrl.dispose();
+	});
 });

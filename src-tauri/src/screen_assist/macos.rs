@@ -530,6 +530,7 @@ pub fn capture_frontmost_frame(
     let data_b64 = base64::engine::general_purpose::STANDARD.encode(cap.jpeg);
 
     let meta = CaptureMetadata {
+        revision: 0,
         target_pid: front.pid,
         display_width: cap.display_width,
         display_height: cap.display_height,
@@ -772,17 +773,20 @@ pub fn execute_action(
     let required_target_pid = if req.action == "open_app" {
         None
     } else {
-        last_capture.map(|m| m.target_pid).filter(|&pid| pid > 0)
+        match last_capture {
+            Some(meta) if meta.target_pid > 0 && meta.revision == expected_rev => {
+                Some(meta.target_pid)
+            }
+            _ => {
+                return ActionResult {
+                    ok: false,
+                    screen_changed: false,
+                    error: Some("target_changed".to_owned()),
+                    revision: expected_rev,
+                };
+            }
+        }
     };
-
-    if req.element_id.is_some() && required_target_pid.is_none() {
-        return ActionResult {
-            ok: false,
-            screen_changed: false,
-            error: Some("target_changed".to_owned()),
-            revision: expected_rev,
-        };
-    }
 
     if let Err(err) = verify_ready_to_post(guard, expected_rev, policy, required_target_pid) {
         return ActionResult {
@@ -794,9 +798,17 @@ pub fn execute_action(
     }
 
     let pre_luma = if prev_luma.is_empty() {
-        capture_main_display(false, None)
-            .map(|c| c.luma)
-            .unwrap_or_default()
+        match capture_main_display(false, Some(policy)) {
+            Ok(c) => c.luma,
+            Err(err) => {
+                return ActionResult {
+                    ok: false,
+                    screen_changed: false,
+                    error: Some(err),
+                    revision: guard.current_revision(),
+                };
+            }
+        }
     } else {
         prev_luma.to_vec()
     };
@@ -911,9 +923,18 @@ pub fn execute_action(
         }
     }
 
-    let post_luma = capture_main_display(false, None)
-        .map(|c| c.luma)
-        .unwrap_or_default();
+    let post_luma = match capture_main_display(false, Some(policy)) {
+        Ok(c) => c.luma,
+        Err(err) if err == "excluded_app" => {
+            return ActionResult {
+                ok: false,
+                screen_changed: false,
+                error: Some(err),
+                revision: guard.current_revision(),
+            };
+        }
+        Err(_) => Vec::new(),
+    };
     let screen_changed = compute_frame_diff(&pre_luma, &post_luma);
 
     ActionResult {
