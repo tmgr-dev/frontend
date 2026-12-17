@@ -7141,4 +7141,27 @@ fn pty_relay_ephemeral_fast_path_and_durable_fallback() {
         runner_t.durable_posts.load(Ordering::SeqCst),
         posts_before_runner + 1
     );
+
+    // Direct WS receive enforces (device, fp, stream_id) + kind == "pty_req" strictly.
+    let direct_req = serde_json::to_value(tmgr_ipc::pty_relay::PtyRelayReq::ack(&sid, 2)).unwrap();
+    desk.send_pty_req(&r_id, &r_fp, &direct_req).unwrap();
+    let (_, direct_body) = desk_t.outbox.lock().unwrap().pop().expect("direct req");
+    let before = req_sink.0.lock().unwrap().len();
+    // Wrong fp is dropped.
+    r.receive_direct_ephemeral(&desk_id, &"f".repeat(64), &sid, direct_body.clone())
+        .unwrap();
+    assert_eq!(req_sink.0.lock().unwrap().len(), before);
+    // Wrong stream_id is dropped.
+    r.receive_direct_ephemeral(
+        &desk_id,
+        &desk_fp,
+        "pt_ffffffffffffffffffffffffffffffff",
+        direct_body.clone(),
+    )
+    .unwrap();
+    assert_eq!(req_sink.0.lock().unwrap().len(), before);
+    // Exact (device, fp, stream_id) match is delivered.
+    r.receive_direct_ephemeral(&desk_id, &desk_fp, &sid, direct_body)
+        .unwrap();
+    assert_eq!(req_sink.0.lock().unwrap().len(), before + 1);
 }

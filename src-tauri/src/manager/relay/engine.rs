@@ -427,14 +427,29 @@ struct Core {
   active_pty_streams: std::collections::HashMap<String, ActivePtyStream>,
 }
 
+type DirectPtyOutMsg = (String, std::sync::mpsc::SyncSender<bool>);
+
 struct ActivePtyStream {
   runner_id: String,
   runner_fp: String,
   send_lock: Arc<Mutex<()>>,
   tx: std::sync::mpsc::SyncSender<tmgr_ipc::pty_relay::PtyRelayRes>,
-  direct_tx: Arc<Mutex<Option<tokio::sync::mpsc::Sender<String>>>>,
+  direct_tx: Arc<Mutex<Option<tokio::sync::mpsc::Sender<DirectPtyOutMsg>>>>,
   direct_stop: Arc<AtomicBool>,
   direct_active: Arc<AtomicBool>,
+}
+
+fn remove_active_pty_stream(c: &mut Core, poll_wake: &(Mutex<usize>, std::sync::Condvar), stream_id: &str) -> Option<ActivePtyStream> {
+  let removed = c.active_pty_streams.remove(stream_id);
+  if let Some(ref active) = removed {
+    active.direct_stop.store(true, Ordering::SeqCst);
+    active.direct_active.store(false, Ordering::Release);
+    *active.direct_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let (lock, _) = poll_wake;
+    let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *count = count.saturating_sub(1);
+  }
+  removed
 }
 
 struct PendingFolderReq {
@@ -2125,10 +2140,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
         let is_terminal = matches!(res, tmgr_ipc::pty_relay::PtyRelayRes::Closed { .. } | tmgr_ipc::pty_relay::PtyRelayRes::Error { .. });
         let _ = active.tx.try_send(res);
         if is_terminal {
-          c.active_pty_streams.remove(&sid);
-          let (lock, _) = &*self.poll_wake;
-          let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
-          *count = count.saturating_sub(1);
+          remove_active_pty_stream(c, &self.poll_wake, &sid);
         }
       } else {
         c.drop_reason = Some("pty response from unexpected runner");
@@ -3076,16 +3088,8 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
   }
 
   fn drop_pty_stream(&self, stream_id: &str) -> Option<ActivePtyStream> {
-    let removed = self.lock().active_pty_streams.remove(stream_id);
-    if let Some(ref active) = removed {
-      active.direct_stop.store(true, Ordering::SeqCst);
-      active.direct_active.store(false, Ordering::Release);
-      *active.direct_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
-      let (lock, _) = &*self.poll_wake;
-      let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
-      *count = count.saturating_sub(1);
-    }
-    removed
+    let mut g = self.lock();
+    remove_active_pty_stream(&mut g, &self.poll_wake, stream_id)
   }
 
   pub fn pty_open(&self, room: &RoomRef, cols: u16, rows: u16) -> Result<super::port::RemotePtyStream, String> {
@@ -3111,7 +3115,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
     }
 
     let (tx, rx) = std::sync::mpsc::sync_channel::<tmgr_ipc::pty_relay::PtyRelayRes>(64);
-    let direct_tx: Arc<Mutex<Option<tokio::sync::mpsc::Sender<String>>>> = Arc::new(Mutex::new(None));
+    let direct_tx: Arc<Mutex<Option<tokio::sync::mpsc::Sender<DirectPtyOutMsg>>>> = Arc::new(Mutex::new(None));
     let direct_stop = Arc::new(AtomicBool::new(false));
     let direct_active = Arc::new(AtomicBool::new(false));
     let deadline = Instant::now() + self.send_budget;
@@ -3188,6 +3192,7 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
           if hint.validate().is_ok() {
             spawn_direct_pty_upgrade(
               self.core.clone(),
+              self.poll_wake.clone(),
               self.cfg.user_id,
               stream_id.clone(),
               runner_id,
@@ -3256,11 +3261,18 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
       if let Some(dtx) = maybe_direct {
         let sealed_direct = self.seal_ephemeral_body(c, tmgr_ipc::pty_relay::RELAY_REQ_KIND, &msg_id, &payload, &runner)?;
         let frame = json!({ "type": "ephemeral", "body": sealed_direct }).to_string();
-        if dtx.try_send(frame).is_ok() {
+        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel::<bool>(1);
+        drop(g);
+        if dtx.try_send((frame, ack_tx)).is_ok() && matches!(ack_rx.recv_timeout(DIRECT_PTY_WRITE_CONFIRM_TIMEOUT), Ok(true)) {
           return Ok(());
         }
         *direct_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
         direct_active.store(false, Ordering::Release);
+        g = self.lock();
+      }
+      let c = &mut *g;
+      if !c.st.joined {
+        return Err("this device is not a trusted member of the chat yet".into());
       }
       if self.seal_ephemeral_and_try_send(c, tmgr_ipc::pty_relay::RELAY_REQ_KIND, &msg_id, &payload, &runner)? {
         return Ok(());
@@ -4523,18 +4535,20 @@ impl<T: Transport, K: KeyStore> RelayEngine<T, K> {
 }
 
 const DIRECT_PTY_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+const DIRECT_PTY_WRITE_CONFIRM_TIMEOUT: Duration = Duration::from_millis(250);
 const DIRECT_PTY_MAX_FRAME_BYTES: usize = 512 * 1024;
 const DIRECT_PTY_OUTBOX_CAP: usize = 64;
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_direct_pty_upgrade(
   core: Arc<Mutex<Core>>,
+  poll_wake: Arc<(Mutex<usize>, std::sync::Condvar)>,
   user_id: u64,
   stream_id: String,
   runner_id: String,
   runner_fp: String,
   hint: tmgr_ipc::pty_relay::PtyDirectHint,
-  direct_tx: Arc<Mutex<Option<tokio::sync::mpsc::Sender<String>>>>,
+  direct_tx: Arc<Mutex<Option<tokio::sync::mpsc::Sender<DirectPtyOutMsg>>>>,
   direct_stop: Arc<AtomicBool>,
   direct_active: Arc<AtomicBool>,
 ) {
@@ -4572,7 +4586,7 @@ fn spawn_direct_pty_upgrade(
         return;
       }
 
-      let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<String>(DIRECT_PTY_OUTBOX_CAP);
+      let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<DirectPtyOutMsg>(DIRECT_PTY_OUTBOX_CAP);
       *direct_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(out_tx);
       direct_active.store(true, Ordering::Release);
 
@@ -4587,8 +4601,11 @@ fn spawn_direct_pty_upgrade(
           _ = stop_tick.tick() => {}
           outbound = out_rx.recv() => {
             match outbound {
-              Some(text) => {
-                if ws_sink.send(Message::Text(text.into())).await.is_err() {
+              Some((text, ack_tx)) => {
+                if ws_sink.send(Message::Text(text.into())).await.is_ok() {
+                  let _ = ack_tx.try_send(true);
+                } else {
+                  let _ = ack_tx.try_send(false);
                   break;
                 }
               }
@@ -4671,7 +4688,7 @@ fn spawn_direct_pty_upgrade(
                   }
                 }
                 if should_remove {
-                  g.active_pty_streams.remove(&stream_id);
+                  remove_active_pty_stream(&mut g, &poll_wake, &stream_id);
                   break;
                 }
               }

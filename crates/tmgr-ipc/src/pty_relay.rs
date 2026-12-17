@@ -140,8 +140,12 @@ enum SanitizeState {
     Esc,
     Osc,
     OscEsc,
+    DrainOsc,
+    DrainOscEsc,
     Dcs,
     DcsEsc,
+    DrainDcs,
+    DrainDcsEsc,
 }
 
 /// Stateful byte-stream VT sanitizer that strips dangerous query sequences
@@ -221,9 +225,8 @@ impl VtSanitizer {
                     } else if b == 0x1b {
                         self.state = SanitizeState::OscEsc;
                     } else if self.buf.len() >= MAX_ESC_BUF {
-                        out.extend_from_slice(&self.buf);
                         self.buf.clear();
-                        self.state = SanitizeState::Ground;
+                        self.state = SanitizeState::DrainOsc;
                     }
                 }
                 SanitizeState::OscEsc => {
@@ -235,9 +238,7 @@ impl VtSanitizer {
                         self.buf.clear();
                         self.state = SanitizeState::Ground;
                     } else {
-                        // Malformed ESC inside OSC: flush previous bytes, start new ESC.
-                        let len = self.buf.len();
-                        out.extend_from_slice(&self.buf[..len.saturating_sub(1)]);
+                        // Malformed ESC inside OSC: discard the unterminated OSC and start new ESC.
                         self.buf.clear();
                         self.buf.push(0x1b);
                         match b {
@@ -256,6 +257,20 @@ impl VtSanitizer {
                                 self.state = SanitizeState::Ground;
                             }
                         }
+                    }
+                }
+                SanitizeState::DrainOsc => {
+                    if b == 0x07 || b == 0x9c {
+                        self.state = SanitizeState::Ground;
+                    } else if b == 0x1b {
+                        self.state = SanitizeState::DrainOscEsc;
+                    }
+                }
+                SanitizeState::DrainOscEsc => {
+                    if b == b'\\' || b == 0x07 || b == 0x9c {
+                        self.state = SanitizeState::Ground;
+                    } else if b != 0x1b {
+                        self.state = SanitizeState::DrainOsc;
                     }
                 }
                 SanitizeState::Dcs => {
@@ -268,10 +283,9 @@ impl VtSanitizer {
                         self.state = SanitizeState::Ground;
                     } else if b == 0x1b {
                         self.state = SanitizeState::DcsEsc;
-                    } else if self.buf.len() >= MAX_ESC_BUF {
-                        out.extend_from_slice(&self.buf);
+                    } else if is_decrqss_prefix(&self.buf) || self.buf.len() >= MAX_ESC_BUF {
                         self.buf.clear();
-                        self.state = SanitizeState::Ground;
+                        self.state = SanitizeState::DrainDcs;
                     }
                 }
                 SanitizeState::DcsEsc => {
@@ -283,8 +297,6 @@ impl VtSanitizer {
                         self.buf.clear();
                         self.state = SanitizeState::Ground;
                     } else {
-                        let len = self.buf.len();
-                        out.extend_from_slice(&self.buf[..len.saturating_sub(1)]);
                         self.buf.clear();
                         self.buf.push(0x1b);
                         match b {
@@ -303,6 +315,20 @@ impl VtSanitizer {
                                 self.state = SanitizeState::Ground;
                             }
                         }
+                    }
+                }
+                SanitizeState::DrainDcs => {
+                    if b == 0x07 || b == 0x9c {
+                        self.state = SanitizeState::Ground;
+                    } else if b == 0x1b {
+                        self.state = SanitizeState::DrainDcsEsc;
+                    }
+                }
+                SanitizeState::DrainDcsEsc => {
+                    if b == b'\\' || b == 0x07 || b == 0x9c {
+                        self.state = SanitizeState::Ground;
+                    } else if b != 0x1b {
+                        self.state = SanitizeState::DrainDcs;
                     }
                 }
             }
@@ -345,6 +371,12 @@ fn strip_dcs_framing(seq: &[u8]) -> Option<&[u8]> {
 
 fn is_decrqss(seq: &[u8]) -> bool {
     strip_dcs_framing(seq).is_some_and(|body| body.starts_with(b"$q"))
+}
+
+fn is_decrqss_prefix(seq: &[u8]) -> bool {
+    seq.strip_prefix(b"\x1bP")
+        .or_else(|| seq.strip_prefix(&[0x90]))
+        .is_some_and(|body| body.starts_with(b"$q"))
 }
 
 pub fn encode_input(bytes: &[u8]) -> Result<String, String> {
@@ -1121,5 +1153,20 @@ mod tests {
             out2.extend_from_slice(&s2.push(&[b]));
         }
         assert_eq!(String::from_utf8(out2).unwrap(), expected);
+
+        // Overlong OSC (> MAX_ESC_BUF) and overlong DECRQSS are drained silently, never flushed.
+        let mut s3 = VtSanitizer::new();
+        let mut overlong = Vec::new();
+        overlong.extend_from_slice(b"before:");
+        overlong.extend_from_slice(b"\x1b]52;");
+        overlong.extend_from_slice(&vec![b'c'; MAX_ESC_BUF + 512]);
+        overlong.extend_from_slice(b";?\x07");
+        overlong.extend_from_slice(b"mid:");
+        overlong.extend_from_slice(b"\x1bP$q");
+        overlong.extend_from_slice(&vec![b'm'; MAX_ESC_BUF + 512]);
+        overlong.extend_from_slice(b"\x1b\\");
+        overlong.extend_from_slice(b"after");
+        let cleaned = s3.push(&overlong);
+        assert_eq!(String::from_utf8(cleaned).unwrap(), "before:mid:after");
     }
 }

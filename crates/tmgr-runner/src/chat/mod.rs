@@ -300,7 +300,8 @@ pub type FolderResFn =
 pub type PtyResFn = Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
 pub type PtyDirectSealFn =
     Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<String, String> + Send + Sync>;
-pub type PtyDirectRecvFn = Arc<dyn Fn(&str, String) + Send + Sync>;
+pub type PtyDirectRecvFn =
+    Arc<dyn Fn(&str, &str, &str, String) -> Result<(), String> + Send + Sync>;
 
 const RECEIPTS_REMEMBERED: usize = 512;
 const NOT_DELIVERED: &str = "Not delivered: ";
@@ -634,10 +635,17 @@ impl Chat {
         hook(device, fp, payload)
     }
 
-    pub fn receive_direct_ephemeral(&self, from_device: &str, body: String) {
-        if let Some(hook) = lock(&self.pty_direct_recv).clone() {
-            hook(from_device, body);
-        }
+    pub fn receive_direct_ephemeral(
+        &self,
+        from_device: &str,
+        expected_fp: &str,
+        expected_stream_id: &str,
+        body: String,
+    ) -> Result<(), String> {
+        let hook = lock(&self.pty_direct_recv)
+            .clone()
+            .ok_or("chat relay direct receive is unavailable")?;
+        hook(from_device, expected_fp, expected_stream_id, body)
     }
 
     pub fn rooms_wake(&self) -> Arc<relay::pump::RoomsWake> {

@@ -22,7 +22,15 @@ pub(super) const RAW_RING_CAP: usize = 128 * 1024;
 pub(super) const DIRECT_TOKEN_TTL_MS: u64 = 30_000;
 const MAX_PENDING_TOKENS: usize = 32;
 const DIRECT_OUTBOX_CAP: usize = 64;
+const DIRECT_WRITE_CONFIRM_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_DIRECT_WS_FRAME_BYTES: usize = 512 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RawRead {
+    UpToDate,
+    Bytes { data: Vec<u8>, next_cursor: u64 },
+    Underrun { next_cursor: u64 },
+}
 
 pub(super) struct RawVtRing {
     buf: VecDeque<u8>,
@@ -60,24 +68,24 @@ impl RawVtRing {
         self.total_written = self.total_written.saturating_add(clean.len() as u64);
     }
 
-    pub(super) fn snapshot_all(&self) -> (Vec<u8>, u64) {
-        let mut out = Vec::with_capacity(self.buf.len());
-        let (a, b) = self.buf.as_slices();
-        out.extend_from_slice(a);
-        out.extend_from_slice(b);
-        (out, self.total_written)
+    pub(super) fn head(&self) -> u64 {
+        self.total_written
     }
 
-    pub(super) fn read_since(&self, cursor: u64) -> Option<(Vec<u8>, u64)> {
+    pub(super) fn read_since(&self, cursor: u64) -> RawRead {
         if cursor >= self.total_written {
-            return None;
+            return RawRead::UpToDate;
         }
         let oldest = self.total_written.saturating_sub(self.buf.len() as u64);
-        let start = cursor.max(oldest);
-        let skip = (start - oldest) as usize;
+        if cursor < oldest {
+            return RawRead::Underrun {
+                next_cursor: self.total_written,
+            };
+        }
+        let skip = (cursor - oldest) as usize;
         let count = self.buf.len().saturating_sub(skip);
         if count == 0 {
-            return None;
+            return RawRead::UpToDate;
         }
         let mut out = Vec::with_capacity(count);
         let (a, b) = self.buf.as_slices();
@@ -87,7 +95,10 @@ impl RawVtRing {
         } else {
             out.extend_from_slice(&b[skip - a.len()..]);
         }
-        Some((out, self.total_written))
+        RawRead::Bytes {
+            data: out,
+            next_cursor: self.total_written,
+        }
     }
 }
 
@@ -164,19 +175,23 @@ struct PendingToken {
     exp_ms: u64,
 }
 
+type DirectOutMsg = (String, std::sync::mpsc::SyncSender<bool>);
+
 struct DirectConn {
     conn_id: u64,
     device: String,
     fp: String,
-    tx: mpsc::Sender<String>,
+    tx: mpsc::Sender<DirectOutMsg>,
 }
 
-pub(super) type DirectInboundFn = Arc<dyn Fn(&str, String) + Send + Sync>;
+pub(super) type DirectInboundFn =
+    Arc<dyn Fn(&str, &str, &str, String) -> Result<(), String> + Send + Sync>;
 
 pub(super) struct DirectWsHub {
     port: u16,
     tokens: Mutex<Vec<PendingToken>>,
     conns: Mutex<HashMap<String, DirectConn>>,
+    disconnected: Mutex<HashSet<String>>,
     next_conn_id: AtomicU64,
 }
 
@@ -186,6 +201,7 @@ impl DirectWsHub {
             port: 0,
             tokens: Mutex::new(Vec::new()),
             conns: Mutex::new(HashMap::new()),
+            disconnected: Mutex::new(HashSet::new()),
             next_conn_id: AtomicU64::new(1),
         })
     }
@@ -218,6 +234,7 @@ impl DirectWsHub {
             port,
             tokens: Mutex::new(Vec::new()),
             conns: Mutex::new(HashMap::new()),
+            disconnected: Mutex::new(HashSet::new()),
             next_conn_id: AtomicU64::new(1),
         });
         let hub_thread = hub.clone();
@@ -332,6 +349,32 @@ impl DirectWsHub {
             .is_some_and(|c| c.device == device && c.fp == fp)
     }
 
+    pub(super) fn drop_active_conn(&self, stream_id: &str, device: &str, fp: &str) {
+        let removed = {
+            let mut g = self.conns.lock().unwrap_or_else(|e| e.into_inner());
+            if g.get(stream_id)
+                .is_some_and(|c| c.device == device && c.fp == fp)
+            {
+                g.remove(stream_id).is_some()
+            } else {
+                false
+            }
+        };
+        if removed {
+            self.disconnected
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(stream_id.to_owned());
+        }
+    }
+
+    pub(super) fn take_disconnected(&self, stream_id: &str) -> bool {
+        self.disconnected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(stream_id)
+    }
+
     pub(super) fn try_send_sealed(
         &self,
         stream_id: &str,
@@ -351,15 +394,13 @@ impl DirectWsHub {
             "body": sealed_body,
         })
         .to_string();
-        if tx.try_send(frame).is_ok() {
+        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel::<bool>(1);
+        if tx.try_send((frame, ack_tx)).is_ok()
+            && matches!(ack_rx.recv_timeout(DIRECT_WRITE_CONFIRM_TIMEOUT), Ok(true))
+        {
             return true;
         }
-        let mut g = self.conns.lock().unwrap_or_else(|e| e.into_inner());
-        if g.get(stream_id)
-            .is_some_and(|c| c.device == device && c.fp == fp)
-        {
-            g.remove(stream_id);
-        }
+        self.drop_active_conn(stream_id, device, fp);
         false
     }
 
@@ -370,6 +411,10 @@ impl DirectWsHub {
         }
         {
             let mut g = self.conns.lock().unwrap_or_else(|e| e.into_inner());
+            g.remove(stream_id);
+        }
+        {
+            let mut g = self.disconnected.lock().unwrap_or_else(|e| e.into_inner());
             g.remove(stream_id);
         }
     }
@@ -418,7 +463,7 @@ impl DirectWsHub {
         };
 
         let conn_id = self.next_conn_id.fetch_add(1, Ordering::SeqCst);
-        let (tx, mut rx) = mpsc::channel::<String>(DIRECT_OUTBOX_CAP);
+        let (tx, mut rx) = mpsc::channel::<DirectOutMsg>(DIRECT_OUTBOX_CAP);
         {
             let mut g = self.conns.lock().unwrap_or_else(|e| e.into_inner());
             g.insert(
@@ -431,14 +476,21 @@ impl DirectWsHub {
                 },
             );
         }
+        self.disconnected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&token_info.stream_id);
 
         let (mut ws_sink, mut ws_read) = ws_stream.split();
         loop {
             tokio::select! {
                 outbound = rx.recv() => {
                     match outbound {
-                        Some(text) => {
-                            if ws_sink.send(Message::Text(text.into())).await.is_err() {
+                        Some((text, ack_tx)) => {
+                            if ws_sink.send(Message::Text(text.into())).await.is_ok() {
+                                let _ = ack_tx.try_send(true);
+                            } else {
+                                let _ = ack_tx.try_send(false);
                                 break;
                             }
                         }
@@ -457,8 +509,18 @@ impl DirectWsHub {
                             if let Ok(v) = serde_json::from_str::<Value>(&text) {
                                 if v.get("type").and_then(Value::as_str) == Some("ephemeral") {
                                     if let Some(body) = v.get("body").and_then(Value::as_str) {
-                                        if !body.is_empty() && body.len() <= MAX_DIRECT_WS_FRAME_BYTES {
-                                            (on_inbound)(&token_info.device, body.to_owned());
+                                        if !body.is_empty()
+                                            && body.len() <= MAX_DIRECT_WS_FRAME_BYTES
+                                            && (on_inbound)(
+                                                &token_info.device,
+                                                &token_info.fp,
+                                                &token_info.stream_id,
+                                                body.to_owned(),
+                                            )
+                                            .is_err()
+                                        {
+                                            let _ = ws_sink.send(Message::Close(None)).await;
+                                            break;
                                         }
                                     }
                                 }
@@ -477,11 +539,21 @@ impl DirectWsHub {
             }
         }
 
-        let mut g = self.conns.lock().unwrap_or_else(|e| e.into_inner());
-        if g.get(&token_info.stream_id)
-            .is_some_and(|c| c.conn_id == conn_id)
-        {
-            g.remove(&token_info.stream_id);
+        let removed = {
+            let mut g = self.conns.lock().unwrap_or_else(|e| e.into_inner());
+            if g.get(&token_info.stream_id)
+                .is_some_and(|c| c.conn_id == conn_id)
+            {
+                g.remove(&token_info.stream_id).is_some()
+            } else {
+                false
+            }
+        };
+        if removed {
+            self.disconnected
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(token_info.stream_id);
         }
     }
 }
@@ -493,28 +565,40 @@ mod tests {
     use tokio_tungstenite::connect_async;
 
     #[test]
-    fn raw_vt_ring_sanitizes_and_tracks_cursor() {
+    fn raw_vt_ring_sanitizes_tracks_cursor_and_reports_underrun() {
         let mut ring = RawVtRing::new();
         ring.push(b"hello\x1b]52;c;?\x07world\x1bP$qm\x1b\\!");
-        let (all, cur1) = ring.snapshot_all();
-        assert_eq!(all, b"helloworld!");
+        let cur1 = ring.head();
         assert_eq!(cur1, 11);
-        assert!(ring.read_since(cur1).is_none());
+        assert_eq!(
+            ring.read_since(0),
+            RawRead::Bytes {
+                data: b"helloworld!".to_vec(),
+                next_cursor: 11,
+            }
+        );
+        assert_eq!(ring.read_since(cur1), RawRead::UpToDate);
 
         ring.push(b"\x1b[32mgreen\x1b[0m");
-        let (inc, cur2) = ring.read_since(cur1).unwrap();
+        let RawRead::Bytes {
+            data: inc,
+            next_cursor: cur2,
+        } = ring.read_since(cur1)
+        else {
+            panic!("expected incremental bytes");
+        };
         assert_eq!(inc, b"\x1b[32mgreen\x1b[0m");
         assert!(cur2 > cur1);
 
-        // Overflow ring beyond 128 KiB keeps latest 128 KiB.
+        // Overflow ring beyond 128 KiB reports Underrun instead of silently clamping mid-stream.
         let big = vec![b'X'; RAW_RING_CAP + 100];
         ring.push(&big);
-        let (after, cur3) = ring.snapshot_all();
-        assert_eq!(after.len(), RAW_RING_CAP);
-        assert!(after.iter().all(|&b| b == b'X'));
-        let (clamped, cur4) = ring.read_since(0).unwrap();
-        assert_eq!(clamped.len(), RAW_RING_CAP);
-        assert_eq!(cur3, cur4);
+        assert_eq!(
+            ring.read_since(0),
+            RawRead::Underrun {
+                next_cursor: ring.head(),
+            }
+        );
     }
 
     #[test]
@@ -551,13 +635,18 @@ mod tests {
             let s = stop.clone();
             Arc::new(move || s.load(Ordering::SeqCst))
         };
-        let received: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        type InboundLog = Arc<Mutex<Vec<(String, String, String, String)>>>;
+        let received: InboundLog = Arc::new(Mutex::new(Vec::new()));
         let recv_cb = received.clone();
         let hub = DirectWsHub::start_on(
             ([127, 0, 0, 1], 0).into(),
             stop_fn,
-            Arc::new(move |dev, body| {
-                recv_cb.lock().unwrap().push((dev.to_owned(), body));
+            Arc::new(move |dev, fp, sid, body| {
+                recv_cb
+                    .lock()
+                    .unwrap()
+                    .push((dev.to_owned(), fp.to_owned(), sid.to_owned(), body));
+                Ok(())
             }),
         );
         let port = hub.port();
@@ -626,10 +715,15 @@ mod tests {
             }
             assert_eq!(
                 received.lock().unwrap().as_slice(),
-                &[("dev-1".to_owned(), "{\"sealed\":\"in\"}".to_owned())]
+                &[(
+                    "dev-1".to_owned(),
+                    "fp-1".to_owned(),
+                    sid.to_owned(),
+                    "{\"sealed\":\"in\"}".to_owned()
+                )]
             );
 
-            // Closing WS clears active conn (caller falls back to relay).
+            // Closing WS clears active conn and flags stream as disconnected for resync.
             let _ = ws.close(None).await;
             for _ in 0..50 {
                 if !hub.has_active_conn(sid, "dev-1", "fp-1") {
@@ -638,6 +732,55 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             assert!(!hub.has_active_conn(sid, "dev-1", "fp-1"));
+            assert!(hub.take_disconnected(sid));
+        });
+        stop.store(true, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn direct_ws_closes_immediately_when_inbound_hook_returns_err() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_fn = {
+            let s = stop.clone();
+            Arc::new(move || s.load(Ordering::SeqCst))
+        };
+        let hub = DirectWsHub::start_on(
+            ([127, 0, 0, 1], 0).into(),
+            stop_fn,
+            Arc::new(|_, _, _, _| Err("relay unavailable".into())),
+        );
+        let port = hub.port();
+        let sid = "pt_00000000000000000000000000000003";
+        let (tok, _) = hub.mint_token_raw(sid, "dev-1", "fp-1", super::super::now_ms());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let url = format!("ws://127.0.0.1:{port}/pty?token={tok}");
+            let (mut ws, _) = connect_async(&url).await.unwrap();
+            for _ in 0..50 {
+                if hub.has_active_conn(sid, "dev-1", "fp-1") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(hub.has_active_conn(sid, "dev-1", "fp-1"));
+            ws.send(Message::Text(
+                json!({"type": "ephemeral", "body": "{\"sealed\":\"in\"}"})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+            for _ in 0..50 {
+                if !hub.has_active_conn(sid, "dev-1", "fp-1") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(!hub.has_active_conn(sid, "dev-1", "fp-1"));
+            assert!(hub.take_disconnected(sid));
         });
         stop.store(true, Ordering::SeqCst);
     }

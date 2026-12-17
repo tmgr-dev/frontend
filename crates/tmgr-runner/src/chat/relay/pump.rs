@@ -733,10 +733,10 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
         }),
         Some({
             let weak = Arc::downgrade(&engine);
-            Arc::new(move |from_device, body| {
-                if let Some(eng) = weak.upgrade() {
-                    eng.receive_direct_ephemeral(from_device, body);
-                }
+            Arc::new(move |from_device, expected_fp, expected_stream_id, body| {
+                weak.upgrade()
+                    .ok_or_else(|| "chat relay is unavailable".to_owned())?
+                    .receive_direct_ephemeral(from_device, expected_fp, expected_stream_id, body)
             })
         }),
     );

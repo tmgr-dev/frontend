@@ -3420,18 +3420,47 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
         )
     }
 
-    /// Verify, decrypt, and dispatch an inbound E2E-sealed ephemeral frame received over a direct WebSocket.
-    pub fn receive_direct_ephemeral(&self, from_device: &str, body: String) {
+    /// Verify, decrypt, and dispatch an inbound E2E-sealed `pty_req` envelope received over a direct
+    /// WebSocket, strictly enforcing the token's `(device_id, fp, stream_id)` binding.
+    pub fn receive_direct_ephemeral(
+        &self,
+        from_device: &str,
+        expected_fp: &str,
+        expected_stream_id: &str,
+        body: String,
+    ) -> Result<(), String> {
+        let Some(msg_id) = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|v| v.get("id")?.as_str().map(str::to_owned))
+        else {
+            return Ok(());
+        };
         let mut g = self.lock();
         let now = self.now();
-        self.process_ephemeral(
-            &mut g,
-            vec![crate::api::EphemeralFrame {
-                from: from_device.to_owned(),
-                body,
-            }],
-            now,
-        );
+        stamp_pins(&mut g, now);
+        g.st.stamp_pending_revokes(now);
+        let msg = Msg {
+            cursor: 0,
+            msg_id,
+            from: from_device.to_owned(),
+            body,
+            created_at: Value::Null,
+        };
+        if let Ok(Inbound::Opened(opened)) = self.open_one(&g, &msg, now) {
+            let payload_stream_id = opened.payload.get("stream_id").and_then(Value::as_str);
+            if opened.trusted
+                && opened.kind == tmgr_ipc::pty_relay::RELAY_REQ_KIND
+                && opened.from == from_device
+                && opened.from_fp == expected_fp
+                && payload_stream_id == Some(expected_stream_id)
+            {
+                let s = g.st.last_sent.entry(opened.from.clone()).or_default();
+                *s = (*s).max(opened.sent_at);
+                g.st.last_seen.insert(opened.from.clone(), now);
+                self.dispatch_pty_opened(&mut g, opened, now, true);
+            }
+        }
+        Ok(())
     }
 
     pub fn send_folder_req(

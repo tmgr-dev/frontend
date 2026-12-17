@@ -27,7 +27,7 @@ enum PtyStreamMode {
     Screen,
     Raw {
         compress_zstd: bool,
-        initial_sent: bool,
+        needs_resync: bool,
         cursor: u64,
     },
 }
@@ -167,8 +167,13 @@ impl Runner {
         let rt_stop = self.clone();
         let direct = pty_direct::DirectWsHub::start(
             Arc::new(move || rt_stop.stop.load(Ordering::SeqCst)),
-            Arc::new(move |from_device, body| {
-                rt_direct.chat.receive_direct_ephemeral(from_device, body);
+            Arc::new(move |from_device, expected_fp, expected_stream_id, body| {
+                rt_direct.chat.receive_direct_ephemeral(
+                    from_device,
+                    expected_fp,
+                    expected_stream_id,
+                    body,
+                )
             }),
         );
         let state = Arc::new(PtyRelayState::with_direct(direct));
@@ -305,9 +310,14 @@ impl Runner {
         }
         let sid = reply.stream_id();
         if state.direct.has_active_conn(sid, device, fp) {
-            if let Ok(sealed) = self.chat.seal_pty_res_direct(device, fp, &val) {
-                if state.direct.try_send_sealed(sid, device, fp, &sealed) {
-                    return true;
+            match self.chat.seal_pty_res_direct(device, fp, &val) {
+                Ok(sealed) => {
+                    if state.direct.try_send_sealed(sid, device, fp, &sealed) {
+                        return true;
+                    }
+                }
+                Err(_) => {
+                    state.direct.drop_active_conn(sid, device, fp);
                 }
             }
         }
@@ -409,7 +419,7 @@ impl Runner {
                 let stream_mode = if req.mode.as_deref() == Some(PTY_MODE_RAW) {
                     PtyStreamMode::Raw {
                         compress_zstd: req.compress.as_deref() == Some(PTY_COMPRESS_ZSTD),
-                        initial_sent: false,
+                        needs_resync: true,
                         cursor: 0,
                     }
                 } else {
@@ -866,21 +876,29 @@ impl Runner {
 
                 if let PtyStreamMode::Raw {
                     compress_zstd,
-                    initial_sent,
+                    mut needs_resync,
                     cursor,
                 } = stream.mode
                 {
-                    let (bytes, new_cursor) = if !initial_sent {
-                        let (snap_bytes, cur) = session.raw_vt_snapshot();
+                    if state.direct.take_disconnected(&key.stream_id) {
+                        needs_resync = true;
+                        stream.mode = PtyStreamMode::Raw {
+                            compress_zstd,
+                            needs_resync: true,
+                            cursor,
+                        };
+                    }
+                    let (bytes, new_cursor) = if needs_resync {
+                        let (snap_bytes, head) = session.raw_vt_resync_snapshot();
                         if snap_bytes.is_empty() {
                             stream.mode = PtyStreamMode::Raw {
                                 compress_zstd,
-                                initial_sent: true,
-                                cursor: cur,
+                                needs_resync: false,
+                                cursor: head,
                             };
                             continue;
                         }
-                        (snap_bytes, cur)
+                        (snap_bytes, head)
                     } else {
                         let ready_tick = stream.push_soon
                             || stall_resync
@@ -890,10 +908,22 @@ impl Runner {
                         if !ready_tick {
                             continue;
                         }
-                        let Some((inc_bytes, cur)) = session.raw_vt_since(cursor) else {
-                            continue;
-                        };
-                        (inc_bytes, cur)
+                        match session.raw_vt_since(cursor) {
+                            pty_direct::RawRead::UpToDate => continue,
+                            pty_direct::RawRead::Bytes { data, next_cursor } => (data, next_cursor),
+                            pty_direct::RawRead::Underrun { next_cursor } => {
+                                let (snap_bytes, head) = session.raw_vt_resync_snapshot();
+                                if snap_bytes.is_empty() {
+                                    stream.mode = PtyStreamMode::Raw {
+                                        compress_zstd,
+                                        needs_resync: false,
+                                        cursor: head.max(next_cursor),
+                                    };
+                                    continue;
+                                }
+                                (snap_bytes, head)
+                            }
+                        }
                     };
                     let chunks: Vec<&[u8]> = bytes.chunks(MAX_RAW_CHUNK_BYTES).collect();
                     if !stall_resync && (chunks.len() as u64) > remaining {
@@ -1085,12 +1115,25 @@ impl Runner {
                                 if let PtyStreamMode::Raw { compress_zstd, .. } = stream.mode {
                                     stream.mode = PtyStreamMode::Raw {
                                         compress_zstd,
-                                        initial_sent: true,
+                                        needs_resync: false,
                                         cursor: new_cursor,
                                     };
                                 }
                                 stream.last_push = Some(Instant::now());
                                 stream.push_soon = false;
+                            } else if last_sent_seq.is_some() {
+                                if let PtyStreamMode::Raw {
+                                    compress_zstd,
+                                    cursor,
+                                    ..
+                                } = stream.mode
+                                {
+                                    stream.mode = PtyStreamMode::Raw {
+                                        compress_zstd,
+                                        needs_resync: true,
+                                        cursor,
+                                    };
+                                }
                             }
                         }
                     }
@@ -1794,9 +1837,11 @@ mod tests {
                 panic!("expected Raw frame");
             };
             assert_eq!(seq, 1);
-            assert_eq!(codec, "raw");
             let decoded = tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64).unwrap();
-            assert_eq!(decoded, b"bootok\r\n");
+            let decoded_str = String::from_utf8(decoded).unwrap();
+            assert!(decoded_str.starts_with("\x1b[0m\x1b[2J\x1b[H"));
+            assert!(decoded_str.contains("bootok"));
+            assert!(!decoded_str.contains("52;c;?"));
         }
 
         // Feed a large compressible chunk (>= 256 B) and wait > RAW_PUSH_TICK.
@@ -1847,7 +1892,7 @@ mod tests {
         let hub = pty_direct::DirectWsHub::start_on(
             ([127, 0, 0, 1], 0).into(),
             stop_fn,
-            Arc::new(|_, _| {}),
+            Arc::new(|_, _, _, _| Ok(())),
         );
         let port = hub.port();
         let state = PtyRelayState::with_direct(hub.clone());
@@ -1913,12 +1958,14 @@ mod tests {
                     other => panic!("unexpected frame: {other:?}"),
                 }
             };
-            assert_eq!(
+            let first_decoded = String::from_utf8(
                 tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64).unwrap(),
-                b"via-direct"
-            );
+            )
+            .unwrap();
+            assert!(first_decoded.starts_with("\x1b[0m\x1b[2J\x1b[H"));
+            assert!(first_decoded.contains("via-direct"));
 
-            // Disconnect Direct WS; next output seamlessly falls back to relay without closing stream!
+            // Disconnect Direct WS; next output triggers a clean self-contained resync over relay!
             let _ = ws.close(None).await;
             for _ in 0..50 {
                 if !hub.has_active_conn(&sid, dev, &fp) {
@@ -1939,10 +1986,12 @@ mod tests {
             else {
                 panic!("expected fallback Raw via relay");
             };
-            assert_eq!(
+            let decoded = String::from_utf8(
                 tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64).unwrap(),
-                b"via-relay-fallback"
-            );
+            )
+            .unwrap();
+            assert!(decoded.starts_with("\x1b[0m\x1b[2J\x1b[H"));
+            assert!(decoded.contains("via-relay-fallback"));
         });
         stop.store(true, Ordering::SeqCst);
     }

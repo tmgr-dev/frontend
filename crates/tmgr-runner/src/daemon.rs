@@ -1318,20 +1318,24 @@ impl Session {
         lock(&self.shim).is_some()
     }
 
-    fn raw_vt_snapshot(&self) -> (Vec<u8>, u64) {
-        let (bytes, cursor) = lock(&self.raw_ring).snapshot_all();
-        if !bytes.is_empty() {
-            return (bytes, cursor);
-        }
+    fn raw_vt_resync_snapshot(&self) -> (Vec<u8>, u64) {
+        let head = lock(&self.raw_ring).head();
         let formatted = lock(&self.inner).screen.vt_screen().contents_formatted();
         if formatted.is_empty() {
-            return (Vec::new(), cursor);
+            return (Vec::new(), head);
         }
         let mut sanitizer = tmgr_ipc::pty_relay::VtSanitizer::new();
-        (sanitizer.push(&formatted), cursor)
+        let clean = sanitizer.push(&formatted);
+        if clean.is_empty() {
+            return (Vec::new(), head);
+        }
+        let mut out = Vec::with_capacity(11 + clean.len());
+        out.extend_from_slice(b"\x1b[0m\x1b[2J\x1b[H");
+        out.extend_from_slice(&clean);
+        (out, head)
     }
 
-    fn raw_vt_since(&self, cursor: u64) -> Option<(Vec<u8>, u64)> {
+    fn raw_vt_since(&self, cursor: u64) -> pty_direct::RawRead {
         lock(&self.raw_ring).read_since(cursor)
     }
 
