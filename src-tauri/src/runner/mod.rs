@@ -883,6 +883,10 @@ impl Runner {
             if seq < expected_seq {
               continue;
             }
+            if seq > expected_seq {
+              h.shared.finish("connection lost: sequence gap".to_owned());
+              break;
+            }
             let Ok(raw_bytes) = tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64) else {
               h.shared.finish("malformed terminal frame".to_owned());
               break;
@@ -1796,6 +1800,75 @@ mod tests {
       })
       .collect();
     assert!(combined.ends_with("🚀!"), "split UTF-8 must reassemble cleanly: {combined:?}");
+  }
+
+  #[test]
+  fn remote_pty_raw_closes_on_forward_sequence_gap_and_ignores_stale() {
+    use crate::manager::backend::{ChatMessage, RoomKind, RoomRef};
+    use crate::manager::relay::port::{RelayPort, RemotePtyStream, TrustState};
+
+    struct RawGapRelay {
+      rx: Mutex<Option<std::sync::mpsc::Receiver<tmgr_ipc::pty_relay::PtyRelayRes>>>,
+      closed: Arc<AtomicBool>,
+    }
+    impl RelayPort for RawGapRelay {
+      fn rooms(&self) -> Result<Vec<crate::manager::backend::RoomInfo>, String> { Ok(vec![]) }
+      fn history(&self, _: &crate::manager::backend::HistoryParams) -> Result<Vec<ChatMessage>, String> { Ok(vec![]) }
+      fn send(&self, _: crate::manager::backend::SendParams) -> Result<ChatMessage, String> { Err("n/a".into()) }
+      fn search(&self, _: &crate::manager::backend::SearchParams) -> Result<Vec<ChatMessage>, String> { Ok(vec![]) }
+      fn owns(&self, _: &RoomRef) -> bool { true }
+      fn trust_state(&self) -> Result<TrustState, String> { Ok(TrustState::default()) }
+      fn decide_join(&self, _: &str, _: bool) -> Result<(), String> { Ok(()) }
+      fn revoke(&self, _: &str) -> Result<(), String> { Ok(()) }
+      fn reset_identity(&self) -> Result<(), String> { Ok(()) }
+      fn poll_once(&self) -> Result<Vec<ChatMessage>, String> { Ok(vec![]) }
+      fn pty_open(&self, _: &RoomRef, _: u16, _: u16) -> Result<RemotePtyStream, String> {
+        Ok(RemotePtyStream {
+          stream_id: "pt_00000000000000000000000000000011".into(),
+          session: SID.into(),
+          name: "AGY".into(),
+          state: "working".into(),
+          task: None,
+          rx: self.rx.lock().unwrap().take().unwrap(),
+          direct_active: None,
+        })
+      }
+      fn pty_send(&self, _: &str, _: &tmgr_ipc::pty_relay::PtyRelayReq) -> Result<(), String> { Ok(()) }
+      fn pty_close(&self, _: &str) {
+        self.closed.store(true, Ordering::SeqCst);
+      }
+    }
+
+    let (r, _calls, _servers, _d) = mock_runner(true);
+    let (tx, rx) = std::sync::mpsc::sync_channel(8);
+    let closed_flag = Arc::new(AtomicBool::new(false));
+    let relay: Arc<dyn RelayPort> = Arc::new(RawGapRelay { rx: Mutex::new(Some(rx)), closed: closed_flag.clone() });
+    let frames = Arc::new(Mutex::new(Vec::<TermFrame>::new()));
+    let frames_sink = frames.clone();
+    let room = RoomRef { kind: RoomKind::Session, machine: "mx_remote".into(), session: Some(SID.into()) };
+    let ticket = r.begin_manager_attach();
+    let _info = r
+      .manager_term_attach_remote_with_ticket(ticket, relay, room, 80, 24, move |f| {
+        lock(&frames_sink).push(f);
+        true
+      })
+      .unwrap();
+
+    let (c1, b1) = tmgr_ipc::pty_relay::encode_raw_chunk(b"ok", false);
+    // seq=1 accepted, duplicate seq=1 ignored, seq=3 (gap skipping seq=2) triggers transient close.
+    tx.send(tmgr_ipc::pty_relay::PtyRelayRes::Raw { v: 1, stream_id: "pt_00000000000000000000000000000011".into(), seq: 1, codec: c1.clone(), data_b64: b1.clone() }).unwrap();
+    tx.send(tmgr_ipc::pty_relay::PtyRelayRes::Raw { v: 1, stream_id: "pt_00000000000000000000000000000011".into(), seq: 1, codec: c1.clone(), data_b64: b1.clone() }).unwrap();
+    tx.send(tmgr_ipc::pty_relay::PtyRelayRes::Raw { v: 1, stream_id: "pt_00000000000000000000000000000011".into(), seq: 3, codec: c1, data_b64: b1 }).unwrap();
+
+    let started = std::time::Instant::now();
+    while !closed_flag.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(2) {
+      std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(closed_flag.load(Ordering::SeqCst));
+    let collected = lock(&frames);
+    let data_count = collected.iter().filter(|f| matches!(f, TermFrame::Data { .. })).count();
+    assert_eq!(data_count, 1, "stale seq=1 must be ignored");
+    assert!(collected.iter().any(|f| matches!(f, TermFrame::Closed { reason } if reason == "connection lost: sequence gap")));
   }
 
   #[test]

@@ -693,6 +693,7 @@ struct Inner {
     sync_since: Option<Instant>,
     hidden_since: Option<Instant>,
     dialog_state: crate::dialog::DialogOccurrenceState,
+    raw_ring: pty_direct::RawVtRing,
     dialog_input_pending: bool,
     feedback_survey_state: crate::dialog::FeedbackSurveyState,
     last_live_output: Option<Instant>,
@@ -958,7 +959,6 @@ struct Session {
     effort_busy: AtomicBool,
     history: crate::shell_history::ShellHistory,
     suggest_slot: Arc<SuggestSlot>,
-    raw_ring: Mutex<pty_direct::RawVtRing>,
 }
 
 fn write_meta(dir: &Path, meta: &Meta) {
@@ -1319,16 +1319,12 @@ impl Session {
     }
 
     fn raw_vt_resync_snapshot(&self) -> (Vec<u8>, u64) {
-        let head = lock(&self.raw_ring).head();
-        let formatted = lock(&self.inner).screen.vt_screen().contents_formatted();
-        if formatted.is_empty() {
-            return (Vec::new(), head);
-        }
+        let (head, state_fmt) = {
+            let i = lock(&self.inner);
+            (i.raw_ring.head(), i.screen.vt_screen().state_formatted())
+        };
         let mut sanitizer = tmgr_ipc::pty_relay::VtSanitizer::new();
-        let clean = sanitizer.push(&formatted);
-        if clean.is_empty() {
-            return (Vec::new(), head);
-        }
+        let clean = sanitizer.push(&state_fmt);
         let mut out = Vec::with_capacity(11 + clean.len());
         out.extend_from_slice(b"\x1b[0m\x1b[2J\x1b[H");
         out.extend_from_slice(&clean);
@@ -1336,17 +1332,17 @@ impl Session {
     }
 
     fn raw_vt_since(&self, cursor: u64) -> pty_direct::RawRead {
-        lock(&self.raw_ring).read_since(cursor)
+        lock(&self.inner).raw_ring.read_since(cursor)
     }
 
     fn feed(&self, bytes: &[u8], live: bool) {
-        if !bytes.is_empty() {
-            lock(&self.raw_ring).push(bytes);
-        }
         let mut replies = Vec::new();
         let mut fx = OscFx::default();
         let mut job = None;
         self.change(|i, now, out| {
+            if !bytes.is_empty() {
+                i.raw_ring.push(bytes);
+            }
             let mut r = i.screen.feed(bytes);
             let events = std::mem::take(&mut r.osc);
             if !events.is_empty() {
@@ -6714,6 +6710,7 @@ impl Runner {
                 sync_since: None,
                 hidden_since: None,
                 dialog_state: crate::dialog::DialogOccurrenceState::default(),
+                raw_ring: pty_direct::RawVtRing::new(),
                 dialog_input_pending: false,
                 feedback_survey_state: crate::dialog::FeedbackSurveyState::default(),
                 last_live_output: None,
@@ -6754,7 +6751,6 @@ impl Runner {
             effort_busy: AtomicBool::new(false),
             history: crate::shell_history::ShellHistory::new(&self.cfg.dir),
             suggest_slot: SuggestSlot::new(),
-            raw_ring: Mutex::new(pty_direct::RawVtRing::new()),
         });
         if lock(&session.inner).shell.is_some() {
             spawn_suggest_worker(&session);

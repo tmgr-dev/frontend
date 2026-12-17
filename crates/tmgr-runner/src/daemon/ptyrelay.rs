@@ -1866,6 +1866,18 @@ mod tests {
         assert_eq!(codec, "zstd");
         let decoded = tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64).unwrap();
         assert_eq!(decoded, big);
+
+        // Even an empty session produces a clean reset resync snapshot atomically with ring head.
+        add_meta(
+            &rt,
+            d.path(),
+            "sess-empty-raw",
+            json!({"name": "EmptyRaw", "profile": "claude-code"}),
+        );
+        let empty_session = rt.session("sess-empty-raw").unwrap();
+        let (empty_snap, empty_head) = empty_session.raw_vt_resync_snapshot();
+        assert_eq!(empty_head, 0);
+        assert!(empty_snap.starts_with(b"\x1b[0m\x1b[2J\x1b[H"));
     }
 
     #[test]
