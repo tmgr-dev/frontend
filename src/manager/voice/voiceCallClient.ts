@@ -2,7 +2,10 @@ import { parseStoredToken, TOKEN_STORAGE_KEY } from '@/utils/tokenSync';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
+	AxElement,
 	ClientWireMessage,
+	ScreenFrameTrigger,
+	ScreenShareMode,
 	ServerWireMessage,
 	SessionEventKind,
 	VoiceCallContext,
@@ -357,6 +360,42 @@ export class VoiceCallClient {
 			name,
 			event,
 			summary,
+		});
+	}
+
+	sendScreenFrame(payload: {
+		trigger: ScreenFrameTrigger;
+		revision: number;
+		mode: ScreenShareMode;
+		mime?: 'image/jpeg';
+		data_b64: string;
+		width: number;
+		height: number;
+		app_name: string;
+		window_title: string;
+		ax_elements: AxElement[];
+	}): void {
+		if (this.phase !== 'connected') return;
+		this.send({
+			type: 'screen.frame',
+			...payload,
+			mime: payload.mime ?? 'image/jpeg',
+		});
+	}
+
+	sendScreenMode(mode: ScreenShareMode, revision: number): void {
+		this.sendReliable({
+			type: 'screen.mode',
+			mode,
+			revision,
+		});
+	}
+
+	sendScreenKilled(revision: number, reason: string): void {
+		this.sendReliable({
+			type: 'screen.cancel',
+			revision,
+			reason,
 		});
 	}
 

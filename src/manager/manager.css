@@ -6803,6 +6803,67 @@ html.embedded.mac-overlay .manager .side .side-titlebar {
 	border-color: var(--fix-fg, #ef4444);
 }
 
+.manager .vcall-mode-seg {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	padding: 2px;
+	border-radius: 6px;
+	border: 1px solid var(--border);
+	background: var(--bg-soft, rgba(148, 163, 184, 0.08));
+}
+
+.manager .vcall-mode-btn {
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font-size: 11px;
+	font-weight: 600;
+	padding: 3px 8px;
+	border-radius: 4px;
+	cursor: pointer;
+}
+
+.manager .vcall-mode-btn.active {
+	background: var(--accent, #22c55e);
+	color: #fff;
+}
+
+.manager .vcall-mode-btn.is-do.active {
+	background: #ef4444;
+	color: #fff;
+}
+
+.manager .vcall-do-banner {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 8px;
+	border-radius: 6px;
+	border: 1px solid rgba(239, 68, 68, 0.45);
+	background: rgba(239, 68, 68, 0.12);
+	color: var(--fix-fg, #ef4444);
+	font-size: 11px;
+	font-weight: 600;
+}
+
+.manager .vcall-do-dot {
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: #ef4444;
+	animation: vcall-pulse 1.2s ease-in-out infinite;
+}
+
+.manager .vcall-screen-notice {
+	margin: 0;
+	padding: 5px 8px;
+	border-radius: 6px;
+	background: var(--bg-soft, rgba(148, 163, 184, 0.12));
+	font-size: 11px;
+	opacity: 0.9;
+}
+
 .manager .vcall-dev-wrap {
 	position: relative;
 }

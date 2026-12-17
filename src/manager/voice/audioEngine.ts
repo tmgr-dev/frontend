@@ -5,6 +5,10 @@ export const CHUNK_SAMPLES_20MS = 480;
 const BARGE_IN_RMS_THRESHOLD = 0.045;
 const BARGE_IN_CONSECUTIVE_CHUNKS = 2;
 const BARGE_IN_COOLDOWN_MS = 600;
+const SPEECH_START_RMS_THRESHOLD = 0.03;
+const SPEECH_START_CONSECUTIVE_CHUNKS = 2;
+const SPEECH_START_COOLDOWN_MS = 1200;
+const SPEECH_SILENCE_RESET_MS = 700;
 
 const WORKLET_CODE = `
 class PcmCaptureProcessor extends AudioWorkletProcessor {
@@ -105,6 +109,7 @@ export function rmsLevel(samples: Float32Array): number {
 export interface AudioEngineCallbacks {
 	onAudioChunk: (pcm16Base64: string) => void;
 	onBargeIn: () => void;
+	onSpeechStart?: () => void;
 	onInputLevel?: (level: number) => void;
 }
 
@@ -146,6 +151,10 @@ export class VoiceAudioEngine {
 	private assistantSpeaking = false;
 	private bargeInHits = 0;
 	private lastBargeInMs = 0;
+	private speechHits = 0;
+	private inSpeech = false;
+	private lastSpeechActivityMs = 0;
+	private lastSpeechStartMs = 0;
 	private inputDeviceId = '';
 	private outputDeviceId = '';
 
@@ -166,6 +175,8 @@ export class VoiceAudioEngine {
 		this.muted = muted;
 		if (muted) {
 			this.bargeInHits = 0;
+			this.speechHits = 0;
+			this.inSpeech = false;
 			this.pcmRemainder = [];
 		}
 		if (this.stream) {
@@ -453,6 +464,8 @@ export class VoiceAudioEngine {
 		this.running = false;
 		this.assistantSpeaking = false;
 		this.bargeInHits = 0;
+		this.speechHits = 0;
+		this.inSpeech = false;
 		this.pcmRemainder = [];
 		this.clearPlayback();
 
@@ -523,8 +536,30 @@ export class VoiceAudioEngine {
 		const level = rmsLevel(frame);
 		this.callbacks.onInputLevel?.(level);
 
+		const now = (this.env.now ?? Date.now)();
+		if (level >= SPEECH_START_RMS_THRESHOLD) {
+			this.lastSpeechActivityMs = now;
+			this.speechHits += 1;
+			if (
+				!this.inSpeech &&
+				this.speechHits >= SPEECH_START_CONSECUTIVE_CHUNKS &&
+				now - this.lastSpeechStartMs >= SPEECH_START_COOLDOWN_MS
+			) {
+				this.inSpeech = true;
+				this.lastSpeechStartMs = now;
+				this.callbacks.onSpeechStart?.();
+			}
+		} else {
+			this.speechHits = 0;
+			if (
+				this.inSpeech &&
+				now - this.lastSpeechActivityMs >= SPEECH_SILENCE_RESET_MS
+			) {
+				this.inSpeech = false;
+			}
+		}
+
 		if (this.assistantSpeaking) {
-			const now = (this.env.now ?? Date.now)();
 			if (level >= BARGE_IN_RMS_THRESHOLD) {
 				this.bargeInHits += 1;
 				if (
