@@ -533,8 +533,7 @@ impl Meta {
     }
 
     fn at_default_name(&self) -> bool {
-        crate::sanitize::name_key(&self.name)
-            == default_name(self.argv.first().map_or("", |a| a))
+        crate::sanitize::name_key(&self.name) == default_name(self.argv.first().map_or("", |a| a))
     }
 
     fn carried_switch_name(&self) -> Option<String> {

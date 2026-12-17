@@ -3688,15 +3688,9 @@ mod tests {
             lock(&rt.sessions).insert(id.to_string(), s);
         }
         rt.apply_auto_names(&[
-            (
-                "carried".into(),
-                "Session Handoff And Status Review".into(),
-            ),
+            ("carried".into(), "Session Handoff And Status Review".into()),
             ("auto".into(), "Session Handoff And Status Review".into()),
-            (
-                "unnamed".into(),
-                "Session Handoff And Status Review".into(),
-            ),
+            ("unnamed".into(), "Session Handoff And Status Review".into()),
         ]);
         assert_eq!(name_of(&rt, "carried"), "Fix billing webhook");
         assert_eq!(flags_of(&rt, "carried"), (false, true));
