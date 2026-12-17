@@ -1,3 +1,7 @@
+## 1.0.271
+
+- Runner (`switch_agent`): fixed `invalid_params: parent_session is still running` when switching a running session (e.g. `codex` → `agy`) and allowed task-bound sessions to switch cleanly after `stop_and_wait`.
+
 ## 1.0.270
 
 - Ultra-low-latency PTY (Stages 1–3): WebSocket ephemeral fast-path bypassing MySQL, raw VT streaming with zstd compression and stateful OSC 52/DECRQSS sanitizer, and Zero-Hop Direct LAN/Tailscale WS with E2EE.
