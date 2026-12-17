@@ -1,3 +1,7 @@
+## 0.9.341 — 2026-12-17
+
+- Voice Call Stage 2 (Screen Assist): live smart screen-diff sharing with Show me (highlight-only overlay) and Do (guarded macOS AX/CGEvent actions), zero-LLM AX fast path, sensitive app exclusions, barge-in cancellation, and global Esc kill-switch.
+
 ## 0.9.340
 
 - Ultra-low-latency PTY (Stages 1–3): WebSocket ephemeral fast-path, direct raw VT + zstd xterm.write streaming, batched remote acks, quiet auto-reattach, and Zero-Hop Direct LAN/Tailscale WS with Direct indicator.
