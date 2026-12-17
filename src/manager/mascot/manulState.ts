@@ -33,12 +33,15 @@ export interface ManulTrackerState {
 	lastErrorEventAtMs: number | null;
 	lastShippedShownAtMs: number | null;
 	lastShippedEventAtMs: number | null;
+	lastOpenDecisionsCount: number;
+	needsAnswerUntilMs: number | null;
 }
 
 export const MANUL_ERROR_WINDOW_MS = 10_000;
 export const MANUL_SHIPPED_WINDOW_MS = 8_000;
+export const MANUL_NEEDS_ANSWER_WINDOW_MS = 15_000;
 export const MANUL_BURST_COOLDOWN_MS = 20_000;
-export const MANUL_SLEEP_AFTER_MS = 15 * 60_000;
+export const MANUL_SLEEP_AFTER_MS = 3 * 60_000;
 export const MANUL_MIN_DWELL_MS = 3_500;
 export const MANUL_SWARM_THRESHOLD = 3;
 
@@ -57,11 +60,52 @@ export function createManulTracker(nowMs: number): ManulTrackerState {
 		lastErrorEventAtMs: null,
 		lastShippedShownAtMs: null,
 		lastShippedEventAtMs: null,
+		lastOpenDecisionsCount: 0,
+		needsAnswerUntilMs: null,
 	};
 }
 
 export function isImmediateOverrideState(state: ManulState): boolean {
 	return IMMEDIATE_OVERRIDE_STATES.has(state);
+}
+
+function syncDecisionBurst(
+	prev: ManulTrackerState,
+	snap: ManulSnapshot,
+): { lastOpenDecisionsCount: number; needsAnswerUntilMs: number | null } {
+	const count = Math.max(0, snap.openDecisionsCount);
+	let needsAnswerUntilMs = prev.needsAnswerUntilMs;
+
+	if (count === 0) {
+		needsAnswerUntilMs = null;
+	} else if (count > prev.lastOpenDecisionsCount) {
+		needsAnswerUntilMs = snap.nowMs + MANUL_NEEDS_ANSWER_WINDOW_MS;
+	} else if (
+		needsAnswerUntilMs !== null &&
+		(snap.nowMs >= needsAnswerUntilMs ||
+			snap.nowMs < needsAnswerUntilMs - MANUL_NEEDS_ANSWER_WINDOW_MS)
+	) {
+		needsAnswerUntilMs = null;
+	}
+
+	return {
+		lastOpenDecisionsCount: count,
+		needsAnswerUntilMs,
+	};
+}
+
+function isNeedsAnswerEligible(
+	prev: ManulTrackerState,
+	snap: ManulSnapshot,
+): boolean {
+	const count = Math.max(0, snap.openDecisionsCount);
+	if (count === 0) return false;
+	if (count > prev.lastOpenDecisionsCount) return true;
+	if (prev.needsAnswerUntilMs === null) return false;
+	return (
+		snap.nowMs < prev.needsAnswerUntilMs &&
+		snap.nowMs >= prev.needsAnswerUntilMs - MANUL_NEEDS_ANSWER_WINDOW_MS
+	);
 }
 
 function isErrorEligible(
@@ -108,7 +152,7 @@ export function resolveCandidateManulState(
 	if (snap.voicePhase === 'connected') {
 		return snap.voiceAgentState === 'speaking' ? 'speaking' : 'listening';
 	}
-	if (snap.openDecisionsCount > 0) {
+	if (isNeedsAnswerEligible(prev, snap)) {
 		return 'needs_answer';
 	}
 	if (isErrorEligible(prev, snap)) {
@@ -136,18 +180,36 @@ export function stepManulState(
 	prev: ManulTrackerState,
 	snap: ManulSnapshot,
 ): ManulTrackerState {
+	const decisionBurst = syncDecisionBurst(prev, snap);
+	const decisionChanged =
+		decisionBurst.lastOpenDecisionsCount !== prev.lastOpenDecisionsCount ||
+		decisionBurst.needsAnswerUntilMs !== prev.needsAnswerUntilMs;
+	const synced: ManulTrackerState = decisionChanged
+		? {
+				...prev,
+				lastOpenDecisionsCount: decisionBurst.lastOpenDecisionsCount,
+				needsAnswerUntilMs: decisionBurst.needsAnswerUntilMs,
+			}
+		: prev;
+
 	const candidate = resolveCandidateManulState(prev, snap);
 	if (candidate === prev.state) {
-		return prev;
+		return synced;
 	}
 
 	const dwelledMs = snap.nowMs - prev.enteredAtMs;
-	if (!isImmediateOverrideState(candidate) && dwelledMs < MANUL_MIN_DWELL_MS) {
-		return prev;
+	const leavingEndedNeedsAnswer =
+		prev.state === 'needs_answer' && decisionBurst.needsAnswerUntilMs === null;
+	if (
+		!isImmediateOverrideState(candidate) &&
+		!leavingEndedNeedsAnswer &&
+		dwelledMs < MANUL_MIN_DWELL_MS
+	) {
+		return synced;
 	}
 
 	const next: ManulTrackerState = {
-		...prev,
+		...synced,
 		state: candidate,
 		enteredAtMs: snap.nowMs,
 	};

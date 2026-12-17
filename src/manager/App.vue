@@ -1359,6 +1359,16 @@
 					this.manulLastActivityAtMs = now;
 				}
 			},
+			'voiceCall.state.phase'(next: string, prev: string) {
+				if (next !== prev) {
+					this.touchManulActivity();
+				}
+			},
+			manulActiveWorkingCount(next: number, prev: number) {
+				if (next !== prev) {
+					this.touchManulActivity();
+				}
+			},
 			'store.activeKey'() {
 				void this.refreshRoomCards();
 				talkMode.onRoomChanged();

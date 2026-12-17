@@ -12,6 +12,7 @@ import {
 	MANUL_BURST_COOLDOWN_MS,
 	MANUL_ERROR_WINDOW_MS,
 	MANUL_MIN_DWELL_MS,
+	MANUL_NEEDS_ANSWER_WINDOW_MS,
 	MANUL_SHIPPED_WINDOW_MS,
 	MANUL_SLEEP_AFTER_MS,
 	stepManulState,
@@ -418,6 +419,291 @@ describe('manulState burst cooldowns', () => {
 			makeSnapshot({ lastShippedAtMs: ship3, nowMs: ship3 }),
 		);
 		expect(tracker.state).toBe('shipped');
+	});
+});
+
+describe('manulState needs_answer burst & 3-minute sleep', () => {
+	it('uses a 15s needs_answer burst and a 3-minute sleep threshold', () => {
+		expect(MANUL_NEEDS_ANSWER_WINDOW_MS).toBe(15_000);
+		expect(MANUL_SLEEP_AFTER_MS).toBe(3 * 60_000);
+	});
+
+	it('does not pin needs_answer forever when openDecisionsCount stays positive', () => {
+		const t0 = 10_000;
+		let tracker = createManulTracker(t0);
+
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 3,
+				activeWorkingCount: 1,
+				lastActivityAtMs: t0,
+				nowMs: t0,
+			}),
+		);
+		expect(tracker.state).toBe('needs_answer');
+
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 3,
+				activeWorkingCount: 1,
+				lastActivityAtMs: t0,
+				nowMs: t0 + MANUL_NEEDS_ANSWER_WINDOW_MS - 1,
+			}),
+		);
+		expect(tracker.state).toBe('needs_answer');
+
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 3,
+				activeWorkingCount: 1,
+				lastActivityAtMs: t0,
+				nowMs: t0 + MANUL_NEEDS_ANSWER_WINDOW_MS,
+			}),
+		);
+		expect(tracker.state).toBe('working');
+
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 3,
+				activeWorkingCount: 4,
+				lastActivityAtMs: t0,
+				nowMs: t0 + MANUL_NEEDS_ANSWER_WINDOW_MS + MANUL_MIN_DWELL_MS,
+			}),
+		);
+		expect(tracker.state).toBe('swarm');
+
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 3,
+				activeWorkingCount: 0,
+				lastActivityAtMs:
+					t0 + MANUL_NEEDS_ANSWER_WINDOW_MS + MANUL_MIN_DWELL_MS,
+				nowMs: t0 + MANUL_NEEDS_ANSWER_WINDOW_MS + MANUL_MIN_DWELL_MS * 2,
+			}),
+		);
+		expect(tracker.state).toBe('idle');
+	});
+
+	it('triggers a fresh 15s needs_answer burst only when openDecisionsCount increases', () => {
+		const t0 = 10_000;
+		let tracker = createManulTracker(t0);
+
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 2,
+				activeWorkingCount: 1,
+				lastActivityAtMs: t0,
+				nowMs: t0,
+			}),
+		);
+		expect(tracker.state).toBe('needs_answer');
+
+		const afterInitial = t0 + MANUL_NEEDS_ANSWER_WINDOW_MS;
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 2,
+				activeWorkingCount: 1,
+				lastActivityAtMs: t0,
+				nowMs: afterInitial,
+			}),
+		);
+		expect(tracker.state).toBe('working');
+
+		// Decrementing openDecisionsCount does not re-trigger needs_answer
+		const afterDecrement = afterInitial + 1_000;
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 1,
+				activeWorkingCount: 1,
+				lastActivityAtMs: t0,
+				nowMs: afterDecrement,
+			}),
+		);
+		expect(tracker.state).toBe('working');
+
+		// A new decision arriving (1 -> 2) triggers an immediate 15s burst
+		const newDecisionAt = afterDecrement + 500;
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 2,
+				activeWorkingCount: 1,
+				lastActivityAtMs: newDecisionAt,
+				nowMs: newDecisionAt,
+			}),
+		);
+		expect(tracker.state).toBe('needs_answer');
+
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 2,
+				activeWorkingCount: 0,
+				lastActivityAtMs: newDecisionAt,
+				nowMs: newDecisionAt + MANUL_NEEDS_ANSWER_WINDOW_MS - 1,
+			}),
+		);
+		expect(tracker.state).toBe('needs_answer');
+
+		// After 15s, returns to idle when nothing is working
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 2,
+				activeWorkingCount: 0,
+				lastActivityAtMs: newDecisionAt,
+				nowMs: newDecisionAt + MANUL_NEEDS_ANSWER_WINDOW_MS,
+			}),
+		);
+		expect(tracker.state).toBe('idle');
+	});
+
+	it('activates sleeping after 3 minutes of inactivity even with old open decisions', () => {
+		const t0 = 50_000;
+		let tracker = createManulTracker(t0);
+
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 2,
+				lastActivityAtMs: t0,
+				nowMs: t0,
+			}),
+		);
+		expect(tracker.state).toBe('needs_answer');
+
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 2,
+				lastActivityAtMs: t0,
+				nowMs: t0 + MANUL_NEEDS_ANSWER_WINDOW_MS,
+			}),
+		);
+		expect(tracker.state).toBe('idle');
+
+		// Still awake right at 3 minutes
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 2,
+				lastActivityAtMs: t0,
+				nowMs: t0 + MANUL_SLEEP_AFTER_MS,
+			}),
+		);
+		expect(tracker.state).toBe('idle');
+
+		// Sleeps once past 3 minutes of inactivity even though 2 old decisions remain open
+		const sleepAt = t0 + MANUL_SLEEP_AFTER_MS + 1;
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 2,
+				lastActivityAtMs: t0,
+				nowMs: sleepAt,
+			}),
+		);
+		expect(tracker.state).toBe('sleeping');
+
+		// A new decision (2 -> 3) wakes Manul for 15s, then returns to sleeping if still inactive
+		const wakeAt = sleepAt + 10_000;
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 3,
+				lastActivityAtMs: t0,
+				nowMs: wakeAt,
+			}),
+		);
+		expect(tracker.state).toBe('needs_answer');
+
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 3,
+				lastActivityAtMs: t0,
+				nowMs: wakeAt + MANUL_NEEDS_ANSWER_WINDOW_MS,
+			}),
+		);
+		expect(tracker.state).toBe('sleeping');
+	});
+
+	it('releases needs_answer immediately when openDecisionsCount drops to 0 within minDwellMs', () => {
+		const t0 = 10_000;
+		let tracker = createManulTracker(t0);
+
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 1,
+				activeWorkingCount: 1,
+				lastActivityAtMs: t0,
+				nowMs: t0,
+			}),
+		);
+		expect(tracker.state).toBe('needs_answer');
+
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				openDecisionsCount: 0,
+				activeWorkingCount: 1,
+				lastActivityAtMs: t0 + 500,
+				nowMs: t0 + 500,
+			}),
+		);
+		expect(tracker.state).toBe('working');
+	});
+
+	it('releases needs_answer immediately at 15s expiry even if voice call masked most of the burst', () => {
+		const t0 = 10_000;
+		let tracker = createManulTracker(t0);
+
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				voicePhase: 'connected',
+				voiceAgentState: 'speaking',
+				openDecisionsCount: 1,
+				lastActivityAtMs: t0,
+				nowMs: t0,
+			}),
+		);
+		expect(tracker.state).toBe('speaking');
+
+		// Voice call ends at +14s; 1s remains in the 15s burst
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				voicePhase: 'idle',
+				openDecisionsCount: 1,
+				activeWorkingCount: 1,
+				lastActivityAtMs: t0 + 14_000,
+				nowMs: t0 + 14_000,
+			}),
+		);
+		expect(tracker.state).toBe('needs_answer');
+
+		// At +15s (only 1s of dwell in needs_answer), burst expires and releases immediately
+		tracker = stepManulState(
+			tracker,
+			makeSnapshot({
+				voicePhase: 'idle',
+				openDecisionsCount: 1,
+				activeWorkingCount: 1,
+				lastActivityAtMs: t0 + 14_000,
+				nowMs: t0 + MANUL_NEEDS_ANSWER_WINDOW_MS,
+			}),
+		);
+		expect(tracker.state).toBe('working');
 	});
 });
 
