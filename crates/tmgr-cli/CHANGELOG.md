@@ -1,3 +1,7 @@
+## 1.0.270
+
+- Ultra-low-latency PTY (Stages 1–3): WebSocket ephemeral fast-path bypassing MySQL, raw VT streaming with zstd compression and stateful OSC 52/DECRQSS sanitizer, and Zero-Hop Direct LAN/Tailscale WS with E2EE.
+
 # Changelog
 
 ## 1.0.269

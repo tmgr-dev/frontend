@@ -1,3 +1,7 @@
+## 0.9.340
+
+- Ultra-low-latency PTY (Stages 1–3): WebSocket ephemeral fast-path, direct raw VT + zstd xterm.write streaming, batched remote acks, quiet auto-reattach, and Zero-Hop Direct LAN/Tailscale WS with Direct indicator.
+
 # TMGR Desktop changelog
 
 Each release needs a `## X.Y.Z — YYYY-MM-DD` section here before its `desktop-vX.Y.Z` tag is pushed. The release
