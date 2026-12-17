@@ -11,7 +11,7 @@ mod stub;
 use stub as platform;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -21,8 +21,8 @@ use tauri::{
 };
 
 use policy::{
-    try_local_fast_path, AppExclusionPolicy, AxElement, LocalFastAction, RevisionGuard,
-    ScreenShareMode,
+    scale_image_point_to_display, try_local_fast_path, AppExclusionPolicy, AxElement,
+    CaptureMetadata, LocalFastAction, RevisionGuard, ScreenShareMode,
 };
 
 pub const OVERLAY_LABEL: &str = "screen-assist-overlay";
@@ -111,6 +111,8 @@ pub struct ScreenAssistState {
     pub policy: Arc<RwLock<AppExclusionPolicy>>,
     pub last_elements: Arc<RwLock<Vec<AxElement>>>,
     pub last_luma: Arc<RwLock<Vec<u8>>>,
+    pub last_capture: Arc<RwLock<Option<CaptureMetadata>>>,
+    action_lock: Arc<Mutex<()>>,
     overlay_gen: Arc<AtomicU64>,
     kill_monitor_started: AtomicBool,
 }
@@ -122,6 +124,8 @@ impl Default for ScreenAssistState {
             policy: Arc::new(RwLock::new(AppExclusionPolicy::default())),
             last_elements: Arc::new(RwLock::new(Vec::new())),
             last_luma: Arc::new(RwLock::new(Vec::new())),
+            last_capture: Arc::new(RwLock::new(None)),
+            action_lock: Arc::new(Mutex::new(())),
             overlay_gen: Arc::new(AtomicU64::new(0)),
             kill_monitor_started: AtomicBool::new(false),
         }
@@ -130,10 +134,11 @@ impl Default for ScreenAssistState {
 
 impl ScreenAssistState {
     fn status(&self) -> ScreenAssistStatus {
+        let (mode, revision, killed) = self.guard.snapshot();
         ScreenAssistStatus {
-            mode: self.guard.mode(),
-            revision: self.guard.current_revision(),
-            killed: self.guard.is_killed(),
+            mode,
+            revision,
+            killed,
         }
     }
 
@@ -279,7 +284,7 @@ pub async fn screen_assist_capture_frame<R: Runtime>(
     app: AppHandle<R>,
     trigger: String,
 ) -> Result<CapturedFrame, String> {
-    let (mode, policy, last_elements, last_luma) = {
+    let (mode, policy, last_elements, last_luma, last_capture) = {
         let state = state_of(&app)?;
         (
             state.guard.mode(),
@@ -290,19 +295,21 @@ pub async fn screen_assist_capture_frame<R: Runtime>(
                 .clone(),
             state.last_elements.clone(),
             state.last_luma.clone(),
+            state.last_capture.clone(),
         )
     };
     if mode == ScreenShareMode::Off {
         return Err("screen_share_off".to_owned());
     }
     log::debug!("[screen_assist] capture trigger={trigger}");
-    let frame =
+    let (frame, meta) =
         tauri::async_runtime::spawn_blocking(move || platform::capture_frontmost_frame(&policy))
             .await
             .map_err(|e| format!("capture_join_error:{e}"))??;
 
     *last_elements.write().unwrap_or_else(|e| e.into_inner()) = frame.ax_elements.clone();
     *last_luma.write().unwrap_or_else(|e| e.into_inner()) = frame.luma_thumb.clone();
+    *last_capture.write().unwrap_or_else(|e| e.into_inner()) = Some(meta);
     Ok(frame)
 }
 
@@ -331,7 +338,15 @@ pub fn screen_assist_highlight<R: Runtime>(
                 .find(|el| el.id == id)
                 .map(|el| (el.x, el.y, el.w, el.h))
         })
-        .unwrap_or((x, y, w, h));
+        .unwrap_or_else(|| {
+            if let Some(meta) = *state.last_capture.read().unwrap_or_else(|e| e.into_inner()) {
+                let (sx, sy) = scale_image_point_to_display(x, y, &meta);
+                let (ex, ey) = scale_image_point_to_display(x + w, y + h, &meta);
+                (sx, sy, (ex - sx).max(24.0), (ey - sy).max(24.0))
+            } else {
+                (x, y, w, h)
+            }
+        });
 
     show_highlight_overlay(&app, rx, ry, rw, rh, &label)?;
     Ok(HighlightResult {
@@ -348,7 +363,7 @@ pub async fn screen_assist_execute_action<R: Runtime>(
     app: AppHandle<R>,
     req: ScreenActionRequest,
 ) -> Result<ActionResult, String> {
-    let (guard, policy, elements, prev_luma) = {
+    let (guard, policy, elements, prev_luma, last_capture, action_lock) = {
         let state = state_of(&app)?;
         (
             state.guard.clone(),
@@ -367,11 +382,21 @@ pub async fn screen_assist_execute_action<R: Runtime>(
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
+            *state.last_capture.read().unwrap_or_else(|e| e.into_inner()),
+            state.action_lock.clone(),
         )
     };
 
     let res = tauri::async_runtime::spawn_blocking(move || {
-        platform::execute_action(&req, &guard, &policy, &elements, &prev_luma)
+        platform::execute_action(
+            &req,
+            &guard,
+            &policy,
+            &elements,
+            &prev_luma,
+            last_capture,
+            &action_lock,
+        )
     })
     .await
     .map_err(|e| format!("action_join_error:{e}"))?;
@@ -403,7 +428,7 @@ pub async fn screen_assist_try_local_command<R: Runtime>(
     app: AppHandle<R>,
     transcript: String,
 ) -> Result<LocalCommandOutcome, String> {
-    let (guard, policy, elements, prev_luma) = {
+    let (guard, policy, elements, prev_luma, last_capture, action_lock) = {
         let state = state_of(&app)?;
         if state.guard.mode() != ScreenShareMode::Do || state.guard.is_killed() {
             return Ok(LocalCommandOutcome {
@@ -429,6 +454,8 @@ pub async fn screen_assist_try_local_command<R: Runtime>(
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
+            *state.last_capture.read().unwrap_or_else(|e| e.into_inner()),
+            state.action_lock.clone(),
         )
     };
 
@@ -486,7 +513,15 @@ pub async fn screen_assist_try_local_command<R: Runtime>(
     };
 
     let result = tauri::async_runtime::spawn_blocking(move || {
-        platform::execute_action(&req, &guard, &policy, &elements, &prev_luma)
+        platform::execute_action(
+            &req,
+            &guard,
+            &policy,
+            &elements,
+            &prev_luma,
+            last_capture,
+            &action_lock,
+        )
     })
     .await
     .map_err(|e| format!("local_command_join_error:{e}"))?;
@@ -534,6 +569,7 @@ mod tests {
         );
 
         let guard = RevisionGuard::new();
+        let lock = Mutex::new(());
         let req = ScreenActionRequest {
             action: "click".into(),
             element_id: None,
@@ -545,14 +581,16 @@ mod tests {
             dx: None,
             dy: None,
             app_name: None,
-            revision: None,
+            revision: Some(1),
         };
-        let denied = platform::execute_action(&req, &guard, &policy, &[], &[]);
+        let denied = platform::execute_action(&req, &guard, &policy, &[], &[], None, &lock);
         assert!(!denied.ok);
         assert_eq!(denied.error.as_deref(), Some("mode_not_do"));
 
-        guard.set_mode(ScreenShareMode::Do);
-        let unsupported = platform::execute_action(&req, &guard, &policy, &[], &[]);
+        let rev = guard.set_mode(ScreenShareMode::Do);
+        let mut req2 = req;
+        req2.revision = Some(rev);
+        let unsupported = platform::execute_action(&req2, &guard, &policy, &[], &[], None, &lock);
         assert!(!unsupported.ok);
         assert_eq!(
             unsupported.error.as_deref(),

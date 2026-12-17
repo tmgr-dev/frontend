@@ -2,14 +2,14 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::process::Command;
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
 use core_foundation::array::{CFArrayGetCount, CFArrayGetValueAtIndex, CFArrayRef};
 use core_foundation::base::{CFGetTypeID, CFRelease, CFRetain, CFTypeRef, TCFType};
 use core_foundation::data::{CFDataGetBytePtr, CFDataGetLength, CFMutableDataRef};
-use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+use core_foundation::dictionary::{CFDictionary, CFDictionaryGetValue, CFDictionaryRef};
 use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringGetTypeID, CFStringRef};
 use core_graphics::event::{
@@ -20,8 +20,8 @@ use core_graphics::geometry::{CGPoint, CGRect, CGSize};
 use objc2_app_kit::NSWorkspace;
 
 use super::policy::{
-    compute_frame_diff, downsample_rgba_to_luma, AppExclusionPolicy, AxElement, RevisionGuard,
-    ScreenShareMode,
+    compute_frame_diff, downsample_rgba_to_luma, scale_image_point_to_display, AppExclusionPolicy,
+    AxElement, CaptureMetadata, RevisionGuard, ScreenShareMode,
 };
 use super::{ActionResult, CapturedFrame, ScreenActionRequest};
 
@@ -34,6 +34,8 @@ const POST_ACTION_WAIT_MS: u64 = 180;
 const K_AX_VALUE_CGPOINT: i32 = 1;
 const K_AX_VALUE_CGSIZE: i32 = 2;
 const K_VK_ESCAPE: u16 = 53;
+// kCGWindowListOptionOnScreenOnly (1 << 0) | kCGWindowListExcludeDesktopElements (1 << 4)
+const K_CG_WINDOW_LIST_VISIBLE: u32 = (1 << 0) | (1 << 4);
 
 const INTERACTIVE_ROLES: &[&str] = &[
     "AXButton",
@@ -70,7 +72,9 @@ extern "C" {
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGMainDisplayID() -> u32;
+    fn CGDisplayBounds(display: u32) -> CGRect;
     fn CGDisplayCreateImage(display: u32) -> CGImageRef;
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> CFArrayRef;
     fn CGImageGetWidth(image: CGImageRef) -> usize;
     fn CGImageGetHeight(image: CGImageRef) -> usize;
     fn CGImageRelease(image: CGImageRef);
@@ -120,6 +124,42 @@ extern "C" {
     fn CGImageDestinationFinalize(idst: CGImageDestinationRef) -> bool;
 }
 
+struct OwnedCF(CFTypeRef);
+impl Drop for OwnedCF {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CFRelease(self.0) };
+        }
+    }
+}
+
+struct OwnedCGImage(CGImageRef);
+impl Drop for OwnedCGImage {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CGImageRelease(self.0) };
+        }
+    }
+}
+
+struct OwnedCGColorSpace(CGColorSpaceRef);
+impl Drop for OwnedCGColorSpace {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CGColorSpaceRelease(self.0) };
+        }
+    }
+}
+
+struct OwnedCGContext(CGContextRef);
+impl Drop for OwnedCGContext {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CGContextRelease(self.0) };
+        }
+    }
+}
+
 struct FrontmostApp {
     pid: i32,
     app_name: String,
@@ -155,6 +195,51 @@ fn frontmost_app_info() -> FrontmostApp {
     }
 }
 
+unsafe fn cf_type_to_string(val: CFTypeRef) -> Option<String> {
+    if val.is_null() || CFGetTypeID(val) != CFStringGetTypeID() {
+        return None;
+    }
+    let s = CFString::wrap_under_get_rule(val as CFStringRef).to_string();
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn check_visible_windows_allowed(policy: &AppExclusionPolicy) -> Result<(), String> {
+    unsafe {
+        let list = CGWindowListCopyWindowInfo(K_CG_WINDOW_LIST_VISIBLE, 0);
+        if list.is_null() {
+            return Ok(());
+        }
+        let _guard = OwnedCF(list.cast());
+        let owner_key = CFString::new("kCGWindowOwnerName");
+        let name_key = CFString::new("kCGWindowName");
+        let count = CFArrayGetCount(list);
+        for i in 0..count {
+            let item = CFArrayGetValueAtIndex(list, i);
+            if item.is_null() {
+                continue;
+            }
+            let dict = item as CFDictionaryRef;
+            let owner = cf_type_to_string(CFDictionaryGetValue(
+                dict,
+                owner_key.as_concrete_TypeRef().cast(),
+            ))
+            .unwrap_or_default();
+            let title = cf_type_to_string(CFDictionaryGetValue(
+                dict,
+                name_key.as_concrete_TypeRef().cast(),
+            ))
+            .unwrap_or_default();
+            policy.check_allowed("", &owner, &title)?;
+        }
+    }
+    Ok(())
+}
+
 unsafe fn ax_copy_attr(element: AXUIElementRef, attr: &str) -> Option<CFTypeRef> {
     if element.is_null() {
         return None;
@@ -169,39 +254,25 @@ unsafe fn ax_copy_attr(element: AXUIElementRef, attr: &str) -> Option<CFTypeRef>
     }
 }
 
-unsafe fn cf_type_to_string(val: CFTypeRef) -> Option<String> {
-    if val.is_null() || CFGetTypeID(val) != CFStringGetTypeID() {
-        return None;
-    }
-    let s = CFString::wrap_under_get_rule(val as CFStringRef).to_string();
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_owned())
-    }
-}
-
 unsafe fn ax_string_attr(element: AXUIElementRef, attr: &str) -> Option<String> {
     let val = ax_copy_attr(element, attr)?;
-    let out = cf_type_to_string(val);
-    CFRelease(val);
-    out
+    let _guard = OwnedCF(val);
+    cf_type_to_string(val)
 }
 
 unsafe fn ax_point_attr(element: AXUIElementRef, attr: &str) -> Option<CGPoint> {
     let val = ax_copy_attr(element, attr)?;
+    let _guard = OwnedCF(val);
     let mut pt = CGPoint::new(0.0, 0.0);
     let ok = AXValueGetValue(val, K_AX_VALUE_CGPOINT, (&mut pt as *mut CGPoint).cast());
-    CFRelease(val);
     ok.then_some(pt)
 }
 
 unsafe fn ax_size_attr(element: AXUIElementRef, attr: &str) -> Option<CGSize> {
     let val = ax_copy_attr(element, attr)?;
+    let _guard = OwnedCF(val);
     let mut sz = CGSize::new(0.0, 0.0);
     let ok = AXValueGetValue(val, K_AX_VALUE_CGSIZE, (&mut sz as *mut CGSize).cast());
-    CFRelease(val);
     ok.then_some(sz)
 }
 
@@ -217,13 +288,11 @@ fn focused_window_title(pid: i32) -> Option<String> {
         if app_el.is_null() {
             return None;
         }
-        let title = ax_copy_attr(app_el, "AXFocusedWindow").and_then(|win| {
-            let t = ax_string_attr(win, "AXTitle");
-            CFRelease(win);
-            t
-        });
-        CFRelease(app_el);
-        title
+        let _app_guard = OwnedCF(app_el);
+        ax_copy_attr(app_el, "AXFocusedWindow").and_then(|win| {
+            let _win_guard = OwnedCF(win);
+            ax_string_attr(win, "AXTitle")
+        })
     }
 }
 
@@ -251,8 +320,8 @@ fn collect_ax_elements(pid: i32) -> Vec<AxElement> {
         let mut elements = Vec::new();
 
         while let Some((node, depth)) = queue.pop_front() {
+            let _node_guard = OwnedCF(node);
             if visited >= MAX_AX_VISITED || elements.len() >= MAX_AX_ELEMENTS {
-                CFRelease(node);
                 continue;
             }
             visited += 1;
@@ -285,6 +354,7 @@ fn collect_ax_elements(pid: i32) -> Vec<AxElement> {
 
             if depth < MAX_AX_DEPTH && elements.len() < MAX_AX_ELEMENTS {
                 if let Some(children_ref) = ax_copy_attr(node, "AXChildren") {
+                    let _children_guard = OwnedCF(children_ref);
                     let arr = children_ref as CFArrayRef;
                     let count = CFArrayGetCount(arr);
                     for i in 0..count {
@@ -294,11 +364,8 @@ fn collect_ax_elements(pid: i32) -> Vec<AxElement> {
                             queue.push_back((child, depth + 1));
                         }
                     }
-                    CFRelease(children_ref);
                 }
             }
-
-            CFRelease(node);
         }
 
         while let Some((node, _)) = queue.pop_front() {
@@ -314,47 +381,64 @@ unsafe fn encode_cgimage_jpeg(image: CGImageRef, quality: f64) -> Option<Vec<u8>
     if data.is_null() {
         return None;
     }
+    let _data_guard = OwnedCF(data.cast());
+
     let uti = CFString::new("public.jpeg");
     let dest = CGImageDestinationCreateWithData(data, uti.as_concrete_TypeRef(), 1, ptr::null());
     if dest.is_null() {
-        CFRelease(data.cast());
         return None;
     }
+    let _dest_guard = OwnedCF(dest);
+
     let key = CFString::new("kCGImageDestinationLossyCompressionQuality");
     let val = CFNumber::from(quality);
     let props = CFDictionary::from_CFType_pairs(&[(key, val)]);
     CGImageDestinationAddImage(dest, image, props.as_concrete_TypeRef());
-    let ok = CGImageDestinationFinalize(dest);
-    CFRelease(dest);
-    if !ok {
-        CFRelease(data.cast());
+    if !CGImageDestinationFinalize(dest) {
         return None;
     }
+
     let len = CFDataGetLength(data as *const _);
     if len <= 0 {
-        CFRelease(data.cast());
         return None;
     }
     let bytes_ptr = CFDataGetBytePtr(data as *const _);
     if bytes_ptr.is_null() {
-        CFRelease(data.cast());
         return None;
     }
-    let out = std::slice::from_raw_parts(bytes_ptr, len as usize).to_vec();
-    CFRelease(data.cast());
-    Some(out)
+    Some(std::slice::from_raw_parts(bytes_ptr, len as usize).to_vec())
 }
 
-fn capture_main_display(need_jpeg: bool) -> Result<(Vec<u8>, u32, u32, Vec<u8>), String> {
+struct DisplayCapture {
+    jpeg: Vec<u8>,
+    width: u32,
+    height: u32,
+    display_width: f64,
+    display_height: f64,
+    luma: Vec<u8>,
+}
+
+fn capture_main_display(
+    need_jpeg: bool,
+    policy: Option<&AppExclusionPolicy>,
+) -> Result<DisplayCapture, String> {
+    if let Some(pol) = policy {
+        check_visible_windows_allowed(pol)?;
+    }
     unsafe {
-        let raw_image = CGDisplayCreateImage(CGMainDisplayID());
-        if raw_image.is_null() {
+        let display = CGMainDisplayID();
+        let bounds = CGDisplayBounds(display);
+        let raw_image = OwnedCGImage(CGDisplayCreateImage(display));
+        if raw_image.0.is_null() {
             return Err("screen_capture_permission_required".to_owned());
         }
-        let src_w = CGImageGetWidth(raw_image);
-        let src_h = CGImageGetHeight(raw_image);
+        if let Some(pol) = policy {
+            check_visible_windows_allowed(pol)?;
+        }
+
+        let src_w = CGImageGetWidth(raw_image.0);
+        let src_h = CGImageGetHeight(raw_image.0);
         if src_w == 0 || src_h == 0 {
-            CGImageRelease(raw_image);
             return Err("empty_screen_capture".to_owned());
         }
 
@@ -365,27 +449,24 @@ fn capture_main_display(need_jpeg: bool) -> Result<(Vec<u8>, u32, u32, Vec<u8>),
             (src_w, src_h)
         };
 
-        let color_space = CGColorSpaceCreateDeviceRGB();
-        if color_space.is_null() {
-            CGImageRelease(raw_image);
+        let color_space = OwnedCGColorSpace(CGColorSpaceCreateDeviceRGB());
+        if color_space.0.is_null() {
             return Err("color_space_failed".to_owned());
         }
 
         let mut rgba = vec![0u8; dst_w * dst_h * 4];
         // kCGImageAlphaPremultipliedLast (1) | kCGBitmapByteOrder32Big (4 << 12)
         let bitmap_info: u32 = 1 | (4 << 12);
-        let ctx = CGBitmapContextCreate(
+        let ctx = OwnedCGContext(CGBitmapContextCreate(
             rgba.as_mut_ptr().cast(),
             dst_w,
             dst_h,
             8,
             dst_w * 4,
-            color_space,
+            color_space.0,
             bitmap_info,
-        );
-        CGColorSpaceRelease(color_space);
-        if ctx.is_null() {
-            CGImageRelease(raw_image);
+        ));
+        if ctx.0.is_null() {
             return Err("bitmap_context_failed".to_owned());
         }
 
@@ -393,20 +474,18 @@ fn capture_main_display(need_jpeg: bool) -> Result<(Vec<u8>, u32, u32, Vec<u8>),
             &CGPoint::new(0.0, 0.0),
             &CGSize::new(dst_w as f64, dst_h as f64),
         );
-        CGContextDrawImage(ctx, rect, raw_image);
-        CGImageRelease(raw_image);
+        CGContextDrawImage(ctx.0, rect, raw_image.0);
 
         let luma = downsample_rgba_to_luma(&rgba, dst_w, dst_h);
 
         let jpeg = if need_jpeg {
-            let resized = CGBitmapContextCreateImage(ctx);
-            if resized.is_null() {
-                CGContextRelease(ctx);
+            let resized = OwnedCGImage(CGBitmapContextCreateImage(ctx.0));
+            if resized.0.is_null() {
                 return Err("resized_image_failed".to_owned());
             }
             let mut best: Option<Vec<u8>> = None;
             for quality in [0.76, 0.60, 0.45, 0.30] {
-                if let Some(bytes) = encode_cgimage_jpeg(resized, quality) {
+                if let Some(bytes) = encode_cgimage_jpeg(resized.0, quality) {
                     let fits = bytes.len() <= MAX_JPEG_BYTES;
                     best = Some(bytes);
                     if fits {
@@ -414,34 +493,59 @@ fn capture_main_display(need_jpeg: bool) -> Result<(Vec<u8>, u32, u32, Vec<u8>),
                     }
                 }
             }
-            CGImageRelease(resized);
             best.ok_or_else(|| "jpeg_encode_failed".to_owned())?
         } else {
             Vec::new()
         };
 
-        CGContextRelease(ctx);
-        Ok((jpeg, dst_w as u32, dst_h as u32, luma))
+        let disp_w = if bounds.size.width > 0.0 {
+            bounds.size.width
+        } else {
+            dst_w as f64
+        };
+        let disp_h = if bounds.size.height > 0.0 {
+            bounds.size.height
+        } else {
+            dst_h as f64
+        };
+        Ok(DisplayCapture {
+            jpeg,
+            width: dst_w as u32,
+            height: dst_h as u32,
+            display_width: disp_w,
+            display_height: disp_h,
+            luma,
+        })
     }
 }
 
-pub fn capture_frontmost_frame(policy: &AppExclusionPolicy) -> Result<CapturedFrame, String> {
+pub fn capture_frontmost_frame(
+    policy: &AppExclusionPolicy,
+) -> Result<(CapturedFrame, CaptureMetadata), String> {
     let front = frontmost_app_info();
     policy.check_allowed(&front.bundle_id, &front.app_name, &front.window_title)?;
 
-    let (jpeg, width, height, luma_thumb) = capture_main_display(true)?;
+    let cap = capture_main_display(true, Some(policy))?;
     let ax_elements = collect_ax_elements(front.pid);
-    let data_b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
+    let data_b64 = base64::engine::general_purpose::STANDARD.encode(cap.jpeg);
 
-    Ok(CapturedFrame {
+    let meta = CaptureMetadata {
+        target_pid: front.pid,
+        display_width: cap.display_width,
+        display_height: cap.display_height,
+        image_width: cap.width,
+        image_height: cap.height,
+    };
+    let frame = CapturedFrame {
         data_b64,
-        width,
-        height,
+        width: cap.width,
+        height: cap.height,
         app_name: front.app_name,
         window_title: front.window_title,
-        luma_thumb,
+        luma_thumb: cap.luma,
         ax_elements,
-    })
+    };
+    Ok((frame, meta))
 }
 
 fn map_keycode(key: &str) -> Option<u16> {
@@ -515,12 +619,40 @@ fn modifier_flags(modifiers: Option<&[String]>) -> CGEventFlags {
     flags
 }
 
-fn post_mouse_click(x: f64, y: f64, double_click: bool) -> Result<(), String> {
+fn verify_ready_to_post(
+    guard: &RevisionGuard,
+    expected_rev: u64,
+    policy: &AppExclusionPolicy,
+    required_target_pid: Option<i32>,
+) -> Result<(), String> {
+    if !guard.is_still_valid(expected_rev) {
+        return Err("cancelled".to_owned());
+    }
+    let front = frontmost_app_info();
+    policy.check_allowed(&front.bundle_id, &front.app_name, &front.window_title)?;
+    if let Some(target_pid) = required_target_pid {
+        if target_pid > 0 && front.pid != target_pid {
+            return Err("target_changed".to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn post_mouse_click(
+    x: f64,
+    y: f64,
+    double_click: bool,
+    guard: &RevisionGuard,
+    expected_rev: u64,
+    policy: &AppExclusionPolicy,
+    required_target_pid: Option<i32>,
+) -> Result<(), String> {
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|_| "event_source_failed")?;
     let pt = CGPoint::new(x, y);
     let clicks = if double_click { 2 } else { 1 };
     for click_state in 1..=clicks {
+        verify_ready_to_post(guard, expected_rev, policy, required_target_pid)?;
         let down = CGEvent::new_mouse_event(
             source.clone(),
             CGEventType::LeftMouseDown,
@@ -544,11 +676,18 @@ fn post_mouse_click(x: f64, y: f64, double_click: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn post_type_text(text: &str) -> Result<(), String> {
+fn post_type_text(
+    text: &str,
+    guard: &RevisionGuard,
+    expected_rev: u64,
+    policy: &AppExclusionPolicy,
+    required_target_pid: Option<i32>,
+) -> Result<(), String> {
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|_| "event_source_failed")?;
     let chars: Vec<char> = text.chars().collect();
     for chunk in chars.chunks(16) {
+        verify_ready_to_post(guard, expected_rev, policy, required_target_pid)?;
         let part: String = chunk.iter().collect();
         let down =
             CGEvent::new_keyboard_event(source.clone(), 0, true).map_err(|_| "key_event_failed")?;
@@ -562,11 +701,19 @@ fn post_type_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn post_key(key: &str, modifiers: Option<&[String]>) -> Result<(), String> {
+fn post_key(
+    key: &str,
+    modifiers: Option<&[String]>,
+    guard: &RevisionGuard,
+    expected_rev: u64,
+    policy: &AppExclusionPolicy,
+    required_target_pid: Option<i32>,
+) -> Result<(), String> {
     let code = map_keycode(key).ok_or_else(|| format!("unsupported_key:{key}"))?;
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|_| "event_source_failed")?;
     let flags = modifier_flags(modifiers);
+    verify_ready_to_post(guard, expected_rev, policy, required_target_pid)?;
     for down in [true, false] {
         let ev = CGEvent::new_keyboard_event(source.clone(), code, down)
             .map_err(|_| "key_event_failed")?;
@@ -578,15 +725,23 @@ fn post_key(key: &str, modifiers: Option<&[String]>) -> Result<(), String> {
     Ok(())
 }
 
-fn post_scroll(dx: i32, dy: i32) -> Result<(), String> {
+fn post_scroll(
+    dx: i32,
+    dy: i32,
+    guard: &RevisionGuard,
+    expected_rev: u64,
+    policy: &AppExclusionPolicy,
+    required_target_pid: Option<i32>,
+) -> Result<(), String> {
+    verify_ready_to_post(guard, expected_rev, policy, required_target_pid)?;
     unsafe {
         // kCGScrollEventUnitPixel = 0, kCGHIDEventTap = 0
         let ev = CGEventCreateScrollWheelEvent(ptr::null(), 0, 2, dy, dx);
         if ev.is_null() {
             return Err("scroll_event_failed".to_owned());
         }
+        let _ev_guard = OwnedCF(ev.cast());
         CGEventPost(0, ev);
-        CFRelease(ev.cast());
     }
     Ok(())
 }
@@ -597,7 +752,11 @@ pub fn execute_action(
     policy: &AppExclusionPolicy,
     elements: &[AxElement],
     prev_luma: &[u8],
+    last_capture: Option<CaptureMetadata>,
+    action_lock: &Mutex<()>,
 ) -> ActionResult {
+    let _serialized = action_lock.lock().unwrap_or_else(|e| e.into_inner());
+
     let expected_rev = match guard.validate_action(req.revision) {
         Ok(rev) => rev,
         Err(err) => {
@@ -610,19 +769,33 @@ pub fn execute_action(
         }
     };
 
-    let front = frontmost_app_info();
-    if let Err(err) = policy.check_allowed(&front.bundle_id, &front.app_name, &front.window_title) {
+    let required_target_pid = if req.action == "open_app" {
+        None
+    } else {
+        last_capture.map(|m| m.target_pid).filter(|&pid| pid > 0)
+    };
+
+    if req.element_id.is_some() && required_target_pid.is_none() {
         return ActionResult {
             ok: false,
             screen_changed: false,
-            error: Some(err),
+            error: Some("target_changed".to_owned()),
             revision: expected_rev,
         };
     }
 
+    if let Err(err) = verify_ready_to_post(guard, expected_rev, policy, required_target_pid) {
+        return ActionResult {
+            ok: false,
+            screen_changed: false,
+            error: Some(err),
+            revision: guard.current_revision(),
+        };
+    }
+
     let pre_luma = if prev_luma.is_empty() {
-        capture_main_display(false)
-            .map(|(_, _, _, luma)| luma)
+        capture_main_display(false, None)
+            .map(|c| c.luma)
             .unwrap_or_default()
     } else {
         prev_luma.to_vec()
@@ -637,42 +810,64 @@ pub fn execute_action(
                 .find(|el| el.id == id)
                 .map(AxElement::center)
         })
-        .or(match (req.x, req.y) {
-            (Some(x), Some(y)) => Some((x, y)),
+        .or_else(|| match (req.x, req.y) {
+            (Some(x), Some(y)) => Some(match last_capture {
+                Some(meta) => scale_image_point_to_display(x, y, &meta),
+                None => (x.max(0.0), y.max(0.0)),
+            }),
             _ => None,
         });
 
-    if !guard.is_still_valid(expected_rev) {
-        return ActionResult {
-            ok: false,
-            screen_changed: false,
-            error: Some("cancelled".to_owned()),
-            revision: guard.current_revision(),
-        };
-    }
-
     let action_res = match req.action.as_str() {
         "click" => match resolved_point {
-            Some((x, y)) => post_mouse_click(x, y, false),
+            Some((x, y)) => post_mouse_click(
+                x,
+                y,
+                false,
+                guard,
+                expected_rev,
+                policy,
+                required_target_pid,
+            ),
             None => Err("missing_coordinates".to_owned()),
         },
         "double_click" => match resolved_point {
-            Some((x, y)) => post_mouse_click(x, y, true),
+            Some((x, y)) => {
+                post_mouse_click(x, y, true, guard, expected_rev, policy, required_target_pid)
+            }
             None => Err("missing_coordinates".to_owned()),
         },
         "type" => match req.text.as_deref() {
-            Some(text) if !text.is_empty() => post_type_text(text),
+            Some(text) if !text.is_empty() => {
+                post_type_text(text, guard, expected_rev, policy, required_target_pid)
+            }
             _ => Err("missing_text".to_owned()),
         },
         "key" => match req.key.as_deref() {
-            Some(k) if !k.is_empty() => post_key(k, req.modifiers.as_deref()),
+            Some(k) if !k.is_empty() => post_key(
+                k,
+                req.modifiers.as_deref(),
+                guard,
+                expected_rev,
+                policy,
+                required_target_pid,
+            ),
             _ => Err("missing_key".to_owned()),
         },
-        "scroll" => post_scroll(req.dx.unwrap_or(0), req.dy.unwrap_or(-320)),
+        "scroll" => post_scroll(
+            req.dx.unwrap_or(0),
+            req.dy.unwrap_or(-320),
+            guard,
+            expected_rev,
+            policy,
+            required_target_pid,
+        ),
         "open_app" => match req.app_name.as_deref().map(str::trim) {
             Some(app) if !app.is_empty() => {
                 if let Err(err) = policy.check_allowed("", app, "") {
                     Err(err)
+                } else if !guard.is_still_valid(expected_rev) {
+                    Err("cancelled".to_owned())
                 } else {
                     Command::new("/usr/bin/open")
                         .arg("-a")
@@ -716,8 +911,8 @@ pub fn execute_action(
         }
     }
 
-    let post_luma = capture_main_display(false)
-        .map(|(_, _, _, luma)| luma)
+    let post_luma = capture_main_display(false, None)
+        .map(|c| c.luma)
         .unwrap_or_default();
     let screen_changed = compute_frame_diff(&pre_luma, &post_luma);
 

@@ -305,12 +305,13 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 					trigger,
 					revision: state.screenRevision,
 					mode: state.screenShareMode,
+					mime: 'image/jpeg',
 					data_b64: frame.data_b64,
 					width: frame.width,
 					height: frame.height,
 					app_name: frame.app_name,
 					window_title: frame.window_title,
-					elements: frame.ax_elements,
+					ax_elements: frame.ax_elements,
 				});
 				return true;
 			} catch (err) {

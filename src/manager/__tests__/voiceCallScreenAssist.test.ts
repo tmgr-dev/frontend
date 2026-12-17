@@ -209,7 +209,9 @@ describe('Voice Call Stage 2 — Screen Assist', () => {
 			type: 'screen.frame',
 			trigger: 'speech_start',
 			mode: 'show_me',
+			mime: 'image/jpeg',
 			app_name: 'Safari',
+			ax_elements: [expect.objectContaining({ id: 'e1', label: 'Save' })],
 		});
 
 		// Switch to Do mode and execute screen_action -> triggers post_action frame
@@ -377,7 +379,10 @@ describe('Voice Call Stage 2 — Screen Assist', () => {
 		expect(ctrl.state.screenError).toBe('killed');
 		expect(
 			transport.sent.some(
-				(m) => m.type === 'screen.killed' && m.revision === 7,
+				(m) =>
+					m.type === 'screen.cancel' &&
+					m.revision === 7 &&
+					m.reason === 'escape_kill_switch',
 			),
 		).toBe(true);
 

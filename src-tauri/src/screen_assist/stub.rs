@@ -1,9 +1,11 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use super::policy::{AppExclusionPolicy, AxElement, RevisionGuard};
+use super::policy::{AppExclusionPolicy, AxElement, CaptureMetadata, RevisionGuard};
 use super::{ActionResult, CapturedFrame, ScreenActionRequest};
 
-pub fn capture_frontmost_frame(_policy: &AppExclusionPolicy) -> Result<CapturedFrame, String> {
+pub fn capture_frontmost_frame(
+    _policy: &AppExclusionPolicy,
+) -> Result<(CapturedFrame, CaptureMetadata), String> {
     Err("screen_assist_unsupported_platform".to_owned())
 }
 
@@ -13,7 +15,10 @@ pub fn execute_action(
     _policy: &AppExclusionPolicy,
     _elements: &[AxElement],
     _prev_luma: &[u8],
+    _last_capture: Option<CaptureMetadata>,
+    action_lock: &Mutex<()>,
 ) -> ActionResult {
+    let _serialized = action_lock.lock().unwrap_or_else(|e| e.into_inner());
     let revision = match guard.validate_action(req.revision) {
         Ok(rev) => rev,
         Err(err) => {
