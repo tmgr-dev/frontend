@@ -37,9 +37,11 @@ fn switched_run_req(old: &SessionInfo, plan: &Plan, prompt: &str) -> Result<RunC
     let no_sandbox = (plan.keep_bypass && old.no_sandbox).then(|| tmgr_ipc::api::NoSandbox {
         env: std::collections::BTreeMap::new(),
     });
+    let name = lock(&plan.session.inner).meta.carried_switch_name();
     serde_json::from_value(serde_json::json!({
         "profile": plan.target.profile(),
         "cwd": old.cwd,
+        "name": name,
         "task": old.task,
         "permission_mode": permission_mode,
         "no_sandbox": no_sandbox,
@@ -1203,5 +1205,81 @@ mod tests {
                 e.msg
             );
         }
+    }
+
+    #[test]
+    fn switched_run_req_preserves_previous_session_name() {
+        let (_t, rt) = kit(
+            "codex",
+            serde_json::json!({
+                "name": "Fix billing webhook",
+                "name_auto": true,
+                "name_user": false,
+            }),
+        );
+        let old = rt.session(OLD).unwrap();
+        let plan = Plan {
+            session: old.clone(),
+            target: Target::Agy,
+            carry: Carry {
+                mode: "ask".into(),
+                fell_back: false,
+                bypass_dropped: false,
+            },
+            keep_bypass: false,
+            model: None,
+        };
+        let req = switched_run_req(&old.info(), &plan, "# Session Handoff").unwrap();
+        assert_eq!(req.name.as_deref(), Some("Fix billing webhook"));
+
+        let (_t2, rt2) = kit(
+            "claude-code",
+            serde_json::json!({
+                "name": "claude",
+                "argv": ["claude"],
+                "name_auto": true,
+                "name_user": false,
+            }),
+        );
+        let default_old = rt2.session(OLD).unwrap();
+        let default_plan = Plan {
+            session: default_old.clone(),
+            target: Target::Agy,
+            carry: Carry {
+                mode: "ask".into(),
+                fell_back: false,
+                bypass_dropped: false,
+            },
+            keep_bypass: false,
+            model: None,
+        };
+        let default_req =
+            switched_run_req(&default_old.info(), &default_plan, "# Session Handoff").unwrap();
+        assert_eq!(default_req.name, None);
+
+        let (_t3, rt3) = kit(
+            "claude-code",
+            serde_json::json!({
+                "name": "claude",
+                "argv": ["claude"],
+                "name_auto": false,
+                "name_user": true,
+            }),
+        );
+        let explicit_old = rt3.session(OLD).unwrap();
+        let explicit_plan = Plan {
+            session: explicit_old.clone(),
+            target: Target::Agy,
+            carry: Carry {
+                mode: "ask".into(),
+                fell_back: false,
+                bypass_dropped: false,
+            },
+            keep_bypass: false,
+            model: None,
+        };
+        let explicit_req =
+            switched_run_req(&explicit_old.info(), &explicit_plan, "# Session Handoff").unwrap();
+        assert_eq!(explicit_req.name.as_deref(), Some("claude"));
     }
 }

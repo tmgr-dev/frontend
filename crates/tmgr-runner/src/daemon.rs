@@ -532,11 +532,20 @@ impl Meta {
         (self.name_auto, self.name_user)
     }
 
+    fn at_default_name(&self) -> bool {
+        crate::sanitize::name_key(&self.name)
+            == default_name(self.argv.first().map_or("", |a| a))
+    }
+
+    fn carried_switch_name(&self) -> Option<String> {
+        if !self.name_user && self.at_default_name() {
+            return None;
+        }
+        crate::sanitize::session_name(&self.name, 64)
+    }
+
     fn follows_agent(&self) -> bool {
-        !self.name_user
-            && (self.name_auto
-                || crate::sanitize::name_key(&self.name)
-                    == default_name(self.argv.first().map_or("", |a| a)))
+        !self.name_user && (self.name_auto || self.at_default_name())
     }
 }
 
@@ -5828,6 +5837,17 @@ impl Runner {
             && prof.source == profile::Source::Builtin
             && permit_hook::supported_profile(&prof.id);
         let forking = fork.is_some() || external.as_ref().is_some_and(|e| e.fork);
+        let handoff_from = req.parent_session.clone().filter(|p| valid_parent(p));
+        let run_name = req
+            .name
+            .as_deref()
+            .and_then(|n| crate::sanitize::session_name(n, 64))
+            .or_else(|| {
+                handoff_from
+                    .as_deref()
+                    .and_then(|parent| self.session(parent))
+                    .and_then(|s| lock(&s.inner).meta.carried_switch_name())
+            });
         let mut extra = RunExtra {
             link_wants: link_wants(&req),
             trust,
@@ -5856,7 +5876,7 @@ impl Runner {
             checkpoints: req.checkpoints,
             team: req.team.clone(),
             agent_session_id: external.as_ref().filter(|e| !e.fork).map(|e| e.id.clone()),
-            handoff_from: req.parent_session.clone().filter(|p| valid_parent(p)),
+            handoff_from,
             manager: req.manager,
             spawn_card: req.spawn_card.clone(),
             unrestricted: grant.is_some(),
@@ -5959,7 +5979,7 @@ impl Runner {
                 cwd: dir
                     .as_ref()
                     .map_or(req.cwd.clone(), |d| d.path.display().to_string()),
-                name: req.name.clone(),
+                name: run_name,
                 profile: Some(req.profile.clone()),
                 cols: req.cols,
                 rows: req.rows,

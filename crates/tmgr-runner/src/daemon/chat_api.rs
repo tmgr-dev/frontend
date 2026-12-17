@@ -1990,12 +1990,15 @@ impl Runner {
                 {
                     continue;
                 }
-                let from_title = titles
-                    .iter()
-                    .find(|(t, _)| *t == m.id)
-                    .and_then(|(_, t)| crate::autoname::title_name(t));
-                let at_default = crate::sanitize::name_key(&m.name)
-                    == default_name(m.argv.first().map_or("", |a| a));
+                let from_title = if m.handoff_from.is_some() {
+                    None
+                } else {
+                    titles
+                        .iter()
+                        .find(|(t, _)| *t == m.id)
+                        .and_then(|(_, t)| crate::autoname::title_name(t))
+                };
+                let at_default = m.at_default_name();
                 if from_title.is_none() && !at_default {
                     continue;
                 }
@@ -3657,6 +3660,48 @@ mod tests {
         ]);
         assert_eq!(name_of(&rt, "a"), "Agy title");
         assert_eq!(name_of(&rt, "b"), "mine");
+    }
+
+    #[test]
+    fn switched_agy_sessions_ignore_handoff_auto_titles_and_keep_carried_name() {
+        let t = tempfile::Builder::new()
+            .prefix("an-sw")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        for (id, name, flags) in [
+            ("carried", "Fix billing webhook", name_flags(true, None)),
+            ("auto", "Existing auto name", (true, false)),
+            ("unnamed", "agy", (true, false)),
+        ] {
+            let meta: Meta = serde_json::from_value(json!({
+                "id": id, "name": name, "argv": ["agy"], "cwd": "/work/app",
+                "profile": "agy", "created_ms": 1, "cols": 100, "rows": 24,
+                "shim_pid": 1, "child_pid": 2,
+                "handoff_from": "s_aaaaaaaaaa",
+                "name_auto": flags.0, "name_user": flags.1,
+            }))
+            .unwrap();
+            let sdir = t.path().join("sessions").join(id);
+            fs::create_dir_all(&sdir).unwrap();
+            let s = rt.new_session(meta, None, &sdir);
+            lock(&rt.sessions).insert(id.to_string(), s);
+        }
+        rt.apply_auto_names(&[
+            (
+                "carried".into(),
+                "Session Handoff And Status Review".into(),
+            ),
+            ("auto".into(), "Session Handoff And Status Review".into()),
+            (
+                "unnamed".into(),
+                "Session Handoff And Status Review".into(),
+            ),
+        ]);
+        assert_eq!(name_of(&rt, "carried"), "Fix billing webhook");
+        assert_eq!(flags_of(&rt, "carried"), (false, true));
+        assert_eq!(name_of(&rt, "auto"), "Existing auto name");
+        assert_eq!(name_of(&rt, "unnamed"), "app");
     }
 
     mod files {
