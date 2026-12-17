@@ -141,7 +141,12 @@
 				:output-devices="voiceCall.state.outputDevices"
 				:selected-input-id="voiceCall.state.selectedInputId"
 				:selected-output-id="voiceCall.state.selectedOutputId"
+				:screen-share-mode="voiceCall.state.screenShareMode"
+				:screen-error="voiceCall.state.screenError"
 				@toggle-mute="voiceCall.toggleMute()"
+				@toggle-screen-share="voiceCall.toggleScreenShare()"
+				@set-screen-mode="voiceCall.setScreenShareMode($event)"
+				@refresh-screen="voiceCall.refreshScreenFrame()"
 				@hangup="voiceCall.endCall()"
 				@confirm="voiceCall.respondConfirm($event)"
 				@open-ref="openVoiceActionRef"
@@ -775,6 +780,7 @@
 
 <script lang="ts">
 	import DockBackButton from '@/components/desktop/DockBackButton.vue';
+	import { toAppLink } from '@/utils/appLinks';
 	import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
 	import { defineComponent } from 'vue';
 	import { onDecisionsChanged } from '../decisions/api';
@@ -797,7 +803,6 @@
 	import ArtifactDialog from './components/ArtifactDialog.vue';
 	import CaptureBlockedBanner from './components/CaptureBlockedBanner.vue';
 	import ChatHeader from './components/ChatHeader.vue';
-	import { handoffChain } from './handoff';
 	import ChatList from './components/ChatList.vue';
 	import Composer from './components/Composer.vue';
 	import ConnectFollowers from './components/ConnectFollowers.vue';
@@ -808,6 +813,7 @@
 	import Icon from './components/Icon.vue';
 	import InteractiveDialogCard from './components/InteractiveDialogCard.vue';
 	import ManagerPtyView from './components/ManagerPtyView.vue';
+	import ManagerStoppedBanner from './components/ManagerStoppedBanner.vue';
 	import MentionConfirmDialog from './components/MentionConfirmDialog.vue';
 	import MentionMenu from './components/MentionMenu.vue';
 	import MessageList from './components/MessageList.vue';
@@ -820,8 +826,6 @@
 	import PollCard from './components/PollCard.vue';
 	import QuestionsPocketPopover from './components/QuestionsPocketPopover.vue';
 	import RateLimitBanner from './components/RateLimitBanner.vue';
-	import ManagerStoppedBanner from './components/ManagerStoppedBanner.vue';
-	import { buildManagerStartCommand } from './delivery';
 	import RemotePolicy from './components/RemotePolicy.vue';
 	import RunnerAddedNotice from './components/RunnerAddedNotice.vue';
 	import SearchPanel from './components/SearchPanel.vue';
@@ -831,11 +835,6 @@
 	import SwitchAgentDialog from './components/SwitchAgentDialog.vue';
 	import TalkModeHud from './components/TalkModeHud.vue';
 	import TerminalDraftBanner from './components/TerminalDraftBanner.vue';
-	import VoiceCallPanel from './components/VoiceCallPanel.vue';
-	import WelcomeState from './components/WelcomeState.vue';
-	import { createVoiceCallController } from './voice/useVoiceCall';
-	import type { VoiceActionRef } from './voice/types';
-	import { toAppLink } from '@/utils/appLinks';
 	import ConfirmKindDialog from './components/trust/ConfirmKindDialog.vue';
 	import DevicesPanel from './components/trust/DevicesPanel.vue';
 	import JoinConfirmDialog from './components/trust/JoinConfirmDialog.vue';
@@ -849,10 +848,14 @@
 		roomAgent,
 		slashHint,
 	} from './components/viewHelpers';
+	import VoiceCallPanel from './components/VoiceCallPanel.vue';
+	import WelcomeState from './components/WelcomeState.vue';
 	import { localSessionOf, localSessionRoomKey } from './decisionLinks';
+	import { buildManagerStartCommand } from './delivery';
 	import { dialogRefOf, liveDialogFor } from './dialogRefs';
 	import { useFollowersStore } from './followersStore';
 	import { copyText, renderBody } from './format';
+	import { handoffChain } from './handoff';
 	import { loadResetSeen, saveResetSeen, unseenResetAt } from './historyReset';
 	import { sharedWithPhone } from './machineTree';
 	import { createNumbersController } from './numbersMode';
@@ -904,6 +907,8 @@
 		type RoomRef,
 	} from './types';
 	import { buildVoiceCallContext } from './voice/toolBridge';
+	import type { VoiceActionRef } from './voice/types';
+	import { createVoiceCallController } from './voice/useVoiceCall';
 
 	const numbersController = createNumbersController();
 
@@ -1110,7 +1115,7 @@
 				return this.activeInfo
 					? headerSubtitle(this.activeInfo, this.store.rooms, (k, n) =>
 							this.$t(k, { count: n }, n),
-						)
+					  )
 					: '';
 			},
 			composerVoiceState(): 'listening' | 'asleep' | '' {
@@ -1677,19 +1682,22 @@
 					scrollBy: (direction) => {
 						(
 							this.$refs.list as
-								{ scrollByStep?: (d: 'up' | 'down') => void } | undefined
+								| { scrollByStep?: (d: 'up' | 'down') => void }
+								| undefined
 						)?.scrollByStep?.(direction);
 					},
 					scrollTo: (edge) => {
 						const list = this.$refs.list as
-							{ scrollToTop?: () => void; jumpToEnd?: () => void } | undefined;
+							| { scrollToTop?: () => void; jumpToEnd?: () => void }
+							| undefined;
 						if (edge === 'top') list?.scrollToTop?.();
 						else list?.jumpToEnd?.();
 					},
 					scrollMessage: (direction) => {
 						(
 							this.$refs.list as
-								{ scrollMessage?: (d: 'prev' | 'next') => void } | undefined
+								| { scrollMessage?: (d: 'prev' | 'next') => void }
+								| undefined
 						)?.scrollMessage?.(direction);
 					},
 					startAutoScroll: () => {
@@ -1700,7 +1708,8 @@
 					adjustAutoScroll: (delta) => {
 						(
 							this.$refs.list as
-								{ adjustAutoScrollSpeed?: (d: number) => void } | undefined
+								| { adjustAutoScrollSpeed?: (d: number) => void }
+								| undefined
 						)?.adjustAutoScrollSpeed?.(delta);
 					},
 					stopAutoScroll: () => {
@@ -1954,9 +1963,7 @@
 				const activeKey = info ? roomKey(info.room) : undefined;
 				const context = buildVoiceCallContext({
 					activeRoom: info,
-					messages: activeKey
-						? (this.store.messagesByRoom[activeKey] ?? [])
-						: [],
+					messages: activeKey ? this.store.messagesByRoom[activeKey] ?? [] : [],
 					rooms: this.store.rooms,
 				});
 				void this.voiceCall.startCall({
@@ -2106,8 +2113,8 @@
 					scope === 'chat'
 						? this.store.activeKey
 						: scope === 'manager'
-							? this.managerKey
-							: null;
+						? this.managerKey
+						: null;
 				void this.store.runSearch(this.store.search.text);
 			},
 			async onHit(hit: Parameters<typeof this.store.jumpToHit>[0]) {
@@ -2136,7 +2143,7 @@
 						: buildManagerStartCommand(
 								this.store.managerStart.agent,
 								this.store.managerStart.top,
-							);
+						  );
 				void copyText(text);
 				this.managerCmdCopied = true;
 				if (this.managerCmdCopiedTimer) {
@@ -2181,7 +2188,8 @@
 					void this.$nextTick(() => {
 						(
 							this.$refs.chatHeader as
-								{ focusQuestionsTrigger?: () => void } | undefined
+								| { focusQuestionsTrigger?: () => void }
+								| undefined
 						)?.focusQuestionsTrigger?.();
 					});
 				}

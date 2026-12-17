@@ -1238,9 +1238,7 @@ html.dark .manager mark {
 }
 .manager .date-pill-fade-enter-active,
 .manager .date-pill-fade-leave-active {
-	transition:
-		opacity 0.18s ease,
-		transform 0.18s ease;
+	transition: opacity 0.18s ease, transform 0.18s ease;
 }
 .manager .date-pill-fade-enter-from,
 .manager .date-pill-fade-leave-to {
@@ -1418,10 +1416,7 @@ html.dark .manager mark {
 	opacity: 0.45;
 	line-height: 1;
 	cursor: pointer;
-	transition:
-		opacity 0.15s,
-		color 0.15s,
-		background-color 0.15s;
+	transition: opacity 0.15s, color 0.15s, background-color 0.15s;
 }
 .manager .open-in-btn {
 	-webkit-user-select: none;
@@ -1440,10 +1435,7 @@ html.dark .manager mark {
 	font-size: 11px;
 	line-height: 1;
 	cursor: pointer;
-	transition:
-		opacity 0.15s,
-		color 0.15s,
-		background-color 0.15s;
+	transition: opacity 0.15s, color 0.15s, background-color 0.15s;
 }
 .manager .open-in-btn:hover,
 .manager .open-in-btn:focus-visible,
@@ -1729,10 +1721,7 @@ html.dark .manager .qt {
 	color: var(--subtle);
 	font-size: 13px;
 	opacity: 0.8;
-	transition:
-		color 0.12s,
-		background 0.12s,
-		opacity 0.12s;
+	transition: color 0.12s, background 0.12s, opacity 0.12s;
 }
 .manager .macts button:hover,
 .manager .macts button:focus-visible {
@@ -1793,8 +1782,7 @@ html.dark .manager .qt {
 	padding: 8px 8px 8px 14px;
 }
 .manager .cbox.voice-listening {
-	box-shadow:
-		var(--shadow-sm),
+	box-shadow: var(--shadow-sm),
 		0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent),
 		0 0 calc(2px + var(--voice-level, 0) * 10px)
 			color-mix(in srgb, var(--accent) 45%, transparent);
@@ -2199,9 +2187,7 @@ html.dark .manager .qt {
 .manager .pop {
 	background: var(--raised);
 	border-radius: var(--r-md);
-	box-shadow:
-		var(--shadow-md),
-		0 0 0 1px var(--line-strong);
+	box-shadow: var(--shadow-md), 0 0 0 1px var(--line-strong);
 	padding: 4px;
 	overflow: auto;
 }
@@ -4647,9 +4633,7 @@ html.dark .manager .call-out {
 	display: flex;
 	flex-direction: column;
 	gap: 4px;
-	transition:
-		border-color 0.15s ease,
-		background 0.15s ease;
+	transition: border-color 0.15s ease, background 0.15s ease;
 }
 .manager .artifact-row:hover,
 .manager .artifact-card:hover {
@@ -5194,62 +5178,52 @@ html.dark .manager .call-out {
 /* ===== Talk Mode (Hands-Free Voice Control & Glowing Aura) ===== */
 .manager .main.talk-live {
 	position: relative;
-	box-shadow:
-		inset 0 0 0 2px rgba(16, 185, 129, 0.78),
+	box-shadow: inset 0 0 0 2px rgba(16, 185, 129, 0.78),
 		inset 0 0 26px rgba(16, 185, 129, 0.16);
 	animation: talkAuraPulse 2.8s ease-in-out infinite;
 }
 .manager .main.talk-live.talk-speaking {
-	box-shadow:
-		inset 0 0 0 2.5px rgba(52, 211, 153, 0.96),
+	box-shadow: inset 0 0 0 2.5px rgba(52, 211, 153, 0.96),
 		inset 0 0 36px rgba(16, 185, 129, 0.28);
 	animation: talkAuraSpeak 0.9s ease-in-out infinite;
 }
 .manager .main.talk-live.talk-paused {
-	box-shadow:
-		inset 0 0 0 2px rgba(245, 158, 11, 0.7),
+	box-shadow: inset 0 0 0 2px rgba(245, 158, 11, 0.7),
 		inset 0 0 22px rgba(245, 158, 11, 0.14);
 	animation: none;
 }
 html.dark .manager .main.talk-live {
-	box-shadow:
-		inset 0 0 0 2px rgba(52, 211, 153, 0.85),
+	box-shadow: inset 0 0 0 2px rgba(52, 211, 153, 0.85),
 		inset 0 0 30px rgba(16, 185, 129, 0.22);
 }
 html.dark .manager .main.talk-live.talk-speaking {
-	box-shadow:
-		inset 0 0 0 2.5px rgba(110, 231, 183, 0.98),
+	box-shadow: inset 0 0 0 2.5px rgba(110, 231, 183, 0.98),
 		inset 0 0 42px rgba(16, 185, 129, 0.34);
 }
 html.dark .manager .main.talk-live.talk-paused {
-	box-shadow:
-		inset 0 0 0 2px rgba(251, 191, 36, 0.78),
+	box-shadow: inset 0 0 0 2px rgba(251, 191, 36, 0.78),
 		inset 0 0 24px rgba(245, 158, 11, 0.18);
 }
 
 @keyframes talkAuraPulse {
 	0%,
 	100% {
-		box-shadow:
-			inset 0 0 0 2px rgba(16, 185, 129, 0.65),
+		box-shadow: inset 0 0 0 2px rgba(16, 185, 129, 0.65),
 			inset 0 0 18px rgba(16, 185, 129, 0.12);
 	}
 	50% {
-		box-shadow:
-			inset 0 0 0 2px rgba(16, 185, 129, 0.92),
+		box-shadow: inset 0 0 0 2px rgba(16, 185, 129, 0.92),
 			inset 0 0 32px rgba(16, 185, 129, 0.22);
 	}
 }
 @keyframes talkAuraSpeak {
 	0%,
 	100% {
-		box-shadow:
-			inset 0 0 0 2.5px rgba(52, 211, 153, 0.85),
+		box-shadow: inset 0 0 0 2.5px rgba(52, 211, 153, 0.85),
 			inset 0 0 28px rgba(16, 185, 129, 0.24);
 	}
 	50% {
-		box-shadow:
-			inset 0 0 0 3px rgba(110, 231, 183, 1),
+		box-shadow: inset 0 0 0 3px rgba(110, 231, 183, 1),
 			inset 0 0 42px rgba(16, 185, 129, 0.36);
 	}
 }
@@ -5848,9 +5822,7 @@ html.dark ::highlight(tmgr-reply-quote-art) {
 	font-weight: 600;
 	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
 	cursor: pointer;
-	transition:
-		transform 0.12s ease,
-		border-color 0.12s ease;
+	transition: transform 0.12s ease, border-color 0.12s ease;
 }
 
 .reply-pill-btn:hover {
@@ -6801,6 +6773,67 @@ html.embedded.mac-overlay .manager .side .side-titlebar {
 	background: var(--fix-bg, rgba(239, 68, 68, 0.14));
 	color: var(--fix-fg, #ef4444);
 	border-color: var(--fix-fg, #ef4444);
+}
+
+.manager .vcall-mode-seg {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	padding: 2px;
+	border-radius: 6px;
+	border: 1px solid var(--border);
+	background: var(--bg-soft, rgba(148, 163, 184, 0.08));
+}
+
+.manager .vcall-mode-btn {
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font-size: 11px;
+	font-weight: 600;
+	padding: 3px 8px;
+	border-radius: 4px;
+	cursor: pointer;
+}
+
+.manager .vcall-mode-btn.active {
+	background: var(--accent, #22c55e);
+	color: #fff;
+}
+
+.manager .vcall-mode-btn.is-do.active {
+	background: #ef4444;
+	color: #fff;
+}
+
+.manager .vcall-do-banner {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 8px;
+	border-radius: 6px;
+	border: 1px solid rgba(239, 68, 68, 0.45);
+	background: rgba(239, 68, 68, 0.12);
+	color: var(--fix-fg, #ef4444);
+	font-size: 11px;
+	font-weight: 600;
+}
+
+.manager .vcall-do-dot {
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: #ef4444;
+	animation: vcall-pulse 1.2s ease-in-out infinite;
+}
+
+.manager .vcall-screen-notice {
+	margin: 0;
+	padding: 5px 8px;
+	border-radius: 6px;
+	background: var(--bg-soft, rgba(148, 163, 184, 0.12));
+	font-size: 11px;
+	opacity: 0.9;
 }
 
 .manager .vcall-dev-wrap {

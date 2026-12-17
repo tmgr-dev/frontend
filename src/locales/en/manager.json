@@ -1407,7 +1407,15 @@
 		"approve": "Approve",
 		"deny": "Deny",
 		"openRef": "Open",
-		"dismiss": "Dismiss"
+		"dismiss": "Dismiss",
+		"shareScreen": "Share screen",
+		"stopSharing": "Stop sharing",
+		"modeShowMe": "Show me",
+		"modeDo": "Do",
+		"doActiveHint": "Control active · Esc to stop",
+		"refreshScreen": "Refresh screen",
+		"screenExcluded": "Sensitive app hidden from screen share",
+		"screenKilled": "Screen control stopped (Esc)"
 	},
 	"openIn": {
 		"trigger": "Open in app or browser",

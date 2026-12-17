@@ -1,15 +1,76 @@
 export type VoiceCallPhase =
-	'idle' | 'connecting' | 'connected' | 'reconnecting' | 'ending' | 'error';
+	| 'idle'
+	| 'connecting'
+	| 'connected'
+	| 'reconnecting'
+	| 'ending'
+	| 'error';
 
 export type VoiceAgentState =
-	'listening' | 'thinking' | 'speaking' | 'tool_call';
+	| 'listening'
+	| 'thinking'
+	| 'speaking'
+	| 'tool_call';
+
+export type ScreenShareMode = 'off' | 'show_me' | 'do';
+
+export type ScreenFrameTrigger = 'speech_start' | 'post_action' | 'manual';
+
+export interface AxElement {
+	id: string;
+	role: string;
+	label: string;
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+}
+
+export interface CapturedScreenFrame {
+	data_b64: string;
+	width: number;
+	height: number;
+	app_name: string;
+	window_title: string;
+	luma_thumb: number[];
+	ax_elements: AxElement[];
+}
+
+export interface ScreenAssistStatus {
+	mode: ScreenShareMode;
+	revision: number;
+	killed: boolean;
+}
+
+export interface ScreenAssistActionResult {
+	ok: boolean;
+	screen_changed: boolean;
+	error?: string;
+	revision: number;
+}
+
+export interface LocalFastCommandOutcome {
+	matched: boolean;
+	action?: {
+		kind: 'click' | 'open_app' | 'scroll';
+		element_id?: string;
+		label?: string;
+		x?: number;
+		y?: number;
+		app_name?: string;
+		dy?: number;
+	};
+	result?: ScreenAssistActionResult;
+}
 
 export type VoiceToolName =
 	| 'list_sessions'
 	| 'read_session_status'
 	| 'spawn_session'
 	| 'send_to_session'
-	| 'post_to_chat';
+	| 'post_to_chat'
+	| 'screen_highlight'
+	| 'screen_action';
 
 export type SessionEventKind = 'completed' | 'error' | 'needs_answer';
 
@@ -20,7 +81,11 @@ export interface VoiceActionRef {
 }
 
 export type VoiceActionStatus =
-	'pending_confirm' | 'running' | 'done' | 'denied' | 'error';
+	| 'pending_confirm'
+	| 'running'
+	| 'done'
+	| 'denied'
+	| 'error';
 
 export interface VoiceActionCard {
 	action_id: string;
@@ -115,6 +180,28 @@ export type ClientWireMessage =
 			event: SessionEventKind;
 			summary: string;
 	  }
+	| {
+			type: 'screen.frame';
+			trigger: ScreenFrameTrigger;
+			revision: number;
+			mode: ScreenShareMode;
+			data_b64: string;
+			width: number;
+			height: number;
+			app_name: string;
+			window_title: string;
+			elements: AxElement[];
+	  }
+	| {
+			type: 'screen.mode';
+			mode: ScreenShareMode;
+			revision: number;
+	  }
+	| {
+			type: 'screen.killed';
+			revision: number;
+			reason: string;
+	  }
 	| { type: 'call.hangup' };
 
 export type ServerWireMessage =
@@ -144,4 +231,5 @@ export type ServerWireMessage =
 	| ({ type: 'confirm.request' } & VoiceConfirmRequest)
 	| ({ type: 'action.card' } & VoiceActionCard)
 	| ({ type: 'call.summary' } & VoiceCallSummary)
+	| { type: 'screen.cancel'; revision?: number; reason?: string }
 	| { type: 'error'; code: string; message: string };
