@@ -1,3 +1,5 @@
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 pub mod policy;
 
 #[cfg(target_os = "macos")]
