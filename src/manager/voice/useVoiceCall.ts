@@ -78,13 +78,13 @@ export interface UseVoiceCallOptions {
 		markdown: string;
 		originRoom: RoomRef | null;
 	}) => void;
-	roomsRef?: Ref;
+	roomsRef?: Ref<RoomInfo[]>;
 	getRooms?: () => RoomInfo[];
 	getRoomMessages?: (room: RoomRef) => ChatMessage[];
 }
 
 export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
-	const state = reactive({
+	const state = reactive<VoiceCallState>({
 		phase: 'idle',
 		agentState: 'listening',
 		callId: '',
@@ -108,29 +108,32 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 	const screenAssist: ScreenAssistBridge =
 		options.screenAssist ?? createTauriScreenAssistBridge();
 	let unlistenScreenKilled: (() => void) | null = null;
-	let inFlightScreenCapture: Promise | null = null;
+	let inFlightScreenCapture: Promise<boolean> | null = null;
 	let queuedScreenTrigger: ScreenFrameTrigger | null = null;
 
-	let durationTimer: ReturnType | null = null;
+	let durationTimer: ReturnType<typeof setInterval> | null = null;
 	let startedAtMs = 0;
-	let lastSessionSnapshot = new Map();
-	const emittedEvents = new Set();
-	const seenReplyIds = new Set();
+	let lastSessionSnapshot = new Map<string, SessionSnapshot>();
+	const emittedEvents = new Set<string>();
+	const seenReplyIds = new Set<string>();
 	let baselineTailId: string | null = null;
-	const postedLiveActions = new Set();
-	const pendingClientActionRefs = new Map();
-	const pendingServerActionRefs = new Map();
-	const toolResultCache = new Map();
-	const approvedConfirmations = new Map();
+	const postedLiveActions = new Set<string>();
+	const pendingClientActionRefs = new Map<string, number>();
+	const pendingServerActionRefs = new Map<string, number>();
+	const toolResultCache = new Map<string, Promise<ToolExecutionResult>>();
+	const approvedConfirmations = new Map<string, number>();
 	let summaryHandled = false;
 	let callGen = 0;
 	let endingCallGen = 0;
-	let endingPromise: Promise | null = null;
-	let inFlightAudioStart: Promise | null = null;
-	const originRoomRef = ref(null);
+	let endingPromise: Promise<void> | null = null;
+	let inFlightAudioStart: Promise<void> | null = null;
+	const originRoomRef = ref<RoomRef | null>(null);
 	const MAX_RELAY_REPLY_CHARS = 1450;
 
-	const consumeRefCounter = (map: Map, key: string): boolean => {
+	const consumeRefCounter = (
+		map: Map<string, number>,
+		key: string,
+	): boolean => {
 		const count = map.get(key) ?? 0;
 		if (count <= 0) return false;
 		if (count === 1) map.delete(key);
@@ -138,7 +141,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		return true;
 	};
 
-	const incrementRefCounter = (map: Map, key: string): void => {
+	const incrementRefCounter = (map: Map<string, number>, key: string): void => {
 		map.set(key, (map.get(key) ?? 0) + 1);
 	};
 
@@ -153,12 +156,15 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 	const postClientToolLiveAction = (
 		toolCallId: string,
 		name: string,
-		args: Record,
+		args: Record<string, unknown>,
 		data: unknown,
 	) => {
 		if (name !== 'spawn_session' && name !== 'send_to_session') return;
 		const dedupeKey = `tool:${toolCallId}`;
-		const rec = (data && typeof data === 'object' ? data : {}) as Record;
+		const rec = (data && typeof data === 'object' ? data : {}) as Record<
+			string,
+			unknown
+		>;
 		const sessionId =
 			typeof rec.session_id === 'string' && rec.session_id.trim()
 				? rec.session_id.trim()
@@ -214,15 +220,21 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		emitLiveNote(`vc-tool-${state.callId || 'call'}-${toolCallId}`, md);
 	};
 
-	const stableArgsKey = (tool: string, args: Record): string => {
-		const sorted: Record = {};
+	const stableArgsKey = (
+		tool: string,
+		args: Record<string, unknown>,
+	): string => {
+		const sorted: Record<string, unknown> = {};
 		for (const k of Object.keys(args).sort()) {
 			sorted[k] = args[k];
 		}
 		return `${tool}:${JSON.stringify(sorted)}`;
 	};
 
-	const requiresLocalConfirmation = (tool: string, args: Record): boolean => {
+	const requiresLocalConfirmation = (
+		tool: string,
+		args: Record<string, unknown>,
+	): boolean => {
 		if (args.destructive === true) return true;
 		if (
 			tool === 'spawn_session' &&
@@ -235,7 +247,10 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		return false;
 	};
 
-	const consumeApproval = (tool: string, args: Record): boolean => {
+	const consumeApproval = (
+		tool: string,
+		args: Record<string, unknown>,
+	): boolean => {
 		const key = stableArgsKey(tool, args);
 		const count = approvedConfirmations.get(key) ?? 0;
 		if (count <= 0) return false;
@@ -268,7 +283,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 
 	const captureAndSendScreenFrame = async (
 		trigger: ScreenFrameTrigger,
-	): Promise => {
+	): Promise<boolean> => {
 		if (state.phase !== 'connected' || state.screenShareMode === 'off') {
 			return false;
 		}
@@ -279,7 +294,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 			return inFlightScreenCapture;
 		}
 		const activeGen = callGen;
-		let run: Promise | null = null;
+		let run: Promise<boolean> | null = null;
 		run = (async () => {
 			let capturedAny = false;
 			let nextTrigger: ScreenFrameTrigger | null = trigger;
@@ -343,7 +358,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		return run;
 	};
 
-	const setScreenShareMode = async (mode: ScreenShareMode): Promise => {
+	const setScreenShareMode = async (mode: ScreenShareMode): Promise<void> => {
 		try {
 			const status = await screenAssist.setMode(mode);
 			state.screenShareMode = status.mode;
@@ -360,13 +375,13 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		}
 	};
 
-	const toggleScreenShare = async (): Promise => {
+	const toggleScreenShare = async (): Promise<void> => {
 		const next: ScreenShareMode =
 			state.screenShareMode === 'off' ? 'show_me' : 'off';
 		await setScreenShareMode(next);
 	};
 
-	const refreshScreenFrame = async (): Promise =>
+	const refreshScreenFrame = async (): Promise<boolean> =>
 		captureAndSendScreenFrame('manual');
 
 	const handleScreenAssistKilled = (revision: number) => {
@@ -379,7 +394,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		}
 	};
 
-	const killScreenAssist = async (): Promise => {
+	const killScreenAssist = async (): Promise<void> => {
 		try {
 			const status = await screenAssist.kill();
 			handleScreenAssistKilled(status.revision);
@@ -541,13 +556,13 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 									await rawPostToChat(note);
 								}
 							: undefined;
-						const effectiveDeps: Partial = {
+						const effectiveDeps: Partial<VoiceToolBridgeDeps> = {
 							...options.toolDeps,
 							activeRoom: () => originRoomRef.value,
 							...(postToChat ? { postToChat } : {}),
 						};
 						if (msg.name === 'screen_highlight') {
-							pending = (async (): Promise => {
+							pending = (async (): Promise<ToolExecutionResult> => {
 								if (state.screenShareMode === 'off') {
 									return { ok: false, error: 'Screen sharing is off' };
 								}
@@ -573,7 +588,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 								}
 							})();
 						} else if (msg.name === 'screen_action') {
-							pending = (async (): Promise => {
+							pending = (async (): Promise<ToolExecutionResult> => {
 								if (state.screenShareMode !== 'do') {
 									return {
 										ok: false,
@@ -841,7 +856,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 				await inFlightAudioStart.catch(() => undefined);
 				if (gen !== callGen) return;
 			}
-			let audioStartRun: Promise | null = null;
+			let audioStartRun: Promise<void> | null = null;
 			audioStartRun = (async () => {
 				try {
 					await audio.start({
@@ -884,7 +899,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		}
 	};
 
-	const endCall = (): Promise => {
+	const endCall = (): Promise<void> => {
 		if (endingPromise) return endingPromise;
 		const prevGen = callGen;
 		const clientToEnd = activeClient;
@@ -895,7 +910,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		state.pendingConfirm = null;
 		teardownScreenAssist();
 
-		let run: Promise | null = null;
+		let run: Promise<void> | null = null;
 		run = (async () => {
 			let summary: VoiceCallSummary | null = null;
 			try {

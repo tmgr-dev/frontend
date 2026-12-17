@@ -88,7 +88,7 @@ export interface VoiceConfirmRequest {
 	confirm_id: string;
 	tool: string;
 	summary: string;
-	args: Record;
+	args: Record<string, unknown>;
 }
 
 export interface VoiceTranscriptItem {
@@ -102,7 +102,7 @@ export interface VoiceTranscriptItem {
 export interface VoiceCallSummary {
 	call_id: string;
 	duration_sec: number;
-	transcript: Array;
+	transcript: Array<{ role: string; text: string }>;
 	actions: VoiceActionCard[];
 	summary_md: string;
 	headline?: string;
@@ -215,7 +215,7 @@ export type ServerWireMessage =
 			type: 'tool.request';
 			tool_call_id: string;
 			name: VoiceToolName | string;
-			args: Record;
+			args: Record<string, unknown>;
 	  }
 	| ({ type: 'confirm.request' } & VoiceConfirmRequest)
 	| ({ type: 'action.card' } & VoiceActionCard)
