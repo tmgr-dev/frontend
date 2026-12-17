@@ -45,6 +45,7 @@ impl AxElement {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CaptureMetadata {
+    pub revision: u64,
     pub target_pid: i32,
     pub display_width: f64,
     pub display_height: f64,
@@ -181,7 +182,11 @@ impl RevisionGuard {
         if next != ScreenShareMode::Off {
             st.killed = false;
         }
-        if prev != next && (prev == ScreenShareMode::Do || next == ScreenShareMode::Off) {
+        if prev != next
+            && (prev == ScreenShareMode::Do
+                || next == ScreenShareMode::Do
+                || next == ScreenShareMode::Off)
+        {
             st.revision = st.revision.saturating_add(1);
         }
         st.revision
@@ -533,6 +538,7 @@ mod tests {
         );
 
         let r2 = guard.set_mode(ScreenShareMode::Do);
+        assert!(r2 > r1, "entering Do mode must increment revision");
         assert_eq!(
             guard.validate_action(None),
             Err("missing_revision".to_owned())
@@ -572,6 +578,7 @@ mod tests {
     #[test]
     fn scale_image_point_maps_resized_coords_into_logical_display_bounds() {
         let meta = CaptureMetadata {
+            revision: 2,
             target_pid: 42,
             display_width: 1920.0,
             display_height: 1080.0,

@@ -109,6 +109,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		options.screenAssist ?? createTauriScreenAssistBridge();
 	let unlistenScreenKilled: (() => void) | null = null;
 	let inFlightScreenCapture: Promise<boolean> | null = null;
+	let queuedScreenTrigger: ScreenFrameTrigger | null = null;
 
 	let durationTimer: ReturnType<typeof setInterval> | null = null;
 	let startedAtMs = 0;
@@ -286,43 +287,66 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		if (state.phase !== 'connected' || state.screenShareMode === 'off') {
 			return false;
 		}
-		if (inFlightScreenCapture && trigger === 'speech_start') {
+		if (inFlightScreenCapture) {
+			if (trigger !== 'speech_start') {
+				queuedScreenTrigger = trigger;
+			}
 			return inFlightScreenCapture;
 		}
 		const activeGen = callGen;
 		const run = (async () => {
+			let capturedAny = false;
+			let nextTrigger: ScreenFrameTrigger | null = trigger;
 			try {
-				const frame = await screenAssist.captureFrame(trigger);
-				if (
-					activeGen !== callGen ||
-					state.phase !== 'connected' ||
-					state.screenShareMode === 'off'
+				while (
+					nextTrigger &&
+					activeGen === callGen &&
+					state.phase === 'connected' &&
+					state.screenShareMode !== 'off'
 				) {
-					return false;
+					const curTrigger: ScreenFrameTrigger = nextTrigger;
+					nextTrigger = null;
+					const captureRev = state.screenRevision;
+					try {
+						const frame = await screenAssist.captureFrame(curTrigger);
+						if (
+							activeGen !== callGen ||
+							state.phase !== 'connected' ||
+							state.screenShareMode === 'off' ||
+							state.screenRevision !== captureRev
+						) {
+							break;
+						}
+						state.screenError = '';
+						activeClient.sendScreenFrame({
+							trigger: curTrigger,
+							revision: captureRev,
+							mode: state.screenShareMode,
+							mime: 'image/jpeg',
+							data_b64: frame.data_b64,
+							width: frame.width,
+							height: frame.height,
+							app_name: frame.app_name,
+							window_title: frame.window_title,
+							ax_elements: frame.ax_elements,
+						});
+						capturedAny = true;
+					} catch (err) {
+						const msg = err instanceof Error ? err.message : String(err);
+						if (msg.includes('excluded_app')) {
+							state.screenError = 'excluded_app';
+						} else if (!msg.includes('screen_share_off')) {
+							state.screenError = msg;
+						}
+					}
+					if (queuedScreenTrigger) {
+						nextTrigger = queuedScreenTrigger;
+						queuedScreenTrigger = null;
+					}
 				}
-				state.screenError = '';
-				activeClient.sendScreenFrame({
-					trigger,
-					revision: state.screenRevision,
-					mode: state.screenShareMode,
-					mime: 'image/jpeg',
-					data_b64: frame.data_b64,
-					width: frame.width,
-					height: frame.height,
-					app_name: frame.app_name,
-					window_title: frame.window_title,
-					ax_elements: frame.ax_elements,
-				});
-				return true;
-			} catch (err) {
-				const msg = err instanceof Error ? err.message : String(err);
-				if (msg.includes('excluded_app')) {
-					state.screenError = 'excluded_app';
-				} else if (!msg.includes('screen_share_off')) {
-					state.screenError = msg;
-				}
-				return false;
+				return capturedAny;
 			} finally {
+				queuedScreenTrigger = null;
 				if (inFlightScreenCapture === run) {
 					inFlightScreenCapture = null;
 				}
