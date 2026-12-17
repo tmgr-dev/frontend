@@ -1,3 +1,7 @@
+## 1.0.272
+
+- Runner (`switch_agent`): preserve the previous session's custom title/name across agent handoffs (including `codex` → `agy` and `agy` auto-title overrides) instead of overwriting it with `"Session Handoff And Status Review"`.
+
 ## 1.0.271
 
 - Runner (`switch_agent`): fixed `invalid_params: parent_session is still running` when switching a running session (e.g. `codex` → `agy`) and allowed task-bound sessions to switch cleanly after `stop_and_wait`.
