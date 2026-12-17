@@ -388,8 +388,7 @@
 					this.clearTimers();
 					this.attachId = null;
 					this.controller = null;
-					const reason =
-						error instanceof Error ? error.message : String(error);
+					const reason = error instanceof Error ? error.message : String(error);
 					if (!this.scheduleQuietReattach(reason)) {
 						this.closedReason = reason;
 					}

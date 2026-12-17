@@ -864,16 +864,18 @@ describe('ManagerPtyView lifecycle hygiene', () => {
 		jest.useFakeTimers();
 		try {
 			let frameCb: ((frame: unknown) => void) | null = null;
-			mockAttach.mockImplementation((_sid: string, cb: (f: unknown) => void) => {
-				frameCb = cb;
-				return Promise.resolve({
-					attachId: 701,
-					session: 's_remote_ack',
-					name: 'Claude',
-					task: null,
-					state: { kind: 'working', sinceMs: 1, detail: null },
-				});
-			});
+			mockAttach.mockImplementation(
+				(_sid: string, cb: (f: unknown) => void) => {
+					frameCb = cb;
+					return Promise.resolve({
+						attachId: 701,
+						session: 's_remote_ack',
+						name: 'Claude',
+						task: null,
+						state: { kind: 'working', sinceMs: 1, detail: null },
+					});
+				},
+			);
 
 			const host = document.createElement('div');
 			document.body.appendChild(host);
@@ -918,23 +920,25 @@ describe('ManagerPtyView lifecycle hygiene', () => {
 			expect(isTransientPtyCloseReason('session exited on timeout')).toBe(
 				false,
 			);
-			expect(
-				isTransientPtyCloseReason('replaced by another connection'),
-			).toBe(false);
+			expect(isTransientPtyCloseReason('replaced by another connection')).toBe(
+				false,
+			);
 
 			let frameCb: ((frame: unknown) => void) | null = null;
 			let nextAttachId = 801;
-			mockAttach.mockImplementation((_sid: string, cb: (f: unknown) => void) => {
-				frameCb = cb;
-				const attachId = nextAttachId++;
-				return Promise.resolve({
-					attachId,
-					session: 's_remote_idle',
-					name: 'Claude',
-					task: null,
-					state: { kind: 'working', sinceMs: attachId, detail: null },
-				});
-			});
+			mockAttach.mockImplementation(
+				(_sid: string, cb: (f: unknown) => void) => {
+					frameCb = cb;
+					const attachId = nextAttachId++;
+					return Promise.resolve({
+						attachId,
+						session: 's_remote_idle',
+						name: 'Claude',
+						task: null,
+						state: { kind: 'working', sinceMs: attachId, detail: null },
+					});
+				},
+			);
 
 			const host = document.createElement('div');
 			document.body.appendChild(host);
