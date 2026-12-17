@@ -1,3 +1,7 @@
+## 0.9.342 — 2026-12-17
+
+- Manager Chat: added the floating, roaming Siberian Manul mascot with 11 animated states (Idle, Working, Needs Answer, Shipped, Error, Thinking, Swarm, Sleeping, Screen Assist, Listening, Speaking), anti-spam hysteresis, dynamic sarcastic quips on poke, drag & pin support, and a toggle in the chat menu.
+
 ## 0.9.341 — 2026-12-17
 
 - Voice Call Stage 2 (Screen Assist): live smart screen-diff sharing with Show me (highlight-only overlay) and Do (guarded macOS AX/CGEvent actions), zero-LLM AX fast path, sensitive app exclusions, barge-in cancellation, and global Esc kill-switch.
