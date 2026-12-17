@@ -123,6 +123,7 @@
 					:questions-open="questionsOpen"
 					:artifact-count="artifactCount"
 					:talk-active="talkActive"
+					:manul-visible="manulVisible"
 					:ptt-active="pttActive"
 					:ptt-hotkey="pttHotkey"
 					:can-switch="canSwitch"
@@ -142,6 +143,7 @@
 					@open-artifacts="$emit('open-artifacts')"
 					@search="$emit('search')"
 					@toggle-talk="$emit('toggle-talk')"
+					@toggle-manul="$emit('toggle-manul')"
 					@ptt-start="$emit('ptt-start')"
 					@ptt-end="$emit('ptt-end')"
 					@rename-start="startRename"
@@ -193,6 +195,7 @@
 			artifactCount: { type: Number, default: 0 },
 			voiceCallActive: { type: Boolean, default: false },
 			talkActive: { type: Boolean, default: false },
+			manulVisible: { type: Boolean, default: true },
 			pttActive: { type: Boolean, default: false },
 			pttHotkey: { type: String, default: 'Alt+Space' },
 			viewMode: { type: String as PropType<RoomViewMode>, default: 'chat' },
@@ -217,6 +220,7 @@
 			'open-artifacts',
 			'toggle-voice-call',
 			'toggle-talk',
+			'toggle-manul',
 			'ptt-start',
 			'ptt-end',
 			'update:view-mode',

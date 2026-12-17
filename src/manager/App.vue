@@ -94,6 +94,7 @@
 				:artifact-count="artifacts.length"
 				:voice-call-active="voiceCallLive"
 				:talk-active="talk.active"
+				:manul-visible="manulVisible"
 				:ptt-active="talk.pttActive"
 				:ptt-hotkey="sttSettings.settings.pttHotkey"
 				:view-mode="viewMode"
@@ -113,6 +114,7 @@
 				@open-artifacts="openArtifactsPanel"
 				@toggle-voice-call="toggleVoiceCall"
 				@toggle-talk="toggleTalkMode"
+				@toggle-manul="toggleManulVisible"
 				@ptt-start="startPushToTalk"
 				@ptt-end="endPushToTalk"
 				@switch="store.openSwitch()"
@@ -775,6 +777,20 @@
 			@copy="copy"
 		/>
 		<OpenInMenu />
+		<ManulMascot
+			:visible="manulVisible"
+			:voice-phase="voiceCall.state.phase"
+			:voice-agent-state="voiceCall.state.agentState"
+			:screen-assist-active="manulScreenAssistActive"
+			:open-decisions-count="manulOpenDecisionsCount"
+			:active-working-count="manulActiveWorkingCount"
+			:thinking-active="manulThinkingActive"
+			:last-error-at-ms="manulLastErrorAtMs"
+			:last-shipped-at-ms="manulLastShippedAtMs"
+			:last-activity-at-ms="manulLastActivityAtMs"
+			:room-name="activeTitle"
+			@hide="setManulVisible(false)"
+		/>
 	</div>
 </template>
 
@@ -814,6 +830,7 @@
 	import InteractiveDialogCard from './components/InteractiveDialogCard.vue';
 	import ManagerPtyView from './components/ManagerPtyView.vue';
 	import ManagerStoppedBanner from './components/ManagerStoppedBanner.vue';
+	import ManulMascot from './components/ManulMascot.vue';
 	import MentionConfirmDialog from './components/MentionConfirmDialog.vue';
 	import MentionMenu from './components/MentionMenu.vue';
 	import MessageList from './components/MessageList.vue';
@@ -858,6 +875,7 @@
 	import { handoffChain } from './handoff';
 	import { loadResetSeen, saveResetSeen, unseenResetAt } from './historyReset';
 	import { sharedWithPhone } from './machineTree';
+	import { loadManulVisible, saveManulVisible } from './mascot/manulPrefs';
 	import { createNumbersController } from './numbersMode';
 	import {
 		closeOpenInMenu,
@@ -906,7 +924,12 @@
 		type RoomInfo,
 		type RoomRef,
 	} from './types';
-	import { buildVoiceCallContext } from './voice/toolBridge';
+	import {
+		buildVoiceCallContext,
+		detectSessionTransitions,
+		snapshotSessions,
+		type SessionSnapshot,
+	} from './voice/toolBridge';
 	import type { VoiceActionRef } from './voice/types';
 	import { createVoiceCallController } from './voice/useVoiceCall';
 
@@ -948,6 +971,7 @@
 			NewSessionDialog,
 			RateLimitBanner,
 			ManagerStoppedBanner,
+			ManulMascot,
 			ResetIdentityDialog,
 			RunnerAddedNotice,
 			RevokeConfirmDialog,
@@ -1212,6 +1236,50 @@
 				const title = this.roomTitle(info);
 				return machine ? `${title} · ${machine}` : title;
 			},
+			manulScreenAssistActive(): boolean {
+				return this.voiceCall.state.screenShareMode !== 'off';
+			},
+			manulActiveWorkingCount(): number {
+				let count = 0;
+				for (const r of this.store.rooms) {
+					const key = roomKey(r.room);
+					const state = (r.state ?? '').toLowerCase();
+					if (
+						state === 'working' ||
+						this.store.activityByRoom[key]?.state === 'working'
+					) {
+						count += 1;
+					}
+				}
+				return count;
+			},
+			manulOpenDecisionsCount(): number {
+				let count = this.roomCardIds.length;
+				for (const r of this.store.rooms) {
+					const state = (r.state ?? '').toLowerCase();
+					if (
+						r.active_dialog ||
+						(r.questions?.length ?? 0) > 0 ||
+						state === 'needs_answer' ||
+						state === 'blocked'
+					) {
+						count += 1;
+					}
+				}
+				return count;
+			},
+			manulThinkingActive(): boolean {
+				const phase = this.voiceCall.state.phase;
+				const agentState = this.voiceCall.state.agentState;
+				return (
+					phase === 'connecting' ||
+					phase === 'reconnecting' ||
+					agentState === 'thinking' ||
+					agentState === 'tool_call' ||
+					this.store.control.busy ||
+					this.store.managerStart.busy
+				);
+			},
 		},
 		data() {
 			return {
@@ -1253,6 +1321,12 @@
 				managerCmdCopied: false,
 				managerCmdCopiedTimer: null as ReturnType<typeof setTimeout> | null,
 				inlineArtifactBusy: false,
+				manulVisible: loadManulVisible(),
+				manulLastErrorAtMs: null as number | null,
+				manulLastShippedAtMs: null as number | null,
+				manulLastActivityAtMs: Date.now(),
+				manulSessionSnapshot: new Map<string, SessionSnapshot>(),
+				manulEmittedEvents: new Set<string>(),
 				artifactDialog: null as {
 					name: string;
 					version?: number;
@@ -1269,6 +1343,21 @@
 				this.applyFocusSession();
 				void this.applyStagedDraft();
 				this.voiceCall.syncRooms(this.store.rooms);
+				this.syncManulRoomEvents();
+			},
+			'store.control.error'(next: string | null) {
+				if (next) {
+					const now = Date.now();
+					this.manulLastErrorAtMs = now;
+					this.manulLastActivityAtMs = now;
+				}
+			},
+			'voiceCall.state.error'(next: string | null) {
+				if (next) {
+					const now = Date.now();
+					this.manulLastErrorAtMs = now;
+					this.manulLastActivityAtMs = now;
+				}
 			},
 			'store.activeKey'() {
 				void this.refreshRoomCards();
@@ -1306,6 +1395,7 @@
 			},
 			messages(next: ChatMessage[], prev: ChatMessage[]) {
 				if (next.length > prev.length) {
+					this.manulLastActivityAtMs = Date.now();
 					const addedArtifacts = next
 						.slice(prev.length)
 						.map((m) => m.artifact)
@@ -1395,6 +1485,12 @@
 			window.addEventListener('blur', this.onWindowBlur);
 			window.addEventListener('focus', this.onWindowFocus);
 			window.addEventListener('resize', this.onWindowResize);
+			window.addEventListener('pointerdown', this.touchManulActivity, {
+				passive: true,
+			});
+			window.addEventListener('keydown', this.touchManulActivity, {
+				passive: true,
+			});
 			document.addEventListener('visibilitychange', this.onVisibilityChange);
 			this.stopWatch = this.store.watchRooms(5000);
 		},
@@ -1423,6 +1519,8 @@
 			window.removeEventListener('blur', this.onWindowBlur);
 			window.removeEventListener('focus', this.onWindowFocus);
 			window.removeEventListener('resize', this.onWindowResize);
+			window.removeEventListener('pointerdown', this.touchManulActivity);
+			window.removeEventListener('keydown', this.touchManulActivity);
 			document.removeEventListener('visibilitychange', this.onVisibilityChange);
 			if (this.managerCmdCopiedTimer) {
 				clearTimeout(this.managerCmdCopiedTimer);
@@ -2385,6 +2483,35 @@
 			},
 			async addFiles(files: File[], fromClipboard = false) {
 				await attachFilesToStore(this.store, files, fromClipboard);
+			},
+			setManulVisible(visible: boolean) {
+				this.manulVisible = visible;
+				saveManulVisible(visible);
+			},
+			toggleManulVisible() {
+				this.setManulVisible(!this.manulVisible);
+			},
+			touchManulActivity() {
+				this.manulLastActivityAtMs = Date.now();
+			},
+			syncManulRoomEvents() {
+				const nextSnap = snapshotSessions(this.store.rooms);
+				const events = detectSessionTransitions(
+					this.manulSessionSnapshot,
+					nextSnap,
+					this.manulEmittedEvents,
+				);
+				this.manulSessionSnapshot = nextSnap;
+				if (!events.length) return;
+				const now = Date.now();
+				this.manulLastActivityAtMs = now;
+				for (const ev of events) {
+					if (ev.event === 'error') {
+						this.manulLastErrorAtMs = now;
+					} else if (ev.event === 'completed') {
+						this.manulLastShippedAtMs = now;
+					}
+				}
 			},
 		},
 	});

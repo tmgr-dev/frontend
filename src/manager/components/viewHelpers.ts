@@ -242,6 +242,9 @@ export const ICONS: Record<
 	swap: {
 		body: '<path d="M7 16V4m0 0L3 8m4-4l4 4M17 8v12m0 0l4-4m-4 4l-4-4"/>',
 	},
+	manul: {
+		body: '<path d="M4.5 9.5L6 5l3.2 2.2a7.5 7.5 0 0 1 5.6 0L18 5l1.5 4.5a6.5 6.5 0 0 1-1.2 7.2c-1.5 1.5-3.8 2.3-6.3 2.3s-4.8-.8-6.3-2.3a6.5 6.5 0 0 1-1.2-7.2z"/><circle cx="9.2" cy="12" r="1"/><circle cx="14.8" cy="12" r="1"/><path d="M10.5 15.2c.8.6 2.2.6 3 0"/>',
+	},
 };
 
 export const contextFull = (tokens?: number, pct?: number): string => {

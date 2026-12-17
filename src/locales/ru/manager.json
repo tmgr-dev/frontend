@@ -156,7 +156,9 @@
 		"voiceDictation": "Диктовка (Talk)",
 		"voiceDictationOn": "Диктовка вкл.",
 		"context": "Контекст",
-		"callLive": "Звонок"
+		"callLive": "Звонок",
+		"manulMascot": "Маскот Манул",
+		"manulMascotOn": "Манул вкл."
 	},
 	"voice": {
 		"silero": "Как запустить Silero локально",

@@ -120,7 +120,9 @@
 		"voiceDictation": "Voice Dictation",
 		"voiceDictationOn": "Talk active",
 		"context": "Context",
-		"callLive": "In call"
+		"callLive": "In call",
+		"manulMascot": "Manul mascot",
+		"manulMascotOn": "Manul on"
 	},
 	"pty": {
 		"notice": "Live PTY · {shortcut} back to Chat",

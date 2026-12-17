@@ -181,6 +181,23 @@
 						<Icon name="edit" />
 						<span>{{ $t('manager.header.rename') }}</span>
 					</button>
+					<button
+						type="button"
+						class="mh2-pop-tile"
+						:class="{ active: manulVisible }"
+						:aria-pressed="manulVisible ? 'true' : 'false'"
+						data-act="toggle-manul"
+						@click="act('toggle-manul')"
+					>
+						<Icon name="manul" />
+						<span>{{
+							$t(
+								manulVisible
+									? 'manager.header.manulMascotOn'
+									: 'manager.header.manulMascot',
+							)
+						}}</span>
+					</button>
 				</div>
 			</div>
 
@@ -324,6 +341,7 @@
 			questionsOpen: { type: Boolean, default: false },
 			artifactCount: { type: Number, default: 0 },
 			talkActive: { type: Boolean, default: false },
+			manulVisible: { type: Boolean, default: true },
 			pttActive: { type: Boolean, default: false },
 			pttHotkey: { type: String, default: 'Alt+Space' },
 			canSwitch: { type: Boolean, default: false },
@@ -345,6 +363,7 @@
 			'open-artifacts',
 			'search',
 			'toggle-talk',
+			'toggle-manul',
 			'ptt-start',
 			'ptt-end',
 			'rename-start',
@@ -463,6 +482,7 @@
 					| 'open-artifacts'
 					| 'search'
 					| 'toggle-talk'
+					| 'toggle-manul'
 					| 'rename-start'
 					| 'copy-session-id'
 					| 'start-manager'
