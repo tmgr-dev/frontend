@@ -68,7 +68,8 @@ export type TermFrame =
 	| { type: 'data'; seq: number; data: string }
 	| { type: 'state'; state: TermState }
 	| { type: 'scroll'; offset: number; max: number }
-	| { type: 'closed'; reason: string };
+	| { type: 'closed'; reason: string }
+	| { type: 'transport'; mode: 'direct' | 'ws' };
 
 export interface TermAttachResult {
 	session: string;

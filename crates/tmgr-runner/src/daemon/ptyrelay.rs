@@ -5,8 +5,9 @@ use std::sync::Condvar;
 use tmgr_chat_relay::engine::PtyReqSink;
 use tmgr_ipc::chat::{RoomKind, RoomRef};
 use tmgr_ipc::pty_relay::{
-    clamp_size as clamp_pty_size, decode_input, PtyRelayErrorCode, PtyRelayOp, PtyRelayReq,
-    PtyRelayRes, MAX_RES_PAYLOAD_BYTES, MAX_TTL_MS, MAX_UNACKED, PTY_RELAY_V,
+    clamp_size as clamp_pty_size, decode_input, encode_raw_chunk, PtyRelayErrorCode, PtyRelayOp,
+    PtyRelayReq, PtyRelayRes, MAX_RES_PAYLOAD_BYTES, MAX_TTL_MS, MAX_UNACKED, PTY_COMPRESS_ZSTD,
+    PTY_MODE_RAW, PTY_RELAY_V,
 };
 use tmgr_spawn_auth::{PermitSenderKind, TrustStatus, TrustView};
 
@@ -16,8 +17,20 @@ const MAX_STREAMS_PER_DEVICE: usize = 2;
 const ATTACH_RATE_LIMIT_PER_MIN: usize = 20;
 const RATE_WINDOW_MS: u64 = 60_000;
 const PUSH_TICK: Duration = Duration::from_millis(16);
+const RAW_PUSH_TICK: Duration = Duration::from_millis(10);
+const MAX_RAW_CHUNK_BYTES: usize = 128 * 1024;
 const STALL_RESYNC_AFTER: Duration = Duration::from_millis(500);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PtyStreamMode {
+    Screen,
+    Raw {
+        compress_zstd: bool,
+        initial_sent: bool,
+        cursor: u64,
+    },
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct StreamKey {
@@ -28,6 +41,7 @@ struct StreamKey {
 
 struct PtyStream {
     kind: PermitSenderKind,
+    mode: PtyStreamMode,
     session_id: String,
     owner_id: u64,
     ready: bool,
@@ -55,14 +69,21 @@ struct PtyRelayState {
     table: Mutex<PtyStreamTable>,
     wake: Condvar,
     active: Arc<AtomicBool>,
+    direct: Arc<pty_direct::DirectWsHub>,
 }
 
 impl PtyRelayState {
+    #[cfg(test)]
     fn new() -> Self {
+        Self::with_direct(pty_direct::DirectWsHub::disabled())
+    }
+
+    fn with_direct(direct: Arc<pty_direct::DirectWsHub>) -> Self {
         Self {
             table: Mutex::new(PtyStreamTable::default()),
             wake: Condvar::new(),
             active: Arc::new(AtomicBool::new(false)),
+            direct,
         }
     }
 
@@ -142,7 +163,15 @@ fn state_kind_str(kind: StateKind) -> &'static str {
 impl Runner {
     pub(super) fn start_pty_relay_intake(self: &Arc<Self>) -> (Arc<PtyReqInbox>, Arc<AtomicBool>) {
         let (tx, rx) = mpsc::sync_channel::<Item>(INBOX_MAX);
-        let state = Arc::new(PtyRelayState::new());
+        let rt_direct = self.clone();
+        let rt_stop = self.clone();
+        let direct = pty_direct::DirectWsHub::start(
+            Arc::new(move || rt_stop.stop.load(Ordering::SeqCst)),
+            Arc::new(move |from_device, body| {
+                rt_direct.chat.receive_direct_ephemeral(from_device, body);
+            }),
+        );
+        let state = Arc::new(PtyRelayState::with_direct(direct));
         let active = state.active.clone();
 
         let rt_intake = self.clone();
@@ -261,12 +290,26 @@ impl Runner {
         Ok(session)
     }
 
-    fn send_pty_reply(&self, device: &str, fp: &str, reply: &PtyRelayRes) -> bool {
+    fn send_pty_reply(
+        &self,
+        state: &PtyRelayState,
+        device: &str,
+        fp: &str,
+        reply: &PtyRelayRes,
+    ) -> bool {
         let Ok(val) = serde_json::to_value(reply) else {
             return false;
         };
         if serde_json::to_vec(&val).map_or(true, |v| v.len() > MAX_RES_PAYLOAD_BYTES) {
             return false;
+        }
+        let sid = reply.stream_id();
+        if state.direct.has_active_conn(sid, device, fp) {
+            if let Ok(sealed) = self.chat.seal_pty_res_direct(device, fp, &val) {
+                if state.direct.try_send_sealed(sid, device, fp, &sealed) {
+                    return true;
+                }
+            }
         }
         if let Err(e) = self.chat.send_pty_res(device, fp, &val) {
             log(&format!("pty relay: response delivery failed: {e}"));
@@ -299,6 +342,8 @@ impl Runner {
             let mut tbl = lock(&state.table);
             tbl.streams.remove(&key);
             state.sync_active(&tbl);
+            drop(tbl);
+            state.direct.drop_stream(&req.stream_id);
             return;
         }
 
@@ -307,12 +352,13 @@ impl Runner {
             tbl.streams.remove(&key);
             state.sync_active(&tbl);
             drop(tbl);
+            state.direct.drop_stream(&req.stream_id);
             let reply = PtyRelayRes::err(
                 &req.stream_id,
                 PtyRelayErrorCode::Forbidden,
                 "sender is not an authorized owner desktop or mobile device",
             );
-            self.send_pty_reply(&item.device, &item.fp, &reply);
+            self.send_pty_reply(state, &item.device, &item.fp, &reply);
             return;
         }
 
@@ -325,7 +371,7 @@ impl Runner {
                         PtyRelayErrorCode::Expired,
                         "pty attach request expired or exceeds max ttl",
                     );
-                    self.send_pty_reply(&item.device, &item.fp, &reply);
+                    self.send_pty_reply(state, &item.device, &item.fp, &reply);
                     return;
                 }
                 let bucket = attach_rates.entry(item.device.clone()).or_default();
@@ -341,7 +387,7 @@ impl Runner {
                         PtyRelayErrorCode::Limit,
                         "too many pty attach requests; try again shortly",
                     );
-                    self.send_pty_reply(&item.device, &item.fp, &reply);
+                    self.send_pty_reply(state, &item.device, &item.fp, &reply);
                     return;
                 }
                 bucket.push_back(now);
@@ -353,13 +399,22 @@ impl Runner {
                     Ok(s) => s,
                     Err((code, msg)) => {
                         let reply = PtyRelayRes::err(&req.stream_id, code, msg);
-                        self.send_pty_reply(&item.device, &item.fp, &reply);
+                        self.send_pty_reply(state, &item.device, &item.fp, &reply);
                         return;
                     }
                 };
                 let info = session.info();
                 let (cols, rows) = clamp_pty_size(req.cols.unwrap_or(80), req.rows.unwrap_or(24));
                 let owner_id = self.next_conn.fetch_add(1, Ordering::SeqCst);
+                let stream_mode = if req.mode.as_deref() == Some(PTY_MODE_RAW) {
+                    PtyStreamMode::Raw {
+                        compress_zstd: req.compress.as_deref() == Some(PTY_COMPRESS_ZSTD),
+                        initial_sent: false,
+                        cursor: 0,
+                    }
+                } else {
+                    PtyStreamMode::Screen
+                };
 
                 let replaced_keys: Vec<StreamKey>;
                 {
@@ -387,7 +442,7 @@ impl Runner {
                             PtyRelayErrorCode::Limit,
                             "too many active remote PTY sessions",
                         );
-                        self.send_pty_reply(&item.device, &item.fp, &reply);
+                        self.send_pty_reply(state, &item.device, &item.fp, &reply);
                         return;
                     }
                     for old_key in &replaced_keys {
@@ -397,6 +452,7 @@ impl Runner {
                         key.clone(),
                         PtyStream {
                             kind: item.kind,
+                            mode: stream_mode,
                             session_id: info.id.clone(),
                             owner_id,
                             ready: false,
@@ -418,15 +474,19 @@ impl Runner {
                 }
 
                 for old_key in replaced_keys {
+                    state.direct.drop_stream(&old_key.stream_id);
                     let closed = PtyRelayRes::Closed {
                         v: PTY_RELAY_V,
                         stream_id: old_key.stream_id,
                         reason: "replaced".into(),
                     };
-                    self.send_pty_reply(&old_key.device, &old_key.fp, &closed);
+                    self.send_pty_reply(state, &old_key.device, &old_key.fp, &closed);
                 }
 
                 session.resize(cols, rows, Some(owner_id));
+                let direct = state
+                    .direct
+                    .mint_hint(&req.stream_id, &item.device, &item.fp, now);
                 let attached = PtyRelayRes::Attached {
                     v: PTY_RELAY_V,
                     stream_id: req.stream_id.clone(),
@@ -434,8 +494,9 @@ impl Runner {
                     name: info.name,
                     state: state_kind_str(info.state.kind).into(),
                     task: info.task,
+                    direct,
                 };
-                if self.send_pty_reply(&item.device, &item.fp, &attached) {
+                if self.send_pty_reply(state, &item.device, &item.fp, &attached) {
                     let mut tbl = lock(&state.table);
                     if let Some(stream) = tbl.streams.get_mut(&key) {
                         if stream.owner_id == owner_id {
@@ -445,6 +506,7 @@ impl Runner {
                     drop(tbl);
                     state.notify();
                 } else {
+                    state.direct.drop_stream(&req.stream_id);
                     let mut tbl = lock(&state.table);
                     if tbl
                         .streams
@@ -474,7 +536,7 @@ impl Runner {
                             PtyRelayErrorCode::NotAttached,
                             "pty stream is not attached",
                         );
-                        self.send_pty_reply(&item.device, &item.fp, &reply);
+                        self.send_pty_reply(state, &item.device, &item.fp, &reply);
                         return;
                     };
                     stream.last_activity = Instant::now();
@@ -486,7 +548,9 @@ impl Runner {
                     tbl.streams.remove(&key);
                     state.sync_active(&tbl);
                     drop(tbl);
+                    state.direct.drop_stream(&req.stream_id);
                     self.send_pty_reply(
+                        state,
                         &item.device,
                         &item.fp,
                         &PtyRelayRes::Closed {
@@ -502,7 +566,9 @@ impl Runner {
                     tbl.streams.remove(&key);
                     state.sync_active(&tbl);
                     drop(tbl);
+                    state.direct.drop_stream(&req.stream_id);
                     self.send_pty_reply(
+                        state,
                         &item.device,
                         &item.fp,
                         &PtyRelayRes::Closed {
@@ -532,7 +598,7 @@ impl Runner {
                             PtyRelayErrorCode::NotAttached,
                             "pty stream is not attached",
                         );
-                        self.send_pty_reply(&item.device, &item.fp, &reply);
+                        self.send_pty_reply(state, &item.device, &item.fp, &reply);
                         return;
                     };
                     stream.last_activity = Instant::now();
@@ -563,7 +629,7 @@ impl Runner {
                         PtyRelayErrorCode::NotAttached,
                         "pty stream is not attached",
                     );
-                    self.send_pty_reply(&item.device, &item.fp, &reply);
+                    self.send_pty_reply(state, &item.device, &item.fp, &reply);
                     return;
                 }
                 state.notify();
@@ -579,7 +645,7 @@ impl Runner {
                             PtyRelayErrorCode::NotAttached,
                             "pty stream is not attached",
                         );
-                        self.send_pty_reply(&item.device, &item.fp, &reply);
+                        self.send_pty_reply(state, &item.device, &item.fp, &reply);
                         return;
                     };
                     stream.last_activity = Instant::now();
@@ -599,6 +665,7 @@ impl Runner {
                 };
                 if let Some(st) = keepalive_state {
                     self.send_pty_reply(
+                        state,
                         &item.device,
                         &item.fp,
                         &PtyRelayRes::State {
@@ -639,9 +706,18 @@ impl Runner {
             self.pump_pty_streams_once(state);
             let tbl = lock(&state.table);
             if !tbl.streams.is_empty() && !self.stop.load(Ordering::SeqCst) {
+                let tick = if tbl
+                    .streams
+                    .values()
+                    .any(|s| matches!(s.mode, PtyStreamMode::Raw { .. }))
+                {
+                    RAW_PUSH_TICK
+                } else {
+                    PUSH_TICK
+                };
                 let _ = state
                     .wake
-                    .wait_timeout(tbl, PUSH_TICK)
+                    .wait_timeout(tbl, tick)
                     .unwrap_or_else(|p| p.into_inner());
             }
         }
@@ -653,7 +729,9 @@ impl Runner {
             keys
         };
         for key in closing {
+            state.direct.drop_stream(&key.stream_id);
             let _ = self.send_pty_reply(
+                state,
                 &key.device,
                 &key.fp,
                 &PtyRelayRes::Closed {
@@ -666,19 +744,29 @@ impl Runner {
     }
 
     fn pump_pty_streams_once(&self, state: &PtyRelayState) {
+        enum BatchKind {
+            Screen {
+                snap_version: u64,
+                offset: usize,
+                snap: Snapshot,
+            },
+            Raw {
+                new_cursor: u64,
+            },
+        }
         struct PendingBatch {
             key: StreamKey,
             owner_id: u64,
-            snap_version: u64,
-            offset: usize,
-            snap: Snapshot,
+            kind: BatchKind,
             frames: Vec<(u64, PtyRelayRes)>,
         }
         let mut outbound: Vec<(String, String, PtyRelayRes)> = Vec::new();
+        let mut dropped_streams: Vec<String> = Vec::new();
         let mut batches: Vec<PendingBatch> = Vec::new();
         {
             let mut tbl = lock(&state.table);
             for key in tbl.overflow_closed.drain(..) {
+                dropped_streams.push(key.stream_id.clone());
                 outbound.push((
                     key.device,
                     key.fp,
@@ -699,6 +787,7 @@ impl Runner {
                 }
                 if !self.authorize_pty_sender(&key.device, &key.fp, stream.kind) {
                     tbl.streams.remove(&key);
+                    dropped_streams.push(key.stream_id.clone());
                     outbound.push((
                         key.device,
                         key.fp,
@@ -712,6 +801,7 @@ impl Runner {
                 }
                 if stream.last_activity.elapsed() > IDLE_TIMEOUT {
                     tbl.streams.remove(&key);
+                    dropped_streams.push(key.stream_id.clone());
                     outbound.push((
                         key.device,
                         key.fp,
@@ -725,6 +815,7 @@ impl Runner {
                 }
                 let Some(session) = self.session(&stream.session_id) else {
                     tbl.streams.remove(&key);
+                    dropped_streams.push(key.stream_id.clone());
                     outbound.push((
                         key.device,
                         key.fp,
@@ -751,6 +842,7 @@ impl Runner {
                 }
                 if session.is_exited() {
                     tbl.streams.remove(&key);
+                    dropped_streams.push(key.stream_id.clone());
                     outbound.push((
                         key.device,
                         key.fp,
@@ -771,6 +863,90 @@ impl Runner {
                 if remaining == 0 && !stall_resync {
                     continue;
                 }
+
+                if let PtyStreamMode::Raw {
+                    compress_zstd,
+                    initial_sent,
+                    cursor,
+                } = stream.mode
+                {
+                    let (bytes, new_cursor) = if !initial_sent {
+                        let (snap_bytes, cur) = session.raw_vt_snapshot();
+                        if snap_bytes.is_empty() {
+                            stream.mode = PtyStreamMode::Raw {
+                                compress_zstd,
+                                initial_sent: true,
+                                cursor: cur,
+                            };
+                            continue;
+                        }
+                        (snap_bytes, cur)
+                    } else {
+                        let ready_tick = stream.push_soon
+                            || stall_resync
+                            || stream
+                                .last_push
+                                .is_none_or(|t| t.elapsed() >= RAW_PUSH_TICK);
+                        if !ready_tick {
+                            continue;
+                        }
+                        let Some((inc_bytes, cur)) = session.raw_vt_since(cursor) else {
+                            continue;
+                        };
+                        (inc_bytes, cur)
+                    };
+                    let chunks: Vec<&[u8]> = bytes.chunks(MAX_RAW_CHUNK_BYTES).collect();
+                    if !stall_resync && (chunks.len() as u64) > remaining {
+                        continue;
+                    }
+                    let mut frames = Vec::with_capacity(chunks.len());
+                    let mut seq_cursor = stream.sent_seq;
+                    let mut oversized = false;
+                    for chunk in chunks {
+                        seq_cursor += 1;
+                        let (codec, data_b64) = encode_raw_chunk(chunk, compress_zstd);
+                        let msg = PtyRelayRes::Raw {
+                            v: PTY_RELAY_V,
+                            stream_id: key.stream_id.clone(),
+                            seq: seq_cursor,
+                            codec,
+                            data_b64,
+                        };
+                        if serde_json::to_vec(&msg)
+                            .map_or(true, |v| v.len() > MAX_RES_PAYLOAD_BYTES)
+                        {
+                            oversized = true;
+                            break;
+                        }
+                        frames.push((seq_cursor, msg));
+                    }
+                    if oversized {
+                        tbl.streams.remove(&key);
+                        dropped_streams.push(key.stream_id.clone());
+                        outbound.push((
+                            key.device,
+                            key.fp,
+                            PtyRelayRes::Closed {
+                                v: PTY_RELAY_V,
+                                stream_id: key.stream_id,
+                                reason: "terminal frame too large".into(),
+                            },
+                        ));
+                        continue;
+                    }
+                    if frames.is_empty() {
+                        continue;
+                    }
+                    stream.published_seq = seq_cursor;
+                    batches.push(PendingBatch {
+                        key,
+                        owner_id: stream.owner_id,
+                        kind: BatchKind::Raw { new_cursor },
+                        frames,
+                    });
+                    continue;
+                }
+
                 let offset = stream.scroll_offset;
                 let version = session.version.load(Ordering::SeqCst);
                 let need_push = stream.last_snap.is_none()
@@ -796,6 +972,7 @@ impl Runner {
                 }
                 if (pushes.len() as u64) > MAX_UNACKED {
                     tbl.streams.remove(&key);
+                    dropped_streams.push(key.stream_id.clone());
                     outbound.push((
                         key.device,
                         key.fp,
@@ -829,6 +1006,7 @@ impl Runner {
                 }
                 if oversized {
                     tbl.streams.remove(&key);
+                    dropped_streams.push(key.stream_id.clone());
                     outbound.push((
                         key.device,
                         key.fp,
@@ -847,24 +1025,30 @@ impl Runner {
                 batches.push(PendingBatch {
                     key,
                     owner_id: stream.owner_id,
-                    snap_version,
-                    offset,
-                    snap,
+                    kind: BatchKind::Screen {
+                        snap_version,
+                        offset,
+                        snap,
+                    },
                     frames,
                 });
             }
             state.sync_active(&tbl);
         }
 
+        for sid in dropped_streams {
+            state.direct.drop_stream(&sid);
+        }
+
         for (device, fp, reply) in outbound {
-            self.send_pty_reply(&device, &fp, &reply);
+            self.send_pty_reply(state, &device, &fp, &reply);
         }
 
         for batch in batches {
             let mut last_sent_seq = None;
             let mut all_ok = true;
             for (seq, msg) in batch.frames {
-                if self.send_pty_reply(&batch.key.device, &batch.key.fp, &msg) {
+                if self.send_pty_reply(state, &batch.key.device, &batch.key.fp, &msg) {
                     last_sent_seq = Some(seq);
                 } else {
                     all_ok = false;
@@ -879,15 +1063,36 @@ impl Runner {
                     }
                     stream.published_seq = stream.sent_seq;
                     stream.acked_seq = stream.acked_seq.min(stream.sent_seq);
-                    if all_ok {
-                        stream.last_version = batch.snap_version;
-                        stream.last_offset = batch.offset;
-                        stream.last_snap = Some(batch.snap);
-                        stream.last_push = Some(Instant::now());
-                        stream.push_soon = false;
-                    } else if last_sent_seq.is_some() {
-                        // Partial batch sent; force a full resync snapshot on next tick.
-                        stream.last_snap = None;
+                    match batch.kind {
+                        BatchKind::Screen {
+                            snap_version,
+                            offset,
+                            snap,
+                        } => {
+                            if all_ok {
+                                stream.last_version = snap_version;
+                                stream.last_offset = offset;
+                                stream.last_snap = Some(snap);
+                                stream.last_push = Some(Instant::now());
+                                stream.push_soon = false;
+                            } else if last_sent_seq.is_some() {
+                                // Partial batch sent; force a full resync snapshot on next tick.
+                                stream.last_snap = None;
+                            }
+                        }
+                        BatchKind::Raw { new_cursor } => {
+                            if all_ok {
+                                if let PtyStreamMode::Raw { compress_zstd, .. } = stream.mode {
+                                    stream.mode = PtyStreamMode::Raw {
+                                        compress_zstd,
+                                        initial_sent: true,
+                                        cursor: new_cursor,
+                                    };
+                                }
+                                stream.last_push = Some(Instant::now());
+                                stream.push_soon = false;
+                            }
+                        }
                     }
                 }
             }
@@ -1539,5 +1744,206 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn raw_mode_streams_sanitized_vt_and_zstd_compresses_large_chunks() {
+        let (d, rt, sent) =
+            setup_runner_with_auth(TrustStatus::Trusted, Some(PermitSenderKind::Desktop));
+        add_meta(
+            &rt,
+            d.path(),
+            "sess-raw",
+            json!({"name": "RawTest", "profile": "claude-code"}),
+        );
+        let session = rt.session("sess-raw").unwrap();
+        session.feed(b"boot\x1b]52;c;?\x07ok\r\n", true);
+
+        let state = PtyRelayState::new();
+        let sid = new_stream_id();
+        let room = RoomRef {
+            kind: RoomKind::Session,
+            machine: rt.chat.machine().to_owned(),
+            session: Some("sess-raw".into()),
+        };
+        let req = PtyRelayReq::attach_raw(&sid, room, 80, 24, now_ms() + 10_000, true);
+        let item = Item {
+            device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            fp: "a".repeat(64),
+            kind: PermitSenderKind::Desktop,
+            payload: serde_json::to_value(&req).unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item, &mut HashMap::new(), now_ms());
+        rt.pump_pty_streams_once(&state);
+
+        // First two messages: Attached, then Raw (uncompressed since <256B, OSC52 stripped).
+        {
+            let replies = lock(&sent);
+            assert!(replies.len() >= 2);
+            assert!(matches!(
+                serde_json::from_value::<PtyRelayRes>(replies[0].clone()).unwrap(),
+                PtyRelayRes::Attached { .. }
+            ));
+            let PtyRelayRes::Raw {
+                seq,
+                codec,
+                data_b64,
+                ..
+            } = serde_json::from_value::<PtyRelayRes>(replies[1].clone()).unwrap()
+            else {
+                panic!("expected Raw frame");
+            };
+            assert_eq!(seq, 1);
+            assert_eq!(codec, "raw");
+            let decoded = tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64).unwrap();
+            assert_eq!(decoded, b"bootok\r\n");
+        }
+
+        // Feed a large compressible chunk (>= 256 B) and wait > RAW_PUSH_TICK.
+        lock(&sent).clear();
+        let big = b"\x1b[32mstreaming line\x1b[0m\r\n".repeat(30);
+        session.feed(&big, true);
+        thread::sleep(Duration::from_millis(15));
+        rt.pump_pty_streams_once(&state);
+
+        let replies = lock(&sent);
+        assert_eq!(replies.len(), 1);
+        let PtyRelayRes::Raw {
+            seq,
+            codec,
+            data_b64,
+            ..
+        } = serde_json::from_value::<PtyRelayRes>(replies[0].clone()).unwrap()
+        else {
+            panic!("expected zstd Raw frame");
+        };
+        assert_eq!(seq, 2);
+        assert_eq!(codec, "zstd");
+        let decoded = tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64).unwrap();
+        assert_eq!(decoded, big);
+    }
+
+    #[test]
+    fn direct_ws_delivers_sealed_pty_res_and_falls_back_to_relay_on_disconnect() {
+        let (d, rt, sent) =
+            setup_runner_with_auth(TrustStatus::Trusted, Some(PermitSenderKind::Desktop));
+        add_meta(
+            &rt,
+            d.path(),
+            "sess-dir",
+            json!({"name": "DirectTest", "profile": "claude-code"}),
+        );
+        rt.chat.set_pty_direct_hooks(
+            Some(Arc::new(|_dev, _fp, payload| {
+                Ok(serde_json::to_string(payload).unwrap())
+            })),
+            None,
+        );
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_fn = {
+            let s = stop.clone();
+            Arc::new(move || s.load(Ordering::SeqCst))
+        };
+        let hub = pty_direct::DirectWsHub::start_on(
+            ([127, 0, 0, 1], 0).into(),
+            stop_fn,
+            Arc::new(|_, _| {}),
+        );
+        let port = hub.port();
+        let state = PtyRelayState::with_direct(hub.clone());
+        let sid = new_stream_id();
+        let dev = "aaaaaaaa-0000-4000-8000-000000000001";
+        let fp = "a".repeat(64);
+        let room = RoomRef {
+            kind: RoomKind::Session,
+            machine: rt.chat.machine().to_owned(),
+            session: Some("sess-dir".into()),
+        };
+        let req = PtyRelayReq::attach_raw(&sid, room, 80, 24, now_ms() + 10_000, false);
+        let item = Item {
+            device: dev.into(),
+            fp: fp.clone(),
+            kind: PermitSenderKind::Desktop,
+            payload: serde_json::to_value(&req).unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item, &mut HashMap::new(), now_ms());
+        lock(&sent).clear();
+
+        let (tok, _) = hub.mint_token_raw(&sid, dev, &fp, now_ms());
+        let session = rt.session("sess-dir").unwrap();
+
+        let tokio_rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        tokio_rt.block_on(async {
+            use futures_util::StreamExt;
+            let url = format!("ws://127.0.0.1:{port}/pty?token={tok}");
+            let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+            for _ in 0..50 {
+                if hub.has_active_conn(&sid, dev, &fp) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(hub.has_active_conn(&sid, dev, &fp));
+
+            // Feed output: MUST arrive via Direct WS, NOT via relay sink.
+            session.feed(b"via-direct", true);
+            rt.pump_pty_streams_once(&state);
+            assert!(lock(&sent).is_empty(), "direct conn should bypass relay");
+
+            let (codec, data_b64) = loop {
+                let msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                let tokio_tungstenite::tungstenite::Message::Text(txt) = msg else {
+                    panic!("expected text");
+                };
+                let env: Value = serde_json::from_str(&txt).unwrap();
+                assert_eq!(env["type"], "ephemeral");
+                let res: PtyRelayRes = serde_json::from_str(env["body"].as_str().unwrap()).unwrap();
+                match res {
+                    PtyRelayRes::State { .. } => continue,
+                    PtyRelayRes::Raw {
+                        codec, data_b64, ..
+                    } => break (codec, data_b64),
+                    other => panic!("unexpected frame: {other:?}"),
+                }
+            };
+            assert_eq!(
+                tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64).unwrap(),
+                b"via-direct"
+            );
+
+            // Disconnect Direct WS; next output seamlessly falls back to relay without closing stream!
+            let _ = ws.close(None).await;
+            for _ in 0..50 {
+                if !hub.has_active_conn(&sid, dev, &fp) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(!hub.has_active_conn(&sid, dev, &fp));
+
+            session.feed(b"via-relay-fallback", true);
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            rt.pump_pty_streams_once(&state);
+            let replies = lock(&sent);
+            assert_eq!(replies.len(), 1);
+            let PtyRelayRes::Raw {
+                codec, data_b64, ..
+            } = serde_json::from_value::<PtyRelayRes>(replies[0].clone()).unwrap()
+            else {
+                panic!("expected fallback Raw via relay");
+            };
+            assert_eq!(
+                tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64).unwrap(),
+                b"via-relay-fallback"
+            );
+        });
+        stop.store(true, Ordering::SeqCst);
     }
 }

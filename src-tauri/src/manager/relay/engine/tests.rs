@@ -6015,6 +6015,7 @@ fn can_pty_flag_and_pty_open_close_work_over_relay() {
       name: "AGY".into(),
       state: "working".into(),
       task: None,
+      direct: None,
     };
     let opened = Opened {
       from: rid.clone(),
@@ -6077,6 +6078,7 @@ fn can_pty_flag_and_pty_open_close_work_over_relay() {
       name: "manager".into(),
       state: "blocked".into(),
       task: None,
+      direct: None,
     };
     let opened = Opened {
       from: rid.clone(),

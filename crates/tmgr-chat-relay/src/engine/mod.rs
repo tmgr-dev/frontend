@@ -1275,21 +1275,18 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
         Ok(())
     }
 
-    fn seal_ephemeral_and_try_send(
+    fn seal_ephemeral_body(
         &self,
         c: &Core,
         kind: &str,
         msg_id: &str,
         payload: &Value,
         target: &Dev,
-    ) -> Result<bool, String> {
-        if !self.t.supports_ephemeral() {
-            return Ok(false);
-        }
+    ) -> Result<String, String> {
         let (id, keys) = Self::own(c)?;
         check_device_id(&target.id).map_err(|_| "invalid recipient device id".to_owned())?;
         let seq = self.ephemeral_seq.fetch_add(1, Ordering::Relaxed) + 1;
-        let body = seal_message(
+        seal_message(
             keys,
             &SealParams {
                 user_id: self.cfg.user_id,
@@ -1306,7 +1303,21 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
                 payload: payload.clone(),
             },
         )
-        .map_err(err)?;
+        .map_err(err)
+    }
+
+    fn seal_ephemeral_and_try_send(
+        &self,
+        c: &Core,
+        kind: &str,
+        msg_id: &str,
+        payload: &Value,
+        target: &Dev,
+    ) -> Result<bool, String> {
+        if !self.t.supports_ephemeral() {
+            return Ok(false);
+        }
+        let body = self.seal_ephemeral_body(c, kind, msg_id, payload, target)?;
         Ok(self.t.try_send_ephemeral(&target.id, &body))
     }
 
@@ -3365,6 +3376,62 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             false,
         )?;
         self.save_now(c)
+    }
+
+    /// Seal an E2E `pty_res` envelope for delivery over a direct LAN/Tailscale WebSocket.
+    pub fn seal_pty_res_direct(
+        &self,
+        device: &str,
+        fp: &str,
+        payload: &Value,
+    ) -> Result<String, String> {
+        if self.kind != "runner" {
+            return Err("only a runner can send pty responses".into());
+        }
+        if serde_json::to_vec(payload).map_err(err)?.len()
+            > tmgr_ipc::pty_relay::MAX_RES_PAYLOAD_BYTES
+        {
+            return Err("pty response exceeds relay size limit".into());
+        }
+        let msg_id = random_msg_id(tmgr_ipc::pty_relay::RELAY_RES_KIND).map_err(err)?;
+        let g = self.lock();
+        let c = &*g;
+        let (id, _) = Self::own(c)?;
+        if !c.st.joined || !c.st.trusted.iter().any(|d| d.id == id.device_id) {
+            return Err("this device is not a trusted member of the chat yet".into());
+        }
+        let targets: Vec<Dev> = Self::owner_targets(c, &id.device_id, Some(&[device.to_owned()]))
+            .into_iter()
+            .filter(|d| {
+                d.fp == fp
+                    && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp)
+                    && matches!(c.st.kind_of(&d.id, &d.fp), Some("desktop" | "mobile"))
+            })
+            .collect();
+        if targets.len() != 1 {
+            return Err("the requesting owner device is not trusted".into());
+        }
+        self.seal_ephemeral_body(
+            c,
+            tmgr_ipc::pty_relay::RELAY_RES_KIND,
+            &msg_id,
+            payload,
+            &targets[0],
+        )
+    }
+
+    /// Verify, decrypt, and dispatch an inbound E2E-sealed ephemeral frame received over a direct WebSocket.
+    pub fn receive_direct_ephemeral(&self, from_device: &str, body: String) {
+        let mut g = self.lock();
+        let now = self.now();
+        self.process_ephemeral(
+            &mut g,
+            vec![crate::api::EphemeralFrame {
+                from: from_device.to_owned(),
+                body,
+            }],
+            now,
+        );
     }
 
     pub fn send_folder_req(

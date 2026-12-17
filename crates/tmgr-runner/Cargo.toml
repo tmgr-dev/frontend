@@ -36,6 +36,11 @@ ratatui.workspace = true
 crossterm.workspace = true
 unicode-width.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+subtle.workspace = true
+url.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock.workspace = true

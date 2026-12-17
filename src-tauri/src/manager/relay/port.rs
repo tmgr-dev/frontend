@@ -126,6 +126,7 @@ pub struct RemotePtyStream {
   pub state: String,
   pub task: Option<tmgr_ipc::api::TaskRef>,
   pub rx: std::sync::mpsc::Receiver<tmgr_ipc::pty_relay::PtyRelayRes>,
+  pub direct_active: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 pub const FOREIGN_RUNNER: &str = "This prompt did not come from the runner of this chat, so it was not confirmed with Touch ID.";

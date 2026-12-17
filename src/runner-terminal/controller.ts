@@ -29,6 +29,7 @@ export interface TermView {
 	showClosed(reason: string): void;
 	hideClosed(): void;
 	closeWindow(): void;
+	setTransport?(mode: 'direct' | 'ws'): void;
 }
 
 export interface KeyEventLike {
@@ -131,6 +132,9 @@ export const createController = (deps: {
 					closed = true;
 					pendingInput = [];
 					view.showClosed(frame.reason);
+					break;
+				case 'transport':
+					view.setTransport?.(frame.mode);
 					break;
 			}
 		},

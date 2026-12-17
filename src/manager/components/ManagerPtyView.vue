@@ -5,6 +5,12 @@
 			<span class="mgr-pty-label">{{
 				$t('manager.pty.notice', { shortcut })
 			}}</span>
+			<span
+				v-if="transportMode === 'direct'"
+				class="mgr-pty-transport"
+				data-pty-transport="direct"
+				>Direct</span
+			>
 			<span v-if="scrollText" class="mgr-pty-scroll">{{ scrollText }}</span>
 			<span v-if="noticeText" class="mgr-pty-notice" role="alert">{{
 				noticeText
@@ -74,6 +80,7 @@
 				scrollText: null as string | null,
 				noticeText: null as string | null,
 				closedReason: null as string | null,
+				transportMode: null as 'direct' | 'ws' | null,
 				xterm: null as XtermHandle | null,
 				controller: null as PtyController | null,
 				observer: null as ResizeObserver | null,
@@ -187,6 +194,7 @@
 				this.closedReason = null;
 				this.scrollText = null;
 				this.noticeText = null;
+				this.transportMode = null;
 				this.autoReattachAttempts = 0;
 			},
 			scheduleQuietReattach(reason: string): boolean {
@@ -293,6 +301,9 @@
 						},
 						closeWindow: () => {
 							this.$emit('back');
+						},
+						setTransport: (mode) => {
+							if (isCurrent()) this.transportMode = mode;
 						},
 					},
 				});

@@ -186,6 +186,44 @@ pub fn clamp_size(cols: u32, rows: u32) -> (u16, u16) {
   (cols.clamp(1, MAX_COLS) as u16, rows.clamp(1, MAX_ROWS) as u16)
 }
 
+fn decode_utf8_streaming(tail: &mut Vec<u8>, input: &[u8]) -> String {
+  if tail.is_empty() {
+    if let Ok(s) = std::str::from_utf8(input) {
+      return s.to_owned();
+    }
+  }
+  tail.extend_from_slice(input);
+  let mut out = String::with_capacity(tail.len());
+  let mut offset = 0usize;
+  while offset < tail.len() {
+    match std::str::from_utf8(&tail[offset..]) {
+      Ok(valid) => {
+        out.push_str(valid);
+        offset = tail.len();
+      }
+      Err(e) => {
+        let valid_up_to = e.valid_up_to();
+        if valid_up_to > 0 {
+          if let Ok(valid) = std::str::from_utf8(&tail[offset..offset + valid_up_to]) {
+            out.push_str(valid);
+          }
+          offset += valid_up_to;
+        }
+        if let Some(err_len) = e.error_len() {
+          out.push('\u{FFFD}');
+          offset += err_len;
+        } else {
+          break;
+        }
+      }
+    }
+  }
+  if offset > 0 {
+    tail.drain(..offset);
+  }
+  out
+}
+
 impl Runner {
   pub fn new(flag_path: PathBuf, connector: Connector) -> Runner {
     Runner(Arc::new(Inner {
@@ -798,17 +836,32 @@ impl Runner {
       state: Self::runner_state_from_str(&stream.state),
     };
     let rx = stream.rx;
+    let direct_active = stream.direct_active;
     let (me, h, aid) = (self.clone(), handle.clone(), ticket.attach_id);
     let spawned = std::thread::Builder::new().name("manager-remote-pty".into()).spawn(move || {
       let mut expected_seq: u64 = 1;
       let mut missed_keepalives: u32 = 0;
+      let mut utf8_tail: Vec<u8> = Vec::new();
+      let mut last_direct: Option<bool> = None;
+      let maybe_emit_transport = |last: &mut Option<bool>| {
+        if let Some(ref flag) = direct_active {
+          let cur = flag.load(Ordering::Acquire);
+          if *last != Some(cur) {
+            *last = Some(cur);
+            h.shared.emit(TermFrame::Transport { mode: if cur { "direct".to_owned() } else { "ws".to_owned() } });
+          }
+        }
+      };
+      maybe_emit_transport(&mut last_direct);
       loop {
         if h.shared.stopped.load(Ordering::SeqCst) {
           break;
         }
+        maybe_emit_transport(&mut last_direct);
         match rx.recv_timeout(Duration::from_secs(30)) {
           Ok(tmgr_ipc::pty_relay::PtyRelayRes::Screen { seq, push, .. }) => {
             missed_keepalives = 0;
+            maybe_emit_transport(&mut last_direct);
             if seq < expected_seq {
               continue;
             }
@@ -823,6 +876,23 @@ impl Runner {
             expected_seq = seq + 1;
             h.last_remote_seq.store(seq, Ordering::Relaxed);
             h.shared.push(&screen_push);
+          }
+          Ok(tmgr_ipc::pty_relay::PtyRelayRes::Raw { seq, codec, data_b64, .. }) => {
+            missed_keepalives = 0;
+            maybe_emit_transport(&mut last_direct);
+            if seq < expected_seq {
+              continue;
+            }
+            let Ok(raw_bytes) = tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64) else {
+              h.shared.finish("malformed terminal frame".to_owned());
+              break;
+            };
+            expected_seq = seq + 1;
+            h.last_remote_seq.store(seq, Ordering::Relaxed);
+            let data = decode_utf8_streaming(&mut utf8_tail, &raw_bytes);
+            if !data.is_empty() {
+              h.shared.emit(TermFrame::Data { seq, data });
+            }
           }
           Ok(tmgr_ipc::pty_relay::PtyRelayRes::State { state, .. }) => {
             missed_keepalives = 0;
@@ -1591,6 +1661,7 @@ mod tests {
           state: "working".into(),
           task: None,
           rx: self.rx.lock().unwrap().take().unwrap(),
+          direct_active: None,
         })
       }
       fn pty_send(&self, _: &str, _: &tmgr_ipc::pty_relay::PtyRelayReq) -> Result<(), String> { Ok(()) }
@@ -1629,6 +1700,102 @@ mod tests {
     }
     assert!(closed_flag.load(Ordering::SeqCst));
     assert!(lock(&frames).iter().any(|f| matches!(f, TermFrame::Closed { reason } if reason == "stream out of sync")));
+  }
+
+  #[test]
+  fn remote_pty_raw_zstd_and_split_utf8_stream_directly_to_terminal() {
+    use crate::manager::backend::{ChatMessage, RoomKind, RoomRef};
+    use crate::manager::relay::port::{RelayPort, RemotePtyStream, TrustState};
+
+    struct RawRelay {
+      rx: Mutex<Option<std::sync::mpsc::Receiver<tmgr_ipc::pty_relay::PtyRelayRes>>>,
+      direct: Arc<AtomicBool>,
+    }
+    impl RelayPort for RawRelay {
+      fn rooms(&self) -> Result<Vec<crate::manager::backend::RoomInfo>, String> { Ok(vec![]) }
+      fn history(&self, _: &crate::manager::backend::HistoryParams) -> Result<Vec<ChatMessage>, String> { Ok(vec![]) }
+      fn send(&self, _: crate::manager::backend::SendParams) -> Result<ChatMessage, String> { Err("n/a".into()) }
+      fn search(&self, _: &crate::manager::backend::SearchParams) -> Result<Vec<ChatMessage>, String> { Ok(vec![]) }
+      fn owns(&self, _: &RoomRef) -> bool { true }
+      fn trust_state(&self) -> Result<TrustState, String> { Ok(TrustState::default()) }
+      fn decide_join(&self, _: &str, _: bool) -> Result<(), String> { Ok(()) }
+      fn revoke(&self, _: &str) -> Result<(), String> { Ok(()) }
+      fn reset_identity(&self) -> Result<(), String> { Ok(()) }
+      fn poll_once(&self) -> Result<Vec<ChatMessage>, String> { Ok(vec![]) }
+      fn pty_open(&self, _: &RoomRef, _: u16, _: u16) -> Result<RemotePtyStream, String> {
+        Ok(RemotePtyStream {
+          stream_id: "pt_00000000000000000000000000000010".into(),
+          session: SID.into(),
+          name: "AGY".into(),
+          state: "working".into(),
+          task: None,
+          rx: self.rx.lock().unwrap().take().unwrap(),
+          direct_active: Some(self.direct.clone()),
+        })
+      }
+      fn pty_send(&self, _: &str, _: &tmgr_ipc::pty_relay::PtyRelayReq) -> Result<(), String> { Ok(()) }
+      fn pty_close(&self, _: &str) {}
+    }
+
+    let (r, _calls, _servers, _d) = mock_runner(true);
+    let (tx, rx) = std::sync::mpsc::sync_channel(8);
+    let direct_flag = Arc::new(AtomicBool::new(true));
+    let relay: Arc<dyn RelayPort> = Arc::new(RawRelay { rx: Mutex::new(Some(rx)), direct: direct_flag });
+    let frames = Arc::new(Mutex::new(Vec::<TermFrame>::new()));
+    let frames_sink = frames.clone();
+    let room = RoomRef { kind: RoomKind::Session, machine: "mx_remote".into(), session: Some(SID.into()) };
+    let ticket = r.begin_manager_attach();
+    let _info = r
+      .manager_term_attach_remote_with_ticket(ticket, relay, room, 80, 24, move |f| {
+        lock(&frames_sink).push(f);
+        true
+      })
+      .unwrap();
+
+    // Send a zstd-compressed raw frame ending with the first 2 bytes of a 4-byte emoji (🚀 = F0 9F 9A 80).
+    let mut chunk1 = b"\x1b[32mhello\x1b[0m ".repeat(30);
+    chunk1.extend_from_slice(&[0xF0, 0x9F]);
+    let (codec1, b64_1) = tmgr_ipc::pty_relay::encode_raw_chunk(&chunk1, true);
+    assert_eq!(codec1, "zstd");
+    tx.send(tmgr_ipc::pty_relay::PtyRelayRes::Raw {
+      v: 1,
+      stream_id: "pt_00000000000000000000000000000010".into(),
+      seq: 1,
+      codec: codec1,
+      data_b64: b64_1,
+    })
+    .unwrap();
+
+    // Second frame finishes the split UTF-8 emoji cleanly.
+    let (codec2, b64_2) = tmgr_ipc::pty_relay::encode_raw_chunk(&[0x9A, 0x80, b'!'], true);
+    assert_eq!(codec2, "raw");
+    tx.send(tmgr_ipc::pty_relay::PtyRelayRes::Raw {
+      v: 1,
+      stream_id: "pt_00000000000000000000000000000010".into(),
+      seq: 2,
+      codec: codec2,
+      data_b64: b64_2,
+    })
+    .unwrap();
+    drop(tx);
+
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(2) {
+      if lock(&frames).iter().any(|f| matches!(f, TermFrame::Closed { .. })) {
+        break;
+      }
+      std::thread::sleep(Duration::from_millis(10));
+    }
+    let collected = lock(&frames);
+    assert!(collected.iter().any(|f| matches!(f, TermFrame::Transport { mode } if mode == "direct")));
+    let combined: String = collected
+      .iter()
+      .filter_map(|f| match f {
+        TermFrame::Data { data, .. } => Some(data.as_str()),
+        _ => None,
+      })
+      .collect();
+    assert!(combined.ends_with("🚀!"), "split UTF-8 must reassemble cleanly: {combined:?}");
   }
 
   #[test]

@@ -19,6 +19,7 @@ sha2.workspace = true
 hmac.workspace = true
 tmgr-spawn-auth.workspace = true
 zeroize.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

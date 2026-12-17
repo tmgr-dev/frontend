@@ -24,6 +24,7 @@ pub enum TermFrame {
   Closed { reason: String },
   Program { records: Vec<ProgramView> },
   Shell { state: Box<ShellView> },
+  Transport { mode: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

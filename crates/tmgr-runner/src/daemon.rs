@@ -86,6 +86,7 @@ mod mention;
 mod permit_policy;
 mod permitrelay;
 mod pollrelay;
+mod pty_direct;
 mod ptyrelay;
 mod remote_policy;
 mod sessionctrlrelay;
@@ -957,6 +958,7 @@ struct Session {
     effort_busy: AtomicBool,
     history: crate::shell_history::ShellHistory,
     suggest_slot: Arc<SuggestSlot>,
+    raw_ring: Mutex<pty_direct::RawVtRing>,
 }
 
 fn write_meta(dir: &Path, meta: &Meta) {
@@ -1316,7 +1318,27 @@ impl Session {
         lock(&self.shim).is_some()
     }
 
+    fn raw_vt_snapshot(&self) -> (Vec<u8>, u64) {
+        let (bytes, cursor) = lock(&self.raw_ring).snapshot_all();
+        if !bytes.is_empty() {
+            return (bytes, cursor);
+        }
+        let formatted = lock(&self.inner).screen.vt_screen().contents_formatted();
+        if formatted.is_empty() {
+            return (Vec::new(), cursor);
+        }
+        let mut sanitizer = tmgr_ipc::pty_relay::VtSanitizer::new();
+        (sanitizer.push(&formatted), cursor)
+    }
+
+    fn raw_vt_since(&self, cursor: u64) -> Option<(Vec<u8>, u64)> {
+        lock(&self.raw_ring).read_since(cursor)
+    }
+
     fn feed(&self, bytes: &[u8], live: bool) {
+        if !bytes.is_empty() {
+            lock(&self.raw_ring).push(bytes);
+        }
         let mut replies = Vec::new();
         let mut fx = OscFx::default();
         let mut job = None;
@@ -6728,6 +6750,7 @@ impl Runner {
             effort_busy: AtomicBool::new(false),
             history: crate::shell_history::ShellHistory::new(&self.cfg.dir),
             suggest_slot: SuggestSlot::new(),
+            raw_ring: Mutex::new(pty_direct::RawVtRing::new()),
         });
         if lock(&session.inner).shell.is_some() {
             spawn_suggest_worker(&session);

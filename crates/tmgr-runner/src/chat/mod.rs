@@ -260,6 +260,8 @@ pub struct Chat {
     session_ctrl_res_sink: Mutex<Option<SessionCtrlResFn>>,
     folder_res_sink: Mutex<Option<FolderResFn>>,
     pty_res_sink: Mutex<Option<PtyResFn>>,
+    pty_direct_seal: Mutex<Option<PtyDirectSealFn>>,
+    pty_direct_recv: Mutex<Option<PtyDirectRecvFn>>,
     rooms_wake: Arc<relay::pump::RoomsWake>,
     consent: Mutex<Option<(tmgr_usage::consent::LogConsent, Instant)>>,
     capture_warned: Mutex<HashSet<String>>,
@@ -296,6 +298,9 @@ pub type FolderResFn =
     Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
 
 pub type PtyResFn = Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
+pub type PtyDirectSealFn =
+    Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<String, String> + Send + Sync>;
+pub type PtyDirectRecvFn = Arc<dyn Fn(&str, String) + Send + Sync>;
 
 const RECEIPTS_REMEMBERED: usize = 512;
 const NOT_DELIVERED: &str = "Not delivered: ";
@@ -341,6 +346,8 @@ impl Chat {
             session_ctrl_res_sink: Mutex::new(None),
             folder_res_sink: Mutex::new(None),
             pty_res_sink: Mutex::new(None),
+            pty_direct_seal: Mutex::new(None),
+            pty_direct_recv: Mutex::new(None),
             rooms_wake: Arc::new(relay::pump::RoomsWake::new()),
             consent: Mutex::new(None),
             capture_warned: Mutex::default(),
@@ -604,6 +611,33 @@ impl Chat {
             .clone()
             .ok_or("chat relay is unavailable")?;
         sink(device, fp, payload)
+    }
+
+    pub fn set_pty_direct_hooks(
+        &self,
+        seal: Option<PtyDirectSealFn>,
+        recv: Option<PtyDirectRecvFn>,
+    ) {
+        *lock(&self.pty_direct_seal) = seal;
+        *lock(&self.pty_direct_recv) = recv;
+    }
+
+    pub fn seal_pty_res_direct(
+        &self,
+        device: &str,
+        fp: &str,
+        payload: &serde_json::Value,
+    ) -> Result<String, String> {
+        let hook = lock(&self.pty_direct_seal)
+            .clone()
+            .ok_or("chat relay direct sealing is unavailable")?;
+        hook(device, fp, payload)
+    }
+
+    pub fn receive_direct_ephemeral(&self, from_device: &str, body: String) {
+        if let Some(hook) = lock(&self.pty_direct_recv).clone() {
+            hook(from_device, body);
+        }
     }
 
     pub fn rooms_wake(&self) -> Arc<relay::pump::RoomsWake> {

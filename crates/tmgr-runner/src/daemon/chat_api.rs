@@ -1258,6 +1258,10 @@ impl Runner {
                 let rt = self.clone();
                 Arc::new(move |f| rt.chat.set_pty_res_sink(f))
             },
+            on_pty_direct: {
+                let rt = self.clone();
+                Arc::new(move |seal, recv| rt.chat.set_pty_direct_hooks(seal, recv))
+            },
             rooms: Arc::new(move || {
                 let sessions: Vec<SessionInfo> = rooms_rt.all().iter().map(|s| s.info()).collect();
                 let mut rooms = rooms_rt.chat.rooms(&sessions, None);

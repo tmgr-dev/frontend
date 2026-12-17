@@ -1140,6 +1140,7 @@ mod tests {
           state: "working".into(),
           task: None,
           rx,
+          direct_active: None,
         })
       }
       fn pty_send(&self, _: &str, _: &tmgr_ipc::pty_relay::PtyRelayReq) -> Result<(), String> { Ok(()) }

@@ -567,6 +567,11 @@ pub struct Setup {
     pub on_session_ctrl_res: Arc<dyn Fn(Option<crate::chat::SessionCtrlResFn>) + Send + Sync>,
     pub on_folder_res: Arc<dyn Fn(Option<crate::chat::FolderResFn>) + Send + Sync>,
     pub on_pty_res: Arc<dyn Fn(Option<crate::chat::PtyResFn>) + Send + Sync>,
+    pub on_pty_direct: Arc<
+        dyn Fn(Option<crate::chat::PtyDirectSealFn>, Option<crate::chat::PtyDirectRecvFn>)
+            + Send
+            + Sync,
+    >,
     pub rooms: Arc<dyn Fn() -> Vec<RoomInfo> + Send + Sync>,
     pub rooms_wake: Arc<RoomsWake>,
     pub switch_capabilities: SwitchCapabilitiesFn,
@@ -717,6 +722,24 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
                 .send_pty_res(device, fp, payload)
         })
     }));
+    (setup.on_pty_direct)(
+        Some({
+            let weak = Arc::downgrade(&engine);
+            Arc::new(move |device, fp, payload| {
+                weak.upgrade()
+                    .ok_or_else(|| "chat relay is unavailable".to_owned())?
+                    .seal_pty_res_direct(device, fp, payload)
+            })
+        }),
+        Some({
+            let weak = Arc::downgrade(&engine);
+            Arc::new(move |from_device, body| {
+                if let Some(eng) = weak.upgrade() {
+                    eng.receive_direct_ephemeral(from_device, body);
+                }
+            })
+        }),
+    );
     let weak_secret = Arc::downgrade(&engine);
     (setup.on_secret)(Some(Arc::new(
         move |card: &ChatMessage, cap: &SecretCap| {
@@ -837,6 +860,7 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
     (setup.on_session_ctrl_res)(None);
     (setup.on_folder_res)(None);
     (setup.on_pty_res)(None);
+    (setup.on_pty_direct)(None, None);
     for h in [
         forwarder.ok(),
         sender.ok(),
