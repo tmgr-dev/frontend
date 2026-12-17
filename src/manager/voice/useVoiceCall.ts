@@ -294,7 +294,8 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 			return inFlightScreenCapture;
 		}
 		const activeGen = callGen;
-		const run = (async () => {
+		let run: Promise<boolean> | null = null;
+		run = (async () => {
 			let capturedAny = false;
 			let nextTrigger: ScreenFrameTrigger | null = trigger;
 			try {
@@ -309,10 +310,11 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 					const captureRev = state.screenRevision;
 					try {
 						const frame = await screenAssist.captureFrame(curTrigger);
+						const currentMode = state.screenShareMode as ScreenShareMode;
 						if (
 							activeGen !== callGen ||
 							state.phase !== 'connected' ||
-							state.screenShareMode === 'off' ||
+							currentMode === 'off' ||
 							state.screenRevision !== captureRev
 						) {
 							break;
@@ -321,7 +323,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 						activeClient.sendScreenFrame({
 							trigger: curTrigger,
 							revision: captureRev,
-							mode: state.screenShareMode,
+							mode: currentMode,
 							mime: 'image/jpeg',
 							data_b64: frame.data_b64,
 							width: frame.width,
