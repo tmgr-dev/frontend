@@ -1,3 +1,7 @@
+## 0.9.343 — 2026-12-17
+
+- Manager Chat: fixed the Siberian Manul mascot getting pinned in `needs_answer` when old Decision cards are open — `needs_answer` now triggers as a 15-second burst on new cards and Manul curls up to sleep after 3 minutes of inactivity.
+
 ## 0.9.342 — 2026-12-17
 
 - Manager Chat: added the floating, roaming Siberian Manul mascot with 11 animated states (Idle, Working, Needs Answer, Shipped, Error, Thinking, Swarm, Sleeping, Screen Assist, Listening, Speaking), anti-spam hysteresis, dynamic sarcastic quips on poke, drag & pin support, and a toggle in the chat menu.
