@@ -138,6 +138,13 @@
 		"allow-manager-pty-detach",
 		"allow-manager-voice-call-connect",
 		"allow-manager-voice-call-send",
-		"allow-manager-voice-call-close"
+		"allow-manager-voice-call-close",
+		"allow-screen-assist-set-mode",
+		"allow-screen-assist-capture-frame",
+		"allow-screen-assist-highlight",
+		"allow-screen-assist-execute-action",
+		"allow-screen-assist-cancel",
+		"allow-screen-assist-kill",
+		"allow-screen-assist-try-local-command"
 	]
 }
