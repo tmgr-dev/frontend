@@ -1,5 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::RwLock;
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +41,30 @@ impl AxElement {
     pub fn center(&self) -> (f64, f64) {
         (self.x + self.w / 2.0, self.y + self.h / 2.0)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CaptureMetadata {
+    pub target_pid: i32,
+    pub display_width: f64,
+    pub display_height: f64,
+    pub image_width: u32,
+    pub image_height: u32,
+}
+
+pub fn scale_image_point_to_display(x: f64, y: f64, meta: &CaptureMetadata) -> (f64, f64) {
+    if meta.image_width == 0
+        || meta.image_height == 0
+        || meta.display_width <= 0.0
+        || meta.display_height <= 0.0
+    {
+        return (x.max(0.0), y.max(0.0));
+    }
+    let max_x = (meta.display_width - 1.0).max(0.0);
+    let max_y = (meta.display_height - 1.0).max(0.0);
+    let sx = (x * meta.display_width / f64::from(meta.image_width)).clamp(0.0, max_x);
+    let sy = (y * meta.display_height / f64::from(meta.image_height)).clamp(0.0, max_y);
+    (sx, sy)
 }
 
 #[derive(Debug, Clone)]
@@ -103,10 +126,15 @@ impl AppExclusionPolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct GuardState {
+    revision: u64,
+    killed: bool,
+    mode: ScreenShareMode,
+}
+
 pub struct RevisionGuard {
-    revision: AtomicU64,
-    killed: AtomicBool,
-    mode: RwLock<ScreenShareMode>,
+    state: Mutex<GuardState>,
 }
 
 impl Default for RevisionGuard {
@@ -118,87 +146,84 @@ impl Default for RevisionGuard {
 impl RevisionGuard {
     pub fn new() -> Self {
         Self {
-            revision: AtomicU64::new(1),
-            killed: AtomicBool::new(false),
-            mode: RwLock::new(ScreenShareMode::Off),
+            state: Mutex::new(GuardState {
+                revision: 1,
+                killed: false,
+                mode: ScreenShareMode::Off,
+            }),
         }
+    }
+
+    pub fn snapshot(&self) -> (ScreenShareMode, u64, bool) {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (st.mode, st.revision, st.killed)
     }
 
     pub fn current_revision(&self) -> u64 {
-        self.revision.load(Ordering::SeqCst)
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .revision
     }
 
     pub fn is_killed(&self) -> bool {
-        self.killed.load(Ordering::SeqCst)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).killed
     }
 
     pub fn mode(&self) -> ScreenShareMode {
-        *self.mode.read().unwrap_or_else(|e| e.into_inner())
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).mode
     }
 
     pub fn set_mode(&self, next: ScreenShareMode) -> u64 {
-        let prev = {
-            let mut guard = self.mode.write().unwrap_or_else(|e| e.into_inner());
-            let prev = *guard;
-            *guard = next;
-            prev
-        };
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = st.mode;
+        st.mode = next;
         if next != ScreenShareMode::Off {
-            self.killed.store(false, Ordering::SeqCst);
+            st.killed = false;
         }
         if prev != next && (prev == ScreenShareMode::Do || next == ScreenShareMode::Off) {
-            self.revision.fetch_add(1, Ordering::SeqCst) + 1
-        } else {
-            self.current_revision()
+            st.revision = st.revision.saturating_add(1);
         }
+        st.revision
     }
 
     pub fn cancel(&self, min_rev: Option<u64>) -> u64 {
-        let mut cur = self.revision.load(Ordering::SeqCst);
-        loop {
-            let target = match min_rev {
-                Some(min) => cur.max(min).saturating_add(1),
-                None => cur.saturating_add(1),
-            };
-            match self
-                .revision
-                .compare_exchange(cur, target, Ordering::SeqCst, Ordering::SeqCst)
-            {
-                Ok(_) => return target,
-                Err(actual) => cur = actual,
-            }
-        }
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.revision = match min_rev {
+            Some(min) => st.revision.max(min).saturating_add(1),
+            None => st.revision.saturating_add(1),
+        };
+        st.revision
     }
 
     pub fn kill(&self) -> u64 {
-        self.killed.store(true, Ordering::SeqCst);
-        {
-            let mut guard = self.mode.write().unwrap_or_else(|e| e.into_inner());
-            *guard = ScreenShareMode::Off;
-        }
-        self.cancel(None)
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.killed = true;
+        st.mode = ScreenShareMode::Off;
+        st.revision = st.revision.saturating_add(1);
+        st.revision
     }
 
     pub fn validate_action(&self, action_revision: Option<u64>) -> Result<u64, String> {
-        if self.is_killed() {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.killed {
             return Err("killed".to_owned());
         }
-        if self.mode() != ScreenShareMode::Do {
+        if st.mode != ScreenShareMode::Do {
             return Err("mode_not_do".to_owned());
         }
-        let cur = self.current_revision();
-        if let Some(rev) = action_revision {
-            if rev < cur {
-                return Err("stale_revision".to_owned());
-            }
+        let Some(rev) = action_revision else {
+            return Err("missing_revision".to_owned());
+        };
+        if rev != st.revision {
+            return Err("stale_revision".to_owned());
         }
-        Ok(cur)
+        Ok(st.revision)
     }
 
     pub fn is_still_valid(&self, expected_revision: u64) -> bool {
-        !self.is_killed()
-            && self.mode() == ScreenShareMode::Do
-            && self.current_revision() == expected_revision
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        !st.killed && st.mode == ScreenShareMode::Do && st.revision == expected_revision
     }
 }
 
@@ -493,10 +518,13 @@ mod tests {
     }
 
     #[test]
-    fn revision_guard_enforces_mode_cancel_and_kill() {
+    fn revision_guard_enforces_exact_revision_mode_cancel_and_kill() {
         let guard = RevisionGuard::new();
         assert_eq!(guard.mode(), ScreenShareMode::Off);
-        assert_eq!(guard.validate_action(None), Err("mode_not_do".to_owned()));
+        assert_eq!(
+            guard.validate_action(Some(1)),
+            Err("mode_not_do".to_owned())
+        );
 
         let r1 = guard.set_mode(ScreenShareMode::ShowMe);
         assert_eq!(
@@ -505,6 +533,14 @@ mod tests {
         );
 
         let r2 = guard.set_mode(ScreenShareMode::Do);
+        assert_eq!(
+            guard.validate_action(None),
+            Err("missing_revision".to_owned())
+        );
+        assert_eq!(
+            guard.validate_action(Some(r2 + 1)),
+            Err("stale_revision".to_owned())
+        );
         assert_eq!(guard.validate_action(Some(r2)), Ok(r2));
         assert!(guard.is_still_valid(r2));
 
@@ -512,6 +548,10 @@ mod tests {
         assert!(r3 > r2);
         assert_eq!(
             guard.validate_action(Some(r2)),
+            Err("stale_revision".to_owned())
+        );
+        assert_eq!(
+            guard.validate_action(Some(r3 + 5)),
             Err("stale_revision".to_owned())
         );
         assert!(!guard.is_still_valid(r2));
@@ -527,6 +567,26 @@ mod tests {
         let r5 = guard.set_mode(ScreenShareMode::Do);
         assert!(!guard.is_killed());
         assert_eq!(guard.validate_action(Some(r5)), Ok(r5));
+    }
+
+    #[test]
+    fn scale_image_point_maps_resized_coords_into_logical_display_bounds() {
+        let meta = CaptureMetadata {
+            target_pid: 42,
+            display_width: 1920.0,
+            display_height: 1080.0,
+            image_width: 1280,
+            image_height: 720,
+        };
+        assert_eq!(
+            scale_image_point_to_display(640.0, 360.0, &meta),
+            (960.0, 540.0)
+        );
+        assert_eq!(scale_image_point_to_display(-10.0, -5.0, &meta), (0.0, 0.0));
+        assert_eq!(
+            scale_image_point_to_display(5000.0, 5000.0, &meta),
+            (1919.0, 1079.0)
+        );
     }
 
     #[test]

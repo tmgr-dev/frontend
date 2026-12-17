@@ -185,12 +185,13 @@ export type ClientWireMessage =
 			trigger: ScreenFrameTrigger;
 			revision: number;
 			mode: ScreenShareMode;
+			mime: 'image/jpeg';
 			data_b64: string;
 			width: number;
 			height: number;
 			app_name: string;
 			window_title: string;
-			elements: AxElement[];
+			ax_elements: AxElement[];
 	  }
 	| {
 			type: 'screen.mode';
@@ -198,7 +199,7 @@ export type ClientWireMessage =
 			revision: number;
 	  }
 	| {
-			type: 'screen.killed';
+			type: 'screen.cancel';
 			revision: number;
 			reason: string;
 	  }

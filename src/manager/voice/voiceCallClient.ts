@@ -367,17 +367,19 @@ export class VoiceCallClient {
 		trigger: ScreenFrameTrigger;
 		revision: number;
 		mode: ScreenShareMode;
+		mime?: 'image/jpeg';
 		data_b64: string;
 		width: number;
 		height: number;
 		app_name: string;
 		window_title: string;
-		elements: AxElement[];
+		ax_elements: AxElement[];
 	}): void {
 		if (this.phase !== 'connected') return;
 		this.send({
 			type: 'screen.frame',
 			...payload,
+			mime: payload.mime ?? 'image/jpeg',
 		});
 	}
 
@@ -391,7 +393,7 @@ export class VoiceCallClient {
 
 	sendScreenKilled(revision: number, reason: string): void {
 		this.sendReliable({
-			type: 'screen.killed',
+			type: 'screen.cancel',
 			revision,
 			reason,
 		});
