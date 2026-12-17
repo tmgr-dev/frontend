@@ -8,6 +8,10 @@ import {
 } from '../types';
 import { VoiceAudioEngine } from './audioEngine';
 import {
+	createTauriScreenAssistBridge,
+	type ScreenAssistBridge,
+} from './screenAssistBridge';
+import {
 	detectSessionTransitions,
 	executeVoiceTool,
 	formatCallSummaryMarkdown,
@@ -20,6 +24,8 @@ import {
 } from './toolBridge';
 import type {
 	AudioDeviceOption,
+	ScreenFrameTrigger,
+	ScreenShareMode,
 	ServerWireMessage,
 	VoiceActionCard,
 	VoiceAgentState,
@@ -51,12 +57,16 @@ export interface VoiceCallState {
 	outputDevices: AudioDeviceOption[];
 	selectedInputId: string;
 	selectedOutputId: string;
+	screenShareMode: ScreenShareMode;
+	screenRevision: number;
+	screenError: string;
 }
 
 export interface UseVoiceCallOptions {
 	apiBase?: string;
 	createTransport?: () => VoiceCallTransport;
 	audioEngine?: VoiceAudioEngine;
+	screenAssist?: ScreenAssistBridge;
 	toolDeps?: VoiceToolBridgeDeps;
 	onSummary?: (
 		summary: VoiceCallSummary,
@@ -90,7 +100,15 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		outputDevices: [],
 		selectedInputId: '',
 		selectedOutputId: '',
+		screenShareMode: 'off',
+		screenRevision: 0,
+		screenError: '',
 	});
+
+	const screenAssist: ScreenAssistBridge =
+		options.screenAssist ?? createTauriScreenAssistBridge();
+	let unlistenScreenKilled: (() => void) | null = null;
+	let inFlightScreenCapture: Promise<boolean> | null = null;
 
 	let durationTimer: ReturnType<typeof setInterval> | null = null;
 	let startedAtMs = 0;
@@ -150,8 +168,8 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 			typeof rec.session_id === 'string' && rec.session_id.trim()
 				? rec.session_id.trim()
 				: typeof args.session_id === 'string' && args.session_id.trim()
-					? args.session_id.trim()
-					: '';
+				? args.session_id.trim()
+				: '';
 		const refKey = sessionId ? `ref:${name}:${sessionId}` : '';
 		if (postedLiveActions.has(dedupeKey)) {
 			return;
@@ -262,11 +280,134 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		}, 1000);
 	};
 
+	const captureAndSendScreenFrame = async (
+		trigger: ScreenFrameTrigger,
+	): Promise<boolean> => {
+		if (state.phase !== 'connected' || state.screenShareMode === 'off') {
+			return false;
+		}
+		if (inFlightScreenCapture && trigger === 'speech_start') {
+			return inFlightScreenCapture;
+		}
+		const activeGen = callGen;
+		const run = (async () => {
+			try {
+				const frame = await screenAssist.captureFrame(trigger);
+				if (
+					activeGen !== callGen ||
+					state.phase !== 'connected' ||
+					state.screenShareMode === 'off'
+				) {
+					return false;
+				}
+				state.screenError = '';
+				activeClient.sendScreenFrame({
+					trigger,
+					revision: state.screenRevision,
+					mode: state.screenShareMode,
+					data_b64: frame.data_b64,
+					width: frame.width,
+					height: frame.height,
+					app_name: frame.app_name,
+					window_title: frame.window_title,
+					elements: frame.ax_elements,
+				});
+				return true;
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				if (msg.includes('excluded_app')) {
+					state.screenError = 'excluded_app';
+				} else if (!msg.includes('screen_share_off')) {
+					state.screenError = msg;
+				}
+				return false;
+			} finally {
+				if (inFlightScreenCapture === run) {
+					inFlightScreenCapture = null;
+				}
+			}
+		})();
+		inFlightScreenCapture = run;
+		return run;
+	};
+
+	const setScreenShareMode = async (mode: ScreenShareMode): Promise<void> => {
+		try {
+			const status = await screenAssist.setMode(mode);
+			state.screenShareMode = status.mode;
+			state.screenRevision = status.revision;
+			state.screenError = '';
+			if (state.phase === 'connected') {
+				activeClient.sendScreenMode(status.mode, status.revision);
+				if (status.mode !== 'off') {
+					void captureAndSendScreenFrame('manual');
+				}
+			}
+		} catch (err) {
+			state.screenError = err instanceof Error ? err.message : String(err);
+		}
+	};
+
+	const toggleScreenShare = async (): Promise<void> => {
+		const next: ScreenShareMode =
+			state.screenShareMode === 'off' ? 'show_me' : 'off';
+		await setScreenShareMode(next);
+	};
+
+	const refreshScreenFrame = async (): Promise<boolean> =>
+		captureAndSendScreenFrame('manual');
+
+	const handleScreenAssistKilled = (revision: number) => {
+		state.screenShareMode = 'off';
+		state.screenRevision = revision;
+		state.screenError = 'killed';
+		if (state.phase === 'connected') {
+			activeClient.sendScreenKilled(revision, 'escape_kill_switch');
+			activeClient.sendScreenMode('off', revision);
+		}
+	};
+
+	const killScreenAssist = async (): Promise<void> => {
+		try {
+			const status = await screenAssist.kill();
+			handleScreenAssistKilled(status.revision);
+		} catch {
+			handleScreenAssistKilled(state.screenRevision + 1);
+		}
+	};
+
+	const teardownScreenAssist = () => {
+		unlistenScreenKilled?.();
+		unlistenScreenKilled = null;
+		if (state.screenShareMode !== 'off') {
+			state.screenShareMode = 'off';
+			void screenAssist.setMode('off').catch(() => undefined);
+		}
+		state.screenError = '';
+	};
+
+	const onSpeechStart = () => {
+		if (state.phase === 'connected' && state.screenShareMode !== 'off') {
+			void captureAndSendScreenFrame('speech_start');
+		}
+	};
+
 	const audio =
 		options.audioEngine ??
 		new VoiceAudioEngine({
 			onAudioChunk: (b64) => activeClient.sendAudio(b64),
-			onBargeIn: () => activeClient.sendBargeIn(),
+			onBargeIn: () => {
+				if (state.screenShareMode !== 'off') {
+					void screenAssist
+						.cancel()
+						.then((s) => {
+							state.screenRevision = s.revision;
+						})
+						.catch(() => undefined);
+				}
+				activeClient.sendBargeIn();
+			},
+			onSpeechStart,
 			onInputLevel: (level) => {
 				state.inputLevel = Math.min(1, level * 6);
 			},
@@ -323,6 +464,36 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 						state.transcript.splice(0, state.transcript.length - 80);
 					}
 				}
+				if (
+					msg.role === 'user' &&
+					msg.final &&
+					state.screenShareMode === 'do' &&
+					msg.text.trim()
+				) {
+					const activeGen = msgGen;
+					void screenAssist
+						.tryLocalCommand(msg.text.trim())
+						.then((outcome) => {
+							if (activeGen !== callGen) return;
+							if (outcome.matched && outcome.result?.ok) {
+								state.screenRevision = outcome.result.revision;
+								void captureAndSendScreenFrame('post_action');
+							}
+						})
+						.catch(() => undefined);
+				}
+				break;
+			}
+
+			case 'screen.cancel': {
+				void screenAssist
+					.cancel(msg.revision)
+					.then((status) => {
+						if (msgGen === callGen) {
+							state.screenRevision = status.revision;
+						}
+					})
+					.catch(() => undefined);
 				break;
 			}
 
@@ -350,20 +521,84 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 											`vc-note-${reqCallId}-${msg.tool_call_id}`,
 											markdown,
 										);
-									}
+								  }
 								: undefined);
 						const postToChat = rawPostToChat
 							? async (note: { markdown: string; title?: string }) => {
 									if (activeGen !== callGen) return;
 									await rawPostToChat(note);
-								}
+							  }
 							: undefined;
 						const effectiveDeps: Partial<VoiceToolBridgeDeps> = {
 							...options.toolDeps,
 							activeRoom: () => originRoomRef.value,
 							...(postToChat ? { postToChat } : {}),
 						};
-						pending = executeVoiceTool(msg.name, msg.args, effectiveDeps);
+						if (msg.name === 'screen_highlight') {
+							pending = (async (): Promise<ToolExecutionResult> => {
+								if (state.screenShareMode === 'off') {
+									return { ok: false, error: 'Screen sharing is off' };
+								}
+								try {
+									await screenAssist.highlight({
+										x: Number(msg.args.x ?? 0),
+										y: Number(msg.args.y ?? 0),
+										w: Number(msg.args.w ?? 0),
+										h: Number(msg.args.h ?? 0),
+										label:
+											typeof msg.args.label === 'string' ? msg.args.label : '',
+										elementId:
+											typeof msg.args.element_id === 'string'
+												? msg.args.element_id
+												: undefined,
+									});
+									return { ok: true, data: { highlighted: true } };
+								} catch (err) {
+									return {
+										ok: false,
+										error: err instanceof Error ? err.message : String(err),
+									};
+								}
+							})();
+						} else if (msg.name === 'screen_action') {
+							pending = (async (): Promise<ToolExecutionResult> => {
+								if (state.screenShareMode !== 'do') {
+									return {
+										ok: false,
+										error: 'Screen control requires Do mode',
+									};
+								}
+								try {
+									const rev =
+										typeof msg.args.revision === 'number'
+											? msg.args.revision
+											: state.screenRevision;
+									const res = await screenAssist.executeAction({
+										...msg.args,
+										revision: rev,
+									});
+									state.screenRevision = res.revision;
+									if (res.ok && activeGen === callGen) {
+										void captureAndSendScreenFrame('post_action');
+									}
+									return {
+										ok: res.ok,
+										data: {
+											screen_changed: res.screen_changed,
+											revision: res.revision,
+										},
+										...(res.error ? { error: res.error } : {}),
+									};
+								} catch (err) {
+									return {
+										ok: false,
+										error: err instanceof Error ? err.message : String(err),
+									};
+								}
+							})();
+						} else {
+							pending = executeVoiceTool(msg.name, msg.args, effectiveDeps);
+						}
 					}
 					toolResultCache.set(msg.tool_call_id, pending);
 					void pending.then((res) => {
@@ -502,6 +737,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 					audio.setAssistantSpeaking(false);
 					state.inputLevel = 0;
 					state.pendingConfirm = null;
+					teardownScreenAssist();
 					void audio.stop();
 				}
 			},
@@ -538,7 +774,25 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		state.pendingConfirm = null;
 		state.muted = false;
 		state.agentState = 'listening';
+		state.screenShareMode = 'off';
+		state.screenError = '';
 		summaryHandled = false;
+		unlistenScreenKilled?.();
+		unlistenScreenKilled = null;
+		void screenAssist
+			.onKilled(({ revision }) => {
+				if (gen === callGen) {
+					handleScreenAssistKilled(revision);
+				}
+			})
+			.then((fn) => {
+				if (gen !== callGen) {
+					fn();
+					return;
+				}
+				unlistenScreenKilled = fn;
+			})
+			.catch(() => undefined);
 		originRoomRef.value = params.originRoom ?? null;
 		emittedEvents.clear();
 		seenReplyIds.clear();
@@ -627,6 +881,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		callGen += 1;
 		stopDurationTimer();
 		state.pendingConfirm = null;
+		teardownScreenAssist();
 
 		let run: Promise<void> | null = null;
 		run = (async () => {
@@ -777,7 +1032,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 					}
 				},
 				{ flush: 'sync' },
-			)
+		  )
 		: null;
 
 	const syncRooms = (rooms: RoomInfo[]) => {
@@ -820,6 +1075,7 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		endingCallGen = 0;
 		callGen += 1;
 		stopDurationTimer();
+		teardownScreenAssist();
 		await audio.stop().catch(() => undefined);
 		await activeClient.destroy().catch(() => undefined);
 		state.phase = 'idle';
@@ -840,6 +1096,11 @@ export function createVoiceCallController(options: UseVoiceCallOptions = {}) {
 		setOutputDevice,
 		syncRooms,
 		syncRoomMessages,
+		toggleScreenShare,
+		setScreenShareMode,
+		refreshScreenFrame,
+		killScreenAssist,
+		onSpeechStart,
 		clearError,
 		dispose,
 	};

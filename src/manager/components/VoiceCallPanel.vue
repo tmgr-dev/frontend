@@ -1,7 +1,15 @@
 <template>
 	<div
 		class="vcall-panel"
-		:class="[`is-${phase}`, `state-${agentState}`, { 'is-muted': muted }]"
+		:class="[
+			`is-${phase}`,
+			`state-${agentState}`,
+			{
+				'is-muted': muted,
+				'is-screen-sharing': screenShareMode !== 'off',
+				'is-screen-do': screenShareMode === 'do',
+			},
+		]"
 		role="region"
 		:aria-label="$t('manager.voiceCall.panelTitle')"
 	>
@@ -28,6 +36,70 @@
 			</div>
 
 			<div class="vcall-actions">
+				<button
+					v-if="isLive"
+					type="button"
+					class="btn sm vcall-btn vcall-screen-btn"
+					:class="{ active: screenShareMode !== 'off' }"
+					:aria-pressed="screenShareMode !== 'off' ? 'true' : 'false'"
+					data-act="vcall-share-screen"
+					:title="
+						$t(
+							screenShareMode !== 'off'
+								? 'manager.voiceCall.stopSharing'
+								: 'manager.voiceCall.shareScreen',
+						)
+					"
+					@click="$emit('toggle-screen-share')"
+				>
+					<Icon name="expand" />
+					<span>{{
+						$t(
+							screenShareMode !== 'off'
+								? 'manager.voiceCall.stopSharing'
+								: 'manager.voiceCall.shareScreen',
+						)
+					}}</span>
+				</button>
+
+				<div
+					v-if="isLive && screenShareMode !== 'off'"
+					class="vcall-mode-seg"
+					role="group"
+					:aria-label="$t('manager.voiceCall.shareScreen')"
+				>
+					<button
+						type="button"
+						class="vcall-mode-btn"
+						:class="{ active: screenShareMode === 'show_me' }"
+						:aria-pressed="screenShareMode === 'show_me' ? 'true' : 'false'"
+						data-act="vcall-mode-show"
+						@click="$emit('set-screen-mode', 'show_me')"
+					>
+						{{ $t('manager.voiceCall.modeShowMe') }}
+					</button>
+					<button
+						type="button"
+						class="vcall-mode-btn is-do"
+						:class="{ active: screenShareMode === 'do' }"
+						:aria-pressed="screenShareMode === 'do' ? 'true' : 'false'"
+						data-act="vcall-mode-do"
+						@click="$emit('set-screen-mode', 'do')"
+					>
+						{{ $t('manager.voiceCall.modeDo') }}
+					</button>
+					<button
+						type="button"
+						class="ibd vcall-refresh-btn"
+						data-act="vcall-refresh-screen"
+						:aria-label="$t('manager.voiceCall.refreshScreen')"
+						:title="$t('manager.voiceCall.refreshScreen')"
+						@click="$emit('refresh-screen')"
+					>
+						<Icon name="bolt" />
+					</button>
+				</div>
+
 				<button
 					v-if="isLive"
 					type="button"
@@ -114,6 +186,15 @@
 			</div>
 		</div>
 
+		<div v-if="screenShareMode === 'do'" class="vcall-do-banner" role="status">
+			<span class="vcall-do-dot" aria-hidden="true"></span>
+			<span>{{ $t('manager.voiceCall.doActiveHint') }}</span>
+		</div>
+
+		<p v-if="screenNotice" class="vcall-screen-notice" role="status">
+			{{ screenNotice }}
+		</p>
+
 		<p v-if="error" class="vcall-error" role="alert">
 			{{ error }}
 		</p>
@@ -197,6 +278,7 @@
 	import { defineComponent, type PropType } from 'vue';
 	import type {
 		AudioDeviceOption,
+		ScreenShareMode,
 		VoiceActionCard,
 		VoiceActionRef,
 		VoiceAgentState,
@@ -241,9 +323,17 @@
 			},
 			selectedInputId: { type: String, default: '' },
 			selectedOutputId: { type: String, default: '' },
+			screenShareMode: {
+				type: String as PropType<ScreenShareMode>,
+				default: 'off',
+			},
+			screenError: { type: String, default: '' },
 		},
 		emits: [
 			'toggle-mute',
+			'toggle-screen-share',
+			'set-screen-mode',
+			'refresh-screen',
 			'hangup',
 			'confirm',
 			'open-ref',
@@ -294,6 +384,16 @@
 				return [0.55, 0.9, 1, 0.75].map((w) =>
 					Math.max(18, Math.round(base * w * 100)),
 				);
+			},
+			screenNotice(): string {
+				if (!this.screenError) return '';
+				if (this.screenError === 'excluded_app') {
+					return this.$t('manager.voiceCall.screenExcluded');
+				}
+				if (this.screenError === 'killed') {
+					return this.$t('manager.voiceCall.screenKilled');
+				}
+				return this.screenError;
 			},
 		},
 		watch: {

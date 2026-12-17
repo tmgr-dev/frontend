@@ -55,6 +55,7 @@ mod recorder;
 mod recorder_overlay;
 mod quick_add;
 mod runner;
+mod screen_assist;
 mod screen_header;
 mod screens;
 mod skill_files;
@@ -277,6 +278,7 @@ pub fn run() {
     .manage(runner::remote_shell::RemoteShells::system())
     .manage(terminal_llm::SuggestGate::default())
     .manage(screens::ScreensState::default())
+    .manage(screen_assist::ScreenAssistState::default())
     .manage(manager::tts::TtsState::default())
     .manage(manager::stt::SttState::default())
     .manage(recorder::RecorderState::default())
@@ -627,6 +629,13 @@ pub fn run() {
       manager::voice_call::manager_voice_call_connect,
       manager::voice_call::manager_voice_call_send,
       manager::voice_call::manager_voice_call_close,
+      screen_assist::screen_assist_set_mode,
+      screen_assist::screen_assist_capture_frame,
+      screen_assist::screen_assist_highlight,
+      screen_assist::screen_assist_execute_action,
+      screen_assist::screen_assist_cancel,
+      screen_assist::screen_assist_kill,
+      screen_assist::screen_assist_try_local_command,
       recorder::recorder_status,
       recorder::recorder_start,
       recorder::recorder_stop,
