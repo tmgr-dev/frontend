@@ -1115,7 +1115,7 @@
 				return this.activeInfo
 					? headerSubtitle(this.activeInfo, this.store.rooms, (k, n) =>
 							this.$t(k, { count: n }, n),
-					  )
+						)
 					: '';
 			},
 			composerVoiceState(): 'listening' | 'asleep' | '' {
@@ -1682,22 +1682,19 @@
 					scrollBy: (direction) => {
 						(
 							this.$refs.list as
-								| { scrollByStep?: (d: 'up' | 'down') => void }
-								| undefined
+								{ scrollByStep?: (d: 'up' | 'down') => void } | undefined
 						)?.scrollByStep?.(direction);
 					},
 					scrollTo: (edge) => {
 						const list = this.$refs.list as
-							| { scrollToTop?: () => void; jumpToEnd?: () => void }
-							| undefined;
+							{ scrollToTop?: () => void; jumpToEnd?: () => void } | undefined;
 						if (edge === 'top') list?.scrollToTop?.();
 						else list?.jumpToEnd?.();
 					},
 					scrollMessage: (direction) => {
 						(
 							this.$refs.list as
-								| { scrollMessage?: (d: 'prev' | 'next') => void }
-								| undefined
+								{ scrollMessage?: (d: 'prev' | 'next') => void } | undefined
 						)?.scrollMessage?.(direction);
 					},
 					startAutoScroll: () => {
@@ -1708,8 +1705,7 @@
 					adjustAutoScroll: (delta) => {
 						(
 							this.$refs.list as
-								| { adjustAutoScrollSpeed?: (d: number) => void }
-								| undefined
+								{ adjustAutoScrollSpeed?: (d: number) => void } | undefined
 						)?.adjustAutoScrollSpeed?.(delta);
 					},
 					stopAutoScroll: () => {
@@ -1963,7 +1959,9 @@
 				const activeKey = info ? roomKey(info.room) : undefined;
 				const context = buildVoiceCallContext({
 					activeRoom: info,
-					messages: activeKey ? this.store.messagesByRoom[activeKey] ?? [] : [],
+					messages: activeKey
+						? (this.store.messagesByRoom[activeKey] ?? [])
+						: [],
 					rooms: this.store.rooms,
 				});
 				void this.voiceCall.startCall({
@@ -2113,8 +2111,8 @@
 					scope === 'chat'
 						? this.store.activeKey
 						: scope === 'manager'
-						? this.managerKey
-						: null;
+							? this.managerKey
+							: null;
 				void this.store.runSearch(this.store.search.text);
 			},
 			async onHit(hit: Parameters<typeof this.store.jumpToHit>[0]) {
@@ -2143,7 +2141,7 @@
 						: buildManagerStartCommand(
 								this.store.managerStart.agent,
 								this.store.managerStart.top,
-						  );
+							);
 				void copyText(text);
 				this.managerCmdCopied = true;
 				if (this.managerCmdCopiedTimer) {
@@ -2188,8 +2186,7 @@
 					void this.$nextTick(() => {
 						(
 							this.$refs.chatHeader as
-								| { focusQuestionsTrigger?: () => void }
-								| undefined
+								{ focusQuestionsTrigger?: () => void } | undefined
 						)?.focusQuestionsTrigger?.();
 					});
 				}

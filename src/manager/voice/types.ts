@@ -1,16 +1,8 @@
 export type VoiceCallPhase =
-	| 'idle'
-	| 'connecting'
-	| 'connected'
-	| 'reconnecting'
-	| 'ending'
-	| 'error';
+	'idle' | 'connecting' | 'connected' | 'reconnecting' | 'ending' | 'error';
 
 export type VoiceAgentState =
-	| 'listening'
-	| 'thinking'
-	| 'speaking'
-	| 'tool_call';
+	'listening' | 'thinking' | 'speaking' | 'tool_call';
 
 export type ScreenShareMode = 'off' | 'show_me' | 'do';
 
@@ -81,11 +73,7 @@ export interface VoiceActionRef {
 }
 
 export type VoiceActionStatus =
-	| 'pending_confirm'
-	| 'running'
-	| 'done'
-	| 'denied'
-	| 'error';
+	'pending_confirm' | 'running' | 'done' | 'denied' | 'error';
 
 export interface VoiceActionCard {
 	action_id: string;
@@ -100,7 +88,7 @@ export interface VoiceConfirmRequest {
 	confirm_id: string;
 	tool: string;
 	summary: string;
-	args: Record<string, unknown>;
+	args: Record;
 }
 
 export interface VoiceTranscriptItem {
@@ -114,7 +102,7 @@ export interface VoiceTranscriptItem {
 export interface VoiceCallSummary {
 	call_id: string;
 	duration_sec: number;
-	transcript: Array<{ role: string; text: string }>;
+	transcript: Array;
 	actions: VoiceActionCard[];
 	summary_md: string;
 	headline?: string;
@@ -227,7 +215,7 @@ export type ServerWireMessage =
 			type: 'tool.request';
 			tool_call_id: string;
 			name: VoiceToolName | string;
-			args: Record<string, unknown>;
+			args: Record;
 	  }
 	| ({ type: 'confirm.request' } & VoiceConfirmRequest)
 	| ({ type: 'action.card' } & VoiceActionCard)
