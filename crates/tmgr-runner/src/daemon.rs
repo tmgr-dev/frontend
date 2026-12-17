@@ -3779,16 +3779,17 @@ fn check_agent_work(req: &RunCreateReq, mode: Option<&str>) -> Result<(), ApiErr
     Ok(())
 }
 
-fn parent_verdict(
+fn parent_verdict_with(
     parent: &str,
     known: Option<(bool, Option<TaskRef>)>,
     task: Option<TaskRef>,
+    require_exited: bool,
 ) -> Result<(), &'static str> {
     if !valid_parent(parent) {
         return Err("parent_session is not a session id");
     }
     let (exited, parent_task) = known.ok_or("parent_session is not a known session")?;
-    if !exited {
+    if require_exited && !exited {
         return Err("parent_session is still running");
     }
     if parent_task != task {
@@ -3797,7 +3798,19 @@ fn parent_verdict(
     Ok(())
 }
 
-fn prompt_verdict(req: &RunCreateReq, from_cli: bool) -> Result<(), &'static str> {
+fn parent_verdict(
+    parent: &str,
+    known: Option<(bool, Option<TaskRef>)>,
+    task: Option<TaskRef>,
+) -> Result<(), &'static str> {
+    parent_verdict_with(parent, known, task, true)
+}
+
+fn prompt_verdict_for(
+    req: &RunCreateReq,
+    from_cli: bool,
+    allow_task: bool,
+) -> Result<(), &'static str> {
     let Some(prompt) = req.prompt.as_deref() else {
         return Ok(());
     };
@@ -3815,7 +3828,7 @@ fn prompt_verdict(req: &RunCreateReq, from_cli: bool) -> Result<(), &'static str
     }
     if req.bundle.is_some()
         || req.bundle_sha256.is_some()
-        || req.task.is_some()
+        || (!allow_task && req.task.is_some())
         || req.origin.is_some()
         || req.team.is_some()
         || req.cloud.is_some()
@@ -3830,6 +3843,10 @@ fn prompt_verdict(req: &RunCreateReq, from_cli: bool) -> Result<(), &'static str
         );
     }
     Ok(())
+}
+
+fn prompt_verdict(req: &RunCreateReq, from_cli: bool) -> Result<(), &'static str> {
+    prompt_verdict_for(req, from_cli, false)
 }
 
 fn valid_parent(p: &str) -> bool {
@@ -5367,6 +5384,14 @@ impl Runner {
             .session(parent)
             .map(|s| (s.is_exited(), lock(&s.inner).meta.task));
         parent_verdict(parent, known, task).map_err(|m| api(ErrorCode::InvalidParams, m))
+    }
+
+    fn check_parent_preflight(&self, parent: &str, task: Option<TaskRef>) -> Result<(), ApiErr> {
+        let known = self
+            .session(parent)
+            .map(|s| (s.is_exited(), lock(&s.inner).meta.task));
+        parent_verdict_with(parent, known, task, false)
+            .map_err(|m| api(ErrorCode::InvalidParams, m))
     }
 
     fn create_run(

@@ -295,6 +295,28 @@ impl Runner {
     }
 
     fn switch_preflight(&self, old_id: &str, to: Target, opts: SwitchOpts) -> Result<Plan, ApiErr> {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let user_profiles = profile::user_dir();
+        self.switch_preflight_in(
+            old_id,
+            to,
+            opts,
+            &path,
+            home.as_deref(),
+            user_profiles.as_deref(),
+        )
+    }
+
+    fn switch_preflight_in(
+        &self,
+        old_id: &str,
+        to: Target,
+        opts: SwitchOpts,
+        path: &std::ffi::OsStr,
+        home: Option<&Path>,
+        user_profiles: Option<&Path>,
+    ) -> Result<Plan, ApiErr> {
         if let Some(model) = opts.model.as_deref() {
             if model != "default" && !profile::valid_model(model) {
                 return Err(refuse(format!("invalid model value {model:?}")));
@@ -336,7 +358,7 @@ impl Runner {
         if session.is_exited() {
             self.require_packet(&old, target)?;
         }
-        let (set, _) = ProfileSet::load(profile::user_dir().as_deref());
+        let (set, _) = ProfileSet::load(user_profiles);
         let prof = known_profile(&set, target.profile())?;
         if prof.source != profile::Source::Builtin {
             return Err(refuse(format!(
@@ -352,24 +374,18 @@ impl Runner {
                 return Err(refuse(crate::manager::automation_blocked_error(blocked)));
             }
         }
-        preflight_switch_command(
-            prof,
-            opts.model.as_deref(),
-            &std::env::var_os("PATH").unwrap_or_default(),
-        )?;
+        preflight_switch_command(prof, opts.model.as_deref(), path)?;
         if !Path::new(&old.cwd).is_dir() {
             return Err(refuse("the working directory of the session is gone"));
         }
-        self.check_parent(&old.id, None)?;
+        self.check_parent_preflight(&old.id, old.task)?;
         let bin = self
             .cfg
             .self_exe
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("tmgr");
-        let problem = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .and_then(|home| login::login_problem(prof, &home, bin));
+        let problem = home.and_then(|home| login::login_problem(prof, home, bin));
         if let Some(p) = problem {
             return Err(refuse(format!(
                 "{} is not ready to start: {p}",
@@ -458,8 +474,8 @@ impl Runner {
         staged: StagedHandoff,
     ) -> Result<SessionInfo, ApiErr> {
         let req = switched_run_req(old, plan, prompt)?;
-        self.check_parent(&old.id, None)?;
-        prompt_verdict(&req, true).map_err(|m| api(ErrorCode::InvalidParams, m))?;
+        self.check_parent(&old.id, old.task)?;
+        prompt_verdict_for(&req, true, true).map_err(|m| api(ErrorCode::InvalidParams, m))?;
         self.create_run_staged(
             req,
             plan.keep_bypass && old.no_sandbox,
@@ -1106,6 +1122,84 @@ mod tests {
             assert!(
                 !e.msg.contains("Google ToS"),
                 "manual owner switch must not hit ToS guard: {}",
+                e.msg
+            );
+        }
+    }
+
+    fn fake_exe_dir(name: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join(name);
+        fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        dir
+    }
+
+    #[test]
+    fn switch_preflight_succeeds_for_running_session() {
+        let (_t, rt) = kit("claude-code", serde_json::json!({}));
+        let bin = fake_exe_dir("opencode");
+        let home = tempfile::tempdir().unwrap();
+        assert!(!rt.session(OLD).unwrap().is_exited());
+        let plan = rt
+            .switch_preflight_in(
+                OLD,
+                Target::OpenCode,
+                SwitchOpts::default(),
+                bin.path().as_os_str(),
+                Some(home.path()),
+                None,
+            )
+            .expect("preflight must allow a running session that stop_and_wait will stop");
+        assert_eq!(plan.target, Target::OpenCode);
+    }
+
+    #[test]
+    fn switch_preflight_and_start_switched_support_task_bound_sessions() {
+        let (_t, rt) = kit(
+            "claude-code",
+            serde_json::json!({"task": {"workspace_id": -1, "task_id": 7}}),
+        );
+        let bin = fake_exe_dir("opencode");
+        let home = tempfile::tempdir().unwrap();
+        let plan = rt
+            .switch_preflight_in(
+                OLD,
+                Target::OpenCode,
+                SwitchOpts::default(),
+                bin.path().as_os_str(),
+                Some(home.path()),
+                None,
+            )
+            .expect("preflight must allow a running task-bound session");
+
+        let staged = || StagedHandoff {
+            packet_json: Vec::new(),
+            handoff_md: "continue".into(),
+            masked_exports: Vec::new(),
+            exports: Vec::new(),
+        };
+        let running_err = rt
+            .start_switched(&plan.session.info(), &plan, "continue", staged())
+            .unwrap_err();
+        assert_eq!(running_err.code, ErrorCode::InvalidParams);
+        assert!(
+            running_err.msg.contains("parent_session is still running"),
+            "{}",
+            running_err.msg
+        );
+
+        exit(&rt, OLD, 5);
+        let old = plan.session.info();
+        rt.check_parent(&old.id, old.task).unwrap();
+        let req = switched_run_req(&old, &plan, "continue").unwrap();
+        assert!(prompt_verdict(&req, true).is_err());
+        assert!(prompt_verdict_for(&req, true, true).is_ok());
+
+        if let Err(e) = rt.start_switched(&old, &plan, "continue", staged()) {
+            assert!(
+                !e.msg.contains("parent_session") && !e.msg.contains("plain run"),
+                "start_switched rejected exited task-bound session: {}",
                 e.msg
             );
         }
