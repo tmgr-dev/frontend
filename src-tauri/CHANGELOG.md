@@ -1,3 +1,7 @@
+## 0.9.344 — 2026-12-18
+
+- Manager Chat: added 7 Siberian Manul chat-keyword easter-egg burst animations (`deploy`, `lgtm`, `this is fine`, `uppercut`, `boxing`, `fireball`, `metal guitar`) with 3.2-second celebratory pop bursts, sarcastic quips, and 6-second anti-spam cooldown.
+
 ## 0.9.343 — 2026-12-17
 
 - Manager Chat: fixed the Siberian Manul mascot getting pinned in `needs_answer` when old Decision cards are open — `needs_answer` now triggers as a 15-second burst on new cards and Manul curls up to sleep after 3 minutes of inactivity.
