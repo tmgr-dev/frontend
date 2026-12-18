@@ -5,6 +5,7 @@
 			:class="{
 				'is-dragging': dragging,
 				'is-hopping': hopping,
+				'is-easter-egg': activeEasterEgg !== null,
 				'is-hovered': hovered,
 				'is-left': pos.x < 180,
 				'is-top': pos.y < 140,
@@ -81,7 +82,7 @@
 			<button
 				type="button"
 				class="manul-sprite"
-				:aria-label="`TMGR Manul (${manulState}). Click for a quip, drag to move, right-click for options.`"
+				:aria-label="`TMGR Manul (${displayState}). Click for a quip, drag to move, right-click for options.`"
 				:title="spriteTitle"
 				@pointerdown="onPointerDown"
 				@pointermove="onPointerMove"
@@ -92,7 +93,7 @@
 			>
 				<img
 					:src="spriteSrc"
-					:alt="`Manul ${manulState}`"
+					:alt="`Manul ${displayState}`"
 					class="manul-img"
 					width="84"
 					height="84"
@@ -105,9 +106,14 @@
 
 <script setup lang="ts">
 	import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+	import boxingImg from '../assets/manul/boxing.webp';
+	import deployFridayImg from '../assets/manul/deploy_friday.webp';
 	import errorImg from '../assets/manul/error.webp';
+	import fireballImg from '../assets/manul/fireball.webp';
 	import idleImg from '../assets/manul/idle.webp';
+	import lgtmStampImg from '../assets/manul/lgtm_stamp.webp';
 	import listeningImg from '../assets/manul/listening.webp';
+	import metalGuitarImg from '../assets/manul/metal_guitar.webp';
 	import needsAnswerImg from '../assets/manul/needs_answer.webp';
 	import screenAssistImg from '../assets/manul/screen_assist.webp';
 	import shippedImg from '../assets/manul/shipped.webp';
@@ -115,7 +121,18 @@
 	import speakingImg from '../assets/manul/speaking.webp';
 	import swarmImg from '../assets/manul/swarm.webp';
 	import thinkingImg from '../assets/manul/thinking.webp';
+	import thisIsFineImg from '../assets/manul/this_is_fine.webp';
+	import uppercutImg from '../assets/manul/uppercut.webp';
 	import workingImg from '../assets/manul/working.webp';
+	import {
+		createManulEasterEggTracker,
+		MANUL_EASTER_EGG_DURATION_MS,
+		onManulChatSent,
+		pruneManulEasterEgg,
+		triggerManulEasterEgg,
+		type ManulEasterEggId,
+		type ManulEasterEggTracker,
+	} from '../mascot/manulEasterEggs';
 	import {
 		loadManulMuted,
 		loadManulPos,
@@ -161,6 +178,16 @@
 		speaking: speakingImg,
 	};
 
+	const EASTER_EGG_SPRITE_BY_ID: Record<ManulEasterEggId, string> = {
+		deploy_friday: deployFridayImg,
+		lgtm_stamp: lgtmStampImg,
+		this_is_fine: thisIsFineImg,
+		uppercut: uppercutImg,
+		boxing: boxingImg,
+		fireball: fireballImg,
+		metal_guitar: metalGuitarImg,
+	};
+
 	const props = withDefaults(
 		defineProps<{
 			visible: boolean;
@@ -185,6 +212,9 @@
 	}>();
 
 	const tracker = ref<ManulTrackerState>(createManulTracker(Date.now()));
+	const easterEggTracker = ref<ManulEasterEggTracker>(
+		createManulEasterEggTracker(),
+	);
 	const quipGate = ref<AutoQuipGate>(createAutoQuipGate(Date.now()));
 	const quipText = ref<string | null>(null);
 	const muted = ref<boolean>(loadManulMuted());
@@ -200,8 +230,10 @@
 	let tickTimer: ReturnType<typeof setInterval> | null = null;
 	let roamTimer: ReturnType<typeof setTimeout> | null = null;
 	let quipTimer: ReturnType<typeof setTimeout> | null = null;
+	let easterEggTimer: ReturnType<typeof setTimeout> | null = null;
 	let hopTimer: ReturnType<typeof setTimeout> | null = null;
 	let hopRafId: number | null = null;
+	let stopChatSentListener: (() => void) | null = null;
 
 	let dragPointerId: number | null = null;
 	let dragStartClientX = 0;
@@ -211,7 +243,15 @@
 	let dragMoved = false;
 
 	const manulState = computed<ManulState>(() => tracker.value.state);
-	const spriteSrc = computed<string>(() => SPRITE_BY_STATE[manulState.value]);
+	const activeEasterEgg = computed(() => easterEggTracker.value.active);
+	const displayState = computed<string>(
+		() => activeEasterEgg.value?.id ?? manulState.value,
+	);
+	const spriteSrc = computed<string>(() =>
+		activeEasterEgg.value
+			? EASTER_EGG_SPRITE_BY_ID[activeEasterEgg.value.id]
+			: SPRITE_BY_STATE[manulState.value],
+	);
 	const spriteTitle = computed<string>(() =>
 		pinned.value
 			? 'Click to poke · Drag to move · Double-click to resume roaming · Right-click for options'
@@ -253,7 +293,13 @@
 	}
 
 	function shouldPauseRoaming(): boolean {
-		if (!props.visible || hovered.value || dragging.value || pinned.value) {
+		if (
+			!props.visible ||
+			hovered.value ||
+			dragging.value ||
+			pinned.value ||
+			activeEasterEgg.value !== null
+		) {
 			return true;
 		}
 		const s = manulState.value;
@@ -305,13 +351,48 @@
 		};
 	}
 
-	function showQuip(text: string): void {
+	function showQuip(
+		text: string,
+		durationMs: number = MANUL_QUIP_DISPLAY_MS,
+	): void {
 		quipText.value = text;
 		if (quipTimer) clearTimeout(quipTimer);
 		quipTimer = setTimeout(() => {
 			quipText.value = null;
 			quipTimer = null;
-		}, MANUL_QUIP_DISPLAY_MS);
+		}, durationMs);
+	}
+
+	function clearEasterEggBurst(): void {
+		if (easterEggTimer) {
+			clearTimeout(easterEggTimer);
+			easterEggTimer = null;
+		}
+		if (easterEggTracker.value.active) {
+			easterEggTracker.value = {
+				...easterEggTracker.value,
+				active: null,
+			};
+		}
+	}
+
+	function handleChatSent(text: string): void {
+		if (!props.visible) return;
+		const nowMs = Date.now();
+		const res = triggerManulEasterEgg(easterEggTracker.value, text, nowMs);
+		easterEggTracker.value = res.tracker;
+		if (!res.burst) return;
+		if (easterEggTimer) clearTimeout(easterEggTimer);
+		easterEggTimer = setTimeout(() => {
+			easterEggTimer = null;
+			easterEggTracker.value = pruneManulEasterEgg(
+				easterEggTracker.value,
+				Date.now(),
+			);
+		}, MANUL_EASTER_EGG_DURATION_MS);
+		if (!muted.value) {
+			showQuip(res.burst.quip, MANUL_EASTER_EGG_DURATION_MS);
+		}
 	}
 
 	function dismissQuip(): void {
@@ -325,10 +406,13 @@
 	function evaluateTick(): void {
 		if (!props.visible) return;
 		const nowMs = Date.now();
+		easterEggTracker.value = pruneManulEasterEgg(easterEggTracker.value, nowMs);
 		const nextTracker = stepManulState(tracker.value, buildSnapshot(nowMs));
 		tracker.value = nextTracker;
 
-		if (nextTracker.state === 'sleeping') return;
+		if (nextTracker.state === 'sleeping' || easterEggTracker.value.active) {
+			return;
+		}
 		const res = tryEmitAutoQuip(
 			quipGate.value,
 			nextTracker.state,
@@ -489,6 +573,7 @@
 			} else {
 				menuOpen.value = false;
 				dismissQuip();
+				clearEasterEggBurst();
 				if (roamTimer) {
 					clearTimeout(roamTimer);
 					roamTimer = null;
@@ -502,6 +587,7 @@
 		evaluateTick();
 		tickTimer = setInterval(evaluateTick, 1_000);
 		scheduleRoam();
+		stopChatSentListener = onManulChatSent(handleChatSent);
 		window.addEventListener('resize', onWindowResize);
 		window.addEventListener('pointerdown', onWindowPointerDown);
 		window.addEventListener('keydown', onWindowKeydown);
@@ -511,8 +597,11 @@
 		if (tickTimer) clearInterval(tickTimer);
 		if (roamTimer) clearTimeout(roamTimer);
 		if (quipTimer) clearTimeout(quipTimer);
+		if (easterEggTimer) clearTimeout(easterEggTimer);
 		if (hopTimer) clearTimeout(hopTimer);
 		if (hopRafId !== null) cancelAnimationFrame(hopRafId);
+		stopChatSentListener?.();
+		stopChatSentListener = null;
 		window.removeEventListener('resize', onWindowResize);
 		window.removeEventListener('pointerdown', onWindowPointerDown);
 		window.removeEventListener('keydown', onWindowKeydown);
@@ -577,6 +666,32 @@
 
 	.manul-anchor.is-hopping .manul-sprite {
 		animation: manul-hop 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+	}
+
+	.manul-anchor.is-easter-egg .manul-sprite {
+		transform: scale(1.08);
+		animation: manul-easter-pop 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+	}
+
+	@keyframes manul-easter-pop {
+		0% {
+			transform: scale(0.92);
+		}
+		45% {
+			transform: scale(1.18) translateY(-6px);
+		}
+		75% {
+			transform: scale(1.04) translateY(0);
+		}
+		100% {
+			transform: scale(1.08);
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.manul-anchor.is-easter-egg .manul-sprite {
+			animation: none;
+		}
 	}
 
 	@keyframes manul-hop {

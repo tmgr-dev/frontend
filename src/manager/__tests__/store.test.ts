@@ -1,4 +1,5 @@
 import type { Receipt } from '../delivery';
+import { onManulChatSent } from '../mascot/manulEasterEggs';
 import { createManagerStore, type ManagerApi } from '../store';
 import {
 	roomKey,
@@ -2943,6 +2944,40 @@ describe('appendLocalMessage and appendVoiceSummary wire message IDs', () => {
 			expect(t.store.error).toBeNull();
 		} finally {
 			jest.useRealTimers();
+		}
+	});
+
+	it('emits Manul chat-sent event only on newly sent user messages, never on history or room switch', async () => {
+		const emitted: string[] = [];
+		const off = onManulChatSent((text) => emitted.push(text));
+		try {
+			const t = setup({
+				history: jest.fn(async ({ room }) => [
+					{
+						...msg(1, room, 'owner'),
+						body_md: 'deploy lgtm this is fine',
+					},
+				]),
+			});
+			await t.store.init();
+			await t.store.select(S1_KEY);
+			expect(emitted).toEqual([]);
+
+			t.store.draft.text = 'ship it!';
+			await t.store.send();
+			expect(emitted).toEqual(['ship it!']);
+
+			const failing = setup({
+				send: jest.fn(async () => {
+					throw new Error('offline');
+				}),
+			});
+			await failing.store.init();
+			failing.store.draft.text = 'deploy now';
+			await failing.store.send();
+			expect(emitted).toEqual(['ship it!']);
+		} finally {
+			off();
 		}
 	});
 });

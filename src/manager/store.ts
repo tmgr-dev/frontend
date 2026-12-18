@@ -17,6 +17,7 @@ import {
 	resolveLatestSuccessorKey,
 	stitchHandoffTimeline,
 } from './handoff';
+import { emitManulChatSent } from './mascot/manulEasterEggs';
 import {
 	firstEnabled,
 	injectGate,
@@ -712,6 +713,7 @@ export const createManagerStore = (api: ManagerApi) => {
 			if (sent.id !== id) tracker.rename(id, sent.id);
 			replaceRow(key, id, sent);
 			tracker.accepted(sent.id);
+			emitManulChatSent(strippedText || body);
 			const pendingAnswers = (
 				store.pendingAnswerQuestionsByRoom[key] ?? []
 			).filter((entry) => body.includes(entry.quoteBlock));
