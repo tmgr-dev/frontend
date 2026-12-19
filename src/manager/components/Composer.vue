@@ -3,14 +3,20 @@
 		<div class="cin">
 			<slot name="popover"></slot>
 			<div
-				:class="['cbox', voiceState ? `voice-${voiceState}` : '']"
+				:class="[
+					'cbox',
+					voiceState ? `voice-${voiceState}` : '',
+					{ 'is-drag-over': dragOver },
+				]"
 				:style="
 					voiceState === 'listening'
 						? { '--voice-level': String(voiceLevel) }
 						: undefined
 				"
-				@dragover.prevent
-				@drop.prevent="onDrop"
+				@dragenter="onDragEnter"
+				@dragover="onDragOver"
+				@dragleave="onDragLeave"
+				@drop.prevent.stop="onDrop"
 				@paste="onPaste"
 			>
 				<div v-if="hint" class="hintbar">
@@ -133,30 +139,53 @@
 						</button>
 					</div>
 				</div>
-				<div v-if="attachments.length > 0" class="pend">
-					<span
-						v-for="(a, i) in attachments"
-						:key="`${a.sha256 || a.name}-${i}`"
-						:class="['pa', { 'pa-img': !!previews[a.sha256] }]"
+				<div v-if="numberedAttachments.length > 0" class="pend">
+					<div
+						v-for="item in numberedAttachments"
+						:key="`${item.attachment.sha256 || item.attachment.name}-${item.index}`"
+						:class="['pa', item.kind === 'image' ? 'pa-img' : 'pa-file']"
 					>
-						<img
-							v-if="previews[a.sha256]"
-							:src="previews[a.sha256]"
-							:alt="a.name"
-							class="pa-thumb"
-						/>
-						<span v-else class="fi"><Icon name="file" /></span>
-						<em>{{ a.name }}</em>
 						<button
 							type="button"
+							class="pa-main"
+							:title="$t('manager.composer.insertRefHint', { ref: item.token })"
 							:aria-label="
-								$t('manager.composer.removeAttachment', { name: a.name })
+								$t('manager.composer.insertRefHint', { ref: item.token })
 							"
-							@click="$emit('remove-attachment', i)"
+							@click="insertAttachmentRef(item)"
+						>
+							<img
+								v-if="previews[item.attachment.sha256]"
+								:src="previews[item.attachment.sha256]"
+								:alt="item.attachment.name"
+								class="pa-thumb"
+							/>
+							<span v-else class="fi" aria-hidden="true"
+								><Icon name="file"
+							/></span>
+							<span class="pa-badge">{{
+								item.kind === 'image'
+									? $t('manager.composer.imageBadge', { n: item.number })
+									: $t('manager.composer.fileBadge', { n: item.number })
+							}}</span>
+							<em class="pa-name">{{ item.attachment.name }}</em>
+							<span v-if="item.attachment.size > 0" class="pa-size">{{
+								formatSize(item.attachment.size)
+							}}</span>
+						</button>
+						<button
+							type="button"
+							class="pa-remove"
+							:aria-label="
+								$t('manager.composer.removeAttachment', {
+									name: item.attachment.name,
+								})
+							"
+							@click.stop="onRemoveAttachment(item.index)"
 						>
 							<Icon name="x" />
 						</button>
-					</span>
+					</div>
 				</div>
 				<div class="in">
 					<button
@@ -201,6 +230,14 @@
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
+	import {
+		extractDroppedFiles,
+		hasDraggedFiles,
+		insertReferenceAtCursor,
+		numberAttachments,
+		rewriteRefsOnAttachmentRemoval,
+		type NumberedAttachment,
+	} from '../attachmentChips';
 	import { clipboardFiles } from '../clipboard';
 	import { applyMarkdownKeydown } from '../markdownInput';
 	import type { PendingReply, SelectionRect } from '../pendingReplies';
@@ -214,7 +251,7 @@
 	import Icon from './Icon.vue';
 	import InlineReplyPopover from './InlineReplyPopover.vue';
 	import PastedBlockDialog from './PastedBlockDialog.vue';
-	import { authorLabel, truncate } from './viewHelpers';
+	import { authorLabel, formatSize, truncate } from './viewHelpers';
 
 	export default defineComponent({
 		name: 'ManagerComposer',
@@ -258,6 +295,7 @@
 			'remove-attachment',
 			'attach',
 			'drop',
+			'drop-error',
 			'paste',
 			'keydown',
 		],
@@ -266,6 +304,8 @@
 				editingChipId: '' as string,
 				editingRect: null as SelectionRect | null,
 				editingPastedId: '' as string,
+				dragDepth: 0,
+				dragOver: false,
 			};
 		},
 		watch: {
@@ -302,6 +342,9 @@
 						this.pendingReplies.length > 0)
 				);
 			},
+			numberedAttachments(): NumberedAttachment[] {
+				return numberAttachments(this.attachments);
+			},
 			editingPastedBlock(): PastedBlock | null {
 				if (!this.editingPastedId) return null;
 				return (
@@ -330,6 +373,46 @@
 		methods: {
 			truncate,
 			countWords,
+			formatSize,
+			onRemoveAttachment(index: number): void {
+				const rewritten = rewriteRefsOnAttachmentRemoval(
+					this.modelValue,
+					this.attachments,
+					index,
+				);
+				if (rewritten !== this.modelValue) {
+					this.$emit('update:modelValue', rewritten);
+				}
+				this.$emit('remove-attachment', index);
+			},
+			insertAttachmentRef(item: NumberedAttachment): void {
+				const el = this.$refs.input as HTMLTextAreaElement | undefined;
+				const start =
+					el && typeof el.selectionStart === 'number'
+						? el.selectionStart
+						: this.modelValue.length;
+				const end =
+					el && typeof el.selectionEnd === 'number' ? el.selectionEnd : start;
+				const edit = insertReferenceAtCursor(
+					this.modelValue,
+					start,
+					end,
+					item.token,
+				);
+				if (el) {
+					el.value = edit.value;
+					el.focus();
+					el.setSelectionRange(edit.cursor, edit.cursor);
+					this.fit(el);
+				}
+				this.$emit('update:modelValue', edit.value);
+				void this.$nextTick(() => {
+					const input = this.$refs.input as HTMLTextAreaElement | undefined;
+					if (!input || input.value !== edit.value) return;
+					input.focus();
+					input.setSelectionRange(edit.cursor, edit.cursor);
+				});
+			},
 			openPastedEdit(id: string): void {
 				this.editingPastedId = id;
 			},
@@ -441,9 +524,40 @@
 					input.setSelectionRange(edit.selectionStart, edit.selectionEnd);
 				});
 			},
+			onDragEnter(e: DragEvent): void {
+				if (!hasDraggedFiles(e.dataTransfer)) return;
+				e.preventDefault();
+				this.dragDepth += 1;
+				this.dragOver = true;
+			},
+			onDragOver(e: DragEvent): void {
+				if (!hasDraggedFiles(e.dataTransfer)) return;
+				e.preventDefault();
+				if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+				this.dragOver = true;
+			},
+			onDragLeave(e: DragEvent): void {
+				if (!this.dragOver && this.dragDepth <= 0) return;
+				if (!hasDraggedFiles(e.dataTransfer) && this.dragDepth <= 0) return;
+				this.dragDepth = Math.max(0, this.dragDepth - 1);
+				if (this.dragDepth === 0) this.dragOver = false;
+			},
 			onDrop(e: DragEvent): void {
-				const files = Array.from(e.dataTransfer?.files ?? []);
-				if (files.length > 0) this.$emit('drop', files);
+				this.dragDepth = 0;
+				this.dragOver = false;
+				const { files, skippedDirectories } = extractDroppedFiles(
+					e.dataTransfer,
+				);
+				if (files.length > 0) {
+					this.$emit('drop', files, skippedDirectories);
+					return;
+				}
+				if (skippedDirectories > 0) {
+					this.$emit(
+						'drop-error',
+						this.$t('manager.composer.folderNotSupported'),
+					);
+				}
 			},
 			onPaste(e: ClipboardEvent): void {
 				if (e.defaultPrevented) return;
