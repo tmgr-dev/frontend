@@ -888,7 +888,7 @@ impl Runner {
                             cursor,
                         };
                     }
-                    let (bytes, new_cursor) = if needs_resync {
+                    let (bytes, new_cursor) = if needs_resync || stall_resync {
                         let (snap_bytes, head) = session.raw_vt_resync_snapshot();
                         if snap_bytes.is_empty() {
                             stream.mode = PtyStreamMode::Raw {
@@ -2006,5 +2006,378 @@ mod tests {
             assert!(decoded.contains("via-relay-fallback"));
         });
         stop.store(true, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn raw_attach_sends_compact_screen_and_tail_snapshot_not_redraw_history() {
+        let (d, rt, sent) =
+            setup_runner_with_auth(TrustStatus::Trusted, Some(PermitSenderKind::Desktop));
+        add_meta(
+            &rt,
+            d.path(),
+            "sess-agy-redraw",
+            json!({"name": "AGY", "profile": "claude-code"}),
+        );
+        let session = rt.session("sess-agy-redraw").unwrap();
+        session.resize(80, 24, None);
+
+        // Emit 300 lines of colored scrollback history.
+        let mut history = Vec::new();
+        for idx in 0..300 {
+            history.extend_from_slice(format!("\x1b[32mhist-line-{idx:03}\x1b[0m\r\n").as_bytes());
+        }
+        session.feed(&history, true);
+
+        // Emit >250 KiB of Ink/agy-style spinner redraw frames in the primary buffer.
+        let mut redraws = Vec::new();
+        for step in 0..5000 {
+            redraws.extend_from_slice(
+                format!("\r\x1b[2K\x1b[33mspinner frame {step:05} working...\x1b[0m").as_bytes(),
+            );
+        }
+        redraws.extend_from_slice(b"\r\x1b[2K\x1b[1;36mfinal live prompt > \x1b[0m\x1b[?2004h");
+        assert!(redraws.len() > 200 * 1024);
+        session.feed(&redraws, true);
+
+        let expected_head = lock(&session.inner).raw_ring.head();
+        let state = PtyRelayState::new();
+        let sid = new_stream_id();
+        let room = RoomRef::session(rt.chat.machine(), "sess-agy-redraw");
+        let req = PtyRelayReq::attach_raw(&sid, room, 80, 24, now_ms() + 10_000, true);
+        let item = Item {
+            device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            fp: "a".repeat(64),
+            kind: PermitSenderKind::Desktop,
+            payload: serde_json::to_value(&req).unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item, &mut HashMap::new(), now_ms());
+        rt.pump_pty_streams_once(&state);
+
+        let mut client = vt100::Parser::new(24, 80, 1000);
+        {
+            let replies = lock(&sent);
+            let raw_frames: Vec<Vec<u8>> = replies
+                .iter()
+                .filter_map(|v| serde_json::from_value::<PtyRelayRes>(v.clone()).ok())
+                .filter_map(|res| match res {
+                    PtyRelayRes::Raw {
+                        codec, data_b64, ..
+                    } => Some(tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64).unwrap()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                raw_frames.len(),
+                1,
+                "initial snapshot should fit in one chunk"
+            );
+            let snap = &raw_frames[0];
+            assert!(
+                snap.len() < 32 * 1024,
+                "snapshot must be compact, got {} bytes",
+                snap.len()
+            );
+            let snap_str = String::from_utf8_lossy(snap);
+            assert!(
+                !snap_str.contains("spinner frame 00042"),
+                "snapshot must not replay intermediate spinner frames"
+            );
+            client.process(snap);
+        }
+
+        // Verify visible screen, cursor, modes, and scrollback tail (~200 lines) match.
+        {
+            let server = lock(&session.inner);
+            assert_eq!(
+                client.screen().contents(),
+                server.screen.vt_screen().contents()
+            );
+            assert!(client.screen().contents().contains("final live prompt >"));
+            assert_eq!(
+                client.screen().cursor_position(),
+                server.screen.vt_screen().cursor_position()
+            );
+            assert_eq!(
+                client.screen().hide_cursor(),
+                server.screen.vt_screen().hide_cursor()
+            );
+            assert!(client.screen().bracketed_paste());
+        }
+        client.screen_mut().set_scrollback(usize::MAX);
+        let sb_len = client.screen().scrollback();
+        assert_eq!(sb_len, 200, "scrollback tail should be capped at 200 lines");
+        client.screen_mut().set_scrollback(1);
+        assert!(
+            client.screen().contents().contains("hist-line-276")
+                || client.screen().contents().contains("hist-line-275"),
+            "newest scrollback lines must be immediately above visible screen: {}",
+            client.screen().contents()
+        );
+        // Check color attribute preserved on a scrollback line.
+        let green_cell = (0..24)
+            .filter_map(|r| client.screen().cell(r, 0))
+            .find(|c| c.contents() == "h")
+            .expect("expected hist-line cell in scrollback");
+        assert_eq!(green_cell.fgcolor(), vt100::Color::Idx(2));
+        client.screen_mut().set_scrollback(sb_len);
+        assert!(
+            !client.screen().contents().contains("hist-line-000"),
+            "oldest lines beyond 200-line tail should be excluded"
+        );
+        client.screen_mut().set_scrollback(0);
+
+        // Verify stream cursor advanced atomically to raw ring head.
+        {
+            let tbl = lock(&state.table);
+            let stream = tbl
+                .streams
+                .get(&StreamKey {
+                    device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+                    fp: "a".repeat(64),
+                    stream_id: sid.clone(),
+                })
+                .unwrap();
+            assert_eq!(
+                stream.mode,
+                PtyStreamMode::Raw {
+                    compress_zstd: true,
+                    needs_resync: false,
+                    cursor: expected_head,
+                }
+            );
+        }
+
+        // Subsequent live output streams incrementally with zero dropped/duplicated bytes.
+        lock(&sent).clear();
+        session.feed(b"live-delta-ok\r\n", true);
+        thread::sleep(Duration::from_millis(15));
+        rt.pump_pty_streams_once(&state);
+        {
+            let replies = lock(&sent);
+            assert_eq!(replies.len(), 1);
+            let PtyRelayRes::Raw {
+                codec, data_b64, ..
+            } = serde_json::from_value::<PtyRelayRes>(replies[0].clone()).unwrap()
+            else {
+                panic!("expected incremental Raw frame");
+            };
+            let delta = tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64).unwrap();
+            assert_eq!(delta, b"live-delta-ok\r\n");
+            client.process(&delta);
+        }
+        assert_eq!(
+            client.screen().contents(),
+            lock(&session.inner).screen.vt_screen().contents()
+        );
+    }
+
+    #[test]
+    fn raw_resync_preserves_alternate_screen_and_recovers_on_exit() {
+        let (d, rt, sent) =
+            setup_runner_with_auth(TrustStatus::Trusted, Some(PermitSenderKind::Desktop));
+        add_meta(
+            &rt,
+            d.path(),
+            "sess-alt-raw",
+            json!({"name": "AltRaw", "profile": "claude-code"}),
+        );
+        let session = rt.session("sess-alt-raw").unwrap();
+        session.resize(80, 24, None);
+        session.feed(
+            b"primary-line-1\r\n\x1b[?1049h\x1b[36mALT-TUI-SCREEN\x1b[0m",
+            true,
+        );
+
+        let state = PtyRelayState::new();
+        let sid = new_stream_id();
+        let room = RoomRef::session(rt.chat.machine(), "sess-alt-raw");
+        let req = PtyRelayReq::attach_raw(&sid, room, 80, 24, now_ms() + 10_000, false);
+        let item = Item {
+            device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            fp: "a".repeat(64),
+            kind: PermitSenderKind::Desktop,
+            payload: serde_json::to_value(&req).unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item, &mut HashMap::new(), now_ms());
+        rt.pump_pty_streams_once(&state);
+
+        let mut client = vt100::Parser::new(24, 80, 1000);
+        {
+            let replies = lock(&sent);
+            let PtyRelayRes::Raw {
+                codec, data_b64, ..
+            } = serde_json::from_value::<PtyRelayRes>(replies.last().unwrap().clone()).unwrap()
+            else {
+                panic!("expected Raw frame");
+            };
+            let decoded = tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64).unwrap();
+            client.process(&decoded);
+        }
+        assert!(
+            client.screen().alternate_screen(),
+            "client must enter alternate screen on snapshot"
+        );
+        assert!(client.screen().contents().contains("ALT-TUI-SCREEN"));
+
+        // Exit alternate screen on server and force a stall resync on the stream.
+        lock(&sent).clear();
+        session.feed(b"\x1b[?1049lback-on-primary\r\n", true);
+        {
+            let mut tbl = lock(&state.table);
+            let stream = tbl
+                .streams
+                .get_mut(&StreamKey {
+                    device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+                    fp: "a".repeat(64),
+                    stream_id: sid.clone(),
+                })
+                .unwrap();
+            stream.sent_seq = MAX_UNACKED;
+            stream.acked_seq = 0;
+            stream.last_push =
+                Some(Instant::now() - STALL_RESYNC_AFTER - Duration::from_millis(50));
+        }
+        rt.pump_pty_streams_once(&state);
+        {
+            let replies = lock(&sent);
+            assert_eq!(replies.len(), 1);
+            let PtyRelayRes::Raw {
+                codec, data_b64, ..
+            } = serde_json::from_value::<PtyRelayRes>(replies[0].clone()).unwrap()
+            else {
+                panic!("expected stall-resync Raw frame");
+            };
+            let decoded = tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64).unwrap();
+            client.process(&decoded);
+        }
+        assert!(
+            !client.screen().alternate_screen(),
+            "client must exit alternate screen on primary resync"
+        );
+        assert!(client.screen().contents().contains("back-on-primary"));
+    }
+
+    #[test]
+    fn raw_resync_mid_csi_and_mid_utf8_preserves_split_sequences() {
+        let (d, rt, sent) =
+            setup_runner_with_auth(TrustStatus::Trusted, Some(PermitSenderKind::Desktop));
+        add_meta(
+            &rt,
+            d.path(),
+            "sess-split-seq",
+            json!({"name": "SplitSeq", "profile": "claude-code"}),
+        );
+        let session = rt.session("sess-split-seq").unwrap();
+        session.resize(80, 24, None);
+
+        // End stream mid-CSI (`\x1b[`) before attach snapshot.
+        session.feed(b"start:\x1b[", true);
+
+        let state = PtyRelayState::new();
+        let sid = new_stream_id();
+        let room = RoomRef::session(rt.chat.machine(), "sess-split-seq");
+        let req = PtyRelayReq::attach_raw(&sid, room, 80, 24, now_ms() + 10_000, false);
+        let item = Item {
+            device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+            fp: "a".repeat(64),
+            kind: PermitSenderKind::Desktop,
+            payload: serde_json::to_value(&req).unwrap(),
+        };
+        rt.process_pty_relay_req(&state, &item, &mut HashMap::new(), now_ms());
+        rt.pump_pty_streams_once(&state);
+
+        let mut client = vt100::Parser::new(24, 80, 1000);
+        {
+            let replies = lock(&sent);
+            let PtyRelayRes::Raw {
+                codec, data_b64, ..
+            } = serde_json::from_value::<PtyRelayRes>(replies.last().unwrap().clone()).unwrap()
+            else {
+                panic!("expected Raw snapshot");
+            };
+            client.process(&tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64).unwrap());
+        }
+
+        // Complete the CSI (`31mX`) AND start a split UTF-8 rocket (`🚀` = F0 9F 9A 80).
+        lock(&sent).clear();
+        session.feed(&[b'3', b'1', b'm', b'X', 0xF0, 0x9F], true);
+        thread::sleep(Duration::from_millis(15));
+        rt.pump_pty_streams_once(&state);
+        {
+            let replies = lock(&sent);
+            assert_eq!(replies.len(), 1);
+            let PtyRelayRes::Raw {
+                codec, data_b64, ..
+            } = serde_json::from_value::<PtyRelayRes>(replies[0].clone()).unwrap()
+            else {
+                panic!("expected delta Raw frame");
+            };
+            client.process(&tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64).unwrap());
+        }
+        // Client must have rendered red `X` (not literal `31mX`).
+        let x_cell = client.screen().cell(0, 6).unwrap();
+        assert_eq!(x_cell.contents(), "X");
+        assert_eq!(x_cell.fgcolor(), vt100::Color::Idx(1));
+
+        // Force stall resync while mid-UTF-8 (`F0 9F` pending), then send remaining `9A 80`.
+        lock(&sent).clear();
+        {
+            let mut tbl = lock(&state.table);
+            let stream = tbl
+                .streams
+                .get_mut(&StreamKey {
+                    device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+                    fp: "a".repeat(64),
+                    stream_id: sid.clone(),
+                })
+                .unwrap();
+            stream.sent_seq = MAX_UNACKED;
+            stream.acked_seq = 0;
+            stream.last_push =
+                Some(Instant::now() - STALL_RESYNC_AFTER - Duration::from_millis(50));
+        }
+        rt.pump_pty_streams_once(&state);
+        {
+            let replies = lock(&sent);
+            let PtyRelayRes::Raw {
+                seq,
+                codec,
+                data_b64,
+                ..
+            } = serde_json::from_value::<PtyRelayRes>(replies[0].clone()).unwrap()
+            else {
+                panic!("expected resync Raw frame");
+            };
+            client.process(&tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64).unwrap());
+            let mut tbl = lock(&state.table);
+            tbl.streams
+                .get_mut(&StreamKey {
+                    device: "aaaaaaaa-0000-4000-8000-000000000001".into(),
+                    fp: "a".repeat(64),
+                    stream_id: sid,
+                })
+                .unwrap()
+                .acked_seq = seq;
+        }
+        lock(&sent).clear();
+        session.feed(&[0x9A, 0x80, b'!'], true);
+        thread::sleep(Duration::from_millis(15));
+        rt.pump_pty_streams_once(&state);
+        {
+            let replies = lock(&sent);
+            assert_eq!(replies.len(), 1);
+            let PtyRelayRes::Raw {
+                codec, data_b64, ..
+            } = serde_json::from_value::<PtyRelayRes>(replies[0].clone()).unwrap()
+            else {
+                panic!("expected trailing UTF-8 Raw frame");
+            };
+            client.process(&tmgr_ipc::pty_relay::decode_raw_chunk(&codec, &data_b64).unwrap());
+        }
+        assert_eq!(
+            client.screen().contents(),
+            lock(&session.inner).screen.vt_screen().contents()
+        );
+        assert!(client.screen().contents().contains("🚀!"));
     }
 }

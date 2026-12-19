@@ -32,9 +32,24 @@ pub(super) enum RawRead {
     Underrun { next_cursor: u64 },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VtBoundary {
+    Ground,
+    Esc,
+    EscInter,
+    Csi,
+    Osc,
+    OscEsc,
+    Str,
+    StrEsc,
+}
+
 pub(super) struct RawVtRing {
     buf: VecDeque<u8>,
     total_written: u64,
+    safe_head: u64,
+    vt_boundary: VtBoundary,
+    utf8_rem: u8,
     sanitizer: VtSanitizer,
 }
 
@@ -43,7 +58,97 @@ impl RawVtRing {
         Self {
             buf: VecDeque::with_capacity(4096),
             total_written: 0,
+            safe_head: 0,
+            vt_boundary: VtBoundary::Ground,
+            utf8_rem: 0,
             sanitizer: VtSanitizer::new(),
+        }
+    }
+
+    fn advance_boundary(&mut self, bytes: &[u8], base_offset: u64) {
+        for (idx, &b) in bytes.iter().enumerate() {
+            let next_pos = base_offset.saturating_add(idx as u64 + 1);
+            if self.vt_boundary == VtBoundary::Ground && self.utf8_rem > 0 {
+                if (b & 0xC0) == 0x80 {
+                    self.utf8_rem -= 1;
+                    if self.utf8_rem == 0 {
+                        self.safe_head = next_pos;
+                    }
+                    continue;
+                }
+                self.utf8_rem = 0;
+            }
+            match self.vt_boundary {
+                VtBoundary::Ground => match b {
+                    0x1b => self.vt_boundary = VtBoundary::Esc,
+                    0x9b => self.vt_boundary = VtBoundary::Csi,
+                    0x9d => self.vt_boundary = VtBoundary::Osc,
+                    0x90 | 0x98 | 0x9e | 0x9f => self.vt_boundary = VtBoundary::Str,
+                    0xC2..=0xDF => self.utf8_rem = 1,
+                    0xE0..=0xEF => self.utf8_rem = 2,
+                    0xF0..=0xF4 => self.utf8_rem = 3,
+                    _ => self.safe_head = next_pos,
+                },
+                VtBoundary::Esc => match b {
+                    b'[' => self.vt_boundary = VtBoundary::Csi,
+                    b']' => self.vt_boundary = VtBoundary::Osc,
+                    b'P' | b'X' | b'^' | b'_' => self.vt_boundary = VtBoundary::Str,
+                    0x20..=0x2f => self.vt_boundary = VtBoundary::EscInter,
+                    0x1b => {}
+                    _ => {
+                        self.vt_boundary = VtBoundary::Ground;
+                        self.safe_head = next_pos;
+                    }
+                },
+                VtBoundary::EscInter => match b {
+                    0x20..=0x2f => {}
+                    0x1b => self.vt_boundary = VtBoundary::Esc,
+                    _ => {
+                        self.vt_boundary = VtBoundary::Ground;
+                        self.safe_head = next_pos;
+                    }
+                },
+                VtBoundary::Csi => match b {
+                    0x40..=0x7e | 0x18 | 0x1a => {
+                        self.vt_boundary = VtBoundary::Ground;
+                        self.safe_head = next_pos;
+                    }
+                    0x1b => self.vt_boundary = VtBoundary::Esc,
+                    _ => {}
+                },
+                VtBoundary::Osc => match b {
+                    0x07 | 0x9c | 0x18 | 0x1a => {
+                        self.vt_boundary = VtBoundary::Ground;
+                        self.safe_head = next_pos;
+                    }
+                    0x1b => self.vt_boundary = VtBoundary::OscEsc,
+                    _ => {}
+                },
+                VtBoundary::OscEsc => match b {
+                    b'\\' | 0x07 | 0x9c | 0x18 | 0x1a => {
+                        self.vt_boundary = VtBoundary::Ground;
+                        self.safe_head = next_pos;
+                    }
+                    0x1b => {}
+                    _ => self.vt_boundary = VtBoundary::Osc,
+                },
+                VtBoundary::Str => match b {
+                    0x9c | 0x18 | 0x1a => {
+                        self.vt_boundary = VtBoundary::Ground;
+                        self.safe_head = next_pos;
+                    }
+                    0x1b => self.vt_boundary = VtBoundary::StrEsc,
+                    _ => {}
+                },
+                VtBoundary::StrEsc => match b {
+                    b'\\' | 0x9c | 0x18 | 0x1a => {
+                        self.vt_boundary = VtBoundary::Ground;
+                        self.safe_head = next_pos;
+                    }
+                    0x1b => {}
+                    _ => self.vt_boundary = VtBoundary::Str,
+                },
+            }
         }
     }
 
@@ -55,6 +160,7 @@ impl RawVtRing {
         if clean.is_empty() {
             return;
         }
+        let base_offset = self.total_written;
         if clean.len() >= RAW_RING_CAP {
             self.buf.clear();
             self.buf.extend(&clean[clean.len() - RAW_RING_CAP..]);
@@ -66,10 +172,21 @@ impl RawVtRing {
             self.buf.extend(&clean);
         }
         self.total_written = self.total_written.saturating_add(clean.len() as u64);
+        self.advance_boundary(&clean, base_offset);
     }
 
+    #[cfg(test)]
     pub(super) fn head(&self) -> u64 {
         self.total_written
+    }
+
+    pub(super) fn safe_head(&self) -> u64 {
+        let oldest = self.total_written.saturating_sub(self.buf.len() as u64);
+        if self.safe_head < oldest {
+            self.total_written
+        } else {
+            self.safe_head
+        }
     }
 
     pub(super) fn read_since(&self, cursor: u64) -> RawRead {
