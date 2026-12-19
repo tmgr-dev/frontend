@@ -290,7 +290,9 @@
 	} from '../delivery';
 	import {
 		addCopyButtons,
+		addDecisionCardPills,
 		addLinkCopyButtons,
+		clickedDecisionCard,
 		clickedExternalLink,
 		copyBlockText,
 		copyText,
@@ -365,6 +367,7 @@
 			'start-and-resend',
 			'copy-start-command',
 			'open-artifact',
+			'open-decision',
 			'open-room',
 		],
 		data() {
@@ -540,26 +543,32 @@
 			},
 			ownerHtml(): string | undefined {
 				return this.html
-					? addLinkCopyButtons(
-							this.html,
-							this.linkCopyLabels,
-							this.openInButtons,
+					? addDecisionCardPills(
+							addLinkCopyButtons(
+								this.html,
+								this.linkCopyLabels,
+								this.openInButtons,
+							),
+							this.$t('manager.decision.openCard'),
 						)
 					: undefined;
 			},
 			copyableHtml(): string | undefined {
 				return this.html
-					? addLinkCopyButtons(
-							addCopyButtons(this.html, {
-								copy: this.$t('manager.messages.copy'),
-								copied: this.$t('manager.messages.copied'),
-								wrap: this.$t('manager.messages.wrap'),
-								outbox: this.showOutboxAction
-									? this.$t('outbox.mini.toOutbox')
-									: undefined,
-							}),
-							this.linkCopyLabels,
-							this.openInButtons,
+					? addDecisionCardPills(
+							addLinkCopyButtons(
+								addCopyButtons(this.html, {
+									copy: this.$t('manager.messages.copy'),
+									copied: this.$t('manager.messages.copied'),
+									wrap: this.$t('manager.messages.wrap'),
+									outbox: this.showOutboxAction
+										? this.$t('outbox.mini.toOutbox')
+										: undefined,
+								}),
+								this.linkCopyLabels,
+								this.openInButtons,
+							),
+							this.$t('manager.decision.openCard'),
 						)
 					: undefined;
 			},
@@ -572,6 +581,13 @@
 			onBodyClick(e: MouseEvent) {
 				if (handleLinkCopyClick(e)) return;
 				if (handleOpenInClick(e, this.openInScope)) return;
+				const cardId = clickedDecisionCard(e);
+				if (cardId) {
+					const selection = window.getSelection();
+					if (selection && !selection.isCollapsed) return;
+					this.$emit('open-decision', cardId);
+					return;
+				}
 				const target = e.target;
 				if (!(target instanceof Element)) return;
 				const outboxBtn = target.closest<HTMLElement>('.blk-outbox');

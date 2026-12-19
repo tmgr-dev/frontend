@@ -56,7 +56,9 @@
 	import { defineComponent, type PropType } from 'vue';
 	import {
 		addCopyButtons,
+		addDecisionCardPills,
 		addLinkCopyButtons,
+		clickedDecisionCard,
 		clickedExternalLink,
 		copyBlockText,
 		copyText,
@@ -87,7 +89,7 @@
 			html: { type: String, default: undefined },
 			roomLocal: { type: Boolean, default: false },
 		},
-		emits: ['close', 'copy'],
+		emits: ['close', 'copy', 'open-decision'],
 		data: () => ({
 			opener: null as HTMLElement | null,
 			copied: false,
@@ -140,20 +142,23 @@
 			},
 			copyableHtml(): string | undefined {
 				return this.html
-					? addLinkCopyButtons(
-							addCopyButtons(this.html, {
-								copy: this.$t('manager.messages.copy'),
-								copied: this.$t('manager.messages.copied'),
-								wrap: this.$t('manager.messages.wrap'),
-							}),
-							{
-								copy: this.$t('manager.messages.copyLink'),
-								copied: this.$t('manager.messages.linkCopied'),
-							},
-							{
-								...this.openInScope,
-								label: this.$t('manager.openIn.trigger'),
-							},
+					? addDecisionCardPills(
+							addLinkCopyButtons(
+								addCopyButtons(this.html, {
+									copy: this.$t('manager.messages.copy'),
+									copied: this.$t('manager.messages.copied'),
+									wrap: this.$t('manager.messages.wrap'),
+								}),
+								{
+									copy: this.$t('manager.messages.copyLink'),
+									copied: this.$t('manager.messages.linkCopied'),
+								},
+								{
+									...this.openInScope,
+									label: this.$t('manager.openIn.trigger'),
+								},
+							),
+							this.$t('manager.decision.openCard'),
 						)
 					: undefined;
 			},
@@ -184,6 +189,13 @@
 			onBodyClick(e: MouseEvent) {
 				if (handleLinkCopyClick(e)) return;
 				if (handleOpenInClick(e, this.openInScope)) return;
+				const cardId = clickedDecisionCard(e);
+				if (cardId) {
+					const selection = window.getSelection();
+					if (selection && !selection.isCollapsed) return;
+					this.$emit('open-decision', cardId);
+					return;
+				}
 				const target = e.target;
 				if (!(target instanceof Element)) return;
 				const wrapBtn = target.closest<HTMLElement>('.blk-wrap');

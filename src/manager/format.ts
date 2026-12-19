@@ -485,6 +485,92 @@ export const flashLinkCopied = (btn: HTMLElement): void => {
 	);
 };
 
+const DECISION_CARD_ID_EXACT = /^c_[0-9a-f]{32}$/;
+const DECISION_CARD_ID_INLINE = /\bc_[0-9a-f]{32}\b/g;
+
+export const isDecisionCardId = (value: string): boolean =>
+	DECISION_CARD_ID_EXACT.test(value);
+
+const stripForgedDecisionCards = (root: DocumentFragment): void => {
+	root.querySelectorAll('.decision-card-pill').forEach((el) => {
+		el.replaceWith(...Array.from(el.childNodes));
+	});
+	root.querySelectorAll('[data-decision-card]').forEach((el) => {
+		el.removeAttribute('data-decision-card');
+	});
+};
+
+const decisionCardPill = (
+	cardId: string,
+	label?: string,
+): HTMLButtonElement => {
+	const btn = document.createElement('button');
+	btn.type = 'button';
+	btn.className = 'decision-card-pill';
+	btn.dataset.decisionCard = cardId;
+	btn.textContent = cardId;
+	if (label) {
+		btn.title = label;
+		btn.setAttribute('aria-label', `${label}: ${cardId}`);
+	}
+	return btn;
+};
+
+const splitDecisionCardText = (node: Text, label?: string): void => {
+	const text = node.data;
+	DECISION_CARD_ID_INLINE.lastIndex = 0;
+	let match = DECISION_CARD_ID_INLINE.exec(text);
+	if (!match) return;
+	let last = 0;
+	while (match) {
+		const start = match.index;
+		const cardId = match[0];
+		if (start > last)
+			node.before(document.createTextNode(text.slice(last, start)));
+		node.before(decisionCardPill(cardId, label));
+		last = start + cardId.length;
+		match = DECISION_CARD_ID_INLINE.exec(text);
+	}
+	if (last < text.length)
+		node.before(document.createTextNode(text.slice(last)));
+	node.remove();
+};
+
+export const addDecisionCardPills = (html: string, label?: string): string => {
+	if (!html) return html;
+	const tpl = document.createElement('template');
+	tpl.innerHTML = html;
+	stripForgedDecisionCards(tpl.content);
+	const walker = document.createTreeWalker(tpl.content, NodeFilter.SHOW_TEXT);
+	const texts: Text[] = [];
+	for (let n = walker.nextNode(); n; n = walker.nextNode())
+		texts.push(n as Text);
+	for (const text of texts) {
+		if (
+			text.parentElement?.closest(
+				'a, pre, code, .decision-card-pill, .open-in-btn, .link-copy-btn, .blk-tools',
+			)
+		)
+			continue;
+		splitDecisionCardText(text, label);
+	}
+	return tpl.innerHTML;
+};
+
+export const clickedDecisionCard = (event: MouseEvent): string | null => {
+	const target = event.target;
+	if (!(target instanceof Element)) return null;
+	const pill = target.closest<HTMLElement>(
+		'.decision-card-pill[data-decision-card]',
+	);
+	if (!pill) return null;
+	const cardId = (pill.getAttribute('data-decision-card') ?? '').trim();
+	if (!isDecisionCardId(cardId)) return null;
+	event.preventDefault();
+	event.stopPropagation();
+	return cardId;
+};
+
 export const handleLinkCopyClick = (event: MouseEvent): boolean => {
 	const target = event.target;
 	if (!(target instanceof Element)) return false;

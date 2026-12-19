@@ -316,6 +316,7 @@
 						:mention-busy="store.mention.injecting"
 						:mention-done="store.mention.injected"
 						@open-room="openRoom"
+						@open-decision="openDecisionCard"
 						@inject="store.requestInject"
 						@open-artifact="openArtifact"
 					>
@@ -773,6 +774,7 @@
 			:html="bodyHtml[expandedMessage.id]"
 			:room-local="expandedRoomLocal"
 			@copy="copy"
+			@open-decision="openDecisionCard"
 			@close="closeReader"
 		/>
 		<MiniOutboxDialog
@@ -1671,6 +1673,9 @@
 			},
 			openRoomDecision() {
 				const id = this.roomCardIds[0];
+				if (id) void decisionsFocusCard(id).catch(() => undefined);
+			},
+			openDecisionCard(id: string) {
 				if (id) void decisionsFocusCard(id).catch(() => undefined);
 			},
 			dismissHistoryReset() {

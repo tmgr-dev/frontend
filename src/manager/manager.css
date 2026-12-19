@@ -1526,6 +1526,37 @@ html.dark .manager mark {
 .manager .open-path {
 	border-radius: 4px;
 }
+.manager .decision-card-pill {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 6px;
+	margin: 0 1px;
+	border: 1px solid color-mix(in srgb, var(--brand-fg) 28%, transparent);
+	border-radius: 999px;
+	background: var(--brand-soft);
+	color: var(--brand-fg);
+	font-family: var(--font-mono);
+	font-size: 0.85em;
+	font-weight: 500;
+	line-height: 1.4;
+	vertical-align: baseline;
+	cursor: pointer;
+	word-break: break-all;
+	transition:
+		background-color 0.15s,
+		border-color 0.15s;
+}
+.manager .msg.owner .bubble .decision-card-pill {
+	background: color-mix(in srgb, var(--raised) 82%, transparent);
+}
+.manager .decision-card-pill:hover {
+	background: color-mix(in srgb, var(--brand-soft), var(--brand-fg) 14%);
+	border-color: color-mix(in srgb, var(--brand-fg) 50%, transparent);
+}
+.manager .decision-card-pill:focus-visible {
+	outline: 2px solid var(--ring);
+	outline-offset: 1px;
+}
 .manager .open-in-menu {
 	position: fixed;
 	z-index: 1100;

@@ -55,6 +55,7 @@
 						@start-and-resend="$emit('start-and-resend', $event)"
 						@copy-start-command="$emit('copy-start-command')"
 						@open-artifact="$emit('open-artifact', $event)"
+						@open-decision="$emit('open-decision', $event)"
 						@open-room="$emit('open-room', $event)"
 					>
 						<template #decision="slotProps">
@@ -270,6 +271,7 @@
 			'start-and-resend',
 			'copy-start-command',
 			'open-room',
+			'open-decision',
 			'inject',
 			'open-artifact',
 		],
