@@ -60,6 +60,7 @@ export const DOCS_UI = {
 		copyFailed: 'Could not copy to clipboard',
 		video: 'Video',
 		close: 'Close',
+		systemStatus: 'System Status',
 	},
 	ru: {
 		docs: 'Документация',
@@ -82,6 +83,7 @@ export const DOCS_UI = {
 		copyFailed: 'Не удалось скопировать',
 		video: 'Видео',
 		close: 'Закрыть',
+		systemStatus: 'Статус сервисов',
 	},
 } as const;
 

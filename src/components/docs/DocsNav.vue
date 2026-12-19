@@ -24,12 +24,32 @@
 				</li>
 			</ul>
 		</div>
+		<div class="border-t border-border pt-4">
+			<a
+				href="https://status.tmgr.dev"
+				target="_blank"
+				rel="noopener noreferrer"
+				class="flex items-center gap-2 rounded-md px-2 py-1.5 text-ink-subtle transition-colors hover:bg-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+				data-testid="docs-status-link"
+			>
+				<span
+					class="h-2 w-2 shrink-0 rounded-full bg-emerald-500 dark:bg-emerald-400"
+					aria-hidden="true"
+				/>
+				{{ ui.systemStatus }}
+			</a>
+		</div>
 	</div>
 </template>
 
 <script lang="ts">
-	import { docPath, type DocsLang, type DocsNavSection } from '@/utils/docs';
-	import { defineComponent, type PropType } from 'vue';
+	import {
+		docPath,
+		DOCS_UI,
+		type DocsLang,
+		type DocsNavSection,
+	} from '@/utils/docs';
+	import { computed, defineComponent, type PropType } from 'vue';
 
 	export default defineComponent({
 		name: 'DocsNav',
@@ -38,8 +58,9 @@
 			lang: { type: String as PropType<DocsLang>, required: true },
 			slug: { type: String, required: true },
 		},
-		setup() {
-			return { docPath };
+		setup(props) {
+			const ui = computed(() => DOCS_UI[props.lang]);
+			return { docPath, ui };
 		},
 	});
 </script>

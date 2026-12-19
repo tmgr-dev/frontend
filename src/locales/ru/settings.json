@@ -70,7 +70,8 @@
 		"version": "Версия {version}",
 		"moreTitle": "Ещё от автора",
 		"moreDescription": "Другие продукты от создателей TMGR.",
-		"cliLink": "Командная строка (tmgr)"
+		"cliLink": "Командная строка (tmgr)",
+		"statusLink": "Статус сервисов"
 	},
 	"theme": {
 		"title": "Тема",

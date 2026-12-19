@@ -697,6 +697,7 @@
 		"privacy": "Privacy",
 		"docs": "Docs",
 		"commandLine": "Command line",
+		"status": "Status",
 		"cookieSettings": "Cookie settings"
 	},
 	"privacySettings": {

@@ -111,6 +111,19 @@
 									>
 										{{ $t('settings.about.cliLink') }}
 									</a>
+									<a
+										href="https://status.tmgr.dev"
+										target="_blank"
+										rel="noopener noreferrer"
+										class="inline-flex w-fit items-center gap-2 text-primary hover:underline"
+										data-testid="settings-status-link"
+									>
+										<span
+											class="h-2 w-2 shrink-0 rounded-full bg-emerald-500 dark:bg-emerald-400"
+											aria-hidden="true"
+										/>
+										{{ $t('settings.about.statusLink') }}
+									</a>
 								</div>
 							</SettingsSection>
 							<TipsSettings />

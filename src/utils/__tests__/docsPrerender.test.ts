@@ -89,6 +89,10 @@ describe('docs prerender over the real docs', () => {
 			const navLinks = html.match(/data-testid="docs-nav-item"/g) ?? [];
 			expect(navLinks).toHaveLength(49);
 			expect(html).toContain(
+				'href="https://status.tmgr.dev" target="_blank" rel="noopener noreferrer"',
+			);
+			expect(html).toContain('data-testid="docs-status-link"');
+			expect(html).toContain(
 				`<a href="${docPath(page.lang, page.slug)}" aria-current="page"`,
 			);
 			expect(html).not.toMatch(/\{\{|<!--\s*component:/);
