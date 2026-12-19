@@ -1583,6 +1583,101 @@ describe('manager components', () => {
 		mounted.unmount();
 	});
 
+	it('Composer applies markdown list continuation, shortcuts, and respects send/menu/IME guards', async () => {
+		const sends: number[] = [];
+		let menuOpen = false;
+		const props = reactive({
+			modelValue: '- first',
+			'onUpdate:modelValue': (next: string) => {
+				props.modelValue = next;
+			},
+			onSend: () => sends.push(1),
+			onKeydown: (e: KeyboardEvent) => {
+				if (menuOpen && (e.key === 'Tab' || e.key === 'Enter')) {
+					e.preventDefault();
+				}
+			},
+		});
+		const mounted = mountDom('Composer', props);
+		const ta = mounted.el.querySelector('textarea')!;
+
+		ta.setSelectionRange(7, 7);
+		const shiftEnter = new KeyboardEvent('keydown', {
+			key: 'Enter',
+			shiftKey: true,
+			bubbles: true,
+			cancelable: true,
+		});
+		ta.dispatchEvent(shiftEnter);
+		await nextTick();
+		expect(shiftEnter.defaultPrevented).toBe(true);
+		expect(props.modelValue).toBe('- first\n- ');
+		expect(ta.selectionStart).toBe(10);
+		expect(ta.selectionEnd).toBe(10);
+		expect(sends).toEqual([]);
+
+		props.modelValue = 'hello world';
+		await nextTick();
+		ta.setSelectionRange(0, 5);
+		const boldEv = new KeyboardEvent('keydown', {
+			key: 'b',
+			metaKey: true,
+			bubbles: true,
+			cancelable: true,
+		});
+		ta.dispatchEvent(boldEv);
+		await nextTick();
+		expect(boldEv.defaultPrevented).toBe(true);
+		expect(props.modelValue).toBe('**hello** world');
+		expect(ta.selectionStart).toBe(2);
+		expect(ta.selectionEnd).toBe(7);
+
+		menuOpen = true;
+		props.modelValue = '- item';
+		await nextTick();
+		ta.setSelectionRange(6, 6);
+		const menuTab = new KeyboardEvent('keydown', {
+			key: 'Tab',
+			bubbles: true,
+			cancelable: true,
+		});
+		ta.dispatchEvent(menuTab);
+		await nextTick();
+		expect(menuTab.defaultPrevented).toBe(true);
+		expect(props.modelValue).toBe('- item');
+
+		const menuComposingEnter = new KeyboardEvent('keydown', {
+			key: 'Enter',
+			isComposing: true,
+			bubbles: true,
+			cancelable: true,
+		});
+		ta.dispatchEvent(menuComposingEnter);
+		expect(menuComposingEnter.defaultPrevented).toBe(false);
+		expect(sends).toEqual([]);
+
+		menuOpen = false;
+		const composingEnter = new KeyboardEvent('keydown', {
+			key: 'Enter',
+			isComposing: true,
+			bubbles: true,
+			cancelable: true,
+		});
+		ta.dispatchEvent(composingEnter);
+		expect(sends).toEqual([]);
+
+		const plainEnter = new KeyboardEvent('keydown', {
+			key: 'Enter',
+			bubbles: true,
+			cancelable: true,
+		});
+		ta.dispatchEvent(plainEnter);
+		expect(plainEnter.defaultPrevented).toBe(true);
+		expect(sends).toEqual([1]);
+
+		mounted.unmount();
+	});
+
 	it('SlashMenu groups commands, marks the active row and dangerous ones', async () => {
 		const commands: SlashCommand[] = [
 			{
