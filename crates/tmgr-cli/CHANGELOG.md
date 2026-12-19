@@ -1,3 +1,8 @@
+## 1.0.275
+
+- Link (`tmgr-link` / `tmgr link test --json`): emit the follower-side `leader_name` in `hello` and `shell_disabled` errors so clients display the exact `tmgr link scope <leader> --allow-shell` command instead of a placeholder.
+- CLI (`tmgr manager machine show`): fixed pairing hint to reference `tmgr manager machine add` instead of the removed `tmgr runner manager machine add`.
+
 ## 1.0.274
 
 - Runner (`ptyrelay`): send a compact screen + 200-line colored scrollback-tail ANSI snapshot on initial raw attach/resync instead of replaying the full historical raw log from cursor 0 (instant PTY open for `agy` sessions on Desktop and Mobile).

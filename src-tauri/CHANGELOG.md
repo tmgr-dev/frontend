@@ -1,3 +1,10 @@
+## 0.9.348 — 2026-12-19
+
+- Desktop navigation: fixed Cmd/Alt-Tab, Dock activation, and tray "Open" kicking you out of Manager / Decisions / Outbox / Terminal back to Tasks, and persisted the last active rail screen across restarts.
+- Desktop task windows: opening a task from the top timer, hotkeys, links, or plugins now opens in a separate native window whenever you are on a docked screen or outside Tasks List / Board (never trapped behind Manager Chat).
+- Manager Chat: auto-focus the message composer on window focus, room switch, and PTY-to-Chat toggle without stealing focus from dialogs, search, or text selections; fixed remote machine pairing (`tmgr manager machine show|add`).
+- Terminal: show the real follower-side leader name with a one-click Copy button for `tmgr link scope <leader> --allow-shell` (bundled CLI `1.0.275`).
+
 ## 0.9.347 — 2026-12-19
 
 - Manager Chat Plugin API (`tmgr.managerChat` v1.15): external inbox plugins (`tmgr-tg-inbox`, `tmgr-rc-inbox`, `tmgr-slack-inbox`) can register chat providers with collapsible sidebar sections, unread badges, Pin/Unpin, search, and separate `Cmd/Ctrl+Click` windows.
