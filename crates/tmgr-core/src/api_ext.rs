@@ -1,7 +1,7 @@
 use crate::api::{items, map_error, parse, unexpected, unwrap_data, Client};
 use crate::error::Result;
 use crate::pages::ApiPage;
-use crate::routines::ApiRoutine;
+use crate::routines::{ApiRoutine, ApiRoutineTask};
 use crate::runs::ApiRun;
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -212,6 +212,52 @@ impl Client {
         self.request(
             Method::POST,
             &format!("/api/daily-routines/tasks/{task_id}/instances/{instance_id}/complete"),
+            &[],
+            None,
+            "tasks:write",
+        )
+        .map(|_| ())
+    }
+
+    pub fn create_routine(&self, body: &Value, recurring: bool) -> Result<ApiRoutineTask> {
+        let path = if recurring {
+            "/api/daily-routines/tasks/recurring"
+        } else {
+            "/api/daily-routines/tasks"
+        };
+        parse(unwrap_data(self.request(
+            Method::POST,
+            path,
+            &[],
+            Some(body),
+            "tasks:create",
+        )?))
+    }
+
+    pub fn get_routine(&self, task_id: u64) -> Result<ApiRoutineTask> {
+        parse(unwrap_data(self.request(
+            Method::GET,
+            &format!("/api/daily-routines/tasks/{task_id}"),
+            &[],
+            None,
+            "tasks:read",
+        )?))
+    }
+
+    pub fn update_routine(&self, task_id: u64, body: &Value) -> Result<ApiRoutineTask> {
+        parse(unwrap_data(self.request(
+            Method::PUT,
+            &format!("/api/daily-routines/tasks/{task_id}"),
+            &[],
+            Some(body),
+            "tasks:write",
+        )?))
+    }
+
+    pub fn delete_routine(&self, task_id: u64) -> Result<()> {
+        self.request(
+            Method::DELETE,
+            &format!("/api/daily-routines/tasks/{task_id}"),
             &[],
             None,
             "tasks:write",

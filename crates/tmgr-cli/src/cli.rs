@@ -374,9 +374,48 @@ pub struct AddArgs {
     /// Status name (default: the workspace's default status)
     #[arg(short, long, value_name = "NAME")]
     pub status: Option<String>,
+    /// Inline description text
+    #[arg(long, value_name = "TEXT", conflicts_with = "desc_file")]
+    pub desc: Option<String>,
     /// Read the description from a file (up to 64 KiB)
     #[arg(long, value_name = "FILE", value_parser = crate::paths::PathArg)]
     pub desc_file: Option<std::path::PathBuf>,
+    /// Create a daily routine instead of a regular task
+    #[arg(long)]
+    pub routine: bool,
+    /// Recurrence frequency (requires --routine)
+    #[arg(long, value_enum)]
+    pub repeat: Option<RoutineRepeat>,
+    /// Recurrence interval, e.g. 2 for every 2 days/weeks (requires --routine --repeat)
+    #[arg(long, value_name = "N")]
+    pub interval: Option<u32>,
+    /// Day(s) for recurrence: mon,wed,fri for weekly or 1..31 for monthly/yearly (requires --routine --repeat)
+    #[arg(long, value_name = "SPEC")]
+    pub day: Option<String>,
+    /// Month number 1..12 for yearly recurrence (requires --routine --repeat yearly)
+    #[arg(long, value_name = "1-12")]
+    pub month: Option<u32>,
+    /// Scheduled time, HH:MM (requires --routine)
+    #[arg(long, value_name = "HH:MM")]
+    pub time: Option<String>,
+    /// Reminder lead time before scheduled time, e.g. 15, 15m, 1h (requires --routine --repeat)
+    #[arg(long, value_name = "DURATION")]
+    pub remind: Option<String>,
+    /// Initial scheduled date, YYYY-MM-DD (requires --routine)
+    #[arg(long, value_name = "DATE")]
+    pub date: Option<String>,
+    /// Pattern start date, YYYY-MM-DD (requires --routine --repeat)
+    #[arg(long, value_name = "DATE")]
+    pub start: Option<String>,
+    /// Pattern end date, YYYY-MM-DD (requires --routine --repeat)
+    #[arg(long, value_name = "DATE")]
+    pub end: Option<String>,
+    /// Expected duration in minutes (requires --routine)
+    #[arg(long, value_name = "MIN")]
+    pub duration: Option<u32>,
+    /// Priority: high, medium or low
+    #[arg(long, value_name = "LEVEL")]
+    pub priority: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -535,6 +574,119 @@ pub struct TodayArgs {
     pub mine: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum RoutineRepeat {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum RoutineUpdateRepeat {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+    None,
+}
+
+#[derive(Args)]
+pub struct RoutineAddArgs {
+    /// Routine title, or `-` to read it from stdin (first line title, rest description)
+    pub title: String,
+    /// Recurrence frequency
+    #[arg(long, value_enum)]
+    pub repeat: Option<RoutineRepeat>,
+    /// Recurrence interval, e.g. 2 for every 2 days/weeks (requires --repeat)
+    #[arg(long, value_name = "N")]
+    pub interval: Option<u32>,
+    /// Day(s) for recurrence: mon,wed,fri for weekly or 1..31 for monthly/yearly
+    #[arg(long, value_name = "SPEC")]
+    pub day: Option<String>,
+    /// Month number 1..12 for yearly recurrence
+    #[arg(long, value_name = "1-12")]
+    pub month: Option<u32>,
+    /// Scheduled time, HH:MM
+    #[arg(long, value_name = "HH:MM")]
+    pub time: Option<String>,
+    /// Reminder lead time before scheduled time, e.g. 15, 15m, 1h (requires --repeat)
+    #[arg(long, value_name = "DURATION")]
+    pub remind: Option<String>,
+    /// Initial scheduled date, YYYY-MM-DD
+    #[arg(long, value_name = "DATE")]
+    pub date: Option<String>,
+    /// Pattern start date, YYYY-MM-DD (requires --repeat)
+    #[arg(long, value_name = "DATE")]
+    pub start: Option<String>,
+    /// Pattern end date, YYYY-MM-DD (requires --repeat)
+    #[arg(long, value_name = "DATE")]
+    pub end: Option<String>,
+    /// Expected duration in minutes
+    #[arg(long, value_name = "MIN")]
+    pub duration: Option<u32>,
+    /// Priority: high, medium or low
+    #[arg(long, value_name = "LEVEL")]
+    pub priority: Option<String>,
+    /// Inline description text
+    #[arg(long, value_name = "TEXT", conflicts_with = "desc_file")]
+    pub desc: Option<String>,
+    /// Read the description from a file (up to 64 KiB)
+    #[arg(long, value_name = "FILE", value_parser = crate::paths::PathArg)]
+    pub desc_file: Option<std::path::PathBuf>,
+}
+
+#[derive(Args)]
+pub struct RoutineUpdateArgs {
+    /// Routine task ID
+    pub id: String,
+    /// New title
+    #[arg(long, value_name = "TEXT")]
+    pub title: Option<String>,
+    /// Inline description text
+    #[arg(long, value_name = "TEXT", conflicts_with = "desc_file")]
+    pub desc: Option<String>,
+    /// Read the description from a file (up to 64 KiB)
+    #[arg(long, value_name = "FILE", value_parser = crate::paths::PathArg)]
+    pub desc_file: Option<std::path::PathBuf>,
+    /// Routine category: work, health, learn, home, social or none
+    #[arg(long, value_name = "CAT")]
+    pub category: Option<String>,
+    /// Priority: high, medium or low
+    #[arg(long, value_name = "LEVEL")]
+    pub priority: Option<String>,
+    /// Recurrence frequency, or `none` to remove recurrence
+    #[arg(long, value_enum)]
+    pub repeat: Option<RoutineUpdateRepeat>,
+    /// Recurrence interval (>= 1)
+    #[arg(long, value_name = "N")]
+    pub interval: Option<u32>,
+    /// Day(s) for recurrence: mon,wed,fri for weekly or 1..31 for monthly/yearly
+    #[arg(long, value_name = "SPEC")]
+    pub day: Option<String>,
+    /// Month number 1..12 for yearly recurrence
+    #[arg(long, value_name = "1-12")]
+    pub month: Option<u32>,
+    /// Scheduled time, HH:MM
+    #[arg(long, value_name = "HH:MM")]
+    pub time: Option<String>,
+    /// Reminder lead time before scheduled time, e.g. 15, 15m, 1h
+    #[arg(long, value_name = "DURATION")]
+    pub remind: Option<String>,
+    /// Scheduled date for an instance, YYYY-MM-DD
+    #[arg(long, value_name = "DATE")]
+    pub date: Option<String>,
+    /// Pattern start date, YYYY-MM-DD
+    #[arg(long, value_name = "DATE")]
+    pub start: Option<String>,
+    /// Pattern end date, YYYY-MM-DD
+    #[arg(long, value_name = "DATE")]
+    pub end: Option<String>,
+    /// Expected duration in minutes
+    #[arg(long, value_name = "MIN")]
+    pub duration: Option<u32>,
+}
+
 #[derive(Subcommand)]
 pub enum RoutineCommand {
     /// List routines due on a day
@@ -542,6 +694,22 @@ pub enum RoutineCommand {
         /// Day to show, YYYY-MM-DD (default: today)
         #[arg(long, value_name = "DATE")]
         date: Option<String>,
+    },
+    /// Create a routine (`-` reads title and description from stdin)
+    #[command(visible_alias = "create")]
+    Add(RoutineAddArgs),
+    /// Show a routine task
+    Show {
+        /// Routine task ID
+        id: String,
+    },
+    /// Update a routine task or its recurrence pattern
+    Update(RoutineUpdateArgs),
+    /// Delete a routine task permanently
+    #[command(visible_alias = "delete")]
+    Rm {
+        /// Routine task ID
+        id: String,
     },
     /// Mark a routine done (ID as shown by `routine list`)
     Done {
