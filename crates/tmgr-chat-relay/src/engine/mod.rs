@@ -2208,6 +2208,18 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
                     return None;
                 }
                 if !self.owns(&msg.room) {
+                    if self.scope == RoomScope::Local
+                        && !self.cfg.local_machine.is_empty()
+                        && msg.author.kind == AuthorKind::Owner
+                    {
+                        let from_kind = sender_kind(c, &opened.from, &opened.from_fp);
+                        self.s.dropped_foreign_owner_chat(
+                            &opened.from,
+                            from_kind,
+                            &msg.id,
+                            &msg.room,
+                        );
+                    }
                     c.drop_reason = Some("room not owned by this machine");
                     return None;
                 }

@@ -459,6 +459,15 @@ impl Client {
         self.call(method::RUNNER_STOP, Value::Null).map(drop)
     }
 
+    pub fn stop_with(&mut self, actor: &str, reason: &str) -> io::Result<()> {
+        let params = tmgr_ipc::api::RunnerStopParams {
+            actor: Some(actor.to_owned()),
+            reason: Some(reason.to_owned()),
+        };
+        self.call(method::RUNNER_STOP, to_params(&params)?)
+            .map(drop)
+    }
+
     pub fn layout_get(&mut self) -> io::Result<Value> {
         self.call(method::LAYOUT_GET, Value::Null)
     }

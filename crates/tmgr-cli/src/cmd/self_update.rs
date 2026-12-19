@@ -40,11 +40,13 @@ struct RealRunnerCli {
 }
 
 impl RealRunnerCli {
-    fn run_args(&self, args: &[&str]) -> std::io::Result<CmdOut> {
-        let out = Command::new(&self.exe)
-            .args(args)
-            .stdin(Stdio::null())
-            .output()?;
+    fn run_args(&self, args: &[&str], envs: &[(&str, &str)]) -> std::io::Result<CmdOut> {
+        let mut cmd = Command::new(&self.exe);
+        cmd.args(args).stdin(Stdio::null());
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let out = cmd.output()?;
         Ok(CmdOut {
             ok: out.status.success(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -55,15 +57,21 @@ impl RealRunnerCli {
 
 impl RunnerCli for RealRunnerCli {
     fn status_json(&mut self) -> std::io::Result<CmdOut> {
-        self.run_args(&["--json", "--no-color", "runner", "status"])
+        self.run_args(&["--json", "--no-color", "runner", "status"], &[])
     }
 
     fn restart_json(&mut self) -> std::io::Result<CmdOut> {
-        self.run_args(&["--json", "--no-color", "runner", "restart", "--if-running"])
+        self.run_args(
+            &["--json", "--no-color", "runner", "restart", "--if-running"],
+            &[
+                ("TMGR_RUNNER_STOP_ACTOR", "cli:self-update"),
+                ("TMGR_RUNNER_STOP_REASON", "self-update"),
+            ],
+        )
     }
 
     fn status_human(&mut self) -> std::io::Result<CmdOut> {
-        self.run_args(&["--no-color", "runner", "status"])
+        self.run_args(&["--no-color", "runner", "status"], &[])
     }
 }
 

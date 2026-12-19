@@ -899,3 +899,75 @@ fn deliver_ingests_exactly_when_the_sink_accepts_owner_input_for_that_kind() {
         assert_eq!(ingested, expected, "{kind:?}");
     }
 }
+
+#[test]
+fn foreign_machine_owner_message_from_desktop_or_terminal_is_rejected_explicitly() {
+    for kind in ["desktop", "terminal"] {
+        let (sink, told) = told_sink(IngestError::Invalid("unused".into()));
+        let m = msg(AuthorKind::Owner, "mx_ffffffffffffffff", None);
+        assert_eq!(sink.deliver("dev-9", Some(kind), m.clone()), Ok(()));
+        assert_eq!(
+            *told.lock().unwrap(),
+            [(
+                "dev-9".to_owned(),
+                m.id,
+                crate::chat::REJECT_WRONG_MACHINE.to_owned(),
+            )],
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn foreign_machine_owner_message_from_mobile_or_non_owner_gets_no_failed_receipt() {
+    let (sink, told) = told_sink(IngestError::Invalid("unused".into()));
+    sink.deliver(
+        "dev-9",
+        Some("mobile"),
+        msg(AuthorKind::Owner, "mx_ffffffffffffffff", None),
+    )
+    .unwrap();
+    sink.deliver(
+        "dev-9",
+        Some("desktop"),
+        msg(AuthorKind::Manager, "mx_ffffffffffffffff", None),
+    )
+    .unwrap();
+    assert!(told.lock().unwrap().is_empty());
+}
+
+#[test]
+fn dropped_foreign_owner_chat_hook_rejects_desktop_and_terminal_only() {
+    let room = RoomRef::session("mx_ffffffffffffffff", "s_abcdefghij");
+    for kind in ["desktop", "terminal"] {
+        let (sink, told) = told_sink(IngestError::Invalid("unused".into()));
+        sink.dropped_foreign_owner_chat("dev-7", Some(kind), "m_1234567890ab", &room);
+        assert_eq!(
+            *told.lock().unwrap(),
+            [(
+                "dev-7".to_owned(),
+                "m_1234567890ab".to_owned(),
+                crate::chat::REJECT_WRONG_MACHINE.to_owned(),
+            )],
+            "{kind}"
+        );
+    }
+    let (sink, told) = told_sink(IngestError::Invalid("unused".into()));
+    sink.dropped_foreign_owner_chat("dev-7", Some("mobile"), "m_1234567890ab", &room);
+    sink.dropped_foreign_owner_chat("dev-7", None, "m_1234567890ab", &room);
+    assert!(told.lock().unwrap().is_empty());
+
+    let told_empty = Arc::new(Mutex::new(Vec::new()));
+    let log_empty = told_empty.clone();
+    let empty_sink = RelaySink::new(String::new(), Box::new(|_, _| stored())).with_give_up(
+        Box::new(move |device, id, reason| {
+            log_empty
+                .lock()
+                .unwrap()
+                .push((device.to_owned(), id.to_owned(), reason.to_owned()))
+        }),
+    );
+    let m = msg(AuthorKind::Owner, "mx_ffffffffffffffff", None);
+    assert_eq!(empty_sink.deliver("dev-7", Some("desktop"), m), Ok(()));
+    assert!(told_empty.lock().unwrap().is_empty());
+}

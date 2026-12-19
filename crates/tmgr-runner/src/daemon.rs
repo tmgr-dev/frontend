@@ -392,8 +392,100 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+pub(crate) fn format_log_ts(ms: u64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms as i64)
+        .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_else(|| (ms / 1000).to_string())
+}
+
+pub(crate) fn format_log_line(ms: u64, msg: &str) -> String {
+    format!("{} {msg}", format_log_ts(ms))
+}
+
+pub(crate) fn sanitize_audit_field(raw: &str, fallback: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_' | '.' | '(' | ')' | '=')
+        })
+        .take(64)
+        .collect();
+    if cleaned.is_empty() {
+        fallback.to_owned()
+    } else {
+        cleaned
+    }
+}
+
+pub(crate) fn runner_stop_audit(
+    client: &str,
+    params: &tmgr_ipc::api::RunnerStopParams,
+) -> (String, &'static str) {
+    let actor = if client == CLIENT_CLI {
+        match params.actor.as_deref() {
+            Some("cli:self-update") => "cli:self-update".to_owned(),
+            Some("cli:runner-stop") => "cli:runner-stop".to_owned(),
+            Some("cli:runner-restart") => "cli:runner-restart".to_owned(),
+            _ => CLIENT_CLI.to_owned(),
+        }
+    } else {
+        sanitize_audit_field(client, "unknown")
+    };
+    let reason = match params.reason.as_deref() {
+        Some("self-update") if client == CLIENT_CLI => "self-update",
+        Some("manual-stop") => "manual-stop",
+        Some("restart") => "restart",
+        _ => "ipc-stop",
+    };
+    (actor, reason)
+}
+
+pub(crate) fn format_audit(actor: &str, reason: &str) -> String {
+    format!(
+        "actor={} reason={}",
+        sanitize_audit_field(actor, "unknown"),
+        sanitize_audit_field(reason, "unspecified"),
+    )
+}
+
+pub(crate) fn remote_actor(kind: Option<PermitSenderKind>, device: &str) -> String {
+    let prefix = match kind {
+        Some(PermitSenderKind::Desktop) => "desktop",
+        Some(PermitSenderKind::Mobile) => "mobile",
+        None => "remote",
+    };
+    let short: String = device
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(8)
+        .collect();
+    if short.is_empty() {
+        prefix.to_owned()
+    } else {
+        format!("{prefix}:{short}")
+    }
+}
+
+pub(crate) fn signal_name(sig: i32) -> &'static str {
+    match sig {
+        libc::SIGINT => "SIGINT",
+        libc::SIGTERM => "SIGTERM",
+        libc::SIGKILL => "SIGKILL",
+        libc::SIGHUP => "SIGHUP",
+        _ => "SIGNAL",
+    }
+}
+
+pub(crate) fn exit_reason(code: Option<i32>, signal: Option<i32>) -> String {
+    match (code, signal) {
+        (Some(c), _) => format!("exited(code={c})"),
+        (None, Some(s)) => format!("exited(signal={s})"),
+        (None, None) => "exited(unknown)".to_owned(),
+    }
+}
+
 pub(crate) fn log(msg: &str) {
-    eprintln!("{} {msg}", now_ms() / 1000);
+    eprintln!("{}", format_log_line(now_ms(), msg));
 }
 
 #[derive(Debug)]
@@ -650,6 +742,8 @@ struct RunExtra {
     unrestricted: bool,
     staged_handoff: Option<StagedHandoff>,
     handoff_md_from_prompt: Option<String>,
+    audit_actor: Option<String>,
+    audit_reason: Option<String>,
 }
 
 #[derive(Clone)]
@@ -2533,8 +2627,11 @@ impl Session {
             if changed.is_some() {
                 i.meta.exit_signal = e.signal;
                 log(&format!(
-                    "session {} exited code={:?} signal={:?}",
-                    self.id, e.code, e.signal
+                    "session {} exited code={:?} signal={:?} {}",
+                    self.id,
+                    e.code,
+                    e.signal,
+                    format_audit("shim", &exit_reason(e.code, e.signal))
                 ));
             }
             out.extend(changed)
@@ -3107,6 +3204,7 @@ struct Runner {
     external_lock: Mutex<()>,
     layout_lock: Mutex<()>,
     stop: AtomicBool,
+    stop_audit: Mutex<Option<String>>,
     conns: Arc<AtomicUsize>,
     pending: Arc<AtomicUsize>,
     lifecycle_workers: Arc<AtomicUsize>,
@@ -4232,12 +4330,14 @@ impl Runner {
                 if !valid_session_id(&q.id) {
                     return Err(api(ErrorCode::InvalidParams, "invalid session id"));
                 }
-                self.resume_session(&q).map(|r| to_json(&r))
+                self.resume_session_as(&q, None, &conn.client, "session-resume")
+                    .map(|r| to_json(&r))
             }
             method::SESSIONS_FORK => {
                 let q: ForkParams = params(p)?;
                 check_link_caller(&conn.client, q.origin.as_ref(), "sessions.fork")?;
-                self.fork_session(q).map(|r| to_json(&r))
+                self.fork_session_as(q, &conn.client, "session-fork")
+                    .map(|r| to_json(&r))
             }
             method::ORIGIN_REVOKE => {
                 if conn.client != CLIENT_CLI {
@@ -4272,7 +4372,7 @@ impl Runner {
                     )
                 })?;
                 let reason = kill_reason(p)?;
-                self.signal_session(&s, sig, reason.as_deref());
+                self.signal_session_as(&s, sig, &conn.client, "user-stop", reason.as_deref());
                 Ok(Value::Null)
             }
             method::AUTOPILOT_START => {
@@ -4445,7 +4545,7 @@ impl Runner {
                 if let Some(s) = self.session(&id) {
                     self.guard_shell(conn, &s, p)?;
                 }
-                self.remove(&id)?;
+                self.remove_as(&id, &conn.client, "user-remove")?;
                 restore::forget(&self.intents(), &id);
                 Ok(Value::Null)
             }
@@ -4525,8 +4625,31 @@ impl Runner {
     }
 
     fn signal_session(&self, s: &Session, sig: i32, reason: Option<&str>) {
+        let audit_reason = match reason {
+            Some("team lead exited") => "team-lead-exited",
+            Some("link shell access revoked") => "link-shell-revoked",
+            Some(r) if r.starts_with("switched to ") => "switch-agent",
+            _ => "signal",
+        };
+        self.signal_session_as(s, sig, "daemon", audit_reason, reason);
+    }
+
+    pub(super) fn signal_session_as(
+        &self,
+        s: &Session,
+        sig: i32,
+        actor: &str,
+        audit_reason: &str,
+        halt_reason: Option<&str>,
+    ) {
         let id = s.sig_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        s.halt(reason);
+        log(&format!(
+            "session {} signal {} {}",
+            s.id,
+            signal_name(sig),
+            format_audit(actor, audit_reason)
+        ));
+        s.halt(halt_reason);
         autorestore::mark_stopped(&self.sdir(&s.id));
         s.shim_msg(&ToShim::Signal { sig, id });
         restore::forget(&self.intents(), &s.id);
@@ -4909,9 +5032,13 @@ impl Runner {
                 }
                 self.carry_checkpoints(old, &session.id);
                 if self.session(old).is_some_and(|s| s.is_exited()) {
-                    let _ = self.remove(old);
+                    let _ = self.remove_as(old, "daemon", "replaced-by-restore");
                 }
-                log(&format!("session {old} restored as {}", session.id));
+                log(&format!(
+                    "session {old} restored as {} {}",
+                    session.id,
+                    format_audit("cli", "run-restore")
+                ));
                 Ok(RestoredRun {
                     session,
                     resumed,
@@ -4926,13 +5053,23 @@ impl Runner {
     }
 
     fn resume_session(self: &Arc<Self>, q: &ResumeParams) -> Result<RestoredRun, ApiErr> {
-        self.resume_session_noted(q, None)
+        self.resume_session_as(q, None, "daemon", "session-resume")
     }
 
     fn resume_session_noted(
         self: &Arc<Self>,
         q: &ResumeParams,
         note: Option<&str>,
+    ) -> Result<RestoredRun, ApiErr> {
+        self.resume_session_as(q, note, "auto-restore", "runner-restart")
+    }
+
+    pub(super) fn resume_session_as(
+        self: &Arc<Self>,
+        q: &ResumeParams,
+        note: Option<&str>,
+        actor: &str,
+        reason: &str,
     ) -> Result<RestoredRun, ApiErr> {
         let (old, cols, rows) = (q.id.as_str(), q.cols, q.rows);
         let s = self.session(old).ok_or_else(|| self.no_such_session(old))?;
@@ -5033,9 +5170,13 @@ impl Runner {
         };
         restore::forget(&self.intents(), old);
         self.carry_checkpoints(old, &info.id);
-        let _ = self.remove_session(old);
+        let _ = self.remove_session_as(old, actor, "replaced-by-resume");
         if note.is_none() {
-            log(&format!("session {old} resumed as {} ({via})", info.id));
+            log(&format!(
+                "session {old} resumed as {} ({via}) {}",
+                info.id,
+                format_audit(actor, reason)
+            ));
         }
         Ok(RestoredRun {
             session: info,
@@ -5083,7 +5224,12 @@ impl Runner {
         })
     }
 
-    fn fork_session(self: &Arc<Self>, mut q: ForkParams) -> Result<RestoredRun, ApiErr> {
+    pub(super) fn fork_session_as(
+        self: &Arc<Self>,
+        mut q: ForkParams,
+        actor: &str,
+        reason: &str,
+    ) -> Result<RestoredRun, ApiErr> {
         if !valid_session_id(&q.id) {
             return Err(api(ErrorCode::InvalidParams, "invalid session id"));
         }
@@ -5201,7 +5347,12 @@ impl Runner {
             }),
             None,
         )?;
-        log(&format!("session {} forked from {} ({via})", info.id, q.id));
+        log(&format!(
+            "session {} forked from {} ({via}) {}",
+            info.id,
+            q.id,
+            format_audit(actor, reason)
+        ));
         Ok(RestoredRun {
             session: info,
             resumed,
@@ -5883,6 +6034,8 @@ impl Runner {
             unrestricted: grant.is_some(),
             staged_handoff,
             handoff_md_from_prompt: None,
+            audit_actor: None,
+            audit_reason: restore_from.map(|_| "run-restore".to_owned()),
         };
         if plan.restricted {
             extra.egress = Some(
@@ -6085,7 +6238,12 @@ impl Runner {
                 api(ErrorCode::UnknownProfile, what)
             })?),
         };
-        self.create_with(req, (None, None, None), (prof, &RunExtra::default()), None)
+        let extra = RunExtra {
+            audit_actor: Some(CLIENT_CLI.to_owned()),
+            audit_reason: Some("session-create".to_owned()),
+            ..RunExtra::default()
+        };
+        self.create_with(req, (None, None, None), (prof, &extra), None)
     }
 
     fn is_exempt_dir(&self, dir: &bundle::Dir) -> bool {
@@ -6716,7 +6874,31 @@ impl Runner {
             self.cfg.version.clone(),
         );
         session.install_artifact_sock(art_sock);
-        log(&format!("session {id} created: {}", req.argv[0]));
+        let default_actor = if extra.spawn_card.is_some() {
+            "manager-rpc"
+        } else if origin.is_some() {
+            CLIENT_WORKER
+        } else {
+            "daemon"
+        };
+        let default_reason = if extra.fork.is_some() {
+            "session-fork"
+        } else if extra.resume_of.is_some() {
+            "session-resume"
+        } else if extra.handoff_from.is_some() {
+            "switch-agent"
+        } else if extra.spawn_card.is_some() {
+            "manager-spawn"
+        } else if extra.manager {
+            "manager-create"
+        } else {
+            "session-create"
+        };
+        let audit = format_audit(
+            extra.audit_actor.as_deref().unwrap_or(default_actor),
+            extra.audit_reason.as_deref().unwrap_or(default_reason),
+        );
+        log(&format!("session {id} created: {} {audit}", req.argv[0]));
         Ok(session.info())
     }
 
@@ -6838,7 +7020,7 @@ impl Runner {
         Ok(())
     }
 
-    fn remove(&self, id: &str) -> Result<(), ApiErr> {
+    pub(super) fn remove_as(&self, id: &str, actor: &str, reason: &str) -> Result<(), ApiErr> {
         if self
             .session(id)
             .is_some_and(|s| s.resuming.load(Ordering::SeqCst))
@@ -6848,10 +7030,10 @@ impl Runner {
                 "a resume of this session is in progress",
             ));
         }
-        self.remove_session(id)
+        self.remove_session_as(id, actor, reason)
     }
 
-    fn remove_session(&self, id: &str) -> Result<(), ApiErr> {
+    fn remove_session_as(&self, id: &str, actor: &str, reason: &str) -> Result<(), ApiErr> {
         let s = self
             .session(id)
             .ok_or_else(|| api(ErrorCode::NotFound, "no such session"))?;
@@ -6883,7 +7065,10 @@ impl Runner {
         let s_dir = self.cfg.dir.join("s");
         let _ = fs::remove_file(s_dir.join(format!("{id}.sock")));
         let _ = fs::remove_file(s_dir.join(format!("{id}.addr")));
-        log(&format!("session {id} removed"));
+        log(&format!(
+            "session {id} removed {}",
+            format_audit(actor, reason)
+        ));
         Ok(())
     }
 
@@ -6957,7 +7142,10 @@ impl Runner {
                         s.nudge();
                     });
                 }
-                log(&format!("session {id} adopted"));
+                log(&format!(
+                    "session {id} adopted {}",
+                    format_audit("daemon", "startup-adopt")
+                ));
             }
             Err(e) => {
                 session.load_dead();
@@ -7302,7 +7490,13 @@ impl Runner {
                 }
                 Frame::Json(v) => match serde_json::from_value::<ClientMsg>(v) {
                     Ok(ClientMsg::Request(req)) => {
-                        let stop = req.method == method::RUNNER_STOP;
+                        let stop_audit = if req.method == method::RUNNER_STOP {
+                            let p: tmgr_ipc::api::RunnerStopParams =
+                                serde_json::from_value(req.params.clone()).unwrap_or_default();
+                            Some(runner_stop_audit(&conn.client, &p))
+                        } else {
+                            None
+                        };
                         let resp = self.respond(&conn, req);
                         if conn.write(&ServerMsg::Response(resp)).is_err() {
                             break;
@@ -7317,9 +7511,15 @@ impl Runner {
                             let (rt, conn) = (self.clone(), conn.clone());
                             thread::spawn(move || rt.chat_pusher(&conn, rx));
                         }
-                        if stop {
-                            log("stop requested");
-                            self.stop.store(true, Ordering::SeqCst);
+                        if let Some((actor, reason)) = stop_audit {
+                            let audit = format_audit(&actor, reason);
+                            let mut slot = lock(&self.stop_audit);
+                            if slot.is_none() {
+                                *slot = Some(audit.clone());
+                                self.stop.store(true, Ordering::SeqCst);
+                                drop(slot);
+                                log(&format!("stop requested {audit}"));
+                            }
                         }
                     }
                     Ok(ClientMsg::Resize(r)) => {
@@ -7477,6 +7677,7 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
         external_lock: Mutex::new(()),
         layout_lock: Mutex::new(()),
         stop: AtomicBool::new(false),
+        stop_audit: Mutex::new(None),
         conns: Arc::new(AtomicUsize::new(0)),
         pending: Arc::new(AtomicUsize::new(0)),
         lifecycle_workers: Arc::new(AtomicUsize::new(0)),
@@ -7494,7 +7695,11 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
         capture_fast_until: Mutex::new(None),
         dialog_seen: Mutex::new(HashMap::new()),
     });
-    log(&format!("runner {} starting", cfg.version));
+    log(&format!(
+        "runner {} starting {}",
+        cfg.version,
+        format_audit("daemon", "startup")
+    ));
     let intents = rt.intents();
     restore::recover_claims(&intents);
     let exits = rt.hub.subscribe();
@@ -7586,6 +7791,18 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
     });
 
     while !rt.stop.load(Ordering::SeqCst) {
+        let term_sig = autorestore::received_term_signal();
+        if term_sig != 0 {
+            let audit = format_audit(&format!("signal:{}", signal_name(term_sig)), "signal");
+            let mut slot = lock(&rt.stop_audit);
+            if slot.is_none() {
+                *slot = Some(audit.clone());
+                rt.stop.store(true, Ordering::SeqCst);
+                drop(slot);
+                log(&format!("stop requested {audit}"));
+            }
+            break;
+        }
         match listener.accept() {
             Ok((stream, _)) => {
                 if stream.set_nonblocking(false).is_err() {
@@ -7632,7 +7849,10 @@ pub fn serve(cfg: RunnerConfig) -> io::Result<()> {
         }
     }
     let _ = fs::remove_file(cfg.dir.join("runner.pid"));
-    log("runner stopped");
+    let stop_audit = lock(&rt.stop_audit)
+        .clone()
+        .unwrap_or_else(|| format_audit("daemon", "shutdown"));
+    log(&format!("runner stopped {stop_audit}"));
     Ok(())
 }
 
@@ -8868,6 +9088,7 @@ mod tests {
             external_lock: Mutex::new(()),
             layout_lock: Mutex::new(()),
             stop: AtomicBool::new(false),
+            stop_audit: Mutex::new(None),
             conns: Arc::new(AtomicUsize::new(0)),
             pending: Arc::new(AtomicUsize::new(0)),
             lifecycle_workers: Arc::new(AtomicUsize::new(0)),
@@ -11709,6 +11930,7 @@ mod tests {
             external_lock: Mutex::new(()),
             layout_lock: Mutex::new(()),
             stop: AtomicBool::new(false),
+            stop_audit: Mutex::new(None),
             conns: Arc::new(AtomicUsize::new(0)),
             pending: Arc::new(AtomicUsize::new(0)),
             lifecycle_workers: Arc::new(AtomicUsize::new(0)),
@@ -11850,6 +12072,7 @@ mod tests {
             external_lock: Mutex::new(()),
             layout_lock: Mutex::new(()),
             stop: AtomicBool::new(false),
+            stop_audit: Mutex::new(None),
             conns: Arc::new(AtomicUsize::new(0)),
             pending: Arc::new(AtomicUsize::new(0)),
             lifecycle_workers: Arc::new(AtomicUsize::new(0)),
@@ -13002,5 +13225,69 @@ mod tests {
         mark_agent_foreground(&s_draft);
         s_draft.tick();
         assert!(drain_shim_inputs(&rx_draft).is_empty());
+    }
+
+    #[test]
+    fn lifecycle_audit_timestamp_and_fields_format_cleanly() {
+        assert_eq!(format_log_ts(1_797_671_728_000), "2026-12-19T09:15:28Z");
+        assert_eq!(
+            format_log_line(
+                1_797_671_728_000,
+                "stop requested actor=cli:self-update reason=self-update"
+            ),
+            "2026-12-19T09:15:28Z stop requested actor=cli:self-update reason=self-update"
+        );
+        assert_eq!(
+            format_audit("cli:self-update", "self-update"),
+            "actor=cli:self-update reason=self-update"
+        );
+        assert_eq!(
+            format_audit("bad\n\u{202E}actor name", "   "),
+            "actor=badactorname reason=unspecified"
+        );
+        assert_eq!(
+            runner_stop_audit(
+                CLIENT_DESKTOP,
+                &tmgr_ipc::api::RunnerStopParams {
+                    actor: Some("cli:self-update".into()),
+                    reason: Some("self-update".into()),
+                }
+            ),
+            ("desktop".to_owned(), "ipc-stop")
+        );
+        assert_eq!(
+            runner_stop_audit(
+                CLIENT_CLI,
+                &tmgr_ipc::api::RunnerStopParams {
+                    actor: Some("cli:self-update".into()),
+                    reason: Some("self-update".into()),
+                }
+            ),
+            ("cli:self-update".to_owned(), "self-update")
+        );
+        assert_eq!(
+            remote_actor(Some(PermitSenderKind::Desktop), "dev_1234567890"),
+            "desktop:dev_1234"
+        );
+        assert_eq!(
+            remote_actor(Some(PermitSenderKind::Mobile), "mob-abcdef99"),
+            "mobile:mob-abcd"
+        );
+        assert_eq!(remote_actor(None, ""), "remote");
+        assert_eq!(exit_reason(Some(0), None), "exited(code=0)");
+        assert_eq!(exit_reason(None, Some(15)), "exited(signal=15)");
+        assert_eq!(exit_reason(None, None), "exited(unknown)");
+
+        let empty: tmgr_ipc::api::RunnerStopParams =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(empty.actor, None);
+        assert_eq!(empty.reason, None);
+        let full: tmgr_ipc::api::RunnerStopParams = serde_json::from_value(serde_json::json!({
+            "actor": "cli:self-update",
+            "reason": "self-update"
+        }))
+        .unwrap();
+        assert_eq!(full.actor.as_deref(), Some("cli:self-update"));
+        assert_eq!(full.reason.as_deref(), Some("self-update"));
     }
 }

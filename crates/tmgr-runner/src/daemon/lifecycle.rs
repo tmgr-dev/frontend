@@ -63,6 +63,17 @@ impl Runner {
         opts: LifecycleOpts,
         exp_ms: u64,
     ) -> Result<Option<String>, ApiErr> {
+        self.run_lifecycle_as(room, op, opts, exp_ms, "daemon")
+    }
+
+    pub(super) fn run_lifecycle_as(
+        self: &Arc<Self>,
+        room: &RoomRef,
+        op: Lifecycle,
+        opts: LifecycleOpts,
+        exp_ms: u64,
+        actor: &str,
+    ) -> Result<Option<String>, ApiErr> {
         if room.kind != RoomKind::Session {
             return Err(api(
                 ErrorCode::InvalidParams,
@@ -114,13 +125,13 @@ impl Runner {
                         "Stop the chat first. Only a stopped chat can be deleted.",
                     ));
                 }
-                self.remove(id)?;
+                self.remove_as(id, actor, "user-close")?;
                 restore::forget(&self.intents(), id);
                 Ok(None)
             }
-            Lifecycle::Resume => self.lifecycle_resume(&s, opts).map(Some),
-            Lifecycle::Restart => self.lifecycle_restart(&s, opts, exp_ms).map(Some),
-            Lifecycle::Fork => self.lifecycle_fork(&s).map(Some),
+            Lifecycle::Resume => self.lifecycle_resume(&s, opts, actor).map(Some),
+            Lifecycle::Restart => self.lifecycle_restart(&s, opts, exp_ms, actor).map(Some),
+            Lifecycle::Fork => self.lifecycle_fork(&s, actor).map(Some),
         }
     }
 
@@ -128,12 +139,14 @@ impl Runner {
         self: &Arc<Self>,
         s: &Session,
         opts: LifecycleOpts,
+        actor: &str,
     ) -> Result<String, ApiErr> {
         if !s.is_exited() {
             return Err(api(ErrorCode::Busy, "the session is still running"));
         }
         let q = resume_params(&lock(&s.inner).meta, opts)?;
-        self.resume_session(&q).map(|r| r.session.id)
+        self.resume_session_as(&q, None, actor, "session-resume")
+            .map(|r| r.session.id)
     }
 
     fn lifecycle_restart(
@@ -141,16 +154,19 @@ impl Runner {
         s: &Session,
         opts: LifecycleOpts,
         exp_ms: u64,
+        actor: &str,
     ) -> Result<String, ApiErr> {
         if s.is_exited() {
-            return self.lifecycle_resume(s, opts);
+            return self.lifecycle_resume(s, opts, actor);
         }
         let meta = lock(&s.inner).meta.clone();
         let q = resume_params(&meta, opts)?;
         if let Some(profile) = meta.profile.as_deref() {
             self.check_resume_allowed(&meta, profile, false, &q)?;
         }
-        if !self.stop_ladder(s, exp_ms) && !self.wait_session_exit(s, RESTART_RETRY_MS, exp_ms) {
+        if !self.stop_ladder_as(s, exp_ms, actor, "session-restart")
+            && !self.wait_session_exit(s, RESTART_RETRY_MS, exp_ms)
+        {
             return Err(api(
                 ErrorCode::Busy,
                 "could not stop the session, nothing was restarted",
@@ -158,7 +174,7 @@ impl Runner {
         }
         let end = Instant::now() + Duration::from_millis(RESTART_RETRY_MS);
         loop {
-            match self.lifecycle_resume(s, opts) {
+            match self.lifecycle_resume(s, opts, actor) {
                 Err(e)
                     if e.code == ErrorCode::Busy && Instant::now() < end && now_ms() < exp_ms =>
                 {
@@ -172,18 +188,22 @@ impl Runner {
         }
     }
 
-    fn lifecycle_fork(self: &Arc<Self>, s: &Session) -> Result<String, ApiErr> {
+    fn lifecycle_fork(self: &Arc<Self>, s: &Session, actor: &str) -> Result<String, ApiErr> {
         let meta = lock(&s.inner).meta.clone();
         let (profile, _) = fork_profile(&meta)?;
         let agent_id = self.pick_fork_id(&meta, &profile)?;
-        self.fork_session(ForkParams {
-            id: meta.id,
-            agent_id,
-            name: None,
-            cols: meta.cols,
-            rows: meta.rows,
-            origin: None,
-        })
+        self.fork_session_as(
+            ForkParams {
+                id: meta.id,
+                agent_id,
+                name: None,
+                cols: meta.cols,
+                rows: meta.rows,
+                origin: None,
+            },
+            actor,
+            "session-fork",
+        )
         .map(|r| r.session.id)
     }
 }
@@ -216,7 +236,7 @@ mod tests {
             },
         ] {
             let e = rt
-                .lifecycle_restart(&s, opts, now_ms() + 10_000)
+                .lifecycle_restart(&s, opts, now_ms() + 10_000, "daemon")
                 .unwrap_err();
             assert_eq!(e.code, ErrorCode::Forbidden);
             assert_eq!(s.sig_seq.load(Ordering::SeqCst), 0);
@@ -239,7 +259,7 @@ mod tests {
             },
         ] {
             let e = rt
-                .lifecycle_restart(&s, opts, now_ms() + 10_000)
+                .lifecycle_restart(&s, opts, now_ms() + 10_000, "daemon")
                 .unwrap_err();
             assert_eq!(e.code, ErrorCode::Forbidden);
             assert_eq!(s.sig_seq.load(Ordering::SeqCst), 0);

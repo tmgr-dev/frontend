@@ -36,6 +36,14 @@ pub struct TaskRef {
     pub task_id: i64,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerStopParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// Params of `sessions.create` (raw argv, `client: "cli"` only).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CreateReq {

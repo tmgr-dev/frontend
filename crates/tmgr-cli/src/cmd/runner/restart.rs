@@ -405,7 +405,15 @@ impl Control for RealControl {
                 ));
             }
         }
-        c.stop()
+        let actor = std::env::var("TMGR_RUNNER_STOP_ACTOR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "cli:runner-restart".into());
+        let reason = std::env::var("TMGR_RUNNER_STOP_REASON")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "restart".into());
+        c.stop_with(&actor, &reason)
     }
 
     fn pid_alive(&mut self, pid: u32) -> bool {

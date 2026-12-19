@@ -201,7 +201,8 @@ fn stop(o: &Opts) -> Result<i32> {
         Err(e) => return Err(rerr(e)),
     };
     let sessions = c.status().map_or(0, |st| st.sessions);
-    c.stop().map_err(rerr)?;
+    c.stop_with("cli:runner-stop", "manual-stop")
+        .map_err(rerr)?;
     let warning = super::restart::real_stop_warning(sessions);
     let mut human = "runner stopped".to_string();
     if let Some(w) = &warning {

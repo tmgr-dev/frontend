@@ -345,6 +345,11 @@ impl core::Host for ManagerHost<'_> {
                 },
             )
             .map(|o| {
+                log(&format!(
+                    "session {id} switched to {} ({to}) {}",
+                    o.new_session.id,
+                    format_audit(&format!("manager-rpc:{}", self.me), "switch-agent")
+                ));
                 if let Some(by) = &by {
                     self.rt.set_spawned_by(&o.new_session.id, by);
                 }
@@ -494,6 +499,7 @@ pub(super) mod tests {
             external_lock: Mutex::new(()),
             layout_lock: Mutex::new(()),
             stop: AtomicBool::new(false),
+            stop_audit: Mutex::new(None),
             conns: Arc::new(AtomicUsize::new(0)),
             pending: Arc::new(AtomicUsize::new(0)),
             lifecycle_workers: Arc::new(AtomicUsize::new(0)),

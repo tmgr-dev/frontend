@@ -15,7 +15,7 @@ use tmgr_chat_relay::engine::{
     SpawnKeySink, SpawnOkSink, SwitchOkSink, Transport,
 };
 use tmgr_ipc::chat::{
-    AuthorKind, ChatMessage, ChatPush, MessageKind, RoomInfo, RoomRef, SecretCap,
+    AuthorKind, ChatMessage, ChatPush, MessageKind, RoomInfo, RoomKind, RoomRef, SecretCap,
 };
 
 use crate::mgr_rpc::relay::{RpcInbox, RpcSend};
@@ -207,8 +207,16 @@ impl ChatSink for RelaySink {
         from_kind: Option<&str>,
         msg: ChatMessage,
     ) -> Result<(), String> {
-        if msg.author.kind != AuthorKind::Owner || msg.room.machine != self.machine {
+        if msg.author.kind != AuthorKind::Owner {
             self.dropped("not owner input for this machine");
+            return Ok(());
+        }
+        if msg.room.machine != self.machine {
+            if !self.machine.is_empty() {
+                self.dropped_foreign_owner_chat(from_device, from_kind, &msg.id, &msg.room);
+            } else {
+                self.dropped("not owner input for this machine");
+            }
             return Ok(());
         }
         if !self.accepts_owner_input(from_kind) {
@@ -274,6 +282,29 @@ impl ChatSink for RelaySink {
 
     fn dropped(&self, reason: &'static str) {
         crate::daemon::log(&format!("chat relay: dropped a message ({reason})"));
+    }
+
+    fn dropped_foreign_owner_chat(
+        &self,
+        from_device: &str,
+        from_kind: Option<&str>,
+        msg_id: &str,
+        room: &RoomRef,
+    ) {
+        let room_label = match (room.kind, room.session.as_deref()) {
+            (RoomKind::Session, Some(s)) => format!("session:{s}"),
+            (RoomKind::Session, None) => "session".to_owned(),
+            (RoomKind::Manager, _) => "manager".to_owned(),
+        };
+        crate::daemon::log(&format!(
+            "chat relay: dropped owner message id={msg_id} room={room_label} target_machine={} local_machine={}",
+            room.machine, self.machine
+        ));
+        if !self.machine.is_empty() && matches!(from_kind, Some("desktop" | "terminal")) {
+            if let Some(give_up) = &self.give_up {
+                give_up(from_device, msg_id, crate::chat::REJECT_WRONG_MACHINE);
+            }
+        }
     }
 
     fn skipped_full(&self, device_id: &str, kind: &str) {

@@ -13,13 +13,19 @@ const MAX_HOPS: usize = 4;
 const SIGNAL_EXIT_KEEP_MS: u64 = 2 * 60 * 1000;
 
 static FROZEN: AtomicBool = AtomicBool::new(false);
+static TERM_SIG: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+pub(super) fn received_term_signal() -> libc::c_int {
+    TERM_SIG.load(Ordering::SeqCst)
+}
 
 pub(super) fn freeze_beat_on_term() {
+    TERM_SIG.store(0, Ordering::SeqCst);
     extern "C" fn on_term(sig: libc::c_int) {
         FROZEN.store(true, Ordering::SeqCst);
+        let _ = TERM_SIG.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
         unsafe {
             libc::signal(sig, libc::SIG_DFL);
-            libc::raise(sig);
         }
     }
     for sig in [libc::SIGTERM, libc::SIGHUP] {
@@ -427,8 +433,9 @@ impl Runner {
                 self.note_room(&new, NOTE);
                 self.note_room(old, &format!("Restored as {new} after runner restart."));
                 log(&format!(
-                    "session {old} restored as {new} after runner restart ({})",
-                    run.via.as_deref().unwrap_or("fresh")
+                    "session {old} restored as {new} after runner restart ({}) {}",
+                    run.via.as_deref().unwrap_or("fresh"),
+                    format_audit("auto-restore", "runner-restart")
                 ));
                 Outcome::Restored(new)
             }

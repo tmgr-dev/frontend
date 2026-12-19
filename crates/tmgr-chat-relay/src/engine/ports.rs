@@ -126,6 +126,15 @@ pub trait ChatSink: Send + Sync {
 
     fn dropped(&self, _reason: &'static str) {}
 
+    fn dropped_foreign_owner_chat(
+        &self,
+        _from_device: &str,
+        _from_kind: Option<&str>,
+        _msg_id: &str,
+        _room: &tmgr_ipc::chat::RoomRef,
+    ) {
+    }
+
     fn skipped_full(&self, _device_id: &str, _kind: &str) {}
 }
 

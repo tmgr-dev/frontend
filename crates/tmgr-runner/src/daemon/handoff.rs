@@ -338,6 +338,7 @@ pub(super) mod tests {
             external_lock: Mutex::new(()),
             layout_lock: Mutex::new(()),
             stop: AtomicBool::new(false),
+            stop_audit: Mutex::new(None),
             conns: Arc::new(AtomicUsize::new(0)),
             pending: Arc::new(AtomicUsize::new(0)),
             lifecycle_workers: Arc::new(AtomicUsize::new(0)),

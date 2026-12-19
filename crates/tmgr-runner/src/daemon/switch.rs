@@ -147,6 +147,13 @@ impl Runner {
                 model: req.model,
             },
         )?;
+        log(&format!(
+            "session {} switched to {} ({}) {}",
+            req.session,
+            out.new_session.id,
+            to.profile(),
+            format_audit(&conn.client, "switch-agent")
+        ));
         Ok(to_json(&SwitchResp {
             new_session: out.new_session,
             packet_id: out.packet_id,

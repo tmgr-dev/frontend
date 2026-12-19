@@ -208,8 +208,9 @@ impl Runner {
         {
             return;
         }
+        let sender_kind = auth.permit_sender_kind(&item.device, &item.fp);
         if !matches!(
-            auth.permit_sender_kind(&item.device, &item.fp),
+            sender_kind,
             Some(PermitSenderKind::Mobile | PermitSenderKind::Desktop)
         ) {
             return;
@@ -281,7 +282,8 @@ impl Runner {
             log(&format!("switch relay: cannot persist request: {e}"));
             return;
         }
-        let reply = self.execute_signed_switch(signed);
+        let actor = remote_actor(sender_kind, &item.device);
+        let reply = self.execute_signed_switch_as(signed, &actor);
         if reply.get("state").and_then(Value::as_str) == Some("ok") {
             self.chat.wake_rooms_sync();
         }
@@ -302,7 +304,12 @@ impl Runner {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn execute_signed_switch(self: &Arc<Self>, signed: &SignedSwitch) -> Value {
+        self.execute_signed_switch_as(signed, "remote")
+    }
+
+    fn execute_signed_switch_as(self: &Arc<Self>, signed: &SignedSwitch, actor: &str) -> Value {
         let Some(session) = self.session(&signed.session) else {
             return result(
                 signed,
@@ -374,6 +381,13 @@ impl Runner {
             Some((&signed.from_profile, &signed.from_model)),
         ) {
             Ok(out) => {
+                log(&format!(
+                    "session {} switched to {} ({}) {}",
+                    signed.session,
+                    out.new_session.id,
+                    signed.to_profile,
+                    format_audit(actor, "switch-agent")
+                ));
                 if !switch::successor_matches_model(&out.new_session, &signed.to_model) {
                     result(
                         signed,

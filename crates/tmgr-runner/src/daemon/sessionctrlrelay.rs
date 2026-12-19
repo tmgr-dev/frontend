@@ -277,7 +277,8 @@ impl Runner {
         device: &str,
         fp: &str,
     ) {
-        let reply = self.execute_session_ctrl_rpc(req, now, kind, Some(fp));
+        let actor = remote_actor(kind, device);
+        let reply = self.execute_session_ctrl_rpc_as(req, now, kind, Some(fp), &actor);
         if reply.ok {
             self.chat.wake_rooms_sync();
         }
@@ -322,24 +323,43 @@ impl Runner {
         session.is_exited()
     }
 
-    pub(super) fn stop_ladder(&self, session: &Session, exp_ms: u64) -> bool {
-        self.signal_session(session, libc::SIGINT, None);
+    pub(super) fn stop_ladder_as(
+        &self,
+        session: &Session,
+        exp_ms: u64,
+        actor: &str,
+        reason: &str,
+    ) -> bool {
+        self.signal_session_as(session, libc::SIGINT, actor, reason, None);
         if self.wait_session_exit(session, STOP_WAIT_MS, exp_ms) {
             return true;
         }
         if now_ms() > exp_ms {
             return session.is_exited();
         }
-        self.signal_session(session, libc::SIGTERM, None);
+        self.signal_session_as(session, libc::SIGTERM, actor, reason, None);
         self.wait_session_exit(session, STOP_WAIT_MS, exp_ms)
     }
 
+    #[cfg(test)]
     pub(super) fn execute_session_ctrl_rpc(
         self: &Arc<Self>,
         req: &SessionCtrlReq,
         now: u64,
         kind: Option<PermitSenderKind>,
         sender_fp: Option<&str>,
+    ) -> SessionCtrlRes {
+        let actor = remote_actor(kind, "");
+        self.execute_session_ctrl_rpc_as(req, now, kind, sender_fp, &actor)
+    }
+
+    fn execute_session_ctrl_rpc_as(
+        self: &Arc<Self>,
+        req: &SessionCtrlReq,
+        now: u64,
+        kind: Option<PermitSenderKind>,
+        sender_fp: Option<&str>,
+        actor: &str,
     ) -> SessionCtrlRes {
         if req.room.machine != self.chat.machine() {
             return SessionCtrlRes::err(
@@ -383,11 +403,11 @@ impl Runner {
                     return SessionCtrlRes::ok_stop(&req.req_id, true);
                 }
                 if req.op == SessionCtrlOp::ForceStop {
-                    self.signal_session(&session, libc::SIGKILL, None);
+                    self.signal_session_as(&session, libc::SIGKILL, actor, "force-stop", None);
                     let exited = self.wait_session_exit(&session, STOP_WAIT_MS, effective_exp_ms);
                     return SessionCtrlRes::ok_stop(&req.req_id, exited);
                 }
-                let exited = self.stop_ladder(&session, effective_exp_ms);
+                let exited = self.stop_ladder_as(&session, effective_exp_ms, actor, "user-stop");
                 SessionCtrlRes::ok_stop(&req.req_id, exited)
             }
             SessionCtrlOp::Interrupt => {
@@ -439,7 +459,7 @@ impl Runner {
                     no_sandbox: req.no_sandbox.unwrap_or(false),
                     bypass: req.bypass.unwrap_or(false),
                 };
-                match self.run_lifecycle(&req.room, op, opts, effective_exp_ms) {
+                match self.run_lifecycle_as(&req.room, op, opts, effective_exp_ms, actor) {
                     Ok(Some(session)) => SessionCtrlRes::ok_lifecycle(&req.req_id, session),
                     Ok(None) => SessionCtrlRes::ok_close(&req.req_id),
                     Err(e) => {

@@ -569,7 +569,7 @@ impl Runner {
         }
         let id = new_session_id();
         let sdir = self.sdir(&id);
-        let result = self.spawn_shell(&id, &sdir, (&cwd, &name), &q, origin);
+        let result = self.spawn_shell(&id, &sdir, (&cwd, &name), &q, origin, &conn.client);
         if result.is_err() {
             let _ = fs::remove_dir_all(&sdir);
         }
@@ -583,6 +583,7 @@ impl Runner {
         (cwd, name): (&Path, &str),
         q: &ShellCreateParams,
         origin: Option<Origin>,
+        actor: &str,
     ) -> Result<SessionInfo, ApiErr> {
         let internal = |e: io::Error| api(ErrorCode::Internal, e.to_string());
         ensure_private_dir(sdir).map_err(internal)?;
@@ -627,7 +628,10 @@ impl Runner {
         }
         session.attach_shim(stream, hello, true);
         lock(&self.sessions).insert(id.to_string(), session.clone());
-        log(&format!("session {id} created: shell"));
+        log(&format!(
+            "session {id} created: shell {}",
+            format_audit(actor, "shell-create")
+        ));
         Ok(session.info())
     }
 
