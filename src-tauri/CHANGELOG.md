@@ -1,3 +1,8 @@
+## 0.9.347 — 2026-12-19
+
+- Manager Chat Plugin API (`tmgr.managerChat` v1.15): external inbox plugins (`tmgr-tg-inbox`, `tmgr-rc-inbox`, `tmgr-slack-inbox`) can register chat providers with collapsible sidebar sections, unread badges, Pin/Unpin, search, and separate `Cmd/Ctrl+Click` windows.
+- Manager Chat Plugin AI Bridge: one-click `Draft with AI`, `Send to Agent`, `Create Task`, and custom plugin message actions on messages from plugin rooms (strictly draft-only, never auto-sends to humans).
+
 ## 0.9.346 — 2026-12-19
 
 - Manager Chat: open any session in a separate native window via `Cmd/Ctrl+Click` or `Open in new window` in the `...` menu (supports multiple side-by-side session windows with live event fan-out).
