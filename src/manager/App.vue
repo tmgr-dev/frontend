@@ -287,7 +287,7 @@
 			/>
 			<template v-else-if="activeInfo">
 				<ManagerPtyView
-					v-if="showPty"
+					v-if="showPty && activeInfo.room.kind !== 'plugin'"
 					:key="store.activeKey ?? activeSessionId"
 					:session-id="activeSessionId"
 					:room-kind="activeInfo.room.kind"
@@ -530,6 +530,8 @@
 						:voice-state="composerVoiceState"
 						:voice-level="talk.level"
 						:hint="hint"
+						:read-only="isActivePluginReadOnly"
+						:allow-attachments="!isActivePluginRoom"
 						@update:model-value="onDraftInput"
 						@send="store.send"
 						@clear-reply="store.setReply(null)"
@@ -849,7 +851,11 @@
 <script lang="ts">
 	import DockBackButton from '@/components/desktop/DockBackButton.vue';
 	import { toAppLink } from '@/utils/appLinks';
-	import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
+	import {
+		desktopPlatform,
+		desktopWindowLabel,
+		isDesktopApp,
+	} from '@/utils/desktop';
 	import { defineComponent } from 'vue';
 	import { onDecisionsChanged } from '../decisions/api';
 	import {
@@ -974,6 +980,7 @@
 	import { bindManagerResync } from './resync';
 	import { createVoiceRoutine, readStoredToken } from './routinesClient';
 	import { infoTitle } from './sessionTitle';
+	import { installManagerChatRelayClient } from '@/pluginSystem/managerChatRelay';
 	import { useManagerStore } from './store';
 	import { findMessageByFragment } from './stt/copyTargets';
 	import { isPttRelease, matchesPttHotkey } from './stt/pttHotkey';
@@ -1185,7 +1192,11 @@
 				return ptyShortcutLabel();
 			},
 			showPty(): boolean {
-				return this.viewMode === 'pty' && this.canPty;
+				return (
+					this.activeInfo?.room.kind !== 'plugin' &&
+					this.viewMode === 'pty' &&
+					this.canPty
+				);
 			},
 			deliveryWho(): string {
 				const info = this.activeInfo;
@@ -1227,6 +1238,16 @@
 			placeholder(): string {
 				return composerPlaceholder(this.activeInfo, (k, p) =>
 					this.$t(k, p ?? {}),
+				);
+			},
+			isActivePluginRoom(): boolean {
+				return this.activeInfo?.room.kind === 'plugin';
+			},
+			isActivePluginReadOnly(): boolean {
+				return (
+					this.activeInfo?.room.kind === 'plugin' &&
+					(this.activeInfo.read_only === true ||
+						this.activeInfo.can_send !== true)
 				);
 			},
 			hint() {
@@ -1380,6 +1401,7 @@
 				unlistenFocusRoom: null as (() => void) | null,
 				unlistenStageDraft: null as (() => void) | null,
 				unlistenDecisions: null as (() => void) | null,
+				disposePluginChatRelay: null as (() => void) | null,
 				focusSession: null as string | null,
 				pendingStagedDrafts: [] as StagedDraft[],
 				drainingStagedDrafts: false,
@@ -1613,9 +1635,43 @@
 			});
 			document.addEventListener('visibilitychange', this.onVisibilityChange);
 			this.stopWatch = this.store.watchRooms(5000);
+			if (isDesktopApp()) {
+				const label = desktopWindowLabel() ?? 'manager';
+				void installManagerChatRelayClient(label)
+					.then(({ client, dispose }) => {
+						if (this.gone) {
+							dispose();
+							return;
+						}
+						this.store.setPluginChatBridge(client);
+						const offSnap = client.subscribeSnapshot((snap) => {
+							this.store.ingestPluginSnapshot(snap);
+							this.applyPopoutRoom();
+						});
+						if (
+							client.snapshot.value.providers.length > 0 ||
+							client.snapshot.value.actions.length > 0
+						) {
+							this.store.ingestPluginSnapshot(client.snapshot.value);
+							this.applyPopoutRoom();
+						}
+						const offMsgs = client.subscribeMessages((pushed) => {
+							this.store.ingestPluginMessages(pushed);
+						});
+						this.disposePluginChatRelay = () => {
+							offSnap();
+							offMsgs();
+							this.store.setPluginChatBridge(null);
+							dispose();
+						};
+					})
+					.catch(() => undefined);
+			}
 		},
 		beforeUnmount() {
 			this.gone = true;
+			this.disposePluginChatRelay?.();
+			this.disposePluginChatRelay = null;
 			this.unlistenFocusRoom?.();
 			this.unlistenStageDraft?.();
 			this.unlistenDecisions?.();
@@ -1934,7 +1990,10 @@
 						this.store.draft.text = text;
 						this.store.onInput(text);
 					},
-					sendDraft: () => this.store.send(),
+					sendDraft: () =>
+						this.activeInfo?.room.kind === 'plugin'
+							? Promise.resolve()
+							: this.store.send(),
 					selectRoom: (key: string) => this.store.select(key),
 					scrollBy: (direction) => {
 						(
@@ -2033,6 +2092,7 @@
 						if (target) void this.store.select(roomKey(target.room));
 					},
 					readAloud: () => {
+						if (this.activeInfo?.room.kind === 'plugin') return;
 						const list = this.shownMessages;
 						for (let i = list.length - 1; i >= 0; i--) {
 							const m = list[i];

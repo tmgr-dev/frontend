@@ -2,7 +2,7 @@
 // Do not edit by hand: run `node plugin-sdk/testing/sync-prelude.mjs` from the app repo.
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.createBroker = exports.truncateGraphemes = exports.PLUGIN_EVENTS = exports.PluginError = void 0;
+exports.createBroker = exports.normalizeManagerChatMessage = exports.normalizeManagerChatRoom = exports.truncateGraphemes = exports.PLUGIN_EVENTS = exports.MANAGER_CHAT_UPDATE_ROOMS_INTERVAL_MS = exports.MANAGER_CHAT_MAX_BODY_BYTES = exports.MANAGER_CHAT_MAX_PUSH_MESSAGES = exports.MANAGER_CHAT_MAX_ROOMS = exports.PluginError = void 0;
 const contribution_1 = require("./contribution.generated.js");
 class PluginError extends Error {
     constructor(code, message, 
@@ -14,6 +14,10 @@ class PluginError extends Error {
     }
 }
 exports.PluginError = PluginError;
+exports.MANAGER_CHAT_MAX_ROOMS = 500;
+exports.MANAGER_CHAT_MAX_PUSH_MESSAGES = 200;
+exports.MANAGER_CHAT_MAX_BODY_BYTES = 64 * 1024;
+exports.MANAGER_CHAT_UPDATE_ROOMS_INTERVAL_MS = 1000;
 /** `null` means the event needs no permission. */
 exports.PLUGIN_EVENTS = {
     'task.created': 'tasks:read',
@@ -353,6 +357,99 @@ const TRAY_TITLE_MAX = 12;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f\u2028\u2029]/;
 const ALARM_NAME = /^[A-Za-z0-9._-]{1,60}$/;
 const ONE_YEAR_MS = 365 * 24 * 60 * 60000;
+const MANAGER_CHAT_PROVIDER_ID = /^[a-z0-9][a-z0-9_-]{0,59}$/;
+const MANAGER_CHAT_ICON = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
+const MANAGER_CHAT_EXTERNAL_URL = /^(https:\/\/|tg:\/\/).+/;
+const managerChatProviderId = (value) => typeof value === 'string' && MANAGER_CHAT_PROVIDER_ID.test(value)
+    ? value
+    : invalid('providerId must match ^[a-z0-9][a-z0-9_-]{0,59}$');
+const managerChatRoomId = (value, field = 'roomId') => {
+    const v = string(value, field, 128);
+    if (CONTROL_CHARS.test(v))
+        invalid(`${field} must not contain control chars`);
+    return v;
+};
+const normalizeManagerChatRoom = (raw) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        invalid('each room must be an object');
+    const r = raw;
+    const roomId = managerChatRoomId(r.id, 'room.id');
+    const title = string(r.title, 'room.title', 200);
+    const out = { id: roomId, title };
+    if (r.subtitle !== undefined && r.subtitle !== null) {
+        out.subtitle = string(r.subtitle, 'room.subtitle', 200, true);
+    }
+    if (r.unread !== undefined && r.unread !== null) {
+        if (!Number.isSafeInteger(r.unread) || r.unread < 0)
+            invalid('room.unread must be a non-negative integer');
+        out.unread = r.unread;
+    }
+    if (r.readOnly !== undefined) {
+        if (typeof r.readOnly !== 'boolean')
+            invalid('room.readOnly must be a boolean');
+        out.readOnly = r.readOnly;
+    }
+    if (r.lastMessage !== undefined && r.lastMessage !== null) {
+        if (typeof r.lastMessage !== 'object' || Array.isArray(r.lastMessage))
+            invalid('room.lastMessage must be an object');
+        const lm = r.lastMessage;
+        const lmText = string(lm.text, 'room.lastMessage.text', 1000, true);
+        if (typeof lm.tsMs !== 'number' || !Number.isFinite(lm.tsMs))
+            invalid('room.lastMessage.tsMs must be a finite number');
+        out.lastMessage = {
+            text: lmText,
+            tsMs: lm.tsMs,
+            ...(lm.author !== undefined && lm.author !== null
+                ? { author: string(lm.author, 'room.lastMessage.author', 120, true) }
+                : {}),
+        };
+    }
+    if (r.externalUrl !== undefined && r.externalUrl !== null) {
+        const url = string(r.externalUrl, 'room.externalUrl', 2048);
+        if (!MANAGER_CHAT_EXTERNAL_URL.test(url))
+            invalid('room.externalUrl must be an https:// or tg:// URL');
+        out.externalUrl = url;
+    }
+    return out;
+};
+exports.normalizeManagerChatRoom = normalizeManagerChatRoom;
+const normalizeManagerChatMessage = (raw, expectedRoomId) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        invalid('each message must be an object');
+    const m = raw;
+    const msgId = managerChatRoomId(m.id, 'message.id');
+    const roomId = m.roomId === undefined && expectedRoomId !== undefined
+        ? expectedRoomId
+        : managerChatRoomId(m.roomId, 'message.roomId');
+    if (expectedRoomId !== undefined && roomId !== expectedRoomId)
+        invalid('message.roomId must match roomId');
+    const authorName = string(m.authorName, 'message.authorName', 120);
+    const authorId = string(m.authorId, 'message.authorId', 128);
+    if (typeof m.tsMs !== 'number' || !Number.isFinite(m.tsMs))
+        invalid('message.tsMs must be a finite number');
+    if (typeof m.bodyMd !== 'string')
+        invalid('message.bodyMd must be a string');
+    if (byteLength(m.bodyMd) > exports.MANAGER_CHAT_MAX_BODY_BYTES)
+        invalid('message.bodyMd is larger than 64 KiB');
+    const out = {
+        id: msgId,
+        roomId,
+        authorName,
+        authorId,
+        tsMs: m.tsMs,
+        bodyMd: m.bodyMd,
+    };
+    if (m.isSelf !== undefined) {
+        if (typeof m.isSelf !== 'boolean')
+            invalid('message.isSelf must be a boolean');
+        out.isSelf = m.isSelf;
+    }
+    if (m.replyToId !== undefined && m.replyToId !== null) {
+        out.replyToId = managerChatRoomId(m.replyToId, 'message.replyToId');
+    }
+    return out;
+};
+exports.normalizeManagerChatMessage = normalizeManagerChatMessage;
 const minutesValue = (value, field) => {
     if (typeof value !== 'number' ||
         !Number.isFinite(value) ||
@@ -463,6 +560,39 @@ const createBroker = (deps) => {
     const contributionAllowed = () => {
         if (manifest.apiMinor < 14)
             throw new PluginError('NOT_SUPPORTED', 'task contributions need engines.tmgr ^1.14');
+    };
+    const managerChatAllowed = () => {
+        if (manifest.apiMinor < 15)
+            throw new PluginError('NOT_SUPPORTED', 'managerChat needs engines.tmgr ^1.15');
+        if (!deps.managerChat)
+            throw new PluginError('NOT_SUPPORTED', 'managerChat is only available in the desktop app');
+        return deps.managerChat;
+    };
+    const registeredProviders = new Set();
+    const lastRoomUpdateAt = new Map();
+    const pendingRoomUpdate = new Map();
+    const scheduleRoomUpdate = (providerId, rooms, mc) => {
+        const elapsed = deps.now() - (lastRoomUpdateAt.get(providerId) ?? -Infinity);
+        const queued = pendingRoomUpdate.get(providerId);
+        if (queued) {
+            queued.rooms = rooms;
+            return queued.done;
+        }
+        if (elapsed >= exports.MANAGER_CHAT_UPDATE_ROOMS_INTERVAL_MS) {
+            lastRoomUpdateAt.set(providerId, deps.now());
+            mc.updateRooms(providerId, rooms);
+            return Promise.resolve();
+        }
+        const waitMs = Math.max(1, exports.MANAGER_CHAT_UPDATE_ROOMS_INTERVAL_MS - elapsed);
+        const entry = { rooms, done: Promise.resolve() };
+        entry.done = (async () => {
+            await sleep(waitMs);
+            pendingRoomUpdate.delete(providerId);
+            lastRoomUpdateAt.set(providerId, deps.now());
+            mc.updateRooms(providerId, entry.rooms);
+        })();
+        pendingRoomUpdate.set(providerId, entry);
+        return entry.done;
     };
     /** `relationTypeWithTask` is a local implementation detail; only relations:read may see it. */
     const stripRelations = (task) => {
@@ -1179,6 +1309,71 @@ const createBroker = (deps) => {
             run: (p) => {
                 contributionAllowed();
                 return publishContribution(id(p.taskId, 'taskId'), (0, contribution_1.reduceContribution)(null));
+            },
+        },
+        'managerChat.registerProvider': {
+            permission: 'managerChat:read',
+            run: (p) => {
+                const mc = managerChatAllowed();
+                const providerId = managerChatProviderId(p.id);
+                const title = string(p.title, 'title', 80);
+                let icon;
+                if (p.icon !== undefined && p.icon !== null) {
+                    if (typeof p.icon !== 'string' || !MANAGER_CHAT_ICON.test(p.icon))
+                        invalid('icon must be a simple icon key');
+                    icon = p.icon;
+                }
+                const canSend = p.canSend === true && granted.has('managerChat:send');
+                registeredProviders.add(providerId);
+                mc.registerProvider({ id: providerId, title, icon, canSend });
+            },
+        },
+        'managerChat.updateRooms': {
+            permission: 'managerChat:read',
+            run: (p) => {
+                const mc = managerChatAllowed();
+                const providerId = managerChatProviderId(p.providerId);
+                if (!registeredProviders.has(providerId))
+                    invalid(`provider ${providerId} is not registered`);
+                if (!Array.isArray(p.rooms) || p.rooms.length > exports.MANAGER_CHAT_MAX_ROOMS)
+                    invalid(`rooms must be an array of at most ${exports.MANAGER_CHAT_MAX_ROOMS}`);
+                const rooms = p.rooms.map((r) => (0, exports.normalizeManagerChatRoom)(r));
+                return scheduleRoomUpdate(providerId, rooms, mc);
+            },
+        },
+        'managerChat.pushMessages': {
+            permission: 'managerChat:read',
+            run: (p) => {
+                const mc = managerChatAllowed();
+                const providerId = managerChatProviderId(p.providerId);
+                if (!registeredProviders.has(providerId))
+                    invalid(`provider ${providerId} is not registered`);
+                const roomId = managerChatRoomId(p.roomId, 'roomId');
+                if (!Array.isArray(p.messages) ||
+                    p.messages.length > exports.MANAGER_CHAT_MAX_PUSH_MESSAGES)
+                    invalid(`messages must be an array of at most ${exports.MANAGER_CHAT_MAX_PUSH_MESSAGES}`);
+                const messages = p.messages.map((m) => (0, exports.normalizeManagerChatMessage)(m, roomId));
+                mc.pushMessages(providerId, roomId, messages);
+            },
+        },
+        'managerChat.registerMessageAction': {
+            permission: 'managerChat:read',
+            run: (p) => {
+                const mc = managerChatAllowed();
+                const actionId = string(p.id, 'id', 120);
+                if (!actionId.startsWith(`${manifest.id}.`))
+                    invalid(`action id "${actionId}" must start with ${manifest.id}.`);
+                const title = string(p.title, 'title', 80);
+                let icon;
+                if (p.icon !== undefined && p.icon !== null) {
+                    if (typeof p.icon !== 'string' || !MANAGER_CHAT_ICON.test(p.icon))
+                        invalid('icon must be a simple icon key');
+                    icon = p.icon;
+                }
+                const scope = p.scope === undefined ? 'provider' : p.scope;
+                if (scope !== 'provider' && scope !== 'all')
+                    invalid('scope must be "provider" or "all"');
+                mc.registerMessageAction({ id: actionId, title, icon, scope });
             },
         },
         'ui.refresh': {

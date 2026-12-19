@@ -281,7 +281,55 @@
 				/>
 			</template>
 		</template>
-		<p v-if="sessions.length === 0" class="mgr-hint">
+		<template v-for="pg in pluginGroups" :key="pg.key">
+			<div class="gl gh ag">
+				<button
+					type="button"
+					class="agb"
+					data-act="toggle-plugin-provider"
+					:data-provider-key="pg.key"
+					:aria-expanded="pg.open"
+					@click="togglePluginProvider(pg.key)"
+				>
+					<span :class="['chev', { cl: !pg.open }]" aria-hidden="true"
+						>&#9662;</span
+					>
+					<span class="ght">{{ pg.title }} ({{ pg.rooms.length }})</span>
+					<span
+						v-if="!pg.open && pg.unread > 0"
+						class="ub"
+						:title="$t('manager.list.closedUnread', { n: pg.unread })"
+						:aria-label="$t('manager.list.closedUnread', { n: pg.unread })"
+						>{{ pg.unread }}</span
+					>
+				</button>
+			</div>
+			<ChatListRow
+				v-for="info in pg.rows"
+				:key="keyOf(info)"
+				:info="info"
+				:room-key-str="keyOf(info)"
+				:title="rowTitle(info, machineLabelOf(info), translate)"
+				:preview="preview(info)"
+				:time="time(info)"
+				:unread-count="badge(info)"
+				:active="keyOf(info) === activeKey"
+				:live="false"
+				:needs="false"
+				:flat-badges="false"
+				machine-badge=""
+				:menu-open="menuKey === keyOf(info)"
+				:renaming="false"
+				rename-draft=""
+				@select="$emit('select', keyOf(info))"
+				@open-in-window="$emit('open-in-window', keyOf(info))"
+				@toggle-menu="toggleMenu(info, $event)"
+			/>
+		</template>
+		<p
+			v-if="sessions.length === 0 && pluginRooms.length === 0"
+			class="mgr-hint"
+		>
 			{{ $t('manager.list.noSessions') }}
 		</p>
 		<ChatHeaderPopover
@@ -352,11 +400,13 @@
 		hiddenCount,
 		loadCollapsed,
 		loadCollapsedActive,
+		loadCollapsedPlugins,
 		loadExpandedClosed,
 		loadGroupByMachine,
 		loadPinnedRooms,
 		saveCollapsed,
 		saveCollapsedActive,
+		saveCollapsedPlugins,
 		saveExpandedClosed,
 		saveGroupByMachine,
 		savePinnedRooms,
@@ -464,6 +514,7 @@
 				groupByMachine: loadGroupByMachine(),
 				closedOpenIds: loadExpandedClosed(),
 				collapsedActiveIds: loadCollapsedActive(),
+				collapsedPluginIds: loadCollapsedPlugins(),
 				localPinnedKeys: loadPinnedRooms(),
 				hover: false,
 				keys: [] as string[],
@@ -482,12 +533,57 @@
 				return this.visible.filter((r) => r.room.kind === 'manager');
 			},
 			target(): string[] {
-				const all = this.visible.filter((r) => r.room.kind !== 'manager');
+				const all = this.visible.filter((r) => r.room.kind === 'session');
 				return sortRooms(all, this.mode).map((r) => roomKey(r.room));
 			},
 			sessions(): RoomInfo[] {
-				const all = this.visible.filter((r) => r.room.kind !== 'manager');
+				const all = this.visible.filter((r) => r.room.kind === 'session');
 				return arrangeByKeys(all, this.keys);
+			},
+			pluginRooms(): RoomInfo[] {
+				return this.visible.filter((r) => r.room.kind === 'plugin');
+			},
+			pluginGroups(): {
+				key: string;
+				title: string;
+				rooms: RoomInfo[];
+				open: boolean;
+				unread: number;
+				rows: RoomInfo[];
+			}[] {
+				const pinnedSet = new Set(this.effectivePinnedKeys);
+				const byProvider = new Map<
+					string,
+					{ key: string; title: string; rooms: RoomInfo[] }
+				>();
+				for (const info of this.pluginRooms) {
+					if (pinnedSet.has(roomKey(info.room))) continue;
+					const key = `${info.plugin_id ?? ''}:${info.provider_id ?? ''}`;
+					let group = byProvider.get(key);
+					if (!group) {
+						group = {
+							key,
+							title:
+								info.provider_title ||
+								info.provider_id ||
+								info.plugin_id ||
+								'Plugin',
+							rooms: [],
+						};
+						byProvider.set(key, group);
+					}
+					group.rooms.push(info);
+				}
+				return [...byProvider.values()].map((g) => {
+					const open = !this.collapsedPluginIds.includes(g.key);
+					const unread = g.rooms.reduce((sum, r) => sum + this.badge(r), 0);
+					return {
+						...g,
+						open,
+						unread,
+						rows: open ? g.rooms : [],
+					};
+				});
 			},
 			activeMachine(): string | null {
 				const hit = this.rooms.find((r) => roomKey(r.room) === this.activeKey);
@@ -551,6 +647,9 @@
 			},
 			view(): ChatGroup[] {
 				const pinnedSet = new Set(this.effectivePinnedKeys);
+				const pinnedPluginRooms = this.pluginRooms.filter((r) =>
+					pinnedSet.has(roomKey(r.room)),
+				);
 				const groups = groupRoomsByMachine(
 					[...this.pinned, ...this.sessions],
 					this.machines,
@@ -571,13 +670,13 @@
 							name: '',
 							collapsed: false,
 							hidden: 0,
-							pinned: [...this.pinned, ...pinnedSessions],
+							pinned: [...this.pinned, ...pinnedSessions, ...pinnedPluginRooms],
 							sessions: live,
 							closed,
 						}),
 					];
 				}
-				return groups.map((g) => {
+				return groups.map((g, gi) => {
 					const name = g.main
 						? (g.label ?? this.$t('manager.list.thisComputer'))
 						: (g.label ?? '');
@@ -605,6 +704,7 @@
 							: [
 									...g.rooms.filter((r) => r.room.kind === 'manager'),
 									...pinnedSessions,
+									...(gi === 0 ? pinnedPluginRooms : []),
 								],
 						sessions: collapsed ? [] : live,
 						closed: collapsed ? [] : closed,
@@ -800,6 +900,13 @@
 					g.key,
 				);
 				saveCollapsedActive(this.collapsedActiveIds);
+			},
+			togglePluginProvider(providerKey: string) {
+				this.collapsedPluginIds = toggleCollapsed(
+					this.collapsedPluginIds,
+					providerKey,
+				);
+				saveCollapsedPlugins(this.collapsedPluginIds);
 			},
 			toggleClosed(g: ChatGroup) {
 				if (g.closed.some((r) => this.keyOf(r) === this.activeKey)) return;

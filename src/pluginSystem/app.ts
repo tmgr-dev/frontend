@@ -43,6 +43,7 @@ import { stepDevWatch, type DevWatchState } from './devReload';
 import { encodeFile } from './fileData';
 import { folderPackagesFrom, type FolderPlugin } from './folder';
 import { createPluginHost, storageIdOf, type PluginPackage } from './host';
+import { installManagerChatRelayHost } from './managerChatRelay';
 import { bundleToPackage, type Release } from './market';
 import type { WorkerEndpoint } from './process';
 import { realtimeTaskEvent } from './realtimeTaskEvent';
@@ -654,6 +655,7 @@ export const installPlugins = async (
 		await invoke<Catalog>('plugin_catalog').catch(() => pluginCatalog),
 	);
 	await answerPluginWindows(host);
+	await installManagerChatRelayHost(host).catch(() => undefined);
 	startDndClock();
 	syncDndToTray();
 	const wake = () => {

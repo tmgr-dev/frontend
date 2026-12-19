@@ -1,5 +1,5 @@
 {
-  "apiVersion": "1.14",
+  "apiVersion": "1.15",
   "groups": {
     "Reads your data": [
       "tasks:read",
@@ -28,7 +28,8 @@
     "Changes the interface": [
       "tray",
       "views:badge",
-      "menus:task"
+      "menus:task",
+      "managerChat:read"
     ],
     "Reaches outside the app": [
       "notifications",
@@ -37,7 +38,8 @@
       "links:open",
       "images:remote",
       "files:export",
-      "files:pick"
+      "files:pick",
+      "managerChat:send"
     ]
   }
 }

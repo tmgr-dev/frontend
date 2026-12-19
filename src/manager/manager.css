@@ -1959,6 +1959,16 @@ html.dark .manager .qt {
 	gap: 8px;
 	align-items: center;
 }
+.manager .cbox .in.readonly-bar {
+	padding: 8px 10px;
+	color: var(--muted);
+	font-size: 13px;
+}
+.manager .cbox .in.readonly-bar .readonly-icon {
+	display: inline-flex;
+	flex: none;
+	opacity: 0.75;
+}
 .manager .cbox textarea {
 	flex: 1;
 	min-width: 0;

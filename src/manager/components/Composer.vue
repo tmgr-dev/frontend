@@ -187,8 +187,17 @@
 						</button>
 					</div>
 				</div>
-				<div class="in">
+				<div v-if="readOnly" class="in readonly-bar" role="status">
+					<span class="readonly-icon" aria-hidden="true"
+						><Icon name="lock"
+					/></span>
+					<span class="readonly-text">{{
+						readOnlyReason || $t('manager.composer.readOnly')
+					}}</span>
+				</div>
+				<div v-else class="in">
 					<button
+						v-if="allowAttachments"
 						type="button"
 						class="clip"
 						:aria-label="$t('manager.composer.attach')"
@@ -275,6 +284,9 @@
 				default: () => ({}),
 			},
 			disabled: { type: Boolean, default: false },
+			readOnly: { type: Boolean, default: false },
+			readOnlyReason: { type: String, default: '' },
+			allowAttachments: { type: Boolean, default: true },
 			voiceState: {
 				type: String as PropType<'listening' | 'asleep' | ''>,
 				default: '',
@@ -525,12 +537,14 @@
 				});
 			},
 			onDragEnter(e: DragEvent): void {
+				if (this.readOnly || !this.allowAttachments) return;
 				if (!hasDraggedFiles(e.dataTransfer)) return;
 				e.preventDefault();
 				this.dragDepth += 1;
 				this.dragOver = true;
 			},
 			onDragOver(e: DragEvent): void {
+				if (this.readOnly || !this.allowAttachments) return;
 				if (!hasDraggedFiles(e.dataTransfer)) return;
 				e.preventDefault();
 				if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
@@ -545,6 +559,7 @@
 			onDrop(e: DragEvent): void {
 				this.dragDepth = 0;
 				this.dragOver = false;
+				if (this.readOnly || !this.allowAttachments) return;
 				const { files, skippedDirectories } = extractDroppedFiles(
 					e.dataTransfer,
 				);

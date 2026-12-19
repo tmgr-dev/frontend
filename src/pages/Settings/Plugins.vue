@@ -699,6 +699,10 @@
 		'pages:write': () => t('settingsPages.plugins.permission.pagesWrite'),
 		'pages:sections': () => t('settingsPages.plugins.permission.pagesSections'),
 		'menus:task': () => t('settingsPages.plugins.permission.menusTask'),
+		'managerChat:read': () =>
+			t('settingsPages.plugins.permission.managerChatRead'),
+		'managerChat:send': () =>
+			t('settingsPages.plugins.permission.managerChatSend'),
 	};
 
 	export default defineComponent({

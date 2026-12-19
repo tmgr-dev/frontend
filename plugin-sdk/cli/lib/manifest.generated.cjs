@@ -5,7 +5,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.parseManifest = exports.isPublicHostName = exports.LOCAL_ID = exports.PLUGIN_ID = exports.TASK_MENU_MAX_ITEMS = exports.TASK_MENU_LOCATION = exports.PERMISSION_GROUPS = exports.PERMISSIONS = exports.PLUGIN_API_VERSION = void 0;
-exports.PLUGIN_API_VERSION = '1.14';
+exports.PLUGIN_API_VERSION = '1.15';
 exports.PERMISSIONS = [
     'tasks:read',
     'tasks:write',
@@ -37,6 +37,8 @@ exports.PERMISSIONS = [
     'pages:write',
     'pages:sections',
     'menus:task',
+    'managerChat:read',
+    'managerChat:send',
 ];
 const PAGE_PERMISSIONS = [
     'pages:read',
@@ -68,7 +70,12 @@ exports.PERMISSION_GROUPS = {
         'pages:write',
         'pages:sections',
     ],
-    'Changes the interface': ['tray', 'views:badge', 'menus:task'],
+    'Changes the interface': [
+        'tray',
+        'views:badge',
+        'menus:task',
+        'managerChat:read',
+    ],
     'Reaches outside the app': [
         'notifications',
         'alarms',
@@ -77,6 +84,7 @@ exports.PERMISSION_GROUPS = {
         'images:remote',
         'files:export',
         'files:pick',
+        'managerChat:send',
     ],
 };
 exports.TASK_MENU_LOCATION = 'task/card';
@@ -255,6 +263,13 @@ const parseManifest = (raw) => {
             fail(`${permission} needs engines.tmgr ^1.5`);
     if (permissions.includes('menus:task') && apiMinor < 6)
         fail('menus:task needs engines.tmgr ^1.6');
+    if (permissions.includes('managerChat:read') && apiMinor < 15)
+        fail('managerChat:read needs engines.tmgr ^1.15');
+    if (permissions.includes('managerChat:send') && apiMinor < 15)
+        fail('managerChat:send needs engines.tmgr ^1.15');
+    if (permissions.includes('managerChat:send') &&
+        !permissions.includes('managerChat:read'))
+        fail('managerChat:send needs managerChat:read');
     for (const permission of ['pages:write', 'pages:sections'])
         if (permissions.includes(permission) && !permissions.includes('pages:read'))
             fail(`${permission} needs pages:read`);
