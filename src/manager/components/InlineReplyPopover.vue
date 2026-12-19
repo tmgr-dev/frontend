@@ -130,12 +130,19 @@
 		computed: {
 			pillStyle(): Record<string, string> {
 				const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
-				const top = Math.max(8, this.anchorRect.top - 36);
+				const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+				const gap = 10;
+				const estimatedHeight = 32;
+				const placeBelow = this.anchorRect.top < estimatedHeight + gap + 8;
+				const top = placeBelow
+					? Math.min(vh - estimatedHeight - 8, this.anchorRect.bottom + gap)
+					: this.anchorRect.top - gap;
 				const center = this.anchorRect.left + this.anchorRect.width / 2;
 				const left = Math.max(12, Math.min(vw - 104, center - 44));
 				return {
 					top: `${Math.round(top)}px`,
 					left: `${Math.round(left)}px`,
+					...(placeBelow ? {} : { transform: 'translateY(-100%)' }),
 				};
 			},
 			popoverStyle(): Record<string, string> {
