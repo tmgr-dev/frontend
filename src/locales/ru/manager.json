@@ -40,6 +40,11 @@
 		"ageDay": "{count} д назад"
 	},
 	"composer": {
+		"dropHint": "Перетащите файлы, чтобы прикрепить",
+		"folderNotSupported": "Папки нельзя прикрепить. Перетащите отдельные файлы.",
+		"imageBadge": "Фото #{n}",
+		"fileBadge": "Файл #{n}",
+		"insertRefHint": "Вставить {ref} в текст",
 		"replyingTo": "Ответ для {who}",
 		"quoting": "Цитирование {who}",
 		"removeQuote": "Удалить цитату от {who}",

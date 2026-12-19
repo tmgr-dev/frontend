@@ -280,6 +280,7 @@
 <script lang="ts">
 	import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
 	import { defineComponent, type PropType } from 'vue';
+	import { highlightAttachmentRefs } from '../attachmentChips';
 	import {
 		canRetry,
 		isNoManagerError,
@@ -540,26 +541,32 @@
 			},
 			ownerHtml(): string | undefined {
 				return this.html
-					? addLinkCopyButtons(
-							this.html,
-							this.linkCopyLabels,
-							this.openInButtons,
+					? highlightAttachmentRefs(
+							addLinkCopyButtons(
+								this.html,
+								this.linkCopyLabels,
+								this.openInButtons,
+							),
+							this.message.attachments,
 						)
 					: undefined;
 			},
 			copyableHtml(): string | undefined {
 				return this.html
-					? addLinkCopyButtons(
-							addCopyButtons(this.html, {
-								copy: this.$t('manager.messages.copy'),
-								copied: this.$t('manager.messages.copied'),
-								wrap: this.$t('manager.messages.wrap'),
-								outbox: this.showOutboxAction
-									? this.$t('outbox.mini.toOutbox')
-									: undefined,
-							}),
-							this.linkCopyLabels,
-							this.openInButtons,
+					? highlightAttachmentRefs(
+							addLinkCopyButtons(
+								addCopyButtons(this.html, {
+									copy: this.$t('manager.messages.copy'),
+									copied: this.$t('manager.messages.copied'),
+									wrap: this.$t('manager.messages.wrap'),
+									outbox: this.showOutboxAction
+										? this.$t('outbox.mini.toOutbox')
+										: undefined,
+								}),
+								this.linkCopyLabels,
+								this.openInButtons,
+							),
+							this.message.attachments,
 						)
 					: undefined;
 			},

@@ -243,7 +243,7 @@ fn new_window_guard<R: Runtime>(app: &AppHandle<R>) -> impl Fn(Url, tauri::webvi
 
 #[cfg(target_os = "macos")]
 pub fn docked_builder<R: Runtime>(app: &AppHandle<R>) -> tauri::WebviewBuilder<R> {
-  crate::screens::child_builder(LABEL, "manager.html").on_navigation(navigation_guard(app)).on_new_window(new_window_guard(app))
+  crate::screens::child_builder(LABEL, "manager.html").disable_drag_drop_handler().on_navigation(navigation_guard(app)).on_new_window(new_window_guard(app))
 }
 
 pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
@@ -255,6 +255,7 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
     .inner_size(1280.0, 820.0)
     .min_inner_size(900.0, 600.0)
     .resizable(true)
+    .disable_drag_drop_handler()
     .background_throttling(BackgroundThrottlingPolicy::Disabled)
     .center();
   #[cfg(target_os = "macos")]

@@ -90,8 +90,23 @@
 				'talk-live': talk.active || talk.pttActive,
 				'talk-speaking': talk.speaking || talk.pttActive,
 				'talk-paused': talk.muted || talk.pausedByTts,
+				'is-file-drag': chatDragOver && !!activeInfo,
 			}"
+			@dragenter="onChatDragEnter"
+			@dragover="onChatDragOver"
+			@dragleave="onChatDragLeave"
+			@drop="onChatDrop"
 		>
+			<div
+				v-if="chatDragOver && activeInfo"
+				class="drop-overlay"
+				aria-hidden="true"
+			>
+				<div class="drop-overlay-card">
+					<Icon name="clip" />
+					<span>{{ $t('manager.composer.dropHint') }}</span>
+				</div>
+			</div>
 			<GateBlockersBanner :labels="gateBlockers" />
 			<RunnerAddedNotice
 				v-if="pairing.notice"
@@ -517,7 +532,8 @@
 						@remove-pasted-block="store.removePastedBlock"
 						@remove-attachment="store.removeAttachment"
 						@attach="pick"
-						@drop="addFiles"
+						@drop="onDropFiles"
+						@drop-error="onDropError"
 						@paste="onPasteFiles"
 						@keydown="onKey"
 					>
@@ -840,6 +856,7 @@
 		onManagerStageDraft,
 		type StagedDraft,
 	} from './api';
+	import { extractDroppedFiles, hasDraggedFiles } from './attachmentChips';
 	import { attachFilesToStore } from './clipboard';
 	import ArtifactDialog from './components/ArtifactDialog.vue';
 	import CaptureBlockedBanner from './components/CaptureBlockedBanner.vue';
@@ -1331,6 +1348,8 @@
 			return {
 				sidebarPttGen: 0,
 				sidebarPttHolding: false,
+				chatDragDepth: 0,
+				chatDragOver: false,
 				wantLeft: loadWidth('left'),
 				wantRight: loadWidth('right'),
 				viewport: window.innerWidth,
@@ -1544,6 +1563,8 @@
 			window.addEventListener('blur', this.onWindowBlur);
 			window.addEventListener('focus', this.onWindowFocus);
 			window.addEventListener('resize', this.onWindowResize);
+			window.addEventListener('dragover', this.preventWindowFileDrop);
+			window.addEventListener('drop', this.preventWindowFileDrop);
 			window.addEventListener('pointerdown', this.touchManulActivity, {
 				passive: true,
 			});
@@ -1561,6 +1582,8 @@
 			talkMode.stop();
 			void this.voiceCall.dispose();
 			window.removeEventListener('keydown', this.onGlobalKey);
+			window.removeEventListener('dragover', this.preventWindowFileDrop);
+			window.removeEventListener('drop', this.preventWindowFileDrop);
 			window.removeEventListener('focus', this.syncTalkWindowFocus);
 			window.removeEventListener('blur', this.syncTalkWindowFocus);
 			document.removeEventListener(
@@ -1574,6 +1597,8 @@
 			this.stopMachines?.();
 			this.store.clearAttachmentPreviews();
 			window.removeEventListener('keydown', this.onGlobalKey);
+			window.removeEventListener('dragover', this.preventWindowFileDrop);
+			window.removeEventListener('drop', this.preventWindowFileDrop);
 			window.removeEventListener('keyup', this.onGlobalKeyUp);
 			window.removeEventListener('blur', this.onWindowBlur);
 			window.removeEventListener('focus', this.onWindowFocus);
@@ -2641,7 +2666,57 @@
 			onPasteFiles(files: File[]) {
 				void this.addFiles(files, true);
 			},
+			onDropError(message: string) {
+				this.resetChatDrag();
+				this.store.error = message;
+			},
+			preventWindowFileDrop(e: DragEvent) {
+				if (hasDraggedFiles(e.dataTransfer)) {
+					e.preventDefault();
+				}
+			},
+			resetChatDrag() {
+				this.chatDragDepth = 0;
+				this.chatDragOver = false;
+			},
+			onChatDragEnter(e: DragEvent) {
+				if (!this.activeInfo || !hasDraggedFiles(e.dataTransfer)) return;
+				e.preventDefault();
+				this.chatDragDepth += 1;
+				this.chatDragOver = true;
+			},
+			onChatDragOver(e: DragEvent) {
+				if (!this.activeInfo || !hasDraggedFiles(e.dataTransfer)) return;
+				e.preventDefault();
+				if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+				this.chatDragOver = true;
+			},
+			onChatDragLeave() {
+				if (!this.chatDragOver && this.chatDragDepth <= 0) return;
+				this.chatDragDepth = Math.max(0, this.chatDragDepth - 1);
+				if (this.chatDragDepth === 0) this.chatDragOver = false;
+			},
+			async onDropFiles(files: File[], skippedDirectories = 0) {
+				await this.addFiles(files);
+				if (skippedDirectories > 0 && !this.store.error) {
+					this.store.error = this.$t('manager.composer.folderNotSupported');
+				}
+			},
+			onChatDrop(e: DragEvent) {
+				this.resetChatDrag();
+				if (!this.activeInfo || !hasDraggedFiles(e.dataTransfer)) return;
+				e.preventDefault();
+				const { files, skippedDirectories } = extractDroppedFiles(
+					e.dataTransfer,
+				);
+				if (files.length > 0) {
+					void this.onDropFiles(files, skippedDirectories);
+				} else if (skippedDirectories > 0) {
+					this.store.error = this.$t('manager.composer.folderNotSupported');
+				}
+			},
 			async addFiles(files: File[], fromClipboard = false) {
+				this.resetChatDrag();
 				await attachFilesToStore(this.store, files, fromClipboard);
 			},
 			setManulVisible(visible: boolean) {
