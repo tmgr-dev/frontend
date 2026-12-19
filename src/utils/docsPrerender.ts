@@ -88,7 +88,11 @@ const navHtml = (nav: DocsNavSection[], lang: DocsLang, slug: string) =>
 					)
 					.join('')}</ul></div>`,
 		)
-		.join('')}</div>`;
+		.join(
+			'',
+		)}<div class="border-t border-border pt-4"><a href="https://status.tmgr.dev" target="_blank" rel="noopener noreferrer" class="flex items-center gap-2 rounded-md px-2 py-1.5 text-ink-subtle transition-colors hover:bg-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary" data-testid="docs-status-link"><span class="h-2 w-2 shrink-0 rounded-full bg-emerald-500 dark:bg-emerald-400" aria-hidden="true"></span>${e(
+		DOCS_UI[lang].systemStatus,
+	)}</a></div></div>`;
 
 const pageHtml = (
 	pages: DocPage[],

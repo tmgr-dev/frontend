@@ -70,7 +70,8 @@
 		"version": "Version {version}",
 		"moreTitle": "More from the maker",
 		"moreDescription": "Other products from the people who build TMGR.",
-		"cliLink": "Command line (tmgr)"
+		"cliLink": "Command line (tmgr)",
+		"statusLink": "System Status"
 	},
 	"theme": {
 		"title": "Theme",
