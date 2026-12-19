@@ -1645,6 +1645,11 @@ export const createManagerStore = (api: ManagerApi) => {
 								existing.attachments,
 								rawDraft.attachments,
 							),
+							pastedBlocks: mergePastedBlocks(
+								existing.pastedBlocks,
+								rawDraft.pastedBlocks,
+								'existing',
+							),
 						};
 						savedDraftRevByRoom.set(key, ++draftRevSeq);
 					}

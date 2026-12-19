@@ -53,8 +53,11 @@ const setupStore = () => {
 		audit: jest.fn(async () => []),
 		spawn: jest.fn(async () => undefined),
 		switchAgent: jest.fn(async () => ({ new_session: { id: 's2' } })),
-		lifecycleSession: jest.fn(async () => ({})),
-		capabilities: jest.fn(async () => ['chat.v1']),
+		stop: jest.fn(async () => ({ exited: true })),
+		remove: jest.fn(async () => undefined),
+		onMessage: jest.fn(async () => () => {}),
+		onActivity: jest.fn(async () => () => {}),
+		caps: jest.fn(async () => ['chat.v1']),
 	};
 	return { store: createManagerStore(api), send };
 };
