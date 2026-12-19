@@ -67,6 +67,7 @@ export interface MachineGroup {
 	sessions: ShellSession[];
 	plusTitle: string;
 	hint: string | null;
+	command: string | null;
 }
 
 export const isLiveShell = (session: ShellSession): boolean =>
@@ -75,20 +76,41 @@ export const isLiveShell = (session: ShellSession): boolean =>
 export const isAlreadyGoneError = (error: unknown): boolean =>
 	/not_running|session is not running|session not found/i.test(String(error));
 
+const hintForMachine = (
+	machine: ShellMachine,
+	command: string | null,
+): string | null => {
+	if (machine.enabled) return null;
+	const reason = machine.reason ?? null;
+	if (!reason || !command) return reason;
+	if (reason.endsWith(command)) {
+		const stripped = reason.slice(0, -command.length).trimEnd();
+		return stripped || reason;
+	}
+	return reason;
+};
+
 export const groupMachines = (
 	machines: ShellMachine[],
 	sessions: ShellSession[],
 ): MachineGroup[] =>
-	machines.map((machine) => ({
-		machine,
-		sessions: sessions.filter(
-			(s) => (s.machine ?? LOCAL_ID) === machine.id && isLiveShell(s),
-		),
-		plusTitle: machine.enabled
-			? `New terminal on ${machine.name}`
-			: (machine.reason ?? `${machine.name} is unavailable`),
-		hint: machine.enabled ? null : (machine.reason ?? null),
-	}));
+	machines.map((machine) => {
+		const command =
+			!machine.enabled && machine.command?.trim()
+				? machine.command.trim()
+				: null;
+		return {
+			machine,
+			sessions: sessions.filter(
+				(s) => (s.machine ?? LOCAL_ID) === machine.id && isLiveShell(s),
+			),
+			plusTitle: machine.enabled
+				? `New terminal on ${machine.name}`
+				: (machine.reason ?? `${machine.name} is unavailable`),
+			hint: hintForMachine(machine, command),
+			command,
+		};
+	});
 
 export interface NewTerminalForm {
 	machine: string;

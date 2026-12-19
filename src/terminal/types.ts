@@ -54,6 +54,7 @@ export interface ShellMachine {
 	local: boolean;
 	enabled: boolean;
 	reason?: string;
+	command?: string | null;
 }
 
 export interface ShellSession {

@@ -928,11 +928,7 @@ fn remove(paths: &Paths, name: &str) -> Result<Output> {
     ))
 }
 
-fn test(ctx: &Ctx, paths: &Paths, name: &str) -> Result<Output> {
-    let started = Instant::now();
-    let (mut client, _key) = Client::dial(paths, &cred(ctx, paths), name)?;
-    let hello = client.hello()?;
-    let ms = started.elapsed().as_millis() as u64;
+fn test_data(name: &str, ms: u64, hello: &Value) -> Value {
     let version = sanitize_line(hello.get("version").and_then(Value::as_str).unwrap_or("?"));
     let chat_enroll = hello.pointer("/scope/chat_enroll").and_then(Value::as_bool);
     let shell_allowed = hello
@@ -943,15 +939,40 @@ fn test(ctx: &Ctx, paths: &Paths, name: &str) -> Result<Output> {
         .get("shell_supported")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    Ok(Output::new(
-        json!({"link": name, "rtt_ms": ms, "follower_version": version, "chat_enroll": chat_enroll, "shell_allowed": shell_allowed, "shell_supported": shell_supported}),
-        format!(
-            "{} {name}: handshake ok in {ms} ms (follower tmgr {version})\nremote shell: {}, runner support: {}",
-            ctx.style.good("✓"),
-            if shell_allowed { "allowed" } else { "off" },
-            if shell_supported { "yes" } else { "no" }
-        ),
-    ))
+    let leader_name = hello
+        .get("leader_name")
+        .and_then(Value::as_str)
+        .filter(|s| grammar::link_name(s).is_ok());
+    let mut data = json!({
+        "link": name,
+        "rtt_ms": ms,
+        "follower_version": version,
+        "chat_enroll": chat_enroll,
+        "shell_allowed": shell_allowed,
+        "shell_supported": shell_supported,
+    });
+    if let Some(leader) = leader_name {
+        data["leader_name"] = json!(leader);
+    }
+    data
+}
+
+fn test(ctx: &Ctx, paths: &Paths, name: &str) -> Result<Output> {
+    let started = Instant::now();
+    let (mut client, _key) = Client::dial(paths, &cred(ctx, paths), name)?;
+    let hello = client.hello()?;
+    let ms = started.elapsed().as_millis() as u64;
+    let data = test_data(name, ms, &hello);
+    let version = data["follower_version"].as_str().unwrap_or("?");
+    let shell_allowed = data["shell_allowed"].as_bool().unwrap_or(false);
+    let shell_supported = data["shell_supported"].as_bool().unwrap_or(false);
+    let human = format!(
+        "{} {name}: handshake ok in {ms} ms (follower tmgr {version})\nremote shell: {}, runner support: {}",
+        ctx.style.good("✓"),
+        if shell_allowed { "allowed" } else { "off" },
+        if shell_supported { "yes" } else { "no" }
+    );
+    Ok(Output::new(data, human))
 }
 
 #[cfg(feature = "runner")]
@@ -1438,5 +1459,34 @@ mod tests {
         let text = full_access_warnings(&remote, &sandbox).join(" ");
         assert!(text.contains("files, network and keychain-accessible data as your user"));
         assert!(full_access_warnings(&sandbox, &remote).is_empty());
+    }
+
+    #[test]
+    fn test_data_includes_valid_leader_name_only() {
+        let hello = json!({
+            "version": "1.0.230",
+            "leader_name": "macbook-pro",
+            "scope": {"allow_shell": false},
+            "shell_supported": true,
+        });
+        let data = test_data("studio", 12, &hello);
+        assert_eq!(data["leader_name"], json!("macbook-pro"));
+
+        let old_hello = json!({
+            "version": "1.0.225",
+            "scope": {"allow_shell": false},
+            "shell_supported": true,
+        });
+        let data_old = test_data("studio", 12, &old_hello);
+        assert!(data_old.get("leader_name").is_none());
+
+        let bad_hello = json!({
+            "version": "1.0.230",
+            "leader_name": "bad;rm -rf /",
+            "scope": {"allow_shell": false},
+            "shell_supported": true,
+        });
+        let data_bad = test_data("studio", 12, &bad_hello);
+        assert!(data_bad.get("leader_name").is_none());
     }
 }

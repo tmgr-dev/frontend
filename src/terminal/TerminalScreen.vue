@@ -118,11 +118,23 @@
 							</button>
 						</div>
 						<div
-							v-if="g.hint"
+							v-if="g.hint || g.command"
 							class="ts-none ts-hint"
 							data-testid="machine-hint"
 						>
-							{{ g.hint }}
+							<span v-if="g.hint" class="ts-hint-text">{{ g.hint }}</span>
+							<div v-if="g.command" class="ts-hint-cmd">
+								<code class="ts-hint-code">{{ g.command }}</code>
+								<button
+									type="button"
+									class="ts-hint-copy"
+									data-testid="copy-machine-command"
+									:title="`Copy: ${g.command}`"
+									@click.stop="copyMachineCommand(g.machine.id, g.command)"
+								>
+									{{ copiedMachineId === g.machine.id ? 'Copied' : 'Copy' }}
+								</button>
+							</div>
 						</div>
 						<template v-if="!collapsed[g.machine.id]">
 							<div
@@ -524,6 +536,7 @@
 			const listGuard = createListGuard();
 			let machinesFlight: Promise<void> | null = null;
 			const flash = ref<string | null>(null);
+			const copiedMachineId = ref<string | null>(null);
 			const dialog = ref<DialogState | null>(null);
 			const confirmKill = ref<ShellSession | null>(null);
 			const switcher = ref<{ query: string; index: number } | null>(null);
@@ -536,6 +549,7 @@
 			const llmReady = ref(false);
 			let restored = false;
 			let flashTimer: ReturnType<typeof setTimeout> | null = null;
+			let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 			let pollTimer: ReturnType<typeof setInterval> | null = null;
 			let disposed = false;
 
@@ -1098,6 +1112,22 @@
 				{ deep: true },
 			);
 
+			const copyMachineCommand = async (machineId: string, command: string) => {
+				try {
+					await navigator.clipboard.writeText(command);
+					copiedMachineId.value = machineId;
+					if (copiedTimer) clearTimeout(copiedTimer);
+					copiedTimer = setTimeout(() => {
+						if (copiedMachineId.value === machineId) {
+							copiedMachineId.value = null;
+						}
+						copiedTimer = null;
+					}, 1500);
+				} catch {
+					say('Could not copy command to clipboard');
+				}
+			};
+
 			onBeforeUnmount(() => {
 				disposed = true;
 				unsubscribeWarpFlag?.();
@@ -1118,6 +1148,7 @@
 				dictation.dispose();
 				if (pollTimer) clearInterval(pollTimer);
 				if (flashTimer) clearTimeout(flashTimer);
+				if (copiedTimer) clearTimeout(copiedTimer);
 			});
 
 			return {
@@ -1136,6 +1167,8 @@
 				dialogRemote,
 				collapsed,
 				flash,
+				copiedMachineId,
+				copyMachineCommand,
 				voice,
 				polish,
 				autocomplete,

@@ -3285,9 +3285,11 @@ fn hello_reports_the_shell_scope_and_the_runner_shell_support() {
     let r = session(&w, "laptop", E1, &fake, &hello);
     assert_eq!(r[0]["result"]["scope"]["allow_shell"], json!(true));
     assert_eq!(r[0]["result"]["shell_supported"], json!(true));
+    assert_eq!(r[0]["result"]["leader_name"], json!("laptop"));
     let r = session(&w, "phone", E2, &Fake::default(), &hello);
     assert_eq!(r[0]["result"]["scope"]["allow_shell"], json!(false));
     assert_eq!(r[0]["result"]["shell_supported"], json!(false));
+    assert_eq!(r[0]["result"]["leader_name"], json!("phone"));
 }
 
 #[test]
@@ -3524,6 +3526,11 @@ fn every_shell_method_is_refused_and_audited_without_allow_shell() {
     assert_eq!(r.len(), 4);
     for reply in &r {
         assert_eq!(reply["error"], "shell_disabled", "{reply}");
+        assert_eq!(
+            reply["message"],
+            "remote shells are off for this link; on this machine run: tmgr link scope laptop --allow-shell",
+            "{reply}"
+        );
     }
     assert!(fake.calls().is_empty());
     let ev = w.audit();

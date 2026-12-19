@@ -582,6 +582,7 @@ fn handle(conn: &Conn, state: &mut State, chan: &mut dyn Channel, frame: &[u8]) 
                 "features": ["permission_cards", "checkpoints"],
             });
             if !conn.hello_only {
+                reply["leader_name"] = json!(conn.name);
                 reply["scope"] = json!({
                     "repos": scope.repos,
                     "agents": scope.agents,
