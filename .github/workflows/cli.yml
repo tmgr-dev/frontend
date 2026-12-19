@@ -36,6 +36,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
+          toolchain: '1.99'
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -57,9 +58,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS slots are scarce and shared with release work: x86_64 runs only on master, Dependabot PRs skip macOS.
+        # macOS slots are scarce and shared with release work: x86_64 runs only on master, dependency bot PRs skip macOS.
         include: >-
-          ${{ fromJSON(github.event.pull_request.user.login == 'dependabot[bot]'
+          ${{ fromJSON((github.event.pull_request.user.login == 'dependabot[bot]' || github.event.pull_request.user.login == 'renovate[bot]')
           && '[{"name":"linux-x86_64","runner":"ubuntu-latest","target":""},{"name":"linux-aarch64","runner":"ubuntu-24.04-arm","target":""}]'
           || github.event_name == 'pull_request'
           && '[{"name":"linux-x86_64","runner":"ubuntu-latest","target":""},{"name":"linux-aarch64","runner":"ubuntu-24.04-arm","target":""},{"name":"macos-arm64","runner":"macos-latest","target":""}]'
@@ -69,7 +70,12 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
+          toolchain: '1.99'
           targets: ${{ matrix.target }}
+
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: nextest
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -89,11 +95,11 @@ jobs:
           TMGR_BUILD_COMMIT: ${{ github.sha }}
         run: |
           umask 002
-          cargo test --workspace --locked --no-fail-fast ${TARGET:+--target "$TARGET"}
+          cargo nextest run --workspace --locked --no-fail-fast ${TARGET:+--target "$TARGET"}
 
       - name: test runner feature
         timeout-minutes: 20
         env:
           TARGET: ${{ matrix.target }}
           TMGR_BUILD_COMMIT: ${{ github.sha }}
-        run: cargo test -p tmgr-cli --features runner --locked ${TARGET:+--target "$TARGET"}
+        run: cargo nextest run -p tmgr-cli --features runner --locked --no-fail-fast ${TARGET:+--target "$TARGET"}
