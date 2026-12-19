@@ -1,3 +1,9 @@
+## 0.9.345 — 2026-12-19
+
+- Manager Chat: added sidebar `...` session row actions menu, Pin/Unpin chats (`Pinned` section), collapsible `Active (N)` toggle, Antigravity (`agy`) Manager & remote spawn support, Markdown-aware composer shortcuts (`Shift+Enter` lists, `Tab`/`Shift+Tab`, selection wrap, `Cmd/Ctrl+B/I/E`), smart paste chips (`[Pasted · N words]`), and auto-wrap for `text`/`plaintext`/`md` code blocks with a `Wrap` toggle.
+- Manager Chat fixes: restored contrast and vertical clearance on the floating `Reply` selection pill and deduplicated `agy` user_turn transcript echoes.
+- Added System Status (`https://status.tmgr.dev`) links in Auth footer, `/docs`, and Desktop Settings → About.
+
 ## 0.9.344 — 2026-12-18
 
 - Manager Chat: added 7 Siberian Manul chat-keyword easter-egg burst animations (`deploy`, `lgtm`, `this is fine`, `uppercut`, `boxing`, `fireball`, `metal guitar`) with 3.2-second celebratory pop bursts, sarcastic quips, and 6-second anti-spam cooldown.

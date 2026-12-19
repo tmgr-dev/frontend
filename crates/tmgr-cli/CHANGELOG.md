@@ -1,3 +1,9 @@
+## 1.0.273
+
+- CLI (`tmgr routine`): added full routine CRUD (`add`/`create`, `show`, `update`, `rm`/`delete` with `--repeat`, `--day`, `--time`, `--remind`, `--desc-file`, `--json`) and `tmgr add --routine`.
+- Runner (`agy`): supported Antigravity (`agy`) as a Manager orchestrator and remote session spawn target.
+- Runner (`chat`): normalized per-line horizontal whitespace in `take_sent` to stop duplicate user message bubbles when `agy` expands tabs to spaces in transcripts.
+
 ## 1.0.272
 
 - Runner (`switch_agent`): preserve the previous session's custom title/name across agent handoffs (including `codex` → `agy` and `agy` auto-title overrides) instead of overwriting it with `"Session Handoff And Status Review"`.
