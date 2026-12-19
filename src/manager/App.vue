@@ -74,10 +74,12 @@
 				:manul-visible="manulVisible"
 				:ptt-active="talk.pttActive"
 				:ptt-hotkey="sttSettings.settings.pttHotkey"
+				:pinned-keys="pinnedRoomKeys"
 				@select="store.select"
 				@new-session="store.openNewSession($event)"
 				@room-action="onSidebarRoomAction"
 				@rename="onSidebarRename"
+				@toggle-pin="togglePinRoom"
 				@ptt-start="onSidebarPttStart"
 				@ptt-end="onSidebarPttEnd"
 			/>
@@ -114,6 +116,9 @@
 				:can-pty="canPty"
 				:pty-shortcut="ptyShortcut"
 				:manager-start-busy="store.managerStart.busy"
+				:pinned="
+					!!(store.activeKey && pinnedRoomKeys.includes(store.activeKey))
+				"
 				@update:view-mode="setViewMode"
 				@start-manager="onHeaderStartManager"
 				@restart-manager="onRestartManager"
@@ -128,6 +133,7 @@
 				@toggle-voice-call="toggleVoiceCall"
 				@toggle-talk="toggleTalkMode"
 				@toggle-manul="toggleManulVisible"
+				@toggle-pin="store.activeKey && togglePinRoom(store.activeKey)"
 				@ptt-start="startPushToTalk"
 				@ptt-end="endPushToTalk"
 				@switch="store.openSwitch()"
@@ -889,6 +895,11 @@
 	import { handoffChain } from './handoff';
 	import { loadResetSeen, saveResetSeen, unseenResetAt } from './historyReset';
 	import { sharedWithPhone } from './machineTree';
+	import {
+		loadPinnedRooms,
+		savePinnedRooms,
+		toggleCollapsed,
+	} from './machineCollapse';
 	import { loadManulVisible, saveManulVisible } from './mascot/manulPrefs';
 	import { createNumbersController } from './numbersMode';
 	import {
@@ -1353,6 +1364,7 @@
 				managerCmdCopiedTimer: null as ReturnType<typeof setTimeout> | null,
 				inlineArtifactBusy: false,
 				manulVisible: loadManulVisible(),
+				pinnedRoomKeys: loadPinnedRooms(),
 				manulLastErrorAtMs: null as number | null,
 				manulLastShippedAtMs: null as number | null,
 				manulLastActivityAtMs: Date.now(),
@@ -2629,6 +2641,10 @@
 			},
 			toggleManulVisible() {
 				this.setManulVisible(!this.manulVisible);
+			},
+			togglePinRoom(key: string) {
+				this.pinnedRoomKeys = toggleCollapsed(this.pinnedRoomKeys, key);
+				savePinnedRooms(this.pinnedRoomKeys);
 			},
 			touchManulActivity() {
 				this.manulLastActivityAtMs = Date.now();

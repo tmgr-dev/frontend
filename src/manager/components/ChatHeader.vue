@@ -127,6 +127,8 @@
 					:ptt-active="pttActive"
 					:ptt-hotkey="pttHotkey"
 					:can-switch="canSwitch"
+					:can-pin="canPin"
+					:pinned="pinned"
 					:can-rename="canRename"
 					:can-start-manager="canStartManager"
 					:can-restart-manager="canRestartManager"
@@ -144,6 +146,7 @@
 					@search="$emit('search')"
 					@toggle-talk="$emit('toggle-talk')"
 					@toggle-manul="$emit('toggle-manul')"
+					@toggle-pin="$emit('toggle-pin')"
 					@ptt-start="$emit('ptt-start')"
 					@ptt-end="$emit('ptt-end')"
 					@rename-start="startRename"
@@ -202,6 +205,7 @@
 			canPty: { type: Boolean, default: false },
 			ptyShortcut: { type: String, default: 'Cmd+Shift+T' },
 			managerStartBusy: { type: Boolean, default: false },
+			pinned: { type: Boolean, default: false },
 		},
 		emits: [
 			'search',
@@ -221,6 +225,7 @@
 			'toggle-voice-call',
 			'toggle-talk',
 			'toggle-manul',
+			'toggle-pin',
 			'ptt-start',
 			'ptt-end',
 			'update:view-mode',
@@ -271,6 +276,9 @@
 			},
 			canSwitch(): boolean {
 				return this.caps.canSwitch;
+			},
+			canPin(): boolean {
+				return this.caps.canPin;
 			},
 			canStop(): boolean {
 				return this.caps.canStop;

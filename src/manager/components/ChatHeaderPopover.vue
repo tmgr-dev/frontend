@@ -185,6 +185,20 @@
 								<span>{{ pttHotkey }}</span>
 							</button>
 							<button
+								v-if="canPin"
+								type="button"
+								class="mh2-pop-tile"
+								:class="{ active: pinned }"
+								:aria-pressed="pinned ? 'true' : 'false'"
+								data-act="toggle-pin"
+								@click="act('toggle-pin')"
+							>
+								<Icon name="pin" />
+								<span>{{
+									$t(pinned ? 'manager.header.unpin' : 'manager.header.pin')
+								}}</span>
+							</button>
+							<button
 								v-if="canRename"
 								type="button"
 								class="mh2-pop-tile"
@@ -365,6 +379,8 @@
 			pttActive: { type: Boolean, default: false },
 			pttHotkey: { type: String, default: 'Alt+Space' },
 			canSwitch: { type: Boolean, default: false },
+			canPin: { type: Boolean, default: false },
+			pinned: { type: Boolean, default: false },
 			canRename: { type: Boolean, default: false },
 			canStartManager: { type: Boolean, default: false },
 			canRestartManager: { type: Boolean, default: false },
@@ -391,6 +407,7 @@
 			'search',
 			'toggle-talk',
 			'toggle-manul',
+			'toggle-pin',
 			'ptt-start',
 			'ptt-end',
 			'rename-start',

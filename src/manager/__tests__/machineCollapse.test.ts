@@ -1,10 +1,14 @@
 import {
 	hiddenCount,
 	loadCollapsed,
+	loadCollapsedActive,
 	loadGroupByMachine,
+	loadPinnedRooms,
 	parseCollapsed,
 	saveCollapsed,
+	saveCollapsedActive,
 	saveGroupByMachine,
+	savePinnedRooms,
 	toggleCollapsed,
 	type CollapseStorage,
 } from '../machineCollapse';
@@ -86,5 +90,65 @@ describe('groupByMachine preference', () => {
 		expect(loadGroupByMachine(storage)).toBe(false);
 		saveGroupByMachine(true, storage);
 		expect(loadGroupByMachine(storage)).toBe(true);
+	});
+});
+
+describe('collapsedActive and pinnedRooms persistence', () => {
+	it('round-trips collapsedActive and survives broken storage', () => {
+		const storage = memory();
+		expect(loadCollapsedActive(storage)).toEqual([]);
+		saveCollapsedActive(['', 'srv'], storage);
+		expect(loadCollapsedActive(storage)).toEqual(['', 'srv']);
+		const broken: CollapseStorage = {
+			getItem: () => {
+				throw new Error('blocked');
+			},
+			setItem: () => {
+				throw new Error('blocked');
+			},
+		};
+		expect(loadCollapsedActive(broken)).toEqual([]);
+		expect(() => saveCollapsedActive([''], broken)).not.toThrow();
+		expect(loadCollapsedActive(null)).toEqual([]);
+	});
+
+	it('round-trips pinnedRooms and survives broken storage', () => {
+		const storage = memory();
+		expect(loadPinnedRooms(storage)).toEqual([]);
+		savePinnedRooms(['session/mac/s1', 'session/srv/s2'], storage);
+		expect(loadPinnedRooms(storage)).toEqual([
+			'session/mac/s1',
+			'session/srv/s2',
+		]);
+		const broken: CollapseStorage = {
+			getItem: () => {
+				throw new Error('blocked');
+			},
+			setItem: () => {
+				throw new Error('blocked');
+			},
+		};
+		expect(loadPinnedRooms(broken)).toEqual([]);
+		expect(() => savePinnedRooms(['session/mac/s1'], broken)).not.toThrow();
+		expect(loadPinnedRooms(null)).toEqual([]);
+	});
+
+	it('survives a throwing global localStorage getter', () => {
+		const desc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+		Object.defineProperty(globalThis, 'localStorage', {
+			configurable: true,
+			get() {
+				throw new Error('storage disabled');
+			},
+		});
+		try {
+			expect(loadCollapsedActive()).toEqual([]);
+			expect(() => saveCollapsedActive([''])).not.toThrow();
+			expect(loadPinnedRooms()).toEqual([]);
+			expect(() => savePinnedRooms(['session/mac/s1'])).not.toThrow();
+		} finally {
+			if (desc) Object.defineProperty(globalThis, 'localStorage', desc);
+			else delete (globalThis as { localStorage?: unknown }).localStorage;
+		}
 	});
 });

@@ -5,6 +5,8 @@ export type CollapseStorage = Pick<Storage, 'getItem' | 'setItem'>;
 const STORAGE_KEY = 'tmgr.manager.collapsedMachines';
 const GROUP_KEY = 'tmgr.manager.groupByMachine';
 const CLOSED_KEY = 'tmgr.manager.expandedClosed';
+const ACTIVE_COLLAPSED_KEY = 'tmgr.manager.collapsedActive';
+const PINNED_ROOMS_KEY = 'tmgr.manager.pinnedRooms';
 
 export const parseCollapsed = (raw: string | null | undefined): string[] => {
 	if (!raw) return [];
@@ -72,6 +74,48 @@ export const saveExpandedClosed = (
 ): void => {
 	try {
 		storage?.setItem(CLOSED_KEY, JSON.stringify(ids));
+	} catch {
+		return;
+	}
+};
+
+export const loadCollapsedActive = (
+	storage: CollapseStorage | null = defaultStorage(),
+): string[] => {
+	try {
+		return parseCollapsed(storage?.getItem(ACTIVE_COLLAPSED_KEY));
+	} catch {
+		return [];
+	}
+};
+
+export const saveCollapsedActive = (
+	ids: string[],
+	storage: CollapseStorage | null = defaultStorage(),
+): void => {
+	try {
+		storage?.setItem(ACTIVE_COLLAPSED_KEY, JSON.stringify(ids));
+	} catch {
+		return;
+	}
+};
+
+export const loadPinnedRooms = (
+	storage: CollapseStorage | null = defaultStorage(),
+): string[] => {
+	try {
+		return parseCollapsed(storage?.getItem(PINNED_ROOMS_KEY));
+	} catch {
+		return [];
+	}
+};
+
+export const savePinnedRooms = (
+	keys: string[],
+	storage: CollapseStorage | null = defaultStorage(),
+): void => {
+	try {
+		storage?.setItem(PINNED_ROOMS_KEY, JSON.stringify(keys));
 	} catch {
 		return;
 	}
