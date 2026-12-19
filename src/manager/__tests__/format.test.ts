@@ -12,8 +12,10 @@ import {
 	isExternalUrl,
 	quotePreview,
 	renderBody,
+	shouldAutoWrapCodeBlock,
 	shownKind,
 	statusTone,
+	toggleCodeBlockWrap,
 } from '../format';
 import type { ChatMessage } from '../types';
 
@@ -284,6 +286,65 @@ describe('addCopyButtons', () => {
 		expect(html).toContain('<pre>');
 		expect(html).not.toContain('blk-copy');
 		expect(html).not.toContain('<button');
+	});
+
+	it.each(['text', 'plaintext', 'txt', 'md', 'markdown', 'TEXT', 'Markdown'])(
+		'auto-wraps fenced %s code blocks and sets Wrap button active',
+		(lang) => {
+			const root = document.createElement('div');
+			root.innerHTML = addCopyButtons(
+				renderBody(`\`\`\`${lang}\nvery long line\n\`\`\``),
+				{ ...copyLabels, wrap: 'Wrap' },
+			);
+			const blk = root.querySelector('.blk')!;
+			const wrapBtn = blk.querySelector<HTMLButtonElement>('button.blk-wrap')!;
+			expect(blk.classList.contains('blk-wrapped')).toBe(true);
+			expect(wrapBtn.textContent).toBe('Wrap');
+			expect(wrapBtn.classList.contains('active')).toBe(true);
+			expect(wrapBtn.getAttribute('aria-pressed')).toBe('true');
+			expect(shouldAutoWrapCodeBlock(blk)).toBe(true);
+			expect(copyBlockText(blk)).toBe('very long line');
+		},
+	);
+
+	it.each(['ts', 'rs', 'java', 'bash', 'json', ''])(
+		'keeps %s fenced code blocks unwrapped by default',
+		(lang) => {
+			const root = document.createElement('div');
+			root.innerHTML = addCopyButtons(
+				renderBody(`\`\`\`${lang}\nconst x = 1;\n\`\`\``),
+				{ ...copyLabels, wrap: 'Wrap' },
+			);
+			const blk = root.querySelector('.blk')!;
+			const wrapBtn = blk.querySelector<HTMLButtonElement>('button.blk-wrap')!;
+			expect(blk.classList.contains('blk-wrapped')).toBe(false);
+			expect(wrapBtn.classList.contains('active')).toBe(false);
+			expect(wrapBtn.getAttribute('aria-pressed')).toBe('false');
+			expect(shouldAutoWrapCodeBlock(blk)).toBe(false);
+		},
+	);
+
+	it('does not add a Wrap button to blockquotes and toggles wrap on code blocks', () => {
+		const root = document.createElement('div');
+		root.innerHTML = addCopyButtons(
+			renderBody('```ts\nconst x = 1;\n```\n\n> quote'),
+			{ ...copyLabels, wrap: 'Wrap' },
+		);
+		const quoteBlk = root.querySelector('blockquote')!.closest('.blk')!;
+		expect(quoteBlk.querySelector('.blk-wrap')).toBeNull();
+
+		const codeBlk = root.querySelector('pre')!.closest('.blk')!;
+		const wrapBtn =
+			codeBlk.querySelector<HTMLButtonElement>('button.blk-wrap')!;
+		expect(toggleCodeBlockWrap(wrapBtn)).toBe(true);
+		expect(codeBlk.classList.contains('blk-wrapped')).toBe(true);
+		expect(wrapBtn.classList.contains('active')).toBe(true);
+		expect(wrapBtn.getAttribute('aria-pressed')).toBe('true');
+
+		expect(toggleCodeBlockWrap(wrapBtn)).toBe(false);
+		expect(codeBlk.classList.contains('blk-wrapped')).toBe(false);
+		expect(wrapBtn.classList.contains('active')).toBe(false);
+		expect(wrapBtn.getAttribute('aria-pressed')).toBe('false');
 	});
 });
 

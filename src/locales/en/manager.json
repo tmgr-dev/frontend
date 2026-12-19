@@ -281,6 +281,7 @@
 		"label": "Messages",
 		"reply": "Reply",
 		"copy": "Copy",
+		"wrap": "Wrap",
 		"copyLink": "Copy link",
 		"linkCopied": "Link copied",
 		"expand": "Expand message",

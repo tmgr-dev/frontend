@@ -144,7 +144,26 @@ export interface CopyLabels {
 
 export interface BlockLabels extends CopyLabels {
 	outbox?: string;
+	wrap?: string;
 }
+
+const AUTO_WRAP_LANGUAGES = new Set([
+	'text',
+	'plaintext',
+	'txt',
+	'md',
+	'markdown',
+]);
+
+export const codeBlockLanguage = (block: Element): string | null => {
+	const className = block.querySelector('code')?.getAttribute('class') ?? '';
+	return /(?:^|\s)language-(\S+)/.exec(className)?.[1]?.toLowerCase() ?? null;
+};
+
+export const shouldAutoWrapCodeBlock = (block: Element): boolean => {
+	const language = codeBlockLanguage(block);
+	return language !== null && AUTO_WRAP_LANGUAGES.has(language);
+};
 
 const COPIED_MS = 1500;
 const copyTimers = new WeakMap<HTMLElement, number>();
@@ -157,6 +176,16 @@ const copyButton = (labels: CopyLabels): HTMLButtonElement => {
 	btn.setAttribute('aria-label', labels.copy);
 	btn.dataset.copyLabel = labels.copy;
 	btn.dataset.copiedLabel = labels.copied;
+	return btn;
+};
+
+const wrapButton = (label: string, wrapped: boolean): HTMLButtonElement => {
+	const btn = document.createElement('button');
+	btn.type = 'button';
+	btn.className = wrapped ? 'blk-wrap active' : 'blk-wrap';
+	btn.textContent = label;
+	btn.setAttribute('aria-label', label);
+	btn.setAttribute('aria-pressed', String(wrapped));
 	return btn;
 };
 
@@ -185,16 +214,30 @@ export const addCopyButtons = (html: string, labels: BlockLabels): string => {
 		const blk = document.createElement('div');
 		blk.className = 'blk';
 		el.before(blk);
-		if (labels.outbox && el.tagName !== 'BLOCKQUOTE') {
+		const isCodeBlock = el.tagName !== 'BLOCKQUOTE';
+		const wrapped = isCodeBlock && shouldAutoWrapCodeBlock(el);
+		if (wrapped) blk.classList.add('blk-wrapped');
+		if (isCodeBlock && (labels.outbox || labels.wrap)) {
 			const tools = document.createElement('div');
 			tools.className = 'blk-tools';
-			tools.append(outboxButton(labels.outbox), copyButton(labels));
+			if (labels.outbox) tools.append(outboxButton(labels.outbox));
+			if (labels.wrap) tools.append(wrapButton(labels.wrap, wrapped));
+			tools.append(copyButton(labels));
 			blk.append(tools, el);
 		} else {
 			blk.append(copyButton(labels), el);
 		}
 	}
 	return tpl.innerHTML;
+};
+
+export const toggleCodeBlockWrap = (btn: HTMLElement): boolean => {
+	const block = btn.closest('.blk');
+	if (!block) return false;
+	const wrapped = block.classList.toggle('blk-wrapped');
+	btn.classList.toggle('active', wrapped);
+	btn.setAttribute('aria-pressed', String(wrapped));
+	return wrapped;
 };
 
 const LINK_COPY_ICON_HTML =
@@ -359,7 +402,7 @@ const quoteText = (quote: Element): string => {
 	const clone = quote.cloneNode(true) as Element;
 	clone
 		.querySelectorAll(
-			'.blk-tools, .blk-copy, .link-copy-btn, .open-in-btn, .bigcode > pre',
+			'.blk-tools, .blk-copy, .blk-wrap, .link-copy-btn, .open-in-btn, .bigcode > pre',
 		)
 		.forEach((el) => el.remove());
 	return walkText(clone)

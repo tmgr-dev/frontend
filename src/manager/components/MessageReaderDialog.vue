@@ -62,6 +62,7 @@
 		copyText,
 		flashCopied,
 		handleLinkCopyClick,
+		toggleCodeBlockWrap,
 	} from '../format';
 	import {
 		handleOpenInClick,
@@ -143,6 +144,7 @@
 							addCopyButtons(this.html, {
 								copy: this.$t('manager.messages.copy'),
 								copied: this.$t('manager.messages.copied'),
+								wrap: this.$t('manager.messages.wrap'),
 							}),
 							{
 								copy: this.$t('manager.messages.copyLink'),
@@ -184,6 +186,11 @@
 				if (handleOpenInClick(e, this.openInScope)) return;
 				const target = e.target;
 				if (!(target instanceof Element)) return;
+				const wrapBtn = target.closest<HTMLElement>('.blk-wrap');
+				if (wrapBtn) {
+					toggleCodeBlockWrap(wrapBtn);
+					return;
+				}
 				const btn = target.closest<HTMLElement>('.blk-copy');
 				if (btn) {
 					void copyText(copyBlockText(btn.closest('.blk'))).then((ok) => {

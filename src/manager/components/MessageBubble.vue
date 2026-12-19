@@ -296,6 +296,7 @@
 		copyText,
 		flashCopied,
 		handleLinkCopyClick,
+		toggleCodeBlockWrap,
 		type CopyLabels,
 	} from '../format';
 	import {
@@ -552,6 +553,7 @@
 							addCopyButtons(this.html, {
 								copy: this.$t('manager.messages.copy'),
 								copied: this.$t('manager.messages.copied'),
+								wrap: this.$t('manager.messages.wrap'),
 								outbox: this.showOutboxAction
 									? this.$t('outbox.mini.toOutbox')
 									: undefined,
@@ -576,6 +578,11 @@
 				if (outboxBtn) {
 					const text = copyBlockText(outboxBtn.closest('.blk'));
 					if (text) this.$emit('to-outbox', { message: this.message, text });
+					return;
+				}
+				const wrapBtn = target.closest<HTMLElement>('.blk-wrap');
+				if (wrapBtn) {
+					toggleCodeBlockWrap(wrapBtn);
 					return;
 				}
 				const btn = target.closest<HTMLElement>('.blk-copy');

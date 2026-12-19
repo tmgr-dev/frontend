@@ -1616,12 +1616,17 @@ html.dark .manager mark {
 	margin: 6px 0;
 	padding: 9px 12px;
 	overflow-x: auto;
+	white-space: pre;
 	border-radius: var(--r-sm);
 	background: var(--term-bg);
 	color: var(--term-ink);
 	font-family: var(--font-mono);
 	font-size: 12px;
 	line-height: 1.55;
+}
+.manager .blk.blk-wrapped pre {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
 }
 .manager .txt pre code,
 .manager .bubble pre code {
@@ -1689,8 +1694,35 @@ html.dark .manager mark {
 .manager .blk-copy:hover {
 	color: var(--ink);
 }
+.manager .blk-wrap {
+	-webkit-user-select: none;
+	user-select: none;
+	padding: 2px 8px;
+	border-radius: 8px;
+	background: var(--raised);
+	box-shadow: 0 0 0 1px var(--line-strong);
+	color: var(--muted);
+	font-size: 11px;
+	line-height: 1.5;
+	opacity: 0;
+	transition: opacity 0.15s;
+}
+.manager .blk:hover .blk-wrap,
+.manager .blk-wrap:focus-visible,
+.manager .blk-wrap:hover {
+	opacity: 1;
+}
+.manager .blk-wrap:hover {
+	color: var(--ink);
+}
+.manager .blk-wrap.active {
+	color: var(--brand-fg);
+	background: var(--brand-soft);
+	box-shadow: 0 0 0 1px var(--brand);
+}
 @media (hover: none) {
 	.manager .blk-copy,
+	.manager .blk-wrap,
 	.manager .blk-outbox {
 		opacity: 1;
 	}
