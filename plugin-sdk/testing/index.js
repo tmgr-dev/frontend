@@ -586,6 +586,12 @@ const createTestHost = async (options = {}) => {
 		trayItems: {},
 		trayTitle: null,
 		viewBadges: {},
+		managerChat: {
+			providers: {},
+			rooms: {},
+			pushedMessages: [],
+			actions: {},
+		},
 		log: [],
 	};
 	for (const s of options.statuses ?? []) {
@@ -733,6 +739,24 @@ const createTestHost = async (options = {}) => {
 			requestConnection: async () =>
 				options.localAccessConnect ?? { status: 'cancelled' },
 		},
+		managerChat: {
+			registerProvider: (provider) => {
+				state.managerChat.providers[provider.id] = { ...provider };
+			},
+			updateRooms: (providerId, rooms) => {
+				state.managerChat.rooms[providerId] = rooms.map((r) => ({ ...r }));
+			},
+			pushMessages: (providerId, roomId, messages) => {
+				state.managerChat.pushedMessages.push({
+					providerId,
+					roomId,
+					messages: messages.map((m) => ({ ...m })),
+				});
+			},
+			registerMessageAction: (action) => {
+				state.managerChat.actions[action.id] = { ...action };
+			},
+		},
 	});
 
 	const menuItems = () =>
@@ -798,6 +822,38 @@ const createTestHost = async (options = {}) => {
 				manifest.images,
 			),
 		badges: (tasks) => computeBadges(sandbox, registered.badges, tasks),
+		managerChatListRooms: (providerId) =>
+			sandbox.dispatch('managerChat', `provider:${providerId}`, {
+				op: 'listRooms',
+			}),
+		managerChatGetHistory: (providerId, roomId, opts) =>
+			sandbox.dispatch('managerChat', `provider:${providerId}`, {
+				op: 'getHistory',
+				roomId,
+				opts: opts ?? {},
+			}),
+		managerChatSendMessage: (providerId, roomId, input) => {
+			const provider = state.managerChat.providers[providerId];
+			if (
+				!provider ||
+				!provider.canSend ||
+				!manifest.permissions.includes('managerChat:send')
+			) {
+				return Promise.reject(
+					new PluginError(
+						'PERMISSION_DENIED',
+						'provider does not have managerChat:send permission',
+					),
+				);
+			}
+			return sandbox.dispatch('managerChat', `provider:${providerId}`, {
+				op: 'sendMessage',
+				roomId,
+				input,
+			});
+		},
+		managerChatRunAction: (actionId, ctx) =>
+			sandbox.dispatch('managerChat', `action:${actionId}`, ctx),
 		fireAlarms: (atTime) => {
 			if (typeof atTime === 'number') currentTime = atTime;
 			const due = Object.values(state.alarms).filter(

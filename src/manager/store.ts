@@ -1,3 +1,12 @@
+import type {
+	ManagerChatMessageSpec,
+	ManagerChatRoomSpec,
+} from '@/pluginSystem/broker';
+import type {
+	ManagerChatActionSnapshot,
+	ManagerChatPushedMessages,
+	ManagerChatSnapshot,
+} from '@/pluginSystem/host';
 import { readPlace, writePlace } from '@/utils/placeMemory';
 import { computed, reactive, ref } from 'vue';
 import * as realApi from './api';
@@ -83,7 +92,37 @@ import {
 	type ToolCall,
 } from './types';
 
+export interface PluginChatBridge {
+	getHistory: (
+		pluginId: string,
+		providerId: string,
+		roomId: string,
+		opts?: { beforeId?: string; limit?: number },
+	) => Promise<{ messages: ManagerChatMessageSpec[]; hasMore?: boolean }>;
+	sendMessage: (
+		pluginId: string,
+		providerId: string,
+		roomId: string,
+		input: { text: string; replyToId?: string },
+	) => Promise<{ message: ManagerChatMessageSpec }>;
+	refreshRooms?: (
+		pluginId: string,
+		providerId: string,
+	) => Promise<ManagerChatRoomSpec[]>;
+	runAction?: (
+		pluginId: string,
+		actionId: string,
+		ctx: {
+			roomKey: string;
+			pluginId?: string;
+			roomId: string;
+			message: ManagerChatMessageSpec;
+		},
+	) => Promise<void>;
+}
+
 export interface ManagerApi {
+	pluginChat?: PluginChatBridge;
 	rooms: typeof realApi.managerRooms;
 	history: typeof realApi.managerHistory;
 	send: typeof realApi.managerSend;
@@ -312,6 +351,58 @@ export const createManagerStore = (api: ManagerApi) => {
 
 	const localHandoffFrom = new Map<string, string>();
 	const predHistoryLoaded = new Set<string>();
+	let pluginBridge: PluginChatBridge | null = api.pluginChat ?? null;
+	let runnerRooms: RoomInfo[] = [];
+	let pluginRooms: RoomInfo[] = [];
+	let pluginEpochSeq = 0;
+	const pluginRoomEpoch = new Map<string, number>();
+
+	const pluginMessageToChatMessage = (
+		room: RoomRef,
+		m: ManagerChatMessageSpec,
+	): ChatMessage => ({
+		v: 1,
+		id: m.id,
+		room,
+		author: m.isSelf
+			? { kind: 'owner', id: m.authorId, name: m.authorName }
+			: { kind: 'plugin', id: m.authorId, name: m.authorName },
+		ts_ms: m.tsMs,
+		kind: 'text',
+		body_md: m.bodyMd,
+		...(m.replyToId ? { reply_to: m.replyToId } : {}),
+	});
+
+	const syncMergedRooms = () => {
+		store.rooms = [
+			...[...runnerRooms].sort(
+				(a, b) =>
+					Number(b.room.kind === 'manager') - Number(a.room.kind === 'manager'),
+			),
+			...pluginRooms,
+		];
+	};
+
+	const searchPluginMessages = (
+		query: string,
+		scopeKey: string | null,
+	): ChatMessage[] => {
+		const needle = query.trim().toLowerCase();
+		if (!needle) return [];
+		const hits: ChatMessage[] = [];
+		for (const info of pluginRooms) {
+			const k = roomKey(info.room);
+			if (scopeKey && k !== scopeKey) continue;
+			const list = store.messagesByRoom[k] ?? [];
+			for (let i = list.length - 1; i >= 0; i--) {
+				const m = list[i];
+				if (m.body_md.toLowerCase().includes(needle)) {
+					hits.push(m);
+				}
+			}
+		}
+		return hits.sort((a, b) => b.ts_ms - a.ts_ms);
+	};
 
 	const forgetRoom = (key: string) => {
 		lastUsed.delete(key);
@@ -858,6 +949,7 @@ export const createManagerStore = (api: ManagerApi) => {
 
 	const store = reactive({
 		rooms: [] as RoomInfo[],
+		pluginActions: [] as ManagerChatActionSnapshot[],
 		activeKey: null as string | null,
 		messagesByRoom: {} as Record<string, ChatMessage[]>,
 		olderExhaustedByRoom: {} as Record<string, boolean>,
@@ -1247,12 +1339,137 @@ export const createManagerStore = (api: ManagerApi) => {
 
 		stopQueuePoll,
 
+		setPluginChatBridge(bridge: PluginChatBridge | null) {
+			pluginBridge = bridge;
+		},
+
+		ingestPluginSnapshot(snapshot: ManagerChatSnapshot) {
+			const prevPluginKeys = new Set(pluginRooms.map((r) => roomKey(r.room)));
+			const nextRooms: RoomInfo[] = [];
+			const nextKeys = new Set<string>();
+			for (const provider of snapshot.providers) {
+				for (const r of provider.rooms) {
+					const room: RoomRef = {
+						kind: 'plugin',
+						machine: '',
+						plugin_id: provider.pluginId,
+						provider_id: provider.providerId,
+						external_room_id: r.id,
+					};
+					const k = roomKey(room);
+					nextKeys.add(k);
+					if (!pluginRoomEpoch.has(k)) {
+						pluginRoomEpoch.set(k, ++pluginEpochSeq);
+					}
+					const existing = pluginRooms.find((p) => roomKey(p.room) === k);
+					const lastFromSpec: ChatMessage | undefined = r.lastMessage
+						? {
+								v: 1,
+								id: `plugin-last:${r.id}`,
+								room,
+								author: {
+									kind: 'plugin',
+									id: r.lastMessage.author || provider.providerId,
+									name: r.lastMessage.author,
+								},
+								ts_ms: r.lastMessage.tsMs,
+								kind: 'text',
+								body_md: r.lastMessage.text,
+							}
+						: undefined;
+					const last =
+						existing?.last &&
+						(!lastFromSpec || existing.last.ts_ms > lastFromSpec.ts_ms)
+							? existing.last
+							: lastFromSpec;
+					const canSend = provider.canSend && r.readOnly !== true;
+					nextRooms.push({
+						room,
+						title: r.title,
+						subtitle: r.subtitle,
+						plugin_id: provider.pluginId,
+						provider_id: provider.providerId,
+						provider_title: provider.title,
+						provider_icon: provider.icon,
+						read_only: !canSend,
+						can_send: canSend,
+						external_url: r.externalUrl,
+						plugin_unread: r.unread,
+						last,
+					});
+					if (k === store.activeKey) {
+						store.unreadByRoom[k] = 0;
+					} else if (typeof r.unread === 'number') {
+						store.unreadByRoom[k] = r.unread;
+					}
+				}
+			}
+			pluginRooms = nextRooms;
+			store.pluginActions = snapshot.actions;
+			syncMergedRooms();
+			let activeRemoved = false;
+			for (const oldKey of prevPluginKeys) {
+				if (!nextKeys.has(oldKey)) {
+					if (oldKey === store.activeKey) activeRemoved = true;
+					pluginRoomEpoch.delete(oldKey);
+					delete store.unreadByRoom[oldKey];
+					delete store.messagesByRoom[oldKey];
+					forgetRoom(oldKey);
+				}
+			}
+			if (activeRemoved) {
+				store.activeKey = null;
+				store.replyTo = null;
+				store.selectedQuotes = [];
+				if (!lockedRoomKey && store.rooms.length > 0) {
+					void store.select(roomKey(store.rooms[0].room));
+				}
+			}
+			if (lockedRoomKey && !store.activeKey && nextKeys.has(lockedRoomKey)) {
+				void store.select(lockedRoomKey);
+			}
+		},
+
+		ingestPluginMessages(pushed: ManagerChatPushedMessages) {
+			const room: RoomRef = {
+				kind: 'plugin',
+				machine: '',
+				plugin_id: pushed.pluginId,
+				provider_id: pushed.providerId,
+				external_room_id: pushed.roomId,
+			};
+			const k = roomKey(room);
+			const info = pluginRooms.find(
+				(r) => roomKey(r.room) === k && r.provider_id === pushed.providerId,
+			);
+			if (!info) return;
+			const incoming = pushed.messages.map((m) =>
+				pluginMessageToChatMessage(room, m),
+			);
+			const prev = store.messagesByRoom[k] ?? [];
+			const prevIds = new Set(prev.map((m) => m.id));
+			const added = incoming.filter((m) => !prevIds.has(m.id));
+			const merged = merge(prev, incoming);
+			store.messagesByRoom[k] = merged;
+			const newest = merged[merged.length - 1];
+			if (newest && (!info.last || newest.ts_ms >= info.last.ts_ms)) {
+				info.last = newest;
+			}
+			if (k !== store.activeKey) {
+				const unreadAdds = added.filter(
+					(m) => m.author.kind !== 'owner',
+				).length;
+				if (unreadAdds > 0) {
+					store.unreadByRoom[k] = (store.unreadByRoom[k] ?? 0) + unreadAdds;
+				}
+			}
+		},
+
 		async loadRooms() {
 			const gen = ++roomsGen;
 			const rooms = await api.rooms();
 			if (gen !== roomsGen) return;
 			const prevRoomKeys = store.rooms.map((r) => roomKey(r.room));
-			const live = new Set(rooms.map((r) => roomKey(r.room)));
 			const normalized = rooms.map((r) => {
 				if (r.handoff_from || r.room.kind !== 'session') return r;
 				const fallback = localHandoffFrom.get(roomKey(r.room));
@@ -1260,10 +1477,9 @@ export const createManagerStore = (api: ManagerApi) => {
 					? { ...r, handoff_from: fallback }
 					: r;
 			});
-			store.rooms = [...normalized].sort(
-				(a, b) =>
-					Number(b.room.kind === 'manager') - Number(a.room.kind === 'manager'),
-			);
+			runnerRooms = normalized;
+			syncMergedRooms();
+			const live = new Set(store.rooms.map((r) => roomKey(r.room)));
 			const predecessorKeys = new Set<string>(
 				foldedPredecessorKeys(store.rooms),
 			);
@@ -1492,6 +1708,36 @@ export const createManagerStore = (api: ManagerApi) => {
 			const key = store.activeKey;
 			const room = key && store.roomRef(key);
 			if (!key || !room) return;
+			if (room.kind === 'plugin') {
+				const epoch = pluginRoomEpoch.get(key);
+				if (
+					epoch === undefined ||
+					!pluginBridge ||
+					!room.plugin_id ||
+					!room.provider_id ||
+					!room.external_room_id
+				)
+					return;
+				try {
+					const res = await pluginBridge.getHistory(
+						room.plugin_id,
+						room.provider_id,
+						room.external_room_id,
+						{ limit: PAGE },
+					);
+					if (pluginRoomEpoch.get(key) !== epoch) return;
+					const mapped = res.messages.map((m) =>
+						pluginMessageToChatMessage(room, m),
+					);
+					store.messagesByRoom[key] = merge(
+						store.messagesByRoom[key] ?? [],
+						mapped,
+					);
+				} catch (e) {
+					if (pluginRoomEpoch.get(key) === epoch) store.error = errorText(e);
+				}
+				return;
+			}
 			try {
 				const page = await api.history({ room, limit: PAGE });
 				predHistoryLoaded.add(key);
@@ -1703,6 +1949,38 @@ export const createManagerStore = (api: ManagerApi) => {
 			store.queuedWhy = {};
 			postSendPolls = 0;
 			stopQueuePoll();
+			if (room.kind === 'plugin') {
+				const epoch = pluginRoomEpoch.get(key);
+				store.unreadByRoom[key] = 0;
+				if (
+					epoch === undefined ||
+					!pluginBridge ||
+					!room.plugin_id ||
+					!room.provider_id ||
+					!room.external_room_id
+				)
+					return;
+				try {
+					const res = await pluginBridge.getHistory(
+						room.plugin_id,
+						room.provider_id,
+						room.external_room_id,
+						{ limit: PAGE },
+					);
+					if (pluginRoomEpoch.get(key) !== epoch) return;
+					const mapped = res.messages.map((m) =>
+						pluginMessageToChatMessage(room, m),
+					);
+					store.messagesByRoom[key] = merge(
+						store.messagesByRoom[key] ?? [],
+						mapped,
+					);
+					if (store.activeKey === key) store.unreadByRoom[key] = 0;
+				} catch (e) {
+					if (pluginRoomEpoch.get(key) === epoch) store.error = errorText(e);
+				}
+				return;
+			}
 			void store.refreshQueued();
 			for (const seg of handoffChain(store.rooms, key)) {
 				delete store.unreadByRoom[roomKey(seg.room)];
@@ -1731,6 +2009,39 @@ export const createManagerStore = (api: ManagerApi) => {
 			const key = store.activeKey;
 			const room = key && store.roomRef(key);
 			if (!key || !room) return false;
+			if (room.kind === 'plugin') {
+				const epoch = pluginRoomEpoch.get(key);
+				if (
+					epoch === undefined ||
+					!pluginBridge ||
+					!room.plugin_id ||
+					!room.provider_id ||
+					!room.external_room_id
+				)
+					return false;
+				const current = store.messagesByRoom[key] ?? [];
+				const first = current[0];
+				if (!first) return false;
+				try {
+					const res = await pluginBridge.getHistory(
+						room.plugin_id,
+						room.provider_id,
+						room.external_room_id,
+						{ beforeId: first.id, limit: PAGE },
+					);
+					if (pluginRoomEpoch.get(key) !== epoch) return false;
+					const mapped = res.messages.map((m) =>
+						pluginMessageToChatMessage(room, m),
+					);
+					const latest = store.messagesByRoom[key] ?? [];
+					const next = merge(latest, mapped);
+					store.messagesByRoom[key] = next;
+					return next.length > latest.length;
+				} catch (e) {
+					if (pluginRoomEpoch.get(key) === epoch) store.error = errorText(e);
+					return null;
+				}
+			}
 			const chain = handoffChain(store.rooms, key);
 			const segments =
 				chain.length > 0
@@ -1901,7 +2212,8 @@ export const createManagerStore = (api: ManagerApi) => {
 		async sendImmediateReply(input: NewPendingReply): Promise<boolean> {
 			const key = store.activeKey;
 			const room = key && store.roomRef(key);
-			if (!key || !room || input.roomKey !== key) return false;
+			if (!key || !room || room.kind === 'plugin' || input.roomKey !== key)
+				return false;
 			if (input.kind === 'message') {
 				if (!input.messageId || !canQuoteMessageId(input.messageId)) {
 					return false;
@@ -1937,7 +2249,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		async sendTextToRoom(key: string, text: string): Promise<boolean> {
 			const room = store.roomRef(key);
 			const body = text.trim();
-			if (!room || !body) return false;
+			if (!room || room.kind === 'plugin' || !body) return false;
 			return deliver({
 				key,
 				room,
@@ -2248,6 +2560,65 @@ export const createManagerStore = (api: ManagerApi) => {
 					? store.replyTo
 					: null;
 			const replyToId = primaryReplyToId(roomPendingReplies, scopedReplyTo);
+			if (room.kind === 'plugin') {
+				const info = store.rooms.find((r) => roomKey(r.room) === key);
+				if (
+					!info ||
+					info.can_send !== true ||
+					info.read_only === true ||
+					!pluginBridge ||
+					!room.plugin_id ||
+					!room.provider_id ||
+					!room.external_room_id
+				) {
+					store.error = 'This chat is read-only';
+					return;
+				}
+				if (new TextEncoder().encode(body).length > MAX_BODY_BYTES) {
+					store.error = 'Message is larger than 64 KiB';
+					return;
+				}
+				const epoch = pluginRoomEpoch.get(key);
+				if (epoch === undefined) {
+					store.error = 'This chat is no longer available';
+					return;
+				}
+				const startDraftEpoch = store.draftEpoch;
+				const startDraftRev = draftRevByRoom.get(key) ?? 0;
+				try {
+					const res = await pluginBridge.sendMessage(
+						room.plugin_id,
+						room.provider_id,
+						room.external_room_id,
+						{ text: body, ...(replyToId ? { replyToId } : {}) },
+					);
+					if (pluginRoomEpoch.get(key) !== epoch) return;
+					const sent = pluginMessageToChatMessage(room, res.message);
+					store.messagesByRoom[key] = merge(store.messagesByRoom[key] ?? [], [
+						sent,
+					]);
+					info.last = sent;
+					if (
+						store.activeKey === key &&
+						store.draftEpoch === startDraftEpoch &&
+						(draftRevByRoom.get(key) ?? 0) === startDraftRev
+					) {
+						draftText.value = '';
+						trackedDraft = '';
+						store.draft.pastedBlocks = [];
+						store.replyTo = null;
+						store.selectedQuotes = [];
+					}
+					store.pendingReplies = store.pendingReplies.filter(
+						(r) => r.roomKey !== key,
+					);
+					if (store.activeKey === key) store.error = null;
+				} catch (e) {
+					if (pluginRoomEpoch.get(key) === epoch && store.activeKey === key)
+						store.error = errorText(e);
+				}
+				return;
+			}
 			let mention: MentionReq | undefined;
 			const picked = store.mention.picked;
 			const rest = picked ? stripMention(text, picked.handle) : null;
@@ -2458,6 +2829,11 @@ export const createManagerStore = (api: ManagerApi) => {
 				store.syncPendingAnswerQuestions(key, text);
 			}
 			const room = key && store.roomRef(key);
+			if (room && room.kind === 'plugin') {
+				store.closeMention();
+				store.closeSlash();
+				return;
+			}
 			const picked = store.mention.picked;
 			if (picked && stripMention(text, picked.handle) === null) {
 				store.mention.picked = null;
@@ -2525,11 +2901,22 @@ export const createManagerStore = (api: ManagerApi) => {
 			}
 			const scope = store.search.scopeKey;
 			const room = scope ? store.roomRef(scope) : null;
+			if (room?.kind === 'plugin') {
+				if (seq === searchSeq)
+					store.search.hits = searchPluginMessages(text, scope);
+				return;
+			}
 			try {
 				const hits = await api.search(
 					room ? { query: text, room } : { query: text },
 				);
-				if (seq === searchSeq) store.search.hits = hits;
+				if (seq === searchSeq) {
+					store.search.hits = room
+						? hits
+						: [...hits, ...searchPluginMessages(text, null)].sort(
+								(a, b) => b.ts_ms - a.ts_ms,
+							);
+				}
 			} catch (e) {
 				if (seq === searchSeq) store.error = errorText(e);
 			}

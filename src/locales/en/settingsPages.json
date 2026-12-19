@@ -180,6 +180,8 @@
 			"pagesWrite": "create pages, change their text and save per-page data",
 			"pagesSections": "write into its own managed sections of pages",
 			"menusTask": "add items to the task … menu",
+			"managerChatRead": "show chat rooms and messages in Manager Chat",
+			"managerChatSend": "send messages from Manager Chat when you click Send",
 			"none": "nothing beyond its own storage",
 			"groupReads": "reads your data",
 			"groupChanges": "changes your data",

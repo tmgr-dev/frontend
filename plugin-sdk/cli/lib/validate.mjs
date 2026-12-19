@@ -87,6 +87,10 @@ export const CALL_PERMISSIONS = {
   'tmgr.routines.complete': 'routines:write',
   'tmgr.routines.skip': 'routines:write',
   'tmgr.routines.convertToTask': 'routines:write',
+  'tmgr.managerChat.registerProvider': 'managerChat:read',
+  'tmgr.managerChat.updateRooms': 'managerChat:read',
+  'tmgr.managerChat.pushMessages': 'managerChat:read',
+  'tmgr.managerChat.registerMessageAction': 'managerChat:read',
 };
 
 // tmgr.events.on(<event>) -> the permission the app requires for it (PLUGIN_EVENTS in src/pluginSystem/broker.ts).

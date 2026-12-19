@@ -13,6 +13,8 @@ const WEB_UNSUPPORTED_PERMISSIONS = new Set([
 	'routines:write',
 	'views:badge',
 	'images:remote',
+	'managerChat:read',
+	'managerChat:send',
 ]);
 
 export const webRefusal = (pkg: PluginPackage): string | null => {

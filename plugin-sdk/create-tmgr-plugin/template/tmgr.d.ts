@@ -1219,4 +1219,69 @@ declare const tmgr: {
 			| { status: 'cancelled' }
 		>;
 	};
+	/**
+	 * Desktop Manager Chat plugin API (API 1.15, needs `engines.tmgr` `^1.15`).
+	 * Lets a desktop plugin surface external chat rooms in the Manager Chat sidebar.
+	 * Reading/registering needs `managerChat:read`; sending messages from Composer needs `managerChat:send`.
+	 */
+	managerChat: {
+		registerProvider(provider: ManagerChatProvider): Promise<void>;
+		updateRooms(providerId: string, rooms: ManagerChatRoom[]): Promise<void>;
+		pushMessages(
+			providerId: string,
+			roomId: string,
+			messages: ManagerChatMessage[],
+		): Promise<void>;
+		registerMessageAction(action: ManagerChatMessageAction): Promise<void>;
+	};
 };
+
+interface ManagerChatRoom {
+	id: string;
+	title: string;
+	subtitle?: string;
+	unread?: number;
+	readOnly?: boolean;
+	lastMessage?: { text: string; tsMs: number; author?: string };
+	externalUrl?: string;
+}
+
+interface ManagerChatMessage {
+	id: string;
+	roomId: string;
+	authorName: string;
+	authorId: string;
+	isSelf?: boolean;
+	tsMs: number;
+	bodyMd: string;
+	replyToId?: string;
+}
+
+interface ManagerChatProvider {
+	id: string;
+	title: string;
+	icon?: string;
+	listRooms(): Promise<ManagerChatRoom[]>;
+	getHistory(
+		roomId: string,
+		opts?: { beforeId?: string; limit?: number },
+	): Promise<{ messages: ManagerChatMessage[]; hasMore?: boolean }>;
+	/** Called by the host ONLY on explicit user Send from Composer (needs managerChat:send). */
+	sendMessage?(
+		roomId: string,
+		input: { text: string; replyToId?: string },
+	): Promise<{ message: ManagerChatMessage }>;
+}
+
+interface ManagerChatMessageAction {
+	id: string;
+	title: string;
+	icon?: string;
+	scope?: 'provider' | 'all';
+	run(ctx: {
+		roomKey: string;
+		pluginId?: string;
+		roomId: string;
+		message: ManagerChatMessage;
+	}): Promise<void>;
+}

@@ -145,6 +145,23 @@ export interface TestHostState {
 			tone: 'default' | 'info' | 'warning' | 'danger';
 		}
 	>;
+	/** State recorded by `tmgr.managerChat` (API 1.15). */
+	managerChat: {
+		providers: Record<
+			string,
+			{ id: string; title: string; icon?: string; canSend: boolean }
+		>;
+		rooms: Record<string, Record<string, unknown>[]>;
+		pushedMessages: {
+			providerId: string;
+			roomId: string;
+			messages: Record<string, unknown>[];
+		}[];
+		actions: Record<
+			string,
+			{ id: string; title: string; icon?: string; scope: 'provider' | 'all' }
+		>;
+	};
 	log: { at: number; level: 'info' | 'warn' | 'error'; message: string }[];
 }
 

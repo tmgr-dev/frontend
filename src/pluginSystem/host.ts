@@ -1,6 +1,10 @@
 import type { DomainEvent } from '@/utils/domainEvents';
 import {
 	createBroker,
+	MANAGER_CHAT_MAX_BODY_BYTES,
+	MANAGER_CHAT_MAX_ROOMS,
+	normalizeManagerChatMessage,
+	normalizeManagerChatRoom,
 	PLUGIN_EVENTS,
 	PluginError,
 	type AlarmInfo,
@@ -10,6 +14,10 @@ import {
 	type FetchRequest,
 	type FetchResponse,
 	type LocalConnectionResult,
+	type ManagerChatMessageActionSpec,
+	type ManagerChatMessageSpec,
+	type ManagerChatProviderSpec,
+	type ManagerChatRoomSpec,
 	type NotifyPayload,
 	type PluginWorkspace,
 	type RegistrationKind,
@@ -25,6 +33,7 @@ import {
 	type WorkerEndpoint,
 } from './process';
 import { toRoutine, toRoutineInstance } from './routines';
+import type { DispatchKind } from './sandbox';
 import { resolveTaskMenuItems } from './taskMenu';
 import {
 	checkImageData,
@@ -130,6 +139,37 @@ export interface ViewBadgeEntry {
 	count: number | null;
 	text: string | null;
 	tone: 'default' | 'info' | 'warning' | 'danger';
+}
+
+export interface ManagerChatProviderSnapshot {
+	pluginId: string;
+	pluginName: string;
+	providerId: string;
+	title: string;
+	icon?: string;
+	canSend: boolean;
+	rooms: ManagerChatRoomSpec[];
+}
+
+export interface ManagerChatActionSnapshot {
+	pluginId: string;
+	pluginName: string;
+	id: string;
+	title: string;
+	icon?: string;
+	scope: 'provider' | 'all';
+}
+
+export interface ManagerChatSnapshot {
+	providers: ManagerChatProviderSnapshot[];
+	actions: ManagerChatActionSnapshot[];
+}
+
+export interface ManagerChatPushedMessages {
+	pluginId: string;
+	providerId: string;
+	roomId: string;
+	messages: ManagerChatMessageSpec[];
 }
 
 export interface PluginHostState {
@@ -298,6 +338,84 @@ export const createPluginHost = (deps: PluginHostDeps) => {
 	let nextGeneration = 0;
 	const refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	const inMemoryAlarms = new Map<string, Record<string, AlarmDef>>();
+	const managerChatProviders = new Map<string, ManagerChatProviderSnapshot>();
+	const managerChatRoomsRev = new Map<string, number>();
+	const managerChatActions = new Map<string, ManagerChatActionSnapshot>();
+	const managerChatChangeListeners = new Set<
+		(snapshot: ManagerChatSnapshot) => void
+	>();
+	const managerChatMessageListeners = new Set<
+		(pushed: ManagerChatPushedMessages) => void
+	>();
+
+	const buildManagerChatSnapshot = (): ManagerChatSnapshot => ({
+		providers: [...managerChatProviders.values()].map((p) => ({
+			...p,
+			rooms: p.rooms.map((r) => ({
+				...r,
+				...(r.lastMessage ? { lastMessage: { ...r.lastMessage } } : {}),
+			})),
+		})),
+		actions: [...managerChatActions.values()].map((a) => ({ ...a })),
+	});
+
+	const notifyManagerChatChange = () => {
+		const snap = buildManagerChatSnapshot();
+		for (const listener of managerChatChangeListeners) {
+			try {
+				listener(snap);
+			} catch {
+				// isolate listener errors from plugin lifecycle
+			}
+		}
+	};
+
+	const clearManagerChatOf = (pluginId: string) => {
+		let changed = false;
+		for (const [key, entry] of managerChatProviders) {
+			if (entry.pluginId === pluginId) {
+				managerChatProviders.delete(key);
+				managerChatRoomsRev.delete(key);
+				changed = true;
+			}
+		}
+		for (const [key, entry] of managerChatActions) {
+			if (entry.pluginId === pluginId) {
+				managerChatActions.delete(key);
+				changed = true;
+			}
+		}
+		if (changed) notifyManagerChatChange();
+	};
+
+	const assertUniquePluginRooms = (
+		pluginId: string,
+		providerId: string,
+		rooms: ManagerChatRoomSpec[],
+	) => {
+		const seen = new Set<string>();
+		for (const room of rooms) {
+			if (seen.has(room.id)) {
+				throw new PluginError(
+					'INVALID_PARAMS',
+					`duplicate room id "${room.id}" in provider "${providerId}"`,
+				);
+			}
+			seen.add(room.id);
+		}
+		for (const entry of managerChatProviders.values()) {
+			if (entry.pluginId !== pluginId || entry.providerId === providerId)
+				continue;
+			for (const other of entry.rooms) {
+				if (seen.has(other.id)) {
+					throw new PluginError(
+						'INVALID_PARAMS',
+						`room id "${other.id}" collides with provider "${entry.providerId}"`,
+					);
+				}
+			}
+		}
+	};
 	const alarmsDep = deps.alarms ?? {
 		get: (key: string) => inMemoryAlarms.get(key),
 		set: (key: string, defs: Record<string, AlarmDef>) =>
@@ -721,6 +839,7 @@ export const createPluginHost = (deps: PluginHostDeps) => {
 		clearStatusBar(pluginId);
 		clearViewBadgesOf(pluginId);
 		clearTrayItemsOf(pluginId);
+		clearManagerChatOf(pluginId);
 		const pkg = packages.get(pluginId);
 		clearTrayTitleOf(pkg ? storageIdOf(pkg) : pluginId);
 		for (const key of windowProps.keys()) {
@@ -857,6 +976,68 @@ export const createPluginHost = (deps: PluginHostDeps) => {
 							deps.requestLocalConnection!(pluginId, opts),
 					}
 				: undefined,
+			managerChat: {
+				registerProvider: (spec: ManagerChatProviderSpec) => {
+					if (running.get(pluginId)?.generation !== generation) return;
+					const key = `${pluginId}:${spec.id}`;
+					const existing = managerChatProviders.get(key);
+					managerChatProviders.set(key, {
+						pluginId,
+						pluginName: manifest.name,
+						providerId: spec.id,
+						title: spec.title,
+						icon: spec.icon,
+						canSend:
+							spec.canSend && manifest.permissions.includes('managerChat:send'),
+						rooms: existing?.rooms ?? [],
+					});
+					notifyManagerChatChange();
+					void host
+						.managerChatRefreshRooms(pluginId, spec.id)
+						.catch(() => undefined);
+				},
+				updateRooms: (providerId: string, rooms: ManagerChatRoomSpec[]) => {
+					if (running.get(pluginId)?.generation !== generation) return;
+					const key = `${pluginId}:${providerId}`;
+					const entry = managerChatProviders.get(key);
+					if (!entry) return;
+					assertUniquePluginRooms(pluginId, providerId, rooms);
+					managerChatRoomsRev.set(key, (managerChatRoomsRev.get(key) ?? 0) + 1);
+					entry.rooms = rooms;
+					notifyManagerChatChange();
+				},
+				pushMessages: (
+					providerId: string,
+					roomId: string,
+					messages: ManagerChatMessageSpec[],
+				) => {
+					if (running.get(pluginId)?.generation !== generation) return;
+					const key = `${pluginId}:${providerId}`;
+					if (!managerChatProviders.has(key)) return;
+					const pushed: ManagerChatPushedMessages = {
+						pluginId,
+						providerId,
+						roomId,
+						messages,
+					};
+					for (const listener of managerChatMessageListeners) {
+						try {
+							listener(pushed);
+						} catch {
+							// isolate listener errors
+						}
+					}
+				},
+				registerMessageAction: (spec: ManagerChatMessageActionSpec) => {
+					if (running.get(pluginId)?.generation !== generation) return;
+					managerChatActions.set(`${pluginId}:${spec.id}`, {
+						pluginId,
+						pluginName: manifest.name,
+						...spec,
+					});
+					notifyManagerChatChange();
+				},
+			},
 			now,
 		});
 		const process = startPluginProcess(pkg.code, {
@@ -920,7 +1101,7 @@ export const createPluginHost = (deps: PluginHostDeps) => {
 
 	const dispatch = async (
 		pluginId: string,
-		kind: RegistrationKind,
+		kind: DispatchKind,
 		target: string,
 		args: unknown,
 	) => {
@@ -1657,6 +1838,162 @@ export const createPluginHost = (deps: PluginHostDeps) => {
 				imageLoads.set(url, load);
 			}
 			return load;
+		},
+		managerChatSnapshot(): ManagerChatSnapshot {
+			return buildManagerChatSnapshot();
+		},
+		onManagerChatChange(
+			listener: (snapshot: ManagerChatSnapshot) => void,
+		): () => void {
+			managerChatChangeListeners.add(listener);
+			return () => {
+				managerChatChangeListeners.delete(listener);
+			};
+		},
+		onManagerChatMessages(
+			listener: (pushed: ManagerChatPushedMessages) => void,
+		): () => void {
+			managerChatMessageListeners.add(listener);
+			return () => {
+				managerChatMessageListeners.delete(listener);
+			};
+		},
+		async managerChatRefreshRooms(
+			pluginId: string,
+			providerId: string,
+		): Promise<ManagerChatRoomSpec[]> {
+			const key = `${pluginId}:${providerId}`;
+			const entry = managerChatProviders.get(key);
+			const plugin = running.get(pluginId);
+			if (!entry || !plugin)
+				throw new PluginError('NOT_RUNNING', 'provider is not registered');
+			const startRev = (managerChatRoomsRev.get(key) ?? 0) + 1;
+			managerChatRoomsRev.set(key, startRev);
+			const raw = await dispatch(
+				pluginId,
+				'managerChat',
+				`provider:${providerId}`,
+				{ op: 'listRooms' },
+			);
+			if (!Array.isArray(raw))
+				throw new PluginError('HOST_ERROR', 'listRooms must return an array');
+			const rooms = raw
+				.slice(0, MANAGER_CHAT_MAX_ROOMS)
+				.map((r) => normalizeManagerChatRoom(r));
+			if (
+				managerChatProviders.get(key) === entry &&
+				managerChatRoomsRev.get(key) === startRev
+			) {
+				assertUniquePluginRooms(pluginId, providerId, rooms);
+				entry.rooms = rooms;
+				notifyManagerChatChange();
+			}
+			return rooms;
+		},
+		async managerChatGetHistory(
+			pluginId: string,
+			providerId: string,
+			roomId: string,
+			opts?: { beforeId?: string; limit?: number },
+		): Promise<{ messages: ManagerChatMessageSpec[]; hasMore?: boolean }> {
+			const key = `${pluginId}:${providerId}`;
+			const entry = managerChatProviders.get(key);
+			const plugin = running.get(pluginId);
+			if (!entry || !plugin)
+				throw new PluginError('NOT_RUNNING', 'provider is not registered');
+			if (!entry.rooms.some((r) => r.id === roomId))
+				throw new PluginError('INVALID_PARAMS', `unknown room "${roomId}"`);
+			const raw = (await dispatch(
+				pluginId,
+				'managerChat',
+				`provider:${providerId}`,
+				{ op: 'getHistory', roomId, opts: opts ?? {} },
+			)) as { messages?: unknown; hasMore?: unknown } | null;
+			if (!raw || typeof raw !== 'object' || !Array.isArray(raw.messages))
+				throw new PluginError(
+					'HOST_ERROR',
+					'getHistory must return { messages }',
+				);
+			const messages = raw.messages.map((m) =>
+				normalizeManagerChatMessage(m, roomId),
+			);
+			return {
+				messages,
+				...(typeof raw.hasMore === 'boolean' ? { hasMore: raw.hasMore } : {}),
+			};
+		},
+		async managerChatSendMessage(
+			pluginId: string,
+			providerId: string,
+			roomId: string,
+			input: { text: string; replyToId?: string },
+		): Promise<{ message: ManagerChatMessageSpec }> {
+			const key = `${pluginId}:${providerId}`;
+			const entry = managerChatProviders.get(key);
+			const plugin = running.get(pluginId);
+			const manifest = packages.get(pluginId)?.manifest;
+			if (!entry || !plugin || !manifest)
+				throw new PluginError('NOT_RUNNING', 'provider is not registered');
+			if (
+				!manifest.permissions.includes('managerChat:send') ||
+				!entry.canSend
+			) {
+				throw new PluginError(
+					'PERMISSION_DENIED',
+					'provider does not have managerChat:send permission',
+				);
+			}
+			const room = entry.rooms.find((r) => r.id === roomId);
+			if (!room) {
+				throw new PluginError('INVALID_PARAMS', `unknown room "${roomId}"`);
+			}
+			if (room.readOnly === true) {
+				throw new PluginError('PERMISSION_DENIED', 'room is read-only');
+			}
+			const text = typeof input?.text === 'string' ? input.text : '';
+			if (!text.trim())
+				throw new PluginError('INVALID_PARAMS', 'message text is empty');
+			if (
+				new TextEncoder().encode(text).byteLength > MANAGER_CHAT_MAX_BODY_BYTES
+			)
+				throw new PluginError(
+					'INVALID_PARAMS',
+					'message text is larger than 64 KiB',
+				);
+			const raw = (await dispatch(
+				pluginId,
+				'managerChat',
+				`provider:${providerId}`,
+				{
+					op: 'sendMessage',
+					roomId,
+					input: {
+						text,
+						...(input.replyToId ? { replyToId: input.replyToId } : {}),
+					},
+				},
+			)) as { message?: unknown } | null;
+			if (!raw || typeof raw !== 'object' || !raw.message)
+				throw new PluginError(
+					'HOST_ERROR',
+					'sendMessage must return { message }',
+				);
+			return { message: normalizeManagerChatMessage(raw.message, roomId) };
+		},
+		async managerChatRunAction(
+			pluginId: string,
+			actionId: string,
+			ctx: {
+				roomKey: string;
+				pluginId?: string;
+				roomId: string;
+				message: ManagerChatMessageSpec;
+			},
+		): Promise<void> {
+			const key = `${pluginId}:${actionId}`;
+			if (!managerChatActions.has(key) || !running.has(pluginId))
+				throw new PluginError('NOT_RUNNING', 'action is not registered');
+			await dispatch(pluginId, 'managerChat', `action:${actionId}`, ctx);
 		},
 		dispose() {
 			unsubscribe();

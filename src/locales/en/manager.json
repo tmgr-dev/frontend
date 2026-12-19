@@ -348,6 +348,8 @@
 	"composer": {
 		"placeholder": "Message the Manager, or type / for commands",
 		"placeholderSession": "Instruct {agent} (it will act), or type / for its commands",
+		"placeholderPlugin": "Message {title}",
+		"readOnly": "Read-only chat — sending is disabled for this plugin.",
 		"send": "Send",
 		"attach": "Attach a file",
 		"removeAttachment": "Remove {name}",

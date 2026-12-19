@@ -14,7 +14,7 @@ export interface NeedsYouRow {
 }
 
 const sessionsOf = (rooms: RoomInfo[]): RoomInfo[] =>
-	rooms.filter((r) => r.room.kind !== 'manager');
+	rooms.filter((r) => r.room.kind === 'session');
 
 export const rowTitle = (
 	info: RoomInfo,

@@ -4,7 +4,7 @@ const MAX_CALL_BYTES = 1024 * 1024;
 const MAX_RESULT_BYTES = 2 * 1024 * 1024;
 export const PRELUDE = `(() => {
 	const host = globalThis.__host;
-	const handlers = { event: new Map(), command: new Map(), badges: new Map(), page: new Map(), section: new Map() };
+	const handlers = { event: new Map(), command: new Map(), badges: new Map(), page: new Map(), section: new Map(), managerChat: new Map() };
 	const call = (method, params) => {
 		const json = JSON.stringify(params === undefined ? null : params);
 		if (json.length > ${MAX_CALL_BYTES}) return Promise.reject(new RangeError('call arguments are larger than 1 MB'));
@@ -164,6 +164,55 @@ export const PRELUDE = `(() => {
 			publishTaskContribution: (taskId, contribution) =>
 				call('ui.publishTaskContribution', { taskId, contribution: contribution || {} }),
 			clearTaskContribution: (taskId) => call('ui.clearTaskContribution', { taskId }),
+		}),
+		managerChat: freeze({
+			registerProvider: (provider) => {
+				if (!provider || typeof provider !== 'object') throw new TypeError('provider must be an object');
+				if (typeof provider.id !== 'string' || !provider.id) throw new TypeError('provider.id must be a string');
+				if (typeof provider.title !== 'string' || !provider.title) throw new TypeError('provider.title must be a string');
+				if (typeof provider.listRooms !== 'function') throw new TypeError('provider.listRooms must be a function');
+				if (typeof provider.getHistory !== 'function') throw new TypeError('provider.getHistory must be a function');
+				const hasSend = typeof provider.sendMessage === 'function';
+				const dispatchKey = 'provider:' + provider.id;
+				const handler = (req) => {
+					if (req && req.op === 'listRooms') return provider.listRooms();
+					if (req && req.op === 'getHistory') return provider.getHistory(req.roomId, req.opts);
+					if (req && req.op === 'sendMessage') {
+						if (!hasSend) throw new Error('provider does not implement sendMessage');
+						return provider.sendMessage(req.roomId, req.input);
+					}
+					throw new Error('unknown managerChat op');
+				};
+				handlers.managerChat.set(dispatchKey, handler);
+				return call('managerChat.registerProvider', {
+					id: provider.id,
+					title: provider.title,
+					icon: provider.icon,
+					canSend: hasSend,
+				}).catch((error) => {
+					if (handlers.managerChat.get(dispatchKey) === handler) handlers.managerChat.delete(dispatchKey);
+					throw error;
+				});
+			},
+			updateRooms: (providerId, rooms) => call('managerChat.updateRooms', { providerId, rooms }),
+			pushMessages: (providerId, roomId, messages) => call('managerChat.pushMessages', { providerId, roomId, messages }),
+			registerMessageAction: (action) => {
+				if (!action || typeof action !== 'object') throw new TypeError('action must be an object');
+				if (typeof action.id !== 'string' || !action.id) throw new TypeError('action.id must be a string');
+				if (typeof action.title !== 'string' || !action.title) throw new TypeError('action.title must be a string');
+				if (typeof action.run !== 'function') throw new TypeError('action.run must be a function');
+				const dispatchKey = 'action:' + action.id;
+				handlers.managerChat.set(dispatchKey, action.run);
+				return call('managerChat.registerMessageAction', {
+					id: action.id,
+					title: action.title,
+					icon: action.icon,
+					scope: action.scope,
+				}).catch((error) => {
+					if (handlers.managerChat.get(dispatchKey) === action.run) handlers.managerChat.delete(dispatchKey);
+					throw error;
+				});
+			},
 		}),
 	});
 	globalThis.__dispatch = (kind, id, argsJson) => {

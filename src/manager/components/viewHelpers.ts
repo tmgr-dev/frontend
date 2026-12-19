@@ -283,6 +283,7 @@ export const authorLabel = (
 		return t('manager.messages.you');
 	if (author.kind === 'manager') return t('manager.messages.manager');
 	if (author.kind === 'session') return author.agent ?? author.id;
+	if (author.kind === 'plugin') return author.name || author.id;
 	return t('manager.messages.system');
 };
 
@@ -300,6 +301,8 @@ export const headerSubtitle = (
 	count: (key: string, n: number) => string,
 ): string => {
 	if (info.room.kind === 'session') return info.task ?? '';
+	if (info.room.kind === 'plugin')
+		return info.subtitle || info.provider_title || '';
 	const sessions = rooms.filter((r) => r.room.kind === 'session');
 	if (sessions.length === 0) return '';
 	const machines = new Set(rooms.map((r) => r.room.machine));
@@ -320,7 +323,11 @@ export const composerPlaceholder = (
 		? t('manager.composer.placeholderSession', {
 				agent: agentShortName(info.agent),
 			})
-		: t('manager.composer.placeholder');
+		: info?.room.kind === 'plugin'
+			? t('manager.composer.placeholderPlugin', {
+					title: info.title,
+				})
+			: t('manager.composer.placeholder');
 
 export const slashHint = (
 	picked: SlashCommand | null,
@@ -373,14 +380,15 @@ export interface RoomCapabilities {
 export const roomCapabilities = (info: RoomInfo): RoomCapabilities => {
 	const isManager = info.room.kind === 'manager';
 	const isSession = info.room.kind === 'session';
+	const isPlugin = info.room.kind === 'plugin';
 	const exited = info.state === 'exited';
 	return {
 		isManager,
 		exited,
 		questionCount: info.questions?.length ?? 0,
 		canSwitch:
-			!isManager && (info.local === true || info.switch_available === true),
-		canPin: isSession,
+			isSession && (info.local === true || info.switch_available === true),
+		canPin: isSession || isPlugin,
 		canRename: isSession && (info.local !== false || info.can_rename === true),
 		canStartManager:
 			isManager &&
@@ -393,9 +401,9 @@ export const roomCapabilities = (info: RoomInfo): RoomCapabilities => {
 			!exited,
 		canInterrupt:
 			isSession && info.can_interrupt === true && info.state === 'working',
-		canResume: info.can_resume === true && exited,
-		canRestart: info.can_restart === true && !exited,
-		canFork: info.can_fork === true,
+		canResume: isSession && info.can_resume === true && exited,
+		canRestart: isSession && info.can_restart === true && !exited,
+		canFork: isSession && info.can_fork === true,
 		canStop: isSession && (info.local !== false || info.can_stop === true),
 		canDelete: isSession && (info.local !== false || info.can_close === true),
 	};

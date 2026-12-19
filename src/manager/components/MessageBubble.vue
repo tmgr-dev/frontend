@@ -501,6 +501,7 @@
 			},
 			canSpeak(): boolean {
 				return (
+					this.message.room.kind !== 'plugin' &&
 					!this.isOwner &&
 					!this.isDecision &&
 					this.message.body_md.trim().length > 0 &&

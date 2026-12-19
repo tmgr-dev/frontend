@@ -1,19 +1,23 @@
 // Mirrors chat.v1 from track A (crates/tmgr-ipc/src/chat.rs, schema/chat-message.v1.json, branch feat/tm-1018-manager).
 // Replace with A's merged types when they land. SlashCommand is desktop-local (A has no commands method yet).
 
-export type RoomKind = 'manager' | 'session';
+export type RoomKind = 'manager' | 'session' | 'plugin';
 
 export interface RoomRef {
 	kind: RoomKind;
 	machine: string;
 	session?: string;
+	plugin_id?: string;
+	provider_id?: string;
+	external_room_id?: string;
 }
 
-export type AuthorKind = 'owner' | 'manager' | 'session' | 'system';
+export type AuthorKind = 'owner' | 'manager' | 'session' | 'system' | 'plugin';
 
 export interface Author {
 	kind: AuthorKind;
 	id: string;
+	name?: string;
 	machine?: string;
 	device?: string;
 	agent?: string;
@@ -328,6 +332,15 @@ export interface RoomInfo {
 	stuck?: string;
 	project?: string;
 	branch?: string;
+	plugin_id?: string;
+	provider_id?: string;
+	provider_title?: string;
+	provider_icon?: string;
+	subtitle?: string;
+	read_only?: boolean;
+	can_send?: boolean;
+	external_url?: string;
+	plugin_unread?: number;
 }
 
 export interface ToolCall {
@@ -448,7 +461,9 @@ export interface SpawnSessionResult {
 export const roomKey = (room: RoomRef): string =>
 	room.kind === 'manager'
 		? `manager:${room.machine}`
-		: `session:${room.machine}:${room.session ?? ''}`;
+		: room.kind === 'plugin'
+			? `plugin:${room.plugin_id ?? ''}:${room.external_room_id ?? ''}`
+			: `session:${room.machine}:${room.session ?? ''}`;
 
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_ATTACHMENTS = 16;

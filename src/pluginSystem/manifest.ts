@@ -1,4 +1,4 @@
-export const PLUGIN_API_VERSION = '1.14';
+export const PLUGIN_API_VERSION = '1.15';
 
 export const PERMISSIONS = [
 	'tasks:read',
@@ -31,6 +31,8 @@ export const PERMISSIONS = [
 	'pages:write',
 	'pages:sections',
 	'menus:task',
+	'managerChat:read',
+	'managerChat:send',
 ] as const;
 
 const PAGE_PERMISSIONS = [
@@ -66,7 +68,12 @@ export const PERMISSION_GROUPS: Record<string, readonly Permission[]> = {
 		'pages:write',
 		'pages:sections',
 	],
-	'Changes the interface': ['tray', 'views:badge', 'menus:task'],
+	'Changes the interface': [
+		'tray',
+		'views:badge',
+		'menus:task',
+		'managerChat:read',
+	],
 	'Reaches outside the app': [
 		'notifications',
 		'alarms',
@@ -75,6 +82,7 @@ export const PERMISSION_GROUPS: Record<string, readonly Permission[]> = {
 		'images:remote',
 		'files:export',
 		'files:pick',
+		'managerChat:send',
 	],
 };
 
@@ -353,6 +361,15 @@ export const parseManifest = (raw: any): PluginManifest => {
 			fail(`${permission} needs engines.tmgr ^1.5`);
 	if (permissions.includes('menus:task') && apiMinor < 6)
 		fail('menus:task needs engines.tmgr ^1.6');
+	if (permissions.includes('managerChat:read') && apiMinor < 15)
+		fail('managerChat:read needs engines.tmgr ^1.15');
+	if (permissions.includes('managerChat:send') && apiMinor < 15)
+		fail('managerChat:send needs engines.tmgr ^1.15');
+	if (
+		permissions.includes('managerChat:send') &&
+		!permissions.includes('managerChat:read')
+	)
+		fail('managerChat:send needs managerChat:read');
 	for (const permission of ['pages:write', 'pages:sections'] as const)
 		if (permissions.includes(permission) && !permissions.includes('pages:read'))
 			fail(`${permission} needs pages:read`);

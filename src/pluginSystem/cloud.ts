@@ -72,7 +72,12 @@ export const reachesOnlyPictures = (manifest: PluginManifest) =>
 	reachesThisComputer(manifest) && !reachesBesidesPictures(manifest);
 
 /** Local-only permissions the server's EnablePluginRequest does not know and rejects with 400. */
-const CLOUD_UNSUPPORTED_PERMISSIONS = new Set(['views:badge', 'images:remote']);
+const CLOUD_UNSUPPORTED_PERMISSIONS = new Set([
+	'views:badge',
+	'images:remote',
+	'managerChat:read',
+	'managerChat:send',
+]);
 
 const cloudPermissionsOf = (manifest: PluginManifest) =>
 	manifest.permissions.filter((p) => !CLOUD_UNSUPPORTED_PERMISSIONS.has(p));

@@ -7,6 +7,7 @@ const GROUP_KEY = 'tmgr.manager.groupByMachine';
 const CLOSED_KEY = 'tmgr.manager.expandedClosed';
 const ACTIVE_COLLAPSED_KEY = 'tmgr.manager.collapsedActive';
 const PINNED_ROOMS_KEY = 'tmgr.manager.pinnedRooms';
+const PLUGIN_COLLAPSED_KEY = 'tmgr.manager.collapsedPluginProviders';
 
 export const parseCollapsed = (raw: string | null | undefined): string[] => {
 	if (!raw) return [];
@@ -116,6 +117,27 @@ export const savePinnedRooms = (
 ): void => {
 	try {
 		storage?.setItem(PINNED_ROOMS_KEY, JSON.stringify(keys));
+	} catch {
+		return;
+	}
+};
+
+export const loadCollapsedPlugins = (
+	storage: CollapseStorage | null = defaultStorage(),
+): string[] => {
+	try {
+		return parseCollapsed(storage?.getItem(PLUGIN_COLLAPSED_KEY));
+	} catch {
+		return [];
+	}
+};
+
+export const saveCollapsedPlugins = (
+	ids: string[],
+	storage: CollapseStorage | null = defaultStorage(),
+): void => {
+	try {
+		storage?.setItem(PLUGIN_COLLAPSED_KEY, JSON.stringify(ids));
 	} catch {
 		return;
 	}
