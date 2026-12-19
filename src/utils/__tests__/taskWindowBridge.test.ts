@@ -1,4 +1,21 @@
-import { installTaskWindowNavigationGuard } from '../taskWindowBridge';
+import {
+	installTaskWindowHost,
+	installTaskWindowNavigationGuard,
+	TASK_WINDOW_CREATE_TASK,
+} from '../taskWindowBridge';
+
+jest.mock('@tauri-apps/api/event', () => ({
+	listen: jest.fn(),
+	emitTo: jest.fn(),
+}));
+
+jest.mock('@tauri-apps/api/window', () => ({
+	getCurrentWindow: jest.fn(() => ({
+		show: jest.fn().mockResolvedValue(undefined),
+		unminimize: jest.fn().mockResolvedValue(undefined),
+		setFocus: jest.fn().mockResolvedValue(undefined),
+	})),
+}));
 
 describe('installTaskWindowNavigationGuard', () => {
 	const setup = () => {
@@ -37,5 +54,46 @@ describe('installTaskWindowNavigationGuard for page windows', () => {
 			false,
 		);
 		expect(send).toHaveBeenCalledWith('/a/task-window/1');
+	});
+});
+
+describe('installTaskWindowHost create-task prefill', () => {
+	it('commits setTaskPrefill before opening the create task modal when title or description is provided', async () => {
+		const handlers = new Map<string, (e: { payload: unknown }) => void>();
+		const { listen } = await import('@tauri-apps/api/event');
+		(listen as jest.Mock).mockImplementation(
+			async (channel: string, cb: (e: { payload: unknown }) => void) => {
+				handlers.set(channel, cb);
+				return () => {};
+			},
+		);
+
+		const commit = jest.fn();
+		await installTaskWindowHost({ push: jest.fn() }, { commit });
+
+		handlers.get(TASK_WINDOW_CREATE_TASK)?.({
+			payload: {
+				title: 'Follow up with Alice',
+				description: 'Move release to Friday\n\nSource: Telegram · Alice',
+			},
+		});
+
+		expect(commit).toHaveBeenNthCalledWith(1, 'setTaskPrefill', {
+			title: 'Follow up with Alice',
+			description: 'Move release to Friday\n\nSource: Telegram · Alice',
+		});
+		expect(commit).toHaveBeenNthCalledWith(
+			2,
+			'setShowCreatingTaskModal',
+			undefined,
+		);
+
+		commit.mockClear();
+		handlers.get(TASK_WINDOW_CREATE_TASK)?.({
+			payload: { statusId: 7 },
+		});
+
+		expect(commit).toHaveBeenNthCalledWith(1, 'setTaskPrefill', null);
+		expect(commit).toHaveBeenNthCalledWith(2, 'setShowCreatingTaskModal', 7);
 	});
 });

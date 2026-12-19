@@ -38,6 +38,8 @@
 						:room-local="roomLocal"
 						:manager-running="managerRunning"
 						:manager-start-busy="managerStartBusy"
+						:plugin-actions="pluginActions"
+						:plugin-action-busy="pluginActionBusy"
 						:selected-text="
 							selected?.messageId === row.message.id &&
 							selected?.roomKey === roomKey
@@ -57,6 +59,10 @@
 						@open-artifact="$emit('open-artifact', $event)"
 						@open-decision="$emit('open-decision', $event)"
 						@open-room="$emit('open-room', $event)"
+						@draft-with-ai="$emit('draft-with-ai', $event)"
+						@send-to-agent="$emit('send-to-agent', $event)"
+						@create-task="$emit('create-task', $event)"
+						@run-plugin-action="$emit('run-plugin-action', $event)"
 					>
 						<template #decision="slotProps">
 							<slot name="decision" :message="slotProps.message"></slot>
@@ -129,6 +135,7 @@
 </template>
 
 <script lang="ts">
+	import type { ManagerChatActionSnapshot } from '@/pluginSystem/host';
 	import { defineComponent, type PropType } from 'vue';
 	import type { Delivery } from '../delivery';
 	import {
@@ -257,6 +264,14 @@
 				type: Array as PropType<PendingReply[]>,
 				default: () => [],
 			},
+			pluginActions: {
+				type: Array as PropType<ManagerChatActionSnapshot[]>,
+				default: () => [],
+			},
+			pluginActionBusy: {
+				type: Object as PropType<Record<string, boolean>>,
+				default: () => ({}),
+			},
 		},
 		emits: [
 			'reply',
@@ -274,6 +289,10 @@
 			'open-decision',
 			'inject',
 			'open-artifact',
+			'draft-with-ai',
+			'send-to-agent',
+			'create-task',
+			'run-plugin-action',
 		],
 		data() {
 			return {

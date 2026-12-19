@@ -50,6 +50,12 @@ import {
 	type PendingReply,
 } from './pendingReplies';
 import {
+	mergeStagedDraftText,
+	pluginActionKey,
+	pluginActionsForMessage,
+	toPluginActionMessage,
+} from './pluginBridge';
+import {
 	appendAutoQuote,
 	canQuoteMessageId,
 	quoteBlock,
@@ -950,6 +956,7 @@ export const createManagerStore = (api: ManagerApi) => {
 	const store = reactive({
 		rooms: [] as RoomInfo[],
 		pluginActions: [] as ManagerChatActionSnapshot[],
+		pluginActionBusy: {} as Record<string, boolean>,
 		activeKey: null as string | null,
 		messagesByRoom: {} as Record<string, ChatMessage[]>,
 		olderExhaustedByRoom: {} as Record<string, boolean>,
@@ -1462,6 +1469,48 @@ export const createManagerStore = (api: ManagerApi) => {
 				if (unreadAdds > 0) {
 					store.unreadByRoom[k] = (store.unreadByRoom[k] ?? 0) + unreadAdds;
 				}
+			}
+		},
+
+		async stageDraftInRoom(targetKey: string, text: string): Promise<boolean> {
+			if (!text.trim()) return false;
+			const targetRoom = store.roomRef(targetKey);
+			if (!targetRoom || targetRoom.kind === 'plugin') return false;
+			if (lockedRoomKey && targetKey !== lockedRoomKey) return false;
+			await store.select(targetKey);
+			if (store.activeKey !== targetKey) return false;
+			store.draft.text = mergeStagedDraftText(store.draft.text, text);
+			return true;
+		},
+
+		async runPluginMessageAction(
+			action: ManagerChatActionSnapshot,
+			message: ChatMessage,
+		): Promise<void> {
+			if (!pluginBridge?.runAction) return;
+			const allowed = pluginActionsForMessage(
+				store.pluginActions,
+				message,
+			).some(
+				(candidate) =>
+					candidate.id === action.id && candidate.pluginId === action.pluginId,
+			);
+			if (!allowed) return;
+			const busyKey = pluginActionKey(action.pluginId, action.id, message.id);
+			if (store.pluginActionBusy[busyKey]) return;
+			store.pluginActionBusy[busyKey] = true;
+			store.error = null;
+			try {
+				await pluginBridge.runAction(action.pluginId, action.id, {
+					roomKey: roomKey(message.room),
+					pluginId: message.room.plugin_id,
+					roomId: message.room.external_room_id ?? roomKey(message.room),
+					message: toPluginActionMessage(message),
+				});
+			} catch (e) {
+				store.error = errorText(e);
+			} finally {
+				delete store.pluginActionBusy[busyKey];
 			}
 		},
 
