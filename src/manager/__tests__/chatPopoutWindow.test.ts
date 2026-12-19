@@ -19,7 +19,7 @@ import {
 	parsePopoutParams,
 } from '../chatWindow';
 import { shellColumns } from '../panelWidths';
-import { createManagerStore } from '../store';
+import { createManagerStore, type ManagerApi } from '../store';
 import { roomKey, type RoomInfo, type RoomRef } from '../types';
 
 const dir = join(__dirname, '..', 'components');
@@ -115,6 +115,26 @@ const makeRooms = (): RoomInfo[] => [
 		local: true,
 	},
 ];
+
+const makeMockApi = (rooms: RoomInfo[]): ManagerApi => ({
+	rooms: async () => rooms,
+	history: async () => [],
+	send: async () => {
+		throw new Error('unused');
+	},
+	search: async () => [],
+	commands: async () => [],
+	queued: async () => [],
+	cancel: async () => false,
+	agentModels: async () => [],
+	audit: async () => [],
+	spawn: async () => undefined,
+	switchAgent: async () => ({ new_session: { id: 'sess-new' } }),
+	stop: async () => ({ exited: true }),
+	remove: async () => undefined,
+	onMessage: async () => () => undefined,
+	onActivity: async () => () => undefined,
+});
 
 describe('chatWindow helpers', () => {
 	test('isPopoutClick detects Cmd+Click on macOS and Ctrl+Click elsewhere', () => {
@@ -335,20 +355,7 @@ describe('Manager Chat pop-out UI interactions', () => {
 			'tmgr.manager.lastRoom.v1',
 			JSON.stringify(roomKey(sessA)),
 		);
-		const rooms = makeRooms();
-		const store = createManagerStore({
-			rooms: async () => rooms,
-			history: async () => [],
-			send: async () => {
-				throw new Error('unused');
-			},
-			search: async () => [],
-			commands: async () => [],
-			queued: async () => [],
-			cancel: async () => false,
-			onMessage: async () => () => undefined,
-			onActivity: async () => () => undefined,
-		});
+		const store = createManagerStore(makeMockApi(makeRooms()));
 
 		await store.init({
 			initialRoomKey: roomKey(sessB),
@@ -366,20 +373,7 @@ describe('Manager Chat pop-out UI interactions', () => {
 			'tmgr.manager.lastRoom.v1',
 			JSON.stringify(roomKey(sessA)),
 		);
-		const rooms = makeRooms();
-		const store = createManagerStore({
-			rooms: async () => rooms,
-			history: async () => [],
-			send: async () => {
-				throw new Error('unused');
-			},
-			search: async () => [],
-			commands: async () => [],
-			queued: async () => [],
-			cancel: async () => false,
-			onMessage: async () => () => undefined,
-			onActivity: async () => () => undefined,
-		});
+		const store = createManagerStore(makeMockApi(makeRooms()));
 
 		await store.init({
 			initialRoomKey: 'session:mac:missing-room',
@@ -414,19 +408,7 @@ describe('Manager Chat pop-out UI interactions', () => {
 				handoff_from: 'sess-a',
 			},
 		];
-		const store = createManagerStore({
-			rooms: async () => handedOffRooms,
-			history: async () => [],
-			send: async () => {
-				throw new Error('unused');
-			},
-			search: async () => [],
-			commands: async () => [],
-			queued: async () => [],
-			cancel: async () => false,
-			onMessage: async () => () => undefined,
-			onActivity: async () => () => undefined,
-		});
+		const store = createManagerStore(makeMockApi(handedOffRooms));
 
 		await store.init({
 			initialRoomKey: roomKey(sessA),
