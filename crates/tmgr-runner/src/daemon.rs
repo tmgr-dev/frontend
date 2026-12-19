@@ -1327,16 +1327,18 @@ impl Session {
     }
 
     fn raw_vt_resync_snapshot(&self) -> (Vec<u8>, u64) {
-        let (head, state_fmt) = {
-            let i = lock(&self.inner);
-            (i.raw_ring.head(), i.screen.vt_screen().state_formatted())
+        let (head, raw_snap) = {
+            let mut i = lock(&self.inner);
+            (
+                i.raw_ring.safe_head(),
+                i.screen.raw_resync_snapshot(
+                    crate::screen::RAW_RESYNC_SCROLLBACK_LINES,
+                    crate::screen::RAW_RESYNC_SCROLLBACK_MAX_BYTES,
+                ),
+            )
         };
         let mut sanitizer = tmgr_ipc::pty_relay::VtSanitizer::new();
-        let clean = sanitizer.push(&state_fmt);
-        let mut out = Vec::with_capacity(11 + clean.len());
-        out.extend_from_slice(b"\x1b[0m\x1b[2J\x1b[H");
-        out.extend_from_slice(&clean);
-        (out, head)
+        (sanitizer.push(&raw_snap), head)
     }
 
     fn raw_vt_since(&self, cursor: u64) -> pty_direct::RawRead {

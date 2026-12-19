@@ -1,9 +1,13 @@
 use crate::osc::{self, OscEvent};
 use crate::sanitize::sanitize_text;
+use std::io::Write as _;
 use tmgr_ipc::api::{
     Attr, Color, Line, Modes, MouseEncoding, MouseLevel, MouseMode, Snapshot, Span, BOLD, DIM,
     INVERSE, ITALIC, UNDERLINE,
 };
+
+pub const RAW_RESYNC_SCROLLBACK_LINES: usize = 200;
+pub const RAW_RESYNC_SCROLLBACK_MAX_BYTES: usize = 96 * 1024;
 
 const MAX_CSI_LEN: usize = 16;
 const MAX_STRING: usize = 4096;
@@ -545,6 +549,42 @@ impl ScreenModel {
         }
     }
 
+    pub fn raw_resync_snapshot(
+        &mut self,
+        max_scrollback_lines: usize,
+        max_scrollback_bytes: usize,
+    ) -> Vec<u8> {
+        let screen = self.parser.screen_mut();
+        screen.set_scrollback(0);
+        let alt_screen = screen.alternate_screen();
+        let (rows, cols) = screen.size();
+
+        let mut out = Vec::new();
+        out.extend_from_slice(
+            b"\x1b[0m\x1b[2J\x1b[H\x1b[?1049l\x1b[0m\x0f\x1b(B\x1b)B\x1b[r\x1b[3J\x1b[2J\x1b[H\x1b>\x1b[?1l\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l",
+        );
+
+        if alt_screen {
+            let mut primary_parser = vt100::Parser::new(rows, cols, 0);
+            *primary_parser.screen_mut() = screen.clone();
+            primary_parser.process(b"\x1b[?1049l");
+            append_scrollback_tail(
+                primary_parser.screen_mut(),
+                max_scrollback_lines,
+                max_scrollback_bytes,
+                &mut out,
+            );
+            out.extend_from_slice(&primary_parser.screen().contents_formatted());
+            out.extend_from_slice(b"\x1b[?1049h");
+            out.extend_from_slice(&screen.state_formatted());
+            return out;
+        }
+
+        append_scrollback_tail(screen, max_scrollback_lines, max_scrollback_bytes, &mut out);
+        out.extend_from_slice(&screen.state_formatted());
+        out
+    }
+
     pub fn text_lines(&mut self, n: Option<usize>) -> (u16, u16, u32, Vec<String>, Vec<bool>) {
         let screen = self.parser.screen_mut();
         screen.set_scrollback(usize::MAX);
@@ -709,6 +749,184 @@ fn build_line(screen: &vt100::Screen, row: u16, cols: u16) -> Line {
         }
     }
     Line { spans }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CellStyle {
+    fg: vt100::Color,
+    bg: vt100::Color,
+    bold: bool,
+    dim: bool,
+    italic: bool,
+    underline: bool,
+    inverse: bool,
+}
+
+impl Default for CellStyle {
+    fn default() -> Self {
+        Self {
+            fg: vt100::Color::Default,
+            bg: vt100::Color::Default,
+            bold: false,
+            dim: false,
+            italic: false,
+            underline: false,
+            inverse: false,
+        }
+    }
+}
+
+fn write_cell_style(out: &mut Vec<u8>, style: CellStyle) {
+    if style == CellStyle::default() {
+        out.extend_from_slice(b"\x1b[0m");
+        return;
+    }
+    out.extend_from_slice(b"\x1b[0");
+    if style.bold {
+        out.extend_from_slice(b";1");
+    }
+    if style.dim {
+        out.extend_from_slice(b";2");
+    }
+    if style.italic {
+        out.extend_from_slice(b";3");
+    }
+    if style.underline {
+        out.extend_from_slice(b";4");
+    }
+    if style.inverse {
+        out.extend_from_slice(b";7");
+    }
+    match style.fg {
+        vt100::Color::Default => {}
+        vt100::Color::Idx(i) if i < 8 => {
+            let _ = write!(out, ";{}", 30 + i);
+        }
+        vt100::Color::Idx(i) if i < 16 => {
+            let _ = write!(out, ";{}", 90 + (i - 8));
+        }
+        vt100::Color::Idx(i) => {
+            let _ = write!(out, ";38;5;{i}");
+        }
+        vt100::Color::Rgb(r, g, b) => {
+            let _ = write!(out, ";38;2;{r};{g};{b}");
+        }
+    }
+    match style.bg {
+        vt100::Color::Default => {}
+        vt100::Color::Idx(i) if i < 8 => {
+            let _ = write!(out, ";{}", 40 + i);
+        }
+        vt100::Color::Idx(i) if i < 16 => {
+            let _ = write!(out, ";{}", 100 + (i - 8));
+        }
+        vt100::Color::Idx(i) => {
+            let _ = write!(out, ";48;5;{i}");
+        }
+        vt100::Color::Rgb(r, g, b) => {
+            let _ = write!(out, ";48;2;{r};{g};{b}");
+        }
+    }
+    out.push(b'm');
+}
+
+fn append_scrollback_tail(
+    screen: &mut vt100::Screen,
+    max_scrollback_lines: usize,
+    max_scrollback_bytes: usize,
+    out: &mut Vec<u8>,
+) {
+    let (rows, cols) = screen.size();
+    let rows_usize = usize::from(rows);
+    if rows_usize == 0 || cols == 0 || max_scrollback_lines == 0 || max_scrollback_bytes == 0 {
+        return;
+    }
+    screen.set_scrollback(usize::MAX);
+    let scroll_max = screen.scrollback();
+    let target = scroll_max.min(max_scrollback_lines);
+    let mut rev_lines: Vec<Vec<u8>> = Vec::new();
+    let mut used_bytes = 0usize;
+    let mut pos = 0usize;
+    while pos < target {
+        let take = (target - pos).min(rows_usize);
+        let offset = pos + take;
+        screen.set_scrollback(offset);
+        let mut budget_hit = false;
+        for r in (0..take).rev() {
+            let line = format_scrollback_row(screen, r as u16, cols);
+            if used_bytes + line.len() > max_scrollback_bytes {
+                budget_hit = true;
+                break;
+            }
+            used_bytes += line.len();
+            rev_lines.push(line);
+        }
+        if budget_hit {
+            break;
+        }
+        pos += take;
+    }
+    screen.set_scrollback(0);
+
+    if !rev_lines.is_empty() {
+        out.extend_from_slice(b"\x1b[?25l");
+        for line in rev_lines.iter().rev() {
+            out.extend_from_slice(line);
+        }
+        out.resize(out.len() + rows_usize.saturating_sub(1), b'\n');
+    }
+}
+
+fn format_scrollback_row(screen: &vt100::Screen, row: u16, cols: u16) -> Vec<u8> {
+    let mut end_col = 0u16;
+    for col in 0..cols {
+        let Some(cell) = screen.cell(row, col) else {
+            continue;
+        };
+        if cell.is_wide_continuation() {
+            continue;
+        }
+        if cell.has_contents()
+            || cell.bgcolor() != vt100::Color::Default
+            || cell.inverse()
+            || cell.underline()
+        {
+            end_col = col + 1;
+        }
+    }
+    let mut out = Vec::with_capacity(usize::from(end_col) + 8);
+    let mut cur_style = CellStyle::default();
+    for col in 0..end_col {
+        let Some(cell) = screen.cell(row, col) else {
+            continue;
+        };
+        if cell.is_wide_continuation() {
+            continue;
+        }
+        let style = CellStyle {
+            fg: cell.fgcolor(),
+            bg: cell.bgcolor(),
+            bold: cell.bold(),
+            dim: cell.dim(),
+            italic: cell.italic(),
+            underline: cell.underline(),
+            inverse: cell.inverse(),
+        };
+        if style != cur_style {
+            write_cell_style(&mut out, style);
+            cur_style = style;
+        }
+        if cell.has_contents() {
+            out.extend_from_slice(cell.contents().as_bytes());
+        } else {
+            out.push(b' ');
+        }
+    }
+    if cur_style != CellStyle::default() {
+        out.extend_from_slice(b"\x1b[0m");
+    }
+    out.extend_from_slice(b"\r\n");
+    out
 }
 
 pub fn changed_lines(prev: &Snapshot, next: &Snapshot) -> Vec<usize> {
@@ -1558,5 +1776,148 @@ mod tests {
         assert!(m.feed(b"\x1b]9;hi\x07").notify);
         assert!(m.feed(b"\x1b]7501;state=id").osc.is_empty());
         assert_eq!(m.feed(b"le\x07").osc.len(), 1);
+    }
+
+    #[test]
+    fn raw_resync_snapshot_preserves_scrollback_tail_sgr_wide_and_modes() {
+        let mut m = ScreenModel::new(6, 20, 500);
+        // Line 0: standard 8-color + bright + bold/italic/underline/inverse
+        m.feed(b"\x1b[1;3;4;7;31;102mS0\x1b[0m\r\n");
+        // Line 1: 256-color + RGB + dim
+        m.feed(b"\x1b[2;38;5;208;48;2;10;20;30mS1\x1b[0m\r\n");
+        // Line 2: full-width 20-col row (must not emit spurious blank row)
+        m.feed(b"12345678901234567890\r\n");
+        // Line 3: wide CJK characters
+        m.feed("日本語ok\r\n".as_bytes());
+        // Push 10 more lines so lines 0..8 are in scrollback and 8..14 are visible.
+        for i in 4..14 {
+            m.feed(format!("line-{i:02}\r\n").as_bytes());
+        }
+        m.feed(b"\x1b[?1h\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b[?25lLIVE>");
+
+        let snap =
+            m.raw_resync_snapshot(RAW_RESYNC_SCROLLBACK_LINES, RAW_RESYNC_SCROLLBACK_MAX_BYTES);
+        assert_eq!(m.vt_screen().scrollback(), 0);
+
+        let mut client = vt100::Parser::new(6, 20, 500);
+        client.process(&snap);
+
+        assert_eq!(client.screen().contents(), m.vt_screen().contents());
+        assert_eq!(
+            client.screen().cursor_position(),
+            m.vt_screen().cursor_position()
+        );
+        assert!(client.screen().hide_cursor());
+        assert!(client.screen().application_cursor());
+        assert!(client.screen().bracketed_paste());
+        assert_eq!(
+            client.screen().mouse_protocol_mode(),
+            vt100::MouseProtocolMode::PressRelease
+        );
+        assert_eq!(
+            client.screen().mouse_protocol_encoding(),
+            vt100::MouseProtocolEncoding::Sgr
+        );
+
+        client.screen_mut().set_scrollback(usize::MAX);
+        let sb_len = client.screen().scrollback();
+        assert_eq!(
+            sb_len, 9,
+            "all 9 scrolled-off rows must appear with zero gaps"
+        );
+        let c0 = client.screen().cell(0, 0).unwrap();
+        assert_eq!(c0.contents(), "S");
+        assert!(c0.bold() && c0.italic() && c0.underline() && c0.inverse());
+        assert_eq!(c0.fgcolor(), vt100::Color::Idx(1));
+        assert_eq!(c0.bgcolor(), vt100::Color::Idx(10));
+
+        let c1 = client.screen().cell(1, 0).unwrap();
+        assert_eq!(c1.contents(), "S");
+        assert!(c1.dim());
+        assert_eq!(c1.fgcolor(), vt100::Color::Idx(208));
+        assert_eq!(c1.bgcolor(), vt100::Color::Rgb(10, 20, 30));
+
+        assert_eq!(
+            client.screen().rows(0, 20).nth(2).unwrap(),
+            "12345678901234567890"
+        );
+        assert_eq!(client.screen().rows(0, 20).nth(3).unwrap(), "日本語ok");
+        assert_eq!(client.screen().rows(0, 20).nth(4).unwrap(), "line-04");
+        client.screen_mut().set_scrollback(0);
+
+        // Byte budget cap keeps only the newest scrollback rows that fit.
+        let capped = m.raw_resync_snapshot(RAW_RESYNC_SCROLLBACK_LINES, 25);
+        let mut client_cap = vt100::Parser::new(6, 20, 500);
+        client_cap.process(&capped);
+        assert_eq!(client_cap.screen().contents(), m.vt_screen().contents());
+        client_cap.screen_mut().set_scrollback(usize::MAX);
+        let cap_sb = client_cap.screen().scrollback();
+        assert!(
+            (1..9).contains(&cap_sb),
+            "expected byte-capped scrollback, got {cap_sb}"
+        );
+        assert!(client_cap.screen().rows(0, 20).any(|r| r == "line-08"));
+        assert!(!client_cap.screen().rows(0, 20).any(|r| r == "S0"));
+    }
+
+    #[test]
+    fn raw_resync_snapshot_preserves_primary_under_alt_screen_and_resets_stale_modes() {
+        // 1. Server has primary scrollback + primary screen with cursor mid-screen
+        //    and non-default SGR, then enters alternate screen.
+        let mut m = ScreenModel::new(6, 20, 500);
+        for i in 0..8 {
+            m.feed(format!("prim-{i:02}\r\n").as_bytes());
+        }
+        m.feed(b"shell$ \r\nabcdef\x1b[4;3H\x1b[31m\x1b[?1049h\x1b[36mALT-VIEW\x1b[0m");
+
+        let snap =
+            m.raw_resync_snapshot(RAW_RESYNC_SCROLLBACK_LINES, RAW_RESYNC_SCROLLBACK_MAX_BYTES);
+        assert!(m.vt_screen().alternate_screen());
+
+        // Client starts with stale primary SGR + DEC Special Graphics charset saved under
+        // alt screen + stale input modes, then receives only the snapshot.
+        let mut client = vt100::Parser::new(6, 20, 500);
+        client.process(
+            b"\x1b[33;41m\x1b(0\x1b)0\x0e\x1b[?1049h\x1b=\x1b[?1h\x1b[?2004h\x1b[?1003h\x1b[?1006h",
+        );
+        client.process(&snap);
+
+        assert!(client.screen().alternate_screen());
+        assert!(client.screen().contents().contains("ALT-VIEW"));
+        assert!(!client.screen().application_keypad());
+        assert!(!client.screen().application_cursor());
+        assert!(!client.screen().bracketed_paste());
+        assert_eq!(
+            client.screen().mouse_protocol_mode(),
+            vt100::MouseProtocolMode::None
+        );
+        assert_eq!(
+            client.screen().mouse_protocol_encoding(),
+            vt100::MouseProtocolEncoding::Default
+        );
+
+        // Live exit from alternate screen (NO second resync) reveals preserved primary,
+        // cursor position, rendition, and scrollback.
+        m.feed(b"\x1b[?1049lX");
+        client.process(b"\x1b[?1049lX");
+        assert!(!client.screen().alternate_screen());
+        assert_eq!(client.screen().contents(), m.vt_screen().contents());
+        assert_eq!(
+            client.screen().cursor_position(),
+            m.vt_screen().cursor_position()
+        );
+        let written = client.screen().cell(3, 2).unwrap();
+        assert_eq!(written.contents(), "X");
+        assert_eq!(written.fgcolor(), vt100::Color::Idx(1));
+        client.screen_mut().set_scrollback(usize::MAX);
+        assert!(
+            client.screen().scrollback() > 0,
+            "primary scrollback must survive live alt-screen exit"
+        );
+        assert!(client.screen().rows(0, 20).any(|r| r == "prim-00"));
+        let sb_cell = client.screen().cell(0, 0).unwrap();
+        assert_eq!(sb_cell.fgcolor(), vt100::Color::Default);
+        assert_eq!(sb_cell.bgcolor(), vt100::Color::Default);
+        client.screen_mut().set_scrollback(0);
     }
 }
