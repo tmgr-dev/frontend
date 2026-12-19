@@ -5,6 +5,11 @@ on:
     tags:
       - 'cli-v[0-9]+.[0-9]+.[0-9]+*'
   workflow_dispatch:
+    inputs:
+      use_github_macos:
+        description: 'Use GitHub-hosted macos-15 instead of self-hosted Tart release runner'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,10 +26,15 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       dry_run: ${{ steps.v.outputs.dry_run }}
+      build_matrix: ${{ steps.v.outputs.build_matrix }}
+      macos_runner: ${{ steps.v.outputs.macos_runner }}
+      macos_environment: ${{ steps.v.outputs.macos_environment }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - id: v
+        env:
+          USE_GITHUB_MACOS: ${{ inputs.use_github_macos == true }}
         run: |
           CLI_VERSION=$(cargo metadata --no-deps --format-version 1 --locked \
             | jq -r '.packages[] | select(.name == "tmgr-cli") | .version')
@@ -38,6 +48,24 @@ jobs:
           else
             echo "dry_run=true" >> "$GITHUB_OUTPUT"
           fi
+
+          # Route macOS release builds to the ephemeral self-hosted Tart runner only on protected cli-v* tags.
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [[ "$GITHUB_REF_NAME" == cli-v* ]] && [ "$USE_GITHUB_MACOS" != "true" ] && { [ "$GITHUB_EVENT_NAME" = "push" ] || [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; }; then
+            MACOS_RUNNER='["self-hosted","macOS","ARM64","tart-release"]'
+            MACOS_ENV="macos-release"
+          else
+            MACOS_RUNNER='"macos-15"'
+            MACOS_ENV=""
+          fi
+          echo "macos_runner=$MACOS_RUNNER" >> "$GITHUB_OUTPUT"
+          echo "macos_environment=$MACOS_ENV" >> "$GITHUB_OUTPUT"
+          BUILD_MATRIX=$(jq -cn --argjson macos_runner "$MACOS_RUNNER" --arg macos_env "$MACOS_ENV" '[
+            {"target": "x86_64-unknown-linux-musl", "runner": "ubuntu-latest", "environment": ""},
+            {"target": "aarch64-unknown-linux-musl", "runner": "ubuntu-24.04-arm", "environment": ""},
+            {"target": "aarch64-apple-darwin", "runner": $macos_runner, "environment": $macos_env},
+            {"target": "x86_64-apple-darwin", "runner": $macos_runner, "environment": $macos_env}
+          ]')
+          echo "build_matrix=$BUILD_MATRIX" >> "$GITHUB_OUTPUT"
 
       - name: release notes from crates/tmgr-cli/CHANGELOG.md
         env:
@@ -66,19 +94,12 @@ jobs:
     name: build ${{ matrix.target }}
     needs: meta
     runs-on: ${{ matrix.runner }}
+    environment: ${{ matrix.environment }}
     timeout-minutes: 60
     strategy:
       fail-fast: true
       matrix:
-        include:
-          - target: x86_64-unknown-linux-musl
-            runner: ubuntu-latest
-          - target: aarch64-unknown-linux-musl
-            runner: ubuntu-24.04-arm
-          - target: aarch64-apple-darwin
-            runner: macos-latest
-          - target: x86_64-apple-darwin
-            runner: macos-latest
+        include: ${{ fromJSON(needs.meta.outputs.build_matrix) }}
     defaults:
       run:
         shell: bash
@@ -120,8 +141,9 @@ jobs:
 
   sign-macos:
     name: sign ${{ matrix.target }}
-    needs: build
-    runs-on: macos-latest
+    needs: [meta, build]
+    runs-on: ${{ fromJSON(needs.meta.outputs.macos_runner) }}
+    environment: ${{ needs.meta.outputs.macos_environment }}
     timeout-minutes: 60
     strategy:
       fail-fast: true
