@@ -648,7 +648,7 @@
 			"title": "{label} is not paired with this computer's runner yet",
 			"intro": "Pair both machines once, then sessions can start there.",
 			"stepRun": "On {label}, run:",
-			"stepPaste": "On {label}, run `tmgr runner manager machine show` and paste its line here:",
+			"stepPaste": "On {label}, run `tmgr manager machine show` and paste its line here:",
 			"stepPolicy": "On {label}, add to manager-remote.toml in the runner folder (macOS: ~/Library/Application Support/dev.tmgr.cli/run/):",
 			"policyNote": "Merge with any accept_from and allow entries already in that file. allow applies to every machine in accept_from, so each of them can then start sessions there.",
 			"recheck": "Check again",

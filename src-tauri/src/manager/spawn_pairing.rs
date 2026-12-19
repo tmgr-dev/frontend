@@ -51,7 +51,7 @@ fn check_line(line: MachineLine) -> Result<MachineLine, String> {
 }
 
 pub(crate) fn parse_machine_line(line: &str) -> Result<MachineLine, String> {
-  let parsed: MachineLine = serde_json::from_str(line.trim()).map_err(|_| "paste the JSON line printed by `tmgr runner manager machine show`".to_owned())?;
+  let parsed: MachineLine = serde_json::from_str(line.trim()).map_err(|_| "paste the JSON line printed by `tmgr manager machine show`".to_owned())?;
   check_line(parsed)
 }
 
@@ -80,7 +80,7 @@ pub(crate) fn parse_spawn_targets(reply: &Value) -> Result<SpawnTargets, String>
 }
 
 pub(crate) fn show_args() -> Vec<String> {
-  ["--json", "runner", "manager", "machine", "show"].iter().map(|s| (*s).to_owned()).collect()
+  ["--json", "manager", "machine", "show"].iter().map(|s| (*s).to_owned()).collect()
 }
 
 pub(crate) fn add_args(line: &MachineLine, label: &str) -> Result<Vec<String>, String> {
@@ -88,7 +88,7 @@ pub(crate) fn add_args(line: &MachineLine, label: &str) -> Result<Vec<String>, S
     return Err(format!("the label must be 1 to {LABEL_MAX} characters without control characters"));
   }
   let line = serde_json::to_string(line).map_err(|e| e.to_string())?;
-  Ok(["runner", "manager", "machine", "add"].iter().map(|s| (*s).to_owned()).chain([line, format!("--label={label}")]).collect())
+  Ok(["manager", "machine", "add"].iter().map(|s| (*s).to_owned()).chain([line, format!("--label={label}")]).collect())
 }
 
 pub(crate) fn clean_cli_error(raw: &str) -> String {
@@ -254,13 +254,13 @@ mod tests {
   fn add_args_are_an_argv_without_a_shell() {
     let line = MachineLine { id: ID.into(), device_id: DEV.into(), fp: fp() };
     let args = add_args(&line, "it's; rm -rf").unwrap();
-    assert_eq!(&args[..4], ["runner", "manager", "machine", "add"]);
-    assert_eq!(args[5], "--label=it's; rm -rf");
-    assert_eq!(add_args(&line, "--help").unwrap()[5], "--label=--help");
+    assert_eq!(&args[..3], ["manager", "machine", "add"]);
+    assert_eq!(args[4], "--label=it's; rm -rf");
+    assert_eq!(add_args(&line, "--help").unwrap()[4], "--label=--help");
     assert!(add_args(&line, "").is_err());
     assert!(add_args(&line, "a\tb").is_err());
     assert!(add_args(&line, &"x".repeat(65)).is_err());
-    assert_eq!(show_args().last().map(String::as_str), Some("show"));
+    assert_eq!(show_args(), ["--json", "manager", "machine", "show"]);
   }
 
   #[test]
