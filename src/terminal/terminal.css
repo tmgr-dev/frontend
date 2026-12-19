@@ -353,6 +353,50 @@ html.embedded .tm-titlebar {
 	font-size: 12px;
 }
 
+.ts-hint {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	line-height: 1.4;
+}
+
+.ts-hint-cmd {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 6px;
+	border-radius: 6px;
+	background: var(--tm-warp-chip-bg);
+	border: 1px solid var(--tm-warp-chip-border);
+}
+
+.ts-hint-code {
+	flex: 1;
+	min-width: 0;
+	font:
+		11px/1.35 'JetBrains Mono',
+		monospace;
+	color: var(--tm-ink);
+	word-break: break-all;
+	user-select: all;
+}
+
+.ts-hint-copy {
+	flex: none;
+	border: 1px solid var(--tm-line);
+	background: var(--tm-raised);
+	color: var(--tm-ink);
+	font-size: 11px;
+	line-height: 1.2;
+	padding: 2px 7px;
+	border-radius: 5px;
+	cursor: pointer;
+}
+
+.ts-hint-copy:hover {
+	background: var(--tm-hover);
+}
+
 .sess {
 	display: flex;
 	align-items: center;

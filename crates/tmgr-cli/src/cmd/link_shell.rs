@@ -116,10 +116,17 @@ fn pre_check(link: &str, hello: &Value) -> Option<Value> {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if !allowed {
-        return Some(err_frame(
-            "shell_disabled",
-            &format!("Remote shell is off on {link}"),
-        ));
+        let leader = hello
+            .get("leader_name")
+            .and_then(Value::as_str)
+            .filter(|s| tmgr_link::grammar::link_name(s).is_ok());
+        let msg = match leader {
+            Some(l) => format!(
+                "Remote shell is off on {link}. On {link}, run: tmgr link scope {l} --allow-shell"
+            ),
+            None => format!("Remote shell is off on {link}"),
+        };
+        return Some(err_frame("shell_disabled", &msg));
     }
     if hello.get("shell_supported").and_then(Value::as_bool) != Some(true) {
         return Some(unsupported(link));
@@ -490,6 +497,11 @@ mod tests {
         assert_eq!(
             pre_check("lap", &off).unwrap()["err"]["code"],
             "shell_disabled"
+        );
+        off["leader_name"] = json!("macbook");
+        assert_eq!(
+            pre_check("lap", &off).unwrap()["err"]["message"],
+            "Remote shell is off on lap. On lap, run: tmgr link scope macbook --allow-shell"
         );
         let mut old = ok.clone();
         old["shell_supported"] = json!(false);

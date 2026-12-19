@@ -59,13 +59,15 @@ fn refused(conn: &Conn, id: Option<u64>, code: &str, reason: &str, message: &str
 }
 
 fn shell_off(conn: &Conn, id: Option<u64>) -> Step {
-    refused(
-        conn,
-        id,
-        "shell_disabled",
-        "shell_off",
-        "remote shells are off for this link; on this machine run: tmgr link scope <leader> --allow-shell",
-    )
+    let leader = if grammar::link_name(conn.name).is_ok() {
+        conn.name
+    } else {
+        "<leader>"
+    };
+    let msg = format!(
+        "remote shells are off for this link; on this machine run: tmgr link scope {leader} --allow-shell"
+    );
+    refused(conn, id, "shell_disabled", "shell_off", &msg)
 }
 
 fn bad(conn: &Conn, method: &str, id: Option<u64>, why: &str) -> Step {

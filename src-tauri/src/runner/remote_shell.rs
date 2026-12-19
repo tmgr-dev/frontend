@@ -86,8 +86,20 @@ fn tries_left(message: &str) -> Option<u32> {
   digits.parse().ok()
 }
 
-fn disabled_msg(name: &str) -> String {
-  format!("Remote shells are off on {name}. On {name}, run: tmgr link scope <leader> --allow-shell")
+fn disabled_command(leader: Option<&str>) -> Option<String> {
+  let who = leader.filter(|s| valid_link_name(s))?;
+  Some(format!("tmgr link scope {who} --allow-shell"))
+}
+
+fn disabled_msg(name: &str, leader: Option<&str>) -> String {
+  let cmd = disabled_command(leader).unwrap_or_else(|| "tmgr link scope <leader> --allow-shell".to_owned());
+  format!("Remote shells are off on {name}. On {name}, run: {cmd}")
+}
+
+fn leader_from_disabled_message(message: &str) -> Option<&str> {
+  let (_, rest) = message.split_once("tmgr link scope ")?;
+  let (candidate, _) = rest.split_once(" --allow-shell")?;
+  valid_link_name(candidate).then_some(candidate)
 }
 
 pub fn friendly(name: &str, code: &str, message: &str) -> String {
@@ -101,7 +113,7 @@ pub fn friendly(name: &str, code: &str, message: &str) -> String {
       None => format!("Wrong PIN for {name}."),
     },
     "pin_locked" => format!("Too many wrong PINs. {name} has locked remote shells for now."),
-    "shell_disabled" => disabled_msg(name),
+    "shell_disabled" => disabled_msg(name, leader_from_disabled_message(message)),
     "shell_unsupported" => unsupported_msg(name),
     "link_error" if is_busy(message) => busy_msg(name),
     "link_error" => unreachable_msg(name),
@@ -467,6 +479,8 @@ pub struct ShellMachine {
   pub enabled: bool,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub reason: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub command: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -612,17 +626,20 @@ fn parse_test(out: &str) -> Option<Value> {
 }
 
 fn machine_for(name: &str, probe: Option<Value>) -> ShellMachine {
-  let reason = match probe {
-    None => Some(unreachable_msg(name)),
-    Some(d) if d.get("shell_supported").and_then(Value::as_bool) != Some(true) => Some(unsupported_msg(name)),
-    Some(d) if d.get("shell_allowed").and_then(Value::as_bool) != Some(true) => Some(disabled_msg(name)),
-    Some(_) => None,
+  let (reason, command) = match probe {
+    None => (Some(unreachable_msg(name)), None),
+    Some(d) if d.get("shell_supported").and_then(Value::as_bool) != Some(true) => (Some(unsupported_msg(name)), None),
+    Some(d) if d.get("shell_allowed").and_then(Value::as_bool) != Some(true) => {
+      let leader = d.get("leader_name").and_then(Value::as_str);
+      (Some(disabled_msg(name, leader)), disabled_command(leader))
+    }
+    Some(_) => (None, None),
   };
-  ShellMachine { id: format!("link:{name}"), name: name.to_owned(), local: false, enabled: reason.is_none(), reason }
+  ShellMachine { id: format!("link:{name}"), name: name.to_owned(), local: false, enabled: reason.is_none(), reason, command }
 }
 
 fn local_machine() -> ShellMachine {
-  ShellMachine { id: "local".to_owned(), name: "This Mac".to_owned(), local: true, enabled: true, reason: None }
+  ShellMachine { id: "local".to_owned(), name: "This Mac".to_owned(), local: true, enabled: true, reason: None, command: None }
 }
 
 impl RemoteShells {
@@ -758,7 +775,7 @@ impl RemoteShells {
         });
         out.extend(probed);
       } else {
-        out.extend(names.iter().map(|n| ShellMachine { id: format!("link:{n}"), name: n.clone(), local: false, enabled: false, reason: Some(OLD_CLI.to_owned()) }));
+        out.extend(names.iter().map(|n| ShellMachine { id: format!("link:{n}"), name: n.clone(), local: false, enabled: false, reason: Some(OLD_CLI.to_owned()), command: None }));
       }
       }
     }
@@ -1204,6 +1221,8 @@ mod tests {
       ("pin_invalid", "wrong PIN: hunter22 (x tries left)", "Wrong PIN for box."),
       ("link_error", "ssh failed: tmgr worker: refused: busy", "box is busy. Close a terminal on it and try again."),
       ("shell_disabled", "x", "Remote shells are off on box. On box, run: tmgr link scope <leader> --allow-shell"),
+      ("shell_disabled", "remote shells are off for this link; on this machine run: tmgr link scope macbook-pro --allow-shell", "Remote shells are off on box. On box, run: tmgr link scope macbook-pro --allow-shell"),
+      ("shell_disabled", "remote shells are off for this link; on this machine run: tmgr link scope evil;rm --allow-shell", "Remote shells are off on box. On box, run: tmgr link scope <leader> --allow-shell"),
       ("shell_unsupported", "x", "Update tmgr on box to use remote shells."),
       ("link_error", "x", "Can't reach box right now."),
     ] {
@@ -1633,15 +1652,24 @@ mod tests {
     tests.insert("ok", json!({"shell_allowed": true, "shell_supported": true}));
     tests.insert("old", json!({"shell_allowed": true, "shell_supported": false}));
     tests.insert("off", json!({"shell_allowed": false, "shell_supported": true}));
-    let cli = Arc::new(FakeCli { names: vec!["ok", "old", "off", "gone"], tests, ..FakeCli::default() });
+    tests.insert("named", json!({"shell_allowed": false, "shell_supported": true, "leader_name": "macbook-pro"}));
+    tests.insert("unsafe", json!({"shell_allowed": false, "shell_supported": true, "leader_name": "evil;rm -rf /"}));
+    let cli = Arc::new(FakeCli { names: vec!["ok", "old", "off", "named", "unsafe", "gone"], tests, ..FakeCli::default() });
     let r = RemoteShells::new(fake.clone(), cli);
     let list = r.machines();
     assert_eq!(list[0], local_machine());
     let by = |n: &str| list.iter().find(|m| m.name == n).unwrap().clone();
-    assert!(by("ok").enabled && by("ok").reason.is_none());
+    assert!(by("ok").enabled && by("ok").reason.is_none() && by("ok").command.is_none());
     assert_eq!(by("old").reason.as_deref(), Some("Update tmgr on old to use remote shells."));
+    assert_eq!(by("old").command, None);
     assert_eq!(by("off").reason.as_deref(), Some("Remote shells are off on off. On off, run: tmgr link scope <leader> --allow-shell"));
+    assert_eq!(by("off").command, None);
+    assert_eq!(by("named").reason.as_deref(), Some("Remote shells are off on named. On named, run: tmgr link scope macbook-pro --allow-shell"));
+    assert_eq!(by("named").command.as_deref(), Some("tmgr link scope macbook-pro --allow-shell"));
+    assert_eq!(by("unsafe").reason.as_deref(), Some("Remote shells are off on unsafe. On unsafe, run: tmgr link scope <leader> --allow-shell"));
+    assert_eq!(by("unsafe").command, None);
     assert_eq!(by("gone").reason.as_deref(), Some("Can't reach gone right now."));
+    assert_eq!(by("gone").command, None);
     assert!(!by("gone").enabled);
     assert_eq!(r.machines(), list);
   }

@@ -101,8 +101,35 @@ describe('machines', () => {
 		const [, a, b] = groupMachines([LOCAL_MACHINE, off, old], []);
 		expect(a.plusTitle).toBe(off.reason);
 		expect(a.hint).toBe(off.reason);
+		expect(a.command).toBeNull();
 		expect(b.hint).toBe(old.reason);
+		expect(b.command).toBeNull();
 		expect(groupMachines([LOCAL_MACHINE], [])[0].hint).toBeNull();
+		expect(groupMachines([LOCAL_MACHINE], [])[0].command).toBeNull();
+	});
+
+	it('separates a copyable command from the hint without duplicating it', () => {
+		const withCmd: ShellMachine = {
+			id: 'link:studio',
+			name: 'studio',
+			local: false,
+			enabled: false,
+			reason:
+				'Remote shells are off on studio. On studio, run: tmgr link scope macbook --allow-shell',
+			command: 'tmgr link scope macbook --allow-shell',
+		};
+		const enabledWithCmd: ShellMachine = {
+			...studio,
+			command: 'tmgr link scope macbook --allow-shell',
+		};
+		const [gDisabled, gEnabled] = groupMachines([withCmd, enabledWithCmd], []);
+		expect(gDisabled.plusTitle).toBe(withCmd.reason);
+		expect(gDisabled.hint).toBe(
+			'Remote shells are off on studio. On studio, run:',
+		);
+		expect(gDisabled.command).toBe('tmgr link scope macbook --allow-shell');
+		expect(gEnabled.hint).toBeNull();
+		expect(gEnabled.command).toBeNull();
 	});
 
 	it('falls back to This Mac when the call fails', async () => {
