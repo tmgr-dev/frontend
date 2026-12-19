@@ -1,5 +1,6 @@
 import { t } from '@/i18n';
 import type { TaskLinkRef } from './taskLinks';
+import type { TaskWindowTarget } from './taskWindow';
 
 interface WorkspaceRef {
 	id: number | string;
@@ -11,6 +12,8 @@ export interface OpenTaskLinkDeps {
 	currentWorkspaceId: () => number | string | null | undefined;
 	fetchTask: (taskId: number, workspaceId: number) => Promise<unknown>;
 	focusTaskWindow: (taskId: number, workspaceCode: string) => Promise<boolean>;
+	openTaskWindow?: (target: TaskWindowTarget) => Promise<void>;
+	preferTaskWindow?: () => boolean;
 	showMain: () => Promise<unknown>;
 	navigate: (path: string) => Promise<unknown>;
 	openModal: (taskId: number) => void;
@@ -65,6 +68,21 @@ export const openTaskLink = async (
 		await deps.focusTaskWindow(link.taskId, workspace.code).catch(() => false)
 	) {
 		return { ok: true };
+	}
+	if (deps.preferTaskWindow?.() && deps.openTaskWindow) {
+		const opened = await deps
+			.openTaskWindow({
+				taskId: link.taskId,
+				workspaceCode: workspace.code,
+				title: null,
+			})
+			.then(
+				() => true,
+				() => false,
+			);
+		if (opened) {
+			return { ok: true };
+		}
 	}
 	await deps.showMain();
 	if (workspaceId !== Number(currentId)) {

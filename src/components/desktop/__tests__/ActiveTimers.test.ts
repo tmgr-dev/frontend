@@ -1,4 +1,5 @@
 /** @jest-environment jsdom */
+import { activeScreen } from '@/components/desktop/rail/activeScreen';
 import { i18n, setLocale } from '@/i18n';
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc';
 import { readFileSync } from 'fs';
@@ -96,6 +97,7 @@ beforeEach(async () => {
 	await setLocale('en', { persist: false });
 });
 afterEach(() => {
+	activeScreen.value = null;
 	jest.useRealTimers();
 	document.body.innerHTML = '';
 });
@@ -141,7 +143,8 @@ test('the list opens upward in the bottom bar and downward at the top', async ()
 	).toBe('bottom');
 });
 
-test('selecting a task hands it to the routing decision', async () => {
+test('selecting a task hands it to the routing decision with activeScreen', async () => {
+	activeScreen.value = 'manager';
 	const c = await mount([task(1, 'A', 0), task(2, 'B', 0)]);
 	(c.querySelectorAll('[data-testid="item"]')[1] as HTMLElement).click();
 	expect(mockOpenTimerTask.mock.calls[0][0].id).toBe(2);
@@ -149,4 +152,5 @@ test('selecting a task hands it to the routing decision', async () => {
 		name: 'Notifications',
 		params: {},
 	});
+	expect(mockOpenTimerTask.mock.calls[0][4]).toBe('manager');
 });

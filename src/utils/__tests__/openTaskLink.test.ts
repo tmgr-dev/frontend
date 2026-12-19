@@ -1,3 +1,4 @@
+import { deadlineGuard } from '../appLinks';
 import { openTaskLink, taskLinkFailureMessage } from '../openTaskLink';
 
 const workspaces = [
@@ -129,6 +130,76 @@ describe('openTaskLink', () => {
 		await openTaskLink({ workspaceCode: 'local', taskId: 4 }, deps);
 		expect(deps.fetchTask).not.toHaveBeenCalled();
 		expect(calls).toEqual(['show', 'nav:/local/list', 'modal:4']);
+	});
+
+	it('opens a native task window when preferTaskWindow is true without touching main', async () => {
+		const openTaskWindow = jest.fn(async () => undefined);
+		const { deps, calls } = makeDeps({
+			preferTaskWindow: jest.fn(() => true),
+			openTaskWindow,
+		});
+		const result = await openTaskLink(
+			{ workspaceCode: 'home', taskId: 5 },
+			deps,
+		);
+		expect(result).toEqual({ ok: true });
+		expect(openTaskWindow).toHaveBeenCalledWith({
+			taskId: 5,
+			workspaceCode: 'home',
+			title: null,
+		});
+		expect(calls).toEqual(['fetch']);
+	});
+
+	it('falls back to main window modal when preferTaskWindow is true but openTaskWindow fails', async () => {
+		const openTaskWindow = jest.fn(async () => {
+			throw new Error('no window');
+		});
+		const { deps, calls } = makeDeps({
+			preferTaskWindow: jest.fn(() => true),
+			openTaskWindow,
+		});
+		const result = await openTaskLink(
+			{ workspaceCode: 'home', taskId: 5 },
+			deps,
+		);
+		expect(result).toEqual({ ok: true });
+		expect(openTaskWindow).toHaveBeenCalledTimes(1);
+		expect(calls).toEqual(['fetch', 'show', 'modal:5']);
+	});
+
+	it('opens in-place modal when preferTaskWindow is false', async () => {
+		const openTaskWindow = jest.fn(async () => undefined);
+		const { deps, calls } = makeDeps({
+			preferTaskWindow: jest.fn(() => false),
+			openTaskWindow,
+		});
+		const result = await openTaskLink(
+			{ workspaceCode: 'home', taskId: 5 },
+			deps,
+		);
+		expect(result).toEqual({ ok: true });
+		expect(openTaskWindow).not.toHaveBeenCalled();
+		expect(calls).toEqual(['fetch', 'show', 'modal:5']);
+	});
+
+	it('aborts without falling back to showMain when deadlineGuard expires on openTaskWindow', async () => {
+		let now = 0;
+		const guard = deadlineGuard(10, () => now);
+		const openTaskWindow = jest.fn(async () => undefined);
+		const { deps, calls } = makeDeps({
+			focusTaskWindow: guard(async () => {
+				now = 20;
+				return false;
+			}),
+			preferTaskWindow: jest.fn(() => true),
+			openTaskWindow: guard(openTaskWindow),
+		});
+		await expect(
+			openTaskLink({ workspaceCode: 'home', taskId: 5 }, deps),
+		).rejects.toThrow('link open timed out');
+		expect(openTaskWindow).not.toHaveBeenCalled();
+		expect(calls).toEqual(['fetch']);
 	});
 });
 

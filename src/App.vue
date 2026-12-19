@@ -67,7 +67,7 @@
 
 			<Transition name="fade">
 				<TaskSidePanel
-					v-if="showTaskFormModalWindow"
+					v-if="showTaskFormModalWindow && !activeScreen"
 					close-on-bg-click
 					@close="handleModalClose"
 				>
@@ -125,6 +125,7 @@
 	import DesktopHotkeys from '@/components/desktop/DesktopHotkeys.vue';
 	import DesktopRail from '@/components/desktop/DesktopRail.vue';
 	import DockedScreenBar from '@/components/desktop/DockedScreenBar.vue';
+	import { activeScreen } from '@/components/desktop/rail/activeScreen';
 	import DesktopTray from '@/components/desktop/DesktopTray.vue';
 	import DesktopUpdateCheck from '@/components/desktop/DesktopUpdateCheck.vue';
 	import DesktopWhatsNew from '@/components/desktop/DesktopWhatsNew.vue';
@@ -263,6 +264,7 @@
 			}
 
 			return {
+				activeScreen,
 				routeViewKey,
 				pagesImport: pagesImportRequest,
 				closePagesImport,
@@ -307,6 +309,9 @@
 				},
 			},
 			showTaskFormModalWindow() {
+				if (this.activeScreen) {
+					return false;
+				}
 				const taskId = this.$store.state.currentTaskIdForModal;
 
 				// Update browser URL when viewing a task in modal

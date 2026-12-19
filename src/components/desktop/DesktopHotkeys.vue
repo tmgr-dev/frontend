@@ -46,6 +46,7 @@
 		stopTaskTimeCounter,
 	} from '@/actions/tmgr/tasks';
 	import { getWorkspaces } from '@/actions/tmgr/workspaces';
+	import { activeScreen } from '@/components/desktop/rail/activeScreen';
 	import {
 		AlertDialog,
 		AlertDialogAction,
@@ -83,6 +84,7 @@
 	import { showSurface } from '@/utils/moduleSurfaces';
 	import { openAppPath } from '@/utils/openDesktopLink';
 	import { openPageLink } from '@/utils/openPageLink';
+	import { isOnTaskListOrBoard } from '@/utils/openTaskInWorkspace';
 	import { openTaskLink, taskLinkFailureMessage } from '@/utils/openTaskLink';
 	import { focusPageWindow } from '@/utils/pageWindow';
 	import {
@@ -90,7 +92,7 @@
 		OPEN_CHAT_LINK_ACK_EVENT,
 		OPEN_CHAT_LINK_EVENT,
 	} from '@/utils/taskLinkClicks';
-	import { focusTaskWindow } from '@/utils/taskWindow';
+	import { focusTaskWindow, openTaskWindow } from '@/utils/taskWindow';
 	import {
 		computed,
 		defineComponent,
@@ -107,6 +109,7 @@
 		try {
 			const { invoke } = await import('@tauri-apps/api/core');
 			await invoke('screen_show', { screen: 'tasks' });
+			activeScreen.value = null;
 		} catch {}
 		const { getCurrentWindow } = await import('@tauri-apps/api/window');
 		const win = getCurrentWindow();
@@ -362,11 +365,18 @@
 									headers: { 'X-Workspace-Id': String(workspaceId) },
 								}),
 							focusTaskWindow: guard(focusTaskWindow),
+							openTaskWindow: guard(openTaskWindow),
+							preferTaskWindow: () =>
+								!isOnTaskListOrBoard(
+									router.currentRoute?.value,
+									activeScreen.value,
+								),
 							showMain: guard(showMainWindow),
 							navigate: guard((path) => router.push(path)),
-							openModal: guard((taskId) =>
-								store.commit('setCurrentTaskIdForModal', taskId),
-							),
+							openModal: guard((taskId) => {
+								if (activeScreen.value) return;
+								store.commit('setCurrentTaskIdForModal', taskId);
+							}),
 						},
 					);
 					if (!result.ok && !fallback) {

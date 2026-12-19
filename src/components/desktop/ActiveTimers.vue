@@ -68,6 +68,7 @@
 
 <script>
 	import { stopTaskTimeCounter } from '@/actions/tmgr/tasks';
+	import { activeScreen } from '@/components/desktop/rail/activeScreen';
 	import {
 		DropdownMenu,
 		DropdownMenuContent,
@@ -108,7 +109,13 @@
 			});
 			onBeforeUnmount(() => clearInterval(ticker));
 			const openTask = (task) =>
-				openTimerTask(task, store, router, router.currentRoute?.value);
+				openTimerTask(
+					task,
+					store,
+					router,
+					router.currentRoute?.value,
+					activeScreen.value,
+				);
 			const stopTask = async (task) => {
 				await stopTaskTimeCounter(task.id, task.workspace_id);
 				store.commit('incrementReloadActiveTasksKey');

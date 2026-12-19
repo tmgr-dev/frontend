@@ -1,7 +1,10 @@
+import { activeScreen } from '@/components/desktop/rail/activeScreen';
 import {
+	isOnTaskListOrBoard,
 	openTaskInWorkspace,
 	openTaskPreferringWindow,
 	openTimerTask,
+	TASK_MODAL_ROUTES,
 } from '../openTaskInWorkspace';
 
 const workspaces = [
@@ -220,49 +223,182 @@ describe('openTaskPreferringWindow', () => {
 	});
 });
 
+describe('isOnTaskListOrBoard', () => {
+	afterEach(() => {
+		activeScreen.value = null;
+	});
+
+	it('returns true for every task list and board route when no docked screen is active', () => {
+		for (const name of TASK_MODAL_ROUTES) {
+			expect(isOnTaskListOrBoard({ name }, null)).toBe(true);
+		}
+	});
+
+	it('returns false when a docked screen covers a list or board route', () => {
+		for (const screen of [
+			'manager',
+			'decisions',
+			'outbox',
+			'terminal',
+		] as const) {
+			expect(isOnTaskListOrBoard({ name: 'WorkspaceTasksList' }, screen)).toBe(
+				false,
+			);
+			expect(isOnTaskListOrBoard({ name: 'WorkspaceBoard' }, screen)).toBe(
+				false,
+			);
+		}
+	});
+
+	it('defaults dockedScreen to activeScreen.value', () => {
+		activeScreen.value = 'manager';
+		expect(isOnTaskListOrBoard({ name: 'WorkspaceTasksList' })).toBe(false);
+		activeScreen.value = null;
+		expect(isOnTaskListOrBoard({ name: 'WorkspaceBoard' })).toBe(true);
+	});
+
+	it('returns false for non-list and non-board routes', () => {
+		for (const name of [
+			'WorkspaceDashboard',
+			'WorkspacePage',
+			'Notifications',
+			'Settings',
+		]) {
+			expect(isOnTaskListOrBoard({ name }, null)).toBe(false);
+		}
+		expect(isOnTaskListOrBoard(null, null)).toBe(false);
+		expect(isOnTaskListOrBoard(undefined, null)).toBe(false);
+	});
+});
+
 describe('openTimerTask', () => {
 	const task = { id: 7, title: 'T', workspace_id: 1 };
 	const setup = (currentWorkspaceId: number) => ({
 		store: makeStore(currentWorkspaceId),
 		router: { push: jest.fn() },
 		openWindow: jest.fn().mockResolvedValue(undefined),
+		focusWindow: jest.fn().mockResolvedValue(false),
+	});
+
+	afterEach(() => {
+		activeScreen.value = null;
 	});
 
 	it('uses the in-app modal on the task list of its own workspace', async () => {
-		const { store, router, openWindow } = setup(1);
+		const { store, router, openWindow, focusWindow } = setup(1);
 		await openTimerTask(
 			task,
 			store,
 			router,
 			{ name: 'WorkspaceTasksList', params: { workspace_code: 'cloud' } },
+			null,
 			openWindow,
+			focusWindow,
 		);
 		expect(store.commit).toHaveBeenCalledWith('setCurrentTaskIdForModal', 7);
+		expect(focusWindow).not.toHaveBeenCalled();
 		expect(openWindow).not.toHaveBeenCalled();
 		expect(router.push).not.toHaveBeenCalled();
 	});
 
-	it('uses the in-app modal on the dashboard of its own workspace', async () => {
-		const { store, router, openWindow } = setup(1);
+	it('uses the in-app modal on the board of its own workspace', async () => {
+		const { store, router, openWindow, focusWindow } = setup(1);
+		await openTimerTask(
+			task,
+			store,
+			router,
+			{ name: 'WorkspaceBoard', params: { workspace_code: 'cloud' } },
+			null,
+			openWindow,
+			focusWindow,
+		);
+		expect(store.commit).toHaveBeenCalledWith('setCurrentTaskIdForModal', 7);
+		expect(focusWindow).not.toHaveBeenCalled();
+		expect(openWindow).not.toHaveBeenCalled();
+	});
+
+	it('uses the in-app modal on list alias routes without workspace_code param', async () => {
+		const { store, router, openWindow, focusWindow } = setup(1);
+		await openTimerTask(
+			task,
+			store,
+			router,
+			{ name: 'CurrentTasksList', params: {} },
+			null,
+			openWindow,
+			focusWindow,
+		);
+		expect(store.commit).toHaveBeenCalledWith('setCurrentTaskIdForModal', 7);
+		expect(openWindow).not.toHaveBeenCalled();
+	});
+
+	it('opens a task window when a docked screen is active over WorkspaceTasksList', async () => {
+		const { store, router, openWindow, focusWindow } = setup(1);
+		await openTimerTask(
+			task,
+			store,
+			router,
+			{ name: 'WorkspaceTasksList', params: { workspace_code: 'cloud' } },
+			'manager',
+			openWindow,
+			focusWindow,
+		);
+		expect(focusWindow).toHaveBeenCalledWith(7, 'cloud');
+		expect(openWindow).toHaveBeenCalledWith({
+			taskId: 7,
+			workspaceCode: 'cloud',
+			title: 'T',
+		});
+		expect(store.commit).not.toHaveBeenCalled();
+		expect(router.push).not.toHaveBeenCalled();
+	});
+
+	it('opens a task window on WorkspaceDashboard instead of in-app modal', async () => {
+		const { store, router, openWindow, focusWindow } = setup(1);
 		await openTimerTask(
 			task,
 			store,
 			router,
 			{ name: 'WorkspaceDashboard', params: { workspace_code: 'cloud' } },
+			null,
 			openWindow,
+			focusWindow,
 		);
-		expect(store.commit).toHaveBeenCalledWith('setCurrentTaskIdForModal', 7);
-		expect(openWindow).not.toHaveBeenCalled();
+		expect(openWindow).toHaveBeenCalledWith({
+			taskId: 7,
+			workspaceCode: 'cloud',
+			title: 'T',
+		});
+		expect(store.commit).not.toHaveBeenCalled();
 	});
 
-	it('opens a task window on any other page without navigating', async () => {
+	it('focuses an already-open task window without opening a duplicate', async () => {
 		const { store, router, openWindow } = setup(1);
+		const focusWindow = jest.fn().mockResolvedValue(true);
 		await openTimerTask(
 			task,
 			store,
 			router,
-			{ name: 'Notifications', params: { workspace_code: 'cloud' } },
+			{ name: 'WorkspaceTasksList', params: { workspace_code: 'cloud' } },
+			'manager',
 			openWindow,
+			focusWindow,
+		);
+		expect(focusWindow).toHaveBeenCalledWith(7, 'cloud');
+		expect(openWindow).not.toHaveBeenCalled();
+		expect(store.commit).not.toHaveBeenCalled();
+	});
+
+	it('opens a task window on any other page without navigating', async () => {
+		const { store, router, openWindow, focusWindow } = setup(1);
+		await openTimerTask(
+			task,
+			store,
+			router,
+			{ name: 'WorkspacePage', params: { workspace_code: 'cloud' } },
+			null,
+			openWindow,
+			focusWindow,
 		);
 		expect(openWindow).toHaveBeenCalledWith({
 			taskId: 7,
@@ -274,26 +410,30 @@ describe('openTimerTask', () => {
 	});
 
 	it('opens a task window when the list belongs to another workspace', async () => {
-		const { store, router, openWindow } = setup(-2);
+		const { store, router, openWindow, focusWindow } = setup(-2);
 		await openTimerTask(
 			task,
 			store,
 			router,
 			{ name: 'WorkspaceTasksList', params: { workspace_code: 'local' } },
+			null,
 			openWindow,
+			focusWindow,
 		);
 		expect(openWindow).toHaveBeenCalledTimes(1);
 		expect(router.push).not.toHaveBeenCalled();
 	});
 
 	it('falls back to the in-app modal when no native window can open', async () => {
-		const { store, router } = setup(1);
+		const { store, router, focusWindow } = setup(1);
 		await openTimerTask(
 			task,
 			store,
 			router,
 			{ name: 'Notifications', params: {} },
+			null,
 			jest.fn().mockRejectedValue(new Error('no tauri')),
+			focusWindow,
 		);
 		expect(store.commit).toHaveBeenCalledWith('setCurrentTaskIdForModal', 7);
 	});

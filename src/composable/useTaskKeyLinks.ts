@@ -3,11 +3,16 @@ import {
 	getCategoriesOfWorkspace,
 } from '@/actions/tmgr/categories';
 import { getTasks } from '@/actions/tmgr/tasks';
+import { activeScreen } from '@/components/desktop/rail/activeScreen';
+import router from '@/router';
 import store from '@/store';
+import { isDesktopApp } from '@/utils/desktop';
+import { isOnTaskListOrBoard } from '@/utils/openTaskInWorkspace';
 import { taskIdForModal } from '@/utils/pages/taskLinks';
 import type { ParsedTmgrUrl } from '@/utils/pages/tmgrLinks';
 import { pickTaskByKey, taskKeyPrefixes } from '@/utils/taskKeys';
 import {
+	focusTaskWindow,
 	isInDetachedWindow,
 	isInTaskWindow,
 	openTaskWindow,
@@ -64,6 +69,11 @@ export const resolveTaskByKey = async (key: string) => {
 	}
 };
 
+const shouldOpenTaskInWindow = (): boolean =>
+	isInTaskWindow() ||
+	(isDesktopApp() &&
+		!isOnTaskListOrBoard(router.currentRoute?.value, activeScreen.value));
+
 /**
  * Open the task a key names. The key is not an id, so it is resolved through
  * the same search the user would type; a key nobody owns simply does nothing.
@@ -74,15 +84,28 @@ export const openTaskByKey = async (key: string): Promise<boolean> => {
 		if (!task) {
 			return false;
 		}
-		if (isInTaskWindow()) {
+		if (shouldOpenTaskInWindow()) {
 			const target = taskWindowTarget(
 				task,
 				store.state.workspaces,
 				store.getters.currentWorkspace,
 			);
 			if (!target) return false;
-			await openTaskWindow(target);
-			return true;
+			const focused = await focusTaskWindow(
+				target.taskId,
+				target.workspaceCode,
+			).catch(() => false);
+			if (focused) return true;
+			try {
+				await openTaskWindow(target);
+				return true;
+			} catch {
+				if (!isInTaskWindow() && !activeScreen.value) {
+					store.commit('setCurrentTaskIdForModal', task.id);
+					return true;
+				}
+				return false;
+			}
 		}
 		store.commit('setCurrentTaskIdForModal', task.id);
 		return true;
@@ -94,6 +117,26 @@ export const openTaskByKey = async (key: string): Promise<boolean> => {
 export const openTaskLinkInModal = (parsed: ParsedTmgrUrl): boolean => {
 	const taskId = taskIdForModal(parsed, isInDetachedWindow());
 	if (!taskId) return false;
+	if (shouldOpenTaskInWindow()) {
+		const target = taskWindowTarget(
+			{ id: taskId },
+			store.state.workspaces,
+			store.getters.currentWorkspace,
+		);
+		if (!target) return false;
+		void focusTaskWindow(target.taskId, target.workspaceCode)
+			.catch(() => false)
+			.then((focused) =>
+				focused
+					? undefined
+					: openTaskWindow(target).catch(() => {
+							if (!isInTaskWindow() && !activeScreen.value) {
+								store.commit('setCurrentTaskIdForModal', taskId);
+							}
+						}),
+			);
+		return true;
+	}
 	store.commit('setCurrentTaskIdForModal', taskId);
 	return true;
 };

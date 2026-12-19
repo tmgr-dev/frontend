@@ -1,9 +1,12 @@
+import { activeScreen } from '@/components/desktop/rail/activeScreen';
 import { toast, ToastAction } from '@/components/ui/toast';
 import { usePusher } from '@/composable/usePusher';
 import { pinnedLocalClient } from '@/local/pinned';
 import { localWorkspaceById } from '@/local/runtime';
 import { LOCAL_CODE_PREFIX } from '@/local/types';
 import $axios from '@/plugins/axios';
+import router from '@/router';
+import { isDesktopApp } from '@/utils/desktop';
 import {
 	dndState,
 	expireDndIfNeeded,
@@ -12,7 +15,13 @@ import {
 	syncDndToTray,
 } from '@/utils/dnd';
 import { domainEvents, installDomainEvents } from '@/utils/domainEvents';
+import { isOnTaskListOrBoard } from '@/utils/openTaskInWorkspace';
 import { SOURCE_INSTANCE_ID } from '@/utils/sourceInstance';
+import {
+	focusTaskWindow,
+	openTaskWindow,
+	taskWindowTarget,
+} from '@/utils/taskWindow';
 import type { AxiosInstance } from 'axios';
 import { h, watch } from 'vue';
 import type { Store } from 'vuex';
@@ -387,6 +396,39 @@ const focusMainWindow = async () => {
 	await win.setFocus();
 };
 
+const openPluginTask = async (
+	store: Store<any>,
+	taskId: number | string,
+	workspaceId: number | string | null | undefined,
+	showMain?: () => Promise<void>,
+) => {
+	if (
+		isDesktopApp() &&
+		!isOnTaskListOrBoard(router.currentRoute?.value, activeScreen.value)
+	) {
+		const target = taskWindowTarget(
+			{ id: taskId, workspace_id: workspaceId },
+			store.state.workspaces,
+			store.getters.currentWorkspace,
+		);
+		if (target) {
+			const focused = await focusTaskWindow(
+				target.taskId,
+				target.workspaceCode,
+			).catch(() => false);
+			if (focused) return;
+			const opened = await openTaskWindow(target).then(
+				() => true,
+				() => false,
+			);
+			if (opened) return;
+		}
+	}
+	if (activeScreen.value) return;
+	await showMain?.();
+	store.commit('setCurrentTaskIdForModal', taskId);
+};
+
 /** The plugin never learns anything about the click itself; the host already ran the command, if any. */
 const followNotificationClick = async (
 	host: ReturnType<typeof createPluginHost>,
@@ -403,7 +445,12 @@ const followNotificationClick = async (
 			workspaceId: result.workspaceId ?? null,
 		})
 	) {
-		store.commit('setCurrentTaskIdForModal', result.taskId);
+		await openPluginTask(
+			store,
+			result.taskId,
+			result.workspaceId,
+			focusMainWindow,
+		);
 	}
 };
 
@@ -415,7 +462,6 @@ const followTrayClick = async (
 ) => {
 	const result = await host.resolveTrayClick(id).catch(() => null);
 	if (result?.type === 'task' && result.taskId != null) {
-		await focusMainWindow();
 		if (
 			!result.pluginId ||
 			!host.isCurrentRun(result.pluginId, {
@@ -424,7 +470,12 @@ const followTrayClick = async (
 			})
 		)
 			return;
-		store.commit('setCurrentTaskIdForModal', result.taskId);
+		await openPluginTask(
+			store,
+			result.taskId,
+			result.workspaceId,
+			focusMainWindow,
+		);
 	}
 };
 

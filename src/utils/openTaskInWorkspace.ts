@@ -1,3 +1,5 @@
+import { activeScreen } from '@/components/desktop/rail/activeScreen';
+import type { DockedScreen } from '@/components/desktop/rail/railState';
 import {
 	focusTaskWindow,
 	openTaskWindow,
@@ -98,27 +100,51 @@ interface TimerTask {
 	workspace_id?: number | string | null;
 }
 
-const IN_APP_ROUTES = ['WorkspaceTasksList', 'WorkspaceDashboard'];
+export const TASK_MODAL_ROUTES: readonly string[] = [
+	'WorkspaceTasksList',
+	'CurrentTasksList',
+	'FallbackTasksList',
+	'ArchiveTasksList',
+	'ArchiveTasksListWithWorkspace',
+	'WorkspaceBoard',
+	'Board',
+	'FallbackBoard',
+];
+
+export const isOnTaskListOrBoard = (
+	route: RouteRef | null | undefined,
+	dockedScreen: DockedScreen | string | null | undefined = activeScreen.value,
+): boolean =>
+	!dockedScreen &&
+	typeof route?.name === 'string' &&
+	TASK_MODAL_ROUTES.includes(route.name);
 
 export const openTimerTask = async (
 	task: TimerTask,
 	store: WorkspaceStore,
 	router: Navigator,
 	route: RouteRef | null | undefined,
+	dockedScreen: DockedScreen | string | null = activeScreen.value,
 	openWindow: (
 		target: NonNullable<ReturnType<typeof taskWindowTarget>>,
 	) => Promise<void> = openTaskWindow,
+	focusWindow: (
+		taskId: number,
+		workspaceCode: string,
+	) => Promise<boolean> = focusTaskWindow,
 ): Promise<void> => {
 	const workspaceId = task.workspace_id ?? store.getters.currentWorkspaceId;
 	const workspace = store.state.workspaces?.find(
 		(w) => Number(w.id) === Number(workspaceId),
 	);
+	const routeWorkspaceCode = route?.params?.workspace_code;
+	const workspaceMatchesRoute =
+		!routeWorkspaceCode || routeWorkspaceCode === workspace?.code;
 	const inPlace =
-		workspace &&
-		typeof route?.name === 'string' &&
-		IN_APP_ROUTES.includes(route.name) &&
-		route.params?.workspace_code === workspace.code &&
-		Number(workspace.id) === Number(store.getters.currentWorkspaceId);
+		Boolean(workspace) &&
+		isOnTaskListOrBoard(route, dockedScreen) &&
+		workspaceMatchesRoute &&
+		Number(workspace!.id) === Number(store.getters.currentWorkspaceId);
 	if (inPlace) {
 		await openTaskInWorkspace({ taskId: task.id, workspaceId }, store, router);
 		return;
@@ -129,6 +155,11 @@ export const openTimerTask = async (
 		workspace ?? null,
 	);
 	if (target) {
+		if (
+			await focusWindow(target.taskId, target.workspaceCode).catch(() => false)
+		) {
+			return;
+		}
 		try {
 			await openWindow(target);
 			return;
