@@ -1912,6 +1912,59 @@ html.dark .manager .qt {
 	color: var(--ink);
 	opacity: 1;
 }
+.manager .macts button.bridge-action,
+.manager .macts button.plugin-action {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	width: auto;
+	padding: 0 7px;
+	font-size: 11px;
+	line-height: 1;
+	white-space: nowrap;
+}
+.manager .macts button.bridge-action svg,
+.manager .macts button.plugin-action svg {
+	font-size: 12px;
+	flex: none;
+}
+.manager .macts button.plugin-action:disabled {
+	opacity: 0.45;
+	cursor: progress;
+}
+.manager .sta-dialog {
+	max-width: 440px;
+}
+.manager .sta-hint {
+	margin: 4px 0 10px;
+	font-size: 12px;
+	color: var(--subtle);
+}
+.manager .sta-preview {
+	margin: 0 0 12px;
+	padding: 8px 10px;
+	border-radius: 6px;
+	background: var(--sunken);
+	border-left: 2px solid var(--brand);
+	font-size: 12px;
+	color: var(--ink);
+	white-space: pre-wrap;
+	word-break: break-word;
+	max-height: 96px;
+	overflow: auto;
+}
+.manager .sta-list {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	max-height: 260px;
+	overflow: auto;
+	margin-bottom: 12px;
+}
+.manager .sta-row {
+	width: 100%;
+	text-align: left;
+}
 .manager .empty {
 	display: grid;
 	place-items: center;

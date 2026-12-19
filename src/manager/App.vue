@@ -338,10 +338,16 @@
 						:mention-supported="store.mention.supported"
 						:mention-busy="store.mention.injecting"
 						:mention-done="store.mention.injected"
+						:plugin-actions="store.pluginActions"
+						:plugin-action-busy="store.pluginActionBusy"
 						@open-room="openRoom"
 						@open-decision="openDecisionCard"
 						@inject="store.requestInject"
 						@open-artifact="openArtifact"
+						@draft-with-ai="onDraftWithAi"
+						@send-to-agent="onSendToAgent"
+						@create-task="onCreateTaskFromMessage"
+						@run-plugin-action="onRunPluginAction"
 					>
 						<template #decision="{ message }">
 							<template v-if="dialogRefOf(message)">
@@ -519,6 +525,7 @@
 						@pull="store.pullTerminalDraft(activeInfo.room)"
 					/>
 					<Composer
+						ref="composer"
 						v-model="store.draft.text"
 						:reply-to="store.replyTo ?? undefined"
 						:quotes="store.selectedQuotes"
@@ -811,6 +818,13 @@
 			:initial-where="miniOutboxWhere"
 			@close="closeMiniOutbox"
 		/>
+		<SendToAgentDialog
+			v-else-if="sendToAgentMessage"
+			:rooms="agentTargets"
+			:excerpt="sendToAgentExcerpt"
+			@pick="onPickSendToAgentRoom"
+			@cancel="closeSendToAgentDialog"
+		/>
 		<ArtifactDialog
 			v-else-if="artifactDialog && activeInfo"
 			:room="activeInfo.room"
@@ -866,6 +880,7 @@
 		managerOpenExternalUrl,
 		managerOpenPath,
 		managerOpenUrlIn,
+		managerStageDraft,
 		managerTakeFocusRoom,
 		managerTakeStagedDraft,
 		onManagerFocusRoom,
@@ -905,6 +920,7 @@
 	import RemotePolicy from './components/RemotePolicy.vue';
 	import RunnerAddedNotice from './components/RunnerAddedNotice.vue';
 	import SearchPanel from './components/SearchPanel.vue';
+	import SendToAgentDialog from './components/SendToAgentDialog.vue';
 	import SlashMenu from './components/SlashMenu.vue';
 	import SpawnApprovalCard from './components/SpawnApprovalCard.vue';
 	import StatusBar from './components/StatusBar.vue';
@@ -923,6 +939,7 @@
 		isOwnerMessage,
 		roomAgent,
 		slashHint,
+		truncate,
 		type RoomMenuAction,
 	} from './components/viewHelpers';
 	import VoiceCallPanel from './components/VoiceCallPanel.vue';
@@ -981,6 +998,18 @@
 	import { createVoiceRoutine, readStoredToken } from './routinesClient';
 	import { infoTitle } from './sessionTitle';
 	import { installManagerChatRelayClient } from '@/pluginSystem/managerChatRelay';
+	import type { ManagerChatActionSnapshot } from '@/pluginSystem/host';
+	import {
+		sendToMainWindow,
+		TASK_WINDOW_CREATE_TASK,
+	} from '@/utils/taskWindowBridge';
+	import {
+		agentTargetRooms,
+		buildPluginTaskPrefill,
+		defaultDraftTargetRoom,
+		formatPluginDraftWithAiPrompt,
+		formatPluginSendToAgentDraft,
+	} from './pluginBridge';
 	import { useManagerStore } from './store';
 	import { findMessageByFragment } from './stt/copyTargets';
 	import { isPttRelease, matchesPttHotkey } from './stt/pttHotkey';
@@ -1047,6 +1076,7 @@
 			RunnerAddedNotice,
 			RevokeConfirmDialog,
 			SearchPanel,
+			SendToAgentDialog,
 			SlashMenu,
 			StatusBar,
 			SwitchAgentDialog,
@@ -1250,6 +1280,13 @@
 						this.activeInfo.can_send !== true)
 				);
 			},
+			agentTargets(): RoomInfo[] {
+				return agentTargetRooms(this.store.rooms);
+			},
+			sendToAgentExcerpt(): string {
+				if (!this.sendToAgentMessage) return '';
+				return truncate(this.sendToAgentMessage.body_md.trim(), 200);
+			},
 			hint() {
 				return (
 					slashHint(this.store.slash.picked, this.store.draft.text) ?? undefined
@@ -1449,6 +1486,8 @@
 					draftSummary?: string;
 					create: boolean;
 				} | null,
+				sendToAgentMessage: null as ChatMessage | null,
+				sendToAgentSourceRoom: null as RoomInfo | null,
 			};
 		},
 		watch: {
@@ -2802,6 +2841,79 @@
 				payload: import('./pendingReplies').NewPendingReply,
 			) {
 				void this.store.sendImmediateReply(payload);
+			},
+			async stageInTargetRoom(target: RoomInfo, text: string) {
+				const key = roomKey(target.room);
+				const staged = await this.store.stageDraftInRoom(key, text);
+				if (staged) {
+					void this.$nextTick(() =>
+						(
+							this.$refs.composer as { focus?: () => void } | undefined
+						)?.focus?.(),
+					);
+					return;
+				}
+				try {
+					await managerStageDraft(target.room, text);
+					if (this.popoutMode) this.openRoomInWindow(key);
+				} catch {
+					this.store.error = this.$t(
+						'manager.messages.pluginActions.stageFailed',
+					);
+				}
+			},
+			async onDraftWithAi(message: ChatMessage) {
+				const target = defaultDraftTargetRoom(this.store.rooms);
+				if (!target) {
+					this.store.error = this.$t(
+						'manager.messages.pluginActions.noAgentRooms',
+					);
+					return;
+				}
+				const prompt = formatPluginDraftWithAiPrompt(message, this.activeInfo);
+				await this.stageInTargetRoom(target, prompt);
+			},
+			onSendToAgent(message: ChatMessage) {
+				if (this.agentTargets.length === 0) {
+					this.store.error = this.$t(
+						'manager.messages.pluginActions.noAgentRooms',
+					);
+					return;
+				}
+				this.sendToAgentMessage = message;
+				this.sendToAgentSourceRoom = this.activeInfo ?? null;
+			},
+			closeSendToAgentDialog() {
+				this.sendToAgentMessage = null;
+				this.sendToAgentSourceRoom = null;
+			},
+			async onPickSendToAgentRoom(targetKey: string) {
+				const message = this.sendToAgentMessage;
+				const sourceRoom = this.sendToAgentSourceRoom ?? this.activeInfo;
+				this.closeSendToAgentDialog();
+				if (!message) return;
+				const target = this.store.rooms.find(
+					(r) => roomKey(r.room) === targetKey,
+				);
+				if (!target) return;
+				const text = formatPluginSendToAgentDraft(message, sourceRoom);
+				await this.stageInTargetRoom(target, text);
+			},
+			async onCreateTaskFromMessage(message: ChatMessage) {
+				const prefill = buildPluginTaskPrefill(message, this.activeInfo);
+				try {
+					await sendToMainWindow(TASK_WINDOW_CREATE_TASK, prefill);
+				} catch {
+					this.store.error = this.$t(
+						'manager.messages.pluginActions.createTaskFailed',
+					);
+				}
+			},
+			onRunPluginAction(payload: {
+				action: ManagerChatActionSnapshot;
+				message: ChatMessage;
+			}) {
+				void this.store.runPluginMessageAction(payload.action, payload.message);
 			},
 			pick() {
 				(this.$refs.file as HTMLInputElement).click();

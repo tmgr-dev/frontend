@@ -274,6 +274,13 @@
 		"editName": "Name",
 		"editTask": "Task"
 	},
+	"sendToAgent": {
+		"title": "Send to Agent",
+		"hint": "Choose an agent room. The quoted message is staged in the composer draft — nothing is sent automatically.",
+		"localManager": "Manager · This machine",
+		"manager": "Manager",
+		"session": "Agent session"
+	},
 	"welcome": {
 		"title": "Start with a session",
 		"hint": "Run an agent from here or with the tmgr runner in a terminal. Your sessions appear in the sidebar.",
@@ -290,6 +297,17 @@
 		"closeReader": "Close",
 		"copySelection": "Copy selection",
 		"quoteSelection": "Quote selection",
+		"pluginActions": {
+			"draftWithAi": "Draft with AI",
+			"draftWithAiHint": "Stage an AI reply prompt in your Manager composer without sending",
+			"sendToAgent": "Send to Agent",
+			"sendToAgentHint": "Quote this message into an agent composer draft without sending",
+			"createTask": "Create Task",
+			"createTaskHint": "Open Create Task pre-filled with this message",
+			"noAgentRooms": "No Manager or agent session rooms are available.",
+			"stageFailed": "Could not stage the draft in the selected room.",
+			"createTaskFailed": "Could not open the Create Task dialog."
+		},
 		"copied": "Copied",
 		"queued": "Queued",
 		"cancelQueued": "Cancel",

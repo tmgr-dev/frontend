@@ -134,6 +134,59 @@
 					>
 						<Icon name="reply" />
 					</button>
+					<template v-if="isPluginMessage">
+						<button
+							type="button"
+							class="bridge-action"
+							data-testid="msg-action-draft-ai"
+							:aria-label="$t('manager.messages.pluginActions.draftWithAi')"
+							:title="$t('manager.messages.pluginActions.draftWithAiHint')"
+							@click="$emit('draft-with-ai', message)"
+						>
+							<Icon name="sparkle" />
+							<span>{{
+								$t('manager.messages.pluginActions.draftWithAi')
+							}}</span>
+						</button>
+						<button
+							type="button"
+							class="bridge-action"
+							data-testid="msg-action-send-agent"
+							:aria-label="$t('manager.messages.pluginActions.sendToAgent')"
+							:title="$t('manager.messages.pluginActions.sendToAgentHint')"
+							@click="$emit('send-to-agent', message)"
+						>
+							<Icon name="forward" />
+							<span>{{
+								$t('manager.messages.pluginActions.sendToAgent')
+							}}</span>
+						</button>
+						<button
+							type="button"
+							class="bridge-action"
+							data-testid="msg-action-create-task"
+							:aria-label="$t('manager.messages.pluginActions.createTask')"
+							:title="$t('manager.messages.pluginActions.createTaskHint')"
+							@click="$emit('create-task', message)"
+						>
+							<Icon name="task" />
+							<span>{{ $t('manager.messages.pluginActions.createTask') }}</span>
+						</button>
+					</template>
+					<button
+						v-for="action in visiblePluginActions"
+						:key="action.id"
+						type="button"
+						class="plugin-action"
+						:data-testid="`plugin-action-${action.id}`"
+						:aria-label="action.title"
+						:title="action.title"
+						:disabled="isPluginActionBusy(action)"
+						@click="$emit('run-plugin-action', { action, message })"
+					>
+						<Icon v-if="hasIcon(action.icon)" :name="action.icon!" />
+						<span>{{ action.title }}</span>
+					</button>
 				</div>
 			</div>
 		</div>
@@ -232,6 +285,61 @@
 						>
 							<Icon name="reply" />
 						</button>
+						<template v-if="isPluginMessage">
+							<button
+								type="button"
+								class="bridge-action"
+								data-testid="msg-action-draft-ai"
+								:aria-label="$t('manager.messages.pluginActions.draftWithAi')"
+								:title="$t('manager.messages.pluginActions.draftWithAiHint')"
+								@click="$emit('draft-with-ai', message)"
+							>
+								<Icon name="sparkle" />
+								<span>{{
+									$t('manager.messages.pluginActions.draftWithAi')
+								}}</span>
+							</button>
+							<button
+								type="button"
+								class="bridge-action"
+								data-testid="msg-action-send-agent"
+								:aria-label="$t('manager.messages.pluginActions.sendToAgent')"
+								:title="$t('manager.messages.pluginActions.sendToAgentHint')"
+								@click="$emit('send-to-agent', message)"
+							>
+								<Icon name="forward" />
+								<span>{{
+									$t('manager.messages.pluginActions.sendToAgent')
+								}}</span>
+							</button>
+							<button
+								type="button"
+								class="bridge-action"
+								data-testid="msg-action-create-task"
+								:aria-label="$t('manager.messages.pluginActions.createTask')"
+								:title="$t('manager.messages.pluginActions.createTaskHint')"
+								@click="$emit('create-task', message)"
+							>
+								<Icon name="task" />
+								<span>{{
+									$t('manager.messages.pluginActions.createTask')
+								}}</span>
+							</button>
+						</template>
+						<button
+							v-for="action in visiblePluginActions"
+							:key="action.id"
+							type="button"
+							class="plugin-action"
+							:data-testid="`plugin-action-${action.id}`"
+							:aria-label="action.title"
+							:title="action.title"
+							:disabled="isPluginActionBusy(action)"
+							@click="$emit('run-plugin-action', { action, message })"
+						>
+							<Icon v-if="hasIcon(action.icon)" :name="action.icon!" />
+							<span>{{ action.title }}</span>
+						</button>
 					</div>
 				</div>
 				<details v-if="tools?.length" class="tools">
@@ -278,6 +386,7 @@
 </template>
 
 <script lang="ts">
+	import type { ManagerChatActionSnapshot } from '@/pluginSystem/host';
 	import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
 	import { defineComponent, type PropType } from 'vue';
 	import { highlightAttachmentRefs } from '../attachmentChips';
@@ -310,6 +419,7 @@
 	} from '../openInApp';
 	import { openChatLink } from '../openLink';
 	import { dialogRefOf } from '../dialogRefs';
+	import { pluginActionKey, pluginActionsForMessage } from '../pluginBridge';
 	import { hasPollQuestions } from '../pollCards';
 	import { externalVoice } from '../tts/externalVoice';
 	import { prepareSpeech } from '../tts/prepareText';
@@ -325,6 +435,7 @@
 	import {
 		authorLabel,
 		formatClock,
+		ICONS,
 		isOwnerMessage,
 		truncate,
 	} from './viewHelpers';
@@ -355,6 +466,14 @@
 			deliveryMachine: { type: String, default: '' },
 			managerRunning: { type: Boolean, default: false },
 			managerStartBusy: { type: Boolean, default: false },
+			pluginActions: {
+				type: Array as PropType<ManagerChatActionSnapshot[]>,
+				default: () => [],
+			},
+			pluginActionBusy: {
+				type: Object as PropType<Record<string, boolean>>,
+				default: () => ({}),
+			},
 		},
 		emits: [
 			'reply',
@@ -370,6 +489,10 @@
 			'open-artifact',
 			'open-decision',
 			'open-room',
+			'draft-with-ai',
+			'send-to-agent',
+			'create-task',
+			'run-plugin-action',
 		],
 		data() {
 			return { externalVoice };
@@ -472,6 +595,12 @@
 			},
 			isManagerAuthor(): boolean {
 				return this.message.author.kind === 'manager';
+			},
+			isPluginMessage(): boolean {
+				return this.message.room.kind === 'plugin';
+			},
+			visiblePluginActions(): ManagerChatActionSnapshot[] {
+				return pluginActionsForMessage(this.pluginActions, this.message);
 			},
 			clock(): string {
 				return formatClock(this.message.ts_ms);
@@ -647,6 +776,16 @@
 					(k) => this.$t(k),
 					m.user_turn,
 					m.room.kind,
+				);
+			},
+			hasIcon(name?: string): boolean {
+				return Boolean(name && ICONS[name]);
+			},
+			isPluginActionBusy(action: ManagerChatActionSnapshot): boolean {
+				return Boolean(
+					this.pluginActionBusy[
+						pluginActionKey(action.pluginId, action.id, this.message.id)
+					],
 				);
 			},
 		},

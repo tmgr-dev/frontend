@@ -4,6 +4,8 @@ export const TASK_WINDOW_CREATE_TASK = 'task-window://create-task';
 export interface CreateTaskRequest {
 	statusId?: number | null;
 	projectCategoryId?: number | null;
+	title?: string;
+	description?: string;
 }
 
 export const sendToMainWindow = async (
@@ -41,6 +43,13 @@ export const installTaskWindowHost = async (
 	});
 	await listen<CreateTaskRequest>(TASK_WINDOW_CREATE_TASK, ({ payload }) => {
 		void showMainWindow().catch(() => {});
+		const title = typeof payload?.title === 'string' ? payload.title : '';
+		const description =
+			typeof payload?.description === 'string' ? payload.description : '';
+		store.commit(
+			'setTaskPrefill',
+			title || description ? { title, description } : null,
+		);
 		store.commit('setShowCreatingTaskModal', payload?.statusId);
 		store.commit('createTaskInProjectCategoryId', {
 			projectCategoryId: payload?.projectCategoryId,
