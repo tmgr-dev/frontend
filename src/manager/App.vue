@@ -954,6 +954,7 @@
 		parsePopoutParams,
 		setChatWindowTitle,
 	} from './chatWindow';
+	import { focusComposerIfAllowed } from './composerFocus';
 	import { handoffChain } from './handoff';
 	import { loadResetSeen, saveResetSeen, unseenResetAt } from './historyReset';
 	import {
@@ -1280,6 +1281,25 @@
 						this.activeInfo.can_send !== true)
 				);
 			},
+			hasBlockingOverlay(): boolean {
+				return Boolean(
+					this.store.newSession.open ||
+					this.store.control.open ||
+					this.store.mention.confirm ||
+					this.store.switcher.open ||
+					this.trust.current ||
+					this.revokeDevice ||
+					(this.confirmKindDevice && this.trust.confirmKindTarget) ||
+					this.trust.resetOpen ||
+					this.trust.pair.mode ||
+					this.trust.panelOpen ||
+					this.expandedMessage ||
+					this.miniOutboxOpen ||
+					this.sendToAgentMessage ||
+					this.artifactDialog ||
+					this.questionsOpen,
+				);
+			},
 			agentTargets(): RoomInfo[] {
 				return agentTargetRooms(this.store.rooms);
 			},
@@ -1438,6 +1458,7 @@
 				unlistenFocusRoom: null as (() => void) | null,
 				unlistenStageDraft: null as (() => void) | null,
 				unlistenDecisions: null as (() => void) | null,
+				unlistenWindowFocus: null as (() => void) | null,
 				disposePluginChatRelay: null as (() => void) | null,
 				focusSession: null as string | null,
 				pendingStagedDrafts: [] as StagedDraft[],
@@ -1522,7 +1543,7 @@
 					this.touchManulActivity();
 				}
 			},
-			'store.activeKey'() {
+			'store.activeKey'(next: string | null) {
 				if (this.popoutMode) {
 					void setChatWindowTitle(this.activeTitle);
 				}
@@ -1547,6 +1568,14 @@
 				this.artifactsError = '';
 				if (this.store.panel.tab === 'artifacts') {
 					void this.loadArtifacts();
+				}
+				if (next) {
+					this.scheduleComposerFocus();
+				}
+			},
+			showPty(next: boolean, prev: boolean) {
+				if (prev && !next) {
+					this.scheduleComposerFocus();
 				}
 			},
 			'activeInfo.questions'(next?: OpenQuestion[]) {
@@ -1675,6 +1704,23 @@
 			document.addEventListener('visibilitychange', this.onVisibilityChange);
 			this.stopWatch = this.store.watchRooms(5000);
 			if (isDesktopApp()) {
+				void import('@tauri-apps/api/window')
+					.then(({ getCurrentWindow }) =>
+						getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+							if (
+								focused &&
+								!document.hidden &&
+								(this.popoutMode || document.hasFocus())
+							) {
+								this.scheduleComposerFocus();
+							}
+						}),
+					)
+					.then((off) => {
+						if (this.gone) off();
+						else this.unlistenWindowFocus = off;
+					})
+					.catch(() => undefined);
 				const label = desktopWindowLabel() ?? 'manager';
 				void installManagerChatRelayClient(label)
 					.then(({ client, dispose }) => {
@@ -1714,6 +1760,7 @@
 			this.unlistenFocusRoom?.();
 			this.unlistenStageDraft?.();
 			this.unlistenDecisions?.();
+			this.unlistenWindowFocus?.();
 			talkMode.stop();
 			void this.voiceCall.dispose();
 			window.removeEventListener('keydown', this.onGlobalKey);
@@ -1785,6 +1832,7 @@
 					return;
 				}
 				void this.store.select(key);
+				this.scheduleComposerFocus();
 			},
 			openRoomInWindow(key: string) {
 				const info = this.store.rooms.find((r) => roomKey(r.room) === key);
@@ -1910,8 +1958,26 @@
 				else this.wantRight = DEFAULT_WIDTH.right;
 				saveWidth(side, DEFAULT_WIDTH[side]);
 			},
+			scheduleComposerFocus() {
+				void this.$nextTick(() => {
+					if (this.gone) return;
+					const composer = this.$refs.composer as
+						{ inputElement?: () => HTMLTextAreaElement | null } | undefined;
+					focusComposerIfAllowed(
+						{
+							hasActiveRoom: Boolean(this.activeInfo),
+							ptyActive: this.showPty,
+							searchOpen: this.store.search.open,
+							readOnly: this.isActivePluginReadOnly,
+							hasBlockingOverlay: this.hasBlockingOverlay,
+						},
+						composer?.inputElement?.() ?? null,
+					);
+				});
+			},
 			onWindowFocus() {
 				void this.store.loadRooms().catch(() => undefined);
+				this.scheduleComposerFocus();
 			},
 			onDraftInput(text: string) {
 				talkMode.onUserTyped();
@@ -1995,7 +2061,11 @@
 				talkMode.endPtt();
 			},
 			onVisibilityChange() {
-				if (document.hidden) talkMode.endPtt();
+				if (document.hidden) {
+					talkMode.endPtt();
+				} else {
+					this.scheduleComposerFocus();
+				}
 			},
 			machineLabel(id: string): string {
 				const known = this.pairing.machines.find((m) => m.machine === id);

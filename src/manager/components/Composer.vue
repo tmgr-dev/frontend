@@ -491,8 +491,12 @@
 				if (this.editingChipId === id) this.closeChipEdit();
 				this.$emit('remove-pending-reply', id);
 			},
-			focus(): void {
-				(this.$refs.input as HTMLTextAreaElement | undefined)?.focus();
+			focus(options?: FocusOptions): void {
+				this.inputElement()?.focus(options);
+			},
+			inputElement(): HTMLTextAreaElement | null {
+				if (this.readOnly || this.disabled) return null;
+				return (this.$refs.input as HTMLTextAreaElement | undefined) ?? null;
 			},
 			onInput(e: Event): void {
 				const el = e.target as HTMLTextAreaElement;
