@@ -1,3 +1,9 @@
+## 0.9.346 — 2026-12-19
+
+- Manager Chat: open any session in a separate native window via `Cmd/Ctrl+Click` or `Open in new window` in the `...` menu (supports multiple side-by-side session windows with live event fan-out).
+- Manager Chat: Drag & Drop any file type as an attachment chip, numbered attachment badges (`Image #1`, `File #1`) with optional one-click inline reference tokens (`[Image #1]`, `[File #1: name]`), and clickable `c_<32hex>` Decisions card pills in messages.
+- Bundled CLI `1.0.274` with instant PTY attach snapshots and structured runner lifecycle audit logs.
+
 ## 0.9.345 — 2026-12-19
 
 - Manager Chat: added sidebar `...` session row actions menu, Pin/Unpin chats (`Pinned` section), collapsible `Active (N)` toggle, Antigravity (`agy`) Manager & remote spawn support, Markdown-aware composer shortcuts (`Shift+Enter` lists, `Tab`/`Shift+Tab`, selection wrap, `Cmd/Ctrl+B/I/E`), smart paste chips (`[Pasted · N words]`), and auto-wrap for `text`/`plaintext`/`md` code blocks with a `Wrap` toggle.

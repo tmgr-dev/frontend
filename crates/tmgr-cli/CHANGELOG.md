@@ -1,3 +1,8 @@
+## 1.0.274
+
+- Runner (`ptyrelay`): send a compact screen + 200-line colored scrollback-tail ANSI snapshot on initial raw attach/resync instead of replaying the full historical raw log from cursor 0 (instant PTY open for `agy` sessions on Desktop and Mobile).
+- Runner (`daemon` / `chat-relay`): structured ISO-8601 UTC lifecycle audit logs (`actor`, `reason`) on runner start/stop and session create/resume/switch/exit, plus explicit `REJECT_WRONG_MACHINE` receipt instead of silently dropping foreign-room owner messages.
+
 ## 1.0.273
 
 - CLI (`tmgr routine`): added full routine CRUD (`add`/`create`, `show`, `update`, `rm`/`delete` with `--repeat`, `--day`, `--time`, `--remind`, `--desc-file`, `--json`) and `tmgr add --routine`.
