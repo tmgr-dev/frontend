@@ -73,7 +73,7 @@ describe('spawn profiles and capabilities', () => {
 		{ id: 'my-agent', label: 'My Agent', bypass: true, builtin: false },
 	];
 
-	it('exposes all six built-ins plus user profiles locally, and only automation-allowed built-ins remotely', () => {
+	it('exposes all six built-ins plus user profiles locally, and all six built-ins remotely', () => {
 		const local = profilesForMachine(withCustom, false);
 		const remote = profilesForMachine(withCustom, true);
 		expect(local.map((p) => p.id)).toEqual([
@@ -89,6 +89,7 @@ describe('spawn profiles and capabilities', () => {
 			'claude-code',
 			'codex',
 			'opencode',
+			'agy',
 			'cursor-agent',
 			'aider',
 		]);

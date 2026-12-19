@@ -75,8 +75,19 @@ impl Runner {
                             None,
                             &p.text,
                         );
+                        core::Delivery::Done
+                    } else if p.allow_agy_target
+                        && self
+                            .live_manager()
+                            .is_some_and(|m| is_owner_message_only_manager(&m))
+                    {
+                        match s.input_at_prompt(&core::prompt_bytes(&p.text), Instant::now()) {
+                            Ok(()) => core::Delivery::Done,
+                            Err(_) => core::Delivery::Retry,
+                        }
+                    } else {
+                        core::Delivery::Done
                     }
-                    core::Delivery::Done
                 }
                 Some(s) => match s.input_at_prompt(&core::prompt_bytes(&p.text), Instant::now()) {
                     Ok(()) => core::Delivery::Done,
@@ -212,6 +223,14 @@ pub(super) struct ManagerHost<'a> {
     pub(super) unrestricted: bool,
 }
 
+impl ManagerHost<'_> {
+    fn caller_is_agy_manager(&self) -> bool {
+        self.rt
+            .session(self.me)
+            .is_some_and(|s| is_owner_message_only_manager(&s))
+    }
+}
+
 impl core::Host for ManagerHost<'_> {
     fn me(&self) -> &str {
         self.me
@@ -238,8 +257,10 @@ impl core::Host for ManagerHost<'_> {
 
     fn send(&self, id: &str, text: &str) -> Result<(), String> {
         let s = self.rt.live(id).map_err(|e| e.msg)?;
-        if let Some(profile) = core::session_automation_blocked(&s.info()) {
-            return Err(core::automation_blocked_error(profile));
+        if !self.caller_is_agy_manager() {
+            if let Some(profile) = core::session_automation_blocked(&s.info()) {
+                return Err(core::automation_blocked_error(profile));
+            }
         }
         s.input_at_prompt(&core::prompt_bytes(text), Instant::now())
             .map_err(|e| e.msg)
@@ -250,14 +271,17 @@ impl core::Host for ManagerHost<'_> {
     }
 
     fn precheck_spawn(&self, spec: &core::SpawnSpec) -> Result<(), String> {
-        if core::is_automation_blocked_profile(&spec.profile) {
+        let agy_mgr = self.caller_is_agy_manager();
+        if !agy_mgr && core::is_automation_blocked_profile(&spec.profile) {
             return Err(core::automation_blocked_error(&spec.profile));
         }
         let (set, _) = ProfileSet::load(profile::user_dir().as_deref());
         let prof = builtin(&set, &spec.profile)?;
         let argv = prof.argv(spec.model.as_deref())?;
-        if let Some(blocked) = core::argv_automation_blocked(&argv) {
-            return Err(core::automation_blocked_error(blocked));
+        if !agy_mgr {
+            if let Some(blocked) = core::argv_automation_blocked(&argv) {
+                return Err(core::automation_blocked_error(blocked));
+            }
         }
         plan_mode(
             prof,
@@ -272,14 +296,17 @@ impl core::Host for ManagerHost<'_> {
     }
 
     fn spawn(&self, spec: core::SpawnSpec) -> Result<SessionInfo, String> {
-        if core::is_automation_blocked_profile(&spec.profile) {
+        let agy_mgr = self.caller_is_agy_manager();
+        if !agy_mgr && core::is_automation_blocked_profile(&spec.profile) {
             return Err(core::automation_blocked_error(&spec.profile));
         }
         let (set, _) = ProfileSet::load(profile::user_dir().as_deref());
         let prof = builtin(&set, &spec.profile)?;
         let argv = prof.argv(spec.model.as_deref())?;
-        if let Some(blocked) = core::argv_automation_blocked(&argv) {
-            return Err(core::automation_blocked_error(blocked));
+        if !agy_mgr {
+            if let Some(blocked) = core::argv_automation_blocked(&argv) {
+                return Err(core::automation_blocked_error(blocked));
+            }
         }
         self.rt
             .create_run_as(spawn_req(&spec)?, false, None, None, None, None)
@@ -288,7 +315,8 @@ impl core::Host for ManagerHost<'_> {
     }
 
     fn switch(&self, id: &str, to: &str) -> Result<core::SwitchResult, String> {
-        if core::is_automation_blocked_profile(to) {
+        let agy_mgr = self.caller_is_agy_manager();
+        if !agy_mgr && core::is_automation_blocked_profile(to) {
             return Err(core::automation_blocked_error(to));
         }
         let target = Target::of_profile(Some(to)).ok_or("to must be a built-in agent")?;
@@ -312,7 +340,7 @@ impl core::Host for ManagerHost<'_> {
                 SwitchOpts {
                     keep_bypass: false,
                     manual: false,
-                    allow_automation_blocked: false,
+                    allow_automation_blocked: agy_mgr,
                     model: None,
                 },
             )
@@ -1125,6 +1153,55 @@ pub(super) mod tests {
         assert_eq!(
             rt.mgr.pending_owner_only_events(),
             vec!["card approved while switching".to_string()]
+        );
+    }
+
+    #[test]
+    fn deliver_prompts_delivers_agy_manager_queued_prompt_to_idle_worker_and_drops_when_non_agy() {
+        let t = tempfile::Builder::new()
+            .prefix("ma2")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let rt = runner(t.path());
+        let (_d, worker, rx) = crate::daemon::tests::lone_session_for("agy", 80, 24);
+        worker.feed(b"> \r\n? for shortcuts\r\n", true);
+        lock(&rt.sessions).insert(OTHER.to_owned(), worker);
+
+        let (_dm, mgr_agy, _rxm) = crate::daemon::tests::lone_session_for("agy", 80, 24);
+        lock(&mgr_agy.inner).meta.manager = true;
+        lock(&rt.sessions).insert(MGR.to_owned(), mgr_agy);
+
+        rt.mgr
+            .queue_prompt_for_agy_manager(OTHER, "run checks", now_ms());
+        rt.manager_pass();
+        let mut written = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            if let Frame::Bin(b) = msg {
+                written.extend_from_slice(&b.data);
+            }
+        }
+        assert!(
+            String::from_utf8_lossy(&written).contains("run checks"),
+            "expected prompt delivery for agy manager"
+        );
+
+        lock(&rt.sessions).remove(MGR);
+        let (_dc, mgr_claude, _rxc) = crate::daemon::tests::lone_session_for("claude-code", 80, 24);
+        lock(&mgr_claude.inner).meta.manager = true;
+        lock(&rt.sessions).insert(MGR.to_owned(), mgr_claude);
+
+        rt.mgr
+            .queue_prompt_for_agy_manager(OTHER, "must drop", now_ms());
+        rt.manager_pass();
+        let mut after = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            if let Frame::Bin(b) = msg {
+                after.extend_from_slice(&b.data);
+            }
+        }
+        assert!(
+            after.is_empty(),
+            "non-agy manager must drop queued agy prompt"
         );
     }
 }

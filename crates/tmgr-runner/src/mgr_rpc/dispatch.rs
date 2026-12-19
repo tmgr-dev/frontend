@@ -444,14 +444,27 @@ impl Dispatcher {
                 ))
             }
             Args::SpawnChallenge(a) => {
-                if let Some(p) = a
-                    .get("profile")
-                    .and_then(Value::as_str)
-                    .filter(|p| crate::manager::is_automation_blocked_profile(p))
-                {
-                    return Err(refused(crate::manager::automation_blocked_error(p)));
+                let owner_initiated = a
+                    .get("owner_initiated")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if owner_initiated {
+                    let owner_remote = RpcHost {
+                        inner: host,
+                        from,
+                        proposer: format!("remote-owner:{from}"),
+                    };
+                    run(&owner_remote, tool::PROPOSE_SPAWN, a)
+                } else {
+                    if let Some(p) = a
+                        .get("profile")
+                        .and_then(Value::as_str)
+                        .filter(|p| crate::manager::is_automation_blocked_profile(p))
+                    {
+                        return Err(refused(crate::manager::automation_blocked_error(p)));
+                    }
+                    run(&remote, tool::PROPOSE_SPAWN, a)
                 }
-                run(&remote, tool::PROPOSE_SPAWN, a)
             }
             Args::ResumeChallenge(a) => run(&remote, tool::PROPOSE_RESUME, a),
             Args::SwitchChallenge(a) => {
@@ -938,7 +951,7 @@ fn parse_args(op: Op, a: &Value, from: &str) -> Option<Args> {
     }
 }
 
-const SPAWN_KEYS: [&str; 10] = [
+const SPAWN_KEYS: [&str; 11] = [
     "profile",
     "cwd",
     "permission_mode",
@@ -949,6 +962,7 @@ const SPAWN_KEYS: [&str; 10] = [
     "no_sandbox",
     "permission_cards",
     "checkpoints",
+    "owner_initiated",
 ];
 const SPAWN_KEYS_WITH_CARD: [&str; 11] = [
     "profile",
@@ -977,7 +991,7 @@ fn spawn_object(m: &serde_json::Map<String, Value>) -> Option<Value> {
     for (k, v) in m {
         if matches!(
             k.as_str(),
-            "no_sandbox" | "permission_cards" | "checkpoints"
+            "no_sandbox" | "permission_cards" | "checkpoints" | "owner_initiated"
         ) {
             (*v == Value::Bool(true)).then_some(())?;
         } else {
@@ -2780,7 +2794,7 @@ mod tests {
     }
 
     #[test]
-    fn rpc_refuses_send_spawn_propose_and_switch_for_agy() {
+    fn rpc_allows_owner_initiated_agy_spawn_challenge_and_refuses_automated_ops() {
         let want = "agy sessions accept input only from the owner (Google ToS)";
         let r = rig();
         let mut agy: tmgr_ipc::api::SessionInfo = r
@@ -2798,6 +2812,25 @@ mod tests {
         agy.profile = Some("agy".into());
         r.host.list.lock().unwrap().push(agy);
         let p = open();
+        let challenge =
+            r.d.handle(
+                &p,
+                &r.host,
+                PEER,
+                &body(
+                    "agy-owner-challenge",
+                    Op::SpawnChallenge.as_str(),
+                    json!({
+                        "profile": "agy",
+                        "cwd": "/tmp/ok",
+                        "prompt": "hi",
+                        "owner_initiated": true
+                    }),
+                    T0,
+                ),
+            )
+            .unwrap();
+        assert!(challenge.ok, "{:?}", challenge.error);
         for (i, (op, args)) in [
             (
                 Op::Send,

@@ -36,6 +36,22 @@ const OK_PER_DEVICE: usize = 4;
 const OK_TICK: Duration = Duration::from_millis(500);
 const SUMMARY_MAX: usize = 1024;
 const REMOTE_PREFIX: &str = "remote:";
+const REMOTE_OWNER_PREFIX: &str = "remote-owner:";
+
+fn is_remote_owner(proposer: Option<&str>) -> bool {
+    proposer.is_some_and(|p| p.starts_with(REMOTE_OWNER_PREFIX))
+}
+
+fn is_remote_proposer(proposer: Option<&str>) -> bool {
+    proposer.is_some_and(|p| p.starts_with(REMOTE_PREFIX) || p.starts_with(REMOTE_OWNER_PREFIX))
+}
+
+fn remote_peer(proposer: Option<&str>) -> Option<&str> {
+    proposer.and_then(|p| {
+        p.strip_prefix(REMOTE_OWNER_PREFIX)
+            .or_else(|| p.strip_prefix(REMOTE_PREFIX))
+    })
+}
 const WRONG_PROPOSER: &str = "this card was proposed by someone else; ask again with a new card";
 
 #[cfg(test)]
@@ -104,8 +120,8 @@ impl Budget {
 
 fn card_belongs_to(bound: Option<&str>, proposer: Option<&str>) -> bool {
     match bound {
-        Some(b) if b.starts_with(REMOTE_PREFIX) => Some(b) == proposer,
-        _ => !proposer.is_some_and(|p| p.starts_with(REMOTE_PREFIX)),
+        Some(b) if is_remote_proposer(Some(b)) => Some(b) == proposer,
+        _ => !is_remote_proposer(proposer),
     }
 }
 
@@ -405,13 +421,21 @@ impl Runner {
         self.propose_spawn_by(proposal, None, None)
     }
 
+    fn is_agy_manager_proposer(&self, proposer: Option<&str>) -> bool {
+        proposer
+            .filter(|id| !is_remote_proposer(Some(id)))
+            .and_then(|id| self.session(id))
+            .is_some_and(|s| super::manager::is_owner_message_only_manager(&s))
+    }
+
     pub(super) fn propose_spawn_by(
         &self,
         proposal: &SpawnProposal,
         proposer: Option<&str>,
         prompt: Option<&str>,
     ) -> Result<Proposed, String> {
-        if proposal.kind == ProposalKind::Spawn {
+        let allow_agy = is_remote_owner(proposer) || self.is_agy_manager_proposer(proposer);
+        if proposal.kind == ProposalKind::Spawn && !allow_agy {
             if crate::manager::is_automation_blocked_profile(&proposal.profile) {
                 return Err(crate::manager::automation_blocked_error(&proposal.profile));
             }
@@ -595,7 +619,8 @@ impl Runner {
         } else {
             prompt
         };
-        let remote = proposer.and_then(|p| p.strip_prefix(REMOTE_PREFIX));
+        let remote = remote_peer(proposer);
+        let remote_owner = is_remote_owner(proposer);
         let machine = self.chat.machine().to_owned();
         let msg = ChatMessage {
             secret_drop: None,
@@ -632,7 +657,8 @@ impl Runner {
                     target_id: c.target_id.clone(),
                     target_fp: c.target_fp.clone(),
                     proposed_by: remote.map(|from| {
-                        clip(format!("top manager on {}", self.proposer_name(from)), 256)
+                        let role = if remote_owner { "owner" } else { "top manager" };
+                        clip(format!("{role} on {}", self.proposer_name(from)), 256)
                     }),
                     prompt: (proposal.kind != ProposalKind::Send)
                         .then_some(prompt)
@@ -700,15 +726,23 @@ impl Runner {
         prompt: Option<&str>,
         show_local: bool,
     ) -> String {
-        let remote = proposer.and_then(|p| p.strip_prefix(REMOTE_PREFIX));
+        let remote = remote_peer(proposer);
+        let remote_owner = is_remote_owner(proposer);
         if remote.is_none() && !(show_local && prompt.is_some()) {
             return summary.to_owned();
         }
         let mut body = match remote {
-            Some(from) => format!(
-                "Proposed by the top manager on {}.\n\n{summary}",
-                self.proposer_name(from)
-            ),
+            Some(from) => {
+                let role = if remote_owner {
+                    "the owner"
+                } else {
+                    "the top manager"
+                };
+                format!(
+                    "Proposed by {role} on {}.\n\n{summary}",
+                    self.proposer_name(from)
+                )
+            }
             None => summary.to_owned(),
         };
         if let Some(p) = prompt {
@@ -1216,8 +1250,10 @@ impl Runner {
             proposal.kind,
             ProposalKind::Spawn | ProposalKind::Resume | ProposalKind::Switch
         ) {
-            if let Some(by) = proposer.as_deref().filter(|p| p.starts_with(REMOTE_PREFIX)) {
-                self.set_spawned_by(&session.id, by);
+            if !crate::manager::is_automation_blocked_profile(&proposal.profile) {
+                if let Some(by) = proposer.as_deref().filter(|p| p.starts_with(REMOTE_PREFIX)) {
+                    self.set_spawned_by(&session.id, by);
+                }
             }
             if let Some(c) = lock(&self.spawn_gate.cards).get_mut(card) {
                 c.started_noted = true;
@@ -1255,7 +1291,11 @@ impl Runner {
                 (Some(h), Some(text)) if tmgr_spawn_auth::sha256_hex(text.as_bytes()) == h => {}
                 _ => return Err("the approved prompt is unavailable or does not match".into()),
             }
-            if crate::manager::is_automation_blocked_profile(&p.profile) {
+            let remote_owner = is_remote_owner(proposer);
+            let agy_mgr = self.is_agy_manager_proposer(proposer);
+            let allow_agy = remote_owner || agy_mgr;
+            let remote = is_remote_proposer(proposer);
+            if !allow_agy && crate::manager::is_automation_blocked_profile(&p.profile) {
                 return Err(crate::manager::automation_blocked_error(&p.profile));
             }
             let (set, _) = ProfileSet::load(profile::user_dir().as_deref());
@@ -1264,11 +1304,12 @@ impl Runner {
                 .filter(|pr| pr.source == profile::Source::Builtin)
                 .ok_or_else(|| "profile must be a built-in agent".to_string())?;
             let argv = prof.argv(p.model.as_deref())?;
-            if let Some(blocked) = crate::manager::argv_automation_blocked(&argv) {
-                return Err(crate::manager::automation_blocked_error(blocked));
+            if !allow_agy {
+                if let Some(blocked) = crate::manager::argv_automation_blocked(&argv) {
+                    return Err(crate::manager::automation_blocked_error(blocked));
+                }
             }
             let dir = self.trusted_dir_of(&p.cwd)?;
-            let remote = proposer.is_some_and(|pr| pr.starts_with(REMOTE_PREFIX));
             let parent = proposer
                 .filter(|pr| !remote && tmgr_ipc::proto::valid_session_id(pr))
                 .map(String::from);
@@ -1286,7 +1327,12 @@ impl Runner {
                 remote_spawn: remote,
                 pin: Some(dir.pin),
             };
-            let req = super::manager::spawn_req(&spec)?;
+            let mut req = super::manager::spawn_req(&spec)?;
+            let direct_prompt =
+                allow_agy && crate::manager::is_automation_blocked_profile(&p.profile);
+            if direct_prompt {
+                req.prompt = prompt.map(String::from);
+            }
             #[cfg(test)]
             let info = if let Some(hook) = lock(&self.spawn_gate.spawn_exec).clone() {
                 hook(p, card)?
@@ -1300,17 +1346,19 @@ impl Runner {
                 .create_run_as(req, false, None, None, None, None)
                 .map_err(|e| e.msg)?;
             if let Some(text) = prompt {
-                match proposer.and_then(|pr| pr.strip_prefix(REMOTE_PREFIX)) {
-                    Some(from) => self.mgr.queue_prompt(
-                        &info.id,
-                        &tmgr_ipc::manager::wrap_untrusted(
-                            crate::manager::REMOTE_MANAGER_SOURCE,
-                            from,
-                            text,
+                if !direct_prompt {
+                    match proposer.and_then(|pr| pr.strip_prefix(REMOTE_PREFIX)) {
+                        Some(from) => self.mgr.queue_prompt(
+                            &info.id,
+                            &tmgr_ipc::manager::wrap_untrusted(
+                                crate::manager::REMOTE_MANAGER_SOURCE,
+                                from,
+                                text,
+                            ),
+                            now,
                         ),
-                        now,
-                    ),
-                    None => self.mgr.queue_prompt(&info.id, text, now),
+                        None => self.mgr.queue_prompt(&info.id, text, now),
+                    }
                 }
             }
             return Ok(Carried {
@@ -1341,8 +1389,10 @@ impl Runner {
             if info.state.kind != StateKind::Exited {
                 return Err("the session is still running".into());
             }
-            if let Some(profile) = crate::manager::session_automation_blocked(&info) {
-                return Err(crate::manager::automation_blocked_error(profile));
+            if !self.is_agy_manager_proposer(proposer) {
+                if let Some(profile) = crate::manager::session_automation_blocked(&info) {
+                    return Err(crate::manager::automation_blocked_error(profile));
+                }
             }
             let trusted = self.trusted_dir_of(&info.cwd)?;
             let canonical =
@@ -1381,7 +1431,8 @@ impl Runner {
                 if info.manager {
                     return Err("manager sessions cannot be switched".into());
                 }
-                if crate::manager::is_automation_blocked_profile(&p.profile) {
+                let agy_mgr = self.is_agy_manager_proposer(proposer);
+                if !agy_mgr && crate::manager::is_automation_blocked_profile(&p.profile) {
                     return Err(crate::manager::automation_blocked_error(&p.profile));
                 }
                 let to = crate::switch::Target::of_profile(Some(&p.profile))
@@ -1398,7 +1449,7 @@ impl Runner {
                         super::switch::SwitchOpts {
                             keep_bypass: p.keep_bypass,
                             manual: false,
-                            allow_automation_blocked: false,
+                            allow_automation_blocked: agy_mgr,
                             model: p.model.clone(),
                         },
                     )
@@ -1430,8 +1481,10 @@ impl Runner {
                 })
             }
             ProposalKind::Send => {
-                if let Some(profile) = crate::manager::session_automation_blocked(&info) {
-                    return Err(crate::manager::automation_blocked_error(profile));
+                if !self.is_agy_manager_proposer(proposer) {
+                    if let Some(profile) = crate::manager::session_automation_blocked(&info) {
+                        return Err(crate::manager::automation_blocked_error(profile));
+                    }
                 }
                 let text = p.text.as_deref().ok_or("the card has no text")?;
                 let remote = proposer.is_some_and(|p| p.starts_with(REMOTE_PREFIX));
@@ -1465,7 +1518,11 @@ impl Runner {
                         note: format!("the text was delivered to session {id}"),
                     }),
                     Err(_) => {
-                        self.mgr.queue_prompt(id, text, now);
+                        if self.is_agy_manager_proposer(proposer) {
+                            self.mgr.queue_prompt_for_agy_manager(id, text, now);
+                        } else {
+                            self.mgr.queue_prompt(id, text, now);
+                        }
                         Ok(Carried {
                             id: id.into(),
                             reply: format!(
@@ -2620,6 +2677,14 @@ mod tests {
                 remote: Some(PEER),
             }
         }
+
+        fn remote_owner(inner: &'a TestHost<'b>) -> Self {
+            As {
+                inner,
+                proposer: Some(format!("remote-owner:{PEER}")),
+                remote: Some(PEER),
+            }
+        }
     }
 
     impl Host for As<'_, '_> {
@@ -2904,6 +2969,52 @@ mod tests {
         let again = run_as(&remote, &e, "spawn_session", card_args(&e, &card)).unwrap();
         assert_eq!(again["id"], first["id"]);
         assert_eq!(h.spawned.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_remote_agy_spawn_after_phone_approval_starts_without_queuing_prompt_or_binding_peer() {
+        let e = env();
+        with_dirs(&e);
+        let h = TestHost::new(&e);
+        let remote = As::remote(&h);
+        let owner = As::remote_owner(&h);
+        let automated_args = serde_json::json!({
+            "profile": "agy",
+            "cwd": e.work.join("a"),
+            "permission_mode": "bypass",
+            "prompt": "check status",
+        });
+        assert_eq!(
+            run(&h, &e, "propose_spawn", automated_args.clone()).unwrap_err(),
+            "agy sessions accept input only from the owner (Google ToS)"
+        );
+        assert_eq!(
+            run_as(&remote, &e, "propose_spawn", automated_args.clone()).unwrap_err(),
+            "agy sessions accept input only from the owner (Google ToS)"
+        );
+        let mut owner_args = automated_args;
+        owner_args["owner_initiated"] = serde_json::json!(true);
+        let proposed = run_as(&owner, &e, "propose_spawn", owner_args).unwrap();
+        let card = proposed["card_id"].as_str().unwrap().to_owned();
+        let msg = card_msg(&e, &card);
+        assert!(msg
+            .decision
+            .as_ref()
+            .and_then(|d| d.spawn.as_ref())
+            .and_then(|s| s.proposed_by.as_deref())
+            .is_some_and(|by| by.starts_with("owner on ")));
+        approve_on_phone(&e, &card);
+        let spawned = h.spawned.lock().unwrap();
+        assert_eq!(spawned.len(), 1);
+        let session = spawned[0].0.clone();
+        drop(spawned);
+        assert!(!e.rt.spawned_for(&session, PEER));
+        let mut queued = 0usize;
+        e.rt.mgr.deliver_prompts(now_ms(), |_| {
+            queued += 1;
+            crate::manager::Delivery::Done
+        });
+        assert_eq!(queued, 0);
     }
 
     #[test]

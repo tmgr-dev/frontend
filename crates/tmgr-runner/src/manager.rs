@@ -28,6 +28,14 @@ pub const POLL: Duration = Duration::from_millis(100);
 pub const CALL_WAIT: Duration = Duration::from_secs(30);
 pub const SPAWN_WAIT: Duration = Duration::from_secs(60);
 pub const SPAWN_PROFILES: [&str; 5] = ["claude-code", "codex", "opencode", "cursor-agent", "aider"];
+pub const OWNER_SPAWN_PROFILES: [&str; 6] = [
+    "claude-code",
+    "codex",
+    "opencode",
+    "agy",
+    "cursor-agent",
+    "aider",
+];
 pub const AUTOMATION_BLOCKED_PROFILES: &[&str] = &["agy"];
 pub const SPOOL_ENV: &str = "TMGR_MANAGER_SPOOL";
 pub const MANAGER_PROFILES: [&str; 3] = ["claude-code", "codex", "agy"];
@@ -635,6 +643,47 @@ pub fn agy_mcp_config(existing: Option<&[u8]>, self_exe: &Path) -> Result<Vec<u8
     serde_json::to_vec_pretty(&root).map_err(|e| e.to_string())
 }
 
+const AGY_MANAGER_BEGIN: &str = "<!-- tmgr-manager-instructions:start -->";
+const AGY_MANAGER_END: &str = "<!-- tmgr-manager-instructions:end -->";
+const AGY_MANAGER_HEADING: &str = "## TMGR Manager Instructions";
+
+pub fn agy_manager_instructions(existing: Option<&[u8]>, top: bool) -> Result<Vec<u8>, String> {
+    let base = match existing {
+        None => String::new(),
+        Some(b) => std::str::from_utf8(b)
+            .map_err(|e| format!(".gemini/GEMINI.md in the run home is not valid UTF-8: {e}"))?
+            .to_owned(),
+    };
+    let section = format!(
+        "{AGY_MANAGER_BEGIN}\n{AGY_MANAGER_HEADING}\n\n{}\n{AGY_MANAGER_END}\n",
+        first_prompt(top)
+    );
+    let out = if let Some(start) = base.find(AGY_MANAGER_BEGIN) {
+        if let Some(rel_end) = base[start..].find(AGY_MANAGER_END) {
+            let end = start + rel_end + AGY_MANAGER_END.len();
+            let prefix = base[..start].trim_end();
+            let suffix = base[end..].trim_start();
+            match (prefix.is_empty(), suffix.is_empty()) {
+                (true, true) => section,
+                (false, true) => format!("{prefix}\n\n{section}"),
+                (true, false) => format!("{section}\n{suffix}"),
+                (false, false) => format!("{prefix}\n\n{section}\n{suffix}"),
+            }
+        } else {
+            let trimmed = base.trim_end();
+            format!("{trimmed}\n\n{section}")
+        }
+    } else {
+        let trimmed = base.trim_end();
+        if trimmed.is_empty() {
+            section
+        } else {
+            format!("{trimmed}\n\n{section}")
+        }
+    };
+    Ok(out.into_bytes())
+}
+
 pub fn check_create(
     req: &RunCreateReq,
     from_cli: bool,
@@ -767,6 +816,7 @@ pub struct Prompt {
     pub session: String,
     pub text: String,
     pub until_ms: u64,
+    pub allow_agy_target: bool,
 }
 
 pub enum Delivery {
@@ -1023,6 +1073,14 @@ impl State {
     }
 
     pub fn queue_prompt(&self, session: &str, text: &str, now_ms: u64) {
+        self.queue_prompt_with(session, text, now_ms, false);
+    }
+
+    pub fn queue_prompt_for_agy_manager(&self, session: &str, text: &str, now_ms: u64) {
+        self.queue_prompt_with(session, text, now_ms, true);
+    }
+
+    fn queue_prompt_with(&self, session: &str, text: &str, now_ms: u64, allow_agy_target: bool) {
         self.prompts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1030,6 +1088,7 @@ impl State {
                 session: session.into(),
                 text: text.into(),
                 until_ms: now_ms + PROMPT_WAIT_MS,
+                allow_agy_target,
             });
     }
 
@@ -1286,6 +1345,15 @@ fn row(s: &SessionInfo, me: &str) -> Value {
     })
 }
 
+fn caller_is_agy_manager(host: &dyn Host) -> bool {
+    host.remote_caller().is_none()
+        && host
+            .sessions()
+            .iter()
+            .find(|s| s.id == host.me())
+            .is_some_and(|s| s.manager && session_automation_blocked(s) == Some("agy"))
+}
+
 pub fn execute(host: &dyn Host, st: &State, req: &SpoolReq) -> Result<Value, String> {
     let a = &req.args;
     if !a.is_object() && !a.is_null() {
@@ -1320,8 +1388,10 @@ pub fn execute(host: &dyn Host, st: &State, req: &SpoolReq) -> Result<Value, Str
                 return Err(format!("text must be 1 to {SEND_CARD_MAX} bytes"));
             }
             let s = find_target(host, id, "written to")?;
-            if let Some(profile) = session_automation_blocked(&s) {
-                return Err(automation_blocked_error(profile));
+            if !caller_is_agy_manager(host) {
+                if let Some(profile) = session_automation_blocked(&s) {
+                    return Err(automation_blocked_error(profile));
+                }
             }
             let risky = s.permission_mode.as_deref() == Some("bypass") || s.no_sandbox;
             if let Some(from) = host.remote_caller() {
@@ -1505,18 +1575,33 @@ fn truthy(a: &Value, key: &str) -> bool {
         .is_some_and(|v| !v.is_null() && *v != Value::Bool(false))
 }
 
-fn spawn_args<'a>(host: &dyn Host, a: &'a Value, signed: bool) -> Result<SpawnArgs<'a>, String> {
+fn spawn_args<'a>(
+    host: &dyn Host,
+    a: &'a Value,
+    signed: bool,
+    allow_owner_profiles: bool,
+) -> Result<SpawnArgs<'a>, String> {
     if text_arg(a, "machine", 1, 64)?.is_some_and(|m| m != host.machine()) {
         return Err(REMOTE_SPAWN.into());
     }
     let profile = need(a, "profile", 1, 64)?;
-    if is_automation_blocked_profile(profile) {
-        return Err(automation_blocked_error(profile));
-    }
-    if !SPAWN_PROFILES.contains(&profile) {
-        return Err(
-            "profile must be a built-in claude-code, codex, opencode, cursor-agent or aider".into(),
-        );
+    if allow_owner_profiles {
+        if !OWNER_SPAWN_PROFILES.contains(&profile) {
+            return Err(
+                "profile must be a built-in claude-code, codex, opencode, agy, cursor-agent or aider"
+                    .into(),
+            );
+        }
+    } else {
+        if is_automation_blocked_profile(profile) {
+            return Err(automation_blocked_error(profile));
+        }
+        if !SPAWN_PROFILES.contains(&profile) {
+            return Err(
+                "profile must be a built-in claude-code, codex, opencode, cursor-agent or aider"
+                    .into(),
+            );
+        }
     }
     let cwd = need(a, "cwd", 1, 4096)?;
     let remote = host.remote_caller().is_some();
@@ -1603,7 +1688,12 @@ fn propose_spawn(host: &dyn Host, a: &Value) -> Result<Value, String> {
     if no_sandbox_flag(a)? && host.remote_caller().is_none() && !host.unrestricted() {
         return Err(NO_SANDBOX_NEEDS_UNRESTRICTED.into());
     }
-    let args = spawn_args(host, a, true)?;
+    let owner_initiated = host.remote_caller().is_some()
+        && a.get("owner_initiated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let allow_agy = owner_initiated || caller_is_agy_manager(host);
+    let args = spawn_args(host, a, true, allow_agy)?;
     args.proposal.validate().map_err(|r| r.to_string())?;
     let proposer = host.proposer();
     let p = host.propose_spawn(&args.proposal, proposer.as_deref(), args.prompt)?;
@@ -1631,8 +1721,10 @@ fn propose_resume(host: &dyn Host, a: &Value) -> Result<Value, String> {
     if s.state.kind != StateKind::Exited {
         return Err("the session is still running".into());
     }
-    if let Some(profile) = session_automation_blocked(&s) {
-        return Err(automation_blocked_error(profile));
+    if !caller_is_agy_manager(host) {
+        if let Some(profile) = session_automation_blocked(&s) {
+            return Err(automation_blocked_error(profile));
+        }
     }
     let remote = host.remote_caller().is_some();
     let dir = host
@@ -1685,13 +1777,22 @@ fn propose_switch(host: &dyn Host, a: &Value) -> Result<Value, String> {
     }
     let id = session_id(a)?;
     let to = need(a, "to", 1, 64)?;
-    if is_automation_blocked_profile(to) {
-        return Err(automation_blocked_error(to));
-    }
-    if !SPAWN_PROFILES.contains(&to) {
-        return Err(
-            "to must be a built-in claude-code, codex, opencode, cursor-agent or aider".into(),
-        );
+    if caller_is_agy_manager(host) {
+        if !OWNER_SPAWN_PROFILES.contains(&to) {
+            return Err(
+                "to must be a built-in claude-code, codex, opencode, agy, cursor-agent or aider"
+                    .into(),
+            );
+        }
+    } else {
+        if is_automation_blocked_profile(to) {
+            return Err(automation_blocked_error(to));
+        }
+        if !SPAWN_PROFILES.contains(&to) {
+            return Err(
+                "to must be a built-in claude-code, codex, opencode, cursor-agent or aider".into(),
+            );
+        }
     }
     if id == host.me() {
         return Err("a manager cannot switch itself".into());
@@ -1788,7 +1889,7 @@ fn spawn(host: &dyn Host, st: &State, a: &Value) -> Result<Value, String> {
     if approval.is_some() && truthy(a, "manager") {
         return Err("a manager session cannot be spawned, even with an approval".into());
     }
-    let args = spawn_args(host, a, approval.is_some())?;
+    let args = spawn_args(host, a, approval.is_some(), caller_is_agy_manager(host))?;
     let spec = SpawnSpec {
         profile: args.profile.into(),
         cwd: args.dir.path.clone(),
@@ -1837,6 +1938,9 @@ fn spawn(host: &dyn Host, st: &State, a: &Value) -> Result<Value, String> {
                 &wrap_untrusted(REMOTE_MANAGER_SOURCE, from, p),
                 host.now_ms(),
             ),
+            None if caller_is_agy_manager(host) => {
+                st.queue_prompt_for_agy_manager(&info.id, p, host.now_ms())
+            }
             None => st.queue_prompt(&info.id, p, host.now_ms()),
         }
     }
@@ -1856,11 +1960,20 @@ fn switch(host: &dyn Host, st: &State, a: &Value) -> Result<Value, String> {
     if text_arg(a, "machine", 1, 64)?.is_some_and(|m| m != host.machine()) {
         return Err("machine is not this machine".into());
     }
-    if is_automation_blocked_profile(to) {
-        return Err(automation_blocked_error(to));
-    }
-    if !SPAWN_PROFILES.contains(&to) {
-        return Err("to must be a built-in claude-code, codex or opencode".into());
+    if caller_is_agy_manager(host) {
+        if !OWNER_SPAWN_PROFILES.contains(&to) {
+            return Err(
+                "to must be a built-in claude-code, codex, opencode, agy, cursor-agent or aider"
+                    .into(),
+            );
+        }
+    } else {
+        if is_automation_blocked_profile(to) {
+            return Err(automation_blocked_error(to));
+        }
+        if !SPAWN_PROFILES.contains(&to) {
+            return Err("to must be a built-in claude-code, codex or opencode".into());
+        }
     }
     if let Some(from) = host.remote_caller() {
         if !host.spawned_for(id, from) {
@@ -3952,6 +4065,33 @@ mod tests {
     }
 
     #[test]
+    fn agy_manager_instructions_writes_merges_and_updates_idempotently() {
+        let created = String::from_utf8(agy_manager_instructions(None, false).unwrap()).unwrap();
+        assert!(created.contains(FIRST_PROMPT));
+        assert!(!created.contains("list_machines"));
+
+        let merged = String::from_utf8(
+            agy_manager_instructions(Some(b"# User rules\nBe concise.\n"), true).unwrap(),
+        )
+        .unwrap();
+        assert!(merged.starts_with("# User rules\nBe concise.\n\n"));
+        assert!(merged.contains(FIRST_PROMPT));
+        assert!(merged.contains("list_machines"));
+
+        let with_suffix = format!("{merged}\n# Trailing user rules\nKeep this.\n");
+        let updated = String::from_utf8(
+            agy_manager_instructions(Some(with_suffix.as_bytes()), false).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(updated.matches(AGY_MANAGER_HEADING).count(), 1);
+        assert!(updated.contains("# User rules\nBe concise."));
+        assert!(updated.contains("# Trailing user rules\nKeep this."));
+        assert!(!updated.contains("list_machines"));
+
+        assert!(agy_manager_instructions(Some(&[0xff, 0xfe]), false).is_err());
+    }
+
+    #[test]
     fn automation_blocked_profile_guards_spawn_send_switch_and_allows_stop() {
         let want = "agy sessions accept input only from the owner (Google ToS)";
         assert!(is_automation_blocked_profile("agy"));
@@ -4098,7 +4238,8 @@ mod tests {
         agy_raw.profile = None;
         h.list.push(agy_raw);
         if let Some(mgr) = h.list.iter_mut().find(|s| s.manager) {
-            mgr.profile = Some("agy".into());
+            mgr.profile = Some("claude-code".into());
+            mgr.argv = vec!["claude".into()];
         }
         let st = State::default();
 
@@ -4175,6 +4316,116 @@ mod tests {
             json!({"session": "s_bbbbbbbbbb", "text": "hello from agy manager"})
         )
         .is_ok());
+    }
+
+    #[test]
+    fn agy_manager_can_spawn_and_manage_agy_while_other_managers_cannot() {
+        let want = "agy sessions accept input only from the owner (Google ToS)";
+        let mut h_agy = Fake::new();
+        let mut worker_agy = info("s_iiiiiiiiii");
+        worker_agy.name = "agy-worker".into();
+        worker_agy.argv = vec!["agy".into()];
+        worker_agy.profile = Some("agy".into());
+        h_agy.list.push(worker_agy.clone());
+        if let Some(w) = h_agy.list.iter_mut().find(|s| s.id == "s_bbbbbbbbbb") {
+            w.cwd = "/tmp/ok".into();
+        }
+        if let Some(mgr) = h_agy.list.iter_mut().find(|s| s.id == "s_aaaaaaaaaa") {
+            mgr.manager = true;
+            mgr.profile = Some("agy".into());
+            mgr.argv = vec!["agy".into()];
+        }
+        let st_agy = State::default();
+        assert!(call(
+            &h_agy,
+            &st_agy,
+            tool::PROPOSE_SPAWN,
+            json!({"profile": "agy", "cwd": "/tmp/ok"})
+        )
+        .is_ok());
+        assert!(call(
+            &h_agy,
+            &st_agy,
+            tool::SPAWN_SESSION,
+            json!({"profile": "agy", "cwd": "/tmp/ok"})
+        )
+        .is_ok());
+        assert!(call(
+            &h_agy,
+            &st_agy,
+            tool::SEND_TO_SESSION,
+            json!({"session": "s_iiiiiiiiii", "text": "hi from agy manager"})
+        )
+        .is_ok());
+        assert!(call(
+            &h_agy,
+            &st_agy,
+            tool::PROPOSE_SWITCH,
+            json!({"session": "s_bbbbbbbbbb", "to": "agy"})
+        )
+        .is_ok());
+        assert!(call(
+            &h_agy,
+            &st_agy,
+            tool::SWITCH_AGENT,
+            json!({"session": "s_bbbbbbbbbb", "to": "agy"})
+        )
+        .is_ok());
+
+        for non_agy in ["claude-code", "codex"] {
+            let mut h = Fake::new();
+            h.list.push(worker_agy.clone());
+            if let Some(mgr) = h.list.iter_mut().find(|s| s.id == "s_aaaaaaaaaa") {
+                mgr.manager = true;
+                mgr.profile = Some(non_agy.into());
+                mgr.argv = vec![non_agy.into()];
+            }
+            let st = State::default();
+            assert_eq!(
+                call(
+                    &h,
+                    &st,
+                    tool::PROPOSE_SPAWN,
+                    json!({"profile": "agy", "cwd": "/tmp/ok"})
+                )
+                .unwrap_err(),
+                want,
+                "{non_agy}"
+            );
+            assert_eq!(
+                call(
+                    &h,
+                    &st,
+                    tool::SPAWN_SESSION,
+                    json!({"profile": "agy", "cwd": "/tmp/ok"})
+                )
+                .unwrap_err(),
+                want,
+                "{non_agy}"
+            );
+            assert_eq!(
+                call(
+                    &h,
+                    &st,
+                    tool::SEND_TO_SESSION,
+                    json!({"session": "s_iiiiiiiiii", "text": "blocked"})
+                )
+                .unwrap_err(),
+                want,
+                "{non_agy}"
+            );
+            assert_eq!(
+                call(
+                    &h,
+                    &st,
+                    tool::SWITCH_AGENT,
+                    json!({"session": "s_bbbbbbbbbb", "to": "agy"})
+                )
+                .unwrap_err(),
+                want,
+                "{non_agy}"
+            );
+        }
     }
 
     #[test]

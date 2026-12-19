@@ -727,20 +727,11 @@ impl Runner {
             .get("profile")
             .and_then(Value::as_str)
             .ok_or_else(|| bad("profile is required".into()))?;
-        if crate::manager::is_automation_blocked_profile(profile) {
-            return Err(bad(crate::manager::automation_blocked_error(profile)));
-        }
-        if !crate::manager::SPAWN_PROFILES.contains(&profile) {
+        if !crate::manager::OWNER_SPAWN_PROFILES.contains(&profile) {
             return Err(bad(
-                "profile must be a built-in claude-code, codex, opencode, cursor-agent or aider"
+                "profile must be a built-in claude-code, codex, opencode, agy, cursor-agent or aider"
                     .into(),
             ));
-        }
-        let (set, _) = ProfileSet::load(profile::user_dir().as_deref());
-        if let Some(prof) = set.get(profile) {
-            if let Some(blocked) = crate::manager::argv_automation_blocked(&prof.command) {
-                return Err(bad(crate::manager::automation_blocked_error(blocked)));
-            }
         }
         let cwd = obj
             .get("cwd")
@@ -752,6 +743,9 @@ impl Runner {
             "profile": profile,
             "cwd": cwd,
         });
+        if crate::manager::is_automation_blocked_profile(profile) {
+            args["owner_initiated"] = serde_json::json!(true);
+        }
         if let Some(mode) = obj.get("permission_mode").and_then(Value::as_str) {
             if !matches!(mode, "ask" | "accept-edits" | "bypass") {
                 return Err(bad("invalid permission_mode".into()));
@@ -4744,7 +4738,7 @@ mod tests {
     }
 
     #[test]
-    fn propose_remote_spawn_and_remote_deliver_refuse_agy() {
+    fn propose_remote_spawn_accepts_agy_while_remote_deliver_refuses_it() {
         let want = "agy sessions accept input only from the owner (Google ToS)";
         let (_t, rt) = manager_rig(json!({"profile": "agy", "argv": ["agy"]}));
         let (desktop, _p) = conn(CLIENT_DESKTOP);
@@ -4759,7 +4753,11 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidParams);
-        assert_eq!(err.msg, want);
+        assert!(
+            err.msg.contains("unknown machine mx_0123456789abcdef"),
+            "unexpected error: {}",
+            err.msg
+        );
 
         let room = rt.chat.manager_room();
         assert_eq!(
