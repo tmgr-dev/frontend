@@ -2,7 +2,20 @@ tmgr add
   title kind=text required=true default=- sensitive=false positional=true
   project kind=text required=false default=- sensitive=false positional=false
   status kind=text required=false default=- sensitive=false positional=false
+  desc kind=text required=false default=- sensitive=false positional=false
   desc_file kind=path required=false default=- sensitive=false positional=false
+  routine kind=bool required=false default=false sensitive=false positional=false
+  repeat kind=select(daily|weekly|monthly|yearly) required=false default=- sensitive=false positional=false
+  interval kind=text required=false default=- sensitive=false positional=false
+  day kind=text required=false default=- sensitive=false positional=false
+  month kind=text required=false default=- sensitive=false positional=false
+  time kind=text required=false default=- sensitive=false positional=false
+  remind kind=text required=false default=- sensitive=false positional=false
+  date kind=text required=false default=- sensitive=false positional=false
+  start kind=text required=false default=- sensitive=false positional=false
+  end kind=text required=false default=- sensitive=false positional=false
+  duration kind=text required=false default=- sensitive=false positional=false
+  priority kind=text required=false default=- sensitive=false positional=false
 tmgr start
   reference kind=text required=true default=- sensitive=false positional=true
   branch kind=text required=false default=- sensitive=false positional=false

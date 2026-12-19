@@ -103,7 +103,7 @@ status | Tasks | -
 task show | Tasks | reference, comments, max_desc
 task confirm | Tasks | reference
 task list | Tasks | project, status_type, limit, cursor
-add | Tasks | title, project, status, desc_file
+add | Tasks | title, project, status, desc, desc_file, routine, repeat, interval, day, month, time, remind, date, start, end, duration, priority
 config list | Account | -
 config get | Account | key
 config set | Account | key, value
@@ -120,6 +120,10 @@ init | Account | target, install, uninstall
 log | Agents | follow, task, since, agent, limit, cursor
 today | Time | date, yesterday, mine
 routine list | Time | date
+routine add | Time | title, repeat, interval, day, month, time, remind, date, start, end, duration, priority, desc, desc_file
+routine show | Time | id
+routine update | Time | id, title, desc, desc_file, category, priority, repeat, interval, day, month, time, remind, date, start, end, duration
+routine rm | Time | id
 routine done | Time | id, date
 note | Pages | title, title_flag, task, parent
 page pull | Pages | dir, tree, all, force

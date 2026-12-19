@@ -6,21 +6,21 @@ Create a task (`-` reads title and description from stdin)
 │    Task title, or `-` to read it from stdin (first line title, rest description)                 │
 │   project         tmgr                                                                           │
 │   status          Status name (default: the workspace's default status)                          │
+│   desc            Inline description text                                                        │
 │   desc file       Read the description from a file (up to 64 KiB)                                │
+│   routine         [ ]                                                                            │
+│   repeat          (●) default  ( ) daily  ( ) weekly  ( ) monthly  ( ) yearly                    │
+│   interval        Recurrence interval, e.g. 2 for every 2 days/weeks (requires --routine --repeat│
+│   day             Day(s) for recurrence: mon,wed,fri for weekly or 1..31 for monthly/yearly (requ│
+│   month           Month number 1..12 for yearly recurrence (requires --routine --repeat yearly)  │
+│   time            Scheduled time, HH:MM (requires --routine)                                     │
+│   remind          Reminder lead time before scheduled time, e.g. 15, 15m, 1h (requires --routine │
+│   date            Initial scheduled date, YYYY-MM-DD (requires --routine)                        │
+│   start           Pattern start date, YYYY-MM-DD (requires --routine --repeat)                   │
+│   end             Pattern end date, YYYY-MM-DD (requires --routine --repeat)                     │
+│   duration        Expected duration in minutes (requires --routine)                              │
+│   priority        Priority: high, medium or low                                                  │
 │   workspace       Workspace code, or local:<code> for a desktop workspace (default: `tmgr ws use`│
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
 │                                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ Command ─────────────────────────────────────────────────────────────────────────────────────────┐

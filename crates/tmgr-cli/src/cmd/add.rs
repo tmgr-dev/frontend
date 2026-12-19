@@ -1,8 +1,10 @@
 use crate::cli::AddArgs;
+use crate::cmd::routine;
 use crate::ctx::Ctx;
 use crate::out::Output;
 use serde_json::{json, Map, Value};
 use std::io::Read;
+use std::path::Path;
 use tmgr_core::error::{Error, Result};
 use tmgr_core::refs::is_category_code;
 use tmgr_core::text::sanitize_line;
@@ -12,7 +14,33 @@ const MAX_INPUT: u64 = 64 * 1024;
 const MAX_TITLE_CHARS: usize = 255;
 
 pub fn run(ctx: &Ctx, args: &AddArgs) -> Result<Output> {
-    let (title, description) = read_input(args)?;
+    let has_schedule_flags = args.repeat.is_some()
+        || args.interval.is_some()
+        || args.day.is_some()
+        || args.month.is_some()
+        || args.time.is_some()
+        || args.remind.is_some()
+        || args.date.is_some()
+        || args.start.is_some()
+        || args.end.is_some()
+        || args.duration.is_some();
+
+    if !args.routine && has_schedule_flags {
+        return Err(Error::usage("routine schedule flags require --routine")
+            .hint("pass --routine, or use `tmgr routine add`"));
+    }
+
+    if args.routine {
+        return routine::create_from_add(ctx, args);
+    }
+
+    let (title, description) =
+        read_title_and_desc(&args.title, args.desc.as_deref(), args.desc_file.as_deref())?;
+    let priority = args
+        .priority
+        .as_deref()
+        .map(routine::parse_priority)
+        .transpose()?;
     let project = args.project.as_deref().map(str::to_ascii_uppercase);
     if let Some(p) = &project {
         if !is_category_code(p) {
@@ -57,6 +85,9 @@ pub fn run(ctx: &Ctx, args: &AddArgs) -> Result<Output> {
     if let Some(d) = description {
         body.insert("description".into(), json!(d));
     }
+    if let Some(p) = priority {
+        body.insert("priority".into(), json!(p));
+    }
     body.insert("status_id".into(), json!(status.id));
     body.insert("workspace_id".into(), json!(ws.id));
     if let Some(c) = category_id {
@@ -88,11 +119,15 @@ pub fn run(ctx: &Ctx, args: &AddArgs) -> Result<Output> {
     ))
 }
 
-fn read_input(args: &AddArgs) -> Result<(String, Option<String>)> {
-    if args.title == "-" {
-        if args.desc_file.is_some() {
+pub(crate) fn read_title_and_desc(
+    raw_title: &str,
+    desc: Option<&str>,
+    desc_file: Option<&Path>,
+) -> Result<(String, Option<String>)> {
+    if raw_title == "-" {
+        if desc.is_some() || desc_file.is_some() {
             return Err(Error::usage(
-                "--desc-file cannot be combined with reading from stdin",
+                "--desc and --desc-file cannot be combined with reading from stdin",
             ));
         }
         let text = read_bounded(std::io::stdin().lock(), "stdin")?;
@@ -101,20 +136,28 @@ fn read_input(args: &AddArgs) -> Result<(String, Option<String>)> {
         let rest = parts.next().unwrap_or("").trim_matches('\n').to_string();
         return Ok((title, (!rest.trim().is_empty()).then_some(rest)));
     }
-    let title = clean_title(&args.title)?;
-    let description = match &args.desc_file {
-        Some(path) => {
-            let file = std::fs::File::open(path)
-                .map_err(|_| Error::usage("cannot open the --desc-file"))?;
-            let text = read_bounded(file, "the description file")?;
+    let title = clean_title(raw_title)?;
+    let description = match (desc, desc_file) {
+        (Some(d), None) => (!d.trim().is_empty()).then_some(d.to_string()),
+        (None, Some(path)) => {
+            let text = read_desc_file(path)?;
             (!text.trim().is_empty()).then_some(text)
         }
-        None => None,
+        (None, None) => None,
+        (Some(_), Some(_)) => {
+            return Err(Error::usage("--desc and --desc-file cannot be combined"))
+        }
     };
     Ok((title, description))
 }
 
-fn clean_title(raw: &str) -> Result<String> {
+pub(crate) fn read_desc_file(path: &Path) -> Result<String> {
+    let file =
+        std::fs::File::open(path).map_err(|_| Error::usage("cannot open the --desc-file"))?;
+    read_bounded(file, "the description file")
+}
+
+pub(crate) fn clean_title(raw: &str) -> Result<String> {
     let title = sanitize_line(raw.trim_end_matches('\r')).trim().to_string();
     if title.is_empty() {
         return Err(Error::usage("the task title is empty"));
@@ -127,7 +170,7 @@ fn clean_title(raw: &str) -> Result<String> {
     Ok(title)
 }
 
-fn read_bounded(reader: impl Read, what: &str) -> Result<String> {
+pub(crate) fn read_bounded(reader: impl Read, what: &str) -> Result<String> {
     let mut buf = Vec::new();
     reader
         .take(MAX_INPUT + 1)
