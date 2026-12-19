@@ -1,11 +1,13 @@
 import {
 	dockedScreenTitle,
 	isCollapseHotkey,
+	isDockedScreen,
 	isRailChordHeld,
 	isRailItemActive,
 	isRailItemPopped,
 	isRailKey,
 	isRailRouteActive,
+	LAST_SCREEN_STORAGE_KEY,
 	normalizeBadgeCount,
 	parseActiveScreen,
 	parsePoppedScreens,
@@ -17,10 +19,13 @@ import {
 	railKeysFor,
 	railRoute,
 	railWidthPx,
+	readLastScreen,
 	readRailCollapsed,
 	screenForRoute,
 	screensLayoutArgs,
+	shouldRestoreDockedScreen,
 	TITLEBAR_HEIGHT,
+	writeLastScreen,
 	writeRailCollapsed,
 } from '../railState';
 
@@ -383,5 +388,120 @@ describe('railKeysFor', () => {
 		expect(railKeysFor('macos')).toEqual(RAIL_KEYS);
 		expect(railKeysFor('linux')).toEqual(RAIL_KEYS);
 		expect(railKeysFor(null)).toEqual(RAIL_KEYS);
+	});
+});
+
+describe('last screen persistence', () => {
+	const original = globalThis.localStorage;
+	let data: Record<string, string>;
+
+	beforeEach(() => {
+		data = {};
+		Object.defineProperty(globalThis, 'localStorage', {
+			configurable: true,
+			value: {
+				getItem: (key: string) => (key in data ? data[key] : null),
+				setItem: (key: string, value: string) => {
+					data[key] = value;
+				},
+			},
+		});
+	});
+
+	afterEach(() => {
+		Object.defineProperty(globalThis, 'localStorage', {
+			configurable: true,
+			value: original,
+		});
+	});
+
+	it('persists and reads every valid rail key', () => {
+		expect(readLastScreen()).toBeNull();
+		for (const key of RAIL_KEYS) {
+			writeLastScreen(key);
+			expect(data[LAST_SCREEN_STORAGE_KEY]).toBe(key);
+			expect(readLastScreen()).toBe(key);
+		}
+	});
+
+	it('ignores unknown or corrupt stored values', () => {
+		data[LAST_SCREEN_STORAGE_KEY] = 'settings';
+		expect(readLastScreen()).toBeNull();
+		data[LAST_SCREEN_STORAGE_KEY] = '';
+		expect(readLastScreen()).toBeNull();
+	});
+
+	it('survives storage errors', () => {
+		Object.defineProperty(globalThis, 'localStorage', {
+			configurable: true,
+			value: {
+				getItem: () => {
+					throw new Error('denied');
+				},
+				setItem: () => {
+					throw new Error('denied');
+				},
+			},
+		});
+		expect(readLastScreen()).toBeNull();
+		expect(() => writeLastScreen('manager')).not.toThrow();
+	});
+
+	it('identifies docked screens only', () => {
+		expect(isDockedScreen('manager')).toBe(true);
+		expect(isDockedScreen('decisions')).toBe(true);
+		expect(isDockedScreen('outbox')).toBe(true);
+		expect(isDockedScreen('terminal')).toBe(true);
+		expect(isDockedScreen('tasks')).toBe(false);
+		expect(isDockedScreen('pages')).toBe(false);
+		expect(isDockedScreen(null)).toBe(false);
+	});
+
+	it('restores a saved docked screen only when nothing overrides it', () => {
+		const base = {
+			saved: 'manager' as const,
+			railKeys: RAIL_KEYS,
+			active: null,
+			popped: [] as const,
+			isMacLike: true,
+			hasDeepLink: false,
+			userInteracted: false,
+		};
+		expect(shouldRestoreDockedScreen(base)).toBe('manager');
+		expect(shouldRestoreDockedScreen({ ...base, saved: 'decisions' })).toBe(
+			'decisions',
+		);
+		expect(shouldRestoreDockedScreen({ ...base, saved: 'outbox' })).toBe(
+			'outbox',
+		);
+		expect(shouldRestoreDockedScreen({ ...base, saved: 'terminal' })).toBe(
+			'terminal',
+		);
+		expect(shouldRestoreDockedScreen({ ...base, saved: 'tasks' })).toBeNull();
+		expect(shouldRestoreDockedScreen({ ...base, saved: 'pages' })).toBeNull();
+		expect(shouldRestoreDockedScreen({ ...base, saved: null })).toBeNull();
+		expect(
+			shouldRestoreDockedScreen({ ...base, hasDeepLink: true }),
+		).toBeNull();
+		expect(
+			shouldRestoreDockedScreen({ ...base, userInteracted: true }),
+		).toBeNull();
+		expect(
+			shouldRestoreDockedScreen({ ...base, active: 'terminal' }),
+		).toBeNull();
+		expect(
+			shouldRestoreDockedScreen({ ...base, popped: ['manager'] }),
+		).toBeNull();
+		expect(shouldRestoreDockedScreen({ ...base, popped: ['terminal'] })).toBe(
+			'manager',
+		);
+		expect(shouldRestoreDockedScreen({ ...base, isMacLike: false })).toBeNull();
+		expect(
+			shouldRestoreDockedScreen({
+				...base,
+				saved: 'decisions',
+				railKeys: railKeysFor('windows'),
+			}),
+		).toBeNull();
 	});
 });
