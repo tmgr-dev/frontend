@@ -339,6 +339,8 @@ export const createManagerStore = (api: ManagerApi) => {
 		queueTimer = null;
 	};
 
+	let switchOriginActiveKey: string | null = null;
+	let controlGen = 0;
 	const switchRoom = (): RoomInfo | undefined =>
 		store.switcher.key
 			? store.rooms.find((r) => roomKey(r.room) === store.switcher.key)
@@ -2549,8 +2551,9 @@ export const createManagerStore = (api: ManagerApi) => {
 			}
 		},
 
-		openSwitch() {
-			const info = store.rooms.find((r) => roomKey(r.room) === store.activeKey);
+		openSwitch(targetKey?: string) {
+			const key = targetKey ?? store.activeKey;
+			const info = store.rooms.find((r) => roomKey(r.room) === key);
 			if (!info || info.room.kind !== 'session') return;
 			const normalized =
 				info.agent === 'claude-code'
@@ -2558,6 +2561,7 @@ export const createManagerStore = (api: ManagerApi) => {
 					: (info.agent as SpawnAgent | undefined);
 			const agent =
 				normalized && normalized in AGENT_MODELS ? normalized : 'claude';
+			switchOriginActiveKey = store.activeKey;
 			store.switcher.key = roomKey(info.room);
 			store.switcher.agent = agent;
 			store.switcher.model = store.switchModels[0];
@@ -2585,6 +2589,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		},
 
 		closeSwitch() {
+			switchOriginActiveKey = null;
 			store.switcher.open = false;
 			store.switcher.error = '';
 			store.switcher.key = null;
@@ -2596,7 +2601,11 @@ export const createManagerStore = (api: ManagerApi) => {
 			const key = sw.key;
 			if (sw.busy || !sw.open || !key) return;
 			const info = store.rooms.find((r) => roomKey(r.room) === key);
-			if (store.activeKey !== key || !info || info.room.kind !== 'session') {
+			if (
+				store.activeKey !== switchOriginActiveKey ||
+				!info ||
+				info.room.kind !== 'session'
+			) {
 				sw.error =
 					'The selected session changed. Reopen Switch agent for the session you want.';
 				return;
@@ -2670,8 +2679,9 @@ export const createManagerStore = (api: ManagerApi) => {
 			return allowRemoteStop && info.can_stop === true ? info : null;
 		},
 
-		openControl(mode: ControlMode) {
-			const room = store.rooms.find((r) => roomKey(r.room) === store.activeKey);
+		openControl(mode: ControlMode, targetKey?: string | null) {
+			const key = targetKey ?? store.activeKey;
+			const room = store.rooms.find((r) => roomKey(r.room) === key);
 			let info: RoomInfo | null;
 			if (mode === 'interrupt')
 				info =
@@ -2681,10 +2691,10 @@ export const createManagerStore = (api: ManagerApi) => {
 						? room
 						: null;
 			else if (mode === 'resume' || mode === 'restart' || mode === 'fork')
-				info = store.lifecycleRoom(store.activeKey, mode);
+				info = store.lifecycleRoom(key, mode);
 			else
 				info = store.controllable(
-					store.activeKey,
+					key,
 					mode === 'force' || mode === 'stop',
 					false,
 					mode === 'delete',
@@ -2715,14 +2725,15 @@ export const createManagerStore = (api: ManagerApi) => {
 			store.control.bypass = value;
 		},
 
-		async requestResume(): Promise<boolean> {
-			const info = store.lifecycleRoom(store.activeKey, 'resume');
+		async requestResume(targetKey?: string): Promise<boolean> {
+			const key = targetKey ?? store.activeKey;
+			const info = store.lifecycleRoom(key, 'resume');
 			if (!info || store.control.busy) return false;
 			if (info.no_sandbox === true || info.bypass === true) {
-				store.openControl('resume');
+				store.openControl('resume', key);
 				return true;
 			}
-			return store.lifecycleActive('resume');
+			return store.lifecycleActive('resume', key);
 		},
 
 		async confirmControl() {
@@ -2766,7 +2777,12 @@ export const createManagerStore = (api: ManagerApi) => {
 			ctl.busy = true;
 			ctl.error = '';
 			ctl.stillRunning = false;
-			const current = () => ctl.key === key && store.activeKey === key;
+			const gen = ++controlGen;
+			const activeBound = key === store.activeKey;
+			const current = () =>
+				ctl.key === key &&
+				gen === controlGen &&
+				(!activeBound || store.activeKey === key);
 			try {
 				const done = await act(info.room);
 				if (current()) {
@@ -2782,7 +2798,9 @@ export const createManagerStore = (api: ManagerApi) => {
 		},
 
 		async stopActive() {
-			await store.runControl(store.activeKey, false, true, async (room) => {
+			const key =
+				store.control.open === 'stop' ? store.control.key : store.activeKey;
+			await store.runControl(key, false, true, async (room) => {
 				return (await api.stop(room, false)).exited;
 			});
 			if (store.control.open === 'stop' && !store.control.error)
@@ -2899,7 +2917,11 @@ export const createManagerStore = (api: ManagerApi) => {
 		},
 
 		async interruptActive(): Promise<boolean> {
-			const info = store.rooms.find((r) => roomKey(r.room) === store.activeKey);
+			const key =
+				store.control.open === 'interrupt'
+					? store.control.key
+					: store.activeKey;
+			const info = store.rooms.find((r) => roomKey(r.room) === key);
 			const ctl = store.control;
 			if (
 				!info ||
@@ -2926,8 +2948,9 @@ export const createManagerStore = (api: ManagerApi) => {
 			return done;
 		},
 
-		async renameActive(name: string): Promise<boolean> {
-			const info = store.controllable(store.activeKey, false, true);
+		async renameActive(name: string, targetKey?: string): Promise<boolean> {
+			const key = targetKey ?? store.activeKey;
+			const info = store.controllable(key, false, true);
 			const ctl = store.control;
 			const next = name.trim();
 			if (!info || ctl.busy || !next || !api.rename) return false;

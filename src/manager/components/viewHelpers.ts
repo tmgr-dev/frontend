@@ -321,3 +321,69 @@ export const slashHint = (
 	const name = `/${picked.name.replace(/^\//, '')}`;
 	return text === `${name} ` || text.startsWith(`${name} `) ? picked : null;
 };
+
+export type RoomMenuAction =
+	| 'switch'
+	| 'open-decisions'
+	| 'toggle-questions'
+	| 'open-artifacts'
+	| 'search'
+	| 'toggle-talk'
+	| 'toggle-manul'
+	| 'rename-start'
+	| 'copy-session-id'
+	| 'start-manager'
+	| 'restart-manager'
+	| 'interrupt'
+	| 'resume'
+	| 'restart'
+	| 'fork'
+	| 'stop'
+	| 'force'
+	| 'delete';
+
+export interface RoomCapabilities {
+	isManager: boolean;
+	exited: boolean;
+	questionCount: number;
+	canSwitch: boolean;
+	canRename: boolean;
+	canStartManager: boolean;
+	canRestartManager: boolean;
+	canInterrupt: boolean;
+	canResume: boolean;
+	canRestart: boolean;
+	canFork: boolean;
+	canStop: boolean;
+	canDelete: boolean;
+}
+
+export const roomCapabilities = (info: RoomInfo): RoomCapabilities => {
+	const isManager = info.room.kind === 'manager';
+	const isSession = info.room.kind === 'session';
+	const exited = info.state === 'exited';
+	return {
+		isManager,
+		exited,
+		questionCount: info.questions?.length ?? 0,
+		canSwitch:
+			!isManager && (info.local === true || info.switch_available === true),
+		canRename: isSession && (info.local !== false || info.can_rename === true),
+		canStartManager:
+			isManager &&
+			info.local === true &&
+			(info.manager_running === false || exited),
+		canRestartManager:
+			isManager &&
+			info.local === true &&
+			info.manager_running === true &&
+			!exited,
+		canInterrupt:
+			isSession && info.can_interrupt === true && info.state === 'working',
+		canResume: info.can_resume === true && exited,
+		canRestart: info.can_restart === true && !exited,
+		canFork: info.can_fork === true,
+		canStop: isSession && (info.local !== false || info.can_stop === true),
+		canDelete: isSession && (info.local !== false || info.can_close === true),
+	};
+};

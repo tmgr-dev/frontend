@@ -65,8 +65,21 @@
 				:machines="pairing.machines"
 				:active-key="store.activeKey ?? undefined"
 				:unread="store.unreadByRoom"
+				:busy="store.control.busy"
+				:manager-start-busy="store.managerStart.busy"
+				:open-decisions="roomCardIds.length"
+				:artifact-count="artifacts.length"
+				:questions-open="questionsOpen"
+				:talk-active="talk.active"
+				:manul-visible="manulVisible"
+				:ptt-active="talk.pttActive"
+				:ptt-hotkey="sttSettings.settings.pttHotkey"
 				@select="store.select"
 				@new-session="store.openNewSession($event)"
+				@room-action="onSidebarRoomAction"
+				@rename="onSidebarRename"
+				@ptt-start="onSidebarPttStart"
+				@ptt-end="onSidebarPttEnd"
 			/>
 		</aside>
 		<section
@@ -612,7 +625,7 @@
 		<ControlDialog
 			v-else-if="store.control.open"
 			:mode="store.control.open"
-			:title="activeTitle"
+			:title="controlTitle"
 			:show-no-sandbox="store.control.showNoSandbox"
 			:show-bypass="store.control.showBypass"
 			:no-sandbox="store.control.noSandbox"
@@ -636,9 +649,9 @@
 			:model="store.switcher.model"
 			:models="store.switchModels"
 			:labels="store.switchLabels"
-			:current="activeInfo?.agent"
-			:current-model="activeInfo?.model"
-			:source-bypass="activeInfo?.switch_bypass === true"
+			:current="switchTargetInfo?.agent"
+			:current-model="switchTargetInfo?.model"
+			:source-bypass="switchTargetInfo?.switch_bypass === true"
 			:keep-bypass="store.switcher.keepBypass"
 			:busy="store.switcher.busy"
 			:error="store.switcher.error"
@@ -864,6 +877,7 @@
 		isOwnerMessage,
 		roomAgent,
 		slashHint,
+		type RoomMenuAction,
 	} from './components/viewHelpers';
 	import VoiceCallPanel from './components/VoiceCallPanel.vue';
 	import WelcomeState from './components/WelcomeState.vue';
@@ -1229,6 +1243,21 @@
 			activeTitle(): string {
 				return this.activeInfo ? this.roomTitle(this.activeInfo) : '';
 			},
+			controlTitle(): string {
+				const key = this.store.control.key;
+				const info = key
+					? this.store.rooms.find((r) => roomKey(r.room) === key)
+					: undefined;
+				return info ? this.roomTitle(info) : this.activeTitle;
+			},
+			switchTargetInfo(): RoomInfo | undefined {
+				const key = this.store.switcher.key;
+				return (
+					(key
+						? this.store.rooms.find((r) => roomKey(r.room) === key)
+						: undefined) ?? this.activeInfo
+				);
+			},
 			talkTargetLabel(): string {
 				const info = this.activeInfo;
 				if (!info) return '';
@@ -1283,6 +1312,8 @@
 		},
 		data() {
 			return {
+				sidebarPttGen: 0,
+				sidebarPttHolding: false,
 				wantLeft: loadWidth('left'),
 				wantRight: loadWidth('right'),
 				viewport: window.innerWidth,
@@ -2241,6 +2272,104 @@
 			},
 			onRestartManager() {
 				void this.store.startManager(undefined, undefined, true);
+			},
+			onSidebarRename(payload: { key: string; name: string }) {
+				void this.store.renameActive(payload.name, payload.key);
+			},
+			async onSidebarPttStart(key: string) {
+				const gen = ++this.sidebarPttGen;
+				this.sidebarPttHolding = true;
+				if (key && key !== this.store.activeKey) {
+					await this.store.select(key);
+					if (
+						!this.sidebarPttHolding ||
+						gen !== this.sidebarPttGen ||
+						this.store.activeKey !== key
+					)
+						return;
+				}
+				this.startPushToTalk();
+			},
+			onSidebarPttEnd() {
+				this.sidebarPttHolding = false;
+				this.sidebarPttGen += 1;
+				this.endPushToTalk();
+			},
+			async onSidebarRoomAction(payload: {
+				key: string;
+				action: RoomMenuAction;
+			}) {
+				const { key, action } = payload;
+				if (action === 'switch') {
+					this.store.openSwitch(key);
+					return;
+				}
+				if (
+					action === 'interrupt' ||
+					action === 'stop' ||
+					action === 'force' ||
+					action === 'restart' ||
+					action === 'fork' ||
+					action === 'delete'
+				) {
+					this.store.openControl(action, key);
+					return;
+				}
+				if (action === 'resume') {
+					void this.store.requestResume(key);
+					return;
+				}
+				if (action === 'start-manager' || action === 'restart-manager') {
+					const info = this.store.rooms.find((r) => roomKey(r.room) === key);
+					if (!info || info.room.kind !== 'manager' || info.local !== true)
+						return;
+					if (action === 'start-manager') this.onHeaderStartManager();
+					else this.onRestartManager();
+					return;
+				}
+				if (action === 'toggle-talk') {
+					if (key !== this.store.activeKey) {
+						await this.store.select(key);
+						if (this.store.activeKey !== key) return;
+						if (!this.talk.active) this.toggleTalkMode();
+					} else {
+						this.toggleTalkMode();
+					}
+					return;
+				}
+				if (action === 'toggle-manul') {
+					this.toggleManulVisible();
+					return;
+				}
+				if (action === 'search') {
+					if (key !== this.store.activeKey) await this.store.select(key);
+					if (this.store.activeKey !== key) return;
+					this.store.openSearch(key);
+					return;
+				}
+				if (action === 'open-decisions') {
+					if (key !== this.store.activeKey) await this.store.select(key);
+					if (this.store.activeKey !== key) return;
+					await this.refreshRoomCards();
+					if (this.store.activeKey !== key) return;
+					this.openRoomDecision();
+					return;
+				}
+				if (action === 'toggle-questions') {
+					if (key !== this.store.activeKey) {
+						await this.store.select(key);
+						if (this.store.activeKey !== key) return;
+						this.questionsOpen = true;
+					} else {
+						this.toggleQuestions();
+					}
+					return;
+				}
+				if (action === 'open-artifacts') {
+					if (key !== this.store.activeKey) await this.store.select(key);
+					if (this.store.activeKey !== key) return;
+					this.openArtifactsPanel();
+				}
 			},
 			copyManagerStartCommand(cmd?: string) {
 				const text =

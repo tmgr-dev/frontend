@@ -5,6 +5,7 @@
 		:aria-label="$t('manager.list.label')"
 		@mouseenter="onEnter"
 		@mouseleave="onLeave"
+		@scroll="onListScroll"
 	>
 		<template v-for="(g, gi) in view" :key="g.key">
 			<template v-if="gi === 0 && !!g.header">
@@ -67,37 +68,57 @@
 			</div>
 			<template v-if="g.pinned.length > 0">
 				<div v-if="!g.header" class="gl">{{ $t('manager.list.pinned') }}</div>
-				<button
+				<div
 					v-for="info in g.pinned"
 					:key="keyOf(info)"
-					type="button"
-					role="option"
-					:aria-selected="keyOf(info) === activeKey"
-					:class="['crow', { on: keyOf(info) === activeKey }]"
-					@click="$emit('select', keyOf(info))"
+					:class="['crow-item', { 'menu-open': menuKey === keyOf(info) }]"
 				>
-					<Avatar manager />
-					<span class="cm2">
-						<span class="cn"
-							><b>{{ info.title }}</b></span
-						>
-						<span class="cp"
-							><span class="ptxt">{{ preview(info) }}</span></span
-						>
-						<span class="cmeta"
-							><span v-if="flatBadges" class="proj mach">{{
-								machineBadge(info)
-							}}</span
-							><span class="lockb"
-								><Icon name="lock" />{{ $t('manager.header.encrypted') }}</span
-							></span
-						>
-					</span>
-					<span class="cside">
-						<i>{{ time(info) }}</i>
-						<span v-if="badge(info)" class="ub">{{ badge(info) }}</span>
-					</span>
-				</button>
+					<button
+						type="button"
+						role="option"
+						:aria-selected="keyOf(info) === activeKey"
+						:class="['crow', { on: keyOf(info) === activeKey }]"
+						@click="$emit('select', keyOf(info))"
+					>
+						<Avatar manager />
+						<span class="cm2">
+							<span class="cn"
+								><b>{{ info.title }}</b></span
+							>
+							<span class="cp"
+								><span class="ptxt">{{ preview(info) }}</span></span
+							>
+							<span class="cmeta"
+								><span v-if="flatBadges" class="proj mach">{{
+									machineBadge(info)
+								}}</span
+								><span class="lockb"
+									><Icon name="lock" />{{
+										$t('manager.header.encrypted')
+									}}</span
+								></span
+							>
+						</span>
+						<span class="cside">
+							<i>{{ time(info) }}</i>
+							<span v-if="badge(info)" class="ub">{{ badge(info) }}</span>
+						</span>
+					</button>
+					<button
+						type="button"
+						class="crow-more"
+						:class="{ active: menuKey === keyOf(info) }"
+						aria-haspopup="dialog"
+						:aria-expanded="menuKey === keyOf(info) ? 'true' : 'false'"
+						:aria-label="$t('manager.header.moreActions')"
+						:title="$t('manager.header.moreActions')"
+						data-act="row-more-actions"
+						:data-room-key="keyOf(info)"
+						@click.stop="toggleMenu(info, $event)"
+					>
+						<Icon name="more" />
+					</button>
+				</div>
 			</template>
 			<template v-if="gi === 0 && !g.header">
 				<div
@@ -184,72 +205,184 @@
 						>
 					</button>
 				</div>
-				<button
+				<div
 					v-for="info in list"
 					:key="keyOf(info)"
-					type="button"
-					role="option"
-					:aria-selected="keyOf(info) === activeKey"
-					:class="[
-						'crow',
-						`st-${info.state ?? 'idle'}`,
-						{
-							on: keyOf(info) === activeKey,
-							rail: isLive(info),
-							needs: isNeeds(info),
-						},
-					]"
-					@click="$emit('select', keyOf(info))"
+					:class="['crow-item', { 'menu-open': menuKey === keyOf(info) }]"
 				>
-					<Avatar :agent="info.agent" :state="info.state" />
-					<span class="cm2">
-						<span class="cn"
-							><b>{{
-								rowTitle(info, machineLabelOf(info), translate)
-							}}</b></span
-						>
-						<span class="cp">
-							<span v-if="flatBadges" class="proj mach">{{
-								machineBadge(info)
-							}}</span>
-							<span v-if="info.project" class="proj">{{ info.project }}</span>
-							<span v-if="isNeeds(info)" class="stag">{{
-								$t(`manager.list.stateTag.${info.state}`)
-							}}</span>
-							<span v-if="info.unrestricted" class="bypass">{{
-								$t('manager.list.bypass')
-							}}</span>
-							<span
-								v-if="info.limit_hit"
-								class="rlimit"
-								:title="info.limit_hit.line"
-								>{{ $t('manager.list.rateLimit') }}</span
-							>
-							<span v-if="info.stuck" class="stuck">{{ info.stuck }}</span>
-							<span class="ptxt">{{ preview(info) }}</span>
+					<div
+						v-if="renamingKey === keyOf(info)"
+						role="option"
+						:aria-selected="keyOf(info) === activeKey"
+						:class="[
+							'crow',
+							`st-${info.state ?? 'idle'}`,
+							{
+								on: keyOf(info) === activeKey,
+								rail: isLive(info),
+								needs: isNeeds(info),
+							},
+						]"
+					>
+						<Avatar :agent="info.agent" :state="info.state" />
+						<span class="cm2">
+							<span class="cn">
+								<input
+									ref="renameInput"
+									v-model="renameDraft"
+									class="rename-input crow-rename-input"
+									type="text"
+									maxlength="64"
+									:aria-label="$t('manager.header.renameLabel')"
+									@click.stop
+									@keydown.enter.prevent.stop="onRenameEnter"
+									@keydown.esc.prevent.stop="cancelRename"
+									@blur="commitRename"
+								/>
+							</span>
+							<span class="cp">
+								<span v-if="flatBadges" class="proj mach">{{
+									machineBadge(info)
+								}}</span>
+								<span v-if="info.project" class="proj">{{ info.project }}</span>
+								<span class="ptxt">{{ preview(info) }}</span>
+							</span>
 						</span>
-					</span>
-					<span class="cside">
-						<i>{{ time(info) }}</i>
-						<span v-if="badge(info)" class="ub">{{ badge(info) }}</span>
-						<span
-							v-else-if="info.context_tokens !== undefined"
-							:class="['cbar', contextLevel(info.context_pct)]"
-							:title="contextFull(info.context_tokens, info.context_pct)"
-							><i :style="{ width: `${info.context_pct ?? 0}%` }"></i
-						></span>
-					</span>
-				</button>
+					</div>
+					<button
+						v-else
+						type="button"
+						role="option"
+						:aria-selected="keyOf(info) === activeKey"
+						:class="[
+							'crow',
+							`st-${info.state ?? 'idle'}`,
+							{
+								on: keyOf(info) === activeKey,
+								rail: isLive(info),
+								needs: isNeeds(info),
+							},
+						]"
+						@click="$emit('select', keyOf(info))"
+					>
+						<Avatar :agent="info.agent" :state="info.state" />
+						<span class="cm2">
+							<span class="cn"
+								><b>{{
+									rowTitle(info, machineLabelOf(info), translate)
+								}}</b></span
+							>
+							<span class="cp">
+								<span v-if="flatBadges" class="proj mach">{{
+									machineBadge(info)
+								}}</span>
+								<span v-if="info.project" class="proj">{{ info.project }}</span>
+								<span v-if="isNeeds(info)" class="stag">{{
+									$t(`manager.list.stateTag.${info.state}`)
+								}}</span>
+								<span v-if="info.unrestricted" class="bypass">{{
+									$t('manager.list.bypass')
+								}}</span>
+								<span
+									v-if="info.limit_hit"
+									class="rlimit"
+									:title="info.limit_hit.line"
+									>{{ $t('manager.list.rateLimit') }}</span
+								>
+								<span v-if="info.stuck" class="stuck">{{ info.stuck }}</span>
+								<span class="ptxt">{{ preview(info) }}</span>
+							</span>
+						</span>
+						<span class="cside">
+							<i>{{ time(info) }}</i>
+							<span v-if="badge(info)" class="ub">{{ badge(info) }}</span>
+							<span
+								v-else-if="info.context_tokens !== undefined"
+								:class="['cbar', contextLevel(info.context_pct)]"
+								:title="contextFull(info.context_tokens, info.context_pct)"
+								><i :style="{ width: `${info.context_pct ?? 0}%` }"></i
+							></span>
+						</span>
+					</button>
+					<button
+						v-if="renamingKey !== keyOf(info)"
+						type="button"
+						class="crow-more"
+						:class="{ active: menuKey === keyOf(info) }"
+						aria-haspopup="dialog"
+						:aria-expanded="menuKey === keyOf(info) ? 'true' : 'false'"
+						:aria-label="$t('manager.header.moreActions')"
+						:title="$t('manager.header.moreActions')"
+						data-act="row-more-actions"
+						:data-room-key="keyOf(info)"
+						@click.stop="toggleMenu(info, $event)"
+					>
+						<Icon name="more" />
+					</button>
+				</div>
 			</template>
 		</template>
 		<p v-if="sessions.length === 0" class="mgr-hint">
 			{{ $t('manager.list.noSessions') }}
 		</p>
+		<ChatHeaderPopover
+			v-if="menuInfo && menuCaps"
+			ref="rowPopover"
+			hide-trigger
+			:controlled-open="true"
+			:anchor-el="menuAnchor"
+			:info="menuInfo"
+			:title="menuTitle"
+			:sub="menuSub"
+			:busy="busy"
+			:manager-start-busy="managerStartBusy"
+			:open-decisions="menuIsActive ? openDecisions : 0"
+			:question-count="menuCaps.questionCount"
+			:questions-open="menuIsActive && questionsOpen"
+			:artifact-count="menuIsActive ? artifactCount : 0"
+			:talk-active="talkActive"
+			:manul-visible="manulVisible"
+			:ptt-active="pttActive"
+			:ptt-hotkey="pttHotkey"
+			:can-switch="menuCaps.canSwitch"
+			:can-rename="menuCaps.canRename"
+			:can-start-manager="menuCaps.canStartManager"
+			:can-restart-manager="menuCaps.canRestartManager"
+			:can-interrupt="menuCaps.canInterrupt"
+			:can-resume="menuCaps.canResume"
+			:can-restart="menuCaps.canRestart"
+			:can-fork="menuCaps.canFork"
+			:can-stop="menuCaps.canStop"
+			:can-delete="menuCaps.canDelete"
+			:exited="menuCaps.exited"
+			@close="closeMenu"
+			@copy-session-id="onCopySessionId"
+			@rename-start="startRename"
+			@ptt-start="onPttStart"
+			@ptt-end="$emit('ptt-end')"
+			@switch="emitMenuAction('switch')"
+			@open-decisions="emitMenuAction('open-decisions')"
+			@toggle-questions="emitMenuAction('toggle-questions')"
+			@open-artifacts="emitMenuAction('open-artifacts')"
+			@search="emitMenuAction('search')"
+			@toggle-talk="emitMenuAction('toggle-talk')"
+			@toggle-manul="emitMenuAction('toggle-manul')"
+			@start-manager="emitMenuAction('start-manager')"
+			@restart-manager="emitMenuAction('restart-manager')"
+			@interrupt="emitMenuAction('interrupt')"
+			@resume="emitMenuAction('resume')"
+			@restart="emitMenuAction('restart')"
+			@fork="emitMenuAction('fork')"
+			@stop="emitMenuAction('stop')"
+			@force="emitMenuAction('force')"
+			@delete="emitMenuAction('delete')"
+		/>
 	</div>
 </template>
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
+	import { copyText } from '../format';
 	import { visibleRooms } from '../handoff';
 	import {
 		hiddenCount,
@@ -270,16 +403,22 @@
 		sortRooms,
 		type SortMode,
 	} from '../roomOrder';
+	import { infoTitle, isRawSessionId } from '../sessionTitle';
 	import { needsYou, rowTitle, stateCounts } from '../sidebar';
 	import { roomKey, type ManagerMachine, type RoomInfo } from '../types';
 	import Avatar from './Avatar.vue';
+	import ChatHeaderPopover from './ChatHeaderPopover.vue';
 	import Icon from './Icon.vue';
 	import {
 		contextFull,
 		contextLevel,
 		formatClock,
+		headerSubtitle,
 		isOwnerMessage,
 		plainPreview,
+		roomCapabilities,
+		type RoomCapabilities,
+		type RoomMenuAction,
 	} from './viewHelpers';
 
 	const NEEDS_STATES = ['waiting', 'blocked', 'asking', 'failed'];
@@ -305,7 +444,7 @@
 
 	export default defineComponent({
 		name: 'ManagerChatList',
-		components: { Avatar, Icon },
+		components: { Avatar, ChatHeaderPopover, Icon },
 		props: {
 			rooms: { type: Array as PropType<RoomInfo[]>, required: true },
 			machines: {
@@ -317,8 +456,24 @@
 				type: Object as PropType<Record<string, number>>,
 				default: () => ({}),
 			},
+			busy: { type: Boolean, default: false },
+			managerStartBusy: { type: Boolean, default: false },
+			openDecisions: { type: Number, default: 0 },
+			artifactCount: { type: Number, default: 0 },
+			questionsOpen: { type: Boolean, default: false },
+			talkActive: { type: Boolean, default: false },
+			manulVisible: { type: Boolean, default: true },
+			pttActive: { type: Boolean, default: false },
+			pttHotkey: { type: String, default: 'Alt+Space' },
 		},
-		emits: ['select', 'new-session'],
+		emits: [
+			'select',
+			'new-session',
+			'room-action',
+			'rename',
+			'ptt-start',
+			'ptt-end',
+		],
 		data() {
 			return {
 				mode: loadSortMode() as SortMode,
@@ -328,6 +483,10 @@
 				hover: false,
 				keys: [] as string[],
 				timer: null as ReturnType<typeof setTimeout> | null,
+				menuKey: null as string | null,
+				menuAnchor: null as HTMLElement | null,
+				renamingKey: null as string | null,
+				renameDraft: '',
 			};
 		},
 		computed: {
@@ -371,6 +530,30 @@
 			},
 			flatBadges(): boolean {
 				return this.groupable && !this.groupByMachine;
+			},
+			menuInfo(): RoomInfo | null {
+				if (!this.menuKey) return null;
+				return this.rooms.find((r) => roomKey(r.room) === this.menuKey) ?? null;
+			},
+			menuCaps(): RoomCapabilities | null {
+				return this.menuInfo ? roomCapabilities(this.menuInfo) : null;
+			},
+			menuTitle(): string {
+				if (!this.menuInfo) return '';
+				return infoTitle(
+					this.menuInfo,
+					this.machineLabelOf(this.menuInfo),
+					this.translate,
+				).text;
+			},
+			menuSub(): string {
+				if (!this.menuInfo) return '';
+				return headerSubtitle(this.menuInfo, this.rooms, (k, n) =>
+					this.$t(k, n),
+				);
+			},
+			menuIsActive(): boolean {
+				return this.menuKey !== null && this.menuKey === this.activeKey;
 			},
 			view(): ChatGroup[] {
 				const groups = groupRoomsByMachine(
@@ -429,6 +612,9 @@
 						this.toggleMachine(machine);
 				},
 			},
+			menuInfo(info: RoomInfo | null) {
+				if (this.menuKey && !info) this.closeMenu();
+			},
 		},
 		created() {
 			this.keys = this.target;
@@ -457,10 +643,80 @@
 			},
 			schedule() {
 				if (this.timer) clearTimeout(this.timer);
-				if (this.hover) return;
+				if (this.hover || this.menuKey !== null || this.renamingKey !== null)
+					return;
 				this.timer = setTimeout(() => {
 					this.keys = this.target;
 				}, 600);
+			},
+			toggleMenu(info: RoomInfo, event: Event) {
+				const key = roomKey(info.room);
+				if (this.menuKey === key) {
+					this.closeMenu();
+					return;
+				}
+				this.menuKey = key;
+				this.menuAnchor = event.currentTarget as HTMLElement | null;
+			},
+			closeMenu() {
+				this.menuKey = null;
+				this.menuAnchor = null;
+				this.schedule();
+			},
+			onListScroll() {
+				if (!this.menuKey) return;
+				(
+					this.$refs.rowPopover as { updatePosition?: () => void } | undefined
+				)?.updatePosition?.();
+			},
+			onCopySessionId() {
+				const session = this.menuInfo?.room.session;
+				if (session) void copyText(session);
+			},
+			onPttStart() {
+				if (this.menuKey) this.$emit('ptt-start', this.menuKey);
+			},
+			emitMenuAction(action: RoomMenuAction) {
+				const key = this.menuKey;
+				if (!key) return;
+				this.closeMenu();
+				this.$emit('room-action', { key, action });
+			},
+			startRename() {
+				const info = this.menuInfo;
+				if (!info) return;
+				const key = roomKey(info.room);
+				this.renameDraft = isRawSessionId(info.title) ? '' : info.title;
+				this.renamingKey = key;
+				this.closeMenu();
+				void this.$nextTick(() => {
+					const raw = this.$refs.renameInput as
+						HTMLInputElement | HTMLInputElement[] | undefined;
+					const el = Array.isArray(raw) ? raw[0] : raw;
+					el?.focus();
+					el?.select();
+				});
+			},
+			onRenameEnter(e: KeyboardEvent) {
+				if (e.isComposing) return;
+				this.commitRename();
+			},
+			cancelRename() {
+				this.renamingKey = null;
+				this.renameDraft = '';
+				this.schedule();
+			},
+			commitRename() {
+				const key = this.renamingKey;
+				if (!key) return;
+				const info = this.rooms.find((r) => roomKey(r.room) === key);
+				const name = this.renameDraft.trim();
+				this.renamingKey = null;
+				this.renameDraft = '';
+				this.schedule();
+				if (name && (!info || name !== info.title)) {
+					this.$emit('rename', { key, name });
+				}
 			},
 			onEnter() {
 				this.hover = true;

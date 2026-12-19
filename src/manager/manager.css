@@ -314,6 +314,49 @@ html.dark .manager mark {
 	text-transform: uppercase;
 	color: var(--subtle);
 }
+.manager .crow-item {
+	position: relative;
+}
+.manager .crow-more {
+	position: absolute;
+	top: 6px;
+	right: 6px;
+	width: 24px;
+	height: 24px;
+	display: grid;
+	place-items: center;
+	border-radius: var(--r-xs);
+	color: var(--muted);
+	opacity: 0;
+	pointer-events: none;
+	transition:
+		opacity 120ms ease,
+		background 120ms ease,
+		color 120ms ease;
+}
+.manager .crow-item:hover .crow-more,
+.manager .crow-item:focus-within .crow-more,
+.manager .crow-item.menu-open .crow-more {
+	opacity: 1;
+	pointer-events: auto;
+}
+.manager .crow-more:hover,
+.manager .crow-more.active {
+	background: var(--hover);
+	color: var(--ink);
+}
+.manager .crow-item:hover .cside > i,
+.manager .crow-item:focus-within .cside > i,
+.manager .crow-item.menu-open .cside > i {
+	opacity: 0;
+}
+.manager .crow-rename-input {
+	width: 100%;
+	font-size: 13px;
+	font-weight: 600;
+	padding: 1px 6px;
+	border-radius: var(--r-xs);
+}
 .manager .crow {
 	display: flex;
 	gap: 12px;
@@ -939,6 +982,15 @@ html.dark .manager mark {
 	background: var(--brand);
 	pointer-events: none;
 }
+.manager .mh2-pop-wrap {
+	display: contents;
+}
+.mgr-pop-portal {
+	position: fixed;
+	inset: 0;
+	pointer-events: none;
+	z-index: 60;
+}
 .manager .mh2-popover {
 	position: absolute;
 	top: calc(100% + 6px);
@@ -956,6 +1008,13 @@ html.dark .manager mark {
 	display: flex;
 	flex-direction: column;
 	gap: 12px;
+}
+.manager .mh2-popover.mh2-popover-fixed {
+	position: fixed;
+	right: auto;
+	pointer-events: auto;
+	max-height: calc(100vh - 24px);
+	overflow-y: auto;
 }
 .manager .mh2-pop-head {
 	display: flex;

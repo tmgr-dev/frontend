@@ -174,7 +174,7 @@
 	import ChatHeaderPopover from './ChatHeaderPopover.vue';
 	import Icon from './Icon.vue';
 	import StatePill from './StatePill.vue';
-	import { modelPillText } from './viewHelpers';
+	import { modelPillText, roomCapabilities } from './viewHelpers';
 
 	export default defineComponent({
 		name: 'ManagerChatHeader',
@@ -251,14 +251,14 @@
 						: 'manager.voiceCall.startCall',
 				);
 			},
+			caps() {
+				return roomCapabilities(this.info);
+			},
 			canRename(): boolean {
-				return (
-					this.info.room.kind === 'session' &&
-					(this.info.local !== false || this.info.can_rename === true)
-				);
+				return this.caps.canRename;
 			},
 			questionCount(): number {
-				return this.info.questions?.length ?? 0;
+				return this.caps.questionCount;
 			},
 			canEffort(): boolean {
 				return (
@@ -270,59 +270,37 @@
 				);
 			},
 			canSwitch(): boolean {
-				return (
-					!this.isManager &&
-					(this.info.local === true || this.info.switch_available === true)
-				);
+				return this.caps.canSwitch;
 			},
 			canStop(): boolean {
-				return (
-					this.info.room.kind === 'session' &&
-					(this.info.local !== false || this.info.can_stop === true)
-				);
+				return this.caps.canStop;
 			},
 			canInterrupt(): boolean {
-				return (
-					this.info.room.kind === 'session' &&
-					this.info.can_interrupt === true &&
-					this.info.state === 'working'
-				);
+				return this.caps.canInterrupt;
 			},
 			canDelete(): boolean {
-				return (
-					this.info.room.kind === 'session' &&
-					(this.info.local !== false || this.info.can_close === true)
-				);
+				return this.caps.canDelete;
 			},
 			canResume(): boolean {
-				return this.info.can_resume === true && this.exited;
+				return this.caps.canResume;
 			},
 			canRestart(): boolean {
-				return this.info.can_restart === true && !this.exited;
+				return this.caps.canRestart;
 			},
 			canFork(): boolean {
-				return this.info.can_fork === true;
+				return this.caps.canFork;
 			},
 			exited(): boolean {
-				return this.info.state === 'exited';
+				return this.caps.exited;
 			},
 			isManager(): boolean {
-				return this.info.room.kind === 'manager';
+				return this.caps.isManager;
 			},
 			canStartManager(): boolean {
-				return (
-					this.isManager &&
-					this.info.local === true &&
-					(this.info.manager_running === false || this.exited)
-				);
+				return this.caps.canStartManager;
 			},
 			canRestartManager(): boolean {
-				return (
-					this.isManager &&
-					this.info.local === true &&
-					this.info.manager_running === true &&
-					!this.exited
-				);
+				return this.caps.canRestartManager;
 			},
 			modelText(): string {
 				return modelPillText(this.info);
