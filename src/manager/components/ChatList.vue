@@ -34,7 +34,7 @@
 						role="option"
 						:aria-selected="row.key === activeKey"
 						:class="['nrow', row.tag]"
-						@click="$emit('select', row.key)"
+						@click="onRoomClick(row.key, $event)"
 					>
 						<b>{{ $t(`manager.list.tag.${row.tag}`) }}</b>
 						<span>{{ row.title }}</span>
@@ -78,7 +78,7 @@
 							role="option"
 							:aria-selected="keyOf(info) === activeKey"
 							:class="['crow', { on: keyOf(info) === activeKey }]"
-							@click="$emit('select', keyOf(info))"
+							@click="onRoomClick(keyOf(info), $event)"
 						>
 							<Avatar manager />
 							<span class="cm2">
@@ -137,6 +137,7 @@
 						:renaming="renamingKey === keyOf(info)"
 						:rename-draft="renameDraft"
 						@select="$emit('select', keyOf(info))"
+						@open-in-window="$emit('open-in-window', keyOf(info))"
 						@toggle-menu="toggleMenu(info, $event)"
 						@update:rename-draft="renameDraft = $event"
 						@commit-rename="commitRename"
@@ -170,7 +171,7 @@
 						role="option"
 						:aria-selected="row.key === activeKey"
 						:class="['nrow', row.tag]"
-						@click="$emit('select', row.key)"
+						@click="onRoomClick(row.key, $event)"
 					>
 						<b>{{ $t(`manager.list.tag.${row.tag}`) }}</b>
 						<span>{{ row.title }}</span>
@@ -272,6 +273,7 @@
 					:renaming="renamingKey === keyOf(info)"
 					:rename-draft="renameDraft"
 					@select="$emit('select', keyOf(info))"
+					@open-in-window="$emit('open-in-window', keyOf(info))"
 					@toggle-menu="toggleMenu(info, $event)"
 					@update:rename-draft="renameDraft = $event"
 					@commit-rename="commitRename"
@@ -319,6 +321,7 @@
 			@rename-start="startRename"
 			@ptt-start="onPttStart"
 			@ptt-end="$emit('ptt-end')"
+			@open-in-window="emitMenuAction('open-in-window')"
 			@switch="emitMenuAction('switch')"
 			@open-decisions="emitMenuAction('open-decisions')"
 			@toggle-questions="emitMenuAction('toggle-questions')"
@@ -342,6 +345,7 @@
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
+	import { isPopoutClick } from '../chatWindow';
 	import { copyText } from '../format';
 	import { visibleRooms } from '../handoff';
 	import {
@@ -445,6 +449,7 @@
 		},
 		emits: [
 			'select',
+			'open-in-window',
 			'new-session',
 			'room-action',
 			'rename',
@@ -632,6 +637,14 @@
 			rowTitle,
 			contextFull,
 			contextLevel,
+			onRoomClick(key: string, event: MouseEvent) {
+				if (isPopoutClick(event)) {
+					event.preventDefault();
+					this.$emit('open-in-window', key);
+					return;
+				}
+				this.$emit('select', key);
+			},
 			translate(key: string, params?: Record<string, string>): string {
 				return this.$t(key, params ?? {});
 			},

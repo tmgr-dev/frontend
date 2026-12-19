@@ -171,7 +171,9 @@
 		"manulMascot": "Маскот Манул",
 		"manulMascotOn": "Манул вкл.",
 		"pin": "Закрепить",
-		"unpin": "Открепить"
+		"unpin": "Открепить",
+		"openInWindow": "Открыть в новом окне",
+		"toggleSidebar": "Показать/скрыть список чатов"
 	},
 	"voice": {
 		"silero": "Как запустить Silero локально",

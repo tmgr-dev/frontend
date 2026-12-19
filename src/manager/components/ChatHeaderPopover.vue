@@ -74,6 +74,16 @@
 						}}</span>
 						<div class="mh2-pop-grid">
 							<button
+								v-if="canOpenInWindow"
+								type="button"
+								class="mh2-pop-tile"
+								data-act="open-in-window"
+								@click="act('open-in-window')"
+							>
+								<Icon name="popout" />
+								<span>{{ $t('manager.header.openInWindow') }}</span>
+							</button>
+							<button
 								v-if="canSwitch"
 								type="button"
 								class="mh2-pop-tile"
@@ -379,6 +389,7 @@
 			pttActive: { type: Boolean, default: false },
 			pttHotkey: { type: String, default: 'Alt+Space' },
 			canSwitch: { type: Boolean, default: false },
+			canOpenInWindow: { type: Boolean, default: true },
 			canPin: { type: Boolean, default: false },
 			pinned: { type: Boolean, default: false },
 			canRename: { type: Boolean, default: false },
@@ -400,6 +411,7 @@
 		},
 		emits: [
 			'close',
+			'open-in-window',
 			'switch',
 			'open-decisions',
 			'toggle-questions',

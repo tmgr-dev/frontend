@@ -1,0 +1,11 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "manager-main",
+	"description": "Main manager-only commands (focus-room and staged-draft handoff). Excluded from popped-out manager-chat-* windows.",
+	"windows": ["manager"],
+	"webviews": ["manager"],
+	"permissions": [
+		"allow-manager-take-focus-room",
+		"allow-manager-take-staged-draft"
+	]
+}

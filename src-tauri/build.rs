@@ -246,6 +246,7 @@ const APP_COMMANDS: &[&str] = &[
   "outbox_delete",
   "outbox_open_link",
   "manager_rooms",
+  "manager_open_chat_window",
   "manager_focus_room",
   "manager_take_focus_room",
   "manager_stage_draft",

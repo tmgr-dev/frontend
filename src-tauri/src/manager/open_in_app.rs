@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use tauri::{Runtime, Url};
 
-use super::{blocking, validate_external_url, LABEL};
+use super::{blocking, is_manager_label, validate_external_url};
 
 #[cfg(target_os = "macos")]
 const MAX_PATH_BYTES: usize = 1024;
@@ -326,7 +326,7 @@ fn open_path_blocking(path: &std::path::Path, action: OpenAction, app_id: Option
 
 #[tauri::command]
 pub async fn manager_open_apps<R: Runtime>(window: tauri::Webview<R>) -> Result<OpenApps, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   #[cfg(target_os = "macos")]
@@ -341,7 +341,7 @@ pub async fn manager_open_apps<R: Runtime>(window: tauri::Webview<R>) -> Result<
 
 #[tauri::command]
 pub async fn manager_open_url_in<R: Runtime>(window: tauri::Webview<R>, url: String, app_id: String) -> Result<(), String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let parsed = validate_browser_url(&url)?;
@@ -358,7 +358,7 @@ pub async fn manager_open_url_in<R: Runtime>(window: tauri::Webview<R>, url: Str
 
 #[tauri::command]
 pub async fn manager_open_path<R: Runtime>(window: tauri::Webview<R>, path: String, action: OpenAction, app_id: Option<String>, scope: Option<OpenScope>) -> Result<(), String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   #[cfg(target_os = "macos")]

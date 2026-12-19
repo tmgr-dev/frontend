@@ -10,7 +10,7 @@ use tauri::{AppHandle, Runtime};
 use tmgr_chat_relay::fields::{check_device_id, check_fp};
 use tmgr_ipc::mgr_rpc::valid_machine_id;
 
-use super::{blocking, outdated, runner_of, LABEL};
+use super::{blocking, is_manager_label, outdated, runner_of};
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(20);
 const LABEL_MAX: usize = 64;
@@ -158,7 +158,7 @@ fn run_cli(args: Vec<String>) -> Result<String, String> {
 }
 
 fn manager_only<R: Runtime>(window: &tauri::Webview<R>) -> Result<(), String> {
-  if window.label() == LABEL {
+  if is_manager_label(window.label()) {
     Ok(())
   } else {
     Err("not allowed from this window".to_owned())

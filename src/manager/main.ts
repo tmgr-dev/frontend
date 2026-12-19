@@ -12,6 +12,7 @@ import '@fontsource/jetbrains-mono/500.css';
 import '@fontsource/jetbrains-mono/700.css';
 import { createApp } from 'vue';
 import App from './App.vue';
+import { parsePopoutParams } from './chatWindow';
 import { applyMacOverlayClass } from './macOverlay';
 
 installSwitchTrace();
@@ -24,7 +25,9 @@ scheme.addEventListener('change', applyScheme);
 
 applyEmbeddedClass();
 disableDragRegions();
-applyMacOverlayClass();
+if (!parsePopoutParams().popout) {
+	applyMacOverlayClass();
+}
 
 followStoredLocale();
 

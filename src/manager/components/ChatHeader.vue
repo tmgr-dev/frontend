@@ -1,6 +1,19 @@
 <template>
 	<div class="mh2-wrap">
 		<div class="mh2" data-tauri-drag-region>
+			<button
+				v-if="showSidebarToggle"
+				type="button"
+				class="ibd"
+				:class="{ active: sidebarOpen }"
+				:aria-pressed="sidebarOpen ? 'true' : 'false'"
+				:aria-label="$t('manager.header.toggleSidebar')"
+				:title="$t('manager.header.toggleSidebar')"
+				data-act="toggle-sidebar"
+				@click="$emit('toggle-sidebar')"
+			>
+				<Icon name="sidebar" />
+			</button>
 			<Avatar :agent="info.agent" :manager="isManager" :state="info.state" />
 			<div
 				class="t"
@@ -127,6 +140,7 @@
 					:ptt-active="pttActive"
 					:ptt-hotkey="pttHotkey"
 					:can-switch="canSwitch"
+					:can-open-in-window="canOpenInWindow"
 					:can-pin="canPin"
 					:pinned="pinned"
 					:can-rename="canRename"
@@ -139,6 +153,7 @@
 					:can-stop="canStop"
 					:can-delete="canDelete"
 					:exited="exited"
+					@open-in-window="$emit('open-in-window')"
 					@switch="$emit('switch')"
 					@open-decisions="$emit('open-decisions')"
 					@toggle-questions="$emit('toggle-questions')"
@@ -206,8 +221,13 @@
 			ptyShortcut: { type: String, default: 'Cmd+Shift+T' },
 			managerStartBusy: { type: Boolean, default: false },
 			pinned: { type: Boolean, default: false },
+			canOpenInWindow: { type: Boolean, default: true },
+			showSidebarToggle: { type: Boolean, default: false },
+			sidebarOpen: { type: Boolean, default: true },
 		},
 		emits: [
+			'open-in-window',
+			'toggle-sidebar',
 			'search',
 			'switch',
 			'interrupt',

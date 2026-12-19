@@ -12,9 +12,9 @@ use std::time::Instant;
 
 use base64::Engine as _;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 
-use super::LABEL;
+use super::emit_to_manager_windows;
 use cloud::{SttSettingsInput, SttSettingsView};
 use engine::LangMode;
 use pack::ModelId;
@@ -168,8 +168,8 @@ pub async fn manager_stt_install<R: Runtime>(app: AppHandle<R>, model: Option<St
   let result = pack::install(&dir, spec.base_url, spec.files, &cancel, &move |received, total| {
     let percent = (received * 100).checked_div(total).unwrap_or(0);
     if last_percent.swap(percent, Ordering::Relaxed) != percent {
-      let _ = emitter.emit_to(
-        LABEL,
+      emit_to_manager_windows(
+        &emitter,
         PROGRESS_EVENT,
         Progress { model: model.code(), received, total },
       );

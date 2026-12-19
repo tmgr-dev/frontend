@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -15,7 +15,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::relay::auth::validate_trusted_origin;
-use super::{ManagerState, LABEL};
+use super::{emit_to_manager_windows, is_manager_label, ManagerState};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const TOKEN_LIMIT: usize = 8 << 10;
@@ -176,7 +176,7 @@ pub async fn manager_voice_call_connect<R: Runtime>(
   api_base: Option<String>,
   token: Option<String>,
 ) -> Result<String, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let manager = voice_call_of(&app)?;
@@ -233,8 +233,8 @@ pub async fn manager_voice_call_connect<R: Runtime>(
         incoming = read.next() => {
           match incoming {
             Some(Ok(Message::Text(text))) => {
-              let _ = emit_app.emit_to(
-                LABEL,
+              emit_to_manager_windows(
+                &emit_app,
                 "manager://voice-call-message",
                 VoiceCallMessageEvent { conn_id: emit_id.clone(), payload: text.to_string() },
               );
@@ -263,8 +263,8 @@ pub async fn manager_voice_call_connect<R: Runtime>(
     }
 
     cleanup_mgr.clear_if(&emit_id);
-    let _ = emit_app.emit_to(
-      LABEL,
+    emit_to_manager_windows(
+      &emit_app,
       "manager://voice-call-close",
       VoiceCallCloseEvent {
         conn_id: emit_id,
@@ -290,7 +290,7 @@ pub async fn manager_voice_call_send<R: Runtime>(
   conn_id: String,
   payload: String,
 ) -> Result<(), String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   voice_call_of(&app)?.send(&conn_id, payload)
@@ -302,7 +302,7 @@ pub async fn manager_voice_call_close<R: Runtime>(
   app: AppHandle<R>,
   conn_id: Option<String>,
 ) -> Result<(), String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   voice_call_of(&app)?.close(conn_id.as_deref());
