@@ -10,19 +10,23 @@ env:
   STAGE_APP_URL: https://tmgr-stage.k8s.in-the.dev
   STAGE_VITE_API_BASE_URL: https://tmgr-api-stage.k8s.in-the.dev/api/
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build and push UI stage image
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.ref }}
+          persist-credentials: false
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -36,8 +40,8 @@ jobs:
       - name: Build Docker image
         run: |
           docker build . \
-            --build-arg APP_URL="${{ env.STAGE_APP_URL }}" \
-            --build-arg VITE_API_BASE_URL="${{ env.STAGE_VITE_API_BASE_URL }}" \
+            --build-arg APP_URL="$STAGE_APP_URL" \
+            --build-arg VITE_API_BASE_URL="$STAGE_VITE_API_BASE_URL" \
             --build-arg VITE_PUSHER_APP_ID="${{ secrets.VITE_PUSHER_APP_ID }}" \
             --build-arg VITE_PUSHER_KEY="${{ secrets.VITE_PUSHER_KEY }}" \
             --build-arg VITE_PUSHER_CLUSTER="${{ secrets.VITE_PUSHER_CLUSTER }}" \
@@ -46,10 +50,10 @@ jobs:
             --build-arg VITE_PUSHER_SCHEME="${{ secrets.VITE_PUSHER_SCHEME }}" \
             --build-arg VITE_TELEGRAM_BOT_NAME="${{ secrets.VITE_TELEGRAM_BOT_NAME }}" \
             --build-arg VITE_NTFY_SERVER_URL="${{ secrets.VITE_NTFY_SERVER_URL }}" \
-            -t "${{ env.IMAGE_NAME }}:${{ env.TAG_NAME }}"
+            -t "$IMAGE_NAME:$TAG_NAME"
 
       - name: Push Docker image
-        run: docker push "${{ env.IMAGE_NAME }}:${{ env.TAG_NAME }}"
+        run: docker push "$IMAGE_NAME:$TAG_NAME"
 
   deploy:
     needs: [build]
@@ -58,16 +62,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.ref }}
+          persist-credentials: false
 
       - name: Get tag name
         run: echo "TAG_NAME=${GITHUB_REF#refs/tags/}" >> $GITHUB_ENV
 
       - name: Render deployment manifest
-        run: sed -i 's|<IMAGE>|${{ env.IMAGE_NAME }}:${{ env.TAG_NAME }}|' "$GITHUB_WORKSPACE/config/deployment-stage.yml"
+        run: sed -i "s|<IMAGE>|${IMAGE_NAME}:${TAG_NAME}|" "$GITHUB_WORKSPACE/config/deployment-stage.yml"
 
       - name: Create kube config
         run: |

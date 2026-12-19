@@ -20,15 +20,80 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      # Advisory until pre-existing baseline workflow findings on master are cleared.
       - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
-        continue-on-error: true
         with:
           inputs: .github/workflows
           advanced-security: false
           annotations: true
           online-audits: false
+
+  oxlint:
+    name: oxlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.23.2"
+
+      - name: Run oxlint
+        run: npx --yes oxlint@1.98.0 --config .oxlintrc.json src/ tests/
+
+  betterleaks:
+    name: Betterleaks (secrets)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan PR commit range for secrets
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            ghcr.io/betterleaks/betterleaks@sha256:71cbc4c4a4e5778ee99f178c0ddd1cfd5c7df2619c95b159fe3514e0dab27cf3 \
+            git /repo \
+            --redact \
+            --no-banner \
+            --platform=github \
+            --revision="${BASE_SHA}..${HEAD_SHA}"
+
+  semgrep:
+    name: Semgrep (diff-only)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: semgrep/semgrep@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run Semgrep on PR diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          semgrep scan \
+            --config p/typescript \
+            --config p/security-audit \
+            --baseline-commit "$BASE_SHA" \
+            --error \
+            --metrics=off
 
   osv-scanner:
     name: OSV-Scanner (npm + Cargo)
@@ -36,8 +101,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      # Advisory until pre-existing baseline CVEs on master are remediated via Renovate.
+      # Advisory while remaining major-bump / unmaintained transitive CVEs await upstream/Renovate.
       - name: Scan lockfiles
         continue-on-error: true
         uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
@@ -53,8 +120,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      # Advisory until pre-existing baseline advisories on master are remediated via Renovate.
+      # Advisory while remaining major-bump / unmaintained transitive crates await upstream/Renovate.
       - name: Check root workspace
         continue-on-error: true
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
