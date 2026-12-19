@@ -44,7 +44,14 @@
 		"quoting": "Цитирование {who}",
 		"removeQuote": "Удалить цитату от {who}",
 		"clearQuotes": "Очистить все цитаты",
-		"cancelReply": "Отменить ответ"
+		"cancelReply": "Отменить ответ",
+		"pastedChip": "Вставка · {words} сл.",
+		"removePasted": "Удалить вставленный текст",
+		"editPastedTitle": "Вставленный текст",
+		"pastedMeta": "{lines} строк · {words} сл.",
+		"pastedPlaceholder": "Редактировать вставленный текст…",
+		"pastedSave": "Сохранить",
+		"pastedCancel": "Отмена"
 	},
 	"inlineReply": {
 		"replyLabel": "Ответить",

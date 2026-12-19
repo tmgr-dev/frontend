@@ -51,6 +51,14 @@ import {
 	type SelectedQuote,
 } from './quoteSelection';
 import {
+	combineMessageWithPastedBlocks,
+	createPastedBlock,
+	mergePastedBlocks,
+	normalizePastedText,
+	samePastedBlocks,
+	type PastedBlock,
+} from './smartPaste';
+import {
 	MAX_ATTACHMENTS,
 	MAX_BODY_BYTES,
 	roomKey,
@@ -459,7 +467,11 @@ export const createManagerStore = (api: ManagerApi) => {
 
 	const saveRoomDraft = (key: string | null) => {
 		if (!key) return;
-		if (draftText.value.length > 0 || store.draft.attachments.length > 0) {
+		if (
+			draftText.value.length > 0 ||
+			store.draft.attachments.length > 0 ||
+			store.draft.pastedBlocks.length > 0
+		) {
 			const existing = store.draftsByRoom[key];
 			if (existing) {
 				store.draftsByRoom[key] = {
@@ -468,12 +480,17 @@ export const createManagerStore = (api: ManagerApi) => {
 						existing.attachments,
 						store.draft.attachments,
 					),
+					pastedBlocks: mergePastedBlocks(
+						existing.pastedBlocks,
+						store.draft.pastedBlocks,
+					),
 				};
 				savedDraftRevByRoom.set(key, ++draftRevSeq);
 			} else {
 				store.draftsByRoom[key] = {
 					text: draftText.value,
 					attachments: [...store.draft.attachments],
+					pastedBlocks: store.draft.pastedBlocks.map((b) => ({ ...b })),
 				};
 				savedDraftRevByRoom.set(key, draftRevByRoom.get(key) ?? 0);
 			}
@@ -490,6 +507,9 @@ export const createManagerStore = (api: ManagerApi) => {
 		draftRevByRoom.set(key, ++draftRevSeq);
 		draftText.value = saved ? saved.text : '';
 		store.draft.attachments = saved ? [...saved.attachments] : [];
+		store.draft.pastedBlocks = saved
+			? saved.pastedBlocks.map((b) => ({ ...b }))
+			: [];
 		trackedDraft = draftText.value;
 	};
 
@@ -553,6 +573,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		body: string;
 		mention?: MentionReq;
 		attachments: Attachment[];
+		pastedBlocks?: PastedBlock[];
 		replyTo?: string;
 		fromDraft?: boolean;
 		retryOf?: string;
@@ -594,6 +615,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		let clearedEpoch = -1;
 		let clearedRev = -1;
 		const draftAttachments = [...job.attachments];
+		const jobPastedBlocks = (job.pastedBlocks ?? []).map((b) => ({ ...b }));
 		try {
 			if (files.length) {
 				await store.loadCaps();
@@ -636,6 +658,7 @@ export const createManagerStore = (api: ManagerApi) => {
 				draftText.value = '';
 				trackedDraft = '';
 				store.draft.attachments = [];
+				store.draft.pastedBlocks = [];
 				delete store.draftsByRoom[targetKey];
 				savedDraftRevByRoom.delete(targetKey);
 				store.replyTo = null;
@@ -653,7 +676,8 @@ export const createManagerStore = (api: ManagerApi) => {
 				store.draftEpoch === startEpoch &&
 				(draftRevByRoom.get(key) ?? 0) === startRev &&
 				store.draft.text === text &&
-				sameAttachments(store.draft.attachments, job.attachments);
+				sameAttachments(store.draft.attachments, job.attachments) &&
+				samePastedBlocks(store.draft.pastedBlocks, jobPastedBlocks);
 			if (cleared) {
 				clearActiveComposer(key);
 				clearedEpoch = store.draftEpoch;
@@ -684,7 +708,8 @@ export const createManagerStore = (api: ManagerApi) => {
 						store.activeKey === candidateKey &&
 						(draftRevByRoom.get(candidateKey) ?? 0) === startRev &&
 						(store.draft.text === text || store.draft.text === strippedText) &&
-						sameAttachments(store.draft.attachments, job.attachments)
+						sameAttachments(store.draft.attachments, job.attachments) &&
+						samePastedBlocks(store.draft.pastedBlocks, jobPastedBlocks)
 					) {
 						clearActiveComposer(candidateKey);
 						break;
@@ -697,7 +722,8 @@ export const createManagerStore = (api: ManagerApi) => {
 						if (
 							saved &&
 							(saved.text === text || saved.text === strippedText) &&
-							sameAttachments(saved.attachments, job.attachments)
+							sameAttachments(saved.attachments, job.attachments) &&
+							samePastedBlocks(saved.pastedBlocks, jobPastedBlocks)
 						) {
 							delete store.draftsByRoom[candidateKey];
 							savedDraftRevByRoom.delete(candidateKey);
@@ -753,6 +779,7 @@ export const createManagerStore = (api: ManagerApi) => {
 				(draftRevByRoom.get(key) ?? 0) === clearedRev &&
 				!store.draft.text &&
 				!store.draft.attachments.length &&
+				!store.draft.pastedBlocks.length &&
 				!store.replyTo &&
 				!store.selectedQuotes.length
 			) {
@@ -768,6 +795,7 @@ export const createManagerStore = (api: ManagerApi) => {
 				store.draft.text = text;
 				trackedDraft = text;
 				store.draft.attachments = draftAttachments;
+				store.draft.pastedBlocks = jobPastedBlocks.map((b) => ({ ...b }));
 				store.replyTo = draftReply;
 				store.selectedQuotes = syncAutoQuotes(
 					store.draft.text,
@@ -858,10 +886,11 @@ export const createManagerStore = (api: ManagerApi) => {
 				bumpActiveDraftRev();
 			},
 			attachments: [] as Attachment[],
+			pastedBlocks: [] as PastedBlock[],
 		},
 		draftsByRoom: {} as Record<
 			string,
-			{ text: string; attachments: Attachment[] }
+			{ text: string; attachments: Attachment[]; pastedBlocks: PastedBlock[] }
 		>,
 		attachmentPreviews: {} as Record<string, string>,
 		draftEpoch: 0,
@@ -903,6 +932,7 @@ export const createManagerStore = (api: ManagerApi) => {
 						body: string;
 						target: MentionItem;
 						attachments: Attachment[];
+						pastedBlocks: PastedBlock[];
 						replyTo?: string;
 				  }
 				| { kind: 'inject'; message: ChatMessage }
@@ -1269,12 +1299,16 @@ export const createManagerStore = (api: ManagerApi) => {
 					const pristine =
 						!store.draft.text &&
 						!store.draft.attachments.length &&
+						!store.draft.pastedBlocks.length &&
 						!store.replyTo &&
 						!store.selectedQuotes.length &&
 						!store.pendingReplies.some((r) => r.roomKey === head);
 					if (pristine) {
 						draftText.value = predDraft.text;
 						store.draft.attachments = [...predDraft.attachments];
+						store.draft.pastedBlocks = predDraft.pastedBlocks.map((b) => ({
+							...b,
+						}));
 						trackedDraft = draftText.value;
 						if (predRev !== undefined) draftRevByRoom.set(head, predRev);
 					} else {
@@ -1283,6 +1317,11 @@ export const createManagerStore = (api: ManagerApi) => {
 						store.draft.attachments = mergeAttachments(
 							store.draft.attachments,
 							predDraft.attachments,
+						);
+						store.draft.pastedBlocks = mergePastedBlocks(
+							store.draft.pastedBlocks,
+							predDraft.pastedBlocks,
+							'existing',
 						);
 						draftRevByRoom.set(head, ++draftRevSeq);
 						prunedMergedDrafts = true;
@@ -1297,6 +1336,11 @@ export const createManagerStore = (api: ManagerApi) => {
 						attachments: mergeAttachments(
 							existing.attachments,
 							predDraft.attachments,
+						),
+						pastedBlocks: mergePastedBlocks(
+							existing.pastedBlocks,
+							predDraft.pastedBlocks,
+							'existing',
 						),
 					};
 					savedDraftRevByRoom.set(head, ++draftRevSeq);
@@ -1480,6 +1524,7 @@ export const createManagerStore = (api: ManagerApi) => {
 				const pristine =
 					!store.draft.text &&
 					!store.draft.attachments.length &&
+					!store.draft.pastedBlocks.length &&
 					!store.replyTo &&
 					!store.selectedQuotes.length &&
 					!store.pendingReplies.some((r) => r.roomKey === oldKey);
@@ -1494,6 +1539,11 @@ export const createManagerStore = (api: ManagerApi) => {
 					store.draft.attachments = mergeAttachments(
 						store.draft.attachments,
 						savedNext.attachments,
+					);
+					store.draft.pastedBlocks = mergePastedBlocks(
+						store.draft.pastedBlocks,
+						savedNext.pastedBlocks,
+						'existing',
 					);
 					draftRevByRoom.set(nextKey, ++draftRevSeq);
 					pruneUnusedHeldFiles();
@@ -1910,6 +1960,35 @@ export const createManagerStore = (api: ManagerApi) => {
 			revokeUnusedPreviews();
 		},
 
+		addPastedBlock(text: string): PastedBlock | null {
+			if (!text || text.trim().length === 0) return null;
+			const block = createPastedBlock(text);
+			store.draft.pastedBlocks = [...store.draft.pastedBlocks, block];
+			bumpActiveDraftRev();
+			return block;
+		},
+
+		updatePastedBlock(id: string, text: string) {
+			const normalized = normalizePastedText(text);
+			if (normalized.trim().length === 0) {
+				store.removePastedBlock(id);
+				return;
+			}
+			const idx = store.draft.pastedBlocks.findIndex((b) => b.id === id);
+			if (idx < 0) return;
+			const next = [...store.draft.pastedBlocks];
+			next[idx] = { ...next[idx], text: normalized };
+			store.draft.pastedBlocks = next;
+			bumpActiveDraftRev();
+		},
+
+		removePastedBlock(id: string) {
+			const next = store.draft.pastedBlocks.filter((b) => b.id !== id);
+			if (next.length === store.draft.pastedBlocks.length) return;
+			store.draft.pastedBlocks = next;
+			bumpActiveDraftRev();
+		},
+
 		clearAttachmentPreviews() {
 			revokeAllPreviews();
 		},
@@ -2110,21 +2189,24 @@ export const createManagerStore = (api: ManagerApi) => {
 			const key = store.activeKey;
 			const room = key && store.roomRef(key);
 			const text = store.draft.text;
+			const pastedBlocks = store.draft.pastedBlocks.map((b) => ({ ...b }));
 			const roomPendingReplies = store.pendingReplies.filter(
 				(r) => r.roomKey === key,
 			);
 			if (!key || !room) return;
 			if (
 				!text.trim() &&
+				pastedBlocks.length === 0 &&
 				!store.draft.attachments.length &&
 				roomPendingReplies.length === 0
 			) {
 				return;
 			}
+			const combinedText = combineMessageWithPastedBlocks(text, pastedBlocks);
 			let body =
 				roomPendingReplies.length > 0
-					? serializeRepliesAndBody(roomPendingReplies, text)
-					: text;
+					? serializeRepliesAndBody(roomPendingReplies, combinedText)
+					: combinedText;
 			const scopedReplyTo =
 				store.replyTo && roomKey(store.replyTo.room) === key
 					? store.replyTo
@@ -2142,14 +2224,15 @@ export const createManagerStore = (api: ManagerApi) => {
 					store.error = picked.reason ?? 'This chat cannot be mentioned';
 					return;
 				}
-				if (rest === '') {
+				const combinedRest = combineMessageWithPastedBlocks(rest, pastedBlocks);
+				if (combinedRest.trim() === '') {
 					store.error = 'Write a question after the @name';
 					return;
 				}
 				body =
 					roomPendingReplies.length > 0
-						? serializeRepliesAndBody(roomPendingReplies, rest)
-						: rest;
+						? serializeRepliesAndBody(roomPendingReplies, combinedRest)
+						: combinedRest;
 				mention = { target: picked.room, confirmed_risky: picked.risky };
 				if (picked.risky) {
 					store.mention.confirm = {
@@ -2160,6 +2243,7 @@ export const createManagerStore = (api: ManagerApi) => {
 						body,
 						target: picked,
 						attachments: [...store.draft.attachments],
+						pastedBlocks,
 						replyTo: replyToId,
 					};
 					return;
@@ -2172,6 +2256,7 @@ export const createManagerStore = (api: ManagerApi) => {
 				body,
 				mention,
 				attachments: [...store.draft.attachments],
+				pastedBlocks,
 				replyTo: replyToId,
 			});
 		},
@@ -2237,6 +2322,7 @@ export const createManagerStore = (api: ManagerApi) => {
 				store.replyTo?.id === pending.replyTo &&
 				JSON.stringify(store.draft.attachments) ===
 					JSON.stringify(pending.attachments) &&
+				samePastedBlocks(store.draft.pastedBlocks, pending.pastedBlocks) &&
 				store.mention.supported &&
 				store.originLocal(pending.key) &&
 				info?.mention?.ok === true &&
@@ -2252,6 +2338,7 @@ export const createManagerStore = (api: ManagerApi) => {
 				body: pending.body,
 				mention: { target: pending.target.room, confirmed_risky: true },
 				attachments: pending.attachments,
+				pastedBlocks: pending.pastedBlocks,
 				replyTo: pending.replyTo,
 			});
 		},

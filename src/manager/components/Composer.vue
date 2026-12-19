@@ -102,6 +102,37 @@
 						<Icon name="x" />
 					</button>
 				</div>
+				<div v-if="pastedBlocks.length > 0" class="pasted-chips">
+					<div
+						v-for="block in pastedBlocks"
+						:key="block.id"
+						class="pasted-chip"
+					>
+						<button
+							type="button"
+							class="pasted-chip-main"
+							:title="truncate(block.text, 160)"
+							@click="openPastedEdit(block.id)"
+						>
+							<span class="pasted-chip-icon" aria-hidden="true"
+								><Icon name="file"
+							/></span>
+							<span class="pasted-chip-text">{{
+								$t('manager.composer.pastedChip', {
+									words: countWords(block.text),
+								})
+							}}</span>
+						</button>
+						<button
+							type="button"
+							class="pasted-chip-remove"
+							:aria-label="$t('manager.composer.removePasted')"
+							@click.stop="onRemovePasted(block.id)"
+						>
+							<Icon name="x" />
+						</button>
+					</div>
+				</div>
 				<div v-if="attachments.length > 0" class="pend">
 					<span
 						v-for="(a, i) in attachments"
@@ -159,6 +190,12 @@
 				</div>
 			</div>
 		</div>
+		<PastedBlockDialog
+			v-if="editingPastedBlock"
+			:text="editingPastedBlock.text"
+			@save="onSavePastedEdit"
+			@cancel="closePastedEdit"
+		/>
 	</div>
 </template>
 
@@ -167,14 +204,20 @@
 	import { clipboardFiles } from '../clipboard';
 	import type { PendingReply, SelectionRect } from '../pendingReplies';
 	import type { SelectedQuote } from '../quoteSelection';
+	import {
+		countWords,
+		shouldCollapsePastedText,
+		type PastedBlock,
+	} from '../smartPaste';
 	import type { Attachment, ChatMessage, SlashCommand } from '../types';
 	import Icon from './Icon.vue';
 	import InlineReplyPopover from './InlineReplyPopover.vue';
+	import PastedBlockDialog from './PastedBlockDialog.vue';
 	import { authorLabel, truncate } from './viewHelpers';
 
 	export default defineComponent({
 		name: 'ManagerComposer',
-		components: { Icon, InlineReplyPopover },
+		components: { Icon, InlineReplyPopover, PastedBlockDialog },
 		props: {
 			modelValue: { type: String, default: '' },
 			placeholder: { type: String, default: '' },
@@ -182,6 +225,10 @@
 			quotes: { type: Array as PropType<SelectedQuote[]>, default: () => [] },
 			pendingReplies: {
 				type: Array as PropType<PendingReply[]>,
+				default: () => [],
+			},
+			pastedBlocks: {
+				type: Array as PropType<PastedBlock[]>,
 				default: () => [],
 			},
 			attachments: { type: Array as PropType<Attachment[]>, default: () => [] },
@@ -204,6 +251,9 @@
 			'remove-quote',
 			'update-pending-reply',
 			'remove-pending-reply',
+			'paste-block',
+			'update-pasted-block',
+			'remove-pasted-block',
 			'remove-attachment',
 			'attach',
 			'drop',
@@ -214,6 +264,7 @@
 			return {
 				editingChipId: '' as string,
 				editingRect: null as SelectionRect | null,
+				editingPastedId: '' as string,
 			};
 		},
 		watch: {
@@ -231,14 +282,30 @@
 					this.closeChipEdit();
 				}
 			},
+			pastedBlocks(next: PastedBlock[]): void {
+				if (
+					this.editingPastedId &&
+					!next.some((item) => item.id === this.editingPastedId)
+				) {
+					this.closePastedEdit();
+				}
+			},
 		},
 		computed: {
 			canSend(): boolean {
 				return (
 					!this.disabled &&
 					(this.modelValue.trim() !== '' ||
+						this.pastedBlocks.length > 0 ||
 						this.attachments.length > 0 ||
 						this.pendingReplies.length > 0)
+				);
+			},
+			editingPastedBlock(): PastedBlock | null {
+				if (!this.editingPastedId) return null;
+				return (
+					this.pastedBlocks.find((item) => item.id === this.editingPastedId) ??
+					null
 				);
 			},
 			editingChip(): PendingReply | null {
@@ -261,6 +328,25 @@
 		},
 		methods: {
 			truncate,
+			countWords,
+			openPastedEdit(id: string): void {
+				this.editingPastedId = id;
+			},
+			closePastedEdit(): void {
+				this.editingPastedId = '';
+			},
+			onSavePastedEdit(text: string): void {
+				if (!this.editingPastedId) return;
+				this.$emit('update-pasted-block', {
+					id: this.editingPastedId,
+					text,
+				});
+				this.closePastedEdit();
+			},
+			onRemovePasted(id: string): void {
+				if (this.editingPastedId === id) this.closePastedEdit();
+				this.$emit('remove-pasted-block', id);
+			},
 			quoteWho(quote: SelectedQuote): string {
 				return authorLabel(
 					quote.source.author,
@@ -340,9 +426,16 @@
 			onPaste(e: ClipboardEvent): void {
 				if (e.defaultPrevented) return;
 				const files = clipboardFiles(e.clipboardData);
-				if (files.length === 0) return;
+				if (files.length > 0) {
+					e.preventDefault();
+					this.$emit('paste', files);
+					return;
+				}
+				if (e.target !== this.$refs.input) return;
+				const text = e.clipboardData?.getData('text/plain') ?? '';
+				if (!shouldCollapsePastedText(text)) return;
 				e.preventDefault();
-				this.$emit('paste', files);
+				this.$emit('paste-block', text);
 			},
 		},
 	});

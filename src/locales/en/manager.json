@@ -353,7 +353,14 @@
 		"quoting": "Quoting {who}",
 		"removeQuote": "Remove quote from {who}",
 		"clearQuotes": "Clear all quotes",
-		"cancelReply": "Cancel reply"
+		"cancelReply": "Cancel reply",
+		"pastedChip": "Pasted · {words} words",
+		"removePasted": "Remove pasted text",
+		"editPastedTitle": "Pasted text",
+		"pastedMeta": "{lines} lines · {words} words",
+		"pastedPlaceholder": "Edit pasted text…",
+		"pastedSave": "Save",
+		"pastedCancel": "Cancel"
 	},
 	"inlineReply": {
 		"replyLabel": "Reply",
