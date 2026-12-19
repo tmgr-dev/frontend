@@ -83,7 +83,14 @@ export const shellColumns = (
 	left: number,
 	right: number,
 	viewport: number,
-): string =>
-	viewport <= RIGHT_PANEL_HIDE_AT
+	showLeft = true,
+): string => {
+	if (!showLeft) {
+		return viewport <= RIGHT_PANEL_HIDE_AT
+			? 'minmax(0, 1fr)'
+			: `minmax(0, 1fr) ${right}px`;
+	}
+	return viewport <= RIGHT_PANEL_HIDE_AT
 		? `${left}px minmax(0, 1fr)`
 		: `${left}px minmax(0, 1fr) ${right}px`;
+};

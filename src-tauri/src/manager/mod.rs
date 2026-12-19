@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use sha2::{Digest, Sha256};
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Emitter, Listener, Manager, Runtime, Url, WebviewUrl, WebviewWindowBuilder};
@@ -30,8 +31,85 @@ use tmgr_ipc::chat::{ActivityState, ChatActivity};
 use backend::{ChatMessage, HistoryParams, ManagerBackend, RoomInfo, RoomRef, SearchParams, SendParams, SlashCommand, StopOutcome, StubBackend};
 
 pub const LABEL: &str = "manager";
+pub const CHAT_WINDOW_PREFIX: &str = "manager-chat-";
 pub const TRAY_ID: &str = "manager";
 pub const TITLE: &str = "Manager";
+const MAX_ROOM_KEY_LEN: usize = 256;
+const MAX_CHAT_WINDOW_TITLE_LEN: usize = 120;
+
+pub(crate) fn is_manager_label(label: &str) -> bool {
+  label == LABEL || label.starts_with(CHAT_WINDOW_PREFIX)
+}
+
+pub(crate) fn emit_to_manager_windows<R: Runtime, S: serde::Serialize + Clone>(
+  app: &AppHandle<R>,
+  event: &str,
+  payload: S,
+) {
+  let _ = tauri::Emitter::emit_to(app, LABEL, event, payload.clone());
+  for label in app.webview_windows().keys() {
+    if label.starts_with(CHAT_WINDOW_PREFIX) {
+      let _ = tauri::Emitter::emit_to(app, label.as_str(), event, payload.clone());
+    }
+  }
+}
+
+fn validate_room_key(room_key: &str) -> Result<&str, String> {
+  if room_key.is_empty()
+    || room_key.len() > MAX_ROOM_KEY_LEN
+    || room_key.chars().any(char::is_control)
+    || room_key.trim() != room_key
+  {
+    return Err("invalid room key".to_owned());
+  }
+  if let Some(machine) = room_key.strip_prefix("manager:") {
+    if !machine.is_empty() && !machine.contains(':') {
+      return Ok(room_key);
+    }
+    return Err("invalid room key".to_owned());
+  }
+  if let Some(rest) = room_key.strip_prefix("session:") {
+    if let Some((machine, session)) = rest.split_once(':') {
+      if !machine.is_empty() && !session.is_empty() {
+        return Ok(room_key);
+      }
+    }
+    return Err("invalid room key".to_owned());
+  }
+  Err("invalid room key".to_owned())
+}
+
+pub(crate) fn chat_window_label(room_key: &str) -> Result<String, String> {
+  let key = validate_room_key(room_key)?;
+  let digest = Sha256::digest(key.as_bytes());
+  let mut hex = String::with_capacity(16);
+  for byte in &digest[..8] {
+    use std::fmt::Write as _;
+    let _ = write!(&mut hex, "{byte:02x}");
+  }
+  Ok(format!("{CHAT_WINDOW_PREFIX}{hex}"))
+}
+
+fn chat_window_url(room_key: &str) -> Result<String, String> {
+  let key = validate_room_key(room_key)?;
+  let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+  serializer.append_pair("room", key);
+  serializer.append_pair("popout", "1");
+  Ok(format!("manager.html?{}", serializer.finish()))
+}
+
+fn format_chat_window_title(title: Option<&str>) -> String {
+  let collapsed = title
+    .unwrap_or("")
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ");
+  if collapsed.is_empty() {
+    return format!("TMGR \u{2014} {TITLE}");
+  }
+  let clipped: String = collapsed.chars().take(MAX_CHAT_WINDOW_TITLE_LEN).collect();
+  format!("TMGR \u{2014} {clipped}")
+}
 const MAX_CACHED_ACTIVITY: usize = 256;
 const REMOTE_ACTIVITY_TTL: Duration = Duration::from_secs(150);
 
@@ -159,7 +237,7 @@ pub(crate) fn validate_external_url(raw: &str) -> Result<Url, String> {
 
 #[tauri::command]
 pub async fn manager_open_external_url<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, url: String) -> Result<(), String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let parsed = validate_external_url(&url)?;
@@ -205,7 +283,7 @@ async fn open_in_main<R: Runtime>(app: &AppHandle<R>, url: &str) -> bool {
 
 #[tauri::command]
 pub async fn manager_open_app_link<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, url: String) -> Result<(), String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let trimmed = url.trim();
@@ -267,6 +345,44 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
     }
     Err(e) => log::error!("[manager] window failed: {e}"),
   }
+}
+
+#[tauri::command]
+pub async fn manager_open_chat_window<R: Runtime>(
+  app: AppHandle<R>,
+  window: tauri::Webview<R>,
+  room_key: String,
+  title: Option<String>,
+) -> Result<(), String> {
+  if !is_manager_label(window.label()) {
+    return Err("not allowed from this window".to_owned());
+  }
+  let label = chat_window_label(&room_key)?;
+  let window_title = format_chat_window_title(title.as_deref());
+
+  if let Some(existing) = app.get_webview_window(&label) {
+    let _ = existing.set_title(&window_title);
+    let _ = existing.unminimize();
+    let _ = existing.show();
+    let _ = existing.set_focus();
+    return Ok(());
+  }
+
+  let url = WebviewUrl::App(chat_window_url(&room_key)?.into());
+  log::info!("[manager-chat-window] open {label}");
+  let builder = WebviewWindowBuilder::new(&app, &label, url)
+    .title(&window_title)
+    .inner_size(760.0, 820.0)
+    .min_inner_size(480.0, 520.0)
+    .resizable(true)
+    .background_throttling(BackgroundThrottlingPolicy::Disabled)
+    .center()
+    .on_navigation(navigation_guard(&app))
+    .on_new_window(new_window_guard(&app));
+  let created = builder.build().map_err(|e| e.to_string())?;
+  let _ = created.show();
+  let _ = created.set_focus();
+  Ok(())
 }
 
 static PENDING_ROOM: Mutex<Option<(String, Instant)>> = Mutex::new(None);
@@ -412,18 +528,18 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
       bridge::spawn(
         Arc::new(bridge::RunnerSource(runner.inner().clone())),
         move |message| {
-          let _ = tauri::Emitter::emit_to(&handle, LABEL, "manager://message", message);
+          emit_to_manager_windows(&handle, "manager://message", message);
         },
         move |event| {
           local_cache.record(&event, false);
-          let _ = tauri::Emitter::emit_to(&activity_handle, LABEL, "manager://activity", event);
+          emit_to_manager_windows(&activity_handle, "manager://activity", event);
         },
         move || {
-          let _ = tauri::Emitter::emit_to(&resync_handle, LABEL, "manager://resync", ());
+          emit_to_manager_windows(&resync_handle, "manager://resync", ());
         },
         move || {
           for cleared in disconnect_cache.clear_source(false) {
-            let _ = tauri::Emitter::emit_to(&disconnect_handle, LABEL, "manager://activity", cleared);
+            emit_to_manager_windows(&disconnect_handle, "manager://activity", cleared);
           }
         },
       );
@@ -442,18 +558,18 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
     relay::switch::spawn_poll(
       &switch,
       move |message| {
-        let _ = tauri::Emitter::emit_to(&handle, LABEL, "manager://message", composite::without_mention(message));
+        emit_to_manager_windows(&handle, "manager://message", composite::without_mention(message));
       },
       move |receipt| {
-        let _ = tauri::Emitter::emit_to(&receipt_handle, LABEL, "manager://receipt", receipt);
+        emit_to_manager_windows(&receipt_handle, "manager://receipt", receipt);
       },
       move |event| {
         remote_cache.record(&event, true);
-        let _ = tauri::Emitter::emit_to(&remote_activity_handle, LABEL, "manager://activity", event);
+        emit_to_manager_windows(&remote_activity_handle, "manager://activity", event);
       },
       move || trust_changed(&trust_handle),
       move || {
-        let _ = tauri::Emitter::emit_to(&resync_handle, LABEL, "manager://resync", ());
+        emit_to_manager_windows(&resync_handle, "manager://resync", ());
       },
       move || manager_window_visible(&visible_handle),
     );
@@ -475,7 +591,7 @@ fn presence_setup<R: Runtime>(_app: &AppHandle<R>) -> Option<Arc<presence::Prese
 }
 
 fn presence_of<R: Runtime>(window: &tauri::Webview<R>, app: &AppHandle<R>) -> Result<Option<Arc<presence::Presence>>, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   app.try_state::<ManagerState>().map(|m| m.presence.clone()).ok_or_else(|| "the manager chat is not running".to_owned())
@@ -514,7 +630,14 @@ pub async fn manager_presence_lock<R: Runtime>(window: tauri::Webview<R>, app: A
 }
 
 fn manager_window_visible<R: Runtime>(app: &AppHandle<R>) -> bool {
-  crate::screens::find(app, LABEL).is_some_and(|w| w.is_visible() && !w.is_minimized())
+  if crate::screens::find(app, LABEL).is_some_and(|w| w.is_visible() && !w.is_minimized()) {
+    return true;
+  }
+  app.webview_windows().iter().any(|(label, w)| {
+    label.starts_with(CHAT_WINDOW_PREFIX)
+      && w.is_visible().unwrap_or(false)
+      && !w.is_minimized().unwrap_or(false)
+  })
 }
 
 fn switch_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<relay::switch::SwitchRelay>, String> {
@@ -531,14 +654,14 @@ pub async fn manager_set_relay_auth<R: Runtime>(app: AppHandle<R>, token: String
   })
   .await?;
   trust_changed(&app);
-  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  emit_to_manager_windows(&app, "manager://resync", ());
   Ok(())
 }
 
 fn clear_remote_activity<R: Runtime>(app: &AppHandle<R>) {
   if let Some(state) = app.try_state::<ManagerState>() {
     for cleared in state.activity.clear_source(true) {
-      let _ = tauri::Emitter::emit_to(app, LABEL, "manager://activity", cleared);
+      emit_to_manager_windows(app, "manager://activity", cleared);
     }
   }
 }
@@ -553,7 +676,7 @@ pub async fn manager_clear_relay_auth<R: Runtime>(app: AppHandle<R>) -> Result<(
   .await?;
   clear_remote_activity(&app);
   trust_changed(&app);
-  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  emit_to_manager_windows(&app, "manager://resync", ());
   Ok(())
 }
 
@@ -641,45 +764,45 @@ pub async fn manager_cancel<R: Runtime>(app: AppHandle<R>, room: RoomRef, id: St
 
 #[tauri::command]
 pub async fn manager_submit_draft<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef, expected_fingerprint: String) -> Result<(), String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
   let res = blocking(move || backend.submit_draft(&room, &expected_fingerprint)).await;
-  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  emit_to_manager_windows(&app, "manager://resync", ());
   res
 }
 
 #[tauri::command]
 pub async fn manager_clear_draft<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef, expected_fingerprint: String) -> Result<(), String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
   let res = blocking(move || backend.clear_draft(&room, &expected_fingerprint)).await;
-  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  emit_to_manager_windows(&app, "manager://resync", ());
   res
 }
 
 #[tauri::command]
 pub async fn manager_dismiss_question<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef, question_id: String) -> Result<(), String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
   let res = blocking(move || backend.dismiss_question(&room, &question_id)).await;
-  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  emit_to_manager_windows(&app, "manager://resync", ());
   res
 }
 
 #[tauri::command]
 pub async fn manager_dismiss_all_questions<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef) -> Result<usize, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
   let res = blocking(move || backend.dismiss_all_questions(&room)).await;
-  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  emit_to_manager_windows(&app, "manager://resync", ());
   res
 }
 
@@ -692,30 +815,30 @@ pub async fn manager_resolve_dialog<R: Runtime>(
   option_index: Option<u8>,
   cancel: Option<bool>,
 ) -> Result<(), String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
   let res = blocking(move || backend.resolve_dialog(&room, &dialog_id, option_index, cancel)).await;
-  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  emit_to_manager_windows(&app, "manager://resync", ());
   res
 }
 
 #[tauri::command]
 pub async fn manager_allow_capture<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef) -> Result<(), String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
   let agent = blocking(move || capture_target(&backend.rooms()?, &room)).await?;
   let res = crate::usage::grant_agent(agent).await;
-  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  emit_to_manager_windows(&app, "manager://resync", ());
   res
 }
 
 #[tauri::command]
 pub async fn manager_artifact_list<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef) -> Result<Vec<tmgr_ipc::artifacts::ArtifactSummary>, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
@@ -730,7 +853,7 @@ pub async fn manager_artifact_read<R: Runtime>(
   name: String,
   version: Option<u32>,
 ) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
@@ -749,20 +872,20 @@ pub async fn manager_artifact_write<R: Runtime>(
   summary: Option<String>,
   expected_version: Option<u32>,
 ) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
   let res = blocking(move || backend.artifact_write(&room, &name, &content, mime.as_deref(), summary.as_deref(), expected_version)).await;
   if res.is_ok() {
-    let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+    emit_to_manager_windows(&app, "manager://resync", ());
   }
   res
 }
 
 #[tauri::command]
 pub async fn manager_artifact_versions<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, room: RoomRef, name: String) -> Result<tmgr_ipc::artifacts::ArtifactVersionsResult, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
@@ -779,13 +902,13 @@ pub async fn manager_artifact_rollback<R: Runtime>(
   expected_version: Option<u32>,
   summary: Option<String>,
 ) -> Result<tmgr_ipc::artifacts::ArtifactDocument, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
   let res = blocking(move || backend.artifact_rollback(&room, &name, target_version, expected_version, summary.as_deref())).await;
   if res.is_ok() {
-    let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+    emit_to_manager_windows(&app, "manager://resync", ());
   }
   res
 }
@@ -830,7 +953,7 @@ pub async fn manager_agent_models<R: Runtime>(app: AppHandle<R>, agent: String, 
 
 #[tauri::command]
 pub async fn manager_folder_projects<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, machine: String) -> Result<tmgr_ipc::folders::FolderProjectsResult, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
@@ -839,7 +962,7 @@ pub async fn manager_folder_projects<R: Runtime>(window: tauri::Webview<R>, app:
 
 #[tauri::command]
 pub async fn manager_folder_browse<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, machine: String, dir: String) -> Result<tmgr_ipc::folders::FolderBrowseResult, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
@@ -853,7 +976,7 @@ pub async fn manager_folder_worktrees<R: Runtime>(
   machine: String,
   repo: Option<String>,
 ) -> Result<tmgr_ipc::folders::FolderWorktreesResult, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
@@ -862,7 +985,7 @@ pub async fn manager_folder_worktrees<R: Runtime>(
 
 #[tauri::command]
 pub async fn manager_folder_pin<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, machine: String, path: String) -> Result<tmgr_ipc::folders::FolderPinResult, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
@@ -871,7 +994,7 @@ pub async fn manager_folder_pin<R: Runtime>(window: tauri::Webview<R>, app: AppH
 
 #[tauri::command]
 pub async fn manager_folder_unpin<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, machine: String, path: String) -> Result<tmgr_ipc::folders::FolderPinResult, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
@@ -886,7 +1009,7 @@ pub async fn manager_folder_mkdir<R: Runtime>(
   parent: String,
   name: String,
 ) -> Result<tmgr_ipc::folders::FolderMkdirResult, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
@@ -901,7 +1024,7 @@ pub async fn manager_folder_create_worktree<R: Runtime>(
   repo: String,
   branch: String,
 ) -> Result<tmgr_ipc::folders::FolderCreateWorktreeResult, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
@@ -917,7 +1040,7 @@ pub async fn manager_switch_agent<R: Runtime>(
   model: String,
   keep_bypass: Option<bool>,
 ) -> Result<serde_json::Value, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   if room.kind != backend::RoomKind::Session {
@@ -932,12 +1055,12 @@ pub async fn manager_switch_agent<R: Runtime>(
   if !local {
     let relay = relay_of(&app)?;
     let next_id = blocking(move || relay.switch_session(&room, target, &model, keep_bypass)).await?;
-    let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+    emit_to_manager_windows(&app, "manager://resync", ());
     return Ok(serde_json::json!({ "new_session": { "id": next_id } }));
   }
   let runner = app.try_state::<crate::runner::Runner>().ok_or("the runner is not available")?.inner().clone();
   let result = blocking(move || runner.switch_plain(&session, target, &model, keep_bypass)).await?;
-  let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+  emit_to_manager_windows(&app, "manager://resync", ());
   serde_json::to_value(result).map_err(|e| e.to_string())
 }
 
@@ -983,7 +1106,7 @@ pub(crate) fn relay_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<dyn relay::
 }
 
 fn trust_changed<R: Runtime>(app: &AppHandle<R>) {
-  let _ = tauri::Emitter::emit_to(app, LABEL, "manager://trust", ());
+  emit_to_manager_windows(app, "manager://trust", ());
 }
 
 #[tauri::command]
@@ -994,7 +1117,7 @@ pub async fn manager_trust_state<R: Runtime>(app: AppHandle<R>) -> Result<relay:
 
 #[tauri::command]
 pub async fn manager_permit_answer<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, card_id: String, choice: relay::permit::PermitAnswer, confirmed: bool) -> Result<(), String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let relay = relay_of(&app)?;
@@ -1009,7 +1132,7 @@ pub async fn manager_poll_answer<R: Runtime>(
   card_id: String,
   answers: Vec<tmgr_ipc::chat::PollPick>,
 ) -> Result<(), String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let backend = backend_of(&app)?;
@@ -1018,7 +1141,7 @@ pub async fn manager_poll_answer<R: Runtime>(
 
 #[tauri::command]
 pub async fn manager_permit_refresh<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, card_id: String) -> Result<(), String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let relay = relay_of(&app)?;
@@ -1482,7 +1605,7 @@ pub async fn manager_start<R: Runtime>(
   top: Option<bool>,
   restart: Option<bool>,
 ) -> Result<tmgr_ipc::chat::StartManagerRes, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   if !matches!(agent.as_str(), "claude-code" | "codex" | "agy") {
@@ -1504,7 +1627,7 @@ pub async fn manager_start<R: Runtime>(
   })
   .await;
   if res.is_ok() {
-    let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+    emit_to_manager_windows(&app, "manager://resync", ());
   }
   res
 }
@@ -1518,7 +1641,7 @@ pub async fn manager_spawn_profiles<R: Runtime>(app: AppHandle<R>) -> Result<Vec
 #[tauri::command]
 pub async fn manager_spawn_session<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, req: ManagerSpawnReq) -> Result<ManagerSpawnRes, String> {
   let label = window.label();
-  if label != LABEL && label != crate::terminal::LABEL {
+  if !is_manager_label(label) && label != crate::terminal::LABEL {
     return Err("not allowed from this window".to_owned());
   }
   let runner = runner_of(&app)?;
@@ -1541,7 +1664,7 @@ pub async fn manager_spawn_session<R: Runtime>(window: tauri::Webview<R>, app: A
   })
   .await;
   if res.is_ok() {
-    let _ = tauri::Emitter::emit_to(&app, LABEL, "manager://resync", ());
+    emit_to_manager_windows(&app, "manager://resync", ());
   }
   res
 }
@@ -1606,7 +1729,7 @@ fn runner_of<R: Runtime>(app: &AppHandle<R>) -> Result<crate::runner::Runner, St
 
 #[tauri::command]
 pub async fn manager_remote_policy<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>) -> Result<tmgr_ipc::api::RemotePolicyInfo, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let runner = runner_of(&app)?;
@@ -1615,7 +1738,7 @@ pub async fn manager_remote_policy<R: Runtime>(window: tauri::Webview<R>, app: A
 
 #[tauri::command]
 pub async fn manager_remote_policy_set<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, leader: String, ask: bool) -> Result<tmgr_ipc::api::RemotePolicyInfo, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let runner = runner_of(&app)?;
@@ -1624,7 +1747,7 @@ pub async fn manager_remote_policy_set<R: Runtime>(window: tauri::Webview<R>, ap
 
 #[tauri::command]
 pub async fn manager_permit_policy<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>) -> Result<tmgr_ipc::api::PermitPolicyInfo, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let runner = runner_of(&app)?;
@@ -1633,7 +1756,7 @@ pub async fn manager_permit_policy<R: Runtime>(window: tauri::Webview<R>, app: A
 
 #[tauri::command]
 pub async fn manager_permit_policy_set<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, desktop: String) -> Result<tmgr_ipc::api::PermitPolicyInfo, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let runner = runner_of(&app)?;
@@ -1642,7 +1765,7 @@ pub async fn manager_permit_policy_set<R: Runtime>(window: tauri::Webview<R>, ap
 
 #[tauri::command]
 pub async fn manager_spawn_sign<R: Runtime>(window: tauri::Webview<R>, app: AppHandle<R>, card_id: String) -> Result<(), String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let relay = relay_of(&app)?;
@@ -1658,7 +1781,7 @@ pub async fn manager_spawn_decide<R: Runtime>(
   decision: String,
   edit: Option<SpawnEdit>,
 ) -> Result<serde_json::Value, String> {
-  if window.label() != LABEL {
+  if !is_manager_label(window.label()) {
     return Err("not allowed from this window".to_owned());
   }
   let params = decide_params(&card_id, &request, &decision, edit.as_ref())?;
@@ -1802,12 +1925,19 @@ mod tests {
   #[test]
   fn manager_window_stays_on_its_own_page() {
     let dev = tauri::Url::parse("http://localhost:5173").unwrap();
-    for ok in ["tauri://localhost/manager.html", "http://tauri.localhost/manager.html", "https://tauri.localhost/manager.html"] {
+    for ok in [
+      "tauri://localhost/manager.html",
+      "tauri://localhost/manager.html?room=session%3Amac%3Asess-1&popout=1",
+      "http://tauri.localhost/manager.html",
+      "https://tauri.localhost/manager.html",
+    ] {
       assert!(super::is_manager_url(&tauri::Url::parse(ok).unwrap(), None), "{ok}");
     }
     let dev_page = tauri::Url::parse("http://localhost:5173/manager.html").unwrap();
     assert!(super::is_manager_url(&dev_page, Some(&dev)));
     assert!(!super::is_manager_url(&dev_page, None));
+    let dev_popout = tauri::Url::parse("http://localhost:5173/manager.html?room=manager%3Amac&popout=1").unwrap();
+    assert!(super::is_manager_url(&dev_popout, Some(&dev)));
 
     for bad in [
       "tauri://localhost/index.html",
@@ -2024,5 +2154,62 @@ mod tests {
     assert_eq!(super::dequeue_staged_draft(&mut q, now).unwrap().text, "first");
     assert_eq!(super::dequeue_staged_draft(&mut q, now).unwrap().text, "second");
     assert!(super::dequeue_staged_draft(&mut q, now).is_none());
+  }
+
+  #[test]
+  fn manager_label_allows_main_and_popout_chat_windows_only() {
+    assert!(super::is_manager_label("manager"));
+    assert!(super::is_manager_label("manager-chat-0123456789abcdef"));
+    assert!(!super::is_manager_label("main"));
+    assert!(!super::is_manager_label("terminal"));
+    assert!(!super::is_manager_label("manager2"));
+    assert!(!super::is_manager_label("task-1"));
+  }
+
+  #[test]
+  fn chat_window_label_is_deterministic_sanitized_and_validated() {
+    let a1 = super::chat_window_label("session:mac-1:sess_alpha").unwrap();
+    let a2 = super::chat_window_label("session:mac-1:sess_alpha").unwrap();
+    let b = super::chat_window_label("session:mac-1:sess_beta").unwrap();
+    let m = super::chat_window_label("manager:mac-1").unwrap();
+    assert_eq!(a1, a2);
+    assert_ne!(a1, b);
+    assert_ne!(a1, m);
+    for lbl in [&a1, &b, &m] {
+      assert!(lbl.starts_with(super::CHAT_WINDOW_PREFIX));
+      assert!(lbl.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+    }
+
+    for bad in [
+      "",
+      "   ",
+      "manager:",
+      "manager:a:b",
+      "session:mac",
+      "session:mac:",
+      "session::sess",
+      "other:mac:sess",
+      "session:mac:bad\nline",
+      "session:mac:sess\n",
+      " session:mac:sess",
+      "session:mac:sess ",
+      &format!("{}session:mac:sess", " ".repeat(super::MAX_ROOM_KEY_LEN)),
+      &format!("session:mac:{}", "a".repeat(super::MAX_ROOM_KEY_LEN)),
+    ] {
+      assert!(super::chat_window_label(bad).is_err(), "{bad:?}");
+    }
+  }
+
+  #[test]
+  fn chat_window_url_encodes_room_and_sets_popout() {
+    let url = super::chat_window_url("session:mac-1:sess/a+b").unwrap();
+    assert_eq!(url, "manager.html?room=session%3Amac-1%3Asess%2Fa%2Bb&popout=1");
+  }
+
+  #[test]
+  fn chat_window_title_formats_and_falls_back() {
+    assert_eq!(super::format_chat_window_title(Some("  Fix   bug\n#42  ")), "TMGR \u{2014} Fix bug #42");
+    assert_eq!(super::format_chat_window_title(Some("   ")), "TMGR \u{2014} Manager");
+    assert_eq!(super::format_chat_window_title(None), "TMGR \u{2014} Manager");
   }
 }

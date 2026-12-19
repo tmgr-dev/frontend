@@ -526,7 +526,7 @@ pub async fn manager_secret_drop_status<R: Runtime>(
     card_id: String,
     room: RoomRef,
 ) -> Result<SecretDropStatus, String> {
-    if window.label() != super::LABEL
+    if !super::is_manager_label(window.label())
         || !valid_card_id(&card_id)
         || room.kind != RoomKind::Manager
         || room.session.is_some()
@@ -581,7 +581,7 @@ pub async fn manager_secret_drop_reveal<R: Runtime>(
     card_id: String,
     room: RoomRef,
 ) -> Result<SecretDropReveal, String> {
-    if window.label() != super::LABEL
+    if !super::is_manager_label(window.label())
         || !valid_card_id(&card_id)
         || room.kind != RoomKind::Manager
         || room.session.is_some()
@@ -681,7 +681,7 @@ pub async fn manager_secret_drop_reveal<R: Runtime>(
 pub async fn manager_secret_drop_retry_save<R: Runtime>(
     window: Webview<R>, app: AppHandle<R>, card_id: String, room: RoomRef,
 ) -> Result<SecretDropReveal, String> {
-    if window.label() != super::LABEL || !valid_card_id(&card_id) || room.kind != RoomKind::Manager || room.session.is_some() {
+    if !super::is_manager_label(window.label()) || !valid_card_id(&card_id) || room.kind != RoomKind::Manager || room.session.is_some() {
         return Err("invalid secret card".into());
     }
     let relay = super::relay_of(&app)?;
@@ -708,7 +708,7 @@ pub async fn manager_secret_drop_retry_save<R: Runtime>(
 /// No bearer URL or revealed content crosses this command boundary.
 #[tauri::command]
 pub async fn manager_secret_drop_reauth<R: Runtime>(window: Webview<R>) -> Result<(), String> {
-    if window.label() != super::LABEL {
+    if !super::is_manager_label(window.label()) {
         return Err("invalid Manager window".into());
     }
     super::blocking(super::presence::confirm_secret_reveal).await

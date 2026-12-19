@@ -57,7 +57,7 @@
 					needs,
 				},
 			]"
-			@click="$emit('select')"
+			@click="onRowClick"
 		>
 			<Avatar :agent="info.agent" :state="info.state" />
 			<span class="cm2">
@@ -120,6 +120,7 @@
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
+	import { isPopoutClick } from '../chatWindow';
 	import type { RoomInfo } from '../types';
 	import Avatar from './Avatar.vue';
 	import Icon from './Icon.vue';
@@ -147,6 +148,7 @@
 		},
 		emits: [
 			'select',
+			'open-in-window',
 			'toggle-menu',
 			'update:renameDraft',
 			'commit-rename',
@@ -163,6 +165,14 @@
 		methods: {
 			contextFull,
 			contextLevel,
+			onRowClick(event: MouseEvent) {
+				if (isPopoutClick(event)) {
+					event.preventDefault();
+					this.$emit('open-in-window');
+					return;
+				}
+				this.$emit('select');
+			},
 			focusRename() {
 				void this.$nextTick(() => {
 					const el = this.$refs.renameInput as HTMLInputElement | undefined;

@@ -1,89 +1,92 @@
 <template>
 	<div class="manager app-shell" :style="shellStyle">
-		<aside class="side">
-			<div
-				class="side-titlebar"
-				data-tauri-drag-region
-				aria-hidden="true"
-			></div>
-			<div class="top" data-tauri-drag-region>
-				<b data-tauri-drag-region>{{ $t('manager.list.label') }}</b>
-				<div class="top-actions">
-					<DockBackButton screen="manager" icon-only />
-					<button
-						type="button"
-						class="btn pri sm"
-						@click="store.openNewSession()"
-					>
-						{{ $t('manager.list.newSession') }}
-					</button>
-					<button
-						type="button"
-						class="ibd"
-						:aria-label="$t('manager.trust.devices.open')"
-						:title="$t('manager.trust.devices.open')"
-						@click="trust.openPanel()"
-					>
-						<Icon name="gear" />
-					</button>
+		<template v-if="!sidebarCollapsed">
+			<aside class="side">
+				<div
+					class="side-titlebar"
+					data-tauri-drag-region
+					aria-hidden="true"
+				></div>
+				<div class="top" data-tauri-drag-region>
+					<b data-tauri-drag-region>{{ $t('manager.list.label') }}</b>
+					<div class="top-actions">
+						<DockBackButton v-if="!popoutMode" screen="manager" icon-only />
+						<button
+							type="button"
+							class="btn pri sm"
+							@click="store.openNewSession()"
+						>
+							{{ $t('manager.list.newSession') }}
+						</button>
+						<button
+							type="button"
+							class="ibd"
+							:aria-label="$t('manager.trust.devices.open')"
+							:title="$t('manager.trust.devices.open')"
+							@click="trust.openPanel()"
+						>
+							<Icon name="gear" />
+						</button>
+					</div>
 				</div>
-			</div>
-			<button type="button" class="sidesrch" @click="store.openSearch()">
-				<Icon name="search" />
-				<span>{{ $t('manager.search.placeholder') }}</span>
-				<kbd>&#8984;K</kbd>
-			</button>
-			<p v-if="sharedWithPhone" class="mgr-share">
-				{{ $t('manager.list.sharedWithPhone') }}
-			</p>
-			<ConnectFollowers
-				:followers="followers.followers.length"
-				:pending="followers.pendingCount(pairing.machines)"
-				:busy="followers.busy"
-				:hints="followers.scopeHints"
-				:results="followers.results"
-				@connect="followers.connect()"
-			/>
-			<RemotePolicy
-				:leaders="remotePolicy.leaders"
-				:machines="pairing.machines"
-				:busy="remotePolicy.busy"
-				:error="remotePolicy.error"
-				@toggle="remotePolicy.setAsk"
-			/>
-			<PermitPolicy
-				v-if="permitPolicy.showInline && !trust.panelOpen"
-				:value="permitPolicy.desktop"
-				:warning="permitPolicy.warning"
-				:outdated="permitPolicy.outdated"
-				:busy="permitPolicy.busy"
-				:error="permitPolicy.error"
-				@change="permitPolicy.setDesktop"
-			/>
-			<ChatList
-				:rooms="store.rooms"
-				:machines="pairing.machines"
-				:active-key="store.activeKey ?? undefined"
-				:unread="store.unreadByRoom"
-				:busy="store.control.busy"
-				:manager-start-busy="store.managerStart.busy"
-				:open-decisions="roomCardIds.length"
-				:artifact-count="artifacts.length"
-				:questions-open="questionsOpen"
-				:talk-active="talk.active"
-				:manul-visible="manulVisible"
-				:ptt-active="talk.pttActive"
-				:ptt-hotkey="sttSettings.settings.pttHotkey"
-				:pinned-keys="pinnedRoomKeys"
-				@select="store.select"
-				@new-session="store.openNewSession($event)"
-				@room-action="onSidebarRoomAction"
-				@rename="onSidebarRename"
-				@toggle-pin="togglePinRoom"
-				@ptt-start="onSidebarPttStart"
-				@ptt-end="onSidebarPttEnd"
-			/>
-		</aside>
+				<button type="button" class="sidesrch" @click="store.openSearch()">
+					<Icon name="search" />
+					<span>{{ $t('manager.search.placeholder') }}</span>
+					<kbd>&#8984;K</kbd>
+				</button>
+				<p v-if="sharedWithPhone" class="mgr-share">
+					{{ $t('manager.list.sharedWithPhone') }}
+				</p>
+				<ConnectFollowers
+					:followers="followers.followers.length"
+					:pending="followers.pendingCount(pairing.machines)"
+					:busy="followers.busy"
+					:hints="followers.scopeHints"
+					:results="followers.results"
+					@connect="followers.connect()"
+				/>
+				<RemotePolicy
+					:leaders="remotePolicy.leaders"
+					:machines="pairing.machines"
+					:busy="remotePolicy.busy"
+					:error="remotePolicy.error"
+					@toggle="remotePolicy.setAsk"
+				/>
+				<PermitPolicy
+					v-if="permitPolicy.showInline && !trust.panelOpen"
+					:value="permitPolicy.desktop"
+					:warning="permitPolicy.warning"
+					:outdated="permitPolicy.outdated"
+					:busy="permitPolicy.busy"
+					:error="permitPolicy.error"
+					@change="permitPolicy.setDesktop"
+				/>
+				<ChatList
+					:rooms="store.rooms"
+					:machines="pairing.machines"
+					:active-key="store.activeKey ?? undefined"
+					:unread="store.unreadByRoom"
+					:busy="store.control.busy"
+					:manager-start-busy="store.managerStart.busy"
+					:open-decisions="roomCardIds.length"
+					:artifact-count="artifacts.length"
+					:questions-open="questionsOpen"
+					:talk-active="talk.active"
+					:manul-visible="manulVisible"
+					:ptt-active="talk.pttActive"
+					:ptt-hotkey="sttSettings.settings.pttHotkey"
+					:pinned-keys="pinnedRoomKeys"
+					@select="onSelectRoom"
+					@open-in-window="openRoomInWindow"
+					@new-session="store.openNewSession($event)"
+					@room-action="onSidebarRoomAction"
+					@rename="onSidebarRename"
+					@toggle-pin="togglePinRoom"
+					@ptt-start="onSidebarPttStart"
+					@ptt-end="onSidebarPttEnd"
+				/>
+			</aside>
+		</template>
 		<section
 			class="main"
 			:class="{
@@ -119,6 +122,11 @@
 				:pinned="
 					!!(store.activeKey && pinnedRoomKeys.includes(store.activeKey))
 				"
+				:can-open-in-window="!popoutMode"
+				:show-sidebar-toggle="popoutMode"
+				:sidebar-open="!sidebarCollapsed"
+				@open-in-window="store.activeKey && openRoomInWindow(store.activeKey)"
+				@toggle-sidebar="sidebarCollapsed = !sidebarCollapsed"
 				@update:view-mode="setViewMode"
 				@start-manager="onHeaderStartManager"
 				@restart-manager="onRestartManager"
@@ -590,6 +598,7 @@
 			:live="live"
 		/>
 		<div
+			v-if="!sidebarCollapsed"
 			class="rz rz-left"
 			role="separator"
 			aria-orientation="vertical"
@@ -892,6 +901,11 @@
 	import { dialogRefOf, liveDialogFor } from './dialogRefs';
 	import { useFollowersStore } from './followersStore';
 	import { copyText, renderBody } from './format';
+	import {
+		openManagerChatWindow,
+		parsePopoutParams,
+		setChatWindowTitle,
+	} from './chatWindow';
 	import { handoffChain } from './handoff';
 	import { loadResetSeen, saveResetSeen, unseenResetAt } from './historyReset';
 	import { sharedWithPhone } from './machineTree';
@@ -1087,6 +1101,7 @@
 						this.leftW,
 						this.rightW,
 						this.viewport,
+						!this.sidebarCollapsed,
 					),
 				};
 			},
@@ -1322,7 +1337,13 @@
 			},
 		},
 		data() {
+			const popout = parsePopoutParams();
 			return {
+				popoutMode: popout.popout,
+				popoutRoomKey: popout.popout ? popout.roomKey : null,
+				pendingPopoutRoomKey: popout.roomKey,
+				selectingPopoutRoom: false,
+				sidebarCollapsed: popout.popout,
 				sidebarPttGen: 0,
 				sidebarPttHolding: false,
 				wantLeft: loadWidth('left'),
@@ -1384,6 +1405,7 @@
 		watch: {
 			'store.rooms'() {
 				this.applyFocusSession();
+				this.applyPopoutRoom();
 				void this.applyStagedDraft();
 				this.voiceCall.syncRooms(this.store.rooms);
 				this.syncManulRoomEvents();
@@ -1413,6 +1435,9 @@
 				}
 			},
 			'store.activeKey'() {
+				if (this.popoutMode) {
+					void setChatWindowTitle(this.activeTitle);
+				}
 				void this.refreshRoomCards();
 				talkMode.onRoomChanged();
 				closeOpenInMenu();
@@ -1444,6 +1469,11 @@
 			canPty(next: boolean) {
 				if (!next && this.viewMode === 'pty') {
 					this.viewMode = 'chat';
+				}
+			},
+			activeTitle(next: string) {
+				if (this.popoutMode) {
+					void setChatWindowTitle(next);
 				}
 			},
 			messages(next: ChatMessage[], prev: ChatMessage[]) {
@@ -1496,22 +1526,30 @@
 				void this.store.refreshActive();
 				void this.pairing.refreshMachines();
 			});
-			void this.store.init();
+			void this.store.init({
+				initialRoomKey: this.pendingPopoutRoomKey,
+				lockedRoomKey: this.popoutRoomKey,
+				persistPlace: !this.popoutMode,
+			});
 			void this.store.loadManagerAgents();
-			void this.takeFocusSession();
-			void this.takeStagedDraft();
-			void onManagerFocusRoom(() => void this.takeFocusSession())
-				.then((off) => {
-					if (this.gone) off();
-					else this.unlistenFocusRoom = off;
-				})
-				.catch(() => undefined);
-			void onManagerStageDraft(() => void this.takeStagedDraft())
-				.then((off) => {
-					if (this.gone) off();
-					else this.unlistenStageDraft = off;
-				})
-				.catch(() => undefined);
+			if (this.popoutMode) {
+				void setChatWindowTitle(this.activeTitle);
+			} else {
+				void this.takeFocusSession();
+				void this.takeStagedDraft();
+				void onManagerFocusRoom(() => void this.takeFocusSession())
+					.then((off) => {
+						if (this.gone) off();
+						else this.unlistenFocusRoom = off;
+					})
+					.catch(() => undefined);
+				void onManagerStageDraft(() => void this.takeStagedDraft())
+					.then((off) => {
+						if (this.gone) off();
+						else this.unlistenStageDraft = off;
+					})
+					.catch(() => undefined);
+			}
 			void onDecisionsChanged(() => void this.refreshRoomCards())
 				.then((off) => {
 					if (this.gone) off();
@@ -1594,6 +1632,38 @@
 				if (!key) return;
 				this.focusSession = null;
 				void this.store.select(key);
+			},
+			applyPopoutRoom() {
+				const key = this.popoutRoomKey ?? this.pendingPopoutRoomKey;
+				if (!key || this.selectingPopoutRoom) return;
+				if (this.store.activeKey === key) {
+					this.pendingPopoutRoomKey = null;
+					return;
+				}
+				if (!this.store.rooms.some((r) => roomKey(r.room) === key)) return;
+				this.pendingPopoutRoomKey = null;
+				this.selectingPopoutRoom = true;
+				void this.store.select(key).finally(() => {
+					this.selectingPopoutRoom = false;
+				});
+			},
+			onSelectRoom(key: string) {
+				if (
+					this.popoutMode &&
+					this.popoutRoomKey &&
+					key !== this.popoutRoomKey
+				) {
+					this.openRoomInWindow(key);
+					return;
+				}
+				void this.store.select(key);
+			},
+			openRoomInWindow(key: string) {
+				const info = this.store.rooms.find((r) => roomKey(r.room) === key);
+				const title = info ? this.roomTitle(info) : null;
+				void openManagerChatWindow({ roomKey: key, title }).catch(() => {
+					/* desktop window open errors are non-fatal */
+				});
 			},
 			async takeStagedDraft() {
 				if (this.drainingStagedDrafts) {
@@ -2225,7 +2295,7 @@
 				return live ? roomKey(live.room.room) : '';
 			},
 			openRoom(room: RoomRef) {
-				void this.store.select(roomKey(room));
+				this.onSelectRoom(roomKey(room));
 			},
 			onKey(e: KeyboardEvent) {
 				if (this.store.mention.open) {
@@ -2268,6 +2338,15 @@
 			},
 			async onHit(hit: Parameters<typeof this.store.jumpToHit>[0]) {
 				this.store.closeSearch();
+				const hitKey = roomKey(hit.room);
+				if (
+					this.popoutMode &&
+					this.popoutRoomKey &&
+					hitKey !== this.popoutRoomKey
+				) {
+					this.openRoomInWindow(hitKey);
+					return;
+				}
 				await this.store.jumpToHit(hit);
 			},
 			copy(text: string) {
@@ -2312,6 +2391,10 @@
 				action: RoomMenuAction;
 			}) {
 				const { key, action } = payload;
+				if (action === 'open-in-window') {
+					this.openRoomInWindow(key);
+					return;
+				}
 				if (action === 'switch') {
 					this.store.openSwitch(key);
 					return;

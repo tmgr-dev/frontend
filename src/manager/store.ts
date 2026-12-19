@@ -786,6 +786,8 @@ export const createManagerStore = (api: ManagerApi) => {
 	let quoteSeq = 0;
 	let pendingReplySeq = 0;
 	let trackedDraft = '';
+	let persistPlace = true;
+	let lockedRoomKey: string | null = null;
 
 	function insertPendingReply(
 		input: NewPendingReply,
@@ -1372,7 +1374,15 @@ export const createManagerStore = (api: ManagerApi) => {
 			}
 		},
 
-		async init() {
+		async init(options?: {
+			initialRoomKey?: string | null;
+			lockedRoomKey?: string | null;
+			persistPlace?: boolean;
+		}) {
+			if (options?.persistPlace !== undefined) {
+				persistPlace = options.persistPlace;
+			}
+			lockedRoomKey = options?.lockedRoomKey?.trim() || null;
 			await api.onActivity((event) => {
 				activityRoomGen.set(roomKey(event.room), ++activityGen);
 				store.ingestActivity(event);
@@ -1386,11 +1396,28 @@ export const createManagerStore = (api: ManagerApi) => {
 				),
 			);
 			await api.onReceipt?.((receipt) => store.ingestReceipt(receipt));
+			if (lockedRoomKey) {
+				const bound = store.rooms.find(
+					(r) => roomKey(r.room) === lockedRoomKey,
+				);
+				if (bound && !store.activeKey) await store.select(roomKey(bound.room));
+				return;
+			}
 			const first = store.rooms[0];
-			const last = readPlace(MANAGER_PLACE_KEY, (v) =>
-				typeof v === 'string' ? v : null,
-			);
-			const start = store.rooms.find((r) => roomKey(r.room) === last) ?? first;
+			const requested = options?.initialRoomKey?.trim() || null;
+			const last = persistPlace
+				? readPlace(MANAGER_PLACE_KEY, (v) =>
+						typeof v === 'string' ? v : null,
+					)
+				: null;
+			const start =
+				(requested
+					? store.rooms.find((r) => roomKey(r.room) === requested)
+					: undefined) ??
+				(last
+					? store.rooms.find((r) => roomKey(r.room) === last)
+					: undefined) ??
+				first;
 			if (start && !store.activeKey) await store.select(roomKey(start.room));
 		},
 
@@ -1466,11 +1493,12 @@ export const createManagerStore = (api: ManagerApi) => {
 		},
 
 		async rebindActiveRoom(oldKey: string, nextKey: string) {
+			if (lockedRoomKey && nextKey !== lockedRoomKey) return;
 			if (store.activeKey !== oldKey || oldKey === nextKey) return;
 			const room = store.roomRef(nextKey);
 			if (!room) return;
 			store.activeKey = nextKey;
-			writePlace(MANAGER_PLACE_KEY, nextKey);
+			if (persistPlace) writePlace(MANAGER_PLACE_KEY, nextKey);
 			const oldRev = draftRevByRoom.get(oldKey);
 			if (oldRev !== undefined) draftRevByRoom.set(nextKey, oldRev);
 			draftRevByRoom.delete(oldKey);
@@ -1540,7 +1568,10 @@ export const createManagerStore = (api: ManagerApi) => {
 		},
 
 		async select(rawKey: string) {
-			const key = resolveLatestSuccessorKey(store.rooms, rawKey);
+			if (lockedRoomKey && rawKey !== lockedRoomKey) return;
+			const key = lockedRoomKey
+				? rawKey
+				: resolveLatestSuccessorKey(store.rooms, rawKey);
 			const room = store.roomRef(key);
 			if (!room) return;
 			const prevKey = store.activeKey;
@@ -1577,7 +1608,7 @@ export const createManagerStore = (api: ManagerApi) => {
 				}
 			}
 			store.activeKey = key;
-			writePlace(MANAGER_PLACE_KEY, key);
+			if (persistPlace) writePlace(MANAGER_PLACE_KEY, key);
 			if (switching) {
 				if (rawKey !== key && store.draftsByRoom[rawKey]) {
 					const rawDraft = store.draftsByRoom[rawKey];
@@ -2835,7 +2866,7 @@ export const createManagerStore = (api: ManagerApi) => {
 					store.activeKey = null;
 					pruneUnusedHeldFiles();
 					revokeUnusedPreviews();
-					if (first) await store.select(roomKey(first.room));
+					if (first && !lockedRoomKey) await store.select(roomKey(first.room));
 				} else {
 					pruneUnusedHeldFiles();
 					revokeUnusedPreviews();

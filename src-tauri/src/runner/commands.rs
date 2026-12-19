@@ -508,7 +508,7 @@ pub async fn runner_term_detach<R: Runtime>(window: WebviewWindow<R>, runner: St
 }
 
 fn require_manager_webview<R: Runtime>(webview: &tauri::Webview<R>) -> Result<(), String> {
-  if webview.label() != "manager" {
+  if !crate::manager::is_manager_label(webview.label()) {
     return Err("not allowed from this window".to_owned());
   }
   Ok(())

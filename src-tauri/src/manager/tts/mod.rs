@@ -16,9 +16,9 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::ipc::Response;
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 
-use super::LABEL;
+use super::emit_to_manager_windows;
 use pack::Lang;
 
 const MAX_TEXT_CHARS: usize = 2000;
@@ -119,7 +119,7 @@ pub async fn tts_install<R: Runtime>(app: AppHandle<R>, lang: Option<String>) ->
   let result = pack::install(&dir, spec.base_url, spec.files, &cancel, &move |received, total| {
     let percent = (received * 100).checked_div(total).unwrap_or(0);
     if last_percent.swap(percent, Ordering::Relaxed) != percent {
-      let _ = emitter.emit_to(LABEL, PROGRESS_EVENT, Progress { lang: lang.code(), received, total });
+      emit_to_manager_windows(&emitter, PROGRESS_EVENT, Progress { lang: lang.code(), received, total });
     }
   })
   .await;

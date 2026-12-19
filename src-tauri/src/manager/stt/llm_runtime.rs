@@ -11,11 +11,11 @@ use std::time::{Duration, Instant};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 use url::Url;
 use zeroize::Zeroizing;
 
-use super::super::LABEL;
+use super::super::emit_to_manager_windows;
 use super::cloud;
 
 pub const LLM_PROGRESS_EVENT: &str = "manager://llm-progress";
@@ -983,8 +983,8 @@ fn progress_emitter<R: Runtime>(app: &AppHandle<R>, target: String) -> impl Fn(u
   move |received, total| {
     let percent = (received * 100).checked_div(total).unwrap_or(0);
     if last_percent.swap(percent, Ordering::Relaxed) != percent {
-      let _ = emitter.emit_to(
-        LABEL,
+      emit_to_manager_windows(
+        &emitter,
         LLM_PROGRESS_EVENT,
         LlmProgressPayload {
           target: target.clone(),
