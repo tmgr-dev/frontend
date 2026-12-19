@@ -31,6 +31,7 @@ export const railKeysFor = (
 		: RAIL_KEYS;
 
 export const RAIL_STORAGE_KEY = 'tmgr.rail.collapsed';
+export const LAST_SCREEN_STORAGE_KEY = 'tmgr:desktop:lastScreen';
 
 export const RAIL_WIDTH = { expanded: 72, collapsed: 52 } as const;
 
@@ -58,6 +59,9 @@ export const RAIL_HOTKEY_LETTER: Record<RailKey, string> = {
 
 export const isRailKey = (value: unknown): value is RailKey =>
 	typeof value === 'string' && (RAIL_KEYS as readonly string[]).includes(value);
+
+export const isDockedScreen = (value: unknown): value is DockedScreen =>
+	(DOCKED_SCREENS as readonly unknown[]).includes(value);
 
 export const railKeyFromHotkey = (event: {
 	code: string;
@@ -183,6 +187,41 @@ export const writeRailCollapsed = (collapsed: boolean): void => {
 	} catch {
 		return;
 	}
+};
+
+export const readLastScreen = (): RailKey | null => {
+	try {
+		const value = localStorage.getItem(LAST_SCREEN_STORAGE_KEY);
+		return isRailKey(value) ? value : null;
+	} catch {
+		return null;
+	}
+};
+
+export const writeLastScreen = (screen: RailKey): void => {
+	try {
+		localStorage.setItem(LAST_SCREEN_STORAGE_KEY, screen);
+	} catch {
+		return;
+	}
+};
+
+export const shouldRestoreDockedScreen = (input: {
+	saved: RailKey | null;
+	railKeys: readonly RailKey[];
+	active: DockedScreen | null;
+	popped: readonly DockedScreen[];
+	isMacLike: boolean;
+	hasDeepLink: boolean;
+	userInteracted: boolean;
+}): DockedScreen | null => {
+	if (!input.isMacLike || input.hasDeepLink || input.userInteracted)
+		return null;
+	if (input.active !== null) return null;
+	if (!isDockedScreen(input.saved)) return null;
+	if (!input.railKeys.includes(input.saved)) return null;
+	if (input.popped.includes(input.saved)) return null;
+	return input.saved;
 };
 
 export const railWidthPx = (collapsed: boolean): string =>

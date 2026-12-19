@@ -267,7 +267,7 @@ pub(crate) fn updater_enabled() -> bool {
 pub fn run() {
   let builder = tauri::Builder::default();
   #[cfg(any(windows, target_os = "linux"))]
-  let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| tray::show_main(app)));
+  let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| tray::show_main_keep_docked(app)));
   let builder = builder
     .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(StateFlags::all() & !StateFlags::VISIBLE).build())
     .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
@@ -781,7 +781,7 @@ pub fn run() {
         log::info!("[window] started hidden (launch at login)");
       } else if update_relaunch::is_fresh(marker_age) {
         log::info!("[window] shown after update");
-        tray::show_main(app.handle());
+        tray::show_main_keep_docked(app.handle());
       } else {
         window.show()?;
       }
@@ -851,7 +851,7 @@ pub fn run() {
       }
       #[cfg(target_os = "macos")]
       if let RunEvent::Reopen { .. } = event {
-        tray::show_main(app);
+        tray::show_main_keep_docked(app);
       }
       #[cfg(target_os = "macos")]
       if let RunEvent::Exit = event {

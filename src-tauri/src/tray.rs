@@ -459,6 +459,7 @@ pub fn show_main_keep_docked<R: Runtime>(app: &AppHandle<R>) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+    crate::screens::focus_active_docked(app);
   }
 }
 
@@ -553,7 +554,7 @@ pub(crate) fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     return;
   }
   match id {
-    "open" => show_main(app),
+    "open" => show_main_keep_docked(app),
     crate::walk::TRAY_ITEM_ID => crate::walk::emit_toggle(app),
     #[cfg(unix)]
     crate::decisions::TRAY_ID => crate::screens::show(app, crate::screens::Screen::Decisions),

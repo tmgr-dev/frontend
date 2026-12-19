@@ -199,6 +199,10 @@ impl Suspension {
     true
   }
 
+  fn is_active(&self) -> bool {
+    self.0.is_some()
+  }
+
   fn take(&mut self) -> Option<Screen> {
     self.0.take().map(|(screen, _)| screen)
   }
@@ -300,6 +304,29 @@ fn active_screen<R: Runtime>(app: &AppHandle<R>) -> Option<Screen> {
 
 fn should_release(active: Option<Screen>) -> bool {
   active.is_some()
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn focus_target(active: Option<Screen>, suspended: bool) -> Option<&'static str> {
+  if suspended {
+    return None;
+  }
+  active.and_then(Screen::docked_label)
+}
+
+pub fn focus_active_docked<R: Runtime>(app: &AppHandle<R>) {
+  #[cfg(target_os = "macos")]
+  {
+    let Some(state) = app.try_state::<ScreensState>() else { return };
+    let suspended = state.suspension.lock().unwrap_or_else(|e| e.into_inner()).is_active();
+    if let Some(label) = focus_target(active_screen(app), suspended) {
+      if let Some(webview) = app.get_webview(label) {
+        let _ = webview.set_focus();
+      }
+    }
+  }
+  #[cfg(not(target_os = "macos"))]
+  let _ = app;
 }
 
 pub fn release_docked<R: Runtime>(app: &AppHandle<R>) {
@@ -937,6 +964,17 @@ mod tests {
     assert!(!should_release(None));
     for screen in DOCKED {
       assert!(should_release(Some(screen)));
+    }
+  }
+
+  #[test]
+  fn focus_target_returns_docked_label_only_when_active_and_not_suspended() {
+    assert_eq!(focus_target(None, false), None);
+    assert_eq!(focus_target(Some(Screen::Tasks), false), None);
+    assert_eq!(focus_target(Some(Screen::Pages), false), None);
+    for screen in DOCKED {
+      assert_eq!(focus_target(Some(screen), false), screen.docked_label());
+      assert_eq!(focus_target(Some(screen), true), None);
     }
   }
 

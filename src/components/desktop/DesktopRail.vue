@@ -65,18 +65,18 @@
 </template>
 
 <script lang="ts">
-	import { t } from '@/i18n';
-	import store from '@/store';
 	import {
 		DECISIONS_TABS_EVENT,
 		parseDecisionsTabs,
 		selectDecisionsTab,
 	} from '@/decisions/titlebarTabs';
+	import { t } from '@/i18n';
 	import {
 		OUTBOX_HEADER_EVENT,
 		parseOutboxHeader,
 		sendOutboxHeaderAction,
 	} from '@/outbox/titlebarHeader';
+	import store from '@/store';
 	import {
 		parseTerminalHeader,
 		sendTerminalHeaderAction,
@@ -86,6 +86,7 @@
 		desktopPlatform,
 		hasNativeTitleBar,
 		isDesktopApp,
+		isMacLike,
 	} from '@/utils/desktop';
 	import {
 		ChevronsLeft,
@@ -108,26 +109,6 @@
 	} from 'vue';
 	import { useRoute, useRouter } from 'vue-router';
 	import {
-		isCollapseHotkey,
-		isRailChordHeld,
-		isRailItemActive,
-		isRailItemPopped,
-		isRailKey,
-		normalizeBadgeCount,
-		parseActiveScreen,
-		parsePoppedScreens,
-		parseScreenTitle,
-		RAIL_HOTKEY_LETTER,
-		railKeysFor,
-		railKeyFromHotkey,
-		railRoute,
-		railWidthPx,
-		readRailCollapsed,
-		screensLayoutArgs,
-		writeRailCollapsed,
-		type RailKey,
-	} from './rail/railState';
-	import {
 		activeScreen,
 		decisionsTabs,
 		outboxHeader,
@@ -138,6 +119,30 @@
 		terminalTitle,
 	} from './rail/activeScreen';
 	import { railBottomEl, railCollapsed } from './rail/railHost';
+	import {
+		isCollapseHotkey,
+		isRailChordHeld,
+		isRailItemActive,
+		isRailItemPopped,
+		isRailKey,
+		normalizeBadgeCount,
+		parseActiveScreen,
+		parsePoppedScreens,
+		parseScreenTitle,
+		RAIL_HOTKEY_LETTER,
+		railKeyFromHotkey,
+		railKeysFor,
+		railRoute,
+		railWidthPx,
+		readLastScreen,
+		readRailCollapsed,
+		screenForRoute,
+		screensLayoutArgs,
+		shouldRestoreDockedScreen,
+		writeLastScreen,
+		writeRailCollapsed,
+		type RailKey,
+	} from './rail/railState';
 	import { showScreen } from './rail/screenCommands';
 	import {
 		placeSectionOf,
@@ -188,6 +193,18 @@
 			return 0;
 		}
 	};
+
+	const hasStartupDeepLink = async (): Promise<boolean> => {
+		try {
+			const { getCurrent } = await import('@tauri-apps/plugin-deep-link');
+			const urls = await getCurrent();
+			return Array.isArray(urls) && urls.length > 0;
+		} catch {
+			return false;
+		}
+	};
+
+	let startupRestoreDone = false;
 
 	export default defineComponent({
 		name: 'DesktopRail',
@@ -254,6 +271,13 @@
 				workspaceCode.value,
 			);
 
+			const initialSavedScreen = readLastScreen();
+			const deepLinkCheck = isDesktopApp()
+				? hasStartupDeepLink()
+				: Promise.resolve(false);
+			let activeChanged = false;
+			let activation = 0;
+
 			let landingDone = false;
 			watch(
 				[() => route.name, workspaceCode],
@@ -261,6 +285,25 @@
 					if (landingDone) return;
 					if (name === 'WorkspaceDashboard' && code) {
 						landingDone = true;
+						if (initialSavedScreen === 'pages') {
+							void deepLinkCheck.then((hasDeepLink) => {
+								if (
+									disposed ||
+									hasDeepLink ||
+									activation > 0 ||
+									activeChanged ||
+									activeScreen.value ||
+									route.name !== 'WorkspaceDashboard'
+								) {
+									return;
+								}
+								const landing =
+									savedPlace('pages', code, sectionOfPath) ??
+									railRoute('pages', code);
+								if (landing) void router.replace(landing).catch(() => {});
+							});
+							return;
+						}
 						const landing = savedPlace('tasks', code, sectionOfPath);
 						if (landing) void router.replace(landing).catch(() => {});
 					} else if (name && name !== 'Dashboard') {
@@ -270,7 +313,6 @@
 				{ immediate: true },
 			);
 
-			let activation = 0;
 			const activate = (key: RailKey) => {
 				if (!railKeys.includes(key)) return;
 				activation += 1;
@@ -294,11 +336,15 @@
 						.then(() => nextTick())
 						.then(() => new Promise((r) => requestAnimationFrame(r)))
 						.then(() => {
-							if (seq === activation) return showScreen(key);
+							if (seq === activation) {
+								writeLastScreen(key);
+								return showScreen(key);
+							}
 						});
 					return;
 				}
 				if (key === 'tasks' || key === 'pages') return;
+				writeLastScreen(key);
 				void showScreen(key);
 			};
 
@@ -411,9 +457,9 @@
 					observer.observe(railEl.value);
 					keep(() => observer.disconnect());
 				}
-				void suspendDocked(false);
-				void sendLayout(collapsed.value);
-				void syncPoppedScreens();
+				const suspendReady = suspendDocked(false);
+				const layoutReady = sendLayout(collapsed.value);
+				const poppedReady = syncPoppedScreens();
 				void syncCount(
 					'decisions://changed',
 					'decisions_open_count',
@@ -424,13 +470,25 @@
 					'outbox_pending_count',
 					(count) => (pendingOutbox.value = count),
 				);
-				void (async () => {
+				const listenersReady = (async () => {
 					try {
 						const { listen } = await import('@tauri-apps/api/event');
 						keep(await listen('rail://toggle', () => toggleCollapsed()));
 						keep(
 							await listen<unknown>('screens://active', (e) => {
-								activeScreen.value = parseActiveScreen(e.payload);
+								activeChanged = true;
+								const next = parseActiveScreen(e.payload);
+								const prev = activeScreen.value;
+								activeScreen.value = next;
+								if (next) {
+									writeLastScreen(next);
+								} else if (prev) {
+									writeLastScreen(
+										screenForRoute(route.name as string | undefined) === 'pages'
+											? 'pages'
+											: 'tasks',
+									);
+								}
 							}),
 						);
 						keep(
@@ -472,6 +530,28 @@
 						() => undefined,
 					);
 				})();
+				if (!startupRestoreDone) {
+					startupRestoreDone = true;
+					void Promise.all([
+						listenersReady,
+						suspendReady,
+						layoutReady,
+						poppedReady,
+						deepLinkCheck,
+					]).then(([, , , , hasDeepLink]) => {
+						if (disposed) return;
+						const target = shouldRestoreDockedScreen({
+							saved: initialSavedScreen,
+							railKeys,
+							active: activeScreen.value,
+							popped: poppedScreens.value,
+							isMacLike: isMacLike(desktopPlatform()),
+							hasDeepLink,
+							userInteracted: activation > 0 || activeChanged,
+						});
+						if (target) void showScreen(target);
+					});
+				}
 			});
 
 			onBeforeUnmount(() => {
