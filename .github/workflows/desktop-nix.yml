@@ -1,6 +1,7 @@
 name: Desktop Nix
 
 on:
+  # zizmor: ignore[dangerous-triggers] checks out trusted master and validates version against strict semver regex
   workflow_run:
     workflows: ['Desktop release']
     types: [completed]
@@ -27,6 +28,7 @@ jobs:
        startsWith(github.event.workflow_run.head_branch, 'desktop-v'))
     steps:
       - name: resolve version
+        id: resolve
         env:
           INPUT_VERSION: ${{ inputs.version }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
@@ -37,11 +39,12 @@ jobs:
             echo "::error::'$RAW' is not a desktop version"
             exit 1
           fi
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: master
+          persist-credentials: false
 
       - uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7 # v31
         with:
@@ -49,6 +52,8 @@ jobs:
             experimental-features = nix-command flakes
 
       - name: bump nix/source.json
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
         run: scripts/nix-bump.sh "$VERSION"
 
       - name: build
@@ -63,6 +68,9 @@ jobs:
           fi
 
       - name: commit
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if git diff --quiet -- nix/source.json; then
             echo "nix/source.json already up to date"
@@ -72,5 +80,6 @@ jobs:
           git config user.email "41898589+github-actions[bot]@users.noreply.github.com"
           git add nix/source.json
           git commit -m "chore(nix): tmgr $VERSION"
-          git pull --rebase origin master
-          git push origin HEAD:master
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" pull --rebase origin master
+          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" push origin HEAD:master

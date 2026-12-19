@@ -1,0 +1,39 @@
+{
+	"$schema": "./node_modules/oxlint/configuration_schema.json",
+	"plugins": ["typescript", "vue", "unicorn", "oxc"],
+	"categories": {
+		"correctness": "error"
+	},
+	"rules": {
+		"eslint/no-debugger": "error",
+		"eslint/no-control-regex": "off",
+		"eslint/no-misleading-character-class": "off",
+		"eslint/no-constant-binary-expression": "warn",
+		"eslint/no-constant-condition": "warn",
+		"eslint/no-extra-boolean-cast": "warn",
+		"eslint/no-unsafe-finally": "warn",
+		"eslint/no-unused-vars": "warn",
+		"eslint/no-useless-escape": "warn",
+		"eslint/require-yield": "warn",
+		"oxc/const-comparisons": "warn",
+		"typescript/no-this-alias": "warn",
+		"typescript/no-wrapper-object-types": "warn",
+		"unicorn/no-new-array": "warn",
+		"unicorn/no-useless-fallback-in-spread": "warn",
+		"unicorn/no-useless-spread": "warn",
+		"unicorn/prefer-string-starts-ends-with": "warn",
+		"vue/no-dupe-keys": "warn",
+		"vue/no-reserved-component-names": "off",
+		"vue/no-reserved-keys": "warn",
+		"vue/return-in-computed-property": "warn",
+		"vue/valid-next-tick": "warn"
+	},
+	"ignorePatterns": [
+		"node_modules",
+		"dist",
+		"public",
+		"src-tauri",
+		"crates",
+		"target"
+	]
+}

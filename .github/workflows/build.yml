@@ -8,19 +8,23 @@ on:
 env:
   IMAGE_NAME: acrossoffwest/tmgr-ui
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: push docker image to hub
     runs-on: ubuntu-latest
     steps:
       - name: check repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.ref }}
+          persist-credentials: false
 
       - name: login to docker registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{secrets.DOCKERHUB_USERNAME}}
           password: ${{secrets.DOCKERHUB_TOKEN}}
@@ -32,7 +36,7 @@ jobs:
       - name: Get commit list
         id: get_commits
         run: |
-          CURRENT_TAG="${{ env.TAG_NAME }}"
+          CURRENT_TAG="$TAG_NAME"
           PREVIOUS_TAG=$(git tag --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${CURRENT_TAG}$" | head -n 1)
           if [ -z "$PREVIOUS_TAG" ]; then
             COMMITS=$(git log --pretty=format:"- %s (%an)" -10)
@@ -44,7 +48,7 @@ jobs:
           echo "EOF" >> $GITHUB_ENV
 
       - name: build and push docker image to registry
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: ./
           push: true
@@ -71,13 +75,12 @@ jobs:
           COMMITS: ${{ env.COMMITS }}
           TAG_NAME: ${{ env.TAG_NAME }}
         run: |
-          COMMITS_ESCAPED=$(echo "$COMMITS" | sed 's/"/\\"/g')
+          MSG=$(printf '❌ tmgr-ui build failed!\n🔖 Version: %s\n🕐 Time: %s\n📝 Commit: %s\n👤 Author: %s\n📋 Commits:\n%s\n🔗 Check logs: %s/%s/actions/runs/%s' \
+            "$TAG_NAME" "$(date)" "$GITHUB_SHA" "$GITHUB_ACTOR" "$COMMITS" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
+          PAYLOAD=$(jq -n --arg msg "$MSG" '{message: $msg, receivers: [-1001837078387]}')
           curl -X POST https://notifications.aow.space/ \
             -H "Content-Type: application/json" \
-            -d '{
-              "message": "❌ tmgr-ui build failed!\n🔖 Version: '"$TAG_NAME"'\n🕐 Time: '"$(date)"'\n📝 Commit: ${{ github.sha }}\n👤 Author: ${{ github.actor }}\n📋 Commits:\n'"$COMMITS_ESCAPED"'\n🔗 Check logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
-              "receivers": [-1001837078387]
-            }'
+            -d "$PAYLOAD"
 
   deploy:
     needs: [ build ]
@@ -86,10 +89,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: check repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.ref }}
+          persist-credentials: false
 
       - name: Get the tag name
         id: get_tag
@@ -98,7 +102,7 @@ jobs:
       - name: Get commit list
         id: get_commits_deploy
         run: |
-          CURRENT_TAG="${{ env.TAG_NAME }}"
+          CURRENT_TAG="$TAG_NAME"
           PREVIOUS_TAG=$(git tag --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${CURRENT_TAG}$" | head -n 1)
           if [ -z "$PREVIOUS_TAG" ]; then
             COMMITS=$(git log --pretty=format:"- %s (%an)" -10)
@@ -110,7 +114,7 @@ jobs:
           echo "EOF" >> $GITHUB_ENV
 
       - name: Update deployment file
-        run: TAG=$(echo $GITHUB_SHA | head -c7) && sed -i 's|<IMAGE>|${{ env.IMAGE_NAME }}:'${{ env.TAG_NAME }}'|' $GITHUB_WORKSPACE/config/deployment.yml
+        run: sed -i "s|<IMAGE>|${IMAGE_NAME}:${TAG_NAME}|" "$GITHUB_WORKSPACE/config/deployment.yml"
 
       - name: Create and save kube config for k8s
         run: rm -rf ~/.kube && mkdir ~/.kube && cd ~/.kube && touch config && echo "${{ secrets.HETZNER_CLUSTER_CONFIG }}" > config
@@ -149,13 +153,12 @@ jobs:
           COMMITS: ${{ env.COMMITS }}
           TAG_NAME: ${{ env.TAG_NAME }}
         run: |
-          COMMITS_ESCAPED=$(echo "$COMMITS" | sed 's/"/\\"/g')
+          MSG=$(printf '✅ tmgr-ui deployment successful!\n🔖 Version: %s\n🕐 Time: %s\n📝 Commit: %s\n👤 Author: %s\n\n📋 Commits:\n%s' \
+            "$TAG_NAME" "$(date)" "$GITHUB_SHA" "$GITHUB_ACTOR" "$COMMITS")
+          PAYLOAD=$(jq -n --arg msg "$MSG" '{message: $msg, receivers: [-1001837078387]}')
           curl -X POST https://notifications.aow.space/ \
             -H "Content-Type: application/json" \
-            -d '{
-              "message": "✅ tmgr-ui deployment successful!\n🔖 Version: '"$TAG_NAME"'\n🕐 Time: '"$(date)"'\n📝 Commit: ${{ github.sha }}\n👤 Author: ${{ github.actor }}\n\n📋 Commits:\n'"$COMMITS_ESCAPED"'",
-              "receivers": [-1001837078387]
-            }'
+            -d "$PAYLOAD"
 
       - name: Send failure notification
         if: failure()
@@ -163,10 +166,9 @@ jobs:
           COMMITS: ${{ env.COMMITS }}
           TAG_NAME: ${{ env.TAG_NAME }}
         run: |
-          COMMITS_ESCAPED=$(echo "$COMMITS" | sed 's/"/\\"/g')
+          MSG=$(printf '❌ tmgr-ui deployment failed!\n🔖 Version: %s\n🕐 Time: %s\n📝 Commit: %s\n👤 Author: %s\n📋 Commits:\n%s\n🔗 Check logs: %s/%s/actions/runs/%s' \
+            "$TAG_NAME" "$(date)" "$GITHUB_SHA" "$GITHUB_ACTOR" "$COMMITS" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
+          PAYLOAD=$(jq -n --arg msg "$MSG" '{message: $msg, receivers: [-1001837078387]}')
           curl -X POST https://notifications.aow.space/ \
             -H "Content-Type: application/json" \
-            -d '{
-              "message": "❌ tmgr-ui deployment failed!\n🔖 Version: '"$TAG_NAME"'\n🕐 Time: '"$(date)"'\n📝 Commit: ${{ github.sha }}\n👤 Author: ${{ github.actor }}\n📋 Commits:\n'"$COMMITS_ESCAPED"'\n🔗 Check logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
-              "receivers": [-1001837078387]
-            }'
+            -d "$PAYLOAD"

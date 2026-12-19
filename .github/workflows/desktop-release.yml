@@ -28,6 +28,8 @@ jobs:
       dry_run: ${{ steps.v.outputs.dry_run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - id: v
         run: |
@@ -87,6 +89,8 @@ jobs:
       DRY_RUN: ${{ needs.meta.outputs.dry_run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: linux system packages
         if: startsWith(matrix.name, 'linux')
@@ -98,12 +102,13 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-          cache: npm
+          package-manager-cache: false
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          lookup-only: true
           workspaces: |
             . -> target
             ./src-tauri -> target
@@ -367,6 +372,8 @@ jobs:
       APP_VERSION: ${{ needs.meta.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -383,9 +390,12 @@ jobs:
         id: build
 
       - name: stage snap
+        env:
+          SNAP_FILE: ${{ steps.build.outputs.snap }}
+          ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p staging
-          cp "${{ steps.build.outputs.snap }}" "staging/TMGR_${APP_VERSION}_${{ matrix.arch }}.snap"
+          cp "$SNAP_FILE" "staging/TMGR_${APP_VERSION}_${ARCH}.snap"
           ls -l staging
 
       - name: inspect snap
@@ -552,8 +562,10 @@ jobs:
       - name: find arm64 snap
         id: arm
         if: env.SNAPCRAFT_STORE_CREDENTIALS != ''
+        env:
+          APP_VERSION: ${{ needs.meta.outputs.version }}
         run: |
-          if [ -f "snap/TMGR_${{ needs.meta.outputs.version }}_arm64.snap" ]; then
+          if [ -f "snap/TMGR_${APP_VERSION}_arm64.snap" ]; then
             echo "found=true" >> "$GITHUB_OUTPUT"
           fi
 
