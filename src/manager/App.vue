@@ -188,7 +188,9 @@
 				:target-label="talkTargetLabel"
 				:bars="talk.bars"
 				:last-transcript="talk.lastTranscript"
-				:has-draft="!!store.draft.text.trim()"
+				:has-draft="
+					!!store.draft.text.trim() || store.draft.pastedBlocks.length > 0
+				"
 				:send-mode="sttSettings.settings.sendMode"
 				:auto-send-progress="talk.autoSendProgress"
 				:auto-send-remaining-ms="talk.autoSendRemainingMs"
@@ -497,6 +499,7 @@
 						:reply-to="store.replyTo ?? undefined"
 						:quotes="store.selectedQuotes"
 						:pending-replies="activePendingReplies"
+						:pasted-blocks="store.draft.pastedBlocks"
 						:attachments="store.draft.attachments"
 						:previews="store.attachmentPreviews"
 						:placeholder="composerVoicePlaceholder"
@@ -509,6 +512,9 @@
 						@remove-quote="store.removeQuote"
 						@update-pending-reply="onUpdatePendingReply"
 						@remove-pending-reply="store.removePendingReply"
+						@paste-block="store.addPastedBlock"
+						@update-pasted-block="onUpdatePastedBlock"
+						@remove-pasted-block="store.removePastedBlock"
 						@remove-attachment="store.removeAttachment"
 						@attach="pick"
 						@drop="addFiles"
@@ -894,12 +900,12 @@
 	import { copyText, renderBody } from './format';
 	import { handoffChain } from './handoff';
 	import { loadResetSeen, saveResetSeen, unseenResetAt } from './historyReset';
-	import { sharedWithPhone } from './machineTree';
 	import {
 		loadPinnedRooms,
 		savePinnedRooms,
 		toggleCollapsed,
 	} from './machineCollapse';
+	import { sharedWithPhone } from './machineTree';
 	import { loadManulVisible, saveManulVisible } from './mascot/manulPrefs';
 	import { createNumbersController } from './numbersMode';
 	import {
@@ -2615,6 +2621,9 @@
 			},
 			onUpdatePendingReply(payload: { id: string; comment: string }) {
 				this.store.updatePendingReply(payload.id, payload.comment);
+			},
+			onUpdatePastedBlock(payload: { id: string; text: string }) {
+				this.store.updatePastedBlock(payload.id, payload.text);
 			},
 			onSendImmediateReply(
 				payload: import('./pendingReplies').NewPendingReply,

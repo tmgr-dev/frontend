@@ -6177,6 +6177,106 @@ html.dark .manager .reply-chip {
 	color: var(--fg);
 }
 
+.manager .pasted-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 8px 10px 2px;
+}
+
+.manager .pasted-chip {
+	display: inline-flex;
+	align-items: center;
+	max-width: 280px;
+	border-radius: 999px;
+	border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 35%, transparent);
+	background: color-mix(in srgb, var(--accent, #2563eb) 10%, transparent);
+	color: var(--ink);
+	font-size: 12px;
+	overflow: hidden;
+}
+
+.manager .pasted-chip-main {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+	padding: 3px 6px 3px 8px;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.manager .pasted-chip-icon {
+	display: inline-flex;
+	align-items: center;
+	color: var(--accent, #2563eb);
+	flex-shrink: 0;
+}
+
+.manager .pasted-chip-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.manager .pasted-chip-remove {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	padding: 4px 7px 4px 3px;
+	border: 0;
+	background: transparent;
+	color: var(--muted);
+	cursor: pointer;
+}
+
+.manager .pasted-chip-remove:hover {
+	color: var(--ink);
+}
+
+.manager .pasted-dialog-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 12px;
+	margin-bottom: 10px;
+}
+
+.manager .pasted-dialog-head h2 {
+	margin: 0;
+}
+
+.manager .pasted-dialog-meta {
+	font-size: 12px;
+	color: var(--muted);
+	white-space: nowrap;
+}
+
+.manager .pasted-dialog-textarea {
+	width: 100%;
+	min-height: 240px;
+	max-height: 60vh;
+	resize: vertical;
+	padding: 10px 12px;
+	border-radius: var(--r-sm);
+	border: 1px solid var(--line);
+	background: var(--sunken);
+	color: var(--ink);
+	font-family: var(--mono);
+	font-size: 12.5px;
+	line-height: 1.5;
+	box-sizing: border-box;
+}
+
+.manager .pasted-dialog-textarea:focus {
+	outline: 2px solid var(--ring);
+	outline-offset: 1px;
+}
+
 /* Artifact Milkdown WYSIWYG + Autosave + 5s Live Highlight */
 .manager .artifact-autosave-pill {
 	display: inline-flex;
