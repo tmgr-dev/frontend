@@ -10,6 +10,11 @@ on:
       - '.github/workflows/desktop-release.yml'
       - 'snap/**'
   workflow_dispatch:
+    inputs:
+      use_github_macos:
+        description: 'Use GitHub-hosted macos-15 instead of self-hosted Tart release runner'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,10 +31,14 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       dry_run: ${{ steps.v.outputs.dry_run }}
+      build_matrix: ${{ steps.v.outputs.build_matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - id: v
+        env:
+          USE_GITHUB_MACOS: ${{ inputs.use_github_macos == true }}
+          IS_DEPENDABOT_PR: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
         run: |
           APP_VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
           echo "version=$APP_VERSION" >> "$GITHUB_OUTPUT"
@@ -42,6 +51,28 @@ jobs:
           else
             echo "dry_run=true" >> "$GITHUB_OUTPUT"
           fi
+
+          # Route macOS release builds to the ephemeral self-hosted Tart runner only on protected desktop-v* tags.
+          # Pull requests and manual fallback runs always stay on GitHub-hosted macos-15.
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [[ "$GITHUB_REF_NAME" == desktop-v* ]] && [ "$USE_GITHUB_MACOS" != "true" ] && { [ "$GITHUB_EVENT_NAME" = "push" ] || [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; }; then
+            MACOS_RUNNER='["self-hosted","macOS","ARM64","tart-release"]'
+            MACOS_ENV="macos-release"
+          else
+            MACOS_RUNNER='"macos-15"'
+            MACOS_ENV=""
+          fi
+
+          if [ "$IS_DEPENDABOT_PR" = "true" ]; then
+            BUILD_MATRIX='[{"name":"windows","runner":"windows-latest","bundles":"nsis,msi","environment":""},{"name":"linux","runner":"ubuntu-22.04","bundles":"deb,rpm,appimage","environment":""}]'
+          else
+            BUILD_MATRIX=$(jq -cn --argjson macos_runner "$MACOS_RUNNER" --arg macos_env "$MACOS_ENV" '[
+              {"name": "macos", "runner": $macos_runner, "bundles": "app,dmg", "environment": $macos_env},
+              {"name": "windows", "runner": "windows-latest", "bundles": "nsis,msi", "environment": ""},
+              {"name": "linux", "runner": "ubuntu-22.04", "bundles": "deb,rpm,appimage", "environment": ""},
+              {"name": "linux-arm", "runner": "ubuntu-22.04-arm", "bundles": "deb,rpm,appimage", "environment": ""}
+            ]')
+          fi
+          echo "build_matrix=$BUILD_MATRIX" >> "$GITHUB_OUTPUT"
 
       - name: release notes from src-tauri/CHANGELOG.md
         env:
@@ -70,15 +101,13 @@ jobs:
     name: build ${{ matrix.name }}
     needs: meta
     runs-on: ${{ matrix.runner }}
+    environment: ${{ matrix.environment }}
     timeout-minutes: 90
     strategy:
       fail-fast: true
       matrix:
         # Dependabot opens many PRs at once; macOS slots are scarce and shared with release work.
-        include: >-
-          ${{ fromJSON(github.event.pull_request.user.login == 'dependabot[bot]'
-          && '[{"name":"windows","runner":"windows-latest","bundles":"nsis,msi"},{"name":"linux","runner":"ubuntu-22.04","bundles":"deb,rpm,appimage"}]'
-          || '[{"name":"macos","runner":"macos-latest","bundles":"app,dmg"},{"name":"windows","runner":"windows-latest","bundles":"nsis,msi"},{"name":"linux","runner":"ubuntu-22.04","bundles":"deb,rpm,appimage"},{"name":"linux-arm","runner":"ubuntu-22.04-arm","bundles":"deb,rpm,appimage"}]') }}
+        include: ${{ fromJSON(needs.meta.outputs.build_matrix) }}
     defaults:
       run:
         shell: bash
