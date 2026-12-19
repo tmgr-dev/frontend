@@ -1736,6 +1736,37 @@ describe('MessageBubble copy buttons', () => {
 		mounted.unmount();
 	});
 
+	it('auto-wraps text/md code blocks and toggles Wrap on click', () => {
+		const m = msg({
+			id: 'wrap-1',
+			body_md: '```text\nprose block\n```\n\n```ts\nconst a = 1;\n```',
+		});
+		const mounted = mountDom('MessageBubble', {
+			message: m,
+			html: renderBody(m.body_md),
+		});
+		const blocks = mounted.el.querySelectorAll<HTMLElement>('.blk');
+		expect(blocks).toHaveLength(2);
+
+		const textWrap =
+			blocks[0].querySelector<HTMLButtonElement>('button.blk-wrap')!;
+		const tsWrap =
+			blocks[1].querySelector<HTMLButtonElement>('button.blk-wrap')!;
+		expect(blocks[0].classList.contains('blk-wrapped')).toBe(true);
+		expect(textWrap.getAttribute('aria-pressed')).toBe('true');
+		expect(blocks[1].classList.contains('blk-wrapped')).toBe(false);
+		expect(tsWrap.getAttribute('aria-pressed')).toBe('false');
+
+		textWrap.click();
+		expect(blocks[0].classList.contains('blk-wrapped')).toBe(false);
+		expect(textWrap.getAttribute('aria-pressed')).toBe('false');
+
+		tsWrap.click();
+		expect(blocks[1].classList.contains('blk-wrapped')).toBe(true);
+		expect(tsWrap.getAttribute('aria-pressed')).toBe('true');
+		mounted.unmount();
+	});
+
 	it('adds no copy buttons to owner messages', () => {
 		const m = msg({
 			id: 'o1',

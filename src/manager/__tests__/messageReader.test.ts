@@ -219,6 +219,15 @@ describe('MessageReaderDialog', () => {
 			'const x = 1;',
 		);
 		expect(dialog.querySelector('.blk-copy')).not.toBeNull();
+		const wrapBtn = dialog.querySelector<HTMLButtonElement>('.blk-wrap');
+		expect(wrapBtn).not.toBeNull();
+		expect(wrapBtn!.closest('.blk')!.classList.contains('blk-wrapped')).toBe(
+			false,
+		);
+		wrapBtn!.click();
+		expect(wrapBtn!.closest('.blk')!.classList.contains('blk-wrapped')).toBe(
+			true,
+		);
 		expect(dialog.querySelector('a')?.getAttribute('href')).toBe(
 			'https://example.com',
 		);
