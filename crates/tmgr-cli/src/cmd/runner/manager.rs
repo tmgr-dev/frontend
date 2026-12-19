@@ -535,7 +535,7 @@ fn tool_defs(top: bool) -> Value {
         {"name": tool::SPAWN_SESSION,
          "description": "Start a new agent session in an already trusted folder, at permission mode ask or accept-edits. Local only: never outside the sandbox, at most 4 per minute. Bypass only with card_id of a propose_spawn card the owner approved, and with exactly the arguments of that proposal.",
          "inputSchema": obj(json!({
-            "profile": {"type": "string", "enum": ["claude-code", "codex", "opencode", "cursor-agent", "aider"]},
+            "profile": {"type": "string", "enum": ["claude-code", "codex", "opencode", "agy", "cursor-agent", "aider"]},
             "cwd": {"type": "string", "description": "Absolute path of a trusted folder"},
             "prompt": {"type": "string", "maxLength": 65536, "description": "First message for the new agent"},
             "name": {"type": "string", "maxLength": 64},
@@ -559,12 +559,12 @@ fn tool_defs(top: bool) -> Value {
          "description": "Continue a session in another agent with a handoff packet. Starts a new session and stops the old one, which can take up to 15 seconds. Refused for yourself, managers, link sessions, team or queue workers, task-linked sessions and sessions in bypass mode or without the sandbox. Never carries bypass. At most 2 per minute.",
          "inputSchema": obj(json!({
             "session": {"type": "string", "description": "Session id"},
-            "to": {"type": "string", "enum": ["claude-code", "codex", "opencode"]}
+            "to": {"type": "string", "enum": ["claude-code", "codex", "opencode", "agy"]}
          }), json!(["session", "to"]))},
         {"name": tool::PROPOSE_SPAWN,
          "description": "Ask the owner to approve starting a new session. Once approved with Face ID or Touch ID, the runner starts the session immediately. Returns a card id.",
          "inputSchema": obj(json!({
-            "profile": {"type": "string", "enum": ["claude-code", "codex", "opencode", "cursor-agent", "aider"]},
+            "profile": {"type": "string", "enum": ["claude-code", "codex", "opencode", "agy", "cursor-agent", "aider"]},
             "cwd": {"type": "string", "description": "Absolute path of a trusted folder"},
             "permission_mode": {"type": "string", "enum": ["ask", "accept-edits", "bypass"], "description": "Default ask"},
             "model": {"type": "string", "maxLength": 128, "description": "Optional model override"},
@@ -584,7 +584,7 @@ fn tool_defs(top: bool) -> Value {
          "description": "Ask the owner to approve switching/handing off a running session to another agent or model. Once approved with Face ID or Touch ID, the runner switches the session immediately. Returns a card id.",
          "inputSchema": obj(json!({
             "session": {"type": "string", "description": "Running session id"},
-            "to": {"type": "string", "enum": ["claude-code", "codex", "opencode", "cursor-agent", "aider"], "description": "Target agent"},
+            "to": {"type": "string", "enum": ["claude-code", "codex", "opencode", "agy", "cursor-agent", "aider"], "description": "Target agent"},
             "model": {"type": "string", "maxLength": 128, "description": "Optional target model"},
             "keep_bypass": {"type": "boolean", "description": "Carry bypass mode if the source session had it"}
          }), json!(["session", "to"]))}

@@ -374,6 +374,31 @@ describe('manager dialogs', () => {
 		expect(html).not.toContain('elevated privileges');
 	});
 
+	it('NewSessionDialog offers Antigravity CLI on a remote machine with bypass enabled and approvals disabled', async () => {
+		const remoteForm = {
+			...form,
+			agent: 'agy',
+			machine: 'studio',
+			folder: '/srv/repo',
+			permissionCards: true,
+			bypass: false,
+		};
+		const html = await render('NewSessionDialog', {
+			form: remoteForm,
+			machines: ['mac', 'studio'],
+			machineInfo: [
+				{ machine: 'mac', local: true, label: 'Mac' },
+				{ machine: 'studio', label: 'Studio' },
+			],
+		});
+		expect(html).toContain('>Antigravity CLI<');
+		expect(remoteForm.agent).toBe('agy');
+		expect(remoteForm.permissionCards).toBe(false);
+		expect(html).toContain(
+			'<button type="submit" class="btn primary">Start session</button>',
+		);
+	});
+
 	it('NewSessionDialog enables approvals and safety switches on remote machines', async () => {
 		const html = await render('NewSessionDialog', {
 			form: { ...form, machine: 'studio', folder: '/srv/app' },

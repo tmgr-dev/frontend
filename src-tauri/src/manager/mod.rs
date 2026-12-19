@@ -1410,9 +1410,6 @@ pub(crate) fn build_local_run_req(req: &ManagerSpawnReq, home: Option<&std::path
 
 pub(crate) fn build_remote_spawn_params(req: &ManagerSpawnReq) -> Result<serde_json::Value, String> {
   let profile = canonical_profile_id(&req.agent);
-  if profile == "agy" {
-    return Err("agy sessions accept input only from the owner (Google ToS)".to_owned());
-  }
   if !BUILTIN_SPAWN_PROFILES.iter().any(|(id, _, _)| *id == profile) {
     return Err("remote sessions support built-in agents only".to_owned());
   }
@@ -1920,11 +1917,20 @@ mod tests {
     assert_eq!(params["permission_cards"], true);
     assert_eq!(params["checkpoints"], true);
 
-    let agy_remote = super::ManagerSpawnReq { agent: "agy".into(), ..req.clone() };
-    assert_eq!(
-      super::build_remote_spawn_params(&agy_remote).unwrap_err(),
-      "agy sessions accept input only from the owner (Google ToS)"
-    );
+    let agy_remote = super::ManagerSpawnReq {
+      agent: "agy".into(),
+      permission_cards: false,
+      model: Some("gemini-4-neon-medium".into()),
+      ..req.clone()
+    };
+    let agy_params = super::build_remote_spawn_params(&agy_remote).unwrap();
+    assert_eq!(agy_params["profile"], "agy");
+    assert_eq!(agy_params["permission_mode"], "bypass");
+    assert_eq!(agy_params["no_sandbox"], true);
+    assert_eq!(agy_params["model"], "gemini-4-neon-medium");
+    assert_eq!(agy_params["checkpoints"], true);
+    assert_eq!(agy_params["prompt"], "hello");
+    assert!(agy_params.get("permission_cards").is_none());
 
     let local_agy = super::ManagerSpawnReq {
       agent: "agy".into(),

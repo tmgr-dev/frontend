@@ -5635,7 +5635,7 @@ impl Runner {
         if req.manager && prof.source != profile::Source::Builtin {
             return Err(api(
                 ErrorCode::InvalidParams,
-                "manager supports only the built-in claude-code and codex profiles",
+                "manager supports only the built-in claude-code, codex and agy profiles",
             ));
         }
         hold_at("TMGR_TEST_HOLD_AFTER_PROFILE");
@@ -6581,6 +6581,11 @@ impl Runner {
                     Path::new(".gemini/config/mcp_config.json"),
                     |existing| crate::manager::agy_mcp_config(existing, &self.cfg.self_exe),
                 )
+                .map_err(|e| api(ErrorCode::Sandbox, e))?;
+                let top = crate::mgr_rpc::top::is_top(&self.cfg.dir);
+                login::edit_in_home(home, Path::new(".gemini/GEMINI.md"), |existing| {
+                    crate::manager::agy_manager_instructions(existing, top)
+                })
                 .map_err(|e| api(ErrorCode::Sandbox, e))?;
             }
             for note in login::apply_secret_files(&secret_files, home)
