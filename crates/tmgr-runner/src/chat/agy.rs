@@ -2252,6 +2252,71 @@ mod tests {
     }
 
     #[test]
+    fn dedupes_sent_multiline_paste_when_agy_expands_tabs_and_trims_line_spaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let chat = Chat::open(&tmp.path().join("run"));
+        let log = make_transcript(tmp.path(), "88888888-8888-8888-8888-888888888888");
+        let s = [agy_session(SID, "working", false)];
+        let resolve = |_: &SessionInfo| Some(log.clone());
+
+        let backfill_sent =
+            "host % ./scripts/install.sh \n\tstate = xpcproxy\n\t\tstate = active\n";
+        let backfill_echo =
+            "host % ./scripts/install.sh\n    state = xpcproxy\n        state = active";
+        chat.post(
+            chat.session_room(SID),
+            Chat::owner(),
+            backfill_sent.into(),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-01T02:10:34Z",
+                "content": format!(
+                    "<USER_REQUEST>\n{backfill_echo}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nmeta\n</ADDITIONAL_METADATA>"
+                )
+            })),
+        );
+        capture_with(&chat, &s, true, &resolve);
+        assert_eq!(bodies(&chat, SID), [backfill_sent]);
+
+        let live_sent =
+            "host % ./scripts/install.sh \n\tstate = xpcproxy\n\truns = 1\n\t\tstate = active\x07";
+        let live_echo = "host % ./scripts/install.sh\n    state = xpcproxy\n    runs = 1\n        state = active";
+        chat.post(
+            chat.session_room(SID),
+            Chat::owner(),
+            live_sent.into(),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+        chat.remember_sent(SID, live_sent);
+        append(
+            &log,
+            &jline(json!({
+                "step_index": 1,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-01T02:11:34Z",
+                "content": format!(
+                    "<USER_REQUEST>\n{live_echo}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nmeta\n</ADDITIONAL_METADATA>"
+                )
+            })),
+        );
+        capture_with(&chat, &s, true, &resolve);
+        assert_eq!(bodies(&chat, SID), [backfill_sent, live_sent]);
+    }
+
+    #[test]
     fn skips_system_and_metadata_only_user_input_while_keeping_plain_text() {
         let tmp = tempfile::tempdir().unwrap();
         let chat = Chat::open(&tmp.path().join("run"));

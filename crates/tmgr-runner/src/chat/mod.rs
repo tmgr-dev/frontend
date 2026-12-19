@@ -165,7 +165,16 @@ const SENT_TTL: Duration = Duration::from_secs(600);
 const SENT_MAX: usize = 32;
 
 pub(crate) fn normalize(text: &str) -> String {
-    text.replace('\r', "").trim().to_string()
+    let clean: String = text
+        .chars()
+        .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
+        .collect();
+    clean
+        .trim()
+        .split('\n')
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn reply_lines(text: &str) -> Vec<String> {
