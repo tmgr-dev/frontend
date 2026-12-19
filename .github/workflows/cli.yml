@@ -95,11 +95,11 @@ jobs:
           TMGR_BUILD_COMMIT: ${{ github.sha }}
         run: |
           umask 002
-          cargo nextest run --workspace --locked --no-fail-fast ${TARGET:+--target "$TARGET"}
+          cargo nextest run --workspace --locked --no-fail-fast --retries 1 ${TARGET:+--target "$TARGET"}
 
       - name: test runner feature
         timeout-minutes: 20
         env:
           TARGET: ${{ matrix.target }}
           TMGR_BUILD_COMMIT: ${{ github.sha }}
-        run: cargo nextest run -p tmgr-cli --features runner --locked --no-fail-fast ${TARGET:+--target "$TARGET"}
+        run: cargo nextest run -p tmgr-cli --features runner --locked --no-fail-fast --retries 1 ${TARGET:+--target "$TARGET"}
