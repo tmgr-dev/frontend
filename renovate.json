@@ -1,0 +1,64 @@
+{
+	"$schema": "https://docs.renovatebot.com/renovate-schema.json",
+	"extends": ["config:best-practices", "helpers:pinGitHubActionDigests"],
+	"schedule": ["before 6am on monday"],
+	"prConcurrentLimit": 3,
+	"minimumReleaseAge": "3 days",
+	"vulnerabilityAlerts": {
+		"enabled": true,
+		"minimumReleaseAge": null
+	},
+	"lockFileMaintenance": {
+		"enabled": true,
+		"schedule": ["before 5am on monday"]
+	},
+	"postUpdateOptions": ["npmDedupe"],
+	"packageRules": [
+		{
+			"description": "Keep npm and Cargo Tauri packages in lockstep in a single PR",
+			"groupName": "tauri-lockstep",
+			"matchManagers": ["npm", "cargo"],
+			"matchPackageNames": ["/^@tauri-apps\\//", "/^tauri/", "tauri-build"]
+		},
+		{
+			"description": "Exact pin to the copy notify-rust pulls in; move together with notify-rust",
+			"matchManagers": ["cargo"],
+			"matchPackageNames": ["mac-notification-sys"],
+			"enabled": false
+		},
+		{
+			"description": "Group Vue and Vite ecosystem updates",
+			"groupName": "vue-vite",
+			"matchManagers": ["npm"],
+			"matchPackageNames": [
+				"vue",
+				"vue-router",
+				"vuex",
+				"vue-i18n",
+				"vue-tsc",
+				"vite",
+				"/^@vitejs\\//",
+				"/^vite-plugin-/",
+				"/^@vue/",
+				"/^@vueuse\\//"
+			],
+			"matchUpdateTypes": ["minor", "patch"]
+		},
+		{
+			"description": "Group non-Tauri Rust crate minor and patch updates",
+			"groupName": "rust-crates",
+			"matchManagers": ["cargo"],
+			"matchPackageNames": [
+				"!/^tauri/",
+				"!tauri-build",
+				"!mac-notification-sys"
+			],
+			"matchUpdateTypes": ["minor", "patch"]
+		},
+		{
+			"description": "Group GitHub Actions updates",
+			"groupName": "github-actions",
+			"matchManagers": ["github-actions"]
+		}
+	]
+}
