@@ -403,8 +403,16 @@ html.dark .manager mark {
 }
 .manager .cn {
 	display: flex;
-	gap: 8px;
-	align-items: baseline;
+	gap: 6px;
+	align-items: center;
+}
+.manager .crow-pin {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	color: var(--subtle);
+	font-size: 11px;
+	opacity: 0.85;
 }
 .manager .cn b {
 	flex: 1;
@@ -6244,7 +6252,8 @@ html.embedded.mac-overlay .manager .side .side-titlebar {
 	padding-right: 4px;
 	padding-left: 0;
 }
-.manager .gl.gh .ghb {
+.manager .gl.gh .ghb,
+.manager .gl.gh .agb {
 	flex: 1;
 	min-width: 0;
 	display: flex;
@@ -6280,10 +6289,12 @@ html.embedded.mac-overlay .manager .side .side-titlebar {
 	letter-spacing: 0;
 	background: var(--pill, rgba(127, 127, 127, 0.15));
 }
-.manager .gl.gh.cg {
+.manager .gl.gh.cg,
+.manager .gl.gh.ag {
 	padding-top: 2px;
 }
-.manager .gl.gh.cg .ghb {
+.manager .gl.gh.cg .ghb,
+.manager .gl.gh.ag .agb {
 	padding-left: 20px;
 }
 .manager .gl.gh .ub {

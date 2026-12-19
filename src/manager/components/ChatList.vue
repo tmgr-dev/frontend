@@ -68,57 +68,81 @@
 			</div>
 			<template v-if="g.pinned.length > 0">
 				<div v-if="!g.header" class="gl">{{ $t('manager.list.pinned') }}</div>
-				<div
-					v-for="info in g.pinned"
-					:key="keyOf(info)"
-					:class="['crow-item', { 'menu-open': menuKey === keyOf(info) }]"
-				>
-					<button
-						type="button"
-						role="option"
-						:aria-selected="keyOf(info) === activeKey"
-						:class="['crow', { on: keyOf(info) === activeKey }]"
-						@click="$emit('select', keyOf(info))"
+				<template v-for="info in g.pinned" :key="keyOf(info)">
+					<div
+						v-if="info.room.kind === 'manager'"
+						:class="['crow-item', { 'menu-open': menuKey === keyOf(info) }]"
 					>
-						<Avatar manager />
-						<span class="cm2">
-							<span class="cn"
-								><b>{{ info.title }}</b></span
-							>
-							<span class="cp"
-								><span class="ptxt">{{ preview(info) }}</span></span
-							>
-							<span class="cmeta"
-								><span v-if="flatBadges" class="proj mach">{{
-									machineBadge(info)
-								}}</span
-								><span class="lockb"
-									><Icon name="lock" />{{
-										$t('manager.header.encrypted')
+						<button
+							type="button"
+							role="option"
+							:aria-selected="keyOf(info) === activeKey"
+							:class="['crow', { on: keyOf(info) === activeKey }]"
+							@click="$emit('select', keyOf(info))"
+						>
+							<Avatar manager />
+							<span class="cm2">
+								<span class="cn"
+									><b>{{ info.title }}</b></span
+								>
+								<span class="cp"
+									><span class="ptxt">{{ preview(info) }}</span></span
+								>
+								<span class="cmeta"
+									><span v-if="flatBadges" class="proj mach">{{
+										machineBadge(info)
 									}}</span
-								></span
-							>
-						</span>
-						<span class="cside">
-							<i>{{ time(info) }}</i>
-							<span v-if="badge(info)" class="ub">{{ badge(info) }}</span>
-						</span>
-					</button>
-					<button
-						type="button"
-						class="crow-more"
-						:class="{ active: menuKey === keyOf(info) }"
-						aria-haspopup="dialog"
-						:aria-expanded="menuKey === keyOf(info) ? 'true' : 'false'"
-						:aria-label="$t('manager.header.moreActions')"
-						:title="$t('manager.header.moreActions')"
-						data-act="row-more-actions"
-						:data-room-key="keyOf(info)"
-						@click.stop="toggleMenu(info, $event)"
-					>
-						<Icon name="more" />
-					</button>
-				</div>
+									><span class="lockb"
+										><Icon name="lock" />{{
+											$t('manager.header.encrypted')
+										}}</span
+									></span
+								>
+							</span>
+							<span class="cside">
+								<i>{{ time(info) }}</i>
+								<span v-if="badge(info)" class="ub">{{ badge(info) }}</span>
+							</span>
+						</button>
+						<button
+							type="button"
+							class="crow-more"
+							:class="{ active: menuKey === keyOf(info) }"
+							aria-haspopup="dialog"
+							:aria-expanded="menuKey === keyOf(info) ? 'true' : 'false'"
+							:aria-label="$t('manager.header.moreActions')"
+							:title="$t('manager.header.moreActions')"
+							data-act="row-more-actions"
+							:data-room-key="keyOf(info)"
+							@click.stop="toggleMenu(info, $event)"
+						>
+							<Icon name="more" />
+						</button>
+					</div>
+					<ChatListRow
+						v-else
+						:info="info"
+						:room-key-str="keyOf(info)"
+						:title="rowTitle(info, machineLabelOf(info), translate)"
+						:preview="preview(info)"
+						:time="time(info)"
+						:unread-count="badge(info)"
+						:active="keyOf(info) === activeKey"
+						:live="isLive(info)"
+						:needs="isNeeds(info)"
+						pinned
+						:flat-badges="flatBadges"
+						:machine-badge="flatBadges ? machineBadge(info) : ''"
+						:menu-open="menuKey === keyOf(info)"
+						:renaming="renamingKey === keyOf(info)"
+						:rename-draft="renameDraft"
+						@select="$emit('select', keyOf(info))"
+						@toggle-menu="toggleMenu(info, $event)"
+						@update:rename-draft="renameDraft = $event"
+						@commit-rename="commitRename"
+						@cancel-rename="cancelRename"
+					/>
+				</template>
 			</template>
 			<template v-if="gi === 0 && !g.header">
 				<div
@@ -153,8 +177,8 @@
 					</button>
 				</div>
 			</template>
-			<template v-for="(list, li) in [g.sessions, g.closedRows]" :key="li">
-				<div v-if="showSortRow(g, gi, li, list.length)" class="gl glsort">
+			<template v-for="(list, li) in [g.activeRows, g.closedRows]" :key="li">
+				<div v-if="showSortRow(g, gi, li, g.sessions.length)" class="gl glsort">
 					<span>{{ $t('manager.list.sessions') }}</span>
 					<button
 						v-if="groupable"
@@ -178,6 +202,31 @@
 								? $t('manager.list.sortRecent')
 								: $t('manager.list.sortDefault')
 						}}
+					</button>
+				</div>
+				<div v-if="li === 0 && g.sessions.length > 0" class="gl gh ag">
+					<button
+						type="button"
+						class="agb"
+						data-act="toggle-active"
+						:aria-expanded="g.activeOpen"
+						@click="toggleActive(g)"
+					>
+						<span :class="['chev', { cl: !g.activeOpen }]" aria-hidden="true"
+							>&#9662;</span
+						>
+						<span class="ght">{{
+							$t('manager.list.active', { n: g.sessions.length })
+						}}</span>
+						<span
+							v-if="!g.activeOpen && g.activeUnread > 0"
+							class="ub"
+							:title="$t('manager.list.closedUnread', { n: g.activeUnread })"
+							:aria-label="
+								$t('manager.list.closedUnread', { n: g.activeUnread })
+							"
+							>{{ g.activeUnread }}</span
+						>
 					</button>
 				</div>
 				<div v-if="li === 1 && g.closed.length > 0" class="gl gh cg">
@@ -205,121 +254,29 @@
 						>
 					</button>
 				</div>
-				<div
+				<ChatListRow
 					v-for="info in list"
 					:key="keyOf(info)"
-					:class="['crow-item', { 'menu-open': menuKey === keyOf(info) }]"
-				>
-					<div
-						v-if="renamingKey === keyOf(info)"
-						role="option"
-						:aria-selected="keyOf(info) === activeKey"
-						:class="[
-							'crow',
-							`st-${info.state ?? 'idle'}`,
-							{
-								on: keyOf(info) === activeKey,
-								rail: isLive(info),
-								needs: isNeeds(info),
-							},
-						]"
-					>
-						<Avatar :agent="info.agent" :state="info.state" />
-						<span class="cm2">
-							<span class="cn">
-								<input
-									ref="renameInput"
-									v-model="renameDraft"
-									class="rename-input crow-rename-input"
-									type="text"
-									maxlength="64"
-									:aria-label="$t('manager.header.renameLabel')"
-									@click.stop
-									@keydown.enter.prevent.stop="onRenameEnter"
-									@keydown.esc.prevent.stop="cancelRename"
-									@blur="commitRename"
-								/>
-							</span>
-							<span class="cp">
-								<span v-if="flatBadges" class="proj mach">{{
-									machineBadge(info)
-								}}</span>
-								<span v-if="info.project" class="proj">{{ info.project }}</span>
-								<span class="ptxt">{{ preview(info) }}</span>
-							</span>
-						</span>
-					</div>
-					<button
-						v-else
-						type="button"
-						role="option"
-						:aria-selected="keyOf(info) === activeKey"
-						:class="[
-							'crow',
-							`st-${info.state ?? 'idle'}`,
-							{
-								on: keyOf(info) === activeKey,
-								rail: isLive(info),
-								needs: isNeeds(info),
-							},
-						]"
-						@click="$emit('select', keyOf(info))"
-					>
-						<Avatar :agent="info.agent" :state="info.state" />
-						<span class="cm2">
-							<span class="cn"
-								><b>{{
-									rowTitle(info, machineLabelOf(info), translate)
-								}}</b></span
-							>
-							<span class="cp">
-								<span v-if="flatBadges" class="proj mach">{{
-									machineBadge(info)
-								}}</span>
-								<span v-if="info.project" class="proj">{{ info.project }}</span>
-								<span v-if="isNeeds(info)" class="stag">{{
-									$t(`manager.list.stateTag.${info.state}`)
-								}}</span>
-								<span v-if="info.unrestricted" class="bypass">{{
-									$t('manager.list.bypass')
-								}}</span>
-								<span
-									v-if="info.limit_hit"
-									class="rlimit"
-									:title="info.limit_hit.line"
-									>{{ $t('manager.list.rateLimit') }}</span
-								>
-								<span v-if="info.stuck" class="stuck">{{ info.stuck }}</span>
-								<span class="ptxt">{{ preview(info) }}</span>
-							</span>
-						</span>
-						<span class="cside">
-							<i>{{ time(info) }}</i>
-							<span v-if="badge(info)" class="ub">{{ badge(info) }}</span>
-							<span
-								v-else-if="info.context_tokens !== undefined"
-								:class="['cbar', contextLevel(info.context_pct)]"
-								:title="contextFull(info.context_tokens, info.context_pct)"
-								><i :style="{ width: `${info.context_pct ?? 0}%` }"></i
-							></span>
-						</span>
-					</button>
-					<button
-						v-if="renamingKey !== keyOf(info)"
-						type="button"
-						class="crow-more"
-						:class="{ active: menuKey === keyOf(info) }"
-						aria-haspopup="dialog"
-						:aria-expanded="menuKey === keyOf(info) ? 'true' : 'false'"
-						:aria-label="$t('manager.header.moreActions')"
-						:title="$t('manager.header.moreActions')"
-						data-act="row-more-actions"
-						:data-room-key="keyOf(info)"
-						@click.stop="toggleMenu(info, $event)"
-					>
-						<Icon name="more" />
-					</button>
-				</div>
+					:info="info"
+					:room-key-str="keyOf(info)"
+					:title="rowTitle(info, machineLabelOf(info), translate)"
+					:preview="preview(info)"
+					:time="time(info)"
+					:unread-count="badge(info)"
+					:active="keyOf(info) === activeKey"
+					:live="isLive(info)"
+					:needs="isNeeds(info)"
+					:flat-badges="flatBadges"
+					:machine-badge="flatBadges ? machineBadge(info) : ''"
+					:menu-open="menuKey === keyOf(info)"
+					:renaming="renamingKey === keyOf(info)"
+					:rename-draft="renameDraft"
+					@select="$emit('select', keyOf(info))"
+					@toggle-menu="toggleMenu(info, $event)"
+					@update:rename-draft="renameDraft = $event"
+					@commit-rename="commitRename"
+					@cancel-rename="cancelRename"
+				/>
 			</template>
 		</template>
 		<p v-if="sessions.length === 0" class="mgr-hint">
@@ -345,6 +302,8 @@
 			:ptt-active="pttActive"
 			:ptt-hotkey="pttHotkey"
 			:can-switch="menuCaps.canSwitch"
+			:can-pin="menuCaps.canPin"
+			:pinned="menuIsPinned"
 			:can-rename="menuCaps.canRename"
 			:can-start-manager="menuCaps.canStartManager"
 			:can-restart-manager="menuCaps.canRestartManager"
@@ -367,6 +326,7 @@
 			@search="emitMenuAction('search')"
 			@toggle-talk="emitMenuAction('toggle-talk')"
 			@toggle-manul="emitMenuAction('toggle-manul')"
+			@toggle-pin="onTogglePin"
 			@start-manager="emitMenuAction('start-manager')"
 			@restart-manager="emitMenuAction('restart-manager')"
 			@interrupt="emitMenuAction('interrupt')"
@@ -387,11 +347,15 @@
 	import {
 		hiddenCount,
 		loadCollapsed,
+		loadCollapsedActive,
 		loadExpandedClosed,
 		loadGroupByMachine,
+		loadPinnedRooms,
 		saveCollapsed,
+		saveCollapsedActive,
 		saveExpandedClosed,
 		saveGroupByMachine,
+		savePinnedRooms,
 		toggleCollapsed,
 	} from '../machineCollapse';
 	import { splitClosed } from '../closedSessions';
@@ -408,6 +372,7 @@
 	import { roomKey, type ManagerMachine, type RoomInfo } from '../types';
 	import Avatar from './Avatar.vue';
 	import ChatHeaderPopover from './ChatHeaderPopover.vue';
+	import ChatListRow from './ChatListRow.vue';
 	import Icon from './Icon.vue';
 	import {
 		contextFull,
@@ -431,6 +396,9 @@
 		hidden: number;
 		pinned: RoomInfo[];
 		sessions: RoomInfo[];
+		activeOpen: boolean;
+		activeUnread: number;
+		activeRows: RoomInfo[];
 		closed: RoomInfo[];
 		closedOpen: boolean;
 		closedUnread: number;
@@ -439,12 +407,17 @@
 
 	type GroupBase = Omit<
 		ChatGroup,
-		'closedOpen' | 'closedUnread' | 'closedRows'
+		| 'activeOpen'
+		| 'activeUnread'
+		| 'activeRows'
+		| 'closedOpen'
+		| 'closedUnread'
+		| 'closedRows'
 	>;
 
 	export default defineComponent({
 		name: 'ManagerChatList',
-		components: { Avatar, ChatHeaderPopover, Icon },
+		components: { Avatar, ChatHeaderPopover, ChatListRow, Icon },
 		props: {
 			rooms: { type: Array as PropType<RoomInfo[]>, required: true },
 			machines: {
@@ -465,12 +438,17 @@
 			manulVisible: { type: Boolean, default: true },
 			pttActive: { type: Boolean, default: false },
 			pttHotkey: { type: String, default: 'Alt+Space' },
+			pinnedKeys: {
+				type: Array as PropType<string[] | undefined>,
+				default: undefined,
+			},
 		},
 		emits: [
 			'select',
 			'new-session',
 			'room-action',
 			'rename',
+			'toggle-pin',
 			'ptt-start',
 			'ptt-end',
 		],
@@ -480,6 +458,8 @@
 				collapsedIds: loadCollapsed(),
 				groupByMachine: loadGroupByMachine(),
 				closedOpenIds: loadExpandedClosed(),
+				collapsedActiveIds: loadCollapsedActive(),
+				localPinnedKeys: loadPinnedRooms(),
 				hover: false,
 				keys: [] as string[],
 				timer: null as ReturnType<typeof setTimeout> | null,
@@ -552,25 +532,41 @@
 					this.$t(k, n),
 				);
 			},
+			effectivePinnedKeys(): string[] {
+				return this.pinnedKeys ?? this.localPinnedKeys;
+			},
 			menuIsActive(): boolean {
 				return this.menuKey !== null && this.menuKey === this.activeKey;
 			},
+			menuIsPinned(): boolean {
+				return (
+					this.menuKey !== null &&
+					this.effectivePinnedKeys.includes(this.menuKey)
+				);
+			},
 			view(): ChatGroup[] {
+				const pinnedSet = new Set(this.effectivePinnedKeys);
 				const groups = groupRoomsByMachine(
 					[...this.pinned, ...this.sessions],
 					this.machines,
 					this.groupByMachine,
 				);
 				if (!groups) {
-					const { live, closed } = splitClosed(this.sessions);
+					const pinnedSessions = this.sessions.filter((r) =>
+						pinnedSet.has(roomKey(r.room)),
+					);
+					const unpinned = this.sessions.filter(
+						(r) => !pinnedSet.has(roomKey(r.room)),
+					);
+					const { live, closed } = splitClosed(unpinned);
 					return [
-						this.closedState({
+						this.sectionState({
 							key: '',
 							header: null,
 							name: '',
 							collapsed: false,
 							hidden: 0,
-							pinned: this.pinned,
+							pinned: [...this.pinned, ...pinnedSessions],
 							sessions: live,
 							closed,
 						}),
@@ -581,10 +577,17 @@
 						? (g.label ?? this.$t('manager.list.thisComputer'))
 						: (g.label ?? '');
 					const collapsed = this.collapsedIds.includes(g.machine);
-					const { live, closed } = splitClosed(
-						g.rooms.filter((r) => r.room.kind !== 'manager'),
+					const machineSessions = g.rooms.filter(
+						(r) => r.room.kind !== 'manager',
 					);
-					return this.closedState({
+					const pinnedSessions = machineSessions.filter((r) =>
+						pinnedSet.has(roomKey(r.room)),
+					);
+					const unpinned = machineSessions.filter(
+						(r) => !pinnedSet.has(roomKey(r.room)),
+					);
+					const { live, closed } = splitClosed(unpinned);
+					return this.sectionState({
 						key: g.machine,
 						header: g.main
 							? this.$t('manager.list.mainMachine', { label: name })
@@ -594,7 +597,10 @@
 						hidden: hiddenCount(g.rooms),
 						pinned: collapsed
 							? []
-							: g.rooms.filter((r) => r.room.kind === 'manager'),
+							: [
+									...g.rooms.filter((r) => r.room.kind === 'manager'),
+									...pinnedSessions,
+								],
 						sessions: collapsed ? [] : live,
 						closed: collapsed ? [] : closed,
 					});
@@ -682,6 +688,16 @@
 				this.closeMenu();
 				this.$emit('room-action', { key, action });
 			},
+			onTogglePin() {
+				const key = this.menuKey;
+				if (!key) return;
+				this.closeMenu();
+				if (this.pinnedKeys === undefined) {
+					this.localPinnedKeys = toggleCollapsed(this.localPinnedKeys, key);
+					savePinnedRooms(this.localPinnedKeys);
+				}
+				this.$emit('toggle-pin', key);
+			},
 			startRename() {
 				const info = this.menuInfo;
 				if (!info) return;
@@ -689,17 +705,6 @@
 				this.renameDraft = isRawSessionId(info.title) ? '' : info.title;
 				this.renamingKey = key;
 				this.closeMenu();
-				void this.$nextTick(() => {
-					const raw = this.$refs.renameInput as
-						HTMLInputElement | HTMLInputElement[] | undefined;
-					const el = Array.isArray(raw) ? raw[0] : raw;
-					el?.focus();
-					el?.select();
-				});
-			},
-			onRenameEnter(e: KeyboardEvent) {
-				if (e.isComposing) return;
-				this.commitRename();
 			},
 			cancelRename() {
 				this.renamingKey = null;
@@ -744,13 +749,22 @@
 			},
 			showSortRow(g: ChatGroup, gi: number, li: number, n: number): boolean {
 				if (li !== 0 || (g.header && gi !== 0)) return false;
-				return n + g.closed.length > 0 || (gi === 0 && this.groupable);
+				return (
+					n + g.closed.length > 0 ||
+					g.pinned.some((r) => r.room.kind !== 'manager') ||
+					(gi === 0 && this.groupable)
+				);
 			},
 			toggleMachine(machine: string) {
 				this.collapsedIds = toggleCollapsed(this.collapsedIds, machine);
 				saveCollapsed(this.collapsedIds);
 			},
-			closedState(g: GroupBase): ChatGroup {
+			sectionState(g: GroupBase): ChatGroup {
+				const activeOpen = !this.collapsedActiveIds.includes(g.key);
+				const activeUnread = g.sessions.reduce(
+					(sum, r) => sum + this.badge(r),
+					0,
+				);
 				const forced = g.closed.some((r) => this.keyOf(r) === this.activeKey);
 				const closedOpen = forced || this.closedOpenIds.includes(g.key);
 				const closedUnread = g.closed.reduce(
@@ -759,10 +773,20 @@
 				);
 				return {
 					...g,
+					activeOpen,
+					activeUnread,
+					activeRows: activeOpen ? g.sessions : [],
 					closedOpen,
 					closedUnread,
 					closedRows: closedOpen ? g.closed : [],
 				};
+			},
+			toggleActive(g: ChatGroup) {
+				this.collapsedActiveIds = toggleCollapsed(
+					this.collapsedActiveIds,
+					g.key,
+				);
+				saveCollapsedActive(this.collapsedActiveIds);
 			},
 			toggleClosed(g: ChatGroup) {
 				if (g.closed.some((r) => this.keyOf(r) === this.activeKey)) return;

@@ -245,6 +245,9 @@ export const ICONS: Record<
 	manul: {
 		body: '<path d="M4.5 9.5L6 5l3.2 2.2a7.5 7.5 0 0 1 5.6 0L18 5l1.5 4.5a6.5 6.5 0 0 1-1.2 7.2c-1.5 1.5-3.8 2.3-6.3 2.3s-4.8-.8-6.3-2.3a6.5 6.5 0 0 1-1.2-7.2z"/><circle cx="9.2" cy="12" r="1"/><circle cx="14.8" cy="12" r="1"/><path d="M10.5 15.2c.8.6 2.2.6 3 0"/>',
 	},
+	pin: {
+		body: '<path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+	},
 };
 
 export const contextFull = (tokens?: number, pct?: number): string => {
@@ -330,6 +333,7 @@ export type RoomMenuAction =
 	| 'search'
 	| 'toggle-talk'
 	| 'toggle-manul'
+	| 'toggle-pin'
 	| 'rename-start'
 	| 'copy-session-id'
 	| 'start-manager'
@@ -347,6 +351,7 @@ export interface RoomCapabilities {
 	exited: boolean;
 	questionCount: number;
 	canSwitch: boolean;
+	canPin: boolean;
 	canRename: boolean;
 	canStartManager: boolean;
 	canRestartManager: boolean;
@@ -368,6 +373,7 @@ export const roomCapabilities = (info: RoomInfo): RoomCapabilities => {
 		questionCount: info.questions?.length ?? 0,
 		canSwitch:
 			!isManager && (info.local === true || info.switch_available === true),
+		canPin: isSession,
 		canRename: isSession && (info.local !== false || info.can_rename === true),
 		canStartManager:
 			isManager &&

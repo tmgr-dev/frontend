@@ -1,4 +1,7 @@
 {
+	"list": {
+		"active": "Активные ({n})"
+	},
 	"messages": {
 		"copy": "Копировать",
 		"copied": "Скопировано",
@@ -158,7 +161,9 @@
 		"context": "Контекст",
 		"callLive": "Звонок",
 		"manulMascot": "Маскот Манул",
-		"manulMascotOn": "Манул вкл."
+		"manulMascotOn": "Манул вкл.",
+		"pin": "Закрепить",
+		"unpin": "Открепить"
 	},
 	"voice": {
 		"silero": "Как запустить Silero локально",
