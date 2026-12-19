@@ -165,6 +165,7 @@
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
 	import { clipboardFiles } from '../clipboard';
+	import { applyMarkdownKeydown } from '../markdownInput';
 	import type { PendingReply, SelectionRect } from '../pendingReplies';
 	import type { SelectedQuote } from '../quoteSelection';
 	import type { Attachment, ChatMessage, SlashCommand } from '../types';
@@ -326,12 +327,33 @@
 				el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
 			},
 			onKeydown(e: KeyboardEvent): void {
+				if (e.isComposing || e.keyCode === 229) return;
 				this.$emit('keydown', e);
 				if (e.defaultPrevented) return;
-				if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+				if (e.key === 'Enter' && !e.shiftKey) {
 					e.preventDefault();
 					if (this.canSend) this.$emit('send');
+					return;
 				}
+				const el = e.target as HTMLTextAreaElement | null;
+				if (!el || typeof el.selectionStart !== 'number') return;
+				const edit = applyMarkdownKeydown(
+					el.value,
+					el.selectionStart,
+					el.selectionEnd ?? el.selectionStart,
+					e,
+				);
+				if (!edit) return;
+				e.preventDefault();
+				el.value = edit.value;
+				el.setSelectionRange(edit.selectionStart, edit.selectionEnd);
+				this.fit(el);
+				this.$emit('update:modelValue', edit.value);
+				void this.$nextTick(() => {
+					const input = this.$refs.input as HTMLTextAreaElement | undefined;
+					if (!input || input.value !== edit.value) return;
+					input.setSelectionRange(edit.selectionStart, edit.selectionEnd);
+				});
 			},
 			onDrop(e: DragEvent): void {
 				const files = Array.from(e.dataTransfer?.files ?? []);
