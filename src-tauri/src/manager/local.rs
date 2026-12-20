@@ -141,11 +141,26 @@ fn poll_error(e: String) -> String {
   }
 }
 
+fn is_missing_session(msg: &str) -> bool {
+  let lower = msg.to_ascii_lowercase();
+  lower.is_empty()
+    || lower == "no such session"
+    || lower.starts_with("no such session ")
+    || lower == "session not found"
+    || lower == "the session no longer exists"
+    || lower == "session is no longer active"
+}
+
 fn control_error(e: String) -> String {
   if e.starts_with("busy") {
     "The runner is busy with this chat. Try again in a moment.".to_owned()
-  } else if e.starts_with("not_found") {
-    "This chat no longer exists in the runner.".to_owned()
+  } else if let Some(detail) = e.strip_prefix("not_found") {
+    let msg = detail.trim_start_matches(':').trim();
+    if is_missing_session(msg) {
+      "This chat no longer exists in the runner.".to_owned()
+    } else {
+      msg.to_owned()
+    }
   } else if e.starts_with("not_running") {
     NOT_RUNNING.to_owned()
   } else {
@@ -1130,9 +1145,32 @@ mod tests {
       let (l, _) = local(|method, _| match method {
         "chat.rooms" => Ok(rooms_reply()),
         "sessions.list" => Ok(sess_json("working", false)),
-        _ => Err("not_found: x".into()),
+        _ => Err("not_found: no such session".into()),
       });
       assert!(fast(l).stop(&sess_room(), false).unwrap_err().contains("no longer exists"));
+    }
+
+    #[test]
+    fn control_error_distinguishes_missing_session_from_other_not_found_errors() {
+      for raw in [
+        "not_found",
+        "not_found: no such session",
+        "not_found: no such session s_aaaaaaaaaa",
+        "not_found: session not found",
+        "not_found: the session no longer exists",
+        "not_found: session is no longer active",
+      ] {
+        assert_eq!(control_error(raw.into()), "This chat no longer exists in the runner.", "{raw}");
+      }
+      for (raw, want) in [
+        ("not_found: the conversation file was not found", "the conversation file was not found"),
+        ("not_found: the conversation id of this session is unknown", "the conversation id of this session is unknown"),
+        ("not_found: no saved launch record", "no saved launch record"),
+      ] {
+        assert_eq!(control_error(raw.into()), want, "{raw}");
+        let (l, _) = local(move |_, _| Err(raw.into()));
+        assert_eq!(l.lifecycle(&sess_room(), LifecycleOp::Fork, LifecycleOpts::default()).unwrap_err(), want, "{raw}");
+      }
     }
 
     #[test]

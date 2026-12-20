@@ -474,7 +474,7 @@ fn claimed_codex_rollouts(home: &Path, s: &SessionInfo, sessions: &[SessionInfo]
 }
 
 #[cfg_attr(target_os = "macos", allow(unused_variables))]
-pub(super) fn codex_conversation_id(
+pub(crate) fn codex_conversation_id(
     home: &Path,
     s: &SessionInfo,
     sessions: &[SessionInfo],
@@ -493,7 +493,7 @@ pub(super) fn codex_conversation_id(
     }
 }
 
-fn claude_conversation_id(home: &Path, s: &SessionInfo) -> Option<String> {
+pub(crate) fn claude_conversation_id(home: &Path, s: &SessionInfo) -> Option<String> {
     if agent_of(s) != Some(Agent::Claude) || !s.no_sandbox || s.state.kind == StateKind::Exited {
         return None;
     }
@@ -828,7 +828,7 @@ fn retain_finished_activity(t: &mut Tail, event: ChatActivity, now: Instant) -> 
     event
 }
 
-fn codex_rollout_id(path: &Path) -> Option<String> {
+pub(crate) fn codex_rollout_id(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?;
     let stem = name.strip_suffix(".jsonl")?;
     if !stem.starts_with("rollout-") {

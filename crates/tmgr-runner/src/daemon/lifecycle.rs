@@ -191,7 +191,7 @@ impl Runner {
     fn lifecycle_fork(self: &Arc<Self>, s: &Session, actor: &str) -> Result<String, ApiErr> {
         let meta = lock(&s.inner).meta.clone();
         let (profile, _) = fork_profile(&meta)?;
-        let agent_id = self.pick_fork_id(&meta, &profile)?;
+        let agent_id = self.pick_fork_id(s, &meta, &profile)?;
         self.fork_session_as(
             ForkParams {
                 id: meta.id,

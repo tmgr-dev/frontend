@@ -5209,13 +5209,86 @@ impl Runner {
         }
     }
 
-    fn pick_fork_id(&self, meta: &Meta, profile: &str) -> Result<String, ApiErr> {
+    fn session_home(&self, meta: &Meta) -> Result<PathBuf, ApiErr> {
+        let env_home = std::env::var_os("HOME").map(PathBuf::from);
+        self.session_home_with(meta, env_home.as_deref())
+    }
+
+    fn session_home_with(&self, meta: &Meta, real_home: Option<&Path>) -> Result<PathBuf, ApiErr> {
+        if meta.no_sandbox {
+            real_home
+                .filter(|h| h.is_absolute())
+                .map(Path::to_path_buf)
+                .ok_or_else(|| {
+                    api(
+                        ErrorCode::Sandbox,
+                        "a run without the sandbox needs an absolute HOME",
+                    )
+                })
+        } else {
+            Ok(self.cfg.homes.join(&meta.id))
+        }
+    }
+
+    fn live_fork_id(&self, s: &Session, meta: &Meta, profile: &str) -> Option<String> {
+        let codex = profile == "codex";
+        if fork_consent(codex).is_err() {
+            return None;
+        }
+        let env_home = std::env::var_os("HOME").map(PathBuf::from);
+        self.live_fork_id_in(s, meta, profile, env_home.as_deref())
+    }
+
+    fn live_fork_id_in(
+        &self,
+        s: &Session,
+        meta: &Meta,
+        profile: &str,
+        real_home: Option<&Path>,
+    ) -> Option<String> {
+        let codex = profile == "codex";
+        let home = self.session_home_with(meta, real_home).ok()?;
+        let found = if meta.no_sandbox {
+            let info = s.info();
+            if codex {
+                let sessions: Vec<SessionInfo> = self.all().iter().map(|x| x.info()).collect();
+                crate::chat::tail::codex_conversation_id(&home, &info, &sessions)
+            } else {
+                crate::chat::tail::claude_conversation_id(&home, &info)
+            }
+        } else if codex {
+            let path = crate::questions::tail::locate_codex_rollout_for_pid(
+                &home,
+                meta.child_pid,
+                &meta.cwd,
+            )
+            .or_else(|| crate::questions::tail::locate_codex_rollout(&home, None, &meta.cwd))?;
+            crate::chat::tail::codex_rollout_id(&path)
+        } else {
+            let (path, id) = crate::attach::locate(&crate::attach::Source {
+                home: &home,
+                format: crate::attach::Format::Claude,
+                cwd: &meta.cwd,
+                pid: meta.child_pid,
+                log_id: None,
+            })?;
+            id.or_else(|| {
+                path.file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .map(str::to_string)
+            })
+        };
+        found.filter(|id| resume::valid_resume_id_for(profile, id))
+    }
+
+    fn pick_fork_id(&self, s: &Session, meta: &Meta, profile: &str) -> Result<String, ApiErr> {
         resume::pick_resume_id(
             profile,
             meta.agent_session_id.clone(),
             || resume::id_from_log(&self.sdir(&meta.id).join("output.log"), profile),
             false,
         )
+        .or_else(|| self.live_fork_id(s, meta, profile))
         .ok_or_else(|| {
             api(
                 ErrorCode::NotFound,
@@ -5260,13 +5333,13 @@ impl Runner {
         fork_consent(codex)?;
         if q.origin.is_some() {
             if q.agent_id.is_empty() {
-                q.agent_id = self.pick_fork_id(&meta, &profile)?;
+                q.agent_id = self.pick_fork_id(&s, &meta, &profile)?;
             }
             if !resume::valid_resume_id_for(&profile, &q.agent_id) {
                 return Err(api(ErrorCode::InvalidParams, "invalid agent session id"));
             }
         }
-        let from_home = self.cfg.homes.join(&q.id);
+        let from_home = self.session_home(&meta)?;
         let found = if codex {
             let (path, cwd) =
                 crate::questions::tail::locate_codex_rollout_of(&from_home, &q.agent_id)
@@ -5280,6 +5353,8 @@ impl Runner {
                 ));
             }
             Some(path)
+        } else if meta.no_sandbox {
+            crate::attach::title::locate_claude_in_cwd(&from_home, &meta.cwd, &q.agent_id)
         } else {
             crate::attach::locate(&crate::attach::Source {
                 home: &from_home,
@@ -5303,8 +5378,36 @@ impl Runner {
                 "the launch record is for another agent",
             ));
         }
+        if intent.no_sandbox != meta.no_sandbox {
+            return Err(api(
+                ErrorCode::Forbidden,
+                "the launch record does not match the session sandbox mode",
+            ));
+        }
         match (&q.origin, restore::status(&intent, now_ms(), false)) {
             (None, restore::Status::Restorable) => {}
+            (None, restore::Status::NoSandbox) => {
+                if intent.bypass {
+                    return Err(api(ErrorCode::Forbidden, restore::Status::Bypass.reason()));
+                }
+                if now_ms().saturating_sub(intent.created_ms) > restore::TTL_MS {
+                    return Err(api(ErrorCode::Forbidden, restore::Status::Expired.reason()));
+                }
+                if intent.agent_work
+                    || intent.keyed == Some(true)
+                    || intent.clone_of.is_some()
+                    || meta.start_key.is_some()
+                    || meta.clone_of.is_some()
+                    || meta.multi
+                    || meta.team.is_some()
+                    || bundle.is_some()
+                {
+                    return Err(api(
+                        ErrorCode::Forbidden,
+                        "a session started by the queue, a cloud approval, a team or agent work cannot be forked without the sandbox",
+                    ));
+                }
+            }
             (None, st) => return Err(api(ErrorCode::Forbidden, st.reason())),
             (Some(o), restore::Status::Link) => link_restore_gate(&intent, o, now_ms())?,
             (Some(_), _) => return Err(not_this_link()),
@@ -5316,6 +5419,9 @@ impl Runner {
             ));
         }
         let mut req = restore::request(&intent, bundle);
+        if intent.no_sandbox {
+            req.no_sandbox = Some(tmgr_ipc::api::NoSandbox::default());
+        }
         req.origin = q.origin.clone();
         let (cols, rows) = clamp_size(q.cols, q.rows);
         req.cols = cols;
@@ -5332,7 +5438,7 @@ impl Runner {
         let pinned_resume = intent.argv_sha256.is_some().then_some(&intent.resume_decl);
         let (info, resumed, _, via) = self.create_run_as(
             req,
-            false,
+            intent.no_sandbox,
             None,
             pinned_resume,
             Some(ResumeCtx {
@@ -6584,12 +6690,14 @@ impl Runner {
         };
         if let Some(f) = &extra.fork {
             fork_consent(f.codex)?;
-            copy_transcript(&f.from_home, &f.rel, home).map_err(|e| {
-                api(
-                    ErrorCode::Internal,
-                    format!("cannot copy the conversation: {e}"),
-                )
-            })?;
+            if extra.no_sandbox.is_none() {
+                copy_transcript(&f.from_home, &f.rel, home).map_err(|e| {
+                    api(
+                        ErrorCode::Internal,
+                        format!("cannot copy the conversation: {e}"),
+                    )
+                })?;
+            }
         }
         let real_home = std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -11722,6 +11830,186 @@ mod tests {
         let other = fork_rec(true, Some(&["fork", "--other", "{resume_id}"]));
         assert!(check_resume_pin(Some(other), Some(&Some(now.clone()))).is_err());
         assert!(check_resume_pin(Some(fork_rec(true, None)), Some(&Some(now))).is_err());
+    }
+
+    #[test]
+    fn live_fork_id_discovers_no_sandbox_and_sandboxed_sessions_without_exit_log() {
+        let t = tempfile::tempdir().unwrap();
+        let rt = crate::daemon::manager::tests::runner(t.path());
+        let real_home = t.path().join("real_home");
+        let work = t.path().join("work");
+        fs::create_dir_all(&real_home).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        let cwd = work.display().to_string();
+        let u1 = "2f0e1c3a-5b7d-4e8f-9a1b-3c4d5e6f7a8b";
+        let u2 = "0199a213-81c0-7800-8aa1-bbab2a035a53";
+
+        // 1. Live no_sandbox Claude session: discovers ID via PID file + cwd-scoped transcript in real_home.
+        let (_d1, s_ns, _rx1) = lone_session_for("claude-code", 80, 24);
+        {
+            let mut g = lock(&s_ns.inner);
+            g.meta.id = "s_nosandbox1".into();
+            g.meta.cwd = cwd.clone();
+            g.meta.no_sandbox = true;
+            g.meta.child_pid = 42424;
+            g.meta.created_ms = now_ms();
+            g.meta.agent_session_id = None;
+        }
+        let meta_ns = lock(&s_ns.inner).meta.clone();
+        assert_eq!(
+            rt.live_fork_id_in(&s_ns, &meta_ns, "claude-code", Some(&real_home)),
+            None
+        );
+
+        let sessions_dir = real_home.join(".claude/sessions");
+        fs::create_dir_all(&sessions_dir).unwrap();
+        fs::write(
+            sessions_dir.join("42424.json"),
+            format!("{{\"pid\":42424,\"sessionId\":\"{u1}\"}}"),
+        )
+        .unwrap();
+        // Transcript in an unrelated folder must NOT be accepted.
+        let other_proj = real_home.join(".claude/projects/-unrelated");
+        fs::create_dir_all(&other_proj).unwrap();
+        fs::write(other_proj.join(format!("{u1}.jsonl")), b"{}\n").unwrap();
+        assert_eq!(
+            rt.live_fork_id_in(&s_ns, &meta_ns, "claude-code", Some(&real_home)),
+            None
+        );
+        // Transcript in the session's own cwd project dir IS discovered.
+        let proj = real_home
+            .join(".claude/projects")
+            .join(crate::attach::title::encode_cwd(&cwd));
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(
+            proj.join(format!("{u1}.jsonl")),
+            format!(
+                "{{\"type\":\"user\",\"cwd\":{}}}\n",
+                serde_json::json!(&cwd)
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            rt.live_fork_id_in(&s_ns, &meta_ns, "claude-code", Some(&real_home))
+                .as_deref(),
+            Some(u1)
+        );
+        assert_eq!(
+            crate::attach::title::locate_claude_in_cwd(&real_home, &cwd, u1),
+            Some(proj.join(format!("{u1}.jsonl")))
+        );
+        assert_eq!(
+            crate::attach::title::locate_claude_in_cwd(&real_home, &cwd, u2),
+            None
+        );
+
+        // Lossy encoded-cwd collision (/work/a-b vs /work/a/b) must be rejected when embedded cwd differs.
+        let dir_slash = t.path().join("col/a/b");
+        let dir_dash = t.path().join("col/a-b");
+        fs::create_dir_all(&dir_slash).unwrap();
+        fs::create_dir_all(&dir_dash).unwrap();
+        let cwd_slash = dir_slash.display().to_string();
+        let cwd_dash = dir_dash.display().to_string();
+        assert_eq!(
+            crate::attach::title::encode_cwd(&cwd_slash),
+            crate::attach::title::encode_cwd(&cwd_dash)
+        );
+        let col_proj = real_home
+            .join(".claude/projects")
+            .join(crate::attach::title::encode_cwd(&cwd_slash));
+        fs::create_dir_all(&col_proj).unwrap();
+        fs::write(
+            col_proj.join(format!("{u1}.jsonl")),
+            format!(
+                "{{\"type\":\"user\",\"cwd\":{}}}\n",
+                serde_json::json!(&cwd_slash)
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::attach::title::locate_claude_in_cwd(&real_home, &cwd_slash, u1),
+            Some(col_proj.join(format!("{u1}.jsonl")))
+        );
+        assert_eq!(
+            crate::attach::title::locate_claude_in_cwd(&real_home, &cwd_dash, u1),
+            None
+        );
+
+        // Symlinked parent project directory must be rejected (no symlink traversal).
+        let sym_work = t.path().join("symwork");
+        let sym_target = t.path().join("symtarget");
+        fs::create_dir_all(&sym_work).unwrap();
+        fs::create_dir_all(&sym_target).unwrap();
+        let sym_cwd = sym_work.display().to_string();
+        fs::write(
+            sym_target.join(format!("{u1}.jsonl")),
+            format!(
+                "{{\"type\":\"user\",\"cwd\":{}}}\n",
+                serde_json::json!(&sym_cwd)
+            ),
+        )
+        .unwrap();
+        let sym_proj = real_home
+            .join(".claude/projects")
+            .join(crate::attach::title::encode_cwd(&sym_cwd));
+        std::os::unix::fs::symlink(&sym_target, &sym_proj).unwrap();
+        assert_eq!(
+            crate::attach::title::locate_claude_in_cwd(&real_home, &sym_cwd, u1),
+            None
+        );
+
+        // 2. Live sandboxed Claude session: discovers ID from isolated session home without exit log.
+        let (_d2, s_sb, _rx2) = lone_session_for("claude-code", 80, 24);
+        {
+            let mut g = lock(&s_sb.inner);
+            g.meta.id = "s_sandboxed1".into();
+            g.meta.cwd = cwd.clone();
+            g.meta.no_sandbox = false;
+            g.meta.agent_session_id = None;
+        }
+        let meta_sb = lock(&s_sb.inner).meta.clone();
+        let sb_proj = rt
+            .cfg
+            .homes
+            .join(&meta_sb.id)
+            .join(".claude/projects")
+            .join(crate::attach::title::encode_cwd(&cwd));
+        fs::create_dir_all(&sb_proj).unwrap();
+        fs::write(sb_proj.join(format!("{u2}.jsonl")), b"{}\n").unwrap();
+        assert_eq!(
+            rt.live_fork_id_in(&s_sb, &meta_sb, "claude-code", Some(&real_home))
+                .as_deref(),
+            Some(u2)
+        );
+
+        // 3. Live sandboxed Codex session: discovers rollout UUID from isolated session home.
+        let (_d3, s_cx, _rx3) = lone_session_for("codex", 80, 24);
+        {
+            let mut g = lock(&s_cx.inner);
+            g.meta.id = "s_codexsand1".into();
+            g.meta.cwd = cwd.clone();
+            g.meta.no_sandbox = false;
+            g.meta.agent_session_id = None;
+        }
+        let meta_cx = lock(&s_cx.inner).meta.clone();
+        let rollout_dir = rt
+            .cfg
+            .homes
+            .join(&meta_cx.id)
+            .join(".codex/sessions/2026/12/20");
+        fs::create_dir_all(&rollout_dir).unwrap();
+        fs::write(
+            rollout_dir.join(format!("rollout-2026-12-20T10-00-00-{u2}.jsonl")),
+            format!(
+                "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{u2}\",\"cwd\":\"{cwd}\"}}}}\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            rt.live_fork_id_in(&s_cx, &meta_cx, "codex", Some(&real_home))
+                .as_deref(),
+            Some(u2)
+        );
     }
 
     #[test]
