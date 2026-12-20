@@ -1,3 +1,8 @@
+## 0.9.353 — 2026-12-20
+
+- Manager Chat sidebar: chats currently open in a separate pop-out window now appear dimmed with a pop-out indicator, and clicking them focuses the existing window instead of opening a duplicate in the main window (restoring normal behavior when the separate window closes).
+- Manager Chat sidebar: fixed duplicate pin icons appearing side-by-side on hovered pinned rows.
+
 ## 0.9.352 — 2026-12-20
 
 - Manager Chat: fixed live session Fork failing on `--no-sandbox` sessions (bundled CLI `1.0.276`) and stopped masking missing conversation/launch `not_found` errors as "This chat no longer exists in the runner."
