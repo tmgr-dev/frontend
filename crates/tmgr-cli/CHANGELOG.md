@@ -1,3 +1,7 @@
+## 1.0.276
+
+- Runner (`session.fork` / `lifecycle_fork`): fixed live session forking for `--no-sandbox` sessions by locating transcripts in real `$HOME` (with `O_NOFOLLOW` + embedded `cwd` verification), discovering live conversation IDs without requiring an exit log, and skipping sandbox transcript self-copying.
+
 ## 1.0.275
 
 - Link (`tmgr-link` / `tmgr link test --json`): emit the follower-side `leader_name` in `hello` and `shell_disabled` errors so clients display the exact `tmgr link scope <leader> --allow-shell` command instead of a placeholder.

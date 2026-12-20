@@ -1,3 +1,7 @@
+## 0.9.352 — 2026-12-20
+
+- Manager Chat: fixed live session Fork failing on `--no-sandbox` sessions (bundled CLI `1.0.276`) and stopped masking missing conversation/launch `not_found` errors as "This chat no longer exists in the runner."
+
 ## 0.9.351 — 2026-12-20
 
 - Manager Chat sidebar: added a one-click Pin/Unpin button directly to the left of `...` on hover/focus, and right-clicking any sidebar chat row now opens the same actions dropdown menu at the cursor.
