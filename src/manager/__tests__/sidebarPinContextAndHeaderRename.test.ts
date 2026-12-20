@@ -251,6 +251,30 @@ describe('ChatList quick Pin/Unpin button', () => {
 
 		unmount();
 	});
+
+	it('hides the static pin indicator when hover/focus-within/menu-open reveals the quick-pin button so only one pin icon is shown', () => {
+		const css = readFileSync(join(__dirname, '..', 'manager.css'), 'utf8');
+		expect(css).toMatch(
+			/\.manager \.crow-item:hover \.crow-pin,[\s\S]*?\.manager \.crow-item:focus-within \.crow-pin,[\s\S]*?\.manager \.crow-item\.menu-open \.crow-pin\s*\{\s*opacity:\s*0;/,
+		);
+
+		const keyB = roomKey(sessB);
+		const { el, unmount } = mountDom('ChatList', {
+			rooms: makeRooms(),
+			activeKey: roomKey(sessA),
+			pinnedKeys: [keyB],
+		});
+
+		const pinBtn = el.querySelector<HTMLButtonElement>(
+			`button[data-act="row-toggle-pin"][data-room-key="${keyB}"]`,
+		);
+		expect(pinBtn).not.toBeNull();
+		const rowItem = pinBtn!.closest('.crow-item')!;
+		expect(rowItem.querySelectorAll('.crow-pin')).toHaveLength(1);
+		expect(rowItem.querySelectorAll('.crow-pin-btn')).toHaveLength(1);
+
+		unmount();
+	});
 });
 
 describe('ChatList right-click context menu', () => {

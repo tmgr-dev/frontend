@@ -1,6 +1,7 @@
 import { desktopPlatform, isDesktopApp } from '@/utils/desktop';
 
 export const CHAT_WINDOW_PREFIX = 'manager-chat-';
+export const POPOUT_ROOMS_EVENT = 'manager://popout-rooms';
 
 export interface ManagerChatWindowTarget {
 	roomKey: string;
@@ -94,6 +95,69 @@ export const buildPopoutUrl = (
 	url.searchParams.set('room', roomKey);
 	url.searchParams.set('popout', '1');
 	return url.toString();
+};
+
+export const managerPopoutRooms = async (): Promise<string[]> => {
+	if (!isDesktopApp()) return [];
+	const { invoke } = await import('@tauri-apps/api/core');
+	const keys = await invoke<unknown>('manager_popout_rooms');
+	return Array.isArray(keys)
+		? keys.filter((k): k is string => typeof k === 'string')
+		: [];
+};
+
+export const onManagerPopoutRooms = async (
+	handler: (roomKeys: string[]) => void,
+): Promise<() => void> => {
+	if (!isDesktopApp()) return () => undefined;
+	const { listen } = await import('@tauri-apps/api/event');
+	return listen<unknown>(POPOUT_ROOMS_EVENT, (event) => {
+		const payload = event.payload;
+		const keys = Array.isArray(payload)
+			? payload.filter((k): k is string => typeof k === 'string')
+			: [];
+		handler(keys);
+	});
+};
+
+export const bindPopoutRooms = (
+	apply: (roomKeys: string[]) => void,
+	deps: {
+		subscribe?: (handler: (roomKeys: string[]) => void) => Promise<() => void>;
+		fetch?: () => Promise<string[]>;
+	} = {},
+): (() => void) => {
+	const subscribe = deps.subscribe ?? onManagerPopoutRooms;
+	const fetchRooms = deps.fetch ?? managerPopoutRooms;
+	let disposed = false;
+	let eventSeq = 0;
+	let off: (() => void) | null = null;
+
+	void subscribe((keys) => {
+		if (disposed) return;
+		eventSeq += 1;
+		apply(keys);
+	})
+		.then((unlisten) => {
+			if (disposed) {
+				unlisten();
+				return;
+			}
+			off = unlisten;
+			const seqBeforeFetch = eventSeq;
+			return fetchRooms().then((keys) => {
+				if (!disposed && eventSeq === seqBeforeFetch) {
+					apply(keys);
+				}
+			});
+		})
+		.catch(() => undefined);
+
+	return () => {
+		disposed = true;
+		off?.();
+		off = null;
+	};
 };
 
 export const openManagerChatWindow = async (

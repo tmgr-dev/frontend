@@ -1,6 +1,7 @@
 {
 	"list": {
-		"active": "Активные ({n})"
+		"active": "Активные ({n})",
+		"openInSeparateWindow": "Открыто в отдельном окне"
 	},
 	"messages": {
 		"jumpToReplied": "Перейти к исходному сообщению от {who}",

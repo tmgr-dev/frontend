@@ -11,6 +11,7 @@
 		"core:app:allow-version",
 		"allow-manager-rooms",
 		"allow-manager-open-chat-window",
+		"allow-manager-popout-rooms",
 		"core:window:allow-set-title",
 		"allow-manager-activity-snapshot",
 		"allow-manager-history",

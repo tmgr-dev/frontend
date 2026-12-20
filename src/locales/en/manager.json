@@ -6,6 +6,7 @@
 	"list": {
 		"label": "Agents",
 		"pinned": "Pinned",
+		"openInSeparateWindow": "Open in separate window",
 		"sessions": "Sessions",
 		"active": "Active ({n})",
 		"closed": "Closed ({n})",

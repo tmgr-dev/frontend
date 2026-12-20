@@ -76,6 +76,7 @@
 					:ptt-active="talk.pttActive"
 					:ptt-hotkey="sttSettings.settings.pttHotkey"
 					:pinned-keys="pinnedRoomKeys"
+					:popped-out-keys="poppedOutRoomKeys"
 					@select="onSelectRoom"
 					@open-in-window="openRoomInWindow"
 					@new-session="store.openNewSession($event)"
@@ -950,6 +951,7 @@
 	import { useFollowersStore } from './followersStore';
 	import { copyText, renderBody } from './format';
 	import {
+		bindPopoutRooms,
 		openManagerChatWindow,
 		parsePopoutParams,
 		setChatWindowTitle,
@@ -1462,6 +1464,7 @@
 				unlistenResync: null as (() => void) | null,
 				unlistenFocusRoom: null as (() => void) | null,
 				unlistenStageDraft: null as (() => void) | null,
+				unlistenPopoutRooms: null as (() => void) | null,
 				unlistenDecisions: null as (() => void) | null,
 				unlistenWindowFocus: null as (() => void) | null,
 				disposePluginChatRelay: null as (() => void) | null,
@@ -1498,6 +1501,7 @@
 				inlineArtifactBusy: false,
 				manulVisible: loadManulVisible(),
 				pinnedRoomKeys: loadPinnedRooms(),
+				poppedOutRoomKeys: [] as string[],
 				manulLastErrorAtMs: null as number | null,
 				manulLastShippedAtMs: null as number | null,
 				manulLastActivityAtMs: Date.now(),
@@ -1671,6 +1675,9 @@
 						else this.unlistenStageDraft = off;
 					})
 					.catch(() => undefined);
+				this.unlistenPopoutRooms = bindPopoutRooms((keys) => {
+					if (!this.gone) this.poppedOutRoomKeys = keys;
+				});
 			}
 			void onDecisionsChanged(() => void this.refreshRoomCards())
 				.then((off) => {
@@ -1764,6 +1771,7 @@
 			this.disposePluginChatRelay = null;
 			this.unlistenFocusRoom?.();
 			this.unlistenStageDraft?.();
+			this.unlistenPopoutRooms?.();
 			this.unlistenDecisions?.();
 			this.unlistenWindowFocus?.();
 			talkMode.stop();
@@ -1828,6 +1836,10 @@
 				});
 			},
 			onSelectRoom(key: string) {
+				if (!this.popoutMode && this.poppedOutRoomKeys.includes(key)) {
+					this.openRoomInWindow(key);
+					return;
+				}
 				if (
 					this.popoutMode &&
 					this.popoutRoomKey &&

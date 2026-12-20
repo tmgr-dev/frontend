@@ -78,14 +78,31 @@
 							type="button"
 							role="option"
 							:aria-selected="keyOf(info) === activeKey"
-							:class="['crow', { on: keyOf(info) === activeKey }]"
+							:class="[
+								'crow',
+								{
+									on: keyOf(info) === activeKey,
+									'popped-out': isPoppedOut(keyOf(info)),
+								},
+							]"
+							:title="
+								isPoppedOut(keyOf(info))
+									? $t('manager.list.openInSeparateWindow')
+									: undefined
+							"
 							@click="onRoomClick(keyOf(info), $event)"
 						>
 							<Avatar manager />
 							<span class="cm2">
 								<span class="cn"
-									><b>{{ info.title }}</b></span
-								>
+									><b>{{ info.title }}</b
+									><span
+										v-if="isPoppedOut(keyOf(info))"
+										class="crow-popout"
+										:title="$t('manager.list.openInSeparateWindow')"
+										aria-hidden="true"
+										><Icon name="popout" /></span
+								></span>
 								<span class="cp"
 									><span class="ptxt">{{ preview(info) }}</span></span
 								>
@@ -134,6 +151,7 @@
 						:live="isLive(info)"
 						:needs="isNeeds(info)"
 						pinned
+						:is-popped-out="isPoppedOut(keyOf(info))"
 						:flat-badges="flatBadges"
 						:machine-badge="flatBadges ? machineBadge(info) : ''"
 						:menu-open="menuKey === keyOf(info)"
@@ -272,6 +290,7 @@
 					:active="keyOf(info) === activeKey"
 					:live="isLive(info)"
 					:needs="isNeeds(info)"
+					:is-popped-out="isPoppedOut(keyOf(info))"
 					:flat-badges="flatBadges"
 					:machine-badge="flatBadges ? machineBadge(info) : ''"
 					:menu-open="menuKey === keyOf(info)"
@@ -323,6 +342,7 @@
 				:active="keyOf(info) === activeKey"
 				:live="false"
 				:needs="false"
+				:is-popped-out="isPoppedOut(keyOf(info))"
 				:flat-badges="false"
 				machine-badge=""
 				:menu-open="menuKey === keyOf(info)"
@@ -506,6 +526,10 @@
 				type: Array as PropType<string[] | undefined>,
 				default: undefined,
 			},
+			poppedOutKeys: {
+				type: Array as PropType<string[]>,
+				default: () => [],
+			},
 		},
 		emits: [
 			'select',
@@ -647,6 +671,9 @@
 			effectivePinnedKeys(): string[] {
 				return this.pinnedKeys ?? this.localPinnedKeys;
 			},
+			poppedOutSet(): Set<string> {
+				return new Set(this.poppedOutKeys);
+			},
 			menuIsActive(): boolean {
 				return this.menuKey !== null && this.menuKey === this.activeKey;
 			},
@@ -748,8 +775,11 @@
 			rowTitle,
 			contextFull,
 			contextLevel,
+			isPoppedOut(key: string): boolean {
+				return this.poppedOutSet.has(key);
+			},
 			onRoomClick(key: string, event: MouseEvent) {
-				if (isPopoutClick(event)) {
+				if (this.isPoppedOut(key) || isPopoutClick(event)) {
 					event.preventDefault();
 					this.$emit('open-in-window', key);
 					return;

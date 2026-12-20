@@ -5,18 +5,22 @@ import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import ts from 'typescript';
-import { createApp, h, nextTick, type Component } from 'vue';
+import { createApp, h, nextTick, reactive, type Component } from 'vue';
 import { createI18n } from 'vue-i18n';
 import managerEn from '../../locales/en/manager.json';
 import managerRu from '../../locales/ru/manager.json';
 import {
+	bindPopoutRooms,
 	buildPopoutUrl,
 	CHAT_WINDOW_PREFIX,
 	chatWindowLabel,
 	formatChatWindowTitle,
 	isPopoutClick,
+	managerPopoutRooms,
+	onManagerPopoutRooms,
 	openManagerChatWindow,
 	parsePopoutParams,
+	POPOUT_ROOMS_EVENT,
 } from '../chatWindow';
 import { shellColumns } from '../panelWidths';
 import { createManagerStore, type ManagerApi } from '../store';
@@ -83,10 +87,12 @@ const i18n = createI18n({
 const mountDom = (name: string, props: Record<string, unknown>) => {
 	const el = document.createElement('div');
 	document.body.appendChild(el);
-	const app = createApp({ render: () => h(load(name), props) }).use(i18n);
+	const state = reactive(props);
+	const app = createApp({ render: () => h(load(name), state) }).use(i18n);
 	app.mount(el);
 	return {
 		el,
+		state,
 		unmount: () => {
 			app.unmount();
 			el.remove();
@@ -224,6 +230,72 @@ describe('chatWindow helpers', () => {
 		expect(managerRu.header.openInWindow).toBe('Открыть в новом окне');
 		expect(managerEn.header.toggleSidebar).toBeTruthy();
 		expect(managerRu.header.toggleSidebar).toBeTruthy();
+		expect(managerEn.list.openInSeparateWindow).toBe('Open in separate window');
+		expect(managerRu.list.openInSeparateWindow).toBe(
+			'Открыто в отдельном окне',
+		);
+	});
+
+	test('managerPopoutRooms and onManagerPopoutRooms safely no-op outside desktop app', async () => {
+		expect(POPOUT_ROOMS_EVENT).toBe('manager://popout-rooms');
+		await expect(managerPopoutRooms()).resolves.toEqual([]);
+		const unlisten = await onManagerPopoutRooms(jest.fn());
+		expect(typeof unlisten).toBe('function');
+		expect(() => unlisten()).not.toThrow();
+	});
+
+	test('bindPopoutRooms subscribes before fetching, drops stale fetch if live event arrives first, and cleans up on early dispose', async () => {
+		const order: string[] = [];
+		let emitLive: ((keys: string[]) => void) | null = null;
+		let resolveFetch: ((keys: string[]) => void) | null = null;
+		const unlisten = jest.fn();
+		const applied: string[][] = [];
+
+		const stop = bindPopoutRooms((keys) => applied.push(keys), {
+			subscribe: async (handler) => {
+				order.push('subscribe');
+				emitLive = handler;
+				return unlisten;
+			},
+			fetch: () => {
+				order.push('fetch');
+				return new Promise<string[]>((resolve) => {
+					resolveFetch = resolve;
+				});
+			},
+		});
+
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(order).toEqual(['subscribe', 'fetch']);
+
+		// Live close event arrives while initial fetch is still in flight
+		emitLive!([]);
+		resolveFetch!(['session:mac:sess-a']);
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect(applied).toEqual([[]]);
+		stop();
+		expect(unlisten).toHaveBeenCalledTimes(1);
+
+		// Early dispose before subscribe resolves still calls unlisten and skips fetch
+		let resolveSub: ((off: () => void) => void) | null = null;
+		const lateUnlisten = jest.fn();
+		const lateFetch = jest.fn(async () => ['session:mac:sess-b']);
+		const earlyStop = bindPopoutRooms(jest.fn(), {
+			subscribe: () =>
+				new Promise((resolve) => {
+					resolveSub = resolve;
+				}),
+			fetch: lateFetch,
+		});
+		earlyStop();
+		resolveSub!(lateUnlisten);
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(lateUnlisten).toHaveBeenCalledTimes(1);
+		expect(lateFetch).not.toHaveBeenCalled();
 	});
 });
 
@@ -419,5 +491,102 @@ describe('Manager Chat pop-out UI interactions', () => {
 
 		await store.rebindActiveRoom(roomKey(sessA), roomKey(sessB));
 		expect(store.activeKey).toBe(roomKey(sessA));
+	});
+
+	test('popped-out sidebar row is dimmed, focuses separate window on click without switching activeKey, and restores when closed', async () => {
+		const selected: string[] = [];
+		const focusedPopouts: string[] = [];
+		const keyA = roomKey(sessA);
+		const keyMgr = roomKey(mgrRoom);
+
+		const rooms = makeRooms().map((r) =>
+			roomKey(r.room) === keyA ? { ...r, state: 'asking' as const } : r,
+		);
+		const { el, state, unmount } = mountDom('ChatList', {
+			rooms,
+			activeKey: keyMgr,
+			poppedOutKeys: [keyA],
+			onSelect: (k: string) => selected.push(k),
+			onOpenInWindow: (k: string) => focusedPopouts.push(k),
+		});
+
+		const findRow = (label: string) =>
+			Array.from(el.querySelectorAll<HTMLButtonElement>('button.crow')).find(
+				(b) => b.textContent?.includes(label),
+			)!;
+
+		const alphaBtn = findRow('Alpha Task');
+		const betaBtn = findRow('Beta Task');
+
+		expect(alphaBtn.classList.contains('popped-out')).toBe(true);
+		expect(alphaBtn.getAttribute('title')).toBe('Open in separate window');
+		expect(alphaBtn.querySelector('.crow-popout')).not.toBeNull();
+		expect(betaBtn.classList.contains('popped-out')).toBe(false);
+		expect(betaBtn.getAttribute('title')).toBeNull();
+
+		// Plain click on popped-out row focuses the existing window instead of selecting in main window
+		alphaBtn.click();
+		await nextTick();
+		expect(selected).toEqual([]);
+		expect(focusedPopouts).toEqual([keyA]);
+
+		// Clicking a needs-you button for a popped-out room also focuses the pop-out window
+		const needsBtn = el.querySelector<HTMLButtonElement>('button.nrow');
+		expect(needsBtn).not.toBeNull();
+		needsBtn!.click();
+		await nextTick();
+		expect(selected).toEqual([]);
+		expect(focusedPopouts).toEqual([keyA, keyA]);
+
+		// Clicking a non-popped-out row still selects in main window
+		betaBtn.click();
+		await nextTick();
+		expect(selected).toEqual([roomKey(sessB)]);
+
+		// Simulate pop-out window closing (manager://popout-rooms emits [])
+		state.poppedOutKeys = [];
+		await nextTick();
+
+		const restoredAlpha = findRow('Alpha Task');
+		expect(restoredAlpha.classList.contains('popped-out')).toBe(false);
+		expect(restoredAlpha.getAttribute('title')).toBeNull();
+		expect(restoredAlpha.querySelector('.crow-popout')).toBeNull();
+
+		// Plain click now opens Alpha Task in the main window again
+		restoredAlpha.click();
+		await nextTick();
+		expect(selected).toEqual([roomKey(sessB), keyA]);
+		expect(focusedPopouts).toEqual([keyA, keyA]);
+
+		unmount();
+	});
+
+	test('popped-out manager row also dims and focuses separate window on click', async () => {
+		const selected: string[] = [];
+		const focusedPopouts: string[] = [];
+		const keyMgr = roomKey(mgrRoom);
+
+		const { el, unmount } = mountDom('ChatList', {
+			rooms: makeRooms(),
+			activeKey: roomKey(sessB),
+			poppedOutKeys: [keyMgr],
+			onSelect: (k: string) => selected.push(k),
+			onOpenInWindow: (k: string) => focusedPopouts.push(k),
+		});
+
+		const mgrBtn = Array.from(
+			el.querySelectorAll<HTMLButtonElement>('button.crow'),
+		).find((b) => b.textContent?.includes('Manager'))!;
+
+		expect(mgrBtn.classList.contains('popped-out')).toBe(true);
+		expect(mgrBtn.getAttribute('title')).toBe('Open in separate window');
+		expect(mgrBtn.querySelector('.crow-popout')).not.toBeNull();
+
+		mgrBtn.click();
+		await nextTick();
+		expect(selected).toEqual([]);
+		expect(focusedPopouts).toEqual([keyMgr]);
+
+		unmount();
 	});
 });

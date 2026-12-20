@@ -32,6 +32,7 @@ use backend::{ChatMessage, HistoryParams, ManagerBackend, RoomInfo, RoomRef, Sea
 
 pub const LABEL: &str = "manager";
 pub const CHAT_WINDOW_PREFIX: &str = "manager-chat-";
+pub const POPOUT_ROOMS_EVENT: &str = "manager://popout-rooms";
 pub const TRAY_ID: &str = "manager";
 pub const TITLE: &str = "Manager";
 const MAX_ROOM_KEY_LEN: usize = 256;
@@ -348,6 +349,97 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
   }
 }
 
+struct PopoutRooms {
+  by_label: Mutex<std::collections::BTreeMap<String, String>>,
+}
+
+impl PopoutRooms {
+  const fn new() -> Self {
+    Self { by_label: Mutex::new(std::collections::BTreeMap::new()) }
+  }
+
+  #[cfg(test)]
+  fn insert_if_live(&self, label: String, room_key: String, is_live: bool) -> (bool, Vec<String>) {
+    let mut map = self.by_label.lock().unwrap_or_else(|e| e.into_inner());
+    if !is_live {
+      let removed = map.remove(&label).is_some();
+      return (removed, Self::keys_from(&map));
+    }
+    let changed = map.insert(label, room_key.clone()).as_deref() != Some(room_key.as_str());
+    (changed, Self::keys_from(&map))
+  }
+
+  fn insert_and_notify<R: Runtime>(&self, app: &AppHandle<R>, label: String, room_key: String) {
+    let mut map = self.by_label.lock().unwrap_or_else(|e| e.into_inner());
+    let changed = if app.get_webview_window(&label).is_none() {
+      map.remove(&label).is_some()
+    } else {
+      map.insert(label, room_key.clone()).as_deref() != Some(room_key.as_str())
+    };
+    if changed {
+      let _ = app.emit_to(LABEL, POPOUT_ROOMS_EVENT, Self::keys_from(&map));
+    }
+  }
+
+  fn remove_and_notify<R: Runtime>(&self, app: &AppHandle<R>, label: &str) {
+    let mut map = self.by_label.lock().unwrap_or_else(|e| e.into_inner());
+    if map.remove(label).is_some() {
+      let _ = app.emit_to(LABEL, POPOUT_ROOMS_EVENT, Self::keys_from(&map));
+    }
+  }
+
+  #[cfg(test)]
+  fn remove(&self, label: &str) -> (bool, Vec<String>) {
+    let mut map = self.by_label.lock().unwrap_or_else(|e| e.into_inner());
+    let removed = map.remove(label).is_some();
+    (removed, Self::keys_from(&map))
+  }
+
+  fn reconcile_and_list<R: Runtime>(&self, app: &AppHandle<R>) -> Vec<String> {
+    let mut map = self.by_label.lock().unwrap_or_else(|e| e.into_inner());
+    let live: std::collections::HashSet<String> = app
+      .webview_windows()
+      .keys()
+      .filter(|label| label.starts_with(CHAT_WINDOW_PREFIX))
+      .cloned()
+      .collect();
+    let before = map.len();
+    map.retain(|label, _| live.contains(label));
+    let rooms = Self::keys_from(&map);
+    if map.len() != before {
+      let _ = app.emit_to(LABEL, POPOUT_ROOMS_EVENT, rooms.clone());
+    }
+    rooms
+  }
+
+  #[cfg(test)]
+  fn reconcile(&self, live_labels: &std::collections::HashSet<String>) -> Vec<String> {
+    let mut map = self.by_label.lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|label, _| live_labels.contains(label));
+    Self::keys_from(&map)
+  }
+
+  fn keys_from(map: &std::collections::BTreeMap<String, String>) -> Vec<String> {
+    let mut keys: Vec<String> = map.values().cloned().collect();
+    keys.sort();
+    keys.dedup();
+    keys
+  }
+}
+
+static POPOUT_ROOMS: PopoutRooms = PopoutRooms::new();
+
+#[tauri::command]
+pub fn manager_popout_rooms<R: Runtime>(
+  app: AppHandle<R>,
+  window: tauri::Webview<R>,
+) -> Result<Vec<String>, String> {
+  if !is_manager_label(window.label()) {
+    return Err("not allowed from this window".to_owned());
+  }
+  Ok(POPOUT_ROOMS.reconcile_and_list(&app))
+}
+
 #[tauri::command]
 pub async fn manager_open_chat_window<R: Runtime>(
   app: AppHandle<R>,
@@ -366,6 +458,7 @@ pub async fn manager_open_chat_window<R: Runtime>(
     let _ = existing.unminimize();
     let _ = existing.show();
     let _ = existing.set_focus();
+    POPOUT_ROOMS.insert_and_notify(&app, label, room_key);
     return Ok(());
   }
 
@@ -381,6 +474,14 @@ pub async fn manager_open_chat_window<R: Runtime>(
     .on_navigation(navigation_guard(&app))
     .on_new_window(new_window_guard(&app));
   let created = builder.build().map_err(|e| e.to_string())?;
+  let destroy_app = app.clone();
+  let destroy_label = label.clone();
+  created.on_window_event(move |event| {
+    if matches!(event, tauri::WindowEvent::Destroyed) {
+      POPOUT_ROOMS.remove_and_notify(&destroy_app, &destroy_label);
+    }
+  });
+  POPOUT_ROOMS.insert_and_notify(&app, label, room_key);
   let _ = created.show();
   let _ = created.set_focus();
   Ok(())
@@ -2212,5 +2313,40 @@ mod tests {
     assert_eq!(super::format_chat_window_title(Some("  Fix   bug\n#42  ")), "TMGR \u{2014} Fix bug #42");
     assert_eq!(super::format_chat_window_title(Some("   ")), "TMGR \u{2014} Manager");
     assert_eq!(super::format_chat_window_title(None), "TMGR \u{2014} Manager");
+  }
+
+  #[test]
+  fn popout_rooms_tracks_inserts_removes_and_reconciles() {
+    let tracker = super::PopoutRooms::new();
+    let live = std::collections::HashSet::new();
+    assert!(tracker.reconcile(&live).is_empty());
+
+    let (changed_dead, rooms) = tracker.insert_if_live("manager-chat-dead".into(), "session:mac:gone".into(), false);
+    assert!(!changed_dead);
+    assert!(rooms.is_empty());
+
+    let (changed, rooms) = tracker.insert_if_live("manager-chat-aaaa".into(), "session:mac:sess-b".into(), true);
+    assert!(changed);
+    assert_eq!(rooms, vec!["session:mac:sess-b"]);
+
+    let (changed_again, rooms) = tracker.insert_if_live("manager-chat-aaaa".into(), "session:mac:sess-b".into(), true);
+    assert!(!changed_again);
+    assert_eq!(rooms, vec!["session:mac:sess-b"]);
+
+    let (changed2, rooms) = tracker.insert_if_live("manager-chat-bbbb".into(), "manager:mac".into(), true);
+    assert!(changed2);
+    assert_eq!(rooms, vec!["manager:mac", "session:mac:sess-b"]);
+
+    let mut live = std::collections::HashSet::new();
+    live.insert("manager-chat-bbbb".to_owned());
+    assert_eq!(tracker.reconcile(&live), vec!["manager:mac"]);
+
+    let (removed_missing, rooms) = tracker.remove("manager-chat-aaaa");
+    assert!(!removed_missing);
+    assert_eq!(rooms, vec!["manager:mac"]);
+
+    let (removed, rooms) = tracker.remove("manager-chat-bbbb");
+    assert!(removed);
+    assert!(rooms.is_empty());
   }
 }

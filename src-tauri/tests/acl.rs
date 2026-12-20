@@ -38,6 +38,8 @@ probes!(
   decisions_focus_card,
   decisions_open_link,
   manager_rooms,
+  manager_open_chat_window,
+  manager_popout_rooms,
   manager_send,
   manager_focus_room,
   manager_take_focus_room,
@@ -1086,6 +1088,21 @@ fn manager_pty_commands_are_scoped_to_manager_only() {
     let cap: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     if perm_ids(&cap).iter().any(|p| p.starts_with("allow-manager-pty-")) {
       assert_eq!(name, "manager.json", "unexpected capability with allow-manager-pty-*: {name}");
+    }
+  }
+}
+
+#[test]
+fn manager_popout_commands_are_scoped_to_manager_webviews_only() {
+  for cmd in ["manager_open_chat_window", "manager_popout_rooms"] {
+    assert!(call("manager", cmd).is_ok(), "standalone {cmd}");
+    assert!(child_call("manager", cmd).is_ok(), "docked {cmd}");
+    assert!(call("manager-chat-0123456789abcdef", cmd).is_ok(), "popout {cmd}");
+    for label in ["main", "task-1", "decisions", "outbox", "terminal"] {
+      assert!(call(label, cmd).unwrap_err().contains("not allowed on window"), "{cmd} on window {label}");
+    }
+    for child in ["main", "decisions", "outbox", "terminal"] {
+      assert!(denied(child, cmd), "{cmd} on child {child}");
     }
   }
 }

@@ -58,14 +58,22 @@
 					on: active,
 					rail: live,
 					needs,
+					'popped-out': isPoppedOut,
 				},
 			]"
+			:title="isPoppedOut ? $t('manager.list.openInSeparateWindow') : undefined"
 			@click="onRowClick"
 		>
 			<Avatar :agent="info.agent" :state="info.state" />
 			<span class="cm2">
 				<span class="cn"
 					><b>{{ title }}</b
+					><span
+						v-if="isPoppedOut"
+						class="crow-popout"
+						:title="$t('manager.list.openInSeparateWindow')"
+						aria-hidden="true"
+						><Icon name="popout" /></span
 					><span
 						v-if="pinned"
 						class="crow-pin"
@@ -158,6 +166,7 @@
 			live: { type: Boolean, default: false },
 			needs: { type: Boolean, default: false },
 			pinned: { type: Boolean, default: false },
+			isPoppedOut: { type: Boolean, default: false },
 			flatBadges: { type: Boolean, default: false },
 			machineBadge: { type: String, default: '' },
 			menuOpen: { type: Boolean, default: false },
@@ -191,7 +200,7 @@
 			contextFull,
 			contextLevel,
 			onRowClick(event: MouseEvent) {
-				if (isPopoutClick(event)) {
+				if (this.isPoppedOut || isPopoutClick(event)) {
 					event.preventDefault();
 					this.$emit('open-in-window');
 					return;

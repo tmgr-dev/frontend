@@ -573,6 +573,7 @@ pub fn run() {
       outbox::outbox_open_link,
       manager::manager_rooms,
       manager::manager_open_chat_window,
+      manager::manager_popout_rooms,
       manager::manager_focus_room,
       manager::manager_take_focus_room,
       manager::manager_stage_draft,

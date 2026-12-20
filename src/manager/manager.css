@@ -360,7 +360,10 @@ html.dark .manager mark {
 }
 .manager .crow-item:hover .cside > i,
 .manager .crow-item:focus-within .cside > i,
-.manager .crow-item.menu-open .cside > i {
+.manager .crow-item.menu-open .cside > i,
+.manager .crow-item:hover .crow-pin,
+.manager .crow-item:focus-within .crow-pin,
+.manager .crow-item.menu-open .crow-pin {
 	opacity: 0;
 }
 .manager .crow-rename-input {
@@ -404,6 +407,13 @@ html.dark .manager mark {
 .manager .crow.on {
 	background: var(--active);
 }
+.manager .crow.popped-out {
+	opacity: 0.55;
+	transition: opacity 120ms ease;
+}
+.manager .crow.popped-out:hover {
+	opacity: 0.78;
+}
 .manager .crow .av {
 	margin-top: 2px;
 }
@@ -426,6 +436,15 @@ html.dark .manager mark {
 	color: var(--subtle);
 	font-size: 11px;
 	opacity: 0.85;
+	transition: opacity 120ms ease;
+}
+.manager .crow-popout {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	color: var(--subtle);
+	font-size: 11px;
+	opacity: 0.9;
 }
 .manager .cn b {
 	flex: 1;
