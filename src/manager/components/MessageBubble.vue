@@ -4,14 +4,31 @@
 	</div>
 	<div
 		v-else
-		:class="['mw', { flash: message.fresh, 'has-selection': !!selectedText }]"
+		:class="[
+			'mw',
+			{
+				flash: message.fresh,
+				'reply-jump-highlight': highlighted,
+				'has-selection': !!selectedText,
+			},
+		]"
 		:data-mid="message.id"
 		:data-ts="message.ts_ms"
 		tabindex="0"
 	>
 		<div v-if="isOwner" class="msg owner">
 			<div class="bubble">
-				<div v-if="replyTo" class="qt">
+				<div
+					v-if="replyTo"
+					class="qt"
+					:role="canJumpToReply ? 'button' : undefined"
+					:tabindex="canJumpToReply ? 0 : undefined"
+					:aria-label="jumpToReplyLabel"
+					:title="jumpToReplyLabel"
+					@click="onReplyQuoteClick($event)"
+					@keydown.enter.prevent="onReplyQuoteClick()"
+					@keydown.space.prevent="onReplyQuoteClick()"
+				>
 					<b>{{ labelOf(replyTo) }}</b
 					><span>{{ truncate(replyTo.body_md, 90) }}</span>
 				</div>
@@ -200,7 +217,17 @@
 			<div class="body">
 				<div v-if="!grouped" class="who">{{ labelOf(message) }}</div>
 				<div :class="isDecision ? 'dwrap' : 'bubble abub'">
-					<div v-if="replyTo" class="qt">
+					<div
+						v-if="replyTo"
+						class="qt"
+						:role="canJumpToReply ? 'button' : undefined"
+						:tabindex="canJumpToReply ? 0 : undefined"
+						:aria-label="jumpToReplyLabel"
+						:title="jumpToReplyLabel"
+						@click="onReplyQuoteClick($event)"
+						@keydown.enter.prevent="onReplyQuoteClick()"
+						@keydown.space.prevent="onReplyQuoteClick()"
+					>
 						<b>{{ labelOf(replyTo) }}</b
 						><span>{{ truncate(replyTo.body_md, 90) }}</span>
 					</div>
@@ -456,6 +483,7 @@
 			message: { type: Object as PropType<ChatMessage>, required: true },
 			html: { type: String, default: undefined },
 			replyTo: { type: Object as PropType<ChatMessage>, default: undefined },
+			highlighted: { type: Boolean, default: false },
 			grouped: { type: Boolean, default: false },
 			queued: { type: Boolean, default: false },
 			queuedWhy: { type: String, default: undefined },
@@ -477,6 +505,7 @@
 		},
 		emits: [
 			'reply',
+			'jump-to-message',
 			'copy',
 			'expand',
 			'to-outbox',
@@ -504,6 +533,15 @@
 			}
 		},
 		computed: {
+			canJumpToReply(): boolean {
+				return Boolean(this.replyTo?.id);
+			},
+			jumpToReplyLabel(): string | undefined {
+				if (!this.canJumpToReply || !this.replyTo) return undefined;
+				return this.$t('manager.messages.jumpToReplied', {
+					who: this.labelOf(this.replyTo),
+				});
+			},
 			showOutboxAction(): boolean {
 				const p = desktopPlatform();
 				return isDesktopApp() && (p === 'macos' || p === 'linux');
@@ -712,6 +750,14 @@
 		},
 		methods: {
 			truncate,
+			onReplyQuoteClick(e?: MouseEvent) {
+				if (!this.replyTo?.id) return;
+				if (e) {
+					const selection = window.getSelection();
+					if (selection && !selection.isCollapsed) return;
+				}
+				this.$emit('jump-to-message', this.replyTo.id);
+			},
 			onSpeak() {
 				speaker.toggle(this.message.id, this.message.body_md);
 			},

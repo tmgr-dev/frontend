@@ -27,6 +27,7 @@
 						:message="row.message"
 						:html="bodyHtml[row.message.id]"
 						:reply-to="row.replyTo"
+						:highlighted="highlightedMsgId === row.message.id"
 						:grouped="row.grouped"
 						:queued="queuedIds.includes(row.message.id)"
 						:queued-why="queuedWhy[row.message.id]"
@@ -47,6 +48,7 @@
 								: ''
 						"
 						@reply="$emit('reply', $event)"
+						@jump-to-message="jumpToMessage"
 						@copy="$emit('copy', $event)"
 						@expand="$emit('expand', $event)"
 						@to-outbox="$emit('to-outbox', $event)"
@@ -190,6 +192,7 @@
 	const isOwn = isOwnerMessage;
 
 	const LIVE_CALLS = 5;
+	const REPLY_JUMP_HIGHLIGHT_MS = 1600;
 
 	export default defineComponent({
 		name: 'ManagerMessageList',
@@ -308,6 +311,9 @@
 				olderDone: false,
 				jumping: false,
 				jumpTimer: 0,
+				highlightedMsgId: null as string | null,
+				highlightTimer: 0,
+				highlightGen: 0,
 				views: new Map<string, { scrollTop: number; pinned: boolean }>(),
 				observer: null as ResizeObserver | null,
 				selected: null as MessageSelection | null,
@@ -347,6 +353,7 @@
 				this.stopAutoScroll();
 				this.endPointerSelect();
 				this.clearReplyPopover();
+				this.clearReplyHighlight();
 				this.sync();
 				void this.$nextTick(() => this.syncHighlights());
 			},
@@ -370,6 +377,7 @@
 			document.removeEventListener('selectionchange', this.onSelectionChange);
 			this.observer?.disconnect();
 			clearTimeout(this.jumpTimer);
+			this.clearReplyHighlight();
 			clearTimeout(this.floatingDateTimer);
 			syncCustomHighlight(`${REPLY_HIGHLIGHT_NAME}-msg`, []);
 		},
@@ -555,7 +563,60 @@
 				)
 					return;
 				this.$emit('quote-selection', this.selected);
-				this.selected = null;
+				this.clearReplyPopover();
+			},
+			clearReplyHighlight() {
+				this.highlightGen += 1;
+				clearTimeout(this.highlightTimer);
+				this.highlightTimer = 0;
+				this.highlightedMsgId = null;
+			},
+			jumpToMessage(id: string): boolean {
+				if (!id) return false;
+				const scroller = this.$refs.scroll as HTMLElement | undefined;
+				if (!scroller) return false;
+				const items = scroller.querySelectorAll<HTMLElement>('[data-mid]');
+				let target: HTMLElement | null = null;
+				for (let i = 0; i < items.length; i += 1) {
+					if (items[i].dataset.mid === id) {
+						target = items[i];
+						break;
+					}
+				}
+				if (!target) return false;
+				this.stopAutoScroll();
+				this.endJump();
+				this.pinned = false;
+				if (typeof target.scrollIntoView === 'function') {
+					const prefersReducedMotion =
+						typeof window !== 'undefined' &&
+						typeof window.matchMedia === 'function' &&
+						window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+					target.scrollIntoView({
+						behavior: prefersReducedMotion ? 'auto' : 'smooth',
+						block: 'center',
+					});
+				}
+				const token = ++this.highlightGen;
+				const applyHighlight = () => {
+					if (this.highlightGen !== token) return;
+					this.highlightedMsgId = id;
+					clearTimeout(this.highlightTimer);
+					this.highlightTimer = window.setTimeout(() => {
+						if (this.highlightGen !== token) return;
+						this.highlightedMsgId = null;
+						this.highlightTimer = 0;
+					}, REPLY_JUMP_HIGHLIGHT_MS);
+				};
+				if (this.highlightedMsgId === id) {
+					clearTimeout(this.highlightTimer);
+					this.highlightTimer = 0;
+					this.highlightedMsgId = null;
+					void this.$nextTick(applyHighlight);
+				} else {
+					applyHighlight();
+				}
+				return true;
 			},
 			copySelected(message: ChatMessage) {
 				if (

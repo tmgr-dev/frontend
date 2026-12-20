@@ -1802,8 +1802,22 @@ html.dark .manager mark {
 	display: flex;
 	flex-direction: column;
 }
+.manager .qt[role='button'] {
+	cursor: pointer;
+	transition: background-color 0.14s ease;
+}
+.manager .qt[role='button']:hover {
+	background: rgba(0, 0, 0, 0.09);
+}
+.manager .qt[role='button']:focus-visible {
+	outline: 2px solid var(--brand);
+	outline-offset: 2px;
+}
 html.dark .manager .qt {
 	background: rgba(255, 255, 255, 0.06);
+}
+html.dark .manager .qt[role='button']:hover {
+	background: rgba(255, 255, 255, 0.12);
 }
 .manager .qt b {
 	font-size: 12px;
@@ -3890,6 +3904,20 @@ body:has(.manager.app-shell) {
 		box-shadow: 0 0 0 0 transparent;
 	}
 }
+@keyframes mgr-reply-jump-pulse {
+	0% {
+		background: color-mix(in srgb, var(--brand) 22%, transparent);
+		box-shadow: 0 0 0 6px color-mix(in srgb, var(--brand) 16%, transparent);
+	}
+	45% {
+		background: color-mix(in srgb, var(--brand) 16%, transparent);
+		box-shadow: 0 0 0 5px color-mix(in srgb, var(--brand) 12%, transparent);
+	}
+	100% {
+		background: transparent;
+		box-shadow: 0 0 0 0 transparent;
+	}
+}
 .manager .anim-spin {
 	animation: mgr-spin 0.8s linear infinite;
 }
@@ -3911,6 +3939,10 @@ body:has(.manager.app-shell) {
 	animation: mgr-flash 2.2s ease-out;
 	border-radius: var(--r-md);
 }
+.manager .mw.reply-jump-highlight > .msg {
+	animation: mgr-reply-jump-pulse 1.6s ease-out;
+	border-radius: var(--r-md);
+}
 @media (prefers-reduced-motion: reduce) {
 	.manager *,
 	.manager *::before,
@@ -3918,6 +3950,10 @@ body:has(.manager.app-shell) {
 		animation: none !important;
 		transition: none !important;
 		scroll-behavior: auto !important;
+	}
+	.manager .mw.reply-jump-highlight > .msg {
+		background: color-mix(in srgb, var(--brand) 16%, transparent);
+		box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 12%, transparent);
 	}
 	.manager .anim-show {
 		opacity: 1;

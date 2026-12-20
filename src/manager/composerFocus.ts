@@ -70,11 +70,38 @@ export const isFocusableComposerInput = (
 	return true;
 };
 
+export interface ComposerFocusOptions {
+	ignoreSelection?: boolean;
+	ignoreActiveEditable?: boolean;
+}
+
+export const EXPLICIT_REPLY_FOCUS_OPTIONS: Readonly<ComposerFocusOptions> = {
+	ignoreSelection: true,
+	ignoreActiveEditable: true,
+};
+
+export const focusComposerForReply = (
+	state: ComposerFocusGuardState,
+	composerEl: HTMLTextAreaElement | null | undefined,
+	doc: Document = document,
+	win: Window | null = typeof window === 'undefined' ? null : window,
+): boolean => {
+	win?.getSelection?.()?.removeAllRanges();
+	return focusComposerIfAllowed(
+		state,
+		composerEl,
+		doc,
+		win,
+		EXPLICIT_REPLY_FOCUS_OPTIONS,
+	);
+};
+
 export const shouldAutoFocusComposer = (
 	state: ComposerFocusGuardState,
 	composerEl: HTMLTextAreaElement | null | undefined,
 	doc: Document = document,
 	win: Window | null = typeof window === 'undefined' ? null : window,
+	options?: ComposerFocusOptions,
 ): boolean => {
 	if (
 		!state.hasActiveRoom ||
@@ -87,10 +114,11 @@ export const shouldAutoFocusComposer = (
 	}
 	if (!isFocusableComposerInput(composerEl)) return false;
 	if (hasOpenOverlayInDom(doc)) return false;
-	if (hasActiveTextSelection(win)) return false;
+	if (!options?.ignoreSelection && hasActiveTextSelection(win)) return false;
 	const active = doc.activeElement;
 	if (active === composerEl) return false;
-	if (active && isEditableElement(active)) return false;
+	if (!options?.ignoreActiveEditable && active && isEditableElement(active))
+		return false;
 	return true;
 };
 
@@ -99,8 +127,9 @@ export const focusComposerIfAllowed = (
 	composerEl: HTMLTextAreaElement | null | undefined,
 	doc: Document = document,
 	win: Window | null = typeof window === 'undefined' ? null : window,
+	options?: ComposerFocusOptions,
 ): boolean => {
-	if (!shouldAutoFocusComposer(state, composerEl, doc, win)) {
+	if (!shouldAutoFocusComposer(state, composerEl, doc, win, options)) {
 		return false;
 	}
 	composerEl!.focus({ preventScroll: true });

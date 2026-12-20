@@ -321,12 +321,12 @@
 						:activity="
 							store.activeKey ? store.activityByRoom[store.activeKey] : null
 						"
-						@reply="store.setReply"
+						@reply="onReplyMessage"
 						@copy="copy"
 						@expand="openReader"
 						@to-outbox="openMiniOutbox"
-						@quote-selection="store.quoteSelection"
-						@add-pending-reply="store.addPendingReply"
+						@quote-selection="onQuoteSelection"
+						@add-pending-reply="onAddPendingReply"
 						@send-immediate-reply="onSendImmediateReply"
 						:pending-replies="activePendingReplies"
 						:room-key="store.activeKey ?? ''"
@@ -955,6 +955,11 @@
 		setChatWindowTitle,
 	} from './chatWindow';
 	import { focusComposerIfAllowed } from './composerFocus';
+	import {
+		EXPLICIT_REPLY_FOCUS_OPTIONS,
+		type ComposerFocusOptions,
+	} from './composerFocus';
+	import type { MessageSelection } from './quoteSelection';
 	import { handoffChain } from './handoff';
 	import { loadResetSeen, saveResetSeen, unseenResetAt } from './historyReset';
 	import {
@@ -1958,7 +1963,7 @@
 				else this.wantRight = DEFAULT_WIDTH.right;
 				saveWidth(side, DEFAULT_WIDTH[side]);
 			},
-			scheduleComposerFocus() {
+			scheduleComposerFocus(options?: ComposerFocusOptions) {
 				void this.$nextTick(() => {
 					if (this.gone) return;
 					const composer = this.$refs.composer as
@@ -1972,8 +1977,26 @@
 							hasBlockingOverlay: this.hasBlockingOverlay,
 						},
 						composer?.inputElement?.() ?? null,
+						document,
+						window,
+						options,
 					);
 				});
+			},
+			onReplyMessage(message: ChatMessage | null) {
+				this.store.setReply(message);
+				if (!message) return;
+				window.getSelection()?.removeAllRanges();
+				this.scheduleComposerFocus(EXPLICIT_REPLY_FOCUS_OPTIONS);
+			},
+			onQuoteSelection(selection: MessageSelection) {
+				this.store.quoteSelection(selection);
+				window.getSelection()?.removeAllRanges();
+				this.scheduleComposerFocus(EXPLICIT_REPLY_FOCUS_OPTIONS);
+			},
+			onAddPendingReply(payload: import('./pendingReplies').NewPendingReply) {
+				this.store.addPendingReply(payload);
+				this.scheduleComposerFocus(EXPLICIT_REPLY_FOCUS_OPTIONS);
 			},
 			onWindowFocus() {
 				void this.store.loadRooms().catch(() => undefined);
@@ -2257,7 +2280,7 @@
 							? this.shownMessages.find((m) => m.id === hit.id)
 							: null;
 						if (!target) return false;
-						this.store.setReply(target);
+						this.onReplyMessage(target);
 						return true;
 					},
 					createRoutine: (input) =>
@@ -2291,7 +2314,7 @@
 						}
 						if (action === 'reply') {
 							if (!message) return 'unsupported';
-							this.store.setReply(message);
+							this.onReplyMessage(message);
 							return 'ok';
 						}
 						if (target.kind === 'message') {
