@@ -34,7 +34,12 @@
 					@blur="commitRename"
 				/>
 				<template v-else>
-					<b data-tauri-drag-region>{{ displayTitle }}</b>
+					<b
+						:data-tauri-drag-region="canRename ? undefined : ''"
+						:class="{ renameable: canRename && !busy }"
+						@dblclick.stop="onTitleDblClick"
+						>{{ displayTitle }}</b
+					>
 					<div v-if="info.state || modelText" class="mh2-status-pill">
 						<StatePill v-if="info.state" :state="info.state" />
 						<span
@@ -186,7 +191,7 @@
 	import { copyText } from '../format';
 	import type { RoomViewMode } from '../ptyView';
 	import { infoTitle, isRawSessionId } from '../sessionTitle';
-	import type { RoomInfo } from '../types';
+	import { roomKey, type RoomInfo } from '../types';
 	import AgentConfigPopover from './AgentConfigPopover.vue';
 	import Avatar from './Avatar.vue';
 	import ChatHeaderPopover from './ChatHeaderPopover.vue';
@@ -262,8 +267,7 @@
 		},
 		computed: {
 			roomKey(): string {
-				const r = this.info.room;
-				return `${r.kind}/${r.machine}/${r.session ?? ''}`;
+				return roomKey(this.info.room);
 			},
 			displayTitle(): string {
 				return infoTitle(this.info, undefined, (k, p) => this.$t(k, p ?? {}))
@@ -345,6 +349,9 @@
 				});
 			},
 			onTitleF2(): void {
+				if (this.canRename && !this.renaming && !this.busy) this.startRename();
+			},
+			onTitleDblClick(): void {
 				if (this.canRename && !this.renaming && !this.busy) this.startRename();
 			},
 			onCopySessionId(): void {

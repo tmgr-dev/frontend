@@ -408,6 +408,10 @@
 				type: Object as PropType<HTMLElement | null>,
 				default: null,
 			},
+			anchorPoint: {
+				type: Object as PropType<{ x: number; y: number } | null>,
+				default: null,
+			},
 		},
 		emits: [
 			'close',
@@ -511,13 +515,18 @@
 					void this.$nextTick(() => this.updatePosition());
 				}
 			},
+			anchorPoint(): void {
+				if (this.isOpen && this.hideTrigger) {
+					void this.$nextTick(() => this.updatePosition());
+				}
+			},
 		},
 		mounted() {
 			document.addEventListener('pointerdown', this.onDocumentPointer);
 			document.addEventListener('keydown', this.onDocumentKey);
 			window.addEventListener('resize', this.updatePosition);
 			if (this.isOpen && this.hideTrigger) {
-				void this.$nextTick(() => this.updatePosition());
+				this.updatePosition();
 			}
 		},
 		beforeUnmount() {
@@ -528,24 +537,38 @@
 		},
 		methods: {
 			updatePosition(): void {
-				if (!this.hideTrigger || !this.isOpen || !this.anchorEl) return;
+				if (!this.hideTrigger || !this.isOpen) return;
+				if (!this.anchorEl && !this.anchorPoint) return;
 				const margin = 12;
-				const rect = this.anchorEl.getBoundingClientRect();
 				const pop = this.$refs.popover as HTMLElement | undefined;
 				const popRect = pop?.getBoundingClientRect();
 				const width = popRect && popRect.width > 0 ? popRect.width : 316;
 				const height = popRect && popRect.height > 0 ? popRect.height : 380;
 				const vw = window.innerWidth || 1024;
 				const vh = window.innerHeight || 768;
-				let left = rect.right + 6;
-				if (left + width > vw - margin) left = rect.right - width;
-				left = Math.max(
-					margin,
-					Math.min(left, Math.max(margin, vw - width - margin)),
-				);
-				let top = rect.top;
-				if (top + height > vh - margin) top = vh - height - margin;
-				top = Math.max(margin, top);
+				let left: number;
+				let top: number;
+				if (this.anchorPoint) {
+					left = this.anchorPoint.x;
+					if (left + width > vw - margin) left = vw - width - margin;
+					left = Math.max(margin, left);
+					top = this.anchorPoint.y;
+					if (top + height > vh - margin) top = vh - height - margin;
+					top = Math.max(margin, top);
+				} else if (this.anchorEl) {
+					const rect = this.anchorEl.getBoundingClientRect();
+					left = rect.right + 6;
+					if (left + width > vw - margin) left = rect.right - width;
+					left = Math.max(
+						margin,
+						Math.min(left, Math.max(margin, vw - width - margin)),
+					);
+					top = rect.top;
+					if (top + height > vh - margin) top = vh - height - margin;
+					top = Math.max(margin, top);
+				} else {
+					return;
+				}
 				this.fixedTop = Math.round(top);
 				this.fixedLeft = Math.round(left);
 			},

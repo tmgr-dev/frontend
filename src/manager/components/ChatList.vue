@@ -72,6 +72,7 @@
 					<div
 						v-if="info.room.kind === 'manager'"
 						:class="['crow-item', { 'menu-open': menuKey === keyOf(info) }]"
+						@contextmenu.prevent="openContextMenu(info, $event)"
 					>
 						<button
 							type="button"
@@ -104,20 +105,22 @@
 								<span v-if="badge(info)" class="ub">{{ badge(info) }}</span>
 							</span>
 						</button>
-						<button
-							type="button"
-							class="crow-more"
-							:class="{ active: menuKey === keyOf(info) }"
-							aria-haspopup="dialog"
-							:aria-expanded="menuKey === keyOf(info) ? 'true' : 'false'"
-							:aria-label="$t('manager.header.moreActions')"
-							:title="$t('manager.header.moreActions')"
-							data-act="row-more-actions"
-							:data-room-key="keyOf(info)"
-							@click.stop="toggleMenu(info, $event)"
-						>
-							<Icon name="more" />
-						</button>
+						<div class="crow-acts">
+							<button
+								type="button"
+								class="crow-more"
+								:class="{ active: menuKey === keyOf(info) }"
+								aria-haspopup="dialog"
+								:aria-expanded="menuKey === keyOf(info) ? 'true' : 'false'"
+								:aria-label="$t('manager.header.moreActions')"
+								:title="$t('manager.header.moreActions')"
+								data-act="row-more-actions"
+								:data-room-key="keyOf(info)"
+								@click.stop="toggleMenu(info, $event)"
+							>
+								<Icon name="more" />
+							</button>
+						</div>
 					</div>
 					<ChatListRow
 						v-else
@@ -139,6 +142,8 @@
 						@select="$emit('select', keyOf(info))"
 						@open-in-window="$emit('open-in-window', keyOf(info))"
 						@toggle-menu="toggleMenu(info, $event)"
+						@toggle-pin="togglePinKey(keyOf(info))"
+						@context-menu="openContextMenu(info, $event)"
 						@update:rename-draft="renameDraft = $event"
 						@commit-rename="commitRename"
 						@cancel-rename="cancelRename"
@@ -275,6 +280,8 @@
 					@select="$emit('select', keyOf(info))"
 					@open-in-window="$emit('open-in-window', keyOf(info))"
 					@toggle-menu="toggleMenu(info, $event)"
+					@toggle-pin="togglePinKey(keyOf(info))"
+					@context-menu="openContextMenu(info, $event)"
 					@update:rename-draft="renameDraft = $event"
 					@commit-rename="commitRename"
 					@cancel-rename="cancelRename"
@@ -324,6 +331,8 @@
 				@select="$emit('select', keyOf(info))"
 				@open-in-window="$emit('open-in-window', keyOf(info))"
 				@toggle-menu="toggleMenu(info, $event)"
+				@toggle-pin="togglePinKey(keyOf(info))"
+				@context-menu="openContextMenu(info, $event)"
 			/>
 		</template>
 		<p
@@ -338,6 +347,7 @@
 			hide-trigger
 			:controlled-open="true"
 			:anchor-el="menuAnchor"
+			:anchor-point="menuPoint"
 			:info="menuInfo"
 			:title="menuTitle"
 			:sub="menuSub"
@@ -521,6 +531,7 @@
 				timer: null as ReturnType<typeof setTimeout> | null,
 				menuKey: null as string | null,
 				menuAnchor: null as HTMLElement | null,
+				menuPoint: null as { x: number; y: number } | null,
 				renamingKey: null as string | null,
 				renameDraft: '',
 			};
@@ -770,16 +781,23 @@
 			},
 			toggleMenu(info: RoomInfo, event: Event) {
 				const key = roomKey(info.room);
-				if (this.menuKey === key) {
+				if (this.menuKey === key && !this.menuPoint) {
 					this.closeMenu();
 					return;
 				}
 				this.menuKey = key;
 				this.menuAnchor = event.currentTarget as HTMLElement | null;
+				this.menuPoint = null;
+			},
+			openContextMenu(info: RoomInfo, event: MouseEvent) {
+				this.menuKey = roomKey(info.room);
+				this.menuAnchor = null;
+				this.menuPoint = { x: event.clientX, y: event.clientY };
 			},
 			closeMenu() {
 				this.menuKey = null;
 				this.menuAnchor = null;
+				this.menuPoint = null;
 				this.schedule();
 			},
 			onListScroll() {
@@ -801,15 +819,19 @@
 				this.closeMenu();
 				this.$emit('room-action', { key, action });
 			},
-			onTogglePin() {
-				const key = this.menuKey;
-				if (!key) return;
-				this.closeMenu();
+			togglePinKey(key: string) {
+				if (this.menuKey === key) this.closeMenu();
 				if (this.pinnedKeys === undefined) {
 					this.localPinnedKeys = toggleCollapsed(this.localPinnedKeys, key);
 					savePinnedRooms(this.localPinnedKeys);
 				}
 				this.$emit('toggle-pin', key);
+			},
+			onTogglePin() {
+				const key = this.menuKey;
+				if (!key) return;
+				this.closeMenu();
+				this.togglePinKey(key);
 			},
 			startRename() {
 				const info = this.menuInfo;

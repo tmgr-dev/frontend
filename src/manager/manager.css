@@ -317,33 +317,46 @@ html.dark .manager mark {
 .manager .crow-item {
 	position: relative;
 }
-.manager .crow-more {
+.manager .crow-acts {
 	position: absolute;
 	top: 6px;
 	right: 6px;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 120ms ease;
+}
+.manager .crow-item:hover .crow-acts,
+.manager .crow-item:focus-within .crow-acts,
+.manager .crow-item.menu-open .crow-acts {
+	opacity: 1;
+	pointer-events: auto;
+}
+.manager .crow-pin-btn,
+.manager .crow-more {
 	width: 24px;
 	height: 24px;
 	display: grid;
 	place-items: center;
 	border-radius: var(--r-xs);
 	color: var(--muted);
-	opacity: 0;
-	pointer-events: none;
 	transition:
-		opacity 120ms ease,
 		background 120ms ease,
 		color 120ms ease;
 }
-.manager .crow-item:hover .crow-more,
-.manager .crow-item:focus-within .crow-more,
-.manager .crow-item.menu-open .crow-more {
-	opacity: 1;
-	pointer-events: auto;
-}
+.manager .crow-pin-btn:hover,
 .manager .crow-more:hover,
 .manager .crow-more.active {
 	background: var(--hover);
 	color: var(--ink);
+}
+.manager .crow-pin-btn.active {
+	color: var(--brand);
+}
+.manager .crow-pin-btn.active svg {
+	fill: currentColor;
 }
 .manager .crow-item:hover .cside > i,
 .manager .crow-item:focus-within .cside > i,
@@ -552,6 +565,12 @@ html.dark .manager mark {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+.manager .mh2 .t > b.renameable {
+	cursor: text;
+}
+.manager .mh2 .t > b.renameable:hover {
+	background: var(--hover);
 }
 .manager .mh2 .rename-input {
 	flex: 1 1 auto;

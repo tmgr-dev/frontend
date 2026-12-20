@@ -1,5 +1,8 @@
 <template>
-	<div :class="['crow-item', { 'menu-open': menuOpen }]">
+	<div
+		:class="['crow-item', { 'menu-open': menuOpen }]"
+		@contextmenu="onContextMenu"
+	>
 		<div
 			v-if="renaming"
 			role="option"
@@ -100,21 +103,36 @@
 				></span>
 			</span>
 		</button>
-		<button
-			v-if="!renaming"
-			type="button"
-			class="crow-more"
-			:class="{ active: menuOpen }"
-			aria-haspopup="dialog"
-			:aria-expanded="menuOpen ? 'true' : 'false'"
-			:aria-label="$t('manager.header.moreActions')"
-			:title="$t('manager.header.moreActions')"
-			data-act="row-more-actions"
-			:data-room-key="roomKeyStr"
-			@click.stop="$emit('toggle-menu', $event)"
-		>
-			<Icon name="more" />
-		</button>
+		<div v-if="!renaming" class="crow-acts">
+			<button
+				v-if="canPin"
+				type="button"
+				class="crow-pin-btn"
+				:class="{ active: pinned }"
+				:aria-pressed="pinned ? 'true' : 'false'"
+				:aria-label="$t(pinned ? 'manager.header.unpin' : 'manager.header.pin')"
+				:title="$t(pinned ? 'manager.header.unpin' : 'manager.header.pin')"
+				data-act="row-toggle-pin"
+				:data-room-key="roomKeyStr"
+				@click.stop="$emit('toggle-pin')"
+			>
+				<Icon name="pin" />
+			</button>
+			<button
+				type="button"
+				class="crow-more"
+				:class="{ active: menuOpen }"
+				aria-haspopup="dialog"
+				:aria-expanded="menuOpen ? 'true' : 'false'"
+				:aria-label="$t('manager.header.moreActions')"
+				:title="$t('manager.header.moreActions')"
+				data-act="row-more-actions"
+				:data-room-key="roomKeyStr"
+				@click.stop="$emit('toggle-menu', $event)"
+			>
+				<Icon name="more" />
+			</button>
+		</div>
 	</div>
 </template>
 
@@ -124,7 +142,7 @@
 	import type { RoomInfo } from '../types';
 	import Avatar from './Avatar.vue';
 	import Icon from './Icon.vue';
-	import { contextFull, contextLevel } from './viewHelpers';
+	import { contextFull, contextLevel, roomCapabilities } from './viewHelpers';
 
 	export default defineComponent({
 		name: 'ManagerChatListRow',
@@ -150,10 +168,17 @@
 			'select',
 			'open-in-window',
 			'toggle-menu',
+			'toggle-pin',
+			'context-menu',
 			'update:renameDraft',
 			'commit-rename',
 			'cancel-rename',
 		],
+		computed: {
+			canPin(): boolean {
+				return roomCapabilities(this.info).canPin;
+			},
+		},
 		watch: {
 			renaming(val: boolean) {
 				if (val) this.focusRename();
@@ -172,6 +197,11 @@
 					return;
 				}
 				this.$emit('select');
+			},
+			onContextMenu(event: MouseEvent) {
+				if (this.renaming) return;
+				event.preventDefault();
+				this.$emit('context-menu', event);
 			},
 			focusRename() {
 				void this.$nextTick(() => {

@@ -1117,12 +1117,15 @@ describe('manager components', () => {
 		});
 	});
 
-	it('ChatHeader bar and title are window drag regions, buttons are not', async () => {
+	it('ChatHeader bar and non-renameable title are window drag regions, renameable title and buttons are not', async () => {
 		const html = await render('ChatHeader', { info: rooms[0], sub: 'x' });
 		expect(html).toMatch(/<div class="mh2" data-tauri-drag-region/);
 		expect(html).toMatch(/<div class="t"[^>]*data-tauri-drag-region/);
-		expect(html).toMatch(/<b data-tauri-drag-region/);
+		expect(html).not.toMatch(/<b[^>]*data-tauri-drag-region/);
 		expect(html).not.toMatch(/<button[^>]*data-tauri-drag-region/);
+
+		const mgrHtml = await render('ChatHeader', { info: rooms[1], sub: 'x' });
+		expect(mgrHtml).toMatch(/<b data-tauri-drag-region/);
 	});
 
 	it('MessageBubble labels a queued owner message and offers Cancel', async () => {
