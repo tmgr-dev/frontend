@@ -175,6 +175,44 @@ fn project_dirs(home: &Path, cwd: &str) -> Vec<PathBuf> {
     names.into_iter().map(|n| projects.join(n)).collect()
 }
 
+fn same_cwd(a: &str, b: &str) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(x), Ok(y)) if x == y
+        )
+}
+
+fn transcript_cwd(file: File) -> Option<String> {
+    let mut buf = Vec::new();
+    file.take(64 * 1024).read_to_end(&mut buf).ok()?;
+    for line in buf.split(|&b| b == b'\n').take(64) {
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if let Some(cwd) = v.get("cwd").and_then(Value::as_str) {
+            return Some(cwd.to_string());
+        }
+    }
+    None
+}
+
+pub fn locate_claude_in_cwd(home: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
+    if !valid_resume_id(id) {
+        return None;
+    }
+    let file = format!("{id}.jsonl");
+    project_dirs(home, cwd).into_iter().find_map(|d| {
+        let p = d.join(&file);
+        let (f, _) = open_under(home, &p)?;
+        let recorded = transcript_cwd(f)?;
+        same_cwd(&recorded, cwd).then_some(p)
+    })
+}
+
 pub fn claude_transcript_exists(home: &Path, cwd: &str, id: &str) -> bool {
     let file = format!("{id}.jsonl");
     project_dirs(home, cwd)

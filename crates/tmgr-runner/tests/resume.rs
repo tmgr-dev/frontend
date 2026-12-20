@@ -2659,6 +2659,110 @@ fn chat_lifecycle_forks_a_live_session_by_the_id_it_picked_itself() {
     assert_eq!(h.client().list().unwrap().len(), 2);
 }
 
+#[test]
+fn fork_no_sandbox_claude_session_locates_transcript_in_real_home_and_skips_copy() {
+    if !sessions_available() {
+        return;
+    }
+    let mut h = H::full();
+    h.allow_forks();
+    h.start();
+    let mut req = h.req();
+    req.cwd = fs::canonicalize(&h.work).unwrap().display().to_string();
+    req.no_sandbox = Some(NoSandbox::default());
+    let s = h.client().create_run(req).unwrap();
+    assert!(s.no_sandbox);
+
+    let real_home = h.tmp.path();
+    let encoded_cwd: String = s
+        .cwd
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let proj = real_home.join(".claude/projects").join(&encoded_cwd);
+    fs::create_dir_all(&proj).unwrap();
+    fs::write(
+        proj.join(format!("{U1}.jsonl")),
+        format!(
+            "{{\"type\":\"user\",\"cwd\":{}}}\n",
+            serde_json::json!(&s.cwd)
+        ),
+    )
+    .unwrap();
+
+    assert!(!h.homes.join(&s.id).join(".claude/projects").exists());
+
+    let r = h.client().fork(&s.id, U1, None, (80, 24)).unwrap();
+    assert_ne!(r.session.id, s.id);
+    assert_eq!(r.via.as_deref(), Some("fork"));
+    assert!(r.session.no_sandbox);
+    assert_eq!(r.session.argv[2..], ["--resume-id", U1, "--fork-session"]);
+    assert_eq!(h.client().list().unwrap().len(), 2);
+    assert!(!h
+        .homes
+        .join(&r.session.id)
+        .join(".claude/projects")
+        .exists());
+
+    let other_proj = real_home.join(".claude/projects/-unrelated-folder");
+    fs::create_dir_all(&other_proj).unwrap();
+    fs::write(
+        other_proj.join(format!("{U2}.jsonl")),
+        b"{\"type\":\"user\"}\n",
+    )
+    .unwrap();
+    let err = h
+        .client()
+        .fork(&s.id, U2, None, (80, 24))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.starts_with("not_found: ") && err.contains("conversation file was not found"),
+        "{err}"
+    );
+}
+
+#[test]
+fn chat_lifecycle_forks_a_live_sandboxed_claude_session_without_exit_log() {
+    if !sessions_available() {
+        return;
+    }
+    let mut h = H::full();
+    h.allow_forks();
+    h.start();
+    let s = h.client().create_run(h.req()).unwrap();
+    assert!(!s.no_sandbox);
+    assert!(s.agent_session_id.is_none());
+
+    let encoded_cwd: String = s
+        .cwd
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let proj = h
+        .homes
+        .join(&s.id)
+        .join(".claude/projects")
+        .join(&encoded_cwd);
+    fs::create_dir_all(&proj).unwrap();
+    fs::write(proj.join(format!("{U1}.jsonl")), b"{\"type\":\"user\"}\n").unwrap();
+
+    let new = new_session(&lifecycle(&h, CLIENT_DESKTOP, &s.id, "fork").unwrap());
+    assert_ne!(new, s.id);
+    let list = h.client().list().unwrap();
+    assert_eq!(list.len(), 2);
+    let forked = list.iter().find(|x| x.id == new).unwrap();
+    assert!(!forked.no_sandbox);
+    assert_eq!(forked.argv[2..], ["--resume-id", U1, "--fork-session"]);
+    assert!(h
+        .homes
+        .join(&new)
+        .join(".claude/projects")
+        .join(&encoded_cwd)
+        .join(format!("{U1}.jsonl"))
+        .is_file());
+}
+
 fn lifecycle_opts(
     h: &H,
     who: &str,
