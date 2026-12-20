@@ -1,3 +1,7 @@
+## 0.9.349 — 2026-12-20
+
+- Manager Chat: auto-focus the composer immediately when clicking Reply (whole message or floating selection quote), and click any reply quote preview to smoothly scroll to and briefly highlight the original message.
+
 ## 0.9.348 — 2026-12-19
 
 - Desktop navigation: fixed Cmd/Alt-Tab, Dock activation, and tray "Open" kicking you out of Manager / Decisions / Outbox / Terminal back to Tasks, and persisted the last active rail screen across restarts.
