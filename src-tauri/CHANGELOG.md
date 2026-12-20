@@ -1,3 +1,7 @@
+## 0.9.350 — 2026-12-20
+
+- Manager Chat: numbered Smart Paste chips (`Pasted #1 · N words`) with a one-click Insert button to place `[Pasted #N]` at the exact cursor position in your message (expanded inline on send, with full backward compatibility for unreferenced chips).
+
 ## 0.9.349 — 2026-12-20
 
 - Manager Chat: auto-focus the composer immediately when clicking Reply (whole message or floating selection quote), and click any reply quote preview to smoothly scroll to and briefly highlight the original message.
