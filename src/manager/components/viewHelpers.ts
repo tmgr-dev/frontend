@@ -165,6 +165,7 @@ export const ICONS: Record<
 		body: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/>',
 	},
 	check: { body: '<path d="M5 12l5 5 9-10"/>', sw: 2.5 },
+	plus: { body: '<path d="M12 5v14M5 12h14"/>', sw: 2.25 },
 	x: { body: '<path d="M6 6l12 12M18 6L6 18"/>', sw: 2.5 },
 	trash: {
 		body: '<path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>',

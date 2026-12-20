@@ -138,7 +138,7 @@ const TRAILING_PUNCT_RE = /^[.,;:!?)\]}]/;
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/;
 const INDENTED_CODE_RE = /^(?: {4}|\t)/;
 
-const splitMarkdownSegments = (
+export const splitMarkdownSegments = (
 	text: string,
 ): Array<{ text: string; isCode: boolean }> => {
 	const segments: Array<{ text: string; isCode: boolean }> = [];

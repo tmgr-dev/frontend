@@ -108,32 +108,49 @@
 						<Icon name="x" />
 					</button>
 				</div>
-				<div v-if="pastedBlocks.length > 0" class="pasted-chips">
+				<div v-if="numberedPastedBlocks.length > 0" class="pasted-chips">
 					<div
-						v-for="block in pastedBlocks"
-						:key="block.id"
+						v-for="item in numberedPastedBlocks"
+						:key="item.block.id"
 						class="pasted-chip"
 					>
 						<button
 							type="button"
 							class="pasted-chip-main"
-							:title="truncate(block.text, 160)"
-							@click="openPastedEdit(block.id)"
+							:title="truncate(item.block.text, 160)"
+							@click="openPastedEdit(item.block.id)"
 						>
 							<span class="pasted-chip-icon" aria-hidden="true"
 								><Icon name="file"
 							/></span>
-							<span class="pasted-chip-text">{{
-								$t('manager.composer.pastedChip', {
-									words: countWords(block.text),
-								})
+							<span class="pasted-chip-badge">{{
+								$t('manager.composer.pastedBadge', { n: item.number })
 							}}</span>
+							<span class="pasted-chip-text"
+								>·
+								{{
+									$t('manager.composer.pastedWords', {
+										words: countWords(item.block.text),
+									})
+								}}</span
+							>
+						</button>
+						<button
+							type="button"
+							class="pasted-chip-insert"
+							:title="$t('manager.composer.insertRefHint', { ref: item.token })"
+							:aria-label="
+								$t('manager.composer.insertRefHint', { ref: item.token })
+							"
+							@click.stop="insertPastedRef(item)"
+						>
+							<Icon name="plus" />
 						</button>
 						<button
 							type="button"
 							class="pasted-chip-remove"
 							:aria-label="$t('manager.composer.removePasted')"
-							@click.stop="onRemovePasted(block.id)"
+							@click.stop="onRemovePasted(item.block.id)"
 						>
 							<Icon name="x" />
 						</button>
@@ -253,7 +270,10 @@
 	import type { SelectedQuote } from '../quoteSelection';
 	import {
 		countWords,
+		numberPastedBlocks,
+		rewriteRefsOnPastedRemoval,
 		shouldCollapsePastedText,
+		type NumberedPastedBlock,
 		type PastedBlock,
 	} from '../smartPaste';
 	import type { Attachment, ChatMessage, SlashCommand } from '../types';
@@ -357,6 +377,9 @@
 			numberedAttachments(): NumberedAttachment[] {
 				return numberAttachments(this.attachments);
 			},
+			numberedPastedBlocks(): NumberedPastedBlock[] {
+				return numberPastedBlocks(this.pastedBlocks);
+			},
 			editingPastedBlock(): PastedBlock | null {
 				if (!this.editingPastedId) return null;
 				return (
@@ -397,7 +420,8 @@
 				}
 				this.$emit('remove-attachment', index);
 			},
-			insertAttachmentRef(item: NumberedAttachment): void {
+			insertTokenAtCursor(token: string): void {
+				if (this.readOnly) return;
 				const el = this.$refs.input as HTMLTextAreaElement | undefined;
 				const start =
 					el && typeof el.selectionStart === 'number'
@@ -409,7 +433,7 @@
 					this.modelValue,
 					start,
 					end,
-					item.token,
+					token,
 				);
 				if (el) {
 					el.value = edit.value;
@@ -424,6 +448,12 @@
 					input.focus();
 					input.setSelectionRange(edit.cursor, edit.cursor);
 				});
+			},
+			insertAttachmentRef(item: NumberedAttachment): void {
+				this.insertTokenAtCursor(item.token);
+			},
+			insertPastedRef(item: NumberedPastedBlock): void {
+				this.insertTokenAtCursor(item.token);
 			},
 			openPastedEdit(id: string): void {
 				this.editingPastedId = id;
@@ -441,6 +471,17 @@
 			},
 			onRemovePasted(id: string): void {
 				if (this.editingPastedId === id) this.closePastedEdit();
+				const idx = this.pastedBlocks.findIndex((b) => b.id === id);
+				if (idx >= 0) {
+					const rewritten = rewriteRefsOnPastedRemoval(
+						this.modelValue,
+						this.pastedBlocks,
+						idx,
+					);
+					if (rewritten !== this.modelValue) {
+						this.$emit('update:modelValue', rewritten);
+					}
+				}
 				this.$emit('remove-pasted-block', id);
 			},
 			quoteWho(quote: SelectedQuote): string {

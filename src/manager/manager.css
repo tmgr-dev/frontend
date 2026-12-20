@@ -6450,7 +6450,7 @@ html.dark .manager .reply-chip {
 .manager .pasted-chip {
 	display: inline-flex;
 	align-items: center;
-	max-width: 280px;
+	max-width: 320px;
 	border-radius: 999px;
 	border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 35%, transparent);
 	background: color-mix(in srgb, var(--accent, #2563eb) 10%, transparent);
@@ -6473,6 +6473,13 @@ html.dark .manager .reply-chip {
 	cursor: pointer;
 }
 
+.manager .pasted-chip-main:focus-visible,
+.manager .pasted-chip-insert:focus-visible,
+.manager .pasted-chip-remove:focus-visible {
+	outline: 2px solid var(--brand-fg);
+	outline-offset: -2px;
+}
+
 .manager .pasted-chip-icon {
 	display: inline-flex;
 	align-items: center;
@@ -6480,10 +6487,45 @@ html.dark .manager .reply-chip {
 	flex-shrink: 0;
 }
 
+.manager .pasted-chip-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--accent, #2563eb) 18%, transparent);
+	color: var(--accent, #2563eb);
+	font-size: 11px;
+	font-weight: 600;
+	line-height: 1.35;
+	white-space: nowrap;
+	flex-shrink: 0;
+}
+
 .manager .pasted-chip-text {
+	color: var(--muted);
+	font-weight: 500;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+.manager .pasted-chip-insert {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	padding: 4px 6px;
+	border: 0;
+	border-left: 1px solid
+		color-mix(in srgb, var(--accent, #2563eb) 22%, transparent);
+	background: transparent;
+	color: var(--accent, #2563eb);
+	cursor: pointer;
+	flex-shrink: 0;
+}
+
+.manager .pasted-chip-insert:hover {
+	background: color-mix(in srgb, var(--accent, #2563eb) 16%, transparent);
+	color: var(--ink);
 }
 
 .manager .pasted-chip-remove {
@@ -6495,6 +6537,7 @@ html.dark .manager .reply-chip {
 	background: transparent;
 	color: var(--muted);
 	cursor: pointer;
+	flex-shrink: 0;
 }
 
 .manager .pasted-chip-remove:hover {
