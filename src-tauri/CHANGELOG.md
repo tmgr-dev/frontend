@@ -1,3 +1,8 @@
+## 0.9.351 — 2026-12-20
+
+- Manager Chat sidebar: added a one-click Pin/Unpin button directly to the left of `...` on hover/focus, and right-clicking any sidebar chat row now opens the same actions dropdown menu at the cursor.
+- Manager Chat header: double-clicking the chat title opens an inline rename input (`Enter` / blur to save, `Esc` to cancel).
+
 ## 0.9.350 — 2026-12-20
 
 - Manager Chat: numbered Smart Paste chips (`Pasted #1 · N words`) with a one-click Insert button to place `[Pasted #N]` at the exact cursor position in your message (expanded inline on send, with full backward compatibility for unreferenced chips).
