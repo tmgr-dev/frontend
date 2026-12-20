@@ -5257,12 +5257,16 @@ impl Runner {
                 crate::chat::tail::claude_conversation_id(&home, &info)
             }
         } else if codex {
-            let path = crate::questions::tail::locate_codex_rollout_for_pid(
+            #[cfg(target_os = "macos")]
+            let open = crate::questions::tail::locate_codex_rollout_for_pid(
                 &home,
                 meta.child_pid,
                 &meta.cwd,
-            )
-            .or_else(|| crate::questions::tail::locate_codex_rollout(&home, None, &meta.cwd))?;
+            );
+            #[cfg(not(target_os = "macos"))]
+            let open: Option<PathBuf> = None;
+            let path = open
+                .or_else(|| crate::questions::tail::locate_codex_rollout(&home, None, &meta.cwd))?;
             crate::chat::tail::codex_rollout_id(&path)
         } else {
             let (path, id) = crate::attach::locate(&crate::attach::Source {
