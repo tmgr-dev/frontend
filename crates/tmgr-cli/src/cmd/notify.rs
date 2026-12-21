@@ -56,6 +56,63 @@ fn last_alarm_path() -> Option<std::path::PathBuf> {
     state_dir().map(|d| d.join("last_alarm"))
 }
 
+fn alarms_history_path() -> Option<std::path::PathBuf> {
+    state_dir().map(|d| d.join("alarms_history.json"))
+}
+
+fn normalize_alarm_status(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "accepted" | "acknowledged" | "ack" => "accepted",
+        "declined" | "rejected" | "cancelled" | "canceled" => "declined",
+        "missed" | "no_answer" | "timeout" | "timed_out" | "expired" | "failed" => "missed",
+        _ => "active",
+    }
+}
+
+pub(crate) fn record_alarm_history(id: &str, title: &str, description: &str, status: &str) {
+    let Some(path) = alarms_history_path() else {
+        return;
+    };
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    if ensure_private_dir(dir).is_err() {
+        return;
+    }
+    let mut entries: Vec<Value> = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let session_id = std::env::var("TMGR_SESSION_ID")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let norm_status = normalize_alarm_status(status);
+    if let Some(existing) = entries
+        .iter_mut()
+        .find(|e| e.get("id").and_then(Value::as_str) == Some(id))
+    {
+        existing["status"] = json!(norm_status);
+    } else {
+        let mut entry = json!({
+            "id": id,
+            "title": title,
+            "description": description,
+            "created_at_ms": now_ms,
+            "status": norm_status,
+        });
+        if let Some(sid) = session_id {
+            entry["session_id"] = json!(sid);
+        }
+        entries.insert(0, entry);
+        entries.truncate(500);
+    }
+    if let Ok(bytes) = serde_json::to_vec(&entries) {
+        let _ = write_atomic(&path, &bytes, 0o600);
+    }
+}
+
 fn remember_alarm(id: &str) {
     if let Some(path) = last_alarm_path() {
         if let Some(dir) = path.parent() {
@@ -122,6 +179,7 @@ pub fn alarm(ctx: &Ctx, args: &AlarmArgs) -> Result<Output> {
     }
     let (created, session) = result?;
     remember_alarm(&created.id);
+    record_alarm_history(&created.id, &request.title, &request.message, &created.status);
     let chatty = !ctx.json && !ctx.quiet;
     if chatty {
         eprintln!("alarm {}: {}", created.id, created.status);
@@ -153,6 +211,7 @@ pub fn alarm(ctx: &Ctx, args: &AlarmArgs) -> Result<Output> {
                 ),
             )
         })?;
+    record_alarm_history(&alarm.id, &request.title, &request.message, &alarm.status);
     let exit = if alarm.status == "acknowledged" { 0 } else { 1 };
     Ok(Output::new(
         alarm_data(&alarm, timed_out),

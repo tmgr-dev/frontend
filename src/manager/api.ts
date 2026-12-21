@@ -1,6 +1,7 @@
 import type { TermAttachResult, TermFrame } from '@/runner/api';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type { AlarmHistoryEntry } from './alarmHistory';
 import type { Receipt } from './delivery';
 import { DEFAULT_SPAWN_PROFILES } from './newSession';
 import type { OpenApps } from './openInApp';
@@ -207,6 +208,14 @@ export const managerAgentModels = (agent: string, room?: RoomRef) =>
 		'manager_agent_models',
 		room ? { agent, room } : { agent },
 	);
+
+export const managerAlarmsList = () =>
+	invoke<AlarmHistoryEntry[]>('manager_alarms_list');
+
+export const managerAlarmsDelete = (id: string) =>
+	invoke<boolean>('manager_alarms_delete', { id });
+
+export const managerAlarmsClear = () => invoke<number>('manager_alarms_clear');
 
 export const managerStop = (room: RoomRef, force: boolean) =>
 	invoke<{ exited: boolean }>('manager_stop', { room, force });

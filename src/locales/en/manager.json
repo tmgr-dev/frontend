@@ -603,6 +603,7 @@
 			"artifacts": "Artifacts",
 			"hierarchy": "Hierarchy",
 			"audit": "Audit log",
+			"alarms": "Alarms",
 			"encryption": "Encryption",
 			"voice": "Voice"
 		},
@@ -1491,6 +1492,29 @@
 			"notAllowed": "Not allowed from this window",
 			"defaultAppBlocked": "This file cannot be opened in the default app",
 			"failed": "Could not open"
+		}
+	},
+	"alarms": {
+		"count": "{count} alarms",
+		"refresh": "Refresh",
+		"clearAll": "Clear all",
+		"clearConfirm": "Delete all alarms from history on this device?",
+		"cancel": "Cancel",
+		"loading": "Loading alarms…",
+		"emptyTitle": "No alarms yet",
+		"emptyHint": "Alarms raised from your sessions will appear here.",
+		"untitled": "Untitled alarm",
+		"noDescription": "No description provided.",
+		"deleteOne": "Delete alarm",
+		"back": "Back",
+		"openChat": "Open chat",
+		"jumpToSession": "Jump to session chat",
+		"sessionUnavailable": "Session room is not currently open",
+		"status": {
+			"active": "Active",
+			"accepted": "Accepted",
+			"declined": "Declined",
+			"missed": "Missed"
 		}
 	}
 }

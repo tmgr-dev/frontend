@@ -72,6 +72,7 @@ const localRequire = (id: string): unknown => {
 		return require('../components/trust/trustHelpers');
 	if (id === '../types') return require('../types');
 	if (id === '../sessionTitle') return require('../sessionTitle');
+	if (id === '../alarmHistory') return require('../alarmHistory');
 	return require(id);
 };
 
