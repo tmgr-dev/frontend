@@ -115,6 +115,8 @@ struct Sess {
   state: SessState,
   #[serde(default)]
   manager: bool,
+  #[serde(default)]
+  cwd: String,
 }
 
 impl Sess {
@@ -283,13 +285,40 @@ fn is_conflict(e: &str) -> bool {
 
 impl LocalPort for RunnerLocal {
   fn machine(&self) -> Result<String, String> {
-    self.rooms()?.into_iter().find(|r| r.room.kind == RoomKind::Manager).map(|r| r.room.machine).ok_or_else(|| "the runner has no manager room".to_owned())
+    let rooms: Vec<RoomInfo> = self.request("chat.rooms", &Value::Null)?;
+    rooms
+      .into_iter()
+      .find(|r| r.room.kind == RoomKind::Manager)
+      .map(|r| r.room.machine)
+      .ok_or_else(|| "the runner has no manager room".to_owned())
   }
 
   fn rooms(&self) -> Result<Vec<RoomInfo>, String> {
     let mut rooms: Vec<RoomInfo> = self.request("chat.rooms", &Value::Null)?;
+    let needs_cwd = rooms.iter().any(|r| r.cwd.is_none());
+    let mut session_cwds: HashMap<String, String> = HashMap::new();
+    let mut manager_cwd: Option<String> = None;
+    if needs_cwd {
+      if let Ok(sessions) = self.sessions() {
+        for s in sessions {
+          if s.cwd.trim().is_empty() {
+            continue;
+          }
+          if s.manager && manager_cwd.is_none() {
+            manager_cwd = Some(s.cwd.clone());
+          }
+          session_cwds.insert(s.id, s.cwd);
+        }
+      }
+    }
     for r in &mut rooms {
       r.last = r.last.take().map(ChatMessage::sanitize_user_turn);
+      if r.cwd.is_none() {
+        r.cwd = match r.room.kind {
+          RoomKind::Session => r.room.session.as_deref().and_then(|id| session_cwds.get(id).cloned()),
+          RoomKind::Manager => manager_cwd.clone(),
+        };
+      }
     }
     Ok(rooms)
   }

@@ -145,6 +145,7 @@
 					:ptt-active="pttActive"
 					:ptt-hotkey="pttHotkey"
 					:can-switch="canSwitch"
+					:can-open-files="canOpenFiles"
 					:can-open-in-window="canOpenInWindow"
 					:can-pin="canPin"
 					:pinned="pinned"
@@ -163,6 +164,7 @@
 					@open-decisions="$emit('open-decisions')"
 					@toggle-questions="$emit('toggle-questions')"
 					@open-artifacts="$emit('open-artifacts')"
+					@open-files="$emit('open-files')"
 					@search="$emit('search')"
 					@toggle-talk="$emit('toggle-talk')"
 					@toggle-manul="$emit('toggle-manul')"
@@ -247,6 +249,7 @@
 			'toggle-questions',
 			'open-decisions',
 			'open-artifacts',
+			'open-files',
 			'toggle-voice-call',
 			'toggle-talk',
 			'toggle-manul',
@@ -285,6 +288,9 @@
 			},
 			canRename(): boolean {
 				return this.caps.canRename;
+			},
+			canOpenFiles(): boolean {
+				return this.info.local === true && Boolean(this.info.cwd?.trim());
 			},
 			questionCount(): number {
 				return this.caps.questionCount;

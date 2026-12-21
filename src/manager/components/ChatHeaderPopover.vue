@@ -144,6 +144,16 @@
 								}}</span>
 							</button>
 							<button
+								v-if="canOpenFiles"
+								type="button"
+								class="mh2-pop-tile"
+								data-act="open-files"
+								@click="act('open-files')"
+							>
+								<Icon name="folder" />
+								<span>{{ $t('manager.header.files') }}</span>
+							</button>
+							<button
 								type="button"
 								class="mh2-pop-tile"
 								:aria-label="$t('manager.header.search')"
@@ -389,6 +399,7 @@
 			pttActive: { type: Boolean, default: false },
 			pttHotkey: { type: String, default: 'Alt+Space' },
 			canSwitch: { type: Boolean, default: false },
+			canOpenFiles: { type: Boolean, default: false },
 			canOpenInWindow: { type: Boolean, default: true },
 			canPin: { type: Boolean, default: false },
 			pinned: { type: Boolean, default: false },
@@ -420,6 +431,7 @@
 			'open-decisions',
 			'toggle-questions',
 			'open-artifacts',
+			'open-files',
 			'search',
 			'toggle-talk',
 			'toggle-manul',

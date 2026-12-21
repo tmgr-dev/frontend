@@ -171,7 +171,7 @@ impl ManagerBackend for CompositeBackend {
     }
     let pinned = |r: &RoomInfo| r.room.kind == RoomKind::Manager && own.as_deref() == Some(r.room.machine.as_str());
     rooms.sort_by_key(|r| !pinned(r));
-    rooms.extend(relay.unwrap_or_default().into_iter().map(|r| RoomInfo { local: false, mention: None, unrestricted: false, last: r.last.map(without_mention), ..r }));
+    rooms.extend(relay.unwrap_or_default().into_iter().map(|r| RoomInfo { local: false, cwd: None, mention: None, unrestricted: false, last: r.last.map(without_mention), ..r }));
     let mut seen: Vec<RoomRef> = vec![];
     rooms.retain(|r| {
       let fresh = !seen.contains(&r.room);
@@ -573,6 +573,7 @@ mod tests {
       can_fork: false,
       can_close: false,
       can_pty: false,
+      cwd: None,
     }
   }
 

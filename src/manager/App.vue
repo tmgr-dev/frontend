@@ -154,6 +154,7 @@
 				@toggle-questions="toggleQuestions"
 				@open-decisions="openRoomDecision"
 				@open-artifacts="openArtifactsPanel"
+				@open-files="openSilentFile()"
 				@toggle-voice-call="toggleVoiceCall"
 				@toggle-talk="toggleTalkMode"
 				@toggle-manul="toggleManulVisible"
@@ -302,6 +303,7 @@
 						:messages="shownMessages"
 						:body-html="bodyHtml"
 						:room-local="activeInfo?.local === true"
+						:room-cwd="activeSessionCwd"
 						:empty-hint="
 							activeInfo?.room.kind === 'session'
 								? $t('manager.messages.emptySession')
@@ -345,6 +347,7 @@
 						@open-decision="openDecisionCard"
 						@inject="store.requestInject"
 						@open-artifact="openArtifact"
+						@open-file="openSilentFile"
 						@draft-with-ai="onDraftWithAi"
 						@send-to-agent="onSendToAgent"
 						@create-task="onCreateTaskFromMessage"
@@ -846,6 +849,12 @@
 			@copy="copy"
 		/>
 		<OpenInMenu />
+		<SilentFileDrawer
+			v-if="silentFile.open && activeSessionCwd"
+			:cwd="activeSessionCwd"
+			:initial-path="silentFile.path"
+			@close="closeSilentFile"
+		/>
 		<ManulMascot
 			:visible="manulVisible"
 			:voice-phase="voiceCall.state.phase"
@@ -922,6 +931,7 @@
 	import RunnerAddedNotice from './components/RunnerAddedNotice.vue';
 	import SearchPanel from './components/SearchPanel.vue';
 	import SendToAgentDialog from './components/SendToAgentDialog.vue';
+	import SilentFileDrawer from './components/SilentFileDrawer.vue';
 	import SlashMenu from './components/SlashMenu.vue';
 	import SpawnApprovalCard from './components/SpawnApprovalCard.vue';
 	import StatusBar from './components/StatusBar.vue';
@@ -1094,6 +1104,7 @@
 			RevokeConfirmDialog,
 			SearchPanel,
 			SendToAgentDialog,
+			SilentFileDrawer,
 			SlashMenu,
 			StatusBar,
 			SwitchAgentDialog,
@@ -1148,6 +1159,11 @@
 			};
 		},
 		computed: {
+			activeSessionCwd(): string | undefined {
+				return this.activeInfo?.local === true && this.activeInfo.cwd?.trim()
+					? this.activeInfo.cwd
+					: undefined;
+			},
 			activePendingReplies() {
 				const key = this.store.activeKey;
 				if (!key) return [];
@@ -1529,9 +1545,18 @@
 				} | null,
 				sendToAgentMessage: null as ChatMessage | null,
 				sendToAgentSourceRoom: null as RoomInfo | null,
+				silentFile: {
+					open: false,
+					path: null as string | null,
+				},
 			};
 		},
 		watch: {
+			activeSessionCwd(next: string | undefined, prev: string | undefined) {
+				if (next !== prev && this.silentFile.open) {
+					this.silentFile = { open: false, path: null };
+				}
+			},
 			shownMessages() {
 				if (this.pendingFocusJump) {
 					void this.applyPendingFocusJump(this.pendingFocusJump.token);
@@ -1827,6 +1852,13 @@
 			this.trust.dispose();
 		},
 		methods: {
+			openSilentFile(path?: string) {
+				if (!this.activeSessionCwd) return;
+				this.silentFile = { open: true, path: path ?? null };
+			},
+			closeSilentFile() {
+				this.silentFile = { open: false, path: null };
+			},
 			async takeFocusSession() {
 				const raw = await managerTakeFocusRoom().catch(() => null);
 				const target = normalizeFocusTarget(raw);
@@ -2181,6 +2213,18 @@
 				if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
 					e.preventDefault();
 					this.store.openSearch();
+				} else if (
+					(e.metaKey || e.ctrlKey) &&
+					((!e.shiftKey && e.key.toLowerCase() === 'p') ||
+						(e.shiftKey && e.key.toLowerCase() === 'o')) &&
+					this.activeSessionCwd &&
+					this.viewMode !== 'pty'
+				) {
+					e.preventDefault();
+					this.openSilentFile();
+				} else if (e.key === 'Escape' && this.silentFile.open) {
+					e.preventDefault();
+					this.closeSilentFile();
 				} else if (e.key === 'Escape' && this.talk.pendingActionKind) {
 					e.preventDefault();
 					talkMode.cancelPendingAction();
@@ -2806,6 +2850,12 @@
 					if (key !== this.store.activeKey) await this.store.select(key);
 					if (this.store.activeKey !== key) return;
 					this.openArtifactsPanel();
+					return;
+				}
+				if (action === 'open-files') {
+					if (key !== this.store.activeKey) await this.store.select(key);
+					if (this.store.activeKey !== key) return;
+					this.openSilentFile();
 				}
 			},
 			copyManagerStartCommand(cmd?: string) {

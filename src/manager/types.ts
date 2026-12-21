@@ -326,6 +326,7 @@ export interface RoomInfo {
 	can_fork?: boolean;
 	can_close?: boolean;
 	can_pty?: boolean;
+	cwd?: string;
 	can_dismiss_questions?: boolean;
 	can_resolve_dialog?: boolean;
 	task?: string;
@@ -689,4 +690,26 @@ export interface MachineLine {
 	id: string;
 	device_id: string;
 	fp: string;
+}
+
+export interface SessionFileEntry {
+	rel_path: string;
+	size_bytes: number;
+	modified_ms: number;
+}
+
+export interface SessionFileContent {
+	path: string;
+	rel_path: string;
+	content: string;
+	size_bytes: number;
+	modified_ms: number;
+	read_only: boolean;
+}
+
+export interface SessionFileWriteResult {
+	path: string;
+	rel_path: string;
+	size_bytes: number;
+	modified_ms: number;
 }

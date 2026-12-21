@@ -2,6 +2,7 @@ pub mod agent_models;
 pub mod backend;
 pub mod bridge;
 pub mod composite;
+pub mod files;
 pub mod followers;
 pub mod local;
 pub mod machines;
@@ -175,7 +176,7 @@ pub struct ManagerState {
   voice_call: Arc<voice_call::VoiceCallManager>,
 }
 
-fn backend_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<dyn ManagerBackend>, String> {
+pub(super) fn backend_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<dyn ManagerBackend>, String> {
   app.try_state::<ManagerState>().map(|m| m.backend.clone()).ok_or_else(|| "the manager chat is not running".to_owned())
 }
 
