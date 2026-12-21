@@ -3936,6 +3936,211 @@ body:has(.manager.app-shell) {
 	border-radius: 999px;
 	font-weight: 600;
 }
+.manager .alarms-tab {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-height: 0;
+}
+.manager .alarms-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+.manager .alarms-count {
+	font-size: 12px;
+	color: var(--subtle);
+}
+.manager .alarms-head-actions,
+.manager .alarms-confirm-actions,
+.manager .alarm-detail-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.manager .alarms-btn,
+.manager .alarm-back,
+.manager .alarm-open-chat {
+	border: 1px solid var(--line);
+	background: transparent;
+	color: var(--text);
+	border-radius: 6px;
+	padding: 4px 8px;
+	font-size: 12px;
+	cursor: pointer;
+}
+.manager .alarms-btn:disabled,
+.manager .alarm-open-chat:disabled,
+.manager .alarm-session-chip:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+.manager .alarms-btn.danger {
+	color: var(--fix);
+	border-color: var(--fix);
+}
+.manager .alarms-btn.danger.solid {
+	background: var(--fix);
+	color: #fff;
+}
+.manager .alarms-confirm {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px;
+	border: 1px solid var(--fix);
+	border-radius: 8px;
+	font-size: 12px;
+}
+.manager .alarms-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.manager .alarm-row {
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	padding: 9px 10px;
+	cursor: pointer;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.manager .alarm-row:hover {
+	border-color: var(--progress);
+}
+.manager .alarm-row-top {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+.manager .alarm-row-title {
+	flex: 1;
+	min-width: 0;
+	font-size: 13px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.manager .alarm-row-preview {
+	margin: 0;
+	font-size: 12px;
+	color: var(--subtle);
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+}
+.manager .alarm-row-foot,
+.manager .alarm-detail-meta {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	font-size: 11px;
+}
+.manager .alarm-time {
+	color: var(--subtle);
+}
+.manager .alarm-status {
+	font-size: 11px;
+	font-weight: 600;
+	padding: 1px 7px;
+	border-radius: 999px;
+	flex-shrink: 0;
+}
+.manager .alarm-status.st-active {
+	color: var(--progress-fg);
+	background: var(--progress-bg);
+}
+.manager .alarm-status.st-accepted {
+	color: var(--done);
+	border: 1px solid var(--done);
+}
+.manager .alarm-status.st-declined {
+	color: var(--subtle);
+	border: 1px solid var(--line);
+}
+.manager .alarm-status.st-missed {
+	color: var(--fix);
+	border: 1px solid var(--fix);
+}
+.manager .alarm-session-chip,
+.manager .alarm-session-pill {
+	font-size: 11px;
+	padding: 1px 7px;
+	border-radius: 999px;
+	border: 1px solid var(--line);
+	background: transparent;
+	color: var(--text);
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.manager .alarm-session-chip:not(:disabled) {
+	cursor: pointer;
+}
+.manager .alarm-session-chip:not(:disabled):hover {
+	border-color: var(--progress);
+}
+.manager .alarm-del-btn {
+	border: none;
+	background: transparent;
+	color: var(--subtle);
+	padding: 2px 4px;
+	border-radius: 4px;
+	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+}
+.manager .alarm-del-btn:hover {
+	color: var(--fix);
+}
+.manager .alarm-detail {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-height: 0;
+}
+.manager .alarm-detail-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+.manager .alarm-detail-body {
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	padding: 10px 12px;
+	overflow-y: auto;
+	max-height: 60vh;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.manager .alarm-detail-title {
+	margin: 0;
+	font-size: 14px;
+	line-height: 1.35;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.manager .alarm-detail-desc {
+	margin: 0;
+	font-size: 13px;
+	line-height: 1.45;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	color: var(--text);
+}
 .manager .e2e {
 	display: flex;
 	flex-direction: column;

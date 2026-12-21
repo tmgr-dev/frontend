@@ -22,6 +22,11 @@
 				<span v-if="t === 'artifacts' && artifactBadge > 0" class="tab-badge">{{
 					artifactBadge
 				}}</span>
+				<span
+					v-else-if="t === 'alarms' && activeAlarmBadge > 0"
+					class="tab-badge"
+					>{{ activeAlarmBadge }}</span
+				>
 			</button>
 		</div>
 		<div
@@ -74,6 +79,17 @@
 				:loading="auditLoading"
 				@refresh="$emit('refresh-audit')"
 			/>
+			<AlarmsTab
+				v-else-if="tab === 'alarms'"
+				:alarms="alarms"
+				:rooms="rooms"
+				:loading="alarmsLoading"
+				:error="alarmsError"
+				@refresh="$emit('refresh-alarms')"
+				@delete="$emit('delete-alarm', $event)"
+				@clear-all="$emit('clear-alarms')"
+				@select="$emit('select', $event)"
+			/>
 			<EncryptionTab
 				v-else-if="tab === 'encryption'"
 				:self-fp="trust?.self_fp ?? ''"
@@ -87,6 +103,7 @@
 
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
+	import type { AlarmHistoryEntry } from '../alarmHistory';
 	import type { PendingReply } from '../pendingReplies';
 	import type { ProviderQuotaSummary } from '../providerLimits';
 	import type {
@@ -97,6 +114,7 @@
 		RoomInfo,
 		TrustState,
 	} from '../types';
+	import AlarmsTab from './AlarmsTab.vue';
 	import ArtifactsTab, { type ArtifactsTabViewMode } from './ArtifactsTab.vue';
 	import AuditTab from './AuditTab.vue';
 	import EncryptionTab from './EncryptionTab.vue';
@@ -109,6 +127,7 @@
 		'artifacts',
 		'hierarchy',
 		'audit',
+		'alarms',
 		'encryption',
 		'voice',
 	];
@@ -116,6 +135,7 @@
 	export default defineComponent({
 		name: 'ManagerDetailPanel',
 		components: {
+			AlarmsTab,
 			ArtifactsTab,
 			AuditTab,
 			EncryptionTab,
@@ -140,6 +160,12 @@
 			audit: { type: Array as PropType<AuditEntry[]>, default: () => [] },
 			auditLoading: { type: Boolean, default: false },
 			auditError: { type: String, default: '' },
+			alarms: {
+				type: Array as PropType<AlarmHistoryEntry[]>,
+				default: () => [],
+			},
+			alarmsLoading: { type: Boolean, default: false },
+			alarmsError: { type: String, default: '' },
 			trust: { type: Object as PropType<TrustState | null>, default: null },
 			artifacts: {
 				type: Array as PropType<ArtifactSummary[]>,
@@ -176,11 +202,17 @@
 			'send-immediate-reply',
 			'artifact-state',
 			'artifact-busy',
+			'refresh-alarms',
+			'delete-alarm',
+			'clear-alarms',
 			'copy',
 		],
 		computed: {
 			artifactBadge(): number {
 				return this.artifacts.length || this.info?.artifact_count || 0;
+			},
+			activeAlarmBadge(): number {
+				return this.alarms.filter((a) => a.status === 'active').length;
 			},
 		},
 		data: () => ({

@@ -233,6 +233,12 @@ fn alarm(env: &NotifyEnv, a: &Value, progress: &mut dyn FnMut(&str)) -> Value {
         Ok(v) => v,
         Err(f) => return failure_text(f, None),
     };
+    crate::cmd::notify::record_alarm_history(
+        &created.id,
+        &req.title,
+        &req.message,
+        &created.status,
+    );
     if !wait {
         return text_result(
             json!({"id": created.id, "status": created.status}).to_string(),
@@ -246,7 +252,15 @@ fn alarm(env: &NotifyEnv, a: &Value, progress: &mut dyn FnMut(&str)) -> Value {
     match session.http.wait_alarm(&created.id, &opts, &mut |al| {
         progress(&format!("alarm {}: {}", al.id, al.status));
     }) {
-        Ok((alarm, timed_out)) => text_result(format_alarm(&alarm, timed_out), false),
+        Ok((alarm, timed_out)) => {
+            crate::cmd::notify::record_alarm_history(
+                &alarm.id,
+                &req.title,
+                &req.message,
+                &alarm.status,
+            );
+            text_result(format_alarm(&alarm, timed_out), false)
+        }
         Err(f) => text_result(format_failure(&f, Some(&created.id)), true),
     }
 }

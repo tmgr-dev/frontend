@@ -9,6 +9,12 @@ import type {
 } from '@/pluginSystem/host';
 import { readPlace, writePlace } from '@/utils/placeMemory';
 import { computed, reactive, ref } from 'vue';
+import {
+	clearAllAlarms as clearStoredAlarms,
+	deleteAlarm as deleteStoredAlarm,
+	loadAlarmHistory,
+	type AlarmHistoryEntry,
+} from './alarmHistory';
 import * as realApi from './api';
 import {
 	createDeliveryTracker,
@@ -168,7 +174,13 @@ export interface ManagerApi {
 }
 
 export type PanelTab =
-	'session' | 'artifacts' | 'hierarchy' | 'audit' | 'encryption' | 'voice';
+	| 'session'
+	| 'artifacts'
+	| 'hierarchy'
+	| 'audit'
+	| 'alarms'
+	| 'encryption'
+	| 'voice';
 
 export const AGENT_MODELS: Record<SpawnAgent, string[]> = {
 	claude: Object.keys(CLAUDE_MODEL_LABELS),
@@ -1055,6 +1067,10 @@ export const createManagerStore = (api: ManagerApi) => {
 			auditLoaded: false,
 			auditLoading: false,
 			auditError: '',
+			alarms: [] as AlarmHistoryEntry[],
+			alarmsLoaded: false,
+			alarmsLoading: false,
+			alarmsError: '',
 		},
 		newSession: {
 			open: false,
@@ -2975,6 +2991,7 @@ export const createManagerStore = (api: ManagerApi) => {
 		async setTab(tab: PanelTab) {
 			store.panel.tab = tab;
 			if (tab === 'audit' && !store.panel.auditLoaded) await store.loadAudit();
+			if (tab === 'alarms') await store.loadAlarms();
 		},
 
 		async loadAudit() {
@@ -2987,6 +3004,38 @@ export const createManagerStore = (api: ManagerApi) => {
 				store.panel.auditError = errorText(e);
 			} finally {
 				store.panel.auditLoading = false;
+			}
+		},
+
+		async loadAlarms() {
+			store.panel.alarmsLoading = true;
+			try {
+				store.panel.alarms = await loadAlarmHistory();
+				store.panel.alarmsLoaded = true;
+				store.panel.alarmsError = '';
+			} catch (e) {
+				store.panel.alarmsError = errorText(e);
+			} finally {
+				store.panel.alarmsLoading = false;
+			}
+		},
+
+		async deleteAlarm(id: string) {
+			try {
+				store.panel.alarms = await deleteStoredAlarm(id);
+				store.panel.alarmsError = '';
+			} catch (e) {
+				store.panel.alarmsError = errorText(e);
+			}
+		},
+
+		async clearAllAlarms() {
+			try {
+				await clearStoredAlarms();
+				store.panel.alarms = [];
+				store.panel.alarmsError = '';
+			} catch (e) {
+				store.panel.alarmsError = errorText(e);
 			}
 		},
 
