@@ -1,3 +1,7 @@
+## 0.9.358 — 2026-12-21
+
+- Desktop header: render the active timer pill in flex flow inside the titlebar so it never overlaps Filters, Refresh, or the Update/Notification bell on Board and other views.
+
 ## 0.9.357 — 2026-12-21
 
 - Manager Chat: real Audit log tab wired to runner RPC and lifecycle events (#11764).
