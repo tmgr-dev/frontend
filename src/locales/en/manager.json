@@ -639,7 +639,17 @@
 		"mainDuty": "asks you to approve risky actions",
 		"subDuty": "takes orders from the main Manager",
 		"controlsOwn": "Controls its own machine directly",
-		"localScope": "Local scope: acts only on {machine}."
+		"localScope": "Local scope: acts only on {machine}.",
+		"thisSession": "This session",
+		"allMachines": "All machines",
+		"subagents": "Subagents",
+		"noSubagents": "No active or recent subagents in this session yet.",
+		"refresh": "Refresh subagents",
+		"loading": "Checking subagents…",
+		"statusRunning": "running",
+		"statusIdle": "idle",
+		"statusDone": "done",
+		"statusError": "error"
 	},
 	"newSession": {
 		"title": "New session",

@@ -43,6 +43,7 @@ import type {
 	SpawnSessionResult,
 	SpawnTargets,
 	StartManagerResult,
+	SubagentNode,
 	TrustState,
 } from './types';
 
@@ -510,6 +511,20 @@ export const managerPairLocalRunner = async (): Promise<PairResult | null> => {
 export const managerMachines = async (): Promise<ManagerMachine[]> => {
 	try {
 		return (await invoke<ManagerMachine[]>('manager_machines')) ?? [];
+	} catch (e) {
+		if (commandMissing(e)) return [];
+		throw e;
+	}
+};
+
+export const managerSessionSubagents = async (
+	session: string,
+): Promise<SubagentNode[]> => {
+	try {
+		const list = await invoke<SubagentNode[]>('manager_session_subagents', {
+			session,
+		});
+		return Array.isArray(list) ? list : [];
 	} catch (e) {
 		if (commandMissing(e)) return [];
 		throw e;

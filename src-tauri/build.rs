@@ -318,6 +318,7 @@ const APP_COMMANDS: &[&str] = &[
   "manager_join_with_code",
   "manager_pair_local_runner",
   "manager_machines",
+  "manager_session_subagents",
   "manager_connect_followers",
   "manager_followers",
   "manager_remote_policy",

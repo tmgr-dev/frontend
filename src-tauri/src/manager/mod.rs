@@ -15,6 +15,7 @@ pub mod remote_policy;
 pub mod secret_drop;
 pub mod spawn_pairing;
 pub mod stt;
+pub mod subagents;
 pub mod tts;
 pub mod voice_call;
 
@@ -1404,6 +1405,11 @@ pub async fn manager_machines<R: Runtime>(app: AppHandle<R>) -> Result<Vec<machi
     Ok(machines::machines(local, machines::host_name(), relay.machine_indexes()))
   })
   .await
+}
+
+#[tauri::command]
+pub async fn manager_session_subagents(session: String) -> Result<Vec<subagents::SubagentNode>, String> {
+  blocking(move || Ok(subagents::inspect_session_subagents(&session))).await
 }
 
 fn valid_card_id(id: &str) -> bool {

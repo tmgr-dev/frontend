@@ -1,5 +1,11 @@
-import { buildHierarchy, needsHandoff } from '../hierarchy';
-import type { ManagerMachine, RoomInfo } from '../types';
+import {
+	buildHierarchy,
+	buildSessionChain,
+	buildSubagentTree,
+	flattenSubagentTree,
+	needsHandoff,
+} from '../hierarchy';
+import type { ManagerMachine, RoomInfo, SubagentNode } from '../types';
 
 const mgr = (machine: string): RoomInfo => ({
 	room: { kind: 'manager', machine },
@@ -55,5 +61,71 @@ describe('needsHandoff', () => {
 		expect(needsHandoff(180_000)).toBe(false);
 		expect(needsHandoff(180_001)).toBe(true);
 		expect(needsHandoff(undefined)).toBe(false);
+	});
+});
+
+describe('buildSessionChain', () => {
+	it('returns only Main Manager -> Sub-manager -> active session without sibling sessions', () => {
+		const machines: ManagerMachine[] = [
+			{ machine: 'mac', role: 'top', label: 'MacBook' },
+			{ machine: 'studio', role: 'sub', label: 'Mac Studio' },
+			{ machine: 'spark', role: 'sub', label: 'Spark' },
+		];
+		const rooms: RoomInfo[] = [
+			mgr('mac'),
+			ses('mac', 'mac-sibling'),
+			mgr('studio'),
+			ses('studio', 'studio-active'),
+			ses('studio', 'studio-sibling'),
+			mgr('spark'),
+			ses('spark', 'spark-sibling'),
+		];
+		const chain = buildSessionChain(
+			rooms,
+			machines,
+			'session:studio:studio-active',
+		);
+		expect(chain.mainNode?.machine).toBe('mac');
+		expect(chain.subNode?.machine).toBe('studio');
+		expect(chain.activeSession?.room.session).toBe('studio-active');
+	});
+
+	it('omits subNode when the active session runs on the main machine', () => {
+		const machines: ManagerMachine[] = [
+			{ machine: 'mac', role: 'top', label: 'MacBook' },
+			{ machine: 'studio', role: 'sub', label: 'Mac Studio' },
+		];
+		const rooms: RoomInfo[] = [
+			mgr('mac'),
+			ses('mac', 's1'),
+			mgr('studio'),
+			ses('studio', 's2'),
+		];
+		const chain = buildSessionChain(rooms, machines, 'session:mac:s1');
+		expect(chain.mainNode?.machine).toBe('mac');
+		expect(chain.subNode).toBeNull();
+		expect(chain.activeSession?.room.session).toBe('s1');
+	});
+});
+
+describe('buildSubagentTree', () => {
+	it('nests child subagents under their parent and flattens with depth', () => {
+		const nodes: SubagentNode[] = [
+			{ id: 'c1', role: 'Lead', agent: 'agy', status: 'running' },
+			{
+				id: 'gc1',
+				parent_id: 'c1',
+				role: 'Helper',
+				agent: 'agy',
+				status: 'idle',
+			},
+			{ id: 'c2', role: 'Reviewer', agent: 'agy', status: 'done' },
+		];
+		const flat = flattenSubagentTree(buildSubagentTree(nodes));
+		expect(flat.map((item) => [item.node.id, item.depth])).toEqual([
+			['c1', 0],
+			['gc1', 1],
+			['c2', 0],
+		]);
 	});
 });

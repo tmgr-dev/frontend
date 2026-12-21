@@ -166,7 +166,7 @@ describe('manager detail panel components', () => {
 		expect(html).toContain('Select a session');
 	});
 
-	it('HierarchyTab lists the Manager first, then sessions per machine', async () => {
+	it('HierarchyTab focuses on the active session chain by default without unrelated machines', async () => {
 		const html = await render('HierarchyTab', {
 			rooms,
 			machines: [
@@ -176,13 +176,13 @@ describe('manager detail panel components', () => {
 			activeKey: 'session:mac:s1',
 		});
 		expect(html.indexOf('Manager')).toBeLessThan(html.indexOf('claude'));
-		expect(html.indexOf('Controls its own machine directly')).toBeLessThan(
-			html.indexOf('>studio<'),
-		);
+		expect(html).toContain('This session');
+		expect(html).toContain('All machines');
 		expect(html).toContain('Main · mac · asks you to approve risky actions');
 		expect(html).toContain('<b>claude · TM-1021</b>');
 		expect(html).toContain('<em>(s1)</em>');
 		expect(html).toContain('hs st-working on');
+		expect(html).not.toContain('>studio<');
 	});
 
 	it('HierarchyTab falls back to the agent when the title is the raw id or empty', async () => {
