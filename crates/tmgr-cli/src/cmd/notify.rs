@@ -179,7 +179,12 @@ pub fn alarm(ctx: &Ctx, args: &AlarmArgs) -> Result<Output> {
     }
     let (created, session) = result?;
     remember_alarm(&created.id);
-    record_alarm_history(&created.id, &request.title, &request.message, &created.status);
+    record_alarm_history(
+        &created.id,
+        &request.title,
+        &request.message,
+        &created.status,
+    );
     let chatty = !ctx.json && !ctx.quiet;
     if chatty {
         eprintln!("alarm {}: {}", created.id, created.status);
