@@ -11,12 +11,16 @@ import type {
 export interface AnswerDraft {
 	action?: ActionDecision;
 	choice?: string | null;
+	choices?: AnswerChoice[];
 	note?: string;
 	freeText?: string;
 	lineComments?: LineComment[];
 	deferred?: boolean;
 	dismissed?: boolean;
 }
+
+export const STILL_RELEVANT_PROMPT =
+	'Is this card still relevant? If it is already done or obsolete, withdraw/close the card (or update it with "Done — safe to close"). If still relevant, update the card with the current status.';
 
 const clean = (value: string | undefined): string | undefined => {
 	const trimmed = (value ?? '').trim();
@@ -31,10 +35,24 @@ export const buildAnswer = (draft: AnswerDraft): Answer => {
 		deferred: Boolean(draft.deferred),
 		dismissed: Boolean(draft.dismissed),
 	};
-	if (draft.choice) answer.choice = draft.choice;
+	const choices = (draft.choices ?? [])
+		.map((item): AnswerChoice | null => {
+			const id = clean(item.id);
+			if (!id) return null;
+			const label = clean(item.label) ?? id;
+			const itemNote = clean(item.note);
+			return itemNote ? { id, label, note: itemNote } : { id, label };
+		})
+		.filter((item): item is AnswerChoice => item !== null);
+	if (choices.length > 0) {
+		answer.choices = choices;
+		answer.choice = choices[0].id;
+	} else if (draft.choice) {
+		answer.choice = draft.choice;
+	}
 	if (draft.action) answer.action = draft.action;
 	const note = clean(draft.note);
-	if (note && draft.choice) answer.note = note;
+	if (note && answer.choice && !answer.choices?.length) answer.note = note;
 	const free = clean(draft.freeText);
 	if (free) answer.free_text = free;
 	return answer;
@@ -42,6 +60,7 @@ export const buildAnswer = (draft: AnswerDraft): Answer => {
 
 export const isEmptyAnswer = (answer: Answer): boolean =>
 	!answer.choice &&
+	!(answer.choices && answer.choices.length > 0) &&
 	!answer.free_text &&
 	!answer.deferred &&
 	!answer.dismissed &&
@@ -65,6 +84,9 @@ export const cardMode = (card: CardView): CardMode => {
 	}
 	return 'answer';
 };
+
+export const canCheckCardStatus = (card: CardView): boolean =>
+	cardMode(card) === 'answer' && card.can_reply && !card.session_gone;
 
 export const answerSummary = (card: CardView, answer: Answer): string => {
 	if (answer.dismissed) return t('decisions.answer.dismissed');

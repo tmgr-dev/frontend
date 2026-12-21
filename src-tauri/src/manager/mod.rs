@@ -487,7 +487,16 @@ pub async fn manager_open_chat_window<R: Runtime>(
   Ok(())
 }
 
-static PENDING_ROOM: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FocusRoomTarget {
+  pub session: String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub card_id: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub created_at_ms: Option<i64>,
+}
+
+static PENDING_ROOM: Mutex<Option<(FocusRoomTarget, Instant)>> = Mutex::new(None);
 
 const FOCUS_ROOM_TTL: Duration = Duration::from_secs(10);
 
@@ -498,35 +507,50 @@ fn pending_room(session: &str) -> Result<String, String> {
   Ok(session.to_owned())
 }
 
+fn build_focus_room_target(
+  session: &str,
+  card_id: Option<String>,
+  created_at_ms: Option<i64>,
+) -> Result<FocusRoomTarget, String> {
+  let session = pending_room(session)?;
+  let card_id = card_id.filter(|id| tmgr_ipc::decisions::valid_card_id(id));
+  Ok(FocusRoomTarget { session, card_id, created_at_ms })
+}
+
 fn local_session_room(rooms: &[RoomInfo], session: &str) -> bool {
   rooms.iter().any(|r| r.room.session.as_deref() == Some(session) && local_switch_room(rooms, &r.room))
 }
 
 #[tauri::command]
-pub async fn manager_focus_room<R: Runtime>(app: AppHandle<R>, session: String) -> Result<(), String> {
-  let pending = pending_room(&session)?;
+pub async fn manager_focus_room<R: Runtime>(
+  app: AppHandle<R>,
+  session: String,
+  card_id: Option<String>,
+  created_at_ms: Option<i64>,
+) -> Result<(), String> {
+  let target = build_focus_room_target(&session, card_id, created_at_ms)?;
   let backend = backend_of(&app)?;
   let found = blocking(move || backend.rooms().map(|rooms| local_session_room(&rooms, &session))).await?;
   if !found {
     return Err("This session has no chat room.".into());
   }
   let existed = crate::screens::find(&app, LABEL).is_some();
-  *PENDING_ROOM.lock().unwrap_or_else(|e| e.into_inner()) = Some((pending, Instant::now()));
+  *PENDING_ROOM.lock().unwrap_or_else(|e| e.into_inner()) = Some((target.clone(), Instant::now()));
   crate::screens::show(&app, crate::screens::Screen::Manager);
   if existed {
-    let _ = app.emit_to(LABEL, "manager://focus-room", ());
+    let _ = app.emit_to(LABEL, "manager://focus-room", &target);
   }
   let app = app.clone();
   std::thread::spawn(move || {
     std::thread::sleep(Duration::from_millis(2000));
-    let _ = app.emit_to(LABEL, "manager://focus-room", ());
+    let _ = app.emit_to(LABEL, "manager://focus-room", &target);
   });
   Ok(())
 }
 
 #[tauri::command]
-pub fn manager_take_focus_room() -> Option<String> {
-  PENDING_ROOM.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(_, at)| at.elapsed() < FOCUS_ROOM_TTL).map(|(session, _)| session)
+pub fn manager_take_focus_room() -> Option<FocusRoomTarget> {
+  PENDING_ROOM.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(_, at)| at.elapsed() < FOCUS_ROOM_TTL).map(|(target, _)| target)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1935,6 +1959,16 @@ mod tests {
     assert_eq!(pending_room("s_abcdefghij").unwrap(), "s_abcdefghij");
     assert!(pending_room("../x").is_err());
     assert!(pending_room("r9|claude:evil").is_err());
+
+    let valid_card = format!("c_{}", "a".repeat(32));
+    let target = super::build_focus_room_target("s_abcdefghij", Some(valid_card.clone()), Some(1_700_000_000_000)).unwrap();
+    assert_eq!(target.session, "s_abcdefghij");
+    assert_eq!(target.card_id.as_deref(), Some(valid_card.as_str()));
+    assert_eq!(target.created_at_ms, Some(1_700_000_000_000));
+
+    let sanitized = super::build_focus_room_target("s_abcdefghij", Some("../bad".into()), None).unwrap();
+    assert_eq!(sanitized.card_id, None);
+    assert_eq!(sanitized.created_at_ms, None);
   }
 
   fn edit() -> SpawnEdit {

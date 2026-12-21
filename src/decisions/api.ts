@@ -25,8 +25,19 @@ export const decisionsMessage = (id: string, message: OutgoingMessage) =>
 export const decisionsDiff = (id: string) =>
 	invoke<DiffGroups>('decisions_diff', { id });
 
-export const managerFocusRoom = (session: string) =>
-	invoke<void>('manager_focus_room', { session });
+export interface FocusRoomOptions {
+	cardId?: string;
+	createdAtMs?: number;
+}
+
+export const managerFocusRoom = (session: string, options?: FocusRoomOptions) =>
+	invoke<void>('manager_focus_room', {
+		session,
+		...(options?.cardId ? { cardId: options.cardId } : {}),
+		...(options?.createdAtMs !== undefined
+			? { createdAtMs: options.createdAtMs }
+			: {}),
+	});
 
 export const decisionsOpenLink = (url: string) =>
 	invoke<void>('decisions_open_link', { url });

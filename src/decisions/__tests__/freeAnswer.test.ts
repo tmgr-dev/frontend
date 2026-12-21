@@ -22,7 +22,7 @@ describe('CardPane free answer', () => {
 	it('routes keys through onFreeKey, which uses the shared submit rule', () => {
 		expect(freeTag).toContain('@keydown="onFreeKey"');
 		expect(cardPane).toMatch(
-			/onFreeKey\(event: KeyboardEvent\) \{\s*if \(isSubmitKey\(event\) && this\.freeText\.trim\(\)\)/,
+			/onFreeKey\(event: KeyboardEvent\) \{\s*if \(isSubmitKey\(event\)\)/,
 		);
 	});
 

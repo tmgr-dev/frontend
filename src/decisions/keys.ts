@@ -1,6 +1,8 @@
 export type KeyAction =
 	| { type: 'accept'; withNote: boolean }
 	| { type: 'pick'; index: number; withNote: boolean }
+	| { type: 'submitMulti' }
+	| { type: 'checkStatus' }
 	| { type: 'free' }
 	| { type: 'defer' }
 	| { type: 'chat' }
@@ -30,6 +32,8 @@ export interface KeyContext {
 	canAnswer: boolean;
 	canDismiss: boolean;
 	canMove?: boolean;
+	canSubmitMulti?: boolean;
+	canCheckStatus?: boolean;
 }
 
 export const isSubmitKey = (event: KeyInput): boolean =>
@@ -56,6 +60,17 @@ export const mapKey = (
 		(event.key === 'ArrowUp' || event.key === 'ArrowDown')
 	) {
 		return { type: event.key === 'ArrowUp' ? 'moveTop' : 'moveBottom' };
+	}
+	if (
+		(event.metaKey || event.ctrlKey) &&
+		!event.altKey &&
+		!event.shiftKey &&
+		event.key === 'Enter' &&
+		!event.isComposing &&
+		event.keyCode !== 229 &&
+		context.canSubmitMulti
+	) {
+		return { type: 'submitMulti' };
 	}
 	if (event.metaKey || event.ctrlKey || event.altKey) return null;
 	const shift = Boolean(event.shiftKey);
@@ -90,6 +105,8 @@ export const mapKey = (
 			return context.canAnswer ? { type: 'defer' } : null;
 		case 'c':
 			return { type: 'chat' };
+		case 'r':
+			return context.canCheckStatus ? { type: 'checkStatus' } : null;
 		case 'x':
 			return context.canDismiss ? { type: 'dismiss' } : null;
 	}

@@ -63,8 +63,10 @@ describe('decision links', () => {
 		const pane = read('../../decisions/components/CardPane.vue');
 		expect(pane).toContain('data-open-chat');
 		expect(pane).toContain(':disabled="!card.source.runner_session"');
-		expect(pane).toContain('managerFocusRoom(session)');
+		expect(pane).toMatch(
+			/managerFocusRoom\(session,\s*\{\s*cardId:\s*this\.card\.id,\s*createdAtMs:\s*this\.card\.created_ms,\s*\}\)/,
+		);
 		const api = read('../../decisions/api.ts');
-		expect(api).toContain("invoke<void>('manager_focus_room', { session })");
+		expect(api).toContain("invoke<void>('manager_focus_room',");
 	});
 });

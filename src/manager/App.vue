@@ -946,6 +946,15 @@
 	import VoiceCallPanel from './components/VoiceCallPanel.vue';
 	import WelcomeState from './components/WelcomeState.vue';
 	import { localSessionOf, localSessionRoomKey } from './decisionLinks';
+	import { resolveLatestSuccessorKey } from './handoff';
+	import {
+		findMessageForCard,
+		normalizeFocusTarget,
+		shouldCancelFocusJumpOnRoomChange,
+		shouldCancelFocusJumpOnUserSelect,
+		type FocusRoomTarget,
+		type PendingFocusJump,
+	} from './focusJump';
 	import { buildManagerStartCommand } from './delivery';
 	import { dialogRefOf, liveDialogFor } from './dialogRefs';
 	import { useFollowersStore } from './followersStore';
@@ -1468,7 +1477,9 @@
 				unlistenDecisions: null as (() => void) | null,
 				unlistenWindowFocus: null as (() => void) | null,
 				disposePluginChatRelay: null as (() => void) | null,
-				focusSession: null as string | null,
+				focusTarget: null as FocusRoomTarget | null,
+				pendingFocusJump: null as PendingFocusJump | null,
+				focusJumpSeq: 0,
 				pendingStagedDrafts: [] as StagedDraft[],
 				drainingStagedDrafts: false,
 				drainStagedDraftsAgain: false,
@@ -1521,6 +1532,11 @@
 			};
 		},
 		watch: {
+			shownMessages() {
+				if (this.pendingFocusJump) {
+					void this.applyPendingFocusJump(this.pendingFocusJump.token);
+				}
+			},
 			'store.rooms'() {
 				this.applyFocusSession();
 				this.applyPopoutRoom();
@@ -1553,6 +1569,9 @@
 				}
 			},
 			'store.activeKey'(next: string | null) {
+				if (shouldCancelFocusJumpOnRoomChange(this.pendingFocusJump, next)) {
+					this.pendingFocusJump = null;
+				}
 				if (this.popoutMode) {
 					void setChatWindowTitle(this.activeTitle);
 				}
@@ -1809,17 +1828,97 @@
 		},
 		methods: {
 			async takeFocusSession() {
-				const session = await managerTakeFocusRoom().catch(() => null);
-				if (!session) return;
-				this.focusSession = session;
+				const raw = await managerTakeFocusRoom().catch(() => null);
+				const target = normalizeFocusTarget(raw);
+				if (!target) return;
+				this.focusTarget = target;
 				this.applyFocusSession();
 			},
 			applyFocusSession() {
-				if (!this.focusSession) return;
-				const key = localSessionRoomKey(this.store.rooms, this.focusSession);
+				if (!this.focusTarget) return;
+				const key = localSessionRoomKey(
+					this.store.rooms,
+					this.focusTarget.session,
+				);
 				if (!key) return;
-				this.focusSession = null;
-				void this.store.select(key);
+				const target = this.focusTarget;
+				this.focusTarget = null;
+				const wantsJump =
+					Boolean(target.card_id) || target.created_at_ms !== undefined;
+				const expectedKey = resolveLatestSuccessorKey(this.store.rooms, key);
+				let token = 0;
+				if (wantsJump) {
+					this.focusJumpSeq += 1;
+					token = this.focusJumpSeq;
+					this.pendingFocusJump = {
+						requestedKey: key,
+						roomKey: expectedKey,
+						cardId: target.card_id,
+						createdAtMs: target.created_at_ms,
+						token,
+						historyLoaded: false,
+					};
+				} else {
+					this.pendingFocusJump = null;
+				}
+				void this.store
+					.select(key)
+					.then(() => {
+						if (!wantsJump) return;
+						const pending = this.pendingFocusJump;
+						if (!pending || pending.token !== token) return;
+						if (this.store.activeKey !== expectedKey) {
+							this.pendingFocusJump = null;
+							return;
+						}
+						this.pendingFocusJump = {
+							...pending,
+							historyLoaded: true,
+						};
+						void this.applyPendingFocusJump(token);
+					})
+					.catch(() => {
+						if (this.pendingFocusJump?.token === token) {
+							this.pendingFocusJump = null;
+						}
+					});
+			},
+			async applyPendingFocusJump(token: number) {
+				const pending = this.pendingFocusJump;
+				if (!pending || pending.token !== token || !pending.historyLoaded) {
+					return;
+				}
+				if (this.store.activeKey !== pending.roomKey) {
+					this.pendingFocusJump = null;
+					return;
+				}
+				const match = findMessageForCard(this.shownMessages, {
+					cardId: pending.cardId,
+					createdAtMs: pending.createdAtMs,
+				});
+				if (!match) {
+					if (this.shownMessages.length > 0) {
+						this.pendingFocusJump = null;
+					}
+					return;
+				}
+				await this.$nextTick();
+				const current = this.pendingFocusJump;
+				if (
+					!current ||
+					current.token !== token ||
+					!current.historyLoaded ||
+					this.store.activeKey !== current.roomKey
+				) {
+					this.pendingFocusJump = null;
+					return;
+				}
+				const list = this.$refs.list as
+					{ jumpToMessage?: (id: string) => boolean } | undefined;
+				const jumped = list?.jumpToMessage?.(match.id) ?? false;
+				if (jumped) {
+					this.pendingFocusJump = null;
+				}
 			},
 			applyPopoutRoom() {
 				const key = this.popoutRoomKey ?? this.pendingPopoutRoomKey;
@@ -1836,6 +1935,9 @@
 				});
 			},
 			onSelectRoom(key: string) {
+				if (shouldCancelFocusJumpOnUserSelect(this.pendingFocusJump, key)) {
+					this.pendingFocusJump = null;
+				}
 				if (!this.popoutMode && this.poppedOutRoomKeys.includes(key)) {
 					this.openRoomInWindow(key);
 					return;

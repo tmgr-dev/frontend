@@ -22,8 +22,25 @@
 			>
 				{{ $t('decisions.card.openChat') }}
 			</button>
+			<button
+				type="button"
+				class="tag status-check"
+				:class="{ sent: checkStatusState === 'sent' }"
+				data-check-status
+				:disabled="!canCheckStatus || checkStatusState !== 'idle'"
+				:title="checkStatusTooltip"
+				@click="checkStatus"
+			>
+				<span aria-hidden="true">{{
+					checkStatusState === 'sent' ? '✓' : '↻'
+				}}</span>
+				{{ checkStatusLabel }}
+			</button>
 			<span v-if="chatError" class="tag gone" role="alert">{{
 				chatError
+			}}</span>
+			<span v-if="checkStatusError" class="tag gone" role="alert">{{
+				checkStatusError
 			}}</span>
 			<span v-if="card.session_gone" class="tag gone">{{
 				$t('decisions.card.sessionEnded')
@@ -161,6 +178,22 @@
 				<p v-if="selectionCleared" class="sel-cleared" role="status">
 					{{ $t('decisions.card.selectionCleared') }}
 				</p>
+				<div v-if="canMultiSelect" class="opt-toolbar">
+					<button
+						type="button"
+						class="multi-toggle"
+						:class="{ on: multiMode }"
+						data-multi-toggle
+						:aria-pressed="multiMode"
+						@click="toggleMultiMode"
+					>
+						{{
+							multiMode
+								? $t('decisions.card.selectSingle')
+								: $t('decisions.card.selectMultiple')
+						}}
+					</button>
+				</div>
 				<div
 					v-for="(option, index) in card.options"
 					:key="option.id"
@@ -168,12 +201,30 @@
 				>
 					<div
 						class="opt"
-						:class="{ sel: option.id === selected }"
-						role="button"
+						:class="{
+							sel: multiMode
+								? isMultiSelected(option.id)
+								: option.id === selected,
+							'opt-multi': multiMode,
+						}"
+						:role="multiMode ? 'checkbox' : 'button'"
+						:aria-checked="multiMode ? isMultiSelected(option.id) : undefined"
 						tabindex="0"
 						@click="onOptionClick(index, $event)"
-						@keydown.enter.self.prevent="pick(index, false)"
+						@keydown.enter.self.prevent="
+							multiMode ? toggleMultiOption(option.id) : pick(index, false)
+						"
+						@keydown.space.self.prevent="
+							multiMode ? toggleMultiOption(option.id) : undefined
+						"
 					>
+						<span
+							v-if="multiMode"
+							class="opt-check"
+							:class="{ checked: isMultiSelected(option.id) }"
+							aria-hidden="true"
+							>{{ isMultiSelected(option.id) ? '✓' : '' }}</span
+						>
 						<kbd>{{ index + 1 }}</kbd>
 						<span class="label">{{ option.label }}</span>
 						<span v-if="option.recommended" class="star">{{
@@ -181,6 +232,7 @@
 						}}</span>
 						<span v-else class="spacer"></span>
 						<button
+							v-if="!multiMode"
 							type="button"
 							class="add"
 							:title="$t('decisions.card.addNoteTitle')"
@@ -189,7 +241,26 @@
 							{{ $t('decisions.card.addNote') }}
 						</button>
 					</div>
-					<div v-if="noteFor === option.id" class="note">
+					<div
+						v-if="multiMode && isMultiSelected(option.id)"
+						class="multi-note"
+					>
+						<input
+							type="text"
+							class="multi-note-input"
+							:data-multi-note="option.id"
+							:value="multiNotes[option.id] ?? ''"
+							:placeholder="$t('decisions.card.multiNotePlaceholder')"
+							@input="
+								setMultiNote(
+									option.id,
+									($event.target as HTMLInputElement).value,
+								)
+							"
+							@keydown="onMultiNoteKey"
+						/>
+					</div>
+					<div v-if="!multiMode && noteFor === option.id" class="note">
 						<textarea
 							ref="note"
 							v-model="note"
@@ -204,6 +275,20 @@
 							<span>{{ $t('decisions.card.noteCancel') }}</span>
 						</div>
 					</div>
+				</div>
+				<div v-if="multiMode" class="multi-bar">
+					<button
+						type="button"
+						class="btn pri"
+						data-multi-submit
+						:disabled="multiSelected.length === 0 || submitting"
+						@click="submitMulti"
+					>
+						{{ $t('decisions.card.multiSubmit', { n: multiSelected.length }) }}
+					</button>
+					<span class="multi-hint">{{
+						$t('decisions.card.multiSubmitHint')
+					}}</span>
 				</div>
 				<div v-if="viaRunner" class="notice">
 					{{ $t('decisions.card.viaRunner') }}
@@ -251,8 +336,10 @@
 	import { autosizeTextarea } from '@/utils/commentComposer';
 	import { defineComponent, type PropType } from 'vue';
 	import {
+		STILL_RELEVANT_PROMPT,
 		answerChoices,
 		answerDetail,
+		canCheckCardStatus,
 		cardMode,
 		deliveryLabel,
 		listenHint,
@@ -277,7 +364,7 @@
 	import { isSubmitKey } from '../keys';
 	import { copyClick, renderWithCopy } from '../copy';
 	import { clickedHttpLink } from '../markdown';
-	import { managerFocusRoom } from '../api';
+	import { decisionsMessage, managerFocusRoom } from '../api';
 	import CopyButton from './CopyButton.vue';
 	import { reconcileSelection } from '../selection';
 	import ActionPanel from './ActionPanel.vue';
@@ -297,12 +384,15 @@
 			noteDraft: { type: String, default: '' },
 			noteForDraft: { type: String, default: '' },
 			unsentText: { type: String, default: '' },
+			submitting: { type: Boolean, default: false },
 		},
-		emits: ['answer', 'open-link', 'update:draft'],
+		emits: ['answer', 'open-link', 'update:draft', 'status-checked'],
 		data() {
 			const recommended = recommendedOption(this.card);
 			return {
 				chatError: '',
+				checkStatusState: 'idle' as 'idle' | 'sending' | 'sent',
+				checkStatusError: '',
 				FACT_GLYPH: { ok: '✓', bad: '✗', wait: '◷' },
 				selected: (this.noteForDraft || recommended?.id || null) as
 					string | null,
@@ -312,6 +402,9 @@
 				pickTimer: 0 as number,
 				selectionCleared: false,
 				picked: false,
+				multiMode: false,
+				multiSelected: [] as string[],
+				multiNotes: {} as Record<string, string>,
 			};
 		},
 		computed: {
@@ -320,6 +413,42 @@
 			},
 			mode(): CardMode {
 				return cardMode(this.card);
+			},
+			canMultiSelect(): boolean {
+				return this.card.options.length > 1;
+			},
+			canSubmitMulti(): boolean {
+				return (
+					this.multiMode &&
+					this.multiSelected.length > 0 &&
+					!this.submitting &&
+					this.mode === 'answer' &&
+					!this.card.action
+				);
+			},
+			canCheckStatus(): boolean {
+				return canCheckCardStatus(this.card);
+			},
+			checkStatusLabel(): string {
+				if (this.checkStatusState === 'sending') {
+					return t('decisions.card.stillRelevantChecking');
+				}
+				if (this.checkStatusState === 'sent') {
+					return t('decisions.card.stillRelevantSent');
+				}
+				return t('decisions.card.stillRelevant');
+			},
+			checkStatusTooltip(): string {
+				if (this.mode === 'final') {
+					return t('decisions.card.stillRelevantClosed');
+				}
+				if (this.card.session_gone) {
+					return t('decisions.card.stillRelevantSessionEnded');
+				}
+				if (!this.canCheckStatus) {
+					return t('decisions.card.stillRelevantUnavailable');
+				}
+				return t('decisions.card.stillRelevantTitle');
 			},
 			delivery(): string | null {
 				return deliveryLabel(this.card.delivery);
@@ -376,8 +505,31 @@
 		watch: {
 			'card.id'() {
 				this.chatError = '';
+				this.checkStatusState = 'idle';
+				this.checkStatusError = '';
+				this.multiMode = false;
+				this.multiSelected = [];
+				this.multiNotes = {};
 			},
 			'card.options'(next: CardOption[], previous: CardOption[]) {
+				if (this.multiMode) {
+					const kept = this.multiSelected.filter((id) => {
+						const prevOpt = previous.find((o) => o.id === id);
+						const nextOpt = next.find((o) => o.id === id);
+						return Boolean(
+							prevOpt && nextOpt && prevOpt.label === nextOpt.label,
+						);
+					});
+					if (kept.length !== this.multiSelected.length) {
+						this.multiSelected = kept;
+						this.selectionCleared = true;
+					}
+					if (next.length <= 1) {
+						this.multiMode = false;
+						this.multiSelected = [];
+						this.multiNotes = {};
+					}
+				}
 				const result = reconcileSelection(previous, next, {
 					selected: this.selected,
 					noteFor: this.noteFor,
@@ -418,8 +570,102 @@
 				const session = this.card.source.runner_session;
 				if (!session) return;
 				this.chatError = '';
-				managerFocusRoom(session).catch((e) => {
+				managerFocusRoom(session, {
+					cardId: this.card.id,
+					createdAtMs: this.card.created_ms,
+				}).catch((e) => {
 					this.chatError = String(e);
+				});
+			},
+			async checkStatus() {
+				if (!this.canCheckStatus || this.checkStatusState !== 'idle') return;
+				const cardId = this.card.id;
+				this.checkStatusState = 'sending';
+				this.checkStatusError = '';
+				try {
+					await decisionsMessage(cardId, {
+						text: STILL_RELEVANT_PROMPT,
+						action: 'reply',
+					});
+					if (this.card.id !== cardId) return;
+					this.checkStatusState = 'sent';
+					this.$emit('status-checked');
+				} catch (error) {
+					if (this.card.id !== cardId) return;
+					this.checkStatusState = 'idle';
+					this.checkStatusError = String(error);
+				}
+			},
+			isMultiSelected(optionId: string): boolean {
+				return this.multiSelected.includes(optionId);
+			},
+			toggleMultiMode() {
+				if (!this.canMultiSelect || this.submitting) return;
+				window.clearTimeout(this.pickTimer);
+				this.noteFor = null;
+				this.note = '';
+				this.multiMode = !this.multiMode;
+				if (!this.multiMode) {
+					this.multiSelected = [];
+					this.multiNotes = {};
+				}
+			},
+			toggleMultiOption(optionId: string) {
+				if (this.mode !== 'answer' || this.card.action || this.submitting)
+					return;
+				this.selectionCleared = false;
+				if (this.multiSelected.includes(optionId)) {
+					this.multiSelected = this.multiSelected.filter(
+						(id) => id !== optionId,
+					);
+				} else {
+					this.multiSelected = [...this.multiSelected, optionId];
+				}
+			},
+			setMultiNote(optionId: string, value: string) {
+				this.multiNotes = { ...this.multiNotes, [optionId]: value };
+			},
+			focusMultiNote(optionId: string) {
+				void this.$nextTick(() => {
+					const el = (
+						this.$el as HTMLElement | undefined
+					)?.querySelector<HTMLInputElement>(
+						`input[data-multi-note="${CSS.escape(optionId)}"]`,
+					);
+					el?.focus();
+				});
+			},
+			onMultiNoteKey(event: KeyboardEvent) {
+				if (event.key === 'Escape') {
+					(event.target as HTMLElement | null)?.blur();
+					return;
+				}
+				if (
+					(event.metaKey || event.ctrlKey) &&
+					!event.altKey &&
+					!event.shiftKey &&
+					event.key === 'Enter' &&
+					!event.isComposing &&
+					event.keyCode !== 229
+				) {
+					event.preventDefault();
+					this.submitMulti();
+				}
+			},
+			submitMulti() {
+				if (!this.canSubmitMulti) return;
+				const choices: AnswerChoice[] = this.card.options
+					.filter((option) => this.multiSelected.includes(option.id))
+					.map((option) => {
+						const trimmed = (this.multiNotes[option.id] ?? '').trim();
+						return trimmed
+							? { id: option.id, label: option.label, note: trimmed }
+							: { id: option.id, label: option.label };
+					});
+				if (choices.length === 0) return;
+				this.$emit('answer', {
+					choices,
+					freeText: this.freeText,
 				});
 			},
 			kindLabel,
@@ -442,11 +688,37 @@
 				if (index >= 0) this.pick(index, withNote);
 			},
 			onOptionClick(index: number, event: MouseEvent) {
+				const option = this.card.options[index];
+				if (!option || this.mode !== 'answer' || this.card.action) return;
+				if (
+					this.canMultiSelect &&
+					(this.multiMode || event.metaKey || event.ctrlKey)
+				) {
+					if (!this.multiMode) {
+						window.clearTimeout(this.pickTimer);
+						this.noteFor = null;
+						this.note = '';
+						this.multiMode = true;
+					}
+					this.toggleMultiOption(option.id);
+					return;
+				}
 				this.pick(index, event.shiftKey);
 			},
 			pick(index: number, withNote: boolean) {
 				const option = this.card.options[index];
 				if (!option || this.mode !== 'answer' || this.card.action) return;
+				if (this.multiMode && this.canMultiSelect) {
+					if (withNote) {
+						if (!this.isMultiSelected(option.id)) {
+							this.toggleMultiOption(option.id);
+						}
+						this.focusMultiNote(option.id);
+					} else {
+						this.toggleMultiOption(option.id);
+					}
+					return;
+				}
 				this.selected = option.id;
 				this.selectionCleared = false;
 				this.picked = true;
@@ -487,9 +759,16 @@
 				}
 			},
 			onFreeKey(event: KeyboardEvent) {
-				if (isSubmitKey(event) && this.freeText.trim()) {
-					event.preventDefault();
-					this.$emit('answer', { freeText: this.freeText });
+				if (isSubmitKey(event)) {
+					if (this.multiMode && this.multiSelected.length > 0) {
+						event.preventDefault();
+						this.submitMulti();
+						return;
+					}
+					if (this.freeText.trim()) {
+						event.preventDefault();
+						this.$emit('answer', { freeText: this.freeText });
+					}
 				}
 			},
 		},

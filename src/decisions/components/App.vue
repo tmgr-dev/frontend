@@ -69,9 +69,11 @@
 						:unsent-text="unsentDraft"
 						:position="position"
 						:total="order.length"
+						:submitting="submittingCardId === current.id"
 						@answer="submit"
 						@update:draft="setTextDraft($event.field, $event.value)"
 						@open-link="openLink"
+						@status-checked="refreshCard(current.id)"
 					/>
 					<section class="right">
 						<div v-if="tab === 'diff' && currentHasChanges" class="diffbar">
@@ -202,6 +204,7 @@
 	import {
 		answerToast,
 		buildAnswer,
+		canCheckCardStatus,
 		cardMode,
 		isFinal,
 		isTypedDelivered,
@@ -376,6 +379,7 @@
 				drafts: {} as Record<string, LineComment[]>,
 				textDrafts: loadStoredDrafts() as TextDrafts,
 				sendingChat: [] as string[],
+				submittingCardId: null as string | null,
 				toast: { on: false, error: false, text: '' },
 				toastTimer: 0 as number,
 				unlisten: null as null | (() => void),
@@ -870,7 +874,8 @@
 			},
 			async submit(draft: AnswerDraft) {
 				const card = this.current;
-				if (!card) return;
+				if (!card || this.submittingCardId === card.id) return;
+				this.submittingCardId = card.id;
 				const answer = buildAnswer({
 					...draft,
 					lineComments: this.drafts[card.id] ?? [],
@@ -883,30 +888,36 @@
 					!draft.dismissed &&
 					!this.resolvedHere.includes(card.id);
 				try {
-					await decisionsAnswer(card.id, answer);
-				} catch (error) {
-					this.showToast(
-						t('decisions.toast.answerFailed', { error: String(error) }),
-						true,
-					);
+					try {
+						await decisionsAnswer(card.id, answer);
+					} catch (error) {
+						this.showToast(
+							t('decisions.toast.answerFailed', { error: String(error) }),
+							true,
+						);
+						await this.refresh();
+						return;
+					}
+					if (solved) {
+						if (pane?.isConnected) flyOut(pane);
+						this.onSolved();
+					}
+					const following = nextCardId(this.order, card.id);
+					if (!this.resolvedHere.includes(card.id))
+						this.resolvedHere.push(card.id);
+					delete this.drafts[card.id];
+					if (!draft.deferred) {
+						this.textDrafts = clearCardDrafts(this.textDrafts, card.id);
+					}
+					this.showToast(answerToast(card, answer));
+					this.selectedId = following;
 					await this.refresh();
-					return;
+					this.ensureSelection();
+				} finally {
+					if (this.submittingCardId === card.id) {
+						this.submittingCardId = null;
+					}
 				}
-				if (solved) {
-					if (pane?.isConnected) flyOut(pane);
-					this.onSolved();
-				}
-				const following = nextCardId(this.order, card.id);
-				if (!this.resolvedHere.includes(card.id))
-					this.resolvedHere.push(card.id);
-				delete this.drafts[card.id];
-				if (!draft.deferred) {
-					this.textDrafts = clearCardDrafts(this.textDrafts, card.id);
-				}
-				this.showToast(answerToast(card, answer));
-				this.selectedId = following;
-				await this.refresh();
-				this.ensureSelection();
 			},
 			async moveCard(id: string, position: 'top' | 'bottom' | 'auto') {
 				try {
@@ -1039,21 +1050,26 @@
 				const target = document.activeElement as HTMLElement | null;
 				const card = this.current;
 				const mode = card ? cardMode(card) : 'final';
+				const pane = this.$refs.cardPane as
+					| {
+							acceptRecommended: (withNote: boolean) => void;
+							pick: (index: number, withNote: boolean) => void;
+							focusFree: () => void;
+							canSubmitMulti?: boolean;
+							submitMulti?: () => void;
+							checkStatus?: () => void;
+					  }
+					| undefined;
 				const action = resolveKey(event, {
 					optionCount: card?.options.length ?? 0,
 					hasRecommended: card ? recommendedOption(card) !== null : false,
 					canAnswer: mode === 'answer' && !card?.action,
 					canDismiss: mode !== 'final',
 					canMove: !!card && this.order.includes(card) && isPending(card),
+					canSubmitMulti: Boolean(pane?.canSubmitMulti),
+					canCheckStatus: card ? canCheckCardStatus(card) : false,
 				});
 				if (!action) return;
-				const pane = this.$refs.cardPane as
-					| {
-							acceptRecommended: (withNote: boolean) => void;
-							pick: (index: number, withNote: boolean) => void;
-							focusFree: () => void;
-					  }
-					| undefined;
 				event.preventDefault();
 				switch (action.type) {
 					case 'blur':
@@ -1064,6 +1080,12 @@
 						break;
 					case 'pick':
 						pane?.pick(action.index, action.withNote);
+						break;
+					case 'submitMulti':
+						pane?.submitMulti?.();
+						break;
+					case 'checkStatus':
+						pane?.checkStatus?.();
 						break;
 					case 'free':
 						pane?.focusFree();

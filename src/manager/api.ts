@@ -341,19 +341,34 @@ export const decisionsOpenForSession = (session: string) =>
 export const decisionsFocusCard = (id: string) =>
 	invoke<void>('decisions_focus_card', { id });
 
-export const managerTakeFocusRoom = () =>
-	invoke<string | null>('manager_take_focus_room');
+export type { FocusRoomTarget } from './focusJump';
 
-export const onManagerFocusRoom = (handler: () => void): Promise<UnlistenFn> =>
-	listen('manager://focus-room', () => handler());
+export const managerTakeFocusRoom = () =>
+	invoke<import('./focusJump').FocusRoomTarget | string | null>(
+		'manager_take_focus_room',
+	);
+
+export const onManagerFocusRoom = (
+	handler: (payload?: unknown) => void,
+): Promise<UnlistenFn> =>
+	listen('manager://focus-room', (event) => handler(event.payload));
 
 export interface StagedDraft {
 	room: RoomRef;
 	text: string;
 }
 
-export const managerFocusRoom = (session: string) =>
-	invoke<void>('manager_focus_room', { session });
+export const managerFocusRoom = (
+	session: string,
+	options?: { cardId?: string; createdAtMs?: number },
+) =>
+	invoke<void>('manager_focus_room', {
+		session,
+		...(options?.cardId ? { cardId: options.cardId } : {}),
+		...(options?.createdAtMs !== undefined
+			? { createdAtMs: options.createdAtMs }
+			: {}),
+	});
 
 export const managerStageDraft = (room: RoomRef, text: string) =>
 	invoke<void>('manager_stage_draft', { room, text });

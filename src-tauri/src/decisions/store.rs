@@ -87,13 +87,40 @@ fn pick(value: &str, allowed: &[&str], fallback: &str) -> String {
   }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum ChoiceEntry {
+  Pair(String, Option<String>),
+  Object {
+    id: String,
+    #[serde(default)]
+    note: Option<String>,
+  },
+}
+
+fn deserialize_answer_choices<'de, D>(deserializer: D) -> Result<Vec<(String, Option<String>)>, D::Error>
+where
+  D: serde::Deserializer<'de>,
+{
+  let entries = Vec::<ChoiceEntry>::deserialize(deserializer)?;
+  Ok(
+    entries
+      .into_iter()
+      .map(|entry| match entry {
+        ChoiceEntry::Pair(id, note) => (id, note),
+        ChoiceEntry::Object { id, note } => (id, note),
+      })
+      .collect(),
+  )
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct AnswerIn {
   #[serde(default)]
   pub choice: Option<String>,
   #[serde(default)]
   pub note: Option<String>,
-  #[serde(default)]
+  #[serde(default, deserialize_with = "deserialize_answer_choices")]
   pub choices: Vec<(String, Option<String>)>,
   #[serde(default)]
   pub free_text: Option<String>,
@@ -5864,5 +5891,31 @@ mod tests {
     let sup2 = s.create(review("codex", "/work/wt1", "https://github.com/org/repo/pull/77", "abcdef1", true, Some(false))).unwrap();
     assert_eq!(sup2.outcome, OUTCOME_CREATED);
     assert_eq!(s.get(&sup.id).unwrap().unwrap().state, "open");
+  }
+
+  #[test]
+  fn answer_in_deserializes_both_object_and_tuple_choices() {
+    let from_objects: AnswerIn = serde_json::from_str(
+      r#"{"choices":[{"id":"a","label":"Ship","note":"after release"},{"id":"b","label":"Hold"}],"free_text":"overall"}"#,
+    )
+    .unwrap();
+    assert_eq!(from_objects.choices, vec![("a".to_owned(), Some("after release".to_owned())), ("b".to_owned(), None)]);
+    assert_eq!(from_objects.free_text.as_deref(), Some("overall"));
+
+    let from_tuples: AnswerIn = serde_json::from_str(r#"{"choices":[["a","note a"],["b",null]]}"#).unwrap();
+    assert_eq!(from_tuples.choices, vec![("a".to_owned(), Some("note a".to_owned())), ("b".to_owned(), None)]);
+
+    let mut s = mem();
+    let id = s.create(card("Ship?")).unwrap().id;
+    let (event, _) = s.answer(&id, from_objects).unwrap();
+    assert_eq!(event.choice.as_deref(), Some("a"));
+    assert_eq!(event.choices.len(), 2);
+    assert_eq!(event.choices[0].id, "a");
+    assert_eq!(event.choices[0].label, "Ship");
+    assert_eq!(event.choices[0].note.as_deref(), Some("after release"));
+    assert_eq!(event.choices[1].id, "b");
+    assert_eq!(event.choices[1].note, None);
+    assert_eq!(event.note.as_deref(), Some("Chosen: a, b\na: after release"));
+    assert_eq!(event.free_text.as_deref(), Some("overall"));
   }
 }
