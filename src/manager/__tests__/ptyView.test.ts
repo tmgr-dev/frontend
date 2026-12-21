@@ -530,9 +530,7 @@ describe('ManagerPtyView lifecycle hygiene', () => {
 		await nextTick();
 		await Promise.resolve();
 
-		expect(host.textContent).toContain(
-			'Live terminal · Cmd+Shift+T back to Chat',
-		);
+		expect(host.textContent).toContain('Live terminal · Cmd+Shift+T back to Chat');
 		expect(mockAttach).toHaveBeenCalledWith(
 			's_1234567890',
 			expect.any(Function),
@@ -745,14 +743,14 @@ describe('ManagerPtyView lifecycle hygiene', () => {
 							code: 'KeyT',
 							metaKey: true,
 							shiftKey: true,
-					  }
+						}
 					: {
 							key: 'T',
 							code: 'KeyT',
 							ctrlKey: true,
 							altKey: true,
 							shiftKey: true,
-					  },
+						},
 			),
 		).toBe(true);
 
