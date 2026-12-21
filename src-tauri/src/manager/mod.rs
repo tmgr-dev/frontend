@@ -507,13 +507,18 @@ fn pending_room(session: &str) -> Result<String, String> {
   Ok(session.to_owned())
 }
 
+fn valid_decision_card_id(s: &str) -> bool {
+  s.strip_prefix("c_")
+    .is_some_and(|r| r.len() == 32 && r.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+}
+
 fn build_focus_room_target(
   session: &str,
   card_id: Option<String>,
   created_at_ms: Option<i64>,
 ) -> Result<FocusRoomTarget, String> {
   let session = pending_room(session)?;
-  let card_id = card_id.filter(|id| tmgr_ipc::decisions::valid_card_id(id));
+  let card_id = card_id.filter(|id| valid_decision_card_id(id));
   Ok(FocusRoomTarget { session, card_id, created_at_ms })
 }
 
