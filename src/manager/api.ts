@@ -34,6 +34,9 @@ import type {
 	RoomRef,
 	SearchParams,
 	SendParams,
+	SessionFileContent,
+	SessionFileEntry,
+	SessionFileWriteResult,
 	SlashCommand,
 	SpawnCardStatus,
 	SpawnDecision,
@@ -630,3 +633,35 @@ export const managerPtyScroll = (
 
 export const managerPtyDetach = (attachId: number): Promise<void> =>
 	invoke<void>('manager_pty_detach', { attachId });
+
+export const managerSessionListFiles = (
+	cwd: string,
+	query?: string,
+	limit?: number,
+): Promise<SessionFileEntry[]> =>
+	invoke<SessionFileEntry[]>('manager_session_list_files', {
+		cwd,
+		query: query ?? null,
+		limit: limit ?? null,
+	});
+
+export const managerSessionReadFile = (
+	cwd: string,
+	path: string,
+): Promise<SessionFileContent> =>
+	invoke<SessionFileContent>('manager_session_read_file', { cwd, path });
+
+export const managerSessionWriteFile = (params: {
+	cwd: string;
+	path: string;
+	content: string;
+	expectedModifiedMs?: number;
+	force?: boolean;
+}): Promise<SessionFileWriteResult> =>
+	invoke<SessionFileWriteResult>('manager_session_write_file', {
+		cwd: params.cwd,
+		path: params.path,
+		content: params.content,
+		expectedModifiedMs: params.expectedModifiedMs ?? null,
+		force: params.force ?? null,
+	});

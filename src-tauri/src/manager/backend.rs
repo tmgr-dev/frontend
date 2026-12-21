@@ -213,6 +213,8 @@ pub struct RoomInfo {
   pub can_close: bool,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub can_pty: bool,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub cwd: Option<String>,
 }
 
 impl RoomInfo {
@@ -522,6 +524,7 @@ impl ManagerBackend for StubBackend {
         can_fork: false,
         can_close: false,
         can_pty: false,
+        cwd: None,
       }];
       let mut sessions: Vec<RoomInfo> = s
         .sessions
@@ -562,6 +565,7 @@ impl ManagerBackend for StubBackend {
           can_fork: false,
           can_close: false,
           can_pty: true,
+          cwd: None,
         })
         .collect();
       sessions.sort_by(|a, b| b.last.as_ref().map(|m| m.ts_ms).cmp(&a.last.as_ref().map(|m| m.ts_ms)).then(a.title.cmp(&b.title)));

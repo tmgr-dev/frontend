@@ -37,6 +37,7 @@
 						:delivery-who="deliveryWho"
 						:delivery-machine="deliveryMachine"
 						:room-local="roomLocal"
+						:room-cwd="roomCwd"
 						:manager-running="managerRunning"
 						:manager-start-busy="managerStartBusy"
 						:plugin-actions="pluginActions"
@@ -59,6 +60,7 @@
 						@start-and-resend="$emit('start-and-resend', $event)"
 						@copy-start-command="$emit('copy-start-command')"
 						@open-artifact="$emit('open-artifact', $event)"
+						@open-file="$emit('open-file', $event)"
 						@open-decision="$emit('open-decision', $event)"
 						@open-room="$emit('open-room', $event)"
 						@draft-with-ai="$emit('draft-with-ai', $event)"
@@ -211,6 +213,7 @@
 			},
 			now: { type: Number, default: () => Date.now() },
 			roomLocal: { type: Boolean, default: false },
+			roomCwd: { type: String, default: undefined },
 			emptyHint: { type: String, default: undefined },
 			queuedIds: {
 				type: Array as PropType<string[]>,
@@ -292,6 +295,7 @@
 			'open-decision',
 			'inject',
 			'open-artifact',
+			'open-file',
 			'draft-with-ai',
 			'send-to-agent',
 			'create-task',

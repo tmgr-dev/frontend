@@ -450,6 +450,7 @@
 		type OpenInScope,
 	} from '../openInApp';
 	import { openChatLink } from '../openLink';
+	import { extractClickableFilePath } from '../silentFiles';
 	import { dialogRefOf } from '../dialogRefs';
 	import { pluginActionKey, pluginActionsForMessage } from '../pluginBridge';
 	import { hasPollQuestions } from '../pollCards';
@@ -485,6 +486,7 @@
 		props: {
 			selectedText: { type: String, default: '' },
 			roomLocal: { type: Boolean, default: false },
+			roomCwd: { type: String, default: undefined },
 			message: { type: Object as PropType<ChatMessage>, required: true },
 			html: { type: String, default: undefined },
 			replyTo: { type: Object as PropType<ChatMessage>, default: undefined },
@@ -521,6 +523,7 @@
 			'start-and-resend',
 			'copy-start-command',
 			'open-artifact',
+			'open-file',
 			'open-decision',
 			'open-room',
 			'draft-with-ai',
@@ -790,6 +793,18 @@
 				}
 				const target = e.target;
 				if (!(target instanceof Element)) return;
+				if (this.roomLocal && this.roomCwd) {
+					const selection = window.getSelection();
+					if (!selection || selection.isCollapsed) {
+						const filePath = extractClickableFilePath(target, this.roomCwd);
+						if (filePath) {
+							e.preventDefault();
+							e.stopPropagation();
+							this.$emit('open-file', filePath);
+							return;
+						}
+					}
+				}
 				const outboxBtn = target.closest<HTMLElement>('.blk-outbox');
 				if (outboxBtn) {
 					const text = copyBlockText(outboxBtn.closest('.blk'));

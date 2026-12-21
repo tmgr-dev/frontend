@@ -3453,6 +3453,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
         can_fork: false,
         can_close: false,
         can_pty: false,
+        cwd: None,
       });
     }
     let mut index_ts: Vec<(RoomRef, u64)> = Vec::new();
@@ -3545,6 +3546,7 @@ impl<T: Transport, K: KeyStore> RelayPort for RelayEngine<T, K> {
             can_fork: false,
             can_close: false,
             can_pty,
+            cwd: None,
           };
           info.set_lifecycle_flags(lifecycle);
           rooms.push(info);
