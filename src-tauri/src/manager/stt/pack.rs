@@ -261,7 +261,12 @@ pub(crate) fn allowed_redirect_url(url: &url::Url, https_only: bool) -> bool {
   }
   url.host_str().is_some_and(|h| {
     let h = h.to_ascii_lowercase();
-    h == "huggingface.co" || h.ends_with(".huggingface.co") || h.ends_with(".hf.co")
+    h == "huggingface.co"
+      || h.ends_with(".huggingface.co")
+      || h.ends_with(".hf.co")
+      || h == "github.com"
+      || h == "objects.githubusercontent.com"
+      || h == "release-assets.githubusercontent.com"
   })
 }
 
@@ -469,13 +474,18 @@ mod tests {
   }
 
   #[test]
-  fn redirect_allowlist_permits_only_hf_https_without_credentials() {
+  fn redirect_allowlist_permits_only_hf_and_github_https_without_credentials() {
     assert!(allowed_redirect_url(&url::Url::parse("https://huggingface.co/x").unwrap(), true));
     assert!(allowed_redirect_url(&url::Url::parse("https://us.aws.cdn.hf.co/xet/file").unwrap(), true));
     assert!(allowed_redirect_url(&url::Url::parse("https://cdn-lfs.huggingface.co/x").unwrap(), true));
+    assert!(allowed_redirect_url(&url::Url::parse("https://github.com/k2-fsa/sherpa-onnx/releases/download/x/y.onnx").unwrap(), true));
+    assert!(allowed_redirect_url(&url::Url::parse("https://objects.githubusercontent.com/x").unwrap(), true));
+    assert!(allowed_redirect_url(&url::Url::parse("https://release-assets.githubusercontent.com/x").unwrap(), true));
     assert!(!allowed_redirect_url(&url::Url::parse("http://huggingface.co/x").unwrap(), true));
+    assert!(!allowed_redirect_url(&url::Url::parse("http://github.com/x").unwrap(), true));
     assert!(!allowed_redirect_url(&url::Url::parse("https://evil.com/x").unwrap(), true));
     assert!(!allowed_redirect_url(&url::Url::parse("https://hf.co.evil.com/x").unwrap(), true));
+    assert!(!allowed_redirect_url(&url::Url::parse("https://github.com.evil.com/x").unwrap(), true));
     assert!(!allowed_redirect_url(&url::Url::parse("https://u:p@huggingface.co/x").unwrap(), true));
   }
 

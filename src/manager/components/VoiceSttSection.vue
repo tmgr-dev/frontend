@@ -298,6 +298,107 @@
 			:hint="$t('manager.voice.sx.quietHint')"
 			@change="(c: boolean) => talkV4.update({ quietWhisper: c })"
 		/>
+		<template v-if="desktop">
+			<VoiceSwitch
+				class="vt-stt-denoise"
+				:model-value="saved.denoiseEnabled"
+				:label="$t('manager.voice.sx.denoise')"
+				:hint="$t('manager.voice.sx.denoiseHint')"
+				@change="onDenoise"
+			/>
+			<p v-if="errors.denoise" class="vs-error" role="alert">
+				{{ errors.denoise }}
+			</p>
+			<div class="vs-mlist vt-stt-denoiser-pack">
+				<div class="vs-mrow">
+					<div class="nm">
+						<b
+							>{{ $t('manager.voice.sx.denoiseModelLabel') }}
+							<span v-if="denoiser.installed" class="vs-tag">{{
+								sizeLabel(denoiser.sizeBytes)
+							}}</span></b
+						>
+						<small
+							>{{ $t('manager.voice.sx.denoiseModelHint')
+							}}<template v-if="!denoiser.installed">
+								· {{ sizeLabel(denoiser.sizeBytes) }}</template
+							></small
+						>
+						<span
+							v-if="
+								saved.denoiseEnabled &&
+								!denoiser.installed &&
+								!denoiser.installing &&
+								!denoiser.error
+							"
+							class="vs-tag need vt-stt-denoiser-missing"
+							>{{ $t('manager.voice.sx.denoiseNeedDownload') }}</span
+						>
+					</div>
+					<div class="ac">
+						<template v-if="denoiser.installing">
+							<button
+								type="button"
+								class="btn sm vt-stt-denoiser-cancel"
+								@click="sttDenoiser.cancel()"
+							>
+								{{ $t('manager.messages.cancelVoiceDownload') }}
+							</button>
+						</template>
+						<template v-else-if="denoiser.installed">
+							<button
+								type="button"
+								class="btn sm vt-stt-denoiser-delete"
+								@click="sttDenoiser.remove()"
+							>
+								{{ $t('manager.voice.sttRemoveModel') }}
+							</button>
+						</template>
+						<template v-else-if="denoiser.error">
+							<button
+								type="button"
+								class="btn sm vt-stt-denoiser-retry"
+								@click="sttDenoiser.install()"
+							>
+								{{ $t('manager.voice.sx.retry') }}
+							</button>
+						</template>
+						<template v-else>
+							<button
+								type="button"
+								class="btn sm vt-stt-denoiser-download"
+								:disabled="!denoiser.supported"
+								@click="sttDenoiser.install()"
+							>
+								{{
+									$t('manager.voice.sx.download', {
+										size: sizeLabel(denoiser.sizeBytes),
+									})
+								}}
+							</button>
+						</template>
+					</div>
+					<div v-if="denoiser.installing" class="full">
+						<progress
+							class="vs-prog vt-stt-denoiser-bar"
+							max="1"
+							:value="denoiser.progress"
+						></progress>
+						<small class="vt-stt-denoiser-percent">{{
+							$t('manager.messages.voiceDownloading', {
+								percent: Math.round(denoiser.progress * 100),
+							})
+						}}</small>
+					</div>
+					<p
+						v-if="denoiser.error && !denoiser.installed"
+						class="vs-warn vt-stt-denoiser-error full"
+					>
+						{{ denoiser.error }}
+					</p>
+				</div>
+			</div>
+		</template>
 
 		<div class="vs-grp">{{ $t('manager.voice.sx.cleanup') }}</div>
 		<VoiceSwitch
@@ -349,6 +450,7 @@
 		type AudioInputDeviceInfo,
 	} from '../stt/audioCapture';
 	import {
+		sttDenoiser,
 		sttModels,
 		sttSettings,
 		type SttLanguage,
@@ -389,6 +491,7 @@
 			const s = sttSettings.settings;
 			return {
 				store: sttSettings,
+				sttDenoiser,
 				sttModels,
 				talkV4,
 				desktop: isDesktopApp(),
@@ -405,6 +508,9 @@
 		computed: {
 			saved() {
 				return sttSettings.settings;
+			},
+			denoiser() {
+				return sttDenoiser.info;
 			},
 			engineOptions(): Array<{ value: string; label: string }> {
 				return [
@@ -491,6 +597,9 @@
 		},
 		mounted() {
 			void this.refreshAudioInputs();
+			if (this.desktop) {
+				void sttDenoiser.refresh();
+			}
 			if (
 				typeof navigator !== 'undefined' &&
 				navigator.mediaDevices?.addEventListener
@@ -584,6 +693,10 @@
 			async onTech(checked: boolean, el: HTMLInputElement) {
 				const ok = await this.commit('tech', { techNormalize: checked });
 				if (!ok) el.checked = this.saved.techNormalize;
+			},
+			async onDenoise(checked: boolean, el: HTMLInputElement) {
+				const ok = await this.commit('denoise', { denoiseEnabled: checked });
+				if (!ok) el.checked = this.saved.denoiseEnabled;
 			},
 			onDictionary(e: Event) {
 				talkV4.update({
