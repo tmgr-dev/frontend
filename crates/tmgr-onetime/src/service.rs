@@ -10,8 +10,17 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 pub const HOST: &str = "https://onetime.aow.space";
-const TTL_SECONDS: u32 = 3600;
+pub const DEFAULT_TTL_SECONDS: u32 = 3600;
+pub const MIN_TTL_SECONDS: u32 = 60;
+pub const MAX_TTL_SECONDS: u32 = 7 * 24 * 3600;
 const MAX_JSON_RESPONSE: usize = 192 << 10;
+
+fn validate_ttl(ttl_seconds: u32) -> Result<u32, OneTimeError> {
+    if !(MIN_TTL_SECONDS..=MAX_TTL_SECONDS).contains(&ttl_seconds) {
+        return Err(OneTimeError::InvalidInput);
+    }
+    Ok(ttl_seconds)
+}
 
 fn client() -> Result<Client, OneTimeError> {
     Client::builder()
@@ -88,6 +97,11 @@ fn parse_save_response(
 }
 
 pub fn save_text(text: &[u8]) -> Result<SecretLink, OneTimeError> {
+    save_text_with_ttl(text, DEFAULT_TTL_SECONDS)
+}
+
+pub fn save_text_with_ttl(text: &[u8], ttl_seconds: u32) -> Result<SecretLink, OneTimeError> {
+    let ttl = validate_ttl(ttl_seconds)?;
     if text.is_empty() || text.len() > protocol::MAX_TEXT || std::str::from_utf8(text).is_err() {
         return Err(OneTimeError::InvalidInput);
     }
@@ -98,13 +112,18 @@ pub fn save_text(text: &[u8]) -> Result<SecretLink, OneTimeError> {
     let crypted = protocol::encrypt_text(&key.aes, text)?;
     let response = client
         .post(format!("{HOST}/api/saveSecret?src=tmgr"))
-        .json(&json!({"v":3,"secretMessage":crypted,"readTokenHash":key.read_token_hash,"duration":TTL_SECONDS,"views":1}))
+        .json(&json!({"v":3,"secretMessage":crypted,"readTokenHash":key.read_token_hash,"duration":ttl,"views":1}))
         .send()
         .map_err(|_| OneTimeError::ServiceRejected)?;
     parse_save_response(response, "v", &key.random_key)
 }
 
 pub fn save_file(path: &Path) -> Result<SecretLink, OneTimeError> {
+    save_file_with_ttl(path, DEFAULT_TTL_SECONDS)
+}
+
+pub fn save_file_with_ttl(path: &Path, ttl_seconds: u32) -> Result<SecretLink, OneTimeError> {
+    let ttl = validate_ttl(ttl_seconds)?;
     let file = File::open(path).map_err(|_| OneTimeError::InvalidInput)?;
     if file
         .metadata()
@@ -131,11 +150,12 @@ pub fn save_file(path: &Path) -> Result<SecretLink, OneTimeError> {
     let key = protocol::derive(&random_key)?;
     let crypted = protocol::encrypt_file(&key.aes, name, "application/octet-stream", &bytes)?;
     let boundary = format!("tmgr{}", *protocol::fresh_random_key()?);
+    let ttl_str = ttl.to_string();
     let mut body = Vec::with_capacity(crypted.len() + 1024);
     for (field, value) in [
         ("readTokenHash", key.read_token_hash.as_str()),
         ("v", "3"),
-        ("duration", "3600"),
+        ("duration", ttl_str.as_str()),
         ("views", "1"),
     ] {
         body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n").as_bytes());
@@ -233,6 +253,21 @@ pub fn read_once(link: &str) -> Result<OpenedSecret, OneTimeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ttl_bounds_are_enforced() {
+        assert_eq!(validate_ttl(MIN_TTL_SECONDS), Ok(MIN_TTL_SECONDS));
+        assert_eq!(validate_ttl(DEFAULT_TTL_SECONDS), Ok(DEFAULT_TTL_SECONDS));
+        assert_eq!(validate_ttl(MAX_TTL_SECONDS), Ok(MAX_TTL_SECONDS));
+        assert_eq!(
+            validate_ttl(MIN_TTL_SECONDS - 1),
+            Err(OneTimeError::InvalidInput)
+        );
+        assert_eq!(
+            validate_ttl(MAX_TTL_SECONDS + 1),
+            Err(OneTimeError::InvalidInput)
+        );
+    }
 
     #[test]
     fn only_exact_pinned_host_and_fragment_are_accepted() {

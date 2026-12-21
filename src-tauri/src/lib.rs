@@ -693,6 +693,7 @@ pub fn run() {
       manager::manager_presence_setup,
       manager::manager_presence_publish,
       manager::manager_presence_lock,
+      manager::secret_drop::manager_secret_create,
       manager::secret_drop::manager_secret_drop_status,
       manager::secret_drop::manager_secret_drop_reveal,
       manager::secret_drop::manager_secret_drop_reauth,

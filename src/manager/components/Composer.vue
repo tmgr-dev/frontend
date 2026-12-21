@@ -223,6 +223,17 @@
 					>
 						<Icon name="clip" />
 					</button>
+					<button
+						v-if="allowAttachments"
+						type="button"
+						class="secret-btn"
+						:aria-label="$t('manager.composer.sendSecret')"
+						:title="$t('manager.composer.sendSecret')"
+						:disabled="disabled"
+						@click="openSecretBox"
+					>
+						<Icon name="lock" />
+					</button>
 					<textarea
 						ref="input"
 						rows="1"
@@ -250,6 +261,11 @@
 			:text="editingPastedBlock.text"
 			@save="onSavePastedEdit"
 			@cancel="closePastedEdit"
+		/>
+		<SecretBoxDialog
+			v-if="secretBoxOpen"
+			@created="onSecretCreated"
+			@close="secretBoxOpen = false"
 		/>
 	</div>
 </template>
@@ -280,11 +296,19 @@
 	import Icon from './Icon.vue';
 	import InlineReplyPopover from './InlineReplyPopover.vue';
 	import PastedBlockDialog from './PastedBlockDialog.vue';
+	import SecretBoxDialog, {
+		type SecretBoxCreatedPayload,
+	} from './SecretBoxDialog.vue';
 	import { authorLabel, formatSize, truncate } from './viewHelpers';
 
 	export default defineComponent({
 		name: 'ManagerComposer',
-		components: { Icon, InlineReplyPopover, PastedBlockDialog },
+		components: {
+			Icon,
+			InlineReplyPopover,
+			PastedBlockDialog,
+			SecretBoxDialog,
+		},
 		props: {
 			modelValue: { type: String, default: '' },
 			placeholder: { type: String, default: '' },
@@ -330,12 +354,14 @@
 			'drop-error',
 			'paste',
 			'keydown',
+			'secret-created',
 		],
 		data() {
 			return {
 				editingChipId: '' as string,
 				editingRect: null as SelectionRect | null,
 				editingPastedId: '' as string,
+				secretBoxOpen: false,
 				dragDepth: 0,
 				dragOver: false,
 			};
@@ -454,6 +480,15 @@
 			},
 			insertPastedRef(item: NumberedPastedBlock): void {
 				this.insertTokenAtCursor(item.token);
+			},
+			openSecretBox(): void {
+				if (this.readOnly || this.disabled) return;
+				this.secretBoxOpen = true;
+			},
+			onSecretCreated(payload: SecretBoxCreatedPayload): void {
+				this.secretBoxOpen = false;
+				this.insertTokenAtCursor(payload.reference);
+				this.$emit('secret-created', payload);
 			},
 			openPastedEdit(id: string): void {
 				this.editingPastedId = id;

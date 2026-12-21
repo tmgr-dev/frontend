@@ -6900,6 +6900,136 @@ html.dark .manager .reply-chip {
 	outline-offset: 1px;
 }
 
+.manager .secret-btn {
+	flex: 0 0 auto;
+	width: 32px;
+	height: 32px;
+	border-radius: var(--r-sm);
+	border: 0;
+	background: transparent;
+	color: var(--muted);
+	display: grid;
+	place-items: center;
+	cursor: pointer;
+}
+
+.manager .secret-btn:hover:not(:disabled) {
+	background: var(--sunken);
+	color: var(--ink);
+}
+
+.manager .secret-btn:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+.manager .secret-box-dialog {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.manager .secret-box-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.manager .secret-box-head h2 {
+	margin: 0;
+}
+
+.manager .secret-box-icon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--accent, var(--ink));
+}
+
+.manager .secret-box-notice {
+	margin: 0;
+	padding: 8px 10px;
+	border-radius: var(--r-sm);
+	border: 1px solid var(--line);
+	background: var(--sunken);
+	color: var(--muted);
+	font-size: 12px;
+	line-height: 1.4;
+}
+
+.manager .secret-box-field {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.manager .secret-box-label-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.manager .secret-box-label {
+	font-size: 12px;
+	font-weight: 500;
+	color: var(--muted);
+}
+
+.manager .secret-box-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	border: 0;
+	background: transparent;
+	color: var(--muted);
+	font-size: 12px;
+	cursor: pointer;
+	padding: 2px 4px;
+	border-radius: var(--r-sm);
+}
+
+.manager .secret-box-toggle:hover:not(:disabled) {
+	color: var(--ink);
+}
+
+.manager .secret-box-input,
+.manager .secret-box-textarea {
+	width: 100%;
+	padding: 8px 10px;
+	border-radius: var(--r-sm);
+	border: 1px solid var(--line);
+	background: var(--sunken);
+	color: var(--ink);
+	font-size: 13px;
+	box-sizing: border-box;
+}
+
+.manager .secret-box-textarea {
+	min-height: 112px;
+	max-height: 40vh;
+	resize: vertical;
+	font-family: var(--mono);
+	font-size: 12.5px;
+	line-height: 1.5;
+}
+
+.manager .secret-box-textarea.is-masked {
+	-webkit-text-security: disc;
+}
+
+.manager .secret-box-input:focus,
+.manager .secret-box-textarea:focus {
+	outline: 2px solid var(--ring);
+	outline-offset: 1px;
+}
+
+.manager .secret-box-error {
+	margin: 0;
+	color: var(--danger, #e5484d);
+	font-size: 12px;
+}
+
 /* Artifact Milkdown WYSIWYG + Autosave + 5s Live Highlight */
 .manager .artifact-autosave-pill {
 	display: inline-flex;
