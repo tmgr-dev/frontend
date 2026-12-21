@@ -98,7 +98,8 @@
 	"panel": {
 		"tabs": {
 			"artifacts": "Артефакты"
-		}
+		},
+		"limits": "Лимиты"
 	},
 	"artifacts": {
 		"newArtifact": "Новый артефакт",
@@ -196,6 +197,7 @@
 		"voiceDictation": "Диктовка (Talk)",
 		"voiceDictationOn": "Диктовка вкл.",
 		"context": "Контекст",
+		"limits": "Лимиты",
 		"callLive": "Звонок",
 		"manulMascot": "Маскот Манул",
 		"manulMascotOn": "Манул вкл.",
@@ -481,6 +483,17 @@
 		"walkNeedsLlm": "Режиму разговора нужна голосовая языковая модель. Включите её в настройках голоса.",
 		"walkDeviceMismatch": "Выбранный микрофон недоступен. Режим разговора не запущен.",
 		"helpRoutine": "«обещал Пете через час скинуть логи» создаёт рутину с напоминанием за 5 минут"
+	},
+	"limits": {
+		"leftPct": "{pct}% ост.",
+		"hit": "Лимит исчерпан",
+		"resetsIn": "{window} сброс через {time}",
+		"tooltipPrefix": "Остаток лимитов: {summary}",
+		"windowWithReset": "{window} {pct}% (сброс через {time})",
+		"resetSoon": "<1м",
+		"resetDh": "{d}д {h}ч",
+		"resetHm": "{h}ч {m}м",
+		"resetM": "{m}м"
 	},
 	"openIn": {
 		"trigger": "Открыть в приложении или браузере",

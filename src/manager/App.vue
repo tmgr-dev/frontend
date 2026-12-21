@@ -77,6 +77,7 @@
 					:ptt-hotkey="sttSettings.settings.pttHotkey"
 					:pinned-keys="pinnedRoomKeys"
 					:popped-out-keys="poppedOutRoomKeys"
+					:quota-by-room="quotaByRoom"
 					@select="onSelectRoom"
 					@open-in-window="openRoomInWindow"
 					@new-session="store.openNewSession($event)"
@@ -122,6 +123,7 @@
 				v-if="activeInfo"
 				ref="chatHeader"
 				:info="activeInfo"
+				:quota="activeQuota"
 				:sub="subtitle"
 				:questions-open="questionsOpen"
 				:open-decisions="roomCardIds.length"
@@ -595,6 +597,7 @@
 			:rooms="store.rooms"
 			:machines="pairing.machines"
 			:info="activeInfo"
+			:quota="activeQuota"
 			:active-key="store.activeKey ?? undefined"
 			:messages="messages"
 			:audit="store.panel.audit"
@@ -994,6 +997,11 @@
 	} from './openInApp';
 	import { usePairingStore } from './pairingStore';
 	import {
+		resolveRoomQuota,
+		useProviderLimitsStore,
+		type ProviderQuotaSummary,
+	} from './providerLimits';
+	import {
 		composeWidths,
 		DEFAULT_WIDTH,
 		loadWidth,
@@ -1140,6 +1148,7 @@
 				RIGHT_PANEL_HIDE_AT,
 				trust,
 				pairing,
+				providerLimits: useProviderLimitsStore(),
 				remotePolicy: useRemotePolicyStore(),
 				permitPolicy: usePermitPolicyStore(),
 				followers: useFollowersStore(async () => {
@@ -1225,6 +1234,23 @@
 				return this.store.rooms.find(
 					(r) => roomKey(r.room) === this.store.activeKey,
 				);
+			},
+			quotaByRoom(): Record<string, ProviderQuotaSummary> {
+				const snapshot = {
+					localLimits: this.providerLimits.localLimits,
+					machines: this.providerLimits.machines,
+				};
+				const nowMs = this.providerLimits.nowMs;
+				const out: Record<string, ProviderQuotaSummary> = {};
+				for (const r of this.store.rooms) {
+					const q = resolveRoomQuota(r, snapshot, nowMs);
+					if (q) out[roomKey(r.room)] = q;
+				}
+				return out;
+			},
+			activeQuota(): ProviderQuotaSummary | null {
+				if (!this.activeInfo) return null;
+				return this.quotaByRoom[roomKey(this.activeInfo.room)] ?? null;
 			},
 			canPty(): boolean {
 				return canShowPty(this.activeInfo);
@@ -1490,6 +1516,7 @@
 				gone: false,
 				stopWatch: null as (() => void) | null,
 				stopMachines: null as (() => void) | null,
+				stopProviderLimits: null as (() => void) | null,
 				resetSeen: loadResetSeen(),
 				expandedMessageId: null as string | null,
 				miniOutboxOpen: false,
@@ -1719,6 +1746,8 @@
 			void sttModels.refresh();
 			this.bindTalkHost();
 			this.stopMachines = this.pairing.watch(5000);
+			void this.providerLimits.refresh();
+			this.stopProviderLimits = this.providerLimits.watch(60_000);
 			window.addEventListener('keydown', this.onGlobalKey);
 			window.addEventListener('focus', this.syncTalkWindowFocus);
 			window.addEventListener('blur', this.syncTalkWindowFocus);
@@ -1813,6 +1842,7 @@
 			this.stopWatch?.();
 			this.store.stopQueuePoll();
 			this.stopMachines?.();
+			this.stopProviderLimits?.();
 			this.store.clearAttachmentPreviews();
 			window.removeEventListener('keydown', this.onGlobalKey);
 			window.removeEventListener('dragover', this.preventWindowFileDrop);

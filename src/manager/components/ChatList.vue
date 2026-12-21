@@ -157,6 +157,7 @@
 						:menu-open="menuKey === keyOf(info)"
 						:renaming="renamingKey === keyOf(info)"
 						:rename-draft="renameDraft"
+						:quota="quotaByRoom[keyOf(info)] ?? null"
 						@select="$emit('select', keyOf(info))"
 						@open-in-window="$emit('open-in-window', keyOf(info))"
 						@toggle-menu="toggleMenu(info, $event)"
@@ -296,6 +297,7 @@
 					:menu-open="menuKey === keyOf(info)"
 					:renaming="renamingKey === keyOf(info)"
 					:rename-draft="renameDraft"
+					:quota="quotaByRoom[keyOf(info)] ?? null"
 					@select="$emit('select', keyOf(info))"
 					@open-in-window="$emit('open-in-window', keyOf(info))"
 					@toggle-menu="toggleMenu(info, $event)"
@@ -369,6 +371,7 @@
 			:anchor-el="menuAnchor"
 			:anchor-point="menuPoint"
 			:info="menuInfo"
+			:quota="menuKey ? (quotaByRoom[menuKey] ?? null) : null"
 			:title="menuTitle"
 			:sub="menuSub"
 			:busy="busy"
@@ -454,6 +457,7 @@
 	import { infoTitle, isRawSessionId } from '../sessionTitle';
 	import { needsYou, rowTitle, stateCounts } from '../sidebar';
 	import { roomKey, type ManagerMachine, type RoomInfo } from '../types';
+	import type { ProviderQuotaSummary } from '../providerLimits';
 	import Avatar from './Avatar.vue';
 	import ChatHeaderPopover from './ChatHeaderPopover.vue';
 	import ChatListRow from './ChatListRow.vue';
@@ -529,6 +533,10 @@
 			poppedOutKeys: {
 				type: Array as PropType<string[]>,
 				default: () => [],
+			},
+			quotaByRoom: {
+				type: Object as PropType<Record<string, ProviderQuotaSummary>>,
+				default: () => ({}),
 			},
 		},
 		emits: [

@@ -126,6 +126,7 @@
 		"voiceDictation": "Voice Dictation",
 		"voiceDictationOn": "Talk active",
 		"context": "Context",
+		"limits": "Limits",
 		"callLive": "In call",
 		"manulMascot": "Manul mascot",
 		"manulMascotOn": "Manul on"
@@ -609,6 +610,7 @@
 		"agent": "Agent",
 		"machine": "Machine",
 		"context": "Context",
+		"limits": "Limits",
 		"lastMessages": "Last messages",
 		"writeToAct": "To make it act, write in its chat.",
 		"state": "State",
@@ -1460,6 +1462,17 @@
 		"refreshScreen": "Refresh screen",
 		"screenExcluded": "Sensitive app hidden from screen share",
 		"screenKilled": "Screen control stopped (Esc)"
+	},
+	"limits": {
+		"leftPct": "{pct}% left",
+		"hit": "Rate limit reached",
+		"resetsIn": "{window} resets in {time}",
+		"tooltipPrefix": "Limits left: {summary}",
+		"windowWithReset": "{window} {pct}% (resets in {time})",
+		"resetSoon": "<1m",
+		"resetDh": "{d}d {h}h",
+		"resetHm": "{h}h {m}m",
+		"resetM": "{m}m"
 	},
 	"openIn": {
 		"trigger": "Open in app or browser",

@@ -104,11 +104,23 @@
 				<i>{{ time }}</i>
 				<span v-if="unreadCount" class="ub">{{ unreadCount }}</span>
 				<span
-					v-else-if="info.context_tokens !== undefined"
-					:class="['cbar', contextLevel(info.context_pct)]"
-					:title="contextFull(info.context_tokens, info.context_pct)"
-					><i :style="{ width: `${info.context_pct ?? 0}%` }"></i
-				></span>
+					v-else-if="info.context_tokens !== undefined || quota"
+					class="cside-meters"
+				>
+					<span
+						v-if="quota"
+						:class="['qlim-pill', quota.level]"
+						:title="quotaTooltip"
+						data-limit-pill
+						>{{ quota.lowestRemainingPct }}%</span
+					>
+					<span
+						v-if="info.context_tokens !== undefined"
+						:class="['cbar', contextLevel(info.context_pct)]"
+						:title="contextFull(info.context_tokens, info.context_pct)"
+						><i :style="{ width: `${info.context_pct ?? 0}%` }"></i
+					></span>
+				</span>
 			</span>
 		</button>
 		<div v-if="!renaming" class="crow-acts">
@@ -148,6 +160,10 @@
 	import { defineComponent, type PropType } from 'vue';
 	import { isPopoutClick } from '../chatWindow';
 	import type { RoomInfo } from '../types';
+	import {
+		formatQuotaTooltip,
+		type ProviderQuotaSummary,
+	} from '../providerLimits';
 	import Avatar from './Avatar.vue';
 	import Icon from './Icon.vue';
 	import { contextFull, contextLevel, roomCapabilities } from './viewHelpers';
@@ -172,6 +188,10 @@
 			menuOpen: { type: Boolean, default: false },
 			renaming: { type: Boolean, default: false },
 			renameDraft: { type: String, default: '' },
+			quota: {
+				type: Object as PropType<ProviderQuotaSummary | null>,
+				default: null,
+			},
 		},
 		emits: [
 			'select',
@@ -186,6 +206,10 @@
 		computed: {
 			canPin(): boolean {
 				return roomCapabilities(this.info).canPin;
+			},
+			quotaTooltip(): string {
+				if (!this.quota) return '';
+				return formatQuotaTooltip(this.quota, (k, p) => this.$t(k, p ?? {}));
 			},
 		},
 		watch: {

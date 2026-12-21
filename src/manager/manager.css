@@ -546,6 +546,30 @@ html.dark .manager mark {
 .manager .cbar.crit i {
 	background: var(--fix);
 }
+.manager .cside-meters {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+}
+.manager .qlim-pill {
+	font-size: 10px;
+	line-height: 1;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	padding: 2px 4px;
+	border-radius: 4px;
+	color: var(--done-fg, var(--done));
+	background: var(--done-bg);
+}
+.manager .qlim-pill.warn {
+	color: var(--progress-fg);
+	background: var(--progress-bg);
+}
+.manager .qlim-pill.crit {
+	color: var(--fix-fg);
+	background: var(--fix-bg);
+	font-weight: 700;
+}
 
 .manager .mh2-wrap {
 	flex: none;
@@ -1142,6 +1166,19 @@ html.dark .manager mark {
 }
 .manager .mh2-pop-ctx.crit .mh2-pop-ctx-bar > i {
 	background: var(--danger, #dc2626);
+}
+.manager .mh2-pop-lim.ok .mh2-pop-ctx-bar > i {
+	background: var(--done);
+}
+.manager .mh2-pop-lim.warn .mh2-pop-ctx-row em {
+	color: var(--progress-fg);
+}
+.manager .mh2-pop-lim.crit .mh2-pop-ctx-row em {
+	color: var(--fix-fg);
+}
+.manager .mh2-pop-lim-reset {
+	font-size: 10px;
+	color: var(--subtle);
 }
 .manager .mh2-pop-sec {
 	display: flex;
@@ -3475,6 +3512,57 @@ body:has(.manager.app-shell) {
 	font-weight: 600;
 	overflow-wrap: anywhere;
 	min-width: 0;
+}
+.manager .kv .kv-limits {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.manager .qlim {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	color: var(--muted);
+}
+.manager .qlim em {
+	font-style: normal;
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.manager .qlim .bar {
+	width: 40px;
+	height: 5px;
+	border-radius: 4px;
+	background: var(--line-strong);
+	overflow: hidden;
+	flex: none;
+}
+.manager .qlim .bar i {
+	display: block;
+	height: 100%;
+	background: var(--done);
+	border-radius: 4px;
+}
+.manager .qlim.warn .bar i {
+	background: var(--progress);
+}
+.manager .qlim.warn em {
+	color: var(--progress-fg);
+	font-weight: 600;
+}
+.manager .qlim.crit .bar i {
+	background: var(--fix);
+}
+.manager .qlim.crit em {
+	color: var(--fix-fg);
+	font-weight: 700;
+}
+.manager .qlim-reset {
+	font-size: 11px;
+	font-weight: 400;
+	color: var(--subtle);
 }
 .manager .pv {
 	list-style: none;

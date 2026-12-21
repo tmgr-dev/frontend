@@ -66,6 +66,23 @@
 								><i :style="{ width: `${ctxPctClamped}%` }"></i
 							></span>
 						</div>
+						<div
+							v-if="quota"
+							:class="['mh2-pop-ctx', 'mh2-pop-lim', quota.level]"
+							:title="quotaTooltip"
+							data-provider-limits
+						>
+							<div class="mh2-pop-ctx-row">
+								<span>{{ $t('manager.header.limits') }}</span>
+								<em>{{ quotaText }}</em>
+							</div>
+							<span class="mh2-pop-ctx-bar"
+								><i :style="{ width: `${quota.lowestRemainingPct}%` }"></i
+							></span>
+							<div v-if="quotaResetText" class="mh2-pop-lim-reset">
+								{{ quotaResetText }}
+							</div>
+						</div>
 					</div>
 
 					<div class="mh2-pop-sec">
@@ -364,6 +381,12 @@
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
 	import type { RoomInfo } from '../types';
+	import {
+		formatQuotaResetLine,
+		formatQuotaSummaryText,
+		formatQuotaTooltip,
+		type ProviderQuotaSummary,
+	} from '../providerLimits';
 	import Icon from './Icon.vue';
 	import {
 		contextFull,
@@ -376,6 +399,10 @@
 		components: { Icon },
 		props: {
 			info: { type: Object as PropType<RoomInfo>, required: true },
+			quota: {
+				type: Object as PropType<ProviderQuotaSummary | null>,
+				default: null,
+			},
 			title: { type: String, required: true },
 			sub: { type: String, default: '' },
 			busy: { type: Boolean, default: false },
@@ -479,6 +506,20 @@
 			},
 			ctxText(): string {
 				return contextFull(this.info.context_tokens, this.info.context_pct);
+			},
+			quotaText(): string {
+				if (!this.quota) return '';
+				return formatQuotaSummaryText(this.quota, (k, p) =>
+					this.$t(k, p ?? {}),
+				);
+			},
+			quotaResetText(): string {
+				if (!this.quota) return '';
+				return formatQuotaResetLine(this.quota, (k, p) => this.$t(k, p ?? {}));
+			},
+			quotaTooltip(): string {
+				if (!this.quota) return '';
+				return formatQuotaTooltip(this.quota, (k, p) => this.$t(k, p ?? {}));
 			},
 			hasSessionControls(): boolean {
 				return (

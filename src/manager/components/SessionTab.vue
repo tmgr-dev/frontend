@@ -23,6 +23,20 @@
 						full
 					/><template v-else>—</template></b
 				>
+				<template v-if="quota">
+					<span>{{ $t('manager.panel.limits') }}</span
+					><b class="kv-limits" :title="quotaTooltip" data-provider-limits
+						><span :class="['qlim', quota.level]"
+							><span class="bar"
+								><i
+									:style="{ width: `${quota.lowestRemainingPct}%` }"
+								></i></span
+							><em>{{ quotaText }}</em></span
+						><small v-if="quotaResetText" class="qlim-reset">{{
+							quotaResetText
+						}}</small></b
+					>
+				</template>
 				<template v-if="info.state">
 					<span>{{ $t('manager.panel.state') }}</span
 					><b>{{
@@ -53,6 +67,12 @@
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
 	import type { ChatMessage, RoomInfo } from '../types';
+	import {
+		formatQuotaResetLine,
+		formatQuotaSummaryText,
+		formatQuotaTooltip,
+		type ProviderQuotaSummary,
+	} from '../providerLimits';
 	import Avatar from './Avatar.vue';
 	import ContextMeter from './ContextMeter.vue';
 	import StatePill from './StatePill.vue';
@@ -65,6 +85,10 @@
 		props: {
 			info: { type: Object as PropType<RoomInfo>, default: undefined },
 			messages: { type: Array as PropType<ChatMessage[]>, default: () => [] },
+			quota: {
+				type: Object as PropType<ProviderQuotaSummary | null>,
+				default: null,
+			},
 		},
 		computed: {
 			heading(): string {
@@ -77,6 +101,20 @@
 			},
 			handoff(): boolean {
 				return needsHandoff(this.info?.context_tokens);
+			},
+			quotaText(): string {
+				if (!this.quota) return '';
+				return formatQuotaSummaryText(this.quota, (k, p) =>
+					this.$t(k, p ?? {}),
+				);
+			},
+			quotaResetText(): string {
+				if (!this.quota) return '';
+				return formatQuotaResetLine(this.quota, (k, p) => this.$t(k, p ?? {}));
+			},
+			quotaTooltip(): string {
+				if (!this.quota) return '';
+				return formatQuotaTooltip(this.quota, (k, p) => this.$t(k, p ?? {}));
 			},
 			previews(): { id: string; who: string; text: string }[] {
 				return this.messages

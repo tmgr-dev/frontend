@@ -28,7 +28,12 @@
 			:class="['dbody', { 'dbody-artifacts': tab === 'artifacts' }]"
 			role="tabpanel"
 		>
-			<SessionTab v-if="tab === 'session'" :info="info" :messages="messages" />
+			<SessionTab
+				v-if="tab === 'session'"
+				:info="info"
+				:messages="messages"
+				:quota="quota"
+			/>
 			<ArtifactsTab
 				v-else-if="tab === 'artifacts'"
 				:room="info?.room"
@@ -80,6 +85,7 @@
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
 	import type { PendingReply } from '../pendingReplies';
+	import type { ProviderQuotaSummary } from '../providerLimits';
 	import type {
 		ArtifactSummary,
 		AuditEntry,
@@ -122,6 +128,10 @@
 				default: () => [],
 			},
 			info: { type: Object as PropType<RoomInfo>, default: undefined },
+			quota: {
+				type: Object as PropType<ProviderQuotaSummary | null>,
+				default: null,
+			},
 			activeKey: { type: String, default: null },
 			messages: { type: Array as PropType<ChatMessage[]>, default: () => [] },
 			audit: { type: Array as PropType<AuditEntry[]>, default: () => [] },

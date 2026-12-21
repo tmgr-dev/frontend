@@ -132,6 +132,7 @@
 				<ChatHeaderPopover
 					ref="popover"
 					:info="info"
+					:quota="quota"
 					:title="displayTitle"
 					:sub="sub"
 					:busy="busy"
@@ -189,6 +190,7 @@
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
 	import { copyText } from '../format';
+	import type { ProviderQuotaSummary } from '../providerLimits';
 	import type { RoomViewMode } from '../ptyView';
 	import { infoTitle, isRawSessionId } from '../sessionTitle';
 	import { roomKey, type RoomInfo } from '../types';
@@ -210,6 +212,10 @@
 		},
 		props: {
 			info: { type: Object as PropType<RoomInfo>, required: true },
+			quota: {
+				type: Object as PropType<ProviderQuotaSummary | null>,
+				default: null,
+			},
 			sub: { type: String, default: '' },
 			busy: { type: Boolean, default: false },
 			effortBusy: { type: Boolean, default: false },
