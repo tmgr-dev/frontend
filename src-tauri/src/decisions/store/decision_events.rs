@@ -186,12 +186,12 @@ impl Store {
            FROM decision_events
            WHERE event = 'deduplicated' AND ts >= ?1
            UNION ALL
-           SELECT COALESCE(cc.creator_actor, de.actor), 0, 0, 1, 0
+           SELECT COALESCE(cc.creator_actor, 'legacy:unknown'), 0, 0, 1, 0
            FROM decision_events de
            LEFT JOIN card_creators cc ON cc.card_id = de.card_id
            WHERE de.ts >= ?1 AND de.reason IN ('owner_decide_yourself', 'decide_yourself')
            UNION ALL
-           SELECT COALESCE(cc.creator_actor, de.actor), 0, 0, 0, 1
+           SELECT COALESCE(cc.creator_actor, 'legacy:unknown'), 0, 0, 0, 1
            FROM decision_events de
            LEFT JOIN card_creators cc ON cc.card_id = de.card_id
            WHERE de.ts >= ?1 AND de.event = 'auto_expired'
@@ -291,39 +291,47 @@ impl Store {
       .conn
       .query_row(
         "WITH created_cards AS (
-           SELECT card_id, MIN(ts) AS created_ts
-           FROM decision_events
-           WHERE event = 'created' AND ts >= ?1
-           GROUP BY card_id
+           SELECT
+             de.card_id,
+             MIN(de.ts) AS created_ts,
+             MAX(
+               MIN(de.ts),
+               COALESCE(
+                 (SELECT MAX(r.ts) FROM decision_events r WHERE r.card_id = de.card_id AND r.event = 'reopened'),
+                 MIN(de.ts)
+               )
+             ) AS active_since_ts
+           FROM decision_events de
+           WHERE de.event = 'created' AND de.ts >= ?1
+           GROUP BY de.card_id
          ),
          classified AS (
            SELECT
              c.card_id,
-             c.created_ts,
+             c.active_since_ts,
+             cs.state AS card_state,
              EXISTS(
                SELECT 1 FROM decision_events r
                WHERE r.card_id = c.card_id
                  AND r.event IN ('owner_replied', 'answered', 'dismissed', 'deferred')
                  AND r.actor = 'owner'
+                 AND r.ts >= c.active_since_ts
              ) AS has_owner_reaction,
              EXISTS(
                SELECT 1 FROM decision_events r
-               WHERE r.card_id = c.card_id AND r.event = 'auto_closed'
+               WHERE r.card_id = c.card_id AND r.event = 'auto_closed' AND r.ts >= c.active_since_ts
              ) AS is_auto_closed,
              EXISTS(
                SELECT 1 FROM decision_events r
-               WHERE r.card_id = c.card_id AND r.event = 'cancelled'
-             ) AS is_cancelled,
-             EXISTS(
-               SELECT 1 FROM decision_events r
-               WHERE r.card_id = c.card_id AND r.event = 'auto_expired'
-             ) AS is_auto_expired
+               WHERE r.card_id = c.card_id AND r.event = 'cancelled' AND r.ts >= c.active_since_ts
+             ) AS is_cancelled
            FROM created_cards c
+           JOIN cards cs ON cs.id = c.card_id
          )
          SELECT
-           COALESCE(SUM(CASE WHEN NOT has_owner_reaction AND NOT is_auto_closed AND NOT is_cancelled AND created_ts <= ?2 THEN 1 ELSE 0 END), 0),
+           COALESCE(SUM(CASE WHEN card_state IN ('open', 'deferred') AND NOT has_owner_reaction AND NOT is_auto_closed AND NOT is_cancelled AND active_since_ts <= ?2 THEN 1 ELSE 0 END), 0),
            COALESCE(SUM(CASE WHEN NOT has_owner_reaction AND is_auto_closed THEN 1 ELSE 0 END), 0),
-           COALESCE(SUM(CASE WHEN NOT has_owner_reaction AND NOT is_auto_closed AND NOT is_cancelled AND NOT is_auto_expired AND created_ts > ?2 THEN 1 ELSE 0 END), 0)
+           COALESCE(SUM(CASE WHEN card_state IN ('open', 'deferred') AND NOT has_owner_reaction AND NOT is_auto_closed AND NOT is_cancelled AND active_since_ts > ?2 THEN 1 ELSE 0 END), 0)
          FROM classified",
         params![since_ms, ignored_cutoff_ms],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
