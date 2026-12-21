@@ -62,6 +62,7 @@
 		"allow-manager-spawn-sign",
 		"allow-manager-permit-answer",
 		"allow-manager-poll-answer",
+		"allow-manager-secret-create",
 		"allow-manager-secret-drop-status",
 		"allow-manager-secret-drop-reveal",
 		"allow-manager-secret-drop-reauth",

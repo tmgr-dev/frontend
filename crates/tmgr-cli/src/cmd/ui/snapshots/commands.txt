@@ -69,6 +69,8 @@ outbox list | Other | state
 outbox done | Other | id
 outbox snooze | Other | id, hours, until
 outbox restore | Other | id
+secret send | Other | file, stdin, note, ttl
+secret read | Other | reference, out
 notify | Account | text, title, priority, link
 alarm | Account | text, title, ack_timeout, delivery_timeout, no_call, call_attempts, no_wait, max_wait
 alarm status | Account | id, wait
