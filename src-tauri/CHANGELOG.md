@@ -1,3 +1,10 @@
+## 0.9.359 — 2026-12-21
+
+- Manager Chat: click an attached image, in the composer or in a sent message, to open it full screen. Sent images now show thumbnails.
+- Manager Chat: tool calls show their output in a compact scrollable block with an expand button; file edits show a colored diff. Diffs stay on this computer and are not synced to phones.
+- Manager Chat: the PTY view is now called Terminal.
+- Manager Chat header: the model label no longer overlaps the Chat/Terminal switch; attachment name and size no longer run together.
+
 ## 0.9.358 — 2026-12-21
 
 - Desktop header: render the active timer pill in flex flow inside the titlebar so it never overlaps Filters, Refresh, or the Update/Notification bell on Board and other views.
