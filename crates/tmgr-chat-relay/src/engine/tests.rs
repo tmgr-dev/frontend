@@ -6800,6 +6800,120 @@ fn folder_req_and_res_enforce_pinning_replay_and_never_enter_chat_history() {
 }
 
 #[test]
+fn fs_req_and_res_enforce_pinning_owner_auth_and_never_enter_chat_history() {
+    #[derive(Default)]
+    struct ReqCap(Mutex<Vec<(String, String, Value)>>);
+    impl FsReqSink for ReqCap {
+        fn deliver_fs_req(&self, from: &str, fp: &str, _id: &str, payload: Value) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((from.into(), fp.into(), payload));
+        }
+    }
+    #[derive(Default)]
+    struct ResCap(Mutex<Vec<(String, String, Value)>>);
+    impl FsResSink for ResCap {
+        fn deliver_fs_res(&self, from: &str, fp: &str, _id: &str, payload: Value) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((from.into(), fp.into(), payload));
+        }
+    }
+
+    let (fake, clock) = (Fake::default(), Clock::new(T0));
+    let req_sink = Arc::new(ReqCap::default());
+    let res_sink = Arc::new(ResCap::default());
+
+    let mobile = engine_with(&fake, &clock, "Phone")
+        .with_kind("mobile")
+        .with_fs_res_sink(res_sink.clone());
+    let runner = engine_with(&fake, &clock, "Runner")
+        .with_kind("runner")
+        .with_fs_req_sink(req_sink.clone());
+    let stranger = engine_with(&fake, &clock, "Stranger").with_kind("mobile");
+
+    let code = mobile.open_join_code().unwrap();
+    runner.join_with_code(&code).unwrap();
+    mobile.poll_once().unwrap();
+    mobile.decide_join(&my_id(&runner), true).unwrap();
+    runner.poll_once().unwrap();
+
+    let req_payload = json!({
+        "v": 1,
+        "req_id": tmgr_ipc::fs_rpc::new_fs_req_id(),
+        "machine": "mx_0123456789abcdef",
+        "op": "fs.read",
+        "args": {"session": "s_abcdefghij", "path": "README.md"}
+    });
+
+    // Unpaired stranger cannot send fs_req to runner.
+    assert!(stranger
+        .send_fs_req(&my_id(&runner), &fp_of(&runner), &req_payload)
+        .is_err());
+
+    // Wrong runner fingerprint is rejected.
+    assert!(mobile
+        .send_fs_req(&my_id(&runner), &"a".repeat(64), &req_payload)
+        .is_err());
+
+    // Runner cannot send fs_req.
+    assert!(runner
+        .send_fs_req(&my_id(&mobile), &fp_of(&mobile), &req_payload)
+        .is_err());
+
+    // Paired mobile sends fs_req -> runner receives it without touching chat history.
+    mobile
+        .send_fs_req(&my_id(&runner), &fp_of(&runner), &req_payload)
+        .unwrap();
+    runner.poll_once().unwrap();
+    let got_req = req_sink.0.lock().unwrap().clone();
+    assert_eq!(got_req.len(), 1);
+    assert_eq!(got_req[0].0, my_id(&mobile));
+    assert_eq!(got_req[0].1, fp_of(&mobile));
+    assert_eq!(got_req[0].2, req_payload);
+
+    let res_payload = json!({
+        "v": 1,
+        "req_id": req_payload["req_id"],
+        "machine": "mx_0123456789abcdef",
+        "op": "fs.read",
+        "ok": true,
+        "result": {
+            "path": "/repo/README.md",
+            "rel_path": "README.md",
+            "content": "# hi\n",
+            "size_bytes": 5,
+            "modified_ms": 1234,
+            "read_only": false
+        }
+    });
+
+    // Wrong mobile fingerprint is rejected; non-runner cannot send fs_res.
+    assert!(runner
+        .send_fs_res(&my_id(&mobile), &"b".repeat(64), &res_payload)
+        .is_err());
+    assert!(mobile
+        .send_fs_res(&my_id(&runner), &fp_of(&runner), &res_payload)
+        .is_err());
+
+    runner
+        .send_fs_res(&my_id(&mobile), &fp_of(&mobile), &res_payload)
+        .unwrap();
+    mobile.poll_once().unwrap();
+    let got_res = res_sink.0.lock().unwrap().clone();
+    assert_eq!(got_res.len(), 1);
+    assert_eq!(got_res[0].0, my_id(&runner));
+    assert_eq!(got_res[0].1, fp_of(&runner));
+    assert_eq!(got_res[0].2, res_payload);
+
+    // Zero chat messages delivered on either side.
+    assert!(mobile.s.got.lock().unwrap().is_empty());
+    assert!(runner.s.got.lock().unwrap().is_empty());
+}
+
+#[test]
 fn pty_relay_allows_desktop_and_mobile_only_and_blocks_terminal() {
     #[derive(Default)]
     struct PtyReqCap(Mutex<Vec<(String, String, tmgr_spawn_auth::PermitSenderKind, Value)>>);

@@ -89,6 +89,7 @@ pub mod caps {
     pub const SPAWN_DECIDE_V1: &str = "spawn_decide.v1";
     pub const MANAGER_REMOTE_POLICY_V1: &str = "manager.remote_policy.v1";
     pub const FOLDERS_V1: &str = "folders.v1";
+    pub const FS_V1: &str = "fs.v1";
     pub const SHELL_V1: &str = "shell.v1";
     pub const PROGRAM_STATUS_V1: &str = "program_status.v1";
     pub const SHELL_LAYOUT_V1: &str = "shell_layout.v1";
@@ -96,7 +97,7 @@ pub mod caps {
     pub const LINK_RESUME_V1: &str = "link_resume.v1";
     pub const PERMIT_POLICY_V1: &str = "permit_policy.v1";
 
-    pub const ALL: [&str; 60] = [
+    pub const ALL: [&str; 61] = [
         SESSIONS_V1,
         ATTACH_V1,
         RUNS_CREATE_V1,
@@ -151,6 +152,7 @@ pub mod caps {
         SWITCH_MODEL_V1,
         CHAT_ARTIFACTS_V1,
         FOLDERS_V1,
+        FS_V1,
         SHELL_V1,
         PROGRAM_STATUS_V1,
         SHELL_LAYOUT_V1,
@@ -225,6 +227,9 @@ pub mod method {
     pub const FOLDERS_UNPIN: &str = "folders.unpin";
     pub const FOLDERS_MKDIR: &str = "folders.mkdir";
     pub const FOLDERS_CREATE_WORKTREE: &str = "folders.create_worktree";
+    pub const FS_LIST: &str = "fs.list";
+    pub const FS_READ: &str = "fs.read";
+    pub const FS_WRITE: &str = "fs.write";
     pub const SHELL_CREATE: &str = "shell.create";
     pub const SHELL_HISTORY: &str = "shell.history";
     pub const SHELL_HISTORY_CLEAR: &str = "shell.history.clear";

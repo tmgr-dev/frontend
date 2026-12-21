@@ -10,7 +10,7 @@ use serde_json::Value;
 use tmgr_chat_relay::api::Request;
 use tmgr_chat_relay::engine::blob::BlobPart;
 use tmgr_chat_relay::engine::{
-    retry_after_secs, ArtifactReqSink, ChatSink, EngineConfig, FolderReqSink, KeyStore,
+    retry_after_secs, ArtifactReqSink, ChatSink, EngineConfig, FolderReqSink, FsReqSink, KeyStore,
     PermitOkSink, PollSink, PtyReqSink, RelayEngine, RoomScope, SessionCtrlReqSink, Slot,
     SpawnKeySink, SpawnOkSink, SwitchOkSink, Transport,
 };
@@ -586,6 +586,7 @@ pub struct Setup {
     pub artifact_req: Option<Arc<dyn ArtifactReqSink>>,
     pub session_ctrl_req: Option<Arc<dyn SessionCtrlReqSink>>,
     pub folder_req: Option<Arc<dyn FolderReqSink>>,
+    pub fs_req: Option<Arc<dyn FsReqSink>>,
     pub pty_req: Option<Arc<dyn PtyReqSink>>,
     pub pty_active: Option<Arc<AtomicBool>>,
     pub serve_rpc: Arc<dyn Fn(RpcSend) -> Option<JoinHandle<()>> + Send + Sync>,
@@ -597,6 +598,7 @@ pub struct Setup {
     pub on_artifact_res: Arc<dyn Fn(Option<crate::chat::ArtifactResFn>) + Send + Sync>,
     pub on_session_ctrl_res: Arc<dyn Fn(Option<crate::chat::SessionCtrlResFn>) + Send + Sync>,
     pub on_folder_res: Arc<dyn Fn(Option<crate::chat::FolderResFn>) + Send + Sync>,
+    pub on_fs_res: Arc<dyn Fn(Option<crate::chat::FsResFn>) + Send + Sync>,
     pub on_pty_res: Arc<dyn Fn(Option<crate::chat::PtyResFn>) + Send + Sync>,
     pub on_pty_direct: Arc<
         dyn Fn(Option<crate::chat::PtyDirectSealFn>, Option<crate::chat::PtyDirectRecvFn>)
@@ -672,6 +674,10 @@ fn build(setup: &Setup, leases: &Arc<Leases>) -> Result<Option<Engine>, String> 
             Some(sink) => e.with_folder_req_sink(sink.clone()),
             None => e,
         };
+        let e = match &setup.fs_req {
+            Some(sink) => e.with_fs_req_sink(sink.clone()),
+            None => e,
+        };
         Some(match &setup.pty_req {
             Some(sink) => e.with_pty_req_sink(sink.clone()),
             None => e,
@@ -743,6 +749,14 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
             weak.upgrade()
                 .ok_or_else(|| "chat relay is unavailable".to_owned())?
                 .send_folder_res(device, fp, payload)
+        })
+    }));
+    (setup.on_fs_res)(Some({
+        let weak = Arc::downgrade(&engine);
+        Arc::new(move |device, fp, payload| {
+            weak.upgrade()
+                .ok_or_else(|| "chat relay is unavailable".to_owned())?
+                .send_fs_res(device, fp, payload)
         })
     }));
     (setup.on_pty_res)(Some({
@@ -890,6 +904,7 @@ fn serve(engine: Arc<Engine>, setup: &Setup, leases: &Arc<Leases>, clock: Clock)
     (setup.on_artifact_res)(None);
     (setup.on_session_ctrl_res)(None);
     (setup.on_folder_res)(None);
+    (setup.on_fs_res)(None);
     (setup.on_pty_res)(None);
     (setup.on_pty_direct)(None, None);
     for h in [

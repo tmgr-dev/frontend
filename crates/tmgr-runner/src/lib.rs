@@ -57,6 +57,8 @@ pub mod folder_ops;
 #[cfg(unix)]
 pub mod folders;
 #[cfg(unix)]
+pub mod fs_ops;
+#[cfg(unix)]
 pub mod handoff_store;
 #[cfg(unix)]
 pub mod hostview;

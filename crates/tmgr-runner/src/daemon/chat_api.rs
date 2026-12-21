@@ -1225,6 +1225,7 @@ impl Runner {
             artifact_req: Some(self.start_artifact_intake()),
             session_ctrl_req: Some(self.start_session_ctrl_intake()),
             folder_req: Some(self.start_folder_intake()),
+            fs_req: Some(self.start_fs_intake()),
             pty_req: Some(pty_req_inbox),
             pty_active: Some(pty_active),
             serve_rpc: Arc::new(move |send| serve_rt.spawn_rpc_server(serve_inbox.clone(), send)),
@@ -1247,6 +1248,10 @@ impl Runner {
             on_folder_res: {
                 let rt = self.clone();
                 Arc::new(move |f| rt.chat.set_folder_res_sink(f))
+            },
+            on_fs_res: {
+                let rt = self.clone();
+                Arc::new(move |f| rt.chat.set_fs_res_sink(f))
             },
             on_pty_res: {
                 let rt = self.clone();

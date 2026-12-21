@@ -1034,6 +1034,7 @@ fn constants_are_pinned() {
             "switch.model.v1",
             "chat.artifacts.v1",
             "folders.v1",
+            "fs.v1",
             "shell.v1",
             "program_status.v1",
             "shell_layout.v1",
@@ -1176,7 +1177,7 @@ fn unknown_fields_are_ignored_everywhere() {
     let Handshake::Welcome(w) = serde_json::from_value(welcome).unwrap() else {
         panic!("welcome expected");
     };
-    assert_eq!(w.caps.len(), 60);
+    assert_eq!(w.caps.len(), 61);
 
     let mut push = fixture("screen_push_diff");
     push["future"] = json!(1);

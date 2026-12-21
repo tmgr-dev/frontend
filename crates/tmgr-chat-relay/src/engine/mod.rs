@@ -30,9 +30,9 @@ use tmgr_phone::Error;
 
 pub use ports::{
     ActivitySubSink, ArtifactReqSink, ArtifactResSink, ChatSink, FolderReqSink, FolderResSink,
-    KeyStore, MemKeyStore, PermitOkSink, PollSink, PtyReqSink, PtyResSink, ReceiptSink, RoomsSink,
-    RpcSink, SessionCtrlReqSink, SessionCtrlResSink, Slot, SpawnKeySink, SpawnOkSink, SwitchOkSink,
-    Transport,
+    FsReqSink, FsResSink, KeyStore, MemKeyStore, PermitOkSink, PollSink, PtyReqSink, PtyResSink,
+    ReceiptSink, RoomsSink, RpcSink, SessionCtrlReqSink, SessionCtrlResSink, Slot, SpawnKeySink,
+    SpawnOkSink, SwitchOkSink, Transport,
 };
 pub use trust_state::{
     DeviceState, PendingJoin, PendingRevoke, SeqGap, TrustAlert, TrustDevice, TrustState,
@@ -957,6 +957,8 @@ pub struct RelayEngine<T: Transport, K: KeyStore, S: ChatSink> {
     session_ctrl_res: Option<Arc<dyn SessionCtrlResSink>>,
     folder_req: Option<Arc<dyn FolderReqSink>>,
     folder_res: Option<Arc<dyn FolderResSink>>,
+    fs_req: Option<Arc<dyn FsReqSink>>,
+    fs_res: Option<Arc<dyn FsResSink>>,
     pty_req: Option<Arc<dyn PtyReqSink>>,
     pty_res: Option<Arc<dyn PtyResSink>>,
     ephemeral_seq: AtomicU64,
@@ -1013,6 +1015,8 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             session_ctrl_res: None,
             folder_req: None,
             folder_res: None,
+            fs_req: None,
+            fs_res: None,
             pty_req: None,
             pty_res: None,
             ephemeral_seq: AtomicU64::new(0),
@@ -1110,6 +1114,16 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
 
     pub fn with_folder_res_sink(mut self, sink: Arc<dyn FolderResSink>) -> Self {
         self.folder_res = Some(sink);
+        self
+    }
+
+    pub fn with_fs_req_sink(mut self, sink: Arc<dyn FsReqSink>) -> Self {
+        self.fs_req = Some(sink);
+        self
+    }
+
+    pub fn with_fs_res_sink(mut self, sink: Arc<dyn FsResSink>) -> Self {
+        self.fs_res = Some(sink);
         self
     }
 
@@ -2101,6 +2115,123 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
             }
             if let Some(sink) = &self.folder_res {
                 sink.deliver_folder_res(&opened.from, &opened.from_fp, &opened.id, opened.payload);
+            }
+            c.unsaved = true;
+            c.st.seen.push(Seen {
+                from: opened.from,
+                id: opened.id,
+                at: opened.sent_at,
+            });
+            c.st.seen
+                .retain(|s| s.at.saturating_add(SEEN_TTL_MS) >= now);
+            trim_seen(&mut c.st.seen, MAX_SEEN, &mut c.st.seen_floor);
+            return Ok(None);
+        }
+        if opened.kind == tmgr_ipc::fs_rpc::RELAY_REQ_KIND {
+            let sender_kind_ok = matches!(
+                sender_kind(c, &opened.from, &opened.from_fp),
+                Some("desktop" | "mobile" | "terminal")
+            );
+            if !opened.trusted
+                || !c.st.joined
+                || self.kind != "runner"
+                || !c
+                    .st
+                    .trusted
+                    .iter()
+                    .any(|d| d.id == opened.from && d.fp == opened.from_fp)
+                || c.st.revoked.contains(&opened.from_fp)
+                || c.st
+                    .pending_revokes
+                    .iter()
+                    .any(|p| p.target_fp == opened.from_fp)
+                || !sender_kind_ok
+                || !opened.id.starts_with("fq_")
+            {
+                c.drop_reason = Some("fs request from an unauthorized sender");
+                return Ok(None);
+            }
+            if opened.sent_at.saturating_add(SEEN_TTL_MS) < now
+                || c.st
+                    .seen_floor
+                    .get(&opened.from)
+                    .is_some_and(|f| opened.sent_at <= *f)
+            {
+                c.drop_reason = Some("replayed or too old");
+                return Ok(None);
+            }
+            if c.st
+                .seen
+                .iter()
+                .any(|s| s.from == opened.from && s.id == opened.id)
+            {
+                return Ok(None);
+            }
+            if !tmgr_ipc::fs_rpc::fits_relay_payload_budget(&opened.payload)
+                || opened.payload.get("v").and_then(Value::as_u64) != Some(1)
+            {
+                c.drop_reason = Some("malformed or oversized fs request");
+                return Ok(None);
+            }
+            if let Some(sink) = &self.fs_req {
+                sink.deliver_fs_req(&opened.from, &opened.from_fp, &opened.id, opened.payload);
+            }
+            c.unsaved = true;
+            c.st.seen.push(Seen {
+                from: opened.from,
+                id: opened.id,
+                at: opened.sent_at,
+            });
+            c.st.seen
+                .retain(|s| s.at.saturating_add(SEEN_TTL_MS) >= now);
+            trim_seen(&mut c.st.seen, MAX_SEEN, &mut c.st.seen_floor);
+            return Ok(None);
+        }
+        if opened.kind == tmgr_ipc::fs_rpc::RELAY_RES_KIND {
+            let sender_kind_ok = sender_kind(c, &opened.from, &opened.from_fp) == Some("runner");
+            if !opened.trusted
+                || !c.st.joined
+                || self.kind == "runner"
+                || !c
+                    .st
+                    .trusted
+                    .iter()
+                    .any(|d| d.id == opened.from && d.fp == opened.from_fp)
+                || c.st.revoked.contains(&opened.from_fp)
+                || c.st
+                    .pending_revokes
+                    .iter()
+                    .any(|p| p.target_fp == opened.from_fp)
+                || !sender_kind_ok
+                || !opened.id.starts_with("fs_")
+            {
+                c.drop_reason = Some("fs response from an unauthorized sender");
+                return Ok(None);
+            }
+            if opened.sent_at.saturating_add(SEEN_TTL_MS) < now
+                || c.st
+                    .seen_floor
+                    .get(&opened.from)
+                    .is_some_and(|f| opened.sent_at <= *f)
+            {
+                c.drop_reason = Some("replayed or too old");
+                return Ok(None);
+            }
+            if c.st
+                .seen
+                .iter()
+                .any(|s| s.from == opened.from && s.id == opened.id)
+            {
+                return Ok(None);
+            }
+            if !tmgr_ipc::fs_rpc::fits_relay_payload_budget(&opened.payload)
+                || opened.payload.get("v").and_then(Value::as_u64) != Some(1)
+            {
+                c.drop_reason = Some("malformed or oversized fs response");
+                return Ok(None);
+            }
+            if let Some(sink) = &self.fs_res {
+                sink.deliver_fs_res(&opened.from, &opened.from_fp, &opened.id, opened.payload);
             }
             c.unsaved = true;
             c.st.seen.push(Seen {
@@ -3554,6 +3685,93 @@ impl<T: Transport, K: KeyStore, S: ChatSink> RelayEngine<T, K, S> {
         self.seal_and_post(
             c,
             tmgr_ipc::folders::RELAY_RES_KIND,
+            &msg_id,
+            payload,
+            &targets,
+            false,
+        )?;
+        self.save_now(c)
+    }
+
+    pub fn send_fs_req(
+        &self,
+        runner_device: &str,
+        runner_fp: &str,
+        payload: &Value,
+    ) -> Result<(), String> {
+        if self.kind == "runner" {
+            return Err("runners do not send fs requests".into());
+        }
+        if !tmgr_ipc::fs_rpc::fits_relay_payload_budget(payload) {
+            return Err("fs request exceeds relay size limit".into());
+        }
+        let msg_id = random_msg_id(tmgr_ipc::fs_rpc::RELAY_REQ_KIND).map_err(err)?;
+        let mut g = self.lock();
+        let c = &mut *g;
+        self.ensure_registered(c)?;
+        let (id, _) = Self::own(c)?;
+        if !c.st.joined || !c.st.trusted.iter().any(|d| d.id == id.device_id) {
+            return Err("this device is not a trusted member of the chat yet".into());
+        }
+        let targets: Vec<Dev> =
+            c.st.trusted
+                .iter()
+                .filter(|d| {
+                    d.id == runner_device
+                        && d.fp == runner_fp
+                        && d.id != id.device_id
+                        && !c.st.revoked.contains(&d.fp)
+                        && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp)
+                        && c.st.kind_of(&d.id, &d.fp) == Some("runner")
+                })
+                .cloned()
+                .collect();
+        if targets.len() != 1 {
+            return Err("the target runner device is not trusted".into());
+        }
+        self.seal_and_post(
+            c,
+            tmgr_ipc::fs_rpc::RELAY_REQ_KIND,
+            &msg_id,
+            payload,
+            &targets,
+            false,
+        )?;
+        self.save_now(c)
+    }
+
+    pub fn send_fs_res(&self, device: &str, fp: &str, payload: &Value) -> Result<(), String> {
+        if self.kind != "runner" {
+            return Err("only a runner can send fs responses".into());
+        }
+        if !tmgr_ipc::fs_rpc::fits_relay_payload_budget(payload) {
+            return Err("fs response exceeds relay size limit".into());
+        }
+        let msg_id = random_msg_id(tmgr_ipc::fs_rpc::RELAY_RES_KIND).map_err(err)?;
+        let mut g = self.lock();
+        let c = &mut *g;
+        self.ensure_registered(c)?;
+        let (id, _) = Self::own(c)?;
+        if !c.st.joined || !c.st.trusted.iter().any(|d| d.id == id.device_id) {
+            return Err("this device is not a trusted member of the chat yet".into());
+        }
+        let targets: Vec<Dev> = Self::owner_targets(c, &id.device_id, Some(&[device.to_owned()]))
+            .into_iter()
+            .filter(|d| {
+                d.fp == fp
+                    && !c.st.pending_revokes.iter().any(|p| p.target_fp == d.fp)
+                    && matches!(
+                        c.st.kind_of(&d.id, &d.fp),
+                        Some("desktop" | "mobile" | "terminal")
+                    )
+            })
+            .collect();
+        if targets.len() != 1 {
+            return Err("the requesting owner device is not trusted".into());
+        }
+        self.seal_and_post(
+            c,
+            tmgr_ipc::fs_rpc::RELAY_RES_KIND,
             &msg_id,
             payload,
             &targets,
