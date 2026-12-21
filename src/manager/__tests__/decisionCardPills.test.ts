@@ -9,8 +9,11 @@ import {
 	addLinkCopyButtons,
 	clickedDecisionCard,
 	copyBlockText,
+	DECISION_CARD_TITLE_MAX_LEN,
+	extractDecisionCardIds,
 	isDecisionCardId,
 	renderBody,
+	truncateDecisionCardTitle,
 } from '../format';
 
 const CARD_A = 'c_0123456789abcdef0123456789abcdef';
@@ -117,6 +120,115 @@ describe('addDecisionCardPills', () => {
 		expect(root.querySelectorAll('[data-decision-card]')).toHaveLength(0);
 		expect(root.textContent).toBe('click meforged');
 	});
+
+	it('renders resolved human-readable card title with tooltip and keeps data-decision-card clickable', () => {
+		const html = addDecisionCardPills(
+			renderBody(`Approve ${CARD_A} and check ${CARD_B}.`),
+			'Open in Decisions',
+			(id) => (id === CARD_A ? 'Deploy backend v1.2' : undefined),
+		);
+		const root = parseFragment(html);
+		const pills = Array.from(
+			root.querySelectorAll<HTMLButtonElement>('button.decision-card-pill'),
+		);
+		expect(pills).toHaveLength(2);
+
+		expect(pills[0].textContent).toBe('Deploy backend v1.2');
+		expect(pills[0].classList.contains('has-title')).toBe(true);
+		expect(pills[0].dataset.decisionCard).toBe(CARD_A);
+		expect(pills[0].title).toBe(`Deploy backend v1.2 (${CARD_A})`);
+		expect(pills[0].getAttribute('aria-label')).toBe(
+			`Open in Decisions: Deploy backend v1.2 (${CARD_A})`,
+		);
+
+		expect(pills[1].textContent).toBe(CARD_B);
+		expect(pills[1].classList.contains('has-title')).toBe(false);
+		expect(pills[1].dataset.decisionCard).toBe(CARD_B);
+		expect(pills[1].title).toBe('Open in Decisions');
+	});
+
+	it('escapes HTML and XSS payloads in resolved card titles', () => {
+		const xssTitle = '<img src=x onerror="alert(1)"> & "quoted"';
+		const html = addDecisionCardPills(
+			renderBody(`Review ${CARD_A}`),
+			'Open in Decisions',
+			() => xssTitle,
+		);
+		expect(html).toContain('&lt;img');
+		const root = parseFragment(html);
+		expect(root.querySelectorAll('img')).toHaveLength(0);
+		expect(root.querySelectorAll('[onerror]')).toHaveLength(0);
+		const pill = root.querySelector<HTMLButtonElement>(
+			'button.decision-card-pill',
+		)!;
+		expect(pill.textContent).toBe(xssTitle);
+		expect(pill.title).toBe(`${xssTitle} (${CARD_A})`);
+		expect(pill.dataset.decisionCard).toBe(CARD_A);
+	});
+
+	it('truncates long titles cleanly while keeping full title and card ID in tooltip', () => {
+		const longTitle =
+			'Ship production database migration with zero-downtime dual-write rollout';
+		expect(longTitle.length).toBeGreaterThan(DECISION_CARD_TITLE_MAX_LEN);
+		const html = addDecisionCardPills(
+			renderBody(`See ${CARD_A}`),
+			'Open in Decisions',
+			() => longTitle,
+		);
+		const root = parseFragment(html);
+		const pill = root.querySelector<HTMLButtonElement>(
+			'button.decision-card-pill',
+		)!;
+		expect(pill.textContent).toBe(truncateDecisionCardTitle(longTitle));
+		expect(Array.from(pill.textContent ?? '').length).toBeLessThanOrEqual(
+			DECISION_CARD_TITLE_MAX_LEN,
+		);
+		expect(pill.textContent?.endsWith('…')).toBe(true);
+		expect(pill.title).toBe(`${longTitle} (${CARD_A})`);
+		expect(pill.dataset.decisionCard).toBe(CARD_A);
+
+		const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+		Object.defineProperty(event, 'target', { value: pill });
+		expect(clickedDecisionCard(event)).toBe(CARD_A);
+	});
+
+	it('falls back to raw card ID when resolved title is empty or whitespace', () => {
+		const html = addDecisionCardPills(
+			renderBody(`Card ${CARD_A}`),
+			'Open in Decisions',
+			() => '   \n\t  ',
+		);
+		const root = parseFragment(html);
+		const pill = root.querySelector<HTMLButtonElement>(
+			'button.decision-card-pill',
+		)!;
+		expect(pill.textContent).toBe(CARD_A);
+		expect(pill.classList.contains('has-title')).toBe(false);
+		expect(pill.title).toBe('Open in Decisions');
+	});
+});
+
+describe('truncateDecisionCardTitle', () => {
+	it('normalizes whitespace, preserves short titles, and avoids splitting surrogate pairs', () => {
+		expect(truncateDecisionCardTitle('  Hello\n  world  ')).toBe('Hello world');
+		expect(truncateDecisionCardTitle('   ')).toBe('');
+		const emojiTitle = '🚀'.repeat(60);
+		const truncated = truncateDecisionCardTitle(emojiTitle, 10);
+		expect(Array.from(truncated)).toHaveLength(10);
+		expect(truncated.endsWith('…')).toBe(true);
+	});
+});
+
+describe('extractDecisionCardIds', () => {
+	it('extracts unique inline card IDs while skipping code, pre, and anchor links', () => {
+		const md = [
+			`Review ${CARD_A}, ${CARD_B}, and ${CARD_A} again.`,
+			`Inline: \`c_11111111111111111111111111111111\``,
+			`Link: [c_22222222222222222222222222222222](https://example.com)`,
+		].join('\n\n');
+		expect(extractDecisionCardIds(renderBody(md))).toEqual([CARD_A, CARD_B]);
+		expect(extractDecisionCardIds('<p>no cards here</p>')).toEqual([]);
+	});
 });
 
 describe('clickedDecisionCard', () => {
@@ -157,6 +269,8 @@ describe('Manager Chat <-> Decisions pill wiring', () => {
 	it('wires MessageBubble, MessageList, MessageReaderDialog, and App to decisionsFocusCard', () => {
 		const bubble = read('../components/MessageBubble.vue');
 		expect(bubble).toContain('addDecisionCardPills(');
+		expect(bubble).toContain('peekDecisionCardTitle');
+		expect(bubble).toContain('prefetchDecisionCardTitlesFromHtml');
 		expect(bubble).toContain('clickedDecisionCard(');
 		expect(bubble).toContain("'open-decision'");
 
@@ -165,6 +279,8 @@ describe('Manager Chat <-> Decisions pill wiring', () => {
 
 		const reader = read('../components/MessageReaderDialog.vue');
 		expect(reader).toContain('addDecisionCardPills(');
+		expect(reader).toContain('peekDecisionCardTitle');
+		expect(reader).toContain('prefetchDecisionCardTitlesFromHtml');
 		expect(reader).toContain('clickedDecisionCard(');
 		expect(reader).toContain("'open-decision'");
 

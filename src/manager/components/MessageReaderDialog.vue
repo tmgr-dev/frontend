@@ -55,6 +55,10 @@
 <script lang="ts">
 	import { defineComponent, type PropType } from 'vue';
 	import {
+		peekDecisionCardTitle,
+		prefetchDecisionCardTitlesFromHtml,
+	} from '../decisionCardTitles';
+	import {
 		addCopyButtons,
 		addDecisionCardPills,
 		addLinkCopyButtons,
@@ -95,6 +99,14 @@
 			copied: false,
 			copyTimer: 0,
 		}),
+		watch: {
+			html: {
+				immediate: true,
+				handler(value: string | undefined) {
+					prefetchDecisionCardTitlesFromHtml(value);
+				},
+			},
+		},
 		mounted() {
 			this.opener = document.activeElement as HTMLElement | null;
 			focusInitial(this.$refs.dialog as HTMLElement);
@@ -159,6 +171,7 @@
 								},
 							),
 							this.$t('manager.decision.openCard'),
+							peekDecisionCardTitle,
 						)
 					: undefined;
 			},

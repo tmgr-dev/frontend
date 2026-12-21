@@ -418,6 +418,10 @@
 	import { defineComponent, type PropType } from 'vue';
 	import { highlightAttachmentRefs } from '../attachmentChips';
 	import {
+		peekDecisionCardTitle,
+		prefetchDecisionCardTitlesFromHtml,
+	} from '../decisionCardTitles';
+	import {
 		canRetry,
 		isNoManagerError,
 		isQueuedWhy,
@@ -525,6 +529,14 @@
 		],
 		data() {
 			return { externalVoice };
+		},
+		watch: {
+			html: {
+				immediate: true,
+				handler(value: string | undefined) {
+					prefetchDecisionCardTitlesFromHtml(value);
+				},
+			},
 		},
 		mounted() {
 			if (this.voiceEligible && !this.pack.statusRequested) {
@@ -722,6 +734,7 @@
 								this.message.attachments,
 							),
 							this.$t('manager.decision.openCard'),
+							peekDecisionCardTitle,
 						)
 					: undefined;
 			},
@@ -744,6 +757,7 @@
 								this.message.attachments,
 							),
 							this.$t('manager.decision.openCard'),
+							peekDecisionCardTitle,
 						)
 					: undefined;
 			},

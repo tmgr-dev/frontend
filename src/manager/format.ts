@@ -500,23 +500,56 @@ const stripForgedDecisionCards = (root: DocumentFragment): void => {
 	});
 };
 
+export const DECISION_CARD_TITLE_MAX_LEN = 56;
+
+export const truncateDecisionCardTitle = (
+	title: string,
+	max = DECISION_CARD_TITLE_MAX_LEN,
+): string => {
+	const normalized = title.replace(/\s+/g, ' ').trim();
+	if (!normalized) return '';
+	const chars = Array.from(normalized);
+	if (chars.length <= max) return normalized;
+	return `${chars
+		.slice(0, Math.max(1, max - 1))
+		.join('')
+		.trimEnd()}…`;
+};
+
 const decisionCardPill = (
 	cardId: string,
 	label?: string,
+	resolvedTitle?: string | null,
 ): HTMLButtonElement => {
 	const btn = document.createElement('button');
 	btn.type = 'button';
 	btn.className = 'decision-card-pill';
 	btn.dataset.decisionCard = cardId;
-	btn.textContent = cardId;
-	if (label) {
-		btn.title = label;
-		btn.setAttribute('aria-label', `${label}: ${cardId}`);
+	const fullTitle =
+		typeof resolvedTitle === 'string'
+			? resolvedTitle.replace(/\s+/g, ' ').trim()
+			: '';
+	if (fullTitle) {
+		btn.classList.add('has-title');
+		btn.textContent = truncateDecisionCardTitle(fullTitle);
+		const tooltip = `${fullTitle} (${cardId})`;
+		btn.title = tooltip;
+		btn.setAttribute('aria-label', label ? `${label}: ${tooltip}` : tooltip);
+	} else {
+		btn.textContent = cardId;
+		if (label) {
+			btn.title = label;
+			btn.setAttribute('aria-label', `${label}: ${cardId}`);
+		}
 	}
 	return btn;
 };
 
-const splitDecisionCardText = (node: Text, label?: string): void => {
+const splitDecisionCardText = (
+	node: Text,
+	label?: string,
+	resolveTitle?: (cardId: string) => string | null | undefined,
+): void => {
 	const text = node.data;
 	DECISION_CARD_ID_INLINE.lastIndex = 0;
 	let match = DECISION_CARD_ID_INLINE.exec(text);
@@ -527,7 +560,7 @@ const splitDecisionCardText = (node: Text, label?: string): void => {
 		const cardId = match[0];
 		if (start > last)
 			node.before(document.createTextNode(text.slice(last, start)));
-		node.before(decisionCardPill(cardId, label));
+		node.before(decisionCardPill(cardId, label, resolveTitle?.(cardId)));
 		last = start + cardId.length;
 		match = DECISION_CARD_ID_INLINE.exec(text);
 	}
@@ -536,7 +569,36 @@ const splitDecisionCardText = (node: Text, label?: string): void => {
 	node.remove();
 };
 
-export const addDecisionCardPills = (html: string, label?: string): string => {
+const DECISION_CARD_SKIP_SELECTOR =
+	'a, pre, code, .decision-card-pill, .open-in-btn, .link-copy-btn, .blk-tools';
+
+export const extractDecisionCardIds = (html: string): string[] => {
+	if (!html || !html.includes('c_')) return [];
+	const tpl = document.createElement('template');
+	tpl.innerHTML = html;
+	stripForgedDecisionCards(tpl.content);
+	const walker = document.createTreeWalker(tpl.content, NodeFilter.SHOW_TEXT);
+	const ids = new Set<string>();
+	for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+		const text = n as Text;
+		if (text.parentElement?.closest(DECISION_CARD_SKIP_SELECTOR)) continue;
+		DECISION_CARD_ID_INLINE.lastIndex = 0;
+		for (
+			let match = DECISION_CARD_ID_INLINE.exec(text.data);
+			match;
+			match = DECISION_CARD_ID_INLINE.exec(text.data)
+		) {
+			ids.add(match[0]);
+		}
+	}
+	return Array.from(ids);
+};
+
+export const addDecisionCardPills = (
+	html: string,
+	label?: string,
+	resolveTitle?: (cardId: string) => string | null | undefined,
+): string => {
 	if (!html) return html;
 	const tpl = document.createElement('template');
 	tpl.innerHTML = html;
@@ -546,13 +608,8 @@ export const addDecisionCardPills = (html: string, label?: string): string => {
 	for (let n = walker.nextNode(); n; n = walker.nextNode())
 		texts.push(n as Text);
 	for (const text of texts) {
-		if (
-			text.parentElement?.closest(
-				'a, pre, code, .decision-card-pill, .open-in-btn, .link-copy-btn, .blk-tools',
-			)
-		)
-			continue;
-		splitDecisionCardText(text, label);
+		if (text.parentElement?.closest(DECISION_CARD_SKIP_SELECTOR)) continue;
+		splitDecisionCardText(text, label, resolveTitle);
 	}
 	return tpl.innerHTML;
 };
