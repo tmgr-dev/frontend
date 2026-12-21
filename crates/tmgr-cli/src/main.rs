@@ -187,6 +187,7 @@ fn dispatch(ctx: &Ctx, cli: &Cli) -> Result<Output> {
         Some(Command::Decisions { command }) => cmd::decisions::run(command),
         #[cfg(unix)]
         Some(Command::Outbox { command }) => cmd::outbox::run(command),
+        Some(Command::Secret { command }) => cmd::secret::run(command, cli.json),
         Some(Command::Notify(args)) => cmd::notify::notify(ctx, args),
         Some(Command::Alarm(args)) => cmd::notify::alarm(ctx, args),
         #[cfg(feature = "runner")]

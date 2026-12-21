@@ -43,6 +43,7 @@ pub mod queue;
 pub mod routine;
 #[cfg(feature = "runner")]
 pub mod runner;
+pub mod secret;
 pub mod self_update;
 #[cfg(feature = "runner")]
 pub mod session;

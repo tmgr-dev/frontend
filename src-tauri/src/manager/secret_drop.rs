@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Runtime, Webview};
 use tauri_plugin_dialog::DialogExt;
-use tmgr_onetime::{read_once, OneTimeError, OpenedSecret};
+use tmgr_onetime::{
+    read_once, save_text, OneTimeError, OpenedSecret, DEFAULT_TTL_SECONDS, MAX_TEXT,
+};
 use url::Url;
 use zeroize::Zeroizing;
 use std::collections::HashMap;
@@ -704,6 +706,68 @@ pub async fn manager_secret_drop_retry_save<R: Runtime>(
     }).await
 }
 
+const MAX_SECRET_NOTE_LEN: usize = 120;
+
+#[derive(Serialize)]
+pub struct CreatedSecret {
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub expires_at_ms: u64,
+}
+
+impl Drop for CreatedSecret {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.url);
+    }
+}
+
+fn validate_secret_create_input(text: &str, note: Option<&str>) -> Result<Option<String>, String> {
+    if text.trim().is_empty() {
+        return Err("secret text is empty".into());
+    }
+    if text.len() > MAX_TEXT {
+        return Err("secret exceeds the supported size".into());
+    }
+    let Some(raw_note) = note else {
+        return Ok(None);
+    };
+    let trimmed = raw_note.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_SECRET_NOTE_LEN {
+        return Err("secret label is too long".into());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("secret label contains invalid characters".into());
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+#[tauri::command]
+pub async fn manager_secret_create<R: Runtime>(
+    window: Webview<R>,
+    text: String,
+    note: Option<String>,
+) -> Result<CreatedSecret, String> {
+    let secret = Zeroizing::new(text);
+    if !super::is_manager_label(window.label()) {
+        return Err("invalid Manager window".into());
+    }
+    let clean_note = validate_secret_create_input(&secret, note.as_deref())?;
+    super::blocking(move || {
+        let link = save_text(secret.as_bytes()).map_err(|e| e.to_string())?;
+        let expires_at_ms = now_ms().saturating_add(u64::from(DEFAULT_TTL_SECONDS) * 1000);
+        Ok(CreatedSecret {
+            url: link.expose().to_owned(),
+            note: clean_note,
+            expires_at_ms,
+        })
+    })
+    .await
+}
+
 /// Reauthenticate before showing a result that arrived while Manager was hidden.
 /// No bearer URL or revealed content crosses this command boundary.
 #[tauri::command]
@@ -927,5 +991,44 @@ mod tests {
         let mut value = serde_json::to_value(card(LINK)).unwrap();
         value["secret_drop"]["url"] = serde_json::json!(LINK);
         assert!(serde_json::from_value::<ChatMessage>(value).is_err());
+    }
+
+    #[test]
+    fn secret_create_validates_text_and_note() {
+        assert!(validate_secret_create_input("", None).is_err());
+        assert!(validate_secret_create_input("   \n\t ", None).is_err());
+        assert!(validate_secret_create_input(&"x".repeat(MAX_TEXT + 1), None).is_err());
+        assert_eq!(validate_secret_create_input("ok", Some("   ")).unwrap(), None);
+        assert_eq!(
+            validate_secret_create_input("ok", Some("  Stripe test key  "))
+                .unwrap()
+                .as_deref(),
+            Some("Stripe test key")
+        );
+        assert!(validate_secret_create_input("ok", Some("bad\nlabel")).is_err());
+        assert!(
+            validate_secret_create_input("ok", Some(&"a".repeat(MAX_SECRET_NOTE_LEN + 1))).is_err()
+        );
+    }
+
+    #[test]
+    fn created_secret_serializes_expected_fields() {
+        let with_note = CreatedSecret {
+            url: LINK.into(),
+            note: Some("Stripe key".into()),
+            expires_at_ms: 12345,
+        };
+        let v = serde_json::to_value(&with_note).unwrap();
+        assert_eq!(v["url"], LINK);
+        assert_eq!(v["note"], "Stripe key");
+        assert_eq!(v["expires_at_ms"], 12345);
+
+        let without_note = CreatedSecret {
+            url: LINK.into(),
+            note: None,
+            expires_at_ms: 12345,
+        };
+        let v2 = serde_json::to_value(&without_note).unwrap();
+        assert!(v2.get("note").is_none());
     }
 }

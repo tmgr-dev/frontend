@@ -373,6 +373,7 @@
 		"readOnly": "Read-only chat — sending is disabled for this plugin.",
 		"send": "Send",
 		"attach": "Attach a file",
+		"sendSecret": "Send one-time secret",
 		"removeAttachment": "Remove {name}",
 		"dropHint": "Drop files to attach",
 		"folderNotSupported": "Folders cannot be attached. Drop individual files instead.",
@@ -1262,6 +1263,22 @@
 		"helpReadStop": "read aloud / прочитай ответ · stop speaking / тише",
 		"helpQuestions": "show questions / покажи вопросы · drop all questions / дропни все вопросы",
 		"helpArtifactsStop": "open artifacts / открой артефакты · stop agent / останови агента"
+	},
+	"secretBox": {
+		"title": "Send one-time secret",
+		"notice": "Encrypted one-time · never stored in chat history",
+		"noteLabel": "Label (optional)",
+		"notePlaceholder": "Stripe test key",
+		"secretLabel": "Secret value",
+		"secretPlaceholder": "Paste API key, token, or password…",
+		"show": "Show",
+		"hide": "Hide",
+		"cancel": "Cancel",
+		"submit": "Encrypt & insert",
+		"sending": "Encrypting…",
+		"emptyError": "Enter a secret value first.",
+		"tooLargeError": "Secret exceeds the 64 KB limit.",
+		"failed": "Could not encrypt and store the secret."
 	},
 	"secretDrop": {
 		"text": "One-time secret",

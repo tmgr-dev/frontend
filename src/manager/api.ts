@@ -291,6 +291,18 @@ export type SecretDropStatus =
 export type SecretDropReveal =
 	{ kind: 'text'; text: string } | { kind: 'file'; saved_path: string };
 
+export interface CreatedSecret {
+	url: string;
+	note?: string;
+	expires_at_ms: number;
+}
+
+export const secretCreate = (text: string, note?: string) =>
+	invoke<CreatedSecret>('manager_secret_create', {
+		text,
+		note: note?.trim() ? note.trim() : undefined,
+	});
+
 export const secretDropStatus = (cardId: string, room: RoomRef) =>
 	invoke<SecretDropStatus>('manager_secret_drop_status', { cardId, room });
 

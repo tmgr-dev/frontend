@@ -182,6 +182,11 @@ pub enum Command {
         #[command(subcommand)]
         command: crate::cmd::outbox::OutboxCommand,
     },
+    /// Send and read encrypted one-time secrets (never passed as CLI arguments)
+    Secret {
+        #[command(subcommand)]
+        command: crate::cmd::secret::SecretCommand,
+    },
     /// Send a push notification to your phone
     Notify(NotifyArgs),
     /// Raise a phone alarm (push, then a voice call), or check one
