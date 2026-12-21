@@ -1164,7 +1164,10 @@ impl Client {
         let r = self.call(Op::Stats { days })?;
         if r.ok {
             return r.stats.ok_or_else(|| {
-                io::Error::new(io::ErrorKind::Unsupported, "the Decisions inbox is too old for stats")
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "the Decisions inbox is too old for stats",
+                )
             });
         }
         let msg = r.error.unwrap_or_else(|| "refused".into());
