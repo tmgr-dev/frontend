@@ -1,3 +1,5 @@
+import { withCrossTabLockFallback } from '@/utils/authRetry';
+import type { TokenEnvelope } from '@/utils/tokenRefresher';
 import { parseStoredToken, TOKEN_STORAGE_KEY } from '@/utils/tokenSync';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -24,9 +26,127 @@ export interface VoiceCallTransport {
 	close(): Promise<void>;
 }
 
+const TOKEN_EXPIRY_SKEW_MS = 60_000;
+
+export function isTokenNearExpiry(
+	token: string,
+	nowMs = Date.now(),
+	skewMs = TOKEN_EXPIRY_SKEW_MS,
+): boolean {
+	const parts = token.split('.');
+	if (parts.length !== 3 || !parts[1]) {
+		return false;
+	}
+	try {
+		const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+		const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+		const payload = JSON.parse(atob(padded)) as { exp?: unknown };
+		if (typeof payload?.exp !== 'number' || !Number.isFinite(payload.exp)) {
+			return false;
+		}
+		return payload.exp * 1000 <= nowMs + skewMs;
+	} catch {
+		return false;
+	}
+}
+
+function isVoiceCallUnauthorizedError(err: unknown): boolean {
+	const msg =
+		typeof err === 'string'
+			? err
+			: err instanceof Error
+				? err.message
+				: String(err ?? '');
+	return /\bHTTP\s*401\b/i.test(msg);
+}
+
+function buildRefreshUrl(apiBase: string): string {
+	const trimmed = apiBase.replace(/\/+$/, '');
+	return trimmed.endsWith('/api')
+		? `${trimmed}/auth/refresh`
+		: `${trimmed}/api/auth/refresh`;
+}
+
+async function refreshStoredVoiceToken(
+	apiBase: string,
+	staleToken: string | null,
+): Promise<string | null> {
+	const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+	return withCrossTabLockFallback(locks, 'tmgr-token-refresh', async () => {
+		let stored: TokenEnvelope | null = null;
+		try {
+			stored = parseStoredToken(localStorage.getItem(TOKEN_STORAGE_KEY));
+		} catch {
+			return null;
+		}
+		if (!stored) {
+			return null;
+		}
+		if (
+			stored.token &&
+			staleToken &&
+			stored.token !== staleToken &&
+			!isTokenNearExpiry(stored.token)
+		) {
+			return stored.token;
+		}
+		if (!stored.refresh_token) {
+			return null;
+		}
+		const usedRefreshToken = stored.refresh_token;
+		try {
+			const res = await fetch(buildRefreshUrl(apiBase), {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					'X-Tmgr-Client': 'desktop-app',
+				},
+				body: JSON.stringify({ refresh_token: usedRefreshToken }),
+			});
+			if (!res.ok) {
+				return null;
+			}
+			const json = (await res.json()) as {
+				data?: TokenEnvelope;
+			} & Partial<TokenEnvelope>;
+			const envelope = json?.data ?? json;
+			if (!envelope || typeof envelope.token !== 'string' || !envelope.token) {
+				return null;
+			}
+			const nextEnvelope: TokenEnvelope = {
+				...stored,
+				...envelope,
+				token: envelope.token,
+				refresh_token:
+					typeof envelope.refresh_token === 'string' && envelope.refresh_token
+						? envelope.refresh_token
+						: usedRefreshToken,
+			};
+			try {
+				const latest = parseStoredToken(
+					localStorage.getItem(TOKEN_STORAGE_KEY),
+				);
+				if (!latest) {
+					return null;
+				}
+				if (latest.refresh_token && latest.refresh_token !== usedRefreshToken) {
+					return latest.token;
+				}
+				localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(nextEnvelope));
+			} catch {
+				// Still return the refreshed token even if storage write fails.
+			}
+			return nextEnvelope.token;
+		} catch {
+			return null;
+		}
+	});
+}
+
 export function createTauriVoiceTransport(options?: {
 	apiBase?: string;
 	getToken?: () => string | null;
+	refreshToken?: (staleToken: string | null) => Promise<string | null>;
 }): VoiceCallTransport {
 	let connId: string | null = null;
 	let unlistenMsg: UnlistenFn | null = null;
@@ -91,11 +211,54 @@ export function createTauriVoiceTransport(options?: {
 
 			try {
 				const apiBase = options?.apiBase || 'https://api.tmgr.dev';
-				const token = readStoredToken();
-				const id = await invoke<string>('manager_voice_call_connect', {
-					apiBase,
-					token,
-				});
+				let token = readStoredToken();
+				let refreshed = false;
+
+				const tryRefresh = async (
+					staleToken: string | null,
+				): Promise<string | null> => {
+					if (refreshed) return null;
+					refreshed = true;
+					return options?.refreshToken
+						? options.refreshToken(staleToken)
+						: refreshStoredVoiceToken(apiBase, staleToken);
+				};
+
+				if (!token || isTokenNearExpiry(token)) {
+					const fresh = await tryRefresh(token);
+					if (closed) {
+						cleanupListeners();
+						return;
+					}
+					if (fresh) {
+						token = fresh;
+					}
+				}
+
+				let id: string;
+				try {
+					id = await invoke<string>('manager_voice_call_connect', {
+						apiBase,
+						token,
+					});
+				} catch (err) {
+					if (closed || refreshed || !isVoiceCallUnauthorizedError(err)) {
+						throw err;
+					}
+					const fresh = await tryRefresh(token);
+					if (closed) {
+						cleanupListeners();
+						return;
+					}
+					if (!fresh) {
+						throw err;
+					}
+					id = await invoke<string>('manager_voice_call_connect', {
+						apiBase,
+						token: fresh,
+					});
+				}
+
 				if (closed) {
 					cleanupListeners();
 					await invoke<void>('manager_voice_call_close', { connId: id }).catch(
