@@ -1,3 +1,12 @@
+## 0.9.357 — 2026-12-21
+
+- Manager Chat: real Audit log tab wired to runner RPC and lifecycle events (#11764).
+- Manager Chat: silent local file viewer and editor drawer (`Hidden from chat`, `Cmd/Ctrl+P`, `Cmd/Ctrl+S`, click-to-open file paths) (#11760) + E2EE runner RPC (`fs.list`, `fs.read`, `fs.write`) for Mobile & remote sessions (#11762).
+- Secret Box: `tmgr secret send/read` CLI and Desktop Manager Chat one-time secret modal (#11761).
+- Manager Chat Hierarchy: focused top-down session chain (`Main Manager -> Sub-manager -> This Session -> live Subagents` across `agy`, `claude`, `codex`, `opencode`) (#11763).
+- Manager Chat Alarms: Desktop Alarms History tab with full detail, delete one, and Clear All (#11765).
+- Voice & STT: on-demand DPDFNet ONNX speech denoiser for dictation and Voice Call (#11728).
+
 ## 0.9.356 — 2026-12-21
 
 - Decisions: multi-select answers with per-option comments, one-click "Still relevant?" status check, and "Open chat" jumping directly to the card creation message in Manager Chat.
