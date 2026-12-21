@@ -1,3 +1,9 @@
+## 1.0.278 — 2026-12-21
+
+- Runner: E2EE remote silent file viewer/editor RPC (`fs.list`, `fs.read`, `fs.write`) confined to session `cwd` with `O_NOFOLLOW`, SHA-256 `rev` conflict detection, and zero chat/content logging (#11762).
+- Secret Box: `tmgr secret send [--file | --stdin]` and `tmgr secret read [<REF>] [--out]` commands with buffer zeroization and `0600` pre-reserved output files (#11761).
+- Alarms: record local alarm history from `tmgr alarm` and MCP `alarm` for Desktop Alarms History (#11765).
+
 ## 1.0.276
 
 - Runner (`session.fork` / `lifecycle_fork`): fixed live session forking for `--no-sandbox` sessions by locating transcripts in real `$HOME` (with `O_NOFOLLOW` + embedded `cwd` verification), discovering live conversation IDs without requiring an exit log, and skipping sandbox transcript self-copying.
