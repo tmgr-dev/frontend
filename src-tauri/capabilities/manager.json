@@ -83,6 +83,7 @@
 		"allow-manager-join-with-code",
 		"allow-manager-pair-local-runner",
 		"allow-manager-machines",
+		"allow-manager-session-subagents",
 		"allow-manager-connect-followers",
 		"allow-manager-followers",
 		"allow-tts-status",

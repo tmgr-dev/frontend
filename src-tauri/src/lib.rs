@@ -707,6 +707,7 @@ pub fn run() {
       manager::manager_join_with_code,
       manager::manager_pair_local_runner,
       manager::manager_machines,
+      manager::manager_session_subagents,
       manager::manager_connect_followers,
       manager::manager_followers,
       manager::manager_remote_policy,

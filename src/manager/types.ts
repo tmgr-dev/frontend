@@ -716,3 +716,17 @@ export interface SessionFileWriteResult {
 	size_bytes: number;
 	modified_ms: number;
 }
+
+export type SubagentStatus = 'running' | 'idle' | 'done' | 'error';
+
+export interface SubagentNode {
+	id: string;
+	parent_id?: string;
+	role: string;
+	agent: string;
+	status: SubagentStatus;
+	model?: string;
+	started_at_ms?: number;
+	last_step_ms?: number;
+	last_summary?: string;
+}

@@ -63,6 +63,7 @@
 				v-else-if="tab === 'hierarchy'"
 				:rooms="rooms"
 				:machines="machines"
+				:info="info"
 				:active-key="activeKey"
 				@select="$emit('select', $event)"
 			/>
