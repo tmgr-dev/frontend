@@ -79,6 +79,7 @@ mod dialogrelay;
 mod draft;
 mod effort;
 mod folderrelay;
+mod fsrelay;
 mod handoff;
 mod lifecycle;
 mod manager;
@@ -4236,6 +4237,9 @@ impl Runner {
             | method::FOLDERS_UNPIN
             | method::FOLDERS_MKDIR
             | method::FOLDERS_CREATE_WORKTREE => self.handle_folder_ipc(conn, &req.method, p),
+            method::FS_LIST | method::FS_READ | method::FS_WRITE => {
+                self.handle_fs_ipc(conn, &req.method, p)
+            }
             method::TRUST_ADD | method::TRUST_REMOVE => {
                 if conn.client != CLIENT_CLI {
                     return Err(api(

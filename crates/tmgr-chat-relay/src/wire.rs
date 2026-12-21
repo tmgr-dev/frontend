@@ -137,6 +137,8 @@ pub fn msg_id_from(kind: &str, random: &[u8; 16]) -> Result<String> {
         "folder_res" => "e",
         "pty_req" => "pq",
         "pty_res" => "ps",
+        "fs_req" => "fq",
+        "fs_res" => "fs",
         _ => return Err(Error::UnexpectedKind),
     };
     Ok(format!("{prefix}_{}", hex(random)))
@@ -958,6 +960,13 @@ mod tests {
             assert_eq!(msg_id_from(kind, &r).unwrap(), format!("{p}_{hexs}"));
             let id = random_msg_id(kind).unwrap();
             assert_eq!(id.len(), 34);
+            assert!(id.starts_with(&format!("{p}_")));
+            check_msg_id(&id).unwrap();
+        }
+        for (kind, p) in [("fs_req", "fq"), ("fs_res", "fs")] {
+            assert_eq!(msg_id_from(kind, &r).unwrap(), format!("{p}_{hexs}"));
+            let id = random_msg_id(kind).unwrap();
+            assert_eq!(id.len(), 35);
             assert!(id.starts_with(&format!("{p}_")));
             check_msg_id(&id).unwrap();
         }

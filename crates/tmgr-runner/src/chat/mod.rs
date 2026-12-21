@@ -269,6 +269,9 @@ pub struct Chat {
     artifact_res_sink: Mutex<Option<ArtifactResFn>>,
     session_ctrl_res_sink: Mutex<Option<SessionCtrlResFn>>,
     folder_res_sink: Mutex<Option<FolderResFn>>,
+    fs_res_sink: Mutex<Option<FsResFn>>,
+    #[cfg(test)]
+    fs_audits: Mutex<Vec<String>>,
     pty_res_sink: Mutex<Option<PtyResFn>>,
     pty_direct_seal: Mutex<Option<PtyDirectSealFn>>,
     pty_direct_recv: Mutex<Option<PtyDirectRecvFn>>,
@@ -306,6 +309,7 @@ pub type SessionCtrlResFn =
     Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
 pub type FolderResFn =
     Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
+pub type FsResFn = Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
 
 pub type PtyResFn = Arc<dyn Fn(&str, &str, &serde_json::Value) -> Result<(), String> + Send + Sync>;
 pub type PtyDirectSealFn =
@@ -356,6 +360,9 @@ impl Chat {
             artifact_res_sink: Mutex::new(None),
             session_ctrl_res_sink: Mutex::new(None),
             folder_res_sink: Mutex::new(None),
+            fs_res_sink: Mutex::new(None),
+            #[cfg(test)]
+            fs_audits: Mutex::new(Vec::new()),
             pty_res_sink: Mutex::new(None),
             pty_direct_seal: Mutex::new(None),
             pty_direct_recv: Mutex::new(None),
@@ -606,6 +613,32 @@ impl Chat {
             .clone()
             .ok_or("chat relay is unavailable")?;
         sink(device, fp, payload)
+    }
+
+    pub fn set_fs_res_sink(&self, sink: Option<FsResFn>) {
+        *lock(&self.fs_res_sink) = sink;
+    }
+
+    pub fn send_fs_res(
+        &self,
+        device: &str,
+        fp: &str,
+        payload: &serde_json::Value,
+    ) -> Result<(), String> {
+        let sink = lock(&self.fs_res_sink)
+            .clone()
+            .ok_or("chat relay is unavailable")?;
+        sink(device, fp, payload)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_fs_audit(&self, line: String) {
+        lock(&self.fs_audits).push(line);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fs_audits(&self) -> Vec<String> {
+        lock(&self.fs_audits).clone()
     }
 
     pub fn set_pty_res_sink(&self, sink: Option<PtyResFn>) {

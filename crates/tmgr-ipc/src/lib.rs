@@ -3,6 +3,7 @@ pub mod api;
 pub mod artifacts;
 pub mod chat;
 pub mod folders;
+pub mod fs_rpc;
 pub mod manager;
 pub mod mgr_rpc;
 #[cfg(unix)]
